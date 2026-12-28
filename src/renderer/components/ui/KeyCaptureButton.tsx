@@ -12,8 +12,8 @@
 import React from 'react';
 import { X } from 'lucide-react';
 import type { Theme } from '../../types';
-import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { buildKeysFromEvent } from '../../utils/shortcutRecorder';
+import { ShortcutKeys } from './ShortcutKeys';
 
 export interface KeyCaptureButtonProps {
 	theme: Theme;
@@ -67,6 +67,7 @@ export function KeyCaptureButton({
 					buttonRef.current?.focus();
 				}}
 				onKeyDownCapture={handleKeyDown}
+				data-key-recorder={recording || undefined}
 				onBlur={() => setRecording(false)}
 				className={`px-3 py-1.5 rounded border text-xs font-mono whitespace-nowrap text-center transition-colors ${recording ? 'ring-2' : ''} ${className ?? ''}`}
 				style={
@@ -79,7 +80,13 @@ export function KeyCaptureButton({
 					} as React.CSSProperties
 				}
 			>
-				{recording ? 'Press keys...' : hasValue ? formatShortcutKeys(keys) : emptyLabel}
+				{recording ? (
+					'Press keys...'
+				) : hasValue ? (
+					<ShortcutKeys theme={theme} keys={keys} size="sm" />
+				) : (
+					emptyLabel
+				)}
 			</button>
 			{!hideClear && hasValue && !recording && (
 				<button

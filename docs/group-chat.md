@@ -188,6 +188,7 @@ without waiting for the round to end. A steer goes to exactly one turn:
 
 A steered message is recorded in the chat as yours, headed **Steered to** with
 the turn that took it, so the moderator's summary and every later turn see it.
+A line joins it to the message above it, as in an agent's own chat.
 If the turn ends before it takes the message, the message goes back to the
 front of the queue. Every round turn runs on a transport that takes a steer when
 its provider has one, without changing the token source: a Claude Code turn on
@@ -213,6 +214,18 @@ and `--item <id>` steers a queued message (the ids are in `group-chat status`).
 `maestro-cli group-chat edit <chat> --item <id> "<text>"` replaces a queued
 message's text.
 
+A group chat on a headless host (`maestro-cli host`, with no desktop app) can be
+steered too, with `maestro-cli group-chat steer <chat> "<message>"`. The same
+rules apply, with these differences:
+
+- Only new text can be steered. A headless room has no queue (a send is refused
+  while a round runs), so `--item` and `group-chat edit` are refused with that
+  reason.
+- A Claude Code turn that runs through maestro-p on the host takes a steer. The
+  host refuses any other turn and the CLI prints its reason.
+- When no turn takes the steer, the room says so, and the message is not
+  queued.
+
 ## Staged Workflows
 
 Some requests are a sequence: first review, then fix, then publish. Describe the
@@ -222,9 +235,16 @@ list of stages, each with its agents. Nothing runs until you approve it.
 
 - **Start** the plan with the **Start** button on the strip above the composer,
   or type `go`.
-- **Change** it by telling the moderator what to change. It answers with a
-  revised plan, which again waits for you.
+- **Change** it yourself: click the plan's title on the strip to open its stages,
+  then edit, move, remove, or add one. Or tell the moderator what to change; it
+  answers with a revised plan, which again waits for you.
 - **Drop** it with **Discard**, or type `cancel`.
+
+Click the strip's title at any time to read every stage in full: its agents, its
+instruction, its expected output, and its result once it finishes. While the
+workflow runs you can still change the stages that have not started. A stage that
+is running or finished is fixed; to redirect the running one, message the
+moderator. Each change is noted in the chat.
 
 Once started, the stages run one at a time. The moderator engages only the
 current stage's agents, and the strip shows which stage is running. When a
@@ -232,6 +252,9 @@ stage's agents finish, the moderator hands their results to the next stage. A
 long result is saved to a file in the chat's folder, and the next stage is given
 its path. A stage can also run an agent's Auto Run document. The workflow ends
 when the last stage completes, when a stage fails, or when you press **Cancel**.
+The strip then shows the result until your next message. Press its **X** to
+dismiss it sooner; a dismissed result stays hidden after a restart, and the next
+plan shows its own strip.
 
 A plan made in read-only mode runs read-only. The plan is saved with the chat, so
 quitting Maestro does not lose it: send another message to continue the stage.
@@ -239,4 +262,13 @@ Stopping the room stops the agents but keeps the plan, so you can continue or
 cancel it.
 
 From the CLI, `maestro-cli group-chat workflow <chat>` shows the plan and its
-stages, `--approve` starts it, and `--cancel` ends it.
+stages, `--approve` starts it, `--cancel` ends it, and `--dismiss` hides a
+finished run's strip. `maestro-cli group-chat stage <chat> [stage]` prints the
+stages in full, and changes one that has not started:
+
+```bash
+maestro-cli group-chat stage "Release" 3                          # read stage 3
+maestro-cli group-chat stage "Release" 3 --instruction "Run the full suite"
+maestro-cli group-chat stage "Release" 3 --move 2
+maestro-cli group-chat stage "Release" --add --name "Publish" --agent Carol --instruction "Publish it"
+```

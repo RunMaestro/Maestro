@@ -17,8 +17,7 @@ import {
 	readAgentRuns,
 	readCampaigns,
 	upsertAgentRun,
-	writeAgentRuns,
-	writeCampaigns,
+	upsertCampaign,
 	type AgentRun,
 	type AgentRunEvent,
 	type Campaign,
@@ -87,10 +86,8 @@ describe('agent-run store write-safety', () => {
 	});
 
 	it('appends events for two different runs: both JSONL lines land and each snapshot updates', () => {
-		writeAgentRuns([
-			run({ id: 'run-a', status: 'running', updatedAt: 100 }),
-			run({ id: 'run-b', status: 'running', updatedAt: 100 }),
-		]);
+		upsertAgentRun(run({ id: 'run-a', status: 'running', updatedAt: 100 }));
+		upsertAgentRun(run({ id: 'run-b', status: 'running', updatedAt: 100 }));
 
 		appendAgentRunEvent(
 			event({ id: 'ev-a', runId: 'run-a', type: 'status', status: 'completed', timestamp: 500 })
@@ -119,11 +116,9 @@ describe('agent-run store write-safety', () => {
 		expect(runs.get('run-b')).toMatchObject({ status: 'failed', updatedAt: 600 });
 	});
 
-	it('round-trips writeAgentRuns full-snapshot writes through readAgentRuns', () => {
-		writeAgentRuns([
-			run({ id: 'run-a', status: 'running', updatedAt: 10 }),
-			run({ id: 'run-b', status: 'completed', updatedAt: 20 }),
-		]);
+	it('round-trips upsertAgentRun writes through readAgentRuns', () => {
+		upsertAgentRun(run({ id: 'run-a', status: 'running', updatedAt: 10 }));
+		upsertAgentRun(run({ id: 'run-b', status: 'completed', updatedAt: 20 }));
 
 		const persisted = new Map(readAgentRuns().map((entry) => [entry.id, entry]));
 		expect([...persisted.keys()].sort()).toEqual(['run-a', 'run-b']);
@@ -131,11 +126,13 @@ describe('agent-run store write-safety', () => {
 		expect(persisted.get('run-b')).toMatchObject({ status: 'completed', updatedAt: 20 });
 	});
 
-	it('round-trips writeCampaigns full-snapshot writes through readCampaigns', () => {
-		writeCampaigns([
-			campaign({ id: 'campaign-a', title: 'Alpha', status: 'running', updatedAt: 10 }),
-			campaign({ id: 'campaign-b', title: 'Beta', status: 'complete', updatedAt: 20 }),
-		]);
+	it('round-trips upsertCampaign writes through readCampaigns', () => {
+		upsertCampaign(
+			campaign({ id: 'campaign-a', title: 'Alpha', status: 'running', updatedAt: 10 })
+		);
+		upsertCampaign(
+			campaign({ id: 'campaign-b', title: 'Beta', status: 'complete', updatedAt: 20 })
+		);
 
 		const persisted = new Map(readCampaigns().map((entry) => [entry.id, entry]));
 		expect([...persisted.keys()].sort()).toEqual(['campaign-a', 'campaign-b']);

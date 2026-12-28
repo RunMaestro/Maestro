@@ -4,20 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // not pull in the real (heavy) renderer graph and loader behavior is
 // controllable per test.
 vi.mock('../utils/sentry', () => ({ captureException: vi.fn() }));
+vi.mock('./promptCache', () => ({ loadPromptIds: vi.fn() }));
 vi.mock('../stores/settingsStore', () => ({ loadSettingsStorePrompts: vi.fn() }));
 vi.mock('../hooks/input/useInputProcessing', () => ({ loadInputProcessingPrompts: vi.fn() }));
 vi.mock('../hooks/wizard/useWizardHandlers', () => ({ loadWizardHandlersPrompts: vi.fn() }));
-vi.mock('../hooks/agent/useAgentListeners', () => ({ loadAgentListenersPrompts: vi.fn() }));
 vi.mock('../hooks/batch/batchUtils', () => ({ loadBatchUtilsPrompts: vi.fn() }));
-vi.mock('./contextGroomer', () => ({ loadContextGroomerPrompts: vi.fn() }));
-vi.mock('./contextSummarizer', () => ({ loadContextSummarizerPrompts: vi.fn() }));
-vi.mock('./crossAgentConsultHold', () => ({ loadCrossAgentConsultPrompts: vi.fn() }));
-vi.mock('./inlineWizardConversation', () => ({ loadInlineWizardConversationPrompts: vi.fn() }));
-vi.mock('./inlineWizardDocumentGeneration', () => ({ loadInlineWizardDocGenPrompts: vi.fn() }));
-vi.mock('../components/Wizard/services/wizardPrompts', () => ({ loadWizardPrompts: vi.fn() }));
-vi.mock('../components/Wizard/services/phaseGenerator', () => ({
-	loadPhaseGeneratorPrompts: vi.fn(),
-}));
 
 interface BridgeWindow {
 	maestro?: { prompts?: unknown };

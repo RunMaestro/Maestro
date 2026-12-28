@@ -24,12 +24,10 @@ import type { MainLogLevel } from '../../shared/logger-types';
 import { getIpv4InterfaceFingerprint, getLocalIpAddress } from './networkUtils';
 
 /**
- * Poll cadence. Short enough that walking between networks fixes itself before
- * the user reaches for the QR code, cheap enough to ignore: the tick is one
- * `getifaddrs()` and a string compare, and the expensive route lookup only
- * runs when the fingerprint actually moved.
+ * Poll cadence. 30s keeps idle wakeups low while `powerMonitor` `resume` calls
+ * `check()` immediately on wake from sleep so roaming laptops update right away.
  */
-export const NETWORK_ADDRESS_POLL_INTERVAL_MS = 5_000;
+export const NETWORK_ADDRESS_POLL_INTERVAL_MS = 30_000;
 
 export interface NetworkAddressChange {
 	previousAddress: string;

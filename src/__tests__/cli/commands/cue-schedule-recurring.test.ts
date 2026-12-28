@@ -8,7 +8,8 @@
  * against a real temp project root so the YAML on disk is what is asserted.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -54,25 +55,29 @@ function readSubs(projectRoot: string): Record<string, unknown>[] {
 
 describe('cue schedule (recurring + edit)', () => {
 	let projectRoot = '';
-	let consoleSpy: MockInstance;
-	let consoleErrorSpy: MockInstance;
-	let processExitSpy: MockInstance;
+	let userDataDir = '';
+	let prevUserData: string | undefined;
 
-	beforeEach(() => {
-		vi.clearAllMocks();
+	const spies = useCliProcessSpies({ exitBehavior: 'process.exit' }, () => {
 		projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-schedule-recurring-'));
+		userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-schedule-recurring-userdata-'));
+		prevUserData = process.env.MAESTRO_USER_DATA;
+		process.env.MAESTRO_USER_DATA = userDataDir;
 		mockReadSessions.mockReturnValue([session(projectRoot)]);
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('process.exit');
-		});
 	});
 
 	afterEach(() => {
 		vi.restoreAllMocks();
+		if (prevUserData === undefined) {
+			delete process.env.MAESTRO_USER_DATA;
+		} else {
+			process.env.MAESTRO_USER_DATA = prevUserData;
+		}
 		if (projectRoot && fs.existsSync(projectRoot)) {
 			fs.rmSync(projectRoot, { recursive: true, force: true });
+		}
+		if (userDataDir && fs.existsSync(userDataDir)) {
+			fs.rmSync(userDataDir, { recursive: true, force: true });
 		}
 	});
 
@@ -92,7 +97,7 @@ describe('cue schedule (recurring + edit)', () => {
 		expect(subs[0].schedule_days).toEqual(['mon', 'fri']);
 		expect(subs[0].prompt).toBe('Summarize the PR queue');
 		expect(subs[0].fire_at).toBeUndefined();
-		expect(processExitSpy).not.toHaveBeenCalled();
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 	});
 
 	it('--every converts a duration into interval_minutes on a time.heartbeat sub', async () => {
@@ -108,7 +113,7 @@ describe('cue schedule (recurring + edit)', () => {
 		await expect(
 			cueSchedule({ every: '30m', days: 'mon', agent: 'Alpha', prompt: 'x' })
 		).rejects.toThrow('process.exit');
-		expect(consoleErrorSpy).toHaveBeenCalledWith(
+		expect(spies.consoleErrorSpy).toHaveBeenCalledWith(
 			expect.stringContaining('--days requires --daily-at')
 		);
 	});
@@ -117,14 +122,16 @@ describe('cue schedule (recurring + edit)', () => {
 		await expect(
 			cueSchedule({ in: '5m', every: '30m', agent: 'Alpha', prompt: 'x' })
 		).rejects.toThrow('process.exit');
-		expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining('mutually exclusive'));
+		expect(spies.consoleErrorSpy).toHaveBeenCalledWith(
+			expect.stringContaining('mutually exclusive')
+		);
 	});
 
 	it('--grace-minutes is rejected on a repeating task', async () => {
 		await expect(
 			cueSchedule({ every: '30m', graceMinutes: '10', agent: 'Alpha', prompt: 'x' })
 		).rejects.toThrow('process.exit');
-		expect(consoleErrorSpy).toHaveBeenCalledWith(
+		expect(spies.consoleErrorSpy).toHaveBeenCalledWith(
 			expect.stringContaining('only applies to one-shot tasks')
 		);
 	});
@@ -137,10 +144,10 @@ describe('cue schedule (recurring + edit)', () => {
 			prompt: 'daily job',
 			name: 'daily-task',
 		});
-		consoleSpy.mockClear();
+		spies.consoleSpy.mockClear();
 
 		await cueSchedule({ list: true, kind: 'daily', json: true });
-		const rows = JSON.parse(consoleSpy.mock.calls[0][0] as string) as Record<string, unknown>[];
+		const rows = spies.getJsonOutput() as Record<string, unknown>[];
 		expect(rows).toHaveLength(1);
 		expect(rows[0].name).toBe('daily-task');
 		expect(rows[0].kind).toBe('daily');
@@ -165,7 +172,9 @@ describe('cue schedule (recurring + edit)', () => {
 		await cueSchedule({ every: '30m', agent: 'Alpha', prompt: 'tick', name: 'ticker' });
 
 		await expect(cueSchedule({ reschedule: 'ticker', in: '5m' })).rejects.toThrow('process.exit');
-		expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining('is an interval task'));
+		expect(spies.consoleErrorSpy).toHaveBeenCalledWith(
+			expect.stringContaining('is an interval task')
+		);
 		expect(readSubs(projectRoot)[0].interval_minutes).toBe(30);
 	});
 

@@ -321,6 +321,17 @@ export function compileGrep(grep: string | undefined): RegExp | undefined {
 	}
 }
 
+/** The text of an event that a search matches: typed text, window title and URL, element label, app name. */
+export function eventSearchFields(event: StoredEvent): string[] {
+	return [
+		event.text,
+		event.window?.title,
+		event.window?.url,
+		event.element?.label,
+		event.app?.name,
+	].filter((field): field is string => Boolean(field));
+}
+
 /** Whether `event` passes `filter`. */
 export function eventMatches(event: StoredEvent, filter: EventFilter): boolean {
 	const ms = Date.parse(event.ts);
@@ -338,16 +349,8 @@ export function eventMatches(event: StoredEvent, filter: EventFilter): boolean {
 	}
 	if (filter.grep) {
 		const re = filter.grep;
-		const fields = [
-			event.text,
-			event.window?.title,
-			event.window?.url,
-			event.element?.label,
-			event.app?.name,
-		];
 		// A /g or /y regex keeps lastIndex between calls; reset per field.
-		const hit = fields.some((f) => {
-			if (!f) return false;
+		const hit = eventSearchFields(event).some((f) => {
 			re.lastIndex = 0;
 			return re.test(f);
 		});

@@ -93,6 +93,30 @@ describe('Process Core Preload API', () => {
 
 			expect(result.sshRemote).toEqual({ id: 'remote-1', name: 'My Server', host: 'example.com' });
 		});
+
+		it('skips structuredClone when no spawn-attempt listeners are registered', async () => {
+			const cloneSpy = vi.spyOn(globalThis, 'structuredClone');
+			try {
+				const config: ProcessConfig = {
+					sessionId: 'session-fast-path',
+					toolType: 'claude-code',
+					cwd: '/home/user/project',
+					command: 'claude',
+					args: ['--json'],
+				};
+				mockInvoke.mockResolvedValue({ pid: 4321, success: true });
+
+				await api.spawn(config);
+
+				expect(cloneSpy).not.toHaveBeenCalled();
+				expect(mockInvoke).toHaveBeenCalledWith('process:spawn', {
+					...config,
+					nativeSessionRequestId: expect.stringMatching(/^colliding-uuid-\d+$/),
+				});
+			} finally {
+				cloneSpy.mockRestore();
+			}
+		});
 	});
 
 	describe('native spawn attempts', () => {
@@ -674,5 +698,19 @@ describe('Process Core Preload API', () => {
 
 			expect(mockRemoveListener).toHaveBeenCalledWith('agent:authExpired', expect.any(Function));
 		});
+	});
+
+	it('delivers model metadata and removes its exact listener on unsubscribe', () => {
+		const callback = vi.fn();
+		const unsubscribe = api.onModelReported(callback);
+		const registration = mockOn.mock.calls.find(
+			([channel]) => channel === 'process:model-reported'
+		);
+		expect(registration).toBeDefined();
+		const handler = registration![1];
+		handler({}, 'agent-ai-tab', 'claude-opus-4-5-20251101');
+		expect(callback).toHaveBeenCalledWith('agent-ai-tab', 'claude-opus-4-5-20251101');
+		unsubscribe();
+		expect(mockRemoveListener).toHaveBeenCalledWith('process:model-reported', handler);
 	});
 });

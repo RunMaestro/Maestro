@@ -21,6 +21,7 @@ import { notifyToast } from '../../../stores/notificationStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { captureException } from '../../../utils/sentry';
 import { FilterInput } from '../../ui/FilterInput';
+import { Checkbox } from '../../ui/Checkbox';
 
 interface AgentDispatchAllowlistProps {
 	theme: Theme;
@@ -190,8 +191,8 @@ export function AgentDispatchAllowlist({
 							data-agent-id={session.id}
 							className="flex items-center gap-2 rounded px-2 py-1.5 cursor-pointer hover:bg-white/5"
 						>
-							<input
-								type="checkbox"
+							<Checkbox
+								theme={theme}
 								data-testid="agent-dispatch-allowlist-checkbox"
 								checked={checked.has(session.id)}
 								onChange={() => toggle(session.id)}
@@ -230,7 +231,7 @@ export function AgentDispatchAllowlist({
 					disabled={!dirty || saving}
 					onClick={() => void save()}
 					className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
-					style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}
+					style={{ backgroundColor: theme.colors.accent, color: theme.colors.accentForeground }}
 				>
 					<Send className="w-3.5 h-3.5" /> Save allow list
 				</button>

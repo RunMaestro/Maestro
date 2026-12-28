@@ -2,11 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 
-vi.mock('fs', () => ({
-	readFileSync: vi.fn(),
-	existsSync: vi.fn(),
-	mkdirSync: vi.fn(),
-}));
+vi.mock('fs', async () => (await import('../helpers/mockFs')).createMockFsSync());
 
 import {
 	resolveSyncDir,

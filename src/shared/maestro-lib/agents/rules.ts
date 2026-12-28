@@ -15,12 +15,12 @@
  * (DD-5), so a field this build has never heard of survives.
  */
 
-import { stripBlankEnvVars } from '../../agentEnvironment';
+import { isEnvKeepList, stripBlankEnvVars, withKeptEnvVars } from '../../agentEnvironment';
 import { isValidAgentId } from '../../agentIds';
 import { isSameDirectory, rebasePathOntoRoot } from '../../agentWorkingDirectory';
 import { canonicalJson } from '../../canonicalJson';
 import { isCodexTransport } from '../../codexTransport';
-import { isHarnessControlMode } from '../providers/native-control';
+import { isHarnessControlMode, supportsNativeControl } from '../providers/native-control';
 import { validateGroupAppearance } from '../../groupAppearance';
 import { canCreateGroupInside, removeGroupAndPromoteChildren } from '../../groupHierarchy';
 import { PLAYBOOKS_DIR } from '../../maestro-paths';
@@ -32,6 +32,7 @@ import {
 	type UsageStats,
 } from '../../types';
 import { generateUUID } from '../../uuid';
+import { normalizeMessagePins } from '../../messagePins';
 import { addUsageStats } from '../streaming/usage-totals';
 import type {
 	AgentCreateInput,
@@ -62,6 +63,8 @@ import {
 	type ProviderSwitchAgent,
 	type ProviderSwitchTab,
 } from './providerSwap';
+import { AGENT_RUN_SETTINGS, runSettingsIn, runSettingsProblem } from './run-settings';
+import { isCodexCyberAccessProgram } from '../../codexCyberAccess';
 
 // ---------------------------------------------------------------------------
 // Context
@@ -1118,7 +1121,7 @@ export function turnEndedAfter(
 
 /**
  * Whether the turn of the user message at `at` in `logs` is held by the host's OWN automatic retry
- * (a desktop host's Agent Resilience): its latest entry of note is that retry's card
+ * (its Agent Resilience): its latest entry of note is that retry's card
  * (`LogEntryRecord.retryOutageId`), with no answer or error after it before the next user message.
  * Such a turn's message is the host's to send again; a client that kept a copy sends nothing. A
  * card the user stopped on the host (`retryStopped`) holds nothing: the message waits paused in
@@ -1274,7 +1277,8 @@ export function beginTurnRecord(tab: AITabRecord, begin: TurnBegin): AITabRecord
 
 /** What a provider told the runtime about a tab's conversation. Absent fields are left as they are. */
 export interface TabSessionUpdate {
-	agentSessionId?: string;
+	/** Null: the provider no longer has the session, so the next turn starts a new one. */
+	agentSessionId?: string | null;
 	/** Observed provenance, written atomically with the ID through updateProviderSlot. */
 	nativeSessionBinding?: NativeSessionBinding;
 	/** Compare inside the repository mutation queue, including the parked provider slot. */
@@ -1329,7 +1333,9 @@ export function recordTabSession(
 }
 
 /** The tab fields a client may edit, and the type each accepts. */
-export const TAB_EDITABLE_KEYS: Readonly<Record<string, 'boolean' | 'string' | 'thinking'>> = {
+export const TAB_EDITABLE_KEYS: Readonly<
+	Record<string, 'boolean' | 'string' | 'thinking' | 'cyber' | 'pins'>
+> = {
 	starred: 'boolean',
 	hasUnread: 'boolean',
 	saveToHistory: 'boolean',
@@ -1338,8 +1344,10 @@ export const TAB_EDITABLE_KEYS: Readonly<Record<string, 'boolean' | 'string' | '
 	showThinking: 'thinking',
 	customModel: 'string',
 	customEffort: 'string',
+	cyberAccessProgram: 'cyber',
 	agentSessionId: 'string',
 	pendingMergedContext: 'string',
+	pinnedMessages: 'pins',
 };
 
 /** The record-keyed form of a `TabPatch`: the keys the tab stores, with `null` still meaning "clear". */
@@ -1349,10 +1357,12 @@ export function buildTabConfigPatch(patch: TabPatch): Record<string, unknown> {
 	if (patch.thinking !== undefined) out.showThinking = patch.thinking;
 	if (patch.model !== undefined) out.customModel = patch.model;
 	if (patch.effort !== undefined) out.customEffort = patch.effort;
+	if (patch.cyberAccessProgram !== undefined) out.cyberAccessProgram = patch.cyberAccessProgram;
 	if (patch.saveToHistory !== undefined) out.saveToHistory = patch.saveToHistory;
 	if (patch.enterToSend !== undefined) out.enterToSend = patch.enterToSend;
 	if (patch.agentSessionId !== undefined) out.agentSessionId = patch.agentSessionId;
 	if (patch.mergedContext !== undefined) out.pendingMergedContext = patch.mergedContext;
+	if (patch.pinnedMessages !== undefined) out.pinnedMessages = patch.pinnedMessages;
 	return out;
 }
 
@@ -1374,6 +1384,10 @@ export function applyTabPatch(
 		if (!kind) continue;
 		const value = patch[key];
 		touched += 1;
+		// It described the context being replaced (`AITab.pendingContextInLogs`).
+		if (key === 'pendingMergedContext' && value !== tab.pendingMergedContext) {
+			delete next.pendingContextInLogs;
+		}
 		if (value === null) {
 			delete next[key];
 			continue;
@@ -1383,11 +1397,15 @@ export function applyTabPatch(
 				? typeof value === 'boolean'
 				: kind === 'string'
 					? typeof value === 'string'
-					: asThinkingMode(value) !== undefined;
+					: kind === 'cyber'
+						? isCodexCyberAccessProgram(value)
+						: kind === 'pins'
+							? Array.isArray(value)
+							: asThinkingMode(value) !== undefined;
 		if (!valid) return invalid(`Invalid value for tab field '${key}'.`);
 		// The binding proves where the old session came from; it says nothing about a new one.
 		if (key === 'agentSessionId' && value !== tab.agentSessionId) delete next.nativeSessionBinding;
-		next[key] = value;
+		next[key] = kind === 'pins' ? normalizeMessagePins(value) : value;
 	}
 	if (touched === 0) return invalid('No editable tab fields in the patch.');
 	return { ok: true, value: next };
@@ -1483,6 +1501,7 @@ export function buildAgentRecord(
 		autoRunFolderPath: input.autoRunFolderPath?.trim() || `${cwd}/${PLAYBOOKS_DIR}`,
 	};
 	if (input.groupId) agent.groupId = input.groupId;
+	if (input.sessionKind === 'conversation') agent.sessionKind = 'conversation';
 	if (input.nudgeMessage) agent.nudgeMessage = input.nudgeMessage;
 	if (input.newSessionMessage) agent.newSessionMessage = input.newSessionMessage;
 	if (input.customPath) agent.customPath = input.customPath;
@@ -1495,6 +1514,10 @@ export function buildAgentRecord(
 		agent.contextWindowSource = 'user-edited';
 	}
 	if (ssh) agent.sessionSshRemoteConfig = ssh;
+	// Stored as the desktop's create_session stores it: native only, and only where it applies.
+	if (input.harnessControlMode === 'native' && supportsNativeControl(provider)) {
+		agent.harnessControlMode = 'native';
+	}
 	if (provider === 'claude-code') {
 		agent.claudeInteractive = { mode: 'api', modeReason: 'auto' };
 	}
@@ -1566,7 +1589,9 @@ export function buildImportedTabRecord(
 	if (typeof tab.readOnlyMode === 'boolean') record.readOnlyMode = tab.readOnlyMode;
 	if (tab.model) record.customModel = tab.model;
 	if (tab.effort) record.customEffort = tab.effort;
+	if (tab.cyberAccessProgram) record.cyberAccessProgram = tab.cyberAccessProgram;
 	if (tab.usageStats) record.usageStats = tab.usageStats;
+	if (tab.pinnedMessages) record.pinnedMessages = tab.pinnedMessages;
 	return record;
 }
 
@@ -1615,6 +1640,9 @@ export const AGENT_EDITABLE_KEYS: ReadonlySet<string> = new Set([
 	'codexTransport',
 	'harnessControlMode',
 	'bookmarked',
+	'sessionKind',
+	// Validated by `runSettingsProblem()`.
+	...AGENT_RUN_SETTINGS,
 ]);
 
 /** The record-keyed form of an `AgentPatch`'s config fields, and the `AgentPatchField`s it carries. */
@@ -1643,6 +1671,7 @@ export function buildAgentConfigPatch(patch: AgentPatch): {
 	if (patch.customArgs !== undefined) put('customArgs', 'customArgs', patch.customArgs);
 	if (patch.env !== undefined) {
 		put('env', 'customEnvVars', patch.env === null ? null : stripBlankEnvVars(patch.env));
+		if (patch.envKeep !== undefined) out.customEnvVarsKeep = patch.envKeep;
 	}
 	if (patch.nudgeMessage !== undefined) put('nudgeMessage', 'nudgeMessage', patch.nudgeMessage);
 	if (patch.newSessionMessage !== undefined) {
@@ -1659,6 +1688,8 @@ export function buildAgentConfigPatch(patch: AgentPatch): {
 	}
 	if (patch.harnessControlMode !== undefined)
 		put('harnessControlMode', 'harnessControlMode', patch.harnessControlMode);
+	if (patch.sessionKind !== undefined) put('sessionKind', 'sessionKind', patch.sessionKind);
+	for (const key of runSettingsIn(patch)) put(key, key, patch[key]);
 	return { fields, patch: out };
 }
 
@@ -1669,9 +1700,11 @@ export function buildAgentConfigPatch(patch: AgentPatch): {
  * window set without provenance inherits a precedence nobody asked for. A blank
  * `customEffort` clears, since an effort of whitespace names no effort.
  *
- * `codexTransport` is the one validated key: only a known transport is written,
- * and `exec`, the default, is stored the way the Edit Agent form stores it, as
+ * `codexTransport` is validated: only a known transport is written, and `exec`, the default, is stored the way the Edit Agent form stores it, as
  * an unset field. Anything else fails the whole patch, before any key is applied.
+ *
+ * `customEnvVarsKeep` says how `customEnvVars` is written (`withKeptEnvVars()`): against the
+ * record as it is now, so a var the writer could not see is never dropped.
  */
 export function applyAgentConfigPatch(
 	agent: AgentRecord,
@@ -1685,6 +1718,21 @@ export function applyAgentConfigPatch(
 	if (controlMode !== undefined && controlMode !== null && !isHarnessControlMode(controlMode)) {
 		return invalid("Invalid value for field 'harnessControlMode'");
 	}
+	const sessionKind = patch.sessionKind;
+	if (
+		sessionKind !== undefined &&
+		sessionKind !== null &&
+		sessionKind !== 'agent' &&
+		sessionKind !== 'conversation'
+	) {
+		return invalid("Invalid value for field 'sessionKind'");
+	}
+	const runProblem = runSettingsProblem(patch, agent.toolType);
+	if (runProblem) return invalid(runProblem);
+	const keepEnv = patch.customEnvVarsKeep;
+	if (keepEnv !== undefined && !isEnvKeepList(keepEnv)) {
+		return invalid("Invalid value for field 'customEnvVarsKeep'");
+	}
 	const next: AgentRecord = { ...agent };
 	let touched = 0;
 	for (const key of Object.keys(patch)) {
@@ -1693,6 +1741,10 @@ export function applyAgentConfigPatch(
 		let value = patch[key];
 		if (key === 'customEffort' && typeof value === 'string') value = value.trim() || null;
 		if (key === 'harnessControlMode' && value === 'current') value = null;
+		if (key === 'sessionKind' && value === 'agent') value = null;
+		if (key === 'customEnvVars' && keepEnv) {
+			value = withKeptEnvVars(value as Record<string, string> | null, agent.customEnvVars, keepEnv);
+		}
 		if (value === null) delete next[key];
 		else next[key] = value;
 	}

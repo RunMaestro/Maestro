@@ -9,6 +9,7 @@
  * Pure / runtime-agnostic - safe to import from main and renderer alike.
  */
 
+import { formatDurationCompact } from '../duration';
 import { stripMarkdown } from '../markdown';
 import { collapseWhitespace, stripAnsiCodes } from '../stringUtils';
 import type { CueEvent, CueEventType, CueRunResult } from './contracts';
@@ -25,12 +26,17 @@ export const CUE_EVENT_LABELS: Record<CueEventType, string> = {
 	'time.once': 'One-Time',
 	'file.changed': 'File Change',
 	'agent.completed': 'Agent Completed',
+	'autorun.completed': 'Auto Run Completed',
 	'github.pull_request': 'Pull Request',
 	'github.issue': 'GitHub Issue',
 	'github.label': 'GitHub Label',
 	'task.pending': 'Pending Task',
 	'cli.trigger': 'CLI Trigger',
 	'plugin.event': 'Plugin event',
+	'presence.return': 'User Returned',
+	'presence.leave': 'User Left',
+	'system.wake': 'Computer Woke',
+	'agent.idle': 'Agent Idle',
 	'webhook.received': 'Webhook',
 };
 
@@ -107,11 +113,34 @@ export function getCueEventDetail(event: CueEvent): string | undefined {
 			return src ? `from ${String(src)}` : undefined;
 		}
 
+		case 'autorun.completed': {
+			const src = payload.sourceSession;
+			if (!src) return undefined;
+			const status = payload.status ? `${String(payload.status)}, ` : '';
+			return `from ${String(src)} (${status}${Number(payload.completedTasks ?? 0)}/${Number(payload.totalTasks ?? 0)} tasks)`;
+		}
+
 		case 'cli.trigger': {
 			const prompt = payload.cliPrompt;
 			if (!prompt) return undefined;
 			const oneLine = String(prompt).replace(/\s+/g, ' ').trim();
 			return oneLine.length > 80 ? `${oneLine.slice(0, 80)}…` : oneLine;
+		}
+
+		case 'presence.return':
+		case 'presence.leave': {
+			const awayMs = Number(payload.away_duration_ms);
+			if (!Number.isFinite(awayMs) || awayMs <= 0) return undefined;
+			const span = formatDurationCompact(awayMs);
+			return event.type === 'presence.return' ? `back after ${span}` : `away ${span}`;
+		}
+
+		case 'system.wake':
+		case 'agent.idle': {
+			const isWake = event.type === 'system.wake';
+			const ms = Number(isWake ? payload.sleep_duration_ms : payload.idle_duration_ms);
+			if (!Number.isFinite(ms) || ms <= 0) return undefined;
+			return `${isWake ? 'slept' : 'idle'} ${formatDurationCompact(ms)}`;
 		}
 
 		case 'time.heartbeat':

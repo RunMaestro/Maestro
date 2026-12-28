@@ -33,6 +33,7 @@ import { useModalLayer } from '../../../hooks/ui/useModalLayer';
 import { useFocusAfterRender } from '../../../hooks/utils/useFocusAfterRender';
 import { useListNavigation } from '../../../hooks/keyboard/useListNavigation';
 import { MODAL_PRIORITIES } from '../../../constants/modalPriorities';
+import { useUIStore } from '../../../stores/uiStore';
 import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
 import { StartTruncatedText } from '../../ui/StartTruncatedText';
 
@@ -74,7 +75,9 @@ function RootMenu({ theme, options, currentRoot, anchorRef, onPick, onClose }: R
 	const menuRef = useRef<HTMLDivElement>(null);
 	const { left, top, maxHeight, ready } = useAnchoredMenuPosition(menuRef, anchorRef);
 
-	useModalLayer(MODAL_PRIORITIES.FILE_TREE_ROOT_MENU, 'Files Directory Menu', onClose);
+	useModalLayer(MODAL_PRIORITIES.FILE_TREE_ROOT_MENU, 'Files Directory Menu', onClose, {
+		containerRef: menuRef,
+	});
 	useClickOutside([menuRef, anchorRef], onClose, true, { delay: true, eventType: 'click' });
 	useFocusAfterRender(menuRef, true);
 
@@ -131,7 +134,7 @@ function RootMenu({ theme, options, currentRoot, anchorRef, onPick, onClose }: R
 								e.stopPropagation();
 								onPick(option);
 							}}
-							className="w-[calc(100%-0.5rem)] mx-1 flex items-center gap-2 pl-2.5 pr-0 py-1.5 rounded text-left outline-none transition-colors"
+							className="card-button w-[calc(100%-0.5rem)] mx-1 flex items-center gap-2 pl-2.5 pr-0 py-1.5 rounded text-left outline-none transition-colors"
 							style={{
 								backgroundColor: isCurrent
 									? `${theme.colors.accent}26`
@@ -208,6 +211,10 @@ export const FileTreeRootSwitcher = memo(function FileTreeRootSwitcher({
 	const browsing = isBrowsingAdditionalDirectory(rootFields);
 	const [open, setOpen] = useState(false);
 	const anchorRef = useRef<HTMLButtonElement>(null);
+	// Collapsing the Right Bar keeps this panel mounted at zero width, so the
+	// portaled menu would float on with nothing under it. Close it instead.
+	const rightPanelOpen = useUIStore((s) => s.rightPanelOpen);
+	if (open && !rightPanelOpen) setOpen(false);
 
 	if (options.length === 0) return null;
 

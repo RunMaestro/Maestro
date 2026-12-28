@@ -6,22 +6,23 @@ Essential guidance for working with this codebase. This file is loaded into ever
 
 None of these load automatically. Read the one that matches the task before you start; do not read them all.
 
-| Document                                         | Read it before...                                                                                                                                                   |
-| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [[CLAUDE-PATTERNS.md]]                           | Touching process management, modals, themes, tabs, the execution queue, Auto Run, SSH spawns, error handling, or Encore gating. Also holds the debugging checklists |
-| [[CLAUDE-IPC.md]]                                | Adding or calling a `window.maestro.*` API                                                                                                                          |
-| [[CLAUDE-PERFORMANCE.md]]                        | Performance-sensitive renderer work (React optimization, debouncing, batching) or capturing a perf trace                                                            |
-| [[CLAUDE-WIZARD.md]]                             | Editing the Onboarding Wizard, Inline Wizard, or Tour System                                                                                                        |
-| [[CLAUDE-FEATURES.md]]                           | Editing the Usage Dashboard or Document Graph                                                                                                                       |
-| [[CLAUDE-AGENTS.md]]                             | Adding or changing a provider, or looking up what a provider supports                                                                                               |
-| [[CLAUDE-SESSION.md]]                            | Touching the `Session` interface (the agent data model)                                                                                                             |
-| [[CLAUDE-PLATFORM.md]]                           | Anything path-, shell-, or OS-specific (Windows, Linux, macOS, SSH remote)                                                                                          |
-| [[CLAUDE-CUE.md]]                                | Editing `src/main/cue/` (architecture, dispatch flow, lifecycle, gotchas)                                                                                           |
-| [[CLAUDE-PLUGINS.md]]                            | Editing `src/main/plugins/` or `src/shared/plugins/` (tiers, sandbox, broker, capabilities, signing, trust model)                                                   |
-| [[CLAUDE-SETTINGS.md]]                           | Editing `src/renderer/components/Settings/` or adding a setting (style guide plus the registration checklist)                                                       |
-| [FEDERATION.md](docs/agent-guides/FEDERATION.md) | Adding or changing any agent or tab setting, or a feature that acts on an agent: every one needs a Federation decision (shared, personal, machine)                  |
-| [PROVIDER-SUPPORT.md](PROVIDER-SUPPORT.md)       | Integrating a new agent end to end                                                                                                                                  |
-| [SMOKE-TEST.md](docs/agent-guides/SMOKE-TEST.md) | Any "smoke test" request, or verifying a build or branch on a running app: the whole checklist, every time                                                          |
+| Document                                               | Read it before...                                                                                                                                                   |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [[CLAUDE-PATTERNS.md]]                                 | Touching process management, modals, themes, tabs, the execution queue, Auto Run, SSH spawns, error handling, or Encore gating. Also holds the debugging checklists |
+| [[CLAUDE-IPC.md]]                                      | Adding or calling a `window.maestro.*` API                                                                                                                          |
+| [[CLAUDE-PERFORMANCE.md]]                              | Performance-sensitive renderer work (React optimization, debouncing, batching) or capturing a perf trace                                                            |
+| [[CLAUDE-WIZARD.md]]                                   | Editing the Onboarding Wizard, Inline Wizard, or Tour System                                                                                                        |
+| [[CLAUDE-FEATURES.md]]                                 | Editing the Usage Dashboard or Document Graph                                                                                                                       |
+| [[CLAUDE-AGENTS.md]]                                   | Adding or changing a provider, or looking up what a provider supports                                                                                               |
+| [[CLAUDE-SESSION.md]]                                  | Touching the `Session` interface (the agent data model)                                                                                                             |
+| [[CLAUDE-PLATFORM.md]]                                 | Anything path-, shell-, or OS-specific (Windows, Linux, macOS, SSH remote)                                                                                          |
+| [[CLAUDE-CUE.md]]                                      | Editing `src/main/cue/` (architecture, dispatch flow, lifecycle, gotchas)                                                                                           |
+| [[CLAUDE-PLUGINS.md]]                                  | Editing `src/main/plugins/` or `src/shared/plugins/` (tiers, sandbox, broker, capabilities, signing, trust model)                                                   |
+| [[CLAUDE-SETTINGS.md]]                                 | Editing `src/renderer/components/Settings/` or adding a setting (style guide plus the registration checklist)                                                       |
+| [FEDERATION.md](docs/agent-guides/FEDERATION.md)       | Adding or changing any agent or tab setting, or a feature that acts on an agent: every one needs a Federation decision (shared, personal, machine)                  |
+| [PROVIDER-SUPPORT.md](PROVIDER-SUPPORT.md)             | Integrating a new agent end to end                                                                                                                                  |
+| [SMOKE-TEST.md](docs/agent-guides/SMOKE-TEST.md)       | Any "smoke test" request, or verifying a build or branch on a running app: the whole checklist, every time                                                          |
+| [TEST-PATTERNS.md](docs/agent-guides/TEST-PATTERNS.md) | Adding or modifying tests: what earns a test, picking `node-renderer` vs `jsdom`, shared mocks, and Windows/CI speed rules                                          |
 
 ---
 
@@ -29,39 +30,43 @@ None of these load automatically. Read the one that matches the task before you 
 
 **MANDATORY:** Before creating any new utility function, helper, hook, component, type, or constant, check the guide docs in `docs/agent-guides/` to see if it already exists. Duplicated code is the #1 source of maintenance burden in this codebase - there are already grep-verified instances of 20+ duplicate format helpers, 60+ ad-hoc mock factories, and 500+ manual modal-layer registrations. Don't add to the pile.
 
-| Before creating...                                 | Check this guide first                                           |
-| -------------------------------------------------- | ---------------------------------------------------------------- |
-| Utility function (formatting, IDs, paths, strings) | [SHARED-UTILS.md](docs/agent-guides/SHARED-UTILS.md)             |
-| IPC handler or preload bridge                      | [IPC-PATTERNS.md](docs/agent-guides/IPC-PATTERNS.md)             |
-| Store action, selector, or hook                    | [STATE-PATTERNS.md](docs/agent-guides/STATE-PATTERNS.md)         |
-| Agent parser, storage, or error pattern            | [AGENT-INFRA.md](docs/agent-guides/AGENT-INFRA.md)               |
-| UI component, modal, or theme usage                | [UI-PATTERNS.md](docs/agent-guides/UI-PATTERNS.md)               |
-| Stat card, chart, sparkline, or input control      | [WIDGET-LIBRARY.md](docs/agent-guides/WIDGET-LIBRARY.md)         |
-| Test mock, factory, or setup pattern               | [TEST-PATTERNS.md](docs/agent-guides/TEST-PATTERNS.md)           |
-| Renderer service or constant                       | [RENDERER-SERVICES.md](docs/agent-guides/RENDERER-SERVICES.md)   |
-| Process spawning or listener                       | [PROCESS-SYSTEM.md](docs/agent-guides/PROCESS-SYSTEM.md)         |
-| Browser (web-desktop) UI, PWA, or touch hook       | [WEB-MOBILE.md](docs/agent-guides/WEB-MOBILE.md)                 |
-| CLI command or playbook feature                    | [CLI-PLAYBOOKS.md](docs/agent-guides/CLI-PLAYBOOKS.md)           |
-| CLI verb mirroring a point-and-click action        | [CLI-UI-PARITY.md](docs/agent-guides/CLI-UI-PARITY.md)           |
-| Group chat (or Symphony, a separate feature)       | [GROUP-CHAT.md](docs/agent-guides/GROUP-CHAT.md)                 |
-| Stats, analytics, or dashboard                     | [STATS-ANALYTICS.md](docs/agent-guides/STATS-ANALYTICS.md)       |
-| Prompt template or SpecKit/OpenSpec                | [PROMPTS-SPECS.md](docs/agent-guides/PROMPTS-SPECS.md)           |
-| Cue pipeline feature                               | [CUE-PIPELINE.md](docs/agent-guides/CUE-PIPELINE.md)             |
-| App lifecycle, updater, or power mgmt              | [MAIN-LIFECYCLE.md](docs/agent-guides/MAIN-LIFECYCLE.md)         |
-| Plugin, sandbox capability, or contribution        | [PLUGIN-DEVELOPMENT.md](docs/agent-guides/PLUGIN-DEVELOPMENT.md) |
-| React context, renderer type, or Symphony runner   | [REMAINING-SYSTEMS.md](docs/agent-guides/REMAINING-SYSTEMS.md)   |
-| Release step, tag, bump, or announcement           | [RELEASE-RUNBOOK.md](docs/agent-guides/RELEASE-RUNBOOK.md)       |
-| Vulnerability report, advisory, CVE, or credit     | [SECURITY-RUNBOOK.md](docs/agent-guides/SECURITY-RUNBOOK.md)     |
-| Plugin media isolation or a bounded native tool    | [PLUGIN-MEDIA-TOOLS.md](docs/agent-guides/PLUGIN-MEDIA-TOOLS.md) |
-| Docs or site screenshot                            | [SCREENSHOT-CAPTURE.md](docs/agent-guides/SCREENSHOT-CAPTURE.md) |
-| Dataview query, vault index, or DataviewJS sandbox | [DATAVIEW.md](docs/agent-guides/DATAVIEW.md)                     |
-| Agent or tab setting, or an action on an agent     | [FEDERATION.md](docs/agent-guides/FEDERATION.md)                 |
+| Before creating...                                              | Check this guide first                                           |
+| --------------------------------------------------------------- | ---------------------------------------------------------------- |
+| Utility function (formatting, IDs, paths, strings)              | [SHARED-UTILS.md](docs/agent-guides/SHARED-UTILS.md)             |
+| IPC handler or preload bridge                                   | [IPC-PATTERNS.md](docs/agent-guides/IPC-PATTERNS.md)             |
+| Store action, selector, or hook                                 | [STATE-PATTERNS.md](docs/agent-guides/STATE-PATTERNS.md)         |
+| Agent parser, storage, or error pattern                         | [AGENT-INFRA.md](docs/agent-guides/AGENT-INFRA.md)               |
+| UI component, modal, or theme usage                             | [UI-PATTERNS.md](docs/agent-guides/UI-PATTERNS.md)               |
+| Stat card, chart, sparkline, or input control                   | [WIDGET-LIBRARY.md](docs/agent-guides/WIDGET-LIBRARY.md)         |
+| Test suite, mock, factory, or `jsdom` vs `node-renderer` choice | [TEST-PATTERNS.md](docs/agent-guides/TEST-PATTERNS.md)           |
+| Renderer service or constant                                    | [RENDERER-SERVICES.md](docs/agent-guides/RENDERER-SERVICES.md)   |
+| Process spawning or listener                                    | [PROCESS-SYSTEM.md](docs/agent-guides/PROCESS-SYSTEM.md)         |
+| Browser (web-desktop) UI, PWA, or touch hook                    | [WEB-MOBILE.md](docs/agent-guides/WEB-MOBILE.md)                 |
+| CLI command or playbook feature                                 | [CLI-PLAYBOOKS.md](docs/agent-guides/CLI-PLAYBOOKS.md)           |
+| CLI verb mirroring a point-and-click action                     | [CLI-UI-PARITY.md](docs/agent-guides/CLI-UI-PARITY.md)           |
+| Group chat (or Symphony, a separate feature)                    | [GROUP-CHAT.md](docs/agent-guides/GROUP-CHAT.md)                 |
+| Stats, analytics, or dashboard                                  | [STATS-ANALYTICS.md](docs/agent-guides/STATS-ANALYTICS.md)       |
+| Prompt template or SpecKit/OpenSpec                             | [PROMPTS-SPECS.md](docs/agent-guides/PROMPTS-SPECS.md)           |
+| Cue pipeline feature                                            | [CUE-PIPELINE.md](docs/agent-guides/CUE-PIPELINE.md)             |
+| App lifecycle, updater, or power mgmt                           | [MAIN-LIFECYCLE.md](docs/agent-guides/MAIN-LIFECYCLE.md)         |
+| Plugin, sandbox capability, or contribution                     | [PLUGIN-DEVELOPMENT.md](docs/agent-guides/PLUGIN-DEVELOPMENT.md) |
+| React context, renderer type, or Symphony runner                | [REMAINING-SYSTEMS.md](docs/agent-guides/REMAINING-SYSTEMS.md)   |
+| Release step, tag, bump, or announcement                        | [RELEASE-RUNBOOK.md](docs/agent-guides/RELEASE-RUNBOOK.md)       |
+| Vulnerability report, advisory, CVE, or credit                  | [SECURITY-RUNBOOK.md](docs/agent-guides/SECURITY-RUNBOOK.md)     |
+| Plugin media isolation or a bounded native tool                 | [PLUGIN-MEDIA-TOOLS.md](docs/agent-guides/PLUGIN-MEDIA-TOOLS.md) |
+| Docs or site screenshot                                         | [SCREENSHOT-CAPTURE.md](docs/agent-guides/SCREENSHOT-CAPTURE.md) |
+| Dataview query, vault index, or DataviewJS sandbox              | [DATAVIEW.md](docs/agent-guides/DATAVIEW.md)                     |
+| SQLite viewer (a user's database in a file tab)                 | [SQLITE-VIEWER.md](docs/agent-guides/SQLITE-VIEWER.md)           |
+| Agent or tab setting, or an action on an agent                  | [FEDERATION.md](docs/agent-guides/FEDERATION.md)                 |
+| Claude TUI dialog rule or harness rules pack                    | [HARNESS-RULES.md](docs/agent-guides/HARNESS-RULES.md)           |
 
 ### Commonly-reimplemented functions (do NOT add new copies)
 
 This is the INDEX: one line per entry (name, canonical symbols, home file). If a name below matches what you are about to write, import the canonical one. The full entry for each (the failure it replaced, its invariants, and the traps that made the duplicates wrong) lives under the same title and group heading in [CANONICAL-UTILITIES.md](docs/agent-guides/CANONICAL-UTILITIES.md). Read that entry before extending or working around the utility: `grep -n "<entry title>" docs/agent-guides/CANONICAL-UTILITIES.md`.
 
-Keep rationale OUT of this list. `npm run docs:verify` fails when an index line grows past one line of symbols and paths, or when an entry exists in only one of the two files.
+Keep rationale OUT of this list. `npm run docs:verify` fails when an index line grows past one line of symbols and paths, when an entry exists in only one of the two files, or when this file grows past its size budget (`MAX_INDEX_DOC_CHARS`; Claude Code stops loading CLAUDE.md in full at 150k characters). Over budget, move a domain's lines to its guide and add the guide to `SPILL_DOCS` in `scripts/verify-docs-paths.mjs`.
+
+Some domains keep their index lines in their own guide, under `## Commonly-reimplemented functions: <domain>`. Read that section before writing code in the domain: Federation and hosted agents ([FEDERATION.md](docs/agent-guides/FEDERATION.md)), the SQLite viewer ([SQLITE-VIEWER.md](docs/agent-guides/SQLITE-VIEWER.md)), stats and the Usage Dashboard ([STATS-ANALYTICS.md](docs/agent-guides/STATS-ANALYTICS.md)), Cue ([CUE-PIPELINE.md](docs/agent-guides/CUE-PIPELINE.md)), group chat and cross-agent consults ([GROUP-CHAT.md](docs/agent-guides/GROUP-CHAT.md)), Dataview ([DATAVIEW.md](docs/agent-guides/DATAVIEW.md)), transcripts not in memory ([PARKED-TRANSCRIPTS.md](docs/agent-guides/PARKED-TRANSCRIPTS.md)), phone, touch, web ([WEB-MOBILE.md](docs/agent-guides/WEB-MOBILE.md)), maestro-cli verbs ([CLI-PLAYBOOKS.md](docs/agent-guides/CLI-PLAYBOOKS.md)), and Codex accounts, Daybreak, directives and Antigravity models ([AGENT-INFRA.md](docs/agent-guides/AGENT-INFRA.md)).
 
 #### Formatting, IDs, and pricing
 
@@ -70,8 +75,9 @@ Keep rationale OUT of this list. `npm run docs:verify` fails when an index line 
 - **Shuffling a list:** `shuffle()`, `shuffleWithSeed(array, seed)` in `src/shared/shuffle.ts`
 - **Cutting a spotlight hole in an overlay:** `getElementRect()`, `getSpotlightClipPath()` in `src/renderer/utils/spotlight.ts`
 - **Format file size:** `formatSize()` in `src/shared/formatters.ts`
-- **Format numbers:** `formatNumber()` (compact), `formatCount()` (exact) in `src/shared/formatters.ts`
+- **Format numbers:** `formatNumber()` (compact), `formatNumberWhole()` (compact, no decimal), `formatCount()` (exact) in `src/shared/formatters.ts`
 - **Format tokens:** `formatTokens()`, `formatTokensCompact()`, `estimateTokenCount()` in `src/shared/formatters.ts`
+- **Model display names:** `formatModelDisplayName()` in `src/renderer/utils/modelFamily.ts`
 - **Truncate prose without splitting a word:** `truncateAtWordBoundary()` in `src/shared/formatters.ts`
 - **A history `summary` from free-form text, and the part of one a row renders:** `historySummaryLine()`, `historySummaryPreview()`, `clampHistoryEntry()` in `src/shared/history.ts`
 - **Searching history entries:** `createHistorySearchMatcher()` in `src/shared/history.ts`
@@ -80,18 +86,17 @@ Keep rationale OUT of this list. `npm run docs:verify` fails when an index line 
 - **Format profiling spans (ms):** `formatDuration()` in `src/shared/performance-metrics.ts` (NOT formatters.ts; perf traces only)
 - **Format relative time:** `formatRelativeTime()` in `src/shared/formatters.ts`
 - **Format a calendar day:** `formatCalendarDay()` in `src/shared/formatters.ts`
+- **How long the app has been up:** `describeAppUptime()` in `src/shared/appUptime.ts`, `getAppStartedAt()` in `src/main/utils/app-uptime.ts`, `useAppStartedAt()` in `src/renderer/hooks/ui/useAppStartedAt.ts`
 - **Local calendar day keys:** `toLocalYmd()`, `parseLocalYmd()`, `addLocalDays()`, `startOfLocalDay()` in `src/shared/localDay.ts`
-- **Where a dashboard time range starts:** `getTimeRangeStart()` in `src/shared/statsTimeRange.ts` (re-exported from `src/main/stats/utils.ts`)
+- **ISO week keys:** `toLocalIsoWeek()`, `startOfLocalIsoWeek()`, `addLocalIsoWeeks()` in `src/shared/localDay.ts`
 - **Format an hour of day:** `formatHourOfDay()` in `src/shared/formatters.ts`
 - **Format cost:** `formatCost()` in `src/shared/formatters.ts`
+- **Format a large cost compactly:** `formatCostCompact()`, `COMPACT_COST_THRESHOLD_USD` in `src/shared/formatters.ts`
 - **Timestamp for a generated file name:** `fileTimestampSlug(dateOrTimestamp?)` in `src/shared/formatters.ts`
-- **Token pricing and Codex token totals:** `resolveModelPricing()` / `calculateModelCost()` in `src/shared/modelPricing.ts`, and `CodexTokenCounts` in `src/shared/codexTokenUsage.ts`
+- **Token pricing and Codex token totals:** `resolveModelPricing()` / `calculateModelCost()` / `priceModelSplits()` in `src/shared/modelPricing.ts`, `withCurrentPrices()` / `repriceableSplits()` in `src/shared/modelUsage.ts`, and `CodexTokenCounts` in `src/shared/codexTokenUsage.ts`
 - **Summing a Codex session's tokens:** `CodexTokenCounts` in `src/shared/codexTokenUsage.ts`
 - **Claude's cost and per-model usage for one turn:** `claudeTurnCost()`, `readClaudeTurnBaseline()`, `parseCostStateRow()` in `src/shared/claudeCostTracker.ts`
-- **Live tokens-per-second rate:** `createThroughputTracker()`, `THROUGHPUT_WINDOWS_MS` in `src/shared/throughputRate.ts`
-- **Tokens per second:** `extractClaudeSpeedSamples()`, `computeClaudeTokenSpeed()`, `CodexTokenSpeedTracker`, `StreamCallTimer`, `summarizeTokenSpeed()` in `src/shared/tokenSpeed.ts`; `formatTokensPerSecond()` in `src/shared/formatters.ts`
 - **Usage, cost and message count of a Claude transcript:** `computeClaudeSessionUsage()`, `computeClaudeUsageWithSubagents()`, `readClaudeSubagentTranscripts()` in `src/shared/claudeSessionUsage.ts`; `countClaudeTranscriptMessages()` in `src/shared/claudeTranscriptMessages.ts`
-- **Token usage of projects on another computer:** `projectTokenUsage()`, `collectProjectBreakdowns()` in `src/main/stats/token-usage/project-breakdowns.ts`; `collectRemoteBreakdowns()` in `src/main/stats/token-usage/remote-breakdowns.ts`; wire in `src/shared/projectTokenUsage.ts`
 
 #### Paths, files, and strings
 
@@ -99,43 +104,49 @@ Keep rationale OUT of this list. `npm run docs:verify` fails when an index line 
 - **Worktree path comparisons:** `normalizeWorktreePath()`, `isPathAtOrUnderRoot()` in `src/shared/worktreePaths.ts`
 - **Empty transcript creation evidence:** `newEmptyTranscript()`, `consumeEmptyTranscriptCreation()` in `src/shared/sessionTranscript.ts`
 - **An untrusted relative path that must stay inside a root:** `normalizeRootRelativePath()`, `isPathInsideRoot()` in `src/shared/pathContainment.ts`
+- **An agent's playbooks file:** `playbooksFilePath(dataDir, agentId)` in `src/shared/playbookFile.ts`
 - **A path from outside that must not reach `.git` (or any name a file system folds):** `hasGitMetadataSegment()`, `foldPathSegment()` in `src/shared/pathContainment.ts`
 - **Whether a path stays inside a root once symlinks resolve (main):** `resolvePathInRealRoot()`, `isPathWithin()`, `foldPathCase()` in `src/main/utils/real-path-containment.ts`; `realpathThroughAncestor()` in `src/shared/pathUtils.ts`
 - **A performance trace path a caller hands in (Feedback attach, discard):** `checkFeedbackTraceBundle()`, `feedbackTraceBundlePath()`, `recordFeedbackTraceBundle()`, `forgetFeedbackTraceBundle()` in `src/main/profiling/feedback-trace.ts`
 - **Remote worktree aliases:** `resolveWorktreeAliasesRemote()` in `src/main/utils/remote-git.ts`
-- **A path the user typed on the CLI:** `resolveCliPath(input)` in `src/cli/utils/parse.ts`
-- **An image file the user named on the CLI:** `readCliImageFile(input, maxBytes)` in `src/cli/utils/imageFiles.ts`
-- **Classifying a file by extension:** `getFileCategory()`, `isPreviewableFile()`, `matchesFileCategory()`, `getFileExtension()` in `src/shared/fileCategories.ts`
+- **Deleting a worktree folder, and what it would destroy:** `removeWorktree()`, `getWorktreeRemovalStatus()` in `src/main/utils/worktree-removal.ts`; `worktreeRemovalNeedsForce()` in `src/shared/worktreeRemoval.ts`; `checkWorktreeRemoval()` in `src/renderer/services/worktreeRemoval.ts`
+- **Classifying a file by extension:** `getFileCategory()`, `isPreviewableFile()`, `matchesFileCategory()`, `getFileExtension()`, `isHtmlFile()` in `src/shared/fileCategories.ts`
+- **Skill or subagent frontmatter read the way Claude Code reads it:** `lenientFrontmatterFields()` in `src/shared/frontmatterFields.ts`
 - **Opening a caller's local path or `file:` URL with the OS (never launching it):** `openLocalPath()`, `isLaunchableLocalPath()`, `openExternalUrl()` in `src/main/utils/open-local-path.ts`, over `isLaunchableFile()` in `src/shared/fileCategories.ts`
 - **A `file://` URL to a path and back (incl. Windows drives):** `fileUrlToPath(href)`, `pathToFileUrl(path)`, `windowsDrivePathToFileUrl(path)` in `src/renderer/utils/openFileUrl.ts`.
+- **A raw local path as a browser-tab `file://` URL, and what an open-browser request may carry:** `localPathToFileUrl()`, `parseOpenBrowserTabUrl()` in `src/shared/browserTabUrl.ts`
 - **Reading a zip from disk:** `readZipArchive()`, `extractZipTo()`, `isUnsafeZipEntryName()` in `src/main/utils/zip-archive.ts` (never `adm-zip`)
 - **A file handed back as a marker instead of its bytes (parquet, SQLite):** `createPreviewMarkerCodec()`, `utf8ToHex()`, `hexToUtf8()` in `src/shared/previewMarker.ts`
 - **Parsing a base64 data URL (an image payload):** `parseBase64DataUrl()`, `mediaSubtype()` in `src/shared/dataUrl.ts` (never a `base64,(.+)$` capture)
 - **Guarding a serialized JSON payload before it overwrites a file:** `assertSerializedJsonIsSafe(serialized, target)` in `src/shared/jsonUtils.ts`
 - **UTF-8 size of a JSON payload (a message size cap):** `serializedJsonByteLength(value)` in `src/shared/jsonUtils.ts`
 - **Deterministic JSON (same value, same text):** `canonicalJson(value)` in `src/shared/canonicalJson.ts` (never hash or compare `JSON.stringify` output)
-- **Redacting secrets from text you persist or show:** `redactSecrets(text, opts?)`, `passesLuhn()` in `src/shared/redactSecrets.ts`
-- **A terminal screen kept beside a failure message, and an error message shown inline:** `formatFailureScreen()`, `inlineErrorText()`, `withoutFailureScreen()` in `src/shared/failureScreen.ts`
+- **Redacting secrets from text you persist or show:** `redactSecrets(text, opts?)`, `passesLuhn()`, `SCREEN_REDACTION_OPTIONS` in `src/shared/redactSecrets.ts`
+- **A terminal screen kept beside a failure message, and an error message shown inline:** `formatFailureScreen()`, `inlineErrorText()`, `withoutFailureScreen()`, `withoutResendAdvice()` in `src/shared/failureScreen.ts`
 - **An Error in a log entry or JSON payload:** `serializeError()`, `toLoggableData()` in `src/shared/serializeError.ts`
 - **An ssh run that never reached the host (exit 255):** `isSshConnectionFailure()`, `describeSshUnreachable()` in `src/shared/sshConnection.ts`
 - **Telling the user an SSH remote went down:** `noteSshExit()`, `checkSshRemote()`, `noteHostConnection()`, `checkRemoteLink()`, `noteHostedAgentsChanged()` in `src/main/ssh-reachability.ts`; run one-shot remote commands with `execSshCommand()` in `src/main/utils/ssh-command-builder.ts`
+- **Whether Claude refused a tool call for lack of an approver:** `unapprovedCallFromClaudeEvent()`, `unapprovedCallFromStderrLine()`, `describeUnapprovedToolCalls()` in `src/shared/unapprovedToolCalls.ts`.
 - **Strip ANSI / collapse progress overwrites:** `stripAnsiCodes()`, `processCarriageReturns()` in `src/shared/stringUtils.ts`
+- **The last N lines of terminal or command output:** `tailLines(content, tail?)`, `MAX_TERMINAL_READ_LINES` in `src/shared/stringUtils.ts`
 - **Showing untrusted text a person must approve (hidden characters marked):** `revealHiddenCharacters()` in `src/shared/stringUtils.ts`
 - **Collapsing runs of whitespace to compare two texts:** `collapseWhitespace()` in `src/shared/stringUtils.ts`
 - **Lines added and removed by a save:** `countLineChanges(before, after)` in `src/shared/lineChanges.ts`
 - **Matching error patterns against an agent's exit output:** `stripJsonEventLines()` in `src/shared/agentErrorPatterns.ts`
-- **Reading what a TUI painted from a raw capture:** `replayTerminalScreen(raw)`, `capturedAlternateScreen(raw)` in `src/maestro-p/screen-replay.ts`
+- **Reading what a TUI painted from a raw capture:** `replayTerminalScreen(raw)`, `capturedAlternateScreen(raw)`, `TerminalScreen` (a live stream) in `src/maestro-p/screen-replay.ts`
+- **Whether an Enter typed into claude's TUI is safe:** `readKeyboardOwner()`, `editorIsAcceptingInput()` in `src/maestro-p/steering-screen.ts`; every Enter goes through `TuiDriver.pressEnter()`
 - **Loading a LOCAL file tree:** `walkLocalFileTree()` in `src/main/utils/file-tree-walk.ts`, wrapped by `loadFileTree()` in `src/renderer/utils/fileExplorer.ts`
 - **Counting a LOCAL directory's files, folders and bytes:** `createDirectorySizeReader()` in `src/main/utils/directory-size.ts`, over `walkDirectorySize()` in `src/main/utils/directory-size-walk.ts`
 - **Telling the Files panel a file appeared or vanished:** `requestFileTreeRefresh(sessionId)` in `src/renderer/utils/fileTreeRefresh.ts` (renderer) and `nudgeFileTreeForPaths(paths)` in `src/cli/services/file-tree-refresh.ts` (CLI)
 - **When the Files panel refreshes on its own:** `fileTreeAutoRefreshSeconds(session)`, `DEFAULT_FILE_TREE_AUTO_REFRESH_SECONDS` in `src/renderer/components/FileExplorerPanel/hooks/useAutoRefresh.ts`
-- **Whether an absolute path exists, from render code:** `checkPathExists()` in `src/renderer/utils/fileLinks/pathExistence.ts`, `usePathExistence(sshRemoteId?)` in `src/renderer/hooks/utils/usePathExistence.ts` (async-filled cache; `remarkFileLinks` links a spaced absolute path only once it exists)
+- **Whether an absolute path exists, from render code:** `checkPathExists()` in `src/renderer/utils/fileLinks/pathExistence.ts`, `usePathExistence(sshRemoteId?)` in `src/renderer/hooks/utils/usePathExistence.ts`
+- **Resolving a `[[wiki link]]` (incl. `#heading`, `#^block`, same-note `[[#Heading]]`):** `resolveWikiLink()`, `parseWikiReference()`, `splitLinkFragment()` in `src/renderer/utils/fileLinks/wikiReference.ts`.
 - **Finding the file a markdown embed points at:** `resolveEmbedCandidates()`, `findFirstExistingPath()`, `parseEmbedAltSize()` in `src/renderer/utils/fileLinks/embedResolution.ts`
 - **Delete the file the user is previewing:** `requestFileDeletion()` in `src/renderer/services/fileDeletion.ts`
 - **A file action that hands a file to this machine (open, reveal, play, save a copy):** `openFileInDefaultApp()`, `revealInFileManager()`, `openFolderInFileManager()`, `openFileInMaestroBrowser()`, `saveCopyOfFile()`, `resolveOpenSource()`, `fetchLocalCopy()` in `src/renderer/services/fileActions.ts`
 - **Saving an opened copy of a remote file back to the remote:** `createRemoteCopyWriteBack()`, `keptVersionPath()`, `REMOTE_COPY_WRITE_BACK_MAX_BYTES` in `src/main/utils/remote-copy-write-back.ts`; `replaceFileRemoteIfUnchanged()`, `sha256FileRemote()` in `src/main/utils/remote-fs.ts`
 - **Sending opened remote copies' unsent saves before the app quits:** `flushRemoteCopyWriteBack()`, `pendingRemoteCopyWrites()` in `src/main/ipc/handlers/filesystem.ts`; `REMOTE_WRITE_FLUSH_MAX_MS`, `REMOTE_WRITE_REPORT_MAX_MS` in `src/main/app-lifecycle/quit-handler.ts`
-- **Counting a folder's files for the Files panel footer (SSH capped, local on a worker):** `DIRECTORY_SIZE_MAX_FILES` in `src/main/ipc/handlers/filesystem.ts`; `createDirectorySizeReader()` in `src/main/utils/directory-size.ts`
+- **Counting a folder's files for the Files panel footer (SSH on the remote, local on a worker):** `treeTotalsRemote()`, `caseFoldedFindGlob()` in `src/main/utils/remote-fs.ts`; `createDirectorySizeReader()` in `src/main/utils/directory-size.ts`
 - **A Browse button on a folder or file field:** `pickDirectory()`, `pickFile()`, `pathPickerRemoteId(session)`, `fileOpRemoteId()` in `src/renderer/services/pathPicker.ts`; `<PathPickerModal>`, `<PathPickerHost>` in `src/renderer/components/PathPicker/PathPickerModal.tsx`
 - **Which SSH remote an agent's files are on (renderer):** `getSessionSshRemoteId(session)`, `isSessionRemote(session)` in `src/renderer/utils/sessionHelpers.ts`
 
@@ -145,57 +156,31 @@ Keep rationale OUT of this list. `npm run docs:verify` fails when an index line 
 - **Web permissions on a browser-tab session:** `hardenBrowserTabSession()`, `isBrowserTabPermissionGranted()` in `src/main/app-lifecycle/guest-webview-security.ts`
 - **Whether a Coworking browser op skips the interaction gate and per-call approval:** `isUngatedBrowserOp(kind)`, `UNGATED_BROWSER_OP_KINDS` in `src/shared/coworkingBrowser.ts`
 - **One log entry as one JSON line (`--log-format json`):** `formatJsonLogLine()`, `buildJsonLogLine()`, `JSON_LOG_ID_FIELDS` in `src/shared/jsonLogLine.ts`
-- **A CLI verb that needs the desktop app, when the app is absent:** `exitIfMaestroNotRunning(error, options)` / `failFromError()` in `src/cli/services/session-command.ts`, over `MaestroNotRunningError`
-- **An explicit data directory on a CLI verb (`--data-dir`):** `applyDataDirOption()`, `requireDataDirOrExit()` in `src/cli/services/data-dir-option.ts` (sets `MAESTRO_USER_DATA` so every reader agrees; never creates the folder)
 - **Reading or writing `maestro-agent-configs.json` without Electron:** `readAgentConfigsStoreFile(dataDir)`, `writeAgentConfigsStoreFile()` in `src/main/stores/agent-configs-store-file.ts`
 - **Reading or writing `maestro-sessions.json` without Electron:** `readSessionsStoreFile(dataDir)`, `writeSessionsStoreFile()` in `src/main/stores/sessions-store-file.ts`
+- **What a bug report says about the app (version, commit, OS, architecture):** `getAppDiagnostics()` in `src/main/utils/app-diagnostics.ts`, `formatAppDiagnostics()` in `src/shared/appDiagnostics.ts`, `copyAppDiagnostics()` in `src/renderer/services/copyDiagnostics.ts`
 - **Maestro's data directory, without Electron:** `resolveUserDataDir(options?)`, `assertUserDataDirExists(dir)` in `src/shared/userDataDir.ts`
 - **Electron's userData directory from main code a worker thread also loads:** `getAppUserDataDir()` in `src/main/utils/app-user-data.ts`
 - **Where the synced stores live (custom Storage Location):** `resolveSyncDir(userDataDir)`, `isValidSyncPath()`, `BOOTSTRAP_STORE_FILE` in `src/shared/syncPath.ts`; the CLI's `getSyncDir()`, `getSyncDirFallbackReason()` in `src/cli/services/storage.ts`
 - **Deferred main-process store persistence:** `deferStoreWrites()` in `src/main/stores/deferred-writes.ts`, `flushPendingSessionWrites()` in `src/main/stores/instances.ts`
+- **Hearing about a store write (never `sessionsStore.onDidChange`):** `onStoreKeyWrite()`, `watchStoreValue()` in `src/main/stores/store-watch.ts`
 - **Serving conf `get()` without re-reading the file:** `cacheStoreReads()`, `readDotPath()` in `src/main/stores/cached-reads.ts`
-- **Rewriting a large `{ key: [...] }` JSON store file:** `serializeWithMemoizedArray(data, memoKey)`, `encodeWithMemoizedArray(data, memoKey)` in `src/shared/memoizedJsonSerialize.ts`
+- **Rewriting a large `{ key: [...] }` JSON store file:** `serializeWithMemoizedArray(data, memoKey)`, `encodeWithMemoizedArray(data, memoKey)`, `createMemoizedArrayEncoder(memoKey, { nestedKey })` in `src/shared/memoizedJsonSerialize.ts`
 - **Keeping an agent's file-tree scan out of storage and off the wire:** `withoutFileTreeCache()`, `holdsFileTreeCache()`, `unloadedFileTreeState()` in `src/shared/fileTreeCache.ts`
 - **Recovering from a store file that is not JSON:** `createStoreDeserializer()`, `corruptStorePath()`, `quarantineCorruptStore()` in `src/main/stores/corrupt-store-recovery.ts` (never `clearInvalidConfig`)
 - **A JSON store file only the main process writes (read once, one queue, atomic replace):** `createJsonStoreFile()` in `src/main/utils/json-store-file.ts`
 - **Whether a SQLite error means the database file is damaged:** `isSqliteCorruptionError()` in `src/shared/sqliteErrors.ts`
-- **Telling a person SQLite found the database busy:** `isSqliteBusyError()` in `src/shared/sqliteErrors.ts`; `reportSqliteBusy()`, `describeSqliteBusy()`, `sqliteBusyMessage()` in `src/main/sqlite/sqlite-connection.ts`
-- **Whether a file is really a SQLite database:** `hasSqliteHeader()`, `isSqliteCandidateFile()`, `isSqlitePreviewMarker()` in `src/shared/sqlite/preview.ts`; `isSqliteDatabaseFile()` in `src/main/sqlite/sqlite-detect.ts`
-- **Opening a user's SQLite database to read it:** `openSqliteDatabase()`, `getSqliteDatabase()`, `closeAllSqliteDatabases()` in `src/main/sqlite/sqlite-database.ts`; a second connection via `openReadOnlySqliteConnection()` in `src/main/sqlite/sqlite-connection.ts`
-- **A SQLite database's header facts and integrity check:** `readSqliteDatabaseSummary()` in `src/main/sqlite/sqlite-summary.ts`; `checkSqliteIntegrity()` in `src/main/sqlite/sqlite-integrity.ts`; `sqliteSummaryFacts()`, `formatSqliteIntegrity()` in `src/shared/sqlite/summary.ts`
-- **Listing a SQLite database's tables, views, indexes, and triggers:** `listSqliteObjects()`, `readSqliteObjectStats()`, `readAllSqliteObjectStats()` in `src/main/sqlite/sqlite-objects.ts`; `groupSqliteObjects()`, `formatSqliteRowCount()` in `src/shared/sqlite/objects.ts`
-- **Putting a table or column name into SQLite SQL text:** `quoteSqliteIdentifier()`, `sqliteIdentifierForSql()`, `isSqliteKeyword()` in `src/shared/sqlite/sql.ts`
-- **Reading a window of a SQLite table's rows (LIMIT/OFFSET, server-side sort):** `readSqliteRows()` in `src/main/sqlite/sqlite-rows.ts`; `formatSqliteCell()`, `formatSqliteRecordValue()` in `src/shared/sqlite/cells.ts`
-- **Counting a SQLite table's rows (a converging count):** `countSqliteRows()`, `countAllSqliteRows()` in `src/main/sqlite/sqlite-count.ts`; `sqliteConvergingRowTotal()` in `src/shared/sqlite/objects.ts`
-- **Filtering a SQLite table's rows (a parameterised WHERE):** `buildSqliteFilter()`, `compileSqliteFilter()`, `sqliteRegexpTest()` in `src/shared/sqlite/filter.ts`
-- **Reading a SQLite object's columns, keys, and CREATE SQL:** `readSqliteObjectSchema()`, `readSqliteColumnCatalog()` in `src/main/sqlite/sqlite-schema.ts`; `sqliteColumnAffinity()`, `formatSqliteForeignKey()` in `src/shared/sqlite/schema.ts`
-- **Saving a SQLite BLOB to a file:** `saveSqliteBlob()`, `readSqliteBlob()` in `src/main/sqlite/sqlite-blob.ts`; `formatSqliteBlobHex()`, `sqliteBlobFileName()` in `src/shared/sqlite/cells.ts`
-- **Whether a tab may write to a SQLite database (the "Enable editing" unlock):** `enableSqliteEditing()`, `disableSqliteEditing()`, `requireSqliteEditing()` in `src/main/sqlite/sqlite-editing.ts`
-- **Starting a write to a SQLite database (backup before the first write):** `beginSqliteWrite()`, `beginSqliteWorkerWrite()` in `src/main/sqlite/sqlite-editing.ts`; `ensureSqliteBackup()`, `sqliteBackupPath()` in `src/main/sqlite/sqlite-backup.ts`
-- **Whether a SQLite table's rows can be edited, and how an edit names a row:** `resolveSqliteEditability()`, `reachableRowidAlias()`, `sqliteRowKeyCondition()` in `src/main/sqlite/sqlite-identity.ts`; `formatSqliteEditability()`, `sqliteEditabilityLabel()` in `src/shared/sqlite/schema.ts`
-- **Changing one cell of a SQLite table (the single-row UPDATE):** `updateSqliteCell()` in `src/main/sqlite/sqlite-row-edit.ts`; `sqliteCellEditRefusal()`, `sqliteCellEditValue()`, `sqliteCellEditValueProblem()`, `sqliteRowKeyAt()` in `src/renderer/components/SqliteViewer/sqliteCellEdit.ts`
-- **Inserting or deleting one row of a SQLite table (the single-row INSERT and DELETE):** `insertSqliteRow()`, `deleteSqliteRow()` in `src/main/sqlite/sqlite-row-edit.ts`; `sqliteInsertValues()`, `sqliteInsertColumns()` in `src/renderer/components/SqliteViewer/sqliteRowInsert.ts`
-- **Refusing a write to a SQLite row that changed since it was read:** `sqliteRowVersion()`, `registerSqliteRowVersion()`, `sqliteRowVersionExpression()`, `sqliteRowVersionParam()` in `src/main/sqlite/sqlite-row-version.ts`; `sqliteStaleRowMessage()`, `isSqliteStaleRowMessage()` in `src/shared/sqlite/schema.ts`
-- **Undoing the last write to a SQLite table:** `undoSqliteEdit()` in `src/main/sqlite/sqlite-row-edit.ts`; `sqliteUndoLabel()`, `sqliteUndoOutcome()`, `sqliteUndoUnavailableMessage()` in `src/shared/sqlite/undo.ts`; `isSqliteUndoChord()` in `src/renderer/components/SqliteViewer/sqliteUndo.ts`
-- **What a column's affinity does to a value written into it (refuse, never store converted):** `sqliteStoredValueProblem()`, `sqliteRowidValueProblem()`, `isNumericSqliteAffinity()` in `src/shared/sqlite/affinity.ts`; `sqliteNumberTextProblem()` in `src/shared/sqlite/filter.ts`
-- **Running a read-only SQL statement a person wrote:** `runSqliteQuery()`, `cancelSqliteQuery()` in `src/main/sqlite/sqlite-query.ts`; `sqliteQueryRefusal()`, `sqliteQueryParameters()`, `sqliteQueryBinding()` in `src/shared/sqlite/query.ts`; `startSqliteWorkerTask()` in `src/main/sqlite/sqlite-worker-runner.ts`
-- **Dry-running a SQLite statement (what it is, what it would change, nothing changed):** `classifySqliteStatement()`, `sqliteSchemaChanges()`, `formatSqliteDryRun()`, `sqliteDryRunRefusal()` in `src/shared/sqlite/dryRun.ts`; `beginSqliteWorkerTrial()` in `src/main/sqlite/sqlite-editing.ts`
-- **An explicit SQLite transaction (Begin, statements in it, Commit or Roll back):** `beginSqliteTransaction()`, `runInSqliteTransaction()`, `endSqliteTransaction()` in `src/main/sqlite/sqlite-transaction.ts`; `sqliteTransactionEndReason()` in `src/shared/sqlite/transaction.ts`
-- **Where a SQLite query error points in the statement:** `sqliteQueryErrorLocation()`, `sqliteSyntaxErrorOffset()`, `withSqliteErrorOffset()`, `splitSqliteErrorOffset()` in `src/shared/sqlite/queryError.ts`; `sqliteTokens()` in `src/shared/sqlite/tokens.ts`
-- **Reading a SQLite query plan (`EXPLAIN QUERY PLAN` as a tree):** `sqliteQueryPlanSteps()`, `formatSqliteQueryPlan()`, `sqliteQueryPlanStepKind()` in `src/shared/sqlite/plan.ts`
-- **A SQLite database's query history:** `readSqliteQueryHistory()`, `forgetSqliteQueryHistory()`, `getSqliteQueryHistory()` in `src/main/sqlite/sqlite-query-history.ts`; `addSqliteQueryHistoryRun()`, `formatSqliteQueryHistoryOutcome()` in `src/shared/sqlite/history.ts`
-- **A SQLite database's statement log (every write):** `logSqliteStatement()`, `readSqliteStatementLog()`, `onSqliteStatementLogged()` in `src/main/sqlite/sqlite-statement-log.ts`; `sqliteRowWriteStatement()`, `sqliteStatementLogStanding()` in `src/shared/sqlite/statementLog.ts`
 - **Writing rows to CSV or JSON Lines (a data viewer's Export):** `createTabularRowEncoder()`, `csvField()`, `tabularExportFormatForPath()`, `TABULAR_EXPORT_FILE_FILTERS` in `src/shared/tabularExport.ts`; a SQLite result via `exportSqliteQuery()` in `src/main/sqlite/sqlite-query.ts`
 - **A main-process resource the renderer addresses by handle, closed when idle:** `createIdleHandleRegistry()` in `src/main/utils/idle-handle-registry.ts`
 - **Parsing a session transcript in the main process:** `runTranscriptParse(task)` in `src/main/transcript-parse/transcript-parse-pool.ts`, task bodies in `transcript-parse-tasks.ts`
 - **Reading a page of a transcript's messages:** `forEachJsonlLine()`, `readFirstJsonlLine()` in `src/main/utils/jsonl-stream.ts`, feeding `MessagePageCollector` in `src/main/storage/base-session-storage.ts`
+- **Reading a transcript Codex compressed (`.jsonl.zst`):** `forEachJsonlLine()`, `readTranscriptText()`, `transcriptFileStem()`, `uniqueTranscriptFiles()` in `src/main/utils/jsonl-stream.ts`
 - **Reading a transcript file that may be missing or unreadable:** `forEachLocalTranscriptLine()`, `readLocalTranscript()`, `readRemoteTranscript()`, `isMissingFileError()`, `isMissingRemoteFile()` in `src/main/storage/transcript-read.ts`
-- **A cache derivation upgrade that survives being killed:** `isDerivationStale()`, `accumulateUpgradeBaseline()`, `finishDerivationUpgrade()` in `src/main/utils/statsCache.ts`; `createCacheCheckpointer()` in `src/main/utils/cache-checkpointer.ts`
-- **Showing the progress of a long scan:** `withStatsIndexing()` in `src/main/stats/stats-indexing.ts`, `summarizeStatsIndexing()` in `src/shared/statsIndexing.ts`, drawn by `<StatsIndexingHost>`
 - **Context and grouping on Sentry events:** `v8OomFingerprint()` in `src/shared/sentryGrouping.ts`; `sentryUserForInstallation()`, `workContextTags()`, `agentInventoryTags()` in `src/shared/sentryContext.ts`; `setSentryScopeTags()`, `noteSentryWorkReasons()`, `noteSentryAgentInventory()` in `src/main/utils/sentry.ts`
 - **Sealing a file with the key the OS holds for the app:** `safeStorageSeal(safeStorage)`, `obscuringSeal()`, `SealProvider`, `SafeStorageLike` in `src/main/utils/safe-storage-seal.ts`
 - **Proving a sealed file is the newest one (rollback and deletion):** `createKeyringAnchor(service, account)`, `AnchorStore`, `keyringAnchor()`, `noAnchor()` in `src/main/utils/keyring-anchor.ts`
 - **Writing a Claude session's origin record:** `setClaudeSessionOrigin()`, `mergeClaudeSessionOrigin()` in `src/main/storage/claude-session-origins.ts`
+- **Starring or unstarring a session from the renderer:** `persistSessionStarred(ref, starred)`, `persistTabStarred()` in `src/renderer/utils/starredSessions.ts`
 - **Which store holds a provider session's origin record:** `sessionOriginStoreFor()` in `src/shared/sessionOriginStore.ts`
 - **Recording or reading the User Journey:** `sanitizeJourneyUrl()`, `formatJourneyLine()`, `parseJourneyJsonl()` in `src/shared/userJourney.ts`; `appendJourneyEntry()` in `src/main/user-journey-manager.ts`; `recordJourney()` in `src/renderer/services/userJourney.ts`
 - **What happened around an agent, in time order (the timeline):** `readTimeline()` in `src/shared/maestro-lib/store/read-timeline.ts`; `selectTimelineEvents()`, `formatTimelineLine()`, `timelineFollowUps()` in `src/shared/timeline.ts`; `findHistoryEntries()` in `src/shared/maestro-lib/store/read-history.ts`
@@ -204,26 +189,29 @@ Keep rationale OUT of this list. `npm run docs:verify` fails when an index line 
 - **A `--since` / `--until` time the user typed (`30m`, `2h`, `1w`, ISO, epoch):** `parseTimeInput()`, `parseDurationInput()` in `src/shared/timeInput.ts`
 - **Serializing async work on one entity:** `createKeyedWriteQueue()` in `src/shared/keyedWriteQueue.ts` (main imports it via `src/main/utils/atomic-json-store.ts`)
 - **Capping stored tool output:** `compactToolOutput()`, `compactToolInput()`, `compactSessionToolOutputs()`, `compactLogToolOutputs()` in `src/shared/toolOutput.ts`
-- **Merging browser-deferred conversations:** `projectWebSession()`, `readDeferredContent()`, `mergeDeferredSessionContent()`, `keepHostTabLogs()` in `src/main/stores/deferred-session-content.ts`, over `mergeDeferredItems()`, `mergeDeferredLogs()` in `src/shared/deferredSessionContent.ts`
 - **Turning Live mode (the web interface) or Remote Control (its tunnel) on or off:** `getLiveModeController()`, `createLiveModeController()` in `src/main/web-server/live-mode.ts`; wire types in `src/shared/liveMode.ts`
+- **Whether a new quick tunnel's address works yet:** `waitForTunnelAddress(origin, { onPending, isCancelled })` in `src/main/web-server/tunnel-address.ts`
 - **Asking a renderer window a question from main (request, reply, timeout):** `requestFromRenderer(win, channel, { fallback, parse, timeoutMs, args })` in `src/main/web-server/callbacks/remoteRequest.ts`
-- **HTTP request from the main process:** `fetchWithTimeout()`, `isFetchTimeoutError()` in `src/main/utils/fetchWithTimeout.ts` (never a bare `fetch()`)
+- **HTTP request from the main process:** `fetchWithTimeout()`, `fetchWithBodyTimeout()`, `isFetchTimeoutError()`, `isFetchUnreachableError()` in `src/main/utils/fetchWithTimeout.ts` (never a bare `fetch()`)
+- **Sampling the main process's runtime to disk (opt-in, macOS):** `startMainRuntimeDiagnostics()` in `src/main/utils/main-runtime-diagnostics.ts`
 - **Async results cached by key for a window (in-flight shared, failures dropped):** `createTtlPromiseCache(ttlMs, keep?, { failureTtlMs }?)` in `src/main/utils/ttl-promise-cache.ts`
 - **A git query the UI polls in the background:** `execGitReadOnly()`, `isGitTimeout()`, `READ_ONLY_GIT_TIMEOUT_MS` in `src/main/utils/remote-git.ts`
-- **Snapshotting and restoring a working tree (checkpoints):** `createCheckpoint()`, `listCheckpoints()`, `restoreCheckpoint()`, `deleteCheckpoint()` in `src/main/git/checkpoints.ts`, over `src/shared/gitCheckpoints.ts`
 - **A ref or branch a caller hands to git:** `gitRefArgProblem()` in `src/shared/gitUtils.ts` (a caller's path goes after `--`)
 - **SSH remote lookup:** `getSshRemoteById()` in `src/main/stores/getters.ts`
+- **CPU and memory of a managed process, descendants included:** `sampleProcessUsage(pids)` in `src/main/process-manager/utils/processUsage.ts`
 - **Yielding to the event loop during long main-process work:** `yieldToEventLoop()` in `src/main/utils/concurrency.ts`
+- **Starting a worker thread or a Node child process from main (heap caps, the shared 4 GB cage):** `startWorkerThread()`, `forkNodeChild()` in `src/main/utils/worker-isolation.ts` (never a bare `new Worker()`)
 - **Capping how many async tasks run at once (a semaphore):** `ConcurrencyLimiter`, `mapWithConcurrency()` in `src/main/utils/concurrency.ts`
 - **Platform detection:** `isWindows()`, `isMacOS()`, `isLinux()` in `src/shared/platformDetection.ts`; renderer-only `isWindowsPlatform()` and siblings in `src/renderer/utils/platformUtils.ts` (never `process.platform` in the renderer)
+- **Whether the browser drawing the page is WebKit (Safari, every iOS browser):** `isWebKitEngine()` in `src/renderer/utils/platformUtils.ts`
+- **AppImage executable path:** `resolveAppImagePath()` in `src/main/utils/app-image.ts`
+- **Maestro protocol URL check (argv filtering and cold-start deep links):** `isMaestroDeepLinkUrl()`, `redactDeepLinkUrl()` in `src/shared/deep-link-urls.ts`
+- **Downloaded update kind (forward update vs rollback):** `resolveUpdateDownloadKind()` in `src/shared/updateRollback.ts`
 - **A chokidar watcher that only needs the top of a big tree:** `SHALLOW_WATCH_OPTIONS` in `src/main/utils/watcher-ignore.ts`
 - **Keeping a recursive watcher or scan out of dependency, build and cache trees:** `ignoreUnderRoot()` (`skipCacheTaggedDirs`), `isTaggedCacheDir()` in `src/main/utils/watcher-ignore.ts`; Cue globs use `cueGlobIgnored()` in `src/main/cue/cue-file-watcher.ts`
-- **Coalescing a burst of repeated Cue reports (queue overflow, per-event log lines):** `createCueDropCoalescer()` in `src/main/cue/cue-drop-coalescer.ts`
 - **Encore Feature flags and their defaults:** `ENCORE_FEATURE_DEFAULTS`, `resolveEncoreFeatures(raw)`, `isEncoreFeatureEnabled()`, `requireEncoreFeature()` in `src/shared/encoreFeatureDefaults.ts`; background services follow the flag via `createEncoreFeatureLifecycle()` in `src/main/encore-feature-lifecycle.ts`
 - **Whether a stored agent is live (a switched-off Pianola is dormant):** `filterLiveAgents()`, `isAgentDormant()` in `src/shared/agentVisibility.ts`; per process `getLiveSessions()` (main getters), `readLiveSessions()` (CLI storage), `useLiveSessions()` in `src/renderer/hooks/session/useLiveSessions.ts`
-- **A maestro-cli verb that belongs to an Encore Feature:** `encoreCommand()`, `requireEncore()`, `requireEncoreForOptions()` in `src/cli/utils/encore-gate.ts`
 - **Filing GitHub feedback (check gh, search, +1, submit):** `submitFeedbackConversation()`, `searchFeedbackIssues()` in `src/main/feedback/index.ts`
-- **Writing lifetime counters that must never go down:** `mergeUsagePeaks()` in `src/shared/usagePeaks.ts`, `mergeAutoRunStats()` in `src/shared/autoRunStatsMerge.ts`, enforced by `settings:set` in `src/main/ipc/handlers/persistence.ts`
 - **Launching Maestro from a Playwright spec on a throwaway data directory:** `isolatedLaunchEnv(dataDir)`, `FIRST_RUN_SEEN_SETTINGS` in `e2e/fixtures/isolation.ts` (also exported by `e2e/fixtures/electron-app.ts`; never redirect only `HOME`)
 
 #### Spawning and stopping agents (process, SSH, env, prompts)
@@ -232,9 +220,10 @@ Keep rationale OUT of this list. `npm run docs:verify` fails when an index line 
 - **maestro-lib as a library for a program outside this repository:** `MAESTRO_LIB_VERSION`, `planSessionTurn` in `src/shared/maestro-lib/index.ts`, built by `npm run build:maestro-lib` and documented in `docs/maestro-lib.md`
 - **Escaping for a Windows cmd.exe launch:** `escapeCmdArgs()` in `src/shared/maestro-lib/launch/windows-shell-escape.ts`, `windowsShellReason()`, `cmdShellArgProblem()`, `cmdShellArgsRefusal()` in `src/shared/maestro-lib/launch/windows-command.ts`
 - **Launching an agent (env layers, prompt delivery, SSH target):** `buildAgentLaunchPlan()` in `src/shared/maestro-lib/launch/launch-plan.ts` (env in `launch/env.ts`, prompt in `launch/prompt-delivery.ts`, SSH target in `launch/ssh-remote-resolver.ts`)
-- **Whether a prompt fits on the command line:** `promptExceedsArgvLimit()`, `windowsCommandLineLength()`, `windowsQuotedArgLength()`, `WINDOWS_PROMPT_ARGV_MAX_CHARS`, `POSIX_PROMPT_ARGV_MAX_BYTES` in `src/shared/maestro-lib/launch/prompt-delivery.ts` (Windows: as libuv quotes it; POSIX: UTF-8 bytes)
+- **Whether a prompt fits on the command line, or must stay off it:** `promptGoesOverStdin()`, `promptExceedsArgvLimit()`, `windowsCommandLineLength()`, `windowsQuotedArgLength()`, `WINDOWS_PROMPT_ARGV_MAX_CHARS`, `POSIX_PROMPT_ARGV_MAX_BYTES` in `src/shared/maestro-lib/launch/prompt-delivery.ts`
 - **Writing a prompt to a CLI's stdin (raw text or a message envelope):** `encodeStdinPrompt()` in `src/shared/maestro-lib/launch/prompt-delivery.ts`, over a definition's `stdinPromptArgs` / `stdinPromptEncoder`
 - **Pre-answering a provider's folder-trust question:** `folderTrustEnv()`, `ensureFolderTrust()`, `buildRemoteFolderTrustLine()`, `applyFolderTrustFile()` in `src/shared/maestro-lib/launch/folder-trust.ts`
+- **Answering a Claude TUI startup dialog (harness rules, built-in and downloaded):** `BUILT_IN_HARNESS_RULES`, `mergeHarnessRules()`, `verifyHarnessRulesPack()`, `resolveHarnessRules()`, `harnessRulesSpawnEnv()` in `src/shared/harness-rules/`; `readDialogSelection()` in `src/maestro-p/dialog-shape.ts`
 - **Joining a provider's partial text into an answer:** `streamsTokenDeltaText()` in `src/shared/agentConstants.ts`
 - **Which partial text is a thinking chunk:** `partialTextRoute(provider, isReasoning)` in `src/shared/maestro-lib/turns/turn-events.ts`
 - **Starting, streaming, stopping and resuming an agent turn:** `startTurn()` in `src/shared/maestro-lib/run/start-turn.ts`, `runTurn()` / `runToCompletion()` in `src/shared/maestro-lib/run/run-to-completion.ts`, `planSessionTurn()` in `src/shared/maestro-lib/run/session.ts`
@@ -244,72 +233,25 @@ Keep rationale OUT of this list. `npm run docs:verify` fails when an index line 
 - **The host seams of the Grok ACP route (digest, effect authority):** `sha256Hex()`, `grokInstallationId()`, `GrokEffectAuthority`, `grokEffectGranted()` in `src/shared/maestro-lib/grok/host-seams.ts`
 - **Running a provider probe (bounded, cancellable, Grok refused):** `runProviderProbe()`, `ProviderProbeRefusedError` in `src/main/agents/grok-probe.ts`
 - **Logging a spawn or SSH failure without leaking its message:** `redactedErrorFields(error)` in `src/shared/processErrors.ts`
+- **A Claude SDK result flagged `is_error` after a denied tool call (an answer, not a failure):** `isAnswerFlaggedForDenial()`, `clearDenialErrorFlag()` in `src/shared/maestro-lib/providers/claude-sdk-result.ts`
 - **Timing out a supervised agent process:** `createIdleWatchdog()` in `src/main/utils/idle-watchdog.ts`, events in `src/main/utils/agent-liveness.ts` (the budget is silence, not wall clock)
+- **A liveness budget that must not count system sleep:** `createAwakeClock()`, `AwakeClock.awakeSince()`, `AwakeClock.setTimeout()` in `src/shared/awakeClock.ts`
 - **A one-shot answer from a cheap model (no tab, no tools):** `window.maestro.context.groomContext()` with `cheapTurn` / `readOnly` / `disableTools` / `timeoutMs`, over `groomContext()` in `src/main/utils/context-groomer.ts`
 - **Whether a working directory can be spawned into:** `unusableCwdReason(cwd)`, `unusableDirectoryReason(dir, label)` in `src/main/process-manager/utils/spawnCwd.ts`
 - **Which binary an agent's turn runs (its own custom path first):** `resolveAgentBinary()` in `src/shared/maestro-lib/launch/agent-binary.ts`
 - **Whether an agent is working right now (main process):** `isAgentBusy()`, `isAiTabProcessActive()` in `src/main/utils/agent-busy.ts` (never the persisted `state`)
 - **Shell escape:** `shellEscape()`, `shellEscapeArgs()`, `shellEscapeForDoubleQuotes()` in `src/main/utils/shell-escape.ts`
-- **Resuming a provider session a background synopsis may still hold:** `awaitSynopsisWriters()` in `src/main/process-manager/utils/synopsisWriterGate.ts` (already called by `process:spawn`; no per-send-path busy check)
+- **Resuming a provider session a background synopsis may still hold:** `awaitSynopsisWriters()` in `src/main/process-manager/utils/synopsisWriterGate.ts`
 - **A path handed to a REMOTE shell (`cd`, `ls`, `stat` over SSH):** `shellEscapeRemotePath()` in `src/main/utils/shell-escape.ts` (`shellEscape()` stops `~` from expanding)
 - **Template variables in a shell command:** `substituteShellTemplateVariables()`, `ShellTemplateError` in `src/shared/shellTemplateVariables.ts`
 - **SSH connection options (`ssh -o`):** `resolveSshOptions()`, `buildSshOptionArgs()`, `validateSshOption()` in `src/shared/sshOptions.ts`
 - **A one-shot SSH command that must find a binary the user installed:** `wrapRemoteCommandWithPath()` in `src/shared/maestro-lib/launch/ssh-command-builder.ts`
-- **Finding the `maestro-cli host` on an SSH remote (Federation):** `discoverRemoteHost()`, `startRemoteHost()`, `buildRemoteMaestroCliScript()`, `buildRemoteScriptArgs()` in `src/shared/maestro-lib/client/remote-discovery.ts`
-- **Forwarding a Federation remote's host to the laptop:** `getSshForwardManager().acquire(remote)`, `SshForwardLease.setBackoffCeiling()`, `buildSshForwardMasterArgs()`, `buildSshMuxArgs()`, `buildSshForwardArgs()` in `src/shared/maestro-lib/client/ssh-forward.ts`
-- **Which env vars a Federation lift sends:** `planLiftEnv()`, `providerSessionDirSelector()`, `liftSessionDirProblem()` in `src/shared/maestro-lib/agents/lift-env.ts`
-- **A lifted agent's pointer and send refusal (Federation):** `readLiftedTo()`, `hostedPointer()`, `liftedSendRefusal()`, `liftedAgentRef()`, `liftedOwnerOfProcess()`, `peerAgentRef()` in `src/shared/maestro-lib/agents/lift-pointer.ts`
-- **Planning a Federation lift (refusals, payload, plan):** `liftRefusal()`, `planAgentLift()`, `liftRemoteCwd()`, `liftedAutoRunFolder()`, `liftSshRemoteId()`, `LiftPlanStay` in `src/shared/maestro-lib/agents/lift-plan.ts`; `liftBusyReason()` in `src/shared/maestro-lib/agents/lift-pointer.ts`
-- **Importing a lifted agent on a host (headless or desktop, `import_agent`):** `planAgentImport()` in `src/shared/maestro-lib/agents/import-plan.ts`; `importAgentIntoDesktop()` in `src/main/federation/import-agent.ts`; `importInputFromMessage()` in `src/shared/maestro-lib/runtime/server-requests.ts`
-- **Running a Federation lift (CLI and desktop Move to Host):** `runLift()`, `formatLiftPlan()`, `LiftRunError`, `providerEnvVarsOf()` in `src/shared/maestro-lib/agents/lift-run.ts`; `liftAgentFromDesktop()` in `src/main/federation/lift.ts`
-- **Moving a hosted agent back from its host (CLI and desktop Move Back from Host):** `runReturnFromHost()`, `withReturnedFromHost()`, `readReturnedFromHost()` in `src/shared/maestro-lib/agents/lift-return.ts`; `returnAgentFromDesktop()` in `src/main/federation/lift.ts`
-- **A held queued message across Move to Host and Move Back (`import-held`):** `HOST_CAPABILITIES`, `HostCapability` in `src/shared/maestro-lib/client/types.ts`; `ReturnedHeldItem`, `ReturnedFromHost.heldQueue` in `src/shared/maestro-lib/agents/lift-return-record.ts`
-- **Replacing the copy an earlier Move Back left on a host (Federation):** `staleCopyMismatch()` in `src/shared/maestro-lib/agents/import-plan.ts`; `keepDivergentHostTabs()`, `HostTabMerge` in `src/shared/maestro-lib/agents/lift-run.ts`; `formatHostTabMerge()` in `src/shared/maestro-lib/agents/lift-plan.ts`
-- **Whether one transcript holds another (two copies of one tab):** `transcriptContains()`, `containingTranscript()`, `furtherTranscript()`, `conversationTurns()`, `TranscriptMatchOptions` in `src/shared/maestro-lib/agents/lift-return-record.ts`
 - **Removing an agent (busy check, its files, a peer's agent):** `runningTurnWhere()` in `src/shared/maestro-lib/agents/lift-pointer.ts`; `removeAgentFiles()` in `src/shared/maestro-lib/agents/removal-files.ts`; `removeAgent()` in `src/cli/commands/remove-agent.ts`
-- **Keeping a hosted agent's settings on its host (Federation):** `planLiftedSettingsSync()`, `liftFollowUpPatch()` in `src/shared/maestro-lib/agents/lift-settings-sync.ts`; `startLiftedAgentSettingsSync()` in `src/renderer/services/liftedAgentSettingsSync.ts`
-- **A `peer:agent` target on the CLI (Federation):** `routeAgentTarget()`, `resolvePeerAgent()`, `withPeerAgent()`, `connectPeer()`, `listHostAgents()`, `listFederationPeers()`, `findPeerRemote()`, `peerIdFor()`, `watchPeerConnection()`, `liftedPeerTarget()`, `hostCallError()` in `src/cli/services/peer-resolver.ts`
-- **Connecting to a Federation peer's host (CLI and desktop):** `connectPeerClient()`, `federationPeersOf()`, `peerIdFor()`, `peerForwardError()`, `watchPeerConnection()`, `PeerConnectError` in `src/shared/maestro-lib/client/peer-connection.ts`
-- **Driving a Federation peer's agent (CLI and desktop):** `runPeerAgentAction()`, `parsePeerAgentAction()` in `src/shared/maestro-lib/client/peer-actions.ts`; `PeerMirrorService.act()` in `src/main/federation/`
-- **Mirroring a Federation peer in memory (desktop):** `applyPeerEvent()`, `mirrorKey()`, `replacePeerAgents()` in `src/shared/maestro-lib/client/peer-mirror.ts`; `foldLiveTurn()`, `coalesceTurnEvents()` in `src/shared/maestro-lib/client/live-turn.ts`; `getPeerMirrorService()` in `src/main/federation/index.ts`
-- **How often the peer mirror redials a host that is down:** `MIRROR_IDLE_REDIAL_MAX_MS` in `src/main/federation/peer-mirror-service.ts`; `noteHostedAgentsChanged()` in `src/main/federation/index.ts`; `withHostedAgentsNote()` in `src/main/ipc/bootstrap/sessions-persisted.ts`
-- **The peer mirror's History cache (a host announcing a History write, merged pushes):** `MIRROR_UNANNOUNCED_HISTORY_TTL_MS` in `src/main/federation/peer-mirror-service.ts`; `MIRROR_HISTORY_PUSH_MERGE_MS` in `src/shared/maestro-lib/client/peer-mirror.ts`
-- **How an item left a host's queue (started or removed):** `queueExitOf()` in `src/shared/maestro-lib/client/peer-mirror.ts`; `desktopQueueChanges()`, `toQueuedItemSnapshot()` in `src/shared/queueSnapshot.ts`; `broadcastDesktopQueueChanges()` in `src/main/web-server/queue-change-broadcast.ts`
-- **A desktop host's queue frames as changes (a sequence, a client capability):** `QUEUE_CHANGES_QUERY_PARAM`, `QueueChangesFrame` in `src/shared/queueSnapshot.ts`; `queueChangesSeq()`, `queueChangesSeqs()`, `recordFramedQueue()`, `forgetFramedQueue()` in `src/main/web-server/queue-change-frames.ts`
-- **Installing maestro-cli on an SSH remote (Federation):** `setupRemoteHost()`, `installRemoteCli()`, `resolveLocalCliBundle()` in `src/shared/maestro-lib/client/remote-install.ts`; `setupHostFromDesktop()` in `src/main/federation/setup-host.ts`
-- **Whether a remote's Maestro can run hosted agents (version skew, minimum):** `buildRemoteHostStatusReport()`, `hostedAgentSupportFor()`, `remoteVersionSkew()`, `MIN_HOSTED_AGENT_HOST_VERSION` in `src/shared/maestro-lib/client/remote-host-status.ts`; `hostStatusFromDesktop()` in `src/main/federation/host-status.ts`
-- **Keeping a Federation host running across reboots (service):** `installRemoteService()`, `buildRemoteServiceScript()`, `describeRemoteService()` in `src/shared/maestro-lib/client/remote-service.ts`
-- **Stopping or removing a Federation host on an SSH remote:** `stopRemoteHost()`, `surveyRemoteHost()` in `src/shared/maestro-lib/client/remote-uninstall.ts`
-- **Automatic Federation (keep hosts, install, move SSH agents):** `AutoFederationCoordinator` in `src/main/federation/auto-federation.ts`; `useFederationAutoStore` in `src/renderer/stores/federationAutoStore.ts`; types in `src/shared/federationAuto.ts`
-- **Whether an SSH remote takes part in Federation:** `isFederationRemote()`, `federationFieldFor()` in `src/shared/federationRemote.ts`
-- **How a local agent stands with Federation (badge, Move to Host):** `agentFederationStatus()`, `canMoveToHost()`, `isPeerFederated()` in `src/renderer/utils/peerMirrorView.ts`; `<AgentModePill>` in `src/renderer/components/SessionList/AgentModePill.tsx`
 - **The words for an agent's mode (Local / Remote / Hosted):** `AGENT_MODE_LABELS`, `agentModePillLabel()`, `agentModeKind()` in `src/renderer/utils/agentModeLabels.ts`
-- **Which hosted agents the Left Bar shows, and adding one:** `liftedAgentKeys()`, `findLiftedAgent()` in `src/shared/maestro-lib/agents/lift-pointer.ts`; `listHostedAgents()`, `addHostedAgent()`, `resolveHostAgentRef()` in `src/renderer/services/hostedAgents.ts`
-- **A hosted agent drawn as its own Left Bar record (renderer):** `projectHostedSession()` in `src/renderer/utils/hostedSession.ts`; `startHostedAgentSync()` in `src/renderer/services/hostedAgentSync.ts`; `sendHostedTurn()`, `interruptHostedTurn()`, `openHostedTab()` in `src/renderer/services/hostedTurns.ts`
-- **Merging a host's transcript into a hosted tab (rows keep their objects):** `mergeHostedLogs()` in `src/renderer/utils/hostedSession.ts`; `MirrorTranscriptSlot.carryoverVersion` in `src/renderer/stores/peerMirrorStore.ts`; `LogEntry.rowKey` in `src/renderer/types/index.ts`
-- **Keeping a closed hosted tab closed while its host catches up:** `closingHostTabIds()`, `closeHostedTab()` in `src/renderer/services/hostedTurns.ts`, fed to `projectHostedSession()` as `closing`
-- **A tab opened while its host is down, made on the host later:** `openHostedTabOrHere()`, `createPendingHostTabs()`, `pruneHostedTabBooks()` in `src/renderer/services/hostedTurns.ts`; `readRequestedTabId()` in `src/shared/maestro-lib/client/types.ts`; `retargetLeafTab()` in `src/renderer/utils/panelLayout.ts`
-- **A turn queued on this machine for a hosted agent:** `handQueuedItemToHost()`, `sendTakenItemToHost()`, `isQueuedItemForHost()`, `queuedItemHostSend()`, `queuedItemHostOverrides()` in `src/renderer/services/hostedQueuedTurn.ts`; `ExecuteCommandQueued` in `src/main/web-server/types.ts`
-- **A hosted tab's line (later messages wait while a turn or a consult is on its way to the host):** `holdHostedTabLine()`, `releaseHostedTabLine()`, `hostedTabHoldsLine()`, `onHostedTabLineChanged()` in `src/renderer/utils/hostedTabLine.ts`; `hostedTabHasLocalLine()` in `src/renderer/services/hostedQueuedTurn.ts`
 - **The hand-over gap (a queued message that waits for its tab alone, and Stop in it):** `handOverItem()`, `HAND_OVER_MAX_MS`, `ExecutionQueue.handOver()`, `ExecutionQueue.interruptNext()` in `src/shared/maestro-lib/turns/queue.ts`
-- **Drawing a hosted tab busy through a hand-over:** `hostQueueHandOver()`, `UNNAMED_HAND_OVER_MS` in `src/renderer/utils/hostedSession.ts`; `hostedTabsHandingOver()`, `hostHandOverClock()`, `nextHostHandOverDeadline()`, `pruneHostHandOvers()` in `src/renderer/utils/hostedTabLine.ts`
-- **A message kept for a host that could not take it (auto-retry):** `keepTurnForHost()` in `src/renderer/services/hostedQueuedTurn.ts`; `outageCauseOf()`, `wouldAutoRetry()`, `settleRetryOnHost()`, `notOnHostText()`, `retryConnectionOutagesNow()` in `src/renderer/stores/retryStore.ts`
-- **The bubble of a message kept for a host (drawn once):** `keptForHostText()` in `src/renderer/services/hostedQueuedTurn.ts`; `HOST_COPY_CLOCK_SKEW_MS` in `src/renderer/utils/hostedSession.ts`; `LogEntry.keptForHost`, `QueuedItem.keptEntryId` in `src/renderer/types/index.ts`
-- **A hosted turn cut by a lost link to its host:** `hostLinkLostError()`, `noteHostedTurnsCut()`, `settleCutHostedTurns()`, `endHostedTurnsHere()`, `cutTurnUndecided()`, `pruneHostedLinkLoss()` in `src/renderer/services/hostedLinkLoss.ts`; `hostLinkNoteId()` in `src/renderer/utils/hostedSession.ts`
-- **Whether a kept message already ran on its host:** `cutTurnFate()` in `src/renderer/services/hostedLinkLoss.ts`; `userEntryAnswered()`, `turnEndedAfter()`, `isSameUserEntry()`, `turnEntryIdFor()` in `src/shared/maestro-lib/agents/rules.ts`; `invokeAsBridge()` in `src/main/web-server/handlers/bridgeHandlers.ts`
 - **The end mark of a turn, and reading a turn's fate from its transcript:** `markTurnEnded()`, `turnFateAfter()`, `userEntryFate()`, `tabRunsUserEntry()`, `TurnFate` in `src/shared/maestro-lib/agents/rules.ts`
 - **Where a turn begins and ends in a transcript (a queued steer's own turn):** `userTurnSpan()`, `isUserTurnStart()` in `src/shared/maestro-lib/agents/rules.ts`; `isSteerBubbleState()` in `src/shared/chatSteering.ts`
-- **An errored hosted turn, and who owns its retry:** `hostRetriesTurn()`, `hostRetryCardStands()` in `src/shared/maestro-lib/agents/rules.ts`; `HOST_RETRIES_TEXT`, `HOST_TURN_ERRORED_TEXT`, `hostSettledText()`, `heldOnHostOf()` in `src/renderer/stores/retryStore.ts`
-- **A host tab's pending-retry report (a desktop host's own Agent Resilience):** `noteAiTabRetryPending()`, `isAiTabRetryPending()`, `forgetAiTabRetryState()` in `src/main/utils/ai-tab-retry-state.ts`; `AITabRecord.retryPending` in `src/shared/maestro-lib/store/records.ts`
 - **Raising an agent error with no process behind it (the retry card follows):** `raiseAgentError()`, `wouldRecoverError()`, `RaisedErrorRetry`, `AgentErrorSurfacer` in `src/renderer/stores/retryStore.ts`
-- **Whether a host's report is current after a reconnect:** `hostReportIsCurrent()` in `src/shared/maestro-lib/client/peer-mirror.ts`; `requestPeerReport()` in `src/renderer/services/peerMirror.ts`; `HOST_REPORT_REQUEST_MS` in `src/renderer/services/hostedLinkLoss.ts`
-- **Whether a provider launch for a hosted agent may start on this machine:** `checkHostedAgentLaunch()` in `src/main/utils/hosted-launch-guard.ts`; `HOSTED_STATELESS_HELPERS`, `statelessHelperOfProcess()`, `hostedLaunchVerdict()` in `src/shared/maestro-lib/agents/hosted-launch.ts`
-- **Consulting a hosted agent on its host:** `askMirrorConsult()` in `src/renderer/services/peerMirror.ts`; `RemoteAskerContext`, `parseWireTranscript()`, `buildRemoteAskerKey()`, `parseWireAskerKey()` in `src/shared/crossAgentTypes.ts`; `cancelHostedConsults()` in `src/renderer/hooks/agent/useCrossAgentDispatch.ts`
-- **A completion callback for a turn dispatched to a hosted agent (`--notify-on-complete`):** `feedHostedTurnToDispatchCallbacks()` in `src/main/dispatch-callbacks/hosted-turn-feed.ts`
-- **A save on a hosted agent that waits for its host and answers the reason (no toast):** `saveQueuedItemEdit()` in `src/renderer/services/queuedPrompt.ts`; `renameHostedTabSettled()` in `src/renderer/services/hostedTurns.ts`; `actOnMirroredAgentQuietly()` in `src/renderer/services/peerMirror.ts`
-- **A hosted agent's History with this machine's Cue runs:** `withHostedCueRuns()`, `hostedCueScopeAgents()` in `src/main/utils/cue-history-merge.ts`
-- **The peer mirror's store and record adapters (renderer):** `usePeerMirrorStore`, `reducePeerMirrorPush()` in `src/renderer/stores/peerMirrorStore.ts`; `mirrorTab()`, `mirrorLogEntry()`, `mirrorUsageStats()` in `src/renderer/utils/peerMirrorView.ts`
-- **A loopback port for an SSH local forward:** `availableLocalPort()`, `waitForLocalPort()` in `src/shared/maestro-lib/client/local-port.ts`
 - **Building or delivering the Maestro system prompt:** `assembleMaestroSystemPrompt()` in `src/shared/maestroSystemPrompt.ts`; `applySystemPromptDelivery()` in `src/main/utils/system-prompt-delivery.ts`; `buildMaestroSystemPromptForSession()` in `src/main/utils/maestro-system-prompt.ts`
 - **Expanding `{{INCLUDE:name}}` in a prompt:** `resolvePromptIncludes()`, `findPromptIncludeNames()` in `src/shared/promptIncludes.ts`
 - **The system-prompt envelope for a provider with no `--append-system-prompt`:** `embedSystemPromptInPrompt()`, `stripEmbeddedSystemPrompt()`, `hasEmbeddedSystemPrompt()` in `src/shared/embeddedSystemPrompt.ts` (a wire format; never template it inline)
@@ -321,6 +263,7 @@ Keep rationale OUT of this list. `npm run docs:verify` fails when an index line 
 - **Masking every value of an env record (a support package, a log line):** `maskEnvVarValues(vars)`, `maskEnvRecords(value, key?)`, `isEnvRecord(key, value)` in `src/shared/agentEnvironment.ts`, used by `src/main/debug-package/collectors/settings.ts` and `src/main/ipc/handlers/agents.ts`
 - **Suggesting an env-var NAME:** `suggestEnvVarKeys()`, `PROVIDER_ENV_VAR_SUGGESTIONS`, `withBlankEnvVarRow()` in `src/shared/envVarCatalog.ts`, rendered by `<EnvVarKeyInput>` in `src/renderer/components/shared/EnvVarKeyInput.tsx`
 - **`.env` text for an env-var editor (Advanced mode):** `parseDotEnv()`, `serializeDotEnv()`, `envVarRecordsFingerprint()`, `validateEnvVarEntry()` in `src/shared/dotEnv.ts`, drawn by `<EnvVarsDotEnvInput>` / `<EnvVarsModeToggle>` in `src/renderer/components/shared/EnvVarsDotEnvInput.tsx`
+- **The prompt of a message, sent at once, queued or dispatched (desktop):** `takeTurnPrompt()` in `src/renderer/services/turnPrompt.ts`
 - **Assembling the prompt, arguments and launch request of a chat turn:** `assembleTurn()` in `src/shared/maestro-lib/turns/assemble.ts`
 - **Running a chat turn with no desktop (send, queue, stop, per-tab events):** `createRuntimeTurns()`, `MAX_WAITING_TURNS_PER_AGENT` in `src/shared/maestro-lib/runtime/turns.ts`; `installedMaestroPCandidates()` in `src/shared/maestro-lib/runtime/turn-options.ts`
 - **Steering a turn on this machine or a headless host (the local steering socket):** `steeringSocketPathFor()`, `steerOverSocket()`, `steeringTooLongResult()` in `src/shared/chatSteeringSocket.ts`; `createRuntimeSteering()`, `runtimeSteerBlockedReason()` in `src/shared/maestro-lib/runtime/steering.ts`
@@ -334,9 +277,12 @@ Keep rationale OUT of this list. `npm run docs:verify` fails when an index line 
 - **Native Pianola question cores:** `extractQuestionCores()` in `src/shared/pianola/pianola-awaiting-detector.ts`
 
 - **Claude Code's memory folder for a project:** `resolveClaudeMemoryPath()`, `discoverClaudeMemoryRoot()` in `src/shared/maestro-lib/translation/memory.ts`, `resolveConfigDirKeyFromEnv()` in `src/shared/maestro-lib/launch/interactive-mode.ts`
-- **Discovering installed Codex skills:** `discoverCodexSkills()` in `src/main/agents/codex-skills.ts`
+- **Which Hermes home (profile) an agent runs in:** `resolveHermesHome()`, `scanHermesProfileFlag()` in `src/shared/maestro-lib/providers/hermes-home.ts`
 - **Discovering a project's Claude Code skills:** `discoverClaudeSkills()` in `src/shared/maestro-lib/agents/claude-skills.ts`
 - **Agent display name:** `getAgentDisplayName()` in `src/shared/agentMetadata.ts`
+- **Whether a recorded pid is still that process (PID reuse):** `probeProcess(identity)`, `currentProcessIdentity()` in `src/shared/processIdentity.ts`
+- **A small JSON file several processes rewrite (CLI + desktop):** `withFileLockSync(lockPath, fn)`, `atomicWriteFileSync()`, `isTransientFsError()`, `isWindowsBusyRefusal()` in `src/shared/crossProcessLock.ts`
+- **Switching the account an agent runs as:** `accountSwitchBlocker()`, `buildSwitchableAccounts()`, `accountSwitchEnv()` in `src/shared/providerAccountSwitch.ts`; `switchAgentAccount()` in `src/renderer/services/agentAccountSwitch.ts`; `carryProviderSession()` in `src/main/agents/provider-account-switch.ts`
 - **Two-letter labels for a set of agents:** `buildAgentInitials(agents)`, `agentInitialCandidates(name)` in `src/shared/agentInitials.ts`
 - **Installing a missing provider CLI / telling "not installed" from "crashed":** `getAgentInstallInfo()`, `getAgentInstallCommand()`, `classifyMissingBinary()`, `classifyAgentErrorMissingBinary()`, `agentNotInstalledMessage()`, `agentCliLabel()` in `src/shared/agentInstall.ts`
 - **Detecting or installing an agent's CLI where the agent runs:** `useRemoteAgentDetection()` in `src/renderer/hooks/agent/useRemoteAgentDetection.ts`; `agentInstallPlatform()` in `src/shared/agentInstall.ts`; `loginTerminalSshConfig(session)` in `src/renderer/components/LoginTerminal.tsx`
@@ -346,25 +292,22 @@ Keep rationale OUT of this list. `npm run docs:verify` fails when an index line 
 - **Which provider account an agent runs as:** `resolveAgentProfile()`, `resolveAgentAccountKey()`, `effectiveAgentCustomEnvVars()`, `resolveAgentBillingCredential()`, `isImplicitDefaultProfile()` in `src/shared/providerProfiles.ts`; `useProviderProfiles()` in `src/renderer/hooks/stats/useProviderProfiles.ts`
 - **Naming an agent's provider account on a surface about that one agent:** `profileAccountShortLabel()`, `isImplicitDefaultProfile()` in `src/shared/providerProfiles.ts`
 - **An agent's model list, and refreshing it:** `discoverAgentModels()` in `src/main/agents/model-discovery.ts`; `refreshModels()` on `useAgentModelEffortOptions()`; `MODELS_REFRESHED_CHANNEL` in `src/shared/agentModelsRefresh.ts`
-- **Antigravity models and per-model efforts:** `parseAntigravityModelList()`, `resolveAntigravitySelection()`, `resolveAntigravityModelEffortArgs()`, `readAntigravityModelEffortArgs()`, `antigravitySdkSelection()` in `src/shared/antigravityModels.ts`
+- **Which provider CLIs are detected, and re-checking:** `detectProviders()`, `refreshProviders()` in `src/main/agents/provider-detection.ts`; rows via `toDetectedProviderRows()` in `src/shared/detectedProviders.ts`
 - **Which account dirs exist for a provider (main):** `getProviderAccountDirs(toolType, options?)` in `src/main/agents/provider-account-dirs.ts`
-- **Which account dir an agent runs under:** `resolveAgentAccountDir()` in `src/shared/agentAccountDir.ts` (store-reading wrapper in `src/main/agents/provider-account-dirs.ts`)
+- **Keeping a user's OpenCode deny rules over Maestro's auto-approve:** `withOpenCodeUserDenyRules()` in `src/main/agents/opencode-config.ts`; `composeOpencodeAutoApproveConfig()`, `collectOpencodeDenyRules()`, `OPENCODE_AUTO_APPROVE_CONFIG_CONTENT` in `src/shared/opencodePermissions.ts`
+- **OpenCode config paths and JSONC (`opencode.json` / `opencode.jsonc`):** `withOpenCodeJsoncVariants()`, `stripJsonc()` in `src/main/agents/opencode-config.ts`
+- **Which account dir an agent runs under:** `resolveAgentAccountDir()`, `resolveAgentEnvValue()` in `src/shared/agentAccountDir.ts` (store-reading wrappers in `src/main/agents/provider-account-dirs.ts`)
 - **Naming the account a login acts on:** `<AccountPill>`, `ghAccountLabel()` in `src/renderer/components/ui/AccountPill.tsx`; `parseGhActiveAccount()` in `src/main/utils/ghErrors.ts`
 - **Whether a login flow can fix an auth failure:** `classifyCredentialKind()`, `credentialKindBlocksLogin()`, `providerAuthKey()` in `src/shared/providerAuthIdentity.ts`
 - **Typing a login command into a shell:** `formatAgentLoginCommand()`, `loginShellSyntaxFor()` in `src/shared/agentMetadata.ts`
-- **Reading a Codex account's credentials off disk:** `readCodexAuth()`, `codexAuthHeaders()`, `extractEmailFromJwt()` in `src/main/agents/codex-auth.ts`
-- **Codex rate-limit reset credits:** spend rules (`describeCreditSpend()`) in `src/shared/codexResetCredits.ts`, primitives in `src/main/agents/codex-reset-credits.ts`, state in `src/renderer/stores/codexResetCreditsStore.ts`, automation in `src/renderer/services/codexAutoReset.ts`
-- **Keeping a plan account on the Usage Dashboard after its agents leave:** `rememberQuotaAccounts()`, `pruneMissingQuotaAccounts()` in `src/main/stores/quotaAccountsStore.ts`; `partitionSnapshotsByAge()` in `src/main/stores/usageSnapshotRetention.ts`
 - **Which provider generates a synopsis:** `synopsisProviderChoice()`, `pickFirstAvailableProvider()` in `src/shared/directorNotesProvider.ts`; `resolveSynopsisProvider()` in `src/main/utils/director-notes-provider.ts`
-- **Parsing a Codex assistant directive:** `parseCodexDirective()`, `findCodexDirectives()`, `KNOWN_CODEX_DIRECTIVES` in `src/shared/codexDirectives.ts`; U+E200 content references via `findCodexContentReferences()`, `KNOWN_CODEX_CONTENT_REFERENCES`
-- **Rendering a Codex `visualize` reference inline:** `loadCodexVisualization()` in `src/main/codex-visualization.ts`, drawn by `CodexVisualizationFrame` in `src/renderer/components/Markdown/components/CodexVisualizationFrame.tsx`
-- **Acting on a clicked Codex followup chip:** `requestCodexFollowup()`, `resolveCodexFollowup()`, `codexDirectivesLiveForSource()` in `src/renderer/services/codexFollowup.ts`, drawn by `FollowupChip`
-- **Changing an agent's provider:** `switchAgentProvider()`, `switchTabProvider()`, `resolveTurnProvider()` in `src/shared/maestro-lib/agents/providerSwap.ts`
+- **Changing an agent's provider:** `switchAgentProvider()`, `switchTabProvider()`, `resolveTurnProvider()` in `src/shared/maestro-lib/agents/providerSwap.ts`; `swapProviderOverrides()` in `src/shared/maestro-lib/agents/providerOverrides.ts`
+- **A Claude cyber-safeguard refusal and the account's Cyber Verification Program (CVP) status:** `parseClaudeCyberRefusal()`, `describeClaudeCyberRefusal()` in `src/shared/claudeCyberRefusal.ts`, shown through the optional `AgentOutputParser.extractNotice()` hook.
 
 #### Agents (renderer state and navigation)
 
 - **Resolving a newly created agent for a desktop command:** `resolveDesktopAgentId()` in `src/cli/services/session-command.ts`
-- **Bridge transport errors and readiness:** `BridgeTransportError`, `isBridgeTransportError()`, `isExpectedBridgeError()`, `isBridgeTransportReady()`, `WEB_BRIDGE_STATE_EVENT` in `src/shared/bridgeError.ts`
+- **Bridge transport errors and readiness:** `BridgeTransportError`, `isBridgeTransportError()`, `isExpectedBridgeError()`, `isBridgeTransportReady()`, `isBridgeNotSentError()`, `waitForBridgeTransportReady()`, `WEB_BRIDGE_STATE_EVENT` in `src/shared/bridgeError.ts`
 - **Rebasing unsaved session changes during recovery:** `rebasePendingSessionChanges()`, `SESSION_PERSISTENCE_BASELINE_EVENT`, `SessionPersistenceBaseline` in `src/renderer/hooks/utils/useDebouncedPersistence.ts`
 - **The record a new agent starts as:** `buildNewAgentRecord(input)`, `newAgentClaudeInteractive(toolType)` in `src/shared/newAgentRecord.ts`
 - **What a duplicated agent inherits:** `buildDuplicateAgentInput(source, overrides?)`, `defaultDuplicateAgentName()`, `duplicateAgentBlocker()` in `src/shared/newAgentRecord.ts`
@@ -380,8 +323,9 @@ Keep rationale OUT of this list. `npm run docs:verify` fails when an index line 
 - **Per-agent git actions:** `useGitAgentActions(session)` in `src/renderer/hooks/git/useGitAgentActions.ts`
 - **Whether a PR is being opened right now:** `usePRCreationActive()`, `startPRCreation()` in `src/renderer/stores/prCreationStore.ts`
 - **Taking the user to an agent:** `jumpToAgent()`, `revealAgentInSidebar()`, `openAgentSettings()` in `src/renderer/services/agentNavigation.ts`
-- **Whether an agent is drawn in the Left Bar:** `sessionMatchesFilter()`, `passesUnreadFilter()`, `passesHiddenGroupFilter()` in `src/renderer/utils/sidebarMembership.ts`; attention via `sessionNeedsAttention()` in `src/renderer/utils/sessionAttention.ts`
+- **Whether an agent is drawn in the Left Bar:** `sessionMatchesFilter()`, `passesUnreadFilter()`, `passesHiddenGroupFilter()`, `starredSectionPassesUnreadFilter()` in `src/renderer/utils/sidebarMembership.ts`; attention via `sessionNeedsAttention()` in `src/renderer/utils/sessionAttention.ts`
 - **Listing agents in the Left Bar's order:** `leftBarAgentOrder()`, `orderLeftBarGroups()` in `src/renderer/utils/leftBarOrder.ts`
+- **The rows of a folded worktree parent, put back in place:** `withFoldedWorktreeChildren()` in `src/renderer/utils/sidebarRowOrder.ts`
 - **Whether an agent is answering a consult right now:** `useSessionIsBeingConsulted(sessionId)`, `useConsultedSessionIds()` in `src/renderer/stores/crossAgentInFlightStore.ts`
 - **Dismissing a drawer after the user picks something in it:** `closeLeftSidebarForNavigation()`, `closeRightPanelForNavigation()` in `src/renderer/stores/uiStore.ts` (call at the tap, never from an effect)
 - **Which agents own an Opt+Cmd+# slot:** `buildSessionJumpSlotMap(visibleSessions)`, `sessionJumpShortcut(digit)` in `src/renderer/utils/sessionJumpSlots.ts`
@@ -399,7 +343,8 @@ Keep rationale OUT of this list. `npm run docs:verify` fails when an index line 
 - **Any CLI verb that can move the Maestro view:** `resolveBackgroundFlag()` (CLI) / `readBackgroundField()` (handler) in `src/shared/focusPlacement.ts` (never `message.background !== false`)
 - **Which tab a tab-scoped action targets:** `resolveActiveTabRef(session)`, `resolveTabRefRenameValue()`, `resolveTabRefTitle()` in `src/renderer/utils/panelLayout.ts`
 - **Whether an AI tab is drawn in the tab strip:** `isAiTabHidden(tab)`, `visibleAiTabs(tabs)`, `hasUnreadVisibleTab(tabs)` in `src/renderer/utils/unifiedTabOrderUtils.ts` (never `aiTabs.length` or `aiTabs.some((t) => t.hasUnread)`)
-- **Counting or listing an agent's tabs by visibility:** `tabStripSlotKeys()`, `tabStripVisibility()`, `countTabStrip()`, `countOpenTabs()`, `dropOrphanedTabs()`, `collectGroupMemberTabKeys()` in `src/shared/tabStripMembership.ts`
+- **Whether a tab survives the unread filter:** `aiTabPassesUnreadFilter()`, `nonAiTabPassesUnreadFilter()` in `src/renderer/utils/tabHelpers`, over `getStuckTabIds()` in `src/renderer/utils/stuckTabs.ts`
+- **Counting or listing an agent's tabs by visibility:** `tabStripSlotKeys()`, `tabStripVisibility()`, `countTabStrip()`, `countOpenTabs()`, `dropOrphanedTabs()`, `collectGroupMemberTabKeys()`, `standaloneAiTabIds()` (AI chips in drawn order) in `src/shared/tabStripMembership.ts`
 - **What an unnamed tab is called:** `getTabDisplayName(tab)`, `isSessionIdLabel()` in `src/renderer/utils/tabHelpers`, over `formatSessionId(agentSessionId)`
 - **Where a closed tab's name still exists:** `HistoryEntry.sessionName` only; pass it as the third argument of `handleResumeSession`
 - **The tab name a History entry records:** `historyEntryTabName(tab, agentSessionId)` in `src/shared/maestro-lib/store/tab-display.ts`
@@ -407,15 +352,21 @@ Keep rationale OUT of this list. `npm run docs:verify` fails when an index line 
 - **Putting an AI tab at a slot of the tab strip (a reopened tab, local or hosted):** `insertAiTabAtUnifiedIndex()` in `src/renderer/utils/tabHelpers/index.ts`
 - **Storing the closed-tab stack (Cmd+Shift+T):** `projectClosedTabHistory()`, `normalizeStoredClosedTabs()`, `MAX_CLOSED_TAB_HISTORY` in `src/shared/closedTabHistory.ts`; `loadReopenedTabContent()` in `src/renderer/services/reopenedTabContent.ts`
 - **Reading or reopening the closed-tab stack from a script (`maestro-cli tab closed` / `tab reopen`):** `runRemoteClosedTabCommand()`, `listClosedTabs()`, `getClosedTabLabel()` in `src/renderer/services/closedTabCommands.ts`, wire in `src/shared/closedTabCommands.ts`
+- **Searching messages and tab names (Search):** `buildRecallCorpus()`, `searchRecall()`, `cycleFacetFilter()` in `src/renderer/utils/recallSearch.ts`; `jumpToRecallHit()`, `openRecallTab()`, `runRemoteRecallCommand()` in `src/renderer/services/recall.ts`; `summarizeHistoryTabs()` in `src/shared/history.ts`
+- **Reopening a past conversation from outside App's hook tree:** `registerSessionResumer()`, `getSessionResumer()` in `src/renderer/services/sessionResumer.ts`
 - **Pinning a message in a tab (pin button, pin panel, `maestro-cli tab pins`):** `toggleMessagePin()`, `persistTabPins()`, `runRemoteMessagePinCommand()` in `src/renderer/services/messagePins.ts`, over `resolvePinnedRows()`, `findPinForRow()` in `src/shared/messagePins.ts`
+- **Deleting a message and its reply (every client):** `deleteTabMessage()`, `runRemoteDeleteMessage()` in `src/renderer/services/messageDeletion.ts`; `withDeletedEntryIds()`, `withoutDeletedEntries()` in `src/shared/messageDeletion.ts`; `createRuntimeMessageDelete()` in `src/shared/maestro-lib/runtime/`
 - **Compact, Merge Into, or Send to Agent from a script (`maestro-cli tab compact` / `merge` / `transfer`):** `runRemoteTabContextOp()` in `src/renderer/services/tabContextOps.ts`, wire in `src/shared/tabContextOps.ts`
 - **Starring a tab (the one write):** `setTabStarred()` in `src/renderer/services/tabStar.ts`; `starHostedTab()` in `src/renderer/services/hostedTurns.ts`
 - **Forcing a tracked sessions flush from outside App's hook tree:** `flushSessionPersistenceNow()`, `registerSessionPersistenceFlush()`, `flushBatchedOutputNow()`, `registerBatchedOutputFlush()` in `src/renderer/services/sessionPersistenceFlush.ts`
+- **Confirming a quit from the renderer:** `saveSessionsAndConfirmQuit()` in `src/renderer/services/confirmQuit.ts` (never `window.maestro.app.confirmQuit()` directly)
 - **Which tab a Quick Chat message goes to:** `decideRoute()`, `parseRouteAnswer()` in `src/shared/quickChatRouting.ts`; `routeQuickChatMessage()`, `reopenClosedConversation()` in `src/renderer/services/quickChatRouter.ts`
 - **Naming a tab from the user's message:** `requestTabAutoName()`, `collectNamingPrompt()`, `requestWizardTabAutoName()`, `queuedItemNamingText()` in `src/renderer/services/tabAutoNaming.ts`
 - **Closing a tab while the unread filter is on:** `closeTab()`'s third argument is an OVERRIDE; omit it and `src/renderer/utils/tabHelpers/index.ts` reads `uiStore.showUnreadOnly`
+- **An AI tab's turn state at rest (a stored or saved record):** `withRestingTurnState()`, `withRestingTurnStates()`, `withRestingAiTabs()` in `src/shared/aiTabTurnState.ts`
 - **Ending a turn with no process exit:** `settleTabThinkingState(session, tabId)` in `src/renderer/utils/tabHelpers/index.ts`
 - **Never leaving an agent with an empty tab strip:** `ensureAgentHasVisibleTab()`, `agentHasVisibleTab()`, `createBlankAiTab()` in `src/renderer/utils/unifiedTabOrderUtils.ts`
+- **Terminal scrollback persistence:** `serializeScrollbackWithinCap()`, `TERMINAL_SCROLLBACK_MAX_BYTES` in `src/shared/terminalScrollback.ts`; `src/main/terminal-scrollback-store.ts`; `collectTerminalScrollbackKeys()` in `src/renderer/utils/terminalTabHelpers.ts`
 - **Which file a file tab's unsaved edits belong to:** `nextEditContentPath()`, `draftWrittenElsewhere()` in `src/renderer/hooks/tabs/internal/filePreviewTabHelpers.ts`, over `FilePreviewTab.editContentPath`
 - **Handing the agent back when a shell command or a CLI playbook ends:** `settleAgentStateFromTabs(session)` in `src/renderer/utils/tabHelpers` (never gate on `aiPid`, which per-tab agents leave at 0 or -1)
 - **Agent state from tab states another client reported:** `syncAgentStateToTabs(session)` in `src/renderer/utils/tabHelpers` (the web-desktop inventory sync)
@@ -425,8 +376,9 @@ Keep rationale OUT of this list. `npm run docs:verify` fails when an index line 
 - **Stop and a pending auto-retry:** `stopRetriesForAgent(sessionId, tabId?)` in `src/renderer/stores/retryStore.ts` (not `cancelRetry`, which raises the blocking error state)
 - **Killing every AI process an agent owns:** `killAgentAiProcesses(agentId)` in `src/renderer/services/process.ts` (never kill the bare `{id}-ai`, which no per-tab turn uses)
 - **Toggling the unread filters:** `toggleTabUnreadFilter()`, `toggleAllUnreadFilters()`, and `areUnreadFiltersActive()` in `src/renderer/services/unreadFilters.ts`
+- **Opening a blank AI tab on any agent, and listing its AI tabs in a "To" dropdown:** `openNewAiTab()` in `src/renderer/services/newAiTab.ts`; `listAiTabTargets()` in `src/renderer/utils/aiTabTargets.ts`
 - **Creating a tab straight into a tile:** `tileNewTab()` / `canTileNewTab()` in `src/renderer/hooks/tabs/tileNewTab.ts`
-- **Restoring an AI tab's scroll position:** `initialScrollTop` + `initialIsAtBottom`, consumed by `useTerminalOutputScroll()` in `src/renderer/components/TerminalOutput/hooks/useTerminalOutputScroll.ts`
+- **Restoring an AI tab's scroll position:** `useTerminalOutputScroll()` in `src/renderer/components/TerminalOutput/hooks/useTerminalOutputScroll.ts`; row anchor via `captureTranscriptScrollAnchor()`, `alignToTranscriptScrollAnchor()` in `src/renderer/components/TerminalOutput/utils/transcriptScrollAnchor.ts`
 - **How big a tab's conversation is and how long it ran:** `computeTabConversationStats()`, `formatConversationDuration()` in `src/shared/tabConversationStats.ts`
 - **What a snooze opener was handed:** `resolveSnoozeTarget(session, id)` in `src/renderer/utils/snoozeHelpers.ts`
 - **Parking, waking, dismissing, or rescheduling ONE snooze:** `snoozeTabWithMirror()`, `wakeSnoozeNow()`, `dismissSnoozeNow()`, `rescheduleSnoozeNow()` in `src/renderer/services/snoozeActions.ts`
@@ -437,14 +389,14 @@ Keep rationale OUT of this list. `npm run docs:verify` fails when an index line 
 - **Coalescing Pianola scope wakeups:** `PianolaScopeWakeups` in `src/cli/commands/pianola-scope-watch.ts`
 - **Passive Pianola owner selection:** `pianolaOwnerSelectionState()` in `src/shared/pianola/pianola-scope.ts`
 
-- **Command mode (`!`) is STATE, not a text prefix, and it is a LADDER:** the mode is STATE, never a leading `!`: `composerInputStore.aiCommandMode` (`'off' | 'shell' | 'ai'`), read through `isShellCommandMode()`, `isAiCommandMode()`, `normalizeComposerCommandMode()` in `src/renderer/utils/shellCommandInput.ts`
+- **Command mode (`!`) is STATE, not a text prefix, and it is a LADDER:** `composerInputStore.aiCommandMode` (`'off' | 'shell' | 'ai'`), read through `isShellCommandMode()`, `isAiCommandMode()`, `normalizeComposerCommandMode()` in `src/renderer/utils/shellCommandInput.ts`
 - **Maestro's own slash commands (`/history`, `/skills`, `/wizard`, `/btw`):** `parseMaestroBuiltinCommand()`, `runsOutsideComposer()` in `src/shared/maestroBuiltinCommands.ts`; `runMaestroBuiltinCommand()`, `registerMaestroBuiltinCommandHandlers()` in `src/renderer/services/maestroBuiltinCommands.ts`
+- **Workbench slash commands and aliases:** `resolveWorkbenchCommand()` in `src/renderer/slashCommands.ts`
 - **What `/history` and `/skills` write, and running them with no desktop:** `HISTORY_COMMAND_TEXT`, `historySynopsisPrompt()`, `formatClaudeSkillsMessage()` in `src/shared/maestroBuiltinCommandText.ts`; `createRuntimeBuiltinCommands()` in `src/shared/maestro-lib/runtime/builtin-commands.ts`
-- **Drawing a tab its host wrote outside a turn (`/skills`, `/history`):** `TRANSCRIPT_CHANGED_CHANNEL`, `transcriptChangedArgs()`, `parseTranscriptChangedFrame()` in `src/shared/maestro-lib/client/bridge-frames.ts`
 - **The History Entry Added toast (a local `/history` and a hosted one):** `notifyHistoryEntryAdded()`, `watchHostedHistoryCommand()`, `hostedTranscriptBaseline()` in `src/renderer/services/historyEntryToast.ts`; `readHistoryCommandOutcome()` in `src/shared/maestroBuiltinCommandText.ts`
 - **The Synopsis toast (a local turn's and a hosted turn's):** `notifySynopsisSaved()`, `watchHostedTurnSynopsis()`, `HOSTED_HISTORY_ANNOUNCE_GRACE_MS` in `src/renderer/services/historyEntryToast.ts`
 - **A `/btw` side question (which tab, the fork, the turn):** `resolveSideQuestionTarget()`, `sideQuestionForkRefusal()` in `src/shared/sideQuestion.ts`; `assembleSideQuestionTurn()` in `src/shared/maestro-lib/turns/assemble.ts`; `createRuntimeSideQuestions()` in `src/shared/maestro-lib/runtime/side-questions.ts`
-- **Run a shell command from the chat:** `dispatchShellCommand()`, `runShellCommand()`, `cancelShellCommand()`, `resolveCommandCwd()` in `src/renderer/services/shellCommand.ts`
+- **Run a shell command from the chat:** `dispatchShellCommand()`, `runShellCommand()`, `cancelShellCommand()`, `resolveCommandCwd()`, `subscribeActiveShellCommands()` in `src/renderer/services/shellCommand.ts`; the CLI's `runRemoteChatShellCommand()` in `src/renderer/services/remoteShellCommand.ts`
 - **Running a shell code fence from an agent's reply:** `requestCodeFenceCommand()` / `CODE_FENCE_COMMAND_EVENT` in `src/renderer/services/codeFenceCommand.ts`, `isRunnableShellLanguage()` / `commandFromShellFence()` in `src/renderer/utils/shellCommandInput.ts`, drawn by `<CodeRunButton>`
 - **Ask the model for a shell command (AI command mode):** `requestAiCommand()`, `acceptAiCommand()`, `dismissAiCommand()` in `src/renderer/services/aiCommand.ts`; prompt in `src/prompts/ai-command.md`
 - **A composer's send column (notification bell + Send):** `<ComposerSendColumn>` in `src/renderer/components/ChatComposer/ComposerSendColumn.tsx`
@@ -454,28 +406,32 @@ Keep rationale OUT of this list. `npm run docs:verify` fails when an index line 
 - **A Design Mode pick as a composer chip (stage, queue, edit, expand at send, CLI):** `stageDesignPickOnAgent()` in `src/renderer/services/quoteIntoComposer.ts`, `queueDesignPick()` in `src/renderer/services/designModePick.ts`, `getStagedDesignPicks()` in `src/renderer/services/stagedDesignPicks.ts`
 - **Showing a browser tab's page at a set width (Fit / Desktop / Laptop / Tablet / Phone):** `BROWSER_VIEWPORT_PRESETS`, `parseBrowserViewportPreset()`, `browserViewportWidth()` in `src/shared/browserViewport.ts`; `computeBrowserViewportBox()` in `src/renderer/utils/browserViewport.ts`
 - **A composer's Attach Image input:** `<ImageAttachInput ref>` / `stageImageFiles()` in `src/renderer/components/ChatComposer/ImageAttachInput.tsx`
-- **Whether a composer paste carries an image (text pastes are never rewritten):** `clipboardHasImage()` in `src/renderer/components/ChatComposer/pasteTrim.ts`.
+- **Whether a composer paste carries an image:** `clipboardHasImage()` in `src/renderer/components/ChatComposer/pasteTrim.ts`.
+- **Pasting text into a message box without the blank lines around it:** `stripBlankLineEdges()` in `src/shared/stringUtils.ts`, `pasteTextWithoutBlankLineEdges()`, `insertTextIntoField()` in `src/renderer/utils/pasteText.ts`
 - **Composer keys both chat composers share (Cmd+F, `@` picker, Tab, Enter / Cmd+Enter, Escape):** `handleComposerFindKey()`, `handleComposerPickerKey()`, `handleComposerAgentTabKey()`, `handleComposerSendKey()` in `src/renderer/hooks/input/composerKeyDown.ts`
 - **Which optional controls a composer toolbar offers:** `deriveAiComposerCapabilities()`, `deriveGroupChatComposerCapabilities()`, `aiCanAttachImages()`, `canModeratorReadImages()`, `flashModeratorCannotReadImages()`, `GROUP_CHAT_COMPOSER_CAPABILITIES` in `src/renderer/components/ChatComposer/capabilities.ts`
 - **A chat composer's textarea with live `@mention` chips:** `<ComposerTextarea>` in `src/renderer/components/ChatComposer/ComposerTextarea.tsx`
 - **The chat composer shell both surfaces render:** `<ChatComposerFrame>`, `useChatComposerFold()` in `src/renderer/components/ChatComposer/ChatComposerFrame.tsx`
 - **Detecting an active IME composition:** `isImeComposing()` in `src/renderer/utils/ime.ts`
+- **Holding off a surface that opens by itself while the user types or dictates:** `userInputHold()`, `setVoiceDictationActive()`, `focusedFieldHoldsText()` in `src/renderer/utils/userInputActivity.ts`; `isImeCompositionActive()` in `src/renderer/utils/ime.ts`
 - **Shell tab completion:** `useTabCompletion()` in `src/renderer/hooks/input/useTabCompletion.ts` (terminal composer and command mode)
 - **Revealing output the user asked for, past a paused auto-scroll:** `requestTranscriptScrollToBottom(sessionId, tabId)` in `src/renderer/services/transcriptScroll.ts`
 - **Appending to a transcript entry:** `canAppendToLogEntry(entry, source)` / `isSelfContainedCard(entry)` in `src/renderer/utils/logEntries.ts`
 - **`{{template}}` variable autocomplete:** `useTemplateAutocompleteEngine()` in `src/renderer/hooks/input/useTemplateAutocompleteEngine.ts`, bound by `useTemplateAutocomplete()` (textarea) or `useEditorTemplateAutocomplete()` (CodeMirror)
 - **Sending a prompt to an agent from outside the composer:** `enqueuePromptForTab()`, `buildQueuedMessageItem()` in `src/renderer/services/queuedPrompt.ts` (queue it, do not spawn it; `planMentions: false` for text the user did not write)
+- **Unsent composer drafts across agents (list, edit, send, delete):** `collectDraftMessages()`, `sendDraftMessages()`, `deleteDraftMessages()`, `editDraftMessage()`, `runRemoteDraftCommand()` in `src/renderer/services/draftMessages.ts`; `getDraftText(tab)` in `src/renderer/utils/tabHelpers`
 - **Running or withdrawing one queued item now:** `sendQueuedItemNow()`, `removeQueuedItem()` in `src/renderer/services/queuedPrompt.ts`
-- **The tab a queued item is going to:** `resolveQueuedItemTabName(session, item)` in `src/renderer/utils/executionQueue.ts` (label), `resolveQueuedItemTarget()` in `src/renderer/utils/tabHelpers` (tab); never render `item.tabName`
+- **The tab a queued item is going to:** `resolveQueuedItemTabName(session, item)` in `src/renderer/utils/executionQueue.ts` (label), `resolveQueuedItemTarget()` in `src/renderer/utils/tabHelpers` (tab), `focusQueuedItemTab()` (show it, reopening a closed one); never render `item.tabName`
 - **Whether a queued item's tab is still mid-turn:** `isQueuedItemTargetBusy(session, item)` in `src/renderer/utils/tabHelpers` (every queue drain path asks it before dequeuing)
+- **Why a queued item waits, and which item drains next:** `queueItemHold()`, `queueItemHeld()`, `agentRetryWallTabId()` in `src/renderer/utils/queueHolds.ts`; `queueRetryHolds()` in `src/renderer/stores/retryStore.ts`
 - **The images of two merged queued messages:** `joinMergedQueueImages()` in `src/shared/maestro-lib/turns/queue.ts`
 - **Editing the newest queued message:** `requestEditLastQueuedMessage()` in `src/renderer/services/editQueuedMessage.ts`
 - **Recovering a turn refused on the context limit:** `getContextCompactCommand()` in `src/shared/contextCompaction.ts`; `compactTabContext()`, `recordContextCompaction()` in `src/renderer/services/contextCompaction.ts`; driven by `scheduleRetryForError()` in `src/renderer/stores/retryStore.ts`
 - **Whether a Force Send control exists at all:** `shouldOfferForceSend()`, `getForceSendEligibility()`, `getForceSendTitle()` in `src/renderer/utils/executionQueue.ts`
 - **Model/effort badges on a finished turn:** `<TurnSettingPills>` in `src/renderer/components/ui/TurnSettingPills.tsx`; settings are stamped at SEND by `codifyTurnSettings()`, `queuedSettingsFromOtherProvider()` in `src/renderer/utils/providerTabSessions.ts`
-- **The settings a queued message carries to a host:** `queuedTurnOverrides()`, `withQueuedTurnOverrides()`, `queuedItemRunsReadOnly()` in `src/shared/queuedTurnSettings.ts`; `normalizeTurnOverrides()` in `src/shared/maestro-lib/client/types.ts`
 - **The cadence a streaming reply is drawn at:** `STREAM_FLUSH_INTERVAL_MS` in `src/shared/streamFlushInterval.ts`
 - **Thinking mode (`'off' | 'on' | 'sticky'`):** `THINKING_MODES`, `nextThinkingMode()`, `asThinkingMode()`, `logsKeptAtTurnEnd()`, `logsShownMidTurn()` in `src/shared/types.ts`
+- **Chat Raw Text mode (raw Markdown in every chat):** `toggleChatRawTextMode()`, `setChatRawTextModeFromUser()` in `src/renderer/services/chatRawTextMode.ts`
 - **Changing a tab's Thinking mode (the one write):** `setTabThinkingMode()`, `cycleTabThinkingMode()` in `src/renderer/services/tabThinkingMode.ts`
 - **The red Stop pill:** `<StopTurnButton>` in `src/renderer/components/ui/StopTurnButton.tsx`
 - **Opening the expanded staged-image organizer:** `requestOpenStagedImagesOrganizer()` in `src/renderer/services/stagedImagesOrganizer.ts`
@@ -484,119 +440,96 @@ Keep rationale OUT of this list. `npm run docs:verify` fails when an index line 
 - **Storing a pasted image as a file (the session image store):** `createSessionImageStore()`, `hasInlineSessionImages()`, `isInlineImageDataUrl()`, `extFromMediaType()` in `src/shared/maestro-lib/store/session-images.ts`; the desktop's wrapper is `src/main/storage/session-image-store.ts`
 - **Comparing two images by content (a ref on one machine, a data URL on the wire):** `sessionImageContentSha256()` in `src/shared/maestro-lib/store/session-images.ts`; `sessionImageRefSha256()` in `src/shared/sessionImageRefs.ts`
 
-#### Cross-agent consults
-
-- **Consulting another agent from a message (`@mention`):** `planCrossAgentMentions()`, `dispatchCrossAgentMentions()`, `dispatchCrossAgentMentionsForMessage()`, `queuedMentionFields()` in `src/renderer/services/crossAgentMentions.ts` (plan at submit, fire when the item is the agent's turn)
-- **Holding a mentioning turn open until its consult replies:** `holdTurnForConsults()`, `settleConsultHold()`, `withConsultPendingNote()`, `consultPendingNoteText()`, `handoffPendingNoteText()`, `ConsultHoldSettings` in `src/renderer/services/crossAgentConsultHold.ts`
-- **When a mention runs (parallel / consult first / hand-off):** `inferMentionTiming()`, `parseMentionRoutingField()`, `isMentionRouting()` in `src/shared/crossAgentContext.ts`; `armMentionHandoff()`, `releaseMentionHandoff()`, `dropMentionHandoffs()` in `src/renderer/services/crossAgentHandoff.ts`
-- **An `@mention` typed for a hosted agent (consulted here, the turn sent to its host):** `mentionTurnNotes()` in `src/renderer/services/crossAgentMentions.ts`; `queuedItemMentionPlan()`, `fireHostStartedMentions()` in `src/renderer/services/hostedQueuedTurn.ts`
-- **Agent-only text a turn carries to a host (`agentContext`, `agentNotes`):** `readTurnAgentText()`, `MAX_TURN_AGENT_TEXT_CHARS`, `HOST_CAPABILITIES`, `parseHostCapabilities()` in `src/shared/maestro-lib/client/types.ts`; `withTurnAgentText()`, `appendAgentNotes()` in `src/shared/maestro-lib/turns/prompt.ts`
-- **A hosted agent's hand-off (released when its host's turn ends):** `markHandoffSentToHost()`, `followHostedHandoffs()`, `hostedHandoffStep()`, `hostedHandoffTurn()`, `releaseHostedHandoff()`, `handoffSendBoundary()`, `deferHostedHandoff()` in `src/renderer/services/crossAgentHandoff.ts`
-- **Whether a host-queued mention's own turn started:** `judgeUnnamedHostStart()`, `hostRanMessage()`, `HOST_QUEUE_START_GRACE_MS` in `src/renderer/services/crossAgentHandoff.ts`; `hostTabTurnStartedAt()` in `src/renderer/utils/hostedSession.ts`
-- **Letting go of a consult that waits on a host start:** `pruneHostStartedMentions()`, `dropStoppedHostStartMentions()` in `src/renderer/services/hostedQueuedTurn.ts`; `noteSkippedMention()` in `src/renderer/services/crossAgentHandoff.ts`
-- **Settling a waiting consult once its host answers a Stop:** `settleStoppedHostStartMentions()`, `HostStopToken` in `src/renderer/services/hostedQueuedTurn.ts`; `HostStopAnswer`, `STOP_QUEUE_READ_MS` in `src/shared/maestro-lib/client/peer-actions.ts`; `parseStoppedItemIds()` in `src/shared/turnInterrupt.ts`
-- **An agent asking another agent (`maestro-cli ask`):** `runCrossAgentAsk()` in `src/renderer/services/crossAgentAsk.ts` (a question is `ask`, never `dispatch`)
-- **Marking an agent's own hand-off in its transcript (`dispatch` / `ask` from its shell):** `readCallerIdentity()`, `callerMessageFields()`, `isSelfDispatch()` in `src/shared/agentDelegation.ts`; `recordAgentDelegation()`, `settleAgentDelegation()` in `src/renderer/services/agentDelegation.ts`
-- **Running a consult (prompt, budgets, completion, Stop):** `createConsultService()` in `src/shared/maestro-lib/agents/consult.ts`
-- **Capping an agent's hidden consult tabs:** `MAX_CONSULT_TABS_PER_AGENT`, `consultTabToReplace()`, `consultTabLastUsedAt()` in `src/shared/maestro-lib/agents/rules.ts`
-- **Which agents a message mentions, and the `@` picker's rules:** `planMentions()`, `resolveMentionedTargetSessionIds()`, `buildAgentMentionSuggestions()` in `src/shared/maestro-lib/mentions/roster.ts`
-
 #### Auto Run, Cue, Group Chat, Director's Notes
 
-- **Importing a Cue bundle into a data dir:** `planCueBundleImport()`, `importCueBundle()` in `src/main/cue/bundle/cue-bundle-importer.ts` (dry run, workspace mapping, atomic write)
-- **Merging subscriptions into an existing cue.yaml:** `mergeSubscriptionsIntoCueYaml()`, `writeMergedCueYaml()` in `src/main/cue/cue-scheduled-tasks.ts` and `src/main/cue/cue-yaml-write.ts`
-- **The GitHub token Cue's own `gh` calls run with:** `buildGhEnv(base)`, `GH_TOKEN_SECRET_NAMES` in `src/main/cue/cue-gh-token.ts` (reads secret files before env; scrubs tokens from failures)
-- **Health of a headless Cue engine (`/healthz`, `/readyz`, `/status`):** `createCueEngineHealth()` in `src/main/cue/cue-engine-health.ts`, served by `startCueStatusServer()` in `src/main/cue/cue-status-server.ts`
-- **Telling someone outside about a headless Cue notification:** `createCueNotifyWebhook()`, `parseNotifyWebhookUrl()` in `src/main/cue/cue-notify-webhook.ts` (`--notify-webhook` for notifications)
-- **Telling systemd about a headless Cue engine:** `createSystemdNotifier()`, `watchdogIntervalMs()` in `src/main/cue/cue-systemd-notify.ts` (driven by `CueEngineHealth` for READY, WATCHDOG, STOPPING)
-- **Stopping a headless Cue engine without losing work:** `CueEngine.drain()` / `forceStop()` in `src/main/cue/cue-engine.ts` (never `stop()`, which deletes the persisted queue)
-- **Whether a data dir can run Cue unattended:** `checkCueReadiness()`, `formatCueReadiness()` in `src/main/cue/cue-readiness.ts` (behind `cue engine check`, `--require-ready`, and `/readyz`)
 - **Redacting credentials from text that leaves the machine:** `redactCredentialTokens()`, `containsCredentialToken()` in `src/shared/agent-run/redact.ts`
 - **Auto model choice:** `isAutoModel()`, `AUTO_MODEL`, `AUTO_MODEL_LABEL` in `src/shared/autoModel.ts`
 - **Settling a Pianola decision:** `resolvePianolaDecision()` in `src/main/pianola/pianola-decisions.ts`; lifecycle transitions in `src/shared/pianola/pianola-decision-lifecycle.ts`
 - **Model tier / effort level (`'low' | 'medium' | 'high'`):** `resolveTierModel()`, `resolveEffortLevel()`, `cheapTurnSettings()`, `cheapResumeTurnSettings()` in `src/shared/modelTiers.ts`; `findActiveModelHint()` in `src/shared/autorunModelHints.ts`; `resolveTurnSettings()` in `src/shared/autorunTurnSettings.ts`
 - **Whether the account offers a tier model:** `unofferedTierModel()`, `tierNeedsOfferedModels()` in `src/shared/modelTiers.ts`
-- **A provider refusing an effort level:** `parseEffortRejection()`, `noteEffortRejection()` in `src/shared/effortRejection.ts`; `rejectedEffortForLevel()` in `src/shared/modelTiers.ts`; `armEffortFallback()` in `src/renderer/services/effortRejection.ts`
+- **A provider refusing an effort level:** `parseEffortRejection()`, `noteEffortRejection()`, `closestSupportedEffort()` in `src/shared/effortRejection.ts`; `rejectedEffortForLevel()` in `src/shared/modelTiers.ts`; `armEffortFallback()` in `src/renderer/services/effortRejection.ts`
 - **A synopsis turn (the cheap summary resumed on a finished session):** the model rule is `cheapResumeTurnSettings()` in `src/shared/modelTiers.ts`; the gate is `turnDidMeaningfulWork()`, `thinkingLogsRecorded()` in `src/shared/synopsis.ts`; the CLI turn is `requestCliSynopsis()` in `src/cli/services/synopsis.ts`
 - **Un-parking an Auto Run stopped on an error:** `registerBatchResumer()`, `getBatchResumer()` in `src/renderer/services/batchResumer.ts`; `resolveAutoResumePolicy()` in `src/shared/autorunAutoResume.ts`; `scheduleAutoResume()`, `cancelPendingAutoResume()` in `src/renderer/stores/autoRunResumeStore.ts`
 - **Carrying a running Auto Run across an update restart or a confirmed quit:** `saveAutoRunsForRestart()`, `resumeAutoRunsAfterRestart()` in `src/renderer/services/autoRunRestartResume.ts`, over `src/shared/autorunRestartResume.ts`.
+- **Quitting the app from the renderer:** `quitApp({ resumeAutoRuns? })` in `src/renderer/services/appQuit.ts`; never call `window.maestro.app.confirmQuit()` bare.
 - **Auto Run markers (HITL / halt / model hint):** `scanMaestroMarkers()`, `findPendingHitlGate()`, `detectHaltMarker()`, `hasMaestroMarker()` in `src/shared/autorunMarkers.ts`, rendered by `<MarkerPill>`
 - **Turning an Auto Run prompt template into a task prompt:** `resolveAutoRunPromptTemplate()`, `namesAutoRunDocument()` in `src/shared/autorunPromptTemplate.ts`; desktop `buildDesktopAutoRunPrompt()` / `prepareDesktopAutoRunPrompt()` in `src/renderer/hooks/batch/batchUtils.ts`
 - **Whether an untyped value is a task-selection mode:** `isTaskSelectionMode()` in `src/shared/types.ts`
 - **Auto Run steering notes (mid-run course correction):** `formatSteeringNotesBlock()` in `src/shared/autorunSteering.ts`; `submitSteeringNote()`, `recordSteeringResponse()`, `runRemoteSteeringCommand()` in `src/renderer/services/autoRunSteering.ts`; wire shape in `src/shared/autoRunSteeringCommands.ts`
-- **Steering a hosted agent's Auto Run (its notes live on its host):** `createSteeringLedger()` in `src/shared/maestro-lib/runtime/autorun-steering.ts`; `refreshHostedSteering()`, `answerSteeringCommand()` in `src/renderer/services/autoRunSteering.ts`; `steerMirrorAutoRun()` in `src/renderer/services/peerMirror.ts`
-- **A hosted steering note its host did not take:** `forgetHostedSteering()` in `src/renderer/services/autoRunSteering.ts`; `MirrorSteeringAnswer` in `src/renderer/services/peerMirror.ts`; `returnDraft()`, `takeReturnedDrafts()` in `src/renderer/stores/autoRunSteeringStore.ts`
+- **Queueing a document Auto Run behind an agent's current one:** `getAutoRunLaunchQueue()` in `src/main/autorun/autorun-launch-queue.ts`, over the shapes in `src/shared/autoRunQueue.ts`
 - **Feeding the Thought Stream (a local run and a hosted run):** `createThoughtCoalescer()`, `captureToolActivity()` in `src/renderer/stores/thoughtStreamStore.ts`; `feedHostedAutoRunActivity()` in `src/renderer/services/hostedAgentSync.ts`; `toolStateOf()` in `src/shared/maestro-lib/runtime/autorun-turns.ts`
 - **What a tool event carries to the Thought Stream (no output):** `toolActivityState()`, `describeToolActivityStatus()` in `src/shared/toolActivityLabel.ts`
-- **Starting a group chat `!autorun` participant's run:** `startGroupChatAutoRun()`, `groupChatAutoRunFailure()` in `src/renderer/services/groupChatAutoRun.ts`; `useGroupChatAutoRunTrigger()` in `src/renderer/hooks/groupChat/useGroupChatAutoRunTrigger.ts`
-- **Auto Run delegation (a task hands work to another agent):** `formatDelegationResultsBlock()`, `applyAutoRunDelegationEvent()` in `src/shared/autoRunDelegation.ts`; `awaitDelegationsBeforeTurn()`, `settleDelegationsAtRunEnd()` in `src/renderer/services/autoRunDelegations.ts`
-- **Fence-aware markdown scanning:** `forEachMarkdownLine()`, `UNCHECKED_TASK_REGEX`, `CHECKED_TASK_COUNT_REGEX`, `CHECKED_TASK_REGEX` in `src/shared/markdownTaskScan.ts`
+- **Auto Run delegation (a task hands work to another agent):** `formatDelegationResultsBlock()`, `applyAutoRunDelegationEvent()`, `dispatchReportsToAutoRun()` in `src/shared/autoRunDelegation.ts`; `awaitDelegationsBeforeTurn()`, `settleDelegationsAtRunEnd()` in `src/renderer/services/autoRunDelegations.ts`
+- **Fence-aware markdown scanning:** `forEachMarkdownLine()`, `UNCHECKED_TASK_REGEX`, `CHECKED_TASK_COUNT_REGEX`, `CHECKED_TASK_REGEX`, `listUncheckedTaskTexts()`, `uncheckAllTasks()`, `firstMarkdownHeading()` in `src/shared/markdownTaskScan.ts`
 - **Cache folders a document scan must not descend into:** `CACHEDIR_TAG_FILE`, `isCacheTaggedListing()`, `withoutCacheTaggedPaths()` in `src/shared/cacheDirTag.ts`
 - **Auto Run document names (absolute path to folder-relative):** `resolveAutoRunDocumentName()`, `resolveAutoRunDocumentNames()` in `src/shared/autoRunDocumentPaths.ts`
+- **How many documents an Auto Run folder listing carries:** `MAX_AUTO_RUN_DOCUMENTS`, `capAutoRunDocumentTree()` in `src/shared/autoRunDocumentLimit.ts`; count with one `window.maestro.autorun.countTasks()` call, never a `readDoc` per document.
 - **Ordering the Auto Run run list from the picker:** `applySelectionOrder()`, `selectFolderFiles()` in `src/renderer/utils/documentSelectionOrder.ts`
 - **Whether an Auto Run is parked waiting on the user:** `useAutoRunErrorPaused(sessionId)` in `src/renderer/hooks/batch/useAutoRunPause.ts` (never `errorPaused` off the `batchRunState` prop)
 - **Folding a disk change into an Auto Run draft:** `reconcileDiskContent()`, `isAutoRunDocumentLocked()` in `src/renderer/utils/autoRunDraft.ts`
-- **Auto Run percent complete and ETA:** `autoRunProgressPercent()`, `estimateAutoRunEta()` in `src/shared/autorunProgress.ts`, drawn by `<AutoRunProgressStats>`
+- **When an automatic update may restart (wait vs. resume):** `decideAutoUpdateRestart()`, `projectAutoRunRemaining()` in `src/shared/autoUpdatePolicy.ts`; `evaluateAutoUpdateRestart()` in `src/renderer/services/autoUpdate.ts`
+- **Auto Run percent complete and ETA:** `autoRunProgressPercent()`, `estimateAutoRunEta()` in `src/shared/autorunProgress.ts`; `<AutoRunOverallProgress>`, `<AutoRunDocumentProgress>` in `src/renderer/components/AutoRun/AutoRunRunProgress.tsx`; `useAutoRunElapsedMs()` in `src/renderer/hooks/batch/useTimeTracking.ts`
+- **A goal run that persists for a set time:** `resolveGoalPersistence()`, `goalPersistHoursProblem()`, `formatGoalPersistenceBrief()` in `src/shared/goalDriven/goalPersistence.ts`; `isSuccessfulGoalExit()`, `goalSafetyCapDecision()` in `src/shared/goalDriven/goalExitEvaluator.ts`
+- **An Auto Run as a printed programme:** `createAutoRunProgrammeLedger()`, `buildAutoRunProgramme()` in `src/shared/autoRunProgramme.ts`; `renderAutoRunProgrammeImage()` in `src/renderer/components/AutoRunProgramme/programmeImage.ts`
+- **Several Auto Runs finishing together (the review queue):** `enqueueReview()`, `stepReview()`, `dismissReview()` in `src/shared/autoRunReviewQueue.ts`; `queueAutoRunReview()`, `showAutoRunReview()` in `src/renderer/services/autoRunProgramme.ts`; `useAutoRunReviewAutoOpen()` in `src/renderer/hooks/batch/`
 - **An Auto Run's progress frame on the wire:** `parseAutoRunProgress()` in `src/shared/maestro-lib/autorun/progress.ts`; `progressToWire()` in `src/shared/maestro-lib/runtime/server-frames.ts`
 - **Which agent an Auto Run executes in (worktree targets):** `resolveAutoRunDispatchTarget()` in `src/renderer/services/autoRunDispatchTarget.ts`; cue.yaml spelling in `src/shared/cue/autorun-worktree.ts`
-- **Scheduled Tasks (clock-driven Cue subs):** types and pure helpers in `src/shared/cue/scheduled-tasks.ts`, filesystem work in `src/main/cue/cue-scheduled-tasks.ts`
-- **Editing one Cue subscription in place:** `patchSubscriptionInYaml()`, `setSubscriptionTurnSettings()`, `findSubscriptionsByName()` in `src/main/cue/cue-subscription-edit.ts`; `applyCueTurnSettingsPatch()` in `src/shared/cue/turn-settings.ts`
-- **Whether two subscriptions are the same visual trigger:** `triggerGroupKey(sub)` in `src/shared/cue/trigger-group-key.ts`
-- **How big a pipeline is on the canvas:** `pipelineCardBounds()`, `nodeFootprintWidth()`, `estimateNodeWidth()` in `src/renderer/components/CuePipelineEditor/utils/nodeFootprint.ts`
-- **Which pipelines belong to an agent:** `pipelinesForSession()`, `pipelineInvolvesSession()`, `pipelineNamesDeclaredBySession()` in `src/renderer/components/CuePipelineEditor/utils/pipelineMembership.ts`
-- **Where a pipeline is drawn (its one home agent):** `resolvePipelineHomes()` in `src/renderer/components/CuePipelineEditor/utils/pipelineMembership.ts`; cluster box geometry `agentClusterBounds()` in `nodeFootprint.ts`
-- **What a group chat does with a message it cannot send yet:** pure rules in `src/shared/groupChatQueueModel.ts`, driven by `src/main/group-chat/group-chat-queue.ts` (the queue is owned by MAIN; the renderer holds a mirror)
-- **Refusing an image-bearing group chat send:** `moderatorImagesRefusal()`, `MODERATOR_CANNOT_READ_IMAGES_REASON` in `src/shared/maestro-lib/groupchat/image-gate.ts`
-- **A group chat's staged workflow (plan, approval, stages, handoffs):** `createGroupChatWorkflows()` in `src/shared/maestro-lib/groupchat/workflow/controller.ts`; `runGroupChatWorkflowAction()` in `src/shared/maestro-lib/groupchat/workflow/actions.ts`; `saveWorkflowRun()` in `groupchat/storage.ts`
-- **How much work happened in a group chat:** `computeGroupChatActivity(entries)` in `src/shared/groupChatActivity.ts` (never the first-to-last message span)
 - **Bucketing Director's Notes bullets:** `bucketNarrativeItems()`, `shouldRenderBuckets()`, `buildNarrativeGroupLookup()` in `src/shared/directorNotesGrouping.ts`
-- **Which agent a persisted group chat participant came from:** `findSessionForParticipantName(participantName, sessions)` in `src/shared/group-chat-types.ts`
 - **Ending an Auto Run whose turn never settles (force-end):** `abortAutoRunTurns()`, `abortableAutoRunSpawn()`, `untilAutoRunTurnAborted()`, `AUTO_RUN_TURN_ABORTED` in `src/renderer/hooks/batch/internal/autoRunTurnAbort.ts`; `isAutoRunAlreadyStopping()` in `src/renderer/stores/batchStore.ts`
 - **The Auto-Run Complete toast (a local run and a hosted run's end):** `notifyAutoRunComplete()`, `mirroredRunCompleteInfo()`, `resolveAutoRunGroupName()` in `src/renderer/services/autoRunCompletion.ts`
 - **Running an Auto Run with no desktop (launch, progress, pause, stop):** `createRuntimeAutoRun()` in `src/shared/maestro-lib/runtime/autorun.ts`
-- **Running a group chat or a consult with no desktop (rounds, `@participant`, `ask`):** `createRuntimeGroupChats()` in `src/shared/maestro-lib/runtime/group-chats.ts`, `createRuntimeConsults()` in `src/shared/maestro-lib/runtime/consults.ts`
 - **Prompt Links (`maestro://run/<token>`):** rules in `src/shared/promptLinks.ts`, service in `src/main/prompt-links/index.ts`, renderer gate `openPromptLinks()` / `promptLinksAvailable()` in `src/renderer/services/promptLinks.ts`, log redaction `redactDeepLinkUrl()` in `src/shared/deep-link-urls.ts`
 
 #### Notifications, modals, and surfaces
 
-- **Toast notifications:** `notifyToast({ color, title, message, dismissible? })` in `src/renderer/stores/notificationStore.ts` (async results, errors, sticky messages)
+- **Toast notifications:** `notifyToast({ color, title, message, dismissible?, actions?, showWhenToastsOff? })` in `src/renderer/stores/notificationStore.ts` (async results, errors, sticky messages)
 - **Whether in-app toasts are on:** `areToastsEnabled()`, `TOAST_DURATION_OFF`, `resolveEnabledToastDuration()` in `src/shared/toastDuration.ts`; `setToastsEnabled()` (settings store), `toggleInAppToasts()` in `src/renderer/services/inAppToasts.ts` (never compare against `-1`)
 - **What a toast click does:** `ToastClickAction` + `parseToastClickAction()` in `src/shared/toastClickAction.ts`, dispatched by `dispatchToastClickAction()` in `src/renderer/services/toastClickActions.ts`
 - **Toast history / unread state:** `history`, `markNotificationRead()`, `selectUnreadNotificationCount()` in `src/renderer/stores/notificationStore.ts`; `<NotificationCenter>`, `<NotificationCenterHost>` in `src/renderer/components/NotificationCenter.tsx`
 - **Center flash (rapid acks):** `notifyCenterFlash()` in `src/renderer/stores/centerFlashStore.ts`; `flashCopiedToClipboard()` in `src/renderer/utils/flashCopiedToClipboard.ts` (momentary acks; never a Toast for clipboard)
+- **A copy button's "Copied" checkmark:** `useCopiedFeedback()`, `COPIED_FEEDBACK_MS` in `src/renderer/hooks/ui/useCopiedFeedback.ts`
 - **Keeping toasts off a surface the user works in:** `useToastAvoidZone()`, `toastBottomInset()` in `src/renderer/hooks/ui/useToastAvoidZone.ts`
 - **Opening a modal / dashboard by name:** `UI_SURFACES`, `resolveUiSurface()` in `src/shared/uiSurfaces.ts`, dispatched by `openUiSurface()` in `src/renderer/utils/openUiSurface.ts`
 - **Whether a modal takes the window over:** `DESTINATION_MODALS`, `registerExternalDestination()` in `src/renderer/stores/modalStore.ts`
 - **Opening a modal from inside Settings:** `launchFromSettings(open)` in `src/renderer/utils/launchFromSettings.ts`
-- **Modal layer:** `useModalLayer()` in `src/renderer/hooks/ui/useModalLayer.ts` (do NOT use manual `registerLayer()` boilerplate)
+- **Covering every window with the Curtains (close, raise, key guard):** `closeCurtains()`, `openCurtains()`, `toggleCurtains()`, `installCurtainsKeyGuard()` in `src/renderer/services/curtains.ts`; `createCurtainsController()` in `src/main/curtains.ts`; `curtainsAudienceLine()` in `src/shared/curtains.ts`
+- **Modal layer and its Tab trap:** `useModalLayer()` in `src/renderer/hooks/ui/useModalLayer.ts` (do NOT use manual `registerLayer()` boilerplate); `trapTabKey()` in `src/renderer/utils/focusTrap.ts`
 - **A modal whose save can be refused (it closes only on a save that landed):** `useModalSave()`, `MODAL_SAVE_CHANGED_REASON` in `src/renderer/hooks/ui/useModalSave.ts`; `<ModalSaveError>` in `src/renderer/components/ui/ModalSaveError.tsx`; `ModalSaveOutcome` in `src/renderer/types/index.ts`
 - **Whether a surface is the topmost layer:** `useIsTopLayer(priority)` in `src/renderer/hooks/ui/useIsTopLayer.ts`
 - **Modal / find-bar ESC pill:** `<EscCloseButton>` in `src/renderer/components/ui/EscCloseButton.tsx`
+- **The header of a modal the user works in (large title, ESC pill):** `headerVariant="surface"` on `<Modal>` in `src/renderer/components/ui/Modal.tsx`
 - **A modal default sized to the screen:** `viewportModalSize({ width, height })` in `src/renderer/utils/modalSizing.ts`
 - **A widget that floats over the whole desktop:** `createFloatingWidgetWindow()` in `src/main/floating-widgets/floating-widget-window.ts`, `publishStoreState()` / `mirrorStoreState()` in `src/renderer/utils/windowStoreMirror.ts`, `floatingWidgetsAvailable()` in `src/renderer/utils/floatingWidgetMode.ts`
+- **Which macOS spaces a floating window appears in:** `followSpacesWhenSummoned(win)` in `src/main/utils/summoned-spaces.ts`
 - **Audio/video playback:** media NEVER becomes a tab: `handleOpenFileTab()` in `src/renderer/hooks/tabs/internal/useFilePreviewTabHandlers.ts` diverts it to `useMediaPlaybackStore` and the one `FloatingMediaPlayer`; `file://` links go through `openFileUrl()` in `src/renderer/utils/openFileUrl.ts`
+- **Opening an agent's file from a surface with no file handler:** `openAgentFile()`, `openAgentFileInMainWindow()` in `src/renderer/services/openAgentFile.ts`
 - **Opening a clicked link:** `openUrl(url, { ctrlKey })` in `src/renderer/utils/openUrl.ts`, over `parseUrlRoutingHint()` / `isWebUrl()` / `stripUrlRoutingHint()` in `src/shared/urlRoutingHint.ts`
 - **Right-click menu on an image:** already app-wide via `<ImageContextMenuHost>` in `src/renderer/components/ImageContextMenuHost.tsx`; opt a surface out with `data-no-image-menu`
 - **Saving generated image bytes to disk:** `saveImageDataUrlToDisk()`, `saveImageElementToDisk()`, `saveImageToProject()` in `src/renderer/utils/imageExport.ts`
+- **The achievement share card image:** `renderAchievementShareImage()` in `src/renderer/utils/achievementShareImage.ts`; `resolveAchievementCardBackground()` in `src/shared/achievementCardBackgrounds.ts`; `copyAchievementShareImage()`, `saveAchievementShareImage()` in `src/renderer/services/achievementShare.ts`
 - **Reading a pasted or dropped image (or any Blob) as a data URL:** `readBlobAsDataUrl()`, `imageFilesIn()`, `downscaleImageDataUrl()` in `src/renderer/utils/imageData.ts`
 - **Screenshotting a surface exactly as it is painted:** `window.maestro.shell.capturePage(rect?)` (preload `src/main/preload/system.ts`, handler in `src/main/ipc/handlers/system.ts`)
 - **Loading an image for canvas compositing:** `loadImageElement(src)` in `src/renderer/utils/loadImage.ts`
-- **Pan and zoom a diagram or image:** `usePanZoom()` in `src/renderer/hooks/ui/usePanZoom.ts`; full-window viewer via `openZoomViewer(element)` in `src/renderer/components/ZoomViewer/zoomViewerStore.ts`
+- **Wrapping or fitting text on a canvas:** `wrapCanvasText()`, `fitCanvasText()` in `src/renderer/utils/canvasText.ts`; SVG `<text>`: `fitTextToWidth()` in `measureTextWidth.ts`
+- **Pan and zoom a diagram or image:** `usePanZoom()` in `src/renderer/hooks/ui/usePanZoom.ts`; viewer `openZoomViewer()` in `src/renderer/components/ZoomViewer/zoomViewerStore.ts`; a lightbox's `<LightboxImage>` in `src/renderer/components/ui/LightboxImage.tsx`
 - **Diagram content clipped at the SVG edge:** `expandSvgViewBoxToContent(svg, padding?)` in `src/renderer/utils/svgViewBox.ts`
+- **Rendering agent-written mermaid (grammar repair):** `prepareMermaidSource()`, `normalizeMermaidSource()` in `src/shared/mermaidSource.ts`; per-diagram repairs in `src/shared/mermaidDiagramRepairs.ts`
+- **Overlapping x-axis labels on a mermaid xychart:** `xyChartLabelRotation()`, `withXyChartLabelRotation()`, `anchorRotatedXyChartLabels()` in `src/renderer/utils/xyChartAxisLabels.ts`
 - **The message of a rejected IPC call:** `ipcErrorMessage(error, fallback?)` in `src/shared/serializeError.ts` (renderer compatibility export in `src/renderer/utils/ipcErrorMessage.ts`)
 
 #### Keyboard and shortcuts
 
 - **Modifier-key display text:** `formatKey()`, `formatShortcutKeys()`, `formatMetaKey()`, `formatMetaKeyName()`, `formatAltKeyName()` in `src/renderer/utils/shortcutFormatter.ts`; outside the renderer `formatShortcutKeysFor()` in `src/shared/shortcutKeys.ts`
 - **Advertising a shortcut next to the control that fires it:** `<ShortcutHint>`, `<ShortcutKeys>`, `shortcutText()`, `shortcutSuffix(keys)` in `src/renderer/components/ui/ShortcutHint.tsx` (also the tab overlay-menu badge)
-- **Keyboard-shortcut hint / kbd pill:** `<Keycap>` and `<KeycapHint>` in `src/renderer/components/ui/Keycap.tsx`
+- **Keyboard-shortcut hint / kbd pill:** `<Keycap>`, `<KeycapHint>`, `<KeycapLegend>` in `src/renderer/components/ui/Keycap.tsx`
 - **A system-wide (OS-level) hotkey:** `setNamedGlobalHotkey(id, keys, onPress)`, `keysToAccelerator(keys)` in `src/main/global-hotkey-manager.ts`
 - **Whether a chord may be bound at all:** `findReservedShortcutCombo(keys)` in `src/shared/shortcutKeys.ts`
-- **Whether a keystroke belongs to a text field (guard before `preventDefault`):** `isTextInputTarget()`, `isTextEntryTarget()` in `src/renderer/utils/messageScrollNavigation.ts`; `isEditingTextTarget()`, `isEditingTextFocused()` in `src/renderer/utils/editableTarget.ts`
+- **Whether a keystroke belongs to a text field (guard before `preventDefault`):** `isTextInputTarget()`, `isTextEntryTarget()` in `src/renderer/utils/messageScrollNavigation.ts`; `isEditingTextTarget()`, `isTextEditingKey(e)`, `isMacTextEditingChord(e)` in `src/renderer/utils/editableTarget.ts`
 - **Hiding a switched-off Encore Feature's shortcut, menu item, or setting:** `availableShortcuts()`, `isShortcutAvailable()`, `SHORTCUT_ENCORE_FLAGS` in `src/renderer/utils/encoreShortcuts.ts`; `requiresEncore` on `SearchableSetting`; `encoreFlag` on a `MenuCommand` in `src/main/app-menu.ts`
 - **Hiding a switched-off Encore Feature's prompts and template variables:** `isPromptAvailable()` in `src/shared/promptDefinitions.ts`; `availableTemplateVariables()` in `src/shared/templateVariables.ts`, read through `useAvailableTemplateVariables()` in `src/renderer/hooks/input/useAvailableTemplateVariables.ts`
 - **How much of the keyboard the user has mastered:** `collectBoundShortcuts()`, `countUsedBoundShortcuts()` in `src/renderer/constants/keyboardMastery.ts`
-- **Arrow-key navigation over a list or grid:** `useListNavigation()` in `src/renderer/hooks/keyboard/useListNavigation.ts`; a grid feeds it `useGridColumnCount()` from `src/renderer/hooks/ui/useGridColumnCount.ts`
+- **Arrow-key navigation over a list or grid:** `useListNavigation()` in `src/renderer/hooks/keyboard/useListNavigation.ts`; `useGridColumnCount()` in `src/renderer/hooks/ui/useGridColumnCount.ts`; `handleTablistKeyDown()` in `src/renderer/utils/tablistKeys.ts`
+- **Cmd/Ctrl+Shift+[ / ] on a surface with its own tabs:** `useBracketTabCycle()` (a list of tabs) or `useBracketCycle()` (any other step) in `src/renderer/hooks/utils/useBracketTabCycle.ts`; never a hand-rolled listener (a source-scan test fails on one).
 - **Bare `+` / `-` / `0` zoom on a surface:** `useScaleShortcuts(control, { enabled })` in `src/renderer/hooks/ui/useScaleShortcuts.ts`
 - **Keyboard navigation in a `<DualPaneFileEditor>` list:** built in: Up/Down walk the visible rows, Backspace/Delete raise `onDeleteItem`; pass `autoFocusList`, bump `listFocusToken` after a delete
 
@@ -604,11 +537,32 @@ Keep rationale OUT of this list. `npm run docs:verify` fails when an index line 
 
 - **The red X that removes a staged attachment (image tile, Design Mode chip):** `<RemoveBadgeButton>` in `src/renderer/components/ui/RemoveBadgeButton.tsx`
 - **A spinning loading icon:** `<Spinner>` in `src/renderer/components/ui/Spinner.tsx` (never `animate-spin` on an `<svg>`)
+- **An empty state on a work surface (icon, never a painting):** `<EmptyStatePlaceholder>` in `src/renderer/components/ui/EmptyStatePlaceholder.tsx`
 - **A pulsing placeholder bar while content loads:** `<SkeletonBox>` in `src/renderer/components/ui/SkeletonBox.tsx`
+- **"How this works" text for a surface:** `<HelpHoverIcon>` in `src/renderer/components/ui/HelpHoverIcon.tsx`
+- **The computer a terminal's shell is on:** `<TerminalComputerBadge>` in `src/renderer/components/ui/TerminalComputerBadge.tsx`, `terminalTabComputer()` in `src/renderer/utils/terminalTabHelpers.ts`
+- **A round count on an icon's corner:** `<CornerCountBadge>` in `src/renderer/components/ui/CornerCountBadge.tsx`
+- **A collapsed panel's reopen rail:** `<CollapsedPanelRail>` in `src/renderer/components/ui/CollapsedPanelRail.tsx`
+- **A heading over a run of rows:** `<SectionHeader>` in `src/renderer/components/ui/SectionHeader.tsx`
 - **Tiny uppercase state chip:** `<MiniBadge>` in `src/renderer/components/ui/MiniBadge.tsx`
+- **Maestro's outward links (website, Discord, docs, swag shop, privacy):** `MAESTRO_LINKS`, `DiscordIcon` in `src/renderer/components/ui/MaestroLinks.tsx`
+- **Pills between two groups of controls that must drop when space is tight:** `<FittingPillRow>`, `FITTING_PILL_GRID` in `src/renderer/components/ui/FittingPillRow.tsx`
+- **The gold ornate frame at any size:** `<GiltFrame>`, `<GiltFrameBorder>` in `src/renderer/components/ui/GiltFrame.tsx`; on a modal, `<Modal frame>`; on a canvas, `paintGiltFrame()`, `giltFrameLayout()` in `src/renderer/utils/giltFrameCanvas.ts`
+- **A modal hung in the gilt frame under the velvet bar (a theatre surface):** `<TheatreModal>`, `<TheatreModalBar>` in `src/renderer/components/ui/TheatreModal.tsx`; `theatreModalDefaultSize()` in `src/renderer/components/ui/theatreModalSize.ts`
+- **The house's cream admission ticket (stub, rows, a rule at the foot):** `<TheatreTicket>`, `<TheatreTicketRow>`, `<TheatreTicketHeading>`, `<TheatreTicketLine>` in `src/renderer/components/ui/TheatreTicket.tsx`
+- **The house's velvet and gilt buttons:** `<TheatreButton tone>` in `src/renderer/components/ui/TheatreButton.tsx`
+- **A celebration dressed as an Opening Night playbill:** `playbill` on `<CelebrationOverlay>`, `<PlaybillProgramme>`, `<PlaybillActions>` in `src/renderer/components/ui/CelebrationPlaybill.tsx`
+- **The runmaestro.ai bulb marquee (chasing bulbs, crest, sway):** `<MarqueeSign>`, `layoutMarqueeBulbs()` in `src/renderer/components/ui/MarqueeSign.tsx`
+- **Theatre colours (velvet, gold, ticket stock):** `THEATRE_COLORS`, `theatreGoldOn(bg)` in `src/renderer/utils/theatrePalette.ts`
+- **A conductor level's portrait (painting, or the silhouette fallback):** `<ConductorPortrait>` in `src/renderer/components/ConductorPortrait.tsx`, `getConductorPortraitSrc()` in `src/renderer/utils/conductorPortraits.ts`
 - **A status dot that shows live activity (busy, connecting, retrying):** `activeStatusHalo()` in `src/renderer/utils/theme.tsx`
 - **A labeled action button in a panel header:** `<HeaderActionButton>` in `src/renderer/components/ui/HeaderActionButton.tsx`
+- **Where text sits inside a `<textarea>` / `<input>` (mirror measurement):** `measureFieldRanges()`, `copyMirroredStyles()`, `MIRRORED_STYLE_PROPS` in `src/renderer/utils/textFieldMirror.ts`.
+- **Cmd+D / Cmd+Shift+D multi-occurrence editing:** `findOccurrence()`, `planMultiRangeEdit()`, `wordRangeAt()` in `src/renderer/utils/occurrenceSelection.ts`; `installTextFieldMultiSelection()` in `src/renderer/services/textFieldMultiSelection.ts`; `matchesModChord()` in `src/renderer/utils/modChord.ts`
+- **The summary strip above a data preview:** `<DataSummaryStrip>`, `<DataSummaryCount>`, `<DataSummaryFacts>` in `src/renderer/components/ui/DataSummaryStrip.tsx`
 - **A text box that narrows a list:** `<FilterInput>` in `src/renderer/components/ui/FilterInput.tsx`
+- **A themed check box (with a mixed state):** `<Checkbox>` in `src/renderer/components/ui/Checkbox.tsx`
+- **Radio or checkbox rows with a description:** `<RadioGroup>`, `<CheckboxGroup>` in `src/renderer/components/ui/RadioGroup.tsx`
 - **Segmented toolbar (sort/filter pill bar):** `<SegmentedControl>` in `src/renderer/components/ui/SegmentedControl.tsx`
 - **Paginating a list already in memory:** `usePagination()` in `src/renderer/hooks/ui/usePagination.ts`, `<Pager>` in `src/renderer/components/ui/Pager.tsx` (not `useHistoryPagination`)
 - **Sortable table header:** `<SortableTh>` in `src/renderer/components/ui/SortableTh.tsx` + `useTableSort()` in `src/renderer/hooks/ui/useTableSort.ts`
@@ -618,22 +572,17 @@ Keep rationale OUT of this list. `npm run docs:verify` fails when an index line 
 - **A virtualized grid over rows an engine pages in:** `<DataGrid>`, `dataGridColumnWidth()`, `nextDataGridSort()` in `src/renderer/components/ui/DataGrid.tsx`
 - **A dropdown that picks one of many options by typing (filterable select):** `<FilterableSelect>` in `src/renderer/components/ui/FilterableSelect.tsx`
 - **A filter-expression box over a data viewer (Parquet, SQLite):** `<FilterExpressionBar>` in `src/renderer/components/ui/FilterExpressionBar.tsx`, `quoteFilterColumnName()` in `src/shared/parquet/filterExpression.ts`
-- **Usage Dashboard card tile:** `<EntityTile>` in `src/renderer/components/UsageDashboard/EntityTile.tsx`
-- **Usage Dashboard metric tile:** `<MetricCard>` in `src/renderer/components/UsageDashboard/SummaryCards.tsx`
-- **Color for the Nth chart series:** `getSeriesColor(index, theme, colorBlindMode?)` in `src/renderer/components/UsageDashboard/chartUtils.ts`
-- **Loading / error / empty states for a dashboard panel:** `useDashboardResource()`, `<DashboardPanelState>` in `src/renderer/components/UsageDashboard/`
-- **Per-day chart series with idle days kept:** `fillDaySeries()`, `localDaysBetween()` in `src/shared/daySeries.ts`; `usageReadWindow()` in `src/shared/statsTimeRange.ts`
 - **Auto Run run and task totals:** `computeAutoRunMetrics()` in `src/shared/autoRunMetrics.ts`
-- **Usage Dashboard reads for the CLI and export:** `src/main/stats/usage-dashboard-reads.ts` over `src/shared/usageDashboardReads.ts`
-- **A label that must not truncate:** `useOptionalLabelFits(rowRef)` in `src/renderer/hooks/ui/useOptionalLabelFits.ts`
+- **A label that must not truncate:** `useOptionalLabelFits(rowRef)`, `useFittingStep(rowRef, { steps })` in `src/renderer/hooks/ui/useOptionalLabelFits.ts`
+- **A button label that must never wrap (swap to a short label):** `<FittingLabel>` in `src/renderer/components/ui/FittingLabel.tsx`
+- **A line of text that scrolls sideways when it does not fit:** `<ScrollingText>` in `src/renderer/components/ui/ScrollingText.tsx`
 - **A Settings section the search can show inline:** `GENERAL_SECTIONS`, `DISPLAY_SECTIONS`, `ENCORE_SECTIONS` in each tab's `sections.tsx`, `findSettingsSection(settingId)` in `src/renderer/components/Settings/settingsSections.ts`
-- **Adding a control to the Left Bar header:** three zones (identity, indicators, menu); a status control goes in the CENTER band and the wordmark never truncates (`showWordmark` in `SessionList.tsx`)
+- **Adding a control to the Left Bar header:** fixed icons in the status strip under it, others in the CENTER band; `STATUS_CELL_CLASS` in `SessionList.tsx`
 - **Color math and contrast:** `readableTextOn()`, `isReadableOn()`, `contrastRatio()`, `blendColors()`, `transparentize()`, `adjustBrightness()`, `hexToRgb()` in `src/shared/colorContrast.ts`
 - **Diagram labels on fills the AUTHOR chose:** `repairDiagramLabelContrast(svg)` in `src/renderer/utils/diagramLabelContrast.ts`, over `cssColorToHex()` in `src/shared/colorContrast.ts`
 - **Whether a string is a CSS color (lenient, or safe to write raw into CSS text):** `isValidCssColor()`, `isStrictCssColor()`, `strictCssColors()` in `src/shared/cssColor.ts`
 - **Naming the OS file manager in copy:** `getFileManagerName()`, `fileManagerName()`, `getRevealLabel()`, `getOpenInLabel()` in `src/renderer/utils/platformUtils.ts`
 - **Rendering raw terminal output (ANSI):** `useAnsiConverter(theme)` in `src/renderer/hooks/ui/useAnsiConverter.ts`, then `getCachedAnsiHtml()` in `src/renderer/utils/textProcessing.ts`
-- **A SQL editor with completion from a SQLite database:** `buildSqliteSqlLanguage()` in `src/renderer/components/SqliteViewer/sqliteSqlLanguage.ts`, via `<MarkdownEditor languageExtension>`
 - **Previewing a parquet file:** `<ParquetViewer>` in `src/renderer/components/ParquetViewer/`, over the main-process engine in `src/main/parquet/` and the shared filter language in `src/shared/parquet/`
 - **Graphing a set of documents rather than one:** `BuildOptions.scopeFiles` / `scopeDirectory` in `src/renderer/components/DocumentGraph/graphDataBuilder.ts`, opened via `openGraphScope()` in `fileExplorerStore.ts`
 - **Sizing a Document Graph node:** `calculateNodeWidth()`, `calculateNodeHeight()` in `src/renderer/components/DocumentGraph/mindMapLayouts.ts` (never the `NODE_WIDTH` constant)
@@ -647,35 +596,30 @@ Keep rationale OUT of this list. `npm run docs:verify` fails when an index line 
 - **Clickable task checkboxes in rendered markdown:** `toggleTaskCheckboxAtLine()` in `src/renderer/utils/markdownTasks.ts`, `rehypeSourceLine` in `src/renderer/components/Markdown/rehypeSourceLine.ts`, `onTaskToggle` on `createMarkdownComponents()`
 - **A pane that reads and edits a markdown document:** the File Preview stack, never a bare `<textarea>`: `<Markdown preset="document">` to read, `<MarkdownEditor>` from `src/renderer/components/FilePreview/markdownEditor` to write (`MemoryViewer` is the reference)
 - **Jumping a markdown preview to a heading:** `scrollToHeadingSlug()`, `headingLevelColor()` in `src/renderer/components/FilePreview/shared/headings.ts`
+- **Opening a file AT a heading:** `pendingScrollToHeading` on `handleOpenFileTab()`, consumed by `usePendingHeadingScroll()` in `src/renderer/components/FilePreview/usePendingHeadingScroll.ts`.
+- **Markdown headings and their slugs outside a rendered document:** `scanMarkdownHeadings()`, `headingSlug()`, `findHeadingLine()` in `src/shared/markdownHeadings.ts`.
 - **Which heading the reader is under right now:** `findActiveHeadingSlug()` in `src/renderer/components/FilePreview/shared/headings.ts`
 - **Highlight vs selection in a heading list:** `FilePreviewToc` takes `activeIndex` and keeps its own `selectedIndex`; `-1` is a real value on both
 - **Reaching the open file preview from a modal:** `requestHeadingPalette()`, `HEADING_PALETTE_EVENT` in `src/renderer/services/headingPalette.ts`
-- **Highlighting a search hit:** `highlightMatches()`, `searchMatchRanges()` in `src/renderer/utils/highlightMatches.tsx`; `<TextareaHighlightOverlay>` in `src/renderer/components/ui/TextareaHighlightOverlay.tsx`
+- **Highlighting a search hit:** `highlightMatches()`, `searchMatchRanges()` in `src/renderer/utils/highlightMatches.tsx`
 - **Highlighting a FUZZY hit:** `renderFuzzyHighlight()`, `fuzzyMatchWithIndices()` in `src/renderer/utils/search.ts`
+- **Highlighting a search hit in rendered text (markdown, a transcript):** `collectTextMatchRanges()`, `setNamedHighlight()`, `clearNamedHighlight()`, `supportsNamedHighlights()` in `src/renderer/utils/textHighlight.ts`
 - **Rendering a surface containing `<MarkdownEditor>` in a test:** `markdownEditorModuleMock()` in `src/__tests__/helpers/mockMarkdownEditor.tsx` (CM6 cannot lay itself out in jsdom)
 - **Line numbers beside a `<textarea>`:** `<TextareaLineNumbers>` + `lineNumberGutterMetrics()` in `src/renderer/components/ui/TextareaLineNumbers.tsx`
-- **Font-family fallback chain:** `withMonoFallback()`, `resolveSurfaceFont()`, `MONO_FALLBACK_STACK`, `WORDMARK_FONT_STACK` in `src/shared/fontStack.ts`
+- **Font-family fallback chain:** `withMonoFallback()`, `resolveSurfaceFont()`, `MONO_FALLBACK_STACK` in `src/shared/fontStack.ts`
+- **Drawing the MAESTRO wordmark (outlines, never a font):** `<Wordmark>` in `src/renderer/components/ui/Wordmark.tsx`, `wordmarkSvg()`, `layoutWordmark()` in `src/shared/wordmark.ts`
 - **Fixed-pitch font for shell text:** `resolveFixedPitchFontFamily()`, `resolveTerminalFontFamily()`, `isFixedPitchStack()` in `src/renderer/utils/fixedPitchFont.ts`; `useFixedPitchFont()` in `src/renderer/hooks/ui/useFixedPitchFont.ts`
 - **Saving the user's own font setup:** `captureTypographySnapshot()`, `typographySnapshotPatch()`, `typographySnapshotMatches()` in `src/shared/typographySnapshot.ts`; keys from `TYPOGRAPHY_SURFACE_LIST` in `src/shared/typography.ts`
 - **Font zoom on a reading pane:** `useFontScale(storageKey)` in `src/renderer/hooks/ui/useFontScale.ts`, `<FontScaleControl>` in `src/renderer/components/ui/FontScaleControl.tsx`, range math in `src/shared/scaleRange.ts`
 
-#### Dataview (Obsidian queries and DataviewJS)
-
-- **Parsing or running a Dataview query, and finding a note's Dataview blocks:** `parseQuery()`, `executeDql()`, `executeInlineDql()`, `extractDataviewBlocks()` in `src/shared/dataview/index.ts` (never import `src/shared/dataview/vendor/`)
-- **One markdown file to one Dataview page:** `parsePage()`, `parseRawPage()`, `finishPage()` in `src/shared/dataview/page.ts`
-- **The Dataview vault index (query, status, rebuild, change events):** `DataviewService`, `getDataviewService()` in `src/main/dataview/dataview-service.ts`
-- **Whether a DataviewJS block may run:** `dataviewJsRunPolicy()`, `isTrustedDataviewRoot()` in `src/shared/dataview/trust.ts`; `useDataviewJsRunPolicy()` in `src/renderer/hooks/file/useDataviewJsRunPolicy.ts`
-- **A message from the DataviewJS sandbox:** `parseSandboxMessage(raw, from)` in `src/shared/dataview/sandboxProtocol.ts`
-- **What a Dataview block shows while it computes:** `DataviewSkeleton`, `DataviewRefreshing`, `DataviewInlineRefreshing`, `DataviewCalculatingPill`, `useDataviewRefreshIndicator()` in `src/renderer/components/Markdown/components/DataviewLoading.tsx`
-- **Highlighting a `dataview` or `dataviewjs` fence:** `DQL_TOKEN_RULES` in `src/shared/dataview/syntax.ts`; adapters in `src/renderer/utils/dataviewSyntax.ts`; editor fences via `fenceLanguage()` in `src/renderer/components/FilePreview/giantPreview/languageLoader.ts`
-- **What counts as a wiki link, embed, or file path in markdown text:** `WIKI_LINK_PATTERN`, `IMAGE_EMBED_PATTERN`, `PATH_PATTERN` in `src/shared/fileLinkPatterns.ts`
-
 #### Layout, scroll, sizing, and hook utilities
 
 - **Folding the Left Bar and Right Bar while a surface needs the room, then giving back only what it closed:** `collapseSidePanels()` in `src/renderer/utils/sidePanelCollapse.ts`, `useDesignModePanelCollapse(shown)` in `src/renderer/hooks/ui/useDesignModePanelCollapse.ts`
-- **Following streaming output in a capped box:** `useStickToBottom(contentKey)` in `src/renderer/hooks/ui/useStickToBottom.ts`
+- **Following streaming output in a capped box:** `useStickToBottom(contentKey)`, `useStickToBottomState()` in `src/renderer/hooks/ui/useStickToBottom.ts`; `<ScrollToBottomButton>` in `src/renderer/components/ui/ScrollToBottomButton.tsx`
 - **Pausing looping animations while the window is unfocused:** `installMotionPause()`, `MOTION_PAUSED_CLASS` in `src/renderer/utils/motionPause.ts`
 - **Keeping a scrolling strip's active item on screen:** `useRevealActiveItem()`, `revealActiveProps()`, `computeRevealScroll()` in `src/renderer/hooks/ui/useRevealActiveItem.ts`
+- **Showing that a scrolling strip has more past its edge:** `<ScrollPositionRail>` + `computeScrollRail()` in `src/renderer/components/ui/ScrollPositionRail.tsx` over `useScrollMeasure()` in `src/renderer/hooks/ui/useScrollMeasure.ts`.
+- **Find hits on the scrollbar (every find bar and highlighting filter):** `<SearchScrollMarkers>` in `src/renderer/components/ui/SearchScrollMarkers.tsx`, fractions in `src/renderer/utils/searchScrollMarkers.ts`, `useFilterScrollMarkers()` in `src/renderer/hooks/ui/useFilterScrollMarkers.ts`
 - **Reaching an off-screen item while dragging:** `useDragAutoScroll(ref, { active })` in `src/renderer/hooks/ui/useDragAutoScroll.ts`
 - **Keeping a virtualized list on its selection:** the virtualizer's own `scrollToIndex` from an effect, never a `ref` on the row; a plain list uses `useScrollIntoView` in `src/renderer/hooks/ui/useScrollIntoView.ts`
 - **Sizing a virtualized row the user's font decides:** `virtualizer.measureElement` + `data-index` and NO inline `height` (see `HistoryPanel`, `FileSearchModal`)
@@ -684,7 +628,7 @@ Keep rationale OUT of this list. `npm run docs:verify` fails when an index line 
 - **How a floating surface looks (popover, menu, hover card, tooltip):** `elevatedSurfaceStyle(theme)`, `getElevatedSurfaceColors(colors)` in `src/renderer/utils/elevatedSurface.ts`
 - **Dropdown/tooltip anchored to a header element:** `useAnchoredMenuPosition(menuRef, anchorRef)` in `src/renderer/hooks/ui/useAnchoredMenuPosition.ts`, rendered via `createPortal(..., document.body)`
 - **A menu that opens on mouse hover AND on click:** `useHoverPopover({ triggerRef, contentRef, hoverEnabled? })` in `src/renderer/hooks/ui/useHoverPopover.ts`
-- **A pane width the user sets by dragging:** `useResizablePanel()` in `src/renderer/hooks/ui/useResizablePanel.ts`; a pane inside another surface pairs it with `usePersistedPanelWidth()` and omits `settingsKey`
+- **A pane width the user sets by dragging:** `useResizablePanel()` in `src/renderer/hooks/ui/useResizablePanel.ts`; a pane inside another surface pairs it with `usePersistedPanelWidth()`; the edge handle is `<PanelResizeHandle>` in `src/renderer/components/ui/PanelResizeHandle.tsx`
 - **A dropdown the user resizes by its bottom edge (never off screen):** `useResizableDropdownHeight()`, `fitDropdownHeight` in `src/renderer/hooks/ui/useResizableDropdownHeight.ts`
 - **Sizing a surface to its longest label:** `widestLabelWidth(labels, opts)`, `estimateLabelWidth()` in `src/renderer/utils/labelWidth.ts`
 - **Remembered textarea height:** `useResizableTextarea()` in `src/renderer/hooks/ui/useResizableTextarea.ts`
@@ -701,26 +645,9 @@ Keep rationale OUT of this list. `npm run docs:verify` fails when an index line 
 - **Honoring the user's settings in a secondary window:** `useWindowSettingsSync()`, `usePublishTypographyVars()`, `useReloadSettingsOnExternalChange()` in `src/renderer/hooks/settings/useWindowSettingsSync.ts`
 - **Reading settings without the lifecycle effects:** `useSettingsValues()` in `src/renderer/hooks/settings/useSettings.ts`
 
-#### Phone and touch (web-desktop)
-
-- **Whether a surface is on a phone:** `usePhoneLayout()` / `isPhoneLayout()` in `src/renderer/hooks/ui/useViewportBreakpoint.ts` (never `window.innerWidth < 640`)
-- **Touch primitives:** `isCoarsePointer()`, `triggerHaptic()`, `supportsHaptics()`, `HAPTIC_PATTERNS`, `GESTURE_THRESHOLDS`, `MIN_TOUCH_TARGET` in `src/renderer/utils/touch.ts`
-- **Long-press gesture:** `useLongPress()` in `src/renderer/hooks/utils/useLongPress.ts` (never `setTimeout` + `touchmove`)
-- **A bottom sheet on a phone:** `<PhoneBottomSheet>` in `src/renderer/components/ui/PhoneBottomSheet.tsx`
-- **Rows inside a `PhoneBottomSheet`:** `PhoneSheetSection`, `PhoneSheetOptionRow`, `PhoneSheetActionRow`, `PhoneSheetSwitchRow` in `src/renderer/components/ui/PhoneSheetRows.tsx`
-- **A tab chip's action menu shell:** `<TabOverlayPortal>` in `src/renderer/components/TabBar/TabOverlayPortal.tsx`
-- **The file preview toolbar on a phone:** `<FilePreviewActionsSheet>` in `src/renderer/components/FilePreview/FilePreviewActionsSheet.tsx`
-- **Every composer setting on a phone:** `<ComposerOptionsSheet>` in `src/renderer/components/InputArea/components/ComposerOptionsSheet.tsx`
-- **A keyboard-only hint (chord badge, keycap, arrow-key legend):** put `data-shortcut-hint` on it; one rule in `src/renderer/index.css` hides it on a phone (never gate it on `usePhoneLayout()` in JSX)
-- **A control whose only pointer path is a double-click:** give it a single-tap path under `isCoarsePointer()`; iOS never dispatches `dblclick`
-- **A tab chip on a phone:** mark the label `data-tab-label` and the close button `data-tab-close`; the phone rules key on those attributes
-- **A modal that fills a phone:** nothing to write: pass a `resizeKey` and the phone stylesheet makes the modal full-screen
-- **Swipe down to close a modal on a phone:** `useLayerSwipeDismiss()` in `src/renderer/hooks/ui/useLayerSwipeDismiss.ts`; a panning surface opts out with `data-no-swipe-dismiss`
-- **Clearing the iOS status bar in a home-screen web app:** `--maestro-top-inset` and `--maestro-viewport-height` in `src/renderer/index.css`, fed by `installStandaloneStatusBarInset()` in `src/renderer/utils/standaloneStatusBar.ts`
-
 If your use case does NOT match an existing utility, prefer extending the canonical file over creating a new one. If you genuinely need something new, add the full entry to [CANONICAL-UTILITIES.md](docs/agent-guides/CANONICAL-UTILITIES.md) and a one-line index entry above so the next person can find it.
 
-The tracker at [DEDUP-TRACKER.md](docs/agent-guides/DEDUP-TRACKER.md) lists all known duplication findings.
+Known duplication: [DEDUP-TRACKER.md](docs/agent-guides/DEDUP-TRACKER.md).
 
 ---
 
@@ -769,6 +696,17 @@ After refactoring, identify now-unreachable code and list it in your summary. De
 Before pushing any branch, re-run the relevant formatting, lint, type-check, and test commands for the changes you made. Fix any issues those commands surface, include the fixes in the branch, and only then push or update the PR.
 
 Local validation runs on a single OS and cannot catch platform-specific breakage (path separators, home directories, drive letters). A branch is not mergeable until both CI matrix legs, `test (ubuntu-latest)` and `test (windows-latest)`, are green; never merge on a local single-OS pass alone.
+
+### Fix on the Lowest Branch
+
+Changes move one way: `main` -> `rc` -> `acappella`. The maintainer does those merges. Fix a problem once, on the lowest branch that has the code at fault, and stop there.
+
+- **Find the origin first.** If the code at fault is on `main`, fix it on `main`, even when the report or screenshot came from an `rc` or `acappella` build. If it is only on `rc`, fix it on `rc`. If it is only on `acappella`, fix it there.
+- **Do not carry the fix up.** No cherry-pick, no port, no dispatch to the agent that owns the higher branch, and no reminder that the higher branch still needs it. A second copy of the fix only adds merge conflicts.
+- **Not sitting on that branch?** Hand the fix to the agent that owns it. Do not patch the branch you happen to be on.
+- **Never move a fix down** to a lower branch unless the maintainer asks.
+
+This applies to every agent and every worktree of this repository. A direct instruction from the maintainer overrides it.
 
 ### Worktrees Go in the Worktree Directory
 
@@ -911,7 +849,7 @@ src/
 │
 ├── web-desktop/            # Browser build of the renderer (WebSocket IPC bridge)
 │
-├── web/                    # PWA assets (public/) + utils/serviceWorker.ts; the rest is legacy, unimported
+├── web/                    # PWA assets (public/) + utils/serviceWorker.ts and utils/logger.ts
 │
 ├── cli/                    # maestro-cli: commands/ and services/ (playbooks, batch, spawner)
 │
@@ -1001,9 +939,20 @@ size is remembered. If its content owns live state, closing must park it
 (`Modal`'s `hidden` prop), not unmount it. Full rules:
 [UI-PATTERNS.md → Every Surface Needs Three Ways In](docs/agent-guides/UI-PATTERNS.md#every-surface-needs-three-ways-in-and-two-ways-out).
 
+### Pills and Buttons Are One Line
+
+No button, pill, or tag ever shows two lines (ESLint enforced). Shorten, use an icon, truncate, or wrap the row: [UI-PATTERNS.md](docs/agent-guides/UI-PATTERNS.md#pills-and-buttons-are-one-line).
+
 ### Click-Driven Modals: Disable Text Selection
 
-If a modal's primary purpose is _clicking_ (buttons, tabs, rows, cards, graph nodes, chips, toggles), put `select-none` on its root, and `select-text` on any nested content-driven subtree (detail views, code, log bodies, paths, AI output, error messages). Skip the rule on modals whose purpose is reading or editing text. Decide when you add the modal; retrofitting means hunting down every nested view. Rationale: [UI-PATTERNS.md → Text Selection in Modals](docs/agent-guides/UI-PATTERNS.md#text-selection-in-modals).
+If a modal is for _clicking_ (buttons, tabs, rows), put `select-none` on its root and `select-text` on nested content (detail views, code, logs, paths, AI output, errors). Skip it on reading or editing modals. Why: [UI-PATTERNS.md](docs/agent-guides/UI-PATTERNS.md#text-selection-in-modals).
+
+### UI / UX Changes Require Screenshots
+
+Any PR that adds a new UI / UX component or changes existing UI / UX (modals, panels, layouts, controls, visual hierarchy, or interactive flows) MUST include rendered screenshots in the PR description or review comment before opening or requesting review.
+
+- **Show the surface and the flow:** Capture every added or changed surface plus the key states of the user flow (for example initial state, active/in-progress interaction, and resulting state). Include both desktop and `web-desktop` views when both are affected, and before/after shots for visual refactors.
+- **Capture real renders:** Photograph the live app or rendered Vite build (not ASCII mockups). For permanent documentation screenshots, follow [SCREENSHOT-CAPTURE.md](docs/agent-guides/SCREENSHOT-CAPTURE.md) and place them in `docs/screenshots/`; keep PR-only review screenshots out of git history (embed them in the PR description instead).
 
 ### Error Handling & Sentry
 
@@ -1024,6 +973,15 @@ Any feature that spawns an agent process (context grooming, group chat, batch op
 - Use the agent's own type (never hardcode `claude-code`), its `binaryName` on the remote, and pass `customPath`, `customArgs`, `customEnvVars`, `customModel`, and `customEffort` through.
 
 Full pattern, the two SSH identifiers, and CLI parity: [[CLAUDE-PATTERNS.md]] §10.
+
+### Testing Discipline (High-Signal, Low-Overhead)
+
+Write tests that catch real regressions and keep CI fast on Windows and Linux. Read [TEST-PATTERNS.md](docs/agent-guides/TEST-PATTERNS.md) before adding a new test file.
+
+- **Test behavior, not line coverage.** Target state transitions, invariants, security/trust boundaries, persistence/recovery, IPC/CLI contracts, and bug regressions. Skip static-copy, CSS/token, constant/type-shape, "renders without crashing" component boilerplate, and mock-mirroring pass-through suites.
+- **Prefer Node over `jsdom`.** Extract non-trivial logic out of React components into pure helpers, services, or Zustand store actions. Renderer `.test.ts` files default to `node-renderer` (`pool: 'threads'`, zero DOM startup); only add a `.test.ts` path to `rendererJsdomTs` in `vitest.node-renderer.mts` if it genuinely needs a DOM (`renderHook`, `document.*`) or mutates `process.env`. Reserve `jsdom` (~2.4s/file boot on Windows CI) for real DOM, keyboard, focus, or React interaction behavior.
+- **Keep every suite fast and isolated.** Import defining modules directly instead of barrel files (`renderer/hooks`); use `vi.useFakeTimers()` instead of real sleeps; pass `{ interval: 5 }` to `vi.waitFor` for fast in-memory state; put temp dirs in `os.tmpdir()` and keep disk fixtures compact (never weaken production durability).
+- **Reuse shared test helpers.** Use `setup-maestro-mock.ts` (loaded automatically via `setup.ts` and `setup-node-renderer.ts`), `resetAllStores()` / `resetStore()`, `nodeSqliteBetterSqlite3Mock()`, and `isolateAgentEnv()`.
 
 ---
 

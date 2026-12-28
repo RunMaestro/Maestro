@@ -7,8 +7,8 @@
 
 import * as os from 'os';
 import * as path from 'path';
-import { EventEmitter } from 'events';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { MockChildProcess, makeFakePty } from '../helpers/mockChildProcess';
 
 // Mock node-pty before importing process-manager (native module)
 vi.mock('node-pty', () => ({
@@ -24,16 +24,6 @@ vi.mock('child_process', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('child_process')>();
 	return { ...actual, execFile: mockExecFile, execFileSync: mockExecFileSync };
 });
-
-// Mock logger to avoid any side effects
-vi.mock('../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
 
 // Mock platform detection - delegates to process.platform by default so
 // pre-existing tests that override process.platform still work. Kill-method
@@ -148,7 +138,7 @@ import {
 import type { ManagedProcess, ProcessConfig } from '../../main/process-manager/types';
 import { nextSpawnGeneration } from '../../main/process-manager/generation';
 import { logger } from '../../main/utils/logger';
-import { GrokOutputParser } from '../../main/parsers/grok-output-parser';
+import { GrokOutputParser } from '../../shared/maestro-lib/parsers/grok-output-parser';
 import { StdoutHandler } from '../../main/process-manager/handlers/StdoutHandler';
 import { ExitHandler } from '../../main/process-manager/handlers/ExitHandler';
 import { DataBufferManager } from '../../main/process-manager/handlers/DataBufferManager';
@@ -162,328 +152,322 @@ import { readSyntheticGrokAcpLog, writeSyntheticGrokAcpPeer } from '../fixtures/
 
 describe('process-manager.ts', () => {
 	describe('aggregateModelUsage', () => {
+		const EMPTY_USAGE = {
+			inputTokens: 0,
+			outputTokens: 0,
+			cacheReadInputTokens: 0,
+			cacheCreationInputTokens: 0,
+			totalCostUsd: 0,
+			contextWindow: 200000,
+		};
+
 		describe('with modelUsage data', () => {
-			it('should aggregate tokens from a single model', () => {
-				const modelUsage: Record<string, ModelStats> = {
-					'claude-3-sonnet': {
+			it.each<{
+				label: string;
+				modelUsage: Record<string, ModelStats>;
+				usage?: Record<string, number>;
+				cost?: number;
+				expected: Record<string, unknown>;
+			}>([
+				{
+					label: 'should aggregate tokens from a single model',
+					modelUsage: {
+						'claude-3-sonnet': {
+							inputTokens: 1000,
+							outputTokens: 500,
+							cacheReadInputTokens: 200,
+							cacheCreationInputTokens: 100,
+							contextWindow: 200000,
+						},
+					},
+					usage: {},
+					cost: 0.05,
+					expected: {
 						inputTokens: 1000,
 						outputTokens: 500,
 						cacheReadInputTokens: 200,
 						cacheCreationInputTokens: 100,
+						totalCostUsd: 0.05,
 						contextWindow: 200000,
+						contextWindowResolved: true,
 					},
-				};
-
-				const result = aggregateModelUsage(modelUsage, {}, 0.05);
-
-				expect(result).toEqual({
-					inputTokens: 1000,
-					outputTokens: 500,
-					cacheReadInputTokens: 200,
-					cacheCreationInputTokens: 100,
-					totalCostUsd: 0.05,
-					contextWindow: 200000,
-					// The model reported this window itself, so it is provider truth
-					// even though it equals the fallback (review of PR #1356).
-					contextWindowResolved: true,
-				});
-			});
-
-			it('should use MAX (not SUM) across multiple models', () => {
-				// When multiple models are used in one turn, each reads the same context
-				// from cache. Using MAX gives actual context size, SUM would double-count.
-				const modelUsage: Record<string, ModelStats> = {
-					'claude-3-sonnet': {
+				},
+				{
+					label: 'should use MAX (not SUM) across multiple models',
+					modelUsage: {
+						'claude-3-sonnet': {
+							inputTokens: 1000,
+							outputTokens: 500,
+							cacheReadInputTokens: 200,
+							cacheCreationInputTokens: 100,
+							contextWindow: 200000,
+						},
+						'claude-3-haiku': {
+							inputTokens: 500,
+							outputTokens: 250,
+							cacheReadInputTokens: 100,
+							cacheCreationInputTokens: 50,
+							contextWindow: 180000,
+						},
+					},
+					usage: {},
+					cost: 0.1,
+					expected: {
 						inputTokens: 1000,
 						outputTokens: 500,
 						cacheReadInputTokens: 200,
 						cacheCreationInputTokens: 100,
+						totalCostUsd: 0.1,
 						contextWindow: 200000,
+						contextWindowResolved: true,
 					},
-					'claude-3-haiku': {
-						inputTokens: 500,
-						outputTokens: 250,
-						cacheReadInputTokens: 100,
-						cacheCreationInputTokens: 50,
-						contextWindow: 180000,
+				},
+				{
+					label: 'should use highest context window from any model',
+					modelUsage: {
+						'model-small': { inputTokens: 100, outputTokens: 50, contextWindow: 128000 },
+						'model-large': { inputTokens: 200, outputTokens: 100, contextWindow: 1000000 },
 					},
-				};
-
-				const result = aggregateModelUsage(modelUsage, {}, 0.1);
-
-				// MAX values: max(1000,500)=1000, max(500,250)=500, etc.
-				expect(result).toEqual({
-					inputTokens: 1000,
-					outputTokens: 500,
-					cacheReadInputTokens: 200,
-					cacheCreationInputTokens: 100,
-					totalCostUsd: 0.1,
-					contextWindow: 200000, // Should use the highest context window
-					contextWindowResolved: true,
-				});
-			});
-
-			it('should use highest context window from any model', () => {
-				const modelUsage: Record<string, ModelStats> = {
-					'model-small': {
-						inputTokens: 100,
-						outputTokens: 50,
-						contextWindow: 128000,
+					expected: { contextWindow: 1000000 },
+				},
+				{
+					label: 'should handle models with missing optional fields',
+					modelUsage: {
+						'model-1': { inputTokens: 1000, outputTokens: 500 },
+						'model-2': { inputTokens: 500, cacheReadInputTokens: 100 },
 					},
-					'model-large': {
-						inputTokens: 200,
-						outputTokens: 100,
-						contextWindow: 1000000, // Much larger context
-					},
-				};
-
-				const result = aggregateModelUsage(modelUsage);
-
-				expect(result.contextWindow).toBe(1000000);
-			});
-
-			it('should handle models with missing optional fields', () => {
-				const modelUsage: Record<string, ModelStats> = {
-					'model-1': {
+					expected: {
 						inputTokens: 1000,
 						outputTokens: 500,
-						// No cache fields
-					},
-					'model-2': {
-						inputTokens: 500,
-						// Missing outputTokens
 						cacheReadInputTokens: 100,
+						cacheCreationInputTokens: 0,
+						totalCostUsd: 0,
+						contextWindow: 200000,
 					},
-				};
-
-				const result = aggregateModelUsage(modelUsage);
-
-				// MAX values: max(1000,500)=1000, max(500,0)=500, max(0,100)=100
-				expect(result).toEqual({
-					inputTokens: 1000,
-					outputTokens: 500,
-					cacheReadInputTokens: 100,
-					cacheCreationInputTokens: 0,
-					totalCostUsd: 0,
-					contextWindow: 200000, // Default value
-				});
-			});
-
-			it('should handle empty modelUsage object', () => {
-				const modelUsage: Record<string, ModelStats> = {};
-
-				const result = aggregateModelUsage(modelUsage, {
-					input_tokens: 500,
-					output_tokens: 250,
-				});
-
-				// Should fall back to usage object when modelUsage is empty
-				expect(result.inputTokens).toBe(500);
-				expect(result.outputTokens).toBe(250);
+				},
+				{
+					label: 'should handle empty modelUsage object',
+					modelUsage: {},
+					usage: { input_tokens: 500, output_tokens: 250 },
+					expected: { inputTokens: 500, outputTokens: 250 },
+				},
+			])('$label', ({ modelUsage, usage, cost, expected }) => {
+				const result = aggregateModelUsage(modelUsage, usage, cost);
+				if ('inputTokens' in expected && 'contextWindow' in expected) {
+					expect(result).toEqual(expected);
+				} else {
+					expect(result).toMatchObject(expected);
+				}
 			});
 		});
 
 		describe('fallback to usage object', () => {
-			it('should use usage object when modelUsage is undefined', () => {
-				const usage = {
-					input_tokens: 2000,
-					output_tokens: 1000,
-					cache_read_input_tokens: 500,
-					cache_creation_input_tokens: 250,
-				};
-
-				const result = aggregateModelUsage(undefined, usage, 0.15);
-
-				expect(result).toEqual({
-					inputTokens: 2000,
-					outputTokens: 1000,
-					cacheReadInputTokens: 500,
-					cacheCreationInputTokens: 250,
-					totalCostUsd: 0.15,
-					contextWindow: 200000, // Default
-				});
-			});
-
-			it('should use usage object when modelUsage has zero totals', () => {
-				const modelUsage: Record<string, ModelStats> = {
-					'empty-model': {
-						inputTokens: 0,
-						outputTokens: 0,
+			it.each<{
+				label: string;
+				modelUsage?: Record<string, ModelStats>;
+				usage: Record<string, number>;
+				cost?: number;
+				expected: Record<string, unknown>;
+			}>([
+				{
+					label: 'should use usage object when modelUsage is undefined',
+					usage: {
+						input_tokens: 2000,
+						output_tokens: 1000,
+						cache_read_input_tokens: 500,
+						cache_creation_input_tokens: 250,
 					},
-				};
-				const usage = {
-					input_tokens: 1500,
-					output_tokens: 750,
-				};
-
-				const result = aggregateModelUsage(modelUsage, usage);
-
-				expect(result.inputTokens).toBe(1500);
-				expect(result.outputTokens).toBe(750);
-			});
-
-			it('should handle partial usage object', () => {
-				const usage = {
-					input_tokens: 1000,
-					// Missing other fields
-				};
-
-				const result = aggregateModelUsage(undefined, usage);
-
-				expect(result).toEqual({
-					inputTokens: 1000,
-					outputTokens: 0,
-					cacheReadInputTokens: 0,
-					cacheCreationInputTokens: 0,
-					totalCostUsd: 0,
-					contextWindow: 200000,
-				});
+					cost: 0.15,
+					expected: {
+						inputTokens: 2000,
+						outputTokens: 1000,
+						cacheReadInputTokens: 500,
+						cacheCreationInputTokens: 250,
+						totalCostUsd: 0.15,
+						contextWindow: 200000,
+					},
+				},
+				{
+					label: 'should use usage object when modelUsage has zero totals',
+					modelUsage: { 'empty-model': { inputTokens: 0, outputTokens: 0 } },
+					usage: { input_tokens: 1500, output_tokens: 750 },
+					expected: { inputTokens: 1500, outputTokens: 750 },
+				},
+				{
+					label: 'should handle partial usage object',
+					usage: { input_tokens: 1000 },
+					expected: { ...EMPTY_USAGE, inputTokens: 1000 },
+				},
+			])('$label', ({ modelUsage, usage, cost, expected }) => {
+				const result = aggregateModelUsage(modelUsage, usage, cost);
+				if ('contextWindow' in expected) {
+					expect(result).toEqual(expected);
+				} else {
+					expect(result).toMatchObject(expected);
+				}
 			});
 		});
 
 		describe('default values', () => {
-			it('should use default values when no data provided', () => {
-				const result = aggregateModelUsage(undefined, {}, 0);
-
-				expect(result).toEqual({
-					inputTokens: 0,
-					outputTokens: 0,
-					cacheReadInputTokens: 0,
-					cacheCreationInputTokens: 0,
-					totalCostUsd: 0,
-					contextWindow: 200000, // Default for Claude
-				});
-			});
-
-			it('should use default empty object for usage when not provided', () => {
-				const result = aggregateModelUsage(undefined);
-
-				expect(result).toEqual({
-					inputTokens: 0,
-					outputTokens: 0,
-					cacheReadInputTokens: 0,
-					cacheCreationInputTokens: 0,
-					totalCostUsd: 0,
-					contextWindow: 200000,
-				});
-			});
-
-			it('should use default 0 for totalCostUsd when not provided', () => {
-				const result = aggregateModelUsage(undefined, {});
-
-				expect(result.totalCostUsd).toBe(0);
+			it.each([
+				[
+					'should use default values when no data provided',
+					() => aggregateModelUsage(undefined, {}, 0),
+				],
+				[
+					'should use default empty object for usage when not provided',
+					() => aggregateModelUsage(undefined),
+				],
+				[
+					'should use default 0 for totalCostUsd when not provided',
+					() => aggregateModelUsage(undefined, {}),
+				],
+			])('%s', (_label, invoke) => {
+				expect(invoke()).toEqual(EMPTY_USAGE);
 			});
 		});
 
 		describe('totalCostUsd handling', () => {
-			it('should pass through totalCostUsd value', () => {
-				const result = aggregateModelUsage(undefined, {}, 1.23);
-				expect(result.totalCostUsd).toBe(1.23);
-			});
-
-			it('should handle zero cost', () => {
-				const result = aggregateModelUsage(undefined, {}, 0);
-				expect(result.totalCostUsd).toBe(0);
-			});
-
-			it('should handle very small cost values', () => {
-				const result = aggregateModelUsage(undefined, {}, 0.000001);
-				expect(result.totalCostUsd).toBe(0.000001);
+			it.each([
+				['should pass through totalCostUsd value', 1.23],
+				['should handle zero cost', 0],
+				['should handle very small cost values', 0.000001],
+			])('%s', (_label, cost) => {
+				expect(aggregateModelUsage(undefined, {}, cost).totalCostUsd).toBe(cost);
 			});
 		});
 
 		describe('realistic scenarios', () => {
-			it('should handle typical Claude Code response with modelUsage', () => {
-				// Simulating actual Claude Code response format
-				const modelUsage: Record<string, ModelStats> = {
-					'claude-sonnet-4-20250514': {
+			it.each<{
+				label: string;
+				modelUsage?: Record<string, ModelStats>;
+				usage: Record<string, number>;
+				cost: number;
+				expected: Record<string, unknown>;
+			}>([
+				{
+					label: 'should handle typical Claude Code response with modelUsage',
+					modelUsage: {
+						'claude-sonnet-4-20250514': {
+							inputTokens: 15420,
+							outputTokens: 2340,
+							cacheReadInputTokens: 12000,
+							cacheCreationInputTokens: 1500,
+							contextWindow: 200000,
+						},
+					},
+					usage: {},
+					cost: 0.0543,
+					expected: {
 						inputTokens: 15420,
 						outputTokens: 2340,
 						cacheReadInputTokens: 12000,
 						cacheCreationInputTokens: 1500,
+						totalCostUsd: 0.0543,
 						contextWindow: 200000,
 					},
-				};
-
-				const result = aggregateModelUsage(modelUsage, {}, 0.0543);
-
-				expect(result.inputTokens).toBe(15420);
-				expect(result.outputTokens).toBe(2340);
-				expect(result.cacheReadInputTokens).toBe(12000);
-				expect(result.cacheCreationInputTokens).toBe(1500);
-				expect(result.totalCostUsd).toBe(0.0543);
-				expect(result.contextWindow).toBe(200000);
-			});
-
-			it('should handle legacy response without modelUsage', () => {
-				// Older CLI versions might not include modelUsage
-				const usage = {
-					input_tokens: 5000,
-					output_tokens: 1500,
-					cache_read_input_tokens: 3000,
-					cache_creation_input_tokens: 500,
-				};
-
-				const result = aggregateModelUsage(undefined, usage, 0.025);
-
-				expect(result.inputTokens).toBe(5000);
-				expect(result.outputTokens).toBe(1500);
-				expect(result.cacheReadInputTokens).toBe(3000);
-				expect(result.cacheCreationInputTokens).toBe(500);
-				expect(result.totalCostUsd).toBe(0.025);
-			});
-
-			it('should handle response with both modelUsage and usage (prefer modelUsage)', () => {
-				const modelUsage: Record<string, ModelStats> = {
-					'claude-3-sonnet': {
-						inputTokens: 10000, // Full context including cache
-						outputTokens: 500,
+				},
+				{
+					label: 'should handle legacy response without modelUsage',
+					usage: {
+						input_tokens: 5000,
+						output_tokens: 1500,
+						cache_read_input_tokens: 3000,
+						cache_creation_input_tokens: 500,
 					},
-				};
-				const usage = {
-					input_tokens: 1000, // Only new/billable tokens
-					output_tokens: 500,
-				};
-
-				const result = aggregateModelUsage(modelUsage, usage, 0.05);
-
-				// Should use modelUsage values (full context) not usage (billable only)
-				expect(result.inputTokens).toBe(10000);
-				expect(result.outputTokens).toBe(500);
-			});
-
-			it('should use MAX across multi-model response (e.g., main + tool use)', () => {
-				// When multiple models are used, each reads the same context. MAX avoids double-counting.
-				const modelUsage: Record<string, ModelStats> = {
-					'claude-3-opus': {
+					cost: 0.025,
+					expected: {
+						inputTokens: 5000,
+						outputTokens: 1500,
+						cacheReadInputTokens: 3000,
+						cacheCreationInputTokens: 500,
+						totalCostUsd: 0.025,
+					},
+				},
+				{
+					label: 'should handle response with both modelUsage and usage (prefer modelUsage)',
+					modelUsage: { 'claude-3-sonnet': { inputTokens: 10000, outputTokens: 500 } },
+					usage: { input_tokens: 1000, output_tokens: 500 },
+					cost: 0.05,
+					expected: { inputTokens: 10000, outputTokens: 500 },
+				},
+				{
+					label: 'should use MAX across multi-model response (e.g., main + tool use)',
+					modelUsage: {
+						'claude-3-opus': {
+							inputTokens: 20000,
+							outputTokens: 3000,
+							cacheReadInputTokens: 15000,
+							cacheCreationInputTokens: 2000,
+							contextWindow: 200000,
+						},
+						'claude-3-haiku': { inputTokens: 500, outputTokens: 100, contextWindow: 200000 },
+					},
+					usage: {},
+					cost: 0.25,
+					expected: {
 						inputTokens: 20000,
 						outputTokens: 3000,
 						cacheReadInputTokens: 15000,
 						cacheCreationInputTokens: 2000,
-						contextWindow: 200000,
+						totalCostUsd: 0.25,
 					},
-					'claude-3-haiku': {
-						// Used for tool use - smaller context read
-						inputTokens: 500,
-						outputTokens: 100,
-						contextWindow: 200000,
-					},
-				};
-
-				const result = aggregateModelUsage(modelUsage, {}, 0.25);
-
-				// MAX values: max(20000, 500)=20000, max(3000, 100)=3000
-				expect(result.inputTokens).toBe(20000);
-				expect(result.outputTokens).toBe(3000);
-				expect(result.cacheReadInputTokens).toBe(15000);
-				expect(result.cacheCreationInputTokens).toBe(2000);
-				expect(result.totalCostUsd).toBe(0.25);
+				},
+			])('$label', ({ modelUsage, usage, cost, expected }) => {
+				expect(aggregateModelUsage(modelUsage, usage, cost)).toMatchObject(expected);
 			});
 		});
 	});
 
 	describe('ProcessManager', () => {
 		let processManager: ProcessManager;
+
+		const processesMap = () =>
+			(processManager as unknown as { processes: Map<string, any> }).processes;
+
+		const makeGrokScope = (accountRef = 'grok:fixture-account', cwd = process.cwd()) =>
+			({
+				version: 1,
+				state: 'bound',
+				provider: 'grok',
+				accountRef,
+				host: { kind: 'local', identity: 'fixture-machine' },
+				cwd,
+			}) as const;
+
+		function registerPty(
+			sessionId = 'pty-session',
+			ptyProcess: any = makeFakePty({ pid: 12345 }),
+			pid = 12345
+		) {
+			const managed = {
+				sessionId,
+				toolType: 'terminal',
+				isTerminal: true,
+				pid,
+				cwd: os.tmpdir(),
+				startTime: Date.now(),
+				ptyProcess,
+			};
+			processesMap().set(sessionId, managed);
+			return { ptyProcess, managed };
+		}
+
+		function registerAgent(sessionId: string, overrides: Record<string, unknown> = {}) {
+			const child = (overrides.childProcess ?? new MockChildProcess({ pid: 4242 })) as any;
+			const managed = {
+				sessionId,
+				toolType: 'claude-code',
+				isTerminal: false,
+				pid: child?.pid ?? 4242,
+				cwd: os.tmpdir(),
+				startTime: Date.now(),
+				childProcess: child,
+				...overrides,
+			};
+			processesMap().set(sessionId, managed);
+			return { child, managed };
+		}
 
 		beforeEach(() => {
 			processManager = new ProcessManager();
@@ -497,12 +481,13 @@ describe('process-manager.ts', () => {
 				command: 'maestro-p',
 				socket: '~/.maestro/steer/maestro-steer-0123456789abcdef.sock',
 			};
-			function register(sessionId: string, fields: Partial<ManagedProcess>) {
-				(processManager as unknown as { processes: Map<string, ManagedProcess> }).processes.set(
+			const register = (sessionId: string, fields: Partial<ManagedProcess>) =>
+				processesMap().set(sessionId, {
 					sessionId,
-					{ sessionId, toolType: 'claude-code', pid: 1, ...fields } as ManagedProcess
-				);
-			}
+					toolType: 'claude-code',
+					pid: 1,
+					...fields,
+				});
 
 			beforeEach(() => {
 				mockSendSteeringRequest.mockReset();
@@ -548,14 +533,7 @@ describe('process-manager.ts', () => {
 
 			beforeEach(() => {
 				processManager = new ProcessManager(() => false, { isCoworkingEnabled: () => false });
-				const scope = {
-					version: 1,
-					state: 'bound',
-					provider: 'grok',
-					accountRef: 'grok:fixture-account',
-					host: { kind: 'local', identity: 'fixture-machine' },
-					cwd: process.cwd(),
-				} as const;
+				const scope = makeGrokScope();
 				request = {
 					sessionId: 'correlation-ai-tab',
 					tabId: 'tab',
@@ -1008,14 +986,7 @@ describe('process-manager.ts', () => {
 			};
 			const internals = () => processManager as unknown as SpawnerInternals;
 			const liveTurns = () => internals().grokAcpSpawner.ctx.liveTurns.size;
-			const scope = {
-				version: 1,
-				state: 'bound',
-				provider: 'grok',
-				accountRef: 'grok:fixture-account',
-				host: { kind: 'local', identity: 'fixture-machine' },
-				cwd: process.cwd(),
-			} as const;
+			const scope = makeGrokScope();
 			function startAcpTurn(sessionId: string, tabId: string) {
 				const result = internals().grokAcpSpawner.spawn({
 					sessionId,
@@ -1205,16 +1176,14 @@ describe('process-manager.ts', () => {
 				};
 			};
 			const internals = () => processManager as unknown as Internals;
-			const scope = (account = 'grok:fixture-account') =>
-				({
-					version: 1,
-					state: 'bound',
-					provider: 'grok',
-					accountRef: account,
-					host: { kind: 'local', identity: 'fixture-machine' },
-					cwd: dir,
-				}) as const;
+			const scope = (account = 'grok:fixture-account') => makeGrokScope(account, dir);
 			const logOf = (name: string) => readSyntheticGrokAcpLog(path.join(dir, `${name}.log`));
+			const resumeConfig = (sessionId: string, logName: string, nativeId: string) =>
+				config(sessionId, { FAKE_LOG: path.join(dir, `${logName}.log`) }, {
+					args: ['--resume', nativeId],
+					agentSessionId: nativeId,
+					nativeSessionBinding: { ...scope(), nativeSessionId: nativeId },
+				} as Partial<ProcessConfig>);
 			function config(
 				sessionId: string,
 				env: Record<string, string>,
@@ -1243,6 +1212,10 @@ describe('process-manager.ts', () => {
 			}
 			const of = (name: string, sessionId?: string) =>
 				events.filter(([event, id]) => event === name && (!sessionId || id === sessionId));
+			const textOf = (key: string) =>
+				of('data', key)
+					.map(([, , t]) => t)
+					.join('');
 			const exited = (sessionId: string) =>
 				vi.waitFor(() => expect(of('exit', sessionId)).toHaveLength(1), { timeout: 8000 });
 			const exitCodes = (sessionId: string) => of('exit', sessionId).map(([, , code]) => code);
@@ -1292,11 +1265,7 @@ describe('process-manager.ts', () => {
 				await exited('acp-ok');
 
 				expect(of('session-id', 'acp-ok')).toEqual([['session-id', 'acp-ok', 'native-late']]);
-				expect(
-					of('data', 'acp-ok')
-						.map(([, , text]) => text)
-						.join('')
-				).toContain('Hello from ACP');
+				expect(textOf('acp-ok')).toContain('Hello from ACP');
 				expect(exitCodes('acp-ok')).toEqual([0]);
 				expect(of('agent-error')).toHaveLength(0);
 				expect(logOf('acp-ok')).toEqual([
@@ -1403,21 +1372,9 @@ describe('process-manager.ts', () => {
 					])
 				);
 				expect(consent.asked).toHaveLength(2);
-				expect(
-					of('data', 'perm-a')
-						.map(([, , t]) => t)
-						.join('')
-				).toContain('Allowed answer');
-				expect(
-					of('data', 'perm-b')
-						.map(([, , t]) => t)
-						.join('')
-				).toContain('Denied');
-				expect(
-					of('data', 'perm-b')
-						.map(([, , t]) => t)
-						.join('')
-				).not.toContain('Allowed');
+				expect(textOf('perm-a')).toContain('Allowed answer');
+				expect(textOf('perm-b')).toContain('Denied');
+				expect(textOf('perm-b')).not.toContain('Allowed');
 				expect(exitCodes('perm-a')).toEqual([0]);
 				expect(exitCodes('perm-b')).toEqual([1]);
 				expect(logOf('perm-a')).toContain('answer:perm-1');
@@ -1441,13 +1398,7 @@ describe('process-manager.ts', () => {
 				expect(partial.at(-1)?.accounting?.cost).toMatchObject({ status: 'partial' });
 
 				events.length = 0;
-				processManager.spawn(
-					config('cancel', { FAKE_LOG: path.join(dir, 'resume.log') }, {
-						args: ['--resume', 'native-c'],
-						agentSessionId: 'native-c',
-						nativeSessionBinding: { ...scope(), nativeSessionId: 'native-c' },
-					} as Partial<ProcessConfig>)
-				);
+				processManager.spawn(resumeConfig('cancel', 'resume', 'native-c'));
 				await exited('cancel');
 				expect(logOf('resume')).toEqual([
 					'initialize',
@@ -1529,10 +1480,6 @@ describe('process-manager.ts', () => {
 			describe('plans and questions', () => {
 				const ASK = '_x.ai/ask_user_question';
 				const ELICIT = '_x.ai/mcp/elicit';
-				const textOf = (key: string) =>
-					of('data', key)
-						.map(([, , t]) => t)
-						.join('');
 				const plansOf = (key: string) =>
 					of('tool-execution', key)
 						.map(([, , e]) => e as any)
@@ -1722,13 +1669,7 @@ describe('process-manager.ts', () => {
 					expectGap('recon', ASK);
 
 					events.length = 0;
-					processManager.spawn(
-						config('recon', { FAKE_LOG: path.join(dir, 'recon-resume.log') }, {
-							args: ['--resume', 'native-r'],
-							agentSessionId: 'native-r',
-							nativeSessionBinding: { ...scope(), nativeSessionId: 'native-r' },
-						} as Partial<ProcessConfig>)
-					);
+					processManager.spawn(resumeConfig('recon', 'recon-resume', 'native-r'));
 					await exited('recon');
 					expect(logOf('recon-resume')).toEqual([
 						'initialize',
@@ -1998,146 +1939,60 @@ describe('process-manager.ts', () => {
 
 		describe('kill() PTY signal handling', () => {
 			afterEach(() => {
-				// Restore default platform delegation so a forced value doesn't leak.
+				vi.useRealTimers();
 				mockIsWindows.mockImplementation(() => process.platform === 'win32');
 			});
 
 			it('should send SIGTERM (not default SIGHUP) to PTY processes', () => {
-				// Force the POSIX branch so this signal assertion holds on any host
-				// (Windows correctly uses taskkill, which CI on Unix never exercises).
 				mockIsWindows.mockReturnValue(false);
-				const mockPtyKill = vi.fn();
-				const mockOnExit = vi.fn();
-				const processes = (processManager as any).processes as Map<string, any>;
-				processes.set('pty-session', {
-					sessionId: 'pty-session',
-					toolType: 'terminal',
-					isTerminal: true,
-					pid: 12345,
-					cwd: os.tmpdir(),
-					startTime: Date.now(),
-					ptyProcess: {
-						pid: 12345,
-						kill: mockPtyKill,
-						onExit: mockOnExit,
-						onData: vi.fn(),
-						write: vi.fn(),
-						resize: vi.fn(),
-					},
-				});
+				const { ptyProcess } = registerPty();
 
 				processManager.kill('pty-session');
 
-				expect(mockPtyKill).toHaveBeenCalledWith('SIGTERM');
+				expect(ptyProcess.kill).toHaveBeenCalledWith('SIGTERM');
 			});
 
 			it('should schedule SIGKILL escalation for PTY processes', () => {
 				mockIsWindows.mockReturnValue(false);
 				vi.useFakeTimers();
-				const mockPtyKill = vi.fn();
-				const mockOnExit = vi.fn();
-				const processes = (processManager as any).processes as Map<string, any>;
-				processes.set('pty-session', {
-					sessionId: 'pty-session',
-					toolType: 'terminal',
-					isTerminal: true,
-					pid: 12345,
-					cwd: os.tmpdir(),
-					startTime: Date.now(),
-					ptyProcess: {
-						pid: 12345,
-						kill: mockPtyKill,
-						onExit: mockOnExit,
-						onData: vi.fn(),
-						write: vi.fn(),
-						resize: vi.fn(),
-					},
-				});
+				const { ptyProcess } = registerPty();
 
 				processManager.kill('pty-session');
 
-				// First call is SIGTERM
-				expect(mockPtyKill).toHaveBeenCalledTimes(1);
-				expect(mockPtyKill).toHaveBeenCalledWith('SIGTERM');
+				expect(ptyProcess.kill).toHaveBeenCalledTimes(1);
+				expect(ptyProcess.kill).toHaveBeenCalledWith('SIGTERM');
 
-				// Advance past escalation timeout (2000ms)
 				vi.advanceTimersByTime(2100);
 
-				// SIGKILL should have been sent as escalation
-				expect(mockPtyKill).toHaveBeenCalledTimes(2);
-				expect(mockPtyKill).toHaveBeenCalledWith('SIGKILL');
-
-				vi.useRealTimers();
+				expect(ptyProcess.kill).toHaveBeenCalledTimes(2);
+				expect(ptyProcess.kill).toHaveBeenCalledWith('SIGKILL');
 			});
 
 			it('should cancel SIGKILL escalation if PTY exits on its own', () => {
 				mockIsWindows.mockReturnValue(false);
 				vi.useFakeTimers();
-				const mockPtyKill = vi.fn();
 				let exitCallback: (() => void) | undefined;
-				const mockOnExit = vi.fn((cb: () => void) => {
-					exitCallback = cb;
-					return { dispose: vi.fn() };
-				});
-				const processes = (processManager as any).processes as Map<string, any>;
-				processes.set('pty-session', {
-					sessionId: 'pty-session',
-					toolType: 'terminal',
-					isTerminal: true,
-					pid: 12345,
-					cwd: os.tmpdir(),
-					startTime: Date.now(),
-					ptyProcess: {
+				const { ptyProcess } = registerPty(
+					'pty-session',
+					makeFakePty({
 						pid: 12345,
-						kill: mockPtyKill,
-						onExit: mockOnExit,
-						onData: vi.fn(),
-						write: vi.fn(),
-						resize: vi.fn(),
-					},
-				});
+						onExit: vi.fn((cb: () => void) => {
+							exitCallback = cb;
+							return { dispose: vi.fn() };
+						}),
+					})
+				);
 
 				processManager.kill('pty-session');
-
-				// Simulate PTY exiting on its own before escalation
 				exitCallback?.();
-
-				// Advance past escalation timeout
 				vi.advanceTimersByTime(2100);
 
-				// Only SIGTERM should have been sent (SIGKILL cancelled)
-				expect(mockPtyKill).toHaveBeenCalledTimes(1);
-				expect(mockPtyKill).toHaveBeenCalledWith('SIGTERM');
-
-				vi.useRealTimers();
+				expect(ptyProcess.kill).toHaveBeenCalledTimes(1);
+				expect(ptyProcess.kill).toHaveBeenCalledWith('SIGTERM');
 			});
 		});
 
 		describe('interrupt() / kill() on an SSH agent', () => {
-			function registerChild(sessionId: string) {
-				const child = Object.assign(new EventEmitter(), {
-					pid: 4242,
-					killed: false,
-					exitCode: null as number | null,
-					signalCode: null as string | null,
-					kill: vi.fn(function (this: { killed: boolean }) {
-						this.killed = true;
-						return true;
-					}),
-				});
-				const processes = (processManager as any).processes as Map<string, any>;
-				processes.set(sessionId, {
-					sessionId,
-					toolType: 'claude-code',
-					isTerminal: false,
-					pid: 4242,
-					cwd: os.tmpdir(),
-					startTime: Date.now(),
-					childProcess: child,
-				});
-				return { child, processes };
-			}
-
 			afterEach(() => {
 				vi.useRealTimers();
 				mockIsWindows.mockImplementation(() => process.platform === 'win32');
@@ -2149,9 +2004,8 @@ describe('process-manager.ts', () => {
 				mockIsWindows.mockReturnValue(false);
 				vi.useFakeTimers();
 				mockSignalRemoteAgent.mockClear();
-				const { processes } = registerChild('ssh-session');
 				const sshArgs = ['u@h', '/bin/bash', '--norc', '--noprofile', '-s'];
-				Object.assign(processes.get('ssh-session'), {
+				registerAgent('ssh-session', {
 					command: '/usr/bin/ssh',
 					args: sshArgs,
 					sshRemotePidFile: '/tmp/maestro-agent-1.pid',
@@ -2173,7 +2027,7 @@ describe('process-manager.ts', () => {
 			it('does not reach for a remote host for a local agent', () => {
 				mockIsWindows.mockReturnValue(false);
 				mockSignalRemoteAgent.mockClear();
-				registerChild('local-session');
+				registerAgent('local-session');
 
 				processManager.interrupt('local-session');
 				processManager.kill('local-session');
@@ -2190,31 +2044,6 @@ describe('process-manager.ts', () => {
 				expect.any(Function),
 			];
 
-			// A running child, as Node reports one: the stop ladder signals only a
-			// process whose exit state is still null.
-			function runningChild(pid: number) {
-				return Object.assign(new EventEmitter(), {
-					kill: vi.fn(),
-					pid,
-					exitCode: null,
-					signalCode: null,
-				});
-			}
-
-			function trackPty(ptyProcess: unknown) {
-				const processes = (processManager as unknown as { processes: Map<string, unknown> })
-					.processes;
-				processes.set('pty-session', {
-					sessionId: 'pty-session',
-					toolType: 'terminal',
-					ptyProcess,
-					isTerminal: true,
-					pid: 12345,
-					cwd: os.tmpdir(),
-					startTime: Date.now(),
-				});
-			}
-
 			beforeEach(() => {
 				mockExecFile.mockReset();
 				mockExecFileSync.mockReset();
@@ -2226,20 +2055,26 @@ describe('process-manager.ts', () => {
 
 			it('should use taskkill tree-kill for PTY processes on Windows', () => {
 				mockIsWindows.mockReturnValue(true);
-				const mockPtyProcess = { pid: 12345, kill: vi.fn(), onExit: vi.fn() };
-				trackPty(mockPtyProcess);
+				const { ptyProcess } = registerPty('pty-session', {
+					pid: 12345,
+					kill: vi.fn(),
+					onExit: vi.fn(),
+				});
 
 				processManager.kill('pty-session');
 
 				expect(mockExecFile).toHaveBeenCalledWith(...TASKKILL_PTY);
 				expect(mockExecFileSync).not.toHaveBeenCalled();
-				expect(mockPtyProcess.kill).not.toHaveBeenCalled();
+				expect(ptyProcess.kill).not.toHaveBeenCalled();
 			});
 
 			it('should block on taskkill when the app is shutting down', () => {
 				mockIsWindows.mockReturnValue(true);
-				const mockPtyProcess = { pid: 12345, kill: vi.fn(), onExit: vi.fn() };
-				trackPty(mockPtyProcess);
+				const { ptyProcess } = registerPty('pty-session', {
+					pid: 12345,
+					kill: vi.fn(),
+					onExit: vi.fn(),
+				});
 
 				processManager.kill('pty-session', { sync: true, shutdown: true });
 
@@ -2247,8 +2082,8 @@ describe('process-manager.ts', () => {
 					timeout: 5000,
 				});
 				expect(mockExecFile).not.toHaveBeenCalled();
-				expect(mockPtyProcess.kill).not.toHaveBeenCalled();
-				expect(mockPtyProcess.onExit).not.toHaveBeenCalled();
+				expect(ptyProcess.kill).not.toHaveBeenCalled();
+				expect(ptyProcess.onExit).not.toHaveBeenCalled();
 			});
 
 			it('should not throw when taskkill fails for a process that is already gone', () => {
@@ -2261,7 +2096,7 @@ describe('process-manager.ts', () => {
 						callback: (callbackError: Error) => void
 					) => callback(new Error('taskkill failed'))
 				);
-				trackPty({ pid: 12345, kill: vi.fn(), onExit: vi.fn() });
+				registerPty('pty-session', { pid: 12345, kill: vi.fn(), onExit: vi.fn() });
 
 				expect(() => processManager.kill('pty-session')).not.toThrow();
 				expect(mockExecFile).toHaveBeenCalledWith(...TASKKILL_PTY);
@@ -2269,29 +2104,23 @@ describe('process-manager.ts', () => {
 
 			it('should use SIGTERM for PTY processes on non-Windows', () => {
 				mockIsWindows.mockReturnValue(false);
-				const mockPtyProcess = { pid: 12345, kill: vi.fn(), onExit: vi.fn() };
-				trackPty(mockPtyProcess);
+				const { ptyProcess } = registerPty('pty-session', {
+					pid: 12345,
+					kill: vi.fn(),
+					onExit: vi.fn(),
+				});
 
 				processManager.kill('pty-session');
 
-				expect(mockPtyProcess.kill).toHaveBeenCalledWith('SIGTERM');
+				expect(ptyProcess.kill).toHaveBeenCalledWith('SIGTERM');
 				expect(mockExecFile).not.toHaveBeenCalled();
 			});
 
 			it('should use taskkill tree-kill for child processes on Windows', () => {
 				mockIsWindows.mockReturnValue(true);
-
-				const mockChildProcess = runningChild(99999);
-				const processes = (processManager as unknown as { processes: Map<string, unknown> })
-					.processes;
-				processes.set('child-session', {
-					sessionId: 'child-session',
-					toolType: 'claude-code',
-					childProcess: mockChildProcess,
-					isTerminal: false,
+				const { child } = registerAgent('child-session', {
+					childProcess: new MockChildProcess({ pid: 99999 }),
 					pid: 99999,
-					cwd: os.tmpdir(),
-					startTime: Date.now(),
 				});
 
 				processManager.kill('child-session');
@@ -2302,12 +2131,12 @@ describe('process-manager.ts', () => {
 					{ timeout: 5000 },
 					expect.any(Function)
 				);
-				expect(mockChildProcess.kill).not.toHaveBeenCalled();
+				expect(child.kill).not.toHaveBeenCalled();
 			});
 
 			it('should remove process from map after kill', () => {
 				mockIsWindows.mockReturnValue(true);
-				trackPty({ pid: 12345, kill: vi.fn(), onExit: vi.fn() });
+				registerPty('pty-session', { pid: 12345, kill: vi.fn(), onExit: vi.fn() });
 
 				processManager.kill('pty-session');
 
@@ -2316,36 +2145,12 @@ describe('process-manager.ts', () => {
 		});
 
 		describe('stopping a pipe-backed agent on POSIX', () => {
-			// A running child, as Node reports one. The pid is not a child of this
-			// test process, so the ladder signals it through the handle alone.
-			function trackAgent() {
-				const child = Object.assign(new EventEmitter(), {
-					kill: vi.fn(() => {
-						// Node flips this as soon as a signal is SENT.
-						(child as unknown as { killed: boolean }).killed = true;
-						return true;
-					}),
+			const trackAgent = () =>
+				registerAgent('agent-session', {
+					childProcess: new MockChildProcess({ pid: 99999, stdin: null }),
 					pid: 99999,
-					exitCode: null as number | null,
-					signalCode: null as NodeJS.Signals | null,
-					killed: false,
-					stdin: null,
-				});
-				const processes = (processManager as unknown as { processes: Map<string, unknown> })
-					.processes;
-				const managed = {
-					sessionId: 'agent-session',
-					toolType: 'claude-code',
-					childProcess: child,
-					isTerminal: false,
-					pid: 99999,
-					cwd: os.tmpdir(),
-					startTime: Date.now(),
 					interrupted: false,
-				};
-				processes.set('agent-session', managed);
-				return { child, managed };
-			}
+				});
 
 			beforeEach(() => {
 				mockIsWindows.mockReturnValue(false);
@@ -2406,9 +2211,6 @@ describe('process-manager.ts', () => {
 			});
 
 			it('kill on shutdown sends SIGTERM only and leaves no timer behind', () => {
-				// Quitting has always sent a pipe-backed agent SIGTERM and nothing
-				// more, so it can finish writing its state. A SIGKILL right behind
-				// it would take that chance away.
 				const { child } = trackAgent();
 
 				processManager.kill('agent-session', { sync: true, shutdown: true });
@@ -2422,25 +2224,7 @@ describe('process-manager.ts', () => {
 		describe('interrupt() on a PTY', () => {
 			it('sends Ctrl+C and never escalates, since a shell outlives it by design', () => {
 				vi.useFakeTimers();
-				const ptyProcess = {
-					pid: 12345,
-					kill: vi.fn(),
-					write: vi.fn(),
-					onExit: vi.fn(),
-					onData: vi.fn(),
-					resize: vi.fn(),
-				};
-				const processes = (processManager as unknown as { processes: Map<string, unknown> })
-					.processes;
-				processes.set('pty-session', {
-					sessionId: 'pty-session',
-					toolType: 'terminal',
-					ptyProcess,
-					isTerminal: true,
-					pid: 12345,
-					cwd: os.tmpdir(),
-					startTime: Date.now(),
-				});
+				const { ptyProcess } = registerPty();
 
 				expect(processManager.interrupt('pty-session')).toBe(true);
 				vi.advanceTimersByTime(10_000);
@@ -2463,27 +2247,8 @@ describe('process-manager.ts', () => {
 			});
 
 			it('should kill existing process before spawning with same sessionId', () => {
-				// Force the POSIX branch so the SIGTERM assertion holds on any host.
 				mockIsWindows.mockReturnValue(false);
-				const mockPtyKill = vi.fn();
-				const mockOnExit = vi.fn();
-				const processes = (processManager as any).processes as Map<string, any>;
-				processes.set('dup-session', {
-					sessionId: 'dup-session',
-					toolType: 'terminal',
-					isTerminal: true,
-					pid: 11111,
-					cwd: os.tmpdir(),
-					startTime: Date.now(),
-					ptyProcess: {
-						pid: 11111,
-						kill: mockPtyKill,
-						onExit: mockOnExit,
-						onData: vi.fn(),
-						write: vi.fn(),
-						resize: vi.fn(),
-					},
-				});
+				const { ptyProcess } = registerPty('dup-session', makeFakePty({ pid: 11111 }), 11111);
 
 				try {
 					processManager.spawn({
@@ -2498,102 +2263,70 @@ describe('process-manager.ts', () => {
 					// spawn may fail due to mock - we only care about the kill call
 				}
 
-				expect(mockPtyKill).toHaveBeenCalledWith('SIGTERM');
+				expect(ptyProcess.kill).toHaveBeenCalledWith('SIGTERM');
 			});
 
-			it('should refuse to replace a live agent process with the same sessionId', () => {
-				const processes = (processManager as any).processes as Map<string, any>;
-				const liveChildProcess = {
-					pid: 32828,
-					exitCode: null,
-					signalCode: null,
-					kill: vi.fn(),
-				};
-				const liveProcess = {
+			it.each([
+				{
+					label: 'should refuse to replace a live agent process with the same sessionId',
 					sessionId: 'dup-agent-session',
+					pidAlive: true,
 					toolType: 'codex',
-					isTerminal: false,
-					pid: 32828,
-					cwd: os.tmpdir(),
-					startTime: Date.now(),
-					childProcess: liveChildProcess,
-				};
-				processes.set('dup-agent-session', liveProcess);
-
-				expect(() =>
-					processManager.spawn({
-						sessionId: 'dup-agent-session',
-						toolType: 'codex',
-						cwd: os.tmpdir(),
-						command: 'codex',
-						args: ['exec', '--json'],
-						prompt: 'second turn',
-					})
-				).toThrow('Agent process already running for session dup-agent-session');
-				expect(liveChildProcess.kill).not.toHaveBeenCalled();
-				expect(processManager.get('dup-agent-session')).toBe(liveProcess);
-			});
-
-			it('should retain an exited agent until close cleanup drains its output', () => {
-				// The PID is already gone here: node saw the child exit, so `close` is
-				// still draining trailing stdout microseconds later. Reclaiming on
-				// liveness alone would drop that final response (issue #1249), so the
-				// drain window must stay refused even though the process is dead.
-				mockIsPidAlive.mockReturnValue(false);
-				const processes = (processManager as any).processes as Map<string, any>;
-				const exitingChildProcess = {
-					pid: 32829,
-					exitCode: 0,
-					signalCode: null,
-					kill: vi.fn(),
-				};
-				const exitingProcess = {
+					command: 'codex',
+					args: ['exec', '--json'],
+					prompt: 'second turn',
+					entry: () => ({
+						childProcess: { pid: 32828, exitCode: null, signalCode: null, kill: vi.fn() },
+						pid: 32828,
+					}),
+				},
+				{
+					label: 'should retain an exited agent until close cleanup drains its output',
 					sessionId: 'draining-agent-session',
+					pidAlive: false,
 					toolType: 'codex',
-					isTerminal: false,
-					pid: 32829,
-					cwd: os.tmpdir(),
-					startTime: Date.now(),
-					childProcess: exitingChildProcess,
-				};
-				processes.set('draining-agent-session', exitingProcess);
+					command: 'codex',
+					args: ['exec', '--json'],
+					prompt: 'replayed turn',
+					entry: () => ({
+						childProcess: { pid: 32829, exitCode: 0, signalCode: null, kill: vi.fn() },
+						pid: 32829,
+					}),
+				},
+				{
+					label: 'should refuse to replace an SDK-backed agent turn even when no OS pid is alive',
+					sessionId: 'sdk-agent-session',
+					pidAlive: false,
+					toolType: 'opencode',
+					command: 'opencode',
+					args: ['run'],
+					prompt: 'second turn',
+					entry: () => ({
+						childProcess: undefined,
+						sdkController: { interrupt: vi.fn(), kill: vi.fn() },
+						pid: 32831,
+					}),
+				},
+			])('$label', ({ sessionId, pidAlive, toolType, command, args, prompt, entry }) => {
+				mockIsPidAlive.mockReturnValue(pidAlive);
+				const spec = entry();
+				const { managed } = registerAgent(sessionId, { toolType, ...spec });
 
 				expect(() =>
-					processManager.spawn({
-						sessionId: 'draining-agent-session',
-						toolType: 'codex',
-						cwd: os.tmpdir(),
-						command: 'codex',
-						args: ['exec', '--json'],
-						prompt: 'replayed turn',
-					})
-				).toThrow('Agent process already running for session draining-agent-session');
-				expect(exitingChildProcess.kill).not.toHaveBeenCalled();
-				expect(processManager.get('draining-agent-session')).toBe(exitingProcess);
+					processManager.spawn({ sessionId, toolType, cwd: os.tmpdir(), command, args, prompt })
+				).toThrow(`Agent process already running for session ${sessionId}`);
+				if (spec.childProcess) expect(spec.childProcess.kill).not.toHaveBeenCalled();
+				expect(processManager.get(sessionId)).toBe(managed);
 			});
 
 			it('should reclaim an agent entry whose OS process no longer exists', () => {
-				// Issue #1339: after a long idle the child died without node ever
-				// seeing `close`, so the entry (still "running" as far as node knows)
-				// owned the session id forever and every later turn threw.
 				mockIsPidAlive.mockReturnValue(false);
-				const processes = (processManager as any).processes as Map<string, any>;
-				const staleChildProcess = {
-					pid: 32830,
-					exitCode: null,
-					signalCode: null,
-					kill: vi.fn(),
-				};
-				const staleProcess = {
-					sessionId: 'stale-agent-session',
+				const staleChildProcess = { pid: 32830, exitCode: null, signalCode: null, kill: vi.fn() };
+				const { managed: staleProcess } = registerAgent('stale-agent-session', {
 					toolType: 'codex',
-					isTerminal: false,
 					pid: 32830,
-					cwd: os.tmpdir(),
-					startTime: Date.now(),
 					childProcess: staleChildProcess,
-				};
-				processes.set('stale-agent-session', staleProcess);
+				});
 
 				let thrown: unknown;
 				try {
@@ -2606,47 +2339,14 @@ describe('process-manager.ts', () => {
 						prompt: 'turn after idle',
 					});
 				} catch (err) {
-					// The spawn itself may still fail against the mocked child_process;
-					// what matters is that it was no longer blocked by the guard.
 					thrown = err;
 				}
 
 				expect(String((thrown as Error | undefined)?.message ?? '')).not.toContain(
 					'Agent process already running'
 				);
-				// The dead entry is dropped, and never signalled - there is no process
-				// left to kill, and a kill() would emit a spurious exit.
 				expect(processManager.get('stale-agent-session')).not.toBe(staleProcess);
 				expect(staleChildProcess.kill).not.toHaveBeenCalled();
-			});
-
-			it('should refuse to replace an SDK-backed agent turn even when no OS pid is alive', () => {
-				// SDK turns have no OS child of their own, so a liveness probe proves
-				// nothing and could match an unrelated recycled PID.
-				mockIsPidAlive.mockReturnValue(false);
-				const processes = (processManager as any).processes as Map<string, any>;
-				const sdkProcess = {
-					sessionId: 'sdk-agent-session',
-					toolType: 'opencode',
-					isTerminal: false,
-					pid: 32831,
-					cwd: os.tmpdir(),
-					startTime: Date.now(),
-					sdkController: { interrupt: vi.fn(), kill: vi.fn() },
-				};
-				processes.set('sdk-agent-session', sdkProcess);
-
-				expect(() =>
-					processManager.spawn({
-						sessionId: 'sdk-agent-session',
-						toolType: 'opencode',
-						cwd: os.tmpdir(),
-						command: 'opencode',
-						args: ['run'],
-						prompt: 'second turn',
-					})
-				).toThrow('Agent process already running for session sdk-agent-session');
-				expect(processManager.get('sdk-agent-session')).toBe(sdkProcess);
 			});
 		});
 
@@ -2664,25 +2364,7 @@ describe('process-manager.ts', () => {
 					return originalKill(sessionId, opts);
 				};
 
-				const processes = (processManager as any).processes as Map<string, any>;
-				for (const id of ['a', 'b', 'c']) {
-					processes.set(id, {
-						sessionId: id,
-						toolType: 'terminal',
-						isTerminal: true,
-						pid: 1,
-						cwd: os.tmpdir(),
-						startTime: Date.now(),
-						ptyProcess: {
-							pid: 1,
-							kill: vi.fn(),
-							onExit: vi.fn(),
-							onData: vi.fn(),
-							write: vi.fn(),
-							resize: vi.fn(),
-						},
-					});
-				}
+				for (const id of ['a', 'b', 'c']) registerPty(id, makeFakePty({ pid: 1 }), 1);
 
 				processManager.killAll();
 
@@ -2697,24 +2379,7 @@ describe('process-manager.ts', () => {
 			it('should pass sync: true to kill() so Windows taskkill blocks until complete', () => {
 				mockIsWindows.mockReturnValue(true);
 				const killSpy = vi.spyOn(processManager, 'kill');
-
-				const processes = (processManager as any).processes as Map<string, any>;
-				processes.set('sync-test', {
-					sessionId: 'sync-test',
-					toolType: 'terminal',
-					isTerminal: true,
-					pid: 1,
-					cwd: os.tmpdir(),
-					startTime: Date.now(),
-					ptyProcess: {
-						pid: 1,
-						kill: vi.fn(),
-						onExit: vi.fn(),
-						onData: vi.fn(),
-						write: vi.fn(),
-						resize: vi.fn(),
-					},
-				});
+				registerPty('sync-test', makeFakePty({ pid: 1 }), 1);
 
 				processManager.killAll();
 
@@ -2726,37 +2391,14 @@ describe('process-manager.ts', () => {
 			});
 
 			it('should SIGKILL ptys directly when shutdown:true to avoid TSFN teardown race', () => {
-				// Force the POSIX branch: on Windows the taskkill path is taken first
-				// (correct behavior), so the shutdown-SIGKILL branch is only reachable
-				// off-Windows. This mirrors what CI exercises on Unix.
 				mockIsWindows.mockReturnValue(false);
-				const mockPtyKill = vi.fn();
-				const mockOnExit = vi.fn();
-
-				const processes = (processManager as any).processes as Map<string, any>;
-				processes.set('shutdown-test', {
-					sessionId: 'shutdown-test',
-					toolType: 'terminal',
-					isTerminal: true,
-					pid: 1,
-					cwd: os.tmpdir(),
-					startTime: Date.now(),
-					ptyProcess: {
-						pid: 1,
-						kill: mockPtyKill,
-						onExit: mockOnExit,
-						onData: vi.fn(),
-						write: vi.fn(),
-						resize: vi.fn(),
-					},
-				});
+				const { ptyProcess } = registerPty('shutdown-test', makeFakePty({ pid: 1 }), 1);
 
 				processManager.killAll({ shutdown: true });
 
-				// SIGKILL only - no SIGTERM, no escalation timer, no onExit listener.
-				expect(mockPtyKill).toHaveBeenCalledTimes(1);
-				expect(mockPtyKill).toHaveBeenCalledWith('SIGKILL');
-				expect(mockOnExit).not.toHaveBeenCalled();
+				expect(ptyProcess.kill).toHaveBeenCalledTimes(1);
+				expect(ptyProcess.kill).toHaveBeenCalledWith('SIGKILL');
+				expect(ptyProcess.onExit).not.toHaveBeenCalled();
 				expect(mockExecFile).not.toHaveBeenCalled();
 				expect(mockExecFileSync).not.toHaveBeenCalled();
 			});

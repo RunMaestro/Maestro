@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { QwenOutputParser } from '../../../main/parsers/qwen-output-parser';
+import { QwenOutputParser } from '../../../shared/maestro-lib/parsers/qwen-output-parser';
 
 describe('QwenOutputParser', () => {
 	const parser = new QwenOutputParser();

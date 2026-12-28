@@ -40,6 +40,7 @@ export { AgentDetector } from './detector';
 // ============ Path Prober ============
 export {
 	type BinaryDetectionResult,
+	type BinaryLookupAttempt,
 	getExpandedEnv,
 	checkCustomPath,
 	probeWindowsPaths,
@@ -58,6 +59,8 @@ export {
 	getOpenCodeConfigPaths,
 	getOpenCodeCommandDirs,
 	parseOpenCodeConfig,
+	stripJsonc,
+	withOpenCodeJsoncVariants,
 	extractModelsFromConfig,
 	discoverModelsFromLocalConfigs,
 } from './opencode-config';

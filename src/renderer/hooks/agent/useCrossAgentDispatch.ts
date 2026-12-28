@@ -20,7 +20,12 @@
 
 import { useCallback, useEffect, useRef } from 'react';
 import type { LogEntry, Session, ToolType } from '../../types';
-import { updateSessionWith, updateAiTab, useSessionStore } from '../../stores/sessionStore';
+import {
+	mapSessionTab,
+	updateSessionWith,
+	updateAiTab,
+	useSessionStore,
+} from '../../stores/sessionStore';
 import { useCrossAgentInFlightStore } from '../../stores/crossAgentInFlightStore';
 import { createTab } from '../../utils/tabHelpers';
 import { consultTabToReplace } from '../../../shared/maestro-lib/agents/rules';
@@ -289,9 +294,10 @@ export function ensureConsultTab(opts: {
 			resumeAgentSessionId = existing.agentSessionId ?? undefined;
 			return {
 				...session,
-				aiTabs: session.aiTabs.map((t) =>
-					t.id === existing.id ? { ...t, logs: [...t.logs, questionEntry] } : t
-				),
+				aiTabs: mapSessionTab(session.aiTabs, existing.id, (t) => ({
+					...t,
+					logs: [...t.logs, questionEntry],
+				})),
 			};
 		}
 
@@ -332,19 +338,14 @@ export function ensureConsultTab(opts: {
 			activeTerminalTabId: session.activeTerminalTabId,
 			activeGroupId: session.activeGroupId,
 			inputMode: session.inputMode,
-			aiTabs: created.session.aiTabs.map((t) =>
-				t.id === created.tab.id
-					? {
-							...t,
-							// Hidden until the user opens it from the attribution header.
-							hidden: true,
-							consultOrigin: {
-								sourceSessionId: opts.sourceSessionId,
-								sourceTabId: opts.sourceTabId,
-							},
-						}
-					: t
-			),
+			aiTabs: mapSessionTab(created.session.aiTabs, created.tab.id, {
+				// Hidden until the user opens it from the attribution header.
+				hidden: true,
+				consultOrigin: {
+					sourceSessionId: opts.sourceSessionId,
+					sourceTabId: opts.sourceTabId,
+				},
+			}),
 		};
 	});
 
@@ -564,10 +565,7 @@ export function applyCrossAgentChunk(
 	const sourceTabId = tracked.sourceTabId;
 
 	// 1. The attribution bubble on the SOURCE tab (what the user reads inline).
-	updateSessionWith(tracked.sourceSessionId, (session) => {
-		const tab = session.aiTabs.find((t) => t.id === sourceTabId);
-		if (!tab) return session; // Source tab was closed; nothing to update.
-
+	updateAiTab(tracked.sourceSessionId, sourceTabId, (tab) => {
 		const existingIndex = tab.logs.findIndex((l) => l.id === entryId);
 		const timestamp = existingIndex >= 0 ? tab.logs[existingIndex].timestamp : Date.now();
 		const entry = buildCrossAgentLogEntry(entryId, timestamp, displayText, chunk);
@@ -577,10 +575,7 @@ export function applyCrossAgentChunk(
 				? tab.logs.map((l, i) => (i === existingIndex ? entry : l))
 				: [...tab.logs, entry];
 
-		return {
-			...session,
-			aiTabs: session.aiTabs.map((t) => (t.id === tab.id ? { ...t, logs: nextLogs } : t)),
-		};
+		return { ...tab, logs: nextLogs };
 	});
 
 	// 2. The persisted copy on the TARGET's consult tab (what the jump arrow
@@ -720,11 +715,11 @@ function sendHostedConsult(
 		// as stopped, as main records a local target's.
 		stop: () => {
 			finish({ canceled: true });
-			void cancelMirrorConsult(host.peerId, host.agentId, asker);
+			void cancelMirrorConsult(host.address ?? host.peerId, host.agentId, asker);
 		},
 	});
 
-	return askMirrorConsult(host.peerId, host.agentId, {
+	return askMirrorConsult(host.address ?? host.peerId, host.agentId, {
 		question: opts.userPrompt,
 		...(transcript.length > 0 ? { transcript } : {}),
 		fromAgentName: opts.sourceAgentName,

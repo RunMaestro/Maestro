@@ -11,12 +11,17 @@
 import * as path from 'path';
 import { getWakaTimeManager } from '../wakatime-instance';
 import type { CueEvent, CueRunResult, CueRunStatus, CueSubscription } from './cue-types';
+import type { CuePermissionMode } from '../../shared/cue/policy-contracts';
+import type { CueTurnSettings } from '../../shared/cue/turn-settings';
+import type { CueDispatchPolicyContext } from './cue-queue-persistence';
+import type { CuePolicyService } from './policy/cue-policy-service';
 import type { SessionInfo } from '../../shared/types';
+import { isStationPointer, liftedSendRefusal } from '../../shared/maestro-lib/agents/lift-pointer';
 import { substituteTemplateVariables, type TemplateContext } from '../../shared/templateVariables';
 import { prependNewSessionMessage } from '../../shared/newSessionMessage';
 import { buildCueTemplateContext } from './cue-template-context-builder';
-import { buildSpawnSpec } from './cue-spawn-builder';
-import { checkHostedAgentLaunch } from '../utils/hosted-launch-guard';
+import { buildSpawnSpec, resolveCueSpawnPermissionMode } from './cue-spawn-builder';
+import { hostedTurnRunner } from '../utils/hosted-launch-guard';
 import type { SshRemoteSettingsStore } from '../utils/ssh-remote-resolver';
 import {
 	runProcess,
@@ -80,6 +85,8 @@ export interface CueExecutionConfig {
 	requiredSecrets?: string[];
 	customModel?: string;
 	customEffort?: string;
+	/** Codex Cyber access program (Daybreak); unset is Off. */
+	cyberAccessProgram?: string;
 	/** Legacy Adaptive Mode opt-in (maestro-p TUI). Off/absent means pure API. */
 	enableMaestroP?: boolean;
 	/** Refinement of the opt-in. Absent defaults to `dynamic` (legacy behavior). */
@@ -109,6 +116,36 @@ export interface CueExecutionConfig {
 	 * for agents that support it, embedded into the prompt otherwise.
 	 */
 	appendSystemPrompt?: string;
+	/** Optional explicit permission_mode override for this Cue run (defaults to subscription.permission_mode). */
+	permissionMode?: CuePermissionMode;
+	/** Optional policy service instance used to verify external-trigger full-access waivers. */
+	policyService?: CuePolicyService;
+	/** Whether SusFactor truncation alignment is active when rendering template context. */
+	susfactorEnabled?: boolean;
+	/** Max scored/injected characters for SusFactor truncation alignment. */
+	susfactorMaxChars?: number;
+	/** Owning/dispatching agent session ID for policy waiver evaluation (defaults to session.id). */
+	policySessionId?: string;
+	/** Owning/dispatching agent project root for policy hash & cue.yaml lookup (defaults to projectRoot). */
+	policyProjectRoot?: string;
+	/** Owning/dispatching agent Auto Run folder for policy hash lookup (defaults to session.autoRunFolderPath). */
+	policyAutoRunFolderPath?: string;
+	/** Original output_prompt for two-phase runs (undefined during the :output phase itself). */
+	outputPrompt?: string;
+	/** Legacy cli_output delivery target carried for escalation park/resume fidelity. */
+	cliOutput?: { target: string };
+	/** Subscription turn settings (tier/model/effort) carried for escalation park/resume fidelity. */
+	turnSettings?: CueTurnSettings;
+	/** Chain hop depth carried for escalation park/resume fidelity. */
+	chainDepth?: number;
+	/** Chain root run ID carried for escalation park/resume fidelity. */
+	chainRootId?: string;
+	/** Immediate parent event/run ID carried for escalation park/resume fidelity. */
+	parentEventId?: string;
+	/** Pipeline display name carried for escalation park/resume fidelity. */
+	pipelineName?: string;
+	/** Full dispatching subscription policy context carried for escalation park/resume fidelity. */
+	dispatchPolicy?: CueDispatchPolicyContext;
 }
 
 /**
@@ -174,6 +211,10 @@ export async function executeCuePrompt(config: CueExecutionConfig): Promise<CueR
 		endedAt: new Date().toISOString(),
 	});
 
+	if (isStationPointer(session.liftedTo)) {
+		return failedResult(liftedSendRefusal(session) ?? 'Run Cue on the linked Federation station.');
+	}
+
 	// 1. Validate prompt content
 	const trimmedPrompt = promptPath?.trim();
 	if (!trimmedPrompt) {
@@ -183,7 +224,10 @@ export async function executeCuePrompt(config: CueExecutionConfig): Promise<CueR
 	}
 
 	// 2. Build template context and substitute variables
-	templateContext.cue = buildCueTemplateContext(event, subscription, runId);
+	templateContext.cue = buildCueTemplateContext(event, subscription, runId, {
+		susfactorEnabled: config.susfactorEnabled ?? true,
+		susfactorMaxChars: config.susfactorMaxChars,
+	});
 	const substitutedPrompt = substituteTemplateVariables(trimmedPrompt, templateContext);
 
 	// Surface the "prompt was X, resolved to empty" case loudly. The most
@@ -207,9 +251,71 @@ export async function executeCuePrompt(config: CueExecutionConfig): Promise<CueR
 	// subscription's own prompt, which a standing prefix must not mask.
 	const finalPrompt = prependNewSessionMessage(substitutedPrompt, session.newSessionMessage);
 
-	// 3. Build spawn spec (agent args, SSH wrapping, etc.). A hosted agent's run from here is
-	// reported: its turns belong to its host.
-	checkHostedAgentLaunch(session.id, 'cue-run');
+	const reportTranscript = (
+		result: CueRunResult,
+		rawStdout: string,
+		sshRemoteId?: string | null
+	): void => {
+		if (!config.onRunTranscript) return;
+		try {
+			config.onRunTranscript({
+				agentId: session.id,
+				toolType: config.toolType,
+				prompt: substitutedPrompt,
+				rawStdout,
+				cwd: config.projectRoot,
+				startTime: Date.parse(startedAt),
+				exitCode: result.exitCode,
+				durationMs: result.durationMs,
+				status: result.status,
+				providerSessionId: result.providerSessionId ?? null,
+				...(sshRemoteId ? { sshRemoteId } : {}),
+			});
+		} catch {
+			// An observer of a run must not be able to fail it.
+		}
+	};
+
+	// A hosted agent runs on its host, whatever SSH remote its record keeps. The host builds the
+	// agent's own system prompt and environment; this machine keeps the run and its record.
+	const runOnHost = hostedTurnRunner(session.id);
+	if (runOnHost) {
+		const permission = await resolveCueSpawnPermissionMode(config);
+		if (!permission.ok) {
+			onLog('error', permission.message);
+			return failedResult(permission.message);
+		}
+		onLog(
+			'cue',
+			`[CUE] Executing run ${runId}: "${subscription.name}" on the agent's host (${event.type})`
+		);
+		const outcome = await runOnHost({
+			prompt: finalPrompt,
+			permissionMode: permission.mode,
+			querySource: 'cue',
+			...(config.customModel ? { model: config.customModel } : {}),
+			...(config.customEffort ? { effort: config.customEffort } : {}),
+			timeoutMs,
+			signal: config.signal,
+		});
+		const ran = outcome.status === 'completed' ? outcome : undefined;
+		const error = 'error' in outcome ? outcome.error : '';
+		if (error) onLog('error', `[CUE] Run ${runId}: ${error}`);
+		const hosted: CueRunResult = {
+			...failedResult(error),
+			status: outcome.status,
+			executionStarted: outcome.status === 'completed' || outcome.started,
+			stdout: ran?.answer ?? '',
+			exitCode: ran ? 0 : null,
+			providerSessionId: ran?.agentSessionId ?? null,
+			usage: ran?.usage,
+		};
+		// The host answers with the clean text, so that is the raw text too.
+		if (hosted.executionStarted) reportTranscript(hosted, hosted.stdout);
+		return hosted;
+	}
+
+	// 3. Build spawn spec (agent args, SSH wrapping, etc.)
 	const buildResult = await buildSpawnSpec(config, finalPrompt);
 	// A successful build hands its proofs to this executor before any cancellation
 	// return or setup callback can run. Prompt artifacts stay with the process sink.
@@ -304,6 +410,7 @@ export async function executeCuePrompt(config: CueExecutionConfig): Promise<CueR
 		event,
 		status: processResult.status,
 		executionStarted: processResult.executionStarted,
+		...(processResult.failedOnlyOnRefusedCalls ? { failedOnlyOnRefusedCalls: true } : {}),
 		stdout: processResult.stdout,
 		stderr: processResult.stderr,
 		exitCode: processResult.exitCode,
@@ -315,27 +422,11 @@ export async function executeCuePrompt(config: CueExecutionConfig): Promise<CueR
 	};
 
 	// After the result is built, so nothing the observer does is in its timing.
-	if (config.onRunTranscript) {
-		try {
-			config.onRunTranscript({
-				agentId: session.id,
-				toolType: config.toolType,
-				prompt: substitutedPrompt,
-				rawStdout,
-				cwd: config.projectRoot,
-				startTime: Date.parse(startedAt),
-				exitCode: processResult.exitCode,
-				durationMs: result.durationMs,
-				status: processResult.status,
-				providerSessionId: processResult.providerSessionId,
-				...(sshActuallyUsed && config.sshRemoteConfig?.remoteId
-					? { sshRemoteId: config.sshRemoteConfig.remoteId }
-					: {}),
-			});
-		} catch {
-			// An observer of a run must not be able to fail it.
-		}
-	}
+	reportTranscript(
+		result,
+		rawStdout,
+		sshActuallyUsed ? config.sshRemoteConfig?.remoteId : undefined
+	);
 
 	return result;
 }

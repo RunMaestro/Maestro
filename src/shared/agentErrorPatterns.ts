@@ -515,6 +515,21 @@ const CODEX_ERROR_PATTERNS: AgentErrorPatterns = {
 			recoverable: true,
 		},
 		{
+			// ChatGPT sign-in whose refresh token died. Codex says "log out and sign
+			// in again"; an API key has nothing to do with it.
+			pattern: /refresh token (?:has )?expired|could not be refreshed/i,
+			message: 'Codex sign-in expired. Run `codex login` again on the machine this agent runs on.',
+			recoverable: true,
+		},
+		{
+			// The request went out with no credentials at all: Codex is signed out
+			// (or the sign-in was cleared) on the machine that ran the turn. These
+			// precede the bare /unauthorized/ so the message names the real fix.
+			pattern: /missing bearer or basic authentication|workspace routing discovery unauthorized/i,
+			message: 'Codex is not signed in on the machine this agent runs on. Run `codex login` there.',
+			recoverable: true,
+		},
+		{
 			pattern: /unauthorized/i,
 			message: 'Unauthorized access. Please check your API key.',
 			recoverable: true,
@@ -523,7 +538,13 @@ const CODEX_ERROR_PATTERNS: AgentErrorPatterns = {
 			// 403 from OpenAI means the key is valid but not permitted here (model
 			// not enabled for the org, unsupported region). Retrying cannot fix it,
 			// so it must not fall into the network_error bank's "please retry".
-			pattern: /\b403\b|forbidden/i,
+			//
+			// A Daybreak or Cyber access program refusal is also a 403 ("The
+			// requested Cyber access program is not authorized for this model"),
+			// but it is a MODEL choice, not a credential problem: filing it here
+			// sends the user to sign in again, and every Codex login revokes the
+			// other Codex clients' tokens. It falls through to agent_crashed.
+			pattern: /^(?![\s\S]*(?:daybreak|cyber access program))[\s\S]*?(?:\b403\b|forbidden)/i,
 			message:
 				'Access denied (HTTP 403). The key is valid but not permitted for this model, organization, or region.',
 			recoverable: true,
@@ -661,7 +682,10 @@ const CODEX_ERROR_PATTERNS: AgentErrorPatterns = {
 			// carve-out a bad API key would be reported as a transient provider blip
 			// with "please retry" - advice that can never work - instead of falling
 			// through to the auth bank's "check your credentials".
-			pattern: /unexpected status (?!401\b|403\b)(\d{3})\b/i,
+			// A model the account cannot use is not transient either, so those
+			// lines skip this pattern and reach agent_crashed's model messages.
+			pattern:
+				/^(?![\s\S]*(?:daybreak|cyber access program|model is not supported when using codex))[\s\S]*?unexpected status (?!401\b|403\b)(\d{3})\b/i,
 			message: (match) =>
 				`Codex request failed upstream (HTTP ${match[1]}). This is a provider-side failure - please retry.`,
 			recoverable: true,
@@ -682,6 +706,38 @@ const CODEX_ERROR_PATTERNS: AgentErrorPatterns = {
 	],
 
 	agent_crashed: [
+		{
+			// Daybreak (`--cyber-access-program`) on a model that does not accept
+			// it. Codex refuses locally ("Daybreak is unavailable for model X", also
+			// what `daybreak = true` in config.toml gives on such a model) or the
+			// server answers 403 ("The requested Cyber access program is not
+			// authorized for this model"). Ahead of the generic crash text so the
+			// user is told what to change.
+			pattern:
+				/daybreak\s+(?:is\s+unavailable|isn.t\s+available|is\s+not\s+available)\s+for|cyber access program is not authorized for this model/i,
+			message:
+				'This model does not support the Cyber Access Program this agent asks for. In Edit Agent, set Cyber Access to Standard or pick a model that supports it. Signing in again will not fix this.',
+			recoverable: true,
+		},
+		{
+			// A Daybreak program the ACCOUNT is not enrolled in. Observed as HTTP
+			// 400 `invalid_access_program`: "You do not have Daybreak access. If
+			// you're doing authorized security work, apply for Daybreak access ...".
+			pattern: /(?:do not|don.t) have daybreak access|invalid_access_program/i,
+			message:
+				'This account is not enrolled in Daybreak for the program this agent asks for. In Edit Agent, set Cyber Access to Standard, or have the account apply for Daybreak access. Signing in again will not fix this.',
+			recoverable: true,
+		},
+		{
+			// A retired or account-gated model, e.g. after OpenAI dropped the
+			// `gpt-daybreak-*-latest` aliases: "The 'X' model is not supported when
+			// using Codex with a ChatGPT account". Reads like an auth failure, but
+			// re-login cannot fix it (and revokes the other Codex clients' tokens).
+			pattern: /model is not supported when using codex with a chatgpt account/i,
+			message:
+				'This model is not available to this ChatGPT account (it may be retired). Pick another model in Edit Agent. Signing in again will not fix this.',
+			recoverable: true,
+		},
 		{
 			pattern: /\b(fatal|unexpected|internal|unhandled)\s+error\b/i,
 			message: 'An unexpected error occurred in the agent.',
@@ -1569,6 +1625,20 @@ const GROK_ERROR_PATTERNS: AgentErrorPatterns = {
 };
 
 /**
+ * Match a notice only where agy prints it: at the start of a line, or after an error that wraps
+ * it ("failed to generate: individual quota reached"), and with nothing but punctuation next.
+ * A synopsis can name the same notice ("Fixed: Model quota reached error in billing"), and
+ * `isFailedSynopsisResponse` discards a synopsis that matches. The wrapping text is bounded
+ * because a failed run's whole stderr is matched, and an open scan is quadratic on a long line.
+ */
+function agyNotice(notice: string, tail = ''): RegExp {
+	return new RegExp(
+		`(?:^|\\b(?:error|failed)\\b[^\\n]{0,200}:\\s*)${notice}(?=\\s*(?:[.:(]|$))${tail}`,
+		'im'
+	);
+}
+
+/**
  * Antigravity CLI (`agy`) error patterns.
  *
  * Antigravity authenticates against a Google account and shares the Gemini
@@ -1581,6 +1651,12 @@ const ANTIGRAVITY_ERROR_PATTERNS: AgentErrorPatterns = {
 	auth_expired: [
 		{
 			pattern: /not (?:signed in|authenticated)/i,
+			message: 'Not signed in. Run "agy" once interactively to complete the Google sign-in.',
+			recoverable: true,
+		},
+		{
+			// agy 1.6.
+			pattern: agyNotice('you are not logged into antigravity'),
 			message: 'Not signed in. Run "agy" once interactively to complete the Google sign-in.',
 			recoverable: true,
 		},
@@ -1616,6 +1692,20 @@ const ANTIGRAVITY_ERROR_PATTERNS: AgentErrorPatterns = {
 		{
 			pattern: /(?:quota|credits?).*(?:exceeded|exhausted|depleted)/i,
 			message: 'Out of AI credits. Resume when your Antigravity quota resets.',
+			recoverable: true,
+		},
+		{
+			// agy 1.6. RESOURCE_EXHAUSTED comes first only when the server sent a status. The
+			// message keeps "quota reached", which is what schedules the automatic retry, and the
+			// reset time, which that retry reads.
+			pattern: agyNotice(
+				'(?:individual|third-party|model) quota reached',
+				'(?:.*?\\bresets in ((?:\\d+[dhms]\\s*)+))?'
+			),
+			message: (match) =>
+				match[1]
+					? `Antigravity quota reached. Resets in ${match[1].trim()}.`
+					: 'Antigravity quota reached. Wait for the quota to reset and try again.',
 			recoverable: true,
 		},
 	],
@@ -1688,6 +1778,15 @@ const ANTIGRAVITY_ERROR_PATTERNS: AgentErrorPatterns = {
 		{
 			pattern: /panic:|unexpected error/i,
 			message: 'The Antigravity CLI crashed unexpectedly.',
+			recoverable: true,
+		},
+		{
+			// agy's whole answer to SIGINT or SIGTERM (verified 1.5.25): a result with
+			// `error: "interrupted"` and `error: interrupted` on stderr. A Stop the user
+			// pressed is never reported, so this is a kill from outside Maestro's Stop.
+			// Anchored to the whole line so prose that mentions an interruption is not it.
+			pattern: /^\s*(?:error:\s*)?interrupted\s*$/im,
+			message: 'Antigravity was interrupted before it finished. Please send your message again.',
 			recoverable: true,
 		},
 	],

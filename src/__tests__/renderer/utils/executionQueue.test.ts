@@ -10,12 +10,14 @@ import {
 	hasWorkAheadOfNewMessage,
 	applyQueuedItemRelease,
 	getForceSendEligibility,
+	getQueueBusyContext,
 	shouldOfferForceSend,
 	describeSteerBlocked,
 	getSteerEligibility,
 	shouldOfferSteer,
 	getSteerTitle,
 	applyQueuedItemEdit,
+	toQueuedCommandItem,
 	applyQueuedItemDispatchFailure,
 	isSameQueuedPrompt,
 	findQueuedDuplicate,
@@ -64,6 +66,24 @@ describe('queued images in every mode (M2)', () => {
 });
 
 describe('executionQueue helpers', () => {
+	it('an isHeld item blocks only its own tab, keeping each tab in order', () => {
+		const heldHead = tabItem('a1', 'tab-a');
+		const behindHeld = tabItem('a2', 'tab-a');
+		const otherTab = tabItem('b1', 'tab-b');
+		const queue = [heldHead, otherTab, behindHeld];
+		const isHeld = (candidate: QueuedItem) => candidate.id === 'a1';
+		expect(nextRunnableQueueItem(queue, isHeld)).toBe(otherTab);
+		expect(nextQueueDrainItem(queue, isHeld)).toBe(otherTab);
+		expect(takeNextRunnableQueueItem(queue, isHeld)).toEqual({
+			item: otherTab,
+			remaining: [heldHead, behindHeld],
+		});
+		// a2 never jumps its held head, even with tab-b drained.
+		expect(nextRunnableQueueItem([heldHead, behindHeld], isHeld)).toBeUndefined();
+		// Without a predicate the walk is unchanged.
+		expect(nextRunnableQueueItem(queue)).toBe(heldHead);
+	});
+
 	it('holds admission work and later work on the same tab while other tabs proceed', () => {
 		const held = { ...tabItem('held', 'tab-1'), pendingAdmissionId: 'dispatch-1' };
 		const sameTab = tabItem('same', 'tab-1');
@@ -170,6 +190,17 @@ describe('mergeQueuedItemIntoPrevious', () => {
 			'b'
 		);
 		expect(result?.queue[0].querySource).toBe(expected);
+	});
+
+	it.each([
+		[true, undefined],
+		[undefined, true],
+	])('keeps a merge with an automated message automated (%s + %s)', (first, second) => {
+		const result = mergeQueuedItemIntoPrevious(
+			[msg('a', { automated: first }), msg('b', { automated: second })],
+			'b'
+		);
+		expect(result?.queue[0].automated).toBe(true);
 	});
 
 	const msg = (id: string, overrides: Partial<QueuedItem> = {}): QueuedItem => ({
@@ -460,7 +491,7 @@ describe('resolveQueuedItemTabName', () => {
 describe('shouldOfferForceSend', () => {
 	const tab = (id: string, state: 'idle' | 'busy') => ({ id, state }) as unknown as AITab;
 	const session = (tabs: AITab[]) => ({ aiTabs: tabs }) as unknown as Session;
-	const queued = { tabId: 'tab-1' };
+	const queued = { id: 'q1', tabId: 'tab-1' };
 	const eligibility = (tabs: AITab[], forcedParallelEnabled = true) =>
 		getForceSendEligibility(session(tabs), queued, { forcedParallelEnabled });
 
@@ -500,12 +531,83 @@ describe('shouldOfferForceSend', () => {
 });
 
 /**
+ * Force Send reads this snapshot, so it has to resolve the item's target the way
+ * dispatch does: closed tabs included, and the active tab for an item whose tab is gone.
+ */
+describe('getQueueBusyContext', () => {
+	const tab = (id: string, state: 'idle' | 'busy', name = id) =>
+		({ id, state, name }) as unknown as AITab;
+
+	it('counts a closed tab that is still working as another busy tab', () => {
+		const session = {
+			aiTabs: [tab('tab-1', 'idle')],
+			orphanedThinkingTabs: [tab('tab-2', 'busy', 'Closed')],
+		} as unknown as Session;
+		expect(getQueueBusyContext(session, tabItem('q1', 'tab-1'))).toEqual({
+			targetTabBusy: false,
+			otherBusyTabs: [{ id: 'tab-2', displayName: 'Closed' }],
+		});
+	});
+
+	it('treats a busy active tab as the target of an item whose tab closed', () => {
+		const session = {
+			aiTabs: [tab('tab-1', 'busy', 'Active'), tab('tab-2', 'idle')],
+			activeTabId: 'tab-1',
+		} as unknown as Session;
+		expect(getQueueBusyContext(session, tabItem('q1', 'tab-gone'))).toEqual({
+			targetTabBusy: true,
+			otherBusyTabs: [],
+		});
+	});
+
+	it('lists only the genuinely other tabs when the closed tab falls back to an idle one', () => {
+		const session = {
+			aiTabs: [tab('tab-1', 'idle', 'Active'), tab('tab-2', 'busy', 'Refactor')],
+			activeTabId: 'tab-1',
+		} as unknown as Session;
+		expect(getQueueBusyContext(session, tabItem('q1', 'tab-gone'))).toEqual({
+			targetTabBusy: false,
+			otherBusyTabs: [{ id: 'tab-2', displayName: 'Refactor' }],
+		});
+	});
+});
+
+/**
  * applyQueuedItemEdit is the single write for a queued-message edit. Both save
  * paths call it - the inline chat list (App.tsx, active agent) and the
  * Execution Queue browser (useQueueHandlers, any agent by id) - because they
  * had already drifted once: one of them dropped `turnSettings`, silently
  * discarding the model and effort the user had just picked in the modal.
  */
+describe('toQueuedCommandItem', () => {
+	it('turns a message into the named command and drops its mention flags', () => {
+		const message: QueuedItem = {
+			...item('a'),
+			crossAgentMention: true,
+			crossAgentOnly: false,
+			images: ['data:image/png;base64,A'],
+		};
+
+		const command = toQueuedCommandItem(message, {
+			command: '/commit',
+			commandArgs: 'the auth fix',
+			description: 'Commit changes',
+		});
+
+		expect(command).toMatchObject({
+			id: 'a',
+			type: 'command',
+			command: '/commit',
+			commandArgs: 'the auth fix',
+			commandDescription: 'Commit changes',
+			images: ['data:image/png;base64,A'],
+		});
+		expect(command.text).toBeUndefined();
+		expect(command.crossAgentMention).toBeUndefined();
+		expect(command.crossAgentOnly).toBeUndefined();
+	});
+});
+
 describe('applyQueuedItemEdit', () => {
 	const patch = (over: Partial<QueuedItem['turnSettings']> | undefined = undefined) => ({
 		text: 'edited',
@@ -976,6 +1078,8 @@ describe('getSteerEligibility', () => {
 			toolType: 'claude-code',
 			aiTabs: [createMockAITab({ id: 'tab-1', state: 'busy' })],
 			activeTabId: 'tab-1',
+			enableMaestroP: true,
+			maestroPMode: 'interactive',
 			claudeInteractive: { mode: 'interactive', modeReason: 'auto' },
 			...overrides,
 		} as Partial<Session>);
@@ -1257,6 +1361,28 @@ describe('getSteerEligibility', () => {
 			getSteerEligibility(local, item)
 		);
 		expect(getSteerEligibility(hosted, { ...item, hostQueued: true }).canSteer).toBe(true);
+	});
+
+	// No spawn on this machine ever resolves a hosted agent's mode: its record keeps the `api`
+	// it was created with, so the configured token source decides, as on the host.
+	it("judges a hosted Claude agent by its token source, not this machine's stale stamp", () => {
+		const hostedOn = (fields: Partial<Session>) =>
+			steerableSession({
+				sshRemoteId: 'r1',
+				claudeInteractive: { mode: 'api', modeReason: 'auto' },
+				...fields,
+			} as Partial<Session>);
+		const queued = { ...item, hostQueued: true };
+		expect(
+			getSteerEligibility(hostedOn({ enableMaestroP: true, maestroPMode: 'interactive' }), queued)
+		).toEqual({ canSteer: true });
+		expect(
+			getSteerEligibility(hostedOn({ enableMaestroP: true, maestroPMode: 'dynamic' }), queued)
+				.canSteer
+		).toBe(true);
+		expect(getSteerEligibility(hostedOn({ enableMaestroP: false }), queued).blockedReason).toBe(
+			'api-token-source'
+		);
 	});
 
 	it('steers an SSH Codex agent on app-server, and names the transport for one on exec', () => {

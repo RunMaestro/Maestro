@@ -36,7 +36,9 @@ Custom themes with unique personality:
 
 - **Pedurple** - Slate base with a `#9146FF` accent (shown in most screenshots)
 - **Maestro's Choice** - Golden accents on midnight blue
+- **Maestro Hall** - Velvet purple, gilt borders, and a gold accent
 - **Dre Synth** - Cyberpunk cyan and magenta
+- **Maesbro** - Warm espresso browns with a copper accent
 
 ### Custom Theme
 

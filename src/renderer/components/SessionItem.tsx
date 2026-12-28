@@ -1,5 +1,7 @@
 import { useHasHeadlessActivity } from '../stores/headlessActivityStore';
-import React, { memo } from 'react';
+import React, { lazy, memo, Suspense } from 'react';
+import { shallow } from 'zustand/shallow';
+import { useStoreWithEqualityFn } from 'zustand/traditional';
 import {
 	Activity,
 	GitBranch,
@@ -21,10 +23,11 @@ import { WindowBadge } from './SessionList/WindowBadge';
 import { AgentModePill } from './SessionList/AgentModePill';
 import { AutoRunErrorBadge } from './SessionList/AutoRunErrorBadge';
 import { PluginUiItemsSlot } from './plugins/PluginUiItemsSlot';
-import { useSettingsStore } from '../stores/settingsStore';
+import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
 import { useSessionHasActiveOutage } from '../stores/retryStore';
 import { useBatchStore } from '../stores/batchStore';
 import { useAutoResumeEntry } from '../stores/autoRunResumeStore';
+import { selectReviewWaiting, useAutoRunReviewStore } from '../stores/autoRunReviewStore';
 import { useSessionIsBeingConsulted } from '../stores/crossAgentInFlightStore';
 import { usePhoneLayout } from '../hooks/ui/useViewportBreakpoint';
 import { COLORBLIND_STATUS_COLORS } from '../constants/colorblindPalettes';
@@ -35,6 +38,10 @@ import { abbreviateGroupName } from '../../shared/formatters';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import { inlineErrorText } from '../../shared/failureScreen';
 import type { Session, Group, Theme } from '../types';
+
+const PianolaNeedsBadge = lazy(() =>
+	import('./PianolaDashboard/PianolaTabControls').then((m) => ({ default: m.PianolaNeedsBadge }))
+);
 
 // ============================================================================
 // SessionItem - Unified session item component for all list contexts
@@ -145,10 +152,53 @@ export function getEnhancedStatusColor(
  */
 export type SessionItemVariant = 'bookmark' | 'group' | 'flat' | 'ungrouped' | 'worktree';
 
+/**
+ * Shared sidebar display settings lifted once in `SessionList` and passed down
+ * to each `SessionItem` so N mounted rows share 1 `useSettingsStore` subscription
+ * instead of ~13*N individual subscriptions.
+ */
+export interface SessionItemDisplayPrefs {
+	showWorktreePill: boolean;
+	showWorktreeBranchName: boolean;
+	showWorktreeProvider: boolean;
+	showLeftPanelLocationPills: boolean;
+	showLeftPanelGitIndicator: boolean;
+	showLeftPanelCueIndicator: boolean;
+	showLeftPanelStartupCommandIndicator: boolean;
+	showGroupLabelInBookmarks: boolean;
+	showFullGroupLabelInBookmarks: boolean;
+	maestroCueEnabled: boolean;
+	colorBlindMode: boolean;
+	primaryAgentId: string | null;
+	studio: boolean;
+}
+
+export function selectSessionItemDisplayPrefs(
+	s: ReturnType<typeof useSettingsStore.getState>
+): SessionItemDisplayPrefs {
+	return {
+		showWorktreePill: s.showWorktreePill,
+		showWorktreeBranchName: s.showWorktreeBranchName,
+		showWorktreeProvider: s.showWorktreeProvider,
+		showLeftPanelLocationPills: s.showLeftPanelLocationPills,
+		showLeftPanelGitIndicator: s.showLeftPanelGitIndicator,
+		showLeftPanelCueIndicator: s.showLeftPanelCueIndicator,
+		showLeftPanelStartupCommandIndicator: s.showLeftPanelStartupCommandIndicator,
+		showGroupLabelInBookmarks: s.showGroupLabelInBookmarks,
+		showFullGroupLabelInBookmarks: s.showFullGroupLabelInBookmarks,
+		maestroCueEnabled: Boolean(s.encoreFeatures.maestroCue),
+		colorBlindMode: s.colorBlindMode,
+		primaryAgentId: s.primaryAgentId ?? null,
+		studio: selectStudioEnabled(s),
+	};
+}
+
 export interface SessionItemProps {
 	session: Session;
 	variant: SessionItemVariant;
 	theme: Theme;
+	/** Pre-selected sidebar display preferences from `SessionList` (optional fallback to store for standalone tests). */
+	displayPrefs?: SessionItemDisplayPrefs;
 
 	// State
 	isActive: boolean;
@@ -211,10 +261,15 @@ export interface SessionItemProps {
  * - Group/Flat/Ungrouped variants show bookmark icon on hover (unless bookmarked)
  * - Flat variant has slightly different styling (mx-3 vs ml-4)
  */
-export const SessionItem = memo(function SessionItem({
+type SessionItemInnerProps = SessionItemProps & {
+	displayPrefs: SessionItemDisplayPrefs;
+};
+
+const SessionItemInner = memo(function SessionItemInner({
 	session,
 	variant,
 	theme,
+	displayPrefs,
 	isActive,
 	isKeyboardSelected,
 	isDragging,
@@ -243,21 +298,22 @@ export const SessionItem = memo(function SessionItem({
 	onStartRename,
 	onToggleBookmark,
 	onToggleWorktrees,
-}: SessionItemProps) {
-	const showWorktreePill = useSettingsStore((s) => s.showWorktreePill);
-	const showWorktreeBranchName = useSettingsStore((s) => s.showWorktreeBranchName);
-	const showWorktreeProvider = useSettingsStore((s) => s.showWorktreeProvider);
-	const showLeftPanelLocationPills = useSettingsStore((s) => s.showLeftPanelLocationPills);
-	const showLeftPanelGitIndicator = useSettingsStore((s) => s.showLeftPanelGitIndicator);
-	const showLeftPanelCueIndicator = useSettingsStore((s) => s.showLeftPanelCueIndicator);
-	const showLeftPanelStartupCommandIndicator = useSettingsStore(
-		(s) => s.showLeftPanelStartupCommandIndicator
-	);
-	const showGroupLabelInBookmarks = useSettingsStore((s) => s.showGroupLabelInBookmarks);
-	const showFullGroupLabelInBookmarks = useSettingsStore((s) => s.showFullGroupLabelInBookmarks);
-	const maestroCueEnabled = useSettingsStore((s) => s.encoreFeatures.maestroCue);
-	const colorBlindMode = useSettingsStore((s) => s.colorBlindMode);
-	const isPrimaryAgent = useSettingsStore((s) => s.primaryAgentId === session.id);
+}: SessionItemInnerProps) {
+	const {
+		showWorktreePill,
+		showWorktreeBranchName,
+		showWorktreeProvider,
+		showLeftPanelLocationPills,
+		showLeftPanelGitIndicator,
+		showLeftPanelCueIndicator,
+		showLeftPanelStartupCommandIndicator,
+		showGroupLabelInBookmarks,
+		showFullGroupLabelInBookmarks,
+		maestroCueEnabled,
+		colorBlindMode,
+		primaryAgentId,
+	} = displayPrefs;
+	const isPrimaryAgent = primaryAgentId === session.id;
 	// Phone: the row is the name and the status dot. The provider line, location
 	// pills, git count, bookmark toggle, and the Cue / startup-command glyphs all
 	// come off - on a 390px drawer they crowded the name down to a few characters,
@@ -316,6 +372,8 @@ export const SessionItem = memo(function SessionItem({
 		(s) => s.batchRunStates[session.id]?.errorPaused === true
 	);
 	const autoResumeEntry = useAutoResumeEntry(session.id);
+	// A finished Auto Run whose review opens when the user comes to this agent.
+	const reviewWaiting = useAutoRunReviewStore(selectReviewWaiting(session.id));
 	// A cross-agent consult is invisible to `session.state` by design, so the dot
 	// asks the in-flight store directly.
 	const isBeingConsulted = useSessionIsBeingConsulted(session.id);
@@ -331,7 +389,6 @@ export const SessionItem = memo(function SessionItem({
 	);
 	const isDisconnected =
 		!isInBatch && !isBeingConsulted && !hasHeadlessActivity && hasNoClaudeProviderSession(session);
-
 	// Determine container styling based on variant
 	const getContainerClassName = () => {
 		// Worktree items get a dashed left border to visually distinguish from regular agents
@@ -361,6 +418,7 @@ export const SessionItem = memo(function SessionItem({
 		<LongPressable
 			key={`${variant}-${groupId || ''}-${session.id}`}
 			data-nav-key={navDomKey}
+			data-row-active={isActive || undefined}
 			draggable={!dragDisabled}
 			onDragStart={dragDisabled ? undefined : onDragStart}
 			onDragOver={dragDisabled ? undefined : onDragOver}
@@ -479,6 +537,11 @@ export const SessionItem = memo(function SessionItem({
 						>
 							{session.name}
 						</span>
+						{session.isPianola && (
+							<Suspense fallback={null}>
+								<PianolaNeedsBadge theme={theme} />
+							</Suspense>
+						)}
 						{/* Maestro Cue indicator: subscriptions registered (and glowing when running).
 						    Hidden when the Cue Encore Feature is off, or when the user has hidden it. */}
 						{cueIndicatorVisible && (
@@ -543,7 +606,7 @@ export const SessionItem = memo(function SessionItem({
 								className="w-4 h-4 rounded flex items-center justify-center text-2xs font-bold shrink-0"
 								style={{
 									backgroundColor: theme.colors.accent,
-									color: theme.colors.bgMain,
+									color: theme.colors.accentForeground,
 								}}
 							>
 								{jumpNumber}
@@ -669,11 +732,10 @@ export const SessionItem = memo(function SessionItem({
 							/>
 						</GhostIconButton>
 					))}
-
 				{/* AI Status Indicator with Unread Badge */}
 				<div className="relative w-2 h-2 ml-auto">
 					{/* Core status dot: filled by default, hollow when Claude has no provider session.
-					    Busy CLI activity overrides the generic "Thinking" tooltip with the playbook name. */}
+						    Busy CLI activity overrides the generic "Thinking" tooltip with the playbook name. */}
 					<div
 						className="relative w-2 h-2 rounded-full"
 						style={
@@ -695,18 +757,40 @@ export const SessionItem = memo(function SessionItem({
 								: statusInfo.label
 						}
 					/>
-					{/* Unread Notification Badge */}
-					{!isActive && hasUnreadVisibleTab(session.aiTabs) && (
+					{/* Unread Notification Badge: unread messages, or a finished Auto Run's review waiting */}
+					{!isActive && (reviewWaiting || hasUnreadVisibleTab(session.aiTabs)) && (
 						<div
 							className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full"
 							style={{ backgroundColor: theme.colors.error }}
-							title="Unread messages"
+							title={
+								reviewWaiting
+									? 'Auto Run finished: its programme opens when you select this agent'
+									: 'Unread messages'
+							}
+							data-unread-badge
+							data-review-waiting={reviewWaiting || undefined}
 						/>
 					)}
 				</div>
 			</div>
 		</LongPressable>
 	);
+});
+
+const SessionItemWithStorePrefs = memo(function SessionItemWithStorePrefs(props: SessionItemProps) {
+	const displayPrefs = useStoreWithEqualityFn(
+		useSettingsStore,
+		selectSessionItemDisplayPrefs,
+		shallow
+	);
+	return <SessionItemInner {...props} displayPrefs={displayPrefs} />;
+});
+
+export const SessionItem = memo(function SessionItem(props: SessionItemProps) {
+	if (props.displayPrefs) {
+		return <SessionItemInner {...props} displayPrefs={props.displayPrefs} />;
+	}
+	return <SessionItemWithStorePrefs {...props} />;
 });
 
 export default SessionItem;

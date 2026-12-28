@@ -34,6 +34,8 @@ export interface PromptDeliveryAgent {
 	stdinPromptArgs?: string[];
 	/** Envelope for a stdin prompt (Antigravity: one NDJSON message); raw text when absent. */
 	stdinPromptEncoder?: (prompt: string) => string;
+	/** Keep the prompt out of argv on every host, not only where argv is too short. */
+	keepPromptOffArgv?: boolean;
 	capabilities?: Pick<AgentCapabilities, 'supportsPromptViaStdin' | 'supportsStreamJsonInput'>;
 }
 
@@ -172,6 +174,30 @@ export function selectPromptFileDestination(
 	};
 }
 
+/**
+ * Whether a LOCAL turn's prompt goes over stdin instead of the command line.
+ * Always false for a CLI that does not read its prompt there.
+ *
+ * - `isWindowsHost`: the surface moves every prompt on a Windows host.
+ * - `keepPromptOffArgv`: the provider's prompt never belongs in argv. Every
+ *   process on the machine can read argv, and `pkill -f <word>` matches it: one
+ *   agent's cleanup command killed other agents' turns because their prompts
+ *   held the word.
+ * - Too long for the command line (`promptExceedsArgvLimit`).
+ */
+export function promptGoesOverStdin(
+	agent: Pick<PromptDeliveryAgent, 'keepPromptOffArgv' | 'capabilities'> | null | undefined,
+	prompt: string,
+	host: { isWindowsHost: boolean; hostIsWindows?: boolean }
+): boolean {
+	if (!agent?.capabilities?.supportsPromptViaStdin) return false;
+	return (
+		host.isWindowsHost ||
+		agent.keepPromptOffArgv === true ||
+		promptExceedsArgvLimit(prompt, host.hostIsWindows ?? host.isWindowsHost)
+	);
+}
+
 const CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/;
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
@@ -255,6 +281,8 @@ export interface ResolvePromptDeliveryInput {
  * - On any host, a prompt too long for the command line
  *   (`promptExceedsArgvLimit`) goes over stdin too, for such an agent: left in
  *   argv it fails the spawn with ENAMETOOLONG (Windows) or E2BIG (Linux, macOS).
+ * - On any host, an agent that declares `keepPromptOffArgv` (Claude Code) gets
+ *   every prompt over stdin (`promptGoesOverStdin`).
  * - Everywhere else it goes on the command line. An agent that has NOT
  *   declared stdin support keeps its prompt in argv even on Windows: an
  *   over-long command line fails loudly at spawn, while stdin delivery to a CLI
@@ -360,11 +388,7 @@ export function resolvePromptDelivery(input: ResolvePromptDeliveryInput): Prompt
 	if (!prompt) return { via: 'none' };
 	if (input.sshRemote) return { via: 'ssh' };
 
-	const viaStdin =
-		(agent?.capabilities?.supportsPromptViaStdin ?? false) &&
-		(input.isWindowsHost ||
-			promptExceedsArgvLimit(prompt, input.hostIsWindows ?? input.isWindowsHost));
-	if (viaStdin) {
+	if (promptGoesOverStdin(agent, prompt, input)) {
 		const streamJson = !!input.hasImages && (agent?.capabilities?.supportsStreamJsonInput ?? false);
 		return streamJson
 			? { via: 'stdin', format: 'stream-json', args: [] }
@@ -380,8 +404,9 @@ export type SystemPromptDelivery =
 	/** Pass it inline: `--append-system-prompt <text>`. */
 	| { via: 'flag' }
 	/**
-	 * Write it to a temp file and pass `--append-system-prompt-file <path>`:
-	 * a Windows host's command line cannot hold a large inline prompt.
+	 * Write it to a temp file and pass `--append-system-prompt-file <path>`: a
+	 * Windows command line cannot hold a large inline prompt, and on every host
+	 * argv is readable by other processes and matched by `pkill -f <word>`.
 	 */
 	| { via: 'file' }
 	/** Embed it at the top of the user prompt (`embedSystemPromptInPrompt`). */
@@ -398,8 +423,7 @@ export interface ResolveSystemPromptDeliveryInput {
 	systemPrompt: string | undefined;
 	/** The provider accepts `--append-system-prompt`. */
 	supportsAppendSystemPrompt: boolean;
-	isWindowsHost: boolean;
-	/** An SSH remote runs the command from a script, so no command-line limit applies. */
+	/** An SSH remote runs the command from a script and cannot read a local temp file. */
 	sshRemote: boolean;
 	isResume: boolean;
 	hasUserPrompt: boolean;
@@ -415,7 +439,7 @@ export function resolveSystemPromptDelivery(
 ): SystemPromptDelivery {
 	if (!input.systemPrompt) return { via: 'none' };
 	if (input.supportsAppendSystemPrompt) {
-		return input.isWindowsHost && !input.sshRemote ? { via: 'file' } : { via: 'flag' };
+		return input.sshRemote ? { via: 'flag' } : { via: 'file' };
 	}
 	if (input.isResume) return { via: 'skip-on-resume' };
 	return input.hasUserPrompt ? { via: 'embed' } : { via: 'as-prompt' };

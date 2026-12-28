@@ -13,6 +13,7 @@ vi.mock('../../../main/stores/getters', () => ({ getSshRemoteById }));
 
 import {
 	ancestorDirs,
+	findVaultRoot,
 	invalidateVaultRootCache,
 	resolveVaultRoot,
 	VAULT_MARKER_DIR,
@@ -50,6 +51,13 @@ describe('resolveVaultRoot', () => {
 	it('finds the fixture vault root from a nested note', async () => {
 		const root = await resolveVaultRoot(NESTED_NOTE, { agentCwd: tempDir });
 		expect(root).toBe(FIXTURE_VAULT);
+	});
+
+	it('findVaultRoot answers null for a file in no vault, where resolveVaultRoot falls back', async () => {
+		const note = path.join(tempDir, 'Loose.md');
+		await expect(findVaultRoot(note)).resolves.toBeNull();
+		await expect(resolveVaultRoot(note, { agentCwd: '/agent' })).resolves.toBe('/agent');
+		await expect(findVaultRoot(NESTED_NOTE)).resolves.toBe(FIXTURE_VAULT);
 	});
 
 	it('finds the root when the note sits directly in the vault folder', async () => {

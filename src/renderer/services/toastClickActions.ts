@@ -17,11 +17,16 @@
 import type { ToastClickAction } from '../../shared/toastClickAction';
 import { useSessionStore, updateSessionWith } from '../stores/sessionStore';
 import { useFileExplorerStore } from '../stores/fileExplorerStore';
+import { useModalStore } from '../stores/modalStore';
+import { useSettingsStore } from '../stores/settingsStore';
 import { notifyToast, type Toast } from '../stores/notificationStore';
 import { resolveTerminalTab } from '../utils/terminalTabHelpers';
 import { browserTabFocusFields, terminalTabFocusFields } from '../utils/tabFocusFields';
 import { openUrl } from '../utils/openUrl';
 import { logger } from '../utils/logger';
+import { openAutoRunProgramme } from './autoRunProgramme';
+import { safeClipboardWrite } from '../utils/clipboard';
+import { flashCopiedToClipboard } from '../utils/flashCopiedToClipboard';
 
 export interface ToastClickActionHandlers {
 	/**
@@ -160,6 +165,50 @@ export function dispatchToastClickAction(
 		case 'open-url':
 			openUrl(action.url);
 			return true;
+
+		case 'open-surface': {
+			if (action.surface === 'cue') {
+				if (useSettingsStore.getState().encoreFeatures?.maestroCue !== true) {
+					return false;
+				}
+				const { openModal } = useModalStore.getState();
+				if (action.tab || action.escalationId) {
+					openModal('cueModal', {
+						initialTab: action.tab ?? 'safety',
+						escalationId: action.escalationId,
+					});
+				} else {
+					openModal('cueModal');
+				}
+				return true;
+			}
+			return false;
+		}
+
+		case 'open-autorun-programme':
+			void openAutoRunProgramme({ sessionId: action.sessionId, entryId: action.entryId });
+			return true;
+
+		case 'copy-text': {
+			const { text } = action;
+			void safeClipboardWrite(text).then((ok) => {
+				if (ok) flashCopiedToClipboard(text);
+				else reportMiss('Copy failed', 'The clipboard is not available right now.');
+			});
+			return true;
+		}
+
+		case 'reveal-path': {
+			const reveal = window.maestro?.shell?.showItemInFolder;
+			if (!reveal) {
+				reportMiss('Cannot reveal file', 'This window cannot open the file manager.');
+				return false;
+			}
+			void reveal(action.path).catch(() =>
+				reportMiss('File not found', `Nothing to reveal at ${action.path}`)
+			);
+			return true;
+		}
 
 		default: {
 			// Exhaustiveness guard: a new kind added to the shared type without a

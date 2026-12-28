@@ -15,14 +15,6 @@ vi.mock('electron', () => ({
 	app: { getPath: vi.fn().mockReturnValue('/should-be-overridden') },
 }));
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
-vi.mock('../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-}));
-
 // Fake storage: one transcript file per (projectPath, sessionId) under providerRoot.
 let providerRoot = '';
 const getSessionPathMock = vi.fn((projectPath: string, sessionId: string): string | null => {

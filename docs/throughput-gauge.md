@@ -10,7 +10,7 @@ The gauge is an [Encore Feature](/encore-features), off by default. It ships as 
 
 ## Where it floats
 
-In the desktop app, the gauge is its own desktop-level window. It floats over every app, on every Space (full-screen apps included), and across monitors, so it stays in view when Maestro is minimized or behind another window. It appears without taking focus, so whatever you are typing keeps the keyboard. Drag it anywhere and resize it from its edges; it remembers where you leave it and comes back there, moved onto a connected display if that monitor is gone.
+In the desktop app, the gauge is its own desktop-level window. It floats over every app, on every desktop and across monitors, so it stays in view when Maestro is minimized or behind another window. It appears over a full-screen app only when it is shown while that app is in front, and leaves full-screen spaces again once you switch to another space. It appears without taking focus, so whatever you are typing keeps the keyboard. Drag it anywhere and resize it from its edges; it remembers where you leave it and comes back there, moved onto a connected display if that monitor is gone.
 
 In a browser attached through [Remote Control](/remote-control), the gauge is a card that floats inside the Maestro page instead.
 
@@ -34,6 +34,18 @@ The gauge pops up as soon as you turn it on. Turning it off removes the gauge an
 | Close control   | The X on the gauge, or Escape while the gauge has focus                                      |
 
 Closing the gauge hides it. Capture keeps running while it is hidden, so the peak and the averages are current when you bring it back.
+
+## Docking it in the Left Bar
+
+When you want the reading nearby but not floating over your work, dock the gauge. Click the **minus** button on the gauge (beside the X), or choose "Dock Throughput Gauge to Left Bar" from the command palette. The gauge collapses to a small gauge icon in the Left Bar header, next to the achievements badge and the LIVE toggle. The icon lights up in the accent color while tokens are flowing.
+
+| Do this                   | What happens                                                                         |
+| ------------------------- | ------------------------------------------------------------------------------------ |
+| Hover the icon            | A small card shows the current rate, the peak, and a sparkline of the recent history |
+| Click the icon            | The full gauge floats again, where you last left it                                  |
+| Click X on the hover card | The gauge closes. The feature stays on, so the hotkey or palette brings it back      |
+
+The hotkey floats a docked gauge. If the Left Bar is hidden, the docked icon moves to the main header, next to the button that shows the sidebar. The collapsed Left Bar rail has no room for it: expand the Left Bar to see it. Maestro remembers whether the gauge was floating, docked, or closed, and restores that the next time it starts.
 
 ## Settings
 
@@ -80,14 +92,15 @@ Tokens read count new input and cache writes. **Cache reads are left out on purp
 
 Every verb answers with the gauge's status, so a script can check what it just did.
 
-| Command                                                    | What it does                                                        |
-| ---------------------------------------------------------- | ------------------------------------------------------------------- |
-| `maestro-cli throughput-gauge show`                        | Show the gauge                                                      |
-| `maestro-cli throughput-gauge hide`                        | Hide the gauge (capture keeps running)                              |
-| `maestro-cli throughput-gauge toggle`                      | Show or hide, whichever is the opposite of now                      |
-| `maestro-cli throughput-gauge set --style lcd --window 30` | Change one or more settings. `--window` is in seconds               |
-| `maestro-cli throughput-gauge reset-peak`                  | Start the peak mark again from the current reading                  |
-| `maestro-cli throughput-gauge status --json`               | Read the live rate, peak, settings, visibility, and window position |
+| Command                                                    | What it does                                                       |
+| ---------------------------------------------------------- | ------------------------------------------------------------------ |
+| `maestro-cli throughput-gauge show`                        | Show the gauge                                                     |
+| `maestro-cli throughput-gauge hide`                        | Hide the gauge (capture keeps running)                             |
+| `maestro-cli throughput-gauge dock`                        | Dock the gauge as an icon in the Left Bar header                   |
+| `maestro-cli throughput-gauge toggle`                      | Show or hide, whichever is the opposite of now                     |
+| `maestro-cli throughput-gauge set --style lcd --window 30` | Change one or more settings. `--window` is in seconds              |
+| `maestro-cli throughput-gauge reset-peak`                  | Start the peak mark again from the current reading                 |
+| `maestro-cli throughput-gauge status --json`               | Read the live rate, peak, settings, placement, and window position |
 
 Example `status --json` output, with illustrative values:
 
@@ -95,6 +108,7 @@ Example `status --json` output, with illustrative values:
 {
 	"enabled": true,
 	"visible": true,
+	"placement": "floating",
 	"settings": {
 		"scope": "all",
 		"metric": "combined",

@@ -9,7 +9,22 @@
 
 import { describe, it, expect } from 'vitest';
 
-import { validateSubscription } from '../../../../main/cue/config/cue-config-validator';
+import {
+	validateSettings,
+	validateSubscription,
+} from '../../../../main/cue/config/cue-config-validator';
+import {
+	CUE_CHAIN_DEPTH_BOUNDS,
+	CUE_CHAIN_RUNS_BOUNDS,
+	CUE_CIRCUIT_BREAKER_COOLDOWN_BOUNDS,
+	CUE_GLOBAL_CONCURRENCY_BOUNDS,
+	CUE_MAX_CONCURRENT_BOUNDS,
+	CUE_PAYLOAD_AND_DEBOUNCE_BOUNDS,
+	CUE_POLL_INTERVAL_BOUNDS,
+	CUE_QUEUE_SIZE_BOUNDS,
+	CUE_TIMEOUT_MINUTES_BOUNDS,
+	getCuePolicyRule,
+} from '../../../../shared/cue/policy-registry';
 
 function errs(sub: unknown): string[] {
 	return validateSubscription(sub, 'sub');
@@ -33,6 +48,49 @@ describe('validateSubscription - bounded plugin delivery', () => {
 	it('preserves ordinary event fan-out', () => {
 		expect(
 			errs({ name: 'startup', event: 'app.startup', prompt: 'Work', fan_out: ['other-agent'] })
+		).toEqual([]);
+	});
+});
+
+describe('validateSubscription - autorun.completed', () => {
+	const base = { name: 'review', event: 'autorun.completed', prompt: 'Review the run' };
+	const required =
+		'sub: "source_session" (the name or id of the agent whose Auto Run to wait for) is required for autorun.completed events';
+
+	it('requires the agent whose Auto Run it waits for', () => {
+		expect(errs(base)).toEqual([required]);
+	});
+
+	it.each([
+		['a name', { source_session: 'Worker' }],
+		['several names', { source_session: ['Worker', 'Other'] }],
+		['an id alone', { source_session_ids: 'worker-uuid' }],
+		['a name with its id', { source_session: 'Worker', source_session_ids: ['worker-uuid'] }],
+	])('accepts %s', (_label, source) => {
+		expect(errs({ ...base, ...source })).toEqual([]);
+	});
+
+	it.each([
+		['source_session', ''],
+		['source_session', []],
+		['source_session', ['Worker', ' ']],
+		['source_session', 7],
+		['source_session_ids', ''],
+		['source_session_ids', [3]],
+	])('rejects a malformed %s (%j)', (field, value) => {
+		expect(errs({ ...base, source_session: 'Worker', [field]: value })).toEqual([
+			`sub: "${field}" must be a non-empty string or non-empty array of non-empty strings for autorun.completed events`,
+		]);
+	});
+
+	it('does not ask for the chain fields agent.completed needs', () => {
+		expect(
+			errs({
+				...base,
+				source_session: 'Worker',
+				action: 'command',
+				command: { mode: 'shell', shell: 'true' },
+			})
 		).toEqual([]);
 	});
 });
@@ -530,7 +588,17 @@ describe('validateSubscription - github.label', () => {
 
 	it('rejects poll_minutes below 1', () => {
 		const found = errs({ ...base, poll_minutes: 0 });
-		expect(found.some((e) => /"poll_minutes" must be a number >= 1/.test(e))).toBe(true);
+		expect(found.some((e) => /"poll_minutes" must be a number between 1 and 1440/.test(e))).toBe(
+			true
+		);
+	});
+
+	it('rejects poll_minutes above the poll-interval policy ceiling', () => {
+		const max = CUE_POLL_INTERVAL_BOUNDS.maxAllowed;
+		expect(errs({ ...base, poll_minutes: max })).toEqual([]);
+		expect(errs({ ...base, poll_minutes: max + 1 }).some((e) => /"poll_minutes"/.test(e))).toBe(
+			true
+		);
 	});
 
 	it('rejects gh_state "merged" combined with an issue-only target', () => {
@@ -585,9 +653,65 @@ describe('validateSubscription - GitHub triggers with a webhook', () => {
 		const found = errs({ ...base, event: 'github.label', webhook: 'yes' });
 		expect(found.some((e) => /"webhook" must be an object for github.label/.test(e))).toBe(true);
 	});
+
+	it('rejects inline webhook.secret shorter than 16 characters and accepts >= 16', () => {
+		const shortErrs = errs({ ...base, webhook: { secret: '123456789012345' } });
+		expect(shortErrs.some((e) => /at least 16 characters/.test(e))).toBe(true);
+
+		const okErrs = errs({ ...base, webhook: { secret: '1234567890123456' } });
+		expect(okErrs).toEqual([]);
+	});
 });
 
 // ────────────────────────────────────────────────────────────────────────────
+// presence.* event validation
+// ────────────────────────────────────────────────────────────────────────────
+
+describe('validateSubscription - system.wake / agent.idle', () => {
+	it.each([
+		['system.wake', 'min_sleep_minutes'],
+		['agent.idle', 'idle_minutes'],
+	])('%s takes an optional %s of at least 1', (event, field) => {
+		const base = { name: 'sub', event, prompt: 'Go' };
+		expect(errs(base)).toEqual([]);
+		expect(errs({ ...base, [field]: 5 })).toEqual([]);
+		for (const bad of [0, -1, '5', Number.NaN]) {
+			expect(errs({ ...base, [field]: bad }).join()).toContain(`"${field}" must be a number >= 1`);
+		}
+	});
+});
+
+describe('validateSubscription - presence.return / presence.leave', () => {
+	const base = { name: 'welcome-back', event: 'presence.return', prompt: 'Catch me up' };
+
+	it('accepts a bare presence subscription (default away time)', () => {
+		expect(errs(base)).toEqual([]);
+		expect(errs({ ...base, event: 'presence.leave' })).toEqual([]);
+	});
+
+	it('accepts away_minutes and settle_minutes on a return', () => {
+		expect(errs({ ...base, away_minutes: 30, settle_minutes: 5 })).toEqual([]);
+		expect(errs({ ...base, settle_minutes: 0 })).toEqual([]);
+	});
+
+	it('rejects an away_minutes below one minute', () => {
+		const found = errs({ ...base, away_minutes: 0.5 });
+		expect(found.some((e) => /"away_minutes" must be a number >= 1/.test(e))).toBe(true);
+	});
+
+	it('rejects a negative settle_minutes', () => {
+		const found = errs({ ...base, settle_minutes: -1 });
+		expect(found.some((e) => /"settle_minutes" must be a number >= 0/.test(e))).toBe(true);
+	});
+
+	it('rejects settle_minutes on a leave', () => {
+		const found = errs({ ...base, event: 'presence.leave', settle_minutes: 5 });
+		expect(found.some((e) => /"settle_minutes" only applies to presence.return/.test(e))).toBe(
+			true
+		);
+	});
+});
+
 // tier / model / effort
 // ────────────────────────────────────────────────────────────────────────────
 
@@ -646,5 +770,74 @@ describe('validateSubscription - tier / model / effort', () => {
 			effort: 'high',
 		});
 		expect(found.some((e) => /not supported when action is "command"/.test(e))).toBe(true);
+	});
+});
+
+/**
+ * The validator and the policy rules read one set of numbers (the policy
+ * registry). A value at a bound passes; one step past it fails, so a cue.yaml
+ * the validator accepts is never one the policy refuses outright.
+ */
+describe('validator limits agree with the policy registry', () => {
+	it("uses the policy rules' own bounds objects", () => {
+		expect(getCuePolicyRule('cue.guard.timeout-minutes')?.bounds).toEqual(
+			CUE_TIMEOUT_MINUTES_BOUNDS
+		);
+		expect(getCuePolicyRule('cue.guard.queue-size')?.bounds).toEqual(CUE_QUEUE_SIZE_BOUNDS);
+		expect(getCuePolicyRule('cue.guard.max-concurrent')?.bounds).toEqual(CUE_MAX_CONCURRENT_BOUNDS);
+		expect(getCuePolicyRule('cue.guard.chain-depth')?.bounds).toEqual(CUE_CHAIN_DEPTH_BOUNDS);
+	});
+
+	it.each([
+		['timeout_minutes', CUE_TIMEOUT_MINUTES_BOUNDS],
+		['queue_size', CUE_QUEUE_SIZE_BOUNDS],
+		['max_concurrent', CUE_MAX_CONCURRENT_BOUNDS],
+		['max_global_concurrent', CUE_GLOBAL_CONCURRENCY_BOUNDS],
+		['max_chain_depth', CUE_CHAIN_DEPTH_BOUNDS],
+		['max_chain_runs', CUE_CHAIN_RUNS_BOUNDS],
+		['circuit_breaker_cooldown_minutes', CUE_CIRCUIT_BREAKER_COOLDOWN_BOUNDS],
+	] as const)('settings.%s accepts its bounds and rejects one past the ceiling', (key, bounds) => {
+		// max_chain_depth above 10 also needs max_chain_runs; supply it so only the bound decides.
+		const extra = key === 'max_chain_depth' ? { max_chain_runs: 25 } : {};
+		expect(validateSettings({ [key]: bounds.minAllowed, ...extra })).toEqual([]);
+		expect(validateSettings({ [key]: bounds.maxAllowed, ...extra })).toEqual([]);
+		const errors = validateSettings({ [key]: bounds.maxAllowed + 1, ...extra });
+		expect(errors).toHaveLength(1);
+		expect(errors[0]).toContain(`${bounds.minAllowed} and ${bounds.maxAllowed}`);
+	});
+
+	it('keeps an older file above the timeout and queue ceilings loadable, with a warning', () => {
+		const warnings: string[] = [];
+		const errors = validateSettings(
+			{
+				timeout_minutes: CUE_TIMEOUT_MINUTES_BOUNDS.maxAllowed + 1,
+				queue_size: CUE_QUEUE_SIZE_BOUNDS.maxAllowed + 1,
+			},
+			{ legacyLoadWarnings: warnings }
+		);
+		expect(errors).toEqual([]);
+		expect(warnings).toHaveLength(2);
+		expect(warnings[0]).toContain('timeout_minutes');
+		expect(warnings[1]).toContain('queue_size');
+	});
+
+	describe('subscription payload and timing limits', () => {
+		const base = { name: 'w', event: 'file.changed', watch: 'src/**', prompt: 'p' };
+		const bounds = CUE_PAYLOAD_AND_DEBOUNCE_BOUNDS;
+
+		it.each([
+			['max_output_chars', bounds.source_output_max_chars],
+			['source_output_max_chars', bounds.source_output_max_chars],
+			['webhook_body_max_chars', bounds.webhook_body_max_chars],
+			['cli_send_timeout_ms', bounds.cli_send_timeout_ms],
+			['debounce_ms', bounds.file_debounce_ms],
+			['file_debounce_ms', bounds.file_debounce_ms],
+			['fan_in_timeout_minutes', bounds.fan_in_timeout_minutes],
+		] as const)('%s accepts its bounds and rejects values outside them', (key, b) => {
+			expect(errs({ ...base, [key]: b.minAllowed })).toEqual([]);
+			expect(errs({ ...base, [key]: b.maxAllowed })).toEqual([]);
+			expect(errs({ ...base, [key]: b.minAllowed - 1 }).some((e) => e.includes(key))).toBe(true);
+			expect(errs({ ...base, [key]: b.maxAllowed + 1 }).some((e) => e.includes(key))).toBe(true);
+		});
 	});
 });

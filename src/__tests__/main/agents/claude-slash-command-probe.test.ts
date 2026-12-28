@@ -25,10 +25,6 @@ vi.mock('../../../main/utils/ssh-command-builder', async (importOriginal) => ({
 	execSshCommand: vi.fn(),
 }));
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 import { execFileNoThrow } from '../../../main/utils/execFile';
 import { buildSshCommand, execSshCommand } from '../../../main/utils/ssh-command-builder';
 import type { SshRemoteConfig } from '../../../shared/types';

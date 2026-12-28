@@ -4,11 +4,16 @@
  *
  * Spec-driven: documents in run order, loop, reset on completion, and for this
  * run only an optional model, effort, prompt, and whether to skip model hints.
- * Goal-driven: a goal, exit criteria, and an iteration cap (the fields of
- * `GoalRunConfig`, `src/shared/goalDriven/types.ts`). The host validates again;
+ * Goal-driven: a goal, exit criteria, an iteration cap, and an optional
+ * persistence window in hours (the fields of `GoalRunConfig`,
+ * `src/shared/goalDriven/types.ts`). The host validates again;
  * checking here turns a mistake into a line beside the field instead of a round
  * trip and a refusal.
  */
+
+import type { AutoResumeConfigFields } from '../../autorunAutoResume';
+import { isTaskSelectionMode, type TaskSelectionMode } from '../../types';
+import { goalPersistHoursProblem } from '../../goalDriven/goalPersistence';
 
 /** The cap the desktop's goal panel starts at when "Infinite" is turned off. */
 export const DEFAULT_GOAL_MAX_ITERATIONS = 10;
@@ -24,7 +29,8 @@ export interface AutoRunDocumentChoice {
 	resetOnCompletion?: boolean;
 }
 
-export interface AutoRunLaunchInput {
+/** With auto-resume after an error for this run only (`AutoResumeConfigFields`): absent fields use the defaults. */
+export interface AutoRunLaunchInput extends AutoResumeConfigFields {
 	/** Run order: the first document runs first. */
 	documents: AutoRunDocumentChoice[];
 	loop?: boolean;
@@ -40,6 +46,8 @@ export interface AutoRunLaunchInput {
 	prompt?: string;
 	/** Skip the documents' `MAESTRO:MODEL` markers for this run (`--ignore-model-hints`). */
 	ignoreModelHints?: boolean;
+	/** `document` works a whole document per turn (`--per-document`); absent is one task per turn. */
+	taskSelectionMode?: TaskSelectionMode;
 }
 
 export interface GoalRunLaunchInput {
@@ -47,6 +55,12 @@ export interface GoalRunLaunchInput {
 	exitCriteria?: string;
 	/** `null` runs until the goal is met, a deadlock, a stall, or the engine's hard cap. */
 	maxIterations?: number | null;
+	/**
+	 * Keep the run going this many days whatever the agent reports; the run then
+	 * has no iteration cap. Absent or `null` = off (`goalPersistence.ts`).
+	 */
+	persistHours?: number | null;
+	/** Per-run model/effort override - wins over the agent's model for this run only. */
 	model?: string;
 	effort?: string;
 }
@@ -77,6 +91,13 @@ export function validateAutoRunLaunch(
 	}
 	const loopProblem = positiveInteger(input.maxLoops, 'Max loops');
 	if (loopProblem) return { ok: false, reason: loopProblem };
+	if (input.taskSelectionMode !== undefined && !isTaskSelectionMode(input.taskSelectionMode)) {
+		return { ok: false, reason: 'Task selection must be "task" or "document".' };
+	}
+	const resumeProblem =
+		positiveInteger(input.autoResumeAfterMin, 'Minutes before auto-resume') ??
+		positiveInteger(input.maxAutoResumes, 'Max auto-resumes');
+	if (resumeProblem) return { ok: false, reason: resumeProblem };
 	const model = blankToUndefined(input.model);
 	const effort = blankToUndefined(input.effort);
 	return {
@@ -93,7 +114,24 @@ export function validateAutoRunLaunch(
 			// Kept as written: a prompt's own line breaks and indentation are part of it.
 			...(input.prompt?.trim() ? { prompt: input.prompt } : {}),
 			...(input.ignoreModelHints === true ? { ignoreModelHints: true } : {}),
+			// Only the non-default mode travels: an absent mode is one task per turn everywhere.
+			...(input.taskSelectionMode === 'document' ? { taskSelectionMode: 'document' as const } : {}),
+			...autoResumeFields(input),
 		},
+	};
+}
+
+/**
+ * The auto-resume fields a launch carries, each only when set: absent means the default, and
+ * `autoResumeOnError` defaults to on, so only `false` is worth sending (`autorunAutoResume.ts`).
+ */
+export function autoResumeFields(input: AutoResumeConfigFields): AutoResumeConfigFields {
+	return {
+		...(input.autoResumeOnError === false ? { autoResumeOnError: false } : {}),
+		...(typeof input.autoResumeAfterMin === 'number'
+			? { autoResumeAfterMin: input.autoResumeAfterMin }
+			: {}),
+		...(typeof input.maxAutoResumes === 'number' ? { maxAutoResumes: input.maxAutoResumes } : {}),
 	};
 }
 
@@ -104,6 +142,8 @@ export function validateGoalRunLaunch(
 	if (!goal) return { ok: false, reason: 'Say what the run should achieve.' };
 	const capProblem = positiveInteger(input.maxIterations, 'The iteration cap');
 	if (capProblem) return { ok: false, reason: capProblem };
+	const persistProblem = goalPersistHoursProblem(input.persistHours);
+	if (persistProblem) return { ok: false, reason: persistProblem };
 	const exitCriteria = blankToUndefined(input.exitCriteria);
 	const model = blankToUndefined(input.model);
 	const effort = blankToUndefined(input.effort);
@@ -114,6 +154,7 @@ export function validateGoalRunLaunch(
 			...(exitCriteria ? { exitCriteria } : {}),
 			// `null` is a real answer (no cap), so it survives; only an absent cap is left out.
 			...(input.maxIterations !== undefined ? { maxIterations: input.maxIterations } : {}),
+			...(typeof input.persistHours === 'number' ? { persistHours: input.persistHours } : {}),
 			...(model ? { model } : {}),
 			...(effort ? { effort } : {}),
 		},

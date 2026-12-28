@@ -38,7 +38,7 @@ import {
 	formatTokensCompact,
 } from '../../../shared/formatters';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
-import { aggregateRangeUsage } from '../../../shared/usageStats';
+import { aggregateRangeUsage, providersWithoutUsage } from '../../../shared/usageStats';
 import { countTabStrip, countUnreadStripTabs } from '../../../shared/tabStripMembership';
 import { countActiveAgents } from '../../../shared/statsActiveAgents';
 import { collectHiddenGroupIds, passesHiddenGroupFilter } from '../../utils/sidebarMembership';
@@ -117,10 +117,10 @@ interface SummaryCardsProps {
 	 */
 	delegation?: DelegationTotals | null;
 	/**
-	 * Set when the range reaches further back than Cue keeps its run history:
-	 * the ratio card's Cue share then covers only the last N days, and it says so.
+	 * Set when the range starts before Cue statistics do (`cueStatsStartNote()`):
+	 * the ratio card's Cue share then covers only part of the range, and it says so.
 	 */
-	cueRetentionDays?: number | null;
+	cueStatsNote?: string | null;
 	/** Enable colorblind-friendly colors in the ratio card's split bar. */
 	colorBlindMode?: boolean;
 }
@@ -300,6 +300,12 @@ export interface MetricCardProps {
 	 * of the range the grid around it answers for.
 	 */
 	labelHint?: string;
+	/**
+	 * A short status pill pinned to the header's right edge ("39 unread",
+	 * "92% priced"). It holds the note a card would otherwise spend a whole
+	 * extra detail line on, so one tall card does not stretch its grid row.
+	 */
+	headerBadge?: React.ReactNode;
 	/** Unit beside the label, in normal case ("tok/s"), so the values stay bare numbers. */
 	unit?: string;
 	/** Caption over the headline value. Shown only when `secondary` is set ("Avg"). */
@@ -325,6 +331,8 @@ export interface MetricCardProps {
 	sparklineColor?: string;
 	/** Test id for the card root (defaults to `metric-card`). */
 	testId?: string;
+	/** Hover tooltip for the whole card: what the figure means and what it is not. */
+	hint?: string;
 }
 
 export const MetricCard = memo(function MetricCard({
@@ -333,6 +341,7 @@ export const MetricCard = memo(function MetricCard({
 	value,
 	theme,
 	labelHint,
+	headerBadge,
 	unit,
 	valueLabel,
 	secondary,
@@ -344,6 +353,7 @@ export const MetricCard = memo(function MetricCard({
 	sparklineData,
 	sparklineColor,
 	testId = 'metric-card',
+	hint,
 }: MetricCardProps) {
 	const [hovered, setHovered] = useState(false);
 
@@ -357,6 +367,7 @@ export const MetricCard = memo(function MetricCard({
 				filter: hovered ? 'brightness(1.1)' : undefined,
 			}}
 			data-testid={testId}
+			title={hint}
 			role="group"
 			aria-label={`${label}${labelHint ? ` (${labelHint})` : ''}${unit ? ` ${unit}` : ''}: ${
 				secondary
@@ -387,14 +398,11 @@ export const MetricCard = memo(function MetricCard({
 						</span>
 					)}
 					{labelHint && (
-						<span
-							className="text-3xs normal-case tracking-normal px-1 rounded"
-							style={{ border: `1px solid ${theme.colors.border}` }}
-							data-testid="metric-card-label-hint"
-						>
+						<HeaderPill theme={theme} testId="metric-card-label-hint">
 							{labelHint}
-						</span>
+						</HeaderPill>
 					)}
+					{headerBadge && <span className="ml-auto flex-shrink-0">{headerBadge}</span>}
 				</div>
 				{secondary ? (
 					<div className="flex items-stretch gap-4" data-testid="metric-card-split">
@@ -440,6 +448,39 @@ export const MetricCard = memo(function MetricCard({
 	);
 });
 
+/**
+ * The small bordered pill a card header carries: the scope hint beside the
+ * label ("now"), or a status badge at the header's right edge ("39 unread").
+ * `accent` lights it in the theme accent for a figure that wants attention.
+ */
+export function HeaderPill({
+	theme,
+	children,
+	accent = false,
+	title,
+	testId,
+}: {
+	theme: Theme;
+	children: React.ReactNode;
+	accent?: boolean;
+	title?: string;
+	testId?: string;
+}) {
+	return (
+		<span
+			className="text-3xs normal-case tracking-normal px-1 rounded tabular-nums whitespace-nowrap"
+			style={{
+				border: `1px solid ${accent ? `${theme.colors.accent}80` : theme.colors.border}`,
+				color: accent ? theme.colors.accent : undefined,
+			}}
+			title={title}
+			data-testid={testId}
+		>
+			{children}
+		</span>
+	);
+}
+
 /** A dim, uppercase detail line under a card's value. */
 function DetailLine({ theme, children }: { theme: Theme; children: React.ReactNode }) {
 	return (
@@ -449,6 +490,16 @@ function DetailLine({ theme, children }: { theme: Theme; children: React.ReactNo
 	);
 }
 
+/**
+ * What the Cost figure is. Every rate in `modelPricing` is an API list price,
+ * and Claude Code's own reported cost is too, so on a subscription plan the
+ * number is what the same work would cost on the API, not what was billed.
+ */
+export const COST_CARD_HINT =
+	'API list-price equivalent: what these tokens would cost on pay-as-you-go API rates. ' +
+	'A subscription plan bills a flat fee, not this. Turns whose provider reported no ' +
+	'cost are estimated from the model, or the provider default when the model is unknown.';
+
 export const SummaryCards = memo(function SummaryCards({
 	data,
 	theme,
@@ -456,7 +507,7 @@ export const SummaryCards = memo(function SummaryCards({
 	sessions,
 	groups,
 	delegation = null,
-	cueRetentionDays = null,
+	cueStatsNote = null,
 	colorBlindMode = false,
 }: SummaryCardsProps) {
 	// Agents that exist right now (terminal-only agents excluded). Without the
@@ -481,8 +532,8 @@ export const SummaryCards = memo(function SummaryCards({
 	// provider-REPORTED cost only, so agents on a provider that prices nothing
 	// itself fall back to the same rate-table estimate the lifetime path used.
 	const usageAgg = useMemo(() => {
-		const modelBySession = new Map((sessions ?? []).map((s) => [s.id, s.customModel]));
-		return aggregateRangeUsage(data.bySessionTokens, (id) => modelBySession.get(id));
+		const agentById = new Map((sessions ?? []).map((s) => [s.id, s]));
+		return aggregateRangeUsage(data.bySessionTokens, (id) => agentById.get(id));
 	}, [data.bySessionTokens, sessions]);
 
 	// Open tabs: every chip the tab strips draw (AI, file, browser, terminal).
@@ -558,20 +609,23 @@ export const SummaryCards = memo(function SummaryCards({
 			{formatNumber(openTabs.byType.ai)} AI · {formatNumber(openTabs.byType.file)} file ·{' '}
 			{formatNumber(openTabs.byType.browser)} browser · {formatNumber(openTabs.byType.terminal)}{' '}
 			terminal
-			<div
-				className="mt-0.5 tabular-nums"
-				style={openTabs.unread > 0 ? { color: theme.colors.accent } : undefined}
-				title="AI tabs with replies you have not read yet"
-				data-testid="open-tab-unread"
-			>
-				{formatNumber(openTabs.unread)} unread
-			</div>
 		</div>
+	) : undefined;
+
+	const openTabUnread = sessions ? (
+		<HeaderPill
+			theme={theme}
+			accent={openTabs.unread > 0}
+			title="AI tabs with replies you have not read yet"
+			testId="open-tab-unread"
+		>
+			{formatNumber(openTabs.unread)} unread
+		</HeaderPill>
 	) : undefined;
 
 	const statusBreakdown = statusCounts ? (
 		<div
-			className="flex items-center gap-2 mt-1.5 text-2xs"
+			className="flex items-center gap-2 mt-1.5 text-2xs whitespace-nowrap"
 			style={{ color: theme.colors.textDim }}
 			data-testid="agent-status-breakdown"
 			aria-label={`${statusCounts.busy} busy, ${statusCounts.idle} idle, ${statusCounts.error} errors${
@@ -582,7 +636,10 @@ export const SummaryCards = memo(function SummaryCards({
 					: ''
 			}`}
 		>
-			<span className="flex items-center gap-1" title={`${statusCounts.busy} busy`}>
+			<span
+				className="flex items-center gap-1 whitespace-nowrap"
+				title={`${statusCounts.busy} busy`}
+			>
 				<span
 					className="w-1.5 h-1.5 rounded-full"
 					style={{ backgroundColor: theme.colors.warning }}
@@ -590,7 +647,10 @@ export const SummaryCards = memo(function SummaryCards({
 				/>
 				{statusCounts.busy}
 			</span>
-			<span className="flex items-center gap-1" title={`${statusCounts.idle} idle`}>
+			<span
+				className="flex items-center gap-1 whitespace-nowrap"
+				title={`${statusCounts.idle} idle`}
+			>
 				<span
 					className="w-1.5 h-1.5 rounded-full"
 					style={{ backgroundColor: theme.colors.success }}
@@ -598,7 +658,10 @@ export const SummaryCards = memo(function SummaryCards({
 				/>
 				{statusCounts.idle}
 			</span>
-			<span className="flex items-center gap-1" title={`${statusCounts.error} errors`}>
+			<span
+				className="flex items-center gap-1 whitespace-nowrap"
+				title={`${statusCounts.error} errors`}
+			>
 				<span
 					className="w-1.5 h-1.5 rounded-full"
 					style={{ backgroundColor: theme.colors.error }}
@@ -612,26 +675,25 @@ export const SummaryCards = memo(function SummaryCards({
 						|
 					</span>
 					<span
-						className="tabular-nums"
+						className="tabular-nums whitespace-nowrap"
 						title={`${activeAgentCount} of ${agentCount} agents ran a query in this time range`}
 						data-testid="agent-active-count"
 					>
-						{formatNumber(activeAgentCount)} active in range
+						{formatNumber(activeAgentCount)} active
 					</span>
 				</>
 			)}
-			{visibilityCounts && (
+			{visibilityCounts && visibilityCounts.hidden > 0 && (
 				<>
 					<span style={{ opacity: 0.4 }} aria-hidden="true">
 						|
 					</span>
 					<span
-						className="tabular-nums"
+						className="tabular-nums whitespace-nowrap"
 						title={`${visibilityCounts.shown} shown in the Left Bar, ${visibilityCounts.hidden} in hidden groups`}
 						data-testid="agent-visibility-count"
 					>
-						{formatNumber(visibilityCounts.shown)} shown · {formatNumber(visibilityCounts.hidden)}{' '}
-						hidden
+						{formatNumber(visibilityCounts.hidden)} hidden
 					</span>
 				</>
 			)}
@@ -664,15 +726,35 @@ export const SummaryCards = memo(function SummaryCards({
 		data.totalQueries > 0 && usageAgg.pricedQueries < data.totalQueries
 			? `${formatNumber(usageAgg.pricedQueries)} of ${formatNumber(data.totalQueries)} queries priced`
 			: null;
+	// The same coverage, short enough for a header pill on the Tokens and Cost
+	// cards; the full sentence is its tooltip. Floored so a range with any
+	// unpriced query never reads "100%".
+	const tokenCoverageBadge = tokenCoverage ? (
+		<HeaderPill theme={theme} title={tokenCoverage}>
+			{Math.floor((usageAgg.pricedQueries / data.totalQueries) * 100)}% priced
+		</HeaderPill>
+	) : undefined;
 	const cacheTokens = usageAgg.cacheReadInputTokens + usageAgg.cacheCreationInputTokens;
+	// Providers that ran in range but reported no tokens (Grok reports none), so
+	// the unpriced remainder in the coverage line has a named cause.
+	const unpricedProviders = useMemo(
+		() => providersWithoutUsage(data.byAgent, data.bySessionTokens),
+		[data.byAgent, data.bySessionTokens]
+	);
+	const unpricedNote =
+		tokenCoverage && unpricedProviders.length > 0
+			? `No usage reported by ${unpricedProviders.map((id) => getAgentDisplayName(id)).join(', ')}`
+			: null;
 
 	const metrics: Array<{
 		icon: React.ReactNode;
 		label: string;
 		labelHint?: string;
+		headerBadge?: React.ReactNode;
 		value: string;
 		extra?: React.ReactNode;
 		sparklineData?: number[];
+		hint?: string;
 	}> = [
 		{
 			icon: <Layers className="w-4 h-4" />,
@@ -686,6 +768,7 @@ export const SummaryCards = memo(function SummaryCards({
 			label: 'Open Tabs',
 			labelHint: 'now',
 			value: formatNumber(openTabs.total),
+			headerBadge: openTabUnread,
 			extra: openTabBreakdown,
 		},
 		{
@@ -710,6 +793,7 @@ export const SummaryCards = memo(function SummaryCards({
 			icon: <Coins className="w-4 h-4" />,
 			label: 'Tokens',
 			value: usageAgg.totalTokens > 0 ? formatTokensCompact(usageAgg.totalTokens) : EMPTY_VALUE,
+			headerBadge: usageAgg.totalTokens > 0 ? tokenCoverageBadge : undefined,
 			extra:
 				usageAgg.totalTokens > 0 ? (
 					<div data-testid="tokens-card-detail">
@@ -718,7 +802,6 @@ export const SummaryCards = memo(function SummaryCards({
 							{formatTokensCompact(usageAgg.outputTokens)} out · {formatTokensCompact(cacheTokens)}{' '}
 							cache
 						</DetailLine>
-						{tokenCoverage && <DetailLine theme={theme}>{tokenCoverage}</DetailLine>}
 					</div>
 				) : undefined,
 		},
@@ -729,10 +812,14 @@ export const SummaryCards = memo(function SummaryCards({
 				usageAgg.costUsd > 0
 					? `${usageAgg.costEstimated ? '~' : ''}${formatCost(usageAgg.costUsd)}`
 					: EMPTY_VALUE,
+			headerBadge: usageAgg.costUsd > 0 ? tokenCoverageBadge : undefined,
 			extra:
-				usageAgg.costUsd > 0 && tokenCoverage ? (
-					<DetailLine theme={theme}>{tokenCoverage}</DetailLine>
+				usageAgg.costUsd > 0 && unpricedNote ? (
+					<div data-testid="cost-card-detail">
+						<DetailLine theme={theme}>{unpricedNote}</DetailLine>
+					</div>
 				) : undefined,
+			hint: COST_CARD_HINT,
 		},
 		{
 			icon: <Clock className="w-4 h-4" />,
@@ -815,13 +902,13 @@ export const SummaryCards = memo(function SummaryCards({
 					<div className="text-2xs mt-1" style={{ color: theme.colors.textDim }}>
 						{delegatedPct}% ran without you
 					</div>
-					{cueRetentionDays != null && (
+					{cueStatsNote && (
 						<div
 							className="text-2xs mt-1"
 							style={{ color: theme.colors.textDim }}
-							data-testid="summary-cue-retention"
+							data-testid="summary-cue-stats-note"
 						>
-							Cue time covers only the last {cueRetentionDays} days (Cue history retention)
+							{cueStatsNote}
 						</div>
 					)}
 				</div>
@@ -845,11 +932,13 @@ export const SummaryCards = memo(function SummaryCards({
 					icon={metric.icon}
 					label={metric.label}
 					labelHint={metric.labelHint}
+					headerBadge={metric.headerBadge}
 					value={metric.value}
 					theme={theme}
 					animationIndex={index}
 					extra={metric.extra}
 					sparklineData={metric.sparklineData}
+					hint={metric.hint}
 				/>
 			))}
 		</div>

@@ -17,7 +17,8 @@ import type { MirroredPeer } from '../../../shared/maestro-lib/client/peer-mirro
 /** What the hosted busy check reads: whether hosting is on, and the peer mirror's peers. */
 export interface HostedBusySource {
 	hostingEnabled(): boolean;
-	peers(): readonly Pick<MirroredPeer, 'peerId' | 'agents'>[];
+	peers(): readonly (Pick<MirroredPeer, 'peerId' | 'agents'> &
+		Partial<Pick<MirroredPeer, 'remoteId'>>)[];
 }
 
 /**
@@ -30,7 +31,11 @@ export function isBusyOnHost(session: { liftedTo?: unknown }, source?: HostedBus
 	if (!pointer || !source?.hostingEnabled()) return false;
 	const agent = source
 		.peers()
-		.find((peer) => peer.peerId === pointer.peer)
+		.find((peer) =>
+			pointer.stationRemoteId
+				? peer.remoteId === pointer.stationRemoteId
+				: peer.peerId === pointer.peer
+		)
 		?.agents.find((candidate) => candidate.id === pointer.agentId);
 	return !!agent && liftBusyReason(agent) !== null;
 }

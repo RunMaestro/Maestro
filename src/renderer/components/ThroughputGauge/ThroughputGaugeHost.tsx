@@ -7,14 +7,17 @@
  *
  * Turning the feature on during the session (the Encore tile, or `maestro-cli
  * encore enable`) pops the card up at once, since that is the user asking to
- * see it. On launch with the feature already on, the remembered open/closed
- * latch wins, so a gauge the user closed stays closed.
+ * see it. On launch with the feature already on, the remembered placement
+ * wins, so a gauge the user closed stays closed and a docked one stays docked.
+ *
+ * A docked gauge draws as a pill in the Left Bar header
+ * (`ThroughputGaugeDockedPill`), not here; this host only owns the card.
  *
  * In the desktop app (`floatingWidgetsAvailable()`) the gauge draws in its own
  * desktop-level window instead of an in-app card. This window stays the
  * gauge's authority: the rate engine runs here, the readings are published to
- * the widget window, and the widget's X and Escape come back as commands that
- * go through the store, so the `visible` latch is the one truth for both.
+ * the widget window, and the widget's X, Escape, and dock button come back as
+ * commands that go through the store, so `placement` is the one truth for both.
  */
 
 import { memo, useEffect, useRef } from 'react';
@@ -23,7 +26,10 @@ import { FloatingThroughputGauge } from './FloatingThroughputGauge';
 import { useThroughputCapture } from './useThroughputCapture';
 import { selectActiveSession, useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { useThroughputGaugeStore } from '../../stores/throughputGaugeStore';
+import {
+	selectThroughputGaugeFloating,
+	useThroughputGaugeStore,
+} from '../../stores/throughputGaugeStore';
 import { floatingWidgetsAvailable } from '../../utils/floatingWidgetMode';
 import { onWidgetCommand, publishStoreState } from '../../utils/windowStoreMirror';
 import {
@@ -40,7 +46,8 @@ interface ThroughputGaugeHostProps {
 
 /**
  * The desktop-window side of the gauge: publishes the readings, keeps the
- * widget's window in step with the `visible` latch, and answers its commands.
+ * widget's window on screen exactly while the card floats, and answers its
+ * commands.
  * Renders nothing. Unmounting (the feature turned off) hides the window.
  */
 function ThroughputGaugeWindowDriver() {
@@ -48,7 +55,7 @@ function ThroughputGaugeWindowDriver() {
 	const activeAgentName = useSessionStore((s) =>
 		scope === 'active' ? (selectActiveSession(s)?.name ?? null) : null
 	);
-	const visible = useThroughputGaugeStore((s) => s.visible);
+	const visible = useThroughputGaugeStore(selectThroughputGaugeFloating);
 
 	// A new agent name restarts the publish, which sends the new state at once.
 	useEffect(
@@ -79,6 +86,7 @@ function ThroughputGaugeWindowDriver() {
 				if (!isThroughputGaugeWidgetCommand(command)) return;
 				const gauge = useThroughputGaugeStore.getState();
 				if (command.type === 'hide') gauge.hide();
+				else if (command.type === 'dock') gauge.dock();
 				else gauge.resetPeak();
 			}),
 		[]
@@ -90,7 +98,7 @@ function ThroughputGaugeWindowDriver() {
 /** The live part: exists only while the feature is on. */
 function ThroughputGaugeRuntime({ theme }: ThroughputGaugeHostProps) {
 	useThroughputCapture();
-	const visible = useThroughputGaugeStore((s) => s.visible);
+	const visible = useThroughputGaugeStore(selectThroughputGaugeFloating);
 	if (floatingWidgetsAvailable()) return <ThroughputGaugeWindowDriver />;
 	return visible ? <FloatingThroughputGauge theme={theme} /> : null;
 }

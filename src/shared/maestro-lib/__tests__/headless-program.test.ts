@@ -58,16 +58,20 @@ interface ProgramRun {
 	stderr: string;
 	/** The arguments the provider was started with. */
 	providerArgs: string[] | undefined;
+	/** What the provider read from stdin. Captured only with `captureStdin`. */
+	providerStdin: string | undefined;
 }
 
 function runProgram(
 	args: string[],
 	recording?: TurnRecording,
-	{ readAfterMs = 0 }: { readAfterMs?: number } = {}
+	{ readAfterMs = 0, captureStdin = false }: { readAfterMs?: number; captureStdin?: boolean } = {}
 ): Promise<ProgramRun> {
 	const id = ++sequence;
 	const argvOut = path.join(scratch, `argv-${id}.json`);
+	const stdinOut = path.join(scratch, `stdin-${id}.txt`);
 	const env: NodeJS.ProcessEnv = { ...process.env, FAKE_AGENT_ARGV_OUT: argvOut };
+	if (captureStdin) env.FAKE_AGENT_STDIN_OUT = stdinOut;
 	if (recording) {
 		const recordingFile = path.join(scratch, `recording-${id}.json`);
 		fs.writeFileSync(
@@ -107,6 +111,7 @@ function runProgram(
 				providerArgs: fs.existsSync(argvOut)
 					? (JSON.parse(fs.readFileSync(argvOut, 'utf8')) as string[])
 					: undefined,
+				providerStdin: fs.existsSync(stdinOut) ? fs.readFileSync(stdinOut, 'utf8') : undefined,
 			});
 		});
 	});
@@ -174,7 +179,8 @@ posixOnly('the headless program', () => {
 		async (agentId, recording, resumeArgs) => {
 			const run = await runProgram(
 				turnArgs(agentId, ['--resume', resumeArgs[1]]),
-				CAPTURED_RECORDINGS[recording]
+				CAPTURED_RECORDINGS[recording],
+				{ captureStdin: agentId === 'claude-code' }
 			);
 
 			expect(run.status).toBe(0);
@@ -185,7 +191,14 @@ posixOnly('the headless program', () => {
 			const at = args.indexOf(resumeArgs[0]);
 			expect(at).toBeGreaterThanOrEqual(0);
 			expect(args[at + 1]).toBe(resumeArgs[1]);
-			expect(args).toContain('What is the capital of France?');
+			const prompt = 'What is the capital of France?';
+			if (agentId === 'claude-code') {
+				// Claude's prompt stays off the command line, where `pkill -f` would match it.
+				expect(args).not.toContain(prompt);
+				expect(run.providerStdin).toBe(prompt);
+			} else {
+				expect(args).toContain(prompt);
+			}
 		}
 	);
 

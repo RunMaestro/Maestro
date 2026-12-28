@@ -5,7 +5,8 @@
  * its answer.
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 
 vi.mock('../../../cli/services/maestro-client', async (importOriginal) => ({
 	...(await importOriginal<typeof import('../../../cli/services/maestro-client')>()),
@@ -24,6 +25,7 @@ import {
 	federationPeers,
 	federationReconnect,
 	federationResolve,
+	federationStation,
 	formatFederationPeers,
 	formatHostedAgents,
 	formatSettingsConflicts,
@@ -72,21 +74,95 @@ function mockDesktop(answer: FederationCommandResult | Error): Sent[] {
 }
 
 describe('federation command', () => {
-	let logSpy: MockInstance;
-	let errorSpy: MockInstance;
+	const printed = () => spies.consoleSpy.mock.calls.map((call) => String(call[0])).join('\n');
+	const printedErrors = () =>
+		spies.consoleErrorSpy.mock.calls.map((call) => String(call[0])).join('\n');
+	const lastJson = () => JSON.parse(String(spies.consoleSpy.mock.calls.at(-1)![0]));
 
-	const printed = () => logSpy.mock.calls.map((call) => String(call[0])).join('\n');
-	const printedErrors = () => errorSpy.mock.calls.map((call) => String(call[0])).join('\n');
-	const lastJson = () => JSON.parse(String(logSpy.mock.calls.at(-1)![0]));
-
-	beforeEach(() => {
-		vi.clearAllMocks();
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		vi.spyOn(process, 'exit').mockImplementation((code) => {
+	const spies = useCliProcessSpies({
+		exitBehavior: (code) => {
 			throw new Error(`__exit__${code}`);
-		});
+		},
 	});
+
+	it('sends a station update by SSH remote ID and prints the resulting links', async () => {
+		const stations = [
+			{
+				remoteId: 'remote-1',
+				name: 'buildbox',
+				collapsed: false,
+				connection: 'connected' as const,
+			},
+		];
+		const sent = mockDesktop({ success: true, stations });
+		await federationStation({ action: 'link-station', remoteId: 'remote-1' }, { json: true });
+
+		expect(sent).toEqual([
+			{
+				payload: { type: 'federation_command', action: 'link-station', remoteId: 'remote-1' },
+				responseType: 'federation_command_result',
+			},
+		]);
+		expect(lastJson()).toEqual(stations);
+	});
+
+	it('targets a station subgroup by its host group ID and reports the resulting state', async () => {
+		const stations = [
+			{
+				remoteId: 'remote-1',
+				name: 'buildbox',
+				collapsed: false,
+				connection: 'connected' as const,
+				groups: [{ id: 'group-1', name: 'Research', collapsed: true, parentGroupId: 'group-2' }],
+			},
+		];
+		const sent = mockDesktop({ success: true, stations });
+		await federationStation(
+			{ action: 'collapse-station', remoteId: 'remote-1', group: 'group-1' },
+			{}
+		);
+		expect(sent).toEqual([
+			{
+				payload: {
+					type: 'federation_command',
+					action: 'collapse-station-group',
+					remoteId: 'remote-1',
+					group: 'group-1',
+				},
+				responseType: 'federation_command_result',
+			},
+		]);
+		expect(printed()).toContain('Research (group-1)  collapsed  parent: group-2');
+	});
+
+	it.each(['collapse-station', 'expand-station'] as const)(
+		'fails a subgroup %s on an older desktop without falling back to the root action',
+		async (action) => {
+			const wireAction = `${action}-group`;
+			const sent = mockDesktop({
+				success: false,
+				error: `Unknown federation action: ${wireAction}`,
+			});
+			await expect(
+				federationStation({ action, remoteId: 'remote-1', group: 'group-1' }, { json: true })
+			).rejects.toThrow('__exit__1');
+			expect(sent.map((call) => call.payload)).toEqual([
+				{ type: 'federation_command', action: wireAction, remoteId: 'remote-1', group: 'group-1' },
+			]);
+			expect(lastJson()).toMatchObject({ success: false });
+		}
+	);
+
+	it.each(['collapse-station', 'expand-station'] as const)(
+		'keeps the existing %s wire action for station roots',
+		async (action) => {
+			const sent = mockDesktop({ success: true, stations: [] });
+			await federationStation({ action, remoteId: 'remote-1' }, {});
+			expect(sent.map((call) => call.payload)).toEqual([
+				{ type: 'federation_command', action, remoteId: 'remote-1' },
+			]);
+		}
+	);
 
 	describe('federation peers', () => {
 		it('sends a peers federation_command and prints each peer', async () => {

@@ -1,6 +1,7 @@
 import { useState, useRef, useCallback, useLayoutEffect, memo } from 'react';
 import { createPortal } from 'react-dom';
-import { Search, Clock, Layers } from 'lucide-react';
+import { Search, Clock, ScanSearch } from 'lucide-react';
+import { CornerCountBadge } from '../ui/CornerCountBadge';
 import { ShortcutHint } from '../ui/ShortcutHint';
 import type { Theme } from '../../types';
 import { useSettingsStore } from '../../stores/settingsStore';
@@ -12,14 +13,14 @@ interface SearchPopoverProps {
 	theme: Theme;
 	onSearchTabs: () => void;
 	onSearchMessages: () => void;
-	/** Search message history across every open tab of this agent (Opt+Cmd+F) */
-	onSearchAllTabs?: () => void;
 	/** Shortcut keys for tab switcher */
 	tabSwitcherKeys: string[];
 	/** Shortcut keys for message search (Cmd+F) */
 	searchOutputKeys: string[];
-	/** Shortcut keys for cross-tab message search (Opt+Cmd+F) */
-	searchAllTabsKeys?: string[];
+	/** Open Search, the search across every agent's conversations. */
+	onSearchAllAgents: () => void;
+	/** Shortcut keys for Search (Opt+Cmd+F) */
+	searchAllAgentsKeys?: string[];
 	/** Number of open tabs in the current session, shown as a pill next to "Search Tabs" */
 	openTabCount?: number;
 	/** Open the snoozed tabs list */
@@ -68,10 +69,10 @@ export const SearchPopover = memo(function SearchPopover({
 	theme,
 	onSearchTabs,
 	onSearchMessages,
-	onSearchAllTabs,
 	tabSwitcherKeys,
 	searchOutputKeys,
-	searchAllTabsKeys,
+	onSearchAllAgents,
+	searchAllAgentsKeys,
 	openTabCount,
 	onShowSnoozedTabs,
 	snoozedTabCount,
@@ -137,7 +138,7 @@ export const SearchPopover = memo(function SearchPopover({
 				ref={btnRef}
 				onClick={handleClick}
 				{...popover.triggerHandlers}
-				className="relative flex items-center justify-center w-6 h-6 rounded hover:bg-white/10 transition-colors"
+				className="group/search relative flex items-center justify-center w-6 h-6 rounded hover:bg-white/10 transition-colors"
 				style={{ color: theme.colors.textDim }}
 				title={
 					phone
@@ -150,18 +151,17 @@ export const SearchPopover = memo(function SearchPopover({
 				}
 			>
 				<Search className="w-4 h-4" />
+				{/* Grows on hover, and stays grown while the menu is open, so the count
+				    is easy to read. A transform, so nothing in the bar moves; z-10 keeps
+				    it above the bell beside it. Not on a phone, which has no menu and
+				    where a tap leaves :hover stuck on. */}
 				{badgeCount != null && (
-					<span
-						className="absolute -top-1 -right-1.5 px-1 rounded-full text-3xs font-medium leading-[13px] min-w-[13px] text-center pointer-events-none"
-						style={{
-							backgroundColor: theme.colors.bgSidebar,
-							color: theme.colors.accent,
-							border: `1px solid ${theme.colors.accent}60`,
-						}}
-						aria-label={`${badgeCount} open tabs`}
-					>
-						{badgeCount > 99 ? '99+' : badgeCount}
-					</span>
+					<CornerCountBadge
+						count={badgeCount}
+						theme={theme}
+						className={`z-10 transition-transform ${popoverOpen ? 'scale-150' : phone ? '' : 'group-hover/search:scale-150'}`}
+						ariaLabel={`${badgeCount} open tabs`}
+					/>
 				)}
 			</button>
 
@@ -211,17 +211,15 @@ export const SearchPopover = memo(function SearchPopover({
 							Search Messages (this tab)
 							<ShortcutHint theme={theme} keys={searchOutputKeys} />
 						</button>
-						{onSearchAllTabs && (
-							<button
-								className="flex items-center gap-2 w-full px-3 py-2 text-sm text-left hover:bg-white/10 transition-colors"
-								style={{ color: theme.colors.textMain }}
-								onClick={() => closeAndDo(onSearchAllTabs)}
-							>
-								<Layers className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
-								Search Messages (this agent's tabs)
-								{searchAllTabsKeys && <ShortcutHint theme={theme} keys={searchAllTabsKeys} />}
-							</button>
-						)}
+						<button
+							className="flex items-center gap-2 w-full px-3 py-2 text-sm text-left hover:bg-white/10 transition-colors"
+							style={{ color: theme.colors.textMain }}
+							onClick={() => closeAndDo(onSearchAllAgents)}
+						>
+							<ScanSearch className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
+							Search (all agents)
+							{searchAllAgentsKeys && <ShortcutHint theme={theme} keys={searchAllAgentsKeys} />}
+						</button>
 
 						{/* Point-and-click route to the snoozed tabs list */}
 						<div className="my-1 border-t" style={{ borderColor: theme.colors.border }} />

@@ -6,10 +6,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MIN_HOSTED_AGENT_HOST_VERSION } from '../../../shared/maestro-lib/client/remote-host-status';
 
-vi.mock('../../../cli/services/storage', () => ({
-	readSshRemotes: vi.fn(() => []),
-	resolveSshRemoteId: vi.fn((id: string) => id),
-}));
+vi.mock('../../../cli/services/storage', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliStorage()
+);
 
 import {
 	formatRemoteHostStatus,

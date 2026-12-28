@@ -1,13 +1,15 @@
 import { formatElapsedTime } from '../../../../shared/formatters';
-import { sleepAwareElapsedMs } from '../../../services/systemSleep';
-import type { SleepAwareSpan } from '../../../services/systemSleep';
 import type { HistoryEntry } from '../../../types';
 
 export interface LoopSummaryParams {
 	loopIteration: number;
 	loopTasksCompleted: number;
-	/** Span opened when the loop iteration started. Its elapsed time excludes machine sleep. */
-	loopSpan: SleepAwareSpan;
+	/**
+	 * The loop iteration's time, read off the run's own clock
+	 * (timeTracking.getElapsedTime), so machine sleep and time parked on an
+	 * error stay out of it, as they do from the run's running time.
+	 */
+	loopElapsedMs: number;
 	loopTotalInputTokens: number;
 	loopTotalOutputTokens: number;
 	loopTotalCost: number;
@@ -26,7 +28,7 @@ export function createLoopSummaryEntry(params: LoopSummaryParams): Omit<HistoryE
 	const {
 		loopIteration,
 		loopTasksCompleted,
-		loopSpan,
+		loopElapsedMs,
 		loopTotalInputTokens,
 		loopTotalOutputTokens,
 		loopTotalCost,
@@ -37,7 +39,6 @@ export function createLoopSummaryEntry(params: LoopSummaryParams): Omit<HistoryE
 		tasksDiscoveredForNextLoop,
 	} = params;
 
-	const loopElapsedMs = sleepAwareElapsedMs(loopSpan);
 	const loopNumber = loopIteration + 1;
 	const summaryPrefix = isFinal ? `Loop ${loopNumber} (final)` : `Loop ${loopNumber}`;
 	const loopSummary = `${summaryPrefix} completed: ${loopTasksCompleted} task${loopTasksCompleted !== 1 ? 's' : ''} accomplished`;

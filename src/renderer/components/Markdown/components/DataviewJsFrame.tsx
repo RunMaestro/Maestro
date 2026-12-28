@@ -37,6 +37,16 @@
  * keeping the old output on screen, dimmed under `DataviewLoading`'s "Recalculating" pill, until the new run
  * answers. Before the first output the block shows `DataviewSkeleton`.
  *
+ * Who runs. A block in a note does not run its script itself: its output belongs to
+ * `src/renderer/services/dataviewBlockRenders.ts`, which outlives the block, keeps it on disk, and runs the script
+ * in a hidden guest of the window's own (`DataviewJsBackgroundRun` below, rendered by `DataviewBackgroundHost`). The
+ * block shows that output by sending its own guest `paint` with the HTML: no snapshot, no run. It runs the script
+ * itself, "live", only where painting cannot do:
+ * - in markdown that is no note (an agent's message), which keeps nothing;
+ * - when the output carries no HTML (a canvas, or more than the bridge takes), or no background host is mounted;
+ * - once the user clicks a control the script made (`run.live`), which has no listener in painted output.
+ * A live run's output replaces the kept one, and a newer output from the service (Refresh) ends the live run.
+ *
  * Mounting. A guest mounts only while the block holds one of the window's guest
  * slots, which it asks for only while near the viewport
  * (`src/renderer/services/dataviewJsGuestSlots.ts`).
@@ -50,9 +60,8 @@ import {
 	DATAVIEW_JS_MAX_FRAME_HEIGHT,
 	DATAVIEW_JS_RUN_TIMEOUT_MS,
 	SANDBOX_TO_GUEST_CHANNEL,
-	SANDBOX_TO_HOST_CHANNEL,
 	dataviewGuestPartition,
-	parseSandboxMessage,
+	dataviewJsGuestFailureText,
 	type SandboxGuestMessage,
 } from '../../../../shared/dataview';
 import {
@@ -66,8 +75,17 @@ import {
 } from '../../../../shared/maestro-lib/control/idle-watchdog';
 import { joinPath } from '../../../../shared/formatters';
 import { useEventListener } from '../../../hooks/utils/useEventListener';
+import { useDataviewBlockRender } from '../../../hooks/file/useDataviewBlockRender';
+import {
+	dataviewBlockOf,
+	dataviewBlockVersion,
+	needsLiveRun,
+	recordDataviewJsRender,
+	type DataviewJsAnswer,
+	type DataviewJsRunProblem,
+} from '../../../services/dataviewBlockRenders';
+import type { DataviewJsJob } from '../../../services/dataviewJsBackgroundRuns';
 import { toggleDataviewResultTask } from '../../../services/dataviewTaskToggle';
-import { claimDataviewJsGuestSlot } from '../../../services/dataviewJsGuestSlots';
 import { openUrl } from '../../../utils/openUrl';
 import { logger } from '../../../utils/logger';
 import { AlertCallout } from './AlertCallout';
@@ -79,15 +97,10 @@ import {
 	useDataviewRefreshIndicator,
 } from './DataviewLoading';
 import {
-	ERR_ABORTED,
-	answerGuestRequest,
-	createGuestRequestQueue,
-	dataviewJsGuestFailureText,
 	pushToGuest,
-	useDataviewJsSnapshot,
-	type DataviewJsGuestFailure,
-	type GuestIpcMessageEvent,
-	type GuestLoadFailEvent,
+	useDataviewJsGuestEvents,
+	useDataviewJsGuestLifecycle,
+	type GuestRunBase,
 	type GuestWebviewElement,
 } from './dataviewJsGuestBridge';
 
@@ -107,20 +120,12 @@ export interface DataviewJsFrameProps {
 }
 
 /** Why the block shows an error instead of (or above) its output. */
-type FrameProblem =
-	| { kind: 'script'; message: string }
-	| { kind: 'snapshot'; message: string }
-	| { kind: DataviewJsGuestFailure };
+type FrameProblem = DataviewJsRunProblem | { kind: 'snapshot'; message: string };
 
-interface Run {
-	runId: string;
-	/** The guest the run was sent to. Only it may answer for the run. */
-	guest: GuestWebviewElement;
-	/** Answered, failed, timed out, or replaced. Requests are refused after. */
-	settled: boolean;
-	/** The guest said `index.ready`: the watchdog now holds the script's budget, and never moves again. */
-	indexed: boolean;
+interface Run extends GuestRunBase {
 	watchdog: IdleWatchdog;
+	/** A `paint` of cached output rather than a run of the script. */
+	painted?: boolean;
 }
 
 let blockCount = 0;
@@ -140,18 +145,31 @@ export function DataviewJsFrame(props: DataviewJsFrameProps) {
 	return <DataviewJsGuestFrame key={`${agentId}\0${filePath}`} {...props} />;
 }
 
-function DataviewJsGuestFrame({ code, theme, doc }: DataviewJsFrameProps) {
+/** One run of a block's script in the background: a guest nobody sees, which settles `job` and is done. */
+export function DataviewJsBackgroundRun({ job, theme }: { job: DataviewJsJob; theme: Theme }) {
+	const { agentId, filePath, contentHash } = job.block;
+	const doc = useMemo<DataviewDocumentScope>(
+		() => ({ agentId, filePath, contentHash, openLink: () => {} }),
+		[agentId, filePath, contentHash]
+	);
+	return <DataviewJsGuestFrame code={job.block.source} theme={theme} doc={doc} job={job} />;
+}
+
+function DataviewJsGuestFrame({
+	code,
+	theme,
+	doc,
+	job,
+}: DataviewJsFrameProps & {
+	/** Set for a background run: the frame runs the script once and settles the job. */
+	job?: DataviewJsJob;
+}) {
 	const blockId = useMemo(() => `block-${++blockCount}`, []);
 	const containerRef = useRef<HTMLDivElement>(null);
-	const [hasSlot, setHasSlot] = useState(false);
-	const { snapshot, error: snapshotError, snapshotRef } = useDataviewJsSnapshot(doc, hasSlot);
 	/** What stopped the last run; a refused snapshot is shown from `snapshotError` instead. */
 	const [runProblem, setProblem] = useState<FrameProblem | null>(null);
 	/** After a timeout, crash, or failed load: no run until the source changes or the user asks. */
 	const [halted, setHalted] = useState(false);
-	const [guestKey, setGuestKey] = useState(0);
-	const [webview, setWebview] = useState<GuestWebviewElement | null>(null);
-	const [readyGuest, setReadyGuest] = useState<GuestWebviewElement | null>(null);
 	/** The last output height the guest reported; null before the first output and after a failure. */
 	const [height, setHeight] = useState<number | null>(null);
 	/** Bumped to run again with the same snapshot (a task toggle that did not write). */
@@ -159,29 +177,125 @@ function DataviewJsGuestFrame({ code, theme, doc }: DataviewJsFrameProps) {
 	/** A run was sent and has not settled: drives the "Recalculating" look over output already on screen. */
 	const [running, setRunning] = useState(false);
 
-	const runRef = useRef<Run | null>(null);
-	const [requests] = useState(createGuestRequestQueue);
-
-	const attachWebview = useCallback((element: HTMLElement | null) => {
-		setWebview(element as GuestWebviewElement | null);
-	}, []);
-
-	/** End a run: stop its watchdog and refuse what it still has waiting in line. Safe to call twice. */
-	const settleRun = useCallback(
-		(run: Run) => {
-			if (run.settled) return;
-			run.settled = true;
-			run.watchdog.disarm();
-			requests.dropRun(run.runId);
-			// A settled run that was replaced already has its successor running; only the current one stops the look.
-			if (runRef.current === run || runRef.current === null) setRunning(false);
-		},
-		[requests]
+	// --- The block's output, which the render service owns. ---
+	const { filePath, agentId, contentHash } = doc;
+	const block = useMemo(
+		() => dataviewBlockOf({ agentId, filePath, contentHash }, 'dataviewjs', code),
+		[agentId, filePath, contentHash, code]
 	);
+	const shared = !job && dataviewBlockVersion(block) !== null;
+	const [wentLive, setWentLive] = useState(false);
+	const live = !shared || wentLive;
+	const {
+		data: kept,
+		error: renderError,
+		loading: waiting,
+		refreshing: rendering,
+		refresh: renderAgain,
+	} = useDataviewBlockRender<DataviewJsAnswer>(shared ? block : null, { follow: !live });
+	/** The kept output to paint, or null while there is none or the block runs the script itself. */
+	const cached = !live && kept && kept.html !== null ? kept : null;
+	const paintHtml = cached?.html ?? null;
+
+	// Going live, and back: a newer output than the one the block went live over (or rendered itself) ends it.
+	const liveOverRef = useRef<number | null>(null);
+	const goLive = useCallback(() => {
+		liveOverRef.current = kept?.renderedAt ?? null;
+		setWentLive(true);
+	}, [kept]);
+	const mustGoLive = !live && needsLiveRun(kept);
+	useEffect(() => {
+		if (mustGoLive) goLive();
+	}, [mustGoLive, goLive]);
+	const keptAt = kept?.renderedAt ?? null;
+	useEffect(() => {
+		if (!wentLive || keptAt === null || keptAt === liveOverRef.current) return;
+		liveOverRef.current = keptAt;
+		if (!needsLiveRun(kept)) setWentLive(false);
+		// A refresh. Another block's own live run is no reason to run: two views of one note would never stop.
+		else if (!kept?.ranInBlock) setRerunToken((token) => token + 1);
+	}, [wentLive, keptAt, kept]);
+
+	// A new output is worth a fresh try, whatever stopped this block's guest over the last one.
+	useEffect(() => {
+		if (keptAt === null) return;
+		setHalted(false);
+		setProblem(null);
+	}, [keptAt]);
+
+	// The room the output took when it was rendered, until this guest has measured it.
+	const paintHeight = cached?.height ?? null;
+	useEffect(() => {
+		if (!live) setHeight(paintHeight === null ? null : frameHeight(paintHeight));
+	}, [live, paintHeight, paintHtml]);
+
+	const lifecycle = useDataviewJsGuestLifecycle<Run>({
+		doc,
+		// A guest slot is for a guest: a block that still waits for its output takes none.
+		active: live || cached !== null,
+		fetchSnapshot: live,
+		oneOff: job !== undefined,
+		containerRef,
+		rootMargin: NEAR_VIEWPORT_MARGIN,
+		onSettleRun: (run) => {
+			// A settled run that was replaced already has its successor running; only the current one stops the look.
+			if (lifecycle.runRef.current === run || lifecycle.runRef.current === null) setRunning(false);
+		},
+	});
+	const {
+		hasSlot,
+		snapshot,
+		snapshotError,
+		snapshotRef,
+		guestKey,
+		setGuestKey,
+		webview,
+		attachWebview,
+		ready,
+		runRef,
+		settleRun,
+	} = lifecycle;
+
+	/** Hand the end of a live run to whoever keeps it: the job that asked for it, or the block's kept output. */
+	const report = (
+		output: Pick<DataviewJsAnswer, 'html' | 'height'> | null,
+		problem: DataviewJsRunProblem | null
+	): void => {
+		const origin = snapshotRef.current;
+		if (!origin) {
+			job?.fail('DataviewJS: the script lost its vault index before it finished.');
+			return;
+		}
+		// A block that failed while live says so itself; what is kept stays the last good output.
+		if (!job && (!shared || !output)) return;
+		const { omittedListPages } = origin.result;
+		const answer: DataviewJsAnswer = {
+			root: origin.root,
+			sshRemoteId: origin.sshRemoteId,
+			path: origin.path,
+			revision: origin.revision,
+			renderedAt: Date.now(),
+			html: output?.html ?? null,
+			height: output?.height ?? 0,
+			...(omittedListPages === undefined ? {} : { omittedListPages }),
+			problem,
+		};
+		if (job) {
+			job.settle(answer);
+			return;
+		}
+		liveOverRef.current = answer.renderedAt;
+		recordDataviewJsRender(block, { ...answer, ranInBlock: true });
+	};
+	const reportRef = useRef(report);
+	reportRef.current = report;
+	useEffect(() => {
+		if (job && snapshotError !== null) job.fail(snapshotError);
+	}, [job, snapshotError]);
 
 	/** Throw the guest away (a new key remounts the tag) and wait for a source change or Run again. */
 	const stopGuest = useCallback(
-		(next: FrameProblem) => {
+		(next: DataviewJsRunProblem) => {
 			const run = runRef.current;
 			if (run) settleRun(run);
 			// Nothing may answer for the abandoned run any more, not even a late message.
@@ -190,8 +304,9 @@ function DataviewJsGuestFrame({ code, theme, doc }: DataviewJsFrameProps) {
 			setHalted(true);
 			setHeight(null);
 			setGuestKey((key) => key + 1);
+			reportRef.current(null, next);
 		},
-		[settleRun]
+		[runRef, settleRun, setGuestKey]
 	);
 
 	/**
@@ -209,54 +324,31 @@ function DataviewJsGuestFrame({ code, theme, doc }: DataviewJsFrameProps) {
 					stopGuest({ kind: 'timeout' });
 				},
 			}),
-		[doc.filePath, stopGuest]
+		[doc.filePath, runRef, stopGuest]
 	);
 
-	// --- Guest slots: mount only near the viewport, and never more than the window's cap. ---
-	useEffect(() => {
-		const claim = claimDataviewJsGuestSlot({
-			onGrant: () => setHasSlot(true),
-			onEvict: () => setHasSlot(false),
-		});
-		const element = containerRef.current;
-		if (!element || typeof IntersectionObserver === 'undefined') {
-			claim.setNear(true);
-			return () => claim.release();
-		}
-		const observer = new IntersectionObserver(
-			(entries) => claim.setNear(entries.some((entry) => entry.isIntersecting)),
-			{ rootMargin: NEAR_VIEWPORT_MARGIN }
-		);
-		observer.observe(element);
-		return () => {
-			observer.disconnect();
-			claim.release();
-		};
-	}, []);
-
-	// The index snapshot comes from `useDataviewJsSnapshot()` above: fetched while the block holds a slot, again
-	// on every change to its root, and dropped on eviction or when main refuses it (DataviewJS turned off, the
-	// vault no longer trusted), which unmounts the guest too.
+	const refusal = live ? snapshotError : kept === undefined && !waiting ? renderError : null;
 	const problem: FrameProblem | null =
-		snapshotError !== null ? { kind: 'snapshot', message: snapshotError } : runProblem;
+		refusal !== null
+			? { kind: 'snapshot', message: refusal }
+			: // What stopped the background run stays said until the next one starts.
+				(runProblem ?? (live || rendering ? null : (kept?.problem ?? null)));
 
-	// No snapshot means no guest: end the run it was rendering, so its watchdog cannot fire on nothing.
-	useEffect(() => {
-		if (snapshot) return;
-		const run = runRef.current;
-		if (run) settleRun(run);
-	}, [snapshot, settleRun]);
+	/** Where links and task toggles resolve: the snapshot of a live run, else the cached output's root. */
+	const originFor = useCallback(() => {
+		const live = snapshotRef.current;
+		if (live) return live;
+		return cached
+			? { root: cached.root, sshRemoteId: cached.sshRemoteId, path: cached.path, revision: -1 }
+			: null;
+	}, [snapshotRef, cached]);
 
-	// --- Guest lifecycle: ready, theme, crash, failed load. ---
-	const ready = webview !== null && readyGuest === webview;
-	const themePayload = useMemo(() => buildPanelThemePayload(theme), [theme]);
-
-	useEventListener(
-		'dom-ready',
-		() => {
-			if (webview) setReadyGuest(webview);
-		},
-		{ target: webview }
+	// --- Guest lifecycle: theme, crash, failed load, and validated IPC messages. ---
+	// The guest paints its own page, so it takes the color of the surface it sits on.
+	const surfaceColor = doc.background ?? theme.colors.bgMain;
+	const themePayload = useMemo(
+		() => buildPanelThemePayload({ ...theme, colors: { ...theme.colors, bgMain: surfaceColor } }),
+		[theme, surfaceColor]
 	);
 
 	useEffect(() => {
@@ -266,21 +358,6 @@ function DataviewJsGuestFrame({ code, theme, doc }: DataviewJsFrameProps) {
 	useEventListener('render-process-gone', () => stopGuest({ kind: 'crashed' }), {
 		target: webview,
 	});
-
-	useEventListener(
-		'did-fail-load',
-		(event) => {
-			const { errorCode, isMainFrame } = event as GuestLoadFailEvent;
-			if (isMainFrame === false || errorCode === ERR_ABORTED) return;
-			const run = runRef.current;
-			if (run) settleRun(run);
-			runRef.current = null;
-			// The guest stays: a remount here would fail the same way, over and over. Run again remounts it.
-			setProblem({ kind: 'loadFailed' });
-			setHalted(true);
-		},
-		{ target: webview }
-	);
 
 	// --- Runs: every new snapshot, source, or guest runs the script again, unless halted. ---
 	const codeRef = useRef(code);
@@ -316,18 +393,43 @@ function DataviewJsGuestFrame({ code, theme, doc }: DataviewJsFrameProps) {
 		// The guest went away before it took the run; its replacement's dom-ready runs again.
 		if (sent) setRunning(true);
 		else settleRun(run);
-	}, [ready, webview, snapshot, code, halted, rerunToken, blockId, settleRun, runWatchdog]);
+	}, [ready, webview, snapshot, code, halted, rerunToken, blockId, runRef, settleRun, runWatchdog]);
 
-	// The watchdog's timer must not outlive the block.
-	useEffect(
-		() => () => {
-			const run = runRef.current;
-			if (run) settleRun(run);
-		},
-		[settleRun]
-	);
-
-	// --- Requests: answered only within a run, a few at a time (`createGuestRequestQueue()`). ---
+	// A cache hit: paint its HTML into the guest instead of running the script.
+	useEffect(() => {
+		// A live run that just ended still holds its snapshot; the run is dropped with it, so paint after that.
+		if (paintHtml === null || snapshot || !ready || !webview || halted) return;
+		const previous = runRef.current;
+		if (previous) settleRun(previous);
+		const runId = `run-${++runCount}`;
+		const run: Run = {
+			runId,
+			guest: webview,
+			settled: false,
+			indexed: true,
+			painted: true,
+			watchdog: runWatchdog(DATAVIEW_JS_RUN_TIMEOUT_MS, () => run),
+		};
+		runRef.current = run;
+		const sent = pushToGuest(webview, SANDBOX_TO_GUEST_CHANNEL, {
+			type: 'paint',
+			runId,
+			blockId,
+			html: paintHtml,
+		});
+		if (!sent) settleRun(run);
+	}, [
+		paintHtml,
+		ready,
+		webview,
+		halted,
+		snapshot,
+		rerunToken,
+		blockId,
+		runRef,
+		settleRun,
+		runWatchdog,
+	]);
 
 	/** Whether a render answer is for `run`, from the guest the run was sent to, for this block. */
 	const answersRun = (
@@ -336,91 +438,92 @@ function DataviewJsGuestFrame({ code, theme, doc }: DataviewJsFrameProps) {
 		answer: { blockId: string; runId: string }
 	) => run.guest === guest && answer.blockId === blockId && answer.runId === run.runId;
 
-	const handleGuestMessage = (guest: GuestWebviewElement, message: SandboxGuestMessage) => {
-		const run = runRef.current;
-		switch (message.type) {
-			case 'render.done':
-				if (!run || !answersRun(run, guest, message)) return;
-				settleRun(run);
-				setProblem(null);
-				setHeight(frameHeight(message.height));
-				return;
-			case 'render.error':
-				if (!run || !answersRun(run, guest, message)) return;
-				settleRun(run);
-				setProblem({ kind: 'script', message: message.message });
-				setHeight(null);
-				return;
-			case 'index.ready':
-				if (!run || run.settled || run.indexed || run.guest !== guest) return;
-				if (message.runId !== run.runId) return;
-				run.indexed = true;
-				run.watchdog.disarm();
-				run.watchdog = runWatchdog(DATAVIEW_JS_RUN_TIMEOUT_MS, () => run);
-				return;
-			case 'query.dql':
-			case 'io.load':
-				requests.enqueue(run && !run.settled ? run.runId : null, guest, message.requestId, () =>
-					answerGuestRequest(doc, snapshotRef.current, message)
-				);
-				return;
-			case 'eval.result':
-				// Inline `$=` answers belong to the note's inline host, never to a block.
-				return;
-			case 'open.link': {
-				if (message.kind === 'url') {
-					openUrl(message.url, { ctrlKey: message.newTab });
+	useDataviewJsGuestEvents(lifecycle, {
+		doc,
+		logContext: LOG_CONTEXT,
+		onLoadFailed: () => {
+			// The guest stays: a remount here would fail the same way, over and over. Run again remounts it.
+			setProblem({ kind: 'loadFailed' });
+			setHalted(true);
+			report(null, { kind: 'loadFailed' });
+		},
+		onIndexReady: (run) => {
+			run.watchdog.disarm();
+			run.watchdog = runWatchdog(DATAVIEW_JS_RUN_TIMEOUT_MS, () => run);
+		},
+		onMessage: (guest: GuestWebviewElement, message: SandboxGuestMessage, run: Run | null) => {
+			switch (message.type) {
+				case 'render.done': {
+					if (!run || !answersRun(run, guest, message)) return;
+					// Later ones for the same run only say that the output changed height.
+					const first = !run.settled;
+					settleRun(run);
+					setProblem(null);
+					setHeight(frameHeight(message.height));
+					if (first && !run.painted) {
+						report({ html: message.html ?? null, height: message.height }, null);
+					}
 					return;
 				}
-				const origin = snapshotRef.current;
-				if (origin)
-					doc.openLink(joinPath(origin.root, message.path), { openInNewTab: message.newTab });
-				return;
+				case 'render.error':
+					if (!run || !answersRun(run, guest, message)) return;
+					settleRun(run);
+					setProblem({ kind: 'script', message: message.message });
+					setHeight(null);
+					report(null, { kind: 'script', message: message.message });
+					return;
+				case 'run.live':
+					if (!live) goLive();
+					return;
+				case 'open.link': {
+					if (message.kind === 'url') {
+						openUrl(message.url, { ctrlKey: message.newTab });
+						return;
+					}
+					const origin = originFor();
+					if (origin)
+						doc.openLink(joinPath(origin.root, message.path), { openInNewTab: message.newTab });
+					return;
+				}
+				case 'toggle.task': {
+					const origin = originFor();
+					if (!origin) return;
+					void toggleDataviewResultTask(doc.toggleOwnTask, origin, {
+						path: message.path,
+						line: message.line,
+						text: message.text,
+					}).then((written) => {
+						// The guest flipped the box already. A write reaches the block as a change of the vault;
+						// without one, the same output again puts the truth back.
+						if (!written) setRerunToken((token) => token + 1);
+					});
+					return;
+				}
 			}
-			case 'toggle.task': {
-				const origin = snapshotRef.current;
-				if (!origin) return;
-				void toggleDataviewResultTask(doc.toggleOwnTask, origin, {
-					path: message.path,
-					line: message.line,
-					text: message.text,
-				}).then((written) => {
-					// The guest flipped the box already; a run with the same snapshot puts the truth back.
-					if (!written) setRerunToken((token) => token + 1);
-				});
-				return;
-			}
-		}
-	};
-
-	useEventListener(
-		'ipc-message',
-		(event) => {
-			const { channel, args } = event as GuestIpcMessageEvent;
-			if (channel !== SANDBOX_TO_HOST_CHANNEL || !webview) return;
-			const parsed = parseSandboxMessage(args?.[0], 'guest');
-			if (!parsed.ok) {
-				logger.warn(`Dropped a DataviewJS guest message: ${parsed.reason}`, LOG_CONTEXT);
-				return;
-			}
-			handleGuestMessage(webview, parsed.message);
 		},
-		{ target: webview }
-	);
+	});
 
 	const runAgain = useCallback(() => {
 		setProblem(null);
 		setHalted(false);
 		setHeight(null);
 		setGuestKey((key) => key + 1);
-	}, []);
+		// A guest that failed to paint paints again; a script that was stopped runs again.
+		if (!live && !cached) void renderAgain();
+	}, [setGuestKey, live, cached, renderAgain]);
 
-	const partition = snapshot ? dataviewGuestPartition(snapshot.root, snapshot.sshRemoteId) : null;
+	const partition = snapshot
+		? dataviewGuestPartition(snapshot.root, snapshot.sshRemoteId)
+		: cached
+			? dataviewGuestPartition(cached.root, cached.sshRemoteId)
+			: null;
 	const mountGuest = hasSlot && partition !== null;
-	const omittedListPages = snapshot?.result.omittedListPages ?? 0;
-	const background = isPanelThemeColor(theme.colors.bgMain) ? theme.colors.bgMain : 'transparent';
+	const omittedListPages = snapshot?.result.omittedListPages ?? cached?.omittedListPages ?? 0;
+	const background = isPanelThemeColor(surfaceColor) ? surfaceColor : 'transparent';
 	// Output on screen and a run re-computing it: keep the output, dimmed, under the "Recalculating" pill.
-	const refreshShown = useDataviewRefreshIndicator(running && height !== null && !problem);
+	const refreshShown = useDataviewRefreshIndicator(
+		(running || rendering) && height !== null && !problem
+	);
 
 	return (
 		<div
@@ -444,7 +547,9 @@ function DataviewJsGuestFrame({ code, theme, doc }: DataviewJsFrameProps) {
 					src={DATAVIEW_GUEST_URL}
 					title="DataviewJS output"
 					style={{
-						display: 'block',
+						// `flex`, as Electron's own style sets it: with `block` the guest's viewport stays 150px high
+						// and everything below that is cut off.
+						display: 'flex',
 						width: '100%',
 						// At least 1px, so Chromium never treats the guest as hidden and throttles it.
 						height: `${Math.max(1, height ?? 0)}px`,

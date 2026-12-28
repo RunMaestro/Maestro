@@ -1,8 +1,14 @@
-import type { BrowserWindow } from 'electron';
-import { CreateHandlerOptions } from '../../../utils/ipcHandler';
+import { ipcMain, type BrowserWindow } from 'electron';
+import {
+	createHandlerOpts,
+	createIpcHandler,
+	withIpcErrorLogging,
+} from '../../../utils/ipcHandler';
 import type { BranchSwitchGuardDeps } from '../../../utils/branch-switch-guard';
 import type { ExecResult } from '../../../utils/execFile';
 import { isGitTimeout } from '../../../utils/remote-git';
+import { getSshRemoteById } from '../../../stores';
+import type { SshRemoteConfig } from '../../../../shared/types';
 
 export const LOG_CONTEXT = '[Git]';
 
@@ -27,11 +33,7 @@ export interface GitHandlerDependencies {
 }
 
 /** Helper to create handler options with Git context */
-export const handlerOpts = (operation: string, logSuccess = false): CreateHandlerOptions => ({
-	context: LOG_CONTEXT,
-	operation,
-	logSuccess,
-});
+export const handlerOpts = createHandlerOpts(LOG_CONTEXT, false);
 
 /**
  * Reply shape for the polled read-only channels (status, numstat, branch).
@@ -48,4 +50,64 @@ export function readOnlyGitReply(
 		stderr: result.stderr,
 	};
 	return isGitTimeout(result) ? { ...reply, timedOut: true } : reply;
+}
+
+export interface GitExecutionContext {
+	sshRemote: SshRemoteConfig | undefined;
+	effectiveRemoteCwd: string | undefined;
+	missingRemoteError: string | undefined;
+}
+
+/**
+ * Resolve optional SSH remote config and effective remote working directory
+ * for a `git:*` handler call.
+ */
+export function resolveGitContext(
+	cwd: string,
+	sshRemoteId?: string,
+	remoteCwd?: string
+): GitExecutionContext {
+	const sshRemote = sshRemoteId ? getSshRemoteById(sshRemoteId) : undefined;
+	return {
+		sshRemote,
+		effectiveRemoteCwd: sshRemote ? remoteCwd || cwd : undefined,
+		missingRemoteError:
+			sshRemoteId && !sshRemote ? `SSH remote not found: ${sshRemoteId}` : undefined,
+	};
+}
+
+/**
+ * Resolve a required SSH remote by id, throwing if missing or disabled.
+ */
+export function requireSshRemote(sshRemoteId: string): SshRemoteConfig {
+	const sshRemote = getSshRemoteById(sshRemoteId);
+	if (!sshRemote) throw new Error(`SSH remote not found: ${sshRemoteId}`);
+	return sshRemote;
+}
+
+/**
+ * Register a `git:<operation>` IPC handler with standard Git error logging.
+ */
+export function registerGitHandler<
+	TArgs extends unknown[],
+	TResult extends Record<string, unknown>,
+>(operation: string, handler: (...args: TArgs) => Promise<TResult>, mode: 'ipc'): void;
+export function registerGitHandler<TArgs extends unknown[], TResult>(
+	operation: string,
+	handler: (...args: TArgs) => Promise<TResult>,
+	mode?: 'logging'
+): void;
+export function registerGitHandler<TArgs extends unknown[], TResult>(
+	operation: string,
+	handler: (...args: TArgs) => Promise<TResult>,
+	mode: 'logging' | 'ipc' = 'logging'
+): void {
+	const wrapped =
+		mode === 'ipc'
+			? createIpcHandler(
+					handlerOpts(operation),
+					handler as (...args: TArgs) => Promise<Record<string, unknown>>
+				)
+			: withIpcErrorLogging(handlerOpts(operation), handler);
+	ipcMain.handle(`git:${operation}`, wrapped);
 }

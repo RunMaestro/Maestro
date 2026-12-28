@@ -98,6 +98,20 @@ export const DEFAULT_SHORTCUTS = {
 		label: 'Toggle Edit/Preview',
 		keys: ['Meta', 'e'],
 	},
+	// Ships unbound. It used to ride Cmd+E (toggleMarkdownMode), which was too
+	// easy to hit by accident in the chat and not obvious to undo. The eye /
+	// page button on every message still toggles it; bind a chord in
+	// Settings -> Shortcuts to get a key back. toggleMarkdownMode keeps Cmd+E
+	// for File Preview, Auto Run, and the other edit/preview surfaces.
+	toggleChatRawText: {
+		id: 'toggleChatRawText',
+		label: 'Toggle Chat Plain Text / Formatted',
+		keys: [],
+	},
+	// The Curtains: a visual screen over every window, not a lock. Ships
+	// unbound; bind a chord in Settings -> Shortcuts. Pressing it again (or
+	// Enter, Escape, a click) raises them.
+	curtains: { id: 'curtains', label: 'Curtains', keys: [] },
 	toggleAutoRunExpanded: {
 		id: 'toggleAutoRunExpanded',
 		label: 'Auto Run Expanded Preview',
@@ -142,10 +156,22 @@ export const DEFAULT_SHORTCUTS = {
 		keys: ['Alt', 'Meta', 'p'],
 	},
 	usageDashboard: { id: 'usageDashboard', label: 'Usage Dashboard', keys: ['Alt', 'Meta', 'u'] },
+	// Unbound by default: every free Alt+Meta / Meta+Shift letter near it is a
+	// chord someone already uses. Listing it here is what puts it in Settings ->
+	// Shortcuts, the help sheet, and Cmd+K, so it can be bound.
+	switchAccount: { id: 'switchAccount', label: 'Switch Provider Account', keys: [] },
 	executionQueue: {
 		id: 'executionQueue',
 		label: 'View Execution Queue',
 		keys: ['Meta', 'Shift', 'x'],
+	},
+	// Opt+Cmd+Shift+D: D for Drafts. Cmd+Shift+D is the git diff and Ctrl+Cmd+D
+	// splits a pane (Win+Ctrl+D also opens a virtual desktop on Windows), and
+	// Opt+Cmd+D is the macOS Dock toggle, which never reaches the app.
+	sendAllDrafts: {
+		id: 'sendAllDrafts',
+		label: 'Review All Draft Messages',
+		keys: ['Alt', 'Meta', 'Shift', 'd'],
 	},
 	editLastQueuedMessage: {
 		id: 'editLastQueuedMessage',
@@ -203,6 +229,23 @@ export const DEFAULT_SHORTCUTS = {
 		id: 'computerHistory',
 		label: 'Computer History',
 		keys: ['Control', 'Meta', 'h'],
+	},
+	// Ctrl+Cmd+C for Crew HQ (Alt+Meta+C belongs to Concerto). Matched strictly
+	// via isPaneShortcut so plain Cmd+C / Ctrl+C copy is never intercepted.
+	openCrew: {
+		id: 'openCrew',
+		label: 'Crew: Open Crew HQ',
+		keys: ['Control', 'Meta', 'c'],
+	},
+	openCrewDossiers: {
+		id: 'openCrewDossiers',
+		label: 'Crew: Open Team Dossiers',
+		keys: [],
+	},
+	toggleCrewFloating: {
+		id: 'toggleCrewFloating',
+		label: 'Crew: Dock / Float Live Stage',
+		keys: [],
 	},
 	// Opt+Cmd, not a bare Opt: on macOS a plain Opt+letter is a TEXT-ENTRY combo
 	// (Opt+C types "ç", Opt+U starts a dead-key umlaut), so it lands as a
@@ -302,10 +345,49 @@ export const DEFAULT_SHORTCUTS = {
 		label: 'Focus Active Tab',
 		keys: ['Alt', 'Meta', 'ArrowUp'],
 	},
-	searchAllTabs: {
-		id: 'searchAllTabs',
-		label: "Search Messages (This Agent's Tabs)",
+	// Search: one search over every agent's conversations. The id stays `recall`
+	// (the feature's internal name) so users' stored bindings carry over; the
+	// user-facing name is Search. Opt+Cmd+F reads as an escalation of Cmd+F
+	// (find in this tab). It took the chord from the retired per-agent cross-tab
+	// search, which Search's Agent facet covers.
+	//
+	// NOT Cmd+Shift+/. macOS binds that chord to "Show Help menu" (symbolic hotkey
+	// 98, on by default), and Chromium never hands a system-reserved hotkey to the
+	// web contents: the keydown reaches neither `before-input-event` nor the
+	// renderer, so the binding was dead on every Mac that kept the default.
+	recall: {
+		id: 'recall',
+		label: 'Search',
 		keys: ['Alt', 'Meta', 'f'],
+	},
+	// Tasks: every Obsidian-style task in the active agent's vault. A Dataview
+	// Encore Feature surface, so it is listed in SHORTCUT_ENCORE_FLAGS. X as in the
+	// `[x]` that ticks a task off: Opt+Cmd+T is the Tab Switcher, and Opt+Cmd+K
+	// belongs to New Sketch Book on the acappella branch.
+	taskBrowser: {
+		id: 'taskBrowser',
+		label: 'Tasks',
+		keys: ['Alt', 'Meta', 'x'],
+	},
+	ompBackgroundJobs: {
+		id: 'ompBackgroundJobs',
+		label: 'Background Jobs & Workers',
+		keys: ['Alt', 'Meta', 'Shift', 'j'],
+	},
+	ompStackSwitcher: {
+		id: 'ompStackSwitcher',
+		label: 'Roles, Modes & Agents',
+		keys: ['Alt', 'Meta', 'Shift', 'm'],
+	},
+	ompSessionTree: {
+		id: 'ompSessionTree',
+		label: 'Session Tree',
+		keys: ['Alt', 'Meta', 'Shift', 'b'],
+	},
+	newScratchpadThread: {
+		id: 'newScratchpadThread',
+		label: 'New Scratchpad Thread',
+		keys: ['Alt', 'Meta', 'n'],
 	},
 	editClipboardImage: {
 		id: 'editClipboardImage',
@@ -459,7 +541,15 @@ export const DEFAULT_SHORTCUTS = {
 		label: 'Open Notification Center',
 		keys: [],
 	},
+	// Brings back a report or form an agent opened that is waiting or set aside.
+	agentModals: { id: 'agentModals', label: 'Agent Modals', keys: [] },
 	didYouKnow: { id: 'didYouKnow', label: 'Did You Know?', keys: [] },
+	autoRunProgramme: {
+		id: 'autoRunProgramme',
+		label: 'Show last Auto Run programme',
+		keys: [],
+	},
+	linkFederationStation: { id: 'linkFederationStation', label: 'Link Station', keys: [] },
 	clearAllNotifications: {
 		id: 'clearAllNotifications',
 		label: 'Clear All Notifications',
@@ -541,10 +631,19 @@ export const FIXED_SHORTCUTS: Record<string, Shortcut> = {
 		label: 'File Editor: Toggle Comment',
 		keys: ['Meta', '/'],
 	},
+	// Cmd+D / Cmd+Shift+D work in every text field and editor, not just the
+	// File Preview: native fields through services/textFieldMultiSelection.ts,
+	// CodeMirror through markdownEditor/occurrenceKeymap.ts. Cmd+Shift+D is
+	// Git: View Diff unless the focused field has text selected.
 	editorSelectNextOccurrence: {
 		id: 'editorSelectNextOccurrence',
-		label: 'File Editor: Add Cursor at Next Occurrence',
+		label: 'Text: Select Next Occurrence (edit all at once)',
 		keys: ['Meta', 'd'],
+	},
+	editorSelectPreviousOccurrence: {
+		id: 'editorSelectPreviousOccurrence',
+		label: 'Text: Select Previous Occurrence (with text selected)',
+		keys: ['Meta', 'Shift', 'd'],
 	},
 	editorMoveLineUp: {
 		id: 'editorMoveLineUp',

@@ -1,6 +1,12 @@
 import { useCallback, useRef, useEffect } from 'react';
 import type { Session, BatchRunConfig } from '../../types';
-import { useSessionStore, selectActiveSession, selectSessionById } from '../../stores/sessionStore';
+import {
+	useSessionStore,
+	selectActiveSession,
+	selectSessionById,
+	mapSessionById,
+	type SessionUpdater,
+} from '../../stores/sessionStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { resolveAutoRunDispatchTarget } from '../../services/autoRunDispatchTarget';
 import { countMarkdownTasks } from './batchUtils';
@@ -8,7 +14,11 @@ import { logger } from '../../utils/logger';
 import { useBatchStore } from '../../stores/batchStore';
 import { readTaskCountsAndContent } from './useAutoRunDocumentLoader';
 import { isWebDesktop } from '../../utils/runtimeContext';
-import { getSessionSshRemoteId } from '../../utils/sessionHelpers';
+import {
+	getSessionSshRemoteId,
+	isPairedStationSession,
+	PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+} from '../../utils/sessionHelpers';
 import { pathPickerRemoteId, pickDirectory } from '../../services/pathPicker';
 import { useSettingsStore } from '../../stores/settingsStore';
 import {
@@ -16,6 +26,8 @@ import {
 	releaseGoalRunLaunch,
 	waitForGoalRunStart,
 } from '../remote/goalRunLaunch';
+import { autoRunListingTruncation } from '../../../shared/autoRunDocumentLimit';
+import { HostedAutoRunNotStartedError, hostedTargetOf } from '../../services/hostedTurns';
 
 /**
  * Tree node structure for Auto Run document tree
@@ -117,6 +129,13 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 		startBatchRun,
 	} = deps;
 
+	const patchSession = useCallback(
+		(sessionId: string, updater: SessionUpdater) => {
+			setSessions((prev) => mapSessionById(prev, sessionId, updater));
+		},
+		[setSessions]
+	);
+
 	// Handler for auto run folder selection from setup modal
 	// `sessionId` binds the folder to the agent that asked for it. A caller that awaited a picker
 	// passes it, because the active agent can change while the picker is open. Without it the
@@ -127,13 +146,21 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 			const target = sessionId ? selectSessionById(sessionId)(state) : selectActiveSession(state);
 			// The agent that opened the picker was removed while it was open: nothing to apply to.
 			if (!target) return;
+			if (isPairedStationSession(target)) {
+				notifyToast({
+					color: 'orange',
+					title: 'Unavailable for paired station',
+					message: PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+				});
+				return;
+			}
 			// The document list, the Right Bar, and the setup modal show the active agent. When the
 			// user has moved to another agent, only the target's own record changes; its documents
 			// load when the user returns to it.
 			const isShown = () => selectActiveSession(useSessionStore.getState())?.id === target.id;
 
 			const sshRemoteId = getSessionSshRemoteId(target);
-			let result: { success: boolean; files?: string[]; tree?: AutoRunTreeNode[] } | null = null;
+			let result: Awaited<ReturnType<typeof window.maestro.autorun.listDocs>> | null = null;
 
 			try {
 				// Load the document list from the folder (use SSH if remote session)
@@ -146,6 +173,7 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 				if (isShown()) {
 					setAutoRunDocumentList(result.files || []);
 					setAutoRunDocumentTree(result.tree || []);
+					useBatchStore.getState().setDocumentListTruncation(autoRunListingTruncation(result));
 				}
 				// Auto-select first document if available
 				const firstFile = result.files?.[0];
@@ -161,38 +189,26 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 						firstFileContent = contentResult.content || '';
 					}
 				}
-				// Update session with folder, file, AND content (atomically)
-				setSessions((prev) =>
-					prev.map((s) =>
-						s.id === target.id
-							? {
-									...s,
-									autoRunFolderPath: folderPath,
-									autoRunSelectedFile: firstFile,
-									autoRunContent: firstFileContent,
-									autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
-								}
-							: s
-					)
-				);
+				patchSession(target.id, (s) => ({
+					...s,
+					autoRunFolderPath: folderPath,
+					autoRunSelectedFile: firstFile,
+					autoRunContent: firstFileContent,
+					autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
+				}));
 			} else {
 				if (isShown()) {
 					setAutoRunDocumentList([]);
 					setAutoRunDocumentTree([]);
+					useBatchStore.getState().setDocumentListTruncation(null);
 				}
-				setSessions((prev) =>
-					prev.map((s) =>
-						s.id === target.id
-							? {
-									...s,
-									autoRunFolderPath: folderPath,
-									autoRunSelectedFile: undefined,
-									autoRunContent: '',
-									autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
-								}
-							: s
-					)
-				);
+				patchSession(target.id, (s) => ({
+					...s,
+					autoRunFolderPath: folderPath,
+					autoRunSelectedFile: undefined,
+					autoRunContent: '',
+					autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
+				}));
 			}
 			if (!isShown()) return;
 			setAutoRunSetupModalOpen(false);
@@ -202,7 +218,7 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 			setActiveFocus('right');
 		},
 		[
-			setSessions,
+			patchSession,
 			setAutoRunDocumentList,
 			setAutoRunDocumentTree,
 			setAutoRunSetupModalOpen,
@@ -302,6 +318,8 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 			// Documents stay with the parent session's autoRunFolderPath; execution targets the worktree agent
 			const runPromise = Promise.resolve(startBatchRun(targetSessionId, config, folderPath));
 			void runPromise.catch((error: unknown) => {
+				// The host's refusal already has its own toast, with the host's reason.
+				if (error instanceof HostedAutoRunNotStartedError) return;
 				notifyToast({
 					type: 'error',
 					title: 'Auto Run failed',
@@ -309,7 +327,11 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 				});
 			});
 			// Confirm startup, not completion. The existing runner keeps ownership after this reply.
-			return requestedSessionId ? waitForGoalRunStart(targetSessionId, runPromise) : true;
+			if (!requestedSessionId) return true;
+			const target = selectSessionById(targetSessionId)(useSessionStore.getState());
+			return waitForGoalRunStart(targetSessionId, runPromise, {
+				settlesOnStart: !!hostedTargetOf(target),
+			});
 		},
 		[startBatchRun, setBatchRunnerModalOpen]
 	);
@@ -370,7 +392,7 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 	// Memoized function to get task count for a document (used by BatchRunnerModal)
 	const getDocumentTaskCount = useCallback(async (filename: string) => {
 		const activeSession = selectActiveSession(useSessionStore.getState());
-		if (!activeSession?.autoRunFolderPath) return 0;
+		if (!activeSession?.autoRunFolderPath || isPairedStationSession(activeSession)) return 0;
 		const sshRemoteId = getSessionSshRemoteId(activeSession);
 		const result = await window.maestro.autorun.readDoc(
 			activeSession.autoRunFolderPath,
@@ -387,11 +409,9 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 		async (content: string) => {
 			const activeSession = selectActiveSession(useSessionStore.getState());
 			if (!activeSession) return;
-			setSessions((prev) =>
-				prev.map((s) => (s.id === activeSession.id ? { ...s, autoRunContent: content } : s))
-			);
+			patchSession(activeSession.id, { autoRunContent: content });
 		},
-		[setSessions]
+		[patchSession]
 	);
 
 	// Auto Run mode change handler
@@ -399,11 +419,9 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 		(mode: 'edit' | 'preview') => {
 			const activeSession = selectActiveSession(useSessionStore.getState());
 			if (!activeSession) return;
-			setSessions((prev) =>
-				prev.map((s) => (s.id === activeSession.id ? { ...s, autoRunMode: mode } : s))
-			);
+			patchSession(activeSession.id, { autoRunMode: mode });
 		},
-		[setSessions]
+		[patchSession]
 	);
 
 	// Auto Run state change handler (scroll/cursor positions)
@@ -416,21 +434,14 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 		}) => {
 			const activeSession = selectActiveSession(useSessionStore.getState());
 			if (!activeSession) return;
-			setSessions((prev) =>
-				prev.map((s) =>
-					s.id === activeSession.id
-						? {
-								...s,
-								autoRunMode: state.mode,
-								autoRunCursorPosition: state.cursorPosition,
-								autoRunEditScrollPos: state.editScrollPos,
-								autoRunPreviewScrollPos: state.previewScrollPos,
-							}
-						: s
-				)
-			);
+			patchSession(activeSession.id, {
+				autoRunMode: state.mode,
+				autoRunCursorPosition: state.cursorPosition,
+				autoRunEditScrollPos: state.editScrollPos,
+				autoRunPreviewScrollPos: state.previewScrollPos,
+			});
 		},
-		[setSessions]
+		[patchSession]
 	);
 
 	// Auto Run document selection handler
@@ -438,10 +449,9 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 	const handleAutoRunSelectDocument = useCallback(
 		async (filename: string) => {
 			const activeSession = selectActiveSession(useSessionStore.getState());
-			if (!activeSession?.autoRunFolderPath) return;
+			if (!activeSession?.autoRunFolderPath || isPairedStationSession(activeSession)) return;
 
 			const sshRemoteId = getSessionSshRemoteId(activeSession);
-			// Load new document content
 			const result = await window.maestro.autorun.readDoc(
 				activeSession.autoRunFolderPath,
 				filename + '.md',
@@ -449,22 +459,14 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 			);
 			const newContent = result.success ? result.content || '' : '';
 
-			// Update both selectedFile and content atomically in session state
-			// This prevents any race conditions or mismatched file/content
-			setSessions((prev) =>
-				prev.map((s) =>
-					s.id === activeSession.id
-						? {
-								...s,
-								autoRunSelectedFile: filename,
-								autoRunContent: newContent,
-								autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
-							}
-						: s
-				)
-			);
+			patchSession(activeSession.id, (s) => ({
+				...s,
+				autoRunSelectedFile: filename,
+				autoRunContent: newContent,
+				autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
+			}));
 		},
-		[setSessions]
+		[patchSession]
 	);
 
 	// Auto Run refresh handler - reload document list and show flash notification
@@ -476,7 +478,7 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 	const handleAutoRunRefresh = useCallback(
 		async (options?: { silent?: boolean }) => {
 			const activeSession = selectActiveSession(useSessionStore.getState());
-			if (!activeSession?.autoRunFolderPath) return;
+			if (!activeSession?.autoRunFolderPath || isPairedStationSession(activeSession)) return;
 			const silent = options?.silent === true;
 			const sessionId = activeSession.id;
 			const folderPath = activeSession.autoRunFolderPath;
@@ -498,6 +500,7 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 					const newFiles = result.files || [];
 					setAutoRunDocumentList(newFiles);
 					setAutoRunDocumentTree(result.tree || []);
+					useBatchStore.getState().setDocumentListTruncation(autoRunListingTruncation(result));
 					// The per-document task counts are cached in the batch store and
 					// only (re)computed by the Batch Runner for documents missing from
 					// that cache, so a document edited on disk kept its stale count
@@ -546,6 +549,14 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 	// If folder exists, open modal to allow changing it
 	const handleAutoRunOpenSetup = useCallback(async () => {
 		const activeSession = selectActiveSession(useSessionStore.getState());
+		if (isPairedStationSession(activeSession)) {
+			notifyToast({
+				color: 'orange',
+				title: 'Unavailable for paired station',
+				message: PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+			});
+			return;
+		}
 		if (activeSession?.autoRunFolderPath) {
 			// Folder exists - open modal to change it
 			setAutoRunSetupModalOpen(true);
@@ -568,7 +579,7 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 	const handleAutoRunCreateDocument = useCallback(
 		async (filename: string): Promise<boolean> => {
 			const activeSession = selectActiveSession(useSessionStore.getState());
-			if (!activeSession?.autoRunFolderPath) return false;
+			if (!activeSession?.autoRunFolderPath || isPairedStationSession(activeSession)) return false;
 
 			const sshRemoteId = getSessionSshRemoteId(activeSession);
 			try {
@@ -589,22 +600,18 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 					if (listResult.success) {
 						setAutoRunDocumentList(listResult.files || []);
 						setAutoRunDocumentTree(listResult.tree || []);
+						useBatchStore
+							.getState()
+							.setDocumentListTruncation(autoRunListingTruncation(listResult));
 					}
 
-					// Select the new document, set content, and switch to edit mode (atomically)
-					setSessions((prev) =>
-						prev.map((s) =>
-							s.id === activeSession.id
-								? {
-										...s,
-										autoRunSelectedFile: filename,
-										autoRunContent: '',
-										autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
-										autoRunMode: 'edit',
-									}
-								: s
-						)
-					);
+					patchSession(activeSession.id, (s) => ({
+						...s,
+						autoRunSelectedFile: filename,
+						autoRunContent: '',
+						autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
+						autoRunMode: 'edit',
+					}));
 
 					return true;
 				}
@@ -614,7 +621,7 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 				return false;
 			}
 		},
-		[setSessions, setAutoRunDocumentList, setAutoRunDocumentTree]
+		[patchSession, setAutoRunDocumentList, setAutoRunDocumentTree]
 	);
 
 	return {

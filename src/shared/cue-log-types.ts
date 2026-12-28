@@ -12,6 +12,8 @@
  *      onActivityUpdate listener.
  */
 
+import type { CuePendingEscalationSummary, CuePolicyTier } from './cue/policy-contracts';
+
 /**
  * Why a queued event was dropped without running. `stale`, `malformed`,
  * `session-missing` and `subscription-missing` come from the restore at start
@@ -148,6 +150,26 @@ export type CueLogPayload =
 			type: 'pathTraversalBlocked';
 			kind: 'glob' | 'watcher' | 'prompt';
 			pattern: string;
+	  }
+	| {
+			type: 'policyEscalation';
+			escalation: CuePendingEscalationSummary;
+	  }
+	| {
+			type: 'policyBlocked';
+			policyId: string;
+			tier: CuePolicyTier;
+			sessionId: string;
+			subscriptionName: string;
+			policyReceiptId?: string;
+			message: string;
+	  }
+	| {
+			type: 'circuitBreakerTripped';
+			sessionId: string;
+			subscriptionName: string;
+			consecutiveFailures: number;
+			cooldownUntil: number;
 	  };
 
 /** Narrowing helper for the renderer when matching by type string. */

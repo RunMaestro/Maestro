@@ -12,6 +12,7 @@ import remarkFrontmatter from 'remark-frontmatter';
 import { remarkFrontmatterTable } from '../../utils/remarkFrontmatterTable';
 import { remarkAlert } from '../../components/Markdown/remarkAlert';
 import { remarkMaestroMarkers } from '../../components/Markdown/remarkMaestroMarkers';
+import { remarkNoteEmbed } from '../../components/Markdown/remarkNoteEmbed';
 import { remarkStripHtmlComments } from '../../../shared/remarkStripHtmlComments';
 import {
 	remarkFileLinks,
@@ -26,18 +27,32 @@ import { openUrl } from '../../utils/openUrl';
 import { countMarkdownTasks } from './batchUtils';
 import { logger } from '../../utils/logger';
 import { useStableCallback } from '../utils/useStableCallback';
-import {
-	dataviewInlineCodeRenderer,
-	useDataviewEnabled,
-	withDataviewLanguageRenderers,
-	type LanguageRenderers,
-} from '../../components/Markdown/components/dataviewSurface';
+import { useDataviewEnabled } from '../../components/Markdown/components/DataviewDocumentContext';
+import type { FileLinkClickOptions } from '../../utils/fileLinks/clickOptions';
+import type { LanguageRenderers } from '../../components/Markdown/components/dataviewSurface';
 
-// Module-level so both component maps share one identity per Dataview state.
+type DataviewSurfaceModule = typeof import('../../components/Markdown/components/dataviewSurface');
+let cachedDataviewSurface: DataviewSurfaceModule | null = null;
+let dataviewSurfacePromise: Promise<DataviewSurfaceModule> | null = null;
+
+function loadDataviewSurface(): Promise<DataviewSurfaceModule> {
+	dataviewSurfacePromise ??= import('../../components/Markdown/components/dataviewSurface').then(
+		(mod) => {
+			cachedDataviewSurface = mod;
+			return mod;
+		},
+		(err) => {
+			dataviewSurfacePromise = null;
+			throw err;
+		}
+	);
+	return dataviewSurfacePromise;
+}
+
+// Module-level so both component maps share one identity when Dataview is off.
 const MERMAID_RENDERERS: LanguageRenderers = {
 	mermaid: ({ code, theme: t }) => React.createElement(MermaidRenderer, { chart: code, theme: t }),
 };
-const MERMAID_AND_DATAVIEW_RENDERERS = withDataviewLanguageRenderers(MERMAID_RENDERERS, true);
 
 export interface UseAutoRunMarkdownParams {
 	theme: Theme;
@@ -62,7 +77,7 @@ export interface UseAutoRunMarkdownParams {
 	/** Absolute path the project file tree is rooted at. */
 	projectRoot?: string;
 	/** Opens a project file (path relative to `projectRoot`, or absolute). */
-	onOpenProjectFile?: (path: string, options?: { openInNewTab?: boolean }) => void;
+	onOpenProjectFile?: (path: string, options?: FileLinkClickOptions) => void;
 	// Search state
 	searchOpen: boolean;
 	searchQuery: string;
@@ -194,7 +209,7 @@ export function useAutoRunMarkdown({
 	// from: anything the Auto Run folder owns switches the selected document,
 	// everything else is a project file and opens where the user reads files.
 	const handleFileClick = useCallback(
-		(filePath: string, options?: { openInNewTab?: boolean }) => {
+		(filePath: string, options?: FileLinkClickOptions) => {
 			if (!autoRunIndices || autoRunIndices.allPaths.has(filePath)) {
 				// filePath from remarkFileLinks will be like "Note.md" or "Subfolder/Note.md"
 				// onSelectDocument expects the path without extension for simple files,
@@ -221,11 +236,37 @@ export function useAutoRunMarkdown({
 		}
 	}, [homeDir]);
 
+	// Dataview (D7): `dataview` fences and `= expr` spans render only while the
+	// Encore Feature is on; AutoRun supplies the document scope through context.
+	// Load dataviewSurface on demand (matching FilePreview and useMarkdownDataview)
+	// so Dataview + Luxon stay cleanly code-split out of the main bundle.
+	const dataviewEnabled = useDataviewEnabled();
+	const [dataviewSurface, setDataviewSurface] = useState<DataviewSurfaceModule | null>(
+		cachedDataviewSurface
+	);
+	useEffect(() => {
+		if (!dataviewEnabled || dataviewSurface) return;
+		let live = true;
+		loadDataviewSurface().then(
+			(mod) => {
+				if (live) setDataviewSurface(mod);
+			},
+			(err) => logger.warn('Dataview surface failed to load for AutoRun', 'Dataview', err)
+		);
+		return () => {
+			live = false;
+		};
+	}, [dataviewEnabled, dataviewSurface]);
+
+	const noteEmbeds = dataviewEnabled && dataviewSurface !== null;
+
 	// 8. Memoize remarkPlugins - include remarkFileLinks when we have file tree
 	const remarkPlugins = useMemo(() => {
 		const plugins: any[] = [
 			...REMARK_GFM_PLUGINS,
 			remarkAlert,
+			// Obsidian `%%comments%%` stay visible here on purpose: a task inside one still runs.
+			...(noteEmbeds ? [remarkNoteEmbed] : []),
 			remarkFrontmatter,
 			remarkFrontmatterTable,
 			// Marker pills matter most here: this is the panel with the Run button,
@@ -246,7 +287,7 @@ export function useAutoRunMarkdown({
 			]);
 		}
 		return plugins;
-	}, [fileTreeIndices, projectRoot, homeDir]);
+	}, [noteEmbeds, fileTreeIndices, projectRoot, homeDir]);
 
 	// 9. Task toggling, pinned to one identity. A toggle handler naturally closes
 	// over the document content, so it is reborn on every edit - and rebuilding
@@ -261,10 +302,13 @@ export function useAutoRunMarkdown({
 	// read-only, which is how a locked document stays locked.
 	const taskToggle = onTaskToggle ? stableTaskToggle : undefined;
 
-	// Dataview (D7): `dataview` fences and `= expr` spans render only while the
-	// Encore Feature is on; AutoRun supplies the document scope through context.
-	const dataviewEnabled = useDataviewEnabled();
-	const languageRenderers = dataviewEnabled ? MERMAID_AND_DATAVIEW_RENDERERS : MERMAID_RENDERERS;
+	const languageRenderers = useMemo(
+		() =>
+			dataviewEnabled && dataviewSurface
+				? dataviewSurface.withDataviewLanguageRenderers(MERMAID_RENDERERS, true)
+				: MERMAID_RENDERERS,
+		[dataviewEnabled, dataviewSurface]
+	);
 
 	// 9. Base markdown components - stable unless theme, folderPath, or callbacks change
 	// Separated from search highlighting to prevent rebuilds on every search state change
@@ -272,7 +316,10 @@ export function useAutoRunMarkdown({
 		const components = createMarkdownComponents({
 			theme,
 			customLanguageRenderers: languageRenderers,
-			renderInlineCode: dataviewInlineCodeRenderer(theme, dataviewEnabled),
+			renderInlineCode:
+				dataviewEnabled && dataviewSurface
+					? dataviewSurface.dataviewInlineCodeRenderer(theme, true)
+					: undefined,
 			// Handle internal file links (wiki-style [[links]])
 			onFileClick: handleFileClick,
 			// Open external links in system browser
@@ -312,6 +359,7 @@ export function useAutoRunMarkdown({
 		taskToggle,
 		languageRenderers,
 		dataviewEnabled,
+		dataviewSurface,
 	]);
 
 	// 10. Search-highlighted components - only used in preview mode with active search
@@ -325,7 +373,10 @@ export function useAutoRunMarkdown({
 		const components = createMarkdownComponents({
 			theme,
 			customLanguageRenderers: languageRenderers,
-			renderInlineCode: dataviewInlineCodeRenderer(theme, dataviewEnabled),
+			renderInlineCode:
+				dataviewEnabled && dataviewSurface
+					? dataviewSurface.dataviewInlineCodeRenderer(theme, true)
+					: undefined,
 			onFileClick: handleFileClick,
 			onExternalLinkClick: (href, opts) => openUrl(href, opts),
 			containerRef: previewRef,
@@ -366,6 +417,7 @@ export function useAutoRunMarkdown({
 		taskToggle,
 		languageRenderers,
 		dataviewEnabled,
+		dataviewSurface,
 	]);
 
 	// 11. Use search-highlighted components when available, otherwise use base components

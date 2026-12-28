@@ -20,6 +20,7 @@
 
 import { stripAnsiCodes } from '../../stringUtils';
 import { describeToolActivity } from '../../toolActivityLabel';
+import { asRecord } from '../../typeGuards';
 import { toolCallStatus } from '../turns/turn-events';
 import type { UsageStats } from '../../types';
 import type { AutoRunBroadcastState } from '../../autoRunBroadcast';
@@ -142,17 +143,13 @@ export function reduceAutoRun(run: AutoRunRun, event: AutoRunRunEvent): AutoRunR
 		case 'tool': {
 			// A call's finish repeats its start; one line per call is enough.
 			if (toolCallStatus(event.state) !== 'running') return run;
-			const state = isRecord(event.state) ? event.state : undefined;
+			const state = asRecord(event.state);
 			const label = describeToolActivity(event.toolName, state?.input);
 			const line = `${label.verb} ${label.target}`.trim();
 			if (!line) return run;
 			return { ...run, tail: [...run.tail, line].slice(-AUTO_RUN_TAIL_LINES) };
 		}
 	}
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null;
 }
 
 /** Work time so far: wall time minus every pause, open or closed. `0` before the run is seen. */

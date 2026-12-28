@@ -5,6 +5,7 @@
  * Functions:
  * - formatSize: File sizes (B, KB, MB, GB, TB)
  * - formatNumber: Large numbers with k/M/B suffixes
+ * - formatNumberWhole: The same, with no decimal (662K)
  * - formatTokens: Token counts with K/M/B suffixes (~prefix)
  * - formatTokensCompact: Token counts without ~prefix
  * - formatTokensPerSecond: Token throughput rates (dash when unmeasured)
@@ -73,6 +74,14 @@ function lazyNumberFormat(
 
 /** `8:30 AM` in the user's locale. */
 const dtfLocalTime = lazyDateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
+/** `Mar 5, 2026, 08:30 AM` in the user's locale. */
+const dtfLocalDateTimeWithYear = lazyDateTimeFormat(undefined, {
+	year: 'numeric',
+	month: 'short',
+	day: 'numeric',
+	hour: '2-digit',
+	minute: '2-digit',
+});
 /** `Mar 5, 8:30 AM` in the user's locale. */
 const dtfLocalDateTime = lazyDateTimeFormat(undefined, {
 	month: 'short',
@@ -99,6 +108,11 @@ const dtfUsTime = lazyDateTimeFormat('en-US', { hour: 'numeric', minute: '2-digi
 const dtfUsWeekday = lazyDateTimeFormat('en-US', { weekday: 'short' });
 /** `1,204,993` in the user's locale. */
 const nfLocalCount = lazyNumberFormat();
+/** `662K`, always US English, never a decimal. */
+const nfUsCompactWhole = lazyNumberFormat('en-US', {
+	notation: 'compact',
+	maximumFractionDigits: 0,
+});
 /** `40,950.60`, always US English, always two decimals. */
 const nfUsdAmount = lazyNumberFormat('en-US', {
 	minimumFractionDigits: 2,
@@ -122,6 +136,7 @@ function isSameLocalDay(a: Date, b: Date): boolean {
  * @returns Formatted string (e.g., "1.5 MB", "256 KB")
  */
 export function formatSize(bytes: number): string {
+	if (bytes <= 0) return '0 B';
 	if (bytes < 1024) return `${bytes} B`;
 	if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
 	if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -140,6 +155,19 @@ export function formatNumber(num: number): string {
 	if (num < 1000000) return `${(num / 1000).toFixed(1)}K`;
 	if (num < 1000000000) return `${(num / 1000000).toFixed(1)}M`;
 	return `${(num / 1000000000).toFixed(1)}B`;
+}
+
+/**
+ * Format a large number with a K/M/B suffix and no decimal.
+ *
+ * For a tight badge that is read at a glance and has the exact figure one hover
+ * away ({@link formatCount}). Use {@link formatNumber} when the decimal matters.
+ *
+ * @param num - The number to format
+ * @returns Formatted string (e.g., "187", "662K", "2M")
+ */
+export function formatNumberWhole(num: number): string {
+	return nfUsCompactWhole().format(num);
 }
 
 /**
@@ -180,6 +208,7 @@ export function formatTokens(tokens: number): string {
  * @returns Formatted string (e.g., "500", "1.5K", "2.3M", "5.8B")
  */
 export function formatTokensCompact(tokens: number): string {
+	if (tokens >= 1_000_000_000_000) return `${(tokens / 1_000_000_000_000).toFixed(1)}T`;
 	if (tokens >= 1_000_000_000) return `${(tokens / 1_000_000_000).toFixed(1)}B`;
 	if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
 	if (tokens >= 1000) return `${(tokens / 1000).toFixed(1)}K`;
@@ -404,6 +433,40 @@ export function formatCost(cost: number): string {
 	// Thousands separators: large all-time totals (e.g. $40,950.60) are unreadable
 	// as an undelimited digit run.
 	return '$' + nfUsdAmount().format(cost);
+}
+
+/** Where {@link formatCostCompact} stops printing dollars and cents. */
+export const COMPACT_COST_THRESHOLD_USD = 100_000;
+
+const COMPACT_COST_UNITS: ReadonlyArray<readonly [number, string]> = [
+	[1_000_000_000, 'B'],
+	[1_000_000, 'M'],
+	[1_000, 'K'],
+];
+
+/**
+ * Format a large cost compactly with one decimal (`$335.6K`, `$1.2M`), and a
+ * cost below {@link COMPACT_COST_THRESHOLD_USD} exactly as {@link formatCost}
+ * does. For a headline total where the cents are noise; keep the full
+ * {@link formatCost} figure in a tooltip or a script's output.
+ *
+ * A value that rounds up to the next unit takes that unit: 999,960 is
+ * `$1.0M`, never `$1000.0K`.
+ */
+export function formatCostCompact(cost: number): string {
+	if (!(cost >= COMPACT_COST_THRESHOLD_USD)) return formatCost(cost);
+	for (let i = 0; i < COMPACT_COST_UNITS.length; i++) {
+		const [size, suffix] = COMPACT_COST_UNITS[i];
+		if (cost < size) continue;
+		const scaled = (cost / size).toFixed(1);
+		// Rounding carried into the next unit up (999.96K -> 1000.0K).
+		if (i > 0 && Number(scaled) >= 1000) {
+			const [upSize, upSuffix] = COMPACT_COST_UNITS[i - 1];
+			return `$${(cost / upSize).toFixed(1)}${upSuffix}`;
+		}
+		return `$${scaled}${suffix}`;
+	}
+	return formatCost(cost);
 }
 
 /**
@@ -722,6 +785,12 @@ export function formatTimestamp(
 	}
 }
 
+/** A moment with its year, as the File Preview stats show it (e.g., "Jan 5, 2025, 02:30 PM"). */
+export function formatDateTime(time: string | number): string {
+	const date = new Date(time);
+	return Number.isNaN(date.getTime()) ? 'Invalid Date' : dtfLocalDateTimeWithYear().format(date);
+}
+
 /**
  * `20260713-142530` - a filesystem-safe, chronologically sortable stamp for a
  * generated file name (saved chat images, exports).
@@ -765,6 +834,7 @@ export {
 	DURATION_MS,
 	DURATION_LADDER_FULL,
 	DURATION_LADDER_DAYS,
+	DURATION_LADDER_CALENDAR,
 	DURATION_LADDER_HOURS,
 } from './duration';
 export type { DurationUnit, DurationStyle, HumanizeDurationOptions } from './duration';

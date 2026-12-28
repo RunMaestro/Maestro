@@ -17,6 +17,7 @@ import type {
 	NotifyCenterFlashVariant,
 } from '../../types';
 import { parseToastClickAction } from '../../../../shared/toastClickAction';
+import type { MessageHandlerFn } from './shared';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 
 /** Canonical Toast / Center Flash color set (shared design language). */
@@ -278,3 +279,9 @@ export async function handleNotificationInbox(
 		...result,
 	});
 }
+
+export const NOTIFICATIONS_HANDLERS: Record<string, MessageHandlerFn> = {
+	notification_inbox: handleNotificationInbox,
+	notify_toast: handleNotifyToast,
+	notify_center_flash: handleNotifyCenterFlash,
+};

@@ -165,7 +165,8 @@ export const ToolCallCard = memo(function ToolCallCard({
 				<div className="flex items-center gap-2">
 					<ChevronRight className="w-4 h-4 shrink-0" style={{ color: theme.colors.textDim }} />
 					<span
-						className="px-1.5 py-0.5 rounded text-xs font-medium"
+						className="truncate min-w-0 max-w-full px-1.5 py-0.5 rounded text-xs font-medium"
+						title={toolName}
 						style={{
 							backgroundColor: `${theme.colors.warning}20`,
 							color: theme.colors.warning,
@@ -210,7 +211,8 @@ export const ToolCallCard = memo(function ToolCallCard({
 			>
 				<ChevronDown className="w-4 h-4 shrink-0" style={{ color: theme.colors.textDim }} />
 				<span
-					className="px-1.5 py-0.5 rounded text-xs font-medium"
+					className="truncate min-w-0 max-w-full px-1.5 py-0.5 rounded text-xs font-medium"
+					title={toolName}
 					style={{
 						backgroundColor: `${theme.colors.warning}20`,
 						color: theme.colors.warning,

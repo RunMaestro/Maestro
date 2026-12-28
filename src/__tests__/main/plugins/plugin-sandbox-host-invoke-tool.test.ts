@@ -35,10 +35,6 @@ vi.mock('electron', () => ({
 	utilityProcess: { fork: forkMock },
 }));
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 import { PluginSandboxHost } from '../../../main/plugins/plugin-sandbox-host';
 import {
 	buildHostCallHandlers,

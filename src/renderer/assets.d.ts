@@ -28,6 +28,11 @@ declare module '*.webp' {
 	export default src;
 }
 
+declare module '*.mp3' {
+	const src: string;
+	export default src;
+}
+
 // Vite-injected build-time constants
 declare const __APP_VERSION__: string;
 declare const __COMMIT_HASH__: string;
@@ -40,4 +45,14 @@ interface Window {
 	__updateSplash?: (progress: number, text?: string) => void;
 	__splashProgress?: () => number;
 	__splashInterval?: ReturnType<typeof setInterval>;
+}
+
+// Vite's `import.meta.glob`, typed narrowly: the renderer does not load the
+// `vite/client` types. Used for asset sets where any file may be absent
+// (`utils/conductorPortraits.ts`), which a static import cannot express.
+interface ImportMeta {
+	glob<T = unknown>(
+		pattern: string | readonly string[],
+		options?: { eager?: boolean; import?: string; query?: string }
+	): Record<string, T>;
 }

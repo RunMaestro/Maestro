@@ -19,6 +19,8 @@ export interface UiSurfaceTab {
 	id: string;
 	/** Label as it reads in the app. */
 	label: string;
+	/** Other `--tab` values that open it, such as the ids of tabs it replaced. */
+	aliases?: string[];
 	/** Encore Feature that must be on for this tab to exist. */
 	encore?: UiSurfaceEncoreFlag;
 }
@@ -33,7 +35,10 @@ export type UiSurfaceEncoreFlag =
 	| 'computerHistory'
 	| 'quickChat'
 	| 'throughputGauge'
-	| 'promptLinks';
+	| 'promptLinks'
+	| 'crew'
+	| 'ompWorkbench'
+	| 'dataview';
 
 export interface UiSurface {
 	/** CLI name (kebab-case), and the wire value on the `open_modal` message. */
@@ -58,6 +63,26 @@ export interface UiSurface {
 	encore?: UiSurfaceEncoreFlag;
 }
 
+/** What the window answers an `open_modal` request with, once the surface has mounted. */
+export interface OpenSurfaceResult {
+	success: boolean;
+	/** Why nothing opened. Present only when `success` is false. */
+	error?: string;
+}
+
+/** Read a renderer reply. Anything malformed is a failure, never a silent success. */
+export function normalizeOpenSurfaceResult(raw: unknown): OpenSurfaceResult {
+	const reply = (raw ?? {}) as Partial<OpenSurfaceResult>;
+	if (reply.success === true) return { success: true };
+	return {
+		success: false,
+		error:
+			typeof reply.error === 'string' && reply.error
+				? reply.error
+				: 'Maestro sent an unreadable reply to the open request',
+	};
+}
+
 export const CUE_MODAL_TABS: UiSurfaceTab[] = [
 	{ id: 'dashboard', label: 'Dashboard' },
 	{ id: 'scheduled', label: 'Scheduled Tasks' },
@@ -65,7 +90,17 @@ export const CUE_MODAL_TABS: UiSurfaceTab[] = [
 	{ id: 'pipeline-list', label: 'Pipeline List' },
 	{ id: 'activity', label: 'Activity Log' },
 	{ id: 'backup', label: 'Backup' },
+	{ id: 'safety', label: 'Safety' },
 ];
+
+export type CueSurfaceTabId =
+	| 'dashboard'
+	| 'scheduled'
+	| 'pipeline'
+	| 'pipeline-list'
+	| 'activity'
+	| 'backup'
+	| 'safety';
 
 export const UI_SURFACES: UiSurface[] = [
 	{
@@ -88,6 +123,24 @@ export const UI_SURFACES: UiSurface[] = [
 		commandPalette: 'Prompt Links',
 		click: 'Prompt Links in the Left Bar hamburger menu, or Create Prompt Link in an AI tab menu',
 		encore: 'promptLinks',
+	},
+	{
+		id: 'crew',
+		label: 'Crew HQ',
+		aliases: ['crew-hq', 'flashmob', 'dossier', 'roster', 'crew-stage'],
+		modal: 'crewHq',
+		description:
+			'Live Crew FlashMob stage, UML handoff diagrams, audited agent dossiers, and team controls.',
+		tabs: [
+			{ id: 'stage', label: 'Live Stage' },
+			{ id: 'roster', label: 'Team & Dossiers' },
+			{ id: 'models', label: 'Model Efficacy' },
+			{ id: 'watercooler', label: 'Management & Watercooler' },
+		],
+		shortcutId: 'openCrew',
+		commandPalette: 'Crew: Open Crew HQ',
+		click: 'Crew HQ in the Left Bar hamburger menu or Left Bar footer',
+		encore: 'crew',
 	},
 	{
 		id: 'concerto',
@@ -120,11 +173,15 @@ export const UI_SURFACES: UiSurface[] = [
 		tabs: [
 			{ id: 'general', label: 'General' },
 			{ id: 'display', label: 'Display' },
+			{ id: 'environment', label: 'Environment' },
 			{ id: 'shortcuts', label: 'Shortcuts' },
 			{ id: 'theme', label: 'Theme' },
 			{ id: 'notifications', label: 'Notifications' },
 			{ id: 'aicommands', label: 'AI Commands' },
 			{ id: 'prompts', label: 'Maestro Prompts' },
+			{ id: 'encore', label: 'Plugins' },
+			{ id: 'ssh', label: 'SSH Hosts' },
+			{ id: 'about', label: 'About' },
 		],
 		shortcutId: 'settings',
 		commandPalette: 'Settings',
@@ -146,8 +203,11 @@ export const UI_SURFACES: UiSurface[] = [
 			{ id: 'autorun', label: 'Auto Run' },
 			{ id: 'cue', label: 'Cue', encore: 'maestroCue' },
 			{ id: 'shortcuts', label: 'Shortcuts' },
-			{ id: 'anthropic-usage', label: 'Anthropic Usage' },
-			{ id: 'codex-usage', label: 'OpenAI Usage' },
+			{
+				id: 'provider-usage',
+				label: 'Provider Usage',
+				aliases: ['anthropic-usage', 'antigravity-usage', 'codex-usage', 'openai-usage'],
+			},
 		],
 		shortcutId: 'usageDashboard',
 		commandPalette: 'Usage Dashboard',
@@ -175,6 +235,79 @@ export const UI_SURFACES: UiSurface[] = [
 		commandPalette: 'Computer History',
 		click: 'the hamburger menu > Computer History',
 		encore: 'computerHistory',
+	},
+	{
+		id: 'search',
+		label: 'Search',
+		// `recall` was the feature's name while it was an Encore Feature.
+		aliases: ['recall', 'search-all', 'global-search'],
+		modal: 'recall',
+		description:
+			'Search the conversations of every agent at once, filter by group, agent, provider, host, speaker and date, and jump to a message.',
+		shortcutId: 'recall',
+		commandPalette: 'Search',
+		click: 'the hamburger menu > Search, or Search (all agents) in the tab bar search menu',
+	},
+	{
+		id: 'tasks',
+		label: 'Tasks',
+		aliases: ['task-browser', 'todos'],
+		modal: 'taskBrowser',
+		description:
+			"Browse every Obsidian-style task in the active agent's vault, filter by status, due date, text, path and tag, and tick tasks off.",
+		shortcutId: 'taskBrowser',
+		commandPalette: 'Tasks',
+		click: 'the hamburger menu > Tasks',
+		encore: 'dataview',
+	},
+	{
+		id: 'omp-background-jobs',
+		label: 'Background Jobs & Workers',
+		aliases: ['bgjobs', 'jobs', 'workers'],
+		modal: 'ompBackgroundJobs',
+		description:
+			'Browse running and recent background jobs and delegated subagents across warm sessions, inspect live output tails, and cancel jobs or stop active turns.',
+		shortcutId: 'ompBackgroundJobs',
+		commandPalette: 'Background Jobs & Workers',
+		click:
+			'the hamburger menu > Background Jobs & Workers, or the jobs counter in the Native Workbench status bar',
+		encore: 'ompWorkbench',
+	},
+	{
+		id: 'omp-stack-switcher',
+		label: 'Roles, Modes & Agents',
+		aliases: ['omp-stack', 'omp-roles', 'omp-agents', 'stack'],
+		modal: 'ompStackSwitcher',
+		description:
+			'Switch warm sessions across configured model roles, modes, effort/thinking levels, and custom specialist agents.',
+		shortcutId: 'ompStackSwitcher',
+		commandPalette: 'Roles, Modes & Agents',
+		click: 'the model pill in the Native Workbench status bar, or /stack in a supported tab',
+		encore: 'ompWorkbench',
+	},
+	{
+		id: 'omp-session-tree',
+		label: 'Session Tree',
+		aliases: ['omp-tree', 'tree', 'branches'],
+		modal: 'ompSessionTree',
+		description:
+			'Inspect the live session branch tree, navigate to earlier nodes, or fork a branch in place.',
+		shortcutId: 'ompSessionTree',
+		commandPalette: 'Session Tree',
+		click: 'the tree button in the Native Workbench status bar, or /tree in a supported tab',
+		encore: 'ompWorkbench',
+	},
+	{
+		id: 'omp-scratchpad-launcher',
+		label: 'New Scratchpad Thread',
+		aliases: ['scratchpad', 'scratchpad-launcher'],
+		modal: 'ompScratchpadLauncher',
+		description:
+			'Pick a folder with zero typing (current folder, ~/Software repos, recent folders, ~, or /tmp) to open an isolated scratchpad thread.',
+		shortcutId: 'newScratchpadThread',
+		commandPalette: 'New Scratchpad Thread',
+		click: 'the hamburger menu > New Scratchpad Thread',
+		encore: 'ompWorkbench',
 	},
 	{
 		id: 'symphony',
@@ -222,6 +355,16 @@ export const UI_SURFACES: UiSurface[] = [
 		commandPalette: 'Execution Queue',
 	},
 	{
+		id: 'draft-messages',
+		label: 'Draft Messages',
+		aliases: ['drafts', 'send-all-drafts'],
+		modal: 'draftMessages',
+		description: 'Review, edit, send or delete the unsent drafts across every agent.',
+		shortcutId: 'sendAllDrafts',
+		commandPalette: 'Review All Draft Messages',
+		click: 'Main menu > Draft Messages',
+	},
+	{
 		id: 'prompt-composer',
 		label: 'Prompt Composer',
 		aliases: ['composer'],
@@ -236,13 +379,13 @@ export const UI_SURFACES: UiSurface[] = [
 		aliases: ['memory'],
 		modal: 'memoryViewer',
 		description:
-			"The active agent's persistent memory files (Claude Code per project, Codex per account).",
+			"The active agent's persistent memory files (Claude Code and Qwen Code per project, Codex per account, Hermes per profile).",
 		shortcutId: 'openMemoryViewer',
 		commandPalette: 'Memory',
 	},
 	{
 		id: 'marketplace',
-		label: 'Playbook Marketplace',
+		label: 'Playbook Exchange',
 		aliases: ['playbooks'],
 		modal: 'marketplace',
 		description: 'Browse and import Auto Run playbooks from GitHub.',
@@ -257,6 +400,19 @@ export const UI_SURFACES: UiSurface[] = [
 		description: 'Live view of every process Maestro has spawned.',
 		shortcutId: 'processMonitor',
 		commandPalette: 'Process Monitor',
+	},
+	{
+		id: 'switch-account',
+		label: 'Switch Account',
+		aliases: ['account-switcher', 'accounts'],
+		modal: 'accountSwitcher',
+		description:
+			'Move the active agent onto another signed-in provider account, with live quota per account.',
+		shortcutId: 'switchAccount',
+		commandPalette: 'Switch Provider Account',
+		// No hamburger menu entry on purpose: a per-agent convenience lives on
+		// Command K and the outage card, not in the menu of places to go.
+		click: '"Switch account" on a quota outage card',
 	},
 	{
 		id: 'logs',
@@ -339,6 +495,29 @@ export const UI_SURFACES: UiSurface[] = [
 		click: 'Did You Know? in the Left Bar hamburger menu',
 	},
 	{
+		id: 'agent-modals',
+		label: 'Agent Modals',
+		aliases: ['agent-modal', 'agent-reports'],
+		modal: 'agentModals',
+		description: 'Reports and forms from your agents: open, set aside, and ended in the last day.',
+		shortcutId: 'agentModals',
+		commandPalette: 'Agent Modals',
+		click:
+			'Agent Modals in the Left Bar hamburger menu, or the robot icon below the Left Bar header',
+	},
+	{
+		id: 'auto-run-programme',
+		label: 'Auto Run Programme',
+		aliases: ['programme', 'program', 'autorun-programme'],
+		modal: 'autoRunProgramme',
+		description: 'The newest finished Auto Run, printed as a theatre programme.',
+		shortcutId: 'autoRunProgramme',
+		commandPalette: 'Show last Auto Run programme',
+		// No hamburger menu entry on purpose (the maintainer's call): the
+		// programme is reached from the run it prints, not from the places menu.
+		click: "View programme on the finished notice or on the run's History entry",
+	},
+	{
 		id: 'about',
 		label: 'About Maestro',
 		modal: 'about',
@@ -377,6 +556,15 @@ export const UI_SURFACES: UiSurface[] = [
 		commandPalette: 'Add Hosted Agent...',
 		click: 'Add Hosted Agent in the Left Bar hamburger menu',
 	},
+	{
+		id: 'link-station',
+		label: 'Link Station',
+		modal: 'linkStation',
+		description: "Show a reachable Federation host's agents together in the Left Bar.",
+		shortcutId: 'linkFederationStation',
+		commandPalette: 'Link Station...',
+		click: 'Link Station in the Left Bar hamburger menu',
+	},
 ];
 
 /** Every valid `--tab` value for a surface, or an empty array when it has none. */
@@ -400,15 +588,18 @@ export function resolveUiSurface(name: string): UiSurface | null {
 }
 
 /**
- * Resolve a `--tab` value against a surface. Matches the tab id first, then
- * the label case-insensitively so `--tab "Scheduled Tasks"` works too.
+ * Resolve a `--tab` value against a surface. Matches the tab id, an alias, or
+ * the label, case-insensitively, so `--tab "Scheduled Tasks"` works too.
  */
 export function resolveUiSurfaceTab(surface: UiSurface, tab: string): UiSurfaceTab | null {
 	const needle = tab.trim().toLowerCase();
 	if (needle.length === 0) return null;
 	return (
 		(surface.tabs ?? []).find(
-			(entry) => entry.id.toLowerCase() === needle || entry.label.toLowerCase() === needle
+			(entry) =>
+				entry.id.toLowerCase() === needle ||
+				entry.label.toLowerCase() === needle ||
+				(entry.aliases ?? []).includes(needle)
 		) ?? null
 	);
 }

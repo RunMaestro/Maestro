@@ -11,104 +11,30 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import * as path from 'path';
-import * as os from 'os';
 import { DatabaseSync } from 'node:sqlite';
 import { canLoadNodeSqlite } from '../../helpers/nodeSqlite';
 import { addLocalDays, startOfLocalDay, toLocalYmd } from '../../../shared/localDay';
 import { getTimeRangeStart } from '../../../shared/statsTimeRange';
 import { computePercentiles, emptyPercentiles } from '../../../shared/percentiles';
+import { resetStatsDbMocks } from './statsTestHarness';
 
-// Track Database constructor calls to verify file path
-let lastDbPath: string | null = null;
-
-// Store mock references so they can be accessed in tests
-const mockStatement = {
-	run: vi.fn(() => ({ changes: 1 })),
-	get: vi.fn(() => ({ count: 0, total_duration: 0 })),
-	all: vi.fn(() => []),
-};
-
-const mockDb = {
-	pragma: vi.fn(() => [{ user_version: 0 }]),
-	prepare: vi.fn(() => mockStatement),
-	close: vi.fn(),
-	// Transaction mock that immediately executes the function
-	transaction: vi.fn((fn: () => void) => {
-		return () => fn();
-	}),
-};
-
-// Mock better-sqlite3 as a class
-vi.mock('better-sqlite3', () => {
-	return {
-		default: class MockDatabase {
-			constructor(dbPath: string) {
-				lastDbPath = dbPath;
-			}
-			pragma = mockDb.pragma;
-			prepare = mockDb.prepare;
-			close = mockDb.close;
-			transaction = mockDb.transaction;
-		},
-	};
+const mocks = await vi.hoisted(async () => {
+	const { createStatsDbMocks } = await import('./statsTestHarness');
+	return createStatsDbMocks();
 });
+const { mockDb, mockStatement } = mocks;
 
-// Mock electron's app module with trackable userData path
-const mockUserDataPath = path.join(os.tmpdir(), 'maestro-test-stats-db');
-vi.mock('electron', () => ({
-	app: {
-		getPath: vi.fn((name: string) => {
-			if (name === 'userData') return mockUserDataPath;
-			return os.tmpdir();
-		}),
-	},
-}));
-
-// Track fs calls
-const mockFsExistsSync = vi.fn(() => true);
-const mockFsMkdirSync = vi.fn();
-const mockFsCopyFileSync = vi.fn();
-const mockFsUnlinkSync = vi.fn();
-const mockFsRenameSync = vi.fn();
-const mockFsStatSync = vi.fn(() => ({ size: 1024 }));
-const mockFsReadFileSync = vi.fn(() => '0'); // Default: old timestamp (triggers vacuum check)
-const mockFsWriteFileSync = vi.fn();
-
-// Mock fs
-vi.mock('fs', () => ({
-	existsSync: (...args: unknown[]) => mockFsExistsSync(...args),
-	mkdirSync: (...args: unknown[]) => mockFsMkdirSync(...args),
-	copyFileSync: (...args: unknown[]) => mockFsCopyFileSync(...args),
-	unlinkSync: (...args: unknown[]) => mockFsUnlinkSync(...args),
-	renameSync: (...args: unknown[]) => mockFsRenameSync(...args),
-	statSync: (...args: unknown[]) => mockFsStatSync(...args),
-	readFileSync: (...args: unknown[]) => mockFsReadFileSync(...args),
-	writeFileSync: (...args: unknown[]) => mockFsWriteFileSync(...args),
-}));
-
-// Mock logger
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
+vi.mock('better-sqlite3', () => mocks.betterSqlite3Module());
+vi.mock('electron', () => mocks.electronModule());
+vi.mock('fs', () => mocks.fsModule());
+vi.mock('../../../main/utils/logger', () => mocks.loggerModule());
 
 import type Database from 'better-sqlite3';
 import type { StatsTimeRange } from '../../../shared/stats-types';
 
 describe('Time-range filtering works correctly for all ranges', () => {
 	beforeEach(() => {
-		vi.clearAllMocks();
-		mockDb.pragma.mockReturnValue([{ user_version: 1 }]);
-		mockDb.prepare.mockReturnValue(mockStatement);
-		mockStatement.run.mockReturnValue({ changes: 1 });
-		mockStatement.get.mockReturnValue({ count: 0, total_duration: 0 });
-		mockStatement.all.mockReturnValue([]);
-		mockFsExistsSync.mockReturnValue(true);
+		resetStatsDbMocks(mocks, { userVersion: 1 });
 	});
 
 	afterEach(() => {
@@ -629,6 +555,7 @@ function agentRow(row: Partial<Row> & { session_id: string; date: string }): Row
 		cache_creation_tokens: 0,
 		cost_usd: 0,
 		priced_queries: 0,
+		agent_type: 'claude-code',
 		...row,
 	};
 }
@@ -871,8 +798,71 @@ describe('getAggregatedStats', () => {
 					cacheCreationTokens: 0,
 					costUsd: 0.5,
 					pricedQueries: 3,
+					// The provider rides along so an estimate can price a
+					// deleted agent by its provider instead of guessing.
+					agentType: 'claude-code',
 				},
 			});
+		});
+
+		it('keeps a switched agent provider parts apart, labeled with the busiest', async () => {
+			const today = toLocalYmd(Date.now());
+			const { getAggregatedStats } = await loadAggregations();
+			const { db } = createAggregationDb({
+				perAgent: [
+					agentRow({
+						session_id: 'switched',
+						date: today,
+						agent_type: 'codex',
+						input_tokens: 1000,
+						cache_read_tokens: 900,
+						priced_queries: 3,
+					}),
+					agentRow({
+						session_id: 'switched',
+						date: today,
+						agent_type: 'claude-code',
+						input_tokens: 5,
+						cache_read_tokens: 50,
+						priced_queries: 1,
+					}),
+				],
+			});
+
+			const stats = getAggregatedStats(db, 'week', Date.now());
+
+			const codex = {
+				inputTokens: 1000,
+				outputTokens: 0,
+				cacheReadTokens: 900,
+				cacheCreationTokens: 0,
+				costUsd: 0,
+				pricedQueries: 3,
+				agentType: 'codex',
+			};
+			const claude = {
+				inputTokens: 5,
+				outputTokens: 0,
+				cacheReadTokens: 50,
+				cacheCreationTokens: 0,
+				costUsd: 0,
+				pricedQueries: 1,
+				agentType: 'claude-code',
+			};
+			expect(stats.bySessionTokens).toEqual({
+				switched: {
+					inputTokens: 1005,
+					outputTokens: 0,
+					cacheReadTokens: 950,
+					cacheCreationTokens: 0,
+					costUsd: 0,
+					pricedQueries: 4,
+					agentType: 'codex',
+					parts: [codex, claude],
+				},
+			});
+			// Two provider rows for one day and source still make one day.
+			expect(stats.bySessionByDay.switched).toEqual([{ date: today, count: 2, duration: 2000 }]);
 		});
 	});
 
@@ -922,29 +912,36 @@ describe('getAggregatedStats', () => {
 						session_id TEXT, start_time INTEGER, source TEXT, duration INTEGER,
 						input_tokens INTEGER, output_tokens INTEGER,
 						cache_read_tokens INTEGER, cache_creation_tokens INTEGER,
-						cost_usd REAL)`);
+						cost_usd REAL, agent_type TEXT NOT NULL)`);
 					const insert = real.prepare(
-						'INSERT INTO query_events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+						'INSERT INTO query_events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
 					);
 					const at = now - 1000;
-					insert.run('priced', at, 'user', 10, 10, 5, 0, 0, 0.25);
-					insert.run('priced', at, 'user', 10, 10, 5, 0, 0, 0.5);
+					insert.run('priced', at, 'user', 10, 10, 5, 0, 0, 0.25, 'claude-code');
+					insert.run('priced', at, 'user', 10, 10, 5, 0, 0, 0.5, 'claude-code');
 					// Unknown charge: tokens reported, cost column NULL (usageStatsToTurnFields omits it).
-					insert.run('unknown', at, 'user', 10, 10, 5, 0, 0, null);
+					insert.run('unknown', at, 'user', 10, 10, 5, 0, 0, null, 'codex');
 					// Priced turn plus a partial-without-figure turn (also NULL).
-					insert.run('mixed', at, 'user', 10, 10, 5, 0, 0, 0.1);
-					insert.run('mixed', at, 'user', 10, 10, 5, 0, 0, null);
+					insert.run('mixed', at, 'user', 10, 10, 5, 0, 0, 0.1, 'claude-code');
+					insert.run('mixed', at, 'user', 10, 10, 5, 0, 0, null, 'claude-code');
 					// Pre-v9 row: nothing reported at all.
-					insert.run('legacy', at, 'user', 10, null, null, null, null, null);
+					insert.run('legacy', at, 'user', 10, null, null, null, null, null, 'claude-code');
 					const rows = real.prepare(sql!).all(0) as Row[];
 
 					const { db } = createAggregationDb({ perAgent: rows });
 					const { bySessionTokens } = getAggregatedStats(db, 'all', now);
-					expect(bySessionTokens.priced).toMatchObject({ costUsd: 0.75, pricedQueries: 2 });
+					expect(bySessionTokens.priced).toMatchObject({
+						costUsd: 0.75,
+						pricedQueries: 2,
+						agentType: 'claude-code',
+					});
+					// The provider survives an unknown charge, so the range estimate can
+					// price the session at its provider's rates.
 					expect(bySessionTokens.unknown).toMatchObject({
 						costUsd: null,
 						inputTokens: 10,
 						pricedQueries: 1,
+						agentType: 'codex',
 					});
 					expect(bySessionTokens.mixed).toMatchObject({ costUsd: 0.1, pricedQueries: 2 });
 					expect(bySessionTokens.legacy).toBeUndefined();

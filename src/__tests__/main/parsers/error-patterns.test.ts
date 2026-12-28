@@ -571,6 +571,25 @@ describe('error-patterns', () => {
 					expect(result).not.toBeNull();
 					expect(result?.type).toBe('auth_expired');
 				});
+
+				// Real Codex 0.175 outputs from a host whose ChatGPT sign-in lapsed.
+				it.each([
+					'Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.',
+					'Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.',
+				])('names a dead ChatGPT sign-in, not an API key, for %s', (line) => {
+					const result = matchErrorPattern(CODEX_ERROR_PATTERNS, line);
+					expect(result?.type).toBe('auth_expired');
+					expect(result?.message).toMatch(/sign-in expired.*codex login/i);
+				});
+
+				it.each([
+					'unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses, cf-ray: a67f30f24b8ac0e5-DFW',
+					'workspace routing discovery unauthorized (401)',
+				])('names a signed-out Codex for %s', (line) => {
+					const result = matchErrorPattern(CODEX_ERROR_PATTERNS, line);
+					expect(result?.type).toBe('auth_expired');
+					expect(result?.message).toMatch(/not signed in.*codex login/i);
+				});
 			});
 
 			describe('rate_limited patterns', () => {
@@ -1230,6 +1249,53 @@ describe('Codex upstream HTTP status classification', () => {
 });
 
 /**
+ * Model choices that fail every turn must never read as a credential problem:
+ * the fix offered for auth_expired is to sign in again, and each Codex login
+ * revokes the other Codex clients' tokens (the 2026-12-14 alias retirement).
+ */
+describe('Codex model and Daybreak refusals', () => {
+	const codex = getErrorPatterns('codex');
+
+	it.each([
+		// Codex's own refusal before sending the turn.
+		'Error: Daybreak is unavailable for model gpt-6.3-astra',
+		// The server's answer when the CLI let it through.
+		"unexpected status 403 Forbidden: Daybreak isn't available for this model",
+		'{"error":{"code":403,"message":"Daybreak is not available for this model"}}',
+		// Observed 2026-12-15: an explicit program on a model that does not take it.
+		'Falling back from WebSockets to HTTPS transport. unexpected status 403 Forbidden: The requested Cyber access program is not authorized for this model.',
+		'unexpected status 403 Forbidden: {"detail":"The requested Cyber access program is not authorized for this model."}, url: https://chatgpt.com/backend-api/codex/responses',
+	])('files a Daybreak refusal as a model problem, not auth: %s', (line) => {
+		const m = matchErrorPattern(codex, line, { minLength: 0 });
+		expect(m?.type).toBe('agent_crashed');
+		expect(m?.message).toMatch(/set Cyber Access to Standard/);
+		expect(m?.message).toMatch(/Signing in again will not fix this/);
+	});
+
+	it('files a Daybreak program the account is not enrolled in as an enrollment problem', () => {
+		// Observed 2026-12-15: Daybreak Red on an account without Daybreak access.
+		const line =
+			'{"type":"error","error":{"message":"You do not have Daybreak access. If you\u2019re doing authorized security work, apply for Daybreak access via https://platform.openai.com/settings/organization/status-and-access before retrying.","type":"invalid_request_error","param":"access_programs.cyber","code":"invalid_access_program"},"status":400}';
+		const m = matchErrorPattern(codex, line, { minLength: 0 });
+		expect(m?.type).toBe('agent_crashed');
+		expect(m?.message).toMatch(/not enrolled in Daybreak/);
+	});
+
+	it.each([
+		"The 'gpt-daybreak-blue-latest' model is not supported when using Codex with a ChatGPT account.",
+		'unexpected status 400 Bad Request: {"detail":"The \'gpt-daybreak-red-latest\' model is not supported when using Codex with a ChatGPT account."}',
+	])('files a retired or account-gated model as a model problem: %s', (line) => {
+		const m = matchErrorPattern(codex, line, { minLength: 0 });
+		expect(m?.type).toBe('agent_crashed');
+		expect(m?.message).toMatch(/not available to this ChatGPT account/);
+	});
+
+	it('still files a plain 403 as auth', () => {
+		expect(matchErrorPattern(codex, '403 Forbidden', { minLength: 0 })?.type).toBe('auth_expired');
+	});
+});
+
+/**
  * `isClaudeLimitNotice` gates the one place a SUCCESSFUL result event is treated
  * as a failure, so its false-positive behavior matters more than its recall: a
  * wrong `true` turns a normal answer into a phantom outage and hands the turn to
@@ -1512,6 +1578,48 @@ describe('Grok canonical error boundary', () => {
 					})
 				).toBeNull();
 			}
+		);
+	});
+
+	// Wording from agy 1.6.4. Unmatched, a used-up quota read as a crash.
+	it.each([
+		['Individual quota reached.', 'rate_limited'],
+		['third-party quota reached', 'rate_limited'],
+		['Model quota reached', 'rate_limited'],
+		['You are not logged into Antigravity.', 'auth_expired'],
+		['failed to generate: individual quota reached', 'rate_limited'],
+		['Error: You are not logged into Antigravity.', 'auth_expired'],
+		['Fixed the Model quota reached error in billing', undefined],
+		['Fixed: Model quota reached error in billing', undefined],
+		['Fixed: Model quota reached.', undefined],
+		['Fixed: You are not logged into Antigravity shown after sign-in', undefined],
+		['Fixed a bug for users who are not logged into Antigravity', undefined],
+	])('classifies the agy message "%s" as %s', (message, type) => {
+		expect(matchErrorPattern(getErrorPatterns('antigravity'), message)?.type).toBe(type);
+	});
+
+	it('looks for an agy notice only a short way past the error that wraps it', () => {
+		const type = (gap: number) =>
+			matchErrorPattern(
+				getErrorPatterns('antigravity'),
+				`failed ${'x'.repeat(gap)}: individual quota reached`
+			)?.type;
+
+		expect(type(150)).toBe('rate_limited');
+		expect(type(300)).toBeUndefined();
+	});
+
+	it('keeps the reset time agy names, which the automatic retry waits for', () => {
+		const message = (text: string) =>
+			matchErrorPattern(getErrorPatterns('antigravity'), text)?.message;
+
+		expect(
+			message(
+				'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h51m1s. (response may be truncated)'
+			)
+		).toBe('Antigravity quota reached. Resets in 2h51m1s.');
+		expect(message('Individual quota reached.')).toBe(
+			'Antigravity quota reached. Wait for the quota to reset and try again.'
 		);
 	});
 

@@ -164,6 +164,14 @@ export function markdownEditorModuleMock() {
 			getContentEl() {
 				return textareaRef.current;
 			},
+			getScrollEl() {
+				return textareaRef.current;
+			},
+			getScrollFractions(positions: readonly number[]) {
+				// jsdom has no layout: place hits by their share of the text.
+				const length = (textareaRef.current?.value ?? '').length;
+				return positions.map((pos) => (length > 0 ? pos / length : 0));
+			},
 		}));
 
 		return (

@@ -80,7 +80,11 @@ export function useLiveMode(autoStart = false): UseLiveModeReturn {
 			try {
 				// Idempotent: a second window (or a CLI `live on`) that already
 				// turned Live on makes this a no-op that keeps the token.
-				const result = await window.maestro.live.set(true);
+				// A launch path: Remote Control comes back if it was on when
+				// Maestro last ran on this machine. The LIVE pill never asks.
+				// This effect also runs when the user turns auto-start on mid-run;
+				// main honors the opt-in only if auto-start was on at launch.
+				const result = await window.maestro.live.set(true, { restoreRemoteControl: true });
 				if (cancelled) {
 					// This effect initiated the server, so disabling auto-start or
 					// unmounting before it finishes must not leave an ownerless process.

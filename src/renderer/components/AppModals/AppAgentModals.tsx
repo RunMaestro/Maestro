@@ -1,7 +1,9 @@
-import { memo, useCallback } from 'react';
+import { lazy, memo, useCallback, useEffect, useMemo } from 'react';
+import { useShallow } from 'zustand/react/shallow';
+import { LazyBoundary } from '../LazyBoundary';
 import { selectModalData, useModalStore } from '../../stores/modalStore';
 import { selectAuthOutage, useAuthOutageStore } from '../../stores/authOutageStore';
-import { selectSessionById, useSessionStore } from '../../stores/sessionStore';
+import { selectActiveSession, selectSessionById, useSessionStore } from '../../stores/sessionStore';
 import { notifyToast } from '../../stores/notificationStore';
 import type {
 	Theme,
@@ -15,18 +17,43 @@ import type {
 } from '../../types';
 import type { GroomingProgress, MergeResult } from '../../types/contextMerge';
 
-// Agent/Transfer Modal Components
-import { AgentErrorModal, type RecoveryAction } from '../AgentErrorModal';
-import { ReauthModal } from '../ReauthModal';
-import { ProviderInstallModal } from '../ProviderInstallModal';
+// Agent/Transfer Modal Components (lazy-loaded on demand)
+import type { RecoveryAction } from '../AgentErrorModal';
+import type { MergeOptions } from '../MergeSessionModal';
+import type { SendToAgentOptions } from '../SendToAgentModal';
+const AgentErrorModal = lazy(() =>
+	import('../AgentErrorModal').then((m) => ({ default: m.AgentErrorModal }))
+);
+const ReauthModal = lazy(() => import('../ReauthModal').then((m) => ({ default: m.ReauthModal })));
+const ProviderInstallModal = lazy(() =>
+	import('../ProviderInstallModal').then((m) => ({ default: m.ProviderInstallModal }))
+);
 import { useAgentStore } from '../../stores/agentStore';
 import { replayAfterAuth } from '../../stores/retryStore';
-import { SshUnreachableModal } from '../SshUnreachableModal';
-import { MergeSessionModal, type MergeOptions } from '../MergeSessionModal';
-import { SendToAgentModal, type SendToAgentOptions } from '../SendToAgentModal';
-import { TransferProgressModal } from '../TransferProgressModal';
-import { LeaderboardRegistrationModal } from '../LeaderboardRegistrationModal';
+import {
+	outageScopeOf,
+	selectOpenSshOutages,
+	useSshOutageStore,
+} from '../../stores/sshOutageStore';
+const SshUnreachableModal = lazy(() =>
+	import('../SshUnreachableModal').then((m) => ({ default: m.SshUnreachableModal }))
+);
+const MergeSessionModal = lazy(() =>
+	import('../MergeSessionModal').then((m) => ({ default: m.MergeSessionModal }))
+);
+const SendToAgentModal = lazy(() =>
+	import('../SendToAgentModal').then((m) => ({ default: m.SendToAgentModal }))
+);
+const TransferProgressModal = lazy(() =>
+	import('../TransferProgressModal').then((m) => ({ default: m.TransferProgressModal }))
+);
+const LeaderboardRegistrationModal = lazy(() =>
+	import('../LeaderboardRegistrationModal').then((m) => ({
+		default: m.LeaderboardRegistrationModal,
+	}))
+);
 import { useSettingsStore } from '../../stores/settingsStore';
+import { lastCommandOfFailedTurn } from '../../utils/agentErrorReport';
 import { filterSessionsVisibleInSidebar } from '../../utils/sessionVisibility';
 
 // Re-export types used by consumers
@@ -163,6 +190,24 @@ export const AppAgentModals = memo(function AppAgentModals({
 	// flag in the session store, and must not be offered while the flag is off.
 	const pianolaEnabled = useSettingsStore((st) => st.encoreFeatures?.pianola);
 	const transferTargets = filterSessionsVisibleInSidebar(sessions, { pianolaEnabled });
+	const sshOutages = useSshOutageStore((s) => s.outages);
+	const surfaceSshOutage = useSshOutageStore((s) => s.surface);
+	const activeOutageScope = useSessionStore(
+		useShallow((s) => outageScopeOf(selectActiveSession(s)))
+	);
+	const openSshOutage = useMemo(
+		() => selectOpenSshOutages({ outages: sshOutages }, activeOutageScope)[0],
+		[sshOutages, activeOutageScope]
+	);
+	const openSshOutageRemoteId = openSshOutage?.event.remoteId;
+	// Eagerly surface the outage before the lazy modal UI finishes loading so
+	// switching agents while the dialog chunk loads never drops the alert or
+	// its subsequent recovery toast.
+	useEffect(() => {
+		if (openSshOutageRemoteId) {
+			surfaceSshOutage(openSshOutageRemoteId);
+		}
+	}, [openSshOutageRemoteId, surfaceSshOutage]);
 	// Self-sourced (Tier 1B): the re-authentication modal is opened from the
 	// agent-error listener and from Cue pipeline failures, neither of which
 	// routes through App.tsx's modal props. It is keyed by PROVIDER - the roster
@@ -176,7 +221,9 @@ export const AppAgentModals = memo(function AppAgentModals({
 	// An account login names its own host: the outage's first blocked agent
 	// may be on a different account of the same provider.
 	const reauthSession = reauthOutage
-		? (reauthData?.host ?? sessions.find((s) => s.id === reauthOutage.blocked[0]?.sessionId))
+		? (reauthData?.host ??
+			reauthOutage.blocked[0]?.hostAgent ??
+			sessions.find((s) => s.id === reauthOutage.blocked[0]?.sessionId))
 		: undefined;
 
 	// Self-sourced for the same reason: opened from the agent error dialog's
@@ -231,88 +278,106 @@ export const AppAgentModals = memo(function AppAgentModals({
 		<>
 			{/* --- LEADERBOARD REGISTRATION MODAL --- */}
 			{leaderboardRegistrationOpen && (
-				<LeaderboardRegistrationModal
-					theme={theme}
-					autoRunStats={autoRunStats}
-					keyboardMasteryStats={keyboardMasteryStats}
-					existingRegistration={leaderboardRegistration}
-					onClose={onCloseLeaderboardRegistration}
-					onSave={onSaveLeaderboardRegistration}
-					onOptOut={onLeaderboardOptOut}
-					onSyncStats={onSyncAutoRunStats}
-				/>
+				<LazyBoundary>
+					<LeaderboardRegistrationModal
+						theme={theme}
+						autoRunStats={autoRunStats}
+						keyboardMasteryStats={keyboardMasteryStats}
+						existingRegistration={leaderboardRegistration}
+						onClose={onCloseLeaderboardRegistration}
+						onSave={onSaveLeaderboardRegistration}
+						onOptOut={onLeaderboardOptOut}
+						onSyncStats={onSyncAutoRunStats}
+					/>
+				</LazyBoundary>
 			)}
 
 			{/* --- AGENT ERROR MODAL (individual agents) --- */}
 			{effectiveAgentError && (
-				<AgentErrorModal
-					theme={theme}
-					error={effectiveAgentError}
-					agentName={
-						errorSession
-							? errorSession.toolType === 'claude-code'
-								? 'Claude Code'
-								: errorSession.toolType
-							: undefined
-					}
-					sessionName={errorSession?.name}
-					recoveryActions={recoveryActions}
-					onDismiss={onDismissAgentError}
-					dismissible={effectiveAgentError.recoverable !== false}
-					onJumpToAgent={onJumpToAgent}
-				/>
+				<LazyBoundary>
+					<AgentErrorModal
+						theme={theme}
+						error={effectiveAgentError}
+						agentName={
+							errorSession
+								? errorSession.toolType === 'claude-code'
+									? 'Claude Code'
+									: errorSession.toolType
+								: undefined
+						}
+						sessionName={errorSession?.name}
+						recoveryActions={recoveryActions}
+						onDismiss={onDismissAgentError}
+						dismissible={effectiveAgentError.recoverable !== false}
+						onJumpToAgent={onJumpToAgent}
+						lastCommand={lastCommandOfFailedTurn(errorSession, effectiveAgentError)}
+					/>
+				</LazyBoundary>
 			)}
 
 			{/* --- PROVIDER RE-AUTHENTICATION MODAL --- */}
 			{reauthOutage && reauthSession && (
-				<ReauthModal
-					theme={theme}
-					outage={reauthOutage}
-					session={reauthSession}
-					onClose={() => closeReauthModal('reauth')}
-				/>
+				<LazyBoundary>
+					<ReauthModal
+						theme={theme}
+						outage={reauthOutage}
+						session={reauthSession}
+						startLogin={reauthData?.startLogin}
+						onClose={() => closeReauthModal('reauth')}
+					/>
+				</LazyBoundary>
 			)}
 
 			{/* --- PROVIDER CLI INSTALL MODAL --- */}
 			{providerInstallData && providerInstallSession && (
-				<ProviderInstallModal
-					theme={theme}
-					session={providerInstallSession}
-					reason={providerInstallData.reason}
-					onClose={() => closeReauthModal('providerInstall')}
-					onRetry={handleProviderInstallRetry}
-				/>
+				<LazyBoundary>
+					<ProviderInstallModal
+						theme={theme}
+						session={providerInstallSession}
+						reason={providerInstallData.reason}
+						onClose={() => closeReauthModal('providerInstall')}
+						onRetry={handleProviderInstallRetry}
+					/>
+				</LazyBoundary>
 			)}
 
-			{/* --- SSH REMOTE UNREACHABLE (one per remote, self-sourced) --- */}
-			<SshUnreachableModal theme={theme} sessions={sessions} />
+			{/* --- SSH REMOTE UNREACHABLE (one per remote, eager outage selection, lazy dialog UI) --- */}
+			{openSshOutage && (
+				<LazyBoundary>
+					<SshUnreachableModal theme={theme} sessions={sessions} outage={openSshOutage} />
+				</LazyBoundary>
+			)}
 
 			{/* --- AGENT ERROR MODAL (group chats) --- */}
 			{groupChatError && (
-				<AgentErrorModal
-					theme={theme}
-					error={groupChatError.error}
-					agentName={groupChatError.participantName || 'Group Chat'}
-					sessionName={
-						groupChats.find((c) => c.id === groupChatError.groupChatId)?.name || 'Unknown'
-					}
-					recoveryActions={groupChatRecoveryActions}
-					onDismiss={onClearGroupChatError}
-					dismissible={groupChatError.error.recoverable !== false}
-				/>
+				<LazyBoundary>
+					<AgentErrorModal
+						theme={theme}
+						error={groupChatError.error}
+						agentName={groupChatError.participantName || 'Group Chat'}
+						sessionName={
+							groupChats.find((c) => c.id === groupChatError.groupChatId)?.name || 'Unknown'
+						}
+						recoveryActions={groupChatRecoveryActions}
+						onDismiss={onClearGroupChatError}
+						dismissible={groupChatError.error.recoverable !== false}
+					/>
+				</LazyBoundary>
 			)}
 
 			{/* --- MERGE SESSION MODAL --- */}
 			{mergeSessionModalOpen && activeSession && activeSession.activeTabId && (
-				<MergeSessionModal
-					theme={theme}
-					isOpen={mergeSessionModalOpen}
-					sourceSession={activeSession}
-					sourceTabId={activeSession.activeTabId}
-					allSessions={transferTargets}
-					onClose={onCloseMergeSession}
-					onMerge={onMerge}
-				/>
+				<LazyBoundary>
+					<MergeSessionModal
+						theme={theme}
+						isOpen={mergeSessionModalOpen}
+						sourceSession={activeSession}
+						sourceTabId={activeSession.activeTabId}
+						allSessions={transferTargets}
+						onClose={onCloseMergeSession}
+						onMerge={onMerge}
+					/>
+				</LazyBoundary>
 			)}
 
 			{/* --- TRANSFER PROGRESS MODAL --- */}
@@ -322,28 +387,32 @@ export const AppAgentModals = memo(function AppAgentModals({
 				transferProgress &&
 				transferSourceAgent &&
 				transferTargetAgent && (
-					<TransferProgressModal
-						theme={theme}
-						isOpen={true}
-						progress={transferProgress}
-						sourceAgent={transferSourceAgent}
-						targetAgent={transferTargetAgent}
-						onCancel={onCancelTransfer}
-						onComplete={onCompleteTransfer}
-					/>
+					<LazyBoundary>
+						<TransferProgressModal
+							theme={theme}
+							isOpen={true}
+							progress={transferProgress}
+							sourceAgent={transferSourceAgent}
+							targetAgent={transferTargetAgent}
+							onCancel={onCancelTransfer}
+							onComplete={onCompleteTransfer}
+						/>
+					</LazyBoundary>
 				)}
 
 			{/* --- SEND TO AGENT MODAL --- */}
 			{sendToAgentModalOpen && activeSession && activeSession.activeTabId && (
-				<SendToAgentModal
-					theme={theme}
-					isOpen={sendToAgentModalOpen}
-					sourceSession={activeSession}
-					sourceTabId={activeSession.activeTabId}
-					allSessions={transferTargets}
-					onClose={onCloseSendToAgent}
-					onSend={onSendToAgent}
-				/>
+				<LazyBoundary>
+					<SendToAgentModal
+						theme={theme}
+						isOpen={sendToAgentModalOpen}
+						sourceSession={activeSession}
+						sourceTabId={activeSession.activeTabId}
+						allSessions={transferTargets}
+						onClose={onCloseSendToAgent}
+						onSend={onSendToAgent}
+					/>
+				</LazyBoundary>
 			)}
 		</>
 	);

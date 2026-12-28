@@ -19,6 +19,7 @@ import { formatCalendarDay, formatNumber } from '../../../shared/formatters';
 import { MultiLineChart, type LineSeries } from '../widgets';
 import { useDashboardResource } from './useDashboardResource';
 import { DashboardPanelState } from './DashboardPanelState';
+import { ChartCard } from './primitives';
 
 interface AgentCountTrendChartProps {
 	sessions: Session[];
@@ -72,17 +73,12 @@ export const AgentCountTrendChart = memo(function AgentCountTrendChart({
 	].join(' · ');
 
 	return (
-		<div
-			className="p-4 rounded-lg"
-			style={{ backgroundColor: theme.colors.bgMain }}
-			data-testid="agent-count-trend"
+		<ChartCard
+			theme={theme}
+			title="Agents Over Time"
+			subtitle={`Agents that existed at the end of each day. ${caption}.`}
+			testId="agent-count-trend"
 		>
-			<h3 className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-				Agents Over Time
-			</h3>
-			<p className="text-xs mt-0.5 mb-4" style={{ color: theme.colors.textDim }}>
-				Agents that existed at the end of each day. {caption}.
-			</p>
 			{/* Deleted agents come only from the lifecycle rows, so the series is
 			    not drawn until they load: the live list alone would draw a fleet
 			    that never shrank. A failed fetch is an error, never "no data". */}
@@ -105,6 +101,6 @@ export const AgentCountTrendChart = memo(function AgentCountTrendChart({
 					testId="agent-count-trend-chart"
 				/>
 			</DashboardPanelState>
-		</div>
+		</ChartCard>
 	);
 });

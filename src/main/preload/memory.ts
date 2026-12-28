@@ -1,30 +1,38 @@
 /**
- * Preload API for agent memory (Claude Code per project, Codex per account).
+ * Preload API for agent memory (Claude Code per project, Codex and Hermes per account).
  *
  * Exposes the window.maestro.memory namespace. Backed by IPC handlers
  * registered in src/main/ipc/handlers/memory.ts.
  */
 
 import { ipcRenderer } from 'electron';
-import type { MemoryListResponse, MemorySearchMatch, MemoryTarget } from '../../shared/agentMemory';
+import type {
+	MemoryListResponse,
+	MemoryReadResponse,
+	MemorySearchMatch,
+	MemoryTarget,
+	MemoryWriteResponse,
+} from '../../shared/agentMemory';
 
 export function createMemoryApi() {
 	return {
 		list: (target: MemoryTarget): Promise<MemoryListResponse> =>
 			ipcRenderer.invoke('memory:list', target),
 
-		read: (
-			target: MemoryTarget,
-			filename: string
-		): Promise<{ success: boolean; content?: string; error?: string }> =>
+		read: (target: MemoryTarget, filename: string): Promise<MemoryReadResponse> =>
 			ipcRenderer.invoke('memory:read', target, filename),
 
+		/**
+		 * Pass the `version` `read` returned: a file that changed on disk since is
+		 * left alone and the result carries `conflict`.
+		 */
 		write: (
 			target: MemoryTarget,
 			filename: string,
-			content: string
-		): Promise<{ success: boolean; error?: string }> =>
-			ipcRenderer.invoke('memory:write', target, filename, content),
+			content: string,
+			expectedVersion?: string
+		): Promise<MemoryWriteResponse> =>
+			ipcRenderer.invoke('memory:write', target, filename, content, expectedVersion),
 
 		create: (
 			target: MemoryTarget,

@@ -25,8 +25,10 @@ import { useOperationStore, selectIsAnySummarizing } from '../../stores/operatio
 import { useSessionStore, selectActiveSession, selectSessionById } from '../../stores/sessionStore';
 import { notifyToast } from '../../stores/notificationStore';
 import type { SummarizeState, TabSummarizeState } from '../../stores/operationStore';
+import { ensureTabTranscript, TRANSCRIPT_NOT_LOADED } from '../../services/parkedTranscripts';
 import { logger } from '../../utils/logger';
 import { getClaudeTokenSourceFields } from '../../../shared/claudeTokenMode';
+import { codifyTurnSettings } from '../../utils/providerTabSessions';
 import type { TabContextOpResult } from '../../../shared/tabContextOps';
 import { hostedTargetOf, startHostedConversation } from '../../services/hostedTurns';
 
@@ -233,6 +235,8 @@ export function useSummarizeAndContinue(): UseSummarizeAndContinueResult {
 						customPath: session.customPath,
 						customArgs: session.customArgs,
 						customEnvVars: session.customEnvVars,
+						// The model this tab's chat turns run on, for a provider with no cheap model.
+						customModel: codifyTurnSettings(sourceTab, session).turnModel,
 						claudeTokenSource: getClaudeTokenSourceFields(session),
 					},
 					sourceTab.logs,
@@ -273,7 +277,7 @@ export function useSummarizeAndContinue(): UseSummarizeAndContinueResult {
 						fields: {
 							logs: summarizeResult.summarizedLogs,
 							saveToHistory: sourceTab.saveToHistory,
-							...(pendingMergedContext ? { pendingMergedContext } : {}),
+							...(pendingMergedContext ? { pendingMergedContext, pendingContextInLogs: true } : {}),
 						},
 						...(options.background ? { background: true } : {}),
 					});
@@ -298,7 +302,9 @@ export function useSummarizeAndContinue(): UseSummarizeAndContinueResult {
 						? {
 								...tabResult.session,
 								aiTabs: tabResult.session.aiTabs.map((tab) =>
-									tab.id === newTabId ? { ...tab, pendingMergedContext } : tab
+									tab.id === newTabId
+										? { ...tab, pendingMergedContext, pendingContextInLogs: true }
+										: tab
 								),
 							}
 						: tabResult.session;
@@ -415,10 +421,16 @@ export function useSummarizeAndContinue(): UseSummarizeAndContinueResult {
 			targetTabId: string,
 			options: { background?: boolean } = {}
 		): Promise<TabContextOpResult> => {
+			// A hidden tab's rows may be on disk: load them before the size is judged.
+			const loaded = await ensureTabTranscript(sessionId, targetTabId);
 			const session = selectSessionById(sessionId)(useSessionStore.getState());
 			if (!session) return { success: false, error: `Agent not found: ${sessionId}` };
 			const targetTab = session.aiTabs.find((t) => t.id === targetTabId);
 			const subject = { sessionId, tabId: targetTabId };
+			if (targetTab && !loaded) {
+				notifyToast({ type: 'error', title: 'Cannot Compact', message: TRANSCRIPT_NOT_LOADED });
+				return { success: false, error: TRANSCRIPT_NOT_LOADED, ...subject };
+			}
 			if (!targetTab || !canSummarize(session.contextUsage, targetTab.logs)) {
 				const message = `Context too small. Need at least ${contextSummarizationService.getMinContextUsagePercent()}% usage, ~2k tokens, or 8+ messages to compact.`;
 				notifyToast({

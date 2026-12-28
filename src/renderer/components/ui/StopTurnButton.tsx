@@ -14,25 +14,37 @@
 
 import type { Theme } from '../../types';
 
+/**
+ * Text and glyph color of every red Stop control (turn Stop, Auto Run Stop,
+ * Abort). White on `theme.colors.error` on every theme, so two Stop buttons on
+ * screen at once never disagree. Only the "Stopping" warning state differs.
+ */
+export const STOP_BUTTON_TEXT_COLOR = 'white';
+
 interface StopTurnButtonProps {
 	theme: Theme;
 	/** Runs the agent-level interrupt. */
 	onClick: () => void;
 	/** Tooltip text. Name what stops, not which provider is running. */
 	title?: string;
+	label?: string;
 }
 
 export function StopTurnButton({
 	theme,
 	onClick,
 	title = 'Stop this turn (Ctrl+C)',
+	label = 'Stop',
 }: StopTurnButtonProps): JSX.Element {
 	return (
 		<button
 			type="button"
 			onClick={onClick}
 			className="flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium transition-colors hover:opacity-80"
-			style={{ backgroundColor: theme.colors.error, color: 'white' }}
+			style={{
+				backgroundColor: theme.colors.error,
+				color: STOP_BUTTON_TEXT_COLOR,
+			}}
 			title={title}
 		>
 			{/* Filled square: the universal transport "stop", and the one glyph that
@@ -40,7 +52,7 @@ export function StopTurnButton({
 			<svg className="w-3 h-3" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
 				<rect x="6" y="6" width="12" height="12" rx="1" />
 			</svg>
-			Stop
+			{label}
 		</button>
 	);
 }

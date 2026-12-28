@@ -1,11 +1,10 @@
-import { LITE_SETUP_REVISION, type Candidate } from '../../../shared/lite-discovery';
+import { LITE_MIN_SETUP_REVISION, type Candidate } from '../../../shared/lite-discovery';
 import { request } from 'node:https';
 import { request as httpRequest } from 'node:http';
-import { tailnetDestination } from '../tailnet';
-import { lanDestination } from '../lan';
+import { resolvePrivateRoute } from '../pairing/transport';
+import { isTokenlessRedirect } from '../../web-server/tokenless';
 import { candidate, DISCOVERY_PATH, DISCOVERY_PROTOCOL, DISCOVERY_VERSION } from './types';
 import { PROTOCOL, SCOPE, CONNECT_PATH, CONNECTION_CAPABILITIES } from '../pairing/protocol';
-const CLIENT_VERSION: string = require('../../../../package.json').version;
 
 export type ServiceProbe = (row: Candidate, signal: AbortSignal) => Promise<Candidate>;
 
@@ -18,7 +17,7 @@ export function validateManifest(row: Candidate, value: unknown): Candidate {
 		manifest.protocol !== DISCOVERY_PROTOCOL ||
 		manifest.version !== DISCOVERY_VERSION ||
 		typeof manifest.appVersion !== 'string' ||
-		!/^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/.test(manifest.appVersion) ||
+		!/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?$/.test(manifest.appVersion) ||
 		pairing?.protocol !== PROTOCOL ||
 		pairing.scope !== SCOPE ||
 		!Array.isArray(manifest.capabilities) ||
@@ -52,14 +51,18 @@ export function validateManifest(row: Candidate, value: unknown): Candidate {
 			detail:
 				'Host identity differs from its advertisement or invitation. Request a fresh invitation.',
 		};
-	if (manifest.setupRevision !== LITE_SETUP_REVISION || manifest.appVersion !== CLIENT_VERSION)
+	if (
+		typeof manifest.setupRevision !== 'number' ||
+		!Number.isInteger(manifest.setupRevision) ||
+		manifest.setupRevision < LITE_MIN_SETUP_REVISION
+	)
 		return {
 			...identity,
 			key: row.key,
 			version: manifest.appVersion,
 			availability: 'incompatible',
 			detail:
-				'Host and Lite have different setup versions. Use Check for Maestro update here and in Connect another device on the host, then enable discovery again. Unpublished review builds require the matching supplied installer.',
+				'This host uses an older Maestro pairing protocol that is no longer supported by Lite. Update the host, then enable discovery again.',
 		};
 	const connection = manifest.connection as Record<string, unknown> | undefined;
 	if (
@@ -108,15 +111,13 @@ export async function probeService(
 	const direct = row.endpoint.startsWith('http:');
 	let bound = {};
 	try {
-		if (direct && row.source !== 'tailscale' && row.source !== 'lan')
-			throw new Error('Not a private network host');
 		if (direct) {
-			if (row.source === 'lan') bound = await lanDestination(row.endpoint, signal);
-			else {
-				const route = await tailnetDestination(row.endpoint, signal);
-				if (route.peerId !== row.peerId) throw new Error('Tailscale node changed');
-				bound = route;
-			}
+			bound =
+				(await resolvePrivateRoute(row, {
+					signal,
+					nonPrivateError: 'Not a private network host',
+					peerMismatchError: 'Tailscale node changed',
+				})) ?? {};
 		}
 	} catch {
 		return {
@@ -151,17 +152,59 @@ export async function probeService(
 			(res) => {
 				const status = res.statusCode ?? 0;
 				if (status !== 200) {
-					const auth = status === 401 || status === 403 || (status >= 300 && status < 400);
+					if (status === 403 && res.headers?.['content-type']?.includes('application/json')) {
+						// Distinguish private-route/Tailscale peer-list lag from Web Login/Access 403s.
+						const errChunks: Buffer[] = [];
+						let errSize = 0;
+						let settled403 = false;
+						const finalize403 = () => {
+							if (settled403) return;
+							settled403 = true;
+							clearTimeout(bodyTimer);
+							res.destroy();
+							req.destroy();
+							try {
+								const body = JSON.parse(Buffer.concat(errChunks).toString('utf8')) as {
+									error?: unknown;
+								};
+								if (body?.error === 'private-route-required') {
+									finish({
+										...row,
+										availability: 'unreachable',
+										detail:
+											'Host did not recognize this private route yet (Tailscale peer list may still be refreshing). Try searching again in a moment.',
+									});
+									return;
+								}
+							} catch {
+								/* Fall through to auth-required classification. */
+							}
+							finish({
+								...row,
+								availability: 'auth-required',
+								detail:
+									'Existing Web Login or Access authorization is required. Use a saved or manual connection; PIN cannot bypass it.',
+							});
+						};
+						const bodyTimer = setTimeout(finalize403, 500);
+						res.on('data', (chunk: Buffer) => {
+							errSize += chunk.length;
+							if (errSize <= 4096) errChunks.push(chunk);
+							else finalize403();
+						});
+						res.on('end', finalize403);
+						res.on('error', finalize403);
+						return;
+					}
+					const disabled = status === 404 || isTokenlessRedirect(status, res.headers?.location);
+					const auth =
+						!disabled && (status === 401 || status === 403 || (status >= 300 && status < 400));
 					finish({
 						...row,
-						availability: auth
-							? 'auth-required'
-							: status === 404
-								? 'pairing-disabled'
-								: 'unreachable',
+						availability: auth ? 'auth-required' : disabled ? 'pairing-disabled' : 'unreachable',
 						detail: auth
 							? 'Existing Web Login or Access authorization is required. Use a saved or manual connection; PIN cannot bypass it.'
-							: status === 404
+							: disabled
 								? 'No attended Maestro pairing service is available at this endpoint.'
 								: 'The advertised service is currently unavailable.',
 					});

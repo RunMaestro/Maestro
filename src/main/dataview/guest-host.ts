@@ -20,7 +20,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { session } from 'electron';
+import { app, session } from 'electron';
 import { logger } from '../utils/logger';
 import { captureException } from '../utils/sentry';
 import {
@@ -97,9 +97,36 @@ export function hardenDataviewGuestWebPreferences(
 }
 
 /**
+ * In-memory cache of the built `dataview-guest.html` UTF-8 document, keyed by path.
+ * Used only in packaged builds where the asset is immutable (avoids both disk reads
+ * and repeated UTF-8 decoding). In unpackaged dev builds, reads go directly to disk
+ * so rebuilt guests are always picked up immediately without mtime+size staleness.
+ */
+const guestDocumentCache = new Map<string, string>();
+
+/** Clear the cached guest document strings (primarily for tests). */
+export function clearDataviewGuestDocumentCache(): void {
+	guestDocumentCache.clear();
+}
+
+async function readCachedGuestDocument(documentPath: string): Promise<string> {
+	if (app?.isPackaged === true) {
+		const cached = guestDocumentCache.get(documentPath);
+		if (cached !== undefined) {
+			return cached;
+		}
+		const html = await fs.promises.readFile(documentPath, 'utf8');
+		guestDocumentCache.set(documentPath, html);
+		return html;
+	}
+	return fs.promises.readFile(documentPath, 'utf8');
+}
+
+/**
  * Answer one request on the guest scheme: the guest document for exactly the guest URL while DataviewJS is
- * serving, a 404 for anything else. Read from disk on every load, so a rebuilt guest is picked up and a
- * setting turned off since the tag mounted is honored.
+ * serving, a 404 for anything else. Packaged builds cache the decoded UTF-8 string in memory so repeated
+ * `<webview>` loads avoid redundant disk reads and decoding; unpackaged dev builds read directly from disk
+ * so rebuilt guests are picked up immediately while honoring setting changes on every load.
  */
 export async function serveDataviewGuestDocument(
 	request: { url: string },
@@ -112,8 +139,10 @@ export async function serveDataviewGuestDocument(
 	if (!(options.isServing ?? isDataviewJsServing)()) return isolatedGuestNotFound();
 	const documentPath = path.join(options.documentDir, DATAVIEW_GUEST_DOCUMENT_FILE);
 	try {
-		const read = options.readDocument ?? ((file: string) => fs.promises.readFile(file, 'utf8'));
-		return isolatedGuestDocument(await read(documentPath), DATAVIEW_GUEST_CSP);
+		const html = options.readDocument
+			? await options.readDocument(documentPath)
+			: await readCachedGuestDocument(documentPath);
+		return isolatedGuestDocument(html, DATAVIEW_GUEST_CSP);
 	} catch (error) {
 		logger.error(`Could not read the Dataview guest document ${documentPath}`, LOG_CONTEXT, error);
 		void captureException(error, { operation: 'dataview:serveGuestDocument' });

@@ -1,5 +1,5 @@
 /**
- * IPC handlers for agent memory (Claude Code per project, Codex per account).
+ * IPC handlers for agent memory (Claude Code per project, Codex and Hermes per account).
  *
  * Surface consumed by the renderer Memory Viewer. Every channel takes a
  * `MemoryTarget` first; `resolveMemoryLayout` turns it into the store the
@@ -9,15 +9,20 @@
 import { ipcMain } from 'electron';
 import {
 	listMemoryEntries,
-	readMemoryEntry,
+	readMemoryEntryWithVersion,
 	writeMemoryEntry,
+	MemoryWriteConflictError,
 	createMemoryEntry,
 	deleteMemoryEntry,
 	searchMemoryEntries,
 	findOrphanMemories,
 } from '../../memory-manager';
 import { resolveMemoryLayout } from '../../memory-location';
-import type { MemoryTarget } from '../../../shared/agentMemory';
+import type {
+	MemoryReadResponse,
+	MemoryTarget,
+	MemoryWriteResponse,
+} from '../../../shared/agentMemory';
 import { logger } from '../../utils/logger';
 import { redactSecrets } from '../../../shared/redactSecrets';
 
@@ -35,24 +40,46 @@ export function registerMemoryHandlers(): void {
 		}
 	});
 
-	ipcMain.handle('memory:read', async (_event, target: MemoryTarget, filename: string) => {
-		try {
-			const content = await readMemoryEntry(await resolveMemoryLayout(target), filename);
-			return { success: true, content };
-		} catch (error) {
-			const message = redactSecrets(String(error)).text;
-			logger.error(`Failed to read memory: ${message}`, LOG_CONTEXT);
-			return { success: false, error: message };
+	ipcMain.handle(
+		'memory:read',
+		async (_event, target: MemoryTarget, filename: string): Promise<MemoryReadResponse> => {
+			try {
+				const { content, version } = await readMemoryEntryWithVersion(
+					await resolveMemoryLayout(target),
+					filename
+				);
+				return { success: true, content, version };
+			} catch (error) {
+				const message = redactSecrets(String(error)).text;
+				logger.error(`Failed to read memory: ${message}`, LOG_CONTEXT);
+				return { success: false, error: message };
+			}
 		}
-	});
+	);
 
 	ipcMain.handle(
 		'memory:write',
-		async (_event, target: MemoryTarget, filename: string, content: string) => {
+		async (
+			_event,
+			target: MemoryTarget,
+			filename: string,
+			content: string,
+			expectedVersion?: string
+		): Promise<MemoryWriteResponse> => {
 			try {
-				await writeMemoryEntry(await resolveMemoryLayout(target), filename, content);
-				return { success: true };
+				const version = await writeMemoryEntry(
+					await resolveMemoryLayout(target),
+					filename,
+					content,
+					{ expectedVersion }
+				);
+				return { success: true, version };
 			} catch (error) {
+				// The file moved under the viewer: expected, and the viewer says what to do.
+				if (error instanceof MemoryWriteConflictError) {
+					logger.warn(`Refused memory save: ${error.conflict}`, LOG_CONTEXT);
+					return { success: false, error: error.message, conflict: error.conflict };
+				}
 				const message = redactSecrets(String(error)).text;
 				logger.error(`Failed to write memory: ${message}`, LOG_CONTEXT);
 				return { success: false, error: message };

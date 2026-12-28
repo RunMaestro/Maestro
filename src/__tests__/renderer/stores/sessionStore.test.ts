@@ -5,42 +5,54 @@ import {
 	useSessionStore,
 	selectActiveSession,
 	selectSessionById,
+	restorePendingMergedContext,
+	restorePendingProviderHandoff,
+	settleInFlightProviderHandoff,
+	takePendingMergedContext,
+	takePendingProviderHandoff,
+	updateSessionWith,
+	__getInFlightProviderHandoffCountForTests,
 } from '../../../renderer/stores/sessionStore';
-import type { Session, Group, FilePreviewTab } from '../../../renderer/types';
-import { createMockSession, resetStore } from '../../helpers';
+import {
+	addAiTabToUnifiedHistory,
+	closeTab,
+	reopenClosedTab,
+	reopenUnifiedClosedTab,
+	restoreOrphanedTab,
+	settleTabThinkingState,
+} from '../../../renderer/utils/tabHelpers';
+import {
+	snoozeTab,
+	snoozeTabGroup,
+	wakeSnoozedTab,
+	wakeSnoozedTabGroup,
+} from '../../../renderer/utils/snoozeHelpers';
+import type { AITab, Session, Group, FilePreviewTab, TabGroup } from '../../../renderer/types';
+import {
+	createMockAITab,
+	createMockFileTab,
+	createMockGroup as baseCreateMockGroup,
+	createMockSession,
+	resetStore,
+} from '../../helpers';
 
 // ============================================================================
 // Test Helpers
 // ============================================================================
 
-/**
- * Create a minimal mock FilePreviewTab for testing.
- */
 function createMockFilePreviewTab(overrides: Partial<FilePreviewTab> = {}): FilePreviewTab {
-	return {
-		id: overrides.id ?? `file-tab-${Math.random().toString(36).slice(2, 8)}`,
-		path: overrides.path ?? '/test/file.ts',
-		name: overrides.name ?? 'file',
-		extension: overrides.extension ?? '.ts',
-		content: overrides.content ?? 'console.log("test");',
-		scrollTop: overrides.scrollTop ?? 0,
-		searchQuery: overrides.searchQuery ?? '',
-		editMode: overrides.editMode ?? false,
-		editContent: overrides.editContent ?? undefined,
-		createdAt: overrides.createdAt ?? Date.now(),
-		lastModified: overrides.lastModified ?? Date.now(),
-		sshRemoteId: overrides.sshRemoteId,
-		isLoading: overrides.isLoading,
-	};
+	return createMockFileTab({
+		id: `file-tab-${Math.random().toString(36).slice(2, 8)}`,
+		content: 'console.log("test");',
+		...overrides,
+	});
 }
 
 function createMockGroup(overrides: Partial<Group> = {}): Group {
-	return {
-		id: overrides.id ?? `group-${Math.random().toString(36).slice(2, 8)}`,
-		name: overrides.name ?? 'Test Group',
-		emoji: overrides.emoji ?? '📁',
-		collapsed: overrides.collapsed ?? false,
-	};
+	return baseCreateMockGroup({
+		id: `group-${Math.random().toString(36).slice(2, 8)}`,
+		...overrides,
+	});
 }
 
 // ============================================================================
@@ -1531,6 +1543,216 @@ describe('sessionStore', () => {
 
 		it('is available via useSessionStore.getState()', () => {
 			expect(typeof useSessionStore.getState().addLogToTab).toBe('function');
+		});
+	});
+
+	describe('inFlightProviderHandoffs pruning on session removal', () => {
+		it('prunes in-flight provider handoffs when a session is removed via removeSession or setSessions', () => {
+			const makeSessionWithHandoff = (id: string, tabId: string) =>
+				createMockSession({
+					id,
+					toolType: 'codex',
+					aiTabs: [
+						{
+							id: tabId,
+							agentSessionId: null,
+							name: 'Tab',
+							starred: false,
+							logs: [],
+							inputValue: '',
+							stagedImages: [],
+							createdAt: 1,
+							state: 'idle',
+							pendingProviderHandoff: {
+								fromProvider: 'claude-code',
+								toProvider: 'codex',
+								context: 'handoff context',
+							},
+						},
+					],
+					activeTabId: tabId,
+				});
+
+			const s1 = makeSessionWithHandoff('handoff-s1', 't1');
+			const s2 = makeSessionWithHandoff('handoff-s2', 't2');
+			useSessionStore.getState().setSessions([s1, s2]);
+
+			const countBefore = __getInFlightProviderHandoffCountForTests();
+			takePendingProviderHandoff('handoff-s1', 't1', 'codex', 'hello');
+			takePendingProviderHandoff('handoff-s2', 't2', 'codex', 'hello');
+			expect(__getInFlightProviderHandoffCountForTests()).toBe(countBefore + 2);
+
+			// Remove s1 via removeSession
+			useSessionStore.getState().removeSession('handoff-s1');
+			expect(__getInFlightProviderHandoffCountForTests()).toBe(countBefore + 1);
+
+			// Remove s2 via setSessions filter
+			useSessionStore.getState().setSessions((prev) => prev.filter((s) => s.id !== 'handoff-s2'));
+			expect(__getInFlightProviderHandoffCountForTests()).toBe(countBefore);
+		});
+	});
+
+	const handoff = (context: string) => ({
+		pendingProviderHandoff: {
+			fromProvider: 'claude-code' as const,
+			toProvider: 'codex' as const,
+			context,
+		},
+	});
+
+	// Each goes out once, with the tab's next message, and comes back when that turn fails.
+	describe.each<{
+		name: string;
+		waiting: (context: string) => Partial<AITab>;
+		contextIn: (tab: AITab | undefined) => string | undefined;
+		send: () => { prompt: string; fail: () => void };
+	}>([
+		{
+			name: 'a merged context whose turn did not start',
+			waiting: (context) => ({ pendingMergedContext: context }),
+			contextIn: (tab) => tab?.pendingMergedContext,
+			send: () => {
+				const { prompt, mergedContext } = takePendingMergedContext('s1', 't1', 'hello');
+				return { prompt, fail: () => restorePendingMergedContext('s1', 't1', mergedContext) };
+			},
+		},
+		{
+			name: 'a provider handoff whose turn did not start',
+			waiting: handoff,
+			contextIn: (tab) => tab?.pendingProviderHandoff?.context,
+			send: () => {
+				const { prompt, claimed } = takePendingProviderHandoff('s1', 't1', 'codex', 'hello');
+				return { prompt, fail: () => restorePendingProviderHandoff('s1', 't1', claimed) };
+			},
+		},
+		{
+			name: 'a provider handoff whose turn failed',
+			waiting: handoff,
+			contextIn: (tab) => tab?.pendingProviderHandoff?.context,
+			send: () => {
+				const { prompt } = takePendingProviderHandoff('s1', 't1', 'codex', 'hello');
+				return { prompt, fail: () => settleInFlightProviderHandoff('s1', 't1', false) };
+			},
+		},
+	])('$name', ({ waiting, contextIn, send }) => {
+		const tabs = () => [
+			createMockAITab({ id: 't1', state: 'busy', ...waiting('both conversations') }),
+			createMockAITab({ id: 't2' }),
+		];
+		const order = [
+			{ type: 'ai' as const, id: 't1' },
+			{ type: 'ai' as const, id: 't2' },
+		];
+		const group: TabGroup = {
+			id: 'g1',
+			name: 'Group',
+			layout: {
+				kind: 'split',
+				id: 'root',
+				direction: 'row',
+				sizes: [50, 50],
+				children: order.map((tab) => ({ kind: 'leaf' as const, id: `pane-${tab.id}`, tab })),
+			},
+			focusedPaneId: 'pane-t1',
+			createdAt: 1,
+		};
+		const stored = () => useSessionStore.getState().sessions[0];
+		const contextOf = (session: Session, tabId: string) =>
+			contextIn(session.aiTabs.find((tab) => tab.id === tabId));
+
+		/** Send the context with a turn, move the tab while that turn is pending, then fail it. */
+		const failTurn = (whilePending: (session: Session) => Session, session = {}) => {
+			useSessionStore.getState().setSessions([
+				createMockSession({
+					id: 's1',
+					toolType: 'codex',
+					aiTabs: tabs(),
+					activeTabId: 't1',
+					unifiedTabOrder: order,
+					...session,
+				}),
+			]);
+			const { prompt, fail } = send();
+			expect(prompt).toContain('both conversations');
+			expect(contextOf(stored(), 't1')).toBeUndefined();
+			updateSessionWith('s1', whilePending);
+			fail();
+		};
+
+		it('puts it back on an open tab, and on no other', () => {
+			failTurn((session) => session);
+
+			expect(contextOf(stored(), 't1')).toBe('both conversations');
+			expect(contextOf(stored(), 't2')).toBeUndefined();
+		});
+
+		it('keeps a newer context that is already waiting', () => {
+			failTurn((session) => ({
+				...session,
+				aiTabs: session.aiTabs.map((tab) =>
+					tab.id === 't1' ? { ...tab, ...waiting('newer') } : tab
+				),
+			}));
+
+			expect(contextOf(stored(), 't1')).toBe('newer');
+		});
+
+		it.each([
+			['the closed-tab history', (session: Session) => reopenUnifiedClosedTab(session)!],
+			['the older AI-only history', (session: Session) => reopenClosedTab(session)!],
+			['the thinking pill', (session: Session) => restoreOrphanedTab(session, 't1')!],
+		])('is there when a tab closed meanwhile comes back from %s', (name, reopen) => {
+			failTurn((session) => {
+				const { closedTab, session: closed } = closeTab(session, 't1')!;
+				return addAiTabToUnifiedHistory(closed, closedTab.tab, 0);
+			});
+			// The failed turn retires the still-running copy; only the pill needs it.
+			if (name !== 'the thinking pill') {
+				updateSessionWith('s1', (session) => settleTabThinkingState(session, 't1'));
+				expect(stored().orphanedThinkingTabs).toBeUndefined();
+			}
+
+			const reopened = reopen(stored()).session;
+			expect(contextOf(reopened, reopened.activeTabId!)).toBe('both conversations');
+		});
+
+		it('goes out with a message queued on a tab closed since, and with no later one', () => {
+			const session = createMockSession({
+				id: 's1',
+				toolType: 'codex',
+				aiTabs: tabs(),
+				activeTabId: 't1',
+				unifiedTabOrder: order,
+			});
+			const { closedTab, session: closed } = closeTab(session, 't1')!;
+			useSessionStore.getState().setSessions([addAiTabToUnifiedHistory(closed, closedTab.tab, 0)]);
+
+			expect(send().prompt).toContain('both conversations');
+			expect(send().prompt).toBe('hello');
+			const reopened = reopenUnifiedClosedTab(stored())!.session;
+			expect(contextOf(reopened, reopened.activeTabId!)).toBeUndefined();
+		});
+
+		it.each([
+			[
+				'on its own',
+				(session: Session) => snoozeTab(session, 't1', 2)!.session,
+				wakeSnoozedTab,
+				{},
+			],
+			[
+				'in a tiled group',
+				(session: Session) => snoozeTabGroup(session, 'g1', 2)!.session,
+				wakeSnoozedTabGroup,
+				{ tabGroups: [group], unifiedTabOrder: [{ type: 'group' as const, id: 'g1' }] },
+			],
+		])('is there when a tab snoozed meanwhile %s wakes', (_name, snooze, wake, session) => {
+			failTurn(snooze, session);
+			expect(stored().aiTabs.some((tab) => tab.id === 't1')).toBe(false);
+
+			const woken = wake(stored(), stored().snoozedTabs![0].id)!.session;
+			expect(contextOf(woken, 't1')).toBe('both conversations');
+			expect(contextOf(woken, 't2')).toBeUndefined();
 		});
 	});
 });

@@ -13,6 +13,14 @@ import {
 	type MediaOpenRequest,
 } from '../../../renderer/stores/mediaPlaybackStore';
 import { mediaItemId } from '../../../renderer/utils/mediaItems';
+import { isWebDesktop } from '../../../renderer/utils/runtimeContext';
+import { webClientViewSettingStorageKey } from '../../../renderer/utils/clientViewSettings';
+import { installLocalStorageMock } from '../../helpers/mockLocalStorage';
+
+vi.mock('../../../renderer/utils/runtimeContext', () => ({
+	isWebDesktop: vi.fn(() => false),
+	isElectronDesktop: vi.fn(() => true),
+}));
 
 const FLOAT = { top: 40, left: 50, width: 400 };
 
@@ -497,6 +505,24 @@ describe('mediaPlaybackStore', () => {
 			(window as unknown as { maestro: unknown }).maestro = { settings: { set } };
 			initial.setFloatGeometry('audio', FLOAT);
 			expect(set.mock.calls[0][1]).not.toHaveProperty('height');
+		});
+
+		it("keeps a web-desktop browser's geometry in its own localStorage, not the shared settings", () => {
+			installLocalStorageMock();
+			vi.mocked(isWebDesktop).mockReturnValue(true);
+			const set = vi.fn();
+			(window as unknown as { maestro: unknown }).maestro = { settings: { set } };
+			try {
+				initial.setFloatGeometry('video', FLOAT);
+				expect(set).not.toHaveBeenCalled();
+				expect(
+					JSON.parse(
+						localStorage.getItem(webClientViewSettingStorageKey(MEDIA_FLOAT_SETTINGS_KEY))!
+					)
+				).toEqual({ top: FLOAT.top, left: FLOAT.left, widths: { video: FLOAT.width } });
+			} finally {
+				vi.mocked(isWebDesktop).mockReturnValue(false);
+			}
 		});
 
 		it('survives a missing settings bridge', () => {

@@ -22,7 +22,8 @@
  * legitimately shows an empty timeline. Disk persistence is a follow-up.
  */
 
-import type { UsageStats } from './types';
+import { REGEX_BATCH_SESSION, REGEX_SYNOPSIS_SESSION } from '../constants';
+import { GROUP_CHAT_PREFIX, type UsageStats } from './types';
 
 /**
  * Max captures retained per raw session id. Mirrors `MAX_POINTS_PER_SESSION`
@@ -31,13 +32,26 @@ import type { UsageStats } from './types';
  */
 export const MAX_CAPTURES_PER_SESSION = 2000;
 
+/**
+ * Max distinct raw session ids retained in memory (LRU eviction). Prevents
+ * unbounded growth from ephemeral tabs or long-running sessions.
+ */
+export const MAX_TRACKED_SESSIONS = 256;
+
+/**
+ * Slack above `MAX_CAPTURES_PER_SESSION` before slicing the capture array so
+ * steady-state appends amortize trimming instead of O(N) `splice(0, 1)` on
+ * every turn.
+ */
+const CAPTURE_TRIM_SLACK = 256;
+
 /** One raw usage event as main saw it, with a monotonic dedup watermark. */
 export interface UsageCapture {
 	/** Process-wide monotonic sequence number; also stamped onto the live event. */
 	seq: number;
 	/** When main received the event. */
 	timestamp: number;
-	/** The RAW session id (may be `{base}-ai-{tab}`, `{base}-synopsis-{ts}`, ...). */
+	/** The RAW session id (`{base}`, `{base}-ai`, or `{base}-ai-{tab}`). */
 	sessionId: string;
 	/** The unmodified usage payload that went out on `process:usage`. */
 	usageStats: UsageStats;
@@ -64,28 +78,77 @@ interface SessionCaptureLog {
  */
 const logsByRawSessionId = new Map<string, SessionCaptureLog>();
 
+/**
+ * Bounded tombstone set of raw session ids evicted by `MAX_TRACKED_SESSIONS`.
+ * Checked on read so a session whose captures (or one of its tabs) were evicted
+ * reports `trimmed: true` rather than silently appearing untruncated.
+ */
+const MAX_EVICTED_TOMBSTONES = 1024;
+const evictedRawSessionIds = new Set<string>();
+let evictedTombstonesOverflowed = false;
+
 let nextSeq = 1;
+
+/**
+ * True for raw ids whose usage can never become a timeline point. The renderer
+ * replay (`buildContextTimelinePoint`) records interactive runs only and drops
+ * Auto Run batch and synopsis events, and a group-chat process belongs to no
+ * agent. Each of these mints a NEW raw id per run (`{base}-batch-{ts}` is one
+ * per Auto Run task), so keeping them added a map entry per task for the life of
+ * the app, and in a long looping Auto Run their captures filled the merged
+ * window in {@link getUsageCaptures} and pushed out every interactive turn.
+ */
+function isNeverOnTimeline(sessionId: string): boolean {
+	return (
+		sessionId.startsWith(GROUP_CHAT_PREFIX) ||
+		REGEX_BATCH_SESSION.test(sessionId) ||
+		REGEX_SYNOPSIS_SESSION.test(sessionId)
+	);
+}
 
 /**
  * Record one raw usage event.
  *
  * @returns the monotonic `seq` assigned to it, so the caller can stamp the same
  * number onto the outgoing live event and give the renderer an exact dedup key.
+ * Every event gets a seq, including the ones {@link isNeverOnTimeline} keeps out
+ * of the log.
  */
 export function appendUsageCapture(sessionId: string, usageStats: UsageStats): number {
 	const seq = nextSeq++;
-	if (!sessionId) return seq;
+	if (!sessionId || isNeverOnTimeline(sessionId)) return seq;
 
 	let log = logsByRawSessionId.get(sessionId);
-	if (!log) {
-		log = { captures: [], trimmed: false };
+	if (log) {
+		// Refresh LRU recency on hit.
+		logsByRawSessionId.delete(sessionId);
+		logsByRawSessionId.set(sessionId, log);
+	} else {
+		if (logsByRawSessionId.size >= MAX_TRACKED_SESSIONS) {
+			const oldestKey = logsByRawSessionId.keys().next().value;
+			if (oldestKey !== undefined) {
+				const evicted = logsByRawSessionId.get(oldestKey);
+				logsByRawSessionId.delete(oldestKey);
+				if (evicted && evicted.captures.length > 0) {
+					if (evictedRawSessionIds.size >= MAX_EVICTED_TOMBSTONES) {
+						evictedTombstonesOverflowed = true;
+					} else {
+						evictedRawSessionIds.add(oldestKey);
+					}
+				}
+			}
+		}
+		const wasEvicted = evictedRawSessionIds.delete(sessionId);
+		log = { captures: [], trimmed: wasEvicted };
 		logsByRawSessionId.set(sessionId, log);
 	}
 
 	log.captures.push({ seq, timestamp: Date.now(), sessionId, usageStats });
 	if (log.captures.length > MAX_CAPTURES_PER_SESSION) {
-		log.captures.splice(0, log.captures.length - MAX_CAPTURES_PER_SESSION);
 		log.trimmed = true;
+		if (log.captures.length >= MAX_CAPTURES_PER_SESSION + CAPTURE_TRIM_SLACK) {
+			log.captures = log.captures.slice(log.captures.length - MAX_CAPTURES_PER_SESSION);
+		}
 	}
 
 	return seq;
@@ -107,11 +170,19 @@ export function getUsageCaptures(baseSessionId: string): UsageCaptureQueryResult
 	if (!baseSessionId) return { captures: [], trimmed: false };
 
 	let captures: UsageCapture[] = [];
-	let trimmed = false;
+	let trimmed = evictedTombstonesOverflowed;
 	for (const [rawId, log] of logsByRawSessionId) {
 		if (!belongsToBaseSession(rawId, baseSessionId)) continue;
 		captures = captures.concat(log.captures);
 		trimmed = trimmed || log.trimmed;
+	}
+	if (!trimmed) {
+		for (const evictedRawId of evictedRawSessionIds) {
+			if (belongsToBaseSession(evictedRawId, baseSessionId)) {
+				trimmed = true;
+				break;
+			}
+		}
 	}
 
 	captures.sort((a, b) => a.seq - b.seq);
@@ -133,10 +204,28 @@ export function removeSessionCaptures(baseSessionId: string): void {
 			logsByRawSessionId.delete(rawId);
 		}
 	}
+	for (const evictedRawId of [...evictedRawSessionIds]) {
+		if (belongsToBaseSession(evictedRawId, baseSessionId)) {
+			evictedRawSessionIds.delete(evictedRawId);
+		}
+	}
+}
+
+/** Drop captures for a closed AI tab (`${agentId}-ai-${tabId}`) and any derived keys. */
+export function removeTabCaptures(agentId: string, tabId: string): void {
+	if (!agentId || !tabId) return;
+	const tabPrefix = `${agentId}-ai-${tabId}`;
+	for (const rawId of [...logsByRawSessionId.keys()]) {
+		if (rawId === tabPrefix || rawId.startsWith(`${tabPrefix}-`)) {
+			logsByRawSessionId.delete(rawId);
+		}
+	}
 }
 
 /** Test-only reset of the module-level log and seq counter. */
 export function __resetUsageCaptureLogForTests(): void {
 	logsByRawSessionId.clear();
+	evictedRawSessionIds.clear();
+	evictedTombstonesOverflowed = false;
 	nextSeq = 1;
 }

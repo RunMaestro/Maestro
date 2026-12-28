@@ -14,7 +14,10 @@
  */
 
 import { HEADLESS_GROUP_CHAT_NO_QUEUE_DETAIL } from '../../groupChatSteering';
-import { isGroupChatWorkflowAction } from '../../group-chat-workflow-types';
+import {
+	GROUP_CHAT_WORKFLOW_ACTION_ERROR,
+	isGroupChatWorkflowAction,
+} from '../../group-chat-workflow-types';
 import type { AgentRecord } from '../store/records';
 import {
 	parseWireAgentName,
@@ -22,10 +25,18 @@ import {
 	parseWireHandoffAnswer,
 	parseWireTranscript,
 } from '../../crossAgentTypes';
+import { parseChatShellCommandRequest } from '../../chatShellCommands';
+import { parseWireAgentRun } from '../client/agent-run';
 import { parseProcessId } from '../client/bridge-frames';
 import { parseClosedTabCommandRequest } from '../../closedTabCommands';
+import {
+	MESSAGE_DELETE_COMMAND,
+	MESSAGE_DELETE_RESULT,
+	parseMessageDeleteRequest,
+} from '../../messageDeletion';
+import { normalizeMessagePins } from '../../messagePins';
 import { parseSteeringCommandRequest } from '../../autoRunSteeringCommands';
-import type { ThinkingMode, UsageStats } from '../../types';
+import type { TaskSelectionMode, ThinkingMode, UsageStats } from '../../types';
 import type {
 	AgentCreateInput,
 	AgentImportInput,
@@ -52,9 +63,14 @@ import {
 	groupChatToWire,
 	queuedTurnsToWire,
 	withLiveTabState,
+	type PianolaDrivesLookup,
+	type RetryingTabsLookup,
 	type Frame,
 	type LiveTabsLookup,
 } from './server-frames';
+import { isHarnessControlMode } from '../providers/native-control';
+import { isCodexCyberAccessProgram } from '../../codexCyberAccess';
+import { AGENT_RUN_SETTINGS } from '../agents/run-settings';
 
 /** An agent record as a reply carries it: with its live tab state, when the host knows it. */
 type LiveAgent = (agent: AgentRecord) => AgentRecord;
@@ -115,6 +131,7 @@ export function agentPatchFromConfig(config: Record<string, unknown>): AgentPatc
 	take('customPath', 'customPath');
 	take('customArgs', 'customArgs');
 	take('customEnvVars', 'env');
+	if ('customEnvVars' in config) take('customEnvVarsKeep', 'envKeep');
 	take('nudgeMessage', 'nudgeMessage');
 	take('newSessionMessage', 'newSessionMessage');
 	take('bookmarked', 'bookmarked');
@@ -125,6 +142,8 @@ export function agentPatchFromConfig(config: Record<string, unknown>): AgentPatc
 	// Passed as sent: `applyAgentConfigPatch` is what refuses a transport it does not know.
 	take('codexTransport', 'codexTransport');
 	take('harnessControlMode', 'harnessControlMode');
+	take('sessionKind', 'sessionKind');
+	for (const key of AGENT_RUN_SETTINGS) take(key, key);
 	return patch as AgentPatch;
 }
 
@@ -138,10 +157,12 @@ export function tabPatchFromConfig(config: Record<string, unknown>): TabPatch {
 	take('showThinking', 'thinking');
 	take('customModel', 'model');
 	take('customEffort', 'effort');
+	take('cyberAccessProgram', 'cyberAccessProgram');
 	take('saveToHistory', 'saveToHistory');
 	take('enterToSend', 'enterToSend');
 	take('agentSessionId', 'agentSessionId');
 	take('pendingMergedContext', 'mergedContext');
+	take('pinnedMessages', 'pinnedMessages');
 	return patch as TabPatch;
 }
 
@@ -382,6 +403,12 @@ function agentInputFromMessage(message: Request): Omit<AgentCreateInput, 'ssh'> 
 		...(str(message.newSessionMessage)
 			? { newSessionMessage: str(message.newSessionMessage) }
 			: {}),
+		...(message.sessionKind === 'agent' || message.sessionKind === 'conversation'
+			? { sessionKind: message.sessionKind }
+			: {}),
+		...(isHarnessControlMode(message.harnessControlMode)
+			? { harnessControlMode: message.harnessControlMode }
+			: {}),
 	};
 }
 
@@ -398,6 +425,9 @@ function importTabFromWire(entry: unknown): AgentImportTab | undefined {
 			? { name: tab.name as string | null }
 			: {}),
 		...(bool(tab.starred) !== undefined ? { starred: bool(tab.starred) } : {}),
+		...(Array.isArray(tab.pinnedMessages)
+			? { pinnedMessages: normalizeMessagePins(tab.pinnedMessages) }
+			: {}),
 		...(str(tab.agentSessionId) ? { agentSessionId: str(tab.agentSessionId) } : {}),
 		...(num(tab.createdAt) !== undefined ? { createdAt: num(tab.createdAt) } : {}),
 		...(bool(tab.saveToHistory) !== undefined ? { saveToHistory: bool(tab.saveToHistory) } : {}),
@@ -405,6 +435,9 @@ function importTabFromWire(entry: unknown): AgentImportTab | undefined {
 		...(bool(tab.readOnlyMode) !== undefined ? { readOnlyMode: bool(tab.readOnlyMode) } : {}),
 		...(str(tab.customModel) ? { model: str(tab.customModel) } : {}),
 		...(str(tab.customEffort) ? { effort: str(tab.customEffort) } : {}),
+		...(isCodexCyberAccessProgram(tab.cyberAccessProgram)
+			? { cyberAccessProgram: tab.cyberAccessProgram }
+			: {}),
 		...(obj(tab.usageStats) ? { usageStats: obj(tab.usageStats) as unknown as UsageStats } : {}),
 	};
 }
@@ -423,6 +456,7 @@ function importQueueItemFromWire(entry: unknown): AgentImportQueuedMessage | und
 		...(images ? { images } : {}),
 		...(item.held === true ? { held: true } : {}),
 		...(overrides ? { overrides } : {}),
+		...originHostOf(item),
 	};
 }
 
@@ -486,6 +520,8 @@ async function projectSessions(client: MaestroClient, live: LiveAgent): Promise<
 				...(typeof agent.inputMode === 'string' ? { inputMode: agent.inputMode } : {}),
 				...(agent.cwd ? { cwd: agent.cwd } : {}),
 				groupId: agent.groupId ?? null,
+				parentSessionId: agent.parentSessionId ?? null,
+				worktreeBranch: agent.worktreeBranch ?? null,
 				...(agent.bookmarked !== undefined ? { bookmarked: agent.bookmarked } : {}),
 				...(typeof agent.activeTabId === 'string' ? { activeTabId: agent.activeTabId } : {}),
 				// A list that failed says nothing about the tabs: send none, so a client keeps the tabs
@@ -504,6 +540,9 @@ async function projectSessions(client: MaestroClient, live: LiveAgent): Promise<
 								...(tab.hasUnread !== undefined ? { hasUnread: tab.hasUnread } : {}),
 								...(tab.usageStats !== undefined ? { usageStats: tab.usageStats } : {}),
 								...(tab.createdAt !== undefined ? { createdAt: tab.createdAt } : {}),
+								// The list holds only tabs with a chip: a consult a client drew hidden is
+								// shown once this host reveals it.
+								hidden: tab.hidden === true,
 							})),
 						}
 					: {}),
@@ -548,6 +587,10 @@ export type RequestHandler = (message: Request) => Promise<Frame | undefined>;
 export interface RequestHandlerOptions {
 	/** The runtime's live tab state, laid over every agent record a reply carries. */
 	liveTabs?: LiveTabsLookup;
+	/** The tabs whose failed turn the runtime retries, laid over them the same way. */
+	retryingTabs?: RetryingTabsLookup;
+	/** Whether this headless host drives finished Pianola turns for an agent. */
+	pianolaDrives?: PianolaDrivesLookup;
 }
 
 /** Answer the desktop bridge's typed messages with `client`. */
@@ -556,9 +599,10 @@ export function createRequestHandler(
 	options: RequestHandlerOptions = {}
 ): RequestHandler {
 	const sessionId = (message: Request): string => str(message.sessionId) ?? '';
-	const { liveTabs } = options;
+	const { liveTabs, retryingTabs, pianolaDrives } = options;
 	const live: LiveAgent = liveTabs
-		? (agent) => withLiveTabState(agent, liveTabs(agent.id))
+		? (agent) =>
+				withLiveTabState(agent, liveTabs(agent.id), retryingTabs?.(agent.id), pianolaDrives)
 		: (agent) => agent;
 
 	return async (message) => {
@@ -606,6 +650,7 @@ export function createRequestHandler(
 					sessionId: value.agentId,
 					queued: value.queued,
 					...(value.notices ? { notices: value.notices } : {}),
+					...(value.refusedQueue ? { refusedQueue: value.refusedQueue } : {}),
 				}));
 			}
 			case 'rename_session':
@@ -722,6 +767,38 @@ export function createRequestHandler(
 						bool(message.starred) ?? false
 					)
 				);
+			// A message's Delete, from a Federation client or `maestro-cli tab delete-message`.
+			case MESSAGE_DELETE_COMMAND: {
+				const parsed = parseMessageDeleteRequest(message);
+				if (!parsed.ok) return refusal(MESSAGE_DELETE_RESULT, parsed.error);
+				if (!client.tabs.deleteMessage) {
+					return refusal(MESSAGE_DELETE_RESULT, 'This host cannot delete a message.');
+				}
+				const { sessionId: agentId, tabId, messageId } = parsed.request;
+				return outcome(
+					MESSAGE_DELETE_RESULT,
+					await client.tabs.deleteMessage(agentId, tabId, messageId),
+					(value) => ({ sessionId: agentId, tabId, removedIds: value.removedIds })
+				);
+			}
+
+			// Command mode (`!`): a hosted agent's, and `maestro-cli dispatch --shell` / `shell`.
+			case 'chat_shell_command': {
+				const type = 'chat_shell_command_result';
+				const parsed = parseChatShellCommandRequest(message);
+				if (!parsed.ok) return refusal(type, parsed.error);
+				if (!client.tabs.shellCommand) {
+					return refusal(type, 'This host cannot run a shell command.');
+				}
+				const { sessionId: agentId, ...request } = parsed.request;
+				const answered = await client.tabs.shellCommand(agentId, request);
+				if (answered.ok) return { type, success: true, run: answered.value };
+				const missing = request.action === 'run' ? 'TAB_NOT_FOUND' : 'RUN_NOT_FOUND';
+				const code = { 'not-found': missing, rejected: 'DISPATCH_REFUSED' }[
+					answered.error.code as string
+				];
+				return refusal(type, errorText(answered), code ? { code } : {});
+			}
 
 			// -- turns ------------------------------------------------------
 			// The three ways `maestro-cli dispatch` hands over a prompt. Each replies with the type
@@ -746,6 +823,9 @@ export function createRequestHandler(
 					...turnOverridesOf(message),
 					// Queue Held (`dispatch --queue --held`): queued paused, even on an idle agent.
 					...(message.held === true ? { held: true } : {}),
+					...(typeof message.expectedLastMessageId === 'string' && message.expectedLastMessageId
+						? { expectedLastMessageId: message.expectedLastMessageId }
+						: {}),
 					...turnAgentTextOf(message),
 				});
 				if (!result.ok) return sendFailure(type, agentId, target.tabId, result);
@@ -833,18 +913,6 @@ export function createRequestHandler(
 					await client.history.remove(sessionId(message), str(message.entryId) ?? ''),
 					(value) => ({ removed: value.removed })
 				);
-			case 'update_history_entry': {
-				const validated = bool(message.validated);
-				return outcome(
-					'update_history_entry_result',
-					await client.history.update(
-						sessionId(message),
-						str(message.entryId) ?? '',
-						validated !== undefined ? { validated } : {}
-					),
-					(value) => ({ updated: value.updated })
-				);
-			}
 			// What this host does beyond the base protocol; an older host echoes the request.
 			case 'host_capabilities':
 				return {
@@ -854,6 +922,18 @@ export function createRequestHandler(
 				};
 			case 'list_queue': {
 				const agentId = sessionId(message);
+				if (!agentId) {
+					const listed = await client.agents.list();
+					if (!listed.ok) return refusal('list_queue_result', errorText(listed), { queues: [] });
+					const queues: Frame[] = [];
+					for (const agent of listed.value) {
+						const result = await client.turns.queue.list(agent.id);
+						if (result.ok && result.value.length > 0) {
+							queues.push({ sessionId: agent.id, items: queuedTurnsToWire(result.value) });
+						}
+					}
+					return { type: 'list_queue_result', success: true, queues };
+				}
 				const result = await client.turns.queue.list(agentId);
 				return outcome('list_queue_result', result, (items) => ({
 					queues: [{ sessionId: agentId, items: queuedTurnsToWire(items) }],
@@ -975,6 +1055,17 @@ export function createRequestHandler(
 						...(str(message.model) ? { model: str(message.model) } : {}),
 						...(str(message.effort) ? { effort: str(message.effort) } : {}),
 						...(message.ignoreModelHints === true ? { ignoreModelHints: true } : {}),
+						// Passed as sent: the launch check refuses a mode or a count it does not know.
+						...(message.taskSelectionMode !== undefined
+							? { taskSelectionMode: message.taskSelectionMode as TaskSelectionMode }
+							: {}),
+						...(message.autoResumeOnError === false ? { autoResumeOnError: false } : {}),
+						...(message.autoResumeAfterMin !== undefined
+							? { autoResumeAfterMin: message.autoResumeAfterMin as number }
+							: {}),
+						...(message.maxAutoResumes !== undefined
+							? { maxAutoResumes: message.maxAutoResumes as number }
+							: {}),
 					})
 				);
 			}
@@ -984,6 +1075,10 @@ export function createRequestHandler(
 					...(str(message.exitCriteria) ? { exitCriteria: str(message.exitCriteria) } : {}),
 					...(message.maxIterations === null || num(message.maxIterations) !== undefined
 						? { maxIterations: message.maxIterations as number | null }
+						: {}),
+					// Checked by the launch rule (`validateGoalRunLaunch`) the runtime applies.
+					...(num(message.persistHours) !== undefined
+						? { persistHours: message.persistHours as number }
 						: {}),
 					...(str(message.model) ? { model: str(message.model) } : {}),
 					...(str(message.effort) ? { effort: str(message.effort) } : {}),
@@ -1088,11 +1183,11 @@ export function createRequestHandler(
 			case 'group_chat_workflow': {
 				const action = message.action ?? 'show';
 				if (!isGroupChatWorkflowAction(action)) {
-					return refusal('group_chat_workflow_result', 'action must be show, approve, or cancel');
+					return refusal('group_chat_workflow_result', GROUP_CHAT_WORKFLOW_ACTION_ERROR);
 				}
 				return outcome(
 					'group_chat_workflow_result',
-					await client.groupChats.workflow(str(message.chatId) ?? '', action),
+					await client.groupChats.workflow(str(message.chatId) ?? '', action, message.edit),
 					(run) => ({ run, action })
 				);
 			}
@@ -1105,6 +1200,8 @@ export function createRequestHandler(
 				const fromAgentName = parseWireAgentName(message.fromAgentName);
 				const handoffAnswer = parseWireHandoffAnswer(message.handoffAnswer);
 				const askerKey = parseWireAskerKey(message.askerKey);
+				const agentRun = parseWireAgentRun(message.agentRun);
+				if (agentRun && !agentRun.ok) return refusal('cross_agent_ask_result', agentRun.error);
 				const result = await client.consults.ask({
 					targetAgentId: sessionId(message),
 					question: typeof message.question === 'string' ? message.question : '',
@@ -1118,13 +1215,18 @@ export function createRequestHandler(
 					...(handoffAnswer !== undefined ? { handoffAnswer } : {}),
 					...(message.sideQuestion === true ? { sideQuestion: true } : {}),
 					...(str(message.targetTabId) ? { targetTabId: str(message.targetTabId) } : {}),
+					...(agentRun ? { agentRun: agentRun.request } : {}),
 				});
 				if (result.ok) {
+					const { agentName, agentSessionId, usage, shell } = result.value;
 					return {
 						type: 'cross_agent_ask_result',
 						success: true,
 						answer: result.value.answer,
-						...(result.value.agentName ? { targetAgentName: result.value.agentName } : {}),
+						...(agentName ? { targetAgentName: agentName } : {}),
+						...(agentSessionId ? { agentSessionId } : {}),
+						...(usage ? { usage } : {}),
+						...(shell ? { shell } : {}),
 					};
 				}
 				// A consult the caller's Stop ended is not the target failing to answer.
@@ -1134,6 +1236,7 @@ export function createRequestHandler(
 					type: 'cross_agent_ask_result',
 					success: false,
 					error: errorText(result),
+					...(agentRun ? { errorCode: result.error.code } : {}),
 					...(stopped ? { canceled: true } : {}),
 				};
 			}
@@ -1160,6 +1263,9 @@ export function createRequestHandler(
 					'closed_tab_command_result',
 					await client.tabs.reopen(request.sessionId, {
 						...(request.tabId ? { tabId: request.tabId } : { index: request.index ?? 0 }),
+						...(request.expectedNativeSessionBinding
+							? { expectedNativeSessionBinding: request.expectedNativeSessionBinding }
+							: {}),
 					}),
 					(reopened) => ({
 						tabId: reopened.tabId,

@@ -25,6 +25,24 @@ export type GetBroadcastWindows = () =>
 	| ReadonlyArray<BrowserWindow | null | undefined>;
 
 /**
+ * Optional filter deciding whether a BrowserWindow should receive a broadcast
+ * on `channel`. Installed once at startup so offscreen host browser pages and
+ * non-app feature windows (Quick Chat, Cadenza HUD, Floating Widgets) do not
+ * receive high-volume app-only broadcasts they never listen to.
+ */
+export type SafeSendRecipientFilter = (win: BrowserWindow, channel: string) => boolean;
+
+let recipientFilter: SafeSendRecipientFilter | null = null;
+
+/**
+ * Register a process-wide filter applied by every `createSafeSend` broadcast.
+ * Pass `null` to clear (used in unit tests).
+ */
+export function setSafeSendRecipientFilter(filter: SafeSendRecipientFilter | null): void {
+	recipientFilter = filter;
+}
+
+/**
  * Creates a safeSend function with the provided window enumerator.
  * This allows dependency injection of the window references.
  *
@@ -65,9 +83,10 @@ export function createSafeSend(getWindows: GetBroadcastWindows) {
 			? target
 			: [target];
 
+		const filter = recipientFilter;
 		for (const win of windows) {
 			try {
-				if (isWebContentsAvailable(win)) {
+				if (isWebContentsAvailable(win) && (!filter || filter(win, channel))) {
 					win.webContents.send(channel, ...args);
 				}
 			} catch (error) {
@@ -124,11 +143,22 @@ export function sendToInvoker(event: InvokerEvent, channel: string, ...args: unk
  * Check if a BrowserWindow's webContents is available for IPC.
  * This is useful for inline checks when safeSend cannot be used.
  *
+ * A crashed renderer counts as unavailable. Its WebContents is not destroyed,
+ * so `send()` succeeds and the message is silently lost; a request that waits
+ * for a reply then sits out its whole timeout and fails with a misleading
+ * "did not answer" error. A window whose renderer died and never came back
+ * (the crash-loop give-up in `window-crash-handlers.ts`) looked healthy to every
+ * caller this way.
+ *
  * @param win - The BrowserWindow to check (can be null or undefined)
  * @returns true if the window and webContents are available for sending messages
  */
 export function isWebContentsAvailable(
 	win: BrowserWindow | null | undefined
 ): win is BrowserWindow {
-	return !!(win && !win.isDestroyed() && win.webContents && !win.webContents.isDestroyed());
+	if (!win || win.isDestroyed()) return false;
+	const contents = win.webContents;
+	// `isCrashed?.()`: many callers are exercised against partial WebContents
+	// doubles that predate this check; a real WebContents always has it.
+	return !!contents && !contents.isDestroyed() && !contents.isCrashed?.();
 }

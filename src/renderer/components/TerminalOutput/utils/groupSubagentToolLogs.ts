@@ -48,12 +48,143 @@ export const parentLogIdFor = (parentToolUseId: string): string => `tool-${paren
  *
  * Pure + exported so the grouping is unit-testable independent of the component.
  */
-export function groupSubagentToolLogs(logs: LogEntry[]): SubagentToolGrouping {
+const EMPTY_CHILDREN_MAP = new Map<string, LogEntry[]>();
+
+interface SubagentGroupCacheEntry {
+	input: LogEntry[];
+	inputLength: number;
+	firstEntry: LogEntry;
+	lastEntry: LogEntry;
+	hasSubagent: boolean;
+	result: SubagentToolGrouping;
+}
+
+/**
+ * Caller-owned incremental cache passed to `groupSubagentToolLogs` by a
+ * mounted transcript view (e.g. `TerminalOutput`). Avoids strongly retaining
+ * closed transcripts at module scope.
+ */
+export interface SubagentToolLogsCache {
+	last: SubagentGroupCacheEntry | null;
+}
+
+export function createSubagentToolLogsCache(): SubagentToolLogsCache {
+	return { last: null };
+}
+
+const exactCache = new WeakMap<LogEntry[], SubagentGroupCacheEntry>();
+
+function prefixMatches(logs: LogEntry[], prevInput: LogEntry[], prefixLen: number): boolean {
+	if (prefixLen === 0) return true;
+	if (logs[prefixLen - 1] !== prevInput[prefixLen - 1]) return false;
+	if (logs[0] !== prevInput[0]) return false;
+	for (let i = 1; i < prefixLen - 1; i++) {
+		if (logs[i] !== prevInput[i]) return false;
+	}
+	return true;
+}
+
+function isSubagentOrTool(log: LogEntry): boolean {
+	return log.source === 'tool' || Boolean(log.metadata?.parentToolUseId);
+}
+
+function recordCache(
+	logs: LogEntry[],
+	hasSubagent: boolean,
+	result: SubagentToolGrouping,
+	cache: SubagentToolLogsCache | undefined
+): void {
+	const entry: SubagentGroupCacheEntry = {
+		input: logs,
+		inputLength: logs.length,
+		firstEntry: logs[0],
+		lastEntry: logs[logs.length - 1],
+		hasSubagent,
+		result,
+	};
+	exactCache.set(logs, entry);
+	if (cache) {
+		cache.last = entry;
+	}
+}
+
+export function groupSubagentToolLogs(
+	logs: LogEntry[],
+	cache?: SubagentToolLogsCache
+): SubagentToolGrouping {
+	const len = logs.length;
+	if (len === 0) {
+		if (cache) cache.last = null;
+		return { logs, childrenByParentId: EMPTY_CHILDREN_MAP };
+	}
+
+	const exact = exactCache.get(logs);
+	if (
+		exact &&
+		exact.inputLength === len &&
+		exact.firstEntry === logs[0] &&
+		exact.lastEntry === logs[len - 1]
+	) {
+		if (cache) cache.last = exact;
+		return exact.result;
+	}
+
+	// Incremental fast path for tail streaming updates that do not add or mutate
+	// tool/subagent entries: preserves `childrenByParentId` Map and child array
+	// references so parent tool LogItems keep React.memo intact during streaming.
+	const slot = cache?.last ?? null;
+	if (slot) {
+		const prevInput = slot.input;
+		if (prevInput.length !== slot.inputLength) {
+			cache!.last = null;
+		} else if (len === slot.inputLength) {
+			const canMatchSingle = len !== 1 || logs[0].id === slot.firstEntry.id;
+			if (canMatchSingle && prefixMatches(logs, prevInput, len - 1)) {
+				if (logs[len - 1] === slot.lastEntry) {
+					exactCache.set(logs, slot);
+					return slot.result;
+				}
+				if (!isSubagentOrTool(slot.lastEntry) && !isSubagentOrTool(logs[len - 1])) {
+					const nextLogs = slot.hasSubagent
+						? [...slot.result.logs.slice(0, -1), logs[len - 1]]
+						: logs;
+					const nextResult: SubagentToolGrouping = {
+						logs: nextLogs,
+						childrenByParentId: slot.result.childrenByParentId,
+					};
+					recordCache(logs, slot.hasSubagent, nextResult, cache);
+					return nextResult;
+				}
+			}
+		} else if (len > slot.inputLength && prefixMatches(logs, prevInput, slot.inputLength)) {
+			let tailHasSubagentOrTool = false;
+			for (let i = slot.inputLength; i < len; i++) {
+				if (isSubagentOrTool(logs[i])) {
+					tailHasSubagentOrTool = true;
+					break;
+				}
+			}
+			if (!tailHasSubagentOrTool) {
+				const nextLogs = slot.hasSubagent
+					? slot.result.logs.concat(logs.slice(slot.inputLength))
+					: logs;
+				const nextResult: SubagentToolGrouping = {
+					logs: nextLogs,
+					childrenByParentId: slot.result.childrenByParentId,
+				};
+				recordCache(logs, slot.hasSubagent, nextResult, cache);
+				return nextResult;
+			}
+		}
+	}
+
 	// Fast path: no subagent activity in this transcript (the common case for
 	// every non-claude agent), so skip the second pass and the allocations.
 	const hasSubagentEntry = logs.some((log) => log.metadata?.parentToolUseId);
 	if (!hasSubagentEntry) {
-		return { logs, childrenByParentId: new Map() };
+		const result: SubagentToolGrouping = { logs, childrenByParentId: EMPTY_CHILDREN_MAP };
+		recordCache(logs, false, result, cache);
+		return result;
 	}
 
 	const toolLogIds = new Set<string>();
@@ -95,5 +226,7 @@ export function groupSubagentToolLogs(logs: LogEntry[]): SubagentToolGrouping {
 		result.push(log);
 	}
 
-	return { logs: result, childrenByParentId };
+	const grouping: SubagentToolGrouping = { logs: result, childrenByParentId };
+	recordCache(logs, true, grouping, cache);
+	return grouping;
 }

@@ -6,158 +6,28 @@
  * then send an @mention consult and verify the answer lands inline with no tab changes
  * on the consulted agent.
  */
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { fileURLToPath } from 'node:url';
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-
-import { CAPTURED_RECORDINGS } from '../main/process-manager/recordings/captured';
-import {
-	FAKE_AGENT_PATH,
-	fakeTurnFromRecording,
-	writeFakeTurn,
-} from '../shared/maestro-lib/run/fakeAgent';
-import { DEFAULT_TAB_DEFAULTS } from '../../shared/maestro-lib/agents/rules';
 import { buildRemoteAskerKey } from '../../shared/crossAgentTypes';
 import type { ClientResult } from '../../shared/maestro-lib/client/types';
-import { runAgentTurn } from '../../shared/maestro-lib/turns/run-agent-turn';
 import {
-	createMaestroRuntime,
-	type MaestroRuntime,
-	type RuntimeDeps,
-} from '../../shared/maestro-lib/runtime';
-import type { WatchDirectory } from '../../shared/maestro-lib/runtime/settings-watch';
-
-const T0 = Date.parse('2026-10-04T12:00:00Z');
-const BUNDLED_PROMPTS = path.resolve(__dirname, '../../shared/prompts');
-
-function value<T>(result: ClientResult<T>): T {
-	if (!result.ok) throw new Error(`expected ok, got ${result.error.code}: ${result.error.message}`);
-	return result.value;
-}
+	createHeadlessHarness,
+	unwrapClientResult as value,
+	watchTab,
+} from './headlessTestHarness';
 
 describe('M4 end-to-end: headless group chat and consults', () => {
-	let dir: string;
-	let work: string;
-	let recordings: Record<string, string>;
-
-	const watchDirectory: WatchDirectory = () => ({ close: () => undefined });
-
-	const fakeProvider: RuntimeDeps['turns']['runAgentTurn'] = (turn, options) => {
-		return runAgentTurn(
-			{
-				...turn,
-				launch: {
-					...turn.launch,
-					command: process.execPath,
-					args: [FAKE_AGENT_PATH, ...turn.launch.args],
-					sessionCustomEnvVars: {
-						...turn.launch.sessionCustomEnvVars,
-						FAKE_AGENT_RECORDING: recordings[turn.provider.id],
-					},
-				},
-			},
-			{ ...options, stopGraceMs: 200 }
-		);
-	};
-
-	function deps(): Partial<RuntimeDeps> {
-		let id = 0;
-		let now = 1_000;
-		return {
-			pid: 100,
-			now: () => T0,
-			bootTime: () => T0 - 3_600_000,
-			isPidAlive: (pid) => pid === 100,
-			hostname: () => 'testhost',
-			rules: { newId: () => `id-${++id}`, now: () => ++now, random: () => 0 },
-			checkCwd: () => null,
-			readTabDefaults: async () => DEFAULT_TAB_DEFAULTS,
-			watchDirectory,
-			probeBinary: async () => ({ exists: true, path: '/fake/bin/claude' }),
-			turns: { runAgentTurn: fakeProvider },
-		};
-	}
-
-	const seedAgent = (id: string, name: string, extra: Record<string, unknown> = {}) => ({
-		id,
-		name,
-		toolType: 'claude-code',
-		cwd: work,
-		projectRoot: work,
-		aiTabs: [{ id: `t-${id}-1`, agentSessionId: null, name: null, logs: [] }],
-		activeTabId: `t-${id}-1`,
-		unifiedTabOrder: [{ type: 'ai', id: `t-${id}-1` }],
-		...extra,
+	const harness = createHeadlessHarness({
+		prefix: 'maestro-m4',
+		createPlaybooksDir: true,
 	});
 
-	async function startRuntime(sessions: unknown[] = []): Promise<MaestroRuntime> {
-		const activeId =
-			Array.isArray(sessions) && sessions.length > 0 ? (sessions[0] as any).id : 'a1';
-		fs.writeFileSync(
-			path.join(dir, 'maestro-sessions.json'),
-			JSON.stringify({ sessions, activeSessionId: activeId }, null, '\t')
-		);
-		const started = await createMaestroRuntime({
-			dataDir: dir,
-			mode: 'tui',
-			deps: deps(),
-			turns: { bundledPromptsDir: BUNDLED_PROMPTS },
-		});
-		if (!started.ok) throw new Error(`refused: ${started.refusal.message}`);
-		return started.runtime;
-	}
+	const seedAgent = (id: string, name: string, extra: Record<string, unknown> = {}) =>
+		harness.seedAgent({ id, name, tabIds: [`t-${id}-1`], extra });
 
-	function watchTab(runtime: MaestroRuntime, agentId: string, tabId: string) {
-		const events: any[] = [];
-		const waiting: Array<{ resolve: () => void }> = [];
-		runtime.turns.subscribe(agentId, tabId, (event) => {
-			events.push(event);
-			if (event.kind === 'outcome') {
-				for (const waiter of waiting.splice(0)) waiter.resolve();
-			}
-		});
-		return {
-			events,
-			kinds: () => events.map((event) => event.kind),
-			outcome: (ms = 8_000) =>
-				new Promise<void>((resolve, reject) => {
-					if (events.some((e) => e.kind === 'outcome')) return resolve();
-					const timer = setTimeout(
-						() => reject(new Error(`no outcome; saw ${events.map((e) => e.kind)}`)),
-						ms
-					);
-					waiting.push({
-						resolve: () => {
-							clearTimeout(timer);
-							resolve();
-						},
-					});
-				}),
-		};
-	}
+	const startRuntime = (sessions: unknown[] = []) => harness.startRuntime(sessions);
 
-	beforeEach(() => {
-		dir = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-m4-'));
-		work = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-m4-work-'));
-		recordings = {
-			'claude-code': writeFakeTurn(
-				work,
-				fakeTurnFromRecording(CAPTURED_RECORDINGS['captured-claude-code-normal'])
-			),
-		};
-
-		// Create playbooks folder
-		fs.mkdirSync(path.join(work, '.maestro', 'playbooks'), { recursive: true });
-	});
-
-	afterEach(async () => {
-		fs.rmSync(dir, { recursive: true, force: true });
-		fs.rmSync(work, { recursive: true, force: true });
-	});
+	beforeEach(() => harness.setup());
+	afterEach(() => harness.cleanup());
 
 	it('group chat API is available on the runtime', async () => {
 		// Create three agents
@@ -270,7 +140,7 @@ describe('M4 end-to-end: headless group chat and consults', () => {
 		} finally {
 			await runtime.connection.close();
 		}
-		const stored = JSON.parse(fs.readFileSync(path.join(dir, 'maestro-sessions.json'), 'utf8'));
+		const stored = harness.readStoredSessions();
 		const responder = stored.sessions.find((s: { id: string }) => s.id === 'responder');
 		const consultTabs = responder.aiTabs.filter(
 			(tab: { consultOrigin?: unknown }) => tab.consultOrigin
@@ -329,7 +199,7 @@ describe('M4 end-to-end: headless group chat and consults', () => {
 		}
 		expect(result?.ok).toBe(false);
 		if (result && !result.ok) expect(result.error.message).toMatch(/was stopped/);
-		const stored = JSON.parse(fs.readFileSync(path.join(dir, 'maestro-sessions.json'), 'utf8'));
+		const stored = harness.readStoredSessions();
 		const responder = stored.sessions.find((s: { id: string }) => s.id === 'responder');
 		const consultTab = responder.aiTabs.find(
 			(tab: { consultOrigin?: unknown }) => tab.consultOrigin
@@ -372,7 +242,7 @@ describe('M4 end-to-end: headless group chat and consults', () => {
 		} finally {
 			await runtime.connection.close();
 		}
-		const stored = JSON.parse(fs.readFileSync(path.join(dir, 'maestro-sessions.json'), 'utf8'));
+		const stored = harness.readStoredSessions();
 		// The view did not move: the reopen is in the background.
 		expect(stored.sessions[0].activeTabId).toBe('t-main');
 	});

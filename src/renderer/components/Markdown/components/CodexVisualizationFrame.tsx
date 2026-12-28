@@ -1,10 +1,15 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { ExternalLink } from 'lucide-react';
 import type { Theme } from '../../../types';
 import { useCachedResource } from '../../../hooks/utils/useCachedResource';
 import { useElementWidth } from '../../../hooks/ui/useElementWidth';
 import { resolveConcertoHtmlSrc } from '../../../utils/concertoHtmlSrc';
 import { openUrl } from '../../../utils/openUrl';
+import { isWebDesktop } from '../../../utils/runtimeContext';
 import { requestCodexFollowup } from '../../../services/codexFollowup';
+import { notifyCenterFlash } from '../../../stores/centerFlashStore';
+import { HeaderActionButton } from '../../ui/HeaderActionButton';
+import { ipcErrorMessage } from '../../../../shared/serializeError';
 import {
 	MAX_CODEX_VISUALIZATION_HEIGHT,
 	type CodexVisualizationLoadResult,
@@ -36,6 +41,7 @@ export interface CodexVisualizationFrameProps {
 interface BridgeMessage {
 	type?: unknown;
 	height?: unknown;
+	top?: unknown;
 	href?: unknown;
 	prompt?: unknown;
 	id?: unknown;
@@ -47,16 +53,38 @@ function userIsActing(): boolean {
 }
 
 /**
+ * Bring a point `top` px down the frame to the top of whatever scrolls the
+ * transcript. The frame is as tall as its content, so an in-page `#anchor`
+ * link cannot scroll inside it: the kit reports where the target is and the
+ * host scrolls instead, as Codex's own shell does with `window.scrollTo`. A
+ * throwaway marker lets `scrollIntoView` find the scroller, whichever it is.
+ */
+function scrollFramePointIntoView(frame: HTMLIFrameElement, top: number): void {
+	const host = frame.parentElement;
+	if (!host) return;
+	const marker = document.createElement('span');
+	marker.setAttribute('aria-hidden', 'true');
+	marker.dataset.codexScrollMarker = '';
+	marker.style.cssText = `position:absolute;left:0;width:1px;height:1px;pointer-events:none;top:${
+		frame.offsetTop + Math.ceil(top)
+	}px`;
+	host.appendChild(marker);
+	marker.scrollIntoView({ block: 'start' });
+	marker.remove();
+}
+
+/**
  * A Codex `visualize` reference, drawn the way the Codex app draws it: the
  * agent's HTML fragment wrapped in Codex's own visualize kit (built in main
  * from the user's Codex install) and run in an isolated, sandboxed frame.
  *
  * This component is the host SHELL the kit's bridge expects. On load it hands
  * the frame one end of a MessageChannel, and from then on the frame can only
- * ask for four things: a height, a state write (refused - nothing persists),
- * an https link opened, and a follow-up prompt. The last two run only on a
- * real user click, and a follow-up only PREFILLS the composer: the prompt is
- * written by the agent's own HTML and must never send itself.
+ * ask for five things: a height, a state write (refused - nothing persists),
+ * a scroll to an in-page anchor, an https link opened, and a follow-up prompt.
+ * The last three run only on a real user click, and a follow-up only PREFILLS
+ * the composer: the prompt is written by the agent's own HTML and must never
+ * send itself.
  *
  * The file chip stays above the frame, and stands in for it whenever the frame
  * cannot be built (an SSH agent, no visualize plugin, a missing file).
@@ -90,6 +118,14 @@ export function CodexVisualizationFrame({
 				if (typeof next === 'number' && Number.isFinite(next) && next >= 0) {
 					setHeight(Math.ceil(Math.min(next, MAX_CODEX_VISUALIZATION_HEIGHT)));
 				}
+				return;
+			}
+			if (message.type === 'scroll-to') {
+				const top = message.top;
+				const frame = frameRef.current;
+				if (typeof top !== 'number' || !Number.isFinite(top) || top < 0) return;
+				if (!frame || !userIsActing()) return;
+				scrollFramePointIntoView(frame, top);
 				return;
 			}
 			if (message.type === 'widget-state-write') {
@@ -145,6 +181,41 @@ export function CodexVisualizationFrame({
 		if (width > 0) portRef.current?.postMessage({ type: 'measure' });
 	}, [width]);
 
+	// Feedback goes to the Center Flash: a toast-only failure is invisible to a
+	// user who runs with toasts off, and a click must never look dead.
+	const [opening, setOpening] = useState(false);
+	const handleOpenInBrowser = useCallback(async () => {
+		setOpening(true);
+		try {
+			const result = await window.maestro.codexVisualization.openInBrowser({
+				sessionId,
+				path,
+				title,
+			});
+			if (!result.ok) {
+				notifyCenterFlash({
+					message: 'Could not open the visualization',
+					detail: result.message,
+					color: 'red',
+				});
+			} else if (!result.opened) {
+				notifyCenterFlash({
+					message: 'Page written, but the browser did not open',
+					detail: result.openError ? `${result.openError}: ${result.path}` : result.path,
+					color: 'yellow',
+				});
+			}
+		} catch (error) {
+			notifyCenterFlash({
+				message: 'Could not open the visualization',
+				detail: ipcErrorMessage(error),
+				color: 'red',
+			});
+		} finally {
+			setOpening(false);
+		}
+	}, [sessionId, path, title]);
+
 	const chip = (
 		<CodexFileCitation
 			path={path}
@@ -173,12 +244,30 @@ export function CodexVisualizationFrame({
 			data-visualization-state="ready"
 			style={{
 				display: 'block',
+				// The offset parent `scrollFramePointIntoView` measures from.
+				position: 'relative',
 				width: '100%',
 				maxWidth: mode === 'wide' ? undefined : NORMAL_MAX_WIDTH,
 				margin: '0.5em 0',
 			}}
 		>
-			{chip}
+			<span style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+				{chip}
+				{/* A web-desktop client would open the browser on the HOST's screen. */}
+				{!isWebDesktop() && (
+					<HeaderActionButton
+						theme={theme}
+						variant="ghost"
+						icon={<ExternalLink />}
+						onClick={handleOpenInBrowser}
+						disabled={opening}
+						title="Open this visualization as a standalone page in your default browser"
+						testId="codex-visualization-open-in-browser"
+					>
+						Open in browser
+					</HeaderActionButton>
+				)}
+			</span>
 			<iframe
 				ref={frameRef}
 				src={resolveConcertoHtmlSrc('visualization', loaded.id, loaded.revision)}

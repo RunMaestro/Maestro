@@ -50,6 +50,11 @@ export interface EmitResultOptions {
 	 * to the result envelope; `claude -p` never sends it.
 	 */
 	lastScreen?: string;
+	/**
+	 * A turn stopped at a limit `claude -p` enforces: its subtype, `errors` and `num_turns`, in
+	 * the words `claude -p` uses (measured on claude 2.1.353).
+	 */
+	limit?: { subtype: 'error_max_turns' | 'error_max_budget_usd'; error: string; numTurns: number };
 }
 
 // The /usage parser produces this shape and emitStatus() ships it to stdout
@@ -99,6 +104,35 @@ export class JsonEmitter {
 	private initEmitted = false;
 	private finalEmitted = false;
 	private sessionId = '';
+	/** See setHarnessRulesSerial(). Undefined leaves the field off the envelope. */
+	private harnessRulesSerial: number | null | undefined = undefined;
+
+	/**
+	 * Which harness rules pack this run answered dialogs with (its serial, or
+	 * null for the built-ins alone). Ships on the result envelope as
+	 * `harness_rules_serial`, a maestro-p extension: the desktop retries a failed
+	 * turn once when a newer pack has landed since (see
+	 * src/shared/harness-rules/), and the TUI canary records it.
+	 */
+	setHarnessRulesSerial(serial: number | null): void {
+		this.harnessRulesSerial = serial;
+	}
+
+	/** See setCopiedFromSessionId(). */
+	private copiedFromSessionId: string | null = null;
+
+	/**
+	 * The resumed session this run's session is a COPY of: claude carried the
+	 * conversation to the signed-in account under a new id (see
+	 * findForkedSession). Ships on init and result as `copied_from_session_id`, a
+	 * maestro-p extension that tells the desktop to adopt the new `session_id`
+	 * for the tab. Without it the desktop keeps the resumed id (a `claude -p`
+	 * fork id has no transcript), and every later turn would meet the
+	 * account-switch dialog again and lose the turns made in the copies.
+	 */
+	setCopiedFromSessionId(sessionId: string): void {
+		this.copiedFromSessionId = sessionId;
+	}
 
 	emitInit(options: EmitInitOptions): void {
 		if (this.finalEmitted) {
@@ -118,6 +152,7 @@ export class JsonEmitter {
 			session_id: options.sessionId,
 			model: options.model,
 			cwd: options.cwd,
+			...(this.copiedFromSessionId ? { copied_from_session_id: this.copiedFromSessionId } : {}),
 		});
 	}
 
@@ -168,7 +203,7 @@ export class JsonEmitter {
 		this.finalEmitted = true;
 		const envelope: Record<string, unknown> = {
 			type: 'result',
-			subtype: options.isError ? 'error_during_execution' : 'success',
+			subtype: options.limit?.subtype ?? (options.isError ? 'error_during_execution' : 'success'),
 			session_id: options.sessionId,
 			duration_ms: options.durationMs,
 			is_error: options.isError,
@@ -181,6 +216,13 @@ export class JsonEmitter {
 		if (options.modelUsage !== undefined) envelope.modelUsage = options.modelUsage;
 		if (options.totalCostUsd !== undefined) envelope.total_cost_usd = options.totalCostUsd;
 		if (options.lastScreen) envelope.last_screen = options.lastScreen;
+		if (options.limit) {
+			envelope.num_turns = options.limit.numTurns;
+			envelope.errors = [options.limit.error];
+		}
+		if (this.harnessRulesSerial !== undefined)
+			envelope.harness_rules_serial = this.harnessRulesSerial;
+		if (this.copiedFromSessionId) envelope.copied_from_session_id = this.copiedFromSessionId;
 		this.writeLine(envelope);
 	}
 

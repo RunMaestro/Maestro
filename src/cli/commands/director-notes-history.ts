@@ -2,23 +2,27 @@
 // Displays unified history aggregated across all agents
 
 import { readSessions, readHistory, readSettings } from '../services/storage';
+import { hostCallError, readFromHost, type HostedRead } from '../services/peer-resolver';
 import { isAgentDormant } from '../../shared/agentVisibility';
-import { resolveEncoreFeatures } from '../../shared/encoreFeatureDefaults';
-import { encoreDisabledMessage } from '../utils/encore-gate';
+import {
+	assertDirectorNotesEnabled,
+	getDefaultDirectorNotesLookbackDays,
+	resolveDirectorNotesFormat,
+	type DirectorNotesOutputFormat,
+} from '../utils/director-notes-common';
 import { formatError, formatDirectorNotesHistory } from '../output/formatter';
 import type { HistoryEntry, HistoryEntryType } from '../../shared/types';
 import {
 	ALL_HISTORY_ENTRY_TYPES,
 	createHistorySearchMatcher,
 	isHistoryEntryType,
+	missingHistoryEntries,
 } from '../../shared/history';
 import { formatDurationDecimal } from '../../shared/duration';
 
-type OutputFormat = 'json' | 'markdown' | 'text';
-
 interface DirectorNotesHistoryOptions {
 	days?: string;
-	format?: OutputFormat;
+	format?: DirectorNotesOutputFormat;
 	filter?: string;
 	limit?: string;
 	search?: string;
@@ -30,31 +34,52 @@ interface UnifiedHistoryEntry extends HistoryEntry {
 	sourceSessionId: string;
 }
 
-function resolveFormat(options: DirectorNotesHistoryOptions): OutputFormat {
-	if (options.json) return 'json';
-	return options.format || 'text';
+/** How long one host is given for its History; the hosts are read side by side. */
+const HOSTED_READ_TIMEOUT_MS = 10_000;
+
+/** What each hosted agent's host recorded, under the local agent id. */
+interface HostedAgentRead {
+	agentId: string;
+	read: HostedRead<HistoryEntry[]>;
 }
 
-function getDefaultLookbackDays(): number {
-	const settings = readSettings();
-	const dnSettings = settings.directorNotesSettings as { defaultLookbackDays?: number } | undefined;
-	return dnSettings?.defaultLookbackDays ?? 7;
+/** Every live hosted agent's own entries on its host; undefined when no agent is hosted. */
+function readHostedAgents(): Promise<HostedAgentRead[]> | undefined {
+	const encoreFeatures = readSettings().encoreFeatures;
+	const reads = readSessions().flatMap((agent) => {
+		if (isAgentDormant(agent, encoreFeatures)) return [];
+		const read = readFromHost(agent, async ({ client, agent: hostAgent, peer }) => {
+			const listed = await client.history.list(hostAgent.id, { timeoutMs: HOSTED_READ_TIMEOUT_MS });
+			if (!listed.ok) throw hostCallError(peer, listed.error);
+			return listed.value
+				.filter((entry) => entry.sessionId === hostAgent.id)
+				.map((entry) => ({ ...entry, sessionId: agent.id }));
+		});
+		return read ? [read.then((result) => ({ agentId: agent.id, read: result }))] : [];
+	});
+	return reads.length > 0 ? Promise.all(reads) : undefined;
 }
 
-// Resolved against the shipped defaults: Director's Notes ships on, so an
-// install that never saved the flag has it on, not off.
-function checkEncoreFeatureEnabled(): void {
-	if (!resolveEncoreFeatures(readSettings().encoreFeatures).directorNotes) {
-		throw new Error(encoreDisabledMessage('directorNotes'));
-	}
-}
-
-export function directorNotesHistory(options: DirectorNotesHistoryOptions): void {
+export function directorNotesHistory(options: DirectorNotesHistoryOptions): void | Promise<void> {
+	let hosted: Promise<HostedAgentRead[]> | undefined;
 	try {
-		checkEncoreFeatureEnabled();
+		assertDirectorNotesEnabled();
+		hosted = readHostedAgents();
+	} catch {
+		// Reported by the listing below.
+	}
+	if (hosted) return hosted.then((reads) => printHistory(options, reads));
+	printHistory(options, []);
+}
 
-		const format = resolveFormat(options);
-		const lookbackDays = options.days ? parseInt(options.days, 10) : getDefaultLookbackDays();
+function printHistory(options: DirectorNotesHistoryOptions, hosted: HostedAgentRead[]): void {
+	try {
+		assertDirectorNotesEnabled();
+
+		const format = resolveDirectorNotesFormat(options);
+		const lookbackDays = options.days
+			? parseInt(options.days, 10)
+			: getDefaultDirectorNotesLookbackDays();
 		const limit = options.limit ? parseInt(options.limit, 10) : 100;
 		const typeFilter = options.filter?.toUpperCase() as HistoryEntryType | undefined;
 		const matchesSearch = createHistorySearchMatcher(options.search);
@@ -94,7 +119,25 @@ export function directorNotesHistory(options: DirectorNotesHistoryOptions): void
 		let relayCount = 0;
 
 		// readHistory with no args returns all entries across all sessions
-		const entries = readHistory();
+		const local = readHistory();
+		const entries = [
+			...local,
+			...missingHistoryEntries(
+				local,
+				hosted.flatMap(({ read }) => ('value' in read ? read.value : []))
+			),
+		];
+		// A hosted agent whose host did not answer: only its entries recorded here are listed.
+		const unreadHosts = hosted.flatMap(({ agentId, read }) =>
+			'error' in read
+				? [{ agentId, agentName: sessionNameMap.get(agentId), host: read.peer, error: read.error }]
+				: []
+		);
+		for (const { agentId, agentName, host, error } of format === 'json' ? [] : unreadHosts) {
+			console.error(
+				`Warning: "${agentName ?? agentId}" runs on "${host}", which did not answer (${error}). Only its entries recorded here are listed.`
+			);
+		}
 
 		for (const entry of entries) {
 			if (cutoffTime > 0 && entry.timestamp < cutoffTime) continue;
@@ -145,6 +188,7 @@ export function directorNotesHistory(options: DirectorNotesHistoryOptions): void
 						stats,
 						total: allEntries.length,
 						showing: limitedEntries.length,
+						...(unreadHosts.length > 0 ? { unreadHosts } : {}),
 						entries: limitedEntries.map((e) => ({
 							id: e.id,
 							type: e.type,
@@ -214,7 +258,7 @@ export function directorNotesHistory(options: DirectorNotesHistoryOptions): void
 		}
 	} catch (error) {
 		const message = error instanceof Error ? error.message : 'Unknown error';
-		if (resolveFormat(options) === 'json') {
+		if (resolveDirectorNotesFormat(options) === 'json') {
 			console.error(JSON.stringify({ error: message }));
 		} else {
 			console.error(formatError(message));

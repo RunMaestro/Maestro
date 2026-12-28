@@ -393,13 +393,29 @@ export function steeringTextTooLong(text: string): boolean {
 }
 
 /**
+ * Words that quit Claude's TUI when submitted alone, mid-turn included: claude
+ * compares the trimmed text, case-sensitively (claude 2.1.353). A steer of
+ * `exit` was delivered and the whole turn died with it.
+ */
+export const TUI_EXIT_WORDS: ReadonlySet<string> = new Set([
+	'exit',
+	'quit',
+	':q',
+	':q!',
+	':wq',
+	':wq!',
+]);
+
+/**
  * Whether `text` would be read as a command by Claude's TUI rather than typed as
  * a message: a leading `/` opens the slash-command menu (Enter would run `/clear`
- * or `/compact` mid-turn) and a leading `!` switches the editor to bash mode.
- * Such a message is never steered into a Claude turn; it waits and sends normally.
+ * or `/compact` mid-turn), a leading `!` switches the editor to bash mode, and an
+ * exit word alone quits (see TUI_EXIT_WORDS). Such a message is never steered
+ * into a Claude turn; it waits and sends normally.
  */
-export function startsWithTuiCommandPrefix(text: string): boolean {
-	return /^[/!]/.test(text.trimStart());
+export function readsAsTuiCommand(text: string): boolean {
+	const trimmed = text.trim();
+	return /^[/!]/.test(trimmed) || TUI_EXIT_WORDS.has(trimmed);
 }
 
 /** The detail every layer reports for an over-cap steer, so the wording cannot drift. */

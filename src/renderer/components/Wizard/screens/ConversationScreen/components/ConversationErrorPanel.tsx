@@ -1,5 +1,6 @@
 import type { CSSProperties } from 'react';
 import type { Theme } from '../../../../../types';
+import { getStatusForeground } from '../../../../../../shared/colorContrast';
 import type { WizardError } from '../../../services/wizardErrorDetection';
 
 export function ConversationErrorPanel({
@@ -8,6 +9,7 @@ export function ConversationErrorPanel({
 	detectedError,
 	errorRetryCount,
 	onRetry,
+	retryLabel,
 	onGoBack,
 	onDownloadDebugLogs,
 }: {
@@ -16,6 +18,7 @@ export function ConversationErrorPanel({
 	detectedError: WizardError | null;
 	errorRetryCount: number;
 	onRetry: () => void;
+	retryLabel?: string;
 	onGoBack: () => void;
 	onDownloadDebugLogs: () => void;
 }): JSX.Element {
@@ -45,12 +48,13 @@ export function ConversationErrorPanel({
 			)}
 			<div className="flex justify-center gap-2">
 				<button
+					type="button"
 					onClick={onRetry}
 					className="px-4 py-1.5 rounded text-sm font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-offset-1"
 					style={
 						{
 							backgroundColor: theme.colors.error,
-							color: 'white',
+							color: getStatusForeground(theme.colors, 'error'),
 							'--tw-ring-color': theme.colors.error,
 							'--tw-ring-offset-color': theme.colors.bgMain,
 						} as CSSProperties
@@ -58,12 +62,15 @@ export function ConversationErrorPanel({
 				>
 					{detectedError && !detectedError.canRetry
 						? 'Dismiss'
-						: errorRetryCount > 2
-							? 'Try Again'
-							: 'Dismiss'}
+						: retryLabel
+							? retryLabel
+							: errorRetryCount > 2
+								? 'Try Again'
+								: 'Dismiss'}
 				</button>
 				{detectedError && !detectedError.canRetry && (
 					<button
+						type="button"
 						onClick={onGoBack}
 						className="px-4 py-1.5 rounded text-sm font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-offset-1"
 						style={

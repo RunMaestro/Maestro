@@ -7,9 +7,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { WebSocket } from 'ws';
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 vi.mock('../../../../main/plugins/plugin-manager-singleton', () => ({
 	getPluginManager: () => null,
@@ -17,15 +17,29 @@ vi.mock('../../../../main/plugins/plugin-manager-singleton', () => ({
 	isPluginsFeatureEnabled: () => false,
 }));
 
+const changeListeners: Array<(event: unknown) => void> = [];
+const trustListeners: Array<(roots: string[]) => void> = [];
+
 const service = {
 	query: vi.fn(),
 	queryInline: vi.fn(),
 	queryFile: vi.fn(),
 	indexStatus: vi.fn(),
 	rebuildIndex: vi.fn(),
+	noteRenderStatus: vi.fn(),
+	openInObsidian: vi.fn(),
 	trustRoot: vi.fn(),
 	untrustRoot: vi.fn(),
 	trustedRootList: vi.fn(),
+	jsServing: vi.fn(() => false),
+	onChange: vi.fn((listener: (event: unknown) => void) => {
+		changeListeners.push(listener);
+		return () => undefined;
+	}),
+	onTrustedRootsChange: vi.fn((listener: (roots: string[]) => void) => {
+		trustListeners.push(listener);
+		return () => undefined;
+	}),
 };
 
 vi.mock('../../../../main/dataview/dataview-service', () => ({
@@ -34,6 +48,10 @@ vi.mock('../../../../main/dataview/dataview-service', () => ({
 
 import { WebSocketMessageHandler } from '../../../../main/web-server/handlers/messageHandlers';
 import type { WebClient } from '../../../../main/web-server/handlers/messageHandlers';
+import {
+	registerDataviewHandlers,
+	__resetDataviewServiceAccessorForTests,
+} from '../../../../main/ipc/handlers/dataview';
 
 function createMockClient(cli = false): WebClient {
 	return {
@@ -64,6 +82,9 @@ describe('dataview_command handler', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
+		changeListeners.length = 0;
+		trustListeners.length = 0;
+		__resetDataviewServiceAccessorForTests();
 		service.query.mockResolvedValue(RESPONSE);
 		service.queryInline.mockResolvedValue(RESPONSE);
 		service.queryFile.mockResolvedValue(RESPONSE);
@@ -86,6 +107,41 @@ describe('dataview_command handler', () => {
 		client = createMockClient();
 	});
 
+	it('rendered answers when the blocks of a note were rendered', async () => {
+		const status = { root: '/vault', path: 'a.md', renderedAt: 5, blocks: [] };
+		service.noteRenderStatus.mockResolvedValue(status);
+		const reply = await send({ action: 'rendered', filePath: '/vault/a.md', agentId: 'agent-1' });
+		expect(service.noteRenderStatus).toHaveBeenCalledWith({
+			filePath: '/vault/a.md',
+			agentId: 'agent-1',
+		});
+		expect(reply).toMatchObject({ success: true, response: status });
+	});
+
+	it('refresh, which runs scripts, is refused to a browser client', async () => {
+		const reply = await send({ action: 'refresh', filePath: '/vault/a.md', agentId: 'agent-1' });
+		expect(reply).toMatchObject({
+			success: false,
+			error: 'Dataview refresh is available to maestro-cli only',
+		});
+	});
+
+	it('open, which starts an app on this computer, answers the CLI and refuses a browser client', async () => {
+		service.openInObsidian.mockResolvedValue({ root: '/vault', path: 'a.md' });
+		expect(await send({ action: 'open', filePath: '/vault/a.md' })).toMatchObject({
+			success: false,
+			error: 'Dataview open is available to maestro-cli only',
+		});
+		expect(service.openInObsidian).not.toHaveBeenCalled();
+
+		client = createMockClient(true);
+		expect(await send({ action: 'open', filePath: '/vault/a.md' })).toMatchObject({
+			success: true,
+			response: { root: '/vault', path: 'a.md' },
+		});
+		expect(service.openInObsidian).toHaveBeenCalledWith({ filePath: '/vault/a.md' });
+	});
+
 	it('query runs the source against the note', async () => {
 		const reply = await send({
 			action: 'query',
@@ -103,6 +159,22 @@ describe('dataview_command handler', () => {
 			success: true,
 			response: RESPONSE,
 			requestId: 'r1',
+		});
+	});
+
+	it('query carries the fence language, so a Tasks query runs with no note', async () => {
+		await send({
+			action: 'query',
+			filePath: null,
+			agentId: 'agent-1',
+			source: 'not done',
+			language: 'tasks',
+		});
+		expect(service.query).toHaveBeenCalledWith({
+			filePath: null,
+			agentId: 'agent-1',
+			source: 'not done',
+			language: 'tasks',
 		});
 	});
 
@@ -189,5 +261,28 @@ describe('dataview_command handler', () => {
 		});
 		expect(await send({})).toMatchObject({ error: 'Unknown Dataview action: (none)' });
 		for (const method of Object.values(service)) expect(method).not.toHaveBeenCalled();
+	});
+
+	it('wires renderer onChange and onTrustedRootsChange listeners once on CLI-first Dataview use', async () => {
+		const safeSend = vi.fn();
+		registerDataviewHandlers({ safeSend, getMainWindow: () => null });
+		client = createMockClient(true);
+
+		// CLI runs trust BEFORE any desktop IPC call has ever happened.
+		expect(await send({ action: 'trust', root: '/vault' })).toMatchObject({ success: true });
+		expect(service.onChange).toHaveBeenCalledTimes(1);
+		expect(service.onTrustedRootsChange).toHaveBeenCalledTimes(1);
+
+		// Firing both listeners reaches renderer windows via safeSend.
+		const changeEvent = { root: '/vault', sshRemoteId: null, revision: 2, changedPaths: ['a.md'] };
+		changeListeners[0](changeEvent);
+		trustListeners[0](['/vault']);
+		expect(safeSend).toHaveBeenCalledWith('dataview:changed', changeEvent);
+		expect(safeSend).toHaveBeenCalledWith('settings:externalChange');
+
+		// A second CLI call does not duplicate listeners.
+		await send({ action: 'status' });
+		expect(service.onChange).toHaveBeenCalledTimes(1);
+		expect(service.onTrustedRootsChange).toHaveBeenCalledTimes(1);
 	});
 });

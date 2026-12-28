@@ -7,6 +7,7 @@ import {
 	buildSshProbeCommand,
 	describeSshConnectionError,
 	describeSshUnreachable,
+	isSshUnreachableMessage,
 	isSshConnectionFailure,
 	sshFailedBeforeSession,
 	readSshProbeOutput,
@@ -191,6 +192,15 @@ describe('describeSshUnreachable', () => {
 		expect(describeSshUnreachable({ name: ' ', host: 'box.lan' }, '')).toBe(
 			'Unable to connect to "box.lan" over SSH.'
 		);
+	});
+
+	it('is recognized by isSshUnreachableMessage, and other SSH failures are not', () => {
+		const message = describeSshUnreachable(
+			{ name: 'my "lab" box', host: 'h' },
+			'ssh: connect to host h: Connection refused'
+		);
+		expect(isSshUnreachableMessage(message)).toBe(true);
+		expect(isSshUnreachableMessage('cat: /a.md: Too many levels of symbolic links')).toBe(false);
 	});
 });
 

@@ -1,115 +1,58 @@
 import { Battery } from 'lucide-react';
 import { isLinux } from '../../../../../../shared/platformDetection';
+import { useSettingsValues } from '../../../../../hooks/settings/useSettings';
 import { isMacOSPlatform } from '../../../../../utils/platformUtils';
-import type { Theme } from '../../../../../types';
-import { ToggleSwitch } from '../../../../ui/ToggleSwitch';
 import { SettingsSectionHeading } from '../../../SettingsSectionHeading';
-import { useSettingsStore } from '../../../../../stores/settingsStore';
+import { SectionCard, ToggleSettingRow } from '../../../primitives';
+import type { SettingsSectionProps } from '../../../settingsSections';
 
-interface PowerSectionProps {
-	theme: Theme;
-	preventSleepEnabled: boolean;
-	setPreventSleepEnabled: (enabled: boolean) => void;
-	preventDisplaySleepEnabled: boolean;
-	setPreventDisplaySleepEnabled: (enabled: boolean) => void;
-}
+export function PowerSection({ theme }: SettingsSectionProps) {
+	const {
+		preventSleepEnabled,
+		setPreventSleepEnabled,
+		preventDisplaySleepEnabled,
+		setPreventDisplaySleepEnabled,
+		encoreFeatures,
+	} = useSettingsValues();
+	const maestroCueEnabled = encoreFeatures?.maestroCue === true;
 
-export function PowerSection({
-	theme,
-	preventSleepEnabled,
-	setPreventSleepEnabled,
-	preventDisplaySleepEnabled,
-	setPreventDisplaySleepEnabled,
-}: PowerSectionProps) {
-	const maestroCueEnabled = useSettingsStore((s) => s.encoreFeatures?.maestroCue === true);
 	return (
 		<div data-setting-id="general-power">
 			<SettingsSectionHeading icon={Battery}>Power</SettingsSectionHeading>
-			<div
-				className="p-3 rounded border space-y-3"
-				style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgMain }}
-			>
-				<div
-					className="flex items-center justify-between cursor-pointer"
-					onClick={() => setPreventSleepEnabled(!preventSleepEnabled)}
-					role="button"
-					tabIndex={0}
-					onKeyDown={(e) => {
-						if (e.key === 'Enter' || e.key === ' ') {
-							e.preventDefault();
-							setPreventSleepEnabled(!preventSleepEnabled);
-						}
-					}}
-				>
-					<div className="flex-1 pr-3">
-						<div className="font-medium" style={{ color: theme.colors.textMain }}>
-							Prevent sleep while working
-						</div>
-						<div className="text-xs opacity-70 mt-0.5">
-							{maestroCueEnabled
-								? 'Keeps your computer awake when AI agents are busy, Auto Run is active, or Cue pipelines are scheduled'
-								: 'Keeps your computer awake when AI agents are busy or Auto Run is active'}
-						</div>
-					</div>
-					<ToggleSwitch
-						checked={preventSleepEnabled}
-						onChange={setPreventSleepEnabled}
-						theme={theme}
-						ariaLabel="Prevent sleep while working"
-					/>
-				</div>
+			<SectionCard theme={theme}>
+				<ToggleSettingRow
+					theme={theme}
+					title="Prevent sleep while working"
+					titleClassName="font-medium"
+					description={
+						maestroCueEnabled
+							? 'Keeps your computer awake when AI agents are busy, Auto Run is active, or Cue pipelines are scheduled'
+							: 'Keeps your computer awake when AI agents are busy or Auto Run is active'
+					}
+					checked={preventSleepEnabled}
+					onChange={(value) => void setPreventSleepEnabled(value)}
+					ariaLabel="Prevent sleep while working"
+					clickableRow
+				/>
 
-				{/*
-				 * Display sleep is a separate, stronger claim than staying awake.
-				 * It is what stops the screen saver, the screen lock, and idle
-				 * logout - and on macOS it is also what tells the OS a human is
-				 * present, which parks discretionary maintenance. Off by default,
-				 * and only meaningful while the parent toggle holds a blocker.
-				 */}
 				<div data-setting-id="general-display-sleep">
-					<div
-						className={`flex items-center justify-between pl-3 border-l ${
-							preventSleepEnabled ? 'cursor-pointer' : 'opacity-50'
-						}`}
-						style={{ borderColor: theme.colors.border }}
-						onClick={() => {
-							if (preventSleepEnabled) setPreventDisplaySleepEnabled(!preventDisplaySleepEnabled);
-						}}
-						role="button"
-						tabIndex={preventSleepEnabled ? 0 : -1}
-						aria-disabled={!preventSleepEnabled}
-						onKeyDown={(e) => {
-							if (!preventSleepEnabled) return;
-							if (e.key === 'Enter' || e.key === ' ') {
-								e.preventDefault();
-								setPreventDisplaySleepEnabled(!preventDisplaySleepEnabled);
-							}
-						}}
-					>
-						<div className="flex-1 pr-3">
-							<div className="font-medium" style={{ color: theme.colors.textMain }}>
-								Keep the display awake
-							</div>
-							<div className="text-xs opacity-50 mt-0.5">
-								Also blocks the screen saver, the screen lock, and idle logout, so a long run stays
-								on screen and you stay signed in
-							</div>
-						</div>
-						<ToggleSwitch
-							checked={preventDisplaySleepEnabled}
-							onChange={setPreventDisplaySleepEnabled}
-							theme={theme}
-							disabled={!preventSleepEnabled}
-							ariaLabel="Keep the display awake"
-							title={
-								preventSleepEnabled
-									? undefined
-									: 'Turn on "Prevent sleep while working" to use this'
-							}
-						/>
-					</div>
+					<ToggleSettingRow
+						theme={theme}
+						title="Keep the display awake"
+						titleClassName="font-medium"
+						description="Also blocks the screen saver, the screen lock, and idle logout, so a long run stays on screen and you stay signed in"
+						descriptionClassName="text-xs opacity-50 mt-0.5"
+						checked={preventDisplaySleepEnabled}
+						onChange={(value) => void setPreventDisplaySleepEnabled(value)}
+						disabled={!preventSleepEnabled}
+						ariaLabel="Keep the display awake"
+						switchTitle={
+							preventSleepEnabled ? undefined : 'Turn on "Prevent sleep while working" to use this'
+						}
+						clickableRow
+						className={`pl-3 border-l ${preventSleepEnabled ? '' : 'opacity-50'}`}
+					/>
 
-					{/* macOS maintenance warning */}
 					{isMacOSPlatform() && preventSleepEnabled && preventDisplaySleepEnabled && (
 						<div
 							className="text-xs p-2 rounded mt-2"
@@ -137,7 +80,7 @@ export function PowerSection({
 						Note: May have limited support on some Linux desktop environments.
 					</div>
 				)}
-			</div>
+			</SectionCard>
 		</div>
 	);
 }

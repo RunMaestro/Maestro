@@ -192,6 +192,8 @@ The wizard names its own tab as soon as it knows what you are planning: the tab 
 
 The Inline Wizard creates documents in a unique subfolder under your Auto Run folder, keeping generated playbooks organized. When complete, your tab is renamed to reflect the project and you can immediately start running the generated tasks.
 
+When [Maestro Crew](./crew) is on, the wizard also offers **Crew-compatible Auto Run Playbook** (on the mode prompt, and as the **Crew Playbook** pill in the wizard's input area). With it on, the wizard writes phases that use Crew personas for planning, implementation waves, and verification. See [Crew-Compatible Auto Run Playbooks](./crew#crew-compatible-auto-run-playbooks).
+
 ### Playbook Exchange
 
 Looking for pre-built playbooks? The [Playbook Exchange](./playbook-exchange) offers community-contributed playbooks for common workflows like security audits, code reviews, and documentation generation. Open it via Quick Actions (`Cmd+K`) or click the Exchange button in the Auto Run panel.
@@ -206,11 +208,12 @@ Each iteration spawns a fresh agent that makes one increment of real progress to
 
 ### Configuring a Goal Run
 
-Three inputs configure a run:
+Three inputs configure a run, plus an optional persistence window:
 
 - **Goal** - what you want accomplished, in plain language (e.g., "Migrate the settings store from Redux to Zustand and keep all tests green").
 - **Exit Criteria** - what "done" looks like and when the agent should declare a deadlock instead of spinning. This guides the agent; it is **not** matched automatically.
 - **Iteration Limit** - a cap on how many iterations may run, or **Infinite** to run until the goal is reached or a deadlock is detected.
+- **Persistence** - turn this on to keep the run going for a set time whatever the agent reports. Choose 6, 12 or 18 hours, or 1 to 7 days, with the slider (it starts at 1 day). Inside the window, a completion, a deadlock or a stall does not stop the run: the next iteration hardens the work, or tries a different approach. A persisting run has no iteration limit, and the deadline is fixed when the run starts, so a restart does not extend it. Press **Stop** to end it early. From the CLI, pass `--persist-days <n>` to `maestro-cli goal-run`.
 
 Like Spec-Driven runs, a goal run can be [dispatched into an isolated git worktree](#run-in-worktree) so your main working tree stays clean.
 
@@ -226,16 +229,17 @@ The `| rationale` note after the number is optional but shows up in the progress
 
 ### How a Goal Run Stops
 
-A goal run ends on any of four conditions:
+A goal run ends on any of these conditions:
 
 - **Completed** - the agent reports `progress 100`, or emits the explicit marker `<!-- maestro:goal-complete -->`.
 - **Deadlock** - the agent hits a true blocker it cannot work around and declares it with `<!-- maestro:deadlock: brief reason you cannot proceed -->`.
 - **Max iterations** - a finite iteration limit is reached before the goal completes.
 - **Stalled** - progress doesn't move upward for three iterations in a row, so the run stops instead of spinning.
+- **Persisted** - a run with **Persistence** on reached the end of its window without a completion on the last iteration. A persisting run ignores the other conditions until its window closes. If the last iteration reports the goal complete, the run ends as **Completed** instead.
 
 The stop reason and final progress are recorded in the **History** panel.
 
-While a goal run is active, the Auto Run card shows momentum instead of an ETA, because a goal has no task count to project from. **Progress** names the loop in flight (`loop 4 of 10`), **Elapsed** shows the average active time per finished loop, and **Last loop** shows what the last finished loop gained (`+6%`). Below that, `stall 1 of 2` counts the finished loops in a row that gained nothing. When it reaches the limit, the run stops as **Stalled**.
+While a goal run is active, the Auto Run card shows momentum instead of an ETA, because a goal has no task count to project from. **Progress** names the loop in flight (`loop 4 of 10`), **Elapsed** shows the average active time per finished loop, and **Last loop** shows what the last finished loop gained (`+6%`). Below that, `stall 1 of 2` counts the finished loops in a row that gained nothing. When it reaches the limit, the run stops as **Stalled**. A persisting run shows `persists until <time>` there instead, because a stall does not stop it.
 
 ## Progress Tracking
 
@@ -246,6 +250,14 @@ The runner will:
 - Show progress: "Document X of Y" and "Task X of Y"
 - Mark tasks as complete (`- [x]`) when done
 - Log each completion to the **History** panel
+
+### Playbook View
+
+Click **Playbook** in the bottom left of the Auto Run card to open a full-size view of the running Auto Run. The document picker lists only the documents in this run, in run order. Under the header are the run's progress, elapsed and remaining time, the document in progress with its own progress bar, and a **Follow active task** toggle that keeps the view on the task the agent is working.
+
+A goal-driven run has no documents, so the view shows its goal, its exit criteria, and the agent's latest report instead.
+
+The Auto Run card is the only way to open the Playbook view. The card keeps its controls on one line: as the Right Bar gets narrower, **View Thoughts** and **View History** become **Thoughts** and **History**, then **Playbook** becomes a book icon, then all three are icon buttons. Hover an icon to see its name. When the run ends, the view becomes the normal expanded Auto Run.
 
 ## Thought Stream
 
@@ -337,6 +349,7 @@ A few rules keep this predictable:
 - **A goal is not complete while its delegates still work.** If an iteration reports 100% while work it handed off is still running, the run waits for that work and runs one more iteration to judge the result.
 - **Nothing is lost at the end.** Results that arrive after the last task or iteration are written to the run's History.
 - **Each delegation has a time limit.** The default is one hour; the agent can pass `--callback-timeout <seconds>` (up to 24 hours). A delegation that runs out reports `timed out` to the next turn.
+- **A callback to the run's own agent goes to the run.** A task that adds `--notify-on-complete` with its own agent (and no `--callback-tab`) is tracked like a plain dispatch; no new tab opens for the result.
 - **`maestro-cli ask` is the blocking alternative.** It returns another agent's answer inside the same turn, and a long consult does not trip the run's inactivity timeout.
 
 `maestro-cli auto-run-status -a <agent>` lists what a run is waiting on. Delegation tracking needs the Maestro desktop app: a run started headless from the CLI does not wait for delegated work.
@@ -423,6 +436,69 @@ Each completed task is logged to the History panel with:
 - `Up/Down Arrow` - Navigate entries
 - `Enter` - View full response
 - `Esc` - Close detail view and return to list
+
+## The Programme
+
+A finished Auto Run can be shown as a printed theatre programme. The title is the playbook name; a run without one takes a name from its documents (the subfolder they share, or the heading of a single document). Each document is one act, billed by its first heading, with its running time and how many of its tasks were done. The Programme Notes paragraph says what the run did, in the words of the agent's task summaries, and one short line names any task left undone. A banner across the top says how the run ended and which agent ran it: **Auto Run complete** (green), **Auto Run stopped - 3 tasks left** (amber) when tasks remain, or **Auto Run aborted** (red) when an error or a Stop ended it. The footer gives the agent's name as the Conductor (its provider under it), the run's total time, and its cost when it is known. **Save as image** prints the same banner.
+
+When a run finishes, its programme opens by itself, but only while the agent that ran it is the one you have selected, and never while you are working. A run of another agent waits: that agent's row in the Left Bar shows the unread dot, and the programme opens when you select the agent. It also waits while you type or dictate (and for a few seconds after your last keystroke), while the text field you are in holds a message you have not sent, and while another window such as Settings is open. It opens as soon as none of those holds.
+
+You can also open it in one of these ways:
+
+- **View programme** on the Auto Run finished notification (also in the Notification Center).
+- **View programme** on the run's final entry in the History panel.
+- **Show last Auto Run programme** in the command palette (`Cmd+K`). It opens the newest run of the active agent, or of any agent when it has none. The command has no hotkey by default; bind one in Settings > Shortcuts.
+
+These work for any agent's run, whichever agent is selected.
+
+The programme is printed on cream stock under a light theme and on midnight velvet under a dark one.
+
+In the programme:
+
+- **Save as image** writes the programme as a PNG, in the colours on screen.
+- **Finish the last task** starts a new Auto Run over the documents that still have unchecked tasks, with the agent's saved Auto Run prompt. It shows only when tasks remain. The run leaves the review queue and the programme closes.
+- **Don't show this again** stops the programme from opening by itself. The programme stays on screen, and the same place then offers **Turn back on**.
+- The **X** in the top corner, or `Esc`, closes it.
+
+### Turning the automatic programme off or on
+
+**Settings > General > Auto Run Programme** holds the switch, **Show the programme when an Auto Run finishes**. It is on by default, and **Don't show this again** in the programme turns it off. While it is off, a finished run does not open the programme, join the review queue, or put the unread dot on its agent. The ways above still open any run's programme, and any programme you open has the **Turn back on** button.
+
+### When several runs finish together
+
+Each finished run keeps its own programme. The runs wait in a review queue, oldest finish first, until you dismiss them. The programme shows one agent's runs at a time: it opens by itself on that agent's first run to finish, with its other runs one step away. Open any run in the usual ways to go straight to it.
+
+- The strip at the top reads **Auto Run 2 of 5**, counting the runs of the agent on screen. The arrows beside it, or the `Left` and `Right` keys, step to that agent's previous and next run. They stop at its first and last run.
+- **Dismiss** takes the run on screen out of the queue and shows the agent's next one. After its last run, the programme closes; other agents' runs stay queued.
+- **Dismiss all** takes out every run of the agent on screen and closes the programme.
+- A run of the same agent that finishes while the programme is open joins the queue. The counter grows; the run you are reading stays on screen. A run of another agent waits for you to select that agent.
+- The **X** and `Esc` close the programme and keep the queue. It opens by itself again when that agent's next run finishes; open any programme to go on sooner.
+- A run you open from History that is not in the queue joins it only while the programme is open, and leaves when it closes. A single run opened this way shows no strip.
+
+The queue lasts while Maestro runs. After a restart, each run's History entry still has its **View programme** button.
+
+A Goal-Driven run prints one act per pass. Its tally is the progress the pass reached, and the undone line says where the goal stopped. Goal runs do not offer Finish the last task: run the goal again instead.
+
+Runs from before this feature did not record a programme, so they have no View programme button.
+
+From the CLI:
+
+```bash
+maestro-cli autorun programme --json            # the newest run, every agent
+maestro-cli autorun programme <run-id> -a <agent>
+maestro-cli autorun programme --output ~/Desktop/programme.png
+
+maestro-cli autorun programme --queue           # the review queue, the run on screen marked
+maestro-cli autorun programme --step next       # or prev: the arrows in the strip
+maestro-cli autorun programme <run-id> --dismiss
+maestro-cli autorun programme --dismiss         # the run on screen
+maestro-cli autorun programme --dismiss-all
+maestro-cli autorun programme --dismiss-all -a <agent>   # one agent's runs, as Dismiss all does
+
+maestro-cli settings set autoRunProgrammeAutoOpen false  # Don't show this again (true turns it back on)
+```
+
+`--queue` names each run's agent and marks a run whose agent waits for you as `(waiting)`. `--json` reads History directly and works with Maestro closed. `--output` asks the running app to draw the image and writes it without a dialog. The review queue lives in the running app, so `--queue`, `--step`, `--dismiss` and `--dismiss-all` need it; each prints the queue as it stands afterwards.
 
 ## Expanded Editor View
 
@@ -588,9 +664,9 @@ The per-task synopsis is pinned to the cheapest model and lowest effort regardle
 
 ## Provider Outages During a Run
 
-A run does not die because the provider had a bad minute. If a task fails on `529 Overloaded` or a spent plan quota, [Agent Resilience](/agent-resilience) parks the loop, waits out the backoff (for a quota failure, until the real reset time), and resumes the run from where it stopped. You get a **Auto Run: retrying** toast and a History entry recording the outage, rather than a run that quietly stalled overnight.
+A run does not die because the provider had a bad minute. If a task fails, Maestro parks the loop and resumes the run from where it stopped: [Auto-Resume on Limit](#auto-resume-on-limit) handles rate limits, overload, and spent quotas, and [Auto-Resume After an Error](#auto-resume-after-an-error) handles the rest. The History entry records what went wrong, and the resume, skip, and abort controls stay available while the run waits.
 
-Cancel the auto-retry from the status card in the transcript and the usual resume, skip, and abort controls come back. Resilience is on by default per agent; batches launched from `maestro-cli` do not auto-retry.
+[Agent Resilience](/agent-resilience) covers chat turns, not Auto Run tasks. If a chat tab fails while a run is active on the same agent, that message is resent on its own and the run is not paused.
 
 ## Stopping the Runner
 
@@ -599,6 +675,12 @@ Click the **Stop** button at any time. The runner will:
 - Complete the current task before stopping
 - Preserve all completed work
 - Allow you to resume later by clicking Run again
+
+## Quitting or Updating During a Run
+
+You can quit Maestro or restart it into an update while an Auto Run is going. Maestro saves the place of each run, and the run continues at the same document and loop pass when Maestro opens again. The task that was in progress starts again from the top. The run keeps its clock: the time Maestro was closed is not counted. It also keeps one row in the Usage Dashboard and counts as one run for your longest-run record.
+
+To stop every run instead, clear **Resume Auto Runs on next launch** in the quit dialog. With [Install updates automatically](./configuration#installing-updates-automatically) on, Maestro waits for a run that will finish soon, and saves and resumes a longer one. For the full rules, see [Updating During an Auto Run](./configuration#updating-during-an-auto-run).
 
 ## Auto-Resume on Limit
 
@@ -622,7 +704,7 @@ A provider limit is not the only thing that stops a run. An ordinary mid-run fai
 
 The count is per run, not per error: five failures spread across a long run exhaust it even if each one failed differently. Resolving an error yourself does not buy the run a fresh set of attempts, but it does cancel any resume that was already scheduled.
 
-Quota pauses are deliberately excluded - those belong to [Auto-Resume on Limit](#auto-resume-on-limit), which waits for the window to genuinely reopen instead of spending all five attempts hitting the same wall. Failures that [Agent Resilience](agent-resilience) already recognizes keep their own backoff too; this only picks up what neither of those handles.
+Quota pauses are deliberately excluded - those belong to [Auto-Resume on Limit](#auto-resume-on-limit), which waits for the window to genuinely reopen instead of spending all five attempts hitting the same wall. This picks up everything else.
 
 ### The ERR badge
 

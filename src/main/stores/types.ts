@@ -11,7 +11,9 @@ import type { MultiWindowState } from '../../shared/window-types';
 import type { QuickChatSettings, QuickChatWindowBounds } from '../../shared/quickChat';
 import type { FloatingWidgetBounds, FloatingWidgetId } from '../../shared/floatingWidgets';
 import type { ThroughputGaugeSettings } from '../../shared/throughputGauge';
+import type { OmpWorkbenchSettings } from '../../shared/ompWorkbench';
 import type { MessagePin } from '../../shared/messagePins';
+import type { NamedTunnelConfig } from '../../shared/liveMode';
 
 // ============================================================================
 // Stored Session Type (minimal interface for main process storage)
@@ -45,6 +47,14 @@ export interface BootstrapSettings {
 	/** Stable identity for this local host, deliberately excluded from synchronized settings. */
 	maestroRemoteInstanceId?: string;
 	iCloudSyncEnabled?: boolean; // Legacy - kept for backwards compatibility during migration
+	// Remote Control (the Cloudflare tunnel) was on when Maestro last ran on THIS
+	// machine. Kept here, never in the synced settings: a shared Storage Location
+	// must not open a public tunnel on a machine where no one turned it on.
+	remoteControlWasOn?: boolean;
+	// The user's own Cloudflare tunnel for Remote Control (fixed hostname). Kept
+	// here for the same reason, and because the token is a secret and one tunnel
+	// run from two machines would split its traffic between them.
+	remoteControlNamedTunnel?: NamedTunnelConfig | null;
 }
 
 // ============================================================================
@@ -101,6 +111,9 @@ export interface MaestroSettings {
 	webAuthToken: string | null;
 	// Persistent web link (reuse token across restarts)
 	persistentWebLink: boolean;
+	// Persistent web link restart memory: Live Mode was on, and the port it held
+	webInterfaceWasLive: boolean;
+	webInterfaceLastPort: number | null;
 	// Turn on the full web interface automatically when Maestro starts
 	webInterfaceAutoStart: boolean;
 	// Web interface custom port
@@ -128,12 +141,18 @@ export interface MaestroSettings {
 	// Highest delegation milestone ever unlocked (0 | 25 | 50 | 75 | 100).
 	// A high-water mark, not the live score - see src/shared/delegation.ts.
 	delegationMilestone: number;
+	// Cost of history before Maestro tracked it, added to the lifetime total (About, stats-lifetime).
+	lifetimeCostAdjustmentUsd: number;
 	// Last prompt edited in Settings → Maestro Prompts (restored on reopen)
 	lastSelectedPromptId: string | null;
+	// Last choices in the Start Performance Profiling dialog (null until first used)
+	profilingStartChoice: import('../../shared/profilingOptions').ProfilingStartChoice | null;
 	// Spell check in input areas
 	spellCheck: boolean;
 	// Record the User Journey (src/main/user-journey-manager.ts). Off stops recording.
 	userJourneyEnabled: boolean;
+	// Ask before quitting or closing the main window while agents are working
+	confirmQuitWhileBusy: boolean;
 	// Usage Dashboard provider quota auto-refresh cadence, keyed by provider id
 	// ('claude-code' | 'codex'); value is the interval in ms (0 = off). Read by
 	// the main-process background scheduler (usage-refresh-scheduler.ts).
@@ -141,6 +160,8 @@ export interface MaestroSettings {
 	/** Add a supervised Pianola watch for each newly created top-level agent. */
 	pianolaAutoWatchNewAgents: boolean;
 	pianolaAutoFixEnabled: boolean;
+	/** The judge may answer questions no rule fits, from a saved decision profile. */
+	pianolaJudgeAnswers: boolean;
 	/** Minimum independent matching human samples for a proposal; default three. */
 	pianolaLearningMinSamples?: number;
 	/** Owner binding for learning; absent defaults to verified native desktop ownership. */
@@ -161,6 +182,9 @@ export interface MaestroSettings {
 	// Throughput Gauge (Encore Feature): scope, metric, layout, style, and rate
 	// window. See src/shared/throughputGauge.ts.
 	throughputGaugeSettings: ThroughputGaugeSettings;
+	// OMP Workbench (Encore Feature): granular toggles for warm OMP RPC, lean wrapper,
+	// power status bar, editable todos, delete path guards, and large transcript streaming.
+	ompWorkbenchSettings: OmpWorkbenchSettings;
 	// Utility agent for auxiliary tasks (tab naming, context grooming). When null,
 	// the task uses the session's own agent (fully backward compatible).
 	utilityAgentId: string | null;
@@ -176,6 +200,8 @@ export interface MaestroSettings {
 	// Collapse repeated Cue runs in the History panel into one row per trigger.
 	// Declared explicitly for the same reason as the retention days above.
 	groupCueEntries: boolean;
+	// Active host-level Cue boundary preset ('strict' | 'balanced' | 'power-user' | 'custom').
+	cueBoundaryPreset?: import('../../shared/cue/policy-contracts').CueBoundaryPreset;
 	// Allow dynamic settings keys (electron-store is a key-value store
 	// with many settings not explicitly declared above)
 	[key: string]: any;

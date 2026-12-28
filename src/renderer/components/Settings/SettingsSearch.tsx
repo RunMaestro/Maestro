@@ -36,6 +36,7 @@ import React, {
 import { ChevronRight, CornerDownLeft, Search, X } from 'lucide-react';
 import { GhostIconButton } from '../ui/GhostIconButton';
 import { SkeletonBox } from '../ui/SkeletonBox';
+import { useEventListener } from '../../hooks/utils/useEventListener';
 import type { Theme } from '../../types';
 import {
 	findSearchableSetting,
@@ -52,7 +53,7 @@ import {
 	type SettingsSearchGroup,
 	type SettingsSearchPanel,
 } from './settingsSearchView';
-import { formatShortcutKeys } from '../../utils/shortcutFormatter';
+import { ShortcutKeys } from '../ui/ShortcutKeys';
 import { shortcutSuffix } from '../ui/ShortcutHint';
 import { isImeComposing } from '../../utils/ime';
 import { splitOnMatches } from '../../utils/highlightMatches';
@@ -135,10 +136,10 @@ export function useSettingsSearch({
 		});
 	}, []);
 
-	useEffect(() => {
-		if (!isOpen) return;
-
-		const handleKeyDown = (e: KeyboardEvent) => {
+	useEventListener(
+		'keydown',
+		(event) => {
+			const e = event as KeyboardEvent;
 			if ((e.metaKey || e.ctrlKey) && e.key === 'f') {
 				e.preventDefault();
 				e.stopPropagation();
@@ -180,11 +181,9 @@ export function useSettingsSearch({
 				consume();
 				inputRef.current?.focus();
 			}
-		};
-
-		window.addEventListener('keydown', handleKeyDown, true);
-		return () => window.removeEventListener('keydown', handleKeyDown, true);
-	}, [isOpen, query, groups, navigate]);
+		},
+		{ enabled: isOpen, capture: true }
+	);
 
 	const clear = useCallback(() => {
 		setQuery('');
@@ -247,18 +246,14 @@ export function SettingsSearchInput({
 				/>
 				{!isActive && (
 					<span
-						className="pointer-events-none absolute inset-y-0 left-0 flex items-center gap-2 text-sm"
+						className="pointer-events-none absolute inset-y-0 left-0 hidden md:flex items-center gap-2 text-sm"
 						aria-hidden="true"
 					>
 						{/* Phantom placeholder text positions the kbd hint right after where the real placeholder ends. */}
 						<span style={{ color: 'transparent' }}>Search settings...</span>
-						<kbd
-							data-shortcut-hint=""
-							className="text-2xs px-1.5 py-0.5 rounded font-mono opacity-55"
-							style={{ backgroundColor: theme.colors.bgActivity }}
-						>
-							{formatShortcutKeys(['Meta', 'f'])}
-						</kbd>
+						<span data-shortcut-hint="">
+							<ShortcutKeys theme={theme} keys={['Meta', 'f']} size="sm" />
+						</span>
 					</span>
 				)}
 			</div>
@@ -581,7 +576,7 @@ function SearchResultPanel({
 				<button
 					type="button"
 					onClick={onToggleFiltered}
-					className="w-full text-left text-xs px-3 py-2 border-t select-none"
+					className="truncate w-full text-left text-xs px-3 py-2 border-t select-none"
 					style={{ borderColor: theme.colors.border, color: theme.colors.accent }}
 				>
 					{filtered ? `Show all ${total} in ${panel.title}` : 'Show only matches'}

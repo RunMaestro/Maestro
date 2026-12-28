@@ -14,13 +14,19 @@ import {
 	type BatchedUpdater,
 	type UseAgentListenersDeps,
 } from '../../../renderer/hooks/agent/useAgentListeners';
-import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import {
+	takePendingProviderHandoff,
+	updateSessionWith,
+	useSessionStore,
+} from '../../../renderer/stores/sessionStore';
+import { closeTab, reopenClosedTab } from '../../../renderer/utils/tabHelpers';
 import { useModalStore } from '../../../renderer/stores/modalStore';
 import { useAuthOutageStore } from '../../../renderer/stores/authOutageStore';
 import { useGroupChatStore } from '../../../renderer/stores/groupChatStore';
 import type { Session, AITab, AgentError } from '../../../renderer/types';
 import { createMockAITab } from '../../helpers/mockTab';
-import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
+import { createMockSessionWithTab } from '../../helpers/mockSession';
+import { resetStores } from '../../helpers/resetStores';
 import { getInputBroadcastOriginId } from '../../../renderer/utils/ids';
 
 // ============================================================================
@@ -38,14 +44,7 @@ function createMockTab(overrides: Partial<AITab> = {}): AITab {
 // Thin wrapper: pre-populates a base AI tab so agent listeners have a
 // target tab for streaming events.
 function createMockSession(overrides: Partial<Session> = {}): Session {
-	const baseTab = createMockTab();
-	return baseCreateMockSession({
-		isGitRepo: true,
-		aiTabs: [baseTab],
-		activeTabId: baseTab.id,
-		unifiedTabOrder: [{ type: 'ai' as const, id: baseTab.id }],
-		...overrides,
-	});
+	return createMockSessionWithTab({ isGitRepo: true, ...overrides });
 }
 
 // ============================================================================
@@ -109,6 +108,7 @@ const mockProcess = {
 		onUsageHandler = handler;
 		return mockUnsubscribeUsage;
 	}),
+	onModelReported: vi.fn(() => vi.fn()),
 	onAgentError: vi.fn((handler: ListenerCallback) => {
 		onAgentErrorHandler = handler;
 		return mockUnsubscribeAgentError;
@@ -179,9 +179,8 @@ function createMockDeps(overrides: Partial<UseAgentListenersDeps> = {}): UseAgen
 
 beforeEach(() => {
 	vi.clearAllMocks();
-	// Auth outages are provider-scoped and deliberately deduplicate, so a
-	// leftover outage would stop the next test's prompt from opening.
-	useAuthOutageStore.setState({ outages: {} });
+	// Reset stores (auth outages are provider-scoped and deduplicate across tests)
+	resetStores(useAuthOutageStore, useSessionStore, useModalStore);
 
 	// Reset captured handlers
 	onDataHandler = undefined;
@@ -196,37 +195,8 @@ beforeEach(() => {
 	onSshRemoteHandler = undefined;
 	onToolExecutionHandler = undefined;
 
-	// Reset stores
-	useSessionStore.setState({
-		sessions: [],
-		groups: [],
-		activeSessionId: '',
-		initialLoadComplete: false,
-		removedWorktreePaths: new Set(),
-	});
-	useModalStore.getState().closeAll();
-
-	// Mock window.maestro
-	(window as any).maestro = {
-		...((window as any).maestro || {}),
-		process: mockProcess,
-		agentError: {
-			clearError: vi.fn().mockResolvedValue(undefined),
-		},
-		agentSessions: {
-			registerSessionOrigin: vi.fn().mockResolvedValue(undefined),
-		},
-		stats: {
-			recordQuery: vi.fn().mockResolvedValue(undefined),
-		},
-		logger: {
-			log: vi.fn(),
-		},
-		agents: {
-			detect: vi.fn().mockResolvedValue([]),
-			get: vi.fn().mockResolvedValue(null),
-		},
-	};
+	// Wire custom listener-capturing process mock onto global window.maestro
+	Object.assign(window.maestro.process, mockProcess);
 });
 
 afterEach(() => {
@@ -1223,7 +1193,7 @@ describe('useAgentListeners', () => {
 			expect(errorLog).toBeDefined();
 		});
 
-		it('pauses batch on error when batch is running', () => {
+		it('pauses batch when its own task process errors', () => {
 			const pauseBatchOnError = vi.fn();
 			const deps = createMockDeps({
 				getBatchStateRef: {
@@ -1251,7 +1221,7 @@ describe('useAgentListeners', () => {
 
 			renderHook(() => useAgentListeners(deps));
 
-			onAgentErrorHandler?.('sess-1-ai-tab-1', baseError);
+			onAgentErrorHandler?.('sess-1-batch-1700000000000', baseError);
 
 			expect(pauseBatchOnError).toHaveBeenCalledWith('sess-1', baseError, 2, 'Processing doc3.md');
 		});
@@ -1798,7 +1768,7 @@ describe('useAgentListeners', () => {
 		// `'sticky'` is pinned and opts out so users can review reasoning.
 		// See `ThinkingMode` in src/shared/types.ts and the matching inline
 		// clearing point in src/renderer/hooks/session/useBatchedSessionUpdates.ts.
-		it("clears thinking and tool logs on AI exit when showThinking is 'on'", async () => {
+		it("clears thinking logs while keeping tool logs on AI exit when showThinking is 'on'", async () => {
 			const deps = createMockDeps();
 			const tab = createMockTab({
 				id: 'tab-1',
@@ -1843,7 +1813,7 @@ describe('useAgentListeners', () => {
 
 			const updated = useSessionStore.getState().sessions.find((s) => s.id === 'sess-1');
 			const remaining = updated?.aiTabs[0]?.logs ?? [];
-			expect(remaining.map((l) => l.source)).toEqual(['stdout']);
+			expect(remaining.map((l) => l.source)).toEqual(['tool', 'stdout']);
 			expect(updated?.aiTabs[0]?.state).toBe('idle');
 			expect(updated?.aiTabs[0]?.thinkingStartTime).toBeUndefined();
 		});
@@ -1897,7 +1867,7 @@ describe('useAgentListeners', () => {
 			expect(updated?.aiTabs[0]?.state).toBe('idle');
 		});
 
-		it("clears thinking/tool logs on AI exit in error path when showThinking is 'on'", async () => {
+		it("clears thinking logs while keeping tool logs on AI exit in error path when showThinking is 'on'", async () => {
 			const deps = createMockDeps();
 			const tab = createMockTab({
 				id: 'tab-1',
@@ -1943,10 +1913,10 @@ describe('useAgentListeners', () => {
 			await new Promise((r) => setTimeout(r, 50));
 
 			const updated = useSessionStore.getState().sessions.find((s) => s.id === 'sess-1');
-			expect(updated?.aiTabs[0]?.logs ?? []).toEqual([]);
+			expect((updated?.aiTabs[0]?.logs ?? []).map((l) => l.source)).toEqual(['tool']);
 		});
 
-		it("clears thinking/tool logs on the just-exited tab in queue-waiting branch when showThinking is 'on'", async () => {
+		it("clears thinking logs while keeping tool logs on the just-exited tab in queue-waiting branch when showThinking is 'on'", async () => {
 			const processQueuedItem = vi.fn().mockResolvedValue(undefined);
 			const deps = createMockDeps({
 				processQueuedItemRef: { current: processQueuedItem },
@@ -1999,9 +1969,9 @@ describe('useAgentListeners', () => {
 
 			const updated = useSessionStore.getState().sessions.find((s) => s.id === 'sess-1');
 			const updatedTabA = updated?.aiTabs.find((t) => t.id === 'tab-a');
-			// Tab A exited and was marked idle; thinking/tool logs are gone.
+			// Tab A exited and was marked idle; thinking logs are gone while tool logs remain.
 			expect(updatedTabA?.state).toBe('idle');
-			expect(updatedTabA?.logs ?? []).toEqual([]);
+			expect((updatedTabA?.logs ?? []).map((l) => l.source)).toEqual(['tool']);
 			// Queue is NOT drained because tab-b is still busy.
 			expect(processQueuedItem).not.toHaveBeenCalled();
 		});
@@ -2051,8 +2021,9 @@ describe('useAgentListeners', () => {
 			// tab-a is the visible/active tab whose turn is finishing.
 			const tabA = createMockTab({ id: 'tab-a', state: 'busy' });
 			// tab-new was created via Cmd+T, had a message queued, then was closed (Cmd+W).
-			// It now lives in orphanedThinkingTabs.
-			const orphanTab = createMockTab({ id: 'tab-new', state: 'busy', logs: [] });
+			// It now lives in orphanedThinkingTabs, parked idle with its queued work (its
+			// own turn ended; a still-busy orphan holds its item, see the next test).
+			const orphanTab = createMockTab({ id: 'tab-new', state: 'idle', logs: [] });
 			const queueItem = {
 				id: 'q1',
 				tabId: 'tab-new',
@@ -2089,6 +2060,53 @@ describe('useAgentListeners', () => {
 			expect(orphan?.state).toBe('busy');
 			// And the spawn is dispatched for the orphan's item.
 			expect(processQueuedItem).toHaveBeenCalledWith('sess-1', queueItem);
+		});
+
+		it("holds an item whose orphaned tab is still mid-turn, and runs another tab's", async () => {
+			const processQueuedItem = vi.fn().mockResolvedValue(undefined);
+			const deps = createMockDeps({
+				processQueuedItemRef: { current: processQueuedItem },
+			});
+			const tabA = createMockTab({ id: 'tab-a', state: 'busy' });
+			const tabB = createMockTab({ id: 'tab-b', state: 'idle' });
+			// Closed while its turn still runs: dispatching onto it would collide with
+			// that turn's process ("Agent process already running").
+			const orphanTab = createMockTab({ id: 'tab-new', state: 'busy', logs: [] });
+			const orphanItem = {
+				id: 'q1',
+				tabId: 'tab-new',
+				type: 'message' as const,
+				text: 'background message',
+				timestamp: Date.now(),
+			};
+			const otherItem = {
+				id: 'q2',
+				tabId: 'tab-b',
+				type: 'message' as const,
+				text: 'for tab b',
+				timestamp: Date.now(),
+				readOnlyMode: true,
+			};
+			const session = createMockSession({
+				id: 'sess-1',
+				state: 'busy',
+				busySource: 'ai',
+				aiTabs: [tabA, tabB],
+				activeTabId: 'tab-a',
+				orphanedThinkingTabs: [orphanTab],
+				executionQueue: [orphanItem, otherItem],
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'sess-1' });
+
+			renderHook(() => useAgentListeners(deps));
+
+			await onExitHandler?.('sess-1-ai-tab-a');
+			await new Promise((r) => setTimeout(r, 50));
+
+			expect(processQueuedItem).toHaveBeenCalledTimes(1);
+			expect(processQueuedItem).toHaveBeenCalledWith('sess-1', otherItem);
+			const updated = useSessionStore.getState().sessions.find((s) => s.id === 'sess-1');
+			expect(updated?.executionQueue.map((item) => item.id)).toEqual(['q1']);
 		});
 
 		it('does NOT dequeue write-mode item when another tab is still busy', async () => {
@@ -2510,6 +2528,98 @@ describe('useAgentListeners', () => {
 			const updated = useSessionStore.getState().sessions.find((s) => s.id === 'sess-1');
 			expect(updated?.orphanedThinkingTabs ?? []).toHaveLength(0);
 			expect(updated?.state).toBe('idle');
+		});
+
+		// The first turn after a provider switch carries the earlier conversation, so a failed one has
+		// to give it back, and one that worked must not send it again.
+		describe.each([
+			{ where: 'an open tab', closed: false },
+			{ where: 'a tab closed mid-turn', closed: true },
+		])('the provider handoff of $where', ({ closed }) => {
+			it.each<{
+				turn: string;
+				code: number;
+				errorsOn?: string[];
+				staleError?: boolean;
+				context?: string;
+			}>([
+				{ turn: 'returns when the turn exits with an error', code: 1, context: 'earlier thread' },
+				{
+					turn: 'returns when the turn reports an error and exits with 0',
+					code: 0,
+					errorsOn: ['tab-a'],
+					context: 'earlier thread',
+				},
+				{
+					turn: 'returns when the turn and then another tab report an error',
+					code: 0,
+					errorsOn: ['tab-a', 'tab-b'],
+					context: 'earlier thread',
+				},
+				{ turn: 'is spent when the turn succeeds', code: 0 },
+				{
+					turn: 'is spent when the turn succeeds after another tab failed',
+					code: 0,
+					errorsOn: ['tab-b'],
+				},
+				{
+					turn: 'is spent when the turn succeeds on a tab with an older error',
+					code: 0,
+					staleError: true,
+				},
+			])('$turn', async ({ code, errorsOn = [], staleError, context }) => {
+				const thinkingStartTime = Date.now();
+				const session = createMockSession({
+					id: 'sess-1',
+					toolType: 'codex',
+					state: 'busy',
+					busySource: 'ai',
+					aiTabs: [
+						createMockTab({
+							id: 'tab-a',
+							state: 'busy',
+							thinkingStartTime,
+							agentError: staleError
+								? {
+										type: 'unknown',
+										message: 'Earlier turn failed',
+										recoverable: true,
+										agentId: 'codex',
+										timestamp: thinkingStartTime - 1000,
+									}
+								: undefined,
+							pendingProviderHandoff: {
+								fromProvider: 'claude-code',
+								toProvider: 'codex',
+								context: 'earlier thread',
+							},
+						}),
+						createMockTab({ id: 'tab-b' }),
+					],
+					activeTabId: 'tab-a',
+				});
+				useSessionStore.setState({ sessions: [session], activeSessionId: 'sess-1' });
+				renderHook(() => useAgentListeners(createMockDeps()));
+				takePendingProviderHandoff('sess-1', 'tab-a', 'codex', 'hello');
+				if (closed) updateSessionWith('sess-1', (s) => closeTab(s, 'tab-a')!.session);
+
+				for (const tabId of errorsOn) {
+					await onAgentErrorHandler?.(`sess-1-ai-${tabId}`, {
+						type: 'unknown',
+						message: 'Turn failed',
+						timestamp: Date.now(),
+						agentId: 'codex',
+					});
+				}
+				await onExitHandler?.('sess-1-ai-tab-a', code);
+
+				const settled = useSessionStore.getState().sessions[0];
+				const tab = closed
+					? reopenClosedTab(settled)?.tab
+					: settled.aiTabs.find((t) => t.id === 'tab-a');
+				expect(tab).toBeDefined();
+				expect(tab?.pendingProviderHandoff?.context).toBe(context);
+			});
 		});
 	});
 

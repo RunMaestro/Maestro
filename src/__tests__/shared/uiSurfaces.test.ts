@@ -67,6 +67,26 @@ describe('resolveUiSurface', () => {
 		expect(surface?.click).toContain('the bell in the Left Bar header');
 	});
 
+	it('resolves Search by its name and its former name recall, with no Encore gate', () => {
+		for (const name of ['search', 'recall', 'Search']) {
+			const surface = resolveUiSurface(name);
+			expect(surface?.id, name).toBe('search');
+			expect(surface?.modal).toBe('recall');
+			expect(surface?.encore).toBeUndefined();
+			expect(uiSurfaceRefusal(surface!, null, {})).toBeNull();
+		}
+	});
+
+	it('resolves Tasks by name and alias, gated on the Dataview Encore Feature', () => {
+		for (const name of ['tasks', 'task-browser', 'Tasks']) {
+			const surface = resolveUiSurface(name);
+			expect(surface?.id, name).toBe('tasks');
+			expect(surface?.modal).toBe('taskBrowser');
+			expect(uiSurfaceRefusal(surface!, null, { dataview: false })).toContain('turned off');
+			expect(uiSurfaceRefusal(surface!, null, { dataview: true })).toBeNull();
+		}
+	});
+
 	it('returns null for an unknown or empty name', () => {
 		expect(resolveUiSurface('nope')).toBeNull();
 		expect(resolveUiSurface('')).toBeNull();
@@ -91,6 +111,23 @@ describe('resolveUiSurfaceTab', () => {
 		const about = resolveUiSurface('about')!;
 		expect(resolveUiSurfaceTab(about, 'anything')).toBeNull();
 	});
+
+	it('includes the models tab on the crew surface for `maestro-cli open crew --tab models`', () => {
+		const crew = resolveUiSurface('crew')!;
+		expect(surfaceTabIds(crew)).toContain('models');
+		expect(resolveUiSurfaceTab(crew, 'models')?.id).toBe('models');
+		expect(resolveUiSurfaceTab(crew, 'Model Efficacy')?.id).toBe('models');
+	});
+
+	it('resolves every Settings tab including Plugins, SSH Hosts, Environment, and About', () => {
+		const settings = resolveUiSurface('settings')!;
+		expect(resolveUiSurfaceTab(settings, 'plugins')?.id).toBe('encore');
+		expect(resolveUiSurfaceTab(settings, 'encore')?.id).toBe('encore');
+		expect(resolveUiSurfaceTab(settings, 'ssh')?.id).toBe('ssh');
+		expect(resolveUiSurfaceTab(settings, 'SSH Hosts')?.id).toBe('ssh');
+		expect(resolveUiSurfaceTab(settings, 'environment')?.id).toBe('environment');
+		expect(resolveUiSurfaceTab(settings, 'about')?.id).toBe('about');
+	});
 });
 
 describe('uiSurfaceRefusal', () => {
@@ -107,6 +144,13 @@ describe('uiSurfaceRefusal', () => {
 		expect(uiSurfaceRefusal(dashboard, null, flags)).toBeNull();
 		expect(uiSurfaceRefusal(dashboard, cueTab, flags)).toContain('Cue');
 		expect(uiSurfaceRefusal(dashboard, cueTab, { ...flags, maestroCue: true })).toBeNull();
+	});
+
+	it('opens Provider Usage for the per-provider tab ids it replaced', () => {
+		const dashboard = resolveUiSurface('usage-dashboard')!;
+		for (const old of ['anthropic-usage', 'codex-usage', 'antigravity-usage']) {
+			expect(resolveUiSurfaceTab(dashboard, old)?.id).toBe('provider-usage');
+		}
 	});
 
 	it('never refuses an ungated surface', () => {

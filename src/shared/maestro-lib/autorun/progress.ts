@@ -9,6 +9,7 @@
  */
 
 import type { AutoRunBroadcastState } from '../../autoRunBroadcast';
+import { isRecord as isObject } from '../../typeGuards';
 
 /** The error type the engine raises when a task waits on a person (a HITL gate). */
 export const HITL_GATE_ERROR_TYPE = 'hitl_gate';
@@ -25,6 +26,9 @@ export interface AutoRunPause {
 }
 
 export interface AutoRunGoalProgress {
+	/** The goal and exit criteria as the user wrote them, when the host says. */
+	text?: string;
+	exitCriteria?: string;
 	/** Latest self-reported progress toward the goal, 0 to 100. */
 	percent?: number;
 	rationale?: string;
@@ -61,10 +65,6 @@ export interface AutoRunProgress {
 	goal?: AutoRunGoalProgress;
 }
 
-function isObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 const asNumber = (value: unknown): number | undefined =>
 	typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 
@@ -91,6 +91,8 @@ export function parseAutoRunProgress(raw: unknown): AutoRunProgress | null {
 	const goalPercent = asNumber(wire.goalProgress);
 	const goalIteration = asNumber(wire.goalIteration);
 	const goalRationale = asString(wire.goalRationale);
+	const goalText = asString(wire.goalText);
+	const goalExitCriteria = asString(wire.goalExitCriteria);
 
 	return {
 		isRunning: wire.isRunning === true,
@@ -127,6 +129,8 @@ export function parseAutoRunProgress(raw: unknown): AutoRunProgress | null {
 		...(goalMode
 			? {
 					goal: {
+						...(goalText ? { text: goalText } : {}),
+						...(goalExitCriteria ? { exitCriteria: goalExitCriteria } : {}),
 						...(goalPercent !== undefined ? { percent: goalPercent } : {}),
 						...(goalRationale ? { rationale: goalRationale } : {}),
 						...(goalIteration !== undefined ? { iteration: goalIteration } : {}),

@@ -21,8 +21,9 @@ import {
 	moveLineUp,
 	toggleComment,
 } from '@codemirror/commands';
-import { selectNextOccurrence } from '@codemirror/search';
 import { isMacOS } from '../../../../shared/platformDetection';
+import { matchesModChord } from '../../../utils/modChord';
+import { OCCURRENCE_SHORTCUT_IDS } from '../../../utils/occurrenceSelection';
 
 /**
  * When the completion popup opens.
@@ -50,7 +51,9 @@ export const CODE_COMPLETION_MAX_CHARS = 8 * 1024 * 1024;
  */
 export const CODE_EDITOR_SHORTCUT_IDS = {
 	toggleComment: 'editorToggleComment',
-	selectNextOccurrence: 'editorSelectNextOccurrence',
+	// Bound in every writable editor by `./occurrenceKeymap`, not here.
+	selectNextOccurrence: OCCURRENCE_SHORTCUT_IDS.next,
+	selectPreviousOccurrence: OCCURRENCE_SHORTCUT_IDS.previous,
 	moveLineUp: 'editorMoveLineUp',
 	moveLineDown: 'editorMoveLineDown',
 	duplicateLineUp: 'editorDuplicateLineUp',
@@ -91,15 +94,8 @@ export function withoutAppOwnedChords(bindings: readonly KeyBinding[]): KeyBindi
 	);
 }
 
-/** True when `event` is the `Mod-<key>` chord, with `Mod` = Cmd on macOS, Ctrl elsewhere. */
-function isModChord(event: KeyboardEvent, key: string): boolean {
-	const mod = isMacOS() ? event.metaKey : event.ctrlKey;
-	const other = isMacOS() ? event.ctrlKey : event.metaKey;
-	return mod && !other && !event.altKey && !event.shiftKey && event.key === key;
-}
-
 function isEditorOwnedChord(event: KeyboardEvent): boolean {
-	return EDITOR_OWNED_CHORDS.some((chord) => isModChord(event, chord.slice('Mod-'.length)));
+	return EDITOR_OWNED_CHORDS.some((chord) => matchesModChord(event, chord));
 }
 
 /** Keys the open completion popup answers before anything else may. */
@@ -158,11 +154,6 @@ export function buildCodeEditingExtensions(opts: BuildCodeEditingExtensionsOptio
 	const ids = CODE_EDITOR_SHORTCUT_IDS;
 	const editingKeymap: KeyBinding[] = [
 		{ key: 'Mod-/', run: tracked(ids.toggleComment, toggleComment) },
-		{
-			key: 'Mod-d',
-			run: tracked(ids.selectNextOccurrence, selectNextOccurrence),
-			preventDefault: true,
-		},
 		{ key: 'Alt-ArrowUp', run: tracked(ids.moveLineUp, moveLineUp) },
 		{ key: 'Alt-ArrowDown', run: tracked(ids.moveLineDown, moveLineDown) },
 		{ key: 'Shift-Alt-ArrowUp', run: tracked(ids.duplicateLineUp, copyLineUp) },

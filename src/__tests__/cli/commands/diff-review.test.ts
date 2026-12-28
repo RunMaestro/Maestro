@@ -8,7 +8,8 @@
  *  - Outdated comments left behind by `send` are reported, not hidden.
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi, type MockInstance } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 
 vi.mock('../../../cli/services/maestro-client', () => ({
 	withMaestroClient: vi.fn(),
@@ -27,6 +28,9 @@ vi.mock('../../../cli/services/storage', () => ({
 	getSessionById: vi.fn(() => mockSession),
 	readSessions: vi.fn(() => [mockSession]),
 	getSessionHistoryMtimeMs: vi.fn(() => 0),
+	resolveStoredAiTabId: vi.fn((_agentId: string, ref: string) =>
+		'tab-1234'.startsWith(ref) ? 'tab-1234' : null
+	),
 }));
 
 import {
@@ -90,29 +94,20 @@ function printed(spy: MockInstance): string {
 }
 
 describe('maestro-cli diff-review', () => {
-	let exitSpy: MockInstance;
-	let logSpy: MockInstance;
-
-	beforeEach(() => {
-		vi.clearAllMocks();
+	const spies = useCliProcessSpies({ exitBehavior: 'process.exit' }, () => {
 		sent = [];
 		timeouts = [];
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		vi.spyOn(console, 'error').mockImplementation(() => {});
-		exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('process.exit');
-		});
 		stubDesktop(() => ({ success: true }));
 	});
 
 	async function expectExit(run: Promise<void>): Promise<void> {
 		await expect(run).rejects.toThrow('process.exit');
-		expect(exitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	}
 
 	it('list prints each comment and flags the outdated one', async () => {
 		await diffReviewList({ agent: 'alpha' });
-		const out = printed(logSpy);
+		const out = printed(spies.consoleSpy);
 		expect(out).toContain('c-aaa111  src/app.ts:12-14');
 		expect(out).toContain('src/old.ts:3 (previous version)  [outdated, will not be sent]');
 		// git diff runs on the far side, so the CLI waits past its 10s default.
@@ -167,7 +162,7 @@ describe('maestro-cli diff-review', () => {
 			commentId: 'c-bbb222',
 			body: 'Merge all three.',
 		});
-		expect(printed(logSpy)).toContain('Updated comment on src/app.ts:12-14');
+		expect(printed(spies.consoleSpy)).toContain('Updated comment on src/app.ts:12-14');
 	});
 
 	it('edit refuses empty text without a round trip', async () => {
@@ -183,7 +178,7 @@ describe('maestro-cli diff-review', () => {
 	it('clear reports how many were discarded', async () => {
 		stubDesktop(() => ({ success: true, cleared: 2 }));
 		await diffReviewClear({ agent: 'alpha' });
-		expect(printed(logSpy)).toContain('Discarded 2 review comments');
+		expect(printed(spies.consoleSpy)).toContain('Discarded 2 review comments');
 	});
 
 	it('send is background by default and --focus takes the user there', async () => {
@@ -191,7 +186,7 @@ describe('maestro-cli diff-review', () => {
 		await diffReviewSend({ agent: 'alpha' });
 		expect(sent[0]).toMatchObject({ action: 'send', background: true });
 		expect(sent[0]).not.toHaveProperty('compose');
-		const out = printed(logSpy);
+		const out = printed(spies.consoleSpy);
 		expect(out).toContain('Review (1 comment) queued for agent-1');
 		expect(out).toContain('Not sent, lines changed since they were written (1)');
 
@@ -246,6 +241,22 @@ describe('maestro-cli diff-review', () => {
 			stubDesktop(() => ({ success: true, delivered: [COMMENTS[0]], outdated: [] }));
 			await fileReviewSend('/a.md', { agent: 'alpha' });
 			expect(sent[0]).toMatchObject({ action: 'send', file: '/a.md', background: true });
+			// No tab named: the desktop opens a new one.
+			expect(sent[0]).not.toHaveProperty('targetTab');
+		});
+
+		it('send --tab resolves a prefix and reports the tab the review went to', async () => {
+			stubDesktop(() => ({ success: true, delivered: [COMMENTS[0]], tabId: 'tab-1234' }));
+			await fileReviewSend('/a.md', { agent: 'alpha', tab: 'tab-1', json: true });
+			expect(sent[0]).toMatchObject({ action: 'send', targetTab: 'tab-1234' });
+			expect(JSON.parse(printed(spies.consoleSpy))).toMatchObject({ tabId: 'tab-1234' });
+		});
+
+		it('diff-review send takes --tab too, and `new` is not looked up as a tab', async () => {
+			stubDesktop(() => ({ success: true, delivered: [COMMENTS[0]] }));
+			await diffReviewSend({ agent: 'alpha', tab: 'tab-1' });
+			await diffReviewSend({ agent: 'alpha', tab: 'new' });
+			expect(sent.map((message) => message.targetTab)).toEqual(['tab-1234', 'new']);
 		});
 	});
 });

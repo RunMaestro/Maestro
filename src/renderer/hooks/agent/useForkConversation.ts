@@ -1,5 +1,7 @@
 import { useCallback } from 'react';
 import type { LogEntry } from '../../types';
+import { isTranscriptParked } from '../../../shared/parkedTranscript';
+import { TRANSCRIPT_NOT_LOADED } from '../../services/parkedTranscripts';
 import {
 	createTabAtPosition,
 	getTabDisplayName,
@@ -10,7 +12,7 @@ import {
 import { filterYoloArgs } from '../../utils/agentArgs';
 import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
 import { notifyToast } from '../../stores/notificationStore';
-import { useSessionStore } from '../../stores/sessionStore';
+import { mapSessionTab, updateSessionWith, useSessionStore } from '../../stores/sessionStore';
 import { captureException } from '../../utils/sentry';
 import { prepareMaestroSystemPrompt } from '../../utils/spawnHelpers';
 import { resolveTurnProvider } from '../../../shared/maestro-lib/agents/providerSwap';
@@ -24,12 +26,17 @@ import { hostedTargetOf, startHostedConversation } from '../../services/hostedTu
  */
 export function useForkConversation() {
 	return useCallback((logId: string) => {
-		const { sessions, activeSessionId, setSessions } = useSessionStore.getState();
+		const { sessions, activeSessionId } = useSessionStore.getState();
 		const session = sessions.find((s) => s.id === activeSessionId);
 		if (!session) return;
 
 		const sourceTab = getActiveTab(session);
 		if (!sourceTab) return;
+		if (isTranscriptParked(sourceTab)) {
+			// Only the newest rows are here. A fork would leave out the conversation before them.
+			notifyToast({ type: 'error', title: 'Cannot Fork', message: TRANSCRIPT_NOT_LOADED });
+			return;
+		}
 
 		// 1. Resolve the raw log index from the log ID.
 		//    The caller passes a log ID (not a visual index) so that search-filtering
@@ -182,54 +189,51 @@ You are continuing this conversation from the fork point above. Briefly acknowle
 
 		// 5. Commit new tab onto the live session (avoid stale snapshot spread).
 		//    Mark the tab as busy since we're about to spawn.
-		setSessions((prev) =>
-			prev.map((s) => {
-				if (s.id !== session.id) return s;
-				const hasNewTab = s.aiTabs.some((t) => t.id === newTabId);
-				let updatedTabs = s.aiTabs;
-				const currentOrder = s.unifiedTabOrder || [];
-				let updatedOrder = currentOrder;
-				if (!hasNewTab) {
-					const sourceIdx = s.aiTabs.findIndex((t) => t.id === sourceTabId);
-					const insertIdx = sourceIdx >= 0 ? sourceIdx + 1 : s.aiTabs.length;
-					const busyTab = {
-						...tabResult.tab,
-						...permissionModeFields(forkPermissionMode),
-						state: 'busy' as const,
-						thinkingStartTime: Date.now(),
-						awaitingSessionId: true,
-					};
-					updatedTabs = [...s.aiTabs.slice(0, insertIdx), busyTab, ...s.aiTabs.slice(insertIdx)];
-					const newTabRef = { type: 'ai' as const, id: newTabId };
-					if (!currentOrder.some((ref) => ref.type === 'ai' && ref.id === newTabId)) {
-						const sourceOrderIdx = currentOrder.findIndex(
-							(ref) => ref.type === 'ai' && ref.id === sourceTabId
-						);
-						updatedOrder =
-							sourceOrderIdx >= 0
-								? [
-										...currentOrder.slice(0, sourceOrderIdx + 1),
-										newTabRef,
-										...currentOrder.slice(sourceOrderIdx + 1),
-									]
-								: [...currentOrder, newTabRef];
-					}
-				}
-				return {
-					...s,
-					state: 'busy',
-					busySource: 'ai',
+		updateSessionWith(session.id, (s) => {
+			const hasNewTab = s.aiTabs.some((t) => t.id === newTabId);
+			let updatedTabs = s.aiTabs;
+			const currentOrder = s.unifiedTabOrder || [];
+			let updatedOrder = currentOrder;
+			if (!hasNewTab) {
+				const sourceIdx = s.aiTabs.findIndex((t) => t.id === sourceTabId);
+				const insertIdx = sourceIdx >= 0 ? sourceIdx + 1 : s.aiTabs.length;
+				const busyTab = {
+					...tabResult.tab,
+					...permissionModeFields(forkPermissionMode),
+					state: 'busy' as const,
 					thinkingStartTime: Date.now(),
-					aiTabs: updatedTabs,
-					activeTabId: newTabId,
-					activeFileTabId: null,
-					activeBrowserTabId: null,
-					activeTerminalTabId: null,
-					inputMode: 'ai' as const,
-					unifiedTabOrder: updatedOrder,
+					awaitingSessionId: true,
 				};
-			})
-		);
+				updatedTabs = [...s.aiTabs.slice(0, insertIdx), busyTab, ...s.aiTabs.slice(insertIdx)];
+				const newTabRef = { type: 'ai' as const, id: newTabId };
+				if (!currentOrder.some((ref) => ref.type === 'ai' && ref.id === newTabId)) {
+					const sourceOrderIdx = currentOrder.findIndex(
+						(ref) => ref.type === 'ai' && ref.id === sourceTabId
+					);
+					updatedOrder =
+						sourceOrderIdx >= 0
+							? [
+									...currentOrder.slice(0, sourceOrderIdx + 1),
+									newTabRef,
+									...currentOrder.slice(sourceOrderIdx + 1),
+								]
+							: [...currentOrder, newTabRef];
+				}
+			}
+			return {
+				...s,
+				state: 'busy',
+				busySource: 'ai',
+				thinkingStartTime: Date.now(),
+				aiTabs: updatedTabs,
+				activeTabId: newTabId,
+				activeFileTabId: null,
+				activeBrowserTabId: null,
+				activeTerminalTabId: null,
+				inputMode: 'ai' as const,
+				unifiedTabOrder: updatedOrder,
+			};
+		});
 
 		// 6. Toast
 		forkedToast(newTabId);
@@ -271,6 +275,7 @@ You are continuing this conversation from the fork point above. Briefly acknowle
 					sessionCustomEnvVars: session.customEnvVars,
 					sessionCustomModel: session.customModel,
 					sessionCustomEffort: session.customEffort,
+					sessionCyberAccessProgram: session.cyberAccessProgram,
 					sessionCustomContextWindow: session.customContextWindow,
 					sessionSshRemoteConfig: session.sessionSshRemoteConfig,
 				});
@@ -290,21 +295,18 @@ You are continuing this conversation from the fork point above. Briefly acknowle
 					text: `Error: Failed to spawn agent - ${(error as Error).message}`,
 				};
 				// Settle only the fork's tab: another tab mid-turn keeps the agent busy.
-				useSessionStore.getState().setSessions((prev) =>
-					prev.map((s) => {
-						if (s.id !== session.id) return s;
-						return settleTabThinkingState(
-							{
-								...s,
-								aiTabs: s.aiTabs.map((tab) =>
-									tab.id === newTabId
-										? { ...tab, awaitingSessionId: false, logs: [...tab.logs, errorLog] }
-										: tab
-								),
-							},
-							newTabId
-						);
-					})
+				updateSessionWith(session.id, (s) =>
+					settleTabThinkingState(
+						{
+							...s,
+							aiTabs: mapSessionTab(s.aiTabs, newTabId, (tab) => ({
+								...tab,
+								awaitingSessionId: false,
+								logs: [...tab.logs, errorLog],
+							})),
+						},
+						newTabId
+					)
 				);
 			}
 		})();

@@ -234,6 +234,14 @@ describe('cue-db lifecycle', () => {
 		).toBe(true);
 		expect(prepareCalls.some((sql) => sql.includes('idx_cue_events_created'))).toBe(true);
 		expect(prepareCalls.some((sql) => sql.includes('idx_cue_events_session'))).toBe(true);
+		// `cue list` trigger stats scan this index instead of every payload.
+		expect(
+			prepareCalls.some((sql) =>
+				sql.includes(
+					'idx_cue_events_trigger_stats ON cue_events(session_id, subscription_name, status, created_at)'
+				)
+			)
+		).toBe(true);
 		expect(
 			prepareCalls.some((sql) => sql.includes('CREATE TABLE IF NOT EXISTS cue_github_seen'))
 		).toBe(true);
@@ -717,6 +725,8 @@ describe('cue-db additive column migration', () => {
 					{ name: 'output_excerpt' },
 					{ name: 'full_output' },
 					{ name: 'stream_usage_json' },
+					{ name: 'policy_receipt_id' },
+					{ name: 'policy_id' },
 				];
 			}
 			return originalPragma?.(query);
@@ -899,6 +909,7 @@ describe('cue-db event journal', () => {
 				subscription_name: 'hourly-heartbeat',
 				trigger_count: 312,
 				last_triggered: 1_700_000_000_000,
+				last_status: 'running',
 			},
 		];
 
@@ -911,12 +922,19 @@ describe('cue-db event journal', () => {
 		expect(sql).toContain(
 			"NOT (payload IS NOT NULL AND json_valid(payload) AND json_extract(payload, '$.droppedFromQueue') IS 1)"
 		);
+		// Dropped rows are always `timeout`; the guard keeps every other row on
+		// the covering index so the payload is never read for it.
+		expect(sql).toContain("WHERE status != 'timeout' OR NOT (");
+		// The newest run's status rides along: SQLite takes a bare column from
+		// the row MAX(created_at) picked.
+		expect(sql).toMatch(/MAX\(created_at\) AS last_triggered,[\s\S]*status AS last_status/);
 		expect(stats).toEqual([
 			{
 				sessionId: 'session-1',
 				subscriptionName: 'hourly-heartbeat',
 				triggerCount: 312,
 				lastTriggered: 1_700_000_000_000,
+				lastStatus: 'running',
 			},
 		]);
 	});
@@ -967,19 +985,19 @@ describe('cue-db pruning', () => {
 		prepareCalls.length = 0;
 	});
 
-	it('should delete events older than specified age', () => {
+	// What the prune keeps and deletes is tested on real SQLite in
+	// `cue-daily-rollup.test.ts`; this mock has no rows to move.
+	it('looks for runs before the local midnight of the cutoff day', async () => {
 		const olderThanMs = 7 * 24 * 60 * 60 * 1000;
-		const before = Date.now();
-		pruneCueEvents(olderThanMs);
+		await pruneCueEvents(olderThanMs, { orphanedMessage: 'orphaned' });
 
 		expect(mockDb.prepare).toHaveBeenCalledWith(
-			expect.stringContaining('DELETE FROM cue_events WHERE created_at < ?')
+			expect.stringContaining('FROM cue_events WHERE created_at < ?')
 		);
-		const lastRun = runCalls[runCalls.length - 1];
-		const cutoff = lastRun[0] as number;
-		// The cutoff should be approximately Date.now() - olderThanMs
-		expect(cutoff).toBeLessThanOrEqual(before);
-		expect(cutoff).toBeGreaterThan(before - olderThanMs - 1000);
+		const cutoff = new Date(allCalls[allCalls.length - 1][0] as number);
+		const expected = new Date(Date.now() - olderThanMs);
+		expected.setHours(0, 0, 0, 0);
+		expect(cutoff.getTime()).toBe(expected.getTime());
 	});
 });
 
@@ -1253,5 +1271,40 @@ describe('cue-db webhook delivery dedupe', () => {
 
 	it('remembers deliveries for 24 hours', () => {
 		expect(WEBHOOK_DELIVERY_RETENTION_MS).toBe(24 * 60 * 60 * 1000);
+	});
+});
+
+describe('CueDB pragmas, indexes, and prepared statement cache', () => {
+	it('configures WAL tuning pragmas and composite/partial event indexes on init', () => {
+		closeCueDb();
+		vi.clearAllMocks();
+		prepareCalls.length = 0;
+
+		initCueDb(undefined, '/tmp/cue-perf-test.db');
+
+		expect(mockDb.pragma).toHaveBeenCalledWith('journal_mode = WAL');
+		expect(mockDb.pragma).toHaveBeenCalledWith('synchronous = NORMAL');
+		expect(mockDb.pragma).toHaveBeenCalledWith('busy_timeout = 5000');
+		expect(mockDb.pragma).toHaveBeenCalledWith('temp_store = MEMORY');
+		expect(mockDb.pragma).toHaveBeenCalledWith('cache_size = -16000');
+
+		expect(prepareCalls.some((sql) => sql.includes('idx_cue_events_session_created'))).toBe(true);
+		expect(prepareCalls.some((sql) => sql.includes('idx_cue_events_visible_session_created'))).toBe(
+			true
+		);
+		expect(prepareCalls.some((sql) => sql.includes('idx_cue_events_running'))).toBe(true);
+	});
+
+	it('reuses cached prepared statements across repeated hot queries on the same DB handle', () => {
+		closeCueDb();
+		initCueDb(undefined, '/tmp/cue-stmt-cache-test.db');
+		prepareCalls.length = 0;
+
+		updateHeartbeat();
+		updateHeartbeat();
+		updateHeartbeat();
+
+		const heartbeatPrepares = prepareCalls.filter((sql) => sql.includes('cue_heartbeat'));
+		expect(heartbeatPrepares).toHaveLength(1);
 	});
 });

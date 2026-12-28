@@ -12,6 +12,15 @@ describe('peerTurnOverrides', () => {
 		).toEqual({ model: 'sonnet', effort: 'high', readOnly: true, saveToHistory: false });
 	});
 
+	it('takes a Cyber Access Program, in any spelling the setting takes', () => {
+		expect(peerTurnOverrides({ cyberAccessProgram: 'off' })).toEqual({
+			cyberAccessProgram: 'standard',
+		});
+		expect(peerTurnOverrides({ cyberAccessProgram: 'daybreak-blue' })).toEqual({
+			cyberAccessProgram: 'daybreak_blue',
+		});
+	});
+
 	it('sends nothing when no flag asks for anything', () => {
 		expect(peerTurnOverrides({})).toBeUndefined();
 		expect(peerTurnOverrides({ history: true, systemPrompt: true })).toBeUndefined();

@@ -1,5 +1,7 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
+	isDesktopOnlyEncoreFlag,
+	screenWebSettingWrite,
 	normalizeWebDisplayName,
 	normalizeWebUsername,
 	validateWebPassword,
@@ -46,5 +48,47 @@ describe('normalizeWebDisplayName', () => {
 	it('trims and caps', () => {
 		expect(normalizeWebDisplayName('  Pedram Amini ', 'pedram')).toBe('Pedram Amini');
 		expect(normalizeWebDisplayName('x'.repeat(100), 'pedram')).toHaveLength(64);
+	});
+});
+
+describe('screenWebSettingWrite', () => {
+	const stored = () => ({ webLogin: true, directorNotes: false });
+
+	it('names webLogin as the desktop-only flag', () => {
+		expect(isDesktopOnlyEncoreFlag('webLogin')).toBe(true);
+		expect(isDesktopOnlyEncoreFlag('directorNotes')).toBe(false);
+		expect(isDesktopOnlyEncoreFlag({})).toBe(false);
+	});
+
+	it('keeps webLogin at its stored value and passes the other flags', () => {
+		expect(
+			screenWebSettingWrite('encoreFeatures', { webLogin: false, directorNotes: true }, stored)
+		).toEqual({ ok: true, value: { webLogin: true, directorNotes: true } });
+	});
+
+	it('pins webLogin when the write omits it or is not an object', () => {
+		expect(screenWebSettingWrite('encoreFeatures', { directorNotes: true }, stored)).toEqual({
+			ok: true,
+			value: { directorNotes: true, webLogin: true },
+		});
+		expect(screenWebSettingWrite('encoreFeatures', null, stored)).toEqual({
+			ok: true,
+			value: { webLogin: true },
+		});
+	});
+
+	it('refuses a dotted write to webLogin and allows one to another flag', () => {
+		const refused = screenWebSettingWrite('encoreFeatures.webLogin', false, stored);
+		expect(refused.ok).toBe(false);
+		expect(screenWebSettingWrite('encoreFeatures.directorNotes', true, stored)).toEqual({
+			ok: true,
+			value: true,
+		});
+	});
+
+	it('passes unrelated keys through without reading the stored flags', () => {
+		const read = vi.fn(stored);
+		expect(screenWebSettingWrite('fontSize', 16, read)).toEqual({ ok: true, value: 16 });
+		expect(read).not.toHaveBeenCalled();
 	});
 });

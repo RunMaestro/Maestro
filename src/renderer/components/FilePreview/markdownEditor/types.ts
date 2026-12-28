@@ -84,6 +84,14 @@ export interface MarkdownEditorHandle {
 	/** The CM6 `.cm-content` element - needed by the deep-link tooling that
 	 *  walks the rendered DOM. May be `null` before mount. */
 	getContentEl(): HTMLElement | null;
+	/** The CM6 scroller (`.cm-scroller`), for chrome drawn over its scrollbar. `null` before mount. */
+	getScrollEl(): HTMLElement | null;
+	/**
+	 * Each document offset's place along the scroller, as a fraction (0-1) of its
+	 * content height, for `<SearchScrollMarkers>`. Works for offsets outside the
+	 * rendered viewport. Empty before mount.
+	 */
+	getScrollFractions(positions: readonly number[]): number[];
 }
 
 export interface MarkdownEditorProps {
@@ -160,5 +168,13 @@ export interface MarkdownEditorProps {
 	 * tooltip. Offsets are into `value`; null or omitted clears it.
 	 */
 	problemRange?: ProblemRange | null;
+	/**
+	 * Reports the height the document needs, in pixels (CodeMirror's
+	 * `contentHeight`: every line plus the content padding), on mount and
+	 * whenever it changes. A host that sizes the editor to its text (the
+	 * SQLite query box) sets its own height from this; the editor still fills
+	 * whatever box it is given.
+	 */
+	onContentHeightChange?: (heightPx: number) => void;
 	className?: string;
 }

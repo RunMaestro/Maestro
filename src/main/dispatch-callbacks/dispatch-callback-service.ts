@@ -19,6 +19,39 @@ import type {
 	AutoRunDelegationEvent,
 	AutoRunDelegationEventKind,
 } from '../../shared/autoRunDelegation';
+import type { HistoryEntry } from '../../shared/types';
+
+/**
+ * Which History entries may stand in for a dispatch's result. History is per
+ * agent, so without a scope the newest entry can belong to an unrelated turn
+ * in another tab (#2220).
+ */
+export interface DispatchTargetOutputScope {
+	/** The tab the prompt was dispatched to. */
+	tabId: string;
+	/**
+	 * The callback waited for an Auto Run batch. Its summary is an `AUTO` entry
+	 * that carries no tab id; one batch runs per agent, so the type scopes it.
+	 */
+	autoRun: boolean;
+}
+
+/**
+ * Pick the History entry that reports this dispatch: the newest one written at
+ * or after `since` by the dispatched tab (or, for an awaited Auto Run, the
+ * batch summary). Returns undefined rather than borrow another tab's turn.
+ */
+export function selectDispatchTargetOutput(
+	entries: readonly HistoryEntry[],
+	since: number,
+	scope: DispatchTargetOutputScope
+): string | undefined {
+	const candidate = entries
+		.filter((entry) => entry.timestamp >= since)
+		.filter((entry) => (scope.autoRun ? entry.type === 'AUTO' : entry.tabId === scope.tabId))
+		.sort((a, b) => b.timestamp - a.timestamp)[0];
+	return candidate?.fullResponse || candidate?.summary || undefined;
+}
 
 export interface DispatchCallbackServiceDeps {
 	/**
@@ -32,7 +65,9 @@ export interface DispatchCallbackServiceDeps {
 	) => Promise<{ success: boolean; error?: string; reason?: string }>;
 	/**
 	 * Open a new background AI tab in the caller agent with the prompt as its
-	 * first turn. Used when the callback has no tab of its own to return to.
+	 * first turn. Used when the callback has no tab of its own to return to. The
+	 * tab is hidden and quiet (no chip, no unread mark, no completion toast):
+	 * nobody is watching that work, and a chip per result was clutter.
 	 */
 	openTab: (agentId: string, prompt: string) => Promise<{ success: boolean; error?: string }>;
 	/**
@@ -41,7 +76,8 @@ export interface DispatchCallbackServiceDeps {
 	 */
 	getTargetOutput?: (
 		agentId: string,
-		since: number
+		since: number,
+		scope: DispatchTargetOutputScope
 	) => Promise<string | undefined> | string | undefined;
 	/**
 	 * Report an Auto Run delegation's lifecycle to the renderer that owns the run
@@ -140,6 +176,7 @@ export function buildAutoRunDelegationEvent(
 			? {
 					status: settled.fire.status,
 					durationMs: settled.fire.durationMs,
+					...(settled.fire.failureReason ? { failureReason: settled.fire.failureReason } : {}),
 					// Capped here so a long transcript never rides the IPC push whole; the
 					// tail is kept because that is where an agent states its result.
 					...(settled.output ? { output: truncateDispatchOutput(settled.output).text } : {}),
@@ -162,7 +199,10 @@ async function deliverCallback(
 	let output: string | undefined = fire.awaitedAutoRun ? undefined : captured;
 	if (output === undefined) {
 		try {
-			output = await deps.getTargetOutput?.(entry.targetAgentId, entry.createdAt);
+			output = await deps.getTargetOutput?.(entry.targetAgentId, entry.createdAt, {
+				tabId: entry.targetTabId,
+				autoRun: fire.awaitedAutoRun === true,
+			});
 		} catch (error) {
 			deps.logger?.warn(
 				`Failed to read target output for ${entry.callbackId}: ${String(error)}`,
@@ -198,7 +238,9 @@ async function deliverCallback(
 	// result arrived mid-thread in an unrelated conversation that then had to make
 	// sense of a plan it never made. Two cases have no tab: the dispatch came from
 	// a run with no tab at all (a Cue or bot run, which has exited by now), or the
-	// `--callback-tab` was closed while the dispatch ran.
+	// `--callback-tab` was closed while the dispatch ran. The fresh tab is hidden
+	// (see `openTab`); its turn still lands in History and the Notification Center.
+	// An Auto Run task's callback goes to the run (above) unless the run could not take it.
 	const openTab = () => deps.openTab(entry.callerAgentId, prompt);
 	try {
 		let result: { success: boolean; error?: string; reason?: string };

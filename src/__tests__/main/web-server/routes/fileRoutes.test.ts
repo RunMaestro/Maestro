@@ -4,6 +4,7 @@ import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
 import type { App } from 'electron';
+import { canCreateFileSymlink } from '../../../helpers/symlink';
 
 const handlers = vi.hoisted(
 	() =>
@@ -20,19 +21,22 @@ vi.mock('electron', () => ({
 		) => handlers.set(channel, handler),
 	},
 }));
-vi.mock('../../../../main/stores', () => ({ getSshRemoteById: () => undefined }));
+const sshStore = vi.hoisted(() => ({
+	remotes: new Map<string, { id: string; host: string; port: number; username: string }>(),
+}));
+vi.mock('../../../../main/stores', () => ({
+	getSshRemoteById: (id: string) => sshStore.remotes.get(id),
+}));
 vi.mock('../../../../main/utils/remote-fs', () => ({
 	statRemote: vi.fn(),
 	readBinaryFileBlockRemoteAsBase64: vi.fn(),
 }));
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-vi.mock('../../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 
 import { FileRoutes } from '../../../../main/web-server/routes/fileRoutes';
+import { setBridgeGuardContextProvider } from '../../../../main/web-server/handlers/bridgePathGuard';
 import { registerAttachmentsHandlers } from '../../../../main/ipc/handlers/attachments';
 import { getHostDirectoryInfo } from '../../../../main/utils/host-directory';
+import { readBinaryFileBlockRemoteAsBase64, statRemote } from '../../../../main/utils/remote-fs';
 
 let directory: string;
 let server: FastifyInstance;
@@ -114,17 +118,20 @@ describe('explicit host file transfer', () => {
 		expect(await fs.readFile(path.join(outside, 'file.bin'), 'utf8')).toBe('original');
 	});
 
-	it('does not overwrite a preexisting attachment file symlink', async () => {
-		const session = path.join(directory, 'attachments', 'host-session');
-		await fs.mkdir(session, { recursive: true });
-		const outside = path.join(directory, 'private.bin');
-		await fs.writeFile(outside, 'original');
-		await fs.symlink(outside, path.join(session, 'file.bin'), 'file');
-		const saved = await handlers.get('attachments:save')!({}, 'host-session', 'AA==', 'file.bin');
-		expect(saved.success).toBe(false);
-		expect(saved.error).toContain('symlink');
-		expect(await fs.readFile(outside, 'utf8')).toBe('original');
-	});
+	it.skipIf(!canCreateFileSymlink)(
+		'does not overwrite a preexisting attachment file symlink',
+		async () => {
+			const session = path.join(directory, 'attachments', 'host-session');
+			await fs.mkdir(session, { recursive: true });
+			const outside = path.join(directory, 'private.bin');
+			await fs.writeFile(outside, 'original');
+			await fs.symlink(outside, path.join(session, 'file.bin'), 'file');
+			const saved = await handlers.get('attachments:save')!({}, 'host-session', 'AA==', 'file.bin');
+			expect(saved.success).toBe(false);
+			expect(saved.error).toContain('symlink');
+			expect(await fs.readFile(outside, 'utf8')).toBe('original');
+		}
+	);
 
 	it.each(['../secret', 'http://127.0.0.1:9999/private', 'file:///private', '\0'])(
 		'does not interpret %j as a download target',
@@ -146,6 +153,37 @@ describe('explicit host file transfer', () => {
 			).status
 		).toBe(404);
 	});
+
+	it('streams SSH remote downloads through the bounded block reader', async () => {
+		const payload = Buffer.from('remote-ssh-file-bytes');
+		sshStore.remotes.set('remote-1', {
+			id: 'remote-1',
+			host: 'example.internal',
+			port: 22,
+			username: 'dev',
+		});
+		vi.mocked(statRemote).mockResolvedValueOnce({
+			success: true,
+			data: { size: payload.length, isDirectory: false, isFile: true, modifiedAt: Date.now() },
+		});
+		vi.mocked(readBinaryFileBlockRemoteAsBase64).mockResolvedValueOnce({
+			success: true,
+			data: payload.toString('base64'),
+		});
+		try {
+			const response = await download('/srv/data/export.bin', '&sshRemoteId=remote-1');
+			expect(response.status).toBe(200);
+			expect(Buffer.from(await response.arrayBuffer())).toEqual(payload);
+			expect(readBinaryFileBlockRemoteAsBase64).toHaveBeenCalledWith(
+				'/srv/data/export.bin',
+				expect.objectContaining({ id: 'remote-1' }),
+				0,
+				1024 * 1024
+			);
+		} finally {
+			sshStore.remotes.delete('remote-1');
+		}
+	});
 });
 
 describe('host directory navigation', () => {
@@ -163,5 +201,69 @@ describe('host directory navigation', () => {
 		const file = path.join(directory, 'file');
 		await fs.writeFile(file, 'not a directory');
 		await expect(getHostDirectoryInfo(file)).rejects.toThrow('not a directory');
+	});
+
+	describe('files the web interface may not reach', () => {
+		beforeEach(() => {
+			setBridgeGuardContextProvider(() => ({
+				userDataDir: directory,
+				encoreFeatures: {},
+				platform: process.platform,
+				sshRemoteIds: ['box'],
+			}));
+		});
+		afterEach(() => {
+			setBridgeGuardContextProvider(null);
+			sshStore.remotes.clear();
+			vi.mocked(statRemote).mockReset();
+		});
+
+		it.each(['cli-server.json', 'web-users.json'])('refuses %s on this computer', async (name) => {
+			await fs.writeFile(path.join(directory, name), 'private');
+			const response = await download(path.join(directory, name));
+			expect(response.status).toBe(403);
+			expect(await response.text()).not.toContain('private');
+		});
+
+		it.skipIf(!canCreateFileSymlink)('refuses a link to one', async () => {
+			await fs.writeFile(path.join(directory, 'cli-server.json'), 'private');
+			await fs.symlink(path.join(directory, 'cli-server.json'), path.join(directory, 'link.txt'));
+			expect((await download(path.join(directory, 'link.txt'))).status).toBe(403);
+		});
+
+		it('still serves an ordinary file beside one', async () => {
+			await fs.writeFile(path.join(directory, 'cli-server.json'), 'private');
+			await fs.writeFile(path.join(directory, 'notes.txt'), 'notes');
+			const ordinary = await download(path.join(directory, 'notes.txt'));
+			expect(ordinary.status).toBe(200);
+			expect(await ordinary.text()).toBe('notes');
+		});
+
+		it('refuses the same store on an SSH remote before asking the remote', async () => {
+			sshStore.remotes.set('box', { id: 'box', host: 'box', port: 22, username: 'u' });
+			const response = await download(
+				'/home/u/.config/maestro/cli-server.json',
+				'&sshRemoteId=box'
+			);
+			expect(response.status).toBe(403);
+			expect(statRemote).not.toHaveBeenCalled();
+		});
+	});
+
+	it('closes the file when its stat fails', async () => {
+		await fs.writeFile(path.join(directory, 'notes.txt'), 'notes');
+		const close = vi.fn(async () => undefined);
+		const open = vi.spyOn(fs, 'open').mockResolvedValue({
+			stat: async () => {
+				throw Object.assign(new Error('stat failed'), { code: 'EIO' });
+			},
+			close,
+		} as unknown as Awaited<ReturnType<typeof fs.open>>);
+		try {
+			expect((await download(path.join(directory, 'notes.txt'))).status).toBe(500);
+			expect(close).toHaveBeenCalledTimes(1);
+		} finally {
+			open.mockRestore();
+		}
 	});
 });

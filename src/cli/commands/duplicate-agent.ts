@@ -4,7 +4,7 @@
 // the New Agent modal prefills from, and the copy is created through the same
 // `create_session` message `create-agent` sends. Selects the new agent like
 // `create-agent` does; --background leaves the Left Bar selection where it is.
-// Read the copy back with `show-agent <new-id>`.
+// Read the copy back with `show agent <new-id>`.
 
 import * as os from 'os';
 import { readSessions, resolveGroupId, getSessionById } from '../services/storage';
@@ -100,6 +100,8 @@ export async function duplicateAgent(
 		retryOnTokenExhaustion: input.retryOnTokenExhaustion,
 		codexAutoResetOnExhaustion: input.codexAutoResetOnExhaustion,
 		codexTransport: input.codexTransport,
+		// Duplicate in the New Agent dialog keeps the source's Control Mode.
+		harnessControlMode: input.harnessControlMode,
 	};
 
 	// Only the bridge call sits inside the try, so a failCommand exit below is

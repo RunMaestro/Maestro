@@ -20,6 +20,7 @@
 
 import { useMemo, useCallback } from 'react';
 import {
+	Cpu,
 	Download,
 	KeyRound,
 	MessageSquarePlus,
@@ -39,7 +40,9 @@ import {
 	getAgentInstallCommand,
 	missingRuntimeLabel,
 } from '../../../shared/agentInstall';
+import { parseAntigravityUnknownModel } from '../../../shared/antigravityModels';
 import { getPlatform } from '../../utils/platformUtils';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import type { AgentError, ToolType } from '../../types';
 import type { RecoveryAction } from '../../components/AgentErrorModal';
 
@@ -54,6 +57,8 @@ export interface UseAgentErrorRecoveryOptions {
 	onNewSession?: () => void;
 	/** Callback to retry the last operation */
 	onRetry?: () => void;
+	/** Studio: send the failed message again, in the tab where it failed. Replaces retry and restart. */
+	onResend?: () => void;
 	/** Callback to clear the error and resume */
 	onClearError?: () => void;
 	/** Callback to restart the agent */
@@ -62,6 +67,8 @@ export interface UseAgentErrorRecoveryOptions {
 	onAuthenticate?: () => void;
 	/** Callback to open the provider CLI install dialog (it installs where the agent runs) */
 	onInstall?: () => void;
+	/** Callback to pick another model for the tab that failed */
+	onChooseModel?: () => void;
 	/** Whether the agent runs on an SSH remote host: its install is the remote's command */
 	isRemote?: boolean;
 }
@@ -243,22 +250,45 @@ function getRecoveryActionsForError(
 			}
 			break;
 
-		default:
+		default: {
+			// The same model is refused again, so picking another one comes first.
+			const chooseModel =
+				agentId === 'antigravity' && parseAntigravityUnknownModel(error.message)
+					? options.onChooseModel
+					: undefined;
+			if (chooseModel) {
+				actions.push({
+					id: 'choose-model',
+					label: 'Choose Model',
+					description: 'Pick a model this account can use',
+					primary: true,
+					icon: <Cpu className="w-4 h-4" />,
+					onClick: chooseModel,
+				});
+			}
 			// Unknown error - offer generic retry
 			if (options.onRetry) {
 				actions.push({
 					id: 'retry',
 					label: 'Try Again',
 					description: 'Retry the operation',
-					primary: true,
+					primary: !chooseModel,
 					icon: <RefreshCw className="w-4 h-4" />,
 					onClick: options.onRetry,
 				});
 			}
+		}
 	}
 
 	return actions;
 }
+
+const STUDIO_LABELS: Partial<Record<string, string>> = {
+	authenticate: 'Sign in',
+	retry: 'Try Again',
+	'restart-agent': 'Try Again',
+	'new-session': 'Start Fresh',
+};
 
 /**
  * Hook for generating recovery actions for agent errors
@@ -267,19 +297,33 @@ export function useAgentErrorRecovery(
 	options: UseAgentErrorRecoveryOptions
 ): UseAgentErrorRecoveryResult {
 	const { error, agentId, onClearError } = options;
+	const studio = useSettingsStore(selectStudioEnabled);
 
 	// Generate recovery actions for the current error
 	const recoveryActions = useMemo(() => {
 		if (!error) return [];
-		return getRecoveryActionsForError(error, agentId, options);
+		const actions = getRecoveryActionsForError(error, agentId, options);
+		// Studio's words: the failure is a thread's, and these say what to do next.
+		if (!studio) return actions;
+		const { onResend } = options;
+		return actions.map((a) => ({
+			...a,
+			label: STUDIO_LABELS[a.id] ?? a.label,
+			...(onResend && (a.id === 'retry' || a.id === 'restart-agent')
+				? { description: 'Send the message that failed again', onClick: onResend }
+				: {}),
+		}));
 	}, [
+		studio,
 		error,
 		agentId,
 		options.onAuthenticate,
+		options.onChooseModel,
 		options.onInstall,
 		options.isRemote,
 		options.onNewSession,
 		options.onRestartAgent,
+		options.onResend,
 		options.onRetry,
 	]);
 

@@ -28,15 +28,24 @@ import { checkForUpdates, listRollbackTargets } from '../../update-checker';
 import { sendCheckin } from '../../checkin';
 import { setAllowPrerelease } from '../../auto-updater';
 import { getLiveModeController } from '../../web-server/live-mode';
+import type { StableLinkAction } from '../../../shared/stableLink';
 import { powerManager } from '../../power-manager';
 import { setMenuShortcutKeys } from '../../app-menu';
-import { MaestroSettings } from './persistence';
+import { MaestroSettings, SessionsData } from './persistence';
 import { captureException } from '../../utils/sentry';
 import { createSafeSend } from '../../utils/safe-send';
 import type { BootstrapSettings } from '../../stores/types';
-import { INSTALL_DIR_SYNC_PATH_ERROR, isInsideInstallDir } from '../../../shared/syncPath';
+import {
+	INSTALL_DIR_SYNC_PATH_ERROR,
+	isInsideInstallDir,
+	PARKED_TRANSCRIPTS_DIR,
+} from '../../../shared/syncPath';
 import { isMacOS } from '../../../shared/platformDetection';
 import { openLocalPath } from '../../utils/open-local-path';
+import { getAppDiagnostics } from '../../utils/app-diagnostics';
+import { getAppStartedAt } from '../../utils/app-uptime';
+import { evaluateHostDeletePathSafety } from './ompWorkbench';
+import * as os from 'os';
 
 /** Answered while startup has not registered the Live mode controller yet. */
 const LIVE_MODE_NOT_READY = 'Live mode is not available yet. Try again in a moment.';
@@ -48,6 +57,7 @@ export interface SystemHandlerDependencies {
 	getMainWindow: () => BrowserWindow | null;
 	app: App;
 	settingsStore: Store<MaestroSettings>;
+	sessionsStore?: Store<SessionsData>;
 	bootstrapStore?: Store<BootstrapSettings>;
 }
 
@@ -94,7 +104,8 @@ function decodeClipboardImage(dataUrl: string): Electron.NativeImage {
  * Register all system-related IPC handlers.
  */
 export function registerSystemHandlers(deps: SystemHandlerDependencies): void {
-	const { getMainWindow, app, settingsStore } = deps;
+	const { getMainWindow, app, settingsStore, sessionsStore } = deps;
+	const broadcastToAllWindows = createSafeSend(() => BrowserWindow.getAllWindows?.() ?? []);
 
 	// ============ Dialog Handlers ============
 
@@ -337,6 +348,16 @@ export function registerSystemHandlers(deps: SystemHandlerDependencies): void {
 		}
 		// Resolve to absolute path and verify it exists
 		const absolutePath = path.resolve(itemPath);
+		// OMP Workbench safety guard: enforce full host verdict (protected roots,
+		// shared agent directories, non-worktree agent roots, and nested git repos)
+		// even if a caller bypasses DeleteAgentConfirmModal.
+		const verdict = evaluateHostDeletePathSafety(settingsStore, sessionsStore, {
+			targetPath: absolutePath,
+			inferFromSessions: true,
+		});
+		if (!verdict.allowed) {
+			throw new Error(verdict.reason ?? `Refused to trash protected path: ${absolutePath}`);
+		}
 		// Path missing → user's intent (delete) is already satisfied; no-op gracefully
 		// rather than rejecting the IPC promise, which surfaces as an unhandled
 		// rejection in the renderer. Fixes MAESTRO-JD/JC.
@@ -397,6 +418,12 @@ export function registerSystemHandlers(deps: SystemHandlerDependencies): void {
 			logger.warn(`shell:openPath failed for ${absolutePath}: ${errorMessage}`, 'Shell');
 		}
 	});
+
+	// When the app started (ms), for the uptime the About modal and palette show.
+	ipcMain.handle('app:getStartedAt', () => getAppStartedAt());
+
+	// This computer's hostname, stamped on every message sent from it.
+	ipcMain.handle('app:getHostName', () => os.hostname());
 
 	// Clipboard operations - copy text/image to system clipboard via Electron native API
 	ipcMain.handle('clipboard:writeText', async (_event, text: string) => {
@@ -494,6 +521,41 @@ export function registerSystemHandlers(deps: SystemHandlerDependencies): void {
 		};
 	});
 
+	// The user's own Cloudflare tunnel (fixed Remote Control address), through
+	// the same controller `maestro-cli live tunnel-config` reaches. The read never
+	// returns the token.
+	ipcMain.handle(
+		'tunnel:getNamedTunnel',
+		async () => getLiveModeController()?.getNamedTunnel() ?? null
+	);
+
+	ipcMain.handle(
+		'tunnel:setNamedTunnel',
+		async (_event, input: { hostname: string; tunnel: string } | null) => {
+			const liveMode = getLiveModeController();
+			if (!liveMode) return { success: false, error: LIVE_MODE_NOT_READY, namedTunnel: null };
+			return liveMode.setNamedTunnel(input);
+		}
+	);
+
+	// The stable link through runmaestro.ai, through the same controller
+	// `maestro-cli live stable-link` reaches. The read never returns the write key.
+	ipcMain.handle(
+		'tunnel:getStableLink',
+		async () => getLiveModeController()?.getStableLink() ?? null
+	);
+
+	ipcMain.handle('tunnel:setStableLink', async (_event, action: StableLinkAction) => {
+		const liveMode = getLiveModeController();
+		if (!liveMode) return { success: false, error: LIVE_MODE_NOT_READY, stableLink: null };
+		return liveMode.setStableLink(action);
+	});
+
+	// ============ App Handlers ============
+
+	// Version, build commit, OS and architecture (About Maestro's version plate)
+	ipcMain.handle('app:getDiagnostics', async () => getAppDiagnostics());
+
 	// ============ DevTools Handlers ============
 
 	ipcMain.handle('devtools:open', async () => {
@@ -570,34 +632,53 @@ export function registerSystemHandlers(deps: SystemHandlerDependencies): void {
 
 	// ============ Logger Handlers ============
 
+	const dispatchRendererLog = (
+		level: string,
+		message: string,
+		context?: string,
+		data?: unknown
+	): void => {
+		const logLevel = level as 'debug' | 'info' | 'warn' | 'error' | 'toast' | 'autorun';
+		switch (logLevel) {
+			case 'debug':
+				logger.debug(message, context, data);
+				break;
+			case 'info':
+				logger.info(message, context, data);
+				break;
+			case 'warn':
+				logger.warn(message, context, data);
+				break;
+			case 'error':
+				logger.error(message, context, data);
+				break;
+			case 'toast':
+				logger.toast(message, context, data);
+				break;
+			case 'autorun':
+				logger.autorun(message, context, data);
+				break;
+			default:
+				// Log unknown levels as info to prevent silent failures
+				logger.info(`[${level}] ${message}`, context, data);
+				break;
+		}
+	};
+
+	// Desktop renderers use fire-and-forget `ipcRenderer.send('logger:log', ...)` to avoid
+	// IPC reply allocation overhead. Keep `ipcMain.handle('logger:log', ...)` for web-desktop
+	// bridge invokes and existing tests.
+	ipcMain.on(
+		'logger:log',
+		(_event, level: string, message: string, context?: string, data?: unknown) => {
+			dispatchRendererLog(level, message, context, data);
+		}
+	);
+
 	ipcMain.handle(
 		'logger:log',
 		async (_event, level: string, message: string, context?: string, data?: unknown) => {
-			const logLevel = level as 'debug' | 'info' | 'warn' | 'error' | 'toast' | 'autorun';
-			switch (logLevel) {
-				case 'debug':
-					logger.debug(message, context, data);
-					break;
-				case 'info':
-					logger.info(message, context, data);
-					break;
-				case 'warn':
-					logger.warn(message, context, data);
-					break;
-				case 'error':
-					logger.error(message, context, data);
-					break;
-				case 'toast':
-					logger.toast(message, context, data);
-					break;
-				case 'autorun':
-					logger.autorun(message, context, data);
-					break;
-				default:
-					// Log unknown levels as info to prevent silent failures
-					logger.info(`[${level}] ${message}`, context, data);
-					break;
-			}
+			dispatchRendererLog(level, message, context, data);
 		}
 	);
 
@@ -630,6 +711,7 @@ export function registerSystemHandlers(deps: SystemHandlerDependencies): void {
 		const logLevel = level as 'debug' | 'info' | 'warn' | 'error';
 		logger.setLogLevel(logLevel);
 		settingsStore.set('logLevel', logLevel);
+		broadcastToAllWindows('logger:levelChanged', logLevel);
 	});
 
 	ipcMain.handle('logger:getLogLevel', async () => {
@@ -741,6 +823,23 @@ export function registerSystemHandlers(deps: SystemHandlerDependencies): void {
 				fsSync.mkdirSync(targetPath, { recursive: true });
 			} catch {
 				return { success: false, error: `Cannot create directory: ${targetPath}` };
+			}
+		}
+
+		// Parked transcripts go first, and the move stops when they cannot: a sessions file that
+		// names files its new folder does not hold would show those tabs as unreadable.
+		const parkedSource = path.join(currentPath, PARKED_TRANSCRIPTS_DIR);
+		if (fsSync.existsSync(parkedSource)) {
+			try {
+				fsSync.cpSync(parkedSource, path.join(targetPath, PARKED_TRANSCRIPTS_DIR), {
+					recursive: true,
+				});
+			} catch (error) {
+				logger.error('Failed to copy parked transcripts', 'Sync', error);
+				return {
+					success: false,
+					error: `Failed to copy stored transcripts: ${error instanceof Error ? error.message : String(error)}`,
+				};
 			}
 		}
 
@@ -864,6 +963,11 @@ const LOGGER_FORWARD_FLUSH_INTERVAL_MS = 50;
 /** Hard cap on buffered entries - flush early if we exceed this size. */
 const LOGGER_FORWARD_FLUSH_SIZE = 100;
 
+/** Active listeners for ref-counted log forwarding (replaced when the main window is set up again). */
+let activeLoggerListener: ((entry: unknown) => void) | null = null;
+let activeLoggerSubscribeListener: ((event: Electron.IpcMainEvent) => void) | null = null;
+let activeLoggerUnsubscribeListener: ((event: Electron.IpcMainEvent) => void) | null = null;
+
 /**
  * Setup logger event forwarding to renderer.
  * This should be called after the main window is created.
@@ -871,18 +975,96 @@ const LOGGER_FORWARD_FLUSH_SIZE = 100;
  * Entries are buffered and dispatched in batches via `logger:newLogBatch`
  * to amortize IPC serialization overhead. The preload layer fans batches
  * out to per-entry consumers so the public API stays single-entry.
+ *
+ * Forwarding is ref-counted via `logger:subscribe` / `logger:unsubscribe`
+ * (auto-cleaned on `webContents` `destroyed`): when 0 viewers are subscribed,
+ * buffering and IPC are skipped completely.
  */
 export function setupLoggerEventForwarding(getMainWindow: () => BrowserWindow | null): void {
+	// The new setup starts with no subscribers, so there is no viewer to hand
+	// entries the old listener still held to.
+	if (activeLoggerListener) logger.off('newLog', activeLoggerListener);
+
 	const safeSend = createSafeSend(getMainWindow);
+	const subscribers = new Set<number>();
+	const destroyListeners = new Map<
+		number,
+		{
+			sender: {
+				removeListener?: (event: 'destroyed', listener: () => void) => unknown;
+				off?: (event: 'destroyed', listener: () => void) => unknown;
+			};
+			listener: () => void;
+		}
+	>();
 	let buffer: unknown[] = [];
 	let flushTimer: ReturnType<typeof setTimeout> | null = null;
+
+	const clearPending = () => {
+		if (flushTimer) {
+			clearTimeout(flushTimer);
+			flushTimer = null;
+		}
+		buffer = [];
+	};
+
+	const removeSubscriber = (id: number) => {
+		const cleanup = destroyListeners.get(id);
+		if (cleanup) {
+			destroyListeners.delete(id);
+			if (typeof cleanup.sender.removeListener === 'function') {
+				cleanup.sender.removeListener('destroyed', cleanup.listener);
+			} else if (typeof cleanup.sender.off === 'function') {
+				cleanup.sender.off('destroyed', cleanup.listener);
+			}
+		}
+		if (!subscribers.delete(id)) return;
+		if (subscribers.size === 0) {
+			clearPending();
+		}
+	};
+
+	if (activeLoggerSubscribeListener) {
+		ipcMain.removeListener('logger:subscribe', activeLoggerSubscribeListener);
+	}
+	if (activeLoggerUnsubscribeListener) {
+		ipcMain.removeListener('logger:unsubscribe', activeLoggerUnsubscribeListener);
+	}
+
+	activeLoggerSubscribeListener = (event) => {
+		const sender = event?.sender;
+		const id = sender?.id;
+		if (typeof id !== 'number') return;
+		if (subscribers.has(id)) return;
+		subscribers.add(id);
+		const onDestroyed = () => {
+			destroyListeners.delete(id);
+			removeSubscriber(id);
+		};
+		if (typeof sender.once === 'function') {
+			sender.once('destroyed', onDestroyed);
+			destroyListeners.set(id, { sender, listener: onDestroyed });
+		}
+	};
+
+	activeLoggerUnsubscribeListener = (event) => {
+		const id = event?.sender?.id;
+		if (typeof id !== 'number') return;
+		removeSubscriber(id);
+	};
+
+	ipcMain.on('logger:subscribe', activeLoggerSubscribeListener);
+	ipcMain.on('logger:unsubscribe', activeLoggerUnsubscribeListener);
 
 	const flush = () => {
 		if (flushTimer) {
 			clearTimeout(flushTimer);
 			flushTimer = null;
 		}
-		if (buffer.length === 0) return;
+		if (buffer.length === 0 || subscribers.size === 0) {
+			buffer = [];
+			return;
+		}
 
 		const batch = buffer;
 		buffer = [];
@@ -892,7 +1074,8 @@ export function setupLoggerEventForwarding(getMainWindow: () => BrowserWindow | 
 		safeSend('logger:newLogBatch', batch);
 	};
 
-	logger.on('newLog', (entry) => {
+	activeLoggerListener = (entry: unknown) => {
+		if (subscribers.size === 0) return;
 		buffer.push(entry);
 
 		if (buffer.length >= LOGGER_FORWARD_FLUSH_SIZE) {
@@ -903,5 +1086,7 @@ export function setupLoggerEventForwarding(getMainWindow: () => BrowserWindow | 
 		if (!flushTimer) {
 			flushTimer = setTimeout(flush, LOGGER_FORWARD_FLUSH_INTERVAL_MS);
 		}
-	});
+	};
+
+	logger.on('newLog', activeLoggerListener);
 }

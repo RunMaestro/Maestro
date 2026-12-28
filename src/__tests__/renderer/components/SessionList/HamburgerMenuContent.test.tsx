@@ -1,101 +1,181 @@
 /**
- * Tests for Encore-gated entries in the Left Bar hamburger menu.
- *
- * An entry for a switched-off Encore Feature must leave no trace, and an entry
- * for a switched-on one must do what its hotkey does.
+ * @vitest-environment jsdom
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
-import { HamburgerMenuContent } from '../../../../renderer/components/SessionList/HamburgerMenuContent';
-import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
-import { useThroughputGaugeStore } from '../../../../renderer/stores/throughputGaugeStore';
-import { useModalStore } from '../../../../renderer/stores/modalStore';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { mockTheme } from '../../../helpers/mockTheme';
-import { AGENT_MODES, createModeSession } from '../../../helpers/mockSession';
+import {
+	HamburgerMenuContent,
+	sortFeatureEntries,
+} from '../../../../renderer/components/SessionList/HamburgerMenuContent';
+import { useAgentModalStore } from '../../../../renderer/stores/agentModalStore';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
+import { useModalStore } from '../../../../renderer/stores/modalStore';
+import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
+import type { AgentModalRecord } from '../../../../shared/agentModal';
+import { createMockSession } from '../../../helpers/mockSession';
+import { createMockAITab } from '../../../helpers/mockTab';
 
-function renderMenu(setMenuOpen = vi.fn()) {
-	return render(
-		<HamburgerMenuContent
-			theme={mockTheme}
-			onNewAgentSession={vi.fn()}
-			openWizard={vi.fn()}
-			startTour={vi.fn()}
-			setMenuOpen={setMenuOpen}
-		/>
-	);
+let ownsSession: ((id: string) => boolean) | undefined;
+vi.mock('../../../../renderer/contexts/WindowContext', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../../renderer/contexts/WindowContext')>()),
+	useWindowContextOptional: () => (ownsSession ? { ownsSession } : null),
+}));
+
+/** Row labels in render order. The gear and the footer controls are not rows. */
+function rowLabels(): string[] {
+	return screen
+		.getAllByRole('button')
+		.map((button) => button.querySelector('.text-sm')?.textContent ?? '')
+		.filter(Boolean);
 }
 
-function setGaugeFlag(on: boolean) {
-	useSettingsStore.setState((s) => ({
-		encoreFeatures: { ...s.encoreFeatures, throughputGauge: on },
-	}));
-}
-
-describe('HamburgerMenuContent - Throughput Gauge', () => {
-	const initialEncore = useSettingsStore.getState().encoreFeatures;
+describe('HamburgerMenuContent', () => {
+	const initialSettings = useSettingsStore.getState();
+	const initialSessions = useSessionStore.getState();
 
 	beforeEach(() => {
-		useThroughputGaugeStore.setState({ visible: false });
+		// The footer prints the version, a build-time constant.
+		vi.stubGlobal('__APP_VERSION__', '1.0.0');
+		useSettingsStore.setState((prev) => ({
+			encoreFeatures: {
+				...prev.encoreFeatures,
+				usageStats: true,
+				maestroCue: true,
+				directorNotes: true,
+				symphony: true,
+				throughputGauge: true,
+				ompWorkbench: true,
+				concerto: true,
+			},
+		}));
 	});
 
 	afterEach(() => {
-		useSettingsStore.setState({ encoreFeatures: initialEncore });
+		useSettingsStore.setState(initialSettings, true);
+		useSessionStore.setState(initialSessions, true);
+		useModalStore.getState().closeModal('settings');
+		ownsSession = undefined;
 	});
 
-	it('leaves the item out while the Encore Feature is off', () => {
-		setGaugeFlag(false);
-		renderMenu();
-		expect(screen.queryByText('Throughput Gauge')).not.toBeInTheDocument();
+	const turnEveryFeatureOff = () =>
+		useSettingsStore.setState((prev) => ({
+			encoreFeatures: Object.fromEntries(
+				Object.keys(prev.encoreFeatures).map((key) => [key, false])
+			) as typeof prev.encoreFeatures,
+		}));
+
+	it('offers Browse Plugins in place of the feature rows when every feature is off', () => {
+		turnEveryFeatureOff();
+		render(<HamburgerMenuContent theme={mockTheme} setMenuOpen={vi.fn()} />);
+		const labels = rowLabels();
+		expect(labels).toContain('Search');
+		expect(labels.slice(labels.indexOf('System Logs') + 1)).toEqual(['Browse Plugins']);
 	});
 
-	it('toggles the gauge and closes the menu while the Encore Feature is on', () => {
-		setGaugeFlag(true);
-		const closeMenu = vi.fn();
-		renderMenu(closeMenu);
-
-		fireEvent.click(screen.getByRole('button', { name: /Throughput Gauge/ }));
-		expect(useThroughputGaugeStore.getState().visible).toBe(true);
-		expect(closeMenu).toHaveBeenCalledWith(false);
-
-		fireEvent.click(screen.getByRole('button', { name: /Throughput Gauge/ }));
-		expect(useThroughputGaugeStore.getState().visible).toBe(false);
-	});
-});
-
-describe('HamburgerMenuContent - mode parity (local, SSH, hosted)', () => {
-	afterEach(() => {
-		useSessionStore.setState({ sessions: [], activeSessionId: '' });
+	it('drops Browse Plugins once a feature is on', () => {
+		render(<HamburgerMenuContent theme={mockTheme} setMenuOpen={vi.fn()} />);
+		expect(rowLabels()).not.toContain('Browse Plugins');
 	});
 
-	it('draws the same menu whichever mode the active agent is in', () => {
-		const menus = AGENT_MODES.map((mode) => {
-			useSessionStore.setState({
-				sessions: [createModeSession(mode, { id: 'a1' })],
-				activeSessionId: 'a1',
+	it('opens Settings on the Plugins tab from the gear, and closes the menu', () => {
+		const setMenuOpen = vi.fn();
+		render(<HamburgerMenuContent theme={mockTheme} setMenuOpen={setMenuOpen} />);
+		fireEvent.click(screen.getByRole('button', { name: 'Plugin settings' }));
+		const settings = useModalStore.getState().modals.get('settings');
+		expect(settings?.open).toBe(true);
+		expect(settings?.data).toMatchObject({ tab: 'encore' });
+		expect(setMenuOpen).toHaveBeenCalledWith(false);
+	});
+
+	it('always lists Agent Modals, and counts only the waiting ones', () => {
+		useAgentModalStore.setState({ modals: [], activeId: null, shownIds: [] });
+		render(<HamburgerMenuContent theme={mockTheme} setMenuOpen={vi.fn()} />);
+		expect(screen.queryByTestId('hamburger-agent-modal-count')).toBeNull();
+		act(() =>
+			useAgentModalStore.setState({ modals: [{ id: 'a' }, { id: 'b' }] as AgentModalRecord[] })
+		);
+		expect(screen.getByTestId('hamburger-agent-modal-count')).toHaveTextContent('2');
+		fireEvent.click(screen.getByText('Agent Modals'));
+		expect(useModalStore.getState().modals.get('agentModals')?.open).toBe(true);
+	});
+
+	it('shows Tasks only while the Dataview Encore Feature is on', () => {
+		const setDataview = (on: boolean) =>
+			useSettingsStore.setState((prev) => ({
+				encoreFeatures: { ...prev.encoreFeatures, dataview: on },
+			}));
+		setDataview(false);
+		const { unmount } = render(<HamburgerMenuContent theme={mockTheme} setMenuOpen={vi.fn()} />);
+		expect(rowLabels()).not.toContain('Tasks');
+		unmount();
+		setDataview(true);
+		render(<HamburgerMenuContent theme={mockTheme} setMenuOpen={vi.fn()} />);
+		expect(rowLabels()).toContain('Tasks');
+	});
+
+	it("shows Draft Messages only while this window's agents hold drafts, with their count", () => {
+		const agentWithDraft = (id: string, inputValue: string) =>
+			createMockSession({
+				id,
+				aiTabs: [createMockAITab({ id: `${id}-tab`, inputValue, stagedImages: [] })],
+				activeTabId: `${id}-tab`,
 			});
-			const { container, unmount } = renderMenu();
-			const html = container.innerHTML;
-			unmount();
-			return html;
-		});
-		expect(menus[0]).not.toBe('');
-		expect(menus[1]).toBe(menus[0]);
-		expect(menus[2]).toBe(menus[0]);
-	});
-});
+		const renderMenu = () =>
+			render(<HamburgerMenuContent theme={mockTheme} setMenuOpen={vi.fn()} />);
 
-describe('HamburgerMenuContent - discovery', () => {
-	it('opens a tip and closes the menu', () => {
-		const closeMenu = vi.fn();
-		renderMenu(closeMenu);
-		fireEvent.click(screen.getByRole('button', { name: /Did You Know/ }));
-		expect(useModalStore.getState().isOpen('didYouKnow')).toBe(true);
-		expect(useModalStore.getState().getData('didYouKnow')).toMatchObject({
-			startTipId: expect.any(String),
+		useSessionStore.setState({ sessions: [agentWithDraft('s1', '')] });
+		const empty = renderMenu();
+		expect(rowLabels()).not.toContain('Draft Messages');
+		empty.unmount();
+
+		useSessionStore.setState({
+			sessions: [agentWithDraft('s1', 'first'), agentWithDraft('s2', 'second')],
 		});
-		expect(closeMenu).toHaveBeenCalledWith(false);
-		useModalStore.getState().closeModal('didYouKnow');
+		const both = renderMenu();
+		expect(rowLabels()).toContain('Draft Messages');
+		expect(screen.getByTestId('hamburger-draft-count').textContent).toBe('2');
+		both.unmount();
+
+		// The review skips agents another window owns, so the count does too.
+		ownsSession = (id) => id === 's1';
+		renderMenu();
+		expect(screen.getByTestId('hamburger-draft-count').textContent).toBe('1');
+	});
+
+	it('sorts the enabled feature rows alphabetically, whichever are on', () => {
+		render(<HamburgerMenuContent theme={mockTheme} setMenuOpen={vi.fn()} />);
+		const labels = rowLabels();
+		const start = labels.indexOf('System Logs') + 1;
+		const featureRows = labels.slice(start);
+
+		expect(featureRows).toEqual(
+			expect.arrayContaining([
+				'Background Jobs & Workers',
+				'Concerto',
+				"Director's Notes",
+				'Maestro Cue',
+				'Maestro Symphony',
+				'New Scratchpad Thread',
+				'Roles, Modes & Agents',
+				'Session Tree',
+				'Throughput Gauge',
+				'Usage Dashboard',
+			])
+		);
+		expect(featureRows).toEqual(
+			[...featureRows].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
+		);
+	});
+
+	it('sortFeatureEntries orders case-insensitively without mutating its input', () => {
+		const input = [{ label: 'symphony' }, { label: 'Concerto' }, { label: 'Background Jobs' }];
+		expect(sortFeatureEntries(input).map((e) => e.label)).toEqual([
+			'Background Jobs',
+			'Concerto',
+			'symphony',
+		]);
+		expect(input[0].label).toBe('symphony');
 	});
 });

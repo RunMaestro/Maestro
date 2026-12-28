@@ -26,10 +26,6 @@ export function DocumentSelectorModal({
 	const onCloseRef = useRef(onClose);
 	onCloseRef.current = onClose;
 
-	useModalLayer(MODAL_PRIORITIES.DOCUMENT_SELECTOR, 'Select Documents', () => {
-		onCloseRef.current();
-	});
-
 	const {
 		selectedDocs,
 		expandedFolders,
@@ -56,6 +52,15 @@ export function DocumentSelectorModal({
 		defaultSize: { width: 760, height: 620 },
 		minSize: { width: 520, height: 360 },
 	});
+
+	useModalLayer(
+		MODAL_PRIORITIES.DOCUMENT_SELECTOR,
+		'Select Documents',
+		() => onCloseRef.current(),
+		{
+			containerRef: resizableModal.modalRef,
+		}
+	);
 
 	return (
 		<div

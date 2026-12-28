@@ -41,6 +41,7 @@ import {
 import { logger } from '../../utils/logger';
 import { AUTO_RUN_TURN_ABORTED } from '../batch/internal/autoRunTurnAbort';
 import { armEffortFallback, settleEffortFallback } from '../../services/effortRejection';
+import { closestSupportedEffort } from '../../../shared/effortRejection';
 
 /**
  * Result from agent spawn operations.
@@ -82,8 +83,10 @@ export interface SpawnAgentOptions {
 	isAutoRun?: boolean;
 	/** Overrides session.customModel for this spawn only */
 	modelOverride?: string;
-	/** Overrides session.customEffort for this spawn only */
+	/** Overrides session.customEffort for this spawn only; `''` sends no session effort at all */
 	effortOverride?: string;
+	/** This spawn already is the retry of a refused effort, so another refusal ends it. */
+	isEffortRetry?: boolean;
 	/**
 	 * The Auto Run this spawn is a task of. Stamped into the agent's env so a
 	 * `maestro-cli dispatch` it runs reports back to the run (see
@@ -158,6 +161,7 @@ export interface UseAgentExecutionReturn {
 			customEnvVars?: Record<string, string>;
 			customModel?: string;
 			customEffort?: string;
+			cyberAccessProgram?: Session['cyberAccessProgram'];
 			customContextWindow?: number;
 			enableMaestroP?: boolean;
 			maestroPMode?: 'interactive' | 'dynamic';
@@ -334,7 +338,7 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 					// the agent's own effort instead of parking the whole Auto Run.
 					// Grok has no hint provenance or validated distinct fallback here.
 					// Leave its normal error path active, even for a familiar ladder value.
-					if (session.toolType !== 'grok' && options?.effortOverride) {
+					if (session.toolType !== 'grok' && options?.effortOverride && !options.isEffortRetry) {
 						armEffortFallback(targetSessionId);
 					}
 
@@ -437,19 +441,27 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 								// Hand this promise to a second attempt without the override
 								// (which is not armed, so it cannot loop) and skip the exit
 								// bookkeeping below - that attempt's own exit does it.
+								// A task on a tier model carries the agent's own effort as its
+								// override, and that model may not have it (Carbon has no xhigh).
+								// Dropping the override would send the refused value again, so
+								// then the retry names the nearest level the model accepts.
 								const effortRejection = settleEffortFallback(targetSessionId);
 								const retry = spawnAgentForSessionRef.current;
 								if (effortRejection && retry && !settled) {
 									settled = true;
 									cleanup();
 									logger.warn(
-										'[spawnAgentForSession] Effort rejected by the provider; retrying at the agent default',
+										'[spawnAgentForSession] Effort rejected by the provider; retrying at another level',
 										undefined,
 										{ sessionId, effort: options?.effortOverride, ...effortRejection }
 									);
 									void retry(sessionId, prompt, cwdOverride, {
 										...options,
-										effortOverride: undefined,
+										isEffortRetry: true,
+										effortOverride:
+											options?.effortOverride === session.customEffort
+												? (closestSupportedEffort(effortRejection) ?? '')
+												: undefined,
 									}).then(resolve);
 									return;
 								}
@@ -783,6 +795,7 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 							// It also made the same playbook run at a different effort depending on
 							// whether it was launched from the app or maestro-cli, which passed it.
 							sessionCustomEffort: options?.effortOverride ?? session.customEffort,
+							sessionCyberAccessProgram: session.cyberAccessProgram,
 							sessionCustomContextWindow: session.customContextWindow,
 							// Forward the agent's Claude token source (TUI / Dynamic / API). The
 							// spawn handler reads the persisted record first; this is the
@@ -855,6 +868,7 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 				customEnvVars?: Record<string, string>;
 				customModel?: string;
 				customEffort?: string;
+				cyberAccessProgram?: Session['cyberAccessProgram'];
 				customContextWindow?: number;
 				// Claude token-source selection. The synopsis spawns under a synthetic
 				// sessionId, so the process:spawn handler can't resolve the token mode
@@ -1130,6 +1144,10 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 							sessionCustomEffort: options?.keepTurnSettings
 								? sessionConfig?.customEffort
 								: synopsisTurn.effort,
+							// Goes with the kept model: without it Codex can refuse the pair.
+							...(options?.keepTurnSettings && {
+								sessionCyberAccessProgram: sessionConfig?.cyberAccessProgram,
+							}),
 							sessionCustomContextWindow: sessionConfig?.customContextWindow,
 							// Forward the agent's Claude token source. The synopsis runs under a
 							// synthetic sessionId, so the process:spawn handler can't hydrate the

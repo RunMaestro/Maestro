@@ -17,43 +17,16 @@ const { mockStoreConstructorCalls } = vi.hoisted(() => ({
 // In-memory mock for electron-store: each MockStore instance keeps its own
 // `data` map but shares the constructor-call ledger. Tests can inspect
 // `mockStoreConstructorCalls` to verify lazy init.
-vi.mock('electron-store', () => {
-	return {
-		default: class MockStore {
-			data: Record<string, unknown>;
-			options: Record<string, unknown>;
-			constructor(options: Record<string, unknown>) {
-				this.options = options;
-				this.data = { ...((options.defaults as Record<string, unknown>) ?? {}) };
-				mockStoreConstructorCalls.push(options);
-			}
-			get(key: string, defaultValue?: unknown): unknown {
-				if (Object.prototype.hasOwnProperty.call(this.data, key)) {
-					return this.data[key];
-				}
-				return defaultValue;
-			}
-			set(key: string, value: unknown): void {
-				this.data[key] = value;
-			}
-		},
-	};
+vi.mock('electron-store', async () => {
+	const { createElectronStoreMock } = await import('../../helpers/mockElectronStore');
+	return createElectronStoreMock({ constructorCalls: mockStoreConstructorCalls });
 });
 
 // Stable mocks for the home dir + canonical resolve so resolveConfigDirKey
-// is deterministic across platforms. `os` is CommonJS, so both the named
-// exports AND the default-export namespace need the override.
+// is deterministic across platforms.
 vi.mock('os', async () => {
-	const actual = await vi.importActual<typeof import('os')>('os');
-	const homedir = () => '/Users/test';
-	return {
-		...actual,
-		homedir,
-		default: {
-			...actual,
-			homedir,
-		},
-	};
+	const { createMockOsWithHomedir } = await import('../../helpers/mockElectronStore');
+	return createMockOsWithHomedir(() => vi.importActual<typeof import('os')>('os'));
 });
 
 import * as os from 'os';
@@ -65,6 +38,7 @@ import {
 	getRetainedSnapshots,
 	forgetSnapshots,
 	clear,
+	getStoredExplicitConfigDir,
 	resolveConfigDirKey,
 	SNAPSHOT_RETENTION_MS,
 	SNAPSHOT_TTL_MS,
@@ -390,6 +364,26 @@ describe('claudeUsageStore', () => {
 			expect(resolveConfigDirKey({ CLAUDE_CONFIG_DIR: undefined })).toBe(
 				canonKey(path.join(os.homedir(), '.claude'))
 			);
+		});
+	});
+
+	describe('getStoredExplicitConfigDir', () => {
+		it('preserves explicitConfigDir from retained snapshots even after the 24h TTL', () => {
+			const defaultKey = resolveConfigDirKey({});
+			const expiredAt = new Date(Date.now() - SNAPSHOT_TTL_MS - 60_000).toISOString();
+			setSnapshot({
+				...makeSnapshot({ configDirKey: defaultKey }),
+				sampledAt: expiredAt,
+				explicitConfigDir: true,
+			});
+
+			expect(getSnapshot(defaultKey)).toBeNull();
+			expect(getStoredExplicitConfigDir(defaultKey)).toBe(true);
+		});
+
+		it('returns undefined for unknown ~/.claude and true for non-default dirs', () => {
+			expect(getStoredExplicitConfigDir(resolveConfigDirKey({}))).toBeUndefined();
+			expect(getStoredExplicitConfigDir(canonKey('/Users/test/.claude-work'))).toBe(true);
 		});
 	});
 });

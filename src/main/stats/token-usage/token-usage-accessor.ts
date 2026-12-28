@@ -58,6 +58,7 @@ import {
 } from '../../../shared/tokenSpeed';
 import type { AgentRecord } from '../../../shared/maestro-lib/store/records';
 import { getTokenUsageCache, type TokenUsageCache } from './token-usage-cache';
+import type { ThroughputRecord } from '../../../shared/throughputLevels';
 import {
 	COVERAGE_BY_AGENT,
 	collectProjectBreakdowns,
@@ -77,6 +78,14 @@ import {
 	type RemoteTokenAgent,
 	type RemoteTokenUsageRequest,
 } from './remote-breakdowns';
+
+import {
+	emitTokenUsageObserved,
+	registerTokenUsageRefresher,
+	setRemoteCountStatus,
+	type RemoteCountAgent,
+} from './token-usage-events';
+import { loadFirstUsedMs } from '../lifetime-usage/first-used';
 
 const LOG_CONTEXT = '[TokenUsageAccessor]';
 
@@ -276,7 +285,12 @@ function refreshRemote(agents: readonly RemoteTokenAgent[]): Promise<RemoteEntry
 			};
 		}
 		const entry = { computedAt: Date.now(), targets, result };
-		if (generation === remoteGeneration) remoteMemo = entry;
+		if (generation === remoteGeneration) {
+			remoteMemo = entry;
+			setRemoteCountStatus(remoteCountStatusOf({ agents: [...agents], entry, refreshing: false }));
+		}
+		// Lifetime totals keep these numbers when the computer is offline later.
+		emitTokenUsageObserved(result.breakdowns, 'remote', result.remoteIds);
 		return entry;
 	})();
 	remoteInflight = pending;
@@ -328,6 +342,37 @@ async function loadRemote(force: boolean, waitForRemote: boolean): Promise<Remot
 		return { agents, entry, refreshing: !askedAbout(entry, agents) };
 	}
 	return { agents, entry: remoteMemo, refreshing: true };
+}
+
+/** An agent as the remote count status names it. */
+function countAgent(agent: RemoteTokenAgent): RemoteCountAgent {
+	return {
+		name: agent.name,
+		provider: agent.provider,
+		remoteId: agent.remoteId,
+		projectPath: agent.projectPath,
+	};
+}
+
+/**
+ * The status of a remote read, for the surfaces that do not draw the dashboard
+ * (Global Statistics): who was not counted, who was not asked yet, whether a
+ * refresh is reading. The same rules `withRemote` names them by.
+ */
+function remoteCountStatusOf(remote: RemoteRead): {
+	notCounted: RemoteCountAgent[];
+	pending: RemoteCountAgent[];
+	refreshing: boolean;
+} {
+	const asked = remote.entry?.targets ?? new Set<string>();
+	const current = new Set(remote.agents.map(remoteTargetKey));
+	return {
+		notCounted: (remote.entry?.result.notCounted ?? [])
+			.filter((agent) => current.has(remoteTargetKey(agent)))
+			.map(countAgent),
+		pending: remote.agents.filter((agent) => !asked.has(remoteTargetKey(agent))).map(countAgent),
+		refreshing: remote.refreshing,
+	};
 }
 
 /**
@@ -578,7 +623,8 @@ function aggregate(
 	query: TokenUsageQuery,
 	excluded: TokenUsageExclusions = noExclusions(),
 	nowMs: number = Date.now(),
-	streamSpeed: readonly TokenSpeedSource[] = []
+	streamSpeed: readonly TokenSpeedSource[] = [],
+	recordSinceMs?: number
 ): TokenUsageAggregate {
 	const window = resolveWindow(all, query, nowMs);
 	const granularity = window.granularity;
@@ -684,7 +730,7 @@ function aggregate(
 		byAccount: toGroups(byAccount),
 		timeline: timelineArr,
 		series: buildSeries(all, sinceMs, untilMs),
-		speed: buildSpeed(all, query, window, streamSpeed),
+		speed: buildSpeed(all, query, window, streamSpeed, recordSinceMs),
 		coverageByAgent,
 		excluded,
 		granularity,
@@ -779,21 +825,21 @@ function buildSeries(all: SessionTokenBreakdown[], sinceMs: number, untilMs: num
 }
 
 /**
- * Token speed for the window. Filtered per BUCKET (the hour a call finished),
- * not per session: a session is skipped only when its last activity predates
- * the window, since then none of its calls can fall inside it.
+ * Token speed for the window. `summarizeTokenSpeed` filters per BUCKET (the hour
+ * a call finished), not per session. Sessions older than the window are passed
+ * too, because the all-time throughput record is measured over all of them, from
+ * `recordSinceMs` (Maestro's first use) on.
  */
 function buildSpeed(
 	all: SessionTokenBreakdown[],
 	query: TokenUsageQuery,
 	window: { startMs: number; endMs: number; granularity: TokenTimelineGranularity },
-	streamSpeed: readonly TokenSpeedSource[] = []
+	streamSpeed: readonly TokenSpeedSource[] = [],
+	recordSinceMs?: number
 ) {
-	const sinceMs = query.sinceMs ?? -Infinity;
 	const sources: TokenSpeedSource[] = [];
 	for (const s of all) {
 		if (!s.speed || s.speed.length === 0) continue;
-		if (s.timestampMs > 0 && s.timestampMs < sinceMs) continue;
 		sources.push({ agentType: s.agentType, buckets: s.speed });
 	}
 	// Calls timed off the live stream (providers with no timed transcript, and
@@ -804,6 +850,7 @@ function buildSpeed(
 		measurableAgents: measurableTokenSpeedAgents(),
 		sinceMs: query.sinceMs,
 		untilMs: query.untilMs,
+		recordSinceMs,
 		// Same slices as the consumption timeline, so the two charts line up.
 		granularity: window.granularity,
 		windowStartMs: window.startMs,
@@ -823,17 +870,32 @@ function measurableTokenSpeedAgents(): string[] {
 }
 
 /**
- * The stream-timed speed buckets for a window, or none when the stats database
- * is unavailable (the transcript figures still stand on their own).
+ * Every stream-timed speed bucket, or none when the stats database is
+ * unavailable (the transcript figures still stand on their own).
  */
-function loadStreamSpeed(query: TokenUsageQuery): TokenSpeedSource[] {
+function loadStreamSpeed(): TokenSpeedSource[] {
 	const db = getStatsDB();
 	if (!db.isReady()) return [];
 	try {
-		return db.getTokenSpeedSources(query.sinceMs);
+		return db.getTokenSpeedSources();
 	} catch (error) {
 		void captureException(error, { operation: 'loadStreamSpeed' });
 		return [];
+	}
+}
+
+/**
+ * The all-time record, raised by this measurement when it is better. Falls back
+ * to the measurement alone when the stats database is unavailable.
+ */
+function rememberThroughput(measured: ThroughputRecord): ThroughputRecord {
+	const db = getStatsDB();
+	if (!db.isReady()) return measured;
+	try {
+		return db.rememberThroughputRecord(measured);
+	} catch (error) {
+		void captureException(error, { operation: 'rememberThroughput' });
+		return measured;
 	}
 }
 
@@ -870,6 +932,7 @@ async function loadLocal(force: boolean): Promise<LocalCollection> {
 		const collection = await collectBreakdowns(cache);
 		await cache.persist();
 		memo = { computedAt: Date.now(), ...collection };
+		emitTokenUsageObserved(collection.breakdowns, 'local');
 		return collection;
 	})();
 	try {
@@ -882,6 +945,7 @@ async function loadLocal(force: boolean): Promise<LocalCollection> {
 /** Every breakdown a read counts: the local scan, with the remote count laid over it. */
 async function loadBreakdowns(force: boolean, waitForRemote: boolean): Promise<Collection> {
 	const [local, remote] = await Promise.all([loadLocal(force), loadRemote(force, waitForRemote)]);
+	setRemoteCountStatus(remoteCountStatusOf(remote));
 	return withRemote(local, remote);
 }
 
@@ -908,15 +972,43 @@ export async function getTokenUsageAggregate(
 	force = false,
 	options: TokenUsageReadOptions = {}
 ): Promise<TokenUsageAggregate> {
-	const { breakdowns, excluded } = await loadBreakdowns(force, options.waitForRemote === true);
+	const [{ breakdowns, excluded }, firstUsedMs] = await Promise.all([
+		loadBreakdowns(force, options.waitForRemote === true),
+		loadFirstUsedMs().catch(() => undefined),
+	]);
+	const windowed = startAtFirstUse(query, firstUsedMs);
 	// Read fresh on every call, outside the memo: stream samples land live.
-	const result = aggregate(breakdowns, query, excluded, Date.now(), loadStreamSpeed(query));
+	const result = aggregate(
+		breakdowns,
+		windowed,
+		excluded,
+		Date.now(),
+		loadStreamSpeed(),
+		firstUsedMs
+	);
+	result.speed.allTimeThroughput = rememberThroughput(result.speed.allTimeThroughput);
 	logger.debug(
 		`Computed token usage: ${result.totals.sessionCount} sessions, $${result.totals.costUsd.toFixed(2)}`,
 		LOG_CONTEXT
 	);
 	return result;
 }
+
+/**
+ * A query that starts no earlier than the first use of Maestro on this computer.
+ * Lifetime totals leave out conversations last active before it, so a range
+ * (All Time included) never holds one they left out: no range can exceed them.
+ */
+function startAtFirstUse(query: TokenUsageQuery, firstUsedMs: number | undefined): TokenUsageQuery {
+	if (firstUsedMs === undefined) return query;
+	if (query.sinceMs !== undefined && query.sinceMs >= firstUsedMs) return query;
+	return { ...query, sinceMs: firstUsedMs };
+}
+
+// Lifetime totals refresh the remote count through this, without importing the accessor.
+registerTokenUsageRefresher(async (waitForRemote) => {
+	setRemoteCountStatus(remoteCountStatusOf(await loadRemote(false, waitForRemote)));
+});
 
 /** Joins and limits the session listings this machine runs for its Federation peers. */
 const peerListGate = createSessionListGate();
@@ -948,5 +1040,7 @@ export const _internal = {
 	buildSeries,
 	buildSpeed,
 	localDayKey,
+	startAtFirstUse,
+	remoteCountStatusOf,
 	COVERAGE_BY_AGENT,
 };

@@ -142,6 +142,9 @@ export interface ParsedEvent {
 	 */
 	sessionId?: string;
 
+	/** Model named by this provider event, never a configuration fallback. */
+	reportedModel?: string;
+
 	/**
 	 * Structured settlement, when supplied by the protocol/lifecycle adapter.
 	 * A terminal envelope is not necessarily success; partial output and usage
@@ -393,6 +396,20 @@ export interface AgentOutputParser {
 	 * @param raw - The raw JSON object as the provider emitted it
 	 */
 	extractCallTiming?(raw: unknown): CallTimingSignal | null;
+
+	/**
+	 * A nonfatal notice the user must see that rides on an event the parser
+	 * otherwise turns into something else (e.g. Claude's assistant message that
+	 * ended in a cyber-safeguard refusal: the event is still the assistant's
+	 * text, and the refusal would be silent). The main process shows it on the
+	 * same channel as a `warning` event. Runs before `parseJsonObject`.
+	 *
+	 * Optional. Return `null` for every event without a notice, and return a
+	 * given notice once (a provider can repeat one message across events).
+	 *
+	 * @param raw - The raw JSON object as the provider emitted it
+	 */
+	extractNotice?(raw: unknown): string | null;
 
 	/**
 	 * Extract slash commands from an event (if present)

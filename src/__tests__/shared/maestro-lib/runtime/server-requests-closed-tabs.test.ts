@@ -35,4 +35,41 @@ describe('closed_tab_command on a headless host', () => {
 			await handle({ type: 'closed_tab_command', action: 'list', sessionId: 'a1' })
 		).toMatchObject({ type: 'closed_tab_command_result', success: false });
 	});
+
+	it('routes scoped retained reopens and refuses obsolete or malformed selectors', async () => {
+		const reopen = vi.fn(async () => ({ ok: true as const, value: { tabId: 'retained' } }));
+		const handle = createRequestHandler({ tabs: { reopen } } as unknown as MaestroClient);
+		const request = {
+			type: 'closed_tab_command',
+			action: 'reopen',
+			sessionId: 'a1',
+		};
+		const binding = {
+			version: 1,
+			state: 'bound',
+			provider: 'grok',
+			nativeSessionId: 'native',
+			accountRef: 'account',
+			cwd: '/work',
+			host: { kind: 'local', identity: 'host' },
+		};
+		expect(await handle({ ...request, historyEntryId: 'h1' })).toMatchObject({
+			success: false,
+			error: expect.stringContaining('retained tab ID'),
+		});
+		expect(
+			await handle({ ...request, index: 0, expectedNativeSessionBinding: binding })
+		).toMatchObject({ success: false });
+		expect(
+			await handle({ ...request, tabId: 'retained', expectedNativeSessionBinding: {} })
+		).toMatchObject({ success: false });
+		expect(reopen).not.toHaveBeenCalled();
+		expect(
+			await handle({ ...request, tabId: 'retained', expectedNativeSessionBinding: binding })
+		).toMatchObject({ success: true, tabId: 'retained' });
+		expect(reopen).toHaveBeenCalledWith('a1', {
+			tabId: 'retained',
+			expectedNativeSessionBinding: binding,
+		});
+	});
 });

@@ -1,9 +1,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
+import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
+/** Holds back the rename that publishes a file, until the returned promise resolves. */
+const pausePublish = vi.hoisted(() => ({
+	at: undefined as ((file: string) => Promise<void> | undefined) | undefined,
+	done: undefined as ((file: string) => void) | undefined,
+}));
+vi.mock('fs/promises', async (importOriginal) => {
+	const actual = await importOriginal<typeof fsp>();
+	const rename = async (from: fs.PathLike, to: fs.PathLike) => {
+		await pausePublish.at?.(String(to));
+		return actual.rename(from, to).finally(() => pausePublish.done?.(String(to)));
+	};
+	const mocked = { ...actual, rename };
+	return { ...mocked, default: mocked };
+});
 
 import {
 	ACCESS_RECHECK_MS,
@@ -11,7 +25,9 @@ import {
 	MAX_ACCESS_RESTARTS,
 	type ObserverSupervisorLike,
 } from '../../../main/computer-history/computer-history-service';
-import { parseSegmentText } from '../../../shared/computer-history/reader';
+import { parseIndexText, parseSegmentText } from '../../../shared/computer-history/reader';
+import { allBuiltInValues } from '../../../shared/computer-history/exclusions';
+import { SCREEN_REDACTION_VERSION } from '../../../shared/redactSecrets';
 import type { HelperCommand } from '../../../shared/computer-history/types';
 import type { ObserverSupervisorDeps } from '../../../main/computer-history/observer-supervisor';
 
@@ -229,6 +245,23 @@ describe('ingest pipeline', () => {
 			'see you at 5pm',
 			'94110',
 			'Your verification code is [REDACTED_CODE]',
+		]);
+		await service.stop();
+	});
+
+	it('never stores a password handed over in a chat or email on screen', async () => {
+		const service = makeService();
+		await service.start();
+		expect(
+			await service.ingest(
+				textEvent('The password for all three files is: juniper-meadow-amber59', {
+					kind: 'content.snapshot',
+					element: undefined,
+				})
+			)
+		).toBe(true);
+		expect(segmentEvents().map((e) => e.text)).toEqual([
+			'The password for all three files is: [REDACTED_SECRET]',
 		]);
 		await service.stop();
 	});
@@ -549,6 +582,124 @@ describe('clear', () => {
 	});
 });
 
+describe('re-redaction of stored text', () => {
+	const OLD_SEGMENT = ['segments', '2026-10-03', '1400Z.jsonl'] as const;
+
+	function seedOldCode(): void {
+		// A line stored before the one-time-code rules existed.
+		const line = JSON.stringify({
+			...textEvent('482913 is your Luma sign-in code'),
+			ts: new Date(T0 - 60_000).toISOString(),
+			seq: 0,
+		});
+		fs.mkdirSync(path.dirname(storeFile(...OLD_SEGMENT)), { recursive: true });
+		fs.writeFileSync(storeFile(...OLD_SEGMENT), `${line}\n`);
+	}
+
+	it('scrubs stored codes once at start and marks the rules version', async () => {
+		seedOldCode();
+		const logs: string[] = [];
+		const service = makeService({ log: (_level, message) => logs.push(message) });
+		await service.start();
+		// The log line comes last: the pass writes its marker file first.
+		await vi.waitFor(() => expect(logs.some((l) => l.includes('re-redaction'))).toBe(true), {
+			interval: 5,
+		});
+		expect(fs.existsSync(storeFile('redaction.json'))).toBe(true);
+		const stored = fs.readFileSync(storeFile(...OLD_SEGMENT), 'utf-8');
+		expect(stored).not.toContain('482913');
+		expect(JSON.parse(stored).seq).toBe(0);
+		const logLine = logs.find((l) => l.includes('re-redaction'));
+		expect(logLine).toContain('1 event(s) in 1 of 1 segment(s)');
+		expect(logLine).not.toContain('Luma');
+		await service.stop();
+
+		// Already at this version: a restart leaves the store alone.
+		fs.writeFileSync(storeFile(...OLD_SEGMENT), stored.replace('[REDACTED_CODE]', '111111 x'));
+		await service.start();
+		await service.redactStored({ dryRun: true });
+		expect(fs.readFileSync(storeFile(...OLD_SEGMENT), 'utf-8')).toContain('111111 x');
+		await service.stop();
+	});
+
+	// stop() used to return with the startup pass still rewriting the store, so
+	// its files and markers landed after Computer History was off.
+	it('stops the startup pass before stop() returns', async () => {
+		seedOldCode();
+		const service = makeService();
+		await service.start();
+		await service.stop();
+		const listStore = () => fs.readdirSync(storeFile(), { recursive: true }).sort();
+		const atStop = listStore();
+		const segmentAtStop = fs.readFileSync(storeFile(...OLD_SEGMENT), 'utf-8');
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(listStore()).toEqual(atStop);
+		expect(fs.readFileSync(storeFile(...OLD_SEGMENT), 'utf-8')).toBe(segmentAtStop);
+	});
+
+	it('skips the segment being written', async () => {
+		// Marked current, so no start-time pass races the explicit one.
+		fs.mkdirSync(storeFile(), { recursive: true });
+		fs.writeFileSync(
+			storeFile('redaction.json'),
+			JSON.stringify({ version: SCREEN_REDACTION_VERSION })
+		);
+		fs.writeFileSync(storeFile('purged-built-ins.json'), JSON.stringify(allBuiltInValues()));
+		const service = makeService();
+		await service.start();
+		await service.ingest(textEvent('hello'));
+		seedOldCode();
+		const counts = await service.redactStored();
+		expect(counts).toMatchObject({ skippedOpen: 1, changedEvents: 1, segments: 1 });
+		expect(segmentEvents().map((e) => e.text)).toEqual(['hello']);
+		await service.stop();
+	});
+
+	it('removes events of apps excluded after they were recorded, once per exclusion list', async () => {
+		// Rules current, exclusion list never purged: the pass is due for the purge alone.
+		fs.mkdirSync(storeFile(), { recursive: true });
+		fs.writeFileSync(
+			storeFile('redaction.json'),
+			JSON.stringify({ version: SCREEN_REDACTION_VERSION })
+		);
+		const prompt = { app: { id: 'com.apple.SecurityAgent', name: 'SecurityAgent' } };
+		const at = (ms: number, seq: number, text: string, extra = {}) =>
+			JSON.stringify({ ...textEvent(text, extra), ts: new Date(ms).toISOString(), seq });
+		const mixed = ['segments', '2026-10-03', '1400Z.jsonl'] as const;
+		const onlyPrompt = ['segments', '2026-10-03', '1345Z.jsonl'] as const;
+		fs.mkdirSync(path.dirname(storeFile(...mixed)), { recursive: true });
+		const keep = at(T0 - 60_000, 1, 'hello');
+		fs.writeFileSync(storeFile(...mixed), `${at(T0 - 120_000, 0, 'Password:', prompt)}\n${keep}\n`);
+		fs.writeFileSync(storeFile(...onlyPrompt), `${at(T0 - 1_000_000, 0, 'Touch ID', prompt)}\n`);
+		const entry = (file: string) =>
+			JSON.stringify({ file, start: 's', end: 'e', events: 2, bytes: 9, apps: {} });
+		fs.writeFileSync(
+			storeFile('index.jsonl'),
+			`${entry(onlyPrompt.join('/'))}\n${entry(mixed.join('/'))}\n`
+		);
+		const logs: string[] = [];
+		const service = makeService({ log: (_level, message) => logs.push(message) });
+		await service.start();
+		await vi.waitFor(() => expect(logs.some((l) => l.includes('re-redaction'))).toBe(true), {
+			interval: 5,
+		});
+
+		expect(fs.readFileSync(storeFile(...mixed), 'utf-8')).toBe(`${keep}\n`);
+		expect(fs.existsSync(storeFile(...onlyPrompt))).toBe(false);
+		const index = parseIndexText(fs.readFileSync(storeFile('index.jsonl'), 'utf-8'));
+		expect(index).toHaveLength(1);
+		expect(index[0]).toMatchObject({ file: mixed.join('/'), events: 1 });
+		expect(Object.keys(index[0].apps)).not.toContain('com.apple.SecurityAgent');
+		const logLine = logs.find((l) => l.includes('re-redaction'));
+		expect(logLine).toContain('2 excluded-app event(s) removed, 1 segment(s) deleted');
+		expect(logLine).not.toContain('Password');
+		expect(JSON.parse(fs.readFileSync(storeFile('purged-built-ins.json'), 'utf-8'))).toEqual(
+			allBuiltInValues()
+		);
+		await service.stop();
+	});
+});
+
 describe('requestAccessibility', () => {
 	it('macOS prompts and opens the Accessibility pane only when not trusted', async () => {
 		const trusted = vi.fn((prompt: boolean) => !prompt && false);
@@ -573,6 +724,31 @@ describe('requestAccessibility', () => {
 		// Every outcome carries a message, so the button never reads as dead.
 		expect(result.detail).toBeTruthy();
 		expect(grantedPane).not.toHaveBeenCalled();
+	});
+
+	it('macOS asks the helper for every app when Electron sees only partial trust', async () => {
+		// macOS 27.3+: Electron's check is true when only some apps were allowed,
+		// while the helper, which checks every app, reports denied.
+		const trusted = vi.fn(() => true);
+		const openPane = vi.fn(async () => {});
+		const service = makeService({
+			isMacAccessibilityTrusted: trusted,
+			openMacAccessibilitySettings: openPane,
+		});
+		await service.start();
+		await service.ingest({
+			v: 1,
+			ts: new Date(now).toISOString(),
+			kind: 'helper.status',
+			status: { version: '0.1.0', platform: 'macos', state: 'blocked', permission: 'denied' },
+		});
+		const result = await service.requestAccessibility();
+		expect(result.outcome).toBe('prompted');
+		expect(result.detail).toContain('All Apps');
+		expect(sent.at(-1)).toEqual({ cmd: 'enable-accessibility' });
+		expect(trusted).not.toHaveBeenCalledWith(true);
+		expect(openPane).toHaveBeenCalledTimes(1);
+		await service.stop();
 	});
 
 	it('macOS still returns the instructions when the settings pane cannot open', async () => {
@@ -677,6 +853,63 @@ describe('security hardening', () => {
 		expect(e.text!.length).toBeLessThanOrEqual(8192);
 		expect(e.truncated).toBe(true);
 		await service.stop();
+	});
+});
+
+describe('a digest being written while its history is cleared', () => {
+	it.each([
+		['15-minute digest', '0900Z.md'],
+		['roll-up', '6h-0600Z.md'],
+	])('leaves no %s behind', async (_kind, name) => {
+		const day = storeFile('digests', '2026-10-03');
+		const segments = storeFile('segments', '2026-10-03');
+		fs.mkdirSync(day, { recursive: true });
+		fs.mkdirSync(segments, { recursive: true });
+		fs.writeFileSync(
+			storeFile('config.json'),
+			JSON.stringify({ digests: { enabled: true, agentId: 'agent-1', rollup: true } })
+		);
+		// Work a start catches up on: a closed segment without a digest, or a block without a roll-up.
+		if (name === '0900Z.md') {
+			const start = '2026-10-03T09:00:00.000Z';
+			fs.writeFileSync(path.join(segments, '0900Z.jsonl'), '{}\n');
+			const line = { file: 'segments/2026-10-03/0900Z.jsonl', start, end: start };
+			fs.writeFileSync(
+				storeFile('index.jsonl'),
+				`${JSON.stringify({ ...line, events: 12, bytes: 3, apps: {} })}\n`
+			);
+		} else fs.writeFileSync(path.join(day, '0700Z.md'), '- morning work');
+
+		const writing = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		pausePublish.at = (file) => {
+			if (path.basename(file) !== name) return undefined;
+			writing.resolve();
+			return release.promise;
+		};
+		const published = Promise.withResolvers<void>();
+		pausePublish.done = (file) => {
+			if (path.basename(file) === name) published.resolve();
+		};
+		const service = makeService({
+			getConsult: () => async () => ({ success: true, answer: '- private work' }),
+		});
+		try {
+			await service.start();
+			await writing.promise;
+			const cleared = service.clear({ sinceMs: Date.parse('2026-10-03T06:00:00.000Z') });
+			// A clear that does not wait for the write is over by now; one that does cannot be.
+			await Promise.race([cleared, new Promise((resolve) => setTimeout(resolve, 200))]);
+			release.resolve();
+			await published.promise;
+			await cleared;
+			await service.stop();
+			expect(fs.existsSync(path.join(day, name))).toBe(false);
+		} finally {
+			release.resolve();
+			pausePublish.at = pausePublish.done = undefined;
+			await service.stop();
+		}
 	});
 });
 

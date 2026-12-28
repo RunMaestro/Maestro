@@ -19,8 +19,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, cleanup } from '@testing-library/react';
 import type { Session } from '../../../renderer/types';
-import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
-import { AGENT_MODES, agentModeFields } from '../../helpers/mockSession';
+import { AGENT_MODES, agentModeFields, createMockSessionWithTab } from '../../helpers/mockSession';
 import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
 import {
 	createMirroredPeer,
@@ -97,10 +96,18 @@ const mockSetMergeSessionModalOpen = vi.fn();
 const mockSetSendToAgentModalOpen = vi.fn();
 
 vi.mock('../../../renderer/stores/modalStore', () => ({
-	getModalActions: () => ({
-		setMergeSessionModalOpen: mockSetMergeSessionModalOpen,
-		setSendToAgentModalOpen: mockSetSendToAgentModalOpen,
-	}),
+	useModalStore: {
+		getState: () => ({
+			openModal: (id: string) => {
+				if (id === 'mergeSession') mockSetMergeSessionModalOpen(true);
+				if (id === 'sendToAgent') mockSetSendToAgentModalOpen(true);
+			},
+			closeModal: (id: string) => {
+				if (id === 'mergeSession') mockSetMergeSessionModalOpen(false);
+				if (id === 'sendToAgent') mockSetSendToAgentModalOpen(false);
+			},
+		}),
+	},
 }));
 
 // Mock notificationStore
@@ -149,31 +156,26 @@ import { useSendToAgentWithSessions } from '../../../renderer/hooks/agent/useSen
 // Thin wrapper: pre-populates an AI tab with chat logs so merge/transfer
 // handlers have content to merge.
 function createMockSession(overrides: Partial<Session> = {}): Session {
-	return baseCreateMockSession({
-		name: 'Test Agent',
-		cwd: '/test',
-		fullPath: '/test',
-		projectRoot: '/test/project',
-		aiTabs: [
-			{
-				id: 'tab-1',
-				name: 'Tab 1',
-				inputValue: '',
-				data: [],
-				logs: [
-					{ id: 'log-1', timestamp: Date.now(), source: 'user', text: 'Hello' },
-					{ id: 'log-2', timestamp: Date.now(), source: 'ai', text: 'Hi there' },
-				],
-				stagedImages: [],
-				agentSessionId: 'agent-1',
-				starred: false,
-				createdAt: Date.now(),
-			},
-		] as any,
-		activeTabId: 'tab-1',
-		shellCwd: '/test',
-		...overrides,
-	});
+	return createMockSessionWithTab(
+		{
+			name: 'Test Agent',
+			cwd: '/test',
+			fullPath: '/test',
+			projectRoot: '/test/project',
+			shellCwd: '/test',
+			...overrides,
+		},
+		{
+			name: 'Tab 1',
+			data: [],
+			logs: [
+				{ id: 'log-1', timestamp: Date.now(), source: 'user', text: 'Hello' },
+				{ id: 'log-2', timestamp: Date.now(), source: 'ai', text: 'Hi there' },
+			],
+			agentSessionId: 'agent-1',
+			createdAt: Date.now(),
+		} as any
+	);
 }
 
 // Create stable deps to avoid reference changes
@@ -213,25 +215,24 @@ beforeEach(() => {
 	stableDeps.activeSessionIdRef.current = 'session-1';
 	(stableDeps.setActiveSessionId as ReturnType<typeof vi.fn>).mockReset();
 
-	// Mock window.maestro APIs
-	(window as any).maestro = {
-		notification: { show: vi.fn() },
-		agents: {
-			get: vi.fn().mockResolvedValue({
-				command: 'claude',
-				args: [],
-				path: '/usr/bin/claude',
-				capabilities: { supportsStreamJsonInput: false },
-			}),
-		},
-		process: { spawn: vi.fn().mockResolvedValue(undefined) },
-		prompts: {
-			get: vi.fn().mockResolvedValue({ success: true, content: '' }),
-		},
-		history: {
-			getFilePath: vi.fn().mockResolvedValue(null),
-		},
-	};
+	vi.mocked(window.maestro.notification.show).mockReset();
+	vi.mocked(window.maestro.agents.get)
+		.mockReset()
+		.mockResolvedValue({
+			command: 'claude',
+			args: [],
+			path: '/usr/bin/claude',
+			capabilities: { supportsStreamJsonInput: false },
+		} as never);
+	vi.mocked(window.maestro.process.spawn)
+		.mockReset()
+		.mockResolvedValue(undefined as never);
+	vi.mocked(window.maestro.prompts.get)
+		.mockReset()
+		.mockResolvedValue({ success: true, content: '' } as never);
+	vi.mocked(window.maestro.history.getFilePath)
+		.mockReset()
+		.mockResolvedValue(null as never);
 });
 
 afterEach(() => {
@@ -418,6 +419,46 @@ describe('useMergeTransferHandlers', () => {
 	// ----------------------------------------------------------------
 
 	describe('handleSendToAgent', () => {
+		// The conversation goes over verbatim, so no caller's options may make the
+		// notice say it was cleaned.
+		it('sends the conversation verbatim and never calls it cleaned', async () => {
+			const base = createMockSession();
+			const sourceSession = createMockSession({
+				aiTabs: [
+					{
+						...base.aiTabs[0],
+						logs: [
+							{ id: 'l-1', timestamp: 1, source: 'user', text: 'RAW_QUESTION' },
+							{ id: 'l-2', timestamp: 2, source: 'user', text: 'RAW_QUESTION' },
+						],
+					},
+				],
+			});
+			useSessionStore.setState({
+				sessions: [sourceSession, createMockSession({ id: 'target-session', toolType: 'codex' })],
+				activeSessionId: sourceSession.id,
+			});
+			const { result } = renderHook(() => useMergeTransferHandlers(createMockDeps()));
+
+			let sent: { success: boolean; newTabId?: string } | undefined;
+			await act(async () => {
+				sent = await result.current.handleSendToAgent('target-session', {
+					groomContext: true,
+					targetSessionId: 'target-session',
+				} as any);
+			});
+
+			expect(sent?.success).toBe(true);
+			const newTab = useSessionStore
+				.getState()
+				.sessions.find((s) => s.id === 'target-session')!
+				.aiTabs.find((tab) => tab.id === sent!.newTabId)!;
+			const [notice, message] = newTab.logs;
+			expect(message.text.split('RAW_QUESTION')).toHaveLength(3);
+			expect(notice.text).toMatch(/^Context transferred from /);
+			expect(notice.text).not.toMatch(/clean/i);
+		});
+
 		it('returns error when target session is not found', async () => {
 			const deps = createMockDeps();
 			const { result } = renderHook(() => useMergeTransferHandlers(deps));
@@ -1468,7 +1509,7 @@ describe('useMergeTransferHandlers', () => {
 			);
 		});
 
-		it('clears merge tab state after delay when activeTab exists', () => {
+		it("clears the source tab's merge state after a delay, not the tab on screen", () => {
 			vi.useFakeTimers();
 			// Ensure activeSession has an activeTabId
 			const session = createMockSession({
@@ -1494,6 +1535,7 @@ describe('useMergeTransferHandlers', () => {
 
 			act(() => {
 				capturedMergeCallbacks.onSessionCreated({
+					sourceTabId: 'source-tab',
 					sessionId: 'new-session',
 					sessionName: 'Merged',
 					estimatedTokens: 0,
@@ -1507,7 +1549,7 @@ describe('useMergeTransferHandlers', () => {
 				vi.advanceTimersByTime(1000);
 			});
 
-			expect(mockClearMergeTabState).toHaveBeenCalledWith('tab-1');
+			expect(mockClearMergeTabState.mock.calls).toEqual([['source-tab']]);
 			vi.useRealTimers();
 		});
 
@@ -1691,7 +1733,7 @@ describe('mergeTabContext / transferTabContext', () => {
 				'source-agent',
 				'tab-2',
 				'target-agent',
-				{ groomContext: false, targetSessionId: 'target-agent' },
+				{ targetSessionId: 'target-agent' },
 				{ background: true }
 			);
 		});

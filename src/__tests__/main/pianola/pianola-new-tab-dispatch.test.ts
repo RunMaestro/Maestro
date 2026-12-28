@@ -333,7 +333,7 @@ describe('native new-tab Pianola admission adapter', () => {
 								'DispatchHandoverBoundaryMissing'
 							);
 						};
-						return true;
+						return { accepted: true };
 					}
 					if (mode === 'paused') f.snapshot.tabs[0].paused = true;
 					let guard;
@@ -352,7 +352,7 @@ describe('native new-tab Pianola admission adapter', () => {
 						guard();
 					} catch {
 						guard?.notStarted();
-						return mode === 'wrong-text'; // A renderer acknowledgement can precede native refusal.
+						return { accepted: mode === 'wrong-text' }; // A renderer acknowledgement can precede native refusal.
 					}
 					spawn();
 					if (mode !== 'missing-capture') {
@@ -373,7 +373,7 @@ describe('native new-tab Pianola admission adapter', () => {
 						pianolaNewTabSpawns.captured(key, run.id, f.request.dispatchId);
 					}
 					pianolaNewTabSpawns.started(key, undefined, f.request.dispatchId);
-					return true;
+					return { accepted: true };
 				});
 				const adapter = new PianolaNewTabDispatch({ ...f.deps, executeCommand });
 				const request = { ...f.request, targetTabId: tabId, ...(hasImage && { images: [image] }) };
@@ -467,7 +467,7 @@ describe('native new-tab Pianola admission adapter', () => {
 				cursorAvailable: true,
 				cursor: null,
 			});
-			const executeCommand = vi.fn(async () => true);
+			const executeCommand = vi.fn(async () => ({ accepted: true }));
 			const adapter = new PianolaNewTabDispatch({ ...f.deps, executeCommand });
 			const write = f.store.writeDispatchAdmission.bind(f.store);
 			vi.spyOn(f.store, 'writeDispatchAdmission').mockImplementation((record) => {
@@ -697,5 +697,38 @@ describe('native new-tab Pianola admission adapter', () => {
 		await expect(f.adapter.run(f.client, f.request, f.arm)).rejects.toThrow('DiskFull');
 		expect(f.newTab).toHaveBeenCalledTimes(1);
 		expect(f.events).not.toContain('spawn');
+	});
+});
+
+describe('a message of the person beside one that Pianola is sending', () => {
+	it('goes first, and the other one is refused instead', () => {
+		pianolaNewTabSpawns.hold('a', 't');
+		pianolaNewTabSpawns.arm(
+			'a',
+			't',
+			() => {},
+			() => {},
+			'driven',
+			{
+				captured() {},
+				notStarted() {},
+				yields: true,
+			}
+		);
+		expect(() => pianolaNewTabSpawns.claim('a-ai-t')).not.toThrow();
+		expect(() => pianolaNewTabSpawns.claim('a-ai-t', 'driven')).toThrow('DispatchFenceUnavailable');
+	});
+
+	it('does not break into a dispatch that did not agree to it', () => {
+		pianolaNewTabSpawns.hold('a', 't');
+		pianolaNewTabSpawns.arm(
+			'a',
+			't',
+			() => {},
+			() => {},
+			'task'
+		);
+		expect(() => pianolaNewTabSpawns.claim('a-ai-t')).toThrow('DispatchIdentityMismatch');
+		pianolaNewTabSpawns.cancelHold('a', 't');
 	});
 });

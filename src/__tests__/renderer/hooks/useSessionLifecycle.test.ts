@@ -32,9 +32,10 @@ import { useModalStore } from '../../../renderer/stores/modalStore';
 import { useUIStore } from '../../../renderer/stores/uiStore';
 import type { Session } from '../../../renderer/types';
 import { createMockFileTab, createMockAITab } from '../../helpers/mockTab';
+import { resetStores } from '../../helpers/resetStores';
 import {
 	AGENT_MODES,
-	createMockSession as baseCreateMockSession,
+	createMockSessionWithTab,
 	createModeSession,
 } from '../../helpers/mockSession';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
@@ -49,10 +50,15 @@ import { captureException } from '../../../renderer/utils/sentry';
 import { createGroupFromTabRefs } from '../../../renderer/utils/panelLayout';
 import { notifyToast } from '../../../renderer/stores/notificationStore';
 
-vi.mock('../../../renderer/stores/notificationStore', () => ({ notifyToast: vi.fn() }));
-vi.mock('../../../renderer/utils/sentry', () => ({
-	captureException: vi.fn(),
-	captureMessage: vi.fn(),
+vi.mock('../../../renderer/stores/notificationStore', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../renderer/stores/notificationStore')>()),
+	notifyToast: vi.fn(),
+}));
+
+const runtimeMocks = vi.hoisted(() => ({ isWebDesktop: vi.fn(() => false) }));
+vi.mock('../../../renderer/utils/runtimeContext', async (importOriginal) => ({
+	...(await importOriginal<object>()),
+	...runtimeMocks,
 }));
 
 // ============================================================================
@@ -62,14 +68,12 @@ vi.mock('../../../renderer/utils/sentry', () => ({
 // Thin wrapper: lifecycle tests need a session with a pre-populated AI tab
 // and a group membership so deletion/rename code paths execute.
 function createMockSession(overrides: Partial<Session> = {}): Session {
-	return baseCreateMockSession({
+	return createMockSessionWithTab({
 		name: 'Test Agent',
 		cwd: '/projects/myapp',
 		fullPath: '/projects/myapp',
 		projectRoot: '/projects/myapp',
 		groupId: 'group-1',
-		aiTabs: [createMockAITab()],
-		activeTabId: 'tab-1',
 		port: 3000,
 		...overrides,
 	});
@@ -98,60 +102,41 @@ function createDeps(overrides: Partial<SessionLifecycleDeps> = {}): SessionLifec
 beforeEach(() => {
 	vi.clearAllMocks();
 	vi.mocked(requestProviderTranslation).mockReset();
+	runtimeMocks.isWebDesktop.mockReturnValue(false);
 	vi.useFakeTimers();
 
 	// Reset stores
-	useSessionStore.setState({
-		sessions: [],
-		activeSessionId: '',
-		sessionsLoaded: false,
-		initialLoadComplete: false,
-		groups: [],
-		groupsLoaded: false,
-		sessionsReadOk: false,
-	});
+	resetStores(useSessionStore, useModalStore, useUIStore, useGroupChatStore);
 
-	useModalStore.setState({ modals: new Map() });
-
-	useUIStore.setState({
-		showUnreadOnly: false,
-		preFilterActiveTabId: null,
-	});
-
-	useGroupChatStore.setState({ activeGroupChatId: null });
-
-	// Mock window.maestro APIs
-	(window as any).maestro = {
-		process: {
-			kill: vi.fn().mockResolvedValue(undefined),
-		},
-		stats: {
-			recordSessionClosed: vi.fn(),
-		},
-		playbooks: {
-			deleteAll: vi.fn().mockResolvedValue(undefined),
-		},
-		shell: {
-			trashItem: vi.fn().mockResolvedValue(undefined),
-		},
-		logger: {
-			log: vi.fn(),
-		},
-		claude: {
-			updateSessionName: vi.fn().mockResolvedValue(undefined),
-			updateSessionStarred: vi.fn().mockResolvedValue(undefined),
-		},
-		agentSessions: {
-			setSessionName: vi.fn().mockResolvedValue(undefined),
-			setSessionStarred: vi.fn().mockResolvedValue(undefined),
-		},
-		history: {
-			updateSessionName: vi.fn().mockResolvedValue(undefined),
-		},
-		groups: {
-			setAll: vi.fn(),
-		},
-	};
+	vi.mocked(window.maestro.process.kill)
+		.mockReset()
+		.mockResolvedValue(undefined as never);
+	vi.mocked(window.maestro.stats.recordSessionClosed)
+		.mockReset()
+		.mockResolvedValue(true as never);
+	vi.mocked(window.maestro.playbooks.deleteAll)
+		.mockReset()
+		.mockResolvedValue(undefined as never);
+	vi.mocked(window.maestro.shell.trashItem)
+		.mockReset()
+		.mockResolvedValue(undefined as never);
+	vi.mocked(window.maestro.logger.log).mockReset();
+	vi.mocked(window.maestro.claude.updateSessionName)
+		.mockReset()
+		.mockResolvedValue(undefined as never);
+	vi.mocked(window.maestro.claude.updateSessionStarred)
+		.mockReset()
+		.mockResolvedValue(undefined as never);
+	vi.mocked(window.maestro.agentSessions.setSessionName)
+		.mockReset()
+		.mockResolvedValue(undefined as never);
+	vi.mocked(window.maestro.agentSessions.setSessionStarred)
+		.mockReset()
+		.mockResolvedValue(undefined as never);
+	vi.mocked(window.maestro.history.updateSessionName)
+		.mockReset()
+		.mockResolvedValue(undefined as never);
+	vi.mocked(window.maestro.groups.setAll).mockReset();
 });
 
 afterEach(() => {
@@ -404,6 +389,34 @@ describe('useSessionLifecycle', () => {
 			expect(updated.shellCwd).toBe('/projects/moved');
 			expect(updated.projectRoot).toBe('/projects/moved');
 			expect(updated.autoRunFolderPath).toBe('/projects/moved/.maestro/playbooks');
+		});
+
+		it('keeps the working directory and SSH configuration of a station-owned agent', async () => {
+			const session = createMockSession({
+				id: 'session-1',
+				liftedTo: { peer: 'station', agentId: 'host-agent', at: 1, stationRemoteId: 'remote-1' },
+				sessionSshRemoteConfig: {
+					enabled: true,
+					remoteId: 'remote-1',
+					workingDirOverride: '/projects/myapp',
+				},
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+			const { result } = renderHook(() => useSessionLifecycle(createDeps()));
+
+			await act(async () => {
+				await saveWithWorkingDirectory(result.current.handleSaveEditAgent, '/projects/moved');
+			});
+
+			expect(useSessionStore.getState().sessions[0]).toMatchObject({
+				name: 'Agent',
+				cwd: session.cwd,
+				projectRoot: session.projectRoot,
+				sessionSshRemoteConfig: session.sessionSshRemoteConfig,
+			});
+			expect(notifyToast).toHaveBeenCalledWith(
+				expect.objectContaining({ message: expect.stringContaining('Federation station') })
+			);
 		});
 
 		it('does not refuse a busy agent when the directory differs only by a trailing slash', () => {
@@ -824,20 +837,16 @@ describe('useSessionLifecycle', () => {
 					// Exercise the production serializer and startup restoration, with IPC in memory.
 					const saved = JSON.parse(JSON.stringify(prepareSessionForPersistence(updated)));
 					view.unmount();
-					Object.assign(window.maestro, {
-						sessions: {
-							getAll: vi.fn().mockResolvedValue([saved]),
-							getActiveSessionId: vi.fn().mockResolvedValue(session.id),
-						},
-						groups: { getAll: vi.fn().mockResolvedValue([]), setAll: vi.fn() },
-						groupChat: { list: vi.fn().mockResolvedValue([]) },
-						agents: { get: vi.fn().mockResolvedValue({ id: toolType }) },
-						git: { isRepo: vi.fn().mockResolvedValue(false) },
-						process: {
-							...window.maestro.process,
-							getActiveProcesses: vi.fn().mockResolvedValue([]),
-						},
-					});
+					vi.mocked(window.maestro.sessions.getAll).mockResolvedValueOnce([saved] as never);
+					vi.mocked(window.maestro.sessions.getActiveSessionId).mockResolvedValueOnce(
+						session.id as never
+					);
+					vi.mocked(window.maestro.groups.getAll).mockResolvedValueOnce([] as never);
+					vi.mocked(window.maestro.groupChat.list).mockResolvedValueOnce([] as never);
+					vi.mocked(window.maestro.agents.get).mockResolvedValue({ id: toolType } as never);
+					vi.mocked(window.maestro.terminalScrollback.prune).mockResolvedValueOnce(0 as never);
+					vi.mocked(window.maestro.git.isRepo).mockResolvedValue(false as never);
+					vi.mocked(window.maestro.process.getActiveProcesses).mockResolvedValueOnce([] as never);
 					act(() => useSessionStore.setState({ sessions: [], sessionsLoaded: false }));
 					const restoration = renderHook(() => useSessionRestoration());
 					await act(async () => {});
@@ -897,6 +906,45 @@ describe('useSessionLifecycle', () => {
 				});
 			}
 		);
+
+		it('sends a rename made in the browser to the desktop, which writes the records', async () => {
+			runtimeMocks.isWebDesktop.mockReturnValue(true);
+			const requestRenameTab = vi.fn().mockResolvedValue({ success: true });
+			(window as any).maestro.web = { requestRenameTab };
+			const tab = createMockAITab({ id: 'tab-1', agentSessionId: 'agent-123', name: 'Old' });
+			const session = createMockSession({ id: 'session-1', aiTabs: [tab], activeTabId: 'tab-1' });
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+			useModalStore.getState().openModal('renameTab', { tabId: 'tab-1', initialName: 'Old' });
+			const { result } = renderHook(() => useSessionLifecycle(createDeps()));
+
+			await act(async () => {
+				result.current.handleRenameTab('New Tab Name');
+			});
+
+			expect(requestRenameTab).toHaveBeenCalledWith('session-1', 'tab-1', 'New Tab Name');
+			expect(useSessionStore.getState().sessions[0].aiTabs[0].name).toBe('New Tab Name');
+			expect(window.maestro.claude.updateSessionName).not.toHaveBeenCalled();
+			expect(window.maestro.history.updateSessionName).not.toHaveBeenCalled();
+		});
+
+		it('keeps the Rename Tab modal open when the desktop refuses a browser rename', async () => {
+			runtimeMocks.isWebDesktop.mockReturnValue(true);
+			const requestRenameTab = vi.fn().mockResolvedValue({ success: false, error: 'Host said no' });
+			(window as any).maestro.web = { requestRenameTab };
+			const tab = createMockAITab({ id: 'tab-1', name: 'Old' });
+			const session = createMockSession({ id: 'session-1', aiTabs: [tab], activeTabId: 'tab-1' });
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+			useModalStore.getState().openModal('renameTab', { tabId: 'tab-1', initialName: 'Old' });
+			const { result } = renderHook(() => useSessionLifecycle(createDeps()));
+
+			let outcome: unknown;
+			await act(async () => {
+				outcome = await result.current.handleRenameTab('New Tab Name');
+			});
+
+			expect(outcome).toEqual({ saved: false, reason: 'The desktop did not rename the tab.' });
+			expect(useSessionStore.getState().sessions[0].aiTabs[0].name).toBe('Old');
+		});
 
 		// A terminal tile inside a tiled group renames through this same modal, so the
 		// commit must land on terminalTabs[].name (the tile title reads it back).
@@ -1414,6 +1462,50 @@ describe('useSessionLifecycle', () => {
 			expect(window.maestro.shell.trashItem).toHaveBeenCalledWith('/projects/myapp');
 		});
 
+		it.each([true, false])(
+			'keeps station rows and their resources when individual removal requests erase=%s',
+			async (erase) => {
+				const session = createMockSession({
+					id: 'station-row',
+					cwd: '/projects/myapp',
+					liftedTo: { peer: 'station', agentId: 'host-agent', at: 1, stationRemoteId: 'remote-1' },
+				});
+				const local = createMockSession({ id: 'local-row', cwd: session.cwd });
+				useSessionStore.setState({ sessions: [session, local], activeSessionId: session.id });
+
+				const { result } = renderHook(() => useSessionLifecycle(createDeps()));
+				await act(async () => {
+					await result.current.performDeleteSession(session, erase);
+				});
+
+				expect(window.maestro.shell.trashItem).not.toHaveBeenCalled();
+				expect(window.maestro.playbooks.deleteAll).not.toHaveBeenCalled();
+				expect(useSessionStore.getState().sessions).toEqual([session, local]);
+				expect(useSessionStore.getState().activeSessionId).toBe(session.id);
+				expect(notifyToast).toHaveBeenCalledWith(
+					expect.objectContaining({ message: expect.stringContaining('Unlink Station') })
+				);
+			}
+		);
+
+		it('removes an independently managed hosted row without trashing its checkout', async () => {
+			const session = createMockSession({
+				id: 'hosted-row',
+				cwd: '/projects/myapp',
+				liftedTo: { peer: 'station', agentId: 'host-agent', at: 1 },
+			});
+			const local = createMockSession({ id: 'local-row', cwd: session.cwd });
+			useSessionStore.setState({ sessions: [session, local], activeSessionId: session.id });
+
+			const { result } = renderHook(() => useSessionLifecycle(createDeps()));
+			await act(async () => {
+				await result.current.performDeleteSession(session, true);
+			});
+
+			expect(window.maestro.shell.trashItem).not.toHaveBeenCalled();
+			expect(useSessionStore.getState().sessions).toEqual([local]);
+		});
+
 		it('does not trash working directory when eraseWorkingDirectory is false', async () => {
 			const session = createMockSession({ id: 'session-1', cwd: '/projects/myapp' });
 			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
@@ -1512,6 +1604,24 @@ describe('useSessionLifecycle', () => {
 				'ag-1',
 				true
 			);
+		});
+
+		it('sends a star made in the browser to the desktop, which writes the record', async () => {
+			runtimeMocks.isWebDesktop.mockReturnValue(true);
+			const requestStarTab = vi.fn().mockResolvedValue({ success: true });
+			(window as any).maestro.web = { requestStarTab };
+			const tab = createMockAITab({ id: 'tab-1', starred: false, agentSessionId: 'ag-1' });
+			const session = createMockSession({ id: 'session-1', aiTabs: [tab], activeTabId: 'tab-1' });
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+			const { result } = renderHook(() => useSessionLifecycle(createDeps()));
+
+			await act(async () => {
+				result.current.toggleTabStar();
+			});
+
+			expect(requestStarTab).toHaveBeenCalledWith('session-1', 'tab-1', true);
+			expect(useSessionStore.getState().sessions[0].aiTabs[0].starred).toBe(true);
+			expect(window.maestro.claude.updateSessionStarred).not.toHaveBeenCalled();
 		});
 
 		it('toggles starred from true to false', () => {
@@ -1699,6 +1809,29 @@ describe('useSessionLifecycle', () => {
 	// ======================================================================
 
 	describe('toggleTabUnread', () => {
+		it.each([true, false])(
+			'sends the choice made in the browser to the desktop: %s',
+			async (to) => {
+				runtimeMocks.isWebDesktop.mockReturnValue(true);
+				const requestMarkTabUnread = vi.fn().mockResolvedValue({ success: true });
+				(window as any).maestro.web = { requestMarkTabUnread };
+				const session = createMockSession({
+					id: 'session-1',
+					aiTabs: [createMockAITab({ id: 'tab-1', hasUnread: !to })],
+					activeTabId: 'tab-1',
+				});
+				useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+				const { result } = renderHook(() => useSessionLifecycle(createDeps()));
+
+				await act(async () => {
+					result.current.toggleTabUnread();
+				});
+
+				expect(requestMarkTabUnread).toHaveBeenCalledWith('session-1', 'tab-1', to);
+				expect(useSessionStore.getState().sessions[0].aiTabs[0].hasUnread).toBe(to);
+			}
+		);
+
 		it('toggles hasUnread from false to true', () => {
 			const tab = createMockAITab({ id: 'tab-1', hasUnread: false });
 			const session = createMockSession({

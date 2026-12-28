@@ -13,9 +13,11 @@ import {
 	Wand2,
 	Info,
 } from 'lucide-react';
-import { useSettings } from '../../hooks';
+import { useSettings } from '../../hooks/settings/useSettings';
+import { handleTablistKeyDown } from '../../utils/tablistKeys';
 import type { Theme } from '../../types';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
+import { useBracketTabCycle } from '../../hooks/utils/useBracketTabCycle';
 import { useResizableModal } from '../../hooks/ui/useResizableModal';
 import { useViewportBreakpoint } from '../../hooks/ui/useViewportBreakpoint';
 import { revealActiveProps, useRevealActiveItem } from '../../hooks/ui/useRevealActiveItem';
@@ -106,6 +108,10 @@ function SettingsTabButton({
 	const inactiveEdge = '2px solid transparent';
 	return (
 		<button
+			type="button"
+			role="tab"
+			aria-selected={isActive}
+			tabIndex={isActive ? 0 : -1}
 			{...revealActiveProps(isActive)}
 			onClick={onClick}
 			className={`flex items-center gap-2.5 px-4 py-2 text-sm text-left transition-colors cursor-pointer ${orientation === 'vertical' ? 'w-full' : 'flex-shrink-0'} ${isActive ? 'font-bold' : 'opacity-70 hover:opacity-100'}`}
@@ -273,7 +279,7 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 	// On xs phones the fixed 248px sidebar leaves too little room for content,
 	// so collapse the two-column layout into a horizontal tab strip above the
 	// content. sm and up keep the pixel-identical sidebar layout.
-	const { isXs } = useViewportBreakpoint();
+	const { isNarrow } = useViewportBreakpoint();
 
 	const handleSearchActiveChange = useCallback((active: boolean) => {
 		setSearchActive(active);
@@ -403,6 +409,8 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 	// handled by the lazy useState init above, not here.
 	useEffect(() => {
 		if (isOpen && initialTab && !initialSettingId?.startsWith('plugin-settings:')) {
+			// An active search hides the tab body, so the tab asked for would stay unseen.
+			setQueryRef.current('');
 			setActiveTab(initialTab);
 		}
 	}, [isOpen, initialTab, initialSettingId, initialNavigationRequest]);
@@ -453,31 +461,19 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 			if (promptsEscapeHandlerRef.current?.()) return;
 			onCloseRef.current();
 		},
-		{ enabled: isOpen }
+		{ enabled: isOpen, containerRef: resizableModal.modalRef }
 	);
 
-	// Tab navigation with Cmd+Shift+[ and ]
-	useEffect(() => {
-		if (!isOpen) return;
-
-		const handleTabNavigation = (e: KeyboardEvent) => {
-			const tabs = tabItems.map((t) => t.id);
-			const currentIndex = tabs.indexOf(activeTab);
-
-			if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key === '[') {
-				e.preventDefault();
-				const prevIndex = currentIndex === 0 ? tabs.length - 1 : currentIndex - 1;
-				selectTab(tabs[prevIndex]);
-			} else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key === ']') {
-				e.preventDefault();
-				const nextIndex = (currentIndex + 1) % tabs.length;
-				selectTab(tabs[nextIndex]);
-			}
-		};
-
-		window.addEventListener('keydown', handleTabNavigation);
-		return () => window.removeEventListener('keydown', handleTabNavigation);
-	}, [isOpen, activeTab, tabItems, selectTab]);
+	// Tab navigation with Cmd/Ctrl+Shift+[ and ]. A shortcut being recorded on
+	// the Shortcuts tab marks itself as a key recorder, so the chord is recorded
+	// there rather than switching tabs. The list includes plugin settings tabs.
+	const tabIds = useMemo(() => tabItems.map((t) => t.id), [tabItems]);
+	useBracketTabCycle({
+		enabled: isOpen,
+		values: tabIds,
+		active: activeTab,
+		onChange: selectTab,
+	});
 
 	useEffect(() => {
 		if (
@@ -529,7 +525,13 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 							onClear={search.clear}
 						/>
 					</div>
-					<button onClick={onClose} className="cursor-pointer pl-4 pr-6">
+					<button
+						type="button"
+						onClick={onClose}
+						aria-label="Close settings"
+						title="Close settings (Esc)"
+						className="cursor-pointer pl-4 pr-6"
+					>
 						<X className="w-5 h-5 opacity-50 hover:opacity-100" />
 					</button>
 				</div>
@@ -548,14 +550,17 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 					/>
 				)}
 
-				{/* Body: Sidebar + Content (two-column on sm+, stacked on xs) */}
+				{/* Body: Sidebar + Content (two-column on md+, stacked on xs/sm) */}
 				<div
-					className={`flex ${isXs ? 'flex-col' : ''} flex-1 min-h-0 overflow-hidden ${searchActive ? 'hidden' : ''}`}
+					className={`flex ${isNarrow ? 'flex-col' : ''} flex-1 min-h-0 overflow-hidden ${searchActive ? 'hidden' : ''}`}
 				>
-					{isXs ? (
-						/* Horizontal tab strip above content (xs phones) */
+					{isNarrow ? (
+						/* Horizontal tab strip above content (xs/sm) */
 						<nav
 							ref={tabNavRef}
+							role="tablist"
+							onKeyDown={handleTablistKeyDown}
+							aria-orientation="horizontal"
 							className="flex-shrink-0 flex border-b overflow-x-auto scrollbar-thin"
 							style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
 							aria-label="Settings tabs"
@@ -572,10 +577,13 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 							))}
 						</nav>
 					) : (
-						/* Left Sidebar Tabs (sm and up) */
+						/* Left Sidebar Tabs (md and up) */
 						<nav
 							ref={tabNavRef}
-							className="w-[248px] flex-shrink-0 border-r py-2 overflow-y-auto scrollbar-thin"
+							role="tablist"
+							onKeyDown={handleTablistKeyDown}
+							aria-orientation="vertical"
+							className="w-[196px] lg:w-[248px] flex-shrink-0 border-r py-2 overflow-y-auto scrollbar-thin"
 							style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
 							aria-label="Settings tabs"
 						>

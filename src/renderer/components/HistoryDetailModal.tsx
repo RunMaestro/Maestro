@@ -13,35 +13,37 @@ import {
 	ChevronLeft,
 	ChevronRight,
 	AlertTriangle,
-	Server,
 	User,
-	Check,
 } from 'lucide-react';
 import type { Theme, HistoryEntry, ToolType } from '../types';
 import type { FileNode } from '../types/fileTree';
 import { useEventListener } from '../hooks/utils/useEventListener';
 import { useModalLayer } from '../hooks/ui/useModalLayer';
+import { useSwipeNavigation } from '../hooks/ui/useSwipeNavigation';
 import { trackShortcutUsage } from '../utils/shortcutTracking';
 import { useResizableModal } from '../hooks/ui/useResizableModal';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
-import { formatElapsedTime } from '../utils/formatters';
-import { formatTimestamp } from '../../shared/formatters';
+import { formatElapsedTime, formatTimestamp } from '../../shared/formatters';
 import { humanizeCueEventType } from '../../shared/cue/cue-summary';
 import { getTokenSourcePill } from '../../shared/claudeTokenModeLabel';
 import { stripAnsiCodes } from '../../shared/stringUtils';
 import { stripMaestroMarkers } from '../../shared/goalDriven/goalMarkers';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { DataviewSourceProvider } from './Markdown/components/DataviewSourceContext';
 import { generateTerminalProseStyles } from '../utils/markdownConfig';
 import { calculateContextDisplay, calculateDisplayInputTokens } from '../utils/contextUsage';
 import { getContextColor } from '../utils/theme';
-import { DoubleCheck, getPillColor, getEntryIcon, hasRunOutcome } from './History';
-import { HoverTooltip } from './ui/HoverTooltip';
+import { getPillColor, getEntryIcon, hasRunOutcome } from './History';
+import { GhostIconButton } from './ui/GhostIconButton';
 import { safeClipboardWrite } from '../utils/clipboard';
+import { copyTextWithFlash } from '../utils/inlineCodeCopy';
 import { flashCopiedToClipboard } from '../utils/flashCopiedToClipboard';
 import { ResizeHandles } from './ui/ResizeHandles';
 import { useSettingsStore } from '../stores/settingsStore';
+import { selectSessionById, useSessionStore } from '../stores/sessionStore';
 import type { HistoryEntryItemProps } from './History/HistoryEntryItem';
 import { clampHistoryEntry } from '../../shared/history';
+import { OriginHostPill } from './ui/OriginHostPill';
 
 interface HistoryDetailModalProps {
 	theme: Theme;
@@ -55,7 +57,6 @@ interface HistoryDetailModalProps {
 	 */
 	onResumeSession?: HistoryEntryItemProps['onOpenSessionAsTab'];
 	onDelete?: (entryId: string) => void;
-	onUpdate?: (entryId: string, updates: { validated?: boolean }) => Promise<boolean>;
 	// Navigation props for prev/next
 	filteredEntries?: HistoryEntry[];
 	currentIndex?: number;
@@ -80,7 +81,6 @@ export function HistoryDetailModal({
 	onJumpToAgentSession: _onJumpToAgentSession,
 	onResumeSession,
 	onDelete,
-	onUpdate,
 	filteredEntries,
 	currentIndex,
 	onNavigate,
@@ -146,13 +146,27 @@ export function HistoryDetailModal({
 		}
 	}, [hasNext, filteredEntries, currentIndex, onNavigate]);
 
-	useModalLayer(MODAL_PRIORITIES.CONFIRM, undefined, () => {
-		if (showDeleteConfirm) {
-			setShowDeleteConfirm(false);
-			return;
-		}
-		onCloseRef.current();
+	const swipeNavigation = useSwipeNavigation({
+		onPrevious: hasPrev ? goToPrev : undefined,
+		onNext: hasNext ? goToNext : undefined,
+		enabled: !showDeleteConfirm,
 	});
+
+	const cardRef = useRef<HTMLDivElement>(null);
+	const deleteConfirmRef = useRef<HTMLDivElement>(null);
+	useModalLayer(
+		MODAL_PRIORITIES.CONFIRM,
+		undefined,
+		() => {
+			if (showDeleteConfirm) {
+				setShowDeleteConfirm(false);
+				return;
+			}
+			onCloseRef.current();
+		},
+		// The delete confirmation shares this layer but is drawn beside the card.
+		{ containerRef: showDeleteConfirm ? deleteConfirmRef : cardRef }
+	);
 
 	// Focus delete button when confirmation modal appears
 	useEffect(() => {
@@ -182,8 +196,6 @@ export function HistoryDetailModal({
 			void handleResume();
 		}
 	});
-
-	const formatTime = (timestamp: number) => formatTimestamp(timestamp, 'datetime');
 
 	// Pill color + icon come from the shared History helpers so this modal can
 	// never drift from the list rows behind it (it used to re-declare both,
@@ -220,11 +232,14 @@ export function HistoryDetailModal({
 	const rawResponse = shown.fullResponse || shown.summary || '';
 	// Strip ANSI, then the internal `<!-- maestro:... -->` control markers the Auto
 	// Run engine reads (progress/goal-complete/deadlock/halt) - users shouldn't see them.
+	// An entry can outlive its agent, or come from another machine's shared History: no vault to query then.
+	const dataviewAgentId = useSessionStore((s) => selectSessionById(entry.sessionId ?? '')(s)?.id);
 	const cleanResponse = stripMaestroMarkers(stripAnsiCodes(rawResponse));
 	const resizableModal = useResizableModal({
 		resizeKey: 'history-detail',
 		defaultSize: { width: 960, height: 720 },
 		minSize: { width: 640, height: 420 },
+		externalRef: cardRef,
 	});
 
 	// Body portal: this modal mounts inside the right-panel drawer, which is
@@ -259,6 +274,7 @@ export function HistoryDetailModal({
 					borderColor: theme.colors.border,
 				}}
 				data-modal-resize-key="history-detail"
+				{...swipeNavigation}
 			>
 				<ResizeHandles
 					onResizeStart={resizableModal.onResizeStart}
@@ -273,12 +289,14 @@ export function HistoryDetailModal({
 					style={{ borderColor: theme.colors.border }}
 				>
 					{/* Close button - absolute top right */}
-					<button
+					<GhostIconButton
 						onClick={onClose}
-						className="absolute top-4 right-4 p-1 rounded hover:bg-white/10 transition-colors"
+						ariaLabel="Close"
+						color={theme.colors.textDim}
+						className="absolute top-4 right-4"
 					>
-						<X className="w-5 h-5" style={{ color: theme.colors.textDim }} />
-					</button>
+						<X className="w-5 h-5" />
+					</GhostIconButton>
 
 					<div className="flex flex-col gap-3 pr-8">
 						{/* Agent Name - shown as prominent header when available (from Director's Notes) */}
@@ -310,32 +328,16 @@ export function HistoryDetailModal({
 									className="flex items-center justify-center w-6 h-6 rounded-full"
 									style={{
 										backgroundColor: entry.success
-											? entry.validated
-												? theme.colors.success
-												: theme.colors.success + '20'
+											? theme.colors.success + '20'
 											: theme.colors.error + '20',
 										border: `1px solid ${
-											entry.success
-												? entry.validated
-													? theme.colors.success
-													: theme.colors.success + '40'
-												: theme.colors.error + '40'
+											entry.success ? theme.colors.success + '40' : theme.colors.error + '40'
 										}`,
 									}}
-									title={
-										entry.success
-											? entry.validated
-												? 'Task completed successfully, and you marked it as checked'
-												: 'Task completed successfully'
-											: 'Task failed'
-									}
+									title={entry.success ? 'Task completed successfully' : 'Task failed'}
 								>
 									{entry.success ? (
-										entry.validated ? (
-											<DoubleCheck className="w-4 h-4" style={{ color: '#ffffff' }} />
-										) : (
-											<CheckCircle className="w-4 h-4" style={{ color: theme.colors.success }} />
-										)
+										<CheckCircle className="w-4 h-4" style={{ color: theme.colors.success }} />
 									) : (
 										<XCircle className="w-4 h-4" style={{ color: theme.colors.error }} />
 									)}
@@ -358,7 +360,7 @@ export function HistoryDetailModal({
 							{/* Sender pill - shown for turns a logged-in browser sent */}
 							{entry.userName && (
 								<span
-									className="flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-mono font-bold"
+									className="min-w-0 max-w-full flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-mono font-bold"
 									style={{
 										backgroundColor: theme.colors.bgActivity,
 										color: theme.colors.textDim,
@@ -367,25 +369,12 @@ export function HistoryDetailModal({
 									title={`Sent by ${entry.userName}`}
 								>
 									<User className="w-2.5 h-2.5" />
-									{entry.userDisplayName ?? entry.userName}
+									<span className="truncate">{entry.userDisplayName ?? entry.userName}</span>
 								</span>
 							)}
 
 							{/* Remote hostname pill - shown for entries from other hosts */}
-							{entry.hostname && (
-								<span
-									className="flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-mono font-bold"
-									style={{
-										backgroundColor: theme.colors.bgActivity,
-										color: theme.colors.textDim,
-										border: `1px solid ${theme.colors.border}`,
-									}}
-									title={`Origin: ${entry.hostname}`}
-								>
-									<Server className="w-2.5 h-2.5" />
-									{entry.hostname}
-								</span>
-							)}
+							{entry.hostname && <OriginHostPill hostname={entry.hostname} theme={theme} />}
 
 							{/* Agent Name Pill - shown inline when agentName exists but isn't already in the header */}
 							{agentName && !entry.sessionName && (
@@ -461,7 +450,7 @@ export function HistoryDetailModal({
 							{/* CUE metadata */}
 							{entry.type === 'CUE' && entry.cueTriggerName && (
 								<span
-									className="px-2 py-0.5 rounded-full text-2xs font-bold"
+									className="truncate min-w-0 max-w-full px-2 py-0.5 rounded-full text-2xs font-bold"
 									style={{
 										backgroundColor: '#06b6d420',
 										color: '#06b6d4',
@@ -476,41 +465,9 @@ export function HistoryDetailModal({
 								</span>
 							)}
 
-							{/* Validated toggle for dispatched work (AUTO / CUE / AGENT) */}
-							{hasRunOutcome(entry.type) && entry.success && onUpdate && (
-								<HoverTooltip
-									theme={theme}
-									maxWidth={260}
-									label={
-										entry.validated
-											? 'Clear the mark that says you checked this entry yourself.'
-											: 'Mark that you checked this entry yourself. Entirely optional, and only a bookmark for your own review pass - it changes nothing about the run.'
-									}
-								>
-									<button
-										onClick={() => onUpdate(entry.id, { validated: !entry.validated })}
-										className="flex items-center gap-1.5 px-2 py-0.5 rounded-full text-2xs font-bold uppercase transition-colors hover:opacity-80"
-										style={{
-											backgroundColor: entry.validated
-												? theme.colors.success + '20'
-												: theme.colors.bgActivity,
-											color: entry.validated ? theme.colors.success : theme.colors.textDim,
-											border: `1px solid ${entry.validated ? theme.colors.success + '40' : theme.colors.border}`,
-										}}
-									>
-										{entry.validated ? (
-											<DoubleCheck className="w-3 h-3" />
-										) : (
-											<Check className="w-3 h-3" />
-										)}
-										Validated
-									</button>
-								</HoverTooltip>
-							)}
-
 							{/* Timestamp - right-justified (last element pushes to the right edge) */}
 							<span className="text-xs ml-auto" style={{ color: theme.colors.textDim }}>
-								{formatTime(entry.timestamp)}
+								{formatTimestamp(entry.timestamp, 'datetime')}
 							</span>
 						</div>
 					</div>
@@ -628,7 +585,14 @@ export function HistoryDetailModal({
 
 							{/* Cost */}
 							{entry.usageStats && entry.usageStats.totalCostUsd > 0 && (
-								<span className="text-xs font-mono font-bold px-2 py-0.5 rounded-full border border-green-500/30 text-green-500 bg-green-500/10">
+								<span
+									className="text-xs font-mono font-bold px-2 py-0.5 rounded-full border"
+									style={{
+										color: theme.colors.success,
+										borderColor: `color-mix(in srgb, ${theme.colors.success} 30%, transparent)`,
+										backgroundColor: `color-mix(in srgb, ${theme.colors.success} 10%, transparent)`,
+									}}
+								>
 									${entry.usageStats.totalCostUsd.toFixed(2)}
 								</span>
 							)}
@@ -647,18 +611,20 @@ export function HistoryDetailModal({
 							This run produced no captured output.
 						</p>
 					) : (
-						<MarkdownRenderer
-							content={cleanResponse}
-							theme={theme}
-							onCopy={(text) => safeClipboardWrite(text)}
-							fileTree={fileTree}
-							cwd={cwd}
-							projectRoot={projectRoot}
-							onFileClick={onFileClick}
-							enableBionifyReadingMode={bionifyReadingMode}
-							chatLineBreaks
-							chatMath
-						/>
+						<DataviewSourceProvider agentId={dataviewAgentId}>
+							<MarkdownRenderer
+								content={cleanResponse}
+								theme={theme}
+								onCopy={copyTextWithFlash}
+								fileTree={fileTree}
+								cwd={cwd}
+								projectRoot={projectRoot}
+								onFileClick={onFileClick}
+								enableBionifyReadingMode={bionifyReadingMode}
+								chatLineBreaks
+								chatMath
+							/>
+						</DataviewSourceProvider>
 					)}
 				</div>
 
@@ -746,7 +712,12 @@ export function HistoryDetailModal({
 				>
 					<div className="absolute inset-0 bg-black/60" />
 					<div
-						className="relative modal-w-xs border rounded-lg shadow-2xl overflow-hidden"
+						ref={deleteConfirmRef}
+						role="alertdialog"
+						aria-modal="true"
+						aria-labelledby="history-delete-confirm-title"
+						tabIndex={-1}
+						className="relative modal-w-xs border rounded-lg shadow-2xl overflow-hidden outline-none"
 						style={{
 							backgroundColor: theme.colors.bgSidebar,
 							borderColor: theme.colors.border,
@@ -759,12 +730,20 @@ export function HistoryDetailModal({
 						>
 							<div className="flex items-center gap-2">
 								<Trash2 className="w-4 h-4" style={{ color: theme.colors.error }} />
-								<h2 className="text-sm font-bold" style={{ color: theme.colors.textMain }}>
+								<h2
+									id="history-delete-confirm-title"
+									className="text-sm font-bold"
+									style={{ color: theme.colors.textMain }}
+								>
 									Delete History Entry
 								</h2>
 							</div>
 							<button
+								type="button"
 								onClick={() => setShowDeleteConfirm(false)}
+								aria-label="Close"
+								title="Close (Esc)"
+								className="p-1 rounded hover:bg-[var(--bg-hover-wash)] transition-colors"
 								style={{ color: theme.colors.textDim }}
 							>
 								<X className="w-4 h-4" />
@@ -785,6 +764,7 @@ export function HistoryDetailModal({
 							</div>
 							<div className="mt-6 flex justify-end gap-2">
 								<button
+									type="button"
 									onClick={() => setShowDeleteConfirm(false)}
 									onKeyDown={(e) => {
 										if (e.key === 'Enter') {
@@ -792,12 +772,13 @@ export function HistoryDetailModal({
 											setShowDeleteConfirm(false);
 										}
 									}}
-									className="px-4 py-2 rounded border hover:bg-white/5 transition-colors"
+									className="px-4 py-2 rounded border hover:bg-[var(--bg-hover-wash)] transition-colors"
 									style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
 								>
 									Cancel
 								</button>
 								<button
+									type="button"
 									ref={deleteButtonRef}
 									onClick={() => {
 										if (onDelete) {

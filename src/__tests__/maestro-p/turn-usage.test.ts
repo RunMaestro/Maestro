@@ -6,7 +6,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { TurnUsage } from '../../maestro-p/turn-usage';
+import { TurnUsage, turnLimitStop } from '../../maestro-p/turn-usage';
 import { calculateModelCost } from '../../shared/modelPricing';
 
 const usage = (input: number, output: number, cacheRead = 0, cacheCreation = 0) => ({
@@ -85,5 +85,41 @@ describe('TurnUsage', () => {
 		turn.note({ id: 'msg_1', model: 'claude-opus-5-5[1m]', usage: usage(1, 1) });
 
 		expect(turn.estimatedModelUsage()['claude-opus-5-5[1m]'].contextWindow).toBe(1_000_000);
+	});
+});
+
+describe('turnLimitStop', () => {
+	const model = 'claude-sonnet-5-5';
+	const turnOf = (...replies: number[]) => {
+		const turn = new TurnUsage();
+		replies.forEach((output, i) => turn.note({ id: `msg_${i}`, model, usage: usage(10, output) }));
+		return turn;
+	};
+	const none = { maxTurns: null, maxBudgetUsd: null };
+
+	it('never stops a turn with no limits', () => {
+		expect(turnLimitStop(turnOf(100, 100, 100), none)).toBeNull();
+	});
+
+	// `claude -p --max-turns 1` on a two-tool turn: num_turns 2, the reply it refused.
+	it('stops at the reply that reaches --max-turns, as claude -p reports it', () => {
+		expect(turnLimitStop(turnOf(5), { ...none, maxTurns: 2 })).toBeNull();
+		expect(turnLimitStop(turnOf(5, 5), { ...none, maxTurns: 2 })).toEqual({
+			subtype: 'error_max_turns',
+			error: 'Reached maximum number of turns (2)',
+			numTurns: 3,
+		});
+	});
+
+	it('stops once the turn has spent --max-budget-usd', () => {
+		const turn = turnOf(1000);
+		const spent = turn.estimatedCostUsd();
+		expect(spent).toBeGreaterThan(0);
+		expect(turnLimitStop(turn, { ...none, maxBudgetUsd: spent * 2 })).toBeNull();
+		expect(turnLimitStop(turn, { ...none, maxBudgetUsd: spent / 2 })).toEqual({
+			subtype: 'error_max_budget_usd',
+			error: `Reached maximum budget ($${spent / 2})`,
+			numTurns: 1,
+		});
 	});
 });

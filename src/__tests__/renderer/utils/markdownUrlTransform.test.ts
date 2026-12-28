@@ -18,5 +18,19 @@ describe('urlTransformAllowingMaestro', () => {
 	it('blanks a hint in front of a dangerous scheme', () => {
 		expect(urlTransformAllowingMaestro('maestro+javascript:alert(1)')).toBe('');
 		expect(urlTransformAllowingMaestro('javascript:alert(1)')).toBe('');
+		expect(urlTransformAllowingMaestro('JAVASCRIPT:alert(1)')).toBe('');
+		expect(urlTransformAllowingMaestro('vbscript:msgbox(1)')).toBe('');
+		expect(urlTransformAllowingMaestro('data:text/html,<script>alert(1)</script>')).toBe('');
+	});
+
+	it('preserves relative URLs, fragments, queries with colons, and safe protocols', () => {
+		expect(urlTransformAllowingMaestro('/docs/guide')).toBe('/docs/guide');
+		expect(urlTransformAllowingMaestro('#section:1')).toBe('#section:1');
+		expect(urlTransformAllowingMaestro('path/file?time=12:30')).toBe('path/file?time=12:30');
+		expect(urlTransformAllowingMaestro('mailto:dev@example.com')).toBe('mailto:dev@example.com');
+		expect(urlTransformAllowingMaestro('tel:+15551234567')).toBe('tel:+15551234567');
+		expect(urlTransformAllowingMaestro('maestro-file:///tmp/readme.md')).toBe(
+			'maestro-file:///tmp/readme.md'
+		);
 	});
 });

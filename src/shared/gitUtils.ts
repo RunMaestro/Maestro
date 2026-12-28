@@ -11,6 +11,8 @@
  * This module focuses on parsing and utility functions that can be shared.
  */
 
+import { formatCount } from './formatters';
+
 /**
  * Git operations that stream their output live to the renderer instead of
  * returning only a buffered result (see `git:runCommand`).
@@ -38,8 +40,11 @@ export interface GitRunCommandResult {
  * Represents a file change from git status output
  */
 interface GitFileStatus {
+	/** For a rename or copy, the name it had before. */
 	path: string;
 	status: string;
+	/** The name a rename or copy has now. */
+	renamedTo?: string;
 }
 
 /**
@@ -94,9 +99,13 @@ export function parseGitStatusPorcelain(stdout: string): GitFileStatus[] {
 		// Porcelain format: XY PATH or XY PATH -> NEWPATH (for renames)
 		// XY is exactly 2 characters, followed by a space, then the path
 		const status = line.substring(0, 2);
-		const path = line.substring(3).split(' -> ')[0]; // Handle renames
+		const names = line.substring(3);
+		// Git quotes a name that has spaces, so one that contains the arrow is quoted whole.
+		const renamed = /[RC]/.test(status) && /^("(?:[^"\\]|\\.)*"|.*?) -> (.+)$/.exec(names);
 
-		files.push({ path, status });
+		files.push(
+			renamed ? { path: renamed[1], status, renamedTo: renamed[2] } : { path: names, status }
+		);
 	}
 
 	return files;
@@ -351,14 +360,25 @@ export function isNotAGitRepositoryError(stderr: string | undefined): boolean {
  *
  * Detached worktrees lack a `branch` line and are skipped.
  *
+ * Git always lists the main worktree first. Pass `linkedOnly` to skip it: a
+ * branch checked out in the main repository is not a worktree a caller can
+ * open as a separate checkout, and reusing that path would put a "worktree"
+ * agent in the parent's own checkout (#2189).
+ *
  * @param stdout - Raw stdout from `git worktree list --porcelain`
  * @param branchName - Branch to look up (without refs/heads/ prefix)
+ * @param options.linkedOnly - Ignore the main worktree (the first block)
  * @returns Absolute worktree path, or null if no match
  */
-export function parseWorktreePathForBranch(stdout: string, branchName: string): string | null {
+export function parseWorktreePathForBranch(
+	stdout: string,
+	branchName: string,
+	options: { linkedOnly?: boolean } = {}
+): string | null {
 	if (!stdout || !branchName) return null;
 	const blocks = stdout.split(/\r?\n\r?\n/);
-	for (const block of blocks) {
+	const candidates = options.linkedOnly ? blocks.slice(1) : blocks;
+	for (const block of candidates) {
 		const lines = block.split(/\r?\n/);
 		let wtPath: string | null = null;
 		let branch: string | null = null;
@@ -488,11 +508,11 @@ export function formatGitChangeSummary(totals: GitChangeTotals): string {
 	const { fileCount, additions, deletions, modified } = totals;
 	if (fileCount <= 0) return 'No uncommitted changes';
 
-	const files = `${fileCount} file${fileCount === 1 ? '' : 's'}`;
+	const files = `${formatCount(fileCount)} file${fileCount === 1 ? '' : 's'}`;
 	const parts: string[] = [];
-	if (additions > 0) parts.push(`+${additions}`);
-	if (deletions > 0) parts.push(`−${deletions}`);
-	if (modified > 0) parts.push(`~${modified}`);
+	if (additions > 0) parts.push(`+${formatCount(additions)}`);
+	if (deletions > 0) parts.push(`−${formatCount(deletions)}`);
+	if (modified > 0) parts.push(`~${formatCount(modified)}`);
 
 	// No line-level detail (a non-active agent, or untracked files only).
 	if (parts.length === 0) return `${files} changed`;
@@ -500,9 +520,9 @@ export function formatGitChangeSummary(totals: GitChangeTotals): string {
 }
 
 /**
- * Common image file extensions for git file handling
+ * Common image file extensions for git file handling and image preview classification
  */
-const GIT_IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp', 'svg', 'ico'];
+const GIT_IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp', 'avif', 'svg', 'ico'];
 
 /**
  * Check if a file path is an image based on extension

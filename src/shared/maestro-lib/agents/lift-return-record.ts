@@ -7,11 +7,27 @@
  */
 
 import { canonicalJson } from '../../canonicalJson';
+import {
+	isRunningShellCard,
+	SHELL_LEFT_HOST_NOTE,
+	withShellCardsClosed,
+} from '../../chatShellCommands';
 import { sessionImageRefSha256 } from '../../sessionImageRefs';
 import { collapseWhitespace } from '../../stringUtils';
+import { PLAYBOOKS_DIR } from '../../maestro-paths';
 import type { QueuedTurn } from '../client/types';
 import type { AITabRecord } from '../store/records';
-import { readLiftedTo, type LiftedToPointer } from './lift-pointer';
+import {
+	isStationPointer,
+	readLiftedTo,
+	withoutLiftedTokenSource,
+	type LiftedToPointer,
+} from './lift-pointer';
+import {
+	normalizeOriginHost,
+	type QueuedTurnSettingsWire,
+	parseQueuedTurnSettings,
+} from '../client/types';
 
 /** A message that waited in the host's queue, to wait in the local queue once the agent is back. */
 export type ReturnedQueuedMessage = Pick<
@@ -24,13 +40,14 @@ export type ReturnedQueuedMessage = Pick<
 	| 'readOnly'
 	| 'readOnlyChoice'
 	| 'saveToHistory'
+	| 'originHost'
 > & {
 	/** Absent: a message (a value written before the kind was carried). */
 	kind?: QueuedTurn['kind'];
 	/** The images it was queued with, as data URLs, when the host sent them. */
 	images?: string[];
-	/** Model and effort captured when it was queued, when the host sent them. */
-	turnSettings?: { model?: string; effort?: string };
+	/** Model, effort and Cyber Access Program captured when it was queued, when the host sent them. */
+	turnSettings?: QueuedTurnSettingsWire;
 };
 
 /**
@@ -64,6 +81,7 @@ function asLocalQueueItem(item: ReturnedQueuedMessage, tabId: string): Record<st
 		...(item.paused ? { paused: true } : {}),
 		...returnedReadOnly(item),
 		...(item.saveToHistory !== undefined ? { turnSaveToHistory: item.saveToHistory } : {}),
+		...(item.originHost ? { originHost: item.originHost } : {}),
 	};
 	const commandText = item.text.trim();
 	if (item.kind !== 'command' || !commandText.startsWith('/')) {
@@ -381,7 +399,7 @@ function pinsOnHostEntries(
 	host: AITabRecord,
 	options: TranscriptMatchOptions
 ): unknown[] | undefined {
-	const pins = (local as { pinnedMessages?: unknown }).pinnedMessages;
+	const pins = local.pinnedMessages;
 	if (!Array.isArray(pins) || pins.length === 0) return undefined;
 	const localLogs = Array.isArray(local.logs) ? local.logs : [];
 	const hostLogs = Array.isArray(host.logs) ? host.logs : [];
@@ -486,6 +504,40 @@ function mergeLogs(
 		.map(({ row }) => row);
 }
 
+type LiveRow = { id?: unknown; hostLive?: unknown; source?: unknown; text?: unknown };
+
+/**
+ * This machine's rows without its copies of what the host streamed (`LogEntry.hostLive`): the host
+ * saves a reply under an id of its own, so a copy still here when the agent comes home would stay
+ * as a second reply, and the next Move to Host would send both. A copy goes only when the host
+ * holds the same text after the last row both sides have; one the host never saved stays, as an
+ * ordinary row.
+ */
+function withoutStreamedCopies(localLogs: unknown[], hostLogs: unknown[]): unknown[] {
+	if (!localLogs.some((row) => (row as LiveRow | null)?.hostLive)) return localLogs;
+	const hostAt = new Map(hostLogs.map((row, index) => [entryId(row), index]));
+	const flat = (row: unknown): string => {
+		const text = (row as LiveRow | null)?.text;
+		return typeof text === 'string' ? collapseWhitespace(text) : '';
+	};
+	let lastShared = -1;
+	return localLogs.flatMap((row) => {
+		const id = entryId(row);
+		const at = id === undefined ? undefined : hostAt.get(id);
+		if (at !== undefined) lastShared = Math.max(lastShared, at);
+		if (!(row as LiveRow | null)?.hostLive) return [row];
+		const { hostLive: _hostLive, ...saved } = row as LiveRow;
+		const onHost =
+			at !== undefined ||
+			hostLogs
+				.slice(lastShared + 1)
+				.some(
+					(host) => (host as LiveRow).source === saved.source && flat(host).includes(flat(row))
+				);
+		return onHost ? [] : [saved];
+	});
+}
+
 /**
  * The transcript a returned tab keeps (a Move Back, not a stale-copy merge): the side that holds
  * the other entry for entry (`transcriptContains()`), even when the two count the same turns and
@@ -551,6 +603,31 @@ export function hostDraftsNotKept(
 }
 
 /**
+ * The tabs of an agent that leaves its host, with no `!command` card left running: the host's copy of
+ * the card where it has one (it holds how the command ended), else the card closed.
+ */
+function withHostCommandsSettled(
+	localTabs: AITabRecord[],
+	hostTabs: readonly AITabRecord[]
+): AITabRecord[] {
+	const settled = localTabs.map((tab) => {
+		const logs: unknown = tab.logs;
+		if (!Array.isArray(logs) || !logs.some(isRunningShellCard)) return tab;
+		const hostLogs: unknown = hostTabs.find((host) => host.id === tab.id)?.logs;
+		const onHost = new Map(
+			(Array.isArray(hostLogs) ? hostLogs : []).map((row) => [entryId(row), row])
+		);
+		return {
+			...tab,
+			logs: logs.map((row) =>
+				isRunningShellCard(row) ? (onHost.get(entryId(row) ?? '') ?? row) : row
+			),
+		};
+	});
+	return withShellCardsClosed(settled, SHELL_LEFT_HOST_NOTE);
+}
+
+/**
  * The local record once the agent is back: no `liftedTo`, `hostedOptOut` set, and the host's tabs
  * merged in by tab id.
  *
@@ -577,7 +654,10 @@ export function withReturnedFromHost<T extends Record<string, unknown>>(
 	returned: ReturnedFromHost,
 	options: TranscriptMatchOptions = {}
 ): T {
-	const localTabs = (Array.isArray(record.aiTabs) ? record.aiTabs : []) as AITabRecord[];
+	const storedTabs = (Array.isArray(record.aiTabs) ? record.aiTabs : []) as AITabRecord[];
+	const localTabs = readLiftedTo(record.liftedTo)
+		? withHostCommandsSettled(storedTabs, returned.tabs)
+		: storedTabs;
 	const homeAlready =
 		readLiftedTo(record.liftedTo) === undefined &&
 		readHostCopyLeft(record.hostCopyLeft) !== undefined;
@@ -587,7 +667,7 @@ export function withReturnedFromHost<T extends Record<string, unknown>>(
 		const host = hostById.get(local.id);
 		if (!host) return local;
 		const hostLogs = Array.isArray(host.logs) ? host.logs : [];
-		const localLogs = Array.isArray(local.logs) ? local.logs : [];
+		const localLogs = withoutStreamedCopies(Array.isArray(local.logs) ? local.logs : [], hostLogs);
 		const side =
 			sides && Object.prototype.hasOwnProperty.call(sides, local.id) ? sides[local.id] : undefined;
 		if (side === 'host' || side === 'local') return keepLocalTab(local, host, side, options);
@@ -598,6 +678,10 @@ export function withReturnedFromHost<T extends Record<string, unknown>>(
 				: (host.agentSessionId ?? local.agentSessionId ?? null),
 			name: homeAlready ? (local.name ?? host.name ?? null) : (host.name ?? local.name ?? null),
 			starred: homeAlready ? local.starred === true : host.starred === true,
+			// A host that never held pins (an older one) says nothing about the ones here.
+			...(host.pinnedMessages !== undefined && !(homeAlready && local.pinnedMessages !== undefined)
+				? { pinnedMessages: host.pinnedMessages }
+				: {}),
 			logs: returnedLogs(hostLogs, localLogs, options),
 			...mergedComposer(host, local),
 			...(host.usageStats ? { usageStats: host.usageStats } : {}),
@@ -649,9 +733,17 @@ export function withReturnedFromHost<T extends Record<string, unknown>>(
 		leftOnHost: _leftOnHost,
 		hostCopyLeft: _hostCopyLeft,
 		...rest
-	} = record;
+	} = withoutLiftedTokenSource(record);
+	// Only an actual ownership return receives the local default. A stale-copy merge
+	// during lift planning also calls this helper, but must preserve an unset folder.
+	const root = record.projectRoot || record.cwd;
+	const folderDefault =
+		readLiftedTo(record.liftedTo) && !record.autoRunFolderPath && typeof root === 'string' && root
+			? { autoRunFolderPath: `${root}/${PLAYBOOKS_DIR}` }
+			: {};
 	return {
 		...rest,
+		...folderDefault,
 		...(returned.hostCopyLeft
 			? {
 					hostCopyLeft: {
@@ -669,15 +761,6 @@ export function withReturnedFromHost<T extends Record<string, unknown>>(
 		...(returned.leftOnHost ? { leftOnHost: returned.leftOnHost } : {}),
 		hostedOptOut: true,
 	} as unknown as T;
-}
-
-function readTurnSettings(value: unknown): ReturnedQueuedMessage['turnSettings'] {
-	if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
-	const { model, effort } = value as { model?: unknown; effort?: unknown };
-	return {
-		...(typeof model === 'string' ? { model } : {}),
-		...(typeof effort === 'string' ? { effort } : {}),
-	};
 }
 
 /**
@@ -717,7 +800,8 @@ function readReturnedQueue(value: unknown): ReturnedQueuedMessage[] | undefined 
 		const images = Array.isArray(raw.images)
 			? raw.images.filter((image): image is string => typeof image === 'string')
 			: [];
-		const turnSettings = readTurnSettings(raw.turnSettings);
+		const turnSettings = parseQueuedTurnSettings(raw.turnSettings);
+		const originHost = normalizeOriginHost(raw.originHost);
 		queue.push({
 			itemId: raw.itemId,
 			tabId: raw.tabId,
@@ -727,6 +811,7 @@ function readReturnedQueue(value: unknown): ReturnedQueuedMessage[] | undefined 
 			...(typeof raw.readOnly === 'boolean' ? { readOnly: raw.readOnly } : {}),
 			...(raw.readOnlyChoice === 'sender' ? { readOnlyChoice: 'sender' as const } : {}),
 			...(typeof raw.saveToHistory === 'boolean' ? { saveToHistory: raw.saveToHistory } : {}),
+			...(originHost ? { originHost } : {}),
 			...(raw.kind === 'command' ? { kind: 'command' as const } : {}),
 			...(images.length > 0 ? { images } : {}),
 			...(turnSettings ? { turnSettings } : {}),
@@ -783,6 +868,7 @@ export function returnRestoreRefusal(record: {
 	liftedTo?: unknown;
 	hostCopyLeft?: unknown;
 }): string | undefined {
+	if (isStationPointer(record.liftedTo)) return 'A linked station row cannot be moved back.';
 	return readLiftedTo(record.liftedTo) || readHostCopyLeft(record.hostCopyLeft)
 		? undefined
 		: 'Agent is not hosted';

@@ -46,7 +46,10 @@ export type FirstPartyEncoreFlag =
 	| 'maestroRun'
 	| 'throughputGauge'
 	| 'dataview'
-	| 'promptLinks';
+	| 'promptLinks'
+	| 'crew'
+	| 'studio'
+	| 'ompWorkbench';
 
 /** A supervised background service a first-party plugin runs. */
 export interface FirstPartyBackgroundService {
@@ -240,50 +243,47 @@ export const PIANOLA_FIRST_PARTY_PLUGIN_PERMISSIONS: readonly PermissionRequest[
  */
 export const PIANOLA_FIRST_PARTY_PLUGIN_USAGE: FirstPartyUsageGuide = {
 	overview: [
-		'Pianola is a manager agent that sits above your other agents. It watches the tabs you point it at, notices when one has stopped and is waiting on you (a permission prompt, a plan to review, a multiple-choice question), and decides what to do: answer it from a rule you wrote, or escalate it to you.',
-		'Enabling it pins one Pianola agent to the top of the Left Bar. It is a real chat agent, so you can talk to it like any other, and its workspace also carries a Dashboard: who needs you right now, who is still working, who just finished, and a live feed of every decision Pianola made.',
-		'Nothing is watched until you say so, and nothing is auto-answered without a rule you wrote. With no rules at all, Pianola is a monitor: it tells you who is stuck and stays out of the way.',
+		'Pianola keeps your agents moving. When one stops, it answers what your request or your instructions settle, continues unfinished work, and asks for proof. Only what nobody else can decide comes to you, in one place.',
+		'Permission prompts show up too, but only from agents that offer Standard access in the composer, such as Claude Code and Codex. Oh My Pi and others without it cannot ask Maestro: they run with the access you gave them, and refuse what is not allowed.',
+		'Turning it on pins one Pianola agent to the top of the Left Bar. Its Dashboard is where everything happens; it is also a real chat agent you can talk to.',
+		'Nothing happens until you press Keep my agents moving. It covers all of Maestro, now and later, except what you leave out. Only watch and Pick agents are there too.',
 	],
 	access: [
 		{
 			// No hotkey: Pianola is a pinned AGENT, so its first-class way in is the
 			// Left Bar row itself. The palette text is the literal command label.
-			label: 'Open the Pianola manager (rules, decisions, suggestions)',
+			label: 'Open Pianola',
 			commandPalette: 'Pianola',
 			menu: 'the pinned Pianola agent at the top of the Left Bar',
 		},
 	],
 	steps: [
 		{
-			title: 'Open its workspace',
-			body: 'Click the pinned Pianola agent, then use the Dashboard / Chat toggle in its tab strip. The manager and rules also open from the Settings tab and from the command palette.',
+			title: 'Press Keep my agents moving',
+			body: 'Click the pinned Pianola agent. The page shows who stands still and the words Pianola decides by. Edit them, then press the button. It keeps going across restarts.',
 		},
 		{
-			title: 'Put a watch on an agent',
-			body: 'On the Dashboard, the Watching section lists what Pianola is babysitting; the + button adds one of your other agents. Each watch is supervised by the desktop app: it restarts on crash and comes back when you relaunch, so it keeps working while you are away from the keyboard.',
+			title: 'Answer from one place',
+			body: 'What only you can decide lands under Only you with the full message and any offered options. Answer there, open the chat, or dismiss the question. The Pianola row in the Left Bar shows how many are waiting, and whether Pianola has stopped or is paused.',
 		},
 		{
-			title: 'Let it escalate first, then write rules',
-			body: 'Run it with no rules for a while. Every waiting prompt escalates to a toast and lands in the decision log, which shows you exactly what your agents keep asking. Those recurring asks are the ones worth automating.',
+			title: 'Turn a repeated answer into a rule',
+			body: 'Press Make a rule on a question. It opens filled in; check the reply and save. The editor says what the rule will and will not answer, and which past questions it would have answered.',
 		},
 		{
-			title: 'Write a rule for the asks you always answer the same way',
-			body: 'A rule is declarative: a scope (global, one project, or one tab), what it matches (maximum risk, signal kinds, topic substrings), and an action (auto-answer with a reply, escalate, or ignore). Lower priority numbers run first, and the first matching rule wins.',
+			title: 'See why it did something',
+			body: 'History lists every decision with the question, the outcome, the reason and the rule involved. Each one is recorded before anything is sent.',
 		},
 		{
-			title: 'Review the decision log',
-			body: 'The Decisions tab is the audit trail: what was asked, how it was classified, which rule matched, what Pianola sent, and how it turned out. Every decision is recorded before anything is dispatched, so a wrong rule is always visible after the fact.',
-		},
-		{
-			title: 'Approve learned suggestions (optional)',
-			body: 'Pianola can read your own past CLI transcripts and propose rules and a decision profile that match how you already answer. Proposals sit in the Suggestions tab until you approve them; approving only writes config, and an approved rule still goes through the safety checks at runtime.',
+			title: 'Give it memory (optional)',
+			body: 'Memory lets Pianola recall what you prefer. Tick the chat history that is yours, choose what reads it, and start. It is off until you turn it on.',
 		},
 	],
 	notes: [
-		'High-risk prompts ALWAYS escalate. No rule can auto-answer or silence one, because the transcript it is reading is not trusted input.',
-		'No matching rule means escalate. Pianola never invents an answer, and never auto-answers on a low-confidence read.',
-		'Only the agents you add a watch for are touched. Everything else is left alone.',
-		'Turning the feature off stops every supervised watcher immediately. Your rules, decisions, and the Pianola agent itself are kept, so switching it back on resumes where you left off.',
+		'High-risk steps always come to you: deploying, publishing, merging, force pushing, deleting data, spending money, messaging people, and secrets or access. No rule, instruction or model can change that, because the chat it is reading is not trusted input.',
+		'Without a model that can read a turn, everything that asks escalates to you. The model is the strongest one of the provider that Pianola runs on, and the Instructions page shows what that cost today and lets you choose another.',
+		'You can leave any agent or group out. Agents that run on another Maestro are shown, but not answered.',
+		'Turning Pianola off stops all watching at once. Your choices, rules, history and the Pianola agent are kept for when you turn it back on.',
 	],
 	agentCommands: [
 		{
@@ -316,7 +316,7 @@ export const PIANOLA_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 	id: PIANOLA_FIRST_PARTY_PLUGIN_ID,
 	name: 'Pianola',
 	description:
-		'Autonomous manager agent that watches your agents and auto-answers or escalates prompts.',
+		'Watches the agents you choose, brings you their questions, and answers the ones you allowed it to.',
 	firstParty: true,
 	category: 'agents',
 	permissions: PIANOLA_FIRST_PARTY_PLUGIN_PERMISSIONS,
@@ -1392,24 +1392,26 @@ export const THROUGHPUT_GAUGE_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 };
 
 /**
- * Dataview renders Obsidian Dataview queries in File Preview and the Auto Run
- * preview. The index of each vault root lives in the main process
- * (`src/main/dataview/`), next to the query engine, and exists only while the
- * flag is on: turning it off disposes every index, watcher, and poller.
+ * Obsidian Compatibility: Dataview, DataviewJS, and Obsidian Tasks in an agent's
+ * notes, note embeds, hidden comments, Open in Obsidian, and the Tasks window. It
+ * shipped as "Dataview", so its id, flag, settings namespace, and CLI verb keep that
+ * name: saved settings and scripts use them. The index of each vault root lives in
+ * the main process (`src/main/dataview/`), next to the query engine, and exists only
+ * while the flag is on: turning it off disposes every index, watcher, and poller.
  */
 export const DATAVIEW_FIRST_PARTY_PLUGIN_ID = 'com.maestro.dataview';
 
 export const DATAVIEW_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 	id: DATAVIEW_FIRST_PARTY_PLUGIN_ID,
-	name: 'Dataview',
+	name: 'Obsidian Compatibility',
 	description:
-		'Render Obsidian Dataview queries as live tables, lists, and task lists in File Preview and Auto Run.',
+		'Use your Obsidian vault in Maestro: Dataview, DataviewJS, and Tasks blocks render live, embedded notes show in place, comments stay hidden, and the Tasks window lists every task in the vault.',
 	firstParty: true,
 	category: 'data',
 	permissions: [
 		{
 			capability: 'settings:read',
-			reason: 'Re-read the Dataview Encore flag and the DataviewJS trust settings.',
+			reason: 'Re-read this Encore flag and the DataviewJS trust settings.',
 		},
 		{
 			// Unscoped by necessity: a vault root is whatever folder holds the
@@ -1440,21 +1442,37 @@ export const DATAVIEW_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 	],
 	usage: {
 		overview: [
-			'Write a `dataview` code block in a note, as you would in Obsidian, and File Preview and the Auto Run preview render its result as a table, a list, or a task list instead of code. Inline `= expr` code spans render their value.',
+			'Dataview: write a `dataview` code block in a note, as you would in Obsidian, and Maestro renders its result as a table, a list, or a task list instead of code. Inline `= expr` code spans render their value.',
+			'DataviewJS: `dataviewjs` blocks and inline `$= expr` spans run in an isolated sandbox, with the documented `dv` API.',
+			'Tasks: `tasks` blocks from the Obsidian Tasks plugin render their matching tasks, and the Tasks window lists every task in the vault, with filters for status, due date, path, and tag.',
+			'Notes read as they do in Obsidian: `![[Note]]`, `![[Note#Heading]]`, and `![[Note#^block]]` show the embedded text in place, `%%comments%%` stay hidden, and Open in Obsidian on a file menu hands the note to the app.',
 			'Queries run against the vault the note sits in: the nearest folder above it that holds `.obsidian/`, or the agent folder when there is none. Results refresh as notes change, links open the note they name, and task checkboxes tick the task in its own file.',
+		],
+		access: [
+			{
+				label: 'Open the Tasks window',
+				shortcutId: 'taskBrowser',
+				commandPalette: 'Tasks',
+				menu: 'Tasks in the Left Bar hamburger menu',
+			},
 		],
 		agentCommands: [
 			{ label: 'Run every query in a note', command: 'maestro-cli dataview query <file>' },
 			{
+				label: "List the vault's overdue tasks",
+				command: 'maestro-cli dataview tasks --due overdue',
+			},
+			{
 				label: 'Run an ad-hoc query against a note',
 				command: 'maestro-cli dataview eval <file> "LIST FROM #meeting"',
 			},
+			{ label: 'Open a note in Obsidian', command: 'maestro-cli dataview open <file>' },
 			{ label: 'Check the index of a vault', command: 'maestro-cli dataview index status' },
 		],
 		notes: [
-			'Agent chat messages never run queries. A query an agent shows you stays code.',
+			'Queries in agent messages render too, in a frame with a Result and a Source view. A DataviewJS script in a message always waits for Run once, even in a trusted vault.',
 			'DataviewJS runs code from your notes, so it is off until you turn it on below, and a vault has to be trusted before any script in it runs.',
-			'Turning this off stops every index and watcher. Dataview blocks render as plain code again.',
+			'Turning this off stops every index and watcher and removes the Tasks window. Dataview, DataviewJS, and Tasks blocks render as plain code again.',
 		],
 		docsSlug: 'dataview',
 	},
@@ -1527,6 +1545,324 @@ export const PROMPT_LINKS_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 	},
 };
 
+/** Studio restyles host-owned renderer surfaces and nothing else: it re-reads its
+ * own flag and touches no agent, file, process, or network surface. */
+export const STUDIO_FIRST_PARTY_PLUGIN_ID = 'com.maestro.studio';
+
+export const STUDIO_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
+	id: STUDIO_FIRST_PARTY_PLUGIN_ID,
+	name: 'Studio',
+	description:
+		'A calmer, conversation-first main window: a quiet Left Bar, a centered transcript, and a floating composer.',
+	firstParty: true,
+	category: 'ui',
+	permissions: [
+		{
+			capability: 'settings:read',
+			reason: 'Re-read the Studio Encore flag before restyling the main window.',
+		},
+	],
+	settingsNamespace: 'studio',
+	encoreFlag: 'studio',
+	releaseDate: '2026-11-07',
+	usage: {
+		overview: [
+			'Studio puts the conversation first. The transcript and the composer sit in one centered reading column, assistant replies read as plain text instead of cards, and your own messages sit in quiet bubbles on the right.',
+			'The chrome around it steps back: Left Bar rows are one calm line with their badges and actions shown on hover, the header and tab strip lose their colored pills, and the accent color is kept for the things you act on.',
+		],
+		access: [
+			{
+				label: 'Turn it on or off',
+				menu: 'the Studio tile in Settings > Plugins',
+			},
+		],
+		agentCommands: [
+			{ label: 'Turn Studio on', command: 'maestro-cli encore enable studio' },
+			{ label: 'Turn Studio off', command: 'maestro-cli encore disable studio' },
+		],
+		notes: [
+			'Studio changes how the main window looks, never what it does: every panel, shortcut, and setting works the same, and your theme still supplies every color.',
+			'Turning it off restores the classic look at once. Nothing is stored that needs cleaning up.',
+		],
+		docsSlug: 'studio',
+	},
+	// Presentation only: no service, no broker entry point, nothing to stop on disable.
+	backgroundServices: [],
+};
+
+/**
+ * Maestro Crew first-party Encore plugin definition (`com.maestro.crew`).
+ *
+ * Host-owned observer and One-Click Setup service:
+ * - External Crew SQLite stores (`$CREW_CONFIG_DIR/ledger.db` and workspace
+ *   `.local/wave-telemetry.sqlite`) are opened strictly read-only
+ *   (`{ readonly: true, fileMustExist: true, timeout: 1500 }`, `PRAGMA query_only = ON`,
+ *   `PRAGMA temp_store = MEMORY`, zero checkpoints/VACUUM/sidecar unlinks).
+ * - Maestro-owned Crew cache state lives under `<userData>/crew-cache.sqlite`.
+ * - Flipping `encoreFeatures.crew` ON never downloads or mutates harness configs
+ *   silently; `net:fetch` and targeted `fs:write` scopes below are used ONLY on
+ *   explicit user-initiated One-Click Setup or Update via host-owned `execFile`
+ *   (`shell: false`, fixed argv, zero `curl|sh`).
+ */
+export const CREW_FIRST_PARTY_PLUGIN_ID = 'com.maestro.crew';
+
+export const CREW_FIRST_PARTY_PLUGIN_PERMISSIONS: readonly PermissionRequest[] = [
+	{
+		capability: 'settings:read',
+		reason:
+			'Re-read the Maestro Crew Encore flag, banter posture, workspace scope, and spotlight provider settings before every action.',
+	},
+	{
+		capability: 'sessions:read',
+		reason:
+			'Map active Maestro agent workspaces and live sessions to Crew efforts, FlashMob boards, and persona turns.',
+	},
+	{
+		capability: 'history:read',
+		reason:
+			'Inspect Maestro session history metadata for Crew invocations, wire envelopes, and Crew git trailers.',
+	},
+	{
+		capability: 'fs:read',
+		scope: '~/.config/crew',
+		reason:
+			'Read-only inspection of Crew registry metadata, persona descriptors, artwork, and ledger.db snapshots.',
+	},
+	{
+		// Unscoped by necessity: watched project roots are the user's own active local
+		// agent workspaces (capped at 4 workspaces, targeted .crew/flashmob and sidecar paths).
+		capability: 'fs:watch',
+		reason:
+			'Watch active local agent workspaces for .crew/flashmob boards, plan.json, wave-telemetry.sqlite, and persona sidecars.',
+	},
+	{
+		capability: 'storage:read',
+		reason:
+			'Read Maestro Crew local cache state (roster preferences, commendations, banter history, and cached spotlights).',
+	},
+	{
+		capability: 'storage:write',
+		reason:
+			'Persist Maestro Crew local cache state inside Maestro userData (never writes to external Crew ledger.db or workspace sidecars).',
+	},
+	{
+		capability: 'background:service',
+		reason:
+			'Run the supervised crew.observer workspace and registry watcher with immediate teardown when disabled or revoked.',
+	},
+	{
+		capability: 'notifications:toast',
+		reason:
+			'Surface optional Crew milestone completions, gate rejections, setup validation receipts, and opt-in watercooler notices.',
+	},
+	{
+		capability: 'net:fetch',
+		scope: 'github.com',
+		reason:
+			'Clone or fast-forward update CrewFlashMob from GitHub strictly during explicit user-initiated One-Click Setup or Update.',
+	},
+	{
+		capability: 'fs:write',
+		scope: '~/.local/share/crew-flashmob/repos',
+		reason:
+			'Clone or update the CrewFlashMob repository during explicit user-initiated One-Click Setup.',
+	},
+	{
+		capability: 'fs:write',
+		scope: '~/.local/bin',
+		reason:
+			'Install or update the crew-flashmob CLI shim during explicit user-initiated One-Click Setup.',
+	},
+	{
+		capability: 'fs:write',
+		scope: '~/.claude',
+		reason:
+			'Sync installed Crew persona skills into the Claude Code harness config during explicit user-initiated One-Click Setup.',
+	},
+	{
+		capability: 'fs:write',
+		scope: '~/.codex',
+		reason:
+			'Sync installed Crew persona skills into the Codex harness config during explicit user-initiated One-Click Setup.',
+	},
+	{
+		capability: 'fs:write',
+		scope: '~/.gemini',
+		reason:
+			'Sync installed Crew persona skills (1x skills mode default) into the Antigravity and Gemini harness config during explicit user-initiated One-Click Setup.',
+	},
+	// NOTE: `process:spawn` and `agents:dispatch` are deliberately ABSENT (matching
+	// COWORKING_FIRST_PARTY_PLUGIN and USAGE_STATS_FIRST_PARTY_PLUGIN):
+	// - One-Click Setup runs host-owned `execFile` with `shell: false`, fixed argv, and
+	//   scrubbed env (never `curl|sh` or shell interpolation).
+	// - User-initiated `[CREW-PUSHBACK]` resolution dispatches host-owned `execFile`
+	//   (`shell: false`, non-symlink binary, fixed `crew --json mission resolve` argv,
+	//   scrubbed `PATH`/`HOME`/`CREW_CONFIG_DIR` env, 15s timeout, serialized per config
+	//   dir, SafeGate hard-block overrides rejected), falling back to Maestro's local
+	//   append-only `crew_decision_journal` when the `crew` CLI is absent. Agent-spawned
+	//   CLI callers are blocked from pushback and posture mutations (POLICY_DENIED).
+	// - Optional Stage 2 AI spotlight narrative polish and AI-spiced banter run via
+	//   host-owned zero-tool `groomContext` in an isolated `os.tmpdir()` directory,
+	//   failing closed to $0 deterministic copy unless `agent.noToolsArgs` is defined.
+	// - External Crew `ledger.db` and `.local/wave-telemetry.sqlite` are opened strictly
+	//   read-only with `timeout: 1500`, `PRAGMA query_only = ON`, and `PRAGMA temp_store = MEMORY`.
+] as const;
+
+export const CREW_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
+	id: CREW_FIRST_PARTY_PLUGIN_ID,
+	name: 'Maestro Crew',
+	description:
+		'Live Crew FlashMob stage, UML handoff diagrams, audited Verified Value dossiers, 5-horizon contribution spotlights, and One-Click Crew setup.',
+	firstParty: true,
+	category: 'agents',
+	permissions: CREW_FIRST_PARTY_PLUGIN_PERMISSIONS,
+	settingsNamespace: 'crew',
+	encoreFlag: 'crew',
+	releaseDate: '2026-12-07',
+	backgroundServices: [
+		{
+			id: 'crew.observer',
+			kind: 'supervised',
+			description:
+				'Watches active local agent workspaces (.crew/flashmob, wave-telemetry.sqlite, persona sidecars) and Crew registry snapshots; stops immediately when disabled.',
+		},
+	],
+	usage: {
+		overview: [
+			'Maestro Crew turns your Crew personas and FlashMob runs into a native operational stage inside Maestro. Watch hired and engaged personas in real time, track segmented task progress beside a live UML sequence or activity diagram, and inspect every handoff and verifier gate.',
+			'Every persona gets an audited Agent Dossier combining Verified Value (VV), first-pass gate rate with 95% Wilson confidence intervals, VV per dollar, token burn, and a deterministic Most Important Contribution spotlight across Day, Week, Month, Quarter, and Year.',
+			'Enabling Maestro Crew runs a fast, read-only readiness probe without touching your disk or network. If CrewFlashMob, personas, or harness syncs are missing, One-Click Setup shows every missing component, previews the exact plan, installs safely, and runs end-to-end validation.',
+		],
+		access: [
+			{
+				label: 'Open Crew HQ (Live Stage)',
+				commandPalette: 'Crew: Open Live Stage',
+				menu: 'Crew HQ in the Left Bar hamburger menu',
+			},
+			{
+				label: 'Browse Team Roster and Agent Dossiers',
+				commandPalette: 'Crew: Open Team Dossiers',
+				menu: 'Team & Dossiers tab inside Crew HQ',
+			},
+			{
+				label: 'Manage roster and opt-in Watercooler controls',
+				commandPalette: 'Crew: Open Watercooler & Team Controls',
+				menu: 'Management & Watercooler tab inside Crew HQ',
+			},
+		],
+		steps: [
+			{
+				title: 'Run the readiness check and One-Click Setup',
+				body: 'Turning Maestro Crew on runs a read-only readiness check. If CrewFlashMob, personas, or local harness skill syncs are missing, expand Preview Plan (--dry-run) if desired and click One-Click Install to download, sync personas, and run end-to-end validation.',
+			},
+			{
+				title: 'Verify the green Verified Ready receipt',
+				body: 'One-Click Setup finishes by running crew-flashmob doctor, status, a deterministic plan smoke test, and Maestro chaos-drill. Once every check passes, the setup banner collapses cleanly.',
+			},
+			{
+				title: 'Track live work on the Stage',
+				body: 'Open Crew HQ to see engaged personas, the segmented progress bar, 3-gate audit health pills, and the switchable Sequence and Activity UML diagram. Click any node or edge to inspect owned paths and jump to its Maestro tab.',
+			},
+			{
+				title: 'Review audited Dossiers and 5-horizon spotlights',
+				body: 'Open Team & Dossiers to compare Audited VV, first-pass gate rates, VV/$, and each persona\u2019s verified Most Important Contribution across 1D, 1W, 1M, 1Q, and 1Y with clickable receipts.',
+			},
+		],
+		agentCommands: [
+			{
+				label: 'Check Crew readiness and missing components',
+				command: 'maestro-cli crew setup status --json',
+			},
+			{
+				label: 'Preview or run One-Click Setup',
+				command: 'maestro-cli crew setup install --preset all --dry-run --json',
+			},
+			{
+				label: 'Run end-to-end setup validation',
+				command: 'maestro-cli crew setup validate --json',
+			},
+			{
+				label: 'Inspect live Crew status and active tasks',
+				command: 'maestro-cli crew status --json',
+			},
+			{ label: 'Open Crew HQ directly on a tab', command: 'maestro-cli open crew --tab stage' },
+			{
+				label: 'Read a persona dossier and 1-week highlight',
+				command: 'maestro-cli crew dossier edgelord --horizon 1w --json',
+			},
+		],
+		notes: [
+			'Enabling Maestro Crew never downloads repositories or modifies ~/.claude, ~/.codex, or ~/.gemini silently. One-Click Setup runs only when you explicitly start it.',
+			'External Crew ledger.db and wave-telemetry.sqlite databases are opened strictly read-only with short snapshots so Crew Desktop WAL checkpoints are never blocked.',
+			'User-initiated pushback decisions execute strictly via host-owned execFile (shell: false) dispatch to the local crew CLI with a scrubbed environment, falling back to Maestro\u2019s local append-only decision journal when the CLI is absent. SafeGate hard-block cards cannot be overridden, and agent-spawned callers cannot self-approve pushbacks or mutate rigor/autonomy posture.',
+			'Contribution spotlights and playful Watercooler banter run locally at $0 token cost by default. Manager Kudos and banter are strictly firewalled from Audited VV and rankings.',
+			'Turning Maestro Crew off stops crew.observer watchers and releases every file handle immediately while preserving your local cache and Crew install.',
+		],
+		docsSlug: 'crew',
+	},
+};
+
+export const OMP_WORKBENCH_FIRST_PARTY_PLUGIN_ID = 'com.maestro.omp-workbench';
+
+export const OMP_WORKBENCH_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
+	id: OMP_WORKBENCH_FIRST_PARTY_PLUGIN_ID,
+	name: 'Native Workbench',
+	description:
+		'Experimental multi-harness power-user workbench: persistent warm RPC/ACP sessions (OMP, Pi, Antigravity, Grok, Qwen, Factory Droid), non-destructive Stop, live jobs drawer, recent session import & live sync, editable todos, scratchpads, delete safety, and >100 MB transcript streaming.',
+	firstParty: true,
+	category: 'agents',
+	permissions: [
+		{
+			capability: 'settings:read',
+			reason: 'Read Native Workbench feature toggles and per-capability preferences.',
+		},
+		{
+			capability: 'sessions:read',
+			reason: 'Inspect active tabs, live todos, and shared working directories for delete safety.',
+		},
+		{
+			capability: 'transcripts:read',
+			reason:
+				'Stream and tail-index large (>100 MB) local transcripts and sync external CLI sessions.',
+		},
+	],
+	settingsNamespace: 'ompWorkbench',
+	encoreFlag: 'ompWorkbench',
+	releaseDate: '2026-12-08',
+	backgroundServices: [],
+	usage: {
+		overview: [
+			'Native Workbench upgrades multi-harness native RPC/ACP workflows inside Maestro (OMP, Pi, Antigravity, Grok, Qwen, Factory Droid; Claude Code remains on stock CLI/PTY) without adding a bolted-on overlay window. Each capability can be toggled individually in this tile Settings tab so you can test what works best before shipping it permanently.',
+			'When enabled, supported local tabs keep a warm persistent RPC/ACP process alive across turns (preserving runtime state, background jobs, and live slash commands), Stop sends a non-destructive abort/cancel, external CLI sessions can be imported and synced live from disk, the interactive wrapper skips bulky context/synopsis/tab-namer overhead, live todos become directly editable, working-directory deletion enforces strict host path safety, and transcripts over 100 MB stream instead of being skipped.',
+		],
+		access: [
+			{
+				label: 'Turn Native Workbench on or off',
+				menu: 'the Native Workbench tile in Settings > Plugins',
+			},
+			{
+				label: 'Open Background Jobs drawer',
+				shortcutId: 'ompBackgroundJobs',
+				commandPalette: 'Background Jobs & Workers',
+				menu: 'Main menu -> Background Jobs & Workers',
+			},
+			{
+				label: 'New Scratchpad Thread',
+				shortcutId: 'newScratchpadThread',
+				commandPalette: 'New Scratchpad Thread',
+			},
+		],
+		agentCommands: [
+			{ label: 'Turn Native Workbench on', command: 'maestro-cli encore enable omp-workbench' },
+			{ label: 'Turn Native Workbench off', command: 'maestro-cli encore disable omp-workbench' },
+		],
+		notes: [
+			'Off by default. Turning Native Workbench off immediately restores stock Maestro behavior and closes warm idle RPC/ACP children.',
+			'Pairs best with Studio enabled so scratchpad threads, archive-not-delete, mobile Studio controls, and inline CLI switching work together.',
+		],
+	},
+};
+
 /**
  * Every first-party plugin definition, in marketplace display order (matches
  * the pre-lift BUILTIN_FEATURES tile order).
@@ -1548,6 +1884,9 @@ export const FIRST_PARTY_PLUGIN_DEFINITIONS: readonly FirstPartyPluginDefinition
 	THROUGHPUT_GAUGE_FIRST_PARTY_PLUGIN,
 	DATAVIEW_FIRST_PARTY_PLUGIN,
 	PROMPT_LINKS_FIRST_PARTY_PLUGIN,
+	CREW_FIRST_PARTY_PLUGIN,
+	STUDIO_FIRST_PARTY_PLUGIN,
+	OMP_WORKBENCH_FIRST_PARTY_PLUGIN,
 ];
 
 /**
@@ -1575,4 +1914,7 @@ export const FIRST_PARTY_PLUGINS: Readonly<
 	throughputGauge: THROUGHPUT_GAUGE_FIRST_PARTY_PLUGIN,
 	dataview: DATAVIEW_FIRST_PARTY_PLUGIN,
 	promptLinks: PROMPT_LINKS_FIRST_PARTY_PLUGIN,
+	crew: CREW_FIRST_PARTY_PLUGIN,
+	studio: STUDIO_FIRST_PARTY_PLUGIN,
+	ompWorkbench: OMP_WORKBENCH_FIRST_PARTY_PLUGIN,
 };

@@ -1,5 +1,5 @@
-import { formatSize } from '../../../shared/formatters';
 import { isImageFile } from '../../../shared/gitUtils';
+import { isMediaStreamUrl } from '../../../shared/mediaTypes';
 import { isParquetPreviewMarker } from '../../../shared/parquet/preview';
 import { isSqlitePreviewMarker } from '../../../shared/sqlite/preview';
 import { getOpenedMediaKind } from '../../utils/mediaItems';
@@ -7,24 +7,74 @@ import type { FileTreeIndices } from '../../utils/fileLinks';
 
 // ─── Image Cache ──────────────────────────────────────────────────────────────
 
-/** Global cache for loaded images to prevent re-fetching and flickering */
-export const imageCache = new Map<
-	string,
-	{ dataUrl: string; width?: number; height?: number; loadedAt: number }
->();
-
 /** Cache entries older than this are evicted (10 minutes) */
 export const IMAGE_CACHE_TTL = 10 * 60 * 1000;
+const IMAGE_CACHE_MAX_ENTRIES = 64;
+const IMAGE_CACHE_MAX_BYTES = 48 * 1024 * 1024; // 48 MB cap
 
-// Clean up old cache entries periodically
-setInterval(() => {
-	const now = Date.now();
-	for (const [key, value] of imageCache.entries()) {
-		if (now - value.loadedAt > IMAGE_CACHE_TTL) {
-			imageCache.delete(key);
+type ImageCacheEntry = { dataUrl: string; width?: number; height?: number; loadedAt: number };
+
+class BoundedImageCache extends Map<string, ImageCacheEntry> {
+	private totalBytes = 0;
+
+	override get(key: string): ImageCacheEntry | undefined {
+		const entry = super.get(key);
+		if (!entry) return undefined;
+		if (Date.now() - entry.loadedAt > IMAGE_CACHE_TTL) {
+			this.delete(key);
+			return undefined;
+		}
+		// Refresh LRU position
+		super.delete(key);
+		super.set(key, entry);
+		return entry;
+	}
+
+	override set(key: string, value: ImageCacheEntry): this {
+		// Local desktop raster images stream over `maestro-media://`; let Chromium's
+		// native image cache own them instead of duplicating entries in V8 memory.
+		if (isMediaStreamUrl(value.dataUrl)) return this;
+		if (this.has(key)) {
+			this.delete(key);
+		}
+		this.pruneExpired();
+		const bytes = value.dataUrl.length;
+		if (bytes > IMAGE_CACHE_MAX_BYTES) return this;
+		super.set(key, value);
+		this.totalBytes += bytes;
+		while (this.size > IMAGE_CACHE_MAX_ENTRIES || this.totalBytes > IMAGE_CACHE_MAX_BYTES) {
+			const oldest = this.keys().next().value;
+			if (oldest === undefined) break;
+			this.delete(oldest);
+		}
+		return this;
+	}
+
+	override delete(key: string): boolean {
+		const existing = super.get(key);
+		if (existing) {
+			this.totalBytes = Math.max(0, this.totalBytes - existing.dataUrl.length);
+		}
+		return super.delete(key);
+	}
+
+	override clear(): void {
+		this.totalBytes = 0;
+		super.clear();
+	}
+
+	private pruneExpired(): void {
+		const now = Date.now();
+		for (const [k, v] of super.entries()) {
+			if (now - v.loadedAt > IMAGE_CACHE_TTL) {
+				this.delete(k);
+			}
 		}
 	}
-}, IMAGE_CACHE_TTL);
+}
+
+/** Global cache for loaded images to prevent re-fetching and flickering */
+export const imageCache: Map<string, ImageCacheEntry> = new BoundedImageCache();
 
 // ─── Large File Thresholds ────────────────────────────────────────────────────
 
@@ -49,6 +99,16 @@ export const FAST_TIER_BYTES = 256 * 1024; // 256KB
 
 /** Lines above this route to Fast tier instead of Rich (catches dense narrow content). */
 export const FAST_TIER_LINES = 5_000;
+
+/**
+ * Bytes above this route non-markdown code files to Fast tier (`TextPreviewFast`)
+ * instead of unvirtualized `CodeSyntaxPreview`. Keeps large source files (e.g.
+ * 200 KB TypeScript) off the eager full-file Shiki span tree.
+ */
+export const CODE_FAST_TIER_BYTES = 48 * 1024; // 48KB
+
+/** Lines above this route non-markdown code files to Fast tier instead of Rich. */
+export const CODE_FAST_TIER_LINES = 1_200;
 
 /**
  * Bytes above this route to Giant tier (CodeMirror 6) instead of Fast.
@@ -80,6 +140,11 @@ export const LINE_LENGTH_GIANT_THRESHOLD = 10_000;
 
 export type PreviewTier = 'rich' | 'fast' | 'giant';
 
+export interface PickPreviewTierOptions {
+	isMarkdown?: boolean;
+	isCode?: boolean;
+}
+
 /**
  * Pick a preview tier based on file size shape. Pass `bytes` (content length),
  * `lines` (newline count + 1), and `maxLineLength` (longest single line).
@@ -101,13 +166,28 @@ export type PreviewTier = 'rich' | 'fast' | 'giant';
  * transcript) would otherwise demote a perfectly renderable note to Giant's
  * raw-source view, so markdown keeps the byte/line thresholds but ignores
  * maxLineLength.
+ *
+ * `isCode` lowers the Fast-tier threshold to `CODE_FAST_TIER_BYTES` /
+ * `CODE_FAST_TIER_LINES` (48 KB / 1,200 lines) for non-markdown code files so
+ * large source files virtualize via `TextPreviewFast` instead of building a
+ * massive non-virtualized Shiki DOM tree.
  */
 export function pickPreviewTier(
 	bytes: number,
 	lines: number,
 	maxLineLength = 0,
-	isMarkdown = false
+	isMarkdownOrOptions: boolean | PickPreviewTierOptions = false,
+	options?: { isCode?: boolean }
 ): PreviewTier {
+	const isMarkdown =
+		typeof isMarkdownOrOptions === 'boolean'
+			? isMarkdownOrOptions
+			: (isMarkdownOrOptions.isMarkdown ?? false);
+	const isCode =
+		typeof isMarkdownOrOptions === 'boolean'
+			? (options?.isCode ?? false)
+			: (isMarkdownOrOptions.isCode ?? false);
+
 	if (
 		bytes > GIANT_TIER_BYTES ||
 		lines > GIANT_TIER_LINES ||
@@ -115,7 +195,9 @@ export function pickPreviewTier(
 	) {
 		return 'giant';
 	}
-	if (bytes > FAST_TIER_BYTES || lines > FAST_TIER_LINES) {
+	const fastBytes = isCode && !isMarkdown ? CODE_FAST_TIER_BYTES : FAST_TIER_BYTES;
+	const fastLines = isCode && !isMarkdown ? CODE_FAST_TIER_LINES : FAST_TIER_LINES;
+	if (bytes > fastBytes || lines > fastLines) {
 		return 'fast';
 	}
 	return 'rich';
@@ -412,23 +494,7 @@ export function isGistPublishableFile(filename: string, content: string): boolea
 
 // ─── Formatting ───────────────────────────────────────────────────────────────
 
-/** Format file size in human-readable format */
-export const formatFileSize = (bytes: number): string => {
-	if (bytes <= 0) return '0 B';
-	return formatSize(bytes);
-};
-
-/** Format ISO date/time for display */
-export const formatDateTime = (isoString: string): string => {
-	const date = new Date(isoString);
-	return date.toLocaleString(undefined, {
-		year: 'numeric',
-		month: 'short',
-		day: 'numeric',
-		hour: '2-digit',
-		minute: '2-digit',
-	});
-};
+export { formatDateTime } from '../../../shared/formatters';
 
 // ─── Markdown Helpers ─────────────────────────────────────────────────────────
 

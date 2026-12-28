@@ -1,9 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
-import { useAgentExecution } from '../../../renderer/hooks';
+import { useAgentExecution } from '../../../renderer/hooks/agent/useAgentExecution';
 import type { Session, AITab, UsageStats, QueuedItem } from '../../../renderer/types';
 import { createMockAITab } from '../../helpers/mockTab';
-import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
+import { createMockSessionWithTab } from '../../helpers/mockSession';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import {
 	isEffortFallbackArmed,
@@ -21,15 +21,8 @@ const createMockTab = (overrides: Partial<AITab> = {}): AITab =>
 
 // Thin wrapper: pre-populates an AI tab so agent execution has a tab
 // target for spawned processes.
-const createMockSession = (overrides: Partial<Session> = {}): Session => {
-	const baseTab = createMockTab();
-	return baseCreateMockSession({
-		isGitRepo: true,
-		aiTabs: [baseTab],
-		activeTabId: baseTab.id,
-		...overrides,
-	});
-};
+const createMockSession = (overrides: Partial<Session> = {}): Session =>
+	createMockSessionWithTab({ isGitRepo: true, ...overrides });
 
 const baseUsage: UsageStats = {
 	inputTokens: 1,
@@ -1142,6 +1135,56 @@ describe('useAgentExecution', () => {
 				})
 			);
 		};
+
+		// An Auto Run task on a tier model carries the agent's own effort as its
+		// override. Carbon has no xhigh, so retrying at session.customEffort sent the
+		// refused value again and parked the run.
+		it.each([
+			{ configured: 'xhigh', retried: 'high' },
+			{ configured: 'medium', retried: 'medium' },
+		])(
+			'retries a refused xhigh with "$retried" when the agent is configured at $configured',
+			async ({ configured, retried }) => {
+				const session = createMockSession({
+					toolType: 'antigravity',
+					state: 'busy',
+					customModel: 'gemini-4-neon',
+					customEffort: configured,
+					aiTabs: [createMockTab({ state: 'busy' })],
+				});
+				const { result } = renderExecution(session);
+
+				const spawnPromise = result.current.spawnAgentForSession(session.id, 'Task', undefined, {
+					isAutoRun: true,
+					modelOverride: 'gemini-4-carbon',
+					effortOverride: 'xhigh',
+				});
+				await waitFor(() => expect(mockProcess.spawn).toHaveBeenCalledTimes(1));
+				const first = mockProcess.spawn.mock.calls[0][0];
+				const refusal = {
+					agentId: 'antigravity',
+					message:
+						'error: invalid model selection (--model "gemini-4-carbon" --effort "xhigh"): gemini-4-carbon has no "xhigh" effort (available: low, medium, high)',
+				};
+				act(() => {
+					observeEffortRejection(first.sessionId as string, refusal);
+					onAgentErrorHandler?.(first.sessionId as string, refusal);
+					onExitHandler?.(first.sessionId as string, 1);
+				});
+
+				await waitFor(() => expect(mockProcess.spawn).toHaveBeenCalledTimes(2));
+				const retry = mockProcess.spawn.mock.calls[1][0];
+				expect(retry.sessionCustomModel).toBe('gemini-4-carbon');
+				expect(retry.sessionCustomEffort).toBe(retried);
+				// The second attempt is not armed, so another refusal cannot loop.
+				expect(isEffortFallbackArmed(retry.sessionId as string)).toBe(false);
+
+				act(() => {
+					onExitHandler?.(retry.sessionId as string, 0);
+				});
+				await expect(spawnPromise).resolves.toMatchObject({ success: true });
+			}
+		);
 
 		it('lets modelOverride/effortOverride win over the session values', async () => {
 			const session = createMockSession({

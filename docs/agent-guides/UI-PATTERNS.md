@@ -84,7 +84,7 @@ Both share `BaseLayer` fields: `id`, `priority`, `blocksLowerLayers`, `capturesF
 
 Focus trap modes:
 
-- `strict` - Tab cycles within the layer (default for modals)
+- `strict` - Tab cycles within the layer (default for modals). `LayerStackProvider` does this, inside the element passed as `containerRef`, which the type requires. A control that calls `preventDefault()` on Tab keeps it
 - `lenient` - Layer captures keyboard events but focus can leave
 - `none` - No focus trapping
 
@@ -110,9 +110,10 @@ import { useModalLayer } from '../../hooks';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 
 function MyModal({ onClose }: { onClose: () => void }) {
-	useModalLayer(MODAL_PRIORITIES.MY_MODAL, 'My Modal', onClose);
+	const containerRef = useRef<HTMLDivElement>(null);
+	useModalLayer(MODAL_PRIORITIES.MY_MODAL, 'My Modal', onClose, { containerRef });
 
-	return <div>...</div>;
+	return <div ref={containerRef}>...</div>;
 }
 ```
 
@@ -120,6 +121,7 @@ With options (dirty state, before-close confirmation):
 
 ```tsx
 useModalLayer(MODAL_PRIORITIES.EDITOR, 'Editor', onClose, {
+	containerRef,
 	isDirty: hasUnsavedChanges,
 	onBeforeClose: async () => {
 		return await confirmDiscard();
@@ -262,15 +264,26 @@ sixty.
 
 Who persists the width depends on where the pane lives:
 
-- **A top-level chrome pane** (Left Bar, Right Bar) is a real setting. Pass
-  `settingsKey` and back it with a `settingsStore` field, so it round-trips
-  through settings like any other preference.
+The hook never writes a setting itself. The `setWidth` it is handed commits the
+width AND owns persistence:
+
+- **A top-level chrome pane** (Left Bar, Right Bar) is backed by a
+  `settingsStore` action (`setLeftSidebarWidth`, `setRightPanelWidth`), which
+  persists through `persistSidePanelWidth()` in
+  `src/renderer/utils/sidePanelWidth.ts`. That is per client: the desktop keeps
+  the width in the shared settings, a web-desktop browser keeps its own in
+  `localStorage`, and neither moves the other's panels.
 - **A pane inside another surface** (a preview inside a modal, a split inside a
   panel) is a view preference, not a setting. Pair the hook with
   `usePersistedPanelWidth(storageKey, { defaultWidth, minWidth, maxWidth })`
   from `src/renderer/hooks/ui/usePersistedPanelWidth.ts` - the numeric
-  counterpart to `usePersistedToggle` - and **omit `settingsKey`**, or the hook
-  writes the same number a second time under a key nothing reads back.
+  counterpart to `usePersistedToggle`.
+
+A drag starts from the width the pane HAS and commits the width it ended at on
+screen, not the number the pointer asked for. A pane the layout is squeezing
+(two wide panels on a small screen) otherwise has a dead grip: the stored width
+is larger than the rendered one, so nothing moves until the pointer has crossed
+the whole difference.
 
 Stored bounds and the live clamp are two different questions, and conflating
 them is what lets a pane swallow its own container. The stored bounds decide
@@ -329,7 +342,7 @@ Route those launchers through `launchFromSettings()` in
 `src/renderer/utils/launchFromSettings.ts`:
 
 ```tsx
-onClick={() => launchFromSettings(() => getModalActions().setPianolaModalOpen(true))}
+onClick={() => launchFromSettings(() => useModalStore.getState().openModal('cueModal'))}
 ```
 
 It closes Settings and then runs the launcher, in that order. Keeping the order
@@ -680,6 +693,39 @@ useEffect(() => {
 
 It no-ops without `ResizeObserver`, so jsdom component tests render without a polyfill (and both flags read `false`, since jsdom reports zero for every measurement).
 
+### Position Rail on a Scrolling Strip (`ScrollPositionRail`)
+
+`<ScrollPositionRail>` (`components/ui/ScrollPositionRail.tsx`) is the quiet affordance for a strip that overflows: a 2px line on the strip's bottom edge that spans the visible share of the strip and sits where the view sits. A gap at either end of the line means items are hidden on that side. The tab bar is the first rider. Reach for it when arrow buttons and fades would cost more room or attention than the strip can spare; reach for `useHorizontalScroll`'s flags when the user needs something to click.
+
+```tsx
+<div ref={stripRef} className="flex gap-0.5 overflow-x-auto">
+	<div ref={pinnedStartRef} className="sticky left-0">
+		...
+	</div>
+	{items}
+	<div ref={pinnedEndRef} className="sticky right-0">
+		...
+	</div>
+	<ScrollPositionRail
+		scrollRef={stripRef}
+		insetStartRef={pinnedStartRef}
+		insetEndRef={pinnedEndRef}
+		color={theme.colors.accent}
+		className="-ml-0.5"
+	/>
+</div>
+```
+
+Rules it encodes:
+
+- **It goes INSIDE the scroller, as the last child.** It anchors itself with a zero-width `sticky right-0` box instead of asking for a positioned wrapper. That keeps the strip's root element (tests, tour selectors and `closest()` lookups key on it) and puts the rail in the strip's own paint order: above resting items, below anything the strip raises with a `z-index`, so it passes BEHIND the active tab and the pinned controls instead of drawing a line across them.
+- **Cancel the strip's `gap` on the anchor.** A zero-width flex child still earns a gap. Pass the matching negative margin through `className` (`-ml-0.5` for `gap-0.5`), or the row grows by one gap.
+- **The track is the part of the viewport no pinned control covers.** Pass the sticky controls as `insetStartRef` / `insetEndRef`. Measured against the whole viewport, the rail's ends park underneath those controls, and the first hidden item at either end moves the rail without anything on screen changing. The pure `computeScrollRail()` beside the component holds this math.
+- **The ends taper.** A hard-ended accent line one item wide is exactly how a selected tab is underlined, and the rail shrinks to about that width once a strip holds many items. Do not square the ends off.
+- **It is decoration for a scroll position, not a control.** `pointer-events-none` and `aria-hidden`: it takes no click, so it needs no CLI verb, and it must never sit in the way of a drag onto the strip.
+
+Its measurements come from `useScrollMeasure(ref, measure, resetKey?)` (`hooks/ui/useScrollMeasure.ts`), which `useHorizontalScroll` also runs on. It calls `measure(element)` when the strip scrolls (coalesced to one per frame), when its box is resized, and when its content changes size: it observes the strip's direct children and re-subscribes as children come and go, because a tab that opens, closes or is renamed moves `scrollWidth` without any event of the strip's own. Do NOT pair a scroll listener with a `window` resize listener by hand; that combination misses the content case.
+
 ### Two Shapes for One Tile Set (`agentGridLayout`)
 
 The New Agent Wizard draws the same provider tiles two ways, and which one it
@@ -730,7 +776,9 @@ The values come from `LogEntry.turnModel` / `turnEffort`, copied in `useBatchedS
 
 **A queued message freezes its settings when it is QUEUED, not when it dispatches.** Queuing is the send from the user's point of view - they picked a model, typed, hit Enter - but the turn may not spawn until several model changes later. So every path that builds a `QueuedItem` spreads `captureQueuedTurnSettings(tab, session)` into `item.turnSettings`, and both consumers read it back through `codifyQueuedTurnSettings(item, tab, session)`: `markTabRunningQueuedItem()` for the pills, and `agentStore.processQueuedItem()` for the actual `sessionCustomModel` / `sessionCustomEffort` it spawns with. The queued-item rows in the inline list and the Execution Queue browser render the same `<TurnSettingPills>`, so the user can see which pending message is on the big model before it runs.
 
-**Both pills leave every card on a phone.** They carry `data-turn-setting-pill`, and one rule in the "Phone layout" block of `src/renderer/index.css` hides everything with that attribute at `xs`. The queued card's footer is a three-column grid whose outer tracks hold a `whitespace-nowrap` Force Send button and a cluster of four icon buttons, so at 390px the tracks overflow into the centered pills and the three groups paint on top of each other. The pill is the thing to drop, for the same reason the header's cost, context and LOCAL badges are: it is a readout with a `title` tooltip no touch screen can open, while every control in the row does something. Mark a new pill in this family with the attribute rather than gating it on `usePhoneLayout()` in JSX - the attribute is what keeps the rule exhaustive.
+**The pills give way when a queued card is narrow.** Both queue surfaces put them in `<FittingPillRow>` inside a `FITTING_PILL_GRID` footer (`src/renderer/components/ui/FittingPillRow.tsx`): the controls keep their width, the pills slide off center, then drop whole, last child first. It is CSS only (a one-line wrapping row with its overflow hidden), so it takes any number of pills. Use it for any readout between two groups of controls; a `minmax(0,1fr)` outer track lets `whitespace-nowrap` controls paint over the middle.
+
+**Both pills leave every card on a phone.** They carry `data-turn-setting-pill`, and one rule in the "Phone layout" block of `src/renderer/index.css` hides everything with that attribute at `xs`. A 390px card has little room beside the Force Send button and the icon cluster, and the pill is the thing to drop, for the same reason the header's cost, context and LOCAL badges are: it is a readout with a `title` tooltip no touch screen can open, while every control in the row does something. Mark a new pill in this family with the attribute rather than gating it on `usePhoneLayout()` in JSX - the attribute is what keeps the rule exhaustive.
 
 The presence of the `turnSettings` OBJECT is the capture flag, not the presence of its fields. `undefined` model/effort inside a present object means "the agent's default was in force when I queued", which is a real choice - never write `item.turnSettings?.model ?? liveModel`, or an item queued on the default silently inherits whatever the user selected afterwards. The object is absent only on items restored from a build that predates the capture, which is the one case that falls back to live values.
 
@@ -787,6 +835,8 @@ Reach for it whenever a box has BOTH a capped height and content that arrives ov
 **Pinning is derived from geometry, never remembered.** The hook recomputes "are we at the bottom" from `scrollHeight - scrollTop - clientHeight` on every scroll event rather than tracking whether a scroll was the user's or its own. A remembered flag needs to tell those apart, which means a guard flag, which means a race the moment a scroll event does not arrive - scrolling to where you already are fires nothing. Geometry has no such ambiguity: after the hook scrolls to the bottom it IS at the bottom, so the event its own scroll produces recomputes to exactly the state it just set. Do NOT "optimize" this into a boolean the hook sets and trusts.
 
 It uses `useLayoutEffect`, not `useEffect`: the scroll has to land in the same frame as the new content, or the box paints once at the old position and the output visibly jumps afterwards. The 50px bottom threshold matches the transcript's own in `TerminalOutput`, so a card follows its output on the same terms the conversation around it does.
+
+**A pill that takes the reader back.** A conversation that floats a "jump to the latest" pill once the reader scrolls up uses `useStickToBottomState(contentKey, { itemCount })`, the same hook with its state exposed: `isAtBottom` (show the pill while false), `hasNewContent` (something grew below the reader), `newItemCount` (items added while scrolled up, from `itemCount`; pass only what is news to the reader, so Quick Chat counts replies and not the user's own messages), and `scrollToBottom()` for the pill and the Jump to Bottom shortcut. The pill itself is `<ScrollToBottomButton>` in `src/renderer/components/ui/ScrollToBottomButton.tsx`, shared by the AI Terminal and Quick Chat. A box that mounts again (Quick Chat's conversation returning from behind a picker) starts back at its newest content.
 
 Distinct from `useScrollIntoView` (brings ONE element into view inside a list, for keyboard navigation) and from `TerminalOutput`'s MutationObserver auto-scroll (owns the whole conversation pane). Pick by scope: one self-contained box, one element in a list, or the whole pane.
 
@@ -957,7 +1007,7 @@ Three modes with built-in themes:
 
 **Light**: github-light, solarized-light, one-light, gruvbox-light, catppuccin-latte, ayu-light
 
-**Vibe**: pedurple, maestros-choice, dre-synth, winamp
+**Vibe**: pedurple, maestros-choice, maestro-hall, dre-synth, winamp
 
 Plus `custom` - user-defined via Custom Theme Builder.
 
@@ -1128,7 +1178,7 @@ grid should copy:
 
 ### Surface-Local Chords (`useCommandKeyShortcut`)
 
-`useCommandKeyShortcut(key, handler, enabled)` in `src/renderer/hooks/keyboard/useCommandKeyShortcut.ts` is the primitive for a bare Cmd/Ctrl+`<key>` chord that ONE visible surface claims for as long as it is up: Cmd+S in an editor pane (`useSaveShortcut` is a preset over it), Cmd+R on the Usage Dashboard's Anthropic Usage / OpenAI Usage panels (`useQuotaRefresh`'s `refreshHotkey` option). It listens in the capture phase with `preventDefault`, so it wins against a focused textarea and against the browser's own default for the chord, and it requires the modifier ALONE - a Shift- or Alt-qualified chord falls through to whatever else owns it.
+`useCommandKeyShortcut(key, handler, enabled)` in `src/renderer/hooks/keyboard/useCommandKeyShortcut.ts` is the primitive for a bare Cmd/Ctrl+`<key>` chord that ONE visible surface claims for as long as it is up: Cmd+S in an editor pane (`useSaveShortcut` is a preset over it), Cmd+R on the Usage Dashboard's Provider Usage tab (`useQuotaRefreshAction`'s `refreshHotkey` option). It listens in the capture phase with `preventDefault`, so it wins against a focused textarea and against the browser's own default for the chord, and it requires the modifier ALONE - a Shift- or Alt-qualified chord falls through to whatever else owns it.
 
 Do NOT reach for it to add a global shortcut. Those belong in `constants/shortcuts.ts` and must be matched through `eventMatchesShortcutKeys` so the user can rebind them. And do NOT let a component claim a chord just because it is mounted: `refreshHotkey` defaults to false and the dashboard opts in only on the tab that renders the panel, because two mounted panels both answering Cmd+R would refresh whichever one registered last. When a surface advertises its chord in a tooltip, gate the hint on the same flag that claims it, and build the label with `formatShortcutKeys()` so it does not read `⌘R` on Windows.
 
@@ -1320,7 +1370,7 @@ Do NOT add a new hard-coded five-digit z-index. If a surface needs to sit above 
 
 ## Floating Widget Windows
 
-A floating widget is a small piece of Maestro in its own frameless, always-on-top desktop window, like Quick Chat. It floats over every app, on every Space and monitor, and stays up while the Maestro window is minimized or behind something else. The Throughput Gauge and the media player are the two today; A Cappella's voice widget is next. Design and history: `Plans/floating-widgets.md`.
+A floating widget is a small piece of Maestro in its own frameless, always-on-top desktop window, like Quick Chat. It floats over every app, on every desktop and monitor (a full-screen app's space only when shown there, via `followSpacesWhenSummoned()`), and stays up while the Maestro window is minimized or behind something else. The Throughput Gauge and the media player are the two today; A Cappella's voice widget is next. Design and history: `Plans/floating-widgets.md`.
 
 ### When to use it
 
@@ -1340,7 +1390,7 @@ Use a floating widget for a glanceable readout or a small control set the user w
    - Replica: `mirrorStoreState(id, store, apply)` seeds from the latest published state and applies each snapshot. It never publishes back.
    - Either side acts through `sendWidgetCommand(id, command)`. When a replica's callers already use store actions (the media player), forward them through ONE wrapper over the action list (`installMediaPlaybackReplica()` in `src/renderer/stores/mediaPlaybackReplica.ts`), never per-action code. IDs and timestamps are made by the authority only, and only the authority writes persisted state.
 4. **The body** goes in `src/renderer/floatingWidget/`: a component that draws inside `<FloatingWidgetFrame>` (title strip as the OS drag region, X control, Escape closes), registered in `WIDGET_BODIES` in `FloatingWidgetRoot.tsx`. Share the drawing with the in-app card (the gauge's `ThroughputGaugeBody`) rather than forking it. A replica body's X sends a command (the gauge's `hide`), so the authority's latch and the window never disagree.
-5. **Branch the host on `floatingWidgetsAvailable()`** (`src/renderer/utils/floatingWidgetMode.ts`): true drives the window (`window.maestro.floatingWidgets.show/hide` from the authority's visible state) and renders no in-app card; false renders the in-app card exactly as before. The browser build (`isWebDesktop()`) cannot open windows, so the in-app card is the fallback and must keep working. `ThroughputGaugeHost` and `MediaPlaybackHost` are the two references.
+5. **Branch the host on `floatingWidgetsAvailable()`** (`src/renderer/utils/floatingWidgetMode.ts`): true drives the window (`window.maestro.floatingWidgets.show/hide` from the authority's placement, a three-state value, not a boolean) and renders no in-app card; false renders the in-app card exactly as before. The browser build (`isWebDesktop()`) cannot open windows, so the in-app card is the fallback and must keep working. `ThroughputGaugeHost` and `MediaPlaybackHost` are the two references.
 6. **CLI parity:** the existing verbs must still reach the widget through the store (the window follows the store, not the other way round). A status read reports the window bounds through `floatingWidgets.getBounds(id)` (`throughput-gauge status` does).
 
 ### Rules
@@ -1485,6 +1535,26 @@ The original API used `variant: 'success' | 'info' | 'warning' | 'error'`. It is
 Pre-existing call sites using `setFlashNotification` / `setSuccessFlashNotification` (via `uiStore` or via `showFlashNotification` / `showSuccessFlash` in `useAgentExecution`) continue to work - they fire `notifyCenterFlash` with `color: 'yellow'` and `color: 'theme'` respectively under the hood.
 
 ---
+
+## Pills and Buttons Are One Line
+
+House rule, no exceptions: a button, pill, tag, badge, or key cap never shows two lines of text.
+
+**What enforces it**
+
+- `src/renderer/index.css` sets `white-space: nowrap` on `button`, `kbd`, `.rounded-full`, and any padded, rounded `span` or `a`. The selectors have zero specificity.
+- ESLint `one-line/no-wrapping-controls` (`eslint-rules/no-wrapping-controls.mjs`) fails on a wrapping class, a wrapping inline `whiteSpace`, or a `<br />` in a button, a `kbd`, or a `rounded-full` element.
+
+**When the label does not fit**, in this order:
+
+1. Shorten it. The `title` can carry the long form ("Achievements", not "View Achievements").
+2. Drop to a short label or an icon when space runs out: `<FittingLabel>`, or `useOptionalLabelFits()` on the row (`useFittingStep()` for more than one stage). An icon-only button needs an `aria-label` and a `title`. Buttons that sit side by side change together: measure the row once, not each button. `HistoryEntryFooter` and the Left Bar footer (`SidebarActions`) are the references.
+3. Truncate text you do not control (agent, host, file, and model names) with `truncate`, `min-w-0`, and a `title`. In a flex button, put `truncate` on the text's own `<span>`; the button itself cannot draw the ellipsis.
+4. Let the row wrap whole pills (`flex-wrap`), or drop whole pills (`<FittingPillRow>`).
+
+A nowrap label no longer shrinks, so a row of several buttons in a narrow panel must do 2, 3, or 4, or it overflows.
+
+**Content cards.** A `<button>` that holds a title over a description, or a multi-line list row, is a card and not a label. Give it the `card-button` class so its text can wrap. Tags inside the card stay on one line. Do not use `card-button` to let a label wrap.
 
 ## Shared Components
 
@@ -1787,6 +1857,27 @@ Renders `role="switch"` with `aria-checked`, so tests select it with
 `getByRole('switch', { name: ... })`. For a full labeled settings row with icon,
 section label, and description, use `<SettingCheckbox>` below instead.
 
+### `<Checkbox>` (`src/renderer/components/ui/Checkbox.tsx`)
+
+The themed check box for selecting items. Use it instead of a bare
+`<input type="checkbox">`, whose unchecked box is white on every dark theme:
+
+```tsx
+<Checkbox
+	theme={theme}
+	checked={allSelected}
+	indeterminate={someSelected}
+	onChange={toggleAll}
+	aria-label="Select all drafts"
+/>
+```
+
+It is still a native input, so `<label>`, Space, and `getByRole('checkbox')` work.
+`onChange` receives the new boolean, not an event. When the whole row is already a
+`<button>` (which cannot hold an input), draw `<CheckboxMark>` instead. Task boxes
+in rendered markdown are separate: `src/renderer/utils/markdownConfig.ts` styles
+them and sizes them with the document text.
+
 ### `<CollapsedCommandsNotice>` (`src/renderer/components/ui/CollapsedCommandsNotice.tsx`)
 
 Placeholder shown in place of a disabled command section's list (Spec Kit,
@@ -1966,10 +2057,15 @@ would scroll that same padding away and land a few pixels short.
 blockquote delegates to `<AlertCallout>`. `<Markdown>` wires both automatically
 (`alerts: true`); surfaces that assemble their own remark stack must push
 `remarkAlert` right after GFM and before `remark-breaks`, or the marker stays
-literal text. Labels, accents, and icon geometry live in
+literal text. Accents and icon geometry live in
 `components/Markdown/alertMeta.ts` so the React callout and the File Preview
 Fast tier (which emits HTML strings via `markdownFast/alertTagger.ts`) cannot
-drift.
+drift. Both tiers match with `parseAlertMarker()`, which accepts ANY label: a
+known type or alias gets its own style, and an unknown one (`[!money]`) gets the
+note style headed by its own name, as in Obsidian. Text after the marker on the
+same line (`> [!WARNING] Revised on Friday`) replaces the label. Callouts nest.
+To add a style, extend `ALERT_TYPES`; the compiler then asks for its icon and
+color.
 
 Separate engines, intentionally not part of `<Markdown>`: `MarkdownPreviewFast`
 (markdown-it, virtualized for 64KB+ files) and `MobileMarkdownRenderer` (web
@@ -2343,7 +2439,8 @@ Any long scrollable surface that wants a jump list uses the shared TOC. Do NOT r
 | ------------------- | ----------------------------------- | ----------------------------------------------------------------------------------- |
 | `<TocOverlay>`      | `components/Toc/TocOverlay.tsx`     | The button + panel, entry rendering, Arrow/Home/End navigation, focus-first-on-open |
 | `useTocOverlay()`   | `hooks/ui/useTocOverlay.ts`         | Open state, toggle hotkey, Escape, click-outside, focus restore on close            |
-| `computeTocWidth()` | `components/Toc/tocWidth.ts`        | Panel width from the longest entry (clamped 200-500px)                              |
+| `computeTocWidth()` | `components/Toc/tocWidth.ts`        | Panel width from the longest entry (clamped 240-500px)                              |
+| `tocDepth.ts`       | `components/Toc/tocDepth.ts`        | The header's depth control: which levels are listed, remembered in localStorage     |
 | `extractHeadings()` | `components/Toc/extractHeadings.ts` | Markdown headings -> `TocEntry[]`, code-fence aware, `github-slugger` slugs         |
 
 Consumers: `FilePreviewToc` (markdown files) and `AIOverviewTab` (Director's Notes, both reading modes).
@@ -2355,9 +2452,13 @@ Two things a host must get right:
 
 Escape ordering is the host's call. On a layer-stack modal, delegate to `closeIfOpen()` first and only close the modal when it returns false, so Escape dismisses the panel before the modal.
 
+## Left Bar Status Strip
+
+Achievements, the web interface switch, and agent modals sit in a strip under the Left Bar header (`data-testid="left-bar-status-strip"` in `SessionList.tsx`), in the same order whether the Left Bar is open or a 64px rail. Each is one icon in an equal cell (`STATUS_CELL_CLASS`): state is color plus `<CornerCountBadge>`, words go in the tooltip, and an idle icon is dimmed, never removed, so nothing shifts. The strip takes the tab bar's height from `TAB_BAR_HEIGHT_CSS_VAR` (`src/renderer/hooks/ui/useTabBarHeight.ts`), so their bottom lines meet. Studio has no strip and keeps the three in its header.
+
 ## Left Bar Header Width Gates
 
-The Left Bar header is a single row that neither wraps nor scrolls, and the user can drag the sidebar down to 256px. Every control added to it (the badge pill, the now-playing pill, the LIVE toggle) takes room from a fixed budget, so the row needs a declared yield order rather than whatever CSS happens to shrink first.
+The Left Bar header is a single row that neither wraps nor scrolls, and the user can drag the sidebar down to 256px. Every control added to it (the now-playing pill, the docked gauge, the bell) takes room from a fixed budget, so the row needs a declared yield order rather than whatever CSS happens to shrink first.
 
 **The row is three zones: identity, indicators, menu.** The wand and the wordmark sit in a `shrink-0` zone on the left, the hamburger in a `shrink-0` zone on the right, and every status control goes in the `flex-1 justify-center min-w-0` band between them (`data-testid="sidebar-header-indicators"`). `flex-1` is what centers the band: it takes whatever the two fixed zones leave and centers its contents in that, so the indicators read as their own group rather than as a tail on the wordmark. A new status control belongs in the band, not beside the wordmark.
 
@@ -2366,23 +2467,14 @@ The Left Bar header is a single row that neither wraps nor scrolls, and the user
 ```ts
 const showWordmark =
 	leftSidebarWidthState >=
-	WORDMARK_MIN_WIDTH + livePillReserve + headerBadgeWidth + nowPlayingReserve;
+	WORDMARK_MIN_WIDTH + livePillReserve + headerBadgeWidth + nowPlayingReserve; // livePillReserve is 0 outside Studio
 ```
 
 The wand button stays at every width, so the header never loses its identity or its switch-agent affordance.
 
 **The now-playing pill is the row's shrink target of last resort.** Something has to yield, and the filename inside that pill is the only thing in the row that can be clipped without looking broken. The filename is the ONLY thing that yields, and the pill must never shrink past its own transport. So the pill is NOT `min-w-0` and NOT `overflow-hidden` (that pair let a squeezed band shrink it below its buttons and clip the restore button in half); it keeps its automatic minimum, and that minimum is exactly the transport, because the toggle is a grid whose label track is `minmax(0, max-content)`. The label takes its natural width when there is room and contributes nothing to the pill's min-content. The toggle itself stays free of `min-w-0` too, or the glyph spills over the divider. Without the pill's clip, the hover backgrounds carry their own corner radius so they do not square off its rounded ends.
 
-**Reserves built from rem units scale with the root.** The trophy badge and the now-playing pill are padding and icon boxes with no label to measure, so `useHeaderTextDelta().remScale` (root size over the 14px baseline, floored at 1) multiplies `HEADER_BADGE_WIDTH` and both now-playing reserves. Without it a larger root drew both wider than the header had reserved.
-
-**The wordmark yields ahead of the indicators, so it stops charging them once it is gone.** The LIVE toggle's label threshold adds the badge's reserve only while `showWordmark` is true:
-
-```ts
-const showLiveLabel =
-	leftSidebarWidthState >= LIVE_LABEL_MIN_WIDTH + (showWordmark ? headerBadgeWidth : 0);
-```
-
-Charging for the badge either way is what left a 256px sidebar showing a bare radio dot while the ~110px the wordmark had just vacated sat empty. Above the wordmark threshold the sidebar is already wide enough for both, so the term is only ever a no-op there.
+**Reserves built from rem units scale with the root.** Studio's trophy badge and the now-playing pill are padding and icon boxes with no label to measure, so `useHeaderTextDelta().remScale` (root size over the 14px baseline, floored at 1) multiplies `HEADER_BADGE_WIDTH` and both now-playing reserves. Without it a larger root drew both wider than the header had reserved.
 
 Three rules for adding a control here:
 
@@ -2390,7 +2482,7 @@ Three rules for adding a control here:
 - **Ask the store whether the control is on screen, once.** `selectNowPlayingVisible` in `mediaPlaybackStore` answers that for the pill, and both the pill and the header's reserve read it. Two copies of "is it visible" is how a width reserve ends up describing a header nobody is looking at.
 - **Charge a reserve only against what is still drawn.** A control that competes with the wordmark stops competing the moment the wordmark drops out; keeping its cost in a downstream threshold spends room nothing is occupying.
 
-Testing this drives `leftSidebarWidth` in `useSettingsStore` directly, the same way the LIVE-pill tests do; jsdom measures nothing, so a real-layout test is not available. Assert the wordmark's ABSENCE at narrow widths, not that `truncate` is gone - the latter passes on a wordmark that still renders clipped.
+Testing this drives `leftSidebarWidth` in `useSettingsStore` directly; jsdom measures nothing, so a real-layout test is not available. Assert the wordmark's ABSENCE at narrow widths, not that `truncate` is gone - the latter passes on a wordmark that still renders clipped.
 
 ---
 

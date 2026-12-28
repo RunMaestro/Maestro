@@ -88,13 +88,9 @@ it.each(['claude-code', 'omp'] as const)(
 		});
 		const [invocation, timeout, operation] = cli.mock.calls[0];
 		expect(invocation.command).toBe(current.cliPath);
-		if (provider === 'omp') {
-			expect(invocation.input).toBe('');
-			expect(invocation.promptArgs?.[0]).toContain(input.user);
-			expect(invocation.args.at(-1)).toBe(invocation.promptArgs?.[0]);
-		} else {
-			expect(invocation.input).toContain(input.user);
-		}
+		// Never on the command line, where Windows has no room for a long one.
+		expect(invocation.input).toContain(input.user);
+		expect(invocation.args.join(' ')).not.toContain(input.user);
 		expect(timeout).toBe(600000);
 		expect(operation).toBe('cli-extract');
 		expect(invocation.args).toContain(provider === 'claude-code' ? '--tools' : '--no-tools');

@@ -1,17 +1,13 @@
-import { useEffect, useState } from 'react';
 import { EMPTY_KNOWN_ENV_VAR_KEYS, type KnownEnvVarKeys } from '../../../shared/envVarCatalog';
+import { isStringArray, useOptionalIpcResource } from './useOptionalIpcResource';
 
-function isStringArray(value: unknown): value is string[] {
-	return Array.isArray(value) && value.every((entry) => typeof entry === 'string');
-}
-
-function isKnownEnvVarKeys(value: unknown): value is KnownEnvVarKeys {
-	if (!value || typeof value !== 'object') return false;
-	if (!('byProvider' in value) || !('global' in value)) return false;
-	if (!isStringArray(value.global)) return false;
+function toKnownEnvVarKeys(value: unknown): KnownEnvVarKeys | null {
+	if (!value || typeof value !== 'object') return null;
+	if (!('byProvider' in value) || !('global' in value)) return null;
+	if (!isStringArray(value.global)) return null;
 	const byProvider = value.byProvider;
-	if (!byProvider || typeof byProvider !== 'object') return false;
-	return Object.values(byProvider).every(isStringArray);
+	if (!byProvider || typeof byProvider !== 'object') return null;
+	return Object.values(byProvider).every(isStringArray) ? (value as KnownEnvVarKeys) : null;
 }
 
 /**
@@ -21,30 +17,10 @@ function isKnownEnvVarKeys(value: unknown): value is KnownEnvVarKeys {
  * editor doing that already has the row in front of it.
  */
 export function useKnownEnvVarKeys(enabled = true): KnownEnvVarKeys {
-	const [knownEnvVarKeys, setKnownEnvVarKeys] = useState<KnownEnvVarKeys>(EMPTY_KNOWN_ENV_VAR_KEYS);
-
-	useEffect(() => {
-		if (!enabled) {
-			setKnownEnvVarKeys(EMPTY_KNOWN_ENV_VAR_KEYS);
-			return;
-		}
-		const getKnownEnvVarKeys = window.maestro?.agents?.getKnownEnvVarKeys;
-		if (!getKnownEnvVarKeys) return;
-
-		let cancelled = false;
-		void getKnownEnvVarKeys()
-			.then((keys) => {
-				if (!cancelled && isKnownEnvVarKeys(keys)) {
-					setKnownEnvVarKeys(keys);
-				}
-			})
-			.catch(() => {
-				// Name suggestions are optional; typing a name by hand still works.
-			});
-		return () => {
-			cancelled = true;
-		};
-	}, [enabled]);
-
-	return knownEnvVarKeys;
+	return useOptionalIpcResource(
+		enabled,
+		EMPTY_KNOWN_ENV_VAR_KEYS,
+		() => window.maestro?.agents?.getKnownEnvVarKeys,
+		toKnownEnvVarKeys
+	);
 }

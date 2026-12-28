@@ -121,7 +121,7 @@ export interface SpawnGroupChatAgentResult {
 export async function spawnGroupChatAgent(
 	config: SpawnGroupChatAgentConfig
 ): Promise<SpawnGroupChatAgentResult> {
-	// A hosted agent's launch from here is reported unless its feature is a stateless helper.
+	// A hosted agent's launch from here is refused (throws) unless its feature may run here.
 	if (config.ownerAgentId && config.launchFeature) {
 		checkHostedAgentLaunch(config.ownerAgentId, config.launchFeature);
 	}

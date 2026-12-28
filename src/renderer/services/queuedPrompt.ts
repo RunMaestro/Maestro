@@ -1,3 +1,4 @@
+import { typedFields } from '../../shared/typedWords';
 import { flushSessionPersistenceNow } from './sessionPersistenceFlush';
 /**
  * queuedPrompt - put a prompt into an agent's execution queue from outside the
@@ -21,9 +22,10 @@ import { flushSessionPersistenceNow } from './sessionPersistenceFlush';
  * an IPC listener) run outside React.
  */
 
+import { originHostFields } from './thisComputer';
 import type { AITab, ModalSaveOutcome, QueuedItem, QueuedItemEditPatch, Session } from '../types';
 import { selectSessionById, useSessionStore, updateSessionWith } from '../stores/sessionStore';
-import { hostedTargetOf } from './hostedTurns';
+import { hostedTargetOf, type HostedTarget } from './hostedTurns';
 import { notifyToast } from '../stores/notificationStore';
 import { handQueuedItemToHost } from './hostedQueuedTurn';
 import {
@@ -224,6 +226,17 @@ export interface QueuedPromptOptions {
 	 * that said `@Backend` would otherwise pull that agent in.
 	 */
 	planMentions?: boolean;
+	/** No person typed it (`QueuedItem.automated`). */
+	automated?: boolean;
+	/** The words a person typed for this here and now. Left out by every other caller. */
+	typed?: string;
+	/**
+	 * The page text of the Design Mode chips expanded into `text`
+	 * (`expandDesignPicks().pageText`). Stamped on the item, and taken out of
+	 * the text before `@mentions` are planned, exactly as the composer does, so
+	 * a page that said `@Backend` cannot consult that agent.
+	 */
+	designPickPageText?: string[];
 }
 
 /**
@@ -250,11 +263,21 @@ export function buildQueuedMessageItem({
 	slashCommand,
 	mentionRouting,
 	planMentions = true,
+	designPickPageText,
+	automated,
+	typed,
 }: QueuedPromptOptions): QueuedItem {
 	const commandText = slashCommand ? text.trim() : undefined;
 	const firstWhitespace = commandText?.search(/\s/) ?? -1;
+	const pageText = designPickPageText?.length ? designPickPageText : undefined;
 	const mentionPlan =
-		slashCommand || !planMentions ? null : planCrossAgentMentions(text, session.id, mentionRouting);
+		slashCommand || !planMentions
+			? null
+			: planCrossAgentMentions(
+					withoutDesignPickPageText(text, pageText),
+					session.id,
+					mentionRouting
+				);
 	const item: QueuedItem = {
 		id: generateId(),
 		timestamp: Date.now(),
@@ -267,13 +290,17 @@ export function buildQueuedMessageItem({
 				}
 			: { type: 'message' as const, text }),
 		...(images && images.length > 0 ? { images: [...images] } : {}),
+		...(pageText ? { designPickPageText: [...pageText] } : {}),
 		tabName: getTabDisplayName(tab, session.agentSessionId),
 		readOnlyMode: tab.readOnlyMode === true || tab.permissionMode === 'readonly',
 		turnSettings: captureQueuedTurnSettings(tab, session),
+		...originHostFields(),
 		...queuedMentionFields(mentionPlan),
 		...(mentionPlan && { crossAgentOnly: mentionPlan.suppressLocal }),
 		// Kept on the item so an edit cannot re-plan what this opted out of.
 		...(!planMentions && { mentionsDisabled: true }),
+		...(automated && { automated: true }),
+		...typedFields(typed, slashCommand ? undefined : text),
 	};
 	if (item.type === 'command' && session.toolType === 'grok') {
 		item.commandScope = { provider: 'grok' };
@@ -333,7 +360,7 @@ function matchSlashCommand(
 export function enqueuePromptForTab(
 	options: Pick<
 		QueuedPromptOptions,
-		'text' | 'images' | 'slashCommand' | 'mentionRouting' | 'planMentions'
+		'text' | 'images' | 'slashCommand' | 'mentionRouting' | 'planMentions' | 'automated' | 'typed'
 	> & {
 		sessionId: string;
 		tabId: string;
@@ -349,6 +376,8 @@ export function enqueuePromptForTab(
 		expandCommands,
 		mentionRouting,
 		planMentions,
+		automated,
+		typed,
 	} = options;
 	const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
 	if (!session) return null;
@@ -367,6 +396,8 @@ export function enqueuePromptForTab(
 		slashCommand: slashCommand || !!command,
 		mentionRouting,
 		planMentions,
+		automated,
+		typed,
 	});
 	const item: QueuedItem = command
 		? { ...message, commandDescription: command.description }
@@ -381,11 +412,13 @@ export function enqueuePromptForTab(
 	return item;
 }
 
+interface HostQueueTarget extends HostedTarget {
+	item: QueuedItem;
+	hostQueue: QueuedItem[];
+}
+
 /** The host a queued item waits on, when it is a hosted agent's host queue item (`hostQueued`). */
-function hostQueuedItemTarget(
-	sessionId: string,
-	itemId: string
-): { peerId: string; agentId: string; item: QueuedItem; hostQueue: QueuedItem[] } | undefined {
+function hostQueuedItemTarget(sessionId: string, itemId: string): HostQueueTarget | undefined {
 	const session = selectSessionById(sessionId)(useSessionStore.getState());
 	const item = session?.executionQueue?.find((candidate) => candidate.id === itemId);
 	if (!item?.hostQueued) return undefined;
@@ -393,10 +426,8 @@ function hostQueuedItemTarget(
 	if (!target) return undefined;
 	// The host's own items, in its order: a message can only merge into one the host holds.
 	const hostQueue = (session?.executionQueue ?? []).filter((candidate) => candidate.hostQueued);
-	return { peerId: target.peerId, agentId: target.agentId, item, hostQueue };
+	return { ...target, item, hostQueue };
 }
-
-type HostQueueTarget = NonNullable<ReturnType<typeof hostQueuedItemTarget>>;
 
 /**
  * A host's answer as a caller that reports the outcome needs it (`maestro-cli queue`, a client's
@@ -424,7 +455,7 @@ export function removeQueuedItem(sessionId: string, itemId: string): boolean {
 	// A hosted agent's host queue: the host removes it, and its update takes the card away.
 	const hosted = hostQueuedItemTarget(sessionId, itemId);
 	if (hosted) {
-		void removeMirrorQueuedItem(hosted.peerId, hosted.agentId, itemId);
+		void removeMirrorQueuedItem(hosted.address ?? hosted.peerId, hosted.agentId, itemId);
 		return true;
 	}
 	let removed = false;
@@ -449,7 +480,9 @@ export function removeQueuedItem(sessionId: string, itemId: string): boolean {
 export async function removeQueuedItemSettled(sessionId: string, itemId: string): Promise<boolean> {
 	const hosted = hostQueuedItemTarget(sessionId, itemId);
 	if (hosted) {
-		return settledHostAnswer(removeMirrorQueuedItem(hosted.peerId, hosted.agentId, itemId));
+		return settledHostAnswer(
+			removeMirrorQueuedItem(hosted.address ?? hosted.peerId, hosted.agentId, itemId)
+		);
 	}
 	return removeQueuedItem(sessionId, itemId);
 }
@@ -495,7 +528,7 @@ function pauseOnHost(
 	next: (current: boolean) => boolean
 ): Promise<HostQueueAnswer> {
 	return setMirrorQueuedItemPaused(
-		hosted.peerId,
+		hosted.address ?? hosted.peerId,
 		hosted.agentId,
 		itemId,
 		next(hosted.item.paused === true)
@@ -588,7 +621,7 @@ function mergeOnHost(
 	if (!above) return null;
 	return {
 		targetId: above.id,
-		answer: mergeMirrorQueuedItem(hosted.peerId, hosted.agentId, itemId),
+		answer: mergeMirrorQueuedItem(hosted.address ?? hosted.peerId, hosted.agentId, itemId),
 	};
 }
 
@@ -603,7 +636,13 @@ function mergeOnHost(
  * @returns Whether the item was in the queue to change. A hosted agent's host item answers
  * `true` at once: the host edits it by the same rule, and its queue update redraws the card.
  */
-export function editQueuedItem(sessionId: string, itemId: string, edit: QueuedTurnEdit): boolean {
+export function editQueuedItem(
+	sessionId: string,
+	itemId: string,
+	edit: QueuedTurnEdit,
+	/** The person typed the edit, as opposed to a script. */
+	byPerson = false
+): boolean {
 	const hosted = hostQueuedItemTarget(sessionId, itemId);
 	if (hosted) {
 		void editOnHost(hosted, itemId, edit);
@@ -618,6 +657,7 @@ export function editQueuedItem(sessionId: string, itemId: string, edit: QueuedTu
 			text: edit.text,
 			images: edit.images ?? item.images ?? [],
 			turnSettings: edit.turnSettings ?? item.turnSettings ?? {},
+			byPerson,
 		};
 		const { crossAgent, slashCommand } = resolveQueuedItemEdit(s, itemId, patch);
 		return {
@@ -653,7 +693,12 @@ function editOnHost(
 	itemId: string,
 	edit: QueuedTurnEdit
 ): Promise<HostQueueAnswer> {
-	return editMirrorQueuedItem(hosted.peerId, hosted.agentId, itemId, hostQueuedEdit(edit));
+	return editMirrorQueuedItem(
+		hosted.address ?? hosted.peerId,
+		hosted.agentId,
+		itemId,
+		hostQueuedEdit(edit)
+	);
 }
 
 /**
@@ -695,7 +740,7 @@ export async function saveQueuedItemEdit(
 ): Promise<ModalSaveOutcome> {
 	const hosted = hostQueuedItemTarget(sessionId, itemId);
 	if (!hosted) {
-		return editQueuedItem(sessionId, itemId, edit)
+		return editQueuedItem(sessionId, itemId, edit, true)
 			? { saved: true }
 			: { saved: false, reason: QUEUED_EDIT_GONE_REASON };
 	}
@@ -706,7 +751,7 @@ export async function saveQueuedItemEdit(
 		return { saved: false, reason: QUEUED_EDIT_IMAGES_PENDING_REASON };
 	}
 	const hostEdit = hostQueuedEdit(edit);
-	const answer = await actOnMirroredAgentQuietly(hosted.peerId, hosted.agentId, {
+	const answer = await actOnMirroredAgentQuietly(hosted.address ?? hosted.peerId, hosted.agentId, {
 		kind: 'edit-queued',
 		itemId,
 		edit: imagesPending ? withoutEditImages(hostEdit) : hostEdit,
@@ -836,7 +881,13 @@ function moveOnHost(
 	const hostScoped = hosted.hostQueue.filter((item) => !tabId || item.tabId === tabId);
 	const hostToIndex = hostScoped.findIndex((item) => item.id === target.id);
 	if (hostToIndex === -1) return false;
-	return moveMirrorQueuedItem(hosted.peerId, hosted.agentId, moved.id, hostToIndex, tabId);
+	return moveMirrorQueuedItem(
+		hosted.address ?? hosted.peerId,
+		hosted.agentId,
+		moved.id,
+		hostToIndex,
+		tabId
+	);
 }
 
 /** Runs one dequeued item. The default goes through `agentStore.processQueuedItem`. */
@@ -882,7 +933,7 @@ export function sendQueuedItemNow(
 	// A hosted agent's host item runs on its host, which applies this same rule to its own tabs.
 	const hosted = hostQueuedItemTarget(sessionId, itemId);
 	if (hosted) {
-		void sendMirrorQueuedItemNow(hosted.peerId, hosted.agentId, itemId);
+		void sendMirrorQueuedItemNow(hosted.address ?? hosted.peerId, hosted.agentId, itemId);
 		return true;
 	}
 	// Without the dispatch deps nothing could run it: leave it for the queue.
@@ -918,9 +969,27 @@ export async function sendQueuedItemNowSettled(
 	if (!eligibility.canForce) return false;
 	const hosted = hostQueuedItemTarget(sessionId, itemId);
 	if (hosted) {
-		return settledHostAnswer(sendMirrorQueuedItemNow(hosted.peerId, hosted.agentId, itemId));
+		return settledHostAnswer(
+			sendMirrorQueuedItemNow(hosted.address ?? hosted.peerId, hosted.agentId, itemId)
+		);
 	}
-	return sendQueuedItemNow(sessionId, itemId);
+	if (!getDispatchDeps()) return false;
+	let completion: Promise<unknown> | undefined;
+	const started = sendQueuedItemNow(sessionId, itemId, (id, queued) => {
+		completion = dispatchThroughStore(id, queued);
+		return completion;
+	});
+	if (!started) return false;
+	// A dispatch can return the item to the queue for translation review or a
+	// failed spawn. Acknowledging removal before it settles reported a send
+	// that never reached the provider.
+	try {
+		if ((await completion) === false) return false;
+	} catch {
+		return false;
+	}
+	const current = selectSessionById(sessionId)(useSessionStore.getState());
+	return !!current && !current.executionQueue?.some((queued) => queued.id === itemId);
 }
 
 /**

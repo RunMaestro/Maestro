@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createIdleWatchdog } from '../../../main/utils/idle-watchdog';
+import { createAwakeClock } from '../../../shared/awakeClock';
 
 const IDLE_MS = 10 * 60 * 1000;
 const MAX_MS = 30 * 60 * 1000;
@@ -138,5 +139,71 @@ describe('createIdleWatchdog', () => {
 		}
 
 		expect(onIdle).not.toHaveBeenCalled();
+	});
+
+	// A Node timer keeps running while macOS sleeps, so a wall-clock budget fired on the wake
+	// and blamed the agent for the time the lid was shut. Here the wall clock jumps by the sleep
+	// while the timers run on through it, as they do on a Mac, and no heartbeat runs meanwhile.
+	describe('on an awake clock', () => {
+		let wall: number;
+		const awake = (ms: number) => {
+			for (let left = ms; left > 0; left -= 1000) {
+				wall += Math.min(1000, left);
+				vi.advanceTimersByTime(Math.min(1000, left));
+			}
+		};
+		const sleep = (ms: number) => {
+			wall += ms;
+			vi.advanceTimersByTime(ms);
+		};
+		const clockAt = () => createAwakeClock({ tickMs: 10_000, now: () => wall });
+
+		beforeEach(() => {
+			wall = 1_000_000;
+		});
+
+		it('does not count a sleep against the silence budget', () => {
+			const onIdle = vi.fn();
+			const clock = clockAt();
+			createIdleWatchdog({ idleMs: IDLE_MS, onIdle, clock });
+
+			awake(5 * 60 * 1000);
+			sleep(60 * 60 * 1000);
+			awake(4 * 60 * 1000);
+			expect(onIdle).not.toHaveBeenCalled();
+
+			awake(60 * 1000);
+			expect(onIdle).toHaveBeenCalledTimes(1);
+			clock.stop();
+		});
+
+		it('does not count a sleep against the ceiling', () => {
+			const onIdle = vi.fn();
+			const onMax = vi.fn();
+			const clock = clockAt();
+			const dog = createIdleWatchdog({ idleMs: IDLE_MS, maxMs: MAX_MS, onIdle, onMax, clock });
+
+			for (let i = 0; i < 5; i++) {
+				awake(5 * 60 * 1000);
+				dog.touch();
+				sleep(60 * 60 * 1000);
+			}
+			expect(onMax).not.toHaveBeenCalled();
+
+			awake(5 * 60 * 1000);
+			expect(onMax).toHaveBeenCalledTimes(1);
+			expect(onIdle).not.toHaveBeenCalled();
+			clock.stop();
+		});
+	});
+
+	it('leaves no timer behind once disarmed or fired', () => {
+		const dog = createIdleWatchdog({ idleMs: IDLE_MS, maxMs: MAX_MS, onIdle: vi.fn() });
+		dog.disarm();
+		expect(vi.getTimerCount()).toBe(0);
+
+		createIdleWatchdog({ idleMs: IDLE_MS, onIdle: vi.fn() });
+		vi.advanceTimersByTime(IDLE_MS);
+		expect(vi.getTimerCount()).toBe(0);
 	});
 });

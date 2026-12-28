@@ -27,6 +27,7 @@ import {
 	type TokenCoverage,
 } from '../../../shared/tokenUsage';
 import { canonicalJson } from '../../../shared/canonicalJson';
+import { CACHE_READ_INSIDE_INPUT_AGENTS, withCurrentPrices } from '../../../shared/modelUsage';
 import { usageCostUsd } from '../../../shared/maestro-lib/streaming/usage-totals';
 import type {
 	ProjectTokenUsage,
@@ -87,14 +88,6 @@ function sumModels(byModel: ModelTokenUsage[]): {
 		costEstimated,
 	};
 }
-
-/**
- * Agents whose transcripts count cached input tokens INSIDE `inputTokens`
- * (`cacheReadTokens` is a subset of it, not an addition). Their input is
- * reduced to the fresh part so every provider's token fields add up the same
- * way: `input + output + cacheRead + cacheCreation` counts each token once.
- */
-const CACHE_READ_INSIDE_INPUT = new Set(['codex']);
 
 /**
  * Rewrite one model bucket so its input is fresh tokens only. The cost was
@@ -178,7 +171,10 @@ export function toBreakdown(
 		byModel = [];
 	}
 
-	if (CACHE_READ_INSIDE_INPUT.has(agentType)) {
+	// Agents that count cached input INSIDE `inputTokens`: their input is reduced
+	// to the fresh part so every provider's token fields add up the same way
+	// (`input + output + cacheRead + cacheCreation` counts each token once).
+	if (CACHE_READ_INSIDE_INPUT_AGENTS.has(agentType)) {
 		byModel = byModel.map(withFreshInput);
 	}
 
@@ -481,6 +477,9 @@ export async function collectProjectBreakdowns(
 						breakdown = toBreakdown(agentType, info, accountKey);
 						deps.cache?.set(key, fingerprint, breakdown);
 					}
+					// A storage's and the dashboard's caches both serve the cost a
+					// transcript was priced at when it was parsed: price it at today's table.
+					breakdown = withCurrentPrices(breakdown);
 					own.push(breakdown);
 					// A conversation two projects both cover (a Codex rollout in a child folder of
 					// another project, an aliased folder) is counted once in the totals.

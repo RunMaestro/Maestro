@@ -3,7 +3,7 @@
  *
  * Tests:
  *   - handleRemoveQueueItem: removes item from queue, no-op for missing item, only affects target session
- *   - handleSwitchQueueSession: sets active session ID
+ *   - handleSwitchQueueSession: sets active session ID, reopens the queued item's tab when closed
  *   - handleReorderQueueItems: move item up, move item down, first to last, last to first, only affects target session, empty queue edge case
  *   - handleForceSendQueueItem: out-of-turn dispatch, busy-tab guard, forceParallel stamping, failure re-queue
  *   - handleSteerQueueItem: verdict handling (delivered drops, refused keeps, unknown pauses), stale-card and non-Claude guards
@@ -11,6 +11,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { resetStore } from '../../helpers/resetStores';
 import { renderHook, act, cleanup } from '@testing-library/react';
 import type { Session, QueuedItem } from '../../../renderer/types';
 
@@ -31,6 +32,8 @@ import { useQueueHandlers } from '../../../renderer/hooks/agent/useQueueHandlers
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
+import { createMockSession } from '../../helpers/mockSession';
+import { createMockAITab } from '../../helpers/mockTab';
 
 // ============================================================================
 // Helpers
@@ -48,60 +51,19 @@ function createQueuedItem(overrides: Partial<QueuedItem> = {}): QueuedItem {
 }
 
 function createSession(overrides: Partial<Session> = {}): Session {
-	return {
+	return createMockSession({
 		id: 'sess-1',
-		name: 'Test Session',
-		toolType: 'claude-code' as any,
-		state: 'idle',
-		cwd: '/test/project',
-		fullPath: '/test/project',
-		projectRoot: '/test/project',
-		isGitRepo: false,
-		aiLogs: [],
-		shellLogs: [],
-		workLog: [],
-		contextUsage: 0,
-		inputMode: 'ai',
-		aiPid: 0,
-		terminalPid: 0,
 		port: 3001,
-		isLive: false,
-		changedFiles: [],
-		fileTree: [],
-		fileExplorerExpanded: [],
-		fileExplorerScrollPos: 0,
 		fileTreeAutoRefreshInterval: 180,
 		shellCwd: '/test/project',
 		aiCommandHistory: [],
 		shellCommandHistory: [],
-		executionQueue: [],
-		activeTimeMs: 0,
-		aiTabs: [
-			{
-				id: 'tab-1',
-				agentSessionId: null,
-				name: null,
-				starred: false,
-				logs: [],
-				inputValue: '',
-				stagedImages: [],
-				createdAt: Date.now(),
-				state: 'idle',
-				saveToHistory: false,
-				showThinking: false,
-			},
-		],
+		aiTabs: [createMockAITab({ saveToHistory: false, showThinking: false })],
 		activeTabId: 'tab-1',
-		closedTabHistory: [],
-		filePreviewTabs: [],
-		activeFileTabId: null,
 		unifiedTabOrder: [{ type: 'ai' as const, id: 'tab-1' }],
-		unifiedClosedTabHistory: [],
 		autoRunFolderPath: '/test/project/.maestro/playbooks',
-		terminalTabs: [],
-		activeTerminalTabId: null,
 		...overrides,
-	} as Session;
+	});
 }
 
 // ============================================================================
@@ -115,11 +77,7 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	processQueuedItem.mockResolvedValue();
 
-	useSessionStore.setState({
-		sessions: [],
-		groups: [],
-		activeSessionId: '',
-	});
+	resetStore(useSessionStore);
 });
 
 afterEach(() => {
@@ -476,6 +434,86 @@ describe('useQueueHandlers', () => {
 			expect(useSessionStore.getState().activeSessionId).toBe('sess-1');
 			const updated = useSessionStore.getState().sessions[0];
 			expect(updated.activeTabId).toBe('tab-1'); // unchanged
+		});
+
+		describe('when the queued tab is closed', () => {
+			const switchTo = (session: Session, tabId: string) => {
+				useSessionStore.setState({ sessions: [session], activeSessionId: 'sess-1' });
+				const { result } = renderHook(() => useQueueHandlers({ processQueuedItem }));
+				act(() => result.current.handleSwitchQueueSession('sess-1', tabId));
+				return useSessionStore.getState().sessions[0];
+			};
+			const tab = (id: string, name: string | null = null) => ({
+				...createSession().aiTabs[0],
+				id,
+				name,
+			});
+			const held = (id: string, tabName?: string) =>
+				createQueuedItem({ id, tabId: 'closed', tabName, paused: true });
+
+			it('reopens a parked tab under its own id', () => {
+				const updated = switchTo(
+					createSession({
+						orphanedThinkingTabs: [tab('closed', 'Guardrail')],
+						executionQueue: [held('q1', 'Guardrail')],
+					}),
+					'closed'
+				);
+				expect(updated.activeTabId).toBe('closed');
+				expect(updated.aiTabs.map((t) => t.id)).toContain('closed');
+				expect(updated.unifiedTabOrder).toContainEqual({ type: 'ai', id: 'closed' });
+				expect(updated.orphanedThinkingTabs).toBeUndefined();
+				expect(updated.executionQueue[0].tabId).toBe('closed');
+			});
+
+			it('moves the items onto the new id when the tab comes back from closed history', () => {
+				const updated = switchTo(
+					createSession({
+						unifiedClosedTabHistory: [
+							{ type: 'ai', tab: tab('closed', 'Guardrail'), unifiedIndex: 1, closedAt: 1 },
+						],
+						executionQueue: [held('q1', 'Guardrail'), createQueuedItem({ id: 'q2' })],
+					}),
+					'closed'
+				);
+				expect(updated.activeTabId).not.toBe('tab-1');
+				expect(updated.executionQueue[0]).toMatchObject({
+					tabId: updated.activeTabId,
+					paused: true,
+				});
+				expect(updated.executionQueue[1].tabId).toBe('tab-1');
+			});
+
+			it('moves the items onto the one open tab with the recorded name', () => {
+				const updated = switchTo(
+					createSession({
+						aiTabs: [tab('tab-1'), tab('reopened', 'Guardrail')],
+						executionQueue: [held('q1', 'Guardrail')],
+					}),
+					'closed'
+				);
+				expect(updated.activeTabId).toBe('reopened');
+				expect(updated.executionQueue[0].tabId).toBe('reopened');
+				expect(updated.aiTabs).toHaveLength(2);
+			});
+
+			it('opens a tab for the message rather than guess between two namesakes', () => {
+				const updated = switchTo(
+					createSession({
+						aiTabs: [tab('a', 'Guardrail'), tab('b', 'Guardrail')],
+						executionQueue: [held('q1', 'Guardrail')],
+					}),
+					'closed'
+				);
+				expect(updated.activeTabId).toBe('closed');
+				expect(updated.aiTabs.find((t) => t.id === 'closed')?.name).toBe('Guardrail');
+				expect(updated.executionQueue[0].tabId).toBe('closed');
+			});
+
+			it('leaves the replacement unnamed when the recorded label was the "New" placeholder', () => {
+				const updated = switchTo(createSession({ executionQueue: [held('q1', 'New')] }), 'closed');
+				expect(updated.aiTabs.find((t) => t.id === 'closed')?.name).toBeNull();
+			});
 		});
 
 		it('only switches session when tabId is omitted', () => {

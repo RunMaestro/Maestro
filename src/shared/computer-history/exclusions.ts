@@ -293,8 +293,24 @@ const BUILT_IN_EXCLUSIONS: readonly BuiltInExclusion[] = [
 	{
 		label: 'Touch ID and password prompts',
 		category: 'system-auth',
-		names: ['coreautha', 'securityagent'],
-		ids: { macos: ['com.apple.localauthentication.uiagent', 'com.apple.securityagent'] },
+		names: ['coreautha', 'securityagent', 'securityagenthelper'],
+		ids: {
+			// SecurityAgentHelper draws the admin-password sheet; its id carries the arch suffix.
+			macos: [
+				'com.apple.localauthentication.uiagent',
+				'com.apple.securityagent',
+				'com.apple.securityagenthelper.arm64',
+				'com.apple.securityagenthelper.x86_64',
+			],
+		},
+	},
+	{
+		// The lock and login screen: it records nothing but a sign-in, which a
+		// digest then reports as a thread of work.
+		label: 'macOS lock and login screen',
+		category: 'system-auth',
+		names: ['loginwindow'],
+		ids: { macos: ['com.apple.loginwindow'] },
 	},
 	{
 		label: 'Windows sign-in and UAC prompts',
@@ -360,6 +376,15 @@ const ALL_BUILT_IN_IDS: ReadonlySet<string> = new Set(
 const ALL_BUILT_IN_NAMES: ReadonlySet<string> = new Set(
 	BUILT_IN_EXCLUSIONS.flatMap((e) => e.names ?? [])
 );
+
+/**
+ * Every built-in id and name on every platform, sorted: what a purge of the
+ * stored record covers. A list that gains an entry makes the purge due again
+ * (`isStoredRedactionDue` in reredact.ts, marker `purged-built-ins.json`).
+ */
+export function allBuiltInValues(): string[] {
+	return [...new Set([...ALL_BUILT_IN_IDS, ...ALL_BUILT_IN_NAMES])].sort();
+}
 
 /**
  * The ingest re-check, a platform-agnostic backstop behind the helper: the

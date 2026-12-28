@@ -9,6 +9,7 @@
  */
 
 import type { ProcessManager } from '../process-manager';
+import type { AgentError, TurnSettlement } from '../process-manager/types';
 import { getDispatchCallbackRegistry } from '../dispatch-callbacks';
 
 export function setupDispatchCallbackListener(processManager: ProcessManager): void {
@@ -25,7 +26,21 @@ export function setupDispatchCallbackListener(processManager: ProcessManager): v
 		getDispatchCallbackRegistry()?.noteData(sessionId, data);
 	});
 
-	processManager.on('exit', (sessionId: string, code: number) => {
-		getDispatchCallbackRegistry()?.noteExit(sessionId, code ?? null);
+	// Why the turn is about to end, for the failure the caller reads.
+	processManager.on('agent-error', (sessionId: string, error: AgentError) => {
+		getDispatchCallbackRegistry()?.noteError(sessionId, error.message);
 	});
+
+	// The settlement says what the exit code cannot: Claude Code exits 0 when it
+	// is stopped, and a provider error can end a turn with exit 0. By code alone
+	// both were reported as completed.
+	processManager.on(
+		'exit',
+		(sessionId: string, code: number, _signal?: number, settlement?: TurnSettlement) => {
+			getDispatchCallbackRegistry()?.noteExit(sessionId, code ?? null, {
+				turnFailed: settlement?.outcome === 'crashed',
+				stopped: settlement?.outcome === 'interrupted',
+			});
+		}
+	);
 }

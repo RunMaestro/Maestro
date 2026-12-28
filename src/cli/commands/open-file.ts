@@ -16,6 +16,10 @@
 // something already loaded, it lines up behind it and nothing is interrupted.
 // It never switches agents - the player is app-wide, so there is nowhere to go.
 //
+// `--heading` lands a markdown file on one of its headings, the same thing
+// clicking `[[Note#Heading]]` or `Note.md#heading` does. The heading is checked
+// against the file first, so a typo fails here instead of opening at the top.
+//
 // An http(s) URL instead of a path streams it in the media player: progressive
 // MP4 (H.264/AAC) and plain audio files over HTTP. It never becomes a tab and
 // never switches agents. The agent it is filed under is `--agent`, else the
@@ -23,7 +27,6 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { withMaestroClient } from '../services/maestro-client';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
 import {
 	getRemoteMediaName,
@@ -31,8 +34,9 @@ import {
 	isRemoteMediaUrl,
 	type MediaOpenMode,
 } from '../../shared/mediaTypes';
-import { resolveTargetAgent } from '../utils/owning-agent';
-import { exitIfMaestroNotRunning } from '../services/session-command';
+import { findHeadingLine, headingSlug } from '../../shared/markdownHeadings';
+import { resolveTargetAgentOrExit } from '../utils/owning-agent';
+import { failPlain, runDesktopCommand } from '../services/session-command';
 
 interface OpenFileOptions {
 	agent?: string;
@@ -42,6 +46,8 @@ interface OpenFileOptions {
 	focus?: boolean;
 	/** Add audio/video to the player's queue without starting playback. */
 	queue?: boolean;
+	/** Heading to land on: its text (`My Heading`) or its slug (`my-heading`). */
+	heading?: string;
 	json?: boolean;
 }
 
@@ -55,15 +61,19 @@ export async function openFile(filePath: string, options: OpenFileOptions): Prom
 	const target = remote ? resolveUrlTarget(filePath, options) : resolveTarget(filePath, options);
 
 	if (!remote && !fs.existsSync(target.absolutePath)) {
-		console.error(`Error: File not found: ${target.absolutePath}`);
-		process.exit(1);
+		return failPlain(`File not found: ${target.absolutePath}`);
 	}
 
 	if (options.queue && !remote && !isMediaFile(target.absolutePath)) {
-		const error = `--queue only applies to audio and video files: ${target.absolutePath}`;
-		if (options.json) console.log(JSON.stringify({ success: false, error }));
-		else console.error(`Error: ${error}`);
-		process.exit(1);
+		return failPlain(
+			`--queue only applies to audio and video files: ${target.absolutePath}`,
+			options.json
+		);
+	}
+	const heading = options.heading?.trim();
+	if (options.heading !== undefined) {
+		const error = headingError(heading ?? '', target.absolutePath, remote);
+		if (error) return failPlain(error, options.json);
 	}
 	const mediaMode: MediaOpenMode = options.queue ? 'queue' : 'play';
 	const displayName = remote
@@ -75,22 +85,20 @@ export async function openFile(filePath: string, options: OpenFileOptions): Prom
 	// there is no combination that has to be rejected.
 	const switchToAgent = options.switch !== false;
 
-	try {
-		const result = await withMaestroClient(async (client) => {
-			return client.sendCommand<{ type: string; success: boolean; error?: string }>(
-				{
-					type: 'open_file_tab',
-					sessionId: target.sessionId,
-					filePath: target.absolutePath,
-					background,
-					switchToAgent,
-					mediaMode,
-				},
-				'open_file_tab_result'
-			);
-		});
-
-		if (result.success) {
+	await runDesktopCommand({
+		payload: {
+			type: 'open_file_tab',
+			sessionId: target.sessionId,
+			filePath: target.absolutePath,
+			background,
+			switchToAgent,
+			mediaMode,
+			...(heading ? { heading } : {}),
+		},
+		responseType: 'open_file_tab_result',
+		json: options.json,
+		fallbackError: 'Failed to open file',
+		onSuccess: () => {
 			if (options.json)
 				console.log(
 					JSON.stringify({
@@ -100,25 +108,27 @@ export async function openFile(filePath: string, options: OpenFileOptions): Prom
 						background,
 						switchToAgent,
 						mediaMode,
+						...(heading ? { heading } : {}),
 					})
 				);
 			else if (mediaMode === 'queue')
 				console.log(`Queued ${displayName} in the media player (not playing)`);
 			else if (remote) console.log(`Streaming ${displayName} in the media player`);
 			else console.log(`Opened ${displayName} in Maestro${background ? ' (background tab)' : ''}`);
-		} else {
-			const error = result.error || 'Failed to open file';
-			if (options.json) console.log(JSON.stringify({ success: false, error }));
-			else console.error(`Error: ${error}`);
-			process.exit(1);
-		}
-	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: options.json });
-		const msg = error instanceof Error ? error.message : String(error);
-		if (options.json) console.log(JSON.stringify({ success: false, error: msg }));
-		else console.error(`Error: ${msg}`);
-		process.exit(1);
+		},
+	});
+}
+
+/** Why `--heading` cannot be honored for this target, or null when it can. */
+function headingError(heading: string, absolutePath: string, remote: boolean): string | null {
+	if (!heading) return '--heading needs the text or slug of a heading';
+	if (remote || !/\.mdx?$/i.test(absolutePath)) {
+		return `--heading only applies to markdown files: ${absolutePath}`;
 	}
+	const content = fs.readFileSync(absolutePath, 'utf-8');
+	return findHeadingLine(content, headingSlug(heading)) === null
+		? `No heading "${heading}" in ${absolutePath}`
+		: null;
 }
 
 /**
@@ -131,10 +141,9 @@ function resolveUrlTarget(url: string, options: OpenFileOptions): ResolvedTarget
 	try {
 		new URL(url);
 	} catch {
-		console.error(`Error: Not a valid URL: ${url}`);
-		process.exit(1);
+		failPlain(`Not a valid URL: ${url}`);
 	}
-	return { sessionId: resolveAgentOrExit(null, options), absolutePath: url };
+	return { sessionId: resolveTargetAgentOrExit(null, options.agent, 'opened'), absolutePath: url };
 }
 
 /**
@@ -149,20 +158,8 @@ function resolveTarget(filePath: string, options: OpenFileOptions): ResolvedTarg
 	const absolutePath = path.isAbsolute(filePath)
 		? path.resolve(filePath)
 		: path.resolve(process.cwd(), filePath);
-	return { sessionId: resolveAgentOrExit(absolutePath, options), absolutePath };
-}
-
-function resolveAgentOrExit(absolutePath: string | null, options: OpenFileOptions): string {
-	const resolved = resolveTargetAgent(absolutePath, options.agent);
-	if ('error' in resolved) {
-		console.error(`Error: ${resolved.error}`);
-		process.exit(1);
-	}
-	if (resolved.others.length > 0) {
-		const others = resolved.others.map((s) => s.name);
-		console.error(
-			`Note: ${resolved.others.length + 1} agents own this path; opened in ${resolved.agent.name}. Other candidates: ${others.join(', ')}. Use --agent to override.`
-		);
-	}
-	return resolved.agent.id;
+	return {
+		sessionId: resolveTargetAgentOrExit(absolutePath, options.agent, 'opened'),
+		absolutePath,
+	};
 }

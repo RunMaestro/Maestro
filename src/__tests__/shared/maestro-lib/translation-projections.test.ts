@@ -3,43 +3,91 @@ import { describe, it, expect } from 'vitest';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { generateUUID } from '../../../shared/uuid';
-import {
-	translationArtifact,
-	translationHash,
-} from '../../../shared/maestro-lib/translation/identity';
+import { translationArtifact } from '../../../shared/maestro-lib/translation/identity';
 import {
 	planResourceProjections,
 	assertTranslationTarget,
 } from '../../../shared/maestro-lib/translation/resource-projections';
-import {
-	bindTranslationKnowledge,
-	TRANSLATION_KNOWLEDGE_ENV_VAR,
-} from '../../../shared/maestro-lib/translation/knowledge-binding';
 import { buildAgentLaunchPlan } from '../../../shared/maestro-lib/launch/launch-plan';
+import { canCreateFileSymlink } from '../../helpers/symlink';
 
 describe('native project discovery and shared launch binding', () => {
-	it('rejects a file alias outside the selected root while permitting canonical aliases inside it', async () => {
-		const root = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-leaf-alias-'));
+	it('retains contradictory bodies as separate files and discloses the semantic limit', async () => {
+		const root = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-distinct-instructions-'));
 		try {
-			const project = path.join(root, 'project');
-			await fs.mkdir(project);
-			const external = path.join(root, 'external.md');
-			await fs.writeFile(external, 'unselected body');
-			await fs.writeFile(path.join(project, 'CLAUDE.md'), 'project instructions');
-			await fs.symlink(external, path.join(project, 'external-alias.md'));
-			await fs.symlink('CLAUDE.md', path.join(project, 'AGENTS.md'));
-			await expect(
-				assertTranslationTarget(path.join(project, 'external-alias.md'), project)
-			).rejects.toThrow('symlink');
-			await expect(
-				assertTranslationTarget(path.join(project, 'AGENTS.md'), project)
-			).resolves.toBeUndefined();
-			expect(await fs.readFile(external, 'utf8')).toBe('unselected body');
+			const resources = [
+				translationArtifact(
+					'instruction',
+					'/source/CLAUDE.md',
+					'CLAUDE.md',
+					Buffer.from('Always run tests.')
+				),
+				translationArtifact(
+					'instruction',
+					'/source/AGENTS.md',
+					'AGENTS.md',
+					Buffer.from('Never run tests.')
+				),
+			];
+			const destination = {
+				provider: 'codex' as const,
+				version: '0.163.0',
+				accountRoot: root,
+				projectRoot: root,
+			};
+			const planned = await planResourceProjections(resources, destination);
+			expect(planned.projections.map((p) => path.basename(p.path))).toEqual([
+				'CLAUDE.md',
+				'AGENTS.md',
+			]);
+			expect(planned.projections.map((p) => p.bytesBase64)).toEqual(
+				resources.map((a) => a.bytesBase64)
+			);
+			expect(planned.projections.every((p) => !p.symlinkTarget)).toBe(true);
+			expect(planned.limitations).toContainEqual(
+				expect.objectContaining({
+					code: 'instruction-semantics-unverified',
+					severity: 'warning',
+					message: expect.stringContaining('resolve contradictory instructions'),
+				})
+			);
+			// A later authored change at the same path still blocks.
+			// The warning cannot authorize overwrite.
+			await fs.writeFile(path.join(root, 'AGENTS.md'), 'Later authored rules.');
+			const conflict = await planResourceProjections(resources, destination);
+			expect(conflict.limitations).toContainEqual(
+				expect.objectContaining({ code: 'instruction-conflict', severity: 'block' })
+			);
+			expect(conflict.projections.some((p) => p.path === path.join(root, 'AGENTS.md'))).toBe(false);
+			expect(await fs.readFile(path.join(root, 'AGENTS.md'), 'utf8')).toBe('Later authored rules.');
 		} finally {
 			await fs.rm(root, { recursive: true, force: true });
 		}
 	});
+	it.skipIf(!canCreateFileSymlink)(
+		'rejects a file alias outside the selected root while permitting canonical aliases inside it',
+		async () => {
+			const root = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-leaf-alias-'));
+			try {
+				const project = path.join(root, 'project');
+				await fs.mkdir(project);
+				const external = path.join(root, 'external.md');
+				await fs.writeFile(external, 'unselected body');
+				await fs.writeFile(path.join(project, 'CLAUDE.md'), 'project instructions');
+				await fs.symlink(external, path.join(project, 'external-alias.md'));
+				await fs.symlink('CLAUDE.md', path.join(project, 'AGENTS.md'));
+				await expect(
+					assertTranslationTarget(path.join(project, 'external-alias.md'), project)
+				).rejects.toThrow('symlink');
+				await expect(
+					assertTranslationTarget(path.join(project, 'AGENTS.md'), project)
+				).resolves.toBeUndefined();
+				expect(await fs.readFile(external, 'utf8')).toBe('unselected body');
+			} finally {
+				await fs.rm(root, { recursive: true, force: true });
+			}
+		}
+	);
 	it('skips all assets of an incompatible skill and retains owner execute for portable assets', async () => {
 		const root = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-assets-'));
 		try {
@@ -141,7 +189,7 @@ describe('native project discovery and shared launch binding', () => {
 			const external = path.join(root, 'external');
 			await fs.mkdir(project);
 			await fs.mkdir(external);
-			await fs.symlink(external, path.join(project, '.agents'), 'dir');
+			await fs.symlink(external, path.join(project, '.agents'), 'junction');
 			const resource = translationArtifact(
 				'skill',
 				'/source/SKILL.md',
@@ -160,38 +208,40 @@ describe('native project discovery and shared launch binding', () => {
 			await fs.rm(root, { recursive: true, force: true });
 		}
 	});
-	it('delivers the selected knowledge on native resume through the shared launch path', async () => {
-		const root = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-launch-'));
-		try {
-			const directory = path.join(
-				root,
-				'.maestro/provider-knowledge',
-				translationHash('agent'),
-				generateUUID()
-			);
-			await fs.mkdir(directory, { recursive: true });
-			await fs.writeFile(
-				path.join(directory, 'knowledge-index.md'),
-				'Read memory/MEMORY.md and its linked topics.'
-			);
+	it('names the shared memory on a native resume, and never on a remote launch', () => {
+		const memoryDirectory = path.resolve('/account/projects/-project/memory');
+		const plan = (ssh: boolean) => {
 			const result = buildAgentLaunchPlan({
 				surface: 'cli',
-				agent: { id: 'claude-code' },
-				command: 'claude',
-				args: ['--resume', 'native'],
-				cwd: root,
+				agent: { id: 'codex' },
+				command: 'codex',
+				args: ['exec', 'resume', 'native'],
+				cwd: os.tmpdir(),
 				prompt: 'Recall the earlier fact.',
-				sessionCustomEnvVars: { [TRANSLATION_KNOWLEDGE_ENV_VAR]: directory },
+				projectKnowledge: { memoryDirectory },
+				...(ssh && {
+					sshRemoteConfig: { enabled: true, remoteId: 'host' },
+					sshStore: {
+						getSshRemotes: () => [
+							{
+								id: 'host',
+								name: 'host',
+								host: 'host.invalid',
+								port: 22,
+								username: 'me',
+								privateKeyPath: '',
+								enabled: true,
+							},
+						],
+					},
+				}),
 			});
-			expect(result.ok).toBe(true);
 			if (!result.ok) throw new Error(result.error);
-			expect(result.plan.args).toContain('--settings');
-			expect(result.plan.args.some((arg) => arg.includes('autoMemoryDirectory'))).toBe(true);
-			expect(result.plan.args.join(' ')).toContain('# User Request');
-			expect(result.plan.args.join(' ')).toContain('Read memory/MEMORY.md');
-			expect(() => bindTranslationKnowledge('prompt', '/unmanaged')).toThrow('Unsafe');
-		} finally {
-			await fs.rm(root, { recursive: true, force: true });
-		}
+			return JSON.stringify(result.plan);
+		};
+		expect(plan(false)).toContain(JSON.stringify(memoryDirectory).slice(1, -1));
+		expect(plan(false)).toContain('# User Request');
+		// The path is this machine's, so a host would look for a folder it does not have.
+		expect(plan(true)).not.toContain(JSON.stringify(memoryDirectory).slice(1, -1));
 	});
 });

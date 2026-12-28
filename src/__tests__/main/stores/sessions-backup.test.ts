@@ -6,10 +6,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import path from 'node:path';
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 vi.mock('../../../shared/maestro-lib/store/atomic-write', () => ({
 	atomicWriteJson: vi.fn().mockResolvedValue(undefined),
 }));

@@ -139,6 +139,7 @@ export function usePreparingPlanGeneration({
 					additionalDirectories: state.additionalDirectories,
 					claudeTokenSource: getClaudeTokenSourceFields(state),
 					harnessControlMode: state.harnessControlMode,
+					crewCompatible: Boolean(state.crewCompatible),
 				},
 				{
 					onStart: () => {
@@ -222,6 +223,7 @@ export function usePreparingPlanGeneration({
 		state.maestroPPath,
 		state.conversationHistory,
 		state.sessionSshRemoteConfig,
+		state.crewCompatible,
 	]);
 
 	const handleRetry = useCallback(() => {

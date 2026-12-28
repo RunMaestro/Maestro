@@ -5,7 +5,16 @@ import type { FileHandle } from 'fs/promises';
 import type { ReadStream } from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { forEachJsonlLine, readFirstJsonlLine } from '../../../main/utils/jsonl-stream';
+import zlib from 'zlib';
+import {
+	forEachJsonlLine,
+	readFirstJsonlLine,
+	readTranscriptText,
+	splitFileLines,
+	supportsZstdTranscripts,
+	transcriptFileStem,
+	uniqueTranscriptFiles,
+} from '../../../main/utils/jsonl-stream';
 
 describe('forEachJsonlLine', () => {
 	let dir: string;
@@ -175,5 +184,129 @@ describe('readFirstJsonlLine', () => {
 		await expect(readFirstJsonlLine(path.join(dir, 'missing.jsonl'))).rejects.toMatchObject({
 			code: 'ENOENT',
 		});
+	});
+});
+
+// Codex compresses old rollouts in place to `.jsonl.zst`.
+describe.skipIf(!supportsZstdTranscripts())('compressed transcripts (.jsonl.zst)', () => {
+	let dir: string;
+	const content = '{"a":1}\n\n{"b":"\u00e9t\u00e9"}\r\n{"c":3}';
+
+	beforeEach(async () => {
+		dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jsonl-zst-'));
+	});
+
+	afterEach(async () => {
+		await fs.rm(dir, { recursive: true, force: true });
+	});
+
+	async function packed(name = 'rollout.jsonl.zst'): Promise<string> {
+		const file = path.join(dir, name);
+		await fs.writeFile(file, zlib.zstdCompressSync(Buffer.from(content, 'utf-8')));
+		return file;
+	}
+
+	it('streams the same lines as the plain file', async () => {
+		const lines: string[] = [];
+		await forEachJsonlLine(await packed(), (line) => lines.push(line));
+		expect(lines).toEqual(['{"a":1}', '{"b":"\u00e9t\u00e9"}', '{"c":3}']);
+	});
+
+	it('reads the first line, within a byte bound of the decompressed text', async () => {
+		const file = await packed();
+		expect(await readFirstJsonlLine(file)).toBe('{"a":1}');
+		expect(await readFirstJsonlLine(file, { maxBytes: 64 })).toBe('{"a":1}');
+		expect(await readFirstJsonlLine(file, { maxBytes: 3 })).toBeNull();
+	});
+
+	it('reads the whole text', async () => {
+		expect(await readTranscriptText(await packed())).toBe(content);
+	});
+
+	it('rejects a file that is not zstd rather than yielding garbage', async () => {
+		const file = path.join(dir, 'broken.jsonl.zst');
+		await fs.writeFile(file, 'not zstd at all');
+		await expect(forEachJsonlLine(file, () => undefined)).rejects.toThrow();
+	});
+});
+
+describe('transcript file names', () => {
+	it('gives a rollout one stem before and after compression', () => {
+		expect(transcriptFileStem('rollout-x.jsonl')).toBe('rollout-x');
+		expect(transcriptFileStem('notes.txt')).toBeNull();
+		if (supportsZstdTranscripts())
+			expect(transcriptFileStem('rollout-x.jsonl.zst')).toBe('rollout-x');
+	});
+
+	it('lists one file per stem, the plain one while both exist', () => {
+		const names = ['b.jsonl.zst', 'a.jsonl', 'a.jsonl.zst', 'c.txt'];
+		expect(uniqueTranscriptFiles(names).sort()).toEqual(
+			supportsZstdTranscripts() ? ['a.jsonl', 'b.jsonl.zst'] : ['a.jsonl']
+		);
+	});
+});
+
+describe('splitFileLines', () => {
+	let dir: string;
+
+	beforeEach(async () => {
+		dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jsonl-split-'));
+	});
+
+	afterEach(async () => {
+		vi.restoreAllMocks();
+		await fs.rm(dir, { recursive: true, force: true });
+	});
+
+	async function segmentsOf(content: string): Promise<string[]> {
+		const file = path.join(dir, 'transcript.jsonl');
+		await fs.writeFile(file, content, 'utf-8');
+		const segments: string[] = [];
+		for await (const segment of splitFileLines(file)) segments.push(segment);
+		return segments;
+	}
+
+	it.each([
+		['a trailing newline', '{"a":1}\n{"b":2}\n'],
+		['no trailing newline', '{"a":1}\n{"b":2}'],
+		['blank and whitespace lines', '{"a":1}\n\n   \n{"b":2}\n'],
+		['CRLF line endings', '{"a":1}\r\n{"b":2}\r\n'],
+		['an empty file', ''],
+		['multi-byte characters', '{"t":"café \u{1F600}"}\n{"t":"中文"}\n'],
+	])('returns the same segments as split on %s', async (_label, content) => {
+		const segments = await segmentsOf(content);
+		expect(segments).toEqual(content.split('\n'));
+		expect(segments.join('\n')).toBe(content);
+	});
+
+	it('keeps a line that spans many read chunks whole', async () => {
+		const long = JSON.stringify({ blob: 'x'.repeat(300_000) });
+		const content = `{"a":1}\n${long}\n{"b":2}\n`;
+		expect(await segmentsOf(content)).toEqual(['{"a":1}', long, '{"b":2}', '']);
+	});
+
+	it('closes the file when the consumer stops early', async () => {
+		let handle: FileHandle | undefined;
+		const realOpen = fsp.open.bind(fsp);
+		vi.spyOn(fsp, 'open').mockImplementation(async (...args: Parameters<typeof fsp.open>) => {
+			handle = await realOpen(...args);
+			return handle;
+		});
+		const file = path.join(dir, 'early.jsonl');
+		await fs.writeFile(file, '{"a":1}\n{"b":2}\n', 'utf-8');
+		for await (const segment of splitFileLines(file)) {
+			expect(segment).toBe('{"a":1}');
+			break;
+		}
+		expect(handle?.fd).toBe(-1);
+	});
+
+	it('rejects for a missing file', async () => {
+		const iterate = async () => {
+			for await (const _ of splitFileLines(path.join(dir, 'missing.jsonl'))) {
+				// unreachable
+			}
+		};
+		await expect(iterate()).rejects.toMatchObject({ code: 'ENOENT' });
 	});
 });

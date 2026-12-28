@@ -51,7 +51,7 @@ function buildHarness(overrides: Partial<InteractiveReplayDeps<FakeSpawnConfig>>
 	const sampleUsage = vi.fn().mockResolvedValue(undefined);
 	const updateSessionInteractive = vi.fn();
 	const emitModeResolved = vi.fn();
-	const spawnReplay = vi.fn();
+	const spawnReplay = vi.fn(() => ({ success: true }));
 	const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn() };
 	const controller = createInteractiveReplayController<FakeSpawnConfig>({
 		emitter,
@@ -159,12 +159,11 @@ describe('createInteractiveReplayController', () => {
 			// The usage sample is fire-and-forget: it must NOT gate the replay spawn,
 			// because sampleUsage runs `maestro-p --status` (~30s) and awaiting it
 			// stalled the user's re-sent prompt long after the mode-switch banner.
-			// So update/emit/spawn run synchronously first; 'sample' settles last.
+			// A sample that never settles proves the spawn does not wait for it.
 			const callOrder: string[] = [];
+			const sampleUsage = vi.fn(() => new Promise<void>(() => {}));
 			const h = buildHarness({
-				sampleUsage: vi.fn(async () => {
-					callOrder.push('sample');
-				}),
+				sampleUsage,
 				updateSessionInteractive: vi.fn(() => {
 					callOrder.push('update');
 				}),
@@ -173,6 +172,7 @@ describe('createInteractiveReplayController', () => {
 				}),
 				spawnReplay: vi.fn(() => {
 					callOrder.push('spawn');
+					return { success: true };
 				}),
 			});
 			h.controller.registerInteractiveReplay('s1', buildContext());
@@ -180,7 +180,50 @@ describe('createInteractiveReplayController', () => {
 			h.emitter.emit('exit', 's1', LIMIT_EXIT_CODE);
 			await flushMicrotasks();
 
-			expect(callOrder).toEqual(['update', 'emit', 'spawn', 'sample']);
+			expect(sampleUsage).toHaveBeenCalledTimes(1);
+			expect(callOrder).toEqual(['update', 'emit', 'spawn']);
+		});
+
+		it('awaits an async buildApiSpawnConfig before spawning', async () => {
+			const h = buildHarness();
+			h.controller.registerInteractiveReplay(
+				's1',
+				buildContext({
+					buildApiSpawnConfig: async ({ prompt }) => ({ sessionId: 's1', prompt }),
+				})
+			);
+
+			h.emitter.emit('exit', 's1', LIMIT_EXIT_CODE);
+			await flushMicrotasks();
+
+			expect(h.spawnReplay).toHaveBeenCalledWith(
+				's1',
+				expect.objectContaining({ sessionId: 's1' })
+			);
+		});
+
+		it('reports the replay in flight until it has spawned', async () => {
+			let finishBuild!: (config: FakeSpawnConfig) => void;
+			const h = buildHarness();
+			h.controller.registerInteractiveReplay(
+				's1',
+				buildContext({
+					buildApiSpawnConfig: () =>
+						new Promise<FakeSpawnConfig>((resolve) => (finishBuild = resolve)),
+				})
+			);
+			expect(h.controller.replayInFlight('s1')).toBeNull();
+
+			h.emitter.emit('exit', 's1', LIMIT_EXIT_CODE);
+			const running = h.controller.replayInFlight('s1');
+			expect(running).not.toBeNull();
+			await flushMicrotasks();
+			expect(h.spawnReplay).not.toHaveBeenCalled();
+
+			finishBuild({ sessionId: 's1', prompt: 'p' });
+			await running;
+			expect(h.spawnReplay).toHaveBeenCalledTimes(1);
+			expect(h.controller.replayInFlight('s1')).toBeNull();
 		});
 
 		it('clears the registered context after the replay completes', async () => {
@@ -411,6 +454,47 @@ describe('createInteractiveReplayController', () => {
 				expect.stringContaining('buildApiSpawnConfig threw'),
 				expect.objectContaining({ sessionId: 's1' })
 			);
+		});
+	});
+
+	describe('spawnReplay outcome logging', () => {
+		const SPAWNED = expect.stringContaining('Replay spawned under API mode');
+
+		async function replayWith(spawnReplay: () => { success: boolean }) {
+			const h = buildHarness({ spawnReplay });
+			h.controller.registerInteractiveReplay('s1', buildContext());
+			h.emitter.emit('exit', 's1', LIMIT_EXIT_CODE);
+			await flushMicrotasks();
+			return h;
+		}
+
+		it('reports the replay as spawned when the spawn succeeds', async () => {
+			const h = await replayWith(() => ({ success: true }));
+			expect(h.logger.info).toHaveBeenCalledWith(
+				SPAWNED,
+				expect.objectContaining({ sessionId: 's1' })
+			);
+			expect(h.logger.warn).not.toHaveBeenCalled();
+		});
+
+		it('warns instead when the spawn is refused without throwing', async () => {
+			const h = await replayWith(() => ({ success: false }));
+			expect(h.logger.warn).toHaveBeenCalledWith(
+				expect.stringContaining('Replay spawn was refused'),
+				expect.objectContaining({ sessionId: 's1' })
+			);
+			expect(h.logger.info).not.toHaveBeenCalledWith(SPAWNED, expect.anything());
+		});
+
+		it('warns when the spawn throws', async () => {
+			const h = await replayWith(() => {
+				throw new Error('already running');
+			});
+			expect(h.logger.warn).toHaveBeenCalledWith(
+				expect.stringContaining('spawnReplay threw'),
+				expect.objectContaining({ error: 'already running' })
+			);
+			expect(h.logger.info).not.toHaveBeenCalledWith(SPAWNED, expect.anything());
 		});
 	});
 

@@ -13,7 +13,10 @@ import {
 	CANON_DOC,
 	INDEX_DOC,
 	INDEX_HEADING,
+	MAX_INDEX_DOC_CHARS,
 	MAX_INDEX_LINE,
+	SPILL_DOCS,
+	SPILL_HEADING,
 	verifyDocs,
 } from '../../../scripts/verify-docs-paths.mjs';
 
@@ -41,12 +44,29 @@ function indexDoc(lines: string[]): string {
 	].join('\n');
 }
 
+/** A domain guide whose spilled index section holds `lines`, then prose. */
+function spillDoc(lines: string[], prose = ''): string {
+	return [
+		'# A Guide',
+		'',
+		prose,
+		'',
+		`${SPILL_HEADING}: a domain`,
+		'',
+		'#### A group',
+		'',
+		...lines,
+		'',
+	].join('\n');
+}
+
 describe('verify-docs-paths', () => {
 	let sandbox: string;
 
 	beforeEach(() => {
 		sandbox = mkdtempSync(path.join(tmpdir(), 'verify-docs-paths-'));
 		plant(sandbox, 'src/shared/formatters.ts');
+		for (const doc of SPILL_DOCS) plant(sandbox, doc, spillDoc([]));
 	});
 
 	afterEach(() => {
@@ -70,6 +90,7 @@ describe('verify-docs-paths', () => {
 			checkedPaths: 2,
 			indexEntries: 1,
 			canonEntries: 1,
+			indexDocChars: expect.any(Number),
 		});
 	});
 
@@ -163,7 +184,7 @@ describe('verify-docs-paths', () => {
 
 		expect(verifyDocs(sandbox).findings).toEqual([
 			`INDEX: "Only in the index" has no full entry in ${CANON_DOC}`,
-			`INDEX: "Only in the canon" has no index line in ${INDEX_DOC}`,
+			`INDEX: "Only in the canon" has no index line in ${INDEX_DOC} or a spill guide`,
 		]);
 	});
 
@@ -189,6 +210,65 @@ describe('verify-docs-paths', () => {
 
 		expect(verifyDocs(sandbox).findings).toEqual([
 			`INDEX: "${INDEX_HEADING}" heading not found in ${INDEX_DOC}`,
+		]);
+	});
+
+	// The per-line cap never bounded the whole file: every new entry passed on
+	// its own while CLAUDE.md grew past the 150k characters Claude Code loads.
+	it('reports a CLAUDE.md over its size budget', () => {
+		write([INDEX_LINE], [CANON_LINE]);
+		const doc = indexDoc([INDEX_LINE]);
+		plant(sandbox, INDEX_DOC, doc + 'x'.repeat(MAX_INDEX_DOC_CHARS - doc.length + 1));
+
+		expect(verifyDocs(sandbox).findings).toEqual([
+			`SIZE: ${INDEX_DOC} is ${MAX_INDEX_DOC_CHARS + 1} chars (max ${MAX_INDEX_DOC_CHARS}). ` +
+				`Move one domain's index lines into its guide and add the guide to SPILL_DOCS.`,
+		]);
+	});
+
+	it('measures the size budget without the carriage returns of a CRLF checkout', () => {
+		write([INDEX_LINE], [CANON_LINE]);
+		const doc = indexDoc([INDEX_LINE]);
+		const atBudget = doc + 'x'.repeat(MAX_INDEX_DOC_CHARS - doc.length);
+		plant(sandbox, INDEX_DOC, atBudget.replace(/\n/g, '\r\n'));
+
+		const result = verifyDocs(sandbox);
+		expect(result.findings).toEqual([]);
+		expect(result.indexDocChars).toBe(MAX_INDEX_DOC_CHARS);
+	});
+
+	it('counts index lines a domain guide holds, and checks only that section', () => {
+		const spilled = '- **Spilled:** `c()` in `src/shared/formatters.ts`';
+		write([INDEX_LINE], [CANON_LINE, '- **Spilled:** `c()` in `src/shared/formatters.ts`. Why.']);
+		// A stale path in the guide's prose is history, not an index claim.
+		plant(sandbox, SPILL_DOCS[0], spillDoc([spilled], 'Once lived in `src/shared/old.ts`.'));
+
+		const result = verifyDocs(sandbox);
+		expect(result.findings).toEqual([]);
+		expect(result.indexEntries).toBe(2);
+	});
+
+	it('reports a title in both CLAUDE.md and a domain guide, and a bloated spilled line', () => {
+		const bloated = `${INDEX_LINE}. ${'Rationale that belongs next door. '.repeat(12)}`;
+		write([INDEX_LINE], [CANON_LINE]);
+		plant(sandbox, SPILL_DOCS[0], spillDoc([bloated]));
+
+		const { findings } = verifyDocs(sandbox);
+		expect(findings).toHaveLength(2);
+		expect(findings[0]).toContain(`Keep the symbols and path in ${SPILL_DOCS[0]}`);
+		expect(findings[1]).toBe(
+			`INDEX: "Format cost" is listed twice in ${INDEX_DOC} and ${SPILL_DOCS[0]}`
+		);
+	});
+
+	it('reports a domain guide that is missing or has lost its index section', () => {
+		write([INDEX_LINE], [CANON_LINE]);
+		plant(sandbox, SPILL_DOCS[0], '# A Guide\n');
+		rmSync(path.join(sandbox, SPILL_DOCS[1]));
+
+		expect(verifyDocs(sandbox).findings).toEqual([
+			`INDEX: "${SPILL_HEADING}: <domain>" heading not found in ${SPILL_DOCS[0]}`,
+			`INDEX: spill guide ${SPILL_DOCS[1]} does not exist`,
 		]);
 	});
 

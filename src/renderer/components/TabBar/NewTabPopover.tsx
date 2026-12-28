@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback, useLayoutEffect, memo } from 'react';
+import { useState, useRef, useCallback, useLayoutEffect, memo, type Ref } from 'react';
 import { createPortal } from 'react-dom';
 import { FileText, Globe, MessageSquare, Plus, Terminal, VenetianMask } from 'lucide-react';
 import { ShortcutHint } from '../ui/ShortcutHint';
@@ -30,6 +30,8 @@ interface NewTabPopoverProps {
 	terminalKeys: string[];
 	/** Whether the tab container is overflowing (makes the button sticky) */
 	isOverflowing: boolean;
+	/** The pinned wrapper around the button, for callers that measure what it covers. */
+	stickyRef?: Ref<HTMLDivElement>;
 }
 
 /**
@@ -49,6 +51,7 @@ export const NewTabPopover = memo(function NewTabPopover({
 	browserTabKeys,
 	terminalKeys,
 	isOverflowing,
+	stickyRef,
 }: NewTabPopoverProps) {
 	const [popoverPos, setPopoverPos] = useState<{ top: number; left: number } | null>(null);
 	const btnRef = useRef<HTMLButtonElement>(null);
@@ -132,12 +135,14 @@ export const NewTabPopover = memo(function NewTabPopover({
 			    reaches the bar's top edge (-mt-2 cancels the container's pt-2, pt-2
 			    keeps the button on the same baseline). */}
 			<div
+				ref={stickyRef}
 				className={`chrome-sheen flex items-center shrink-0 -mt-2 pt-2 pl-2 pr-2 self-stretch ${isOverflowing ? 'sticky right-0' : ''}`}
 				style={{ backgroundColor: theme.colors.bgSidebar, zIndex: 5 }}
 			>
 				<button
 					ref={btnRef}
 					onClick={handleClick}
+					aria-expanded={hasMenu ? popoverOpen : undefined}
 					{...popover.triggerHandlers}
 					className="flex items-center justify-center w-6 h-6 rounded hover:bg-white/10 transition-colors"
 					style={{ color: theme.colors.textDim }}
@@ -152,6 +157,7 @@ export const NewTabPopover = memo(function NewTabPopover({
 				createPortal(
 					<div
 						ref={popoverRef}
+						data-new-tab-menu
 						tabIndex={0}
 						className="fixed z-50 rounded-lg overflow-hidden outline-none"
 						style={{

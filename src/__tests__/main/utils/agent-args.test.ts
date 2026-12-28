@@ -11,6 +11,7 @@ import {
 	buildAdditionalDirArgs,
 	applyAgentConfigOverrides,
 	getContextWindowValue,
+	inheritedSpawnEnv,
 	placeResumeSelectorLast,
 	GrokModelEffortError,
 	grokLaunchArgsProblem,
@@ -28,15 +29,7 @@ import { logger as mockLogger } from '../../../main/utils/logger';
 import { setMaestroLibLogger } from '../../../shared/maestro-lib/host';
 import { noteEffortRejection, resetEffortRejections } from '../../../shared/effortRejection';
 import { readAntigravityModelEffortArgs } from '../../../shared/antigravityModels';
-
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
+import { isolateAgentEnv } from '../../helpers/agentEnvIsolation';
 
 /**
  * Helper to create a minimal AgentConfig for testing.
@@ -418,6 +411,37 @@ describe('buildAgentArgs', () => {
 		expect(result).not.toContain('--dangerously-skip-permissions');
 	});
 
+	it('claude-code read-only turns run in plan mode with the shell tools off', () => {
+		const claude = getAgentDefinition('claude-code')!;
+		const baseArgs = buildAgentArgs(claude as never, {
+			baseArgs: claude.args,
+			prompt: 'review this',
+			readOnlyMode: true,
+		});
+		// The user's own custom args are appended later and must not undo it.
+		const { args } = applyAgentConfigOverrides(claude, baseArgs, {
+			readOnlyMode: true,
+			sessionCustomArgs: '--allowedTools=Bash --disallowedTools=WebFetch',
+		});
+
+		expect(args).toEqual(expect.arrayContaining(['--permission-mode', 'plan']));
+		for (const tool of ['Bash', 'PowerShell', 'Monitor', 'WebFetch']) {
+			expect(args).toContain(`--disallowedTools=${tool}`);
+		}
+	});
+
+	it('claude-code keeps its shell tools in every other mode', () => {
+		const claude = getAgentDefinition('claude-code')!;
+		for (const permissionMode of ['full', 'standard', undefined] as const) {
+			const args = buildAgentArgs(claude as never, {
+				baseArgs: claude.args,
+				prompt: 'do the thing',
+				permissionMode,
+			});
+			expect(args.some((arg) => arg.startsWith('--disallowedTools'))).toBe(false);
+		}
+	});
+
 	it('deduplicates Codex bypass flag when batch and yolo args both include it', () => {
 		const agent = makeAgent({
 			batchModeArgs: ['--dangerously-bypass-approvals-and-sandbox', '--skip-git-repo-check'],
@@ -667,6 +691,41 @@ describe('buildAgentArgs', () => {
 		]);
 		const model = pi!.configOptions?.find((option) => option.key === 'model');
 		expect(model?.type === 'text' && model.argBuilder?.('gpt-5')).toEqual(['--model', 'gpt-5']);
+	});
+
+	it('keeps an OpenCode turn read-only over a pinned agent and a custom inline config', () => {
+		const opencode = AGENT_DEFINITIONS.find((agent) => agent.id === 'opencode')!;
+		const resolve = (readOnlyMode: boolean) =>
+			applyAgentConfigOverrides(
+				opencode,
+				buildAgentArgs(opencode, { baseArgs: [], prompt: 'hi', readOnlyMode }),
+				{
+					sessionCustomArgs: '--agent build',
+					sessionCustomEnvVars: { OPENCODE_CONFIG_CONTENT: '{"permission":"allow"}' },
+					readOnlyMode,
+				}
+			);
+
+		const readOnly = resolve(true);
+		expect(readOnly.args.join(' ')).toContain('--agent plan');
+		expect(readOnly.args).not.toContain('build');
+		expect(readOnly.effectiveCustomEnvVars).toMatchObject(opencode.readOnlyEnvOverrides!);
+
+		const ordinary = resolve(false);
+		expect(ordinary.args.join(' ')).toContain('--agent build');
+		expect(ordinary.effectiveCustomEnvVars?.OPENCODE_CONFIG_CONTENT).toBe('{"permission":"allow"}');
+	});
+
+	it('keeps a user --disabled-tools list next to the Droid read-only one', () => {
+		const droid = AGENT_DEFINITIONS.find((agent) => agent.id === 'factory-droid')!;
+		const { args } = applyAgentConfigOverrides(
+			droid,
+			buildAgentArgs(droid, { baseArgs: [], prompt: 'hi', readOnlyMode: true }),
+			{ sessionCustomArgs: '--disabled-tools WebSearch', readOnlyMode: true }
+		);
+		expect(args).toContain('--disabled-tools=Execute');
+		expect(args).toContain('WebSearch');
+		expect(args).not.toContain('--skip-permissions-unsafe');
 	});
 
 	it('builds Qwen read-only args with --approval-mode plan and never -y', () => {
@@ -1353,6 +1412,85 @@ describe('applyAgentConfigOverrides', () => {
 		});
 	});
 
+	describe('Codex Cyber access program (Daybreak)', () => {
+		const baseArgs = ['exec', '--json'];
+		const codex = () => getAgentDefinition('codex');
+		// What Codex gets with the program Off (its default config options included).
+		const off = () => applyAgentConfigOverrides(codex(), baseArgs, {}).args;
+
+		it('emits --cyber-access-program for the agent program', () => {
+			const { args } = applyAgentConfigOverrides(codex(), baseArgs, {
+				sessionCyberAccessProgram: 'daybreak_blue',
+			});
+			expect(args).toEqual([...off(), '--cyber-access-program', 'daybreak_blue']);
+		});
+
+		it('emits nothing when the program is Off', () => {
+			expect(off()).not.toContain('--cyber-access-program');
+			expect(
+				applyAgentConfigOverrides(codex(), baseArgs, { sessionCyberAccessProgram: '' }).args
+			).toEqual(off());
+		});
+
+		it('drops an unknown stored program instead of failing every turn', () => {
+			const { args } = applyAgentConfigOverrides(codex(), baseArgs, {
+				sessionCyberAccessProgram: 'daybreak_green',
+			});
+			expect(args).toEqual(off());
+		});
+
+		it('keeps the flag on a resumed turn (codex exec resume accepts it)', () => {
+			const agent = codex();
+			const built = buildAgentArgs(agent, {
+				baseArgs: [],
+				prompt: 'hi',
+				agentSessionId: 'thread-1',
+			});
+			const { args } = applyAgentConfigOverrides(agent, built, {
+				sessionCyberAccessProgram: 'daybreak_red',
+			});
+			// The resume selector stays last (`codex exec resume` takes fewer flags
+			// after it); the program rides ahead of it as an `exec` flag.
+			expect(args.slice(-4)).toEqual([
+				'--cyber-access-program',
+				'daybreak_red',
+				'resume',
+				'thread-1',
+			]);
+		});
+
+		it('emits Standard explicitly, overriding `daybreak = true` in config.toml', () => {
+			const { args } = applyAgentConfigOverrides(codex(), baseArgs, {
+				sessionCyberAccessProgram: 'standard',
+			});
+			expect(args).toEqual([...off(), '--cyber-access-program', 'standard']);
+		});
+
+		it('replaces a legacy --cyber-access-program left in custom args, never sending it twice', () => {
+			const { args } = applyAgentConfigOverrides(codex(), baseArgs, {
+				sessionCyberAccessProgram: 'daybreak_blue',
+				sessionCustomArgs: '--cyber-access-program daybreak_red --foo bar',
+			});
+			expect(args.filter((a) => a === '--cyber-access-program')).toHaveLength(1);
+			expect(args).not.toContain('daybreak_red');
+			expect(args).toEqual([...off(), '--foo', 'bar', '--cyber-access-program', 'daybreak_blue']);
+		});
+
+		it('leaves a legacy custom-args flag alone when the typed field is Off', () => {
+			const { args } = applyAgentConfigOverrides(codex(), baseArgs, {
+				sessionCustomArgs: '--cyber-access-program daybreak_blue',
+			});
+			expect(args).toEqual([...off(), '--cyber-access-program', 'daybreak_blue']);
+		});
+
+		it('ignores the program on a provider without the flag', () => {
+			const { args } = applyAgentConfigOverrides(getAgentDefinition('claude-code'), baseArgs, {
+				sessionCyberAccessProgram: 'daybreak_blue',
+			});
+			expect(args).not.toContain('--cyber-access-program');
+		});
+	});
+
 	it('processes configOptions with argBuilder', () => {
 		const agent = makeAgent({
 			configOptions: [
@@ -1804,6 +1942,82 @@ describe('applyAgentConfigOverrides', () => {
 
 	// -- readOnlyMode: read-only flags must not be overridable --
 	//
+	describe('env-gated args (Claude Code background tasks)', () => {
+		isolateAgentEnv();
+
+		const KEY = 'CLAUDE_CODE_DISABLE_BACKGROUND_TASKS';
+		const DENY = '--disallowedTools=Monitor';
+		const claude = () => getAgentDefinition('claude-code');
+
+		it('denies Monitor while the variable is on', () => {
+			const result = applyAgentConfigOverrides(claude(), ['--print'], {});
+			expect(result.args).toEqual(['--print', DENY]);
+			expect(result.effectiveCustomEnvVars?.[KEY]).toBe('1');
+		});
+
+		it.each(['0', 'false', ''])(
+			'drops the denial when the agent sets the variable to "%s"',
+			(v) => {
+				const result = applyAgentConfigOverrides(claude(), ['--print'], {
+					sessionCustomEnvVars: { [KEY]: v },
+				});
+				expect(result.args).toEqual(['--print']);
+				expect(result.effectiveCustomEnvVars?.[KEY]).toBe(v);
+			}
+		);
+
+		it('drops the denial for a provider-level 0', () => {
+			const result = applyAgentConfigOverrides(claude(), ['--print'], {
+				agentConfigValues: { customEnvVars: { [KEY]: '0' } },
+			});
+			expect(result.args).not.toContain(DENY);
+		});
+
+		it('lets an inherited 0 beat the agent default, in the env as well as the args', () => {
+			const result = applyAgentConfigOverrides(claude(), ['--print'], {
+				inheritedEnv: { [KEY]: '0' },
+			});
+			expect(result.args).not.toContain(DENY);
+			expect(result.effectiveCustomEnvVars?.[KEY]).toBe('0');
+		});
+
+		it("lets the agent's own value beat an inherited one", () => {
+			const result = applyAgentConfigOverrides(claude(), ['--print'], {
+				inheritedEnv: { [KEY]: '0' },
+				sessionCustomEnvVars: { [KEY]: '1' },
+			});
+			expect(result.args).toContain(DENY);
+		});
+
+		it('treats a blank inherited value as unset', () => {
+			const result = applyAgentConfigOverrides(claude(), ['--print'], {
+				inheritedEnv: { [KEY]: '' },
+			});
+			expect(result.args).toContain(DENY);
+		});
+
+		it("keeps the user's own --disallowedTools beside it", () => {
+			const { args } = applyAgentConfigOverrides(claude(), ['--print'], {
+				sessionCustomArgs: '--disallowedTools=WebSearch',
+			});
+			expect(args).toEqual(['--print', '--disallowedTools=WebSearch', DENY]);
+		});
+
+		it('emits nothing for an agent without gated args', () => {
+			const result = applyAgentConfigOverrides(getAgentDefinition('codex'), ['exec'], {});
+			expect(result.args).not.toContain(DENY);
+		});
+
+		it('never carries the local shell to an SSH remote, only the global vars', () => {
+			process.env[KEY] = '0';
+			expect(inheritedSpawnEnv({ remote: false })[KEY]).toBe('0');
+			expect(inheritedSpawnEnv({ remote: true })[KEY]).toBeUndefined();
+			expect(inheritedSpawnEnv({ remote: true, globalShellEnvVars: { [KEY]: '0' } })[KEY]).toBe(
+				'0'
+			);
+		});
+	});
+
 	// buildAgentArgs emits readOnlyArgs BEFORE these overrides are appended, so
 	// a repeat of the same flag would win on the CLI. OpenCode is the live case:
 	// plan mode is `--agent plan`, and a user selecting an OpenCode agent stores

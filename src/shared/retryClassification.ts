@@ -26,7 +26,8 @@
  * actually means the *context window* is full, which retrying can't fix).
  */
 
-import type { AgentErrorType } from './types';
+import type { AgentError, AgentErrorType } from './types';
+import { resilienceEnabled } from './agentConstants';
 import type { TurnTerminal } from './maestro-lib/streaming/turn-outcome';
 import { getErrorPatterns, matchErrorPattern, stripJsonEventLines } from './agentErrorPatterns';
 import { withoutFailureScreen } from './failureScreen';
@@ -34,10 +35,20 @@ import { withoutFailureScreen } from './failureScreen';
 /** Which backoff strategy applies to a retryable error. */
 export type RetryStrategy = 'availability' | 'token-exhaustion';
 
+/** How far a pending retry holds an agent's queue: only its own tab, or every tab. */
+export type RetryHoldScope = 'tab' | 'agent';
+
 /** Base delay for the availability backoff: first retry waits 30s. */
 export const AVAILABILITY_BASE_DELAY_MS = 30 * 1000;
 /** Ceiling for the availability backoff: once reached, retries repeat every 30m. */
 export const AVAILABILITY_MAX_DELAY_MS = 30 * 60 * 1000;
+/**
+ * Waits before the first resends of a turn that collided with another turn in
+ * the same provider session. The other turn is usually one that is just ending,
+ * so the first resend goes almost at once. Past the last step the collision is
+ * a long turn, and the availability backoff takes over.
+ */
+export const SESSION_COLLISION_STEPS_MS: readonly number[] = [2 * 1000, 5 * 1000, 15 * 1000];
 /**
  * The token-exhaustion poll cadence, written out rather than computed.
  *
@@ -90,7 +101,7 @@ const NON_RETRYABLE_TYPES: ReadonlySet<AgentErrorType> = new Set<AgentErrorType>
  * strategy rather than the fast backoff.
  */
 const TOKEN_EXHAUSTION_RE =
-	/usage[\s-]?limit|quota\b[^.]*\bexceeded|exceeded\b[^.]*\bquota|hit your.*limit|plan\s+limit|weekly\s+limit|5[\s-]?hour\s+limit|limit\s+reached|reached your.*limit|out of (?:credits|tokens)|insufficient.*(?:quota|credit|balance)|resets?\s+(?:at|on|in)\b/i;
+	/usage[\s-]?limit|quota\b[^.]*\bexceeded|quota\s+(?:reached|exhausted)|exceeded\b[^.]*\bquota|hit your.*limit|plan\s+limit|weekly\s+limit|5[\s-]?hour\s+limit|limit\s+reached|reached your.*limit|out of (?:credits|tokens)|insufficient.*(?:quota|credit|balance)|resets?\s+(?:at|on|in)\b/i;
 
 /**
  * Transient upstream availability / throttling phrasing. HTTP status codes use
@@ -286,6 +297,47 @@ function classifiableTexts(error: ClassifiableError): string[] {
 }
 
 /**
+ * maestro-p failure codes that mean Claude Code never started the turn on the
+ * machine that ran it: it did not reach its input prompt (`ready_timeout`), or
+ * it took the prompt and never began (`first_byte_timeout`). Both are retried
+ * on the availability backoff (the parser types them `network_error`), but they
+ * are not a provider wall: nothing reached the provider, and another tab of the
+ * same agent can be working fine. A startup modal maestro-p cannot answer makes
+ * them repeat on every attempt, so the outage card names them for what they are.
+ */
+const LOCAL_STARTUP_FAILURE_CODES: ReadonlySet<string> = new Set([
+	'ready_timeout',
+	'first_byte_timeout',
+]);
+
+/**
+ * The maestro-p failure code an error carries. Read from the failed `result`
+ * envelope the parser keeps on `parsedJson`, never from prose, so a curated
+ * rewrite of the message cannot change the answer.
+ */
+function maestroPFailureCode(error: Pick<ClassifiableError, 'parsedJson'>): string | undefined {
+	const json = error.parsedJson;
+	if (!json || typeof json !== 'object' || Array.isArray(json)) return undefined;
+	const obj = json as Record<string, unknown>;
+	return obj.type === 'result' && typeof obj.error === 'string' ? obj.error.trim() : undefined;
+}
+
+/** Whether this error is a local startup failure (see {@link LOCAL_STARTUP_FAILURE_CODES}). */
+export function isLocalStartupFailure(error: Pick<ClassifiableError, 'parsedJson'>): boolean {
+	const code = maestroPFailureCode(error);
+	return code !== undefined && LOCAL_STARTUP_FAILURE_CODES.has(code);
+}
+
+/**
+ * Whether this turn was stopped, before Claude acted on it, because another turn
+ * was writing the same provider session (`prompt_replaced`). Nothing is down:
+ * the message only has to wait for the other turn.
+ */
+export function isSessionCollision(error: Pick<ClassifiableError, 'parsedJson'>): boolean {
+	return maestroPFailureCode(error) === 'prompt_replaced';
+}
+
+/**
  * Decide which retry strategy (if any) applies to an error. Returns `null` when
  * the error should NOT be auto-retried (non-recoverable, needs human action, or
  * doesn't match a known transient pattern) - the caller then falls back to the
@@ -333,6 +385,56 @@ export function classifyRetryableError(error: ClassifiableError): RetryStrategy 
 	return null;
 }
 
+/** An agent's Agent Resilience switches, as its record holds them (absent reads as on). */
+export interface ResilienceSwitches {
+	retryOnAvailabilityErrors?: boolean;
+	retryOnTokenExhaustion?: boolean;
+}
+
+/** The retry that takes `error` over on this agent, or null when none does (its switch is off). */
+export function retryStrategyFor(
+	error: ClassifiableError,
+	agent: ResilienceSwitches
+): RetryStrategy | null {
+	const strategy = classifyRetryableError(error);
+	if (!strategy) return null;
+	const enabled =
+		strategy === 'availability' ? agent.retryOnAvailabilityErrors : agent.retryOnTokenExhaustion;
+	return resilienceEnabled(enabled) ? strategy : null;
+}
+
+/**
+ * A provider wall holds every tab of the agent: the next one would hit it too. A turn that never
+ * reached the provider (a startup failure, a session collision) holds only its own tab.
+ */
+export function retryHoldScopeFor(error: Pick<ClassifiableError, 'parsedJson'>): RetryHoldScope {
+	return isLocalStartupFailure(error) || isSessionCollision(error) ? 'tab' : 'agent';
+}
+
+/**
+ * A turn the wake-stall guard ended has already waited out its grace period,
+ * and the network is back by then, so the first resend goes almost at once
+ * rather than after the availability strategy's 30s opening delay. A resend
+ * that fails again falls back to the normal backoff.
+ */
+const SLEEP_INTERRUPTION_RETRY_DELAY_MS = 2 * 1000;
+
+/**
+ * When the resend after `error` goes, epoch ms. `attempt` is 0-indexed (0 = the first retry). The
+ * one schedule: the desktop's retry store and a headless host's queue both read it.
+ */
+export function nextRetryAt(
+	strategy: RetryStrategy,
+	error: ClassifiableError & Pick<AgentError, 'interruption'>,
+	attempt: number,
+	now: number
+): number {
+	if (error.interruption === 'system-sleep') return now + SLEEP_INTERRUPTION_RETRY_DELAY_MS;
+	if (isSessionCollision(error)) return now + sessionCollisionDelayMs(attempt);
+	if (strategy === 'availability') return now + availabilityDelayMs(attempt);
+	return now + tokenExhaustionDelayMs(attempt, tokenExhaustionResetAt(error, now), now);
+}
+
 /**
  * Delay before the next availability retry. `attempt` is 0-indexed (0 = the
  * first retry). Doubles from 30s and caps at 30m, after which every subsequent
@@ -347,10 +449,23 @@ export function availabilityDelayMs(attempt: number): number {
 }
 
 /**
+ * Delay before resending a turn that hit a session collision: the
+ * {@link SESSION_COLLISION_STEPS_MS} steps, then the availability backoff from
+ * its start. `attempt` is 0-indexed (0 = the first retry).
+ */
+export function sessionCollisionDelayMs(attempt: number): number {
+	const safeAttempt = Math.max(0, Math.floor(attempt));
+	return (
+		SESSION_COLLISION_STEPS_MS[safeAttempt] ??
+		availabilityDelayMs(safeAttempt - SESSION_COLLISION_STEPS_MS.length)
+	);
+}
+
+/**
  * Absolute epoch-ms timestamp to wait until for a token-exhaustion retry.
  *
  * Best-effort, in descending order of confidence: a structured retry/reset hint
- * on `parsedJson`, a `retry after N seconds/minutes` phrase, the legacy
+ * on `parsedJson`, a `retry after N seconds/minutes` or `Resets in 2h51m1s` phrase, the legacy
  * `usage limit reached|<epoch>` marker, then a wall-clock reset that names its
  * own IANA timezone ("resets 11:40am (America/Chicago)").
  *
@@ -549,7 +664,25 @@ function parseRetryAfterFromMessage(message: string, now: number): number | unde
 	const hours = /(?:retry after|try again in|wait)\s+(\d+)\s*(?:h|hr|hrs|hours?)\b/i.exec(message);
 	if (hours) return now + Number(hours[1]) * 60 * 60 * 1000;
 
-	return undefined;
+	return parseResetsInFromMessage(message, now);
+}
+
+const DURATION_UNIT_MS: Record<string, number> = {
+	d: 24 * 60 * 60 * 1000,
+	h: 60 * 60 * 1000,
+	m: 60 * 1000,
+	s: 1000,
+};
+
+/** Parse "Resets in 2h51m1s", as Antigravity says it. Zero left names no future reset. */
+function parseResetsInFromMessage(message: string, now: number): number | undefined {
+	const duration = /\bresets?\s+in\s+((?:\d+\s*[dhms]\s*)+)(?![a-z0-9])/i.exec(message)?.[1];
+	if (!duration) return undefined;
+	let total = 0;
+	for (const [, value, unit] of duration.matchAll(/(\d+)\s*([dhms])/gi)) {
+		total += Number(value) * DURATION_UNIT_MS[unit.toLowerCase()];
+	}
+	return total > 0 ? now + total : undefined;
 }
 
 /**

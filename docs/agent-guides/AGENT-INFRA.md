@@ -224,7 +224,7 @@ The `argBuilder` function converts the setting value to CLI arguments.
 
 - No `batchModePrefix` - `--print` is part of base `args`
 - resumeArgs: `(id) => ['--resume', id]`
-- readOnlyArgs: `['--permission-mode', 'plan']`
+- readOnlyArgs: `['--permission-mode', 'plan']` plus one `--disallowedTools=` each for `Bash`, `PowerShell` and `Monitor`
 - modelArgs: `(id) => ['--model', id]`
 
 **Codex** args: `[]` (interactive mode has no base args)
@@ -244,7 +244,7 @@ The `argBuilder` function converts the setting value to CLI arguments.
 - batchModePrefix: `['run']`
 - jsonOutputArgs: `['--format', 'json']`
 - resumeArgs: `(id) => ['--session', id]`
-- readOnlyArgs: `['--agent', 'plan']`
+- readOnlyArgs: `['--agent', 'plan']`, with `readOnlyEnvOverrides` denying that agent the shell, edits and subagents
 - modelArgs: `(id) => ['--model', id]`
 - imageArgs: `(path) => ['-f', path]`
 - Note: No `promptArgs` - prompt is positional. `noPromptSeparator` is NOT set on OpenCode (it uses the default `--` separator; see comment in definitions.ts)
@@ -255,7 +255,7 @@ The `argBuilder` function converts the setting value to CLI arguments.
 - batchModeArgs: `['--skip-permissions-unsafe']`
 - jsonOutputArgs: `['-o', 'stream-json']`
 - resumeArgs: `(id) => ['-s', id]`
-- readOnlyArgs: `[]` (exec is read-only by default)
+- readOnlyArgs: `['--disabled-tools=Execute']` (exec has no file-writing tools by default; this turns the shell off)
 - modelArgs: `(id) => ['-m', id]`
 - imageArgs: `(path) => ['-f', path]`
 - workingDirArgs: `(dir) => ['--cwd', dir]`
@@ -970,3 +970,26 @@ interface ProcessConfig {
 	rows?: number;
 }
 ```
+
+## Commonly-reimplemented functions: Codex and Antigravity
+
+These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.md`. They live here because `CLAUDE.md` is loaded into every session and has a size budget. The same rules apply: one line per entry, symbols and paths only, and the full entry under the same title in [CANONICAL-UTILITIES.md](CANONICAL-UTILITIES.md). `npm run docs:verify` checks these lines together with the `CLAUDE.md` index.
+
+#### Spawning and stopping agents (process, SSH, env, prompts)
+
+- **Project memory and files a switched agent's provider must be told about:** `buildProjectKnowledge()`, `bindProjectKnowledge()`, `projectKnowledgePrompt()` in `src/shared/maestro-lib/translation/knowledge-binding.ts`; `resolveProjectMemory()` in `src/shared/maestro-lib/translation/resources.ts`
+- **Args an env var switches on or off (Claude's `Monitor` denial), and the env a spawn inherits:** `envGatedArgs` on the agent definition, `applyAgentConfigOverrides()`, `gatedDefaultEnvVars()`, `inheritedSpawnEnv()` in `src/shared/maestro-lib/launch/agent-args.ts`
+- **Spawning an agent turn that keeps the computer awake until it exits:** `spawnTurn()`, `holdAwakeForTurn()` in `src/main/ipc/handlers/process/spawn-turn.ts`
+- **Saving an agent's resolved Claude mode (`claudeInteractive`) from a process id:** `writeClaudeInteractiveState()` in `src/main/ipc/handlers/process/persist-claude-interactive-mode.ts`; `agentIdFromProcessSessionId()` in `src/renderer/hooks/agent/internal/useOwnedSessionGate.ts`
+
+#### Providers, accounts, and auth
+
+- **Sending waiting startup retries once an account signs in:** `retryStartupOutagesNow()` in `src/renderer/stores/retryStore.ts`; `sharesProviderAccount()` in `src/renderer/stores/authOutageStore.ts`
+- **Discovering installed Codex skills:** `discoverCodexSkills()` in `src/main/agents/codex-skills.ts`
+- **Reading a Codex account's credentials off disk:** `readCodexAuth()`, `codexAuthHeaders()`, `extractEmailFromJwt()` in `src/main/agents/codex-auth.ts`
+- **Parsing a Codex assistant directive:** `parseCodexDirective()`, `findCodexDirectives()`, `KNOWN_CODEX_DIRECTIVES` in `src/shared/codexDirectives.ts`; U+E200 content references via `findCodexContentReferences()`, `KNOWN_CODEX_CONTENT_REFERENCES`
+- **Rendering a Codex `visualize` reference inline:** `loadCodexVisualization()`, `parseRenderPySources()`, `exportCodexVisualization()` in `src/main/codex-visualization.ts`, drawn by `CodexVisualizationFrame` in `src/renderer/components/Markdown/components/CodexVisualizationFrame.tsx`
+- **Acting on a clicked Codex followup chip:** `requestCodexFollowup()`, `resolveCodexFollowup()`, `codexDirectivesLiveForSource()` in `src/renderer/services/codexFollowup.ts`, drawn by `FollowupChip`
+- **Codex Cyber Access Program (Daybreak) and model compatibility:** `codexModelStatus()`, `filterModelsForCyberProgram()`, `describeHiddenCodexModels()`, `describeCodexModelIssue()`, `describeCodexModelReroute()` in `src/shared/codexCyberAccess.ts`, `readCodexAccountAccess()` in `src/main/agents/codex-model-access.ts`
+- **The Daybreak switch and per-model Daybreak support (every Codex model picker):** `describeCodexDaybreak()` in `src/shared/codexCyberAccess.ts`, `useCodexDaybreak()` in `src/renderer/hooks/agent/useCodexDaybreak.ts`, `pickTabModel()`, `setTabDaybreak()` in `src/renderer/services/codexDaybreak.ts`
+- **Antigravity models and per-model efforts:** `parseAntigravityModelList()`, `resolveAntigravitySelection()`, `resolveAntigravityModelEffortArgs()`, `readAntigravityModelEffortArgs()`, `antigravitySdkSelection()`, `parseAntigravityUnknownModel()` in `src/shared/antigravityModels.ts`

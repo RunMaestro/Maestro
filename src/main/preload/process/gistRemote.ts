@@ -1,4 +1,6 @@
 import { ipcRenderer } from 'electron';
+import { errorText } from '../../../shared/serializeError';
+import { subscribeIpcSyncFallback } from '../ipc-helpers';
 
 export function createGistRemoteApi() {
 	return {
@@ -16,32 +18,14 @@ export function createGistRemoteApi() {
 				agentSessionId: string | undefined,
 				responseChannel: string
 			) => void
-		): (() => void) => {
-			const handler = (
-				_: unknown,
-				sessionId: string,
-				description: string,
-				isPublic: boolean,
-				agentSessionId: string | undefined,
-				responseChannel: string
-			) => {
-				try {
-					callback(sessionId, description, isPublic, agentSessionId, responseChannel);
-				} catch (error) {
-					ipcRenderer.send(responseChannel, {
-						success: false,
-						error: error instanceof Error ? error.message : String(error),
-					});
-					throw error;
-				}
-			};
-			ipcRenderer.on('remote:createGist', handler);
-			return () => ipcRenderer.removeListener('remote:createGist', handler);
-		},
+		): (() => void) =>
+			subscribeIpcSyncFallback(
+				'remote:createGist',
+				(error) => ({ success: false, error: errorText(error) }),
+				callback
+			),
 
-		/**
-		 * Send response for remote create-gist
-		 */
+		/** Send response for remote create-gist */
 		sendRemoteCreateGistResponse: (
 			responseChannel: string,
 			result: { success: boolean; gistUrl?: string; error?: string }

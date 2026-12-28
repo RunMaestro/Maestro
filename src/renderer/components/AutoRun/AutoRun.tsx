@@ -49,15 +49,24 @@ import {
 } from './AutoRunDocumentSelector';
 import { AutoRunLightbox } from './AutoRunLightbox';
 import { AutoRunSearchBar } from './AutoRunSearchBar';
+import { SearchScrollMarkers } from '../ui/SearchScrollMarkers';
 import { AutoRunToolbar } from './AutoRunToolbar';
 import { AutoRunErrorBanner } from './AutoRunErrorBanner';
+import { AutoRunFolderSizeBanner } from './AutoRunFolderSizeBanner';
 import { AutoRunHumanStepBanner } from './AutoRunHumanStepBanner';
 import { AutoRunBottomPanel } from './AutoRunBottomPanel';
 import { NoFolderState, EmptyFolderState } from './AutoRunEmptyStates';
 import { useBatchStore } from '../../stores/batchStore';
+import { selectSessionById, useSessionStore } from '../../stores/sessionStore';
+import {
+	isPairedStationRemoteId,
+	isPairedStationSession,
+	PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+} from '../../../shared/executionTarget';
 import { useThoughtStreamStore, selectActivityCount } from '../../stores/thoughtStreamStore';
 import { AutoRunAttachmentsPanel } from './AutoRunAttachmentsPanel';
-import { useAutoRunUndo, useAutoRunImageHandling } from '../../hooks';
+import { useAutoRunUndo } from '../../hooks/batch/useAutoRunUndo';
+import { useAutoRunImageHandling } from '../../hooks/batch/useAutoRunImageHandling';
 import { useEditorTemplateAutocomplete } from '../../hooks/input/useEditorTemplateAutocomplete';
 import { MarkdownEditor, type MarkdownEditorHandle } from '../FilePreview/markdownEditor';
 import { TemplateAutocompleteDropdown } from '../TemplateAutocompleteDropdown';
@@ -66,31 +75,38 @@ import { FontScaleControl } from '../ui/FontScaleControl';
 import { useFontScale } from '../../hooks/ui/useFontScale';
 import { useSurfaceTypography } from '../../hooks/ui/useSurfaceTypography';
 import { PANE_FONT_SCALE_VAR } from '../../../shared/typography';
-import { findHumanOnlyTasks } from '../../hooks/batch/batchUtils';
+import {
+	countMarkdownTasks,
+	findHumanOnlyTasks,
+	uncheckAllTasks,
+} from '../../hooks/batch/batchUtils';
 import { toggleTaskCheckboxAtLine } from '../../utils/markdownTasks';
 import { isAutoRunRunDocument } from '../../utils/autoRunDraft';
 import { useAutoRunErrorPaused } from '../../hooks/batch/useAutoRunPause';
 import { useAutoRunContentSync } from '../../hooks/batch/useAutoRunContentSync';
 import { useAutoRunSearch } from '../../hooks/batch/useAutoRunSearch';
-import type { DataviewDocumentScope } from '../Markdown/components/DataviewDocumentContext';
+import {
+	useDataviewContentHash,
+	useDataviewEnabled,
+	type DataviewDocumentScope,
+} from '../Markdown/components/DataviewDocumentContext';
 import { DataviewDocumentProvider } from '../Markdown/components/DataviewDocumentProvider';
-import { useDataviewEnabled } from '../Markdown/components/dataviewSurface';
 import { normalizeWorktreePath } from '../../../shared/worktreePaths';
 import { joinPath } from '../../../shared/formatters';
 import { useAutoRunKeyboard } from '../../hooks/batch/useAutoRunKeyboard';
 import { useAutoRunMarkdown } from '../../hooks/batch/useAutoRunMarkdown';
 import { useAutoRunScrollSync } from '../../hooks/batch/useAutoRunScrollSync';
-import { Maximize2, Edit as EditIcon, Eye, Search, Brain } from 'lucide-react';
+import { Maximize2, Edit as EditIcon, Eye, Search, Brain, Folder, Square } from 'lucide-react';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
-import { logger } from '../../utils/logger';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
-import { notifyToast } from '../../stores/notificationStore';
+import { writeAutoRunDocument } from '../../services/autoRunDocumentWrite';
 import { useImageAnnotatorStore } from '../ImageAnnotator/imageAnnotatorStore';
 import {
 	MIRRORED_RUN_CONTROL_TITLE,
 	useIsMirroredBatchRun,
 } from '../../hooks/batch/useAutoRunStateMirror';
+import { STOP_BUTTON_TEXT_COLOR } from '../ui/StopTurnButton';
 
 // Inner implementation component
 const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInner(
@@ -143,6 +159,10 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 	ref
 ) {
 	const isAgentBusy = sessionState === 'busy' || sessionState === 'connecting';
+	const isPairedStation = useSessionStore((s) =>
+		isPairedStationSession(selectSessionById(sessionId)(s))
+	);
+	const isPairedUnavailable = isPairedStation || isPairedStationRemoteId(sshRemoteId);
 	const isAutoRunActive = batchRunState?.isRunning || false;
 	// Mirrored from another Maestro window - visible, but not steerable here.
 	const isMirroredRun = useIsMirroredBatchRun(sessionId);
@@ -220,6 +240,7 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 		externalSavedContent,
 		onExternalSavedContentChange,
 		diskWins: isLocked,
+		isPairedStation: isPairedUnavailable,
 	});
 
 	// Unchecked tasks that read as human-only steps. Auto Run would dispatch
@@ -233,6 +254,8 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 	const [resetTasksModalOpen, setResetTasksModalOpen] = useState(false);
 	const editorRef = useRef<MarkdownEditorHandle>(null);
 	const previewRef = useRef<HTMLDivElement>(null);
+	// The pane that scrolls the preview (and so carries its scrollbar).
+	const contentScrollRef = useRef<HTMLDivElement>(null);
 	const documentSelectorRef = useRef<AutoRunDocumentSelectorHandle>(null);
 
 	// Move the editor caret to a 0-indexed document line, switching to edit
@@ -271,11 +294,16 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 		goToNextMatchWithFlag,
 		goToPrevMatchWithFlag,
 		handleMatchRendered,
+		goToMatch,
+		matchesRevision,
+		markerScrollRef,
+		measureMatchPositions,
 	} = useAutoRunSearch({
 		localContent,
 		mode,
 		editorRef,
 		previewRef,
+		previewScrollRef: contentScrollRef,
 	});
 
 	// Refresh animation state for empty state button
@@ -284,6 +312,8 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 
 	// Scroll sync: switchMode, toggleMode, scroll position preservation
 	const { switchMode, toggleMode, handlePreviewScroll } = useAutoRunScrollSync({
+		sessionId,
+		selectedFile,
 		mode,
 		setMode,
 		editorRef,
@@ -333,41 +363,29 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 
 	// Reset completed tasks - converts all '- [x]' to '- [ ]'
 	const handleResetTasks = useCallback(async () => {
-		if (!folderPath || !selectedFile) return;
+		if (!folderPath || !selectedFile || isPairedUnavailable) return;
 
 		// Count how many completed tasks we're resetting
-		const completedRegex = /^[\s]*[-*]\s*\[x\]/gim;
-		const completedMatches = localContent.match(completedRegex) || [];
-		const resetCount = completedMatches.length;
+		const resetCount = countMarkdownTasks(localContent).checked;
 
 		// Push undo state before resetting
 		pushUndoState();
 
 		// Replace all completed checkboxes with unchecked ones
-		const uncheckAll = (text: string) => text.replace(/^([\s]*[-*]\s*)\[x\]/gim, '$1[ ]');
-		const resetContent = uncheckAll(localContent);
+		const resetContent = uncheckAllTasks(localContent);
 		setLocalContent(resetContent);
 		lastUndoSnapshotRef.current = resetContent;
 
 		// Auto-save the reset, applied to the SAVED text rather than the draft:
 		// persisting the draft would bake the user's unsaved edits into the file
 		// and leave Revert nothing to discard.
-		const resetSaved = uncheckAll(savedContent);
-		try {
-			await window.maestro.autorun.writeDoc(
-				folderPath,
-				selectedFile + '.md',
-				resetSaved,
-				sshRemoteId
-			);
-			setSavedContent(resetSaved);
+		const resetSaved = uncheckAllTasks(savedContent);
+		if (!(await writeAutoRunDocument(folderPath, selectedFile, resetSaved, sshRemoteId))) return;
+		setSavedContent(resetSaved);
 
-			// Show flash notification with the count of reset tasks
-			if (onShowFlash && resetCount > 0) {
-				onShowFlash(`${resetCount} task${resetCount !== 1 ? 's' : ''} reverted to incomplete`);
-			}
-		} catch (err) {
-			logger.error('Failed to save after reset:', undefined, err);
+		// Show flash notification with the count of reset tasks
+		if (onShowFlash && resetCount > 0) {
+			onShowFlash(`${resetCount} task${resetCount !== 1 ? 's' : ''} reverted to incomplete`);
 		}
 	}, [
 		folderPath,
@@ -379,6 +397,7 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 		pushUndoState,
 		lastUndoSnapshotRef,
 		sshRemoteId,
+		isPairedUnavailable,
 		onShowFlash,
 	]);
 
@@ -397,7 +416,7 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 	// edit mode. Resolves false when nothing was written, which reverts the box.
 	const handleToggleTask = useCallback(
 		async (line: number): Promise<boolean> => {
-			if (!folderPath || !selectedFile) return false;
+			if (!folderPath || !selectedFile || isPairedUnavailable) return false;
 
 			const result = toggleTaskCheckboxAtLine(localContentRef.current, line);
 			// No task marker on that line: the render is out of step with the
@@ -414,29 +433,20 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 			// longer discard them. Save commits both together.
 			if (hasUnsavedEdits) return true;
 
-			try {
-				await window.maestro.autorun.writeDoc(
-					folderPath,
-					selectedFile + '.md',
-					result.content,
-					sshRemoteId
-				);
-				setSavedContent(result.content);
-				return true;
-			} catch (err) {
-				logger.error('Failed to save toggled task:', undefined, err);
-				notifyToast({
-					color: 'red',
-					title: 'Could not save task',
-					message: err instanceof Error ? err.message : String(err),
-				});
-				return false;
-			}
+			const saved = await writeAutoRunDocument(
+				folderPath,
+				selectedFile,
+				result.content,
+				sshRemoteId
+			);
+			if (saved) setSavedContent(result.content);
+			return saved;
 		},
 		[
 			folderPath,
 			selectedFile,
 			sshRemoteId,
+			isPairedUnavailable,
 			setLocalContent,
 			setSavedContent,
 			pushUndoState,
@@ -471,6 +481,7 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 		pushUndoState,
 		lastUndoSnapshotRef,
 		sshRemoteId,
+		isPairedStation: isPairedUnavailable,
 	});
 
 	// Open the image annotator for an existing attachment; on save, overwrite the
@@ -487,11 +498,10 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 	);
 
 	// Helper function to count completed tasks (used by useImperativeHandle before taskCounts is defined)
-	const getCompletedTaskCountFromContent = useCallback(() => {
-		const completedRegex = /^[\s]*[-*]\s*\[x\]/gim;
-		const completedMatches = localContent.match(completedRegex) || [];
-		return completedMatches.length;
-	}, [localContent]);
+	const getCompletedTaskCountFromContent = useCallback(
+		() => countMarkdownTasks(localContent).checked,
+		[localContent]
+	);
 
 	// Expose methods to parent via ref
 	useImperativeHandle(
@@ -695,6 +705,7 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 	// to a playbook in this folder selects it, anything else opens as a project
 	// file. Null while the Encore Feature is off, so nothing of Dataview mounts.
 	const dataviewEnabled = useDataviewEnabled();
+	const dataviewContentHash = useDataviewContentHash(localContent, dataviewEnabled);
 	const dataviewScope = useMemo<DataviewDocumentScope | null>(() => {
 		if (!dataviewEnabled || !sessionId || !folderPath || !selectedFile) return null;
 		// A remote path keeps its backslashes; a local Windows path folds them.
@@ -714,6 +725,9 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 			},
 			// Locked documents belong to the running Auto Run, as above.
 			toggleOwnTask: isLocked ? undefined : handleToggleTask,
+			contentHash: dataviewContentHash,
+			// As this preview loads the document's own images from the web.
+			showRemoteImages: true,
 		};
 	}, [
 		dataviewEnabled,
@@ -725,6 +739,7 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 		onOpenProjectFile,
 		isLocked,
 		handleToggleTask,
+		dataviewContentHash,
 	]);
 
 	// Keep the document selector badge in sync with the bottom-panel counter.
@@ -734,6 +749,90 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 		if (!selectedFile || !savedContent) return;
 		useBatchStore.getState().updateTaskCount(selectedFile, taskCounts.completed, taskCounts.total);
 	}, [selectedFile, savedContent, taskCounts.completed, taskCounts.total]);
+
+	if (isPairedUnavailable) {
+		const completedTasks =
+			batchRunState?.completedTasksAcrossAllDocs ?? batchRunState?.completedTasks ?? 0;
+		const totalTasks = batchRunState?.totalTasksAcrossAllDocs ?? batchRunState?.totalTasks ?? 0;
+		const currentDoc =
+			batchRunState?.documents?.[batchRunState.currentDocumentIndex ?? 0] ?? undefined;
+		return (
+			<div
+				ref={containerRef}
+				className="autorun-panel h-full flex flex-col outline-none relative"
+				tabIndex={-1}
+				data-paired-station-unavailable="true"
+			>
+				{isErrorPaused && batchError && (
+					<AutoRunErrorBanner
+						theme={theme}
+						errorMessage={batchError.message}
+						errorDocumentName={errorDocumentName}
+						isRecoverable={batchError.recoverable || false}
+						isHumanGate={batchError.type === 'hitl_gate'}
+						onResumeAfterError={onResumeAfterError}
+						onAbortBatchOnError={onAbortBatchOnError}
+						disabledReason={isMirroredRun ? MIRRORED_RUN_CONTROL_TITLE : undefined}
+					/>
+				)}
+				{isAutoRunActive && batchRunState && (
+					<div
+						className="mx-3 mt-3 px-3 py-2.5 rounded border"
+						data-testid="paired-autorun-progress"
+						style={{
+							backgroundColor: theme.colors.bgActivity,
+							borderColor: isErrorPaused ? theme.colors.error : theme.colors.warning,
+						}}
+					>
+						<div className="flex items-center justify-between gap-2">
+							<span
+								className="text-xs font-bold uppercase"
+								style={{ color: theme.colors.textMain }}
+							>
+								{isStopping ? 'Stopping' : 'Auto Run Active'}
+							</span>
+							{onStopBatchRun && !isStopping && (
+								<button
+									onClick={() => onStopBatchRun(sessionId)}
+									className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium transition-colors hover:opacity-90"
+									style={{
+										backgroundColor: theme.colors.error,
+										color: STOP_BUTTON_TEXT_COLOR,
+									}}
+								>
+									<Square className="w-3 h-3 fill-current" />
+									Stop
+								</button>
+							)}
+						</div>
+						{batchRunState.goalMode ? (
+							<div className="mt-1.5 text-xs space-y-1" style={{ color: theme.colors.textDim }}>
+								{typeof batchRunState.goalProgress === 'number' && (
+									<div>Goal progress: {batchRunState.goalProgress}%</div>
+								)}
+								{batchRunState.goalRationale && <div>{batchRunState.goalRationale}</div>}
+							</div>
+						) : (
+							<div className="mt-1.5 text-xs space-y-1" style={{ color: theme.colors.textDim }}>
+								{totalTasks > 0 && (
+									<div>
+										Tasks: {completedTasks} / {totalTasks}
+									</div>
+								)}
+								{currentDoc && <div>Document: {currentDoc}</div>}
+							</div>
+						)}
+					</div>
+				)}
+				<div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-8 text-center">
+					<Folder className="w-8 h-8 opacity-30" style={{ color: theme.colors.textDim }} />
+					<div className="text-xs leading-relaxed" style={{ color: theme.colors.textDim }}>
+						{PAIRED_STATION_LOCAL_OP_UNAVAILABLE}
+					</div>
+				</div>
+			</div>
+		);
+	}
 
 	return (
 		<div
@@ -804,6 +903,9 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 				</div>
 			)}
 
+			{/* Folder-size warning - the folder holds more documents than one listing carries */}
+			{folderPath && <AutoRunFolderSizeBanner theme={theme} onChangeFolder={onOpenSetup} />}
+
 			{/* Error Banner (Phase 5.10) - shown when batch is paused due to agent error */}
 			{isErrorPaused && batchError && (
 				<AutoRunErrorBanner
@@ -844,6 +946,7 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 			{/* Content Area - only shown when folder is selected */}
 			{folderPath && (
 				<div
+					ref={contentScrollRef}
 					className="flex-1 min-h-0 overflow-y-auto mx-2 rounded-lg transition-colors"
 					style={{
 						backgroundColor: isDirty && !isLocked ? `${theme.colors.warning}08` : 'transparent',
@@ -991,6 +1094,20 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 						</div>
 					)}
 				</div>
+			)}
+
+			{/* Find hits as ticks on the document's scrollbar */}
+			{searchOpen && totalMatches > 0 && (
+				<SearchScrollMarkers
+					scrollRef={markerScrollRef}
+					matchCount={totalMatches}
+					currentIndex={currentMatchIndex}
+					revision={`${matchesRevision}:${mode}`}
+					measure={measureMatchPositions}
+					onSelect={goToMatch}
+					matchColor={theme.colors.warning}
+					currentColor={theme.colors.accent}
+				/>
 			)}
 
 			{/* Search Bar - between content and button bar */}
@@ -1152,6 +1269,7 @@ export const AutoRun = memo(AutoRunInner, (prevProps, nextProps) => {
 	return (
 		prevProps.content === nextProps.content &&
 		prevProps.sessionId === nextProps.sessionId &&
+		prevProps.sshRemoteId === nextProps.sshRemoteId &&
 		prevProps.mode === nextProps.mode &&
 		prevProps.theme === nextProps.theme &&
 		// Document state
@@ -1164,6 +1282,13 @@ export const AutoRun = memo(AutoRunInner, (prevProps, nextProps) => {
 		prevProps.batchRunState?.isStopping === nextProps.batchRunState?.isStopping &&
 		prevProps.batchRunState?.currentTaskIndex === nextProps.batchRunState?.currentTaskIndex &&
 		prevProps.batchRunState?.totalTasks === nextProps.batchRunState?.totalTasks &&
+		prevProps.batchRunState?.completedTasks === nextProps.batchRunState?.completedTasks &&
+		prevProps.batchRunState?.completedTasksAcrossAllDocs ===
+			nextProps.batchRunState?.completedTasksAcrossAllDocs &&
+		prevProps.batchRunState?.totalTasksAcrossAllDocs ===
+			nextProps.batchRunState?.totalTasksAcrossAllDocs &&
+		prevProps.batchRunState?.currentDocumentIndex ===
+			nextProps.batchRunState?.currentDocumentIndex &&
 		// Goal-Driven progress fields drive the bottom-panel goal readout
 		prevProps.batchRunState?.goalMode === nextProps.batchRunState?.goalMode &&
 		prevProps.batchRunState?.goalProgress === nextProps.batchRunState?.goalProgress &&

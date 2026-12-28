@@ -13,10 +13,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 let userData = '';
 
 vi.mock('electron', () => ({ app: { getPath: vi.fn(() => userData) } }));
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-vi.mock('../../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 
 import { HistoryManager } from '../../../../main/history-manager';
 import { createHistoryWriter } from '../../../../shared/maestro-lib/turns/history';
@@ -62,6 +58,25 @@ describe('createHistoryWriter', () => {
 		const manager = new HistoryManager();
 		expect(await manager.getEntries('a1')).toEqual([written]);
 	});
+
+	it.each(['writer', 'manager'] as const)(
+		'adds only the entries the agent does not have, oldest first, however often (%s)',
+		async (kind) => {
+			const manager = new HistoryManager();
+			const writer = createHistoryWriter({ paths: { historyDir } });
+			await writer.append('a1', entry('here', 1000));
+			const home = [entry('host-2', 3000), entry('host-1', 2000), entry('here', 1000)];
+			for (let trip = 0; trip < 2; trip++) {
+				if (kind === 'manager') await manager.importEntries('a1', home);
+				else expect(await writer.appendMissing('a1', home)).toMatchObject({ ok: true });
+			}
+			expect((await manager.getEntries('a1')).map((e) => e.id)).toEqual([
+				'host-2',
+				'host-1',
+				'here',
+			]);
+		}
+	);
 
 	it('is read by the library reader too, and appends in call order', async () => {
 		const writer = createHistoryWriter({ paths: { historyDir } });
@@ -209,9 +224,9 @@ describe('createHistoryWriter', () => {
 		});
 	});
 
-	// The History panel's Delete and Validate on a host: the same edits `HistoryManager.deleteEntry`
-	// and `updateEntry` make on a desktop, read back by the desktop's manager.
-	describe('remove and update', () => {
+	// The History panel's Delete on a host: the same edit `HistoryManager.deleteEntry` makes on a
+	// desktop, read back by the desktop's manager.
+	describe('remove', () => {
 		const file = () => path.join(historyDir, 'a1.jsonl');
 
 		it('deletes one entry and keeps the rest in file order', async () => {
@@ -225,31 +240,12 @@ describe('createHistoryWriter', () => {
 			expect((await manager.getEntries('a1')).map((e) => e.id)).toEqual(['e3', 'e1']);
 		});
 
-		it('marks one entry validated, and only that entry', async () => {
-			const writer = createHistoryWriter({ paths: { historyDir } });
-			await writer.append('a1', entry('e1', 1));
-			await writer.append('a1', entry('e2', 2));
-
-			expect(await writer.update('a1', 'e1', { validated: true })).toEqual({
-				ok: true,
-				changed: true,
-			});
-			const manager = new HistoryManager();
-			const entries = await manager.getEntries('a1');
-			expect(entries.find((e) => e.id === 'e1')?.validated).toBe(true);
-			expect(entries.find((e) => e.id === 'e2')?.validated).toBeUndefined();
-		});
-
 		it('answers changed: false and writes nothing for an id it does not hold', async () => {
 			const writer = createHistoryWriter({ paths: { historyDir } });
 			await writer.append('a1', entry('e1', 1));
 			const before = fs.readFileSync(file(), 'utf-8');
 
 			expect(await writer.remove('a1', 'ghost')).toEqual({ ok: true, changed: false });
-			expect(await writer.update('a1', 'ghost', { validated: true })).toEqual({
-				ok: true,
-				changed: false,
-			});
 			expect(await writer.remove('nobody', 'e1')).toEqual({ ok: true, changed: false });
 			expect(fs.readFileSync(file(), 'utf-8')).toBe(before);
 		});
@@ -280,15 +276,16 @@ describe('createHistoryWriter', () => {
 			const writer = createHistoryWriter({ paths: { historyDir } });
 			await writer.append('a1', entry('e1', 1));
 			await writer.append('a1', entry('e2', 2));
+			await writer.append('a1', entry('e3', 3));
 			void writer.remove('a1', 'e1');
-			void writer.update('a1', 'e2', { validated: true });
+			void writer.remove('a1', 'e3');
 			await writer.drain();
 			const lines = fs
 				.readFileSync(file(), 'utf-8')
 				.trim()
 				.split('\n')
 				.map((l) => JSON.parse(l));
-			expect(lines.map((line) => [line.id, line.validated])).toEqual([['e2', true]]);
+			expect(lines.map((line) => line.id)).toEqual(['e2']);
 			// Nothing in flight: it resolves at once.
 			await writer.drain();
 		});

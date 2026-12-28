@@ -11,10 +11,27 @@ import {
 
 const directories: string[] = [];
 afterEach(() => {
+	vi.useRealTimers();
 	vi.restoreAllMocks();
 	for (const directory of directories.splice(0))
 		fs.rmSync(directory, { recursive: true, force: true });
 });
+
+async function runWithFakeTimers<T>(fn: () => Promise<T>): Promise<T> {
+	vi.useFakeTimers();
+	try {
+		const settled = fn().then(
+			(value) => ({ ok: true as const, value }),
+			(error) => ({ ok: false as const, error })
+		);
+		await vi.runAllTimersAsync();
+		const result = await settled;
+		if (!result.ok) throw result.error;
+		return result.value;
+	} finally {
+		vi.useRealTimers();
+	}
+}
 
 describe('recall qualification configuration', () => {
 	it('defaults to the local model on the loopback interface', () => {
@@ -154,16 +171,18 @@ describe('recall qualification configuration', () => {
 			endpoint: 'https://api.nan.builders',
 		});
 		try {
-			const selections = await gate.selectRelevant('Which cipher?', [
-				{
-					memory: {
-						id: 'a',
-						text: 'The cipher is AES-256-GCM.',
-						rationale: '',
-						alternatives: [],
+			const selections = await runWithFakeTimers(() =>
+				gate.selectRelevant('Which cipher?', [
+					{
+						memory: {
+							id: 'a',
+							text: 'The cipher is AES-256-GCM.',
+							rationale: '',
+							alternatives: [],
+						},
 					},
-				},
-			]);
+				])
+			);
 			expect(selections).toEqual([{ id: 'a', relevance: 2 }]);
 			const chat = requests.find((request) => request.url.endsWith('/v1/chat/completions'));
 			expect(chat).toBeDefined();
@@ -207,16 +226,18 @@ describe('recall qualification configuration', () => {
 		});
 		gate.configure({ provider: 'hosted', model: 'qwen3.6', endpoint: 'https://api.nan.builders' });
 		try {
-			const selections = await gate.selectRelevant('Which cipher?', [
-				{
-					memory: {
-						id: 'a',
-						text: 'The cipher is AES-256-GCM.',
-						rationale: '',
-						alternatives: [],
+			const selections = await runWithFakeTimers(() =>
+				gate.selectRelevant('Which cipher?', [
+					{
+						memory: {
+							id: 'a',
+							text: 'The cipher is AES-256-GCM.',
+							rationale: '',
+							alternatives: [],
+						},
 					},
-				},
-			]);
+				])
+			);
 			expect(selections).toEqual([{ id: 'a', relevance: 2 }]);
 		} finally {
 			if (previous === undefined) delete process.env.NAN_API_KEY;
@@ -244,16 +265,18 @@ describe('recall qualification configuration', () => {
 		gate.configure({ provider: 'hosted', model: 'qwen3.6', endpoint: 'https://api.nan.builders' });
 		try {
 			await expect(
-				gate.selectRelevant('Which cipher?', [
-					{
-						memory: {
-							id: 'a',
-							text: 'The cipher is AES-256-GCM.',
-							rationale: '',
-							alternatives: [],
+				runWithFakeTimers(() =>
+					gate.selectRelevant('Which cipher?', [
+						{
+							memory: {
+								id: 'a',
+								text: 'The cipher is AES-256-GCM.',
+								rationale: '',
+								alternatives: [],
+							},
 						},
-					},
-				])
+					])
+				)
 			).rejects.toThrow('relation coverage');
 		} finally {
 			if (previous === undefined) delete process.env.NAN_API_KEY;
@@ -280,16 +303,18 @@ describe('recall qualification configuration', () => {
 		});
 		gate.configure({ provider: 'hosted', model: 'qwen3.6', endpoint: 'https://api.nan.builders' });
 		try {
-			await gate.selectRelevant('Which cipher?', [
-				{
-					memory: {
-						id: 'a',
-						text: 'The cipher is AES-256-GCM.',
-						rationale: '',
-						alternatives: [],
+			await runWithFakeTimers(() =>
+				gate.selectRelevant('Which cipher?', [
+					{
+						memory: {
+							id: 'a',
+							text: 'The cipher is AES-256-GCM.',
+							rationale: '',
+							alternatives: [],
+						},
 					},
-				},
-			]);
+				])
+			);
 			// Two calls for one qualification. The provider's measured ceiling is about
 			// 30 requests a minute, so the second call waits its turn.
 			expect(times).toHaveLength(2);
@@ -320,16 +345,18 @@ describe('recall qualification configuration', () => {
 		});
 		gate.configure({ provider: 'hosted', model: 'qwen3.6', endpoint: 'https://api.nan.builders' });
 		try {
-			const selections = await gate.selectRelevant('Which cipher?', [
-				{
-					memory: {
-						id: 'a',
-						text: 'The cipher is AES-256-GCM.',
-						rationale: '',
-						alternatives: [],
+			const selections = await runWithFakeTimers(() =>
+				gate.selectRelevant('Which cipher?', [
+					{
+						memory: {
+							id: 'a',
+							text: 'The cipher is AES-256-GCM.',
+							rationale: '',
+							alternatives: [],
+						},
 					},
-				},
-			]);
+				])
+			);
 			// The rate-limited call, its retry, and the relations call.
 			expect(call).toBe(3);
 			expect(selections).toEqual([{ id: 'a', relevance: 2 }]);
@@ -352,16 +379,18 @@ describe('recall qualification configuration', () => {
 		gate.configure({ provider: 'hosted', model: 'qwen3.6', endpoint: 'https://api.nan.builders' });
 		try {
 			await expect(
-				gate.selectRelevant('Which cipher?', [
-					{
-						memory: {
-							id: 'a',
-							text: 'The cipher is AES-256-GCM.',
-							rationale: '',
-							alternatives: [],
+				runWithFakeTimers(() =>
+					gate.selectRelevant('Which cipher?', [
+						{
+							memory: {
+								id: 'a',
+								text: 'The cipher is AES-256-GCM.',
+								rationale: '',
+								alternatives: [],
+							},
 						},
-					},
-				])
+					])
+				)
 			).rejects.toThrow(/HTTP 429/);
 			// The original call plus the bounded retries, then the gate gives up.
 			expect(call).toBe(4);
@@ -390,16 +419,18 @@ describe('recall qualification configuration', () => {
 		});
 		gate.configure({ provider: 'hosted', model: 'qwen3.6', endpoint: 'https://api.nan.builders' });
 		try {
-			await gate.selectRelevant('Which cipher?', [
-				{
-					memory: {
-						id: 'a',
-						text: 'The cipher is AES-256-GCM.',
-						rationale: '',
-						alternatives: [],
+			await runWithFakeTimers(() =>
+				gate.selectRelevant('Which cipher?', [
+					{
+						memory: {
+							id: 'a',
+							text: 'The cipher is AES-256-GCM.',
+							rationale: '',
+							alternatives: [],
+						},
 					},
-				},
-			]);
+				])
+			);
 			// A reasoning model would otherwise spend its budget thinking, which is
 			// slow and is not part of the judgement.
 			expect(bodies[0]).toContain('reasoning_effort');

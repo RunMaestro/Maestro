@@ -23,6 +23,7 @@ import { app } from 'electron';
 import { logger } from './utils/logger';
 import { captureException } from './utils/sentry';
 import { atomicWriteFile, createKeyedWriteQueue } from './utils/atomic-json-store';
+import { mapWithConcurrency } from './utils/concurrency';
 import { parseJsonWithBom, stripJsonBom } from '../shared/jsonUtils';
 import { corruptStorePath, parseStoreJson } from '../shared/maestro-lib/store/corrupt-store';
 import { HistoryEntry } from '../shared/types';
@@ -33,6 +34,7 @@ import {
 	MAX_ENTRIES_PER_SESSION,
 	resolveHistoryEntryLimit,
 	parseHistoryJsonl,
+	missingHistoryEntries,
 	serializeHistoryEntryLine,
 	trimHistoryEntriesToLimit,
 	MigrationMarker,
@@ -57,6 +59,59 @@ import {
  * which is invisible to readers because they trim on the way out.
  */
 const ROTATION_CHECK_APPENDS = 500;
+const HISTORY_READ_CONCURRENCY = 6;
+const MAX_CACHED_SESSIONS = 24;
+const MAX_CACHED_BYTES = 32 * 1024 * 1024;
+const MAX_PROJECT_PATH_INDEX_ENTRIES = 2048;
+
+interface FileStamp {
+	mtimeMs: number;
+	ctimeMs: number;
+	size: number;
+	ino: number;
+}
+
+interface CachedSessionHistory {
+	stamp: FileStamp;
+	bytes: number;
+	entries: HistoryEntry[];
+	/** False when the file ends in a torn line, which would swallow the next append. */
+	endsWithNewline: boolean;
+}
+
+interface IndexedSessionProject {
+	stamp: FileStamp;
+	projectPath: string | null;
+}
+
+function sameFileStamp(a: FileStamp, b: FileStamp): boolean {
+	return a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs && a.size === b.size && a.ino === b.ino;
+}
+
+async function statIfSupported(filePath: string): Promise<FileStamp | 'ENOENT' | null> {
+	let statFn: typeof fsp.stat | undefined;
+	try {
+		statFn = fsp.stat;
+	} catch {
+		return null;
+	}
+	if (typeof statFn !== 'function') return null;
+	try {
+		const stat = await statFn(filePath);
+		if (!stat || typeof stat.mtimeMs !== 'number' || typeof stat.size !== 'number') {
+			return null;
+		}
+		return {
+			mtimeMs: stat.mtimeMs,
+			ctimeMs: typeof stat.ctimeMs === 'number' ? stat.ctimeMs : stat.mtimeMs,
+			size: stat.size,
+			ino: typeof stat.ino === 'number' ? stat.ino : 0,
+		};
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'ENOENT';
+		throw error;
+	}
+}
 
 const LOG_CONTEXT = '[HistoryManager]';
 
@@ -136,6 +191,13 @@ export class HistoryManager {
 	 * rotation check, and persisting it would reintroduce a per-append write.
 	 */
 	private appendsSinceRotationCheck = new Map<string, number>();
+	/** Stat-validated bounded LRU cache of normalized newest-first entries per session. */
+	private sessionCache = new Map<string, CachedSessionHistory>();
+	private sessionCacheBytes = 0;
+	/** Bounded LRU index from sessionId to its projectPath (derived from newest valid entry). */
+	private projectPathIndex = new Map<string, IndexedSessionProject>();
+	private initPromise: Promise<void> | null = null;
+	private initialized = false;
 
 	constructor() {
 		this.configDir = app.getPath('userData');
@@ -168,25 +230,71 @@ export class HistoryManager {
 	}
 
 	/**
-	 * Initialize history manager - create directory and run migration if needed
+	 * Initialize history manager - create directory and run migration if needed.
+	 * Deduplicates concurrent calls and lets read/write operations await an
+	 * in-flight initialization without blocking window creation.
 	 */
 	async initialize(): Promise<void> {
-		// Ensure history directory exists
-		await fsp.mkdir(this.historyDir, { recursive: true });
-		logger.debug('Created history directory', LOG_CONTEXT);
+		if (this.initialized) return;
+		if (this.initPromise) return this.initPromise;
 
-		// Check if migration is needed
-		const migrationState = await this.checkMigrationState();
-		if (migrationState === 'migrate') {
-			await this.migrateFromLegacy();
-		} else if (migrationState === 'nothing') {
-			// A fresh data directory has nothing to migrate, but the marker is also
-			// how maestro-cli picks a format (`hasMigrated` in cli/services/storage.ts).
-			// Without it the CLI wrote send, run-doc, and playbook History to the
-			// legacy file, which this app never reads, and the next launch's
-			// migration then replaced the agents' per-session files with those
-			// entries. Writing it here puts both on the per-session format.
-			await this.writeMigrationMarker(0, 0);
+		let completed = false;
+		const run = (async () => {
+			// Ensure history directory exists
+			await fsp.mkdir(this.historyDir, { recursive: true });
+			logger.debug('Created history directory', LOG_CONTEXT);
+
+			// Check if migration is needed
+			const migrationState = await this.checkMigrationState();
+			if (migrationState === 'migrate') {
+				await this.migrateFromLegacy();
+				completed = true;
+			} else if (migrationState === 'nothing') {
+				// A fresh data directory has nothing to migrate, but the marker is also
+				// how maestro-cli picks a format (`hasMigrated` in cli/services/storage.ts).
+				// Without it the CLI wrote send, run-doc, and playbook History to the
+				// legacy file, which this app never reads, and the next launch's
+				// migration then replaced the agents' per-session files with those
+				// entries. Writing it here puts both on the per-session format.
+				await this.writeMigrationMarker(0, 0);
+				completed = true;
+			} else if (migrationState === 'already-migrated') {
+				completed = true;
+			}
+			if (completed) {
+				this.initialized = true;
+			}
+		})();
+
+		this.initPromise = run;
+		try {
+			await run;
+			if (!completed && this.initPromise === run) {
+				// 'read-failed': leave uninitialized so a subsequent initialize() retries
+				// once the transient I/O error clears.
+				this.initPromise = null;
+			}
+		} catch (error) {
+			if (this.initPromise === run) {
+				this.initPromise = null;
+			}
+			throw error;
+		}
+	}
+
+	/**
+	 * Wait for an in-flight startup initialize() (including legacy migration) to
+	 * settle before reading or mutating session history files. No-op when
+	 * initialize() has already completed or was never started (e.g. unit tests
+	 * operating on an already-prepared directory).
+	 */
+	private async waitForInitialization(): Promise<void> {
+		if (this.initialized || !this.initPromise) return;
+		try {
+			await this.initPromise;
+		} catch {
+			// Initialization error is already logged by initialize(); allow fallback
+			// operations to proceed rather than permanently hanging every IPC call.
 		}
 	}
 
@@ -318,9 +426,10 @@ export class HistoryManager {
 			}
 
 			// Write per-session files in parallel - independent writes to
-			// distinct paths.
-			const writes = Array.from(entriesBySession.entries()).map(
-				async ([sessionId, sessionEntries]) => {
+			// distinct paths, each serialized through the per-session write queue
+			// so concurrent appends can never be overwritten by a stale snapshot.
+			const writes = Array.from(entriesBySession.entries()).map(([sessionId, sessionEntries]) =>
+				this.writeQueue.enqueue(sessionId, async () => {
 					// A per-session file can already exist: the desktop writes that
 					// format whether or not this marker does, so a data directory
 					// that never had one held the app's own entries there while the
@@ -338,7 +447,7 @@ export class HistoryManager {
 						`Migrated ${sessionEntries.length} entries for session ${sessionId}`,
 						LOG_CONTEXT
 					);
-				}
+				})
 			);
 			await Promise.all(writes);
 			const sessionsMigrated = entriesBySession.size;
@@ -431,11 +540,13 @@ export class HistoryManager {
 	}
 
 	/**
-	 * Read a session's history in FILE order (oldest first). Migrates a legacy
-	 * `.json` session on first touch. Internal: callers that face the rest of
-	 * the app want newest-first, which is what `getEntries` returns.
+	 * Read a session's history in FILE order (oldest first), reporting whether
+	 * the JSONL file itself was read without error so callers never cache a
+	 * fallback empty array from a transient read failure.
 	 */
-	private async readEntriesInFileOrder(sessionId: string): Promise<HistoryEntry[]> {
+	private async readEntriesInFileOrderWithStatus(
+		sessionId: string
+	): Promise<{ entries: HistoryEntry[]; cacheable: boolean; endsWithNewline: boolean }> {
 		const filePath = this.getSessionFilePath(sessionId);
 		let raw: string;
 		try {
@@ -445,19 +556,23 @@ export class HistoryManager {
 			if (code !== 'ENOENT') {
 				logger.warn(`Failed to read history for session ${sessionId}: ${error}`, LOG_CONTEXT);
 				captureException(error, { operation: 'history:read', sessionId });
-				return [];
+				return { entries: [], cacheable: false, endsWithNewline: false };
 			}
 			// No JSONL file yet: this is either a brand-new session or one that
 			// still has a legacy `.json` to migrate.
 			try {
-				return (await this.migrateSessionToJsonl(sessionId)) ?? [];
+				return {
+					entries: (await this.migrateSessionToJsonl(sessionId)) ?? [],
+					cacheable: false,
+					endsWithNewline: false,
+				};
 			} catch (migrateError) {
 				logger.warn(
 					`Failed to migrate history for session ${sessionId}: ${migrateError}`,
 					LOG_CONTEXT
 				);
 				captureException(migrateError, { operation: 'history:migrateJsonl', sessionId });
-				return [];
+				return { entries: [], cacheable: false, endsWithNewline: false };
 			}
 		}
 
@@ -478,7 +593,154 @@ export class HistoryManager {
 				);
 			}
 		}
+		return { entries, cacheable: true, endsWithNewline: raw === '' || raw.endsWith('\n') };
+	}
+
+	/**
+	 * Read a session's history in FILE order (oldest first). Migrates a legacy
+	 * `.json` session on first touch. Internal: callers that face the rest of
+	 * the app want newest-first, which is what `getEntries` returns.
+	 */
+	private async readEntriesInFileOrder(sessionId: string): Promise<HistoryEntry[]> {
+		const { entries } = await this.readEntriesInFileOrderWithStatus(sessionId);
 		return entries;
+	}
+
+	private invalidateSessionCache(sessionId: string): void {
+		const existing = this.sessionCache.get(sessionId);
+		if (existing) {
+			this.sessionCacheBytes -= existing.bytes;
+			this.sessionCache.delete(sessionId);
+		}
+		this.projectPathIndex.delete(sessionId);
+	}
+
+	private setSessionCache(
+		sessionId: string,
+		stamp: FileStamp,
+		bytes: number,
+		entries: HistoryEntry[],
+		endsWithNewline: boolean
+	): void {
+		const prev = this.sessionCache.get(sessionId);
+		if (prev) {
+			this.sessionCacheBytes -= prev.bytes;
+			this.sessionCache.delete(sessionId);
+		}
+		if (bytes > MAX_CACHED_BYTES) {
+			return;
+		}
+		this.sessionCache.set(sessionId, { stamp, bytes, entries, endsWithNewline });
+		this.sessionCacheBytes += bytes;
+		while (
+			this.sessionCache.size > MAX_CACHED_SESSIONS ||
+			this.sessionCacheBytes > MAX_CACHED_BYTES
+		) {
+			const oldestKey = this.sessionCache.keys().next().value;
+			if (oldestKey === undefined || oldestKey === sessionId) break;
+			const oldest = this.sessionCache.get(oldestKey);
+			if (oldest) {
+				this.sessionCacheBytes -= oldest.bytes;
+			}
+			this.sessionCache.delete(oldestKey);
+		}
+	}
+
+	/**
+	 * The session's cached copy, if it matches the file on disk right now and so
+	 * can be carried across an append. Null means the append must invalidate.
+	 */
+	private async getCacheBeforeAppend(
+		sessionId: string,
+		filePath: string
+	): Promise<CachedSessionHistory | null> {
+		const cached = this.sessionCache.get(sessionId);
+		if (!cached?.endsWithNewline) return null;
+		const stamp = await statIfSupported(filePath).catch(() => null);
+		if (!stamp || stamp === 'ENOENT') return null;
+		return sameFileStamp(cached.stamp, stamp) ? cached : null;
+	}
+
+	/**
+	 * Put the line just appended in front of the cached copy, so the next read
+	 * does not parse the whole file again. Invalidates instead when the file did
+	 * not grow by exactly that line: another process (maestro-cli) wrote too.
+	 */
+	private async extendSessionCache(
+		sessionId: string,
+		filePath: string,
+		before: CachedSessionHistory | null,
+		line: string
+	): Promise<void> {
+		const stamp = before ? await statIfSupported(filePath).catch(() => null) : null;
+		if (
+			!before ||
+			!stamp ||
+			stamp === 'ENOENT' ||
+			stamp.ino !== before.stamp.ino ||
+			stamp.size !== before.stamp.size + Buffer.byteLength(line, 'utf-8')
+		) {
+			this.invalidateSessionCache(sessionId);
+			return;
+		}
+		// Parse the line rather than reuse the caller's object: a cold read sees
+		// the clamped, JSON-round-tripped entry.
+		const appended = normalizeHistoryEntries(parseHistoryJsonl(line).entries);
+		const entries = [...appended, ...before.entries];
+		this.setSessionCache(sessionId, stamp, stamp.size, entries, true);
+		this.setProjectPathIndex(sessionId, stamp, entries[0]?.projectPath ?? null);
+	}
+
+	private setProjectPathIndex(
+		sessionId: string,
+		stamp: FileStamp,
+		projectPath: string | null
+	): void {
+		this.projectPathIndex.delete(sessionId);
+		this.projectPathIndex.set(sessionId, { stamp, projectPath });
+		while (this.projectPathIndex.size > MAX_PROJECT_PATH_INDEX_ENTRIES) {
+			const oldestKey = this.projectPathIndex.keys().next().value;
+			if (oldestKey === undefined || oldestKey === sessionId) break;
+			this.projectPathIndex.delete(oldestKey);
+		}
+	}
+
+	/**
+	 * Determine whether a session belongs to `projectPath` from its newest valid
+	 * entry, reusing the stat-validated full-history cache or project-path index
+	 * when unchanged and falling back to a full read on miss.
+	 */
+	private async sessionMatchesProjectPath(
+		sessionId: string,
+		projectPath: string
+	): Promise<boolean> {
+		const filePath = this.getSessionFilePath(sessionId);
+		let stamp: FileStamp | 'ENOENT' | null = null;
+		try {
+			stamp = await statIfSupported(filePath);
+		} catch {
+			// Fall back to full read path which handles logging/Sentry consistently
+			stamp = null;
+		}
+
+		if (stamp && stamp !== 'ENOENT') {
+			const cached = this.sessionCache.get(sessionId);
+			if (cached && sameFileStamp(cached.stamp, stamp)) {
+				this.sessionCache.delete(sessionId);
+				this.sessionCache.set(sessionId, cached);
+				return cached.entries.length > 0 && cached.entries[0].projectPath === projectPath;
+			}
+
+			const indexed = this.projectPathIndex.get(sessionId);
+			if (indexed && sameFileStamp(indexed.stamp, stamp)) {
+				this.projectPathIndex.delete(sessionId);
+				this.projectPathIndex.set(sessionId, indexed);
+				return indexed.projectPath === projectPath;
+			}
+		}
+
+		const entries = await this.getEntries(sessionId);
+		return entries.length > 0 && entries[0].projectPath === projectPath;
 	}
 
 	/**
@@ -489,13 +751,59 @@ export class HistoryManager {
 	 * reversed here rather than at each call site.
 	 */
 	async getEntries(sessionId: string): Promise<HistoryEntry[]> {
-		const entries = await this.readEntriesInFileOrder(sessionId);
+		await this.waitForInitialization();
+
+		const filePath = this.getSessionFilePath(sessionId);
+		let stamp: FileStamp | 'ENOENT' | null = null;
+		try {
+			stamp = await statIfSupported(filePath);
+		} catch (error) {
+			logger.warn(`Failed to read history for session ${sessionId}: ${error}`, LOG_CONTEXT);
+			captureException(error, { operation: 'history:read', sessionId });
+			return [];
+		}
+
+		if (stamp === 'ENOENT') {
+			this.invalidateSessionCache(sessionId);
+		} else if (stamp) {
+			const cached = this.sessionCache.get(sessionId);
+			if (cached && sameFileStamp(cached.stamp, stamp)) {
+				this.sessionCache.delete(sessionId);
+				this.sessionCache.set(sessionId, cached);
+				return cached.entries.slice();
+			}
+		}
+
+		const { entries, cacheable, endsWithNewline } =
+			await this.readEntriesInFileOrderWithStatus(sessionId);
 		// Re-map legacy cross-agent consults (written as AUTO before the AGENT
 		// type existed) so no consumer has to special-case them. Applied here
 		// rather than in the file-order reader because the trim/prune paths write
 		// what they read back to disk, and a read is not the moment to rewrite
 		// entries the user has not touched.
-		return normalizeHistoryEntries(entries.reverse());
+		const normalized = normalizeHistoryEntries(entries.reverse());
+
+		if (cacheable && stamp && stamp !== 'ENOENT') {
+			const bytes = Math.max(0, stamp.size);
+			this.setSessionCache(sessionId, stamp, bytes, normalized, endsWithNewline);
+			this.setProjectPathIndex(sessionId, stamp, normalized[0]?.projectPath ?? null);
+			return normalized.slice();
+		}
+
+		return normalized;
+	}
+
+	private entryAddedListeners = new Set<(sessionId: string, entry: HistoryEntry) => void>();
+
+	/**
+	 * Register a read-only observer invoked after a history entry is appended.
+	 * Returns an unsubscribe function so features like Crew detach cleanly when disabled.
+	 */
+	onEntryAdded(listener: (sessionId: string, entry: HistoryEntry) => void): () => void {
+		this.entryAddedListeners.add(listener);
+		return () => {
+			this.entryAddedListeners.delete(listener);
+		};
 	}
 
 	/**
@@ -511,6 +819,7 @@ export class HistoryManager {
 		/** Host-owned live authority for an optional brokered write, checked after queue/preflight waits. */
 		beforeWrite?: () => void
 	): Promise<void> {
+		await this.waitForInitialization();
 		const filePath = this.getSessionFilePath(sessionId);
 		const limit = this.resolveMaxEntries(maxEntries);
 
@@ -522,11 +831,12 @@ export class HistoryManager {
 			// first append, or the appended line would be tacked onto a JSON
 			// object and make the file unreadable.
 			await this.ensureJsonlFile(sessionId);
-			beforeWrite?.();
 
 			// The file-level projectPath of the old format is gone, so each line
 			// must carry its own - `getEntriesByProjectPath` filters on it.
 			const record: HistoryEntry = entry.projectPath ? entry : { ...entry, projectPath };
+			const cachedBefore = await this.getCacheBeforeAppend(sessionId, filePath);
+			beforeWrite?.();
 
 			try {
 				// O_APPEND: the kernel seeks to EOF as part of the write, so two
@@ -534,8 +844,19 @@ export class HistoryManager {
 				// each other's bytes. There is no read step here, which is what
 				// removes the cross-process lost-update race the old
 				// read-modify-write had.
-				await fsp.appendFile(filePath, serializeHistoryEntryLine(record), 'utf-8');
+				const line = serializeHistoryEntryLine(record);
+				await fsp.appendFile(filePath, line, 'utf-8');
+				await this.extendSessionCache(sessionId, filePath, cachedBefore, line);
 				logger.debug(`Added history entry for session ${sessionId}`, LOG_CONTEXT);
+				if (this.entryAddedListeners.size > 0) {
+					for (const listener of this.entryAddedListeners) {
+						try {
+							listener(sessionId, record);
+						} catch {
+							// Isolate observer faults so history writes are never disrupted
+						}
+					}
+				}
 			} catch (error) {
 				logger.error(`Failed to write history for session ${sessionId}: ${error}`, LOG_CONTEXT);
 				captureException(error, { operation: 'history:write', sessionId });
@@ -545,6 +866,27 @@ export class HistoryManager {
 			beforeWrite?.();
 
 			await this.maybeRotate(sessionId, limit);
+		});
+	}
+
+	/**
+	 * Append the entries of `entries` this session's history has no id of, in one write: the History
+	 * a hosted agent brings home. Observers are not told: nothing new happened. Throws on failure,
+	 * so the caller can leave the source in place.
+	 */
+	async importEntries(sessionId: string, entries: readonly HistoryEntry[]): Promise<void> {
+		await this.waitForInitialization();
+		await this.writeQueue.enqueue(sessionId, async () => {
+			await this.ensureJsonlFile(sessionId);
+			const missing = missingHistoryEntries(await this.readEntriesInFileOrder(sessionId), entries);
+			if (missing.length === 0) return;
+			await fsp.appendFile(
+				this.getSessionFilePath(sessionId),
+				missing.map(serializeHistoryEntryLine).join(''),
+				'utf-8'
+			);
+			this.invalidateSessionCache(sessionId);
+			await this.maybeRotate(sessionId, this.resolveMaxEntries());
 		});
 	}
 
@@ -607,6 +949,7 @@ export class HistoryManager {
 			}
 
 			await atomicWriteFile(filePath, trimmed.map(serializeHistoryEntryLine).join(''));
+			this.invalidateSessionCache(sessionId);
 			logger.debug(
 				`Rotated history for session ${sessionId}: ${entries.length} -> ${trimmed.length}`,
 				LOG_CONTEXT
@@ -688,6 +1031,7 @@ export class HistoryManager {
 		entryId: string,
 		mutate: (entries: HistoryEntry[]) => HistoryEntry[] | null
 	): Promise<boolean> {
+		await this.waitForInitialization();
 		return this.writeQueue.enqueue(sessionId, async () => {
 			const entries = await this.readEntriesInFileOrder(sessionId);
 			if (entries.length === 0) return false;
@@ -700,6 +1044,7 @@ export class HistoryManager {
 					this.getSessionFilePath(sessionId),
 					next.map(serializeHistoryEntryLine).join('')
 				);
+				this.invalidateSessionCache(sessionId);
 				return true;
 			} catch (writeError) {
 				logger.error(
@@ -720,10 +1065,12 @@ export class HistoryManager {
 	 * Clear all history for a session
 	 */
 	async clearSession(sessionId: string): Promise<void> {
+		await this.waitForInitialization();
 		// Serialize against queued mutations so the unlink can't land between a
 		// pending append and its rotation check (which would resurrect the file).
 		await this.writeQueue.enqueue(sessionId, async () => {
 			this.appendsSinceRotationCheck.delete(sessionId);
+			this.invalidateSessionCache(sessionId);
 			// Remove the legacy file too, or the next read would "migrate" the
 			// history the user just cleared back into place.
 			const paths = [this.getSessionFilePath(sessionId), this.getLegacySessionFilePath(sessionId)];
@@ -748,6 +1095,7 @@ export class HistoryManager {
 	 * written, legacy not yet retired) is not reported twice.
 	 */
 	async listSessionsWithHistory(): Promise<string[]> {
+		await this.waitForInitialization();
 		try {
 			const files = await fsp.readdir(this.historyDir);
 			const sessionIds = new Set<string>();
@@ -772,6 +1120,7 @@ export class HistoryManager {
 	 * session first so the caller always receives a JSONL path.
 	 */
 	async getHistoryFilePath(sessionId: string): Promise<string | null> {
+		await this.waitForInitialization();
 		const filePath = this.getSessionFilePath(sessionId);
 		if (await pathExists(filePath)) return filePath;
 		await this.ensureJsonlFile(sessionId);
@@ -785,8 +1134,9 @@ export class HistoryManager {
 	 */
 	async getAllEntries(limit?: number): Promise<HistoryEntry[]> {
 		const sessions = await this.listSessionsWithHistory();
-		// Parallel reads - independent files.
-		const allEntriesArrays = await Promise.all(sessions.map((sid) => this.getEntries(sid)));
+		const allEntriesArrays = await mapWithConcurrency(sessions, HISTORY_READ_CONCURRENCY, (sid) =>
+			this.getEntries(sid)
+		);
 		const allEntries = allEntriesArrays.flat();
 		const sorted = sortEntriesByTimestamp(allEntries);
 		return limit ? sorted.slice(0, limit) : sorted;
@@ -800,7 +1150,9 @@ export class HistoryManager {
 		options?: PaginationOptions
 	): Promise<PaginatedResult<HistoryEntry>> {
 		const sessions = await this.listSessionsWithHistory();
-		const allEntriesArrays = await Promise.all(sessions.map((sid) => this.getEntries(sid)));
+		const allEntriesArrays = await mapWithConcurrency(sessions, HISTORY_READ_CONCURRENCY, (sid) =>
+			this.getEntries(sid)
+		);
 		const allEntries = allEntriesArrays.flat();
 		const sorted = sortEntriesByTimestamp(allEntries);
 		return paginateEntries(sorted, options);
@@ -812,9 +1164,15 @@ export class HistoryManager {
 	 */
 	async getEntriesByProjectPath(projectPath: string): Promise<HistoryEntry[]> {
 		const sessions = await this.listSessionsWithHistory();
-		const allEntriesArrays = await Promise.all(sessions.map((sid) => this.getEntries(sid)));
+		const matches = await mapWithConcurrency(sessions, HISTORY_READ_CONCURRENCY, async (sid) =>
+			(await this.sessionMatchesProjectPath(sid, projectPath)) ? sid : null
+		);
+		const matchingIds = matches.filter((sid): sid is string => sid !== null);
+		const matchingArrays = await mapWithConcurrency(matchingIds, HISTORY_READ_CONCURRENCY, (sid) =>
+			this.getEntries(sid)
+		);
 		const entries: HistoryEntry[] = [];
-		for (const sessionEntries of allEntriesArrays) {
+		for (const sessionEntries of matchingArrays) {
 			if (sessionEntries.length > 0 && sessionEntries[0].projectPath === projectPath) {
 				entries.push(...sessionEntries);
 			}
@@ -888,6 +1246,7 @@ export class HistoryManager {
 							this.getSessionFilePath(sessionId),
 							entries.map(serializeHistoryEntryLine).join('')
 						);
+						this.invalidateSessionCache(sessionId);
 						updatedCount += perSessionUpdates;
 						logger.debug(
 							`Updated ${perSessionUpdates} entries for agentSessionId ${agentSessionId} in session ${sessionId}`,
@@ -912,16 +1271,11 @@ export class HistoryManager {
 	 */
 	async clearByProjectPath(projectPath: string): Promise<void> {
 		const sessions = await this.listSessionsWithHistory();
-		// Read all in parallel, then clear matching ones in parallel.
-		const allEntriesArrays = await Promise.all(sessions.map((sid) => this.getEntries(sid)));
-		const toDelete: string[] = [];
-		sessions.forEach((sid, i) => {
-			const entries = allEntriesArrays[i];
-			if (entries.length > 0 && entries[0].projectPath === projectPath) {
-				toDelete.push(sid);
-			}
-		});
-		await Promise.all(toDelete.map((sid) => this.clearSession(sid)));
+		const matches = await mapWithConcurrency(sessions, HISTORY_READ_CONCURRENCY, async (sid) =>
+			(await this.sessionMatchesProjectPath(sid, projectPath)) ? sid : null
+		);
+		const toDelete = matches.filter((sid): sid is string => sid !== null);
+		await mapWithConcurrency(toDelete, HISTORY_READ_CONCURRENCY, (sid) => this.clearSession(sid));
 	}
 
 	/**
@@ -929,7 +1283,7 @@ export class HistoryManager {
 	 */
 	async clearAll(): Promise<void> {
 		const sessions = await this.listSessionsWithHistory();
-		await Promise.all(sessions.map((sid) => this.clearSession(sid)));
+		await mapWithConcurrency(sessions, HISTORY_READ_CONCURRENCY, (sid) => this.clearSession(sid));
 		logger.info('Cleared all history', LOG_CONTEXT);
 	}
 
@@ -960,6 +1314,8 @@ export class HistoryManager {
 					const sessionId = filename.endsWith(HISTORY_JSONL_EXT)
 						? filename.slice(0, -HISTORY_JSONL_EXT.length)
 						: filename.slice(0, -HISTORY_LEGACY_JSON_EXT.length);
+					// No cache invalidation here: this also fires for our own appends,
+					// and every cache read checks the file stamp anyway.
 					logger.debug(`History file changed: ${filename}`, LOG_CONTEXT);
 					onExternalChange(sessionId);
 				}

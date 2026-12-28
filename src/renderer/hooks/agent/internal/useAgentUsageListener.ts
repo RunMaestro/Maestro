@@ -8,7 +8,7 @@
  */
 
 import { useEffect } from 'react';
-import { useSessionStore } from '../../../stores/sessionStore';
+import { updateAiTab, useSessionStore } from '../../../stores/sessionStore';
 import { parseSessionId } from '../../../utils/sessionIdParser';
 import {
 	estimateContextUsage,
@@ -19,6 +19,7 @@ import { buildContextTimelinePoint } from './contextTimelinePoint';
 import { useOwnedSessionGate } from './useOwnedSessionGate';
 import { useContextTimelineStore } from '../../../stores/contextTimelineStore';
 import { recordTurnUsage } from '../../../../shared/turnUsageLedger';
+import { resolveTurnProvider, updateProviderSlot } from '../../../utils/providerTabSessions';
 import type { BatchedUpdater } from './types';
 
 /**
@@ -39,6 +40,25 @@ export function useAgentUsageListener(deps: UseAgentUsageListenerDeps): void {
 	const ownedGate = useOwnedSessionGate();
 	useEffect(() => {
 		const getSessions = () => useSessionStore.getState().sessions;
+
+		const unsubscribeModel = window.maestro.process.onModelReported((sessionId, model) => {
+			if (!ownedGate.current?.(sessionId)) return;
+			const parsed = parseSessionId(sessionId);
+			if (!parsed.tabId) return;
+			const session = getSessions().find((s) => s.id === parsed.baseSessionId);
+			if (!session) return;
+			const tab = session.aiTabs.find((t) => t.id === parsed.tabId);
+			if (!tab) return;
+			const provider = resolveTurnProvider(tab, session);
+			const previous =
+				provider === session.toolType
+					? tab.lastReportedModel
+					: tab.providerSessions?.[provider]?.lastReportedModel;
+			if (previous === model) return;
+			updateAiTab(session.id, parsed.tabId, (current) =>
+				updateProviderSlot(current, session, provider, { lastReportedModel: model })
+			);
+		});
 
 		const unsubscribe = window.maestro.process.onUsage((sessionId: string, usageStats) => {
 			// Window scoping: ignore agents this window doesn't own (broadcast events).
@@ -136,6 +156,7 @@ export function useAgentUsageListener(deps: UseAgentUsageListenerDeps): void {
 
 		return () => {
 			unsubscribe();
+			unsubscribeModel();
 		};
 	}, [deps.batchedUpdater, deps.contextWarningYellowThreshold, ownedGate]);
 }

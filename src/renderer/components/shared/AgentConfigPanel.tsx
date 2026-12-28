@@ -14,9 +14,11 @@
  */
 
 import { useState, useRef, useMemo, useEffect } from 'react';
-import { RefreshCw, Plus, Trash2, HelpCircle, ChevronDown, Eye, EyeOff } from 'lucide-react';
+import { RefreshCw, Plus, Trash2, ChevronDown, Eye, EyeOff } from 'lucide-react';
 import { GhostIconButton } from '../ui/GhostIconButton';
+import { HelpHoverIcon } from '../ui/HelpHoverIcon';
 import { ToggleButtonGroup } from '../ToggleButtonGroup';
+import { useEventListener } from '../../hooks/utils/useEventListener';
 import type { Theme, AgentConfig, AgentConfigOption } from '../../types';
 import {
 	getClaudeTokenMode,
@@ -48,8 +50,24 @@ import {
 import { usePersistedToggle } from '../../hooks/ui/usePersistedToggle';
 import { BLANK_ENV_VAR_KEY } from '../../../shared/envVarCatalog';
 import { useKnownEnvVarKeys } from '../../hooks/agent/useKnownEnvVarKeys';
+import { useCodexDaybreak } from '../../hooks/agent/useCodexDaybreak';
+import { DaybreakModelMark, daybreakNameOpacity } from './CodexDaybreak';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
 import { getAgentDisplayName, getPermissionModeTooltip } from '../../../shared/agentMetadata';
+import {
+	CODEX_CYBER_ACCESS_DESCRIPTION,
+	CODEX_CYBER_ACCESS_OPTIONS,
+	CODEX_DAYBREAK_APPLY_URL,
+	CODEX_DAYBREAK_HELP_URL,
+	describeCodexModelIssue,
+	codexListedModels,
+	codexDaybreakPatchForModel,
+	isCodexCyberAccessProgram,
+	type CodexAccountAccess,
+	type CodexCyberAccessProgram,
+	type CodexDaybreakControl,
+} from '../../../shared/codexCyberAccess';
+import { Checkbox } from '../ui/Checkbox';
 
 const MAESTRO_P_INSTALL_URL = 'https://runmaestro.ai/maestro-p/';
 
@@ -126,6 +144,8 @@ interface ModelTextInputProps {
 	availableOptions: string[];
 	loadingOptions: boolean;
 	onRefreshModels?: () => void;
+	/** Codex: marks each model with its Daybreak support. */
+	daybreak?: CodexDaybreakControl | null;
 }
 
 function ModelTextInput({
@@ -138,6 +158,7 @@ function ModelTextInput({
 	availableOptions,
 	loadingOptions,
 	onRefreshModels,
+	daybreak,
 }: ModelTextInputProps): JSX.Element {
 	const [showDropdown, setShowDropdown] = useState(false);
 	const [filterText, setFilterText] = useState('');
@@ -163,8 +184,9 @@ function ModelTextInput({
 	}, [availableOptions, filterText]);
 
 	// Close dropdown when clicking outside
-	useEffect(() => {
-		const handleClickOutside = (e: MouseEvent) => {
+	useEventListener(
+		'mousedown',
+		(e) => {
 			if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
 				setShowDropdown(false);
 				// Reset to committed value if we were filtering
@@ -173,12 +195,9 @@ function ModelTextInput({
 					setIsFiltering(false);
 				}
 			}
-		};
-		if (showDropdown) {
-			document.addEventListener('mousedown', handleClickOutside);
-			return () => document.removeEventListener('mousedown', handleClickOutside);
-		}
-	}, [showDropdown, isFiltering]);
+		},
+		{ target: document, enabled: showDropdown }
+	);
 
 	const isModelField = option.key === 'model';
 	const hasOptions = !disabled && availableOptions.length > 0;
@@ -211,7 +230,8 @@ function ModelTextInput({
 						}}
 						onFocus={() => {
 							if (hasOptions) {
-								setFilterText(value);
+								// Open on every option; only typing narrows the list.
+								setFilterText('');
 								setShowDropdown(true);
 							}
 						}}
@@ -289,13 +309,20 @@ function ModelTextInput({
 										setIsFiltering(false);
 										onBlur(model);
 									}}
-									className="w-full text-left px-3 py-2 text-xs font-mono hover:bg-white/10 transition-colors"
+									className="w-full flex items-center justify-between gap-3 text-left px-3 py-2 text-xs font-mono hover:bg-white/10 transition-colors"
+									title={model}
 									style={{
 										color: model === value ? theme.colors.accent : theme.colors.textMain,
 										backgroundColor: model === value ? 'rgba(255,255,255,0.05)' : undefined,
 									}}
 								>
-									{model}
+									<span
+										className="min-w-0 truncate"
+										style={{ opacity: daybreakNameOpacity(daybreak, model) }}
+									>
+										{model}
+									</span>
+									<DaybreakModelMark theme={theme} control={daybreak} model={model} />
 								</button>
 							))}
 						</div>
@@ -442,6 +469,11 @@ export interface AgentConfigPanelProps {
 	 * when it's absent there. Omit for local agents.
 	 */
 	sshRemoteId?: string;
+	/**
+	 * The agent's Federation host runs its turns. The token source then reads as that host resolves
+	 * it: a local agent's default, every source on offer. Everything else stays as over SSH.
+	 */
+	runsOnHost?: boolean;
 	// === Claude Code Batch Mode (claude-code agent only) ===
 	// When true, the spawner auto-switches between maestro-p (Time Limits) and
 	// `claude --print` (API Limits) based on the latest usage snapshot. Off by default.
@@ -474,6 +506,23 @@ export interface AgentConfigPanelProps {
 	/** Optional native protocol mode for providers with a qualified native adapter. */
 	harnessControlMode?: HarnessControlMode;
 	onHarnessControlModeChange?: (mode: HarnessControlMode) => void;
+	// === Codex Cyber access program (codex agent only) ===
+	/**
+	 * Daybreak program every turn of this agent requests. `''` / undefined is
+	 * Off. The select renders only when `onCyberAccessProgramChange` is passed,
+	 * for the same reason as the usage-reset checkbox above.
+	 */
+	cyberAccessProgram?: CodexCyberAccessProgram | '';
+	onCyberAccessProgramChange?: (value: CodexCyberAccessProgram | '') => void;
+	/**
+	 * The agent's account access data (`models_cache.json` and config.toml under
+	 * its own CODEX_HOME), from `useCodexModelAccess`. With it the Model picker
+	 * lists that account's models and marks their Daybreak support, picking one
+	 * without it sets this form to Standard, and the panel warns when
+	 * the model cannot run, the account is not enrolled, or the model is missing
+	 * from the account's list (retired).
+	 */
+	codexModelAccess?: CodexAccountAccess | null;
 }
 
 export function AgentConfigPanel({
@@ -509,6 +558,7 @@ export function AgentConfigPanel({
 	showBuiltInEnvVars = false,
 	isSshEnabled = false,
 	sshRemoteId,
+	runsOnHost = false,
 	// Left undefined when never configured (NOT coerced to false): getClaudeTokenMode
 	// reads that "unset" state to default an SSH agent to the TUI. An explicit
 	// false (user picked API) collapses to api as usual.
@@ -526,6 +576,9 @@ export function AgentConfigPanel({
 	onCodexTransportChange,
 	harnessControlMode = 'current',
 	onHarnessControlModeChange,
+	cyberAccessProgram = '',
+	onCyberAccessProgramChange,
+	codexModelAccess = null,
 }: AgentConfigPanelProps): JSX.Element {
 	const callOnConfigBlurSafely = (key: string, committedValue: any) => {
 		const maybePromise = onConfigBlur(key, committedValue);
@@ -536,6 +589,31 @@ export function AgentConfigPanel({
 		}
 	};
 	const padding = compact ? 'p-2' : 'p-3';
+	// Codex: mark which models support Daybreak, and warn about a saved model
+	// that cannot run or is gone from the account's list.
+	const isCodex = agent.id === 'codex';
+	const program =
+		isCodex && isCodexCyberAccessProgram(cyberAccessProgram) ? cyberAccessProgram : null;
+	const currentModel = typeof agentConfig.model === 'string' ? agentConfig.model : '';
+	const codexCatalog = codexModelAccess?.models ?? null;
+	// The agent's own account list when we have it: `availableModels` is read
+	// from Maestro's default CODEX_HOME, which may be a different account.
+	const modelOptions = useMemo(
+		() => (isCodex && codexCatalog ? codexListedModels(codexCatalog) : availableModels),
+		[isCodex, availableModels, codexCatalog]
+	);
+	const daybreak = useCodexDaybreak(isCodex ? codexModelAccess : null, program, program, '');
+	const handleConfigChange = (key: string, value: any) => {
+		onConfigChange(key, value);
+		// A model without Daybreak takes the form to Standard with it. The field
+		// sits right below, so the user sees it before Save.
+		if (key === 'model' && codexDaybreakPatchForModel(daybreak, String(value ?? ''))) {
+			onCyberAccessProgramChange?.('standard');
+		}
+	};
+	const codexModelIssue = isCodex
+		? describeCodexModelIssue(codexModelAccess, currentModel, program)
+		: null;
 	const spacing = compact ? 'space-y-2' : 'space-y-3';
 	// Probe the SSH remote for maestro-p. When it's known-absent the remote can't
 	// run the TUI, so choosing it is refused and the agent runs claude -p
@@ -546,7 +624,9 @@ export function AgentConfigPanel({
 		isProbing: remoteMaestroPProbing,
 		refresh: refreshRemoteMaestroP,
 	} = useRemoteMaestroPAvailable(isSshEnabled ? sshRemoteId : undefined);
-	const remoteMaestroPMissing = isSshEnabled && remoteMaestroPAvailable === false;
+	// A host finds maestro-p in more places than the PATH the probe reads.
+	const turnsOverSsh = isSshEnabled && !runsOnHost;
+	const remoteMaestroPMissing = turnsOverSsh && remoteMaestroPAvailable === false;
 	// Detection runs where the agent runs: this computer for a local agent, the
 	// SSH remote (over SSH) for a remote or hosted one. The Path field and the
 	// Detect button read and act on that one answer in every mode.
@@ -570,7 +650,7 @@ export function AgentConfigPanel({
 	// interactive for remote, except when the remote has no maestro-p.
 	const claudeTokenMode = getClaudeTokenMode(
 		{ enableMaestroP, maestroPMode },
-		{ sshEnabled: isSshEnabled, sshMaestroPAvailable: remoteMaestroPAvailable }
+		{ sshEnabled: turnsOverSsh, sshMaestroPAvailable: remoteMaestroPAvailable }
 	);
 	// Every agent is offered the same three sources. A source that cannot run
 	// where this agent runs is refused with its reason when chosen: Dynamic reads
@@ -580,7 +660,7 @@ export function AgentConfigPanel({
 	// resolveClaudeSpawnMode, and says why; the stored preference is left
 	// untouched so disabling SSH restores it.
 	const claudeTokenModeRefusal = (mode: ClaudeTokenMode): string | null =>
-		isSshEnabled && mode === 'dynamic'
+		turnsOverSsh && mode === 'dynamic'
 			? CLAUDE_TOKEN_MODE_REFUSALS.dynamic
 			: remoteMaestroPMissing && mode === 'interactive'
 				? CLAUDE_TOKEN_MODE_REFUSALS.interactive
@@ -625,7 +705,6 @@ export function AgentConfigPanel({
 	// A consumer that cannot take a whole-record replace stays on rows, whatever
 	// the remembered preference says.
 	const envVarsAdvanced = envVarsAdvancedPreferred && Boolean(onEnvVarsReplace);
-	const [showingTooltip, setShowingTooltip] = useState<string | null>(null);
 
 	// Track stable IDs for env var entries to prevent focus loss when keys change
 	// Only key edits are deferred to blur - value edits update immediately
@@ -1065,34 +1144,15 @@ export function AgentConfigPanel({
 									style={{ color: theme.colors.textDim }}
 								>
 									<span>{envVar.key}</span>
-									<div className="relative inline-block">
-										<button
-											onClick={(e) => {
-												e.stopPropagation();
-												setShowingTooltip(showingTooltip === envVar.key ? null : envVar.key);
-											}}
-											onBlur={() => setTimeout(() => setShowingTooltip(null), 150)}
-											className="p-0.5 rounded hover:bg-white/10 transition-colors"
-											title="What is this?"
-											style={{ color: theme.colors.accent }}
-										>
-											<HelpCircle className="w-3 h-3" />
-										</button>
-										{/* Tooltip */}
-										{showingTooltip === envVar.key && (
-											<div
-												className="absolute left-1/2 bottom-full mb-1 z-50 p-3 rounded text-xs whitespace-normal leading-relaxed"
-												style={{
-													...elevatedSurfaceStyle(theme),
-													color: theme.colors.textMain,
-													width: '320px',
-													transform: 'translateX(-50%)',
-												}}
-											>
-												{envVar.description}
-											</div>
-										)}
-									</div>
+									<HelpHoverIcon
+										theme={theme}
+										label={envVar.description}
+										ariaLabel={`What is ${envVar.key}?`}
+										maxWidth={320}
+										iconClassName="w-3 h-3"
+										padding="p-0.5"
+										color={theme.colors.accent}
+									/>
 								</div>
 								<span className="text-xs" style={{ color: theme.colors.textDim }}>
 									=
@@ -1257,11 +1317,12 @@ export function AgentConfigPanel({
 									theme={theme}
 									option={option}
 									value={agentConfig[option.key] ?? option.default}
-									onChange={(value) => onConfigChange(option.key, value)}
+									onChange={(value) => handleConfigChange(option.key, value)}
 									onBlur={(committedValue) => callOnConfigBlurSafely(option.key, committedValue)}
 									availableOptions={
-										option.key === 'model' ? availableModels : (dynamicOptions[option.key] ?? [])
+										option.key === 'model' ? modelOptions : (dynamicOptions[option.key] ?? [])
 									}
+									daybreak={option.key === 'model' ? daybreak : null}
 									loadingOptions={option.key === 'model' ? loadingModels : loadingDynamicOptions}
 									disabled={option.key === 'model' && !agent.capabilities?.supportsModelSelection}
 									onRefreshModels={
@@ -1276,16 +1337,14 @@ export function AgentConfigPanel({
 									className="flex items-center gap-2 cursor-pointer"
 									onClick={(e) => e.stopPropagation()}
 								>
-									<input
-										type="checkbox"
+									<Checkbox
+										theme={theme}
 										checked={agentConfig[option.key] ?? option.default}
-										onChange={(e) => {
-											onConfigChange(option.key, e.target.checked);
+										onChange={(on) => {
+											onConfigChange(option.key, on);
 											// Immediately persist checkbox changes
-											callOnConfigBlurSafely(option.key, e.target.checked);
+											callOnConfigBlurSafely(option.key, on);
 										}}
-										className="w-4 h-4"
-										style={{ accentColor: theme.colors.accent }}
 									/>
 									<span className="text-xs" style={{ color: theme.colors.textMain }}>
 										Enabled
@@ -1351,10 +1410,95 @@ export function AgentConfigPanel({
 									{configOptionNotes[option.key]}
 								</p>
 							)}
+							{option.key === 'model' && codexModelIssue && (
+								<p
+									className="text-xs mt-2"
+									style={{ color: theme.colors.warning }}
+									data-testid="codex-model-warning"
+								>
+									{codexModelIssue}
+								</p>
+							)}
 							<p className="text-xs opacity-50 mt-2">{option.description}</p>
 						</fieldset>
 					);
 				})}
+
+			{/* Cyber access program (Daybreak) - Codex only. A select, not a
+			    checkbox: the CLI flag takes a program, and Blue and Red are
+			    granted separately. Gated on the handler like the reset below. */}
+			{agent.id === 'codex' && onCyberAccessProgramChange && (
+				<div
+					className={`${padding} rounded border`}
+					style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgMain }}
+					data-testid="codex-cyber-access-option"
+				>
+					<label
+						htmlFor="codex-cyber-access-program"
+						className="block text-xs font-medium mb-2"
+						style={{ color: theme.colors.textDim }}
+					>
+						Cyber Access Program
+					</label>
+					<select
+						id="codex-cyber-access-program"
+						value={cyberAccessProgram}
+						onChange={(e) => {
+							const value = e.target.value;
+							onCyberAccessProgramChange(isCodexCyberAccessProgram(value) ? value : '');
+						}}
+						onClick={(e) => e.stopPropagation()}
+						className="w-full p-2 rounded border bg-transparent outline-none text-xs cursor-pointer"
+						style={{
+							borderColor: theme.colors.border,
+							color: theme.colors.textMain,
+							backgroundColor: theme.colors.bgMain,
+						}}
+					>
+						{CODEX_CYBER_ACCESS_OPTIONS.map((opt) => (
+							<option
+								key={opt.value || 'default'}
+								value={opt.value}
+								style={{ backgroundColor: theme.colors.bgMain }}
+							>
+								{opt.label}
+							</option>
+						))}
+					</select>
+					<p className="text-xs opacity-50 mt-2" data-testid="codex-cyber-access-description">
+						{CODEX_CYBER_ACCESS_DESCRIPTION}{' '}
+						{!program && codexModelAccess && (
+							<span data-testid="codex-cyber-access-default">
+								{codexModelAccess.daybreakDefault
+									? 'Its config.toml has daybreak = true, so today that means Daybreak on every turn.'
+									: 'Its config.toml does not turn Daybreak on, so today that means Standard.'}{' '}
+							</span>
+						)}
+						<button
+							type="button"
+							onClick={(e) => {
+								e.stopPropagation();
+								openUrl(CODEX_DAYBREAK_HELP_URL, { ctrlKey: e.ctrlKey || e.metaKey });
+							}}
+							className="underline hover:no-underline"
+							style={{ color: 'inherit' }}
+						>
+							What is Daybreak?
+						</button>{' '}
+						<button
+							type="button"
+							onClick={(e) => {
+								e.stopPropagation();
+								openUrl(CODEX_DAYBREAK_APPLY_URL, { ctrlKey: e.ctrlKey || e.metaKey });
+							}}
+							className="underline hover:no-underline"
+							style={{ color: 'inherit' }}
+						>
+							Apply for access
+						</button>
+					</p>
+				</div>
+			)}
 
 			{/* Automatic usage resets - Codex only, and last, so it sits directly
 			    under Reasoning Effort where the Codex settings end.
@@ -1375,12 +1519,10 @@ export function AgentConfigPanel({
 						className="flex items-center gap-2 cursor-pointer"
 						onClick={(e) => e.stopPropagation()}
 					>
-						<input
-							type="checkbox"
+						<Checkbox
+							theme={theme}
 							checked={codexAutoResetOnExhaustion}
-							onChange={(e) => onCodexAutoResetChange(e.target.checked)}
-							className="w-4 h-4"
-							style={{ accentColor: theme.colors.accent }}
+							onChange={onCodexAutoResetChange}
 							aria-label="Automatically redeem a reset credit when usage limits are hit"
 						/>
 						<span className="text-xs" style={{ color: theme.colors.textMain }}>
@@ -1390,7 +1532,7 @@ export function AgentConfigPanel({
 					<p className="text-xs opacity-50 mt-2">
 						Off by default. Reset credits are granted by OpenAI, are limited, expire, and cannot be
 						refunded - so Maestro only spends one when the account is actually blocked and the reset
-						would take effect. Manage them under Usage Dashboard - OpenAI Usage.
+						would take effect. Manage them under Usage Dashboard - Provider Usage.
 					</p>
 				</div>
 			)}

@@ -71,8 +71,10 @@ export async function readCodexAuth(codexHomeKey: string): Promise<CodexAuthResu
 		};
 	}
 
-	const accessToken = auth.tokens?.access_token;
-	const email = extractEmailFromJwt(auth.tokens?.id_token);
+	// `auth` is whatever JSON parsed to: a literal `null` (or a bare number) has
+	// no `tokens` to read, so it is treated as a file with no usable token.
+	const accessToken = auth?.tokens?.access_token;
+	const email = extractEmailFromJwt(auth?.tokens?.id_token);
 	if (!accessToken) {
 		return {
 			ok: false,

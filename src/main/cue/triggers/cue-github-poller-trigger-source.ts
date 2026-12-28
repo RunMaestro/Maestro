@@ -8,10 +8,12 @@
  * decide and record items through `cue-github-items.ts`, so a change that
  * arrives both ways fires once. Every event goes through the centralized
  * `passesFilter` helper and the SusFactor guard before it is emitted.
+ *
+ * Not gated on window visibility: a skipped poll never sees an item that opens
+ * and closes while the window is hidden, and delays every other one.
  */
 
 import { normalizeWebhookPath } from '../../../shared/cue';
-import { isCueActive } from '../cue-active-state';
 import { DEFAULT_MAX_NOTIFICATIONS } from '../cue-github-items';
 import { createCueGitHubPoller } from '../cue-github-poller';
 import { GITHUB_SIGNATURE_HEADER, handleGitHubWebhookDelivery } from '../cue-github-webhook';
@@ -149,7 +151,9 @@ export function createCueGitHubPollerTriggerSource(
 							)
 					)
 				);
-				if (outcomes.includes('not-running')) throw new CueWebhookUnavailableError();
+				if (outcomes.includes('not-running') || outcomes.includes('retry-later')) {
+					throw new CueWebhookUnavailableError();
+				}
 				if (!outcomes.every(isFinalEmitOutcome)) throw new Error('dispatch failed');
 			},
 		});
@@ -162,6 +166,7 @@ export function createCueGitHubPollerTriggerSource(
 	return {
 		start() {
 			if (cleanup) return; // idempotent
+			const settings = ctx.registry.get(ctx.session.id)?.config.settings;
 			cleanup = createCueGitHubPoller({
 				eventType,
 				repo: ctx.subscription.repo,
@@ -176,8 +181,9 @@ export function createCueGitHubPollerTriggerSource(
 				watchLabels: ctx.subscription.gh_labels,
 				retriggerOnComments: ctx.subscription.retrigger_on_comments === true,
 				maxNotifications: ctx.subscription.max_notifications,
+				susfactorEnabled: settings?.susfactor_enabled !== false,
+				susfactorMaxChars: settings?.susfactor_max_chars,
 				onLog: (level, message) => ctx.onLog(level as Parameters<typeof ctx.onLog>[0], message),
-				isActive: isCueActive,
 				onEvent: dispatch,
 				onReady: (handle) => {
 					pollNowFn = handle.pollNow;

@@ -34,6 +34,8 @@ interface ParticipantCardProps {
 	participant: GroupChatParticipant;
 	state: SessionState;
 	color?: string;
+	/** Tooltip for the cost pill */
+	costTitle?: string;
 	groupChatId?: string;
 	onContextReset?: (participantName: string) => void;
 	onRemove?: (participantName: string) => boolean | Promise<boolean>;
@@ -57,6 +59,7 @@ export function ParticipantCard({
 	participant,
 	state,
 	color,
+	costTitle = 'Total cost',
 	groupChatId,
 	onContextReset,
 	onRemove,
@@ -236,7 +239,7 @@ export function ParticipantCard({
 			</div>
 
 			{/* Context gauge + optional cost */}
-			<div className="mt-2 flex items-center gap-2">
+			<div className="flex-wrap mt-2 flex items-center gap-2">
 				<div className="flex-1">
 					<div className="flex items-center justify-between mb-1">
 						<span className="text-2xs" style={{ color: theme.colors.textDim }}>
@@ -269,7 +272,7 @@ export function ParticipantCard({
 							backgroundColor: `${theme.colors.success}20`,
 							color: theme.colors.success,
 						}}
-						title="Total cost"
+						title={costTitle}
 					>
 						<DollarSign className="w-3 h-3" />
 						{formatCost(participant.totalCost).slice(1)}

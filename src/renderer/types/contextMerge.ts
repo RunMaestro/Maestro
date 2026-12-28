@@ -57,7 +57,11 @@ export interface MergeRequest {
 	customPath?: string;
 	customArgs?: string;
 	customEnvVars?: Record<string, string>;
+	/** The model that agent's chat turns run on, so grooming does not fall back to a CLI default. */
+	customModel?: string;
 	claudeTokenSource?: ClaudeTokenSourceFields;
+	/** That agent's record id: a hosted agent's grooming turn runs on its host. */
+	ownerAgentId?: string;
 }
 
 /**
@@ -161,6 +165,11 @@ export interface SummarizeRequest {
 	customArgs?: string;
 	/** Custom environment variables for the agent */
 	customEnvVars?: Record<string, string>;
+	/**
+	 * The model the source tab's chat turns run on (the tab's, then the agent's), for a
+	 * provider with no cheap model to summarize on (Codex among them).
+	 */
+	customModel?: string;
 	/** The agent's Claude token source, so a TUI agent summarizes through maestro-p */
 	claudeTokenSource?: ClaudeTokenSourceFields;
 }

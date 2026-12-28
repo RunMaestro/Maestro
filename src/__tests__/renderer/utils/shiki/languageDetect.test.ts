@@ -63,6 +63,22 @@ describe('detectLanguage', () => {
 		expect(result?.language).toBe('json');
 	});
 
+	it('detects SQL queries and DDL statements', async () => {
+		const sql = [
+			'SELECT u.id, COUNT(o.id) AS total',
+			'FROM users u',
+			'LEFT JOIN orders o ON o.user_id = u.id',
+			'WHERE u.active = 1',
+			'GROUP BY u.id;',
+		].join('\n');
+		expect((await detectLanguage(sql))?.language).toBe('sql');
+	});
+
+	it('detects INI and env-style key=value blocks', async () => {
+		const ini = ['[database]', 'host = 127.0.0.1', 'port = 5432', 'ssl = true'].join('\n');
+		expect((await detectLanguage(ini))?.language).toBe('ini');
+	});
+
 	it.each([
 		[
 			'English prose (Swift and C# keywords are English words)',
@@ -101,5 +117,30 @@ describe('detectLanguage', () => {
 
 	it('returns null for snippets too short to judge', async () => {
 		expect(await detectLanguage('ls -la')).toBeNull();
+	});
+
+	it('detects SQL CTE queries with nested parentheses linearly', async () => {
+		const cte = [
+			'WITH active_users AS (',
+			'  SELECT id, COUNT(order_id) AS cnt FROM orders GROUP BY id',
+			')',
+			'SELECT u.id, a.cnt',
+			'FROM users u',
+			'JOIN active_users a ON a.id = u.id',
+			'WHERE a.cnt > 0;',
+		].join('\n');
+		expect((await detectLanguage(cte))?.language).toBe('sql');
+	});
+
+	it('handles huge adversarial fences without backtracking stalls', async () => {
+		const adversarial =
+			'for x in a b c\n'.repeat(4000) +
+			'if [ "$x" = "1" ]; then\n'.repeat(4000) +
+			'WITH cte AS (SELECT a FROM b\n'.repeat(4000);
+		const start = performance.now();
+		const result = await detectLanguage(adversarial);
+		const elapsedMs = performance.now() - start;
+		expect(result).toBeNull();
+		expect(elapsedMs).toBeLessThan(100);
 	});
 });

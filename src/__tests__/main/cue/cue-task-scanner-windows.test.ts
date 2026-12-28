@@ -10,16 +10,7 @@ vi.mock('path', async () => {
 	return { ...actual.win32, default: actual.win32 };
 });
 
-vi.mock('fs', () => {
-	const mod = {
-		readdirSync: vi.fn(),
-		readFileSync: vi.fn(),
-		statSync: vi.fn(() => {
-			throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-		}),
-	};
-	return { ...mod, default: mod };
-});
+vi.mock('fs', async () => (await import('../../helpers/mockFs')).createFdBackedFsMock());
 
 describe('Cue task scanning with Windows paths', () => {
 	const root = 'C:\\repo';

@@ -10,26 +10,22 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { mapThemeToXterm, evaluateCustomKeyEvent } from '../../../renderer/components/XTerminal';
+import {
+	mapThemeToXterm,
+	evaluateCustomKeyEvent,
+	buildTerminalSearchDecorations,
+} from '../../../renderer/components/XTerminal';
+import { terminalMinimumContrast } from '../../../renderer/utils/ansiContrast';
 import type { Theme } from '../../../shared/theme-types';
+import { createMockTheme } from '../../helpers/mockTheme';
 
 function makeTheme(overrides: Partial<Theme['colors']> = {}, mode: Theme['mode'] = 'dark'): Theme {
-	return {
+	return createMockTheme({
 		id: 'test',
 		name: 'Test',
 		mode,
-		colors: {
-			bgMain: '#1e1e1e',
-			bgPanel: '#252526',
-			bgInput: '#3c3c3c',
-			textMain: '#d4d4d4',
-			textMuted: '#858585',
-			accent: '#569cd6',
-			accentDim: '#264f78',
-			border: '#3e3e42',
-			...overrides,
-		},
-	} as unknown as Theme;
+		colors: overrides,
+	});
 }
 
 describe('mapThemeToXterm', () => {
@@ -137,6 +133,42 @@ function makeKeyEvent(overrides: Partial<KeyboardEvent> = {}): KeyboardEvent {
 		...overrides,
 	} as KeyboardEvent;
 }
+
+describe('mapThemeToXterm overview ruler', () => {
+	it('hides the ruler border so the scrollbar looks unchanged when nothing is found', () => {
+		expect(mapThemeToXterm(makeTheme()).overviewRulerBorder).toBe('transparent');
+	});
+});
+
+describe('buildTerminalSearchDecorations', () => {
+	it('paints hits in warning and the current hit in accent, on the text and the ruler', () => {
+		const decorations = buildTerminalSearchDecorations(
+			makeTheme({ warning: '#f1fa8c', accent: '#bd93f9' } as Partial<Theme['colors']>)
+		);
+		expect(decorations).toEqual({
+			matchBackground: '#f1fa8c',
+			activeMatchBackground: '#bd93f9',
+			matchOverviewRuler: '#f1fa8c',
+			activeMatchColorOverviewRuler: '#bd93f9',
+		});
+	});
+
+	it('normalizes colors xterm needs as #RRGGBB', () => {
+		const decorations = buildTerminalSearchDecorations(
+			makeTheme({ warning: '#fa0', accent: 'rgb(255, 0, 128)' } as Partial<Theme['colors']>)
+		);
+		expect(decorations.matchBackground).toBe('#ffaa00');
+		expect(decorations.activeMatchBackground).toBe('#ff0080');
+	});
+
+	it('drops a background it cannot express as hex but keeps the ruler tick', () => {
+		const decorations = buildTerminalSearchDecorations(
+			makeTheme({ warning: 'not-a-color', accent: '#bd93f9' } as Partial<Theme['colors']>)
+		);
+		expect(decorations.matchBackground).toBeUndefined();
+		expect(decorations.matchOverviewRuler).toBe('not-a-color');
+	});
+});
 
 describe('evaluateCustomKeyEvent', () => {
 	it('returns "handle" for Escape keydown (xterm sends \\x1b via onData)', () => {
@@ -380,5 +412,13 @@ describe('evaluateCustomKeyEvent', () => {
 			altKey: true,
 		});
 		expect(evaluateCustomKeyEvent(e)).toBe('passthrough');
+	});
+});
+
+describe('terminalMinimumContrast', () => {
+	it('keeps white-on-black output readable on a light theme, and leaves dark themes alone', () => {
+		expect(terminalMinimumContrast({ ...makeTheme(), mode: 'light' })).toBe(3);
+		expect(terminalMinimumContrast({ ...makeTheme(), mode: 'dark' })).toBe(1);
+		expect(terminalMinimumContrast({ ...makeTheme(), mode: 'vibe' })).toBe(1);
 	});
 });

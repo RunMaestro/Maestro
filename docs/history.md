@@ -1,10 +1,10 @@
 ---
 title: History
-description: Track all agent activity with searchable, filterable history including Auto Run completions and user annotations.
+description: Track all agent activity with searchable, filterable history including Auto Run completions and manual entries.
 icon: clock
 ---
 
-The History panel provides a timestamped log of all agent activity - both automated (Auto Run) and manual (user interactions). Use it to review past work, resume sessions, and validate completed tasks.
+The History panel provides a timestamped log of all agent activity - both automated (Auto Run) and manual (user interactions). Use it to review past work and resume sessions.
 
 ![History Panel](./screenshots/history-1.png)
 
@@ -101,7 +101,7 @@ Click any history entry to open the **Detail View**:
 
 The detail view shows:
 
-- **Full entry header** with type badge, session ID, timestamp, and validation status
+- **Full entry header** with type badge, session ID, timestamp, and success status
 - **Context usage** - tokens consumed and context window percentage
 - **Token breakdown** - input tokens, output tokens
 - **Duration** and **cost**
@@ -113,33 +113,6 @@ The detail view shows:
 - **Prev / Next** buttons to navigate between entries (or use `←` / `→` arrow keys)
 - **Close** button to return to the list view
 - **Delete** button to remove the entry (with confirmation dialog)
-
-## Validating Entries
-
-The **Validated** flag is a bookmark for your own review pass: it records which Auto Run and Cue entries you have gone through and double-checked yourself.
-
-It is entirely optional, and it does nothing beyond marking. Toggling it does not re-run the task, change the entry, gate anything downstream, or tell the agent anything. If you never want to review your history entry by entry, you can ignore the flag completely. It exists for the case where you do: an overnight Auto Run leaves a stack of entries, and this is how you keep your place while working through them.
-
-![Toggling Validated Status](./screenshots/history-3.png)
-
-**To mark an entry as validated:**
-
-1. Open the entry detail view
-2. Click the **VALIDATED** toggle in the header
-
-![Validated Icon in List](./screenshots/history-4.png)
-
-Validated entries show a **checkmark icon** (✓✓) in the list view, making it easy to see at a glance which tasks have been reviewed.
-
-**Workflow tip:** After an Auto Run session completes, use the History panel to review each task:
-
-1. Open the first AUTO entry
-2. Click **RESUME** to jump to the session and verify the work
-3. If satisfied, toggle **VALIDATED**
-4. Click **Next** to review the next entry
-5. Repeat until all entries are validated
-
-The flag only appears on successful AUTO and CUE entries, since those are the ones that ran without you watching. Your own chat turns are not marked.
 
 ## Resuming Sessions
 

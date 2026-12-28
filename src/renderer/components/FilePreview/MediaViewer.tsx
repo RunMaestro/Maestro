@@ -37,6 +37,7 @@ import {
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useEventListener } from '../../hooks/utils/useEventListener';
 import { useAnchoredMenuPosition } from '../../hooks/ui/useAnchoredMenuPosition';
+import { useSwipeNavigation } from '../../hooks/ui/useSwipeNavigation';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
 
 interface MediaViewerProps {
@@ -340,6 +341,8 @@ export const MediaViewer = memo(function MediaViewer({
 	// fullscreen) depending on the queue and the file.
 	const hasPrev = Boolean(onPrev);
 	const hasNext = Boolean(onNext);
+	// Swipe the picture (or the audio stage) to step through the queue.
+	const swipeNavigation = useSwipeNavigation({ onPrevious: onPrev, onNext });
 	useEffect(() => {
 		const transport = transportRef.current;
 		const controls = controlsRowRef.current;
@@ -703,6 +706,7 @@ export const MediaViewer = memo(function MediaViewer({
 			<div
 				className={`${compact && !isVideo ? '' : 'flex-1 min-h-0'} flex items-center justify-center relative`}
 				style={{ backgroundColor: isVideo ? '#000' : 'transparent' }}
+				{...swipeNavigation}
 			>
 				{isVideo ? (
 					<video

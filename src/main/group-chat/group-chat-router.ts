@@ -27,8 +27,11 @@ import type { SteeringResultFrame } from '../../shared/chatSteering';
 import type { GroupChatSteerResult } from '../../shared/groupChatSteering';
 import type { AddParticipantByAgentIdResult } from '../../shared/maestro-lib/groupchat/router';
 import type { GroupChatWorkflowRun } from '../../shared/group-chat-workflow-types';
+import type { WorkflowEditResult } from '../../shared/maestro-lib/groupchat/workflow/actions';
 
 export {
+	canSpawnGroupChatAgent,
+	moderatorCwd,
 	extractMentions,
 	extractAllMentions,
 	extractAutoRunDirectives,
@@ -105,6 +108,16 @@ export function cancelWorkflow(
 	reason?: string
 ): Promise<GroupChatWorkflowRun | null> {
 	return engine.cancelWorkflow(groupChatId, reason);
+}
+
+/** Hide a chat's finished workflow banner. Null when it holds no finished run. */
+export function dismissWorkflow(groupChatId: string): Promise<GroupChatWorkflowRun | null> {
+	return engine.dismissWorkflow(groupChatId);
+}
+
+/** Change a stage of a chat's active workflow that has not started. */
+export function editWorkflowStage(groupChatId: string, edit: unknown): Promise<WorkflowEditResult> {
+	return engine.editWorkflowStage(groupChatId, edit);
 }
 
 /** Forget a chat's workflow run: the chat was deleted or archived. */

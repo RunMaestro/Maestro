@@ -15,6 +15,7 @@ import type { AggregatedContributions } from '../../../shared/plugins/contributi
 const EMPTY: AggregatedContributions = {
 	themes: [],
 	iconPacks: [],
+	crewPersonaPacks: [],
 	prompts: [],
 	settings: [],
 	commandMacros: [],

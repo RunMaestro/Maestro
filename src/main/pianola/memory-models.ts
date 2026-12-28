@@ -1,4 +1,3 @@
-import { pipeline, env } from '@huggingface/transformers';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import type { FeatureExtractionPipeline } from '@huggingface/transformers';
@@ -26,6 +25,15 @@ import { LocalMemoryRelevance, MEMORY_RELEVANCE_DIGEST } from './memory-relevanc
 import { MemoryReranker } from './memory-rerank';
 import { memoryCliInvocation, parseMemoryCliOutput } from './memory-cli';
 import type { MemoryCandidate } from './memory-candidates';
+import {
+	BoundedTtlCache,
+	buildStructuredChatBody,
+	extractStructuredChatContent,
+	invokeStructuredChatModel,
+	isJsonRecord,
+	isLoopbackHostname,
+	resolveHostedApiKey,
+} from './memory-http-common';
 const LOCAL_EXTRACTION_TIMEOUT_MS = 600_000;
 export interface ExtractionInput {
 	system: string;
@@ -47,8 +55,7 @@ export class ExtractionOutputError extends Error {
 		this.name = 'ExtractionOutputError';
 	}
 }
-// Narrow the generic pipeline overload; TypeScript cannot represent its full task union here.
-const loadEncoder = pipeline as (
+type LoadEncoderFn = (
 	task: 'feature-extraction',
 	model: string,
 	options: { revision: string; dtype: 'q8'; device: 'cpu' }
@@ -101,6 +108,7 @@ const judgmentSchema = objectSchema({
 	duplicateSupported: { type: 'boolean' },
 	validitySupported: { type: 'boolean' },
 	observedEvidenceSupported: { type: 'boolean' },
+	conflictsWith: stringArray,
 });
 const verificationSchema = (count: number) =>
 	objectSchema({
@@ -134,27 +142,20 @@ const statuses: Record<Exclude<MemoryStatus, 'superseded'>, true> = {
 	proposed: true,
 	contested: true,
 };
-function record(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
+const record = isJsonRecord;
 export class MemoryModels {
 	private readonly relevance = new LocalMemoryRelevance();
 	private readonly reranker = new MemoryReranker();
 	private encoder: Promise<FeatureExtractionPipeline> | null = null;
 	private readonly queryCache = new QueryEmbeddingCache();
-	private readonly judgments = new Map<string, { value: unknown; expires: number }>();
-	private readonly judging = new Map<string, Promise<unknown>>();
-	private judgmentGeneration = 0;
+	private readonly judgmentCache = new BoundedTtlCache<unknown>(128, 300_000);
 	private localDispatcher: Agent | null = null;
 	constructor(
-		cacheDir: string,
+		private readonly cacheDir: string,
 		private readonly cliEnvironment: (
 			provider: MemoryCliProvider
 		) => Record<string, string> = () => ({})
-	) {
-		env.cacheDir = cacheDir;
-		env.allowLocalModels = true;
-	}
+	) {}
 	/**
 	 * Point the recall qualification gate at a configured provider and model.
 	 *
@@ -179,9 +180,7 @@ export class MemoryModels {
 	/** Call on configuration, exclusions, forget and correction before further recall. */
 	invalidateQueryCache(): void {
 		this.queryCache.invalidate();
-		this.judgmentGeneration++;
-		this.judgments.clear();
-		this.judging.clear();
+		this.judgmentCache.invalidate();
 	}
 	async drainTransport(): Promise<void> {
 		const dispatcher = this.localDispatcher;
@@ -227,10 +226,14 @@ export class MemoryModels {
 	/** The encoder itself: one call for the whole batch. */
 	private async encode(texts: readonly string[], query = false): Promise<Float32Array[]> {
 		const prefix = query ? 'query: ' : 'passage: ';
-		this.encoder ??= loadEncoder('feature-extraction', 'Xenova/multilingual-e5-small', {
-			revision: EMBEDDING_REVISION,
-			dtype: 'q8',
-			device: 'cpu',
+		this.encoder ??= import('@huggingface/transformers').then(({ pipeline, env }) => {
+			env.cacheDir = this.cacheDir;
+			env.allowLocalModels = true;
+			return (pipeline as LoadEncoderFn)('feature-extraction', 'Xenova/multilingual-e5-small', {
+				revision: EMBEDDING_REVISION,
+				dtype: 'q8',
+				device: 'cpu',
+			});
 		});
 		const encoder = await this.encoder;
 		const encoded = await encoder(
@@ -264,7 +267,7 @@ export class MemoryModels {
 			() => this.reranker.assertAvailable()
 		);
 	}
-	private async cachedJudgment<T>(
+	private cachedJudgment<T>(
 		input: unknown,
 		produce: () => Promise<T>,
 		model = this.relevance.model,
@@ -277,35 +280,11 @@ export class MemoryModels {
 			.createHash('sha256')
 			.update(JSON.stringify(['facet-review-v1', model, MEMORY_RELEVANCE_DIGEST, input]))
 			.digest('hex');
-		const generation = this.judgmentGeneration;
-		const cached = this.judgments.get(key);
-		if (cached && cached.expires > Date.now()) {
-			await assertAvailable();
-			if (generation !== this.judgmentGeneration) throw new Error('Memory review invalidated');
-			this.judgments.delete(key);
-			this.judgments.set(key, cached);
-			return structuredClone(cached.value) as T;
-		}
-		this.judgments.delete(key);
-		let pending = this.judging.get(key);
-		if (!pending) {
-			pending = produce().then((value) => {
-				if (generation !== this.judgmentGeneration) throw new Error('Memory review invalidated');
-				const owned = structuredClone(value);
-				this.judgments.set(key, { value: owned, expires: Date.now() + 300_000 });
-				while (this.judgments.size > 128)
-					this.judgments.delete(this.judgments.keys().next().value!);
-				return owned;
-			});
-			if (this.judging.size < 128) this.judging.set(key, pending);
-		}
-		try {
-			const values = await pending;
-			if (generation !== this.judgmentGeneration) throw new Error('Memory review invalidated');
-			return structuredClone(values) as T;
-		} finally {
-			if (this.judging.get(key) === pending) this.judging.delete(key);
-		}
+		return this.judgmentCache.getOrLoad(key, produce, {
+			clone: (value) => structuredClone(value),
+			invalidatedMessage: 'Memory review invalidated',
+			onHit: assertAvailable,
+		}) as Promise<T>;
 	}
 	interpretRecallIntent(query: string, scope = '') {
 		return this.cachedJudgment(['intent', scope, query], () =>
@@ -313,7 +292,7 @@ export class MemoryModels {
 		);
 	}
 	private existing(nearby: ContextualMemory[]) {
-		return nearby.slice(0, 8).map((m) => ({
+		return nearby.map((m) => ({
 			id: m.id,
 			text: redactSecrets(m.text.slice(0, 2000)),
 			rationale: redactSecrets(m.rationale.slice(0, 1000)),
@@ -361,7 +340,7 @@ export class MemoryModels {
 				name: path.basename(project.projectPath),
 			},
 			evidence: sources,
-			existing: this.existing(nearby),
+			existing: this.existing(nearby.slice(0, 8)),
 		});
 		const schema = extractionSchema(citationSpans.map((_, index) => 's' + index));
 		const system =
@@ -390,6 +369,7 @@ export class MemoryModels {
 			'durability choices: durable for standing preferences/facts/decisions; session for one-shot/task/response-only instructions, including inherited qualifiers; time-bound for transient conditions. Claims in the same paragraph can have DIFFERENT scope and durability. An independently stated standing preference is durable even beside a one-shot instruction; later sentences still inherit one-shot scope unless they independently establish standing intent.',
 			'Product requirements, intended behavior and architecture goals are durable even when phrased as a request or imperative. Session scope means limited to the current response/task, not every instruction the user gives. Preserve requested goals as goals, not claims of completed implementation.',
 			'correctionSupported requires source-backed same-user/project/kind assertion-slot corrections for EVERY supersedes/contradicts link; topical similarity is insufficient. Minor-version corrections preserve approval modality, and corrections of proposals remain proposals. duplicateSupported requires the same scoped assertion slot, kind and modality. validitySupported requires every supplied bound to be supported; never invent expiration dates.',
+			'conflictsWith lists what cannot be true at the same time as THIS claim: ids from existing, and "candidate:N" for candidate N. Compare the claims themselves. If this claim is true now, would the other now be false? Then list it, including general or differently worded statements this claim makes outdated, and list EVERY such one. It must be about the same subject in the same project. Do not list compatible detail, a different subject, a past event that still happened, a statement already worded as past, or a goal merely because it is met or unmet. Use an empty array when nothing conflicts.',
 			'observedEvidenceSupported requires an objective project/episode/context observation actually established by assistant/tool evidence. Assistant proposals, promises, claimed user preferences and reported approvals are not observations. A related operation purpose does not establish a choice rationale.',
 		].join(' ');
 		const user = JSON.stringify({
@@ -464,6 +444,9 @@ export class MemoryModels {
 					supersedes: judgment.correctionSupported ? candidate.supersedes : null,
 					contradicts: judgment.correctionSupported ? candidate.contradicts : [],
 					duplicateOf: judgment.duplicateSupported ? candidate.duplicateOf : null,
+					candidateIndex: index,
+					// Absent on a judgment an earlier version paid for and saved.
+					conflictsWith: Array.isArray(judgment.conflictsWith) ? judgment.conflictsWith : [],
 					validFrom: judgment.validitySupported ? candidate.validFrom : null,
 					validTo: judgment.validitySupported ? candidate.validTo : null,
 				},
@@ -483,47 +466,43 @@ export class MemoryModels {
 		let outputTokens: number;
 		if (config.mode === 'local') {
 			const endpoint = new URL(config.endpoint);
-			if (!['127.0.0.1', 'localhost', '[::1]'].includes(endpoint.hostname))
+			if (!isLoopbackHostname(endpoint.hostname))
 				throw new Error('Local processing requires a loopback endpoint');
 			// Node fetch has an independent five-minute header timeout unless its dispatcher agrees.
 			this.localDispatcher ??= new Agent({
 				headersTimeout: LOCAL_EXTRACTION_TIMEOUT_MS,
 				bodyTimeout: LOCAL_EXTRACTION_TIMEOUT_MS,
 			});
-			const response = await transport.json(
-				endpoint.origin + '/api/chat',
-				{
-					dispatcher: this.localDispatcher as unknown as RequestInit['dispatcher'],
-					method: 'POST',
-					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify({
-						model: config.model,
-						stream: false,
-						format: input.schema,
-						think: false,
-						options: { temperature: 0, num_predict: input.output, num_ctx: 32768 },
-						messages: [
-							{ role: 'system', content: input.system },
-							{ role: 'user', content: input.user },
-						],
-					}),
+			let status = 0;
+			const local = await invokeStructuredChatModel({
+				provider: 'local',
+				model: config.model,
+				system: input.system,
+				user: input.user,
+				schema: input.schema,
+				outputTokens: input.output,
+				send: async (chatPath, body) => {
+					const response = await transport.json(
+						endpoint.origin + chatPath,
+						{
+							dispatcher: this.localDispatcher as unknown as RequestInit['dispatcher'],
+							method: 'POST',
+							headers: { 'Content-Type': 'application/json' },
+							body: JSON.stringify(body),
+						},
+						// Large local models can take several minutes to cold-load before generating.
+						LOCAL_EXTRACTION_TIMEOUT_MS,
+						'local-chat'
+					);
+					status = response.status;
+					if (!response.ok) throw new Error('Local extraction failed: ' + response.status);
+					return response.data;
 				},
-				// Large local models can take several minutes to cold-load before generating.
-				LOCAL_EXTRACTION_TIMEOUT_MS,
-				'local-chat'
-			);
-			const data: unknown = response.data;
-			if (
-				!response.ok ||
-				!record(data) ||
-				!record(data.message) ||
-				typeof data.message.content !== 'string'
-			)
-				throw new Error('Local extraction failed: ' + response.status);
-			content = data.message.content;
-			inputTokens =
-				typeof data.prompt_eval_count === 'number' ? data.prompt_eval_count : input.tokens;
-			outputTokens = typeof data.eval_count === 'number' ? data.eval_count : input.output;
+				onMalformed: () => new Error('Local extraction failed: ' + status),
+			});
+			content = local.content;
+			inputTokens = local.inputTokens ?? input.tokens;
+			outputTokens = local.outputTokens ?? input.output;
 		} else if (config.mode === 'cli') {
 			if (!config.hostedConsent)
 				throw new Error('CLI transcript processing requires explicit consent');
@@ -550,9 +529,7 @@ export class MemoryModels {
 				throw new Error('Hosted transcript processing requires explicit consent');
 			const nan = config.hostedProvider === 'nan';
 			if (nan && config.mode === 'batch') throw new Error('NaN does not support OpenAI Batch');
-			const key = nan
-				? process.env.NAN_API_KEY || process.env.NAN_BUILDERS_API_KEY
-				: process.env.OPENAI_API_KEY;
+			const { value: key } = resolveHostedApiKey(nan ? 'NAN_API_KEY' : 'OPENAI_API_KEY');
 			if (!key)
 				throw new Error(
 					nan
@@ -560,20 +537,22 @@ export class MemoryModels {
 						: 'OPENAI_API_KEY is required for hosted extraction'
 				);
 			const headers = { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' };
-			const body = {
+			const body = buildStructuredChatBody({
+				provider: 'hosted',
 				model: config.model,
-				messages: [
-					{ role: 'system', content: input.system },
-					{ role: 'user', content: input.user },
-				],
-				response_format: {
-					type: 'json_schema',
-					json_schema: { name: 'pianola_memory', strict: true, schema: input.schema },
-				},
+				system: input.system,
+				user: input.user,
+				schema: input.schema,
+				schemaName: 'pianola_memory',
+				outputTokens: input.output,
 				...(nan
-					? { max_tokens: input.output, reasoning_effort: 'low', temperature: 0 }
-					: { max_completion_tokens: input.output }),
-			};
+					? {
+							maxTokenField: 'max_tokens' as const,
+							reasoningEffort: 'low',
+							temperature: 0,
+						}
+					: { maxTokenField: 'max_completion_tokens' as const }),
+			});
 			let result: unknown;
 			if (config.mode === 'batch') {
 				let id = batchId;
@@ -661,20 +640,11 @@ export class MemoryModels {
 				result = response.data;
 				if (!response.ok) throw new Error('Hosted extraction failed: ' + response.status);
 			}
-			if (
-				!record(result) ||
-				!Array.isArray(result.choices) ||
-				!record(result.choices[0]) ||
-				!record(result.choices[0].message) ||
-				typeof result.choices[0].message.content !== 'string' ||
-				!record(result.usage) ||
-				typeof result.usage.prompt_tokens !== 'number' ||
-				typeof result.usage.completion_tokens !== 'number'
-			)
-				throw new Error('Invalid extraction response');
-			content = result.choices[0].message.content;
-			inputTokens = result.usage.prompt_tokens;
-			outputTokens = result.usage.completion_tokens;
+			const hosted = extractStructuredChatContent('hosted', result, { requireUsage: true });
+			if (!hosted) throw new Error('Invalid extraction response');
+			content = hosted.content;
+			inputTokens = hosted.inputTokens!;
+			outputTokens = hosted.outputTokens!;
 		}
 		try {
 			const output: unknown = JSON.parse(content.replace(/^```(?:json)?\s*|\s*```$/g, ''));
@@ -861,8 +831,12 @@ export class MemoryModels {
 					? previous.id
 					: null;
 			if (previous && !supersedes && !related.includes(previous.id)) related.push(previous.id);
-			// A supported correction is resolution, not a fresh unresolved contradiction.
-			const unresolved = related.filter((id) => id !== supersedes);
+			const conflicts = (
+				Array.isArray(candidate.conflictsWith) ? candidate.conflictsWith : []
+			).filter((id): id is string => typeof id === 'string' && id !== supersedes);
+			// A supported correction is resolution, not a fresh unresolved contradiction, and a
+			// verified conflict is settled by evidence when it is stored.
+			const unresolved = related.filter((id) => id !== supersedes && !conflicts.includes(id));
 			const assertion: ContextualMemory = {
 				id: crypto.randomUUID(),
 				userId: user,
@@ -880,6 +854,7 @@ export class MemoryModels {
 				evidence: cited,
 				related: unresolved,
 				supersedes,
+				...(conflicts.length ? { conflicts } : {}),
 			};
 			const duplicate =
 				typeof candidate.duplicateOf === 'string'
@@ -889,6 +864,14 @@ export class MemoryModels {
 			if (duplicate) assertion.duplicateOf = duplicate.id;
 			output.push({ candidate, memory: assertion });
 		}
+		const byIndex = new Map(
+			output.map(({ candidate, memory }) => [
+				'candidate:' + String((candidate as Record<string, unknown>).candidateIndex),
+				memory.id,
+			])
+		);
+		for (const { memory } of output)
+			if (memory.conflicts) memory.conflicts = memory.conflicts.map((id) => byIndex.get(id) ?? id);
 		return output;
 	}
 }

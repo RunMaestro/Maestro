@@ -4,15 +4,13 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import { registerBmadHandlers } from '../../../../main/ipc/handlers/bmad';
 import * as bmadManager from '../../../../main/bmad-manager';
 
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 vi.mock('../../../../main/bmad-manager', () => ({
 	getBmadMetadata: vi.fn(),
@@ -23,24 +21,13 @@ vi.mock('../../../../main/bmad-manager', () => ({
 	refreshBmadPrompts: vi.fn(),
 }));
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 describe('bmad IPC handlers', () => {
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 		registerBmadHandlers();
 	});
 

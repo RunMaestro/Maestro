@@ -67,15 +67,49 @@ describe('CodexTokenCounts', () => {
 		expect(counts.outputTokens).toBe(50 + 12);
 	});
 
-	it('folds reasoning tokens into output', () => {
+	it('counts reasoning tokens once, as the subset of output Codex reports them as', () => {
+		// Real rollouts: total_tokens === input_tokens + output_tokens even when
+		// reasoning_output_tokens > 0, so reasoning is already inside output.
 		const counts = new CodexTokenCounts();
 		counts.addTokenCountEvent(
 			info(
-				{ input: 10, cached: 0, output: 4, reasoning: 6 },
-				{ input: 10, cached: 0, output: 4, reasoning: 6 }
+				{ input: 10, cached: 0, output: 4, reasoning: 3 },
+				{ input: 10, cached: 0, output: 4, reasoning: 3 }
 			)
 		);
-		expect(counts.outputTokens).toBe(10);
+		expect(counts.outputTokens).toBe(4);
+
+		const turns = new CodexTokenCounts();
+		turns.addTurn({ input_tokens: 10, output_tokens: 4, reasoning_output_tokens: 3 });
+		expect(turns.outputTokens).toBe(4);
+	});
+
+	it('keeps reasoning out of the output delta when last_token_usage is absent', () => {
+		const counts = new CodexTokenCounts();
+		counts.addTokenCountEvent(info({ input: 100, cached: 0, output: 10, reasoning: 6 }));
+		counts.addTokenCountEvent(info({ input: 250, cached: 0, output: 25, reasoning: 15 }));
+		expect(counts.outputTokens).toBe(25);
+	});
+
+	it('skips a repeated token_count whose total did not change (a rate-limit update)', () => {
+		const counts = new CodexTokenCounts();
+		const turn = info(
+			{ input: 100, cached: 50, output: 10, reasoning: 4 },
+			{ input: 100, cached: 50, output: 10, reasoning: 4 }
+		);
+		counts.addTokenCountEvent(turn);
+		// Codex writes the event again with the same totals and the same
+		// last_token_usage when only its rate limits change.
+		counts.addTokenCountEvent(structuredClone(turn));
+		counts.addTokenCountEvent(
+			info(
+				{ input: 220, cached: 120, output: 22, reasoning: 9 },
+				{ input: 120, cached: 70, output: 12, reasoning: 5 }
+			)
+		);
+		expect(counts.inputTokens).toBe(220);
+		expect(counts.outputTokens).toBe(22);
+		expect(counts.cachedTokens).toBe(120);
 	});
 
 	it('sums turn.completed usage, which is already per-turn', () => {

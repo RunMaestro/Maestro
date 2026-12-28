@@ -9,6 +9,11 @@ import { DEFAULT_BROWSER_TAB_URL } from '../../utils/browserTabPersistence';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { ensureInUnifiedTabOrder } from '../../utils/tabHelpers';
 import { prepareSessionForPersistence } from '../utils/useDebouncedPersistence';
+import {
+	findNativeBrowserGuest,
+	isBrowserTabHandingBack,
+	waitForNativeBrowserGuest,
+} from '../../services/browserTabHandBack';
 
 /** The trusted owning renderer authorizes tabs and resolves their live native guest, if mounted. */
 export function useHostBrowserRelayResponder(): void {
@@ -37,11 +42,11 @@ export function useHostBrowserRelayResponder(): void {
 				if (!tab?.partition)
 					throw new Error('Browser tab does not exist in the requested host session');
 				// Resolve the actual DOM guest instead of a persisted/stale webContents id.
-				const native = Array.from(
-					document.querySelectorAll('webview[data-maestro-browser-tab]')
-				).find((element) => element.getAttribute('data-maestro-browser-tab') === tab.id) as
-					| (HTMLElement & { getWebContentsId(): number })
-					| undefined;
+				// A tab going back to a native webview is about to have one: wait for it
+				// rather than open a second, offscreen copy of the page.
+				const native =
+					findNativeBrowserGuest(tab.id) ??
+					(isBrowserTabHandingBack(tab.id) ? await waitForNativeBrowserGuest(tab.id) : undefined);
 				let webContentsId: number | undefined;
 				if (native) {
 					const deadline = Date.now() + 8000;
@@ -146,6 +151,9 @@ export function useHostBrowserRelayResponder(): void {
 				return;
 			}
 			const state = event.state;
+			// The offscreen page of a tab going back to native is closing; its last
+			// events must not mark the tab streamed again.
+			if (state.offscreen && isBrowserTabHandingBack(tab.id)) return;
 			const title = getBrowserTabTitle(state.url, state.title || tab.title);
 			if (
 				tab.url === state.url &&

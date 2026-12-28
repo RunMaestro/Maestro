@@ -3,6 +3,7 @@ import type { Theme } from '../../../types';
 import type { CueStatsByGroup } from '../../../../shared/cue-stats-types';
 import { formatTokensCompact } from '../../../../shared/formatters';
 import { getSeriesColor } from '../chartUtils';
+import { ChartCard, HorizontalBarList, type HorizontalBarItem } from '../primitives';
 import { totalTokens } from './cueStatsUtils';
 
 /**
@@ -20,60 +21,39 @@ export const ProviderTokensChart = memo(function ProviderTokensChart({
 	theme: Theme;
 	colorBlindMode: boolean;
 }) {
-	const sorted = useMemo(
-		() => [...rows].sort((a, b) => totalTokens(b.totals) - totalTokens(a.totals)),
-		[rows]
-	);
-	const max = Math.max(1, ...sorted.map((r) => totalTokens(r.totals)));
+	const items = useMemo<HorizontalBarItem[]>(() => {
+		const sorted = [...rows].sort((a, b) => totalTokens(b.totals) - totalTokens(a.totals));
+		return sorted.map((row, idx) => {
+			const tokens = totalTokens(row.totals);
+			return {
+				key: row.key,
+				label: row.label,
+				value: tokens,
+				color: getSeriesColor(idx, theme, colorBlindMode),
+				valueLabel: formatTokensCompact(tokens),
+			};
+		});
+	}, [rows, theme, colorBlindMode]);
 
 	return (
-		<div
-			className="p-4 rounded-lg"
-			style={{ backgroundColor: theme.colors.bgMain }}
-			data-testid="cue-stats-agent-chart"
+		<ChartCard
+			theme={theme}
+			title="Tokens by Provider"
+			testId="cue-stats-agent-chart"
 			role="figure"
-			aria-label="Total tokens by provider"
+			ariaLabel="Total tokens by provider"
 		>
-			<h3 className="text-sm font-medium mb-3" style={{ color: theme.colors.textMain }}>
-				Tokens by Provider
-			</h3>
-			{sorted.length === 0 ? (
-				<div className="text-sm py-4" style={{ color: theme.colors.textDim }}>
-					No provider data.
-				</div>
-			) : (
-				<div className="space-y-2">
-					{sorted.map((row, idx) => {
-						const tokens = totalTokens(row.totals);
-						return (
-							<div key={row.key} className="flex items-center gap-3" style={{ height: 28 }}>
-								<div
-									className="text-xs truncate"
-									style={{ width: 140, color: theme.colors.textDim }}
-									title={row.label}
-								>
-									{row.label}
-								</div>
-								<div className="flex-1 relative" style={{ height: 20 }}>
-									<div
-										className="absolute inset-y-0 left-0 rounded"
-										style={{
-											width: `${(tokens / max) * 100}%`,
-											backgroundColor: getSeriesColor(idx, theme, colorBlindMode),
-										}}
-									/>
-								</div>
-								<div
-									className="text-xs font-mono"
-									style={{ width: 64, textAlign: 'right', color: theme.colors.textMain }}
-								>
-									{formatTokensCompact(tokens)}
-								</div>
-							</div>
-						);
-					})}
-				</div>
-			)}
-		</div>
+			<HorizontalBarList
+				items={items}
+				theme={theme}
+				fixedLabelWidth={140}
+				rowHeight={28}
+				barHeight={20}
+				valueClassName="text-xs font-mono text-right"
+				valueStyle={{ width: 64 }}
+				emptyMessage="No provider data."
+				emptyClassName="text-sm py-4"
+			/>
+		</ChartCard>
 	);
 });

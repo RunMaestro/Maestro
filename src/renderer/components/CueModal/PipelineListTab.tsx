@@ -11,28 +11,37 @@
  * groups 39 independent chains under one name, and listing all 39 node names
  * inline drowns the 16 other pipelines on the screen.
  *
- * Read-only by design. Editing stays on the graph tab - the "Graph" action on
- * each row jumps there with that pipeline pre-selected.
+ * Editing stays on the graph tab - the "Graph" action on each row jumps there
+ * with that pipeline pre-selected. The list only renames a pipeline and
+ * suspends or resumes it: one at a time, or every pipeline under an agent or a
+ * Left Bar group when the rows are grouped. Suspension is the same disk write
+ * as `maestro-cli cue suspend|resume`, and the grouping uses the same owner
+ * rule (`src/shared/cue/pipeline-suspension.ts`), so "the pipelines of agent X"
+ * is one set in both places.
  */
 
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { isImeComposing } from '../../utils/ime';
 import {
 	AlertTriangle,
 	Bot,
 	ChevronDown,
 	ChevronRight,
+	FileCode,
 	GitFork,
+	PauseCircle,
 	Pencil,
 	Play,
-	Search,
+	PlayCircle,
 	Terminal,
-	X,
+	Trash2,
 	Zap,
 } from 'lucide-react';
-import type { Theme } from '../../types';
+import type { Group, Theme } from '../../types';
+import { FilterInput } from '../ui/FilterInput';
+import { useExpandableSet } from './shared';
 import type { CuePipeline, CueGraphSession } from '../../../shared/cue-pipeline-types';
-import type { CueRunResult } from '../../../shared/cue/contracts';
+import type { CueRunResult, CueSessionStatus } from '../../../shared/cue/contracts';
 import {
 	describePipeline,
 	derivePipelineHealth,
@@ -41,6 +50,11 @@ import {
 	type CuePipelineHealth,
 	type CuePipelineHealthStatus,
 } from '../../../shared/cue-pipeline-summary';
+import {
+	summarizePipelineSuspension,
+	type CuePipelineSuspension,
+	type PipelineSuspensionAgent,
+} from '../../../shared/cue/pipeline-suspension';
 import { validatePipelines } from '../CuePipelineEditor/utils/pipelineValidation';
 import { compareNamesIgnoringEmojis } from '../../../shared/emojiUtils';
 import { SegmentedControl } from '../ui/SegmentedControl';
@@ -49,14 +63,26 @@ import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { cueService } from '../../services/cue';
 import { notifyToast } from '../../stores/notificationStore';
-import { PipelineDot } from './StatusDot';
-import { formatDuration, formatRelativeTime } from './cueModalUtils';
+import { PipelineDot, StatusDot } from './StatusDot';
+import { CueErrorBanner } from './CueErrorBanner';
+import {
+	AGENT_CUE_STATE_LABELS,
+	agentCueState,
+	agentRunNowPlan,
+	formatDuration,
+	formatRelativeTime,
+} from './cueModalUtils';
+import { useScrollIntoView } from '../../hooks/ui/useScrollIntoView';
 
 export interface PipelineListTabProps {
 	theme: Theme;
 	pipelines: CuePipeline[];
 	/** Raw graph data - supplies each subscription's on-disk enabled flag. */
 	graphSessions: CueGraphSession[];
+	/** Every agent, for the owner's Left Bar group. */
+	agents: PipelineSuspensionAgent[];
+	/** Left Bar groups, for the By group grouping. */
+	groups: Group[];
 	activeRuns: CueRunResult[];
 	activityLog: CueRunResult[];
 	loading: boolean;
@@ -65,12 +91,38 @@ export interface PipelineListTabProps {
 	/** Jump to the Pipeline Graph tab with this pipeline selected. */
 	onViewInGraph: (pipelineId: string) => void;
 	onTriggerSubscription: (subscriptionName: string) => void;
-	/** Refetch graph data after a rename lands on disk. */
-	onRenamed: () => void;
+	/** Refetch graph data after a rename or a suspend lands on disk. */
+	onPipelinesChanged: () => void;
+	/**
+	 * Every agent with a cue.yaml. Feeds the By agent headers, including agents
+	 * that own no pipeline (a cue.yaml with nothing they run, or a shared one
+	 * they do not own).
+	 */
+	cueAgents: CueSessionStatus[];
+	/** Queued events per agent id. */
+	queueStatus: Record<string, number>;
+	/**
+	 * Show this agent's section: set when Cue was opened from one agent's
+	 * right-click menu. A new object per request, so asking twice re-applies.
+	 */
+	focusAgent?: { sessionId: string } | null;
+	onEditYaml: (agent: CueSessionStatus) => void;
+	onRemoveCue: (agent: CueSessionStatus) => void;
+	/** Open the Pipeline Graph scoped to this agent's pipelines. */
+	onViewAgentInGraph: (agent: CueSessionStatus) => void;
+}
+
+/** What a By agent header knows about its agent beyond the rows under it. */
+interface AgentSectionInfo {
+	status: CueSessionStatus;
+	queued: number;
+	runNow: ReturnType<typeof agentRunNowPlan>;
+	focused: boolean;
 }
 
 type StatusFilter = 'all' | 'attention' | 'running' | 'quiet';
 type SortMode = 'health' | 'name' | 'recent';
+type GroupMode = 'none' | 'agent' | 'group';
 
 /** Sort weight - lower sorts first, so the rows that need a human come first. */
 const HEALTH_RANK: Record<CuePipelineHealthStatus, number> = {
@@ -85,6 +137,22 @@ const HEALTH_RANK: Record<CuePipelineHealthStatus, number> = {
 /** Stable empty set, so a row without an index entry doesn't get a new identity
  *  on every render. */
 const EMPTY_NAMES: ReadonlySet<string> = new Set();
+
+/**
+ * Why an agent's section lists nothing. A section lists the pipelines the agent
+ * OWNS, so an agent whose subscriptions sit in a pipeline another agent owns
+ * still has an empty section. Only a count of zero says the file has nothing
+ * active for it; the count leaves switched-off subscriptions out.
+ */
+function emptySectionText(
+	status: Pick<CueSessionStatus, 'ownershipWarning' | 'subscriptionCount'>
+): string {
+	if (status.ownershipWarning) return 'Owns no pipeline: another agent owns this cue.yaml.';
+	if (status.subscriptionCount > 0) {
+		return 'Owns no pipeline: its subscriptions run in pipelines another agent owns.';
+	}
+	return 'Owns no pipeline: its cue.yaml has no active subscription for this agent.';
+}
 
 function healthColor(status: CuePipelineHealthStatus, theme: Theme): string {
 	switch (status) {
@@ -109,12 +177,69 @@ interface PipelineRow {
 	triggerSubs: string[];
 	/** Lowercased haystack for the search box. */
 	haystack: string;
+	/** Owner, owner's group, and on/off state; null when no member is on disk yet. */
+	suspension: CuePipelineSuspension | null;
+}
+
+/** A run of rows under one agent or Left Bar group header. */
+interface PipelineSection {
+	key: string;
+	label: string;
+	rows: PipelineRow[];
+}
+
+/** Rows without an owner (or whose owner has no group) sort into this section, last. */
+const UNFILED_SECTION_KEY = 'unfiled';
+
+function groupRows(
+	rows: PipelineRow[],
+	mode: Exclude<GroupMode, 'none'>,
+	groups: Group[],
+	/** By agent only: agents to show a section for even with no row under them. */
+	emptyAgents: ReadonlyArray<{ id: string; name: string }> = []
+): PipelineSection[] {
+	const groupLabel = new Map(
+		groups.map((group) => [group.id, `${group.emoji ? `${group.emoji} ` : ''}${group.name}`])
+	);
+	const sections = new Map<string, PipelineSection>();
+	for (const row of rows) {
+		const s = row.suspension;
+		const id = mode === 'agent' ? s?.ownerId : s?.groupId;
+		const key = id ? `id:${id}` : UNFILED_SECTION_KEY;
+		const label =
+			mode === 'agent'
+				? (s?.ownerName ?? 'No owning agent')
+				: id
+					? (groupLabel.get(id) ?? s?.groupName ?? id)
+					: 'Ungrouped';
+		const section = sections.get(key) ?? { key, label, rows: [] };
+		section.rows.push(row);
+		sections.set(key, section);
+	}
+	if (mode === 'agent') {
+		for (const agent of emptyAgents) {
+			const key = `id:${agent.id}`;
+			if (!sections.has(key)) sections.set(key, { key, label: agent.name, rows: [] });
+		}
+	}
+	return Array.from(sections.values()).sort((a, b) => {
+		if (a.key === UNFILED_SECTION_KEY) return 1;
+		if (b.key === UNFILED_SECTION_KEY) return -1;
+		return compareNamesIgnoringEmojis(a.label, b.label);
+	});
+}
+
+/** Toast wording for a suspend/resume of `names`. */
+function suspendSubject(names: string[]): string {
+	return names.length === 1 ? `"${names[0]}"` : `${names.length} pipelines`;
 }
 
 export function PipelineListTab({
 	theme,
 	pipelines,
 	graphSessions,
+	agents,
+	groups,
 	activeRuns,
 	activityLog,
 	loading,
@@ -122,26 +247,39 @@ export function PipelineListTab({
 	onRetry,
 	onViewInGraph,
 	onTriggerSubscription,
-	onRenamed,
+	onPipelinesChanged,
+	cueAgents,
+	queueStatus,
+	focusAgent,
+	onEditYaml,
+	onRemoveCue,
+	onViewAgentInGraph,
 }: PipelineListTabProps) {
 	const [query, setQuery] = useState('');
 	const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
 	const [sortMode, setSortMode] = useState<SortMode>('health');
+	// Opened for one agent: start grouped by agent, so its section is there to land on.
+	const [groupMode, setGroupMode] = useState<GroupMode>(() => (focusAgent ? 'agent' : 'none'));
+
+	// A focus request lands on the agent's section: grouped by agent, with no
+	// search or filter that could hide it. Keyed on the request object, which is
+	// new on every request, so asking twice for one agent still works.
+	useEffect(() => {
+		if (!focusAgent) return;
+		setGroupMode('agent');
+		setStatusFilter('all');
+		setQuery('');
+	}, [focusAgent]);
+	// Pipelines with a suspend/resume write in flight, so their buttons cannot
+	// be clicked twice while the first write is still landing.
+	const [pendingNames, setPendingNames] = useState<ReadonlySet<string>>(() => new Set());
 	// Which rows are expanded. A Set of ids (not a single id) because comparing
 	// two pipelines side by side is the common reason to expand at all.
-	const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => new Set());
+	const { expanded: expandedIds, toggle: toggleExpanded } = useExpandableSet();
 
 	// At most one row is being renamed at a time - a rename is a short,
 	// committed interaction, unlike expansion which is a comparison aid.
 	const [renamingId, setRenamingId] = useState<string | null>(null);
-
-	const toggleExpanded = useCallback((pipelineId: string) => {
-		setExpandedIds((prev) => {
-			const next = new Set(prev);
-			if (!next.delete(pipelineId)) next.add(pipelineId);
-			return next;
-		});
-	}, []);
 
 	const cancelRename = useCallback(() => setRenamingId(null), []);
 
@@ -195,7 +333,7 @@ export function PipelineListTab({
 						}.`,
 					});
 				}
-				onRenamed();
+				onPipelinesChanged();
 			} catch (err) {
 				notifyToast({
 					type: 'error',
@@ -204,7 +342,56 @@ export function PipelineListTab({
 				});
 			}
 		},
-		[onRenamed]
+		[onPipelinesChanged]
+	);
+
+	const setPipelinesEnabled = useCallback(
+		async (names: string[], enabled: boolean) => {
+			if (names.length === 0) return;
+			const verb = enabled ? 'Resumed' : 'Suspended';
+			const subject = suspendSubject(names);
+			setPendingNames((prev) => new Set([...prev, ...names]));
+			try {
+				const result = await cueService.setPipelinesEnabled(names, enabled);
+				if (result.warnings.length > 0) {
+					notifyToast({
+						type: 'warning',
+						title: `${verb} ${subject} with warnings`,
+						message: result.warnings.join('; '),
+					});
+				} else if (result.subscriptionsUpdated === 0) {
+					notifyToast({
+						type: 'info',
+						title: `${subject} already ${enabled ? 'running' : 'suspended'}`,
+						message: 'Nothing on disk needed to change.',
+					});
+				} else {
+					notifyToast({
+						type: 'success',
+						title: `${verb} ${subject}`,
+						message: `Switched ${enabled ? 'on' : 'off'} ${result.subscriptionsUpdated} subscription${
+							result.subscriptionsUpdated === 1 ? '' : 's'
+						} in ${result.rootsWritten.length} cue.yaml file${
+							result.rootsWritten.length === 1 ? '' : 's'
+						}.`,
+					});
+				}
+				onPipelinesChanged();
+			} catch (err) {
+				notifyToast({
+					type: 'error',
+					title: `Could not ${enabled ? 'resume' : 'suspend'} ${subject}`,
+					message: err instanceof Error ? err.message : 'No pipeline was changed.',
+				});
+			} finally {
+				setPendingNames((prev) => {
+					const next = new Set(prev);
+					for (const name of names) next.delete(name);
+					return next;
+				});
+			}
+		},
+		[onPipelinesChanged]
 	);
 
 	// Per-pipeline set of every OTHER pipeline's name, lowercased, so the rename
@@ -237,6 +424,19 @@ export function PipelineListTab({
 		}
 		return map;
 	}, [graphSessions]);
+
+	// Owner, owner's group, and on/off state per pipeline name - the same
+	// summary `maestro-cli cue pipelines` prints.
+	const suspensionByName = useMemo(
+		() =>
+			new Map(
+				summarizePipelineSuspension(graphSessions, agents, groups).map((entry) => [
+					entry.name,
+					entry,
+				])
+			),
+		[graphSessions, agents, groups]
+	);
 
 	const rows = useMemo<PipelineRow[]>(() => {
 		return pipelines.map((pipeline) => {
@@ -275,9 +475,10 @@ export function PipelineListTab({
 			]
 				.join(' ')
 				.toLowerCase();
-			return { pipeline, health, description, triggerSubs, haystack };
+			const suspension = suspensionByName.get(pipeline.name) ?? null;
+			return { pipeline, health, description, triggerSubs, haystack, suspension };
 		});
-	}, [pipelines, subscriptionEnabled, activeRuns, activityLog]);
+	}, [pipelines, subscriptionEnabled, suspensionByName, activeRuns, activityLog]);
 
 	const visibleRows = useMemo(() => {
 		const needle = query.trim().toLowerCase();
@@ -309,7 +510,71 @@ export function PipelineListTab({
 		});
 	}, [rows, query, statusFilter, sortMode]);
 
-	if (loading && pipelines.length === 0) {
+	// Agents with no pipeline under them only appear in the unfiltered view:
+	// with a search or filter on, an empty section matches nothing.
+	const unfiltered = query.trim() === '' && statusFilter === 'all';
+	const sections = useMemo<PipelineSection[] | null>(() => {
+		if (groupMode === 'none') return null;
+		const emptyAgents = unfiltered
+			? cueAgents.map((a) => ({ id: a.sessionId, name: a.sessionName }))
+			: [];
+		return groupRows(visibleRows, groupMode, groups, emptyAgents);
+	}, [visibleRows, groupMode, groups, unfiltered, cueAgents]);
+
+	const agentInfoFor = (sectionKey: string): AgentSectionInfo | undefined => {
+		if (groupMode !== 'agent' || !sectionKey.startsWith('id:')) return undefined;
+		const sessionId = sectionKey.slice(3);
+		const status = cueAgents.find((a) => a.sessionId === sessionId);
+		if (!status) return undefined;
+		return {
+			status,
+			queued: queueStatus[sessionId] ?? 0,
+			runNow: agentRunNowPlan(
+				graphSessions.find((gs) => gs.sessionId === sessionId),
+				status.enabled
+			),
+			focused: focusAgent?.sessionId === sessionId,
+		};
+	};
+
+	// Bring the focused agent's section into view. `nearest` (inside the hook)
+	// so a section already on screen does not jump; keyed on the request object
+	// so asking for the same agent again re-scrolls after the user moved away.
+	const focusedSectionIndex =
+		groupMode === 'agent' && focusAgent && sections
+			? sections.findIndex((s) => s.key === `id:${focusAgent.sessionId}`)
+			: -1;
+	// Off while the loading view stands in for the list: the sections have no
+	// elements yet, and once they render nothing else would change to re-run it.
+	const showingLoadingView = loading && pipelines.length === 0;
+	const sectionRefs = useScrollIntoView<HTMLElement>(
+		focusedSectionIndex >= 0 && !showingLoadingView,
+		focusedSectionIndex,
+		sections?.length ?? 0,
+		'auto',
+		focusAgent
+	);
+
+	const renderRow = (row: PipelineRow) => (
+		<PipelineListRow
+			key={row.pipeline.id}
+			row={row}
+			theme={theme}
+			expanded={expandedIds.has(row.pipeline.id)}
+			renaming={renamingId === row.pipeline.id}
+			suspendPending={pendingNames.has(row.pipeline.name)}
+			takenNames={nameIndex.get(row.pipeline.id) ?? EMPTY_NAMES}
+			onToggleExpanded={toggleExpanded}
+			onStartRename={setRenamingId}
+			onCancelRename={cancelRename}
+			onCommitRename={commitRename}
+			onSetEnabled={setPipelinesEnabled}
+			onViewInGraph={onViewInGraph}
+			onTriggerSubscription={onTriggerSubscription}
+		/>
+	);
+
+	if (showingLoadingView) {
 		return (
 			<div className="flex-1 text-center py-12 text-sm" style={{ color: theme.colors.textDim }}>
 				Loading pipelines...
@@ -319,26 +584,7 @@ export function PipelineListTab({
 
 	return (
 		<div className="flex-1 min-h-0 flex flex-col px-5 py-4">
-			{error && (
-				<div
-					className="flex items-center gap-2 px-3 py-2 rounded-md text-xs mb-3"
-					style={{
-						backgroundColor: `${theme.colors.error}15`,
-						border: `1px solid ${theme.colors.error}40`,
-						color: theme.colors.error,
-					}}
-				>
-					<AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
-					<span className="flex-1">{error}</span>
-					<button
-						onClick={onRetry}
-						className="px-2 py-0.5 rounded text-xs hover:opacity-80"
-						style={{ color: theme.colors.textMain }}
-					>
-						Retry
-					</button>
-				</div>
-			)}
+			{error && <CueErrorBanner theme={theme} message={error} onRetry={onRetry} className="mb-3" />}
 
 			{/* Toolbar */}
 			<div className="flex items-center justify-between gap-3 mb-3 flex-wrap">
@@ -359,31 +605,14 @@ export function PipelineListTab({
 					)}
 				</h3>
 				<div className="flex items-center gap-2 flex-wrap">
-					<div
-						className="flex items-center gap-1.5 px-2 py-1 rounded"
-						style={{ backgroundColor: theme.colors.bgActivity, minWidth: 200 }}
-					>
-						<Search className="w-3 h-3 flex-shrink-0" style={{ color: theme.colors.textDim }} />
-						<input
-							type="text"
-							value={query}
-							onChange={(e) => setQuery(e.target.value)}
-							placeholder="Search pipelines..."
-							className="flex-1 bg-transparent outline-none text-xs"
-							style={{ color: theme.colors.textMain }}
-							disabled={pipelines.length === 0}
-						/>
-						{query && (
-							<button
-								onClick={() => setQuery('')}
-								className="flex-shrink-0 opacity-60 hover:opacity-100"
-								style={{ color: theme.colors.textDim }}
-								aria-label="Clear search"
-							>
-								<X className="w-3 h-3" />
-							</button>
-						)}
-					</div>
+					<FilterInput
+						theme={theme}
+						value={query}
+						onChange={setQuery}
+						disabled={pipelines.length === 0}
+						placeholder="Search pipelines..."
+						width={200}
+					/>
 					<SegmentedControl
 						value={statusFilter}
 						onChange={setStatusFilter}
@@ -417,36 +646,61 @@ export function PipelineListTab({
 						ariaLabel="Sort pipelines"
 						testId="pipeline-list-sort"
 					/>
+					<SegmentedControl
+						value={groupMode}
+						onChange={setGroupMode}
+						options={[
+							{ value: 'none', label: 'Flat' },
+							{
+								value: 'agent',
+								label: 'By agent',
+								title: 'Group under the agent that owns each pipeline',
+							},
+							{
+								value: 'group',
+								label: 'By group',
+								title: "Group under the owning agent's Left Bar group",
+							},
+						]}
+						theme={theme}
+						ariaLabel="Group pipelines"
+						testId="pipeline-list-group"
+					/>
 				</div>
 			</div>
 
 			{/* Body */}
 			<div className="flex-1 min-h-0 overflow-y-auto space-y-2 select-text">
-				{pipelines.length === 0 ? (
+				{pipelines.length === 0 && !sections?.length ? (
 					<div className="text-sm py-8 text-center" style={{ color: theme.colors.textDim }}>
 						No pipelines yet. Build one on the Pipeline Graph tab.
 					</div>
-				) : visibleRows.length === 0 ? (
+				) : visibleRows.length === 0 && !sections?.length ? (
 					<div className="text-xs py-8 text-center" style={{ color: theme.colors.textDim }}>
 						No pipelines match the current search and filter.
 					</div>
-				) : (
-					visibleRows.map((row) => (
-						<PipelineListRow
-							key={row.pipeline.id}
-							row={row}
+				) : sections ? (
+					sections.map((section, index) => (
+						<PipelineSectionBlock
+							key={section.key}
+							section={section}
 							theme={theme}
-							expanded={expandedIds.has(row.pipeline.id)}
-							renaming={renamingId === row.pipeline.id}
-							takenNames={nameIndex.get(row.pipeline.id) ?? EMPTY_NAMES}
-							onToggleExpanded={toggleExpanded}
-							onStartRename={setRenamingId}
-							onCancelRename={cancelRename}
-							onCommitRename={commitRename}
-							onViewInGraph={onViewInGraph}
+							pendingNames={pendingNames}
+							onSetEnabled={setPipelinesEnabled}
+							agent={agentInfoFor(section.key)}
+							sectionRef={(el) => {
+								sectionRefs.current[index] = el;
+							}}
 							onTriggerSubscription={onTriggerSubscription}
-						/>
+							onEditYaml={onEditYaml}
+							onRemoveCue={onRemoveCue}
+							onViewAgentInGraph={onViewAgentInGraph}
+						>
+							{section.rows.map(renderRow)}
+						</PipelineSectionBlock>
 					))
+				) : (
+					visibleRows.map(renderRow)
 				)}
 			</div>
 		</div>
@@ -556,16 +810,258 @@ function PipelineNameEditor({
 	);
 }
 
+/**
+ * One agent or Left Bar group, with Suspend all / Resume all for the rows
+ * shown under it. "Shown" is deliberate: with a search or a filter active the
+ * buttons act on what the user can see, never on rows hidden from them.
+ */
+function PipelineSectionBlock({
+	section,
+	theme,
+	pendingNames,
+	onSetEnabled,
+	agent,
+	sectionRef,
+	onTriggerSubscription,
+	onEditYaml,
+	onRemoveCue,
+	onViewAgentInGraph,
+	children,
+}: {
+	section: PipelineSection;
+	theme: Theme;
+	pendingNames: ReadonlySet<string>;
+	onSetEnabled: (names: string[], enabled: boolean) => void;
+	/** Set on a By agent section whose agent has a cue.yaml. */
+	agent?: AgentSectionInfo;
+	sectionRef?: React.Ref<HTMLElement>;
+	onTriggerSubscription: (subscriptionName: string) => void;
+	onEditYaml: (agent: CueSessionStatus) => void;
+	onRemoveCue: (agent: CueSessionStatus) => void;
+	onViewAgentInGraph: (agent: CueSessionStatus) => void;
+	children: React.ReactNode;
+}) {
+	const focused = agent?.focused ?? false;
+
+	// Only pipelines with members on disk can be switched; an unsaved one has
+	// nothing to flip.
+	const toSuspend: string[] = [];
+	const toResume: string[] = [];
+	let busy = false;
+	for (const row of section.rows) {
+		if (!row.suspension) continue;
+		if (row.suspension.state !== 'suspended') toSuspend.push(row.pipeline.name);
+		if (row.suspension.state !== 'active') toResume.push(row.pipeline.name);
+		if (pendingNames.has(row.pipeline.name)) busy = true;
+	}
+	const count = section.rows.length;
+	const plural = (n: number) => `${n} pipeline${n === 1 ? '' : 's'}`;
+	const actionClass =
+		'flex items-center gap-1 px-2 py-0.5 rounded text-xs hover:opacity-80 transition-opacity disabled:opacity-40 disabled:cursor-default';
+
+	return (
+		<section
+			ref={sectionRef}
+			className="space-y-2 rounded-md"
+			style={
+				focused
+					? {
+							backgroundColor: `${theme.colors.accent}1a`,
+							boxShadow: `0 0 0 6px ${theme.colors.accent}1a`,
+						}
+					: undefined
+			}
+			data-testid={`pipeline-section-${section.key}`}
+			data-focused={focused || undefined}
+		>
+			<div className="flex items-center gap-2 pt-1 flex-wrap">
+				{agent?.status.ownershipWarning && (
+					<span
+						role="img"
+						tabIndex={0}
+						title={agent.status.ownershipWarning}
+						aria-label={agent.status.ownershipWarning}
+						className="inline-flex focus:outline-none focus-visible:ring-1 focus-visible:ring-current rounded"
+						data-testid="pipeline-section-ownership-warning"
+					>
+						<AlertTriangle
+							className="w-3.5 h-3.5 flex-shrink-0"
+							style={{ color: theme.colors.error }}
+							aria-hidden="true"
+						/>
+					</span>
+				)}
+				<h4
+					className="text-xs font-bold uppercase tracking-wider truncate"
+					style={{ color: theme.colors.textMain }}
+					title={section.label}
+				>
+					{section.label}
+				</h4>
+				<span className="text-xs flex-shrink-0" style={{ color: theme.colors.textDim }}>
+					{plural(count)}
+				</span>
+				{agent && <AgentStateBadge agent={agent} theme={theme} />}
+				<span className="flex-1" />
+				{toResume.length > 0 && (
+					<button
+						onClick={() => onSetEnabled(toResume, true)}
+						disabled={busy}
+						className={actionClass}
+						style={{ color: theme.colors.success }}
+						title={`Switch every subscription of ${plural(toResume.length)} back on`}
+					>
+						<PlayCircle className="w-3 h-3" />
+						Resume all
+					</button>
+				)}
+				{toSuspend.length > 0 && (
+					<button
+						onClick={() => onSetEnabled(toSuspend, false)}
+						disabled={busy}
+						className={actionClass}
+						style={{ color: theme.colors.warning }}
+						title={`Switch off every subscription of ${plural(toSuspend.length)}`}
+					>
+						<PauseCircle className="w-3 h-3" />
+						Suspend all
+					</button>
+				)}
+				{agent && (
+					<AgentActions
+						agent={agent}
+						theme={theme}
+						className={actionClass}
+						onTriggerSubscription={onTriggerSubscription}
+						onEditYaml={onEditYaml}
+						onRemoveCue={onRemoveCue}
+						onViewAgentInGraph={onViewAgentInGraph}
+					/>
+				)}
+			</div>
+			{count === 0 && agent && (
+				<div className="text-xs pl-1 pb-1" style={{ color: theme.colors.textDim }}>
+					{emptySectionText(agent.status)}
+				</div>
+			)}
+			{children}
+		</section>
+	);
+}
+
+/** "Active", "Failing: name (3x)", "Paused" or "No Config", plus the queue depth. */
+function AgentStateBadge({ agent, theme }: { agent: AgentSectionInfo; theme: Theme }) {
+	const state = agentCueState(agent.status);
+	const failing = state === 'failing' ? (agent.status.failingSubscriptions ?? []) : [];
+	return (
+		<span
+			className="flex items-center gap-1.5 text-xs min-w-0"
+			data-testid="pipeline-section-agent-state"
+			title={
+				failing.length > 0
+					? failing
+							.map((f) => `${f.subscriptionName}: ${f.consecutiveFailures} failed in a row`)
+							.join('\n')
+					: undefined
+			}
+		>
+			<StatusDot status={state} theme={theme} />
+			<span
+				className="truncate"
+				style={{ color: state === 'failing' ? theme.colors.error : theme.colors.textDim }}
+			>
+				{state === 'failing'
+					? `Failing: ${failing.map((f) => `${f.subscriptionName} (${f.consecutiveFailures}x)`).join(', ')}`
+					: AGENT_CUE_STATE_LABELS[state]}
+			</span>
+			{agent.queued > 0 && (
+				<span className="flex-shrink-0" style={{ color: theme.colors.textDim }}>
+					· {agent.queued} queued
+				</span>
+			)}
+		</span>
+	);
+}
+
+/** Run Now for the whole agent, Edit YAML, the agent-scoped graph, and Remove cue.yaml. */
+function AgentActions({
+	agent,
+	theme,
+	className,
+	onTriggerSubscription,
+	onEditYaml,
+	onRemoveCue,
+	onViewAgentInGraph,
+}: {
+	agent: AgentSectionInfo;
+	theme: Theme;
+	className: string;
+	onTriggerSubscription: (subscriptionName: string) => void;
+	onEditYaml: (agent: CueSessionStatus) => void;
+	onRemoveCue: (agent: CueSessionStatus) => void;
+	onViewAgentInGraph: (agent: CueSessionStatus) => void;
+}) {
+	const { status, runNow } = agent;
+	return (
+		<>
+			{runNow && (
+				<button
+					onClick={() => runNow.subscriptionNames.forEach((name) => onTriggerSubscription(name))}
+					className={className}
+					style={{ color: theme.colors.success }}
+					title={runNow.tooltip}
+					data-testid="pipeline-section-run-now"
+				>
+					<Play className="w-3 h-3" />
+					Run Now
+				</button>
+			)}
+			<button
+				onClick={() => onEditYaml(status)}
+				className={className}
+				style={{ color: theme.colors.textDim }}
+				title="Edit cue.yaml"
+				data-testid="pipeline-section-edit-yaml"
+			>
+				<FileCode className="w-3 h-3" />
+				Edit YAML
+			</button>
+			<button
+				onClick={() => onViewAgentInGraph(status)}
+				className={className}
+				style={{ color: theme.colors.textDim }}
+				title="Open this agent's pipelines on the Pipeline Graph tab"
+				data-testid="pipeline-section-graph"
+			>
+				<GitFork className="w-3 h-3" />
+				Graph
+			</button>
+			<button
+				onClick={() => onRemoveCue(status)}
+				className={className}
+				style={{ color: theme.colors.error }}
+				title="Remove cue.yaml"
+				aria-label="Remove cue.yaml"
+				data-testid="pipeline-section-remove-cue"
+			>
+				<Trash2 className="w-3 h-3" />
+			</button>
+		</>
+	);
+}
+
 function PipelineListRow({
 	row,
 	theme,
 	expanded,
 	renaming,
+	suspendPending,
 	takenNames,
 	onToggleExpanded,
 	onStartRename,
 	onCancelRename,
 	onCommitRename,
+	onSetEnabled,
 	onViewInGraph,
 	onTriggerSubscription,
 }: {
@@ -573,15 +1069,20 @@ function PipelineListRow({
 	theme: Theme;
 	expanded: boolean;
 	renaming: boolean;
+	suspendPending: boolean;
 	takenNames: ReadonlySet<string>;
 	onToggleExpanded: (pipelineId: string) => void;
 	onStartRename: (pipelineId: string) => void;
 	onCancelRename: () => void;
 	onCommitRename: (oldName: string, newName: string) => void;
+	onSetEnabled: (names: string[], enabled: boolean) => void;
 	onViewInGraph: (pipelineId: string) => void;
 	onTriggerSubscription: (subscriptionName: string) => void;
 }) {
-	const { pipeline, health, description, triggerSubs } = row;
+	const { pipeline, health, description, triggerSubs, suspension } = row;
+	// Resume when every member is off; Suspend otherwise (a partly-off pipeline
+	// is still running, so the useful action is to finish switching it off).
+	const resumable = suspension?.state === 'suspended';
 	const badgeColor = healthColor(health.status, theme);
 	// "Run now" at the row level only when there is exactly ONE subscription to
 	// fire. With several triggers the button is ambiguous (which event is being
@@ -667,6 +1168,27 @@ function PipelineListRow({
 						{health.label}
 					</span>
 					<span className="flex-1" />
+					{suspension && (
+						<button
+							onClick={(e) => {
+								e.stopPropagation();
+								onSetEnabled([pipeline.name], resumable);
+							}}
+							disabled={suspendPending}
+							className="flex items-center gap-1 px-2 py-1 rounded text-xs hover:opacity-80 transition-opacity disabled:opacity-40 disabled:cursor-default"
+							style={{ color: resumable ? theme.colors.success : theme.colors.textDim }}
+							title={
+								resumable
+									? `Switch every subscription of "${pipeline.name}" back on`
+									: suspension.state === 'partial'
+										? `Switch off the ${suspension.enabledCount} of ${suspension.subscriptionCount} subscriptions still on`
+										: `Switch off every subscription of "${pipeline.name}" without deleting it`
+							}
+						>
+							{resumable ? <PlayCircle className="w-3 h-3" /> : <PauseCircle className="w-3 h-3" />}
+							{resumable ? 'Resume' : 'Suspend'}
+						</button>
+					)}
 					{singleRunSub && (
 						<button
 							onClick={(e) => {

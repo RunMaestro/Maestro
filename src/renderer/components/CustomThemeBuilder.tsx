@@ -6,6 +6,13 @@ import { ConfirmModal } from './ConfirmModal';
 import { useModalLayer } from '../hooks/ui/useModalLayer';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { isValidCssColor } from '../../shared/cssColor';
+import {
+	AA_CONTRAST,
+	AA_LARGE_CONTRAST,
+	contrastRatio,
+	cssColorToHex,
+	inferThemeMode,
+} from '../../shared/colorContrast';
 import { elevatedSurfaceStyle } from '../utils/elevatedSurface';
 import { isImeComposing } from '../utils/ime';
 
@@ -282,6 +289,27 @@ function ColorInput({
 	);
 }
 
+type ContrastGrade = 'AA' | 'Low' | 'Fail';
+
+const GRADE_COLOR: Record<ContrastGrade, 'success' | 'warning' | 'error'> = {
+	AA: 'success',
+	Low: 'warning',
+	Fail: 'error',
+};
+
+/** The WCAG grade of a pair, or a null grade when either color cannot be measured (`oklch()`, alpha). */
+function gradeContrast(
+	foreground: string,
+	background: string
+): { ratio: number; grade: ContrastGrade } | { ratio: null; grade: null } {
+	const fg = cssColorToHex(foreground);
+	const bg = cssColorToHex(background);
+	if (!fg || !bg) return { ratio: null, grade: null };
+	const ratio = contrastRatio(fg, bg);
+	const grade = ratio >= AA_CONTRAST ? 'AA' : ratio >= AA_LARGE_CONTRAST ? 'Low' : 'Fail';
+	return { ratio, grade };
+}
+
 export function CustomThemeBuilder({
 	theme,
 	customThemeColors,
@@ -441,7 +469,13 @@ export function CustomThemeBuilder({
 				}
 			>
 				{/* Clickable Header to Select Theme */}
-				<button onClick={onSelect} className="w-full p-3 text-left" tabIndex={-1}>
+				<button
+					type="button"
+					data-theme-id="custom"
+					aria-pressed={isSelected}
+					onClick={onSelect}
+					className="w-full p-3 text-left rounded-t-lg focus-visible:outline-none focus-visible:ring-2"
+				>
 					<div className="flex justify-between items-center mb-2">
 						<span className="text-sm font-bold" style={{ color: customThemeColors.textMain }}>
 							Custom
@@ -467,13 +501,68 @@ export function CustomThemeBuilder({
 				>
 					{/* Mini Preview */}
 					<div className="py-3">
-						<div
-							className="text-2xs uppercase font-bold mb-2"
-							style={{ color: theme.colors.textDim }}
-						>
-							Preview
+						<div className="flex items-center justify-between gap-2 mb-2">
+							<span
+								className="text-2xs uppercase font-bold"
+								style={{ color: theme.colors.textDim }}
+							>
+								Preview
+							</span>
+							<span
+								data-testid="custom-theme-inferred-mode"
+								className="text-3xs px-1.5 py-0.5 rounded border whitespace-nowrap"
+								style={{
+									borderColor: theme.colors.border,
+									color: theme.colors.textDim,
+									backgroundColor: theme.colors.bgMain,
+								}}
+							>
+								Detected: {inferThemeMode(customThemeColors.bgMain) === 'light' ? 'Light' : 'Dark'}
+							</span>
 						</div>
 						<MiniUIPreview colors={customThemeColors} />
+						<div
+							data-testid="custom-theme-contrast-readout"
+							className="mt-2 flex flex-wrap items-center gap-1.5 text-3xs font-mono"
+						>
+							{(
+								[
+									['body', 'Body', customThemeColors.textMain, customThemeColors.bgMain],
+									['dim', 'Dim', customThemeColors.textDim, customThemeColors.bgMain],
+									[
+										'accent',
+										'Accent',
+										customThemeColors.accentForeground,
+										customThemeColors.accent,
+									],
+								] as const
+							).map(([id, label, foreground, background]) => {
+								const { ratio, grade } = gradeContrast(foreground, background);
+								const statusColor =
+									grade === null ? theme.colors.textDim : theme.colors[GRADE_COLOR[grade]];
+								return (
+									<span
+										key={id}
+										data-testid={`custom-contrast-${id}`}
+										className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border whitespace-nowrap"
+										style={{
+											borderColor: `${statusColor}55`,
+											backgroundColor: `${statusColor}14`,
+											color: statusColor,
+										}}
+										title={
+											grade === null
+												? `${label} contrast cannot be measured for this color format`
+												: `${label} contrast ratio: ${ratio.toFixed(1)}:1 (WCAG AA target: 4.5:1)`
+										}
+									>
+										<span>{label}</span>
+										<span>{grade === null ? 'n/a' : `${ratio.toFixed(1)}:1`}</span>
+										{grade !== null && <span>{grade}</span>}
+									</span>
+								);
+							})}
+						</div>
 					</div>
 
 					{/* Action Buttons */}
@@ -516,7 +605,9 @@ export function CustomThemeBuilder({
 												<div className="flex-1" style={{ backgroundColor: t.colors.bgMain }} />
 												<div className="flex-1" style={{ backgroundColor: t.colors.accent }} />
 											</div>
-											{t.name}
+											<span className="truncate" title={t.name}>
+												{t.name}
+											</span>
 											{customThemeBaseId === t.id && (
 												<span className="ml-auto text-3xs" style={{ color: theme.colors.textDim }}>
 													current base

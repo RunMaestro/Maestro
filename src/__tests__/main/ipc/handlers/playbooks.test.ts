@@ -7,6 +7,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain, dialog, BrowserWindow, App } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import fs from 'fs/promises';
 import { createWriteStream } from 'fs';
 import crypto from 'crypto';
@@ -19,31 +20,21 @@ import {
 	PlaybooksHandlerDependencies,
 } from '../../../../main/ipc/handlers/playbooks';
 
-// Mock electron's ipcMain
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-	dialog: {
-		showSaveDialog: vi.fn(),
-		showOpenDialog: vi.fn(),
-	},
-	app: {
-		getPath: vi.fn(),
-	},
-	BrowserWindow: vi.fn(),
+vi.mock('../../../../main/utils/sentry', () => ({
+	captureException: vi.fn(),
 }));
 
+import { captureException } from '../../../../main/utils/sentry';
+
+// Mock electron's ipcMain
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
+
 // Mock fs/promises
-vi.mock('fs/promises', () => ({
-	default: {
-		readFile: vi.fn(),
-		writeFile: vi.fn(),
-		mkdir: vi.fn(),
-		unlink: vi.fn(),
-	},
-}));
+vi.mock('fs/promises', async () =>
+	(await import('../../../helpers/mockFs')).createMockFsPromises()
+);
 
 // Mock fs for createWriteStream
 vi.mock('fs', () => {
@@ -75,30 +66,16 @@ vi.mock('crypto', () => ({
 	},
 }));
 
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 describe('playbooks IPC handlers', () => {
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	let mockApp: App;
 	let mockMainWindow: BrowserWindow;
 	let mockDeps: PlaybooksHandlerDependencies;
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-
-		// Capture all registered handlers
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		// Setup mock app
 		mockApp = {
@@ -721,6 +698,142 @@ describe('playbooks IPC handlers', () => {
 			await handler!({} as any, 'session-123', '/autorun/path');
 
 			expect(fs.mkdir).toHaveBeenCalledWith('/autorun/path', { recursive: true });
+		});
+
+		it('does not report cancelled import to Sentry, but reports unexpected errors', async () => {
+			vi.mocked(dialog.showOpenDialog).mockResolvedValue({
+				canceled: true,
+				filePaths: [],
+			});
+
+			const handler = handlers.get('playbooks:import');
+			const cancelled = await handler!({} as any, 'session-123', '/autorun/path');
+			expect(cancelled).toEqual({ success: false, error: 'Error: Import cancelled' });
+			expect(captureException).not.toHaveBeenCalled();
+
+			const boom = new Error('Zip library crash');
+			vi.mocked(dialog.showOpenDialog).mockRejectedValue(boom);
+			const unexpected = await handler!({} as any, 'session-123', '/autorun/path');
+			expect(unexpected).toEqual({ success: false, error: 'Error: Zip library crash' });
+			expect(captureException).toHaveBeenCalledTimes(1);
+			expect(captureException).toHaveBeenCalledWith(boom, {
+				context: '[Playbooks]',
+				operation: 'import',
+			});
+		});
+
+		it('treats malformed JSON and invalid manifests as expected import errors', async () => {
+			vi.mocked(dialog.showOpenDialog).mockResolvedValue({
+				canceled: false,
+				filePaths: ['/import/path/bad.zip'],
+			});
+			const handler = handlers.get('playbooks:import');
+
+			for (const raw of [
+				'{',
+				'null',
+				JSON.stringify({ name: 5, documents: [] }),
+				JSON.stringify({ name: 'Valid', documents: [null] }),
+			]) {
+				vi.mocked(readZipArchive).mockReturnValue({
+					getEntries: () => [
+						{
+							entryName: 'manifest.json',
+							getData: () => Buffer.from(raw),
+						},
+					],
+					getEntry: () => undefined,
+				});
+				const res = await handler!({} as any, 'session-123', '/autorun/path');
+				expect(res).toEqual({ success: false, error: 'Error: Invalid playbook manifest' });
+			}
+			expect(captureException).not.toHaveBeenCalled();
+		});
+
+		it('treats bad and refused zip archives as expected, but reports EIO from readZipArchive', async () => {
+			vi.mocked(dialog.showOpenDialog).mockResolvedValue({
+				canceled: false,
+				filePaths: ['/import/path/bad.zip'],
+			});
+			const handler = handlers.get('playbooks:import');
+
+			const refused = new Error('Refusing zip: archive size exceeds 1048576 bytes');
+			vi.mocked(readZipArchive).mockImplementationOnce(() => {
+				throw refused;
+			});
+			expect(await handler!({} as any, 'session-123', '/autorun/path')).toEqual({
+				success: false,
+				error: `Error: ${refused.message}`,
+			});
+
+			const corrupt = Object.assign(new Error('invalid zip data'), { code: 13 });
+			vi.mocked(readZipArchive).mockImplementationOnce(() => {
+				throw corrupt;
+			});
+			expect(await handler!({} as any, 'session-123', '/autorun/path')).toEqual({
+				success: false,
+				error: 'Error: invalid zip data',
+			});
+			expect(captureException).not.toHaveBeenCalled();
+
+			const ioError = Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' });
+			vi.mocked(readZipArchive).mockImplementationOnce(() => {
+				throw ioError;
+			});
+			expect(await handler!({} as any, 'session-123', '/autorun/path')).toEqual({
+				success: false,
+				error: 'Error: EIO: i/o error, read',
+			});
+			expect(captureException).toHaveBeenCalledTimes(1);
+			expect(captureException).toHaveBeenCalledWith(ioError, {
+				context: '[Playbooks]',
+				operation: 'import',
+			});
+		});
+
+		it.each(['EACCES', 'EPERM', 'EROFS', 'ENOSPC'])(
+			'does not report a folder that refuses the files (%s)',
+			async (code) => {
+				const refused = Object.assign(new Error(`${code}: refused, mkdir`), { code });
+				vi.mocked(dialog.showOpenDialog).mockResolvedValue({
+					canceled: false,
+					filePaths: ['/import/playbook.zip'],
+				});
+				vi.mocked(readZipArchive).mockImplementationOnce(() => {
+					throw refused;
+				});
+
+				const handler = handlers.get('playbooks:import');
+				expect(await handler!({} as any, 'session-123', '/autorun/path')).toEqual({
+					success: false,
+					error: expect.stringContaining(code),
+				});
+				expect(captureException).not.toHaveBeenCalled();
+			}
+		);
+	});
+
+	describe('an agent id that is not one file name', () => {
+		const outside = ['../maestro-settings', '../../x', 'a/b', 'a\\b', '/etc/x', 'a\0'];
+
+		it.each(outside)('never reads, writes or deletes for %j', async (id) => {
+			vi.mocked(fs.readFile).mockResolvedValue(JSON.stringify({ playbooks: [{ id: 'p1' }] }));
+			vi.mocked(fs.writeFile).mockResolvedValue(undefined);
+			vi.mocked(fs.unlink).mockResolvedValue(undefined);
+			const input = { name: 'x', documents: [], loopEnabled: false, prompt: '' };
+			for (const [channel, ...args] of [
+				['playbooks:list'],
+				['playbooks:create', input],
+				['playbooks:update', 'p1', { name: 'y' }],
+				['playbooks:delete', 'p1'],
+				['playbooks:deleteAll'],
+			] as Array<[string, ...unknown[]]>) {
+				const result = await handlers.get(channel)!({} as any, id, ...args);
+				expect(result).toMatchObject({ success: false });
+			}
+			expect(fs.readFile).not.toHaveBeenCalled();
+			expect(fs.writeFile).not.toHaveBeenCalled();
+			expect(fs.unlink).not.toHaveBeenCalled();
 		});
 	});
 });

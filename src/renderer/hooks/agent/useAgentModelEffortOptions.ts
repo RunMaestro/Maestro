@@ -16,16 +16,32 @@
  * wins. That keeps this correct as agents are added without touching callers.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AgentDiscoveryRequest, AgentDiscoveryResult } from '../../../shared/types';
 import { readEffortFromConfig } from '../../utils/agentEffort';
+import {
+	describeHiddenCodexModels,
+	filterModelsForCyberProgram,
+	isCodexCyberAccessProgram,
+	type CodexAccountAccess,
+} from '../../../shared/codexCyberAccess';
+import { useCodexModelAccess } from './useCodexModelAccess';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { describeModelsRefresh, summarizeModelsRefresh } from '../../../shared/agentModelsRefresh';
 import { useDebouncedValue } from '../utils/useThrottle';
+import { antigravitySdkSelection } from '../../../shared/antigravityModels';
 
 export interface AgentModelEffortOptions {
 	/** Model ids the agent offers. Empty when the agent has no model selection. */
 	models: string[];
+	/** Why some models are missing from `models` (Codex Cyber Access), or null when none are. */
+	hiddenModelsNote: string | null;
+	/**
+	 * The Codex account's model access, for a surface that draws the Daybreak
+	 * switch (`useCodexDaybreak`) and so lists every model instead of `models`.
+	 * Null for another provider, an SSH agent, or while loading.
+	 */
+	codexAccess: CodexAccountAccess | null;
 	/** Effort levels the agent offers. Empty when the agent has no effort knob. */
 	efforts: string[];
 	/** Agent-level default model, used when neither tab nor session overrides it. */
@@ -59,11 +75,21 @@ export interface AgentModelEffortOptions {
  * agent's list.
  *
  * @param agentId - The agent's tool type, or undefined when no agent is active.
+ * @param agent - The agent's own fields that narrow the model list. A Codex
+ *   agent with a Daybreak program is offered only the models its account's
+ *   `models_cache.json` says accept that program: any other model fails every
+ *   turn ("Daybreak is unavailable for model ...").
  */
 export function useAgentModelEffortOptions(
 	agentId?: string,
 	/** Memoized selected context. Grok never discovers from a provider ID alone. */
-	context?: AgentDiscoveryRequest['context']
+	context?: AgentDiscoveryRequest['context'],
+	/** The agent whose Codex Cyber Access setting narrows the model list. */
+	agent?: {
+		cyberAccessProgram?: string;
+		customEnvVars?: Record<string, string>;
+		sessionSshRemoteConfig?: { enabled?: boolean } | null;
+	} | null
 ): AgentModelEffortOptions {
 	const scopedContext = agentId === 'grok' ? context : undefined;
 	const debouncedContext = useDebouncedValue(scopedContext, 300);
@@ -90,6 +116,10 @@ export function useAgentModelEffortOptions(
 	scopedContextRef.current = scopedContext;
 	const modelsRef = useRef(models);
 	modelsRef.current = models;
+	// Bumped whenever a forced discovery's list arrives or is asked for (Refresh
+	// here, or a refresh anywhere else). The first, cached discovery can land
+	// after one of those, and its older list must not replace the fresh one.
+	const forcedModelsGenerationRef = useRef(0);
 
 	useEffect(() => {
 		let stale = false;
@@ -102,6 +132,8 @@ export function useAgentModelEffortOptions(
 		setModelStatus('unavailable');
 		setEffortStatus('unavailable');
 		if (!agentId || (agentId === 'grok' && discoveryContext !== scopedContext)) return;
+		const generation = forcedModelsGenerationRef.current;
+		const superseded = () => stale || forcedModelsGenerationRef.current !== generation;
 
 		const modelsDone = (
 			agentId === 'grok'
@@ -114,12 +146,12 @@ export function useAgentModelEffortOptions(
 					}))
 		)
 			.then((fetched) => {
-				if (stale) return;
+				if (superseded()) return;
 				setModels(fetched.options);
 				setModelStatus(fetched.status);
 			})
 			.catch(() => {
-				if (!stale) setModels([]);
+				if (!superseded()) setModels([]);
 			});
 
 		const effortsDone = Promise.all(
@@ -187,6 +219,7 @@ export function useAgentModelEffortOptions(
 		return window.maestro.agents.onModelsRefreshed((payload) => {
 			// This hook discovers on this machine, so a remote host's list is not ours.
 			if (payload.agentId !== agentId || payload.sshRemoteId !== null) return;
+			forcedModelsGenerationRef.current += 1;
 			setModels(payload.models);
 		});
 	}, [agentId]);
@@ -198,6 +231,7 @@ export function useAgentModelEffortOptions(
 		// Grok never discovers from a provider ID alone.
 		if (target === 'grok' && !targetContext) return;
 		const previous = modelsRef.current;
+		forcedModelsGenerationRef.current += 1;
 		setRefreshingModels(true);
 		try {
 			const next: AgentDiscoveryResult =
@@ -231,11 +265,38 @@ export function useAgentModelEffortOptions(
 		}
 	}, [agentId, scopedContext]);
 
+	const program = isCodexCyberAccessProgram(agent?.cyberAccessProgram)
+		? agent.cyberAccessProgram
+		: null;
+	// Unset still needs the read: config.toml's `daybreak = true` decides then.
+	const codexAccess = useCodexModelAccess(
+		agentId === 'codex' ? agentId : null,
+		agent?.customEnvVars,
+		!!agent?.sessionSshRemoteConfig?.enabled,
+		// A new list means a fresh discovery, so Refresh re-reads this too.
+		models
+	);
+	const { offeredModels, hiddenModelsNote } = useMemo(() => {
+		const args = [
+			models,
+			codexAccess?.models,
+			program,
+			undefined,
+			codexAccess?.daybreakDefault ?? false,
+		] as const;
+		return {
+			offeredModels: filterModelsForCyberProgram(...args),
+			hiddenModelsNote: describeHiddenCodexModels(...args)?.note ?? null,
+		};
+	}, [models, codexAccess, program]);
+
 	// Hide the previous account's lists on the render that changes context,
 	// before the effect has a chance to clear them or a consumer validates a pick.
 	const current = resolvedFor?.agentId === agentId && resolvedFor?.context === scopedContext;
 	return {
-		models: current ? models : [],
+		models: current ? offeredModels : [],
+		hiddenModelsNote: current ? hiddenModelsNote : null,
+		codexAccess,
 		efforts: current ? efforts : [],
 		defaultModel: current ? defaultModel : '',
 		defaultEffort: current ? defaultEffort : '',
@@ -263,4 +324,35 @@ export function resolveModelEffort(
 		model: tab?.customModel || session?.customModel || defaults.defaultModel,
 		effort: tab?.customEffort || session?.customEffort || defaults.defaultEffort,
 	};
+}
+
+/**
+ * A resolved model and effort as the pickers show them.
+ *
+ * Antigravity accepts an effort inside the model id (`gemini-4-neon-high`), and
+ * agents saved before its catalogue was split still store that spelling. The
+ * pickers list the base model and the effort separately, so an unsplit id
+ * matches no row and hides the effort. An explicit effort still wins over the
+ * suffix, as it does at launch. For display only: launch paths keep the stored
+ * value.
+ */
+export function shownModelEffort(
+	toolType: string | undefined,
+	resolved: { model: string; effort: string }
+): { model: string; effort: string } {
+	if (toolType !== 'antigravity') return resolved;
+	const { model = '', effort = '' } = antigravitySdkSelection(resolved.model, resolved.effort);
+	return { model, effort };
+}
+
+/**
+ * The rows of a model picker: '' (inherit the default) first, then what the agent offers. A
+ * current model the list lacks (a retired or mistyped id) gets a row too. Without one the
+ * highlight sat on '(default)' while Enter saved the missing model again.
+ */
+export function modelPickerRows(models: string[], currentModel: string): string[] {
+	const offered = models.includes('') ? models : ['', ...models];
+	return models.length > 0 && !offered.includes(currentModel)
+		? ['', currentModel, ...offered.filter(Boolean)]
+		: offered;
 }

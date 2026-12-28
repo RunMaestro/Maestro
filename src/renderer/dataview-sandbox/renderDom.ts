@@ -27,12 +27,20 @@ import {
 	type SListItem,
 } from '../../shared/dataview';
 import { normalizeRootRelativePath } from '../../shared/pathContainment';
-import { renderCompactMarkdown, type MarkdownLinks } from './markdownDom';
+import { createTaskCheckbox, renderCompactMarkdown, type MarkdownLinks } from './markdownDom';
 
 /** The vault path a link opens, on its anchor. */
 export const LINK_PATH_ATTRIBUTE = 'data-dataview-path';
 /** The http or https URL a link opens, on its anchor. */
 export const LINK_URL_ATTRIBUTE = 'data-dataview-url';
+
+/**
+ * A task's source on its `li`: the vault path, the 1-based line, and the text. A painted block (cached output
+ * shown without running its script) has no listeners, so its checkboxes toggle through these.
+ */
+export const TASK_PATH_ATTRIBUTE = 'data-dataview-task-path';
+export const TASK_LINE_ATTRIBUTE = 'data-dataview-task-line';
+export const TASK_TEXT_ATTRIBUTE = 'data-dataview-task-text';
 
 export interface GuestRenderContext {
 	document: Document;
@@ -296,12 +304,10 @@ function renderTaskItem(ctx: GuestRenderContext, item: SListItem): HTMLLIElement
 	const doc = ctx.document;
 	const entry = element(doc, 'li');
 	if (item.task) {
-		const checked = item.status !== ' ';
-		entry.className = checked ? 'dataview task-list-item is-checked' : 'dataview task-list-item';
-		entry.setAttribute('data-task', item.status);
-		const checkbox = element(doc, 'input', 'dataview task-list-item-checkbox');
-		checkbox.type = 'checkbox';
-		checkbox.checked = checked;
+		const checkbox = createTaskCheckbox(entry, item.status);
+		entry.setAttribute(TASK_PATH_ATTRIBUTE, item.path);
+		entry.setAttribute(TASK_LINE_ATTRIBUTE, String(item.line + 1));
+		entry.setAttribute(TASK_TEXT_ATTRIBUTE, item.text);
 		checkbox.addEventListener('click', () => {
 			const status = checkbox.checked ? 'x' : ' ';
 			entry.setAttribute('data-task', status);

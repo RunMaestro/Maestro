@@ -51,6 +51,7 @@ import { unusableCwdReason } from '../launch/cwd';
 import { planAgentImport } from './import-plan';
 import { removeAgentFiles } from './removal-files';
 import type { MaestroPaths } from '../paths/resolve';
+import { createParkedTranscriptStore, ParkedTranscriptError } from '../store/parked-transcripts';
 import { hasInlineSessionImages, type SessionImageStore } from '../store/session-images';
 import type { DataDirVerdict } from '../runtime/data-dir-lock';
 import {
@@ -71,11 +72,14 @@ import type {
 	SessionsDocument,
 } from '../store/records';
 import { agentsOf, groupsOf, optionalArrayShape, visibleAiTabsOf } from '../store/read-stores';
+import { getTabDisplayName } from '../store/tab-display';
 import type { LogEntryRecord } from '../store/transcript';
 import type { SteerBubbleState } from '../../chatSteering';
+import { withDeletedEntryIds } from '../../messageDeletion';
+import { isTranscriptParked } from '../../parkedTranscript';
 import { archiveClosedTab, closedTabsFile, readClosedTabs, takeClosedTab } from './closed-tabs';
-import type { ClosedTabSummary } from '../../closedTabCommands';
-import { getTabDisplayName } from '../store/tab-display';
+import type { ClosedTabSummary, ClosedTabTarget } from '../../closedTabCommands';
+import { matchesNativeSessionBinding } from './providerSwap';
 import {
 	activeAgentAfterRemoval,
 	addTabRecord,
@@ -182,6 +186,8 @@ export interface AgentRepository {
 	listTabs(agentId: string): AITabRecord[] | undefined;
 	/** One tab with its transcript, hidden consult tabs included. */
 	getTab(agentId: string, tabId: string): AITabRecord | undefined;
+	/** Whether the tab's transcript is in a file of its own. Answers without reading the file. */
+	isTabParked(agentId: string, tabId: string): boolean;
 	/** Survives edits and provider swaps, but never removal, same-ID recreation or reload. */
 	captureTabIncarnation(agentId: string, tabId: string): TabWriteGuard;
 	/**
@@ -224,7 +230,7 @@ export interface AgentRepository {
 	/** Reopen one archived tab in the background: the newest, or the one closed as `tabId`. */
 	reopenClosedTab(
 		agentId: string,
-		target: { index?: number; tabId?: string }
+		target: ClosedTabTarget
 	): Promise<ClientResult<{ tabId: string; wasDuplicate?: boolean }>>;
 	starTab(agentId: string, tabId: string, starred: boolean): Promise<ClientResult<void>>;
 	updateTab(agentId: string, tabId: string, patch: TabPatch): Promise<ClientResult<void>>;
@@ -249,6 +255,15 @@ export interface AgentRepository {
 		tabId: string,
 		entry: LogEntryRecord,
 		guard?: TabWriteGuard
+	): Promise<ClientResult<void>>;
+	/**
+	 * Remove the entries `ids` from a tab's transcript (a deleted message and its reply), and name
+	 * them on the tab record (`deletedEntryIds`) so a client that drew them drops them too.
+	 */
+	deleteTranscriptEntries(
+		agentId: string,
+		tabId: string,
+		ids: readonly string[]
 	): Promise<ClientResult<void>>;
 	/**
 	 * Stamp a turn's end on the entry `entryId` (`markTurnEnded()`) as that entry is when the write
@@ -366,7 +381,7 @@ function project(agent: AgentRecord): AgentRecord {
 
 function projectTab(tab: AITabRecord): AITabRecord {
 	if (!('logs' in tab)) return tab;
-	const { logs: _logs, ...rest } = tab;
+	const { logs: _logs, parkedTranscript: _parked, ...rest } = tab;
 	return rest;
 }
 
@@ -389,6 +404,7 @@ export function createAgentRepository(options: AgentRepositoryOptions): AgentRep
 	const processes = options.processes ?? NO_PROCESSES;
 	const ctx: RuleContext = { ...DEFAULT_RULE_CONTEXT, ...options.context };
 	const checkCwd = options.checkCwd ?? unusableCwdReason;
+	const parkedTranscripts = createParkedTranscriptStore(() => paths.parkedTranscriptsDir);
 
 	let sessionsDoc: SessionsDocument = DEFAULT_SESSIONS;
 	let groupsDoc: GroupsDocument = DEFAULT_GROUPS;
@@ -460,6 +476,21 @@ export function createAgentRepository(options: AgentRepositoryOptions): AgentRep
 			throw new FencedError(verdict.reason);
 		}
 		if (tabGuard && !tabGuard()) throw new TabOwnerChangedError();
+	}
+
+	/**
+	 * A tab with its whole transcript in `logs`. A file that cannot be read leaves the tab parked: the
+	 * marker is what a reader checks before it takes an empty `logs` for an empty conversation, and
+	 * new entries still go into `logs`, beside it.
+	 */
+	function withTranscript(tab: AITabRecord): AITabRecord {
+		try {
+			return parkedTranscripts.unparkSync(tab);
+		} catch (error) {
+			if (!(error instanceof ParkedTranscriptError)) throw error;
+			logger.error(`The transcript of tab ${tab.id} was not loaded: ${error.message}`, LOG_CONTEXT);
+			return tab;
+		}
 	}
 
 	/** The sessions document with every inline image moved into the image store (`options.images`). */
@@ -1141,8 +1172,9 @@ export function createAgentRepository(options: AgentRepositoryOptions): AgentRep
 			() => {
 				const agent = findAgent(agentId);
 				if (!agent) return noAgent(method, agentId);
-				const tab = agent.aiTabs?.find((candidate) => candidate.id === tabId);
-				if (!tab) return noTab(method, tabId);
+				const stored = agent.aiTabs?.find((candidate) => candidate.id === tabId);
+				if (!stored) return noTab(method, tabId);
+				const tab = withTranscript(stored);
 				const changed = rewrite(tab, agent);
 				if (changed === tab) return { ok: true, plan: { value: undefined, events: [] } };
 				const next: AgentRecord = {
@@ -1203,6 +1235,25 @@ export function createAgentRepository(options: AgentRepositoryOptions): AgentRep
 			},
 			guard
 		);
+
+	const deleteTranscriptEntries = (agentId: string, tabId: string, ids: readonly string[]) =>
+		rewriteTab(agentId, tabId, (tab) => {
+			if (ids.length === 0) return tab;
+			const gone = new Set(ids);
+			const logs = Array.isArray(tab.logs) ? tab.logs : [];
+			return {
+				...tab,
+				logs: logs.filter(
+					(existing) =>
+						!(
+							!!existing &&
+							typeof existing === 'object' &&
+							gone.has((existing as { id?: unknown }).id as string)
+						)
+				),
+				deletedEntryIds: withDeletedEntryIds(tab.deletedEntryIds, ids),
+			};
+		});
 
 	const stampTurnEnded = (
 		agentId: string,
@@ -1342,6 +1393,9 @@ export function createAgentRepository(options: AgentRepositoryOptions): AgentRep
 				tabId: entry.tab.id,
 				closedAt: entry.closedAt,
 				...(entry.tab.agentSessionId ? { agentSessionId: entry.tab.agentSessionId } : {}),
+				...(entry.tab.nativeSessionBinding?.state === 'bound'
+					? { nativeSessionBinding: entry.tab.nativeSessionBinding }
+					: {}),
 			})),
 		};
 	}
@@ -1353,7 +1407,7 @@ export function createAgentRepository(options: AgentRepositoryOptions): AgentRep
 	 */
 	function reopenClosedTab(
 		agentId: string,
-		target: { index?: number; tabId?: string }
+		target: ClosedTabTarget
 	): Promise<ClientResult<{ tabId: string; wasDuplicate?: boolean }>> {
 		const method: ClientMethod = 'tabs.reopen';
 		return run(method, async () => {
@@ -1366,6 +1420,22 @@ export function createAgentRepository(options: AgentRepositoryOptions): AgentRep
 			);
 			if (!taken) {
 				return failure(method, 'not-found', 'There is no closed tab to reopen.');
+			}
+			const expected = target.expectedNativeSessionBinding;
+			if (
+				expected &&
+				(expected.state !== 'bound' ||
+					!target.tabId ||
+					agent.toolType !== expected.provider ||
+					(taken.closed.toolType !== undefined && taken.closed.toolType !== expected.provider) ||
+					taken.closed.tab.agentSessionId !== expected.nativeSessionId ||
+					!matchesNativeSessionBinding(taken.closed.tab.nativeSessionBinding, expected))
+			) {
+				return failure(
+					method,
+					'rejected',
+					'The retained conversation no longer matches its History entry.'
+				);
 			}
 			const outcome = reopenTabRecord(agent, taken.closed, ctx);
 			const value = {
@@ -1413,8 +1483,11 @@ export function createAgentRepository(options: AgentRepositoryOptions): AgentRep
 		},
 		getTab: (agentId, tabId) => {
 			const agent = findAgent(agentId);
-			return agent?.aiTabs?.find((tab) => tab.id === tabId);
+			const tab = agent?.aiTabs?.find((candidate) => candidate.id === tabId);
+			return tab && withTranscript(tab);
 		},
+		isTabParked: (agentId, tabId) =>
+			isTranscriptParked(findAgent(agentId)?.aiTabs?.find((tab) => tab.id === tabId)),
 		captureTabIncarnation,
 		withTabWriteGuard: (guard, write) =>
 			run(
@@ -1456,6 +1529,7 @@ export function createAgentRepository(options: AgentRepositoryOptions): AgentRep
 		updateTab,
 		appendTranscript,
 		replaceTranscriptEntry,
+		deleteTranscriptEntries,
 		stampTurnEnded,
 		stampSteerState,
 		beginTurn,

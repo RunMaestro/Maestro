@@ -22,7 +22,11 @@ import { app, BrowserWindow } from 'electron';
 import { logger } from './utils/logger';
 import { isWebContentsAvailable } from './utils/safe-send';
 import type { ParsedDeepLink } from '../shared/types';
-import { parseMaestroDeepLink, redactDeepLinkUrl } from '../shared/deep-link-urls';
+import {
+	isMaestroDeepLinkUrl,
+	parseMaestroDeepLink,
+	redactDeepLinkUrl,
+} from '../shared/deep-link-urls';
 import { firePromptLink } from './prompt-links';
 import { captureException } from './utils/sentry';
 
@@ -128,14 +132,19 @@ function processDeepLink(url: string, getMainWindow: () => BrowserWindow | null)
  * MUST be called synchronously before app.whenReady() because
  * requestSingleInstanceLock() only works before the app is ready.
  *
+ * @param options - Require a single writer for profile-local diagnostics in development
  * @returns false if another instance is already running (caller should app.quit())
  */
-export function setupDeepLinkHandling(getMainWindow: () => BrowserWindow | null): boolean {
+export function setupDeepLinkHandling(
+	getMainWindow: () => BrowserWindow | null,
+	{ requireSingleInstance = false } = {}
+): boolean {
 	// Register as handler for maestro:// URLs
 	// In dev mode, skip registration to avoid clobbering the production app's registration
 	const isDev = !app.isPackaged;
 	const shouldUseSingleInstanceLock =
 		!isDev ||
+		requireSingleInstance ||
 		process.env.REGISTER_DEEP_LINKS_IN_DEV === '1' ||
 		process.env.ENFORCE_SINGLE_INSTANCE_IN_DEV === '1';
 
@@ -198,9 +207,7 @@ export function setupDeepLinkHandling(getMainWindow: () => BrowserWindow | null)
 	});
 
 	// Check process.argv for cold-start deep link (Windows/Linux: app launched with URL as arg)
-	const deepLinkArg = process.argv.find(
-		(arg) => arg.startsWith(`${PROTOCOL}://`) || arg.startsWith(`${PROTOCOL}:`)
-	);
+	const deepLinkArg = process.argv.find(isMaestroDeepLinkUrl);
 	if (deepLinkArg) {
 		pendingDeepLinkUrl = deepLinkArg;
 		logger.info('Found deep link in process argv (cold start)', 'DeepLink', {

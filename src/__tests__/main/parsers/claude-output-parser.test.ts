@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { ClaudeOutputParser } from '../../../main/parsers/claude-output-parser';
+import { ClaudeOutputParser } from '../../../shared/maestro-lib/parsers/claude-output-parser';
 import { clearRememberedClaudeSessionCosts } from '../../../shared/claudeCostTracker';
 import { classifyRetryableError } from '../../../shared/retryClassification';
 
@@ -149,6 +149,38 @@ describe('ClaudeOutputParser', () => {
 
 			const event = parser.parseJsonLine(line);
 			expect(event?.raw).toEqual(original);
+		});
+	});
+
+	describe('extractNotice (cyber refusals)', () => {
+		const refusal = (id: string) => ({
+			type: 'assistant',
+			message: {
+				id,
+				model: 'claude-opus-5-5',
+				content: [{ type: 'thinking', thinking: '' }],
+				stop_reason: 'refusal',
+				stop_details: {
+					type: 'refusal',
+					category: 'cyber',
+					explanation: 'Cyber safeguards flagged this message.',
+					cyber_verification: { type: 'inactive' },
+				},
+			},
+		});
+
+		it('words a cyber refusal once per API message', () => {
+			const p = new ClaudeOutputParser();
+			expect(p.extractNotice(refusal('msg_a'))).toMatch(/cyber safeguards refused the request/);
+			expect(p.extractNotice(refusal('msg_a'))).toBeNull();
+			expect(p.extractNotice(refusal('msg_b'))).not.toBeNull();
+		});
+
+		it('has no notice for an ordinary assistant message', () => {
+			const p = new ClaudeOutputParser();
+			expect(
+				p.extractNotice({ type: 'assistant', message: { id: 'm', stop_reason: 'end_turn' } })
+			).toBeNull();
 		});
 	});
 
@@ -1759,6 +1791,7 @@ describe('ClaudeOutputParser failed results (is_error: true)', () => {
 		['ready_timeout', /did not finish starting up in time/, 'network_error'],
 		['first_byte_timeout', /never began the turn/, 'network_error'],
 		['prompt_truncated', /dropped part of the prompt/, 'unknown'],
+		['prompt_replaced', /another turn was running in the same conversation/, 'network_error'],
 		['workspace_untrusted', /not been trusted to work in this folder/, 'unknown'],
 		['add_dir_untrusted', /asked to add a directory and stopped/, 'unknown'],
 		['startup_dialog_blocked', /startup prompt Maestro does not know how to answer/, 'unknown'],
@@ -1783,6 +1816,7 @@ describe('ClaudeOutputParser failed results (is_error: true)', () => {
 		['timeout', 'availability'],
 		['ready_timeout', 'availability'],
 		['first_byte_timeout', 'availability'],
+		['prompt_replaced', 'availability'],
 		['prompt_truncated', null],
 		['tui_exited', null],
 	])('hands maestro-p failure %s to Agent Resilience as %s', (code, strategy) => {
@@ -1859,12 +1893,23 @@ describe('ClaudeOutputParser failed results (is_error: true)', () => {
 			type: 'result',
 			subtype: 'error_during_execution',
 			is_error: true,
-			error: 'interrupted',
+			error: 'brand_new_code',
 		});
 
 		expect(error?.message).toBe(
-			'Claude Code stopped with an error before finishing the turn. (interrupted)'
+			'Claude Code stopped with an error before finishing the turn. (brand_new_code)'
 		);
+	});
+
+	it('says a turn cut off by an outside signal was killed, not that it broke', () => {
+		const error = parser.detectErrorFromParsed({
+			type: 'result',
+			subtype: 'error_during_execution',
+			is_error: true,
+			error: 'interrupted',
+		});
+
+		expect(error?.message).toContain('ended by an outside signal');
 	});
 
 	it('does not show the internal diagnostics array as the message', () => {

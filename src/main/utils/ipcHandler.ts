@@ -13,7 +13,21 @@
 
 import { ProcessManager } from '../process-manager';
 import { logger } from './logger';
+import { captureException } from './sentry';
 import { serializeError } from '../../shared/serializeError';
+import { isSshUnreachableMessage } from '../../shared/sshConnection';
+
+/**
+ * Error subclass for expected, user-facing IPC failures (validation errors,
+ * missing user-supplied paths, disabled features, etc.) that should still be
+ * logged and returned as `{ success: false, error }` without reporting to Sentry.
+ */
+export class ExpectedIpcError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'ExpectedIpcError';
+	}
+}
 
 /**
  * Standard IPC response format for operations that return data
@@ -56,6 +70,31 @@ export interface CreateHandlerOptions {
 	 * by every `create*Handler` wrapper in this file.
 	 */
 	precondition?: () => void;
+	/**
+	 * Optional predicate to classify expected, user-facing failures (e.g.
+	 * `isExpectedRemoteError` or domain conflict errors) so they stay out of
+	 * Sentry while still being logged and returned as `{ success: false, error }`.
+	 * Errors that are instances of {@link ExpectedIpcError}, and an SSH host that
+	 * could not be reached, are always treated as expected.
+	 */
+	isExpectedError?: (error: unknown) => boolean;
+}
+
+/**
+ * Factory for a bound handler-options helper so handler modules don't each
+ * redefine `const handlerOpts = (operation, logSuccess = ...) => ({ context, operation, logSuccess })`.
+ */
+export function createHandlerOpts(
+	context: string,
+	defaultLogSuccess = true,
+	extra?: Partial<CreateHandlerOptions>
+): (operation: string, logSuccess?: boolean) => CreateHandlerOptions {
+	return (operation: string, logSuccess = defaultLogSuccess): CreateHandlerOptions => ({
+		...extra,
+		context,
+		operation,
+		logSuccess,
+	});
 }
 
 /**
@@ -82,7 +121,14 @@ export function createHandler<TArgs extends unknown[], TResult extends Record<st
 	options: CreateHandlerOptions,
 	handler: (...args: TArgs) => Promise<TResult>
 ): (...args: TArgs) => Promise<IpcCustomResponse<TResult>> {
-	const { context, operation, logSuccess = true, successLogData, precondition } = options;
+	const {
+		context,
+		operation,
+		logSuccess = true,
+		successLogData,
+		precondition,
+		isExpectedError,
+	} = options;
 
 	return async (...args: TArgs): Promise<IpcCustomResponse<TResult>> => {
 		try {
@@ -96,6 +142,23 @@ export function createHandler<TArgs extends unknown[], TResult extends Record<st
 			return { success: true, ...result };
 		} catch (error) {
 			logger.error(`${operation} error`, context, serializeError(error));
+			let expected =
+				error instanceof ExpectedIpcError ||
+				(error instanceof Error && isSshUnreachableMessage(error.message));
+			if (!expected && isExpectedError) {
+				try {
+					expected = isExpectedError(error);
+				} catch (classifierError) {
+					logger.error(
+						`${operation} isExpectedError error`,
+						context,
+						serializeError(classifierError)
+					);
+				}
+			}
+			if (!expected) {
+				void captureException(error, { context, operation });
+			}
 			return { success: false, error: String(error) };
 		}
 	};
@@ -123,23 +186,7 @@ export function createDataHandler<TArgs extends unknown[], TData>(
 	options: CreateHandlerOptions,
 	handler: (...args: TArgs) => Promise<TData>
 ): (...args: TArgs) => Promise<IpcResponse<TData>> {
-	const { context, operation, logSuccess = true, successLogData, precondition } = options;
-
-	return async (...args: TArgs): Promise<IpcResponse<TData>> => {
-		try {
-			precondition?.();
-			const data = await handler(...args);
-
-			if (logSuccess) {
-				logger.info(`${operation} success`, context, successLogData);
-			}
-
-			return { success: true, data };
-		} catch (error) {
-			logger.error(`${operation} error`, context, serializeError(error));
-			return { success: false, error: String(error) };
-		}
-	};
+	return createHandler(options, async (...args: TArgs) => ({ data: await handler(...args) }));
 }
 
 /**
@@ -183,16 +230,6 @@ export function withErrorLogging<TArgs extends unknown[], TResult>(
  * This is the ipcMain.handle() version of withErrorLogging - it strips the event
  * argument before calling the handler.
  *
- * Usage:
- * ```typescript
- * ipcMain.handle('history:getAll', withIpcErrorLogging(
- *   { context: '[History]', operation: 'getAll' },
- *   async (projectPath?: string) => {
- *     return historyManager.getAllEntries();
- *   }
- * ));
- * ```
- *
  * @param options - Handler options including log context and operation name
  * @param handler - Async handler function that receives IPC arguments (without event)
  * @returns Wrapped handler function compatible with ipcMain.handle
@@ -201,16 +238,8 @@ export function withIpcErrorLogging<TArgs extends unknown[], TResult>(
 	options: Pick<CreateHandlerOptions, 'context' | 'operation'>,
 	handler: (...args: TArgs) => Promise<TResult>
 ): (_event: unknown, ...args: TArgs) => Promise<TResult> {
-	const { context, operation } = options;
-
-	return async (_event: unknown, ...args: TArgs): Promise<TResult> => {
-		try {
-			return await handler(...args);
-		} catch (error) {
-			logger.error(`${operation} error`, context, serializeError(error));
-			throw error;
-		}
-	};
+	const wrapped = withErrorLogging(options, handler);
+	return (_event: unknown, ...args: TArgs) => wrapped(...args);
 }
 
 /**
@@ -220,17 +249,6 @@ export function withIpcErrorLogging<TArgs extends unknown[], TResult>(
  * ipcMain.handle, which passes (event, ...args) to the callback. The event
  * argument is stripped before calling the handler.
  *
- * Usage:
- * ```typescript
- * ipcMain.handle('autorun:listDocs', createIpcHandler(
- *   { context: '[AutoRun]', operation: 'listDocs' },
- *   async (folderPath: string) => {
- *     const files = await scanDirectory(folderPath);
- *     return { files, tree: files };
- *   }
- * ));
- * ```
- *
  * @param options - Handler options including log context and operation name
  * @param handler - Async handler function that receives IPC arguments (without event)
  * @returns Wrapped handler function compatible with ipcMain.handle
@@ -239,23 +257,8 @@ export function createIpcHandler<TArgs extends unknown[], TResult extends Record
 	options: CreateHandlerOptions,
 	handler: (...args: TArgs) => Promise<TResult>
 ): (_event: unknown, ...args: TArgs) => Promise<IpcCustomResponse<TResult>> {
-	const { context, operation, logSuccess = true, successLogData, precondition } = options;
-
-	return async (_event: unknown, ...args: TArgs): Promise<IpcCustomResponse<TResult>> => {
-		try {
-			precondition?.();
-			const result = await handler(...args);
-
-			if (logSuccess) {
-				logger.info(`${operation} success`, context, successLogData);
-			}
-
-			return { success: true, ...result };
-		} catch (error) {
-			logger.error(`${operation} error`, context, serializeError(error));
-			return { success: false, error: String(error) };
-		}
-	};
+	const wrapped = createHandler(options, handler);
+	return (_event: unknown, ...args: TArgs) => wrapped(...args);
 }
 
 /**
@@ -270,39 +273,12 @@ export function createIpcDataHandler<TArgs extends unknown[], TData>(
 	options: CreateHandlerOptions,
 	handler: (...args: TArgs) => Promise<TData>
 ): (_event: unknown, ...args: TArgs) => Promise<IpcResponse<TData>> {
-	const { context, operation, logSuccess = true, successLogData, precondition } = options;
-
-	return async (_event: unknown, ...args: TArgs): Promise<IpcResponse<TData>> => {
-		try {
-			precondition?.();
-			const data = await handler(...args);
-
-			if (logSuccess) {
-				logger.info(`${operation} success`, context, successLogData);
-			}
-
-			return { success: true, data };
-		} catch (error) {
-			logger.error(`${operation} error`, context, serializeError(error));
-			return { success: false, error: String(error) };
-		}
-	};
+	const wrapped = createDataHandler(options, handler);
+	return (_event: unknown, ...args: TArgs) => wrapped(...args);
 }
 
 /**
  * Gets the ProcessManager instance and throws if not initialized.
- *
- * This replaces the repeated pattern:
- * ```typescript
- * const processManager = getProcessManager();
- * if (!processManager) throw new Error('Process manager not initialized');
- * ```
- *
- * Usage:
- * ```typescript
- * const processManager = requireProcessManager(getProcessManager);
- * return processManager.spawn(config);
- * ```
  *
  * @param getProcessManager - Function that returns ProcessManager or null
  * @returns ProcessManager instance
@@ -311,30 +287,26 @@ export function createIpcDataHandler<TArgs extends unknown[], TData>(
 export function requireProcessManager(
 	getProcessManager: () => ProcessManager | null
 ): ProcessManager {
-	const processManager = getProcessManager();
-	if (!processManager) {
-		throw new Error('Process manager not initialized');
-	}
-	return processManager;
+	return requireDependency(getProcessManager, 'Process manager');
 }
 
 /**
  * Generic require utility for other manager dependencies.
  *
- * Usage:
- * ```typescript
- * const agentDetector = requireDependency(getAgentDetector, 'Agent detector');
- * ```
- *
- * @param getter - Function that returns the dependency or null
- * @param name - Name of the dependency for error message
+ * @param getter - Function that returns the dependency or null/undefined
+ * @param name - Name of the dependency for default error message
+ * @param errorMessage - Optional custom error message when not initialized
  * @returns The dependency instance
  * @throws Error if dependency is not initialized
  */
-export function requireDependency<T>(getter: () => T | null, name: string): T {
+export function requireDependency<T>(
+	getter: () => T | null | undefined,
+	name: string,
+	errorMessage?: string
+): T {
 	const dependency = getter();
 	if (!dependency) {
-		throw new Error(`${name} not initialized`);
+		throw new Error(errorMessage ?? `${name} not initialized`);
 	}
 	return dependency;
 }

@@ -107,7 +107,7 @@ export { markdownTable, markdownList, markdownTaskList } from './vendor/ui/expor
 export { dataviewLinkLabel, mayContainMarkdown } from './display';
 export { Transferable } from './vendor/data-model/transferable';
 export { dataviewJsonReplacer, dataviewJsonReviver } from './json';
-export { parsePage, parseRawPage, finishPage } from './page';
+export { parsePage, parseRawPage, finishPage, finishLists } from './page';
 export type { PageInput, PageParseWarning, ParsePageOptions } from './page';
 export { extractMetadata } from './metadata';
 export type { ExtractedMetadata, MetadataWarning } from './metadata';
@@ -137,6 +137,33 @@ export {
 	DATAVIEW_MAX_RESULT_ROWS,
 } from './execute';
 export { extractDataviewBlocks } from './blocks';
+export {
+	dataviewContentHash,
+	isDataviewJsCachedOutput,
+	noteRenderedAt,
+	type DataviewRenderKind,
+	type DataviewRenderCacheKey,
+	type DataviewRenderCacheHit,
+	type DataviewRenderCacheCheckRequest,
+	type DataviewRenderCachePutRequest,
+	type DataviewJsCachedOutput,
+	type DataviewNoteRenderRequest,
+	type DataviewNoteRenderBlock,
+	type DataviewNoteRenderStatus,
+	type DataviewNoteRefreshRequest,
+	type DataviewNoteRefreshProblem,
+	type DataviewNoteRefreshOutcome,
+	type DataviewNoteRefreshResponse,
+} from './renderCache';
+export {
+	translateTasksQuery,
+	parseTasksPluginSettings,
+	tasksUnsupportedWarning,
+	TASKS_QUERY_LANGUAGE,
+	TASKS_PLUGIN_SETTINGS_PATH,
+	type TasksPluginSettings,
+	type TasksQueryTranslation,
+} from './tasksQuery';
 export type { DataviewBlock, DataviewBlockLanguage } from './blocks';
 export {
 	toWireValue,
@@ -162,6 +189,7 @@ export type {
 	DataviewInlineResult,
 	RevivedDataviewInlineResult,
 	DataviewQueryRequest,
+	DataviewQueryLanguage,
 	DataviewInlineQueryRequest,
 	DataviewQueryResponse,
 	DataviewFileQueryRequest,
@@ -173,6 +201,10 @@ export type {
 	DataviewStatusRequest,
 	DataviewRebuildRequest,
 	DataviewChangeEvent,
+	DataviewNoteEmbedRequest,
+	DataviewNoteEmbed,
+	OpenInObsidianRequest,
+	OpenInObsidianResponse,
 	DataviewJsSnapshotRequest,
 	DataviewReadInRootRequest,
 	DataviewReadInRootResponse,
@@ -187,9 +219,12 @@ export {
 	DATAVIEW_GUEST_PARTITION_PREFIX,
 	DATAVIEW_GUEST_CSP,
 	DATAVIEW_JS_RUN_TIMEOUT_MS,
+	dataviewJsGuestFailureText,
+	type DataviewJsGuestFailure,
 	DATAVIEW_JS_INDEX_TIMEOUT_MS,
 	DATAVIEW_JS_MAX_FRAME_HEIGHT,
 	DATAVIEW_JS_MAX_GUESTS_PER_WINDOW,
+	DATAVIEW_JS_MAX_BACKGROUND_RUNS,
 	dataviewGuestPartition,
 	isDataviewGuestPartition,
 	isAllowedDataviewGuestAttachment,
@@ -211,6 +246,7 @@ export {
 	sandboxEnvelope,
 	openSandboxEnvelope,
 	encodeSandboxSnapshot,
+	encodeSandboxSnapshotPages,
 	decodeSandboxSnapshot,
 	SANDBOX_MAX_GUEST_MESSAGE_BYTES,
 	SNAPSHOT_ENCODE_BATCH_PAGES,
@@ -229,12 +265,14 @@ export type {
 	SandboxIoLoadMessage,
 	SandboxOpenLinkMessage,
 	SandboxToggleTaskMessage,
+	SandboxRunLiveMessage,
 	SandboxRenderDoneMessage,
 	SandboxRenderErrorMessage,
 	SandboxIndexReadyMessage,
 	SandboxEvalOutcome,
 	SandboxEvalResultMessage,
 	SandboxRunMessage,
+	SandboxPaintMessage,
 	SandboxEvalExpression,
 	SandboxEvalMessage,
 	SandboxIndexSnapshot,

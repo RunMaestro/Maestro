@@ -137,6 +137,7 @@ export function createRuntimeSideQuestions(
 				...(str(tab.agentSessionId) ? { resumeSessionId: str(tab.agentSessionId) } : {}),
 				model: str(tab.customModel) ?? str(record.customModel),
 				effort: str(tab.customEffort) ?? str(record.customEffort),
+				cyberAccessProgram: tab.cyberAccessProgram ?? record.cyberAccessProgram ?? null,
 				signal: controller.signal,
 			});
 			if (timedOut) {

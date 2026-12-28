@@ -26,6 +26,8 @@ import { isSecretEnvKey } from '../../../shared/agentEnvironment';
 import { containsCredentialToken, redactCredentialTokens } from '../../../shared/agent-run/redact';
 import { resolveClaudeMemoryPath } from '../../../shared/maestro-lib/translation/memory';
 import { hasGitMetadataSegment } from '../../../shared/pathContainment';
+import { isRecord } from '../../../shared/typeGuards';
+import { errorText } from '../../../shared/serializeError';
 import {
 	CUE_BUNDLE_CLAUDE_MEMORY_DIR,
 	type CueBundleClaudeAssetSelection,
@@ -75,10 +77,6 @@ export function isClaudeMemoryFileName(name: string): boolean {
 /** A NUL byte in the first 8 KB means binary, as git decides it. */
 function isBinary(buf: Buffer): boolean {
 	return buf.subarray(0, 8000).includes(0);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /** `MCP_<SERVER>_<NAME>`, upper snake case. */
@@ -305,6 +303,41 @@ function scrubUrl(url: string, reference: (name: string) => string): string {
 	return out;
 }
 
+export interface McpServerCommandInfo {
+	name: string;
+	command?: string;
+	args?: string[];
+	url?: string;
+}
+
+/**
+ * Inspect a `.mcp.json` file and return every MCP server definition it declares
+ * (sorted by name) so bundle planning can surface server commands/args/URLs and
+ * gate them before merging. Throws if `raw` is not a JSON object.
+ */
+export function inspectMcpConfigServers(raw: string): McpServerCommandInfo[] {
+	const parsed: unknown = JSON.parse(raw);
+	if (!isRecord(parsed)) throw new Error('.mcp.json is not a JSON object');
+	const servers = isRecord(parsed.mcpServers) ? parsed.mcpServers : {};
+	return Object.keys(servers)
+		.sort()
+		.map((name) => {
+			const entry = servers[name];
+			if (!isRecord(entry)) return { name };
+			const info: McpServerCommandInfo = { name };
+			if (typeof entry.command === 'string' && entry.command) {
+				info.command = entry.command;
+			}
+			if (Array.isArray(entry.args)) {
+				info.args = entry.args.map((a) => String(a));
+			}
+			if (typeof entry.url === 'string' && entry.url) {
+				info.url = entry.url;
+			}
+			return info;
+		});
+}
+
 /**
  * Merge an incoming `.mcp.json` into the one already in a workspace: the
  * bundle's servers are added, a server of the same name is replaced, and
@@ -427,9 +460,7 @@ export function collectClaudeAssets(options: CollectClaudeAssetsOptions): Claude
 				warnings.push(...scrubbed.warnings);
 				if (scrubbed.servers.length > 0) assets.mcpServers = scrubbed.servers;
 			} catch (error) {
-				warnings.push(
-					`Workspace "${key}": ${MCP_CONFIG_FILE} was left out (${error instanceof Error ? error.message : String(error)}).`
-				);
+				warnings.push(`Workspace "${key}": ${MCP_CONFIG_FILE} was left out (${errorText(error)}).`);
 			}
 		}
 	}

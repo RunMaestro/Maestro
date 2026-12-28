@@ -22,7 +22,7 @@ import {
 import { generateUUID } from '../../shared/uuid';
 import { ensurePianolaEnabled } from './pianola';
 import { MaestroClient, withMaestroClient, CommandTimeoutError } from '../services/maestro-client';
-import { exitIfMaestroNotRunning } from '../services/session-command';
+import { exitIfMaestroNotRunning, failBare as fail } from '../services/session-command';
 import type { PianolaSupervisorSnapshot } from '../../main/ipc/handlers/pianola';
 
 const DEFAULT_INTERVAL_SECONDS = 5;
@@ -57,16 +57,6 @@ export interface PianolaSuperviseScopeOptions {
 	requestOwnerApproval?: boolean;
 	enable?: boolean;
 	json?: boolean;
-}
-
-/** Print an error (JSON-aware) and exit non-zero. */
-function fail(message: string, json?: boolean): never {
-	if (json) {
-		console.log(JSON.stringify({ success: false, error: message }));
-	} else {
-		console.error(message);
-	}
-	process.exit(1);
 }
 
 /** Parse a positive-integer seconds/count flag; returns undefined when absent or invalid. */

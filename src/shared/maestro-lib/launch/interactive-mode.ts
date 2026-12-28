@@ -33,6 +33,8 @@ import type { SelectModeInput, SelectModeResult, UsageSnapshot } from './claude-
 import { isMaestroPBinaryPath, type ClaudeTokenMode } from '../../claudeTokenMode';
 import { isBlankEnvValue } from '../../agentEnvironment';
 import { effectiveAgentCustomEnvVars } from '../../providerProfiles';
+import { harnessRulesSpawnEnv } from '../../harness-rules/handoff';
+import type { LaunchPermissionMode } from './env';
 
 const LOG_CONTEXT = 'ClaudeSpawnCore';
 
@@ -440,6 +442,16 @@ export function createStandaloneClaudeSpawnCoreDeps(
 	};
 }
 
+/**
+ * What a turn with `standard` permissions adds for maestro-p. It bypasses every approval unless it
+ * is told a permission mode (`withPermissionBypass()`), so a standard turn that says nothing would
+ * run with full access. `default` makes it refuse each call that needs an approval, as
+ * `claude --print` does.
+ */
+function standardModeTuiArgs(permissionMode: LaunchPermissionMode | undefined): string[] {
+	return permissionMode === 'standard' ? ['--permission-mode', 'default'] : [];
+}
+
 export interface ApplyClaudeSpawnInput {
 	decision: ClaudeSpawnDecision;
 	/** agent.interactiveModeArgs - the maestro-p flag list (e.g. --dangerously-skip-permissions). */
@@ -454,13 +466,15 @@ export interface ApplyClaudeSpawnInput {
 	 */
 	args: string[];
 	customEnvVars?: Record<string, string>;
-	/** Defaults to process.execPath; injectable for tests. */
+	/**
+	 * Defaults to process.execPath, or to the packaged app's binary when this
+	 * process runs outside the app (see {@link packagedAppHostOutsideApp}).
+	 */
 	execPath?: string;
 	/**
 	 * Resources dir of the packaged app whose `node-pty` maestro-p should load.
-	 * Defaults to `process.resourcesPath`, which only the app binary sets; a
-	 * caller running OUTSIDE the app (the CLI under a system `node`) passes the
-	 * one {@link findPackagedAppHost} found.
+	 * Defaults to `process.resourcesPath`, which only the app binary sets, or,
+	 * outside the app, to the packaged app that ships the maestro-p script.
 	 */
 	resourcesPath?: string;
 	/**
@@ -469,6 +483,8 @@ export interface ApplyClaudeSpawnInput {
 	 * honors their configured timeout instead of maestro-p's built-in default.
 	 */
 	maxWaitSeconds?: number;
+	/** The turn's permission mode. `standard` must be named here, or maestro-p bypasses approvals. */
+	permissionMode?: LaunchPermissionMode;
 }
 
 export interface ApplyClaudeSpawnResult {
@@ -491,6 +507,10 @@ export function applyClaudeSpawnDecision(input: ApplyClaudeSpawnInput): ApplyCla
 
 	if (decision.mode === 'interactive' && decision.maestroPBinPath) {
 		const realBin = decision.claudeRealBinPath ?? command;
+		const outside =
+			input.execPath === undefined && input.resourcesPath === undefined
+				? packagedAppHostOutsideApp(decision.maestroPBinPath)
+				: null;
 		const env: Record<string, string> = {
 			...(customEnvVars ?? {}),
 			MAESTRO_CLAUDE_BIN: realBin,
@@ -503,6 +523,8 @@ export function applyClaudeSpawnDecision(input: ApplyClaudeSpawnInput): ApplyCla
 			ELECTRON_RUN_AS_NODE: '1',
 			// A maestro-p from a custom path can predate the unconditional "Yes".
 			[MAESTRO_P_ACCEPT_WORKSPACE_TRUST_ENV]: '1',
+			// The verified harness rules pack, when one is stored (harness-rules/handoff.ts).
+			...harnessRulesSpawnEnv('local'),
 		};
 		// Under ELECTRON_RUN_AS_NODE, maestro-p runs as pure Node and does
 		// `require('node-pty')`, which esbuild left external. In a packaged app
@@ -514,7 +536,7 @@ export function applyClaudeSpawnDecision(input: ApplyClaudeSpawnInput): ApplyCla
 		// the app binary can read inside an asar, so a caller outside the app must
 		// also pass that binary as `execPath`. In dev `resourcesPath` is empty, so
 		// this is skipped and node-pty resolves from the surrounding node_modules.
-		const resourcesPath = input.resourcesPath ?? process.resourcesPath;
+		const resourcesPath = input.resourcesPath ?? outside?.resourcesPath ?? process.resourcesPath;
 		if (typeof resourcesPath === 'string' && resourcesPath.length > 0) {
 			const asarModules = path.join(resourcesPath, 'app.asar', 'node_modules');
 			const existing = env.NODE_PATH ?? process.env.NODE_PATH;
@@ -528,8 +550,14 @@ export function applyClaudeSpawnDecision(input: ApplyClaudeSpawnInput): ApplyCla
 				? ['--max-wait', String(Math.ceil(input.maxWaitSeconds))]
 				: [];
 		return {
-			command: input.execPath ?? process.execPath,
-			args: [decision.maestroPBinPath, ...maxWaitArgs, ...(interactiveModeArgs ?? []), ...args],
+			command: input.execPath ?? outside?.execPath ?? process.execPath,
+			args: [
+				decision.maestroPBinPath,
+				...maxWaitArgs,
+				...(interactiveModeArgs ?? []),
+				...standardModeTuiArgs(input.permissionMode),
+				...args,
+			],
 			customEnvVars: env,
 		};
 	}
@@ -580,6 +608,25 @@ export function findPackagedAppHost(
 }
 
 /**
+ * The packaged app to run `maestroPBinPath` under when this process is not the
+ * app binary: a `maestro-cli` (a host, a CLI turn) started by a system `node`
+ * (#1770). The app binary sets `process.resourcesPath`, and then the spawn
+ * needs nothing found here. Every Claude TUI spawn on this machine goes
+ * through {@link applyClaudeSpawnDecision}, which asks this, so a hosted turn
+ * and a CLI turn load node-pty the same way: a host started under `node`
+ * failed every TUI turn with "Cannot find module 'node-pty'" (2026-12-21).
+ */
+export function packagedAppHostOutsideApp(
+	maestroPBinPath: string,
+	platform: NodeJS.Platform = process.platform,
+	exists: (p: string) => boolean = fs.existsSync,
+	resourcesPath: string | undefined = process.resourcesPath
+): PackagedAppHost | null {
+	if (typeof resourcesPath === 'string' && resourcesPath.length > 0) return null;
+	return findPackagedAppHost(path.dirname(maestroPBinPath), platform, exists);
+}
+
+/**
  * Command name used to invoke maestro-p on a remote SSH host. The user must have
  * maestro-p installed and on PATH there. Unlike the local path it is a bare
  * command: the SSH stdin script's login-shell PATH resolves it the same way it
@@ -612,6 +659,8 @@ export function buildRemoteInteractiveSpawn(input: {
 	interactiveModeArgs?: string[];
 	remoteClaudeBin?: string;
 	maxWaitSeconds?: number;
+	/** As in {@link ApplyClaudeSpawnInput.permissionMode}. */
+	permissionMode?: LaunchPermissionMode;
 }): RemoteInteractiveSpawn | null {
 	const { decision, interactiveModeArgs, remoteClaudeBin } = input;
 	if (decision.mode !== 'interactive' || !decision.remote) {
@@ -623,13 +672,22 @@ export function buildRemoteInteractiveSpawn(input: {
 			: [];
 	// The remote host may run an older maestro-p that answers claude's
 	// folder-trust prompt only when this is set.
-	const env: Record<string, string> = { [MAESTRO_P_ACCEPT_WORKSPACE_TRUST_ENV]: '1' };
+	// The remote maestro-p cannot read this machine's harness rules pack, so the
+	// pack itself travels in the env (harness-rules/handoff.ts).
+	const env: Record<string, string> = {
+		[MAESTRO_P_ACCEPT_WORKSPACE_TRUST_ENV]: '1',
+		...harnessRulesSpawnEnv('remote'),
+	};
 	if (remoteClaudeBin && remoteClaudeBin.length > 0) {
 		env.MAESTRO_CLAUDE_BIN = remoteClaudeBin;
 	}
 	return {
 		command: REMOTE_MAESTRO_P_COMMAND,
-		prependArgs: [...maxWaitArgs, ...(interactiveModeArgs ?? [])],
+		prependArgs: [
+			...maxWaitArgs,
+			...(interactiveModeArgs ?? []),
+			...standardModeTuiArgs(input.permissionMode),
+		],
 		env,
 	};
 }

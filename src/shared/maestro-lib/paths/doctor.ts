@@ -167,6 +167,7 @@ export function buildDoctorReport(
 		check(deps, 'history', paths.historyDir),
 		check(deps, 'group chats', paths.groupChatsDir),
 		check(deps, 'session images', paths.sessionImagesDir),
+		check(deps, 'parked transcripts', paths.parkedTranscriptsDir),
 	];
 
 	return {

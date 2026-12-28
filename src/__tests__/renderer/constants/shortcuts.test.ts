@@ -220,6 +220,12 @@ describe('keyboard shortcut registry wiring', () => {
 		}
 	});
 
+	// Opt+Cmd+D is the macOS Dock toggle and Ctrl+Cmd+D is Win+Ctrl+D (new
+	// virtual desktop) on Windows, so Draft Messages takes the Shift variant.
+	it('opens Draft Messages on Opt+Cmd+Shift+D', () => {
+		expect(DEFAULT_SHORTCUTS.sendAllDrafts.keys).toEqual(['Alt', 'Meta', 'Shift', 'd']);
+	});
+
 	/**
 	 * Two global shortcuts on the same combination is a SILENT failure: the
 	 * keyboard handler is an if/else-if chain, so whichever branch is written
@@ -311,6 +317,11 @@ describe('DEFAULT_SHORTCUTS / TAB_SHORTCUTS / FIXED_SHORTCUTS duplicate bindings
 			why: 'The File Preview code editor claims Cmd+/ only while it has focus (EDITOR_OWNED_CHORDS in markdownEditor/codeEditing.ts stops the keydown before the window handler sees it). Everywhere else it is Show Shortcuts.',
 		},
 		{
+			chord: 'Meta+Shift+d',
+			ids: ['viewGitDiff', 'editorSelectPreviousOccurrence'],
+			why: 'Select Previous Occurrence claims the key only while the focused text field or CodeMirror editor has a non-empty selection (services/textFieldMultiSelection.ts and markdownEditor/occurrenceKeymap.ts stop the keydown there). With no selection the keydown passes through and stays Git: View Diff.',
+		},
+		{
 			chord: 'Enter+Meta',
 			ids: ['historyJumpToSession', 'editorReplaceAll', 'gitDiffSaveComment'],
 			why: "Each answers only in its own field: the History tab's entry list, the replace field of the File Preview find bar, and the Git Diff viewer's comment box (which stops the keydown there). None of those fields can be focused while another has focus.",
@@ -385,6 +396,9 @@ describe('every registered action has a handler', () => {
 		'clearAllNotifications',
 		'toggleInAppToasts',
 		'openThemeSettings',
+		'toggleChatRawText',
+		'curtains',
+		'agentModals',
 	];
 
 	it('registers each unbound id with empty keys', () => {

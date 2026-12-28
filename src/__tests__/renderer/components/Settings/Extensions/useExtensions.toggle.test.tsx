@@ -78,6 +78,7 @@ beforeEach(() => {
 			contributions: vi.fn().mockResolvedValue({
 				themes: [],
 				iconPacks: [],
+				crewPersonaPacks: [],
 				prompts: [],
 				settings: [],
 				commandMacros: [],

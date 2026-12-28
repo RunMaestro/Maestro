@@ -136,7 +136,36 @@ describe('Process BrowserTabRemote Preload API', () => {
 			)![1];
 			const control = { phase: 'prepare', dispatchId: 'dispatch', tabId: 'exact-tab' };
 			handler(null, 'worker', '', 'reply', true, false, undefined, control);
-			expect(callback).toHaveBeenCalledWith('worker', '', 'reply', true, false, undefined, control);
+			expect(callback).toHaveBeenCalledWith(
+				'worker',
+				'',
+				'reply',
+				true,
+				false,
+				undefined,
+				control,
+				undefined
+			);
+		});
+
+		it('forwards the quiet-completion placement of a main-opened tab', () => {
+			const api = createBrowserTabRemoteApi();
+			const callback = vi.fn();
+			api.onRemoteNewAITabWithPrompt(callback);
+			const handler = mockOn.mock.calls.find(
+				([channel]) => channel === 'remote:newAITabWithPrompt'
+			)![1];
+			handler(null, 'caller', 'result', 'reply', true, true, undefined, undefined, true);
+			expect(callback).toHaveBeenCalledWith(
+				'caller',
+				'result',
+				'reply',
+				true,
+				true,
+				undefined,
+				undefined,
+				true
+			);
 		});
 	});
 });

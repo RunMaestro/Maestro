@@ -1,25 +1,17 @@
 import { Crown } from 'lucide-react';
+import { useSettingsValues } from '../../../../../hooks/settings/useSettings';
 import { useSessionStore } from '../../../../../stores/sessionStore';
-import type { Theme } from '../../../../../types';
+import { SectionCard } from '../../../primitives';
 import { SettingsSectionHeading } from '../../../SettingsSectionHeading';
-import { SectionCard } from '../../DisplayTab/components/SectionCard';
-
-interface PrimaryAgentSectionProps {
-	theme: Theme;
-	primaryAgentId: string | null;
-	setPrimaryAgentId: (value: string | null) => void;
-}
+import type { SettingsSectionProps } from '../../../settingsSections';
 
 /**
  * The Primary Agent (#2050): the app-level default receiver of the user's
  * input. Features such as Quick Chat use it when they have no agent of their
  * own. It grants no peer access (see src/shared/primaryAgent.ts).
  */
-export function PrimaryAgentSection({
-	theme,
-	primaryAgentId,
-	setPrimaryAgentId,
-}: PrimaryAgentSectionProps) {
+export function PrimaryAgentSection({ theme }: SettingsSectionProps) {
+	const { primaryAgentId, setPrimaryAgentId } = useSettingsValues();
 	const agents = useSessionStore((s) => s.sessions).filter((s) => s.toolType !== 'terminal');
 	// A stored id that matches no <option> makes the select show its first
 	// option ("None") while the id is still stored. Show the gap instead.

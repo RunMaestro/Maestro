@@ -26,10 +26,6 @@ vi.mock('electron', () => ({
 	}),
 }));
 
-vi.mock('../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 let isMac = true;
 vi.mock('../../shared/platformDetection', () => ({
 	isMacOS: () => isMac,
@@ -244,6 +240,22 @@ describe('app menu', () => {
 		buildFromTemplate.mockClear();
 		setMenuEncoreFeatures({ usageStats: true });
 		expect(buildFromTemplate).not.toHaveBeenCalled();
+	});
+
+	// The stock `role: 'about'` panel shows only Electron's name/version box.
+	// The menu promises Maestro's own About window (uiSurfaces 'about', docs),
+	// so the item must route to that surface instead.
+	it('opens the About Maestro surface instead of the stock About panel', () => {
+		installApplicationMenu();
+		const focused = new FakeBrowserWindow();
+		getFocusedWindow.mockReturnValue(focused);
+
+		const appMenu = lastTemplate().find((item) => item.role === 'appMenu')!;
+		expect(appMenu.submenu?.map((item) => item.role)).not.toContain('about');
+
+		itemNamed(appMenu, 'About Maestro').click?.({}, undefined);
+
+		expect(send).toHaveBeenCalledWith('menu:openSurface', 'about');
 	});
 
 	it('does not send to a destroyed window', () => {

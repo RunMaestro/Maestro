@@ -361,7 +361,7 @@ function RoutingMenuRow({
 			aria-checked={selected}
 			data-routing-row
 			onClick={onSelect}
-			className="w-full flex items-start gap-2 px-2.5 py-1.5 text-left hover:bg-white/10 focus:bg-white/10 outline-none transition-colors"
+			className="card-button w-full flex items-start gap-2 px-2.5 py-1.5 text-left hover:bg-white/10 focus:bg-white/10 outline-none transition-colors"
 			data-testid={testId}
 		>
 			<Icon

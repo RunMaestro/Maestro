@@ -24,22 +24,23 @@
 
 import { describe, it, expect, beforeAll } from 'vitest';
 import { shuffle } from '../../shared/shuffle';
-import { spawn } from 'child_process';
-import { promisify } from 'util';
-import { exec } from 'child_process';
 import { getAgentCapabilities } from '../../main/agents';
+import {
+	PROVIDER_TIMEOUT as AGENT_TIMEOUT,
+	SKIP_INTEGRATION,
+	TEST_CWD,
+	assertNoStreamJsonInput,
+	buildClaudeInitialArgs,
+	buildCodexInitialArgs,
+	isCliAvailable,
+	isCodexSuccessful,
+	parseClaudeResponse,
+	parseCodexResponse,
+	parseOpenCodeResponse,
+	spawnAndCapture,
+} from './provider-integration-helpers';
 
-const execAsync = promisify(exec);
-
-// Skip integration tests by default - they make real API calls and may incur costs.
-const SKIP_INTEGRATION = process.env.RUN_INTEGRATION_TESTS !== 'true';
-
-// Timeout for agent responses
-const AGENT_TIMEOUT = 120_000; // 2 minutes per agent
 const TEST_TIMEOUT = 300_000; // 5 minutes total for multi-agent tests
-
-// Test directory
-const TEST_CWD = process.cwd();
 
 interface AgentConfig {
 	id: string;
@@ -66,46 +67,8 @@ const AGENTS: AgentConfig[] = [
 		name: 'Claude Code',
 		command: 'claude',
 		checkCommand: 'claude --version',
-		/**
-		 * Mirrors agent-detector.ts Claude Code definition:
-		 *   args: ['--print', '--verbose', '--output-format', 'stream-json', '--dangerously-skip-permissions']
-		 *
-		 * And process-manager.ts spawn() logic for images:
-		 *   if (hasImages && prompt && capabilities.supportsStreamJsonInput) {
-		 *     finalArgs = [...args, '--input-format', 'stream-json'];
-		 *   }
-		 */
-		buildArgs: (prompt: string, options?: { images?: string[] }) => {
-			const baseArgs = [
-				'--print',
-				'--verbose',
-				'--output-format',
-				'stream-json',
-				'--dangerously-skip-permissions',
-			];
-
-			const hasImages = options?.images && options.images.length > 0;
-			const capabilities = getAgentCapabilities('claude-code');
-
-			if (hasImages && capabilities.supportsStreamJsonInput) {
-				// With images: add --input-format stream-json (prompt sent via stdin)
-				return [...baseArgs, '--input-format', 'stream-json'];
-			} else {
-				// Without images: prompt as CLI argument
-				return [...baseArgs, '--', prompt];
-			}
-		},
-		parseResponse: (output: string) => {
-			for (const line of output.split('\n')) {
-				try {
-					const json = JSON.parse(line);
-					if (json.type === 'result' && json.result) return json.result;
-				} catch {
-					/* ignore non-JSON lines */
-				}
-			}
-			return null;
-		},
+		buildArgs: buildClaudeInitialArgs,
+		parseResponse: parseClaudeResponse,
 		isSuccessful: (_output: string, exitCode: number) => exitCode === 0,
 	},
 	{
@@ -113,111 +76,22 @@ const AGENTS: AgentConfig[] = [
 		name: 'Codex',
 		command: 'codex',
 		checkCommand: 'codex --version',
-		/**
-		 * Mirrors agent-detector.ts Codex definition:
-		 *   batchModePrefix: ['exec']
-		 *   batchModeArgs: ['--dangerously-bypass-approvals-and-sandbox', '--skip-git-repo-check']
-		 *   jsonOutputArgs: ['--json']
-		 *   workingDirArgs: (dir) => ['-C', dir]
-		 *
-		 * And process-manager.ts spawn() logic for images:
-		 *   Codex does NOT support --input-format stream-json (supportsStreamJsonInput: false)
-		 */
-		buildArgs: (prompt: string, options?: { images?: string[] }) => {
-			// `-C` precedes `exec` because Codex treats it as a root-level global
-			// flag - placing it after the subcommand makes it silently ignored (#959).
-			const args = [
-				'-C',
-				TEST_CWD,
-				'exec',
-				'--dangerously-bypass-approvals-and-sandbox',
-				'--skip-git-repo-check',
-				'--json',
-			];
-
-			// IMPORTANT: This mirrors process-manager.ts logic
-			// Codex does NOT support --input-format stream-json (supportsStreamJsonInput: false)
-			const hasImages = options?.images && options.images.length > 0;
-			const capabilities = getAgentCapabilities('codex');
-
-			if (hasImages && capabilities.supportsStreamJsonInput) {
-				// This branch should NEVER execute for Codex
-				throw new Error('Codex should not support stream-json input - capability misconfigured');
-			}
-
-			// Regular batch mode - prompt as CLI arg
-			return [...args, '--', prompt];
-		},
-		parseResponse: (output: string) => {
-			const responses: string[] = [];
-			for (const line of output.split('\n')) {
-				try {
-					const json = JSON.parse(line);
-					if (json.type === 'item.completed' && json.item?.type === 'agent_message') {
-						if (json.item.text) responses.push(json.item.text);
-					}
-				} catch {
-					/* ignore non-JSON lines */
-				}
-			}
-			return responses.length > 0 ? responses.join('\n') : null;
-		},
-		isSuccessful: (output: string, exitCode: number) => {
-			if (exitCode !== 0) return false;
-			for (const line of output.split('\n')) {
-				try {
-					const json = JSON.parse(line);
-					if (json.type === 'turn.completed') return true;
-				} catch {
-					/* ignore */
-				}
-			}
-			return false;
-		},
+		buildArgs: (prompt: string, options?: { images?: string[] }) =>
+			buildCodexInitialArgs(prompt, options, TEST_CWD),
+		parseResponse: parseCodexResponse,
+		isSuccessful: isCodexSuccessful,
 	},
 	{
 		id: 'opencode',
 		name: 'OpenCode',
 		command: 'opencode',
 		checkCommand: 'opencode --version',
-		/**
-		 * Mirrors agent-detector.ts OpenCode definition:
-		 *   promptArgs: (prompt) => ['-p', prompt]  // -p flag enables YOLO mode (auto-approve)
-		 *   jsonOutputArgs: ['--format', 'json']
-		 *
-		 * And process-manager.ts spawn() logic for images:
-		 *   OpenCode does NOT support --input-format stream-json (supportsStreamJsonInput: false)
-		 */
 		buildArgs: (prompt: string, options?: { images?: string[] }) => {
-			const args = ['--format', 'json'];
-
-			// IMPORTANT: This mirrors process-manager.ts logic
-			// OpenCode does NOT support --input-format stream-json (supportsStreamJsonInput: false)
-			const hasImages = options?.images && options.images.length > 0;
-			const capabilities = getAgentCapabilities('opencode');
-
-			if (hasImages && capabilities.supportsStreamJsonInput) {
-				// This branch should NEVER execute for OpenCode
-				throw new Error('OpenCode should not support stream-json input - capability misconfigured');
-			}
-
+			assertNoStreamJsonInput('opencode', 'OpenCode', options);
 			// OpenCode uses -p flag for prompt (enables YOLO mode with auto-approve)
-			return [...args, '-p', prompt];
+			return ['--format', 'json', '-p', prompt];
 		},
-		parseResponse: (output: string) => {
-			const responses: string[] = [];
-			for (const line of output.split('\n')) {
-				try {
-					const json = JSON.parse(line);
-					if (json.type === 'text' && json.part?.text) {
-						responses.push(json.part.text);
-					}
-				} catch {
-					/* ignore non-JSON lines */
-				}
-			}
-			return responses.length > 0 ? responses.join('') : null;
-		},
+		parseResponse: parseOpenCodeResponse,
 		isSuccessful: (_output: string, exitCode: number) => exitCode === 0,
 	},
 ];
@@ -225,78 +99,31 @@ const AGENTS: AgentConfig[] = [
 /**
  * Check if an agent CLI is available
  */
-async function isAgentAvailable(agent: AgentConfig): Promise<boolean> {
-	try {
-		await execAsync(agent.checkCommand);
-		return true;
-	} catch {
-		return false;
-	}
+function isAgentAvailable(agent: AgentConfig): Promise<boolean> {
+	return isCliAvailable(agent.checkCommand);
 }
 
 /**
  * Run an agent command and capture output
  */
-function runAgent(
+async function runAgent(
 	agent: AgentConfig,
 	prompt: string,
 	timeout: number = AGENT_TIMEOUT
 ): Promise<{ stdout: string; stderr: string; exitCode: number; response: string | null }> {
-	return new Promise((resolve) => {
-		let stdout = '';
-		let stderr = '';
-		const args = agent.buildArgs(prompt);
-
-		const proc = spawn(agent.command, args, {
-			cwd: TEST_CWD,
-			env: { ...process.env },
-			shell: false,
-			stdio: ['pipe', 'pipe', 'pipe'],
-		});
-
-		// Close stdin immediately
-		proc.stdin?.end();
-
-		proc.stdout?.on('data', (data) => {
-			stdout += data.toString();
-		});
-
-		proc.stderr?.on('data', (data) => {
-			stderr += data.toString();
-		});
-
-		const timeoutId = setTimeout(() => {
-			proc.kill('SIGTERM');
-			resolve({
-				stdout,
-				stderr: stderr + '\n[TIMEOUT]',
-				exitCode: 124,
-				response: null,
-			});
-		}, timeout);
-
-		proc.on('close', (code) => {
-			clearTimeout(timeoutId);
-			const response = agent.parseResponse(stdout);
-			resolve({
-				stdout,
-				stderr,
-				exitCode: code ?? 1,
-				response,
-			});
-		});
-
-		proc.on('error', (err) => {
-			clearTimeout(timeoutId);
-			stderr += err.message;
-			resolve({
-				stdout,
-				stderr,
-				exitCode: 1,
-				response: null,
-			});
-		});
+	const result = await spawnAndCapture(agent.command, agent.buildArgs(prompt), {
+		cwd: TEST_CWD,
+		timeoutMs: timeout,
+		timeoutExitCode: 124,
+		timeoutStderrSuffix: '\n[TIMEOUT]',
+		killSignal: 'SIGTERM',
 	});
+	return {
+		stdout: result.stdout,
+		stderr: result.stderr,
+		exitCode: result.exitCode,
+		response: result.timedOut ? null : agent.parseResponse(result.stdout),
+	};
 }
 
 describe.skipIf(SKIP_INTEGRATION)('Group Chat Integration Tests (Real Agents)', () => {

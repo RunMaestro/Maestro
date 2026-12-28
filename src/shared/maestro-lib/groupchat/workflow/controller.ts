@@ -13,6 +13,7 @@
 
 import {
 	normalizeMentionName,
+	type GroupChatHistoryEntry,
 	type GroupChatMessage as GroupChatRoomMessage,
 } from '../../../group-chat-types';
 import type {
@@ -23,6 +24,7 @@ import type {
 } from '../../../group-chat-workflow-types';
 import { logger } from '../../host';
 import type { GroupChatStore } from '../storage';
+import { GROUP_CHAT_MODERATOR_NAME } from '../turn-metrics';
 import type { GroupChat, GroupChatPromptId } from '../types';
 import { classifyHandoff } from './handoff';
 import {
@@ -35,7 +37,17 @@ import {
 	stripWorkflowPlanBlock,
 } from './plan';
 import { buildCurrentStageContext, buildPlanContextBlock } from './prompt-context';
-import { abortRun, approveRun, completeStage, createRun, failStage, isRunActive } from './state';
+import { applyStageEdit } from './stage-edit';
+import type { WorkflowEditResult } from './actions';
+import {
+	abortRun,
+	approveRun,
+	completeStage,
+	createRun,
+	dismissRun,
+	failStage,
+	isRunActive,
+} from './state';
 
 const LOG_CONTEXT = '[GroupChatWorkflow]';
 
@@ -62,17 +74,19 @@ export type WorkflowIdleStep =
 export interface GroupChatWorkflowsOptions {
 	store: Pick<
 		GroupChatStore,
-		| 'loadWorkflowRun'
-		| 'saveWorkflowRun'
-		| 'writeWorkflowArtifact'
-		| 'clearWorkflowArtifacts'
-		| 'addGroupChatHistoryEntry'
+		'loadWorkflowRun' | 'saveWorkflowRun' | 'writeWorkflowArtifact' | 'clearWorkflowArtifacts'
 	>;
 	prompts: { get(id: GroupChatPromptId): string };
 	/** Post a system line to the chat (its log and the windows). */
 	announce(groupChatId: string, logPath: string, content: string): Promise<void>;
 	/** Post a moderator line to the chat (its log and the windows). */
 	postModeratorMessage(groupChatId: string, logPath: string, content: string): Promise<void>;
+	/**
+	 * Write a history entry. The engine's one recording function, never the store:
+	 * the entry also closes the turn's measurement, and a moderator turn the workflow
+	 * consumes without one loses its time, tokens and cost.
+	 */
+	recordHistory(groupChatId: string, entry: Omit<GroupChatHistoryEntry, 'id'>): Promise<void>;
 	/** Tell the windows the run changed. Null when the chat no longer holds one. */
 	runChanged?(groupChatId: string, run: GroupChatWorkflowRun | null): void;
 	newRunId(): string;
@@ -99,6 +113,18 @@ export function createGroupChatWorkflows(options: GroupChatWorkflowsOptions) {
 	/** Post a system line to a chat. */
 	const announce = (chat: GroupChat, content: string): Promise<void> =>
 		options.announce(chat.id, chat.logPath, content);
+
+	/** Record what a moderator turn the workflow consumed amounted to. */
+	const recordModeratorTurn = (
+		chat: GroupChat,
+		entry: Pick<GroupChatHistoryEntry, 'type' | 'summary' | 'fullResponse'>
+	): Promise<void> =>
+		options.recordHistory(chat.id, {
+			timestamp: Date.now(),
+			participantName: GROUP_CHAT_MODERATOR_NAME,
+			participantColor: '#808080',
+			...entry,
+		});
 
 	/** The run a chat holds, or null. Read from the chat's folder the first time. */
 	async function get(groupChatId: string): Promise<GroupChatWorkflowRun | null> {
@@ -223,6 +249,38 @@ export function createGroupChatWorkflows(options: GroupChatWorkflowsOptions) {
 		return aborted;
 	}
 
+	/**
+	 * Hide a finished run's banner, persisted on the run so it stays hidden after a reload.
+	 * Returns the dismissed run (unchanged when already dismissed), or null when the chat
+	 * holds no finished run.
+	 */
+	async function dismiss(groupChatId: string): Promise<GroupChatWorkflowRun | null> {
+		const run = await get(groupChatId);
+		if (!run || isRunActive(run)) return null;
+		if (run.dismissedAt !== undefined) return run;
+		const dismissed = dismissRun(run);
+		await put(groupChatId, dismissed);
+		return dismissed;
+	}
+
+	/**
+	 * Change a stage that has not started. The moderator reads the plan from the run on every
+	 * turn, so the change holds from the next one; the chat gets a line that says what changed.
+	 */
+	async function editStage(chat: GroupChat, edit: unknown): Promise<WorkflowEditResult> {
+		const run = await get(chat.id);
+		if (!run) return { error: 'This chat has no workflow plan.' };
+		const outcome = applyStageEdit(
+			run,
+			edit,
+			chat.participants.map((participant) => participant.name)
+		);
+		if ('error' in outcome || outcome.summary === null) return outcome;
+		await put(chat.id, outcome.run);
+		await announce(chat, outcome.summary);
+		return { run: outcome.run };
+	}
+
 	/** Fail the running stage: a turn timed out, or the moderator said so. */
 	async function failRunningStage(chat: GroupChat, reason: string): Promise<boolean> {
 		const run = await get(chat.id);
@@ -243,7 +301,8 @@ export function createGroupChatWorkflows(options: GroupChatWorkflowsOptions) {
 	 * A moderator reply, before it is routed. A plan becomes a run that waits for
 	 * approval; a stage directive ends the stage. Either way the reply is posted
 	 * here, without the plan block or directive line, since the engine does not
-	 * route it.
+	 * route it. For the same reason every path that consumes the reply records the
+	 * turn's history entry.
 	 */
 	async function onModeratorResponse(
 		chat: GroupChat,
@@ -254,7 +313,12 @@ export function createGroupChatWorkflows(options: GroupChatWorkflowsOptions) {
 		if (block) {
 			const prose = stripWorkflowPlanBlock(message);
 			if (prose) await options.postModeratorMessage(chat.id, chat.logPath, prose);
-			await proposePlan(chat, block, { moderatorProse: prose, readOnly });
+			const proposed = await proposePlan(chat, block, { moderatorProse: prose, readOnly });
+			await recordModeratorTurn(chat, {
+				type: proposed ? 'response' : 'error',
+				summary: proposed ? 'Proposed a workflow plan.' : 'Proposed an invalid workflow plan.',
+				fullResponse: message,
+			});
 			return { kind: 'settle' };
 		}
 
@@ -267,38 +331,52 @@ export function createGroupChatWorkflows(options: GroupChatWorkflowsOptions) {
 			await options.postModeratorMessage(chat.id, chat.logPath, prose);
 		}
 
+		const stagePosition = `Stage ${run.currentStageIndex + 1} of ${run.plan.stages.length}`;
 		if (directive.kind === 'failed') {
+			await recordModeratorTurn(chat, {
+				type: 'error',
+				summary: `${stagePosition} failed: ${stage.name}.`,
+				fullResponse: directive.body || message,
+			});
 			await failRunningStage(chat, directive.body || 'The moderator marked the stage failed.');
 			return { kind: 'settle' };
 		}
 
-		const advanced = completeStage(run, {
+		// Posting the prose took a moment, and the user may have edited a later stage in it:
+		// advance the run as it is now, not the copy read before.
+		const latest = await get(chat.id);
+		if (latest?.status !== 'running' || latest.plan.runId !== run.plan.runId) {
+			await recordModeratorTurn(chat, {
+				type: 'response',
+				summary: `${stagePosition} finished after its workflow ended: ${stage.name}.`,
+				fullResponse: directive.body || message,
+			});
+			return { kind: 'settle' };
+		}
+		const advanced = completeStage(latest, {
 			stageId: stage.id,
 			stageName: stage.name,
 			summary: directive.body,
 		});
 		nudges.delete(chat.id);
 		await put(chat.id, advanced);
-		await store.addGroupChatHistoryEntry(chat.id, {
-			timestamp: Date.now(),
-			summary: `Stage ${run.currentStageIndex + 1} of ${run.plan.stages.length} complete: ${stage.name}.`,
-			participantName: 'Moderator',
-			participantColor: '#808080',
+		await recordModeratorTurn(chat, {
 			type: 'synthesis',
+			summary: `Stage ${run.currentStageIndex + 1} of ${latest.plan.stages.length} complete: ${stage.name}.`,
 			fullResponse: directive.body,
 		});
 		if (advanced.status === 'complete') {
 			await dropArtifacts(chat.id, advanced);
 			await announce(
 				chat,
-				`Workflow complete: all ${run.plan.stages.length} stages finished.${directive.body ? `\n\n${directive.body}` : ''}`
+				`Workflow complete: all ${latest.plan.stages.length} stages finished.${directive.body ? `\n\n${directive.body}` : ''}`
 			);
 			return { kind: 'settle' };
 		}
 		const next = advanced.plan.stages[advanced.currentStageIndex];
 		await announce(
 			chat,
-			`Stage ${run.currentStageIndex + 1} of ${run.plan.stages.length} complete: ${stage.name}. Starting ${stageLabel(advanced, next)}.`
+			`Stage ${run.currentStageIndex + 1} of ${latest.plan.stages.length} complete: ${stage.name}. Starting ${stageLabel(advanced, next)}.`
 		);
 		return { kind: 'next-stage' };
 	}
@@ -491,6 +569,8 @@ export function createGroupChatWorkflows(options: GroupChatWorkflowsOptions) {
 		recordStageResponse,
 		failRunningStage,
 		cancel,
+		dismiss,
+		editStage,
 		promptSection,
 		projectHistory,
 		noteParticipantRemoved,

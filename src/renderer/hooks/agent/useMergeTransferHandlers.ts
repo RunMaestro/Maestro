@@ -20,12 +20,19 @@ import type { MergeState } from '../../stores/operationStore';
 import type { MergeResult } from '../../types/contextMerge';
 import type { MergePlacement } from './useMergeSession';
 import type { TransferState } from '../../stores/operationStore';
-import { useSessionStore, selectActiveSession, selectSessionById } from '../../stores/sessionStore';
+import {
+	useSessionStore,
+	selectActiveSession,
+	selectSessionById,
+	mapSessionTab,
+	updateSessionWith,
+} from '../../stores/sessionStore';
 import { useTabStore } from '../../stores/tabStore';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { getModalActions } from '../../stores/modalStore';
+import { useModalStore } from '../../stores/modalStore';
 import { notifyToast, showOsNotification } from '../../stores/notificationStore';
 import { useMergeSessionWithSessions } from './useMergeSession';
+import { TRANSCRIPT_NOT_LOADED, withTabTranscript } from '../../services/parkedTranscripts';
 import { useSendToAgentWithSessions } from './useSendToAgent';
 import { captureException } from '../../utils/sentry';
 import {
@@ -177,14 +184,10 @@ export function useMergeTransferHandlers(
 		setSessions,
 		activeTabId,
 		onSessionCreated: (info, placement) => {
-			// Pin source tab before navigate so deferred clear does not race focus switch.
-			const sourceTabIdToClear = activeTabId;
 			const clearSourceTab = () => {
-				if (sourceTabIdToClear) {
-					setTimeout(() => {
-						clearMergeTabState(sourceTabIdToClear);
-					}, 1000);
-				}
+				setTimeout(() => {
+					clearMergeTabState(info.sourceTabId);
+				}, 1000);
 			};
 			if (placement?.background) {
 				clearSourceTab();
@@ -193,7 +196,7 @@ export function useMergeTransferHandlers(
 
 			// Navigate to the newly created merged session
 			setActiveSessionId(info.sessionId);
-			getModalActions().setMergeSessionModalOpen(false);
+			useModalStore.getState().closeModal('mergeSession');
 
 			// Build informative message with token info
 			const tokenInfo = info.estimatedTokens
@@ -290,7 +293,6 @@ export function useMergeTransferHandlers(
 		transferState,
 		progress: transferProgress,
 		error: _transferError,
-		executeTransfer: _executeTransfer,
 		cancelTransfer,
 		reset: resetTransfer,
 	} = useSendToAgentWithSessions({
@@ -298,7 +300,7 @@ export function useMergeTransferHandlers(
 		onSessionCreated: (sessionId, sessionName) => {
 			// Navigate to the newly created transferred session
 			setActiveSessionId(sessionId);
-			getModalActions().setSendToAgentModalOpen(false);
+			useModalStore.getState().closeModal('sendToAgent');
 
 			// Show toast notification in the UI
 			notifyToast({
@@ -333,7 +335,7 @@ export function useMergeTransferHandlers(
 
 	// MergeSessionModal handlers
 	const handleCloseMergeSession = useCallback(() => {
-		getModalActions().setMergeSessionModalOpen(false);
+		useModalStore.getState().closeModal('mergeSession');
 		resetMerge();
 	}, [resetMerge]);
 
@@ -379,7 +381,7 @@ export function useMergeTransferHandlers(
 	const handleMerge = useCallback(
 		async (targetSessionId: string, targetTabId: string | undefined, options: MergeOptions) => {
 			// Close the modal - merge will show in the input area overlay
-			getModalActions().setMergeSessionModalOpen(false);
+			useModalStore.getState().closeModal('mergeSession');
 
 			const activeSession = selectActiveSession(useSessionStore.getState());
 			if (!activeSession) {
@@ -420,10 +422,12 @@ export function useMergeTransferHandlers(
 			placement: TransferPlacement = {}
 		): Promise<TransferTabContextResult> => {
 			const background = placement.background === true;
-			const sourceSession = selectSessionById(sourceSessionId)(useSessionStore.getState());
-			if (!sourceSession) {
+			const requestedSource = selectSessionById(sourceSessionId)(useSessionStore.getState());
+			if (!requestedSource) {
 				return { success: false, error: `Agent not found: ${sourceSessionId}` };
 			}
+			const sourceSession = await withTabTranscript(requestedSource, sourceTabId);
+			if (!sourceSession) return { success: false, error: TRANSCRIPT_NOT_LOADED };
 
 			// Find the target session
 			const targetSession = useSessionStore
@@ -518,9 +522,7 @@ You are taking over this conversation. Based on the context above, provide a bri
 				source: 'system',
 				text: pendingBuffer
 					? `Terminal buffer transferred from "${sourceName}"`
-					: `Context transferred from "${sourceName}" (${sourceAgentName})${
-							options.groomContext ? ' - cleaned to reduce size' : ''
-						}`,
+					: `Context transferred from "${sourceName}" (${sourceAgentName})`,
 			};
 
 			// Calculate estimated tokens for the toast
@@ -731,6 +733,7 @@ You are taking over this conversation. Based on the context above, provide a bri
 						sessionAdditionalDirectories: targetSession.additionalDirectories,
 						sessionCustomEnvVars: targetSession.customEnvVars,
 						sessionCustomModel: targetSession.customModel,
+						sessionCyberAccessProgram: targetSession.cyberAccessProgram,
 						sessionCustomContextWindow: targetSession.customContextWindow,
 						sessionSshRemoteConfig: targetSession.sessionSshRemoteConfig,
 						// Windows stdin handling - context transfer prompts contain the
@@ -753,19 +756,17 @@ You are taking over this conversation. Based on the context above, provide a bri
 					};
 					// Settle only the transfer's tab: another tab mid-turn keeps the
 					// agent busy.
-					setSessions((prev) =>
-						prev.map((s) => {
-							if (s.id !== targetSessionId) return s;
-							return settleTabThinkingState(
-								{
-									...s,
-									aiTabs: s.aiTabs.map((tab) =>
-										tab.id === newTabId ? { ...tab, logs: [...tab.logs, errorLog] } : tab
-									),
-								},
-								newTabId
-							);
-						})
+					updateSessionWith(targetSessionId, (s) =>
+						settleTabThinkingState(
+							{
+								...s,
+								aiTabs: mapSessionTab(s.aiTabs, newTabId, (tab) => ({
+									...tab,
+									logs: [...tab.logs, errorLog],
+								})),
+							},
+							newTabId
+						)
 					);
 				}
 			})();
@@ -779,7 +780,7 @@ You are taking over this conversation. Based on the context above, provide a bri
 		async (targetSessionId: string, options: SendToAgentOptions) => {
 			const activeSession = selectActiveSession(useSessionStore.getState());
 			if (!activeSession) {
-				getModalActions().setSendToAgentModalOpen(false);
+				useModalStore.getState().closeModal('sendToAgent');
 				useTabStore.getState().setPendingTerminalBufferSend(null);
 				return { success: false, error: 'No active session' };
 			}
@@ -789,7 +790,7 @@ You are taking over this conversation. Based on the context above, provide a bri
 			}
 
 			// Close the selection modal - progress modal will take over
-			getModalActions().setSendToAgentModalOpen(false);
+			useModalStore.getState().closeModal('sendToAgent');
 
 			return transferTabContext(
 				activeSession.id,
@@ -811,7 +812,7 @@ You are taking over this conversation. Based on the context above, provide a bri
 					prev.map((s) => (s.id === currentSession.id ? { ...s, ...aiTabFocusFields(tabId) } : s))
 				);
 			}
-			getModalActions().setMergeSessionModalOpen(true);
+			useModalStore.getState().openModal('mergeSession');
 		},
 		[sessionsRef, activeSessionIdRef, setSessions]
 	);
@@ -824,7 +825,7 @@ You are taking over this conversation. Based on the context above, provide a bri
 					prev.map((s) => (s.id === currentSession.id ? { ...s, ...aiTabFocusFields(tabId) } : s))
 				);
 			}
-			getModalActions().setSendToAgentModalOpen(true);
+			useModalStore.getState().openModal('sendToAgent');
 		},
 		[sessionsRef, activeSessionIdRef, setSessions]
 	);

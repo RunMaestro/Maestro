@@ -33,13 +33,14 @@ Quick Chat is an [Encore Feature](/encore-features), on by default. It ships as 
 | Open the chat in Maestro                     | `Cmd+Shift+T` / `Ctrl+Shift+T`, or the arrow in the window. The chat becomes a visible tab and Maestro comes forward                                                                                                                                                                                                          |
 | View a diagram full screen                   | The expand button on a diagram or image. The window fills its screen until you press `Esc`                                                                                                                                                                                                                                    |
 | Make the conversation text bigger or smaller | `Cmd+=` / `Cmd+-` (`Ctrl` on Windows and Linux), or the A buttons at the bottom left. `Cmd+0` resets. Maestro remembers the size across restarts, and `maestro-cli quick-chat font` sets it                                                                                                                                   |
+| Jump to the latest message                   | Scroll up and an arrow appears at the bottom of the conversation. It lights up, with a count, when a reply arrives below you. Click it, or press `Cmd+Shift+J` / `Ctrl+Shift+J` (the same Jump to Bottom shortcut as the main window, so it follows your binding)                                                             |
 | Keep the chat as a tab                       | `Cmd+S` / `Ctrl+S`, or the bookmark in the window. Press again to make it temporary                                                                                                                                                                                                                                           |
 | Pin the window on top                        | `Cmd+P` / `Ctrl+P`, or the pin in the window. Press again to unpin                                                                                                                                                                                                                                                            |
 | Show the agent's thinking                    | `Cmd+Shift+K` / `Ctrl+Shift+K`, or the brain in the window. It steps through hidden, shown while the agent works (gone once the answer arrives), and kept above each answer. Remembered across restarts                                                                                                                       |
 
 The hotkey toggles: when the window is closed it opens; when it is open but behind another window it comes to the front; when it is in front it closes. Closing the window keeps the conversation, so the next press brings you back where you were.
 
-The window shows on every desktop, including over full-screen apps. While the pin in the window is on (the default, toggled with `Cmd+P` / `Ctrl+P`), it floats above other apps. Turn the pin off and it behaves like an ordinary window: it falls behind whatever you click next, and the hotkey still brings it to the front. Maestro remembers the pin across restarts.
+The window shows on every desktop. It appears over a full-screen app only when you press the hotkey while that app is in front, and it leaves full-screen spaces again once you switch to another space, so a window left open does not follow you into every full-screen app. While the pin in the window is on (the default, toggled with `Cmd+P` / `Ctrl+P`), it floats above other apps. Turn the pin off and it behaves like an ordinary window: it falls behind whatever you click next, and the hotkey still brings it to the front. Maestro remembers the pin across restarts.
 
 Drag the grip at the top of the window (or the header, once a conversation is showing) to move it, and drag an edge or corner to resize it. Maestro remembers the size and the spot across restarts. Until you move the window yourself, it opens centered on the screen under your pointer.
 
@@ -49,15 +50,32 @@ Before your first message the window is just the composer: it grows taller as yo
 
 Every message you send from Quick Chat runs in a real AI tab on the agent you chose. It uses that agent's provider, model, working directory, SSH remote, and permissions, exactly like a tab you type into yourself. Which tab is decided once, for the chat's first message. Every later message goes to that same tab, even one whose words would fit another tab better, because a follow-up belongs to the conversation it follows. A new chat (`Cmd+N` / `Ctrl+N`, or the pencil) is how you start a new subject; its first message finds a tab again. If you close the chat's tab, the next message finds one again too.
 
-The tab name beside the agent at the top of the window shows where your next message goes. Until the chat has a tab it reads **Choose tab**, and Maestro finds one for the first message. Set **Default Tab** to **New tab** in the settings and it reads **New tab** instead: every chat starts in a new tab and nothing is searched. To move the chat, click it (or press `Cmd+T` / `Ctrl+T`) and pick another of the agent's tabs, **New tab** to start fresh in a new one, or **Any tab** to let Maestro find the one that fits the next message. The chat continues in whatever tab that message lands in. The picker opens on the row in effect, with **New tab** at the top: from **Any tab**, `Cmd+T`, `Up`, `Enter` is the fast way to a new tab. From the command line, `maestro-cli quick-chat tab` does the same (`status` lists the tab ids).
+The tab name beside the agent at the top of the window shows where your next message goes. Until the chat has a tab it reads **Choose tab**, and Maestro finds one for the first message. Set **Default Tab** to **New tab** in the settings and it reads **New tab** instead: every chat starts in a new tab and nothing is searched. Set it to **Daily tab** and it reads today's tab name, such as **Quick Chat 2026-12-09** (see [Daily tab](#daily-tab)). To move the chat, click it (or press `Cmd+T` / `Ctrl+T`) and pick another of the agent's tabs, **New tab** to start fresh in a new one, **Today's tab** for the day's Quick Chat tab, **Yesterday's tab** to go back to the previous day's (shown when it is open or can be reopened), or **Any tab** to let Maestro find the one that fits the next message. The chat continues in whatever tab that message lands in. The picker opens on the row in effect, with **New tab** at the top: from **Any tab**, `Cmd+T`, `Up`, `Enter` is the fast way to a new tab. From the command line, `maestro-cli quick-chat tab` does the same (`status` lists the tab ids; `daily` picks today's tab, `yesterday` the previous day's).
+
+### Daily tab
+
+With **Default Tab** set to **Daily tab**, Quick Chat keeps one tab per day on the chat's agent, named `Quick Chat YYYY-MM-DD` with the local date. A chat with no tab to follow goes to today's tab. If that tab is open, the message goes there. If you closed it, Maestro reopens it instead of making a second one. Otherwise Maestro creates it. The day's tab is hidden, with no chip in the agent's tab bar, until you ask for it: press the bookmark (`Cmd+S` / `Ctrl+S`), open it from the window or from [Search](./search), or turn on **Keep new chats as tabs**. Hidden or not, starting a new chat never deletes it, and it keeps its date name.
+
+Maestro checks the date only when you send a message (or when the window opens), never on a timer. When the chat is in an older day's tab:
+
+- If that tab has had no activity for an hour or more, the message goes to today's tab without asking.
+- If the conversation is still going, the window shows **New day.** with two buttons: **Start Quick Chat YYYY-MM-DD** moves the chat to today's tab, and **Keep going in YYYY-MM-DD** stays where you are. Keep going is the default: pressing `Enter` sends to the older tab. Once you choose, the chat does not ask again that day.
+
+Picking a tab yourself always wins, and so does reopening a chat from the recent chats list: that chat keeps going in its own tab.
+
+In this mode, new chat (`Cmd+N` / `Ctrl+N`, or the pencil) alternates between today's tab and a new tab. From a blank window it brings back today's latest chat. Press it again for a new chat that starts in a new tab, and again to go back to today's chat. When today's tab has no chat to bring back, it alternates between a blank chat for today's tab and a new tab. `maestro-cli quick-chat new` does the same.
+
+![A Quick Chat message in the day's tab](./screenshots/quick-chat-daily-tab.png)
+
+![The new-day banner](./screenshots/quick-chat-daily-banner.png)
 
 While a tab is being chosen, the message shows **Searching tabs**. Then a pill under it names the tab it went to:
 
-| Pill                  | What happened                                                                                                          |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| An open tab's name    | The message continued a conversation one of the agent's open tabs already holds                                        |
-| A reopened tab's name | The message continued a conversation you closed in the last two weeks. Maestro reopened it as a tab, in the background |
-| A new tab's name      | Nothing fit, so the message started a new tab. The tab is named from the message                                       |
+| Pill                  | What happened                                                                                                              |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| An open tab's name    | The message continued a conversation one of the agent's open tabs already holds                                            |
+| A reopened tab's name | The message continued a conversation you closed in the last two weeks. Maestro reopened it, hidden unless the chat is kept |
+| A new tab's name      | Nothing fit, so the message started a new tab. The tab is named from the message                                           |
 
 Click a pill to open that tab in the main Maestro window.
 
@@ -83,9 +101,9 @@ Two replies running at once on one agent share its working directory. If both ed
 
 ### Tabs Quick Chat creates
 
-A chat has one of two modes, and you can flip between them at any time with the bookmark in the window or `Cmd+S` / `Ctrl+S`. The mode applies only to the tabs the chat **creates**. A tab the agent already had, and a tab reopened for a message, are yours: Quick Chat never hides or deletes them.
+A chat has one of two modes, and you can flip between them at any time with the bookmark in the window or `Cmd+S` / `Ctrl+S`. Quick Chat never adds a tab to the tab bar unless you ask. The mode applies to the tabs the chat **creates**, and to a closed conversation it **reopens** for a message. A tab the agent already had open is yours: Quick Chat never hides or deletes it. The day's tab (see [Daily tab](#daily-tab)) is hidden or shown the same way, and is never deleted.
 
-| Mode                | What happens to a tab the chat creates                                                                                                                                                              |
+| Mode                | What happens to a tab the chat creates or reopens                                                                                                                                                   |
 | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Ephemeral (default) | The tab is hidden: no chip in the tab bar. When you start a new chat, the tab is deleted once any reply in progress has finished. Whether its turns write [History](/history) entries is a setting. |
 | Kept (bookmark on)  | The tab is visible on the agent like any other and stays there after you start the next chat.                                                                                                       |
@@ -99,7 +117,7 @@ An ephemeral chat that wrote History entries is still a conversation from the la
 Maestro remembers your last 30 chats on this computer. Click the clock beside the brain (or press `Cmd+Y` / `Ctrl+Y`) to list them, newest first, with each chat's agent, its number of messages, and when it was last active. Type to filter: the agent's name, the tab's name, and every message you sent in a chat all match. Pick a chat to bring it back:
 
 - The window switches to the chat's agent, and that agent becomes Quick Chat's agent, as switching agents does.
-- The chat continues in its tab. When that tab is closed (an ephemeral chat's tab is deleted when you start the next chat), Maestro reopens the conversation. A tab the chat created comes back hidden again unless the chat was kept.
+- The chat continues in its tab. When that tab is closed (an ephemeral chat's tab is deleted when you start the next chat), Maestro reopens the conversation. It comes back hidden unless the chat was kept.
 - The messages come back with their replies. A reply shows what its tab holds now, or what it held when you last saw it if the tab is gone. Images are not kept in the list; they are in the tab with their message.
 
 The chat in the window is saved to the list before the other one comes back, so nothing is lost by switching. If a chat's conversation cannot be reopened (its transcript is gone), the chat still comes back and your next message finds a tab the usual way. From the command line, `maestro-cli quick-chat history` lists the chats and `maestro-cli quick-chat recall <n>` brings one back.
@@ -112,9 +130,11 @@ Open **Settings -> Plugins**, select **Quick Chat**, and open its **Settings** t
 
 - **Hotkey.** Click the button and press a new combo. Leave it blank to turn the hotkey off. If another app or Maestro hotkey already holds the combo, Maestro shows a warning and the hotkey stays off until you pick another one.
 - **Agent.** The agent every new chat talks to. "The agent active in the main window" follows whatever agent you last selected. You can also switch agents from the window itself: click the agent name at the top left (or press `Cmd+O` / `Ctrl+O`), type a few letters of the agent's name, group, or provider, and press `Enter`. Switching starts a new chat on that agent and saves the choice; picking the agent you are already on keeps the chat. A chat in progress stays on its agent even if you change this setting.
-- **Default Tab.** Where a new chat's first message goes, and the next message after you close the chat's tab. **Choose tab** (the default) lets Maestro find the tab: an open tab already on the subject, a conversation you closed in the last two weeks, or a new tab when nothing fits. **New tab** always starts a new tab and skips the search, so the first message sends at once. Either way, later messages stay in the chat's tab, and you can still pick a tab, **New tab**, or **Any tab** for any one message from the window.
-- **Keep new chats as tabs.** The default mode for a new chat.
+- **Default Tab.** Where a new chat's first message goes, and the next message after you close the chat's tab. **Choose tab** (the default) lets Maestro find the tab: an open tab already on the subject, a conversation you closed in the last two weeks, or a new tab when nothing fits. **New tab** always starts a new tab and skips the search, so the first message sends at once. **Daily tab** keeps one tab per day, named `Quick Chat YYYY-MM-DD` (see [Daily tab](#daily-tab)). Whichever you choose, later messages stay in the chat's tab, and you can still pick a tab, **New tab**, or **Any tab** for any one message from the window.
+- **Keep new chats as tabs.** The default mode for a new chat. Off by default, so no Quick Chat tab shows in the tab bar until you ask for it. The day's tab follows this setting too, and is never deleted.
 - **Record ephemeral chats in History.** On by default, so an ephemeral chat still leaves a History entry after its tab is gone. Kept chats follow your normal history setting.
+
+![The Default Tab setting with Daily tab selected](./screenshots/quick-chat-daily-setting.png)
 
 <Note>
 On Windows, `Alt+Space` normally opens a window's system menu. While Quick Chat holds the combo, it opens Quick Chat instead. Pick a different hotkey if you rely on that menu.
@@ -132,12 +152,12 @@ maestro-cli quick-chat return            # close the window and bring Maestro fo
 maestro-cli quick-chat send "what does this error mean?"
 maestro-cli quick-chat send "what is this?" --image ~/Desktop/shot.png   # attach images (PNG, JPG, GIF, WebP); put the message first
 maestro-cli quick-chat status              # window, agent, mode, and each message with the tab it went to (--json for scripts)
-maestro-cli quick-chat new
+maestro-cli quick-chat new                 # start a new chat (Daily tab mode: alternate today's chat and a new tab)
 maestro-cli quick-chat keep                # keep the current chat as a tab ("keep off" makes it ephemeral)
 maestro-cli quick-chat pin                 # float the window above other windows ("pin off" lets it fall behind)
 maestro-cli quick-chat font in             # bigger conversation text: in, out, reset, or a size such as 120%
 maestro-cli quick-chat thinking sticky     # show the agent's reasoning and keep it: off, on, sticky, or cycle
-maestro-cli quick-chat tab new             # send the next message to a new tab (or a tab id, or auto); the chat stays there
+maestro-cli quick-chat tab new             # send the next message to a new tab (or a tab id, auto, or daily); the chat stays there
 maestro-cli quick-chat agent <agent-id>    # switch agents and start a new chat
 maestro-cli quick-chat reveal              # open the latest message's tab in Maestro
 maestro-cli quick-chat reveal <message-id> # open the tab that message went to
@@ -153,7 +173,7 @@ maestro-cli quick-chat bounds --x 200 --y 120 --width 640 --height 520   # move 
 
 `bounds` takes any of the four flags (`--x` and `--y` together). `--height` is the conversation height, so before the first message it is remembered rather than applied. `quick-chat status` reports the current size and spot.
 
-The settings live in `quickChatSettings` (`hotkey`, `agentId`, `defaultTab` (`auto` or `new`), `persistent`, `ephemeralHistory`), readable and writable with `maestro-cli settings get` / `settings set`. Turn the feature off or on with `maestro-cli encore disable quickChat` / `encore enable quickChat`.
+The settings live in `quickChatSettings` (`hotkey`, `agentId`, `defaultTab` (`auto`, `new`, or `daily`), `persistent`, `ephemeralHistory`), readable and writable with `maestro-cli settings get` / `settings set`. Turn the feature off or on with `maestro-cli encore disable quickChat` / `encore enable quickChat`.
 
 ## Turning it off
 

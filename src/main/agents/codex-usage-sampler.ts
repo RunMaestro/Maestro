@@ -10,12 +10,10 @@
 import type { CodexUsageSnapshot, CodexUsageWindow } from '../stores/codexUsageStore';
 import { resolveCodexHomeKey } from '../stores/codexUsageStore';
 import { codexAuthHeaders, readCodexAuth } from './codex-auth';
-import { captureMessage } from '../utils/sentry';
-import { fetchWithTimeout } from '../utils/fetchWithTimeout';
+import { requestQuotaEndpoint } from './quota-http';
 import { DURATION_LADDER_DAYS, humanizeDuration } from '../../shared/duration';
 
 const CODEX_USAGE_ENDPOINT = 'https://chatgpt.com/backend-api/wham/usage';
-const DEFAULT_TIMEOUT_MS = 15_000;
 
 /**
  * Longest `limit_window_seconds` still filed as the short "session" bucket.
@@ -26,22 +24,6 @@ const DEFAULT_TIMEOUT_MS = 15_000;
  * a session rather than silently becoming a weekly.
  */
 const SESSION_WINDOW_MAX_SECONDS = 6 * 60 * 60;
-
-/**
- * HTTP statuses from the Codex quota endpoint that say nothing about Maestro.
- *
- * - 401/403: this CODEX_HOME isn't logged in. Surfaced to the UI as
- *   `unauthenticated`.
- * - 408/429/5xx: the upstream is throttling us or is degraded. The sampler runs
- *   on a timer, so a single ChatGPT outage reports once per tick per install -
- *   the dominant source of MAESTRO-RR volume.
- *
- * Anything else (a 4xx that implies we sent a malformed request) still reports,
- * because that would be our bug.
- */
-function isExpectedQuotaStatus(status: number): boolean {
-	return status === 401 || status === 403 || status === 408 || status === 429 || status >= 500;
-}
 
 export interface SampleCodexUsageOptions {
 	codexHome: string;
@@ -104,62 +86,50 @@ export async function sampleCodexUsage(opts: SampleCodexUsageOptions): Promise<C
 		};
 	}
 
-	let response: Response;
-	try {
-		response = await fetchWithTimeout(
-			CODEX_USAGE_ENDPOINT,
-			{ headers: codexAuthHeaders(auth) },
-			opts.timeoutMs ?? DEFAULT_TIMEOUT_MS
-		);
-	} catch {
-		// A thrown fetch means the request never completed: the user is offline,
-		// DNS/TLS failed, the endpoint is unreachable, or our own abort timeout
-		// fired. All are expected, recoverable, user-environment conditions - not
-		// Maestro bugs - so don't report them to Sentry. The UI still reflects the
-		// failure via the returned `error` field. (MAESTRO-RR)
-		return {
-			sampledAt,
-			codexHomeKey,
-			authState: 'error',
-			email: auth.email,
-			error: 'Failed to request Codex quota metadata.',
-		};
-	}
+	const res = await requestQuotaEndpoint<WhamUsageResponse>({
+		url: CODEX_USAGE_ENDPOINT,
+		headers: codexAuthHeaders(auth),
+		timeoutMs: opts.timeoutMs,
+		sentry: {
+			httpMessage: 'codex usage sample failed',
+			malformedMessage: 'codex usage sample failed',
+			formatHttpContext: (status) => ({ codexHomeKey, reason: `http ${status}` }),
+			formatMalformedContext: (err) => ({ codexHomeKey, reason: `json: ${formatError(err)}` }),
+		},
+	});
 
-	if (!response.ok) {
-		const status = response.status;
-		// Un-logged-in CODEX_HOMEs and a throttled or degraded upstream are
-		// expected, recoverable states we surface through the returned snapshot,
-		// not failures worth a Sentry breadcrumb. Only report genuinely
-		// unexpected HTTP errors. See isExpectedQuotaStatus (MAESTRO-RR).
-		if (!isExpectedQuotaStatus(status)) {
-			void reportCodexUsageFailure(codexHomeKey, `http ${status}`);
+	if (!res.ok) {
+		if (res.kind === 'network') {
+			return {
+				sampledAt,
+				codexHomeKey,
+				authState: 'error',
+				email: auth.email,
+				error: 'Failed to request Codex quota metadata.',
+			};
+		}
+		if (res.kind === 'malformed') {
+			return {
+				sampledAt,
+				codexHomeKey,
+				authState: 'error',
+				email: auth.email,
+				error: 'Codex quota endpoint returned malformed JSON.',
+			};
 		}
 		return {
 			sampledAt,
 			codexHomeKey,
-			authState: status === 401 || status === 403 ? 'unauthenticated' : 'error',
+			authState: res.statusClass === 'auth' ? 'unauthenticated' : 'error',
 			email: auth.email,
 			error:
-				status === 401 || status === 403
+				res.statusClass === 'auth'
 					? 'Codex auth token was rejected. Run `codex login` for this CODEX_HOME.'
-					: `Codex quota endpoint returned HTTP ${status}.`,
+					: `Codex quota endpoint returned HTTP ${res.status}.`,
 		};
 	}
 
-	let body: WhamUsageResponse;
-	try {
-		body = (await response.json()) as WhamUsageResponse;
-	} catch (err) {
-		void reportCodexUsageFailure(codexHomeKey, `json: ${formatError(err)}`);
-		return {
-			sampledAt,
-			codexHomeKey,
-			authState: 'error',
-			email: auth.email,
-			error: 'Codex quota endpoint returned malformed JSON.',
-		};
-	}
+	const body = res.data;
 
 	const rateLimit = body.rate_limit ?? {};
 	const { session, weekly } = classifyUsageWindows(
@@ -351,11 +321,4 @@ function parseResetAt(value: unknown): string | null {
 
 function formatError(err: unknown): string {
 	return err instanceof Error ? err.message : String(err);
-}
-
-async function reportCodexUsageFailure(codexHomeKey: string, reason: string): Promise<void> {
-	await captureMessage('codex usage sample failed', 'warning', {
-		codexHomeKey,
-		reason,
-	});
 }

@@ -134,9 +134,26 @@
  *
  * Both already failed to parse before this module existed. They still do.
  *
+ * Repairs for the other diagram types (sankey, sequence, quadrant, ER) and the
+ * flowchart statement-level ones live in `mermaidDiagramRepairs.ts`;
+ * `normalizeMermaidSource` dispatches to them by diagram keyword.
+ *
  * Lives in `shared/` with no DOM or React imports so both mermaid render paths
- * (`MermaidRenderer` and the Fast-tier `mermaidRenderer`) call the same code.
+ * (`MermaidRenderer` and the Fast-tier `mermaidRenderer`) call the same code,
+ * through `prepareMermaidSource` at the bottom of this file.
  */
+
+import {
+	escapeSequenceSemicolons,
+	highestLinkStyleIndex,
+	isLinkStyleIndexError,
+	quoteErKeywordLabels,
+	quoteQuadrantPointNames,
+	renameKeywordNodeIds,
+	repairSankeyRows,
+	splitJoinedStyleStatements,
+	withoutLinkStyleIndex,
+} from './mermaidDiagramRepairs';
 
 /** Mermaid's entity code for `@`; decoded back to the character at label render. */
 const AT_ENTITY = '#64;';
@@ -174,21 +191,13 @@ const FLOWCHART_KEYWORD = /^(flowchart|graph)\b/i;
 /** The keyword that selects the timeline grammar (`timeline`, `timeline LR`). */
 const TIMELINE_KEYWORD = /^timeline\b/i;
 
-/** True when the line carrying the diagram keyword matches `keyword`. */
-function hasDiagramKeyword(source: string, keyword: RegExp): boolean {
-	const lines = source.split('\n');
-	const index = findDiagramLineIndex(lines);
-	return index !== -1 && keyword.test(lines[index].trim());
-}
-
-/**
- * True when the source is a flowchart, the only diagram type whose grammar has
- * the edge-id rule. Every other diagram treats `@` as plain text, so rewriting
- * there would be a change with no bug behind it.
- */
-function isFlowchartSource(source: string): boolean {
-	return hasDiagramKeyword(source, FLOWCHART_KEYWORD);
-}
+/** The keyword of each other diagram type with a repair in `mermaidDiagramRepairs.ts`. */
+const PER_TYPE_REPAIRS: Array<[RegExp, (lines: string[], diagramLine: number) => string[]]> = [
+	[/^sankey(?:-beta)?\b/i, repairSankeyRows],
+	[/^sequenceDiagram\b/, escapeSequenceSemicolons],
+	[/^quadrantChart\b/, quoteQuadrantPointNames],
+	[/^erDiagram\b/, quoteErKeywordLabels],
+];
 
 /**
  * The direction tokens the diagram header accepts, measured against mermaid 11.
@@ -662,13 +671,27 @@ export function normalizeMermaidSource(source: string): string {
 	// Runs ahead of the REPAIRABLE gate: a bad direction carries none of the
 	// characters that gate looks for.
 	const directed = repairDirections(source);
-	if (hasDiagramKeyword(directed, TIMELINE_KEYWORD)) return escapeTimelinePeriods(directed);
-	if (!REPAIRABLE.test(directed)) return directed;
-	if (!isFlowchartSource(directed)) return directed;
+	const lines = directed.split('\n');
+	const diagramLine = findDiagramLineIndex(lines);
+	if (diagramLine === -1) return directed;
+	const keyword = lines[diagramLine].trim();
+
+	if (TIMELINE_KEYWORD.test(keyword)) return escapeTimelinePeriods(directed);
+	const perType = PER_TYPE_REPAIRS.find(([pattern]) => pattern.test(keyword));
+	if (perType) return perType[1](lines, diagramLine).join('\n');
+	if (!FLOWCHART_KEYWORD.test(keyword)) return directed;
+
+	// Statement-level repairs, ahead of the label scanners: both keep every
+	// label byte-for-byte, so the scanners below see the same text.
+	const flowchart = renameKeywordNodeIds(
+		splitJoinedStyleStatements(lines, diagramLine),
+		diagramLine
+	).join('\n');
+	if (!REPAIRABLE.test(flowchart)) return flowchart;
 
 	// Quoting runs first: a quoted label is already immune to the `@` rule, and
 	// the scanner below passes quoted text through untouched.
-	const prepared = quoteSubgraphTitles(quoteInlineEdgeLabels(quoteBracketLabels(directed)));
+	const prepared = quoteSubgraphTitles(quoteInlineEdgeLabels(quoteBracketLabels(flowchart)));
 	if (!prepared.includes('@')) return prepared;
 
 	let out = '';
@@ -739,4 +762,41 @@ export function normalizeMermaidSource(source: string): string {
 	}
 
 	return out;
+}
+
+/**
+ * The source a mermaid render should use: `normalizeMermaidSource`, parsed by
+ * the caller's own mermaid, plus the one repair that needs the parser's answer.
+ * A `linkStyle` index past the last link throws inside mermaid's db, and links
+ * cannot be counted reliably from source, so the highest index is dropped and
+ * the diagram parsed again until it parses or no index is left. Any other
+ * error, or one recovery cannot fix, rejects with the ORIGINAL error so the
+ * author sees what was wrong with what they wrote.
+ */
+export async function prepareMermaidSource(
+	source: string,
+	parse: (text: string) => Promise<unknown>
+): Promise<string> {
+	let current = normalizeMermaidSource(source);
+	try {
+		await parse(current);
+		return current;
+	} catch (err) {
+		if (!isLinkStyleIndexError(errorMessage(err))) throw err;
+		for (let index = highestLinkStyleIndex(current); index !== null; ) {
+			current = withoutLinkStyleIndex(current, index);
+			try {
+				await parse(current);
+				return current;
+			} catch (retryErr) {
+				if (!isLinkStyleIndexError(errorMessage(retryErr))) throw err;
+			}
+			index = highestLinkStyleIndex(current);
+		}
+		throw err;
+	}
+}
+
+function errorMessage(err: unknown): string {
+	return err instanceof Error ? err.message : String(err);
 }

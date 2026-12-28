@@ -147,7 +147,7 @@ describe('toggleDataviewResultTask', () => {
 				text: 'x',
 			})
 		).resolves.toBe(true);
-		expect(toggleOwnTask).toHaveBeenCalledWith(7);
+		expect(toggleOwnTask).toHaveBeenCalledWith(7, 'x');
 		expect(window.maestro.fs.readFile).not.toHaveBeenCalled();
 	});
 

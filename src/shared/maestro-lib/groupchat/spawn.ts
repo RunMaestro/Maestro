@@ -20,6 +20,7 @@ import { isWindows } from '../../platformDetection';
 import type { ClaudeTokenMode } from '../../claudeTokenMode';
 import { getAgentDisplayName } from '../../agentMetadata';
 import type { SshRemoteConfig } from '../../types';
+import type { AgentModelRef } from '../../usageStats';
 import { logger } from '../host';
 import {
 	applyAgentConfigOverrides,
@@ -51,7 +52,7 @@ import {
 	type SshRemoteSettingsStore,
 	type SshRemoteResolveResult,
 } from '../launch/ssh-remote-resolver';
-import { promptExceedsArgvLimit } from '../launch/prompt-delivery';
+import { promptGoesOverStdin } from '../launch/prompt-delivery';
 import {
 	sshUnresolvedRemoteMessage,
 	withQuerySource,
@@ -78,8 +79,11 @@ export interface GroupChatSpawnDeps {
 	probeRemoteMaestroP?(remote: NonNullable<SshRemoteResolveResult['config']>): Promise<unknown>;
 	/** The Windows shell and stdin choices, with the host's custom shell path applied. */
 	windowsSpawnConfig(agentId: string, ssh: GroupChatSpawn['sshRemoteConfig']): WindowsSpawnConfig;
-	/** Starts the turn clock for a process id, at the one choke point every turn shape goes through. */
-	beginTurn(processId: string): void;
+	/**
+	 * Starts the turn clock for a process id, at the one choke point every turn shape goes through.
+	 * `agent` is what prices the turn when its provider reports no cost.
+	 */
+	beginTurn(processId: string, agent: AgentModelRef): void;
 	/**
 	 * Where a local maestro-p turn opens its steering socket, keyed by process id, so the host can
 	 * type a user message into the running turn (group chat steering). A host that cannot steer
@@ -127,6 +131,13 @@ export function groupChatNativeTurn(
 				}
 			: {}),
 	};
+}
+
+/** The provider and model a turn runs, as pricing reads them. The model is the one its CLI args select. */
+export function groupChatTurnAgent(
+	spawn: Pick<GroupChatSpawn, 'providerId' | 'nativeTurn'>
+): AgentModelRef {
+	return { toolType: spawn.providerId, customModel: spawn.nativeTurn?.modelId };
 }
 
 /**
@@ -489,10 +500,9 @@ export async function prepareGroupChatSpawn(
 		);
 	}
 
-	// A prompt too long for this machine's command line goes over stdin, for an agent that reads
-	// it there. The Windows config above already does that for every Windows prompt; this covers
-	// Linux and macOS, where a synthesis or a consult carrying a long history otherwise fails the
-	// spawn with E2BIG. An SSH turn is skipped: its prompt already travels in the remote script.
+	// The Windows config above already sends every Windows prompt over stdin; this covers Linux and
+	// macOS, for an agent whose prompt never rides argv and for one too long for it (a synthesis or
+	// a consult carrying a long history otherwise fails the spawn with E2BIG). An SSH turn is skipped: its prompt already travels in the remote script.
 	// A prompt delivered as a file (the Grok route) is never also sent over stdin.
 	const sendPromptViaStdin = fileDelivery ? false : winConfig.sendPromptViaStdin;
 	let sendPromptViaStdinRaw = fileDelivery ? false : winConfig.sendPromptViaStdinRaw;
@@ -503,21 +513,18 @@ export async function prepareGroupChatSpawn(
 		!sshRemoteConfig?.enabled &&
 		!sendPromptViaStdin &&
 		!sendPromptViaStdinRaw &&
-		(agent.capabilities?.supportsPromptViaStdin ?? false) &&
-		promptExceedsArgvLimit(spawnPrompt, isWindows())
+		promptGoesOverStdin(agent, spawnPrompt, { isWindowsHost: false, hostIsWindows: isWindows() })
 	) {
 		sendPromptViaStdinRaw = true;
-		logger.info(
-			`Prompt for ${debugLabel ?? processId} is too long for the command line; sending it over stdin`,
-			LOG_CONTEXT,
-			{ promptLength: spawnPrompt.length }
-		);
+		logger.debug(`Sending the prompt for ${debugLabel ?? processId} over stdin`, LOG_CONTEXT, {
+			promptLength: spawnPrompt.length,
+		});
 	}
 
 	// Start the clock at the single choke point every turn shape goes through
 	// (moderator, participant, synthesis, recovery), so a new spawn site is
 	// measured without having to remember to opt in.
-	deps.beginTurn(processId);
+	deps.beginTurn(processId, groupChatTurnAgent(spawn));
 
 	return {
 		processId,

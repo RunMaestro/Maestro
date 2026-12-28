@@ -9,99 +9,38 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
 	createLazyShikiObserver,
 	HIGHLIGHTED_ATTR,
+	HIGHLIGHTED_THEME_ATTR,
 } from '../../../../../renderer/components/FilePreview/shared/lazyShikiObserver';
 import { __resetForTests } from '../../../../../renderer/utils/shiki/highlighterManager';
 import { mockTheme } from '../../../../helpers/mockTheme';
+import {
+	FakeIntersectionObserver,
+	installFakeIntersectionObserver,
+} from '../../../../helpers/mockIntersectionObserver';
+import { createShikiMock } from '../../../../helpers/mockShiki';
 
-class FakeIntersectionObserver implements IntersectionObserver {
-	static instances: FakeIntersectionObserver[] = [];
-	callback: IntersectionObserverCallback;
-	observed: Element[] = [];
-	disconnected = false;
-	root = null;
-	rootMargin = '';
-	thresholds = [];
+vi.mock('shiki/core', () => ({
+	createHighlighterCore: createShikiMock({ prefix: 'SHIKI:' }).createHighlighter,
+}));
 
-	constructor(cb: IntersectionObserverCallback) {
-		this.callback = cb;
-		FakeIntersectionObserver.instances.push(this);
-	}
-	observe(el: Element) {
-		this.observed.push(el);
-	}
-	unobserve(el: Element) {
-		this.observed = this.observed.filter((o) => o !== el);
-	}
-	disconnect() {
-		this.disconnected = true;
-	}
-	takeRecords() {
-		return [];
-	}
-	trigger(targets: Element[]) {
-		const entries = targets.map(
-			(target) =>
-				({
-					target,
-					isIntersecting: true,
-					intersectionRatio: 1,
-					boundingClientRect: target.getBoundingClientRect(),
-					intersectionRect: target.getBoundingClientRect(),
-					rootBounds: null,
-					time: 0,
-				}) as IntersectionObserverEntry
-		);
-		this.callback(entries, this);
-	}
-}
+vi.mock('shiki/engine/javascript', () => ({
+	createJavaScriptRegexEngine: vi.fn(() => ({})),
+}));
 
-vi.mock('shiki', () => {
-	const loaded = new Set<string>([
-		'javascript',
-		'typescript',
-		'tsx',
-		'jsx',
-		'json',
-		'python',
-		'bash',
-		'shell',
-		'sh',
-		'html',
-		'css',
-		'scss',
-		'markdown',
-		'md',
-		'yaml',
-		'yml',
-		'rust',
-		'go',
-		'java',
-		'c',
-		'cpp',
-		'sql',
-		'xml',
-	]);
+vi.mock('../../../../../renderer/utils/shiki/curatedLanguages', async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import('../../../../../renderer/utils/shiki/curatedLanguages')>();
 	return {
-		createHighlighter: vi.fn(async () => ({
-			codeToHtml: (code: string, opts: { lang: string }) =>
-				`<pre class="shiki"><code class="language-${opts.lang}">SHIKI:${code}</code></pre>`,
-			getLoadedLanguages: () => Array.from(loaded),
-			loadLanguage: async (lang: string) => {
-				loaded.add(lang);
-			},
-		})),
-		bundledLanguagesInfo: [],
-		bundledLanguagesAlias: {},
+		...actual,
+		loadCuratedTheme: vi.fn(async () => ({})),
+		loadCuratedLanguage: vi.fn(async () => []),
 	};
 });
 
 const createdRoots: HTMLDivElement[] = [];
 
 beforeEach(() => {
-	(
-		globalThis as typeof globalThis & { IntersectionObserver: typeof IntersectionObserver }
-	).IntersectionObserver = FakeIntersectionObserver as unknown as typeof IntersectionObserver;
-	FakeIntersectionObserver.instances.length = 0;
+	installFakeIntersectionObserver();
 	__resetForTests();
 });
 
@@ -212,6 +151,59 @@ describe('createLazyShikiObserver', () => {
 		const observer = FakeIntersectionObserver.instances[0];
 		handle.disconnect();
 		expect(observer.disconnected).toBe(true);
+	});
+
+	it('observe() filters out already-highlighted elements on subsequent calls', () => {
+		const root = makeRoot(
+			'<pre><code class="language-ts">x</code></pre><pre><code class="language-python">y</code></pre>'
+		);
+		const handle = createLazyShikiObserver({
+			theme: mockTheme,
+			componentName: 'test/x',
+		});
+		handle.observe(root);
+		const observer = FakeIntersectionObserver.instances[0];
+		expect(observer.observed.length).toBe(2);
+
+		root.querySelectorAll<HTMLElement>('code')[0].setAttribute(HIGHLIGHTED_ATTR, 'true');
+		observer.observed = [];
+		handle.observe(root);
+		expect(observer.observed.length).toBe(1);
+		expect(observer.observed[0].getAttribute('class')).toBe('language-python');
+	});
+
+	it('re-observes and re-highlights elements when theme mode switches', async () => {
+		const root = makeRoot('<pre><code class="language-ts">const x = 1;</code></pre>');
+		const darkHandle = createLazyShikiObserver({
+			theme: { ...mockTheme, mode: 'dark' },
+			componentName: 'test/x',
+		});
+		darkHandle.observe(root);
+		const codeEl = root.querySelector('code')!;
+		FakeIntersectionObserver.instances[0].trigger([codeEl]);
+		await vi.waitFor(() => {
+			expect(codeEl.innerHTML).toContain('SHIKI:const x = 1;');
+		});
+		expect(codeEl.getAttribute(HIGHLIGHTED_THEME_ATTR)).toBe('github-dark');
+		darkHandle.disconnect();
+
+		// Switching to light mode must NOT skip the dark-highlighted element.
+		const lightHandle = createLazyShikiObserver({
+			theme: { ...mockTheme, mode: 'light' },
+			componentName: 'test/x',
+		});
+		lightHandle.observe(root);
+		const lightObserver = FakeIntersectionObserver.instances[1];
+		expect(lightObserver.observed).toContain(codeEl);
+
+		const prevHtml = codeEl.innerHTML;
+		lightObserver.trigger([codeEl]);
+		await vi.waitFor(() => {
+			expect(codeEl.innerHTML).not.toBe(prevHtml);
+		});
+		expect(codeEl.getAttribute(HIGHLIGHTED_ATTR)).toBe('true');
+		expect(codeEl.getAttribute(HIGHLIGHTED_THEME_ATTR)).toBe('github-light');
+		expect(codeEl.innerHTML).toContain('SHIKI:');
 	});
 
 	it('no-ops gracefully when IntersectionObserver is unavailable', () => {

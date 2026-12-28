@@ -11,7 +11,8 @@
  * - `--all` treating `--output` as a folder even for a single image
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -21,16 +22,9 @@ vi.mock('../../../cli/services/file-tree-refresh', () => ({
 	nudgeFileTreeForPaths: vi.fn().mockResolvedValue([]),
 }));
 
-vi.mock('../../../cli/services/storage', () => {
-	const readSessions = vi.fn().mockReturnValue([]);
-	return {
-		resolveAgentId: vi.fn((id: string) => id),
-		readSessions,
-		// The live list is the stored list here: no fixture holds a dormant agent.
-		readLiveSessions: (...args: unknown[]) => readSessions(...args),
-		getSyncDir: vi.fn(),
-	};
-});
+vi.mock('../../../cli/services/storage', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliStorage()
+);
 
 import { imageList, imageSave } from '../../../cli/commands/image';
 import { readSessions, getSyncDir, resolveAgentId } from '../../../cli/services/storage';
@@ -44,7 +38,6 @@ const JPEG_REF = `maestro-image://store/${JPEG_SHA}.jpeg`;
 const STAGED_REF = `maestro-image://store/${STAGED_SHA}.png`;
 
 describe('image commands', () => {
-	let consoleSpy: MockInstance;
 	let configDir: string;
 	let outDir: string;
 
@@ -71,7 +64,7 @@ describe('image commands', () => {
 			},
 		] as unknown as SessionInfo[];
 
-	beforeEach(() => {
+	const spies = useCliProcessSpies({}, () => {
 		configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-image-test-'));
 		outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-image-out-'));
 		const imageDir = path.join(configDir, 'session-images');
@@ -79,17 +72,10 @@ describe('image commands', () => {
 		fs.writeFileSync(path.join(imageDir, `${PNG_SHA}.png`), Buffer.from('png-bytes'));
 		fs.writeFileSync(path.join(imageDir, `${JPEG_SHA}.jpeg`), Buffer.from('jpeg-bytes'));
 		fs.writeFileSync(path.join(imageDir, `${STAGED_SHA}.png`), Buffer.from('staged-bytes'));
-
 		vi.mocked(getSyncDir).mockReturnValue(configDir);
 		vi.mocked(resolveAgentId).mockImplementation((id: string) => id);
 		vi.mocked(readSessions).mockReturnValue(mockSessions());
 		vi.mocked(nudgeFileTreeForPaths).mockResolvedValue([]);
-
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		vi.spyOn(console, 'error').mockImplementation(() => {});
-		vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
-			throw new Error(`process.exit(${code})`);
-		}) as never);
 	});
 
 	afterEach(() => {
@@ -98,7 +84,7 @@ describe('image commands', () => {
 		fs.rmSync(outDir, { recursive: true, force: true });
 	});
 
-	const jsonOutput = () => JSON.parse(consoleSpy.mock.calls[0][0] as string);
+	const jsonOutput = () => JSON.parse(spies.consoleSpy.mock.calls[0][0] as string);
 
 	describe('image list', () => {
 		it('lists staged images first, then sent ones newest-first', () => {
@@ -136,7 +122,7 @@ describe('image commands', () => {
 
 			imageList({});
 
-			expect(consoleSpy.mock.calls[0][0]).toContain('No pasted images found');
+			expect(spies.consoleSpy.mock.calls[0][0]).toContain('No pasted images found');
 		});
 	});
 
@@ -217,7 +203,7 @@ describe('image commands', () => {
 		it('suffixes a generated name rather than clobbering a previous save', async () => {
 			await imageSave('2', { output: outDir, json: true });
 			const first = jsonOutput().saved[0].path;
-			consoleSpy.mockClear();
+			spies.consoleSpy.mockClear();
 
 			await imageSave('2', { output: outDir, json: true });
 			const second = jsonOutput().saved[0].path;

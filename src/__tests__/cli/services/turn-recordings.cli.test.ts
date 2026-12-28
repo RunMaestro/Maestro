@@ -28,14 +28,11 @@ const mockChild = Object.assign(new EventEmitter(), {
 	kill: mockKill,
 });
 
-vi.mock('child_process', async (importOriginal) => {
-	const actual = await importOriginal<typeof import('child_process')>();
-	return {
-		...actual,
+vi.mock('child_process', async (importOriginal) =>
+	(await import('../../helpers/mockChildProcess')).createPartialChildProcessMock(importOriginal, {
 		spawn: (...args: unknown[]) => mockSpawn(...args),
-		default: { ...actual, spawn: (...args: unknown[]) => mockSpawn(...args) },
-	};
-});
+	})
+);
 
 vi.mock('fs', async () => {
 	const actual = await vi.importActual<typeof import('fs')>('fs');
@@ -71,7 +68,9 @@ vi.mock('../../../cli/services/storage', () => ({
 import { spawnAgent, type AgentResult } from '../../../cli/services/agent-spawner';
 import { RECORDINGS, type TurnRecording } from '../../main/process-manager/recordings/fixtures';
 import {
+	CAPTURED_ANTIGRAVITY_CONVERSATION_ID,
 	CAPTURED_CLAUDE_CODE_SESSION_ID,
+	CAPTURED_CODEX_THREAD_ID,
 	CAPTURED_OPENCODE_SESSION_ID,
 } from '../../main/process-manager/recordings/captured';
 import {
@@ -235,6 +234,67 @@ const EXPECTED: Record<string, CliExpectation> = {
 		errorIncludes: 'signal sigterm',
 		note: 'Matches desktop: an unrequested signal kill is a crash even with partial text captured.',
 	},
+	'captured-antigravity-normal': {
+		success: true,
+		outcome: 'completed',
+		response: 'The capital of France is Paris.\n',
+		agentSessionId: CAPTURED_ANTIGRAVITY_CONVERSATION_ID,
+	},
+	'captured-antigravity-resumed': {
+		success: true,
+		outcome: 'completed',
+		response: 'Paris\n',
+		agentSessionId: CAPTURED_ANTIGRAVITY_CONVERSATION_ID,
+	},
+	'captured-antigravity-stopped-sigint': {
+		success: false,
+		outcome: 'interrupted',
+		agentSessionId: 'ec1ee5db-8730-461a-9124-21be43bc36c2',
+		note: 'agy answers SIGINT with an interrupted ERROR result and exit 1; the stop still reads as interrupted.',
+	},
+	'captured-antigravity-stopped-sigterm': {
+		success: false,
+		outcome: 'interrupted',
+		agentSessionId: '12fb46a7-5a21-434c-b85e-bea6dee57cdb',
+	},
+	'captured-antigravity-killed-sigterm': {
+		success: false,
+		outcome: 'crashed',
+		agentSessionId: '12fb46a7-5a21-434c-b85e-bea6dee57cdb',
+		errorIncludes: 'interrupted',
+		note: "The same bytes with nobody pressing Stop are a crash, as on desktop. The CLI reports agy's own error text; desktop shows its classified message.",
+	},
+
+	'captured-codex-normal': {
+		success: true,
+		outcome: 'completed',
+		response: 'The capital of France is Paris.',
+		agentSessionId: CAPTURED_CODEX_THREAD_ID,
+	},
+	'captured-codex-resumed': {
+		success: true,
+		outcome: 'completed',
+		response: 'Paris',
+		agentSessionId: CAPTURED_CODEX_THREAD_ID,
+	},
+	'captured-codex-stopped-sigint': {
+		success: false,
+		outcome: 'interrupted',
+		agentSessionId: '01a25b67-f89c-7751-9b5d-02b5aa8f1272',
+		note: 'Desktop flushes the text before the tool as the answer; the CLI returns no response for a stopped turn.',
+	},
+	'captured-codex-stopped-sigterm': {
+		success: false,
+		outcome: 'interrupted',
+		agentSessionId: '01a25b68-3e71-7672-aab8-b2ada07cf29c',
+	},
+	'captured-codex-killed-sigterm': {
+		success: false,
+		outcome: 'crashed',
+		agentSessionId: '01a25b68-3e71-7672-aab8-b2ada07cf29c',
+		errorIncludes: 'reading additional input from stdin',
+		note: 'A crash, as on desktop, but the CLI\'s error is the stdin banner Codex prints on every exec run (Cue strips it); desktop shows "Agent exited with code 1".',
+	},
 
 	// One documented-format turn per provider with no captured turn (see
 	// documented.ts). Each is a normal turn, so each expects the same thing.
@@ -255,6 +315,11 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 async function replayThroughCli(recording: TurnRecording): Promise<AgentResult> {
 	const controller = new AbortController();
+	const spawned = Promise.withResolvers<void>();
+	mockSpawn.mockImplementationOnce(() => {
+		spawned.resolve();
+		return mockChild;
+	});
 	const resultPromise = spawnAgent(
 		recording.toolType,
 		'/project',
@@ -262,10 +327,10 @@ async function replayThroughCli(recording: TurnRecording): Promise<AgentResult> 
 		recording.agentSessionIdBeforeStart,
 		{ signal: controller.signal }
 	);
-	// Wait for the spawn itself, not a fixed number of ticks: some agents load a
-	// module on demand first (Antigravity's step store), and output emitted
-	// before the spawn reaches no listener.
-	await vi.waitFor(() => expect(mockSpawn).toHaveBeenCalled());
+	// Wait for the spawn itself, however long it takes: some agents load a module
+	// on demand first (Antigravity's step store), and output emitted before the
+	// spawn reaches no listener. A turn that ends without one fails its own checks.
+	await Promise.race([spawned.promise, resultPromise]);
 	await tick();
 
 	for (const chunk of recording.chunks) mockStdout.emit('data', Buffer.from(chunk));

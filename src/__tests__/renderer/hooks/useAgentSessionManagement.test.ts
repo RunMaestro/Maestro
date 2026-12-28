@@ -1,20 +1,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import type { RefObject } from 'react';
-import { useAgentSessionManagement } from '../../../renderer/hooks';
+import { useAgentSessionManagement } from '../../../renderer/hooks/agent/useAgentSessionManagement';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import type { Session, AITab, LogEntry } from '../../../renderer/types';
-import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
+import { createMockSessionWithTab } from '../../helpers/mockSession';
 import type { RightPanelHandle } from '../../../renderer/components/RightPanel';
 import { createMockAITab } from '../../helpers/mockTab';
 import { resetStore } from '../../helpers/resetStores';
 import type { NativeSessionBinding } from '../../../shared/maestro-lib/agents/providerSwap';
-
-type MaestroHistoryApi = typeof window.maestro.history;
-
-type MaestroAgentSessionsApi = typeof window.maestro.agentSessions;
-
-type MaestroClaudeApi = typeof window.maestro.claude;
 
 const createMockTab = (overrides: Partial<AITab> = {}): AITab =>
 	createMockAITab({
@@ -25,15 +19,8 @@ const createMockTab = (overrides: Partial<AITab> = {}): AITab =>
 
 // Thin wrapper: pre-populates an AI tab so the hook has session state to
 // write history entries against.
-const createMockSession = (overrides: Partial<Session> = {}): Session => {
-	const baseTab = createMockTab();
-	return baseCreateMockSession({
-		isGitRepo: true,
-		aiTabs: [baseTab],
-		activeTabId: baseTab.id,
-		...overrides,
-	});
-};
+const createMockSession = (overrides: Partial<Session> = {}): Session =>
+	createMockSessionWithTab({ isGitRepo: true, ...overrides });
 
 function seedActiveSession(session: Session | null) {
 	if (session) {
@@ -44,8 +31,6 @@ function seedActiveSession(session: Session | null) {
 }
 
 describe('useAgentSessionManagement', () => {
-	const originalMaestro = { ...window.maestro };
-
 	const createRightPanelRef = (): RefObject<RightPanelHandle | null> =>
 		({ current: { refreshHistoryPanel: vi.fn() } }) as RefObject<RightPanelHandle | null>;
 
@@ -53,32 +38,15 @@ describe('useAgentSessionManagement', () => {
 		vi.clearAllMocks();
 		resetStore(useSessionStore);
 
-		window.maestro = {
-			...window.maestro,
-			history: {
-				add: vi.fn().mockResolvedValue(true),
-				getAll: vi.fn().mockResolvedValue([]),
-				clear: vi.fn().mockResolvedValue(true),
-				delete: vi.fn().mockResolvedValue(true),
-				update: vi.fn().mockResolvedValue(true),
-				getFilePath: vi.fn().mockResolvedValue(null),
-				listSessions: vi.fn().mockResolvedValue([]),
-				onExternalChange: vi.fn().mockReturnValue(() => {}),
-				reload: vi.fn().mockResolvedValue(true),
-			} satisfies MaestroHistoryApi,
-			agentSessions: {
-				...window.maestro.agentSessions,
-				read: vi.fn().mockResolvedValue({ messages: [], total: 0, hasMore: false }),
-			} satisfies MaestroAgentSessionsApi,
-			claude: {
-				...window.maestro.claude,
-				getSessionOrigins: vi.fn().mockResolvedValue({}),
-			} satisfies MaestroClaudeApi,
-		};
-	});
-
-	afterEach(() => {
-		Object.assign(window.maestro, originalMaestro);
+		vi.mocked(window.maestro.history.add)
+			.mockReset()
+			.mockResolvedValue(true as never);
+		vi.mocked(window.maestro.agentSessions.read)
+			.mockReset()
+			.mockResolvedValue({ messages: [], total: 0, hasMore: false } as never);
+		vi.mocked(window.maestro.claude.getSessionOrigins)
+			.mockReset()
+			.mockResolvedValue({} as never);
 	});
 
 	it('adds history entries using active session metadata', async () => {
@@ -331,6 +299,41 @@ describe('useAgentSessionManagement', () => {
 		expect(updatedSession.inputMode).toBe('ai');
 	});
 
+	it('restores a closed tab that still holds queued messages instead of duplicating it', async () => {
+		const parkedTab = createMockTab({
+			id: 'tab-parked',
+			agentSessionId: 'agent-123',
+			logs: [{ id: 'log-1', timestamp: Date.now(), source: 'user', text: 'hello' }],
+		});
+		const activeSession = createMockSession({
+			aiTabs: [createMockTab({ id: 'tab-1' })],
+			activeTabId: 'tab-1',
+			projectRoot: '/test/project',
+			orphanedThinkingTabs: [parkedTab],
+		});
+		const setSessions = vi.fn();
+
+		seedActiveSession(activeSession);
+		const { result } = renderHook(() =>
+			useAgentSessionManagement({
+				setSessions,
+				setActiveAgentSessionId: vi.fn(),
+				setAgentSessionsOpen: vi.fn(),
+				rightPanelRef: createRightPanelRef(),
+				defaultSaveToHistory: true,
+			})
+		);
+
+		await act(async () => {
+			await result.current.handleResumeSession('agent-123');
+		});
+
+		const [updatedSession] = setSessions.mock.calls[0][0]([activeSession]);
+		expect(updatedSession.activeTabId).toBe('tab-parked');
+		expect(updatedSession.aiTabs.map((t: { id: string }) => t.id)).toEqual(['tab-1', 'tab-parked']);
+		expect(updatedSession.orphanedThinkingTabs).toBeUndefined();
+	});
+
 	it('clears activeFileTabId when resuming an existing tab from file preview', async () => {
 		const existingTab = createMockTab({
 			id: 'tab-existing',
@@ -577,7 +580,7 @@ describe('useAgentSessionManagement', () => {
 			'claude-code',
 			'/remote/project',
 			'agent-remote',
-			{ offset: 0, limit: 500 },
+			{ offset: 0, limit: 500, omitToolUse: true },
 			'studio'
 		);
 	});
@@ -629,7 +632,7 @@ describe('useAgentSessionManagement', () => {
 			'claude-code',
 			'/test/project',
 			'agent-456',
-			{ offset: 0, limit: 500 },
+			{ offset: 0, limit: 500, omitToolUse: true },
 			undefined
 		);
 		expect(window.maestro.claude.getSessionOrigins).toHaveBeenCalledOnce();
@@ -1089,7 +1092,7 @@ describe('useAgentSessionManagement', () => {
 				'codex',
 				'/target/project',
 				'agent-x',
-				{ offset: 0, limit: 500 },
+				{ offset: 0, limit: 500, omitToolUse: true },
 				undefined
 			);
 			expect(setActiveAgentSessionId).toHaveBeenCalledWith('agent-x');
@@ -1173,7 +1176,13 @@ describe('useAgentSessionManagement', () => {
 				'grok',
 				'/project',
 				'collision',
-				{ offset: 0, limit: 500, ownerAgentId: 'owner', nativeSessionBinding: binding },
+				{
+					offset: 0,
+					limit: 500,
+					omitToolUse: true,
+					ownerAgentId: 'owner',
+					nativeSessionBinding: binding,
+				},
 				'remote-a'
 			);
 			expect(window.maestro.claude.getSessionOrigins).not.toHaveBeenCalled();

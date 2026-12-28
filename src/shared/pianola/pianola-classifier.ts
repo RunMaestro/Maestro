@@ -19,7 +19,12 @@ import type {
 	PianolaSignalKind,
 } from './types';
 import { maxRisk, rateRisk } from './pianola-risk';
-import { extractOptions, looksLikeAsking } from './pianola-awaiting-detector';
+import {
+	closesOnQuestion,
+	extractOptions,
+	lastQuestion,
+	looksLikeAsking,
+} from './pianola-awaiting-detector';
 import { serializedJsonByteLength } from '../jsonUtils';
 import { PIANOLA_DECISION_RECORD_MAX_BYTES } from './storage';
 
@@ -44,6 +49,29 @@ const QUESTION_PHRASES = [
 	'can you confirm',
 	'are you sure',
 ];
+
+/** A closing sentence built as a question, unlike a statement with "right?" after it. */
+const DIRECT_QUESTION_RE =
+	/^[\s*_`>\-\d.)]*(?:so|and|or|but|also|then|before i (?:start|begin|continue|proceed),?)?\s*(?:should|shall|do|does|did|is|are|was|were|can|could|would|will|has|have|which|what|how|where|when|who|why)\b/i;
+
+/**
+ * The whole last sentence of a message, when it is one of a few stock sign-offs
+ * ("Let me know if you need anything else."). Nothing may follow the generic
+ * object: "any questions about the schema" or "anything else before I merge"
+ * still read as questions.
+ */
+const SIGN_OFF_RE =
+	/(?:^|[.!?\n])\s*(?:please )?let me know if (?:you(?:['’]d| would)? (?:need|want|have|like)|there(?:['’]s| is)) (?:anything else|any (?:(?:other|further|more) )?questions)[.!]*\s*$/;
+
+/**
+ * Drop a stock sign-off, so that finished work does not escalate. When anything
+ * before it might be an ask, the text stays whole: a dropped question costs the
+ * user more than an extra one.
+ */
+function withoutSignOff(lower: string): string {
+	const rest = lower.replace(SIGN_OFF_RE, '');
+	return rest.includes('?') || looksLikeAsking(rest) ? lower : rest;
+}
 
 /** Phrases that suggest the agent is blocked / cannot proceed without the user. */
 const BLOCKED_PHRASES = [
@@ -110,6 +138,11 @@ function userHasRepliedSince(
 	return messages.slice(idx + 1).some((m) => m.role === 'user');
 }
 
+/** Risk of a message together with the payload that came with it. */
+function messageRisk({ content, structured }: PianolaMessage): PianolaRisk {
+	return maxRisk(rateRisk(content ?? ''), rateRisk(structured ?? ''));
+}
+
 function classifyFromStructured(
 	message: PianolaMessage,
 	signal: AwaitingInputSignal
@@ -124,7 +157,7 @@ function classifyFromStructured(
 	// past decide()'s high-risk guard and harvest an auto-answer approval. Rate
 	// the whole message and the prompt, then keep the most severe, so a truncated
 	// prompt can only ever raise the rating, never lower it.
-	let risk = maxRisk(rateRisk(message.content ?? ''), rateRisk(promptText));
+	let risk = maxRisk(messageRisk(message), rateRisk(promptText));
 	if (signal.kind === 'permission' || signal.kind === 'plan_review') {
 		risk = maxRisk(risk, 'medium');
 	}
@@ -141,15 +174,22 @@ function classifyFromStructured(
 	};
 }
 
-function classifyHeuristic(message: PianolaMessage): PianolaClassification {
+function classifyHeuristic(message: PianolaMessage, turnRisk: PianolaRisk): PianolaClassification {
 	const content = message.content ?? '';
 	const lower = content.toLowerCase();
 	// "trailing question mark only" means the message ends with '?', not that it
 	// contains one somewhere (diagnostic text often contains stray '?').
-	const endsWithQuestion = content.trimEnd().endsWith('?');
-	const hasQuestionPhrase = containsAny(lower, QUESTION_PHRASES);
+	const endsWithQuestion = closesOnQuestion(content);
+	// A high-risk turn keeps every cue: a sign-off after "I'll drop the table"
+	// still has to reach the human.
+	const hasQuestionPhrase = containsAny(
+		turnRisk === 'high' ? lower : withoutSignOff(lower),
+		QUESTION_PHRASES
+	);
 	const hasBlockedPhrase = containsAny(lower, BLOCKED_PHRASES);
 	const choiceMarker = hasChoiceMarker(content);
+
+	const question = endsWithQuestion ? lastQuestion(content) : '';
 
 	let kind: PianolaSignalKind = 'none';
 	let confidence: PianolaClassification['confidence'] = 'low';
@@ -163,6 +203,10 @@ function classifyHeuristic(message: PianolaMessage): PianolaClassification {
 		kind = 'blocked';
 		confidence = 'medium';
 		reason = 'blocked phrase in text';
+	} else if (DIRECT_QUESTION_RE.test(question)) {
+		kind = 'question';
+		confidence = 'medium';
+		reason = 'direct question at the end';
 	} else if (endsWithQuestion) {
 		kind = 'question';
 		confidence = 'low';
@@ -171,8 +215,8 @@ function classifyHeuristic(message: PianolaMessage): PianolaClassification {
 
 	return {
 		kind,
-		risk: kind === 'none' ? 'low' : rateRisk(content),
-		topic: kind === 'none' ? '' : summarizeTopic(content),
+		risk: kind === 'none' ? 'low' : messageRisk(message),
+		topic: kind === 'none' ? '' : summarizeTopic(question || content),
 		confidence,
 		evidence: { messageId: kind === 'none' ? null : message.id, reason, structured: false },
 	};
@@ -195,7 +239,7 @@ function currentTurnMaxRisk(messages: readonly PianolaMessage[]): PianolaRisk {
 		const m = messages[i];
 		if (m.role === 'user') break;
 		if (isAssistant(m) || m.role === 'tool' || m.role === 'system')
-			risk = maxRisk(risk, rateRisk(m.content ?? ''));
+			risk = maxRisk(risk, messageRisk(m));
 	}
 	return risk;
 }
@@ -208,6 +252,28 @@ export function noneClassification(reason: string): PianolaClassification {
 		topic: '',
 		confidence: 'high',
 		evidence: { messageId: null, reason, structured: false },
+	};
+}
+
+/**
+ * A finished turn as a decision record names it, whether it asks something or not.
+ * Null while there is nothing to decide: no reply yet, or the person wrote since.
+ */
+export function classifyTurnEnd(
+	messages: readonly PianolaMessage[],
+	observedRisk: PianolaRisk = 'low'
+): PianolaClassification | null {
+	const asked = classifyMessages(messages, observedRisk);
+	if (asked.kind !== 'none') return asked;
+	const assistant = lastAssistantMessage(messages);
+	if (!assistant?.content?.trim() || userHasRepliedSince(messages, assistant)) return null;
+	return {
+		kind: 'none',
+		// Said as it is. What comes next is rated on its own when the turn is decided.
+		risk: maxRisk(observedRisk, currentTurnMaxRisk(messages)),
+		topic: summarizeTopic(assistant.content),
+		confidence: 'high',
+		evidence: { messageId: assistant.id, reason: 'the turn ended', structured: false },
 	};
 }
 
@@ -233,9 +299,10 @@ export function classifyMessages(
 		return noneClassification('user has replied since the last assistant turn');
 	}
 
+	const turnRisk = maxRisk(observedRisk, currentTurnMaxRisk(messages));
 	const classification = assistant.awaitingInput
 		? classifyFromStructured(assistant, assistant.awaitingInput)
-		: classifyHeuristic(assistant);
+		: classifyHeuristic(assistant, turnRisk);
 
 	// Nothing actionable - leave the (low) risk untouched; decide() ignores it.
 	if (classification.kind === 'none') return classification;
@@ -253,6 +320,6 @@ export function classifyMessages(
 		...(questionBytes !== null && questionBytes <= PIANOLA_DECISION_RECORD_MAX_BYTES / 8
 			? { questionText: assistant.content }
 			: {}),
-		risk: maxRisk(observedRisk, maxRisk(classification.risk, currentTurnMaxRisk(messages))),
+		risk: maxRisk(classification.risk, turnRisk),
 	};
 }

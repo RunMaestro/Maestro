@@ -3,20 +3,19 @@
  * @description Tests for `maestro-cli interrupt <agent> [--tab <id>]`, the CLI path to the Stop pill.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { useCliProcessSpies, mockMaestroClientReply } from '../helpers/cliCommandHarness';
 
 vi.mock('../../../cli/services/maestro-client', async (importOriginal) => ({
 	...(await importOriginal<typeof import('../../../cli/services/maestro-client')>()),
 	withMaestroClient: vi.fn(),
 }));
-vi.mock('../../../cli/services/storage', () => ({
-	resolveAgentId: vi.fn((id: string) => id),
-	readActiveAgentId: vi.fn(() => null),
-}));
-vi.mock('../../../cli/output/formatter', () => ({
-	formatError: vi.fn((msg) => `Error: ${msg}`),
-	formatSuccess: vi.fn((msg) => `Success: ${msg}`),
-}));
+vi.mock('../../../cli/services/storage', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliStorage()
+);
+vi.mock('../../../cli/output/formatter', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliFormatter()
+);
 
 import { interrupt } from '../../../cli/commands/interrupt';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
@@ -46,45 +45,33 @@ function stopped(overrides: Partial<InterruptTurnResult> = {}): InterruptTurnRes
 
 /** A desktop that lists TABS and answers `interrupt_turn` with `reply`. */
 function mockDesktop(reply: object) {
-	const sent: Array<{ payload: Record<string, unknown>; responseType: string; timeout?: number }> =
+	const sent: Array<{ payload: Record<string, unknown>; responseType?: string; timeout?: number }> =
 		[];
-	vi.mocked(withMaestroClient).mockImplementation(async (action) =>
-		action({
-			sendCommand: vi
-				.fn()
-				.mockImplementation(
-					(payload: Record<string, unknown>, responseType: string, timeout?: number) => {
-						sent.push({ payload, responseType, timeout });
-						if (payload.type === 'list_desktop_sessions') {
-							return Promise.resolve({ sessions: TABS });
-						}
-						return Promise.resolve({ type: 'interrupt_turn_result', ...reply });
-					}
-				),
-		} as never)
-	);
+	mockMaestroClientReply(withMaestroClient, (payload, responseType, timeout) => {
+		sent.push({ payload, responseType, timeout });
+		return payload.type === 'list_desktop_sessions'
+			? { sessions: TABS }
+			: { type: 'interrupt_turn_result', ...reply };
+	});
 	return () => sent.find((s) => s.payload.type === 'interrupt_turn');
 }
 
 describe('interrupt command', () => {
-	let logSpy: MockInstance;
-	let errorSpy: MockInstance;
-	let exitSpy: MockInstance;
+	const spies = useCliProcessSpies(
+		{
+			exitBehavior: (code) => {
+				throw new Error(`__exit__${code}`);
+			},
+		},
+		() => {
+			vi.mocked(resolveAgentId).mockImplementation((id: string) => id);
+			// The suite itself may run inside an agent turn; the self-guard must not see it.
+			vi.stubEnv(CALLER_AGENT_ID_ENV_VAR, '');
+			vi.stubEnv(CALLER_TAB_ID_ENV_VAR, '');
+		}
+	);
 
-	const lastJson = () => JSON.parse(logSpy.mock.calls.at(-1)![0] as string);
-
-	beforeEach(() => {
-		vi.clearAllMocks();
-		vi.mocked(resolveAgentId).mockImplementation((id: string) => id);
-		// The suite itself may run inside an agent turn; the self-guard must not see it.
-		vi.stubEnv(CALLER_AGENT_ID_ENV_VAR, '');
-		vi.stubEnv(CALLER_TAB_ID_ENV_VAR, '');
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		exitSpy = vi.spyOn(process, 'exit').mockImplementation((code) => {
-			throw new Error(`__exit__${code}`);
-		});
-	});
+	const lastJson = () => spies.getJsonOutput(spies.consoleSpy.mock.calls.length - 1);
 
 	afterEach(() => {
 		vi.unstubAllEnvs();
@@ -100,8 +87,10 @@ describe('interrupt command', () => {
 			responseType: 'interrupt_turn_result',
 			timeout: 20000,
 		});
-		expect(logSpy).toHaveBeenCalledWith('Success: Stopped 1 turn on agent agent-1 (tab tab-alpha)');
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(spies.consoleSpy).toHaveBeenCalledWith(
+			'Success: Stopped 1 turn on agent agent-1 (tab tab-alpha)'
+		);
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 	});
 
 	it('resolves a partial agent id before sending', async () => {
@@ -124,7 +113,9 @@ describe('interrupt command', () => {
 			sessionId: 'agent-1',
 			tabId: 'tab-alpha',
 		});
-		expect(logSpy).toHaveBeenCalledWith('Success: Stopped 1 turn on tab tab-alpha (tab tab-alpha)');
+		expect(spies.consoleSpy).toHaveBeenCalledWith(
+			'Success: Stopped 1 turn on tab tab-alpha (tab tab-alpha)'
+		);
 	});
 
 	it('--tab accepts a unique prefix', async () => {
@@ -140,7 +131,9 @@ describe('interrupt command', () => {
 
 		await expect(interrupt('agent-1', { tab: 'tab-other' })).rejects.toThrow('__exit__1');
 
-		expect(errorSpy).toHaveBeenCalledWith('Error: Tab tab-other belongs to agent agent-2');
+		expect(spies.consoleErrorSpy).toHaveBeenCalledWith(
+			'Error: Tab tab-other belongs to agent agent-2'
+		);
 		expect(sentInterrupt()).toBeUndefined();
 	});
 
@@ -157,8 +150,10 @@ describe('interrupt command', () => {
 
 		await interrupt('agent-1', {});
 
-		expect(logSpy).toHaveBeenCalledWith('Nothing to stop: no turn is running on agent agent-1');
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(spies.consoleSpy).toHaveBeenCalledWith(
+			'Nothing to stop: no turn is running on agent agent-1'
+		);
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 	});
 
 	it('fails on an unknown agent without reaching the desktop', async () => {
@@ -193,7 +188,7 @@ describe('interrupt command', () => {
 
 		await interrupt('agent-1', {});
 
-		expect(logSpy).toHaveBeenCalledWith(
+		expect(spies.consoleSpy).toHaveBeenCalledWith(
 			'The process is still exiting; check with: maestro-cli tab show tab-alpha'
 		);
 	});
@@ -211,7 +206,7 @@ describe('interrupt command', () => {
 
 		await expect(interrupt('agent-1', {})).rejects.toThrow('__exit__5');
 
-		expect(errorSpy).toHaveBeenCalledWith('Error: no answer');
+		expect(spies.consoleErrorSpy).toHaveBeenCalledWith('Error: no answer');
 	});
 
 	it('fails on a generic error frame instead of reading it as a success', async () => {
@@ -222,7 +217,7 @@ describe('interrupt command', () => {
 
 		await expect(interrupt('agent-1', {})).rejects.toThrow('__exit__1');
 
-		expect(errorSpy).toHaveBeenCalledWith('Error: Failed to interrupt turn: x');
+		expect(spies.consoleErrorSpy).toHaveBeenCalledWith('Error: Failed to interrupt turn: x');
 	});
 
 	describe('self-guard', () => {

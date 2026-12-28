@@ -31,6 +31,7 @@ import {
 import {
 	EMPTY_QUICK_CHAT_SNAPSHOT,
 	QUICK_CHAT_COMPACT_HEIGHT,
+	isQuickChatDailyTarget,
 	type QuickChatCommand,
 	type QuickChatMessage,
 	type QuickChatRoute,
@@ -38,15 +39,21 @@ import {
 } from '../../shared/quickChat';
 import { useWindowSettingsSync } from '../hooks/settings/useWindowSettingsSync';
 import { useResolvedTheme } from '../hooks/ui/useResolvedTheme';
-import { useStickToBottom } from '../hooks/ui/useStickToBottom';
+import { useStickToBottomState } from '../hooks/ui/useStickToBottom';
 import { useAutosizeTextarea } from '../hooks/ui/useAutosizeTextarea';
 import { useElementHeight } from '../hooks/ui/useElementWidth';
 import { FontScaleControl } from '../components/ui/FontScaleControl';
 import type { UseFontScaleReturn } from '../hooks/ui/useFontScale';
 import { FONT_SCALE_DEFAULT, FONT_SCALE_MAX, FONT_SCALE_MIN } from '../../shared/scaleRange';
 import { MarkdownRenderer } from '../components/MarkdownRenderer';
+import { DataviewSourceProvider } from '../components/Markdown/components/DataviewSourceContext';
+import { openAgentFileInMainWindow } from '../services/openAgentFile';
 import { generateTerminalProseStyles } from '../utils/markdownConfig';
-import { safeClipboardWrite } from '../utils/clipboard';
+import { copyTextWithFlash } from '../utils/inlineCodeCopy';
+import { CenterFlash } from '../components/CenterFlash';
+import { ScrollToBottomButton, scrollToBottomLabel } from '../components/ui/ScrollToBottomButton';
+import { useSettingsStore } from '../stores/settingsStore';
+import { eventMatchesShortcutKeys } from '../utils/shortcutMatch';
 import { HoverTooltip } from '../components/ui/HoverTooltip';
 import { isImeComposing } from '../utils/ime';
 import type { ShortcutChords } from '../components/ui/ShortcutHint';
@@ -65,6 +72,7 @@ import {
 import { moveStagedImage } from '../utils/stagedImageOrder';
 import { imageFilesIn, readBlobAsDataUrl } from '../utils/imageData';
 import { openZoomViewer } from '../components/ZoomViewer';
+import { addLocalDays, parseLocalYmd, toLocalYmd } from '../../shared/localDay';
 
 /** The reply box under a conversation: the conversation keeps the room. */
 const COMPOSER_MAX_HEIGHT = 120;
@@ -348,7 +356,7 @@ function MessageView({
 			<MarkdownRenderer
 				content={message.text}
 				theme={theme}
-				onCopy={(text) => safeClipboardWrite(text)}
+				onCopy={copyTextWithFlash}
 				chatLineBreaks
 				chatMath
 			/>
@@ -366,6 +374,12 @@ export function QuickChatRoot() {
 			<QuickChatWindow />
 		</LayerStackProvider>
 	);
+}
+
+/** When the next local day starts (ms). */
+function nextLocalMidnight(): number {
+	const tomorrow = parseLocalYmd(addLocalDays(toLocalYmd(Date.now()), 1));
+	return tomorrow ? tomorrow.getTime() : Date.now() + 24 * 60 * 60 * 1000;
 }
 
 function QuickChatWindow() {
@@ -425,6 +439,41 @@ function QuickChatWindow() {
 		return result.ok;
 	}, []);
 
+	// Daily tab mode: the engine reads the day only when asked, so ask when the
+	// window is summoned and when the local day turns while it is open. That only
+	// redraws (the new-day banner); the chat moves to a new day's tab on a send.
+	useEffect(() => {
+		const offFocus = window.maestro.quickChat.onFocusInput(() => {
+			void run({ type: 'sync' });
+		});
+		let timer: ReturnType<typeof setTimeout>;
+		const armMidnight = () => {
+			timer = setTimeout(
+				() => {
+					void run({ type: 'sync' });
+					armMidnight();
+				},
+				nextLocalMidnight() - Date.now() + 1000
+			);
+		};
+		armMidnight();
+		return () => {
+			offFocus();
+			clearTimeout(timer);
+		};
+	}, [run]);
+
+	const rolloverFromTabId = snapshot.dailyRollover?.fromTabId ?? null;
+	const startNewDay = useCallback(() => {
+		void run({ type: 'setTab', choice: { kind: 'daily' } });
+		textareaRef.current?.focus();
+	}, [run]);
+	const keepGoing = useCallback(() => {
+		if (rolloverFromTabId)
+			void run({ type: 'setTab', choice: { kind: 'tab', tabId: rolloverFromTabId } });
+		textareaRef.current?.focus();
+	}, [run, rolloverFromTabId]);
+
 	// The picker needs room the composer-only window does not have, so the
 	// window grows while it is open and shrinks back when it closes.
 	const hasConversation = snapshot.messages.length > 0 || snapshot.busy;
@@ -452,9 +501,21 @@ function QuickChatWindow() {
 		0
 	);
 	const threadStatus = snapshot.messages.map((m) => m.route?.status ?? '').join('');
-	const stickRef = useStickToBottom<HTMLDivElement>(
-		`${snapshot.messages.length}:${threadSize}:${threadStatus}:${fontScaleValue}`
+	// The reader's own messages are not news to them: only replies (and errors)
+	// count toward the "N new" on the jump-to-bottom pill.
+	const replyCount = snapshot.messages.filter((m) => m.role !== 'user').length;
+	const {
+		ref: stickRef,
+		isAtBottom,
+		hasNewContent,
+		newItemCount,
+		scrollToBottom,
+	} = useStickToBottomState<HTMLDivElement>(
+		`${snapshot.messages.length}:${threadSize}:${threadStatus}:${fontScaleValue}`,
+		{ itemCount: replyCount }
 	);
+	// The main window's Jump to Bottom chord, as the user bound it (Cmd+Shift+J).
+	const jumpToBottomKeys = useSettingsStore((s) => s.shortcuts.jumpToBottom?.keys);
 	useAutosizeTextarea({
 		textareaRef,
 		value: draft,
@@ -522,16 +583,19 @@ function QuickChatWindow() {
 		if (!text && staged.length === 0) return;
 		setDraft('');
 		setImages([]);
+		// What you just sent is what you want to see, with its reply under it.
+		scrollToBottom();
 		const ok = await run({
 			type: 'send',
 			text,
+			typed: true,
 			...(staged.length > 0 && { images: staged }),
 		});
 		if (!ok) {
 			setDraft(text);
 			setImages(staged);
 		}
-	}, [draft, images, run]);
+	}, [draft, images, run, scrollToBottom]);
 	const openMessageTab = useCallback(
 		(messageId: string) => void run({ type: 'reveal', messageId }),
 		[run]
@@ -676,6 +740,13 @@ function QuickChatWindow() {
 				else hide();
 				return;
 			}
+			// Checked before the Cmd chords: the user may have bound it without Cmd.
+			if (eventMatchesShortcutKeys(e, jumpToBottomKeys)) {
+				e.preventDefault();
+				// The conversation is hidden behind a picker; there is nothing to scroll.
+				if (!pickerOpen) scrollToBottom();
+				return;
+			}
 			if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
 			// Text zoom first: it takes Shift (`+`), and a held key keeps stepping.
 			const zoom = FONT_ZOOM_KEYS[e.key];
@@ -709,6 +780,8 @@ function QuickChatWindow() {
 		zoomOpen,
 		adjustFontScale,
 		resetFontScale,
+		jumpToBottomKeys,
+		scrollToBottom,
 	]);
 
 	// The zoom sets the conversation's size once; the bubbles and status lines
@@ -721,6 +794,7 @@ function QuickChatWindow() {
 		[theme]
 	);
 	const agentName = snapshot.agentName ?? 'your agent';
+	const rollover = snapshot.dailyRollover;
 	const shownError = error ?? snapshot.error;
 	const c = theme.colors;
 
@@ -758,15 +832,22 @@ function QuickChatWindow() {
 	// message Maestro finds the tab; after it, the chat stays in its tab until
 	// the user picks another one (or a new one) here.
 	const next = snapshot.next;
-	const tabLabel = next.kind === 'tab' ? next.name : next.kind === 'new' ? 'New tab' : 'Choose tab';
+	const tabLabel =
+		next.kind === 'tab' || next.kind === 'daily'
+			? next.name
+			: next.kind === 'new'
+				? 'New tab'
+				: 'Choose tab';
 	const tabHint =
 		next.kind === 'tab'
 			? next.chosen
 				? 'Your next message goes to this tab, and the chat stays there.'
 				: 'This chat continues in this tab. Pick another tab, or a new one, to move it.'
-			: next.kind === 'new'
-				? 'Your next message starts a new tab, and the chat continues there.'
-				: 'Maestro finds the tab that fits your message. Pick one to choose it yourself.';
+			: next.kind === 'daily'
+				? "Your next message goes to today's tab, and the chat continues there."
+				: next.kind === 'new'
+					? 'Your next message starts a new tab, and the chat continues there.'
+					: 'Maestro finds the tab that fits your message. Pick one to choose it yourself.';
 	const tabButton = (
 		<QuickChatTooltip
 			theme={theme}
@@ -953,8 +1034,12 @@ function QuickChatWindow() {
 					label={snapshot.persistent ? 'Kept as a tab' : 'Keep as a tab'}
 					hint={
 						snapshot.persistent
-							? `This chat stays as a tab on ${agentName} after you start a new one. Click to make it temporary again.`
-							: `Temporary: this chat is deleted when you start a new one. Click to keep it as a tab on ${agentName}.`
+							? isQuickChatDailyTarget(snapshot.next)
+								? `The day's tab shows on ${agentName}. Click to hide it. It is kept either way.`
+								: `This chat stays as a tab on ${agentName} after you start a new one. Click to make it temporary again.`
+							: isQuickChatDailyTarget(snapshot.next)
+								? `The day's tab is hidden on ${agentName}, and it is kept when you start a new chat. Click to show it as a tab.`
+								: `Temporary: this chat is deleted when you start a new one. Click to keep it as a tab on ${agentName}.`
 					}
 					shortcut={['Meta', QUICK_CHAT_KEYS.keep]}
 					onClick={togglePersistent}
@@ -1031,6 +1116,8 @@ function QuickChatWindow() {
 			<style>{proseStyles}</style>
 			{/* Expand on a diagram or image opens here, over the whole (grown) window. */}
 			<ZoomViewerHost theme={theme} />
+			{/* This window boots its own renderer, so it hosts its own "Copied" flash. */}
+			<CenterFlash theme={theme} />
 			{expanded && <DragHandle theme={theme} />}
 			{expanded && (
 				<div className="h-7 mb-3 flex items-center gap-2 px-4 shrink-0" style={DRAG_REGION}>
@@ -1095,6 +1182,7 @@ function QuickChatWindow() {
 							theme={theme}
 							tabs={snapshot.tabs}
 							next={snapshot.next}
+							yesterdayTab={snapshot.yesterdayTab}
 							onPick={pickTab}
 							onClose={closePicker}
 						/>
@@ -1102,37 +1190,99 @@ function QuickChatWindow() {
 				</div>
 			)}
 			{expanded && !pickerOpen && (
-				<div
-					ref={stickRef}
-					className="quick-chat-messages flex-1 overflow-y-auto px-5 pb-3 flex flex-col gap-4"
-					style={{ ...NO_DRAG_REGION, fontSize: messagesFontSize }}
-				>
-					{snapshot.messages.map((message, index) => {
-						// A reply being written gets its counter at the end of its own
-						// turn: after its last message, before the next one the user sent.
-						const next = snapshot.messages[index + 1];
-						const endsTurn = !next || next.role === 'user';
-						const turn = endsTurn ? turnRoute(snapshot.messages, index) : undefined;
-						return (
-							<Fragment key={message.id}>
-								<MessageView
-									message={message}
+				// The scroller's frame: the jump-to-bottom pill floats over its foot
+				// instead of scrolling away with the messages.
+				<div className="relative flex-1 min-h-0 flex flex-col">
+					<div
+						ref={stickRef}
+						className="quick-chat-messages flex-1 overflow-y-auto px-5 pb-3 flex flex-col gap-4"
+						style={{ ...NO_DRAG_REGION, fontSize: messagesFontSize }}
+					>
+						<DataviewSourceProvider
+							agentId={snapshot.agentId}
+							openFile={openAgentFileInMainWindow}
+							scripts={false}
+						>
+							{snapshot.messages.map((message, index) => {
+								// A reply being written gets its counter at the end of its own
+								// turn: after its last message, before the next one the user sent.
+								const next = snapshot.messages[index + 1];
+								const endsTurn = !next || next.role === 'user';
+								const turn = endsTurn ? turnRoute(snapshot.messages, index) : undefined;
+								return (
+									<Fragment key={message.id}>
+										<MessageView
+											message={message}
+											theme={theme}
+											onOpenTab={openMessageTab}
+											onMoveToNewTab={moveMessageToNewTab}
+											onSteer={steerMessage}
+										/>
+										{turn?.status === 'running' && (
+											<QuickChatWorkingLine since={turn.since} theme={theme} />
+										)}
+									</Fragment>
+								);
+							})}
+						</DataviewSourceProvider>
+					</div>
+					{!isAtBottom && (
+						<div
+							className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20"
+							style={NO_DRAG_REGION}
+							data-testid="quick-chat-scroll-to-bottom"
+						>
+							<QuickChatTooltip
+								label={scrollToBottomLabel(hasNewContent)}
+								shortcut={jumpToBottomKeys}
+								theme={theme}
+							>
+								<ScrollToBottomButton
 									theme={theme}
-									onOpenTab={openMessageTab}
-									onMoveToNewTab={moveMessageToNewTab}
-									onSteer={steerMessage}
+									placement="inline"
+									hasNewMessages={hasNewContent}
+									newMessageCount={newItemCount}
+									onClick={scrollToBottom}
+									nativeTitle={false}
 								/>
-								{turn?.status === 'running' && (
-									<QuickChatWorkingLine since={turn.since} theme={theme} />
-								)}
-							</Fragment>
-						);
-					})}
+							</QuickChatTooltip>
+						</div>
+					)}
 				</div>
 			)}
 			{shownError && (
 				<div className="px-5 pb-1 text-xs" style={{ color: c.error, ...NO_DRAG_REGION }}>
 					{shownError}
+				</div>
+			)}
+			{rollover && (
+				<div
+					className="mx-3 mb-2 px-3 py-2 rounded-xl flex items-center gap-2 flex-wrap text-xs"
+					style={{ backgroundColor: c.bgActivity, color: c.textMain, ...NO_DRAG_REGION }}
+					role="status"
+					data-testid="quick-chat-daily-banner"
+				>
+					<span className="font-medium">New day.</span>
+					<button
+						type="button"
+						onClick={startNewDay}
+						className="px-2 py-0.5 rounded-md hover:opacity-100 opacity-90"
+						style={{ border: `1px solid ${c.border}`, color: c.textMain }}
+						data-testid="quick-chat-daily-start"
+					>
+						Start {rollover.toName}
+					</button>
+					<button
+						type="button"
+						onClick={keepGoing}
+						// The default: Enter sends to this conversation, as if this were pressed.
+						className="px-2 py-0.5 rounded-md"
+						style={{ backgroundColor: c.accent, color: c.accentForeground }}
+						title="The default: pressing Enter keeps going here"
+						data-testid="quick-chat-daily-keep"
+					>
+						Keep going in {rollover.fromDay}
+					</button>
 				</div>
 			)}
 			<div className={expanded ? 'px-3 pb-3 shrink-0' : 'h-full'}>{composer}</div>

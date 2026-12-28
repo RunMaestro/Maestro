@@ -229,7 +229,7 @@
  *
  * Reuse: `canonicalJson` for the config digest, `redactSecrets` /
  * `containsCredentialToken` so nothing secret-shaped is accepted or written,
- * `isValidSecretName` for credential references, `resolveModelPricing` for
+ * `isValidSecretName` for credential references, `resolvePriceKey` for
  * pricing provenance (a model the table does not know is priced `unknown`, not
  * at the default tier), `stopProcess` for owned cleanup, and
  * `isPathAtOrUnderRoot` for every root check.
@@ -276,10 +276,9 @@ import {
 import { resolveAgentEnvVars } from '../../src/shared/maestro-lib/launch/env';
 import {
 	calculateModelCost,
-	DEFAULT_MODEL_PRICING,
 	MODEL_PRICING,
 	normalizeModelId,
-	resolveModelPricing,
+	resolvePriceKey,
 } from '../../src/shared/modelPricing';
 import { redactSecrets } from '../../src/shared/redactSecrets';
 import { containsCredentialToken } from '../../src/shared/agent-run/redact';
@@ -308,7 +307,10 @@ import { reconcileConversation } from '../../src/shared/maestro-lib/translation/
 import { nativeRecordKey, recordKey } from '../../src/shared/maestro-lib/translation/identity';
 import { collectTranslationResources } from '../../src/shared/maestro-lib/translation/resources';
 import { planResourceProjections } from '../../src/shared/maestro-lib/translation/resource-projections';
-import { bindTranslationKnowledge } from '../../src/shared/maestro-lib/translation/knowledge-binding';
+import {
+	bindProjectKnowledge,
+	buildProjectKnowledge,
+} from '../../src/shared/maestro-lib/translation/knowledge-binding';
 import { openCodexTranslationConnection } from '../../src/shared/maestro-lib/codex/connection';
 import { buildPromptArgv } from '../../src/shared/maestro-lib/launch/prompt-delivery';
 import {
@@ -1212,29 +1214,20 @@ export function validateConfig(config: QualificationConfig, workspace: string): 
 /**
  * Where a price came from. `resolveModelPricing` falls back to the default tier
  * for a model it does not know; for a reservation that fallback is an unknown
- * price, so it is reported as `unknown` with no rates.
+ * price, so it is reported as `unknown` with no rates. `resolvePriceKey` is the
+ * canonical answer to "does the table bill this id": an exact key, an alias, or
+ * the newest model of the same line (`family`).
  */
 export function pricingProvenance(model: string): PricingProvenance {
-	const normalized = normalizeModelId(model);
-	if (MODEL_PRICING[normalized]) {
-		const p = MODEL_PRICING[normalized];
-		return {
-			model,
-			source: 'exact',
-			inputPerMillion: p.INPUT_PER_MILLION,
-			outputPerMillion: p.OUTPUT_PER_MILLION,
-		};
-	}
-	const resolved = resolveModelPricing(model);
-	const family = /gpt-5|codex|fable|mythos|haiku|opus|sonnet/.test(normalized);
-	if (family || resolved !== DEFAULT_MODEL_PRICING)
-		return {
-			model,
-			source: 'family',
-			inputPerMillion: resolved.INPUT_PER_MILLION,
-			outputPerMillion: resolved.OUTPUT_PER_MILLION,
-		};
-	return { model, source: 'unknown' };
+	const key = resolvePriceKey(model);
+	const p = key ? MODEL_PRICING[key] : undefined;
+	if (!key || !p) return { model, source: 'unknown' };
+	return {
+		model,
+		source: key === normalizeModelId(model) ? 'exact' : 'family',
+		inputPerMillion: p.INPUT_PER_MILLION,
+		outputPerMillion: p.OUTPUT_PER_MILLION,
+	};
 }
 
 // ---------------------------------------------------------------------------
@@ -15345,13 +15338,14 @@ async function runTranslateResumeLeg(
 		check
 	);
 	const projectedFiles = new Set(projections.projections.map((p) => p.path));
+	const knowledge = buildProjectKnowledge({ resources, destination: dest.provider });
 	r.resources = {
 		kinds: [...new Set(resources.map((a) => a.kind))].sort(),
 		projected: journal.resourceWrites
 			.filter((x) => projectedFiles.has(x.path))
 			.map((x) => path.relative(project, x.path))
 			.sort(),
-		knowledgeBound: Boolean(journal.knowledgeDirectory),
+		knowledgeBound: Boolean(knowledge),
 	};
 	const stagedId = staged.stagedId;
 	if (!stagedId || staged.result.state !== 'committed') {
@@ -15362,14 +15356,12 @@ async function runTranslateResumeLeg(
 	const sessionsBefore = destinationSessions(dest);
 	// The memory sentinel reaches the destination only through the bound knowledge
 	// index, delivered on the continuation as production launches deliver it.
-	const turn: PaidFixtureTurn = journal.knowledgeDirectory
-		? {
-				...TRANSLATION_RESUME_TURN,
-				prompt:
-					bindTranslationKnowledge(TRANSLATION_RESUME_TURN.prompt, journal.knowledgeDirectory) ??
-					TRANSLATION_RESUME_TURN.prompt,
-			}
-		: TRANSLATION_RESUME_TURN;
+	const turn: PaidFixtureTurn = {
+		...TRANSLATION_RESUME_TURN,
+		prompt:
+			bindProjectKnowledge(TRANSLATION_RESUME_TURN.prompt, knowledge) ??
+			TRANSLATION_RESUME_TURN.prompt,
+	};
 	const { sent, toolEvents } = await resumeTranslatedSession(
 		w,
 		r,
@@ -15428,8 +15420,8 @@ async function runTranslateResumeLeg(
 	);
 	check(
 		'memory-recalled',
-		Boolean(journal.knowledgeDirectory) && cited(R.memory),
-		`knowledge index ${journal.knowledgeDirectory ? 'bound' : 'absent'}; ${cited(R.memory) ? 'recalled' : 'not recalled'}`
+		Boolean(knowledge) && cited(R.memory),
+		`knowledge index ${knowledge ? 'bound' : 'absent'}; ${cited(R.memory) ? 'recalled' : 'not recalled'}`
 	);
 	check(
 		'carried-tool-not-executed',
@@ -15764,7 +15756,7 @@ function recoveryHost(sourceUnchanged: () => boolean) {
  * One E11 fault leg, on its own seeded source, translation agent
  * and archive, with no resources (the staged session is the destination
  * history under test; project knowledge stays in scope, as production
- * requires, so the apply also writes its empty knowledge index):
+ * requires):
  * - `interrupt-rollback`: the apply stops after the journal reached staged (the
  *   staged session on disk, nothing committed); the journal is read back from
  *   the archive, as a restarted host would, and rolled back by production
@@ -16467,7 +16459,8 @@ async function loadMainAccountingConsumers(
 			`export { nextSpawnGeneration } from ${src('process-manager/generation.ts')};`,
 			`export { initCueDb, closeCueDb, recordCueEvent, updateCueEventStatus } from ${src('cue/cue-db.ts')};`,
 			`export { getCueStatsAggregation } from ${src('cue/stats/cue-stats-query.ts')};`,
-			`export { getSessionTokenSummaries, sessionTokenLookupKey, _resetCueTokenAccessorCache } from ${src('cue/stats/cue-token-accessor.ts')};`,
+			`export { sessionTokenLookupKey } from ${src('cue/stats/cue-run-totals.ts')};`,
+			`export { getSessionTokenSummaries, _resetCueTokenAccessorCache } from ${src('cue/stats/cue-token-accessor.ts')};`,
 			`export { UsageRefreshScheduler } from ${src('agents/usage-refresh-scheduler.ts')};`,
 			`export { logger } from ${src('utils/logger.ts')};`,
 		]
@@ -17395,7 +17388,10 @@ const COURIER_STAND_IN_SOURCE = [
 	"const keys = ['MAESTRO_QUERY_SOURCE', 'MAESTRO_CALLER_AGENT_ID', 'MAESTRO_DELEGATION_CONTEXT', 'MAESTRO_USER_DATA'];",
 	'const env = {};',
 	'for (const k of keys) env[k] = process.env[k] === undefined ? null : process.env[k];',
-	'const line = JSON.stringify({ verb: process.argv[2] || null, target: process.argv[3] || null, env });',
+	'const rest = process.argv.slice(3);',
+	"const sep = rest.indexOf('--');",
+	"const target = (sep >= 0 ? rest[sep + 1] : rest.find((a) => !a.startsWith('-'))) || null;",
+	'const line = JSON.stringify({ verb: process.argv[2] || null, target, env });',
 	"fs.appendFileSync(path.join(__dirname, 'courier.jsonl'), line + '\\n');",
 	'',
 ].join('\n');
@@ -17732,6 +17728,7 @@ async function runCueLeg(
 		await withLegProcess(legEnv, courier, async () => {
 			const [
 				engineModule,
+				cueDb,
 				router,
 				executor,
 				shellExec,
@@ -17744,6 +17741,7 @@ async function runCueLeg(
 				standalone,
 			] = await Promise.all([
 				import('../../src/main/cue/cue-engine'),
+				import('../../src/main/cue/cue-db'),
 				import('../../src/main/cue/cue-run-router'),
 				import('../../src/main/cue/cue-executor'),
 				import('../../src/main/cue/cue-shell-executor'),
@@ -18057,7 +18055,7 @@ async function runCueLeg(
 					engine.getActivityLog().find((x) => x.subscriptionName === CUE_SUBSCRIPTIONS.shell)
 						?.stdout ?? ''
 				).slice(0, 512);
-				const eventsBefore = engine.getEventCount();
+				const eventsBefore = cueDb.countCueEvents();
 				const dispatchesBefore = promptRuns.length;
 				const actionsBefore = actionRuns.length;
 				engine.stop();
@@ -18067,7 +18065,7 @@ async function runCueLeg(
 				restarted.start('system-boot');
 				const restartStarted = restarted.isEnabled();
 				await new Promise((resolve) => setTimeout(resolve, CUE_RESTART_SETTLE_MS));
-				const eventsAfter = restartStarted ? restarted.getEventCount() : -1;
+				const eventsAfter = restartStarted ? cueDb.countCueEvents() : -1;
 				const hydrated = restartStarted ? restarted.getActivityLog().map(cueRunFacts) : [];
 				restarted.stop();
 				restarted = null;
@@ -20741,6 +20739,7 @@ export async function runBundleLeg(
 			env: {},
 			runSecretsDir: null,
 			claudeConfigDir: claudeDir,
+			allowMcpCommands: true,
 		};
 		const plan = await planCueBundleImport(opts);
 		await importCueBundle(opts);

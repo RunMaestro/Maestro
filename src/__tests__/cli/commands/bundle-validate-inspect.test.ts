@@ -4,7 +4,8 @@
  * zips on disk: text and JSON output, and the exit code a script branches on.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -13,21 +14,13 @@ import { ExitCode } from '../../../cli/exit-codes';
 import { writeCueBundle } from '../../helpers/cueBundleFixture';
 
 let tmp: string;
-let logSpy: MockInstance;
-let errorSpy: MockInstance;
-let exitSpy: MockInstance;
 
 function stdout(): string {
-	return logSpy.mock.calls.map((c) => String(c[0])).join('\n');
+	return spies.consoleSpy.mock.calls.map((c) => String(c[0])).join('\n');
 }
 
-beforeEach(() => {
+const spies = useCliProcessSpies({ exitBehavior: '__exit__' }, () => {
 	tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cli-bundle-')));
-	logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-	errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
-		throw new Error('__exit__');
-	});
 });
 
 afterEach(() => {
@@ -39,7 +32,7 @@ describe('bundle validate', () => {
 	it('prints PASS and exits 0 for a valid bundle', async () => {
 		const file = writeCueBundle(path.join(tmp, 'ok.zip'));
 		await bundleValidate('0.18.6', file, {});
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 		expect(stdout()).toMatch(/^PASS {2}.*ok\.zip {2}\(0 errors, 0 warnings\)$/);
 	});
 
@@ -48,7 +41,7 @@ describe('bundle validate', () => {
 			unlisted: { 'extra.txt': 'x' },
 		});
 		await expect(bundleValidate('0.18.6', file, {})).rejects.toThrow('__exit__');
-		expect(exitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
 		const out = stdout();
 		expect(out).toContain('FAIL');
 		expect(out).toContain('Errors:');
@@ -79,7 +72,7 @@ describe('bundle validate', () => {
 			file: 'README.md',
 		});
 		expect(payload.warnings).toEqual([]);
-		expect(exitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
 	});
 
 	it('reports unset secrets as warnings with --check-env and still exits 0', async () => {
@@ -91,7 +84,7 @@ describe('bundle validate', () => {
 		} finally {
 			vi.unstubAllEnvs();
 		}
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 		const payload = JSON.parse(stdout());
 		expect(payload.valid).toBe(true);
 		expect(payload.warnings).toEqual([
@@ -124,7 +117,7 @@ describe('bundle validate', () => {
 
 		it('lists each secret by name and where it was found, in JSON', async () => {
 			await validateHere(true);
-			expect(exitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 			const payload = JSON.parse(stdout());
 			expect(payload.valid).toBe(true);
 			expect(payload.secrets).toEqual([
@@ -170,7 +163,7 @@ describe('bundle validate', () => {
 		const payload = JSON.parse(stdout());
 		expect(payload.success).toBe(false);
 		expect(payload.error).toContain('Could not read bundle');
-		expect(exitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
 	});
 });
 
@@ -180,7 +173,7 @@ describe('bundle inspect', () => {
 			manifest: (m) => (m.warnings = ['Agent "Alpha" runs over SSH']),
 		});
 		await bundleInspect(file, {});
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 		const out = stdout();
 		expect(out).toContain('Fixture (pipeline bundle)');
 		expect(out).toContain('needs Cue engine 0.18.0 or newer');
@@ -213,7 +206,7 @@ describe('bundle inspect', () => {
 		const file = path.join(tmp, 'not.zip');
 		fs.writeFileSync(file, 'plain text');
 		await expect(bundleInspect(file, {})).rejects.toThrow('__exit__');
-		expect(exitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
-		expect(String(errorSpy.mock.calls[0][0])).toContain('Could not read bundle');
+		expect(spies.processExitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
+		expect(String(spies.consoleErrorSpy.mock.calls[0][0])).toContain('Could not read bundle');
 	});
 });

@@ -16,10 +16,6 @@ import {
 	sendBounded,
 } from '../../../../main/web-server/services/socket-send';
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
-
 /** A constrained link, with ordinary TCP backpressure on the producer. */
 class ConstrainedLink extends Transform {
 	limited = false;
@@ -80,9 +76,15 @@ it('keeps a progressing large transcript transfer alive and acknowledges saves',
 	const address = server.address();
 	if (!address || typeof address === 'string') throw new Error('Missing test server port');
 	server.on('connection', (socket, request) => {
-		if (new URL(request.url ?? '/', 'http://localhost').searchParams.get('bridgeChunks') === '1')
-			enableWebSocketChunks(socket);
-		clients.set('browser', { id: 'browser', socket, connectedAt: Date.now() });
+		const isBridge =
+			new URL(request.url ?? '/', 'http://localhost').searchParams.get('bridgeChunks') === '1';
+		if (isBridge) enableWebSocketChunks(socket);
+		clients.set('browser', {
+			id: 'browser',
+			socket,
+			connectedAt: Date.now(),
+			...(isBridge ? { bridgeClient: true } : {}),
+		});
 		sendBounded(
 			socket,
 			JSON.stringify({ type: 'connected', bridgeEpoch: broadcasts.bridgeEpoch, bridgeSeq: 0 })

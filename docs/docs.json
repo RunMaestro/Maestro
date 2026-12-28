@@ -48,6 +48,7 @@
 					"slash-commands",
 					"prompt-customization",
 					"history",
+					"search",
 					"memories",
 					"context-management",
 					"document-graph",
@@ -64,7 +65,9 @@
 					"file-editor",
 					"browser-design-mode",
 					"parquet-preview",
+					"sqlite-viewer",
 					"remote-control",
+					"device-pairing-protocol",
 					"ssh-remote-execution",
 					"agent-resilience",
 					"feedback",
@@ -92,6 +95,7 @@
 					"usage-dashboard",
 					"symphony",
 					"concerto",
+					"agent-modals",
 					"throughput-gauge",
 					"quick-chat",
 					"pianola",
@@ -100,6 +104,9 @@
 					"dataview",
 					"maestro-run",
 					"federation",
+					"crew",
+					"studio",
+					"native-workbench",
 					{
 						"group": "Maestro Cue",
 						"icon": "bolt",
@@ -109,6 +116,7 @@
 							"maestro-cue-configuration",
 							"maestro-cue-events",
 							"maestro-cue-advanced",
+							"maestro-cue-safety",
 							"maestro-cue-server",
 							"maestro-cue-examples",
 							"maestro-cue-bundles",
@@ -138,6 +146,10 @@
 		{
 			"source": "/multi-claude",
 			"destination": "/multi-provider"
+		},
+		{
+			"source": "/recall",
+			"destination": "/search"
 		}
 	],
 	"navbar": {

@@ -1,140 +1,154 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
-import { SidebarActions } from '../../../../renderer/components/SessionList/SidebarActions';
-import { useUIStore } from '../../../../renderer/stores/uiStore';
+/**
+ * Tests for the Left Bar footer: New Agent and Feedback step down together from
+ * icon and label, to label, to icon as the row runs out of space.
+ *
+ * jsdom has no layout, so the measured row's widths are stubbed: the row
+ * "wants" 10px per character plus 20px per icon, and "has" `available`.
+ */
 
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, act, fireEvent } from '@testing-library/react';
+import { SidebarActions } from '../../../../renderer/components/SessionList/SidebarActions';
 import { mockTheme } from '../../../helpers/mockTheme';
 
-const defaultShortcuts = {
-	toggleSidebar: { keys: ['Cmd', 'B'], label: 'Toggle Sidebar' },
-	filterUnreadAgents: { keys: ['Alt', 'u'], label: 'Filter Unread Agents' },
-} as any;
+const LABELS_WANT = 'New AgentFeedback'.length * 10;
+const BOTH_WANT = LABELS_WANT + 2 * 20;
 
-function createProps(overrides: Partial<Parameters<typeof SidebarActions>[0]> = {}) {
-	return {
-		theme: mockTheme,
-		leftSidebarOpen: true,
-		sidebarWidth: 320,
-		hasNoSessions: false,
-		shortcuts: defaultShortcuts,
-		showUnreadAgentsOnly: false,
-		hasUnreadAgents: false,
-		addNewSession: vi.fn(),
-		toggleShowUnreadAgentsOnly: vi.fn(),
-		...overrides,
-	};
+let available = 0;
+let scale = 1;
+let observers: Array<() => void> = [];
+
+class FakeResizeObserver {
+	private fire: () => void;
+	constructor(callback: () => void) {
+		this.fire = () => callback();
+	}
+	observe() {
+		observers.push(this.fire);
+	}
+	disconnect() {
+		observers = observers.filter((fire) => fire !== this.fire);
+	}
 }
 
-// SidebarActions calls setLeftSidebarOpen via useUIStore.getState() rather than
-// taking the setter as a prop, so reset the store between tests.
+const originalResizeObserver = globalThis.ResizeObserver;
+
+function isMeasuredRow(el: HTMLElement) {
+	return el.hasAttribute('data-labels-fit');
+}
+
 beforeEach(() => {
-	useUIStore.setState({ leftSidebarOpen: true, leftSidebarHidden: false });
+	observers = [];
+	scale = 1;
+	globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver;
+	vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(function (
+		this: HTMLElement
+	) {
+		if (!isMeasuredRow(this)) return 0;
+		const icons = this.querySelectorAll('svg').length;
+		return ((this.textContent ?? '').length * 10 + icons * 20) * scale;
+	});
+	vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (
+		this: HTMLElement
+	) {
+		return isMeasuredRow(this) ? available : 0;
+	});
 });
 
+afterEach(() => {
+	globalThis.ResizeObserver = originalResizeObserver;
+	document.documentElement.style.fontSize = '';
+	vi.restoreAllMocks();
+});
+
+function resizeTo(width: number) {
+	available = width;
+	act(() => {
+		[...observers].forEach((fire) => fire());
+	});
+}
+
+function renderFooter() {
+	const addNewSession = vi.fn();
+	const openFeedback = vi.fn();
+	render(
+		<SidebarActions
+			theme={mockTheme}
+			leftSidebarOpen={true}
+			hasNoSessions={false}
+			shortcuts={{}}
+			showUnreadAgentsOnly={false}
+			hasUnreadAgents={false}
+			addNewSession={addNewSession}
+			openFeedback={openFeedback}
+			toggleShowUnreadAgentsOnly={vi.fn()}
+		/>
+	);
+	return { addNewSession, openFeedback };
+}
+
 describe('SidebarActions', () => {
-	it('renders collapse button, New Agent, and Feedback when sidebar is open', () => {
-		render(<SidebarActions {...createProps({ openFeedback: vi.fn() })} />);
+	it('shows icons and labels when everything fits', () => {
+		available = BOTH_WANT;
+		renderFooter();
 
-		expect(screen.getByText('New Agent')).toBeTruthy();
-		expect(screen.getByText('Feedback')).toBeTruthy();
+		for (const name of ['New Agent', 'Feedback']) {
+			expect(screen.getByText(name)).toBeInTheDocument();
+			expect(screen.getByRole('button', { name }).querySelector('svg')).not.toBeNull();
+		}
 	});
 
-	it('hides New Agent, Feedback, and unread filter when sidebar is collapsed', () => {
-		render(<SidebarActions {...createProps({ leftSidebarOpen: false })} />);
+	it('drops the icons before the labels', () => {
+		available = BOTH_WANT - 1;
+		renderFooter();
 
-		expect(screen.queryByText('New Agent')).toBeNull();
-		expect(screen.queryByText('Feedback')).toBeNull();
-		expect(screen.queryByTitle(/Filter unread agents/)).toBeNull();
-		expect(screen.queryByTitle(/Showing unread agents only/)).toBeNull();
+		for (const name of ['New Agent', 'Feedback']) {
+			expect(screen.getByText(name)).toBeInTheDocument();
+			expect(screen.getByRole('button', { name }).querySelector('svg')).toBeNull();
+		}
 	});
 
-	it('disables Feedback button when openFeedback is undefined', () => {
-		render(<SidebarActions {...createProps({ openFeedback: undefined })} />);
+	it('turns both buttons into named, working icons when the pair does not fit', () => {
+		available = LABELS_WANT - 1;
+		const { addNewSession, openFeedback } = renderFooter();
 
-		expect(screen.getByText('New Agent')).toBeTruthy();
-		const feedbackBtn = screen.getByText('Feedback').closest('button');
-		expect(feedbackBtn?.disabled).toBe(true);
+		expect(screen.queryByText('New Agent')).not.toBeInTheDocument();
+		expect(screen.queryByText('Feedback')).not.toBeInTheDocument();
+
+		const newAgent = screen.getByRole('button', { name: 'New Agent' });
+		const feedback = screen.getByRole('button', { name: 'Feedback' });
+		expect(newAgent.querySelector('svg')).not.toBeNull();
+		expect(feedback.querySelector('svg')).not.toBeNull();
+
+		fireEvent.click(newAgent);
+		fireEvent.click(feedback);
+		expect(addNewSession).toHaveBeenCalledTimes(1);
+		expect(openFeedback).toHaveBeenCalledTimes(1);
 	});
 
-	it('calls addNewSession when New Agent is clicked', () => {
-		const addNewSession = vi.fn();
-		render(<SidebarActions {...createProps({ addNewSession })} />);
+	it('brings both labels back once there is room again', () => {
+		available = LABELS_WANT - 1;
+		renderFooter();
 
-		fireEvent.click(screen.getByText('New Agent'));
-		expect(addNewSession).toHaveBeenCalledOnce();
+		resizeTo(LABELS_WANT);
+		expect(screen.getByText('New Agent')).toBeInTheDocument();
+		expect(screen.getByText('Feedback')).toBeInTheDocument();
+
+		resizeTo(BOTH_WANT);
+		expect(screen.getByRole('button', { name: 'New Agent' }).querySelector('svg')).not.toBeNull();
 	});
 
-	it('calls openFeedback when Feedback is clicked', () => {
-		const openFeedback = vi.fn();
-		render(<SidebarActions {...createProps({ openFeedback })} />);
+	it('brings the labels back when a smaller font makes them fit', () => {
+		available = LABELS_WANT;
+		scale = 1.25;
+		document.documentElement.style.fontSize = '20px';
+		renderFooter();
+		expect(screen.queryByText('New Agent')).not.toBeInTheDocument();
 
-		fireEvent.click(screen.getByText('Feedback'));
-		expect(openFeedback).toHaveBeenCalledOnce();
-	});
-
-	it('collapses the sidebar on collapse-button click', () => {
-		useUIStore.setState({ leftSidebarOpen: true, leftSidebarHidden: false });
-		render(<SidebarActions {...createProps({ leftSidebarOpen: true })} />);
-
-		const collapseBtn = screen.getByTitle(/Collapse Sidebar/);
-		fireEvent.click(collapseBtn);
-		expect(useUIStore.getState().leftSidebarOpen).toBe(false);
-	});
-
-	it('prevents collapse when no sessions and sidebar is open', () => {
-		useUIStore.setState({ leftSidebarOpen: true, leftSidebarHidden: false });
-		render(<SidebarActions {...createProps({ hasNoSessions: true, leftSidebarOpen: true })} />);
-
-		const collapseBtn = screen.getByTitle('Add an agent first to collapse sidebar');
-		fireEvent.click(collapseBtn);
-		// Disabled button - no state change.
-		expect(useUIStore.getState().leftSidebarOpen).toBe(true);
-	});
-
-	it('expands the sidebar on expand-button click', () => {
-		useUIStore.setState({ leftSidebarOpen: false, leftSidebarHidden: false });
-		render(<SidebarActions {...createProps({ hasNoSessions: true, leftSidebarOpen: false })} />);
-
-		const expandBtn = screen.getByTitle(/Expand Sidebar/);
-		fireEvent.click(expandBtn);
-		expect(useUIStore.getState().leftSidebarOpen).toBe(true);
-	});
-
-	it('renders unread agents filter button', () => {
-		render(<SidebarActions {...createProps()} />);
-		expect(screen.getByTitle(/Filter unread agents/)).toBeTruthy();
-	});
-
-	it('calls toggleShowUnreadAgentsOnly when unread filter button is clicked', () => {
-		const toggleShowUnreadAgentsOnly = vi.fn();
-		render(<SidebarActions {...createProps({ toggleShowUnreadAgentsOnly })} />);
-
-		fireEvent.click(screen.getByTitle(/Filter unread agents/));
-		expect(toggleShowUnreadAgentsOnly).toHaveBeenCalledOnce();
-	});
-
-	it('shows active state when showUnreadAgentsOnly is true', () => {
-		render(<SidebarActions {...createProps({ showUnreadAgentsOnly: true })} />);
-		expect(screen.getByTitle(/Showing unread agents only/)).toBeTruthy();
-	});
-
-	it('renders two-column grid layout', () => {
-		render(<SidebarActions {...createProps({ openFeedback: vi.fn() })} />);
-
-		const newAgentBtn = screen.getByText('New Agent');
-		const grid = newAgentBtn.closest('div[style]');
-		expect(grid?.style.gridTemplateColumns).toBe('repeat(2, minmax(0, 1fr))');
-	});
-
-	it('prevents text wrapping in action buttons', () => {
-		render(<SidebarActions {...createProps({ openFeedback: vi.fn() })} />);
-
-		const newAgentBtn = screen.getByText('New Agent').closest('button');
-		const feedbackBtn = screen.getByText('Feedback').closest('button');
-
-		expect(newAgentBtn?.className).toContain('whitespace-nowrap');
-		expect(feedbackBtn?.className).toContain('whitespace-nowrap');
-		expect(newAgentBtn?.className).toContain('overflow-hidden');
-		expect(feedbackBtn?.className).toContain('overflow-hidden');
+		scale = 1;
+		document.documentElement.style.fontSize = '16px';
+		resizeTo(LABELS_WANT);
+		expect(screen.getByText('New Agent')).toBeInTheDocument();
+		expect(screen.getByText('Feedback')).toBeInTheDocument();
 	});
 });

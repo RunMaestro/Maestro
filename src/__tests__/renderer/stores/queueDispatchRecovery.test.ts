@@ -33,8 +33,11 @@ import { useSessionTranscriptSync } from '../../../renderer/hooks/session/useSes
 import { useAgentStore, type ProcessQueuedItemDeps } from '../../../renderer/stores/agentStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { agentAlreadyRunningMessage } from '../../../shared/processErrors';
+import { BridgeTransportError } from '../../../shared/bridgeError';
+import { WEB_BRIDGE_RECONCILE_EVENT } from '../../../shared/webClientConfig';
 import {
 	applyQueuedItemDispatch,
+	releaseConnectionHeldQueueItems,
 	resetSpawnCollisionsForTest,
 	spawnCollisionCooldownMs,
 	SPAWN_COLLISION_MAX_ATTEMPTS,
@@ -49,24 +52,13 @@ import type { AgentConfig, QueuedItem, Session } from '../../../renderer/types';
 // Harness
 // ============================================================================
 
-const mockSpawn = vi.fn().mockResolvedValue({ pid: 1, success: true });
-const mockGetAgent = vi.fn();
+const mockSpawn = vi.mocked(window.maestro.process.spawn);
+const mockGetAgent = vi.mocked(window.maestro.agents.get);
 /** What the main process reports as running. Empty unless a test says otherwise. */
-const mockGetActiveProcesses = vi.fn().mockResolvedValue([]);
+const mockGetActiveProcesses = vi.mocked(window.maestro.process.getActiveProcesses);
 
-(window as any).maestro = {
-	process: {
-		spawn: mockSpawn,
-		kill: vi.fn(),
-		interrupt: vi.fn(),
-		getActiveProcesses: mockGetActiveProcesses,
-	},
-	agents: { detect: vi.fn().mockResolvedValue([]), get: mockGetAgent },
-	agentError: { clearError: vi.fn() },
-	prompts: {
-		get: vi.fn().mockResolvedValue({ success: true, content: '' }),
-	},
-};
+mockSpawn.mockResolvedValue({ pid: 1, success: true } as never);
+mockGetActiveProcesses.mockResolvedValue([] as never);
 
 vi.mock('../../../renderer/services/git', () => ({
 	gitService: { getStatus: vi.fn().mockResolvedValue({ branch: 'main', files: [] }) },
@@ -78,9 +70,6 @@ vi.mock('../../../renderer/services/crossAgentMentions', () => ({
 	dispatchCrossAgentMentionsForMessage: vi.fn(),
 	withMentionTurnNotes: (prompt: string) => prompt,
 	planCrossAgentMentions: vi.fn(() => null),
-}));
-vi.mock('../../../renderer/utils/logger', () => ({
-	logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() },
 }));
 
 const AGENT: AgentConfig = {
@@ -309,6 +298,34 @@ describe('what processQueuedItem reports back', () => {
 	});
 });
 
+// A provider migration holds the agent: an item taken anyway (Force Send) used to resolve false
+// with its prompt gone and its tab left running a card no model saw.
+describe('an item a provider migration holds', () => {
+	it('goes back to the queue as it was, and its tab is released', async () => {
+		const item = queued('q1', 'after the translation');
+		setSession({
+			...session(),
+			executionQueue: [item],
+			providerMigration: {
+				operationId: 'op',
+				destination: 'claude-code',
+				state: 'deferred',
+				verification: 'verified',
+			},
+		});
+		setSession(applyQueuedItemDispatch(session(), item));
+
+		await expect(useAgentStore.getState().processQueuedItem(SESSION, item, deps)).resolves.toBe(
+			false
+		);
+		expect(mockSpawn).not.toHaveBeenCalled();
+		expect(session().executionQueue).toEqual([expect.objectContaining({ id: 'q1' })]);
+		expect(session().executionQueue[0].paused).toBeFalsy();
+		expect(session().aiTabs[0].state).toBe('idle');
+		expect(cardsFor('q1')).toBe(0);
+	});
+});
+
 describe('a dispatch that fails for a real reason', () => {
 	it('holds the prompt in the queue and says why', async () => {
 		setSession({ ...session(), executionQueue: [queued('q1', 'hello')] });
@@ -340,6 +357,70 @@ describe('a dispatch that fails for a real reason', () => {
 		await expect(useAgentStore.getState().processQueuedItem(SESSION, item!, deps)).rejects.toThrow(
 			'boom'
 		);
+	});
+});
+
+describe('a dispatch the bridge refused while reconnecting (#2306)', () => {
+	const notSent = () =>
+		new BridgeTransportError(
+			'Not submitted: reconnecting to the host. Your current work is retained.',
+			'BRIDGE_RECONNECTING',
+			'not-sent',
+			'process:spawn'
+		);
+
+	it('holds the prompt until reconnected, quietly, and releases the tab', async () => {
+		setSession({ ...session(), executionQueue: [queued('q1', 'hello'), queued('q2', 'next')] });
+		mockSpawn.mockRejectedValueOnce(notSent());
+		const reconcile = vi.fn();
+		window.addEventListener(WEB_BRIDGE_RECONCILE_EVENT, reconcile);
+		try {
+			await drainOnce();
+		} finally {
+			window.removeEventListener(WEB_BRIDGE_RECONCILE_EVENT, reconcile);
+		}
+
+		const queue = session().executionQueue;
+		expect(queue.map((i) => i.id)).toEqual(['q1', 'q2']);
+		// Waiting for the connection, not held for the user: the reconnect releases it.
+		expect(queue[0].waitingForConnection).toBe(true);
+		expect(queue[0].paused).toBeFalsy();
+		// The connection hold is a barrier: nothing behind it drains meanwhile.
+		expect(takeNextRunnableQueueItem(queue).item).toBeNull();
+		// No red frame, no card for the undelivered prompt, and nothing Thinking.
+		expect(session().aiTabs[0].logs.filter((l) => l.source === 'error')).toHaveLength(0);
+		expect(cardsFor('q1')).toBe(0);
+		expect(session().aiTabs[0].state).toBe('idle');
+		expect(session().state).toBe('idle');
+		// The ownership probe would be refused the same way, so it is not asked.
+		expect(mockGetActiveProcesses).not.toHaveBeenCalled();
+		expect(reconcile).toHaveBeenCalled();
+
+		// Reconnected: the reconcile releases the hold and the prompt goes out once.
+		setSession({
+			...session(),
+			executionQueue: releaseConnectionHeldQueueItems(session().executionQueue),
+		});
+		await drainOnce();
+		expect(mockSpawn).toHaveBeenCalledTimes(2);
+		expect(mockSpawn.mock.calls[1][0].prompt).toBe('hello');
+		expect(cardsFor('q1')).toBe(1);
+	});
+
+	it('still treats a submission of unknown delivery as a real failure', async () => {
+		setSession({ ...session(), executionQueue: [queued('q1', 'hello')] });
+		mockSpawn.mockRejectedValueOnce(
+			new BridgeTransportError(
+				'Submission uncertainty: connection lost before acknowledgement of process:spawn.',
+				'BRIDGE_SUBMISSION_UNCERTAIN',
+				'unknown',
+				'process:spawn'
+			)
+		);
+		await drainOnce();
+		const [item] = session().executionQueue;
+		expect(item.paused).toBe(true);
+		expect(item.waitingForConnection).toBeUndefined();
 	});
 });
 

@@ -17,57 +17,192 @@
  * File Preview can sit in a secondary window.
  */
 
-import { ipcMain } from 'electron';
-import { withIpcErrorLogging } from '../../utils/ipcHandler';
-import { getDataviewService } from '../../dataview/dataview-service';
+import { ipcMain, type BrowserWindow } from 'electron';
+import { createHandlerOpts, withIpcErrorLogging } from '../../utils/ipcHandler';
 import { setDataviewJsServingCheck } from '../../dataview/guest-host';
+import { getSettingsStore } from '../../stores/getters';
+import { isEncoreFeatureEnabled } from '../../../shared/encoreFeatureDefaults';
 import type { SafeSendFn } from '../../utils/safe-send';
+import { requestFromRenderer } from '../../web-server/callbacks/remoteRequest';
 import type {
 	DataviewInlineQueryRequest,
 	DataviewJsRootRequest,
 	DataviewJsSnapshotRequest,
+	DataviewNoteRefreshOutcome,
+	DataviewNoteRefreshRequest,
+	DataviewNoteRefreshResponse,
+	DataviewNoteRenderRequest,
 	DataviewQueryRequest,
+	DataviewNoteEmbedRequest,
 	DataviewReadInRootRequest,
+	OpenInObsidianRequest,
 	DataviewRebuildRequest,
+	DataviewRenderCacheCheckRequest,
+	DataviewRenderCacheKey,
+	DataviewRenderCachePutRequest,
 	DataviewStatusRequest,
 	DataviewTrustRequest,
 } from '../../../shared/dataview';
 
 const LOG_CONTEXT = '[Dataview]';
 
+/** How long the renderer may take to refresh a note. Under the CLI's own two minutes, so its error arrives. */
+export const DATAVIEW_REFRESH_NOTE_TIMEOUT_MS = 110_000;
+
 export interface DataviewHandlerDependencies {
 	safeSend: SafeSendFn;
+	/** The main window, which refreshes a note for the CLI. */
+	getMainWindow: () => BrowserWindow | null;
 }
 
-function opts(operation: string) {
-	return { context: LOG_CONTEXT, operation };
+type DataviewServiceModule = typeof import('../../dataview/dataview-service');
+type DataviewService = ReturnType<DataviewServiceModule['getDataviewService']>;
+
+const opts = createHandlerOpts(LOG_CONTEXT);
+
+let safeSendSink: SafeSendFn | null = null;
+let mainWindowOf: () => BrowserWindow | null = () => null;
+let wiredService: DataviewService | null = null;
+let wiredServicePromise: Promise<DataviewService> | null = null;
+let listenersWiredForService: DataviewService | null = null;
+
+function wireServiceListenersOnce(instance: DataviewService): void {
+	if (!safeSendSink || listenersWiredForService === instance) return;
+	listenersWiredForService = instance;
+	// DV-7: every open index's changes, to every window and bridge client.
+	instance.onChange((event) => safeSendSink?.('dataview:changed', event));
+	// A trust edit is a settings write main made itself, which the settings file watcher ignores, so tell
+	// every window to reload settings: the open settings list and every `dataviewjs` block follow it.
+	instance.onTrustedRootsChange(() => safeSendSink?.('settings:externalChange'));
+}
+
+/**
+ * Shared lazy accessor for DataviewService used by both desktop IPC and CLI
+ * WebSocket handlers. Guarantees `onChange` and `onTrustedRootsChange`
+ * renderer notification listeners are installed once before either surface
+ * operates on the service.
+ */
+export function ensureDataviewService(): Promise<DataviewService> {
+	if (wiredService) {
+		wireServiceListenersOnce(wiredService);
+		return Promise.resolve(wiredService);
+	}
+	if (!wiredServicePromise) {
+		wiredServicePromise = import('../../dataview/dataview-service')
+			.then(({ getDataviewService }) => {
+				const instance = getDataviewService();
+				wiredService = instance;
+				wireServiceListenersOnce(instance);
+				return instance;
+			})
+			.catch((err) => {
+				wiredServicePromise = null;
+				throw err;
+			});
+	}
+	return wiredServicePromise;
+}
+
+/**
+ * Run every Dataview block of a note again and answer its new render times (`maestro-cli dataview refresh`).
+ * The main window runs them, through the same code as the refresh button in File Preview, because DataviewJS runs
+ * in its guests only. The note need not be open.
+ */
+export async function refreshDataviewNote(
+	request: DataviewNoteRenderRequest
+): Promise<DataviewNoteRefreshResponse> {
+	const service = await ensureDataviewService();
+	const note: DataviewNoteRefreshRequest = service.locateNoteFile(request);
+	const win = mainWindowOf();
+	if (!win || win.isDestroyed()) {
+		throw new Error('Dataview: a refresh needs the Maestro window, and none is open.');
+	}
+	const outcome = await requestFromRenderer<DataviewNoteRefreshOutcome>(
+		win,
+		'dataview:refreshNote',
+		{
+			args: [note],
+			timeoutMs: DATAVIEW_REFRESH_NOTE_TIMEOUT_MS,
+			fallback: { error: 'Dataview: the Maestro window did not finish the refresh.', problems: [] },
+		}
+	);
+	if (outcome.error) throw new Error(outcome.error);
+	return { ...(await service.noteRenderStatus(request)), problems: outcome.problems };
+}
+
+/** Test-only reset for isolated unit tests that mock DataviewService per test. */
+export function __resetDataviewServiceAccessorForTests(): void {
+	safeSendSink = null;
+	mainWindowOf = () => null;
+	wiredService = null;
+	wiredServicePromise = null;
+	listenersWiredForService = null;
 }
 
 export function registerDataviewHandlers(deps: DataviewHandlerDependencies): void {
-	const service = getDataviewService();
+	safeSendSink = deps.safeSend;
+	mainWindowOf = deps.getMainWindow;
+	wiredService = null;
+	wiredServicePromise = null;
+	listenersWiredForService = null;
 
 	ipcMain.handle(
 		'dataview:query',
 		withIpcErrorLogging(opts('query'), async (request: DataviewQueryRequest) =>
-			service.query(request)
+			(await ensureDataviewService()).query(request)
 		)
 	);
 	ipcMain.handle(
 		'dataview:queryInline',
 		withIpcErrorLogging(opts('queryInline'), async (request: DataviewInlineQueryRequest) =>
-			service.queryInline(request)
+			(await ensureDataviewService()).queryInline(request)
+		)
+	);
+	ipcMain.handle(
+		'dataview:noteEmbed',
+		withIpcErrorLogging(opts('noteEmbed'), async (request: DataviewNoteEmbedRequest) =>
+			(await ensureDataviewService()).noteEmbed(request)
+		)
+	);
+	// Opens an app on this computer, so it is not on the web bridge's allowlist.
+	ipcMain.handle(
+		'dataview:openInObsidian',
+		withIpcErrorLogging(opts('openInObsidian'), async (request: OpenInObsidianRequest) =>
+			(await ensureDataviewService()).openInObsidian(request)
 		)
 	);
 	ipcMain.handle(
 		'dataview:status',
 		withIpcErrorLogging(opts('status'), async (request?: DataviewStatusRequest) =>
-			service.indexStatus(request ?? {})
+			(await ensureDataviewService()).indexStatus(request ?? {})
 		)
 	);
 	ipcMain.handle(
 		'dataview:rebuild',
 		withIpcErrorLogging(opts('rebuild'), async (request: DataviewRebuildRequest) =>
-			service.rebuildIndex(request)
+			(await ensureDataviewService()).rebuildIndex(request)
+		)
+	);
+	// The render cache: desktop only, so no channel of it is on the web bridge's allowlist. A cached
+	// `dataviewjs` output is HTML the desktop paints into its guest, which a browser client must not write.
+	ipcMain.handle(
+		'dataview:renderCacheGet',
+		withIpcErrorLogging(opts('renderCacheGet'), async (request: DataviewRenderCacheKey) =>
+			(await ensureDataviewService()).renderCacheGet(request)
+		)
+	);
+	ipcMain.handle(
+		'dataview:renderCachePut',
+		withIpcErrorLogging(opts('renderCachePut'), async (request: DataviewRenderCachePutRequest) =>
+			(await ensureDataviewService()).renderCachePut(request)
+		)
+	);
+	ipcMain.handle(
+		'dataview:renderCacheCheck',
+		withIpcErrorLogging(
+			opts('renderCacheCheck'),
+			async (request: DataviewRenderCacheCheckRequest) =>
+				(await ensureDataviewService()).renderCacheCheck(request)
 		)
 	);
 	// DataviewJS (D4): desktop only, so neither channel is on the web bridge's allowlist. The service
@@ -75,13 +210,13 @@ export function registerDataviewHandlers(deps: DataviewHandlerDependencies): voi
 	ipcMain.handle(
 		'dataview:jsSnapshot',
 		withIpcErrorLogging(opts('jsSnapshot'), async (request: DataviewJsSnapshotRequest) =>
-			service.jsSnapshot(request)
+			(await ensureDataviewService()).jsSnapshot(request)
 		)
 	);
 	ipcMain.handle(
 		'dataview:readInRoot',
 		withIpcErrorLogging(opts('readInRoot'), async (request: DataviewReadInRootRequest) =>
-			service.readInRoot(request)
+			(await ensureDataviewService()).readInRoot(request)
 		)
 	);
 
@@ -90,39 +225,46 @@ export function registerDataviewHandlers(deps: DataviewHandlerDependencies): voi
 	ipcMain.handle(
 		'dataview:jsRoot',
 		withIpcErrorLogging(opts('jsRoot'), async (request: DataviewJsRootRequest) =>
-			service.jsRoot(request)
+			(await ensureDataviewService()).jsRoot(request)
 		)
 	);
 	ipcMain.handle(
 		'dataview:jsRunOnce',
 		withIpcErrorLogging(opts('jsRunOnce'), async (request: DataviewJsRootRequest) =>
-			service.grantJsRunOnce(request)
+			(await ensureDataviewService()).grantJsRunOnce(request)
 		)
 	);
 	ipcMain.handle(
 		'dataview:trustedRoots',
-		withIpcErrorLogging(opts('trustedRoots'), async () => service.trustedRootList())
+		withIpcErrorLogging(opts('trustedRoots'), async () =>
+			(await ensureDataviewService()).trustedRootList()
+		)
 	);
 	ipcMain.handle(
 		'dataview:trust',
 		withIpcErrorLogging(opts('trust'), async (request: DataviewTrustRequest) =>
-			service.trustRoot(request)
+			(await ensureDataviewService()).trustRoot(request)
 		)
 	);
 	ipcMain.handle(
 		'dataview:untrust',
 		withIpcErrorLogging(opts('untrust'), async (request: DataviewTrustRequest) =>
-			service.untrustRoot(request)
+			(await ensureDataviewService()).untrustRoot(request)
 		)
 	);
 
 	// The guest host serves and attaches DataviewJS guests only while this says yes (default deny).
-	setDataviewJsServingCheck(() => service.jsServing());
-
-	// DV-7: every open index's changes, to every window and bridge client.
-	service.onChange((event) => deps.safeSend('dataview:changed', event));
-
-	// A trust edit is a settings write main made itself, which the settings file watcher ignores, so tell
-	// every window to reload settings: the open settings list and every `dataviewjs` block follow it.
-	service.onTrustedRootsChange(() => deps.safeSend('settings:externalChange'));
+	// Avoids loading or instantiating DataviewService on cold boot while still answering accurately.
+	setDataviewJsServingCheck(() => {
+		if (wiredService) return wiredService.jsServing();
+		try {
+			const settingsStore = getSettingsStore();
+			return (
+				isEncoreFeatureEnabled(settingsStore, 'dataview') &&
+				settingsStore.get('dataviewJsEnabled') === true
+			);
+		} catch {
+			return false;
+		}
+	});
 }

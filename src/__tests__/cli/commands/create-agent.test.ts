@@ -4,6 +4,11 @@
  */
 
 import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import {
+	installCliProcessSpies,
+	type CliProcessSpies,
+	mockMaestroClientWith,
+} from '../helpers/cliCommandHarness';
 
 // Mock maestro-client
 vi.mock('../../../cli/services/maestro-client', () => ({
@@ -31,15 +36,15 @@ import {
 } from '../../../shared/agentConstants';
 
 describe('create-agent command', () => {
-	let consoleSpy: MockInstance;
-	let consoleErrorSpy: MockInstance;
-	let processExitSpy: MockInstance;
+	let spies: CliProcessSpies;
+	let consoleSpy: CliProcessSpies['consoleSpy'];
+	let consoleErrorSpy: CliProcessSpies['consoleErrorSpy'];
+	let processExitSpy: CliProcessSpies['processExitSpy'];
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+		spies = installCliProcessSpies({ exitBehavior: 'noop' });
+		({ consoleSpy, consoleErrorSpy, processExitSpy } = spies);
 	});
 
 	describe('successful creation', () => {
@@ -53,9 +58,7 @@ describe('create-agent command', () => {
 				success: true,
 				sessionId: 'new-id-123',
 			});
-			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
-				action({ sendCommand } as never)
-			);
+			mockMaestroClientWith(withMaestroClient, sendCommand);
 
 			await createAgent('My Agent', { cwd: '/tmp/project', type: 'claude-code' });
 
@@ -154,6 +157,76 @@ describe('create-agent command', () => {
 			expect(sentPayload.contextWindowSource).toBe('user-edited');
 			expect(sentPayload.customProviderPath).toBe('/custom/path');
 			expect(sentPayload.customEnvVars).toEqual({ FOO: 'bar', BAZ: 'qux' });
+		});
+
+		describe('--cyber-access-program (Codex Daybreak)', () => {
+			const captureCreate = () => {
+				const sent: Record<string, unknown> = {};
+				const sendCommand = vi.fn().mockImplementation((payload) => {
+					Object.assign(sent, payload);
+					return Promise.resolve({
+						type: 'create_session_result',
+						success: true,
+						sessionId: 'id-1',
+					});
+				});
+				vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+					action({ sendCommand } as never)
+				);
+				return { sent, sendCommand };
+			};
+
+			it('sends the program as a typed payload field', async () => {
+				const { sent } = captureCreate();
+
+				await createAgent('Agent', { cwd: '/tmp', type: 'codex', cyberAccessProgram: 'red' });
+
+				expect(sent.cyberAccessProgram).toBe('daybreak_red');
+				expect(processExitSpy).not.toHaveBeenCalled();
+			});
+
+			it('omits the field for default', async () => {
+				const { sent } = captureCreate();
+
+				await createAgent('Agent', { cwd: '/tmp', type: 'codex', cyberAccessProgram: 'default' });
+
+				expect(sent.cyberAccessProgram).toBeUndefined();
+				expect(processExitSpy).not.toHaveBeenCalled();
+			});
+
+			it('sends standard for off, so Daybreak is off even when config.toml turns it on', async () => {
+				const { sent } = captureCreate();
+
+				await createAgent('Agent', { cwd: '/tmp', type: 'codex', cyberAccessProgram: 'off' });
+
+				expect(sent.cyberAccessProgram).toBe('standard');
+			});
+
+			it('rejects an unknown program', async () => {
+				captureCreate();
+
+				await createAgent('Agent', { cwd: '/tmp', type: 'codex', cyberAccessProgram: 'purple' });
+
+				expect(formatError).toHaveBeenCalledWith(
+					expect.stringContaining('--cyber-access-program expects')
+				);
+				expect(processExitSpy).toHaveBeenCalledWith(1);
+			});
+
+			it('rejects a Daybreak program for a non-Codex type', async () => {
+				captureCreate();
+
+				await createAgent('Agent', {
+					cwd: '/tmp',
+					type: 'claude-code',
+					cyberAccessProgram: 'daybreak_blue',
+				});
+
+				expect(formatError).toHaveBeenCalledWith(
+					expect.stringContaining('only applies to Codex agents')
+				);
+				expect(processExitSpy).toHaveBeenCalledWith(1);
+			});
 		});
 
 		describe('placement', () => {
@@ -348,8 +421,7 @@ describe('create-agent command', () => {
 
 			await createAgent('JSON Agent', { cwd: '/tmp', type: 'claude-code', json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 			expect(parsed.success).toBe(true);
 			expect(parsed.agentId).toBe('json-id');
 			expect(parsed.name).toBe('JSON Agent');
@@ -367,8 +439,7 @@ describe('create-agent command', () => {
 		it('should reject invalid agent type in JSON mode', async () => {
 			await createAgent('Bad Agent', { cwd: '/tmp', type: 'invalid-type', json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 			expect(parsed.success).toBe(false);
 			expect(parsed.error).toContain('Invalid agent type');
 		});
@@ -421,8 +492,7 @@ describe('create-agent command', () => {
 
 			await createAgent('No App', { cwd: '/tmp', type: 'claude-code', json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 			expect(parsed.success).toBe(false);
 			expect(parsed.error).toBe('Connection refused');
 		});
@@ -545,9 +615,9 @@ describe('create-agent --codex-transport', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+		({ consoleSpy, consoleErrorSpy, processExitSpy } = installCliProcessSpies({
+			exitBehavior: 'noop',
+		}));
 	});
 
 	it.each([
@@ -633,5 +703,181 @@ describe('create-agent --codex-transport', () => {
 		expect(consoleErrorSpy).toHaveBeenCalledWith(
 			expect.stringContaining('--codex-transport expects')
 		);
+	});
+
+	it('forwards --kind conversation on create_session and rejects unknown --kind values', async () => {
+		const mockSendCommand = vi.fn().mockResolvedValue({
+			type: 'create_session_result',
+			success: true,
+			sessionId: 'thread-new-1',
+		});
+		vi.mocked(withMaestroClient).mockImplementation(async (fn) =>
+			fn({ sendCommand: mockSendCommand } as any)
+		);
+
+		await createAgent('Quick Thread', {
+			cwd: '/tmp/project',
+			type: 'codex',
+			kind: 'conversation',
+			json: true,
+		});
+
+		const sentPayload = mockSendCommand.mock.calls[0][0];
+		expect(sentPayload.sessionKind).toBe('conversation');
+		expect(JSON.parse(String(consoleSpy.mock.calls.at(-1)?.[0]))).toMatchObject({
+			success: true,
+			agentId: 'thread-new-1',
+			sessionKind: 'conversation',
+		});
+
+		vi.mocked(withMaestroClient).mockClear();
+		await createAgent('Bad Kind', {
+			cwd: '/tmp/project',
+			type: 'codex',
+			kind: 'workspace',
+			json: true,
+		});
+		expect(withMaestroClient).not.toHaveBeenCalled();
+		expect(processExitSpy).toHaveBeenCalledWith(1);
+	});
+});
+
+describe('create-agent --control-mode', () => {
+	let consoleSpy: MockInstance;
+	let consoleErrorSpy: MockInstance;
+	let processExitSpy: MockInstance;
+	let sentPayload: Record<string, unknown>;
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+		consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+		sentPayload = {};
+		vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+			action({
+				sendCommand: vi.fn().mockImplementation((payload) => {
+					sentPayload = payload;
+					return Promise.resolve({
+						type: 'create_session_result',
+						success: true,
+						sessionId: 'native-1',
+					});
+				}),
+			} as never)
+		);
+	});
+
+	const lastJson = () => JSON.parse(String(consoleSpy.mock.calls.at(-1)?.[0]));
+
+	it.each(['native', ' Native '])(
+		'sends native control (%s) for a provider that has it, and reports it',
+		async (input) => {
+			await createAgent('Hermes Native', {
+				cwd: '/tmp/project',
+				type: 'hermes',
+				controlMode: input,
+				json: true,
+			});
+
+			expect(sentPayload.harnessControlMode).toBe('native');
+			expect(processExitSpy).not.toHaveBeenCalled();
+			expect(lastJson()).toMatchObject({
+				success: true,
+				agentId: 'native-1',
+				controlMode: 'native',
+			});
+			expect(lastJson()).not.toHaveProperty('notices');
+		}
+	);
+
+	it('prints the control mode in the text output', async () => {
+		await createAgent('Claude Native', {
+			cwd: '/tmp/project',
+			type: 'claude-code',
+			controlMode: 'native',
+		});
+
+		expect(consoleSpy).toHaveBeenCalledWith('  Control mode: native');
+	});
+
+	it('sends nothing for current, the default, as the New Agent dialog does', async () => {
+		await createAgent('Claude Current', {
+			cwd: '/tmp/project',
+			type: 'claude-code',
+			controlMode: 'current',
+		});
+
+		expect('harnessControlMode' in sentPayload).toBe(false);
+		expect(processExitSpy).not.toHaveBeenCalled();
+	});
+
+	it('omits the field when --control-mode is not passed', async () => {
+		await createAgent('Claude Default', { cwd: '/tmp/project', type: 'claude-code' });
+
+		expect('harnessControlMode' in sentPayload).toBe(false);
+	});
+
+	it('refuses a provider without native control before calling the bridge', async () => {
+		await createAgent('Codex Worker', {
+			cwd: '/tmp/project',
+			type: 'codex',
+			controlMode: 'native',
+			json: true,
+		});
+
+		expect(withMaestroClient).not.toHaveBeenCalled();
+		expect(processExitSpy).toHaveBeenCalledWith(1);
+		expect(lastJson().success).toBe(false);
+		expect(lastJson().error).toContain('--control-mode only applies to agents with native control');
+		expect(lastJson().error).toContain('is a codex agent');
+	});
+
+	it('refuses an unknown value before calling the bridge', async () => {
+		await createAgent('Hermes Bad', {
+			cwd: '/tmp/project',
+			type: 'hermes',
+			controlMode: 'sdk',
+		});
+
+		expect(withMaestroClient).not.toHaveBeenCalled();
+		expect(processExitSpy).toHaveBeenCalledWith(1);
+		expect(consoleErrorSpy).toHaveBeenCalledWith(
+			expect.stringContaining('--control-mode expects current or native, got "sdk"')
+		);
+	});
+
+	it('creates native control over SSH, as the dialog does, and says each turn there is refused', async () => {
+		await createAgent('Remote Native', {
+			cwd: '/tmp/project',
+			type: 'claude-code',
+			controlMode: 'native',
+			sshRemote: 'box',
+			json: true,
+		});
+
+		expect(sentPayload.harnessControlMode).toBe('native');
+		expect(lastJson().notices).toEqual([expect.stringContaining('Native control is local-only')]);
+	});
+
+	it.each([
+		['--cyber-access-program', { cyberAccessProgram: 'standard' }],
+		['--codex-transport', { codexTransport: 'app-server' }],
+		['--provider-path', { providerPath: '/custom/bin/codex' }],
+		['--focus', { focus: true }],
+	])('refuses %s when creating an agent on a --station', async (flag, extra) => {
+		await createAgent('Station Agent', {
+			cwd: '/srv/project',
+			type: 'codex',
+			station: 'paired:office-mac',
+			json: true,
+			...extra,
+		});
+
+		expect(withMaestroClient).not.toHaveBeenCalled();
+		expect(processExitSpy).toHaveBeenCalledWith(1);
+		expect(lastJson().success).toBe(false);
+		expect(lastJson().error).toContain('--station');
+		expect(lastJson().error).toContain(flag);
 	});
 });

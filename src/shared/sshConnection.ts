@@ -36,6 +36,14 @@ export const SSH_PROBE_MARKER = 'SSH_OK';
 /** Emitted by the probe when `command -v <agent>` finds nothing on the remote. */
 export const SSH_PROBE_AGENT_MISSING = 'AGENT_NOT_FOUND';
 
+/** Optional overrides when assembling a non-interactive SSH connection invocation. */
+export interface BuildSshConnectionArgsOptions {
+	/** Optional POSIX ControlPath socket for OpenSSH connection multiplexing. */
+	controlPath?: string;
+	/** Optional ControlPersist duration (defaults to `'60s'` when `controlPath` is set). */
+	controlPersist?: string;
+}
+
 /**
  * Command-line arguments for connecting to `config`, everything up to but not
  * including the remote command itself.
@@ -44,7 +52,10 @@ export const SSH_PROBE_AGENT_MISSING = 'AGENT_NOT_FOUND';
  * interactive rc files that would otherwise pollute stdout. The `-o` list comes
  * from the shared resolver, so this cannot drift from what an agent spawn uses.
  */
-export function buildSshConnectionArgs(config: SshRemoteConfig): string[] {
+export function buildSshConnectionArgs(
+	config: SshRemoteConfig,
+	options?: BuildSshConnectionArgsOptions
+): string[] {
 	const args: string[] = ['-T'];
 
 	// Only pass an identity when one is configured. Left empty, ssh falls back to
@@ -54,7 +65,14 @@ export function buildSshConnectionArgs(config: SshRemoteConfig): string[] {
 		args.push('-i', expandTilde(config.privateKeyPath));
 	}
 
-	args.push(...buildSshOptionArgs(config.sshOptions));
+	args.push(
+		...buildSshOptionArgs(
+			config.sshOptions,
+			options?.controlPath
+				? { controlPath: options.controlPath, controlPersist: options.controlPersist }
+				: undefined
+		)
+	);
 
 	// An ssh-config remote gets its port from the Host block unless the user
 	// overrode it, so passing 22 explicitly would shadow a non-default HostName
@@ -179,6 +197,11 @@ export function sshFailedBeforeSession(stderr: string): boolean {
 		.some((line) => SSH_PRE_SESSION_LINES.some((pattern) => pattern.test(line)));
 }
 
+/** What to call a remote: the name the user gave it, or its host. */
+export function sshRemoteLabel(remote: Pick<SshRemoteConfig, 'name' | 'host'>): string {
+	return remote.name?.trim() || remote.host;
+}
+
 /**
  * The message for an ssh run that never reached the host, naming the remote so
  * the user knows which link is down: `Unable to connect to "pedtome" over SSH.
@@ -188,13 +211,18 @@ export function describeSshUnreachable(
 	remote: Pick<SshRemoteConfig, 'name' | 'host'>,
 	stderr: string
 ): string {
-	const label = remote.name?.trim() || remote.host;
+	const label = sshRemoteLabel(remote);
 	const detail = describeSshConnectionError(stderr)
 		?.split('\n')
 		.map((line) => line.trim())
 		.filter(Boolean)
 		.join('; ');
 	return `Unable to connect to "${label}" over SSH.${detail ? ` ${detail}` : ''}`;
+}
+
+/** Whether an error message is one {@link describeSshUnreachable} wrote: the host is down, not a bug. */
+export function isSshUnreachableMessage(message: string): boolean {
+	return /^Unable to connect to ".*" over SSH\./.test(message);
 }
 
 /** How often an unreachable remote is probed to notice it came back. */

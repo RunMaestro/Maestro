@@ -8,6 +8,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import { registerStatsHandlers } from '../../../../main/ipc/handlers/stats';
 import * as statsDbModule from '../../../../main/stats';
 import type { StatsDB } from '../../../../main/stats';
@@ -19,20 +20,17 @@ import { noteTurnActor, resetTurnActors } from '../../../../main/web-server/auth
 const openWindows = vi.hoisted(() => ({ all: [] as unknown[] }));
 
 // Mock electron's ipcMain, BrowserWindow, and app
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-	BrowserWindow: { getAllWindows: vi.fn(() => openWindows.all) },
-	app: {
-		// Stats handler now registers a before-quit hook to flush the
-		// query-events buffer; tests don't exercise the hook so a noop is fine.
-		on: vi.fn(),
-		getPath: vi.fn().mockReturnValue('/mock/user/data'),
-		getVersion: vi.fn().mockReturnValue('0.0.0-test'),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron({
+		BrowserWindow: { getAllWindows: vi.fn(() => openWindows.all) },
+		app: {
+			// Stats handler now registers a before-quit hook to flush the
+			// query-events buffer; tests don't exercise the hook so a noop is fine.
+			getPath: vi.fn().mockReturnValue('/mock/user/data'),
+			getVersion: vi.fn().mockReturnValue('0.0.0-test'),
+		},
+	})
+);
 
 // The export handler delegates to exportUsageData (covered in
 // usage-export.test.ts); the token accessor would otherwise read real agent
@@ -79,16 +77,6 @@ function flushBuffer(count = 1): void {
 	bufferFlush.listener?.(count);
 }
 
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 // Mock the web-desktop bridge fanout. stats:updated now routes through
 // safeSend, which always broadcasts to bridge clients regardless of the
 // desktop renderer's liveness. Mocking it lets us assert web clients receive
@@ -99,7 +87,8 @@ vi.mock('../../../../main/web-server/handlers/bridgeHandlers', () => ({
 import { broadcastBridgeEvent } from '../../../../main/web-server/handlers/bridgeHandlers';
 
 describe('stats IPC handlers', () => {
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	let mockStatsDB: Partial<StatsDB>;
 	let mockMainWindow: {
 		webContents: { send: ReturnType<typeof vi.fn>; isDestroyed: ReturnType<typeof vi.fn> };
@@ -123,6 +112,7 @@ describe('stats IPC handlers', () => {
 			finishAutoRunSession: vi.fn().mockReturnValue(true),
 			getAutoRunTurnsByHour: vi.fn().mockReturnValue([]),
 			getShortcutUsageByShortcut: vi.fn().mockReturnValue([]),
+			getTokenTotalsByAgentType: vi.fn().mockReturnValue([]),
 			insertAutoRunTask: vi.fn().mockReturnValue('autorun-task-id'),
 			getQueryEvents: vi.fn().mockReturnValue([]),
 			getAutoRunSessions: vi.fn().mockReturnValue([]),
@@ -177,18 +167,14 @@ describe('stats IPC handlers', () => {
 		getMainWindow = () => mockMainWindow;
 		openWindows.all = [mockMainWindow];
 
-		// Capture all registered handlers
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		// Register handlers with our mock getMainWindow
 		registerStatsHandlers({});
 	});
 
 	afterEach(() => {
-		handlers.clear();
+		ipc.clear();
 	});
 
 	describe('registration', () => {
@@ -208,6 +194,7 @@ describe('stats IPC handlers', () => {
 				'stats:record-session-created',
 				'stats:record-session-closed',
 				'stats:get-session-lifecycle',
+				'stats:get-token-totals-by-agent-type',
 			];
 
 			for (const channel of expectedChannels) {
@@ -693,6 +680,28 @@ describe('stats IPC handlers', () => {
 				]);
 				expect(mockGetDelegationTotals).toHaveBeenCalledWith('month');
 				expect(mockGetDelegationByDay).toHaveBeenCalledWith('all');
+			});
+		});
+
+		describe('stats:get-token-totals-by-agent-type', () => {
+			it('returns the lifetime per-provider rows from the stats DB', async () => {
+				const rows = [
+					{
+						agentType: 'claude-code',
+						inputTokens: 1_000_000,
+						outputTokens: 500_000,
+						cacheReadTokens: 0,
+						cacheCreationTokens: 0,
+						costUsd: 0,
+						pricedTurns: 1,
+					},
+				];
+				mockStatsDB.getTokenTotalsByAgentType.mockReturnValue(rows);
+
+				await expect(
+					handlers.get('stats:get-token-totals-by-agent-type')!({} as any)
+				).resolves.toEqual(rows);
+				expect(mockStatsDB.getTokenTotalsByAgentType).toHaveBeenCalledTimes(1);
 			});
 		});
 

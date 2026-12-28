@@ -22,10 +22,7 @@
  * If those files change, these tests should be updated to match.
  */
 
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { spawn, ChildProcess } from 'child_process';
-import { promisify } from 'util';
-import { exec } from 'child_process';
+import { describe, it, expect, beforeAll } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -33,28 +30,33 @@ import { getAgentCapabilities, getAgentDefinition } from '../../main/agents';
 import { buildSshCommand, buildSshCommandWithStdin } from '../../main/utils/ssh-command-builder';
 import { buildStreamJsonMessage } from '../../main/process-manager/utils/streamJsonBuilder';
 import type { SshRemoteConfig } from '../../shared/types';
-
-const execAsync = promisify(exec);
+import {
+	CLAUDE_BASE_ARGS,
+	PROVIDER_TIMEOUT,
+	SKIP_INTEGRATION,
+	TEST_CWD,
+	assertNoStreamJsonInput,
+	buildClaudeInitialArgs,
+	buildCodexBaseArgs,
+	buildCodexInitialArgs,
+	isCliAvailable,
+	isCodexSuccessful,
+	parseClaudeResponse,
+	parseCodexResponse,
+	parseJsonLines,
+	parseOpenCodeResponse,
+	spawnAndCapture,
+} from './provider-integration-helpers';
 
 // Path to test image fixture
 const TEST_IMAGE_PATH = path.join(__dirname, '../fixtures/maestro-test-image.png');
-
-// Skip integration tests by default - they make real API calls and may incur costs.
-// Set RUN_INTEGRATION_TESTS=true to enable them.
-const SKIP_INTEGRATION = process.env.RUN_INTEGRATION_TESTS !== 'true';
 
 // Skip SSH integration tests by default - requires SSH host configuration.
 // Set RUN_SSH_INTEGRATION_TESTS=true to enable them.
 const SKIP_SSH_INTEGRATION = process.env.RUN_SSH_INTEGRATION_TESTS !== 'true';
 
-// Timeout for provider responses (providers can be slow)
-const PROVIDER_TIMEOUT = 120_000; // 2 minutes
-
 // SSH timeout - allow more time for SSH connection + command execution
 const SSH_PROVIDER_TIMEOUT = 180_000; // 3 minutes
-
-// Test directory
-const TEST_CWD = process.cwd();
 
 /**
  * SSH Remote Configuration for Integration Tests
@@ -149,47 +151,34 @@ interface ProviderConfig {
 	) => Array<{ name: string; status?: string; input?: unknown; output?: unknown }>;
 }
 
+type ToolExecution = {
+	name: string;
+	status?: string;
+	input?: unknown;
+	output?: unknown;
+};
+
+const COPILOT_BASE_ARGS = ['--allow-all', '--output-format', 'json'] as const;
+
+function buildOpenCodeBaseArgs(): string[] {
+	const args = ['run', '--format', 'json', '--thinking'];
+	// Allow overriding model via OPENCODE_MODEL env var (e.g., OPENCODE_MODEL=google/gemini-2.5-flash)
+	const model = process.env.OPENCODE_MODEL;
+	if (model) {
+		args.push('--model', model);
+	}
+	return args;
+}
+
 const PROVIDERS: ProviderConfig[] = [
 	{
 		name: 'Claude Code',
 		agentId: 'claude-code',
 		command: 'claude',
 		checkCommand: 'claude --version',
-		/**
-		 * Mirrors agent-detector.ts Claude Code definition:
-		 *   args: ['--print', '--verbose', '--output-format', 'stream-json', '--dangerously-skip-permissions']
-		 *
-		 * And process-manager.ts spawn() logic for images:
-		 *   if (hasImages && prompt && capabilities.supportsStreamJsonInput) {
-		 *     finalArgs = [...args, '--input-format', 'stream-json'];
-		 *   }
-		 */
-		buildInitialArgs: (prompt: string, options?: { images?: string[] }) => {
-			const baseArgs = [
-				'--print',
-				'--verbose',
-				'--output-format',
-				'stream-json',
-				'--dangerously-skip-permissions',
-			];
-
-			const hasImages = options?.images && options.images.length > 0;
-			const capabilities = getAgentCapabilities('claude-code');
-
-			if (hasImages && capabilities.supportsStreamJsonInput) {
-				// With images: add --input-format stream-json (prompt sent via stdin)
-				return [...baseArgs, '--input-format', 'stream-json'];
-			} else {
-				// Without images: prompt as CLI argument
-				return [...baseArgs, '--', prompt];
-			}
-		},
+		buildInitialArgs: buildClaudeInitialArgs,
 		buildResumeArgs: (sessionId: string, prompt: string) => [
-			'--print',
-			'--verbose',
-			'--output-format',
-			'stream-json',
-			'--dangerously-skip-permissions',
+			...CLAUDE_BASE_ARGS,
 			'--resume',
 			sessionId,
 			'--',
@@ -200,67 +189,28 @@ const PROVIDERS: ProviderConfig[] = [
 		 * Mirrors production: process.ts passes prompt as stdinInput to buildSshCommandWithStdin.
 		 */
 		buildSshArgs: (options?: { images?: string[] }) => {
-			const baseArgs = [
-				'--print',
-				'--verbose',
-				'--output-format',
-				'stream-json',
-				'--dangerously-skip-permissions',
-			];
-
 			const hasImages = options?.images && options.images.length > 0;
 			const capabilities = getAgentCapabilities('claude-code');
-
 			if (hasImages && capabilities.supportsStreamJsonInput) {
-				// Images: prompt embedded in stream-json message via stdin
-				return [...baseArgs, '--input-format', 'stream-json'];
+				return [...CLAUDE_BASE_ARGS, '--input-format', 'stream-json'];
 			}
-
-			// No images: prompt sent via stdin passthrough (no -- separator needed)
-			return baseArgs;
+			return [...CLAUDE_BASE_ARGS];
 		},
-		buildSshResumeArgs: (sessionId: string) => [
-			'--print',
-			'--verbose',
-			'--output-format',
-			'stream-json',
-			'--dangerously-skip-permissions',
-			'--resume',
-			sessionId,
-		],
+		buildSshResumeArgs: (sessionId: string) => [...CLAUDE_BASE_ARGS, '--resume', sessionId],
 		parseSessionId: (output: string) => {
-			// Claude outputs session_id in JSON lines
-			for (const line of output.split('\n')) {
-				try {
-					const json = JSON.parse(line);
-					if (json.session_id) return json.session_id;
-				} catch {
-					/* ignore non-JSON lines */
-				}
+			for (const json of parseJsonLines(output)) {
+				if (json.session_id) return json.session_id;
 			}
 			return null;
 		},
-		parseResponse: (output: string) => {
-			// Claude outputs result in JSON lines
-			for (const line of output.split('\n')) {
-				try {
-					const json = JSON.parse(line);
-					if (json.type === 'result' && json.result) return json.result;
-				} catch {
-					/* ignore non-JSON lines */
-				}
-			}
-			return null;
-		},
-		isSuccessful: (output: string, exitCode: number) => {
-			return exitCode === 0;
-		},
+		parseResponse: parseClaudeResponse,
+		isSuccessful: (_output: string, exitCode: number) => exitCode === 0,
 		/**
 		 * Build stream-json input for Claude Code with image.
 		 * This mirrors buildStreamJsonMessage() in process-manager.ts
 		 */
-		buildStreamJsonInput: (prompt: string, imageBase64: string, mediaType: string) => {
-			const message = {
+		buildStreamJsonInput: (prompt: string, imageBase64: string, mediaType: string) =>
+			JSON.stringify({
 				type: 'user',
 				message: {
 					role: 'user',
@@ -279,22 +229,15 @@ const PROVIDERS: ProviderConfig[] = [
 						},
 					],
 				},
-			};
-			return JSON.stringify(message);
-		},
+			}),
 		/**
 		 * Parse tools array from Claude Code init event.
 		 * Claude outputs: {"type":"system","subtype":"init","tools":["Task","Bash",...]}
 		 */
 		parseTools: (output: string) => {
-			for (const line of output.split('\n')) {
-				try {
-					const json = JSON.parse(line);
-					if (json.type === 'system' && json.subtype === 'init' && Array.isArray(json.tools)) {
-						return json.tools;
-					}
-				} catch {
-					/* ignore non-JSON lines */
+			for (const json of parseJsonLines(output)) {
+				if (json.type === 'system' && json.subtype === 'init' && Array.isArray(json.tools)) {
+					return json.tools;
 				}
 			}
 			return null;
@@ -305,47 +248,26 @@ const PROVIDERS: ProviderConfig[] = [
 		 * {"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{...}}]}}
 		 */
 		parseToolExecutions: (output: string) => {
-			const executions: Array<{
-				name: string;
-				status?: string;
-				input?: unknown;
-				output?: unknown;
-			}> = [];
-			for (const line of output.split('\n')) {
-				try {
-					const json = JSON.parse(line);
-					// Handle assistant messages with tool_use blocks
-					if (json.type === 'assistant' && json.message?.content) {
-						const content = json.message.content;
-						if (Array.isArray(content)) {
-							for (const block of content) {
-								if (block.type === 'tool_use' && block.name) {
-									executions.push({
-										name: block.name,
-										status: 'running',
-										input: block.input,
-									});
-								}
-							}
+			const executions: ToolExecution[] = [];
+			for (const json of parseJsonLines(output)) {
+				const content = json.message?.content;
+				if (!Array.isArray(content)) continue;
+				if (json.type === 'assistant') {
+					for (const block of content) {
+						if (block.type === 'tool_use' && block.name) {
+							executions.push({ name: block.name, status: 'running', input: block.input });
 						}
 					}
-					// Handle tool_result in user messages (completion of tool)
-					if (json.type === 'user' && json.message?.content) {
-						const content = json.message.content;
-						if (Array.isArray(content)) {
-							for (const block of content) {
-								if (block.type === 'tool_result') {
-									executions.push({
-										name: `tool_result:${block.tool_use_id}`,
-										status: block.is_error ? 'error' : 'complete',
-										output: block.content,
-									});
-								}
-							}
+				} else if (json.type === 'user') {
+					for (const block of content) {
+						if (block.type === 'tool_result') {
+							executions.push({
+								name: `tool_result:${block.tool_use_id}`,
+								status: block.is_error ? 'error' : 'complete',
+								output: block.content,
+							});
 						}
 					}
-				} catch {
-					/* ignore non-JSON lines */
 				}
 			}
 			return executions;
@@ -356,204 +278,65 @@ const PROVIDERS: ProviderConfig[] = [
 		agentId: 'codex',
 		command: 'codex',
 		checkCommand: 'codex --version',
-		/**
-		 * Mirrors agent-detector.ts Codex definition:
-		 *   batchModePrefix: ['exec']
-		 *   batchModeArgs: ['--dangerously-bypass-approvals-and-sandbox', '--skip-git-repo-check']
-		 *   jsonOutputArgs: ['--json']
-		 *   workingDirArgs: (dir) => ['-C', dir]
-		 *
-		 * And process-manager.ts spawn() logic for images:
-		 *   if (hasImages && prompt && capabilities.supportsStreamJsonInput) {
-		 *     // Only for agents that support stream-json input (NOT Codex)
-		 *   }
-		 *
-		 * This tests that Codex does NOT get --input-format stream-json
-		 */
-		buildInitialArgs: (prompt: string, options?: { images?: string[] }) => {
-			// Codex arg order from process.ts IPC handler:
-			// 1. workingDirArgs: ['-C', dir] (must precede the `exec` subcommand
-			//    because Codex treats `-C` as a root-level global flag - see #959)
-			// 2. batchModePrefix: ['exec']
-			// 3. base args: [] (empty for Codex)
-			// 4. batchModeArgs: ['--dangerously-bypass-approvals-and-sandbox', '--skip-git-repo-check']
-			// 5. jsonOutputArgs: ['--json']
-			// 6. prompt via '--' separator (process-manager.ts)
-
-			const args = [
-				'-C',
-				TEST_CWD,
-				'exec',
-				'--dangerously-bypass-approvals-and-sandbox',
-				'--skip-git-repo-check',
-				'--json',
-			];
-
-			// IMPORTANT: This mirrors process-manager.ts logic
-			// Codex does NOT support --input-format stream-json (supportsStreamJsonInput: false)
-			// So even with images, we use the regular prompt-as-argument approach
-			const hasImages = options?.images && options.images.length > 0;
-			const capabilities = getAgentCapabilities('codex');
-
-			if (hasImages && capabilities.supportsStreamJsonInput) {
-				// Codex would add --input-format here, but supportsStreamJsonInput is false
-				// This branch should NEVER execute for Codex
-				throw new Error('Codex should not support stream-json input - capability misconfigured');
-			}
-
-			// Regular batch mode - prompt as CLI arg
-			return [...args, '--', prompt];
-		},
+		buildInitialArgs: (prompt: string, options?: { images?: string[] }) =>
+			buildCodexInitialArgs(prompt, options, TEST_CWD),
 		buildResumeArgs: (sessionId: string, prompt: string) => [
-			'-C',
-			TEST_CWD,
-			'exec',
-			'--dangerously-bypass-approvals-and-sandbox',
-			'--skip-git-repo-check',
-			'--json',
+			...buildCodexBaseArgs(TEST_CWD),
 			'resume',
 			sessionId,
 			'--',
 			prompt,
 		],
-		/**
-		 * Build args for SSH stdin passthrough (prompt sent via stdin, not CLI arg).
-		 * Codex uses file-based image args (-i) - images decoded on remote via script.
-		 */
-		buildSshArgs: () => [
-			'-C',
-			TEST_CWD,
-			'exec',
-			'--dangerously-bypass-approvals-and-sandbox',
-			'--skip-git-repo-check',
-			'--json',
-		],
+		buildSshArgs: () => buildCodexBaseArgs(TEST_CWD),
 		buildSshResumeArgs: (sessionId: string) => [
-			'-C',
-			TEST_CWD,
-			'exec',
-			'--dangerously-bypass-approvals-and-sandbox',
-			'--skip-git-repo-check',
-			'--json',
+			...buildCodexBaseArgs(TEST_CWD),
 			'resume',
 			sessionId,
 		],
 		parseSessionId: (output: string) => {
-			// Codex outputs thread_id in thread.started events
-			for (const line of output.split('\n')) {
-				try {
-					const json = JSON.parse(line);
-					if (json.type === 'thread.started' && json.thread_id) {
-						return json.thread_id;
-					}
-				} catch {
-					/* ignore non-JSON lines */
+			for (const json of parseJsonLines(output)) {
+				if (json.type === 'thread.started' && json.thread_id) {
+					return json.thread_id;
 				}
 			}
 			return null;
 		},
-		parseResponse: (output: string) => {
-			// Codex outputs item.completed events with item.type === 'agent_message'
-			const responses: string[] = [];
-			for (const line of output.split('\n')) {
-				try {
-					const json = JSON.parse(line);
-					if (json.type === 'item.completed' && json.item?.type === 'agent_message') {
-						// agent_message item has text field directly
-						if (json.item.text) {
-							responses.push(json.item.text);
-						}
-					}
-				} catch {
-					/* ignore non-JSON lines */
-				}
-			}
-			return responses.length > 0 ? responses.join('\n') : null;
-		},
-		isSuccessful: (output: string, exitCode: number) => {
-			// Codex may exit with 0 even on success, check for turn.completed
-			if (exitCode !== 0) return false;
-			for (const line of output.split('\n')) {
-				try {
-					const json = JSON.parse(line);
-					if (json.type === 'turn.completed') return true;
-				} catch {
-					/* ignore */
-				}
-			}
-			return false;
-		},
+		parseResponse: parseCodexResponse,
+		isSuccessful: isCodexSuccessful,
 		/**
 		 * Build args with image file path for Codex.
 		 * Mirrors agent-detector.ts: imageArgs: (imagePath) => ['-i', imagePath]
 		 */
 		buildImageArgs: (prompt: string, imagePath: string) => [
-			'-C',
-			TEST_CWD,
-			'exec',
-			'--dangerously-bypass-approvals-and-sandbox',
-			'--skip-git-repo-check',
-			'--json',
+			...buildCodexBaseArgs(TEST_CWD),
 			'-i',
 			imagePath,
 			'--',
 			prompt,
 		],
-		/**
-		 * Parse tools from Codex init event.
-		 * Codex outputs tools in thread.started event or session.started
-		 * Note: Codex may not expose tools array in the same way as Claude
-		 */
 		parseTools: (output: string) => {
-			for (const line of output.split('\n')) {
-				try {
-					const json = JSON.parse(line);
-					// Codex may include tools in thread.started or separate event
-					if (json.tools && Array.isArray(json.tools)) {
-						return json.tools;
-					}
-					// Try extracting from session config if present
-					if (json.type === 'session.started' && json.session?.tools) {
-						return json.session.tools;
-					}
-				} catch {
-					/* ignore non-JSON lines */
-				}
+			for (const json of parseJsonLines(output)) {
+				if (json.tools && Array.isArray(json.tools)) return json.tools;
+				if (json.type === 'session.started' && json.session?.tools) return json.session.tools;
 			}
 			return null;
 		},
-		/**
-		 * Parse tool execution events from Codex output.
-		 * Codex outputs: {"type":"item.completed","item":{"type":"tool_call","name":"shell",...}}
-		 */
 		parseToolExecutions: (output: string) => {
-			const executions: Array<{
-				name: string;
-				status?: string;
-				input?: unknown;
-				output?: unknown;
-			}> = [];
-			for (const line of output.split('\n')) {
-				try {
-					const json = JSON.parse(line);
-					// Handle tool_call items
-					if (json.type === 'item.completed' && json.item?.type === 'tool_call') {
-						executions.push({
-							name: json.item.name || json.item.tool || 'unknown',
-							status: 'running',
-							input: json.item.arguments || json.item.input,
-						});
-					}
-					// Handle tool_result items
-					if (json.type === 'item.completed' && json.item?.type === 'tool_result') {
-						executions.push({
-							name: `tool_result:${json.item.tool_call_id || json.item.id}`,
-							status: json.item.error ? 'error' : 'complete',
-							output: json.item.output || json.item.content,
-						});
-					}
-				} catch {
-					/* ignore non-JSON lines */
+			const executions: ToolExecution[] = [];
+			for (const json of parseJsonLines(output)) {
+				if (json.type !== 'item.completed') continue;
+				if (json.item?.type === 'tool_call') {
+					executions.push({
+						name: json.item.name || json.item.tool || 'unknown',
+						status: 'running',
+						input: json.item.arguments || json.item.input,
+					});
+				} else if (json.item?.type === 'tool_result') {
+					executions.push({
+						name: `tool_result:${json.item.tool_call_id || json.item.id}`,
+						status: json.item.error ? 'error' : 'complete',
+						output: json.item.output || json.item.content,
+					});
 				}
 			}
 			return executions;
@@ -564,136 +347,26 @@ const PROVIDERS: ProviderConfig[] = [
 		agentId: 'opencode',
 		command: 'opencode',
 		checkCommand: 'opencode --version',
-		/**
-		 * Mirrors agent-detector.ts OpenCode definition:
-		 *   promptArgs: (prompt) => ['-p', prompt]  // -p flag enables YOLO mode (auto-approve)
-		 *   jsonOutputArgs: ['--format', 'json', '--thinking']
-		 *
-		 * And process-manager.ts spawn() logic for images:
-		 *   OpenCode does NOT support --input-format stream-json (supportsStreamJsonInput: false)
-		 *   It uses -f, --file flag instead for images
-		 */
 		buildInitialArgs: (prompt: string, options?: { images?: string[] }) => {
-			// OpenCode arg order from process.ts IPC handler:
-			// 1. batchModePrefix: ['run'] (subcommand for batch mode)
-			// 2. base args: [] (empty for OpenCode)
-			// 3. jsonOutputArgs: ['--format', 'json', '--thinking']
-			// 4. Optional: --model provider/model (from OPENCODE_MODEL env var)
-			// 5. prompt as positional argument (noPromptSeparator: true)
-
-			const args = [
-				'run', // batchModePrefix
-				'--format',
-				'json',
-				'--thinking',
-			];
-
-			// Allow overriding model via OPENCODE_MODEL env var
-			// e.g., OPENCODE_MODEL=google/gemini-2.5-flash
-			const model = process.env.OPENCODE_MODEL;
-			if (model) {
-				args.push('--model', model);
-			}
-
-			// IMPORTANT: This mirrors process-manager.ts logic
-			// OpenCode does NOT support --input-format stream-json (supportsStreamJsonInput: false)
-			const hasImages = options?.images && options.images.length > 0;
-			const capabilities = getAgentCapabilities('opencode');
-
-			if (hasImages && capabilities.supportsStreamJsonInput) {
-				// OpenCode would add --input-format here, but supportsStreamJsonInput is false
-				// This branch should NEVER execute for OpenCode
-				throw new Error('OpenCode should not support stream-json input - capability misconfigured');
-			}
-
-			// OpenCode uses 'run' subcommand for batch mode with prompt as positional arg
-			return [...args, prompt];
+			assertNoStreamJsonInput('opencode', 'OpenCode', options);
+			return [...buildOpenCodeBaseArgs(), prompt];
 		},
-		buildResumeArgs: (sessionId: string, prompt: string) => {
-			const args = [
-				'run', // batchModePrefix
-				'--format',
-				'json',
-				'--thinking',
-			];
-
-			// Allow overriding model via OPENCODE_MODEL env var
-			const model = process.env.OPENCODE_MODEL;
-			if (model) {
-				args.push('--model', model);
-			}
-
-			// --session for resume, prompt as positional arg
-			args.push('--session', sessionId, prompt);
-			return args;
-		},
-		/**
-		 * Build args for SSH stdin passthrough (prompt sent via stdin, not CLI arg).
-		 * OpenCode uses file-based image args (-f) - images decoded on remote via script.
-		 */
-		buildSshArgs: () => {
-			const args = [
-				'run', // batchModePrefix
-				'--format',
-				'json',
-				'--thinking',
-			];
-
-			const model = process.env.OPENCODE_MODEL;
-			if (model) {
-				args.push('--model', model);
-			}
-
-			return args;
-		},
-		buildSshResumeArgs: (sessionId: string) => {
-			const args = [
-				'run', // batchModePrefix
-				'--format',
-				'json',
-				'--thinking',
-			];
-
-			const model = process.env.OPENCODE_MODEL;
-			if (model) {
-				args.push('--model', model);
-			}
-
-			args.push('--session', sessionId);
-			return args;
-		},
+		buildResumeArgs: (sessionId: string, prompt: string) => [
+			...buildOpenCodeBaseArgs(),
+			'--session',
+			sessionId,
+			prompt,
+		],
+		buildSshArgs: () => buildOpenCodeBaseArgs(),
+		buildSshResumeArgs: (sessionId: string) => [...buildOpenCodeBaseArgs(), '--session', sessionId],
 		parseSessionId: (output: string) => {
-			// OpenCode outputs sessionID in events (step_start, text, step_finish)
-			for (const line of output.split('\n')) {
-				try {
-					const json = JSON.parse(line);
-					if (json.sessionID) {
-						return json.sessionID;
-					}
-				} catch {
-					/* ignore non-JSON lines */
-				}
+			for (const json of parseJsonLines(output)) {
+				if (json.sessionID) return json.sessionID;
 			}
 			return null;
 		},
-		parseResponse: (output: string) => {
-			// OpenCode outputs text events with part.text
-			const responses: string[] = [];
-			for (const line of output.split('\n')) {
-				try {
-					const json = JSON.parse(line);
-					if (json.type === 'text' && json.part?.text) {
-						responses.push(json.part.text);
-					}
-				} catch {
-					/* ignore non-JSON lines */
-				}
-			}
-			return responses.length > 0 ? responses.join('') : null;
-		},
-		isSuccessful: (output: string, exitCode: number) => {
-			return exitCode === 0;
-		},
+		parseResponse: parseOpenCodeResponse,
+		isSuccessful: (_output: string, exitCode: number) => exitCode === 0,
 		/**
 		 * Build args with image file path for OpenCode.
 		 * Mirrors agent-detector.ts: imageArgs: (imagePath) => ['-f', imagePath]
@@ -713,53 +386,23 @@ const PROVIDERS: ProviderConfig[] = [
 			'--',
 			prompt,
 		],
-		/**
-		 * Parse tools from OpenCode init event.
-		 * OpenCode may expose available tools in step_start or init events
-		 */
 		parseTools: (output: string) => {
-			for (const line of output.split('\n')) {
-				try {
-					const json = JSON.parse(line);
-					// Check for tools array in any event
-					if (json.tools && Array.isArray(json.tools)) {
-						return json.tools;
-					}
-					// OpenCode may include tools in part metadata
-					if (json.part?.tools && Array.isArray(json.part.tools)) {
-						return json.part.tools;
-					}
-				} catch {
-					/* ignore non-JSON lines */
-				}
+			for (const json of parseJsonLines(output)) {
+				if (json.tools && Array.isArray(json.tools)) return json.tools;
+				if (json.part?.tools && Array.isArray(json.part.tools)) return json.part.tools;
 			}
 			return null;
 		},
-		/**
-		 * Parse tool execution events from OpenCode output.
-		 * OpenCode outputs: {"type":"tool_use","part":{"tool":"Read","state":{"status":"running",...}}}
-		 */
 		parseToolExecutions: (output: string) => {
-			const executions: Array<{
-				name: string;
-				status?: string;
-				input?: unknown;
-				output?: unknown;
-			}> = [];
-			for (const line of output.split('\n')) {
-				try {
-					const json = JSON.parse(line);
-					// Handle tool_use events
-					if (json.type === 'tool_use' && json.part) {
-						executions.push({
-							name: json.part.tool || json.part.name || 'unknown',
-							status: json.part.state?.status || 'running',
-							input: json.part.state?.input,
-							output: json.part.state?.output,
-						});
-					}
-				} catch {
-					/* ignore non-JSON lines */
+			const executions: ToolExecution[] = [];
+			for (const json of parseJsonLines(output)) {
+				if (json.type === 'tool_use' && json.part) {
+					executions.push({
+						name: json.part.tool || json.part.name || 'unknown',
+						status: json.part.state?.status || 'running',
+						input: json.part.state?.input,
+						output: json.part.state?.output,
+					});
 				}
 			}
 			return executions;
@@ -770,55 +413,22 @@ const PROVIDERS: ProviderConfig[] = [
 		agentId: 'copilot-cli',
 		command: 'copilot',
 		checkCommand: 'copilot --version',
-		/**
-		 * Mirrors the copilot-cli definition in src/main/agents/definitions.ts:
-		 *   args: []                       (no base args; interactive default)
-		 *   batchModeArgs: ['--allow-all'] (full permissions for unattended runs)
-		 *   jsonOutputArgs: ['--output-format', 'json']
-		 *   promptArgs: (prompt) => ['-p', prompt]
-		 *
-		 * Final assembly (process.ts IPC handler):
-		 *   copilot --allow-all --output-format json -p "<prompt>"
-		 *
-		 * Copilot does not support --input-format stream-json
-		 * (supportsStreamJsonInput: false). Images are embedded into the prompt
-		 * as @file mentions via imagePromptBuilder, not via a CLI flag.
-		 */
 		buildInitialArgs: (prompt: string, options?: { images?: string[] }) => {
-			const capabilities = getAgentCapabilities('copilot-cli');
-			if (options?.images && options.images.length > 0 && capabilities.supportsStreamJsonInput) {
-				throw new Error(
-					'Copilot-CLI should not support stream-json input - capability misconfigured'
-				);
-			}
-			return ['--allow-all', '--output-format', 'json', '-p', prompt];
+			assertNoStreamJsonInput('copilot-cli', 'Copilot-CLI', options);
+			return [...COPILOT_BASE_ARGS, '-p', prompt];
 		},
 		buildResumeArgs: (sessionId: string, prompt: string) => [
-			'--allow-all',
-			'--output-format',
-			'json',
+			...COPILOT_BASE_ARGS,
 			`--resume=${sessionId}`,
 			'-p',
 			prompt,
 		],
-		buildSshArgs: () => ['--allow-all', '--output-format', 'json'],
-		buildSshResumeArgs: (sessionId: string) => [
-			'--allow-all',
-			'--output-format',
-			'json',
-			`--resume=${sessionId}`,
-		],
+		buildSshArgs: () => [...COPILOT_BASE_ARGS],
+		buildSshResumeArgs: (sessionId: string) => [...COPILOT_BASE_ARGS, `--resume=${sessionId}`],
 		parseSessionId: (output: string) => {
-			// Copilot emits the session ID on the top-level `result` event at
-			// completion: {"type":"result","sessionId":"...","exitCode":0,"usage":{...}}
-			for (const line of output.split('\n')) {
-				try {
-					const json = JSON.parse(line);
-					if (json.type === 'result' && typeof json.sessionId === 'string') {
-						return json.sessionId;
-					}
-				} catch {
-					/* ignore non-JSON lines */
+			for (const json of parseJsonLines(output)) {
+				if (json.type === 'result' && typeof json.sessionId === 'string') {
+					return json.sessionId;
 				}
 			}
 			return null;
@@ -827,83 +437,57 @@ const PROVIDERS: ProviderConfig[] = [
 			// Modern Copilot's final answer lives in an `assistant.message` event
 			// with non-empty content and empty toolRequests, no `phase` field.
 			// Legacy `phase: 'final_answer'` is also accepted.
-			for (const line of output.split('\n')) {
-				try {
-					const json = JSON.parse(line);
-					if (json.type !== 'assistant.message') continue;
-					const data = json.data || {};
-					const content = typeof data.content === 'string' ? data.content : '';
-					const toolRequests = Array.isArray(data.toolRequests) ? data.toolRequests : [];
-					const phase = data.phase;
-					const isFinal =
-						phase === 'final_answer' ||
-						(phase === undefined && content.length > 0 && toolRequests.length === 0);
-					if (isFinal) return content;
-				} catch {
-					/* ignore non-JSON lines */
-				}
+			for (const json of parseJsonLines(output)) {
+				if (json.type !== 'assistant.message') continue;
+				const data = json.data || {};
+				const content = typeof data.content === 'string' ? data.content : '';
+				const toolRequests = Array.isArray(data.toolRequests) ? data.toolRequests : [];
+				const phase = data.phase;
+				const isFinal =
+					phase === 'final_answer' ||
+					(phase === undefined && content.length > 0 && toolRequests.length === 0);
+				if (isFinal) return content;
 			}
 			return null;
 		},
 		isSuccessful: (output: string, exitCode: number) => {
 			if (exitCode !== 0) return false;
-			// Require a final result event - bare exit 0 with no result means
-			// the session was interrupted before completion.
 			return output.includes('"type":"result"');
 		},
 		parseTools: (output: string) => {
-			// Copilot emits session.tools_updated with model metadata; tool list
-			// is not directly exposed in JSONL (it's an interactive-mode concept).
-			// Surface tool names actually used in toolRequests on assistant.messages.
 			const toolNames = new Set<string>();
-			for (const line of output.split('\n')) {
-				try {
-					const json = JSON.parse(line);
-					const toolRequests = json?.data?.toolRequests;
-					if (Array.isArray(toolRequests)) {
-						for (const tool of toolRequests) {
-							if (tool?.name) toolNames.add(tool.name);
-						}
+			for (const json of parseJsonLines(output)) {
+				const toolRequests = json?.data?.toolRequests;
+				if (Array.isArray(toolRequests)) {
+					for (const tool of toolRequests) {
+						if (tool?.name) toolNames.add(tool.name);
 					}
-				} catch {
-					/* ignore non-JSON lines */
 				}
 			}
 			return toolNames.size > 0 ? [...toolNames] : null;
 		},
 		parseToolExecutions: (output: string) => {
-			const executions: Array<{
-				name: string;
-				status?: string;
-				input?: unknown;
-				output?: unknown;
-			}> = [];
+			const executions: ToolExecution[] = [];
 			const byCallId = new Map<string, { name: string; input?: unknown }>();
-
-			for (const line of output.split('\n')) {
-				try {
-					const json = JSON.parse(line);
-					if (json.type === 'tool.execution_start' && json.data?.toolCallId) {
-						byCallId.set(json.data.toolCallId, {
-							name: json.data.toolName || 'unknown',
-							input: json.data.arguments,
-						});
-						executions.push({
-							name: json.data.toolName || 'unknown',
-							status: 'running',
-							input: json.data.arguments,
-						});
-					} else if (json.type === 'tool.execution_complete' && json.data?.toolCallId) {
-						const start = byCallId.get(json.data.toolCallId);
-						executions.push({
-							name: start?.name || 'unknown',
-							status: json.data.success === false ? 'failed' : 'completed',
-							input: start?.input,
-							output: json.data.result?.content ?? json.data.result,
-						});
-					}
-				} catch {
-					/* ignore non-JSON lines */
+			for (const json of parseJsonLines(output)) {
+				if (json.type === 'tool.execution_start' && json.data?.toolCallId) {
+					byCallId.set(json.data.toolCallId, {
+						name: json.data.toolName || 'unknown',
+						input: json.data.arguments,
+					});
+					executions.push({
+						name: json.data.toolName || 'unknown',
+						status: 'running',
+						input: json.data.arguments,
+					});
+				} else if (json.type === 'tool.execution_complete' && json.data?.toolCallId) {
+					const start = byCallId.get(json.data.toolCallId);
+					executions.push({
+						name: start?.name || 'unknown',
+						status: json.data.success === false ? 'failed' : 'completed',
+						input: start?.input,
+						output: json.data.result?.content ?? json.data.result,
+					});
 				}
 			}
 			return executions;
@@ -914,153 +498,30 @@ const PROVIDERS: ProviderConfig[] = [
 /**
  * Check if a provider CLI is available
  */
-async function isProviderAvailable(provider: ProviderConfig): Promise<boolean> {
-	try {
-		await execAsync(provider.checkCommand);
-		return true;
-	} catch {
-		return false;
-	}
+function isProviderAvailable(provider: ProviderConfig): Promise<boolean> {
+	return isCliAvailable(provider.checkCommand);
 }
 
 /**
  * Run a provider command and capture output
  * @param stdinContent - Optional content to write to stdin before closing (for stream-json mode)
  */
-function runProvider(
+async function runProvider(
 	provider: ProviderConfig,
 	args: string[],
 	cwd: string = TEST_CWD,
 	stdinContent?: string
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
-	return new Promise((resolve) => {
-		let stdout = '';
-		let stderr = '';
-
-		const proc = spawn(provider.command, args, {
-			cwd,
-			env: { ...process.env },
-			shell: false,
-			stdio: ['pipe', 'pipe', 'pipe'],
-		});
-
-		// If we have stdin content, write it and then close
-		if (stdinContent) {
-			proc.stdin?.write(stdinContent + '\n');
-		}
-		// Close stdin to signal EOF (prevents processes waiting for input)
-		proc.stdin?.end();
-
-		proc.stdout?.on('data', (data) => {
-			stdout += data.toString();
-		});
-
-		proc.stderr?.on('data', (data) => {
-			stderr += data.toString();
-		});
-
-		proc.on('close', (code) => {
-			resolve({
-				stdout,
-				stderr,
-				exitCode: code ?? 1,
-			});
-		});
-
-		proc.on('error', (err) => {
-			stderr += err.message;
-			resolve({
-				stdout,
-				stderr,
-				exitCode: 1,
-			});
-		});
-	});
-}
-
-/**
- * Run a provider command via SSH and capture output.
- * This mirrors the logic in process.ts IPC handler for SSH execution.
- *
- * @param provider - Provider config
- * @param sshConfig - SSH remote configuration
- * @param args - Provider arguments
- * @param cwd - Remote working directory (optional, defaults to ~ on remote)
- * @param stdinContent - Optional content to write to stdin
- */
-async function runProviderViaSsh(
-	provider: ProviderConfig,
-	sshConfig: SshRemoteConfig,
-	args: string[],
-	cwd?: string,
-	stdinContent?: string
-): Promise<{ stdout: string; stderr: string; exitCode: number }> {
-	// Build the SSH command using the same utility as the main codebase
-	const sshCommand = await buildSshCommand(sshConfig, {
-		command: provider.command,
-		args,
+	return spawnAndCapture(provider.command, args, {
 		cwd,
-	});
-
-	console.log(`🌐 SSH Command: ${sshCommand.command} ${sshCommand.args.join(' ')}`);
-
-	return new Promise((resolve) => {
-		let stdout = '';
-		let stderr = '';
-
-		const proc = spawn(sshCommand.command, sshCommand.args, {
-			cwd: TEST_CWD, // Local cwd doesn't matter for SSH
-			env: { ...process.env },
-			shell: false,
-			stdio: ['pipe', 'pipe', 'pipe'],
-		});
-
-		// If we have stdin content, write it and then close
-		if (stdinContent) {
-			proc.stdin?.write(stdinContent + '\n');
-		}
-		// Close stdin to signal EOF (prevents processes waiting for input)
-		proc.stdin?.end();
-
-		proc.stdout?.on('data', (data) => {
-			stdout += data.toString();
-		});
-
-		proc.stderr?.on('data', (data) => {
-			stderr += data.toString();
-		});
-
-		proc.on('close', (code) => {
-			resolve({
-				stdout,
-				stderr,
-				exitCode: code ?? 1,
-			});
-		});
-
-		proc.on('error', (err) => {
-			stderr += err.message;
-			resolve({
-				stdout,
-				stderr,
-				exitCode: 1,
-			});
-		});
+		stdinContent,
+		appendNewlineToStdin: true,
 	});
 }
 
 /**
  * Run a provider command via SSH using the stdin passthrough approach.
  * This mirrors the ACTUAL production code path in process.ts IPC handler.
- *
- * Production flow:
- * 1. buildSshCommandWithStdin() builds: ssh [opts] user@host /bin/bash
- * 2. Stdin receives: script (PATH, cd, env, exec <agent>) + optional prompt passthrough
- * 3. For stream-json agents with images: stdinInput is the stream-json message
- * 4. For file-based agents with images: base64 decode commands in script + imageArgs
- *
- * The legacy runProviderViaSsh() uses buildSshCommand() which wraps everything in
- * a single shell command argument. That approach is NOT used in production anymore.
  */
 async function runProviderViaSshStdin(
 	provider: ProviderConfig,
@@ -1089,7 +550,6 @@ async function runProviderViaSshStdin(
 
 	console.log(`🌐 SSH Stdin Command: ${sshCommand.command} ${sshCommand.args.join(' ')}`);
 	if (sshCommand.stdinScript) {
-		// Show script preview (truncate large base64 data)
 		const preview =
 			sshCommand.stdinScript.length > 500
 				? sshCommand.stdinScript.substring(0, 500) +
@@ -1098,47 +558,9 @@ async function runProviderViaSshStdin(
 		console.log(`📜 Stdin script preview:\n${preview}`);
 	}
 
-	return new Promise((resolve) => {
-		let stdout = '';
-		let stderr = '';
-
-		const proc = spawn(sshCommand.command, sshCommand.args, {
-			cwd: os.homedir(), // Match production: use local homedir for SSH
-			env: { ...process.env },
-			shell: false,
-			stdio: ['pipe', 'pipe', 'pipe'],
-		});
-
-		// Send the stdin script (contains bash setup + exec + optional prompt passthrough)
-		if (sshCommand.stdinScript) {
-			proc.stdin?.write(sshCommand.stdinScript);
-		}
-		proc.stdin?.end();
-
-		proc.stdout?.on('data', (data) => {
-			stdout += data.toString();
-		});
-
-		proc.stderr?.on('data', (data) => {
-			stderr += data.toString();
-		});
-
-		proc.on('close', (code) => {
-			resolve({
-				stdout,
-				stderr,
-				exitCode: code ?? 1,
-			});
-		});
-
-		proc.on('error', (err) => {
-			stderr += err.message;
-			resolve({
-				stdout,
-				stderr,
-				exitCode: 1,
-			});
-		});
+	return spawnAndCapture(sshCommand.command, sshCommand.args, {
+		cwd: os.homedir(), // Match production: use local homedir for SSH
+		stdinContent: sshCommand.stdinScript,
 	});
 }
 
@@ -1152,48 +574,19 @@ async function testSshConnection(
 		command: 'echo',
 		args: ['SSH_CONNECTION_OK'],
 	});
-
-	return new Promise((resolve) => {
-		let stdout = '';
-		let stderr = '';
-
-		const proc = spawn(sshCommand.command, sshCommand.args, {
-			env: { ...process.env },
-			shell: false,
-			stdio: ['pipe', 'pipe', 'pipe'],
-		});
-
-		proc.stdin?.end();
-
-		proc.stdout?.on('data', (data) => {
-			stdout += data.toString();
-		});
-
-		proc.stderr?.on('data', (data) => {
-			stderr += data.toString();
-		});
-
-		proc.on('close', (code) => {
-			if (code === 0 && stdout.includes('SSH_CONNECTION_OK')) {
-				resolve({ success: true });
-			} else {
-				resolve({
-					success: false,
-					error: stderr || stdout || `Exit code: ${code}`,
-				});
-			}
-		});
-
-		proc.on('error', (err) => {
-			resolve({ success: false, error: err.message });
-		});
-
-		// Timeout after 30 seconds
-		setTimeout(() => {
-			proc.kill();
-			resolve({ success: false, error: 'SSH connection timeout (30s)' });
-		}, 30_000);
+	const result = await spawnAndCapture(sshCommand.command, sshCommand.args, {
+		timeoutMs: 30_000,
 	});
+	if (result.timedOut) {
+		return { success: false, error: 'SSH connection timeout (30s)' };
+	}
+	if (result.exitCode === 0 && result.stdout.includes('SSH_CONNECTION_OK')) {
+		return { success: true };
+	}
+	return {
+		success: false,
+		error: result.stderr || result.stdout || `Exit code: ${result.exitCode}`,
+	};
 }
 
 /**
@@ -1255,35 +648,14 @@ async function isProviderAvailableViaSsh(
 	sshConfig: SshRemoteConfig
 ): Promise<boolean> {
 	try {
-		// Use 'which' or 'command -v' to check if the command exists
 		const sshCommand = await buildSshCommand(sshConfig, {
 			command: 'command',
 			args: ['-v', provider.command],
 		});
-
-		return new Promise((resolve) => {
-			const proc = spawn(sshCommand.command, sshCommand.args, {
-				env: { ...process.env },
-				shell: false,
-				stdio: ['pipe', 'pipe', 'pipe'],
-			});
-
-			proc.stdin?.end();
-
-			proc.on('close', (code) => {
-				resolve(code === 0);
-			});
-
-			proc.on('error', () => {
-				resolve(false);
-			});
-
-			// Timeout after 15 seconds
-			setTimeout(() => {
-				proc.kill();
-				resolve(false);
-			}, 15_000);
+		const result = await spawnAndCapture(sshCommand.command, sshCommand.args, {
+			timeoutMs: 15_000,
 		});
+		return !result.timedOut && result.exitCode === 0;
 	} catch {
 		return false;
 	}
@@ -1497,45 +869,35 @@ describe.skipIf(SKIP_INTEGRATION)('Provider Integration Tests', () => {
 						result: [] as string[], // Result messages
 					};
 
-					for (const line of result.stdout.split('\n')) {
-						try {
-							const json = JSON.parse(line);
-
-							// Claude Code events
-							if (json.type === 'assistant' && json.message?.content) {
-								const content = json.message.content;
-								if (Array.isArray(content)) {
-									for (const block of content) {
-										if (block.type === 'thinking' && block.thinking) {
-											events.thinking.push(block.thinking);
-										}
-										if (block.type === 'text' && block.text) {
-											events.textFinal.push(block.text);
-										}
-									}
+					for (const json of parseJsonLines(result.stdout)) {
+						// Claude Code events
+						if (json.type === 'assistant' && Array.isArray(json.message?.content)) {
+							for (const block of json.message.content) {
+								if (block.type === 'thinking' && block.thinking) {
+									events.thinking.push(block.thinking);
+								}
+								if (block.type === 'text' && block.text) {
+									events.textFinal.push(block.text);
 								}
 							}
-							if (json.type === 'result' && json.result) {
-								events.result.push(json.result);
-							}
+						}
+						if (json.type === 'result' && json.result) {
+							events.result.push(json.result);
+						}
 
-							// OpenCode events
-							if (json.type === 'text' && json.part?.text) {
-								events.textPartial.push(json.part.text);
-							}
-							if (json.type === 'step_finish' && json.part?.reason === 'stop') {
-								// OpenCode final - accumulated text becomes result
-								events.result.push('step_finish:stop');
-							}
+						// OpenCode events
+						if (json.type === 'text' && json.part?.text) {
+							events.textPartial.push(json.part.text);
+						}
+						if (json.type === 'step_finish' && json.part?.reason === 'stop') {
+							events.result.push('step_finish:stop');
+						}
 
-							// Codex events
-							if (json.type === 'item.completed' && json.item?.type === 'agent_message') {
-								if (json.item.text) {
-									events.textFinal.push(json.item.text);
-								}
+						// Codex events
+						if (json.type === 'item.completed' && json.item?.type === 'agent_message') {
+							if (json.item.text) {
+								events.textFinal.push(json.item.text);
 							}
-						} catch {
-							/* ignore non-JSON lines */
 						}
 					}
 
@@ -1769,88 +1131,64 @@ describe.skipIf(SKIP_INTEGRATION)('Provider Integration Tests', () => {
 
 				console.log(`\n⚠️  Testing error detection for ${provider.name}`);
 
-				// Test authentication errors
-				const authErrors = [
-					'Error: invalid api key provided',
-					'Authentication failed: unauthorized',
-					'Please run `claude login` to authenticate',
+				const sampleGroups: Array<[string, string, string[]]> = [
+					[
+						'Auth',
+						'auth_expired',
+						[
+							'Error: invalid api key provided',
+							'Authentication failed: unauthorized',
+							'Please run `claude login` to authenticate',
+						],
+					],
+					[
+						'Rate limit',
+						'rate_limited',
+						[
+							'Rate limit exceeded. Please wait.',
+							'Error 429: Too many requests',
+							'Quota exceeded for this billing period',
+						],
+					],
+					[
+						'Token',
+						'token_exhaustion',
+						[
+							'Context window exceeded: too many tokens',
+							'Maximum tokens reached for this model',
+							'Input is too large for context window',
+						],
+					],
+					[
+						'Network',
+						'network_error',
+						[
+							'ECONNREFUSED: connection refused',
+							'Request timed out after 30s',
+							'Network error: socket hang up',
+						],
+					],
 				];
 
-				let authMatches = 0;
-				for (const errLine of authErrors) {
-					const match = matchErrorPattern(patterns, errLine);
-					if (match?.type === 'auth_expired') {
-						authMatches++;
-						console.log(
-							`   ✓ Auth error detected: "${errLine.substring(0, 40)}..." → ${match.message}`
-						);
+				let totalMatches = 0;
+				for (const [label, expectedType, samples] of sampleGroups) {
+					let matched = 0;
+					for (const errLine of samples) {
+						const match = matchErrorPattern(patterns, errLine);
+						if (match?.type === expectedType) {
+							matched++;
+							console.log(
+								`   ✓ ${label} detected: "${errLine.substring(0, 40)}..." → ${match.message}`
+							);
+						}
 					}
+					console.log(`   📊 ${label} patterns: ${matched}/${samples.length} matched`);
+					totalMatches += matched;
 				}
-				console.log(`   📊 Auth patterns: ${authMatches}/${authErrors.length} matched`);
-
-				// Test rate limit errors
-				const rateLimitErrors = [
-					'Rate limit exceeded. Please wait.',
-					'Error 429: Too many requests',
-					'Quota exceeded for this billing period',
-				];
-
-				let rateMatches = 0;
-				for (const errLine of rateLimitErrors) {
-					const match = matchErrorPattern(patterns, errLine);
-					if (match?.type === 'rate_limited') {
-						rateMatches++;
-						console.log(
-							`   ✓ Rate limit detected: "${errLine.substring(0, 40)}..." → ${match.message}`
-						);
-					}
-				}
-				console.log(`   📊 Rate limit patterns: ${rateMatches}/${rateLimitErrors.length} matched`);
-
-				// Test token/context errors
-				const tokenErrors = [
-					'Context window exceeded: too many tokens',
-					'Maximum tokens reached for this model',
-					'Input is too large for context window',
-				];
-
-				let tokenMatches = 0;
-				for (const errLine of tokenErrors) {
-					const match = matchErrorPattern(patterns, errLine);
-					if (match?.type === 'token_exhaustion') {
-						tokenMatches++;
-						console.log(
-							`   ✓ Token exhaustion detected: "${errLine.substring(0, 40)}..." → ${match.message}`
-						);
-					}
-				}
-				console.log(`   📊 Token patterns: ${tokenMatches}/${tokenErrors.length} matched`);
-
-				// Test network errors
-				const networkErrors = [
-					'ECONNREFUSED: connection refused',
-					'Request timed out after 30s',
-					'Network error: socket hang up',
-				];
-
-				let networkMatches = 0;
-				for (const errLine of networkErrors) {
-					const match = matchErrorPattern(patterns, errLine);
-					if (match?.type === 'network_error') {
-						networkMatches++;
-						console.log(
-							`   ✓ Network error detected: "${errLine.substring(0, 40)}..." → ${match.message}`
-						);
-					}
-				}
-				console.log(`   📊 Network patterns: ${networkMatches}/${networkErrors.length} matched`);
 
 				// Verify error patterns exist for this agent
 				const hasPatterns = Object.keys(patterns).length > 0;
 				expect(hasPatterns, `${provider.name} should have registered error patterns`).toBe(true);
-
-				// At least some patterns should match for common error types
-				const totalMatches = authMatches + rateMatches + tokenMatches + networkMatches;
 				console.log(`   📊 Total pattern matches: ${totalMatches}`);
 
 				// Each agent should recognize at least some error patterns
@@ -2332,35 +1670,7 @@ describe.skipIf(SKIP_SSH_INTEGRATION)('SSH Provider Integration Tests', () => {
 				command: 'pwd',
 				args: [],
 			});
-
-			const result = await new Promise<{ stdout: string; stderr: string; exitCode: number }>(
-				(resolve) => {
-					let stdout = '';
-					let stderr = '';
-
-					const proc = spawn(sshCommand.command, sshCommand.args, {
-						env: { ...process.env },
-						shell: false,
-						stdio: ['pipe', 'pipe', 'pipe'],
-					});
-
-					proc.stdin?.end();
-					proc.stdout?.on('data', (data) => {
-						stdout += data.toString();
-					});
-					proc.stderr?.on('data', (data) => {
-						stderr += data.toString();
-					});
-
-					proc.on('close', (code) => {
-						resolve({ stdout, stderr, exitCode: code ?? 1 });
-					});
-
-					proc.on('error', (err) => {
-						resolve({ stdout, stderr: err.message, exitCode: 1 });
-					});
-				}
-			);
+			const result = await spawnAndCapture(sshCommand.command, sshCommand.args);
 
 			console.log(`📤 pwd result: ${result.stdout.trim()}`);
 			expect(result.exitCode, 'pwd command should succeed').toBe(0);
@@ -2389,18 +1699,23 @@ describe.skipIf(SKIP_SSH_INTEGRATION)('SSH Provider Integration Tests', () => {
 				}
 			});
 
+			const ensureRemoteReady = (): SshRemoteConfig | null => {
+				if (!sshConfig || !sshConnectionOk) {
+					console.log('Skipping: SSH not configured or connection failed');
+					return null;
+				}
+				if (!providerAvailableRemote) {
+					console.log(`Skipping: ${provider.name} not available on remote`);
+					return null;
+				}
+				return sshConfig;
+			};
+
 			it(
 				'should send initial message via SSH and receive response',
 				async () => {
-					if (!sshConfig || !sshConnectionOk) {
-						console.log('Skipping: SSH not configured or connection failed');
-						return;
-					}
-
-					if (!providerAvailableRemote) {
-						console.log(`Skipping: ${provider.name} not available on remote`);
-						return;
-					}
+					const activeSsh = ensureRemoteReady();
+					if (!activeSsh) return;
 
 					const prompt = 'Say "hello SSH" and nothing else. Be extremely brief.';
 					const args = provider.buildSshArgs();
@@ -2408,7 +1723,7 @@ describe.skipIf(SKIP_SSH_INTEGRATION)('SSH Provider Integration Tests', () => {
 					console.log(`\n🌐 Running ${provider.name} via SSH (stdin passthrough)`);
 					console.log(`📤 Args: ${args.join(' ')}`);
 
-					const result = await runProviderViaSshStdin(provider, sshConfig, args, {
+					const result = await runProviderViaSshStdin(provider, activeSsh, args, {
 						stdinInput: prompt,
 					});
 
@@ -2422,7 +1737,7 @@ describe.skipIf(SKIP_SSH_INTEGRATION)('SSH Provider Integration Tests', () => {
 					// This happens with Codex which passes -C <local_path> that doesn't exist on remote
 					if (hasRemotePathError(result.stdout, result.stderr)) {
 						console.log(
-							`⚠️  Path/environment error on remote - local working directory may not exist on ${sshConfig!.host}`
+							`⚠️  Path/environment error on remote - local working directory may not exist on ${activeSsh.host}`
 						);
 						console.log(
 							`   SSH communication is working correctly - the remote environment differs from local.`
@@ -2441,7 +1756,7 @@ describe.skipIf(SKIP_SSH_INTEGRATION)('SSH Provider Integration Tests', () => {
 					// Check for auth errors on remote (token expired, not authenticated)
 					if (hasRemoteAuthError(result.stdout)) {
 						console.log(
-							`⚠️  Authentication error on remote - agent needs re-authentication on ${sshConfig!.host}`
+							`⚠️  Authentication error on remote - agent needs re-authentication on ${activeSsh.host}`
 						);
 						console.log(`   This is expected if the remote machine's agent token has expired.`);
 						console.log(
@@ -2469,15 +1784,8 @@ describe.skipIf(SKIP_SSH_INTEGRATION)('SSH Provider Integration Tests', () => {
 			it(
 				'should handle prompts with special characters via SSH',
 				async () => {
-					if (!sshConfig || !sshConnectionOk) {
-						console.log('Skipping: SSH not configured or connection failed');
-						return;
-					}
-
-					if (!providerAvailableRemote) {
-						console.log(`Skipping: ${provider.name} not available on remote`);
-						return;
-					}
+					const activeSsh = ensureRemoteReady();
+					if (!activeSsh) return;
 
 					// Test with special characters that need proper escaping for SSH
 					// With stdin passthrough, these are safe from shell interpretation
@@ -2489,7 +1797,7 @@ describe.skipIf(SKIP_SSH_INTEGRATION)('SSH Provider Integration Tests', () => {
 						`\n🌐 Testing special characters via SSH for ${provider.name} (stdin passthrough)`
 					);
 
-					const result = await runProviderViaSshStdin(provider, sshConfig, args, {
+					const result = await runProviderViaSshStdin(provider, activeSsh, args, {
 						stdinInput: prompt,
 					});
 
@@ -2534,15 +1842,8 @@ describe.skipIf(SKIP_SSH_INTEGRATION)('SSH Provider Integration Tests', () => {
 			it(
 				'should work with multi-line prompts via SSH',
 				async () => {
-					if (!sshConfig || !sshConnectionOk) {
-						console.log('Skipping: SSH not configured or connection failed');
-						return;
-					}
-
-					if (!providerAvailableRemote) {
-						console.log(`Skipping: ${provider.name} not available on remote`);
-						return;
-					}
+					const activeSsh = ensureRemoteReady();
+					if (!activeSsh) return;
 
 					// Test with a multi-line prompt
 					// Stdin passthrough handles multi-line prompts natively
@@ -2556,7 +1857,7 @@ Reply with just the two numbers separated by a comma.`;
 						`\n🌐 Testing multi-line prompt via SSH for ${provider.name} (stdin passthrough)`
 					);
 
-					const result = await runProviderViaSshStdin(provider, sshConfig, args, {
+					const result = await runProviderViaSshStdin(provider, activeSsh, args, {
 						stdinInput: prompt,
 					});
 
@@ -2599,15 +1900,8 @@ Reply with just the two numbers separated by a comma.`;
 			it(
 				'should parse session ID correctly from SSH output',
 				async () => {
-					if (!sshConfig || !sshConnectionOk) {
-						console.log('Skipping: SSH not configured or connection failed');
-						return;
-					}
-
-					if (!providerAvailableRemote) {
-						console.log(`Skipping: ${provider.name} not available on remote`);
-						return;
-					}
+					const activeSsh = ensureRemoteReady();
+					if (!activeSsh) return;
 
 					const prompt = 'Say "test" briefly.';
 					const args = provider.buildSshArgs();
@@ -2616,7 +1910,7 @@ Reply with just the two numbers separated by a comma.`;
 						`\n🌐 Testing session ID parsing for ${provider.name} via SSH (stdin passthrough)`
 					);
 
-					const result = await runProviderViaSshStdin(provider, sshConfig, args, {
+					const result = await runProviderViaSshStdin(provider, activeSsh, args, {
 						stdinInput: prompt,
 					});
 
@@ -2650,15 +1944,8 @@ Reply with just the two numbers separated by a comma.`;
 			it(
 				'should resume session via SSH',
 				async () => {
-					if (!sshConfig || !sshConnectionOk) {
-						console.log('Skipping: SSH not configured or connection failed');
-						return;
-					}
-
-					if (!providerAvailableRemote) {
-						console.log(`Skipping: ${provider.name} not available on remote`);
-						return;
-					}
+					const activeSsh = ensureRemoteReady();
+					if (!activeSsh) return;
 
 					// First, send initial message to get session ID
 					const initialPrompt = 'Remember the word "BANANA". Say only "Got it."';
@@ -2669,14 +1956,14 @@ Reply with just the two numbers separated by a comma.`;
 					);
 					console.log(`📤 Initial message...`);
 
-					const initialResult = await runProviderViaSshStdin(provider, sshConfig, initialArgs, {
+					const initialResult = await runProviderViaSshStdin(provider, activeSsh, initialArgs, {
 						stdinInput: initialPrompt,
 					});
 
 					// Check for path errors on remote (e.g., Codex -C flag with local path)
 					if (hasRemotePathError(initialResult.stdout, initialResult.stderr)) {
 						console.log(
-							`⚠️  Path error on remote - local working directory may not exist on ${sshConfig!.host}`
+							`⚠️  Path error on remote - local working directory may not exist on ${activeSsh.host}`
 						);
 						console.log(
 							`   SSH communication is working correctly - the path needs to exist on remote.`
@@ -2709,7 +1996,7 @@ Reply with just the two numbers separated by a comma.`;
 
 					console.log(`🔄 Resume message (stdin passthrough)...`);
 
-					const resumeResult = await runProviderViaSshStdin(provider, sshConfig, resumeArgs, {
+					const resumeResult = await runProviderViaSshStdin(provider, activeSsh, resumeArgs, {
 						stdinInput: followUpPrompt,
 					});
 
@@ -2737,28 +2024,8 @@ Reply with just the two numbers separated by a comma.`;
 			it(
 				'should process image and identify text content via SSH',
 				async () => {
-					// This test mirrors the PRODUCTION code path in process.ts IPC handler for SSH + images:
-					//
-					// 1. Stream-json agents (Claude Code):
-					//    - buildStreamJsonMessage(prompt, images) creates JSON with embedded base64
-					//    - Sent as stdinInput to buildSshCommandWithStdin
-					//    - Args include --input-format stream-json
-					//
-					// 2. File-based agents (Codex -i, OpenCode -f):
-					//    - Base64 data URLs passed as `images` param to buildSshCommandWithStdin
-					//    - SSH script decodes them into remote temp files via heredoc + base64 -d
-					//    - imageArgs function generates CLI flags for each temp file
-					//    - No scp needed - images travel through the SSH script itself
-
-					if (!sshConfig || !sshConnectionOk) {
-						console.log('Skipping: SSH not configured or connection failed');
-						return;
-					}
-
-					if (!providerAvailableRemote) {
-						console.log(`Skipping: ${provider.name} not available on remote`);
-						return;
-					}
+					const activeSsh = ensureRemoteReady();
+					if (!activeSsh) return;
 
 					const capabilities = getAgentCapabilities(provider.agentId);
 					if (!capabilities.supportsImageInput) {
@@ -2790,18 +2057,16 @@ Reply with just the two numbers separated by a comma.`;
 
 					if (capabilities.supportsStreamJsonInput) {
 						// Stream-json agent (Claude Code): embed images in stream-json stdin message
-						// This mirrors process.ts: buildStreamJsonMessage(prompt, images)
 						const stdinInput = buildStreamJsonMessage(prompt, [dataUrl]) + '\n';
 						const args = provider.buildSshArgs({ images: [dataUrl] });
 
 						console.log(`🚀 Running via SSH (stream-json): ${provider.command} ${args.join(' ')}`);
 
-						result = await runProviderViaSshStdin(provider, sshConfig, args, {
+						result = await runProviderViaSshStdin(provider, activeSsh, args, {
 							stdinInput,
 						});
 					} else {
 						// File-based agent (Codex/OpenCode): decode images on remote via SSH script
-						// This mirrors process.ts: pass images + imageArgs to buildSshCommandWithStdin
 						const agentDef = getAgentDefinition(provider.agentId);
 						if (!agentDef?.imageArgs) {
 							console.log(`⚠️  ${provider.name} has no imageArgs in agent definition, skipping`);
@@ -2815,7 +2080,7 @@ Reply with just the two numbers separated by a comma.`;
 						);
 						console.log(`📦 Images decoded on remote via heredoc + base64 -d in SSH script`);
 
-						result = await runProviderViaSshStdin(provider, sshConfig, args, {
+						result = await runProviderViaSshStdin(provider, activeSsh, args, {
 							stdinInput: prompt,
 							images: [dataUrl],
 							imageArgs: agentDef.imageArgs,
@@ -2831,7 +2096,7 @@ Reply with just the two numbers separated by a comma.`;
 					// Check for auth errors on remote
 					if (hasRemoteAuthError(result.stdout)) {
 						console.log(
-							`⚠️  Authentication error on remote - agent needs re-authentication on ${sshConfig!.host}`
+							`⚠️  Authentication error on remote - agent needs re-authentication on ${activeSsh.host}`
 						);
 						console.log(
 							`   SSH communication is working correctly - the error is from the remote agent.`
@@ -2842,7 +2107,7 @@ Reply with just the two numbers separated by a comma.`;
 					// Check for model/provider config errors on remote
 					if (hasRemoteConfigError(result.stdout)) {
 						console.log(
-							`⚠️  Model/provider configuration error on remote - vision model may not be available on ${sshConfig!.host}`
+							`⚠️  Model/provider configuration error on remote - vision model may not be available on ${activeSsh.host}`
 						);
 						console.log(
 							`   SSH communication is working correctly - the agent config needs attention.`

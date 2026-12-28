@@ -41,10 +41,15 @@ import {
 	ensureUsageProbeDir,
 } from './claude-usage-sampler';
 import { getMaestroPBinPath } from './claude-usage-startup';
-import type {
-	ClaudeTuiCanaryResult,
-	ClaudeTuiCanaryRunOutcome,
+import {
+	canaryTurnArgs,
+	interpretCanaryOutput,
+	type ClaudeTuiCanaryResult,
+	type ClaudeTuiCanaryRunOutcome,
 } from '../../shared/claudeTuiCanary';
+
+export { interpretCanaryOutput };
+import { parseClaudeVersion } from '../../shared/harness-rules/resolve';
 
 const execFileAsync = promisify(execFile);
 const LOG_CONTEXT = '[ClaudeTuiCanary]';
@@ -61,11 +66,6 @@ const MAX_BUFFER_BYTES = 4 * 1024 * 1024;
 /** Second folder the canary grants with `--add-dir`, never trusted on its own. */
 const CANARY_EXTRA_DIR_NAME = 'maestro-claude-canary-extra';
 
-// Same flags Maestro passes when it spawns a TUI-mode Claude agent, plus an
-// extra-directory grant: the shape that broke on 2026-11-17.
-const CANARY_PROMPT = 'Reply with exactly the word ok and nothing else.';
-const CANARY_MODEL = 'haiku';
-
 interface CanaryStoreData {
 	last?: ClaudeTuiCanaryResult;
 }
@@ -76,12 +76,6 @@ function getStore(): Store<CanaryStoreData> {
 	return store;
 }
 
-/** The `x.y.z` in `claude --version` output ("2.1.326 (Claude Code)"). */
-export function parseClaudeVersion(output: string): string | null {
-	const match = /(\d+\.\d+\.\d+(?:[-+][\w.]+)?)/.exec(output);
-	return match ? match[1] : null;
-}
-
 /** Whether a check is due: never checked, or Claude Code or Maestro changed since. */
 export function isCanaryDue(
 	last: ClaudeTuiCanaryResult | undefined,
@@ -90,43 +84,6 @@ export function isCanaryDue(
 ): boolean {
 	if (!last) return true;
 	return last.claudeVersion !== claudeVersion || last.maestroVersion !== maestroVersion;
-}
-
-/**
- * What a canary turn's stdout says: the maestro-p result envelope's verdict,
- * its error code, and the screen it attached. A run with no envelope failed
- * before maestro-p could report (a crash, a kill at the timeout).
- */
-export function interpretCanaryOutput(
-	stdout: string,
-	exitCode: number | null
-): Pick<ClaudeTuiCanaryResult, 'ok' | 'error' | 'screen' | 'exitCode'> {
-	let envelope: Record<string, unknown> | null = null;
-	for (const line of stdout.split('\n').reverse()) {
-		const trimmed = line.trim();
-		if (!trimmed.startsWith('{')) continue;
-		try {
-			const parsed = JSON.parse(trimmed) as Record<string, unknown>;
-			if (parsed?.type === 'result') {
-				envelope = parsed;
-				break;
-			}
-		} catch {
-			// Not JSON: keep looking further up.
-		}
-	}
-	if (!envelope) {
-		return { ok: false, error: 'no_result', exitCode };
-	}
-	const failed = envelope.is_error === true || (exitCode !== null && exitCode !== 0);
-	const screen = typeof envelope.last_screen === 'string' ? envelope.last_screen : undefined;
-	if (!failed) return { ok: true, exitCode };
-	return {
-		ok: false,
-		error: typeof envelope.error === 'string' ? envelope.error : 'failed',
-		exitCode,
-		...(screen ? { screen } : {}),
-	};
 }
 
 /**
@@ -145,7 +102,8 @@ function pickCanaryAccount(): string | null {
 	return best?.key ?? null;
 }
 
-async function readClaudeVersion(claudeBin: string): Promise<string | null> {
+/** `claude --version` of `claudeBin`, or null when it cannot be read. */
+export async function readClaudeVersion(claudeBin: string): Promise<string | null> {
 	try {
 		const { stdout } = await execFileAsync(claudeBin, ['--version'], {
 			encoding: 'utf8',
@@ -168,6 +126,8 @@ export interface ClaudeTuiCanaryDeps {
 		color: 'red' | 'green';
 		dismissible: boolean;
 	}) => void;
+	/** A run failed: a new Claude Code dialog may explain it (harness rules check for a fix). */
+	onFailure?: () => void;
 	now?: () => number;
 }
 
@@ -245,20 +205,7 @@ export class ClaudeTuiCanary {
 		});
 		const startedAt = (this.deps.now ?? Date.now)();
 		const env = buildMaestroPProbeEnv({ MAESTRO_CLAUDE_BIN: claudeBin }, configDir);
-		const args = [
-			maestroPBin,
-			'--print',
-			'--verbose',
-			'--output-format',
-			'stream-json',
-			'--dangerously-skip-permissions',
-			'--add-dir',
-			extraDir,
-			'--model',
-			CANARY_MODEL,
-			'-p',
-			CANARY_PROMPT,
-		];
+		const args = [maestroPBin, ...canaryTurnArgs(extraDir)];
 		let stdout = '';
 		let exitCode: number | null = 0;
 		try {
@@ -286,6 +233,7 @@ export class ClaudeTuiCanary {
 		const previous = last;
 		getStore().set('last', result);
 		this.report(result, previous);
+		if (!result.ok) this.deps.onFailure?.();
 		return { ran: true, result };
 	}
 

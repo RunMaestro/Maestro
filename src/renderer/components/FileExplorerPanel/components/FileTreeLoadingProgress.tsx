@@ -1,5 +1,6 @@
 import { Spinner } from '../../ui/Spinner';
 import type { Theme } from '../../../types';
+import { getBasename } from '../../../../shared/formatters';
 
 interface FileTreeLoadingProgressProps {
 	theme: Theme;
@@ -18,15 +19,15 @@ export function FileTreeLoadingProgress({
 	onCancel,
 }: FileTreeLoadingProgressProps) {
 	const currentFolder = progress?.currentDirectory
-		? progress.currentDirectory.split('/').pop() || progress.currentDirectory
+		? getBasename(progress.currentDirectory) || progress.currentDirectory
 		: '';
 
 	return (
-		<div className="flex flex-col items-center justify-center gap-3 py-8">
+		<div data-file-tree-loading className="flex flex-col items-center justify-center gap-3 py-8">
 			<Spinner size={24} color={theme.colors.accent} />
 
 			<div className="text-center">
-				<div className="text-xs" style={{ color: theme.colors.textMain }}>
+				<div className="text-xs" role="status" style={{ color: theme.colors.textMain }}>
 					Loading files...
 				</div>
 

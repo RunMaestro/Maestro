@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
 	describeSelectionChange,
+	liveTabBinding,
 	requiresNativeOwnership,
 	resumeSelectionKey,
 } from '../../../renderer/services/resumableSession';
@@ -60,5 +61,26 @@ describe('requiresNativeOwnership', () => {
 		expect(requiresNativeOwnership('grok', undefined)).toBe(true);
 		expect(requiresNativeOwnership('claude-code', undefined)).toBe(false);
 		expect(requiresNativeOwnership('claude-code', null)).toBe(true);
+	});
+});
+
+describe('liveTabBinding', () => {
+	const unknown = { version: 1, state: 'unknown', reason: 'unobserved' } as const;
+	const bound = {
+		version: 1,
+		state: 'bound',
+		provider: 'claude-code',
+		nativeSessionId: 'conv-1',
+		accountRef: 'account-a',
+		host: { kind: 'local', identity: 'machine' },
+		cwd: '/project',
+	} as const;
+
+	it('drops an unknown record for every provider but Grok and keeps a bound one', () => {
+		const claude = { toolType: 'claude-code' as const };
+		expect(liveTabBinding(claude, { nativeSessionBinding: unknown })).toBeUndefined();
+		expect(liveTabBinding(claude, { nativeSessionBinding: bound })).toBe(bound);
+		expect(liveTabBinding({ toolType: 'grok' }, { nativeSessionBinding: unknown })).toBe(unknown);
+		expect(liveTabBinding(claude, undefined)).toBeUndefined();
 	});
 });

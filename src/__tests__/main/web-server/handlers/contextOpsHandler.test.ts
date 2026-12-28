@@ -6,10 +6,6 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 vi.mock('../../../../main/plugins/plugin-manager-singleton', () => ({
 	getPluginManager: () => null,
 	getActivePluginManager: () => null,
@@ -17,27 +13,12 @@ vi.mock('../../../../main/plugins/plugin-manager-singleton', () => ({
 }));
 import { WebSocketMessageHandler } from '../../../../main/web-server/handlers/messageHandlers';
 import type { WebClient } from '../../../../main/web-server/handlers/messageHandlers';
-import WebSocket from 'ws';
 import {
 	buildTabContextOpMessage,
 	normalizeTabContextOpResult,
 	parseTabContextOpMessage,
 } from '../../../../shared/tabContextOps';
-function createMockClient(): WebClient {
-	return {
-		socket: { readyState: WebSocket.OPEN, send: vi.fn() } as unknown as WebClient['socket'],
-		id: 'client-1',
-		connectedAt: 0,
-	};
-}
-
-function lastResponse(client: WebClient): Record<string, unknown> {
-	const calls = (client.socket.send as ReturnType<typeof vi.fn>).mock.calls;
-	return JSON.parse(calls[calls.length - 1][0] as string);
-}
-
-/** Flush the promise chain the handler's `.then(...)` reply rides on. */
-const flush = () => new Promise((resolve) => setImmediate(resolve));
+import { createMockClient, lastResponse, flush } from './handlerTestUtils';
 
 describe('context operation handlers', () => {
 	let handler: WebSocketMessageHandler;
@@ -101,6 +82,31 @@ describe('context operation handlers', () => {
 		expect(lastResponse(client)).toMatchObject({
 			type: 'merge_context_result',
 			requestId: 'req-2',
+		});
+	});
+
+	it('forwards a merge into a new agent and replies with its id', async () => {
+		tabContextOp.mockResolvedValueOnce({ success: true, newAgentId: 'merged', newTabId: 't' });
+		handler.handleMessage(client, {
+			type: 'merge_context',
+			requestId: 'req-9',
+			sourceSessionId: 'source-1',
+			targetSessionId: 'target-1',
+			newAgent: true,
+		});
+		await flush();
+
+		expect(tabContextOp).toHaveBeenCalledWith({
+			op: 'merge',
+			sessionId: 'source-1',
+			targetSessionId: 'target-1',
+			newAgent: true,
+		});
+		expect(lastResponse(client)).toMatchObject({
+			type: 'merge_context_result',
+			requestId: 'req-9',
+			newAgentId: 'merged',
+			newTabId: 't',
 		});
 	});
 
@@ -240,6 +246,7 @@ describe('tabContextOps wire helpers', () => {
 			tabId: 't',
 			targetSessionId: 'b',
 			targetTabId: 'u',
+			newAgent: true,
 			background: true,
 		};
 		const parsed = parseTabContextOpMessage('merge', buildTabContextOpMessage(request));
@@ -258,6 +265,26 @@ describe('tabContextOps wire helpers', () => {
 		expect(parsed).toEqual({ ok: true, request: { op: 'compact', sessionId: 'a' } });
 	});
 
+	it('reads newAgent as a literal true, and only on a merge', () => {
+		const ids = { sourceSessionId: 'a', targetSessionId: 'b' };
+		expect(parseTabContextOpMessage('merge', { ...ids, newAgent: 'yes' })).toEqual({
+			ok: true,
+			request: { op: 'merge', sessionId: 'a', targetSessionId: 'b' },
+		});
+		expect(parseTabContextOpMessage('transfer', { ...ids, newAgent: true })).toEqual({
+			ok: true,
+			request: { op: 'transfer', sessionId: 'a', targetSessionId: 'b' },
+		});
+		expect(
+			buildTabContextOpMessage({
+				op: 'transfer',
+				sessionId: 'a',
+				targetSessionId: 'b',
+				newAgent: true,
+			})
+		).not.toHaveProperty('newAgent');
+	});
+
 	it('normalizes a reply that crossed the IPC boundary', () => {
 		expect(normalizeTabContextOpResult(null)).toEqual({
 			success: false,
@@ -271,12 +298,19 @@ describe('tabContextOps wire helpers', () => {
 			normalizeTabContextOpResult({
 				success: true,
 				newTabId: 'n',
+				newAgentId: 'm',
 				queued: true,
 				staged: 'yes',
 				reductionPercent: 42,
 				extra: 'dropped',
 			})
-		).toEqual({ success: true, newTabId: 'n', queued: true, reductionPercent: 42 });
+		).toEqual({
+			success: true,
+			newTabId: 'n',
+			newAgentId: 'm',
+			queued: true,
+			reductionPercent: 42,
+		});
 		expect(normalizeTabContextOpResult({ success: false, timedOut: true, error: 'slow' })).toEqual({
 			success: false,
 			timedOut: true,

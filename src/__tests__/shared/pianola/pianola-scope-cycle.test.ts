@@ -1,7 +1,12 @@
 /** Scope lifecycle contracts through the real watcher and filesystem checkpoint store.
  * Delivery and desktop snapshots are controlled; no live agent receives a message. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-vi.mock('fs', async (importOriginal) => ({ ...(await importOriginal<typeof import('fs')>()) }));
+// Stub fsyncSync to avoid 1,000+ NTFS FlushFileBuffers stalls during cycle loops;
+// fsync failure semantics remain tested via vi.spyOn(fs, 'fsyncSync').mockImplementationOnce.
+vi.mock('fs', async (importOriginal) => ({
+	...(await importOriginal<typeof import('fs')>()),
+	fsyncSync: vi.fn(),
+}));
 import * as fs from 'fs';
 import * as path from 'path';
 import { spawnSync, spawn } from 'child_process';

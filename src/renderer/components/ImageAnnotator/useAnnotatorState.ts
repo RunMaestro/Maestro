@@ -62,6 +62,13 @@ export interface ShapeStyle {
 
 export type ShapeKind = 'rect' | 'ellipse' | 'arrow';
 
+/** Shape tools that draw either filled or as a border. Arrows have no fill mode. */
+export type FillableShapeTool = 'rect' | 'ellipse';
+
+export function isFillableShapeTool(tool: AnnotatorTool): tool is FillableShapeTool {
+	return tool === 'rect' || tool === 'ellipse';
+}
+
 /**
  * A shape is fully described by two image-space anchor points plus a kind.
  * For rect/ellipse, p1 and p2 are opposite corners of the bounding box (any
@@ -148,6 +155,19 @@ export interface UseAnnotatorStateReturn {
 	selectedTextId: string | null;
 	tool: AnnotatorTool;
 	setTool: (tool: AnnotatorTool) => void;
+	/**
+	 * Whether new squares and circles draw filled. False (border only) by
+	 * default, so a fresh shape never hides what it marks.
+	 */
+	shapeFilled: boolean;
+	/**
+	 * What a tool button or tool hotkey does. Picks `tool`, unless it is a
+	 * fillable shape tool that is already active: then it toggles between
+	 * filled and border instead. The toggle also flips the selected shape (the
+	 * one just drawn is selected), so a second press restyles what the user is
+	 * looking at as well as the shapes still to come.
+	 */
+	activateTool: (tool: AnnotatorTool) => void;
 	view: AnnotatorView;
 	setView: (view: AnnotatorView | ((prev: AnnotatorView) => AnnotatorView)) => void;
 	beginStroke: (point: StrokePoint) => void;
@@ -188,6 +208,7 @@ export function useAnnotatorState(initialImage: string): UseAnnotatorStateReturn
 	const [editingTextId, setEditingTextId] = useState<string | null>(null);
 	const [selectedTextId, setSelectedTextId] = useState<string | null>(null);
 	const [tool, setToolInternal] = useState<AnnotatorTool>('pen');
+	const [shapeFilled, setShapeFilled] = useState(false);
 	const [view, setView] = useState<AnnotatorView>(INITIAL_VIEW);
 	// History is read-only inside `undo` via the setter callback, never as a
 	// dependency of any other render path - so we drop the value half of the
@@ -300,6 +321,24 @@ export function useAnnotatorState(initialImage: string): UseAnnotatorStateReturn
 	const selectShape = useCallback((id: string | null) => {
 		setSelectedShapeId(id);
 	}, []);
+
+	const activateTool = useCallback(
+		(next: AnnotatorTool) => {
+			if (next !== tool || !isFillableShapeTool(next)) {
+				setTool(next);
+				return;
+			}
+			const selected = selectedShapeId ? shapes.find((s) => s.id === selectedShapeId) : undefined;
+			if (selected && selected.kind !== 'arrow') {
+				const filled = !selected.style.filled;
+				updateShape(selected.id, { style: { ...selected.style, filled } });
+				setShapeFilled(filled);
+				return;
+			}
+			setShapeFilled((prev) => !prev);
+		},
+		[tool, setTool, selectedShapeId, shapes, updateShape]
+	);
 
 	// Create a fresh text box and immediately open it for editing. Returns the
 	// new id so the caller (canvas) can focus the textarea on next paint.
@@ -474,6 +513,8 @@ export function useAnnotatorState(initialImage: string): UseAnnotatorStateReturn
 		selectedTextId,
 		tool,
 		setTool,
+		shapeFilled,
+		activateTool,
 		view,
 		setView,
 		beginStroke,

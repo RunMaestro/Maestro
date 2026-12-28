@@ -13,12 +13,14 @@
  *   node scripts/release.mjs kickoff   --scope main|rc|all [--dry-run]
  *                                              [--main-agent <id>] [--rc-agent <id>] [--site-agent <id>]
  *                                              [--supervisor <agent>] [--no-supervise]
+ *   node scripts/release.mjs queued    [--cancel]
  *   node scripts/release.mjs finish    [--chat <id|name>] [--tag <tag>]... [--wait-min <n>] [--no-nudge]
  *   node scripts/release.mjs draft     --tag <tag> [--show] [--create] [--title <t>] [--notes-file <f>]
  *   node scripts/release.mjs tag       --branch main|rc [--sha <sha>] [--wait-min <n>]
  *   node scripts/release.mjs watch     --tag <tag> [--max-min <n>] [--notes-file <approved>]
  *   node scripts/release.mjs verify    --tag <tag> [--repair] [--notes-file <approved>]
  *   node scripts/release.mjs bump      --branch main|rc [--dry-run]
+ *   node scripts/release.mjs jump      --branch main|rc [--dry-run]
  *
  * Exit codes:
  *   0  done / everything checks out
@@ -45,6 +47,10 @@
  *   verified, every branch bumped past it, the X post live. Then it archives
  *   the chat and cancels its own schedule. On 2026-10-20 a moderator stalled
  *   an hour waiting for a "go" nobody needed to give, and nothing noticed.
+ * - A release never races the branch cascade. `kickoff` with a cascade running,
+ *   or with main commits missing from rc, parks the release and makes sure a
+ *   cascade runs; that cascade starts it when every branch is in step. `tag`
+ *   waits for a running cascade too. On 2026-12-26 the two ran side by side.
  * - The bump is built with git plumbing (temporary index, commit-tree), so it
  *   never touches a working tree. The shared checkout usually has other agents'
  *   uncommitted work in it and must stay on main.
@@ -55,11 +61,28 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runningCascadePid } from './lib/cascade-lock.mjs';
+import { agentsIn } from './lib/checkout-agents.mjs';
 import {
 	WINDOWS_SIGNATURE_ASSET,
+	macUpdaterManifestProblem,
 	truncatedAssetNames,
 	windowsSignatureProblem,
 } from './lib/release-assets.mjs';
+import {
+	cascadeReason,
+	queueRelease,
+	readQueuedRelease,
+	takeQueuedRelease,
+} from './lib/release-queue.mjs';
+import {
+	channelMismatch,
+	findLineJumps,
+	isRcVersion,
+	nextVersion,
+	parseVersion,
+	rcBehindMainProblem,
+} from './lib/release-versions.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPO = process.env.MAESTRO_RELEASE_REPO || 'RunMaestro/Maestro';
@@ -176,29 +199,7 @@ function scopeBranches(opts) {
 	misuse('--scope must be main, rc, or all');
 }
 
-const isRcTag = (tag) => /-rc$/i.test(tag);
-
-/**
- * Why `version` cannot ship from `branch`, or null when it can. From 1.0 on the
- * minor's parity names the line: main is X.EVEN.z, rc is X.ODD.z-RC. Before 1.0
- * it was the other way round (0.17.x stable, 0.18.x-RC), so the parity rule only
- * applies from major 1 up; the -RC suffix rule applies to every version.
- */
-function channelMismatch(branch, version) {
-	const rc = isRcTag(version);
-	if ((branch === 'rc') !== rc) {
-		return rc ? 'main must never carry an -RC version' : 'rc versions must end in -RC';
-	}
-	const m = version.match(/^(\d+)\.(\d+)\./);
-	if (!m || Number(m[1]) < 1) return null;
-	const oddMinor = Number(m[2]) % 2 === 1;
-	if (oddMinor !== rc) {
-		return rc
-			? `rc versions need an ODD minor (X.ODD.z-RC), not ${version}`
-			: `main versions need an EVEN minor (X.EVEN.z), not ${version}`;
-	}
-	return null;
-}
+const isRcTag = isRcVersion;
 const versionOf = (tag) => tag.replace(/^v/, '');
 const releaseUrl = (tag) => `https://github.com/${REPO}/releases/tag/${tag}`;
 
@@ -232,6 +233,26 @@ function releasesForTag(tag, all = listReleases()) {
 		published: forTag.filter((r) => !r.draft),
 		drafts: forTag.filter((r) => r.draft),
 	};
+}
+
+const draftsOf = (releases) => releases.filter((r) => r.draft);
+
+/**
+ * main's version once the line jump its drafts ask for (if any) is made. rc
+ * must stay above this line, so rc checks read it rather than package.json.
+ */
+function mainLineVersion(releases) {
+	const current = packageVersionAt('origin/main');
+	const { candidates } = findLineJumps('main', current, draftsOf(releases), null);
+	return candidates.length === 1 ? candidates[0].to : current;
+}
+
+const draftLabel = (draft) =>
+	`${draft.tag_name} (id ${draft.id}${draft.name ? `, "${draft.name}"` : ''})`;
+
+function describeJump(jump) {
+	if (jump.via === 'follow') return `rc must move above main's line, to ${jump.to}`;
+	return `draft ${draftLabel(jump.draft)} asks for ${jump.to} in its ${jump.via}`;
 }
 
 function previousReleases(channel, count, all = listReleases()) {
@@ -338,15 +359,40 @@ function worktreeFor(branch) {
 // preflight
 // ---------------------------------------------------------------------------
 
-function preflightBranch(branch, releases) {
+function preflightBranch(branch, releases, mainVersion) {
 	const ref = `origin/${branch}`;
 	const sha = git('rev-parse', ref);
-	const version = packageVersionAt(ref);
-	const tag = `v${version}`;
-	const { published, drafts } = releasesForTag(tag, releases);
+	const current = packageVersionAt(ref);
 	const problems = [];
 
-	const mismatch = channelMismatch(branch, version);
+	// A line jump changes which version this release ships, so it is resolved
+	// first and every check below looks at the version the release will carry.
+	const { candidates, rejected } = findLineJumps(
+		branch,
+		current,
+		draftsOf(releases),
+		branch === 'rc' ? mainVersion : null
+	);
+	for (const r of rejected) {
+		problems.push(`draft ${draftLabel(r.draft)} asks ${branch} for ${r.to}, refused: ${r.problem}`);
+	}
+	if (candidates.length > 1) {
+		problems.push(
+			`${candidates.length} drafts ask ${branch} for a new line (${candidates.map((c) => c.to).join(', ')}); keep one`
+		);
+	}
+	const jump = candidates.length === 1 ? candidates[0] : null;
+	if (jump) {
+		problems.push(
+			`${branch} is at ${current}; ${describeJump(jump)}. Run \`jump --branch ${branch}\`, then let CI pass on the version commit`
+		);
+	}
+
+	const version = jump?.to ?? current;
+	const tag = `v${version}`;
+	const { published, drafts } = releasesForTag(tag, releases);
+
+	const mismatch = jump ? null : channelMismatch(branch, version);
 	if (mismatch) {
 		problems.push(
 			`${branch} carries version ${version}, which is on the wrong channel: ${mismatch}`
@@ -356,7 +402,10 @@ function preflightBranch(branch, releases) {
 	if (published.length > 0 || tagCommit) {
 		problems.push(`${tag} is already tagged or released; bump ${branch} first`);
 	}
-	if (drafts.length === 0) problems.push(`no draft release for ${tag}; write the notes first`);
+	// `jump` moves the asking draft onto the new tag, so it counts as this tag's draft.
+	if (drafts.length === 0 && !jump?.draft) {
+		problems.push(`no draft release for ${tag}; write the notes first`);
+	}
 	if (drafts.length > 1) {
 		problems.push(
 			`${drafts.length} drafts carry ${tag} (ids ${drafts.map((d) => d.id).join(', ')})`
@@ -383,17 +432,20 @@ function preflightBranch(branch, releases) {
 	}
 
 	const previous = previousReleases(branch, 2, releases).map((r) => r.tag_name);
+	const draft = drafts[0] ?? jump?.draft;
 	return {
 		branch,
 		sha,
 		version,
 		tag,
-		draft: drafts[0]
+		current,
+		jump: jump ? { from: current, to: jump.to, via: jump.via, draftId: jump.draft?.id } : null,
+		draft: draft
 			? {
-					id: drafts[0].id,
-					name: drafts[0].name,
-					url: drafts[0].html_url,
-					bodyChars: (drafts[0].body || '').length,
+					id: draft.id,
+					name: draft.name,
+					url: draft.html_url,
+					bodyChars: (draft.body || '').length,
 				}
 			: null,
 		previous,
@@ -423,7 +475,8 @@ function preflight(opts, { quiet = false } = {}) {
 	const branches = scopeBranches(opts);
 	fetchOrigin();
 	const releases = listReleases();
-	const results = branches.map((b) => preflightBranch(b, releases));
+	const mainVersion = branches.includes('rc') ? mainLineVersion(releases) : null;
+	const results = branches.map((b) => preflightBranch(b, releases, mainVersion));
 	if (opts.json) console.log(JSON.stringify(results, null, 2));
 	else if (!quiet) console.log(formatPreflight(results));
 	return results;
@@ -433,6 +486,11 @@ function formatPreflight(results) {
 	const lines = [];
 	for (const r of results) {
 		lines.push(`## ${r.branch}: ${r.tag}  (${r.sha.slice(0, 9)})`);
+		if (r.jump) {
+			const why =
+				r.jump.via === 'follow' ? "rc moves above main's line" : `the draft's ${r.jump.via}`;
+			lines.push(`- Line jump: ${r.jump.from} -> ${r.jump.to} (${why}); not made yet`);
+		}
 		lines.push(
 			`- Draft: ${r.draft ? `${r.draft.name || '(untitled)'} ${r.draft.url} (${r.draft.bodyChars} chars)` : 'none'}`
 		);
@@ -475,17 +533,16 @@ function resolveAgents(opts, branches) {
 			`${matches.length === 0 ? 'No' : matches.length} agent(s) match the ${label} role; pass ${flag} <agent-id>`
 		);
 	};
-	const byCwd = (dir) => agents.filter((a) => dir && path.resolve(a.cwd) === path.resolve(dir));
 	const roles = {};
 	if (branches.includes('main')) {
 		roles.main = opts.mainAgent
 			? byId(opts.mainAgent)
-			: one('main', byCwd(worktreeFor('main')), '--main-agent');
+			: one('main', agentsIn(worktreeFor('main'), agents).runners, '--main-agent');
 	}
 	if (branches.includes('rc')) {
 		roles.rc = opts.rcAgent
 			? byId(opts.rcAgent)
-			: one('rc', byCwd(worktreeFor('rc')), '--rc-agent');
+			: one('rc', agentsIn(worktreeFor('rc'), agents).runners, '--rc-agent');
 	}
 	roles.site = opts.siteAgent
 		? byId(opts.siteAgent)
@@ -512,7 +569,7 @@ function buildBrief(scope, roles, results) {
 			`- ${mention('main')} owns the stable release from \`main\` (worktree ${roles.main.cwd}).`,
 		roles.rc &&
 			`- ${mention('rc')} owns the release candidate from \`rc\` (worktree ${roles.rc.cwd}).`,
-		`- ${mention('site')} owns the announcement: Discord #announcements, the subscriber email with its blog spotlight (one post no earlier email featured), then the release art and the X post as the last step.`,
+		`- ${mention('site')} owns the announcement: Discord #announcements, the subscriber email with every item in the must-include queue and its blog spotlight (one post no earlier email featured), then the release art and the X post as the last step.`,
 	].filter(Boolean);
 	return [
 		`# Maestro Release (${scope}), ${today}`,
@@ -588,9 +645,10 @@ async function kickoff(opts) {
 		return;
 	}
 
-	fs.writeFileSync(briefFile, brief);
 	const running = activeReleaseChat();
 	if (running) misuse(`A release chat is already running: "${running.topic}" (${running.id})`);
+	if (!opts.afterCascade && waitForCascade(opts, results)) return;
+	fs.writeFileSync(briefFile, brief);
 	if (running === undefined) {
 		console.log(`This Maestro build cannot start group chats from the CLI yet.`);
 		console.log(`Brief written to ${briefFile}.`);
@@ -613,6 +671,45 @@ async function kickoff(opts) {
 	if (opts.supervise !== false) scheduleSupervisor(result.chatId, opts);
 }
 
+/**
+ * Park the release when the branches are not in step, and make sure a cascade is
+ * on its way. `--after-cascade` skips this: a commit pushed to main during the
+ * cascade's last stage must not start another one, and `tag` still checks rc.
+ */
+function waitForCascade(opts, results) {
+	const mainMissing = results.find((r) => r.branch === 'rc')?.mainMissing;
+	const reason = cascadeReason({ cascadePid: runningCascadePid(), mainMissing });
+	if (!reason) return false;
+	queueRelease(ROOT, {
+		...opts,
+		supervisor: opts.supervisor || process.env.MAESTRO_CALLER_AGENT_ID,
+	});
+	// Read the lock again now that the release is parked. A cascade that ended in
+	// between may have looked for it too early.
+	const pid = runningCascadePid();
+	if (!pid) cli(['cue', 'trigger', CASCADE_SUBSCRIPTION]);
+	console.log(`Queued the ${opts.scope} release: ${reason}.`);
+	console.log(
+		`${pid ? 'The running cascade' : `Triggered ${CASCADE_SUBSCRIPTION}; it`} starts the release when every branch is in step.`
+	);
+	console.log('Cancel it with: node scripts/release.mjs queued --cancel');
+	return true;
+}
+
+/** Show the release that waits for a cascade, or cancel it. */
+function queuedCommand(opts) {
+	const queued = opts.cancel ? takeQueuedRelease(ROOT) : readQueuedRelease(ROOT);
+	if (!queued) {
+		console.log('No release is queued.');
+		return;
+	}
+	const { options, queuedAt } = queued;
+	console.log(
+		`${opts.cancel ? 'Cancelled' : 'Queued'}: ${options.scope} release from ${queuedAt}.`
+	);
+}
+
+const CASCADE_SUBSCRIPTION = 'maestro-cascade';
 const RELEASE_CHAT_PREFIX = 'Maestro Release';
 const SUPERVISE_EVERY = '20m';
 const superviseTaskName = (chatId) => `release-finish-${chatId.slice(0, 8)}`;
@@ -862,6 +959,16 @@ async function tagCommand(opts) {
 	const mismatch = channelMismatch(branch, version);
 	if (mismatch) misuse(`${branch} at ${sha.slice(0, 9)} carries ${version}: ${mismatch}`);
 
+	// A draft that asks for a new line must never ship under the old version.
+	const releases = listReleases();
+	const mainVersion = branch === 'rc' ? mainLineVersion(releases) : null;
+	const { candidates } = findLineJumps(branch, version, draftsOf(releases), mainVersion);
+	if (candidates.length) {
+		misuse(
+			`${branch} is at ${version}, but ${candidates.map(describeJump).join('; ')}. Run jump --branch ${branch} first`
+		);
+	}
+
 	const existing = remoteTagCommit(tag);
 	if (existing) {
 		if (existing === sha) {
@@ -875,7 +982,14 @@ async function tagCommand(opts) {
 		);
 	}
 
-	const { published, drafts } = releasesForTag(tag);
+	const cascadePid = runningCascadePid();
+	if (cascadePid) {
+		pending(
+			`a cascade is running (pid ${cascadePid}) and may still move commits onto ${branch}; tag when it is done`
+		);
+	}
+
+	const { published, drafts } = releasesForTag(tag, releases);
 	if (published.length) misuse(`${tag} is already published`);
 	if (drafts.length !== 1 || !(drafts[0].body || '').trim()) {
 		misuse(
@@ -1058,9 +1172,10 @@ function verifyCommand(opts) {
 				'-O',
 				'-'
 			);
+			const macProblem = macUpdaterManifestProblem(manifest, version);
 			check(
-				new RegExp(`^version: ${version.replace(/\./g, '\\.')}$`, 'm').test(manifest),
-				`latest-mac.yml reads ${version}`
+				macProblem === null,
+				`latest-mac.yml ${macProblem ?? `reads ${version} and lists x64 and arm64 builds`}`
 			);
 		}
 
@@ -1120,12 +1235,6 @@ function verifyCommand(opts) {
 // bump
 // ---------------------------------------------------------------------------
 
-function nextVersion(version) {
-	const m = version.match(/^(\d+)\.(\d+)\.(\d+)(-RC)?$/);
-	if (!m) misuse(`Cannot bump unrecognized version ${version}`);
-	return `${m[1]}.${m[2]}.${Number(m[3]) + 1}${m[4] ?? ''}`;
-}
-
 /** Replace the first `"version": "<old>"` occurrences, touching nothing else. */
 function replaceVersion(text, oldVersion, newVersion, count) {
 	let replaced = 0;
@@ -1142,23 +1251,16 @@ function replaceVersion(text, oldVersion, newVersion, count) {
 	return out;
 }
 
-function bumpCommand(opts) {
-	const branch = needBranch(opts);
-	fetchOrigin();
-	const base = git('rev-parse', `origin/${branch}`);
-	const current = packageVersionAt(base);
-	const tag = `v${current}`;
-	const { published } = releasesForTag(tag);
-	if (!published.length) misuse(`${tag} is not published yet; bump only after it ships`);
-	const next = nextVersion(current);
-	const mismatch = channelMismatch(branch, next);
-	if (mismatch) misuse(`Refusing to bump ${branch} to ${next}: ${mismatch}`);
-
+/**
+ * Commit `next` as the version on top of `base` and push it to `branch`. Both
+ * `bump` and `jump` change the version this way: package.json, plus the
+ * lockfile's two root fields when they agree with it (main bumps have moved
+ * them; rc bumps have left them alone, so they only follow when they match).
+ */
+function pushVersionCommit({ branch, base, current, next, message, dryRun }) {
 	const files = {
 		'package.json': replaceVersion(gitFileAt(base, 'package.json'), current, next, 1),
 	};
-	// Match past practice: main bumps also move the lockfile's two root fields;
-	// rc bumps have left the lockfile alone, so only follow it when it agrees.
 	const lockText = gitFileAt(base, 'package-lock.json');
 	const lock = JSON.parse(lockText);
 	if (lock.version === current && lock.packages?.['']?.version === current) {
@@ -1169,9 +1271,9 @@ function bumpCommand(opts) {
 		files['package-lock.json'] = bumped;
 	}
 
-	if (opts.dryRun) {
+	if (dryRun) {
 		console.log(
-			`Would bump ${branch} ${current} -> ${next} on ${base.slice(0, 9)} (${Object.keys(files).join(', ')})`
+			`Would move ${branch} ${current} -> ${next} on ${base.slice(0, 9)} (${Object.keys(files).join(', ')})`
 		);
 		return;
 	}
@@ -1186,7 +1288,6 @@ function bumpCommand(opts) {
 			run('git', ['update-index', '--cacheinfo', `100644,${blob},${file}`], { env });
 		}
 		const tree = run('git', ['write-tree'], { env });
-		const message = `chore(version): set version to ${next}`;
 		const commit = run('git', ['commit-tree', tree, '-p', base, '-m', message]);
 		git('push', '--no-verify', 'origin', `${commit}:refs/heads/${branch}`);
 		console.log(
@@ -1198,16 +1299,126 @@ function bumpCommand(opts) {
 	}
 }
 
+function bumpCommand(opts) {
+	const branch = needBranch(opts);
+	fetchOrigin();
+	const releases = listReleases();
+	const base = git('rev-parse', `origin/${branch}`);
+	const current = packageVersionAt(base);
+	const tag = `v${current}`;
+	const { published } = releasesForTag(tag, releases);
+	if (!published.length) misuse(`${tag} is not published yet; bump only after it ships`);
+	if (!parseVersion(current)) misuse(`Cannot bump unrecognized version ${current}`);
+	// rc's next version starts the line above main when main has caught up with it.
+	const next = nextVersion(branch, current, branch === 'rc' ? mainLineVersion(releases) : null);
+	const mismatch = channelMismatch(branch, next);
+	if (mismatch) misuse(`Refusing to bump ${branch} to ${next}: ${mismatch}`);
+	pushVersionCommit({
+		branch,
+		base,
+		current,
+		next,
+		message: `chore(version): set version to ${next}`,
+		dryRun: opts.dryRun,
+	});
+}
+
+// ---------------------------------------------------------------------------
+// jump
+// ---------------------------------------------------------------------------
+
+/**
+ * Start a new A.B line. The conductor asks for it by putting the new version in
+ * a draft (its tag or its title); this moves the branch's package.json to it
+ * and puts that draft on the new tag, so the release that follows ships it.
+ */
+function jumpCommand(opts) {
+	const branch = needBranch(opts);
+	fetchOrigin();
+	const releases = listReleases();
+	const drafts = draftsOf(releases);
+	const base = git('rev-parse', `origin/${branch}`);
+	const current = packageVersionAt(base);
+	const mainVersion = branch === 'rc' ? mainLineVersion(releases) : null;
+	const { candidates, rejected } = findLineJumps(branch, current, drafts, mainVersion);
+
+	if (candidates.length > 1) {
+		misuse(
+			`${candidates.length} drafts ask for a new line: ${candidates.map(describeJump).join('; ')}. Keep one`
+		);
+	}
+	if (!candidates.length) {
+		const why = rejected.map((r) => `draft ${draftLabel(r.draft)} asks for ${r.to}: ${r.problem}`);
+		const { major, minor } = parseVersion(current);
+		const example = `${major}.${minor + 2}.0${branch === 'rc' ? '-RC' : ''}`;
+		misuse(
+			why.length
+				? `No usable line jump for ${branch} (${current}):\n  ${why.join('\n  ')}`
+				: `No draft asks ${branch} (${current}) for a new line. Put the first version of the line in a draft's tag or title (for example v${example})`
+		);
+	}
+
+	const { to, via, draft } = candidates[0];
+	const newTag = `v${to}`;
+	if (remoteTagCommit(newTag) || releasesForTag(newTag, releases).published.length) {
+		misuse(`${newTag} already exists`);
+	}
+	// The old version's notes must not be stranded in a second draft.
+	const leftovers = drafts.filter((d) => d.tag_name === `v${current}` && d.id !== draft?.id);
+	const withNotes = leftovers.filter((d) => (d.body || '').trim());
+	if (withNotes.length) {
+		misuse(
+			`${withNotes.map(draftLabel).join(', ')} still holds v${current} notes; move them into the ${newTag} draft or delete it, then run jump again`
+		);
+	}
+
+	const message = `chore(version): start the ${to.replace(/\.\d+(-RC)?$/i, '')} line at ${to}`;
+	if (opts.dryRun) {
+		console.log(`Would jump ${branch}: ${describeJump(candidates[0])}.`);
+		if (draft && draft.tag_name !== newTag)
+			console.log(`Would move draft ${draft.id} to ${newTag}.`);
+		for (const d of leftovers) console.log(`Would delete empty draft ${draftLabel(d)}.`);
+		pushVersionCommit({ branch, base, current, next: to, message, dryRun: true });
+		return;
+	}
+
+	// Draft first: if the version push then fails, the draft still asks for the
+	// jump and a rerun picks it up. Pushed first, a failed retag would leave the
+	// branch on the new version with no draft naming it.
+	if (draft && draft.tag_name !== newTag) {
+		const patch = { tag_name: newTag, target_commitish: branch };
+		if (via !== 'title' && draft.name?.includes(`v${current}`)) {
+			patch.name = draft.name.replace(`v${current}`, newTag);
+		}
+		ghApiWithBody('PATCH', `repos/${REPO}/releases/${draft.id}`, patch);
+		console.log(`Moved draft ${draft.id} to ${newTag}: ${draft.html_url}`);
+	}
+	for (const d of leftovers) {
+		gh('api', '-X', 'DELETE', `repos/${REPO}/releases/${d.id}`);
+		console.log(`Deleted empty draft ${draftLabel(d)}.`);
+	}
+	pushVersionCommit({ branch, base, current, next: to, message });
+
+	if (branch === 'main') {
+		const rc = packageVersionAt('origin/rc');
+		const behind = rcBehindMainProblem(rc, to);
+		if (behind) console.log(`Heads-up: ${behind}. Its next release runs jump --branch rc.`);
+	}
+	console.log(`Next: tag --branch ${branch} --wait-min 15 once CI passes on the version commit.`);
+}
+
 // ---------------------------------------------------------------------------
 
 const COMMANDS = {
 	preflight: (opts) => preflight(opts),
 	kickoff,
+	queued: queuedCommand,
 	draft: draftCommand,
 	tag: tagCommand,
 	watch: watchCommand,
 	verify: verifyCommand,
 	bump: bumpCommand,
+	jump: jumpCommand,
 	finish: finishCommand,
 };
 

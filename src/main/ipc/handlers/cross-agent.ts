@@ -15,11 +15,7 @@ import { startReleasedQueueConsult } from '../../pianola/pianola-queue-routing';
 import { ipcMain } from 'electron';
 import * as os from 'os';
 import type Store from 'electron-store';
-import {
-	withIpcErrorLogging,
-	requireDependency,
-	CreateHandlerOptions,
-} from '../../utils/ipcHandler';
+import { withIpcErrorLogging, requireDependency, createHandlerOpts } from '../../utils/ipcHandler';
 import type { ProcessManager } from '../../process-manager';
 import type { AgentDetector } from '../../agents';
 import type { SessionsData, AgentConfigsData, SettingsStoreInterface } from '../../stores/types';
@@ -38,13 +34,11 @@ import {
 	cancelCrossAgentRequestsForSource,
 	type CrossAgentTargetSession,
 } from '../../cross-agent/cross-agent-router';
+import { recordActivityCounter } from '../../stats/record-activity';
 
 const LOG_CONTEXT = '[CrossAgent]';
 
-const handlerOpts = (operation: string): Pick<CreateHandlerOptions, 'context' | 'operation'> => ({
-	context: LOG_CONTEXT,
-	operation,
-});
+const handlerOpts = createHandlerOpts(LOG_CONTEXT);
 
 export interface CrossAgentHandlerDependencies {
 	getProcessManager: () => ProcessManager | null;
@@ -114,6 +108,7 @@ export function registerCrossAgentHandlers(deps: CrossAgentHandlerDependencies):
 			customEnvVars: s.customEnvVars,
 			customModel: s.customModel,
 			customEffort: s.customEffort,
+			cyberAccessProgram: s.cyberAccessProgram,
 			customContextWindow: s.customContextWindow,
 			enableMaestroP: s.enableMaestroP,
 			maestroPMode: s.maestroPMode,
@@ -234,7 +229,7 @@ export function registerCrossAgentHandlers(deps: CrossAgentHandlerDependencies):
 								opts: Parameters<typeof startReleasedQueueConsult>[4]
 							) => start(source, tab, locator, target, opts)
 						: startReleasedQueueConsult;
-					return nativeStart(
+					const started = await nativeStart(
 						payload.managedQueue,
 						payload.sourceSessionId,
 						payload.sourceTabId,
@@ -254,6 +249,10 @@ export function registerCrossAgentHandlers(deps: CrossAgentHandlerDependencies):
 							onChunk: (chunk) => safeSend('cross-agent:chunk', chunk),
 						}
 					);
+					// A consult released from the queue is counted once it starts, like
+					// the direct path below (leaderboard delegation stats).
+					recordActivityCounter('consults');
+					return started;
 				}
 				const requestId = generateUUID();
 				const request: CrossAgentRequest = {
@@ -284,6 +283,10 @@ export function registerCrossAgentHandlers(deps: CrossAgentHandlerDependencies):
 					transcriptEntries: payload.transcript.length,
 					writable,
 				});
+
+				// Lifetime consult count (leaderboard delegation stats). Every
+				// consult, typed `@mention` or `maestro-cli ask`, passes here once.
+				recordActivityCounter('consults');
 
 				// Fire-and-forget: startCrossAgentRequest resolves once the spawn is
 				// initiated; response chunks arrive over time via onChunk. Any error

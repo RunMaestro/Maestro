@@ -22,9 +22,6 @@ vi.mock('../../main/utils/safe-send', () => ({
 vi.mock('../../main/utils/worktree-setup-script', () => ({
 	WORKTREE_SETUP_TIMEOUT_MS: 10 * 60 * 1000,
 }));
-vi.mock('../../main/utils/logger', () => ({
-	logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() },
-}));
 
 import {
 	CUE_AUTORUN_LAUNCH_TIMEOUT_MS,

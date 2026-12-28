@@ -230,6 +230,8 @@ stateDiagram-v2
 
 The workflow state machine is implemented as pure transitions. `createRun()` initializes every stage as `pending`. `approveRun()` marks the current stage `running`. `completeStage()` marks it `complete`, records or merges its handoff, advances the cursor, and either starts the next stage or ends the run. `failStage()` marks the current stage `failed` and aborts. `abortRun()` ends an active run without rewriting the current stage status.
 
+`applyStageEdit()` in `workflow/stage-edit.ts` changes the stages that have not started: update, add, remove, or move one. It is op-based rather than a new stage list, so an edit applies to the run as it is now even when a stage advanced since the caller read it, and it checks each stage with the same `parseWorkflowStage()` a proposed plan goes through. A started stage is refused, because its agents already hold the old text. `runId` on the edit refuses one made against a plan that was replaced (stage IDs repeat between plans). The moderator prompt is rebuilt from the run each turn, so an edit needs no message to the moderator; the chat gets a system line that names the change.
+
 A chat keeps its terminal `complete` or `aborted` run so the Stage Strip can show the last outcome. A new plan replaces it. Deleting or archiving the chat forgets it.
 
 ### Where It Runs
@@ -249,14 +251,16 @@ A turn that times out does not end the run: the timeout notice tells the user to
 
 ### Actions: UI and CLI
 
-`runGroupChatWorkflowAction()` in `src/shared/maestro-lib/groupchat/workflow/actions.ts` is the one implementation of show, approve, and cancel. An approval sends `go` the way the host sends a typed message, so it is queued behind earlier messages on the desktop and refused while the room works on a headless host.
+`runGroupChatWorkflowAction()` in `src/shared/maestro-lib/groupchat/workflow/actions.ts` is the one implementation of show, approve, cancel, dismiss, and edit-stage. An approval sends `go` the way the host sends a typed message, so it is queued behind earlier messages on the desktop and refused while the room works on a headless host.
 
-| Surface                                  | Path                                                                                            |
-| ---------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| Stage Strip (Start, Discard, Cancel)     | `window.maestro.groupChat.workflowAction()` -> IPC `groupChat:workflowAction`                   |
-| `maestro-cli group-chat workflow <chat>` | Bridge `group_chat_workflow` (`--approve`, `--cancel`) -> `runDesktopGroupChatWorkflowAction()` |
-| Headless host (`maestro-cli host`)       | `group_chat_workflow` -> `client.groupChats.workflow()` in `runtime/group-chats.ts`             |
-| Renderer updates                         | `GroupChatEventSink.workflowRun` -> `groupChat:workflowRunChanged`                              |
+| Surface                                            | Path                                                                                            |
+| -------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| Stage Strip (Start, Discard, Cancel)               | `window.maestro.groupChat.workflowAction()` -> IPC `groupChat:workflowAction`                   |
+| `maestro-cli group-chat workflow <chat>`           | Bridge `group_chat_workflow` (`--approve`, `--cancel`) -> `runDesktopGroupChatWorkflowAction()` |
+| Stage Strip's stage list (edit, move, remove, add) | `workflowAction(id, 'edit-stage', edit)` -> the same IPC channel                                |
+| `maestro-cli group-chat stage <chat> [stage]`      | Bridge `group_chat_workflow` with `action: 'edit-stage'` and `edit`                             |
+| Headless host (`maestro-cli host`)                 | `group_chat_workflow` -> `client.groupChats.workflow()` in `runtime/group-chats.ts`             |
+| Renderer updates                                   | `GroupChatEventSink.workflowRun` -> `groupChat:workflowRunChanged`                              |
 
 ### State and Artifact Lifetime
 
@@ -729,9 +733,10 @@ Group chat uses four prompt templates from `src/prompts/`:
 | `src/main/group-chat/output-buffer.ts`                        | Streaming output buffering                                                     |
 | `src/main/group-chat/output-parser.ts`                        | Agent JSON/JSONL text extraction                                               |
 | `src/main/group-chat/session-parser.ts`                       | Session ID parsing                                                             |
-| `src/main/group-chat/session-recovery.ts`                     | Session-not-found recovery                                                     |
+| `src/shared/maestro-lib/groupchat/session-recovery.ts`        | Session-not-found recovery                                                     |
 | `src/shared/maestro-lib/groupchat/workflow/controller.ts`     | The run inside a round: plans, approval, stages, nudges, handoffs, persistence |
-| `src/shared/maestro-lib/groupchat/workflow/actions.ts`        | Show, approve, and cancel, shared by every host and surface                    |
+| `src/shared/maestro-lib/groupchat/workflow/actions.ts`        | Show, approve, cancel, dismiss, and edit, shared by every host and surface     |
+| `src/shared/maestro-lib/groupchat/workflow/stage-edit.ts`     | Changing the stages of a run that have not started                             |
 | `src/shared/maestro-lib/groupchat/workflow/plan.ts`           | Workflow plan and control-directive parsing and validation                     |
 | `src/shared/maestro-lib/groupchat/workflow/state.ts`          | Pure workflow run and stage state transitions                                  |
 | `src/shared/maestro-lib/groupchat/workflow/handoff.ts`        | Unicode-aware handoff sizing, digesting, and prompt formatting                 |
@@ -742,3 +747,26 @@ Group chat uses four prompt templates from `src/prompts/`:
 | `src/shared/symphony-types.ts`                                | Symphony type definitions                                                      |
 | `src/shared/symphony-constants.ts`                            | Symphony constants                                                             |
 | `src/prompts/group-chat-*.md`                                 | Prompt templates                                                               |
+
+## Commonly-reimplemented functions: group chat and cross-agent consults
+
+These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.md`. They live here because `CLAUDE.md` is loaded into every session and has a size budget. The same rules apply: one line per entry, symbols and paths only, and the full entry under the same title in [CANONICAL-UTILITIES.md](CANONICAL-UTILITIES.md). `npm run docs:verify` checks these lines together with the `CLAUDE.md` index.
+
+#### Auto Run, Cue, Group Chat, Director's Notes
+
+- **Starting a group chat `!autorun` participant's run:** `startGroupChatAutoRun()`, `groupChatAutoRunFailure()` in `src/renderer/services/groupChatAutoRun.ts`; `useGroupChatAutoRunTrigger()` in `src/renderer/hooks/groupChat/useGroupChatAutoRunTrigger.ts`
+- **What a group chat does with a message it cannot send yet:** pure rules in `src/shared/groupChatQueueModel.ts`, driven by `src/main/group-chat/group-chat-queue.ts` (the queue is owned by MAIN; the renderer holds a mirror)
+- **Refusing an image-bearing group chat send:** `moderatorImagesRefusal()`, `MODERATOR_CANNOT_READ_IMAGES_REASON` in `src/shared/maestro-lib/groupchat/image-gate.ts`
+- **A group chat's staged workflow (plan, approval, stages, handoffs):** `createGroupChatWorkflows()` in `src/shared/maestro-lib/groupchat/workflow/controller.ts`; `runGroupChatWorkflowAction()` in `src/shared/maestro-lib/groupchat/workflow/actions.ts`; `saveWorkflowRun()` in `groupchat/storage.ts`
+- **How much work happened in a group chat:** `computeGroupChatActivity(entries)` in `src/shared/groupChatActivity.ts` (never the first-to-last message span)
+- **What a group chat, or one participant in it, has cost:** `computeGroupChatCosts(entries)`, `describeGroupChatCost()` in `src/shared/groupChatActivity.ts`, over `useGroupChatHistory()` in `src/renderer/hooks/groupChat/useGroupChatHistory.ts` (never `participant.totalCost`, the latest turn only)
+- **Which agent a persisted group chat participant came from:** `findSessionForParticipantName(participantName, sessions)` in `src/shared/group-chat-types.ts`
+- **Running a group chat or a consult with no desktop (rounds, `@participant`, `ask`):** `createRuntimeGroupChats()` in `src/shared/maestro-lib/runtime/group-chats.ts`, `createRuntimeConsults()` in `src/shared/maestro-lib/runtime/consults.ts`
+- **Consulting another agent from a message (`@mention`):** `planCrossAgentMentions()`, `dispatchCrossAgentMentions()`, `dispatchCrossAgentMentionsForMessage()`, `queuedMentionFields()` in `src/renderer/services/crossAgentMentions.ts` (plan at submit, fire when the item is the agent's turn)
+- **Holding a mentioning turn open until its consult replies:** `holdTurnForConsults()`, `settleConsultHold()`, `withConsultPendingNote()`, `consultPendingNoteText()`, `handoffPendingNoteText()`, `ConsultHoldSettings` in `src/renderer/services/crossAgentConsultHold.ts`
+- **When a mention runs (parallel / consult first / hand-off):** `inferMentionTiming()`, `parseMentionRoutingField()`, `isMentionRouting()` in `src/shared/crossAgentContext.ts`; `armMentionHandoff()`, `releaseMentionHandoff()`, `dropMentionHandoffs()` in `src/renderer/services/crossAgentHandoff.ts`
+- **An agent asking another agent (`maestro-cli ask`):** `runCrossAgentAsk()` in `src/renderer/services/crossAgentAsk.ts` (a question is `ask`, never `dispatch`)
+- **Marking an agent's own hand-off in its transcript (`dispatch` / `ask` from its shell):** `readCallerIdentity()`, `callerMessageFields()`, `isSelfDispatch()` in `src/shared/agentDelegation.ts`; `recordAgentDelegation()`, `settleAgentDelegation()` in `src/renderer/services/agentDelegation.ts`
+- **Running a consult (prompt, budgets, completion, Stop):** `createConsultService()` in `src/shared/maestro-lib/agents/consult.ts`
+- **Capping an agent's hidden consult tabs:** `MAX_CONSULT_TABS_PER_AGENT`, `consultTabToReplace()`, `consultTabLastUsedAt()` in `src/shared/maestro-lib/agents/rules.ts`
+- **Which agents a message mentions, and the `@` picker's rules:** `planMentions()`, `resolveMentionedTargetSessionIds()`, `buildAgentMentionSuggestions()` in `src/shared/maestro-lib/mentions/roster.ts`

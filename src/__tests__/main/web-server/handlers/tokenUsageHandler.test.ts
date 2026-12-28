@@ -10,10 +10,6 @@ vi.mock('electron', () => ({
 	app: { getVersion: () => '9.9.9', getAppPath: () => '/repo', getPath: () => '/tmp' },
 }));
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 vi.mock('../../../../main/plugins/plugin-manager-singleton', () => ({
 	getPluginManager: () => null,
 }));
@@ -23,6 +19,11 @@ const mockGetProjectTokenUsage = vi.hoisted(() => vi.fn());
 vi.mock('../../../../main/stats/token-usage/token-usage-accessor', () => ({
 	getTokenUsageAggregate: mockGetTokenUsageAggregate,
 	getProjectTokenUsage: mockGetProjectTokenUsage,
+}));
+
+const mockGetLifetimeUsage = vi.hoisted(() => vi.fn());
+vi.mock('../../../../main/stats/lifetime-usage/lifetime-usage-service', () => ({
+	getLifetimeUsage: mockGetLifetimeUsage,
 }));
 
 // The stored Encore flags; unset resolves to the defaults (Usage & Stats on).
@@ -216,5 +217,47 @@ describe('get_project_token_usage handler (the desktop as a Federation host)', (
 			requestId: 'q4',
 		});
 		expect(JSON.stringify(frame)).not.toContain('/Users/dev');
+	});
+});
+
+// `maestro-cli stats-lifetime`: About Maestro's Global Statistics, from the one
+// lifetime usage service, waiting for the agents on other computers.
+describe('get_lifetime_usage handler', () => {
+	let handler: WebSocketMessageHandler;
+	let client: WebClient;
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		handler = new WebSocketMessageHandler();
+		client = createMockClient();
+		mockGetLifetimeUsage.mockResolvedValue({ totalSessions: 7, totalCostUsd: 3 });
+	});
+
+	it('answers with the lifetime totals and waits for remote agents', async () => {
+		handler.handleMessage(client, { type: 'get_lifetime_usage', requestId: 'r9' });
+		await flush();
+
+		expect(mockGetLifetimeUsage).toHaveBeenCalledWith({ waitForRemote: true });
+		const response = lastResponse(client);
+		expect(response.type).toBe('lifetime_usage');
+		expect(response.requestId).toBe('r9');
+		expect(response.data.totalSessions).toBe(7);
+	});
+
+	it('answers even with Usage & Stats off, as the About panel does', async () => {
+		flags.encoreFeatures = { usageStats: false };
+		handler.handleMessage(client, { type: 'get_lifetime_usage', requestId: 'r10' });
+		await flush();
+		expect(lastResponse(client).type).toBe('lifetime_usage');
+	});
+
+	it('reports a failed read as an error for the request', async () => {
+		mockGetLifetimeUsage.mockRejectedValueOnce(new Error('disk gone'));
+		handler.handleMessage(client, { type: 'get_lifetime_usage', requestId: 'r11' });
+		await flush();
+		const response = lastResponse(client);
+		expect(response.type).toBe('error');
+		expect(response.message).toContain('disk gone');
+		expect(response.requestId).toBe('r11');
 	});
 });

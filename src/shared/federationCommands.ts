@@ -10,9 +10,29 @@
  * Lives in `shared/` because main answers it and the CLI prints it.
  */
 
-import type { MirrorPeerSummary } from './maestro-lib/client/peer-mirror';
+import type { MirrorPeerSummary, PeerMirrorConnection } from './maestro-lib/client/peer-mirror';
 import type { AutoFederationSnapshot } from './federationAuto';
 import type { LiftSyncConflict, LiftSyncResolution } from './maestro-lib/agents/lift-settings-sync';
+import type { DiscoveryPairingState } from './lite-discovery';
+import type { AgentCreateInput, ProviderInfo } from './maestro-lib/client/types';
+import type { AgentRecord } from './maestro-lib/store/records';
+
+export type PairedStationTransportKind = 'tailscale' | 'lan' | 'cloudflare';
+
+export interface PairedStationTransport {
+	kind: PairedStationTransportKind;
+	origin: string;
+	tailscaleNodeId?: string;
+}
+
+export interface PairedStationConfig {
+	stationId: string;
+	displayName: string;
+	instanceId: string;
+	transport: PairedStationTransport;
+	enabled: boolean;
+	createdAt: number;
+}
 
 /**
  * The answer while the main-process peer mirror is not running: before boot started it, or after
@@ -20,6 +40,29 @@ import type { LiftSyncConflict, LiftSyncResolution } from './maestro-lib/agents/
  */
 export const FEDERATION_NOT_RUNNING_MESSAGE =
 	'Federation is not running yet. Wait for Maestro to finish starting, then try again.';
+
+/**
+ * Receipt reason when `dispatch --if-last-message` names a hosted agent's tab: the host's send
+ * has no guard, so the prompt is refused rather than sent unguarded.
+ */
+export const HOST_CANNOT_GUARD_REASON = 'host-cannot-guard';
+
+/** Said when a host did not take a prompt and gave no reason. */
+export const HOST_DID_NOT_TAKE_IT = 'The host did not take the prompt.';
+
+const HOST_REFUSED_PREFIX = 'host-refused:';
+
+/** Receipt reason when a hosted agent's host did not take the prompt, with why in its own words. */
+export function hostRefusedReason(message: string): string {
+	return `${HOST_REFUSED_PREFIX}${message}`;
+}
+
+/** The words `hostRefusedReason()` carries, or undefined for any other receipt reason. */
+export function hostRefusalMessage(reason: string | undefined): string | undefined {
+	return reason?.startsWith(HOST_REFUSED_PREFIX)
+		? reason.slice(HOST_REFUSED_PREFIX.length)
+		: undefined;
+}
 
 /**
  * The code a lift (Move to Host, `maestro-cli lift`) fails with when the host's Maestro predates
@@ -36,8 +79,17 @@ export const FEDERATION_COMMAND_RESULT = 'federation_command_result';
  * `conflicts` lists the hosted agents' settings waiting for a person (the Federation Settings
  * Conflicts modal); `resolve-conflict` settles one the way its buttons do. `hosted-agents` lists
  * every agent the peers' hosts run and which of them the Left Bar shows; `add-agent` adds one (the
- * Add Hosted Agent modal).
+ * Add Hosted Agent modal). Station actions manage this desktop's links and group collapse state.
  */
+export type FederationPairAction =
+	| 'pair-status'
+	| 'pair-start'
+	| 'pair-stop'
+	| 'pair-import'
+	| 'pair-request'
+	| 'pair-submit'
+	| 'pair-cancel';
+
 export type FederationCommandAction =
 	| 'peers'
 	| 'reconnect'
@@ -46,7 +98,24 @@ export type FederationCommandAction =
 	| 'conflicts'
 	| 'resolve-conflict'
 	| 'hosted-agents'
-	| 'add-agent';
+	| 'add-agent'
+	| 'paired-list'
+	| 'paired-remove'
+	| 'create-agent'
+	| 'providers'
+	| 'models'
+	| FederationPairAction
+	| FederationStationAction
+	// Distinct wire actions so old desktops refuse a subgroup request instead of changing the station root.
+	| 'collapse-station-group'
+	| 'expand-station-group';
+
+export type FederationStationAction =
+	| 'stations'
+	| 'link-station'
+	| 'unlink-station'
+	| 'collapse-station'
+	| 'expand-station';
 
 export const FEDERATION_COMMAND_ACTIONS: readonly FederationCommandAction[] = [
 	'peers',
@@ -57,6 +126,25 @@ export const FEDERATION_COMMAND_ACTIONS: readonly FederationCommandAction[] = [
 	'resolve-conflict',
 	'hosted-agents',
 	'add-agent',
+	'paired-list',
+	'paired-remove',
+	'pair-status',
+	'pair-start',
+	'pair-stop',
+	'pair-import',
+	'pair-request',
+	'pair-submit',
+	'pair-cancel',
+	'create-agent',
+	'providers',
+	'models',
+	'stations',
+	'link-station',
+	'unlink-station',
+	'collapse-station',
+	'expand-station',
+	'collapse-station-group',
+	'expand-station-group',
 ];
 
 /**
@@ -97,9 +185,39 @@ export interface AddedHostedAgent {
 	groupId?: string;
 }
 
+export interface FederationStationSummary {
+	remoteId: string;
+	name: string;
+	peerId?: string;
+	connection: PeerMirrorConnection | 'federation-off' | 'offline';
+	collapsed: boolean;
+	/** The host's groups, with this conductor's collapse preferences. */
+	groups?: {
+		id: string;
+		name: string;
+		parentGroupId?: string;
+		collapsed: boolean;
+	}[];
+}
+
+interface ListFederationStationsRequest {
+	action: 'stations';
+}
+
+interface UpdateFederationStationRequest {
+	action: Exclude<FederationStationAction, 'stations'>;
+	remoteId: string;
+	/** `collapse-station` / `expand-station`: the exact host group ID. */
+	group?: string;
+}
+
+export type FederationStationRequest =
+	| ListFederationStationsRequest
+	| UpdateFederationStationRequest;
+
 /** The conflicts of one hosted agent, as the modal lists them. */
 export interface HostedSettingsConflictSummary {
-	/** `peer:agentId`, the address `resolve-conflict` takes. */
+	/** The target key `resolve-conflict` takes. Linked stations use a stable SSH identity. */
 	agent: string;
 	peerId: string;
 	agentId: string;
@@ -116,7 +234,8 @@ export type FederationWindowRequest =
 	| { action: 'list' }
 	| { action: 'resolve'; agent: string; field: string; resolution: LiftSyncResolution }
 	| { action: 'hosted-agents' }
-	| ({ action: 'add-agent' } & AddHostedAgentRequest);
+	| ({ action: 'add-agent' } & AddHostedAgentRequest)
+	| FederationStationRequest;
 
 export interface FederationWindowReply {
 	success: boolean;
@@ -124,6 +243,7 @@ export interface FederationWindowReply {
 	conflicts?: HostedSettingsConflictSummary[];
 	hostedAgents?: HostedAgentListing[];
 	added?: AddedHostedAgent;
+	stations?: FederationStationSummary[];
 }
 
 /** The renderer channel main asks on (`requestFromRenderer`). */
@@ -132,8 +252,10 @@ export const FEDERATION_WINDOW_REQUEST_CHANNEL = 'federation:windowRequest';
 export interface FederationCommandRequest {
 	type: typeof FEDERATION_COMMAND;
 	action: FederationCommandAction;
-	/** `reconnect` only: a peer id, remote name, or remote id (prefix), as `findMirrorPeer()` reads it. */
+	/** `reconnect`, `create-agent`, `providers`, `models`: a peer id, remote name, or remote id (prefix), as `findMirrorPeer()` reads it. */
 	peer?: string;
+	/** Station writes, `paired-remove`, `create-agent`, `providers`, `models`: exact remote or paired station ID. */
+	remoteId?: string;
 	/** `resolve-conflict` only: the hosted agent (`peer:agentId`). */
 	agent?: string;
 	/** `resolve-conflict` only: the field id the conflict list names. */
@@ -142,10 +264,32 @@ export interface FederationCommandRequest {
 	take?: 'host' | 'local' | 'value';
 	/** `resolve-conflict` with `take: 'value'`: the merged text. */
 	value?: string;
-	/** `add-agent` only: the local group (id or name) the row goes in. */
+	/** `add-agent`: local group ID or name. `collapse-station-group` / `expand-station-group`: exact host group ID. */
 	group?: string;
 	/** `add-agent` only: leave the Left Bar selection where it is. */
 	background?: boolean;
+	/** `pair-start`: enable/disable Tailscale discovery. */
+	tailscale?: boolean;
+	/** `pair-start`: enable/disable LAN (mDNS) discovery. */
+	lan?: boolean;
+	/** `pair-import`: host invitation string or URL. */
+	invitation?: string;
+	/** `pair-request`: candidate key from discovery. */
+	key?: string;
+	/** `pair-request`: discovery generation number. */
+	generation?: number;
+	/** `pair-request`: display name for the paired station. */
+	name?: string;
+	/** `pair-request`: suppress interactive prompt on the remote host when true. */
+	silent?: boolean;
+	/** `pair-submit`: pairing PIN shown on the remote host. */
+	pin?: string;
+	/** `create-agent`: remote agent creation payload. */
+	createInput?: AgentCreateInput;
+	/** `models`: provider ID to list models for on the target peer. */
+	provider?: string;
+	/** `models`: bypass remote provider model cache when true. */
+	refresh?: boolean;
 }
 
 export interface FederationCommandResult {
@@ -163,4 +307,17 @@ export interface FederationCommandResult {
 	hostedAgents?: HostedAgentListing[];
 	/** `add-agent`: the Left Bar row it made. */
 	added?: AddedHostedAgent;
+	stations?: FederationStationSummary[];
+	/** `paired-list`: all paired zero-SSH Federation stations. */
+	pairedStations?: PairedStationConfig[];
+	/** `paired-remove`: whether a matching paired station was removed. */
+	removed?: boolean;
+	/** `pair-*`: current discovery and pairing session state. */
+	pairState?: DiscoveryPairingState;
+	/** `create-agent`: the agent created on the remote peer host. */
+	createdAgent?: AgentRecord;
+	/** `providers`: providers reported by the remote peer host. */
+	providers?: ProviderInfo[];
+	/** `models`: model IDs reported by the remote peer host for the requested provider. */
+	models?: string[];
 }

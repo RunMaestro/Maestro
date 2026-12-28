@@ -3,7 +3,8 @@
  * @description Tests for the create-ssh-remote CLI command
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 import type { SshRemoteConfig } from '../../../shared/types';
 
 // Mock crypto for deterministic UUIDs
@@ -19,10 +20,9 @@ vi.mock('../../../cli/services/storage', () => ({
 }));
 
 // Mock formatter
-vi.mock('../../../cli/output/formatter', () => ({
-	formatError: vi.fn((msg) => `Error: ${msg}`),
-	formatSuccess: vi.fn((msg) => `Success: ${msg}`),
-}));
+vi.mock('../../../cli/output/formatter', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliFormatter()
+);
 
 import { createSshRemote } from '../../../cli/commands/create-ssh-remote';
 import {
@@ -40,15 +40,7 @@ function mockStoredRemotes(remotes: SshRemoteConfig[]): void {
 }
 
 describe('create-ssh-remote command', () => {
-	let consoleSpy: MockInstance;
-	let consoleErrorSpy: MockInstance;
-	let processExitSpy: MockInstance;
-
-	beforeEach(() => {
-		vi.clearAllMocks();
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+	const spies = useCliProcessSpies({ exitBehavior: 'noop' }, () => {
 		mockStoredRemotes([]);
 	});
 
@@ -104,14 +96,14 @@ describe('create-ssh-remote command', () => {
 			expect(formatError).toHaveBeenCalledWith(expect.stringContaining('Expected KEY=VALUE'));
 			// process.exit is stubbed to a no-op here, so this only asserts the exit
 			// was requested; in production it terminates before the write.
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('should reject an attempt to override the reserved RequestTTY option', () => {
 			createSshRemote('Bad', { host: 'example.com', sshOption: ['RequestTTY=force'] });
 
 			expect(formatError).toHaveBeenCalledWith(expect.stringContaining('cannot be overridden'));
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('should create a remote with all options', () => {
@@ -199,7 +191,7 @@ describe('create-ssh-remote command', () => {
 		it('should output JSON on success', () => {
 			createSshRemote('JSON Remote', { host: 'server.com', json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
+			const output = spies.consoleSpy.mock.calls[0][0];
 			const parsed = JSON.parse(output);
 			expect(parsed.success).toBe(true);
 			expect(parsed.id).toBe('mock-uuid-1234');
@@ -211,35 +203,35 @@ describe('create-ssh-remote command', () => {
 		it('should reject missing host', () => {
 			createSshRemote('No Host', { host: '' });
 
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('should reject invalid port', () => {
 			createSshRemote('Bad Port', { host: 'server.com', port: '99999' });
 
 			expect(formatError).toHaveBeenCalledWith('--port must be a number between 1 and 65535');
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('should reject non-numeric port', () => {
 			createSshRemote('Bad Port', { host: 'server.com', port: 'abc' });
 
 			expect(formatError).toHaveBeenCalledWith('--port must be a number between 1 and 65535');
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('should reject invalid env format', () => {
 			createSshRemote('Bad Env', { host: 'server.com', env: ['NOEQUALS'] });
 
 			expect(formatError).toHaveBeenCalledWith(expect.stringContaining('Invalid --env format'));
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('should reject a --federation value that is not on or off', () => {
 			createSshRemote('Bad Federation', { host: 'server.com', federation: 'maybe' });
 
 			expect(formatError).toHaveBeenCalledWith(expect.stringContaining('--federation'));
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 	});
 
@@ -248,7 +240,7 @@ describe('create-ssh-remote command', () => {
 			createSshRemote('Host Box', { host: 'box', federation: 'on', json: true });
 
 			expect(vi.mocked(writeSshRemotes).mock.calls[0][0][0].federation).toBeUndefined();
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			expect(parsed).toMatchObject({ success: true, federation: true });
 		});
 
@@ -257,7 +249,7 @@ describe('create-ssh-remote command', () => {
 
 			const written = vi.mocked(writeSshRemotes).mock.calls[0][0][0];
 			expect(written.federation).toBe(false);
-			expect(consoleSpy.mock.calls.map((call) => String(call[0])).join('\n')).toContain(
+			expect(spies.consoleSpy.mock.calls.map((call) => String(call[0])).join('\n')).toContain(
 				'Federation: off'
 			);
 		});
@@ -266,7 +258,7 @@ describe('create-ssh-remote command', () => {
 			createSshRemote('Plain', { host: 'box', json: true });
 
 			expect(vi.mocked(writeSshRemotes).mock.calls[0][0][0].federation).toBeUndefined();
-			expect(JSON.parse(consoleSpy.mock.calls[0][0])).toMatchObject({ federation: true });
+			expect(spies.getJsonOutput()).toMatchObject({ federation: true });
 		});
 	});
 
@@ -275,7 +267,7 @@ describe('create-ssh-remote command', () => {
 			createSshRemote('Plain', { host: 'box', json: true });
 
 			expect(vi.mocked(writeSshRemotes).mock.calls[0][0][0].keepTurnsOnDisconnect).toBeUndefined();
-			expect(JSON.parse(consoleSpy.mock.calls[0][0])).toMatchObject({
+			expect(spies.getJsonOutput()).toMatchObject({
 				keepTurnsOnDisconnect: false,
 			});
 		});
@@ -284,7 +276,7 @@ describe('create-ssh-remote command', () => {
 			createSshRemote('Durable', { host: 'box', keepTurns: 'on' });
 
 			expect(vi.mocked(writeSshRemotes).mock.calls[0][0][0].keepTurnsOnDisconnect).toBe(true);
-			expect(consoleSpy.mock.calls.map((call) => String(call[0])).join('\n')).toContain(
+			expect(spies.consoleSpy.mock.calls.map((call) => String(call[0])).join('\n')).toContain(
 				'Keep turns: on'
 			);
 		});
@@ -293,7 +285,7 @@ describe('create-ssh-remote command', () => {
 			createSshRemote('Bad', { host: 'box', keepTurns: 'maybe' });
 
 			expect(formatError).toHaveBeenCalledWith(expect.stringContaining('--keep-turns'));
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 	});
 });

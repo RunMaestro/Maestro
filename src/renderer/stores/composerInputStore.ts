@@ -26,13 +26,11 @@
  */
 
 import { create } from 'zustand';
+import { resolve } from './utils';
 import type { ComposerCommandMode } from '../utils/shellCommandInput';
 import type { MentionRouting } from '../../shared/crossAgentContext';
 
 type Updater = string | ((prev: string) => string);
-
-const resolve = (next: Updater, prev: string): string =>
-	typeof next === 'function' ? next(prev) : next;
 
 interface ComposerInputState {
 	/** Live AI prompt draft for the active tab. */

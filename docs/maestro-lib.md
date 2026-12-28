@@ -38,7 +38,7 @@ It is not:
 | `windows-shell` | On Windows, the provider is installed as a `.cmd` shim that only starts through cmd.exe, and an argument cannot pass through cmd.exe intact (a line break, a `%NAME%` pair or `^`; for the prompt, only when the provider cannot read it from stdin). See [Windows](#windows). |
 | `launch`        | The launch could not be planned. The message says why.                                                                                                                                                                                                                         |
 
-What each provider supports in maestro-lib `0.6.0`:
+What each provider supports in maestro-lib `0.8.0`:
 
 | Agent id        | Name            | Runs a turn | Resume | Read-only |
 | --------------- | --------------- | ----------- | ------ | --------- |
@@ -444,6 +444,31 @@ Since `0.3.0` the entry also exports what lets Maestro run with no desktop. This
 - **Auto Run:** the playbook and goal engines the CLI and the runtime share. See `Plans/maestro-tui-autorun-engine.md`.
 - **Group chat and consults:** the group chat engine, its storage, and the cross-agent consult service.
 - **Client and discovery:** the `MaestroClient` interface with its WebSocket implementation, and the discovery file (`cli-server.json`) a client finds a running host by. See `Plans/maestro-tui-client-api.md`.
+
+Since `0.8.0` there is no `client.history.update()` and `HistoryWriter` has no `update`: the only field they
+could change, a history entry's `validated` mark, is gone.
+
+Since `0.7.0`, `client.tabs.closed(agentId)` includes the observed native-session
+binding for retained AI tabs when available. `client.tabs.reopen(agentId, target)`
+accepts `{ tabId, expectedNativeSessionBinding }` for a scoped reopen. Supply the
+exact retained tab ID and its bound native-session binding. The host checks both
+against its retained stack before reopening.
+
+WebSocket clients require the host to advertise `scoped-tab-reopen` before sending
+a reopen with an expected binding. An older host returns `unsupported` from the client
+for a scoped request. Unscoped reopen by tab ID or archive index still works.
+
+`client.tabs.deleteMessage(agentId, tabId, messageId)` deletes a message the person
+sent, with the reply after it, from the tab and from the agent's provider session.
+The host writes the removed IDs on the tab record (`deletedEntryIds`), so every
+client drops them. A headless host edits Claude Code sessions only; for any other
+provider it refuses and leaves the message in place. A host that has no delete
+answers `unsupported`.
+
+`client.groupChats.steer(chatId, { message })` types new text into the round that
+runs now. `{ itemId }` steers a message already in the chat's queue instead. Every
+refusal is an outcome in the result, not an error. A headless host has no room
+queue, so it answers an `itemId` with `unavailable`.
 
 ## See also
 

@@ -15,8 +15,8 @@
  * - that the Enable switch sits in the header row on every tile, and that
  *   flipping the switch never moves the user's tab,
  * - that capability/service disclosure is gated behind the Permissions tab,
- * - the disabled first-party hint, Pianola's moved Open-Pianola entry (which
- *   dismisses Settings so its modal is not hidden behind it), and the
+ * - the disabled first-party hint, Pianola's Open-Pianola entry (which
+ *   dismisses Settings so its workspace is not hidden behind it), and the
  *   plugin Configure (grant + edit) → setting-inputs flow,
  * - that the removed action-row affordances (extension-configure-builtin, and
  *   extension-configure / extension-open-pianola in the action row) are gone.
@@ -33,6 +33,10 @@ import {
 import type { EncoreFeatureFlags, Theme } from '../../../../../renderer/types';
 import type { PluginRecord } from '../../../../../shared/plugins/plugin-registry';
 import { useModalStore } from '../../../../../renderer/stores/modalStore';
+import { useSettingsStore } from '../../../../../renderer/stores/settingsStore';
+import { useSessionStore } from '../../../../../renderer/stores/sessionStore';
+import { useUIStore } from '../../../../../renderer/stores/uiStore';
+import { createMockSession } from '../../../../helpers/mockSession';
 import type {
 	AggregatedContributions,
 	PanelContribution,
@@ -141,6 +145,7 @@ function contributionsWith(setting?: SettingContribution): AggregatedContributio
 	return {
 		themes: [],
 		iconPacks: [],
+		crewPersonaPacks: [],
 		prompts: [],
 		settings: setting ? [setting] : [],
 		commandMacros: [],
@@ -323,7 +328,7 @@ describe('ExtensionDetails sub-tabs - Pianola', () => {
 	it('shows Open Pianola inside the Settings sub-tab (not the action row)', () => {
 		renderDetails({ ext: builtinTile('pianola', true) });
 
-		// Pianola is configurable via its own modal → Settings is the default tab.
+		// Pianola links to its workspace from here → Settings is the default tab.
 		expect(screen.getByTestId('extension-subtab-settings')).toHaveAttribute(
 			'aria-selected',
 			'true'
@@ -333,16 +338,23 @@ describe('ExtensionDetails sub-tabs - Pianola', () => {
 		expect(screen.getByTestId('extension-settings-panel').contains(openBtn)).toBe(true);
 	});
 
-	it('closes Settings when Open Pianola is clicked, so the modal is not hidden behind it', () => {
+	it('closes Settings and shows the pinned Pianola agent when Open Pianola is clicked', async () => {
+		const pianola = createMockSession({ id: 'pianola', name: 'Pianola', isPianola: true });
+		useSessionStore.setState({
+			sessions: [createMockSession({ id: 'other' }), pianola],
+			activeSessionId: 'other',
+		});
+		useUIStore.setState({ pianolaView: 'chat', pianolaPage: 'memory' });
 		useModalStore.getState().closeAll();
 		useModalStore.getState().openModal('settings', { tab: 'general' });
 		renderDetails({ ext: builtinTile('pianola', true) });
 
 		fireEvent.click(screen.getByTestId('extension-open-pianola'));
 
-		// Settings is the topmost modal, so it MUST be gone before Pianola shows.
+		// Settings covers the workspace, so it MUST be gone before Pianola shows.
 		expect(useModalStore.getState().isOpen('settings')).toBe(false);
-		expect(useModalStore.getState().isOpen('pianolaModal')).toBe(true);
+		await waitFor(() => expect(useSessionStore.getState().activeSessionId).toBe('pianola'));
+		expect(useUIStore.getState()).toMatchObject({ pianolaView: 'dashboard', pianolaPage: 'now' });
 	});
 
 	it('shows the disabled hint on the Settings tab when Pianola is off', () => {
@@ -351,7 +363,7 @@ describe('ExtensionDetails sub-tabs - Pianola', () => {
 
 		expect(screen.queryByTestId('extension-open-pianola')).not.toBeInTheDocument();
 		expect(screen.getByTestId('extension-settings-disabled-hint')).toHaveTextContent(
-			'Enable Pianola to open its manager and rules.'
+			'Turn Pianola on to choose which agents it watches.'
 		);
 	});
 });
@@ -635,5 +647,262 @@ describe('ExtensionDetails sub-tabs - removed action-row affordances', () => {
 
 		fireEvent.click(screen.getByTestId('extension-subtab-permissions'));
 		expect(screen.queryByTestId('extension-configure')).not.toBeInTheDocument();
+	});
+});
+
+describe('ExtensionDetails - Tier-0 crewPersonaPacks preview & opt-in (Floor #8)', () => {
+	it('renders host-owned SVG path preview, Built-In Precedence Locked, Community / Unverified badge, and opt-in toggle', async () => {
+		const pluginId = 'com.community.arcade';
+		const packId = `${pluginId}/retro`;
+		const listPersonaPacks = vi.fn(async () => [
+			{
+				packId,
+				localId: 'retro',
+				pluginId,
+				pluginName: 'Arcade Pack',
+				label: 'Retro Arcade Crew',
+				trustStatus: 'unsigned' as const,
+				provenanceBadge: 'Community / Unverified' as const,
+				optedIn: false,
+				active: false,
+				personaCount: 1,
+				personas: [],
+				updatedAtMs: null,
+			},
+		]);
+		const optInPersonaPack = vi.fn(async () => ({
+			packId,
+			localId: 'retro',
+			pluginId,
+			pluginName: 'Arcade Pack',
+			label: 'Retro Arcade Crew',
+			trustStatus: 'unsigned' as const,
+			provenanceBadge: 'Community / Unverified' as const,
+			optedIn: true,
+			active: true,
+			personaCount: 1,
+			personas: [],
+			updatedAtMs: 123,
+		}));
+		const optOutPersonaPack = vi.fn(async () => ({
+			packId,
+			localId: 'retro',
+			pluginId,
+			pluginName: 'Arcade Pack',
+			label: 'Retro Arcade Crew',
+			trustStatus: 'unsigned' as const,
+			provenanceBadge: 'Community / Unverified' as const,
+			optedIn: false,
+			active: false,
+			personaCount: 1,
+			personas: [],
+			updatedAtMs: 124,
+		}));
+
+		const prevCrew = (window.maestro as unknown as Record<string, unknown>).crew;
+		(window.maestro as unknown as Record<string, unknown>).crew = {
+			listPersonaPacks,
+			optInPersonaPack,
+			optOutPersonaPack,
+		};
+
+		try {
+			const record: PluginRecord = {
+				id: pluginId,
+				source: `/plugins/${pluginId}`,
+				folderName: pluginId,
+				enabled: false,
+				loadStatus: 'ok',
+				signature: { status: 'unsigned' },
+				errors: [],
+				manifest: {
+					id: pluginId,
+					name: 'Arcade Pack',
+					version: '1.0.0',
+					tier: 0,
+					maestro: { minHostApi: '1.32.0' },
+					contributes: {
+						crewPersonaPacks: [
+							{
+								id: 'retro',
+								label: 'Retro Arcade Crew',
+								personas: [
+									{
+										id: 'pixel_ranger',
+										displayName: 'Pixel Ranger',
+										accentColor: '#3B82F6',
+										badgeIcon: {
+											path: 'M12 2L15 9L22 12L15 15L12 22Z',
+											viewBox: '0 0 24 24',
+										},
+										banter: {
+											poke: ['{persona} spotted {count} pixels.'],
+										},
+									},
+								],
+							},
+						],
+					},
+				},
+			};
+			const ext: UnifiedExtension = {
+				key: `plugin:${pluginId}`,
+				kind: 'plugin',
+				id: pluginId,
+				name: 'Arcade Pack',
+				description: 'Community flavor pack.',
+				category: 'ui',
+				state: 'disabled',
+				tier: 0,
+				trust: 'unsigned',
+				version: '1.0.0',
+				loadStatus: 'ok',
+				record,
+			} as UnifiedExtension;
+
+			const prevEncore = useSettingsStore.getState().encoreFeatures;
+			useSettingsStore.setState({
+				encoreFeatures: { ...prevEncore, crew: true },
+			});
+			try {
+				renderDetails({ ext });
+
+				expect(screen.getByTestId('crew-persona-packs-preview')).toBeInTheDocument();
+				expect(screen.getByTestId('crew-pack-builtin-lock-badge')).toHaveTextContent(
+					'Built-In Precedence Locked'
+				);
+				expect(screen.getByTestId('crew-pack-provenance-badge')).toHaveTextContent(
+					'Community / Unverified'
+				);
+
+				const row = screen.getByTestId('crew-pack-persona-row');
+				const svgPath = row.querySelector('svg path');
+				expect(svgPath?.getAttribute('d')).toBe('M12 2L15 9L22 12L15 15L12 22Z');
+
+				const toggle = screen.getByTestId('crew-pack-opt-in-toggle');
+				await waitFor(() => {
+					expect(toggle).not.toBeDisabled();
+				});
+				expect(toggle).toHaveAttribute('aria-checked', 'false');
+
+				await act(async () => {
+					fireEvent.click(toggle);
+				});
+
+				await waitFor(() => {
+					expect(optInPersonaPack).toHaveBeenCalledWith({ packId });
+					expect(screen.getByTestId('crew-pack-opt-in-toggle')).toHaveAttribute(
+						'aria-checked',
+						'true'
+					);
+				});
+			} finally {
+				useSettingsStore.setState({ encoreFeatures: prevEncore });
+			}
+		} finally {
+			(window.maestro as unknown as Record<string, unknown>).crew = prevCrew;
+		}
+	});
+
+	it('hides Crew pack controls when Crew Encore flag is off and keeps toggle disabled while listPersonaPacks is pending or fails', async () => {
+		const pluginId = 'community.arcade-pack-gated';
+		const packId = `${pluginId}/retro`;
+		let resolvePacks:
+			| ((packs: Array<{ pluginId: string; packId: string; optedIn: boolean }>) => void)
+			| null = null;
+		const listPersonaPacks = vi.fn(
+			() =>
+				new Promise<Array<{ pluginId: string; packId: string; optedIn: boolean }>>((resolve) => {
+					resolvePacks = resolve;
+				})
+		);
+		const optInPersonaPack = vi.fn();
+		const prevCrew = (window.maestro as unknown as { crew?: unknown }).crew;
+		const prevEncore = useSettingsStore.getState().encoreFeatures;
+		(window.maestro as unknown as { crew: unknown }).crew = {
+			listPersonaPacks,
+			optInPersonaPack,
+			optOutPersonaPack: vi.fn(),
+		};
+
+		const ext = {
+			key: `plugin:${pluginId}`,
+			kind: 'plugin',
+			id: pluginId,
+			name: 'Arcade Pack',
+			description: 'Community flavor pack.',
+			category: 'ui',
+			state: 'disabled',
+			tier: 0,
+			trust: 'unsigned',
+			version: '1.0.0',
+			loadStatus: 'ok',
+			record: {
+				id: pluginId,
+				loadStatus: 'ok',
+				enabled: false,
+				manifest: {
+					id: pluginId,
+					name: 'Arcade Pack',
+					version: '1.0.0',
+					contributes: {
+						crewPersonaPacks: [
+							{
+								id: 'retro',
+								label: 'Retro Arcade Crew',
+								personas: [
+									{
+										id: 'pixel_ranger',
+										displayName: 'Pixel Ranger',
+										accentColor: '#3B82F6',
+										badgeIcon: { path: 'M12 2L15 9L22 12L15 15L12 22Z', viewBox: '0 0 24 24' },
+										banter: { poke: ['{persona} spotted {count} pixels.'] },
+									},
+								],
+							},
+						],
+					},
+				},
+			} as unknown as PluginRecord,
+		} as UnifiedExtension;
+
+		try {
+			// When Crew is disabled, controls are completely hidden and listPersonaPacks is never called
+			useSettingsStore.setState({ encoreFeatures: { ...prevEncore, crew: false } });
+			const disabledRender = renderDetails({ ext });
+			expect(screen.queryByTestId('crew-persona-packs-preview')).toBeNull();
+			expect(listPersonaPacks).not.toHaveBeenCalled();
+			disabledRender.unmount();
+
+			// When Crew is enabled, switch stays disabled until listPersonaPacks resolves
+			useSettingsStore.setState({ encoreFeatures: { ...prevEncore, crew: true } });
+			const enabledRender = renderDetails({ ext });
+			const pendingToggle = screen.getByTestId('crew-pack-opt-in-toggle');
+			expect(pendingToggle).toBeDisabled();
+			fireEvent.click(pendingToggle);
+			expect(optInPersonaPack).not.toHaveBeenCalled();
+
+			await act(async () => {
+				resolvePacks?.([{ pluginId, packId, optedIn: true }]);
+			});
+			await waitFor(() => {
+				expect(screen.getByTestId('crew-pack-opt-in-toggle')).not.toBeDisabled();
+				expect(screen.getByTestId('crew-pack-opt-in-toggle')).toHaveAttribute(
+					'aria-checked',
+					'true'
+				);
+			});
+			enabledRender.unmount();
+
+			// Failed listPersonaPacks must keep toggle disabled (never misreport saved opt-out)
+			listPersonaPacks.mockRejectedValueOnce(new Error('IPC unavailable'));
+			renderDetails({ ext });
+			await Promise.resolve();
+			await Promise.resolve();
+			expect(screen.getByTestId('crew-pack-opt-in-toggle')).toBeDisabled();
+		} finally {
+			useSettingsStore.setState({ encoreFeatures: prevEncore });
+			(window.maestro as unknown as Record<string, unknown>).crew = prevCrew;
+		}
 	});
 });

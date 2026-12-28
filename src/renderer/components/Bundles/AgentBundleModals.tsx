@@ -24,6 +24,7 @@ import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { selectModalData, selectModalOpen, useModalStore } from '../../stores/modalStore';
 import { selectSessionById, useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
+import { sessionNoun } from '../../utils/sessionNoun';
 import { notifyToast } from '../../stores/notificationStore';
 import { usePersistedToggle } from '../../hooks/ui/usePersistedToggle';
 import { cueBundleService } from '../../services/cueBundle';
@@ -82,12 +83,13 @@ export function AgentExportModal({
 	const [includeCue, setIncludeCue] = useState(true);
 	const [assets, setAssets] = useState<Required<CueBundleClaudeAssetSelection>>(ALL_CLAUDE_ASSETS);
 	const exact = usePersistedToggle('agentExport.exactCopy', false);
+	const noun = sessionNoun(session);
 	const [busy, setBusy] = useState(false);
 	const [result, setResult] = useState<CueBundleExportOutcome | null>(null);
 
 	const handleExport = useCallback(async () => {
 		const outputPath = await window.maestro.dialog.saveFile({
-			title: 'Export Agent',
+			title: `Export ${noun}`,
 			defaultPath: bundleFileName(session.name),
 			filters: [{ name: 'Maestro bundle', extensions: ['zip'] }],
 		});
@@ -107,7 +109,7 @@ export function AgentExportModal({
 			if (outcome.ok) {
 				notifyToast({
 					color: 'green',
-					title: 'Agent exported',
+					title: `${noun} exported`,
 					message: `${outcome.manifest.name} saved to ${outcome.outputPath}`,
 				});
 			}
@@ -128,7 +130,7 @@ export function AgentExportModal({
 	return (
 		<Modal
 			theme={theme}
-			title="Export Agent"
+			title={`Export ${noun}`}
 			subtitle={session.name}
 			priority={MODAL_PRIORITIES.AGENT_EXPORT}
 			onClose={onClose}
@@ -152,7 +154,7 @@ export function AgentExportModal({
 						onClick={handleExport}
 						disabled={busy}
 						className="flex items-center gap-2 px-3 py-1.5 rounded text-xs font-medium transition-colors disabled:opacity-50"
-						style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}
+						style={{ backgroundColor: theme.colors.accent, color: theme.colors.accentForeground }}
 					>
 						{busy ? <Spinner size={14} /> : <PackageOpen className="w-3.5 h-3.5" />}
 						{busy ? 'Exporting…' : done ? 'Export Again…' : 'Export…'}

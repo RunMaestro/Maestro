@@ -9,6 +9,7 @@ import { getWhichCommand, isWindows } from '../shared/platformDetection';
 import { compareVersions } from '../shared/pathUtils';
 import { getExpandedEnv } from './utils/cliDetection';
 import { logger } from './utils/logger';
+import { resolveAppImagePath } from './utils/app-image';
 import type { MaestroCliStatus, MaestroCliInstallResult } from '../shared/maestro-cli';
 
 const CLI_BINARY_NAME = 'maestro-cli';
@@ -129,20 +130,6 @@ export class MaestroCliManager {
 		return path.join(path.dirname(installPath), BOOTSTRAP_FILE_NAME);
 	}
 
-	/**
-	 * The AppImage file this process runs from, or null. `APPIMAGE` alone is not
-	 * enough: the AppImage runtime exports it, so every child process (a dev
-	 * run, a test run, a shell command) inherits it. Require `APPDIR` as well,
-	 * and require the running binary to sit inside that mount.
-	 */
-	private resolveAppImagePath(): string | null {
-		const appImagePath = process.env.APPIMAGE;
-		const appDir = process.env.APPDIR;
-		if (!appImagePath || !appDir) return null;
-		const execDir = path.resolve(path.dirname(process.execPath));
-		return execDir === path.resolve(appDir) ? appImagePath : null;
-	}
-
 	private async resolveBundledCliPath(): Promise<string | null> {
 		const candidates = getBundledCliCandidates();
 		logger.debug('Resolving bundled maestro-cli.js path', LOG_CONTEXT, { candidates });
@@ -222,7 +209,7 @@ export class MaestroCliManager {
 	 * exec'd itself as JavaScript and broke every `maestro-cli` call.
 	 */
 	private async writeUnixShim(installPath: string, bundledCliPath: string): Promise<void> {
-		const appImagePath = this.resolveAppImagePath();
+		const appImagePath = resolveAppImagePath();
 		if (appImagePath) {
 			await this.writeAppImageShim(installPath, appImagePath);
 			return;
@@ -333,7 +320,7 @@ export class MaestroCliManager {
 	 * logged and never thrown. Returns true when the shim was rewritten.
 	 */
 	async healAppImageShim(): Promise<boolean> {
-		const appImagePath = this.resolveAppImagePath();
+		const appImagePath = resolveAppImagePath();
 		if (!appImagePath || isWindows()) return false;
 
 		const installPath = this.getInstallPath();

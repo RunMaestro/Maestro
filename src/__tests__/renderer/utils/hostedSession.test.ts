@@ -12,13 +12,16 @@ import type {
 	LogEntryToolState,
 } from '../../../shared/maestro-lib/store/transcript';
 import {
+	hostTranscriptNoteId,
+	hostTranscriptNoteText,
 	mergeHostedLogs,
 	projectHostedSession,
 	releaseHostedSession,
 	type HostedProjectionInput,
 } from '../../../renderer/utils/hostedSession';
 import { isRunnableQueueItem, nextRunnableQueueItem } from '../../../renderer/utils/executionQueue';
-import type { LogEntry } from '../../../renderer/types';
+import type { LogEntry, Session } from '../../../renderer/types';
+import { buildThinkingItems } from '../../../renderer/utils/thinkingItems';
 import { createMockSession } from '../../helpers/mockSession';
 import { createMockAITab } from '../../helpers/mockTab';
 
@@ -55,6 +58,31 @@ const hostedRow = (aiTabs = [createMockAITab({ id: 't1', logs: [local('old')] })
 		executionQueue: [],
 		state: 'idle',
 	});
+
+describe('a command card in mergeHostedLogs', () => {
+	const card = (status: 'running' | 'finished' | 'cancelled', text: string) => ({
+		id: 'c1',
+		timestamp: 2,
+		source: 'stdout' as const,
+		text,
+		shellCommand: { command: 'make', cwd: '/srv', status },
+	});
+
+	it('keeps output read ahead of the stored card, then takes the card the host ended', () => {
+		const running = [card('running', 'one\ntwo\n')];
+		expect(mergeHostedLogs(running, [card('running', '')], undefined)).toBe(running);
+		// Same words, other status: the card still has to change.
+		const ended = mergeHostedLogs(running, [card('finished', 'one\ntwo\n')], undefined);
+		expect(ended[0].shellCommand?.status).toBe('finished');
+		// A read from before the end does not reopen it.
+		expect(mergeHostedLogs(ended, [card('running', '')], undefined)).toBe(ended);
+	});
+
+	it("is not the agent's answer: the message before it is not marked delivered", () => {
+		const merged = mergeHostedLogs([], [record('u1'), card('finished', 'ok')], undefined);
+		expect(merged[0].delivered).toBeFalsy();
+	});
+});
 
 describe('mergeHostedLogs', () => {
 	// Parity R8: a local turn appends to one entry and leaves the others' identity alone, so only
@@ -470,6 +498,46 @@ describe('mergeHostedLogs', () => {
 });
 
 describe('projectHostedSession', () => {
+	// A message deleted by another client of the host: this client drew it and keeps its rows (a
+	// host read is a bounded tail), so only the host's record naming the ids can take it away.
+	it('drops the entries the host names as deleted, from the copy drawn here and from a stale read', () => {
+		const key = liveTurnKey('h1', 't1');
+		const session = hostedRow([
+			createMockAITab({
+				id: 't1',
+				logs: [local('old'), local('m1'), local('r1', { source: 'ai' }), local('m2')],
+			}),
+		]);
+		// The read still holds the deleted pair: it predates the delete.
+		const transcripts = {
+			[key]: { entries: [record('m1'), record('r1'), record('m2')], loaded: true },
+		};
+		const next = projectHostedSession(session, {
+			agent: host({ aiTabs: [{ id: 't1', deletedEntryIds: ['m1', 'r1'] }] }),
+			transcripts,
+		});
+		expect(next.aiTabs[0].logs.map((entry) => entry.id)).toEqual(['old', 'm2']);
+		// The same input again changes nothing: the sync that follows the store settles.
+		expect(
+			projectHostedSession(next, {
+				agent: host({ aiTabs: [{ id: 't1', deletedEntryIds: ['m1', 'r1'] }] }),
+				transcripts,
+			})
+		).toBe(next);
+	});
+
+	it("hides what this machine deleted before the host's record names it", () => {
+		const key = liveTurnKey('h1', 't1');
+		const session = hostedRow([
+			createMockAITab({ id: 't1', logs: [local('m2')], deletedEntryIds: ['m1', 'r1'] }),
+		]);
+		const next = projectHostedSession(session, {
+			agent: host({ aiTabs: [{ id: 't1' }] }),
+			transcripts: { [key]: { entries: [record('m1'), record('r1'), record('m2')], loaded: true } },
+		});
+		expect(next.aiTabs[0].logs.map((entry) => entry.id)).toEqual(['m2']);
+	});
+
 	// Parity round 3, N6: unread follows the local rule (the answer of a watched run arrived).
 	it('marks a tab unread when the answer of a run it watched arrives, never for a loaded conversation', () => {
 		const key = liveTurnKey('h1', 't2');
@@ -490,6 +558,24 @@ describe('projectHostedSession', () => {
 			transcripts,
 		});
 		expect(answered.aiTabs.find((tab) => tab.id === 't2')?.hasUnread).toBe(true);
+	});
+
+	// A tab opened from here is drawn before its host reports it, with no date: `session list` read
+	// "Dec 31" for it for good (2026-12-25).
+	it("takes the host's creation date for a tab opened here, and keeps a date the tab has", () => {
+		const session = hostedRow([
+			createMockAITab({ id: 't1', createdAt: 0 }),
+			createMockAITab({ id: 't2', createdAt: 5 }),
+		]);
+		const agent = host({
+			aiTabs: [
+				{ id: 't1', createdAt: 42 },
+				{ id: 't2', createdAt: 43 },
+			],
+		});
+		const next = projectHostedSession(session, { agent });
+		expect(next.aiTabs.map((tab) => tab.createdAt)).toEqual([42, 5]);
+		expect(projectHostedSession(next, { agent })).toBe(next);
 	});
 
 	it("takes the host's name, star, provider session, and busy state onto the matching tab", () => {
@@ -528,6 +614,56 @@ describe('projectHostedSession', () => {
 		});
 		expect(next.aiTabs[0].logs.map((entry) => entry.id)).toEqual(['old', 'new', 'streaming']);
 		expect(next.aiTabs[0].logs[2].hostLive).toBe(true);
+	});
+
+	it("draws the host's failed transcript read as one note, stable across passes, gone once a read lands", () => {
+		const key = liveTurnKey('h1', 't1');
+		const noteId = hostTranscriptNoteId('t1');
+		const failing: HostedProjectionInput = {
+			agent: host(),
+			transcripts: { [key]: { entries: [], loaded: false, error: 'Peer "box": no window' } },
+			now: 50,
+		};
+		const failed = projectHostedSession(hostedRow([createMockAITab({ id: 't1' })]), failing);
+		expect(failed.aiTabs[0].logs).toEqual([
+			{
+				id: noteId,
+				timestamp: 50,
+				source: 'system',
+				text: hostTranscriptNoteText('Peer "box": no window'),
+			},
+		]);
+
+		// The next pass draws the same: the store write is skipped.
+		expect(projectHostedSession(failed, { ...failing, now: 99 })).toBe(failed);
+
+		const loaded = projectHostedSession(failed, {
+			agent: host(),
+			transcripts: { [key]: { entries: [record('a')], loaded: true } },
+		});
+		expect(loaded.aiTabs[0].logs.map((entry) => entry.id)).toEqual(['a']);
+	});
+
+	it('drops the busy copies a refused close parked as orphans, keeping only an idle queue target', () => {
+		// A busy hosted tab closed here twice, each close refused by the host: two orphans, and the
+		// host's tab drawn back. No local process ever exits to clear them.
+		const parked = createMockAITab({ id: 't1', state: 'busy', thinkingStartTime: 5 });
+		const gone = createMockAITab({ id: 'gone', state: 'busy', thinkingStartTime: 5 });
+		const kept = createMockAITab({ id: 'queued', state: 'busy', thinkingStartTime: 5 });
+		const session = {
+			...hostedRow([createMockAITab({ id: 't1' })]),
+			orphanedThinkingTabs: [parked, parked, gone, kept],
+			executionQueue: [{ id: 'q1', tabId: 'queued', text: 'hi' }],
+		} as unknown as Session;
+
+		const next = projectHostedSession(session, { agent: host() });
+
+		expect(next.orphanedThinkingTabs).toEqual([
+			{ ...kept, state: 'idle', thinkingStartTime: undefined },
+		]);
+		expect(buildThinkingItems([next])).toEqual([]);
+		// Settled: the next pass leaves the record alone.
+		expect(projectHostedSession(next, { agent: host() })).toBe(next);
 	});
 
 	it('appends a host tab this record lacks and keeps a local tab the host does not have', () => {
@@ -690,6 +826,84 @@ describe('projectHostedSession', () => {
 		expect(next.unifiedTabOrder).toEqual([{ type: 'ai', id: 't1' }]);
 	});
 
+	// #2292: New Tab on a hosted agent draws the host's new tab blank and active as soon as the host
+	// answers. A sync pass that runs before the host's next report lists it must not take it for an
+	// added agent's placeholder: that dropped it and put the old tab back in front, so the tab came
+	// back a moment later at the end of the strip, unfocused.
+	it('keeps a tab opened on the host here, and in front, until the host lists it (#2292)', () => {
+		const opened = createMockAITab({ id: 'new', logs: [], agentSessionId: null });
+		const session = {
+			...hostedRow([createMockAITab({ id: 't1', logs: [local('old')] }), opened]),
+			activeTabId: 'new',
+		};
+		const next = projectHostedSession(session, { agent: host(), opening: new Set(['new']) });
+		expect(next.aiTabs.map((tab) => tab.id)).toEqual(['t1', 'new']);
+		expect(next.activeTabId).toBe('new');
+		expect(next.unifiedTabOrder).toEqual([
+			{ type: 'ai', id: 't1' },
+			{ type: 'ai', id: 'new' },
+		]);
+	});
+
+	// 2026-12-21, Archer: every tab began as a hidden consult, the host revealed them all, and this
+	// machine kept them hidden. Closing the last visible tab then left an empty strip over a hidden
+	// tab's conversation.
+	it('shows a consult tab the host revealed, and lands on a tab with a chip', () => {
+		const consult = createMockAITab({ id: 't1', hidden: true, logs: [local('old')] });
+		const blank = createMockAITab({ id: 'blank', logs: [], agentSessionId: null });
+		const session = { ...hostedRow([consult, blank]), activeTabId: 'blank' };
+		const next = projectHostedSession(session, { agent: host() });
+		expect(next.aiTabs.map((tab) => [tab.id, tab.hidden === true])).toEqual([['t1', false]]);
+		expect(next.activeTabId).toBe('t1');
+	});
+
+	it('keeps the blank tab a close of the last tab left while the host still lists the closed one', () => {
+		const consult = createMockAITab({ id: 'c1', hidden: true, logs: [local('old')] });
+		const blank = createMockAITab({ id: 'blank', logs: [], agentSessionId: null });
+		const session = { ...hostedRow([consult, blank]), activeTabId: 'blank' };
+		const next = projectHostedSession(session, {
+			agent: host({
+				activeTabId: 't1',
+				aiTabs: [
+					{ id: 'c1', hidden: true },
+					{ id: 't1', name: 'Main', state: 'idle' },
+				],
+			}),
+			closing: new Set(['t1']),
+		});
+		expect(next.aiTabs.map((tab) => tab.id)).toEqual(['c1', 'blank']);
+		expect(next.activeTabId).toBe('blank');
+	});
+
+	// FedTest, same day: a consult the host no longer had stayed here hidden AND active, so the
+	// panel drew it while the strip's only chip was another tab.
+	it('moves focus off a hidden tab onto one with a chip', () => {
+		const consult = createMockAITab({ id: 'c1', hidden: true, logs: [local('old')] });
+		const main = createMockAITab({ id: 't1', logs: [local('old')] });
+		const session = { ...hostedRow([consult, main]), activeTabId: 'c1' };
+		const next = projectHostedSession(session, {
+			agent: host({ activeTabId: 'c1', aiTabs: [{ id: 'c1', hidden: true }, { id: 't1' }] }),
+		});
+		expect(next.activeTabId).toBe('t1');
+	});
+
+	it('never leaves an empty strip: a blank tab while the host draws none', () => {
+		const consult = createMockAITab({ id: 'c1', hidden: true, logs: [local('old')] });
+		const session = { ...hostedRow([consult]), activeTabId: 'c1' };
+		const next = projectHostedSession(session, {
+			agent: host({ activeTabId: 'c1', aiTabs: [{ id: 'c1', hidden: true }] }),
+		});
+		const shown = next.aiTabs.filter((tab) => tab.hidden !== true);
+		expect(shown).toHaveLength(1);
+		expect(next.activeTabId).toBe(shown[0].id);
+		// Settled: the next pass keeps that tab rather than making another.
+		expect(
+			projectHostedSession(next, {
+				agent: host({ activeTabId: 'c1', aiTabs: [{ id: 'c1', hidden: true }] }),
+			})
+		).toBe(next);
+	});
+
 	it('draws the host queue as host-only cards that no local drain can run', () => {
 		const next = projectHostedSession(hostedRow(), {
 			agent: host(),
@@ -702,6 +916,30 @@ describe('projectHostedSession', () => {
 		]);
 		expect(isRunnableQueueItem(next.executionQueue[0])).toBe(false);
 		expect(nextRunnableQueueItem(next.executionQueue)).toBeUndefined();
+	});
+
+	it('marks only the message the host is going to send again as held for its retry', () => {
+		const waiting = (itemId: string, tabId: string) => ({
+			itemId,
+			tabId,
+			text: itemId,
+			queuedAt: 5,
+			kind: 'message' as const,
+			paused: false,
+		});
+		const queue = [waiting('failed', 't1'), waiting('next', 't1')];
+		const retrying = projectHostedSession(hostedRow(), {
+			agent: host({ aiTabs: [{ id: 't1', retryPending: true }] }),
+			queue,
+		});
+		expect(retrying.executionQueue.map((item) => item.hostHeldForRetry)).toEqual([true, undefined]);
+
+		// The retry is over: the card says so on the next pass.
+		const settled = projectHostedSession(retrying, {
+			agent: host({ aiTabs: [{ id: 't1', retryPending: false }] }),
+			queue,
+		});
+		expect(settled.executionQueue.some((item) => item.hostHeldForRetry)).toBe(false);
 	});
 
 	it('redraws a host card when only its images, model, or command arguments changed', () => {

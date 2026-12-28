@@ -13,11 +13,10 @@ import { memo, useMemo } from 'react';
 import type { Theme } from '../../types';
 import type { AutoRunTurnsByHour, StatsTimeRange } from '../../../shared/stats-types';
 import { formatHourOfDay, formatNumber } from '../../../shared/formatters';
-import { ChartTooltip } from '../widgets';
 import { getMaxHourlyTaskCount, getPeakHours } from './tasksByHourUtils';
 import { DashboardPanelState } from './DashboardPanelState';
-import { useBarChartFocus } from './useBarChartFocus';
 import { useDashboardResource } from './useDashboardResource';
+import { ChartCard, VerticalBarChart, type VerticalBarItem } from './primitives';
 
 interface TasksByHourChartProps {
 	/** Current time range for filtering */
@@ -27,7 +26,7 @@ interface TasksByHourChartProps {
 }
 
 const NO_HOURS: AutoRunTurnsByHour[] = [];
-const AXIS_HOURS = [0, 6, 12, 18, 23];
+const AXIS_TICKS = [0, 6, 12, 18, 23].map((hour) => ({ label: formatHourOfDay(hour) }));
 
 function describeHour(hour: AutoRunTurnsByHour): string {
 	const turns = `${formatNumber(hour.count)} turn${hour.count === 1 ? '' : 's'}`;
@@ -49,22 +48,33 @@ export const TasksByHourChart = memo(function TasksByHourChart({
 	const maxCount = useMemo(() => getMaxHourlyTaskCount(hourlyData), [hourlyData]);
 	const peakHours = useMemo(() => getPeakHours(hourlyData), [hourlyData]);
 	const totalTurns = useMemo(() => hourlyData.reduce((sum, h) => sum + h.count, 0), [hourlyData]);
-	const { activeIndex, anchor, containerProps, barProps } = useBarChartFocus(hourlyData.length);
-	const active = activeIndex !== null ? hourlyData[activeIndex] : null;
+
+	const items = useMemo<VerticalBarItem[]>(
+		() =>
+			hourlyData.map((hourData) => {
+				const isPeak = peakHours.includes(hourData.hour);
+				return {
+					key: String(hourData.hour),
+					segments: [
+						{
+							value: hourData.count,
+							color: isPeak ? theme.colors.accent : theme.colors.border,
+						},
+					],
+					inactiveOpacity: isPeak ? 0.9 : 0.5,
+					testId: `tasks-by-hour-bar-${hourData.hour}`,
+				};
+			}),
+		[hourlyData, peakHours, theme.colors.accent, theme.colors.border]
+	);
 
 	return (
-		<div
-			className="p-4 rounded-lg"
-			style={{ backgroundColor: theme.colors.bgMain }}
-			data-testid="tasks-by-hour-chart"
+		<ChartCard
+			theme={theme}
+			title="Agent Turns by Time of Day"
+			subtitle="Every agent invocation an Auto Run made, including ones that ticked no checkbox."
+			testId="tasks-by-hour-chart"
 		>
-			<h3 className="text-sm font-medium mb-1" style={{ color: theme.colors.textMain }}>
-				Agent Turns by Time of Day
-			</h3>
-			<p className="text-xs mb-4" style={{ color: theme.colors.textDim }}>
-				Every agent invocation an Auto Run made, including ones that ticked no checkbox.
-			</p>
-
 			<DashboardPanelState
 				theme={theme}
 				loading={loading}
@@ -74,38 +84,36 @@ export const TasksByHourChart = memo(function TasksByHourChart({
 				onRetry={() => void refresh()}
 				testId="tasks-by-hour"
 			>
-				<div
-					{...containerProps}
-					className="flex items-end gap-0.5 h-24 outline-none rounded focus-visible:ring-2"
-					role="group"
-					aria-label={`Auto Run agent turns by hour of day, ${formatNumber(totalTurns)} in total`}
-					data-testid="tasks-by-hour-bars"
-				>
-					{hourlyData.map((hourData, i) => {
-						const height = maxCount > 0 ? (hourData.count / maxCount) * 100 : 0;
-						const isPeak = peakHours.includes(hourData.hour);
-						const isActive = activeIndex === i;
+				<VerticalBarChart
+					items={items}
+					theme={theme}
+					ariaLabel={`Auto Run agent turns by hour of day, ${formatNumber(totalTurns)} in total`}
+					maxValue={maxCount}
+					height={96}
+					minBarPct={2}
+					minZeroBarPct={2}
+					axisTicks={AXIS_TICKS}
+					axisClassName="mt-2 text-2xs"
+					barsTestId="tasks-by-hour-bars"
+					tooltipTestId="tasks-by-hour-tooltip"
+					describeBar={(idx) => describeHour(hourlyData[idx])}
+					renderTooltip={(idx) => {
+						const active = hourlyData[idx];
 						return (
-							<div
-								key={hourData.hour}
-								{...barProps(i)}
-								className="flex-1 rounded-t cursor-default transition-all duration-150"
-								style={{
-									height: `${Math.max(height, 2)}%`,
-									backgroundColor: isPeak ? theme.colors.accent : theme.colors.border,
-									opacity: isActive ? 1 : isPeak ? 0.9 : 0.5,
-								}}
-								data-testid={`tasks-by-hour-bar-${hourData.hour}`}
-							/>
+							<>
+								<div className="font-medium mb-1">{formatHourOfDay(active.hour)}</div>
+								<div style={{ color: theme.colors.textDim }}>
+									<div>
+										{formatNumber(active.count)} turn{active.count === 1 ? '' : 's'}
+									</div>
+									{active.count > 0 && (
+										<div>{Math.round((active.successCount / active.count) * 100)}% succeeded</div>
+									)}
+								</div>
+							</>
 						);
-					})}
-				</div>
-
-				<div className="flex justify-between mt-2 text-2xs" style={{ color: theme.colors.textDim }}>
-					{AXIS_HOURS.map((hour) => (
-						<span key={hour}>{formatHourOfDay(hour)}</span>
-					))}
-				</div>
+					}}
+				/>
 
 				{peakHours.length > 0 && (
 					<div
@@ -127,24 +135,7 @@ export const TasksByHourChart = memo(function TasksByHourChart({
 						))}
 					</div>
 				)}
-
-				<span className="sr-only" aria-live="polite">
-					{active ? describeHour(active) : ''}
-				</span>
-				{active && (
-					<ChartTooltip anchor={anchor} theme={theme} testId="tasks-by-hour-tooltip">
-						<div className="font-medium mb-1">{formatHourOfDay(active.hour)}</div>
-						<div style={{ color: theme.colors.textDim }}>
-							<div>
-								{formatNumber(active.count)} turn{active.count === 1 ? '' : 's'}
-							</div>
-							{active.count > 0 && (
-								<div>{Math.round((active.successCount / active.count) * 100)}% succeeded</div>
-							)}
-						</div>
-					</ChartTooltip>
-				)}
 			</DashboardPanelState>
-		</div>
+		</ChartCard>
 	);
 });

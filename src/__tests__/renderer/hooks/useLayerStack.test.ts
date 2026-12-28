@@ -8,7 +8,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { logger } from '../../../renderer/utils/logger';
 import { renderHook, act } from '@testing-library/react';
-import { useLayerStack } from '../../../renderer/hooks';
+import { useLayerStack } from '../../../renderer/hooks/ui/useLayerStack';
 import { ModalLayer, OverlayLayer } from '../../../renderer/types/layer';
 
 describe('useLayerStack', () => {
@@ -1421,6 +1421,52 @@ describe('useLayerStack', () => {
 
 			expect(result1.current.layerCount).toBe(1);
 			expect(result2.current.layerCount).toBe(2);
+		});
+	});
+
+	describe('callback identity stability', () => {
+		it('keeps all method identities stable across registerLayer and unregisterLayer', () => {
+			const { result } = renderHook(() => useLayerStack());
+			const initial = {
+				registerLayer: result.current.registerLayer,
+				unregisterLayer: result.current.unregisterLayer,
+				updateLayerHandler: result.current.updateLayerHandler,
+				getTopLayer: result.current.getTopLayer,
+				closeTopLayer: result.current.closeTopLayer,
+				getLayers: result.current.getLayers,
+				hasOpenLayers: result.current.hasOpenLayers,
+				hasOpenModal: result.current.hasOpenModal,
+			};
+
+			let id = '';
+			act(() => {
+				id = result.current.registerLayer(createModalLayer({ ariaLabel: 'Stable' }));
+			});
+
+			expect(result.current.layerCount).toBe(1);
+			expect(result.current.registerLayer).toBe(initial.registerLayer);
+			expect(result.current.unregisterLayer).toBe(initial.unregisterLayer);
+			expect(result.current.updateLayerHandler).toBe(initial.updateLayerHandler);
+			expect(result.current.getTopLayer).toBe(initial.getTopLayer);
+			expect(result.current.closeTopLayer).toBe(initial.closeTopLayer);
+			expect(result.current.getLayers).toBe(initial.getLayers);
+			expect(result.current.hasOpenLayers).toBe(initial.hasOpenLayers);
+			expect(result.current.hasOpenModal).toBe(initial.hasOpenModal);
+			expect(initial.getTopLayer()?.id).toBe(id);
+			expect(initial.hasOpenModal()).toBe(true);
+
+			act(() => {
+				result.current.unregisterLayer(id);
+			});
+
+			expect(result.current.layerCount).toBe(0);
+			expect(result.current.getTopLayer).toBe(initial.getTopLayer);
+			expect(result.current.closeTopLayer).toBe(initial.closeTopLayer);
+			expect(result.current.getLayers).toBe(initial.getLayers);
+			expect(result.current.hasOpenLayers).toBe(initial.hasOpenLayers);
+			expect(result.current.hasOpenModal).toBe(initial.hasOpenModal);
+			expect(initial.getTopLayer()).toBeUndefined();
+			expect(initial.hasOpenModal()).toBe(false);
 		});
 	});
 });

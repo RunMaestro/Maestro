@@ -1,6 +1,11 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
-import { logger } from '../../utils/logger';
+import {
+	reportAutoRunSaveFailure,
+	writeAutoRunDocument,
+} from '../../services/autoRunDocumentWrite';
 import { reconcileDiskContent } from '../../utils/autoRunDraft';
+import { selectSessionById, useSessionStore } from '../../stores/sessionStore';
+import { isPairedStationRemoteId, isPairedStationSession } from '../../../shared/executionTarget';
 
 export interface UseAutoRunContentSyncParams {
 	content: string;
@@ -18,6 +23,8 @@ export interface UseAutoRunContentSyncParams {
 	 * (the editor is read-only and must track the agent's progress).
 	 */
 	diskWins?: boolean;
+	/** Paired Zero-SSH station sessions cannot save to hub-local disk. */
+	isPairedStation?: boolean;
 }
 
 export interface UseAutoRunContentSyncReturn {
@@ -26,7 +33,8 @@ export interface UseAutoRunContentSyncReturn {
 	savedContent: string;
 	setSavedContent: (content: string) => void;
 	isDirty: boolean;
-	handleSave: () => Promise<void>;
+	/** Resolves to whether the text is on disk. A failure has already been shown to the user. */
+	handleSave: () => Promise<boolean>;
 	handleRevert: () => void;
 }
 
@@ -42,6 +50,7 @@ export function useAutoRunContentSync({
 	externalSavedContent,
 	onExternalSavedContentChange,
 	diskWins = false,
+	isPairedStation = false,
 }: UseAutoRunContentSyncParams): UseAutoRunContentSyncReturn {
 	// Local content state for responsive typing
 	// Always use internal state for immediate feedback, but sync with external state when provided
@@ -169,20 +178,37 @@ export function useAutoRunContentSync({
 	// editing (during rapid session switches). The file watcher will pick up the
 	// change and update the correct session's content.
 	const handleSave = useCallback(async () => {
-		if (!folderPath || !selectedFile || !isDirty) return;
-
-		try {
-			await (window as any).maestro.autorun.writeDoc(
-				folderPath,
-				selectedFile + '.md',
-				localContent,
-				sshRemoteId
+		const session = selectSessionById(sessionId)(useSessionStore.getState());
+		if (!isDirty) return true;
+		if (
+			isPairedStation ||
+			isPairedStationRemoteId(sshRemoteId) ||
+			isPairedStationSession(session)
+		) {
+			reportAutoRunSaveFailure(
+				selectedFile ?? 'Document',
+				'This agent runs on a paired computer. Edit the document there.'
 			);
-			setSavedContent(localContent);
-		} catch (err) {
-			logger.error('Failed to save:', undefined, err);
+			return false;
 		}
-	}, [folderPath, selectedFile, localContent, isDirty, setSavedContent, sshRemoteId]);
+		if (!folderPath || !selectedFile) {
+			reportAutoRunSaveFailure(selectedFile ?? 'Document', 'No Auto Run document is open.');
+			return false;
+		}
+
+		const saved = await writeAutoRunDocument(folderPath, selectedFile, localContent, sshRemoteId);
+		if (saved) setSavedContent(localContent);
+		return saved;
+	}, [
+		sessionId,
+		folderPath,
+		selectedFile,
+		localContent,
+		isDirty,
+		isPairedStation,
+		setSavedContent,
+		sshRemoteId,
+	]);
 
 	// Revert function - discard changes
 	const handleRevert = useCallback(() => {

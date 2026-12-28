@@ -26,10 +26,10 @@ import { Check, Sparkles, Terminal, Type } from 'lucide-react';
 import type { Theme } from '../types';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { Modal } from './ui/Modal';
-import { ModalBackButton } from './ui/ModalBackButton';
+import { OnboardingStepFooter } from './ui/OnboardingStepFooter';
 import {
 	TYPOGRAPHY_PRESETS,
-	TYPOGRAPHY_PRESET_IDS,
+	FIRST_RUN_TYPOGRAPHY_PRESET_IDS,
 	type TypographyPresetId,
 } from '../../shared/typographyPresets';
 import {
@@ -97,7 +97,7 @@ function PresetCard({
 			onClick={onSelect}
 			aria-pressed={selected}
 			data-testid={`typography-preset-${presetId}`}
-			className="flex-1 min-w-0 flex flex-col gap-3 p-5 rounded-xl border-2 text-left transition-colors hover:bg-white/5"
+			className="card-button flex-1 min-w-0 flex flex-col gap-3 p-5 rounded-xl border-2 text-left transition-colors hover:bg-white/5"
 			style={{
 				borderColor: selected ? theme.colors.accent : theme.colors.border,
 				backgroundColor: selected ? `${theme.colors.accent}12` : 'transparent',
@@ -216,34 +216,16 @@ export function TypographyChoiceModal({
 			initialFocusRef={confirmRef}
 			testId="typography-choice-modal"
 			footer={
-				<div className="flex items-center gap-3 w-full">
-					{onBack && (
-						<ModalBackButton theme={theme} onBack={onBack} testId="typography-choice-back" />
-					)}
-					<button
-						type="button"
-						onClick={handleOpenSettings}
-						className="text-xs underline underline-offset-2 hover:opacity-80 transition-opacity"
-						style={{ color: theme.colors.textDim }}
-					>
-						Fine-tune in Settings
-					</button>
-					<div className="ml-auto flex items-center gap-2">
-						<button
-							ref={confirmRef}
-							type="button"
-							onClick={handleConfirm}
-							data-testid="typography-choice-confirm"
-							className="px-3 py-1.5 rounded text-xs font-bold"
-							style={{
-								backgroundColor: theme.colors.accent,
-								color: theme.colors.accentForeground,
-							}}
-						>
-							Use {TYPOGRAPHY_PRESETS[selected].label}
-						</button>
-					</div>
-				</div>
+				<OnboardingStepFooter
+					theme={theme}
+					onBack={onBack}
+					backTestId="typography-choice-back"
+					secondaryAction={{ label: 'Fine-tune in Settings', onClick: handleOpenSettings }}
+					confirmLabel={`Use ${TYPOGRAPHY_PRESETS[selected].label}`}
+					onConfirm={handleConfirm}
+					confirmRef={confirmRef}
+					confirmTestId="typography-choice-confirm"
+				/>
 			}
 		>
 			<div className="space-y-4">
@@ -254,7 +236,7 @@ export function TypographyChoiceModal({
 				</p>
 
 				<div className="flex gap-4">
-					{TYPOGRAPHY_PRESET_IDS.map((id) => (
+					{FIRST_RUN_TYPOGRAPHY_PRESET_IDS.map((id) => (
 						<PresetCard
 							key={id}
 							theme={theme}

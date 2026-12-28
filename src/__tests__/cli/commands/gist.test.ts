@@ -7,7 +7,8 @@
  * session and gets a different one published has leaked it.
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 
 vi.mock('../../../cli/services/maestro-client', () => ({
 	withMaestroClient: vi.fn(),
@@ -21,9 +22,6 @@ import { gistCreate } from '../../../cli/commands/gist';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
 
 describe('gist create command', () => {
-	let consoleSpy: MockInstance;
-	let processExitSpy: MockInstance;
-
 	/** Capture the message sent to the desktop and reply with a successful gist. */
 	function captureMessage(): Record<string, unknown> {
 		const captured: Record<string, unknown> = {};
@@ -39,11 +37,7 @@ describe('gist create command', () => {
 		return captured;
 	}
 
-	beforeEach(() => {
-		vi.clearAllMocks();
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
-	});
+	const spies = useCliProcessSpies({ exitBehavior: 'noop', spyError: false });
 
 	it('omits agentSessionId when no session is requested', async () => {
 		const msg = captureMessage();
@@ -52,7 +46,7 @@ describe('gist create command', () => {
 
 		expect(msg.sessionId).toBe('agent-1');
 		expect(msg.agentSessionId).toBeUndefined();
-		expect(processExitSpy).not.toHaveBeenCalled();
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 	});
 
 	it('sends the requested provider session id', async () => {
@@ -63,7 +57,7 @@ describe('gist create command', () => {
 		expect(msg.sessionId).toBe('agent-1');
 		expect(msg.agentSessionId).toBe('provider-session-9');
 
-		const output = JSON.parse(consoleSpy.mock.calls[0][0] as string);
+		const output = spies.getJsonOutput();
 		expect(output.success).toBe(true);
 		expect(output.agentSessionId).toBe('provider-session-9');
 	});
@@ -75,14 +69,14 @@ describe('gist create command', () => {
 	// just refused.
 	it('rejects a blank --session instead of publishing the open tabs', async () => {
 		const msg = captureMessage();
-		processExitSpy.mockImplementation((code?: number) => {
+		spies.processExitSpy.mockImplementation((code?: number) => {
 			throw new Error(`process.exit(${code})`);
 		});
 
 		await expect(gistCreate('agent-1', { session: '   ' })).rejects.toThrow('process.exit(1)');
 
 		expect(msg.sessionId).toBeUndefined();
-		const output = JSON.parse(consoleSpy.mock.calls[0][0] as string);
+		const output = spies.getJsonOutput();
 		expect(output.success).toBe(false);
 		expect(output.code).toBe('INVALID_SESSION');
 	});
@@ -99,10 +93,10 @@ describe('gist create command', () => {
 
 		await gistCreate('agent-1', { session: 'x' });
 
-		const output = JSON.parse(consoleSpy.mock.calls[0][0] as string);
+		const output = spies.getJsonOutput();
 		expect(output.success).toBe(false);
 		expect(output.code).toBe('GIST_CREATE_FAILED');
 		expect(output.error).toContain('No transcript found');
-		expect(processExitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 });

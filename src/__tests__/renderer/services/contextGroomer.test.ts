@@ -170,6 +170,9 @@ describe('ContextGroomingService', () => {
 	// grooming agent's own account and host, and a refusal is a failed result.
 	describe('Grok merge grooming invariants', () => {
 		const grokAgent = {
+			id: 'grok-agent',
+			toolType: 'grok' as const,
+			customModel: 'grok-agent-model',
 			customEnvVars: { GROK_HOME: '/accounts/source-home' },
 			customPath: '/bin/grok-source',
 			customArgs: '--source-arg',
@@ -200,6 +203,20 @@ describe('ContextGroomingService', () => {
 			);
 		});
 
+		it.each([
+			['the tab has one', { customModel: 'grok-tab-model' }, 'grok-tab-model'],
+			['the tab has none', {}, 'grok-agent-model'],
+			['there is no tab', undefined, 'grok-agent-model'],
+		])('groomingIdentityOf takes the model the tab chats on when %s', (_label, tab, expected) => {
+			expect(groomingIdentityOf(grokAgent, tab).customModel).toBe(expected);
+		});
+
+		it('grooms on the model the source agent chats on', async () => {
+			await service.groomContexts(grokRequest(), () => {});
+
+			expect(mockGroomContext.mock.calls[0][3].customModel).toBe('grok-agent-model');
+		});
+
 		it('passes readOnly, the selected account env and SSH config, and no disableTools', async () => {
 			await service.groomContexts(grokRequest(), () => {});
 
@@ -212,6 +229,8 @@ describe('ContextGroomingService', () => {
 			expect(options.sshRemoteConfig).toEqual(grokAgent.sessionSshRemoteConfig);
 			expect(options.customPath).toBe('/bin/grok-source');
 			expect(options.customArgs).toBe('--source-arg');
+			// Main runs a hosted agent's turn on its host by this.
+			expect(options.ownerAgentId).toBe('grok-agent');
 			expect(options).not.toHaveProperty('disableTools');
 			expect(options.cheapTurn).toBeUndefined();
 		});
@@ -459,5 +478,18 @@ describe('buildContextTransferPrompt', () => {
 		// Should still work even though source and target are the same
 		expect(prompt).toContain('Claude Code');
 		expect(prompt).toContain('"/clear"');
+	});
+
+	it('does not scrub generic LLM names for multi-model providers and defines target notes for newer providers', () => {
+		for (const provider of ['opencode', 'kilo', 'factory-droid'] as ToolType[]) {
+			const artifacts = AGENT_ARTIFACTS[provider] ?? [];
+			expect(artifacts).not.toContain('Claude');
+			expect(artifacts).not.toContain('GPT');
+			expect(artifacts).not.toContain('Gemini');
+		}
+		for (const provider of ['copilot-cli', 'qwen3-coder', 'hermes', 'pi', 'omp'] as ToolType[]) {
+			expect(AGENT_ARTIFACTS[provider]?.length).toBeGreaterThan(0);
+			expect(AGENT_TARGET_NOTES[provider]?.trim().length).toBeGreaterThan(0);
+		}
 	});
 });

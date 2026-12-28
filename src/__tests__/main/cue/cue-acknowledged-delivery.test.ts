@@ -543,10 +543,15 @@ describe.skipIf(!canLoadNodeSqlite())('acknowledged webhook deliveries', () => {
 			sus.hold = true;
 			const delivery = post('gh', githubPrDelivery(), 'g-2');
 			await flush();
+			expect(delivery.status()).toBeNull();
 			gh.prs = [ghPr()];
 			await vi.advanceTimersByTimeAsync(5 * 60_000); // poll while scoring
 			await flush();
-			expect(delivery.status()).toBeNull();
+			// Past WEBHOOK_SYNC_SCORE_BUDGET_MS (4s), the webhook durably parks the
+			// delivery in cue_webhook_pending_scores and returns 202; past
+			// SUSFACTOR_TOTAL_BUDGET_MS (8s), the single delivery completes without
+			// letting the 5-minute poll double-fire.
+			expect(delivery.status()).toBe(202);
 
 			await releaseScores();
 			await delivery.done;

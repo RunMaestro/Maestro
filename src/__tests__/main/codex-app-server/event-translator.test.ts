@@ -337,6 +337,20 @@ describe('CodexAppServerEventTranslator', () => {
 			}
 		);
 
+		// The Throughput Gauge credits each call's output as it lands and nets it
+		// out of the turn's report, never clawing back an overshoot, so the parser
+		// must count output the same way for both.
+		it.each(FIXTURE_NAMES)('%s: parsed call output adds up to the parsed turn output', (name) => {
+			const { lines, callUsage } = replay(name);
+			const parser = new CodexOutputParser();
+			const parse = (line: CodexExecLine) => parser.parseJsonLine(JSON.stringify(line));
+			const callOutput = callUsage.reduce(
+				(sum, line) => sum + (parse(line)?.callUsage?.outputTokens ?? 0),
+				0
+			);
+			expect(callOutput).toBe(parse(lines.at(-1)!)?.usage?.outputTokens);
+		});
+
 		it('reports the growth since the previous update, not the thread total', () => {
 			const translator = new CodexAppServerEventTranslator();
 			translator.translateResponse('thread/start', { thread: { id: 'thread-1' } });
@@ -421,7 +435,7 @@ describe('CodexAppServerEventTranslator', () => {
 			]);
 		});
 
-		it('parses into callUsage, output counted with reasoning as the turn usage counts it', () => {
+		it('parses into callUsage, output counted as the turn usage counts it (reasoning is a subset)', () => {
 			const event = new CodexOutputParser().parseJsonLine(
 				JSON.stringify({
 					type: CODEX_CALL_USAGE_LINE_TYPE,
@@ -437,7 +451,7 @@ describe('CodexAppServerEventTranslator', () => {
 				type: 'system',
 				callUsage: {
 					inputTokens: 200,
-					outputTokens: 57,
+					outputTokens: 50,
 					cacheReadInputTokens: 150,
 					cacheCreationInputTokens: 0,
 				},
@@ -536,6 +550,45 @@ describe('CodexAppServerEventTranslator', () => {
 				params: { error: { message: 'quota exceeded' }, willRetry: false },
 			});
 			expect(fatal).toEqual({ type: 'error', message: 'quota exceeded' });
+		});
+
+		it('turns model/rerouted into the nonfatal error item exec writes, shown as a warning', () => {
+			const translator = new CodexAppServerEventTranslator();
+			started(translator);
+			const reroute = {
+				method: 'model/rerouted',
+				params: {
+					threadId: 'thread-1',
+					turnId: 'turn-1',
+					fromModel: 'gpt-6-sol',
+					toModel: 'gpt-6-luna',
+					reason: 'highRiskCyberActivity',
+				},
+			};
+			const lines = translator.translate(reroute);
+			// Byte for byte the line `codex exec --json` writes, reason in Rust Debug form.
+			expect(lines).toEqual([
+				{
+					type: 'item.completed',
+					item: {
+						id: 'model-reroute-turn-1',
+						type: 'error',
+						message: 'model rerouted: gpt-6-sol -> gpt-6-luna (HighRiskCyberActivity)',
+					},
+				},
+			]);
+			// Visible, outside the answer, and the turn goes on.
+			const parsed = new CodexOutputParser().parseJsonLine(JSON.stringify(lines[0]));
+			expect(parsed?.type).toBe('warning');
+			expect(parsed?.text).toContain('gpt-6-sol');
+			expect(parsed?.text).toContain('gpt-6-luna');
+			expect(translator.outcome).toBeNull();
+			expect(translator.activeTurnId).toBe('turn-1');
+
+			// A sub-agent's reroute is not this turn's.
+			expect(
+				translator.translate({ ...reroute, params: { ...reroute.params, threadId: 'child' } })
+			).toEqual([]);
 		});
 
 		it('only reports user messages that complete inside the active turn', () => {

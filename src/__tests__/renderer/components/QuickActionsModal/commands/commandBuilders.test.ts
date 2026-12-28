@@ -42,6 +42,12 @@ vi.mock('../../../../../renderer/services/fileActions', () => ({
 	openFolderInFileManager: vi.fn(),
 }));
 
+const runtimeMocks = vi.hoisted(() => ({ isWebDesktop: vi.fn(() => false) }));
+vi.mock('../../../../../renderer/utils/runtimeContext', async (importOriginal) => ({
+	...(await importOriginal<object>()),
+	...runtimeMocks,
+}));
+
 const noop = () => {};
 const setSessions = vi.fn();
 const close = vi.fn();
@@ -432,7 +438,29 @@ describe('QuickActions command builders', () => {
 				setFileTreeFilterOpen: vi.fn(),
 				setHistorySearchFilterOpen: vi.fn(),
 			}).map((a) => a.id)
-		).toEqual(['searchAgents', 'searchMessages', 'searchFiles', 'searchHistory']);
+		).toEqual(['searchAgents', 'searchMessages', 'recall', 'searchFiles', 'searchHistory']);
+	});
+
+	it('offers Show last Auto Run programme only with Auto Run on, and runs it on select', () => {
+		const onOpenAutoRunProgramme = vi.fn();
+		const base = {
+			setRightPanelOpen: vi.fn(),
+			setActiveRightTab: vi.fn(),
+			setQuickActionOpen: close,
+			onOpenAutoRunProgramme,
+			shortcuts: { autoRunProgramme: { id: 'autoRunProgramme', label: 'x', keys: [] } },
+		};
+		expect(
+			buildRightPanelCommands({ ...base, autoRunDisabled: true }).map((a) => a.id)
+		).not.toContain('autoRunProgramme');
+
+		const command = buildRightPanelCommands({ ...base, autoRunDisabled: false }).find(
+			(a) => a.id === 'autoRunProgramme'
+		);
+		expect(command?.label).toBe('Show last Auto Run programme');
+		command?.action();
+		expect(onOpenAutoRunProgramme).toHaveBeenCalledTimes(1);
+		expect(close).toHaveBeenCalledWith(false);
 	});
 
 	it('offers Reopen Closed Tab only while closed-tab history exists', () => {
@@ -569,6 +597,36 @@ describe('QuickActions command builders', () => {
 
 			expect(commands.some((a) => a.id.startsWith('browserViewport-'))).toBe(false);
 		});
+	});
+
+	it.each([
+		['toggleStarTab', 'requestStarTab'],
+		['markTabUnread', 'requestMarkTabUnread'],
+	])('runs %s through the desktop in the browser', async (commandId, method) => {
+		runtimeMocks.isWebDesktop.mockReturnValueOnce(true);
+		const request = vi.fn().mockResolvedValue({ success: true });
+		Object.assign(window.maestro.web, { [method]: request });
+		const session = createMockSession({
+			id: 's1',
+			activeTabId: 'tab-1',
+			aiTabs: [createMockAITab({ id: 'tab-1', agentSessionId: 'p1' })],
+		});
+		useSessionStore.setState({ sessions: [session], activeSessionId: 's1' });
+		const setSessionsHere = vi.fn();
+		const commands = buildActiveTabContextCommands({
+			activeSession: session,
+			activeSessionId: 's1',
+			activeTabType: 'ai',
+			setSessions: setSessionsHere,
+			setQuickActionOpen: close,
+			safeClipboardWrite: async () => true,
+			flashCopiedToClipboard: vi.fn(),
+		});
+
+		await commands.find((a) => a.id === commandId)!.action();
+
+		expect(request).toHaveBeenCalledWith('s1', 'tab-1', true);
+		expect(setSessionsHere).not.toHaveBeenCalled();
 	});
 
 	it('builds tab-type-aware Context / Buffer / Content commands', () => {
@@ -889,14 +947,18 @@ describe('QuickActions command builders', () => {
 			getFeedbackDraft: () => ({ isMinimized: false, setMinimized: vi.fn() }),
 			createDebugPackage: vi.fn(),
 			notifyToast: vi.fn(),
+			notifyCenterFlash: vi.fn(),
 			openUrl: vi.fn(),
 			toggleDevtools: vi.fn(),
 			shortcuts: {},
 		}).map((a) => a.id);
 		expect(supportIds).toContain('createDebugPackage');
+		// No start time yet: no uptime row to show a blank answer in.
+		expect(supportIds).not.toContain('appUptime');
 		expect(supportIds).toContain('leaderboard');
 		expect(supportIds).toContain('privacy');
 		expect(supportIds[supportIds.indexOf('about') + 1]).toBe('didYouKnow');
+		expect(supportIds).toContain('swag');
 
 		const debugCommandIds = buildDebugCommands({
 			activeSession: createMockSession({
@@ -918,6 +980,43 @@ describe('QuickActions command builders', () => {
 		}).map((a) => a.id);
 		expect(debugCommandIds).toContain('debugReleaseQueued');
 		expect(debugCommandIds).toContain('debugAgentProbe');
+	});
+
+	it('shows the app uptime in the palette row and flashes it on Enter', () => {
+		const notifyCenterFlash = vi.fn();
+		const setQuickActionOpen = vi.fn();
+		const now = Date.now();
+		const commands = buildSupportCommands({
+			setQuickActionOpen,
+			setSettingsModalOpen: vi.fn(),
+			setSettingsTab: vi.fn(),
+			setShortcutsHelpOpen: vi.fn(),
+			setAboutModalOpen: vi.fn(),
+			onOpenLeaderboardRegistration: vi.fn(),
+			isLeaderboardRegistered: false,
+			setFeedbackModalOpen: vi.fn(),
+			setLogViewerOpen: vi.fn(),
+			setProcessMonitorOpen: vi.fn(),
+			getFeedbackDraft: () => ({ isMinimized: false, setMinimized: vi.fn() }),
+			createDebugPackage: vi.fn(),
+			notifyToast: vi.fn(),
+			notifyCenterFlash,
+			appStartedAt: now - (6 * 24 + 7) * 60 * 60 * 1000,
+			openUrl: vi.fn(),
+			toggleDevtools: vi.fn(),
+			shortcuts: {},
+		});
+		const uptime = commands.find((a) => a.id === 'appUptime');
+		expect(uptime?.label).toBe('Show Maestro Uptime');
+		// The label is what the palette searches, so "uptime" must be in it.
+		expect(uptime?.label.toLowerCase()).toContain('uptime');
+		expect(uptime?.subtext).toMatch(/^Up 6d 7h, since /);
+
+		uptime?.action();
+		expect(notifyCenterFlash).toHaveBeenCalledWith(
+			expect.objectContaining({ message: 'Maestro up 6d 7h' })
+		);
+		expect(setQuickActionOpen).toHaveBeenCalledWith(false);
 	});
 
 	it('offers one Check for Updates or Rollback command', () => {
@@ -947,6 +1046,55 @@ describe('QuickActions command builders', () => {
 		updates!.action();
 		expect(setUpdateCheckModalOpen).toHaveBeenCalledWith(true);
 		expect(close).toHaveBeenCalledWith(false);
+	});
+
+	it('labels restartWhenIdle per mode and hides it once committed', () => {
+		const base = {
+			setQuickActionOpen: vi.fn(),
+			setSettingsModalOpen: vi.fn(),
+			setSettingsTab: vi.fn(),
+			setShortcutsHelpOpen: vi.fn(),
+			setAboutModalOpen: vi.fn(),
+			setFeedbackModalOpen: vi.fn(),
+			setLogViewerOpen: vi.fn(),
+			setProcessMonitorOpen: vi.fn(),
+			onToggleRestartWhenIdle: vi.fn(),
+			getFeedbackDraft: () => ({ isMinimized: false, setMinimized: vi.fn() }),
+			createDebugPackage: vi.fn(),
+			notifyToast: vi.fn(),
+			openUrl: vi.fn(),
+			toggleDevtools: vi.fn(),
+			shortcuts: {},
+		} as Parameters<typeof buildSupportCommands>[0];
+
+		const idle = buildSupportCommands({ ...base, restartMode: null }).find(
+			(c) => c.id === 'restartWhenIdle'
+		);
+		expect(idle?.label).toBe('Restart Maestro When Idle');
+		expect(idle?.subtext).toBe(
+			'Relaunch into the installed build when safe; long Auto Runs resume'
+		);
+
+		const pendingRelaunch = buildSupportCommands({ ...base, restartMode: 'relaunch' }).find(
+			(c) => c.id === 'restartWhenIdle'
+		);
+		expect(pendingRelaunch?.label).toBe('Cancel Pending Restart');
+		expect(pendingRelaunch?.subtext).toBe('Cancel the scheduled restart into the installed build');
+
+		const pendingUpdate = buildSupportCommands({ ...base, restartMode: 'update' }).find(
+			(c) => c.id === 'restartWhenIdle'
+		);
+		expect(pendingUpdate?.label).toBe('Cancel Pending Restart');
+		expect(pendingUpdate?.subtext).toBe(
+			'Cancel the scheduled restart to install the downloaded update'
+		);
+
+		const committed = buildSupportCommands({
+			...base,
+			restartMode: 'relaunch',
+			restartCommitted: true,
+		}).find((c) => c.id === 'restartWhenIdle');
+		expect(committed).toBeUndefined();
 	});
 
 	describe('buildTabGroupCommands', () => {
@@ -1556,5 +1704,37 @@ describe('mode parity (local, SSH, hosted)', () => {
 			shortcuts: {},
 		}).map((a) => a.id);
 		expect(ids).toContain('openWorkingDirectory');
+	});
+});
+
+describe('Toggle Edit/Preview chord badge', () => {
+	// The entry toggles the file tab's edit mode when a file tab is active and
+	// the chat's plain-text mode otherwise, so its badge names whichever
+	// shortcut fires that same action. The chat one ships unbound.
+	const fileChord = { id: 'toggleMarkdownMode', label: 'Toggle Edit/Preview', keys: ['Meta', 'e'] };
+	const chatChord = { id: 'toggleChatRawText', label: 'Toggle Chat', keys: [] };
+	const badgeFor = (activeFileTabId: string | null) =>
+		buildTabCommands({
+			activeSession: createMockSession({ id: 's1', activeFileTabId }),
+			isAiMode: true,
+			activeTabInfo: {
+				isTerminalMode: false,
+				hasActiveTab: true,
+				activeUnifiedIndex: 0,
+				unifiedTabCount: 1,
+				activeTabType: activeFileTabId ? ('file' as const) : ('ai' as const),
+			},
+			enterToSendAI: true,
+			onToggleMarkdownEditMode: vi.fn(),
+			setQuickActionOpen: close,
+			shortcuts: { toggleMarkdownMode: fileChord, toggleChatRawText: chatChord },
+		}).find((a) => a.id === 'toggleMarkdown')?.shortcut;
+
+	it('badges the chat chord when no file tab is active', () => {
+		expect(badgeFor(null)).toBe(chatChord);
+	});
+
+	it('badges Cmd+E when a file tab is active', () => {
+		expect(badgeFor('file-1')).toBe(fileChord);
 	});
 });

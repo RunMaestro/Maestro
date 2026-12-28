@@ -16,7 +16,11 @@ import type { ToolType } from '../../../../../shared/types';
 import type * as ProviderSessionWriter from '../../../../../main/utils/provider-session-writer';
 import { resolveConfigDirKey } from '../../../../../main/stores/claudeUsageStore';
 
-vi.mock('electron', () => ({ app: { getPath: () => process.cwd() } }));
+vi.mock('electron', async () =>
+	(await import('../../../../helpers/mockElectron')).createMockElectron({
+		app: { getPath: () => process.cwd() },
+	})
+);
 vi.mock('../../../../../main/utils/provider-session-writer', async (importOriginal) => {
 	const actual = await importOriginal<typeof ProviderSessionWriter>();
 	return {

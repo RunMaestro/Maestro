@@ -26,69 +26,18 @@ const { created, WORK_AREA } = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', async () => {
-	// vi.mock is hoisted above the file's imports, so the factory imports its own.
-	const { EventEmitter } = await import('events');
-	class MockBrowserWindow extends EventEmitter {
-		visible = false;
-		destroyed = false;
-		options: Record<string, unknown>;
-		bounds: { x: number; y: number; width: number; height: number };
-		webContents = Object.assign(new EventEmitter(), {
-			send: vi.fn(),
-			setWindowOpenHandler: vi.fn(),
-		});
-		show = vi.fn(() => {
-			this.visible = true;
-		});
-		showInactive = vi.fn(() => {
-			this.visible = true;
-		});
-		hide = vi.fn(() => {
-			this.visible = false;
-			this.emit('hide');
-		});
-		focus = vi.fn();
-		loadURL = vi.fn();
-		setAlwaysOnTop = vi.fn();
-		setVisibleOnAllWorkspaces = vi.fn();
-		setMinimumSize = vi.fn();
-		// Like Electron, a programmatic setBounds fires move and resize.
-		setBounds = vi.fn((b) => {
-			this.bounds = { ...b };
-			this.emit('move');
-			this.emit('resize');
-		});
-		getBounds = () => ({ ...this.bounds });
-		isVisible = () => this.visible;
-		isDestroyed = () => this.destroyed;
-		close = vi.fn(() => {
-			this.emit('close');
-			this.destroyed = true;
-			this.emit('closed');
-		});
-		constructor(
-			opts: Record<string, unknown> & { x: number; y: number; width: number; height: number }
-		) {
-			super();
-			this.options = opts;
-			this.bounds = { x: opts.x, y: opts.y, width: opts.width, height: opts.height };
-			created.push(this);
-		}
-	}
-	return {
-		BrowserWindow: MockBrowserWindow,
+	const { createMockElectron, createEventBrowserWindowClass } =
+		await import('../../helpers/mockElectron');
+	return createMockElectron({
+		BrowserWindow: createEventBrowserWindowClass(created),
 		screen: {
 			getCursorScreenPoint: () => ({ x: 0, y: 0 }),
 			getDisplayNearestPoint: () => ({ workArea: WORK_AREA }),
 			getDisplayMatching: () => ({ workArea: WORK_AREA }),
 			getPrimaryDisplay: () => ({ workArea: WORK_AREA }),
 		},
-	};
+	});
 });
-
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
 
 vi.mock('../../../shared/platformDetection', () => ({
 	isMacOS: () => true,
@@ -189,14 +138,28 @@ describe('floating widget window lifecycle', () => {
 		);
 	});
 
-	it('floats on every workspace, full screen included', () => {
+	it('floats on every ordinary desktop, and enters a full-screen space only when shown', () => {
 		const { deps } = makeDeps();
-		createFloatingWidgetWindow(GAUGE, deps).ensureCreated();
+		const widget = createFloatingWidgetWindow(GAUGE, deps);
+		widget.ensureCreated();
 		const win = lastWindow();
 		expect(win.options).toMatchObject({ type: 'panel', frame: false, show: false });
 		expect(win.setAlwaysOnTop).toHaveBeenCalledWith(true, 'floating');
-		expect(win.setVisibleOnAllWorkspaces).toHaveBeenCalledWith(true, {
-			visibleOnFullScreen: true,
+		expect(win.setVisibleOnAllWorkspaces).toHaveBeenLastCalledWith(true, {
+			visibleOnFullScreen: false,
+			skipTransformProcessType: true,
+		});
+
+		widget.show();
+		paint(win);
+		// Full-screen visibility is on for the show alone, so the widget lands in a
+		// full-screen app's space it is shown over but follows the user into none.
+		const { calls, invocationCallOrder } = win.setVisibleOnAllWorkspaces.mock;
+		const showOrder = win.showInactive.mock.invocationCallOrder[0];
+		const atShow = calls.filter((_, i) => invocationCallOrder[i] < showOrder).pop();
+		expect(atShow?.[1]).toEqual({ visibleOnFullScreen: true, skipTransformProcessType: true });
+		expect(win.setVisibleOnAllWorkspaces).toHaveBeenLastCalledWith(true, {
+			visibleOnFullScreen: false,
 			skipTransformProcessType: true,
 		});
 	});

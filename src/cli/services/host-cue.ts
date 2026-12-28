@@ -34,6 +34,7 @@ import {
 import { toCueSubscriptionInfos } from '../../main/cue/cue-subscription-entries';
 import type { CueGraphSession, CueRunResult } from '../../shared/cue/contracts';
 import { resolveEncoreFeatures } from '../../shared/encoreFeatureDefaults';
+import { errorText } from '../../shared/serializeError';
 import type { HostCueState } from '../../shared/maestro-lib/client/host-control';
 import type {
 	AutoRunOutcome,
@@ -157,10 +158,6 @@ const defaultDeps: HostCueDeps = {
 	waitForRunsToEnd: () => waitForStandaloneCueProcesses(),
 	pid: process.pid,
 };
-
-function errorText(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
-}
 
 // ---------------------------------------------------------------------------
 // Auto Run actions

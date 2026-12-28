@@ -63,12 +63,26 @@ export interface TranslationArtifact {
 	metadata?: Record<string, unknown>;
 }
 
+/**
+ * What an agent's provider must be told about because it does not load it by
+ * itself: Claude's project memory and resources in another provider's format.
+ * Stored on the agent record as `projectKnowledge`. Every path is the live
+ * file or folder on this machine, never a copy.
+ */
+export interface ProjectKnowledge {
+	/** Claude's project memory folder, the one store both providers read and write. */
+	memoryDirectory?: string;
+	resources?: Array<{ kind: TranslationArtifact['kind']; path: string }>;
+}
+
 export interface TranslationLimitation {
 	code: string;
 	message: string;
 	severity: 'warning' | 'block';
 	artifactId?: string;
 	tabId?: string;
+	/** On an entry that stands for many: a hash of them all, so consent to it covers exactly those. */
+	digest?: string;
 }
 
 export interface PortableConversation {
@@ -225,6 +239,14 @@ export class TranslationSourceBusyError extends Error {
 	constructor() {
 		super('Source turn is still active; migration waits for final native events');
 		this.name = 'TranslationSourceBusyError';
+	}
+}
+
+/** The provider confirmed the selected native session is absent (never raised for an unreadable one). */
+export class NativeSessionMissingError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'NativeSessionMissingError';
 	}
 }
 

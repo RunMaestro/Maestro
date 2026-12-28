@@ -64,6 +64,14 @@ fs.mkdirSync(bundleDir, { recursive: true });
 fs.copyFileSync(cliBundle, path.join(bundleDir, 'maestro-cli.js'));
 fs.chmodSync(path.join(bundleDir, 'maestro-cli.js'), 0o755);
 
+// Copy sibling lazy CLI command chunks emitted beside maestro-cli.js.
+const cliDir = path.dirname(cliBundle);
+for (const entry of fs.readdirSync(cliDir, { withFileTypes: true })) {
+	if (entry.isFile() && /^maestro-cli-.+\.cjs$/.test(entry.name)) {
+		fs.copyFileSync(path.join(cliDir, entry.name), path.join(bundleDir, entry.name));
+	}
+}
+
 // Same layout the desktop ships as extraResources (package.json "build"), so
 // the CLI's prompt loader finds them beside the bundle.
 const promptsSrc = path.join(rootDir, 'src/prompts');

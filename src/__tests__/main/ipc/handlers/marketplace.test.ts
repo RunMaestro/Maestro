@@ -11,40 +11,38 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain, App } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import fs from 'fs/promises';
 import crypto from 'crypto';
 import path from 'path';
-import Store from 'electron-store';
 import {
 	registerMarketplaceHandlers,
 	MarketplaceHandlerDependencies,
 } from '../../../../main/ipc/handlers/marketplace';
+import { getSshRemoteById } from '../../../../main/stores';
+import { captureException } from '../../../../main/utils/sentry';
 import { rebaseAssetReferences } from '../../../../main/services/marketplace-service';
 import type { MarketplaceManifest, MarketplaceCache } from '../../../../shared/marketplace-types';
 import type { SshRemoteConfig } from '../../../../shared/types';
 
 // Mock electron's ipcMain
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-	app: {
-		getPath: vi.fn(),
-		on: vi.fn(),
-	},
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
+
+vi.mock('../../../../main/utils/sentry', () => ({
+	captureException: vi.fn(),
+}));
+
+// Mock stores
+vi.mock('../../../../main/stores', () => ({
+	getSshRemoteById: vi.fn(),
 }));
 
 // Mock fs/promises
-vi.mock('fs/promises', () => ({
-	default: {
-		readFile: vi.fn(),
-		writeFile: vi.fn(),
-		mkdir: vi.fn(),
-		readdir: vi.fn(),
-		stat: vi.fn(),
-	},
-}));
+vi.mock('fs/promises', async () =>
+	(await import('../../../helpers/mockFs')).createMockFsPromises()
+);
 
 // Mock crypto
 vi.mock('crypto', () => ({
@@ -54,14 +52,9 @@ vi.mock('crypto', () => ({
 }));
 
 // Mock electron-store
-vi.mock('electron-store', () => {
-	return {
-		default: vi.fn().mockImplementation(() => ({
-			get: vi.fn(),
-			set: vi.fn(),
-		})),
-	};
-});
+vi.mock('electron-store', async () =>
+	(await import('../../../helpers/mockElectronStore')).createElectronStoreMock()
+);
 
 // Mock remote-fs for SSH operations using vi.hoisted for factory hoisting
 const { mockWriteFileRemote, mockMkdirRemote } = vi.hoisted(() => ({
@@ -74,22 +67,13 @@ vi.mock('../../../../main/utils/remote-fs', () => ({
 	mkdirRemote: mockMkdirRemote,
 }));
 
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 // Mock global fetch
 const mockFetch = vi.fn();
 global.fetch = mockFetch;
 
 describe('marketplace IPC handlers', () => {
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	let mockApp: App;
 	let mockSettingsStore: { get: ReturnType<typeof vi.fn>; set: ReturnType<typeof vi.fn> };
 	let mockDeps: MarketplaceHandlerDependencies;
@@ -155,12 +139,7 @@ describe('marketplace IPC handlers', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-
-		// Capture all registered handlers
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		// Setup mock app
 		mockApp = {
@@ -171,22 +150,14 @@ describe('marketplace IPC handlers', () => {
 			getVersion: vi.fn().mockReturnValue('999.0.0'),
 		} as unknown as App;
 
-		// Setup mock settings store for SSH remote lookup
-		// The get function is called with (key, defaultValue) - we mock it to return sshRemotes
-		mockSettingsStore = {
-			get: vi.fn().mockImplementation((key: string, defaultValue?: unknown) => {
-				if (key === 'sshRemotes') {
-					return [sampleSshRemote];
-				}
-				return defaultValue;
-			}),
-			set: vi.fn(),
-		};
+		// Configure shared SSH remote lookup mock
+		vi.mocked(getSshRemoteById).mockImplementation((id: string) =>
+			id === sampleSshRemote.id ? sampleSshRemote : undefined
+		);
 
 		// Setup dependencies
 		mockDeps = {
 			app: mockApp,
-			settingsStore: mockSettingsStore as unknown as Store,
 		};
 
 		// Default mock for crypto.randomUUID
@@ -513,6 +484,23 @@ describe('marketplace IPC handlers', () => {
 
 			expect(result.success).toBe(false);
 			expect(result.error).toContain('Document not found');
+			expect(captureException).not.toHaveBeenCalled();
+		});
+
+		it('keeps an offline machine out of Sentry, and reports a failure it did not word', async () => {
+			mockFetch.mockRejectedValue(new TypeError('fetch failed'));
+			const readme = handlers.get('marketplace:getReadme');
+			expect((await readme!({} as any, 'playbooks/any')).success).toBe(false);
+			expect(captureException).not.toHaveBeenCalled();
+
+			const boom = new TypeError('x is not a function');
+			mockFetch.mockRejectedValue(boom);
+			expect((await readme!({} as any, 'playbooks/any')).success).toBe(false);
+			expect(captureException).toHaveBeenCalledTimes(1);
+			expect(captureException).toHaveBeenCalledWith(boom, {
+				context: '[Marketplace]',
+				operation: 'getReadme',
+			});
 		});
 	});
 
@@ -611,6 +599,57 @@ describe('marketplace IPC handlers', () => {
 				{ filename: 'My Test Playbook/phase-1', resetOnCompletion: false },
 				{ filename: 'My Test Playbook/phase-2', resetOnCompletion: true },
 			]);
+		});
+
+		it('writes nothing for an agent id that is not one file name', async () => {
+			vi.mocked(fs.readFile).mockResolvedValueOnce(
+				JSON.stringify({ fetchedAt: Date.now(), manifest: sampleManifest })
+			);
+			mockFetch.mockResolvedValue({ ok: true, text: () => Promise.resolve('# Doc') });
+			const result = await handlers.get('marketplace:importPlaybook')!(
+				{} as any,
+				'test-playbook-1',
+				'My Test Playbook',
+				'/autorun/folder',
+				'../maestro-settings'
+			);
+			expect(result).toMatchObject({ success: false });
+			expect(fs.writeFile).not.toHaveBeenCalled();
+		});
+
+		it('keeps every file the manifest names inside the import folder', async () => {
+			const manifest: MarketplaceManifest = {
+				...sampleManifest,
+				playbooks: [
+					{
+						...sampleManifest.playbooks[0],
+						documents: [
+							{ filename: '../../outside', resetOnCompletion: false },
+							{ filename: 'phase-1', resetOnCompletion: false },
+						],
+						assets: ['../../../outside.sh', 'ok.txt'],
+					},
+				],
+			};
+			vi.mocked(fs.readFile)
+				.mockResolvedValueOnce(JSON.stringify({ fetchedAt: Date.now(), manifest }))
+				.mockRejectedValue({ code: 'ENOENT' });
+			mockFetch.mockResolvedValue({
+				ok: true,
+				text: () => Promise.resolve('# Doc'),
+				arrayBuffer: () => Promise.resolve(new ArrayBuffer(1)),
+			});
+			const result = await handlers.get('marketplace:importPlaybook')!(
+				{} as any,
+				'test-playbook-1',
+				'My Test Playbook',
+				'/autorun/folder',
+				'session-123'
+			);
+			expect(result.importedDocs).toEqual(['phase-1']);
+			expect(result.importedAssets).toEqual(['ok.txt']);
+			const written = vi.mocked(fs.writeFile).mock.calls.map(([file]) => String(file));
+			expect(written.some((file) => file.includes('outside'))).toBe(false);
 		});
 
 		// Regression (MAESTRO-QB): four official playbooks list their document as
@@ -1405,10 +1444,7 @@ describe('marketplace IPC handlers', () => {
 				// The user explicitly opted into SSH; silently importing
 				// locally would land on the wrong host. The handler must
 				// reject before any filesystem call.
-				mockSettingsStore.get.mockImplementation((key: string, defaultValue?: unknown) => {
-					if (key === 'sshRemotes') return [];
-					return defaultValue;
-				});
+				vi.mocked(getSshRemoteById).mockReturnValue(undefined);
 
 				const handler = handlers.get('marketplace:importPlaybook');
 				const result = await handler!(
@@ -1428,10 +1464,7 @@ describe('marketplace IPC handlers', () => {
 			});
 
 			it('should fail loudly when SSH remote is disabled', async () => {
-				mockSettingsStore.get.mockImplementation((key: string, defaultValue?: unknown) => {
-					if (key === 'sshRemotes') return [{ ...sampleSshRemote, enabled: false }];
-					return defaultValue;
-				});
+				vi.mocked(getSshRemoteById).mockReturnValue({ ...sampleSshRemote, enabled: false });
 
 				const handler = handlers.get('marketplace:importPlaybook');
 				const result = await handler!(

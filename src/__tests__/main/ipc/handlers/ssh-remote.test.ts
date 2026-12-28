@@ -12,25 +12,19 @@
 
 import { describe, it, expect, beforeEach, vi, Mock } from 'vitest';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import { registerSshRemoteHandlers } from '../../../../main/ipc/handlers/ssh-remote';
 import { SshRemoteConfig } from '../../../../shared/types';
 import * as sshRemoteManagerModule from '../../../../main/ssh-remote-manager';
-
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
+import { captureException } from '../../../../main/utils/sentry';
 
 // Mock electron's ipcMain
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-	},
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
+
+vi.mock('../../../../main/utils/sentry', () => ({
+	captureException: vi.fn(),
 }));
 
 const mockCheckSshRemote = vi.fn();
@@ -43,7 +37,8 @@ vi.mock('../../../../main/ssh-reachability', () => ({
 }));
 
 // Capture registered handlers
-const registeredHandlers: Map<string, (...args: unknown[]) => Promise<unknown>> = new Map();
+const ipc = createIpcMainHarness(ipcMain);
+const registeredHandlers = ipc.handlers;
 
 describe('SSH Remote IPC Handlers', () => {
 	let mockSettingsStore: {
@@ -64,14 +59,7 @@ describe('SSH Remote IPC Handlers', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		registeredHandlers.clear();
-
-		// Capture handler registrations
-		(ipcMain.handle as Mock).mockImplementation(
-			(channel: string, handler: (...args: unknown[]) => Promise<unknown>) => {
-				registeredHandlers.set(channel, handler);
-			}
-		);
+		ipc.clear();
 
 		// Create mock settings store
 		mockSettingsStore = {
@@ -350,6 +338,25 @@ describe('SSH Remote IPC Handlers', () => {
 
 			expect(result.success).toBe(false);
 			expect(result.error).toContain('SSH remote not found');
+		});
+	});
+
+	describe('Sentry reporting', () => {
+		it('keeps a wrong form and a deleted remote out of Sentry, and reports a store failure', async () => {
+			await invokeHandler('ssh-remote:saveConfig', { name: 'No host' });
+			await invokeHandler('ssh-remote:deleteConfig', 'non-existent-id');
+			expect(captureException).not.toHaveBeenCalled();
+
+			const boom = new Error('store unreadable');
+			mockSettingsStore.get.mockImplementation(() => {
+				throw boom;
+			});
+			await invokeHandler('ssh-remote:deleteConfig', 'any-id');
+			expect(captureException).toHaveBeenCalledTimes(1);
+			expect(captureException).toHaveBeenCalledWith(boom, {
+				context: '[SshRemote]',
+				operation: 'deleteConfig',
+			});
 		});
 	});
 

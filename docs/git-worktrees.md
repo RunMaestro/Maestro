@@ -66,6 +66,7 @@ The log viewer shows:
 - **Branch visualization** with merge points
 - **Quick navigation** to any commit
 - **Search** (`Cmd+F` / `Ctrl+F`, or `/`) over hash, message, author, branch and date, narrowing the List and the Graph together
+- **Collapsible details**: hide the commit details with the button at the top of that panel to give the List or the Graph the full width. Commit messages in the Graph grow to fill it; hover a cut message to read all of it. A **Commit Details** rail stays on the right edge; click it to bring the panel back. Maestro remembers your choice for both views
 
 Access via the git menu (branch pill or right-click) → **View Git Log**, **Command Palette** (`Cmd+K` / `Ctrl+K`) → "Git Log", or `Cmd+Shift+G` / `Ctrl+Shift+G`.
 
@@ -241,6 +242,13 @@ When removing a worktree, you have two options:
 | **Remove and Delete** | Removes the sub-agent AND permanently deletes the worktree directory from disk  |
 
 The confirmation dialog shows the full path to the worktree directory so you know exactly what will be affected.
+
+Before you can delete the directory, Maestro checks it with git, on the SSH remote when the agent runs there:
+
+- **Uncommitted changes**, commits on no branch, or a directory git cannot check: the dialog says so, and **Remove and Delete** stays off until you tick **Delete the folder anyway**.
+- **Unmerged commits on the worktree's branch**: the dialog counts them. Deleting the directory keeps the branch, so no extra confirmation is needed.
+
+A worktree agent that runs on its host (Federation) cannot delete its directory from another computer.
 
 ## Use Cases
 

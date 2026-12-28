@@ -17,7 +17,11 @@ vi.mock('crypto', () => ({
 	randomUUID: vi.fn(() => `uuid-${Math.random().toString(36).slice(2, 8)}`),
 }));
 
-import { reconcileMissedTimeEvents } from '../../../main/cue/cue-reconciler';
+import {
+	collectMissedScheduledSlots,
+	MAX_RECONCILE_GAP_MS,
+	reconcileMissedTimeEvents,
+} from '../../../main/cue/cue-reconciler';
 import type { ReconcileConfig, ReconcileSessionInfo } from '../../../main/cue/cue-reconciler';
 import type { CueConfig, CueEvent, CueSubscription } from '../../../main/cue/cue-types';
 
@@ -627,6 +631,159 @@ describe('reconcileMissedTimeEvents', () => {
 			// Only 09:00 is a valid candidate inside the bracket → exactly one fire.
 			expect(dispatched).toHaveLength(1);
 			expect(dispatched[0].event.payload.matched_time).toBe('09:00');
+		});
+	});
+
+	describe('hardening: ownership, filters, and 30-day max-gap cap (F-06)', () => {
+		it('skips unowned subscriptions on non-owner sessions and skips mismatched agent_id', () => {
+			const sharedConfig = createConfig([
+				{
+					name: 'unowned-hb',
+					event: 'time.heartbeat',
+					enabled: true,
+					prompt: 'unowned',
+					interval_minutes: 15,
+				},
+				{
+					name: 'owned-by-s2',
+					event: 'time.heartbeat',
+					enabled: true,
+					prompt: 'for s2',
+					interval_minutes: 15,
+					agent_id: 'session-2',
+				},
+			]);
+
+			const sessions = new Map<string, ReconcileSessionInfo>();
+			sessions.set('session-1', { config: sharedConfig, sessionName: 'Owner' });
+			sessions.set('session-2', {
+				config: sharedConfig,
+				sessionName: 'Follower',
+				ownershipWarning: 'Shared cue.yaml owned by Owner',
+			});
+
+			reconcileMissedTimeEvents(
+				makeConfig({
+					sleepStartMs: Date.now() - 60 * 60 * 1000,
+					wakeTimeMs: Date.now(),
+					sessions,
+				})
+			);
+
+			expect(dispatched.map((d) => `${d.sessionId}:${d.sub.name}`)).toEqual([
+				'session-1:unowned-hb',
+				'session-2:owned-by-s2',
+			]);
+		});
+
+		it('enforces subscription filters before dispatching or claiming firedRecord', () => {
+			const sessions = new Map<string, ReconcileSessionInfo>();
+			sessions.set('session-1', {
+				config: createConfig([
+					{
+						name: 'filtered-out-hb',
+						event: 'time.heartbeat',
+						enabled: true,
+						prompt: 'needs >= 10 misses',
+						interval_minutes: 15,
+						filter: { missedCount: '>=10' },
+					},
+					{
+						name: 'filtered-in-hb',
+						event: 'time.heartbeat',
+						enabled: true,
+						prompt: 'needs >= 2 misses',
+						interval_minutes: 15,
+						filter: { missedCount: '>=2' },
+					},
+				]),
+				sessionName: 'Test',
+			});
+
+			const markHeartbeatFired = vi.fn();
+			reconcileMissedTimeEvents(
+				makeConfig({
+					sleepStartMs: Date.now() - 60 * 60 * 1000, // 4 missed intervals
+					wakeTimeMs: Date.now(),
+					sessions,
+					firedRecord: {
+						heartbeatFiredAt: () => undefined,
+						markHeartbeatFired,
+						markScheduledFired: () => true,
+					},
+				})
+			);
+
+			expect(dispatched.map((d) => d.sub.name)).toEqual(['filtered-in-hb']);
+			expect(markHeartbeatFired).toHaveBeenCalledTimes(1);
+			expect(markHeartbeatFired).toHaveBeenCalledWith(
+				'session-1',
+				'filtered-in-hb',
+				expect.any(Number)
+			);
+		});
+
+		it('clamps multi-year corrupted sleep gaps to MAX_RECONCILE_GAP_MS (30 days)', () => {
+			const wakeTimeMs = new Date(2026, 6, 15, 12, 0, 0).getTime();
+			// Corrupted last_seen from 1970 (56+ years ago)
+			const corruptedSleepStartMs = 1000;
+
+			const slots = collectMissedScheduledSlots(
+				['09:00'],
+				undefined,
+				corruptedSleepStartMs,
+				wakeTimeMs
+			);
+			// Clamped to 30 days: at most 31 daily slots instead of ~20,000+ iterations.
+			expect(slots.length).toBeGreaterThanOrEqual(29);
+			expect(slots.length).toBeLessThanOrEqual(31);
+
+			const sessions = new Map<string, ReconcileSessionInfo>();
+			sessions.set('session-1', {
+				config: createConfig([
+					{
+						name: 'daily',
+						event: 'time.scheduled',
+						enabled: true,
+						prompt: 'daily',
+						schedule_times: ['09:00'],
+					},
+				]),
+				sessionName: 'Test',
+			});
+
+			reconcileMissedTimeEvents(
+				makeConfig({
+					sleepStartMs: corruptedSleepStartMs,
+					wakeTimeMs,
+					sessions,
+				})
+			);
+
+			expect(dispatched).toHaveLength(1);
+			expect(dispatched[0].event.payload.sleepDurationMs).toBe(MAX_RECONCILE_GAP_MS);
+			expect(
+				logged.some((l) => l.level === 'warn' && l.message.includes('clamping to last 30 days'))
+			).toBe(true);
+		});
+
+		it('ignores zero, negative, or non-finite timestamps', () => {
+			const sessions = new Map<string, ReconcileSessionInfo>();
+			sessions.set('session-1', {
+				config: createConfig([
+					{ name: 'hb', event: 'time.heartbeat', enabled: true, prompt: 'x', interval_minutes: 5 },
+				]),
+				sessionName: 'Test',
+			});
+
+			reconcileMissedTimeEvents(makeConfig({ sleepStartMs: 0, wakeTimeMs: Date.now(), sessions }));
+			reconcileMissedTimeEvents(
+				makeConfig({ sleepStartMs: -100, wakeTimeMs: Date.now(), sessions })
+			);
+			reconcileMissedTimeEvents(
+				makeConfig({ sleepStartMs: Number.NaN, wakeTimeMs: Date.now(), sessions })
+			);
+			expect(dispatched).toHaveLength(0);
 		});
 	});
 });

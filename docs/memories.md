@@ -12,7 +12,7 @@ The Memories view exposes Claude Code's per-project persistent memory - the smal
 
 Click the **brain icon** in the main header to open the full-panel Memories overlay. Press `Esc` to close it.
 
-The button appears only when the active agent supports per-project memory. **Today that's Claude Code only.** Other agents (Codex, OpenCode, Factory Droid, etc.) don't expose this surface - the button will be hidden for them.
+The button appears only when the active agent keeps a memory store Maestro can read: **Claude Code** (one store per project), **Codex** (one store per account), **Hermes** (one store per Hermes profile, see [Hermes Memory](#hermes-memory)) and **Qwen Code** (one store per project, see [Qwen Code Memory](#qwen-code-memory)). For other agents (OpenCode, Factory Droid, etc.) the button is hidden.
 
 ## What You're Looking At
 
@@ -163,6 +163,8 @@ Click any file in the left pane to load it into the editor. Edits are local unti
 
 The list shows a modified marker next to the selected file when there are unsaved changes, and the stats bar refreshes after every save so file size and timestamps stay accurate.
 
+The agent writes its own memory while the viewer is open. If the file changed on disk after you opened it, **Save** refuses rather than overwrite that change, and your edits stay in the editor: copy them, open the file again, and reapply them.
+
 ## Creating a New Memory
 
 Click **+ New Memory** in the header. The first file you create in an empty project is suggested as `MEMORY.md` (the index); subsequent files default to `new-memory.md`, `new-memory-2.md`, and so on.
@@ -206,6 +208,42 @@ Claude Code is instructed to:
 4. **Skip** anything already derivable from the code, git history, or `CLAUDE.md` - memory is for things that can't be re-derived.
 
 You can prompt Claude directly: "remember that I prefer X" or "forget the entry about Y" both work. The viewer is for the cases where you want to inspect, audit, or hand-edit what's been written without going through the agent.
+
+## Hermes Memory
+
+Hermes keeps two files in `<Hermes home>/memories/`: `MEMORY.md` (the agent's notes) and `USER.md` (notes about you). Entries are separated by a line holding only `§`. Hermes has no per-project memory, so every project an agent works in shares the same two files.
+
+The viewer opens the Hermes home the agent's own Hermes process uses:
+
+- A `-p <name>` or `--profile <name>` in the agent's custom arguments selects `<root>/profiles/<name>`.
+- Otherwise `HERMES_HOME` from the agent's environment, Settings -> Environment, or Maestro's own environment, in that order. When it points at a folder inside `profiles/`, that profile is used.
+- Otherwise the profile `hermes profile use` made active, if any.
+- Otherwise the default home: `~/.hermes` on macOS and Linux, `%LOCALAPPDATA%\hermes` on Windows.
+
+What differs from Claude Code:
+
+- **No New Memory button.** Hermes reads only these two files, so a new one would never load.
+- **Neither file can be deleted.** Edit a file down instead.
+- **`USER.md` may not exist yet.** Hermes creates it on its first save there. The viewer lists it as empty, and saving it here creates it.
+- **Saves replace the file in one step**, the way Hermes writes it, so Hermes never reads a half-saved file. Hermes keeps an edit made between its own writes, and the agent sees it from its next session. A save made while Hermes is writing the same file waits: try again in a moment. The file keeps its permissions, and a `MEMORY.md` that is a link to another file is written through the link.
+
+## Qwen Code Memory
+
+Qwen Code keeps one store per project, at `~/.qwen/projects/<key>/memory/`. `<key>` is the project path with every character other than a letter or digit replaced by `-`, then a short hash of the path (on Windows the path is lowercased first). The folder holds a `MEMORY.md` index, one file per entry, and `pinned/` and `archive/` subfolders, which the viewer lists with the rest.
+
+The viewer reads the store the agent's own Qwen process uses. These variables move it, read from the agent's environment, Settings -> Environment, or Maestro's own environment, in that order:
+
+- `QWEN_CODE_MEMORY_LOCAL=1` keeps the store inside the project, at `<project>/.qwen/memory/`.
+- `QWEN_CODE_MEMORY_BASE_DIR` replaces `~/.qwen` as the folder that holds `projects/`.
+- Otherwise `QWEN_RUNTIME_DIR`, then `QWEN_HOME`, replace `~/.qwen`.
+
+Qwen Code releases before 0.30 named the folder without the hash, and keyed it by the git repository's root rather than the project folder. When only such a folder exists, the viewer opens it.
+
+What differs from Claude Code:
+
+- **`MEMORY.md` is rebuilt by Qwen** from the entries after each memory write, so an edit to it does not last. Edit the entries instead. It cannot be deleted.
+- **Entries in `pinned/`** are yours: Qwen never changes them.
+- Not followed: `advanced.runtimeOutputDir` in Qwen's settings files, and a worktree Qwen made itself, which shares the main checkout's store.
 
 ## Related
 

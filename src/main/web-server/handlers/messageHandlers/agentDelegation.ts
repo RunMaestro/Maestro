@@ -1,5 +1,6 @@
 /**
- * Report a delivered CLI dispatch to the calling agent's transcript.
+ * Report a delivered CLI dispatch to the calling agent's transcript, and count
+ * it in the lifetime `dispatches` activity counter.
  *
  * Shared by the three dispatch paths (`send_command`, `new_ai_tab_with_prompt`,
  * `enqueue_command`) so they cannot disagree about when a hand-off is worth a
@@ -12,6 +13,7 @@
 
 import { captureException } from '../../../utils/sentry';
 import { isSelfDispatch, readCallerMessageFields } from '../../../../shared/agentDelegation';
+import { recordActivityCounter } from '../../../stats/record-activity';
 import type { MessageHandlerContext, WebClientMessage } from './types';
 
 export interface DeliveredDispatch {
@@ -29,8 +31,13 @@ export function noteDispatchDelegation(
 ): void {
 	// No caller means a human or an external script sent it: nothing to attribute.
 	const caller = readCallerMessageFields(message);
-	if (!caller || !ctx.callbacks.noteAgentDelegation) return;
+	if (!caller) return;
 	if (isSelfDispatch(caller, dispatch.targetSessionId, dispatch.targetTabId)) return;
+
+	// Lifetime agent-to-agent dispatch count (leaderboard delegation stats),
+	// counted whether or not a window is there to draw the pill.
+	recordActivityCounter('dispatches');
+	if (!ctx.callbacks.noteAgentDelegation) return;
 
 	try {
 		ctx.callbacks.noteAgentDelegation({ kind: 'dispatch', ...caller, ...dispatch });

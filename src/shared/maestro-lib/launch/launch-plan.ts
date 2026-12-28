@@ -1,9 +1,6 @@
-import * as path from 'node:path';
 import { resolveAntigravityModelEffortArgs } from '../../antigravityModels';
-import {
-	bindTranslationKnowledge,
-	TRANSLATION_KNOWLEDGE_ENV_VAR,
-} from '../translation/knowledge-binding';
+import { bindProjectKnowledge, projectKnowledgePrompt } from '../translation/knowledge-binding';
+import type { ProjectKnowledge } from '../translation/types';
 /**
  * The launch plan: one answer to "what exactly do we start for this agent?",
  * shared by desktop chat, Cue and the CLI.
@@ -35,7 +32,9 @@ import {
 	normalizeAdditionalDirectories,
 } from '../../additionalDirectories';
 import {
+	gatedDefaultEnvVars,
 	GrokModelEffortError,
+	inheritedSpawnEnv,
 	resolveGrokModelEffortArgs,
 	type GrokEffortMenu,
 } from './agent-args';
@@ -75,6 +74,7 @@ export interface LaunchPlanAgent extends PromptDeliveryAgent {
 	/** Bare binary name, run on an SSH remote where local paths mean nothing. */
 	binaryName?: string;
 	defaultEnvVars?: Record<string, string>;
+	envGatedArgs?: { envVar: string; args: string[] };
 	batchModeEnvVars?: Record<string, string>;
 	readOnlyEnvOverrides?: Record<string, string>;
 }
@@ -105,6 +105,8 @@ export interface AgentLaunchInput {
 	 * grants until a native mechanism is qualified; never expand remote roots here.
 	 */
 	additionalDirectories?: AdditionalDirectory[];
+	/** The agent record's `projectKnowledge`, named in the prompt of a local launch. */
+	projectKnowledge?: ProjectKnowledge;
 	/** The user prompt, already final (system prompt embedded if that applies). */
 	prompt?: string;
 	hasImages?: boolean;
@@ -196,7 +198,7 @@ interface LaunchPlanCommon {
 	 */
 	stdin: string | undefined;
 	/**
-	 * The user prompt as this machine delivers it (translation knowledge bound), on a local plan.
+	 * The user prompt as this machine delivers it (project knowledge bound), on a local plan.
 	 * What a caller that adds its own stdin message (images as stream-json) sends.
 	 */
 	deliveredPrompt?: string;
@@ -310,7 +312,13 @@ export function buildAgentLaunchPlan(input: AgentLaunchInput): AgentLaunchPlanRe
 		}
 	}
 	const layers = {
-		defaultEnvVars: agent?.defaultEnvVars,
+		defaultEnvVars: gatedDefaultEnvVars(
+			agent,
+			inheritedSpawnEnv({
+				remote: target.kind === 'remote',
+				globalShellEnvVars: input.globalShellEnvVars,
+			})
+		),
 		batchModeEnvVars: input.batchMode ? agent?.batchModeEnvVars : undefined,
 		globalShellEnvVars: input.globalShellEnvVars,
 		agentCustomEnvVars: input.agentCustomEnvVars,
@@ -331,22 +339,15 @@ export function buildAgentLaunchPlan(input: AgentLaunchInput): AgentLaunchPlanRe
 			? [...new Set(input.requiredSecrets)].sort()
 			: undefined;
 
-	const knowledgeDirectory = envVars?.[TRANSLATION_KNOWLEDGE_ENV_VAR];
-	const launchArgs =
-		target.kind === 'local' && agent?.id === 'claude-code' && knowledgeDirectory
-			? [
-					...selectionArgs,
-					'--settings',
-					JSON.stringify({ autoMemoryDirectory: path.join(knowledgeDirectory, 'memory') }),
-				]
-			: selectionArgs;
-	const effectivePrompt =
-		target.kind === 'local'
-			? bindTranslationKnowledge(input.prompt, envVars?.[TRANSLATION_KNOWLEDGE_ENV_VAR])
-			: input.prompt;
+	// The paths are on this machine, so a remote launch never carries them.
+	const knowledge =
+		target.kind === 'local' && projectKnowledgePrompt(input.projectKnowledge)
+			? input.projectKnowledge
+			: undefined;
+	const effectivePrompt = bindProjectKnowledge(input.prompt, knowledge);
 	let promptBlocks = input.promptBlocks;
-	if (target.kind === 'local' && knowledgeDirectory && Array.isArray(promptBlocks)) {
-		// Keep ordered content intact, binding staged instructions once to the
+	if (knowledge && Array.isArray(promptBlocks)) {
+		// Keep ordered content intact, binding the knowledge index once to the
 		// first nonempty text block just as the text-only path does. Empty text
 		// retains the canonical binder's no-op behavior; never flatten images.
 		const textIndex = promptBlocks.findIndex(
@@ -357,12 +358,12 @@ export function buildAgentLaunchPlan(input: AgentLaunchInput): AgentLaunchPlanRe
 				ok: false,
 				reason: 'prompt-delivery-refused',
 				error:
-					'Image-only content requires a composed text block for staged translation knowledge.',
+					'Image-only content requires a composed text block for the shared project knowledge.',
 			};
 		}
 		promptBlocks = promptBlocks.map((block, index) =>
 			index === textIndex && block.type === 'text'
-				? { ...block, text: bindTranslationKnowledge(block.text, knowledgeDirectory)! }
+				? { ...block, text: bindProjectKnowledge(block.text, knowledge)! }
 				: block
 		);
 	}
@@ -384,7 +385,7 @@ export function buildAgentLaunchPlan(input: AgentLaunchInput): AgentLaunchPlanRe
 		hasImages: input.hasImages,
 		promptBlocks,
 		embeddedImageSupport: input.embeddedImageSupport,
-		args: launchArgs,
+		args: selectionArgs,
 		promptFileDestination:
 			input.prompt !== undefined || promptBlocks !== undefined || input.hasImages
 				? selectPromptFileDestination(agent, sshRemoteId, input.promptFileDestination)
@@ -402,7 +403,7 @@ export function buildAgentLaunchPlan(input: AgentLaunchInput): AgentLaunchPlanRe
 				command: input.remoteCommand || agent?.binaryName || input.command,
 				// A file source is final: the SSH wrapper must not append the prompt
 				// again. Other deliveries retain the wrapper's script placement.
-				args: prompt.via === 'file' ? [...launchArgs, ...prompt.args] : launchArgs,
+				args: prompt.via === 'file' ? [...selectionArgs, ...prompt.args] : selectionArgs,
 				cwd: input.cwd,
 				prompt,
 				stdin: undefined,
@@ -429,8 +430,8 @@ export function buildAgentLaunchPlan(input: AgentLaunchInput): AgentLaunchPlanRe
 
 	const args =
 		prompt.via === 'argv' || prompt.via === 'stdin' || prompt.via === 'file'
-			? [...launchArgs, ...prompt.args]
-			: [...launchArgs];
+			? [...selectionArgs, ...prompt.args]
+			: [...selectionArgs];
 	return {
 		ok: true,
 		plan: {

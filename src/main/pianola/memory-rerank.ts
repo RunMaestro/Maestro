@@ -1,14 +1,8 @@
 import type { MemoryRerankConfig } from '../../shared/pianola/memory';
 import type { MemoryCandidate } from './memory-candidates';
 import { fetchWithTimeout } from '../utils/fetchWithTimeout';
+import { isJsonRecord, isLoopbackHostname, resolveHostedApiKey } from './memory-http-common';
 const TIMEOUT_MS = 30_000;
-
-const LOOPBACK: Record<string, true> = {
-	'127.0.0.1': true,
-	localhost: true,
-	'[::1]': true,
-	'::1': true,
-};
 
 export const DEFAULT_RERANK: MemoryRerankConfig = {
 	provider: 'hosted',
@@ -26,9 +20,7 @@ export class MemoryRerankError extends Error {
 	}
 }
 
-function record(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
+const record = isJsonRecord;
 
 export function resolveRerank(config: MemoryRerankConfig | undefined): MemoryRerankConfig {
 	const resolved = config ?? DEFAULT_RERANK;
@@ -45,7 +37,7 @@ export function resolveRerank(config: MemoryRerankConfig | undefined): MemoryRer
 	}
 	if (
 		endpoint.protocol !== 'https:' &&
-		!(endpoint.protocol === 'http:' && LOOPBACK[endpoint.hostname])
+		!(endpoint.protocol === 'http:' && isLoopbackHostname(endpoint.hostname))
 	)
 		throw new MemoryRerankError('remote endpoints require HTTPS');
 	if (resolved.apiKeyEnv !== undefined && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(resolved.apiKeyEnv))
@@ -66,12 +58,9 @@ export class MemoryReranker {
 	}
 
 	private credential(): string {
-		const primary = this.config.apiKeyEnv ?? 'NAN_API_KEY';
-		const key =
-			process.env[primary] ??
-			(primary === 'NAN_API_KEY' ? process.env.NAN_BUILDERS_API_KEY : undefined);
-		if (!key) throw new MemoryRerankError(primary + ' is required');
-		return key;
+		const { envName, value } = resolveHostedApiKey(this.config.apiKeyEnv ?? 'NAN_API_KEY');
+		if (!value) throw new MemoryRerankError(envName + ' is required');
+		return value;
 	}
 
 	async assertAvailable(): Promise<void> {

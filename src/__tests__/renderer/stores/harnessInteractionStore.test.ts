@@ -3,9 +3,6 @@ import { useHarnessInteractionStore } from '../../../renderer/stores/harnessInte
 import type { HarnessInteractionRequest } from '../../../shared/harness-control/types';
 import { captureException } from '../../../renderer/utils/sentry';
 
-vi.mock('../../../renderer/utils/sentry', () => ({ captureException: vi.fn() }));
-vi.mock('../../../renderer/utils/logger', () => ({ logger: { warn: vi.fn() } }));
-
 const request: HarnessInteractionRequest = {
 	requestId: 'request-a',
 	sessionId: 'session-a',

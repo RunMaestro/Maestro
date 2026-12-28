@@ -298,7 +298,7 @@ export function PipelineSelector({
 			<button
 				ref={buttonRef}
 				onClick={handleToggle}
-				className="flex items-center gap-1.5 px-2 py-1 rounded text-xs font-medium"
+				className="min-w-0 max-w-full flex items-center gap-1.5 px-2 py-1 rounded text-xs font-medium"
 				style={{
 					backgroundColor: theme?.colors.bgActivity ?? 'rgba(255,255,255,0.05)',
 					border: `1px solid ${resolvedBorderColor}`,
@@ -322,7 +322,7 @@ export function PipelineSelector({
 				) : (
 					<MultiColorIcon />
 				)}
-				<span>
+				<span className="truncate">
 					{selectedPipeline
 						? selectedPipeline.name
 						: activeAgent

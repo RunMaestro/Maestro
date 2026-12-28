@@ -18,6 +18,7 @@ import React from 'react';
 import { LayerStackProvider, useLayerStack } from '../../../renderer/contexts/LayerStackContext';
 import { useOutputSearchLayer } from '../../../renderer/hooks/ui/useOutputSearchLayer';
 import { isImeComposing } from '../../../renderer/utils/ime';
+import { beginImeComposition } from '../../helpers/ime';
 
 // Mock the useLayerStack hook from the hooks module
 vi.mock('../../../renderer/hooks/ui/useLayerStack', () => {
@@ -47,7 +48,7 @@ vi.mock('../../../renderer/hooks/ui/useLayerStack', () => {
 });
 
 // Import the mocked module to get access to the mock functions
-import { useLayerStack as useLayerStackHook } from '../../../renderer/hooks';
+import { useLayerStack as useLayerStackHook } from '../../../renderer/hooks/ui/useLayerStack';
 
 describe('LayerStackContext', () => {
 	let mockLayerStackAPI: ReturnType<typeof useLayerStackHook>;
@@ -297,6 +298,7 @@ describe('LayerStackContext', () => {
 					</LayerStackProvider>
 				);
 
+				beginImeComposition();
 				const escapeEvent = new KeyboardEvent('keydown', {
 					key: 'Escape',
 					bubbles: true,
@@ -984,6 +986,7 @@ describe('LayerStackContext', () => {
 				expect(closeSearch).not.toHaveBeenCalled();
 
 				// Composing Escape (Safari keyCode 229)
+				beginImeComposition();
 				const safariEvent = new KeyboardEvent('keydown', {
 					key: 'Escape',
 					bubbles: true,
@@ -1039,6 +1042,7 @@ describe('LayerStackContext', () => {
 				expect(closeSearch).not.toHaveBeenCalled();
 
 				// Composing Escape (Safari keyCode 229)
+				beginImeComposition();
 				const safariEvent = new KeyboardEvent('keydown', {
 					key: 'Escape',
 					bubbles: true,
@@ -1128,6 +1132,7 @@ describe('LayerStackContext', () => {
 				expect(document.activeElement).toBe(input);
 
 				// Composing Escape with Safari keyCode 229
+				beginImeComposition();
 				const safariEvent = new KeyboardEvent('keydown', {
 					key: 'Escape',
 					bubbles: true,

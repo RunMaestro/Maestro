@@ -12,49 +12,17 @@
 
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { screen, fireEvent, waitFor } from '@testing-library/react';
 import { QuitConfirmModal } from '../../../renderer/components/QuitConfirmModal';
-import { LayerStackProvider } from '../../../renderer/contexts/LayerStackContext';
-import type { Theme } from '../../../renderer/types';
+import { AgentErrorModal } from '../../../renderer/components/AgentErrorModal';
 import { useBatchStore } from '../../../renderer/stores/batchStore';
 import { DEFAULT_BATCH_STATE } from '../../../renderer/hooks/batch/batchReducer';
 import {
 	resetAutoRunRestartTrackingForTests,
 	trackAutoRunLaunch,
 } from '../../../renderer/services/autoRunRestartResume';
-
-// Mock lucide-react
-vi.mock('lucide-react', () => ({
-	AlertTriangle: () => <svg data-testid="alert-triangle-icon" />,
-	MessageSquare: () => <svg data-testid="message-square-icon" />,
-	Hourglass: () => <svg data-testid="hourglass-icon" />,
-	Play: () => <svg data-testid="play-icon" />,
-}));
-
-// Create a test theme
-const testTheme: Theme = {
-	id: 'test-theme',
-	name: 'Test Theme',
-	mode: 'dark',
-	colors: {
-		bgMain: '#1e1e1e',
-		bgSidebar: '#252526',
-		bgActivity: '#333333',
-		textMain: '#d4d4d4',
-		textDim: '#808080',
-		accent: '#007acc',
-		accentForeground: '#ffffff',
-		border: '#404040',
-		error: '#f14c4c',
-		warning: '#cca700',
-		success: '#89d185',
-	},
-};
-
-// Helper to render with LayerStackProvider
-const renderWithLayerStack = (ui: React.ReactElement) => {
-	return render(<LayerStackProvider>{ui}</LayerStackProvider>);
-};
+import { mockTheme as testTheme } from '../../helpers/mockTheme';
+import { renderWithLayerStack } from '../../helpers/renderWithLayerStack';
 
 describe('QuitConfirmModal', () => {
 	beforeEach(() => {
@@ -66,6 +34,37 @@ describe('QuitConfirmModal', () => {
 	});
 
 	describe('rendering', () => {
+		it('is drawn above an agent error, as it is above it in the layer stack', () => {
+			renderWithLayerStack(
+				<>
+					<QuitConfirmModal
+						theme={testTheme}
+						busyAgentCount={1}
+						busyAgentNames={['Agent A']}
+						onConfirmQuit={vi.fn()}
+						onCancel={vi.fn()}
+					/>
+					<AgentErrorModal
+						theme={testTheme}
+						error={{
+							type: 'agent_crashed',
+							message: 'Agent exited',
+							recoverable: true,
+							agentId: 'claude-code',
+							timestamp: 0,
+						}}
+						recoveryActions={[]}
+						onDismiss={vi.fn()}
+					/>
+				</>
+			);
+
+			const [quit, agentError] = screen
+				.getAllByRole('dialog')
+				.map((dialog) => Number(dialog.style.zIndex));
+			expect(quit).toBeGreaterThan(agentError);
+		});
+
 		it('renders with busy agent count and names', () => {
 			renderWithLayerStack(
 				<QuitConfirmModal
@@ -180,14 +179,14 @@ describe('QuitConfirmModal', () => {
 			});
 		};
 
-		const renderModal = (onConfirmQuit = vi.fn()) =>
+		const renderModal = (onConfirmQuit = vi.fn(), onQuitWhenIdle = vi.fn()) =>
 			renderWithLayerStack(
 				<QuitConfirmModal
 					theme={testTheme}
 					busyAgentCount={1}
 					busyAgentNames={['My Session (Auto Run)']}
 					onConfirmQuit={onConfirmQuit}
-					onQuitWhenIdle={vi.fn()}
+					onQuitWhenIdle={onQuitWhenIdle}
 					onCancel={vi.fn()}
 				/>
 			);
@@ -223,11 +222,36 @@ describe('QuitConfirmModal', () => {
 			expect(onConfirmQuit).toHaveBeenCalledWith({ resumeAutoRuns: false });
 		});
 
-		it('hides the option under Quit when idle, because the runs finish first', () => {
+		it('under Quit when idle, checked quits without waiting for the runs', () => {
 			startResumableRun();
-			renderModal();
+			const onConfirmQuit = vi.fn();
+			const onQuitWhenIdle = vi.fn();
+			renderModal(onConfirmQuit, onQuitWhenIdle);
 			fireEvent.click(screen.getByRole('checkbox', { name: /Quit when idle/ }));
-			expect(screen.queryByTestId('quit-autorun-resume-option')).not.toBeInTheDocument();
+
+			const option = screen.getByTestId('quit-autorun-resume-option');
+			expect(option.querySelector('input')).toBeChecked();
+			expect(option).toHaveTextContent(
+				'Quits once the other work finishes, without waiting for the Auto Run'
+			);
+
+			fireEvent.click(screen.getByRole('button', { name: 'Quit When Idle' }));
+			expect(onQuitWhenIdle).toHaveBeenCalledWith({ resumeAutoRuns: true });
+			expect(onConfirmQuit).not.toHaveBeenCalled();
+		});
+
+		it('under Quit when idle, unchecked waits for the runs to finish', () => {
+			startResumableRun();
+			const onQuitWhenIdle = vi.fn();
+			renderModal(vi.fn(), onQuitWhenIdle);
+			fireEvent.click(screen.getByRole('checkbox', { name: /Quit when idle/ }));
+
+			const option = screen.getByTestId('quit-autorun-resume-option');
+			fireEvent.click(option.querySelector('input')!);
+			expect(option).toHaveTextContent('Waits for the Auto Run to finish before quitting');
+
+			fireEvent.click(screen.getByRole('button', { name: 'Quit When Idle' }));
+			expect(onQuitWhenIdle).toHaveBeenCalledWith({ resumeAutoRuns: false });
 		});
 
 		it('shows no option when no Auto Run can resume', () => {
@@ -513,7 +537,8 @@ describe('QuitConfirmModal', () => {
 			expect(primary).toBeInTheDocument();
 
 			fireEvent.click(primary);
-			expect(onQuitWhenIdle).toHaveBeenCalledTimes(1);
+			// No Auto Run can resume, so there is nothing to carry across the quit.
+			expect(onQuitWhenIdle).toHaveBeenCalledWith({ resumeAutoRuns: false });
 			expect(onConfirmQuit).not.toHaveBeenCalled();
 		});
 	});

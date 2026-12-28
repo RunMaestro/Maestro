@@ -12,28 +12,14 @@ import { useAgentConfiguration } from '../../../renderer/hooks/agent/useAgentCon
 import type { AgentDiscoveryResult } from '../../../shared/types';
 import type { AgentConfig } from '../../../renderer/types';
 
-// Mock window.maestro
-const mockDetect = vi.fn();
-const mockGetConfig = vi.fn();
-const mockSetConfig = vi.fn();
-const mockGetModels = vi.fn();
-const mockGetConfigOptions = vi.fn();
-const mockRefresh = vi.fn();
-const mockGetSshConfigs = vi.fn();
-
-(window as any).maestro = {
-	agents: {
-		detect: mockDetect,
-		getConfig: mockGetConfig,
-		setConfig: mockSetConfig,
-		getModels: mockGetModels,
-		getConfigOptions: mockGetConfigOptions,
-		refresh: mockRefresh,
-	},
-	sshRemote: {
-		getConfigs: mockGetSshConfigs,
-	},
-};
+// Targeted mocks on the global window.maestro bridge
+const mockDetect = vi.mocked(window.maestro.agents.detect);
+const mockGetConfig = vi.mocked(window.maestro.agents.getConfig);
+const mockSetConfig = vi.mocked(window.maestro.agents.setConfig);
+const mockGetModels = vi.mocked(window.maestro.agents.getModels);
+const mockGetConfigOptions = vi.mocked(window.maestro.agents.getConfigOptions);
+const mockRefresh = vi.mocked(window.maestro.agents.refresh);
+const mockGetSshConfigs = vi.mocked(window.maestro.sshRemote.getConfigs);
 
 function makeAgent(overrides: Partial<AgentConfig> = {}): AgentConfig {
 	return {
@@ -219,6 +205,31 @@ describe('useAgentConfiguration', () => {
 				expect(result.current.isDetecting).toBe(false);
 			});
 
+			expect(result.current.detectedAgents).toEqual([]);
+			consoleSpy.mockRestore();
+		});
+
+		it("drops the previous host's agents when detection on a new SSH remote fails", async () => {
+			mockDetect.mockImplementation((remoteId?: string) =>
+				remoteId === 'remote-1'
+					? Promise.reject(new Error('Host unreachable'))
+					: Promise.resolve([agentClaude, agentCodex])
+			);
+			const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+			const { result } = renderHook(() => useAgentConfiguration({ enabled: true }));
+			await waitFor(() => {
+				expect(result.current.detectedAgents).toHaveLength(2);
+			});
+
+			act(() => {
+				result.current.setSshRemoteConfig({ enabled: true, remoteId: 'remote-1' } as any);
+			});
+
+			await waitFor(() => {
+				expect(mockDetect).toHaveBeenCalledWith('remote-1');
+				expect(result.current.isDetecting).toBe(false);
+			});
 			expect(result.current.detectedAgents).toEqual([]);
 			consoleSpy.mockRestore();
 		});
@@ -417,6 +428,47 @@ describe('useAgentConfiguration', () => {
 			});
 
 			expect(result.current.detectedAgents).toHaveLength(3);
+			expect(result.current.refreshingAgent).toBe(false);
+		});
+
+		it('drops a refresh that finishes after the SSH remote changed', async () => {
+			const { result } = renderHook(() =>
+				useAgentConfiguration({ enabled: true, autoSelect: false })
+			);
+
+			await waitFor(() => {
+				expect(result.current.isDetecting).toBe(false);
+			});
+
+			// A local refresh is still running when the user picks a remote.
+			let resolveLocalRefresh: (agents: AgentConfig[]) => void = () => {};
+			mockDetect.mockImplementation((remoteId?: string) =>
+				remoteId === 'remote-1'
+					? Promise.resolve([agentCodex])
+					: new Promise((resolve) => {
+							resolveLocalRefresh = resolve;
+						})
+			);
+
+			let refresh: Promise<void> = Promise.resolve();
+			act(() => {
+				refresh = result.current.refreshAgent();
+			});
+			act(() => {
+				result.current.setSshRemoteConfig({ enabled: true, remoteId: 'remote-1' } as any);
+			});
+
+			await waitFor(() => {
+				expect(result.current.detectedAgents).toEqual([agentCodex]);
+			});
+
+			await act(async () => {
+				resolveLocalRefresh([agentClaude, agentCodex]);
+				await refresh;
+			});
+
+			// The remote's list stands; the late local refresh does not overwrite it.
+			expect(result.current.detectedAgents).toEqual([agentCodex]);
 			expect(result.current.refreshingAgent).toBe(false);
 		});
 	});

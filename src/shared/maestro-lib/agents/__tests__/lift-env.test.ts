@@ -87,6 +87,36 @@ describe('planLiftEnv', () => {
 		});
 		expect(plan).toEqual({ send: {}, secretsSent: [], withheld: [] });
 	});
+
+	// An SSH turn sends Settings -> Environment beneath the agent's own layer
+	// (`wrap-spawn-for-ssh.ts`); the host's copy must run with the same switches.
+	it('sends Settings -> Environment beneath the agent layer, as an SSH turn merges it', () => {
+		const plan = planLiftEnv({
+			provider: 'claude-code',
+			customEnvVars: { MODEL_HINT: 'agent' },
+			globalEnvVars: {
+				CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING: '1',
+				MODEL_HINT: 'global',
+				ANTHROPIC_API_KEY: 'k',
+			},
+			withEnv: false,
+		});
+		expect(plan.send).toEqual({
+			CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING: '1',
+			MODEL_HINT: 'agent',
+		});
+		expect(plan.withheld).toEqual(['ANTHROPIC_API_KEY']);
+	});
+
+	it('takes a session-dir selector the global layer sets, as the SSH turn would use it', () => {
+		const plan = planLiftEnv({
+			provider: 'codex',
+			customEnvVars: {},
+			globalEnvVars: { CODEX_HOME: '/g' },
+			withEnv: false,
+		});
+		expect(plan.sessionDir).toEqual({ key: 'CODEX_HOME', value: '/g' });
+	});
 });
 
 describe('providerSessionDirSelector', () => {

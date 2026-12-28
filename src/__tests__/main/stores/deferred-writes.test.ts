@@ -23,17 +23,25 @@ import os from 'os';
 import path from 'path';
 import type Store from 'electron-store';
 
+const captureMessage = vi.fn();
+const captureException = vi.fn();
+vi.mock('../../../main/utils/sentry', () => ({
+	captureException: (...args: unknown[]) => captureException(...args),
+	captureMessage: (...args: unknown[]) => captureMessage(...args),
+}));
+
 import {
+	MAX_STALLED_WRITES,
+	WRITE_STALL_MS,
+	captureParsedDocument,
 	deferStoreWrites,
 	serializeWithMemoizedArray,
 	sweepOrphanTempFiles,
 } from '../../../main/stores/deferred-writes';
-import { encodeWithMemoizedArray } from '../../../shared/memoizedJsonSerialize';
-
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() },
-}));
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
+import {
+	createMemoizedArrayEncoder,
+	encodeWithMemoizedArray,
+} from '../../../shared/memoizedJsonSerialize';
 
 /** How conf itself serializes a store document. */
 const confSerialize = (value: unknown): string => JSON.stringify(value, undefined, '\t');
@@ -179,6 +187,94 @@ describe('encodeWithMemoizedArray', () => {
 	});
 });
 
+describe('createMemoizedArrayEncoder with a nested memo', () => {
+	const concat = (chunks: Uint8Array[]): string => Buffer.concat(chunks).toString('utf-8');
+	/** What an IPC save delivers: every object new, even the unchanged ones. */
+	const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
+	const tab = (id: string, extra: Record<string, unknown> = {}) => ({
+		id,
+		name: `Tab ${id}`,
+		logs: [{ text: `${id} line\nwith\ttabs and "quotes"` }],
+		...extra,
+	});
+	const newEncoder = () => createMemoizedArrayEncoder('sessions', { nestedKey: 'aiTabs' });
+
+	it.each(cases)('matches conf byte for byte: %s', (_label, value) => {
+		expect(concat(newEncoder()(value))).toBe(confSerialize(value));
+	});
+
+	it('stays byte-identical across saves that rebuild every object', () => {
+		type Tabs = Array<Record<string, unknown>>;
+		const steps: Array<[string, (tabs: Tabs) => Tabs]> = [
+			['nothing changed', (tabs) => tabs],
+			[
+				'one field changed',
+				(tabs) => tabs.map((t, i) => (i === 1 ? { ...t, name: 'renamed' } : t)),
+			],
+			['a tab removed', (tabs) => tabs.slice(1)],
+			['a tab added', (tabs) => [...tabs, tab('t9')]],
+			['tabs reordered', (tabs) => [...tabs].reverse()],
+			// Same value, different text: the previous bytes must not be reused.
+			['key order changed', (tabs) => tabs.map(({ id, ...rest }) => ({ ...rest, id }))],
+			['a tab without an id', (tabs) => [...tabs, { name: 'anonymous' }]],
+			['an undefined-valued key', (tabs) => tabs.map((t) => ({ ...t, extra: undefined }))],
+			['a marker-looking string', (tabs) => [...tabs, tab('t10', { name: '\u0000x:0' })]],
+			['no tabs left', () => []],
+		];
+		const encode = newEncoder();
+		let doc: { sessions: Array<Record<string, unknown>>; activeSessionId: string } = {
+			sessions: [
+				{ id: 'a', name: 'Agent', aiTabs: [tab('t1'), tab('t2'), tab('t3')] },
+				{ id: 'b' },
+			],
+			activeSessionId: 'a',
+		};
+		expect(concat(encode(doc))).toBe(confSerialize(doc));
+		for (const [label, step] of steps) {
+			const touched = clone(doc.sessions[0]);
+			touched.aiTabs = step(touched.aiTabs as Tabs);
+			doc = { ...doc, sessions: [touched, doc.sessions[1]] };
+			expect({ label, text: concat(encode(doc)) }).toEqual({ label, text: confSerialize(doc) });
+		}
+	});
+
+	it('reuses the bytes of an unchanged tab that arrived as a fresh copy', () => {
+		const encode = newEncoder();
+		const original = { id: 'a', aiTabs: [tab('t1'), tab('t2')] };
+		encode({ sessions: [original] });
+
+		const touched = clone(original);
+		touched.aiTabs[1].name = 'renamed';
+		const stringify = vi.spyOn(JSON, 'stringify');
+		const text = concat(encode({ sessions: [touched] }));
+		// renderAtDepth nests the value in arrays; the innermost one is what it rendered.
+		const rendered = stringify.mock.calls.map(([value]) => {
+			let inner: unknown = value;
+			while (Array.isArray(inner) && inner.length === 1) inner = inner[0];
+			return inner;
+		});
+		stringify.mockRestore();
+
+		expect(rendered).not.toContain(touched.aiTabs[0]);
+		expect(rendered).toContain(touched.aiTabs[1]);
+		expect(text).toBe(confSerialize({ sessions: [touched] }));
+	});
+});
+
+describe('captureParsedDocument', () => {
+	it('hands the parsed document over once and keeps nothing after that', () => {
+		const capture = captureParsedDocument((value: string) => JSON.parse(value) as object);
+
+		const parsed = capture.deserialize('{"sessions":[]}');
+		expect(capture.take()).toBe(parsed);
+		expect(capture.take()).toBeNull();
+
+		// conf goes on calling `deserialize` for every later read of the file.
+		expect(capture.deserialize('{"sessions":[1]}')).toEqual({ sessions: [1] });
+		expect(capture.take()).toBeNull();
+	});
+});
+
 describe('deferStoreWrites', () => {
 	let dir: string;
 	let filePath: string;
@@ -228,6 +324,32 @@ describe('deferStoreWrites', () => {
 		expect(writer.store.get('sessions', [])).toEqual([{ id: 'a' }]);
 		expect(writer.store.get('activeSessionId')).toBe('a');
 		expect(writer.store.get('missing', 'fallback')).toBe('fallback');
+	});
+
+	it('does not let a change listener keep the document from launch', () => {
+		const store = makeStore({ sessions: [{ id: 'a' }] });
+		// conf reads a baseline here and holds it until a `change` event that `set` never emits.
+		const confOnDidChange = vi.fn(() => () => {});
+		(store as unknown as { onDidChange: unknown }).onDidChange = confOnDidChange;
+		const writer = deferStoreWrites(store, 'sessions');
+
+		const unsubscribe = writer.store.onDidChange('sessions', () => {});
+
+		expect(confOnDidChange).not.toHaveBeenCalled();
+		expect(unsubscribe).toBeTypeOf('function');
+		unsubscribe();
+	});
+
+	it('writes conf-identical bytes with a nested memo key', async () => {
+		const initial = { sessions: [{ id: 'a', aiTabs: [{ id: 't1' }, { id: 't2' }] }] };
+		const store = makeStore(initial);
+		const writer = deferStoreWrites(store, 'sessions', undefined, { nestedMemoKey: 'aiTabs' });
+
+		const next = [{ id: 'a', aiTabs: [{ id: 't1' }, { id: 't2', name: 'renamed' }] }];
+		writer.store.set('sessions', next);
+		await writer.flushAsync();
+
+		expect(fs.readFileSync(filePath, 'utf-8')).toBe(confSerialize({ sessions: next }));
 	});
 
 	it('does not write synchronously on set, then lands the write asynchronously', async () => {
@@ -324,6 +446,75 @@ describe('deferStoreWrites', () => {
 
 		expect(readFile()).toEqual({ sessions: [{ id: 'new' }] });
 		expect(writer.hasPendingWrite()).toBe(false);
+	});
+
+	describe('a write that never settles', () => {
+		const originalWriteFile = fsp.writeFile.bind(fsp);
+		/**
+		 * The next `count` async writes hang until released; the rest go through. A release resolves
+		 * once its write is on disk.
+		 */
+		function hangWrites(count: number): Array<() => Promise<void>> {
+			const releases: Array<() => Promise<void>> = [];
+			const spy = vi.spyOn(fsp, 'writeFile');
+			for (let i = 0; i < count; i++) {
+				spy.mockImplementationOnce(
+					(...args) =>
+						new Promise<void>((resolve) =>
+							releases.push(() => {
+								const written = originalWriteFile(...args);
+								resolve(written);
+								return written;
+							})
+						)
+				);
+			}
+			return releases;
+		}
+
+		beforeEach(() => {
+			captureMessage.mockReset();
+			vi.useFakeTimers();
+		});
+		afterEach(() => void vi.useRealTimers());
+
+		it('is reported, and the newest document is written without it', async () => {
+			const writer = deferStoreWrites(makeStore({ sessions: [] }), 'sessions');
+			const releases = hangWrites(1);
+			writer.store.set('sessions', [{ id: 'old' }]);
+			const flush = writer.flushAsync();
+			await vi.advanceTimersByTimeAsync(300);
+			writer.store.set('sessions', [{ id: 'new' }]);
+			expect(captureMessage).not.toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(WRITE_STALL_MS);
+			await flush;
+			expect(readFile()).toEqual({ sessions: [{ id: 'new' }] });
+			expect(captureMessage).toHaveBeenCalledTimes(1);
+
+			// The stuck write comes back: it must not put the older document over the newer one.
+			// Waited for: before it touches the disk, the folder already looks finished.
+			await releases[0]();
+			await vi.waitFor(() => expect(fs.readdirSync(dir)).toEqual(['maestro-sessions.json']));
+			expect(readFile()).toEqual({ sessions: [{ id: 'new' }] });
+		});
+
+		it('fails the save past the limit instead of hanging, and still lands when the disk returns', async () => {
+			const writer = deferStoreWrites(makeStore({ sessions: [] }), 'sessions');
+			const releases = hangWrites(MAX_STALLED_WRITES);
+			writer.store.set('sessions', [{ id: 'a' }]);
+			const flush = writer.flushAsync().then(
+				() => 'saved',
+				(error: { code?: string }) => error.code
+			);
+			await vi.advanceTimersByTimeAsync(300 + MAX_STALLED_WRITES * (WRITE_STALL_MS + 100));
+			expect(await flush).toBe('ESTALLED');
+			expect(writer.hasPendingWrite()).toBe(true);
+			// Slow, not dead: the write that comes back is newer than the file, so it lands.
+			for (const release of releases) release();
+			await vi.waitFor(() => expect(readFile()).toEqual({ sessions: [{ id: 'a' }] }));
+			await vi.advanceTimersByTimeAsync(10_000);
+			expect(writer.hasPendingWrite()).toBe(false);
+		});
 	});
 
 	it('reflects writes in subsequent reads before they reach disk', () => {
@@ -526,6 +717,61 @@ describe('deferStoreWrites', () => {
 			await vi.waitFor(() => expect(fs.existsSync(leftover)).toBe(false));
 		} finally {
 			vi.useRealTimers();
+		}
+	});
+
+	it('seeds document from initialDocument without triggering a second store.store read', () => {
+		const store = makeStore({ sessions: [{ id: 'boot-1' }] });
+		const readSpy = vi.spyOn(fs, 'readFileSync');
+
+		const writer = deferStoreWrites(store, 'sessions', {
+			sessions: [{ id: 'boot-1' }],
+		});
+
+		expect(readSpy).not.toHaveBeenCalled();
+		expect(writer.store.get('sessions')).toEqual([{ id: 'boot-1' }]);
+	});
+
+	it('schedules a retry instead of reporting to Sentry on transient Windows EPERM rename lock', async () => {
+		vi.useFakeTimers();
+		captureException.mockClear();
+		const originalDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+		Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+		const writeFileSpy = vi.spyOn(fsp, 'writeFile');
+		const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+			const err = new Error('EPERM: operation not permitted') as NodeJS.ErrnoException;
+			err.code = 'EPERM';
+			throw err;
+		});
+		try {
+			const store = makeStore({ sessions: [{ id: 'initial' }] });
+			const writer = deferStoreWrites(store, 'sessions');
+			writer.store.set('sessions', [{ id: 'updated' }]);
+
+			const firstFlush = expect(writer.flushAsync()).rejects.toMatchObject({ code: 'EPERM' });
+			await vi.advanceTimersByTimeAsync(250);
+			await firstFlush;
+
+			expect(readFile()).toEqual({ sessions: [{ id: 'initial' }] });
+			expect(writer.hasPendingWrite()).toBe(true);
+			expect(captureException).not.toHaveBeenCalled();
+
+			// Advance past WRITE_RETRY_MS (5_000ms) so the scheduled retry executes
+			// and persists the updated document without an explicit flushAsync().
+			await vi.advanceTimersByTimeAsync(5_000);
+			expect(writeFileSpy).toHaveBeenCalledTimes(2);
+			await writeFileSpy.mock.results[1].value;
+			vi.useRealTimers();
+			await new Promise((resolve) => setImmediate(resolve));
+
+			expect(readFile()).toEqual({ sessions: [{ id: 'updated' }] });
+			expect(writer.hasPendingWrite()).toBe(false);
+			expect(captureException).not.toHaveBeenCalled();
+		} finally {
+			vi.useRealTimers();
+			renameSpy.mockRestore();
+			writeFileSpy.mockRestore();
+			if (originalDescriptor) Object.defineProperty(process, 'platform', originalDescriptor);
 		}
 	});
 });

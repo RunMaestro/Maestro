@@ -5,9 +5,7 @@ import {
 } from '../../../shared/encoreFeatureDefaults';
 import { FIXED_SHORTCUTS } from '../../constants/shortcuts';
 import type { Shortcut, Theme } from '../../types';
-import { resolveFixedPitchFontFamily } from '../../utils/fixedPitchFont';
 import { ShortcutKeys } from '../ui/ShortcutHint';
-import { CopyIconButton } from '../ui/CopyIconButton';
 
 interface TipCardProps {
 	tip: DidYouKnowTip;
@@ -16,18 +14,13 @@ interface TipCardProps {
 	shortcuts?: Record<string, Shortcut>;
 	tabShortcuts?: Record<string, Shortcut>;
 	encoreFeatures?: Partial<EncoreFeatureDefaults>;
-	fontFamily?: string;
 }
 
-/** Selectable gallery copy beneath the artwork, independent of settings persistence. */
-export function TipCard({
-	tip,
-	theme,
-	shortcuts,
-	tabShortcuts,
-	encoreFeatures,
-	fontFamily = '',
-}: TipCardProps) {
+/**
+ * The placard painted inside the frame, over the quiet side of the artwork.
+ * Its colors come from the gallery tone in tipTransition.css: dark velvet or ivory.
+ */
+export function TipCard({ tip, theme, shortcuts, tabShortcuts, encoreFeatures }: TipCardProps) {
 	const shortcut = tip.shortcutId
 		? (shortcuts?.[tip.shortcutId] ??
 			tabShortcuts?.[tip.shortcutId] ??
@@ -37,48 +30,19 @@ export function TipCard({
 	const showEncore = tip.encore && !resolveEncoreFeatures(encoreFeatures)[tip.encore];
 
 	return (
-		<div className="select-text space-y-4 text-sm" style={{ color: theme.colors.textMain }}>
-			<div className="flex flex-wrap items-center gap-2">
-				<h2 className="text-lg font-semibold">{tip.title}</h2>
-				{showEncore && (
-					<span
-						className="rounded-full border px-2 py-0.5 text-xs font-medium"
-						style={{ color: theme.colors.accent, borderColor: theme.colors.accent }}
-					>
-						Encore
-					</span>
-				)}
+		<div className="dyk-placard select-text">
+			{/* The shortcut rides on the title line: a row of its own would not fit a small frame. */}
+			<div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+				<h2 className="dyk-title">{tip.title}</h2>
+				{showEncore && <span className="dyk-encore">Encore</span>}
+				{!!keys?.length && <ShortcutKeys theme={theme} keys={keys} size="md" />}
 			</div>
-			<p className="text-base leading-relaxed">{tip.headline}</p>
-			<div className="space-y-3 leading-relaxed" style={{ color: theme.colors.textDim }}>
-				{tip.body.map((paragraph, index) => (
-					<p key={index}>{paragraph}</p>
-				))}
-			</div>
-			{(!!keys?.length || tip.cli) && (
-				<div className="flex flex-wrap items-center gap-3">
-					{!!keys?.length && <ShortcutKeys theme={theme} keys={keys} size="md" />}
-					{tip.cli && (
-						<div
-							className="flex min-w-0 max-w-full items-center gap-2 rounded border px-2 py-1"
-							style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgActivity }}
-						>
-							<code
-								className="min-w-0 break-words text-xs"
-								style={{ fontFamily: resolveFixedPitchFontFamily(fontFamily) }}
-							>
-								{tip.cli}
-							</code>
-							<CopyIconButton
-								value={tip.cli}
-								theme={theme}
-								title="Copy CLI command"
-								className="shrink-0"
-							/>
-						</div>
-					)}
-				</div>
-			)}
+			<p className="dyk-headline">{tip.headline}</p>
+			<p className="dyk-summary">{tip.summary}</p>
+			<figure className="dyk-ask">
+				<figcaption>{tip.askCaption ?? 'Or just ask your agent'}</figcaption>
+				<blockquote>{`“${tip.ask}”`}</blockquote>
+			</figure>
 		</div>
 	);
 }

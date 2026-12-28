@@ -2,13 +2,23 @@ import { DiscoveryManager } from './manager';
 import type { DiscoveryConfig } from './types';
 import type { Candidate } from '../../../shared/lite-discovery';
 import { PairingClient } from '../pairing/client';
-import { pairingTransport } from '../pairing/transport';
+import type { PairedDevicePurpose } from '../pairing/protocol';
+import { pairingTransport, resolvePrivateRoute } from '../pairing/transport';
 import type { LiteProfile } from '../../../shared/lite-control';
 import type { DeviceCredentials } from '../device-credentials';
 import type { DiscoveryPairingState } from '../../../shared/lite-discovery';
-import { tailnetDestination } from '../tailnet';
-import { lanDestination } from '../lan';
+import { invalidateTailnetCache } from '../tailnet';
 import { hostname } from 'node:os';
+
+const TRANSIENT_POLL_ERRORS = new Set([
+	'connection-timeout',
+	'connection-lost',
+	'tailnet-connection-failed',
+	'lan-connection-failed',
+	'tls-or-connection-failed',
+	'private-route-required',
+]);
+const MAX_TRANSIENT_POLL_FAILURES = 4;
 export interface DiscoveredConnection {
 	profile: LiteProfile;
 	capabilities: readonly string[];
@@ -20,6 +30,7 @@ export class DiscoveryController {
 	private client?: PairingClient;
 	private timer?: ReturnType<typeof setInterval>;
 	private polling = false;
+	private pollFailures = 0;
 	private revision = 0;
 	private delivered = false;
 	private selected?: Candidate;
@@ -29,11 +40,22 @@ export class DiscoveryController {
 		private profiles: () => LiteProfile[],
 		private connect: (connection: DiscoveredConnection) => void,
 		private revoked: (reason: string) => void,
-		private credentials: DeviceCredentials
+		private credentials: DeviceCredentials,
+		private purpose?: PairedDevicePurpose,
+		private selfInstanceId?: () => string | undefined
 	) {
 		this.discovery = new DiscoveryManager(changed, () => {
 			void this.cancel('network-changed');
 		});
+	}
+	selectedOrigin(): string | undefined {
+		return this.selected?.endpoint;
+	}
+	isSearchingTailscalePeers(): boolean {
+		return this.discovery.isSearchingTailscalePeers();
+	}
+	isSearchingLan(): boolean {
+		return this.discovery.isSearchingLan();
 	}
 	snapshot(): DiscoveryPairingState {
 		return {
@@ -48,6 +70,10 @@ export class DiscoveryController {
 	/** Hand a compatible paired host to the native connector, preserving LAN/Tailscale transport provenance. */
 	private deliver(row: Candidate, credential: string): void {
 		if (!row.connection) throw new Error('No compatible host connection.');
+		const selfId = this.selfInstanceId?.();
+		if (selfId && row.id === selfId) {
+			throw new Error('Cannot pair this Maestro instance with itself.');
+		}
 		this.delivered = true;
 		this.connect({
 			profile: {
@@ -75,18 +101,42 @@ export class DiscoveryController {
 		} else if (action === 'discovery-import') {
 			if (typeof payload !== 'string') throw new Error('Host invitation required');
 			await this.discovery.importInvitation(payload);
-		} else if (action === 'discovery-stop' || action === 'network-changed') this.discovery.stop();
-		else if (action === 'pair-forget') {
-			const row = this.selected;
+		} else if (action === 'discovery-stop') {
+			this.discovery.stop();
+		} else if (action === 'network-changed') {
+			invalidateTailnetCache();
+			this.discovery.stop();
+		} else if (action === 'pair-forget') {
+			const origin =
+				payload &&
+				typeof payload === 'object' &&
+				typeof (payload as { origin?: unknown }).origin === 'string'
+					? (payload as { origin: string }).origin
+					: this.selected?.endpoint;
 			await this.cancel();
-			if (row) await this.credentials.forget(row.endpoint);
+			if (origin) {
+				await (this.purpose
+					? this.credentials.forget(origin, undefined, this.purpose)
+					: this.credentials.forget(origin));
+			}
 			this.client = undefined;
 		} else if (action === 'pair-request') {
-			const p = payload as { key: string; generation: number; name: string };
+			const p = payload as {
+				key: string;
+				generation: number;
+				name: string;
+				silent?: boolean;
+				skipSavedCredential?: boolean;
+			};
 			const row = this.discovery.select(p.key, p.generation);
+			const selfId = this.selfInstanceId?.();
+			if (selfId && row.id === selfId) {
+				throw new Error('Cannot pair this Maestro instance with itself.');
+			}
 			await this.cancel();
 			this.lastError = undefined;
 			this.client = undefined;
+			this.pollFailures = 0;
 			this.selected = row;
 			const revision = ++this.revision;
 			const saved = this.profiles().filter(
@@ -102,27 +152,36 @@ export class DiscoveryController {
 				throw new Error(
 					'Saved host identity differs from discovered host. Verify its identity before pairing.'
 				);
-			if (row.endpoint.startsWith('http:')) {
-				if (row.source === 'lan') await lanDestination(row.endpoint, AbortSignal.timeout(5000));
-				else {
-					const target = await tailnetDestination(row.endpoint, AbortSignal.timeout(5000));
-					if (target.peerId !== row.peerId)
-						throw new Error('Tailscale node identity changed. Refresh and verify this host.');
-				}
-			}
-			const credential = await this.credentials.get(row.id, row.endpoint, row.peerId);
+			await resolvePrivateRoute(row, {
+				signal: AbortSignal.timeout(5000),
+				peerMismatchError: 'Tailscale node identity changed. Refresh and verify this host.',
+			});
+			const credential = p.skipSavedCredential
+				? undefined
+				: await (this.purpose
+						? this.credentials.get(row.id, row.endpoint, row.peerId, this.purpose)
+						: this.credentials.get(row.id, row.endpoint, row.peerId));
 			if (revision !== this.revision) return;
 			if (credential) {
 				this.deliver(row, credential);
 				this.changed();
 				return;
 			}
+			if (p.silent) {
+				throw new Error('Saved pairing is missing. Select this host to pair again.');
+			}
 			const computerName =
 				hostname()
 					.replace(/[\x00-\x1f\x7f]/g, '')
 					.trim()
-					.slice(0, 64) || 'Maestro Lite';
-			const client = new PairingClient(pairingTransport(row), row, computerName);
+					.slice(0, 64) || (this.purpose === 'federation' ? 'Maestro' : 'Maestro Lite');
+			const client = new PairingClient(
+				pairingTransport(row),
+				row,
+				computerName,
+				Date.now,
+				this.purpose
+			);
 			this.client = client;
 			try {
 				await client.begin(saved[0]?.instanceId ?? row.id);
@@ -155,15 +214,23 @@ export class DiscoveryController {
 			row = this.selected;
 		try {
 			await client.poll();
-			if (this.client !== client || !row || client.snapshot().phase !== 'paired') return;
+			if (this.client !== client || !row || client.snapshot().phase !== 'paired') {
+				this.pollFailures = 0;
+				return;
+			}
 			const metadata = await client.read();
+			this.pollFailures = 0;
 			if (this.client !== client || revision !== this.revision) return;
 			if (metadata.instanceId !== row.id || metadata.connection.path !== row.connection?.path)
 				throw new Error('Host identity or connection changed');
 			const credential = client.connectionAdmission();
-			await this.credentials.save(row.id, row.endpoint, credential, row.peerId);
+			await (this.purpose
+				? this.credentials.save(row.id, row.endpoint, credential, row.peerId, this.purpose)
+				: this.credentials.save(row.id, row.endpoint, credential, row.peerId));
 			if (this.client !== client || revision !== this.revision) {
-				await this.credentials.forget(row.endpoint, credential);
+				await (this.purpose
+					? this.credentials.forget(row.endpoint, credential, this.purpose)
+					: this.credentials.forget(row.endpoint, credential));
 				await client.cancel();
 				return;
 			}
@@ -172,6 +239,11 @@ export class DiscoveryController {
 			this.deliver(row, credential);
 		} catch (error) {
 			if (this.client === client) {
+				const code = error instanceof Error ? error.message : '';
+				if (TRANSIENT_POLL_ERRORS.has(code) && ++this.pollFailures <= MAX_TRANSIENT_POLL_FAILURES) {
+					return;
+				}
+				this.pollFailures = 0;
 				await this.cancel('pairing-failed');
 				this.lastError = error instanceof Error ? error.message : 'Pairing failed.';
 			}

@@ -12,6 +12,7 @@ import {
 	MAC_APP_CLI_PATH,
 	RemoteDiscoveryError,
 	buildRemoteMaestroCliScript,
+	buildRemoteMaestroCliScriptFor,
 	buildRemoteScriptArgs,
 	discoverRemoteHost,
 	parseHostEndpointReport,
@@ -334,6 +335,15 @@ describe('parseHostEndpointReport', () => {
 		).toEqual({ port: 1, token: 't', pid: 2 });
 	});
 
+	it('keeps the headless kind the host reports, and no other value', () => {
+		const kind = (hostKind: unknown) =>
+			parseHostEndpointReport(
+				JSON.stringify({ running: true, port: 1, token: 't', pid: 2, hostKind })
+			);
+		expect(kind('headless')).toMatchObject({ hostKind: 'headless' });
+		expect(kind('other')).not.toHaveProperty('hostKind');
+	});
+
 	it('rejects an out-of-range port and an empty token', () => {
 		expect(
 			parseHostEndpointReport(JSON.stringify({ running: true, port: 70000, token: 't', pid: 1 }))
@@ -406,5 +416,40 @@ describe.skipIf(process.platform === 'win32')('buildRemoteMaestroCliScript in a 
 		expect(output?.cliVersion).toBe('9.9.9');
 		expect(output?.body).toContain('args:host endpoint --json');
 		expect(output?.body).toContain('args:a b');
+	});
+
+	it('runs the Maestro.app bundle under the app binary, which loads its native modules', () => {
+		const app = fs.mkdtempSync(path.join(os.tmpdir(), 'remote-app-'));
+		try {
+			const cli = path.join(app, 'maestro-cli.js');
+			const binary = path.join(app, 'Maestro');
+			fs.writeFileSync(cli, '');
+			fs.writeFileSync(
+				binary,
+				[
+					'#!/bin/sh',
+					'shift',
+					'if [ "$1" = "--version" ]; then echo 8.8.8; exit 0; fi',
+					'echo "node-mode:$ELECTRON_RUN_AS_NODE args:$*"',
+				].join('\n'),
+				{ mode: 0o755 }
+			);
+			const stdout = execFileSync(
+				'/bin/bash',
+				[
+					'--norc',
+					'--noprofile',
+					'-c',
+					buildRemoteMaestroCliScriptFor(cli, binary, [['host', 'status']]),
+				],
+				{ encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: app } }
+			);
+			const output = readRemoteScriptOutput(stdout);
+			expect(output?.launcher).toBe('app-bundle');
+			expect(output?.cliVersion).toBe('8.8.8');
+			expect(output?.body).toBe('node-mode:1 args:host status');
+		} finally {
+			fs.rmSync(app, { recursive: true, force: true });
+		}
 	});
 });

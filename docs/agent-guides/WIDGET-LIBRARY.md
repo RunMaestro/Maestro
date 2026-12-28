@@ -209,7 +209,7 @@ First consumer: **Director's Notes Rich Mode** (`src/renderer/components/Directo
 5. Export it (and any new prop type) from `index.ts`.
 6. Add it to `WidgetGallery.tsx` with representative mock data.
 7. Add a row to the tables above and to the "Output Widget Library" section in [UI-PATTERNS.md](UI-PATTERNS.md).
-8. Cover it with a component test in `src/__tests__/renderer/components/widgets/` (render, empty/zero data, and a theme-sentinel color assertion so a baked-in hex regresses loudly). See [TEST-PATTERNS.md](TEST-PATTERNS.md).
+8. Keep presentational widget rendering covered via gallery/manual verification; add unit tests under `src/__tests__/renderer/` only for non-trivial data transformation or layout logic. See [TEST-PATTERNS.md](TEST-PATTERNS.md).
 
 ---
 

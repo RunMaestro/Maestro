@@ -160,7 +160,7 @@ export const CORE_PROMPTS: PromptDefinition[] = [
 		id: 'ssh-remote-system',
 		filename: 'ssh-remote-system.md',
 		description:
-			'Section appended to every SSH-remote agent system prompt: its shell cannot reach this Maestro, and a maestro-cli on the remote host drives a different install',
+			"Section appended to every SSH-remote agent system prompt: its shell cannot reach this Maestro, so it starts Auto Runs through the remote host's own Maestro, never for anything on the user's screen",
 		category: 'system',
 	},
 	// Pianola (autonomous manager agent)
@@ -168,6 +168,28 @@ export const CORE_PROMPTS: PromptDefinition[] = [
 		id: 'pianola-system',
 		filename: 'pianola-system.md',
 		description: 'Pianola manager agent system prompt (appended for the pinned Pianola agent)',
+		category: 'pianola',
+		encoreFlag: 'pianola',
+	},
+	{
+		id: 'pianola-turn',
+		filename: 'pianola-turn.md',
+		description: 'How Pianola reads a finished turn: done, go on, or leave it to you',
+		category: 'pianola',
+		encoreFlag: 'pianola',
+	},
+	{
+		id: 'pianola-turn-limits',
+		filename: 'pianola-turn-limits.md',
+		description:
+			'What an agent is told with every turn Pianola starts: what is allowed and what to leave',
+		category: 'pianola',
+		encoreFlag: 'pianola',
+	},
+	{
+		id: 'pianola-allowed',
+		filename: 'pianola-allowed.md',
+		description: 'Reads once what saved Pianola instructions allow, to show it beside them',
 		category: 'pianola',
 		encoreFlag: 'pianola',
 	},
@@ -418,6 +440,13 @@ export const CORE_PROMPTS: PromptDefinition[] = [
 		encoreFlag: 'maestroRun',
 	},
 	{
+		id: '_agent-modals',
+		filename: '_agent-modals.md',
+		description:
+			'Agent modals (maestro-cli modal): when to open one, block and HTML vocabulary, style guide',
+		category: 'includes',
+	},
+	{
 		id: '_desktop-instrumentation',
 		filename: '_desktop-instrumentation.md',
 		description:
@@ -499,6 +528,9 @@ export const PROMPT_IDS = {
 	SSH_REMOTE_SYSTEM: 'ssh-remote-system',
 	// Pianola
 	PIANOLA_SYSTEM: 'pianola-system',
+	PIANOLA_TURN: 'pianola-turn',
+	PIANOLA_TURN_LIMITS: 'pianola-turn-limits',
+	PIANOLA_ALLOWED: 'pianola-allowed',
 	// Computer History
 	COMPUTER_HISTORY_SYSTEM: 'computer-history-system',
 	// Maestro Cue
@@ -532,22 +564,6 @@ export const PROMPT_IDS = {
 } as const;
 
 export type PromptId = (typeof PROMPT_IDS)[keyof typeof PROMPT_IDS];
-
-/**
- * Prompts surfaced in the command palette (Quick Actions) for direct editing.
- * Edit this list to add or remove prompts from the command palette.
- */
-export const QUICK_ACTION_PROMPTS: { id: PromptId; label: string }[] = [
-	{ id: 'maestro-system-prompt', label: 'Maestro System Prompt' },
-	{ id: 'pianola-system', label: 'Pianola Manager System Prompt' },
-	{ id: 'computer-history-system', label: 'Computer History System Prompt Section' },
-	{ id: 'maestro-run-system', label: 'MaestroRun System Prompt Section' },
-	{ id: 'ssh-remote-system', label: 'SSH Remote System Prompt Section' },
-	{ id: 'autorun-default', label: 'Auto Run Default' },
-	{ id: 'commit-command', label: 'Commit Command' },
-	{ id: 'ai-command', label: 'AI Command Mode' },
-	{ id: 'group-chat-moderator-system', label: 'Group Chat Moderator' },
-];
 
 /**
  * Get filename for a prompt ID. Used by CLI loader and prompt-manager.

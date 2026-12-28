@@ -12,7 +12,13 @@
  *   - `derivePipelineHealth(...)`   → whether it is working (status + detail)
  */
 
-import { normalizeWebhookPath, type CueRunResult } from './cue/contracts';
+import {
+	DEFAULT_IDLE_MINUTES,
+	DEFAULT_PRESENCE_AWAY_MINUTES,
+	DEFAULT_WAKE_SLEEP_MINUTES,
+	normalizeWebhookPath,
+	type CueRunResult,
+} from './cue/contracts';
 import { parseSubscriptionName, CUE_EVENT_LABELS } from './cue/cue-summary';
 import type {
 	AgentNodeData,
@@ -59,8 +65,24 @@ export function getTriggerConfigSummary(data: TriggerNodeData): string {
 			return config.watch ?? 'tasks';
 		case 'agent.completed':
 			return 'agent done';
+		case 'autorun.completed': {
+			const source = config.source_session;
+			const names = Array.isArray(source) ? source.join(', ') : source;
+			return names ? `after ${names}` : 'auto run done';
+		}
 		case 'cli.trigger':
 			return 'cli';
+		case 'presence.return': {
+			const away = config.away_minutes ?? DEFAULT_PRESENCE_AWAY_MINUTES;
+			const settle = config.settle_minutes ?? 0;
+			return settle > 0 ? `back after ${away}m+, settled ${settle}m` : `back after ${away}m+`;
+		}
+		case 'presence.leave':
+			return `away ${config.away_minutes ?? DEFAULT_PRESENCE_AWAY_MINUTES}m`;
+		case 'system.wake':
+			return `woke after ${config.min_sleep_minutes ?? DEFAULT_WAKE_SLEEP_MINUTES}m+`;
+		case 'agent.idle':
+			return `idle ${config.idle_minutes ?? DEFAULT_IDLE_MINUTES}m`;
 		case 'webhook.received':
 			// Mirror TriggerConfig: an unset path defaults to a slug of the
 			// trigger's label, so the node should show the URL that will
@@ -482,7 +504,9 @@ export function derivePipelineHealth(
 		return {
 			...base,
 			status: 'disabled',
-			label: 'Disabled',
+			// "Suspended" matches the Suspend / Resume control beside the badge and
+			// `maestro-cli cue suspend`, whichever way the triggers were switched off.
+			label: 'Suspended',
 			detail: 'Every trigger for this pipeline is switched off in cue.yaml',
 		};
 	}

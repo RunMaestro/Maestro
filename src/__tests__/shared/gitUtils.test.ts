@@ -20,6 +20,7 @@ import {
 	formatGitChangeSummary,
 	gitRefArgProblem,
 } from '../../shared/gitUtils';
+import { formatCount } from '../../shared/formatters';
 
 describe('gitUtils', () => {
 	describe('parseGitStatusPorcelain', () => {
@@ -59,7 +60,16 @@ describe('gitUtils', () => {
 		it('parses renamed files', () => {
 			const output = 'R  old-name.ts -> new-name.ts\n';
 			const result = parseGitStatusPorcelain(output);
-			expect(result).toEqual([{ path: 'old-name.ts', status: 'R ' }]);
+			expect(result).toEqual([{ path: 'old-name.ts', status: 'R ', renamedTo: 'new-name.ts' }]);
+		});
+
+		it('keeps a name that contains the rename arrow whole', () => {
+			expect(
+				parseGitStatusPorcelain('R  old.ts -> "new -> name.ts"\n M "literal -> suffix.ts"\n')
+			).toEqual([
+				{ path: 'old.ts', status: 'R ', renamedTo: '"new -> name.ts"' },
+				{ path: '"literal -> suffix.ts"', status: ' M' },
+			]);
 		});
 
 		it('parses deleted files', () => {
@@ -282,6 +292,7 @@ describe('gitUtils', () => {
 			expect(isImageFile('icon.svg')).toBe(true);
 			expect(isImageFile('icon.ico')).toBe(true);
 			expect(isImageFile('image.webp')).toBe(true);
+			expect(isImageFile('image.avif')).toBe(true);
 			expect(isImageFile('image.bmp')).toBe(true);
 		});
 
@@ -402,6 +413,13 @@ describe('gitUtils', () => {
 			expect(parseWorktreePathForBranch(sample, 'main')).toBe('/home/chris/code/repo');
 		});
 
+		it('skips the main worktree when linkedOnly is set (#2189)', () => {
+			expect(parseWorktreePathForBranch(sample, 'main', { linkedOnly: true })).toBeNull();
+			expect(
+				parseWorktreePathForBranch(sample, 'fix/files-panel-polish', { linkedOnly: true })
+			).toBe('/home/chris/code/wt/fix/files-panel-polish');
+		});
+
 		it('returns null when the branch is not found', () => {
 			expect(parseWorktreePathForBranch(sample, 'nope')).toBeNull();
 		});
@@ -476,6 +494,17 @@ describe('gitUtils', () => {
 			expect(
 				formatGitChangeSummary({ fileCount: 5, additions: 206, deletions: 37, modified: 5 })
 			).toBe('+206 −37 ~5 in 5 files');
+		});
+
+		it('keeps large counts exact, with digit grouping', () => {
+			expect(
+				formatGitChangeSummary({
+					fileCount: 1187,
+					additions: 661787,
+					deletions: 520035,
+					modified: 187,
+				})
+			).toBe(`+${formatCount(661787)} −${formatCount(520035)} ~187 in ${formatCount(1187)} files`);
 		});
 
 		it('omits the parts that are zero', () => {

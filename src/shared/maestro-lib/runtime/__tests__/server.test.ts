@@ -5,6 +5,7 @@
  * by the same handler a `maestro-cli host` answers it with.
  */
 import * as fs from 'fs';
+import * as net from 'net';
 import * as os from 'os';
 import * as path from 'path';
 import WebSocket from 'ws';
@@ -162,6 +163,68 @@ describe('runtime server', () => {
 		]);
 	});
 
+	it('returns unchanged: true with the exact matching version on get_sessions cache hit', async () => {
+		const ws = new WebSocket(`ws://127.0.0.1:${server.port}/${TOKEN}/ws`, {
+			headers: { [CLI_SECRET_HEADER]: SECRET },
+		});
+		const nextFrame = (requestId: string): Promise<Record<string, unknown>> =>
+			new Promise((resolve, reject) => {
+				const onMessage = (data: WebSocket.RawData) => {
+					const parsed = JSON.parse(data.toString()) as Record<string, unknown>;
+					if (parsed.requestId === requestId) {
+						ws.off('message', onMessage);
+						resolve(parsed);
+					}
+				};
+				ws.on('message', onMessage);
+				ws.once('error', reject);
+			});
+		try {
+			await new Promise<void>((resolve, reject) => {
+				ws.once('open', () => resolve());
+				ws.once('error', reject);
+			});
+			const firstPromise = nextFrame('req-1');
+			ws.send(JSON.stringify({ type: 'get_sessions', requestId: 'req-1' }));
+			const first = await firstPromise;
+			expect(first.type).toBe('sessions_list');
+			expect(Array.isArray(first.sessions)).toBe(true);
+			expect((first.sessions as unknown[]).length).toBe(1);
+			expect(typeof first.version).toBe('string');
+
+			const secondPromise = nextFrame('req-2');
+			ws.send(
+				JSON.stringify({
+					type: 'get_sessions',
+					requestId: 'req-2',
+					ifNoneMatchVersion: first.version,
+				})
+			);
+			const second = await secondPromise;
+			expect(second).toEqual({
+				type: 'sessions_list',
+				requestId: 'req-2',
+				unchanged: true,
+				version: first.version,
+			});
+
+			// Non-object JSON frames (null, primitives, arrays) must be ignored without crashing the host.
+			const answered: unknown[] = [];
+			ws.on('message', (data) => answered.push(JSON.parse(data.toString())));
+			ws.send('null');
+			ws.send('42');
+			ws.send('[]');
+			const thirdPromise = nextFrame('req-3');
+			ws.send(JSON.stringify({ type: 'get_sessions', requestId: 'req-3' }));
+			const third = await thirdPromise;
+			expect(third.type).toBe('sessions_list');
+			// Frames are answered in order, so a reply to an invalid one would be here by now.
+			expect(answered).toEqual([third]);
+		} finally {
+			ws.close();
+		}
+	});
+
 	it('creates, edits, and removes an agent through the runtime', async () => {
 		value(await client.connection.connect());
 		const { agentId } = value(
@@ -313,6 +376,24 @@ describe('runtime server', () => {
 			expect(await attempt(url('other'), { [CLI_SECRET_HEADER]: SECRET })).toBe(401);
 			expect(await attempt(url(), { [CLI_SECRET_HEADER]: 'wrong' })).toBe(401);
 			expect(await attempt(url(), {})).toBe(401);
+		});
+
+		it('refuses an address it cannot parse, and keeps serving', async () => {
+			// `ws` and `http` clean up the target they are given, so this one is written by hand.
+			const reply = await new Promise<string>((resolve, reject) => {
+				let received = '';
+				const socket = net.connect(server.port, '127.0.0.1', () =>
+					socket.write(
+						'GET //a:b/ws HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n'
+					)
+				);
+				socket.setTimeout(2_000, () => socket.destroy(new Error('the server never answered')));
+				socket.on('data', (chunk) => (received += chunk.toString()));
+				socket.on('error', reject);
+				socket.on('close', () => resolve(received));
+			});
+			expect(reply).toMatch(/^HTTP\/1\.1 400 /);
+			expect(await attempt(url(), { [CLI_SECRET_HEADER]: SECRET })).toBe('open');
 		});
 
 		it('refuses a browser, which always sends an Origin', async () => {

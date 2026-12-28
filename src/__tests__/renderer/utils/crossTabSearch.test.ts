@@ -44,6 +44,24 @@ describe('searchTabsMessages', () => {
 		expect(result.tabs[1].matches.map((m) => m.logId)).toEqual(['c']);
 	});
 
+	it('newestFirst scans a tab from its last message, so a cap keeps the newest', () => {
+		const tabs = [
+			createMockAITab({
+				id: 't1',
+				logs: [
+					log({ id: 'old', text: 'widget one' }),
+					log({ id: 'mid', text: 'widget two' }),
+					log({ id: 'new', text: 'widget three' }),
+				],
+			}),
+		];
+		const capped = searchTabsMessages(tabs, 'widget', { maxPerTab: 2, newestFirst: true });
+		expect(capped.tabs[0].matches.map((m) => m.logId)).toEqual(['new', 'mid']);
+		expect(capped.truncated).toBe(true);
+		const oldestFirst = searchTabsMessages(tabs, 'widget', { maxPerTab: 2 });
+		expect(oldestFirst.tabs[0].matches.map((m) => m.logId)).toEqual(['old', 'mid']);
+	});
+
 	it('omits tabs with no matches entirely', () => {
 		const tabs = [
 			createMockAITab({ id: 't1', logs: [log({ id: 'a', text: 'nothing here' })] }),
@@ -74,6 +92,33 @@ describe('searchTabsMessages', () => {
 		const [start, end] = match.range;
 		expect(match.snippet).not.toContain('\n');
 		expect(match.snippet.slice(start, end)).toBe('NEEDLE');
+	});
+
+	it('shows the snippet without markdown, table pipes or HTML tags', () => {
+		const text = [
+			'**4 commits came in from main:**',
+			'',
+			'| Commit | Change |',
+			'|---|---|',
+			'| 60659e5938 | **Draft Messages** opens on `Opt+Cmd+Shift+D` |',
+			'',
+			'<svg><text x="16">Draft Messages</text></svg>',
+		].join('\n');
+		const tabs = [createMockAITab({ id: 't1', logs: [log({ id: 'a', text })] })];
+		const [match] = searchTabsMessages(tabs, 'draft message').tabs[0].matches;
+		const [start, end] = match.range;
+		expect(match.snippet.slice(start, end)).toBe('Draft Message');
+		expect(match.snippet).not.toMatch(/\*\*|\||`|<\/?\w/);
+		expect(match.snippet).toContain('60659e5938 · Draft Messages opens on Opt+Cmd+Shift+D');
+	});
+
+	it('falls back to the raw text when only the markdown syntax matches', () => {
+		const tabs = [
+			createMockAITab({ id: 't1', logs: [log({ id: 'a', text: 'some **bold** words' })] }),
+		];
+		const [match] = searchTabsMessages(tabs, '**bold**').tabs[0].matches;
+		const [start, end] = match.range;
+		expect(match.snippet.slice(start, end)).toBe('**bold**');
 	});
 
 	it('marks snippets truncated when the entry is longer than the context window', () => {

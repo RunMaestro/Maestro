@@ -12,7 +12,7 @@
 
 import { logger } from '../../../utils/logger';
 import { LOG_LEVEL_PRIORITY, type MainLogLevel } from '../../../../shared/logger-types';
-import { LOG_CONTEXT } from './shared';
+import { LOG_CONTEXT, type MessageHandlerFn } from './shared';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 
 function isLogLevel(value: unknown): value is MainLogLevel {
@@ -90,3 +90,8 @@ export function handleSystemLogsClear(
 	logger.clearLogs();
 	ctx.send(client, { type: resultType, success: true, requestId: message.requestId });
 }
+
+export const SYSTEM_LOGS_HANDLERS: Record<string, MessageHandlerFn> = {
+	system_logs_read: handleSystemLogsRead,
+	system_logs_clear: handleSystemLogsClear,
+};

@@ -611,6 +611,16 @@ describe('tabs', () => {
 			const held = applyTabPatch(tab('t'), { pendingMergedContext: 'Additional context' });
 			expect(held.ok && held.value.pendingMergedContext).toBe('Additional context');
 			expect(applyTabPatch(tab('t'), { pendingMergedContext: 7 }).ok).toBe(false);
+			// The mark described the context it replaced.
+			const marked = tab('t', { pendingMergedContext: 'old', pendingContextInLogs: true });
+			for (const pendingMergedContext of ['new', null]) {
+				const replaced = applyTabPatch(marked, { pendingMergedContext });
+				expect(replaced.ok && 'pendingContextInLogs' in replaced.value).toBe(false);
+			}
+			for (const patch of [{ starred: true }, { pendingMergedContext: 'old' }]) {
+				const same = applyTabPatch(marked, patch);
+				expect(same.ok && same.value.pendingContextInLogs).toBe(true);
+			}
 		});
 
 		it("adopts a provider session and drops the old one's binding", () => {
@@ -645,6 +655,23 @@ describe('tabs', () => {
 			expect(applyTabPatch(tab('t'), { saveToHistory: true, customModel: 7 })).toMatchObject({
 				ok: false,
 			});
+		});
+
+		it('keeps the pins of a client, an empty list as "cleared", and drops malformed ones', () => {
+			const pin = {
+				id: 'p1',
+				logId: 'l1',
+				source: 'stdout',
+				timestamp: 10,
+				title: 'Plan',
+				excerpt: 'Plan',
+				pinnedAt: 20,
+			};
+			const pinned = applyTabPatch(tab('t'), { pinnedMessages: [pin, { id: 'broken' }] });
+			expect(pinned).toMatchObject({ ok: true, value: { pinnedMessages: [pin] } });
+			const cleared = applyTabPatch(tab('t'), { pinnedMessages: [] });
+			expect(cleared).toMatchObject({ ok: true, value: { pinnedMessages: [] } });
+			expect(applyTabPatch(tab('t'), { pinnedMessages: 'all' }).ok).toBe(false);
 		});
 
 		it('ignores keys outside the allowlist and refuses a patch with none', () => {
@@ -1774,5 +1801,48 @@ describe('tabRunsUserEntry', () => {
 		],
 	] as const)('%s', (_how, logs, running, runs) => {
 		expect(tabRunsUserEntry(logs, sent, running)).toBe(runs);
+	});
+});
+
+describe('a config patch from a writer that cannot see every env var', () => {
+	const source = {
+		id: 'a1',
+		name: 'Docs',
+		toolType: 'claude-code',
+		cwd: '/srv/docs',
+		customEnvVars: { A: '1', HIDDEN: 'h', API_TOKEN: 'sk-1' },
+	};
+
+	it('sends the keep list only beside an env map', () => {
+		expect(buildAgentConfigPatch({ env: { A: '2' }, envKeep: ['API_TOKEN'] })).toEqual({
+			fields: ['env'],
+			patch: { customEnvVars: { A: '2' }, customEnvVarsKeep: ['API_TOKEN'] },
+		});
+		const none = buildAgentConfigPatch({ model: 'opus', envKeep: ['API_TOKEN'] });
+		expect(JSON.stringify(none)).not.toContain('customEnvVarsKeep');
+	});
+
+	it('merges the kept vars from the current record', () => {
+		const result = applyAgentConfigPatch(source, {
+			customEnvVars: { A: '2' },
+			customEnvVarsKeep: ['HIDDEN'],
+		});
+		expect(result.ok && result.value.customEnvVars).toEqual({
+			A: '2',
+			HIDDEN: 'h',
+			API_TOKEN: 'sk-1',
+		});
+		expect(result.ok && result.value).not.toHaveProperty('customEnvVarsKeep');
+	});
+
+	it('replaces the whole map without a keep list', () => {
+		const result = applyAgentConfigPatch(source, { customEnvVars: { A: '2' } });
+		expect(result.ok && result.value.customEnvVars).toEqual({ A: '2' });
+	});
+
+	it('refuses a malformed keep list', () => {
+		expect(
+			applyAgentConfigPatch(source, { customEnvVars: { A: '2' }, customEnvVarsKeep: 'HIDDEN' })
+		).toMatchObject({ ok: false });
 	});
 });

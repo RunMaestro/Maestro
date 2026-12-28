@@ -4,10 +4,13 @@ import { describe, expect, it, vi } from 'vitest';
 import WebSocket, { WebSocketServer } from 'ws';
 import {
 	acknowledgeWebSocketChunk,
+	CHUNK_ACK_TIMEOUT_MS,
 	enableWebSocketChunks,
 	sendBounded,
+	WEB_CLIENT_CHUNK_SIZE,
 	WEB_CLIENT_CHUNK_WINDOW_BYTES,
 	WEB_CLIENT_MAX_BUFFERED_BYTES,
+	WEB_CLIENT_MAX_QUEUED_REPLY_BYTES,
 } from '../../../../main/web-server/services/socket-send';
 
 describe('bounded WebSocket output', () => {
@@ -38,7 +41,7 @@ describe('bounded WebSocket output', () => {
 			}) as unknown as WebSocket;
 			try {
 				enableWebSocketChunks(socket);
-				const payload = 'a😀漢'.repeat(300_000);
+				const payload = 'a😀漢'.repeat(500_000);
 				expect(sendBounded(socket, payload)).toBe(true);
 				expect(frames).toHaveLength(16);
 				expect(continuations).toHaveLength(1);
@@ -49,9 +52,11 @@ describe('bounded WebSocket output', () => {
 				}
 				expect(continuations).toHaveLength(1);
 				if (action === 'close') socket.emit('close');
-				if (action === 'backlog')
-					expect(sendBounded(socket, 'x'.repeat(WEB_CLIENT_MAX_BUFFERED_BYTES + 1))).toBe(false);
-				if (action === 'timeout') vi.advanceTimersByTime(30_000);
+				if (action === 'backlog') {
+					expect(sendBounded(socket, 'x'.repeat(WEB_CLIENT_MAX_BUFFERED_BYTES + 1))).toBe(true);
+					expect(sendBounded(socket, 'y'.repeat(WEB_CLIENT_MAX_BUFFERED_BYTES + 1))).toBe(false);
+				}
+				if (action === 'timeout') vi.advanceTimersByTime(CHUNK_ACK_TIMEOUT_MS);
 				continuations[0]();
 				if (action === 'resume') {
 					expect(frames.length).toBeGreaterThan(16);
@@ -90,7 +95,7 @@ describe('bounded WebSocket output', () => {
 			terminate: vi.fn(),
 		}) as unknown as WebSocket;
 		enableWebSocketChunks(socket);
-		const payload = 'a😀漢'.repeat(600_000);
+		const payload = 'a😀漢'.repeat(1_000_000);
 		const sentinel = new Promise<void>((resolve) => setImmediate(resolve));
 		expect(sendBounded(socket, payload)).toBe(true);
 		await sentinel;
@@ -131,6 +136,107 @@ describe('bounded WebSocket output', () => {
 		socket.emit('close');
 	});
 
+	describe('solicited replies queued behind a chunked transfer (#2411)', () => {
+		const SLOW_CLIENT_CLOSE = [
+			1013,
+			'Client output backlog exceeded; reconnect to resynchronize',
+		] as const;
+		const broadcast = JSON.stringify({ type: 'tabs_changed', tabs: 'b'.repeat(180_000) });
+		const reply = (requestId: number, size: number) =>
+			JSON.stringify({ type: 'bridge.response', requestId, ok: true, result: 'r'.repeat(size) });
+
+		function stalledSocket(): WebSocket {
+			return Object.assign(new EventEmitter(), {
+				readyState: WebSocket.OPEN,
+				bufferedAmount: 0,
+				send: vi.fn((_data: string, _options: unknown, callback?: () => void) => callback?.()),
+				close: vi.fn(),
+				terminate: vi.fn(),
+			}) as unknown as WebSocket;
+		}
+
+		it('delivers a bootstrap and a snapshot reply over 8 MiB together without closing', async () => {
+			const frames: Array<{ data: string; offset: number; final: boolean }> = [];
+			const socket = Object.assign(new EventEmitter(), {
+				readyState: WebSocket.OPEN,
+				bufferedAmount: 0,
+				send: vi.fn((data: string, _options: unknown, callback: () => void) => {
+					const frame = JSON.parse(data);
+					frames.push(frame);
+					process.nextTick(() => {
+						acknowledgeWebSocketChunk(socket, frame.offset + frame.data.length);
+						callback();
+					});
+				}),
+				close: vi.fn(),
+				terminate: vi.fn(),
+			}) as unknown as WebSocket;
+			enableWebSocketChunks(socket);
+			const bootstrap = reply(1, 4_000_000);
+			const snapshot = reply(2, 5_300_000);
+			expect(bootstrap.length + snapshot.length).toBeGreaterThan(WEB_CLIENT_MAX_BUFFERED_BYTES);
+			try {
+				expect(sendBounded(socket, broadcast)).toBe(true);
+				expect(sendBounded(socket, bootstrap, undefined, true)).toBe(true);
+				expect(sendBounded(socket, snapshot, undefined, true)).toBe(true);
+				await vi.waitFor(() => expect(frames.filter((frame) => frame.final)).toHaveLength(3), {
+					timeout: 10_000,
+					interval: 5,
+				});
+				expect(socket.close).not.toHaveBeenCalled();
+				const messages: string[] = [];
+				let current = '';
+				for (const frame of frames) {
+					current += frame.data;
+					if (frame.final) {
+						messages.push(current);
+						current = '';
+					}
+				}
+				expect(messages).toEqual([broadcast, bootstrap, snapshot]);
+			} finally {
+				socket.emit('close');
+			}
+		});
+
+		it('still closes a client that stops acknowledging while replies wait', () => {
+			vi.useFakeTimers();
+			const socket = stalledSocket();
+			try {
+				enableWebSocketChunks(socket);
+				expect(sendBounded(socket, broadcast)).toBe(true);
+				expect(sendBounded(socket, reply(1, 4_000_000), undefined, true)).toBe(true);
+				expect(sendBounded(socket, reply(2, 5_300_000), undefined, true)).toBe(true);
+				expect(socket.close).not.toHaveBeenCalled();
+				vi.advanceTimersByTime(CHUNK_ACK_TIMEOUT_MS);
+				expect(socket.close).toHaveBeenCalledExactlyOnceWith(...SLOW_CLIENT_CLOSE);
+			} finally {
+				socket.emit('close');
+				vi.clearAllTimers();
+				vi.useRealTimers();
+			}
+		});
+
+		it('bounds queued replies separately from the broadcast backlog', () => {
+			const socket = stalledSocket();
+			try {
+				enableWebSocketChunks(socket);
+				expect(sendBounded(socket, broadcast)).toBe(true);
+				const full = 'r'.repeat(WEB_CLIENT_MAX_QUEUED_REPLY_BYTES);
+				expect(sendBounded(socket, full, undefined, true)).toBe(true);
+				// Broadcasts keep their own 8 MiB budget, untouched by the queued reply.
+				expect(sendBounded(socket, 'e'.repeat(WEB_CLIENT_CHUNK_SIZE + 1))).toBe(true);
+				expect(socket.close).not.toHaveBeenCalled();
+				expect(sendBounded(socket, 's'.repeat(WEB_CLIENT_CHUNK_SIZE + 1), undefined, true)).toBe(
+					false
+				);
+				expect(socket.close).toHaveBeenCalledExactlyOnceWith(...SLOW_CLIENT_CLOSE);
+			} finally {
+				socket.emit('close');
+			}
+		});
+	});
+
 	it('cleans up a failed write and ignores later acknowledgements', async () => {
 		let completion!: (error?: Error) => void;
 		const socket = Object.assign(new EventEmitter(), {
@@ -143,7 +249,7 @@ describe('bounded WebSocket output', () => {
 			terminate: vi.fn(),
 		}) as unknown as WebSocket;
 		enableWebSocketChunks(socket);
-		expect(sendBounded(socket, 'x'.repeat(100_000))).toBe(true);
+		expect(sendBounded(socket, 'x'.repeat(200_000))).toBe(true);
 		const first = JSON.parse(vi.mocked(socket.send).mock.calls[0][0] as string);
 		completion(new Error('write failed'));
 		acknowledgeWebSocketChunk(socket, first.offset + first.data.length);
@@ -237,7 +343,7 @@ describe('bounded WebSocket output', () => {
 		}) as unknown as WebSocket;
 		try {
 			enableWebSocketChunks(socket);
-			expect(sendBounded(socket, 'x'.repeat(1024 * 1024))).toBe(true);
+			expect(sendBounded(socket, 'x'.repeat(2 * 1024 * 1024))).toBe(true);
 			const initial = vi.mocked(socket.send).mock.calls;
 			const count = initial.length;
 			expect(count).toBeGreaterThan(1);
@@ -256,7 +362,7 @@ describe('bounded WebSocket output', () => {
 			// A duplicate acknowledgement must not credit the next chunk.
 			acknowledgeWebSocketChunk(socket, firstEnd);
 			expect(socket.send).toHaveBeenCalledTimes(count + 1);
-			vi.advanceTimersByTime(24_999);
+			vi.advanceTimersByTime(CHUNK_ACK_TIMEOUT_MS - 5000 - 1);
 			expect(socket.close).not.toHaveBeenCalled();
 			vi.advanceTimersByTime(1);
 			expect(socket.close).toHaveBeenCalledExactlyOnceWith(
@@ -281,18 +387,18 @@ describe('bounded WebSocket output', () => {
 		}) as unknown as WebSocket;
 		try {
 			enableWebSocketChunks(socket);
-			const payload = '\u0000'.repeat(100_000) + '😀';
+			const payload = '\u0000'.repeat(350_000) + '😀';
 			expect(sendBounded(socket, payload)).toBe(true);
 			const initial = vi
 				.mocked(socket.send)
 				.mock.calls.map((call) => JSON.parse(call[0] as string));
-			expect(initial).toHaveLength(2);
+			expect(initial).toHaveLength(1);
 			const end = initial.at(-1).offset + initial.at(-1).data.length;
 			vi.advanceTimersByTime(5000);
 			acknowledgeWebSocketChunk(socket, end);
-			expect(socket.send).toHaveBeenCalledTimes(4);
+			expect(socket.send).toHaveBeenCalledTimes(2);
 			// All old data was confirmed. The next window really was sent at 5s.
-			vi.advanceTimersByTime(25_000);
+			vi.advanceTimersByTime(CHUNK_ACK_TIMEOUT_MS - 5000);
 			expect(socket.close).not.toHaveBeenCalled();
 			while (true) {
 				const last = JSON.parse(vi.mocked(socket.send).mock.calls.at(-1)![0] as string);
@@ -301,7 +407,7 @@ describe('bounded WebSocket output', () => {
 			}
 			const chunks = vi.mocked(socket.send).mock.calls.map((call) => JSON.parse(call[0] as string));
 			expect(chunks.map((chunk) => chunk.data).join('')).toBe(payload);
-			vi.advanceTimersByTime(30_000);
+			vi.advanceTimersByTime(CHUNK_ACK_TIMEOUT_MS);
 			expect(socket.close).not.toHaveBeenCalled();
 			socket.emit('close');
 		} finally {
@@ -336,8 +442,8 @@ describe('bounded WebSocket output', () => {
 				const packet = JSON.parse(data.toString());
 				if (packet.type === 'bridge.chunkAck') acknowledgeWebSocketChunk(peer, packet.offset);
 			});
-			// The pair straddles the chunk boundary unless the sender preserves it.
-			const payload = 'a'.repeat(16_384 - 1) + '😀' + '\\"\n'.repeat(10_000);
+			// The pair straddles the 64 KiB chunk boundary unless the sender preserves it.
+			const payload = 'a'.repeat(65_536 - 1) + '😀' + '\\"\n'.repeat(10_000);
 			const reply = JSON.stringify({ type: 'bridge.response', requestId: 4, ok: true });
 			expect(sendBounded(peer, payload)).toBe(true);
 			expect(sendBounded(peer, 'following event')).toBe(true);
@@ -421,5 +527,61 @@ describe('bounded WebSocket output', () => {
 			peer.terminate();
 			await new Promise<void>((resolve) => server.close(() => resolve()));
 		}
+	});
+
+	it('disables per-message compression on already-compressed image frames >= 1024 bytes using bounded prefix scan', () => {
+		const socket = Object.assign(new EventEmitter(), {
+			readyState: WebSocket.OPEN,
+			bufferedAmount: 0,
+			send: vi.fn(),
+			close: vi.fn(),
+			terminate: vi.fn(),
+		}) as unknown as WebSocket;
+		const jpegFrame = JSON.stringify({
+			type: 'bridge.response',
+			requestId: 1,
+			ok: true,
+			result: { dataUrl: `data:image/jpeg;base64,${'A'.repeat(1200)}` },
+		});
+		expect(sendBounded(socket, jpegFrame)).toBe(true);
+		expect(socket.send).toHaveBeenCalledWith(jpegFrame, { compress: false });
+
+		vi.mocked(socket.send).mockClear();
+		const pngFrame = JSON.stringify({
+			type: 'bridge.response',
+			requestId: 2,
+			ok: true,
+			result: { dataUrl: `data:image/png;base64,${'B'.repeat(1200)}` },
+		});
+		expect(sendBounded(socket, pngFrame)).toBe(true);
+		expect(socket.send).toHaveBeenCalledWith(pngFrame, { compress: false });
+
+		// Small frames (< 1024 bytes) skip prefix sniffing altogether.
+		vi.mocked(socket.send).mockClear();
+		const tinyJpegFrame = JSON.stringify({
+			type: 'bridge.response',
+			requestId: 3,
+			ok: true,
+			result: { dataUrl: 'data:image/jpeg;base64,/9j/4AAQ' },
+		});
+		expect(sendBounded(socket, tinyJpegFrame)).toBe(true);
+		expect(socket.send).toHaveBeenCalledWith(tinyJpegFrame);
+
+		// Data URL buried past the 512-char prefix does not trigger full-string scan.
+		vi.mocked(socket.send).mockClear();
+		const buriedFrame = JSON.stringify({
+			type: 'bridge.event',
+			text: 'x'.repeat(800) + 'data:image/jpeg;base64,' + 'A'.repeat(600),
+		});
+		expect(sendBounded(socket, buriedFrame)).toBe(true);
+		expect(socket.send).toHaveBeenCalledWith(buriedFrame);
+
+		// Explicit compress option overrides prefix sniffing in both directions.
+		vi.mocked(socket.send).mockClear();
+		expect(sendBounded(socket, jpegFrame, undefined, { compress: true })).toBe(true);
+		expect(socket.send).toHaveBeenCalledWith(jpegFrame);
+		vi.mocked(socket.send).mockClear();
+		expect(sendBounded(socket, tinyJpegFrame, undefined, { compress: false })).toBe(true);
+		expect(socket.send).toHaveBeenCalledWith(tinyJpegFrame, { compress: false });
 	});
 });

@@ -16,10 +16,14 @@ import type { Theme } from '../../types';
 import type { SshRemoteConfig } from '../../../shared/types';
 import { hostVisibleProjectRoot } from '../../../shared/hostVisibleProjectRoot';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
+import { useLayerStack } from '../../contexts/LayerStackContext';
+import { useBracketTabCycle } from '../../hooks/utils/useBracketTabCycle';
 import { useResizableModal } from '../../hooks/ui/useResizableModal';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { useCue } from '../../hooks/useCue';
 import type { CueSessionStatus } from '../../hooks/useCue';
+import { useCuePolicy } from '../../hooks/cue/useCuePolicy';
+import { CueEscalationDrawer } from './policy';
 import { CueHelpModal } from '../CueHelpModal';
 import { CuePipelineEditor } from '../CuePipelineEditor';
 import type { CueGraphTarget } from '../CuePipelineEditor/CuePipelineEditor';
@@ -27,19 +31,23 @@ import { pipelinesForSession } from '../CuePipelineEditor/utils/pipelineMembersh
 import { generateId } from '../../utils/ids';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useLiveSessions } from '../../hooks/session/useLiveSessions';
-import { getModalActions, useModalStore, selectModalData } from '../../stores/modalStore';
+import { openConfirmModal, useModalStore, selectModalData } from '../../stores/modalStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { captureException } from '../../utils/sentry';
 import { cueService } from '../../services/cue';
 import { useCueDirtyStore } from '../../stores/cueDirtyStore';
 import { useCueGraphData } from '../../hooks/cue/useCueGraphData';
 import { useCueToggle } from '../../hooks/cue/useCueToggle';
-import { CueModalHeader, type CueModalTab } from './CueModalHeader';
+import { useCueFleetSummary } from '../../hooks/cue/useCueFleetSummary';
+import { CueModalHeader, CUE_MODAL_TAB_IDS, type CueModalTab } from './CueModalHeader';
 import { CueDashboard } from './CueDashboard';
 import { ActivityLog } from './ActivityLog';
 import { PipelineListTab } from './PipelineListTab';
 import { ScheduledTasksTab } from './ScheduledTasksTab';
 import { BackupTab } from './BackupTab';
+import { CueSafetyTab } from './CueSafetyTab';
+import { CueSafetyAttention } from './safety/CueSafetyAttention';
+import { CueErrorBanner } from './CueErrorBanner';
 import { ResizeHandles } from '../ui/ResizeHandles';
 
 // In-memory only - last tab the user was on. Reopening the modal lands here
@@ -69,9 +77,9 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 		activeRuns,
 		activityLog,
 		queueStatus,
-		eventCount,
 		loading,
 		error,
+		leaseBlockedReason,
 		enable,
 		disable,
 		stopRun,
@@ -134,31 +142,49 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 		[setActiveSessionId, onClose]
 	);
 
-	const isEnabled = sessions.some((s) => s.enabled);
+	// Counting leaseBlockedReason keeps the switch on while waiting for a peer's
+	// lease so one click routes to disable() and cancels the pending retry.
+	const isEnabled = sessions.some((s) => s.enabled) || leaseBlockedReason !== null;
 	const { toggling, handleToggle } = useCueToggle({ isEnabled, enable, disable });
 
 	// Help modal state
 	const [showHelp, setShowHelp] = useState(false);
-	const showHelpRef = useRef(false);
-	showHelpRef.current = showHelp;
 
-	// Activity Log search state - lifted here so the modal layer escape handler
-	// can clear it before the layer stack closes the modal.
+	// Policy state & runtime escalation slide-over drawer
+	const cuePolicy = useCuePolicy();
+	const layerStack = useLayerStack();
+	const layerStackRef = useRef(layerStack);
+	layerStackRef.current = layerStack;
+
+	// Activity Log & Safety Audit search state - lifted here so the modal layer
+	// escape handler clears an active filter before closing the modal.
 	const [activitySearchQuery, setActivitySearchQuery] = useState('');
 	const activitySearchInputRef = useRef<HTMLInputElement>(null);
 	const activitySearchQueryRef = useRef(activitySearchQuery);
 	activitySearchQueryRef.current = activitySearchQuery;
 
-	useModalLayer(MODAL_PRIORITIES.CUE_MODAL, undefined, () => {
+	const [auditSearchQuery, setAuditSearchQuery] = useState('');
+	const auditSearchInputRef = useRef<HTMLInputElement>(null);
+	const auditSearchQueryRef = useRef(auditSearchQuery);
+	auditSearchQueryRef.current = auditSearchQuery;
+
+	const handleLayerEscape = () => {
 		// The help guide registers its own layer above this one (CUE_HELP), so
 		// Escape while the guide is open is handled there - it never reaches here.
-		// If Activity Log search is focused with text, clear it instead of closing.
-		// First Escape clears, second Escape (now with empty input) closes the modal.
+		// If Activity Log or Safety Audit search is focused with text, clear it
+		// instead of closing. First Escape clears, second Escape closes the modal.
 		if (
 			document.activeElement === activitySearchInputRef.current &&
 			activitySearchQueryRef.current.length > 0
 		) {
 			setActivitySearchQuery('');
+			return;
+		}
+		if (
+			document.activeElement === auditSearchInputRef.current &&
+			auditSearchQueryRef.current.length > 0
+		) {
+			setAuditSearchQuery('');
 			return;
 		}
 		// Skip the dirty-changes confirmation when a save is already in flight -
@@ -168,13 +194,16 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 		// being able to close mid-save.
 		const cueDirtyState = useCueDirtyStore.getState();
 		if (cueDirtyState.pipelineDirty && !cueDirtyState.pipelineSaving) {
-			getModalActions().showConfirmation(
-				'You have unsaved changes in the pipeline editor. Discard and close?',
-				() => onCloseRef.current()
+			openConfirmModal('You have unsaved changes in the pipeline editor. Discard and close?', () =>
+				onCloseRef.current()
 			);
 			return;
 		}
 		onCloseRef.current();
+	};
+	const cardRef = useRef<HTMLDivElement>(null);
+	useModalLayer(MODAL_PRIORITIES.CUE_MODAL, undefined, handleLayerEscape, {
+		containerRef: cardRef,
 	});
 
 	// Read initial tab from modal data (e.g., when navigating from YAML editor)
@@ -185,17 +214,54 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 	const [activeTab, setActiveTab] = useState<CueModalTab>(
 		() => cueModalData?.initialTab ?? lastOpenCueTab ?? 'dashboard'
 	);
+	const [escalationDrawerOpen, setEscalationDrawerOpen] = useState<boolean>(() =>
+		Boolean(cueModalData?.escalationId)
+	);
+	const [focusedEscalationId, setFocusedEscalationId] = useState<string | null>(
+		() => cueModalData?.escalationId ?? null
+	);
+	const escalationDrawerOpenRef = useRef(escalationDrawerOpen);
+	escalationDrawerOpenRef.current = escalationDrawerOpen;
 
 	// Remember the tab for the next open.
 	useEffect(() => {
 		lastOpenCueTab = activeTab;
 	}, [activeTab]);
 
+	// Live deep-link handler while CueModal is already mounted (e.g., clicking
+	// an escalation toast or running `maestro-cli open cue --tab safety`).
+	const prevDeepLinkRef = useRef<{
+		initialTab?: CueModalTab;
+		escalationId?: string;
+	}>({
+		initialTab: cueModalData?.initialTab,
+		escalationId: cueModalData?.escalationId,
+	});
+	useEffect(() => {
+		const nextTab = cueModalData?.initialTab;
+		const nextEscalationId = cueModalData?.escalationId;
+		const prev = prevDeepLinkRef.current;
+
+		if (nextTab && nextTab !== prev.initialTab) {
+			if (nextTab !== 'pipeline') setPendingGraphTarget(null);
+			setActiveTab(nextTab);
+		}
+		if (nextEscalationId && nextEscalationId !== prev.escalationId) {
+			setFocusedEscalationId(nextEscalationId);
+			setEscalationDrawerOpen(true);
+		}
+		prevDeepLinkRef.current = {
+			initialTab: nextTab,
+			escalationId: nextEscalationId,
+		};
+	}, [cueModalData?.initialTab, cueModalData?.escalationId]);
+
 	// Graph data (owned by hook: fetch on mount + tab change, cancellation race guard, refreshGraphData)
 	const {
 		graphSessions,
 		graphError,
 		initialLoading: graphInitialLoading,
+		loadCount: graphLoadCount,
 		dashboardPipelines,
 		subscriptionPipelineMap,
 		refreshGraphData,
@@ -208,18 +274,51 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 		};
 	}, []);
 
+	// The fleet panels are only fetched while the Dashboard tab is showing: the
+	// summary is a few aggregate queries, but there is no reason to poll them
+	// behind another tab.
+	const {
+		summary: fleetSummary,
+		error: fleetError,
+		refresh: refreshFleet,
+	} = useCueFleetSummary(activeTab === 'dashboard');
+
+	// Which agent's Pipeline List section to show: from a right-click "open
+	// Cue" on that agent, or from a Needs attention row. A new object per
+	// request, so asking for the same agent twice still scrolls to it.
+	const [focusAgent, setFocusAgent] = useState<{ sessionId: string } | null>(() =>
+		cueModalData?.focusSessionId ? { sessionId: cueModalData.focusSessionId } : null
+	);
+
 	const handleEditYaml = useCallback((session: CueSessionStatus) => {
-		getModalActions().openCueYamlEditor(session.sessionId, session.projectRoot);
+		useModalStore.getState().openModal('cueYamlEditor', {
+			sessionId: session.sessionId,
+			projectRoot: session.projectRoot,
+		});
 	}, []);
 
 	const [pendingGraphTarget, setPendingGraphTarget] = useState<CueGraphTarget | null>(null);
 
+	// Every tab change goes through here, so a focus or graph target meant for
+	// one tab never outlives a move to another (the graph links included).
+	const handleSetActiveTab = useCallback((tab: CueModalTab) => {
+		if (tab !== 'pipeline') {
+			setPendingGraphTarget(null);
+			setPipelineNameToOpen(null);
+		}
+		if (tab !== 'pipeline-list') setFocusAgent(null);
+		setActiveTab(tab);
+	}, []);
+
 	// Jump to the graph tab with a specific pipeline pre-selected. The nonce is
 	// what lets the editor re-apply the same target on a repeat click.
-	const handleViewInGraph = useCallback((pipelineId: string | null) => {
-		setPendingGraphTarget({ id: pipelineId, nonce: generateId() });
-		setActiveTab('pipeline');
-	}, []);
+	const handleViewInGraph = useCallback(
+		(pipelineId: string | null) => {
+			handleSetActiveTab('pipeline');
+			setPendingGraphTarget({ id: pipelineId, nonce: generateId() });
+		},
+		[handleSetActiveTab]
+	);
 
 	const handleViewInGraphFromSession = useCallback(
 		(session: CueSessionStatus) => {
@@ -235,6 +334,7 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 			// More than one: stay in the All Pipelines view but scope it to this
 			// agent's pipelines, so the user sees their fleet instead of everyone's.
 			// Zero: no scope to apply - fall through to the unfiltered view.
+			handleSetActiveTab('pipeline');
 			setPendingGraphTarget({
 				id: null,
 				nonce: generateId(),
@@ -247,18 +347,27 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 							}
 						: undefined,
 			});
-			setActiveTab('pipeline');
 		},
-		[dashboardPipelines, graphSessions, handleViewInGraph]
+		[dashboardPipelines, graphSessions, handleViewInGraph, handleSetActiveTab]
 	);
 
 	const handleRemoveCue = useCallback(
 		(session: CueSessionStatus) => {
-			getModalActions().showConfirmation(
+			openConfirmModal(
 				`Remove Cue configuration for "${session.sessionName}"?\n\nThis will delete the cue.yaml file from this project. This cannot be undone.`,
 				async () => {
 					try {
-						await cueService.deleteYaml(session.projectRoot, session.sessionId);
+						const { preservedForeign } = await cueService.deleteYaml(
+							session.projectRoot,
+							session.sessionId
+						);
+						if (preservedForeign > 0) {
+							notifyToast({
+								title: "Kept another computer's pipelines",
+								message: `cue.yaml stays: ${preservedForeign} subscription${preservedForeign === 1 ? '' : 's'} in it belong to an agent on another computer. Only this computer's subscriptions were removed.`,
+								type: 'info',
+							});
+						}
 					} catch (err) {
 						captureException(err, {
 							extra: { context: 'handleRemoveCue', projectRoot: session.projectRoot },
@@ -270,6 +379,8 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 						});
 						return;
 					}
+					// The graph drives the pipeline list and count, so it goes stale too.
+					refreshGraphData();
 					try {
 						await refresh();
 					} catch (err) {
@@ -285,7 +396,7 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 				}
 			);
 		},
-		[refresh]
+		[refresh, refreshGraphData]
 	);
 
 	// Close with unsaved changes confirmation. A save in flight bypasses the
@@ -293,65 +404,136 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 	const handleCloseWithConfirm = useCallback(() => {
 		const cueDirtyState = useCueDirtyStore.getState();
 		if (cueDirtyState.pipelineDirty && !cueDirtyState.pipelineSaving) {
-			getModalActions().showConfirmation(
-				'You have unsaved changes in the pipeline editor. Discard and close?',
-				() => onClose()
+			openConfirmModal('You have unsaved changes in the pipeline editor. Discard and close?', () =>
+				onClose()
 			);
 			return;
 		}
 		onClose();
 	}, [onClose]);
 
-	// Active runs section is collapsible when empty
-	const [activeRunsExpanded, setActiveRunsExpanded] = useState(true);
+	const handleOpenSafetySettings = useCallback(() => {
+		const cueDirtyState = useCueDirtyStore.getState();
+		if (cueDirtyState.pipelineDirty && !cueDirtyState.pipelineSaving) {
+			openConfirmModal(
+				'You have unsaved changes in the pipeline editor. Discard and open Safety settings?',
+				() => {
+					onCloseRef.current();
+					useModalStore
+						.getState()
+						.openModal('settings', { tab: 'encore', settingId: 'encore-cue-safety' });
+				}
+			);
+			return;
+		}
+		onCloseRef.current();
+		useModalStore
+			.getState()
+			.openModal('settings', { tab: 'encore', settingId: 'encore-cue-safety' });
+	}, []);
 
 	// Wrap tab switching so navigating away from the pipeline tab clears the
 	// pending selection token - prevents a stale nonce from re-snapping the editor
 	// to the "View in Graph" target on the next remount.
-	const handleSetActiveTab = useCallback((tab: CueModalTab) => {
-		if (tab !== 'pipeline') setPendingGraphTarget(null);
-		setActiveTab(tab);
-	}, []);
-
-	// Cmd/Ctrl+Shift+[/] cycles between tabs. Disabled while help is open
-	// so the help view's keyboard handlers stay in charge.
-	const tabsRef = useRef<readonly CueModalTab[]>([
-		'dashboard',
-		'scheduled',
-		'pipeline',
-		'pipeline-list',
-		'activity',
-		'backup',
-	]);
+	// Leaving Pipeline List likewise drops a consumed agent focus, so coming back
+	// keeps the user's own grouping, filter and search.
+	// A right-click "open Cue" on another agent while the modal is already open
+	// replaces the modal data without remounting: apply its tab and focus too.
+	const appliedModalDataRef = useRef(cueModalData);
 	useEffect(() => {
-		const handleTabCycle = (e: KeyboardEvent) => {
-			if (showHelpRef.current) return;
-			if (!(e.metaKey || e.ctrlKey) || !e.shiftKey) return;
-			if (e.key !== '[' && e.key !== ']') return;
-			e.preventDefault();
-			const tabs = tabsRef.current;
-			const currentIndex = tabs.indexOf(activeTab);
-			const delta = e.key === '[' ? -1 : 1;
-			const newIndex = (currentIndex + delta + tabs.length) % tabs.length;
-			handleSetActiveTab(tabs[newIndex]);
-		};
-		window.addEventListener('keydown', handleTabCycle);
-		return () => window.removeEventListener('keydown', handleTabCycle);
-	}, [activeTab, handleSetActiveTab]);
+		if (cueModalData === appliedModalDataRef.current) return;
+		appliedModalDataRef.current = cueModalData;
+		if (!cueModalData?.focusSessionId) return;
+		setFocusAgent({ sessionId: cueModalData.focusSessionId });
+		if (cueModalData.initialTab) handleSetActiveTab(cueModalData.initialTab);
+	}, [cueModalData, handleSetActiveTab]);
+
+	const handleOpenAgent = useCallback(
+		(sessionId: string) => {
+			setFocusAgent({ sessionId });
+			handleSetActiveTab('pipeline-list');
+		},
+		[handleSetActiveTab]
+	);
+
+	// Fleet panels name pipelines; the graph selects them by id.
+	// A Dashboard link names a pipeline; the graph knows it by id. A name that
+	// does not resolve yet (the graph is still loading, or its last read failed)
+	// waits for the next successful load, which switching to the graph tab or
+	// Retry starts, rather than opening the unfiltered view. A failed read is
+	// not a load: it sets graphError and leaves graphLoadCount alone. A name that load still lacks (a pipeline
+	// removed since the summary was read) falls back to All Pipelines.
+	const [pipelineNameToOpen, setPipelineNameToOpen] = useState<{
+		name: string;
+		afterLoad: number;
+	} | null>(null);
+	const handleOpenPipelineByName = useCallback(
+		(pipelineName: string) => {
+			const id = dashboardPipelines.find((p) => p.name === pipelineName)?.id;
+			if (id === undefined) {
+				handleSetActiveTab('pipeline');
+				setPipelineNameToOpen({ name: pipelineName, afterLoad: graphLoadCount });
+				return;
+			}
+			handleViewInGraph(id ?? null);
+		},
+		[dashboardPipelines, graphLoadCount, handleSetActiveTab, handleViewInGraph]
+	);
+	useEffect(() => {
+		if (pipelineNameToOpen === null || graphLoadCount <= pipelineNameToOpen.afterLoad) return;
+		setPipelineNameToOpen(null);
+		handleViewInGraph(
+			dashboardPipelines.find((p) => p.name === pipelineNameToOpen.name)?.id ?? null
+		);
+	}, [pipelineNameToOpen, graphLoadCount, dashboardPipelines, handleViewInGraph]);
+
+	// Cmd/Ctrl+Shift+[/] cycles between tabs. Disabled while help or the escalation
+	// drawer is open, and ignored while a higher-priority policy/confirmation modal
+	// is up, so those surfaces keep full ownership of keyboard navigation.
+	useBracketTabCycle({
+		enabled: !showHelp && !escalationDrawerOpen,
+		values: CUE_MODAL_TAB_IDS,
+		active: activeTab,
+		onChange: (tab) => {
+			const topLayer = layerStackRef.current.getTopLayer?.();
+			if (topLayer && topLayer.priority > MODAL_PRIORITIES.CUE_MODAL) return;
+			handleSetActiveTab(tab);
+		},
+	});
 
 	const handleOpenHelp = useCallback(() => setShowHelp(true), []);
 	const handleCloseHelp = useCallback(() => setShowHelp(false), []);
+	const handleOpenEscalationDrawer = useCallback((escalationId?: string) => {
+		if (escalationId) {
+			setFocusedEscalationId(escalationId);
+		}
+		setEscalationDrawerOpen(true);
+	}, []);
+	const handleCloseEscalationDrawer = useCallback(() => {
+		setEscalationDrawerOpen(false);
+		setFocusedEscalationId(null);
+	}, []);
+	const handleOpenPolicyReceipt = useCallback(
+		(receiptId: string) => {
+			setAuditSearchQuery(receiptId);
+			handleSetActiveTab('safety');
+		},
+		[handleSetActiveTab]
+	);
 
 	// Retry re-fetches both streams so a transient graph-fetch failure and a
-	// main Cue status failure both clear on one click.
+	// main Cue status failure both clear on one click. The fleet summary only
+	// matters on the Dashboard, which fetches it again whenever it is shown.
 	const handleRetry = useCallback(() => {
 		refresh();
 		refreshGraphData();
-	}, [refresh, refreshGraphData]);
+		if (activeTab === 'dashboard') void refreshFleet();
+	}, [refresh, refreshGraphData, refreshFleet, activeTab]);
 	const resizableModal = useResizableModal({
 		resizeKey: 'cue',
 		defaultSize: { width: 1200, height: 760 },
 		minSize: { width: 760, height: 520 },
+		externalRef: cardRef,
 	});
 
 	return (
@@ -407,24 +589,39 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 									loading={loading}
 									error={error}
 									graphError={graphError}
+									leaseBlockedReason={leaseBlockedReason}
+									heldItems={
+										cuePolicy.error ? (
+											<CueErrorBanner
+												theme={theme}
+												message={`Could not read what Cue holds for you: ${cuePolicy.error}`}
+												onRetry={() => void cuePolicy.refresh()}
+											/>
+										) : (
+											<CueSafetyAttention
+												theme={theme}
+												nowMs={cuePolicy.nowMs}
+												escalations={cuePolicy.escalations}
+												susFactorBlocks={cuePolicy.susFactorBlocks}
+												onReviewEscalation={handleOpenEscalationDrawer}
+												onApproveEscalation={cuePolicy.approveEscalation}
+												onAbortEscalation={cuePolicy.abortEscalation}
+												onAllowSusFactorBlock={cuePolicy.allowSusFactorBlock}
+												onDismissSusFactorBlock={cuePolicy.dismissSusFactorBlock}
+											/>
+										)
+									}
 									onRetry={handleRetry}
-									sessions={sessions}
 									activeRuns={activeRuns}
-									activityLog={activityLog}
 									queueStatus={queueStatus}
-									graphSessions={graphSessions}
 									dashboardPipelines={dashboardPipelines}
 									subscriptionPipelineMap={subscriptionPipelineMap}
-									executionCount={eventCount}
-									activeRunsExpanded={activeRunsExpanded}
-									setActiveRunsExpanded={setActiveRunsExpanded}
-									onViewInGraph={handleViewInGraphFromSession}
-									onEditYaml={handleEditYaml}
-									onRemoveCue={handleRemoveCue}
-									onTriggerSubscription={triggerSubscription}
+									fleet={fleetSummary}
+									fleetError={fleetError}
+									onOpenPipeline={handleOpenPipelineByName}
+									onOpenAgent={handleOpenAgent}
 									onStopRun={stopRun}
 									onStopAll={stopAll}
-									focusSessionId={cueModalData?.focusSessionId}
 								/>
 							</div>
 						) : activeTab === 'scheduled' ? (
@@ -439,6 +636,8 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 								theme={theme}
 								pipelines={dashboardPipelines}
 								graphSessions={graphSessions}
+								agents={allSessions}
+								groups={groups}
 								activeRuns={activeRuns}
 								activityLog={activityLog}
 								loading={loading || graphInitialLoading}
@@ -446,7 +645,13 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 								onRetry={handleRetry}
 								onViewInGraph={handleViewInGraph}
 								onTriggerSubscription={triggerSubscription}
-								onRenamed={handleRetry}
+								onPipelinesChanged={handleRetry}
+								cueAgents={sessions}
+								queueStatus={queueStatus}
+								focusAgent={focusAgent}
+								onEditYaml={handleEditYaml}
+								onRemoveCue={handleRemoveCue}
+								onViewAgentInGraph={handleViewInGraphFromSession}
 							/>
 						) : activeTab === 'activity' ? (
 							<div className="flex-1 min-h-0 px-5 py-4 select-text">
@@ -457,26 +662,59 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 									searchQuery={activitySearchQuery}
 									setSearchQuery={setActivitySearchQuery}
 									searchInputRef={activitySearchInputRef}
+									onOpenPolicyReceipt={handleOpenPolicyReceipt}
 								/>
 							</div>
 						) : activeTab === 'backup' ? (
 							<div className="flex-1 min-h-0 flex flex-col">
 								<BackupTab theme={theme} />
 							</div>
-						) : (
-							<CuePipelineEditor
-								sessions={sessionInfoList}
-								groups={groups}
-								graphSessions={graphSessions}
-								onSwitchToSession={handleSwitchToSession}
-								onClose={onClose}
+						) : activeTab === 'safety' ? (
+							<CueSafetyTab
 								theme={theme}
-								activeRuns={activeRuns}
-								onTriggerPipeline={triggerSubscription}
-								onSaveSuccess={refreshGraphData}
-								initialGraphTarget={pendingGraphTarget ?? undefined}
-								graphLoading={graphInitialLoading}
+								presetState={cuePolicy.presetState}
+								waivers={cuePolicy.waivers}
+								auditEvents={cuePolicy.auditEvents}
+								auditNextCursor={cuePolicy.auditNextCursor}
+								loading={cuePolicy.loading}
+								error={cuePolicy.error}
+								nowMs={cuePolicy.nowMs}
+								onRefresh={cuePolicy.refresh}
+								onSetPreset={cuePolicy.setPreset}
+								onRevokeWaiver={cuePolicy.revokeWaiver}
+								onRevokeAllWaivers={cuePolicy.revokeAllWaivers}
+								onLoadMoreAudit={() => cuePolicy.loadMoreAudit()}
+								onOpenSafetySettings={handleOpenSafetySettings}
+								auditSearchQuery={auditSearchQuery}
+								setAuditSearchQuery={setAuditSearchQuery}
+								auditSearchInputRef={auditSearchInputRef}
 							/>
+						) : (
+							<>
+								{/* The editor draws whatever graph it was given; without this
+								    a failed read looks like a fleet with no pipelines. */}
+								{graphError && (
+									<CueErrorBanner
+										theme={theme}
+										message={graphError}
+										onRetry={handleRetry}
+										className="mx-5 mt-3 flex-shrink-0"
+									/>
+								)}
+								<CuePipelineEditor
+									sessions={sessionInfoList}
+									groups={groups}
+									graphSessions={graphSessions}
+									onSwitchToSession={handleSwitchToSession}
+									onClose={onClose}
+									theme={theme}
+									activeRuns={activeRuns}
+									onTriggerPipeline={triggerSubscription}
+									onSaveSuccess={refreshGraphData}
+									initialGraphTarget={pendingGraphTarget ?? undefined}
+									graphLoading={graphInitialLoading}
+								/>
+							</>
 						)}
 					</div>
 				</div>,
@@ -485,6 +723,22 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 
 			{showHelp && (
 				<CueHelpModal theme={theme} onClose={handleCloseHelp} cueShortcutKeys={cueShortcutKeys} />
+			)}
+
+			{escalationDrawerOpen && (
+				<CueEscalationDrawer
+					theme={theme}
+					escalations={cuePolicy.escalations}
+					resolvedEscalations={cuePolicy.resolvedEscalations}
+					focusedEscalationId={focusedEscalationId}
+					loading={cuePolicy.loading}
+					nowMs={cuePolicy.nowMs}
+					onApproveEscalation={cuePolicy.approveEscalation}
+					onAbortEscalation={cuePolicy.abortEscalation}
+					onGrantTier1Waiver={cuePolicy.grantTier1Waiver}
+					onOpenAuditTrail={() => handleSetActiveTab('safety')}
+					onClose={handleCloseEscalationDrawer}
+				/>
 			)}
 		</>
 	);

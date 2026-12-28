@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as zlib from 'zlib';
-import archiver from 'archiver';
+import type ArchiverModule from 'archiver';
 import { SIGNATURE_EXCLUDED_DIRS, isExcludedSignaturePath, normalizeRelPath } from './signing';
 
 const MAX_PACKED_PLUGIN_ARCHIVE_BYTES = 50 * 1024 * 1024;
@@ -75,6 +75,10 @@ export function packPluginArchive(
 	if (files.length === 0) throw new Error(`no packable files found in ${dir}`);
 	return new Promise<void>((resolve, reject) => {
 		const output = fs.createWriteStream(outPath);
+		const archiverMod = require('archiver') as typeof ArchiverModule & {
+			default?: typeof ArchiverModule;
+		};
+		const archiver = archiverMod.default ?? archiverMod;
 		const archive = archiver('tar', { gzip: true });
 		output.on('close', () => resolve());
 		output.on('error', reject);

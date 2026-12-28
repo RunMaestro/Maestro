@@ -150,7 +150,7 @@ registerMyFeatureHandlers({
 });
 ```
 
-`src/main/ipc/handlers/index.ts` also exports `registerAllHandlers()`, which reads like the registration list but is dead: nothing calls it. It is kept as a manifest, and `src/__tests__/main/ipc/bootstrap/handler-wiring.test.ts` fails if a registrar invoked there is missing from `setupIpcHandlers()`. A registrar added to the dead list alone is never registered in a shipped build (that is how `contextTimeline:*` shipped unhandled), so add it to the bootstrap first and to the manifest second, or to the bootstrap only. If the registrar needs a dependency the bootstrap does not have yet, add it to `IpcBootstrapDependencies` in `src/main/ipc/bootstrap/types.ts` and pass it from `main/index.ts`.
+`src/main/ipc/handlers/index.ts` only re-exports the registrars; it registers nothing. `src/__tests__/main/ipc/bootstrap/handler-wiring.test.ts` fails if a registrar exported there is not invoked by `setupIpcHandlers()`, so re-export the new registrar there as well and the test guards it. (A registrar wired anywhere but the bootstrap is never registered in a shipped build: that is how `contextTimeline:*` shipped unhandled.) If the registrar needs a dependency the bootstrap does not have yet, add it to `IpcBootstrapDependencies` in `src/main/ipc/bootstrap/types.ts` and pass it from `main/index.ts`.
 
 ### Step 3: Create the preload bridge
 
@@ -317,7 +317,7 @@ All handlers are registered by `setupIpcHandlers()` in `src/main/ipc/bootstrap/i
 
 Each handler module exports a `register*Handlers(deps)` function and a `*HandlerDependencies` interface specifying which subset of dependencies it needs.
 
-`registerAllHandlers()` in `src/main/ipc/handlers/index.ts` is a dead manifest, not a second registration path: nothing invokes it, and `handler-wiring.test.ts` only uses it to assert that every registrar named there is also invoked by `setupIpcHandlers()`. Do not "fix" a missing handler by adding it there.
+`src/main/ipc/handlers/index.ts` is a re-export barrel, not a second registration path: `handler-wiring.test.ts` reads it to assert that every registrar exported there is also invoked by `setupIpcHandlers()`.
 
 ---
 
@@ -353,7 +353,7 @@ window.maestro.process.onOutput((sessionId, data) => { ... });
 The logger event forwarding is set up separately from handler registration:
 
 ```typescript
-// In registerAllHandlers:
+// In setupIpcHandlers (src/main/ipc/bootstrap/index.ts):
 setupLoggerEventForwarding(deps.getMainWindow);
 
 // This connects logger.on('newLog') to safeSend('system-log', entry)

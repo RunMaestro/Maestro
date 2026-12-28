@@ -162,7 +162,9 @@ export const GitPillMenu = memo(function GitPillMenu({
 	const { left, top, maxHeight, ready } = useAnchoredMenuPosition(menuRef, anchorRef);
 
 	// Escape closes the menu before any modal underneath it.
-	useModalLayer(MODAL_PRIORITIES.GIT_PILL_MENU, 'Git Pill Menu', onClose);
+	useModalLayer(MODAL_PRIORITIES.GIT_PILL_MENU, 'Git Pill Menu', onClose, {
+		containerRef: menuRef,
+	});
 	useClickOutside([menuRef, anchorRef], onClose, true, { delay: true, eventType: 'click' });
 
 	const iconStyle = { color: theme.colors.textDim };
@@ -307,7 +309,10 @@ export const GitPillMenu = memo(function GitPillMenu({
 								testId="git-pill-menu-pull-running"
 							/>
 						) : behind > 0 ? (
-							<span className="flex items-center gap-0.5 text-2xs text-red-500">
+							<span
+								className="flex items-center gap-0.5 text-2xs"
+								style={{ color: theme.colors.error }}
+							>
 								<ArrowDown className="w-3 h-3" />
 								{behind}
 							</span>
@@ -329,7 +334,10 @@ export const GitPillMenu = memo(function GitPillMenu({
 								testId="git-pill-menu-push-running"
 							/>
 						) : ahead > 0 ? (
-							<span className="flex items-center gap-0.5 text-2xs text-green-500">
+							<span
+								className="flex items-center gap-0.5 text-2xs"
+								style={{ color: theme.colors.success }}
+							>
 								<ArrowUp className="w-3 h-3" />
 								{ahead}
 							</span>

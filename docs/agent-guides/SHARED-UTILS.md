@@ -38,6 +38,7 @@ Remote worktree aliases: `resolveWorktreeAliasesRemote(paths, sshRemote)` in `sr
 | `COMBINED_CONTEXT_AGENTS` | `src/shared/agentConstants.ts`      | `ReadonlySet<AgentId>`                                                    | Both     | Agents with combined input+output context windows (currently: codex).                                                                                                                                                                                      |
 | `getModelFamily`          | `src/renderer/utils/modelFamily.ts` | `(modelId: string) => string`                                             | Renderer | Vendor label for a model id ('Claude', 'OpenAI', 'Gemini', ... else 'Other'). Reads the last segment of a provider-qualified id. Display aid only.                                                                                                         |
 | `groupModelsByFamily`     | `src/renderer/utils/modelFamily.ts` | `(models: string[]) => Array<{family: string \| null; models: string[]}>` | Renderer | Group a model catalog by vendor for a picker. Returns one unlabelled group when everything shares a family, so no lone header appears.                                                                                                                     |
+| `formatModelDisplayName`  | `src/renderer/utils/modelFamily.ts` | `(modelId: string) => string`                                             | Renderer | Shortens recognized Claude IDs for display; unknown IDs remain verbatim.                                                                                                                                                                                   |
 
 ---
 
@@ -219,10 +220,11 @@ Playbook import and Cue backup inspect/restore only need entry names and bytes. 
 
 ### Shared (`src/shared/stringUtils.ts` - Both)
 
-| Function                        | Signature            | Purpose                                                                                                                                                                                                                                    |
-| ------------------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `stripAnsiCodes(text)`          | `(string) => string` | Remove ANSI escape codes, OSC sequences, iTerm2/VSCode shell integration sequences. Handles SSH edge cases.                                                                                                                                |
-| `safeDecodeURIComponent(value)` | `(string) => string` | Percent-decode, returning the raw input on malformed escapes (`%`, `%ZZ`) instead of throwing `URIError`. Use for ANY untrusted path/href - agent output and Windows/non-ASCII paths routinely carry a bare `%`. Swallows only `URIError`. |
+| Function                        | Signature                                      | Purpose                                                                                                                                                                                                                                    |
+| ------------------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `stripAnsiCodes(text)`          | `(string) => string`                           | Remove ANSI escape codes, OSC sequences, iTerm2/VSCode shell integration sequences. Handles SSH edge cases.                                                                                                                                |
+| `safeDecodeURIComponent(value)` | `(string) => string`                           | Percent-decode, returning the raw input on malformed escapes (`%`, `%ZZ`) instead of throwing `URIError`. Use for ANY untrusted path/href - agent output and Windows/non-ASCII paths routinely carry a bare `%`. Swallows only `URIError`. |
+| `tailLines(content, tail?)`     | `(string, number?) => { content, totalLines }` | Last N lines of terminal or command output, capped at `MAX_TERMINAL_READ_LINES`, with the pre-truncation count.                                                                                                                            |
 
 ### Markdown to Plain Text (`src/shared/markdown.ts` - Both)
 
@@ -239,7 +241,6 @@ Playbook import and Cue backup inspect/restore only need entry names and bytes. 
 | `resolveSurfaceFont(surfaceFont, interfaceFont)` | `(string \| undefined \| null, string \| undefined \| null) => string` | Resolve a per-surface font setting against the interface font, then apply the fallback. The empty string means "inherit", so this is what that empty string MEANS - see the note below.                                                                              |
 | `MONO_FALLBACK_STACK`                            | `string`                                                               | The safe monospace chain appended by `withMonoFallback` (`ui-monospace` -> ... -> `monospace`). Matches the file-preview surfaces so the whole app degrades to the same faces.                                                                                       |
 | `SANS_FALLBACK_STACK`                            | `string`                                                               | The proportional counterpart, for the sans typography preset. Leads with each platform's own UI face so it looks native, and ends in `sans-serif`.                                                                                                                   |
-| `WORDMARK_FONT_STACK`                            | `string`                                                               | The MAESTRO wordmark's font. Fixed, and deliberately NOT derived from any setting - a brand mark that changes identity with the reading font is a bug. Kept in sync by hand with the two `index.html` splash rules, which paint before any JavaScript runs.          |
 
 The font picker stores a bare name (`Roboto Mono`) with no generic fallback, which resolves to serif on iOS / the web-desktop bundle. Do NOT re-derive a fallback chain inline; call `withMonoFallback(s.fontFamily)` at the render site.
 
@@ -255,7 +256,6 @@ The font picker stores a bare name (`Roboto Mono`) with no generic fallback, whi
 | `resolveSurfaceFont(surfaceFont, interfaceFont)` | `(string \| undefined \| null, string \| undefined \| null) => string` | Resolve a per-surface font setting against the interface font, then apply the fallback. The empty string means "inherit", so this is what that empty string MEANS - see the note below.                                                                              |
 | `MONO_FALLBACK_STACK`                            | `string`                                                               | The safe monospace chain appended by `withMonoFallback` (`ui-monospace` -> ... -> `monospace`). Matches the file-preview surfaces so the whole app degrades to the same faces.                                                                                       |
 | `SANS_FALLBACK_STACK`                            | `string`                                                               | The proportional counterpart, for the sans typography preset. Leads with each platform's own UI face so it looks native, and ends in `sans-serif`.                                                                                                                   |
-| `WORDMARK_FONT_STACK`                            | `string`                                                               | The MAESTRO wordmark's font. Fixed, and deliberately NOT derived from any setting - a brand mark that changes identity with the reading font is a bug. Kept in sync by hand with the two `index.html` splash rules, which paint before any JavaScript runs.          |
 
 The font picker stores a bare name (`Roboto Mono`) with no generic fallback, which resolves to serif on iOS / the web-desktop bundle. Do NOT re-derive a fallback chain inline; call `withMonoFallback(s.fontFamily)` at the render site.
 
@@ -287,11 +287,9 @@ because that cost is paid on the main thread on every store write (~40ms on the
 | `highlightMatches(text, query, accentColor)` | `(string, string, string) => ReactNode` | Wrap every case-insensitive occurrence of `query` in an accent-colored `<mark>`. Used by the CSV table and its row detail modal.                                                               |
 | `searchMatchRanges(text, query)`             | `(string, string) => { from, to }[]`    | The same hits as byte ranges, for `MarkdownEditorHandle.setSearchMatches`. Use it rather than re-deriving offsets, or a pane's rendered half and its source half disagree about what is a hit. |
 
-### Main Process (`src/main/utils/stripAnsi.ts`)
+### ANSI Stripping (`src/shared/stringUtils.ts`)
 
-| Function         | Signature            | Purpose                                                                            |
-| ---------------- | -------------------- | ---------------------------------------------------------------------------------- |
-| `stripAnsi(str)` | `(string) => string` | Similar ANSI stripping with regex constants. Used for SSH command output cleaning. |
+Use `stripAnsiCodes(str)` from `src/shared/stringUtils.ts` in both main and renderer processes.
 
 ---
 
@@ -348,7 +346,7 @@ works. `duration.ts` is canonical and is where new duration work belongs.
 | Function                             | Signature                     | Purpose                                                                                                                                                                                            |
 | ------------------------------------ | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `humanizeDuration(ms, options?)`     | `(number, opts?) => string`   | The engine. Reach for it when no preset fits.                                                                                                                                                      |
-| `formatDurationHuman(ms)`            | `(number) => string`          | Hour-capped, zero-padded: `"45s"`, `"5m 30s"`, `"2h 15m"`, `"30h 0m"`. The default.                                                                                                                |
+| `formatDurationHuman(ms)`            | `(number) => string`          | Two rungs, zero-padded, to years: `"45s"`, `"5m 30s"`, `"1d 6h"`, `"2mo 13d"`. The default.                                                                                                        |
 | `formatDurationCompact(ms)`          | `(number) => string`          | Drops seconds past a minute: `"45s"`, `"5m"`, `"2h 15m"`.                                                                                                                                          |
 | `formatDurationVerbose(ms)`          | `(number) => string`          | Words: `"5 minutes 30 seconds"`, `"1 hour 15 minutes"`.                                                                                                                                            |
 | `formatDurationParts(ms)`            | `(number) => string`          | Up to four segments: `"500ms"`, `"2m 30s"`, `"1h 15m 20s"`, `"3d 2h 15m"`.                                                                                                                         |
@@ -362,7 +360,7 @@ works. `duration.ts` is canonical and is where new duration work belongs.
 | `formatTurnDuration(ms)`             | `(number) => string`          | Transcript turn time, day-capped and second-free: `"<1m"`, `"25m"`, `"5d 6h 25m"`.                                                                                                                 |
 
 `DURATION_MS` gives each unit's size in ms - use it instead of redeclaring
-`const DAY = 86400000`. `DURATION_LADDER_FULL` / `_DAYS` / `_HOURS` are the prebuilt
+`const DAY = 86400000`. `DURATION_LADDER_FULL` / `_CALENDAR` / `_DAYS` / `_HOURS` are the prebuilt
 ladders.
 
 ### `humanizeDuration` options
@@ -827,14 +825,14 @@ Rendering rule: no surface may display the raw structured output as if it were t
 
 Singleton `logger` instance (class `Logger extends EventEmitter`):
 
-| Method                    | Signature                                            | Purpose                                                                                   |
-| ------------------------- | ---------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `debug/info/warn/error`   | `(message, context?, data?) => void`                 | Standard log levels. Filtered by `minLevel`.                                              |
-| `toast`                   | `(message, context?, data?) => void`                 | User-facing notification logs. Always logged.                                             |
-| `autorun`                 | `(message, context?, data?) => void`                 | Auto Run workflow tracking. Always logged.                                                |
-| `getLogs(filter?)`        | `({ level?, context?, limit? }) => SystemLogEntry[]` | Retrieve buffered logs with optional filtering.                                           |
-| `setLogLevel/getLogLevel` | Level control                                        | Default: `'info'`.                                                                        |
-| `enableFileLogging()`     | `() => void`                                         | Write to disk. Auto-enabled on Windows. Path: `%APPDATA%/Maestro/logs/maestro-debug.log`. |
+| Method                    | Signature                                            | Purpose                                                                                                                                               |
+| ------------------------- | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `debug/info/warn/error`   | `(message, context?, data?) => void`                 | Standard log levels. Filtered by `minLevel`.                                                                                                          |
+| `toast`                   | `(message, context?, data?) => void`                 | User-facing notification logs. Always logged.                                                                                                         |
+| `autorun`                 | `(message, context?, data?) => void`                 | Auto Run workflow tracking. Always logged.                                                                                                            |
+| `getLogs(filter?)`        | `({ level?, context?, limit? }) => SystemLogEntry[]` | Retrieve buffered logs with optional filtering.                                                                                                       |
+| `setLogLevel/getLogLevel` | Level control                                        | Default: `'info'`.                                                                                                                                    |
+| `enableFileLogging()`     | `() => void`                                         | Write to disk. Auto-enabled in the desktop main process on every platform. Path: `<app data>/Maestro/logs/maestro-debug-YYYY-MM-DD.log`, kept 7 days. |
 
 ### Renderer Logger (`src/renderer/utils/logger.ts`)
 
@@ -869,8 +867,6 @@ Singleton `logger` instance (class `RendererLogger`):
 Renderer performance integration in `src/renderer/utils/logger.ts`:
 
 - `getRendererPerfMetrics(context)` - Get/create per-component metrics instance
-- `setRendererPerfEnabled(enabled)` - Enable/disable all renderer metrics
-- `getAllRendererPerfMetrics()` - Collect metrics from all renderer components
 
 ---
 
@@ -887,10 +883,9 @@ Renderer performance integration in `src/renderer/utils/logger.ts`:
 
 ### Shell Detection (`src/main/utils/shellDetector.ts`)
 
-| Function                   | Signature                    | Purpose                                                                                          |
-| -------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------ |
-| `detectShells()`           | `() => Promise<ShellInfo[]>` | Detect available shells. Platform-aware (PowerShell/cmd/bash on Windows; zsh/bash/fish on Unix). |
-| `getShellCommand(shellId)` | `(string) => string`         | Map shell ID to executable name.                                                                 |
+| Function         | Signature                    | Purpose                                                                                          |
+| ---------------- | ---------------------------- | ------------------------------------------------------------------------------------------------ |
+| `detectShells()` | `() => Promise<ShellInfo[]>` | Detect available shells. Platform-aware (PowerShell/cmd/bash on Windows; zsh/bash/fish on Unix). |
 
 ### SSH Spawn Wrapper (`src/main/utils/ssh-spawn-wrapper.ts`)
 

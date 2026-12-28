@@ -34,7 +34,11 @@ import os from 'os';
 import { isInitialized } from '../stores/instances';
 import { getAgentConfigsStore, getSessionsStore, getSettingsStore } from '../stores/getters';
 import { filterLiveAgents } from '../../shared/agentVisibility';
-import { resolveAgentAccountDir as resolveAccountDirForAgent } from '../../shared/agentAccountDir';
+import {
+	resolveAgentAccountDir as resolveAccountDirForAgent,
+	resolveAgentEnvValue,
+	type AgentAccountDirInput,
+} from '../../shared/agentAccountDir';
 import {
 	findProviderAccountDirs,
 	type ProviderAccountDirsOptions,
@@ -102,7 +106,7 @@ export function resolveAgentAccountDir(
 	const session = sessions.find((s) => s?.id === maestroSessionId);
 	if (!session || typeof session.toolType !== 'string') return undefined;
 	const sshConfig = session.sessionSshRemoteConfig as { enabled?: boolean } | undefined;
-	return resolveAccountDirForAgent(
+	return resolveLiveAgentAccountDir(
 		{
 			toolType: session.toolType,
 			customEnvVars:
@@ -111,11 +115,44 @@ export function resolveAgentAccountDir(
 					: undefined,
 			sshRemote: !!sshConfig?.enabled,
 		},
+		options
+	);
+}
+
+/**
+ * The account dir an agent's spawn will use, from the same layers the spawner
+ * reads: including an inherited `CLAUDE_CONFIG_DIR` / `CODEX_HOME` from Maestro's
+ * own environment. Takes the agent's fields directly, for callers that hold a
+ * live session rather than a stored one.
+ */
+export function resolveLiveAgentAccountDir(
+	agent: AgentAccountDirInput,
+	options: AgentAccountDirOptions = {}
+): string | undefined {
+	return resolveAccountDirForAgent(agent, {
+		agentLevelEnvVars: options.agentLevelEnvVars ?? readAgentLevelEnvVars(agent.toolType),
+		globalShellEnvVars: options.globalShellEnvVars ?? readGlobalShellEnvVars(),
+		env: options.env ?? process.env,
+		homeDir: options.homeDir ?? os.homedir(),
+	});
+}
+
+/**
+ * The value one env var takes in an agent's local spawn (`resolveAgentEnvValue`),
+ * from the same stored layers as {@link resolveLiveAgentAccountDir}.
+ */
+export function resolveLiveAgentEnvValue(
+	agent: AgentAccountDirInput,
+	name: string,
+	options: AgentAccountDirOptions = {}
+): string | undefined {
+	return resolveAgentEnvValue(
+		agent,
 		{
-			agentLevelEnvVars: options.agentLevelEnvVars ?? readAgentLevelEnvVars(session.toolType),
+			agentLevelEnvVars: options.agentLevelEnvVars ?? readAgentLevelEnvVars(agent.toolType),
 			globalShellEnvVars: options.globalShellEnvVars ?? readGlobalShellEnvVars(),
 			env: options.env ?? process.env,
-			homeDir: options.homeDir ?? os.homedir(),
-		}
+		},
+		name
 	);
 }

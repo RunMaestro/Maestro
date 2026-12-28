@@ -96,7 +96,8 @@ function MetricModeToggleInner<M extends MetricToggleMode>({
 					const active = mode === m;
 					const label = labels?.[m] ?? DEFAULT_LABELS[m];
 					const activeBg = variant === 'solid' ? theme.colors.accent : `${theme.colors.accent}20`;
-					const activeFg = variant === 'solid' ? theme.colors.bgMain : theme.colors.accent;
+					const activeFg =
+						variant === 'solid' ? theme.colors.accentForeground : theme.colors.accent;
 					// The token series is derived lazily on first request, so the button
 					// reports that work instead of looking inert.
 					const busy = m === 'tokens' && active && tokensLoading;

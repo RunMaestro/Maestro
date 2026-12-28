@@ -6,6 +6,8 @@ import { PIANOLA_DECISIONS_FILENAME } from '../../shared/pianola/storage';
 import { PianolaScopeFiles } from './pianola-scope-files';
 import { ConnectionClosedError } from '../../shared/maestro-lib/client/bridge-connection';
 import { MaestroNotRunningError } from '../services/maestro-not-running';
+import { CallerRunUnavailableError } from '../services/caller-run-unavailable';
+import { ExitCode, exitWith } from '../exit-codes';
 import {
 	readPianolaSupervisorTargets,
 	readPianolaScopeCheckpoint,
@@ -13,13 +15,13 @@ import {
 	readPianolaDecisions,
 	readPianolaRules,
 	appendPianolaDecision,
-	getPianolaProfile,
 } from '../services/pianola-store';
 import { generateUUID } from '../../shared/uuid';
 import {
 	isPianolaScopeId,
+	isPianolaWatchSelection,
 	pianolaOwnerSelectionState,
-	type PianolaAgentGroupSelection,
+	type PianolaWatchSelection,
 } from '../../shared/pianola/pianola-scope';
 import {
 	runPianolaScopeCycle,
@@ -29,7 +31,7 @@ import {
 	type PianolaScopeDeliveryGuard,
 	type PianolaScopeSnapshot,
 } from '../../shared/pianola/pianola-scope-cycle';
-import type { WatchTarget } from '../../shared/pianola/pianola-watcher';
+import { PIANOLA_DRIVE_REASON, type WatchTarget } from '../../shared/pianola/pianola-watcher';
 import { pausePianolaScopeDecisions } from '../../shared/pianola/pianola-decision-lifecycle';
 import {
 	composeCurrentTurn,
@@ -43,6 +45,7 @@ import {
 	readPianolaScopeSnapshot,
 	buildNotifyToastCommand,
 	buildPianolaHandoffPrompt,
+	judgingProfile,
 } from './pianola';
 
 export interface PianolaScopeWatchOptions {
@@ -194,7 +197,7 @@ export function createPianolaScopeWorkerDeps(
 			}
 		},
 		watch: {
-			resolveProfile: (projectPath) => getPianolaProfile(projectPath).entry,
+			resolveProfile: judgingProfile,
 			readRules: readPianolaRules,
 			/**
 			 * Append decision evidence with a tracked mutation receipt when available. The canonical
@@ -216,7 +219,12 @@ export function createPianolaScopeWorkerDeps(
 		},
 		dispatch: (target, answer, guard) => deliver(target, answer, guard),
 		requestJudgment: (request, guard) =>
-			deliver(request.target, buildPianolaHandoffPrompt(request, guard.decisionId), guard, true),
+			deliver(
+				request.target,
+				request.drive ? PIANOLA_DRIVE_REASON : buildPianolaHandoffPrompt(request, guard.decisionId),
+				guard,
+				true
+			),
 	};
 }
 
@@ -246,7 +254,7 @@ export class PianolaScopeWakeups {
 	 */
 	setMembership(
 		snapshot: PianolaScopeSnapshot,
-		selection: PianolaAgentGroupSelection,
+		selection: PianolaWatchSelection,
 		generation: number
 	): void {
 		if (generation !== this.membershipGeneration) return;
@@ -408,7 +416,7 @@ export async function pianolaWatchScope(
 				}
 				break;
 			}
-			if (target.selection?.mode !== 'agents-and-groups')
+			if (!isPianolaWatchSelection(target.selection))
 				throw new Error('Legacy scope requires explicit agent/group selection');
 			if (sweep.size === 0) wakeups.consume();
 			let nextDueAt = Date.now() + 20000;
@@ -451,6 +459,17 @@ export async function pianolaWatchScope(
 			if (!moreWork) sweep.clear();
 			await wakeups.wait(moreWork ? Date.now() + 50 : nextDueAt);
 		}
+	} catch (error) {
+		if (error instanceof CallerRunUnavailableError) {
+			if (options.json) {
+				console.log(JSON.stringify({ success: false, error: error.message, code: error.code }));
+			} else {
+				console.error(`Error: ${error.message}`);
+			}
+			console.error(error.hint);
+			return exitWith(ExitCode.GeneralError);
+		}
+		throw error;
 	} finally {
 		process.off('SIGINT', onSignal);
 		process.off('SIGTERM', onSignal);

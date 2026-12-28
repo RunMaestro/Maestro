@@ -31,6 +31,29 @@ export interface PluginPrivateStateDeps {
 }
 export class PluginPrivateState {
 	constructor(private readonly deps: PluginPrivateStateDeps) {}
+
+	private withSecretKeyringEntry<T>(
+		slot: string,
+		fn: (entry: KeyringEntry) => T,
+		check?: () => void
+	): T {
+		try {
+			const entry = (this.deps.entry ?? createKeyringEntry)('com.maestro.plugin-secrets', slot);
+			check?.();
+			if (!entry) throw new PluginAuthorityError('PLUGIN_UNAVAILABLE');
+			return fn(entry);
+		} catch (error) {
+			throw error instanceof PluginAuthorityError
+				? error
+				: new PluginAuthorityError('PLUGIN_UNAVAILABLE');
+		}
+	}
+
+	private deleteKeyringSecretVerified(entry: KeyringEntry, check?: () => void): void {
+		entry.deletePassword();
+		check?.();
+		if (entry.getPassword() !== null) throw new PluginAuthorityError('PLUGIN_UNAVAILABLE');
+	}
 	private check(
 		pluginId: string,
 		identity: AuthIdentity,
@@ -262,37 +285,23 @@ export class PluginPrivateState {
 		await this.deps.stopTls(pluginId);
 		await lifetime.prepare();
 		check();
-		try {
-			const slot = this.deps.store.pluginSecretSlot(pluginId, identity, ref);
-			const entry = (this.deps.entry ?? createKeyringEntry)('com.maestro.plugin-secrets', slot);
-			check();
-			if (!entry) throw new PluginAuthorityError('PLUGIN_UNAVAILABLE');
-			entry.deletePassword();
-			check();
-			if (entry.getPassword() !== null) throw new PluginAuthorityError('PLUGIN_UNAVAILABLE');
-			check();
-			this.deps.store.setPluginSecretState(pluginId, identity, ref, 'removed', check);
-			return { removed: true };
-		} catch (error) {
-			throw error instanceof PluginAuthorityError
-				? error
-				: new PluginAuthorityError('PLUGIN_UNAVAILABLE');
-		}
+		const slot = this.deps.store.pluginSecretSlot(pluginId, identity, ref);
+		this.withSecretKeyringEntry(
+			slot,
+			(entry) => {
+				this.deleteKeyringSecretVerified(entry, check);
+				check();
+				this.deps.store.setPluginSecretState(pluginId, identity, ref, 'removed', check);
+			},
+			check
+		);
+		return { removed: true };
 	}
 
 	/** Called only after the host has stopped/drained the sandbox and tombstoned it. */
 	purgePlugin(pluginId: string): void {
 		this.deps.store.purgePluginPrivateState(pluginId, (slot) => {
-			try {
-				const entry = (this.deps.entry ?? createKeyringEntry)('com.maestro.plugin-secrets', slot);
-				if (!entry) throw new PluginAuthorityError('PLUGIN_UNAVAILABLE');
-				entry.deletePassword();
-				if (entry.getPassword() !== null) throw new PluginAuthorityError('PLUGIN_UNAVAILABLE');
-			} catch (error) {
-				throw error instanceof PluginAuthorityError
-					? error
-					: new PluginAuthorityError('PLUGIN_UNAVAILABLE');
-			}
+			this.withSecretKeyringEntry(slot, (entry) => this.deleteKeyringSecretVerified(entry));
 		});
 	}
 
@@ -317,33 +326,32 @@ export class PluginPrivateState {
 		try {
 			check();
 			const slot = this.deps.store.pluginSecretSlot(pluginId, identity, ref);
-			const entry = (this.deps.entry ?? createKeyringEntry)('com.maestro.plugin-secrets', slot);
-			check();
-			if (!entry) throw new PluginAuthorityError('PLUGIN_UNAVAILABLE');
-			let value = entry.getPassword();
-			check();
-			if (typeof value !== 'string' || !/^[\x20-\x7e]{1,4096}$/.test(value))
-				throw new PluginAuthorityError('PLUGIN_DENIED');
-			secret = Buffer.from(value, 'ascii');
-			value = null;
-			let escapes = 0;
-			for (const byte of secret) if (byte === 34 || byte === 92) escapes++;
-			encoded = Buffer.alloc(secret.length + escapes + 2);
-			let offset = 0;
-			encoded[offset++] = 34;
-			for (const byte of secret) {
-				if (byte === 34 || byte === 92) encoded[offset++] = 92;
-				encoded[offset++] = byte;
-			}
-			encoded[offset] = 34;
-			check();
-			const result = encoded;
-			encoded = undefined;
-			return result;
-		} catch (error) {
-			throw error instanceof PluginAuthorityError
-				? error
-				: new PluginAuthorityError('PLUGIN_UNAVAILABLE');
+			return this.withSecretKeyringEntry(
+				slot,
+				(entry) => {
+					let value = entry.getPassword();
+					check();
+					if (typeof value !== 'string' || !/^[\x20-\x7e]{1,4096}$/.test(value))
+						throw new PluginAuthorityError('PLUGIN_DENIED');
+					secret = Buffer.from(value, 'ascii');
+					value = null;
+					let escapes = 0;
+					for (const byte of secret) if (byte === 34 || byte === 92) escapes++;
+					encoded = Buffer.alloc(secret.length + escapes + 2);
+					let offset = 0;
+					encoded[offset++] = 34;
+					for (const byte of secret) {
+						if (byte === 34 || byte === 92) encoded[offset++] = 92;
+						encoded[offset++] = byte;
+					}
+					encoded[offset] = 34;
+					check();
+					const result = encoded;
+					encoded = undefined;
+					return result;
+				},
+				check
+			);
 		} finally {
 			secret?.fill(0);
 			encoded?.fill(0);

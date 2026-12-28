@@ -7,6 +7,14 @@ which opens a group chat whose moderator follows this document, and schedules a
 Cue task (`release-finish-<chat id prefix>`, every 20 minutes) on the calling
 agent that runs `finish` until the release has shipped.
 
+**A release waits for the branch cascade.** When a cascade is running, or rc
+lacks main commits, `kickoff` opens no chat. It queues the release and triggers
+`maestro-cascade` if none is running. The cascade starts the queued release once
+every branch is in step, and drops it with a toast if it stops and nobody
+retries. `release.mjs queued` shows the waiting release, `queued --cancel`
+drops it. On 2026-12-26 v1.0.7 was kicked off while a cascade was still
+running, with 6 main commits missing from rc.
+
 The process was worked out live during the v0.17.5 / v0.18.6-RC release on
 2026-09-24. Every rule below exists because something went wrong that night or
 in an earlier release.
@@ -55,10 +63,12 @@ All from the Maestro repo root (`node scripts/release.mjs <cmd>`):
 | `preflight --scope main\|rc\|all`                     | Read-only: version, tag, draft, previous two releases per channel, checks, whether rc lacks main commits                                                                                                                                                                |
 | `draft --tag vX --show`                               | Print the draft (or published release) for a tag, with its id and URL                                                                                                                                                                                                   |
 | `draft --tag vX --title "vX \| Title" --notes-file f` | Write the notes into the draft. `--create` makes the draft if none exists. Never hand-edit an `untagged-...` URL                                                                                                                                                        |
-| `tag --branch main\|rc [--wait-min 15]`               | Refuses unless the version is untagged, exactly one draft with notes exists, rc contains main, and every check passed. Then pushes the tag, which publishes                                                                                                             |
+| `queued [--cancel]`                                   | Show, or cancel, the release that waits for the branch cascade                                                                                                                                                                                                          |
+| `tag --branch main\|rc [--wait-min 15]`               | Refuses unless the version is untagged, exactly one draft with notes exists, rc contains main, every check passed, and no cascade is running (exit `3`). Then pushes the tag, which publishes                                                                           |
 | `watch --tag vX [--max-min 20]`                       | Follows the release run, cancels duplicate runs, then runs `verify`                                                                                                                                                                                                     |
 | `verify --tag vX [--repair]`                          | One published release, prerelease flag, "latest", all 16 files by name, sizes, `latest-mac.yml` version, one Full Changelog line, tag commit                                                                                                                            |
-| `bump --branch main\|rc`                              | After a release ships: next patch version, committed and pushed without touching any working tree                                                                                                                                                                       |
+| `bump --branch main\|rc`                              | After a release ships: next patch version (rc starts the line above main once main catches up), committed and pushed without touching any working tree                                                                                                                  |
+| `jump --branch main\|rc [--dry-run]`                  | Start a new A.B line a draft asks for: moves that draft to the new tag and package.json (+ lockfile) to the new version, pushed the same way as `bump`                                                                                                                  |
 | `finish [--chat <id>] [--wait-min n]`                 | The supervisor. Done means every tag published and verified, every branch bumped past it, and a live tweet URL in a moderator message. Then it archives the chat and cancels its schedule. An idle chat with work left gets a message naming what is missing (exit `3`) |
 
 Exit codes: `0` done, `1` a check failed, `2` precondition not met (nothing
@@ -87,6 +97,32 @@ notes for vX`). It only touches `docs/releases.md`; rc does not need to merge
   are already on a pushed branch, and `release.mjs` pushes tags and bumps with
   `--no-verify`. Neither should ever wait on the full suite.
 
+## Starting a new line
+
+Normal releases move C in A.B.C. To move B (or A), the conductor writes the
+first version of the new line into the draft: its tag (`v1.2.0`) or the
+version its title leads with (`v1.2.0 | Title`). Nothing else is needed.
+
+- `preflight` reports the request as a line jump and lists the version the
+  release will ship. `tag` refuses to publish the old version while a draft
+  asks for a new line.
+- The owner runs `jump --branch <b>`. It moves the asking draft onto the new
+  tag, then commits the new version to `package.json` (and the lockfile's
+  root fields), which is what the app shows as its version. A draft still
+  holding notes for the old version stops it: fold those notes into the new
+  draft or delete it, then run `jump` again.
+- The new line follows the channel parity and starts at patch 0: main
+  `1.0.6 -> 1.2.0` or `2.0.0`, rc `1.1.5-RC -> 1.3.0-RC`. Anything else is
+  refused with the reason.
+- rc must stay on a line above main, or the updater offers RC users the
+  stable build. Once main reaches rc's line, rc's preflight asks for
+  `jump --branch rc` to the line above main, and `bump --branch rc` lands
+  there by itself. For a promotion, release both (`/maestro-release-all`) so
+  RC users are not parked on stable.
+- Moving the line does not move code. Promoting rc's features to stable is
+  still the separate rc-into-main merge with `[release-promotion]` in its
+  message, which `guard-main-not-rc` requires.
+
 ## Phase 0: Preflight (moderator)
 
 Read the snapshot in the kickoff message, or re-run `preflight`. Route any
@@ -95,6 +131,7 @@ problem to its owner before Phase 1:
 | Preflight says                 | Owner does                                                                               |
 | ------------------------------ | ---------------------------------------------------------------------------------------- |
 | tag already exists, bump first | `bump --branch <b>`, then re-run preflight                                               |
+| run `jump --branch <b>`        | `jump --branch <b>` (see "Starting a new line"), then wait for CI on the version commit  |
 | main commits are not in rc     | Merge `origin/main` into rc the usual way (`/maestro-sync-with-main`), push, wait for CI |
 | failing checks                 | See "Recovery"                                                                           |
 | no draft                       | Nothing yet: Phase 1 creates it                                                          |
@@ -299,8 +336,12 @@ Start only after every release in scope verifies.
 3. Discord: `--preview` first, then post one message to #announcements with
    `--everyone`. Report the message ID. CI no longer posts releases to Discord,
    so this is the only announcement.
-4. Email: build the template, send the draft to `pedram@runmaestro.ai`, confirm
-   every link returns 200, then broadcast. Report the broadcast ID and the
+4. Email: run `node scripts/email-templates/must-include.cjs` (in RunMaestro.ai) <!-- doc-refs-ignore -->
+   first. It lists the subjects queued for the next email, and each one goes into
+   the copy with the emphasis its ask calls for: `--send` refuses an email that
+   misses one, and an RC-only email leaves the queue for the next full-list one.
+   `/maestro-email-topic` adds to that queue. Then build the template, send the
+   draft to `pedram@runmaestro.ai`, confirm every link returns 200, and broadcast. Report the broadcast ID and the
    recipient count.
    **Every email carries one blog spotlight**, placed after the release
    content: a short line telling readers the blog has techniques for getting
@@ -328,9 +369,14 @@ Start only after every release in scope verifies.
    2048px JPEG, `release-<versions>-<subject>-share.jpg`.
 7. **X: the last announcement out.** One post as @RunMaestroAI with the share
    JPEG: `node scripts/x-post.mjs --text-file <f> --image <share.jpg>`, with
-   `--dry-run` first. At most 280 weighted characters (a URL counts 23). Name each
-   version, lead with the step 2 top scorer in user words, and link the
-   release page (both pages for `all`, if they fit). The notes style rules apply: one emoji per item, no
+   `--dry-run` first. The text file holds the post, a line of exactly `---`,
+   then the follow-up: one short line plus the release page URL (both pages for
+   `all`, if they fit). Each part is at most 280 weighted characters (a URL
+   counts 23). The post carries no URL and must make sense alone: name each
+   version and lead with the step 2 top scorer in user words. The script posts
+   the first part and queues the second, and the RunMaestro.ai Cue command
+   `x-followups` sends it as a reply 30 minutes later. Do not wait for that reply
+   or post it by hand. The notes style rules apply: one emoji per item, no
    em or en dashes, and no line from the previous release post (read the last <!-- doc-refs-ignore -->
    `scripts/announce-drafts/*-x.md`). Report the tweet URL.
 8. Commit the template, the Discord draft, the art, and the X text
@@ -373,6 +419,7 @@ One message to the conductor, ending with a BLUF. The tweet URL in it is what
 | Each bump                     | New tip SHA, CI status           |
 | Discord                       | Message ID                       |
 | Email                         | Broadcast ID, recipients         |
+| Queued email subjects         | Ids covered, or "queue empty"    |
 | Blog spotlight                | Post slug, or "none left"        |
 | Resend contacts               | Count (warn at 4,500)            |
 | Release art                   | Share JPEG path, Artlist session |
@@ -382,14 +429,15 @@ One message to the conductor, ending with a BLUF. The tweet URL in it is what
 
 ## Recovery
 
-| Symptom                                             | Response                                                                                                                             |
-| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| A check failed in a test unrelated to the release   | Re-run the failed jobs once (`gh run rerun <id> --failed`). A second failure stops the release: report the test name and error       |
-| A check failed in something the release changed     | Stop. The branch owner fixes it on main (merged into rc for rc), then `tag` again                                                    |
-| A platform build failed                             | The draft stays unpublished with the files that built. Re-run the failed build job; the publish step attaches the rest and publishes |
-| Empty public release, curated draft holds the files | `verify --tag vX --repair`                                                                                                           |
-| Two release runs for one tag                        | `watch` cancels the twin; nothing to do                                                                                              |
-| An agent's turn hit the 30-minute limit             | Ask it to check state first (`preflight`, `watch`, `verify` are all safe to repeat) and not redo work that landed                    |
-| Resend refuses the broadcast                        | Stop. Report the error; the broadcast stays a draft and can be sent later without rebuilding                                         |
-| Artlist hangs or every Interceptor verb goes stale  | Retry once in a fresh `INTERCEPTOR_GROUP`. A second failure: post nothing to X, report the session URL. The conductor decides        |
-| `x-post.mjs` refuses (wrong account, no compose)    | Nothing was posted. Report the error; the post can go out later from the committed text and the share JPEG                           |
+| Symptom                                                                     | Response                                                                                                                                                                                                                                                        |
+| --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A check failed in a test unrelated to the release                           | Re-run the failed jobs once (`gh run rerun <id> --failed`). A second failure stops the release: report the test name and error                                                                                                                                  |
+| A check failed in something the release changed                             | Stop. The branch owner fixes it on main (merged into rc for rc), then `tag` again                                                                                                                                                                               |
+| A platform build failed                                                     | The draft stays unpublished with the files that built. Re-run the failed build job; the publish step attaches the rest and publishes                                                                                                                            |
+| Empty public release, curated draft holds the files                         | `verify --tag vX --repair`                                                                                                                                                                                                                                      |
+| Two release runs for one tag                                                | `watch` cancels the twin; nothing to do                                                                                                                                                                                                                         |
+| An agent's turn hit the 30-minute limit                                     | Ask it to check state first (`preflight`, `watch`, `verify` are all safe to repeat) and not redo work that landed                                                                                                                                               |
+| Resend refuses the broadcast                                                | Stop. Report the error; the broadcast stays a draft and can be sent later without rebuilding                                                                                                                                                                    |
+| Artlist hangs or every Interceptor verb goes stale                          | Retry once in a fresh `INTERCEPTOR_GROUP`. A second failure: post nothing to X, report the session URL. The conductor decides                                                                                                                                   |
+| `x-post.mjs` refuses (wrong account, no compose, link above the `---` line) | Nothing was posted. For a link, move it below `---` and run it again. Otherwise report the error; the post can go out later from the committed text and the share JPEG                                                                                          |
+| `x-post.mjs` exits with an error after the post went up                     | Do not run it again. Find the post on https://x.com/RunMaestroAI, then run `node scripts/x-followup.mjs list` in RunMaestro.ai to see whether its link is queued. If it is not: `node scripts/x-followup.mjs add --key <name> --post <url> --text-file <draft>` |

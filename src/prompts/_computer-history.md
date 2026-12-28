@@ -26,6 +26,7 @@ maestro-cli computer-history query --since 1h --grep "invoice" --json
 maestro-cli computer-history query --since 30m --app slack --kind text
 maestro-cli computer-history query --since 2h --kind snapshot --limit 5 --json
 maestro-cli computer-history apps --since 1d             # foreground time and event counts per app
+maestro-cli computer-history apps --since 2h --by-window # the same, per 15-minute window
 maestro-cli computer-history list --since 2h             # the 15-minute segments in range
 ```
 

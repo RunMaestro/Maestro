@@ -34,6 +34,7 @@ vi.mock('../../../cli/services/maestro-client', async () => {
 		withMaestroClient: vi.fn(),
 		UnsupportedCommandError: actual.UnsupportedCommandError,
 		CommandTimeoutError: actual.CommandTimeoutError,
+		CommandRefusedError: actual.CommandRefusedError,
 	};
 });
 
@@ -45,6 +46,7 @@ import {
 	withMaestroClient,
 	UnsupportedCommandError,
 	CommandTimeoutError,
+	CommandRefusedError,
 } from '../../../cli/services/maestro-client';
 
 /** Stands in for a real `process.exit`, which never returns to its caller. */
@@ -82,11 +84,11 @@ function mockDesktopFailure(error: Error) {
 	vi.mocked(withMaestroClient).mockRejectedValue(error);
 }
 
-/** Parse the JSONL lines written to stdout. */
+/** Parse the physical JSONL lines written to stdout. */
 function jsonLines(spy: MockInstance): Array<Record<string, unknown>> {
 	return spy.mock.calls
-		.map((call) => String(call[0]))
-		.filter((line) => line.trim().startsWith('{'))
+		.flatMap((call) => String(call[0]).split('\n'))
+		.filter((line) => line.trim().length > 0)
 		.map((line) => JSON.parse(line));
 }
 
@@ -145,6 +147,43 @@ describe('goal-run --visible', () => {
 		await goalRun('agent-123', 'keep going', { visible: true });
 
 		expect(sendCommand.mock.calls[0][0]).toMatchObject({ maxIterations: null });
+	});
+
+	it('forwards --persist as hours so the desktop run persists for that window', async () => {
+		const sendCommand = mockDesktop({ success: true, tabId: 'tab-9' });
+
+		await goalRun('agent-123', 'keep going', { visible: true, persist: '3d' });
+
+		expect(sendCommand.mock.calls[0][0]).toMatchObject({ persistHours: 72 });
+		const output = consoleSpy.mock.calls.map((c) => String(c[0])).join('\n');
+		expect(output).toContain('Persistence: 3 days (no iteration cap)');
+	});
+
+	it('accepts a sub-day --persist window', async () => {
+		const sendCommand = mockDesktop({ success: true, tabId: 'tab-9' });
+
+		await goalRun('agent-123', 'keep going', { visible: true, persist: '12h' });
+
+		expect(sendCommand.mock.calls[0][0]).toMatchObject({ persistHours: 12 });
+	});
+
+	it('refuses a --persist window off the ladder and with --max-iterations, before contacting the desktop', async () => {
+		const sendCommand = mockDesktop({ success: true });
+		// The code of the first error each refusal prints. A real process.exit ends
+		// there; this stub returns into goalRun's catch, which prints a second one.
+		const refusalCode = async (options: Partial<Parameters<typeof goalRun>[2]>) => {
+			consoleSpy.mockClear();
+			await expectExit(goalRun('agent-123', 'ship it', { visible: true, json: true, ...options }));
+			return jsonLines(consoleSpy).find((e) => e.type === 'error')?.code;
+		};
+
+		expect(await refusalCode({ persist: '8d' })).toBe('INVALID_PERSIST_WINDOW');
+		expect(await refusalCode({ persist: '5h' })).toBe('INVALID_PERSIST_WINDOW');
+		expect(await refusalCode({ persist: '3' })).toBe('INVALID_PERSIST_WINDOW');
+		expect(await refusalCode({ persist: '2d', maxIterations: '5' })).toBe(
+			'PERSIST_WITH_MAX_ITERATIONS'
+		);
+		expect(sendCommand).not.toHaveBeenCalled();
 	});
 
 	it('returns stable identifiers and a deep link with --json', async () => {
@@ -213,6 +252,17 @@ describe('goal-run --visible', () => {
 
 		expect(jsonLines(consoleSpy).find((e) => e.type === 'error')).toMatchObject({
 			code: 'LAUNCH_TIMEOUT',
+		});
+	});
+
+	it('reports a refused launch as rejected, not as an unreachable app', async () => {
+		mockDesktopFailure(new CommandRefusedError('Missing goal'));
+
+		await expectExit(goalRun('agent-123', 'ship it', { visible: true, json: true }));
+
+		expect(jsonLines(consoleSpy).find((e) => e.type === 'error')).toMatchObject({
+			code: 'VISIBLE_LAUNCH_REJECTED',
+			message: 'Missing goal',
 		});
 	});
 
@@ -308,5 +358,38 @@ describe('goal-run --visible', () => {
 		await goalRun('agent-123', 'ship it', { json: true }).catch(() => {});
 
 		expect(sendCommand).not.toHaveBeenCalled();
+	});
+
+	it('reports CALLER_RUN_UNAVAILABLE with stderr hint on --visible --json when caller proof is gone', async () => {
+		const { CALLER_RUN_UNAVAILABLE_CODE, CALLER_RUN_UNAVAILABLE_HINT, CallerRunUnavailableError } =
+			await import('../../../cli/services/caller-run-unavailable');
+		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		vi.mocked(withMaestroClient).mockRejectedValue(new CallerRunUnavailableError());
+
+		await expectExit(goalRun('agent-123', 'ship it', { visible: true, json: true }));
+
+		const errorEvent = jsonLines(consoleSpy).find((e) => e.code === CALLER_RUN_UNAVAILABLE_CODE);
+		expect(errorEvent).toEqual({
+			type: 'error',
+			timestamp: expect.any(Number),
+			code: CALLER_RUN_UNAVAILABLE_CODE,
+			message: 'CallerRunUnavailable',
+		});
+		expect(errorSpy).toHaveBeenCalledWith(CALLER_RUN_UNAVAILABLE_HINT);
+	});
+
+	it('prints the error line before the stderr hint in --visible text mode when caller proof is gone', async () => {
+		const { CALLER_RUN_UNAVAILABLE_HINT, CallerRunUnavailableError } =
+			await import('../../../cli/services/caller-run-unavailable');
+		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		vi.mocked(withMaestroClient).mockRejectedValue(new CallerRunUnavailableError());
+
+		await expectExit(goalRun('agent-123', 'ship it', { visible: true, json: false }));
+
+		const lines = errorSpy.mock.calls.map((call) => String(call[0]));
+		const errorIdx = lines.findIndex((line) => line.includes('CallerRunUnavailable'));
+		const hintIdx = lines.indexOf(CALLER_RUN_UNAVAILABLE_HINT);
+		expect(errorIdx).toBeGreaterThanOrEqual(0);
+		expect(hintIdx).toBe(errorIdx + 1);
 	});
 });

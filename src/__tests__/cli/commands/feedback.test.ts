@@ -5,7 +5,8 @@
  * validation, and exit codes.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -63,18 +64,9 @@ const baseSubmit = {
 };
 
 describe('feedback commands', () => {
-	let exitSpy: MockInstance;
-	let logSpy: MockInstance;
-	let errorSpy: MockInstance;
 	let tmpDir: string;
 
-	beforeEach(() => {
-		vi.clearAllMocks();
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('__exit__');
-		});
+	const spies = useCliProcessSpies({ exitBehavior: '__exit__' }, () => {
 		tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-feedback-cli-'));
 	});
 
@@ -88,7 +80,7 @@ describe('feedback commands', () => {
 			await feedbackAuth({});
 			expect(sent[0].payload.type).toBe('feedback_check_auth');
 			expect(sent[0].responseType).toBe('feedback_check_auth_result');
-			expect(exitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('exits non-zero when gh is not ready, so a script can gate on it', async () => {
@@ -96,7 +88,7 @@ describe('feedback commands', () => {
 				feedback_check_auth: { success: true, authenticated: false, message: 'not logged in' },
 			});
 			await expect(feedbackAuth({})).rejects.toThrow('__exit__');
-			expect(exitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
 		});
 
 		it('prints the exact login command when gh is not signed in', async () => {
@@ -110,7 +102,7 @@ describe('feedback commands', () => {
 				},
 			});
 			await expect(feedbackAuth({})).rejects.toThrow('__exit__');
-			const out = logSpy.mock.calls.map((c) => String(c[0])).join('\n');
+			const out = spies.consoleSpy.mock.calls.map((c) => String(c[0])).join('\n');
 			expect(out).toContain('not signed in');
 			expect(out).toContain('gh auth login --web');
 			expect(out).toContain('maestro-cli feedback login');
@@ -129,7 +121,7 @@ describe('feedback commands', () => {
 				},
 			});
 			await expect(feedbackAuth({})).rejects.toThrow('__exit__');
-			const out = logSpy.mock.calls.map((c) => String(c[0])).join('\n');
+			const out = spies.consoleSpy.mock.calls.map((c) => String(c[0])).join('\n');
 			expect(out).toContain('signed in as octocat @ github.com');
 			expect(out).toContain('restricts third-party apps');
 			expect(out).toContain('gh auth login --web');
@@ -147,7 +139,7 @@ describe('feedback commands', () => {
 				},
 			});
 			await expect(feedbackAuth({ json: true })).rejects.toThrow('__exit__');
-			const json = JSON.parse(String(logSpy.mock.calls.at(-1)?.[0]));
+			const json = JSON.parse(String(spies.consoleSpy.mock.calls.at(-1)?.[0]));
 			expect(json).toMatchObject({
 				reason: 'no-repo-access',
 				needsGhLogin: false,
@@ -166,7 +158,7 @@ describe('feedback commands', () => {
 				new UnsupportedCommandError('feedback_check_auth')
 			);
 			await expect(feedbackAuth({})).rejects.toThrow('__exit__');
-			expect(exitSpy).toHaveBeenCalledWith(ExitCode.Unsupported);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(ExitCode.Unsupported);
 		});
 	});
 
@@ -190,7 +182,7 @@ describe('feedback commands', () => {
 			await feedbackAccounts({ json: true });
 			expect(sent[0].payload).toEqual({ type: 'feedback_accounts' });
 			expect(sent[0].responseType).toBe('feedback_accounts_result');
-			const out = JSON.parse(logSpy.mock.calls[0][0] as string);
+			const out = spies.getJsonOutput();
 			expect(out.pickKey).toBe(ready.key);
 		});
 
@@ -208,12 +200,12 @@ describe('feedback commands', () => {
 				feedback_accounts: { success: true, accounts: [missing], lastWorkingKey: null },
 			});
 			await expect(feedbackAccounts({})).rejects.toThrow('__exit__');
-			expect(exitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
 		});
 
 		it('rejects --use together with --clear', async () => {
 			await expect(feedbackAccounts({ use: 'x', clear: true })).rejects.toThrow('__exit__');
-			expect(exitSpy).toHaveBeenCalledWith(ExitCode.InvalidUsage);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(ExitCode.InvalidUsage);
 		});
 	});
 
@@ -258,7 +250,7 @@ describe('feedback commands', () => {
 			expect(
 				sent.filter((s) => s.payload.type === 'feedback_check_auth').every((s) => s.payload.fresh)
 			).toBe(true);
-			expect(exitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('keeps --json stdout clean by sending gh output to stderr, and fails when still signed out', async () => {
@@ -271,9 +263,9 @@ describe('feedback commands', () => {
 			await expect(feedbackLogin({ json: true })).rejects.toThrow('__exit__');
 
 			expect(spawnState.calls[0][1]).toBe(true);
-			const out = JSON.parse(String(logSpy.mock.calls[0][0]));
+			const out = spies.getJsonOutput();
 			expect(out).toMatchObject({ success: false, exitCode: 1, authenticated: false });
-			expect(exitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
 		});
 
 		it('refuses when gh is not installed', async () => {
@@ -296,13 +288,13 @@ describe('feedback commands', () => {
 			const sent = mockBridge({ feedback_search: { success: true, issues } });
 			await feedbackSearch('tabs vanish', { json: true });
 			expect(sent[0].payload).toMatchObject({ type: 'feedback_search', query: 'tabs vanish' });
-			expect(JSON.parse(logSpy.mock.calls[0][0])).toEqual({ success: true, issues });
+			expect(spies.getJsonOutput()).toEqual({ success: true, issues });
 		});
 
 		it('rejects an empty query before connecting', async () => {
 			const sent = mockBridge({});
 			await expect(feedbackSearch('  ', {})).rejects.toThrow('__exit__');
-			expect(exitSpy).toHaveBeenCalledWith(ExitCode.InvalidUsage);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(ExitCode.InvalidUsage);
 			expect(sent).toHaveLength(0);
 		});
 	});
@@ -317,7 +309,7 @@ describe('feedback commands', () => {
 			});
 			await expect(feedbackSubmit({ ...baseSubmit, json: true })).rejects.toThrow('__exit__');
 			expect(sent.map((s) => s.payload.type)).toEqual(['feedback_search']);
-			expect(JSON.parse(logSpy.mock.calls[0][0])).toMatchObject({
+			expect(spies.getJsonOutput()).toMatchObject({
 				success: false,
 				error: 'possible_duplicates',
 			});
@@ -357,7 +349,7 @@ describe('feedback commands', () => {
 				},
 			});
 			await feedbackSubmit({ ...baseSubmit, force: true });
-			const out = logSpy.mock.calls.map((c) => String(c[0])).join('\n');
+			const out = spies.consoleSpy.mock.calls.map((c) => String(c[0])).join('\n');
 			expect(out).toContain('Feedback filed: https://github.com/x/1');
 			expect(out).toContain('Warning: Screenshot "shot.png" could not be uploaded.');
 		});
@@ -371,7 +363,7 @@ describe('feedback commands', () => {
 				},
 			});
 			await feedbackSubmit({ ...baseSubmit, force: true, json: true });
-			expect(JSON.parse(String(logSpy.mock.calls[0][0]))).toEqual({
+			expect(spies.getJsonOutput()).toEqual({
 				success: true,
 				issueUrl: 'https://github.com/x/1',
 				warnings: ['The support package could not be built.'],
@@ -381,14 +373,14 @@ describe('feedback commands', () => {
 		it('rejects an unknown category before connecting', async () => {
 			const sent = mockBridge({});
 			await expect(feedbackSubmit({ ...baseSubmit, category: 'rant' })).rejects.toThrow('__exit__');
-			expect(exitSpy).toHaveBeenCalledWith(ExitCode.InvalidUsage);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(ExitCode.InvalidUsage);
 			expect(sent).toHaveLength(0);
 		});
 
 		it('reports the app-side failure and exits non-zero', async () => {
 			mockBridge({ feedback_submit: { success: false, error: 'gh exploded' } });
 			await expect(feedbackSubmit({ ...baseSubmit, force: true })).rejects.toThrow('__exit__');
-			expect(exitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
 		});
 
 		it('prints every warning when filing fails in text mode', async () => {
@@ -403,7 +395,7 @@ describe('feedback commands', () => {
 				},
 			});
 			await expect(feedbackSubmit({ ...baseSubmit, force: true })).rejects.toThrow('__exit__');
-			const err = errorSpy.mock.calls.map((c) => String(c[0])).join('\n');
+			const err = spies.consoleErrorSpy.mock.calls.map((c) => String(c[0])).join('\n');
 			expect(err).toContain('Error: gh exploded');
 			expect(err).toContain('Warning: Screenshot "shot.png" could not be uploaded.');
 			expect(err).toContain('Warning: The support package could not be built.');
@@ -420,7 +412,7 @@ describe('feedback commands', () => {
 			await expect(feedbackSubmit({ ...baseSubmit, force: true, json: true })).rejects.toThrow(
 				'__exit__'
 			);
-			expect(JSON.parse(String(logSpy.mock.calls[0][0]))).toEqual({
+			expect(spies.getJsonOutput()).toEqual({
 				success: false,
 				error: 'gh exploded',
 				warnings: ['Screenshot "shot.png" could not be uploaded.'],
@@ -442,7 +434,7 @@ describe('feedback commands', () => {
 		it('rejects a non-number', async () => {
 			mockBridge({});
 			await expect(feedbackSubscribe('abc', {})).rejects.toThrow('__exit__');
-			expect(exitSpy).toHaveBeenCalledWith(ExitCode.InvalidUsage);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(ExitCode.InvalidUsage);
 		});
 	});
 

@@ -19,6 +19,7 @@ import { flashCopiedToClipboard } from '../utils/flashCopiedToClipboard';
 import { safeClipboardWrite } from '../utils/clipboard';
 import { logger } from '../utils/logger';
 import { createDebugPackage } from '../services/debugPackage';
+import { Checkbox } from './ui/Checkbox';
 
 interface DebugPackageModalProps {
 	theme: Theme;
@@ -322,20 +323,11 @@ export function DebugPackageModal({ theme, isOpen, onClose }: DebugPackageModalP
 									}}
 								>
 									<div className="flex items-center gap-3">
-										<div
-											className="w-5 h-5 rounded border flex items-center justify-center transition-colors"
-											style={{
-												borderColor: category.included ? theme.colors.accent : theme.colors.border,
-												backgroundColor: category.included ? theme.colors.accent : 'transparent',
-											}}
-										>
-											{category.included && (
-												<Check
-													className="w-3 h-3"
-													style={{ color: theme.colors.accentForeground }}
-												/>
-											)}
-										</div>
+										<Checkbox
+											theme={theme}
+											checked={category.included}
+											onChange={() => toggleCategory(category.id)}
+										/>
 										<span className="text-sm" style={{ color: theme.colors.textMain }}>
 											{category.name}
 										</span>
@@ -343,12 +335,6 @@ export function DebugPackageModal({ theme, isOpen, onClose }: DebugPackageModalP
 									<span className="text-xs" style={{ color: theme.colors.textDim }}>
 										{category.sizeEstimate}
 									</span>
-									<input
-										type="checkbox"
-										checked={category.included}
-										onChange={() => toggleCategory(category.id)}
-										className="sr-only"
-									/>
 								</label>
 							))}
 						</div>

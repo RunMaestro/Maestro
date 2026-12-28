@@ -74,6 +74,56 @@ export interface MatchRange {
 	to: number;
 }
 
+export interface ScanTextMatchesOptions {
+	/** Exact case match when true; case-insensitive by default. */
+	caseSensitive?: boolean;
+	/** Treat `query` as a regex source when true. Invalid patterns yield no matches. */
+	regex?: boolean;
+}
+
+/**
+ * Scan `content` for every non-overlapping match of `query` (literal or regex,
+ * skipping zero-length regex matches so loops can never stall) and map each
+ * `(startOffset, length)` pair through `mapHit`.
+ */
+export function scanTextMatches<T>(
+	content: string,
+	query: string,
+	options: ScanTextMatchesOptions,
+	mapHit: (start: number, length: number) => T
+): T[] {
+	if (!query) return [];
+
+	const hits: T[] = [];
+	if (options.regex) {
+		const { regex } = compileSearchRegex(query, {
+			regex: true,
+			caseSensitive: options.caseSensitive,
+		});
+		if (!regex) return [];
+		let match: RegExpExecArray | null;
+		while ((match = regex.exec(content)) !== null) {
+			if (match[0].length === 0) {
+				regex.lastIndex++;
+				continue;
+			}
+			hits.push(mapHit(match.index, match[0].length));
+		}
+		return hits;
+	}
+
+	const needle = options.caseSensitive ? query : query.toLowerCase();
+	const haystack = options.caseSensitive ? content : content.toLowerCase();
+	let from = 0;
+	while (from <= haystack.length) {
+		const idx = haystack.indexOf(needle, from);
+		if (idx === -1) break;
+		hits.push(mapHit(idx, query.length));
+		from = idx + Math.max(1, needle.length);
+	}
+	return hits;
+}
+
 /**
  * Every match of `pattern` (a ready-to-compile regex source, as the search
  * hook builds it) in `content`, case-insensitive like the rest of the bar.

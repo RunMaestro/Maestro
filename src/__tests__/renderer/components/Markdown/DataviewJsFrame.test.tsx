@@ -26,6 +26,10 @@ import {
 import { PANEL_THEME_CHANNEL } from '../../../../shared/plugins/panel-theme';
 import { DATAVIEW_REFRESH_DEBOUNCE_MS } from '../../../../renderer/hooks/file/useLiveDataviewResult';
 import { resetDataviewJsGuestSlotsForTests } from '../../../../renderer/services/dataviewJsGuestSlots';
+import { clearDataviewBlockRenders } from '../../../../renderer/services/dataviewBlockRenders';
+import { clearCachedResources } from '../../../../renderer/hooks/utils/useCachedResource';
+import { DataviewBackgroundHost } from '../../../../renderer/components/Markdown/components/DataviewBackgroundHost';
+import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 import { openUrl } from '../../../../renderer/utils/openUrl';
 import { toggleDataviewResultTask } from '../../../../renderer/services/dataviewTaskToggle';
 import { mockTheme } from '../../../helpers/mockTheme';
@@ -144,7 +148,7 @@ function lastRun(guest: FakeGuest) {
 /** Let resolved IPC promises and their reply hops settle. */
 async function flush() {
 	await act(async () => {
-		for (let i = 0; i < 5; i++) await Promise.resolve();
+		for (let i = 0; i < 20; i++) await Promise.resolve();
 	});
 }
 
@@ -170,6 +174,8 @@ beforeEach(() => {
 	observers.length = 0;
 	vi.stubGlobal('IntersectionObserver', ControlledIntersectionObserver);
 	resetDataviewJsGuestSlotsForTests();
+	clearCachedResources();
+	clearDataviewBlockRenders();
 });
 
 afterEach(() => {
@@ -251,6 +257,12 @@ describe('DataviewJsFrame: runs', () => {
 		});
 		expect(run.runId).toMatch(/^[\w.:-]+$/);
 		expect(run.blockId).toMatch(/^[\w.:-]+$/);
+	});
+
+	it('keeps the display the guest needs to fill its frame', async () => {
+		// Under `block`, Chromium leaves the guest's viewport at 150px and cuts off taller output.
+		const { guest } = await startFrame();
+		expect(guest.style.display).toBe('flex');
 	});
 
 	it('sizes the frame to the reported height, clamped, and drops the placeholder', async () => {
@@ -620,5 +632,234 @@ describe('DataviewJsFrame: the bridge', () => {
 		guestSays(guest, { type: 'toggle.task', path: 'Notes/Note.md', line: 2, text: 'x' });
 		await flush();
 		expect(runs(guest)).toHaveLength(2);
+	});
+});
+
+describe('DataviewJsFrame: the output a note keeps', () => {
+	const CACHED = {
+		root: ROOT,
+		sshRemoteId: null,
+		path: 'Notes/Note.md',
+		html: '<p>kept output</p>',
+		height: 90,
+	};
+	const CODE = 'dv.paragraph(1)';
+	const doc = scope({ contentHash: 'hash-1' });
+	const block = () => <DataviewJsFrame code={CODE} theme={mockTheme} doc={doc} />;
+	const paints = (guest: FakeGuest) =>
+		sentToGuest(guest).filter((message) => message.type === 'paint') as Array<{
+			runId: string;
+			blockId: string;
+			html: string;
+		}>;
+
+	/** The window's background host, and the guest that runs the one job it has. */
+	function renderHost() {
+		const host = render(<DataviewBackgroundHost theme={mockTheme} />);
+		return {
+			job: async () => {
+				const guest = await mountedGuest(host.container);
+				domReady(guest);
+				return { guest, run: lastRun(guest) };
+			},
+			idle: () => host.container.querySelector('webview') === null,
+		};
+	}
+
+	async function paintedBlock() {
+		const view = render(block());
+		await flush();
+		setNear(true);
+		const guest = await mountedGuest(view.container);
+		domReady(guest);
+		await flush();
+		return { view, guest };
+	}
+
+	beforeEach(() => {
+		useSettingsStore.setState({ dataviewJsEnabled: true });
+		vi.mocked(window.maestro.dataview.jsSnapshot).mockResolvedValue(snapshotResponse());
+		vi.mocked(window.maestro.dataview.renderCacheCheck).mockResolvedValue(1);
+		vi.mocked(window.maestro.dataview.renderCacheGet).mockResolvedValue({
+			value: CACHED,
+			renderedAt: 1000,
+		});
+	});
+
+	afterEach(() => {
+		useSettingsStore.setState({ dataviewJsEnabled: false });
+	});
+
+	it('paints the output kept for this content of the note, with no snapshot and no run', async () => {
+		const { guest } = await paintedBlock();
+
+		expect(window.maestro.dataview.renderCacheGet).toHaveBeenCalledWith({
+			filePath: NOTE,
+			agentId: 'agent-1',
+			contentHash: 'hash-1',
+			kind: 'dataviewjs',
+			source: CODE,
+		});
+		expect(window.maestro.dataview.jsSnapshot).not.toHaveBeenCalled();
+		expect(guest.getAttribute('partition')).toBe(dataviewGuestPartition(ROOT, null));
+		expect(runs(guest)).toHaveLength(0);
+		expect(paints(guest)).toEqual([expect.objectContaining({ html: '<p>kept output</p>' })]);
+
+		// The paint's own render.done is not kept again.
+		guestSays(guest, { ...done(paints(guest)[0], 90), html: '<p>kept output</p>' });
+		await flush();
+		expect(window.maestro.dataview.renderCachePut).not.toHaveBeenCalled();
+	});
+
+	it('finishes a run after its block left the screen, keeps it, and paints it on the way back', async () => {
+		vi.mocked(window.maestro.dataview.renderCacheGet).mockResolvedValue(null);
+		const host = renderHost();
+		const first = render(block());
+		await flush();
+		// The block itself mounts no guest while it waits.
+		setNear(true);
+		expect(first.container.querySelector('webview')).toBeNull();
+		first.unmount();
+
+		const { guest, run } = await host.job();
+		guestSays(guest, indexReady(run));
+		guestSays(guest, { ...done(run, 140), html: '<p>fresh</p>' });
+		await flush();
+		expect(host.idle()).toBe(true);
+		expect(window.maestro.dataview.renderCachePut).toHaveBeenCalledWith({
+			filePath: NOTE,
+			agentId: 'agent-1',
+			contentHash: 'hash-1',
+			kind: 'dataviewjs',
+			source: CODE,
+			root: ROOT,
+			revision: 1,
+			value: {
+				root: ROOT,
+				sshRemoteId: null,
+				path: 'Notes/Note.md',
+				html: '<p>fresh</p>',
+				height: 140,
+			},
+		});
+
+		const back = await paintedBlock();
+		expect(paints(back.guest)).toEqual([expect.objectContaining({ html: '<p>fresh</p>' })]);
+		expect(host.idle()).toBe(true);
+		expect(window.maestro.dataview.jsSnapshot).toHaveBeenCalledTimes(1);
+	});
+
+	it('joins the run in progress when the note comes back before it ends', async () => {
+		vi.mocked(window.maestro.dataview.renderCacheGet).mockResolvedValue(null);
+		const host = renderHost();
+		render(block()).unmount();
+		const { guest, run } = await host.job();
+		const back = render(block());
+		await flush();
+		guestSays(guest, { ...done(run), html: '<p>joined</p>' });
+		await flush();
+		setNear(true);
+		const painted = await mountedGuest(back.container);
+		domReady(painted);
+		expect(paints(painted)[0].html).toBe('<p>joined</p>');
+		expect(window.maestro.dataview.jsSnapshot).toHaveBeenCalledTimes(1);
+	});
+
+	it('shows what stopped a background run, and Run again starts another', async () => {
+		vi.mocked(window.maestro.dataview.renderCacheGet).mockResolvedValue(null);
+		const host = renderHost();
+		render(block());
+		await flush();
+		const { guest } = await host.job();
+		act(() => {
+			guest.dispatchEvent(new Event('render-process-gone'));
+		});
+		await flush();
+		expect(screen.getByText(/the sandbox stopped unexpectedly/)).toBeTruthy();
+		expect(host.idle()).toBe(true);
+
+		fireEvent.click(screen.getByRole('button', { name: 'Run again' }));
+		await flush();
+		expect(host.idle()).toBe(false);
+	});
+
+	it('runs in the background after a change to the vault, and paints the new output', async () => {
+		let emit: (event: DataviewChangeEvent) => void = () => {};
+		vi.mocked(window.maestro.dataview.onChanged).mockImplementation((handler) => {
+			emit = handler;
+			return () => {};
+		});
+		const host = renderHost();
+		const { guest } = await paintedBlock();
+		vi.useFakeTimers();
+		vi.mocked(window.maestro.dataview.jsSnapshot).mockResolvedValue(snapshotResponse(2));
+		act(() =>
+			emit({ root: ROOT, sshRemoteId: null, revision: 2, changedPaths: ['Notes/Other.md'] })
+		);
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(DATAVIEW_REFRESH_DEBOUNCE_MS + 10);
+		});
+
+		vi.useRealTimers();
+		const job = await host.job();
+		guestSays(job.guest, { ...done(job.run), html: '<p>after</p>' });
+		await flush();
+		expect(paints(guest).map(({ html }) => html)).toEqual(['<p>kept output</p>', '<p>after</p>']);
+		expect(runs(guest)).toHaveLength(0);
+	});
+
+	it('runs the script itself once a control of the painted output is clicked', async () => {
+		const { view, guest } = await paintedBlock();
+		guestSays(guest, { type: 'run.live' });
+		await flush();
+		expect(window.maestro.dataview.jsSnapshot).toHaveBeenCalledTimes(1);
+		const live = await mountedGuest(view.container);
+		if (live !== guest) domReady(live);
+		expect(runs(live)).toHaveLength(1);
+
+		// What it renders is the note's output now.
+		guestSays(live, { ...done(lastRun(live)), html: '<p>live</p>' });
+		await flush();
+		expect(window.maestro.dataview.renderCachePut).toHaveBeenCalledWith(
+			expect.objectContaining({ value: expect.objectContaining({ html: '<p>live</p>' }) })
+		);
+		expect(runs(live)).toHaveLength(1);
+	});
+
+	it('runs output that carries no HTML in the block, once per view', async () => {
+		vi.mocked(window.maestro.dataview.renderCacheGet).mockResolvedValue(null);
+		const host = renderHost();
+		const views = [render(block()), render(block())];
+		await flush();
+		const { guest, run } = await host.job();
+		guestSays(guest, done(run));
+		await flush();
+		setNear(true);
+		const guests = [await mountedGuest(views[0].container), await mountedGuest(views[1].container)];
+		// Each view draws for itself; the output one of them reports does not start the other again.
+		for (const own of guests) {
+			domReady(own);
+			guestSays(own, done(lastRun(own)));
+			await flush();
+		}
+		expect(guests.map((own) => runs(own).length)).toEqual([1, 1]);
+		expect(host.idle()).toBe(true);
+	});
+
+	it('routes a task ticked in painted output against the cached root', async () => {
+		const { guest } = await paintedBlock();
+		guestSays(guest, { type: 'toggle.task', path: 'Notes/Other.md', line: 4, text: 'ship it' });
+		await flush();
+		expect(toggleDataviewResultTask).toHaveBeenCalledWith(
+			doc.toggleOwnTask,
+			expect.objectContaining({ root: ROOT, sshRemoteId: null, path: 'Notes/Note.md' }),
+			{ path: 'Notes/Other.md', line: 4, text: 'ship it' }
+		);
+
+		// Nothing was written: the kept output goes back on screen.
+		vi.mocked(toggleDataviewResultTask).mockResolvedValueOnce(false);
+		guestSays(guest, { type: 'toggle.task', path: 'Notes/Other.md', line: 4, text: 'ship it' });
+		await flush();
+		expect(paints(guest)).toHaveLength(2);
 	});
 });

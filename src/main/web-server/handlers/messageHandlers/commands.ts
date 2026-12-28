@@ -6,17 +6,29 @@
  */
 
 import { logger } from '../../../utils/logger';
+import { captureException } from '../../../utils/sentry';
 import { readBackgroundField } from '../../../../shared/focusPlacement';
 import { getDispatchCallbackRegistry } from '../../../dispatch-callbacks';
 import {
 	armDispatchCallback,
-	readAutoRunCallbackRequest,
+	dispatchCallbackAckFields,
+	hasNotifyOnComplete,
 	wantsDispatchCallback,
 } from './dispatchCallbacks';
 import { noteDispatchDelegation } from './agentDelegation';
-import { LOG_CONTEXT } from './shared';
+import {
+	getSessionMetadata,
+	hostRequestRefusal,
+	LOG_CONTEXT,
+	type MessageHandlerFn,
+} from './shared';
 import { interruptTurnFailure } from '../../../../shared/turnInterrupt';
 import { parseMentionRoutingField } from '../../../../shared/crossAgentContext';
+import {
+	HOST_CANNOT_GUARD_REASON,
+	hostRefusalMessage,
+} from '../../../../shared/federationCommands';
+import { LAST_MESSAGE_CHANGED_REASON } from '../../../../shared/sessionHistoryMessages';
 import {
 	parseWireAgentName,
 	parseWireAskerKey,
@@ -24,14 +36,17 @@ import {
 	parseWireTranscript,
 	remoteAskerConsultKey,
 } from '../../../../shared/crossAgentTypes';
+import { isAgentRunAskerKey } from '../../../../shared/maestro-lib/client/agent-run';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 
 import { getSettingsStore } from '../../../stores';
 import * as pianolaStore from '../../../pianola/pianola-store-main';
 import {
 	deliverPianolaScopeDecision,
+	requireJudgeAnswers,
 	resolvePianolaDecision,
 } from '../../../pianola/pianola-decisions';
+import { driveHandedTurn } from '../../../pianola/pianola-driver-host';
 import { updatePianolaDecision } from '../../../../shared/pianola/pianola-decision-lifecycle';
 import { readCallerMessageFields } from '../../../../shared/agentDelegation';
 import { dispatchSupervision } from './dispatchSupervision';
@@ -61,6 +76,13 @@ export async function handlePianolaScopeReply(
 			message.answer,
 			message.judgment === true
 		);
+		const { decisionId } = raw;
+		if (
+			result.status === 'accepted' &&
+			typeof decisionId === 'string' &&
+			pianolaStore.readDecisions().some((record) => record.id === decisionId && !!record.drive)
+		)
+			driveHandedTurn(ctx.callbacks, decisionId);
 	} catch (error) {
 		result = {
 			status: 'rejected',
@@ -119,6 +141,8 @@ export async function handlePianolaDecisionResolve(
 		if (flags.pianola !== true) throw new Error('Pianola disabled');
 		const caller = readCallerMessageFields(message);
 		if (!caller?.fromTabId) throw new Error('Manager agent and tab identity required');
+		// A question handed over before the switch went off must not still be answered.
+		if (message.answer !== undefined) requireJudgeAnswers();
 		const result = await resolvePianolaDecision(ctx.callbacks, message, {
 			kind: 'manager',
 			agentId: caller.fromSessionId,
@@ -157,8 +181,40 @@ const MIN_CONSULT_TIMEOUT_MS = 10_000;
 const MAX_CONSULT_TIMEOUT_MS = 60 * 60 * 1000;
 const DEFAULT_CONSULT_TIMEOUT_MS = 10 * 60 * 1000;
 
+/** What a refused dispatch tells its caller, from the renderer's receipt reason. */
+function dispatchRefusal(
+	reason: string | undefined,
+	ifLastMessageId: string | undefined
+): { error: string; code: string } {
+	if (reason === LAST_MESSAGE_CHANGED_REASON) {
+		return {
+			error: `Nothing was sent: the tab has moved on from message ${ifLastMessageId} (it has a newer message, or a turn is running)`,
+			code: 'LAST_MESSAGE_CHANGED',
+		};
+	}
+	if (reason === HOST_CANNOT_GUARD_REASON) {
+		return {
+			error:
+				"Nothing was sent: this agent is hosted, and its host cannot check the tab's last message, so --if-last-message is not available for it",
+			code: 'UNSUPPORTED',
+		};
+	}
+	const hostSaid = hostRefusalMessage(reason);
+	if (hostSaid) return { error: `Nothing was sent: ${hostSaid}`, code: 'DISPATCH_REFUSED' };
+	return {
+		error:
+			'Maestro declined the dispatch: the target tab is mid-turn (use --queue to wait, or --force with allowConcurrentSend), the tab no longer exists, or the agent cannot take a remote prompt',
+		code: 'DISPATCH_REFUSED',
+	};
+}
+
 /**
  * Handle send_command message - execute command in session
+ *
+ * Also serves `send_command_if_last_message` (`dispatch --if-last-message`),
+ * which must name the message it answers. The guard is its own message type, not
+ * an optional field, so a desktop that predates it rejects the send as unknown
+ * instead of ignoring the field and delivering unguarded.
  */
 export function handleSendCommand(
 	ctx: MessageHandlerContext,
@@ -233,8 +289,16 @@ export function handleSendCommand(
 	}
 	const mentionRouting = routingField.routing;
 
+	const guarded = message.type === 'send_command_if_last_message';
+	const ifLastMessageId =
+		guarded && typeof message.ifLastMessageId === 'string' ? message.ifLastMessageId : undefined;
+	if (guarded && (!ifLastMessageId || !requestedTabId)) {
+		reject('A guarded send requires a tab id and a message id', 'INVALID_OPTIONS');
+		return;
+	}
+
 	// Get session details to check state and determine how to handle
-	const sessionDetail = ctx.callbacks.getSessionDetail?.(sessionId);
+	const sessionDetail = getSessionMetadata(ctx, sessionId);
 	if (!sessionDetail) {
 		reject(`Session not found: ${sessionId}`, 'SESSION_NOT_FOUND');
 		return;
@@ -304,6 +368,7 @@ export function handleSendCommand(
 					hidden: false,
 					images,
 					mentionRouting,
+					...(ifLastMessageId ? { ifLastMessageId } : {}),
 				},
 				(tabId) => {
 					const armed = armDispatchCallback(ctx, message, {
@@ -316,7 +381,7 @@ export function handleSendCommand(
 					return armed.callbackId;
 				}
 			)
-			.then(({ receipt, callbackId }) => {
+			.then(({ receipt, callbackId, refusal }) => {
 				ctx.send(client, {
 					type: 'command_result',
 					success: receipt.outcome === 'accepted',
@@ -325,7 +390,8 @@ export function handleSendCommand(
 					dispatchId,
 					admission: receipt,
 					unknown: receipt.outcome === 'unknown',
-					callbackId,
+					...(refusal && ifLastMessageId ? dispatchRefusal(refusal, ifLastMessageId) : {}),
+					...dispatchCallbackAckFields(callbackId),
 					requestId: message.requestId,
 				});
 				if (receipt.outcome === 'rejected' && callbackId)
@@ -377,7 +443,7 @@ export function handleSendCommand(
 	let sendCallbackId: string | undefined;
 	// An Auto Run task's dispatch is tracked the same way, but only with a tab
 	// to correlate on: without one it is handed over untracked, never refused.
-	if (wantsDispatchCallback(message) && (requestedTabId || !readAutoRunCallbackRequest(message))) {
+	if (wantsDispatchCallback(message) && (requestedTabId || hasNotifyOnComplete(message))) {
 		if (!requestedTabId) {
 			reject('--notify-on-complete requires an explicit target tab', 'INVALID_OPTIONS');
 			return;
@@ -411,14 +477,17 @@ export function handleSendCommand(
 				force,
 				images,
 				background,
-				mentionRouting
+				mentionRouting,
+				...((ifLastMessageId ? [undefined, undefined, ifLastMessageId] : []) as [
+					undefined?,
+					undefined?,
+					string?,
+				])
 			)
-			.then((outcome) => {
-				const success = !!outcome;
+			.then(({ accepted: success, reason, queued }) => {
 				if (!success) cancelArmedCallback();
 				// A hosted agent's host queued it behind the running turn: say so, as a headless
 				// host's own reply does, so the CLI prints what happened.
-				const queued = typeof outcome === 'object' ? outcome : undefined;
 				ctx.send(client, {
 					type: 'command_result',
 					success,
@@ -433,14 +502,8 @@ export function handleSendCommand(
 							}
 						: {}),
 					...(resolvedTabId ? { tabId: resolvedTabId } : {}),
-					...(success && sendCallbackId ? { callbackId: sendCallbackId } : {}),
-					...(success
-						? {}
-						: {
-								error:
-									'Maestro declined the dispatch: the target tab is mid-turn (use --queue to wait, or --force with allowConcurrentSend), the tab no longer exists, or the agent cannot take a remote prompt',
-								code: 'DISPATCH_REFUSED',
-							}),
+					...(success ? dispatchCallbackAckFields(sendCallbackId) : {}),
+					...(success ? {} : dispatchRefusal(reason, ifLastMessageId)),
 					requestId: message.requestId,
 				});
 				if (!success) {
@@ -458,14 +521,18 @@ export function handleSendCommand(
 			})
 			.catch((error) => {
 				cancelArmedCallback();
-				ctx.reportHandlerError(
-					client,
-					error,
-					'send_command',
-					{ sessionId, mode, requestId: message.requestId },
-					'Failed to execute command'
-				);
-				// reportHandlerError's frame carries no requestId; answer the caller too.
+				// Report only. reportHandlerError would also send an error frame carrying this
+				// requestId; the CLI client rejects on it, and the typed command_result below
+				// would then complete the next pending request by type.
+				captureException(error instanceof Error ? error : new Error(String(error)), {
+					extra: {
+						area: 'web-server',
+						handler: 'send_command',
+						sessionId,
+						mode,
+						requestId: message.requestId,
+					},
+				});
 				reject(
 					`Failed to execute command: ${error instanceof Error ? error.message : String(error)}`,
 					'COMMAND_FAILED'
@@ -516,7 +583,7 @@ export function handleSwitchMode(
 			// Spawn or kill the web terminal PTY based on mode
 			if (success && mode === 'terminal') {
 				// Look up session CWD for the terminal working directory
-				const sessionDetail = ctx.callbacks.getSessionDetail?.(sessionId);
+				const sessionDetail = getSessionMetadata(ctx, sessionId);
 				const cwd = sessionDetail?.cwd || process.cwd();
 				try {
 					const spawnResult = await ctx.callbacks.spawnTerminalForWeb?.(sessionId, { cwd });
@@ -736,8 +803,29 @@ export function handleCrossAgentAsk(
 		reply({ success: false, error: 'Missing target agent or question' });
 		return;
 	}
-	if (!ctx.callbacks.getSessionDetail?.(targetSessionId)) {
+	if (!getSessionMetadata(ctx, targetSessionId)) {
 		reply({ success: false, error: 'Agent not found' });
+		return;
+	}
+	// One unattended turn for another machine, not a consult: no tab, and its own permission.
+	if (message.agentRun !== undefined && message.agentRun !== null) {
+		const refusal = hostRequestRefusal(client);
+		if (refusal) {
+			reply({ success: false, error: refusal });
+			return;
+		}
+		void import('../../../federation/host-agent-runs')
+			.then(({ answerAgentRunAsk }) => answerAgentRunAsk(message))
+			.then(reply)
+			.catch((error) => {
+				ctx.reportHandlerError(
+					client,
+					error,
+					'cross_agent_ask',
+					{ sessionId: targetSessionId, requestId: message.requestId },
+					'Failed to run the agent'
+				);
+			});
 		return;
 	}
 	if (!ctx.callbacks.consultAgent) {
@@ -803,6 +891,11 @@ export async function handleCrossAgentCancel(
 		return;
 	}
 	try {
+		if (isAgentRunAskerKey(askerKey)) {
+			const { cancelAgentRunAsk } = await import('../../../federation/host-agent-runs');
+			reply({ success: true, canceled: cancelAgentRunAsk(askerKey) });
+			return;
+		}
 		const { cancelCrossAgentRequestsForSource } =
 			await import('../../../cross-agent/cross-agent-router');
 		const canceled = cancelCrossAgentRequestsForSource(
@@ -819,3 +912,15 @@ export async function handleCrossAgentCancel(
 		);
 	}
 }
+
+export const COMMANDS_HANDLERS: Record<string, MessageHandlerFn> = {
+	pianola_decision_resolve: handlePianolaDecisionResolve,
+	pianola_scope_reply: handlePianolaScopeReply,
+	send_command: handleSendCommand,
+	send_command_if_last_message: handleSendCommand,
+	cross_agent_ask: handleCrossAgentAsk,
+	cross_agent_cancel: handleCrossAgentCancel,
+	switch_mode: handleSwitchMode,
+	interrupt_turn: handleInterruptTurn,
+	select_session: handleSelectSession,
+};

@@ -82,6 +82,33 @@ describe('SubagentWatcher', () => {
 		expect(seen[0]).toEqual({ entry: row, toolUseId: 'toolu_task_1' });
 	});
 
+	// A permission box names the subagent type it asks for.
+	it('passes the subagent type from its meta file with each row', async () => {
+		const types: string[] = [];
+		watcher = new SubagentWatcher({ sessionTranscriptPath: transcript, pollIntervalMs: 10 });
+		watcher.on('entry', (_entry: unknown, _id: string, agentType: string) => types.push(agentType));
+		watcher.start();
+		writeSubagent('a1', 'toolu_task_1', [{ type: 'user' }]);
+		await waitUntil(() => types.length === 1);
+		expect(types).toEqual(['Explore']);
+	});
+
+	// A permission prompt drains the transcripts before it looks for its call,
+	// and its call may be in a subagent the next poll would only find later.
+	it('finds and reads a new subagent on drain, without waiting for a poll', async () => {
+		const seen: Array<{ entry: unknown; toolUseId: string }> = [];
+		watcher = new SubagentWatcher({ sessionTranscriptPath: transcript, pollIntervalMs: 60_000 });
+		watcher.on('entry', (entry: unknown, toolUseId: string) => seen.push({ entry, toolUseId }));
+		watcher.start();
+		const row = { type: 'assistant', isSidechain: true, message: { content: [] } };
+		writeSubagent('a1', 'toolu_task_1', [row]);
+
+		watcher.drain();
+		await new Promise((resolve) => setImmediate(resolve));
+		watcher.drain();
+		expect(seen).toEqual([{ entry: row, toolUseId: 'toolu_task_1' }]);
+	});
+
 	it('keeps following a subagent transcript as it grows', async () => {
 		const seen = startWatcher();
 		writeSubagent('a1', 'toolu_task_1', [{ type: 'user', n: 1 }]);
@@ -96,8 +123,9 @@ describe('SubagentWatcher', () => {
 		expect(watcher?.getLastByteAt()).toBeGreaterThan(0);
 	});
 
-	// A resumed session's earlier subagents were an earlier turn's output.
-	it('skips subagents that existed before it started', async () => {
+	// A resumed session's earlier subagents wrote an earlier turn's output; one
+	// still running (a background agent) can make a call this turn.
+	it('follows subagents that existed before it started from their end', async () => {
 		writeSubagent('old', 'toolu_old', [{ type: 'assistant', old: true }]);
 		const seen = startWatcher();
 		writeSubagent('new', 'toolu_new', [{ type: 'assistant', old: false }]);
@@ -105,6 +133,13 @@ describe('SubagentWatcher', () => {
 		await waitUntil(() => seen.length === 1);
 		await new Promise<void>((resolve) => setTimeout(resolve, 50));
 		expect(seen.map((s) => s.toolUseId)).toEqual(['toolu_new']);
+
+		fs.appendFileSync(
+			path.join(dir, 'agent-old.jsonl'),
+			JSON.stringify({ type: 'assistant', late: true }) + '\n'
+		);
+		await waitUntil(() => seen.length === 2);
+		expect(seen[1]).toEqual({ entry: { type: 'assistant', late: true }, toolUseId: 'toolu_old' });
 	});
 
 	it('waits for a meta file that is not readable yet', async () => {

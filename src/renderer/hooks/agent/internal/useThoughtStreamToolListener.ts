@@ -36,48 +36,19 @@
  * feed displays.
  */
 
-import { useEffect } from 'react';
 import { captureToolActivity } from '../../../stores/thoughtStreamStore';
 import { parseSessionId } from '../../../utils/sessionIdParser';
 import { AUTO_RUN_SESSION_TYPES } from './useThoughtStreamCaptureListener';
-import { useOwnedSessionGate } from './useOwnedSessionGate';
+import { useOwnedProcessEvent } from './useOwnedSessionGate';
 
 export function useThoughtStreamToolListener(): void {
-	const ownedGate = useOwnedSessionGate();
+	useOwnedProcessEvent('onToolExecution', (sessionId: string, toolEvent) => {
+		const parsed = parseSessionId(sessionId);
+		// Auto Run only - see AUTO_RUN_SESSION_TYPES. Adding a new Auto Run
+		// spawn shape means adding its type there, once, for both listeners.
+		if (!AUTO_RUN_SESSION_TYPES.has(parsed.type)) return;
 
-	useEffect(() => {
-		const unsubscribe = window.maestro.process.onToolExecution?.(
-			(
-				sessionId: string,
-				toolEvent: {
-					toolName: string;
-					state?: unknown;
-					timestamp: number;
-					toolCallId?: string;
-				}
-			) => {
-				// Window scoping: ignore agents this window doesn't own (broadcast events).
-				if (!ownedGate.current?.(sessionId)) return;
-
-				const parsed = parseSessionId(sessionId);
-				// Auto Run only - see AUTO_RUN_SESSION_TYPES. Adding a new Auto Run
-				// spawn shape means adding its type there, once, for both listeners.
-				if (!AUTO_RUN_SESSION_TYPES.has(parsed.type)) return;
-
-				// Interactive tabs carry a real tabId; batch/synopsis spawns don't, so
-				// fall back to the full streaming id to keep parallel spawns distinct.
-				// This mirrors the thinking listener exactly, so a tool call and the
-				// reasoning around it land on the SAME timeline under the same tab key
-				// - which is what lets the feed interleave them.
-				const tabId = parsed.tabId ?? parsed.actualSessionId;
-
-				// One line per call, from the same function a hosted run's feed uses.
-				captureToolActivity(parsed.baseSessionId, tabId, toolEvent);
-			}
-		);
-
-		return () => {
-			unsubscribe?.();
-		};
-	}, [ownedGate]);
+		const tabId = parsed.tabId ?? parsed.actualSessionId;
+		captureToolActivity(parsed.baseSessionId, tabId, toolEvent);
+	});
 }

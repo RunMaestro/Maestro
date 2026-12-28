@@ -2,28 +2,10 @@ import type { Campaign, CampaignStatus, CampaignTask, CampaignTaskStatus } from 
 import type { AgentRunState as PianolaAgentRunState } from '../pianola/pianola-completion-detector';
 import { validatePlan, type PianolaPlan, type PianolaTaskStatus } from '../pianola/pianola-tasks';
 import { PIANOLA_PLANS_FILENAME } from '../pianola/storage';
+import { isRecord } from '../typeGuards';
 import type { AgentRunStatus } from './types';
 
 export const PIANOLA_PLANS_FILE = PIANOLA_PLANS_FILENAME;
-
-export const PIANOLA_AGENT_RUN_STATES: readonly PianolaAgentRunState[] = [
-	'idle',
-	'busy',
-	'waiting_input',
-	'connecting',
-	'error',
-	'unknown',
-	'completed',
-];
-
-export const PIANOLA_TASK_STATUSES: readonly PianolaTaskStatus[] = [
-	'pending',
-	'running',
-	'done',
-	'failed',
-	'blocked',
-	'skipped',
-];
 
 export type { PianolaAgentRunState, PianolaTaskStatus };
 export type PianolaTaskLike = PianolaPlan['tasks'][number];
@@ -32,10 +14,6 @@ export type PianolaPlanLike = PianolaPlan;
 export interface PianolaStateMappingOptions {
 	previousState?: PianolaAgentRunState;
 	failure?: boolean;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function isWorkingPianolaState(state: PianolaAgentRunState | undefined): boolean {

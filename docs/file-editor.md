@@ -48,6 +48,7 @@ Everything you type goes to every cursor at once.
 
 - `Opt+Click` / `Alt+Click` adds a cursor where you click. Your platform's usual `Cmd+Click` / `Ctrl+Click` works too.
 - `Cmd+D` / `Ctrl+D` selects the next occurrence of the current selection, with its own cursor. Press it again for the one after that.
+- `Cmd+Shift+D` / `Ctrl+Shift+D` does the same backward, adding the previous occurrence. With nothing selected it stays Git: View Diff. Both chords also work in every other text box in Maestro (see [Keyboard Shortcuts](./keyboard-shortcuts#editing-several-matches-at-once)).
 - `Shift+Opt+Drag` / `Shift+Alt+Drag` draws a rectangular (column) selection, one cursor per line.
 - `Esc` goes back to a single cursor. A second `Esc` leaves the editor.
 
@@ -66,6 +67,7 @@ Everything you type goes to every cursor at once.
 | ----------------------------- | ----------------------- | ----------------------- |
 | Toggle comment                | `Cmd+/`                 | `Ctrl+/`                |
 | Add cursor at next occurrence | `Cmd+D`                 | `Ctrl+D`                |
+| Add previous occurrence       | `Cmd+Shift+D`           | `Ctrl+Shift+D`          |
 | Move line up / down           | `Opt+Up` / `Opt+Down`   | `Alt+Up` / `Alt+Down`   |
 | Duplicate line up / down      | `Shift+Opt+Up` / `Down` | `Shift+Alt+Up` / `Down` |
 | Indent / outdent selection    | `Tab` / `Shift+Tab`     | `Tab` / `Shift+Tab`     |

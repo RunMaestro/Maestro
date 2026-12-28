@@ -1,5 +1,7 @@
 import type { CueFailureStreak } from '../../shared/cue/failure-streak';
 import { withoutPerRootCueSettings } from '../../shared/cue/contracts';
+import { fanOutTargetIds } from '../../shared/cue/fan-out-targets';
+import { isForeignSubscription } from '../../shared/cue/foreign-subscriptions';
 import {
 	DEFAULT_CUE_SETTINGS,
 	type CueConfig,
@@ -38,11 +40,17 @@ export function createCueQueryService(deps: CueQueryServiceDeps): CueQueryServic
 	/**
 	 * Streaks at or past the alert threshold, limited to subscriptions the agent
 	 * still runs: a renamed or deleted subscription must not keep the row red.
+	 *
+	 * "Still runs" includes a fan-out declared in ANOTHER agent's cue.yaml that
+	 * lands on this one: the dispatcher records those runs (and their failures)
+	 * under the target's id, so leaving them out shows the target Active while
+	 * the fleet Dashboard counts it as failing.
 	 */
 	function failingSubscriptionsFor(
 		sessionId: string,
 		sessionName: string,
-		state: SessionState
+		state: SessionState,
+		allSessions: ReadonlyArray<{ id: string; name: string }>
 	): CueFailureStreak[] | undefined {
 		const live = new Set(
 			state.config.subscriptions
@@ -51,6 +59,17 @@ export function createCueQueryService(deps: CueQueryServiceDeps): CueQueryServic
 				)
 				.map((sub) => sub.name)
 		);
+		for (const [ownerId, other] of deps.getSessionStates()) {
+			if (ownerId === sessionId) continue;
+			for (const sub of other.config.subscriptions) {
+				if (sub.enabled === false || !sub.fan_out?.length) continue;
+				// Only a fan-out that agent actually wires, by the runtime's rule:
+				// its own `agent_id`, or an unowned one on the config's owner.
+				const wired = sub.agent_id ? sub.agent_id === ownerId : !other.ownershipWarning;
+				if (!wired) continue;
+				if (fanOutTargetIds(sub, allSessions).includes(sessionId)) live.add(sub.name);
+			}
+		}
 		const failing = (deps.getFailureStreaks?.(sessionId) ?? []).filter(
 			(streak) => streak.failing && live.has(streak.subscriptionName)
 		);
@@ -82,7 +101,12 @@ export function createCueQueryService(deps: CueQueryServiceDeps): CueQueryServic
 						),
 						activeRuns: deps.getActiveRunCount(sessionId),
 						state,
-						failingSubscriptions: failingSubscriptionsFor(sessionId, session.name, state),
+						failingSubscriptions: failingSubscriptionsFor(
+							sessionId,
+							session.name,
+							state,
+							allSessions
+						),
 					})
 				);
 			}
@@ -116,6 +140,18 @@ export function createCueQueryService(deps: CueQueryServiceDeps): CueQueryServic
 			const result: CueGraphSession[] = [];
 			const allSessions = deps.getAllSessions();
 			const reportedSessionIds = new Set<string>();
+			// A subscription owned by an agent on another install is never part
+			// of this install's graph, even when its fan_out names a local agent:
+			// the pipeline editor builds editable pipelines from this data, and
+			// a foreign subscription must never be edited or re-owned here.
+			const knownAgentIds = new Set(allSessions.map((s) => s.id));
+			const isLocalParticipant = (
+				sub: CueConfig['subscriptions'][number],
+				sessionId: string,
+				sessionName: string
+			) =>
+				!isForeignSubscription(sub, knownAgentIds) &&
+				isSubscriptionParticipant(sub, sessionId, sessionName);
 
 			for (const [sessionId, state] of deps.getSessionStates()) {
 				const session = allSessions.find((candidate) => candidate.id === sessionId);
@@ -133,7 +169,7 @@ export function createCueQueryService(deps: CueQueryServiceDeps): CueQueryServic
 					// participating agent with Status=Active and a Run Now button -
 					// otherwise a 1-trigger → N-agents pipeline shows only the owner.
 					subscriptions: state.config.subscriptions.filter((sub) =>
-						isSubscriptionParticipant(sub, sessionId, session.name)
+						isLocalParticipant(sub, sessionId, session.name)
 					),
 				});
 			}
@@ -148,7 +184,7 @@ export function createCueQueryService(deps: CueQueryServiceDeps): CueQueryServic
 					sessionName: session.name,
 					toolType: session.toolType,
 					subscriptions: config.subscriptions.filter((sub) =>
-						isSubscriptionParticipant(sub, session.id, session.name)
+						isLocalParticipant(sub, session.id, session.name)
 					),
 				});
 			}

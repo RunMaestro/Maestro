@@ -6,6 +6,8 @@
 import { act } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startHostedAgentSync, syncHostedAgents } from '../../../renderer/services/hostedAgentSync';
+import * as crossAgentHandoff from '../../../renderer/services/crossAgentHandoff';
+import * as hostedQueuedTurn from '../../../renderer/services/hostedQueuedTurn';
 import {
 	HOST_QUEUE_START_GRACE_MS,
 	resetHostEntryClaims,
@@ -15,6 +17,10 @@ import { useAutoRunSteeringStore } from '../../../renderer/stores/autoRunSteerin
 import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import { useAuthOutageStore } from '../../../renderer/stores/authOutageStore';
+import { useModalStore } from '../../../renderer/stores/modalStore';
+import type { AgentError } from '../../../renderer/types';
+import { liveTurnKey } from '../../../shared/maestro-lib/client/live-turn';
 import {
 	createMirroredPeer,
 	replacePeerAgents,
@@ -137,6 +143,98 @@ describe('hostedAgentSync', () => {
 		useSessionStore.setState({ sessions: [] });
 		syncHostedAgents();
 		expect(nextHostHandOverDeadline()).toBeUndefined();
+	});
+
+	describe('a sign-in failure on the host', () => {
+		const authError = (timestamp = 5): AgentError => ({
+			type: 'auth_expired',
+			message: 'Please log out and sign in again.',
+			recoverable: true,
+			agentId: 'claude-code',
+			timestamp,
+		});
+		const errorEntry = (id: string, error = authError()) => ({
+			id,
+			timestamp: error.timestamp,
+			source: 'error' as const,
+			text: error.message,
+			agentError: error,
+		});
+		/** The host's running turn reports `entries` live. */
+		const reportLive = (entries: ReturnType<typeof errorEntry>[]) => {
+			hydrateHost('busy');
+			usePeerMirrorStore.setState((state) => ({
+				peers: {
+					...state.peers,
+					box: {
+						...state.peers.box,
+						liveTurns: { [liveTurnKey('h1', 't1')]: { startedAt: 1, entries, busy: true } },
+					},
+				},
+			}));
+		};
+		const reauthOpen = () => useModalStore.getState().isOpen('reauth');
+		const dismiss = () => {
+			useAuthOutageStore.setState({ outages: {} });
+			useModalStore.getState().closeModal('reauth');
+		};
+
+		beforeEach(() => {
+			dismiss();
+			useSessionStore.setState({ sessions: [row()], activeSessionId: 'other' });
+		});
+		afterEach(dismiss);
+
+		it('opens the sign-in dialog, with the tab that failed on its roster', () => {
+			reportLive([errorEntry('live-1')]);
+			syncHostedAgents();
+			expect(reauthOpen()).toBe(true);
+			const [outage] = Object.values(useAuthOutageStore.getState().outages);
+			expect(outage.blocked).toEqual([{ sessionId: 'row', tabIds: ['t1'] }]);
+		});
+
+		it('opens it once for one failure, also when the host repeats it after a reconnect', () => {
+			reportLive([errorEntry('live-1')]);
+			syncHostedAgents();
+			dismiss();
+			syncHostedAgents();
+			reportLive([errorEntry('live-1-again')]);
+			syncHostedAgents();
+			expect(reauthOpen()).toBe(false);
+
+			// The next turn fails too: that is a new failure.
+			reportLive([errorEntry('live-2', authError(9))]);
+			syncHostedAgents();
+			expect(reauthOpen()).toBe(true);
+		});
+
+		it('opens nothing for an old failure in a transcript that loads', async () => {
+			transcript.mockResolvedValue([errorEntry('saved')]);
+			useSessionStore.setState({ activeSessionId: 'row' });
+			hydrateHost('idle');
+			syncHostedAgents();
+			await flush();
+			syncHostedAgents();
+			expect(useSessionStore.getState().sessions[0].aiTabs[0].logs.map((e) => e.id)).toEqual([
+				'saved',
+			]);
+			expect(reauthOpen()).toBe(false);
+			expect(useAuthOutageStore.getState().outages).toEqual({});
+		});
+
+		it('opens nothing for another kind of failure', () => {
+			reportLive([errorEntry('live-1', { ...authError(), type: 'rate_limited' })]);
+			syncHostedAgents();
+			expect(reauthOpen()).toBe(false);
+		});
+
+		it('leaves the dialog to the main window', async () => {
+			const stop = startHostedAgentSync({ readOnlyProjection: true });
+			act(() => reportLive([errorEntry('live-1')]));
+			await flush();
+			expect(reauthOpen()).toBe(false);
+			stop();
+		});
 	});
 
 	it('does not read a tab nobody looks at', () => {
@@ -358,8 +456,33 @@ describe('hostedAgentSync', () => {
 				...extra,
 			});
 			let stop: () => void = () => undefined;
-			beforeEach(() => toastMock.mockClear());
+			const cueReport = vi.fn().mockResolvedValue(0);
+			beforeEach(() => {
+				toastMock.mockClear();
+				cueReport.mockClear();
+				maestro.cue = { notifyAutoRunCompleted: cueReport };
+			});
 			afterEach(() => stop());
+
+			it('reports the run to Cue once, so autorun.completed fires for a hosted agent', () => {
+				stop = startHostedAgentSync({ announcesRunEnds: true });
+				pushRun(across(2, { isStopping: true }) as never);
+				syncHostedAgents();
+				expect(cueReport).not.toHaveBeenCalled();
+				pushRun(null);
+				syncHostedAgents();
+				syncHostedAgents();
+				expect(cueReport).toHaveBeenCalledTimes(1);
+				expect(cueReport).toHaveBeenCalledWith(
+					expect.objectContaining({
+						sessionId: 'row',
+						documents: ['phase-1'],
+						completedTasks: 2,
+						totalTasks: 4,
+						status: 'stopped',
+					})
+				);
+			});
 
 			it('raises the same Auto-Run Complete toast a local run raises', () => {
 				stop = startHostedAgentSync({ announcesRunEnds: true });
@@ -382,6 +505,48 @@ describe('hostedAgentSync', () => {
 				// The run is gone; a later sync raises nothing more.
 				syncHostedAgents();
 				expect(toastMock).toHaveBeenCalledTimes(1);
+			});
+
+			it('reads how a run ended from the host History when it ended while the link was down', async () => {
+				const row = (id: string, timestamp: number, extra: Record<string, unknown>) => ({
+					id,
+					type: 'AUTO',
+					timestamp,
+					projectPath: '/p',
+					...extra,
+				});
+				const historyPage = vi.fn(async () => ({
+					entries: [
+						row('end', 90, { summary: 'Auto Run completed: 4 tasks', elapsedTimeMs: 38_000 }),
+						row('b', 80, { summary: 'did b', completedTaskCount: 3, success: true }),
+						row('a', 60, { summary: 'did a', completedTaskCount: 1, success: true }),
+						row('old', 10, { summary: 'earlier run', completedTaskCount: 9, success: true }),
+					],
+				}));
+				maestro.federation = { transcript, historyPage };
+				stop = startHostedAgentSync({ announcesRunEnds: true });
+				pushRun(across(1) as never);
+				syncHostedAgents();
+				const link = (connection: 'connected' | 'reconnecting', autoRun: 'keep' | 'gone') => {
+					const { peers } = usePeerMirrorStore.getState();
+					const peer = peers.box;
+					usePeerMirrorStore
+						.getState()
+						.hydrate([{ ...peer, connection, ...(autoRun === 'gone' ? { autoRuns: {} } : {}) }]);
+					syncHostedAgents();
+				};
+				link('reconnecting', 'keep');
+				link('connected', 'gone');
+				await flush();
+				await flush();
+				expect(historyPage).toHaveBeenCalledTimes(1);
+				expect(toastMock).toHaveBeenCalledTimes(1);
+				expect(toastMock).toHaveBeenCalledWith(
+					expect.objectContaining({ message: 'All 4 tasks completed successfully' })
+				);
+				expect(cueReport).toHaveBeenCalledWith(
+					expect.objectContaining({ completedTasks: 4, status: 'completed' })
+				);
 			});
 
 			it('says a stopped run stopped', () => {
@@ -413,6 +578,7 @@ describe('hostedAgentSync', () => {
 				useSessionStore.setState({ sessions: [{ ...row(), liftedTo: undefined }] });
 				syncHostedAgents();
 				expect(toastMock).not.toHaveBeenCalled();
+				expect(cueReport).not.toHaveBeenCalled();
 			});
 		});
 
@@ -427,5 +593,30 @@ describe('hostedAgentSync', () => {
 			expect(useBatchStore.getState().batchRunStates.row?.mirrored).toBeUndefined();
 			expect(useBatchStore.getState().batchRunStates.row?.completedTasks).toBe(0);
 		});
+	});
+
+	it('drains only window-owned consults and deferred hand-offs under readOnlyProjection without releasing shared hand-offs', () => {
+		const fireMentionsSpy = vi.spyOn(hostedQueuedTurn, 'fireHostStartedMentions');
+		const drainDeferredSpy = vi.spyOn(crossAgentHandoff, 'drainDeferredHostedHandoffs');
+		const followHandoffsSpy = vi.spyOn(crossAgentHandoff, 'followHostedHandoffs');
+		const stop = startHostedAgentSync({ readOnlyProjection: true });
+		try {
+			hydrateHost('busy');
+			useSessionStore.setState({ sessions: [row()], activeSessionId: 'row' });
+			fireMentionsSpy.mockClear();
+			drainDeferredSpy.mockClear();
+			followHandoffsSpy.mockClear();
+
+			syncHostedAgents();
+
+			expect(fireMentionsSpy).toHaveBeenCalledTimes(1);
+			expect(drainDeferredSpy).toHaveBeenCalledWith('row');
+			expect(followHandoffsSpy).not.toHaveBeenCalled();
+		} finally {
+			stop();
+			fireMentionsSpy.mockRestore();
+			drainDeferredSpy.mockRestore();
+			followHandoffsSpy.mockRestore();
+		}
 	});
 });

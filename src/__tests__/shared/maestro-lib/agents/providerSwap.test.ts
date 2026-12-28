@@ -512,6 +512,7 @@ describe('PROVIDER_OVERRIDE_KEYS', () => {
 				'customPath',
 				'customProviderPath',
 				'enableMaestroP',
+				'harnessControlMode',
 				'maestroPMode',
 				'maestroPPath',
 			].sort()
@@ -520,6 +521,16 @@ describe('PROVIDER_OVERRIDE_KEYS', () => {
 });
 
 describe('switchAgentProvider', () => {
+	it('parks a tab Cyber Access Program with its Codex session and restores it', () => {
+		const codex = makeAgent('codex', {
+			aiTabs: [makeTab({ agentSessionId: 'codex-1', cyberAccessProgram: 'standard' })],
+		});
+		const { agent: claude } = switchAgentProvider(codex, 'claude-code');
+		expect(claude.aiTabs[0].cyberAccessProgram).toBeUndefined();
+		const { agent: back } = switchAgentProvider(claude, 'codex');
+		expect(back.aiTabs[0].cyberAccessProgram).toBe('standard');
+	});
+
 	function claudeAgent(): TestAgent {
 		return makeAgent('claude-code', {
 			...CLAUDE_OVERRIDES,
@@ -908,5 +919,17 @@ describe('providerOverridesFor', () => {
 		preview.customModel = 'edited';
 
 		expect(onCodex.providerOverrides?.['claude-code']?.customModel).toBe('opus');
+	});
+
+	it('parks harnessControlMode when switching from omp/antigravity to claude-code so native never leaks into Claude SDK', () => {
+		const ompAgent = makeAgent('omp', { harnessControlMode: 'native' });
+		const onClaude = switchAgentProvider(ompAgent, 'claude-code').agent;
+
+		expect(onClaude.harnessControlMode).toBeUndefined();
+		expect(onClaude.providerOverrides?.['omp']?.harnessControlMode).toBe('native');
+
+		const backOnOmp = switchAgentProvider(onClaude, 'omp').agent;
+		expect(backOnOmp.harnessControlMode).toBe('native');
+		expect(backOnOmp.providerOverrides?.['omp']).toBeUndefined();
 	});
 });

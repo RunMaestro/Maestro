@@ -21,25 +21,34 @@ Maestro features a three-panel layout:
 
 **Did You Know?** shows one feature tip when you launch Maestro. It is on by
 default in the main desktop window, helping you discover tools and shortcuts
-as you work. Once you have seen every tip, launch tips continue from the last
-one shown.
+as you work. Launch tips start after you have created an agent and used Maestro
+for about an hour, so they stay out of the way while you set up. You can open a
+tip yourself at any time. Once you have seen every tip, launch tips continue
+from the last one shown.
 
-- **Next** browses to another tip. **Back** returns to earlier cards, stopping at
-  the first card shown this time.
+- **Next** (or `Right Arrow`) browses to another tip. **Back** (or `Left Arrow`)
+  returns to earlier cards, stopping at the first card shown this time.
+- **Open** (the feature name), when available, opens the feature the tip is
+  about. `Enter` does the same. If the feature is an Encore Feature that is
+  off, the button says **Turn on** instead. Only a click on that button (or
+  `Enter` while the button has focus) turns the feature on, so a stray `Enter`
+  never turns on a feature.
 - **Read more**, when available, opens the tip's documentation in a Maestro
   browser tab. The card stays up in a docked position so you can read the page
   and keep browsing tips. **Back to tips** restores the normal card view.
 - **Show me**, when available, spotlights the real control in the interface so
   you can see where to find it.
-- Drag the card's edges or corners to resize it. Its size is remembered when
-  you return from reading or reopen it; double-click a resize handle to reset it.
+- Each tip is a painting in a gilded frame, sized to fit your window. A light
+  theme gets an ivory gallery; dark and vibe themes get velvet. Every tip
+  ends with something you can say to your agent instead, such as "Snooze this
+  tab until Monday morning": your agent can do it for you.
 - **Don't show this again** closes the card and turns off tips on launch.
 
 Manage tips in **Settings → General → Discovery**. Turn launch tips back on
 there, or choose **Show all tips again** to reset which tips you have seen.
 
 To open a tip whenever you want, press `Cmd+K` / `Ctrl+K` and select
-**Did You Know?**, choose it from the Left Bar hamburger menu, or run
+**Did You Know?**, choose **Tips** at the foot of the Left Bar hamburger menu, or run
 `maestro-cli open did-you-know`. You can also bind its shortcut in **Settings → Shortcuts**;
 it is unassigned by default. See [Keyboard Shortcuts](./keyboard-shortcuts).
 
@@ -84,7 +93,7 @@ Working-tree changes are shown by the **git status widget** beside the pill (`+`
 
 ## File Explorer and Preview
 
-The **File Explorer** (Right Panel → Files tab) lets you browse project files. Click any file to open it in the **File Preview** view.
+The **File Explorer** (Right Panel → Files tab) lets you browse project files. Double-click a file (tap it on a touch screen), or focus it and press `Enter`, to open it in the **File Preview** view.
 
 ![File viewer](./screenshots/file-viewer.png)
 
@@ -94,11 +103,14 @@ The **File Explorer** (Right Panel → Files tab) lets you browse project files.
 - **Markdown rendering** with toggle between raw/preview (`Cmd+E` / `Ctrl+E`)
 - **Heading navigation** in markdown: a Table of Contents overlay (`Cmd+\` / `Ctrl+\`) and a searchable jump list (`#`) - see below
 - **Clickable task checkboxes** in rendered markdown - tick a `- [ ]` in the preview and the file is rewritten on disk
+- **Callouts** in markdown: a quote that starts with `[!note]`, `[!warning]`, or another GitHub or Obsidian type is drawn as a colored box. Put `-` after the type (`[!note]-`) to start it closed, or `+` to start it open; click its title to fold it. Agent messages draw them too
+- **Obsidian notes**: queries, note embeds, and hidden comments, with the [Obsidian Compatibility](./dataview) plugin on
 - **Image viewing** for common image formats
 - **Audio and video playback** with a speed control that sticks (see below)
 - **CSV and TSV tables** with sortable columns and a per-row detail view (see below)
 - **JSON and JSONL records** with jq filtering
 - **Parquet tables** with a typed query language, on files far larger than memory
+- **SQLite databases** with a row grid, schema view, read-only SQL, and optional editing - see **[SQLite Viewer](./sqlite-viewer)**
 - **Line numbers** for easy reference
 - **Search within file** (`Cmd+F` / `Ctrl+F`)
 - **Built-in code editor** (`Cmd+E` / `Ctrl+E` on any text file): autocomplete, auto-closing brackets and tags, multiple cursors, find and replace, toggle comment and line moves, optional Vim keybindings, and right-click to quote a selection into your message - see **[Editing Files](./file-editor)**
@@ -119,7 +131,11 @@ depends on whether you are browsing or aiming:
   can keep moving. `Top` and `Bottom` sit at either end for the whole document.
   The section you are currently reading is highlighted, and the highlight
   follows the document as you scroll, so an open outline always shows where you
-  are standing. Use it to see the shape of a file you do not know yet.
+  are standing. Click the heading count in the panel header to list fewer
+  levels: each click drops the deepest one, and after the top level the full
+  list comes back. The `#` marks beside the count show the deepest level listed
+  (`####` is H4). Your choice is remembered. Use the outline to see the shape of
+  a file you do not know yet.
 - **Jump to Heading** (`#`) opens a search box over the same list. Type a few
   characters of a section name, move with `Up`/`Down` (`PgUp`/`PgDn` to skip
   further), and press `Enter` to land there. The matched characters are
@@ -199,6 +215,20 @@ actually written, and the file tree refreshes so you can see it right away.
 
 This works on remote agents too. The remote host needs the `zip` command
 installed; without it, Maestro says so rather than failing quietly.
+
+### Browsing Additional Directories
+
+When an agent has [Additional Directories](#creating-agents), a **⋯** button appears beside the path at the top of the Files tab. Click it to open the **Browse directory** menu. It lists the working directory first, then each Additional Directory, with **Read** and **Write** columns that show the agent's access.
+
+Pick a directory and the Files tab lists it. A strip under the path shows "Additional directory" and the access (read-only, write-only, or read-write). Click **Main** in the strip to show the working directory again.
+
+This changes only what the Files tab shows. The agent still runs in its working directory. Chat file links, `@` mentions, tab completion, and Auto Run links still use the working directory. Git change markers are hidden while you browse an Additional Directory. If you remove the grant, the Files tab goes back to the working directory.
+
+From the command line, `maestro-cli files-root` shows the current directory and the choices, `maestro-cli files-root <directory>` switches, and `maestro-cli files-root --main` goes back. See [CLI: Choose the Files Panel Directory](./cli#choose-the-files-panel-directory).
+
+### File Counts in the Footer
+
+The footer of the Files tab shows how many files and folders the tree holds and their total size. Counts use a short form (for example `222.4K`). Hover a count to see the exact number. On an SSH remote, Maestro counts the whole tree on the remote, with no cap.
 
 ### File Icon Themes
 
@@ -359,16 +389,19 @@ You will know you are in command mode: a `$` appears at the left of the input, t
 
 - **The agent is bypassed entirely.** It is never spawned, never written to, and never sees the command or its output. Nothing you run this way enters the agent's context - if you want the agent to see the result, copy it into a message.
 - **It runs immediately, even while the agent is working.** Command mode does not queue and does not interrupt the turn in progress, so you can check `git log` while the agent is mid-edit.
-- **It runs in the agent's working directory** (on the agent's SSH remote, if it has one). Each command is independent - there is no persistent shell, so `cd src` on its own does nothing. Chain instead: `cd src && ls`.
+- **It runs in the agent's working directory** (on the agent's SSH remote, if it has one, or on the host of a [hosted agent](./federation#shell-commands-on-a-hosted-agent), where it goes on when this computer sleeps). Each command is independent - there is no persistent shell, so `cd src` on its own does nothing. Chain instead: `cd src && ls`.
 - **Every command gets its own card**, never merged into the surrounding conversation. The card shows the command, where it ran, and a live spinner while it works; when it finishes, the exit code and how long it took.
 - **The transcript jumps to the card**, even if you had scrolled up to read history. You pressed Enter to see this output, so it is not left offscreen behind the unread badge. Scroll up while it is still running and it stops following, the same as anywhere else.
 - **A finished card can be deleted.** Its header has a trash icon with the same inline **Delete?** confirmation your own messages use. Only the card goes; the agent never saw the command, so there is nothing on its side to remove. The icon is hidden while the command is still running - press **Stop** first, otherwise the output would keep streaming into a card that no longer exists.
 - **Colour is preserved.** Output keeps the colours the command produced (`git status`, `eza`, `rg`), rendered properly rather than shown as raw escape codes. The copy button gives you clean, uncoloured text.
 - **The draft survives a tab switch**, mode and all. Leave a half-typed command, go read another tab, come back, and it is still a command.
+- **Agents and scripts can use it too.** `maestro-cli dispatch <agent-id> --shell "git status"` runs a command in the chat as the same card, and `maestro-cli shell read` reads the output back. See [Run a Shell Command in an AI Chat](./cli#run-a-shell-command-in-an-ai-chat-dispatch---shell).
 
 ### Running a Command from an Agent's Reply
 
 When an agent answers with a shell code block (`bash`, `sh`, `zsh`, `console`), the block gets a **Run** button beside its copy button. Clicking it runs the command exactly as if you had typed it after `!`: same card, same working directory, same recall history. **Alt-click** puts the command in the composer in command mode instead, so you can edit it before pressing Enter. Hover the button to see the full command line, which matters when a long line scrolls off the side of the block.
+
+For a command that expects input, click the terminal icon beside **Run** in the desktop app. The command runs once in a new terminal tab. Answer prompts such as sudo's hidden password prompt or an installer's confirmation directly in that terminal. The tab stays open after the command exits so you can read the output. On Windows, choose PowerShell or WSL for multiline blocks.
 
 A block written as a terminal session (`$ npm test` followed by its output) runs only the `$` lines, so the sample output is never executed. Blocks in your own messages, and blocks in other languages, have no Run button.
 
@@ -464,7 +497,17 @@ When you're done editing, click **Send** or press the displayed shortcut to send
 
 ## Message Queue
 
-You never have to wait for an agent to finish before lining up your next thought. Any message (or slash command) you send while an agent is busy is added to that tab's **queue** instead of being dropped, and dispatched automatically, in order, the moment the agent becomes ready. A **QUEUED (n)** separator appears in the transcript listing everything waiting to go.
+You never have to wait for an agent to finish before lining up your next thought. Any message (or slash command) you send while an agent is busy is added to the agent's **queue** instead of being dropped, and dispatched automatically, in order, the moment the agent becomes ready. A **QUEUED (n)** separator appears in the transcript listing everything waiting to go.
+
+The queue belongs to the agent, not to the tab, so concurrency follows these rules. They are the same for a local agent and for one on an SSH remote:
+
+| You send...                                         | It runs now when...                                         | Otherwise it waits for... |
+| --------------------------------------------------- | ----------------------------------------------------------- | ------------------------- |
+| A message in write mode (the default)               | No tab of the agent is working, or only read-only turns are | The agent's working tabs  |
+| A message in read-only mode                         | Its own tab is idle                                         | Its own tab               |
+| A [Force Send](#force-send) or Forced Parallel Send | Its own tab is idle                                         | Its own tab               |
+
+So two tabs of one agent can be working at the same time: a read-only or force-sent turn runs beside another tab's turn, and a message on a tab that is already working always waits for that tab. Those rules assume nothing is queued ahead of the message. A read-only message behind runnable queued work waits its turn, even when its own tab is idle. A message whose tab is held by a consult reply or a retry countdown also waits until that hold clears. While an Auto Run is active, write-mode messages wait for it too.
 
 Each queued item has a row of controls (hover reveals them, and they stay visible while you work):
 
@@ -532,7 +575,9 @@ A row that cannot run right now is dimmed and says why in one line. Force Send w
 
 When the agent is idle, or the input is empty, a click just sends. To make every click send at once, turn off **Show this menu on click** in the menu itself, or **Send Button Menu** in **Settings → General**. Your agent can also change it (`maestro-cli settings set sendButtonMenu false`). Only the click changes; the keyboard works the same either way.
 
-Right-click **Send** to open the menu at any time, even when the agent is idle, the input is empty, or the setting is off. With nothing running, the first row reads **Send** instead of **Queue**, since the message starts at once.
+On a touch screen (a tablet, or a phone), a tap on **Send** always sends at once, the same as `Enter`, whatever this setting says. Long-press **Send** to open the menu.
+
+Right-click **Send** (or long-press it on a touch screen) to open the menu at any time, even when the agent is idle, the input is empty, or the setting is off. With nothing running, the first row reads **Send** instead of **Queue**, since the message starts at once.
 
 Agents reach the same actions from the CLI: `maestro-cli dispatch <agent> "..." --held` queues a message held, and `maestro-cli queue hold <item-id> --agent <id>` / `queue resume <item-id> --agent <id>` hold or release a queued card. `queue list` shows which items are held.
 
@@ -543,6 +588,14 @@ Press `Cmd+Shift+X` / `Ctrl+Shift+X` (or click the queue indicator) to open the 
 The view is fully keyboard-driven. `Up` / `Down` move a highlight through the queued messages, walking across agent boundaries in the All Agents view, and `Enter` opens an action menu for the highlighted message with everything that card offers - Send Now, Merge into Message Above, Edit, Delete, Hold/Resume, Copy. `Up` / `Down` pick an action in that menu, `Enter` runs it, and `Esc` closes it. Clicking a card also moves the highlight to it. The menu only lists actions the message actually supports, so a queued slash command has no Edit entry, and Merge appears only when an earlier message for the same tab is queued. Messages for different tabs of one agent sit in the same list here, so the message a card merges into can be further up than the card directly above it. The confirmation shows exactly which two messages will join.
 
 Every card here also carries a **Send Now** button, which runs that one item immediately instead of waiting for its turn. Use it to jump an item ahead of the rest of the queue or to release a held message on the spot. The button dims when the item cannot run yet because another tab in that agent is working and Forced Parallel Execution is off; clicking it explains the block and links straight to that setting. It is hidden entirely when there is nothing to force: the item's own tab is already mid-turn, so the item is next in line anyway, or the tab it was queued for is gone. When another tab is working, Send Now confirms first and lists which tabs are busy.
+
+### Draft Messages review
+
+A tab with unsent text, staged images or Design Mode picks shows a pencil on its tab. To review those drafts across every agent at once, choose **Review All Draft Messages** in the command palette (`Cmd+K` / `Ctrl+K`) or **Draft Messages** in the main menu (shown with a count while you have drafts), or press `Opt+Cmd+Shift+D` (`Alt+Ctrl+Shift+D` on Windows and Linux). Rebind it in **Settings -> Shortcuts**.
+
+The review lists one card per draft, grouped by agent, with the same Current Agent / All Agents switch as the Execution Queue. Hover a card to edit its text in place or delete it. Check drafts one by one, or use **Select all**, then click **Send** or **Delete**. Both actions confirm first and list the tabs they touch. A sent draft goes to its own tab through that agent's queue, so it starts at once on an idle agent and waits its turn on a busy one. Drafts in shell or AI-command mode (`!`) and Maestro's own commands (`/history`, `/wizard`) are never listed. From the keyboard: `Up` / `Down` move, `Space` checks, `Enter` edits, `Delete` removes, `Cmd+A` / `Ctrl+A` checks all. The window size you set is remembered. A slash command you saved is sent as that command, and anything staged beside it stays on the tab.
+
+From the command line, `maestro-cli drafts list` shows the same drafts (`--agent <id>` for one agent, `--json` for scripts). `drafts edit <tab-id> "<text>"` replaces a draft's text and keeps its images and picks. `drafts send` and `drafts delete` take tab ids, or `--all` for every draft (of `--agent`, when given). The desktop app must be running.
 
 ## Input Toggles
 
@@ -701,42 +754,27 @@ The placeholder text updates to reflect the current mode:
 
 ## Searching Message History
 
-Two searches share the magnifying-glass menu in the tab bar, and both accept
-plain text or a regular expression (toggle the `Aa` / `.*` chip).
+Two searches cover your conversations, and both accept plain text or a regular
+expression (toggle the `Aa` / `.*` chip).
 
 ### In the current tab
 
 `Cmd+F` / `Ctrl+F` opens the Find bar over the conversation you're looking at.
 Every match is highlighted inline; `Enter` and `Shift+Enter` step forward and
-backward through them.
+backward through them. A match inside a collapsed `<details>` section opens that
+section, so every match shows.
 
-### Across every open tab
+### Across every agent
 
-`Opt+Cmd+F` / `Alt+Ctrl+F` opens a modal that searches the message history of
-**all** open tabs in the current agent at once. It's also in the command palette
-as "Search: Messages (This Agent's Tabs)".
+`Opt+Cmd+F` / `Alt+Ctrl+F` opens [Search](./search), one search over every tab of
+every agent, open and recently closed. It is also **Search** in the command
+palette, the hamburger menu, and the tab bar's magnifying-glass menu. In the
+command palette you can type your query first and pick **Search for "..."**.
 
-Results are grouped by tab, each row showing who said it, when, a preview of the
-hit with the match highlighted, and a pill when that message contains several
-matches. The tab you're currently on is labeled "current".
-
-Pick a result with `Enter` or a click and Maestro:
-
-1. Switches to that tab
-2. Scrolls to the message and flashes it so you can see where you landed
-3. Seeds that tab's Find bar with the same query, positioned on the match you
-   picked, so `Enter` / `Shift+Enter` continues from there
-
-Navigate the list with the arrow keys, `PageUp` / `PageDown`, and `Home` / `End`.
-
-Very broad queries are capped so a single character can't stall the UI: 100 matches
-per tab and 500 overall. When a search hits either limit the modal says so, and
-narrowing the query brings the rest into view.
-
-<Note>
-	This search covers the AI tabs of the agent you're currently on, not your whole
-	fleet. Group chats have no AI tabs to search, so the menu entry is hidden there.
-</Note>
+Pick a result with `Enter` and Maestro switches to that agent and tab, scrolls to
+the message, flashes it, and opens the tab's Find bar on your query, so `Enter` /
+`Shift+Enter` continues from there. To search only the agent you're on, pick it
+in Search's **Agents** filter.
 
 ## Pinned Messages
 
@@ -800,6 +838,14 @@ The command interpreter can be focused for a clean, terminal-only experience whe
 ## Command Terminal
 
 Each agent has a Command Terminal alongside its AI Terminal - a real PTY shell scoped to the agent's working directory. Open a new terminal tab with `Cmd+J` / `Ctrl+J` (or `Ctrl+Shift+` + `` ` ``); close, rename, and reorder it just like an AI tab. Jump to the nearest terminal tab with `Opt+Cmd+J` / `Alt+Ctrl+J`. To switch the current tab between AI and shell in place, run **Switch AI/Shell Mode** from Quick Actions (`Cmd+K` / `Ctrl+K`). It has no key of its own. Right-click (or hover) a terminal tab to open its action menu.
+
+### Scrollback Across Restarts
+
+Terminal tabs survive quitting and reopening Maestro, history included. Each tab's scrollback (colors intact) is saved to disk a few seconds after output settles, and when Maestro relaunches it is written back into the tab above a dim `--- restored from previous session ---` line, with a fresh shell starting underneath at the same working directory. The shell process itself does not survive a quit, so anything that was running needs to be started again (or configured as a startup command, below).
+
+- Up to the most recent 5,000 rows are kept per tab; a very colorful buffer keeps fewer to stay under a 1 MB cap.
+- Full-screen programs (`vim`, `less`, `htop`) are not captured - only the normal scrollback is.
+- Saved history for closed tabs and removed agents is cleaned up on the next launch.
 
 ### Startup Command
 
@@ -881,12 +927,12 @@ Agents are the core of Maestro - each agent represents an AI coding assistant ru
 
 #### When Each Message Is Sent
 
-The two messages follow different rules. The New Session Message goes with the first turn of a new provider session, no matter how that turn starts. The Nudge Message goes only with a message you type and send straight to the agent.
+The two messages follow different rules. The New Session Message goes with the first turn of a new provider session, no matter how that turn starts. The Nudge Message goes only with a message you type, sent at once or queued.
 
 | How the turn starts                            | New Session Message            | Nudge Message |
 | ---------------------------------------------- | ------------------------------ | ------------- |
 | Message typed to an idle agent                 | First turn of a new tab        | Every message |
-| Message typed while the agent is busy (queued) | First turn of a new tab        | No            |
+| Message typed while the agent is busy (queued) | First turn of a new tab        | Every message |
 | Slash command                                  | First turn of a new tab        | No            |
 | `maestro-cli dispatch`, a snooze wake prompt   | First turn of a new tab        | No            |
 | `maestro-cli send`                             | Every send without `--session` | No            |

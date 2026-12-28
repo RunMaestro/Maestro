@@ -1,61 +1,40 @@
 /**
- * Tests for EmptyStatePlaceholder component
+ * The two title tones: a heading is announced as one, the quiet line is not,
+ * and the icon, copy and action draw with either.
  */
 
 import { describe, it, expect } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { EmptyStatePlaceholder } from '../../../../renderer/components/ui/EmptyStatePlaceholder';
-import type { Theme } from '../../../../renderer/types';
-
-const mockTheme: Theme = {
-	id: 'test-theme',
-	name: 'Test Theme',
-	mode: 'dark',
-	colors: {
-		bgMain: '#1a1a1a',
-		bgSidebar: '#242424',
-		bgActivity: '#2a2a2a',
-		textMain: '#ffffff',
-		textDim: '#888888',
-		accent: '#3b82f6',
-		accentForeground: '#ffffff',
-		border: '#333333',
-		error: '#ef4444',
-		success: '#22c55e',
-		warning: '#f59e0b',
-		cursor: '#ffffff',
-		terminalBg: '#1a1a1a',
-	},
-};
+import { mockTheme } from '../../../helpers/mockTheme';
 
 describe('EmptyStatePlaceholder', () => {
-	it('renders title only', () => {
-		render(<EmptyStatePlaceholder theme={mockTheme} title="No items" />);
-		expect(screen.getByText('No items')).toBeInTheDocument();
-	});
-
-	it('renders icon when provided', () => {
-		render(
-			<EmptyStatePlaceholder theme={mockTheme} title="No items" icon={<svg data-testid="icon" />} />
-		);
-		expect(screen.getByTestId('icon')).toBeInTheDocument();
-	});
-
-	it('renders description when provided', () => {
+	it('draws the icon, a heading, the description and the action', () => {
 		render(
 			<EmptyStatePlaceholder
 				theme={mockTheme}
-				title="Empty"
-				description="Try adjusting your filters"
+				icon={<span data-testid="icon" />}
+				title="Waiting for your cue"
+				titleTone="heading"
+				description="Build event-driven automations by connecting triggers to agents"
+				action={<button>Create your first pipeline</button>}
 			/>
 		);
-		expect(screen.getByText('Try adjusting your filters')).toBeInTheDocument();
+		expect(screen.getByTestId('icon')).toBeTruthy();
+		expect(screen.getByRole('heading', { name: 'Waiting for your cue' })).toBeTruthy();
+		expect(screen.getByText(/connecting triggers to agents/)).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'Create your first pipeline' })).toBeTruthy();
 	});
 
-	it('renders action when provided', () => {
+	it('keeps the title out of the heading outline by default', () => {
 		render(
-			<EmptyStatePlaceholder theme={mockTheme} title="Empty" action={<button>Clear</button>} />
+			<EmptyStatePlaceholder
+				theme={mockTheme}
+				icon={<span data-testid="icon" />}
+				title="No matches"
+			/>
 		);
-		expect(screen.getByRole('button', { name: 'Clear' })).toBeInTheDocument();
+		expect(screen.getByTestId('icon')).toBeTruthy();
+		expect(screen.queryByRole('heading')).toBeNull();
 	});
 });

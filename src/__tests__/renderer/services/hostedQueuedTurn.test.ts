@@ -16,6 +16,7 @@ vi.mock('../../../renderer/hooks/agent/useCrossAgentDispatch', async (importOrig
 
 import {
 	handQueuedItemToHost,
+	handWaitingItemsToHost,
 	isQueuedItemForHost,
 	queuedItemHostOverrides,
 	queuedItemHostText,
@@ -46,15 +47,18 @@ import { useAgentStore } from '../../../renderer/stores/agentStore';
 import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
 import {
 	getRetryEntry,
+	noteDirectDispatch,
+	replayAfterAuth,
 	registerAgentErrorSurfacer,
 	registerDispatchDepsProvider,
 	scheduleRetryForError,
 	useRetryStore,
 } from '../../../renderer/stores/retryStore';
 import { parseSessionId } from '../../../renderer/utils/sessionIdParser';
+import { hostedTabHoldsLine } from '../../../renderer/utils/hostedTabLine';
 import { updateSessionWith, useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
-import type { LogEntry, QueuedItem } from '../../../renderer/types';
+import type { LogEntry, QueuedItem, Session } from '../../../renderer/types';
 import type { QueueExit } from '../../../shared/maestro-lib/client/types';
 import {
 	createMirroredPeer,
@@ -193,7 +197,11 @@ describe('hostedQueuedTurn', () => {
 				// The host has it; nothing waits here for a drain that would spawn on this machine.
 				expect(queue()).toEqual([]);
 				expect(sends()).toEqual([
-					['box', 'h1', expect.objectContaining({ kind: 'send', tabId: 't1', text: 'wake up' })],
+					[
+						{ remoteId: 'r1' },
+						'h1',
+						expect.objectContaining({ kind: 'send', tabId: 't1', text: 'wake up' }),
+					],
 				]);
 				expect(sends()[0][2].overrides).toMatchObject({ model: 'opus' });
 			} else {
@@ -232,7 +240,7 @@ describe('hostedQueuedTurn', () => {
 				expect.objectContaining({ userMessage: 'wake up' })
 			);
 			expect(useSessionStore.getState().sessions[0].aiTabs[0].name).toBe('Wake Up Call');
-			expect(act$).toHaveBeenCalledWith('box', 'h1', {
+			expect(act$).toHaveBeenCalledWith({ remoteId: 'r1' }, 'h1', {
 				kind: 'rename-tab',
 				tabId: 't1',
 				name: 'Wake Up Call',
@@ -249,6 +257,80 @@ describe('hostedQueuedTurn', () => {
 		// A host queue card is already the host's, and an admission is its native owner's.
 		expect(isQueuedItemForHost(session, queuedMessage({ hostQueued: true }))).toBe(false);
 		expect(isQueuedItemForHost(session, queuedMessage({ pendingAdmissionId: 'a1' }))).toBe(false);
+	});
+
+	describe('Resume after a sign-in on the host', () => {
+		const user = (id: string, text: string, extra: Partial<LogEntry> = {}): LogEntry => ({
+			id,
+			timestamp: 1,
+			source: 'user',
+			text,
+			...extra,
+		});
+		const failed = (id: string): LogEntry => ({ id, timestamp: 2, source: 'error', text: 'x' });
+		const answer = (id: string): LogEntry => ({ id, timestamp: 2, source: 'ai', text: 'ok' });
+		const seedLogs = (logs: LogEntry[], fields: Partial<Session> = {}) => {
+			seed('hosted');
+			updateSessionWith('row', (s) => ({
+				...s,
+				...fields,
+				aiTabs: s.aiTabs.map((tab) => ({ ...tab, logs })),
+			}));
+		};
+
+		beforeEach(() => vi.mocked(window.maestro.process.spawn).mockClear());
+
+		it('runs the failed message on the host, as the entry it already is there', async () => {
+			seedLogs([user('u1', 'first'), answer('a1'), user('u2', 'the lost one'), failed('e1')]);
+			replayAfterAuth('row', ['t1']);
+			await flush();
+			expect(sends()).toHaveLength(1);
+			expect(sends()[0][2]).toMatchObject({ tabId: 't1', text: 'the lost one', entryId: 'u2' });
+			expect(window.maestro.process.spawn).not.toHaveBeenCalled();
+		});
+
+		it('reads the message from the host for a tab that was never drawn here', async () => {
+			const transcript = vi.fn().mockResolvedValue([user('u7', 'from the host'), failed('e1')]);
+			maestro.federation = { act: act$, transcript };
+			seedLogs([]);
+			replayAfterAuth('row', ['t1']);
+			await flush();
+			expect(sends()).toHaveLength(1);
+			expect(sends()[0][2]).toMatchObject({ text: 'from the host', entryId: 'u7' });
+		});
+
+		it('goes to a paired station too', async () => {
+			seedLogs([user('u1', 'the lost one'), failed('e1')], {
+				sshRemoteId: undefined,
+				sessionSshRemoteConfig: undefined,
+				liftedTo: { peer: 'box', agentId: 'h1', at: 1, hostRemoteId: 'paired:st1' },
+			});
+			usePeerMirrorStore.setState((state) => ({
+				peers: { box: { ...state.peers.box, remoteId: 'paired:st1' } },
+			}));
+			replayAfterAuth('row', ['t1']);
+			await flush();
+			expect(sends().map(([, , action]) => action.text)).toEqual(['the lost one']);
+			expect(window.maestro.process.spawn).not.toHaveBeenCalled();
+		});
+
+		// A composer send to a host records no local snapshot, so one found here is of another turn.
+		it('never sends an older message this computer still remembers', async () => {
+			seedLogs([user('u1', 'the lost one'), failed('e1')]);
+			registerDispatchDepsProvider(() => ({}) as never);
+			noteDirectDispatch('row', queuedMessage({ text: 'an old one' }));
+			registerDispatchDepsProvider(null);
+			replayAfterAuth('row', ['t1']);
+			await flush();
+			expect(sends().map(([, , action]) => action.text)).toEqual(['the lost one']);
+		});
+
+		it('sends nothing when the last message was answered', async () => {
+			seedLogs([user('u1', 'first'), failed('e1'), user('u2', 'second'), answer('a1')]);
+			replayAfterAuth('row', ['t1']);
+			await flush();
+			expect(sends()).toEqual([]);
+		});
 	});
 
 	it('works as an SSH agent while hosted agents are switched off', async () => {
@@ -331,6 +413,60 @@ describe('hostedQueuedTurn', () => {
 			['q1', true],
 			['next', undefined],
 		]);
+	});
+
+	// Messages that waited here behind a line go to the host's queue once the line goes, with the
+	// host tab still busy, so they run there while this machine sleeps.
+	describe('handWaitingItemsToHost', () => {
+		it('hosted: hands waiting messages to a busy host one at a time, in queue order', async () => {
+			hydrateHost(1);
+			act$.mockResolvedValue({
+				ok: true,
+				result: { kind: 'send', receipt: { status: 'queued', itemId: 'host-q' } },
+			});
+			seed('hosted', [
+				queuedMessage({ id: 'first', text: 'one' }),
+				queuedMessage({ id: 'second', text: 'two' }),
+			]);
+
+			expect(handWaitingItemsToHost('row')).toBe(true);
+			// The first send holds the tab's line: the second waits for its receipt.
+			expect(queue().map((queued) => queued.id)).toEqual(['second']);
+			await vi.waitFor(() => expect(hostedTabHoldsLine('row', 't1')).toBe(false), {
+				interval: 5,
+			});
+			expect(sends().map(([, , action]) => action.text)).toEqual(['one']);
+
+			expect(handWaitingItemsToHost('row')).toBe(true);
+			await vi.waitFor(() => expect(sends()).toHaveLength(2), { interval: 5 });
+			expect(sends()[1][2]).toMatchObject({ kind: 'send', tabId: 't1', text: 'two' });
+			expect(queue()).toEqual([]);
+		});
+
+		it('hosted: keeps a held message, a mention, and every message behind the mention here', async () => {
+			hydrateHost(1);
+			seed('hosted', [
+				queuedMessage({ id: 'held', paused: true }),
+				queuedMessage({ id: 'mention', text: 'ask @Backend', crossAgentMention: true }),
+				queuedMessage({ id: 'behind', text: 'then this' }),
+			]);
+
+			expect(handWaitingItemsToHost('row')).toBe(false);
+			await flush();
+			expect(sends()).toEqual([]);
+			expect(queue().map((queued) => queued.id)).toEqual(['held', 'mention', 'behind']);
+		});
+
+		it.each(AGENT_MODES.filter((mode) => mode !== 'hosted'))(
+			'%s: hands nothing over, the drain runs it here',
+			async (mode) => {
+				seed(mode, [queuedMessage()]);
+				expect(handWaitingItemsToHost('row')).toBe(false);
+				await flush();
+				expect(sends()).toEqual([]);
+				expect(queue().map((queued) => queued.id)).toEqual(['q1']);
+			}
+		);
 	});
 });
 

@@ -835,17 +835,21 @@ registry.declareDirection({
 - Share portable instruction and skill bodies where discovery rules permit it. Preserve existing symlinks and relative resources; project instructions must not be loaded twice.
 - Translate provider-specific skill/subagent metadata into the destination's supported format. Record unsupported hooks, tool restrictions, runtime dependencies, and model settings; symlinking different definition formats does not provide equivalent behavior.
 
-The current bridge archives project instruction bodies, project memories (including linked topics and subagent memory), skill scripts/assets and custom subagent definitions, plus exact selected user-level resources. Effective `CLAUDE_CONFIG_DIR`/`CODEX_HOME`, settings overrides and Git repository/worktree memory identity are resolved by the host. Account-global generated summaries, credentials, hooks, MCP and account-wide databases are excluded. A shared account-level memory directory requires an explicit resource selection.
+The current bridge archives project instruction bodies, skill scripts/assets and custom subagent definitions, plus exact selected user-level resources. Effective `CLAUDE_CONFIG_DIR`/`CODEX_HOME`, settings overrides and Git repository/worktree memory identity are resolved by the host. Account-global generated summaries, credentials, hooks, MCP and account-wide databases are excluded. A shared account-level memory directory requires an explicit resource selection. Project memory is not archived, because it is never moved.
 
-Imported knowledge lives under `.maestro/provider-knowledge/<agent-hash>/<operation-id>/`; its discovery index is bound on every shared launch, including native resume, through `MAESTRO_TRANSLATION_KNOWLEDGE`. Claude also receives per-launch `--settings` for the managed memory directory. The existing Memory Viewer resolves the stored agent binding and remains unavailable for an unbridged unsupported provider. Discovery bindings are implemented; actual recall remains unverified.
+Claude's project memory folder is the one store. A switch never copies it: `resolveProjectMemory()` finds the folder, and the commit writes it to the agent record as `projectKnowledge.memoryDirectory`, together with the live paths of the instructions, skills and subagents the destination does not load by itself (`buildProjectKnowledge()` in `src/shared/maestro-lib/translation/knowledge-binding.ts`). A switch back has no memory to merge, since both providers wrote to the same files. A Claude destination gets no memory pointer, because Claude loads its own.
 
-Compatible project instructions share an existing body through a relative alias when safe; distinct instruction files block. Portable skills use `.agents/skills` for Codex or `.claude/skills` for Claude. Supported subagents become `.codex/agents/*.toml` or `.claude/agents/*.md`; YAML/TOML are parsed, not split with regex. Preserve original metadata and bytes; unsupported execution/model/tool/memory/hook settings prevent native installation of that definition and its skill assets. Owner execute bits are retained for scripts. Symlink directory contents require explicit selection, and target escapes/conflicts block.
+Every local launch names those paths, native resume included: `buildAgentLaunchPlan()` through its `projectKnowledge` input for the CLI, Cue and the runtime, and `handle-spawn.ts` for the desktop. There is no environment variable. A new launch surface must pass `projectKnowledge` from the agent record. The paths are this machine's, so an SSH launch never carries them. The Memory Viewer shows the shared folder for a switched agent. Actual recall remains unverified.
+
+Older builds copied memory to `provider-knowledge/<agent-hash>/<operation-id>/` and bound the copy with `MAESTRO_TRANSLATION_KNOWLEDGE`. `src/main/stores/migrations/provider-knowledge-binding.ts` merges each bound copy into the real folder at startup and removes the variable. The copies stay on disk.
+
+Single project instructions share an existing body through a relative alias when safe. When both project entry points exist, each retains its authored filename and the launch names the one the destination does not load by itself, preserving relative references. Distinct bodies carry an `instruction-semantics-unverified` warning through the existing limitation review gate: byte reconciliation cannot prove that natural-language rules agree or assign precedence. A different body at the same destination path still blocks without overwriting it. Portable skills use `.agents/skills` for Codex or `.claude/skills` for Claude. Supported subagents become `.codex/agents/*.toml` or `.claude/agents/*.md`; YAML/TOML are parsed, not split with regex. Preserve original metadata and bytes; unsupported execution/model/tool/memory/hook settings prevent native installation of that definition and its skill assets. Owner execute bits are retained for scripts. Symlink directory contents require explicit selection, and target escapes/conflicts block.
 
 #### Switching, recovery, and certification
 
 Nested file links outside the project or selected resource subtree retain link evidence with a limitation; their unselected bodies are not imported. Explicit user-resource selections must resolve inside the approved resource category, so a skill alias cannot import account credentials. Missing explicit resources block rather than silently disappearing from the selected payload.
 
-Native transcript reads and their pre-commit rechecks use `assertTranslationTarget` against the selected source, parked destination or checkpoint account root. Matching bytes do not authorize a link outside that account. Return-trip knowledge directories must remain inside the project; managed resource reads stay inside that directory, and owned native projections stay inside the project. Managed memory links cannot import unselected account knowledge, and collection limitations remain in the return-trip plan.
+Native transcript reads and their pre-commit rechecks use `assertTranslationTarget` against the selected source, parked destination or checkpoint account root. Matching bytes do not authorize a link outside that account. Owned native projections stay inside the project, and collection limitations remain in the return-trip plan.
 
 - Stage all selected tabs/resources, read back the destination, and commit provider/session mappings only after successful migration. `commitTranslationSession` rechecks each tab's native source ID against its staged mapping, including closed tabs and the saved inventory; changed IDs refuse the commit. Already applied destination mappings remain idempotent for lifecycle/IPC delivery. Keep the source active on failure and retain a recoverable operation journal.
 - Defer migration commit until active source turns settle. The shared renderer client resumes saved deferrals after reload, retaining the original warning acceptance and verification state. Store complete accepted limitations using `canonicalJson`, including tab, artifact, severity and message; a matching warning code alone does not authorize changed evidence. Legacy code/artifact-only acceptance requires renewed review when warnings remain. Clean plans require no acceptance flag; newly discovered limitations require another review before apply. Preserve final events, queued messages, tab IDs, closed histories, drafts, and file tabs; never delete them to avoid an invalid resume ID.
@@ -1044,7 +1048,7 @@ describe('YourAgentOutputParser', () => {
 
 **Implementation Status:**
 
-- ✅ Output Parser: `src/main/parsers/claude-output-parser.ts`
+- ✅ Output Parser: `src/shared/maestro-lib/parsers/claude-output-parser.ts`
 - ✅ Session Storage: `src/main/storage/claude-session-storage.ts`
 - ✅ Error Patterns: `src/main/parsers/error-patterns.ts`
 - ✅ All capabilities enabled
@@ -1381,7 +1385,7 @@ codex exec --json resume <thread_id> "continue"
 - **Agent ID:** `copilot-cli`
 - **Binary:** `copilot`
 - **CLI Flags:** `-p/--prompt`, `--output-format json`, `--continue`, `--resume[=session-id]`, `--allow-tool`, `--deny-tool`, `--no-ask-user`, `--model`
-- **Output Parser:** `src/main/parsers/copilot-output-parser.ts` - handles concatenated JSONL (no newline separators), `assistant.message_delta` / `assistant.message` / `assistant.reasoning*` / `tool.execution_start|complete` / `session.shutdown` / `result` events, and per-process tool-name tracking.
+- **Output Parser:** `src/shared/maestro-lib/parsers/copilot-output-parser.ts` - handles concatenated JSONL (no newline separators), `assistant.message_delta` / `assistant.message` / `assistant.reasoning*` / `tool.execution_start|complete` / `session.shutdown` / `result` events, and per-process tool-name tracking.
 - **Session Storage:** `src/main/storage/copilot-session-storage.ts` - reads `~/.copilot/session-state/<session-id>/workspace.yaml` + `events.jsonl`, supports local and SSH-remote.
 - **Error Patterns:** auth failures, rate limiting, token exhaustion (7 variants), network errors, model-availability errors, session-not-found.
 - **Model Discovery:** Fetches the `github-copilot` model list from [models.dev](https://models.dev) (3s timeout) and merges it with the user's configured model from `~/.copilot/config.json`. See `readCopilotConfiguredModel` / `fetchCopilotModelsFromApi` in `src/main/agents/detector.ts`.
@@ -1411,7 +1415,7 @@ codex exec --json resume <thread_id> "continue"
 **Where the implementation lives (canonical shared library first):**
 
 - Definition and capabilities: `src/shared/maestro-lib/providers/definitions.ts`, `src/shared/maestro-lib/providers/capabilities.ts` (`AGENT_CAPABILITIES.grok`, `GROK_CAPABILITY_EVIDENCE`, `GROK_DIRECTORY_GRANT_SUPPORT`). `src/main/agents/definitions.ts` and `capabilities.ts` are re-exports.
-- Headless output parser: `src/shared/maestro-lib/parsers/grok-output-parser.ts` (`src/main/parsers/grok-output-parser.ts` is a re-export); error patterns in `src/shared/maestro-lib/parsers/error-patterns.ts`.
+- Headless output parser: `src/shared/maestro-lib/parsers/grok-output-parser.ts`; error patterns in `src/shared/maestro-lib/parsers/error-patterns.ts`.
 - Route selector: `src/shared/maestro-lib/grok/route.ts` (`selectGrokRoute`, `beginGrokAcpNegotiation`, `completeGrokAcpNegotiation`, contract `grok-route-contract/v1`).
 - ACP transport: `src/shared/maestro-lib/grok/acp-protocol.ts`, `acp-client.ts`, `acp-session.ts`, `acp-requests.ts`, `acp-events.ts`, `acp-turn.ts` (`startGrokAcpTurn`).
 - Consumers: desktop `src/main/process-manager/spawners/GrokAcpSpawner.ts` (routed by `ProcessManager`), headless runtime/CLI/Cue through `src/shared/maestro-lib/turns/run-agent-turn.ts`. Spawn-selection staleness: `src/shared/grokSpawnSelection.ts`.
@@ -1487,15 +1491,16 @@ Google's terminal coding agent, and the successor to the Gemini CLI effort above
 | Structured output  | `--json-schema <schema>` (`result.structured_output`)                                 |
 | Terminal sandbox   | `--sandbox` (terminal commands only; not a write fence)                               |
 | Headless timeout   | `--print-timeout` (CLI default none; Maestro defaults to 30m)                         |
+| Slash commands     | Skills only: `-p /skills --output-format json` lists them (`command.data.skills`)     |
 | Session Storage    | ✅ `conversation_summaries.db` + `conversations/<id>.db`                              |
 
 **Implementation Status:**
 
-- ✅ Output Parser: `src/main/parsers/antigravity-output-parser.ts`
+- ✅ Output Parser: `src/shared/maestro-lib/parsers/antigravity-output-parser.ts`
 - ✅ Step store reader: `src/main/parsers/antigravity-step-store.ts` (thinking and tool results, see below)
 - ✅ Error Patterns: `src/main/parsers/error-patterns.ts` (`ANTIGRAVITY_ERROR_PATTERNS`)
 - ✅ Session Storage: `src/main/storage/antigravity-session-storage.ts` (local only; SSH remotes show no history)
-- ✅ Capabilities: tool events, thinking and images checked on agy 1.2.16; read-only, no-tools, `--add-dir`, stdin input, `--json-schema`, the wizard discovery reply and per-turn usage checked on agy 1.5.16 (2026-11-24)
+- ✅ Capabilities: tool events, thinking and images checked on agy 1.2.16; read-only, no-tools, `--add-dir`, stdin input, `--json-schema`, the wizard discovery reply and per-turn usage checked on agy 1.5.16 (2026-11-24); skill discovery and expansion checked on agy 1.5.24 (2026-12-04)
 
 **Stream-JSON Event Types:**
 
@@ -1523,10 +1528,13 @@ things the stream leaves out are read from agy's own conversation store,
   emitted through `ParsedEvent.reasoningText`. agy writes a summary only for longer thinking.
 - **Command exit codes.** Every tool step settles `DONE`; a failed `run_command` is only
   visible in the result text stored for the model (field 140 → 2 → 1, "The command exited
-  with code N"). Edits take their diff from the same field.
+  with code N"; from agy 1.6 "Command exited with code N", under a "Duration: 20s" line when
+  the command was slow). agy 1.6 also streams that text as `tool_info.output`, so the exit code
+  is known without the store. Edits take their diff from the same field; agy 1.6 stores one
+  line there ("Made 1 replacement in ..."), not a diff.
 
 The store is optional: an SSH-remote agy keeps it on the remote host, and a missing or
-unreadable store just means no thinking text and no exit codes.
+unreadable store just means no thinking text and, before agy 1.6, no exit codes.
 
 **Usage:** each model step reports its own usage once, on `DONE`. `result.usage` equals their
 sum only on a conversation's first turn: once a turn is resumed (`--conversation`, argv or
@@ -1593,7 +1601,21 @@ mirror: the mirror copies one file, and a WAL store's newest steps can still sit
   rejects any block that is not text. `imagePromptBuilder` names each temp image path in the
   prompt and agy opens it with `view_file` (verified on 1.2.16, fresh and with
   `--conversation`). Each image costs one tool call.
-- **No slash commands in headless mode.** They are a TUI-only affordance.
+- **Slash commands are skills only.** `agy -p /skills --output-format json` is answered by
+  the CLI itself (no model turn, no conversation left behind) and lists every skill agy would
+  load in the folder: built-in, `~/.gemini/config/skills`, plugins and `.agents/skills`
+  (`disable-slash-command` skills are already left out). It runs only on agy 1.1.11 or newer
+  (read from `agy --version`): an older agy sends `/skills` to the model as a prompt. `src/main/agents/antigravity-skills.ts`
+  runs it, locally or over SSH, cached per folder for 5 minutes; the list is asked for
+  again (and replaced whole) whenever the agent is selected, so an added skill shows up. agy expands `/<skill> args` itself only when
+  the message starts with it, and a tab's first turn starts with Maestro's embedded system
+  prompt, so each skill expands to its slash text plus `Use the skill at "<SKILL.md path>".`
+  (the Codex shape): resumed turns keep native loading, and a first turn still names the file
+  (a `disable-model-invocation` skill came back empty once without it, never with it). A
+  skill whose path contains `$ARGUMENTS` expands to the slash text alone, since argument
+  expansion would rewrite the path; it loads natively on resumed turns only. The
+  TUI's own commands are not offered: print mode refuses `/clear` and `/skills` over
+  `--input-format stream-json`, and sends `/compact` to the model as text.
 - **Batch runs pass `--dangerously-skip-permissions`.** Without it, headless mode soft-denies
   shell commands and file edits (reported as `denied_actions`), and the turn ends without the
   work. Read-only spawns drop it and rely on the deny list instead.

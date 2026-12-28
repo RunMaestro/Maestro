@@ -29,6 +29,7 @@
 import { defaultSchema } from 'rehype-sanitize';
 import type { Schema } from 'hast-util-sanitize';
 import { CODEX_DIRECTIVE_DATA_ATTRIBUTES } from './remarkCodexDirectives';
+import { OPEN_FENCE_PROPERTY } from './remarkOpenDataviewFence';
 
 /** SVG container + presentation element tag names (hast tagName form). */
 const SVG_TAG_NAMES = [
@@ -84,8 +85,10 @@ const SVG_TAG_NAMES = [
 const MAESTRO_DATA_ATTRIBUTES = [
 	'dataMaestroFile',
 	'dataMaestroFromTree',
+	'dataMaestroHeading',
 	'dataMaestroImage',
 	'dataMaestroWidth',
+	OPEN_FENCE_PROPERTY,
 	...Object.values(CODEX_DIRECTIVE_DATA_ATTRIBUTES),
 ];
 

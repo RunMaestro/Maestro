@@ -59,6 +59,9 @@ export function createContextApi() {
 				customPath?: string;
 				customArgs?: string;
 				customEnvVars?: Record<string, string>;
+				// The model the agent's chat turns run on (the tab's, then the agent's).
+				// Used unless a cheap tier picks one, and never for a utility agent.
+				customModel?: string;
 				// Run this turn at the bottom of the model/effort ladders.
 				//
 				// Set it for summarization, whose output a human reads once. Do NOT set
@@ -74,6 +77,11 @@ export function createContextApi() {
 				timeoutMs?: number;
 				// The agent's Claude token source: a TUI agent runs this turn through maestro-p.
 				claudeTokenSource?: ClaudeTokenSourceFields;
+				// The agent this turn belongs to: a hosted agent's turn runs on its host,
+				// read-only, with the agent's own provider.
+				ownerAgentId?: string;
+				// Quick Chat's tab routing, which runs from here for a hosted agent too.
+				quickChatRoute?: boolean;
 			}
 		): Promise<string> =>
 			ipcRenderer.invoke('context:groomContext', projectRoot, agentType, prompt, options),

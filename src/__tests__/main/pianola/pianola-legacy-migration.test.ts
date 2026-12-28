@@ -9,10 +9,6 @@ import { PassThrough } from 'stream';
 import { spawnSync, type ChildProcess, type SpawnOptions } from 'child_process';
 vi.mock('fs', async (importOriginal) => ({ ...(await importOriginal<typeof import('fs')>()) }));
 vi.mock('electron', () => ({ app: { getPath: () => process.env.MAESTRO_USER_DATA } }));
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 vi.mock('../../../main/cue/cue-cli-executor', () => ({
 	resolveMaestroCliScriptPath: () => '/fixture/cli.js',
 }));
@@ -368,6 +364,35 @@ describe('native handover across scope lifecycle changes', () => {
 			'count',
 			expect.objectContaining({ messageId: 'relay-30' })
 		);
+	});
+});
+
+describe('enrolling a selection with a chat that has no verified turn', () => {
+	const unverified = { cursorAvailable: false, cursor: null };
+
+	it('saves the selection and holds that chat inert until it has one', async () => {
+		store.writeSupervisorTargets([]);
+		const used = snapshot.tabs[0];
+		const unused = { ...tab('unused'), ...unverified };
+		snapshot.tabs = [used, unused];
+		expect(await migrate()).toMatchObject({ status: 'registered' });
+		const tabs = store.readScopeCheckpoint(scopeId)!.tabs;
+		expect(tabs.find((entry) => entry.tabId === 'old')).toMatchObject({ status: 'active' });
+		expect(tabs.find((entry) => entry.tabId === 'unused')).toMatchObject({
+			status: 'suspended',
+			baseline: null,
+			coverage: { status: 'blocked', reason: 'Transcript cursor unavailable' },
+		});
+	});
+
+	it('still refuses when that chat belongs to a running single-chat watcher', async () => {
+		Object.assign(snapshot.tabs[0], unverified);
+		const before = store.readSupervisorTargets();
+		expect(await migrate(scope(), () => true)).toMatchObject({
+			status: 'NeedsConfiguration',
+			reason: 'Migration cursor unavailable: owner/old',
+		});
+		expect(store.readSupervisorTargets()).toEqual(before);
 	});
 });
 

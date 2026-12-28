@@ -7,8 +7,13 @@
  * their own data shaping and formatting.
  */
 
-import { memo } from 'react';
+import { memo, useMemo, useRef } from 'react';
 import type { Theme } from '../../types';
+import type { StatsAggregation } from '../../../shared/stats-types';
+import { formatCalendarDay } from '../../../shared/formatters';
+import { useElementWidth } from '../../hooks/ui/useElementWidth';
+import { Sparkline } from '../widgets';
+import { buildRangeActivity } from './agentOverviewUtils';
 
 export interface KpiProps {
 	label: string;
@@ -98,5 +103,54 @@ export const SectionHeading = memo(function SectionHeading({
 		>
 			{children}
 		</h3>
+	);
+});
+
+export interface DetailActivitySparklineCardProps {
+	byDay: ReadonlyArray<{ date: string; count: number }>;
+	dayWindow: StatsAggregation['window'];
+	theme: Theme;
+	/** Fallback SVG width before ResizeObserver fires. Defaults to 800. */
+	fallbackWidth?: number;
+}
+
+/**
+ * Full-range zero-filled daily activity sparkline card shared by
+ * `AgentDetailModal` and `GroupDetailModal`.
+ */
+export const DetailActivitySparklineCard = memo(function DetailActivitySparklineCard({
+	byDay,
+	dayWindow,
+	theme,
+	fallbackWidth = 800,
+}: DetailActivitySparklineCardProps) {
+	const activityRef = useRef<HTMLDivElement>(null);
+	const activityWidth = useElementWidth(activityRef);
+	const rangeActivity = useMemo(() => buildRangeActivity(byDay, dayWindow), [byDay, dayWindow]);
+	const sparkline = useMemo(() => rangeActivity.map((d) => d.count), [rangeActivity]);
+
+	return (
+		<section>
+			<SectionHeading theme={theme}>Daily Activity</SectionHeading>
+			<div
+				ref={activityRef}
+				className="rounded-md p-3 border"
+				style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgMain }}
+			>
+				<Sparkline
+					data={sparkline}
+					color={theme.colors.accent}
+					// 24px of horizontal padding on the measured container.
+					// Width is 0 until the observer fires; fall back to the
+					// default frame width so the first paint is not empty.
+					width={activityWidth > 0 ? Math.max(120, activityWidth - 24) : fallbackWidth}
+					height={64}
+				/>
+				<div className="flex justify-between mt-1 text-2xs" style={{ color: theme.colors.textDim }}>
+					<span>{formatCalendarDay(rangeActivity[0]?.date ?? '')}</span>
+					<span>{formatCalendarDay(rangeActivity[rangeActivity.length - 1]?.date ?? '')}</span>
+				</div>
+			</div>
+		</section>
 	);
 });

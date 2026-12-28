@@ -16,10 +16,6 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() },
-}));
-
 import { sha256Hex } from '../../../main/cot-export/hash-chain';
 import { listTurnFiles } from '../../../main/cot-export/layout';
 import { createCotTurnAssembler } from '../../../main/cot-export/turn-assembler';
@@ -32,7 +28,7 @@ import type { CotTarget } from '../../../main/cot-export/resolve-agent';
 import { verifyAgentChain } from '../../../main/cot-export/verify';
 import { createCotWriter } from '../../../main/cot-export/writer';
 import type { ParsedEvent } from '../../../main/parsers/agent-output-parser';
-import { ClaudeOutputParser } from '../../../main/parsers/claude-output-parser';
+import { ClaudeOutputParser } from '../../../shared/maestro-lib/parsers/claude-output-parser';
 import { COT_GENESIS_CHAIN_SEQ, COT_GENESIS_HASH } from '../../../shared/cotExport/types';
 import type { CotChainState, CotRecord } from '../../../shared/cotExport/types';
 import { embedSystemPromptInPrompt } from '../../../shared/embeddedSystemPrompt';

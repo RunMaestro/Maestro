@@ -32,9 +32,13 @@ vi.mock('../../../main/cue/cue-yaml-loader', () => ({
 }));
 
 const mockCreateCueFileWatcher = vi.fn<(config: unknown) => () => void>();
-vi.mock('../../../main/cue/cue-file-watcher', () => ({
-	createCueFileWatcher: (...args: unknown[]) => mockCreateCueFileWatcher(args[0]),
-}));
+vi.mock('../../../main/cue/cue-file-watcher', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('../../../main/cue/cue-file-watcher')>();
+	return {
+		...actual,
+		createCueFileWatcher: (...args: unknown[]) => mockCreateCueFileWatcher(args[0]),
+	};
+});
 
 const mockCreateCueGitHubPoller = vi.fn<(config: unknown) => () => void>();
 vi.mock('../../../main/cue/cue-github-poller', () => ({
@@ -78,7 +82,6 @@ vi.mock('../../../main/cue/cue-db', () => ({
 	getLastHeartbeat: vi.fn(() => null),
 	updateHeartbeat: vi.fn(),
 	getRecentCueEvents: vi.fn(() => []),
-	countCueEvents: vi.fn(() => 0),
 }));
 
 import { parsePermissions, grantsFromRequests } from '../../../shared/plugins/permissions';

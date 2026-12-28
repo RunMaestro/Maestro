@@ -6,6 +6,7 @@
  */
 
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
+import { invokeCallbackReply, type MessageHandlerFn } from './shared';
 import {
 	isGroupClearableField,
 	validateGroupAppearance,
@@ -93,24 +94,17 @@ export function handleCreateGroup(
 		return;
 	}
 
-	if (!ctx.callbacks.createGroup) {
-		ctx.sendError(client, 'Group creation not configured');
-		return;
-	}
-
-	ctx.callbacks
-		.createGroup(name, appearance.value.emoji, parentGroupId, appearance.value)
-		.then((result) => {
-			ctx.send(client, {
-				type: 'create_group_result',
-				success: !!result,
-				groupId: result?.id,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			ctx.sendError(client, `Failed to create group: ${error.message}`);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'createGroup',
+		notConfigured: 'Group creation not configured',
+		replyType: 'create_group_result',
+		invoke: (cb) => cb(name, appearance.value.emoji, parentGroupId, appearance.value),
+		formatReply: (result) => ({ success: !!result, groupId: result?.id }),
+		errorPrefix: 'Failed to create group',
+	});
 }
 
 /**
@@ -128,30 +122,22 @@ export function handleRenameGroup(
 		ctx.sendError(client, 'Missing groupId');
 		return;
 	}
-
 	if (!name || typeof name !== 'string') {
 		ctx.sendError(client, 'Missing or invalid group name');
 		return;
 	}
 
-	if (!ctx.callbacks.renameGroup) {
-		ctx.sendError(client, 'Group renaming not configured');
-		return;
-	}
-
-	ctx.callbacks
-		.renameGroup(groupId, name)
-		.then((success) => {
-			ctx.send(client, {
-				type: 'rename_group_result',
-				success,
-				groupId,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			ctx.sendError(client, `Failed to rename group: ${error.message}`);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'renameGroup',
+		notConfigured: 'Group renaming not configured',
+		replyType: 'rename_group_result',
+		invoke: (cb) => cb(groupId, name),
+		formatReply: (success) => ({ success, groupId }),
+		errorPrefix: 'Failed to rename group',
+	});
 }
 
 /**
@@ -219,24 +205,17 @@ export function handleUpdateGroup(
 		return;
 	}
 
-	if (!ctx.callbacks.updateGroup) {
-		ctx.sendError(client, 'Group updating not configured');
-		return;
-	}
-
-	ctx.callbacks
-		.updateGroup(groupId, validated.value)
-		.then((success) => {
-			ctx.send(client, {
-				type: 'update_group_result',
-				success,
-				groupId,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			ctx.sendError(client, `Failed to update group: ${error.message}`);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'updateGroup',
+		notConfigured: 'Group updating not configured',
+		replyType: 'update_group_result',
+		invoke: (cb) => cb(groupId, validated.value),
+		formatReply: (success) => ({ success, groupId }),
+		errorPrefix: 'Failed to update group',
+	});
 }
 
 /**
@@ -248,30 +227,22 @@ export function handleDeleteGroup(
 	message: WebClientMessage
 ): void {
 	const groupId = message.groupId as string;
-
 	if (!groupId) {
 		ctx.sendError(client, 'Missing groupId');
 		return;
 	}
 
-	if (!ctx.callbacks.deleteGroup) {
-		ctx.sendError(client, 'Group deletion not configured');
-		return;
-	}
-
-	ctx.callbacks
-		.deleteGroup(groupId)
-		.then((success) => {
-			ctx.send(client, {
-				type: 'delete_group_result',
-				success,
-				groupId,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			ctx.sendError(client, `Failed to delete group: ${error.message}`);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'deleteGroup',
+		notConfigured: 'Group deletion not configured',
+		replyType: 'delete_group_result',
+		invoke: (cb) => cb(groupId),
+		formatReply: (success) => ({ success, groupId }),
+		errorPrefix: 'Failed to delete group',
+	});
 }
 
 /**
@@ -289,30 +260,29 @@ export function handleMoveSessionToGroup(
 		ctx.sendError(client, 'Missing sessionId');
 		return;
 	}
-
-	// groupId can be null (for ungrouped), but must be present in message
 	if (!('groupId' in message)) {
 		ctx.sendError(client, 'Missing groupId (use null for ungrouped)');
 		return;
 	}
 
-	if (!ctx.callbacks.moveSessionToGroup) {
-		ctx.sendError(client, 'Move to group not configured');
-		return;
-	}
-
-	ctx.callbacks
-		.moveSessionToGroup(sessionId, groupId)
-		.then((success) => {
-			ctx.send(client, {
-				type: 'move_session_to_group_result',
-				success,
-				sessionId,
-				groupId,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			ctx.sendError(client, `Failed to move session to group: ${error.message}`);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'moveSessionToGroup',
+		notConfigured: 'Move to group not configured',
+		replyType: 'move_session_to_group_result',
+		invoke: (cb) => cb(sessionId, groupId),
+		formatReply: (success) => ({ success, sessionId, groupId }),
+		errorPrefix: 'Failed to move session to group',
+	});
 }
+
+export const GROUPS_HANDLERS: Record<string, MessageHandlerFn> = {
+	get_groups: handleGetGroups,
+	create_group: handleCreateGroup,
+	rename_group: handleRenameGroup,
+	update_group: handleUpdateGroup,
+	delete_group: handleDeleteGroup,
+	move_session_to_group: handleMoveSessionToGroup,
+};

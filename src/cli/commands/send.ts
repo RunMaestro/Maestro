@@ -10,7 +10,14 @@ import {
 	addHistoryEntry,
 	readStoredAiTabs,
 } from '../services/storage';
-import { listDesktopTabs } from '../services/session-command';
+import {
+	emitCodedError,
+	exitIfCallerRunUnavailable,
+	listDesktopTabs,
+} from '../services/session-command';
+import { CallerRunUnavailableError } from '../services/caller-run-unavailable';
+import { errorText } from '../../shared/serializeError';
+import { parseCodexCyberAccessInput } from '../../shared/codexCyberAccess';
 import { prepareMaestroSystemPromptCli } from '../services/system-prompt';
 import { requestCliSynopsis } from '../services/synopsis';
 import { estimateContextUsage } from '../../shared/maestro-lib/parsers/usage-aggregator';
@@ -86,6 +93,8 @@ interface SendOptions {
 	model?: string;
 	/** Peer targets only: this turn's effort. */
 	effort?: string;
+	/** Peer targets only: this turn's Codex Cyber Access Program. */
+	cyberAccessProgram?: string;
 }
 
 /** Longest summary line kept when the response stands in for a synopsis. */
@@ -185,8 +194,7 @@ async function recordSendHistory(
 						fullResponse = synopsis.fullSynopsis;
 					}
 				} catch (error) {
-					const msg = error instanceof Error ? error.message : String(error);
-					console.error(`Warning: Could not generate history synopsis: ${msg}`);
+					console.error(`Warning: Could not generate history synopsis: ${errorText(error)}`);
 				}
 			}
 		}
@@ -211,8 +219,7 @@ async function recordSendHistory(
 		};
 		addHistoryEntry(entry);
 	} catch (error) {
-		const msg = error instanceof Error ? error.message : String(error);
-		console.error(`Warning: Could not write history entry: ${msg}`);
+		console.error(`Warning: Could not write history entry: ${errorText(error)}`);
 	}
 }
 
@@ -248,10 +255,6 @@ interface DesktopSendAgentReply {
 }
 
 type SendAgentResult = AgentResult & { toolReceipts?: PluginToolReceipt[] };
-
-function emitErrorJson(error: string, code: string): void {
-	console.log(JSON.stringify({ success: false, error, code }, null, 2));
-}
 
 function buildResponse(
 	agentId: string,
@@ -350,6 +353,16 @@ export async function send(
 	message: string,
 	options: SendOptions
 ): Promise<void> {
+	if (
+		options.cyberAccessProgram !== undefined &&
+		!parseCodexCyberAccessInput(options.cyberAccessProgram)
+	) {
+		return emitCodedError(
+			`--cyber-access-program expects standard, daybreak_blue, or daybreak_red, got "${options.cyberAccessProgram}"`,
+			'INVALID_OPTION',
+			{ exitCode: ExitCode.InvalidUsage }
+		);
+	}
 	const route = routeAgentTarget(agentIdArg);
 	if (route.kind === 'peer') return sendToPeer(route.target, message, options);
 	// Resolve agent ID (supports partial IDs)
@@ -357,50 +370,61 @@ export async function send(
 	try {
 		agentId = resolveAgentId(agentIdArg);
 	} catch (error) {
-		const msg = error instanceof Error ? error.message : 'Unknown error';
-		emitErrorJson(msg, 'AGENT_NOT_FOUND');
-		process.exit(1);
+		return emitCodedError(
+			error instanceof Error ? error.message : 'Unknown error',
+			'AGENT_NOT_FOUND'
+		);
 	}
 
 	const agent = getSessionById(agentId);
 	if (!agent) {
-		emitErrorJson(`Agent not found: ${agentIdArg}`, 'AGENT_NOT_FOUND');
-		process.exit(1);
+		return emitCodedError(`Agent not found: ${agentIdArg}`, 'AGENT_NOT_FOUND');
 	}
 
 	// A hosted agent's turns run on its host: the message goes there, as a desktop send does. A
 	// local turn would resume the session the host owns.
-	const hostRoute = liftedPeerTarget(agent);
+	let hostRoute: PeerTarget | undefined;
+	try {
+		hostRoute = liftedPeerTarget(agent);
+	} catch (error) {
+		if (!(error instanceof PeerResolveError)) throw error;
+		return emitCodedError(error.message, peerErrorCode(error.code), { exitCode: error.exitCode });
+	}
 	if (hostRoute) return sendToPeer(hostRoute, message, options);
 
-	// Past this point the turn runs from this machine. `--model` and `--effort` apply to one turn
+	// Past this point the turn runs from this machine. These flags apply to one turn
 	// on a host (a `peer:agent` target, or a hosted agent's own id above); a local agent has no
 	// per-turn override here.
-	if (options.model !== undefined || options.effort !== undefined) {
-		emitErrorJson(
-			`${options.model !== undefined ? '--model' : '--effort'} is for an agent that runs on a host (peer:agent, or a hosted agent's own id), where it applies to this one turn. For a local agent, set the model with update-agent.`,
-			'INVALID_OPTION'
+	const hostOnlyFlag =
+		options.model !== undefined
+			? '--model'
+			: options.effort !== undefined
+				? '--effort'
+				: options.cyberAccessProgram !== undefined
+					? '--cyber-access-program'
+					: undefined;
+	if (hostOnlyFlag) {
+		return emitCodedError(
+			`${hostOnlyFlag} is for an agent that runs on a host (peer:agent, or a hosted agent's own id), where it applies to this one turn. For a local agent, set it with update-agent.`,
+			'INVALID_OPTION',
+			{ exitCode: ExitCode.InvalidUsage }
 		);
-		process.exit(ExitCode.InvalidUsage);
-		return;
 	}
 
 	// Validate agent type is supported for CLI spawning
 	const def = getAgentDefinition(agent.toolType);
 	if (!def) {
-		emitErrorJson(
+		return emitCodedError(
 			`Agent type "${agent.toolType}" is not supported for send mode.`,
 			'AGENT_UNSUPPORTED'
 		);
-		process.exit(1);
 	}
 
 	// Verify agent CLI is available
 	const detection = await detectAgent(agent.toolType);
 	if (!detection.available) {
 		const errorCode = `${agent.toolType.toUpperCase().replace(/-/g, '_')}_NOT_FOUND`;
-		emitErrorJson(`${def.name} CLI not found. Please install ${def.name}.`, errorCode);
-		process.exit(1);
+		return emitCodedError(`${def.name} CLI not found. Please install ${def.name}.`, errorCode);
 	}
 
 	// Only resume a session when explicitly requested via --session flag.
@@ -409,9 +433,7 @@ export async function send(
 	const agentSessionId = options.session;
 	const requiredToolId = options.requireToolReceipt?.trim();
 	if (options.requireToolReceipt !== undefined && !requiredToolId) {
-		emitErrorJson('A required plugin tool ID must be provided', 'INVALID_PLUGIN_TOOL_ID');
-		process.exit(1);
-		return;
+		return emitCodedError('A required plugin tool ID must be provided', 'INVALID_PLUGIN_TOOL_ID');
 	}
 	const requirePluginHost = options.requirePluginTools || !!requiredToolId;
 	if (
@@ -420,20 +442,17 @@ export async function send(
 			!MCP_CONFIG_BY_AGENT[agent.toolType]?.verified ||
 			(agent.toolType === 'claude-code' && getClaudeTokenMode(agent) !== 'api'))
 	) {
-		emitErrorJson(
+		return emitCodedError(
 			'Verified local plugin tools are unavailable for this agent',
 			'PLUGIN_TOOLS_UNAVAILABLE'
 		);
-		process.exit(1);
-		return;
 	}
 	if (agentSessionId) {
 		const refusal = await sessionResumeRefusal(agentId, agentSessionId);
 		if (refusal) {
-			emitErrorJson(refusal.error, refusal.code);
-			console.error(`maestro-cli send refused: ${refusal.error}`);
-			process.exit(1);
-			return;
+			return emitCodedError(refusal.error, refusal.code, {
+				stderrNote: `maestro-cli send refused: ${refusal.error}`,
+			});
 		}
 	}
 
@@ -454,8 +473,11 @@ export async function send(
 	let desktop: MaestroClient | null = new MaestroClient();
 	try {
 		await desktop.connect();
-	} catch {
+	} catch (error) {
 		desktop.disconnect();
+		if (error instanceof CallerRunUnavailableError) {
+			return exitIfCallerRunUnavailable(error, { json: true });
+		}
 		desktop = null;
 	}
 	if (
@@ -467,12 +489,10 @@ export async function send(
 			(agentSessionId !== undefined && !/^[^\x00-\x1f\x7f]{1,256}$/.test(agentSessionId)))
 	) {
 		desktop?.disconnect();
-		emitErrorJson(
+		return emitCodedError(
 			'A desktop-backed plugin-tool run is unavailable for this request',
 			'PLUGIN_TOOLS_UNAVAILABLE'
 		);
-		process.exit(1);
-		return;
 	}
 
 	// Spawn agent - spawnAgent handles --resume vs fresh session internally.
@@ -519,6 +539,9 @@ export async function send(
 						);
 					} catch (error) {
 						if (interrupt.signal.aborted) return interruptedResult();
+						if (error instanceof CallerRunUnavailableError) {
+							throw error;
+						}
 						// An older desktop echoes an unsupported verb before starting any
 						// provider run. Ordinary sends may fall back; required plugin
 						// runs must fail without starting a standalone provider.
@@ -527,7 +550,7 @@ export async function send(
 							// desktop started work. Never spawn a duplicate local run.
 							return {
 								success: false,
-								error: error instanceof Error ? error.message : String(error),
+								error: errorText(error),
 							};
 						}
 					}
@@ -580,12 +603,14 @@ export async function send(
 					...(origin.kind === 'cue' ? { querySource: 'cue' as const } : {}),
 					customModel: agent.customModel,
 					customEffort: agent.customEffort,
+					cyberAccessProgram: agent.cyberAccessProgram,
 					customArgs: agent.customArgs,
 					// The agent's own binary, as a desktop tab spawn uses it.
 					sessionCustomPath: agent.customPath,
 					additionalDirectories: agent.additionalDirectories,
 					customEnvVars: agent.customEnvVars,
 					requiredSecrets: agent.requiredSecrets,
+					projectKnowledge: agent.projectKnowledge,
 					sshRemoteConfig: agent.sessionSshRemoteConfig,
 					// Honor the agent's Claude token source for every CLI transport.
 					enableMaestroP: agent.enableMaestroP,
@@ -614,6 +639,11 @@ export async function send(
 				interrupt.signal
 			);
 		}
+	} catch (error) {
+		if (error instanceof CallerRunUnavailableError) {
+			return exitIfCallerRunUnavailable(error, { json: true });
+		}
+		throw error;
 	} finally {
 		desktop?.disconnect();
 		interrupt.dispose();
@@ -671,6 +701,7 @@ export function peerTurnOverrides(options: SendOptions): TurnOverrides | undefin
 	return normalizeTurnOverrides({
 		model: options.model,
 		effort: options.effort,
+		cyberAccessProgram: parseCodexCyberAccessInput(options.cyberAccessProgram ?? ''),
 		...(options.readOnly ? { readOnly: true } : {}),
 		...(options.history === false ? { saveToHistory: false } : {}),
 	});
@@ -766,12 +797,11 @@ async function sendToPeer(
 ): Promise<void> {
 	const unsupported = peerUnsupportedSendFlag(options);
 	if (unsupported) {
-		emitErrorJson(
+		return emitCodedError(
 			`${unsupported} is not available for a peer's agent: the host on peer "${target.peer}" runs and records the turn itself. Send without it.`,
-			'PEER_UNSUPPORTED_OPTION'
+			'PEER_UNSUPPORTED_OPTION',
+			{ exitCode: ExitCode.InvalidUsage }
 		);
-		process.exit(ExitCode.InvalidUsage);
-		return;
 	}
 
 	const overrides = peerTurnOverrides(options);
@@ -905,33 +935,18 @@ async function sendToPeer(
 		});
 	} catch (error) {
 		if (error instanceof PeerSendFailure) {
-			console.log(
-				JSON.stringify(
-					{ success: false, error: error.message, code: error.code, ...error.extra },
-					null,
-					2
-				)
-			);
-			console.error(`maestro-cli send failed: ${error.message}`);
-			process.exit(error.exitCode);
-			return;
+			return emitCodedError(error.message, error.code, {
+				extra: error.extra,
+				stderrNote: `maestro-cli send failed: ${error.message}`,
+				exitCode: error.exitCode,
+			});
 		}
 		if (error instanceof PeerResolveError) {
-			console.log(
-				JSON.stringify(
-					{
-						success: false,
-						error: error.message,
-						code: peerErrorCode(error.code),
-						...(error.peer ? { peer: error.peer } : {}),
-					},
-					null,
-					2
-				)
-			);
-			console.error(`maestro-cli send failed: ${error.message}`);
-			process.exit(error.exitCode);
-			return;
+			return emitCodedError(error.message, peerErrorCode(error.code), {
+				...(error.peer ? { extra: { peer: error.peer } } : {}),
+				stderrNote: `maestro-cli send failed: ${error.message}`,
+				exitCode: error.exitCode,
+			});
 		}
 		throw error;
 	}

@@ -52,6 +52,33 @@ The center is picked automatically: whichever document in the scope has the most
 links. Right-click a specific file inside a selection to center on that one
 instead.
 
+### From a Collection Document
+
+A hub note (an index that links every card in a collection) draws poorly as a
+single-file graph: every card links back to the hub, so the hub flattens the
+tree. Front matter in the hub can ask for a scoped graph instead:
+
+```yaml
+---
+graph-scope: links
+graph-focus: Greg Brockman
+graph-layout: hierarchical
+graph-depth: all
+---
+```
+
+| Key            | Value                                                                | Effect                                                                                                                       |
+| -------------- | -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `graph-scope`  | `links`                                                              | Graph the documents this file links to, as a scoped graph. The file itself is not drawn. Links to missing files are skipped. |
+| `graph-focus`  | a note name or path, resolved like a `[[wiki link]]`                 | The document at the center. A target outside the scope is ignored, and the center is picked automatically.                   |
+| `graph-layout` | `mindmap`, `radial`, `hierarchical`, `force`, `lobes`, or `timeline` | The layout for this open only. It does not change your saved layout.                                                         |
+| `graph-depth`  | `1` to `5`, or `all`                                                 | The neighbor depth for this open only.                                                                                       |
+
+The keys apply when the file opens on its own: from its context menu, the
+preview's graph button, or `maestro-cli open-graph <file>`. Every key is
+optional. A value Maestro does not know is ignored, and the other keys still
+apply. `graph-layout` and `graph-depth` also work without `graph-scope`.
+
 ### From the Command Line
 
 ```bash
@@ -304,20 +331,21 @@ The Document Graph is especially useful for:
 
 ## Keyboard Shortcut Summary
 
-| Action                    | macOS            | Windows/Linux     |
-| ------------------------- | ---------------- | ----------------- |
-| Open from File Preview    | Toolbar button   | Toolbar button    |
-| Re-open last graph        | Via `Cmd+K` menu | Via `Ctrl+K` menu |
-| Go to File (fuzzy finder) | `Cmd+G`          | `Ctrl+G`          |
-| Navigate nodes            | `Arrow Keys`     | `Arrow Keys`      |
-| Preview document in-graph | `Enter`          | `Enter`           |
-| Recenter on node          | `Space`          | `Space`           |
-| Open document in preview  | `O`              | `O`               |
-| Cycle layout              | `L`              | `L`               |
-| Widen neighbor depth      | `D`              | `D`               |
-| Cycle preview length      | `P`              | `P`               |
-| Fit graph on screen       | `F`              | `F`               |
-| Switch scroll zoom/pan    | `S`              | `S`               |
-| Adjust node spacing       | `+` / `-`        | `+` / `-`         |
-| Focus search              | `Cmd+F`          | `Ctrl+F`          |
-| Close graph               | `Esc`            | `Esc`             |
+| Action                    | macOS                    | Windows/Linux              |
+| ------------------------- | ------------------------ | -------------------------- |
+| Open from File Preview    | Toolbar button           | Toolbar button             |
+| Re-open last graph        | Via `Cmd+K` menu         | Via `Ctrl+K` menu          |
+| Go to File (fuzzy finder) | `Cmd+G`                  | `Ctrl+G`                   |
+| Navigate nodes            | `Arrow Keys`             | `Arrow Keys`               |
+| Preview document in-graph | `Enter`                  | `Enter`                    |
+| Preview back / forward    | `Cmd+Left` / `Cmd+Right` | `Ctrl+Left` / `Ctrl+Right` |
+| Recenter on node          | `Space`                  | `Space`                    |
+| Open document in preview  | `O`                      | `O`                        |
+| Cycle layout              | `L`                      | `L`                        |
+| Widen neighbor depth      | `D`                      | `D`                        |
+| Cycle preview length      | `P`                      | `P`                        |
+| Fit graph on screen       | `F`                      | `F`                        |
+| Switch scroll zoom/pan    | `S`                      | `S`                        |
+| Adjust node spacing       | `+` / `-`                | `+` / `-`                  |
+| Focus search              | `Cmd+F`                  | `Ctrl+F`                   |
+| Close graph               | `Esc`                    | `Esc`                      |

@@ -4,7 +4,6 @@ import type {
 	BatchRunState,
 	BatchRunConfig,
 	Session,
-	HistoryEntry,
 	Group,
 	AutoRunStats,
 	AgentError,
@@ -14,7 +13,12 @@ import { maybeCheckpointAfterTask } from './autoRunCheckpoint';
 import { resolveGitRemoteCwd } from '../../git/useGitAgentActions';
 import { logger } from '../../../utils/logger';
 import { notifyToast } from '../../../stores/notificationStore';
-import { useBatchStore, isMirroredBatchRun } from '../../../stores/batchStore';
+import {
+	useBatchStore,
+	isAutoRunPausedOnAgentError,
+	isMirroredBatchRun,
+	takeAutoRunEndedOnAgentError,
+} from '../../../stores/batchStore';
 import { useSessionStore, selectSessionById } from '../../../stores/sessionStore';
 import { useSettingsStore } from '../../../stores/settingsStore';
 import { countUnfinishedTasks, findPendingHitlGate, uncheckAllTasks } from '../batchUtils';
@@ -41,11 +45,20 @@ import {
 	evaluateStall,
 } from '../../../../shared/autorunStall';
 import { createProgressPoll } from './batchProgressPoll';
+import { guardAutoRun, type AutoRunGuardDeps, type AutoRunLaunch } from './guardedAutoRun';
 import { claimFlushState, type AutoRunFlushStateRefs } from './batchFlushState';
-import { beginSleepAwareSpan } from '../../../services/systemSleep';
+import { createAutoRunProgrammeLedger } from '../../../../shared/autoRunProgramme';
+import { firstMarkdownHeading, listUncheckedTaskTexts } from '../../../../shared/markdownTaskScan';
+import { getBasename } from '../../../../shared/formatters';
+import { generateId } from '../../../utils/ids';
 import { getClientInstanceId } from '../../../utils/clientInstance';
 import {
+	isPairedStationSession,
+	PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+} from '../../../../shared/executionTarget';
+import {
 	noteAutoRunWorkingCopy,
+	noteAutoRunStatsId,
 	trackAutoRunLaunch,
 	untrackAutoRunLaunch,
 } from '../../../services/autoRunRestartResume';
@@ -68,7 +81,7 @@ import {
 	type AutoRunDelegation,
 } from '../../../../shared/autoRunDelegation';
 import type { ErrorResolutionEntry } from './useBatchControlActions';
-import type { BatchCompleteInfo, PRResultInfo } from '../useBatchProcessor';
+import type { BatchCompleteInfo, NewAutoRunHistoryEntry, PRResultInfo } from '../useBatchProcessor';
 import type { UseTimeTrackingReturn } from '../useTimeTracking';
 import type { UseWorktreeManagerReturn } from '../useWorktreeManager';
 import type {
@@ -76,6 +89,7 @@ import type {
 	DocumentRunOverrides,
 	UseDocumentProcessorReturn,
 } from '../useDocumentProcessor';
+import { getSessionSshRemoteId } from '../../../utils/sessionHelpers';
 
 const AUTO_RUN_PROGRESS_POLL_INTERVAL_MS = 20000;
 
@@ -115,10 +129,11 @@ export interface UseBatchRunnerDeps {
 	autoRunStats?: AutoRunStats;
 	onUpdateSession: (sessionId: string, updates: Partial<Session>) => void;
 	onSpawnAgent: SpawnAgentFn;
-	onAddHistoryEntry: (entry: Omit<HistoryEntry, 'id'>) => void | Promise<void>;
+	onAddHistoryEntry: (entry: NewAutoRunHistoryEntry) => void | Promise<void>;
 	onComplete?: (info: BatchCompleteInfo) => void;
 	onPRResult?: (info: PRResultInfo) => void;
 	onProcessQueueAfterCompletion?: (sessionId: string) => void;
+	endFailedRun: AutoRunGuardDeps['endFailedRun'];
 }
 
 export interface UseBatchRunnerReturn {
@@ -160,6 +175,7 @@ export function useBatchRunner({
 	onComplete,
 	onPRResult,
 	onProcessQueueAfterCompletion,
+	endFailedRun,
 }: UseBatchRunnerDeps): UseBatchRunnerReturn {
 	const readDocAndCountTasks = documentProcessor.readDocAndCountTasks;
 
@@ -169,8 +185,13 @@ export function useBatchRunner({
 	 * in a worktree - the parent session owns the Auto Run documents (folderPath)
 	 * while the worktree agent (sessionId) executes the tasks.
 	 */
-	const startBatchRun = useCallback(
-		async (sessionId: string, config: BatchRunConfig, folderPath: string) => {
+	const runDocuments = useCallback(
+		async (
+			sessionId: string,
+			config: BatchRunConfig,
+			folderPath: string,
+			launch: AutoRunLaunch
+		) => {
 			// This agent already has an Auto Run going in ANOTHER Maestro client
 			// (see useAutoRunStateMirror). Launching a second loop here would put two
 			// clients spawning tasks into the same working tree. The launch controls
@@ -233,6 +254,22 @@ export function useBatchRunner({
 						availableSessionIds: getSessions().map((s) => s.id),
 					}
 				);
+				return;
+			}
+			if (isPairedStationSession(session)) {
+				window.maestro.logger.log(
+					'warn',
+					'Refusing local Auto Run runner for paired Zero-SSH station session',
+					'BatchProcessor',
+					{ sessionId }
+				);
+				notifyToast({
+					color: 'orange',
+					title: 'Unavailable for paired station',
+					message: PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+					project: session.name,
+					sessionId,
+				});
 				return;
 			}
 			const { documents, prompt, loopEnabled, maxLoops, taskSelectionMode, worktree } = config;
@@ -299,8 +336,12 @@ export function useBatchRunner({
 
 			// Track batch start time for completion notification
 			const batchStartTime = Date.now();
-			const sshRemoteId =
-				session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
+			// A run resumed after an app quit continues its clock: the active time it
+			// already spent is the tracker's starting point, and the run reads as
+			// having started that long ago. The downtime itself is never counted.
+			const carriedElapsedMs = Math.max(0, config.carryOver?.elapsedMs ?? 0);
+			const runStartTime = batchStartTime - carriedElapsedMs;
+			const sshRemoteId = getSessionSshRemoteId(session);
 			let effectiveCwd = session.cwd;
 			let worktreeActive = false;
 			let worktreePath: string | undefined;
@@ -314,11 +355,13 @@ export function useBatchRunner({
 
 			try {
 				// Initialize visibility-based time tracking for this session using the extracted hook
-				timeTracking.startTracking(sessionId);
+				timeTracking.startTracking(sessionId, carriedElapsedMs);
 
 				// Reset stop flag for this session
 				stopRequestedRefs.current[sessionId] = false;
 				delete errorResolutionRefs.current[sessionId];
+				// Nothing an earlier run left behind decides how this one ended.
+				takeAutoRunEndedOnAgentError(sessionId);
 
 				// Set up worktree if enabled using extracted hook.
 				// Note: sshRemoteId is only set after AI agent spawns. For terminal-only SSH sessions,
@@ -461,10 +504,10 @@ export function useBatchRunner({
 						// Resolved once, here, so the run keeps the auto-resume terms it was
 						// launched under even if the user edits the defaults mid-run.
 						autoResumePolicy: resolveAutoResumePolicy(config),
-						startTime: batchStartTime,
+						startTime: runStartTime,
 						// Time tracking
 						cumulativeTaskTimeMs: 0, // Sum of actual task durations (most accurate)
-						accumulatedElapsedMs: 0, // Visibility-based time (excludes sleep/suspend)
+						accumulatedElapsedMs: carriedElapsedMs, // Active time (excludes sleep/suspend)
 						lastActiveTimestamp: batchStartTime,
 					},
 				});
@@ -497,11 +540,12 @@ export function useBatchRunner({
 					originalContent: '',
 					customPrompt: prompt !== '' ? prompt : undefined,
 					sessionIds: [],
-					startTime: batchStartTime,
-					accumulatedElapsedMs: 0,
+					startTime: runStartTime,
+					accumulatedElapsedMs: carriedElapsedMs,
 					lastActiveTimestamp: batchStartTime,
 				});
 				startPublished = true;
+				launch.published = true;
 			} finally {
 				if (!startPublished) {
 					try {
@@ -577,10 +621,21 @@ export function useBatchRunner({
 
 			// Watch .maestro/STATUS.json so playbook-reported progress (feature,
 			// phase, tests, summary) surfaces live in the Auto Run panel. Watching is
-			// optional: a failure here must never abort the run. Detached below next
-			// to power.removeReason (and on app quit as a backstop).
+			// optional: a failure here must never abort the run. Released when the run
+			// ends (and on app quit as a backstop).
 			const statusProjectPath = effectiveCwd;
 			let statusCleanup: (() => void) | null = null;
+			// Give back this run's claim on the STATUS.json watcher. The main-process
+			// watcher only closes once every subscriber has released it, so a sibling
+			// agent still running Auto Run on this project keeps its live panel.
+			launch.release = async () => {
+				statusCleanup?.();
+				try {
+					await window.maestro.autorun.unwatchStatus(statusProjectPath, sessionId);
+				} catch {
+					// Ignore cleanup errors.
+				}
+			};
 			try {
 				// sessionId is the subscription identity: two agents can run Auto Run
 				// on one project, and the watcher is released only when the last of
@@ -607,10 +662,12 @@ export function useBatchRunner({
 				// STATUS.json watching is optional - don't fail the batch.
 			}
 
-			// Start stats tracking for this Auto Run session
-			let statsAutoRunId: string | null = null;
+			// Start stats tracking for this Auto Run session. A run resumed after an
+			// app quit keeps recording into the row it started before the quit, so
+			// the Usage Dashboard shows one run, not an unfinished one plus a new one.
+			let statsAutoRunId: string | null = config.carryOver?.statsAutoRunId ?? null;
 			try {
-				statsAutoRunId = await window.maestro.stats.startAutoRun({
+				statsAutoRunId ??= await window.maestro.stats.startAutoRun({
 					sessionId: sessionId,
 					agentType: session.toolType,
 					documentPath: documents.map((d) => d.filename).join(', '),
@@ -623,6 +680,21 @@ export function useBatchRunner({
 				// Don't fail the batch if stats tracking fails
 				logger.warn('[BatchProcessor] Failed to start stats tracking:', undefined, statsError);
 			}
+			noteAutoRunStatsId(sessionId, statsAutoRunId);
+
+			// One act per document for the run's printed programme (History's final
+			// entry carries it). Nothing else records which document a turn served.
+			const programmeLedger = createAutoRunProgrammeLedger({
+				kind: 'spec-driven',
+				title:
+					config.playbookName?.trim() ||
+					getBasename(folderPath) ||
+					session.name ||
+					getBasename(session.cwd),
+				agentType: session.toolType,
+				agentName: session.name,
+				folderPath,
+			});
 
 			// Work tasks hand to other agents with `maestro-cli dispatch` reports back
 			// to this run: no task starts while some of it is still running, and the
@@ -657,18 +729,23 @@ export function useBatchRunner({
 				statsAutoRunId,
 				sessionName: session.name || session.cwd.split('/').pop() || 'Unknown',
 				projectPath: session.cwd,
+				carriedElapsedMs,
 				getCompletedTasks: () => totalCompletedTasks,
 				getTotalTasks: () => initialTotalTasks,
 				getInputTokens: () => totalInputTokens,
 				getOutputTokens: () => totalOutputTokens,
 				getTotalCost: () => totalCost,
 				getDocumentsProcessed: () => documents.length,
+				getProgramme: () => programmeLedger.toRecord(),
+				getDocuments: () => documents.map((d) => d.filename),
 				kind: 'spec-driven',
+				cueRunId: config.cueRunId,
 			};
 
-			// Per-loop tracking for loop summary. The span is sleep-aware so a
-			// laptop that slept mid-loop doesn't report the sleep as loop duration.
-			let loopSpan = beginSleepAwareSpan();
+			// Per-loop tracking for loop summary. The loop's time reads off the
+			// run's own clock (the one the running time comes from), so machine
+			// sleep and time parked on an error stay out of it.
+			let loopClockStartMs = timeTracking.getElapsedTime(sessionId);
 			let loopTasksCompleted = 0;
 			let loopTotalInputTokens = 0;
 			let loopTotalOutputTokens = 0;
@@ -694,6 +771,11 @@ export function useBatchRunner({
 			// iterations. Mirrors the CLI batch processor so desktop Auto Run honors
 			// the same agent-driven early-exit contract. (#231)
 			let haltRequest: { document: string; reason: string } | null = null;
+
+			// Set when the run is ended from a pause on an agent error (Abort, Stop or
+			// Kill while the error stands). It still counts as stopped everywhere
+			// else; Cue's `autorun.completed` reports it as `failed`.
+			let endedOnAgentError = false;
 
 			// Track the line of the currently-active HITL gate (null when none).
 			// Used to (a) dedupe the sticky toast on Resume-without-tick -
@@ -723,7 +805,7 @@ export function useBatchRunner({
 						createLoopSummaryEntry({
 							loopIteration,
 							loopTasksCompleted,
-							loopSpan,
+							loopElapsedMs: Math.max(0, timeTracking.getElapsedTime(sessionId) - loopClockStartMs),
 							loopTotalInputTokens,
 							loopTotalOutputTokens,
 							loopTotalCost,
@@ -877,6 +959,14 @@ export function useBatchRunner({
 
 					let docTasksCompleted = 0;
 					let skipCurrentDocumentAfterError = false;
+					// The programme's act for this document: its active time, its turns,
+					// and what the agent said each finished task did (the notes). The time
+					// is read off the run's own clock, the one its running time comes from,
+					// so an act stops counting while the run is parked on an error (a
+					// usage limit can park it for hours) and never outgrows the run.
+					const actClockStartMs = timeTracking.getElapsedTime(sessionId);
+					let actTurns = 0;
+					const actHighlights: string[] = [];
 
 					// Process tasks in this document until none remain
 					while (remainingTasks > 0) {
@@ -888,11 +978,13 @@ export function useBatchRunner({
 						// Pause processing until the user resolves the error state
 						const errorResolution = errorResolutionRefs.current[sessionId];
 						if (errorResolution) {
+							const pausedOnAgentError = isAutoRunPausedOnAgentError(sessionId);
 							const action = await errorResolution.promise;
 							delete errorResolutionRefs.current[sessionId];
 
 							if (action === 'abort') {
 								stopRequestedRefs.current[sessionId] = true;
+								endedOnAgentError = pausedOnAgentError;
 								break;
 							}
 
@@ -1174,9 +1266,13 @@ export function useBatchRunner({
 							);
 
 							// Update counters
+							actTurns++;
 							docTasksCompleted += tasksCompletedThisRun;
 							totalCompletedTasks += tasksCompletedThisRun;
 							loopTasksCompleted += tasksCompletedThisRun;
+							if (success && tasksCompletedThisRun > 0 && shortSummary) {
+								actHighlights.push(shortSummary);
+							}
 
 							// Task-boundary checkpoint, when the user has asked for one
 							// (off by default). Awaited so the snapshot describes the tree
@@ -1492,11 +1588,13 @@ export function useBatchRunner({
 							// but processTask threw before the next loop iteration could check for it.
 							const postTaskErrorResolution = errorResolutionRefs.current[sessionId];
 							if (postTaskErrorResolution) {
+								const pausedOnAgentError = isAutoRunPausedOnAgentError(sessionId);
 								const action = await postTaskErrorResolution.promise;
 								delete errorResolutionRefs.current[sessionId];
 
 								if (action === 'abort') {
 									stopRequestedRefs.current[sessionId] = true;
+									endedOnAgentError = pausedOnAgentError;
 									break;
 								}
 
@@ -1520,6 +1618,35 @@ export function useBatchRunner({
 							// No error resolution pending - continue to next task on error
 							remainingTasks--;
 						}
+					}
+
+					// Close this document's act, however the loop above ended. The file
+					// is read once more for what is left: the counters can be off after
+					// an error the user skipped past, and the act names the first undone task.
+					if (actTurns > 0) {
+						let undoneTasks: string[] = [];
+						let heading: string | undefined;
+						try {
+							const { content: actEndContent } = await readDocAndCountTasks(
+								folderPath,
+								effectiveFilename,
+								sshRemoteId
+							);
+							undoneTasks = listUncheckedTaskTexts(actEndContent);
+							heading = firstMarkdownHeading(actEndContent);
+						} catch (readError) {
+							logger.warn('[BatchProcessor] Failed to read document for programme:', undefined, {
+								document: docEntry.filename,
+								error: readError,
+							});
+						}
+						programmeLedger.recordDocument(docEntry.filename, {
+							elapsedMs: Math.max(0, timeTracking.getElapsedTime(sessionId) - actClockStartMs),
+							tasksCompleted: docTasksCompleted,
+							undoneTasks,
+							heading,
+							highlights: actHighlights,
+						});
 					}
 
 					// Check for stop request before moving to next document
@@ -1683,7 +1810,7 @@ export function useBatchRunner({
 					createLoopSummaryEntry({
 						loopIteration,
 						loopTasksCompleted: completedLoopTasks,
-						loopSpan,
+						loopElapsedMs: Math.max(0, timeTracking.getElapsedTime(sessionId) - loopClockStartMs),
 						loopTotalInputTokens,
 						loopTotalOutputTokens,
 						loopTotalCost,
@@ -1695,7 +1822,7 @@ export function useBatchRunner({
 				);
 
 				// Reset per-loop tracking for next iteration
-				loopSpan = beginSleepAwareSpan();
+				loopClockStartMs = timeTracking.getElapsedTime(sessionId);
 				loopTasksCompleted = 0;
 				loopTotalInputTokens = 0;
 				loopTotalOutputTokens = 0;
@@ -1760,11 +1887,7 @@ export function useBatchRunner({
 					: undefined;
 				const mainRepoCwd = parentSession?.cwd || session.cwd;
 				// config.worktree never carries the SSH remote; without it the push runs locally
-				const prSshRemoteId =
-					sshRemoteId ||
-					parentSession?.sshRemoteId ||
-					parentSession?.sessionSshRemoteConfig?.remoteId ||
-					undefined;
+				const prSshRemoteId = sshRemoteId || getSessionSshRemoteId(parentSession);
 
 				const prResult = await worktreeManager.createPR({
 					worktreePath,
@@ -1847,20 +1970,26 @@ export function useBatchRunner({
 				totalInputTokens: finalTotals.totalInputTokens,
 				totalOutputTokens: finalTotals.totalOutputTokens,
 				totalCost: finalTotals.totalCost,
-				autoRunStats,
+				autoRunStats: autoRunStats ?? useSettingsStore.getState().autoRunStats,
 			});
 
 			// Claim the flush state: if killBatchRun already flushed, skip the history + stats
 			// writes here to avoid clobbering recorded duration with a stale/zero value.
 			const alreadyFlushed = claimFlushState(autoRunFlushStateRefs, sessionId) === null;
 
+			// The final entry's id is minted here so the finished notice can open
+			// this run's programme by id.
+			const finalEntryId = generateId();
+			const autoRunProgramme = programmeLedger.toRecord();
 			if (!alreadyFlushed) {
 				try {
 					await onAddHistoryEntry({
+						id: finalEntryId,
 						type: 'AUTO',
 						timestamp: Date.now(),
 						summary: finalSummary,
 						fullResponse: finalDetails,
+						...(autoRunProgramme ? { autoRunProgramme } : {}),
 						projectPath: session.cwd,
 						sessionId, // Include sessionId so the summary appears in session's history
 						success: isSuccess,
@@ -1912,6 +2041,14 @@ export function useBatchRunner({
 			// one has only just landed, and it is the one the operator is waiting on.
 			clearPendingSteeringNotes(sessionId);
 
+			// Before COMPLETE_BATCH drops the error: the run was ended from an agent
+			// error pause (Stop or Abort, even with a task still in flight), or ran
+			// out with the error still standing. Only the owner of the run's end reads
+			// it: when killBatchRun claimed the end, it read this with its claim and
+			// is the one that reports it.
+			const failed =
+				!alreadyFlushed && (takeAutoRunEndedOnAgentError(sessionId) || endedOnAgentError);
+
 			// Reset state for this session using COMPLETE_BATCH action
 			// (not updateBatchStateAndBroadcast which only supports UPDATE_PROGRESS)
 			dispatch({
@@ -1934,12 +2071,18 @@ export function useBatchRunner({
 					totalTasks: Math.max(initialTotalTasks, finalTotals.totalCompletedTasks),
 					wasStopped,
 					elapsedTimeMs: finalTotals.totalElapsedMs,
+					carriedElapsedMs,
 					inputTokens: finalTotals.totalInputTokens,
 					outputTokens: finalTotals.totalOutputTokens,
 					totalCostUsd: finalTotals.totalCost,
 					documentsProcessed: documents.length,
+					documents: documents.map((d) => d.filename),
+					failed,
+					halted: haltRequest !== null,
 					kind: 'spec-driven',
+					...(config.cueRunId ? { cueRunId: config.cueRunId } : {}),
 					result: finalDetails,
+					...(autoRunProgramme ? { programmeEntryId: finalEntryId } : {}),
 				});
 			}
 
@@ -1952,30 +2095,8 @@ export function useBatchRunner({
 				}, 0);
 			}
 
-			// Clean up time tracking, error resolution, and stop request flag
-			// Clearing stopRequestedRefs here (not just at start) ensures proper cleanup
-			// regardless of how the batch ended (normal completion, stopped, or error)
-			// Note: These cleanup operations are safe even after unmount (they only affect refs)
-			timeTracking.stopTracking(sessionId);
-			delete errorResolutionRefs.current[sessionId];
-			delete stopRequestedRefs.current[sessionId];
-
-			// Allow system to sleep now that Auto Run is complete
-			window.maestro.power.removeReason(`autorun:${sessionId}`);
-			untrackAutoRunLaunch(sessionId);
-
-			// Release this run's claim on the STATUS.json watcher. The main-process
-			// watcher only closes once every subscriber has released it, so a sibling
-			// agent still running Auto Run on this project keeps its live panel.
-			// Also torn down on app quit, so this is best-effort cleanup.
-			if (statusCleanup) {
-				statusCleanup();
-			}
-			try {
-				await window.maestro.autorun.unwatchStatus(statusProjectPath, sessionId);
-			} catch {
-				// Ignore cleanup errors.
-			}
+			// guardAutoRun gives back the rest: the time tracker, the stop flag, the power
+			// blocker and the STATUS.json watcher.
 			// Note: updateBatchStateAndBroadcast is accessed via ref to avoid stale closure in long-running async
 			// flushDebouncedUpdate is stable (empty deps in useSessionDebounce) so adding it doesn't cause re-renders
 		},
@@ -2006,6 +2127,31 @@ export function useBatchRunner({
 			timeTracking,
 			updateBatchStateAndBroadcastRef,
 			worktreeManager,
+		]
+	);
+
+	const startBatchRun = useCallback(
+		(sessionId: string, config: BatchRunConfig, folderPath: string) =>
+			guardAutoRun(
+				sessionId,
+				{
+					stopRequestedRefs,
+					errorResolutionRefs,
+					timeTracking,
+					isMountedRef,
+					onProcessQueueAfterCompletion,
+					endFailedRun,
+				},
+				(launch) => runDocuments(sessionId, config, folderPath, launch)
+			),
+		[
+			endFailedRun,
+			errorResolutionRefs,
+			isMountedRef,
+			onProcessQueueAfterCompletion,
+			runDocuments,
+			stopRequestedRefs,
+			timeTracking,
 		]
 	);
 

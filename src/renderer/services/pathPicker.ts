@@ -13,7 +13,15 @@
  */
 
 import { create } from 'zustand';
-import { getSessionSshRemoteId, isSessionRemote } from '../utils/sessionHelpers';
+import {
+	getSessionSshRemoteId,
+	isPairedStationRemoteId,
+	isPairedStationSession,
+	isSessionRemote,
+	PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+} from '../utils/sessionHelpers';
+import { PAIRED_STATION_REMOTE_PREFIX } from '../../shared/executionTarget';
+import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
 import { notifyToast } from '../stores/notificationStore';
 import type { SessionSshInfo } from '../utils/sessionHelpers';
 
@@ -30,6 +38,8 @@ export interface PickPathOptions {
 	 * picker then says so instead of browsing this machine's disk, which would be the wrong one.
 	 */
 	sshRemoteId?: string | null;
+	/** Optional owning session; when it targets a paired Zero-SSH station, local browsing is refused. */
+	session?: SessionSshInfo | null;
 	/** Dialog title, e.g. "Select Auto Run Folder". */
 	title?: string;
 	/** Folder the picker opens in. The remote picker falls back to the remote's home (`~`). */
@@ -73,15 +83,29 @@ export const usePathPickerStore = create<PathPickerState>((set, get) => ({
 	},
 }));
 
+function pairedStationRemoteIdOf(session: SessionSshInfo | null | undefined): string {
+	const pointer = readLiftedTo(session?.liftedTo);
+	if (isPairedStationRemoteId(pointer?.stationRemoteId)) return pointer!.stationRemoteId!;
+	if (isPairedStationRemoteId(pointer?.hostRemoteId)) return pointer!.hostRemoteId!;
+	if (isPairedStationRemoteId(session?.sessionSshRemoteConfig?.remoteId)) {
+		return session!.sessionSshRemoteConfig!.remoteId!;
+	}
+	if (isPairedStationRemoteId(session?.sshRemoteId)) return session!.sshRemoteId!;
+	return PAIRED_STATION_REMOTE_PREFIX;
+}
+
 /**
  * The remote a session's paths live on (SSH and hosted alike), or `undefined` for a local agent.
  * An SSH agent whose remote is not resolved yet gets `null`, never `undefined`: the pickers read
- * `undefined` as this machine, which is the wrong disk for that agent. A remote id stored on an
- * agent with SSH switched off is ignored, so this is the one place that decides where Browse looks.
+ * `undefined` as this machine, which is the wrong disk for that agent. A paired Zero-SSH station
+ * returns its `paired:*` remote id so callers never fall through to the hub-local OS folder picker.
+ * A remote id stored on an agent with SSH switched off is ignored, so this is the one place that
+ * decides where Browse looks.
  */
 export function pathPickerRemoteId(
 	session: SessionSshInfo | null | undefined
 ): string | null | undefined {
+	if (isPairedStationSession(session)) return pairedStationRemoteIdOf(session);
 	if (!isSessionRemote(session)) return undefined;
 	return getSessionSshRemoteId(session) ?? null;
 }
@@ -98,21 +122,40 @@ export class UnresolvedRemoteError extends Error {
 	}
 }
 
+/** Thrown by `fileOpRemoteId()` for a paired Zero-SSH Federation station session. */
+export class PairedStationRemoteError extends Error {
+	constructor() {
+		super(PAIRED_STATION_LOCAL_OP_UNAVAILABLE);
+		this.name = 'PairedStationRemoteError';
+	}
+}
+
 /**
  * The remote a file operation (a read, a write, a listing, an import) sends, from the value
  * `pathPickerRemoteId()` returned. `undefined` stays this machine and a string stays that remote.
  * `null` throws `UnresolvedRemoteError`: the agent runs on a remote nobody resolved yet, so the
  * operation fails loudly with words the caller shows, and never runs against this machine's disk.
+ * A `paired:*` remote id throws `PairedStationRemoteError` so paired station sessions never touch
+ * hub-local files or invalid SSH configs.
  * A surface whose Browse and transport share one prop keeps the prop as the picker value and
  * calls this at the transport, inside the code that already shows the operation's failure.
  */
 export function fileOpRemoteId(sshRemoteId: string | null | undefined): string | undefined {
 	if (sshRemoteId === null) throw new UnresolvedRemoteError();
+	if (isPairedStationRemoteId(sshRemoteId)) throw new PairedStationRemoteError();
 	return sshRemoteId;
 }
 
 /** The folder the remote picker opens in when the caller has none: the remote user's home. */
 export const REMOTE_PICKER_HOME = '~';
+
+function notifyPairedStationPickerUnavailable(): void {
+	notifyToast({
+		color: 'orange',
+		title: 'Unavailable for paired station',
+		message: PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+	});
+}
 
 function openRemotePicker(
 	kind: PathPickerRequest['kind'],
@@ -120,6 +163,10 @@ function openRemotePicker(
 	options: PickFileOptions,
 	fallbackTitle: string
 ): Promise<string | null> {
+	if (isPairedStationRemoteId(sshRemoteId)) {
+		notifyPairedStationPickerUnavailable();
+		return Promise.resolve(null);
+	}
 	if (!sshRemoteId) {
 		notifyToast({
 			color: 'orange',
@@ -142,6 +189,10 @@ function openRemotePicker(
 
 /** Pick a folder on the machine the agent's paths live on. Resolves `null` on cancel. */
 export async function pickDirectory(options: PickPathOptions = {}): Promise<string | null> {
+	if (isPairedStationSession(options.session) || isPairedStationRemoteId(options.sshRemoteId)) {
+		notifyPairedStationPickerUnavailable();
+		return null;
+	}
 	if (options.sshRemoteId === undefined) {
 		return (await window.maestro.dialog.selectFolder()) || null;
 	}
@@ -150,6 +201,10 @@ export async function pickDirectory(options: PickPathOptions = {}): Promise<stri
 
 /** Pick a file on the machine the agent's paths live on. Resolves `null` on cancel. */
 export async function pickFile(options: PickFileOptions = {}): Promise<string | null> {
+	if (isPairedStationSession(options.session) || isPairedStationRemoteId(options.sshRemoteId)) {
+		notifyPairedStationPickerUnavailable();
+		return null;
+	}
 	if (options.sshRemoteId === undefined) {
 		return (
 			(await window.maestro.dialog.selectFile({

@@ -569,7 +569,9 @@ export function useInputKeyDown(deps: InputKeyDownDeps): InputKeyDownReturn {
 					inputRef.current?.focus();
 				} else if (e.key === 'Escape') {
 					e.preventDefault();
+					e.stopPropagation();
 					setSlashCommandOpen(false);
+					inputRef.current?.focus();
 				}
 				return;
 			}

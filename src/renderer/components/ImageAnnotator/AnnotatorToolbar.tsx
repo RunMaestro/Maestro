@@ -39,7 +39,11 @@ import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useEventListener } from '../../hooks/utils/useEventListener';
 import { readableTextOn } from '../../../shared/colorContrast';
-import type { AnnotatorTool, UseAnnotatorStateReturn } from './useAnnotatorState';
+import {
+	isFillableShapeTool,
+	type AnnotatorTool,
+	type UseAnnotatorStateReturn,
+} from './useAnnotatorState';
 import { ANNOTATOR_PALETTE, paletteHotkeyIndex } from './annotatorConstants';
 import { isAnnotatorTextEntry } from './annotatorKeyboard';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
@@ -68,7 +72,7 @@ export const AnnotatorToolbar = memo(function AnnotatorToolbar({
 	onApplyCrop,
 	onCancel,
 }: AnnotatorToolbarProps) {
-	const { tool, setTool, strokes, shapes, texts, cropCount, undo, clear } = state;
+	const { tool, activateTool, shapeFilled, strokes, shapes, texts, cropCount, undo, clear } = state;
 	const [confirmingClear, setConfirmingClear] = useState(false);
 	const confirmWrapRef = useRef<HTMLDivElement>(null);
 	const [colorPickerOpen, setColorPickerOpen] = useState(false);
@@ -142,13 +146,11 @@ export const AnnotatorToolbar = memo(function AnnotatorToolbar({
 	// defensive: the main keyboard handler already early-returns when the
 	// annotator's modal layer is open, but we don't want to depend on that
 	// invariant - annotator shortcuts should be self-contained.
-	const undoRef = useRef(undo);
-	undoRef.current = undo;
-	const onSaveRef = useRef(onSave);
-	onSaveRef.current = onSave;
 	const handleCopyRef = useRef<() => Promise<void>>(() => Promise.resolve());
-	useEffect(() => {
-		const onKeyDown = (event: KeyboardEvent) => {
+	useEventListener(
+		'keydown',
+		(rawEvent) => {
+			const event = rawEvent as KeyboardEvent;
 			// Only the annotator's OWN text fields get to keep these chords. A text
 			// field underneath the overlay is stale focus, not an editing session -
 			// deferring to it made Cmd+Z undo the user's chat message.
@@ -159,11 +161,11 @@ export const AnnotatorToolbar = memo(function AnnotatorToolbar({
 			if (key === 'z') {
 				event.preventDefault();
 				event.stopImmediatePropagation();
-				undoRef.current();
+				undo();
 			} else if (key === 's') {
 				event.preventDefault();
 				event.stopImmediatePropagation();
-				void onSaveRef.current();
+				void onSave();
 			} else if (key === 'c') {
 				// In annotation mode there's no selectable text to copy, so we
 				// hijack Cmd/Ctrl+C to copy the annotated composite - matching
@@ -172,36 +174,33 @@ export const AnnotatorToolbar = memo(function AnnotatorToolbar({
 				event.stopImmediatePropagation();
 				void handleCopyRef.current();
 			}
-		};
-		window.addEventListener('keydown', onKeyDown, { capture: true });
-		return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
-	}, []);
+		},
+		{ capture: true }
+	);
 
-	useEffect(() => {
-		if (!confirmingClear) return;
-		const onMouseDown = (e: MouseEvent) => {
+	useEventListener(
+		'mousedown',
+		(e) => {
 			if (confirmWrapRef.current && !confirmWrapRef.current.contains(e.target as Node)) {
 				setConfirmingClear(false);
 			}
-		};
-		document.addEventListener('mousedown', onMouseDown);
-		return () => document.removeEventListener('mousedown', onMouseDown);
-	}, [confirmingClear]);
+		},
+		{ target: document, enabled: confirmingClear }
+	);
 
 	useEffect(() => {
 		if (!hasDrawables && confirmingClear) setConfirmingClear(false);
 	}, [hasDrawables, confirmingClear]);
 
-	useEffect(() => {
-		if (!colorPickerOpen) return;
-		const onMouseDown = (e: MouseEvent) => {
+	useEventListener(
+		'mousedown',
+		(e) => {
 			if (colorWrapRef.current && !colorWrapRef.current.contains(e.target as Node)) {
 				setColorPickerOpen(false);
 			}
-		};
-		document.addEventListener('mousedown', onMouseDown);
-		return () => document.removeEventListener('mousedown', onMouseDown);
-	}, [colorPickerOpen]);
+		},
+		{ target: document, enabled: colorPickerOpen }
+	);
 
 	const handleConfirmClear = useCallback(() => {
 		clear();
@@ -225,6 +224,8 @@ export const AnnotatorToolbar = memo(function AnnotatorToolbar({
 	const ICON_CLASS = 'w-5 h-5';
 	const BUTTON_PADDING = 'p-2';
 
+	// Square and Circle show the fill mode on their icon and in their label, so
+	// the S / C toggle (and a second click on the active button) is visible.
 	const renderToolButton = (
 		value: AnnotatorTool,
 		Icon: LucideIcon,
@@ -232,16 +233,18 @@ export const AnnotatorToolbar = memo(function AnnotatorToolbar({
 		shortcut: string
 	) => {
 		const active = tool === value;
+		const fillable = isFillableShapeTool(value);
+		const fullLabel = fillable ? `${label} (${shapeFilled ? 'filled' : 'border'})` : label;
 		return (
-			<HoverTooltip label={label} shortcut={shortcut} theme={theme} placement="left">
+			<HoverTooltip label={fullLabel} shortcut={[shortcut]} theme={theme} placement="left">
 				<GhostIconButton
-					onClick={() => setTool(value)}
+					onClick={() => activateTool(value)}
 					ariaLabel={label}
 					padding={BUTTON_PADDING}
 					color={active ? theme.colors.accent : theme.colors.textMain}
 					style={active ? { backgroundColor: `${theme.colors.accent}26` } : undefined}
 				>
-					<Icon className={ICON_CLASS} />
+					<Icon className={ICON_CLASS} fill={fillable && shapeFilled ? 'currentColor' : 'none'} />
 				</GhostIconButton>
 			</HoverTooltip>
 		);
@@ -316,7 +319,7 @@ export const AnnotatorToolbar = memo(function AnnotatorToolbar({
 			    the toolbar the rest of the time. Always enabled: the crop tool opens
 			    on an inset default frame, so there is always something to apply. */}
 			{tool === 'crop' && (
-				<HoverTooltip label="Apply crop" shortcut="Enter" theme={theme} placement="left">
+				<HoverTooltip label="Apply crop" shortcut={['Enter']} theme={theme} placement="left">
 					<GhostIconButton
 						onClick={() => void onApplyCrop()}
 						ariaLabel="Apply crop"
@@ -404,7 +407,7 @@ export const AnnotatorToolbar = memo(function AnnotatorToolbar({
 			<div ref={colorWrapRef} style={{ position: 'relative' }}>
 				<HoverTooltip
 					label="Color"
-					shortcut="1-8"
+					shortcut={['1-8']}
 					theme={theme}
 					placement="left"
 					disabled={colorPickerOpen}
@@ -510,7 +513,7 @@ export const AnnotatorToolbar = memo(function AnnotatorToolbar({
 				</GhostIconButton>
 			</HoverTooltip>
 
-			<HoverTooltip label="Cancel" shortcut="Esc" theme={theme} placement="left">
+			<HoverTooltip label="Cancel" shortcut={['Esc']} theme={theme} placement="left">
 				<GhostIconButton
 					onClick={onCancel}
 					ariaLabel="Cancel"

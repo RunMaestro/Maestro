@@ -17,10 +17,6 @@ vi.mock('fs/promises', async (importOriginal) => ({
 }));
 
 vi.mock('electron', () => ({ app: { getPath: vi.fn(() => userData) } }));
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-vi.mock('../../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 
 import { HistoryManager } from '../../../../main/history-manager';
 import { createAgentRepository } from '../../../../shared/maestro-lib/agents/repository';
@@ -814,6 +810,37 @@ describe('turn records', () => {
 		expect(entries[1].agentError).toMatchObject({ type: 'auth_expired', recoverable: true });
 		// No usage reported: the columns stay NULL rather than becoming 0.
 		expect(statsEvents[0]).not.toHaveProperty('inputTokens');
+		expect(entries[1]).not.toHaveProperty('recoveryAction');
+	});
+
+	it('offers to go on from the transcript when the provider no longer has the session, and lets that session go', async () => {
+		seed({}, { agentSessionId: 'gone' });
+		const { recorder: records, repository } = await recorder();
+		await records.recordTurn(
+			turn({
+				completed: {
+					...turn().completed,
+					outcome: 'crashed',
+					answerText: undefined,
+					sessionId: undefined,
+					error: {
+						type: 'session_not_found',
+						message: 'Session not found.',
+						recoverable: true,
+						agentId: 'claude-code',
+						timestamp: 1,
+					},
+					exit: { ...CLEAN_EXIT, exitCode: 1 },
+				},
+			})
+		);
+		const tab = repository.getTab('a1', 't1')!;
+		expect(transcriptOf(tab).at(-1)).toMatchObject({
+			source: 'error',
+			recoveryAction: { lastUserPrompt: 'fix the login bug', tabId: 't1' },
+		});
+		// The next message must not fail on the dead session again.
+		expect(tab.agentSessionId ?? null).toBeNull();
 	});
 
 	describe('buildTurnTranscript', () => {
@@ -887,9 +914,9 @@ describe('turn records', () => {
 
 		it.each([
 			['sticky', ['user', 'thinking', 'tool', 'stdout']],
-			['on', ['user', 'stdout']],
-			['off', ['user', 'stdout']],
-			[undefined, ['user', 'stdout']],
+			['on', ['user', 'tool', 'stdout']],
+			['off', ['user', 'tool', 'stdout']],
+			[undefined, ['user', 'tool', 'stdout']],
 		])(
 			'writes what a %s tab keeps of the streamed thinking and tool cards (P7)',
 			(mode, sources) => {

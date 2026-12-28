@@ -39,16 +39,28 @@ export interface MergeResult<T extends RegistryEntry> {
 	errors: string[];
 }
 
+export interface MergeContributionsOptions {
+	/**
+	 * Optional reserved ids (e.g. the 15 built-in Crew persona slugs) that plugin
+	 * entries may NEVER claim or shadow, even if not currently present in `builtins`.
+	 */
+	reservedIds?: ReadonlySet<string>;
+}
+
+const FORBIDDEN_REGISTRY_IDS = new Set(['__proto__', 'constructor', 'prototype']);
+
 /**
  * Merge built-in entries with plugin-contributed entries under the shared
  * contract above. Pure and deterministic.
  */
 export function mergeContributions<T extends RegistryEntry>(
 	builtins: readonly T[],
-	pluginEntries: readonly PluginEntries<T>[]
+	pluginEntries: readonly PluginEntries<T>[],
+	options?: MergeContributionsOptions
 ): MergeResult<T> {
 	const errors: string[] = [];
 	const byId = new Map<string, RegisteredItem<T>>();
+	const reserved = options?.reservedIds;
 
 	for (const b of builtins) {
 		byId.set(b.id, { item: b, provenance: { source: 'builtin' } });
@@ -56,6 +68,19 @@ export function mergeContributions<T extends RegistryEntry>(
 
 	for (const { pluginId, items } of pluginEntries) {
 		for (const item of items) {
+			const normalizedId = item.id.trim().toLowerCase();
+			if (FORBIDDEN_REGISTRY_IDS.has(normalizedId)) {
+				errors.push(
+					`plugin "${pluginId}" entry "${item.id}" uses a forbidden prototype key and was dropped`
+				);
+				continue;
+			}
+			if (reserved && reserved.has(normalizedId)) {
+				errors.push(
+					`plugin "${pluginId}" entry "${item.id}" collides with a reserved built-in slug and was dropped`
+				);
+				continue;
+			}
 			const existing = byId.get(item.id);
 			if (existing) {
 				errors.push(
@@ -75,7 +100,8 @@ export function mergeContributions<T extends RegistryEntry>(
 /** Convenience: just the merged items (built-ins win), dropping provenance. */
 export function mergedItems<T extends RegistryEntry>(
 	builtins: readonly T[],
-	pluginEntries: readonly PluginEntries<T>[]
+	pluginEntries: readonly PluginEntries<T>[],
+	options?: MergeContributionsOptions
 ): T[] {
-	return mergeContributions(builtins, pluginEntries).items.map((r) => r.item);
+	return mergeContributions(builtins, pluginEntries, options).items.map((r) => r.item);
 }

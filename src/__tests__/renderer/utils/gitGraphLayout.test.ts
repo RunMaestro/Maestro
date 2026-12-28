@@ -6,6 +6,7 @@ import {
 	computeGitGraphGeometry,
 	contractGitGraphNodes,
 	gitGraphColumnEdge,
+	gitGraphMessageWidth,
 	gitGraphTopCommit,
 	GIT_GRAPH_BRANCH_COLORS,
 	jumpGitGraphVertical,
@@ -167,6 +168,38 @@ describe('buildGitGraphCore click targets', () => {
 		// @gitgraph offsets the branch paths by exactly this, so a dot centered
 		// anywhere else floats off its own line.
 		expect(new Set(seen.map((s) => s.size))).toEqual(new Set([5]));
+	});
+});
+
+describe('commit messages use the room the pane has', () => {
+	// The core used to cut every subject at 60 characters, so a wider pane showed
+	// empty space instead of the rest of the message.
+	it('hands the view the whole subject to cut', () => {
+		const subject = 'fix(git): '.padEnd(200, 'long subject ');
+		const core = buildGitGraphCore<string>([{ ...node('c1', 1), subject }], {
+			template: buildGitGraphTemplate(theme),
+			renderMessage: (commit) => commit.subject,
+		});
+		const [commit] = core.getRenderedData().commits;
+
+		expect(commit.renderMessage!(commit)).toBe(subject);
+	});
+
+	it('caps a subject no pane could show, which a hostile repository can carry', () => {
+		const core = buildGitGraphCore([{ ...node('c1', 1), subject: 'x'.repeat(1_000_000) }], {
+			template: buildGitGraphTemplate(theme),
+		});
+
+		expect(core.getRenderedData().commits[0].subject.length).toBeLessThanOrEqual(1000);
+	});
+
+	it('gives a wider pane, or an earlier start, exactly that much more room', () => {
+		expect(gitGraphMessageWidth(1200, 100) - gitGraphMessageWidth(800, 100)).toBe(400);
+		expect(gitGraphMessageWidth(800, 100) - gitGraphMessageWidth(800, 250)).toBe(150);
+	});
+
+	it('keeps a readable message in a pane too narrow for the lanes', () => {
+		expect(gitGraphMessageWidth(300, 290)).toBeGreaterThanOrEqual(200);
 	});
 });
 

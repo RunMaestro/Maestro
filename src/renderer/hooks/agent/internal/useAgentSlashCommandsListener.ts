@@ -9,42 +9,23 @@
  * Performance: bails early when the session does not exist (orphan event).
  */
 
-import { useEffect } from 'react';
-import { useSessionStore } from '../../../stores/sessionStore';
+import { getSessionById, updateSessionWith } from '../../../stores/sessionStore';
 import { parseSessionId } from '../../../utils/sessionIdParser';
 import { getSlashCommandDescription } from '../../../constants/app';
-import { useOwnedSessionGate } from './useOwnedSessionGate';
+import { useOwnedProcessEvent } from './useOwnedSessionGate';
 
 export function useAgentSlashCommandsListener(): void {
-	const ownedGate = useOwnedSessionGate();
-	useEffect(() => {
-		const setSessions = useSessionStore.getState().setSessions;
-		const getSessions = () => useSessionStore.getState().sessions;
+	useOwnedProcessEvent('onSlashCommands', (sessionId: string, slashCommands: string[]) => {
+		const actualSessionId = parseSessionId(sessionId).baseSessionId;
+		// Perf: orphan event - skip the no-op map.
+		if (!getSessionById(actualSessionId)) return;
 
-		const unsubscribe = window.maestro.process.onSlashCommands(
-			(sessionId: string, slashCommands: string[]) => {
-				// Window scoping: ignore agents this window doesn't own (broadcast events).
-				if (!ownedGate.current?.(sessionId)) return;
-				const actualSessionId = parseSessionId(sessionId).baseSessionId;
-
-				// Perf: orphan event - skip the no-op map.
-				if (!getSessions().some((s) => s.id === actualSessionId)) return;
-
-				setSessions((prev) =>
-					prev.map((s) => {
-						if (s.id !== actualSessionId) return s;
-						const commands = slashCommands.map((cmd) => ({
-							command: cmd.startsWith('/') ? cmd : `/${cmd}`,
-							description: getSlashCommandDescription(cmd, s.toolType),
-						}));
-						return { ...s, agentCommands: commands };
-					})
-				);
-			}
-		);
-
-		return () => {
-			unsubscribe();
-		};
-	}, [ownedGate]);
+		updateSessionWith(actualSessionId, (s) => ({
+			...s,
+			agentCommands: slashCommands.map((cmd) => ({
+				command: cmd.startsWith('/') ? cmd : `/${cmd}`,
+				description: getSlashCommandDescription(cmd, s.toolType),
+			})),
+		}));
+	});
 }

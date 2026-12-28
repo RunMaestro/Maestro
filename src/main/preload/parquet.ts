@@ -5,7 +5,7 @@
  * the matched set, close the handle.
  */
 
-import { ipcRenderer } from 'electron';
+import { bindInvoke, subscribeIpc } from './ipc-helpers';
 import type {
 	ParquetFetchProgress,
 	ParquetFileInfo,
@@ -24,6 +24,8 @@ export interface ParquetExportOptions {
 	maxRows?: number;
 }
 
+const invoke = bindInvoke('parquet');
+
 export function createParquetApi() {
 	return {
 		/**
@@ -31,24 +33,22 @@ export function createParquetApi() {
 		 * every subsequent call. Reads only the footer, so the cost is
 		 * independent of file size.
 		 */
-		open: (filePath: string, sshRemoteId?: string): Promise<ParquetFileInfo> =>
-			ipcRenderer.invoke('parquet:open', filePath, sshRemoteId),
+		open: invoke<[filePath: string, sshRemoteId?: string], ParquetFileInfo>('open'),
 
 		/**
 		 * Fetch one window of rows. A result with `complete: false` means the
 		 * scan hit its time budget mid-file: ask again to continue it.
 		 */
-		query: (request: ParquetQueryRequest): Promise<ParquetQueryResult> =>
-			ipcRenderer.invoke('parquet:query', request),
+		query: invoke<[request: ParquetQueryRequest], ParquetQueryResult>('query'),
 
 		/** Write the current match set to a local file as CSV or JSON Lines. */
-		export: (
-			options: ParquetExportOptions
-		): Promise<{ path: string; rows: number; truncated: boolean }> =>
-			ipcRenderer.invoke('parquet:export', options),
+		export: invoke<
+			[options: ParquetExportOptions],
+			{ path: string; rows: number; truncated: boolean }
+		>('export'),
 
 		/** Release the file handle and its cached scan. */
-		close: (handle: string): Promise<void> => ipcRenderer.invoke('parquet:close', handle),
+		close: invoke<[handle: string], void>('close'),
 
 		/**
 		 * Subscribe to remote-copy progress, emitted only while `open()` is
@@ -58,12 +58,7 @@ export function createParquetApi() {
 		 * already in the cache, so a listener always sees a terminal event and
 		 * never leaves a progress bar stuck on screen.
 		 */
-		onFetchProgress: (callback: (progress: ParquetFetchProgress) => void): (() => void) => {
-			const listener = (_event: unknown, progress: ParquetFetchProgress) => callback(progress);
-			ipcRenderer.on('parquet:fetchProgress', listener);
-			return () => {
-				ipcRenderer.removeListener('parquet:fetchProgress', listener);
-			};
-		},
+		onFetchProgress: (callback: (progress: ParquetFetchProgress) => void): (() => void) =>
+			subscribeIpc('parquet:fetchProgress', callback),
 	};
 }

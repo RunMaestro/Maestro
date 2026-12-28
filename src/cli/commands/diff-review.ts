@@ -17,10 +17,13 @@
 // app is down.
 
 import { failCommand, resolveAgentOrFail } from '../services/session-command';
+import { resolveAiTabOption } from '../services/ai-tab-option';
 import { withMaestroClient } from '../services/maestro-client';
 import { formatSuccess } from '../output/formatter';
 import { isQuiet } from '../output/verbosity';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
+import { errorText } from '../../shared/serializeError';
+import { pluralize } from '../../shared/stringUtils';
 import { resolveAgentCwdArg } from '../utils/parse';
 import {
 	parseLineSpan,
@@ -42,6 +45,8 @@ export interface DiffReviewAddOptions extends DiffReviewOptions {
 
 export interface DiffReviewSendOptions extends DiffReviewOptions {
 	compose?: boolean;
+	/** The AI tab that takes the review (default: a new one). */
+	tab?: string;
 }
 
 /**
@@ -91,7 +96,7 @@ async function sendDiffReview(
 			)
 		);
 	} catch (error) {
-		return failCommand(error instanceof Error ? error.message : String(error), json);
+		return failCommand(errorText(error), json);
 	}
 	if (!result.success) failCommand(result.error || 'Review command failed', json);
 	return result;
@@ -322,13 +327,14 @@ async function clearReview(target: ReviewTarget, options: DiffReviewOptions): Pr
 		return;
 	}
 	if (isQuiet()) return;
-	console.log(formatSuccess(`Discarded ${cleared} review comment${cleared === 1 ? '' : 's'}`));
+	console.log(formatSuccess(`Discarded ${pluralize(cleared, 'review comment')}`));
 }
 
 /**
  * `maestro-cli diff-review send -a <agent>` - send every current comment as one
- * prompt, queued behind the agent's running turn. `--compose` puts it in the
- * agent's message box instead. Outdated comments stay pending and are listed.
+ * prompt, queued behind the agent's running turn. It opens a new AI tab for the
+ * review unless `--tab` names one of the agent's, as the tray's "To" dropdown
+ * does. `--compose` puts it in that tab's message box instead. Outdated comments stay pending and are listed.
  *
  * Background by default, as an agent calling this is not the human looking at
  * the screen; `--focus` takes the user to the agent the way the button does.
@@ -339,7 +345,8 @@ export async function diffReviewSend(options: DiffReviewSendOptions): Promise<vo
 
 /**
  * `maestro-cli file-review send <file> -a <agent>` - send the file's current
- * comments as one prompt. Same delivery and placement rules as `diff-review send`.
+ * comments as one prompt. Same delivery and placement rules as `diff-review
+ * send`.
  */
 export async function fileReviewSend(file: string, options: DiffReviewSendOptions): Promise<void> {
 	return sendReview(fileTarget(file, options.json), options);
@@ -347,11 +354,18 @@ export async function fileReviewSend(file: string, options: DiffReviewSendOption
 
 async function sendReview(target: ReviewTarget, options: DiffReviewSendOptions): Promise<void> {
 	const sessionId = resolveAgentOrFail(options.agent, options.json);
+	let targetTab: string | undefined;
+	try {
+		targetTab = resolveAiTabOption(sessionId, options.tab);
+	} catch (error) {
+		return failCommand(errorText(error), options.json);
+	}
 	const result = await sendDiffReview(
 		{
 			action: 'send',
 			sessionId,
 			...target,
+			...(targetTab ? { targetTab } : {}),
 			...(options.compose ? { compose: true } : {}),
 			background: resolveBackgroundFlag(
 				options,
@@ -365,7 +379,14 @@ async function sendReview(target: ReviewTarget, options: DiffReviewSendOptions):
 	if (options.json) {
 		console.log(
 			JSON.stringify(
-				{ success: true, sessionId, delivered, outdated, prompt: result.prompt },
+				{
+					success: true,
+					sessionId,
+					tabId: result.tabId,
+					delivered,
+					outdated,
+					prompt: result.prompt,
+				},
 				null,
 				2
 			)
@@ -373,7 +394,7 @@ async function sendReview(target: ReviewTarget, options: DiffReviewSendOptions):
 		return;
 	}
 	if (isQuiet()) return;
-	const n = `${delivered.length} comment${delivered.length === 1 ? '' : 's'}`;
+	const n = pluralize(delivered.length, 'comment');
 	console.log(
 		formatSuccess(
 			options.compose
@@ -381,6 +402,7 @@ async function sendReview(target: ReviewTarget, options: DiffReviewSendOptions):
 				: `Review (${n}) queued for ${sessionId}`
 		)
 	);
+	if (result.tabId) console.log(`  Tab: ${result.tabId}`);
 	if (outdated.length > 0) {
 		console.log(`Not sent, lines changed since they were written (${outdated.length}):`);
 		for (const comment of outdated) console.log(describe(comment));

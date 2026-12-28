@@ -9,7 +9,8 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 import type { SessionInfo } from '../../../shared/types';
 import type { UserJourneyEntry } from '../../../shared/userJourney';
 
@@ -51,9 +52,6 @@ const betaEntries: UserJourneyEntry[] = [
 
 let dataDir: string;
 let priorDataDir: string | undefined;
-let log: ReturnType<typeof vi.spyOn>;
-let errorLog: ReturnType<typeof vi.spyOn>;
-let exit: ReturnType<typeof vi.spyOn>;
 
 function writeJourney(agentId: string, entries: UserJourneyEntry[], extra = ''): void {
 	const dir = path.join(dataDir, 'journey');
@@ -63,7 +61,7 @@ function writeJourney(agentId: string, entries: UserJourneyEntry[], extra = ''):
 }
 
 function output(): string {
-	return log.mock.calls.map((c: unknown[]) => String(c[0])).join('\n');
+	return spies.consoleSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n');
 }
 
 function jsonOutput(): {
@@ -71,19 +69,16 @@ function jsonOutput(): {
 	entries?: (UserJourneyEntry & { agentName: string })[];
 	error?: string;
 } {
-	return JSON.parse(String(log.mock.calls[0]?.[0]));
+	return JSON.parse(String(spies.consoleSpy.mock.calls[0]?.[0]));
 }
 
-beforeEach(() => {
+const spies = useCliProcessSpies({ exitBehavior: 'noop' }, () => {
 	dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'journey-cli-'));
 	priorDataDir = process.env.MAESTRO_USER_DATA;
 	process.env.MAESTRO_USER_DATA = dataDir;
 	mockReadLiveSessions.mockReturnValue([alpha, beta]);
 	writeJourney(alpha.id, alphaEntries);
 	writeJourney(beta.id, betaEntries);
-	log = vi.spyOn(console, 'log').mockImplementation(() => {});
-	errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
-	exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
 });
 
 afterEach(() => {
@@ -128,7 +123,7 @@ describe('journey filters', () => {
 		journey({ agent: alpha.id, since: new Date(NOW - 20 * MIN).toISOString(), json: true });
 		expect(jsonOutput().entries?.map((e) => e.kind)).toEqual(['file.save', 'browser.navigate']);
 
-		log.mockClear();
+		spies.consoleSpy.mockClear();
 		journey({ agent: alpha.id, since: String(Math.floor((NOW - 15 * MIN) / 1000)), json: true });
 		expect(jsonOutput().entries?.map((e) => e.kind)).toEqual(['browser.navigate']);
 	});
@@ -152,17 +147,17 @@ describe('journey filters', () => {
 		expect(result.success).toBe(false);
 		expect(result.error).toContain('file.edit');
 		expect(result.error).toContain('browser.navigate');
-		expect(exit).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 
 	it('rejects a malformed --since or --tail', () => {
 		journey({ since: 'yesterday-ish', json: true });
 		expect(jsonOutput().error).toContain('Invalid --since');
 
-		log.mockClear();
+		spies.consoleSpy.mockClear();
 		journey({ tail: '5abc' });
-		expect(String(errorLog.mock.calls[0]?.[0])).toContain('Invalid --tail');
-		expect(exit).toHaveBeenCalledTimes(2);
+		expect(String(spies.consoleErrorSpy.mock.calls[0]?.[0])).toContain('Invalid --tail');
+		expect(spies.processExitSpy).toHaveBeenCalledTimes(2);
 	});
 });
 

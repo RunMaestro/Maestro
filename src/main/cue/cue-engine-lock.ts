@@ -122,12 +122,12 @@
  * reads too), the parse of the common fields, and the pid / boot / heartbeat
  * judgement of a lock in our own PID namespace. The ownership and takeover rules
  * stay here, beside it rather than inside it: the primitive decides ownership by
- * pid, takes over with unlink + `wx` and rewrites the file in place, which are
- * exactly the three races described above. The file this module writes is a
- * superset of the primitive's, so the doctor reads it unchanged.
+ * pid, which is one of the races described above. The file this module writes is
+ * a superset of the primitive's, so the doctor reads it unchanged.
  */
 
 import * as fs from 'fs';
+import { sleepSync } from '../../shared/crossProcessLock';
 import * as path from 'path';
 import * as os from 'os';
 import * as crypto from 'crypto';
@@ -419,10 +419,6 @@ export function __setCueEngineLockTestHook(
 	hook: ((point: CueEngineLockTestHookPoint) => void) | undefined
 ): void {
 	testHook = hook;
-}
-
-function sleepSync(ms: number): void {
-	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
 function errorCode(err: unknown): string | undefined {

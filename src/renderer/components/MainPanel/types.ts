@@ -1,5 +1,6 @@
 import type React from 'react';
 import type { BrowserTab } from '../../../shared/browserPage';
+import type { TypedMark } from '../../../shared/typedWords';
 import type { BrowserViewportPreset } from '../../../shared/browserViewport';
 import type {
 	Theme,
@@ -16,8 +17,10 @@ import type {
 	PublishTextAsGistOptions,
 } from '../../hooks/tabs/useTabExportHandlers';
 import type { ForceSendEligibility, SteerEligibility } from '../../utils/executionQueue';
+import type { FileLinkClickOptions } from '../../utils/fileLinks/clickOptions';
 
 export interface SlashCommand {
+	source?: string;
 	command: string;
 	description: string;
 }
@@ -99,7 +102,10 @@ export interface MainPanelProps {
 	selectedAtMentionIndex?: number;
 
 	// Setters
-	setGitDiffPreview: (preview: string | null) => void;
+	setGitDiffPreview: (
+		preview: string | null,
+		target?: import('../../stores/modalStore').GitDiffTarget
+	) => void;
 	setLogViewerOpen: (open: boolean) => void;
 	setAgentSessionsOpen: (open: boolean) => void;
 	setMemoryViewerOpen: (open: boolean) => void;
@@ -197,8 +203,6 @@ export interface MainPanelProps {
 	onOpenTabSearch?: () => void;
 	/** Handler to open output/message search (Cmd+F) */
 	onOpenOutputSearch?: () => void;
-	/** Open cross-tab message search (Opt+Cmd+F) */
-	onOpenCrossTabSearch?: () => void;
 	// Bulk tab close operations
 	onCloseAllTabs?: () => void;
 	onCloseOtherTabs?: (pivotTabId?: string) => void;
@@ -260,7 +264,7 @@ export interface MainPanelProps {
 	// Prompt composer modal
 	onOpenPromptComposer?: () => void;
 	// Replay a user message (AI mode)
-	onReplayMessage?: (text: string, images?: string[]) => void;
+	onReplayMessage?: (text: string, images?: string[], typed?: TypedMark) => void;
 	onForkConversation?: (logId: string) => void;
 	// In-place recovery from session_not_found errors. Triggered by the
 	// SessionRecoveryCard inside system log entries that carry a
@@ -277,7 +281,7 @@ export interface MainPanelProps {
 	fileTree?: import('../../types/fileTree').FileNode[];
 	// Callback when a file link is clicked in AI response
 	// options.openInNewTab: true = open in new tab adjacent to current, false = replace current tab content
-	onFileClick?: (relativePath: string, options?: { openInNewTab?: boolean }) => void;
+	onFileClick?: (relativePath: string, options?: FileLinkClickOptions) => void;
 	// File tree refresh callback (used when saving chat content to disk)
 	refreshFileTree?: (
 		sessionId: string

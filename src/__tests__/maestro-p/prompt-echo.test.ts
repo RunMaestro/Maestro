@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
 	checkPromptEcho,
+	echoHasUntypedText,
 	isPromptEchoVerifiable,
 	normalizePromptForEcho,
 	promptEchoText,
@@ -81,6 +82,64 @@ describe('promptEchoText', () => {
 		).toBeNull();
 		expect(promptEchoText({ type: 'user' })).toBeNull();
 	});
+
+	// A background task stopped as the previous turn's TUI quit: claude wrote
+	// this row after the next run started typing, and it failed that run with
+	// prompt_replaced.
+	it('returns null for rows claude wrote itself', () => {
+		const notice = '<task-notification>\n<task-id>t1</task-id>\n<status>stopped</status>';
+		expect(
+			promptEchoText({
+				type: 'user',
+				origin: { kind: 'task-notification' },
+				promptSource: 'system',
+				rowSource: 'harness',
+				queueTranscriptOnly: true,
+				message: { role: 'user', content: notice },
+			})
+		).toBeNull();
+		expect(
+			promptEchoText({
+				type: 'user',
+				origin: { kind: 'task-notification', producer: 'session-task' },
+				message: { role: 'user', content: notice },
+			})
+		).toBeNull();
+		expect(
+			promptEchoText({ type: 'user', promptSource: 'system', message: { content: notice } })
+		).toBeNull();
+	});
+
+	it('keeps typed and queued prompts, tagged or not', () => {
+		for (const tags of [
+			{ origin: { kind: 'human' }, promptSource: 'typed' },
+			{ origin: { kind: 'human' }, promptSource: 'queued' },
+			{ promptSource: 'typed' },
+			{},
+		]) {
+			expect(promptEchoText({ type: 'user', ...tags, message: { content: 'hello' } })).toBe(
+				'hello'
+			);
+		}
+	});
+});
+
+describe('echoHasUntypedText', () => {
+	it('is false for an echo that only lost text, wherever the hole is', () => {
+		const sent = 'first part. middle part. last part.';
+		expect(echoHasUntypedText(sent, sent)).toBe(false);
+		expect(echoHasUntypedText(sent, 'first part.')).toBe(false);
+		expect(echoHasUntypedText(sent, 'last part.')).toBe(false);
+		expect(echoHasUntypedText(sent, 'first part. last part.')).toBe(false);
+		expect(echoHasUntypedText('ends in C:\\temp\\', 'ends in C:\\temp')).toBe(false);
+	});
+
+	// Measured live: two runs resumed one session, and the first one to read a
+	// prompt row read the OTHER run's prompt.
+	it("is true for another run's prompt", () => {
+		expect(echoHasUntypedText('Reply with exactly R1-OK', 'Reply with exactly R2-OK')).toBe(true);
+		expect(echoHasUntypedText('summarize the diff', 'Write a one-line synopsis')).toBe(true);
+	});
 });
 
 describe('checkPromptEcho', () => {
@@ -126,6 +185,13 @@ describe('checkPromptEcho', () => {
 		const prompt = `Give a brief synopsis.\n\n${longPrompt()}`;
 		const split = prompt.indexOf('Rule 3:');
 		const logged = `\n\n<pasted_content id="bb60">\n${prompt.slice(0, split)}\n</pasted_content id="bb60">\n\n${prompt.slice(split)}`;
+		expect(checkPromptEcho(prompt, logged)).toBeNull();
+	});
+
+	it('passes a prompt that holds a paste marker, which claude records escaped', () => {
+		// Measured on claude 2.1.353: the literal tag was logged as `<\pasted_content`.
+		const prompt = 'Literal: <pasted_content id="1">fake</pasted_content id="1"> end';
+		const logged = 'Literal: <\\pasted_content id="1">fake<\\/pasted_content id="1"> end';
 		expect(checkPromptEcho(prompt, logged)).toBeNull();
 	});
 

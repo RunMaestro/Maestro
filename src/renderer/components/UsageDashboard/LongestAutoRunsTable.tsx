@@ -28,6 +28,7 @@ import {
 	type AutoRunSortKey,
 } from './autoRunTableUtils';
 import { DashboardPanelState } from './DashboardPanelState';
+import { ShowMoreButton } from './ShowMoreButton';
 import { useAutoRunSessions } from './useAutoRunSessions';
 
 interface LongestAutoRunsTableProps {
@@ -218,20 +219,13 @@ export const LongestAutoRunsTable = memo(function LongestAutoRunsTable({
 						</tbody>
 					</table>
 				</div>
-				{remaining > 0 && (
-					<div className="flex justify-center mt-3">
-						<button
-							type="button"
-							onClick={() => setVisibleCount((n) => n + LONGEST_AUTORUN_PAGE_SIZE)}
-							className="px-3 py-1 rounded text-xs border"
-							style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
-							data-testid="longest-autoruns-show-more"
-						>
-							Show {formatNumber(Math.min(remaining, LONGEST_AUTORUN_PAGE_SIZE))} more (
-							{formatNumber(remaining)} hidden)
-						</button>
-					</div>
-				)}
+				<ShowMoreButton
+					hidden={remaining}
+					pageSize={LONGEST_AUTORUN_PAGE_SIZE}
+					onShowMore={() => setVisibleCount((n) => n + LONGEST_AUTORUN_PAGE_SIZE)}
+					theme={theme}
+					testId="longest-autoruns-show-more"
+				/>
 			</DashboardPanelState>
 		</div>
 	);

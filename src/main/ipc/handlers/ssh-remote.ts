@@ -17,7 +17,7 @@ import { SshRemoteConfig, SshRemoteTestResult } from '../../../shared/types';
 import { sshRemoteManager } from '../../ssh-remote-manager';
 import { checkRemoteLink, getUnreachableSshRemotes, noteSshExit } from '../../ssh-reachability';
 import type { SshReachabilityEvent } from '../../../shared/sshConnection';
-import { createIpcHandler, CreateHandlerOptions } from '../../utils/ipcHandler';
+import { createIpcHandler, createHandlerOpts } from '../../utils/ipcHandler';
 import { logger } from '../../utils/logger';
 import { MaestroSettings } from './persistence';
 import { parseSshConfig, SshConfigParseResult } from '../../utils/ssh-config-parser';
@@ -29,10 +29,11 @@ const LOG_CONTEXT = '[SshRemote]';
 /**
  * Helper to create handler options with consistent context
  */
-const handlerOpts = (operation: string, logSuccess = true): CreateHandlerOptions => ({
-	context: LOG_CONTEXT,
-	operation,
-	logSuccess,
+const handlerOpts = createHandlerOpts(LOG_CONTEXT, true, {
+	// A form the user filled in wrong, or a remote deleted in another window.
+	isExpectedError: (error) =>
+		error instanceof Error &&
+		/^(?:Invalid configuration|SSH remote not found): /.test(error.message),
 });
 
 /**

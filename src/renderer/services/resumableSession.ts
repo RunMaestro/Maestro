@@ -21,7 +21,7 @@ import {
 import { normalizeMessagePins, type MessagePin } from '../../shared/messagePins';
 import { getProviderProfileConfig } from '../../shared/providerProfiles';
 import { sessionOriginStoreFor } from '../../shared/sessionOriginStore';
-import type { LogEntry, Session, ToolType, UsageStats } from '../types';
+import type { AITab, LogEntry, Session, ToolType, UsageStats } from '../types';
 import { isSessionIdLabel } from '../utils/tabHelpers';
 import {
 	TRANSCRIPT_RESUME_READ_LIMIT,
@@ -162,6 +162,26 @@ export function requiresNativeOwnership(
 }
 
 /**
+ * The ownership record an open tab can be held to, or undefined when it has none.
+ *
+ * Provider translation stamps the tab it moves with `unknown`: nobody observed
+ * which account owns the new native session. Only Grok turns ever replace that
+ * with a bound record, and `matchesNativeSessionBinding` never accepts an
+ * unknown one, even against itself. So for any other provider the stamp would
+ * refuse the tab for good. It proves nothing, and the tab is followed the way an
+ * unscoped one is.
+ *
+ * For a LIVE tab only. An unknown record on a History entry still refuses.
+ */
+export function liveTabBinding(
+	session: Pick<Session, 'toolType'>,
+	tab: Pick<AITab, 'nativeSessionBinding'> | undefined
+): NativeSessionBinding | undefined {
+	const binding = tab?.nativeSessionBinding;
+	return session.toolType !== 'grok' && binding?.state === 'unknown' ? undefined : binding;
+}
+
+/**
  * Load a conversation for resuming.
  *
  * @returns Null when it has no displayable messages (empty, aged out, or removed
@@ -212,6 +232,8 @@ export async function loadResumableSession(
 			{
 				offset: 0,
 				limit: TRANSCRIPT_RESUME_READ_LIMIT,
+				// The tab keeps only text and images (transcriptMessagesToLogEntries).
+				omitToolUse: true,
 				...(options.ownerAgentId === undefined ? {} : { ownerAgentId: options.ownerAgentId }),
 				...(toolType === 'grok' && binding
 					? { nativeSessionBinding: structuredClone(binding) }

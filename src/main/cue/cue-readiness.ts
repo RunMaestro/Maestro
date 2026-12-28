@@ -18,7 +18,7 @@
  * - cue.yaml: `loadCueConfigDetailed`, the loader the engine uses, whose
  *   warnings already name unresolved prompt files and skipped subscriptions;
  * - secrets: `resolveSecrets` / `lookupSecret` (`src/shared/serverSecrets.ts`);
- * - fan-out targets: `findFanOutTarget`, the dispatcher's own lookup;
+ * - fan-out targets: `resolveFanOutTargets`, the dispatcher's own lookup;
  * - which agent runs an unpinned subscription: `resolveConfigOwner`, the
  *   session runtime's owner rule;
  * - gh: `isGhInstalled`, the detection the GitHub poller's `resolveGhPath`
@@ -47,7 +47,7 @@ import {
 	resolveSecrets,
 	type SecretLookupOptions,
 } from '../../shared/serverSecrets';
-import { findFanOutTarget } from '../../shared/cue/fan-out-target';
+import { resolveFanOutTargets } from '../../shared/cue/fan-out-targets';
 import { filterLiveAgents } from '../../shared/agentVisibility';
 import { isGhInstalled } from '../utils/cliDetection';
 import { GH_TOKEN_SECRET_NAMES } from './cue-gh-token';
@@ -245,9 +245,7 @@ export async function checkCueReadiness(inputs: CueReadinessInputs): Promise<Cue
 				users.push({ subscription: sub.name, workspace: session.projectRoot });
 				webhookSecrets.set(sub.webhook.secret_env, users);
 			}
-			for (let i = 0; i < (sub.fan_out?.length ?? 0); i++) {
-				const name = sub.fan_out![i];
-				const target = findFanOutTarget(sessions, name, sub.fan_out_ids?.[i]);
+			for (const { name, agent: target } of resolveFanOutTargets(sub, sessions)) {
 				if (!target) {
 					add({
 						kind: 'unknown-agent',

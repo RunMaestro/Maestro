@@ -252,5 +252,28 @@ describe('findLatestAgentTaskList', () => {
 			expect(findLatestAgentTaskList(reloaded)).toEqual(findLatestAgentTaskList(logs));
 			expect(findLatestAgentTaskList(reloaded)?.entryId).toBe('b');
 		});
+
+		it('memoizes repeated lookups for an unchanged logs array reference and invalidates on updates', () => {
+			const logs: LogEntry[] = [
+				toolEntry('a', { todos: [{ content: 'Step 1', status: 'in_progress' }] }),
+				{ id: 'tail-1', timestamp: 2, source: 'stdout', text: 'working...' },
+			];
+			const first = findLatestAgentTaskList(logs);
+			const second = findLatestAgentTaskList(logs);
+			expect(first).not.toBeNull();
+			expect(second).toBe(first);
+
+			const updated: LogEntry[] = [
+				...logs,
+				toolEntry('b', { todos: [{ content: 'Step 1', status: 'completed' }] }),
+			];
+			const third = findLatestAgentTaskList(updated);
+			expect(third?.entryId).toBe('b');
+			expect(third?.list.completed).toBe(1);
+
+			// Also defends against in-place tail mutation if a caller ever pushes onto logs.
+			logs.push(toolEntry('c', { todos: [{ content: 'Step 2', status: 'pending' }] }));
+			expect(findLatestAgentTaskList(logs)?.entryId).toBe('c');
+		});
 	});
 });

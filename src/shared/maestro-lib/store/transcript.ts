@@ -1,10 +1,11 @@
 /**
  * A tab's transcript, as it sits in `maestro-sessions.json`.
  *
- * Transcripts have no file of their own: each AI tab carries its entries in
- * `logs`, and the desktop persists the whole tab. So a transcript is read
- * through the sessions document (`readSessionsStore`), and this module only
- * names the entry shape and finds one tab's entries in it.
+ * Each AI tab carries its entries in `logs`, and the desktop persists the whole
+ * tab. So a transcript is read through the sessions document
+ * (`readSessionsStore`), and this module only names the entry shape and finds
+ * one tab's entries in it. The exception is an idle hidden tab, whose entries
+ * are parked in a file: unpark the tab first (`store/parked-transcripts.ts`).
  *
  * `LogEntryRecord` is the ON-DISK entry (gap L11: one transcript entry model
  * every surface shares, so each renders what the others wrote). The renderer's
@@ -47,6 +48,8 @@ export const TURN_CANCELED_NOTE = 'Canceled by user';
 /** A tool call's progress, carried on `source: 'tool'` entries. */
 export interface LogEntryToolState extends UnknownFields {
 	status?: 'running' | 'completed' | 'error' | 'failed';
+	/** The turn ended (Stop, a crash, a quit) before this call did; it did not fail on its own. */
+	interrupted?: boolean;
 	input?: unknown;
 	output?: unknown;
 }
@@ -62,6 +65,12 @@ export interface LogEntryRecord extends UnknownFields {
 	images?: string[];
 	/** User messages: false while the agent has not accepted the message. */
 	delivered?: boolean;
+	/** User messages: the hostname of the computer it was sent from (`TurnInput.originHost`). */
+	sentFrom?: string;
+	/** The words a person typed (`typedFields()`), on a message of theirs. */
+	typed?: true | string;
+	/** Decision id when Pianola sent this user entry automatically. */
+	byPianola?: string;
 	readOnly?: boolean;
 	/** A user message steered into the turn already running (`SteeredMessageHeader`). */
 	steered?: boolean;
@@ -98,8 +107,8 @@ export interface LogEntryRecord extends UnknownFields {
 	/** When that follow-up ended, epoch ms; `turnEndedAt` stays the end of the turn before it. */
 	steerTurnEndedAt?: number;
 	/**
-	 * A desktop's Agent Resilience card: the turn's error was taken over by that desktop's own
-	 * automatic retry, and this is the id of its outage (`RetryStatusCard`). A Federation client
+	 * An Agent Resilience card: the turn's error was taken over by the automatic retry of the desktop
+	 * or headless host that ran it, and this is the id of its outage (`RetryStatusCard`). A Federation client
 	 * reading a hosted tab tells from it that the host retries the message itself (`hostRetriesTurn()`).
 	 */
 	retryOutageId?: string;

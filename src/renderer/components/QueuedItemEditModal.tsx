@@ -21,11 +21,25 @@ import { useSettingsStore } from '../stores/settingsStore';
 import { selectActiveSession, selectSessionById, useSessionStore } from '../stores/sessionStore';
 import { useKeyboardShortcutHelpers } from '../hooks/keyboard';
 import { useResizableTextarea } from '../hooks/ui/useResizableTextarea';
-import { LightboxModal } from './LightboxModal';
+import { createRetryableLazy, LazyBoundary } from './LazyBoundary';
+type LightboxModalProps = React.ComponentProps<typeof import('./LightboxModal').LightboxModal>;
+const LazyLightboxModal = createRetryableLazy<LightboxModalProps>(() =>
+	import('./LightboxModal').then((m) => ({ default: m.LightboxModal }))
+);
 import { ModelEffortPills } from './InputArea/components/ModelEffortPills';
 import { useModelEffortMenus } from './InputArea/hooks/useModelEffortMenus';
-import { useAgentModelEffortOptions } from '../hooks/agent/useAgentModelEffortOptions';
-import { codifyTurnSettings } from '../utils/providerTabSessions';
+import {
+	shownModelEffort,
+	useAgentModelEffortOptions,
+} from '../hooks/agent/useAgentModelEffortOptions';
+import { useCodexDaybreak } from '../hooks/agent/useCodexDaybreak';
+import { captureQueuedTurnSettings } from '../utils/providerTabSessions';
+import { flashDaybreakOff } from '../services/codexDaybreak';
+import {
+	codexDaybreakPatch,
+	codexDaybreakPatchForModel,
+	type CodexCyberAccessPatch,
+} from '../../shared/codexCyberAccess';
 import { isImeComposing } from '../utils/ime';
 import { useModalSave } from '../hooks/ui/useModalSave';
 import { ModalSaveError } from './ui/ModalSaveError';
@@ -87,8 +101,7 @@ export function QueuedItemEditModal({
 		if (item.turnSettings) return item.turnSettings;
 		if (!session) return {};
 		const tab = session.aiTabs?.find((t) => t.id === item.tabId);
-		const live = codifyTurnSettings(tab, session);
-		return { model: live.turnModel, effort: live.turnEffort };
+		return captureQueuedTurnSettings(tab, session);
 	}, [item.turnSettings, item.tabId, session]);
 	const [turnSettings, setTurnSettings] = useState(initialTurnSettings);
 	// A save closes the modal only once it landed; a refused one keeps the text and images here
@@ -142,7 +155,23 @@ export function QueuedItemEditModal({
 			turnSettings.effort,
 		]
 	);
-	const providerOptions = useAgentModelEffortOptions(session?.toolType, discoveryContext);
+	const providerOptions = useAgentModelEffortOptions(session?.toolType, discoveryContext, session);
+	const inheritedModel = providerOptions.defaultModel;
+	const shownSettings = shownModelEffort(session?.toolType, {
+		model: turnSettings.model ?? providerOptions.defaultModel,
+		effort: turnSettings.effort ?? providerOptions.defaultEffort,
+	});
+	const agentProgram = session?.cyberAccessProgram;
+	const daybreak = useCodexDaybreak(
+		providerOptions.codexAccess,
+		turnSettings.cyberAccessProgram === undefined ? agentProgram : turnSettings.cyberAccessProgram,
+		agentProgram,
+		inheritedModel
+	);
+	// This item holds a whole value, not an override, so "follow the agent"
+	// becomes the agent's program as it stands now.
+	const daybreakSettings = (patch: CodexCyberAccessPatch | null) =>
+		patch && { cyberAccessProgram: patch.cyberAccessProgram ?? agentProgram ?? null };
 	const menus = useModelEffortMenus();
 	// Currently-viewed image in the local carousel; null when the carousel is closed.
 	const [lightboxImage, setLightboxImage] = useState<string | null>(null);
@@ -371,13 +400,28 @@ export function QueuedItemEditModal({
 							<ModelEffortPills
 								isVisible={showTurnSettings && session?.toolType !== 'grok'}
 								theme={theme}
-								currentModel={turnSettings.model ?? providerOptions.defaultModel}
-								currentEffort={turnSettings.effort ?? providerOptions.defaultEffort}
-								availableModels={providerOptions.models}
-								availableEfforts={providerOptions.efforts}
-								onModelChange={(model) =>
-									setTurnSettings((prev) => ({ ...prev, model: model || undefined }))
+								provider={session?.toolType}
+								currentModel={shownSettings.model}
+								currentEffort={shownSettings.effort}
+								availableModels={daybreak?.models ?? providerOptions.models}
+								daybreak={daybreak}
+								onDaybreakChange={(on) =>
+									daybreak &&
+									setTurnSettings((prev) => ({
+										...prev,
+										...daybreakSettings(codexDaybreakPatch(daybreak, on)),
+									}))
 								}
+								availableEfforts={providerOptions.efforts}
+								onModelChange={(model) => {
+									const patch = codexDaybreakPatchForModel(daybreak, model);
+									setTurnSettings((prev) => ({
+										...prev,
+										model: model || undefined,
+										...daybreakSettings(patch),
+									}));
+									if (patch) flashDaybreakOff(model || (daybreak?.inheritedModel ?? ''), 'message');
+								}}
 								onEffortChange={(effort) =>
 									setTurnSettings((prev) => ({ ...prev, effort: effort || undefined }))
 								}
@@ -455,25 +499,115 @@ export function QueuedItemEditModal({
 			</Modal>
 
 			{/* Local carousel: renders above the edit modal (zIndex 95) and below the
-		    annotator (zIndex 160+). Wrapped in a fixed layer so LightboxModal's
-		    `absolute inset-0` fills the viewport regardless of ancestor positioning.
-		    Its onDelete/onUpdateImage mutate THIS modal's images, and it brings the
-		    in-carousel hotkeys (Cmd+E annotate, Cmd+C copy, Delete, arrows) for free. */}
-			{lightboxImage && (
-				<div className="fixed inset-0" style={{ zIndex: 100 }}>
-					<LightboxModal
-						image={lightboxImage}
-						stagedImages={images}
-						theme={theme}
-						onClose={() => setLightboxImage(null)}
-						onNavigate={(img) => setLightboxImage(img)}
-						onDelete={(img) => setImages((prev) => prev.filter((x) => x !== img))}
-						onUpdateImage={(oldImg, newDataUrl) =>
-							setImages((prev) => prev.map((x) => (x === oldImg ? newDataUrl : x)))
-						}
-					/>
-				</div>
-			)}
+			    annotator (zIndex 160+). Isolated inside a LazyBoundary so a failed
+			    chunk download never unmounts QueuedItemEditModal or loses unsaved
+			    edits, and a slow download offers a dismissible loading state instead
+			    of an empty blocking overlay. */}
+			<LazyBoundary
+				fallback={
+					lightboxImage ? (
+						<div
+							role="dialog"
+							aria-label="Loading image viewer"
+							className="fixed inset-0 flex items-center justify-center bg-black/70"
+							style={{ zIndex: 100 }}
+							onClick={() => setLightboxImage(null)}
+						>
+							<div
+								className="flex items-center gap-3 rounded-lg border px-4 py-3 text-xs shadow-lg"
+								style={{
+									backgroundColor: theme.colors.bgSidebar,
+									borderColor: theme.colors.border,
+									color: theme.colors.textMain,
+								}}
+								onClick={(e) => e.stopPropagation()}
+							>
+								<span>Loading image viewer...</span>
+								<button
+									type="button"
+									onClick={() => setLightboxImage(null)}
+									className="px-2 py-1 rounded border text-xs font-medium hover:opacity-80 transition-opacity"
+									style={{
+										borderColor: theme.colors.border,
+										color: theme.colors.textDim,
+									}}
+								>
+									Cancel
+								</button>
+							</div>
+						</div>
+					) : null
+				}
+				errorFallback={(retry) =>
+					lightboxImage ? (
+						<div
+							role="dialog"
+							aria-label="Image viewer failed to load"
+							className="fixed inset-0 flex items-center justify-center bg-black/70"
+							style={{ zIndex: 100 }}
+							onClick={() => {
+								retry();
+								setLightboxImage(null);
+							}}
+						>
+							<div
+								className="flex flex-col items-center gap-3 rounded-lg border px-5 py-4 text-center text-xs shadow-lg max-w-xs"
+								style={{
+									backgroundColor: theme.colors.bgSidebar,
+									borderColor: theme.colors.border,
+									color: theme.colors.textMain,
+								}}
+								onClick={(e) => e.stopPropagation()}
+							>
+								<span>Could not load the image viewer. Your message edits are safe.</span>
+								<div className="flex items-center gap-2">
+									<button
+										type="button"
+										onClick={retry}
+										className="px-2.5 py-1 rounded border text-xs font-medium hover:opacity-80 transition-opacity"
+										style={{
+											borderColor: theme.colors.border,
+											color: theme.colors.textMain,
+										}}
+									>
+										Retry
+									</button>
+									<button
+										type="button"
+										onClick={() => {
+											retry();
+											setLightboxImage(null);
+										}}
+										className="px-2.5 py-1 rounded text-xs font-medium hover:opacity-80 transition-opacity"
+										style={{
+											backgroundColor: theme.colors.bgActivity,
+											color: theme.colors.textDim,
+										}}
+									>
+										Dismiss
+									</button>
+								</div>
+							</div>
+						</div>
+					) : null
+				}
+			>
+				{lightboxImage && (
+					<div className="fixed inset-0" style={{ zIndex: 100 }}>
+						<LazyLightboxModal
+							image={lightboxImage}
+							stagedImages={images}
+							theme={theme}
+							onClose={() => setLightboxImage(null)}
+							onNavigate={(img) => setLightboxImage(img)}
+							onDelete={(img) => setImages((prev) => prev.filter((x) => x !== img))}
+							onUpdateImage={(oldImg, newDataUrl) =>
+								setImages((prev) => prev.map((x) => (x === oldImg ? newDataUrl : x)))
+							}
+						/>
+					</div>
+				)}
+			</LazyBoundary>
 		</>,
 		document.body
 	);

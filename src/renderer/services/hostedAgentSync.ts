@@ -22,11 +22,13 @@
  */
 
 import type { AutoRunBroadcastState } from '../../shared/autoRunBroadcast';
+import { finishedAutoRunFromHistory } from '../../shared/autoRunHistoryReconciliation';
 import type { QueueExit } from '../../shared/maestro-lib/client/types';
-import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
+import { findLiftedAgent, readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
 import { liveTurnKey } from '../../shared/maestro-lib/client/live-turn';
 import type { MirrorPush } from '../../shared/maestro-lib/client/peer-mirror';
 import type { Session } from '../types';
+import { announceAuthFailure } from './signInPrompt';
 import { usePeerMirrorStore } from '../stores/peerMirrorStore';
 import {
 	captureToolActivity,
@@ -43,12 +45,19 @@ import {
 } from '../utils/hostedSession';
 import { applyAutoRunMirrorFrame } from '../hooks/batch/useAutoRunStateMirror';
 import { useBatchStore } from '../stores/batchStore';
-import { mirroredRunCompleteInfo, notifyAutoRunComplete } from './autoRunCompletion';
 import {
+	mirroredRunCompleteInfo,
+	notifyAutoRunComplete,
+	reportAutoRunCompletedToCue,
+	type AutoRunCompleteToastInfo,
+} from './autoRunCompletion';
+import {
+	drainDeferredHostedHandoffs,
 	followHostedHandoffs,
 	nextHostedHandoffDeadline,
 	type HostedTranscriptAccess,
 } from './crossAgentHandoff';
+import { followHostedPianola, pruneHostedPianola } from './hostedPianola';
 import {
 	fireHostStartedMentions,
 	nextHostStartDeadline,
@@ -56,8 +65,11 @@ import {
 } from './hostedQueuedTurn';
 import {
 	closingHostTabIds,
+	openingHostTabIds,
 	hostTabEditsOf,
 	createPendingHostTabs,
+	offerLocalPins,
+	hostedTargetOf,
 	hostingEnabled,
 	nextPendingHostTabRetryAt,
 	pruneHostedTabBooks,
@@ -69,9 +81,11 @@ import {
 } from './autoRunSteering';
 import { useAutoRunSteeringStore } from '../stores/autoRunSteeringStore';
 import { readMirrorTranscript } from './peerMirror';
+import { collectSnoozedAiTabs } from '../utils/snoozeHelpers';
 import {
 	hostLinkLostError,
 	hostedTurnsEndedHere,
+	hostedTurnsNotOnHost,
 	hostedCutsKept,
 	noteHostedTurnsCut,
 	pruneHostedLinkLoss,
@@ -89,7 +103,7 @@ import {
 } from '../utils/hostedTabLine';
 
 /** The mirror's view of the agent a record points at, or undefined when it holds none. */
-function hostedInput(session: { id: string; liftedTo?: unknown; aiTabs: Session['aiTabs'] }):
+function hostedInput(session: Session):
 	| {
 			peerId: string;
 			agentId: string;
@@ -103,19 +117,20 @@ function hostedInput(session: { id: string; liftedTo?: unknown; aiTabs: Session[
 			queueReads: number;
 	  }
 	| undefined {
-	const pointer = readLiftedTo(session.liftedTo);
-	if (!pointer) return undefined;
+	const target = hostedTargetOf(session);
+	if (!target?.agent) return undefined;
+	const { agent, peerId } = target;
 	const mirror = usePeerMirrorStore.getState();
-	const peer = mirror.peers[pointer.peer];
-	const agent = peer?.agents.find((candidate) => candidate.id === pointer.agentId);
-	if (!peer || !agent) return undefined;
+	const peer = mirror.peers[peerId];
+	if (!peer) return undefined;
 	const now = Date.now();
 	return {
-		peerId: pointer.peer,
+		peerId,
 		agentId: agent.id,
 		connected: peer.connection === 'connected',
 		link: {
-			peerId: pointer.peer,
+			peerId,
+			address: target.address,
 			agentId: agent.id,
 			remoteId: peer.remoteId,
 			remoteName: peer.name,
@@ -127,11 +142,12 @@ function hostedInput(session: { id: string; liftedTo?: unknown; aiTabs: Session[
 		queueReads: peer.queueReads?.[agent.id] ?? 0,
 		input: {
 			agent,
-			transcripts: mirror.transcripts[pointer.peer],
+			transcripts: mirror.transcripts[peerId],
 			liveTurns: peer.liveTurns,
 			queue: peer.queues[agent.id],
-			closing: closingHostTabIds({ peerId: pointer.peer, agentId: agent.id, agent }, session),
-			editing: hostTabEditsOf({ peerId: pointer.peer, agentId: agent.id, agent }),
+			closing: withSnoozedTabIds(closingHostTabIds(target, session), session),
+			opening: openingHostTabIds(target),
+			editing: hostTabEditsOf(target),
 			handingOver: hostedTabsHandingOver(session.id),
 			now,
 			handOverClock: hostHandOverClock(session.id, now),
@@ -139,8 +155,55 @@ function hostedInput(session: { id: string; liftedTo?: unknown; aiTabs: Session[
 	};
 }
 
+/**
+ * `closing` with the AI tabs snoozed on this computer. A snooze is personal: the tab stays open on
+ * the host and on every other computer, and is not drawn back here until it wakes.
+ */
+function withSnoozedTabIds(
+	closing: Set<string>,
+	session: Pick<Session, 'snoozedTabs'>
+): Set<string> {
+	for (const entry of session.snoozedTabs ?? []) {
+		for (const tab of collectSnoozedAiTabs(entry)) closing.add(tab.id);
+	}
+	return closing;
+}
+
 /** The host frame each record's Auto Run mirror was last built from, by record id. */
 const appliedAutoRuns = new Map<string, AutoRunBroadcastState | null>();
+
+/** Records whose host went out of reach while it drove a run, and sent no frame of it since. */
+const cutAutoRuns = new Set<string>();
+
+/** How many of the host's newest AUTO entries are read for a run that ended out of reach. */
+const CUT_RUN_HISTORY_PAGE = 200;
+
+/**
+ * `info`, the last counts drawn here, with how the run really ended when it ended while the host
+ * was out of reach: no final frame came, so the host's History says it. `info` as it is when the
+ * History holds no end for the run or cannot be read.
+ */
+async function withHostRunEnd(
+	info: AutoRunCompleteToastInfo,
+	startedAt: number | undefined,
+	link: HostLink
+): Promise<AutoRunCompleteToastInfo> {
+	if (startedAt === undefined) return info;
+	try {
+		const page = await window.maestro.federation.historyPage(
+			link.address ?? link.peerId,
+			link.agentId,
+			{ types: ['AUTO'], pagination: { offset: 0, limit: CUT_RUN_HISTORY_PAGE } }
+		);
+		const end = finishedAutoRunFromHistory(page?.entries ?? [], startedAt);
+		return end
+			? { ...info, ...end, totalTasks: Math.max(info.totalTasks, end.completedTasks) }
+			: info;
+	} catch {
+		// The link went down again: the last counts drawn are all there is.
+		return info;
+	}
+}
 
 /**
  * Draw the host's run as this record's run. A frame is applied once (the projection runs on every
@@ -151,10 +214,14 @@ function syncHostedAutoRun(
 	sessionId: string,
 	sessionName: string,
 	frame: AutoRunBroadcastState | null,
-	connected: boolean
+	connected: boolean,
+	link: HostLink
 ): void {
+	if (!connected && frame?.isRunning) cutAutoRuns.add(sessionId);
 	if (appliedAutoRuns.has(sessionId) && appliedAutoRuns.get(sessionId) === frame) return;
 	appliedAutoRuns.set(sessionId, frame);
+	const endedOutOfReach = cutAutoRuns.has(sessionId) && !frame?.isRunning;
+	if (connected) cutAutoRuns.delete(sessionId);
 	const before = useBatchStore.getState().batchRunStates[sessionId];
 	applyAutoRunMirrorFrame(sessionId, frame);
 	// The host ended the run it drove (its last frame is no run). A host that went out of reach
@@ -164,10 +231,20 @@ function syncHostedAutoRun(
 		before.isRunning &&
 		!frame?.isRunning &&
 		useBatchStore.getState().batchRunStates[sessionId] === undefined;
-	if (ended && connected && announcesRunEnds) {
+	if (ended && connected && announcesRunEnds && !readOnlyProjection) {
 		// The peer mirror hands the sync only running frames and `null` (`setAgentAutoRun()`), and a
-		// host sends its final counts before that `null`, so the last mirror holds how it ended.
-		notifyAutoRunComplete(mirroredRunCompleteInfo(sessionId, sessionName, before));
+		// host sends its final counts before that `null`, so the last mirror holds how it ended. A run
+		// that ended while the link was down sent them to nobody.
+		const info = mirroredRunCompleteInfo(sessionId, sessionName, before);
+		const announce = (end: AutoRunCompleteToastInfo) => {
+			notifyAutoRunComplete(end);
+			reportAutoRunCompletedToCue(end);
+		};
+		if (endedOutOfReach && !before.goalMode) {
+			void withHostRunEnd(info, before.startTime, link).then(announce);
+		} else {
+			announce(info);
+		}
 	}
 	if (ended) {
 		// The run's end drops the notes no task took, as a local run's end does. The host records a
@@ -211,12 +288,19 @@ function awaitsHostSteering(sessionId: string): boolean {
 /** Whether this window raises the toast a hosted run's end raises (`startHostedAgentSync()`). */
 let announcesRunEnds = false;
 
+/**
+ * Whether this window projects hosted state read-only (secondary desktop windows and web-desktop
+ * browser tabs): skips hub-owned autonomous writes and retries while still streaming live state.
+ */
+let readOnlyProjection = false;
+
 /** Drop the Auto Run mirror of every record that is no longer hosted. */
 function dropStaleAutoRuns(hostedIds: ReadonlySet<string>): void {
 	for (const sessionId of [...appliedAutoRuns.keys()]) {
 		if (hostedIds.has(sessionId)) continue;
 		if (appliedAutoRuns.get(sessionId) !== null) applyAutoRunMirrorFrame(sessionId, null);
 		appliedAutoRuns.delete(sessionId);
+		cutAutoRuns.delete(sessionId);
 		forgetHostedRun(sessionId);
 	}
 }
@@ -245,6 +329,28 @@ function noteHostConnected(sessionId: string, connected: boolean): void {
 	}
 }
 
+/** When the host raised the sign-in failure last reported for a tab, by record id and tab id. */
+const reportedAuthFailures = new Map<string, Map<string, number>>();
+
+/**
+ * Ask for a sign-in for a tab whose turn just failed on the host's expired credentials, as
+ * `useAgentErrorListener` does for a turn that ran here. `next` holds a tab error `before` did not
+ * only for a failure reported live: an old one in a transcript that loads raises no tab error
+ * (`hostedTabError()`). A reconnect can report the same live failure again, under a new entry id;
+ * its own time tells it apart from a later one.
+ */
+function reportHostedAuthFailures(before: Session, next: Session): void {
+	for (const tab of next.aiTabs) {
+		const error = tab.agentError;
+		if (error?.type !== 'auth_expired') continue;
+		if (before.aiTabs.find((old) => old.id === tab.id)?.agentError === error) continue;
+		const reported = reportedAuthFailures.get(next.id) ?? new Map<string, number>();
+		if (reported.get(tab.id) === error.timestamp) continue;
+		reportedAuthFailures.set(next.id, reported.set(tab.id, error.timestamp));
+		announceAuthFailure({ sessionId: next.id, message: error.message, tabId: tab.id });
+	}
+}
+
 /** Records already released since hosted agents were switched off (see `releaseHostedSession()`). */
 const released = new Set<string>();
 
@@ -267,10 +373,11 @@ export function syncHostedAgents(): void {
 		dropStaleAutoRuns(new Set());
 		pruneHostStartedMentions(new Set());
 		pruneHostedLinkLoss(new Set());
+		pruneHostedPianola(new Set());
 		pruneHostHandOvers(new Set());
 		pruneHostedTabBooks(useSessionStore.getState().sessions);
 		hostConnected.clear();
-		releaseHostedAgents();
+		if (!readOnlyProjection) releaseHostedAgents();
 		return;
 	}
 	released.clear();
@@ -282,6 +389,7 @@ export function syncHostedAgents(): void {
 	);
 	if (!usePeerMirrorStore.getState().enabled) {
 		pruneHostedLinkLoss(new Set());
+		pruneHostedPianola(new Set());
 		pruneHostHandOvers(new Set());
 		pruneHostedTabBooks(useSessionStore.getState().sessions);
 		hostConnected.clear();
@@ -296,18 +404,32 @@ export function syncHostedAgents(): void {
 			session.id,
 			session.name || session.cwd.split('/').pop() || 'Unknown',
 			hosted.autoRun,
-			hosted.connected
+			hosted.connected,
+			hosted.link
 		);
 		// A lost link ends the turns the host last reported running, as a cut SSH link does; once
 		// the host is back, how each one ended is read from the host.
 		const linkLost = hostLinkLostError(session, hosted.link);
-		if (linkLost) noteHostedTurnsCut(session, hosted.link, linkLost);
-		else if (hosted.connected) settleCutHostedTurns(session.id, hosted.link);
-		// A tab opened here while the host was down is made there once the link is back (R15).
-		if (hosted.connected) createPendingHostTabs(session);
-		// The host is back: a kept message's retry fires now (R18).
-		noteHostConnected(session.id, hosted.connected);
-		const endedHere = hostedTurnsEndedHere(session.id, hosted.connected);
+		if (!readOnlyProjection) {
+			if (linkLost) noteHostedTurnsCut(session, hosted.link, linkLost);
+			else if (hosted.connected) settleCutHostedTurns(session.id, hosted.link);
+			// A tab opened here while the host was down is made there once the link is back (R15).
+			if (hosted.connected) {
+				createPendingHostTabs(session);
+				// Pins made here before the host could keep them become everyone's.
+				offerLocalPins(session, hostConnected.get(session.id) !== true);
+			}
+			// The host is back: a kept message's retry fires now (R18).
+			noteHostConnected(session.id, hosted.connected);
+		}
+		// A tab drawn idle while its host reports it busy: stopped here while the host could not be
+		// told, or a busy report the host disowned when told to stop it.
+		const stoppedHere = hostedTurnsEndedHere(session.id, hosted.connected);
+		const notOnHost = hostedTurnsNotOnHost(session.id, hosted.link.agent, hosted.input.liveTurns);
+		const endedHere =
+			stoppedHere && notOnHost
+				? new Set([...stoppedHere, ...notOnHost])
+				: (stoppedHere ?? notOnHost);
 		const keptCuts = linkLost ? hostedCutsKept(session.id) : undefined;
 		// The unread rule reads whether this agent is the one on screen, as a local tab's does.
 		const input: HostedProjectionInput = {
@@ -322,6 +444,7 @@ export function syncHostedAgents(): void {
 			updateSessionWith(session.id, (current) =>
 				current === session ? next : projectHostedSession(current, input)
 			);
+			if (!readOnlyProjection) reportHostedAuthFailures(session, next);
 		}
 		// A background tab's saved transcript, read when a turn's own entries are not here yet.
 		const slotOf = (tabId: string) =>
@@ -335,7 +458,7 @@ export function syncHostedAgents(): void {
 				const slot = slotOf(tabId);
 				if (!hosted.connected || slot?.loading || slot?.error) return;
 				if (!slot || slot.stale || !slot.loaded) {
-					void readMirrorTranscript(hosted.peerId, hosted.agentId, tabId);
+					void readMirrorTranscript(hosted.peerId, hosted.agentId, tabId, hosted.link.address);
 				}
 			},
 			isCurrent: (tabId) => {
@@ -343,11 +466,21 @@ export function syncHostedAgents(): void {
 				return !!slot?.loaded && !slot.stale && !slot.loading && !slot.error;
 			},
 		};
-		// A consult of a turn the host queued fires as that turn starts.
+		// A consult armed by this window fires in the window that armed it (`mentionsAwaitingHostStart`).
+		// Shared `pendingMentionHandoff` records stay owned by the main window, while secondary windows
+		// and web-desktop tabs drain only their own window-local `deferredHostedHandoffs` callbacks.
 		fireHostStartedMentions(next, hosted.queueExits, Date.now(), hosted.queueReads, transcript);
-		// A hand-off armed on a turn the host runs releases when the host's turn ends, with the
-		// answer the host saved.
-		followHostedHandoffs(next, transcript, hosted.queueExits, Date.now(), hosted.queueReads);
+		if (readOnlyProjection) {
+			drainDeferredHostedHandoffs(next.id);
+		} else {
+			followHostedHandoffs(next, transcript, hosted.queueExits, Date.now(), hosted.queueReads);
+			followHostedPianola(session, next, transcript, {
+				ended: hosted.connected && !hosted.autoRun?.isRunning,
+				endedHere: endedHere,
+				hostAnswers: hosted.input.agent.hostPianolaDrives === true,
+				isStale: (tabId) => slotOf(tabId)?.stale === true,
+			});
+		}
 		if (session.id !== activeSessionId || !hosted.connected) continue;
 		const tabId = next.activeTabId;
 		if (!hosted.input.agent.aiTabs?.some((tab) => tab.id === tabId)) continue;
@@ -356,39 +489,59 @@ export function syncHostedAgents(): void {
 				liveTurnKey(hosted.agentId, tabId)
 			];
 		const needsRead = !slot?.loading && (!slot || slot.stale || (!slot.loaded && !slot.error));
-		if (needsRead) void readMirrorTranscript(hosted.peerId, hosted.agentId, tabId);
+		if (needsRead)
+			void readMirrorTranscript(hosted.peerId, hosted.agentId, tabId, hosted.link.address);
 	}
 	dropStaleAutoRuns(hostedIds);
 	// A deleted agent, one moved back, or one whose peer was removed lets go of its cut turns.
 	pruneHostedLinkLoss(hostedIds);
+	pruneHostedPianola(hostedIds);
 	// ...and of the host-queue hand-overs, whose limits arm the recheck (U6).
 	pruneHostHandOvers(hostedIds);
 	// ...and of what the pending-tab path keeps for its tabs (R28).
 	pruneHostedTabBooks(sessions);
 	for (const id of hostConnected.keys()) if (!hostedIds.has(id)) hostConnected.delete(id);
+	for (const id of reportedAuthFailures.keys()) {
+		if (!sessions.some((session) => session.id === id)) reportedAuthFailures.delete(id);
+	}
 }
 
 /**
  * Start following. Returns the stop. `announcesRunEnds`: this window owns app-wide effects
  * (`useIsLifecycleOwner()`), so it raises a hosted run's end toast, once for the app.
+ * `readOnlyProjection`: secondary windows and web-desktop tabs project live state without running
+ * hub-owned autonomous writes or retries (while still draining window-owned consults and hand-offs).
  */
-export function startHostedAgentSync(options: { announcesRunEnds?: boolean } = {}): () => void {
+export function startHostedAgentSync(
+	options: { announcesRunEnds?: boolean; readOnlyProjection?: boolean } = {}
+): () => void {
 	announcesRunEnds = options.announcesRunEnds === true;
+	readOnlyProjection = options.readOnlyProjection === true;
 	let scheduled = false;
+	let stopped = false;
 	// A consult or hand-off waiting on a host start runs out of time with no change from the host
 	// to run the sync (a quiet host, an idle user): one timer runs it again at the soonest limit.
 	let recheck: ReturnType<typeof setTimeout> | undefined;
 	const armRecheck = () => {
 		if (recheck !== undefined) clearTimeout(recheck);
 		recheck = undefined;
-		const deadlines = [
-			nextHostStartDeadline(),
-			nextHostedHandoffDeadline(useSessionStore.getState().sessions),
-			// A pending tab whose making failed is asked again when its wait ends (R15).
-			nextPendingHostTabRetryAt(useSessionStore.getState().sessions),
-			// A host-queue hand-over past its limit reads queued, with no change from the host (U6).
-			nextHostHandOverDeadline(),
-		].filter((at): at is number => at !== undefined);
+		const deadlines = (
+			readOnlyProjection
+				? [
+						// Window-owned hosted @mention consults still expire/fire in the sending window.
+						nextHostStartDeadline(),
+						// A host-queue hand-over past its limit reads queued, with no change from the host (U6).
+						nextHostHandOverDeadline(),
+					]
+				: [
+						nextHostStartDeadline(),
+						nextHostedHandoffDeadline(useSessionStore.getState().sessions),
+						// Pending tab creations and owed closes retry without waiting for another mirror update.
+						nextPendingHostTabRetryAt(useSessionStore.getState().sessions),
+						// A host-queue hand-over past its limit reads queued, with no change from the host (U6).
+						nextHostHandOverDeadline(),
+					]
+		).filter((at): at is number => at !== undefined);
 		if (deadlines.length === 0) return;
 		const delay = Math.max(0, Math.min(...deadlines) - Date.now()) + 1;
 		recheck = setTimeout(() => {
@@ -401,6 +554,7 @@ export function startHostedAgentSync(options: { announcesRunEnds?: boolean } = {
 		scheduled = true;
 		queueMicrotask(() => {
 			scheduled = false;
+			if (stopped) return;
 			syncHostedAgents();
 			armRecheck();
 		});
@@ -422,7 +576,9 @@ export function startHostedAgentSync(options: { announcesRunEnds?: boolean } = {
 	});
 	schedule();
 	return () => {
+		stopped = true;
 		announcesRunEnds = false;
+		readOnlyProjection = false;
 		if (recheck !== undefined) clearTimeout(recheck);
 		recheck = undefined;
 		offMirror();
@@ -440,12 +596,14 @@ const MAX_HOSTED_PROCESS_ID_CHARS = 200;
 let hostedThoughts: ThoughtCoalescer | null = null;
 
 /** The record a host's agent is drawn as, while hosted agents are on. */
-function hostedRecordIdOf(peerId: string, agentId: string): string | undefined {
+export function hostedRecordIdOf(peerId: string, agentId: string): string | undefined {
 	if (!hostingEnabled()) return undefined;
-	return useSessionStore.getState().sessions.find((session) => {
-		const pointer = readLiftedTo(session.liftedTo);
-		return pointer?.peer === peerId && pointer.agentId === agentId;
-	})?.id;
+	return findLiftedAgent(
+		useSessionStore.getState().sessions,
+		peerId,
+		agentId,
+		usePeerMirrorStore.getState().peers[peerId]?.remoteId
+	)?.id;
 }
 
 /**

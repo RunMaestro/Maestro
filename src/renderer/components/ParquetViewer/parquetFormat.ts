@@ -11,8 +11,11 @@ import { quoteFilterColumnName } from '../../../shared/parquet/filterExpression'
 import type {
 	ParquetCellValue,
 	ParquetColumnInfo,
+	ParquetFileInfo,
 	ParquetValueKind,
 } from '../../../shared/parquet/types';
+import { formatCount } from '../../../shared/formatters';
+import type { DataSummaryFact } from '../ui/DataSummaryStrip';
 
 /** Numbers get digit grouping; this is a data grid, and 1,204,993 reads faster. */
 const NUMBER_FORMAT = new Intl.NumberFormat(undefined, { maximumFractionDigits: 20 });
@@ -125,24 +128,35 @@ export function columnTypeBadge(column: ParquetColumnInfo): string {
 export const quoteColumnName = quoteFilterColumnName;
 
 /**
- * Build the filter clause the user gets when they click a cell's "filter to
- * this value" affordance.
- *
- * Values are quoted whenever they contain anything the tokenizer would treat
- * as structure, and timestamps become the ISO instant the filter language
- * parses back to the same moment.
+ * The footer facts the summary strip shows after the row count and file size,
+ * least urgent last (the strip drops whatever does not fit).
  */
-export function buildEqualityClause(column: ParquetColumnInfo, value: ParquetCellValue): string {
-	const name = quoteColumnName(column.name);
-	if (value === null) return `${name} is null`;
-	if (column.kind === 'timestamp' && typeof value === 'number') {
-		return `${name} = "${new Date(value).toISOString()}"`;
+export function parquetSummaryFacts(
+	info: Pick<ParquetFileInfo, 'rowGroups' | 'createdBy' | 'fetchedFromRemote'>
+): DataSummaryFact[] {
+	const facts: DataSummaryFact[] = [
+		{
+			key: 'row-groups',
+			label: 'Row groups',
+			value: formatCount(info.rowGroups.length),
+			title: 'Row groups in the file: the unit a filtered scan can skip',
+		},
+	];
+	if (info.fetchedFromRemote) {
+		facts.push({
+			key: 'source',
+			label: 'Source',
+			value: 'cached copy',
+			title: 'Downloaded from the remote host; this is the local copy',
+		});
 	}
-	if (column.kind === 'date' && typeof value === 'number')
-		return `${name} = ${formatDateOnly(value)}`;
-	if (typeof value === 'boolean') return `${name} = ${value}`;
-	const text = String(value);
-	return /^[^\s()=,!<>~^$&|'"`[\]]+$/.test(text)
-		? `${name} = ${text}`
-		: `${name} = "${text.replace(/"/g, '\\"')}"`;
+	if (info.createdBy) {
+		facts.push({
+			key: 'writer',
+			label: 'Writer',
+			value: info.createdBy,
+			title: 'created_by from the footer: the library that wrote the file',
+		});
+	}
+	return facts;
 }

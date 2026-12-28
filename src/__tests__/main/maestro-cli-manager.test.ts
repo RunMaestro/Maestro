@@ -23,15 +23,6 @@ vi.mock('../../shared/platformDetection', () => ({
 	isWindows: vi.fn().mockReturnValue(true),
 }));
 
-vi.mock('../../main/utils/logger', () => ({
-	logger: {
-		debug: vi.fn(),
-		error: vi.fn(),
-		info: vi.fn(),
-		warn: vi.fn(),
-	},
-}));
-
 import { isWindows } from '../../shared/platformDetection';
 import { MaestroCliManager, normalizeVersion } from '../../main/maestro-cli-manager';
 

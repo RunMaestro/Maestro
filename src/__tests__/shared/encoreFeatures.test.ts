@@ -80,6 +80,12 @@ describe('resolveEncoreFeatures', () => {
 		expect(resolved).toEqual(ENCORE_FEATURE_DEFAULTS);
 	});
 
+	it('drops the retired recall flag users still have persisted: Search is built in', () => {
+		const resolved = resolveEncoreFeatures({ recall: false }) as unknown as Record<string, unknown>;
+		expect(resolved.recall).toBeUndefined();
+		expect(resolved).toEqual(ENCORE_FEATURE_DEFAULTS);
+	});
+
 	it('does not mutate the shared default object', () => {
 		const resolved = resolveEncoreFeatures({ symphony: false });
 		expect(resolved).not.toBe(ENCORE_FEATURE_DEFAULTS);

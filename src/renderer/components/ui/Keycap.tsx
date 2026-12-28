@@ -26,6 +26,14 @@ import { useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import type { Theme } from '../../types';
 
+/** `sm` sits inside a dense menu row or a sentence, `md` everywhere else. */
+export type KeycapSize = 'sm' | 'md';
+
+const SIZE_CLASS: Record<KeycapSize, string> = {
+	sm: 'min-w-[18px] h-[18px] px-1 rounded',
+	md: 'min-w-[22px] h-[22px] px-1.5 rounded-[5px]',
+};
+
 /** Which theme color the cap's glyph and pressed-state tint are drawn from. */
 export type KeycapTone = 'default' | 'accent' | 'warning';
 
@@ -36,6 +44,7 @@ export interface KeycapProps {
 	/** True while the physical key is held. Sinks the cap and tints it. */
 	pressed?: boolean;
 	tone?: KeycapTone;
+	size?: KeycapSize;
 	className?: string;
 	style?: CSSProperties;
 }
@@ -51,6 +60,7 @@ export function Keycap({
 	children,
 	pressed = false,
 	tone = 'default',
+	size = 'md',
 	className = '',
 	style,
 }: KeycapProps) {
@@ -59,7 +69,7 @@ export function Keycap({
 	return (
 		<kbd
 			data-pressed={pressed || undefined}
-			className={`maestro-keycap inline-flex items-center justify-center min-w-[22px] h-[22px] px-1.5 rounded-[5px] font-mono text-xs-plus leading-none shrink-0 ${className}`.trim()}
+			className={`maestro-keycap inline-flex items-center justify-center ${SIZE_CLASS[size]} font-mono text-xs-plus leading-none shrink-0 ${className}`.trim()}
 			style={{
 				color: pressed ? tint : theme.colors.textMain,
 				backgroundColor: pressed ? `${tint}2e` : theme.colors.bgMain,
@@ -90,6 +100,7 @@ export interface KeycapHintProps {
 	/** True while any of these keys is held. */
 	pressed?: boolean;
 	tone?: KeycapTone;
+	size?: KeycapSize;
 	/**
 	 * When given, the whole hint becomes a button that performs the action.
 	 * Pass the same handler the key itself is wired to.
@@ -106,6 +117,7 @@ export function KeycapHint({
 	label,
 	pressed = false,
 	tone = 'default',
+	size = 'md',
 	onClick,
 	title,
 	testId,
@@ -119,7 +131,7 @@ export function KeycapHint({
 				{keys.map((key, index) => (
 					// Caps in a cluster are a fixed, caller-authored list (['↑','↓']),
 					// so index is a stable identity here.
-					<Keycap key={index} theme={theme} pressed={pressed} tone={tone}>
+					<Keycap key={index} theme={theme} pressed={pressed} tone={tone} size={size}>
 						{key}
 					</Keycap>
 				))}
@@ -160,6 +172,34 @@ export function KeycapHint({
 		>
 			{content}
 		</button>
+	);
+}
+
+export interface KeycapLegendProps {
+	theme: Theme;
+	/** One entry per action, in reading order. */
+	items: ReadonlyArray<Pick<KeycapHintProps, 'keys' | 'label'>>;
+	className?: string;
+}
+
+/**
+ * The "↑↓ navigate, Enter select" strip along the bottom of a picker. Carries
+ * `data-shortcut-hint`, so a phone hides the whole legend.
+ */
+export function KeycapLegend({ theme, items, className = '' }: KeycapLegendProps) {
+	return (
+		<span className={`flex items-center gap-2 ${className}`.trim()} data-shortcut-hint="">
+			{items.map((item) => (
+				<KeycapHint
+					key={item.label}
+					theme={theme}
+					size="sm"
+					keys={item.keys}
+					label={item.label}
+					className="!p-0"
+				/>
+			))}
+		</span>
 	);
 }
 

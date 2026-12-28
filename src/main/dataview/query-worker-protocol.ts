@@ -12,11 +12,13 @@
  */
 
 import type { DataviewInlineResult, DataviewResult } from '../../shared/dataview';
+import type { StoredPage } from './vault-cache';
 
-/** One page as the mirror receives it: its cached raw parse, in the `Transferable` form the cache keeps. */
+/** One page as the mirror hears of it. It reads the page from the store file, unless the page comes along. */
 export interface QueryMirrorPage {
 	path: string;
-	data: unknown;
+	/** The page itself, when main could not write it to the store file (or has none). */
+	page?: StoredPage;
 }
 
 /** The vault file set, every file (any extension) and every folder. */
@@ -37,6 +39,8 @@ export type QueryWorkerRequest =
 			reset: boolean;
 			seq: number;
 			revision: number;
+			/** The store file to read pages from, or null when each page comes with its update. */
+			store: string | null;
 			/** The new file set, when it changed (always on a reset). */
 			paths?: QueryMirrorPaths;
 			removed: string[];

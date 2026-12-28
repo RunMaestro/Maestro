@@ -6,7 +6,8 @@
  * transcript parsers and classifier run for real so the mined corpus is genuine.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 import * as os from 'os';
 import * as path from 'path';
 
@@ -72,14 +73,11 @@ function transcript(cwd: string): string {
 }
 
 let files: FakeFile[] = [];
-let consoleSpy: MockInstance;
-let errorSpy: MockInstance;
-let exitSpy: MockInstance;
 
 /** Run learn (json mode) and return the parsed stdout payload. */
 function runLearn(options: Record<string, unknown> = {}): Record<string, unknown> {
 	pianolaLearn({ agent: 'claude-code', json: true, ...options });
-	const last = consoleSpy.mock.calls.at(-1);
+	const last = spies.consoleSpy.mock.calls.at(-1);
 	if (!last) throw new Error('pianolaLearn produced no stdout');
 	return JSON.parse(last[0] as string);
 }
@@ -89,16 +87,9 @@ function readNames(): string[] {
 	return fsMock.readFileSync.mock.calls.map((c) => path.basename(c[0] as string));
 }
 
-beforeEach(() => {
-	vi.clearAllMocks();
+const spies = useCliProcessSpies({ exitBehavior: '__exit__' }, () => {
 	files = [];
 	vi.mocked(readSettingValue).mockReturnValue({ pianola: true });
-	consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-	errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
-		throw new Error('__exit__');
-	});
-
 	fsMock.readdirSync.mockImplementation((dir: string) =>
 		dir === CLAUDE_DIR ? files.map((f) => ({ name: f.name, isDirectory: () => false })) : []
 	);
@@ -131,7 +122,7 @@ describe('pianola learn transcript walk', () => {
 		// The oversized file is enumerated but never read, so it mines no pairs.
 		expect(readNames()).toEqual(['small.jsonl']);
 		expect(payload.pairCount).toBe(1);
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 	});
 
 	it('processes transcripts newest-first by mtime', () => {
@@ -327,7 +318,7 @@ describe('pianola learn Grok transcripts', () => {
 			repliedAt: '',
 			provenance: { format: 'grok-chat-history', askLine: 6, replyLine: 7 },
 		});
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 	});
 
 	it('falls back to ~/.grok when GROK_HOME is blank', () => {
@@ -397,7 +388,7 @@ describe('pianola learn Grok transcripts', () => {
 			unsupported: [{ ...GROK_PERMISSION_DECISIONS_UNSUPPORTED }],
 		});
 		expect(payload.pairCount).toBe(0);
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 	});
 
 	it('mines no decision from tool results, shell commands or the model describing consent', () => {
@@ -424,7 +415,7 @@ describe('pianola learn Grok transcripts', () => {
 		put(sessionFile(path.join(ACCOUNT, 'sessions'), 'sess-1'), nativeChat());
 
 		pianolaLearn({ json: true });
-		const defaults = JSON.parse(consoleSpy.mock.calls.at(-1)![0] as string);
+		const defaults = JSON.parse(spies.consoleSpy.mock.calls.at(-1)![0] as string);
 		expect(defaults.scanned.grok).toBeUndefined();
 		expect(readPaths()).toEqual([]);
 

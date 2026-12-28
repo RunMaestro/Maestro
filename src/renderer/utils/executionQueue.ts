@@ -13,6 +13,7 @@
  * likewise blocks its tab, independently of the user's pause flag.
  */
 
+import { typedAfterEdit, typedFields, typedWordsOf } from '../../shared/typedWords';
 import type {
 	AITab,
 	LogEntry,
@@ -24,7 +25,7 @@ import type {
 import { generateId } from './ids';
 import {
 	STEERING_TOO_LONG_DETAIL,
-	startsWithTuiCommandPrefix,
+	readsAsTuiCommand,
 	steeringTextTooLong,
 } from '../../shared/chatSteering';
 import { resolveCodexTransport } from '../../shared/codexTransport';
@@ -39,10 +40,13 @@ import {
 import { isSessionRemote } from './sessionHelpers';
 import { hostRunView } from './hostedSession';
 import {
+	createTab,
+	focusAiTabInSession,
 	getBusyTabs,
 	getTabDisplayName,
 	markTabRunningQueuedItem,
 	markTabRunningTurn,
+	reopenClosedAiTabById,
 	resolveQueuedItemTarget,
 } from './tabHelpers';
 
@@ -88,6 +92,16 @@ export function applyQueuedItemEdit(
 			text: patch.text,
 			images: patch.images,
 			turnSettings: patch.turnSettings,
+			// A script may move a message, but what it writes is not what the person typed. A page
+			// that came with a message stays out of their words, also when they edit around it.
+			typed:
+				patch.text === item.text || (patch.byPerson && item.designPickPageText)
+					? item.typed
+					: patch.byPerson
+						? typeof item.typed === 'string' && item.type === 'message'
+							? typedAfterEdit(item.typed, item.text ?? '', patch.text)
+							: true
+						: undefined,
 			...(crossAgent ?? {}),
 		};
 		if (!slashCommand) {
@@ -102,18 +116,33 @@ export function applyQueuedItemEdit(
 				commandDescription: undefined,
 			};
 		}
-		return {
-			...edited,
-			type: 'command',
-			text: undefined,
-			command: slashCommand.command,
-			commandArgs: slashCommand.commandArgs,
-			commandDescription: slashCommand.description,
-			crossAgentMention: undefined,
-			crossAgentOnly: undefined,
-			mentionRouting: undefined,
-		};
+		return toQueuedCommandItem(edited, slashCommand);
 	});
+}
+
+/**
+ * Turn a queued MESSAGE into the slash COMMAND its text names, as the composer
+ * would have queued it: the text becomes `command` + `commandArgs`, and the
+ * `@mention` flags and their routing go (a command consults nobody). Everything
+ * else on the item (id, tab, images, turn settings) is kept.
+ */
+export function toQueuedCommandItem(
+	item: QueuedItem,
+	slashCommand: QueuedSlashCommand
+): QueuedItem {
+	return {
+		...item,
+		// The text goes, and the words stay.
+		typed: typedWordsOf(item) ?? undefined,
+		type: 'command',
+		text: undefined,
+		command: slashCommand.command,
+		commandArgs: slashCommand.commandArgs,
+		commandDescription: slashCommand.description,
+		crossAgentMention: undefined,
+		crossAgentOnly: undefined,
+		mentionRouting: undefined,
+	};
 }
 
 /** A slash command a queued message's text resolves to (see `matchQueuedSlashCommand`). */
@@ -165,10 +194,17 @@ export function dropConsultHold(queue: QueuedItem[], tabId: string | undefined):
  *
  * - a connection hold is a barrier for the whole queue (delivery state unknown);
  * - consult and admission holds are barriers for their tab only;
- * - a paused item, and a hosted agent's host queue item (`hostQueued`), is simply skipped.
+ * - a paused item, and a hosted agent's host queue item (`hostQueued`), is simply skipped;
+ * - an item `isHeld` names (a retry, a busy tab, a collision back-off: see
+ *   `queueItemHold` in `queueHolds.ts`) is a barrier for its tab only, so one
+ *   tab's hold never freezes another tab's work and each tab keeps its order.
  */
-function firstRunnableQueueIndex(queue: QueuedItem[], includeAdmission = false): number {
-	const consultBlockedTabs = new Set<string>();
+function firstRunnableQueueIndex(
+	queue: QueuedItem[],
+	includeAdmission = false,
+	isHeld?: (item: QueuedItem) => boolean
+): number {
+	const blockedTabs = new Set<string>();
 	for (let index = 0; index < queue.length; index += 1) {
 		const item = queue[index];
 		if (item.waitingForConnection) return -1;
@@ -176,12 +212,16 @@ function firstRunnableQueueIndex(queue: QueuedItem[], includeAdmission = false):
 			item.awaitingConsult ||
 			(item.pendingAdmissionId && (!includeAdmission || item.paused || item.admissionRelease))
 		) {
-			consultBlockedTabs.add(item.tabId);
+			blockedTabs.add(item.tabId);
 			continue;
 		}
-		if (consultBlockedTabs.has(item.tabId)) continue;
+		if (blockedTabs.has(item.tabId)) continue;
 		// A hosted agent's host runs its own queue: the card is only a view of it.
 		if (item.paused || item.hostQueued) continue;
+		if (isHeld?.(item)) {
+			blockedTabs.add(item.tabId);
+			continue;
+		}
 		return index;
 	}
 	return -1;
@@ -193,17 +233,28 @@ export function releaseConnectionHeldQueueItems(queue: QueuedItem[]): QueuedItem
 	return queue.map(({ waitingForConnection: _waiting, ...item }) => item);
 }
 
-/** The first item that would actually run, or undefined if all are held/empty. */
-export function nextRunnableQueueItem(queue: QueuedItem[]): QueuedItem | undefined {
-	const index = firstRunnableQueueIndex(queue);
+/**
+ * The first item that would actually run, or undefined if all are held/empty.
+ * `isHeld` skips an item and every later item of its tab (see
+ * {@link firstRunnableQueueIndex}).
+ */
+export function nextRunnableQueueItem(
+	queue: QueuedItem[],
+	isHeld?: (item: QueuedItem) => boolean
+): QueuedItem | undefined {
+	const index = firstRunnableQueueIndex(queue, false, isHeld);
 	return index >= 0 ? queue[index] : undefined;
 }
 
 /** Candidate for the owning queue consumer only. This projection is a hint to
  * the host, never a renderer release: ordinary dequeue/force/resume keep their
- * existing admission barrier. The row stays intact through native admission. */
-export function nextQueueDrainItem(queue: QueuedItem[]): QueuedItem | undefined {
-	const index = firstRunnableQueueIndex(queue, true);
+ * existing admission barrier. The row stays intact through native admission.
+ * `isHeld` as {@link nextRunnableQueueItem}. */
+export function nextQueueDrainItem(
+	queue: QueuedItem[],
+	isHeld?: (item: QueuedItem) => boolean
+): QueuedItem | undefined {
+	const index = firstRunnableQueueIndex(queue, true, isHeld);
 	return index >= 0 ? queue[index] : undefined;
 }
 
@@ -213,16 +264,19 @@ export function hasRunnableQueueItem(queue: QueuedItem[]): boolean {
 }
 
 /**
- * Remove the first runnable (non-paused) item from the queue, preserving the
- * order of everything else (including any paused items ahead of it). Returns
- * the dequeued item plus the remaining queue. When nothing is runnable, `item`
- * is null and `remaining` is the queue unchanged.
+ * Remove the first runnable (non-paused, not `isHeld`) item from the queue,
+ * preserving the order of everything else (including any held items ahead of
+ * it). Returns the dequeued item plus the remaining queue. When nothing is
+ * runnable, `item` is null and `remaining` is the queue unchanged.
  */
-export function takeNextRunnableQueueItem(queue: QueuedItem[]): {
+export function takeNextRunnableQueueItem(
+	queue: QueuedItem[],
+	isHeld?: (item: QueuedItem) => boolean
+): {
 	item: QueuedItem | null;
 	remaining: QueuedItem[];
 } {
-	const index = firstRunnableQueueIndex(queue);
+	const index = firstRunnableQueueIndex(queue, false, isHeld);
 	if (index < 0) return { item: null, remaining: queue };
 	return {
 		item: queue[index],
@@ -348,11 +402,16 @@ export function recoverQueuedItem(item: QueuedItem, existing?: QueuedItem): Queu
  * again the same way on the next tick, so the item comes back `paused`: still
  * there, still editable, still one click from Force Send, but not spinning the
  * queue against a wall.
+ *
+ * `waitForConnection` is a dispatch the web-desktop bridge refused locally while
+ * it reconnects (`isBridgeNotSentError`): the host never received it. The tab is
+ * released (nothing runs) and the item comes back `waitingForConnection`, not
+ * paused: the reconnect reconcile releases it and the queue drains it then.
  */
 export function applyQueuedItemDispatchFailure(
 	session: Session,
 	item: QueuedItem,
-	opts: { collision: boolean }
+	opts: { collision: boolean; waitForConnection?: boolean }
 ): Session {
 	const released = stripQueuedItemCard(
 		opts.collision ? session : applyQueuedItemRelease(session, item.tabId),
@@ -366,7 +425,14 @@ export function applyQueuedItemDispatchFailure(
 		? dropConsultHold(released.executionQueue ?? [], item.tabId)
 		: (released.executionQueue ?? []);
 	const existing = queue.find((queued) => queued.id === item.id);
-	const restored = recoverQueuedItem(opts.collision ? item : { ...item, paused: true }, existing);
+	const restored = recoverQueuedItem(
+		opts.collision
+			? item
+			: opts.waitForConnection
+				? { ...item, waitingForConnection: true }
+				: { ...item, paused: true },
+		existing
+	);
 	const executionQueue = existing
 		? queue.map((i) => (i.id === item.id ? restored : i))
 		: [restored, ...queue];
@@ -563,10 +629,14 @@ export function mergeQueuedItemIntoPrevious(
 	if (!target || !item) return null;
 	const text = joinMergedQueueText(target.text, item.text);
 	const images = joinMergedQueueImages(target.images, item.images);
+	const typed = [target, item].map(typedWordsOf).filter((words) => words !== null);
 	const merged: QueuedItem = {
 		...target,
+		// Only the part that was typed stays the person's.
+		typed: typedFields(typed.join('\n\n'), text).typed,
 		// Combining queued data cannot promote automatic/unknown work to a human turn.
 		querySource: target.querySource === 'user' ? item.querySource : target.querySource,
+		automated: target.automated || item.automated || undefined,
 		text,
 		images,
 		crossAgentMention: target.crossAgentMention || item.crossAgentMention || undefined,
@@ -604,6 +674,57 @@ export function resolveQueuedItemTabName(
 	return item.tabName;
 }
 
+/**
+ * Labels a queued item records for a tab with no name yet. They identify no
+ * conversation, and stored as a real name they would opt a tab out of auto-naming.
+ */
+const UNNAMED_TAB_LABELS = new Set(['New', 'New Session']);
+
+/**
+ * Show the tab a queued item belongs to, reopening it when it is closed.
+ *
+ * An open tab, or a closed one still parked in `orphanedThinkingTabs`, keeps its
+ * id, so focusing it is enough. Anything else means the item points at a tab id
+ * that no longer exists: its message is drawn under no tab, and dispatch would
+ * send it to whichever tab is active. Those items are moved onto the tab this
+ * lands on, in order of confidence:
+ *
+ *   1. the closed-tab history entry, which comes back under a new id;
+ *   2. the one open tab with the name the item recorded (the user reopened the
+ *      conversation from History, which also mints a new id). Two tabs with that
+ *      name is a guess, so it is not taken;
+ *   3. a blank tab under the item's own id, so the message is visible and editable
+ *      even though its conversation is gone.
+ */
+export function focusQueuedItemTab(session: Session, tabId: string): Session {
+	const isKnown = [...(session.aiTabs ?? []), ...(session.orphanedThinkingTabs ?? [])].some(
+		(tab) => tab.id === tabId
+	);
+	const queued = session.executionQueue?.find((item) => item.tabId === tabId);
+	if (isKnown || !queued) return focusAiTabInSession(session, tabId);
+
+	const label = queued.tabName && !UNNAMED_TAB_LABELS.has(queued.tabName) ? queued.tabName : null;
+	const reopened = reopenClosedAiTabById(session, tabId);
+	const namesakes = label
+		? (session.aiTabs ?? []).filter((tab) => getTabDisplayName(tab) === label)
+		: [];
+	const hostId = reopened?.tabId ?? (namesakes.length === 1 ? namesakes[0].id : undefined);
+	if (hostId) {
+		const host = reopened?.session ?? session;
+		return focusAiTabInSession(
+			{
+				...host,
+				executionQueue: host.executionQueue.map((item) =>
+					item.tabId === tabId ? { ...item, tabId: hostId } : item
+				),
+			},
+			hostId
+		);
+	}
+
+	return createTab(session, { id: tabId, name: label })?.session ?? session;
+}
+
 // ============================================================================
 // Force Send - dispatching one specific queued item out of turn
 // ============================================================================
@@ -631,12 +752,17 @@ export function getQueueBusyContext(
 	session: Session,
 	item: Pick<QueuedItem, 'tabId'>
 ): QueueBusyContext {
-	const tabs = session.aiTabs ?? [];
-	const targetTab = tabs.find((t) => t.id === item.tabId);
+	// A closed tab that is still working lives in orphanedThinkingTabs. It still
+	// blocks write-mode dispatch, so it counts as busy here too.
+	const tabs = [...(session.aiTabs ?? []), ...(session.orphanedThinkingTabs ?? [])];
+	// Resolve the way dispatch does: an item whose tab closed runs on the active
+	// tab, so that tab is its target, never an "other" tab.
+	const targetTabId = resolveQueuedItemTarget(session, item)?.tabId;
+	const targetTab = tabs.find((t) => t.id === targetTabId);
 	return {
 		targetTabBusy: targetTab?.state === 'busy',
 		otherBusyTabs: tabs
-			.filter((t) => t.id !== item.tabId && t.state === 'busy')
+			.filter((t) => t.id !== targetTabId && t.state === 'busy')
 			.map((t) => ({ id: t.id, displayName: getTabDisplayName(t) })),
 	};
 }
@@ -667,7 +793,7 @@ export interface ForceSendEligibility extends QueueBusyContext {
  */
 export function getForceSendEligibility(
 	session: Session,
-	item: Pick<QueuedItem, 'tabId' | 'awaitingConsult' | 'pendingAdmissionId'>,
+	item: Pick<QueuedItem, 'id' | 'tabId' | 'awaitingConsult' | 'pendingAdmissionId'>,
 	opts: { forcedParallelEnabled: boolean }
 ): ForceSendEligibility {
 	const busy = getQueueBusyContext(session, item);
@@ -887,7 +1013,8 @@ export function getSteerEligibility(
 		| 'readOnlyMode'
 		| 'dispatchCallback'
 		| 'hostQueued'
-	>
+	> &
+		Partial<Pick<QueuedItem, 'id'>>
 ): SteerEligibility {
 	// A hosted agent's message waits on its host, which runs the turn on its own machine: it is
 	// judged as the host judges it, not as an SSH agent's.
@@ -960,11 +1087,7 @@ export function getSteerEligibility(
 	// leading `!` switches the editor to bash mode. Neither is the message the user
 	// queued, so it waits and dispatches normally. Codex receives `turn/steer` as
 	// plain input, so it is unaffected.
-	if (
-		session.toolType === 'claude-code' &&
-		!nativeSteering &&
-		startsWithTuiCommandPrefix(item.text)
-	) {
+	if (session.toolType === 'claude-code' && !nativeSteering && readsAsTuiCommand(item.text)) {
 		return { canSteer: false, blockedReason: 'tui-command-prefix' };
 	}
 	if (item.waitingForConnection) {
@@ -1071,7 +1194,7 @@ const STEER_BLOCKED_DETAILS: Record<SteerBlockedReason, string> = {
 	'maestro-p-outdated': 'Update maestro-p on this remote to steer.',
 	'steer-in-flight': 'A steer for this message is already waiting for an answer.',
 	'tui-command-prefix':
-		'A message that starts with / or ! would run as a command in the running turn.',
+		'A message that starts with / or !, or is only exit or quit, would run as a command in the running turn.',
 	'read-only': 'The message is read-only and the running turn is not.',
 	'dispatch-callback':
 		'A dispatch result runs as its own turn once this tab is idle, never inside the running one.',

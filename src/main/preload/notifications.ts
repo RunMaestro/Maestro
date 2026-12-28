@@ -12,6 +12,7 @@ import type {
  */
 
 import { ipcRenderer } from 'electron';
+import { subscribeIpc } from './ipc-helpers';
 import type { ToastClickAction } from '../../shared/toastClickAction';
 
 /**
@@ -58,12 +59,8 @@ export function createNotificationApi() {
 		changeHistory: (change: NotificationHistoryChange): Promise<NotificationHistorySnapshot> =>
 			ipcRenderer.invoke('notification:changeHistory', change),
 		/** Observe the shared history after another window's committed mutation. */
-		onHistoryChanged: (callback: (snapshot: NotificationHistorySnapshot) => void): (() => void) => {
-			const handler = (_event: unknown, snapshot: NotificationHistorySnapshot) =>
-				callback(snapshot);
-			ipcRenderer.on('notification:historyChanged', handler);
-			return () => ipcRenderer.removeListener('notification:historyChanged', handler);
-		},
+		onHistoryChanged: (callback: (snapshot: NotificationHistorySnapshot) => void): (() => void) =>
+			subscribeIpc('notification:historyChanged', callback),
 		/** Focus the window and tab currently owning this source agent. */
 		navigateToSource: (
 			sessionId: string,
@@ -74,22 +71,18 @@ export function createNotificationApi() {
 		/** Run in the owning window and acknowledge whether its destination was available. */
 		onActivateAction: (
 			callback: (action: ToastClickAction) => boolean | Promise<boolean>
-		): (() => void) => {
-			const handler = async (
-				_event: unknown,
-				action: ToastClickAction,
-				responseChannel: string
-			) => {
-				if (!responseChannel?.startsWith('notification:activateAction:response:')) return;
-				try {
-					ipcRenderer.send(responseChannel, (await callback(action)) === true);
-				} catch {
-					ipcRenderer.send(responseChannel, false);
+		): (() => void) =>
+			subscribeIpc(
+				'notification:activateAction',
+				async (action: ToastClickAction, responseChannel: string) => {
+					if (!responseChannel?.startsWith('notification:activateAction:response:')) return;
+					try {
+						ipcRenderer.send(responseChannel, (await callback(action)) === true);
+					} catch {
+						ipcRenderer.send(responseChannel, false);
+					}
 				}
-			};
-			ipcRenderer.on('notification:activateAction', handler);
-			return () => ipcRenderer.removeListener('notification:activateAction', handler);
-		},
+			),
 
 		/**
 		 * Show an OS notification
@@ -110,11 +103,9 @@ export function createNotificationApi() {
 				: ipcRenderer.invoke('notification:show', title, body, sessionId, tabId, clickAction),
 
 		onClickAction: (handler: (action: ToastClickAction) => void): (() => void) => {
-			const listener = (_event: Electron.IpcRendererEvent, action: ToastClickAction) =>
-				handler(action);
-			ipcRenderer.on('notification:clickAction', listener);
+			const unsubscribe = subscribeIpc('notification:clickAction', handler);
 			void ipcRenderer.invoke('notification:ready').catch(() => {});
-			return () => ipcRenderer.removeListener('notification:clickAction', listener);
+			return unsubscribe;
 		},
 
 		/**
@@ -147,20 +138,12 @@ export function createNotificationApi() {
 		 * @param handler - Callback when a notification command completes
 		 * @returns Cleanup function to unsubscribe
 		 */
-		onCommandCompleted: (handler: (notificationId: number) => void): (() => void) => {
-			const wrappedHandler = (_event: Electron.IpcRendererEvent, notificationId: number) =>
-				handler(notificationId);
-			ipcRenderer.on('notification:commandCompleted', wrappedHandler);
-			return () => ipcRenderer.removeListener('notification:commandCompleted', wrappedHandler);
-		},
+		onCommandCompleted: (handler: (notificationId: number) => void): (() => void) =>
+			subscribeIpc('notification:commandCompleted', handler),
 
 		/** @deprecated Use onCommandCompleted instead */
-		onTtsCompleted: (handler: (notificationId: number) => void): (() => void) => {
-			const wrappedHandler = (_event: Electron.IpcRendererEvent, notificationId: number) =>
-				handler(notificationId);
-			ipcRenderer.on('notification:commandCompleted', wrappedHandler);
-			return () => ipcRenderer.removeListener('notification:commandCompleted', wrappedHandler);
-		},
+		onTtsCompleted: (handler: (notificationId: number) => void): (() => void) =>
+			subscribeIpc('notification:commandCompleted', handler),
 	};
 }
 

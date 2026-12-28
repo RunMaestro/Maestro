@@ -120,6 +120,40 @@ Maestro does not recognize is how a cosmetic note gets painted as a bug. A
 comment with no `body` renders as its label instead, because a title with no
 explanation says less than the plain text did.
 
+## About Visualizations
+
+Codex's bundled `visualize` plugin lets the model write a chart or a small page
+as an HTML fragment on disk, and then point to that file in its reply. Maestro
+draws the fragment inline, in the message, the way the Codex app does:
+
+- Maestro wraps the fragment in the visualize plugin's own styles and
+  components. It reads them from your own Codex install, so the frame matches
+  the plugin version that Codex used.
+- The frame is sandboxed. It can only set its own height, scroll to a point in
+  itself, open an `https` link, and prefill a follow-up prompt in the composer.
+  The last three need a real click from you, and a follow-up never sends itself.
+- The frame can load content only from the hosts that your installed plugin's
+  `render.py` allows. When a plugin update adds a host, Maestro allows it too.
+- The file link stays above the frame. Maestro shows only the link when it
+  cannot build the frame: an SSH agent (the file and the plugin are on the
+  remote host), no visualize plugin, or a missing file.
+
+**Open in browser**, beside the file link, writes the visualization as a
+standalone page and opens it in your default browser. Each visualization gets
+one page file in a private temporary folder, so a second click replaces it. The
+button is not shown in the browser interface, because it would open the browser
+on the host computer.
+
+From the CLI:
+
+```bash
+maestro-cli open-visualization <path>                     # open the fragment in your browser
+maestro-cli open-visualization <path> -o ~/chart.html --no-open   # only write the page
+```
+
+`--agent <id>` picks the agent whose Codex install supplies the plugin, and
+`--title` sets the page title.
+
 ## Safety and Design
 
 Codex's followup chips follow these safety principles:

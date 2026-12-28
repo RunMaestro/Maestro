@@ -7,6 +7,7 @@
  * agent receives can be pinned by tests. The prompt's shape comes from
  * `reviewPrompt.ts`, shared with the File Preview's line comments.
  */
+import type { ReviewCommentBase } from '../stores/reviewCommentStore';
 import { getChangeKey } from 'react-diff-view';
 import type { ChangeData, HunkData } from 'react-diff-view';
 import { formatFileLineReference } from './quoteSelection';
@@ -55,11 +56,7 @@ export interface DiffCommentAnchor {
 	context: string;
 }
 
-export interface DiffComment extends DiffCommentAnchor {
-	id: string;
-	/** The reviewer's comment. Markdown allowed. */
-	body: string;
-}
+export interface DiffComment extends DiffCommentAnchor, ReviewCommentBase {}
 
 /** A hunk longer than this is trimmed to the selection plus padding. */
 export const HUNK_CONTEXT_FULL_LIMIT = 40;
@@ -216,8 +213,12 @@ export function anchorForLines(
 	startLine: number,
 	endLine: number
 ): { ok: true; anchor: DiffCommentAnchor } | { ok: false; error: string } {
-	const file = files.find((f) => (side === 'old' ? f.oldPath : f.newPath) === path && !f.isBinary);
-	if (!file) {
+	// A path can have two sections: `git rm --cached` leaves a deletion and an untracked
+	// addition of the same file. The one that shows the lines is the one meant.
+	const sections = files.filter(
+		(f) => (side === 'old' ? f.oldPath : f.newPath) === path && !f.isBinary
+	);
+	if (sections.length === 0) {
 		const other = side === 'old' ? 'new' : 'old';
 		const onOtherSide = files.some((f) => (side === 'old' ? f.newPath : f.oldPath) === path);
 		return {
@@ -227,6 +228,17 @@ export function anchorForLines(
 				: `${path} is not in the diff`,
 		};
 	}
+	const resolved = sections.map((file) => anchorInSection(file, path, side, startLine, endLine));
+	return resolved.find((r) => r.ok) ?? resolved[0];
+}
+
+function anchorInSection(
+	file: ParsedFileDiff,
+	path: string,
+	side: DiffSide,
+	startLine: number,
+	endLine: number
+): ReturnType<typeof anchorForLines> {
 	const hunks = diffFileHunks(file);
 	const rows = buildReviewRows(hunks);
 	const lineOf = side === 'old' ? oldLineOf : newLineOf;
@@ -273,23 +285,28 @@ export function findOutdatedComments(
 ): Set<string> {
 	const outdated = new Set<string>();
 	if (comments.length === 0) return outdated;
-	const byFile = new Map<string, { file: ParsedFileDiff; rows: Map<string, DiffReviewRow> }>();
+	// Every section of a path counts, see anchorForLines().
+	const byFile = new Map<
+		string,
+		Array<{ file: ParsedFileDiff; rows: Map<string, DiffReviewRow> }>
+	>();
 	for (const file of files) {
 		const rows = new Map<string, DiffReviewRow>();
 		for (const row of buildReviewRows(diffFileHunks(file))) rows.set(row.key, row);
-		byFile.set(diffFileKey(file), { file, rows });
+		const key = diffFileKey(file);
+		byFile.set(key, [...(byFile.get(key) ?? []), { file, rows }]);
 	}
 	for (const comment of comments) {
-		if (!stillMatches(comment, byFile.get(comment.file))) outdated.add(comment.id);
+		const sections = byFile.get(comment.file) ?? [];
+		if (!sections.some((entry) => stillMatches(comment, entry))) outdated.add(comment.id);
 	}
 	return outdated;
 }
 
 function stillMatches(
 	comment: DiffComment,
-	entry: { file: ParsedFileDiff; rows: Map<string, DiffReviewRow> } | undefined
+	entry: { file: ParsedFileDiff; rows: Map<string, DiffReviewRow> }
 ): boolean {
-	if (!entry) return false;
 	const covered = comment.changeKeys.map((key) => entry.rows.get(key));
 	if (covered.some((row, i) => !row || row.change.content !== comment.lineContents[i])) {
 		return false;

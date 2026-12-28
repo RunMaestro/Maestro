@@ -55,7 +55,7 @@ import {
 	parseEffortRejection,
 	type EffortRejection,
 } from '../../effortRejection';
-import { logger } from '../host';
+import { adjustOpenCodeLocalEnv, logger } from '../host';
 import { INTERACTIVE_STOP_GRACE_MS } from '../control/termination';
 import { guardTurn, recordRemoteAgent, type RemoteAgentTarget } from '../control/turn-guard';
 import {
@@ -199,6 +199,11 @@ export interface RunAgentTurnOptions {
 	sshStore?: SshRemoteSettingsStore;
 	/** The agent's Claude token source (API, TUI, Dynamic). Unconfigured is API, as on the CLI. */
 	claudeTokenSource?: ClaudeTokenSourceFields;
+	/**
+	 * Nobody is there to answer an approval, and the asker knows it (an agent run). A `standard` turn
+	 * then runs with the provider refusing what needs one, as a Cue run does. A chat turn is refused.
+	 */
+	unattended?: boolean;
 	/** The agent's Codex transport (`app-server` | `exec`). Resolved via `resolveCodexTransport`. */
 	codexTransport?: CodexTransport;
 	/** Client version reported in Codex `initialize` `clientInfo.version`. */
@@ -489,6 +494,7 @@ export async function runAgentTurn(
 			: undefined;
 
 	if (
+		!options.unattended &&
 		claudeDecision?.mode === 'api' &&
 		turn.permissionMode === 'standard' &&
 		providerId === CLAUDE_CODE_ID
@@ -500,7 +506,7 @@ export async function runAgentTurn(
 		);
 	}
 
-	if (providerId === 'codex' && turn.permissionMode === 'standard') {
+	if (!options.unattended && providerId === 'codex' && turn.permissionMode === 'standard') {
 		return refuse(
 			'standard-mode-unsupported',
 			'Standard permission mode is not available for Codex from here. ' +
@@ -565,7 +571,7 @@ export async function runAgentTurn(
 	// a system-prompt file. Grant validation stays solely in the shared planner.
 	let planned = providerId === 'grok' ? planLaunch() : undefined;
 
-	// Windows hands a large system prompt to the agent in a file, through the realization every
+	// A local agent gets its system prompt in a file, through the realization every
 	// spawn shares: owner-only, removed after its lifetime, and the inline flag when the write
 	// fails. The flag goes into the arguments before the final plan places the prompt after them.
 	let systemPromptFile: string | undefined;
@@ -608,6 +614,11 @@ export async function runAgentTurn(
 		return abandon('ssh-unresolved', planned.error);
 	}
 	const plan = providerId === 'grok' ? structuredClone(planned.plan) : planned.plan;
+	// Keep the user's own OpenCode deny rules in force (#2265). Local only: an
+	// SSH spawn's OpenCode reads the remote host's config.
+	if (providerId === 'opencode' && plan.target.kind === 'local' && plan.env) {
+		plan.env = await adjustOpenCodeLocalEnv(plan.env, plan.cwd);
+	}
 	// The known prompt tail is data, not native selectors (a prompt may itself say --resume).
 	const nativeArgs =
 		'args' in plan.prompt && (plan.target.kind === 'local' || plan.prompt.via === 'file')
@@ -692,6 +703,7 @@ export async function runAgentTurn(
 					decision: claudeDecision,
 					interactiveModeArgs: provider.interactiveModeArgs,
 					remoteClaudeBin: claudeDecision.claudeRealBinPath,
+					permissionMode: turn.permissionMode,
 				})
 			: null;
 		const wrap = deps.wrapSpawnWithSsh ?? wrapSpawnWithSsh;
@@ -824,6 +836,7 @@ export async function runAgentTurn(
 				command: plan.command,
 				args: localPlan.args,
 				customEnvVars: {},
+				permissionMode: turn.permissionMode,
 			});
 			// What maestro-p adds (MAESTRO_CLAUDE_BIN and friends) goes over the planned
 			// environment, which already holds the user's variables.

@@ -10,7 +10,12 @@
  */
 
 import { ipcRenderer } from 'electron';
-import type { MirrorPeerSummary, MirrorPush } from '../../shared/maestro-lib/client/peer-mirror';
+import { subscribeIpc } from './ipc-helpers';
+import type {
+	MirroredPeerAddress,
+	MirrorPeerSummary,
+	MirrorPush,
+} from '../../shared/maestro-lib/client/peer-mirror';
 import type { PeerAgentAction } from '../../shared/maestro-lib/client/peer-actions';
 import type { LogEntryRecord } from '../../shared/maestro-lib/store/transcript';
 import type {
@@ -38,6 +43,12 @@ import type {
 	PeerReconnectResult,
 	TranscriptReadOptions,
 } from '../federation/peer-mirror-service';
+import type { HostedTurnRequest, HostedTurnWait } from '../federation/hosted-turn-jobs';
+import type { AgentCreateInput, ProviderInfo } from '../../shared/maestro-lib/client/types';
+import type { AgentRecord } from '../../shared/maestro-lib/store/records';
+import type { DiscoveryPairingState } from '../../shared/lite-discovery';
+import type { LinkedStationRecord } from '../federation/stations-store';
+import type { PairedStationConfig } from '../federation/paired-stations-store';
 
 /** Creates the Federation API object for contextBridge exposure. */
 export function createFederationApi() {
@@ -50,7 +61,7 @@ export function createFederationApi() {
 		snapshot: (): Promise<PeerMirrorSnapshot> => ipcRenderer.invoke('federation:snapshot'),
 		/** A tab's transcript as the host persisted it (newest 500 entries by default). */
 		transcript: (
-			peerId: string,
+			peerId: MirroredPeerAddress,
 			agentId: string,
 			tabId: string,
 			options?: TranscriptReadOptions
@@ -61,14 +72,14 @@ export function createFederationApi() {
 		 * host filters: the host's entries and the shared History of the agent's project.
 		 */
 		historyPage: (
-			peerId: string,
+			peerId: MirroredPeerAddress,
 			agentId: string,
 			query?: PeerHistoryPageQuery
 		): Promise<PaginatedResult<HistoryEntry>> =>
 			ipcRenderer.invoke('federation:historyPage', peerId, agentId, query ?? {}),
 		/** The activity graph of a mirrored agent's History. */
 		historyGraph: (
-			peerId: string,
+			peerId: MirroredPeerAddress,
 			agentId: string,
 			bucketCount: number,
 			lookbackHours: number | null
@@ -76,7 +87,7 @@ export function createFederationApi() {
 			ipcRenderer.invoke('federation:historyGraph', peerId, agentId, bucketCount, lookbackHours),
 		/** The page offset a bar of a mirrored agent's activity graph jumps to. */
 		historyOffset: (
-			peerId: string,
+			peerId: MirroredPeerAddress,
 			agentId: string,
 			timestamp: number,
 			lookbackHours: number | null,
@@ -91,16 +102,11 @@ export function createFederationApi() {
 				types
 			),
 		/** Delete one entry of a mirrored agent's History on its host. False: no such entry. */
-		historyDelete: (peerId: string, agentId: string, entryId: string): Promise<boolean> =>
-			ipcRenderer.invoke('federation:historyDelete', peerId, agentId, entryId),
-		/** Mark one entry of a mirrored agent's History validated (or not) on its host. */
-		historyUpdate: (
-			peerId: string,
+		historyDelete: (
+			peerId: MirroredPeerAddress,
 			agentId: string,
-			entryId: string,
-			updates: { validated: boolean }
-		): Promise<boolean> =>
-			ipcRenderer.invoke('federation:historyUpdate', peerId, agentId, entryId, updates),
+			entryId: string
+		): Promise<boolean> => ipcRenderer.invoke('federation:historyDelete', peerId, agentId, entryId),
 		/** Restart the forward or the client when down, then reload the peer's agents. */
 		reconnect: (peerId: string): Promise<PeerReconnectResult> =>
 			ipcRenderer.invoke('federation:reconnect', peerId),
@@ -108,8 +114,23 @@ export function createFederationApi() {
 		 * Drive a mirrored agent: send, Stop, new tab, rename or star a tab, change the agent's or a
 		 * tab's settings. Never queued: a peer that is not connected answers `{ ok: false }` at once.
 		 */
-		act: (peerId: string, agentId: string, action: PeerAgentAction): Promise<PeerActionAnswer> =>
-			ipcRenderer.invoke('federation:act', peerId, agentId, action),
+		act: (
+			peerId: MirroredPeerAddress,
+			agentId: string,
+			action: PeerAgentAction
+		): Promise<PeerActionAnswer> => ipcRenderer.invoke('federation:act', peerId, agentId, action),
+		/**
+		 * Run one turn of a hosted agent on its host for a feature this window keeps the record of
+		 * (`services/hostedUnattendedTurn.ts`). `turnId` is the caller's own; a known one is joined.
+		 */
+		turnStart: (agentId: string, turnId: string, request: HostedTurnRequest): Promise<void> =>
+			ipcRenderer.invoke('federation:turnStart', agentId, turnId, request),
+		/** The turn's result, or `running` after a short wait: ask again. */
+		turnWait: (turnId: string): Promise<HostedTurnWait> =>
+			ipcRenderer.invoke('federation:turnWait', turnId),
+		/** Stop the turn, on its host too. */
+		turnCancel: (turnId: string): Promise<boolean> =>
+			ipcRenderer.invoke('federation:turnCancel', turnId),
 		/**
 		 * Move to Host: lift a local SSH agent onto its remote's host (`maestro-cli lift`). With
 		 * `dryRun` it answers the plan only; nothing moves.
@@ -134,14 +155,8 @@ export function createFederationApi() {
 		lastComeHomeReport: (): Promise<ComeHomeReport | null> =>
 			ipcRenderer.invoke('federation:lastComeHomeReport'),
 		/** Fires with each come-home report, in every window. Returns the unsubscribe. */
-		onComeHomeReport: (handler: (report: ComeHomeReport) => void): (() => void) => {
-			const wrapped = (_event: Electron.IpcRendererEvent, report: ComeHomeReport) =>
-				handler(report);
-			ipcRenderer.on('federation:comeHomeReport', wrapped);
-			return () => {
-				ipcRenderer.removeListener('federation:comeHomeReport', wrapped);
-			};
-		},
+		onComeHomeReport: (handler: (report: ComeHomeReport) => void): (() => void) =>
+			subscribeIpc('federation:comeHomeReport', handler),
 		/**
 		 * Answer main's Federation questions for the CLI: the hosted agents' settings conflicts
 		 * (`maestro-cli federation conflicts|resolve`) and the host agents the Left Bar shows or adds
@@ -152,24 +167,23 @@ export function createFederationApi() {
 			handler: (
 				request: FederationWindowRequest
 			) => FederationWindowReply | Promise<FederationWindowReply>
-		): (() => void) => {
-			const listener = async (
-				_event: Electron.IpcRendererEvent,
-				request: FederationWindowRequest,
-				responseChannel: string
-			) => {
-				if (!responseChannel.startsWith(`${FEDERATION_WINDOW_REQUEST_CHANNEL}:response:`)) return;
-				let reply: FederationWindowReply;
-				try {
-					reply = await handler(request);
-				} catch (error) {
-					reply = { success: false, error: error instanceof Error ? error.message : String(error) };
+		): (() => void) =>
+			subscribeIpc(
+				FEDERATION_WINDOW_REQUEST_CHANNEL,
+				async (request: FederationWindowRequest, responseChannel: string) => {
+					if (!responseChannel.startsWith(`${FEDERATION_WINDOW_REQUEST_CHANNEL}:response:`)) return;
+					let reply: FederationWindowReply;
+					try {
+						reply = await handler(request);
+					} catch (error) {
+						reply = {
+							success: false,
+							error: error instanceof Error ? error.message : String(error),
+						};
+					}
+					ipcRenderer.send(responseChannel, reply);
 				}
-				ipcRenderer.send(responseChannel, reply);
-			};
-			ipcRenderer.on(FEDERATION_WINDOW_REQUEST_CHANNEL, listener);
-			return () => ipcRenderer.removeListener(FEDERATION_WINDOW_REQUEST_CHANNEL, listener);
-		},
+			),
 		/**
 		 * Install this app's maestro-cli on an SSH remote (or upgrade an older one), start the host
 		 * there, and reload the peer: Move to Host's setup step and Start Host. Takes minutes on a first install.
@@ -200,30 +214,80 @@ export function createFederationApi() {
 		/** Run an automatic Federation pass now and answer what it left behind. */
 		autoRun: (): Promise<AutoFederationSnapshot> => ipcRenderer.invoke('federation:autoRun'),
 		/** Fires with a new snapshot whenever automatic Federation changes something. */
-		onAuto: (handler: (snapshot: AutoFederationSnapshot) => void): (() => void) => {
-			const wrapped = (_event: Electron.IpcRendererEvent, snapshot: AutoFederationSnapshot) =>
-				handler(snapshot);
-			ipcRenderer.on('federation:auto', wrapped);
-			return () => {
-				ipcRenderer.removeListener('federation:auto', wrapped);
-			};
-		},
+		onAuto: (handler: (snapshot: AutoFederationSnapshot) => void): (() => void) =>
+			subscribeIpc('federation:auto', handler),
 		/** Fires on every change to a mirrored peer. */
-		onEvent: (handler: (payload: MirrorPush) => void): (() => void) => {
-			const wrapped = (_event: Electron.IpcRendererEvent, payload: MirrorPush) => handler(payload);
-			ipcRenderer.on('federation:event', wrapped);
-			return () => {
-				ipcRenderer.removeListener('federation:event', wrapped);
-			};
-		},
+		onEvent: (handler: (payload: MirrorPush) => void): (() => void) =>
+			subscribeIpc('federation:event', handler),
 		/** Fires when the feature turns off: drop everything mirrored. */
-		onReset: (handler: () => void): (() => void) => {
-			const wrapped = () => handler();
-			ipcRenderer.on('federation:reset', wrapped);
-			return () => {
-				ipcRenderer.removeListener('federation:reset', wrapped);
-			};
-		},
+		onReset: (handler: () => void): (() => void) =>
+			subscribeIpc('federation:reset', () => handler()),
+		/** Linked Federation stations persisted in the main process. */
+		stations: (): Promise<LinkedStationRecord[]> => ipcRenderer.invoke('federation:stations'),
+		/** Link a remote station to the Left Bar and return the updated list. */
+		linkStation: (input: {
+			remoteId: string;
+			name: string;
+			peerId?: string;
+		}): Promise<LinkedStationRecord[]> => ipcRenderer.invoke('federation:linkStation', input),
+		/** Unlink a remote station from the Left Bar and return the updated list. */
+		unlinkStation: (remoteId: string): Promise<LinkedStationRecord[]> =>
+			ipcRenderer.invoke('federation:unlinkStation', remoteId),
+		/** Idempotent one-time migration of renderer localStorage station links. */
+		migrateStations: (records: LinkedStationRecord[]): Promise<LinkedStationRecord[]> =>
+			ipcRenderer.invoke('federation:migrateStations', records),
+		/** Fires whenever the persisted linked stations list changes. */
+		onStationsChanged: (handler: (links: LinkedStationRecord[]) => void): (() => void) =>
+			subscribeIpc('federation:stationsChanged', handler),
+		/** Create a new agent on a connected mirrored peer host. */
+		createAgent: (
+			peerId: MirroredPeerAddress,
+			input: AgentCreateInput
+		): Promise<{ ok: true; agent: AgentRecord } | { ok: false; error: string }> =>
+			ipcRenderer.invoke('federation:createAgent', peerId, input),
+		/** List providers reported by a connected mirrored peer host. */
+		listProviders: (
+			peerId: MirroredPeerAddress
+		): Promise<{ ok: true; providers: ProviderInfo[] } | { ok: false; error: string }> =>
+			ipcRenderer.invoke('federation:listProviders', peerId),
+		/** List models for a provider on a connected mirrored peer host. */
+		listModels: (
+			peerId: MirroredPeerAddress,
+			providerId: string,
+			refresh?: boolean
+		): Promise<{ ok: true; models: string[] } | { ok: false; error: string }> =>
+			ipcRenderer.invoke('federation:listModels', peerId, providerId, refresh),
+		/** Desktop-only: list all paired (zero-SSH) Federation stations. */
+		listPairedStations: (): Promise<PairedStationConfig[]> =>
+			ipcRenderer.invoke('federation:listPairedStations'),
+		/** Desktop-only: remove a paired Federation station and unlink it if linked. */
+		removePairedStation: (stationId: string): Promise<boolean> =>
+			ipcRenderer.invoke('federation:removePairedStation', stationId),
+		/** Desktop-only: read the current Federation discovery and pairing snapshot. */
+		pairStatus: (): Promise<DiscoveryPairingState> => ipcRenderer.invoke('federation:pairStatus'),
+		/** Desktop-only: start discovering pairable Maestro hosts over LAN / Tailscale. */
+		pairStart: (config: { tailscale?: boolean; lan?: boolean }): Promise<DiscoveryPairingState> =>
+			ipcRenderer.invoke('federation:pairStart', config),
+		/** Desktop-only: stop active Federation host discovery. */
+		pairStop: (): Promise<void> => ipcRenderer.invoke('federation:pairStop'),
+		/** Desktop-only: import a host pairing invitation URL or JSON payload. */
+		pairImport: (invitation: string): Promise<DiscoveryPairingState> =>
+			ipcRenderer.invoke('federation:pairImport', invitation),
+		/** Desktop-only: request pairing with a discovered host candidate. */
+		pairRequest: (payload: {
+			key: string;
+			generation: number;
+			name: string;
+			silent?: boolean;
+		}): Promise<DiscoveryPairingState> => ipcRenderer.invoke('federation:pairRequest', payload),
+		/** Desktop-only: submit the pairing PIN displayed on the remote host. */
+		pairSubmit: (pin: string): Promise<DiscoveryPairingState> =>
+			ipcRenderer.invoke('federation:pairSubmit', pin),
+		/** Desktop-only: cancel an in-progress Federation pairing request. */
+		pairCancel: (): Promise<DiscoveryPairingState> => ipcRenderer.invoke('federation:pairCancel'),
+		/** Desktop-only: fires whenever Federation discovery/pairing state updates. */
+		onPairState: (handler: (state: DiscoveryPairingState) => void): (() => void) =>
+			subscribeIpc('federation:pairState', handler),
 	};
 }
 

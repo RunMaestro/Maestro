@@ -8,6 +8,15 @@ import type { PluginJson } from '../plugins/primitives';
 import type { TaskSelectionMode, UsageStats } from '../types';
 import type { EffortLevel, ModelTier } from '../modelTiers';
 import type { CueFailureStreak } from './failure-streak';
+import {
+	CUE_SHELL_ARG_MODES,
+	type CueBoundaryPreset,
+	type CuePermissionMode,
+	type CueShellArgMode,
+	type CueSusFactorFailMode,
+} from './policy-contracts';
+
+export { CUE_SHELL_ARG_MODES, type CueShellArgMode };
 
 /** Days of the week for scheduled triggers */
 export type CueScheduleDay = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun';
@@ -31,11 +40,16 @@ export type CueEventType =
 	| 'time.once'
 	| 'file.changed'
 	| 'agent.completed'
+	| 'autorun.completed'
 	| 'github.pull_request'
 	| 'github.issue'
 	| 'github.label'
 	| 'task.pending'
 	| 'cli.trigger'
+	| 'presence.return'
+	| 'presence.leave'
+	| 'system.wake'
+	| 'agent.idle'
 	| 'webhook.received'
 	| 'plugin.event';
 
@@ -47,14 +61,108 @@ export const CUE_EVENT_TYPES: CueEventType[] = [
 	'time.once',
 	'file.changed',
 	'agent.completed',
+	'autorun.completed',
 	'github.pull_request',
 	'github.issue',
 	'github.label',
 	'task.pending',
 	'cli.trigger',
+	'presence.return',
+	'presence.leave',
+	'system.wake',
+	'agent.idle',
 	'webhook.received',
 	'plugin.event',
 ];
+
+/** Default `away_minutes` for `presence.*` subscriptions that omit it. */
+export const DEFAULT_PRESENCE_AWAY_MINUTES = 10;
+/** How an Auto Run ended, as an `autorun.completed` event reports it. */
+export type CueAutoRunEndStatus = 'completed' | 'stopped' | 'failed';
+
+/** All valid Auto Run end statuses. */
+export const CUE_AUTORUN_END_STATUSES: readonly CueAutoRunEndStatus[] = [
+	'completed',
+	'stopped',
+	'failed',
+];
+
+/**
+ * One finished Auto Run, as the client that drew its end reports it to the
+ * engine (`cue:notifyAutoRunCompleted`). It becomes the payload of an
+ * `autorun.completed` event: once per run, never once per task.
+ *
+ * `status` is how the run ended, not how well it went: `completed` ran to its
+ * natural end (tasks may still be unchecked, and the two counts do not say
+ * whether they are: the total includes tasks checked before the run),
+ * `stopped` was ended early on purpose (Stop, Kill, an agent's halt marker),
+ * `failed` ended on an agent error (ended while paused on one, or ran out
+ * with one still standing).
+ */
+export interface CueAutoRunCompletion {
+	/** The agent that ran the Auto Run. */
+	sessionId: string;
+	/** Folder-relative document names the run was given. Empty for a goal run. */
+	documents: string[];
+	completedTasks: number;
+	totalTasks: number;
+	status: CueAutoRunEndStatus;
+	elapsedTimeMs: number;
+	/**
+	 * Set when a Cue `action: autorun` run launched this Auto Run: that Cue run's
+	 * id, which the launch handed to the run and the run hands back here. The
+	 * engine looks its own record of that launch up by it, so the event continues
+	 * the launching run's chain. Absent for a run the user started.
+	 */
+	cueRunId?: string;
+}
+
+/** Most documents and longest name an `autorun.completed` report carries. */
+const AUTORUN_COMPLETION_MAX_DOCUMENTS = 200;
+const AUTORUN_COMPLETION_MAX_NAME_CHARS = 512;
+/** Longest Cue run id a report may name. A run id is a UUID. */
+const AUTORUN_COMPLETION_MAX_RUN_ID_CHARS = 128;
+
+function nonNegativeNumber(value: unknown): number {
+	return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/**
+ * Read an untyped `cue:notifyAutoRunCompleted` argument. The channel is also
+ * reachable over the web bridge, so the shape is checked here and never
+ * trusted: a report with no agent or an unknown status is refused (null).
+ */
+export function parseCueAutoRunCompletion(raw: unknown): CueAutoRunCompletion | null {
+	if (!raw || typeof raw !== 'object') return null;
+	const value = raw as Record<string, unknown>;
+	if (typeof value.sessionId !== 'string' || value.sessionId === '') return null;
+	if (!CUE_AUTORUN_END_STATUSES.includes(value.status as CueAutoRunEndStatus)) return null;
+	const documents = Array.isArray(value.documents)
+		? value.documents
+				.filter((name): name is string => typeof name === 'string' && name !== '')
+				.slice(0, AUTORUN_COMPLETION_MAX_DOCUMENTS)
+				.map((name) => name.slice(0, AUTORUN_COMPLETION_MAX_NAME_CHARS))
+		: [];
+	return {
+		sessionId: value.sessionId,
+		documents,
+		completedTasks: Math.floor(nonNegativeNumber(value.completedTasks)),
+		totalTasks: Math.floor(nonNegativeNumber(value.totalTasks)),
+		status: value.status as CueAutoRunEndStatus,
+		elapsedTimeMs: Math.floor(nonNegativeNumber(value.elapsedTimeMs)),
+		...(typeof value.cueRunId === 'string' &&
+		value.cueRunId !== '' &&
+		value.cueRunId.length <= AUTORUN_COMPLETION_MAX_RUN_ID_CHARS
+			? { cueRunId: value.cueRunId }
+			: {}),
+	};
+}
+
+/** Default `min_sleep_minutes` for `system.wake` subscriptions that omit it. */
+export const DEFAULT_WAKE_SLEEP_MINUTES = 1;
+
+/** Default `idle_minutes` for `agent.idle` subscriptions that omit it. */
+export const DEFAULT_IDLE_MINUTES = 1;
 
 /**
  * Per-subscription config for `webhook.received` triggers.
@@ -249,7 +357,9 @@ export interface CueCommandCliCall {
  * A `command` action - either an arbitrary shell command (PATH-aware, runs in
  * the owning session's project root) or a structured maestro-cli call.
  */
-export type CueCommand = { mode: 'shell'; shell: string } | { mode: 'cli'; cli: CueCommandCliCall };
+export type CueCommand =
+	| { mode: 'shell'; shell: string; shell_arg_mode?: CueShellArgMode }
+	| { mode: 'cli'; cli: CueCommandCliCall };
 
 /**
  * A Cue subscription defines a trigger-action pairing.
@@ -292,6 +402,11 @@ export interface CueSubscription {
 	action?: CueAction;
 	/** Required when `action === 'command'`. */
 	command?: CueCommand;
+	/**
+	 * How `{{CUE_*}}` values are delivered to `action: command` (`mode: 'shell'`).
+	 * Default `'env-only'`. `'posix-quoted'` is forbidden on Windows `cmd.exe`.
+	 */
+	shell_arg_mode?: CueShellArgMode;
 	interval_minutes?: number;
 	schedule_times?: string[];
 	schedule_days?: CueScheduleDay[];
@@ -315,6 +430,27 @@ export interface CueSubscription {
 	 *  a failure. Completed runs always self-destruct regardless of this flag.
 	 *  Only meaningful for `time.once`. */
 	self_destruct_on_failure?: boolean;
+	/** How long the user must have been away from the machine for a
+	 *  `presence.*` subscription to count it as an absence. For
+	 *  `presence.return` it is the minimum absence that fires on return (so a
+	 *  coffee break does not); for `presence.leave` it is how long after the
+	 *  user stops using the machine the event fires. Minutes, >= 1. Defaults
+	 *  to {@link DEFAULT_PRESENCE_AWAY_MINUTES}. Ignored by other event types. */
+	away_minutes?: number;
+	/** `presence.return` only. `0` / omitted fires on the very first sign of
+	 *  use after the absence. A positive value waits that many minutes after
+	 *  the return and fires only if the user is still there, so a quick
+	 *  unlock-glance-lock does not fire and bursty return activity collapses
+	 *  into one event. Minutes, >= 0. */
+	settle_minutes?: number;
+	/** `system.wake` only: the shortest sleep that fires, so closing the lid for
+	 *  a moment does not. Minutes, >= 1. Defaults to
+	 *  {@link DEFAULT_WAKE_SLEEP_MINUTES}. */
+	min_sleep_minutes?: number;
+	/** `agent.idle` only: how long the owning agent must have had nothing running
+	 *  and nothing waiting. Minutes, >= 1. Defaults to
+	 *  {@link DEFAULT_IDLE_MINUTES}. */
+	idle_minutes?: number;
 	/** Toast notification config for `action: 'notify'` subscriptions.
 	 *  Required when `action === 'notify'`. See {@link CueNotifyConfig}. */
 	notify?: CueNotifyConfig;
@@ -327,7 +463,11 @@ export interface CueSubscription {
 	 *  Dual-written alongside `source_session` (session names) for backward
 	 *  compatibility. On load, IDs are preferred; names are consulted only
 	 *  when IDs are absent OR reference a deleted session. Using stable IDs
-	 *  protects chain edges from breaking when an upstream agent is renamed. */
+	 *  protects chain edges from breaking when an upstream agent is renamed.
+	 *
+	 *  `autorun.completed` reads both at run time: a finished Auto Run matches
+	 *  when its agent is in `source_session_ids`, or when `source_session`
+	 *  names it (by name or id). */
 	source_session_ids?: string | string[];
 	/** Subscription name(s) whose completion should fire this chain. Narrows
 	 *  `source_session` matching by `event.payload.triggeredBy` so a chain sub
@@ -463,6 +603,29 @@ export interface CueSubscription {
 	 *  position. Same dedup semantics as `target_node_key`: positions
 	 *  carrying distinct keys render as separate visual nodes. */
 	fan_out_node_keys?: string[];
+	/** Execution permission level for prompt runs. External triggers default
+	 *  to `'standard'` (`'readonly'` under `strict`); `'full'` requires a Tier 3 waiver. */
+	permission_mode?: CuePermissionMode;
+	/** Per-subscription override for upstream source output char cap (default 5000, max 100000). */
+	source_output_max_chars?: number;
+	/** Per-subscription override for run output char cap (companion to `source_output_max_chars`). */
+	max_output_chars?: number;
+	/** Per-subscription override for raw webhook body cap (default 10000, max 100000). */
+	webhook_body_max_chars?: number;
+	/** Per-subscription CLI send timeout in ms (default 30000, range 5000..120000). */
+	cli_send_timeout_ms?: number;
+	/** Per-subscription file watcher debounce in ms (default 5000, range 500..60000). */
+	file_debounce_ms?: number;
+	/** Per-subscription debounce override in ms (companion to `file_debounce_ms`). */
+	debounce_ms?: number;
+	/** Additional ignore globs merged with default ignores (.git/**, node_modules/**, .maestro/**). */
+	watch_ignore?: string[];
+	/** Self-edit suppression window in ms after a Cue run writes files in projectRoot (default 3000). */
+	self_edit_cooldown_ms?: number;
+	/** Explicitly opt into allowing a file.changed subscription to retrigger on Cue-initiated edits (Tier 2). */
+	allow_self_retrigger?: boolean;
+	/** Per-subscription sliding-window rate limit override (runs per hour). */
+	max_runs_per_hour?: number;
 }
 
 /** Global Cue settings */
@@ -470,6 +633,20 @@ export interface CueSettings {
 	timeout_minutes: number;
 	timeout_on_fail: 'break' | 'continue';
 	max_concurrent: number;
+	/**
+	 * Opt-in separate lane for `action: command` runs (1-10). When set, command
+	 * runs are counted against this cap on their own per-agent counter, and
+	 * `max_concurrent` covers only the remaining (agent prompt and notify)
+	 * runs, so a long agent prompt cannot delay a shell job that must start on
+	 * time.
+	 *
+	 * Unset (the default) keeps commands in the shared `max_concurrent` slots.
+	 * In memory the key is ABSENT when off, never `undefined`: the settings
+	 * block is dumped back to YAML and js-yaml refuses an `undefined` value.
+	 * `0` is accepted in YAML and from the Settings panel as an explicit "off";
+	 * the normalizer drops it, and `saveSettings` treats it as a clear.
+	 */
+	max_concurrent_commands?: number;
 	queue_size: number;
 	/**
 	 * When multiple agents share the same projectRoot, the config is otherwise
@@ -513,6 +690,46 @@ export interface CueSettings {
 	 * Defaults to 3 (`DEFAULT_CUE_FAILURE_ALERT_THRESHOLD`).
 	 */
 	failure_alert_threshold?: number;
+	/** Requested boundary preset hint (evaluated against host preset and enterprise ceiling). */
+	preset?: CueBoundaryPreset;
+	/** Max concurrent Cue runs across all sessions/agents in this Maestro instance. */
+	max_global_concurrent?: number;
+	/** Max chain hops from root trigger (replaces hardcoded MAX_CHAIN_DEPTH=10). */
+	max_chain_depth?: number;
+	/** Max total runs spawned within a single chainRootId tree (default 25). */
+	max_chain_runs?: number;
+	/** Sliding-window cap on runs per hour per subscription (default 60). */
+	max_runs_per_hour?: number;
+	/** Consecutive failures before tripping subscription circuit breaker (default 5). */
+	circuit_breaker_failures?: number;
+	/** Cooldown in minutes after circuit breaker trips before half-open probe (default 15). */
+	circuit_breaker_cooldown_minutes?: number;
+	/** Rolling 24h USD spend cap across Cue runs. Estimated at API list price. Default: the preset's (none outside Strict). */
+	max_cost_usd_per_day?: number;
+	/** Rolling 24h token cap. Default: the preset's (none outside Strict). */
+	max_tokens_per_day?: number;
+	/** Behavior when 0DIN SusFactor is unreachable or unconfigured. */
+	susfactor_fail_mode?: CueSusFactorFailMode;
+	/** Max characters scored and injected for external bodies/comments (default 20000). */
+	susfactor_max_chars?: number;
+}
+
+/** Highest accepted `settings.max_concurrent_commands`. */
+export const MAX_CUE_CONCURRENT_COMMANDS = 10;
+
+/**
+ * The command-lane cap a raw `settings.max_concurrent_commands` value turns
+ * on, or `undefined` when it leaves the lane off: unset, `0`, or anything that
+ * is not an integer in 1..`MAX_CUE_CONCURRENT_COMMANDS`. An invalid value
+ * falls back to the shared-slot behavior instead of a lane that never admits.
+ */
+export function resolveCommandLaneCap(raw: unknown): number | undefined {
+	return typeof raw === 'number' &&
+		Number.isInteger(raw) &&
+		raw >= 1 &&
+		raw <= MAX_CUE_CONCURRENT_COMMANDS
+		? raw
+		: undefined;
 }
 
 /** Default Cue settings */
@@ -542,6 +759,38 @@ export function withoutPerRootCueSettings(settings: CueSettings): CueSettings {
 	return global;
 }
 
+/**
+ * Optional global Cue settings that the Settings panel may explicitly clear
+ * back to unset (inheriting the active boundary preset or default). Never
+ * includes per-root keys (`owner_agent_id`, `failure_alert_threshold`).
+ */
+export const CLEARABLE_CUE_SETTING_KEYS = [
+	'max_concurrent_commands',
+	'max_global_concurrent',
+	'max_chain_depth',
+	'max_chain_runs',
+	'max_runs_per_hour',
+	'circuit_breaker_failures',
+	'circuit_breaker_cooldown_minutes',
+	'max_cost_usd_per_day',
+	'max_tokens_per_day',
+	'susfactor_threshold',
+	'susfactor_fail_mode',
+	'susfactor_max_chars',
+] as const;
+
+export type ClearableCueSettingKey = (typeof CLEARABLE_CUE_SETTING_KEYS)[number];
+
+/**
+ * Result of saving the global Cue settings to every known cue.yaml.
+ * `writtenRoots` empty and `failedRoots` empty: there was no cue.yaml to write.
+ * A root in `failedRoots` kept its old settings on disk and in memory.
+ */
+export interface CueSaveSettingsResult {
+	writtenRoots: string[];
+	failedRoots: string[];
+}
+
 /** Top-level Cue configuration */
 export interface CueConfig {
 	subscriptions: CueSubscription[];
@@ -566,12 +815,25 @@ export interface CueEvent {
 }
 
 /** Status of a Cue run */
-export type CueRunStatus = 'running' | 'completed' | 'failed' | 'timeout' | 'stopped';
+export type CueRunStatus =
+	| 'running'
+	| 'completed'
+	| 'failed'
+	| 'timeout'
+	| 'stopped'
+	| 'paused_policy'
+	| 'blocked_policy';
 
 /** Result of a completed (or failed/timed-out) Cue run */
 export interface CueRunResult {
 	/** False only when the real executor proves no child was launched. */
 	executionStarted?: boolean;
+	/**
+	 * True when the provider finished the turn, and the run is `failed` only
+	 * because it refused tool calls nobody could approve. The credentials worked,
+	 * so the output of such a run is never read for a sign-in failure.
+	 */
+	failedOnlyOnRefusedCalls?: boolean;
 	runId: string;
 	sessionId: string;
 	sessionName: string;
@@ -616,6 +878,10 @@ export interface CueRunResult {
 	 * output never produced one.
 	 */
 	usage?: UsageStats | null;
+	/** Authenticated receipt ID from `policy-receipts.sqlite` when a policy event governed this run. */
+	policyReceiptId?: string | null;
+	/** Canonical `policyId` associated with a `paused_policy`, `blocked_policy`, or waived run. */
+	policyId?: string | null;
 }
 
 /** Status summary for a Cue-enabled session */

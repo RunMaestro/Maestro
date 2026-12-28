@@ -24,7 +24,6 @@
  */
 
 import { memo, useMemo, useState } from 'react';
-import { Minus, Plus } from 'lucide-react';
 import type { Session, Theme } from '../../types';
 import type { StatsAggregation } from '../../../shared/stats-types';
 import type { GroupLike, GroupStatRollup } from '../../../shared/statsGroupRollup';
@@ -36,16 +35,15 @@ import {
 	formatTokensCompact,
 } from '../../../shared/formatters';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
-import { FilterInput } from '../ui/FilterInput';
-import { SegmentedControl, type SegmentedOption } from '../ui/SegmentedControl';
+import type { SegmentedOption } from '../ui/SegmentedControl';
 import { buildGroupsSummary } from './footerSummary';
 import { usePublishFooterSummary } from './useFooterSummary';
 import { EntityTile, type EntityTileStat } from './EntityTile';
+import { EntityOverviewToolbar } from './EntityOverviewToolbar';
 import { useScalePreference } from '../../hooks/ui/useScalePreference';
 import { useScaleShortcuts } from '../../hooks/ui/useScaleShortcuts';
 import { useIsTopLayer } from '../../hooks/ui/useIsTopLayer';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
-import { ScaleControl } from '../ui/ScaleControl';
 import {
 	GROUP_TILE_MIN_WIDTH,
 	GROUP_TILE_SCALE_KEY,
@@ -298,46 +296,22 @@ export const GroupOverviewCards = memo(function GroupOverviewCards({
 
 	return (
 		<div className="flex flex-col gap-3">
-			<div className="flex items-center justify-between gap-3 flex-wrap">
-				<FilterInput
-					theme={theme}
-					value={filterQuery}
-					onChange={setFilterQuery}
-					placeholder="Filter groups..."
-					ariaLabel="Filter groups"
-					resultLabel={filterQuery ? `${filtered.length} of ${sorted.length}` : undefined}
-					width={240}
-				/>
-				{/* Centered in the free space between the filters and the sort pills
-				    rather than crowding either: the control belongs to the grid, not
-				    to the filtering or the ordering. */}
-				<div className="flex-1 flex justify-center">
-					<ScaleControl
-						theme={theme}
-						control={tileScale}
-						decreaseIcon={Minus}
-						increaseIcon={Plus}
-						subject="tile size"
-						shortcutHint={{ decrease: '-', increase: '+', reset: '0' }}
-						size="sm"
-						showReset={false}
-						testId="group-overview-tile-zoom"
-					/>
-				</div>
-				<div className="flex items-center gap-2 min-w-0">
-					<span className="text-xs shrink-0" style={{ color: theme.colors.textDim }}>
-						Sort by:
-					</span>
-					<SegmentedControl
-						value={sortMode}
-						onChange={setSortMode}
-						options={SORT_OPTIONS}
-						theme={theme}
-						ariaLabel="Sort groups"
-						testId="group-overview-sort"
-					/>
-				</div>
-			</div>
+			<EntityOverviewToolbar
+				theme={theme}
+				filterValue={filterQuery}
+				onFilterChange={setFilterQuery}
+				filterPlaceholder="Filter groups..."
+				filterAriaLabel="Filter groups"
+				filterResultLabel={filterQuery ? `${filtered.length} of ${sorted.length}` : undefined}
+				filterWidth={240}
+				tileScale={tileScale}
+				scaleTestId="group-overview-tile-zoom"
+				sortMode={sortMode}
+				onSortChange={setSortMode}
+				sortOptions={SORT_OPTIONS}
+				sortAriaLabel="Sort groups"
+				sortTestId="group-overview-sort"
+			/>
 			{filtered.length === 0 ? (
 				<div
 					className="py-8 text-center text-sm"

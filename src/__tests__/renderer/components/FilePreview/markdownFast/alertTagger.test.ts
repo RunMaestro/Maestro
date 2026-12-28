@@ -38,13 +38,68 @@ describe('Fast tier alert callouts', () => {
 		}
 	});
 
-	// GitHub only treats the marker as an alert when it stands alone on the first
-	// line, and remarkAlert matches that. The tiers must agree.
-	it('leaves a marker with a trailing title as an ordinary blockquote', () => {
-		const out = html('> [!NOTE] with a title\n> Body.\n');
+	// Obsidian style: text after the marker replaces the default label. The Rich
+	// tier does the same through remarkAlert, and the tiers must agree.
+	it('uses a trailing title as the header in place of the label', () => {
+		const out = html('> [!NOTE] With a **bold** title\n> Body.\n');
 
-		expect(out).not.toContain('markdown-alert');
-		expect(out).toContain('[!NOTE] with a title');
+		expect(out).toContain('markdown-alert-note');
+		expect(out).toContain('<span>With a <strong>bold</strong> title</span>');
+		expect(out).toContain('<p>Body.</p>');
+		expect(out).not.toContain('<span>Note</span>');
+		expect(out).not.toContain('[!NOTE]');
+	});
+
+	it('renders a title with no body without an empty paragraph', () => {
+		const out = html('> [!NOTE]- Only a title\n\nAfter.\n');
+
+		expect(out).toContain('<span>Only a title</span>');
+		expect(out).not.toContain('<p></p>');
+		expect(out).toContain('<p>After.</p>');
+	});
+
+	it('renders a fold marker as a disclosure that starts closed or open', () => {
+		const closed = html('> [!NOTE]- Folded\n> Body.\n>\n> > quoted\n');
+		expect(closed).toMatch(/^<details class="[^"]*markdown-alert-note[^"]*"(?![^>]* open)/);
+		expect(closed).toMatch(/<summary class="markdown-alert-title">.*<span>Folded<\/span>/s);
+		expect(closed).toMatch(/<blockquote>\s*<p>quoted<\/p>\s*<\/blockquote>\s*<\/details>\s*$/);
+
+		const open = html('> [!TIP]+ Unfolded\n> Body.\n');
+		expect(open).toMatch(/^<details [^>]*open=""/);
+		expect(sanitizeBlock(open)).toMatch(/^<details [^>]*open/);
+
+		expect(html('> [!NOTE] Plain\n> Body.\n')).not.toContain('<details');
+	});
+
+	it('does not split a title inside an inline mark that spans two lines', () => {
+		const out = html('> [!NOTE] A **bold\n> run** here\n> Body.\n');
+
+		expect(out).toMatch(/<strong>bold\s+run<\/strong> here<\/span>/);
+		expect(out).toContain('<p>Body.</p>');
+	});
+
+	it('renders any label, with the note style when it has none of its own', () => {
+		const out = html('> [!money]\n> Body.\n');
+
+		expect(out).toContain('markdown-alert-note');
+		expect(out).toContain('<span>Money</span>');
+		expect(html('> [!example]\n> Body.\n')).toContain('markdown-alert-example');
+	});
+
+	it('escapes HTML in a label', () => {
+		expect(html('> [!a & b]\n> Body.\n')).toContain('<span>A &amp; b</span>');
+	});
+
+	it('tags a callout nested in a callout', () => {
+		const out = html('> [!question] Outer\n> > [!todo] Inner\n');
+
+		expect(out).toContain('markdown-alert-question');
+		expect(out).toContain('markdown-alert-todo');
+		expect(out).toContain('<span>Inner</span>');
+	});
+
+	it('leaves an image link in a quote alone', () => {
+		expect(html('> [![badge](a.png)](https://b.co)\n')).not.toContain('markdown-alert');
 	});
 
 	it('leaves an ordinary blockquote alone', () => {

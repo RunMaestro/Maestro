@@ -16,6 +16,7 @@ import * as path from 'path';
 import { createGroupChatEngine } from '../router';
 import { createGroupChatStore, type GroupChatStore } from '../storage';
 import { createGroupChatTurnMetrics } from '../turn-metrics';
+import { MODERATOR_LIVE_OUTPUT_NAME } from '../../../group-chat-types';
 import { createSleepTracker } from '../../../sleepTracking';
 import type { UsageStats } from '../../../types';
 import type { GroupChat, GroupChatEventSink, GroupChatParticipant } from '../types';
@@ -207,6 +208,99 @@ describe('group chat engine: observations of a running turn', () => {
 				tokenCount: -1,
 			});
 		});
+
+		describe('a turn that reports its last call beside the turn sum', () => {
+			const turnSum = () =>
+				usage({
+					cacheReadInputTokens: 5_800_000,
+					contextWindow: 1_000_000,
+					absoluteUsage: {
+						inputTokens: 1_000,
+						outputTokens: 500,
+						cacheReadInputTokens: 249_000,
+						cacheCreationInputTokens: 0,
+						reasoningTokens: 0,
+					},
+				});
+
+			it("measures a participant's context from the last call and bills the whole turn", async () => {
+				metrics.begin(participantProcess, { toolType: 'claude-code' });
+				engine.usageReported(participantProcess, turnSum());
+				await engine.drainUsageUpdates();
+
+				expect(await store.getParticipant(chat.id, 'TestAgent')).toMatchObject({
+					contextUsage: 25,
+					tokenCount: 250_000,
+				});
+				expect(metrics.finish(chat.id, 'TestAgent')).toMatchObject({ tokenCount: 5_801_600 });
+			});
+
+			it("measures a moderator's context the same way", async () => {
+				engine.usageReported(moderatorProcess, turnSum());
+				await engine.drainUsageUpdates();
+
+				expect(events.moderatorUsage).toHaveBeenCalledWith(chat.id, {
+					contextUsage: 25,
+					totalCost: 0.05,
+					tokenCount: 250_000,
+				});
+			});
+
+			it.each(['turn', 'chat'] as const)(
+				'gives Codex no reading from its running session total (provider from the %s)',
+				async (source) => {
+					await engine.addParticipant(chat.id, 'Coder', 'codex');
+					const processId = `group-chat-${chat.id}-participant-Coder-1700000000000`;
+					if (source === 'turn') metrics.begin(processId, { toolType: 'codex' });
+
+					engine.usageReported(processId, turnSum());
+					await engine.drainUsageUpdates();
+
+					const stored = await store.getParticipant(chat.id, 'Coder');
+					expect(stored?.totalCost).toBe(0.05);
+					expect(stored?.contextUsage).toBeUndefined();
+				}
+			);
+		});
+
+		it.each(['participant', 'moderator'] as const)(
+			'ignores a context window correction for a %s turn that was already counted',
+			async (role) => {
+				const processId = role === 'participant' ? participantProcess : moderatorProcess;
+				metrics.begin(processId, { toolType: 'omp' });
+				engine.usageReported(processId, usage());
+				await engine.drainUsageUpdates();
+				events.participantsChanged.mockClear();
+				events.moderatorUsage.mockClear();
+
+				engine.usageReported(
+					processId,
+					usage({
+						inputTokens: 0,
+						outputTokens: 0,
+						cacheReadInputTokens: 0,
+						cacheCreationInputTokens: 0,
+						totalCostUsd: 0,
+						contextWindow: 400000,
+						contextWindowCorrectionOnly: true,
+					})
+				);
+				await engine.drainUsageUpdates();
+
+				expect(events.participantsChanged).not.toHaveBeenCalled();
+				expect(events.moderatorUsage).not.toHaveBeenCalled();
+				if (role === 'participant') {
+					expect(await store.getParticipant(chat.id, 'TestAgent')).toMatchObject({
+						contextUsage: 1,
+						tokenCount: 1300,
+						totalCost: 0.05,
+					});
+				}
+				expect(
+					metrics.finish(chat.id, role === 'participant' ? 'TestAgent' : 'Moderator')
+				).toMatchObject({ tokenCount: 1800, cost: 0.05 });
+			}
+		);
 
 		it('ignores a process that is not a group chat', () => {
 			engine.usageReported('regular-session-123', usage());
@@ -491,8 +585,29 @@ describe('group chat engine: observations of a running turn', () => {
 			);
 		});
 
-		it("does not show a moderator's output, nor a process that is not a group chat's", () => {
-			engine.liveOutput(moderatorProcess, 'chunk');
+		it.each([
+			['routing', () => `group-chat-${chat.id}-moderator-1702934567890`],
+			['synthesis', () => `group-chat-${chat.id}-moderator-synthesis-1702934567890`],
+		])("streams the moderator's %s chunks under its reserved name", (_turn, processId) => {
+			engine.liveOutput(processId(), 'chunk');
+
+			expect(events.participantLiveOutput).toHaveBeenCalledTimes(1);
+			expect(events.participantLiveOutput).toHaveBeenCalledWith(
+				chat.id,
+				MODERATOR_LIVE_OUTPUT_NAME,
+				'chunk'
+			);
+		});
+
+		it('keeps a participant named "Moderator" apart from the moderator', () => {
+			engine.liveOutput(`group-chat-${chat.id}-participant-Moderator-1702934567890`, 'chunk');
+
+			expect(events.participantLiveOutput).toHaveBeenCalledTimes(1);
+			expect(events.participantLiveOutput).toHaveBeenCalledWith(chat.id, 'Moderator', 'chunk');
+			expect(MODERATOR_LIVE_OUTPUT_NAME).not.toBe('Moderator');
+		});
+
+		it("ignores a process that is not a group chat's", () => {
 			engine.liveOutput('regular-session-123', 'chunk');
 
 			expect(events.participantLiveOutput).not.toHaveBeenCalled();

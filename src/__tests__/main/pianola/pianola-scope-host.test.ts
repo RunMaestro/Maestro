@@ -1638,8 +1638,8 @@ describe('L02 main decision claims', () => {
 						};
 					}),
 				}),
-				getSessionHistory: () => ({ agentId: 'agent', tabId: 'old', messages }),
-				executeCommand: vi.fn(async () => true),
+				getStoredSessionHistory: () => ({ agentId: 'agent', tabId: 'old', messages }),
+				executeCommand: vi.fn(async () => ({ accepted: true })),
 			};
 			const principal =
 				actor === 'human'

@@ -8,11 +8,14 @@ import {
 	useState,
 	useMemo,
 } from 'react';
-import { XTerminal, XTerminalHandle } from './XTerminal';
+import type { XTerminalHandle, XTerminalProps } from './XTerminal';
+import { createRetryableLazy, LazyBoundary } from './LazyBoundary';
+const XTerminal = createRetryableLazy<XTerminalProps, XTerminalHandle>(() =>
+	import('./XTerminal').then((m) => ({ default: m.XTerminal }))
+);
 import { TerminalSearchBar } from './TerminalSearchBar';
 import { TerminalTouchBar } from './TerminalTouchBar';
 import {
-	getActiveTerminalTab,
 	getTerminalSessionId,
 	parseTerminalSessionId,
 	updateTerminalTabState,
@@ -23,10 +26,15 @@ import { useTabStore } from '../stores/tabStore';
 import { spawnPtyForTab as spawnPty } from '../services/terminalSpawn';
 import { notifyToast } from '../stores/notificationStore';
 import { isCoarsePointer } from '../utils/touch';
+import { isWebDesktop } from '../utils/runtimeContext';
 import type { PaneRect, Session, TerminalTab } from '../types';
 import type { Theme } from '../../shared/theme-types';
 import { logger } from '../utils/logger';
 import { isSshConnectionFailure } from '../../shared/sshConnection';
+import { isBridgeTransportReady, WEB_BRIDGE_STATE_EVENT } from '../../shared/bridgeError';
+
+/** How soon a tab whose spawn the web-desktop bridge refused asks again. */
+const DEFERRED_SPAWN_RETRY_MS = 1000;
 
 // ============================================================================
 // Types
@@ -51,13 +59,63 @@ export interface TerminalViewHandle {
 	getTerminalBuffer(tabId: string): string;
 }
 
+/**
+ * Narrow session projection required by `TerminalView` (and `spawnPtyForTab`).
+ * Keeping mounted background terminals on this slice avoids retaining full
+ * `Session` snapshots (with `fileTree` and `aiTabs[].logs`) in memory.
+ */
+export type TerminalViewSessionSlice = Pick<
+	Session,
+	| 'id'
+	| 'cwd'
+	| 'remoteCwd'
+	| 'shellCwd'
+	| 'fullPath'
+	| 'projectRoot'
+	| 'toolType'
+	| 'inputMode'
+	| 'terminalTabs'
+	| 'activeTerminalTabId'
+	| 'sshRemoteId'
+	| 'sessionSshRemoteConfig'
+	| 'liftedTo'
+	| 'customEnvVars'
+>;
+
+export function pickTerminalViewSessionSlice(session: Session): TerminalViewSessionSlice {
+	return {
+		id: session.id,
+		cwd: session.cwd,
+		remoteCwd: session.remoteCwd,
+		shellCwd: session.shellCwd,
+		fullPath: session.fullPath,
+		projectRoot: session.projectRoot,
+		toolType: session.toolType,
+		inputMode: session.inputMode,
+		terminalTabs: session.terminalTabs,
+		activeTerminalTabId: session.activeTerminalTabId,
+		sshRemoteId: session.sshRemoteId,
+		sessionSshRemoteConfig: session.sessionSshRemoteConfig,
+		// Names the paired station of an agent that has no SSH config at all.
+		liftedTo: session.liftedTo,
+		customEnvVars: session.customEnvVars,
+	};
+}
+
+function findActiveTerminalTab(session: TerminalViewSessionSlice): TerminalTab | undefined {
+	if (!session.activeTerminalTabId || !session.terminalTabs) {
+		return undefined;
+	}
+	return session.terminalTabs.find((tab) => tab.id === session.activeTerminalTabId);
+}
+
 interface TerminalViewProps {
-	session: Session;
+	session: TerminalViewSessionSlice;
 	theme: Theme;
 	fontFamily: string;
 	fontSize?: number;
 	onTabStateChange: (tabId: string, state: TerminalTab['state'], exitCode?: number) => void;
-	onTabPidChange: (tabId: string, pid: number) => void;
+	onTabPidChange: (tabId: string, pid: number, computer?: string) => void;
 	searchOpen?: boolean;
 	onSearchClose?: () => void;
 	/** Whether the terminal panel is currently visible (inputMode === 'terminal'). Used to trigger repaint when returning from AI mode. */
@@ -107,16 +165,55 @@ export const TerminalView = memo(
 		},
 		ref
 	) {
-		// Map of tabId → XTerminalHandle ref for each tab instance
+		// Map of tabId -> XTerminalHandle ref for each tab instance
 		const terminalRefs = useRef<Map<string, XTerminalHandle>>(new Map());
+		// Tab ID awaiting focus once its lazy-loaded XTerminal finishes mounting.
+		// Cleared when focus succeeds or when the active tab / visibility changes.
+		const pendingFocusTabIdRef = useRef<string | null>(null);
+		// Terminal session IDs whose lazy XTerminal chunk has mounted and attached
+		// its `process:data` listener. PTY spawn waits for this so early prompt/output
+		// bytes are never emitted before XTerminal is listening.
+		const readyTerminalSessionIdsRef = useRef<Set<string>>(new Set());
+		// Terminal session IDs whose XTerminal has been allowed to mount at least
+		// once. Only the initial mount is deferred while hidden; once mounted, a tab
+		// stays mounted until closed so switching away mid-startup never loses PTY output.
+		const mountedTabIdsRef = useRef<Set<string>>(new Set());
+		const [readyTerminalCount, setReadyTerminalCount] = useState(0);
+		const handleTerminalReady = useCallback((terminalSessionId: string) => {
+			if (!readyTerminalSessionIdsRef.current.has(terminalSessionId)) {
+				readyTerminalSessionIdsRef.current.add(terminalSessionId);
+				setReadyTerminalCount((c) => c + 1);
+			}
+		}, []);
+		// Prune closed terminal tab IDs so refs do not grow unbounded across long
+		// sessions with many opened/closed terminal tabs.
+		useEffect(() => {
+			const liveIds = new Set(
+				(session.terminalTabs ?? []).map((tab) => getTerminalSessionId(session.id, tab.id))
+			);
+			for (const id of readyTerminalSessionIdsRef.current) {
+				if (!liveIds.has(id)) {
+					readyTerminalSessionIdsRef.current.delete(id);
+				}
+			}
+			for (const id of mountedTabIdsRef.current) {
+				if (!liveIds.has(id)) {
+					mountedTabIdsRef.current.delete(id);
+				}
+			}
+		}, [session.id, session.terminalTabs]);
 		// Track previous tab states to detect transitions (for exit message)
 		const prevTabStatesRef = useRef<Map<string, TerminalTab['state']>>(new Map());
 		// tabId → the signal that killed the PTY, captured off the exit event. Held in a
 		// ref rather than on the tab so it stays out of the persisted session snapshot;
 		// it is only needed for the keep-or-close decision on the very next render.
 		const exitSignalsRef = useRef<Map<string, number | undefined>>(new Map());
+		// SSH tabs whose remote shell never started, captured the same way.
+		const neverStartedRef = useRef<Set<string>>(new Set());
 		// Track which tabs have already had the loading message written to avoid duplicates
 		const loadingWrittenRef = useRef<Set<string>>(new Set());
+		// The same, for the "waiting for the connection" message.
+		const waitingWrittenRef = useRef<Set<string>>(new Set());
 		// Dedup spawn-failure toasts: batch rapid failures into a single notification
 		const spawnFailureCountRef = useRef(0);
 		const spawnFailureTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -191,23 +288,49 @@ export const TerminalView = memo(
 					decision: 'keep-for-restart',
 				});
 				onTabStateChangeRef.current(tabId, 'exited');
-				terminalRefs.current
-					.get(tabId)
-					?.write('\r\n\x1b[2m[failed to start] - restart from the tab menu\x1b[0m\r\n');
+				terminalRefs.current.get(tabId)?.write(
+					// The reason goes in the tab too: the toast may be switched off.
+					`\r\n\x1b[2m[failed to start] ${message}\r\nRestart from the tab menu.\x1b[0m\r\n`
+				);
 				notifySpawnFailure(message);
 			},
 			[session.id, notifySpawnFailure]
 		);
 
-		const activeTab = getActiveTerminalTab(session);
+		// The web-desktop bridge was down when a tab asked for its shell. The tab stays idle, so
+		// raising the generation spawns it again. The bridge's own "ready" event does that too, but
+		// it can fire while the refused request is still unwinding, and it does not fire twice.
+		const [bridgeReconnectGen, setBridgeReconnectGen] = useState(0);
+		const deferredRetryRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+		const handleSpawnDeferred = useCallback((tabId: string) => {
+			if (!waitingWrittenRef.current.has(tabId)) {
+				waitingWrittenRef.current.add(tabId);
+				terminalRefs.current
+					.get(tabId)
+					?.write('\r\n\x1b[2mWaiting for the connection to the Maestro host...\x1b[0m\r\n');
+			}
+			if (deferredRetryRef.current) clearTimeout(deferredRetryRef.current);
+			deferredRetryRef.current = setTimeout(() => {
+				deferredRetryRef.current = null;
+				setBridgeReconnectGen((gen) => gen + 1);
+			}, DEFERRED_SPAWN_RETRY_MS);
+		}, []);
+		useEffect(
+			() => () => {
+				if (deferredRetryRef.current) clearTimeout(deferredRetryRef.current);
+			},
+			[]
+		);
 
-		// Touch key bar → PTY. Writes the raw escape sequence through the SAME path
+		const activeTab = findActiveTerminalTab(session);
+
+		// Touch key bar -> PTY. Writes the raw escape sequence through the SAME path
 		// keyboard input uses (window.maestro.process.write), targeting the active
 		// terminal tab. Focus is preserved by the buttons themselves (pointer-down is
 		// prevented), so the virtual keyboard stays up.
 		const handleTouchKey = useCallback(
 			(sequence: string) => {
-				const tab = getActiveTerminalTab(session);
+				const tab = findActiveTerminalTab(session);
 				if (!tab) return;
 				const terminalSessionId = getTerminalSessionId(session.id, tab.id);
 				window.maestro.process.write(terminalSessionId, sequence).catch(() => {
@@ -277,12 +400,15 @@ export const TerminalView = memo(
 				// the wrapping itself, which is why the bug looks like "only TUIs break".
 				const size = terminalRefs.current.get(tab.id)?.getSize();
 				void spawnPty({
-					session,
+					// TerminalViewSessionSlice contains every field spawnPtyForTab reads
+					// (id, cwd, remoteCwd, projectRoot, toolType, sshRemoteId,
+					// sessionSshRemoteConfig, customEnvVars) without retaining logs/fileTree.
+					session: session as Session,
 					tab,
 					cols: size?.cols,
 					rows: size?.rows,
-					onPid: (id, pid) => {
-						onTabPidChangeRef.current(id, pid);
+					onPid: (id, pid, computer) => {
+						onTabPidChangeRef.current(id, pid, computer);
 						// Re-assert now that the PTY exists. Two cases need it: a tab spawned
 						// into the background had no rendered terminal to measure above, and a
 						// resize that raced the spawn was dropped (process:resize resolves
@@ -290,9 +416,10 @@ export const TerminalView = memo(
 						terminalRefs.current.get(id)?.syncSize();
 					},
 					onSpawnFailure: handleSpawnFailure,
+					onSpawnDeferred: handleSpawnDeferred,
 				});
 			},
-			[session, handleSpawnFailure]
+			[session, handleSpawnFailure, handleSpawnDeferred]
 		);
 
 		// Spawn a PTY for every terminal that needs one. Three kinds qualify:
@@ -310,15 +437,46 @@ export const TerminalView = memo(
 		// Initialization is independent of PID availability (ConPTY can report 0).
 		// The host also deduplicates attachments across renderer clients.
 		useEffect(() => {
+			if (!isWebDesktop()) return;
+			const onBridgeState = () => {
+				if (isBridgeTransportReady()) {
+					setBridgeReconnectGen((gen) => gen + 1);
+				}
+			};
+			window.addEventListener(WEB_BRIDGE_STATE_EVENT, onBridgeState);
+			return () => window.removeEventListener(WEB_BRIDGE_STATE_EVENT, onBridgeState);
+		}, []);
+
+		useEffect(() => {
+			// Wait for the web-desktop bridge transport before spawning host PTYs.
+			if (isWebDesktop() && !isBridgeTransportReady()) return;
 			const terminalTabs = session.terminalTabs || [];
 			for (const tab of terminalTabs) {
 				if (tab.ptyInitialized || tab.pid !== 0 || tab.state === 'exited') continue;
-				const onScreen = tab.id === activeTab?.id || paneRects?.has(tab.id) === true;
+				const isTiledPane = paneRects?.has(tab.id) === true;
+				// Defer spawning hidden non-tiled PTYs while the terminal panel is not
+				// visible (e.g. AI-mode cold boot on desktop or web-desktop) unless the
+				// tab carries a persistent startupCommand on desktop.
+				if (isVisible === false && !isTiledPane && (isWebDesktop() || !tab.startupCommand)) {
+					continue;
+				}
+				const terminalSessionId = getTerminalSessionId(session.id, tab.id);
+				if (!readyTerminalSessionIdsRef.current.has(terminalSessionId)) continue;
+				const onScreen = tab.id === activeTab?.id || isTiledPane;
 				if (onScreen || tab.startupCommand) {
 					spawnPtyForTab(tab);
 				}
 			}
-		}, [session.terminalTabs, activeTab?.id, paneRects, spawnPtyForTab]);
+		}, [
+			session.id,
+			session.terminalTabs,
+			activeTab?.id,
+			paneRects,
+			spawnPtyForTab,
+			readyTerminalCount,
+			isVisible,
+			bridgeReconnectGen,
+		]);
 
 		// Focus and repaint the active terminal when the active tab changes.
 		// The refresh() call is necessary because switching tabs uses CSS visibility: hidden
@@ -326,28 +484,52 @@ export const TerminalView = memo(
 		// renderer won't repaint unless explicitly told to after the element becomes visible.
 		useEffect(() => {
 			if (activeTab) {
+				const targetTabId = activeTab.id;
+				pendingFocusTabIdRef.current = targetTabId;
 				// Short delay so the DOM visibility change applies before fitting/repainting
 				const timer = setTimeout(() => {
-					const handle = terminalRefs.current.get(activeTab.id);
-					handle?.refresh();
-					handle?.focus();
+					const handle = terminalRefs.current.get(targetTabId);
+					if (handle) {
+						pendingFocusTabIdRef.current = null;
+						handle.refresh();
+						handle.focus();
+					}
 				}, 50);
-				return () => clearTimeout(timer);
+				return () => {
+					clearTimeout(timer);
+					if (pendingFocusTabIdRef.current === targetTabId) {
+						pendingFocusTabIdRef.current = null;
+					}
+				};
 			}
+			pendingFocusTabIdRef.current = null;
 		}, [activeTab?.id]);
 
 		// Repaint + focus when the terminal panel becomes visible again (e.g. returning from AI mode).
 		// activeTab?.id doesn't change in this case, so the effect above won't fire - we need an
-		// explicit refresh here. The display:none → display:flex transition can wipe the WebGL/canvas
+		// explicit refresh here. The display:none -> display:flex transition can wipe the WebGL/canvas
 		// framebuffer, so we must tell xterm.js to redraw from its internal buffer.
 		useEffect(() => {
 			if (isVisible && activeTab) {
+				const targetTabId = activeTab.id;
+				pendingFocusTabIdRef.current = targetTabId;
 				const timer = setTimeout(() => {
-					const handle = terminalRefs.current.get(activeTab.id);
-					handle?.refresh();
-					handle?.focus();
+					const handle = terminalRefs.current.get(targetTabId);
+					if (handle) {
+						pendingFocusTabIdRef.current = null;
+						handle.refresh();
+						handle.focus();
+					}
 				}, 50);
-				return () => clearTimeout(timer);
+				return () => {
+					clearTimeout(timer);
+					if (pendingFocusTabIdRef.current === targetTabId) {
+						pendingFocusTabIdRef.current = null;
+					}
+				};
+			}
+			if (isVisible === false) {
+				pendingFocusTabIdRef.current = null;
 			}
 		}, [isVisible]);
 
@@ -363,10 +545,11 @@ export const TerminalView = memo(
 		// Subscribe to PTY exit events for terminal tabs in this session
 		useEffect(() => {
 			const cleanup = window.maestro.process.onExit(
-				(exitSessionId: string, code: number, signal?: number) => {
+				(exitSessionId: string, code: number, signal?: number, neverStarted?: boolean) => {
 					const parsed = parseTerminalSessionId(exitSessionId);
 					if (!parsed || parsed.sessionId !== session.id) return;
 					exitSignalsRef.current.set(parsed.tabId, signal);
+					if (neverStarted) neverStartedRef.current.add(parsed.tabId);
 					onTabStateChange(parsed.tabId, 'exited', code);
 				}
 			);
@@ -381,7 +564,10 @@ export const TerminalView = memo(
 		//   - the shell was killed by a signal (OOM killer, SIGHUP, SIGTERM from a
 		//     crashing parent) - the user never asked for this and losing the tab
 		//     silently discards their scrollback,
-		//   - the tab carries a startup command (its config is durable), or
+		//   - the tab carries a startup command or shows a completed one-shot command, or
+		//   - the shell never started: ssh ended before the remote shell did (no answer, a
+		//     refused sign-in, a folder that is not on the host), or a shell failed at
+		//     once. Closing that tab makes a new terminal look like it never opened, or
 		//   - the SSH connection under a remote tab dropped for reasons unrelated to
 		//     the user (sleep, network blip, server timeout). A remote tab's PTY runs
 		//     `ssh` itself, which exits 255 when the connection fails and with the
@@ -393,7 +579,8 @@ export const TerminalView = memo(
 		// signal number, which is indistinguishable from a clean `exit` on the code
 		// alone. Conversely we must NOT treat a non-zero code as abnormal - `exit` with
 		// no argument returns the *last command's* status, so `false; exit` legitimately
-		// yields code 1 and should still close the tab.
+		// yields code 1 and should still close the tab (once the shell is old enough for
+		// a person to have typed that).
 		//
 		// A tab that never initialized exited at the spawn-failure site; skip its
 		// duplicate notice. PID 0 alone is not evidence of a failed ConPTY spawn.
@@ -417,8 +604,11 @@ export const TerminalView = memo(
 					// for restart. A remote tab's transport drop ends this way; a local tab
 					// with the same code is treated the same.
 					const transportDropped = tab.exitCode != null && isSshConnectionFailure(tab.exitCode);
-					const isPersistent = !!tab.startupCommand;
-					const keepTab = isPersistent || wasKilled || transportDropped;
+					const isPersistent = !!tab.startupCommand || tab.keepOpenOnExit === true;
+					const neverStarted =
+						neverStartedRef.current.delete(tabId) ||
+						(age < 2000 && !wasKilled && !tab.keepOpenOnExit && !!tab.exitCode);
+					const keepTab = isPersistent || wasKilled || transportDropped || neverStarted;
 					// Diagnostic: every PTY exit logs why the tab was kept or closed. This
 					// is the signal for the "terminal tabs vanish" reports - e.g. an SSH
 					// transport dropping logs exitCode 255 here with transportDropped / kept.
@@ -431,9 +621,10 @@ export const TerminalView = memo(
 						hasStartupCommand: !!tab.startupCommand,
 						transportDropped,
 						wasKilled,
+						neverStarted,
 						decision: keepTab ? 'keep-for-restart' : 'close',
 					});
-					if (age < 2000 && !wasKilled) {
+					if (age < 2000 && !wasKilled && !tab.keepOpenOnExit) {
 						// Exited almost immediately - surface as a startup failure toast.
 						notifySpawnFailure(
 							`Shell exited immediately${tab.exitCode != null ? ` (exit code: ${tab.exitCode})` : ''}.`
@@ -441,9 +632,12 @@ export const TerminalView = memo(
 					}
 					if (keepTab) {
 						// Keep the tab; show a visible notice instead of a silent dead husk.
+						const code = tab.exitCode != null ? ` (code ${tab.exitCode})` : '';
 						const reason = wasKilled
 							? `process killed (signal ${signal})`
-							: `process exited${tab.exitCode != null ? ` (code ${tab.exitCode})` : ''}`;
+							: neverStarted
+								? `the shell did not start${code}`
+								: `process exited${code}`;
 						terminalRefs.current
 							.get(tabId)
 							?.write(`\r\n\x1b[2m[${reason}] - restart from the tab menu\x1b[0m\r\n`);
@@ -471,9 +665,11 @@ export const TerminalView = memo(
 
 		const handleSearchClose = () => {
 			onSearchClose?.();
-			// Return focus to the active terminal
+			// Drop the hit highlights and scrollbar ticks, then return focus to the active terminal
 			if (activeTab) {
-				terminalRefs.current.get(activeTab.id)?.focus();
+				const term = terminalRefs.current.get(activeTab.id);
+				term?.clearSearch();
+				term?.focus();
 			}
 		};
 
@@ -515,6 +711,16 @@ export const TerminalView = memo(
 						// filling the panel - original keep-alive behavior.
 						const isActive = paneRects ? paneRect != null : tab.id === session.activeTerminalTabId;
 						const positioned = paneRect != null;
+						const shouldDeferInitialMount =
+							!mountedTabIdsRef.current.has(terminalSessionId) &&
+							isVisible === false &&
+							!tab.ptyInitialized &&
+							tab.pid === 0 &&
+							!tab.startupCommand &&
+							!paneRects?.has(tab.id);
+						if (!shouldDeferInitialMount) {
+							mountedTabIdsRef.current.add(terminalSessionId);
+						}
 
 						return (
 							<div
@@ -545,45 +751,93 @@ export const TerminalView = memo(
 										: { pointerEvents: isActive ? 'auto' : 'none' }
 								}
 							>
-								<XTerminal
-									onCopySelection={onCopySelection}
-									onSendSelectionToAgent={
-										onSendSelectionToAgent
-											? (text: string) => onSendSelectionToAgent(tab.id, text)
-											: undefined
-									}
-									stickyCtrl={coarsePointer && isActive ? stickyCtrl : undefined}
-									ref={(handle) => {
-										if (handle) {
-											terminalRefs.current.set(tab.id, handle);
-											// Write loading indicator once per idle cycle - guard prevents duplicate writes on re-renders
-											if (
-												tab.pid === 0 &&
-												!tab.ptyInitialized &&
-												tab.state === 'idle' &&
-												!loadingWrittenRef.current.has(tab.id)
-											) {
-												loadingWrittenRef.current.add(tab.id);
-												setTimeout(() => {
-													handle.write('\x1b[2mStarting terminal...\x1b[0m');
-												}, 0);
+								<LazyBoundary
+									fallback={null}
+									errorFallback={(retry) => (
+										<div
+											className="w-full h-full flex flex-col items-center justify-center gap-2 p-4 text-center text-xs"
+											style={{ color: theme.colors.textDim }}
+										>
+											<span>
+												Terminal is temporarily unavailable offline. It will reconnect
+												automatically.
+											</span>
+											<button
+												type="button"
+												onClick={retry}
+												className="px-2.5 py-1 rounded border text-xs font-medium"
+												style={{
+													borderColor: theme.colors.border,
+													color: theme.colors.textMain,
+												}}
+											>
+												Retry now
+											</button>
+										</div>
+									)}
+								>
+									{!shouldDeferInitialMount && (
+										<XTerminal
+											onReady={handleTerminalReady}
+											onCopySelection={onCopySelection}
+											onSendSelectionToAgent={
+												onSendSelectionToAgent
+													? (text: string) => onSendSelectionToAgent(tab.id, text)
+													: undefined
 											}
-										} else {
-											terminalRefs.current.delete(tab.id);
-											// Do NOT clear loadingWrittenRef here - React calls inline ref callbacks with
-											// null then the new handle on re-renders; clearing it would cause repeated writes.
-										}
-									}}
-									sessionId={terminalSessionId}
-									theme={theme}
-									fontFamily={fontFamily}
-									fontSize={fontSize}
-									// Treat the tab as inactive when the whole TerminalView is hidden
-									// (a different session is active) so XTerminal disposes its WebGL
-									// renderer and frees the GPU context. Re-init happens automatically
-									// when isVisible flips back to true.
-									isActive={isActive && isVisible !== false}
-								/>
+											stickyCtrl={coarsePointer && isActive ? stickyCtrl : undefined}
+											ref={(handle) => {
+												if (handle) {
+													terminalRefs.current.set(tab.id, handle);
+													if (!readyTerminalSessionIdsRef.current.has(terminalSessionId)) {
+														queueMicrotask(() => handleTerminalReady(terminalSessionId));
+													}
+													if (
+														pendingFocusTabIdRef.current === tab.id &&
+														isVisible !== false &&
+														activeTab?.id === tab.id
+													) {
+														pendingFocusTabIdRef.current = null;
+														requestAnimationFrame(() => {
+															if (terminalRefs.current.get(tab.id) === handle) {
+																handle.refresh();
+																handle.focus();
+															}
+														});
+													}
+													// Write loading indicator once per idle cycle - guard prevents duplicate writes on re-renders
+													if (
+														tab.pid === 0 &&
+														!tab.ptyInitialized &&
+														tab.state === 'idle' &&
+														!loadingWrittenRef.current.has(tab.id)
+													) {
+														loadingWrittenRef.current.add(tab.id);
+														setTimeout(() => {
+															handle.write('\x1b[2mStarting terminal...\x1b[0m');
+														}, 0);
+													}
+												} else {
+													terminalRefs.current.delete(tab.id);
+													// Do NOT clear loadingWrittenRef here - React calls inline ref callbacks with
+													// null then the new handle on re-renders; clearing it would cause repeated writes.
+												}
+											}}
+											sessionId={terminalSessionId}
+											// Only the desktop window persists: a browser copy of the same
+											// session would save its own buffer over the desktop's snapshot.
+											persistScrollback={!isWebDesktop()}
+											theme={theme}
+											fontFamily={fontFamily}
+											fontSize={fontSize}
+											// Treat the tab as inactive when the whole TerminalView is hidden
+											// (a different session is active) so XTerminal disposes its WebGL
+											// renderer and frees the GPU context. Re-init happens automatically
+											// when isVisible flips back to true.
+											isActive={isActive && isVisible !== false}
+										/>
+									)}
+								</LazyBoundary>
 							</div>
 						);
 					})}
@@ -618,11 +872,11 @@ export function createTabStateChangeHandler(sessionId: string) {
  * Called when a PTY is spawned and the PID is known.
  */
 export function createTabPidChangeHandler(sessionId: string) {
-	return (tabId: string, pid: number) => {
+	return (tabId: string, pid: number, computer?: string) => {
 		useSessionStore
 			.getState()
 			.setSessions((prev) =>
-				prev.map((s) => (s.id === sessionId ? updateTerminalTabPid(s, tabId, pid) : s))
+				prev.map((s) => (s.id === sessionId ? updateTerminalTabPid(s, tabId, pid, computer) : s))
 			);
 	};
 }

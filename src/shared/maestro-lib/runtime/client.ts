@@ -16,14 +16,14 @@
  * Design: `Plans/maestro-tui-runtime.md` section 8.
  */
 
+import * as fs from 'fs/promises';
+import * as path from 'path';
 import type { AgentRepository } from '../agents/repository';
 import type { EventBus } from '../client/event-bus';
 import type {
 	AgentImportInput,
 	AgentImportReceipt,
 	AutoRunApi,
-	ClientError,
-	ClientErrorCode,
 	ClientMethod,
 	ClientResult,
 	ConnectionState,
@@ -39,10 +39,16 @@ import type {
 	Unsubscribe,
 } from '../client/types';
 import { HOST_CAPABILITIES } from '../client/types';
+import { isAgentRunAskerKey } from '../client/agent-run';
 import type { SshRemoteConfig } from '../../types';
 import { parseWireAskerKey, remoteAskerConsultKey } from '../../crossAgentTypes';
+import { isTranscriptParked, PARKED_TRANSCRIPT_UNREADABLE } from '../../parkedTranscript';
 import type { MaestroPaths } from '../paths/resolve';
 import { readStoreDocument } from '../store/io';
+import type { StoreReadResult } from '../store/read-stores';
+import { fail, ok } from './result';
+import type { RuntimeMessageDelete } from './message-delete';
+import type { RuntimeShellCommand } from './shell-commands';
 import { withInlineEntryImages } from '../launch/image-refs';
 import { sliceTranscript, transcriptOf, type LogEntryRecord } from '../store/transcript';
 
@@ -78,20 +84,94 @@ export interface RuntimeClientDeps {
 		cancelForSource(agentId: string): number;
 		/** Stop on an asker on another machine, including what waits in this host's queue. */
 		cancelForRemoteAsker(sourceSessionId: string): number;
+		/** Stop the agent run an asker key names. */
+		cancelAgentRun(askerKey: string): number;
 	};
 	/** An agent's History, with the shared History of its project. */
 	history: HistoryApi;
+	/** A message's Delete: the turn leaves the provider session, then the tab. */
+	deleteMessage: RuntimeMessageDelete;
+	/** Command mode (`!`) of a tab: run, read, or stop a shell command here. */
+	shellCommand: RuntimeShellCommand;
 }
 
-const ok = <T>(value: T): ClientResult<T> => ({ ok: true, value });
+interface SettingsFileFingerprint {
+	mtimeMs: number;
+	size: number;
+	ctimeMs: number;
+	ino: number;
+}
 
-function fail<T = never>(
-	method: ClientMethod,
-	code: ClientErrorCode,
-	message: string
-): ClientResult<T> {
-	const error: ClientError = { code, message, method };
-	return { ok: false, error };
+interface SettingsCacheEntry {
+	fingerprint: SettingsFileFingerprint;
+	data: Record<string, unknown>;
+}
+
+const MAX_SETTINGS_CACHE_ENTRIES = 32;
+const settingsDocumentCache = new Map<string, SettingsCacheEntry>();
+
+function fingerprintsMatch(a: SettingsFileFingerprint, b: SettingsFileFingerprint): boolean {
+	if (a.mtimeMs !== b.mtimeMs || a.size !== b.size || a.ctimeMs !== b.ctimeMs) {
+		return false;
+	}
+	if ((a.ino !== 0 || b.ino !== 0) && a.ino !== b.ino) {
+		return false;
+	}
+	return true;
+}
+
+function cloneSettingValue<T>(value: T): T {
+	if (value === null || typeof value !== 'object') {
+		return value;
+	}
+	return structuredClone(value);
+}
+
+/** Clear cached settings documents (intended for tests). */
+export function clearSettingsDocumentCache(): void {
+	settingsDocumentCache.clear();
+}
+
+async function readCachedSettingsDocument(
+	settingsFile: string
+): Promise<StoreReadResult<Record<string, unknown>>> {
+	const resolvedPath = path.resolve(settingsFile);
+	let fingerprint: SettingsFileFingerprint | null = null;
+	try {
+		const stats = await fs.stat(resolvedPath);
+		fingerprint = {
+			mtimeMs: stats.mtimeMs,
+			size: stats.size,
+			ctimeMs: stats.ctimeMs,
+			ino: stats.ino,
+		};
+		const cached = settingsDocumentCache.get(resolvedPath);
+		if (cached && fingerprintsMatch(cached.fingerprint, fingerprint)) {
+			return { status: 'ok', file: settingsFile, data: cached.data };
+		}
+	} catch {
+		settingsDocumentCache.delete(resolvedPath);
+	}
+
+	const read = await readStoreDocument<Record<string, unknown>>(settingsFile);
+	if (read.status === 'ok' && fingerprint !== null) {
+		if (
+			!settingsDocumentCache.has(resolvedPath) &&
+			settingsDocumentCache.size >= MAX_SETTINGS_CACHE_ENTRIES
+		) {
+			const oldestKey = settingsDocumentCache.keys().next().value;
+			if (oldestKey !== undefined) {
+				settingsDocumentCache.delete(oldestKey);
+			}
+		}
+		settingsDocumentCache.set(resolvedPath, {
+			fingerprint,
+			data: read.data,
+		});
+	} else {
+		settingsDocumentCache.delete(resolvedPath);
+	}
+	return read;
 }
 
 export function createRuntimeClient(deps: RuntimeClientDeps): MaestroClient {
@@ -140,15 +220,15 @@ export function createRuntimeClient(deps: RuntimeClientDeps): MaestroClient {
 	async function settingsDocument(
 		method: ClientMethod
 	): Promise<ClientResult<Record<string, unknown>>> {
-		const read = await readStoreDocument<Record<string, unknown>>(paths.settingsFile);
+		const read = await readCachedSettingsDocument(paths.settingsFile);
 		if (read.status === 'ok') return ok(read.data);
 		if (read.status === 'missing') return ok({});
 		return fail(method, 'failed', `The settings file could not be read: ${read.reason}`);
 	}
 
 	/**
-	 * Store the agent, then hand its queued messages to the turn service in order: the queue is in
-	 * memory, so it is the turn service's to hold. The first starts as soon as the agent is free,
+	 * Store the agent, then hand its queued messages to the turn service in order: the queue is the
+	 * turn service's to hold, and it answers once the message is on disk or running. The first starts as soon as the agent is free,
 	 * the rest wait behind it. A message the service refuses is reported, never retried: the agent
 	 * is already here.
 	 */
@@ -158,7 +238,8 @@ export function createRuntimeClient(deps: RuntimeClientDeps): MaestroClient {
 		const { agentId } = imported.value;
 		let queued = 0;
 		const notices: string[] = [];
-		for (const item of input.queue ?? []) {
+		const refusedQueue: number[] = [];
+		for (const [place, item] of (input.queue ?? []).entries()) {
 			const sent = await deps.turns.send(agentId, item.tabId, {
 				text: item.text,
 				...(item.images && item.images.length > 0 ? { images: item.images } : {}),
@@ -166,14 +247,22 @@ export function createRuntimeClient(deps: RuntimeClientDeps): MaestroClient {
 				...(item.held === true ? { held: true } : {}),
 				// The settings it was queued with, not the tab's (R55).
 				...(item.overrides ? { overrides: item.overrides } : {}),
+				...(item.originHost ? { originHost: item.originHost } : {}),
 			});
 			if (sent.ok) queued += 1;
-			else
+			else {
+				refusedQueue.push(place);
 				notices.push(
 					`A queued message for tab ${item.tabId} was not queued: ${sent.error.message}`
 				);
+			}
 		}
-		return ok({ agentId, queued, ...(notices.length > 0 ? { notices } : {}) });
+		return ok({
+			agentId,
+			queued,
+			...(notices.length > 0 ? { notices } : {}),
+			...(refusedQueue.length > 0 ? { refusedQueue } : {}),
+		});
 	}
 
 	return {
@@ -233,6 +322,13 @@ export function createRuntimeClient(deps: RuntimeClientDeps): MaestroClient {
 				guarded('tabs.star', () => repository.starTab(agentId, tabId, starred)),
 			update: (agentId, tabId, patch) =>
 				guarded('tabs.update', () => repository.updateTab(agentId, tabId, patch)),
+			deleteMessage: (agentId, tabId, messageId) =>
+				guarded('tabs.deleteMessage', () => deps.deleteMessage(agentId, tabId, messageId)),
+			// A command a fenced runtime started could not be recorded; reading and stopping still work.
+			shellCommand: (agentId, request) =>
+				Promise.resolve(
+					gate('tabs.shellCommand', request.action === 'run') ?? deps.shellCommand(agentId, request)
+				),
 			transcript: (agentId: string, tabId: string, options?: TranscriptOptions) =>
 				guarded('tabs.transcript', (): ClientResult<LogEntryRecord[]> => {
 					if (!repository.getAgent(agentId)) {
@@ -240,6 +336,9 @@ export function createRuntimeClient(deps: RuntimeClientDeps): MaestroClient {
 					}
 					const tab = repository.getTab(agentId, tabId);
 					if (!tab) return fail('tabs.transcript', 'not-found', `No tab ${tabId}.`);
+					if (isTranscriptParked(tab)) {
+						return fail('tabs.transcript', 'failed', PARKED_TRANSCRIPT_UNREADABLE);
+					}
 					// A copy: the stored entries belong to the repository (R6). An entry's images are
 					// refs into this machine's image store, which the reader cannot open: it gets the
 					// bytes, as a lift sends them (M10).
@@ -314,11 +413,11 @@ export function createRuntimeClient(deps: RuntimeClientDeps): MaestroClient {
 				Promise.resolve(gate('groupChats.steer', true) ?? deps.groupChats.steer(chatId, request)),
 			// Stopping only reduces what runs, so it stays available when fenced.
 			stop: (chatId) => guarded('groupChats.stop', () => deps.groupChats.stop(chatId)),
-			// Reading the run is always allowed; approving sends a message and cancelling writes the run.
-			workflow: (chatId, action) =>
+			// Reading the run is always allowed; approving sends a message, and the others write the run.
+			workflow: (chatId, action, edit) =>
 				Promise.resolve(
 					(action === 'show' ? undefined : gate('groupChats.workflow', true)) ??
-						deps.groupChats.workflow(chatId, action)
+						deps.groupChats.workflow(chatId, action, edit)
 				),
 			rename: (chatId, name) =>
 				Promise.resolve(gate('groupChats.rename', true) ?? deps.groupChats.rename(chatId, name)),
@@ -335,6 +434,9 @@ export function createRuntimeClient(deps: RuntimeClientDeps): MaestroClient {
 				guarded<{ canceled: number }>('consults.cancel', () => {
 					const askerKey = parseWireAskerKey(input.askerKey);
 					if (!askerKey) return fail('consults.cancel', 'invalid', 'The asker key is not valid.');
+					if (isAgentRunAskerKey(askerKey)) {
+						return ok({ canceled: deps.consults.cancelAgentRun(askerKey) });
+					}
 					const key = remoteAskerConsultKey(askerKey);
 					return ok({ canceled: deps.consults.cancelForRemoteAsker(key.sourceSessionId) });
 				}),
@@ -346,10 +448,6 @@ export function createRuntimeClient(deps: RuntimeClientDeps): MaestroClient {
 			// A fenced runtime does not write: the data directory belongs to another process.
 			remove: (agentId, entryId) =>
 				Promise.resolve(gate('history.remove', true) ?? deps.history.remove(agentId, entryId)),
-			update: (agentId, entryId, updates) =>
-				Promise.resolve(
-					gate('history.update', true) ?? deps.history.update(agentId, entryId, updates)
-				),
 		},
 
 		settings: {
@@ -360,7 +458,7 @@ export function createRuntimeClient(deps: RuntimeClientDeps): MaestroClient {
 					const values: Record<string, unknown> = {};
 					for (const key of keys) {
 						if (Object.prototype.hasOwnProperty.call(document.value, key)) {
-							values[key] = document.value[key];
+							values[key] = cloneSettingValue(document.value[key]);
 						}
 					}
 					return ok(values);
@@ -382,7 +480,7 @@ export function createRuntimeClient(deps: RuntimeClientDeps): MaestroClient {
 					const document = await settingsDocument('settings.sshRemotes');
 					if (!document.ok) return document;
 					const remotes = document.value.sshRemotes;
-					return ok(Array.isArray(remotes) ? (remotes as SshRemoteConfig[]) : []);
+					return ok(Array.isArray(remotes) ? cloneSettingValue(remotes as SshRemoteConfig[]) : []);
 				}),
 		},
 

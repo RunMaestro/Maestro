@@ -38,6 +38,7 @@ import type { AutoRunRemoteControl } from '../../../shared/autoRunRemote';
 import type { AutoRunControl } from '../../../shared/maestro-lib/client/peer-actions';
 import {
 	controlHostedAutoRun,
+	HostedAutoRunNotStartedError,
 	hostedTargetOf,
 	startHostedAutoRun,
 } from '../../services/hostedTurns';
@@ -68,7 +69,16 @@ export interface BatchCompleteInfo {
 	completedTasks: number;
 	totalTasks: number;
 	wasStopped: boolean;
+	/** Active time of the whole run, including any time carried across an app quit. */
 	elapsedTimeMs: number;
+	/**
+	 * Part of `elapsedTimeMs` spent before an app quit, for a run resumed after
+	 * one (`BatchRunConfig.carryOver`). The 60s achievement timer already
+	 * accrued that time to the leaderboard before the quit, and the next launch
+	 * shipped it, so the completion delta must leave it out. 0 or absent for a
+	 * run that never crossed a quit.
+	 */
+	carriedElapsedMs?: number;
 	/** Total input tokens consumed across all tasks */
 	inputTokens: number;
 	/** Total output tokens consumed across all tasks */
@@ -77,11 +87,39 @@ export interface BatchCompleteInfo {
 	totalCostUsd: number;
 	/** Number of documents processed */
 	documentsProcessed: number;
+	/** Folder-relative names of the documents the run was given. Absent or empty for a goal run. */
+	documents?: string[];
+	/**
+	 * True when the run ended on an agent error: it was ended while paused on
+	 * one (which also sets `wasStopped`), or ran out with one still standing.
+	 * Cue reports such a run as `failed`.
+	 */
+	failed?: boolean;
+	/**
+	 * True when the agent ended the run with a halt marker. The run's own
+	 * accounting still treats it as run to its end (`wasStopped` stays false);
+	 * Cue reports it as `stopped`.
+	 */
+	halted?: boolean;
 	/** Which engine ran it. Undefined is treated as spec-driven downstream. */
 	kind?: AutoRunKind;
+	/**
+	 * The Cue run whose `action: autorun` launched this run (`BatchRunConfig.cueRunId`).
+	 * Reported back to Cue so the run's `autorun.completed` event continues that chain.
+	 */
+	cueRunId?: string;
 	/** Full final batch result suitable for downstream handoffs. */
 	result?: string;
+	/** Id of the final History entry when it carries the run's programme ("View programme"). */
+	programmeEntryId?: string;
 }
+
+/**
+ * A History entry a runner hands to `onAddHistoryEntry`. The id is minted by
+ * the handler unless the runner set one: the final summary does, so the
+ * finished notice can open that entry's programme.
+ */
+export type NewAutoRunHistoryEntry = Omit<HistoryEntry, 'id'> & { id?: string };
 
 export interface PRResultInfo {
 	sessionId: string;
@@ -101,7 +139,7 @@ export interface UseBatchProcessorProps {
 	 * document runner uses for its exit synopsis.
 	 */
 	spawnBackgroundSynopsis: UseGoalRunnerDeps['spawnBackgroundSynopsis'];
-	onAddHistoryEntry: (entry: Omit<HistoryEntry, 'id'>) => void | Promise<void>;
+	onAddHistoryEntry: (entry: NewAutoRunHistoryEntry) => void | Promise<void>;
 	onComplete?: (info: BatchCompleteInfo) => void;
 	// Callback for PR creation results (success or failure)
 	onPRResult?: (info: PRResultInfo) => void;
@@ -210,6 +248,7 @@ export function useBatchProcessor({
 
 	// Error resolution promises to pause batch processing until user action (per session)
 	const errorResolutionRefs = useRef<Record<string, ErrorResolutionEntry>>({});
+	const resumedErrorRefs = useRef<Record<string, AgentError>>({});
 
 	// Per-session state for emergency stats/history flush on force-kill.
 	// Whoever deletes the entry first (the loop's normal cleanup, or killBatchRun) is
@@ -235,6 +274,7 @@ export function useBatchProcessor({
 			});
 			// Clear the refs to allow garbage collection
 			errorResolutionRefs.current = {};
+			resumedErrorRefs.current = {};
 
 			// Clear stop requested refs (though they should already be cleaned up per-session)
 			stopRequestedRefs.current = {};
@@ -287,6 +327,7 @@ export function useBatchProcessor({
 		broadcastAutoRunState,
 		dispatch,
 		errorResolutionRefs,
+		resumedErrorRefs,
 		stopRequestedRefs,
 		isMountedRef,
 		timeTracking,
@@ -295,7 +336,7 @@ export function useBatchProcessor({
 	// Force-kill action with kill-vs-natural-completion arbitration.
 	// Must follow `useTimeTracking` because it captures elapsed time from the
 	// live tracker before tearing it down.
-	const { killBatchRun } = useBatchKillAction({
+	const { killBatchRun, endFailedRun } = useBatchKillAction({
 		broadcastAutoRunState,
 		flushDebouncedUpdate,
 		dispatch,
@@ -359,6 +400,7 @@ export function useBatchProcessor({
 		onComplete,
 		onPRResult,
 		onProcessQueueAfterCompletion,
+		endFailedRun,
 	});
 
 	// Goal-Driven Auto Run orchestrator. Shares the same lifecycle dependency
@@ -371,6 +413,7 @@ export function useBatchProcessor({
 		stopRequestedRefs,
 		isMountedRef,
 		errorResolutionRefs,
+		resumedErrorRefs,
 		updateBatchStateAndBroadcastRef,
 		broadcastAutoRunState,
 		flushDebouncedUpdate,
@@ -382,6 +425,7 @@ export function useBatchProcessor({
 		onAddHistoryEntry,
 		onComplete,
 		onProcessQueueAfterCompletion,
+		endFailedRun,
 	});
 
 	// Single public entry point. The presence of `config.goalConfig` selects goal
@@ -396,8 +440,11 @@ export function useBatchProcessor({
 			}
 			// A hosted agent's run is driven by its host; its progress draws here as this record's run.
 			const session = sessionOf(sessionId);
+			// It resolves once the host took the run and rejects when the host refused it.
 			if (hostedTargetOf(session) && session) {
-				await startHostedAutoRun(session, config, folderPath);
+				if (!(await startHostedAutoRun(session, config, folderPath))) {
+					throw new HostedAutoRunNotStartedError();
+				}
 				return;
 			}
 			if (config.goalConfig) {

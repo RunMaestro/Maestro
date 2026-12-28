@@ -24,6 +24,24 @@ export const CHECKED_TASK_COUNT_REGEX = /^[\s]*[-*+]\s*\[[xX✓✔]\]\s*.+$/;
 /** Global form used to rewrite checked boxes back to unchecked (reset-on-completion). */
 export const CHECKED_TASK_REGEX = /^(\s*[-*+]\s*)\[[xX✓✔]\]/gm;
 
+/** A run of three or more of ONE fence character. */
+const FENCE_RUN = /^(`{3,}|~{3,})/;
+
+/** Leading indentation and any list markers a fence can open behind. */
+const LIST_MARKERS = /^\s*(?:(?:[-*+]|\d{1,9}[.)])\s+)*/;
+
+/** How many columns wide leading text is, with tab stops every four columns. */
+function columnWidth(text: string): number {
+	let width = 0;
+	for (const char of text) width += char === '\t' ? 4 - (width % 4) : 1;
+	return width;
+}
+
+/** A backtick fence has no backtick after it: "```a``` b" on one line is inline code. */
+function isInlineCodeSpan(text: string, fence: string): boolean {
+	return fence[0] === '`' && text.includes('`', fence.length);
+}
+
 /**
  * Walk markdown content line by line, skipping fenced code blocks so example
  * snippets inside a playbook never register as real tasks or markers.
@@ -38,19 +56,36 @@ export function forEachMarkdownLine(
 	let inFencedCode = false;
 	let fenceChar: '`' | '~' | null = null;
 	let openFenceLength = 0;
+	/** Where the text of the list item a fence opened in begins; 0 for a fence outside one. */
+	let fenceColumn = 0;
 
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i];
-		const fenceMatch = line.trimStart().match(/^([`~]{3,})/);
+		// A line indented less than its list item ends the item, and with it an open fence.
+		if (inFencedCode && line.trim() && columnWidth(/^\s*/.exec(line)![0]) < fenceColumn) {
+			inFencedCode = false;
+		}
+		// Only an OPENING fence can follow a list marker (`- ```sh`): inside a block that is content.
+		const lead = LIST_MARKERS.exec(line)![0];
+		const fenceText = inFencedCode ? line.trimStart() : line.slice(lead.length);
+		const fenceMatch = fenceText.match(FENCE_RUN);
 		if (fenceMatch) {
 			const currentFenceChar = fenceMatch[1][0] as '`' | '~';
-			if (!inFencedCode) {
+			if (!inFencedCode && !isInlineCodeSpan(fenceText, fenceMatch[1])) {
 				inFencedCode = true;
 				fenceChar = currentFenceChar;
 				openFenceLength = fenceMatch[1].length;
+				fenceColumn = lead.trim() ? columnWidth(lead) : 0;
 				continue;
 			}
-			if (fenceChar === currentFenceChar && fenceMatch[1].length >= openFenceLength) {
+			// CommonMark: a closing fence carries nothing but trailing whitespace.
+			// `~~~text` inside a `~~~` block is content, not the end of the block.
+			const closesFence =
+				inFencedCode &&
+				fenceChar === currentFenceChar &&
+				fenceMatch[1].length >= openFenceLength &&
+				line.trim() === fenceMatch[1];
+			if (closesFence) {
 				inFencedCode = false;
 				fenceChar = null;
 				openFenceLength = 0;
@@ -93,7 +128,60 @@ export function countMarkdownTasks(content: string): MarkdownTaskCounts {
 	return { checked, unchecked, total: checked + unchecked };
 }
 
+/**
+ * Untick every checked task (reset-on-completion, Reset Tasks). Fenced code is
+ * left as written, and so are the line endings.
+ */
+export function uncheckAllTasks(content: string): string {
+	// Odd entries are the line breaks, so line `i` of the walk is entry `2 * i`.
+	const parts = content.split(/(\r\n?|\n)/);
+	forEachMarkdownLine(content, (line, index) => {
+		parts[index * 2] = line.replace(CHECKED_TASK_REGEX, '$1[ ]');
+	});
+	return parts.join('');
+}
+
 const UNCHECKED_TASK_PARTS = /^(\s*[-*+]\s*)\[\s*\](\s*)(.+)$/;
+
+/**
+ * The text of every unchecked task, in document order, fenced code skipped:
+ * `- [ ] Publish the changelog` gives `Publish the changelog`. Matches exactly
+ * the lines `countMarkdownTasks()` counts as unchecked.
+ */
+export function listUncheckedTaskTexts(content: string): string[] {
+	const texts: string[] = [];
+	forEachMarkdownLine(content, (line) => {
+		if (CHECKED_TASK_COUNT_REGEX.test(line) || !UNCHECKED_TASK_REGEX.test(line)) return;
+		const text = UNCHECKED_TASK_PARTS.exec(line)?.[3]?.trim();
+		if (text) texts.push(text);
+	});
+	return texts;
+}
+
+const ATX_HEADING = /^ {0,3}(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/;
+
+/**
+ * The document's title as its author wrote it: the first `# Heading`, else the
+ * first heading of any level, fenced code skipped. Markdown inside the heading
+ * is left as written. `undefined` when the document has no heading.
+ */
+export function firstMarkdownHeading(content: string): string | undefined {
+	let first: string | undefined;
+	let topLevel: string | undefined;
+	forEachMarkdownLine(content, (line) => {
+		const match = ATX_HEADING.exec(line);
+		if (!match) return;
+		const text = match[2].trim();
+		if (!text) return;
+		first ??= text;
+		if (match[1].length === 1) {
+			topLevel = text;
+			return false;
+		}
+	});
+	return topLevel ?? first;
+}
+
 // Same markers as CHECKED_TASK_COUNT_REGEX above (x, X, U+2713, U+2714).
 const CHECKED_TASK_PARTS = /^(\s*[-*+]\s*)\[[xX\u2713\u2714]\](\s*)(.*)$/;
 

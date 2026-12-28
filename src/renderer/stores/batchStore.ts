@@ -13,9 +13,11 @@
  */
 
 import { create } from 'zustand';
+import { resolve } from './utils';
 import type { BatchRunState } from '../types';
 import type { AutoRunTreeNode } from '../hooks/batch/useAutoRunHandlers';
 import { batchReducer, type BatchAction } from '../hooks/batch/batchReducer';
+import type { AutoRunDocumentListTruncation } from '../../shared/autoRunDocumentLimit';
 
 // ============================================================================
 // Types
@@ -43,6 +45,11 @@ export interface BatchStoreState {
 	documentTree: AutoRunTreeNode[];
 	isLoadingDocuments: boolean;
 	documentTaskCounts: Map<string, TaskCountEntry>;
+	/**
+	 * Set when the Auto Run folder holds more documents than one listing carries
+	 * (`MAX_AUTO_RUN_DOCUMENTS`), so the panel can say so. Null otherwise.
+	 */
+	documentListTruncation: AutoRunDocumentListTruncation | null;
 
 	// --- Batch run state ---
 	batchRunStates: BatchState;
@@ -61,9 +68,13 @@ export interface BatchStoreActions {
 			| Map<string, TaskCountEntry>
 			| ((prev: Map<string, TaskCountEntry>) => Map<string, TaskCountEntry>)
 	) => void;
-	/** Update task count for a single document */
+	/**
+	 * Update task count for a single document. A document with no tasks has no
+	 * entry, the same as after a full count pass, so `total === 0` removes it.
+	 */
 	updateTaskCount: (filename: string, completed: number, total: number) => void;
-	/** Reset documentList, documentTree, and documentTaskCounts */
+	setDocumentListTruncation: (v: AutoRunDocumentListTruncation | null) => void;
+	/** Reset documentList, documentTree, documentTaskCounts, and documentListTruncation */
 	clearDocumentList: () => void;
 
 	// --- Batch run actions ---
@@ -82,10 +93,6 @@ export type BatchStore = BatchStoreState & BatchStoreActions;
 // ============================================================================
 // Helpers
 // ============================================================================
-
-function resolve<T>(valOrFn: T | ((prev: T) => T), prev: T): T {
-	return typeof valOrFn === 'function' ? (valOrFn as (prev: T) => T)(prev) : valOrFn;
-}
 
 function shallowArrayEqual<T>(a: readonly T[], b: readonly T[]): boolean {
 	if (a === b) return true;
@@ -127,6 +134,44 @@ export function isAutoRunAlreadyStopping(sessionId: string): boolean {
 	return state?.isRunning === true && state.isStopping === true;
 }
 
+/**
+ * True while this agent's Auto Run is paused on an agent error. A HITL gate
+ * pauses through the same state but is a planned stop for the user, not an
+ * error. Read it BEFORE the pause is resolved: ending the run clears the error.
+ */
+export function isAutoRunPausedOnAgentError(sessionId: string): boolean {
+	const state = useBatchStore.getState().batchRunStates[sessionId];
+	return (
+		state?.errorPaused === true && state.error !== undefined && state.error.type !== 'hitl_gate'
+	);
+}
+
+/** Agents whose Auto Run was ended (Stop, Abort, Kill) while paused on an agent error. */
+const runsEndedOnAgentError = new Set<string>();
+
+/**
+ * Call when a run is being ended, BEFORE the pause is cleared (`SET_STOPPING`
+ * and `COMPLETE_BATCH` both drop the error): records that the run ended on an
+ * agent error, so its end still reads as `failed` once the runner finishes the
+ * task in flight. Returns whether it did.
+ */
+export function noteAutoRunEndingOnAgentError(sessionId: string): boolean {
+	const paused = isAutoRunPausedOnAgentError(sessionId);
+	if (paused) runsEndedOnAgentError.add(sessionId);
+	return paused;
+}
+
+/**
+ * Whether the run that is finishing ended on an agent error: it was ended from
+ * the pause (`noteAutoRunEndingOnAgentError()`), or it ran out with the error
+ * still standing. Read once, at the run's end, before `COMPLETE_BATCH`; the
+ * record is dropped with the read.
+ */
+export function takeAutoRunEndedOnAgentError(sessionId: string): boolean {
+	const ended = runsEndedOnAgentError.delete(sessionId);
+	return ended || isAutoRunPausedOnAgentError(sessionId);
+}
+
 /** List of session IDs with active batches */
 export function selectActiveBatchSessionIds(s: BatchStoreState): string[] {
 	return Object.entries(s.batchRunStates)
@@ -144,6 +189,7 @@ export const useBatchStore = create<BatchStore>()((set) => ({
 	documentTree: [],
 	isLoadingDocuments: false,
 	documentTaskCounts: new Map(),
+	documentListTruncation: null,
 	batchRunStates: {},
 	customPrompts: {},
 
@@ -167,6 +213,12 @@ export const useBatchStore = create<BatchStore>()((set) => ({
 	updateTaskCount: (filename, completed, total) =>
 		set((s) => {
 			const existing = s.documentTaskCounts.get(filename);
+			if (total === 0) {
+				if (!existing) return {};
+				const next = new Map(s.documentTaskCounts);
+				next.delete(filename);
+				return { documentTaskCounts: next };
+			}
 			if (existing && existing.completed === completed && existing.total === total) {
 				return {};
 			}
@@ -175,11 +227,20 @@ export const useBatchStore = create<BatchStore>()((set) => ({
 			return { documentTaskCounts: next };
 		}),
 
+	setDocumentListTruncation: (v) =>
+		set((s) => {
+			const prev = s.documentListTruncation;
+			if (prev === v) return {};
+			if (prev && v && prev.totalFound === v.totalFound && prev.shown === v.shown) return {};
+			return { documentListTruncation: v };
+		}),
+
 	clearDocumentList: () =>
 		set({
 			documentList: [],
 			documentTree: [],
 			documentTaskCounts: new Map(),
+			documentListTruncation: null,
 		}),
 
 	// --- Batch run actions ---

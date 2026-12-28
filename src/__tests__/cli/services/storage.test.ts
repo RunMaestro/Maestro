@@ -21,14 +21,20 @@ import type { Group, SessionInfo, HistoryEntry, SshRemoteConfig } from '../../..
 const originalEnv = { ...process.env };
 
 // Mock the fs module
-vi.mock('fs', () => ({
-	readFileSync: vi.fn(),
-	writeFileSync: vi.fn(),
-	appendFileSync: vi.fn(),
-	existsSync: vi.fn(),
-	readdirSync: vi.fn(),
-	mkdirSync: vi.fn(),
-}));
+vi.mock('fs', async () => (await import('../../helpers/mockFs')).createMockFsSync());
+
+// Over the mocked `fs` a lock and a rename say nothing; storage-concurrency.test.ts runs them for real.
+vi.mock('../../../shared/crossProcessLock', async () => {
+	const { mkdirSync, writeFileSync } = await import('fs');
+	const { dirname } = await import('path');
+	return {
+		withFileLockSync: (_path: string, fn: () => unknown) => fn(),
+		atomicWriteFileSync: (file: string, contents: string) => {
+			mkdirSync(dirname(file), { recursive: true });
+			writeFileSync(file, contents, 'utf-8');
+		},
+	};
+});
 
 // Mock the os module
 vi.mock('os', () => ({
@@ -66,6 +72,7 @@ import {
 	writeSshRemotes,
 	writeSettingValueIn,
 	resolveSshRemoteId,
+	clearStorageCache,
 } from '../../../cli/services/storage';
 
 describe('storage service', () => {
@@ -97,6 +104,7 @@ describe('storage service', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
+		clearStorageCache();
 		// Reset environment
 		process.env = { ...originalEnv };
 		// Strip MAESTRO_USER_DATA if set in the test runner's shell - getConfigDir()
@@ -963,6 +971,30 @@ describe('storage service', () => {
 			expect(() => resolveGroupId('nonexistent')).toThrow('Group not found: nonexistent');
 		});
 
+		it('falls back to the group name, case-insensitive and without its emoji', () => {
+			vi.mocked(fs.readFileSync).mockReturnValue(
+				JSON.stringify({
+					groups: [
+						mockGroup({ id: 'g-1', name: 'SANS SEC590' }),
+						mockGroup({ id: 'g-2', name: '🧠 Research' }),
+					],
+				})
+			);
+
+			expect(resolveGroupId('sans sec590')).toBe('g-1');
+			expect(resolveGroupId('research')).toBe('g-2');
+		});
+
+		it('refuses a name two groups share', () => {
+			vi.mocked(fs.readFileSync).mockReturnValue(
+				JSON.stringify({
+					groups: [mockGroup({ id: 'g-1', name: 'Ops' }), mockGroup({ id: 'g-2', name: 'ops' })],
+				})
+			);
+
+			expect(() => resolveGroupId('OPS')).toThrow(/Ambiguous group name 'OPS'/);
+		});
+
 		it('should throw with match list when ambiguous', () => {
 			vi.mocked(fs.readFileSync).mockReturnValue(
 				JSON.stringify({
@@ -1336,7 +1368,6 @@ describe('storage service', () => {
 				},
 				success: true,
 				elapsedTimeMs: 5000,
-				validated: true,
 			};
 			vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ entries: [entry] }));
 
@@ -1371,6 +1402,18 @@ describe('storage service', () => {
 				}
 				return false;
 			});
+		});
+
+		it('reads the per-session files of a host that never ran the desktop (no migration marker)', () => {
+			const file = 'session-123.json';
+			vi.mocked(fs.existsSync).mockImplementation((filepath: fs.PathLike) => {
+				const pathStr = path.normalize(String(filepath));
+				return pathStr.endsWith(`${path.sep}history`) || pathStr.includes(file);
+			});
+			vi.mocked(fs.readFileSync).mockReturnValue(
+				`${JSON.stringify(mockHistoryEntry({ id: 'e1', sessionId: 'session-123' }))}\n`
+			);
+			expect(readHistory(undefined, 'session-123').map((entry) => entry.id)).toEqual(['e1']);
 		});
 
 		describe('readHistory with per-session storage', () => {
@@ -1953,6 +1996,89 @@ describe('storage service', () => {
 			vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ sshRemotes: [] }));
 
 			expect(() => resolveSshRemoteId('nonexistent')).toThrow('SSH remote not found');
+		});
+	});
+
+	describe('stat-validated store cache', () => {
+		it('parses maestro-sessions.json once across repeated reads when stat is unchanged and re-reads on stat change', () => {
+			const enoent = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+			let statSig = { mtimeMs: 1000, size: 120, ino: 42 };
+			vi.mocked(fs.statSync).mockImplementation((filePath) => {
+				if (String(filePath).endsWith('maestro-sessions.json')) {
+					return statSig as fs.Stats;
+				}
+				throw enoent;
+			});
+			let version = 1;
+			vi.mocked(fs.readFileSync).mockImplementation((filePath) => {
+				if (String(filePath).endsWith('maestro-sessions.json')) {
+					return JSON.stringify({
+						activeSessionId: `session-${version}`,
+						sessions: [mockSession({ id: `session-${version}`, name: `Session ${version}` })],
+					});
+				}
+				throw enoent;
+			});
+
+			expect(readSessions()[0].id).toBe('session-1');
+			expect(readSessions()[0].id).toBe('session-1');
+
+			const sessionReads = vi
+				.mocked(fs.readFileSync)
+				.mock.calls.filter(([p]) => String(p).endsWith('maestro-sessions.json'));
+			expect(sessionReads).toHaveLength(1);
+
+			// Mutating the returned array must not corrupt the cached list
+			const list = readSessions();
+			list.push(mockSession({ id: 'mutated' }));
+			expect(readSessions()).toHaveLength(1);
+
+			// Updating stat mtime invalidates the cache
+			version = 2;
+			statSig = { mtimeMs: 2000, size: 120, ino: 42 };
+			expect(readSessions()[0].id).toBe('session-2');
+		});
+
+		it('invalidates cached settings on writeSettingValue and isolates caller mutations', () => {
+			const enoent = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+			const statSig = { mtimeMs: 5000, size: 80, ino: 99 };
+			vi.mocked(fs.statSync).mockImplementation((filePath) => {
+				if (String(filePath).endsWith('maestro-settings.json')) {
+					return statSig as fs.Stats;
+				}
+				throw enoent;
+			});
+			let storedJson = JSON.stringify({ activeThemeId: 'dracula', encoreFeatures: { a: true } });
+			vi.mocked(fs.readFileSync).mockImplementation((filePath) => {
+				if (String(filePath).endsWith('maestro-settings.json')) {
+					return storedJson;
+				}
+				throw enoent;
+			});
+			vi.mocked(fs.writeFileSync).mockImplementation((filePath, content) => {
+				if (String(filePath).endsWith('maestro-settings.json')) {
+					storedJson = String(content);
+				}
+			});
+
+			const first = readSettings();
+			expect(first.activeThemeId).toBe('dracula');
+			// Mutate returned object + nested container
+			first.activeThemeId = 'corrupted';
+			(first.encoreFeatures as Record<string, unknown>).a = false;
+
+			// Cached read still sees original values and does not re-read disk
+			const second = readSettings();
+			expect(second.activeThemeId).toBe('dracula');
+			expect((second.encoreFeatures as Record<string, unknown>).a).toBe(true);
+			const settingsReadsBeforeWrite = vi
+				.mocked(fs.readFileSync)
+				.mock.calls.filter(([p]) => String(p).endsWith('maestro-settings.json'));
+			expect(settingsReadsBeforeWrite).toHaveLength(1);
+
+			// Writing invalidates cache so next read observes the written value
+			writeSettingValue('activeThemeId', 'nord');
+			expect(readSettings().activeThemeId).toBe('nord');
 		});
 	});
 });

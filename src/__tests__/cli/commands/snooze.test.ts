@@ -12,7 +12,8 @@
  *    omitted `--note` must not appear on the wire at all.
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 
 vi.mock('../../../cli/services/maestro-client', () => ({
 	withMaestroClient: vi.fn(),
@@ -102,27 +103,15 @@ function snoozeMessages(): Array<Record<string, unknown>> {
 }
 
 describe('maestro-cli snooze', () => {
-	let exitSpy: MockInstance;
-
-	beforeEach(() => {
-		vi.clearAllMocks();
+	const spies = useCliProcessSpies({ exitBehavior: 'process.exit' }, () => {
 		sent = [];
-		vi.spyOn(console, 'log').mockImplementation(() => {});
-		vi.spyOn(console, 'error').mockImplementation(() => {});
-		// The real `process.exit` never returns, and `failCommand` is typed
-		// `never` on that promise. A spy that returns undefined lets execution
-		// fall through into code the command would never have reached, so the
-		// stand-in throws to reproduce the same control flow.
-		exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('process.exit');
-		});
 		stubDesktop();
 	});
 
 	/** Run a command that is expected to bail out, swallowing the fake exit. */
 	async function expectExit(run: Promise<void>): Promise<void> {
 		await expect(run).rejects.toThrow('process.exit');
-		expect(exitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	}
 
 	describe('snooze tab', () => {

@@ -7,6 +7,7 @@ import { recordJourney } from '../../services/userJourney';
 import { countLineChanges } from '../../../shared/lineChanges';
 import { getBasename } from '../../../shared/formatters';
 import { draftWrittenElsewhere } from '../tabs/internal/filePreviewTabHelpers';
+import { getSessionSshRemoteId } from '../../utils/sessionHelpers';
 
 /** How a save names a file in its refusal: the folder is noise, an untitled tab has no name. */
 const fileLabel = (path: string): string => (path ? `"${getBasename(path)}"` : 'an untitled file');
@@ -71,20 +72,8 @@ export function useFilePreviewHandlers({
 		[activeFileTabId, onFileTabEditModeChange]
 	);
 
-	// Memoize sshRemoteId to prevent object recreation - defined early so save handler can use it
-	const filePreviewSshRemoteId = useMemo(
-		() =>
-			activeSession?.sshRemoteId ||
-			(activeSession?.sessionSshRemoteConfig?.enabled
-				? activeSession.sessionSshRemoteConfig.remoteId
-				: undefined) ||
-			undefined,
-		[
-			activeSession?.sshRemoteId,
-			activeSession?.sessionSshRemoteConfig?.enabled,
-			activeSession?.sessionSshRemoteConfig?.remoteId,
-		]
-	);
+	// Defined early so the save handler can use it
+	const filePreviewSshRemoteId = getSessionSshRemoteId(activeSession);
 
 	const handleFilePreviewSave = useCallback(
 		async (path: string, content: string): Promise<boolean> => {
@@ -100,7 +89,15 @@ export function useFilePreviewHandlers({
 			// Unsaved edits are typed for ONE file. If the tab shows another by now
 			// (Back, then Cmd+S, once wrote the draft over the file just opened),
 			// refuse before any dialog or write: the caller's catch raises the toast.
-			const draftFile = draftWrittenElsewhere(readStoreTab(), path);
+			const currentStoreTab = readStoreTab();
+			if (
+				currentStoreTab &&
+				(currentStoreTab.loadError ||
+					(currentStoreTab.contentEvicted === true && currentStoreTab.editContent === undefined))
+			) {
+				throw new Error('Cannot save while file content has not been loaded from disk.');
+			}
+			const draftFile = draftWrittenElsewhere(currentStoreTab, path);
 			if (draftFile !== undefined) {
 				throw new Error(
 					`These edits were made in ${fileLabel(draftFile)}, not in ${fileLabel(path)}. Nothing was saved.`

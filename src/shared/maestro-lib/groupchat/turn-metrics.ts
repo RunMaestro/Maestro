@@ -11,7 +11,7 @@
  *
  * The lifecycle is one turn wide:
  *
- *   the spawn choke point  -> begin(sessionId)
+ *   the spawn choke point  -> begin(sessionId, agent)
  *   process 'usage' event  -> recordUsage(sessionId, usage)
  *   history entry written  -> finish(groupChatId, participantName)
  *
@@ -32,6 +32,7 @@
 import type { SleepAwareSpan } from '../../sleepTracking';
 import { recordTurnUsage, drainTurnUsage, type TurnUsage } from '../../turnUsageLedger';
 import type { UsageStats } from '../../types';
+import { resolveSessionRangeUsage, type AgentModelRef } from '../../usageStats';
 import { parseModeratorSessionId, parseParticipantSessionId } from './session-ids';
 import type { GroupChatTurnOwner } from './session-ids';
 
@@ -46,6 +47,8 @@ export interface GroupChatTurnMeasurement {
 	elapsedTimeMs?: number;
 	tokenCount?: number;
 	cost?: number;
+	/** True when `cost` is a rate-table estimate because the provider reported none. */
+	costEstimated?: boolean;
 }
 
 /**
@@ -61,7 +64,25 @@ export interface GroupChatTurnSpans {
 
 interface InFlightTurn {
 	sessionId: string;
+	/** Who runs the turn. Decides its pricing and how its token counts are read. */
+	agent?: AgentModelRef;
 	span: SleepAwareSpan;
+	/**
+	 * Spend of earlier turns this one replaced before any history entry claimed
+	 * it: a reply with no text, a routing retry, a recovery. Already priced, since
+	 * the replaced turn may have run on another provider or model.
+	 */
+	carried?: TurnSpend;
+}
+
+/** Priced tokens and dollars of one turn, plus those of the turns it replaced. */
+interface TurnSpend {
+	tokens: number;
+	costUsd: number;
+	/** Part of `costUsd` is a rate-table estimate. */
+	estimated: boolean;
+	/** A charge in here has no known amount, so `costUsd` is only a partial sum. */
+	costUnknown: boolean;
 }
 
 /**
@@ -77,10 +98,46 @@ function turnKey(groupChatId: string, participantName: string): string {
 	return `${groupChatId}::${participantName}`;
 }
 
-function tokensOf(usage: TurnUsage): number {
-	// Cache reads count: they are real tokens the provider processed and priced,
-	// just cheaply. Matches `totalTokens` in statsGroupRollup.
-	return usage.inputTokens + usage.outputTokens + usage.cacheReadTokens + usage.cacheCreationTokens;
+/**
+ * Tokens and cost of a finished turn, read the way the Usage Dashboard reads
+ * them. Codex and Antigravity report tokens but no cost, so theirs comes from
+ * the rate table; Codex also counts cache reads inside input, which a plain sum
+ * of the buckets would count twice.
+ *
+ * A charge the ledger marks unknown leaves the cost blank: the sum it holds is
+ * partial, and the provider said it has no figure, so none is estimated. A turn
+ * whose agent is unknown keeps its reported cost only, because there is no
+ * provider to price it for.
+ */
+function priceTurn(usage: TurnUsage, agent: AgentModelRef | undefined) {
+	return resolveSessionRangeUsage(
+		{
+			...usage,
+			costUsd: usage.costUnknown ? null : usage.costUsd,
+			pricedQueries: 1,
+			agentType: agent?.toolType ?? undefined,
+		},
+		agent,
+		{ estimate: !!agent && !usage.costUnknown }
+	);
+}
+
+/**
+ * Take a turn's spend off the ledger, with whatever it carried from turns it
+ * replaced. Undefined when none of them reported any usage.
+ */
+function drainTurnSpend(turn: InFlightTurn): TurnSpend | undefined {
+	const { carried } = turn;
+	const usage = drainTurnUsage(turn.sessionId);
+	if (!usage) return carried;
+
+	const { totalTokens, costUsd, estimated } = priceTurn(usage, turn.agent);
+	return {
+		tokens: (carried?.tokens ?? 0) + totalTokens,
+		costUsd: (carried?.costUsd ?? 0) + costUsd,
+		estimated: !!carried?.estimated || estimated,
+		costUnknown: !!carried?.costUnknown || !!usage.costUnknown,
+	};
 }
 
 /**
@@ -101,26 +158,47 @@ export function resolveGroupChatTurnKey(sessionId: string): GroupChatTurnOwner |
 	return null;
 }
 
-export function createGroupChatTurnMetrics(options: { spans: GroupChatTurnSpans }) {
-	const { spans } = options;
+export function createGroupChatTurnMetrics(options: {
+	spans: GroupChatTurnSpans;
+	/**
+	 * Called once per round of a chat: a moderator turn that is not a respawn.
+	 * A respawn retries the same round, so it does not call this again. The
+	 * desktop counts rounds here for the leaderboard's delegation stats.
+	 */
+	onRoundStart?: () => void;
+}) {
+	const { spans, onRoundStart } = options;
 	/** turnKey -> the turn currently running for that participant. */
 	const inFlight = new Map<string, InFlightTurn>();
+
+	/** The turn `sessionId` is running, or null when it is not the one in flight. */
+	function findTurn(sessionId: string): InFlightTurn | null {
+		const key = resolveGroupChatTurnKey(sessionId);
+		if (!key) return null;
+		const turn = inFlight.get(turnKey(key.groupChatId, key.participantName));
+		return turn?.sessionId === sessionId ? turn : null;
+	}
 
 	return {
 		/**
 		 * Start measuring a turn. Called from the single spawn choke point, so every
 		 * turn shape (moderator, participant, synthesis, recovery) is covered without
-		 * each site remembering to opt in.
+		 * each site remembering to opt in. `agent` is the provider and model the turn
+		 * runs; without it the turn keeps only a cost its provider reports.
 		 */
-		begin(sessionId: string): void {
+		begin(sessionId: string, agent?: AgentModelRef): void {
 			const key = resolveGroupChatTurnKey(sessionId);
 			if (!key) return;
 
-			// A respawn (recovery) replaces the turn in flight for that participant -
-			// the abandoned one can no longer produce a history entry to claim it.
+			// A respawn (recovery) replaces the turn in flight for that participant. The
+			// abandoned one can no longer produce a history entry to claim its spend, so
+			// the new turn takes it over: the money is gone whether or not a reply came.
 			const mapKey = turnKey(key.groupChatId, key.participantName);
 			const previous = inFlight.get(mapKey);
-			if (previous) drainTurnUsage(previous.sessionId);
+			const carried = previous && drainTurnSpend(previous);
+			if (!previous && key.participantName === GROUP_CHAT_MODERATOR_NAME) {
+				onRoundStart?.();
+			}
 
 			if (inFlight.size >= MAX_TRACKED_TURNS) {
 				const oldest = inFlight.keys().next();
@@ -131,7 +209,12 @@ export function createGroupChatTurnMetrics(options: { spans: GroupChatTurnSpans 
 				}
 			}
 
-			inFlight.set(mapKey, { sessionId, span: spans.begin() });
+			inFlight.set(mapKey, { sessionId, agent, span: spans.begin(), carried });
+		},
+
+		/** Provider running this session's turn, for reading its usage events. */
+		agentTypeOf(sessionId: string): string | undefined {
+			return findTurn(sessionId)?.agent?.toolType ?? undefined;
 		},
 
 		/**
@@ -142,11 +225,7 @@ export function createGroupChatTurnMetrics(options: { spans: GroupChatTurnSpans 
 		 * process cannot resurrect it.
 		 */
 		recordUsage(sessionId: string, usage: UsageStats): void {
-			const key = resolveGroupChatTurnKey(sessionId);
-			if (!key) return;
-
-			const turn = inFlight.get(turnKey(key.groupChatId, key.participantName));
-			if (!turn || turn.sessionId !== sessionId) return;
+			if (!findTurn(sessionId)) return;
 
 			recordTurnUsage(sessionId, usage);
 		},
@@ -156,6 +235,7 @@ export function createGroupChatTurnMetrics(options: { spans: GroupChatTurnSpans 
 		 *
 		 * Fields are omitted rather than zeroed when nothing was measured: a turn that
 		 * reported no usage is UNKNOWN, and a zero would make it look free forever.
+		 * One unknown charge, its own or a carried one, leaves the whole cost blank.
 		 * Returns an empty object when there is no turn in flight, so a caller can
 		 * spread it unconditionally.
 		 */
@@ -167,11 +247,13 @@ export function createGroupChatTurnMetrics(options: { spans: GroupChatTurnSpans 
 
 			const measurement: GroupChatTurnMeasurement = { elapsedTimeMs: spans.elapsedMs(turn.span) };
 
-			const usage = drainTurnUsage(turn.sessionId);
-			if (usage) {
-				const tokens = tokensOf(usage);
-				if (tokens > 0) measurement.tokenCount = tokens;
-				if (usage.costUsd > 0) measurement.cost = usage.costUsd;
+			const spend = drainTurnSpend(turn);
+			if (spend) {
+				if (spend.tokens > 0) measurement.tokenCount = spend.tokens;
+				if (!spend.costUnknown) {
+					if (spend.costUsd > 0) measurement.cost = spend.costUsd;
+					if (spend.estimated) measurement.costEstimated = true;
+				}
 			}
 
 			return measurement;

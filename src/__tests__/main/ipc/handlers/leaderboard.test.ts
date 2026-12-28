@@ -4,22 +4,37 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 
 // Mock electron
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
-// Mock logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		debug: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
+// Mock the stats reads the submit handler takes its delegation split and
+// conductor activity from
+const mockGetDelegationTotals = vi.fn();
+const mockGetAgentActivityWeeks = vi.fn();
+const mockGetDelegationByDay = vi.fn();
+vi.mock('../../../../main/stats/usage-dashboard-reads', () => ({
+	getDelegationTotals: (...args: unknown[]) => mockGetDelegationTotals(...args),
+	getAgentActivityWeeks: (...args: unknown[]) => mockGetAgentActivityWeeks(...args),
+	getDelegationByDay: (...args: unknown[]) => mockGetDelegationByDay(...args),
+}));
+const mockStatsDb = {
+	getTokenTotalsByAgentType: vi.fn(),
+	getActivityCounts: vi.fn(),
+};
+vi.mock('../../../../main/stats/singleton', () => ({
+	getStatsDB: () => mockStatsDb,
+}));
+const mockReadTokenHourPeaks = vi.fn();
+vi.mock('../../../../main/stats/token-hour-peaks', () => ({
+	readTokenHourPeaks: (...args: unknown[]) => mockReadTokenHourPeaks(...args),
+}));
+const mockReadTranscriptTokenTotals = vi.fn();
+vi.mock('../../../../main/stats/transcript-token-totals', () => ({
+	readTranscriptTokenTotals: (...args: unknown[]) => mockReadTranscriptTokenTotals(...args),
 }));
 
 // Mock global fetch
@@ -38,16 +53,12 @@ describe('Leaderboard IPC Handlers', () => {
 		set: vi.fn(),
 	};
 
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		handlers = new Map();
-
-		// Capture registered handlers
-		vi.mocked(ipcMain.handle).mockImplementation((channel: string, handler: Function) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		registerLeaderboardHandlers({
 			app: mockApp as any,
@@ -68,6 +79,7 @@ describe('Leaderboard IPC Handlers', () => {
 			expect(handlers.has('leaderboard:get')).toBe(true);
 			expect(handlers.has('leaderboard:getLongestRuns')).toBe(true);
 			expect(handlers.has('leaderboard:sync')).toBe(true);
+			expect(handlers.has('leaderboard:getStanding')).toBe(true);
 		});
 	});
 
@@ -192,6 +204,356 @@ describe('Leaderboard IPC Handlers', () => {
 			const fetchCall = mockFetch.mock.calls[0];
 			const body = JSON.parse(fetchCall[1].body);
 			expect(body.installId).toBe('auto-injected-id');
+		});
+
+		it('never sends a cost, so the lifetime cost adjustment stays off the leaderboard', async () => {
+			mockSettingsStore.get.mockImplementation((key: string) =>
+				key === 'lifetimeCostAdjustmentUsd' ? 50_000 : undefined
+			);
+			mockFetch.mockResolvedValue({
+				ok: true,
+				json: () => Promise.resolve({ success: true, message: 'OK' }),
+			});
+
+			const handler = handlers.get('leaderboard:submit')!;
+			await handler({}, mockSubmitData);
+
+			const body = String(mockFetch.mock.calls[0][1].body);
+			expect(body).not.toMatch(/cost/i);
+			expect(body).not.toContain('50000');
+		});
+
+		describe('delegation time', () => {
+			const delegationTotals = {
+				interactive: { count: 10, durationMs: 300_000 },
+				autoRun: { count: 2, durationMs: 600_000 },
+				cue: { count: 4, durationMs: 20_000 },
+			};
+
+			afterEach(() => {
+				// clearAllMocks keeps implementations; do not leak these into later suites.
+				mockGetDelegationTotals.mockReset();
+				mockSettingsStore.get.mockReset();
+			});
+
+			const submitAndReadBody = async (data: Record<string, unknown> = mockSubmitData) => {
+				mockFetch.mockResolvedValue({
+					ok: true,
+					json: () => Promise.resolve({ success: true, message: 'OK' }),
+				});
+				const handler = handlers.get('leaderboard:submit')!;
+				const result = await handler({}, data);
+				return { result, body: JSON.parse(mockFetch.mock.calls[0][1].body) };
+			};
+
+			it('sends lifetime interactive and delegated time with the lifetime Cue accumulator', async () => {
+				mockGetDelegationTotals.mockReturnValue(delegationTotals);
+				mockSettingsStore.get.mockImplementation((key: string) =>
+					key === 'autoRunStats' ? { cueTimeMs: 100_000 } : 'install-1'
+				);
+
+				const { body } = await submitAndReadBody();
+
+				expect(mockGetDelegationTotals).toHaveBeenCalledWith('all');
+				expect(body.interactiveTimeMs).toBe(300_000);
+				expect(body.delegatedTimeMs).toBe(700_000);
+				expect(body.installId).toBe('install-1');
+			});
+
+			it('omits both fields when nothing is tracked', async () => {
+				mockGetDelegationTotals.mockReturnValue({
+					interactive: { count: 0, durationMs: 0 },
+					autoRun: { count: 0, durationMs: 0 },
+					cue: { count: 0, durationMs: 0 },
+				});
+
+				const { body } = await submitAndReadBody();
+
+				expect(body).not.toHaveProperty('interactiveTimeMs');
+				expect(body).not.toHaveProperty('delegatedTimeMs');
+			});
+
+			it('still submits, without the fields, when the stats read throws', async () => {
+				mockGetDelegationTotals.mockImplementation(() => {
+					throw new Error('stats DB not initialized');
+				});
+
+				const { result, body } = await submitAndReadBody();
+
+				expect(result.success).toBe(true);
+				expect(body).not.toHaveProperty('interactiveTimeMs');
+				expect(body).not.toHaveProperty('delegatedTimeMs');
+				expect(body.email).toBe('test@example.com');
+			});
+
+			it('never forwards a caller value without its partner', async () => {
+				mockGetDelegationTotals.mockImplementation(() => {
+					throw new Error('stats DB not initialized');
+				});
+
+				const { body } = await submitAndReadBody({ ...mockSubmitData, interactiveTimeMs: 5 });
+
+				expect(body).not.toHaveProperty('interactiveTimeMs');
+				expect(body).not.toHaveProperty('delegatedTimeMs');
+			});
+		});
+
+		describe('conductor activity', () => {
+			const tokenRows = [
+				{
+					agentType: 'claude-code',
+					inputTokens: 1_000,
+					outputTokens: 500,
+					cacheReadTokens: 20_000,
+					cacheCreationTokens: 3_000,
+					costUsd: 1.25,
+					pricedTurns: 12,
+				},
+				{
+					agentType: 'codex',
+					inputTokens: 400,
+					outputTokens: 100,
+					cacheReadTokens: 0,
+					cacheCreationTokens: 0,
+					costUsd: 0.05,
+					pricedTurns: 3,
+				},
+			];
+			const weeks = [
+				{ week: '2026-W50', busyMs: 3_600_000, agentBusyMs: 7_200_000, peakConcurrentAgents: 3 },
+				{ week: '2026-W51', busyMs: 1_800_000, agentBusyMs: 1_800_000, peakConcurrentAgents: 1 },
+			];
+			const counts = { consults: 4, dispatches: 2, groupChatRounds: 7, cueRuns: 31 };
+			const delegationDay = {
+				date: '2026-12-16',
+				interactive: { count: 9, durationMs: 9_000 },
+				autoRun: { count: 2, durationMs: 50_000 },
+				cue: { count: 3, durationMs: 10_000 },
+			};
+
+			afterEach(() => {
+				mockStatsDb.getTokenTotalsByAgentType.mockReset();
+				mockStatsDb.getActivityCounts.mockReset();
+				mockGetAgentActivityWeeks.mockReset();
+				mockReadTokenHourPeaks.mockReset();
+				mockReadTranscriptTokenTotals.mockReset();
+				mockGetDelegationByDay.mockReset();
+				mockSettingsStore.get.mockReset();
+			});
+
+			const submitAndReadBody = async (data: Record<string, unknown> = mockSubmitData) => {
+				mockFetch.mockResolvedValue({
+					ok: true,
+					json: () => Promise.resolve({ success: true, message: 'OK' }),
+				});
+				const handler = handlers.get('leaderboard:submit')!;
+				const result = await handler({}, data);
+				return { result, body: JSON.parse(mockFetch.mock.calls[0][1].body) };
+			};
+
+			it('sends lifetime tokens, the last eight ISO weeks and the delegation counts', async () => {
+				mockStatsDb.getTokenTotalsByAgentType.mockReturnValue(tokenRows);
+				mockReadTranscriptTokenTotals.mockReturnValue(tokenRows);
+				mockGetAgentActivityWeeks.mockReturnValue(weeks);
+				mockStatsDb.getActivityCounts.mockReturnValue(counts);
+
+				const { body } = await submitAndReadBody();
+
+				expect(body.tokenUsage).toEqual({
+					accountingVersion: 3,
+					inputTokens: 1_400,
+					outputTokens: 600,
+					cacheReadTokens: 20_000,
+					cacheCreationTokens: 3_000,
+					costUsd: 1.3,
+					pricedTurns: 15,
+					byProvider: [
+						{
+							agentType: 'claude-code',
+							inputTokens: 1_000,
+							outputTokens: 500,
+							cacheReadTokens: 20_000,
+							cacheCreationTokens: 3_000,
+							costUsd: 1.25,
+						},
+						{
+							agentType: 'codex',
+							inputTokens: 400,
+							outputTokens: 100,
+							cacheReadTokens: 0,
+							cacheCreationTokens: 0,
+							costUsd: 0.05,
+						},
+					],
+				});
+				expect(mockGetAgentActivityWeeks).toHaveBeenCalledWith(8, expect.any(Number));
+				expect(body.activityWeeks).toEqual(weeks);
+				expect(body.delegationCounts).toEqual(counts);
+			});
+
+			it('sends no tokens before the first transcript count, and the rest still goes', async () => {
+				mockStatsDb.getTokenTotalsByAgentType.mockReturnValue(tokenRows);
+				mockReadTranscriptTokenTotals.mockReturnValue(null);
+				mockStatsDb.getActivityCounts.mockReturnValue(counts);
+
+				const { body } = await submitAndReadBody();
+
+				expect(body).not.toHaveProperty('tokenUsage');
+				expect(body.delegationCounts).toEqual(counts);
+			});
+
+			it('sends the all-time peaks from the stats DB and the stored high-water marks', async () => {
+				mockReadTokenHourPeaks.mockReturnValue({
+					maxOutputTokensPerHour: 400,
+					maxTokensPerHour: 2_500,
+				});
+				mockGetDelegationByDay.mockReturnValue([delegationDay]);
+				mockSettingsStore.get.mockImplementation((key: string) =>
+					key === 'usageStats' ? { maxSimultaneousAutoRuns: 4, maxQueueDepth: 12 } : undefined
+				);
+
+				const { body } = await submitAndReadBody();
+
+				expect(mockGetDelegationByDay).toHaveBeenCalledWith('all');
+				expect(body.peaks).toEqual({
+					maxOutputTokensPerHour: 400,
+					maxTokensPerHour: 2_500,
+					maxDelegatedMsPerDay: 60_000,
+					maxDelegationsPerDay: 5,
+					maxAgents: 0,
+					maxDefinedAgents: 0,
+					maxSimultaneousAutoRuns: 4,
+					maxSimultaneousQueries: 0,
+					maxQueueDepth: 12,
+				});
+			});
+
+			it('omits a group that holds nothing and keeps the rest', async () => {
+				mockStatsDb.getTokenTotalsByAgentType.mockReturnValue([]);
+				mockReadTranscriptTokenTotals.mockReturnValue([]);
+				mockGetAgentActivityWeeks.mockReturnValue([]);
+				mockStatsDb.getActivityCounts.mockReturnValue(counts);
+				mockReadTokenHourPeaks.mockReturnValue({ maxOutputTokensPerHour: 0, maxTokensPerHour: 0 });
+				mockGetDelegationByDay.mockReturnValue([]);
+
+				const { body } = await submitAndReadBody();
+
+				expect(body).not.toHaveProperty('peaks');
+				expect(body).not.toHaveProperty('tokenUsage');
+				expect(body).not.toHaveProperty('activityWeeks');
+				expect(body.delegationCounts).toEqual(counts);
+			});
+
+			it('sends activity weeks in the shape the site accepts', async () => {
+				const WEEK = 7 * 24 * 60 * 60 * 1000;
+				const HOUR = 60 * 60 * 1000;
+				mockStatsDb.getTokenTotalsByAgentType.mockReturnValue([]);
+				mockStatsDb.getActivityCounts.mockReturnValue(counts);
+				mockGetAgentActivityWeeks.mockReturnValue([
+					// The autumn DST week runs 169 h; the site caps a week at 168 h.
+					{
+						week: '2026-W44',
+						busyMs: WEEK + HOUR,
+						agentBusyMs: WEEK + HOUR,
+						peakConcurrentAgents: 1,
+					},
+					{ week: '2026-W45', busyMs: 0.4, agentBusyMs: 0.4, peakConcurrentAgents: 1 },
+				]);
+
+				const { body } = await submitAndReadBody();
+
+				expect(body.activityWeeks).toEqual([
+					{ week: '2026-W44', busyMs: WEEK, agentBusyMs: WEEK, peakConcurrentAgents: 1 },
+				]);
+			});
+
+			it('still submits when every activity read throws', async () => {
+				const fail = () => {
+					throw new Error('stats DB not initialized');
+				};
+				mockStatsDb.getTokenTotalsByAgentType.mockImplementation(fail);
+				mockReadTranscriptTokenTotals.mockImplementation(fail);
+				mockGetAgentActivityWeeks.mockImplementation(fail);
+				mockStatsDb.getActivityCounts.mockImplementation(fail);
+				mockReadTokenHourPeaks.mockImplementation(fail);
+				mockGetDelegationByDay.mockImplementation(fail);
+
+				const { result, body } = await submitAndReadBody();
+
+				expect(result.success).toBe(true);
+				expect(body).not.toHaveProperty('tokenUsage');
+				expect(body).not.toHaveProperty('activityWeeks');
+				expect(body).not.toHaveProperty('delegationCounts');
+				expect(body).not.toHaveProperty('peaks');
+				expect(body.email).toBe('test@example.com');
+			});
+
+			it('never forwards caller-supplied activity', async () => {
+				mockStatsDb.getTokenTotalsByAgentType.mockReturnValue([]);
+				mockGetAgentActivityWeeks.mockReturnValue([]);
+				mockStatsDb.getActivityCounts.mockImplementation(() => {
+					throw new Error('stats DB not initialized');
+				});
+
+				const { body } = await submitAndReadBody({
+					...mockSubmitData,
+					tokenUsage: { inputTokens: 1 },
+					activityWeeks: [{ week: '2026-W01', busyMs: 1 }],
+					delegationCounts: { consults: 999 },
+					peaks: { maxTokensPerHour: 999 },
+				});
+
+				expect(body).not.toHaveProperty('tokenUsage');
+				expect(body).not.toHaveProperty('activityWeeks');
+				expect(body).not.toHaveProperty('delegationCounts');
+				expect(body).not.toHaveProperty('peaks');
+			});
+
+			it('reads the per-day delegation peaks once for an hour of submissions', async () => {
+				vi.useFakeTimers({ toFake: ['Date'] });
+				try {
+					mockReadTokenHourPeaks.mockReturnValue({
+						maxOutputTokensPerHour: 1,
+						maxTokensPerHour: 2,
+					});
+					mockGetDelegationByDay.mockReturnValue([delegationDay]);
+
+					await submitAndReadBody();
+					mockReadTokenHourPeaks.mockReturnValue({
+						maxOutputTokensPerHour: 3,
+						maxTokensPerHour: 4,
+					});
+					await submitAndReadBody();
+					expect(mockGetDelegationByDay).toHaveBeenCalledTimes(1);
+					// Only the day peaks are held; the other peaks stay current.
+					expect(JSON.parse(mockFetch.mock.calls[1][1].body).peaks).toMatchObject({
+						maxTokensPerHour: 4,
+						maxDelegatedMsPerDay: 60_000,
+						maxDelegationsPerDay: 5,
+					});
+
+					vi.setSystemTime(Date.now() + 61 * 60_000);
+					await submitAndReadBody();
+					expect(mockGetDelegationByDay).toHaveBeenCalledTimes(2);
+				} finally {
+					vi.useRealTimers();
+				}
+			});
+
+			it('reads the per-day delegation peaks again after a failed read', async () => {
+				mockReadTokenHourPeaks.mockReturnValue({ maxOutputTokensPerHour: 1, maxTokensPerHour: 2 });
+				mockGetDelegationByDay.mockImplementationOnce(() => {
+					throw new Error('stats DB not initialized');
+				});
+				mockGetDelegationByDay.mockReturnValue([delegationDay]);
+
+				const { result, body } = await submitAndReadBody();
+				expect(result.success).toBe(true);
+				expect(body).not.toHaveProperty('peaks');
+
+				await submitAndReadBody();
+				expect(JSON.parse(mockFetch.mock.calls[1][1].body).peaks.maxDelegationsPerDay).toBe(5);
+			});
 		});
 	});
 
@@ -621,6 +983,23 @@ describe('Leaderboard IPC Handlers', () => {
 
 			expect(result.success).toBe(false);
 			expect(result.error).toBe('Request timed out');
+		});
+	});
+
+	describe('leaderboard:getStanding', () => {
+		it('reads the stored registration and sends nothing until it is finished', async () => {
+			mockSettingsStore.get.mockReturnValueOnce({
+				email: 'test@example.com',
+				authToken: 'token',
+				emailConfirmed: false,
+			});
+
+			const handler = handlers.get('leaderboard:getStanding')!;
+			const result = await handler({});
+
+			expect(mockSettingsStore.get).toHaveBeenCalledWith('leaderboardRegistration');
+			expect(result).toMatchObject({ success: false, reason: 'not-registered' });
+			expect(mockFetch).not.toHaveBeenCalled();
 		});
 	});
 });

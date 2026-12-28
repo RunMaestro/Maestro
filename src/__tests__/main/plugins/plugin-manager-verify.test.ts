@@ -19,9 +19,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as zlib from 'zlib';
 
-vi.mock('electron', () => ({
-	app: { getPath: () => os.tmpdir() },
-}));
+vi.mock('electron', async () => (await import('../../helpers/mockElectron')).createMockElectron());
 
 import {
 	PluginManager,

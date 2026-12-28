@@ -4,9 +4,8 @@
 // already there, which is what you want to drive a shell the user is watching:
 // run a command in it, or Ctrl-C the dev server it is running.
 
-import { withMaestroClient, resolveSessionId } from '../services/maestro-client';
-import { resolveAgentId } from '../services/storage';
-import { exitIfMaestroNotRunning } from '../services/session-command';
+import { resolveTargetSessionId } from '../services/maestro-client';
+import { failPlain, runDesktopCommand } from '../services/session-command';
 
 interface SendTerminalOptions {
 	agent?: string;
@@ -44,22 +43,22 @@ export async function sendTerminal(
 	const hasControl = typeof options.control === 'string' && options.control.trim() !== '';
 
 	if (hasCommand === hasControl) {
-		const error = hasCommand
-			? 'Pass either a command or --control, not both'
-			: 'Nothing to send: pass a command, or --control <letter>';
-		if (options.json) console.log(JSON.stringify({ success: false, error }));
-		else console.error(`Error: ${error}`);
-		process.exit(1);
+		failPlain(
+			hasCommand
+				? 'Pass either a command or --control, not both'
+				: 'Nothing to send: pass a command, or --control <letter>',
+			options.json
+		);
 	}
 
 	let data: string;
 	if (hasControl) {
 		const char = controlCharFor(options.control as string);
 		if (!char) {
-			const error = `Invalid --control value: ${options.control} (expected a single letter, e.g. C for Ctrl-C)`;
-			if (options.json) console.log(JSON.stringify({ success: false, error }));
-			else console.error(`Error: ${error}`);
-			process.exit(1);
+			failPlain(
+				`Invalid --control value: ${options.control} (expected a single letter, e.g. C for Ctrl-C)`,
+				options.json
+			);
 		}
 		data = char;
 	} else {
@@ -69,27 +68,14 @@ export async function sendTerminal(
 		data = options.enter === false ? (command as string) : `${command as string}\n`;
 	}
 
-	let sessionId: string;
-	if (options.agent) {
-		try {
-			sessionId = resolveAgentId(options.agent);
-		} catch (error) {
-			console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
-			process.exit(1);
-		}
-	} else {
-		sessionId = resolveSessionId({});
-	}
+	const sessionId = resolveTargetSessionId(options.agent);
 
-	try {
-		const result = await withMaestroClient(async (client) => {
-			return client.sendCommand<WriteResult>(
-				{ type: 'write_terminal_tab', sessionId, tabRef: options.tab, data },
-				'write_terminal_tab_result'
-			);
-		});
-
-		if (result.success) {
+	await runDesktopCommand<WriteResult>({
+		payload: { type: 'write_terminal_tab', sessionId, tabRef: options.tab, data },
+		responseType: 'write_terminal_tab_result',
+		json: options.json,
+		fallbackError: 'Failed to write to the terminal tab',
+		onSuccess: (result) => {
 			if (options.json) {
 				console.log(
 					JSON.stringify({
@@ -109,17 +95,6 @@ export async function sendTerminal(
 					console.log(`Ran in Maestro terminal${where}: ${command}`);
 				}
 			}
-		} else {
-			const error = result.error || 'Failed to write to the terminal tab';
-			if (options.json) console.log(JSON.stringify({ success: false, error }));
-			else console.error(`Error: ${error}`);
-			process.exit(1);
-		}
-	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: options.json });
-		const msg = error instanceof Error ? error.message : String(error);
-		if (options.json) console.log(JSON.stringify({ success: false, error: msg }));
-		else console.error(`Error: ${msg}`);
-		process.exit(1);
-	}
+		},
+	});
 }

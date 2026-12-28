@@ -35,6 +35,7 @@ import type { SshRemoteSettingsStore } from '../utils/ssh-remote-resolver';
 import type { TemplateContext } from '../../shared/templateVariables';
 import type { CueRunResult } from '../../shared/cue/contracts';
 import type { SessionInfo, ToolType } from '../../shared/types';
+import type { CodexCyberAccessProgram } from '../../shared/codexCyberAccess';
 import type { CueAutoRunConfig, CueEvent, CueSubscription } from './cue-types';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import { isLaunchCancelled, stoppedBeforeLaunchResult } from './cue-launch-cancel';
@@ -68,6 +69,8 @@ export interface CueRunSessionRecord {
 	requiredSecrets?: string[];
 	customModel?: string;
 	customEffort?: string;
+	/** Codex Cyber Access Program; appended as `--cyber-access-program` (Codex only). */
+	cyberAccessProgram?: CodexCyberAccessProgram;
 	enableMaestroP?: boolean;
 	maestroPMode?: 'interactive' | 'dynamic';
 	maestroPPath?: string;
@@ -155,6 +158,19 @@ export async function executeCueRunAction(
 		notify,
 		autoRun,
 		turnSettings,
+		outputPrompt,
+		cliOutput,
+		pipelineName,
+		chainDepth,
+		chainRootId,
+		parentEventId,
+		dispatchPolicy,
+		permissionMode,
+		webhookBodyMaxChars,
+		susfactorEnabled,
+		susfactorMaxChars,
+		sourceSessionId,
+		sourceProjectRoot,
 		signal,
 	}: OnCueRunParams
 ): Promise<CueRunResult> {
@@ -307,6 +323,17 @@ export async function executeCueRunAction(
 		});
 	}
 
+	const policySession =
+		sourceSessionId && sourceSessionId !== storedSession.id
+			? deps.findSession(sourceSessionId)
+			: undefined;
+	const policySessionId = sourceSessionId ?? storedSession.id;
+	const policyProjectRoot = sourceProjectRoot ?? policySession?.projectRoot ?? projectRoot;
+	const policyAutoRunFolderPath =
+		policySessionId === storedSession.id
+			? storedSession.autoRunFolderPath
+			: policySession?.autoRunFolderPath;
+
 	// `action: command` runs a shell command or maestro-cli call instead of an
 	// AI prompt - skip agent path resolution and SSH wrapping.
 	if (action === 'command') {
@@ -325,6 +352,11 @@ export async function executeCueRunAction(
 			prompt,
 			action,
 			command,
+			...(pipelineName ? { pipeline_name: pipelineName } : {}),
+			...(webhookBodyMaxChars !== undefined ? { webhook_body_max_chars: webhookBodyMaxChars } : {}),
+			...(command.mode === 'shell' && command.shell_arg_mode
+				? { shell_arg_mode: command.shell_arg_mode }
+				: {}),
 		};
 		// History reads Cue runs from `cue_events`, not the JSONL file -
 		// see the note on the notify path above.
@@ -344,6 +376,11 @@ export async function executeCueRunAction(
 					sshRemoteConfig: storedSession.sessionSshRemoteConfig,
 					sshStore: deps.sshStore,
 					isServerMode: deps.isServerMode,
+					...(sourceSessionId ? { policySessionId } : {}),
+					...(sourceProjectRoot || policySession?.projectRoot ? { policyProjectRoot } : {}),
+					...(policyAutoRunFolderPath !== undefined && policySessionId !== storedSession.id
+						? { policyAutoRunFolderPath }
+						: {}),
 					signal,
 				})
 			: deps.executeCueCli({
@@ -363,6 +400,7 @@ export async function executeCueRunAction(
 					// sessions managed by this app), so SSH wrapping would
 					// point at the wrong daemon and `maestro-cli.js` may not
 					// exist on the remote host.
+					isServerMode: deps.isServerMode,
 					signal,
 				});
 	}
@@ -442,6 +480,11 @@ export async function executeCueRunAction(
 			event: event.type,
 			enabled: true,
 			prompt,
+			...(pipelineName ? { pipeline_name: pipelineName } : {}),
+			...(outputPrompt !== undefined ? { output_prompt: outputPrompt } : {}),
+			...(cliOutput !== undefined ? { cli_output: cliOutput } : {}),
+			...(permissionMode ? { permission_mode: permissionMode } : {}),
+			...(webhookBodyMaxChars !== undefined ? { webhook_body_max_chars: webhookBodyMaxChars } : {}),
 		},
 		event,
 		promptPath: prompt,
@@ -456,6 +499,7 @@ export async function executeCueRunAction(
 		requiredSecrets: storedSession.requiredSecrets,
 		customModel: turn.model,
 		customEffort: turn.effort,
+		cyberAccessProgram: storedSession.cyberAccessProgram,
 		// Claude token-source selection (TUI / API / dynamic), read from
 		// the same persisted session record that supplies customModel
 		// above, so Cue runs honor the triggering agent's choice.
@@ -468,6 +512,22 @@ export async function executeCueRunAction(
 		onRunTranscript: deps.getOnRunTranscript?.(storedSession.id),
 		appendSystemPrompt,
 		isServerMode: deps.isServerMode,
+		permissionMode,
+		susfactorEnabled,
+		susfactorMaxChars,
+		...(outputPrompt !== undefined ? { outputPrompt } : {}),
+		...(cliOutput !== undefined ? { cliOutput } : {}),
+		...(turnSettings !== undefined ? { turnSettings } : {}),
+		...(chainDepth !== undefined ? { chainDepth } : {}),
+		...(chainRootId !== undefined ? { chainRootId } : {}),
+		...(parentEventId !== undefined ? { parentEventId } : {}),
+		...(pipelineName !== undefined ? { pipelineName } : {}),
+		...(dispatchPolicy !== undefined ? { dispatchPolicy } : {}),
+		...(sourceSessionId ? { policySessionId } : {}),
+		...(sourceProjectRoot || policySession?.projectRoot ? { policyProjectRoot } : {}),
+		...(policyAutoRunFolderPath !== undefined && policySessionId !== storedSession.id
+			? { policyAutoRunFolderPath }
+			: {}),
 		signal,
 	});
 

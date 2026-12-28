@@ -1,5 +1,6 @@
 import type { AutoRunPendingDelegation } from './autoRunDelegation';
 import type { GoalLoopStats } from './goalDriven/types';
+import { isRecord } from './typeGuards';
 
 /**
  * The Auto Run state that crosses a process boundary.
@@ -56,6 +57,10 @@ export interface AutoRunBroadcastState {
 	// --- Goal-Driven mode: receivers render percent + iteration in place of counts ---
 	/** True when this run pursues a free-text goal instead of documents */
 	goalMode?: boolean;
+	/** The goal being pursued, as the user wrote it */
+	goalText?: string;
+	/** What "done" looks like, as the user wrote it */
+	goalExitCriteria?: string;
 	/** Latest self-reported progress toward the goal (0-100) */
 	goalProgress?: number;
 	/** One-line rationale accompanying the latest goal progress report */
@@ -127,10 +132,6 @@ export interface OrphanedAutoRun<State = Partial<AutoRunBroadcastState>, Config 
 	state?: State;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 const wireNumber = (value: unknown): number | undefined =>
 	typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 
@@ -189,6 +190,8 @@ export function parseAutoRunBroadcastState(raw: unknown): AutoRunBroadcastState 
 		errorDocumentIndex: wireNumber(raw.errorDocumentIndex),
 		errorTaskDescription: wireString(raw.errorTaskDescription),
 		goalMode: wireBoolean(raw.goalMode),
+		goalText: wireString(raw.goalText),
+		goalExitCriteria: wireString(raw.goalExitCriteria),
 		goalProgress: wireNumber(raw.goalProgress),
 		goalRationale: wireString(raw.goalRationale),
 		goalIteration: wireNumber(raw.goalIteration),

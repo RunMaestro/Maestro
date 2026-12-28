@@ -1,11 +1,15 @@
 /**
  * @file workflow-actions.test.ts
- * @description The workflow actions every host shares: show, approve, cancel.
+ * @description The workflow actions every host shares: show, approve, cancel, dismiss, edit a stage.
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import { runGroupChatWorkflowAction, WORKFLOW_APPROVAL_MESSAGE } from '../workflow/actions';
-import { approveRun, createRun } from '../workflow/state';
+import {
+	runGroupChatWorkflowAction,
+	WORKFLOW_APPROVAL_MESSAGE,
+	type WorkflowEditResult,
+} from '../workflow/actions';
+import { abortRun, approveRun, createRun, dismissRun } from '../workflow/state';
 import type { GroupChatWorkflowRun } from '../../../group-chat-workflow-types';
 
 const plan = {
@@ -20,6 +24,12 @@ function deps(run: GroupChatWorkflowRun | null) {
 	return {
 		getRun: vi.fn(async () => current),
 		cancel: vi.fn(async () => current),
+		dismiss: vi.fn(async () =>
+			current && current.status === 'aborted' ? dismissRun(current) : null
+		),
+		editStage: vi.fn(
+			async (): Promise<WorkflowEditResult> => ({ error: 'That stage already started.' })
+		),
 		sendApproval: vi.fn(async () => {
 			if (current) current = approveRun(current);
 		}),
@@ -56,6 +66,38 @@ describe('runGroupChatWorkflowAction', () => {
 		expect(await runGroupChatWorkflowAction(d, 'chat', 'approve')).toMatchObject({
 			ok: false,
 			error: 'The chat is still working.',
+		});
+	});
+
+	it('dismisses a finished run, and refuses when none has finished', async () => {
+		const finished = deps(abortRun(approveRun(createRun(plan)), 'Stage failed'));
+		const result = await runGroupChatWorkflowAction(finished, 'chat', 'dismiss');
+		expect(finished.dismiss).toHaveBeenCalledWith('chat');
+		expect(result.ok && result.run?.dismissedAt).toEqual(expect.any(Number));
+
+		const waiting = deps(createRun(plan));
+		expect(await runGroupChatWorkflowAction(waiting, 'chat', 'dismiss')).toMatchObject({
+			ok: false,
+			error: 'This chat has no finished workflow to dismiss.',
+		});
+	});
+
+	it('hands a stage edit on unchanged, and answers with the new run or the refusal', async () => {
+		const run = createRun(plan);
+		const d = deps(run);
+		const edit = { op: 'remove', stageId: 'a' };
+		expect(await runGroupChatWorkflowAction(d, 'chat', 'edit-stage', edit)).toEqual({
+			ok: false,
+			error: 'That stage already started.',
+			run,
+		});
+		expect(d.editStage).toHaveBeenCalledWith('chat', edit);
+
+		const edited = createRun({ ...plan, title: 'Edited' });
+		d.editStage.mockResolvedValueOnce({ run: edited });
+		expect(await runGroupChatWorkflowAction(d, 'chat', 'edit-stage', edit)).toEqual({
+			ok: true,
+			run: edited,
 		});
 	});
 

@@ -6,6 +6,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain, dialog, BrowserWindow } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import Store from 'electron-store';
 import path from 'path';
 import {
@@ -14,25 +15,18 @@ import {
 } from '../../../../main/ipc/handlers/debug';
 import * as debugPackage from '../../../../main/debug-package';
 import * as profiling from '../../../../main/profiling';
+import { requestNewAITabWithPrompt } from '../../../../main/utils/new-ai-tab-request';
 import fs from 'fs';
 import { AgentDetector } from '../../../../main/agents';
 import { ProcessManager } from '../../../../main/process-manager';
 import { WebServer } from '../../../../main/web-server';
 
 // Mock electron's ipcMain and dialog
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-	dialog: {
-		showSaveDialog: vi.fn(),
-	},
-	app: {
-		getPath: vi.fn().mockReturnValue('/Users/test/Desktop'),
-	},
-	BrowserWindow: vi.fn(),
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron({
+		app: { getPath: vi.fn().mockReturnValue('/Users/test/Desktop') },
+	})
+);
 
 // Mock path module
 vi.mock('path', () => ({
@@ -62,6 +56,12 @@ vi.mock('../../../../main/profiling', () => ({
 	feedbackTraceBundlePath: vi.fn(
 		(timestamp: string) => `/Users/test/Desktop/maestro-profile-${timestamp}.zip`
 	),
+	handOffProfileToAgent: vi.fn(),
+}));
+
+// The one main-process "new AI tab with prompt" path a profile hand-off rides.
+vi.mock('../../../../main/utils/new-ai-tab-request', () => ({
+	requestNewAITabWithPrompt: vi.fn(),
 }));
 
 // Mock fs so temp-file cleanup (fs.promises.unlink) is observable
@@ -70,18 +70,9 @@ vi.mock('fs', () => {
 	return { default: { promises: { unlink } }, promises: { unlink } };
 });
 
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 describe('debug IPC handlers', () => {
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	let mockMainWindow: BrowserWindow;
 	let mockAgentDetector: AgentDetector;
 	let mockProcessManager: ProcessManager;
@@ -95,11 +86,7 @@ describe('debug IPC handlers', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 
-		// Capture all registered handlers
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		// Setup mock main window
 		mockMainWindow = {} as BrowserWindow;
@@ -388,6 +375,134 @@ describe('debug IPC handlers', () => {
 
 			expect(result.success).toBe(false);
 			expect(result.error).toContain('Preview generation failed');
+		});
+	});
+
+	describe('profiling start options and hand-off', () => {
+		const target = { agentId: 'agent-1', agentName: 'Maestro' };
+
+		beforeEach(() => {
+			mockMainWindow = {
+				isDestroyed: () => false,
+				webContents: { send: vi.fn(), isDestroyed: () => false },
+			} as unknown as BrowserWindow;
+			vi.mocked(profiling.getProfilingStatus).mockReturnValue({
+				active: true,
+				startedAt: 1,
+				elapsedMs: 0,
+				categories: [],
+				bufferPercent: 0,
+				peakBufferPercent: 0,
+				bufferSizeKb: 1,
+				autoStopRequested: false,
+				autoStopReason: null,
+				maxDurationMs: 60_000,
+				remainingMs: 60_000,
+				sendTo: target,
+				unavailableReason: null,
+			});
+		});
+
+		it('starts a desktop recording with the cap and target from the dialog', async () => {
+			const result = await handlers.get('debug:startProfiling')!({} as any, {
+				maxDurationMs: 60_000,
+				sendTo: target,
+			});
+
+			expect(profiling.startProfiling).toHaveBeenCalledWith(undefined, 'desktop', {
+				maxDurationMs: 60_000,
+				sendTo: target,
+			});
+			expect(result).toMatchObject({ success: true, maxDurationMs: 60_000, sendTo: target });
+		});
+
+		it('returns the reason when a start is refused', async () => {
+			vi.mocked(profiling.startProfiling).mockRejectedValueOnce(new Error('helper stopped'));
+			const result = await handlers.get('debug:startProfiling')!({} as any);
+			expect(result).toMatchObject({
+				success: false,
+				error: expect.stringContaining('helper stopped'),
+			});
+		});
+
+		it('drops a malformed start payload to no cap and no target', async () => {
+			await handlers.get('debug:startProfiling')!({} as any, { maxDurationMs: -5, sendTo: 'x' });
+
+			expect(profiling.startProfiling).toHaveBeenCalledWith(undefined, 'desktop', {
+				maxDurationMs: null,
+				sendTo: null,
+			});
+		});
+
+		it('hands the saved bundle to the target in a new background tab', async () => {
+			vi.mocked(profiling.stopProfiling).mockResolvedValue({
+				durationMs: 60_000,
+				categories: [],
+				peakBufferPercent: 0.4,
+				autoStopped: true,
+				autoStopReason: 'time-limit',
+				bufferExhausted: false,
+				sendTo: target,
+			});
+			vi.mocked(profiling.finalizeCapture).mockResolvedValue({
+				path: '/Users/test/Desktop/maestro-profile-x.zip',
+				bundleSizeBytes: 5000,
+				traceSizeBytes: 9000,
+			});
+			const handoff = { ...target, delivered: true };
+			vi.mocked(profiling.handOffProfileToAgent).mockResolvedValue(handoff);
+			vi.mocked(requestNewAITabWithPrompt).mockResolvedValue({ success: true, tabId: 't1' });
+
+			// A backgrounded run skips the save dialog, as an auto-stop does.
+			const stop = handlers.get('debug:stopProfiling')!({} as any);
+			await handlers.get('debug:profilingRunInBackground')!({} as any);
+			const result = await stop;
+
+			expect(profiling.handOffProfileToAgent).toHaveBeenCalledWith(
+				'/Users/test/Desktop/maestro-profile-x.zip',
+				target,
+				expect.any(Function)
+			);
+			expect(result).toMatchObject({
+				success: true,
+				path: '/Users/test/Desktop/maestro-profile-x.zip',
+				autoStopReason: 'time-limit',
+				handoff,
+			});
+
+			// The sender is the canonical new-tab path, in the background.
+			const send = vi.mocked(profiling.handOffProfileToAgent).mock.calls[0][2];
+			await send('agent-1', 'Analyze this', true);
+			expect(requestNewAITabWithPrompt).toHaveBeenCalledWith(
+				expect.any(Function),
+				'agent-1',
+				'Analyze this',
+				true
+			);
+		});
+
+		it('hands nothing off when no target was chosen', async () => {
+			vi.mocked(profiling.stopProfiling).mockResolvedValue({
+				durationMs: 1000,
+				categories: [],
+				peakBufferPercent: 0.1,
+				autoStopped: false,
+				autoStopReason: null,
+				bufferExhausted: false,
+				sendTo: null,
+			});
+			vi.mocked(profiling.finalizeCapture).mockResolvedValue({
+				path: '/Users/test/Desktop/maestro-profile-y.zip',
+				bundleSizeBytes: 1,
+				traceSizeBytes: 1,
+			});
+
+			const stop = handlers.get('debug:stopProfiling')!({} as any);
+			await handlers.get('debug:profilingRunInBackground')!({} as any);
+			const result = await stop;
+
+			expect(profiling.handOffProfileToAgent).not.toHaveBeenCalled();
+			expect(result).toMatchObject({ success: true, handoff: null });
 		});
 	});
 

@@ -26,6 +26,7 @@ import type { ToolType } from '../../../shared/types';
 import {
 	useSessionStore,
 	selectActiveSession,
+	selectSessionById,
 	updateSessionWith,
 	updateAiTab,
 } from '../../stores/sessionStore';
@@ -34,10 +35,7 @@ import { useModalStore } from '../../stores/modalStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { getActiveTab } from '../../utils/tabHelpers';
 import { collectNamingPrompt, requestTabAutoName } from '../../services/tabAutoNaming';
-import {
-	renameTerminalTab as renameTerminalTabHelper,
-	getTerminalSessionId,
-} from '../../utils/terminalTabHelpers';
+import { renameTerminalTab as renameTerminalTabHelper } from '../../utils/terminalTabHelpers';
 import { useTabStore } from '../../stores/tabStore';
 import { collectLeafTabRefs, generateGroupName, resolveTabRefTitle } from '../../utils/panelLayout';
 import { resolveActiveNavTab } from './useNavigationHistory';
@@ -48,12 +46,26 @@ import type { HarnessControlMode } from '../../../shared/maestro-lib/providers/n
 import { setTabStarred } from '../../services/tabStar';
 import { flushGroupsToDisk } from '../../services/groupPersistence';
 import { resolveTurnProvider } from '../../../shared/maestro-lib/agents/providerSwap';
+import { isStationPointer, readLiftedTo } from '../../../shared/maestro-lib/agents/lift-pointer';
+import { isWebDesktop } from '../../utils/runtimeContext';
+import {
+	markTabUnreadThroughDesktop,
+	renameTabThroughDesktop,
+} from '../../services/desktopTabEdit';
 import { toggleTabUnreadFilter } from '../../services/unreadFilters';
-import { killAgentAiProcesses } from '../../services/process';
+import {
+	cleanupLocalAgent,
+	refuseStationAgentRemoval,
+	removeLocalAgentRows,
+} from '../../services/localAgentRemoval';
 import {
 	withWorkingDirectory,
 	workingDirectoryChangeBlocker,
 } from '../../utils/agentWorkingDirectory';
+import {
+	isCodexCyberAccessProgram,
+	type CodexCyberAccessProgram,
+} from '../../../shared/codexCyberAccess';
 
 /** What a rename that nothing can refuse answers the Rename Tab modal. */
 const RENAME_SAVED: ModalSaveOutcome = { saved: true };
@@ -117,7 +129,9 @@ export interface SessionLifecycleReturn {
 		selectedUserResources?: string[],
 		migrationPlanId?: string,
 		/** On a provider change: convert memory and session history (opt-in) or switch plainly. */
-		convertProviderHistory?: boolean
+		convertProviderHistory?: boolean,
+		/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
+		cyberAccessProgram?: CodexCyberAccessProgram
 	) => void | Promise<void>;
 	/** Rename the currently-selected tab (persists to agent session storage + history) */
 	handleRenameTab: (newName: string) => Promise<ModalSaveOutcome>;
@@ -216,7 +230,9 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 			selectedUserResources?: string[],
 			migrationPlanId?: string,
 			/** On a provider change: convert memory and session history (opt-in) or switch plainly. */
-			convertProviderHistory?: boolean
+			convertProviderHistory?: boolean,
+			/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
+			cyberAccessProgram?: CodexCyberAccessProgram
 		) => {
 			const before = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
 			const switchingProvider = !!toolType && !!before && toolType !== before.toolType;
@@ -285,7 +301,9 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 					customEffort,
 					customContextWindow,
 					contextWindowSource,
-					sessionSshRemoteConfig,
+					sessionSshRemoteConfig: isStationPointer(s.liftedTo)
+						? s.sessionSshRemoteConfig
+						: sessionSshRemoteConfig,
 					enableMaestroP,
 					maestroPPath,
 					maestroPMode,
@@ -304,6 +322,12 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 					// unset (which resolves to the `app-server` default).
 					codexTransport: isCodexTransport(codexTransport) ? codexTransport : undefined,
 					harnessControlMode: harnessControlMode === 'native' ? 'native' : undefined,
+					// Daybreak is a Codex flag, so it is cleared with the other
+					// provider-specific overrides when the agent leaves Codex.
+					cyberAccessProgram:
+						(toolType ?? s.toolType) === 'codex' && isCodexCyberAccessProgram(cyberAccessProgram)
+							? cyberAccessProgram
+							: undefined,
 				};
 
 				const next = { ...s, ...updatedFields };
@@ -376,6 +400,15 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 					};
 				});
 				return RENAME_SAVED;
+			}
+
+			// In the browser the desktop renames the tab, on its host too for a hosted agent, and
+			// writes the records. A refused name stays in the modal, as below; the toast has the cause.
+			if (isWebDesktop()) {
+				const saved = await renameTabThroughDesktop(activeSession.id, renameTabId, newName);
+				return saved
+					? RENAME_SAVED
+					: { saved: false, reason: 'The desktop did not rename the tab.' };
 			}
 
 			// A hosted agent's tab is renamed on its host first, and here once the host took it: a
@@ -500,56 +533,19 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 	}, [renameTabId]);
 
 	const performDeleteSession = useCallback(
-		async (session: Session, eraseWorkingDirectory: boolean) => {
-			const id = session.id;
+		async ({ id }: Session, eraseWorkingDirectory: boolean) => {
+			const session = selectSessionById(id)(useSessionStore.getState());
+			if (!session || refuseStationAgentRemoval(session)) return;
 
-			// Record session closure for Usage Dashboard (before cleanup)
-			window.maestro.stats.recordSessionClosed(id, Date.now());
-
-			// Kill all processes for this session (AI + legacy terminal + terminal tabs)
-			try {
-				await killAgentAiProcesses(id);
-			} catch (error) {
-				captureException(error, {
-					extra: { sessionId: id, operation: 'kill-ai' },
-				});
-			}
-
-			try {
-				await window.maestro.process.kill(`${id}-terminal`);
-			} catch (error) {
-				captureException(error, {
-					extra: { sessionId: id, operation: 'kill-terminal' },
-				});
-			}
-
-			// Kill terminal tab PTYs - each tab has its own PTY with ID {sessionId}-terminal-{tabId}
-			for (const tab of session.terminalTabs || []) {
-				try {
-					await window.maestro.process.kill(getTerminalSessionId(id, tab.id));
-				} catch (error) {
-					captureException(error, {
-						extra: { sessionId: id, tabId: tab.id, operation: 'kill-terminal-tab' },
-					});
-				}
-			}
-
-			// Delete associated playbooks
-			try {
-				await window.maestro.playbooks.deleteAll(id);
-			} catch (error) {
-				captureException(error, {
-					extra: { sessionId: id, operation: 'delete-playbooks' },
-				});
-			}
+			await cleanupLocalAgent(session);
 
 			// If this is a worktree session, track its path to prevent re-discovery
 			if (session.worktreeParentPath && session.cwd) {
 				setRemovedWorktreePaths((prev) => new Set([...prev, session.cwd]));
 			}
 
-			// Optionally erase the working directory (move to trash)
-			if (eraseWorkingDirectory && session.cwd) {
+			// A hosted checkout belongs to its host, even if the same path exists here.
+			if (eraseWorkingDirectory && session.cwd && !readLiftedTo(session.liftedTo)) {
 				try {
 					await window.maestro.shell.trashItem(session.cwd);
 				} catch (error) {
@@ -564,16 +560,9 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 				}
 			}
 
-			const { sessions: currentSessions } = useSessionStore.getState();
-			const newSessions = currentSessions.filter((s) => s.id !== id);
-			useSessionStore.getState().setSessions(newSessions);
+			removeLocalAgentRows(new Set([id]), true);
 			// Flush immediately for critical operation (session deletion)
 			setTimeout(() => flushSessionPersistence(), 0);
-			if (newSessions.length > 0) {
-				useSessionStore.getState().setActiveSessionId(newSessions[0].id);
-			} else {
-				useSessionStore.getState().setActiveSessionId('');
-			}
 		},
 		[flushSessionPersistence, setRemovedWorktreePaths]
 	);
@@ -608,6 +597,10 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 		const tab = getActiveTab(session);
 		if (!tab) return;
 
+		if (isWebDesktop()) {
+			void markTabUnreadThroughDesktop(session.id, tab.id, !tab.hasUnread);
+			return;
+		}
 		updateAiTab(session.id, tab.id, (t) => ({ ...t, hasUnread: !t.hasUnread }));
 	}, []);
 

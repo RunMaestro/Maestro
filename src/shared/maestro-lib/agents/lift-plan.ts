@@ -19,6 +19,7 @@
 
 import { asThinkingMode, type SshRemoteConfig, type UsageStats } from '../../types';
 import { isPathAtOrUnderRoot } from '../../worktreePaths';
+import { normalizeMessagePins } from '../../messagePins';
 import type {
 	AgentImportInput,
 	AgentImportQueuedMessage,
@@ -33,6 +34,9 @@ import { inlineEntryImages, inlineImageList } from '../launch/image-refs';
 import { liftBusyReason, peerAgentRef, readLiftedTo } from './lift-pointer';
 import { planLiftEnv, type SessionDirSelector } from './lift-env';
 import { sshRecordOf } from './rules';
+import { AGENT_RUN_SETTINGS, type AgentRunSetting } from './run-settings';
+import { normalizeOriginHost, parseQueuedTurnSettings } from '../client/types';
+import { isCodexCyberAccessProgram } from '../../codexCyberAccess';
 
 /** Why an agent cannot be lifted. Stable: `--json` reports it as `LIFT_<CODE>`. */
 export type LiftRefusalCode =
@@ -136,7 +140,9 @@ export interface LiftPlanStay {
 		| 'queued-held'
 		| 'transcript-image'
 		| 'hidden-tab'
-		| 'auto-run-folder';
+		| 'auto-run-folder'
+		| 'parked-env'
+		| 'run-setting';
 	/** The env key, queue item id, or tab id. */
 	ref: string;
 	reason: string;
@@ -223,6 +229,8 @@ export interface PlanAgentLiftInput {
 	peer: string;
 	/** The provider-level env (Settings -> Agents), which an agent with no record of its own inherits. */
 	providerEnvVars?: Record<string, string>;
+	/** Settings -> Environment, which an SSH turn sends beneath the agent's env (`planLiftEnv()`). */
+	globalEnvVars?: Record<string, string>;
 	/** Send secret env vars too (`--with-env`). */
 	withEnv: boolean;
 	/**
@@ -231,10 +239,74 @@ export interface PlanAgentLiftInput {
 	 * it at once (R57). Absent: it does.
 	 */
 	hostKeepsHeld?: boolean;
+	/**
+	 * Whether the host stores the run settings (`agent-run-settings` in its capabilities). False:
+	 * the ones the agent sets stay here and the plan names them. Absent: it does.
+	 */
+	hostTakesRunSettings?: boolean;
+	/** Whether the host is headless: it keeps Codex auto reset, and has no app to spend a reset. */
+	hostIsHeadless?: boolean;
 }
 
 function stringField(value: unknown): string | undefined {
 	return typeof value === 'string' && value.trim() ? value : undefined;
+}
+
+const RUN_SETTING_LABELS: Record<AgentRunSetting, string> = {
+	additionalDirectories: 'Additional directories',
+	retryOnAvailabilityErrors: 'Agent Resilience for outages (off)',
+	retryOnTokenExhaustion: 'Agent Resilience for quota (off)',
+	codexAutoResetOnExhaustion: 'Codex auto reset',
+	cyberAccessProgram: 'Cyber access program',
+};
+
+/** Whether the agent sets this run setting to something other than its default. */
+function setsRunSetting(agent: AgentRecord, key: AgentRunSetting): boolean {
+	const value = agent[key];
+	switch (key) {
+		case 'additionalDirectories':
+			return Array.isArray(value) && value.length > 0;
+		case 'cyberAccessProgram':
+			return agent.toolType === 'codex' && isCodexCyberAccessProgram(value);
+		case 'codexAutoResetOnExhaustion':
+			return value === true;
+		default:
+			return value === false;
+	}
+}
+
+/** The settings the hosted agent runs without, by name. A parked env var's value is never read. */
+function planSettingStays(input: PlanAgentLiftInput): LiftPlanStay[] {
+	const { agent } = input;
+	const parked = agent.customEnvVarsDisabled;
+	const stays: LiftPlanStay[] = (
+		parked && typeof parked === 'object' && !Array.isArray(parked) ? Object.keys(parked) : []
+	)
+		.sort()
+		.map((key) => ({
+			kind: 'parked-env',
+			ref: key,
+			reason: 'Switched off here, so no turn uses it. Switch it on to send it to the host.',
+		}));
+	for (const key of AGENT_RUN_SETTINGS) {
+		if (!setsRunSetting(agent, key)) continue;
+		if (input.hostTakesRunSettings === false) {
+			stays.push({
+				kind: 'run-setting',
+				ref: RUN_SETTING_LABELS[key],
+				reason:
+					'The Maestro on the host is too old to keep it. Update Maestro there, and it is sent.',
+			});
+		} else if (key === 'codexAutoResetOnExhaustion' && input.hostIsHeadless) {
+			stays.push({
+				kind: 'run-setting',
+				ref: RUN_SETTING_LABELS[key],
+				reason:
+					'The host keeps the setting, but it runs no desktop app, and only the app spends a reset.',
+			});
+		}
+	}
+	return stays;
 }
 
 function usageStatsOf(value: unknown): UsageStats | undefined {
@@ -261,6 +333,9 @@ function importTabOf(tab: AITabRecord): { tab: AgentImportTab; unresolvedImages:
 			id: tab.id,
 			...(tab.name !== undefined ? { name: tab.name } : {}),
 			...(typeof tab.starred === 'boolean' ? { starred: tab.starred } : {}),
+			...(tab.pinnedMessages !== undefined
+				? { pinnedMessages: normalizeMessagePins(tab.pinnedMessages) }
+				: {}),
 			agentSessionId: stringField(tab.agentSessionId) ?? null,
 			...(typeof tab.createdAt === 'number' ? { createdAt: tab.createdAt } : {}),
 			...(typeof tab.saveToHistory === 'boolean' ? { saveToHistory: tab.saveToHistory } : {}),
@@ -268,6 +343,9 @@ function importTabOf(tab: AITabRecord): { tab: AgentImportTab; unresolvedImages:
 			...(typeof tab.readOnlyMode === 'boolean' ? { readOnlyMode: tab.readOnlyMode } : {}),
 			...(stringField(tab.customModel) ? { model: tab.customModel } : {}),
 			...(stringField(tab.customEffort) ? { effort: tab.customEffort } : {}),
+			...(isCodexCyberAccessProgram(tab.cyberAccessProgram)
+				? { cyberAccessProgram: tab.cyberAccessProgram }
+				: {}),
 			...(usageStats ? { usageStats } : {}),
 			logs,
 		},
@@ -282,6 +360,7 @@ interface StoredQueueItem {
 	text?: unknown;
 	images?: unknown;
 	command?: unknown;
+	originHost?: unknown;
 	paused?: unknown;
 	turnSettings?: unknown;
 	readOnlyMode?: unknown;
@@ -291,18 +370,9 @@ interface StoredQueueItem {
 
 /** The choices a stored queued item froze when it was queued, as a host's per-turn overrides. */
 function storedQueueItemOverrides(item: StoredQueueItem): TurnOverrides | undefined {
-	const settings =
-		item.turnSettings && typeof item.turnSettings === 'object'
-			? (item.turnSettings as { model?: unknown; effort?: unknown })
-			: undefined;
 	const bool = (value: unknown) => (typeof value === 'boolean' ? value : undefined);
 	return queuedTurnOverrides({
-		turnSettings: settings
-			? {
-					...(typeof settings.model === 'string' ? { model: settings.model } : {}),
-					...(typeof settings.effort === 'string' ? { effort: settings.effort } : {}),
-				}
-			: undefined,
+		turnSettings: parseQueuedTurnSettings(item.turnSettings),
 		readOnlyMode: bool(item.readOnlyMode),
 		turnReadOnly: bool(item.turnReadOnly),
 		turnSaveToHistory: bool(item.turnSaveToHistory),
@@ -366,6 +436,7 @@ function planQueue(
 			});
 		}
 		const overrides = storedQueueItemOverrides(item);
+		const originHost = normalizeOriginHost(item.originHost);
 		queue.push({
 			tabId: item.tabId,
 			text: item.text,
@@ -375,6 +446,7 @@ function planQueue(
 			// The model, effort, read-only and save to History choices it was queued with: settings
 			// are codified at send, so it runs on the host as it would have here (R55).
 			...(overrides ? { overrides } : {}),
+			...(originHost ? { originHost } : {}),
 		});
 		moved.push(id);
 	}
@@ -392,6 +464,7 @@ export function planAgentLift(input: PlanAgentLiftInput): LiftPlan {
 		provider: agent.toolType,
 		customEnvVars: agent.customEnvVars,
 		providerEnvVars: input.providerEnvVars,
+		globalEnvVars: input.globalEnvVars,
 		withEnv: input.withEnv,
 	});
 
@@ -435,7 +508,7 @@ export function planAgentLift(input: PlanAgentLiftInput): LiftPlan {
 			reason: `${unresolvedImages} image(s) in the conversation ${name} could not be read from this machine's image store and do not move. They stay in this machine's copy.`,
 		});
 	});
-	stays.push(...queueStays);
+	stays.push(...queueStays, ...planSettingStays(input));
 
 	const autoRunFolder = stringField(agent.autoRunFolderPath);
 	const keepAutoRun = liftedAutoRunFolder(agent, cwd) !== undefined;

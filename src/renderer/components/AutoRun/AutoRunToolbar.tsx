@@ -5,10 +5,12 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { RIGHT_PANEL_COMPACT_THRESHOLD } from '../../constants/rightPanel';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import type { Theme } from '../../types';
+import { getStatusForeground } from '../../../shared/colorContrast';
 import {
 	MIRRORED_RUN_CONTROL_TITLE,
 	useIsMirroredBatchRun,
 } from '../../hooks/batch/useAutoRunStateMirror';
+import { STOP_BUTTON_TEXT_COLOR } from '../ui/StopTurnButton';
 
 export interface AutoRunToolbarProps {
 	theme: Theme;
@@ -23,7 +25,7 @@ export interface AutoRunToolbarProps {
 	onOpenMarketplace?: () => void;
 	onLaunchWizard?: () => void;
 	onOpenHelp: () => void;
-	onSave: () => Promise<void>;
+	onSave: () => Promise<boolean>;
 	// File input
 	fileInputRef: React.RefObject<HTMLInputElement>;
 	onFileSelect: (e: React.ChangeEvent<HTMLInputElement>) => void;
@@ -83,7 +85,9 @@ export const AutoRunToolbar = memo(function AutoRunToolbar({
 					} ${stopDisabled ? 'cursor-not-allowed' : ''}`}
 					style={{
 						backgroundColor: isStopping ? theme.colors.warning : theme.colors.error,
-						color: isStopping ? theme.colors.bgMain : 'white',
+						color: isStopping
+							? getStatusForeground(theme.colors, 'warning')
+							: STOP_BUTTON_TEXT_COLOR,
 						border: `1px solid ${isStopping ? theme.colors.warning : theme.colors.error}`,
 						opacity: isMirroredRun ? 0.6 : 1,
 					}}
@@ -102,14 +106,8 @@ export const AutoRunToolbar = memo(function AutoRunToolbar({
 			) : (
 				<button
 					onClick={async () => {
-						// Save before opening batch runner if dirty
-						if (isDirty) {
-							try {
-								await onSave();
-							} catch {
-								return; // Don't open runner if save failed
-							}
-						}
+						// The run reads the file, so text that did not reach it must not start one
+						if (isDirty && !(await onSave())) return;
 						onOpenBatchRunner?.();
 					}}
 					className={btnClass}

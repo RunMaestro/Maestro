@@ -1,10 +1,11 @@
 /**
  * Which environment variables a Federation lift sends to the host.
  *
- * An SSH agent carries only its own custom vars to the remote (the provider-level set when it has
- * no record of its own), so that layer is exactly what its provider saw there, and exactly what
- * the host's copy of the agent must hold. Global Settings -> Environment never reached the remote,
- * so it is not sent.
+ * An SSH turn carries the agent's own custom vars to the remote (the provider-level set when it has
+ * no record of its own) over Settings -> Environment, which desktop's SSH wrapper
+ * (`wrap-spawn-for-ssh.ts`) merges beneath them. That merged record is exactly what its provider
+ * saw there, so it is what the host's copy of the agent must hold: leaving the global layer behind
+ * would turn off, on the host, every switch the person set for all their agents.
  *
  * Secrets (`isSecretEnvKey()`) stay behind unless the person asks for them (`--with-env`): the host
  * stores them in its own agent record, which is a second copy of a credential.
@@ -35,6 +36,8 @@ export interface LiftEnvInput {
 	customEnvVars?: Record<string, string>;
 	/** The provider-level set (Settings -> Agents), which the agent inherits when it has no record. */
 	providerEnvVars?: Record<string, string>;
+	/** Settings -> Environment, beneath the agent's own layer as an SSH turn merges it. */
+	globalEnvVars?: Record<string, string>;
 	/** Send secret vars too (`--with-env`). */
 	withEnv: boolean;
 }
@@ -67,7 +70,10 @@ export function providerSessionDirSelector(
 
 /** Split an SSH agent's env into what the lift sends and what stays behind. */
 export function planLiftEnv(input: LiftEnvInput): LiftEnvPlan {
-	const env = effectiveAgentCustomEnvVars(input.customEnvVars, input.providerEnvVars);
+	const env = {
+		...(input.globalEnvVars ?? {}),
+		...effectiveAgentCustomEnvVars(input.customEnvVars, input.providerEnvVars),
+	};
 	const sessionDir = providerSessionDirSelector(input.provider, env);
 	const send: Record<string, string> = {};
 	const secretsSent: string[] = [];

@@ -26,16 +26,6 @@ import { CLI_SECRET_HEADER } from '../../../../shared/webLogin';
 import { WEB_LOGIN_COOKIE, WEB_LOGIN_WS_CLOSE_CODE } from '../../../../shared/webLogin';
 import { CALLER_RUN_PROOF_HEADER } from '../../../../shared/agentDelegation';
 
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		debug: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
-
 // Web Login. The REAL policy runs (the CLI secret and the cookie rule are
 // exactly what the gate tests below are about); only its two data sources are
 // stubbed, because both reach for Electron's userData path.
@@ -48,6 +38,8 @@ const { webLogin } = vi.hoisted(() => ({
 		sessions: new Map<string, { id: string; username: string; displayName: string }>(),
 		expires: new Map<string, number>(),
 		revokedAccounts: new Set<string>(),
+		/** Optional override store for tests exercising versioned auth caching. */
+		storeOverride: null as null | Record<string, unknown>,
 	},
 }));
 
@@ -61,14 +53,15 @@ vi.mock('../../../../main/stores/getters', () => ({
 }));
 
 vi.mock('../../../../main/web-server/auth/web-user-store', () => ({
-	getWebUserStore: () => ({
-		resolveSession: (sessionId?: string) => {
-			const user = sessionId ? webLogin.sessions.get(sessionId) : undefined;
-			if (!sessionId || !user || webLogin.revokedAccounts.has(user.id)) return undefined;
-			if ((webLogin.expires.get(sessionId) ?? Infinity) <= Date.now()) return undefined;
-			return user;
+	getWebUserStore: () =>
+		webLogin.storeOverride ?? {
+			resolveSession: (sessionId?: string) => {
+				const user = sessionId ? webLogin.sessions.get(sessionId) : undefined;
+				if (!sessionId || !user || webLogin.revokedAccounts.has(user.id)) return undefined;
+				if ((webLogin.expires.get(sessionId) ?? Infinity) <= Date.now()) return undefined;
+				return user;
+			},
 		},
-	}),
 }));
 
 /**
@@ -227,7 +220,7 @@ describe('WsRoute', () => {
 				const packet = JSON.stringify({
 					type: 'bridge.event',
 					channel: 'large-event',
-					args: ['x'.repeat(40_000)],
+					args: ['x'.repeat(80_000)],
 				});
 				vi.mocked(callbacks.onClientConnect).mockImplementation((client) => {
 					sendBounded(client.socket, packet);
@@ -380,6 +373,25 @@ describe('WsRoute', () => {
 			expect(sessionsMsg.sessions[0].agentSessionId).toBe('claude-agent-123');
 			expect(sessionsMsg.sessions[0].isLive).toBe(true);
 			expect(sessionsMsg.sessions[0].liveEnabledAt).toBeDefined();
+		});
+
+		it('builds the initial session list for a browser only, not for the CLI or a bridge client', () => {
+			const route = mockFastify.getRoute('GET', `/${securityToken}/ws`)!;
+			const browser = createMockConnection();
+			const cli = createMockConnection();
+			const bridge = createMockConnection();
+			const headers = { host: 'localhost:3000', [CLI_SECRET_HEADER]: getCliSecret() };
+			route.handler(browser, createMockRequest());
+			route.handler(cli, createMockRequest(undefined, { headers }));
+			route.handler(bridge, createMockRequest(undefined, { url: '/test-token/ws?bridgeChunks=1' }));
+
+			expect(callbacks.getSessions).toHaveBeenCalledTimes(1);
+			expect(callbacks.getSessions).toHaveBeenCalledWith(false);
+			const bridgeTypes = bridge.send.mock.calls.map(([frame]) => JSON.parse(frame).type);
+			expect(bridgeTypes).not.toContain('sessions_list');
+			expect(bridgeTypes).not.toContain('theme');
+			expect(bridgeTypes).not.toContain('custom_commands');
+			for (const connection of [browser, cli, bridge]) connection.emit('close');
 		});
 
 		it('should send theme', () => {
@@ -646,6 +658,23 @@ describe('WsRoute', () => {
 			expect(errorMsg.type).toBe('error');
 			expect(errorMsg.message).toBe('Invalid message format');
 		});
+
+		it('should echo the requestId when handling a parsed message throws', () => {
+			const route = mockFastify.getRoute('GET', `/${securityToken}/ws`);
+			const connection = createMockConnection();
+			route!.handler(connection, createMockRequest());
+			vi.mocked(callbacks.handleMessage!).mockImplementation(() => {
+				throw new Error('handler threw');
+			});
+			(connection.send as any).mockClear();
+
+			connection.emit('message', JSON.stringify({ type: 'ping', requestId: 'req-1' }));
+
+			expect(JSON.parse((connection.send as any).mock.calls[0][0])).toMatchObject({
+				type: 'error',
+				requestId: 'req-1',
+			});
+		});
 	});
 
 	describe('Disconnection Handling', () => {
@@ -783,6 +812,66 @@ describe('WsRoute', () => {
 			expect(autoRunMsgs).toHaveLength(2); // Only running sessions
 			expect(autoRunMsgs.map((m: any) => m.sessionId)).toEqual(['session-1', 'session-2']);
 		});
+
+		it('strips heavy fields from legacy initial sessions_list and trims >32 KiB autorun_state payloads (UF-5)', () => {
+			(callbacks.getSessions as any).mockReturnValue([
+				{
+					id: 'session-heavy',
+					name: 'Heavy Session',
+					toolType: 'claude-code',
+					state: 'idle',
+					inputMode: 'ai',
+					cwd: '/test/project',
+					groupId: null,
+					aiLogs: [{ text: 'huge'.repeat(1000) }],
+					shellLogs: [{ text: 'shell'.repeat(1000) }],
+					snoozedTabs: [{ id: 'snoozed' }],
+					autoRunState: { huge: true },
+					aiTabs: [{ id: 'tab-1', name: 'Tab 1', logs: [{ text: 'tab-log' }] }],
+				},
+			]);
+			(callbacks.getAutoRunStates as any).mockReturnValue(
+				new Map([
+					[
+						'session-heavy',
+						{
+							isRunning: true,
+							totalTasks: 10,
+							completedTasks: 4,
+							currentTaskIndex: 4,
+							documents: Array.from({ length: 1500 }, (_, i) => `doc-${i}-${'x'.repeat(25)}.md`),
+						},
+					],
+				])
+			);
+
+			const route = mockFastify.getRoute('GET', `/${securityToken}/ws`)!;
+			const connection = createMockConnection();
+			route.handler(connection, createMockRequest());
+
+			const sentMessages = (connection.send as any).mock.calls.map((call: any[]) =>
+				JSON.parse(call[0])
+			);
+			const sessionsMsg = sentMessages.find((m: any) => m.type === 'sessions_list');
+			expect(sessionsMsg.sessions[0].aiLogs).toBeUndefined();
+			expect(sessionsMsg.sessions[0].shellLogs).toBeUndefined();
+			expect(sessionsMsg.sessions[0].snoozedTabs).toBeUndefined();
+			expect(sessionsMsg.sessions[0].autoRunState).toBeUndefined();
+			expect(sessionsMsg.sessions[0].aiTabs[0].logs).toBeUndefined();
+
+			const autoRunRaw = (connection.send as any).mock.calls.find(
+				(call: any[]) => JSON.parse(call[0]).type === 'autorun_state'
+			)[0];
+			expect(Buffer.byteLength(autoRunRaw)).toBeLessThan(32 * 1024);
+			const autoRunMsg = JSON.parse(autoRunRaw);
+			expect(autoRunMsg.state).toMatchObject({
+				isRunning: true,
+				totalTasks: 10,
+				completedTasks: 4,
+				currentTaskIndex: 4,
+			});
+			expect(autoRunMsg.state.documents).toBeUndefined();
+		});
 	});
 });
 
@@ -864,6 +953,42 @@ describe('WsRoute bridge resume', () => {
 
 		route.handler(createMockConnection(), resumeRequest('queueChanges=1&since=3&epoch=run-1'));
 		expect(resumeBridgeClient).toHaveBeenLastCalledWith('run-1', 3, undefined, false, false);
+	});
+
+	it('negotiates sparse lifecycle replay for bridge browsers while keeping CLI records full', () => {
+		const resumeBridgeClient = vi.fn().mockReturnValue([]);
+		const route = setup({ resumeBridgeClient });
+		const request = resumeRequest('bridgeChunks=1&sparseLifecycle=1&since=3&epoch=run-1');
+		const browser = createMockConnection();
+		const cli = createMockConnection();
+		route.handler(browser, request);
+		route.handler(cli, {
+			...request,
+			headers: { ...request.headers, [CLI_SECRET_HEADER]: getCliSecret() },
+		});
+
+		expect(resumeBridgeClient).toHaveBeenNthCalledWith(
+			1,
+			'run-1',
+			3,
+			undefined,
+			false,
+			false,
+			true,
+			true
+		);
+		expect(resumeBridgeClient).toHaveBeenNthCalledWith(
+			2,
+			'run-1',
+			3,
+			undefined,
+			true,
+			false,
+			true,
+			false
+		);
+		browser.emit('close');
+		cli.emit('close');
 	});
 
 	it('reports resumed=false when the gap cannot be replayed, and never asks without a since', () => {
@@ -955,6 +1080,28 @@ describe('WsRoute Web Login gate', () => {
 		);
 		expect((callbacks.onClientConnect as any).mock.calls[0][0].cli).toBeUndefined();
 	});
+
+	it.each([true, false])(
+		'sends maestro-cli no unrequested app state (login required: %s)',
+		(loginRequired) => {
+			webLogin.enabled = loginRequired;
+			const { route, callbacks } = setup();
+			callbacks.getBionifyReadingMode = vi.fn().mockReturnValue(true);
+			const connection = createMockConnection();
+
+			route.handler(
+				connection,
+				createMockRequest(undefined, {
+					headers: { host: 'localhost:3000', [CLI_SECRET_HEADER]: getCliSecret() },
+				})
+			);
+
+			const types = connection.send.mock.calls.map(([frame]) => JSON.parse(frame).type);
+			expect(types).toEqual(['connected', 'autorun_state']);
+			// The cost is building the list, not sending it.
+			expect(callbacks.getSessions).not.toHaveBeenCalled();
+		}
+	);
 
 	it('closes a bare loopback upgrade: the tunnel arrives over loopback too', () => {
 		webLogin.enabled = true;
@@ -1170,5 +1317,71 @@ describe('broadcast authorization freshness', () => {
 		for (const socket of [session, device, host]) expect(socket.send).toHaveBeenCalledTimes(1);
 		expect(cli.send).toHaveBeenCalledTimes(4);
 		for (const socket of [session, device, host, cli, guest]) socket.emit('close');
+	});
+
+	it('bounds positive WS auth cache by nextRenewalCheckAt so long-lived browser sessions keep renewing daily', () => {
+		const t0 = 1_700_000_000_000;
+		const dayMs = 24 * 60 * 60 * 1000;
+		const ttlMs = 30 * dayMs;
+		let now = t0;
+		let version = 1;
+		let expiresAt = t0 + ttlMs;
+		const user = { id: 'u1', username: 'alice', displayName: 'Alice' };
+		const resolveWithExpiry = vi.fn((sessionId?: string) => {
+			if (sessionId !== 'sess-1' || expiresAt <= now) return undefined;
+			const slid = now + ttlMs;
+			if (slid - expiresAt > dayMs) {
+				expiresAt = slid;
+				version += 1;
+			}
+			return {
+				user,
+				expiresAt,
+				nextRenewalCheckAt: expiresAt - ttlMs + dayMs + 1,
+			};
+		});
+
+		const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+		webLogin.enabled = true;
+		webLogin.storeOverride = {
+			getVersion: () => version,
+			resolveSessionWithExpiry: resolveWithExpiry,
+			resolveSession: (id?: string) => resolveWithExpiry(id)?.user,
+		};
+		try {
+			const route = new WsRoute('token');
+			const callbacks = createMockCallbacks();
+			route.setCallbacks(callbacks);
+			const fastify = createMockFastify();
+			route.registerRoute(fastify as any);
+			const handler = fastify.getRoute('GET', '/token/ws')!.handler;
+			const socket = createMockConnection();
+			handler(
+				socket,
+				createMockRequest(undefined, {
+					headers: { host: 'localhost', cookie: `${WEB_LOGIN_COOKIE}=sess-1` },
+				})
+			);
+			resolveWithExpiry.mockClear();
+
+			// First frame populates cache; second frame within 24h hits cache (no store lookup).
+			socket.emit('message', JSON.stringify({ type: 'ping' }));
+			socket.emit('message', JSON.stringify({ type: 'ping' }));
+			expect(resolveWithExpiry).toHaveBeenCalledTimes(1);
+
+			// Advance past 24h renewal check (still well before 30d expiry): cache expires and slides session.
+			now = t0 + dayMs + 10;
+			socket.emit('message', JSON.stringify({ type: 'ping' }));
+			expect(resolveWithExpiry).toHaveBeenCalledTimes(2);
+			expect(expiresAt).toBe(now + ttlMs);
+
+			// Immediately after renewal, next frame hits the refreshed cache again.
+			socket.emit('message', JSON.stringify({ type: 'ping' }));
+			expect(resolveWithExpiry).toHaveBeenCalledTimes(2);
+			socket.emit('close');
+		} finally {
+			webLogin.storeOverride = null;
+			nowSpy.mockRestore();
+		}
 	});
 });

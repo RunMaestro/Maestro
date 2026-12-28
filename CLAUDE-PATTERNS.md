@@ -41,6 +41,8 @@ The full six-step checklist, with the Settings modal style rules, is [[CLAUDE-SE
 
 Skipping step 3 is the classic "setting resets on restart" bug. Full checklist, including metadata and `defaults.ts`: [[CLAUDE-SETTINGS.md]] §9.
 
+**A setting that changes what is shown gets ONE predicate.** Write the rule as one exported function, then make every surface that draws, counts, or navigates those items call it: the Left Bar, the collapsed rail, the tab strip, arrow keys, `Cmd+[` / `Cmd+]`, jump slots, and whatever picks the next item on close or snooze. Never repeat the condition at a call site. "Show starred tabs when filtering by unread" shipped obeyed by the tab strip and ignored by the Left Bar because each surface had its own copy. Pair the predicate with a parity test that compares the surfaces; `src/__tests__/renderer/unreadFilterParity.test.tsx` is the reference.
+
 **MANDATORY: Register the setting with Settings Search.** Every user-facing setting must be findable from the Settings modal search bar (Cmd+F). Two steps, both required:
 
 1. Wrap the rendered control in `<div data-setting-id="<tab>-<slug>">…</div>` inside its section component, and register the section in the tab's `sections.tsx` (e.g., `src/renderer/components/Settings/tabs/GeneralTab/sections.tsx`) with the id in its `settingIds`. The id must be unique and kebab-case. See [[CLAUDE-SETTINGS.md]] §9.
@@ -60,8 +62,9 @@ import { useModalLayer } from '../hooks/ui/useModalLayer';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 
 function MyModal({ onClose }: { onClose: () => void }) {
-	useModalLayer(MODAL_PRIORITIES.MY_MODAL, 'My Modal', onClose);
-	return <div>...</div>;
+	const containerRef = useRef<HTMLDivElement>(null);
+	useModalLayer(MODAL_PRIORITIES.MY_MODAL, 'My Modal', onClose, { containerRef });
+	return <div ref={containerRef}>...</div>;
 }
 ```
 
@@ -355,7 +358,7 @@ When adding a new Encore Feature, gate **all** access points:
 3. **Per-feature settings** - Add an entry to the `settingsBodies` map in `tabs/EncoreTab/EncoreTab.tsx`, keyed by the flag; `ExtensionDetails` renders it in the tile's Settings sub-tab. Features with no inline config are simply absent from the map
 4. **Modals** - Gate the render in `src/renderer/components/AppStandaloneModals.tsx` and the callback props in `App.tsx` on `encoreFeatures.yourFeature` (`encoreFeatures.x ? () => setXOpen(true) : undefined`)
 5. **Keyboard shortcuts** - Guard with `ctx.encoreFeatures?.yourFeature` in `useMainKeyboardHandler.ts`, AND add the shortcut id to `SHORTCUT_ENCORE_FLAGS` in `src/renderer/utils/encoreShortcuts.ts` so it leaves Shortcuts Help, Settings -> Shortcuts, and the mastery count while the feature is off. A native menu item sets `encoreFlag` in `src/main/app-menu.ts`
-6. **Hamburger menu** - In `SessionList/HamburgerMenuContent.tsx`, read `useSettingsStore((s) => s.encoreFeatures)` and wrap the item in `{encoreFeatures.yourFeature && (…)}`; the setter comes from `getModalActions()` (e.g. `setDirectorNotesOpen`, `setCueModalOpen`)
+6. **Hamburger menu** - In `SessionList/HamburgerMenuContent.tsx`, read `useSettingsStore((s) => s.encoreFeatures)` and wrap the item in `{encoreFeatures.yourFeature && (…)}`; open the surface with `useModalStore.getState().openModal('<id>')` (e.g. `'directorNotes'`, `'cueModal'`; the IDs are `ModalId` in `src/renderer/stores/modalStore.ts`)
 7. **Command palette** - Pass `undefined` for the handler in `QuickActionsModal.tsx` (already conditionally renders based on handler existence)
 8. **Settings outside the tile** - A control that configures the feature but lives on another Settings tab is gated on the flag where it renders, and its search entry sets `requiresEncore` (never on the tile's own entry)
 9. **Prompts and template variables** - Text that tells an agent to use the feature goes in its own prompt delivered by `systemPromptSection` in `src/shared/plugins/first-party.ts`, never in `maestro-system-prompt.md` (the base prompt reaches every agent, flag or not). Give each of the feature's prompts an `encoreFlag` in `src/shared/promptDefinitions.ts` and each of its template variables an `encoreFlag` in `src/shared/templateVariables.ts` so Settings -> Maestro Prompts and the `{{` pickers leave them out while the feature is off

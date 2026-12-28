@@ -1,17 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ipcMain } from 'electron';
 
-vi.mock('electron', () => ({
-	ipcMain: {
-		on: vi.fn(),
-		once: vi.fn(),
-		removeListener: vi.fn(),
-	},
-}));
-
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 vi.mock('../../../../main/utils/safe-send', () => ({
 	isWebContentsAvailable: vi.fn(() => true),
@@ -25,8 +17,15 @@ type RenameCallback = (
 	newName: string
 ) => Promise<boolean | { success: boolean; error?: string }>;
 
+type StarCallback = (
+	sessionId: string,
+	tabId: string,
+	starred: boolean
+) => Promise<{ success: boolean; error?: string }>;
+
 function setup() {
 	let renameCallback: RenameCallback | undefined;
+	let starCallback: StarCallback | undefined;
 	let closeCallback: ((sessionId: string, tabId: string) => Promise<boolean>) | undefined;
 	let reopenCallback:
 		| ((sessionId: string, tabId: string) => Promise<{ tabId: string } | null>)
@@ -36,25 +35,19 @@ function setup() {
 		once: vi.fn(),
 		removeListener: vi.fn(),
 	};
-	const server = new Proxy(
-		{},
-		{
-			get: (_target, prop: string) =>
-				prop === 'setRenameTabCallback'
-					? (callback: RenameCallback) => {
-							renameCallback = callback;
-						}
-					: prop === 'setCloseTabCallback'
-						? (callback: typeof closeCallback) => {
-								closeCallback = callback;
-							}
-						: prop === 'setReopenTabCallback'
-							? (callback: typeof reopenCallback) => {
-									reopenCallback = callback;
-								}
-							: () => {},
-		}
-	);
+	const server = {
+		registerCallbacks: (partial: {
+			renameTab?: RenameCallback;
+			starTab?: StarCallback;
+			closeTab?: typeof closeCallback;
+			reopenTab?: typeof reopenCallback;
+		}) => {
+			if (partial.renameTab) renameCallback = partial.renameTab;
+			if (partial.starTab) starCallback = partial.starTab;
+			if (partial.closeTab) closeCallback = partial.closeTab;
+			if (partial.reopenTab) reopenCallback = partial.reopenTab;
+		},
+	};
 
 	registerTabCallbacks(
 		server as never,
@@ -66,6 +59,7 @@ function setup() {
 
 	return {
 		renameCallback: renameCallback!,
+		starCallback: starCallback!,
 		closeCallback: closeCallback!,
 		reopenCallback: reopenCallback!,
 		webContents,
@@ -309,5 +303,143 @@ describe('tab callbacks', () => {
 			'render-process-gone',
 			expect.any(Function)
 		);
+	});
+});
+
+describe('star tab callback', () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+	});
+
+	it('waits for the renderer before reporting the star', async () => {
+		const { starCallback, webContents } = setup();
+		const resultPromise = starCallback('session-1', 'tab-1', true);
+
+		expect(webContents.send).toHaveBeenCalledWith(
+			'remote:starTab',
+			'session-1',
+			'tab-1',
+			true,
+			expect.stringMatching(/^remote:starTab:response:/)
+		);
+		respond(webContents, 0, { success: true });
+
+		await expect(resultPromise).resolves.toEqual({ success: true });
+	});
+
+	// Regression: main used to answer `true` as soon as the IPC was sent, so a
+	// star the renderer refused (a tab with no provider session) still printed
+	// a success check in the CLI.
+	it('forwards a renderer refusal instead of claiming success', async () => {
+		const { starCallback, webContents } = setup();
+		const resultPromise = starCallback('session-1', 'fresh-tab', true);
+
+		respond(webContents, 0, { success: false, error: 'Tab fresh-tab has no conversation yet' });
+
+		await expect(resultPromise).resolves.toEqual({
+			success: false,
+			error: 'Tab fresh-tab has no conversation yet',
+		});
+	});
+
+	it('reports failure when the renderer never answers', async () => {
+		vi.useFakeTimers();
+		try {
+			const { starCallback } = setup();
+			const resultPromise = starCallback('session-1', 'tab-1', true);
+			await vi.advanceTimersByTimeAsync(5000);
+			await expect(resultPromise).resolves.toEqual({
+				success: false,
+				error: 'Maestro did not answer the star request',
+			});
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+});
+
+describe('draft command callback', () => {
+	type DraftCallback = (request: Record<string, unknown>) => Promise<Record<string, unknown>>;
+
+	/** A window whose renderer answers each draft request with `drafts`, or never. */
+	const fakeWindow = (agentIds: string[] | null) => {
+		const send = vi.fn((_channel: string, _request: unknown, responseChannel: string) => {
+			if (!agentIds) return;
+			const handler = [
+				...vi.mocked(ipcMain.on).mock.calls,
+				...vi.mocked(ipcMain.once).mock.calls,
+			].find(([channel]) => channel === responseChannel)?.[1];
+			const drafts = agentIds.map((agentId) => ({
+				agentId,
+				agentName: agentId,
+				tabId: `tab-${agentId}`,
+				tabName: 'Tab',
+				text: 'draft',
+				imageCount: 0,
+				designPickCount: 0,
+				waits: false,
+			}));
+			// The bridge only accepts a reply from the window it asked.
+			handler?.({ sender: webContents } as never, { success: true, drafts } as never);
+		});
+		const webContents = { send };
+		return { webContents };
+	};
+
+	function setupDrafts(main: unknown, owners: Record<string, unknown>) {
+		let callback: DraftCallback | undefined;
+		const server = {
+			registerCallbacks: (partial: { draftCommand?: DraftCallback }) => {
+				if (partial.draftCommand) callback = partial.draftCommand;
+			},
+		};
+		registerTabCallbacks(
+			server as never,
+			{
+				getMainWindow: () => main,
+				getWindowForSession: (id: string) => owners[id] ?? null,
+				sessionsStore: { get: () => Object.keys(owners).map((id) => ({ id })) },
+			} as never
+		);
+		return callback!;
+	}
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+	});
+
+	it('lists from every owning window, dropping the stale copies of agents owned elsewhere', async () => {
+		const main = fakeWindow(['s1', 's2']);
+		const second = fakeWindow(['s1', 's2']);
+		const callback = setupDrafts(main, { s1: main, s2: second });
+
+		const result = await callback({ action: 'list' });
+
+		expect(main.webContents.send).toHaveBeenCalledTimes(1);
+		expect(second.webContents.send).toHaveBeenCalledTimes(1);
+		expect((result.drafts as { agentId: string }[]).map((d) => d.agentId)).toEqual(['s1', 's2']);
+	});
+
+	it('refuses a write that names no agent', async () => {
+		const main = fakeWindow(['s1']);
+		const result = await setupDrafts(main, { s1: main })({ action: 'delete', all: true });
+		expect(result.success).toBe(false);
+		expect(main.webContents.send).not.toHaveBeenCalled();
+	});
+
+	it('says an unconfirmed write may still apply', async () => {
+		vi.useFakeTimers();
+		try {
+			const main = fakeWindow(null);
+			const pending = setupDrafts(main, { s1: main })({
+				action: 'send',
+				sessionId: 's1',
+				tabIds: ['a'],
+			});
+			await vi.advanceTimersByTimeAsync(3000);
+			expect((await pending).error).toContain('may still apply');
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

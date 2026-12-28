@@ -7,6 +7,7 @@ import { Modal } from './ui/Modal';
 import { safeClipboardWrite } from '../utils/clipboard';
 import { openUrl } from '../utils/openUrl';
 import { formatLogsForClipboard, hasThinkingEntries } from '../utils/contextExtractor';
+import { Checkbox } from './ui/Checkbox';
 
 export interface GistInfo {
 	gistUrl: string;
@@ -137,7 +138,7 @@ export function GistPublishModal({
 				zIndex={10000}
 				initialFocusRef={copyButtonRef}
 				footer={
-					<div className="flex items-center justify-between w-full">
+					<div className="flex-wrap flex items-center justify-between w-full">
 						<button
 							type="button"
 							onClick={onClose}
@@ -237,7 +238,7 @@ export function GistPublishModal({
 			zIndex={10000}
 			initialFocusRef={secretButtonRef}
 			footer={
-				<div className="flex items-center justify-between w-full">
+				<div className="flex-wrap flex items-center justify-between w-full">
 					<button
 						type="button"
 						onClick={showRepublishOptions ? () => setShowRepublishOptions(false) : onClose}
@@ -303,10 +304,10 @@ export function GistPublishModal({
 						className="flex items-start gap-2 text-xs cursor-pointer select-none"
 						style={{ color: theme.colors.textMain }}
 					>
-						<input
-							type="checkbox"
+						<Checkbox
+							theme={theme}
 							checked={includeThinking}
-							onChange={(e) => setIncludeThinking(e.target.checked)}
+							onChange={setIncludeThinking}
 							disabled={isPublishing}
 							className="mt-0.5"
 						/>

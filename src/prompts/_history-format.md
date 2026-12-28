@@ -23,7 +23,6 @@ Each line is one entry with the following fields (optional unless marked require
 - `usageStats` - `{ inputTokens, outputTokens, cacheReadInputTokens, cacheCreationInputTokens, totalCostUsd }`
 - `tokenSource` - Claude-only, per-turn: `'interactive'` (maestro-p driving the Claude TUI) or `'api'` (`claude --print`); it names the interface, not the bill (signed in with a Claude plan, both draw from the same plan limits); absent on non-Claude and older entries
 - `tokenSourceReason` - Claude-only, per-turn: `'auto'` (user/usage selected) or `'limit'` (forced `claude --print` fallback because a plan window hit its limit)
-- `validated` - boolean; user marked the entry as reviewed
 - `cueTriggerName`, `cueEventType`, `cueSourceSession` - populated on a `CUE` entry for a subscription's own run; identify the subscription, event, and upstream agent that triggered it. Absent on a `CUE` entry written by a Cue-started `maestro-cli send`
 - `hostname` - set when history is shared across machines
 

@@ -20,6 +20,7 @@
  */
 
 import { useCallback, useEffect, useRef, useMemo } from 'react';
+import type { TypedMark } from '../../../shared/typedWords';
 import type { Session, Group, BatchRunState, QueuedItem, CustomAICommand } from '../../types';
 import {
 	useSessionStore,
@@ -38,6 +39,8 @@ import { setLiveDraft } from '../../utils/liveDraftStore';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { uploadPathlessFile } from '../../utils/osFileDrop';
+import { readBlobAsDataUrl } from '../../utils/imageData';
+import { isMediaStreamUrl } from '../../../shared/mediaTypes';
 import { useComposerInputStore } from '../../stores/composerInputStore';
 import { useDebouncedValue } from '../utils';
 import { useInputSync } from './useInputSync';
@@ -60,11 +63,13 @@ import {
 	dispatchCrossAgentMentions,
 	type CrossAgentMentionPlan,
 } from '../../services/crossAgentMentions';
+import { registerMessageResend } from '../../services/failedMessageRetry';
 import { formatFileMention, stripMentionQuotes } from '../../../shared/mentionPatterns';
 import { IMAGE_EXTENSIONS } from '../../utils/fileExplorerIcons/shared';
 import { screenshotReferenceLabel } from '../../utils/stagedImageOrder';
 import { STAGED_IMAGE_MIME } from '../../components/InputArea/components/stagedImageDrag';
 import { clipboardHasImage } from '../../components/ChatComposer/pasteTrim';
+import { pasteTextWithoutBlankLineEdges } from '../../utils/pasteText';
 import {
 	normalizeComposerCommandMode,
 	type ComposerCommandMode,
@@ -73,6 +78,7 @@ import {
 	FILE_TREE_SINGLE_MIME,
 	FILE_TREE_MULTI_MIME,
 } from '../../components/FileExplorerPanel/types';
+import { getSessionSshRemoteId } from '../../utils/sessionHelpers';
 
 function isImagePath(path: string): boolean {
 	const ext = path.toLowerCase().split('.').pop();
@@ -189,7 +195,7 @@ export interface UseInputHandlersReturn {
 	/** Handler for input blur (persists input to session state) */
 	handleMainPanelInputBlur: () => void;
 	/** Replay a message (optionally with images) */
-	handleReplayMessage: (text: string, images?: string[]) => void;
+	handleReplayMessage: (text: string, images?: string[], typed?: TypedMark) => void;
 	/** Clipboard paste handler (trims text, stages images) */
 	handlePaste: (e: React.ClipboardEvent) => void;
 	/** Drag-and-drop handler (stages image files) */
@@ -379,22 +385,12 @@ export function useInputHandlers(deps: UseInputHandlersDeps): UseInputHandlersRe
 	const setStagedImages = useCallback(
 		(imagesOrUpdater: string[] | ((prev: string[]) => string[])) => {
 			const activeSession = selectActiveSession(useSessionStore.getState());
-			if (!activeSession) return;
-			updateSessionWith(activeSession.id, (s) => {
-				const tabId = s.activeTabId;
-				if (!tabId) return s;
-				return {
-					...s,
-					aiTabs: s.aiTabs.map((tab) => {
-						if (tab.id !== tabId) return tab;
-						const currentImages = tab.stagedImages || [];
-						const newImages =
-							typeof imagesOrUpdater === 'function'
-								? imagesOrUpdater(currentImages)
-								: imagesOrUpdater;
-						return { ...tab, stagedImages: newImages };
-					}),
-				};
+			if (!activeSession?.activeTabId) return;
+			updateAiTab(activeSession.id, activeSession.activeTabId, (tab) => {
+				const currentImages = tab.stagedImages || [];
+				const newImages =
+					typeof imagesOrUpdater === 'function' ? imagesOrUpdater(currentImages) : imagesOrUpdater;
+				return { ...tab, stagedImages: newImages };
 			});
 		},
 		[]
@@ -777,7 +773,7 @@ export function useInputHandlers(deps: UseInputHandlersDeps): UseInputHandlersRe
 		}
 	}, [syncAiInputToSession, syncTerminalInputToSession]);
 
-	const handleReplayMessage = useCallback((text: string, images?: string[]) => {
+	const handleReplayMessage = useCallback((text: string, images?: string[], typed?: TypedMark) => {
 		// The replayed text and images go straight to processInput, which leaves
 		// the composer alone for a send it did not read from it. The user's draft
 		// (text, staged images, command mode) survives the replay untouched.
@@ -787,7 +783,15 @@ export function useInputHandlers(deps: UseInputHandlersDeps): UseInputHandlersRe
 			// Pin the agent/tab from click time so the send cannot be retargeted.
 			...(activeSession && { sessionId: activeSession.id, tabId: activeTab?.id }),
 			images: images ?? [],
+			typed,
 		});
+	}, []);
+
+	useEffect(() => {
+		registerMessageResend((text, images, target) => {
+			void processInputRef.current(text, { ...target, images: images ?? [], resend: true });
+		});
+		return () => registerMessageResend(null);
 	}, []);
 
 	const handlePaste = useCallback(
@@ -804,9 +808,13 @@ export function useInputHandlers(deps: UseInputHandlersDeps): UseInputHandlersRe
 			const items = e.clipboardData.items;
 			const hasImage = clipboardHasImage(e.clipboardData);
 
-			// Text paste lands verbatim (native paste). No trimming: dictation tools
-			// such as Scribe append a trailing space on purpose.
-			if (!hasImage && !isGroupChatActive) return;
+			// Text paste: only the blank lines around it go (text copied from a chat
+			// message often trails line breaks). No full trim: dictation tools such
+			// as Scribe append a trailing space on purpose.
+			if (!hasImage) {
+				pasteTextWithoutBlankLineEdges(e);
+				return;
+			}
 
 			// Image handling requires AI mode or group chat
 			if (!isGroupChatActive && !isDirectAIMode) return;
@@ -1136,10 +1144,7 @@ export function useInputHandlers(deps: UseInputHandlersDeps): UseInputHandlersRe
 				// reads against fullPath first to match the explorer's own absolute-path
 				// construction.
 				const treeRoot = activeSession?.fullPath ?? activeSession?.projectRoot;
-				const sshRemoteId =
-					activeSession?.sshRemoteId ??
-					activeSession?.sessionSshRemoteConfig?.remoteId ??
-					undefined;
+				const sshRemoteId = getSessionSshRemoteId(activeSession);
 
 				const mentionPaths: string[] = [];
 				for (const p of internalPaths) {
@@ -1147,15 +1152,22 @@ export function useInputHandlers(deps: UseInputHandlersDeps): UseInputHandlersRe
 						const absolutePath = `${treeRoot}/${p}`;
 						void window.maestro.fs
 							.readFile(absolutePath, sshRemoteId)
-							.then((content) => {
-								if (typeof content !== 'string' || !content.startsWith('data:image/')) return;
+							.then(async (content) => {
+								if (typeof content !== 'string') return;
+								let dataUrl = content;
+								if (isMediaStreamUrl(content)) {
+									const response = await fetch(content);
+									if (!response.ok) return;
+									dataUrl = await readBlobAsDataUrl(await response.blob());
+								}
+								if (!dataUrl.startsWith('data:image/')) return;
 								setStagedImages((prev) => {
-									if (prev.includes(content)) {
+									if (prev.includes(dataUrl)) {
 										setSuccessFlashNotification('Duplicate image ignored');
 										setTimeout(() => setSuccessFlashNotification(null), 2000);
 										return prev;
 									}
-									return [...prev, content];
+									return [...prev, dataUrl];
 								});
 							})
 							.catch(() => {

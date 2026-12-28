@@ -16,6 +16,12 @@ vi.mock('../../../renderer/stores/centerFlashStore', () => ({
 	notifyCenterFlash: vi.fn(),
 }));
 
+const web = vi.hoisted(() => ({ isWebDesktop: false }));
+vi.mock('../../../renderer/utils/runtimeContext', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../renderer/utils/runtimeContext')>()),
+	isWebDesktop: () => web.isWebDesktop,
+}));
+
 import {
 	applySteeringVerdict,
 	pendingSteerCount,
@@ -297,6 +303,58 @@ describe('steerQueuedItem', () => {
 			expect(tabLogs()[0]).toMatchObject({ steered: true, steerState: verdict });
 		}
 	);
+
+	// #2291: a Federation client of this host (and this desktop's other windows) drew a steered
+	// message only when the turn ended, because the bubble was never announced.
+	it('announces a delivered steer to the clients of this host', async () => {
+		await deliver();
+
+		expect(maestroProcess.broadcastUserInput).toHaveBeenCalledTimes(1);
+		expect(maestroProcess.broadcastUserInput).toHaveBeenCalledWith(
+			expect.objectContaining({
+				sessionId: 'sess-1',
+				tabId: 'tab-1',
+				inputMode: 'ai',
+				entry: expect.objectContaining({
+					id: tabLogs()[0].id,
+					source: 'user',
+					text: 'go left instead',
+					steered: true,
+					steerState: 'pending',
+				}),
+			})
+		);
+	});
+
+	it.each(['absorbed', 'queued'] as const)(
+		'announces a steer the socket answers %s with its stamp',
+		async (verdict) => {
+			useSessionStore.setState({ sessions: [steerableSession([item()])] });
+			steer.mockResolvedValue({ type: 'steering', id: 'steer-1', verdict });
+
+			await steerQueuedItem('sess-1', 'item-a');
+
+			expect(maestroProcess.broadcastUserInput).toHaveBeenCalledWith(
+				expect.objectContaining({
+					tabId: 'tab-1',
+					entry: expect.objectContaining({ id: tabLogs()[0].id, steerState: verdict }),
+				})
+			);
+		}
+	);
+
+	it.each([
+		['refused', { verdict: 'refused', refusal: 'blocking-dialog' }],
+		['unknown', { verdict: 'unknown' }],
+	] as const)('announces nothing for a %s steer, which keeps no bubble', async (_label, answer) => {
+		useSessionStore.setState({ sessions: [steerableSession([item()])] });
+		steer.mockResolvedValue({ type: 'steering', id: 'steer-1', ...answer });
+
+		await steerQueuedItem('sess-1', 'item-a');
+
+		expect(tabLogs()).toEqual([]);
+		expect(maestroProcess.broadcastUserInput).not.toHaveBeenCalled();
+	});
 
 	it('pauses the item when the steer bridge itself fails', async () => {
 		useSessionStore.setState({ sessions: [steerableSession([item()])] });
@@ -639,6 +697,20 @@ describe('applySteeringVerdict', () => {
 		expect(tabLogs()[0]).toMatchObject({ steered: true, steerState: 'absorbed' });
 	});
 
+	it("announces the stamped bubble again so the host's clients draw the same header", async () => {
+		await deliver();
+		vi.mocked(maestroProcess.broadcastUserInput as ReturnType<typeof vi.fn>).mockClear();
+
+		applySteeringVerdict(PROCESS_KEY, { type: 'steering', id: 'steer-1', verdict: 'absorbed' });
+
+		expect(maestroProcess.broadcastUserInput).toHaveBeenCalledWith(
+			expect.objectContaining({
+				tabId: 'tab-1',
+				entry: expect.objectContaining({ id: tabLogs()[0].id, steerState: 'absorbed' }),
+			})
+		);
+	});
+
 	it('settles a queued steer and says it runs as a follow-up', async () => {
 		await deliver();
 		vi.mocked(notifyToast).mockClear();
@@ -819,6 +891,9 @@ describe('steering a hosted agent', () => {
 			// The record keeps its SSH remote; the host runs the turn on its own machine.
 			sshRemoteId: 'remote-1',
 			liftedTo: { peer: 'box', agentId: 'h1', at: 1 },
+			// Its TUI is the token source it is set to: no spawn here stamps a hosted agent's mode.
+			enableMaestroP: true,
+			maestroPMode: 'interactive',
 		} as Session;
 	}
 
@@ -1007,5 +1082,67 @@ describe('steering a hosted agent', () => {
 			expect(outcome).toEqual(local);
 			expect(outcome.toasts).toHaveLength(toastCount);
 		});
+	});
+});
+
+describe('steerQueuedItem in a browser client', () => {
+	const requestSteerQueueItem = vi.fn();
+	const maestroWeb = (window as unknown as { maestro: { web: Record<string, unknown> } }).maestro
+		.web;
+
+	beforeEach(() => {
+		web.isWebDesktop = true;
+		requestSteerQueueItem.mockReset();
+		maestroWeb.requestSteerQueueItem = requestSteerQueueItem;
+		useSessionStore.setState({ sessions: [steerableSession([item()])] });
+	});
+	afterEach(() => {
+		web.isWebDesktop = false;
+		delete maestroWeb.requestSteerQueueItem;
+		vi.useRealTimers();
+	});
+
+	it('asks the desktop to steer and parks nothing here', async () => {
+		requestSteerQueueItem.mockResolvedValue({
+			success: true,
+			result: { outcome: 'delivered', verdict: 'delivered' },
+		});
+
+		expect(await steerQueuedItem('sess-1', 'item-a')).toMatchObject({ outcome: 'delivered' });
+
+		expect(requestSteerQueueItem).toHaveBeenCalledWith('sess-1', 'item-a');
+		expect(steer).not.toHaveBeenCalled();
+		// The desktop's own update takes the card away.
+		expect(queue()).toHaveLength(1);
+		expect(queue()[0].paused).toBeUndefined();
+		expect(pendingSteerCount()).toBe(0);
+		expect(tabLogs()).toEqual([]);
+	});
+
+	it('asks again while the desktop has yet to see a message queued just now', async () => {
+		vi.useFakeTimers();
+		requestSteerQueueItem
+			.mockResolvedValueOnce({ success: true, result: { outcome: 'not-found' } })
+			.mockResolvedValue({ success: true, result: { outcome: 'delivered' } });
+
+		const pending = steerQueuedItem('sess-1', 'item-a');
+		await vi.runAllTimersAsync();
+
+		expect(await pending).toMatchObject({ outcome: 'delivered' });
+		expect(requestSteerQueueItem).toHaveBeenCalledTimes(2);
+	});
+
+	it('says so, and leaves the message queued and live, when the desktop cannot be reached', async () => {
+		requestSteerQueueItem.mockRejectedValue(new Error('socket closed'));
+
+		expect(await steerQueuedItem('sess-1', 'item-a')).toEqual({
+			outcome: 'unavailable',
+			detail: 'socket closed',
+		});
+
+		expect(queue()[0].paused).toBeUndefined();
+		expect(notifyToast).toHaveBeenCalledWith(
+			expect.objectContaining({ title: 'Steering unavailable', message: 'socket closed' })
+		);
 	});
 });

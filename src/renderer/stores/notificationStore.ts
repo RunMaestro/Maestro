@@ -15,6 +15,7 @@
  */
 
 import { create } from 'zustand';
+import { isBridgeRecoverableReadError } from '../../shared/bridgeError';
 import { logger } from '../utils/logger';
 import { isWebDesktop } from '../utils/runtimeContext';
 import type { ToastClickAction } from '../../shared/toastClickAction';
@@ -425,6 +426,14 @@ export type NotifyToastInput = Omit<Toast, 'id' | 'timestamp' | 'color' | 'type'
 	 * Flash with the same title and message. Renderer-only: never stored.
 	 */
 	flashWhenToastsOff?: boolean;
+	/**
+	 * Show the real popup even when in-app toasts are turned off. Only for the
+	 * RESULT of something the user explicitly started and is waiting on (a
+	 * performance capture they ran), which is not ambient noise and usually
+	 * carries buttons a Center Flash cannot. Pair with `dismissible`, so it stays
+	 * until the user deals with it. Renderer-only: never stored.
+	 */
+	showWhenToastsOff?: boolean;
 };
 
 /** How long a {@link NotifyToastInput.flashWhenToastsOff} flash stays: long enough to read a sentence. */
@@ -447,13 +456,14 @@ export const TOAST_FALLBACK_FLASH_MS = 4000;
  * or auto-dismiss timer. Callers preserve any existing audio policy separately.
  *
  * `flashWhenToastsOff` shows a Center Flash instead of the popup when toasts are off.
+ * `showWhenToastsOff` shows the popup itself when toasts are off (explicit results only).
  *
  * Callable from React components and non-React code alike.
  *
  * @returns The generated toast ID
  */
 export function notifyToast(input: NotifyToastInput): string {
-	const { flashWhenToastsOff, ...toast } = input;
+	const { flashWhenToastsOff, showWhenToastsOff, ...toast } = input;
 	const store = useNotificationStore.getState();
 	const { config } = store;
 
@@ -472,6 +482,15 @@ export function notifyToast(input: NotifyToastInput): string {
 					? 'error'
 					: 'info');
 
+	// Defense-in-depth: never leak raw internal bridge disconnect strings into
+	// user-facing error or warning toasts when a phone briefly drops its socket.
+	const normalizedMessage =
+		(legacyType === 'error' || legacyType === 'warning') &&
+		typeof toast.message === 'string' &&
+		isBridgeRecoverableReadError(toast.message)
+			? 'Connection to the Maestro host was interrupted. Waiting to reconnect...'
+			: toast.message;
+
 	// Dismissible toasts have no auto-dismiss - duration is forced to 0.
 	// Otherwise: explicit duration wins, then config default, then 0.
 	const durationMs = toast.dismissible
@@ -484,6 +503,7 @@ export function notifyToast(input: NotifyToastInput): string {
 
 	const newToast: Toast = {
 		...toast,
+		message: normalizedMessage,
 		id,
 		color,
 		type: legacyType,
@@ -492,7 +512,7 @@ export function notifyToast(input: NotifyToastInput): string {
 	};
 
 	// Only add to visible toast queue if not disabled
-	if (!toastsDisabled && !toast.historyOnly) {
+	if ((!toastsDisabled || showWhenToastsOff) && !toast.historyOnly) {
 		store.addToast(newToast);
 	} else if (toastsDisabled && flashWhenToastsOff && !toast.historyOnly) {
 		notifyCenterFlash({

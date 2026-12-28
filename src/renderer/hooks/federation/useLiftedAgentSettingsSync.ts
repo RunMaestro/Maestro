@@ -8,13 +8,25 @@
 import { useEffect } from 'react';
 import { startLiftedAgentSettingsSync } from '../../services/liftedAgentSettingsSync';
 import { answerFederationWindowRequest } from '../../services/hostedAgents';
+import { answerFederationStationRequest } from '../../services/federationStations';
 
 export function useLiftedAgentSettingsSync(enabled: boolean): void {
 	useEffect(() => {
 		const federation = window.maestro?.federation;
 		if (!enabled || !federation) return;
 		const stop = startLiftedAgentSettingsSync();
-		const offRequests = federation.onFederationWindowRequest?.(answerFederationWindowRequest);
+		const offRequests = federation.onFederationWindowRequest?.(async (request) => {
+			switch (request.action) {
+				case 'stations':
+				case 'link-station':
+				case 'unlink-station':
+				case 'collapse-station':
+				case 'expand-station':
+					return answerFederationStationRequest(request);
+				default:
+					return answerFederationWindowRequest(request);
+			}
+		});
 		return () => {
 			stop();
 			offRequests?.();

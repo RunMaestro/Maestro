@@ -5,7 +5,8 @@
  * do instead, while an old desktop build keeps its own restart hint.
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 
 vi.mock('../../../cli/services/maestro-client', async (importOriginal) => ({
 	...(await importOriginal<typeof import('../../../cli/services/maestro-client')>()),
@@ -21,16 +22,7 @@ import {
 import { UnsupportedCommandError, withMaestroClient } from '../../../cli/services/maestro-client';
 
 describe('cue pipeline beside a headless host', () => {
-	let exitSpy: MockInstance;
-
-	beforeEach(() => {
-		vi.clearAllMocks();
-		vi.spyOn(console, 'log').mockImplementation(() => {});
-		vi.spyOn(console, 'error').mockImplementation(() => {});
-		exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('__exit__');
-		});
-	});
+	const spies = useCliProcessSpies({ exitBehavior: '__exit__' });
 
 	it.each([
 		['list', () => cuePipelineList({ json: true })],
@@ -43,7 +35,7 @@ describe('cue pipeline beside a headless host', () => {
 
 		await expect(run()).rejects.toThrow('__exit__');
 
-		expect(exitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		expect(console.log).toHaveBeenCalledWith(
 			JSON.stringify({ type: 'error', error: CUE_PIPELINE_HEADLESS_MESSAGE })
 		);

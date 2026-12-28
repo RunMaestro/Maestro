@@ -342,8 +342,27 @@ export async function findHistoryEntries(
 	agentIds: readonly string[],
 	idPrefix: string
 ): Promise<FoundHistoryEntry[]> {
+	if (!idPrefix) return [];
+	return findHistoryEntriesContaining(paths, agentIds, idPrefix, (entry) =>
+		entry.id.startsWith(idPrefix)
+	);
+}
+
+/**
+ * The entries across `agentIds` whose JSONL line contains `needle` and that
+ * `accept` keeps. Same cost model as `findHistoryEntries()`: a file is parsed
+ * only when its raw text holds the needle, and then only the lines that do.
+ * The needle is a cheap prefilter (an id prefix, a field name such as
+ * `"autoRunProgramme"`); `accept` is the real test. Never throws.
+ */
+export async function findHistoryEntriesContaining(
+	paths: Pick<MaestroPaths, 'historyDir'>,
+	agentIds: readonly string[],
+	needle: string,
+	accept: (entry: HistoryEntry) => boolean
+): Promise<FoundHistoryEntry[]> {
 	const found: FoundHistoryEntry[] = [];
-	if (!idPrefix) return found;
+	if (!needle) return found;
 	for (const agentId of agentIds) {
 		let raw: string;
 		try {
@@ -353,17 +372,17 @@ export async function findHistoryEntries(
 			const legacy = readHistory(paths, agentId, { limit: Number.MAX_SAFE_INTEGER });
 			if (legacy.status !== 'ok') continue;
 			for (const entry of legacy.entries) {
-				if (entry.id.startsWith(idPrefix)) found.push({ agentId, entry });
+				if (accept(entry)) found.push({ agentId, entry });
 			}
 			continue;
 		}
-		if (!raw.includes(idPrefix)) continue;
+		if (!raw.includes(needle)) continue;
 		const lines = raw
 			.split('\n')
-			.filter((line) => line.includes(idPrefix))
+			.filter((line) => line.includes(needle))
 			.join('\n');
 		for (const entry of normalizeHistoryEntries(parseHistoryJsonl(stripJsonBom(lines)).entries)) {
-			if (entry.id.startsWith(idPrefix)) found.push({ agentId, entry });
+			if (accept(entry)) found.push({ agentId, entry });
 		}
 	}
 	return found;

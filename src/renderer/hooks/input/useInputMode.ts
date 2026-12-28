@@ -11,6 +11,8 @@
 import { useCallback } from 'react';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useUIStore } from '../../stores/uiStore';
+import { createTerminalTab } from '../../utils/terminalTabHelpers';
+import { refuseStationTerminal } from '../../services/stationTerminal';
 
 // ============================================================================
 // Dependencies interface
@@ -40,7 +42,11 @@ export function useInputMode(deps: UseInputModeDeps): UseInputModeReturn {
 	const { setTabCompletionOpen, setSlashCommandOpen } = deps;
 
 	const toggleInputMode = useCallback(() => {
-		const { setSessions, activeSessionId } = useSessionStore.getState();
+		const { sessions, setSessions, activeSessionId } = useSessionStore.getState();
+		const active = sessions.find((s) => s.id === activeSessionId);
+		// The switch would have to create the agent's first terminal tab.
+		if (active?.inputMode === 'ai' && !active.terminalTabs?.length && refuseStationTerminal(active))
+			return;
 
 		setSessions((prev) =>
 			prev.map((s) => {
@@ -49,9 +55,11 @@ export function useInputMode(deps: UseInputModeDeps): UseInputModeReturn {
 
 				if (newMode === 'terminal') {
 					// Switching to terminal mode: save current file tab (if any) and clear it.
-					// Also ensure activeTerminalTabId points to a valid tab (first one if unset).
+					// Ensure at least one terminal tab exists so switching never lands on a blank screen.
 					useUIStore.getState().setPreTerminalFileTabId(s.activeFileTabId);
-					const terminalTabs = s.terminalTabs || [];
+					const existingTabs = s.terminalTabs || [];
+					const terminalTabs =
+						existingTabs.length > 0 ? existingTabs : [createTerminalTab(undefined, s.cwd)];
 					const resolvedTerminalTabId =
 						s.activeTerminalTabId && terminalTabs.some((t) => t.id === s.activeTerminalTabId)
 							? s.activeTerminalTabId
@@ -60,6 +68,7 @@ export function useInputMode(deps: UseInputModeDeps): UseInputModeReturn {
 						...s,
 						inputMode: newMode,
 						activeFileTabId: null,
+						terminalTabs,
 						activeTerminalTabId: resolvedTerminalTabId,
 					};
 				} else {

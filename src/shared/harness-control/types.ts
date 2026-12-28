@@ -13,20 +13,6 @@ export type HarnessProtocol =
 	| 'antigravity-sdk'
 	| 'legacy';
 
-export const HARNESS_PROTOCOLS: readonly HarnessProtocol[] = [
-	'acp',
-	'codex-app-server',
-	'opencode-http',
-	'claude-sdk',
-	'copilot-sdk',
-	'hermes-gateway',
-	'pi-rpc',
-	'omp-rpc',
-	'droid-jsonrpc',
-	'antigravity-sdk',
-	'legacy',
-];
-
 /** `follow-up` is queue support, not a claim that a running turn can be steered. */
 export type HarnessSteeringSupport = 'in-turn' | 'follow-up' | 'none';
 
@@ -68,15 +54,6 @@ export type HarnessInteractionOptionKind =
 	| 'reject-always'
 	| 'choice'
 	| 'other';
-
-export const HARNESS_INTERACTION_OPTION_KINDS: readonly HarnessInteractionOptionKind[] = [
-	'allow-once',
-	'allow-always',
-	'reject-once',
-	'reject-always',
-	'choice',
-	'other',
-];
 
 export interface HarnessInteractionOption {
 	optionId: string;

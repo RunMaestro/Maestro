@@ -17,6 +17,9 @@ export interface PianolaScopeCursor {
 	native?: import('../currentTurn').CurrentTurnCursor;
 }
 
+/** Coverage reason of a chat whose transcript has no verified turn since this app started. */
+export const PIANOLA_CURSOR_UNAVAILABLE = 'Transcript cursor unavailable';
+
 /** Metadata coverage is an observation, never a delivery/acknowledgment receipt. */
 export interface PianolaScopeTabCoverage {
 	observedAt: number;
@@ -50,6 +53,8 @@ export interface PianolaScopeCoverage {
 		nextAction: string;
 		/** Original error remains visible even when scope freshness overrides status. */
 		error?: string;
+		/** Nothing is wrong: this chat has no verified turn yet and joins on its next message. */
+		awaitingTurn?: true;
 	}>;
 }
 
@@ -89,6 +94,8 @@ export interface PianolaScopeCheckpoint {
 	activatedAt: number;
 	/** Last complete metadata census; new membership alone is not new activity. */
 	lastSnapshotAt?: number;
+	/** Turns at that census of chats that were not this scope's. They never become its work. */
+	outsideTurns?: string[];
 	/** Registry ownership inputs at census time, including overlapping/legacy watches. */
 	coverageRegistryFingerprint?: string;
 	lastCycleError?: { observedAt: number; reason: string };
@@ -183,6 +190,10 @@ export function validatePianolaScopeCheckpoint(
 			(typeof raw.coverageRegistryFingerprint !== 'string' ||
 				!FINGERPRINT.test(raw.coverageRegistryFingerprint))) ||
 		(raw.nextTabIndex !== undefined && !nonnegativeInteger(raw.nextTabIndex)) ||
+		(raw.outsideTurns !== undefined &&
+			(!Array.isArray(raw.outsideTurns) ||
+				raw.outsideTurns.length > 10000 ||
+				!raw.outsideTurns.every(id))) ||
 		!Array.isArray(raw.tabs) ||
 		raw.tabs.length > 10000
 	)

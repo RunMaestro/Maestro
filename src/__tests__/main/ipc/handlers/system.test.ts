@@ -15,67 +15,18 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as path from 'path';
 import { ipcMain, dialog, shell, clipboard, nativeImage, BrowserWindow, App } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import Store from 'electron-store';
 import {
 	registerSystemHandlers,
+	setupLoggerEventForwarding,
 	SystemHandlerDependencies,
 } from '../../../../main/ipc/handlers/system';
 
 // Mock electron modules
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		on: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-	dialog: {
-		showOpenDialog: vi.fn(),
-		showSaveDialog: vi.fn(),
-	},
-	shell: {
-		openExternal: vi.fn(),
-		openPath: vi.fn(),
-		showItemInFolder: vi.fn(),
-		trashItem: vi.fn(),
-	},
-	BrowserWindow: {
-		getFocusedWindow: vi.fn(),
-	},
-	app: {
-		getVersion: vi.fn(),
-		getPath: vi.fn(),
-	},
-	clipboard: {
-		writeImage: vi.fn(),
-		readImage: vi.fn(),
-	},
-	nativeImage: {
-		createFromDataURL: vi.fn(),
-		createFromBuffer: vi.fn(),
-	},
-}));
-
-// Mock logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-		toast: vi.fn(),
-		autorun: vi.fn(),
-		getLogs: vi.fn(),
-		clearLogs: vi.fn(),
-		setLogLevel: vi.fn(),
-		getLogLevel: vi.fn(),
-		setMaxLogBuffer: vi.fn(),
-		getMaxLogBuffer: vi.fn(),
-		getLogFilePath: vi.fn(),
-		isFileLoggingEnabled: vi.fn(),
-		enableFileLogging: vi.fn(),
-		on: vi.fn(),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 // Mock shell detector
 vi.mock('../../../../main/utils/shellDetector', () => ({
@@ -90,9 +41,6 @@ vi.mock('../../../../main/utils/cliDetection', () => ({
 // Mock execFile utility
 vi.mock('../../../../shared/maestro-lib/launch/getShellPath', () => ({
 	peekShellPath: vi.fn(() => '/opt/homebrew/bin:/usr/bin:/bin'),
-}));
-vi.mock('../../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
 }));
 vi.mock('../../../../main/utils/execFile', () => ({
 	execFileNoThrow: vi.fn(),
@@ -129,23 +77,15 @@ vi.mock('../../../../main/web-server/live-mode', () => ({
 }));
 
 // Mock fs
-vi.mock('fs', () => ({
-	default: {
+vi.mock('fs', async () =>
+	(await import('../../../helpers/mockFs')).createMockFsSync({
 		existsSync: vi.fn(),
-		mkdirSync: vi.fn(),
+		cpSync: vi.fn(),
 		readFileSync: vi.fn(),
-		copyFileSync: vi.fn(),
-	},
-	existsSync: vi.fn(),
-	lstatSync: vi.fn(),
-	mkdirSync: vi.fn(),
-	readFileSync: vi.fn(),
-	copyFileSync: vi.fn(),
-	// The launch guard (openLocalPath) resolves the target and reads its mode.
-	// Default: the path is itself, a regular file with no executable bit.
-	realpathSync: vi.fn((target: string) => target),
-	statSync: vi.fn(() => ({ isFile: () => true, mode: 0o100644 })),
-}));
+		realpathSync: vi.fn((target: string) => target),
+		statSync: vi.fn(() => ({ isFile: () => true, mode: 0o100644 })),
+	})
+);
 
 // shell.openPath never settles on Linux (MAESTRO-QH), so the handlers branch on
 // the platform. Default to "not Linux" so the rest of the suite is platform-neutral
@@ -170,7 +110,8 @@ import * as fsSync from 'fs';
 import { INSTALL_DIR_SYNC_PATH_ERROR } from '../../../../shared/syncPath';
 
 describe('system IPC handlers', () => {
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	let mockMainWindow: any;
 	let mockApp: any;
 	let mockSettingsStore: any;
@@ -179,18 +120,17 @@ describe('system IPC handlers', () => {
 		getStatus: ReturnType<typeof vi.fn>;
 		startRemoteControl: ReturnType<typeof vi.fn>;
 		stopRemoteControl: ReturnType<typeof vi.fn>;
+		getNamedTunnel: ReturnType<typeof vi.fn>;
+		setNamedTunnel: ReturnType<typeof vi.fn>;
+		getStableLink: ReturnType<typeof vi.fn>;
+		setStableLink: ReturnType<typeof vi.fn>;
 	};
 	let deps: SystemHandlerDependencies;
 
 	beforeEach(() => {
 		vi.clearAllMocks();
 		mockIsLinux.mockReturnValue(false);
-
-		// Capture all registered handlers
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		// Setup mock main window
 		mockMainWindow = {
@@ -228,6 +168,10 @@ describe('system IPC handlers', () => {
 			getStatus: vi.fn(),
 			startRemoteControl: vi.fn(),
 			stopRemoteControl: vi.fn(),
+			getNamedTunnel: vi.fn(() => null),
+			setNamedTunnel: vi.fn(),
+			getStableLink: vi.fn(() => null),
+			setStableLink: vi.fn(),
 		};
 		vi.mocked(getLiveModeController).mockReturnValue(mockLiveMode as any);
 
@@ -267,6 +211,12 @@ describe('system IPC handlers', () => {
 				'tunnel:start',
 				'tunnel:stop',
 				'tunnel:getStatus',
+				'tunnel:getNamedTunnel',
+				'tunnel:setNamedTunnel',
+				'tunnel:getStableLink',
+				'tunnel:setStableLink',
+				// App handlers
+				'app:getDiagnostics',
 				// DevTools handlers
 				'devtools:open',
 				'devtools:close',
@@ -301,6 +251,8 @@ describe('system IPC handlers', () => {
 				'power:addReason',
 				'power:removeReason',
 				// Clipboard handlers
+				'app:getStartedAt',
+				'app:getHostName',
 				'clipboard:writeText',
 				'clipboard:writeImage',
 				'clipboard:readImage',
@@ -1307,6 +1259,75 @@ describe('system IPC handlers', () => {
 		});
 	});
 
+	describe('tunnel:getStableLink / tunnel:setStableLink', () => {
+		it('changes the link through the Live mode controller and relays its answer', async () => {
+			const answer = { success: true, stableLink: { slug: 'slug' } };
+			mockLiveMode.setStableLink.mockResolvedValue(answer);
+
+			expect(await handlers.get('tunnel:setStableLink')!({} as any, 'rotate')).toBe(answer);
+			expect(mockLiveMode.setStableLink).toHaveBeenCalledWith('rotate');
+		});
+
+		it('reads null and refuses a change before the controller is registered', async () => {
+			vi.mocked(getLiveModeController).mockReturnValue(null);
+
+			expect(await handlers.get('tunnel:getStableLink')!({} as any)).toBeNull();
+			expect(await handlers.get('tunnel:setStableLink')!({} as any, 'on')).toEqual({
+				success: false,
+				error: 'Live mode is not available yet. Try again in a moment.',
+				stableLink: null,
+			});
+		});
+	});
+
+	describe('tunnel:getNamedTunnel / tunnel:setNamedTunnel', () => {
+		it('reports no named tunnel before one is saved', async () => {
+			expect(await handlers.get('tunnel:getNamedTunnel')!({} as any)).toBeNull();
+			expect(mockLiveMode.getNamedTunnel).toHaveBeenCalledTimes(1);
+		});
+
+		it('reports no named tunnel before the controller is registered', async () => {
+			vi.mocked(getLiveModeController).mockReturnValue(null);
+
+			expect(await handlers.get('tunnel:getNamedTunnel')!({} as any)).toBeNull();
+		});
+
+		it('saves through the Live mode controller and relays its answer', async () => {
+			const answer = {
+				success: true,
+				namedTunnel: {
+					hostname: 'maestro.example.com',
+					kind: 'name',
+					name: 'maestro',
+					service: null,
+				},
+				status: {},
+			};
+			mockLiveMode.setNamedTunnel.mockResolvedValue(answer);
+			const input = { hostname: 'maestro.example.com', tunnel: 'maestro' };
+
+			const result = await handlers.get('tunnel:setNamedTunnel')!({} as any, input);
+
+			expect(mockLiveMode.setNamedTunnel).toHaveBeenCalledWith(input);
+			expect(result).toBe(answer);
+		});
+
+		it('refuses to save before startup has registered the controller', async () => {
+			vi.mocked(getLiveModeController).mockReturnValue(null);
+
+			const result = await handlers.get('tunnel:setNamedTunnel')!({} as any, {
+				hostname: 'maestro.example.com',
+				tunnel: 'maestro',
+			});
+
+			expect(result).toEqual({
+				success: false,
+				error: 'Live mode is not available yet. Try again in a moment.',
+				namedTunnel: null,
+			});
+		});
+	});
+
 	describe('devtools:open', () => {
 		it('should open devtools on main window', async () => {
 			const handler = handlers.get('devtools:open');
@@ -1922,6 +1943,30 @@ describe('system IPC handlers', () => {
 			expect(mockBootstrapStore.set).toHaveBeenCalledWith('customSyncPath', '/new/path');
 		});
 
+		it('copies parked transcripts, and does not move without them', async () => {
+			mockBootstrapStore.get.mockReturnValue(null);
+			mockApp.getPath.mockReturnValue('/default/path');
+			vi.mocked(fsSync.existsSync).mockReturnValue(true);
+			const cpSync = vi.mocked(fsSync.cpSync);
+			const handler = handlers.get('sync:setCustomPath')!;
+			try {
+				await handler({} as any, '/new/path');
+				expect(cpSync).toHaveBeenCalledWith(
+					path.join('/default/path', 'parked-transcripts'),
+					path.join('/new/path', 'parked-transcripts'),
+					{ recursive: true }
+				);
+				mockBootstrapStore.set.mockClear();
+				cpSync.mockImplementation(() => {
+					throw new Error('ENOSPC');
+				});
+				expect(await handler({} as any, '/new/path')).toMatchObject({ success: false });
+				expect(mockBootstrapStore.set).not.toHaveBeenCalled();
+			} finally {
+				cpSync.mockReset();
+			}
+		});
+
 		it('should backup existing destination files', async () => {
 			mockBootstrapStore.get.mockReturnValue(null);
 			mockApp.getPath.mockReturnValue('/default/path');
@@ -1981,6 +2026,46 @@ describe('system IPC handlers', () => {
 			expect(result.success).toBe(false);
 			expect(result.errors).toBeDefined();
 			expect(result.errors!.length).toBeGreaterThan(0);
+		});
+	});
+
+	describe('setupLoggerEventForwarding', () => {
+		it('removes the exact destroyed listener on logger:unsubscribe so reopen cycles never accumulate listeners', () => {
+			const onListeners = new Map<string, (...args: any[]) => void>();
+			vi.mocked(ipcMain.on).mockImplementation((channel: string, listener: any) => {
+				onListeners.set(channel, listener);
+				return ipcMain;
+			});
+
+			setupLoggerEventForwarding(() => mockMainWindow);
+
+			const subscribe = onListeners.get('logger:subscribe');
+			const unsubscribe = onListeners.get('logger:unsubscribe');
+			expect(subscribe).toBeTypeOf('function');
+			expect(unsubscribe).toBeTypeOf('function');
+
+			const destroyedListeners: Array<() => void> = [];
+			const sender = {
+				id: 42,
+				once: vi.fn((event: string, fn: () => void) => {
+					if (event === 'destroyed') destroyedListeners.push(fn);
+				}),
+				removeListener: vi.fn((event: string, fn: () => void) => {
+					if (event === 'destroyed') {
+						const idx = destroyedListeners.indexOf(fn);
+						if (idx >= 0) destroyedListeners.splice(idx, 1);
+					}
+				}),
+			};
+
+			// Repeated LogViewer open/close cycles must leave 0 leaked destroyed listeners.
+			for (let i = 0; i < 5; i++) {
+				subscribe?.({ sender });
+				expect(destroyedListeners).toHaveLength(1);
+				unsubscribe?.({ sender });
+				expect(destroyedListeners).toHaveLength(0);
+			}
+			expect(sender.removeListener).toHaveBeenCalledTimes(5);
 		});
 	});
 });

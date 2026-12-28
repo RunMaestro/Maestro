@@ -114,6 +114,22 @@ export function prependMergedContext(prompt: string, context?: string): string {
 }
 
 /**
+ * Put a tab's destination-bound `pendingProviderHandoff` context in front of the
+ * prompt when the handoff targets `toolType`. Shared by renderer and main-process
+ * managed-queue verification so both derive the exact same prompt.
+ */
+export function prependProviderHandoff(
+	prompt: string,
+	handoff: { toProvider?: string; context?: string } | null | undefined,
+	toolType: string
+): string {
+	if (!handoff || handoff.toProvider !== toolType || !handoff.context?.trim()) {
+		return prompt;
+	}
+	return prependMergedContext(prompt, handoff.context);
+}
+
+/**
  * Expand a Maestro command's prompt with the arguments typed after it. Every
  * `$ARGUMENTS` is replaced; with no placeholder the arguments follow the prompt; with
  * no arguments the placeholder is removed.

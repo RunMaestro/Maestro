@@ -6,20 +6,10 @@
  * directory. Used by the Cue modal's Backup tab.
  */
 
-import { ipcMain } from 'electron';
-import Store from 'electron-store';
-import { withIpcErrorLogging, type CreateHandlerOptions } from '../../utils/ipcHandler';
-import {
-	createCueBackup,
-	deleteCueBackup,
-	getCueBackupDiffStatus,
-	inspectCueBackup,
-	listCueBackups,
-	readCueBackupFile,
-	readLiveCueFile,
-	restoreCueBackupAll,
-	restoreCueBackupFile,
-} from '../../cue/backup/cue-backup-manager';
+import * as path from 'path';
+import { app, ipcMain } from 'electron';
+import type Store from 'electron-store';
+import { withIpcErrorLogging, createHandlerOpts } from '../../utils/ipcHandler';
 import type { SessionsData } from '../../stores/types';
 import type {
 	CueBackupDiffStatusMap,
@@ -30,30 +20,49 @@ import type {
 
 const LOG_CONTEXT = '[CueBackup]';
 
-const handlerOpts = (operation: string): Pick<CreateHandlerOptions, 'context' | 'operation'> => ({
-	context: LOG_CONTEXT,
-	operation,
-});
+const handlerOpts = createHandlerOpts(LOG_CONTEXT);
+
+type CueBackupManagerModule = typeof import('../../cue/backup/cue-backup-manager');
+let cueBackupManagerPromise: Promise<CueBackupManagerModule> | null = null;
+function loadCueBackupManager(): Promise<CueBackupManagerModule> {
+	if (!cueBackupManagerPromise) {
+		cueBackupManagerPromise = import('../../cue/backup/cue-backup-manager').catch((err) => {
+			cueBackupManagerPromise = null;
+			throw err;
+		});
+	}
+	return cueBackupManagerPromise;
+}
 
 export interface CueBackupHandlerDependencies {
 	sessionsStore: Store<SessionsData>;
+	/** Optional override for backup zip directory; defaults to `<userData>/cue-backups`. */
+	backupsDir?: string;
 }
 
 export function registerCueBackupHandlers(deps: CueBackupHandlerDependencies): void {
 	const { sessionsStore } = deps;
+	const backupOpts = () => ({
+		backupsDir: deps.backupsDir ?? path.join(app.getPath('userData'), 'cue-backups'),
+	});
 
 	ipcMain.handle(
 		'cueBackup:create',
 		withIpcErrorLogging(handlerOpts('create'), async (): Promise<CueBackupSummary> => {
+			const { createCueBackup } = await loadCueBackupManager();
 			const sessions = sessionsStore.get('sessions', []);
-			return createCueBackup(sessions);
+			return createCueBackup(sessions, {
+				...backupOpts(),
+				appVersion: app.getVersion(),
+			});
 		})
 	);
 
 	ipcMain.handle(
 		'cueBackup:list',
 		withIpcErrorLogging(handlerOpts('list'), async (): Promise<CueBackupSummary[]> => {
-			return listCueBackups();
+			const { listCueBackups } = await loadCueBackupManager();
+			return listCueBackups(backupOpts());
 		})
 	);
 
@@ -62,7 +71,8 @@ export function registerCueBackupHandlers(deps: CueBackupHandlerDependencies): v
 		withIpcErrorLogging(
 			handlerOpts('inspect'),
 			async (args: { filePath: string }): Promise<CueBackupManifest> => {
-				return inspectCueBackup(args.filePath);
+				const { inspectCueBackup } = await loadCueBackupManager();
+				return inspectCueBackup(args.filePath, backupOpts());
 			}
 		)
 	);
@@ -76,7 +86,8 @@ export function registerCueBackupHandlers(deps: CueBackupHandlerDependencies): v
 				workspaceId: string;
 				relativePath: string;
 			}): Promise<string | null> => {
-				return readCueBackupFile(args.filePath, args.workspaceId, args.relativePath);
+				const { readCueBackupFile } = await loadCueBackupManager();
+				return readCueBackupFile(args.filePath, args.workspaceId, args.relativePath, backupOpts());
 			}
 		)
 	);
@@ -86,6 +97,7 @@ export function registerCueBackupHandlers(deps: CueBackupHandlerDependencies): v
 		withIpcErrorLogging(
 			handlerOpts('readLive'),
 			async (args: { cwd: string; relativePath: string }): Promise<string | null> => {
+				const { readLiveCueFile } = await loadCueBackupManager();
 				return readLiveCueFile(args.cwd, args.relativePath);
 			}
 		)
@@ -100,7 +112,13 @@ export function registerCueBackupHandlers(deps: CueBackupHandlerDependencies): v
 				workspaceId: string;
 				relativePath: string;
 			}): Promise<void> => {
-				restoreCueBackupFile(args.filePath, args.workspaceId, args.relativePath);
+				const { restoreCueBackupFile } = await loadCueBackupManager();
+				await restoreCueBackupFile(
+					args.filePath,
+					args.workspaceId,
+					args.relativePath,
+					backupOpts()
+				);
 			}
 		)
 	);
@@ -110,7 +128,8 @@ export function registerCueBackupHandlers(deps: CueBackupHandlerDependencies): v
 		withIpcErrorLogging(
 			handlerOpts('restoreAll'),
 			async (args: { filePath: string }): Promise<CueBackupRestoreResult> => {
-				return restoreCueBackupAll(args.filePath);
+				const { restoreCueBackupAll } = await loadCueBackupManager();
+				return restoreCueBackupAll(args.filePath, backupOpts());
 			}
 		)
 	);
@@ -120,7 +139,8 @@ export function registerCueBackupHandlers(deps: CueBackupHandlerDependencies): v
 		withIpcErrorLogging(
 			handlerOpts('getDiffStatus'),
 			async (args: { filePath: string }): Promise<CueBackupDiffStatusMap> => {
-				return getCueBackupDiffStatus(args.filePath);
+				const { getCueBackupDiffStatus } = await loadCueBackupManager();
+				return getCueBackupDiffStatus(args.filePath, backupOpts());
 			}
 		)
 	);
@@ -130,7 +150,8 @@ export function registerCueBackupHandlers(deps: CueBackupHandlerDependencies): v
 		withIpcErrorLogging(
 			handlerOpts('delete'),
 			async (args: { filePath: string }): Promise<void> => {
-				deleteCueBackup(args.filePath);
+				const { deleteCueBackup } = await loadCueBackupManager();
+				deleteCueBackup(args.filePath, backupOpts());
 			}
 		)
 	);

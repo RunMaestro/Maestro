@@ -36,7 +36,8 @@ import { updateAiTab, updateSessionWith, useSessionStore } from '../stores/sessi
 import { sendCrossAgentRequest } from '../hooks/agent/useCrossAgentDispatch';
 import { isSelfContainedCard } from '../utils/logEntries';
 import { generateId } from '../utils/ids';
-import { formatConsultedAgentNames } from './crossAgentConsultHold';
+import { formatConsultedAgentNames } from '../../shared/crossAgentContext';
+import { registerManagedQueueHandoffReleaser } from './managedQueueHandoffRegistry';
 
 /** The turn's answer, and the transcript that led up to it. */
 export interface HandoffTurn {
@@ -285,9 +286,12 @@ export function nextHostedHandoffDeadline(
 	return soonest;
 }
 
-/** The send boundary of a hosted turn: the last entry the tab holds that is not live. */
+/**
+ * The send boundary of a hosted turn: the last entry the tab holds that is not live, and not a
+ * message drawn at its send (`sentToHost`), which is the turn's own message.
+ */
 export function handoffSendBoundary(logs: LogEntry[]): string | undefined {
-	return [...logs].reverse().find((entry) => !entry.hostLive)?.id;
+	return [...logs].reverse().find((entry) => !entry.hostLive && !entry.sentToHost)?.id;
 }
 
 /** The entries a host wrote after `afterEntryId` (all of them when it is unknown or gone). */
@@ -628,6 +632,15 @@ function armDeferredHostedHandoffs(sessionId: string): void {
 }
 
 /**
+ * Drain only this window's own deferred hosted hand-off callbacks once a tab's shared
+ * `pendingMentionHandoff` has cleared, without releasing shared hand-off records owned by the
+ * lifecycle owner window.
+ */
+export function drainDeferredHostedHandoffs(sessionId: string): void {
+	armDeferredHostedHandoffs(sessionId);
+}
+
+/**
  * Move every hand-off a hosted agent's tabs wait on: a turn its host started, then ended, releases
  * as a local exit does (`releaseMentionHandoff()`), failed when the tab ended on an error.
  * `transcript` reads a tab's saved transcript when the turn's answer is not here yet.
@@ -721,3 +734,5 @@ export function followHostedHandoffs(
 	// A hand-off that waited behind one released (or dropped) on this sync arms now.
 	armDeferredHostedHandoffs(session.id);
 }
+
+registerManagedQueueHandoffReleaser(releaseMentionHandoff);

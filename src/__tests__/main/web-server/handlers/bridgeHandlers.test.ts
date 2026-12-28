@@ -14,6 +14,8 @@
  * `electron` module so the test doesn't need a real Electron runtime.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { AGENT_ENV_CHANNEL } from '../../../../shared/maestro-lib/client/bridge-frames';
+import fsp from 'node:fs/promises';
 import { ipcRenderer } from 'electron';
 
 type Handler = (event: unknown, ...args: unknown[]) => unknown;
@@ -46,11 +48,14 @@ vi.mock('electron', () => ({
 import {
 	broadcastBridgeEvent,
 	broadcastBridgeEventToSessionSubscribers,
+	hasBridgeSubscribers,
 	isBridgeSessionOwner,
 	handleBridgeInvoke,
+	handleBridgeSend,
 	installWebContentsBridgeHook,
 	uninstallWebContentsBridgeHook,
 } from '../../../../main/web-server/handlers/bridgeHandlers';
+import { hostCallerRuns } from '../../../../main/agent-run/caller-identity';
 import { getActingUser } from '../../../../main/web-server/auth/acting-user';
 import {
 	__resetDesktopOnlyChannelsForTests,
@@ -64,6 +69,7 @@ import {
 } from '../../../../main/web-server/handlers/bridgeDenyList';
 import { createWebApi } from '../../../../main/preload/web';
 import { setRemoteSpawnSessionsProvider } from '../../../../main/web-server/handlers/remoteSpawnEnv';
+import { BroadcastService } from '../../../../main/web-server/services/broadcastService';
 import type { StoredSession } from '../../../../main/stores/types';
 
 const storedSessions: StoredSession[] = [];
@@ -411,12 +417,16 @@ describe('browser conversation operations through the bridge', () => {
 
 	it.each([true, false])('waits for the owner close acknowledgement %s', async (closed) => {
 		let acknowledge!: (result: boolean) => void;
-		const handler = vi.fn(
-			() =>
-				new Promise<boolean>((resolve) => {
-					acknowledge = resolve;
-				})
-		);
+		let handlerEntered!: () => void;
+		const entered = new Promise<void>((resolve) => {
+			handlerEntered = resolve;
+		});
+		const handler = vi.fn(() => {
+			handlerEntered();
+			return new Promise<boolean>((resolve) => {
+				acknowledge = resolve;
+			});
+		});
 		invokeHandlers.set('web:requestCloseTab', handler);
 
 		let settled = false;
@@ -429,7 +439,7 @@ describe('browser conversation operations through the bridge', () => {
 			.finally(() => {
 				settled = true;
 			});
-		await Promise.resolve();
+		await entered;
 		expect(handler).toHaveBeenCalledTimes(1);
 		expect(handler.mock.calls[0].slice(1)).toEqual(['agent-1', 'inactive-tab']);
 		expect(settled).toBe(false);
@@ -466,6 +476,97 @@ describe('browser conversation operations through the bridge', () => {
 	});
 });
 
+describe('agent env for a Federation conductor', () => {
+	const raw = {
+		id: 'agent',
+		name: 'Agent',
+		toolType: 'claude-code',
+		customEnvVars: { CLAUDE_CONFIG_DIR: '~/.claude-work', API_TOKEN: 'sk-secret' },
+	};
+
+	it.each([
+		['a browser', {}, false],
+		['the CLI', { cliAuthenticated: true }, true],
+		['a peer', { federationPeer: true }, true],
+	])('answers the bootstrap of %s', async (_who, flags, readsEnv) => {
+		invokeHandlers.set('sessions:getBootstrap', async () => [raw]);
+		const send = vi.fn();
+		await handleBridgeInvoke(
+			{ ...makeClient(), ...flags },
+			{ type: 'bridge.invoke', requestId: 'r', channel: 'sessions:getBootstrap', args: [] },
+			send
+		);
+		const [record] = send.mock.calls[0][1].result as Record<string, unknown>[];
+		expect(record.name).toBe('Agent');
+		if (readsEnv) {
+			expect(record.customEnvVars).toEqual({ CLAUDE_CONFIG_DIR: '~/.claude-work' });
+			expect(record.customEnvVarsWithheld).toEqual(['API_TOKEN']);
+		} else {
+			expect(record).not.toHaveProperty('customEnvVars');
+			expect(record).not.toHaveProperty('customEnvVarsWithheld');
+		}
+		expect(JSON.stringify(send.mock.calls)).not.toContain('sk-secret');
+	});
+
+	it('sends a live change to conductors in a frame of its own, never to a browser', () => {
+		const service = new BroadcastService();
+		const browser = { ...makeClient(), bridgeClient: true };
+		const conductor = { ...makeClient(), cliAuthenticated: true };
+		const peer = { ...makeClient(), federationPeer: true };
+		service.setGetWebClientsCallback(
+			() =>
+				new Map<string, ReturnType<typeof makeClient>>([
+					['browser', browser],
+					['conductor', conductor],
+					['peer', peer],
+				])
+		);
+		const frames = (client: ReturnType<typeof makeClient>) =>
+			vi
+				.mocked(client.socket.send)
+				.mock.calls.map(
+					([frame]) => JSON.parse(frame as string) as { channel: string; args: unknown[] }
+				);
+		installWebContentsBridgeHook(service);
+		try {
+			broadcastBridgeEvent('sessions:lifecycleSync', [{ updated: [raw] }]);
+			expect(frames(browser).map((frame) => frame.channel)).toEqual(['sessions:lifecycleSync']);
+			expect(JSON.stringify(frames(browser))).not.toMatch(/customEnvVars|claude-work/);
+			for (const client of [conductor, peer]) {
+				expect(frames(client).map((frame) => frame.channel)).toEqual([
+					'sessions:lifecycleSync',
+					'sessions:agentEnv',
+				]);
+				expect(frames(client)[1].args).toEqual([
+					{
+						agents: [
+							{
+								id: 'agent',
+								customEnvVars: { CLAUDE_CONFIG_DIR: '~/.claude-work' },
+								customEnvVarsWithheld: ['API_TOKEN'],
+							},
+						],
+					},
+				]);
+				expect(JSON.stringify(frames(client))).not.toContain('sk-secret');
+			}
+			// A browser that reconnects is not replayed one either.
+			const replay = service.resumeBridgeClient(
+				service.bridgeEpoch,
+				0,
+				undefined,
+				false,
+				false,
+				true,
+				false
+			);
+			expect(JSON.stringify(replay)).not.toContain('agentEnv');
+		} finally {
+			uninstallWebContentsBridgeHook();
+		}
+	});
+});
+
 describe('broadcastBridgeEvent', () => {
 	it('is a no-op when the hook is not installed', () => {
 		uninstallWebContentsBridgeHook();
@@ -490,6 +591,73 @@ describe('broadcastBridgeEvent', () => {
 		expect(typeof payload.timestamp).toBe('number');
 
 		uninstallWebContentsBridgeHook();
+	});
+
+	it('delivers and replays the right lifecycle projection for each client', () => {
+		const service = new BroadcastService();
+		const legacyBrowser = { ...makeClient(), bridgeClient: true };
+		const sparseBrowser = { ...makeClient(), bridgeClient: true, sparseLifecycle: true };
+		const cli = { ...makeClient(), cliAuthenticated: true };
+		service.setGetWebClientsCallback(
+			() =>
+				new Map([
+					['legacy', legacyBrowser],
+					['sparse', sparseBrowser],
+					['cli', cli],
+				])
+		);
+		installWebContentsBridgeHook(service);
+		try {
+			const channel = 'sessions:lifecycleSync';
+			const hostArgs = [{ updated: [{ id: 'local', name: 'Local', toolType: 'codex' }] }];
+			const browserArgs = [
+				{
+					updated: [...hostArgs[0].updated, { id: 'station', name: 'Station', toolType: 'codex' }],
+				},
+			];
+			const sparseArgs = [
+				{
+					updated: [
+						{ id: 'local', name: 'Local' },
+						{ id: 'station', name: 'Station' },
+					],
+				},
+			];
+			broadcastBridgeEvent(channel, browserArgs, sparseArgs, 'browser');
+			broadcastBridgeEvent(channel, hostArgs, undefined, 'cli');
+
+			expect(legacyBrowser.socket.send).toHaveBeenCalledOnce();
+			expect(sparseBrowser.socket.send).toHaveBeenCalledOnce();
+			// A conductor gets the env report as a second frame, which no browser is sent.
+			expect(cli.socket.send).toHaveBeenCalledTimes(2);
+			const frames = (client: typeof cli) =>
+				vi.mocked(client.socket.send).mock.calls.map(([frame]) => JSON.parse(String(frame)));
+			expect(frames(cli).map((frame) => frame.channel)).toEqual([channel, AGENT_ENV_CHANNEL]);
+			const epoch = service.bridgeEpoch;
+			for (const { client, args, replay } of [
+				{
+					client: legacyBrowser,
+					args: browserArgs,
+					replay: service.resumeBridgeClient(epoch, 0, undefined, false, false, true, false),
+				},
+				{
+					client: sparseBrowser,
+					args: sparseArgs,
+					replay: service.resumeBridgeClient(epoch, 0, undefined, false, false, true, true),
+				},
+				{
+					client: cli,
+					args: hostArgs,
+					replay: service.resumeBridgeClient(epoch, 0, undefined, true),
+				},
+			]) {
+				const sent = frames(client);
+				expect(sent[0]).toMatchObject({ channel, args });
+				expect(replay?.map((message) => JSON.parse(message))).toEqual(sent);
+			}
+		} finally {
+			uninstallWebContentsBridgeHook();
+		}
 	});
 
 	it('targets private interactions to session subscribers and checks the same owner scope', () => {
@@ -1074,6 +1242,49 @@ describe('Dataview over the bridge', () => {
 	});
 });
 
+describe('Pianola settings over the bridge', () => {
+	it.each(['pianolaReader', 'hostPianolaEnabled'])(
+		'refuses a generic write of %s, from a browser and from the CLI',
+		async (key) => {
+			const handler = vi.fn(async () => true);
+			invokeHandlers.set('settings:set', handler);
+			for (const cli of [false, true]) {
+				const send = vi.fn();
+				await handleBridgeInvoke(
+					{ ...makeClient(), cli },
+					{
+						type: 'bridge.invoke',
+						requestId: 21,
+						channel: 'settings:set',
+						args: [key, true],
+					},
+					send
+				);
+				expect(send.mock.calls[0][1]).toMatchObject({ requestId: 21, ok: false });
+			}
+			expect(handler).not.toHaveBeenCalled();
+		}
+	);
+
+	it('still lets the CLI ask the owner for another reader', async () => {
+		const handler = vi.fn(async () => ({}));
+		invokeHandlers.set('pianola:set-reader', handler);
+		const send = vi.fn();
+		await handleBridgeInvoke(
+			{ ...makeClient(), cli: true },
+			{
+				type: 'bridge.invoke',
+				requestId: 23,
+				channel: 'pianola:set-reader',
+				args: [{ mode: 'small' }],
+			},
+			send
+		);
+		expect(handler).toHaveBeenCalledOnce();
+		expect(send.mock.calls[0][1]).toMatchObject({ requestId: 23, ok: true });
+	});
+});
+
 describe('Pianola memory over the bridge', () => {
 	it('allows CLI memory requests to reach the desktop IPC handler', async () => {
 		const status = { config: { enabled: false }, progress: {} };
@@ -1107,6 +1318,476 @@ describe('Pianola memory over the bridge', () => {
 			'pianola:skip-plan-task',
 		]) {
 			expect(isRemoteMethodAllowed(channel)).toBe(true);
+		}
+	});
+
+	it('restores interior undefined arguments indicated by undefinedArgIndices', async () => {
+		const receivedArgs: unknown[] = [];
+		invokeHandlers.set('agentSessions:read', (_event, ...args) => {
+			receivedArgs.push(...args);
+			return { messages: [], total: 0, hasMore: false };
+		});
+		const send = vi.fn();
+		await handleBridgeInvoke(
+			makeClient(),
+			{
+				type: 'bridge.invoke',
+				requestId: 'undef-1',
+				channel: 'agentSessions:read',
+				args: ['antigravity', null, 'session-1', null],
+				undefinedArgIndices: [1, 3],
+			},
+			send
+		);
+		expect(receivedArgs).toEqual(['antigravity', undefined, 'session-1', undefined]);
+		expect(send.mock.calls[0][1]).toMatchObject({ requestId: 'undef-1', ok: true });
+	});
+
+	it('reports hasBridgeSubscribers accurately and bypasses lifecycle sanitization with 0 clients', () => {
+		uninstallWebContentsBridgeHook();
+		expect(hasBridgeSubscribers()).toBe(false);
+
+		const service = new BroadcastService();
+		const clients = new Map();
+		service.setGetWebClientsCallback(() => clients);
+		installWebContentsBridgeHook(service);
+		try {
+			expect(hasBridgeSubscribers()).toBe(false);
+			// A throwing getter inside the payload proves sanitizeRemoteConfiguration was skipped.
+			const guardedPayload = [
+				{
+					get secret() {
+						throw new Error('should not be visited with 0 subscribers');
+					},
+				},
+			];
+			expect(() => broadcastBridgeEvent('sessions:lifecycleSync', guardedPayload)).not.toThrow();
+			expect(service.getBridgeSeq()).toBe(1);
+
+			clients.set('c1', makeClient());
+			expect(hasBridgeSubscribers()).toBe(true);
+		} finally {
+			uninstallWebContentsBridgeHook();
+		}
+		expect(hasBridgeSubscribers()).toBe(false);
+	});
+
+	it('dispatches one-way bridge.send through ipcMain.on and enforces allowlist without replying', async () => {
+		const received: unknown[][] = [];
+		sendListeners.set('logger:log', (_event, ...args) => {
+			received.push(args);
+		});
+		const denied = vi.fn();
+		sendListeners.set('updates:rollback', denied);
+
+		await handleBridgeSend(makeClient(), {
+			type: 'bridge.send',
+			channel: 'logger:log',
+			args: ['info', 'hello', 'Ctx', null],
+			undefinedArgIndices: [3],
+		});
+		expect(received).toEqual([['info', 'hello', 'Ctx', undefined]]);
+
+		// Denied channel must never reach ipcMain.
+		await handleBridgeSend(makeClient(), {
+			type: 'bridge.send',
+			channel: 'updates:rollback',
+			args: [],
+		});
+		expect(denied).not.toHaveBeenCalled();
+	});
+});
+
+describe('bridge async path guard dispatch ordering', () => {
+	async function flushMicrotasks(turns = 10): Promise<void> {
+		for (let i = 0; i < turns; i++) {
+			await Promise.resolve();
+		}
+	}
+
+	it('delivers consecutive process:write calls in FIFO order when the first guard resolves slower', async () => {
+		const received: Array<[string, string]> = [];
+		invokeHandlers.set('process:write', (_event, sessionId: string, data: string) => {
+			received.push([sessionId, data]);
+			return true;
+		});
+
+		const origLstat = fsp.lstat.bind(fsp);
+		let releaseFirstGuard!: () => void;
+		let firstGuardReached!: () => void;
+		let secondGuardCompleted!: () => void;
+		let session1LstatSettled = 0;
+		const firstGuardEntered = new Promise<void>((resolve) => {
+			firstGuardReached = resolve;
+		});
+		const firstGuardGate = new Promise<void>((resolve) => {
+			releaseFirstGuard = resolve;
+		});
+		const secondGuardSettled = new Promise<void>((resolve) => {
+			secondGuardCompleted = resolve;
+		});
+
+		const lstatSpy = vi.spyOn(fsp, 'lstat').mockImplementation(async (targetPath, options) => {
+			if (String(targetPath).endsWith('ls')) {
+				firstGuardReached();
+				await firstGuardGate;
+			}
+			try {
+				return await origLstat(targetPath, options);
+			} finally {
+				if (String(targetPath).endsWith('session-1')) {
+					session1LstatSettled += 1;
+					if (session1LstatSettled === 2) {
+						secondGuardCompleted();
+					}
+				}
+			}
+		});
+
+		try {
+			const client = makeClient();
+			const send = vi.fn();
+
+			const first = handleBridgeInvoke(
+				client,
+				{
+					type: 'bridge.invoke',
+					requestId: 'w1',
+					channel: 'process:write',
+					args: ['session-1', 'ls'],
+				},
+				send
+			);
+			const second = handleBridgeInvoke(
+				client,
+				{
+					type: 'bridge.invoke',
+					requestId: 'w2',
+					channel: 'process:write',
+					args: ['session-1', '\r'],
+				},
+				send
+			);
+
+			// Wait until the first guard is parked on its gate AND the second guard's lstat has settled.
+			await Promise.all([firstGuardEntered, secondGuardSettled]);
+			await flushMicrotasks();
+			expect(received).toEqual([]);
+
+			releaseFirstGuard();
+			await Promise.all([first, second]);
+
+			expect(received).toEqual([
+				['session-1', 'ls'],
+				['session-1', '\r'],
+			]);
+			expect(send).toHaveBeenCalledTimes(2);
+		} finally {
+			lstatSpy.mockRestore();
+		}
+	});
+
+	it('orders write -> resize -> write -> interrupt on one session without blocking other sessions or fs reads', async () => {
+		const events: string[] = [];
+		invokeHandlers.set('process:write', (_event, sid: string, data: string) => {
+			events.push(`write:${sid}:${data}`);
+			return true;
+		});
+		invokeHandlers.set('process:resize', (_event, sid: string, cols: number, rows: number) => {
+			events.push(`resize:${sid}:${cols}x${rows}`);
+			return true;
+		});
+		invokeHandlers.set('process:interrupt', (_event, sid: string) => {
+			events.push(`interrupt:${sid}`);
+			return true;
+		});
+		invokeHandlers.set('fs:readFile', (_event, filePath: string) => {
+			events.push(`read:${filePath}`);
+			return 'ok';
+		});
+
+		const origLstat = fsp.lstat.bind(fsp);
+		let releaseSlow!: () => void;
+		let slowEnteredResolve!: () => void;
+		const slowEntered = new Promise<void>((resolve) => {
+			slowEnteredResolve = resolve;
+		});
+		const slowGate = new Promise<void>((resolve) => {
+			releaseSlow = resolve;
+		});
+
+		const lstatSpy = vi.spyOn(fsp, 'lstat').mockImplementation(async (targetPath, options) => {
+			if (String(targetPath).endsWith('ls')) {
+				slowEnteredResolve();
+				await slowGate;
+			}
+			return origLstat(targetPath, options);
+		});
+
+		try {
+			const client = makeClient();
+			const send = vi.fn();
+
+			const p1 = handleBridgeInvoke(
+				client,
+				{ type: 'bridge.invoke', requestId: 1, channel: 'process:write', args: ['s1', 'ls'] },
+				send
+			);
+			const p2 = handleBridgeInvoke(
+				client,
+				{ type: 'bridge.invoke', requestId: 2, channel: 'process:resize', args: ['s1', 120, 40] },
+				send
+			);
+			const p3 = handleBridgeInvoke(
+				client,
+				{ type: 'bridge.invoke', requestId: 3, channel: 'process:write', args: ['s1', '\r'] },
+				send
+			);
+			const p4 = handleBridgeInvoke(
+				client,
+				{ type: 'bridge.invoke', requestId: 4, channel: 'process:interrupt', args: ['s1'] },
+				send
+			);
+			const pOtherSession = handleBridgeInvoke(
+				client,
+				{ type: 'bridge.invoke', requestId: 5, channel: 'process:write', args: ['s2', 'pwd'] },
+				send
+			);
+			const pRead = handleBridgeInvoke(
+				client,
+				{ type: 'bridge.invoke', requestId: 6, channel: 'fs:readFile', args: ['/tmp/readme.md'] },
+				send
+			);
+
+			await slowEntered;
+			// Unrelated session and fs:readFile must complete without waiting on s1's slow guard.
+			await Promise.all([pOtherSession, pRead]);
+			expect(events).toContain('write:s2:pwd');
+			expect(events).toContain('read:/tmp/readme.md');
+			expect(events.filter((e) => e.includes(':s1'))).toEqual([]);
+
+			releaseSlow();
+			await Promise.all([p1, p2, p3, p4]);
+
+			expect(events.filter((e) => e.includes(':s1'))).toEqual([
+				'write:s1:ls',
+				'resize:s1:120x40',
+				'write:s1:\r',
+				'interrupt:s1',
+			]);
+		} finally {
+			lstatSpy.mockRestore();
+		}
+	});
+
+	it('preserves FIFO ordering for consecutive bridge.send calls under out-of-order async guards', async () => {
+		const received: string[] = [];
+		sendListeners.set('logger:log', (_event, _level: string, msg: string) => {
+			received.push(msg);
+		});
+
+		const origLstat = fsp.lstat.bind(fsp);
+		let releaseFirst!: () => void;
+		let firstEnteredResolve!: () => void;
+		let secondInfoCompleted!: () => void;
+		let secondMsgCompleted!: () => void;
+		let infoLstatSettled = 0;
+		const firstEntered = new Promise<void>((resolve) => {
+			firstEnteredResolve = resolve;
+		});
+		const firstGate = new Promise<void>((resolve) => {
+			releaseFirst = resolve;
+		});
+		const secondInfoSettled = new Promise<void>((resolve) => {
+			secondInfoCompleted = resolve;
+		});
+		const secondMsgSettled = new Promise<void>((resolve) => {
+			secondMsgCompleted = resolve;
+		});
+
+		const lstatSpy = vi.spyOn(fsp, 'lstat').mockImplementation(async (targetPath, options) => {
+			if (String(targetPath).endsWith('first-msg')) {
+				firstEnteredResolve();
+				await firstGate;
+			}
+			try {
+				return await origLstat(targetPath, options);
+			} finally {
+				if (String(targetPath).endsWith('info')) {
+					infoLstatSettled += 1;
+					if (infoLstatSettled === 2) {
+						secondInfoCompleted();
+					}
+				} else if (String(targetPath).endsWith('second-msg')) {
+					secondMsgCompleted();
+				}
+			}
+		});
+
+		try {
+			const client = makeClient();
+			const s1 = handleBridgeSend(client, {
+				type: 'bridge.send',
+				channel: 'logger:log',
+				args: ['info', 'first-msg'],
+			});
+			const s2 = handleBridgeSend(client, {
+				type: 'bridge.send',
+				channel: 'logger:log',
+				args: ['info', 'second-msg'],
+			});
+
+			// Wait until the first guard is parked on its gate AND both of s2's lstat calls have settled.
+			await Promise.all([firstEntered, secondInfoSettled, secondMsgSettled]);
+			await flushMicrotasks();
+			expect(received).toEqual([]);
+
+			releaseFirst();
+			await Promise.all([s1, s2]);
+
+			expect(received).toEqual(['first-msg', 'second-msg']);
+		} finally {
+			lstatSpy.mockRestore();
+		}
+	});
+
+	it('drops queued bridge.invoke and bridge.send calls if client authorization is revoked or socket closes during async guard', async () => {
+		const writes: string[] = [];
+		const sentLogs: string[] = [];
+		invokeHandlers.set('process:write', (_event, _sid: string, data: string) => {
+			writes.push(data);
+			return true;
+		});
+		sendListeners.set('logger:log', (_event, _level: string, msg: string) => {
+			sentLogs.push(msg);
+		});
+
+		const origLstat = fsp.lstat.bind(fsp);
+		let releaseInvokeGuard!: () => void;
+		let invokeGuardEnteredResolve!: () => void;
+		const invokeGuardEntered = new Promise<void>((resolve) => {
+			invokeGuardEnteredResolve = resolve;
+		});
+		const invokeGate = new Promise<void>((resolve) => {
+			releaseInvokeGuard = resolve;
+		});
+
+		let releaseSendGuard!: () => void;
+		let sendGuardEnteredResolve!: () => void;
+		const sendGuardEntered = new Promise<void>((resolve) => {
+			sendGuardEnteredResolve = resolve;
+		});
+		const sendGate = new Promise<void>((resolve) => {
+			releaseSendGuard = resolve;
+		});
+
+		const lstatSpy = vi.spyOn(fsp, 'lstat').mockImplementation(async (targetPath, options) => {
+			const s = String(targetPath);
+			if (s.endsWith('revoked-cmd')) {
+				invokeGuardEnteredResolve();
+				await invokeGate;
+			} else if (s.endsWith('closed-msg')) {
+				sendGuardEnteredResolve();
+				await sendGate;
+			}
+			return origLstat(targetPath, options);
+		});
+
+		try {
+			// Case 1: authorization revoked while bridge.invoke waits on async guard
+			let authorized = true;
+			const revokedClient = { ...makeClient(), isAuthorized: () => authorized };
+			const send = vi.fn();
+			const invokePromise = handleBridgeInvoke(
+				revokedClient,
+				{
+					type: 'bridge.invoke',
+					requestId: 99,
+					channel: 'process:write',
+					args: ['s1', 'revoked-cmd'],
+				},
+				send
+			);
+			await invokeGuardEntered;
+			authorized = false;
+			releaseInvokeGuard();
+			await invokePromise;
+			expect(writes).toEqual([]);
+			expect(send).not.toHaveBeenCalled();
+
+			// Case 2: socket closed while bridge.send waits on async guard
+			const closingClient = { ...makeClient(), isAuthorized: () => true };
+			const sendPromise = handleBridgeSend(closingClient, {
+				type: 'bridge.send',
+				channel: 'logger:log',
+				args: ['info', 'closed-msg'],
+			});
+			await sendGuardEntered;
+			(closingClient.socket as unknown as { readyState: number }).readyState = 3;
+			releaseSendGuard();
+			await sendPromise;
+			expect(sentLogs).toEqual([]);
+		} finally {
+			lstatSpy.mockRestore();
+		}
+	});
+});
+
+describe('bridge.invoke and bridge.send refuse the same calls', () => {
+	const override = { reposDirOverride: '/tmp/x' };
+	const cases = [
+		{
+			name: 'a Crew control call by an agent',
+			channel: 'crew:posture-set',
+			args: ['high'],
+			run: true,
+		},
+		{ name: 'a Crew folder override', channel: 'crew:settings-set', args: [override] },
+		{
+			name: 'a Crew folder override from the CLI',
+			channel: 'crew:settings-set',
+			args: [{ configDirOverride: '/tmp/x' }],
+			cli: true,
+		},
+		{
+			name: 'a Crew inference endpoint from a browser',
+			channel: 'crew:settings-set',
+			args: [{ localInference: { endpoint: 'http://127.0.0.1:1' } }],
+		},
+		{
+			name: 'a setting that is not writable',
+			channel: 'settings:set',
+			args: ['webAuthToken', 'x'],
+		},
+		{ name: 'a channel that is not offered', channel: 'updates:rollback', args: [] },
+		{
+			name: 'a new Storage Location, which copies the stores there',
+			channel: 'sync:setCustomPath',
+			args: ['/tmp/x'],
+		},
+		{ name: 'the default Storage Location', channel: 'sync:setCustomPath', args: [null] },
+	];
+
+	it.each(cases)('$name', async ({ channel, args, run, cli }) => {
+		const reached = vi.fn();
+		invokeHandlers.set(channel, reached);
+		sendListeners.set(channel, reached);
+		const isRunClient = vi.spyOn(hostCallerRuns, 'isRunClient').mockReturnValue(run === true);
+		try {
+			const client = { ...makeClient(), ...(cli || run ? { cli: true } : {}) };
+			await handleBridgeSend(client, { type: 'bridge.send', channel, args });
+			const responses: Array<Record<string, unknown>> = [];
+			await handleBridgeInvoke(
+				client,
+				{ type: 'bridge.invoke', requestId: 'r', channel, args },
+				(_client, payload) => responses.push(payload as Record<string, unknown>)
+			);
+			expect(responses).toEqual([expect.objectContaining({ ok: false })]);
+			expect(reached).not.toHaveBeenCalled();
+		} finally {
+			isRunClient.mockRestore();
+			invokeHandlers.delete(channel);
+			sendListeners.delete(channel);
 		}
 	});
 });

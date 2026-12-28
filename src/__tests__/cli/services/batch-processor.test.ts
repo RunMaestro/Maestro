@@ -23,14 +23,9 @@ import * as childProcess from 'child_process';
 import type { SessionInfo, Playbook, UsageStats } from '../../../shared/types';
 import type { JsonlEvent } from '../../../cli/output/jsonl';
 
-// Mock child_process with hoisted mock
-vi.mock('child_process', () => {
-	const mockExecFileSync = vi.fn();
-	return {
-		execFileSync: mockExecFileSync,
-		default: { execFileSync: mockExecFileSync },
-	};
-});
+vi.mock('child_process', async () =>
+	(await import('../../helpers/mockChildProcess')).createMockChildProcessModule()
+);
 
 // Mock agent-spawner
 vi.mock('../../../cli/services/agent-spawner', () => ({
@@ -59,31 +54,15 @@ vi.mock('../../../cli/services/prompt-loader', () => ({
 	getCliTaskSelectionBlock: vi.fn().mockResolvedValue('SELECTION BLOCK'),
 }));
 
-// Mock storage
-vi.mock('../../../cli/services/storage', () => ({
-	addHistoryEntry: vi.fn(),
-	readGroups: vi.fn(),
-	readHistory: vi.fn(),
-	readSettings: vi.fn(() => ({})),
-}));
+vi.mock('../../../cli/services/storage', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliStorage()
+);
 
 // Mock cli-activity
 vi.mock('../../../shared/cli-activity', () => ({
 	registerCliActivity: vi.fn(),
 	updateCliActivity: vi.fn(),
 	unregisterCliActivity: vi.fn(),
-}));
-
-// Mock logger
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		debug: vi.fn(),
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		toast: vi.fn(),
-		autorun: vi.fn(),
-	},
 }));
 
 // Import after mocks
@@ -133,6 +112,33 @@ describe('batch-processor', () => {
 			events.push(event);
 		}
 		return events;
+	}
+
+	function mockTaskCalls(calls = 2, content = '- [ ] Task', taskCount = 1): void {
+		let callCount = 0;
+		vi.mocked(readDocAndCountTasks).mockImplementation(() => {
+			callCount++;
+			return callCount <= calls ? { content, taskCount } : { content: '', taskCount: 0 };
+		});
+	}
+
+	function runDefault(options?: Parameters<typeof runPlaybook>[3]): Promise<JsonlEvent[]> {
+		return collectEvents(runPlaybook(mockSession(), mockPlaybook(), '/playbooks', options));
+	}
+
+	function runWith(params: {
+		session?: Partial<SessionInfo>;
+		playbook?: Partial<Playbook>;
+		options?: Parameters<typeof runPlaybook>[3];
+	}): Promise<JsonlEvent[]> {
+		return collectEvents(
+			runPlaybook(
+				mockSession(params.session),
+				mockPlaybook(params.playbook),
+				'/playbooks',
+				params.options
+			)
+		);
 	}
 
 	beforeEach(() => {
@@ -202,10 +208,7 @@ describe('batch-processor', () => {
 		it('should emit error when no unchecked tasks found', async () => {
 			vi.mocked(readDocAndCountTasks).mockReturnValue({ content: '', taskCount: 0 });
 
-			const session = mockSession();
-			const playbook = mockPlaybook();
-
-			const events = await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			const events = await runDefault();
 
 			const errorEvent = events.find((e) => e.type === 'error');
 			expect(errorEvent).toBeDefined();
@@ -298,10 +301,7 @@ describe('batch-processor', () => {
 			vi.mocked(readDocAndCountTasks).mockReturnValue({ content: '', taskCount: 1 });
 			vi.mocked(readDocAndGetTasks).mockReturnValue({ content: '', tasks: ['Task'] });
 
-			const session = mockSession();
-			const playbook = mockPlaybook();
-
-			await collectEvents(runPlaybook(session, playbook, '/playbooks', { dryRun: true }));
+			await runDefault({ dryRun: true });
 
 			expect(spawnAgent).not.toHaveBeenCalled();
 		});
@@ -342,17 +342,9 @@ describe('batch-processor', () => {
 			// Call 1: Initial scan - 1 task
 			// Call 2: Processing loop check - 1 task (to enter the loop)
 			// Call 3: After task completion - 0 tasks
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 
-			const session = mockSession();
-			const playbook = mockPlaybook();
-
-			const events = await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			const events = await runDefault();
 
 			const taskStartEvents = events.filter((e) => e.type === 'task_start');
 			const taskCompleteEvents = events.filter((e) => e.type === 'task_complete');
@@ -364,12 +356,7 @@ describe('batch-processor', () => {
 
 		it('injects the Maestro system prompt into the task spawn (parity with desktop Auto Run)', async () => {
 			vi.mocked(prepareMaestroSystemPromptCli).mockResolvedValue('the maestro context');
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 3) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls(3);
 
 			const session = mockSession();
 			const playbook = mockPlaybook();
@@ -383,17 +370,9 @@ describe('batch-processor', () => {
 		});
 
 		it('prefixes the agent New Session Message onto the task spawn prompt', async () => {
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 3) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls(3);
 
-			const session = mockSession({ newSessionMessage: 'Always check linting first.' });
-			const playbook = mockPlaybook();
-
-			await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			await runWith({ session: { newSessionMessage: 'Always check linting first.' } });
 
 			// Spawn call #0 is the task spawn - its prompt must start with the message.
 			const taskPrompt = vi.mocked(spawnAgent).mock.calls[0][2];
@@ -402,22 +381,14 @@ describe('batch-processor', () => {
 
 		it('omits the Maestro system prompt from the synopsis spawn (resume reuses the existing transcript)', async () => {
 			vi.mocked(prepareMaestroSystemPromptCli).mockResolvedValue('the maestro context');
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 3) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls(3);
 			vi.mocked(spawnAgent).mockResolvedValue({
 				success: true,
 				response: '**Summary:** ok\n**Details:** ok',
 				agentSessionId: 'claude-session-123',
 			});
 
-			const session = mockSession();
-			const playbook = mockPlaybook();
-
-			await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			await runDefault();
 
 			// Two spawns: index 0 = task spawn, index 1 = synopsis (resume).
 			// Synopsis spawn must NOT carry appendSystemPrompt - matches the
@@ -430,17 +401,9 @@ describe('batch-processor', () => {
 		it('builds the system prompt once per playbook run, not once per task', async () => {
 			vi.mocked(prepareMaestroSystemPromptCli).mockResolvedValue('the maestro context');
 			// Three tasks then completion: scan + processing call + after-task call
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 6) return { content: '- [ ] A\n- [ ] B', taskCount: 2 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls(6, '- [ ] A\n- [ ] B', 2);
 
-			const session = mockSession();
-			const playbook = mockPlaybook();
-
-			await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			await runDefault();
 
 			// Called exactly once for the playbook, not per-task - important for
 			// avoiding repeated git execFile + prompt-read overhead inside the
@@ -465,11 +428,7 @@ describe('batch-processor', () => {
 				return { content: '', taskCount: 0 };
 			});
 
-			const session = mockSession();
-			// Use a prompt without template variables to test the basic prompt + document combination
-			const playbook = mockPlaybook({ prompt: 'Custom prompt for processing' });
-
-			await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			await runWith({ playbook: { prompt: 'Custom prompt for processing' } });
 
 			expect(spawnAgent).toHaveBeenCalled();
 			const promptArg = vi.mocked(spawnAgent).mock.calls[0][2];
@@ -494,12 +453,7 @@ describe('batch-processor', () => {
 				tasks: ['My task'],
 			});
 
-			const session = mockSession();
-			const playbook = mockPlaybook({
-				prompt: 'Step 1\n\n{{TASK_SELECTION_BLOCK}}\n\nStep 3',
-			});
-
-			await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			await runWith({ playbook: { prompt: 'Step 1\n\n{{TASK_SELECTION_BLOCK}}\n\nStep 3' } });
 
 			const promptArg = vi.mocked(spawnAgent).mock.calls[0][2] as string;
 			expect(promptArg).toContain('SELECTION BLOCK');
@@ -537,12 +491,7 @@ describe('batch-processor', () => {
 		describe('per-run model/effort override', () => {
 			/** Feed the loop exactly one task, then report the document as drained. */
 			const singleTask = (): void => {
-				let callCount = 0;
-				vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-					callCount++;
-					if (callCount <= 3) return { content: '- [ ] My task', taskCount: 1 };
-					return { content: '', taskCount: 0 };
-				});
+				mockTaskCalls(3, '- [ ] My task');
 			};
 
 			it('lets the run model/effort win over the session values on the task spawn', async () => {
@@ -652,12 +601,7 @@ describe('batch-processor', () => {
 				contextWindow: 200000,
 			};
 
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 
 			vi.mocked(spawnAgent).mockResolvedValue({
 				success: true,
@@ -665,10 +609,7 @@ describe('batch-processor', () => {
 				usageStats,
 			});
 
-			const session = mockSession();
-			const playbook = mockPlaybook();
-
-			const events = await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			const events = await runDefault();
 
 			const taskCompleteEvent = events.find((e) => e.type === 'task_complete');
 			expect(taskCompleteEvent?.usageStats).toEqual(usageStats);
@@ -678,22 +619,14 @@ describe('batch-processor', () => {
 		});
 
 		it('should handle task failure', async () => {
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 
 			vi.mocked(spawnAgent).mockResolvedValue({
 				success: false,
 				error: 'Agent error occurred',
 			});
 
-			const session = mockSession();
-			const playbook = mockPlaybook();
-
-			const events = await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			const events = await runDefault();
 
 			const taskCompleteEvent = events.find((e) => e.type === 'task_complete');
 			expect(taskCompleteEvent?.success).toBe(false);
@@ -704,12 +637,7 @@ describe('batch-processor', () => {
 	describe('runPlaybook - synopsis parsing', () => {
 		it('should parse synopsis with summary and details', async () => {
 			// Mock needs proper counts: initial scan + processing scan + after task
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 
 			// First call is main task, second call is synopsis request
 			vi.mocked(spawnAgent)
@@ -725,10 +653,7 @@ describe('batch-processor', () => {
 **Details:** Updated the login handler to properly validate tokens and handle edge cases.`,
 				});
 
-			const session = mockSession();
-			const playbook = mockPlaybook();
-
-			const events = await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			const events = await runDefault();
 
 			const taskCompleteEvent = events.find((e) => e.type === 'task_complete');
 			expect(taskCompleteEvent?.summary).toBe('Fixed the authentication bug');
@@ -738,12 +663,7 @@ describe('batch-processor', () => {
 		});
 
 		it('should handle synopsis without details section', async () => {
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 
 			vi.mocked(spawnAgent)
 				.mockResolvedValueOnce({
@@ -756,22 +676,14 @@ describe('batch-processor', () => {
 					response: '**Summary:** No changes made.',
 				});
 
-			const session = mockSession();
-			const playbook = mockPlaybook();
-
-			const events = await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			const events = await runDefault();
 
 			const taskCompleteEvent = events.find((e) => e.type === 'task_complete');
 			expect(taskCompleteEvent?.summary).toBe('No changes made.');
 		});
 
 		it('should handle synopsis with ANSI codes and box drawing chars', async () => {
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 
 			vi.mocked(spawnAgent)
 				.mockResolvedValueOnce({
@@ -785,10 +697,7 @@ describe('batch-processor', () => {
 						'\x1b[32m───────────────────\x1b[0m\n│**Summary:** Test summary│\n└──────────────────┘',
 				});
 
-			const session = mockSession();
-			const playbook = mockPlaybook();
-
-			const events = await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			const events = await runDefault();
 
 			const taskCompleteEvent = events.find((e) => e.type === 'task_complete');
 			expect(taskCompleteEvent?.summary).toBe('Test summary');
@@ -796,12 +705,7 @@ describe('batch-processor', () => {
 
 		/** One task, then a synopsis turn that answers with `synopsisResponse`. */
 		const runWithSynopsisResponse = async (synopsisResponse: string): Promise<JsonlEvent[]> => {
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 			vi.mocked(spawnAgent)
 				.mockResolvedValueOnce({ success: true, response: 'Done', agentSessionId: 'session-123' })
 				.mockResolvedValueOnce({ success: true, response: synopsisResponse });
@@ -834,12 +738,7 @@ describe('batch-processor', () => {
 			// Call 1: Initial scan - 1 task
 			// Call 2: Processing scan - 1 task (enter processing loop)
 			// Call 3: After spawn agent - 0 tasks (task completed)
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 
 			const session = mockSession();
 			const playbook = mockPlaybook();
@@ -857,17 +756,9 @@ describe('batch-processor', () => {
 		});
 
 		it('should not write history when writeHistory is false', async () => {
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 
-			const session = mockSession();
-			const playbook = mockPlaybook();
-
-			await collectEvents(runPlaybook(session, playbook, '/playbooks', { writeHistory: false }));
+			await runDefault({ writeHistory: false });
 
 			expect(addHistoryEntry).not.toHaveBeenCalled();
 		});
@@ -887,31 +778,16 @@ describe('batch-processor', () => {
 				return { content: '- [x] Done', taskCount: 0 };
 			});
 
-			const session = mockSession();
-			const playbook = mockPlaybook({
-				documents: [{ filename: 'tasks', resetOnCompletion: true }],
-			});
-
-			await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			await runWith({ playbook: { documents: [{ filename: 'tasks', resetOnCompletion: true }] } });
 
 			expect(uncheckAllTasks).toHaveBeenCalled();
 			expect(writeDoc).toHaveBeenCalledWith('/playbooks', 'tasks.md', expect.any(String));
 		});
 
 		it('should not reset document when resetOnCompletion is false', async () => {
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 
-			const session = mockSession();
-			const playbook = mockPlaybook({
-				documents: [{ filename: 'tasks', resetOnCompletion: false }],
-			});
-
-			await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			await runWith({ playbook: { documents: [{ filename: 'tasks', resetOnCompletion: false }] } });
 
 			// uncheckAllTasks should not be called for reset
 			expect(uncheckAllTasks).not.toHaveBeenCalled();
@@ -955,12 +831,7 @@ describe('batch-processor', () => {
 		});
 
 		it('should include history_write debug event when history is written', async () => {
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 
 			const session = mockSession();
 			const playbook = mockPlaybook();
@@ -977,12 +848,7 @@ describe('batch-processor', () => {
 
 	describe('runPlaybook - verbose mode', () => {
 		it('should emit verbose events with full prompt when verbose is true', async () => {
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 
 			const session = mockSession();
 			const playbook = mockPlaybook({ prompt: 'Process this task' });
@@ -1000,28 +866,72 @@ describe('batch-processor', () => {
 
 	describe('runPlaybook - loop mode', () => {
 		it('should not loop when loopEnabled is false', async () => {
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 
-			const session = mockSession();
-			const playbook = mockPlaybook({ loopEnabled: false });
-
-			const events = await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			const events = await runWith({ playbook: { loopEnabled: false } });
 
 			// Should only have one loop iteration - no loop_complete events
 			const loopCompleteEvents = events.filter((e) => e.type === 'loop_complete');
 			expect(loopCompleteEvents.length).toBe(0);
 		});
 
-		// NOTE: Testing maxLoops limit is skipped because the async generator
-		// requires careful mock coordination to simulate proper task completion
-		// patterns across multiple loop iterations without causing memory issues.
-		it.skip('should respect maxLoops limit', async () => {
-			// Test skipped - requires complex mock state management
+		// A loop whose agent keeps adding work never runs out of tasks, so only
+		// maxLoops ends it. The documents live in a small in-memory folder: the
+		// agent checks off the first open task of the document it was given, and
+		// each pass over the reset document adds a follow-up task to the backlog.
+		it('should stop after maxLoops iterations when the agent keeps adding work', async () => {
+			const docs: Record<string, string> = {
+				backlog: '- [ ] Seed task\n',
+				loop: '- [ ] Plan the next step\n',
+			};
+			let current = '';
+			let followUps = 0;
+			vi.mocked(readDocAndCountTasks).mockImplementation((_folder, name) => {
+				current = name;
+				const content = docs[name];
+				return { content, taskCount: (content.match(/- \[ \]/g) ?? []).length };
+			});
+			vi.mocked(writeDoc).mockImplementation((_folder, file, content) => {
+				docs[file.replace(/\.md$/, '')] = content;
+			});
+			const done = {
+				success: true,
+				response: 'Task completed',
+				agentSessionId: 'claude-session-123',
+			};
+			vi.mocked(spawnAgent).mockImplementation(async (_tool, _cwd, _prompt, resumeSessionId) => {
+				// The synopsis turn resumes the task's session and does no work.
+				if (resumeSessionId) return done;
+				docs[current] = docs[current].replace('- [ ]', '- [x]');
+				// Bounded, so a runner that ignores maxLoops still ends.
+				if (current === 'loop' && followUps < 10) {
+					followUps++;
+					docs.backlog += `- [ ] Follow-up ${followUps}\n`;
+				}
+				return done;
+			});
+
+			const playbook = mockPlaybook({
+				loopEnabled: true,
+				maxLoops: 2,
+				documents: [
+					{ filename: 'backlog', resetOnCompletion: false },
+					{ filename: 'loop', resetOnCompletion: true },
+				],
+			});
+
+			const events = await collectEvents(runPlaybook(mockSession(), playbook, '/playbooks'));
+
+			// One loop_complete per pass that goes on to another: pass 1 only.
+			expect(events.filter((e) => e.type === 'loop_complete')).toHaveLength(1);
+			expect(followUps).toBe(2);
+			expect(docs.backlog).toContain('- [ ] Follow-up 2');
+			expect(addHistoryEntry).toHaveBeenCalledWith(
+				expect.objectContaining({
+					summary: expect.stringContaining('Loop 2 (final) completed'),
+					fullResponse: expect.stringContaining('**Exit Reason:** Reached max loop limit (2)'),
+				})
+			);
 		});
 
 		it('should exit when all non-reset documents have no tasks', async () => {
@@ -1056,12 +966,7 @@ describe('batch-processor', () => {
 		});
 
 		it('should exit when all documents have resetOnCompletion', async () => {
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 
 			const session = mockSession();
 			const playbook = mockPlaybook({
@@ -1105,11 +1010,7 @@ describe('batch-processor', () => {
 			});
 			vi.mocked(readDocAndCountTasks).mockReturnValue({ content: '', taskCount: 0 });
 
-			const session = mockSession();
-			const playbook = mockPlaybook();
-
-			// Should not throw
-			const events = await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			const events = await runDefault();
 
 			// Should still emit events
 			const startEvent = events.find((e) => e.type === 'start');
@@ -1121,12 +1022,7 @@ describe('batch-processor', () => {
 		it('should include session info in prompt context', async () => {
 			// Template variable substitution is handled by substituteTemplateVariables from shared module
 			// The actual substitution happens internally; we verify the prompt includes session data
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 
 			const session = mockSession({ name: 'My Session', cwd: '/path/to/project' });
 			const playbook = mockPlaybook({
@@ -1148,17 +1044,12 @@ describe('batch-processor', () => {
 				{ id: 'my-group', name: 'Development', emoji: '🚀', collapsed: false },
 			]);
 
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
+			mockTaskCalls();
+
+			await runWith({
+				session: { groupId: 'my-group' },
+				playbook: { prompt: 'Group: ${group.name}' },
 			});
-
-			const session = mockSession({ groupId: 'my-group' });
-			const playbook = mockPlaybook({ prompt: 'Group: ${group.name}' });
-
-			await collectEvents(runPlaybook(session, playbook, '/playbooks'));
 
 			// Verify readGroups was called to get group info
 			expect(readGroups).toHaveBeenCalled();
@@ -1176,12 +1067,7 @@ describe('batch-processor', () => {
 				contextWindow: 200000,
 			};
 
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 
 			vi.mocked(spawnAgent).mockResolvedValue({
 				success: true,
@@ -1189,10 +1075,7 @@ describe('batch-processor', () => {
 				usageStats,
 			});
 
-			const session = mockSession();
-			const playbook = mockPlaybook();
-
-			const events = await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			const events = await runDefault();
 
 			const completeEvent = events.find((e) => e.type === 'complete');
 			expect(completeEvent).toBeDefined();
@@ -1203,12 +1086,7 @@ describe('batch-processor', () => {
 		});
 
 		it('should unregister CLI activity on complete', async () => {
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 
 			const session = mockSession();
 			const playbook = mockPlaybook();
@@ -1222,12 +1100,7 @@ describe('batch-processor', () => {
 	describe('runPlaybook - history reconciliation', () => {
 		// Completes exactly one checkbox in the current run, with the given usage.
 		const oneTaskRun = (taskCost = 0.01) => {
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 3) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls(3);
 			vi.mocked(spawnAgent).mockResolvedValue({
 				success: true,
 				response: 'Done',
@@ -1677,15 +1550,14 @@ describe('batch-processor', () => {
 				return { content: '', taskCount: 0 };
 			});
 
-			const session = mockSession();
-			const playbook = mockPlaybook({
-				documents: [
-					{ filename: 'doc1', resetOnCompletion: false },
-					{ filename: 'doc2', resetOnCompletion: false },
-				],
+			const events = await runWith({
+				playbook: {
+					documents: [
+						{ filename: 'doc1', resetOnCompletion: false },
+						{ filename: 'doc2', resetOnCompletion: false },
+					],
+				},
 			});
-
-			const events = await collectEvents(runPlaybook(session, playbook, '/playbooks'));
 
 			const docStartEvents = events.filter((e) => e.type === 'document_start');
 			expect(docStartEvents.length).toBeGreaterThanOrEqual(1);
@@ -1695,17 +1567,9 @@ describe('batch-processor', () => {
 	describe('internal functions - generateUUID', () => {
 		// Test UUID generation indirectly through history entries
 		it('should generate valid UUIDs for history entries', async () => {
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 
-			const session = mockSession();
-			const playbook = mockPlaybook();
-
-			await collectEvents(runPlaybook(session, playbook, '/playbooks', { writeHistory: true }));
+			await runDefault({ writeHistory: true });
 
 			expect(addHistoryEntry).toHaveBeenCalled();
 			const historyEntry = vi.mocked(addHistoryEntry).mock.calls[0][0];
@@ -1731,12 +1595,7 @@ describe('batch-processor', () => {
 		});
 
 		it('should handle spawnAgent returning no agentSessionId', async () => {
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 
 			vi.mocked(spawnAgent).mockResolvedValue({
 				success: true,
@@ -1744,10 +1603,7 @@ describe('batch-processor', () => {
 				// No agentSessionId - synopsis won't be requested
 			});
 
-			const session = mockSession();
-			const playbook = mockPlaybook();
-
-			const events = await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			const events = await runDefault();
 
 			// Should still complete successfully
 			const completeEvent = events.find((e) => e.type === 'complete');
@@ -1770,10 +1626,7 @@ describe('batch-processor', () => {
 				return { content: '', taskCount: 0 };
 			});
 
-			const session = mockSession({ cwd: '/path/to/project' });
-			const playbook = mockPlaybook();
-
-			const events = await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			const events = await runWith({ session: { cwd: '/path/to/project' } });
 
 			// Should complete successfully
 			const completeEvent = events.find((e) => e.type === 'complete');

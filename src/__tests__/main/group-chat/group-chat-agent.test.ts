@@ -27,16 +27,9 @@ vi.mock('electron', () => ({
 }));
 
 // Mock electron-store to return no custom path (use userData)
-vi.mock('electron-store', () => {
-	return {
-		default: class MockStore {
-			get() {
-				return undefined;
-			} // No custom sync path
-			set() {}
-		},
-	};
-});
+vi.mock('electron-store', async () =>
+	(await import('../../helpers/mockElectronStore')).createElectronStoreMock()
+);
 
 vi.mock('../../../main/prompt-manager', () => ({
 	getPrompt: vi.fn((id: string) => {

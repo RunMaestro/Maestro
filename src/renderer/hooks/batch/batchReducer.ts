@@ -176,6 +176,9 @@ export interface StartBatchPayload {
 	customPrompt?: string;
 	// Per-run model override chosen in the launch modal (absent = session default).
 	runModelOverride?: string;
+	/** The goal and exit criteria of a goal run (absent in document mode). */
+	goalText?: string;
+	goalExitCriteria?: string;
 	/** Resolved auto-resume policy; `null` when the run opted out. */
 	autoResumePolicy?: import('../../../shared/autorunAutoResume').AutoResumePolicy | null;
 	startTime: number;
@@ -308,6 +311,8 @@ export function batchReducer(state: BatchState, action: BatchAction): BatchState
 					customPrompt: payload.customPrompt,
 					runModelOverride: payload.runModelOverride,
 					autoResumePolicy: payload.autoResumePolicy,
+					goalText: payload.goalText,
+					goalExitCriteria: payload.goalExitCriteria,
 					sessionIds: [],
 					startTime: payload.startTime,
 					// Time tracking

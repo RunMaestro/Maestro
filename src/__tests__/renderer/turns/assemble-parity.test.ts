@@ -36,14 +36,11 @@ const mocks = vi.hoisted(() => ({
 	userData: '',
 }));
 
-vi.mock('electron', () => ({
-	app: {
-		isPackaged: false,
-		getPath: () => mocks.userData,
-	},
-	BrowserWindow: class {},
-	ipcMain: { handle: vi.fn(), on: vi.fn(), removeHandler: vi.fn() },
-}));
+vi.mock('electron', async () =>
+	(await import('../../helpers/mockElectron')).createMockElectron({
+		app: { getPath: () => mocks.userData },
+	})
+);
 vi.mock('../../../main/utils/logger', () => ({
 	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
@@ -185,7 +182,7 @@ const FIXTURES: Fixture[] = [
 			nudgeMessage: 'Keep it short.',
 			newSessionMessage: 'House rules apply.',
 			customArgs: '--add-dir-note "two words"',
-			additionalDirectories: [{ path: '/extra/dir', read: true, write: true }],
+			additionalDirectories: [{ path: os.tmpdir(), read: true, write: true }],
 			isGitRepo: true,
 		},
 		tab: { customModel: 'opus' },
@@ -427,12 +424,11 @@ describe('assembleTurn parity with the desktop', () => {
 			expect(turn.userPrompt).toBe(config.prompt);
 			expect(turn.prompt).toBe(recorded.prompt);
 
-			// The argument list. On a Windows host the file form is the caller's to add.
-			if (fixture.windows) {
+			// The argument list. A system prompt file is the caller's to write and add.
+			if (turn.systemPromptDelivery.via === 'file') {
 				const fileFlag = recorded.args.indexOf('--append-system-prompt-file');
 				expect(fileFlag).toBeGreaterThan(-1);
 				expect(recorded.args.slice(0, fileFlag)).toEqual(turn.launch.args);
-				expect(turn.systemPromptDelivery).toEqual({ via: 'file' });
 				expect(recorded.args).not.toContain('--append-system-prompt');
 			} else {
 				expect(turn.launch.args).toEqual(recorded.args);

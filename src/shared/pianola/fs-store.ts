@@ -51,7 +51,7 @@ import {
 	type PianolaPlan,
 	type PianolaSupervisedTarget,
 } from './storage';
-import { appendDecisionLine, compactDecisionLog } from './decision-log';
+import { appendDecisionLine, compactDecisionLog, isLockTaken } from './decision-log';
 import type { PianolaRule } from './types';
 import {
 	validatePianolaScopeCheckpoint,
@@ -60,6 +60,7 @@ import {
 import { isPianolaScopeId } from './pianola-scope';
 import { canonicalJson } from '../canonicalJson';
 import { isWindows } from '../platformDetection';
+import { isWindowsBusyRefusal, retryWhileFileIsOpen } from '../crossProcessLock';
 import type { PianolaProgram, PianolaAsk } from './pianola-programs';
 import {
 	validateProgramLoopMemo,
@@ -239,7 +240,7 @@ export function createPianolaFsStore(config: PianolaFsStoreConfig): PianolaFsSto
 					fs.closeSync(fd);
 				}
 			}
-			fs.renameSync(tmp, target);
+			retryWhileFileIsOpen(() => fs.renameSync(tmp, target));
 			// Windows has no directory fsync via Node; host caller proofs remain unavailable there.
 			if (durable && !isWindows()) {
 				const fd = fs.openSync(dir, 'r');
@@ -519,25 +520,31 @@ export function createPianolaFsStore(config: PianolaFsStoreConfig): PianolaFsSto
 		label: string,
 		waitForTurn = false,
 		immediate = false
-	): Generator<void, (renew?: boolean) => void> {
+	): Generator<unknown, (renew?: boolean) => void> {
 		const lock = filePath(name) + '.lock';
 		fs.mkdirSync(path.dirname(lock), { recursive: true });
 		const token = process.pid + '.' + Date.now() + '.' + Math.random().toString(36).slice(2);
 		let observedMtime: number | undefined;
 		let deadline = Date.now() + (waitForTurn ? ASKS_LOCK_STALE_MS : ASKS_LOCK_TIMEOUT_MS);
+		// Windows refusing the last attempt with something other than "it exists".
+		let refusal: unknown;
 		while (true) {
-			if (!waitForTurn && Date.now() >= deadline)
-				throw new Error(`Timed out waiting for Pianola ${label} lock`);
+			if ((!waitForTurn || refusal) && Date.now() >= deadline)
+				// Still refused at the deadline: a permission problem, so say that.
+				throw refusal ?? new Error(`Timed out waiting for Pianola ${label} lock`);
+			refusal = undefined;
 			try {
 				fs.writeFileSync(lock, token, { flag: 'wx' });
 				break;
 			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+				if (!isLockTaken(error)) throw error;
+				if (isWindowsBusyRefusal(error)) refusal = error;
 			}
 			if (immediate) {
-				yield;
+				yield refusal;
 				return () => {};
 			}
+			let moved = false;
 			try {
 				const mtime = fs.statSync(lock).mtimeMs;
 				if (waitForTurn) {
@@ -564,6 +571,7 @@ export function createPianolaFsStore(config: PianolaFsStoreConfig): PianolaFsSto
 					if (!alive) {
 						const stale = lock + '.' + token + '.stale';
 						fs.renameSync(lock, stale);
+						moved = true;
 						const movedToken = fs.readFileSync(stale, 'utf8');
 						if (movedToken !== observedToken || ownerAlive(movedToken)) {
 							try {
@@ -581,8 +589,10 @@ export function createPianolaFsStore(config: PianolaFsStoreConfig): PianolaFsSto
 					}
 				}
 			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-				throw error;
+				if (!moved && isWindowsBusyRefusal(error)) refusal = error;
+				else if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+				// A refused open pauses even when the file is gone, so it cannot spin.
+				if (!refusal) continue;
 			}
 			yield;
 		}
@@ -594,7 +604,13 @@ export function createPianolaFsStore(config: PianolaFsStoreConfig): PianolaFsSto
 			if (renew) {
 				const now = new Date();
 				fs.utimesSync(lock, now, now);
-			} else fs.rmSync(lock, { force: true });
+			} else {
+				// Free the name before deleting. Windows keeps a deleted name reserved while
+				// a waiting process still has the file open, and refuses to create it (EPERM).
+				const released = lock + '.' + token + '.released';
+				fs.renameSync(lock, released);
+				fs.rmSync(released, { force: true });
+			}
 		};
 	}
 	/**
@@ -613,7 +629,11 @@ export function createPianolaFsStore(config: PianolaFsStoreConfig): PianolaFsSto
 		while (!attempt.done) {
 			if (immediate) {
 				acquisition.return(() => {});
-				throw new Error(`Pianola ${label} lock busy; no mutation admitted, reread before retrying`);
+				const busy = new Error(
+					`Pianola ${label} lock busy; no mutation admitted, reread before retrying`
+				);
+				// One attempt cannot tell a busy file from a permission problem: keep the reason.
+				throw attempt.value ? Object.assign(busy, { cause: attempt.value }) : busy;
 			}
 			Atomics.wait(lockWait, 0, 0, 10);
 			attempt = acquisition.next();
@@ -1463,6 +1483,32 @@ export function createPianolaFsStore(config: PianolaFsStoreConfig): PianolaFsSto
 	}
 
 	/**
+	 * The desktop claims an answer while a worker cycle still holds the checkpoint it read
+	 * before. Writing that older copy back would drop the claim, and the final spawn check
+	 * would then refuse the answer that is on its way. A claim whose send is still open
+	 * therefore keeps its chat as the desktop wrote it.
+	 */
+	function keepOpenClaims(checkpoint: PianolaScopeCheckpoint, current: PianolaScopeCheckpoint) {
+		const key = (tab: { agentId: string; tabId: string }) =>
+			canonicalJson([tab.agentId, tab.tabId]);
+		let written: Map<string, PianolaScopeCheckpoint['tabs'][number]> | undefined;
+		for (const claimed of current.tabs) {
+			const id = claimed.unresolvedIntent?.admitted && claimed.unresolvedIntent.decisionId;
+			if (!id) continue;
+			written ??= new Map(checkpoint.tabs.map((tab) => [key(tab), tab]));
+			const tab = written.get(key(claimed));
+			if (!tab || tab.unresolvedIntent?.decisionId === id) continue;
+			const life = readDecisions().find((record) => record.id === id)?.lifecycle;
+			// `unknown` is a worker's note about a send that is still under way.
+			const open = life?.delivery === 'intent' || life?.delivery === 'unknown';
+			if (life?.phase !== 'answer' || !open || life.acknowledgedAt) continue;
+			for (const field of Object.keys(tab))
+				delete (tab as unknown as Record<string, unknown>)[field];
+			Object.assign(tab, structuredClone(claimed));
+		}
+	}
+
+	/**
 	 * Persist a checkpoint without overwriting newer enrollment or losing unseen host-enrolled
 	 * tabs. Coalesce observation-only updates within 20 seconds; changed authority and cursor
 	 * state is always written durably.
@@ -1487,6 +1533,7 @@ export function createPianolaFsStore(config: PianolaFsStoreConfig): PianolaFsSto
 				if (tab.dispatchEnrollmentId && !members.has(canonicalJson([tab.agentId, tab.tabId])))
 					checkpoint.tabs.push(tab);
 			}
+			keepOpenClaims(checkpoint, current);
 		}
 		if (!validatePianolaScopeCheckpoint(checkpoint, checkpoint.scopeId))
 			throw new Error('Invalid Pianola scope checkpoint');
@@ -1498,6 +1545,7 @@ export function createPianolaFsStore(config: PianolaFsStoreConfig): PianolaFsSto
 			...value,
 			lastSnapshotAt: undefined,
 			nextTabIndex: undefined,
+			outsideTurns: value.outsideTurns,
 			tabs: value.tabs.map((tab) => ({
 				...tab,
 				// The cycle may set these optional fields to undefined. JSON

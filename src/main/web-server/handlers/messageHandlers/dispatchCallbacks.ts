@@ -15,6 +15,10 @@ import {
 } from '../../../dispatch-callbacks';
 import { getAutoRunStateTracker } from '../../../autorun/autorun-state-tracker';
 import { logger } from '../../../utils/logger';
+import {
+	AUTORUN_CALLBACK_PROMPT_ERROR,
+	dispatchReportsToAutoRun,
+} from '../../../../shared/autoRunDelegation';
 import type { MessageHandlerContext, WebClientMessage } from './types';
 
 const LOG_CONTEXT = 'DispatchCallback';
@@ -28,28 +32,64 @@ function callbackTimeoutMs(message: WebClientMessage): number {
 		: DEFAULT_CALLBACK_TIMEOUT_MS;
 }
 
+/** The `--notify-on-complete` agent a message names, or '' for none. */
+function notifyTarget(message: WebClientMessage): string {
+	return typeof message.notifyOnComplete === 'string' ? message.notifyOnComplete.trim() : '';
+}
+
+/** Whether the message names an explicit `--notify-on-complete` agent. */
+export function hasNotifyOnComplete(message: WebClientMessage): boolean {
+	return notifyTarget(message) !== '';
+}
+
 /**
  * The Auto Run a dispatch should report back to: the CLI read it from
  * `MAESTRO_CALLER_AUTORUN_ID` and sent it as `autoRunId`, beside the caller
- * agent. Undefined for every other dispatch, and for one that also asked for
- * `--notify-on-complete`, which names its own destination.
+ * agent. That covers a plain dispatch, and `--notify-on-complete <the caller's
+ * own agent>` with no `--callback-tab` (`dispatchReportsToAutoRun`). A CLI that
+ * predates the second case sends no `autoRunId` with it; the id the caller's
+ * running task spawns carry stands in. Undefined for every other dispatch: one
+ * that names another agent or a tab has a destination of its own.
  */
 export function readAutoRunCallbackRequest(
 	message: WebClientMessage
 ): { autoRunId: string; callerAgentId: string } | undefined {
-	if (typeof message.notifyOnComplete === 'string' && message.notifyOnComplete) return undefined;
-	const autoRunId = typeof message.autoRunId === 'string' ? message.autoRunId.trim() : '';
 	const callerAgentId =
 		typeof message.fromSessionId === 'string' ? message.fromSessionId.trim() : '';
-	return autoRunId && callerAgentId ? { autoRunId, callerAgentId } : undefined;
+	if (!callerAgentId) return undefined;
+	const notifyOnComplete = notifyTarget(message);
+	if (
+		!dispatchReportsToAutoRun({
+			notifyOnComplete,
+			callbackTab: typeof message.callbackTab === 'string' ? message.callbackTab : undefined,
+			callerAgentId,
+		})
+	) {
+		return undefined;
+	}
+	const sent = typeof message.autoRunId === 'string' ? message.autoRunId.trim() : '';
+	const autoRunId =
+		sent || (notifyOnComplete ? getAutoRunStateTracker().getTaskRunId(callerAgentId) : undefined);
+	return autoRunId ? { autoRunId, callerAgentId } : undefined;
 }
 
 /** Whether this dispatch asks for any completion tracking at all. */
 export function wantsDispatchCallback(message: WebClientMessage): boolean {
-	return (
-		(typeof message.notifyOnComplete === 'string' && message.notifyOnComplete !== '') ||
-		readAutoRunCallbackRequest(message) !== undefined
-	);
+	return hasNotifyOnComplete(message) || readAutoRunCallbackRequest(message) !== undefined;
+}
+
+/**
+ * The reply fields for an armed callback: its id, and `autoRunTracked` when an
+ * Auto Run took it, so the CLI can tell a run's delegation from the plain
+ * callback main falls back to.
+ */
+export function dispatchCallbackAckFields(callbackId: string | undefined): {
+	callbackId?: string;
+	autoRunTracked?: true;
+} {
+	if (!callbackId) return {};
+	const tracked = !!getDispatchCallbackRegistry()?.get(callbackId)?.autoRunId;
+	return { callbackId, ...(tracked ? { autoRunTracked: true } : {}) };
 }
 
 /**
@@ -162,11 +202,19 @@ export function armDispatchCallback(
 		pendingAdmissionId?: string;
 	}
 ): { callbackId?: string; error?: string } {
+	const callerAgentId = notifyTarget(message);
 	const autoRun = readAutoRunCallbackRequest(message);
-	if (autoRun) return armAutoRunDelegation(ctx, message, autoRun, target);
-
-	const callerAgentId =
-		typeof message.notifyOnComplete === 'string' ? message.notifyOnComplete : '';
+	if (autoRun) {
+		// The run receives the result in its next turn; a prompt for a tab it never opens is
+		// refused, never dropped.
+		if (typeof message.callbackPrompt === 'string' && message.callbackPrompt) {
+			return { error: AUTORUN_CALLBACK_PROMPT_ERROR };
+		}
+		const tracked = armAutoRunDelegation(ctx, message, autoRun, target);
+		// A plain dispatch the run cannot track is handed over untracked. One that also asked
+		// for `--notify-on-complete` keeps that callback instead, so the result is not lost.
+		if (tracked.callbackId || tracked.error || !callerAgentId) return tracked;
+	}
 	if (!callerAgentId) return {};
 
 	const invalid = validateCallbackRequest(ctx, message, target);

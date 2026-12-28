@@ -74,7 +74,7 @@
 import * as fs from 'fs';
 
 import { withMaestroClient } from '../services/maestro-client';
-import { failFromError } from '../services/session-command';
+import { failFromError, failPlain } from '../services/session-command';
 import { ExitCode, exitWith } from '../exit-codes';
 import { formatTextTable } from '../output/formatter';
 import { resolveCliPath } from '../utils/parse';
@@ -182,19 +182,64 @@ interface SqliteTablesOptions {
 	json?: boolean;
 }
 
-interface SqliteObjectsReply {
+interface SqliteReplyBase {
 	type: string;
 	success: boolean;
 	error?: string;
 	database?: SqliteDatabaseInfo;
+}
+
+interface SqliteObjectsReply extends SqliteReplyBase {
 	list?: SqliteObjectList;
 	stats?: SqliteObjectStats[];
 }
 
-function fail(message: string, json: boolean | undefined): never {
-	if (json) console.log(JSON.stringify({ success: false, error: message }));
-	else console.error(`Error: ${message}`);
-	return exitWith(ExitCode.GeneralError);
+/** Send a sqlite WS command and return its reply, exiting cleanly on transport errors. */
+async function sendSqliteCommand<T extends SqliteReplyBase>(
+	message: Record<string, unknown>,
+	replyType: string,
+	timeoutMs: number,
+	json: boolean | undefined
+): Promise<T> {
+	try {
+		return await withMaestroClient((client) =>
+			client.sendCommand<T>(message, replyType, timeoutMs)
+		);
+	} catch (error) {
+		failFromError(error, json);
+	}
+}
+
+/** Parse repeatable `--flag key=value` pairs with a shared error format. */
+function parseKeyValueFlags(
+	flag: string,
+	list: string[] | undefined,
+	syntaxLabel: string,
+	onPair: (key: string, value: string, flag: string) => void
+): void {
+	for (const pair of list ?? []) {
+		const equals = pair.indexOf('=');
+		if (equals <= 0) throw new Error(`${flag} takes ${syntaxLabel} (got "${pair}")`);
+		onPair(pair.slice(0, equals), pair.slice(equals + 1), flag);
+	}
+}
+
+/** Parse `--sort <column>` + optional `--desc`. */
+function parseSortOption(
+	sort: string | undefined,
+	desc: boolean | undefined,
+	json: boolean | undefined
+): { column: string; direction: 'asc' | 'desc' } | null {
+	if (desc && !sort) failPlain('--desc needs --sort <column>', json);
+	return sort ? { column: sort, direction: desc ? 'desc' : 'asc' } : null;
+}
+
+function tryParseFlags<T>(parse: () => T, json: boolean | undefined): T {
+	try {
+		return parse();
+	} catch (error) {
+		failPlain(error instanceof Error ? error.message : String(error), json);
+	}
 }
 
 interface SqliteInfoOptions {
@@ -202,11 +247,7 @@ interface SqliteInfoOptions {
 	json?: boolean;
 }
 
-interface SqliteSummaryReply {
-	type: string;
-	success: boolean;
-	error?: string;
-	database?: SqliteDatabaseInfo;
+interface SqliteSummaryReply extends SqliteReplyBase {
 	summary?: SqliteDatabaseSummary;
 	integrity?: SqliteIntegrityResult | null;
 }
@@ -223,25 +264,19 @@ export async function sqliteInfo(file: string, options: SqliteInfoOptions): Prom
 	let check: SqliteIntegrityMode | null = null;
 	if (options.check !== undefined) {
 		if (options.check !== 'quick' && options.check !== 'full') {
-			fail(`--check must be quick or full (got "${options.check}")`, options.json);
+			failPlain(`--check must be quick or full (got "${options.check}")`, options.json);
 		}
 		check = options.check;
 	}
 
-	let reply: SqliteSummaryReply;
-	try {
-		reply = await withMaestroClient((client) =>
-			client.sendCommand<SqliteSummaryReply>(
-				{ type: 'sqlite_read_summary', path: filePath, ...(check ? { integrity: check } : {}) },
-				'sqlite_summary_result',
-				check ? SQLITE_INTEGRITY_TIMEOUT_MS : SQLITE_TIMEOUT_MS
-			)
-		);
-	} catch (error) {
-		failFromError(error, options.json);
-	}
+	const reply = await sendSqliteCommand<SqliteSummaryReply>(
+		{ type: 'sqlite_read_summary', path: filePath, ...(check ? { integrity: check } : {}) },
+		'sqlite_summary_result',
+		check ? SQLITE_INTEGRITY_TIMEOUT_MS : SQLITE_TIMEOUT_MS,
+		options.json
+	);
 	if (!reply.success || !reply.database || !reply.summary) {
-		fail(reply.error || `Could not read ${filePath}`, options.json);
+		failPlain(reply.error || `Could not read ${filePath}`, options.json);
 	}
 
 	const { database, summary } = reply;
@@ -301,20 +336,14 @@ function objectRow(object: SqliteObjectSummary, stats: SqliteObjectStats | undef
  */
 export async function sqliteTables(file: string, options: SqliteTablesOptions): Promise<void> {
 	const filePath = resolveCliPath(file);
-	let reply: SqliteObjectsReply;
-	try {
-		reply = await withMaestroClient((client) =>
-			client.sendCommand<SqliteObjectsReply>(
-				{ type: 'sqlite_list_objects', path: filePath },
-				'sqlite_objects_result',
-				SQLITE_TIMEOUT_MS
-			)
-		);
-	} catch (error) {
-		failFromError(error, options.json);
-	}
+	const reply = await sendSqliteCommand<SqliteObjectsReply>(
+		{ type: 'sqlite_list_objects', path: filePath },
+		'sqlite_objects_result',
+		SQLITE_TIMEOUT_MS,
+		options.json
+	);
 	if (!reply.success || !reply.database || !reply.list || !reply.stats) {
-		fail(reply.error || `Could not read ${filePath}`, options.json);
+		failPlain(reply.error || `Could not read ${filePath}`, options.json);
 	}
 
 	const { database, list, stats } = reply;
@@ -361,11 +390,7 @@ interface SqliteSchemaOptions {
 	json?: boolean;
 }
 
-interface SqliteSchemaReply {
-	type: string;
-	success: boolean;
-	error?: string;
-	database?: SqliteDatabaseInfo;
+interface SqliteSchemaReply extends SqliteReplyBase {
 	schema?: SqliteObjectSchema;
 }
 
@@ -444,27 +469,21 @@ export async function sqliteSchema(
 	if (options.kind !== undefined) {
 		kind = SQLITE_OBJECT_KINDS.find((entry) => entry === options.kind);
 		if (!kind) {
-			fail(
+			failPlain(
 				`--kind must be one of ${SQLITE_OBJECT_KINDS.join(', ')} (got "${options.kind}")`,
 				options.json
 			);
 		}
 	}
 
-	let reply: SqliteSchemaReply;
-	try {
-		reply = await withMaestroClient((client) =>
-			client.sendCommand<SqliteSchemaReply>(
-				{ type: 'sqlite_read_schema', path: filePath, name, ...(kind ? { kind } : {}) },
-				'sqlite_schema_result',
-				SQLITE_SCHEMA_TIMEOUT_MS
-			)
-		);
-	} catch (error) {
-		failFromError(error, options.json);
-	}
+	const reply = await sendSqliteCommand<SqliteSchemaReply>(
+		{ type: 'sqlite_read_schema', path: filePath, name, ...(kind ? { kind } : {}) },
+		'sqlite_schema_result',
+		SQLITE_SCHEMA_TIMEOUT_MS,
+		options.json
+	);
 	if (!reply.success || !reply.database || !reply.schema) {
-		fail(reply.error || `Could not read ${name} in ${filePath}`, options.json);
+		failPlain(reply.error || `Could not read ${name} in ${filePath}`, options.json);
 	}
 
 	if (options.json) {
@@ -485,11 +504,7 @@ interface SqliteRowsOptions {
 	json?: boolean;
 }
 
-interface SqliteRowsReply {
-	type: string;
-	success: boolean;
-	error?: string;
-	database?: SqliteDatabaseInfo;
+interface SqliteRowsReply extends SqliteReplyBase {
 	page?: SqliteRowsPage;
 }
 
@@ -503,7 +518,7 @@ function parseCount(value: string | undefined, flag: string, fallback: number, j
 	if (value === undefined) return fallback;
 	const parsed = Number(value);
 	if (!Number.isInteger(parsed) || parsed < 0) {
-		fail(`${flag} must be a non-negative whole number (got "${value}")`, json);
+		failPlain(`${flag} must be a non-negative whole number (got "${value}")`, json);
 	}
 	return parsed;
 }
@@ -546,7 +561,7 @@ function failOnFilterProblem(
 		exitWith(ExitCode.GeneralError);
 	}
 	const marker = `${' '.repeat(problem.start)}${'^'.repeat(Math.max(1, problem.end - problem.start))}`;
-	fail(`Filter problem: ${problem.message}\n  ${filterText ?? ''}\n  ${marker}`, false);
+	failPlain(`Filter problem: ${problem.message}\n  ${filterText ?? ''}\n  ${marker}`, false);
 }
 
 /**
@@ -561,33 +576,24 @@ export async function sqliteRows(
 	const filePath = resolveCliPath(file);
 	const offset = parseCount(options.offset, '--offset', 0, options.json);
 	const limit = parseCount(options.limit, '--limit', SQLITE_ROWS_DEFAULT_LIMIT, options.json);
-	if (options.desc && !options.sort) fail('--desc needs --sort <column>', options.json);
-	const sort = options.sort
-		? { column: options.sort, direction: options.desc ? ('desc' as const) : ('asc' as const) }
-		: null;
+	const sort = parseSortOption(options.sort, options.desc, options.json);
 
-	let reply: SqliteRowsReply;
-	try {
-		reply = await withMaestroClient((client) =>
-			client.sendCommand<SqliteRowsReply>(
-				{
-					type: 'sqlite_read_rows',
-					path: filePath,
-					name,
-					offset,
-					limit,
-					sort,
-					filter: options.filter ?? null,
-				},
-				'sqlite_rows_result',
-				SQLITE_TIMEOUT_MS
-			)
-		);
-	} catch (error) {
-		failFromError(error, options.json);
-	}
+	const reply = await sendSqliteCommand<SqliteRowsReply>(
+		{
+			type: 'sqlite_read_rows',
+			path: filePath,
+			name,
+			offset,
+			limit,
+			sort,
+			filter: options.filter ?? null,
+		},
+		'sqlite_rows_result',
+		SQLITE_TIMEOUT_MS,
+		options.json
+	);
 	if (!reply.success || !reply.database || !reply.page) {
-		fail(reply.error || `Could not read rows of ${name} in ${filePath}`, options.json);
+		failPlain(reply.error || `Could not read rows of ${name} in ${filePath}`, options.json);
 	}
 
 	const { database, page } = reply;
@@ -631,11 +637,7 @@ interface SqliteCountOptions {
 	json?: boolean;
 }
 
-interface SqliteCountReply {
-	type: string;
-	success: boolean;
-	error?: string;
-	database?: SqliteDatabaseInfo;
+interface SqliteCountReply extends SqliteReplyBase {
 	count?: SqliteRowCount;
 }
 
@@ -650,20 +652,14 @@ export async function sqliteCount(
 	options: SqliteCountOptions
 ): Promise<void> {
 	const filePath = resolveCliPath(file);
-	let reply: SqliteCountReply;
-	try {
-		reply = await withMaestroClient((client) =>
-			client.sendCommand<SqliteCountReply>(
-				{ type: 'sqlite_count_rows', path: filePath, name, filter: options.filter ?? null },
-				'sqlite_count_result',
-				SQLITE_TIMEOUT_MS
-			)
-		);
-	} catch (error) {
-		failFromError(error, options.json);
-	}
+	const reply = await sendSqliteCommand<SqliteCountReply>(
+		{ type: 'sqlite_count_rows', path: filePath, name, filter: options.filter ?? null },
+		'sqlite_count_result',
+		SQLITE_TIMEOUT_MS,
+		options.json
+	);
 	if (!reply.success || !reply.database || !reply.count) {
-		fail(reply.error || `Could not count rows of ${name} in ${filePath}`, options.json);
+		failPlain(reply.error || `Could not count rows of ${name} in ${filePath}`, options.json);
 	}
 
 	const { database, count } = reply;
@@ -693,11 +689,7 @@ interface SqliteBlobOptions {
 	json?: boolean;
 }
 
-interface SqliteBlobReply {
-	type: string;
-	success: boolean;
-	error?: string;
-	database?: SqliteDatabaseInfo;
+interface SqliteBlobReply extends SqliteReplyBase {
 	saved?: SqliteBlobSaved;
 }
 
@@ -714,48 +706,39 @@ export async function sqliteBlob(
 	options: SqliteBlobOptions
 ): Promise<void> {
 	const filePath = resolveCliPath(file);
-	if (!options.output) fail('--output <file> is required', options.json);
+	if (!options.output) failPlain('--output <file> is required', options.json);
 	if ((options.rowid === undefined) === (options.offset === undefined)) {
-		fail('Name the row with exactly one of --rowid <id> or --offset <n>', options.json);
+		failPlain('Name the row with exactly one of --rowid <id> or --offset <n>', options.json);
 	}
 	if (options.rowid !== undefined && !/^-?\d+$/.test(options.rowid)) {
-		fail(`--rowid must be a whole number (got "${options.rowid}")`, options.json);
+		failPlain(`--rowid must be a whole number (got "${options.rowid}")`, options.json);
 	}
 	if (options.rowid !== undefined && (options.sort || options.filter)) {
-		fail('--sort and --filter place a row by --offset; a --rowid needs neither', options.json);
+		failPlain('--sort and --filter place a row by --offset; a --rowid needs neither', options.json);
 	}
-	if (options.desc && !options.sort) fail('--desc needs --sort <column>', options.json);
+	const sort = parseSortOption(options.sort, options.desc, options.json);
 	const offset =
 		options.offset === undefined ? null : parseCount(options.offset, '--offset', 0, options.json);
-	const sort = options.sort
-		? { column: options.sort, direction: options.desc ? ('desc' as const) : ('asc' as const) }
-		: null;
 	const destPath = resolveCliPath(options.output);
 
-	let reply: SqliteBlobReply;
-	try {
-		reply = await withMaestroClient((client) =>
-			client.sendCommand<SqliteBlobReply>(
-				{
-					type: 'sqlite_save_blob',
-					path: filePath,
-					name,
-					column,
-					rowid: options.rowid ?? null,
-					offset,
-					sort,
-					filter: options.filter ?? null,
-					destPath,
-				},
-				'sqlite_blob_result',
-				SQLITE_TIMEOUT_MS
-			)
-		);
-	} catch (error) {
-		failFromError(error, options.json);
-	}
+	const reply = await sendSqliteCommand<SqliteBlobReply>(
+		{
+			type: 'sqlite_save_blob',
+			path: filePath,
+			name,
+			column,
+			rowid: options.rowid ?? null,
+			offset,
+			sort,
+			filter: options.filter ?? null,
+			destPath,
+		},
+		'sqlite_blob_result',
+		SQLITE_TIMEOUT_MS,
+		options.json
+	);
 	if (!reply.success || !reply.database || !reply.saved) {
-		fail(reply.error || `Could not save ${column} of ${name} in ${filePath}`, options.json);
+		failPlain(reply.error || `Could not save ${column} of ${name} in ${filePath}`, options.json);
 	}
 
 	const { database, saved } = reply;
@@ -829,27 +812,20 @@ export function sqliteQueryParamsFromFlags(
 		}
 		values[parameter.label] = value;
 	};
-	const pairs = (flag: string, list: string[] | undefined, type: 'text' | 'number') => {
-		for (const pair of list ?? []) {
-			const equals = pair.indexOf('=');
-			if (equals <= 0) throw new Error(`${flag} takes name=value (got "${pair}")`);
-			assign(pair.slice(0, equals), { type, text: pair.slice(equals + 1) }, flag);
-		}
-	};
-	pairs('--param', options.param, 'text');
-	pairs('--param-number', options.paramNumber, 'number');
+	parseKeyValueFlags('--param', options.param, 'name=value', (name, text, flag) =>
+		assign(name, { type: 'text', text }, flag)
+	);
+	parseKeyValueFlags('--param-number', options.paramNumber, 'name=value', (name, text, flag) =>
+		assign(name, { type: 'number', text }, flag)
+	);
 	for (const name of options.paramNull ?? [])
 		assign(name, { type: 'null', text: '' }, '--param-null');
 	return values;
 }
 
-interface SqliteQueryReply {
-	type: string;
-	success: boolean;
-	error?: string;
+interface SqliteQueryReply extends SqliteReplyBase {
 	/** Where in the statement SQLite stopped, for a syntax error. */
 	errorOffset?: number;
-	database?: SqliteDatabaseInfo;
 	result?: SqliteQueryResult;
 }
 
@@ -866,7 +842,7 @@ function failQuery(
 	json: boolean | undefined
 ): never {
 	const location = sqliteQueryErrorLocation(sql, message, offset);
-	if (!location) return fail(message, json);
+	if (!location) return failPlain(message, json);
 	if (json) {
 		console.log(JSON.stringify({ success: false, error: message, location }));
 	} else {
@@ -903,37 +879,44 @@ export async function sqliteQuery(
 	options: SqliteQueryOptions
 ): Promise<void> {
 	const filePath = resolveCliPath(file);
-	if (!sql.trim()) fail('Give the statement to run, e.g. "SELECT * FROM users"', options.json);
+	if (!sql.trim()) failPlain('Give the statement to run, e.g. "SELECT * FROM users"', options.json);
 	const plan = options.plan === true;
 	if (options.output !== undefined && plan) {
-		fail("--output writes the statement's rows; it does not take --plan", options.json);
+		failPlain("--output writes the statement's rows; it does not take --plan", options.json);
 	}
 	if (options.format !== undefined && options.output === undefined) {
-		fail('--format needs --output <file>', options.json);
+		failPlain('--format needs --output <file>', options.json);
 	}
 	if (options.format !== undefined && !isTabularExportFormat(options.format)) {
-		fail(`--format must be csv or jsonl (got "${options.format}")`, options.json);
+		failPlain(`--format must be csv or jsonl (got "${options.format}")`, options.json);
 	}
 	const editing = options.enableEditing === true;
 	// A dry run's own refusals first: they name what a dry run cannot do.
 	const dryRun = options.dryRun === true;
 	if (dryRun) {
 		if (!editing) {
-			fail('--dry-run tries a change and rolls it back; it needs --enable-editing', options.json);
+			failPlain(
+				'--dry-run tries a change and rolls it back; it needs --enable-editing',
+				options.json
+			);
 		}
-		if (plan) fail('--dry-run tries the statement itself; it does not take --plan', options.json);
+		if (plan)
+			failPlain('--dry-run tries the statement itself; it does not take --plan', options.json);
 		if (options.output !== undefined) {
-			fail(
+			failPlain(
 				'--dry-run changes nothing and exports nothing; it does not take --output',
 				options.json
 			);
 		}
 		if (options.offset !== undefined && options.offset !== '0') {
-			fail('--dry-run reads the first rows only; it does not take --offset', options.json);
+			failPlain('--dry-run reads the first rows only; it does not take --offset', options.json);
 		}
 	}
 	if (editing && options.output !== undefined) {
-		fail('--output exports a read-only statement; it does not take --enable-editing', options.json);
+		failPlain(
+			'--output exports a read-only statement; it does not take --enable-editing',
+			options.json
+		);
 	}
 	// A plan is shown whole and an export writes every row: no window applies.
 	const whole = plan || options.output !== undefined;
@@ -942,18 +925,13 @@ export async function sqliteQuery(
 		? SQLITE_QUERY_MAX_LIMIT
 		: parseCount(options.limit, '--limit', SQLITE_ROWS_DEFAULT_LIMIT, options.json);
 	if (limit > SQLITE_QUERY_MAX_LIMIT) {
-		fail(`--limit must be at most ${SQLITE_QUERY_MAX_LIMIT} (got ${limit})`, options.json);
+		failPlain(`--limit must be at most ${SQLITE_QUERY_MAX_LIMIT} (got ${limit})`, options.json);
 	}
-	let params: SqliteParameterValues;
-	try {
-		params = sqliteQueryParamsFromFlags(sql, options);
-	} catch (error) {
-		fail(error instanceof Error ? error.message : String(error), options.json);
-	}
+	const params = tryParseFlags(() => sqliteQueryParamsFromFlags(sql, options), options.json);
 	// A parameter with no value (or a Number that is not one) is settled here,
 	// without the app, the way the panel settles it without a process.
 	const { problem } = sqliteQueryBinding(sql, params);
-	if (problem) fail(problem, options.json);
+	if (problem) failPlain(problem, options.json);
 	if (options.output !== undefined) {
 		const refusal = sqliteReadOnlyRefusal(sql);
 		if (refusal) failQuery(refusal, sql, undefined, options.json);
@@ -965,33 +943,27 @@ export async function sqliteQuery(
 	const refusal = sqliteQueryRefusal(sql, { plan, editing });
 	if (refusal) failQuery(refusal, sql, undefined, options.json);
 
-	let reply: SqliteQueryReply;
-	try {
-		reply = await withMaestroClient((client) =>
-			client.sendCommand<SqliteQueryReply>(
-				{
-					type: 'sqlite_run_query',
-					path: filePath,
-					sql,
-					offset,
-					limit,
-					params,
-					plan,
-					...(editing ? { enableEditing: true } : {}),
-					...(dryRun ? { dryRun: true } : {}),
-				},
-				'sqlite_query_result',
-				// The app stops the run at its own timeout; leave room for the reply.
-				// With editing, the session's first change also waits for the backup.
-				(editing ? SQLITE_EXPORT_TIMEOUT_MS : 0) + SQLITE_QUERY_TIMEOUT_MS + 30_000
-			)
-		);
-	} catch (error) {
-		failFromError(error, options.json);
-	}
+	const reply = await sendSqliteCommand<SqliteQueryReply>(
+		{
+			type: 'sqlite_run_query',
+			path: filePath,
+			sql,
+			offset,
+			limit,
+			params,
+			plan,
+			...(editing ? { enableEditing: true } : {}),
+			...(dryRun ? { dryRun: true } : {}),
+		},
+		'sqlite_query_result',
+		// The app stops the run at its own timeout; leave room for the reply.
+		// With editing, the session's first change also waits for the backup.
+		(editing ? SQLITE_EXPORT_TIMEOUT_MS : 0) + SQLITE_QUERY_TIMEOUT_MS + 30_000,
+		options.json
+	);
 	if (!reply.success || !reply.database || !reply.result) {
 		if (reply.error) failQuery(reply.error, sql, reply.errorOffset, options.json);
-		fail(`Could not run the query on ${filePath}`, options.json);
+		failPlain(`Could not run the query on ${filePath}`, options.json);
 	}
 
 	const { database, result } = reply;
@@ -1104,11 +1076,7 @@ function printSqliteQueryPlan(
 	console.log(lines.join('\n'));
 }
 
-interface SqliteExportReply {
-	type: string;
-	success: boolean;
-	error?: string;
-	database?: SqliteDatabaseInfo;
+interface SqliteExportReply extends SqliteReplyBase {
 	exported?: SqliteQueryExported;
 }
 
@@ -1129,21 +1097,15 @@ async function exportSqliteQueryResult(
 		? options.format
 		: tabularExportFormatForPath(destPath);
 
-	let reply: SqliteExportReply;
-	try {
-		reply = await withMaestroClient((client) =>
-			client.sendCommand<SqliteExportReply>(
-				{ type: 'sqlite_export_query', path: filePath, sql, params, destPath, format },
-				'sqlite_export_result',
-				// The app stops the export at its own timeout; leave room for the reply.
-				SQLITE_EXPORT_TIMEOUT_MS + 30_000
-			)
-		);
-	} catch (error) {
-		failFromError(error, options.json);
-	}
+	const reply = await sendSqliteCommand<SqliteExportReply>(
+		{ type: 'sqlite_export_query', path: filePath, sql, params, destPath, format },
+		'sqlite_export_result',
+		// The app stops the export at its own timeout; leave room for the reply.
+		SQLITE_EXPORT_TIMEOUT_MS + 30_000,
+		options.json
+	);
 	if (!reply.success || !reply.database || !reply.exported) {
-		fail(reply.error || `Could not export the query on ${filePath}`, options.json);
+		failPlain(reply.error || `Could not export the query on ${filePath}`, options.json);
 	}
 
 	const { database, exported } = reply;
@@ -1177,11 +1139,7 @@ interface SqliteHistoryOptions {
 	json?: boolean;
 }
 
-interface SqliteHistoryReply {
-	type: string;
-	success: boolean;
-	error?: string;
-	database?: SqliteDatabaseInfo;
+interface SqliteHistoryReply extends SqliteReplyBase {
 	history?: SqliteQueryHistory;
 	removed?: number;
 }
@@ -1221,31 +1179,25 @@ function statementLines(sql: string, params: SqliteParameterValues): string[] {
 export async function sqliteHistory(file: string, options: SqliteHistoryOptions): Promise<void> {
 	const filePath = resolveCliPath(file);
 	if (options.forget !== undefined && options.clear) {
-		fail('Give --forget <id> or --clear, not both', options.json);
+		failPlain('Give --forget <id> or --clear, not both', options.json);
 	}
 	if (options.forget !== undefined && !options.forget.trim()) {
-		fail('--forget takes an entry id (`sqlite history` lists them)', options.json);
+		failPlain('--forget takes an entry id (`sqlite history` lists them)', options.json);
 	}
 
-	let reply: SqliteHistoryReply;
-	try {
-		reply = await withMaestroClient((client) =>
-			client.sendCommand<SqliteHistoryReply>(
-				{
-					type: 'sqlite_query_history',
-					path: filePath,
-					...(options.forget !== undefined ? { forget: options.forget.trim() } : {}),
-					...(options.clear ? { clear: true } : {}),
-				},
-				'sqlite_history_result',
-				SQLITE_TIMEOUT_MS
-			)
-		);
-	} catch (error) {
-		failFromError(error, options.json);
-	}
+	const reply = await sendSqliteCommand<SqliteHistoryReply>(
+		{
+			type: 'sqlite_query_history',
+			path: filePath,
+			...(options.forget !== undefined ? { forget: options.forget.trim() } : {}),
+			...(options.clear ? { clear: true } : {}),
+		},
+		'sqlite_history_result',
+		SQLITE_TIMEOUT_MS,
+		options.json
+	);
 	if (!reply.success || !reply.database || !reply.history) {
-		fail(reply.error || `Could not read the query history of ${filePath}`, options.json);
+		failPlain(reply.error || `Could not read the query history of ${filePath}`, options.json);
 	}
 
 	const { database, history } = reply;
@@ -1286,11 +1238,7 @@ interface SqliteLogOptions {
 	json?: boolean;
 }
 
-interface SqliteLogReply {
-	type: string;
-	success: boolean;
-	error?: string;
-	database?: SqliteDatabaseInfo;
+interface SqliteLogReply extends SqliteReplyBase {
 	log?: SqliteStatementLog;
 	removed?: number;
 }
@@ -1331,24 +1279,18 @@ export async function sqliteLog(file: string, options: SqliteLogOptions): Promis
 	const filePath = resolveCliPath(file);
 	const limit = parseCount(options.limit, '--limit', SQLITE_LOG_DEFAULT_LIMIT, options.json);
 
-	let reply: SqliteLogReply;
-	try {
-		reply = await withMaestroClient((client) =>
-			client.sendCommand<SqliteLogReply>(
-				{
-					type: 'sqlite_statement_log',
-					path: filePath,
-					...(options.clear ? { clear: true } : {}),
-				},
-				'sqlite_log_result',
-				SQLITE_TIMEOUT_MS
-			)
-		);
-	} catch (error) {
-		failFromError(error, options.json);
-	}
+	const reply = await sendSqliteCommand<SqliteLogReply>(
+		{
+			type: 'sqlite_statement_log',
+			path: filePath,
+			...(options.clear ? { clear: true } : {}),
+		},
+		'sqlite_log_result',
+		SQLITE_TIMEOUT_MS,
+		options.json
+	);
 	if (!reply.success || !reply.database || !reply.log) {
-		fail(reply.error || `Could not read the statement log of ${filePath}`, options.json);
+		failPlain(reply.error || `Could not read the statement log of ${filePath}`, options.json);
 	}
 
 	const { database, log } = reply;
@@ -1425,27 +1367,25 @@ export function sqliteRowKeyFromFlags(
 		return { kind: 'rowid', rowid: options.rowid };
 	}
 	const values: Record<string, SqliteKeyValue> = {};
-	const pairs = (flag: string, list: string[] | undefined, numeric: boolean) => {
-		for (const pair of list ?? []) {
-			const equals = pair.indexOf('=');
-			if (equals <= 0) throw new Error(`${flag} takes column=value (got "${pair}")`);
-			const column = pair.slice(0, equals);
-			const text = pair.slice(equals + 1);
-			if (Object.prototype.hasOwnProperty.call(values, column)) {
-				throw new Error(`Key column ${column} is given more than once`);
-			}
-			if (!numeric) {
-				values[column] = { type: 'text', text };
-				continue;
-			}
-			const number = sqliteNumberBindValue(text.trim());
-			if (number === null) throw new Error(`${flag} ${column}: "${text}" is not a number`);
-			// The number parser reads text with a point or an exponent as a REAL.
-			values[column] = { type: /[.eE]/.test(text) ? 'real' : 'integer', text: String(number) };
+	const assign = (column: string, text: string, flag: string, numeric: boolean) => {
+		if (Object.prototype.hasOwnProperty.call(values, column)) {
+			throw new Error(`Key column ${column} is given more than once`);
 		}
+		if (!numeric) {
+			values[column] = { type: 'text', text };
+			return;
+		}
+		const number = sqliteNumberBindValue(text.trim());
+		if (number === null) throw new Error(`${flag} ${column}: "${text}" is not a number`);
+		// The number parser reads text with a point or an exponent as a REAL.
+		values[column] = { type: /[.eE]/.test(text) ? 'real' : 'integer', text: String(number) };
 	};
-	pairs('--key', options.key, false);
-	pairs('--key-number', options.keyNumber, true);
+	parseKeyValueFlags('--key', options.key, 'column=value', (column, text, flag) =>
+		assign(column, text, flag, false)
+	);
+	parseKeyValueFlags('--key-number', options.keyNumber, 'column=value', (column, text, flag) =>
+		assign(column, text, flag, true)
+	);
 	return { kind: 'primary-key', values };
 }
 
@@ -1480,15 +1420,11 @@ export async function sqliteSet(
 	options: SqliteSetOptions
 ): Promise<void> {
 	const filePath = resolveCliPath(file);
-	if (!options.enableEditing) fail(SQLITE_CLI_UNLOCK_REQUIRED_MESSAGE, options.json);
-	let row: SqliteRowKey;
-	let value: SqliteParameterValue;
-	try {
-		row = sqliteRowKeyFromFlags(options);
-		value = sqliteCellValueFromFlags(options);
-	} catch (error) {
-		fail(error instanceof Error ? error.message : String(error), options.json);
-	}
+	if (!options.enableEditing) failPlain(SQLITE_CLI_UNLOCK_REQUIRED_MESSAGE, options.json);
+	const { row, value } = tryParseFlags(
+		() => ({ row: sqliteRowKeyFromFlags(options), value: sqliteCellValueFromFlags(options) }),
+		options.json
+	);
 
 	const { database, result } = await sendSqliteWrite<SqliteCellUpdateResult>(
 		{
@@ -1579,27 +1515,17 @@ async function sendSqliteWrite<T>(
 	// The first change of a session waits for the backup.
 	timeoutMs = SQLITE_EXPORT_TIMEOUT_MS + 60_000
 ): Promise<{ database: SqliteDatabaseInfo; result: T }> {
-	let reply: SqliteWriteReply<T>;
-	try {
-		reply = await withMaestroClient((client) =>
-			client.sendCommand<SqliteWriteReply<T>>(
-				{ ...message, enableEditing: true },
-				replyType,
-				timeoutMs
-			)
-		);
-	} catch (error) {
-		failFromError(error, json);
-	}
-	if (!reply.success || !reply.database || !reply.result) fail(reply.error || failure, json);
+	const reply = await sendSqliteCommand<SqliteWriteReply<T>>(
+		{ ...message, enableEditing: true },
+		replyType,
+		timeoutMs,
+		json
+	);
+	if (!reply.success || !reply.database || !reply.result) failPlain(reply.error || failure, json);
 	return { database: reply.database, result: reply.result };
 }
 
-interface SqliteWriteReply<T> {
-	type: string;
-	success: boolean;
-	error?: string;
-	database?: SqliteDatabaseInfo;
+interface SqliteWriteReply<T> extends SqliteReplyBase {
 	result?: T;
 }
 
@@ -1630,15 +1556,12 @@ export function sqliteInsertValuesFromFlags(
 		}
 		values[column] = value;
 	};
-	const pairs = (flag: string, list: string[] | undefined, type: 'text' | 'number') => {
-		for (const pair of list ?? []) {
-			const equals = pair.indexOf('=');
-			if (equals <= 0) throw new Error(`${flag} takes column=value (got "${pair}")`);
-			assign(pair.slice(0, equals), { type, text: pair.slice(equals + 1) });
-		}
-	};
-	pairs('--value', options.value, 'text');
-	pairs('--value-number', options.valueNumber, 'number');
+	parseKeyValueFlags('--value', options.value, 'column=value', (column, text) =>
+		assign(column, { type: 'text', text })
+	);
+	parseKeyValueFlags('--value-number', options.valueNumber, 'column=value', (column, text) =>
+		assign(column, { type: 'number', text })
+	);
 	for (const column of options.null ?? []) {
 		if (!column) throw new Error('--null takes a column name');
 		assign(column, { type: 'null', text: '' });
@@ -1659,13 +1582,8 @@ export async function sqliteInsert(
 	options: SqliteInsertOptions
 ): Promise<void> {
 	const filePath = resolveCliPath(file);
-	if (!options.enableEditing) fail(SQLITE_CLI_UNLOCK_REQUIRED_MESSAGE, options.json);
-	let values: Record<string, SqliteParameterValue>;
-	try {
-		values = sqliteInsertValuesFromFlags(options);
-	} catch (error) {
-		fail(error instanceof Error ? error.message : String(error), options.json);
-	}
+	if (!options.enableEditing) failPlain(SQLITE_CLI_UNLOCK_REQUIRED_MESSAGE, options.json);
+	const values = tryParseFlags(() => sqliteInsertValuesFromFlags(options), options.json);
 
 	const { database, result } = await sendSqliteWrite<SqliteRowInsertResult>(
 		{ type: 'sqlite_insert_row', path: filePath, name, values },
@@ -1725,13 +1643,8 @@ export async function sqliteDelete(
 	options: SqliteDeleteOptions
 ): Promise<void> {
 	const filePath = resolveCliPath(file);
-	if (!options.enableEditing) fail(SQLITE_CLI_UNLOCK_REQUIRED_MESSAGE, options.json);
-	let row: SqliteRowKey;
-	try {
-		row = sqliteRowKeyFromFlags(options);
-	} catch (error) {
-		fail(error instanceof Error ? error.message : String(error), options.json);
-	}
+	if (!options.enableEditing) failPlain(SQLITE_CLI_UNLOCK_REQUIRED_MESSAGE, options.json);
+	const row = tryParseFlags(() => sqliteRowKeyFromFlags(options), options.json);
 
 	const { database, result } = await sendSqliteWrite<SqliteRowDeleteResult>(
 		{
@@ -1819,13 +1732,8 @@ export function sqliteUndoStepFromFlag(step: string | undefined): SqliteUndoStep
  */
 export async function sqliteUndo(file: string, options: SqliteUndoOptions): Promise<void> {
 	const filePath = resolveCliPath(file);
-	if (!options.enableEditing) fail(SQLITE_CLI_UNLOCK_REQUIRED_MESSAGE, options.json);
-	let step: SqliteUndoStep;
-	try {
-		step = sqliteUndoStepFromFlag(options.step);
-	} catch (error) {
-		fail(error instanceof Error ? error.message : String(error), options.json);
-	}
+	if (!options.enableEditing) failPlain(SQLITE_CLI_UNLOCK_REQUIRED_MESSAGE, options.json);
+	const step = tryParseFlags(() => sqliteUndoStepFromFlag(options.step), options.json);
 
 	const { database, result } = await sendSqliteWrite<SqliteUndoResult>(
 		{ type: 'sqlite_undo_edit', path: filePath, step },
@@ -1886,22 +1794,22 @@ export async function sqliteTransaction(
 	options: SqliteTransactionOptions
 ): Promise<void> {
 	const filePath = resolveCliPath(file);
-	if (!options.enableEditing) fail(SQLITE_CLI_UNLOCK_REQUIRED_MESSAGE, options.json);
+	if (!options.enableEditing) failPlain(SQLITE_CLI_UNLOCK_REQUIRED_MESSAGE, options.json);
 	if (options.commit === options.rollback) {
-		fail(
+		failPlain(
 			'Say how the transaction ends: --commit keeps what it changed, --rollback discards it',
 			options.json
 		);
 	}
 	if (statements.length === 0 || statements.some((sql) => !sql.trim())) {
-		fail(
+		failPlain(
 			'Give each statement to run as its own argument, e.g. "UPDATE ..." "SELECT ..."',
 			options.json
 		);
 	}
 	const limit = parseCount(options.limit, '--limit', SQLITE_ROWS_DEFAULT_LIMIT, options.json);
 	if (limit > SQLITE_QUERY_MAX_LIMIT) {
-		fail(`--limit must be at most ${SQLITE_QUERY_MAX_LIMIT} (got ${limit})`, options.json);
+		failPlain(`--limit must be at most ${SQLITE_QUERY_MAX_LIMIT} (got ${limit})`, options.json);
 	}
 	// Settled here, without the app, the way the panel settles a run without a process.
 	for (const [index, sql] of statements.entries()) {

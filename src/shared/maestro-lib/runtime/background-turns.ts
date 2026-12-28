@@ -78,6 +78,7 @@ import {
 	STEERING_TURN_FINISHED_DETAIL,
 	type SteeringResultFrame,
 } from '../../chatSteering';
+import { errorText } from '../../serializeError';
 import { steerOverSocket, steeringSocketPathFor } from '../../chatSteeringSocket';
 import type { ProcessRegistry } from './processes';
 import type { RuntimeTurnOptions } from './turns';
@@ -106,7 +107,7 @@ export interface BackgroundTurnsOptions {
 	/** The `maestro-p` script a Claude agent on the TUI token source runs through. */
 	host: Pick<RuntimeTurnOptions, 'maestroPBinPath'>;
 	/** Starts the turn clock for a process id (`GroupChatTurnMetrics.begin`). */
-	beginTurn(processId: string): void;
+	beginTurn: GroupChatSpawnDeps['beginTurn'];
 	deps?: Partial<BackgroundTurnDeps>;
 }
 
@@ -166,9 +167,6 @@ export interface BackgroundTurns {
 	 */
 	steer(processId: string, text: string): Promise<SteeringResultFrame>;
 }
-
-const errorText = (error: unknown): string =>
-	error instanceof Error ? error.message : String(error);
 
 export function createBackgroundTurns(options: BackgroundTurnsOptions): BackgroundTurns {
 	const { paths, registry } = options;

@@ -17,13 +17,12 @@
  * opens the existing per-agent detail modal on top of this one.
  */
 
-import { memo, useMemo, useRef } from 'react';
+import { memo, useMemo } from 'react';
 import type { Session, Theme } from '../../types';
 import type { StatsAggregation } from '../../../shared/stats-types';
 import type { GroupStatRollup } from '../../../shared/statsGroupRollup';
 import { rollUpGroup, totalTokens } from '../../../shared/statsGroupRollup';
 import {
-	formatCalendarDay,
 	formatCost,
 	formatDurationHuman,
 	formatNumber,
@@ -34,12 +33,9 @@ import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import { Modal } from '../ui/Modal';
 import { SortableTh } from '../ui/SortableTh';
 import { useTableSort } from '../../hooks/ui/useTableSort';
-import { useElementWidth } from '../../hooks/ui/useElementWidth';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
-import { Sparkline } from '../widgets';
-import { Kpi, MetaField, SectionHeading } from './DetailPrimitives';
+import { DetailActivitySparklineCard, Kpi, MetaField, SectionHeading } from './DetailPrimitives';
 import { usageCoverageNote } from './usageCoverage';
-import { buildRangeActivity } from './agentOverviewUtils';
 
 /** Placeholder for a value that is absent rather than zero. */
 const NO_VALUE = '-';
@@ -87,8 +83,6 @@ export const GroupDetailModal = memo(function GroupDetailModal({
 	onClose,
 	onSelectAgent,
 }: GroupDetailModalProps) {
-	const activityRef = useRef<HTMLDivElement>(null);
-	const activityWidth = useElementWidth(activityRef);
 	const { sortKey, direction, toggleSort } = useTableSort<MemberSortKey>('queries', {
 		defaultDirectionFor,
 	});
@@ -154,12 +148,6 @@ export const GroupDetailModal = memo(function GroupDetailModal({
 		});
 	}, [rows, sortKey, direction]);
 
-	// Every calendar day of the range, zero-filled, so idle days read as idle.
-	const rangeActivity = useMemo(
-		() => buildRangeActivity(rollup.byDay, data.window),
-		[rollup.byDay, data.window]
-	);
-	const sparkline = useMemo(() => rangeActivity.map((d) => d.count), [rangeActivity]);
 	const groupTokens = totalTokens(rollup.tokens);
 	const hasUsage = rollup.tokens.pricedQueries > 0;
 	const note = usageCoverageNote(rollup.tokens.pricedQueries, rollup.queries);
@@ -252,33 +240,12 @@ export const GroupDetailModal = memo(function GroupDetailModal({
 				)}
 
 				{rollup.queries > 0 && (
-					<section>
-						<SectionHeading theme={theme}>Daily Activity</SectionHeading>
-						<div
-							ref={activityRef}
-							className="rounded-md p-3 border"
-							style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgMain }}
-						>
-							<Sparkline
-								data={sparkline}
-								color={theme.colors.accent}
-								// 24px of horizontal padding on the measured container.
-								// Width is 0 until the observer fires; fall back to the
-								// default frame width so the first paint is not empty.
-								width={activityWidth > 0 ? Math.max(120, activityWidth - 24) : 840}
-								height={64}
-							/>
-							<div
-								className="flex justify-between mt-1 text-2xs"
-								style={{ color: theme.colors.textDim }}
-							>
-								<span>{formatCalendarDay(rangeActivity[0]?.date ?? '')}</span>
-								<span>
-									{formatCalendarDay(rangeActivity[rangeActivity.length - 1]?.date ?? '')}
-								</span>
-							</div>
-						</div>
-					</section>
+					<DetailActivitySparklineCard
+						byDay={rollup.byDay}
+						dayWindow={data.window}
+						theme={theme}
+						fallbackWidth={840}
+					/>
 				)}
 
 				<section>

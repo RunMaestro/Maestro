@@ -16,10 +16,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const warnings: string[] = [];
 const errors: string[] = [];
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 import { runMigrations } from '../../../../main/stats/migrations';
 import { setMaestroLibLogger } from '../../../../shared/maestro-lib/host';
 import {

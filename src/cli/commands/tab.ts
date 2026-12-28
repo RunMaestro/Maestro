@@ -9,7 +9,7 @@
 // The literal "active" targets whatever tab is on screen (of --agent's agent,
 // or of the focused agent). Find tab IDs with "maestro-cli session list".
 //
-// The per-tab settings verbs (thinking, read-only, model, effort,
+// The per-tab settings verbs (thinking, read-only, model, effort, cyber-access,
 // enter-to-send, save-to-history) are the CLI half of the composer chips: one
 // tab's state, written through the allowlisted + flushed config path so a
 // script can set a value and read it straight back with "tab show".
@@ -39,13 +39,15 @@ import {
 	resolveDesktopAgentId,
 	resolveTabEntry,
 	resolveTabOwner,
-	listDesktopTabs,
 	type SimpleResult,
 	exitIfMaestroNotRunning,
 	errorFrameMessage,
 	failFromError,
 	ACTIVE_TAB_KEYWORD,
 } from '../services/session-command';
+import { getSessionById } from '../services/storage';
+import { describeAgentCodexModelIssue, readAgentCodexAccess } from '../services/codex-access';
+import { codexCyberAccessLabel, type CodexCyberAccessProgram } from '../../shared/codexCyberAccess';
 import { withMaestroClient, CommandTimeoutError } from '../services/maestro-client';
 import { ExitCode, exitWith } from '../exit-codes';
 import {
@@ -59,6 +61,7 @@ import {
 } from '../../shared/tabContextOps';
 import { formatError, formatSuccess } from '../output/formatter';
 import { asThinkingMode, nextThinkingMode, type ThinkingMode } from '../../shared/types';
+import type { ReorderTabResult } from '../../shared/reorderTab';
 import type { DesktopTabEntry } from '../../shared/desktopTabs';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
 import { formatRelativeTime } from '../../shared/formatters';
@@ -69,6 +72,18 @@ import {
 	type MessagePinLastTarget,
 	type MessagePinSummary,
 } from '../../shared/messagePinCommands';
+import {
+	MESSAGE_DELETE_COMMAND,
+	MESSAGE_DELETE_REPLY_MS,
+	MESSAGE_DELETE_RESULT,
+	readDeletedEntryIds,
+} from '../../shared/messageDeletion';
+import {
+	SESSION_REFRESH_COMMAND,
+	SESSION_REFRESH_REPLY_MS,
+	SESSION_REFRESH_RESULT,
+	normalizeSessionRefreshResult,
+} from '../../shared/sessionRefresh';
 import { resolveAgentId, readActiveAgentId, readLiveSessions } from '../services/storage';
 import {
 	PeerResolveError,
@@ -272,6 +287,129 @@ export async function tabClose(tabId: string, options: TabMutateOptions): Promis
 	}));
 }
 
+/**
+ * `maestro-cli tab delete-message <tab-id> <message-id>` - the message's Delete: the message you
+ * sent (its transcript entry id, exact) leaves the tab with the reply that followed it, and leaves
+ * the agent's provider session too, so the agent forgets it. A hosted agent's message is deleted
+ * on its host, for every client of that host.
+ */
+export async function tabDeleteMessage(
+	tabId: string,
+	messageId: string,
+	options: TabMutateOptions
+): Promise<void> {
+	const trimmed = (messageId ?? '').trim();
+	if (!trimmed) failCommand('Message id must not be empty', options.json);
+	const removedCount = (result: PeerAgentActionResult) =>
+		result.kind === 'delete-message' ? result.removedIds.length : 0;
+	const peerTarget = peerTabTarget(options.agent);
+	if (peerTarget) {
+		return peerTabAction(
+			peerTarget,
+			options.json,
+			(agent) => ({
+				kind: 'delete-message',
+				tabId: pickHostTab(agent.aiTabs ?? [], tabId, agent.activeTabId).id,
+				messageId: trimmed,
+			}),
+			(result) => `Deleted the message and its reply (${removedCount(result)} entries)`
+		);
+	}
+	let owner: { agentId: string; tabId: string };
+	try {
+		owner = await resolveTabOwner(tabId, options.agent);
+	} catch (error) {
+		exitIfMaestroNotRunning(error, { json: options.json });
+		return failCommand(error instanceof Error ? error.message : String(error), options.json);
+	}
+	let result: SimpleResult & { removedIds?: unknown };
+	try {
+		result = await sendSimpleCommand(
+			{
+				type: MESSAGE_DELETE_COMMAND,
+				sessionId: owner.agentId,
+				tabId: owner.tabId,
+				messageId: trimmed,
+			},
+			MESSAGE_DELETE_RESULT,
+			MESSAGE_DELETE_REPLY_MS
+		);
+	} catch (error) {
+		exitIfMaestroNotRunning(error, { json: options.json });
+		return failCommand(error instanceof Error ? error.message : String(error), options.json);
+	}
+	if (!result.success) {
+		failCommand(
+			result.error || errorFrameMessage(result) || 'The message was not deleted',
+			options.json
+		);
+	}
+	const removedIds = readDeletedEntryIds(result.removedIds);
+	if (options.json) {
+		console.log(
+			JSON.stringify({ success: true, agentId: owner.agentId, tabId: owner.tabId, removedIds })
+		);
+		return;
+	}
+	console.log(
+		formatSuccess(
+			`Deleted the message and its reply from tab ${owner.tabId} (${removedIds.length} entries)`
+		)
+	);
+}
+
+/**
+ * `maestro-cli tab refresh <tab-id>` - Refresh Session from Disk: reload the tab from its provider
+ * session after turns that ran outside Maestro, and report how many messages were read.
+ */
+export async function tabRefresh(tabId: string, options: TabMutateOptions): Promise<void> {
+	if (peerTabTarget(options.agent)) {
+		return failCommand(
+			"A hosted agent's session is on its host. Run `tab refresh` there.",
+			options.json
+		);
+	}
+	let owner: { agentId: string; tabId: string };
+	let response: SimpleResult;
+	try {
+		owner = await resolveTabOwner(tabId, options.agent);
+		response = await sendSimpleCommand(
+			{ type: SESSION_REFRESH_COMMAND, sessionId: owner.agentId, tabId: owner.tabId },
+			SESSION_REFRESH_RESULT,
+			SESSION_REFRESH_REPLY_MS
+		);
+	} catch (error) {
+		exitIfMaestroNotRunning(error, { json: options.json });
+		return failCommand(error instanceof Error ? error.message : String(error), options.json);
+	}
+	if (!response.success) {
+		failCommand(
+			response.error || errorFrameMessage(response) || 'The session was not refreshed',
+			options.json
+		);
+	}
+	const { changed, messageCount } = normalizeSessionRefreshResult(response);
+	if (options.json) {
+		console.log(
+			JSON.stringify({
+				success: true,
+				agentId: owner.agentId,
+				tabId: owner.tabId,
+				changed,
+				messageCount,
+			})
+		);
+		return;
+	}
+	console.log(
+		formatSuccess(
+			changed
+				? `Refreshed tab ${owner.tabId} from disk (${messageCount} messages read)`
+				: `Tab ${owner.tabId} already matches its session on disk (${messageCount} messages read)`
+		)
+	);
+}
+
 export async function tabRename(
 	tabId: string,
 	newName: string,
@@ -332,75 +470,46 @@ export async function tabStar(
 /**
  * Move a tab to a new position in its agent's tab bar (mirrors dragging a tab).
  *
- * `reorder_tab` speaks in array indices, so the current index is resolved from
- * the live tab list rather than trusted from the caller: the CLI's own view of
- * tab order would go stale the moment the user dragged a tab themselves.
- * Positions are 0-based; `last` (or any index past the end) moves to the end.
+ * Positions are 0-based and count the agent's AI tabs only, left to right: file,
+ * browser and terminal tabs are skipped. `last` (or any index past the end)
+ * moves the tab past the last AI tab. The desktop finds the tab's current place
+ * and answers with both, see `src/shared/reorderTab.ts`.
  */
 export async function tabMove(
 	tabId: string,
 	position: string,
 	options: TabMutateOptions
 ): Promise<void> {
-	let owner: { agentId: string; tabId: string };
-	try {
-		owner = await resolveTabOwner(tabId, options.agent);
-	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: options.json });
-		return failCommand(error instanceof Error ? error.message : String(error), options.json);
-	}
-
-	let fromIndex: number;
-	let tabCount: number;
-	try {
-		const siblings = (await listDesktopTabs()).filter((t) => t.agentId === owner.agentId);
-		tabCount = siblings.length;
-		fromIndex = siblings.findIndex((t) => t.tabId === owner.tabId);
-		if (fromIndex < 0) {
-			return failCommand(`Tab ${owner.tabId} is no longer open`, options.json);
-		}
-	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: options.json });
-		return failCommand(error instanceof Error ? error.message : String(error), options.json);
-	}
-
 	const raw = (position ?? '').trim().toLowerCase();
 	let toIndex: number;
 	if (raw === 'last' || raw === 'end') {
-		toIndex = tabCount - 1;
+		toIndex = Number.MAX_SAFE_INTEGER;
 	} else if (raw === 'first' || raw === 'start') {
 		toIndex = 0;
 	} else {
-		const parsed = Number(raw);
-		if (!Number.isInteger(parsed) || parsed < 0) {
+		toIndex = raw === '' ? NaN : Number(raw);
+		if (!Number.isInteger(toIndex) || toIndex < 0) {
 			return failCommand(
 				`Invalid position "${position}". Use a 0-based index, "first", or "last".`,
 				options.json
 			);
 		}
-		toIndex = Math.min(parsed, tabCount - 1);
-	}
-
-	if (toIndex === fromIndex) {
-		return reportResult(
-			{ success: true },
-			{
-				json: options.json,
-				successMessage: `Tab ${owner.tabId} is already at position ${toIndex}`,
-				jsonExtra: { tabId: owner.tabId, agentId: owner.agentId, fromIndex, toIndex },
-			}
-		);
 	}
 
 	try {
-		const result: SimpleResult = await sendSimpleCommand(
-			{ type: 'reorder_tab', sessionId: owner.agentId, fromIndex, toIndex },
+		const owner = await resolveTabOwner(tabId, options.agent);
+		const result = await sendSimpleCommand<ReorderTabResult>(
+			{ type: 'reorder_tab', sessionId: owner.agentId, tabId: owner.tabId, toIndex },
 			'reorder_tab_result'
 		);
+		const { fromIndex, toIndex: landed } = result;
 		reportResult(result, {
 			json: options.json,
-			successMessage: `Moved tab ${owner.tabId} from position ${fromIndex} to ${toIndex}`,
-			jsonExtra: { tabId: owner.tabId, agentId: owner.agentId, fromIndex, toIndex },
+			successMessage:
+				fromIndex === landed
+					? `Tab ${owner.tabId} is already at position ${landed}`
+					: `Moved tab ${owner.tabId} from position ${fromIndex} to ${landed}`,
+			jsonExtra: { tabId: owner.tabId, agentId: owner.agentId, fromIndex, toIndex: landed },
 		});
 	} catch (error) {
 		exitIfMaestroNotRunning(error, { json: options.json });
@@ -420,7 +529,8 @@ async function writeTabPatch(
 	owner: { agentId: string; tabId: string },
 	patch: Record<string, unknown>,
 	successMessage: string,
-	options: TabMutateOptions
+	options: TabMutateOptions,
+	jsonExtra?: Record<string, unknown>
 ): Promise<void> {
 	try {
 		const result: SimpleResult = await sendSimpleCommand(
@@ -434,7 +544,7 @@ async function writeTabPatch(
 		reportResult(result, {
 			json: options.json,
 			successMessage,
-			jsonExtra: { tabId: owner.tabId, agentId: owner.agentId, ...patch },
+			jsonExtra: { tabId: owner.tabId, agentId: owner.agentId, ...patch, ...jsonExtra },
 		});
 	} catch (error) {
 		exitIfMaestroNotRunning(error, { json: options.json });
@@ -556,7 +666,7 @@ export async function tabModel(
 	model: string | null,
 	options: TabMutateOptions
 ): Promise<void> {
-	await tabFlag(
+	await writeModelSetting(
 		tabId,
 		{ customModel: model },
 		(owner) =>
@@ -564,6 +674,68 @@ export async function tabModel(
 				? `Tab ${owner.tabId} now inherits the agent's model`
 				: `Set tab ${owner.tabId} model to ${model}`,
 		options
+	);
+}
+
+/**
+ * Override the Codex Cyber Access Program (Daybreak) for one tab, or `null` to
+ * follow the agent's setting again, then its config.toml. The CLI half of the
+ * Daybreak switch in the model menu.
+ */
+export async function tabCyberAccess(
+	tabId: string,
+	program: CodexCyberAccessProgram | null,
+	options: TabMutateOptions
+): Promise<void> {
+	await writeModelSetting(
+		tabId,
+		{ cyberAccessProgram: program },
+		(owner) =>
+			program === null
+				? `Tab ${owner.tabId} now inherits the agent's Cyber Access setting`
+				: `Set tab ${owner.tabId} Cyber Access to ${codexCyberAccessLabel(program)}`,
+		options
+	);
+}
+
+/**
+ * Write one half of a tab's model and Cyber Access pair, and warn when the two
+ * no longer work together. The UI switches Daybreak off with the model; a script
+ * sets exactly what it names, so it is told instead of being second-guessed.
+ */
+async function writeModelSetting(
+	tabId: string,
+	patch: { customModel: string | null } | { cyberAccessProgram: CodexCyberAccessProgram | null },
+	successMessage: (entry: DesktopTabEntry) => string,
+	options: TabMutateOptions
+): Promise<void> {
+	let entry: DesktopTabEntry;
+	try {
+		entry = await resolveTabEntry(tabId, options.agent);
+	} catch (error) {
+		exitIfMaestroNotRunning(error, { json: options.json });
+		return failCommand(error instanceof Error ? error.message : String(error), options.json);
+	}
+	if ('cyberAccessProgram' in patch && entry.toolType !== 'codex') {
+		return failCommand(
+			`Cyber Access only applies to Codex agents; tab ${entry.tabId} belongs to a ${entry.toolType} agent.`,
+			options.json
+		);
+	}
+	const agent = entry.toolType === 'codex' ? getSessionById(entry.agentId) : undefined;
+	const warning =
+		agent &&
+		describeAgentCodexModelIssue(agent, readAgentCodexAccess(agent), {
+			model: 'customModel' in patch ? patch.customModel : entry.model,
+			cyberAccessProgram:
+				'cyberAccessProgram' in patch ? patch.cyberAccessProgram : entry.cyberAccessProgram,
+		});
+	await writeTabPatch(
+		entry,
+		patch,
+		warning ? `${successMessage(entry)}\nWarning: ${warning}` : successMessage(entry),
+		options,
+		agent && { codexModelWarning: warning }
 	);
 }
 
@@ -641,6 +813,12 @@ export async function tabShow(tabId: string, options: TabMutateOptions): Promise
 	row('Session', entry.agentSessionId ?? '(none yet)');
 	row('Model', inherited(entry.model));
 	row('Effort', inherited(entry.effort));
+	if (entry.toolType === 'codex') {
+		row(
+			'Cyber access',
+			inherited(entry.cyberAccessProgram && codexCyberAccessLabel(entry.cyberAccessProgram))
+		);
+	}
 	row('Thinking', entry.thinking ?? 'off');
 	row('Read-only', String(entry.readOnly ?? false));
 	row('Save to History', String(entry.saveToHistory ?? false));
@@ -929,6 +1107,8 @@ interface TabMergeOptions extends TabContextOptions {
 	into: string;
 	/** The tab that receives it (default: that agent's active AI tab). */
 	targetTab?: string;
+	/** Combine both tabs into a new agent instead. */
+	newAgent?: boolean;
 }
 
 interface TabTransferOptions extends TabContextOptions {
@@ -1049,6 +1229,9 @@ export async function tabCompact(
  * verbatim, into a tab of another agent (or another tab of the same agent),
  * whose composer sends it on. With `--background` the context waits on that
  * tab until it is next opened, unless it is already the tab on screen.
+ *
+ * With `--new-agent` both transcripts go into a new agent, neither tab changes,
+ * and the new agent gets the context with its first message.
  */
 export async function tabMerge(tabId: string | undefined, options: TabMergeOptions): Promise<void> {
 	const background = resolveBackgroundFlag(options, 'tab-merge');
@@ -1064,10 +1247,43 @@ export async function tabMerge(tabId: string | undefined, options: TabMergeOptio
 			tabId: entry.tabId,
 			targetSessionId: targetAgentId,
 			...(targetTabId ? { targetTabId } : {}),
+			...(options.newAgent ? { newAgent: true } : {}),
 			background,
 		},
 		options.json
 	);
+
+	if (options.newAgent) {
+		// A desktop from before `newAgent` ignores the field and merges into the tab.
+		if (!result.newAgentId) {
+			failCommand(
+				`This Maestro version does not support --new-agent, so it merged the context into the existing tab of agent ${targetAgentId}. Update Maestro to use --new-agent.`,
+				options.json
+			);
+		}
+		if (options.json) {
+			console.log(
+				JSON.stringify({
+					success: true,
+					agentId: entry.agentId,
+					tabId: entry.tabId,
+					targetAgentId,
+					targetTabId: result.targetTabId ?? targetTabId ?? null,
+					newAgentId: result.newAgentId,
+					newTabId: result.newTabId ?? null,
+					background,
+				})
+			);
+			return;
+		}
+		console.log(
+			formatSuccess(`Merged tab ${entry.tabId} and agent ${targetAgentId} into a new agent`)
+		);
+		console.log(`  Agent: ${result.newAgentId}`);
+		if (result.newTabId) console.log(`  Tab: ${result.newTabId}`);
+		console.log('  The context goes with the first message you send it.');
+		return;
+	}
 
 	if (options.json) {
 		console.log(

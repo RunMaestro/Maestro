@@ -77,13 +77,11 @@ vi.mock('../../../main/stores/getters', async (importOriginal) => ({
 	getLiveSessions: () => mocks.sessionsStore?.get('sessions', []) ?? [],
 }));
 vi.mock('node-pty', () => ({ spawn: vi.fn() }));
-vi.mock('child_process', async (importOriginal) => {
-	const actual = await importOriginal<typeof import('child_process')>();
-	const overrides = { spawn: mocks.osSpawn };
-	// Some modules in the process manager's import graph reach `child_process`
-	// through its default export, and vitest throws if the mock leaves it out.
-	return { ...actual, ...overrides, default: { ...actual, ...overrides } };
-});
+vi.mock('child_process', async (importOriginal) =>
+	(await import('../../helpers/mockChildProcess')).createPartialChildProcessMock(importOriginal, {
+		spawn: mocks.osSpawn,
+	})
+);
 vi.mock('../../../main/utils/logger', () => ({ logger: mocks.logger }));
 vi.mock('../../../main/utils/sentry', () => ({ ...mocks.sentry }));
 
@@ -546,8 +544,8 @@ describe.each(SCENARIOS)('a turn of $label', (scenario) => {
 			SpawnOptions,
 		];
 
-		// On Windows the handler puts the system prompt in a temp file and
-		// removes it half a minute later. Remove it now.
+		// The handler puts Claude's system prompt in a temp file and removes it
+		// minutes later. Remove it now.
 		const fileFlag = managerConfig.args.indexOf('--append-system-prompt-file');
 		if (fileFlag !== -1) fs.rmSync(managerConfig.args[fileFlag + 1], { force: true });
 

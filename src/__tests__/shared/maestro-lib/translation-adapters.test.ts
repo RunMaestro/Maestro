@@ -15,6 +15,7 @@ import {
 	createTranslationRegistry,
 	codexTranslationAdapter,
 	claudeTranslationAdapter,
+	claudeToolResultContent,
 	grokStagedRowProblem,
 	grokTranslationAdapter,
 	projectGrokConversation,
@@ -31,6 +32,7 @@ import {
 	TRANSLATION_PROVIDER_VERSIONS,
 	getDeclaredTranslationDirection,
 } from '../../../shared/maestro-lib/translation/support';
+import { canCreateFileSymlink } from '../../helpers/symlink';
 
 const identity = {
 	provider: 'claude-code' as const,
@@ -168,7 +170,7 @@ describe('destination native projections', () => {
 			const external = path.join(root, 'external');
 			await fs.mkdir(accountRoot);
 			await fs.mkdir(external);
-			await fs.symlink(external, path.join(accountRoot, 'sessions'), 'dir');
+			await fs.symlink(external, path.join(accountRoot, 'sessions'), 'junction');
 			const request = vi.fn().mockResolvedValue({
 				thread: { id: 'native', path: path.join(accountRoot, 'sessions', 'native.jsonl') },
 			});
@@ -297,6 +299,59 @@ describe('destination native projections', () => {
 		expect(JSON.stringify(projected)).not.toContain('never-forge');
 		expect(projected[3].item.call_id).toBe('c');
 		expect(projectConversation(bundle, 'codex', 'again')).toEqual(projected);
+	});
+	// Pedsidian: a Codex tool output carried as `input_text` parts made Claude answer every later
+	// turn of the tab with "Input tag 'input_text' found using 'type' does not match".
+	it("writes a Codex tool output as Claude's own tool_result blocks", () => {
+		const rows = [
+			{
+				type: 'response_item',
+				payload: { type: 'function_call', call_id: 'c', name: 'shell', arguments: '{}' },
+			},
+			{
+				type: 'response_item',
+				payload: {
+					type: 'function_call_output',
+					call_id: 'c',
+					output: [
+						{ type: 'input_text', text: 'listing' },
+						{ type: 'input_image', image_url: 'data:image/png;base64,iVBORw0KGgo=' },
+					],
+				},
+			},
+		];
+		const bundle = extractNativeConversation(
+			{ ...identity, provider: 'codex' },
+			't',
+			's',
+			Buffer.from(rows.map((row) => JSON.stringify(row)).join('\n'))
+		);
+		const projected = projectConversation(bundle, 'claude-code', 'destination');
+		const result = projected
+			.flatMap((r) => (r.item.message as { content: Array<Record<string, unknown>> }).content)
+			.find((block) => block.type === 'tool_result');
+		expect(result?.content).toEqual([
+			{ type: 'text', text: 'listing' },
+			{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgo=' } },
+		]);
+		expect(JSON.stringify(projected)).not.toMatch(/input_text|input_image/);
+	});
+	it('keeps a tool output Claude cannot hold as text, never as a foreign block', () => {
+		expect(claudeToolResultContent('plain')).toBe('plain');
+		expect(claudeToolResultContent(null)).toBe('');
+		expect(claudeToolResultContent({ exit: 0 })).toBe('{"exit":0}');
+		expect(
+			claudeToolResultContent([
+				{ type: 'output_text', text: 'done' },
+				{ type: 'input_image', image_url: 'https://example.invalid/remote.png' },
+			])
+		).toEqual([
+			{ type: 'text', text: 'done' },
+			{
+				type: 'text',
+				text: '{"image_url":"https://example.invalid/remote.png","type":"input_image"}',
+			},
+		]);
 	});
 	it('builds new Claude parent relationships without foreign reasoning signatures', () => {
 		const bytes = Buffer.from(
@@ -443,23 +498,37 @@ describe('Grok native reader, projection and staging', () => {
 				readGrokSessionSnapshot({ ...a, provider: 'claude-code' as never }, 'sess')
 			).rejects.toThrow('Not a Grok');
 
-			// A transcript linked to a file outside the account is never followed.
-			const outside = path.join(root, 'outside.jsonl');
-			await fs.writeFile(outside, '{"type":"user","content":"SYNTHETIC-OUTSIDE"}\n');
-			const linked = await writeSession(a.accountRoot, 'linked', []);
-			await fs.rm(path.join(linked, 'chat_history.jsonl'));
-			await fs.symlink(outside, path.join(linked, 'chat_history.jsonl'));
-			await expect(readGrokSessionSnapshot(a, 'linked')).rejects.toThrow('symlink');
-
 			// A sessions folder linked to another account reads nothing from it.
 			const c = account('grok-c');
 			await fs.mkdir(c.accountRoot);
-			await fs.symlink(path.join(b.accountRoot, 'sessions'), path.join(c.accountRoot, 'sessions'));
+			await fs.symlink(
+				path.join(b.accountRoot, 'sessions'),
+				path.join(c.accountRoot, 'sessions'),
+				'junction'
+			);
 			await expect(readGrokSessionSnapshot(c, 'sess')).rejects.toThrow('symlink');
 		} finally {
 			await fs.rm(root, { recursive: true, force: true });
 		}
 	});
+
+	it.skipIf(!canCreateFileSymlink)(
+		'never follows a transcript linked to a file outside the account',
+		async () => {
+			const { root, account, writeSession } = await grokFixture();
+			try {
+				const a = account('grok-a');
+				const outside = path.join(root, 'outside.jsonl');
+				await fs.writeFile(outside, '{"type":"user","content":"SYNTHETIC-OUTSIDE"}\n');
+				const linked = await writeSession(a.accountRoot, 'linked', []);
+				await fs.rm(path.join(linked, 'chat_history.jsonl'));
+				await fs.symlink(outside, path.join(linked, 'chat_history.jsonl'));
+				await expect(readGrokSessionSnapshot(a, 'linked')).rejects.toThrow('symlink');
+			} finally {
+				await fs.rm(root, { recursive: true, force: true });
+			}
+		}
+	);
 
 	it('stages a Claude conversation as a new Grok session that reads back with linkage intact', async () => {
 		const { root, projectRoot, account } = await grokFixture();
@@ -691,6 +760,34 @@ describe('Grok native reader, projection and staging', () => {
 		expect(unknown.limitations).toContainEqual(
 			expect.objectContaining({ code: 'unsupported-direction', severity: 'block' })
 		);
+		// Extractors report per record: a long transcript must not make the plan's list as long.
+		const repeated = (count: number, lastMessage: string, tabId?: string) => {
+			const limitations = Array.from({ length: count }, (_, i) => ({
+				code: 'repeated',
+				severity: 'warning' as const,
+				...(tabId && { tabId }),
+				message: i === count - 1 ? lastMessage : `Opaque content at line:${i}.`,
+			}));
+			return plan(grok, [{ ...claude, limitations }]).limitations.filter(
+				(l) => l.code === 'repeated'
+			);
+		};
+		expect(repeated(5, 'last', 'tab')).toHaveLength(5);
+		const folded = repeated(5000, 'last', 'tab');
+		expect(folded).toEqual([
+			{
+				code: 'repeated',
+				severity: 'warning',
+				tabId: 'tab',
+				message: '5,000 like this, the first: Opaque content at line:0.',
+				digest: expect.any(String),
+			},
+		]);
+		// Consent compares whole entries, so a change to a member that is not shown must alter it.
+		expect(repeated(5000, 'last', 'tab')).toEqual(folded);
+		expect(repeated(5000, 'changed', 'tab')).not.toEqual(folded);
+		// A limitation tied to no tab names a resource the user consents to: always listed.
+		expect(repeated(50, 'last')).toHaveLength(50);
 		// Grok to Grok on another account has no declared contract.
 		const sameProvider = plan({ ...grok, accountRoot: '/isolated/grok-b' }, [claude], grok);
 		expect(sameProvider.limitations).toContainEqual(

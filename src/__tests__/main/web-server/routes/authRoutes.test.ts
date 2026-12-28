@@ -30,10 +30,6 @@ const { state } = vi.hoisted(() => ({
 	},
 }));
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
-
 vi.mock('../../../../main/stores/getters', () => ({
 	getSettingsStore: () => ({
 		get: (key: string, fallback?: unknown) =>

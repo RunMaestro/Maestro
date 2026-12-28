@@ -34,6 +34,7 @@ import {
 	TILDE_PATH_PATTERN,
 	WIKI_LINK_PATTERN,
 } from './fileLinks/patterns';
+import { resolveWikiLink, splitLinkFragment } from './fileLinks/wikiReference';
 
 // Re-export the shared core so existing callers don't need to learn a new
 // import path. New code should import from `./fileLinks/matcher` directly.
@@ -103,6 +104,7 @@ export function remarkFileLinks(options: RemarkFileLinksOptions) {
 				type: 'link' | 'image';
 				isRelativeToCwd?: boolean; // For images: true if path needs cwd prepended (fallback paths)
 				imageWidth?: number; // For images: optional width in pixels
+				heading?: string; // For links: slug of the heading to land on inside the file
 				absoluteUrl?: string; // For links outside projectRoot: use file:// URL instead of maestro-file://
 			}
 			const matches: Match[] = [];
@@ -174,16 +176,19 @@ export function remarkFileLinks(options: RemarkFileLinksOptions) {
 				);
 				if (isInsideExisting) continue;
 
-				const resolvedPath = findClosestMatch(reference);
+				const resolved = resolveWikiLink(reference, displayText, resolvedIndices, cwd);
 
-				if (resolvedPath) {
+				if (resolved) {
 					matches.push({
 						start: wikiMatch.index,
 						end: wikiMatch.index + wikiMatch[0].length,
-						// Use display text if provided, otherwise use the reference
-						display: displayText || reference,
-						resolvedPath,
+						display: resolved.display,
+						resolvedPath: resolved.kind === 'file' ? resolved.path : resolved.href,
 						type: 'link',
+						// A same-note `[[#Heading]]` is an in-page anchor, not a file.
+						...(resolved.kind === 'anchor'
+							? { absoluteUrl: resolved.href }
+							: { heading: resolved.heading }),
 					});
 				}
 			}
@@ -391,6 +396,7 @@ export function remarkFileLinks(options: RemarkFileLinksOptions) {
 						data: {
 							hProperties: {
 								'data-maestro-file': match.resolvedPath,
+								...(match.heading ? { 'data-maestro-heading': match.heading } : {}),
 							},
 						},
 						children: [{ type: 'text', value: match.display }],
@@ -428,20 +434,23 @@ export function remarkFileLinks(options: RemarkFileLinksOptions) {
 			// First try wiki-style
 			const wikiMatch = code.match(/^\[\[([^\]|]+)(?:\|([^\]]+))?\]\]$/);
 			if (wikiMatch) {
-				const reference = wikiMatch[1];
-				const displayText = wikiMatch[2];
-				const resolvedPath = findClosestMatch(reference);
-				if (resolvedPath) {
-					const link: Link = {
-						type: 'link',
-						url: `maestro-file://${resolvedPath}`,
-						data: {
-							hProperties: {
-								'data-maestro-file': resolvedPath,
-							},
-						},
-						children: [{ type: 'text', value: displayText || reference }],
-					};
+				const resolved = resolveWikiLink(wikiMatch[1], wikiMatch[2], resolvedIndices, cwd);
+				if (resolved) {
+					const children: Link['children'] = [{ type: 'text', value: resolved.display }];
+					const link: Link =
+						resolved.kind === 'anchor'
+							? { type: 'link', url: resolved.href, children }
+							: {
+									type: 'link',
+									url: `maestro-file://${resolved.path}`,
+									data: {
+										hProperties: {
+											'data-maestro-file': resolved.path,
+											...(resolved.heading ? { 'data-maestro-heading': resolved.heading } : {}),
+										},
+									},
+									children,
+								};
 					parent.children.splice(index, 1, link);
 					return index + 1;
 				}
@@ -560,6 +569,7 @@ export function remarkFileLinks(options: RemarkFileLinksOptions) {
 			const decodedHref = safeDecodeURIComponent(href);
 
 			let resolvedPath: string | null = null;
+			let heading: string | undefined;
 
 			// Handle absolute paths first - agents (e.g. Codex) emit [file.tsx](/Users/name/Project/src/file.tsx)
 			// These should be resolved directly, not searched via filename index
@@ -592,6 +602,17 @@ export function remarkFileLinks(options: RemarkFileLinksOptions) {
 				resolvedPath = findClosestMatch(decodedHref);
 			}
 
+			// `[text](Note.md#heading)`: the fragment names a spot inside the file,
+			// not part of its name. Retry on the path alone (exact match first, so
+			// a real `#` in a file name still wins).
+			if (!resolvedPath) {
+				const split = splitLinkFragment(href);
+				if (split) {
+					resolvedPath = findClosestMatch(safeDecodeURIComponent(split.path));
+					heading = split.heading;
+				}
+			}
+
 			if (resolvedPath) {
 				// Convert to maestro-file:// protocol
 				node.url = `maestro-file://${resolvedPath}`;
@@ -600,6 +621,7 @@ export function remarkFileLinks(options: RemarkFileLinksOptions) {
 				(node.data as any).hProperties = {
 					...((node.data as any).hProperties || {}),
 					'data-maestro-file': resolvedPath,
+					...(heading ? { 'data-maestro-heading': heading } : {}),
 				};
 			}
 		});

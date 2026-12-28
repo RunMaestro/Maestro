@@ -20,7 +20,7 @@ import { Bug, CheckCircle2, Download, FlaskConical, Terminal } from 'lucide-reac
 import type { Theme } from '../types';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { Modal } from './ui/Modal';
-import { ModalBackButton } from './ui/ModalBackButton';
+import { OnboardingStepFooter } from './ui/OnboardingStepFooter';
 import { ToggleSwitch } from './ui/ToggleSwitch';
 import { useMaestroCliState } from './Settings/tabs/GeneralTab/hooks';
 
@@ -150,22 +150,15 @@ export function UpdatesChoiceModal({
 			initialFocusRef={confirmRef}
 			testId="updates-choice-modal"
 			footer={
-				<div className="flex items-center gap-3 w-full">
-					{onBack && <ModalBackButton theme={theme} onBack={onBack} testId="updates-choice-back" />}
-					<button
-						ref={confirmRef}
-						type="button"
-						onClick={onDismiss}
-						data-testid="updates-choice-confirm"
-						className="ml-auto px-3 py-1.5 rounded text-xs font-bold"
-						style={{
-							backgroundColor: theme.colors.accent,
-							color: theme.colors.accentForeground,
-						}}
-					>
-						Continue
-					</button>
-				</div>
+				<OnboardingStepFooter
+					theme={theme}
+					onBack={onBack}
+					backTestId="updates-choice-back"
+					confirmLabel="Continue"
+					onConfirm={onDismiss}
+					confirmRef={confirmRef}
+					confirmTestId="updates-choice-confirm"
+				/>
 			}
 		>
 			<div className="space-y-4 select-none">

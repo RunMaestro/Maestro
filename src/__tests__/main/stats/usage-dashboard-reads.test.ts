@@ -16,14 +16,17 @@ const mockDb = {
 	getShortcutUsageByShortcut: vi.fn(() => []),
 	getAutoRunTurnsByHour: vi.fn(() => []),
 	getSessionLifecycleEvents: vi.fn(() => []),
+	getQueryBusyIntervals: vi.fn(() => []),
 };
 vi.mock('../../../main/stats/singleton', () => ({ getStatsDB: () => mockDb }));
 
 const mockGetCueRunTotals = vi.fn();
 const mockGetCueRunTotalsByDay = vi.fn();
+const mockGetCueRunIntervals = vi.fn((): unknown[] => []);
 vi.mock('../../../main/cue/cue-db', () => ({
 	getCueRunTotals: (...args: unknown[]) => mockGetCueRunTotals(...args),
 	getCueRunTotalsByDay: (...args: unknown[]) => mockGetCueRunTotalsByDay(...args),
+	getCueRunIntervals: (...args: unknown[]) => mockGetCueRunIntervals(...args),
 }));
 
 const mockGetCueStatsAggregation = vi.fn();
@@ -40,6 +43,7 @@ vi.mock('../../../main/stores/getters', () => ({
 
 let claudeSnapshots: Record<string, unknown> = {};
 let codexSnapshots: Record<string, unknown> = {};
+let antigravitySnapshots: Record<string, unknown> = {};
 vi.mock('../../../main/stores/claudeUsageStore', () => ({
 	SNAPSHOT_TTL_MS: 24 * 60 * 60 * 1000,
 	getRetainedSnapshots: () => claudeSnapshots,
@@ -50,11 +54,17 @@ vi.mock('../../../main/stores/codexUsageStore', () => ({
 	getRetainedCodexUsageSnapshots: () => codexSnapshots,
 	forgetCodexUsageSnapshots: vi.fn(),
 }));
+vi.mock('../../../main/stores/antigravityUsageStore', () => ({
+	ANTIGRAVITY_USAGE_SNAPSHOT_TTL_MS: 24 * 60 * 60 * 1000,
+	getRetainedAntigravityUsageSnapshots: () => antigravitySnapshots,
+	forgetAntigravityUsageSnapshots: vi.fn(),
+}));
 vi.mock('../../../main/stores/quotaAccountsStore', () => ({
 	dropSnapshotsForMissingAccounts: async (snapshots: unknown) => snapshots,
 }));
 
 import {
+	getAgentActivityWeeks,
 	getAgentCountStats,
 	getDelegationByDay,
 	getDelegationStats,
@@ -226,6 +236,60 @@ describe('getPlanUsageReport', () => {
 					{ name: 'Weekly', percent: 50, resetsAt: '2026-11-18T00:00:00Z' },
 				],
 			}),
+		]);
+	});
+});
+
+describe('getPlanUsageReport for Antigravity', () => {
+	const snapshot = {
+		sampledAt: new Date(NOW - 60_000).toISOString(),
+		accountKey: '/home/me/.gemini/antigravity-cli',
+		authState: 'authenticated',
+		windows: [{ id: 'gemini-5h', label: 'Gemini (5h)', percent: 0 }],
+	};
+
+	it('reports the account with its windows', async () => {
+		antigravitySnapshots = { [snapshot.accountKey]: snapshot };
+		expect((await getPlanUsageReport(NOW)).antigravity).toEqual([
+			expect.objectContaining({
+				provider: 'antigravity',
+				accountKey: snapshot.accountKey,
+				stale: false,
+				windows: [{ name: 'Gemini (5h)', percent: 0, resetsAt: undefined }],
+			}),
+		]);
+	});
+
+	it('does not pass off the windows a signed-out account kept as current', async () => {
+		antigravitySnapshots = {
+			[snapshot.accountKey]: { ...snapshot, authState: 'unauthenticated', error: 'signed out' },
+		};
+		expect((await getPlanUsageReport(NOW)).antigravity).toEqual([
+			expect.objectContaining({ authState: 'unauthenticated', windows: [], error: 'signed out' }),
+		]);
+	});
+});
+
+describe('getAgentActivityWeeks', () => {
+	it('puts turns and Cue runs on one timeline, so an agent busy in both counts once', () => {
+		const HOUR = 60 * 60 * 1000;
+		const start = new Date(2026, 10, 12, 9, 0).getTime();
+		mockDb.getQueryBusyIntervals.mockReturnValueOnce([
+			{ agentKey: 'agent-1', startMs: start, endMs: start + 2 * HOUR },
+		]);
+		mockGetCueRunIntervals.mockReturnValueOnce([
+			{ agentKey: 'agent-1', startMs: start + HOUR, endMs: start + 3 * HOUR },
+			{ agentKey: 'agent-2', startMs: start + HOUR, endMs: start + 2 * HOUR },
+		]);
+
+		const weeks = getAgentActivityWeeks(8, NOW);
+
+		// The window opens on the local Monday seven weeks before NOW's week.
+		const windowStart = new Date(2026, 8, 21).getTime();
+		expect(mockDb.getQueryBusyIntervals).toHaveBeenCalledWith(windowStart);
+		expect(mockGetCueRunIntervals).toHaveBeenCalledWith(windowStart);
+		expect(weeks).toEqual([
+			{ week: '2026-W46', busyMs: 3 * HOUR, agentBusyMs: 4 * HOUR, peakConcurrentAgents: 2 },
 		]);
 	});
 });

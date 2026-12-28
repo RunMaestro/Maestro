@@ -190,4 +190,29 @@ describe('buildBlocks', () => {
 			expect(buildBlocks('```dataview\nLIST\n```\n').some((b) => b.fence)).toBe(false);
 		});
 	});
+
+	describe('Obsidian note embeds', () => {
+		const reactFenceLanguages = new Set(['noteembed']);
+		const source = '---\nk: v\n---\nabove [ref]\n![[Note#H|Shown]]\nbelow\n\n[ref]: https://x.y';
+
+		it('makes a top-level embed line a fence block, on its own source line', () => {
+			const blocks = buildBlocks(source, { reactFenceLanguages });
+			const embed = blocks.find((block) => block.fence);
+			expect(embed?.fence).toEqual({ language: 'noteembed', content: 'Note#H|Shown', line: 5 });
+			expect(source.slice(embed!.sourceStart, embed!.sourceEnd)).toBe('![[Note#H|Shown]]\n');
+		});
+
+		it('keeps the text around it as paragraphs whose link references still resolve', () => {
+			const html = buildBlocks(source, { reactFenceLanguages }).map((block) => block.html);
+			expect(html).toContain('<p>above <a href="https://x.y">ref</a></p>\n');
+			expect(html).toContain('<p>below</p>\n');
+		});
+
+		it('changes nothing where no component renders embeds, or for an image', () => {
+			expect(buildBlocks('![[Note]]').some((block) => block.html.includes('noteembed'))).toBe(
+				false
+			);
+			expect(buildBlocks('![[a.png]]', { reactFenceLanguages })[0].fence).toBeUndefined();
+		});
+	});
 });

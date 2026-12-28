@@ -5,7 +5,7 @@ import { Modal, ModalFooter } from './ui/Modal';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { generateTerminalProseStyles } from '../utils/markdownConfig';
-import { safeClipboardWrite } from '../utils/clipboard';
+import { copyTextWithFlash } from '../utils/inlineCodeCopy';
 import { useSettingsStore } from '../stores/settingsStore';
 
 // Scoped prose rules for the two bubbles. The modal portals out of whichever
@@ -111,7 +111,7 @@ function MergePreviewBubble({
 					<MarkdownRenderer
 						content={text}
 						theme={theme}
-						onCopy={(copied) => void safeClipboardWrite(copied)}
+						onCopy={copyTextWithFlash}
 						chatLineBreaks
 						chatMath
 					/>

@@ -4,6 +4,7 @@ import { isPianolaScopeCursor, type PianolaScopeCursor } from './pianola-scope-c
 /** Dispatch receipts and the host-only admission journal. Queue prepares retain the exact held row. */
 import type { CallerRunIdentity } from '../agentDelegation';
 import { isPianolaScopeId } from './pianola-scope';
+import type { QueuedTurnSettingsWire } from '../maestro-lib/client/types';
 
 export type PianolaDispatchOutcome = 'not-started' | 'queued' | 'accepted' | 'unknown' | 'rejected';
 export interface PianolaDispatchReceipt {
@@ -293,7 +294,9 @@ export type NewAITabWithPromptCallback = (
 	hidden?: boolean,
 	/** `dispatch --routing`: the `@mention` routing the composer strip would set. */
 	mentionRouting?: MentionRouting,
-	control?: PianolaNewTabControl
+	control?: PianolaNewTabControl,
+	/** With `hidden`: the tab's turns end without a completion toast (see `AITab.quietCompletion`). */
+	quietCompletion?: boolean
 ) => Promise<NewAITabWithPromptResult>;
 
 /** The exact host-issued message row. This wire subset contains no renderer dependencies. */
@@ -310,6 +313,6 @@ export interface PianolaQueueItem {
 	crossAgentMention?: boolean;
 	crossAgentOnly?: boolean;
 	mentionRouting?: MentionRouting;
-	turnSettings?: { model?: string; effort?: string };
+	turnSettings?: QueuedTurnSettingsWire;
 	paused?: boolean;
 }

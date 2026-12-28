@@ -22,7 +22,7 @@
  * failure renders as an error rather than as "no data".
  */
 
-import { memo, useCallback, useMemo, useRef } from 'react';
+import { memo, useCallback, useMemo } from 'react';
 import { LogIn, Settings } from 'lucide-react';
 import type { Session, Theme } from '../../types';
 import type { QueryEvent, StatsAggregation, StatsTimeRange } from '../../../shared/stats-types';
@@ -34,7 +34,12 @@ import {
 	formatRelativeTime,
 	formatTokensCompact,
 } from '../../../shared/formatters';
-import { hasUsage, resolveUsageCost, sumUsageTokens } from '../../../shared/usageStats';
+import {
+	hasUsage,
+	resolveSessionRangeUsage,
+	resolveUsageCost,
+	sumUsageTokens,
+} from '../../../shared/usageStats';
 import { Modal } from '../ui/Modal';
 import { HeaderActionButton } from '../ui/HeaderActionButton';
 import { jumpToAgent, openAgentSettings } from '../../services/agentNavigation';
@@ -42,14 +47,11 @@ import { notifyToast } from '../../stores/notificationStore';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import { computePercentiles } from '../../../shared/percentiles';
-import { useElementWidth } from '../../hooks/ui/useElementWidth';
-import { Sparkline } from '../widgets';
-import { Kpi, MetaField, SectionHeading } from './DetailPrimitives';
+import { DetailActivitySparklineCard, Kpi, MetaField, SectionHeading } from './DetailPrimitives';
 import { TabBreakdown } from './TabBreakdown';
 import { usageCoverageNote } from './usageCoverage';
 import { useDashboardResource } from './useDashboardResource';
 import { DashboardPanelState } from './DashboardPanelState';
-import { buildRangeActivity } from './agentOverviewUtils';
 
 interface AgentDetailModalProps {
 	session: Session;
@@ -134,21 +136,27 @@ export const AgentDetailModal = memo(function AgentDetailModal({
 		};
 	}, [data, session.id]);
 
-	// Token/cost for the selected range, from the per-turn stats rows.
+	// Token/cost for the selected range, from the per-turn stats rows. Resolved
+	// the same way as the Overview's Tokens and Cost cards, so the drill-down
+	// agrees with the total it drills into (cached input counted once, an
+	// unreported cost estimated and marked).
 	const rangeUsage = useMemo(() => {
 		const t = data.bySessionTokens?.[session.id];
 		const pricedQueries = t?.pricedQueries ?? 0;
+		const resolved = t ? resolveSessionRangeUsage(t, session) : null;
 		return {
 			pricedQueries,
-			total: t ? t.inputTokens + t.outputTokens + t.cacheReadTokens + t.cacheCreationTokens : 0,
-			inputTokens: t?.inputTokens ?? 0,
-			outputTokens: t?.outputTokens ?? 0,
-			cacheReadTokens: t?.cacheReadTokens ?? 0,
-			// null: no turn in the range carried a charge figure (an unknown Grok cost).
-			costUsd: t ? t.costUsd : 0,
+			total: resolved?.totalTokens ?? 0,
+			inputTokens: resolved?.inputTokens ?? 0,
+			outputTokens: resolved?.outputTokens ?? 0,
+			cacheReadTokens: resolved?.cacheReadTokens ?? 0,
+			// null: no turn in the range carried a charge figure and the rate
+			// table could not estimate one either (an unknown Grok cost).
+			costUsd: t?.costUsd === null && !resolved?.estimated ? null : (resolved?.costUsd ?? 0),
+			costEstimated: resolved?.estimated ?? false,
 			note: usageCoverageNote(pricedQueries, aggregates.totalQueries),
 		};
-	}, [data, session.id, aggregates.totalQueries]);
+	}, [data, session, aggregates.totalQueries]);
 
 	// The agent's running lifetime total, accumulated turn by turn since it was
 	// created. Not range-scoped, so it is labelled as lifetime wherever shown.
@@ -192,18 +200,6 @@ export const AgentDetailModal = memo(function AgentDetailModal({
 		const children = allSessions.filter((s) => s.parentSessionId === session.id);
 		return { parent: null, siblings: children.length, children };
 	}, [session, allSessions]);
-
-	// Daily activity over every calendar day of the range, zero-filled, so idle
-	// days read as idle instead of being squeezed out. The modal is resizable, so
-	// the chart's width has to be measured rather than hard-coded - an inline SVG
-	// needs real pixels for its viewBox.
-	const rangeActivity = useMemo(
-		() => buildRangeActivity(aggregates.byDay, data.window),
-		[aggregates.byDay, data.window]
-	);
-	const fullSparkline = useMemo(() => rangeActivity.map((d) => d.count), [rangeActivity]);
-	const activityRef = useRef<HTMLDivElement>(null);
-	const activityWidth = useElementWidth(activityRef);
 
 	const isWorktree = Boolean(session.parentSessionId);
 	const headerLabel = `${session.name}${isWorktree ? ' (worktree)' : ''}`;
@@ -346,8 +342,12 @@ export const AgentDetailModal = memo(function AgentDetailModal({
 									theme={theme}
 								/>
 								<Kpi
-									label="Cost"
-									value={rangeUsage.costUsd === null ? 'Unknown' : formatCost(rangeUsage.costUsd)}
+									label={rangeUsage.costEstimated ? 'Est. Cost' : 'Cost'}
+									value={
+										rangeUsage.costUsd === null
+											? 'Unknown'
+											: `${rangeUsage.costEstimated ? '~' : ''}${formatCost(rangeUsage.costUsd)}`
+									}
 									title={rangeUsage.note}
 									theme={theme}
 									testId="agent-detail-range-cost"
@@ -373,36 +373,12 @@ export const AgentDetailModal = memo(function AgentDetailModal({
 
 				{/* Daily activity across the whole range, zero-filled */}
 				{aggregates.totalQueries > 0 && (
-					<section>
-						<SectionHeading theme={theme}>Daily Activity</SectionHeading>
-						<div
-							ref={activityRef}
-							className="rounded-md p-3 border"
-							style={{
-								borderColor: theme.colors.border,
-								backgroundColor: theme.colors.bgMain,
-							}}
-						>
-							<Sparkline
-								data={fullSparkline}
-								color={theme.colors.accent}
-								// 24px of horizontal padding on the measured container.
-								// Width is 0 until the observer fires; fall back to the
-								// default frame width so the first paint is not empty.
-								width={activityWidth > 0 ? Math.max(120, activityWidth - 24) : 800}
-								height={64}
-							/>
-							<div
-								className="flex justify-between mt-1 text-2xs"
-								style={{ color: theme.colors.textDim }}
-							>
-								<span>{formatCalendarDay(rangeActivity[0]?.date ?? '')}</span>
-								<span>
-									{formatCalendarDay(rangeActivity[rangeActivity.length - 1]?.date ?? '')}
-								</span>
-							</div>
-						</div>
-					</section>
+					<DetailActivitySparklineCard
+						byDay={aggregates.byDay}
+						dayWindow={data.window}
+						theme={theme}
+						fallbackWidth={800}
+					/>
 				)}
 
 				{/* Time per query distribution */}

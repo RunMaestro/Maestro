@@ -37,7 +37,7 @@ import { MemoryDatabase, MEMORY_SPACE } from './memory-database';
 import { MemoryModels, EXTRACTION_VERSION, ExtractionOutputError } from './memory-models';
 import { redactSecrets } from '../../shared/agent-run/redact';
 import type { MemoryTransportScope } from './memory-transport';
-import { prepareMemoryCliLaunch } from './memory-transport';
+import { assertMemoryCliLaunch } from './memory-transport';
 import { memoryCliInvocation } from './memory-cli';
 import {
 	shortlistMemoryCandidates,
@@ -87,6 +87,8 @@ export class MemoryEngine {
 	private tickWork: Promise<void> | null = null;
 	private timer: NodeJS.Timeout | null = null;
 	private running = false;
+	/** The last admission of each project still under way. */
+	private readonly admitting = new Map<string, Promise<void>>();
 	private phase = 'idle';
 	private error: string | null = null;
 	private policy: HistoryExclusions | null = null;
@@ -506,7 +508,7 @@ export class MemoryEngine {
 			this.enabledSource(job.source, this.database.config()) &&
 			this.eligibleJob(job);
 		// Deterministic CLI/Windows refusals happen before the durable sent checkpoint.
-		if (job.config.mode === 'cli') prepareMemoryCliLaunch(memoryCliInvocation(job.config, input));
+		if (job.config.mode === 'cli') assertMemoryCliLaunch(memoryCliInvocation(job.config, input));
 		// Permit, budget, rate and sent checkpoint commit together before provider I/O.
 		while (true) {
 			const ready = this.database.db
@@ -662,6 +664,38 @@ export class MemoryEngine {
 		// with its original indices instead of rejecting it for a preflight length mismatch.
 		if (job.verified && job.verified.records.length === extracted.records.length)
 			candidates = extracted.records;
+		return this.oneAtATime(job.source.projectId, () => this.admit(job, owner, candidates));
+	}
+	/**
+	 * Claims are checked against what is stored, then stored. Two chats of one project
+	 * doing that at the same time would each miss the fact the other is about to add.
+	 */
+	private async oneAtATime<T>(project: string, work: () => Promise<T>): Promise<T> {
+		const turn = (this.admitting.get(project) ?? Promise.resolve()).then(work);
+		const settled = turn.then(
+			() => undefined,
+			() => undefined
+		);
+		this.admitting.set(project, settled);
+		try {
+			return await turn;
+		} finally {
+			if (this.admitting.get(project) === settled) this.admitting.delete(project);
+		}
+	}
+	private async admit(job: PendingExtraction, owner: string, candidates: unknown[]) {
+		if (candidates.length && !job.verified && !job.verificationSent) {
+			const claims = candidates as { text: string; rationale: string }[];
+			const known = new Map(job.nearby.map((memory) => [memory.id, memory]));
+			for (const memory of this.database.closest(
+				job.source.userId!,
+				job.source.projectId,
+				await this.models.embedMany(claims.map((c) => c.text + ' ' + c.rationale)),
+				Math.max(2, Math.min(6, Math.floor(40 / claims.length)))
+			))
+				known.set(memory.id, memory);
+			job.nearby = [...known.values()];
+		}
 		const verification = candidates.length
 			? await this.generate(job, owner, true, candidates)
 			: { records: [] };
@@ -1039,6 +1073,8 @@ export class MemoryEngine {
 			],
 			related: agentAuthored && replaces && previous?.status !== 'proposed' ? [replaces] : [],
 			supersedes: agentAuthored && previous?.status !== 'proposed' ? null : (replaces ?? null),
+			// The user's word also settles whatever the fact was disputed by.
+			...(agentAuthored ? {} : { conflicts: previous?.related }),
 		};
 		const vector = await this.models.embed(text);
 		const storedId = this.database.db.transaction(() => this.database.store(memory, vector))();

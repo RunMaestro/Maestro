@@ -24,7 +24,7 @@ describe('formatScreenTailReport', () => {
 		);
 		expect(report).toBe(
 			'maestro-p: something stalled.\n' +
-				'maestro-p: last screen at timeout (ANSI-stripped tail):\n' +
+				'maestro-p: last screen (ANSI-stripped tail):\n' +
 				'Do you want to proceed?\n❯ 1. Yes\n'
 		);
 	});
@@ -57,6 +57,13 @@ describe('startupDialogBlockedMessage', () => {
 		const message = startupDialogBlockedMessage('No, exit');
 		expect(message).toContain('its highlighted option is "No, exit"');
 		expect(message).toContain('Nothing was sent to the model.');
+		expect(message).toContain('Failing with startup_dialog_blocked.');
+	});
+
+	it('says the prompt was not submitted when the dialog took the keyboard later', () => {
+		const message = startupDialogBlockedMessage(null);
+		expect(message).toContain('a dialog maestro-p does not know before the turn started');
+		expect(message).toContain('The prompt was not submitted.');
 		expect(message).toContain('Failing with startup_dialog_blocked.');
 	});
 });

@@ -7,12 +7,14 @@ import {
 } from 'react';
 import { parseWizardIntent } from '../../../services/wizardIntentParser';
 import {
+	applyCrewCompatibleToSession,
 	startInlineWizardConversation,
 	sendWizardMessage,
 	type ConversationCallbacks,
 	type ExistingDocumentWithContent,
 	type InlineWizardConversationSession,
 } from '../../../services/inlineWizardConversation';
+import { stopHostedUnattendedTurn } from '../../../services/hostedUnattendedTurn';
 import {
 	beginWizardRun,
 	countWizardExchange,
@@ -20,6 +22,7 @@ import {
 	updateWizardRun,
 } from '../../../services/wizardStats';
 import { logger } from '../../../utils/logger';
+import { useSettingsStore } from '../../../stores/settingsStore';
 import { hasCapabilityCached } from '../../agent/useAgentCapabilities';
 import {
 	fetchHistoryFilePath,
@@ -179,6 +182,7 @@ export function useInlineWizardConversationActions({
 					effectiveAutoRunFolderPath
 				) {
 					const session = startInlineWizardConversation({
+						ownerAgentId: sessionId,
 						mode,
 						agentType,
 						directoryPath: projectPath || effectiveAutoRunFolderPath,
@@ -307,6 +311,7 @@ export function useInlineWizardConversationActions({
 				) {
 					logger.info('[useInlineWizard] Auto-creating session for direct message in ask mode');
 					session = startInlineWizardConversation({
+						ownerAgentId: currentState.sessionId ?? undefined,
 						mode: 'new',
 						agentType: currentState.agentType,
 						directoryPath: currentState.projectPath || effectiveAutoRunFolderPath,
@@ -323,6 +328,9 @@ export function useInlineWizardConversationActions({
 						sessionClaudeTokenSource: currentState.sessionClaudeTokenSource,
 						conductorProfile: currentState.conductorProfile,
 						historyFilePath: currentState.historyFilePath,
+						crewCompatible:
+							useSettingsStore.getState().encoreFeatures?.crew === true &&
+							Boolean(currentState.crewCompatible),
 					});
 					conversationSessionsMap.current.set(tabId, session);
 					setTabState(tabId, (prev) => ({ ...prev, mode: 'new' }));
@@ -351,11 +359,16 @@ export function useInlineWizardConversationActions({
 			try {
 				const currentState = tabStatesRef.current.get(tabId);
 				const currentHistory = currentState?.conversationHistory || [];
+				applyCrewCompatibleToSession?.(
+					session,
+					useSettingsStore.getState().encoreFeatures?.crew === true &&
+						Boolean(currentState?.crewCompatible)
+				);
 
 				// Call the AI service. The agent's turn is wizard time in full; the
 				// finally below hands the clock back to the user however it ends.
 				setWizardAgentWorking(tabId, true);
-				const result = await sendWizardMessage(session, content, currentHistory, callbacks);
+				const result = await sendWizardMessage(session, content, currentHistory, callbacks, images);
 
 				// The user stopped this turn while it was running. cancelTurn already cleared
 				// isWaiting and wrote the "stopped" note, and the agent was killed - so the
@@ -465,7 +478,10 @@ export function useInlineWizardConversationActions({
 			const session = conversationSessionsMap.current.get(tabId);
 			if (session) {
 				try {
-					await window.maestro.process.kill(session.sessionId);
+					// A hosted agent's turn is stopped on its host; there is no process here.
+					if (!stopHostedUnattendedTurn(session.sessionId)) {
+						await window.maestro.process.kill(session.sessionId);
+					}
 				} catch (error) {
 					logger.warn('[useInlineWizard] Failed to kill wizard process on cancel', undefined, {
 						sessionId: session.sessionId,
@@ -526,6 +542,7 @@ export function useInlineWizardConversationActions({
 					effectiveAutoRunFolderPath
 				) {
 					const session = startInlineWizardConversation({
+						ownerAgentId: currentState.sessionId ?? undefined,
 						mode: newMode,
 						agentType: currentState.agentType,
 						directoryPath: currentState.projectPath || effectiveAutoRunFolderPath,
@@ -542,6 +559,9 @@ export function useInlineWizardConversationActions({
 						sessionClaudeTokenSource: currentState.sessionClaudeTokenSource,
 						conductorProfile: currentState.conductorProfile,
 						historyFilePath: currentState.historyFilePath,
+						crewCompatible:
+							useSettingsStore.getState().encoreFeatures?.crew === true &&
+							Boolean(currentState.crewCompatible),
 					});
 
 					conversationSessionsMap.current.set(tabId, session);
@@ -566,8 +586,8 @@ export function useInlineWizardConversationActions({
 	);
 
 	const retryLastMessage = useCallback(
-		async (callbacks?: ConversationCallbacks): Promise<void> => {
-			const tabId = currentTabId || 'default';
+		async (callbacks?: ConversationCallbacks, explicitTabId?: string): Promise<void> => {
+			const tabId = explicitTabId || currentTabId || 'default';
 			const currentState = tabStatesRef.current.get(tabId);
 			const lastContent = currentState?.lastUserMessageContent;
 
@@ -590,7 +610,7 @@ export function useInlineWizardConversationActions({
 				error: null,
 			}));
 
-			await sendMessage(lastContent, undefined, callbacks);
+			await sendMessage(lastContent, undefined, callbacks, tabId);
 		},
 		[currentTabId, sendMessage, setTabState, tabStatesRef]
 	);

@@ -92,7 +92,17 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from 'react';
-import { Check, Download, FlaskConical, History, Layers, Play, Square, Undo2 } from 'lucide-react';
+import {
+	Check,
+	Download,
+	FlaskConical,
+	History,
+	Layers,
+	Lock,
+	Play,
+	Square,
+	Undo2,
+} from 'lucide-react';
 import type { Extension } from '@codemirror/state';
 
 import { formatCount } from '../../../shared/formatters';
@@ -141,6 +151,7 @@ import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { MarkdownEditor, type MarkdownEditorHandle } from '../FilePreview/markdownEditor';
 import { DataGrid } from '../ui/DataGrid';
+import { HeaderActionButton } from '../ui/HeaderActionButton';
 import { Spinner } from '../ui/Spinner';
 import { sqliteGridCell, sqliteGridColumn } from './sqliteGrid';
 import { SegmentedControl } from '../ui/SegmentedControl';
@@ -150,6 +161,16 @@ import { SqliteQueryPlanView } from './SqliteQueryPlanView';
 import { announceSqliteBackup, sqliteOtherChangesText } from './sqliteWriteNotice';
 import type { SqliteTransactionControl } from './useSqliteTransaction';
 import { isImeComposing } from '../../utils/ime';
+
+/**
+ * The editor's height, from the text it holds: it starts about three lines
+ * tall and grows with the statement up to the cap (a share of the panel, set
+ * in CSS), past which it scrolls. There is no drag handle, so no user height
+ * to keep.
+ */
+const EDITOR_MIN_HEIGHT_PX = 72;
+/** Room for the editor's own border and rounding beside `contentHeight`. */
+const EDITOR_HEIGHT_ALLOWANCE_PX = 4;
 
 /** The last statement run in Query mode and what it returned so far. */
 export interface SqliteQueryRunState {
@@ -280,6 +301,7 @@ export function SqliteQueryPanel({
 	const [historyStamp, setHistoryStamp] = useState(0);
 	const [exportState, setExportState] = useState<SqliteQueryExportState | null>(null);
 	const editorRef = useRef<MarkdownEditorHandle | null>(null);
+	const [editorContentHeight, setEditorContentHeight] = useState(0);
 
 	// Read again when a write changed the schema; the completion in use stays
 	// until the new one is built, so the editor never drops to keywords only.
@@ -560,7 +582,17 @@ export function SqliteQueryPanel({
 	return (
 		<div className="flex h-full min-h-0" data-testid="sqlite-query-panel">
 			<div className="flex flex-col flex-1 min-w-0 min-h-0">
-				<div className="shrink-0 h-[38%] min-h-[120px]">
+				<div
+					className="shrink-0"
+					style={{
+						height: Math.max(
+							EDITOR_MIN_HEIGHT_PX,
+							editorContentHeight + EDITOR_HEIGHT_ALLOWANCE_PX
+						),
+						maxHeight: '45%',
+					}}
+					data-testid="sqlite-query-editor"
+				>
 					<MarkdownEditor
 						ref={editorRef}
 						value={value}
@@ -575,6 +607,7 @@ export function SqliteQueryPanel({
 						placeholder="SELECT * FROM ... WHERE id = :id"
 						onKeyDown={handleEditorKey}
 						problemRange={problemRange}
+						onContentHeightChange={setEditorContentHeight}
 					/>
 				</div>
 				<div
@@ -684,18 +717,25 @@ export function SqliteQueryPanel({
 							transaction.
 						</span>
 					) : (
-						<span className="truncate" data-testid="sqlite-query-read-only-note">
-							Read-only: anything that would change the database is refused. Enable editing to
-							change it.
+						<span
+							className="min-w-0 flex items-center gap-1 px-1.5 py-0.5 rounded text-2xs"
+							style={{ border: `1px solid ${theme.colors.border}`, color: theme.colors.textDim }}
+							title="Read-only: anything that would change the database is refused. Enable editing to change it."
+							aria-label="Read-only: anything that would change the database is refused. Enable editing to change it."
+							data-testid="sqlite-query-read-only-note"
+						>
+							<Lock className="w-3 h-3 shrink-0" />
+							{/* The label gives way before Export and History do. */}
+							<span className="truncate">Read-only</span>
 						</span>
 					)}
 					<div className="ml-auto flex items-center gap-1 shrink-0">
-						<button
-							type="button"
+						<HeaderActionButton
+							theme={theme}
+							variant="ghost"
+							icon={<Download />}
 							onClick={() => void handleExport()}
 							disabled={!canExport}
-							className="flex items-center gap-1 px-2 py-1 rounded disabled:opacity-40"
-							style={{ color: theme.colors.textDim }}
 							title={
 								run?.plan
 									? 'A query plan has no rows to export; switch to Rows and run the statement'
@@ -707,26 +747,21 @@ export function SqliteQueryPanel({
 												? 'A dry run changes nothing and exports nothing; Run the statement to export its rows'
 												: 'Write every row of the result to a CSV or JSON Lines file, whole'
 							}
-							data-testid="sqlite-query-export"
+							testId="sqlite-query-export"
 						>
-							<Download className="w-3.5 h-3.5" />
 							Export
-						</button>
-						<button
-							type="button"
+						</HeaderActionButton>
+						<HeaderActionButton
+							theme={theme}
+							variant="ghost"
+							icon={<History />}
 							onClick={showHistory.toggle}
-							className="flex items-center gap-1 px-2 py-1 rounded"
-							style={{
-								color: showHistory.value ? theme.colors.accentText : theme.colors.textDim,
-								backgroundColor: showHistory.value ? `${theme.colors.accent}22` : 'transparent',
-							}}
+							pressed={showHistory.value}
 							title="Show the statements run against this database"
-							aria-pressed={showHistory.value}
-							data-testid="sqlite-query-toggle-history"
+							testId="sqlite-query-toggle-history"
 						>
-							<History className="w-3.5 h-3.5" />
 							History
-						</button>
+						</HeaderActionButton>
 					</div>
 				</div>
 				{editing && (openTransaction || transaction.lastEnd || transaction.error) && (
@@ -861,142 +896,152 @@ export function SqliteQueryPanel({
 								`${result.statement} ran in the open transaction. Nothing is in the file until Commit.`
 							) : result ? (
 								`${result.statement} ran and returns no rows.`
-							) : plan ? (
-								`Write a statement and press Run (${runKeys}) to see its query plan.`
 							) : (
-								`Write a statement and press Run (${runKeys}).`
+								<div className="flex flex-col items-center gap-1.5 px-6 text-center">
+									<span>
+										{plan
+											? `Write a statement and press Run (${runKeys}) to see its query plan.`
+											: `Write a statement and press Run (${runKeys}).`}
+									</span>
+									{!catalogError && (
+										<span className="text-xs-plus" data-testid="sqlite-query-completion-hint">
+											Completes keywords, table names, and the columns of the tables a statement
+											names. Ctrl+Space asks for suggestions.
+										</span>
+									)}
+								</div>
 							)}
 						</div>
 					)}
 				</div>
-				<div
-					className="shrink-0 px-3 py-1.5 text-xs-plus flex gap-3 flex-wrap select-none"
-					style={{ borderTop: `1px solid ${theme.colors.border}`, color: theme.colors.textDim }}
-					data-testid="sqlite-query-status"
-				>
-					{run?.error ? (
-						<span
-							className="select-text whitespace-pre-wrap"
-							style={{ color: theme.colors.error }}
-							data-testid="sqlite-query-error"
-						>
-							{errorLocation && (
-								<button
-									type="button"
-									onClick={handleJumpToError}
-									className="underline underline-offset-2 select-none"
-									style={{ color: theme.colors.error }}
-									title="Put the cursor on the part of the statement this error points at"
-									data-testid="sqlite-query-error-place"
-								>
-									{formatSqliteQueryErrorPlace(errorLocation)}:
-								</button>
-							)}
-							{errorLocation && ' '}
-							{run.error}
-						</span>
-					) : result?.dryRun ? (
-						<>
+				{/* Nothing to report before the first run: the empty result says what to do. */}
+				{(run !== null || shownExport !== null || catalogError !== null) && (
+					<div
+						className="shrink-0 px-3 py-1.5 text-xs-plus flex gap-3 flex-wrap select-none"
+						style={{ borderTop: `1px solid ${theme.colors.border}`, color: theme.colors.textDim }}
+						data-testid="sqlite-query-status"
+					>
+						{run?.error ? (
 							<span
-								className="select-text"
-								style={{ color: theme.colors.textMain }}
-								data-testid="sqlite-query-dry-run-summary"
+								className="select-text whitespace-pre-wrap"
+								style={{ color: theme.colors.error }}
+								data-testid="sqlite-query-error"
 							>
-								Dry run: {formatSqliteDryRun(result.dryRun)}
-								{result.returnsRows && ` ${sqliteDryRunReturnedText(result)}`}
-							</span>
-							{result.dryRun.tried && <span>{result.elapsedMs} ms</span>}
-						</>
-					) : result?.inTransaction?.writes ? (
-						<>
-							<span data-testid="sqlite-query-transaction-step">
-								{sqliteWriteSummary(result.statement, result.inTransaction)} in the transaction (not
-								committed)
-								{result.returnsRows &&
-									`; returned ${formatCount(result.rows.length)} ${result.rows.length === 1 ? 'row' : 'rows'}${result.hasMore ? ' (more not shown)' : ''}`}
-							</span>
-							<span>{result.elapsedMs} ms</span>
-						</>
-					) : result?.write ? (
-						<>
-							<span data-testid="sqlite-query-write">
-								{sqliteWriteSummary(result.statement, result.write)}
-								{result.returnsRows &&
-									`; returned ${formatCount(result.rows.length)} ${result.rows.length === 1 ? 'row' : 'rows'}${result.hasMore ? ' (more not shown)' : ''}`}
-							</span>
-							<span>{result.elapsedMs} ms</span>
-						</>
-					) : showsPlan && result ? (
-						<>
-							<span data-testid="sqlite-query-total">
-								Query plan of {result.statement}: {formatCount(planSteps.length)}{' '}
-								{planSteps.length === 1 ? 'step' : 'steps'}
-								{result.hasMore ? ' (the first ones only)' : ''}
-							</span>
-							<span>{result.elapsedMs} ms</span>
-						</>
-					) : result?.returnsRows ? (
-						<>
-							<span data-testid="sqlite-query-total">
-								{result.rows.length === 0
-									? 'No rows'
-									: `${formatCount(result.rows.length)} ${result.rows.length === 1 ? 'row' : 'rows'}${result.hasMore ? ' loaded, more below' : ''}`}
-							</span>
-							<span>{result.elapsedMs} ms</span>
-						</>
-					) : null}
-					{running && result && (
-						<span className="flex items-center gap-1">
-							<Spinner size={10} decorative />
-							running
-						</span>
-					)}
-					{shownExport && (
-						<span
-							className="flex items-center gap-1.5 select-text"
-							data-testid="sqlite-query-export-status"
-						>
-							{shownExport.running ? (
-								<>
-									<Spinner size={10} decorative />
-									Exporting...
+								{errorLocation && (
 									<button
 										type="button"
-										onClick={handleStopExport}
-										className="flex items-center gap-1 px-1.5 rounded select-none"
-										style={{
-											border: `1px solid ${theme.colors.border}`,
-											color: theme.colors.textMain,
-										}}
-										title="Stop the export; no file is left behind"
-										data-testid="sqlite-query-export-stop"
+										onClick={handleJumpToError}
+										className="underline underline-offset-2 select-none"
+										style={{ color: theme.colors.error }}
+										title="Put the cursor on the part of the statement this error points at"
+										data-testid="sqlite-query-error-place"
 									>
-										<Square className="w-2.5 h-2.5" />
-										Stop
+										{formatSqliteQueryErrorPlace(errorLocation)}:
 									</button>
-								</>
-							) : shownExport.error ? (
-								<span style={{ color: theme.colors.error }}>
-									Export failed: {shownExport.error}
-								</span>
-							) : shownExport.exported ? (
-								`Exported ${formatCount(shownExport.exported.rows)} ${shownExport.exported.rows === 1 ? 'row' : 'rows'} to ${shownExport.exported.path}`
-							) : null}
-						</span>
-					)}
-					{catalogError ? (
-						<span style={{ color: theme.colors.warning }} data-testid="sqlite-query-catalog-error">
-							Completing keywords only. The table and column names could not be read: {catalogError}
-						</span>
-					) : (
-						!run && (
-							<span>
-								Completes keywords, table names, and the columns of the tables a statement names.
-								Ctrl+Space asks for suggestions.
+								)}
+								{errorLocation && ' '}
+								{run.error}
 							</span>
-						)
-					)}
-				</div>
+						) : result?.dryRun ? (
+							<>
+								<span
+									className="select-text"
+									style={{ color: theme.colors.textMain }}
+									data-testid="sqlite-query-dry-run-summary"
+								>
+									Dry run: {formatSqliteDryRun(result.dryRun)}
+									{result.returnsRows && ` ${sqliteDryRunReturnedText(result)}`}
+								</span>
+								{result.dryRun.tried && <span>{result.elapsedMs} ms</span>}
+							</>
+						) : result?.inTransaction?.writes ? (
+							<>
+								<span data-testid="sqlite-query-transaction-step">
+									{sqliteWriteSummary(result.statement, result.inTransaction)} in the transaction
+									(not committed)
+									{result.returnsRows &&
+										`; returned ${formatCount(result.rows.length)} ${result.rows.length === 1 ? 'row' : 'rows'}${result.hasMore ? ' (more not shown)' : ''}`}
+								</span>
+								<span>{result.elapsedMs} ms</span>
+							</>
+						) : result?.write ? (
+							<>
+								<span data-testid="sqlite-query-write">
+									{sqliteWriteSummary(result.statement, result.write)}
+									{result.returnsRows &&
+										`; returned ${formatCount(result.rows.length)} ${result.rows.length === 1 ? 'row' : 'rows'}${result.hasMore ? ' (more not shown)' : ''}`}
+								</span>
+								<span>{result.elapsedMs} ms</span>
+							</>
+						) : showsPlan && result ? (
+							<>
+								<span data-testid="sqlite-query-total">
+									Query plan of {result.statement}: {formatCount(planSteps.length)}{' '}
+									{planSteps.length === 1 ? 'step' : 'steps'}
+									{result.hasMore ? ' (the first ones only)' : ''}
+								</span>
+								<span>{result.elapsedMs} ms</span>
+							</>
+						) : result?.returnsRows ? (
+							<>
+								<span data-testid="sqlite-query-total">
+									{result.rows.length === 0
+										? 'No rows'
+										: `${formatCount(result.rows.length)} ${result.rows.length === 1 ? 'row' : 'rows'}${result.hasMore ? ' loaded, more below' : ''}`}
+								</span>
+								<span>{result.elapsedMs} ms</span>
+							</>
+						) : null}
+						{running && result && (
+							<span className="flex items-center gap-1">
+								<Spinner size={10} decorative />
+								running
+							</span>
+						)}
+						{shownExport && (
+							<span
+								className="flex items-center gap-1.5 select-text"
+								data-testid="sqlite-query-export-status"
+							>
+								{shownExport.running ? (
+									<>
+										<Spinner size={10} decorative />
+										Exporting...
+										<button
+											type="button"
+											onClick={handleStopExport}
+											className="flex items-center gap-1 px-1.5 rounded select-none"
+											style={{
+												border: `1px solid ${theme.colors.border}`,
+												color: theme.colors.textMain,
+											}}
+											title="Stop the export; no file is left behind"
+											data-testid="sqlite-query-export-stop"
+										>
+											<Square className="w-2.5 h-2.5" />
+											Stop
+										</button>
+									</>
+								) : shownExport.error ? (
+									<span style={{ color: theme.colors.error }}>
+										Export failed: {shownExport.error}
+									</span>
+								) : shownExport.exported ? (
+									`Exported ${formatCount(shownExport.exported.rows)} ${shownExport.exported.rows === 1 ? 'row' : 'rows'} to ${shownExport.exported.path}`
+								) : null}
+							</span>
+						)}
+						{catalogError && (
+							<span
+								style={{ color: theme.colors.warning }}
+								data-testid="sqlite-query-catalog-error"
+							>
+								Completing keywords only. The table and column names could not be read:{' '}
+								{catalogError}
+							</span>
+						)}
+					</div>
+				)}
 			</div>
 			{showHistory.value && (
 				<SqliteQueryHistoryRail

@@ -21,6 +21,7 @@ beforeEach(() => {
 	vi.setSystemTime(new Date(now));
 	dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pianola-lifecycle-'));
 	db = new MemoryDatabase(path.join(dir, 'memory.sqlite'));
+	db.db.pragma('synchronous = OFF');
 });
 afterEach(() => {
 	db?.db.close();

@@ -1,10 +1,11 @@
-import { useMemo, useCallback, useState, useEffect } from 'react';
+import { useCallback, useState, useEffect, useRef } from 'react';
 import type { Session } from '../../types';
 import type { FileNode } from '../../types/fileTree';
 import type { AutoRunTreeNode } from '../batch/useAutoRunHandlers';
 import { fuzzyMatchWithScore, isSubsequence } from '../../utils/search';
 import { useSessionStore, selectActiveSession } from '../../stores/sessionStore';
 import { workingDirectoryFileTree } from '../../utils/fileTreeRoot';
+import { isPairedStationSession } from '../../../shared/executionTarget';
 
 export interface AtMentionSuggestion {
 	value: string; // Full path to insert
@@ -64,6 +65,9 @@ export function useAtMentionCompletion(session?: Session | null): UseAtMentionCo
 	const storeAutoRunFolderPath = useSessionStore((s) =>
 		injected ? undefined : selectActiveSession(s)?.autoRunFolderPath
 	);
+	const storeIsPairedStation = useSessionStore((s) =>
+		injected ? false : isPairedStationSession(selectActiveSession(s))
+	);
 
 	const fileTree = injected
 		? session
@@ -72,14 +76,15 @@ export function useAtMentionCompletion(session?: Session | null): UseAtMentionCo
 		: storeFileTree;
 	const sessionCwd = injected ? session?.cwd : storeCwd;
 	const autoRunFolderPath = injected ? session?.autoRunFolderPath : storeAutoRunFolderPath;
+	const isPairedStation = injected ? isPairedStationSession(session) : storeIsPairedStation;
 
 	// State for Auto Run folder files (fetched asynchronously)
 	const [autoRunFiles, setAutoRunFiles] = useState<MentionCandidate[]>([]);
 
 	// Fetch Auto Run folder files when the path changes
 	useEffect(() => {
-		// Clear if no Auto Run folder configured
-		if (!autoRunFolderPath) {
+		// Clear if no Auto Run folder configured or paired Zero-SSH station (never touch hub disk)
+		if (!autoRunFolderPath || isPairedStation) {
 			setAutoRunFiles([]);
 			return;
 		}
@@ -137,54 +142,67 @@ export function useAtMentionCompletion(session?: Session | null): UseAtMentionCo
 		return () => {
 			cancelled = true;
 		};
-	}, [autoRunFolderPath, sessionCwd]);
+	}, [autoRunFolderPath, sessionCwd, isPairedStation]);
 
-	// Build a flat list of all files/folders from the file tree
-	const projectFiles = useMemo(() => {
-		if (!fileTree) return [];
+	// Lazily flatten fileTree on first @-mention query so clicking/switching sessions
+	// does not allocate tens of megabytes of MentionCandidate objects when the user never types @.
+	const mentionCacheRef = useRef<{
+		fileTree: FileNode[] | undefined;
+		autoRunFiles: MentionCandidate[];
+		allFiles: Array<MentionCandidate & { source: 'project' | 'autorun' }>;
+	} | null>(null);
 
-		const files: MentionCandidate[] = [];
-
-		const traverse = (nodes: FileNode[], currentPath = '') => {
-			for (const node of nodes) {
-				const fullPath = currentPath ? `${currentPath}/${node.name}` : node.name;
-				files.push({
-					name: node.name,
-					type: node.type,
-					path: fullPath,
-					pathLower: fullPath.toLowerCase(),
-				});
-				if (node.type === 'folder' && node.children) {
-					traverse(node.children, fullPath);
-				}
-			}
-		};
-
-		traverse(fileTree);
-		return files;
-	}, [fileTree]);
-
-	// Combine project files with Auto Run files
-	const allFiles = useMemo(() => {
-		// If no Auto Run files, just return project files
-		if (autoRunFiles.length === 0) {
-			return projectFiles.map((f) => ({ ...f, source: 'project' as const }));
+	// Release cached candidates as soon as the active file tree or Auto Run list changes
+	// so old repo trees can be garbage collected immediately on session switch.
+	useEffect(() => {
+		if (
+			mentionCacheRef.current &&
+			(mentionCacheRef.current.fileTree !== fileTree ||
+				mentionCacheRef.current.autoRunFiles !== autoRunFiles)
+		) {
+			mentionCacheRef.current = null;
 		}
+	}, [fileTree, autoRunFiles]);
 
-		// Combine both, marking Auto Run files with their source
-		const combined = [
-			...projectFiles.map((f) => ({ ...f, source: 'project' as const })),
-			...autoRunFiles.map((f) => ({ ...f, source: 'autorun' as const })),
-		];
+	const getAllFiles = useCallback((): Array<
+		MentionCandidate & { source: 'project' | 'autorun' }
+	> => {
+		const cached = mentionCacheRef.current;
+		if (cached && cached.fileTree === fileTree && cached.autoRunFiles === autoRunFiles) {
+			return cached.allFiles;
+		}
+		const allFiles: Array<MentionCandidate & { source: 'project' | 'autorun' }> = [];
+		if (fileTree && fileTree.length > 0) {
+			const traverse = (nodes: FileNode[], currentPath = '') => {
+				for (const node of nodes) {
+					const fullPath = currentPath ? `${currentPath}/${node.name}` : node.name;
+					allFiles.push({
+						name: node.name,
+						type: node.type,
+						path: fullPath,
+						pathLower: fullPath.toLowerCase(),
+						source: 'project',
+					});
+					if (node.type === 'folder' && node.children) {
+						traverse(node.children, fullPath);
+					}
+				}
+			};
+			traverse(fileTree);
+		}
+		for (const file of autoRunFiles) {
+			allFiles.push({ ...file, source: 'autorun' });
+		}
+		mentionCacheRef.current = { fileTree, autoRunFiles, allFiles };
+		return allFiles;
+	}, [fileTree, autoRunFiles]);
 
-		return combined;
-	}, [projectFiles, autoRunFiles]);
-
-	// PERF: Only depend on allFiles, NOT session - session dependency causes
+	// PERF: Only depend on getAllFiles, NOT session - session dependency causes
 	// this callback to be recreated on every session state change, which
 	// invalidates memoized suggestions in App.tsx and causes cascading re-renders
 	const getSuggestions = useCallback(
 		(filter: string): AtMentionSuggestion[] => {
+			const allFiles = getAllFiles();
 			// Early return if no files available (allFiles is empty when session is null)
 			if (allFiles.length === 0) return [];
 
@@ -264,7 +282,7 @@ export function useAtMentionCompletion(session?: Session | null): UseAtMentionCo
 
 			return suggestions;
 		},
-		[allFiles]
+		[getAllFiles]
 	);
 
 	return { getSuggestions };

@@ -8,7 +8,7 @@
 // (`remove_queue_item`), `turns.queue.setPaused` (`set_queue_item_paused`), `turns.queue.merge`
 // (`merge_queue_item`), `turns.queue.steer` (`steer_queue_item`), `turns.queue.edit`
 // (`edit_queue_item`), `turns.queue.move` (`move_queue_item`), and `turns.queue.sendNow`
-// (`send_queue_item_now`). A `/btw` side question is `consults.ask` with `sideQuestion`
+// (`send_queue_item_now`). Command mode (`!`) is `tabs.shellCommand` (`chat_shell_command`). A `/btw` side question is `consults.ask` with `sideQuestion`
 // (`cross_agent_ask`): the host forks its own tab, as a `/btw` typed there does. Auto Run is
 // `autoRun.launch` (`configure_auto_run`), `autoRun.launchGoal` (`launch_goal_run`), and the run's
 // controls `autoRun.stop` / `resume` / `skip` / `abort`: the host runs the loop. The CLI reaches the host over its own short-lived forward
@@ -19,6 +19,7 @@
 // (`host-unavailable`), so a send while disconnected is an error, never a message held for later.
 // A send to a busy tab waits in the HOST's execution queue, as it would for a local agent.
 
+import { isEnvKeepList } from '../../agentEnvironment';
 import type { QueueSteerResult } from '../../chatSteering';
 import {
 	parseSteeringCommandRequest,
@@ -30,18 +31,27 @@ import {
 	parseWireTranscript,
 	type RemoteAskerContext,
 } from '../../crossAgentTypes';
+import {
+	parseChatShellCommandRequest,
+	type ChatShellCommandRequest,
+	type ChatShellRun,
+} from '../../chatShellCommands';
 import { parseWireClosedTabs } from '../../closedTabHistory';
-import type { ClosedTabSummary } from '../../closedTabCommands';
+import type { ClosedTabSummary, ClosedTabTarget } from '../../closedTabCommands';
+import { AGENT_RUN_SETTINGS, isRunSettingValue } from '../agents/run-settings';
+import { parseNativeSessionBinding } from '../agents/providerSwap';
 import { isCodexTransport } from '../../codexTransport';
 import {
+	autoResumeFields,
 	validateAutoRunLaunch,
 	validateGoalRunLaunch,
 	type AutoRunLaunchInput,
 	type GoalRunLaunchInput,
 } from '../autorun/launch';
-import { asThinkingMode } from '../../types';
+import { asThinkingMode, type TaskSelectionMode, type UsageStats } from '../../types';
 import { isHarnessControlMode } from '../providers/native-control';
 import type { AgentRecord } from '../store/records';
+import { agentRunAskerTabId, type AgentRunRequest, type ShellRunResult } from './agent-run';
 import type {
 	AgentPatch,
 	AgentPatchField,
@@ -55,11 +65,16 @@ import type {
 	TurnSendReceipt,
 } from './types';
 import {
+	normalizeOriginHost,
 	parseQueuedTurnEdit,
 	readRequestedTabId,
 	readTurnAgentText,
 	readTurnEntryId,
 } from './types';
+import { isCodexCyberAccessProgram } from '../../codexCyberAccess';
+
+/** A `chat_shell_command` without its agent, which an action names apart. */
+export type ChatShellRequest = Omit<ChatShellCommandRequest, 'sessionId'>;
 
 /** One thing to do to a peer's agent. */
 export type PeerAgentAction =
@@ -83,6 +98,8 @@ export type PeerAgentAction =
 			agentNotes?: string;
 			/** The id the host gives the message's transcript entry (`TurnInput.entryId`). */
 			entryId?: string;
+			/** The computer it came from, when this machine only passes it on (`TurnInput.originHost`). */
+			originHost?: string;
 	  }
 	/** Stop a tab's turn; without `tabId`, every busy tab of the agent (the Stop pill). */
 	| { kind: 'interrupt'; tabId?: string }
@@ -96,6 +113,16 @@ export type PeerAgentAction =
 	| { kind: 'star-tab'; tabId: string; starred: boolean }
 	/** The tab moves to the host's closed-tab history. */
 	| { kind: 'close-tab'; tabId: string }
+	/**
+	 * Delete the message the person sent as entry `messageId`, with its reply, from the tab and the
+	 * agent's provider session on the host (the message's Delete). Every client drops it.
+	 */
+	| { kind: 'delete-message'; tabId: string; messageId: string }
+	/**
+	 * Command mode (`!`) of a tab: run a shell command on the host, read its card, or stop it
+	 * (`TabsApi.shellCommand`). `runId` names the run on both machines.
+	 */
+	| ({ kind: 'chat-shell' } & ChatShellRequest)
 	/** Take a message that still waits out of the host's execution queue. */
 	| { kind: 'remove-queued'; itemId: string }
 	/** Hold a waiting message (it keeps its place) or release it. */
@@ -135,10 +162,23 @@ export type PeerAgentAction =
 	 * running on the host, which end there as stopped ones, as main ends a local target's.
 	 */
 	| { kind: 'consult-cancel'; asker: { agentId: string; tabId: string } }
+	/**
+	 * Run `prompt` as one unattended turn of the host's agent (`client/agent-run.ts`), for a feature
+	 * of this machine that keeps the record itself: a Cue run, a group chat turn, a plugin turn.
+	 * `runId` names it; `consult-cancel` with `agentRunAskerTabId(runId)` as the asker's tab stops it.
+	 * Started by the main process only, never read off IPC.
+	 */
+	| ({
+			kind: 'agent-run';
+			askerAgentId: string;
+			runId: string;
+			prompt: string;
+			timeoutMs: number;
+	  } & AgentRunRequest)
 	/** Read the agent's closed-tab stack on the host (Quick Chat, Cmd+Shift+T). */
 	| { kind: 'closed-tabs' }
 	/** Reopen a closed tab on the host in the background: the newest, or the one closed as `tabId`. */
-	| { kind: 'reopen-tab'; index?: number; tabId?: string }
+	| ({ kind: 'reopen-tab' } & ClosedTabTarget)
 	/** Change the agent's settings on the host (Federation settings sync). `ssh` is never sent. */
 	| { kind: 'update-agent'; patch: AgentPatch }
 	/** Change one tab's composer settings on the host. */
@@ -218,6 +258,9 @@ export type PeerAgentActionResult =
 	| { kind: 'rename-tab'; tabId: string }
 	| { kind: 'star-tab'; tabId: string; starred: boolean }
 	| { kind: 'close-tab'; tabId: string }
+	/** `removedIds`: the entries that left the tab, the message first. */
+	| { kind: 'delete-message'; tabId: string; removedIds: string[] }
+	| { kind: 'chat-shell'; run: ChatShellRun }
 	/** `removed: false`: the message no longer waits (it started, or another client removed it). */
 	| { kind: 'remove-queued'; itemId: string; removed: boolean }
 	/** `found: false`: the message no longer waits. */
@@ -237,6 +280,14 @@ export type PeerAgentActionResult =
 	| { kind: 'consult'; answer: string; agentName?: string }
 	/** `canceled`: how many consults the host stopped (0: none was running, or it already ended). */
 	| { kind: 'consult-cancel'; canceled: number }
+	/** `shell`: how a run that was a shell command ended. */
+	| {
+			kind: 'agent-run';
+			answer: string;
+			agentSessionId?: string;
+			usage?: UsageStats;
+			shell?: ShellRunResult;
+	  }
 	/** The host's stack, newest first, bounded (`parseWireClosedTabs()`). */
 	| { kind: 'closed-tabs'; closedTabs: ClosedTabSummary[] }
 	/** `tabId`: the tab open on the host now. `wasDuplicate`: it was already open. */
@@ -262,6 +313,8 @@ const ACTION_KINDS: readonly PeerAgentActionKind[] = [
 	'rename-tab',
 	'star-tab',
 	'close-tab',
+	'delete-message',
+	'chat-shell',
 	'remove-queued',
 	'pause-queued',
 	'merge-queued',
@@ -272,6 +325,7 @@ const ACTION_KINDS: readonly PeerAgentActionKind[] = [
 	'side-question',
 	'consult',
 	'consult-cancel',
+	'agent-run',
 	'closed-tabs',
 	'reopen-tab',
 	'update-agent',
@@ -323,11 +377,12 @@ export async function runPeerAgentAction(
 ): Promise<ClientResult<PeerAgentActionResult>> {
 	switch (action.kind) {
 		case 'send': {
+			const originHost = action.originHost ?? context.originHost;
 			const sent = await client.turns.send(agent.id, action.tabId, {
 				text: action.text,
 				...(action.images?.length ? { images: action.images } : {}),
 				...(action.dispatchId ? { dispatchId: action.dispatchId } : {}),
-				...(context.originHost ? { originHost: context.originHost } : {}),
+				...(originHost ? { originHost } : {}),
 				...(action.overrides ? { overrides: action.overrides } : {}),
 				...(action.held === true ? { held: true } : {}),
 				...(action.agentContext ? { agentContext: action.agentContext } : {}),
@@ -397,6 +452,34 @@ export async function runPeerAgentAction(
 		case 'close-tab': {
 			const closed = await client.tabs.close(agent.id, action.tabId);
 			return closed.ok ? { ok: true, value: { kind: 'close-tab', tabId: action.tabId } } : closed;
+		}
+		case 'delete-message': {
+			if (!client.tabs.deleteMessage) {
+				return unsupportedAction('tabs.deleteMessage', 'delete a message');
+			}
+			const deleted = await client.tabs.deleteMessage(agent.id, action.tabId, action.messageId);
+			return deleted.ok
+				? {
+						ok: true,
+						value: {
+							kind: 'delete-message',
+							tabId: action.tabId,
+							removedIds: deleted.value.removedIds,
+						},
+					}
+				: deleted;
+		}
+		case 'chat-shell': {
+			if (!client.tabs.shellCommand) {
+				return unsupportedAction('tabs.shellCommand', 'run a shell command');
+			}
+			const { kind, ...request } = action;
+			const originHost = request.originHost ?? context.originHost;
+			const answered = await client.tabs.shellCommand(agent.id, {
+				...request,
+				...(request.action === 'run' && originHost ? { originHost } : {}),
+			});
+			return answered.ok ? { ok: true, value: { kind, run: answered.value } } : answered;
 		}
 		case 'remove-queued': {
 			const removed = await client.turns.queue.remove(agent.id, action.itemId);
@@ -497,6 +580,31 @@ export async function runPeerAgentAction(
 				? { ok: true, value: { kind: 'consult-cancel', canceled: stopped.value.canceled } }
 				: stopped;
 		}
+		case 'agent-run': {
+			const { kind, askerAgentId, runId, prompt, timeoutMs, ...agentRun } = action;
+			const ran = await client.consults.ask({
+				targetAgentId: agent.id,
+				question: prompt,
+				askerKey: remoteAskerKeyOf(
+					{ agentId: askerAgentId, tabId: agentRunAskerTabId(runId) },
+					context
+				),
+				timeoutMs,
+				agentRun,
+			});
+			if (!ran.ok) return ran;
+			const { answer, agentSessionId, usage, shell } = ran.value;
+			return {
+				ok: true,
+				value: {
+					kind,
+					answer,
+					...(agentSessionId ? { agentSessionId } : {}),
+					...(usage ? { usage } : {}),
+					...(shell ? { shell } : {}),
+				},
+			};
+		}
 		case 'closed-tabs': {
 			if (!client.tabs.closed) return unsupportedAction('tabs.closed', 'keep closed tabs');
 			const read = await client.tabs.closed(agent.id);
@@ -508,6 +616,9 @@ export async function runPeerAgentAction(
 			if (!client.tabs.reopen) return unsupportedAction('tabs.reopen', 'reopen a closed tab');
 			const reopened = await client.tabs.reopen(agent.id, {
 				...(action.tabId ? { tabId: action.tabId } : { index: action.index ?? 0 }),
+				...(action.expectedNativeSessionBinding
+					? { expectedNativeSessionBinding: action.expectedNativeSessionBinding }
+					: {}),
 			});
 			return reopened.ok
 				? {
@@ -626,6 +737,7 @@ export function parsePeerAgentAction(raw: unknown): PeerAgentAction {
 			const agentNotes = readTurnAgentText(value.agentNotes, 'agentNotes');
 			if (!agentNotes.ok) throw new Error(agentNotes.error);
 			const entryId = readTurnEntryId(value.entryId);
+			const originHost = normalizeOriginHost(value.originHost);
 			return {
 				kind,
 				tabId: tabId(),
@@ -637,6 +749,7 @@ export function parsePeerAgentAction(raw: unknown): PeerAgentAction {
 				...(agentContext.value ? { agentContext: agentContext.value } : {}),
 				...(agentNotes.value ? { agentNotes: agentNotes.value } : {}),
 				...(entryId ? { entryId } : {}),
+				...(originHost ? { originHost } : {}),
 			};
 		}
 		case 'interrupt':
@@ -653,6 +766,15 @@ export function parsePeerAgentAction(raw: unknown): PeerAgentAction {
 			return { kind, tabId: tabId(), starred: value.starred };
 		case 'close-tab':
 			return { kind, tabId: tabId() };
+		case 'delete-message':
+			if (!nonEmptyString(value.messageId)) throw new Error('Missing message id');
+			return { kind, tabId: tabId(), messageId: value.messageId.trim() };
+		case 'chat-shell': {
+			const parsed = parseChatShellCommandRequest({ ...value, sessionId: 'agent' });
+			if (!parsed.ok) throw new Error(parsed.error);
+			const { sessionId: _agent, ...request } = parsed.request;
+			return { kind, ...request };
+		}
 		case 'remove-queued':
 			if (!nonEmptyString(value.itemId)) throw new Error('Missing queued item id');
 			return { kind, itemId: value.itemId };
@@ -715,6 +837,18 @@ export function parsePeerAgentAction(raw: unknown): PeerAgentAction {
 		case 'closed-tabs':
 			return { kind };
 		case 'reopen-tab': {
+			if (value.historyEntryId !== undefined) {
+				throw new Error('History reopen requires an exact retained tab ID');
+			}
+			if (value.expectedNativeSessionBinding !== undefined) {
+				const expectedNativeSessionBinding = parseNativeSessionBinding(
+					value.expectedNativeSessionBinding
+				);
+				if (expectedNativeSessionBinding?.state !== 'bound' || value.index !== undefined) {
+					throw new Error('Scoped reopen requires a tab ID and a valid native session binding');
+				}
+				return { kind, tabId: tabId(), expectedNativeSessionBinding };
+			}
 			if (typeof value.tabId === 'string' && value.tabId.trim()) {
 				return { kind, tabId: value.tabId.trim() };
 			}
@@ -729,6 +863,8 @@ export function parsePeerAgentAction(raw: unknown): PeerAgentAction {
 			if (!asker) throw new Error('Missing asker');
 			return { kind, asker };
 		}
+		case 'agent-run':
+			throw new Error('An agent run is started by the app itself.');
 		case 'update-agent':
 			return { kind, patch: parseAgentPatch(value.patch) };
 		case 'update-tab':
@@ -794,6 +930,9 @@ function parseAutoRunLaunch(raw: unknown): AutoRunLaunchInput {
 	const model = optionalString(record, 'model');
 	const effort = optionalString(record, 'effort');
 	const prompt = optionalString(record, 'prompt');
+	const taskSelectionMode = optionalString(record, 'taskSelectionMode');
+	const autoResumeAfterMin = optionalCount(record, 'autoResumeAfterMin') ?? undefined;
+	const maxAutoResumes = optionalCount(record, 'maxAutoResumes') ?? undefined;
 	const checked = validateAutoRunLaunch({
 		documents,
 		...(record.loop === true ? { loop: true } : {}),
@@ -802,6 +941,15 @@ function parseAutoRunLaunch(raw: unknown): AutoRunLaunchInput {
 		...(effort !== undefined ? { effort } : {}),
 		...(prompt !== undefined ? { prompt } : {}),
 		...(record.ignoreModelHints === true ? { ignoreModelHints: true } : {}),
+		// The launch check refuses a mode it does not know.
+		...(taskSelectionMode !== undefined
+			? { taskSelectionMode: taskSelectionMode as TaskSelectionMode }
+			: {}),
+		...autoResumeFields({
+			...(record.autoResumeOnError === false ? { autoResumeOnError: false } : {}),
+			autoResumeAfterMin,
+			maxAutoResumes,
+		}),
 	});
 	if (!checked.ok) throw new Error(checked.reason);
 	return checked.value;
@@ -813,12 +961,14 @@ function parseGoalRunLaunch(raw: unknown): GoalRunLaunchInput {
 	if (typeof record.goal !== 'string') throw new Error('Say what the run should achieve.');
 	const exitCriteria = optionalString(record, 'exitCriteria');
 	const maxIterations = optionalCount(record, 'maxIterations');
+	const persistHours = optionalCount(record, 'persistHours');
 	const model = optionalString(record, 'model');
 	const effort = optionalString(record, 'effort');
 	const checked = validateGoalRunLaunch({
 		goal: record.goal,
 		...(exitCriteria !== undefined ? { exitCriteria } : {}),
 		...(maxIterations !== undefined ? { maxIterations } : {}),
+		...(persistHours !== undefined ? { persistHours } : {}),
 		...(model !== undefined ? { model } : {}),
 		...(effort !== undefined ? { effort } : {}),
 	});
@@ -847,7 +997,7 @@ const isStringMap: FieldCheck = (value) =>
  * The fields an `update-agent` action may carry, with the type each takes. `ssh` is absent on
  * purpose: an agent on a host runs there, so an SSH setting would point it back out.
  */
-const AGENT_PATCH_CHECKS: Partial<Record<AgentPatchField, FieldCheck>> = {
+const AGENT_PATCH_CHECKS: Partial<Record<keyof AgentPatch, FieldCheck>> = {
 	name: isNonEmptyString,
 	cwd: isNonEmptyString,
 	groupId: orNull(isNonEmptyString),
@@ -858,6 +1008,7 @@ const AGENT_PATCH_CHECKS: Partial<Record<AgentPatchField, FieldCheck>> = {
 	customPath: orNull(isString),
 	customArgs: orNull(isString),
 	env: orNull(isStringMap),
+	envKeep: isEnvKeepList,
 	autoRunFolderPath: isString,
 	nudgeMessage: orNull(isString),
 	newSessionMessage: orNull(isString),
@@ -868,6 +1019,9 @@ const AGENT_PATCH_CHECKS: Partial<Record<AgentPatchField, FieldCheck>> = {
 	maestroPPath: orNull(isString),
 	codexTransport: orNull(isCodexTransport),
 	harnessControlMode: orNull(isHarnessControlMode),
+	...Object.fromEntries(
+		AGENT_RUN_SETTINGS.map((key) => [key, (value: unknown) => isRunSettingValue(key, value)])
+	),
 };
 
 const TAB_PATCH_CHECKS: Record<keyof TabPatch, FieldCheck> = {
@@ -875,15 +1029,18 @@ const TAB_PATCH_CHECKS: Record<keyof TabPatch, FieldCheck> = {
 	thinking: (value) => asThinkingMode(value) !== undefined,
 	model: orNull(isString),
 	effort: orNull(isString),
+	cyberAccessProgram: orNull(isCodexCyberAccessProgram),
 	saveToHistory: isBoolean,
 	enterToSend: orNull(isBoolean),
 	agentSessionId: isNonEmptyString,
 	mergedContext: isNonEmptyString,
+	pinnedMessages: Array.isArray,
 };
 
 const TURN_OVERRIDE_CHECKS: Record<keyof TurnOverrides, FieldCheck> = {
 	model: isNonEmptyString,
 	effort: isNonEmptyString,
+	cyberAccessProgram: isCodexCyberAccessProgram,
 	readOnly: isBoolean,
 	saveToHistory: isBoolean,
 };
@@ -908,7 +1065,11 @@ function parsePatch<T extends object>(
 }
 
 function parseAgentPatch(raw: unknown): AgentPatch {
-	return parsePatch<AgentPatch>(raw, AGENT_PATCH_CHECKS, 'agent settings');
+	const patch = parsePatch<AgentPatch>(raw, AGENT_PATCH_CHECKS, 'agent settings');
+	if (patch.envKeep !== undefined && patch.env === undefined) {
+		throw new Error("The agent settings field 'envKeep' needs 'env'");
+	}
+	return patch;
 }
 
 function parseTabPatch(raw: unknown): TabPatch {

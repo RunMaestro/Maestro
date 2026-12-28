@@ -170,6 +170,23 @@ describe('safeClipboardWriteImage', () => {
 			expect(shellMock.copyImageToClipboard).toHaveBeenCalledWith(dataUrl);
 			expect(clipboardMock.write).not.toHaveBeenCalled();
 		});
+
+		it('materializes maestro-media:// URLs to a data URL on demand before copying', async () => {
+			const streamUrl = 'maestro-media://stream/tok3n/2f746d702f612e706e67';
+			const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+				ok: true,
+				blob: async () => new Blob(['png-bytes'], { type: 'image/png' }),
+			} as unknown as Response);
+			try {
+				expect(await safeClipboardWriteImage(streamUrl)).toBe(true);
+				expect(fetchSpy).toHaveBeenCalledWith(streamUrl);
+				expect(shellMock.copyImageToClipboard).toHaveBeenCalledWith(
+					expect.stringMatching(/^data:image\/png;base64,/)
+				);
+			} finally {
+				fetchSpy.mockRestore();
+			}
+		});
 	});
 
 	describe('web-desktop (isWebDesktop true)', () => {

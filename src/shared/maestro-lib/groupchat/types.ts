@@ -141,6 +141,8 @@ export interface GroupChatSessionInfo {
 	customArgs?: string;
 	customEnvVars?: Record<string, string>;
 	customModel?: string;
+	/** Codex Cyber access program (Daybreak); unset is Off. */
+	cyberAccessProgram?: string;
 	/** Claude token-source opt-in (Claude Code participants only). See getClaudeTokenMode. */
 	enableMaestroP?: boolean;
 	/** Refines enableMaestroP: 'interactive' (always TUI) vs 'dynamic' (auto-switch). */
@@ -230,6 +232,8 @@ export interface GroupChatSpawn {
 	appendSystemPrompt?: string;
 	/** True when `args` resume an existing provider session. */
 	isResume?: boolean;
+	/** The provider session `args` resume, for a turn that runs without them (on an agent's host). */
+	resumeProviderSessionId?: string;
 	/**
 	 * The Maestro agent record this process runs as (a participant's or a consulted agent's id),
 	 * and the feature launching it. The host checks a hosted agent's launch against

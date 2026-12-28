@@ -13,10 +13,6 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import type Database from 'better-sqlite3';
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 import { runMigrations } from '../../../main/stats/migrations';
 import {
 	insertAutoRunSession,
@@ -24,13 +20,11 @@ import {
 	finishAutoRunSession,
 	getAutoRunSessions,
 	getAutoRunTurnsByHour,
-	clearAutoRunCache,
 } from '../../../main/stats/auto-run';
 import {
 	incrementShortcutUsage,
 	getShortcutUsageByShortcut,
 	getShortcutUsageTotal,
-	clearShortcutUsageCache,
 } from '../../../main/stats/shortcut-usage';
 
 function openDb(): Database.Database {
@@ -61,9 +55,6 @@ function openDb(): Database.Database {
 let db: Database.Database;
 
 beforeEach(() => {
-	// Statement caches key on the db handle; a fresh db per test needs fresh caches.
-	clearAutoRunCache();
-	clearShortcutUsageCache();
 	db = openDb();
 	runMigrations(db);
 });

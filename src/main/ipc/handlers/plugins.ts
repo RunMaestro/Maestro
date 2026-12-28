@@ -12,7 +12,7 @@
  */
 
 import { ipcMain } from 'electron';
-import { withIpcErrorLogging, type CreateHandlerOptions } from '../../utils/ipcHandler';
+import { withIpcErrorLogging, createHandlerOpts } from '../../utils/ipcHandler';
 import { HOST_API_VERSION } from '../../../shared/plugins/host-api';
 import type { PluginRecord, PluginRegistry } from '../../../shared/plugins/plugin-registry';
 import type { AggregatedContributions } from '../../../shared/plugins/contributions';
@@ -23,18 +23,19 @@ import type { PluginPublishedGrouping } from '../../plugins/plugin-grouping-regi
 import { PLUGIN_ID_PATTERN } from '../../../shared/plugins/plugin-manifest';
 import { setPanelHtmlProvider } from '../../plugins/plugin-panel-host';
 import { getFirstPartyBridge, type FirstPartyBridgeState } from '../../plugins/first-party-bridge';
+import { isBridgeInvokeEvent } from '../../web-server/handlers/bridgeHandlers';
+import { desktopOnlyEncoreFlagError, isDesktopOnlyEncoreFlag } from '../../../shared/webLogin';
 import {
 	FIRST_PARTY_PLUGINS,
 	isFirstPartyPluginAvailableOn,
 	type FirstPartyEncoreFlag,
 } from '../../../shared/plugins/first-party';
+import { ompRpcSessionManager } from '../../process-manager/spawners/OmpRpcSessionManager';
+import { warmAcpSessionManager } from '../../process-manager/spawners/WarmAcpSessionManager';
 
 const LOG_CONTEXT = '[Plugins]';
 
-const handlerOpts = (operation: string): Pick<CreateHandlerOptions, 'context' | 'operation'> => ({
-	context: LOG_CONTEXT,
-	operation,
-});
+const handlerOpts = createHandlerOpts(LOG_CONTEXT);
 
 /** Serializable snapshot returned by list/toggle channels. */
 export interface PluginListSnapshot {
@@ -331,7 +332,16 @@ export function registerPluginsHandlers(deps: PluginsHandlerDependencies): void 
 
 	ipcMain.handle(
 		'plugins:first-party-set-enabled',
-		async (event, flag: unknown, enabled: unknown): Promise<FirstPartyBridgeState> =>
-			wrappedFirstPartySetEnabled(event, flag, enabled)
+		async (event, flag: unknown, enabled: unknown): Promise<FirstPartyBridgeState> => {
+			// A web client may toggle Encore features, but not a desktop-only one:
+			// switching Web Login is account administration (see shared/webLogin.ts).
+			if (isBridgeInvokeEvent(event) && isDesktopOnlyEncoreFlag(flag)) {
+				throw new Error(desktopOnlyEncoreFlagError(flag));
+			}
+			if (flag === 'ompWorkbench' && enabled === false) {
+				await Promise.all([ompRpcSessionManager.closeAll(), warmAcpSessionManager.closeAll()]);
+			}
+			return wrappedFirstPartySetEnabled(event, flag, enabled);
+		}
 	);
 }

@@ -58,6 +58,13 @@ export interface ModelTokenUsage extends Required<
 	cacheReadTokens: number;
 	cacheCreationTokens: number;
 	/**
+	 * The 1-hour share of `cacheCreationTokens` (a subset). Present only when the
+	 * split is COMPLETE, so a rate-table cost can be derived again from it
+	 * (`withCurrentPrices`); absent on a bucket from a producer that cannot tell,
+	 * whose cost is kept as it was priced.
+	 */
+	cacheCreation1hTokens?: number;
+	/**
 	 * Numeric projection of accounting.cost when present (zero if unavailable).
 	 * Legacy providers retain reported or rate-table amounts; consult accounting
 	 * before interpreting a numeric zero as measured free usage.

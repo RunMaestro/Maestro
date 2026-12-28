@@ -23,6 +23,8 @@ import {
 	ScanEye,
 	KeyRound,
 	Gauge,
+	PanelsTopLeft,
+	Cpu,
 	ShieldCheck,
 	ShieldAlert,
 	ShieldX,
@@ -67,6 +69,8 @@ const BUILTIN_ICONS: Record<string, LucideIcon> = {
 	computerHistory: ScanEye,
 	maestroRun: KeyRound,
 	throughputGauge: Gauge,
+	studio: PanelsTopLeft,
+	ompWorkbench: Cpu,
 };
 
 const TRUST_META: Record<
@@ -177,7 +181,7 @@ export function ExtensionsGrid({
 							onSelect(ext);
 						}}
 						onFocus={() => onActiveIndexChange(index)}
-						className="flex flex-col gap-2 rounded-lg border p-3 text-left transition-colors hover:bg-white/5 outline-none"
+						className="card-button flex flex-col gap-2 rounded-lg border p-3 text-left transition-colors hover:bg-white/5 outline-none"
 						style={{
 							borderColor: isEnabled ? theme.colors.accent : theme.colors.border,
 							backgroundColor: isEnabled ? `${theme.colors.accent}08` : 'transparent',

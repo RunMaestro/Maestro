@@ -6,8 +6,6 @@
 
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
-
 import {
 	AutoFederationCoordinator,
 	BLOCKED_RETRY_MS,

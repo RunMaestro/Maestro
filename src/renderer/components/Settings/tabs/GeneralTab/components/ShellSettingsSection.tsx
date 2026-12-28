@@ -1,28 +1,20 @@
 import type { CSSProperties } from 'react';
 import { Check, ChevronDown, Terminal } from 'lucide-react';
-import type { Theme } from '../../../../../types';
-import type { ShellSettingsState } from '../types';
+import { useSettingsValues } from '../../../../../hooks/settings/useSettings';
 import { SettingsSectionHeading } from '../../../SettingsSectionHeading';
+import type { SettingsSectionProps } from '../../../settingsSections';
+import { useShellSettingsState } from '../hooks';
 
-interface ShellSettingsSectionProps {
-	theme: Theme;
-	defaultShell: string;
-	setCustomShellPath: (path: string) => void;
-	customShellPath: string;
-	setShellArgs: (args: string) => void;
-	shellArgs: string;
-	shellState: ShellSettingsState;
-}
-
-export function ShellSettingsSection({
-	theme,
-	defaultShell,
-	setCustomShellPath,
-	customShellPath,
-	setShellArgs,
-	shellArgs,
-	shellState,
-}: ShellSettingsSectionProps) {
+export function ShellSettingsSection({ theme }: SettingsSectionProps) {
+	const {
+		defaultShell,
+		setDefaultShell,
+		customShellPath,
+		setCustomShellPath,
+		shellArgs,
+		setShellArgs,
+	} = useSettingsValues();
+	const shellState = useShellSettingsState({ setDefaultShell });
 	const {
 		shells,
 		shellsLoading,
@@ -51,7 +43,7 @@ export function ShellSettingsSection({
 								onClick={() => selectShell(shell)}
 								onMouseEnter={handleShellInteraction}
 								onFocus={handleShellInteraction}
-								className={`w-full text-left p-3 rounded border transition-all ${
+								className={`card-button w-full text-left p-3 rounded border transition-all ${
 									defaultShell === shell.id ? 'ring-2' : ''
 								} row-hover`}
 								style={
@@ -115,7 +107,7 @@ export function ShellSettingsSection({
 					) : (
 						<div className="space-y-2">
 							<button
-								className="w-full text-left p-3 rounded border ring-2"
+								className="card-button w-full text-left p-3 rounded border ring-2"
 								style={
 									{
 										borderColor: theme.colors.border,

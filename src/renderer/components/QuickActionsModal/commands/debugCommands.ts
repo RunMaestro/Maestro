@@ -314,7 +314,8 @@ export function buildDebugCommands({
 		commands.push({
 			id: 'debugStartProfiling',
 			label: 'Debug: Start Performance Profiling',
-			subtext: 'Capture a Chromium trace to diagnose UI lag (ends itself when the buffer fills)',
+			subtext:
+				'Capture a Chromium trace to diagnose UI lag: pick how long it runs and which agent analyzes it',
 			action: () => {
 				onStartProfiling();
 				setQuickActionOpen(false);

@@ -14,6 +14,7 @@ import type {
 	ErrorNodeData,
 } from '../../../../shared/cue-pipeline-types';
 import type { Theme } from '../../../../shared/theme-types';
+import type { CuePolicyViolation } from '../../../../shared/cue/policy-contracts';
 import type { TriggerNodeDataProps } from '../nodes/TriggerNode';
 import type { AgentNodeDataProps } from '../nodes/AgentNode';
 import type { CommandNodeDataProps } from '../nodes/CommandNode';
@@ -21,6 +22,7 @@ import type { ErrorNodeDataProps } from '../nodes/ErrorNode';
 import type { PipelineGroupNodeDataProps } from '../nodes/PipelineGroupNode';
 import type { AgentClusterNodeDataProps } from '../nodes/AgentClusterNode';
 import type { PipelineHome } from './pipelineMembership';
+import { edgeStateLabels } from './edgeState';
 import type { PipelineEdgeData } from '../edges/PipelineEdge';
 // Node summaries live in shared/ so the pipeline LIST view describes a trigger
 // or command exactly the way the graph node labels it.
@@ -295,6 +297,8 @@ export function convertToReactFlowNodes(
 		 *  run. Used to pulse running agent nodes so the active leg is visible
 		 *  even when the user isn't watching the edges between them. */
 		runningAgentsByPipeline?: Map<string, Set<string>>;
+		/** Per-node policy violations keyed by compositeId (`${pipeline.id}:${node.id}`). */
+		nodePolicyViolations?: ReadonlyMap<string, CuePolicyViolation[]>;
 	},
 	theme?: Theme,
 	/** Pre-computed Y-offsets to use instead of recomputing from bounding boxes.
@@ -488,6 +492,7 @@ export function convertToReactFlowNodes(
 					isSaved: triggerOptions?.isSaved,
 					isRunning,
 					fanOutCount: fanOutCount > 1 ? fanOutCount : undefined,
+					policyViolations: triggerOptions?.nodePolicyViolations?.get(compositeId),
 					theme,
 				};
 				nodes.push({
@@ -533,6 +538,7 @@ export function convertToReactFlowNodes(
 					pipelineColors,
 					onConfigure: onConfigureNode,
 					isRunning: isAgentRunning,
+					policyViolations: triggerOptions?.nodePolicyViolations?.get(compositeId),
 					theme,
 				};
 				nodes.push({
@@ -558,6 +564,7 @@ export function convertToReactFlowNodes(
 					pipelineCount: 1,
 					pipelineColors: [pipeline.color],
 					onConfigure: onConfigureNode,
+					policyViolations: triggerOptions?.nodePolicyViolations?.get(compositeId),
 					theme,
 				};
 				nodes.push({
@@ -665,6 +672,7 @@ export function convertToReactFlowEdges(
 				mode: pEdge.mode,
 				isActivePipeline: isActive,
 				isRunning,
+				stateLabels: edgeStateLabels(pEdge),
 				theme,
 			};
 			edges.push({

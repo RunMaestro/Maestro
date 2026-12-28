@@ -103,4 +103,40 @@ describe('Process TabRemote Preload API', () => {
 			});
 		});
 	});
+
+	describe('remote reorder tab', () => {
+		it('forwards responseChannel and sends the answer back on it', () => {
+			const callback = vi.fn();
+
+			api.onRemoteReorderTab(callback);
+			const handler = mockOn.mock.calls.find(([channel]) => channel === 'remote:reorderTab')?.[1];
+			handler({}, 'session-1', 'tab-1', 2, 'move-response');
+			expect(callback).toHaveBeenCalledWith('session-1', 'tab-1', 2, 'move-response');
+
+			const result = { success: true, fromIndex: 0, toIndex: 2 };
+			api.sendRemoteReorderTabResponse('move-response', result);
+			expect(mockSend).toHaveBeenCalledWith('move-response', result);
+		});
+	});
+
+	describe('remote star tab', () => {
+		it('forwards responseChannel with star events', () => {
+			const callback = vi.fn();
+
+			api.onRemoteStarTab(callback);
+			const handler = mockOn.mock.calls.find(([channel]) => channel === 'remote:starTab')?.[1];
+			handler({}, 'session-1', 'tab-1', true, 'star-response');
+
+			expect(callback).toHaveBeenCalledWith('session-1', 'tab-1', true, 'star-response');
+		});
+
+		it('sends star response via ipcRenderer.send', () => {
+			api.sendRemoteStarTabResponse('star-response', { success: false, error: 'No session' });
+
+			expect(mockSend).toHaveBeenCalledWith('star-response', {
+				success: false,
+				error: 'No session',
+			});
+		});
+	});
 });

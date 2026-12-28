@@ -64,7 +64,7 @@ export const SearchModeDropdown = React.memo(function SearchModeDropdown({
 						<button
 							key={mode}
 							onClick={() => onSelect(mode)}
-							className={`w-full flex items-start gap-3 px-3 py-2.5 text-left hover:bg-white/5 transition-colors ${searchMode === mode ? 'bg-white/10' : ''}`}
+							className={`card-button w-full flex items-start gap-3 px-3 py-2.5 text-left hover:bg-white/5 transition-colors ${searchMode === mode ? 'bg-white/10' : ''}`}
 						>
 							<Icon
 								className="w-4 h-4 mt-0.5"

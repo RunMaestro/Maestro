@@ -21,22 +21,29 @@ import { Spinner } from './ui/Spinner';
 import type { Theme } from '../types';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { Modal } from './ui/Modal';
-import { useSettings } from '../hooks';
+import { useSettings } from '../hooks/settings/useSettings';
 import { UpdateReleaseCard } from './UpdateReleaseCard';
 import { UpdateRollbackPanel } from './UpdateRollbackPanel';
+import { UpdateMarquee } from './UpdateMarquee/UpdateMarquee';
 import { openUrl } from '../utils/openUrl';
 import { selectIsAnySessionBusy, useSessionStore } from '../stores/sessionStore';
 import { selectHasAnyActiveBatch, useBatchStore } from '../stores/batchStore';
-import { useRestartPendingStore } from '../stores/restartPendingStore';
+import { useRestartPendingStore, type DownloadKind } from '../stores/restartPendingStore';
+import { useIsLifecycleOwner } from '../contexts/WindowContext';
 import { notifyToast } from '../stores/notificationStore';
-import {
-	saveAutoRunsForRestart,
-	selectResumableAutoRunIds,
-} from '../services/autoRunRestartResume';
+import { selectResumableAutoRunIds } from '../services/autoRunRestartResume';
+import { hasActiveShellCommands } from '../services/shellCommand';
+import { useHasActiveShellCommands } from '../hooks/ui/useHasActiveShellCommands';
+import { performDeferredRestart, type DeferredRestartResult } from '../services/autoUpdate';
 import { ipcErrorMessage } from '../../shared/serializeError';
 import { formatSize } from '../../shared/formatters';
-import { normalizeReleaseTag, type RollbackTargetsResult } from '../../shared/updateRollback';
-import { compareVersions } from '../../shared/pathUtils';
+import {
+	normalizeReleaseTag,
+	resolveUpdateDownloadKind,
+	willUpdateRestartResumeAutoRuns,
+	type RollbackTargetsResult,
+} from '../../shared/updateRollback';
+import { Checkbox } from './ui/Checkbox';
 
 interface Release {
 	tag_name: string;
@@ -56,9 +63,6 @@ interface UpdateCheckResult {
 	assetsReady: boolean;
 	error?: string;
 }
-
-/** What a download is: a forward update, or a rollback to an earlier release. */
-type DownloadKind = 'update' | 'rollback';
 
 interface UpdateCheckModalProps {
 	theme: Theme;
@@ -87,9 +91,7 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 	// status carries no version, so the modal's own request decides then.
 	const downloadedVersion = downloadStatus.info?.version;
 	const activeDownloadKind: DownloadKind = downloadedVersion
-		? compareVersions(downloadedVersion, __APP_VERSION__) < 0
-			? 'rollback'
-			: 'update'
+		? resolveUpdateDownloadKind(downloadedVersion, __APP_VERSION__)
 		: (downloadKind ?? 'update');
 	const activeDownloadTag =
 		downloadTag ?? (downloadedVersion ? normalizeReleaseTag(downloadedVersion) : null);
@@ -111,8 +113,12 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 	const anySessionBusy = useSessionStore(selectIsAnySessionBusy);
 	const anyBatchRunning = useBatchStore(selectHasAnyActiveBatch);
 	const isAppActive = anySessionBusy || anyBatchRunning;
-	const restartPending = useRestartPendingStore((s) => s.pending);
-	const setRestartPending = useRestartPendingStore((s) => s.setPending);
+	const isLifecycleOwner = useIsLifecycleOwner();
+	const restartPending = useRestartPendingStore((s) => s.mode === 'update');
+	const pendingDownloadKind = useRestartPendingStore((s) => s.downloadKind);
+	const restartCommitted = useRestartPendingStore((s) => s.committed);
+	const requestRestart = useRestartPendingStore((s) => s.requestRestart);
+	const cancelRestart = useRestartPendingStore((s) => s.cancel);
 
 	// Auto Runs survive the restart: each one's place is saved and the next
 	// launch continues it (services/autoRunRestartResume.ts). Work that does
@@ -131,11 +137,26 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 	const otherAgentsBusy = useSessionStore((s) =>
 		s.sessions.some((session) => session.state === 'busy' && !runningBatchIds.includes(session.id))
 	);
+	const shellCommandsActive = useHasActiveShellCommands();
 	// An older build may predate Auto Run restart-resume, so a rollback restart
 	// never promises it (and never saves runs it cannot honor).
 	const resumableCount = activeDownloadKind === 'rollback' ? 0 : resumableAutoRunIds.length;
 	const onlyResumableWork =
-		resumableCount > 0 && !otherAgentsBusy && runningBatchIds.length === resumableCount;
+		resumableCount > 0 &&
+		!otherAgentsBusy &&
+		!shellCommandsActive &&
+		runningBatchIds.length === resumableCount;
+	// Set when Restart and Resume came back busy for work this dialog cannot
+	// see (a terminal command, a Cue run, a queued message, a group chat). The
+	// restart's own check is the authority, so the dialog stops offering the
+	// resume path and offers the forced one instead.
+	const [resumeRefused, setResumeRefused] = useState(false);
+	const offerResume = onlyResumableWork && !resumeRefused;
+	// The warning can open on a refusal this window has no indicator for (a
+	// terminal command, a Cue run, a queued message, a group chat). Naming Auto
+	// Runs or agents then would blame work that is not running.
+	const unseenWorkBlocks =
+		resumeRefused || (!anySessionBusy && !anyBatchRunning && !shellCommandsActive);
 	const autoRunNoun = resumableCount === 1 ? 'Auto Run' : 'Auto Runs';
 	const [savingAutoRuns, setSavingAutoRuns] = useState(false);
 	// Check for updates on mount
@@ -172,15 +193,38 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 		};
 	}, [showRollback, enableBetaUpdates, rollbackReload]);
 
-	// Subscribe to update status changes
+	// Subscribe to update status changes and hydrate initial status on mount
+	// so opening the main window's dialog after a download started or finished
+	// elsewhere immediately shows the current package state.
 	useEffect(() => {
-		const unsubscribe = window.maestro.updates.onStatus((status) => {
+		let cancelled = false;
+		let receivedStatusEvent = false;
+		const applyStatus = (status: UpdateStatus) => {
+			if (cancelled) return;
 			setDownloadStatus(status);
-			if (status.status === 'error' && status.error) {
-				setDownloadError(status.error);
+			if (status.status === 'error') {
+				setSavingAutoRuns(false);
+				if (status.error) {
+					setDownloadError(status.error);
+				}
+			} else if (status.status === 'downloading') {
+				// A new download replaces whatever failed before, including one another
+				// window, the CLI or the auto-install started.
+				setDownloadError(null);
 			}
+		};
+		const unsubscribe = window.maestro.updates.onStatus((status) => {
+			receivedStatusEvent = true;
+			applyStatus(status);
 		});
-		return () => unsubscribe();
+		void window.maestro.updates.getStatus?.().then((status) => {
+			if (receivedStatusEvent || !status) return;
+			applyStatus(status);
+		});
+		return () => {
+			cancelled = true;
+			unsubscribe();
+		};
 	}, []);
 
 	const checkForUpdates = async () => {
@@ -247,7 +291,7 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 	const handleRollback = async (tag: string) => {
 		setDownloadError(null);
 		setShowBusyWarning(false);
-		setRestartPending(false);
+		cancelRestart();
 		setDownloadKind('rollback');
 		setDownloadTag(tag);
 		setDownloadStatus({
@@ -261,43 +305,131 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 		}
 	};
 
-	const handleInstallUpdate = () => {
-		if (isAppActive) {
-			setShowBusyWarning(true);
+	const handleRestartResult = (result: DeferredRestartResult) => {
+		if (result.ok) {
+			setShowBusyWarning(false);
 			return;
 		}
-		window.maestro.updates.install();
-	};
-
-	const handleRestartNow = async () => {
-		if (resumableCount > 0) {
-			setSavingAutoRuns(true);
-			try {
-				await saveAutoRunsForRestart('update');
-			} catch (error) {
-				// Restarting now would drop the runs the user was told would resume.
-				setSavingAutoRuns(false);
+		setSavingAutoRuns(false);
+		switch (result.stage) {
+			case 'busy':
+				if (result.work) {
+					setShowBusyWarning(true);
+					if (result.reason) setDownloadError(result.reason);
+				} else if (result.reason) {
+					setDownloadError(result.reason);
+				} else {
+					setShowBusyWarning(true);
+				}
+				break;
+			case 'draft':
 				notifyToast({
 					type: 'error',
 					title: 'Restart Canceled',
-					message: `Could not save Auto Run progress: ${ipcErrorMessage(error)}`,
+					message: result.message,
 					dismissible: true,
 				});
-				return;
-			}
+				break;
+			case 'save':
+				notifyToast({
+					type: 'error',
+					title: 'Restart Canceled',
+					message: `Could not save Auto Run progress: ${ipcErrorMessage(result.error)}`,
+					dismissible: true,
+				});
+				break;
+			case 'checkpoint':
+				notifyToast({
+					type: 'error',
+					title: 'Restart Canceled',
+					message: `The saved Auto Run progress could not be cleared either: ${ipcErrorMessage(result.error)}`,
+					dismissible: true,
+				});
+				break;
+			case 'install':
+			case 'relaunch':
+				setDownloadError(result.message);
+				break;
+			case 'cancelled':
+			case 'flush':
+				break;
 		}
-		setShowBusyWarning(false);
-		setRestartPending(false);
-		window.maestro.updates.install();
 	};
 
+	const requireDownloadedVersion = (): string | null => {
+		const version =
+			downloadStatus.status === 'downloaded' ? downloadStatus.info?.version : undefined;
+		if (!version) {
+			setDownloadError('Downloaded update version is unknown. Refresh and try again.');
+			return null;
+		}
+		return version;
+	};
+
+	const handleInstallUpdate = async () => {
+		if (!isLifecycleOwner) return;
+		setResumeRefused(false);
+		if (isAppActive || hasActiveShellCommands()) {
+			setShowBusyWarning(true);
+			return;
+		}
+		const expectedVersion = requireDownloadedVersion();
+		if (!expectedVersion) return;
+		cancelRestart();
+		const result = await performDeferredRestart(
+			'update',
+			{ action: 'restart', resumeSessionIds: [] },
+			{
+				allowAutoRunResume: activeDownloadKind !== 'rollback',
+				expectedVersion,
+			}
+		);
+		handleRestartResult(result);
+	};
+
+	// `force` is the user's explicit Restart Now Anyway: it skips the busy
+	// checks (still saving drafts and resumable Auto Runs). Restart and Resume
+	// is not forced, so work that starts or is found during the save holds it.
+	const restartNow = async (force: boolean) => {
+		if (!isLifecycleOwner) return;
+		const expectedVersion = requireDownloadedVersion();
+		if (!expectedVersion) return;
+		cancelRestart();
+		const allowAutoRunResume = activeDownloadKind !== 'rollback';
+		const resumeSessionIds = allowAutoRunResume ? resumableAutoRunIds : [];
+		if (resumeSessionIds.length > 0) {
+			setSavingAutoRuns(true);
+		}
+		const result = await performDeferredRestart(
+			'update',
+			{
+				action: 'restart',
+				resumeSessionIds,
+			},
+			{
+				allowAutoRunResume,
+				expectedVersion,
+				force,
+				skipAutoRunWait: !force,
+			}
+		);
+		if (!force && !result.ok && result.stage === 'busy' && result.work) {
+			setResumeRefused(true);
+		}
+		handleRestartResult(result);
+	};
+	const handleRestartAndResume = () => restartNow(false);
+	const handleRestartNowAnyway = () => restartNow(true);
+
 	const handleRestartWhenIdle = () => {
+		if (!isLifecycleOwner || restartCommitted) return;
 		setShowBusyWarning(false);
-		setRestartPending(true);
+		requestRestart('update', { downloadKind: activeDownloadKind ?? 'update' });
 	};
 
 	const handleCancelPendingRestart = () => {
-		setRestartPending(false);
+		if (restartCommitted) return;
+		cancelRestart();
 	};
 
 	const isDownloading = downloadStatus.status === 'downloading';
@@ -338,43 +470,69 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 
 	const renderDownloadProgress = (kind: DownloadKind, label: string) =>
 		isDownloading && downloadStatus.progress && ownsDownload(kind) ? (
-			<div className="space-y-2">
+			!isLifecycleOwner ? (
 				<div
-					className="flex items-center justify-between text-xs"
-					style={{ color: theme.colors.textDim }}
+					className="p-3 rounded-lg border text-xs text-center"
+					style={{
+						backgroundColor: theme.colors.bgActivity,
+						borderColor: theme.colors.border,
+						color: theme.colors.textDim,
+					}}
 				>
-					<span>{label}</span>
-					<span>{Math.round(downloadStatus.progress.percent)}%</span>
+					Switch to the main Maestro window to monitor and install this update.
 				</div>
-				<div
-					className="h-2 rounded-full overflow-hidden"
-					style={{ backgroundColor: theme.colors.bgActivity }}
-				>
+			) : (
+				<div className="space-y-2">
 					<div
-						className="h-full transition-all duration-300 rounded-full"
-						style={{
-							width: `${downloadStatus.progress.percent}%`,
-							backgroundColor: theme.colors.accent,
-						}}
-					/>
+						className="flex items-center justify-between text-xs"
+						style={{ color: theme.colors.textDim }}
+					>
+						<span>{label}</span>
+						<span>{Math.round(downloadStatus.progress.percent)}%</span>
+					</div>
+					<div
+						className="h-2 rounded-full overflow-hidden"
+						style={{ backgroundColor: theme.colors.bgActivity }}
+					>
+						<div
+							className="h-full transition-all duration-300 rounded-full"
+							style={{
+								width: `${downloadStatus.progress.percent}%`,
+								backgroundColor: theme.colors.accent,
+							}}
+						/>
+					</div>
+					<div
+						className="flex items-center justify-between text-xs"
+						style={{ color: theme.colors.textDim }}
+					>
+						<span>
+							{formatSize(downloadStatus.progress.transferred)} /{' '}
+							{formatSize(downloadStatus.progress.total)}
+						</span>
+						<span>{formatSize(downloadStatus.progress.bytesPerSecond)}/s</span>
+					</div>
 				</div>
-				<div
-					className="flex items-center justify-between text-xs"
-					style={{ color: theme.colors.textDim }}
-				>
-					<span>
-						{formatSize(downloadStatus.progress.transferred)} /{' '}
-						{formatSize(downloadStatus.progress.total)}
-					</span>
-					<span>{formatSize(downloadStatus.progress.bytesPerSecond)}/s</span>
-				</div>
-			</div>
+			)
 		) : null;
 
 	// What follows a finished download, for an update and a rollback alike: a
 	// pending-restart banner, the busy-app warning, or the Restart button.
+	// Secondary windows do not own app lifecycle or the renderer restart lock,
+	// so they direct the user to the main window instead of initiating a restart.
 	const renderRestartControls = (installLabel: string) =>
-		restartPending ? (
+		!isLifecycleOwner ? (
+			<div
+				className="p-3 rounded-lg border text-xs text-center"
+				style={{
+					backgroundColor: theme.colors.bgActivity,
+					borderColor: theme.colors.border,
+					color: theme.colors.textDim,
+				}}
+			>
+				Switch to the main Maestro window to restart and install updates.
+			</div>
+		) : restartPending ? (
 			<div
 				className="p-3 rounded-lg border space-y-2"
 				style={{
@@ -389,8 +547,16 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 							Restart pending
 						</div>
 						<div className="text-xs mt-0.5" style={{ color: theme.colors.textDim }}>
-							{isAppActive
-								? 'Maestro will restart automatically once all agents and Auto Runs finish.'
+							{!restartCommitted
+								? willUpdateRestartResumeAutoRuns(
+										pendingDownloadKind ?? activeDownloadKind,
+										downloadStatus.status === 'downloaded'
+											? downloadStatus.info?.version
+											: undefined,
+										__APP_VERSION__
+									)
+									? 'Maestro will restart automatically once agents and short Auto Runs finish (longer runs resume after restart).'
+									: 'Maestro will restart automatically once all agents and Auto Runs finish.'
 								: 'Restarting…'}
 						</div>
 					</div>
@@ -398,7 +564,8 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 				<div className="flex gap-2">
 					<button
 						onClick={handleCancelPendingRestart}
-						className="flex-1 p-2 rounded text-xs font-medium transition-colors hover:bg-white/10"
+						disabled={restartCommitted}
+						className="flex-1 p-2 rounded text-xs font-medium transition-colors hover:bg-white/10 disabled:opacity-50 disabled:cursor-not-allowed"
 						style={{
 							borderColor: theme.colors.border,
 							borderWidth: 1,
@@ -408,7 +575,7 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 						Cancel
 					</button>
 					<button
-						onClick={handleRestartNow}
+						onClick={handleRestartNowAnyway}
 						className="flex-1 p-2 rounded text-xs font-bold transition-colors hover:opacity-90"
 						style={{
 							backgroundColor: theme.colors.warning,
@@ -434,10 +601,10 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 					/>
 					<div className="flex-1">
 						<div className="text-sm font-bold" style={{ color: theme.colors.textMain }}>
-							{onlyResumableWork ? `${autoRunNoun} will resume` : 'Maestro is busy'}
+							{offerResume ? `${autoRunNoun} will resume` : 'Maestro is busy'}
 						</div>
 						<div className="text-xs mt-0.5" style={{ color: theme.colors.textDim }}>
-							{onlyResumableWork ? (
+							{offerResume ? (
 								<>
 									Maestro saves {resumableCount === 1 ? 'its' : 'each run’s'} place, restarts into
 									the new version, and continues at the task it was on. That task starts over from
@@ -445,28 +612,45 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 								</>
 							) : (
 								<>
-									{anySessionBusy && anyBatchRunning
-										? 'Agents are working and Auto Runs are in progress.'
-										: anySessionBusy
-											? 'One or more agents are currently working.'
-											: 'One or more Auto Runs are in progress.'}{' '}
+									{(() => {
+										if (unseenWorkBlocks) {
+											return 'Work that cannot resume after a restart is running, such as an agent turn, a terminal command, a Cue run, a queued message, or a group chat.';
+										}
+										if (anySessionBusy && anyBatchRunning && shellCommandsActive) {
+											return 'Agents are working, Auto Runs are in progress, and shell commands are running.';
+										}
+										if (anySessionBusy && anyBatchRunning) {
+											return 'Agents are working and Auto Runs are in progress.';
+										}
+										if (anySessionBusy && shellCommandsActive) {
+											return 'Agents are working and shell commands are running.';
+										}
+										if (anyBatchRunning && shellCommandsActive) {
+											return 'Auto Runs are in progress and shell commands are running.';
+										}
+										if (anySessionBusy) return 'One or more agents are currently working.';
+										if (shellCommandsActive) return 'One or more shell commands are running.';
+										return 'One or more Auto Runs are in progress.';
+									})()}{' '}
 									{resumableCount > 0
-										? `Restarting now interrupts agent work in progress. ${autoRunNoun} resume${resumableCount === 1 ? 's' : ''} after the restart.`
-										: 'Restarting now will interrupt them.'}
+										? `Restarting now interrupts ${unseenWorkBlocks ? 'that work' : 'agent work in progress'}. ${autoRunNoun} resume${resumableCount === 1 ? 's' : ''} after the restart.`
+										: unseenWorkBlocks
+											? 'Restarting now will interrupt it.'
+											: 'Restarting now will interrupt them.'}
 								</>
 							)}
 						</div>
 					</div>
 				</div>
-				{onlyResumableWork ? (
+				{offerResume ? (
 					<div className="flex flex-col gap-2">
 						<button
-							onClick={handleRestartNow}
+							onClick={handleRestartAndResume}
 							disabled={savingAutoRuns}
 							className="w-full flex items-center justify-center gap-2 p-2 rounded text-sm font-bold transition-colors hover:opacity-90 disabled:opacity-50"
 							style={{
 								backgroundColor: theme.colors.accent,
-								color: theme.colors.bgMain,
+								color: theme.colors.accentForeground,
 							}}
 						>
 							{savingAutoRuns ? <Spinner size={16} /> : <RotateCcw className="w-4 h-4" />}
@@ -485,34 +669,39 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 							>
 								Cancel
 							</button>
-							<button
-								onClick={handleRestartWhenIdle}
-								disabled={savingAutoRuns}
-								className="flex-1 flex items-center justify-center gap-1.5 p-2 rounded text-xs font-medium transition-colors hover:bg-white/10 disabled:opacity-50"
-								style={{
-									borderColor: theme.colors.border,
-									borderWidth: 1,
-									color: theme.colors.textMain,
-								}}
-							>
-								<Clock className="w-3.5 h-3.5" />
-								Wait Until {autoRunNoun} Finish
-							</button>
+							{isLifecycleOwner && (
+								<button
+									onClick={handleRestartWhenIdle}
+									disabled={savingAutoRuns || restartCommitted}
+									className="flex-1 flex items-center justify-center gap-1.5 p-2 rounded text-xs font-medium transition-colors hover:bg-white/10 disabled:opacity-50"
+									style={{
+										borderColor: theme.colors.border,
+										borderWidth: 1,
+										color: theme.colors.textMain,
+									}}
+								>
+									<Clock className="w-3.5 h-3.5" />
+									Restart When Idle
+								</button>
+							)}
 						</div>
 					</div>
 				) : (
 					<div className="flex flex-col gap-2">
-						<button
-							onClick={handleRestartWhenIdle}
-							className="w-full flex items-center justify-center gap-2 p-2 rounded text-sm font-bold transition-colors hover:opacity-90"
-							style={{
-								backgroundColor: theme.colors.accent,
-								color: theme.colors.bgMain,
-							}}
-						>
-							<Clock className="w-4 h-4" />
-							Restart App When Idle
-						</button>
+						{isLifecycleOwner && (
+							<button
+								onClick={handleRestartWhenIdle}
+								disabled={restartCommitted}
+								className="w-full flex items-center justify-center gap-2 p-2 rounded text-sm font-bold transition-colors hover:opacity-90 disabled:opacity-50"
+								style={{
+									backgroundColor: theme.colors.accent,
+									color: theme.colors.accentForeground,
+								}}
+							>
+								<Clock className="w-4 h-4" />
+								Restart App When Idle
+							</button>
+						)}
 						<div className="flex gap-2">
 							<button
 								onClick={() => setShowBusyWarning(false)}
@@ -526,7 +715,7 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 								Cancel
 							</button>
 							<button
-								onClick={handleRestartNow}
+								onClick={handleRestartNowAnyway}
 								className="flex-1 p-2 rounded text-xs font-bold transition-colors hover:opacity-90"
 								style={{
 									backgroundColor: theme.colors.warning,
@@ -617,9 +806,20 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 							Check releases manually
 							<ExternalLink className="w-3 h-3" />
 						</button>
+						{isUpdateDownloaded && (
+							<div className="w-full space-y-2 pt-2">
+								{renderDownloadError('update')}
+								{renderRestartControls('Restart to Update')}
+							</div>
+						)}
 					</div>
 				) : result?.updateAvailable ? (
 					<>
+						{/* The new release on the marquee, full width under the header */}
+						<div className="-mx-6 -mt-4">
+							<UpdateMarquee version={result.latestVersion} updateAvailable />
+						</div>
+
 						{/* Update Available Banner */}
 						<div
 							className="p-4 rounded-lg border"
@@ -702,7 +902,10 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 									onClick={handleDownloadUpdate}
 									disabled={isDownloading}
 									className="w-full flex items-center justify-center gap-2 p-3 rounded-lg font-bold text-sm transition-colors hover:opacity-90 disabled:opacity-50"
-									style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}
+									style={{
+										backgroundColor: theme.colors.accent,
+										color: theme.colors.accentForeground,
+									}}
 								>
 									{isDownloading ? (
 										<>
@@ -732,10 +935,20 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 						</div>
 					</>
 				) : (
-					<div className="flex flex-col items-center justify-center py-8 gap-3">
-						<CheckCircle2 className="w-12 h-12" style={{ color: theme.colors.success }} />
+					<div className="flex flex-col items-center justify-center pb-4 gap-3">
+						{/* The running version on the marquee, bulbs lit and still */}
+						<div className="-mx-6 -mt-4 self-stretch">
+							<UpdateMarquee
+								version={result?.currentVersion || __APP_VERSION__}
+								updateAvailable={false}
+							/>
+						</div>
 						<div className="text-center">
-							<div className="text-sm font-bold mb-1" style={{ color: theme.colors.textMain }}>
+							<div
+								className="flex items-center justify-center gap-1.5 text-sm font-bold mb-1"
+								style={{ color: theme.colors.textMain }}
+							>
+								<CheckCircle2 className="w-4 h-4" style={{ color: theme.colors.success }} />
 								You're up to date!
 							</div>
 							<div className="text-xs font-mono" style={{ color: theme.colors.textDim }}>
@@ -761,7 +974,7 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 						onClick={() => setRollbackOpen((open) => !open)}
 						aria-expanded={showRollback}
 						disabled={activeDownloadKind === 'rollback' && (isDownloading || isDownloaded)}
-						className="w-full flex items-center gap-2 text-left text-sm font-bold disabled:cursor-default"
+						className="card-button w-full flex items-center gap-2 text-left text-sm font-bold disabled:cursor-default"
 						style={{ color: theme.colors.textMain }}
 					>
 						{showRollback ? (
@@ -816,33 +1029,7 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 							backgroundColor: enableBetaUpdates ? `${theme.colors.accent}10` : theme.colors.bgMain,
 						}}
 					>
-						<div
-							className="relative flex items-center justify-center w-5 h-5 rounded border-2 transition-colors"
-							style={{
-								borderColor: enableBetaUpdates ? theme.colors.accent : theme.colors.border,
-								backgroundColor: enableBetaUpdates ? theme.colors.accent : 'transparent',
-							}}
-						>
-							{enableBetaUpdates && (
-								<svg
-									className="w-3 h-3"
-									viewBox="0 0 12 12"
-									fill="none"
-									stroke={theme.colors.bgMain}
-									strokeWidth="2"
-									strokeLinecap="round"
-									strokeLinejoin="round"
-								>
-									<path d="M2 6l3 3 5-6" />
-								</svg>
-							)}
-							<input
-								type="checkbox"
-								checked={enableBetaUpdates}
-								onChange={(e) => setEnableBetaUpdates(e.target.checked)}
-								className="absolute inset-0 opacity-0 cursor-pointer"
-							/>
-						</div>
+						<Checkbox theme={theme} checked={enableBetaUpdates} onChange={setEnableBetaUpdates} />
 						<FlaskConical
 							className="w-4 h-4"
 							style={{ color: enableBetaUpdates ? theme.colors.accent : theme.colors.textDim }}

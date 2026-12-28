@@ -18,42 +18,14 @@ const { mockStoreConstructorCalls } = vi.hoisted(() => ({
 }));
 
 // In-memory electron-store mock: per-instance data, shared constructor ledger.
-vi.mock('electron-store', () => {
-	return {
-		default: class MockStore {
-			data: Record<string, unknown>;
-			options: Record<string, unknown>;
-			constructor(options: Record<string, unknown>) {
-				this.options = options;
-				this.data = { ...((options.defaults as Record<string, unknown>) ?? {}) };
-				mockStoreConstructorCalls.push(options);
-			}
-			get(key: string, defaultValue?: unknown): unknown {
-				if (Object.prototype.hasOwnProperty.call(this.data, key)) {
-					return this.data[key];
-				}
-				return defaultValue;
-			}
-			set(key: string, value: unknown): void {
-				this.data[key] = value;
-			}
-		},
-	};
+vi.mock('electron-store', async () => {
+	const { createElectronStoreMock } = await import('../../helpers/mockElectronStore');
+	return createElectronStoreMock({ constructorCalls: mockStoreConstructorCalls });
 });
 
-// `os` is CommonJS, so both the named export and the default namespace need the
-// override for resolveCodexHomeKey to be deterministic across platforms.
 vi.mock('os', async () => {
-	const actual = await vi.importActual<typeof import('os')>('os');
-	const homedir = () => '/Users/test';
-	return {
-		...actual,
-		homedir,
-		default: {
-			...actual,
-			homedir,
-		},
-	};
+	const { createMockOsWithHomedir } = await import('../../helpers/mockElectronStore');
+	return createMockOsWithHomedir(() => vi.importActual<typeof import('os')>('os'));
 });
 
 import {

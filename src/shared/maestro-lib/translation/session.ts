@@ -1,10 +1,13 @@
 import type { ToolType } from '../../types';
 import type { NativeSessionBinding } from '../agents/providerSwap';
+import { swapProviderOverrides, type ProviderOverridesHolder } from '../agents/providerOverrides';
 import type {
+	ProjectKnowledge,
 	ProviderMigrationState,
 	TranslationTabMapping,
 	HistoryTranslationMapping,
 } from './types';
+import type { CodexCyberAccessProgram } from '../../codexCyberAccess';
 
 export interface TranslationTab {
 	id: string;
@@ -13,7 +16,17 @@ export interface TranslationTab {
 	usageStats?: unknown;
 	customModel?: string;
 	customEffort?: string;
+	cyberAccessProgram?: CodexCyberAccessProgram;
+	lastReportedModel?: string;
 	awaitingSessionId?: boolean;
+	logs?: ReadonlyArray<{ id?: string; timestamp?: number }>;
+	pendingProviderHandoff?: {
+		fromProvider: ToolType;
+		toProvider: ToolType;
+		context: string;
+		previousParkedAtLogId?: string;
+		previousParkedAtTimestamp?: number;
+	};
 	providerSessions?: Partial<
 		Record<
 			ToolType,
@@ -23,6 +36,10 @@ export interface TranslationTab {
 				usageStats?: any;
 				customModel?: string;
 				customEffort?: string;
+				cyberAccessProgram?: CodexCyberAccessProgram;
+				lastReportedModel?: string;
+				parkedAtLogId?: string;
+				parkedAtTimestamp?: number;
 			}
 		>
 	>;
@@ -42,6 +59,8 @@ export function switchTabProvider<T extends Omit<TranslationTab, 'id'>>(
 		usageStats: tab.usageStats,
 		customModel: tab.customModel,
 		customEffort: tab.customEffort,
+		cyberAccessProgram: tab.cyberAccessProgram,
+		lastReportedModel: tab.lastReportedModel,
 	};
 	const restored = parked[toProvider];
 	delete parked[toProvider];
@@ -52,7 +71,10 @@ export function switchTabProvider<T extends Omit<TranslationTab, 'id'>>(
 		usageStats: restored?.usageStats,
 		customModel: restored?.customModel,
 		customEffort: restored?.customEffort,
+		cyberAccessProgram: restored?.cyberAccessProgram,
+		lastReportedModel: restored?.lastReportedModel,
 		awaitingSessionId: false,
+		...(tab.pendingProviderHandoff ? { pendingProviderHandoff: undefined } : {}),
 		providerSessions: parked,
 	};
 }
@@ -66,6 +88,7 @@ export interface TranslatableSession {
 	snoozedTabs?: Array<{ type: string; tab?: any; members?: any[] }>;
 	providerMigration?: ProviderMigrationState;
 	providerTranslationHistoryMappings?: HistoryTranslationMapping[];
+	projectKnowledge?: ProjectKnowledge;
 	[key: string]: any;
 }
 
@@ -143,7 +166,7 @@ export function commitTranslationSession<T extends TranslatableSession>(
 	destination: ToolType,
 	operationId: string,
 	mappings: TranslationTabMapping[],
-	knowledgeDirectory?: string,
+	projectKnowledge?: ProjectKnowledge,
 	sourceProvider: ToolType = session.toolType
 ): T {
 	const map = new Map(mappings.map((m) => [m.tabId, m]));
@@ -218,7 +241,7 @@ export function commitTranslationSession<T extends TranslatableSession>(
 		),
 		...mapAgentAiTabs(session, translate),
 		providerMigration: { operationId, destination, state: 'committed', verification: 'unverified' },
-		providerTranslationKnowledgeDirectory: knowledgeDirectory,
+		projectKnowledge,
 		providerTranslationHistoryMappings: [...historyMappings.values()],
 		providerTranslationTabInventory: translationSessionTabs(session)
 			.map(translate)
@@ -228,19 +251,13 @@ export function commitTranslationSession<T extends TranslatableSession>(
 				nativeSessionBinding: tab.nativeSessionBinding,
 				providerSessions: tab.providerSessions,
 			})),
-		customPath: undefined,
-		customArgs: undefined,
-		customEnvVars: undefined,
-		customEnvVarsDisabled: undefined,
-		customModel: undefined,
-		customEffort: undefined,
-		customContextWindow: undefined,
-		contextWindowSource: undefined,
-		enableMaestroP: undefined,
-		maestroPPath: undefined,
-		maestroPMode: undefined,
-		codexTransport: undefined,
-		harnessControlMode: undefined,
+		// Park the source provider's overrides and restore the ones the agent last
+		// ran the destination with, exactly as a plain switch does. A replay of a
+		// commit that already landed keeps the live fields: they are the destination's.
+		...(session.toolType !== destination && {
+			...swapProviderOverrides(session as ProviderOverridesHolder, destination),
+			codexTransport: undefined,
+		}),
 	};
 }
 

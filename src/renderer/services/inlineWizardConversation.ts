@@ -7,53 +7,45 @@
  *
  * Unlike the onboarding wizard's conversationManager which uses a class singleton,
  * this service exports stateless functions that work with the useInlineWizard hook's state.
+ *
+ * The conversation is kept in this window for every agent. A hosted agent's turns run on its
+ * Federation host (`hostedUnattendedTurn.ts`), read-only, and answer whole: nothing streams.
  */
 
 import type { ToolType, ProcessConfig } from '../types';
 import type { InlineWizardMessage } from '../hooks/batch/inlineWizard/types';
 import type { ExistingDocument as BaseExistingDocument } from '../utils/existingDocsDetector';
 import { logger } from '../utils/logger';
+import { CLAUDE_WIZARD_INTERVIEW_ARGS } from '../utils/claudeWizard';
+import { wizardInterviewSpawnFields } from '../utils/wizardInterview';
 import { readGrokWizardOutput, GROK_WIZARD_DISCOVERY_ARGS } from '../utils/grokWizard';
 import {
 	parseStructuredOutput,
 	getConfidenceColor,
 } from '../components/Wizard/services/wizardPrompts';
 
-let cachedWizardInlineIteratePrompt: string | null = null;
-let cachedWizardInlineNewPrompt: string | null = null;
-let inlineWizardConversationPromptsLoaded = false;
+import {
+	runHostedUnattendedTurn,
+	runsOnFederationHost,
+	stopHostedUnattendedTurn,
+} from './hostedUnattendedTurn';
+import { getPrompt, loadPromptIds } from './promptCache';
+
+const INLINE_WIZARD_CONVERSATION_PROMPT_IDS = [
+	'wizard-inline-iterate',
+	'wizard-inline-new',
+] as const;
 
 export async function loadInlineWizardConversationPrompts(force = false): Promise<void> {
-	if (inlineWizardConversationPromptsLoaded && !force) return;
-
-	const [iterateResult, newResult] = await Promise.all([
-		window.maestro.prompts.get('wizard-inline-iterate'),
-		window.maestro.prompts.get('wizard-inline-new'),
-	]);
-
-	if (!iterateResult.success) {
-		throw new Error(`Failed to load wizard-inline-iterate prompt: ${iterateResult.error}`);
-	}
-	if (!newResult.success) {
-		throw new Error(`Failed to load wizard-inline-new prompt: ${newResult.error}`);
-	}
-	cachedWizardInlineIteratePrompt = iterateResult.content!;
-	cachedWizardInlineNewPrompt = newResult.content!;
-	inlineWizardConversationPromptsLoaded = true;
+	await loadPromptIds(INLINE_WIZARD_CONVERSATION_PROMPT_IDS, force);
 }
 
 function getWizardInlineIteratePrompt(): string {
-	if (!inlineWizardConversationPromptsLoaded || cachedWizardInlineIteratePrompt === null) {
-		return '';
-	}
-	return cachedWizardInlineIteratePrompt;
+	return getPrompt('wizard-inline-iterate');
 }
 
 function getWizardInlineNewPrompt(): string {
-	if (!inlineWizardConversationPromptsLoaded || cachedWizardInlineNewPrompt === null) {
-		return '';
-	}
-	return cachedWizardInlineNewPrompt;
+	return getPrompt('wizard-inline-new');
 }
 
 /**
@@ -83,6 +75,7 @@ import {
 	getClaudeTokenSourceFields,
 	type ClaudeTokenSourceFields,
 } from '../../shared/claudeTokenMode';
+import { buildCrewPlaybookDiscoveryAddendum } from '../../shared/crew/crewPlaybookPrompt';
 
 /**
  * Structured response format expected from the agent.
@@ -123,6 +116,8 @@ export interface InlineWizardSendResult {
  * Configuration for starting an inline wizard conversation.
  */
 export interface InlineWizardConversationConfig {
+	/** The agent the wizard belongs to: a hosted agent's turns run on its host. */
+	ownerAgentId?: string;
 	/** Wizard mode ('new' or 'iterate') */
 	mode: 'new' | 'iterate';
 	/** The AI agent type to use */
@@ -158,6 +153,8 @@ export interface InlineWizardConversationConfig {
 	sessionCustomEffort?: string;
 	/** The agent's Claude token source, so a TUI agent's wizard runs through maestro-p */
 	sessionClaudeTokenSource?: ClaudeTokenSourceFields;
+	/** Whether to tailor discovery for a Crew-compatible Auto Run Playbook */
+	crewCompatible?: boolean;
 }
 
 /**
@@ -166,6 +163,8 @@ export interface InlineWizardConversationConfig {
 export interface InlineWizardConversationSession {
 	/** Unique session ID for this wizard conversation */
 	sessionId: string;
+	/** The agent the wizard belongs to: a hosted agent's turns run on its host. */
+	ownerAgentId?: string;
 	/** The agent type */
 	agentType: ToolType;
 	/** Working directory */
@@ -174,6 +173,10 @@ export interface InlineWizardConversationSession {
 	projectName: string;
 	/** The generated system prompt */
 	systemPrompt: string;
+	/** Base system prompt without optional Crew discovery addendum */
+	baseSystemPrompt?: string;
+	/** Whether Crew-compatible Auto Run Playbook mode is active on this session */
+	crewCompatible?: boolean;
 	/** Whether the session is active */
 	isActive: boolean;
 	/** SSH remote configuration (for remote execution) */
@@ -249,7 +252,7 @@ function generateWizardSessionId(): string {
  * @param config Configuration including mode, project info, and existing docs
  * @returns The complete system prompt for the agent
  */
-export function generateInlineWizardPrompt(config: InlineWizardConversationConfig): string {
+function generateBaseInlineWizardPrompt(config: InlineWizardConversationConfig): string {
 	const { mode, projectName, directoryPath, goal, existingDocs, autoRunFolderPath } = config;
 
 	// Select the base prompt based on mode
@@ -309,6 +312,30 @@ export function generateInlineWizardPrompt(config: InlineWizardConversationConfi
 	return prompt;
 }
 
+export function generateInlineWizardPrompt(config: InlineWizardConversationConfig): string {
+	const basePrompt = generateBaseInlineWizardPrompt(config);
+	if (config.crewCompatible) {
+		return `${basePrompt}\n\n${buildCrewPlaybookDiscoveryAddendum()}`;
+	}
+	return basePrompt;
+}
+
+/**
+ * Syncs an existing conversation session's system prompt when the user toggles
+ * Crew-compatible Auto Run Playbook mode mid-discovery.
+ */
+export function applyCrewCompatibleToSession(
+	session: InlineWizardConversationSession,
+	crewCompatible: boolean
+): void {
+	const base = session.baseSystemPrompt ?? session.systemPrompt;
+	session.baseSystemPrompt = base;
+	session.crewCompatible = crewCompatible;
+	session.systemPrompt = crewCompatible
+		? `${base}\n\n${buildCrewPlaybookDiscoveryAddendum()}`
+		: base;
+}
+
 /**
  * Start an inline wizard conversation session.
  *
@@ -323,7 +350,11 @@ export function startInlineWizardConversation(
 	config: InlineWizardConversationConfig
 ): InlineWizardConversationSession {
 	const sessionId = generateWizardSessionId();
-	const systemPrompt = generateInlineWizardPrompt(config);
+	const baseSystemPrompt = generateBaseInlineWizardPrompt(config);
+	const crewCompatible = Boolean(config.crewCompatible);
+	const systemPrompt = crewCompatible
+		? `${baseSystemPrompt}\n\n${buildCrewPlaybookDiscoveryAddendum()}`
+		: baseSystemPrompt;
 
 	logger.info(`Created wizard conversation session`, '[InlineWizardConversation]', {
 		sessionId,
@@ -335,10 +366,13 @@ export function startInlineWizardConversation(
 
 	return {
 		sessionId,
+		ownerAgentId: config.ownerAgentId,
 		agentType: config.agentType,
 		directoryPath: config.directoryPath,
 		projectName: config.projectName,
 		systemPrompt,
+		baseSystemPrompt,
+		crewCompatible,
 		isActive: true,
 		// Only pass SSH config if it is explicitly enabled to prevent false positives in process manager
 		sessionSshRemoteConfig: config.sessionSshRemoteConfig?.enabled
@@ -566,13 +600,14 @@ function buildArgsForAgent(agent: any): string[] {
 			if (!args.includes('--include-partial-messages')) {
 				args.push('--include-partial-messages');
 			}
-			// Restrict to read-only tools during wizard conversation
-			// The agent can read files to understand the project, but cannot write/edit
-			// This ensures the wizard conversation phase doesn't make code changes
+			// The interview reads the project and must not change it.
+			// --allowedTools only pre-approves the read tools; the interview args
+			// are what block the shell and file-writing tools.
 			if (!args.includes('--allowedTools')) {
 				// Split tools into separate arguments for better cross-platform compatibility (especially Windows)
 				args.push('--allowedTools', 'Read', 'Glob', 'Grep', 'LS');
 			}
+			args.push(...CLAUDE_WIZARD_INTERVIEW_ARGS);
 			return args;
 		}
 
@@ -582,29 +617,6 @@ function buildArgsForAgent(agent: any): string[] {
 			// automatically when a prompt is present. Adding them here would
 			// duplicate flags and cause "unexpected argument" exit code 2.
 			return [...(agent.args || [])];
-		}
-
-		case 'opencode':
-		case 'kilo': {
-			// Return base args plus read-only restriction for wizard conversations.
-			// The IPC handler's buildAgentArgs() adds batchModePrefix, jsonOutputArgs,
-			// and workingDirArgs automatically when a prompt is present.
-			const args = [...(agent.args || [])];
-
-			// Add read-only mode: '--agent plan'
-			if (agent.readOnlyArgs) {
-				args.push(...agent.readOnlyArgs);
-			}
-
-			return args;
-		}
-
-		case 'copilot-cli': {
-			const args = [...(agent.args || [])];
-			if (agent.readOnlyArgs) {
-				args.push(...agent.readOnlyArgs);
-			}
-			return args;
 		}
 
 		case 'grok': {
@@ -621,6 +633,43 @@ function buildArgsForAgent(agent: any): string[] {
 	}
 }
 
+/** How long one discovery turn may take on a host, whose silence nobody here can hear. */
+const HOSTED_TURN_TIMEOUT_MS = 20 * 60_000;
+
+/** One discovery turn of a hosted agent, on its host. */
+async function sendWizardMessageOnHost(
+	session: InlineWizardConversationSession,
+	ownerAgentId: string,
+	prompt: string,
+	callbacks: ConversationCallbacks | undefined,
+	images: string[] | undefined
+): Promise<InlineWizardSendResult> {
+	callbacks?.onReceiving?.();
+	const turn = await runHostedUnattendedTurn({
+		agentId: ownerAgentId,
+		key: session.sessionId,
+		prompt,
+		permissionMode: 'readonly',
+		timeoutMs: HOSTED_TURN_TIMEOUT_MS,
+		...(images?.length ? { images } : {}),
+		...(session.sessionCustomModel ? { model: session.sessionCustomModel } : {}),
+		...(session.sessionCustomEffort ? { effort: session.sessionCustomEffort } : {}),
+	});
+	if (!turn.ok) return { success: false, error: turn.error };
+	// As for a turn run here: Grok requires validated structure and never hands on a session id.
+	const isGrok = session.agentType === 'grok';
+	const response = turn.answer.trim() ? parseWizardResponse(turn.answer, isGrok) : null;
+	const agentSessionId = isGrok ? undefined : turn.agentSessionId;
+	return response
+		? { success: true, response, rawOutput: turn.answer, agentSessionId }
+		: {
+				success: false,
+				error: 'Failed to parse agent response',
+				rawOutput: turn.answer,
+				agentSessionId,
+			};
+}
+
 /**
  * Send a message to the inline wizard conversation and wait for a response.
  *
@@ -631,13 +680,15 @@ function buildArgsForAgent(agent: any): string[] {
  * @param userMessage The user's message to send
  * @param conversationHistory Previous messages in the conversation
  * @param callbacks Optional callbacks for progress updates
+ * @param images Image data URLs attached to this message
  * @returns The result of sending the message
  */
 export async function sendWizardMessage(
 	session: InlineWizardConversationSession,
 	userMessage: string,
 	conversationHistory: InlineWizardMessage[],
-	callbacks?: ConversationCallbacks
+	callbacks?: ConversationCallbacks,
+	images?: string[]
 ): Promise<InlineWizardSendResult> {
 	if (!session.isActive) {
 		return {
@@ -649,6 +700,20 @@ export async function sendWizardMessage(
 	callbacks?.onSending?.();
 
 	try {
+		const { ownerAgentId } = session;
+		if (runsOnFederationHost(ownerAgentId)) {
+			const answered = await sendWizardMessageOnHost(
+				session,
+				ownerAgentId,
+				buildPromptWithContext(session, userMessage, conversationHistory),
+				callbacks,
+				images
+			);
+			if (answered.success) callbacks?.onComplete?.(answered);
+			else callbacks?.onError?.(answered.error || 'Unknown error');
+			return answered;
+		}
+
 		// Get the agent configuration
 		const agent = await window.maestro.agents.get(session.agentType);
 		// For SSH remote sessions, skip local availability checks since agent may be remote
@@ -927,9 +992,14 @@ export async function sendWizardMessage(
 					command: commandToUse,
 					args: argsForSpawn,
 					prompt: fullPrompt,
+					...wizardInterviewSpawnFields(agent),
 					...(session.agentType === 'grok'
 						? { permissionMode: 'readonly', readOnlyMode: true }
 						: {}),
+					// Images the user attached to this message. The composer staged them
+					// and the history shows them; without this they never reached the
+					// provider. The main process delivers them locally and over SSH.
+					...(images && images.length > 0 ? { images } : {}),
 					// Pass SSH config for remote execution
 					sessionSshRemoteConfig: session.sessionSshRemoteConfig,
 					// Pass session-level overrides
@@ -1000,6 +1070,8 @@ export async function endInlineWizardConversation(
 
 	// Mark session as inactive
 	session.isActive = false;
+
+	if (stopHostedUnattendedTurn(session.sessionId)) return;
 
 	// Try to kill any running process
 	try {

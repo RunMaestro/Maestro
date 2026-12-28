@@ -2,12 +2,17 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	performNotificationInboxAction,
 	activateNotification,
+	openNotificationLink,
+	hasNotificationLink,
 } from '../../../renderer/services/notificationInbox';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { createMockSession } from '../../helpers/mockSession';
 import { installLocalStorageMock } from '../../helpers/mockLocalStorage';
+import { resetStore } from '../../helpers/resetStores';
 import { isWebDesktop } from '../../../renderer/utils/runtimeContext';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import { useCrewStore } from '../../../renderer/stores/crewStore';
+import { useModalStore } from '../../../renderer/stores/modalStore';
 import { notifyToast, useNotificationStore } from '../../../renderer/stores/notificationStore';
 import { NOTIFICATION_CENTER_DISABLED_ERROR } from '../../../shared/notificationInbox';
 
@@ -16,6 +21,12 @@ vi.mock('../../../renderer/utils/runtimeContext', () => ({ isWebDesktop: vi.fn((
 const openUrl = vi.fn();
 vi.mock('../../../renderer/utils/openUrl', () => ({
 	openUrl: (...args: unknown[]) => openUrl(...args),
+}));
+
+const dispatchToastClickAction = vi.fn((..._args: unknown[]) => true);
+vi.mock('../../../renderer/services/toastClickActions', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../renderer/services/toastClickActions')>()),
+	dispatchToastClickAction: (...args: unknown[]) => dispatchToastClickAction(...args),
 }));
 
 describe('notification inbox operations', () => {
@@ -27,18 +38,13 @@ describe('notification inbox operations', () => {
 		vi.mocked(isWebDesktop).mockReturnValue(false);
 		delete (window.maestro.notification as Partial<typeof window.maestro.notification>)
 			.navigateToSource;
-		useSessionStore.setState(useSessionStore.getInitialState(), true);
+		resetStore(useSessionStore);
+		resetStore(useCrewStore);
 		useSettingsStore.setState({
 			notificationCenterDetails: false,
 			notificationCenterEnabled: true,
 		});
-		useNotificationStore.setState({ notificationCenterExpandedId: null });
-		useNotificationStore.setState({
-			history: [],
-			toasts: [],
-			notificationCenterOpen: false,
-			historyPersistenceFailed: false,
-		});
+		resetStore(useNotificationStore);
 		useNotificationStore.getState().setDefaultDuration(-1);
 		useNotificationStore.getState().setOsNotifications(false);
 		useNotificationStore.getState().setHistoryEnabled(true);
@@ -98,6 +104,23 @@ describe('notification inbox operations', () => {
 		await performNotificationInboxAction({ action: 'activate', id });
 		expect(onClick).toHaveBeenCalledOnce();
 	});
+	it('runs an action link (View programme) instead of opening a URL, and keeps it on the wire', async () => {
+		const actionClick = { kind: 'open-autorun-programme', sessionId: 's1', entryId: 'e1' } as const;
+		const id = notifyToast({
+			title: 'Auto Run Complete',
+			message: '',
+			actionLabel: 'View programme',
+			actionClick,
+		});
+		const listed = (await performNotificationInboxAction({ action: 'list' })).notifications?.[0];
+		expect(listed?.actionClick).toEqual(actionClick);
+		await performNotificationInboxAction({ action: 'link', id });
+		expect(dispatchToastClickAction).toHaveBeenCalledWith(actionClick);
+		expect(openUrl).not.toHaveBeenCalled();
+		expect(hasNotificationLink({ actionClick })).toBe(false);
+		expect(hasNotificationLink({ actionClick, actionLabel: 'View programme' })).toBe(true);
+	});
+
 	it('reports a persistence failure to CLI callers while retaining the resulting snapshot', async () => {
 		notifyToast({ title: 'Stored', message: '' });
 		const setItem = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
@@ -285,5 +308,72 @@ describe('notification inbox operations', () => {
 			unreadCount: 1,
 		});
 		expect((await performNotificationInboxAction({ action: 'collapse' })).expandedId).toBe(null);
+	});
+
+	it('refuses maestro://crew/stage notifications cleanly when Encore Crew is disabled without mutating crewStore or calling openUrl', async () => {
+		useSettingsStore.setState({
+			encoreFeatures: { ...useSettingsStore.getState().encoreFeatures, crew: false },
+		});
+		useCrewStore.setState({ activeTab: 'roster', focusedPushbackId: null });
+		useModalStore.getState().closeModal('crewHq');
+		useNotificationStore.getState().setNotificationCenterOpen(true);
+
+		const id = notifyToast({
+			title: 'Crew Pushback',
+			message: 'Hard block requires review',
+			actionUrl: 'maestro://crew/stage?pushback=pb-42',
+		});
+		const record = useNotificationStore.getState().history.find((n) => n.id === id)!;
+
+		// activateNotification refuses cleanly and keeps inbox open
+		await expect(activateNotification(record)).resolves.toBe(false);
+		expect(useCrewStore.getState().activeTab).toBe('roster');
+		expect(useCrewStore.getState().focusedPushbackId).toBeNull();
+		expect(Boolean(useModalStore.getState().modals.get('crewHq')?.open)).toBe(false);
+		expect(useNotificationStore.getState().notificationCenterOpen).toBe(true);
+		expect(openUrl).not.toHaveBeenCalled();
+
+		// openNotificationLink refuses cleanly without falling through to openUrl
+		expect(openNotificationLink(record)).toBe(false);
+		expect(useCrewStore.getState().activeTab).toBe('roster');
+		expect(useCrewStore.getState().focusedPushbackId).toBeNull();
+		expect(Boolean(useModalStore.getState().modals.get('crewHq')?.open)).toBe(false);
+		expect(useNotificationStore.getState().notificationCenterOpen).toBe(true);
+		expect(openUrl).not.toHaveBeenCalled();
+
+		// CLI / inbox verb `link` also refuses cleanly and keeps inbox open
+		await expect(performNotificationInboxAction({ action: 'link', id })).resolves.toMatchObject({
+			success: false,
+			open: true,
+		});
+		expect(Boolean(useModalStore.getState().modals.get('crewHq')?.open)).toBe(false);
+		expect(openUrl).not.toHaveBeenCalled();
+	});
+
+	it('routes maestro://crew/stage notifications to Crew HQ Stage and focuses pushback when Encore Crew is enabled', async () => {
+		useSettingsStore.setState({
+			encoreFeatures: { ...useSettingsStore.getState().encoreFeatures, crew: true },
+		});
+		useCrewStore.setState({ activeTab: 'roster', focusedPushbackId: null });
+		useModalStore.getState().closeModal('crewHq');
+		useNotificationStore.getState().setNotificationCenterOpen(true);
+
+		const id = notifyToast({
+			title: 'Crew Pushback',
+			message: 'Hard block requires review',
+			actionUrl: 'maestro://crew/stage?pushback=pb-99',
+		});
+
+		await expect(performNotificationInboxAction({ action: 'activate', id })).resolves.toMatchObject(
+			{
+				success: true,
+				open: false,
+			}
+		);
+		expect(useCrewStore.getState().activeTab).toBe('stage');
+		expect(useCrewStore.getState().focusedPushbackId).toBe('pb-99');
+		expect(Boolean(useModalStore.getState().modals.get('crewHq')?.open)).toBe(true);
+		expect(useNotificationStore.getState().notificationCenterOpen).toBe(false);
+		expect(openUrl).not.toHaveBeenCalled();
 	});
 });

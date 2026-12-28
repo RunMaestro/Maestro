@@ -9,6 +9,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as os from 'os';
 import * as path from 'path';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import { registerHistoryHandlers } from '../../../../main/ipc/handlers/history';
 import {
 	HistoryBucketCache,
@@ -26,15 +27,11 @@ import { noteTurnActor, resetTurnActors } from '../../../../main/web-server/auth
 
 // Mock electron's ipcMain. `app.getPath` is here for the activity-graph
 // bucket cache, which resolves its directory in the constructor.
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-	app: {
-		getPath: vi.fn(() => GRAPH_CACHE_DIR),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron({
+		app: { getPath: vi.fn(() => GRAPH_CACHE_DIR) },
+	})
+);
 
 // Mock the history-manager module
 vi.mock('../../../../main/history-manager', () => ({
@@ -47,20 +44,12 @@ vi.mock('../../../../main/shared-history-manager', () => ({
 	writeEntryLocal: vi.fn(),
 	readRemoteEntriesSsh: vi.fn(() => Promise.resolve([])),
 	readRemoteEntriesLocal: vi.fn(() => []),
-}));
-
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
+	hasLocalSharedHistory: vi.fn(() => false),
 }));
 
 describe('history IPC handlers', () => {
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	let mockHistoryManager: Partial<HistoryManager>;
 	let mockSafeSend: ReturnType<typeof vi.fn>;
 
@@ -122,11 +111,7 @@ describe('history IPC handlers', () => {
 			mockHistoryManager as unknown as HistoryManager
 		);
 
-		// Capture all registered handlers
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		// Register handlers with mock safeSend
 		registerHistoryHandlers({ safeSend: mockSafeSend });
@@ -141,6 +126,7 @@ describe('history IPC handlers', () => {
 			const expectedChannels = [
 				'history:getAll',
 				'history:getAllPaginated',
+				'history:hasLocalShared',
 				'history:reload',
 				'history:add',
 				'history:clear',
@@ -1115,6 +1101,16 @@ describe('history IPC handlers', () => {
 		});
 	});
 
+	describe('history:hasLocalShared', () => {
+		it('should report whether the project holds entries from other hosts', async () => {
+			vi.mocked(sharedHistoryModule.hasLocalSharedHistory).mockReturnValueOnce(true);
+			const handler = handlers.get('history:hasLocalShared');
+
+			expect(await handler!({} as any, '/test/project')).toBe(true);
+			expect(sharedHistoryModule.hasLocalSharedHistory).toHaveBeenCalledWith('/test/project');
+		});
+	});
+
 	describe('history:reload', () => {
 		it('should return true (no-op for per-session storage)', async () => {
 			const handler = handlers.get('history:reload');
@@ -1663,7 +1659,7 @@ describe('history IPC handlers', () => {
 		it('should update entry in specific session', async () => {
 			vi.mocked(mockHistoryManager.updateEntry).mockReturnValue(true);
 
-			const updates = { validated: true };
+			const updates = { fullResponse: 'Updated response' };
 			const handler = handlers.get('history:update');
 			const result = await handler!({} as any, 'entry-123', updates, 'session-1');
 
@@ -1679,7 +1675,12 @@ describe('history IPC handlers', () => {
 			vi.mocked(mockHistoryManager.updateEntry).mockReturnValue(false);
 
 			const handler = handlers.get('history:update');
-			const result = await handler!({} as any, 'non-existent', { validated: true }, 'session-1');
+			const result = await handler!(
+				{} as any,
+				'non-existent',
+				{ fullResponse: 'Updated response' },
+				'session-1'
+			);
 
 			expect(result).toBe(false);
 		});
@@ -1715,7 +1716,9 @@ describe('history IPC handlers', () => {
 			vi.mocked(mockHistoryManager.updateEntry).mockReturnValue(false);
 
 			const handler = handlers.get('history:update');
-			const result = await handler!({} as any, 'non-existent', { validated: true });
+			const result = await handler!({} as any, 'non-existent', {
+				fullResponse: 'Updated response',
+			});
 
 			expect(result).toBe(false);
 		});

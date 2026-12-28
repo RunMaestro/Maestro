@@ -141,6 +141,7 @@ describe('the Auto Run progress card, in every mode', () => {
 			totalTasks: RUN.total,
 			wasStopped: false,
 			elapsedTimeMs: 95_000,
+			documents: ['phase-1'],
 		});
 		const goal = buildMirroredBatchState({
 			...hostFrame(),

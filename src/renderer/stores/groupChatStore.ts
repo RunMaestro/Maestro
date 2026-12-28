@@ -13,6 +13,7 @@
  */
 
 import { create } from 'zustand';
+import { resolve } from './utils';
 import type { GroupChat, GroupChatMessage, GroupChatState, AgentError } from '../types';
 import type { GroupChatQueueState } from '../../shared/group-chat-types';
 import type { GroupChatWorkflowRun } from '../../shared/group-chat-workflow-types';
@@ -376,13 +377,6 @@ export type GroupChatStore = GroupChatStoreState & GroupChatStoreActions;
 // ============================================================================
 // Helpers
 // ============================================================================
-
-/**
- * Resolve a value-or-updater argument, matching React's setState signature.
- */
-function resolve<T>(valOrFn: T | ((prev: T) => T), prev: T): T {
-	return typeof valOrFn === 'function' ? (valOrFn as (prev: T) => T)(prev) : valOrFn;
-}
 
 /**
  * Whether the Group Chat panel should render in the window identified by

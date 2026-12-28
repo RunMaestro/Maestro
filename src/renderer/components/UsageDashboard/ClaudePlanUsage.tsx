@@ -1,5 +1,5 @@
 /**
- * ClaudePlanUsage - the Anthropic Usage tab: Claude plan quota per account.
+ * ClaudePlanUsage - the Anthropic group of the Provider Usage tab: Claude plan quota per account.
  *
  * One row per canonical `CLAUDE_CONFIG_DIR` account, with a bar for the
  * session window (when the /usage panel paints one), the all-models week, and
@@ -8,13 +8,15 @@
  * - snapshots from `claudeUsageStore` (the renderer mirror of main's map);
  * - the "run /login" notice for a logged-out dir;
  * - the login email and the "shared with" chip for dirs logged into the same
- *   Anthropic account (identical bars by construction, so they are labeled).
+ *   Anthropic account (identical bars by construction, so they are labeled);
+ * - the usage-limit reset grants under the bars.
  */
 
 import { memo } from 'react';
 import { useClaudeUsageStore, type ClaudeUsageSnapshot } from '../../stores/claudeUsageStore';
 import { groupAccountKeysByIdentity } from '../../../shared/claudeAccountIdentity';
 import { QuotaAccountEmail, QuotaSharedAccountBadge } from './quota/quotaPrimitives';
+import { ClaudeResetGrants } from './quota/ClaudeResetGrants';
 import {
 	PlanUsagePanel,
 	type PlanUsageConfig,
@@ -50,10 +52,8 @@ function claudeWindows(snapshot: ClaudeUsageSnapshot): QuotaWindowRow[] {
 
 const CLAUDE_PLAN_CONFIG: PlanUsageConfig<ClaudeUsageSnapshot, SharedSiblings> = {
 	providerId: 'claude-code',
-	footerTab: 'anthropic-usage',
 	testIdPrefix: 'claude-plan',
 	providerLabel: 'Claude',
-	heading: 'Claude Plan Usage',
 	accountDirPrefix: '.claude',
 	useSnapshots: () => useClaudeUsageStore((s) => s.snapshots),
 	useBusy: () => useClaudeUsageStore((s) => s.refreshing || s.sampling),
@@ -106,6 +106,18 @@ const CLAUDE_PLAN_CONFIG: PlanUsageConfig<ClaudeUsageSnapshot, SharedSiblings> =
 				theme={theme}
 			/>
 		</>
+	),
+	// Reset grants sit under the bars they act on. Only snapshots read from the
+	// OAuth endpoint carry a count; a `/usage` probe reading draws nothing here.
+	renderBelowBars: ({ snapshot, accountKey, displayName, testIdPrefix, shortName, theme }) => (
+		<ClaudeResetGrants
+			configDirKey={accountKey}
+			accountLabel={displayName}
+			snapshotCounts={snapshot.resetGrants}
+			snapshotSampledAt={snapshot.sampledAt}
+			theme={theme}
+			testIdPrefix={`${testIdPrefix}-${shortName}`}
+		/>
 	),
 };
 

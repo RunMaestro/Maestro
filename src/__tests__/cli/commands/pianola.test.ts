@@ -5,6 +5,8 @@
  */
 
 import { describe, it, expect, vi, beforeEach, onTestFinished, type MockInstance } from 'vitest';
+import { currentTurnMessages, type CurrentTurnRead } from '../../../shared/currentTurn';
+import { classifyMessages } from '../../../shared/pianola/pianola-classifier';
 import type { PianolaRule } from '../../../shared/pianola/types';
 
 const { connectMock, sendCommandMock, disconnectMock, runDispatchMock } = vi.hoisted(() => ({
@@ -21,6 +23,7 @@ vi.mock('../../../cli/services/pianola-store', () => ({
 	appendPianolaDecision: vi.fn(),
 	readPianolaDecisions: vi.fn(() => []),
 	getPianolaProfile: vi.fn(() => ({ source: 'none', entry: null })),
+	readPianolaSupervisorTargets: vi.fn(() => []),
 }));
 vi.mock('../../../cli/services/maestro-client', () => ({
 	MaestroClient: class {
@@ -32,6 +35,7 @@ vi.mock('../../../cli/services/maestro-client', () => ({
 vi.mock('../../../cli/commands/dispatch', () => ({ runDispatch: runDispatchMock }));
 
 import {
+	buildPianolaHandoffPrompt,
 	pianolaRules,
 	pianolaLog,
 	pianolaWatch,
@@ -46,7 +50,9 @@ import {
 	readPianolaRules,
 	readPianolaDecisions,
 	appendPianolaDecision,
+	readPianolaSupervisorTargets,
 } from '../../../cli/services/pianola-store';
+import { everythingSelection } from '../../../shared/pianola/pianola-everything';
 
 function autoAnswerRule(): PianolaRule {
 	return {
@@ -168,6 +174,30 @@ describe('pianola watch', () => {
 		expect(appendPianolaDecision).toHaveBeenCalledTimes(2);
 	});
 
+	it.each([
+		['only watches', { enabled: true }],
+		['is paused', { enabled: false, drive: true }],
+	])('answers nothing while Pianola %s all of Maestro', async (_what, standing) => {
+		vi.mocked(readPianolaRules).mockReturnValue([autoAnswerRule()]);
+		vi.mocked(readPianolaSupervisorTargets).mockReturnValueOnce([
+			{
+				id: 'all',
+				kind: 'watch-scope',
+				createdAt: 1,
+				selection: everythingSelection(),
+				managerAgentId: 'pianola',
+				...standing,
+			} as never,
+		]);
+		sendCommandMock.mockResolvedValue(questionResponse());
+		await pianolaWatch('tab-1', { once: true });
+		expect(runDispatchMock).not.toHaveBeenCalled();
+		expect(vi.mocked(appendPianolaDecision).mock.calls[0][0]).toMatchObject({
+			dispatched: false,
+			decision: { action: 'escalate' },
+		});
+	});
+
 	it('uses the --agent override as the dispatch target', async () => {
 		vi.mocked(readPianolaRules).mockReturnValue([autoAnswerRule()]);
 		sendCommandMock.mockResolvedValue(questionResponse({ agentId: 'a1' }));
@@ -237,6 +267,37 @@ describe('pianola watch', () => {
 		connectMock.mockRejectedValue(new Error('no server'));
 		await expect(pianolaWatch('tab-1', { once: true })).rejects.toThrow('__exit__');
 		expect(exitSpy).toHaveBeenCalledWith(1);
+	});
+});
+
+describe('Pianola handoff prompt', () => {
+	it('shows the manager what each tool call was going to do, as untrusted data', () => {
+		const command = 'rm -rf /srv/data';
+		const messages = currentTurnMessages({
+			messages: [
+				{ id: 'ask', source: 'user', text: 'Clean up', timestamp: 1 },
+				{
+					id: 'tool',
+					source: 'tool',
+					text: 'Bash',
+					timestamp: 2,
+					metadata: { toolState: { input: { command } } },
+				},
+				{ id: 'q', source: 'ai', text: 'Ready to continue?', timestamp: 3 },
+			],
+		} as CurrentTurnRead);
+		const prompt = buildPianolaHandoffPrompt({
+			target: { agentId: 'agent', tabId: 'tab' },
+			classification: classifyMessages(messages),
+			profile: null,
+			turnContext: messages,
+		});
+		const start = prompt.indexOf('BEGIN UNTRUSTED AGENT CONTENT');
+		const end = prompt.indexOf('END UNTRUSTED AGENT CONTENT');
+		expect(prompt.indexOf(command)).toBeGreaterThan(start);
+		expect(prompt.lastIndexOf(command)).toBeLessThan(end);
+		// A row with no payload stays one plain line
+		expect(prompt).toContain('[user] Clean up\n[tool] Bash\n');
 	});
 });
 

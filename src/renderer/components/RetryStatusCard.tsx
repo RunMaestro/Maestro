@@ -17,7 +17,7 @@
  */
 
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, Check, RefreshCw, X, Zap } from 'lucide-react';
+import { AlertTriangle, Check, RefreshCw, UserRoundCog, X, Zap } from 'lucide-react';
 
 import {
 	useRetryStore,
@@ -28,6 +28,11 @@ import {
 	CUT_REPLY_TEXT,
 	CUT_REPLY_STOPPED_TEXT,
 } from '../stores/retryStore';
+import { useHostRetriesTab } from '../hooks/agent/useTabRetrying';
+import { retryingErrorText } from '../../shared/failureScreen';
+import { useModalStore } from '../stores/modalStore';
+import { useSessionStore } from '../stores/sessionStore';
+import { getProviderProfileConfig } from '../../shared/providerProfiles';
 import { formatDurationHuman } from '../../shared/formatters';
 import { describeQuotaWindow } from '../../shared/quotaLimitDetail';
 import { activeStatusHalo, getConnectingColor } from '../utils/theme';
@@ -44,6 +49,47 @@ interface RetryStatusCardProps {
 	 * doesn't collapse to an empty row.
 	 */
 	fallbackText?: string;
+	/** The agent whose transcript holds the marker: a hosted one's outage lives on its host. */
+	sessionId?: string;
+}
+
+/** The note for a marker with no outage record here: an old outage, or one its host is retrying. */
+function RetryNote({
+	outageId,
+	text,
+	sessionId,
+	theme,
+}: {
+	outageId: string;
+	text: string;
+	sessionId?: string;
+	theme: Theme;
+}): React.ReactElement {
+	// Only the newest card of a tab is the one its host still retries.
+	const tabId = useSessionStore(
+		(s) =>
+			s.sessions
+				.find((session) => session.id === sessionId)
+				?.aiTabs.find(
+					(tab) =>
+						tab.logs.filter((entry) => entry.retryOutageId).at(-1)?.retryOutageId === outageId
+				)?.id
+	);
+	const hostRetries = useHostRetriesTab(sessionId ?? '', tabId ?? '');
+	return (
+		<div
+			className="flex items-center gap-2 px-3 py-2 rounded-lg border text-sm select-none"
+			style={{
+				borderColor: theme.colors.border,
+				backgroundColor: theme.colors.bgSidebar,
+				color: theme.colors.textDim,
+			}}
+			role="status"
+		>
+			<AlertTriangle className="w-4 h-4 flex-shrink-0" style={{ color: theme.colors.textDim }} />
+			<span>{hostRetries ? retryingErrorText(text) : text}</span>
+		</div>
+	);
 }
 
 function StatBlock({
@@ -71,6 +117,7 @@ export function RetryStatusCard({
 	outageId,
 	theme,
 	fallbackText,
+	sessionId,
 }: RetryStatusCardProps): React.ReactElement | null {
 	const outage = useRetryStore((s) => s.outages[outageId]);
 
@@ -78,6 +125,14 @@ export function RetryStatusCard({
 	// useRetryStatus: `nextRetryAt` is untouched by an early fire, so the
 	// arithmetic below keeps counting down over a resend that is already running.
 	const retryStatus = useRetryStatus(outage?.sessionId ?? '', outage?.tabId ?? '');
+
+	// A spent quota is the moment another account is worth reaching for, so the
+	// card offers the switcher for providers that have accounts at all. Whether
+	// THIS agent can switch (an API key cannot) is the modal's call - it says why.
+	const offersAccountSwitch = useSessionStore((s) => {
+		const toolType = s.sessions.find((session) => session.id === outage?.sessionId)?.toolType;
+		return !!toolType && !!getProviderProfileConfig(toolType);
+	});
 
 	// Constitutional "stuck / backing off" hue - pulsing orange, distinct from
 	// thinking-yellow. Theme-derived so it tracks the palette (see getConnectingColor).
@@ -97,18 +152,7 @@ export function RetryStatusCard({
 	if (!outage) {
 		if (!fallbackText) return null;
 		return (
-			<div
-				className="flex items-center gap-2 px-3 py-2 rounded-lg border text-sm select-none"
-				style={{
-					borderColor: theme.colors.border,
-					backgroundColor: theme.colors.bgSidebar,
-					color: theme.colors.textDim,
-				}}
-				role="status"
-			>
-				<AlertTriangle className="w-4 h-4 flex-shrink-0" style={{ color: theme.colors.textDim }} />
-				<span>{fallbackText}</span>
-			</div>
+			<RetryNote outageId={outageId} text={fallbackText} sessionId={sessionId} theme={theme} />
 		);
 	}
 
@@ -125,13 +169,20 @@ export function RetryStatusCard({
 	// is not run again, so it says nothing of the kind.
 	const cutReplyNote =
 		connectionLost && outage.cutReply && !outage.settledByHost ? ` ${CUT_REPLY_TEXT}` : '';
+	// Claude Code never started the turn on the machine that ran it (a busy host, or a startup
+	// prompt it could not get past): nothing reached the provider, so never "Service overloaded".
+	// The same holds for a message that met another turn still running in its conversation.
 	const strategyLabel = connectionLost
 		? 'Connection lost'
-		: outage.strategy === 'availability'
-			? 'Service overloaded'
-			: outage.quota
-				? `${describeQuotaWindow(outage.quota)} reached`
-				: 'Plan quota exhausted';
+		: outage.cause === 'startup'
+			? 'Claude Code did not start'
+			: outage.cause === 'collision'
+				? 'Conversation busy'
+				: outage.strategy === 'availability'
+					? 'Service overloaded'
+					: outage.quota
+						? `${describeQuotaWindow(outage.quota)} reached`
+						: 'Plan quota exhausted';
 	// `attempts` is the 0-indexed count of the next resend, so it doubles as the
 	// number of retries already dispatched. Guard the plural.
 	const retryCount = outage.attempts;
@@ -144,9 +195,13 @@ export function RetryStatusCard({
 		const sentCount = retryCount + 1;
 		const headline = connectionLost
 			? 'Connection restored.'
-			: outage.strategy === 'availability'
-				? 'Connection recovered.'
-				: 'Quota restored.';
+			: outage.cause === 'startup'
+				? 'Claude Code started.'
+				: outage.cause === 'collision'
+					? 'Message sent.'
+					: outage.strategy === 'availability'
+						? 'Connection recovered.'
+						: 'Quota restored.';
 		const retries = `${sentCount} ${sentCount === 1 ? 'retry' : 'retries'}`;
 		const over = totalMs > 0 ? ` over ${formatDurationHuman(totalMs)}` : '';
 		return (
@@ -278,7 +333,7 @@ export function RetryStatusCard({
 				/>
 			</div>
 
-			<div className="flex items-center gap-2">
+			<div className="flex-wrap flex items-center gap-2">
 				<button
 					type="button"
 					onClick={() => retryNow(outage.sessionId, outage.tabId)}
@@ -304,6 +359,20 @@ export function RetryStatusCard({
 					<X className="w-3.5 h-3.5" />
 					Stop
 				</button>
+				{outage.strategy !== 'availability' && offersAccountSwitch && (
+					<button
+						type="button"
+						onClick={() =>
+							useModalStore.getState().openModal('accountSwitcher', { sessionId: outage.sessionId })
+						}
+						className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs transition-colors hover:bg-white/10"
+						style={{ color: theme.colors.textDim }}
+						title="Keep working on another signed-in account instead of waiting"
+					>
+						<UserRoundCog className="w-3.5 h-3.5" />
+						Switch account
+					</button>
+				)}
 			</div>
 		</div>
 	);

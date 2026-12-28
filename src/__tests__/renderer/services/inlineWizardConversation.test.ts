@@ -27,10 +27,13 @@ vi.stubGlobal('window', { maestro: mockMaestro });
 
 // Import after mocking
 import {
+	applyCrewCompatibleToSession,
+	generateInlineWizardPrompt,
 	startInlineWizardConversation,
 	endInlineWizardConversation,
 	sendWizardMessage,
 } from '../../../renderer/services/inlineWizardConversation';
+import { CLAUDE_WIZARD_INTERVIEW_ARGS } from '../../../renderer/utils/claudeWizard';
 
 describe('inlineWizardConversation', () => {
 	beforeEach(() => {
@@ -81,8 +84,11 @@ describe('inlineWizardConversation', () => {
 			// Also verify --include-partial-messages is present
 			expect(spawnCall.args).toContain('--include-partial-messages');
 
-			// Verify read-only tools restriction
+			// Reading is pre-approved; the shell and file-writing tools are denied
 			expect(spawnCall.args).toContain('--allowedTools');
+			expect(spawnCall.args).toEqual(expect.arrayContaining([...CLAUDE_WIZARD_INTERVIEW_ARGS]));
+			// Plan mode would park a TUI interview on a permission dialog
+			expect(spawnCall.args).not.toContain('--permission-mode');
 
 			// Clean up - simulate exit
 			const exitCallback = mockMaestro.process.onExit.mock.calls[0][0];
@@ -284,7 +290,7 @@ describe('inlineWizardConversation', () => {
 			await messagePromise;
 		});
 
-		it('should apply Copilot read-only wizard args and parse final_answer responses', async () => {
+		it('should ask for a read-only Copilot turn and parse final_answer responses', async () => {
 			const mockAgent = {
 				id: 'copilot-cli',
 				available: true,
@@ -295,6 +301,7 @@ describe('inlineWizardConversation', () => {
 					'--deny-tool=write,shell,memory,github',
 					'--no-ask-user',
 				],
+				readOnlyCliEnforced: true,
 			};
 			mockMaestro.agents.get.mockResolvedValue(mockAgent);
 			mockMaestro.process.spawn.mockResolvedValue(undefined);
@@ -310,13 +317,9 @@ describe('inlineWizardConversation', () => {
 			await new Promise((resolve) => setTimeout(resolve, 10));
 
 			const spawnCall = mockMaestro.process.spawn.mock.calls[0][0];
-			expect(spawnCall.args).toEqual(
-				expect.arrayContaining([
-					'--allow-tool=read,url',
-					'--deny-tool=write,shell,memory,github',
-					'--no-ask-user',
-				])
-			);
+			// The main process adds readOnlyArgs (see wizardInterview.test.ts).
+			expect(spawnCall.readOnlyMode).toBe(true);
+			expect(spawnCall.args).toEqual([]);
 
 			const dataCallback = mockMaestro.process.onData.mock.calls[0][0];
 			dataCallback(
@@ -702,6 +705,49 @@ describe('inlineWizardConversation', () => {
 			const exitCallback = mockMaestro.process.onExit.mock.calls[0][0];
 			exitCallback(session.sessionId, 0);
 			await messagePromise;
+		});
+	});
+
+	describe('crewCompatible discovery prompt addendum', () => {
+		it('omits Crew discovery addendum by default and appends it when crewCompatible is true', () => {
+			const basePrompt = generateInlineWizardPrompt({
+				mode: 'new',
+				agentType: 'claude-code',
+				directoryPath: '/test/project',
+				projectName: 'Test Project',
+			});
+			const crewPrompt = generateInlineWizardPrompt({
+				mode: 'new',
+				agentType: 'claude-code',
+				directoryPath: '/test/project',
+				projectName: 'Test Project',
+				crewCompatible: true,
+			});
+
+			expect(basePrompt).not.toContain('Crew-Compatible Auto Run Playbook Mode');
+			expect(crewPrompt).toContain('Crew-Compatible Auto Run Playbook Mode');
+			expect(crewPrompt.startsWith(basePrompt)).toBe(true);
+		});
+
+		it('syncs session systemPrompt when toggling crewCompatible mid-discovery', () => {
+			const session = startInlineWizardConversation({
+				mode: 'new',
+				agentType: 'claude-code',
+				directoryPath: '/test/project',
+				projectName: 'Test Project',
+				crewCompatible: false,
+			});
+
+			const originalPrompt = session.systemPrompt;
+			expect(originalPrompt).not.toContain('Crew-Compatible Auto Run Playbook Mode');
+
+			applyCrewCompatibleToSession(session, true);
+			expect(session.crewCompatible).toBe(true);
+			expect(session.systemPrompt).toContain('Crew-Compatible Auto Run Playbook Mode');
+
+			applyCrewCompatibleToSession(session, false);
+			expect(session.crewCompatible).toBe(false);
+			expect(session.systemPrompt).toBe(originalPrompt);
 		});
 	});
 });

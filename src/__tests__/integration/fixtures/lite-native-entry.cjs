@@ -831,7 +831,7 @@ async function main() {
 	host.close();
 	await until(() => host.isDestroyed(), 'finished pairing window closes');
 	await hostShell.open(owner, 'aster-id', options);
-	host = BrowserWindow.getAllWindows().find((w) => w.getTitle() === 'Connect another device');
+	host = BrowserWindow.getAllWindows().find((w) => w.getTitle() === 'Remote Desktop Access');
 	await until(() => js(host.webContents, '!!window.__nativeProbe'), 'reopened host preload');
 	await until(
 		() => js(host.webContents, '!document.querySelector("#waiting-step").hidden'),

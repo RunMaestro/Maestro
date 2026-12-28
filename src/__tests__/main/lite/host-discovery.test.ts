@@ -13,7 +13,7 @@ import Fastify from 'fastify';
 import * as opaque from '@serenity-kit/opaque';
 import * as dns from 'dns-packet';
 import QRCode from 'qrcode';
-import { BrowserWindow, clipboard, ipcMain, dialog } from 'electron';
+import { BrowserWindow, clipboard, ipcMain, dialog, shell as electronShell } from 'electron';
 import { availableLanInterfaces } from '../../../main/lite/discovery/interfaces';
 import { MdnsAdvertiser } from '../../../main/lite/discovery/advertiser';
 import { parseInvitation } from '../../../main/lite/discovery/invitation';
@@ -89,6 +89,7 @@ vi.mock('electron', () => ({
 	}),
 	ipcMain: { handle: vi.fn(), removeHandler: vi.fn() },
 	clipboard: { writeText: vi.fn() },
+	shell: { openExternal: vi.fn(async () => {}), openPath: vi.fn(async () => '') },
 }));
 
 class MockSocket extends EventEmitter {
@@ -696,6 +697,129 @@ describe('host-local consent, interface selection and invitation lifecycle', () 
 		await invoke('stop');
 		await expect(pending).rejects.toThrow('Pairing cancelled');
 		expect((await invoke('state')).invitation).toBeUndefined();
+	});
+
+	it('supports first-class Cloudflare Tunnel access with auto-invitation, window-close persistence, tunnel revocation, and explicit disable', async () => {
+		let tunnelRunning = false;
+		let tunnelUrl: string | undefined;
+		const tunnelOrigin = 'https://maple-leaf.trycloudflare.com';
+		const startTunnel = vi.fn(async () => {
+			tunnelRunning = true;
+			tunnelUrl = tunnelOrigin;
+			return tunnelOrigin;
+		});
+		const tunnelStatus = vi.fn(async () => ({
+			installed: true,
+			running: tunnelRunning,
+			url: tunnelUrl,
+		}));
+		const {
+			invoke,
+			window,
+			shell: active,
+		} = await local({
+			...options,
+			endpoints: () => (tunnelRunning && tunnelUrl ? [tunnelUrl] : []),
+			tunnelStatus,
+			startTunnel,
+		});
+
+		await invoke('open-cloudflared-install');
+		expect(electronShell.openExternal).toHaveBeenCalledWith(
+			'https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/'
+		);
+
+		const beforeStart = await invoke('state');
+		expect(beforeStart.cloudflare).toMatchObject({
+			enabled: false,
+			ready: false,
+			installed: true,
+			running: false,
+		});
+		await expect(invoke('enable-cloudflare', { consent: true })).rejects.toThrow(
+			'Start the Cloudflare tunnel'
+		);
+
+		const started = await invoke('start-tunnel');
+		expect(startTunnel).toHaveBeenCalledOnce();
+		expect(started.cloudflare).toMatchObject({
+			enabled: false,
+			ready: false,
+			installed: true,
+			running: true,
+			origin: tunnelOrigin,
+		});
+
+		await expect(invoke('enable-cloudflare', { consent: false })).rejects.toThrow(
+			'Explicit host consent'
+		);
+		const enabled = await invoke('enable-cloudflare', { consent: true });
+		expect(enabled.enabled).toBe(true);
+		expect(enabled.cloudflare).toMatchObject({
+			enabled: true,
+			ready: true,
+			origin: tunnelOrigin,
+		});
+		expect(enabled.invitation).toBeDefined();
+		expect(parseInvitation(enabled.invitation.text)).toMatchObject({
+			id: 'host-id',
+			endpoint: tunnelOrigin,
+			source: 'cloudflare',
+		});
+		expect(enabled.invitation.qr).toMatch(/^data:image\/png;base64,/);
+		expect(active.host?.isPublishedRequest('maple-leaf.trycloudflare.com', '127.0.0.1')).toBe(true);
+		expect(active.host?.isPublishedRequest('maple-leaf.trycloudflare.com', '192.0.2.50')).toBe(
+			false
+		);
+		await expect(invoke('enable-direct', { consent: true })).rejects.toThrow(
+			'Disable Cloudflare Tunnel'
+		);
+		await expect(invoke('enable-lan', { consent: true })).rejects.toThrow(
+			'Disable Cloudflare Tunnel'
+		);
+		await expect(invoke('enable', enable)).rejects.toThrow('Disable Cloudflare Tunnel');
+
+		// Closing the Remote Desktop Access window keeps managed Cloudflare Tunnel access active
+		// without an 8-hour hard cutoff (invitation expiry remains tracked separately).
+		window.close();
+		expect(active.host).toBeDefined();
+		expect(active.host?.isPublishedRequest('maple-leaf.trycloudflare.com', '127.0.0.1')).toBe(true);
+		const realNow = Date.now;
+		Date.now = () => realNow() + 24 * 60 * 60 * 1000;
+		try {
+			expect(active.host).toBeDefined();
+		} finally {
+			Date.now = realNow;
+		}
+
+		// Stopping or rotating the tunnel URL immediately revokes access on the next check.
+		tunnelRunning = false;
+		tunnelUrl = undefined;
+		expect(active.host).toBeUndefined();
+
+		// Re-open, re-enable, and verify explicit disable-cloudflare shuts it down cleanly.
+		tunnelRunning = true;
+		tunnelUrl = tunnelOrigin;
+		await active.open({ isDestroyed: () => false } as BrowserWindow, 'host-id', {
+			...options,
+			endpoints: () => (tunnelRunning && tunnelUrl ? [tunnelUrl] : []),
+			tunnelStatus,
+			startTunnel,
+		});
+		const reopened = vi.mocked(BrowserWindow).mock.results.at(-1)!.value;
+		const handler = vi.mocked(ipcMain.handle).mock.calls.at(-1)![1];
+		const invokeReopened = (action: string, payload?: object) =>
+			handler(
+				{ sender: reopened.webContents, senderFrame: reopened.webContents.mainFrame } as never,
+				action,
+				payload
+			);
+		await invokeReopened('enable-cloudflare', { consent: true });
+		expect(active.host).toBeDefined();
+		const disabled = await invokeReopened('disable-cloudflare');
+		expect(disabled.enabled).toBe(false);
+		expect(disabled.cloudflare.enabled).toBe(false);
+		expect(active.host).toBeUndefined();
 	});
 });
 

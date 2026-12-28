@@ -282,8 +282,16 @@ describe('importBundleIntoApp', () => {
 		const ctx = context([]);
 
 		const results = await Promise.all([
-			importBundleIntoApp(ctx, { bundlePath: first, workspaces: { proj: dst } }),
-			importBundleIntoApp(ctx, { bundlePath: second, workspaces: { proj: dst } }),
+			importBundleIntoApp(ctx, {
+				bundlePath: first,
+				workspaces: { proj: dst },
+				allowMcpCommands: true,
+			}),
+			importBundleIntoApp(ctx, {
+				bundlePath: second,
+				workspaces: { proj: dst },
+				allowMcpCommands: true,
+			}),
 		]);
 
 		expect(results.map((r) => r.ok)).toEqual([true, true]);

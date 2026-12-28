@@ -60,7 +60,7 @@ export const RepositoryTile = memo(function RepositoryTile({
 		<button
 			ref={tileRef}
 			onClick={onSelect}
-			className={`p-4 rounded-lg border text-left transition-all hover:scale-[1.02] ${isSelected ? 'ring-2' : ''}`}
+			className={`card-button p-4 rounded-lg border text-left transition-all hover:scale-[1.02] ${isSelected ? 'ring-2' : ''}`}
 			style={{
 				backgroundColor: theme.colors.bgActivity,
 				borderColor: isSelected ? theme.colors.accent : theme.colors.border,

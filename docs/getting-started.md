@@ -74,6 +74,8 @@ The conversation and the generated Playbook both name the model they are running
 
 Don't want a Playbook? On the directory step, choose **Skip that, just create the agent** and the wizard creates the agent and gets out of the way.
 
+When [Maestro Crew](./crew) is on, the directory step also has a **Crew-compatible Auto Run Playbook** switch, and the conversation screen has a **Crew Playbook** pill. Turn it on to get a playbook that uses Crew personas. See [Crew-Compatible Auto Run Playbooks](./crew#crew-compatible-auto-run-playbooks).
+
 The Wizard creates a fully configured agent with an Auto Run document folder ready to go. Generated documents are saved to an `Initiation/` subfolder within `.maestro/playbooks/` to keep them organized separately from documents you create later.
 
 <Note>

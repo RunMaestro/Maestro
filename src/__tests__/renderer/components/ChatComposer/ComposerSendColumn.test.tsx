@@ -1,166 +1,107 @@
-import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
-import { ComposerSendColumn } from '../../../../renderer/components/ChatComposer';
-import { createMockTheme } from '../../../helpers/mockTheme';
+/**
+ * ComposerSendColumn: which press on Send sends and which opens the Send menu.
+ *
+ * A mouse click opens the menu when the surface's `shouldOpen` says so. A
+ * finger's tap always sends (on a tablet it is the only way to send), and a
+ * long-press opens the menu, the touch twin of right-click.
+ */
 
-vi.mock('../../../../renderer/components/NotificationPopover', () => ({
-	NotificationPopover: vi.fn(() => <div data-testid="notification-popover" />),
-}));
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { ComposerSendColumn } from '../../../../renderer/components/ChatComposer/ComposerSendColumn';
+import { mockTheme } from '../../../helpers/mockTheme';
+import { restorePointer, setCoarsePointer } from '../../../helpers/mockPointer';
+import { resetPointerTypeTrackingForTests } from '../../../../renderer/utils/touch';
 
-const theme = createMockTheme();
+function renderColumn(opts: { shouldOpen?: boolean; sendDisabled?: boolean } = {}) {
+	const onSend = vi.fn();
+	const shouldOpen = vi.fn(() => opts.shouldOpen ?? true);
+	render(
+		<ComposerSendColumn
+			theme={mockTheme}
+			onSend={onSend}
+			sendTitle="Send message"
+			sendDisabled={opts.sendDisabled}
+			sendMenu={{
+				available: true,
+				shouldOpen,
+				render: () => <div data-testid="send-menu" />,
+			}}
+		/>
+	);
+	return { onSend, shouldOpen, send: screen.getByTitle('Send message') };
+}
 
-describe('ComposerSendColumn', () => {
-	it('toggles the notification settings popover from the bell', () => {
-		render(<ComposerSendColumn theme={theme} onSend={vi.fn()} sendTitle="Send message" />);
+const menuOpen = () => screen.queryByTestId('send-menu') !== null;
 
-		fireEvent.click(screen.getByTitle('Notification Settings'));
-		expect(screen.getByTestId('notification-popover')).toBeInTheDocument();
+function longPress(el: HTMLElement) {
+	fireEvent.pointerDown(el, { pointerType: 'touch' });
+	fireEvent.touchStart(el, { touches: [{ clientX: 10, clientY: 10 }] });
+	act(() => {
+		vi.advanceTimersByTime(600);
+	});
+	fireEvent.touchEnd(el);
+}
 
-		fireEvent.click(screen.getByTitle('Notification Settings'));
-		expect(screen.queryByTestId('notification-popover')).not.toBeInTheDocument();
+describe('ComposerSendColumn send press', () => {
+	beforeEach(() => {
+		resetPointerTypeTrackingForTests();
 	});
 
-	describe('without a send menu (Group Chat)', () => {
-		it('sends on click and advertises no popup', () => {
-			const onSend = vi.fn();
-			render(<ComposerSendColumn theme={theme} onSend={onSend} sendTitle="Send message" />);
-
-			const send = screen.getByTitle('Send message');
-			expect(send).not.toHaveAttribute('aria-haspopup');
-			expect(send).not.toHaveAttribute('aria-expanded');
-			fireEvent.click(send);
-
-			expect(onSend).toHaveBeenCalledTimes(1);
-		});
-
-		it('ignores clicks and draws muted while disabled', () => {
-			const onSend = vi.fn();
-			render(
-				<ComposerSendColumn theme={theme} onSend={onSend} sendTitle="Send message" sendDisabled />
-			);
-
-			const send = screen.getByTitle('Send message');
-			expect(send).toBeDisabled();
-			expect(send).toHaveStyle({
-				backgroundColor: theme.colors.border,
-				color: theme.colors.textDim,
-			});
-			fireEvent.click(send);
-
-			expect(onSend).not.toHaveBeenCalled();
-		});
-
-		it('draws the warning tint for a send that will queue', () => {
-			render(
-				<ComposerSendColumn
-					theme={theme}
-					onSend={vi.fn()}
-					sendTitle="Queue message"
-					sendTone="warning"
-				/>
-			);
-
-			expect(screen.getByTitle('Queue message')).toHaveStyle({
-				backgroundColor: theme.colors.warning,
-			});
-		});
-
-		it('ignores right-click and does not open a menu', () => {
-			const onSend = vi.fn();
-			render(<ComposerSendColumn theme={theme} onSend={onSend} sendTitle="Send message" />);
-
-			const send = screen.getByTitle('Send message');
-			fireEvent.contextMenu(send);
-
-			expect(send).not.toHaveAttribute('aria-expanded');
-			expect(screen.queryByTestId('send-menu-popover')).not.toBeInTheDocument();
-			expect(onSend).not.toHaveBeenCalled();
-		});
+	afterEach(() => {
+		restorePointer();
+		resetPointerTypeTrackingForTests();
+		vi.useRealTimers();
 	});
 
-	describe('with a send menu (AI chat)', () => {
-		function renderWithMenu(shouldOpen: () => boolean, available = true) {
-			const onSend = vi.fn();
-			render(
-				<ComposerSendColumn
-					theme={theme}
-					onSend={onSend}
-					sendTitle="Send message"
-					sendMenu={{
-						available,
-						shouldOpen,
-						render: (_anchor, onClose) => (
-							<button data-testid="send-menu-popover" onClick={onClose}>
-								menu
-							</button>
-						),
-					}}
-				/>
-			);
-			return { onSend, send: screen.getByTitle('Send message') };
-		}
+	it('a mouse click opens the menu while the surface asks for it', () => {
+		setCoarsePointer(false);
+		const { onSend, send } = renderColumn({ shouldOpen: true });
+		fireEvent.click(send);
+		expect(menuOpen()).toBe(true);
+		expect(onSend).not.toHaveBeenCalled();
+	});
 
-		it('opens the menu instead of sending when the surface asks for it', () => {
-			const { onSend, send } = renderWithMenu(() => true);
-			expect(send).toHaveAttribute('aria-haspopup', 'menu');
-			expect(send).toHaveAttribute('aria-expanded', 'false');
+	it('a tap on a touch screen sends at once, even while the surface asks for the menu', () => {
+		setCoarsePointer(true);
+		const { onSend, shouldOpen, send } = renderColumn({ shouldOpen: true });
+		fireEvent.click(send);
+		expect(onSend).toHaveBeenCalledTimes(1);
+		expect(shouldOpen).not.toHaveBeenCalled();
+		expect(menuOpen()).toBe(false);
+	});
 
-			fireEvent.click(send);
+	it('judges each click by the pointer that made it (iPad with a trackpad)', () => {
+		setCoarsePointer(true);
+		const { onSend, send } = renderColumn({ shouldOpen: true });
+		// The trackpad's click: a mouse pointer on a device whose primary pointer is coarse.
+		fireEvent.pointerDown(send, { pointerType: 'mouse' });
+		fireEvent.click(send);
+		expect(menuOpen()).toBe(true);
+		expect(onSend).not.toHaveBeenCalled();
+	});
 
-			expect(screen.getByTestId('send-menu-popover')).toBeInTheDocument();
-			expect(send).toHaveAttribute('aria-expanded', 'true');
-			expect(onSend).not.toHaveBeenCalled();
-		});
+	it('a long-press opens the menu, and the click a lifted finger may synthesize keeps it open', () => {
+		vi.useFakeTimers();
+		setCoarsePointer(true);
+		const { onSend, send } = renderColumn({ shouldOpen: false });
+		longPress(send);
+		expect(menuOpen()).toBe(true);
+		fireEvent.click(send);
+		expect(menuOpen()).toBe(true);
+		expect(onSend).not.toHaveBeenCalled();
 
-		it('closes an open menu on the next click without sending', () => {
-			const { onSend, send } = renderWithMenu(() => true);
-			fireEvent.click(send);
-			fireEvent.click(send);
+		// The next tap is a fresh press: it closes the menu rather than being swallowed.
+		fireEvent.pointerDown(send, { pointerType: 'touch' });
+		fireEvent.click(send);
+		expect(menuOpen()).toBe(false);
+	});
 
-			expect(screen.queryByTestId('send-menu-popover')).not.toBeInTheDocument();
-			expect(onSend).not.toHaveBeenCalled();
-		});
-
-		it('lets the menu close itself', () => {
-			const { send } = renderWithMenu(() => true);
-			fireEvent.click(send);
-			fireEvent.click(screen.getByTestId('send-menu-popover'));
-
-			expect(screen.queryByTestId('send-menu-popover')).not.toBeInTheDocument();
-		});
-
-		it('sends when the surface does not want the menu', () => {
-			const { onSend, send } = renderWithMenu(() => false);
-			fireEvent.click(send);
-
-			expect(onSend).toHaveBeenCalledTimes(1);
-			expect(screen.queryByTestId('send-menu-popover')).not.toBeInTheDocument();
-		});
-
-		it('opens the menu on right-click even when a click would send', () => {
-			const { onSend, send } = renderWithMenu(() => false);
-			// fireEvent wraps the dispatch in act(), so the menu has rendered when
-			// it returns. It returns false when the handler prevented the default.
-			const notPrevented = fireEvent.contextMenu(send);
-
-			expect(notPrevented).toBe(false);
-			expect(screen.getByTestId('send-menu-popover')).toBeInTheDocument();
-			expect(onSend).not.toHaveBeenCalled();
-		});
-
-		it('leaves right-click alone when the menu is unavailable (terminal mode)', () => {
-			const { send } = renderWithMenu(() => false, false);
-			const notPrevented = fireEvent.contextMenu(send);
-
-			expect(notPrevented).toBe(true);
-			expect(screen.queryByTestId('send-menu-popover')).not.toBeInTheDocument();
-		});
-
-		it('drops the popup attributes when the menu is unavailable (terminal mode)', () => {
-			const { send } = renderWithMenu(() => false, false);
-
-			expect(send).not.toHaveAttribute('aria-haspopup');
-			expect(send).not.toHaveAttribute('aria-expanded');
-		});
+	it('a long-press on a disabled Send opens nothing', () => {
+		vi.useFakeTimers();
+		setCoarsePointer(true);
+		const { send } = renderColumn({ sendDisabled: true });
+		longPress(send);
+		expect(menuOpen()).toBe(false);
 	});
 });

@@ -1,10 +1,10 @@
 import { atomicWriteFile } from '../storage/atomic-json-store';
 import { assertTranslationTarget } from './resource-projections';
-import { translationKnowledgePrompt } from './resources';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { createKeyedWriteQueue } from '../../keyedWriteQueue';
 import { canonicalJson } from '../../canonicalJson';
+import { truncateAtWordBoundary } from '../../formatters';
 import { translationHash, nativeRecordKey } from './identity';
 import {
 	encodeGrokSessionSnapshot,
@@ -38,6 +38,9 @@ export interface TranslationTransactionHost {
 }
 
 const operations = createKeyedWriteQueue();
+
+/** The most text a refusal carries: it is shown inline and stored. The plan beside it holds the full list. */
+const REFUSAL_ERROR_MAX_CHARS = 2000;
 
 /** An intent is not ownership: only a successful exclusive create permits rollback deletion. */
 async function stageResourceWrite(
@@ -132,7 +135,10 @@ export async function applyTranslation(
 				state: 'refused',
 				plan,
 				mappings: [],
-				error: plan.limitations.map((l) => l.message).join('\n'),
+				error: truncateAtWordBoundary(
+					plan.limitations.map((l) => l.message).join('\n'),
+					REFUSAL_ERROR_MAX_CHARS
+				),
 			};
 			await archive.write(journal);
 			await archive.markLatest(plan.agentId, plan.id);
@@ -199,41 +205,6 @@ export async function applyTranslation(
 					journal,
 					projection,
 					Buffer.from(projection.bytesBase64, 'base64')
-				);
-			}
-			if (journal.plan.scope.projectKnowledge) {
-				const directory = path.join(
-					plan.destination.projectRoot,
-					'.maestro',
-					'provider-knowledge',
-					translationHash(plan.agentId),
-					plan.id
-				);
-				journal.knowledgeDirectory = directory;
-				for (const artifact of journal.resources) {
-					const relative = path.normalize(artifact.relativePath);
-					if (
-						path.isAbsolute(relative) ||
-						relative === '..' ||
-						relative.startsWith('..' + path.sep)
-					)
-						throw new Error('Unsafe resource projection path');
-					const file = path.join(directory, relative);
-					const bytes = Buffer.from(artifact.bytesBase64, 'base64');
-					await stageResourceWrite(
-						archive,
-						journal,
-						{ path: file, sha256: artifact.sha256, created: true, mode: artifact.mode },
-						bytes
-					);
-				}
-				const indexPath = path.join(directory, 'knowledge-index.md');
-				const index = translationKnowledgePrompt(directory, journal.resources);
-				await stageResourceWrite(
-					archive,
-					journal,
-					{ path: indexPath, sha256: translationHash(index), created: true },
-					Buffer.from(index)
 				);
 			}
 			await verifyTranslationWrites(journal);

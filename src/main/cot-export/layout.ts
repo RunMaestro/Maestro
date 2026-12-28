@@ -25,7 +25,11 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { isMacOS, isWindows } from '../../shared/platformDetection';
+import {
+	foldPathCase,
+	isPathWithin,
+	realpathThroughAncestor,
+} from '../utils/real-path-containment';
 import type { CotFolderValidation } from '../../shared/cotExport/types';
 
 /** Used in a file name when the turn has no tab. */
@@ -228,31 +232,7 @@ export interface AgentFolderContext {
  * place it WOULD be created, before anything is created there.
  */
 function resolveRealPath(target: string): string {
-	const absolute = path.resolve(target);
-	let existing = absolute;
-	const missing: string[] = [];
-	while (!fs.existsSync(existing)) {
-		const parent = path.dirname(existing);
-		if (parent === existing) break;
-		missing.unshift(path.basename(existing));
-		existing = parent;
-	}
-	let real = existing;
-	try {
-		real = fs.realpathSync.native(existing);
-	} catch {
-		// The ancestor vanished between the check and the call. The absolute
-		// path is the best answer left, and the containment checks still run.
-	}
-	return missing.length > 0 ? path.join(real, ...missing) : real;
-}
-
-/**
- * macOS and Windows file systems are case-insensitive by default, so
- * `/Users/me/Work` and `/users/me/work` are one folder there. Linux is not.
- */
-function foldCase(p: string): string {
-	return isMacOS() || isWindows() ? p.toLowerCase() : p;
+	return realpathThroughAncestor(path.resolve(target));
 }
 
 /**
@@ -263,18 +243,11 @@ function foldCase(p: string): string {
  * One folder holds one chain, so this is the test for "the same chain".
  */
 export function isSameFolder(a: string, b: string): boolean {
-	return a === b || foldCase(path.resolve(a)) === foldCase(path.resolve(b));
+	return a === b || foldPathCase(path.resolve(a)) === foldPathCase(path.resolve(b));
 }
 
-/**
- * True when `child` is `parent` or lies inside it. `path.relative` decides,
- * not a string prefix, so `/a/work` does not contain `/a/workshop`.
- */
 function isSameOrInside(child: string, parent: string): boolean {
-	const rel = path.relative(foldCase(parent), foldCase(child));
-	if (rel === '') return true;
-	if (path.isAbsolute(rel)) return false; // another drive on Windows
-	return rel !== '..' && !rel.startsWith(`..${path.sep}`);
+	return isPathWithin(foldPathCase(child), foldPathCase(parent));
 }
 
 /** The reason `resolved` must not hold a log, or null when it may. */
@@ -284,7 +257,7 @@ function rejectionFor(resolved: string, ctx: AgentFolderContext): string | null 
 	}
 	// Only the home folder ITSELF is refused. A folder inside it is the normal
 	// choice, and the workspace and data folder checks below cover the rest.
-	if (ctx.homeDir && foldCase(resolved) === foldCase(resolveRealPath(ctx.homeDir))) {
+	if (ctx.homeDir && foldPathCase(resolved) === foldPathCase(resolveRealPath(ctx.homeDir))) {
 		return 'The folder is your home folder, which is too broad to hold an agent log.';
 	}
 	// Both ways round. A log folder that CONTAINS a workspace or the data
@@ -299,7 +272,7 @@ function rejectionFor(resolved: string, ctx: AgentFolderContext): string | null 
 			return 'The folder contains the Maestro data folder, so the log would lie right beside it.';
 		}
 	}
-	const home = ctx.homeDir ? foldCase(resolveRealPath(ctx.homeDir)) : null;
+	const home = ctx.homeDir ? foldPathCase(resolveRealPath(ctx.homeDir)) : null;
 	for (const entry of ctx.agentDirs) {
 		const dir = typeof entry === 'string' ? entry : entry.path;
 		if (!dir) continue;
@@ -312,7 +285,7 @@ function rejectionFor(resolved: string, ctx: AgentFolderContext): string | null 
 		// off every folder a log can sensibly go in. Such a workspace is as
 		// broad as the home folder, so it is judged by the home rule above: only
 		// the folder itself is refused, not the folders inside it.
-		const tooBroad = path.parse(real).root === real || foldCase(real) === home;
+		const tooBroad = path.parse(real).root === real || foldPathCase(real) === home;
 		if (!tooBroad && isSameOrInside(resolved, real)) {
 			return `The folder is inside ${whose}, where that agent could read it.`;
 		}

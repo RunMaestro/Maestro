@@ -4,6 +4,7 @@ import * as fs from 'fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import { registerMemoryHandlers } from '../../../../main/ipc/handlers/memory';
 import { logger } from '../../../../main/utils/logger';
 import { execGitReadOnly } from '../../../../main/utils/remote-git';
@@ -11,12 +12,11 @@ import { runProviderProbe } from '../../../../main/agents/grok-probe';
 import { resolveClaudeMemoryPath } from '../../../../shared/maestro-lib/translation/memory';
 import { createMockSession } from '../../../helpers/mockSession';
 
-vi.mock('electron', () => ({ ipcMain: { handle: vi.fn() } }));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 vi.mock('fs/promises', async (importOriginal) => ({
 	...(await importOriginal<typeof import('fs/promises')>()),
-}));
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() },
 }));
 vi.mock('../../../../main/utils/remote-git', () => ({ execGitReadOnly: vi.fn() }));
 vi.mock('../../../../main/agents/grok-probe', () => ({ runProviderProbe: vi.fn() }));
@@ -47,21 +47,21 @@ describe('memory IPC selected provider scope', () => {
 	let root: string;
 	let project: string;
 	let sessions: ReturnType<typeof createMockSession>[];
-	let handlers: Map<string, (...args: never[]) => unknown>;
+	const ipc = createIpcMainHarness(ipcMain);
 	const call = (operation: string, args: string[], id: string, cwd = project) =>
-		handlers.get(`memory:${operation}`)!(
-			{} as never,
+		ipc.invoke(
+			`memory:${operation}`,
 			{
 				projectPath: cwd,
 				toolType: sessions.find((session) => session.id === id)?.toolType ?? id,
 				agentId: id,
-			} as never,
-			...(args as never[])
+			},
+			...args
 		) as Promise<Record<string, unknown>>;
 
 	beforeEach(async () => {
 		vi.clearAllMocks();
-		root = await fs.mkdtemp(path.join(os.tmpdir(), 'maestro-memory-ipc-'));
+		root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'maestro-memory-ipc-')));
 		project = path.join(root, 'project');
 		await fs.mkdir(project);
 		sessions = ['a', 'b'].map((account) =>
@@ -76,10 +76,7 @@ describe('memory IPC selected provider scope', () => {
 		sessionsStore.get.mockImplementation(() => sessions);
 		agentConfigsStore.get.mockImplementation(() => ({}));
 		settingsStore.get.mockImplementation((_key: string, fallback?: unknown) => fallback);
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler as never);
-		});
+		ipc.clear();
 		registerMemoryHandlers();
 	});
 
@@ -126,7 +123,7 @@ describe('memory IPC selected provider scope', () => {
 	it.each(['wrong project', 'configured SSH', 'observed SSH'])(
 		'rejects %s even with bound knowledge',
 		async (scope) => {
-			sessions[0].providerTranslationKnowledgeDirectory = path.join(project, 'knowledge-a');
+			sessions[0].projectKnowledge = { memoryDirectory: path.join(project, 'knowledge-a') };
 			if (scope === 'configured SSH')
 				sessions[0].sessionSshRemoteConfig = { enabled: true, remoteId: 'remote-a' };
 			if (scope === 'observed SSH') sessions[0].sshRemoteId = 'remote-a';
@@ -166,7 +163,7 @@ describe('memory IPC selected provider scope', () => {
 	it.each(['read', 'write', 'create', 'delete'])(
 		'does not echo a secret-bearing %s filename in errors or logs',
 		async (operation) => {
-			sessions[0].providerTranslationKnowledgeDirectory = path.join(project, 'knowledge-a');
+			sessions[0].projectKnowledge = { memoryDirectory: path.join(project, 'knowledge-a') };
 			const filename = 'password=fixture-private-value.txt';
 			const result = await call(
 				operation,
@@ -187,10 +184,10 @@ describe('memory IPC selected provider scope', () => {
 		}
 	);
 
-	it('keeps explicitly bound Grok knowledge local to each selected account and rejects an outside-project binding', async () => {
+	it('keeps the memory of one Grok agent separate from that of another', async () => {
 		for (const [index, session] of sessions.entries()) {
-			session.providerTranslationKnowledgeDirectory = path.join(project, `knowledge-${index}`);
-			const directory = path.join(session.providerTranslationKnowledgeDirectory, 'memory');
+			const directory = path.join(root, `claude-${index}`, 'memory');
+			session.projectKnowledge = { memoryDirectory: directory };
 			await fs.mkdir(directory, { recursive: true });
 			await fs.writeFile(path.join(directory, 'note.md'), `account-${index} marker`);
 			await expect(call('getPath', [], session.id)).resolves.toEqual({
@@ -200,20 +197,45 @@ describe('memory IPC selected provider scope', () => {
 			await expect(call('read', ['note.md'], session.id)).resolves.toEqual({
 				success: true,
 				content: `account-${index} marker`,
+				version: expect.any(String),
 			});
 		}
 		await expect(call('write', ['note.md', 'updated-a'], sessions[0].id)).resolves.toEqual({
 			success: true,
+			version: expect.any(String),
 		});
 		await expect(call('read', ['note.md'], sessions[1].id)).resolves.toEqual({
 			success: true,
 			content: 'account-1 marker',
+			version: expect.any(String),
 		});
-		sessions[0].providerTranslationKnowledgeDirectory = path.join(root, 'outside');
-		await expect(call('write', ['note.md', 'escaped'], sessions[0].id)).resolves.toEqual({
+	});
+
+	it('saves over the version it read, and refuses with a typed conflict once the file changed', async () => {
+		vi.mocked(execGitReadOnly).mockResolvedValue({ exitCode: 1, stdout: '', stderr: '' });
+		const session = sessions[0];
+		session.toolType = 'claude-code';
+		const account = path.join(root, 'claude-conflict');
+		session.customEnvVars = { CLAUDE_CONFIG_DIR: account };
+		const file = path.join(resolveClaudeMemoryPath(project, account), 'note.md');
+		await fs.mkdir(path.dirname(file), { recursive: true });
+		await fs.writeFile(file, 'original');
+
+		const read = await call('read', ['note.md'], session.id);
+		const saved = await call('write', ['note.md', 'mine', read.version as string], session.id);
+		expect(saved).toEqual({ success: true, version: expect.any(String) });
+
+		// The agent rewrites the file; a save carrying the old version is refused.
+		await fs.writeFile(file, 'the agent rewrote it');
+		await expect(
+			call('write', ['note.md', 'mine again', saved.version as string], session.id)
+		).resolves.toEqual({
 			success: false,
-			error: 'Error: Unsafe translation target',
+			error: expect.stringContaining('changed on disk'),
+			conflict: 'changed-on-disk',
 		});
+		expect(await fs.readFile(file, 'utf8')).toBe('the agent rewrote it');
+		expect(logger.error).not.toHaveBeenCalled();
 	});
 
 	it('resolves Claude native memory from each selected account and preserves unsupported reference providers', async () => {
@@ -228,6 +250,7 @@ describe('memory IPC selected provider scope', () => {
 			await expect(call('read', ['note.md'], session.id)).resolves.toEqual({
 				success: true,
 				content: `claude-${index}`,
+				version: expect.any(String),
 			});
 		}
 		for (const provider of ['antigravity'] as const) {

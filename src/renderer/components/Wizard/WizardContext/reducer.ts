@@ -30,6 +30,7 @@ export const initialState: WizardState = {
 	isReadyToProceed: false,
 	isConversationLoading: false,
 	conversationError: null,
+	conversationErrorDetails: null,
 	generatedDocuments: [],
 	currentDocumentIndex: 0,
 	isGeneratingDocuments: false,
@@ -37,6 +38,7 @@ export const initialState: WizardState = {
 	editedPhase1Content: null,
 	autoRunMode: 'all',
 	wantsTour: true,
+	crewCompatible: false,
 	isComplete: false,
 	createdSessionId: null,
 };
@@ -118,6 +120,8 @@ export function wizardReducer(state: WizardState, action: WizardAction): WizardS
 			return { ...state, isConversationLoading: action.loading };
 		case 'SET_CONVERSATION_ERROR':
 			return { ...state, conversationError: action.error };
+		case 'SET_CONVERSATION_ERROR_DETAILS':
+			return { ...state, conversationErrorDetails: action.details };
 		case 'SET_GENERATED_DOCUMENTS':
 			return { ...state, generatedDocuments: action.documents };
 		case 'SET_CURRENT_DOCUMENT_INDEX':
@@ -132,6 +136,8 @@ export function wizardReducer(state: WizardState, action: WizardAction): WizardS
 			return { ...state, autoRunMode: action.mode };
 		case 'SET_WANTS_TOUR':
 			return { ...state, wantsTour: action.wantsTour };
+		case 'SET_CREW_COMPATIBLE':
+			return { ...state, crewCompatible: action.crewCompatible };
 		case 'SET_COMPLETE':
 			return {
 				...state,

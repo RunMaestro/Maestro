@@ -14,6 +14,8 @@ import { formatSuccess } from '../output/formatter';
 import { isQuiet } from '../output/verbosity';
 import { resolveCliPath } from '../utils/parse';
 import { formatRelativeTime } from '../../shared/formatters';
+import { errorText } from '../../shared/serializeError';
+import { oneLine } from '../../shared/stringUtils';
 import {
 	describePromptLinkUses,
 	parsePromptLinkExpiry,
@@ -58,15 +60,10 @@ async function sendPromptLinkCommand(
 			)
 		);
 	} catch (error) {
-		return failCommand(error instanceof Error ? error.message : String(error), json);
+		return failCommand(errorText(error), json);
 	}
 	if (!result.success) failCommand(result.error || 'Prompt link command failed', json);
 	return result;
-}
-
-function oneLine(text: string, max = 80): string {
-	const flat = text.replace(/\s+/g, ' ').trim();
-	return flat.length > max ? `${flat.slice(0, max - 3)}...` : flat;
 }
 
 function describe(link: PromptLinkPublic, now: number): string {
@@ -82,7 +79,7 @@ function describe(link: PromptLinkPublic, now: number): string {
 	return [
 		`  ${link.id.slice(0, 8)}  ${title}[${status}]`,
 		`      agent ${link.agentId}, opens in ${link.open}, ${describePromptLinkUses(link)}, ${expiry}${used}`,
-		`      ${oneLine(link.prompt)}`,
+		`      ${oneLine(link.prompt, 80)}`,
 	].join('\n');
 }
 
@@ -102,10 +99,7 @@ export async function promptLinkCreate(
 		try {
 			prompt = readFileSync(resolveCliPath(options.promptFile), 'utf8');
 		} catch (error) {
-			failCommand(
-				`Could not read --prompt-file: ${error instanceof Error ? error.message : String(error)}`,
-				options.json
-			);
+			failCommand(`Could not read --prompt-file: ${errorText(error)}`, options.json);
 		}
 	}
 	if (!prompt.trim()) failCommand('Give the prompt the link sends.', options.json);

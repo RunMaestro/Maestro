@@ -8,6 +8,7 @@ import { usePhoneLayout } from '../../../hooks/ui/useViewportBreakpoint';
 import { ChartTooltip } from '../../widgets';
 import { computeAxisLabelIndices, PHONE_AXIS_LABELS } from '../chartUtils';
 import { useBarChartFocus } from '../useBarChartFocus';
+import { ChartCard, type ChartLegendItem } from '../primitives';
 
 const CHART_WIDTH = 600;
 const CHART_HEIGHT = 220;
@@ -88,178 +89,151 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({
 	const describe = (b: CueTimeBucket) =>
 		`${format(new Date(b.bucketStartMs), labelFormat)}: ${formatNumber(b.occurrences)} runs, ${formatNumber(b.successCount)} completed, ${formatNumber(b.failureCount)} failed${showTokens ? `, ${formatTokensCompact(b.inputTokens + b.outputTokens)} tokens` : ''}`;
 
-	return (
-		<div
-			className="p-4 rounded-lg"
-			style={{ backgroundColor: theme.colors.bgMain }}
-			data-testid="cue-stats-timeseries"
-		>
-			<div className="flex items-center justify-between mb-3 flex-wrap gap-2">
-				<h3 className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-					{showTokens ? 'Runs & Tokens Over Time' : 'Runs Over Time'}
-				</h3>
-				<div className="flex items-center gap-3 text-xs" style={{ color: theme.colors.textDim }}>
-					<span className="flex items-center gap-1">
-						<span
-							className="inline-block w-3 h-3 rounded-sm"
-							style={{ backgroundColor: successColor }}
-						/>
-						Completed
-					</span>
-					<span className="flex items-center gap-1">
-						<span
-							className="inline-block w-3 h-3 rounded-sm"
-							style={{ backgroundColor: failureColor }}
-						/>
-						Failed
-					</span>
-					{showTokens && (
-						<span className="flex items-center gap-1">
-							<span className="inline-block w-3 h-0.5" style={{ backgroundColor: tokenColor }} />
-							Tokens
-						</span>
-					)}
-				</div>
-			</div>
+	const legend: ChartLegendItem[] = [
+		{ label: 'Completed', color: successColor },
+		{ label: 'Failed', color: failureColor },
+		...(showTokens ? [{ label: 'Tokens', color: tokenColor, line: true }] : []),
+	];
 
-			{buckets.length === 0 ? (
-				<div
-					className="flex items-center justify-center text-sm"
-					style={{ height: CHART_HEIGHT, color: theme.colors.textDim }}
-				>
-					No runs in this range
-				</div>
-			) : (
-				<svg
-					{...containerProps}
-					width="100%"
-					viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`}
-					preserveAspectRatio="xMidYMid meet"
-					role="group"
-					aria-label={`Cue runs${showTokens ? ' and tokens' : ''} over time, ${buckets.length} ${isHourly ? 'hours' : 'days'}`}
-					className="outline-none rounded focus-visible:ring-2"
-					data-testid="cue-stats-timeseries-chart"
-				>
-					{occurrenceTicks.map((tick, idx) => (
-						<g key={`grid-${idx}`}>
-							<line
-								x1={PADDING.left}
-								y1={yScaleOcc(tick)}
-								x2={CHART_WIDTH - PADDING.right}
-								y2={yScaleOcc(tick)}
-								stroke={theme.colors.border}
-								strokeOpacity={0.3}
-								strokeDasharray="4,4"
-							/>
-							<text
-								x={PADDING.left - 8}
-								y={yScaleOcc(tick)}
-								textAnchor="end"
-								dominantBaseline="middle"
-								fontSize={10}
-								fill={theme.colors.textDim}
-							>
-								{tick}
-							</text>
-						</g>
+	return (
+		<ChartCard
+			theme={theme}
+			title={showTokens ? 'Runs & Tokens Over Time' : 'Runs Over Time'}
+			legend={legend}
+			empty={buckets.length === 0}
+			emptyMessage="No runs in this range"
+			emptyHeight={CHART_HEIGHT}
+			testId="cue-stats-timeseries"
+		>
+			<svg
+				{...containerProps}
+				width="100%"
+				viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`}
+				preserveAspectRatio="xMidYMid meet"
+				role="group"
+				aria-label={`Cue runs${showTokens ? ' and tokens' : ''} over time, ${buckets.length} ${isHourly ? 'hours' : 'days'}`}
+				className="outline-none rounded focus-visible:ring-2"
+				data-testid="cue-stats-timeseries-chart"
+			>
+				{occurrenceTicks.map((tick, idx) => (
+					<g key={`grid-${idx}`}>
+						<line
+							x1={PADDING.left}
+							y1={yScaleOcc(tick)}
+							x2={CHART_WIDTH - PADDING.right}
+							y2={yScaleOcc(tick)}
+							stroke={theme.colors.border}
+							strokeOpacity={0.3}
+							strokeDasharray="4,4"
+						/>
+						<text
+							x={PADDING.left - 8}
+							y={yScaleOcc(tick)}
+							textAnchor="end"
+							dominantBaseline="middle"
+							fontSize={10}
+							fill={theme.colors.textDim}
+						>
+							{tick}
+						</text>
+					</g>
+				))}
+
+				{showTokens &&
+					tokenTicks.map((tick, idx) => (
+						<text
+							key={`y-tok-${idx}`}
+							x={CHART_WIDTH - PADDING.right + 8}
+							y={yScaleTokens(tick)}
+							textAnchor="start"
+							dominantBaseline="middle"
+							fontSize={10}
+							fill={theme.colors.textDim}
+						>
+							{formatTokensCompact(tick)}
+						</text>
 					))}
 
-					{showTokens &&
-						tokenTicks.map((tick, idx) => (
-							<text
-								key={`y-tok-${idx}`}
-								x={CHART_WIDTH - PADDING.right + 8}
-								y={yScaleTokens(tick)}
-								textAnchor="start"
-								dominantBaseline="middle"
-								fontSize={10}
-								fill={theme.colors.textDim}
-							>
-								{formatTokensCompact(tick)}
-							</text>
-						))}
-
-					{buckets.map((b, idx) => {
-						const x = xScale(idx) - barWidth / 2;
-						const y = yScaleOcc(b.occurrences);
-						const height = Math.max(0, CHART_HEIGHT - PADDING.bottom - y);
-						const failHeight = b.occurrences > 0 ? (height * b.failureCount) / b.occurrences : 0;
-						const okHeight = b.occurrences > 0 ? (height * b.successCount) / b.occurrences : 0;
-						const isActive = activeIndex === idx;
-						return (
-							<g
-								key={`bar-${b.bucketStartMs}`}
-								{...barProps(idx)}
-								data-testid="cue-stats-time-bucket"
-							>
-								{/* Hit area spans the whole slot so thin bars are easy to hover. */}
-								<rect
-									x={PADDING.left + idx * slot}
-									y={PADDING.top}
-									width={slot}
-									height={INNER_HEIGHT}
-									fill="transparent"
-								/>
+				{buckets.map((b, idx) => {
+					const x = xScale(idx) - barWidth / 2;
+					const y = yScaleOcc(b.occurrences);
+					const height = Math.max(0, CHART_HEIGHT - PADDING.bottom - y);
+					const failHeight = b.occurrences > 0 ? (height * b.failureCount) / b.occurrences : 0;
+					const okHeight = b.occurrences > 0 ? (height * b.successCount) / b.occurrences : 0;
+					const isActive = activeIndex === idx;
+					return (
+						<g
+							key={`bar-${b.bucketStartMs}`}
+							{...barProps(idx)}
+							data-testid="cue-stats-time-bucket"
+						>
+							{/* Hit area spans the whole slot so thin bars are easy to hover. */}
+							<rect
+								x={PADDING.left + idx * slot}
+								y={PADDING.top}
+								width={slot}
+								height={INNER_HEIGHT}
+								fill="transparent"
+							/>
+							<rect
+								x={x}
+								y={y}
+								width={barWidth}
+								height={height}
+								fill={barColor}
+								opacity={isActive ? 1 : 0.85}
+							/>
+							{failHeight > 0 && (
 								<rect
 									x={x}
 									y={y}
 									width={barWidth}
-									height={height}
-									fill={barColor}
-									opacity={isActive ? 1 : 0.85}
+									height={failHeight}
+									fill={failureColor}
+									opacity={0.55}
 								/>
-								{failHeight > 0 && (
-									<rect
-										x={x}
-										y={y}
-										width={barWidth}
-										height={failHeight}
-										fill={failureColor}
-										opacity={0.55}
-									/>
-								)}
-								{okHeight > 0 && (
-									<rect
-										x={x}
-										y={y + failHeight}
-										width={barWidth}
-										height={okHeight}
-										fill={successColor}
-										opacity={0.4}
-									/>
-								)}
-							</g>
-						);
-					})}
+							)}
+							{okHeight > 0 && (
+								<rect
+									x={x}
+									y={y + failHeight}
+									width={barWidth}
+									height={okHeight}
+									fill={successColor}
+									opacity={0.4}
+								/>
+							)}
+						</g>
+					);
+				})}
 
-					{buckets.map((b, idx) =>
-						xLabelIndices.has(idx) ? (
-							<text
-								key={`x-${b.bucketStartMs}`}
-								x={xScale(idx)}
-								y={CHART_HEIGHT - PADDING.bottom + 18}
-								textAnchor="middle"
-								fontSize={10}
-								fill={theme.colors.textDim}
-							>
-								{format(new Date(b.bucketStartMs), labelFormat)}
-							</text>
-						) : null
-					)}
+				{buckets.map((b, idx) =>
+					xLabelIndices.has(idx) ? (
+						<text
+							key={`x-${b.bucketStartMs}`}
+							x={xScale(idx)}
+							y={CHART_HEIGHT - PADDING.bottom + 18}
+							textAnchor="middle"
+							fontSize={10}
+							fill={theme.colors.textDim}
+						>
+							{format(new Date(b.bucketStartMs), labelFormat)}
+						</text>
+					) : null
+				)}
 
-					{showTokens && (
-						<path
-							d={tokenLinePath}
-							fill="none"
-							stroke={tokenColor}
-							strokeWidth={2}
-							strokeLinecap="round"
-							strokeLinejoin="round"
-							pointerEvents="none"
-						/>
-					)}
-				</svg>
-			)}
+				{showTokens && (
+					<path
+						d={tokenLinePath}
+						fill="none"
+						stroke={tokenColor}
+						strokeWidth={2}
+						strokeLinecap="round"
+						strokeLinejoin="round"
+						pointerEvents="none"
+					/>
+				)}
+			</svg>
 
 			<span className="sr-only" aria-live="polite">
 				{active ? describe(active) : ''}
@@ -281,6 +255,6 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({
 					</div>
 				</ChartTooltip>
 			)}
-		</div>
+		</ChartCard>
 	);
 });

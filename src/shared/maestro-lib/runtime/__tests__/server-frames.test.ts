@@ -75,9 +75,15 @@ describe('progressToWire', () => {
 			completedTasks: 0,
 			currentTaskIndex: 0,
 			goalMode: true,
+			goalText: 'Refresh the receipts',
+			goalExitCriteria: 'Every receipt matches its source',
 			goalProgress: 40,
 			goalRationale: 'half way',
 			goalIteration: 2,
+		});
+		expect(progress!.goal).toMatchObject({
+			text: 'Refresh the receipts',
+			exitCriteria: 'Every receipt matches its source',
 		});
 		expect(parseAutoRunProgress(progressToWire(progress!))).toEqual(progress);
 	});
@@ -371,6 +377,14 @@ describe('withLiveTabState', () => {
 		expect(withLiveTabState(busy, new Map([['t1', 7]]))).toBe(busy);
 		const tabless: AgentRecord = { id: 'a1', name: 'Alpha', toolType: 'claude-code' };
 		expect(withLiveTabState(tabless, new Map([['t1', 7]]))).toBe(tabless);
+	});
+
+	it('says of every tab whether the host retries its failed turn', () => {
+		const live = withLiveTabState(agent(), new Map(), new Set(['t2']));
+		expect(live.aiTabs).toEqual([
+			{ id: 't1', state: 'idle', retryPending: false },
+			{ id: 't2', state: 'idle', retryPending: true },
+		]);
 	});
 
 	it('keeps a stored state other than busy when nothing runs, and overrides it while a tab runs', () => {

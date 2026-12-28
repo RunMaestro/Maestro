@@ -3,9 +3,19 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { atomicWriteFileSync, withFileLockSync } from '../../shared/crossProcessLock';
+import { isWindows } from '../../shared/platformDetection';
 import { resolveUserDataDir } from '../../shared/userDataDir';
-import { readSessionsStoreFile } from '../../main/stores/sessions-store-file';
-import { readAgentConfigsStoreFile } from '../../main/stores/agent-configs-store-file';
+import {
+	readSessionsStoreFile,
+	SESSIONS_STORE_FILENAME,
+	type SessionsStoreFile,
+} from '../../main/stores/sessions-store-file';
+import {
+	readAgentConfigsStoreFile,
+	AGENT_CONFIGS_STORE_FILENAME,
+	type AgentConfigsStoreFile,
+} from '../../main/stores/agent-configs-store-file';
 import type { Group, SessionInfo, HistoryEntry, SshRemoteConfig } from '../../shared/types';
 import {
 	HISTORY_JSONL_EXT,
@@ -13,10 +23,7 @@ import {
 	parseHistoryJsonl,
 	serializeHistoryEntryLine,
 	HistoryFileData,
-	PaginationOptions,
-	PaginatedResult,
 	sanitizeSessionId,
-	paginateEntries,
 	sortEntriesByTimestamp,
 	normalizeHistoryEntries,
 } from '../../shared/history';
@@ -81,7 +88,7 @@ export function readSessionsWithSyncResolution(): {
 	const resolved = resolveMaestroPaths();
 	const syncDir = resolved.syncDir;
 	return {
-		sessions: readSessionsStoreFile(syncDir).sessions,
+		sessions: readCachedSessionsStoreFile(syncDir).sessions,
 		syncDir,
 		fallbackReason: resolved.customSyncPathRejection,
 	};
@@ -123,18 +130,174 @@ export function getStoreFilePath(filename: string): string {
 	return path.join(getStoreFileDir(filename), filename);
 }
 
+interface StatSignature {
+	mtimeMs: number;
+	size: number;
+	ino: number;
+}
+
+interface CachedStoreEntry<T> {
+	sig: StatSignature;
+	value: T;
+}
+
+// Stat-validated in-process caches keyed by normalized absolute file path.
+// Avoids re-reading and re-parsing multi-megabyte store files (like
+// `maestro-sessions.json` and `maestro-settings.json`) multiple times during a
+// single CLI command while staying coherent with external writes via (mtimeMs, size, ino).
+const jsonStoreCache = new Map<string, CachedStoreEntry<unknown>>();
+const sessionsStoreCache = new Map<string, CachedStoreEntry<SessionsStoreFile>>();
+const agentConfigsStoreCache = new Map<string, CachedStoreEntry<AgentConfigsStoreFile>>();
+
+function readStatSignature(filePath: string): StatSignature | null {
+	try {
+		const stat = fs.statSync(filePath);
+		if (
+			!stat ||
+			typeof stat.mtimeMs !== 'number' ||
+			typeof stat.size !== 'number' ||
+			typeof stat.ino !== 'number'
+		) {
+			return null;
+		}
+		return { mtimeMs: stat.mtimeMs, size: stat.size, ino: stat.ino };
+	} catch {
+		return null;
+	}
+}
+
+function statSignatureMatches(a: StatSignature, b: StatSignature): boolean {
+	return a.mtimeMs === b.mtimeMs && a.size === b.size && a.ino === b.ino;
+}
+
+function cloneStoreContainer<T>(value: T): T {
+	if (Array.isArray(value)) {
+		return [...value] as unknown as T;
+	}
+	if (value && typeof value === 'object') {
+		const copy: Record<string, unknown> = {};
+		for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+			if (Array.isArray(v)) {
+				copy[k] = [...v];
+			} else if (v && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype) {
+				copy[k] = { ...(v as Record<string, unknown>) };
+			} else {
+				copy[k] = v;
+			}
+		}
+		return copy as T;
+	}
+	return value;
+}
+
+function invalidateCachePath(filePath: string): void {
+	const key = path.resolve(filePath);
+	jsonStoreCache.delete(key);
+	sessionsStoreCache.delete(key);
+	agentConfigsStoreCache.delete(key);
+}
+
+/** Clear all in-process CLI store caches (primarily for tests). */
+export function clearStorageCache(): void {
+	jsonStoreCache.clear();
+	sessionsStoreCache.clear();
+	agentConfigsStoreCache.clear();
+}
+
+function readCachedSessionsStoreFile(syncDir: string): SessionsStoreFile {
+	const filePath = path.join(syncDir, SESSIONS_STORE_FILENAME);
+	const key = path.resolve(filePath);
+	const sig = readStatSignature(filePath);
+	if (sig) {
+		const cached = sessionsStoreCache.get(key);
+		if (cached && statSignatureMatches(cached.sig, sig)) {
+			return {
+				data: cached.value.data ? { ...cached.value.data } : undefined,
+				sessions: [...cached.value.sessions],
+			};
+		}
+	} else {
+		sessionsStoreCache.delete(key);
+	}
+
+	const fresh = readSessionsStoreFile(syncDir);
+	if (sig && fresh.data !== undefined) {
+		sessionsStoreCache.set(key, {
+			sig,
+			value: {
+				data: { ...fresh.data },
+				sessions: [...fresh.sessions],
+			},
+		});
+	}
+	return fresh;
+}
+
+function readCachedAgentConfigsStoreFile(configDir: string): AgentConfigsStoreFile {
+	const filePath = path.join(configDir, AGENT_CONFIGS_STORE_FILENAME);
+	const key = path.resolve(filePath);
+	const sig = readStatSignature(filePath);
+	if (sig) {
+		const cached = agentConfigsStoreCache.get(key);
+		if (cached && statSignatureMatches(cached.sig, sig)) {
+			const configsCopy: Record<string, Record<string, unknown>> = {};
+			for (const [k, v] of Object.entries(cached.value.configs)) {
+				configsCopy[k] = { ...v };
+			}
+			return {
+				data: cached.value.data ? { ...cached.value.data } : undefined,
+				configs: configsCopy,
+			};
+		}
+	} else {
+		agentConfigsStoreCache.delete(key);
+	}
+
+	const fresh = readAgentConfigsStoreFile(configDir);
+	if (sig && fresh.data !== undefined) {
+		const configsCopy: Record<string, Record<string, unknown>> = {};
+		for (const [k, v] of Object.entries(fresh.configs)) {
+			configsCopy[k] = { ...v };
+		}
+		agentConfigsStoreCache.set(key, {
+			sig,
+			value: {
+				data: { ...fresh.data },
+				configs: configsCopy,
+			},
+		});
+	}
+	return fresh;
+}
+
 /**
  * Read and parse an Electron Store JSON file
  * Returns undefined if file doesn't exist
  */
 function readStoreFile<T>(filename: string, dir = getStoreFileDir(filename)): T | undefined {
 	const filePath = path.join(dir, filename);
+	const key = path.resolve(filePath);
+	const sig = readStatSignature(filePath);
+
+	if (sig) {
+		const cached = jsonStoreCache.get(key);
+		if (cached && statSignatureMatches(cached.sig, sig)) {
+			return cloneStoreContainer(cached.value as T);
+		}
+	} else {
+		jsonStoreCache.delete(key);
+	}
 
 	try {
 		const content = fs.readFileSync(filePath, 'utf-8');
-		return JSON.parse(content) as T;
+		const parsed = JSON.parse(content) as T;
+		if (sig) {
+			jsonStoreCache.set(key, { sig, value: cloneStoreContainer(parsed) });
+		}
+		return parsed;
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+			jsonStoreCache.delete(key);
 			return undefined;
 		}
 		throw error;
@@ -142,19 +305,44 @@ function readStoreFile<T>(filename: string, dir = getStoreFileDir(filename)): T 
 }
 
 /**
- * Write a JSON value back to an Electron Store JSON file.
- * Creates the file (and parent directory) if it doesn't exist.
+ * How long a write waits for the readers of a shared file to let go of it. Only Windows needs it:
+ * there the rename is refused while the desktop or another `maestro-cli` has the file open.
  */
-function writeStoreFile<T>(
-	filename: string,
-	data: T,
-	dirPath = getStoreFileDir(filename, true)
-): void {
-	if (!fs.existsSync(dirPath)) {
-		fs.mkdirSync(dirPath, { recursive: true });
-	}
-	const filePath = path.join(dirPath, filename);
-	fs.writeFileSync(filePath, JSON.stringify(data, null, '\t'), 'utf-8');
+const SHARED_FILE_RENAME_BUDGET_MS = 2_000;
+/** Longer than the rename budget, so a writer in line outlasts one that is waiting for readers. */
+const SHARED_FILE_LOCK_TIMEOUT_MS = 5_000;
+
+/**
+ * Change a JSON file the desktop also reads: read it, apply `update` and write it back, as one step
+ * among every `maestro-cli` running now. The rename keeps each reader on a whole file; a half
+ * written one reads as corrupt, and the desktop then sets the store aside. The desktop does not
+ * take this lock for its own writes.
+ *
+ * `update` must read the file itself, so that it starts from what the last writer left. It returns
+ * the new contents, or undefined to leave the file alone.
+ */
+function updateSharedFile(filePath: string, update: () => string | undefined): void {
+	const write = (): void => {
+		invalidateCachePath(filePath);
+		const contents = update();
+		if (contents === undefined) return;
+		// The rename puts a new file in place, so the permissions the user set are carried over.
+		const mode = fs.statSync(filePath, { throwIfNoEntry: false })?.mode;
+		atomicWriteFileSync(filePath, contents, {
+			...(mode === undefined ? {} : { mode: mode & 0o777 }),
+			...(isWindows() ? { renameBudgetMs: SHARED_FILE_RENAME_BUDGET_MS } : {}),
+		});
+		invalidateCachePath(filePath);
+	};
+	withFileLockSync(`${filePath}.lock`, write, { timeoutMs: SHARED_FILE_LOCK_TIMEOUT_MS });
+}
+
+/** {@link updateSharedFile} for a store file, in the layout Electron Store writes. */
+function updateStoreFile<T>(filename: string, dir: string, update: () => T | undefined): void {
+	updateSharedFile(path.join(dir, filename), () => {
+		const data = update();
+		return data === undefined ? undefined : JSON.stringify(data, null, '\t');
+	});
 }
 
 // Store file structures (as used by Electron Store)
@@ -179,7 +367,7 @@ interface AgentConfigsStore {
  * Read all sessions from storage
  */
 export function readSessions(): SessionInfo[] {
-	return readSessionsStoreFile(getSyncDir()).sessions;
+	return readCachedSessionsStoreFile(getSyncDir()).sessions;
 }
 
 /**
@@ -215,7 +403,7 @@ function refersToDormantAgent(ref: string): boolean {
  * themselves, so this is the same read `readSessions` already does.
  */
 export function readActiveAgentId(): string | null {
-	const id = readSessionsStoreFile(getSyncDir()).data?.activeSessionId;
+	const id = readCachedSessionsStoreFile(getSyncDir()).data?.activeSessionId;
 	return typeof id === 'string' && id.length > 0 ? id : null;
 }
 
@@ -241,17 +429,23 @@ export function readGroups(): Group[] {
 // ============================================================================
 
 /**
- * Check if migration to per-session history format has been completed
+ * Whether history is in the per-session format. The desktop writes the marker when it converts the
+ * legacy single file. A computer that only ever ran the headless host has neither: its History is
+ * per-session from the first entry.
  */
 function hasMigrated(): boolean {
-	const markerPath = path.join(getConfigDir(), 'history-migrated.json');
-	return fs.existsSync(markerPath);
+	if (fs.existsSync(path.join(getConfigDir(), 'history-migrated.json'))) return true;
+	const legacyFile = 'maestro-history.json';
+	return (
+		fs.existsSync(getHistoryDir()) &&
+		!fs.existsSync(path.join(getStoreFileDir(legacyFile), legacyFile))
+	);
 }
 
 /**
  * Get the history directory path
  */
-function getHistoryDir(): string {
+export function getHistoryDir(): string {
 	return path.join(getConfigDir(), 'history');
 }
 
@@ -377,21 +571,6 @@ export function readHistory(projectPath?: string, sessionId?: string): HistoryEn
 	return entries;
 }
 
-/**
- * Read history entries from storage with pagination support
- * Supports both legacy single-file and new per-session format.
- * Optionally filter by project path or session ID.
- */
-export function readHistoryPaginated(options?: {
-	projectPath?: string;
-	sessionId?: string;
-	pagination?: PaginationOptions;
-}): PaginatedResult<HistoryEntry> {
-	const { projectPath, sessionId, pagination } = options || {};
-	const entries = readHistory(projectPath, sessionId);
-	return paginateEntries(entries, pagination);
-}
-
 // ============================================================================
 // User Journey
 // ============================================================================
@@ -460,9 +639,11 @@ export function writeSettingValue(key: string, value: unknown): boolean {
 
 /** `writeSettingValue` against a settings directory the caller already resolved. */
 export function writeSettingValueIn(dir: string, key: string, value: unknown): void {
-	const settings = readStoreFile<SettingsStore>(SETTINGS_FILE, dir) || {};
-	setNestedValue(settings, key, value);
-	writeStoreFile(SETTINGS_FILE, settings, dir);
+	updateStoreFile(SETTINGS_FILE, dir, () => {
+		const settings = readStoreFile<SettingsStore>(SETTINGS_FILE, dir) || {};
+		setNestedValue(settings, key, value);
+		return settings;
+	});
 }
 
 /**
@@ -472,11 +653,12 @@ export function writeSettingValueIn(dir: string, key: string, value: unknown): v
  */
 export function deleteSettingValue(key: string): boolean {
 	const dir = getStoreFileDir(SETTINGS_FILE, true);
-	const settings = readStoreFile<SettingsStore>(SETTINGS_FILE, dir) || {};
-	const removed = deleteNestedValue(settings, key);
-	if (removed) {
-		writeStoreFile(SETTINGS_FILE, settings, dir);
-	}
+	let removed = false;
+	updateStoreFile(SETTINGS_FILE, dir, () => {
+		const settings = readStoreFile<SettingsStore>(SETTINGS_FILE, dir) || {};
+		removed = deleteNestedValue(settings, key);
+		return removed ? settings : undefined;
+	});
 	return removed;
 }
 
@@ -534,7 +716,7 @@ function deleteNestedValue(obj: Record<string, unknown>, path: string): boolean 
  * This includes custom paths set by the user in the desktop app
  */
 export function readAgentConfigs(): Record<string, Record<string, unknown>> {
-	return readAgentConfigsStoreFile(getConfigDir()).configs;
+	return readCachedAgentConfigsStoreFile(getConfigDir()).configs;
 }
 
 /**
@@ -571,13 +753,16 @@ export function readAgentConfigValue(agentId: string, key: string): unknown {
  * Write a single agent config value.
  */
 export function writeAgentConfigValue(agentId: string, key: string, value: unknown): boolean {
-	const file = readAgentConfigsStoreFile(getConfigDir());
-	const data: AgentConfigsStore = { ...file.data, configs: file.configs };
-	if (!data.configs[agentId]) {
-		data.configs[agentId] = {};
-	}
-	data.configs[agentId][key] = value;
-	writeStoreFile('maestro-agent-configs.json', data);
+	const dir = getConfigDir();
+	updateStoreFile<AgentConfigsStore>(AGENT_CONFIGS_STORE_FILENAME, dir, () => {
+		const file = readCachedAgentConfigsStoreFile(dir);
+		const data: AgentConfigsStore = { ...file.data, configs: file.configs };
+		if (!data.configs[agentId]) {
+			data.configs[agentId] = {};
+		}
+		data.configs[agentId][key] = value;
+		return data;
+	});
 	return true;
 }
 
@@ -586,18 +771,23 @@ export function writeAgentConfigValue(agentId: string, key: string, value: unkno
  * Returns true if the key existed and was removed.
  */
 export function deleteAgentConfigValue(agentId: string, key: string): boolean {
-	const file = readAgentConfigsStoreFile(getConfigDir());
-	const data: AgentConfigsStore = { ...file.data, configs: file.configs };
-	if (!data.configs[agentId] || !(key in data.configs[agentId])) {
-		return false;
-	}
-	delete data.configs[agentId][key];
-	// Clean up empty agent config objects
-	if (Object.keys(data.configs[agentId]).length === 0) {
-		delete data.configs[agentId];
-	}
-	writeStoreFile('maestro-agent-configs.json', data);
-	return true;
+	const dir = getConfigDir();
+	let removed = false;
+	updateStoreFile<AgentConfigsStore>(AGENT_CONFIGS_STORE_FILENAME, dir, () => {
+		const file = readCachedAgentConfigsStoreFile(dir);
+		const data: AgentConfigsStore = { ...file.data, configs: file.configs };
+		if (!data.configs[agentId] || !(key in data.configs[agentId])) {
+			return undefined;
+		}
+		delete data.configs[agentId][key];
+		// Clean up empty agent config objects
+		if (Object.keys(data.configs[agentId]).length === 0) {
+			delete data.configs[agentId];
+		}
+		removed = true;
+		return data;
+	});
+	return removed;
 }
 
 /**
@@ -716,7 +906,7 @@ function readableAgentName(name: string): string {
 }
 
 /**
- * Resolve a group ID (partial or full)
+ * Resolve a group ID (partial or full), or a group name.
  * Throws if ambiguous or not found
  */
 export function resolveGroupId(partialId: string): string {
@@ -734,11 +924,28 @@ export function resolveGroupId(partialId: string): string {
 		throw new Error(`Ambiguous group ID '${partialId}'. Matches:\n${matchList}`);
 	}
 
-	if (!resolution.id) {
-		throw new Error(`Group not found: ${partialId}`);
+	if (resolution.id) {
+		return resolution.id;
 	}
 
-	return resolution.id;
+	// Fall back to the group's name, exact and case-insensitive, then the
+	// readable name without its emoji: the Left Bar shows names, never ids, so
+	// "suspend the SANS group" names the group the way the user reads it.
+	const lower = partialId.toLowerCase();
+	const readable = readableAgentName(partialId);
+	for (const matchesName of [
+		(g: Group) => g.name.toLowerCase() === lower,
+		(g: Group) => readable !== '' && readableAgentName(g.name) === readable,
+	]) {
+		const byName = groups.filter(matchesName);
+		if (byName.length === 1) return byName[0].id;
+		if (byName.length > 1) {
+			const matchList = byName.map((g) => `  ${g.id}  ${g.name}`).join('\n');
+			throw new Error(`Ambiguous group name '${partialId}'. Matches:\n${matchList}`);
+		}
+	}
+
+	throw new Error(`Group not found: ${partialId}`);
 }
 
 /**
@@ -903,11 +1110,11 @@ export function addHistoryEntry(entry: HistoryEntry): void {
 		} else {
 			// Use legacy format
 			const filePath = path.posix.join(getConfigDir(), 'maestro-history.json');
-			const data = readStoreFile<HistoryStore>('maestro-history.json') || { entries: [] };
-
-			data.entries.unshift(entry); // Add to beginning (most recent first)
-
-			fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf-8');
+			updateSharedFile(filePath, () => {
+				const data = readStoreFile<HistoryStore>('maestro-history.json') || { entries: [] };
+				data.entries.unshift(entry); // Add to beginning (most recent first)
+				return JSON.stringify(data, null, 2);
+			});
 		}
 	} catch (error) {
 		// Log error but don't throw - history writing shouldn't break playbook execution

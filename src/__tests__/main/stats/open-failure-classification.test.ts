@@ -15,7 +15,7 @@ import * as os from 'os';
 
 const mockOpen = vi.fn();
 const mockDb = {
-	pragma: vi.fn(() => [{ integrity_check: 'ok' }]),
+	pragma: vi.fn(() => [{ quick_check: 'ok' }]),
 	prepare: vi.fn(() => ({ run: vi.fn(), get: vi.fn(), all: vi.fn(() => []) })),
 	close: vi.fn(),
 	transaction: vi.fn((fn: () => void) => () => fn()),
@@ -39,25 +39,15 @@ vi.mock('electron', () => ({
 }));
 
 const mockRenameSync = vi.fn();
-vi.mock('fs', () => ({
-	existsSync: vi.fn(() => true),
-	mkdirSync: vi.fn(),
-	copyFileSync: vi.fn(),
-	unlinkSync: vi.fn(),
-	renameSync: (...args: unknown[]) => mockRenameSync(...args),
-	statSync: vi.fn(() => ({ size: 1024 })),
-	readFileSync: vi.fn(() => String(Date.now())),
-	writeFileSync: vi.fn(),
-	readdirSync: vi.fn(() => [] as string[]),
-}));
-
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
-vi.mock('../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-}));
+vi.mock('fs', async () =>
+	(await import('../../helpers/mockFs')).createMockFsSync({
+		existsSync: vi.fn(() => true),
+		renameSync: (...args: unknown[]) => mockRenameSync(...args),
+		statSync: vi.fn(() => ({ size: 1024 })),
+		readFileSync: vi.fn(() => String(Date.now())),
+		readdirSync: vi.fn(() => [] as string[]),
+	})
+);
 
 vi.mock('../../../main/stats/migrations', () => ({
 	runMigrations: vi.fn(),
@@ -84,7 +74,7 @@ function movedAside(): boolean {
 describe('StatsDB open failure classification', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
-		mockDb.pragma.mockReturnValue([{ integrity_check: 'ok' }] as never);
+		mockDb.pragma.mockReturnValue([{ quick_check: 'ok' }] as never);
 	});
 
 	it('leaves a healthy stats.db in place when the native addon fails to load', () => {

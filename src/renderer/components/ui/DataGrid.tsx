@@ -1,6 +1,6 @@
 /**
  * DataGrid - the virtualized cell surface shared by the data previews
- * (Parquet and SQLite).
+ * (Parquet, SQLite, and the JSON/JSONL table view).
  *
  * Rows are windowed with `@tanstack/react-virtual` rather than capped, because
  * the row count is a property of the file, not of what the UI can afford to
@@ -153,6 +153,12 @@ interface DataGridProps {
 	/** Shown when `columns` is empty. */
 	emptyMessage?: string;
 	/**
+	 * A data attribute set on the grid's scroll element, for a host that has to
+	 * find its scroller (File Preview's `PREVIEW_SCROLLER_ATTR`, which keyboard
+	 * scrolling and scroll restore follow).
+	 */
+	scrollerDataAttribute?: `data-${string}`;
+	/**
 	 * Prefix for test ids: `${prefix}-grid`, `${prefix}-header-${key}`,
 	 * `${prefix}-row-${position}`, `${prefix}-cell-editing`.
 	 */
@@ -176,6 +182,7 @@ export function DataGrid({
 	onReachEnd,
 	loadingMore,
 	emptyMessage = 'No columns to show.',
+	scrollerDataAttribute,
 	testIdPrefix,
 }: DataGridProps) {
 	const scrollRef = useRef<HTMLDivElement>(null);
@@ -281,6 +288,7 @@ export function DataGrid({
 			className="h-full w-full overflow-auto select-none"
 			style={{ backgroundColor: theme.colors.bgMain }}
 			data-testid={`${testIdPrefix}-grid`}
+			{...(scrollerDataAttribute ? { [scrollerDataAttribute]: true } : {})}
 		>
 			<div style={{ width: totalWidth, minWidth: '100%', position: 'relative' }}>
 				{/* Header. Sticky vertically, scrolls horizontally with the body. */}

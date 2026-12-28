@@ -2,11 +2,12 @@
  * Answers `maestro-cli throughput-gauge` (the `throughput_gauge_command`
  * message) in the primary window, which owns the gauge's live rates.
  *
- * Every write calls the SAME function its click path calls: show, hide, and
- * toggle are the `throughputGaugeStore` actions the hotkey, the palette, and
- * the hamburger menu fire; `reset-peak` is the card's Reset peak; `set` merges
- * through `applyThroughputGaugeSettingsPatch` and `setThroughputGaugeSettings`,
- * exactly as the gear popover does. None of them moves focus.
+ * Every write calls the SAME function its click path calls: show, hide, dock,
+ * and toggle are the `throughputGaugeStore` actions the hotkey, the palette,
+ * the hamburger menu, and the card's buttons fire; `reset-peak` is the card's
+ * Reset peak; `set` merges through `applyThroughputGaugeSettingsPatch` and
+ * `setThroughputGaugeSettings`, exactly as the gear popover does. None of them
+ * moves focus.
  *
  * Every verb answers with the gauge's status after it ran, so a script can
  * verify the write it just made without a second round trip.
@@ -26,18 +27,20 @@ import { floatingWidgetsAvailable } from '../utils/floatingWidgetMode';
 /**
  * The gauge as it stands right now, read from the live stores. `window` asks
  * the main process for the floating window's bounds, so the read is async; it
- * is null in the browser build (an in-app card) and whenever the gauge is off
- * or hidden.
+ * is null in the browser build (an in-app card) and whenever the gauge is off,
+ * docked, or hidden.
  */
 export async function readThroughputGaugeStatus(): Promise<ThroughputGaugeStatus> {
 	const { encoreFeatures, throughputGaugeSettings } = useSettingsStore.getState();
-	const { visible, rates, peak } = useThroughputGaugeStore.getState();
+	const { placement, rates, peak } = useThroughputGaugeStore.getState();
+	const visible = placement === 'floating';
 	const enabled = encoreFeatures?.throughputGauge === true;
 	const windowBounds =
 		enabled && visible && floatingWidgetsAvailable() ? await readGaugeWindowBounds() : null;
 	return {
 		enabled,
 		visible,
+		placement,
 		settings: { ...throughputGaugeSettings },
 		rates: { ...rates },
 		peak: { ...peak },
@@ -78,6 +81,9 @@ export async function runRemoteThroughputGaugeCommand(
 			break;
 		case 'hide':
 			gauge.hide();
+			break;
+		case 'dock':
+			gauge.dock();
 			break;
 		case 'toggle':
 			gauge.toggle();

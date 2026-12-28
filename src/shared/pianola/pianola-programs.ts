@@ -3,6 +3,8 @@ import type { PianolaDecisionRecord } from './storage';
 import type { PianolaSupervisedTarget } from './storage';
 import type { ProgramLoopMemo } from './pianola-program-loop';
 import type { AgentRun } from '../agent-run/types';
+import { isRecord } from '../typeGuards';
+import { isAwaitingHuman, isParkedAsk } from './pianola-decision-lifecycle';
 
 export type PianolaProgramStatus = 'active' | 'paused';
 export interface PianolaProgramRole {
@@ -64,6 +66,18 @@ export interface PianolaBriefItem {
 	decisionId?: string;
 	agentId?: string;
 	tabId?: string;
+	/** Tasks only: the instructions the task ran with. */
+	prompt?: string;
+	/** Tasks only: named checks still have to pass, so nobody can accept it by hand. */
+	awaitingChecks?: string[];
+}
+/** A planned task that has not started. */
+export interface PianolaBriefWaiting {
+	programId?: string;
+	planId: string;
+	planTitle: string;
+	taskId: string;
+	taskTitle: string;
 }
 export interface PianolaBriefInFlight {
 	programId?: string;
@@ -103,12 +117,11 @@ export interface PianolaBrief {
 	generatedAt: string;
 	needsMe: PianolaBriefItem[];
 	inFlight: PianolaBriefInFlight[];
+	waiting: PianolaBriefWaiting[];
 	verified: PianolaBriefVerified[];
 	programs: PianolaBriefProgram[];
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-	typeof value === 'object' && value !== null && !Array.isArray(value);
 const optionalString = (value: Record<string, unknown>, key: string): boolean =>
 	value[key] === undefined || typeof value[key] === 'string';
 const iso = (value: unknown): value is string =>
@@ -280,6 +293,7 @@ export function derivePianolaBrief(
 			since: a.createdAt,
 		}));
 	const inFlight: PianolaBriefInFlight[] = [];
+	const waiting: PianolaBriefWaiting[] = [];
 	const verified: PianolaBriefVerified[] = [];
 	for (const plan of plans)
 		for (const task of plan.tasks) {
@@ -298,7 +312,21 @@ export function derivePianolaBrief(
 					...common,
 					title: task.title,
 					detail: task.error,
+					agentId: task.agentId,
+					tabId: task.tabId,
+					prompt: task.prompt,
+					...(task.status === 'needs_review' && task.holdReason === 'acceptance'
+						? { awaitingChecks: task.requiredChecks ?? [] }
+						: {}),
 					since: new Date(plan.createdAt).toISOString(),
+				});
+			if (task.status === 'pending')
+				waiting.push({
+					programId: plan.programId,
+					planId: plan.id,
+					planTitle: plan.title,
+					taskId: task.id,
+					taskTitle: task.title,
 				});
 			if (task.status === 'running' || task.status === 'fixing')
 				inFlight.push({ ...common, status: task.status, agentId: task.agentId, tabId: task.tabId });
@@ -316,12 +344,20 @@ export function derivePianolaBrief(
 					completedAt: run.completedAt ?? generatedAt,
 				});
 		}
-	for (const decision of decisions)
-		if (
-			decision.decision.action === 'escalate' &&
-			!/handed off/i.test(decision.decision.reason) &&
-			Date.parse(decision.timestamp) >= since
-		)
+	const now = Date.parse(generatedAt);
+	for (const decision of decisions) {
+		const recent = Date.parse(decision.timestamp) >= since;
+		const { lifecycle: life } = decision;
+		// A blocked ask may belong to a chat that is closed for good, and a parked one
+		// may have been answered unseen, so those two age out. An open question never does.
+		const open = !life
+			? recent &&
+				decision.decision.action === 'escalate' &&
+				!/handed off/i.test(decision.decision.reason)
+			: isAwaitingHuman(decision, now)
+				? recent || life.status !== 'blocked' || life.delivery === 'unknown'
+				: recent && isParkedAsk(decision);
+		if (open)
 			needsMe.push({
 				kind: 'escalation',
 				id: decision.id,
@@ -332,10 +368,12 @@ export function derivePianolaBrief(
 				detail: decision.decision.reason,
 				since: decision.timestamp,
 			});
+	}
 	return {
 		generatedAt,
 		needsMe,
 		inFlight,
+		waiting,
 		verified,
 		programs: programs.map((program) => {
 			const active = plans.find(

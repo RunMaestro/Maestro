@@ -2,6 +2,7 @@ import React from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { mockTheme } from '../../../helpers/mockTheme';
+import { getStatusForeground } from '../../../../shared/colorContrast';
 import { Modal, ModalFooter } from '../../../../renderer/components/ui/Modal';
 import { LayerStackProvider } from '../../../../renderer/contexts/LayerStackContext';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
@@ -59,10 +60,104 @@ describe('Modal', () => {
 		expect((card as HTMLElement).style.width).toContain('450px');
 	});
 
+	describe('fitContentHeight', () => {
+		const cardOf = () =>
+			document.querySelector('[data-modal-resize-key="shared-modal-test"]') as HTMLElement;
+
+		it('lets the content set the height and holds the default height as the cap', () => {
+			renderModal({ fitContentHeight: true, defaultSize: { width: 500, height: 400 } });
+
+			const card = cardOf();
+			expect(card.style.height).toBe('');
+			expect(card.style.maxHeight).toBe('400px');
+			expect(card.style.width).toBe('500px');
+		});
+
+		it('treats a saved height as the cap, never as a fixed height', () => {
+			useSettingsStore.setState({
+				modalSizes: { 'shared-modal-test': { width: 520, height: 450 } },
+			});
+			renderModal({ fitContentHeight: true, defaultSize: { width: 500, height: 400 } });
+
+			const card = cardOf();
+			expect(card.style.height).toBe('');
+			expect(card.style.maxHeight).toBe('450px');
+		});
+
+		it('drags the cap from the height on screen and saves it', () => {
+			renderModal({ fitContentHeight: true, defaultSize: { width: 500, height: 600 } });
+			const card = cardOf();
+			// The content is shorter than the cap.
+			Object.defineProperty(card, 'offsetHeight', { configurable: true, value: 380 });
+
+			fireEvent.mouseDown(screen.getByTestId('modal-resize-handle-s'), { clientX: 0, clientY: 0 });
+			// A centered card moves both edges: 20px of pointer is 40px of height.
+			fireEvent.mouseMove(document, { clientX: 0, clientY: -20 });
+
+			expect(card.style.height).toBe('');
+			expect(card.style.maxHeight).toBe('340px');
+
+			fireEvent.mouseUp(document);
+			// The click a browser synthesizes after the drag, which the drag swallows.
+			fireEvent.click(document.body);
+			expect(useSettingsStore.getState().modalSizes['shared-modal-test']).toEqual({
+				width: 500,
+				height: 340,
+			});
+		});
+
+		it('keeps a fixed height without it', () => {
+			renderModal({ defaultSize: { width: 500, height: 400 } });
+
+			expect(cardOf().style.height).toBe('400px');
+		});
+	});
+
 	it('keeps close button behavior unchanged', () => {
 		const { onClose } = renderModal();
 
 		fireEvent.click(screen.getByLabelText('Close modal'));
+
+		expect(onClose).toHaveBeenCalledTimes(1);
+	});
+
+	it('hangs a frame around the card without taking the pointer from the handles or the X', () => {
+		const { onClose } = renderModal({ frame: <div data-testid="test-frame" /> });
+
+		const card = document.querySelector('[data-modal-resize-key="shared-modal-test"]')!;
+		const frameHost = card.querySelector('[data-modal-frame]')!;
+		expect(frameHost).toContainElement(screen.getByTestId('test-frame'));
+		expect(frameHost).toHaveClass('pointer-events-none');
+		// Painted first, so every resize handle sits above it.
+		const handle = screen.getByTestId('modal-resize-handle-se');
+		expect(
+			frameHost.compareDocumentPosition(handle) & Node.DOCUMENT_POSITION_FOLLOWING
+		).toBeTruthy();
+		// The card must not clip the frame, and goes square-cornered behind it.
+		expect(card).toHaveClass('overflow-visible');
+		expect(card).not.toHaveClass('overflow-hidden');
+		expect(card).not.toHaveClass('rounded-lg');
+
+		fireEvent.click(screen.getByLabelText('Close modal'));
+		expect(onClose).toHaveBeenCalledTimes(1);
+	});
+
+	it('keeps an unframed card rounded and clipped', () => {
+		renderModal();
+
+		const card = document.querySelector('[data-modal-resize-key="shared-modal-test"]')!;
+		expect(card.querySelector('[data-modal-frame]')).toBeNull();
+		expect(card).toHaveClass('rounded-lg');
+		expect(card).toHaveClass('overflow-hidden');
+	});
+
+	it('draws the surface header with the ESC pill as its close control', () => {
+		const { onClose } = renderModal({ headerVariant: 'surface' });
+
+		expect(screen.queryByLabelText('Close modal')).not.toBeInTheDocument();
+		expect(screen.getByRole('heading', { name: 'Shared Modal' })).toHaveClass('text-base');
+
+		fireEvent.click(screen.getByRole('button', { name: 'Close (Esc)' }));
 
 		expect(onClose).toHaveBeenCalledTimes(1);
 	});
@@ -350,7 +445,10 @@ describe('Modal', () => {
 			const button = screen.getByRole('button', { name: 'Remove' });
 
 			expect(button.className).toContain('text-sm');
-			expect(button).toHaveStyle({ backgroundColor: mockTheme.colors.error });
+			expect(button).toHaveStyle({
+				backgroundColor: mockTheme.colors.error,
+				color: getStatusForeground(mockTheme.colors, 'error'),
+			});
 		});
 
 		it('tightens the vertical padding to match', () => {
@@ -448,6 +546,56 @@ describe('Modal', () => {
 
 			expect(fireEvent.keyDown(allow, { key: 'Enter', repeat: true })).toBe(true);
 			expect(onConfirm).toHaveBeenCalledTimes(1);
+		});
+	});
+
+	describe('backdrop dismissal after interacting inside card', () => {
+		it('closes on the first backdrop click after a click inside the modal card', () => {
+			const onClose = vi.fn();
+			render(
+				<LayerStackProvider>
+					<Modal
+						theme={mockTheme}
+						title="Detail Dialog"
+						priority={100}
+						onClose={onClose}
+						closeOnBackdropClick
+					>
+						<button type="button">Inside Action</button>
+					</Modal>
+				</LayerStackProvider>
+			);
+
+			const insideButton = screen.getByRole('button', { name: 'Inside Action' });
+			fireEvent.mouseDown(insideButton);
+			fireEvent.click(insideButton);
+			expect(onClose).not.toHaveBeenCalled();
+
+			const backdrop = screen.getByRole('dialog');
+			fireEvent.mouseDown(backdrop);
+			fireEvent.click(backdrop);
+			expect(onClose).toHaveBeenCalledTimes(1);
+		});
+
+		it('does not close when a drag starts inside the card and releases on the backdrop', () => {
+			const onClose = vi.fn();
+			render(
+				<LayerStackProvider>
+					<Modal
+						theme={mockTheme}
+						title="Detail Dialog"
+						priority={100}
+						onClose={onClose}
+						closeOnBackdropClick
+					>
+						<div>Selectable text</div>
+					</Modal>
+				</LayerStackProvider>
+			);
+
+			fireEvent.mouseDown(screen.getByText('Selectable text'));
+			fireEvent.click(screen.getByRole('dialog'));
+			expect(onClose).not.toHaveBeenCalled();
 		});
 	});
 });

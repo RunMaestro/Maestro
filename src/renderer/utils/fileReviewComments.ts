@@ -9,6 +9,7 @@
  * diff review's (`reviewPrompt.ts`): each comment names its `path:lines`,
  * quotes the lines it was left on, then says what to change.
  */
+import type { ReviewCommentBase } from '../stores/reviewCommentStore';
 import { formatFileLineReference } from './quoteSelection';
 import { formatCommentCount, formatReviewPrompt } from './reviewPrompt';
 
@@ -32,11 +33,7 @@ export interface FileCommentAnchor {
 	language?: string;
 }
 
-export interface FileComment extends FileCommentAnchor {
-	id: string;
-	/** The reviewer's comment. Markdown allowed. */
-	body: string;
-}
+export interface FileComment extends FileCommentAnchor, ReviewCommentBase {}
 
 /** The lines of `content`, without their line endings. */
 export function splitFileLines(content: string): string[] {

@@ -13,6 +13,7 @@ import type {
  */
 
 import { ipcRenderer } from 'electron';
+import { subscribeIpc } from './ipc-helpers';
 import type {
 	AgentCapabilities,
 	AgentConfig,
@@ -28,12 +29,24 @@ import {
 import type { UsageSnapshot } from '../agents/claude-mode-selector';
 import type { GrokCommandDiscoveryResult } from '../agents/grok-skills';
 import type { CodexUsageSnapshot } from '../stores/codexUsageStore';
+import type { AntigravityUsageSnapshot } from '../../shared/antigravityUsage';
 import type {
 	CodexResetCreditConsumeResult,
 	CodexResetCreditsDetail,
 } from '../../shared/codexResetCredits';
+import type {
+	ClaudeResetGrantConsumeResult,
+	ClaudeResetGrantsDetail,
+} from '../../shared/claudeResetGrants';
 import type { KnownAuthDirs } from '../../shared/authPaths';
 import type { KnownEnvVarKeys } from '../../shared/envVarCatalog';
+import type { ProviderRefreshDebugInfo } from '../../shared/detectedProviders';
+import type { CodexAccountAccess } from '../../shared/codexCyberAccess';
+import type {
+	CarryProviderSessionRequest,
+	CarryProviderSessionResult,
+	ProviderAccountIdentity,
+} from '../../shared/providerAccountSwitch';
 import {
 	MODELS_REFRESHED_CHANNEL,
 	type ModelsRefreshedPayload,
@@ -59,7 +72,7 @@ export type { CodexUsageSnapshot } from '../stores/codexUsageStore';
  */
 export interface AgentRefreshResult {
 	agents: AgentConfig[];
-	debugInfo: unknown;
+	debugInfo: ProviderRefreshDebugInfo | null;
 }
 
 /**
@@ -169,25 +182,25 @@ export function createAgentsApi() {
 		/**
 		 * Get an agent's full configuration
 		 */
-		getConfig: (agentId: string): Promise<Record<string, unknown>> =>
+		getConfig: (agentId: string): Promise<Record<string, any>> =>
 			ipcRenderer.invoke('agents:getConfig', agentId),
 
 		/**
 		 * Set an agent's configuration
 		 */
-		setConfig: (agentId: string, config: Record<string, unknown>): Promise<boolean> =>
+		setConfig: (agentId: string, config: Record<string, any>): Promise<boolean> =>
 			ipcRenderer.invoke('agents:setConfig', agentId, config),
 
 		/**
 		 * Get a specific configuration value for an agent
 		 */
-		getConfigValue: (agentId: string, key: string): Promise<unknown> =>
+		getConfigValue: (agentId: string, key: string): Promise<any> =>
 			ipcRenderer.invoke('agents:getConfigValue', agentId, key),
 
 		/**
 		 * Set a specific configuration value for an agent
 		 */
-		setConfigValue: (agentId: string, key: string, value: unknown): Promise<boolean> =>
+		setConfigValue: (agentId: string, key: string, value: any): Promise<boolean> =>
 			ipcRenderer.invoke('agents:setConfigValue', agentId, key, value),
 
 		/**
@@ -271,11 +284,29 @@ export function createAgentsApi() {
 		 * picker's refresh button, `maestro-cli models --refresh`). The payload
 		 * carries the fresh list. Returns an unsubscribe fn.
 		 */
-		onModelsRefreshed: (callback: (payload: ModelsRefreshedPayload) => void): (() => void) => {
-			const handler = (_: unknown, payload: ModelsRefreshedPayload) => callback(payload);
-			ipcRenderer.on(MODELS_REFRESHED_CHANNEL, handler);
-			return () => ipcRenderer.removeListener(MODELS_REFRESHED_CHANNEL, handler);
-		},
+		onModelsRefreshed: (callback: (payload: ModelsRefreshedPayload) => void): (() => void) =>
+			subscribeIpc(MODELS_REFRESHED_CHANNEL, callback),
+
+		/**
+		 * One Codex account's per-model access data (which models accept Daybreak),
+		 * read from the agent's own CODEX_HOME. `null` when unknown (no cache yet,
+		 * or an SSH agent).
+		 */
+		getCodexModelAccess: (options?: {
+			customEnvVars?: Record<string, string>;
+			sshRemote?: boolean;
+		}): Promise<CodexAccountAccess | null> =>
+			ipcRenderer.invoke('agents:getCodexModelAccess', options),
+
+		/**
+		 * Whether one Codex account is signed in right now (the server is asked with
+		 * the token on disk). `null` when it cannot be told, e.g. an SSH agent.
+		 */
+		checkCodexSignIn: (options?: {
+			customEnvVars?: Record<string, string>;
+			sshRemote?: boolean;
+		}): Promise<Pick<CodexUsageSnapshot, 'authState' | 'email' | 'codexHomeKey'> | null> =>
+			ipcRenderer.invoke('agents:checkCodexSignIn', options),
 
 		/**
 		 * Discover available values for a dynamic select config option
@@ -320,11 +351,8 @@ export function createAgentsApi() {
 		 * The renderer mirror calls this once at startup and updates state
 		 * in place - no polling needed.
 		 */
-		onSnapshotUpdated: (callback: (payload: SnapshotUpdatedPayload) => void): (() => void) => {
-			const handler = (_: unknown, payload: SnapshotUpdatedPayload) => callback(payload);
-			ipcRenderer.on(SNAPSHOT_UPDATED_CHANNEL, handler);
-			return () => ipcRenderer.removeListener(SNAPSHOT_UPDATED_CHANNEL, handler);
-		},
+		onSnapshotUpdated: (callback: (payload: SnapshotUpdatedPayload) => void): (() => void) =>
+			subscribeIpc(SNAPSHOT_UPDATED_CHANNEL, callback),
 
 		/**
 		 * Resolve the auto-detected maestro-p binary path bundled with the app.
@@ -406,6 +434,30 @@ export function createAgentsApi() {
 			ipcRenderer.invoke('agents:consumeCodexResetCredit', codexHome, creditId, idempotencyKey),
 
 		/**
+		 * READ: every usage-limit reset grant one Claude account holds.
+		 *
+		 * The COUNT rides `getClaudeUsageSnapshots()` when the sample came from
+		 * the OAuth endpoint, so call this only when a surface renders the list.
+		 */
+		getClaudeResetGrants: (
+			configDir: string
+		): Promise<{ ok: boolean; detail?: ClaudeResetGrantsDetail; error?: string }> =>
+			ipcRenderer.invoke('agents:getClaudeResetGrants', configDir),
+
+		/**
+		 * WRITE: claim one Claude reset grant, clearing that account's usage limit.
+		 *
+		 * Irreversible and finite. Pass a stable `idempotencyKey` when the caller
+		 * may retry. Main re-samples Claude usage afterwards.
+		 */
+		consumeClaudeResetGrant: (
+			configDir: string,
+			grantId: string,
+			idempotencyKey?: string
+		): Promise<ClaudeResetGrantConsumeResult> =>
+			ipcRenderer.invoke('agents:consumeClaudeResetGrant', configDir, grantId, idempotencyKey),
+
+		/**
 		 * Trigger a fresh `runStartupUsageSampling()` pass on main so every known
 		 * `CLAUDE_CONFIG_DIR` account re-samples `maestro-p --status` and the
 		 * snapshot store is rewritten. The dashboard / settings refresh button
@@ -421,6 +473,39 @@ export function createAgentsApi() {
 		 */
 		refreshCodexUsageSnapshots: (): Promise<{ refreshed: number }> =>
 			ipcRenderer.invoke('codex:usage:refresh-all'),
+
+		/**
+		 * READ: the plan quota this computer's Antigravity login last reported,
+		 * keyed by agy's state directory.
+		 */
+		getAntigravityUsageSnapshots: (): Promise<Record<string, AntigravityUsageSnapshot>> =>
+			ipcRenderer.invoke('agents:getAntigravityUsageSnapshots'),
+
+		/** Run `agy usage` again on main; pull the snapshots afterwards. */
+		refreshAntigravityUsageSnapshots: (): Promise<{ refreshed: number }> =>
+			ipcRenderer.invoke('antigravity:usage:refresh-all'),
+
+		/**
+		 * Every account dir for a provider with who is signed into it, for the
+		 * Switch Account modal. Empty for a provider with no account split.
+		 */
+		getProviderAccounts: (toolType: string): Promise<ProviderAccountIdentity[]> =>
+			ipcRenderer.invoke('agents:getProviderAccounts', toolType),
+
+		/** The account dir an agent's spawn runs under, read from the same layers the spawner uses. */
+		resolveAccountDir: (input: {
+			toolType: string;
+			customEnvVars?: Record<string, string>;
+			sshRemote?: boolean;
+		}): Promise<string | null> => ipcRenderer.invoke('agents:resolveAccountDir', input),
+
+		/**
+		 * Make a tab's provider session resumable from the account an agent is
+		 * switching to, copying the transcript when the two accounts do not share
+		 * a transcript folder.
+		 */
+		carryProviderSession: (req: CarryProviderSessionRequest): Promise<CarryProviderSessionResult> =>
+			ipcRenderer.invoke('agents:carryProviderSession', req),
 	};
 }
 

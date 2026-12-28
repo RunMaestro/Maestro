@@ -9,6 +9,7 @@ import {
 	dataviewJsonReplacer,
 	decodeSandboxSnapshot,
 	encodeSandboxSnapshot,
+	encodeSandboxSnapshotPages,
 	parseSandboxMessage,
 	SANDBOX_MAX_GUEST_MESSAGE_BYTES,
 	SNAPSHOT_ENCODE_BATCH_PAGES,
@@ -47,6 +48,7 @@ const VALID_GUEST: Record<SandboxGuestMessage['type'], Raw> = {
 	'io.load': ioLoad('Views/table/view.js'),
 	'open.link': { type: 'open.link', kind: 'file', path: 'People/Ada.md', newTab: false },
 	'toggle.task': { type: 'toggle.task', path: 'Tasks.md', line: 3, text: 'Ship it' },
+	'run.live': { type: 'run.live' },
 	'render.done': { type: 'render.done', blockId: 'b-1', runId: 'run-1', height: 240 },
 	'render.error': { type: 'render.error', blockId: 'b-1', runId: 'run-1', message: 'boom' },
 	'index.ready': { type: 'index.ready', runId: 'run-1' },
@@ -121,6 +123,7 @@ const VALID_HOST: Record<SandboxHostMessage['type'], Raw> = {
 	},
 	'io.load.result': { type: 'io.load.result', requestId: 'r1', text: 'console.log(1)' },
 	'request.failed': { type: 'request.failed', requestId: 'r1', message: 'refused' },
+	paint: { type: 'paint', runId: 'run-1', blockId: 'b-1', html: '<p>cached</p>' },
 };
 
 describe('parseSandboxMessage: valid guest messages', () => {
@@ -315,6 +318,23 @@ describe('parseSandboxMessage: unknown and malformed messages', () => {
 			);
 		}
 	);
+
+	it('accepts the rendered HTML on render.done (kept for the render cache), and refuses a non-string', () => {
+		const raw = { ...VALID_GUEST['render.done'], html: '<div class="table-view">x</div>' };
+		expect(guestOk(raw)).toEqual(raw);
+		expect(guestReason({ ...VALID_GUEST['render.done'], html: 3 })).toBe(
+			'render.done.html is not a string'
+		);
+	});
+
+	it('refuses a paint with a bad id or non-string HTML', () => {
+		expect(hostReason({ ...VALID_HOST.paint, html: { toString: '<p>' } })).toBe(
+			'paint.html is not a string'
+		);
+		expect(hostReason({ ...VALID_HOST.paint, blockId: 'b 1' })).toBe(
+			'paint.blockId is not a valid id'
+		);
+	});
 
 	it.each([-1, Number.POSITIVE_INFINITY, Number.NaN, '240'])('refuses the height %j', (height) => {
 		expect(guestReason({ ...VALID_GUEST['render.done'], height })).toBe(
@@ -545,9 +565,22 @@ describe('parseSandboxMessage: paths', () => {
 			);
 		});
 
-		it.each(['', '.', './', 'People/..'])('refuses %j, which names the vault root', (path) => {
+		it.each(['.', './', 'People/..'])('refuses %j, which names the vault root', (path) => {
 			expect(guestReason(build(path))).toBe(`${field} names the vault root itself`);
 		});
+	});
+
+	it('takes an empty path only where it means "no note", never as a file to act on', () => {
+		// A script in a chat message has no note: `dv.current()` is undefined and relative paths start at the root.
+		expect(guestOk({ ...VALID_GUEST['query.dql'], originPath: '' })).toMatchObject({
+			originPath: '',
+		});
+		expect(hostOk(run({ thisPath: '' }))).toMatchObject({ thisPath: '' });
+		expect(hostOk(evalRun({ thisPath: '' }))).toMatchObject({ thisPath: '' });
+		for (const [field, build] of PATH_FIELDS) {
+			if (field === 'query.dql.originPath') continue;
+			expect(guestReason(build(''))).toBe(`${field} names the vault root itself`);
+		}
 	});
 });
 
@@ -613,6 +646,14 @@ describe('parseSandboxMessage: prototype pollution', () => {
 });
 
 describe('snapshot payload: encodeSandboxSnapshot and decodeSandboxSnapshot', () => {
+	it('leaves out pages whose text is gone, first and last included', async () => {
+		const { pages: _pages, ...rest } = snapshot({ pages: [] }) as never as Record<string, unknown>;
+		const encoded = await encodeSandboxSnapshotPages(rest as never, 4, (i) =>
+			i === 1 || i === 2 ? JSON.stringify({ path: `${i}.md`, data: { path: `${i}.md` } }) : null
+		);
+		expect(decodeSandboxSnapshot(encoded).pages.map((page) => page.path)).toEqual(['1.md', '2.md']);
+	});
+
 	it('round-trips page data, Map and Set included', async () => {
 		const data = {
 			path: 'People/Ada.md',

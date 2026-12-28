@@ -19,7 +19,7 @@ type CreatePRResult = { success: boolean; prUrl?: string; error?: string };
 
 let settle: (result: CreatePRResult) => void = () => {};
 let reject: (err: Error) => void = () => {};
-const createPR = vi.fn();
+const createPR = vi.mocked(window.maestro.git.createPR);
 
 describe('prCreationStore', () => {
 	beforeEach(() => {
@@ -32,9 +32,6 @@ describe('prCreationStore', () => {
 					reject = rejectFn;
 				})
 		);
-		(globalThis as unknown as { window: { maestro: unknown } }).window.maestro = {
-			git: { createPR },
-		};
 	});
 
 	it('records a running attempt keyed by repo path', () => {

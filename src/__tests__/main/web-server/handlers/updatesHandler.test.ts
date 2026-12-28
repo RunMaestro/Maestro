@@ -10,10 +10,6 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('electron', () => ({ app: { getVersion: () => '1.0.4' } }));
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 vi.mock('../../../../main/update-checker', () => ({
 	listRollbackTargets: vi.fn(),
 }));

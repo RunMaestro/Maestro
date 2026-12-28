@@ -10,23 +10,24 @@ Open a file by clicking it in the Files pane (Right Panel), through Fuzzy File S
 
 ## What opens as what
 
-| Format              | Extensions                                                       | Opens as                                                                          | How you filter it                                       |
-| ------------------- | ---------------------------------------------------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| **Parquet**         | `.parquet`, `.parq`, `.pq`                                       | Virtualized data grid with a schema rail                                          | [Typed query language](#parquet-a-typed-query-language) |
-| **JSON**            | `.json`                                                          | Syntax-highlighted source, switching to a tree in jq mode                         | [jq](#json-and-jsonl-jq), or find in file               |
-| **JSON Lines**      | `.jsonl`, `.ndjson`                                              | Per-record tree or table                                                          | [jq](#json-and-jsonl-jq), or text search                |
-| **CSV / TSV**       | `.csv`, `.tsv`                                                   | Sortable table                                                                    | [Row filter](#csv-and-tsv-row-filtering)                |
-| **Markdown**        | `.md`, `.mdx`                                                    | Rendered document with clickable task checkboxes                                  | Find in file                                            |
-| **Mermaid**         | `.mmd`, `.mermaid`                                               | Rendered diagram, [expandable to pan and zoom](#diagrams-and-images-pan-and-zoom) | Find in source (`Cmd+E` for source)                     |
-| **HTML**            | `.html`, `.htm`                                                  | Source, with a toggle to render it                                                | Find in file                                            |
-| **Images**          | `png`, `jpg`, `jpeg`, `gif`, `bmp`, `webp`, `svg`, `ico`         | Image viewer, with annotation                                                     | n/a                                                     |
-| **Audio**           | `mp3`, `wav`, `m4a`, `aac`, `flac`, `ogg`, `oga`, `opus`, `weba` | [Floating player](/media-player)                                                  | n/a                                                     |
-| **Video**           | `mp4`, `m4v`, `webm`, `mov`, `ogv`                               | [Floating player](/media-player)                                                  | n/a                                                     |
-| **Code**            | `.ts`, `.py`, `.go`, `.rs`, and the usual suspects               | Syntax-highlighted source                                                         | Find in file (text, regex, or line)                     |
-| **Plain text**      | `.txt`, `.rst`, `.adoc`, `README`, `LICENSE`, ...                | Readable prose                                                                    | Find in file                                            |
-| **Everything else** | including `.sqlite`, `.db`, `.zip`, fonts, binaries              | ["Binary File" card](#sqlite-and-other-databases) with an Open Externally button  | n/a                                                     |
+| Format              | Extensions                                                       | Opens as                                                                          | How you filter it                                        |
+| ------------------- | ---------------------------------------------------------------- | --------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| **Parquet**         | `.parquet`, `.parq`, `.pq`                                       | Virtualized data grid with a schema rail                                          | [Typed query language](#parquet-a-typed-query-language)  |
+| **JSON**            | `.json`                                                          | Syntax-highlighted source, switching to a tree in jq mode                         | [jq](#json-and-jsonl-jq), or find in file                |
+| **JSON Lines**      | `.jsonl`, `.ndjson`                                              | Per-record tree, or a virtualized table                                           | [jq](#json-and-jsonl-jq), or text search                 |
+| **CSV / TSV**       | `.csv`, `.tsv`                                                   | Sortable table                                                                    | [Row filter](#csv-and-tsv-row-filtering)                 |
+| **Markdown**        | `.md`, `.mdx`                                                    | Rendered document with clickable task checkboxes                                  | Find in file                                             |
+| **Mermaid**         | `.mmd`, `.mermaid`                                               | Rendered diagram, [expandable to pan and zoom](#diagrams-and-images-pan-and-zoom) | Find in source (`Cmd+E` for source)                      |
+| **HTML**            | `.html`, `.htm`                                                  | Source, with a toggle to render it                                                | Find in file                                             |
+| **Images**          | `png`, `jpg`, `jpeg`, `gif`, `bmp`, `webp`, `svg`, `ico`         | Image viewer, with annotation                                                     | n/a                                                      |
+| **Audio**           | `mp3`, `wav`, `m4a`, `aac`, `flac`, `ogg`, `oga`, `opus`, `weba` | [Floating player](/media-player)                                                  | n/a                                                      |
+| **Video**           | `mp4`, `m4v`, `webm`, `mov`, `ogv`                               | [Floating player](/media-player)                                                  | n/a                                                      |
+| **Code**            | `.ts`, `.py`, `.go`, `.rs`, and the usual suspects               | Syntax-highlighted source                                                         | Find in file (text, regex, or line)                      |
+| **Plain text**      | `.txt`, `.rst`, `.adoc`, `README`, `LICENSE`, ...                | Readable prose                                                                    | Find in file                                             |
+| **SQLite**          | `.db`, `.db3`, `.sqlite`, `.sqlite3`, `.s3db`, `.sl3`            | [SQLite Viewer](/sqlite-viewer): object rail, row grid, schema, and SQL           | [Filter expression](#sqlite-databases), or read-only SQL |
+| **Everything else** | including `.zip`, fonts, binaries, other databases               | ["Binary File" card](#other-binary-files) with an Open Externally button          | n/a                                                      |
 
-Three of these give you a real query language rather than a search box. They are worth knowing individually.
+Several of these give you a real query language rather than a search box. They are worth knowing individually.
 
 ## Parquet: a typed query language
 
@@ -79,7 +80,9 @@ Supported operators include the pipe, `,`, `==`, `!=`, `>`, `<`, `>=`, `<=`, `an
 
 The syntax help is built into the bar - click any example to run it. Invalid expressions report the error rather than silently showing everything.
 
-Records also render two ways: a **tree** view with collapsible nodes, and a **table** view when the records share enough of a schema for columns to make sense. Toggle between them in the viewer's header.
+Records also render two ways: a **tree** view with collapsible nodes, and a **table** view when the records share enough of a schema for columns to make sense. Use the **Tree** / **Table** switch in the summary strip at the top of the viewer. When the lines do not share a structure, the **Table** option is dimmed.
+
+The table is the same virtualized grid as the Parquet and SQLite viewers. It shows every line of the file, with sortable and resizable columns. The tree view shows the first 500 lines. Double-click a table row (tap it on a touch screen) to open it in the [row detail view](#the-row-detail-view), where nested values are pretty-printed in full and **Copy JSON** copies the line.
 
 <Warning>
 This is a lightweight jq implementation, not a binding to the real `jq` binary. It covers the filtering and extraction subset people actually type into a viewer. Exotic expressions (variables, `reduce`, user-defined functions, path expressions) are not supported and will report a parse error.
@@ -99,7 +102,7 @@ The CSV table renders up to 500 rows at a time and filters the rows already pars
 
 ## The row detail view
 
-Both the CSV table and the Parquet grid share one thing: **double-click any row** to flip it from horizontal to vertical. You get a modal listing every column as a field/value pair, one per line, with long and multi-line values wrapped in full instead of truncated at the edge of the screen.
+The CSV table, the JSON Lines table, the Parquet grid, and the SQLite row grid share one thing: **double-click any row** to flip it from horizontal to vertical. You get a modal listing every column as a field/value pair, one per line, with long and multi-line values wrapped in full instead of truncated at the edge of the screen.
 
 Inside it:
 
@@ -137,13 +140,18 @@ The tier is picked once when the file opens and shown as a chip in the toolbar -
 
 Parquet is not part of this system. It never loads the file at all, so its size does not affect how it renders.
 
-## SQLite and other databases
+## SQLite databases
 
-**Maestro does not currently open SQLite databases.** A `.sqlite`, `.sqlite3`, or `.db` file gets the generic "Binary File" card with an **Open in Default App** button, which hands it to whatever your OS has registered - usually a dedicated database browser.
+A SQLite database opens in the [SQLite Viewer](/sqlite-viewer). Maestro checks the file header, so a `.db` file that is not SQLite still gets the "Binary File" card. The viewer gives you two ways to ask for data:
 
-The same is true of any other database file, archive (`.zip`, `.tar`, `.gz`), font, or compiled binary.
+- **The filter box** above the row grid uses the same language as the Parquet filter: a bare word searches every column, and `status = active and price > 100` is a typed predicate. SQLite runs it as a `WHERE` clause over the whole table, so the filter is not limited to the rows on screen.
+- **Query mode** runs SQL that you write. It is read-only: a statement that writes is refused.
 
-If you want to query a SQLite database inside Maestro today, the practical path is your agent: ask it to run `sqlite3 yourfile.db "select ..."` in [command mode](/general-usage#command-mode) or as a tool call, which works now and needs no viewer.
+The viewer is read-only until you click **Enable editing**. Full detail, including editing, undo, and the `maestro-cli sqlite` commands, is in [SQLite Viewer](/sqlite-viewer).
+
+## Other binary files
+
+An archive (`.zip`, `.tar`, `.gz`), a font, a compiled binary, or a database in a format other than SQLite gets the generic "Binary File" card. Its **Open in Default App** button gives the file to the app your OS has registered for it.
 
 ## Diagrams and images: pan and zoom
 
@@ -167,6 +175,6 @@ Diagrams stay sharp at every zoom level because they stay vector. Right-click st
 
 ## What no viewer does
 
-Every preview in Maestro is **read-only for structured formats**. The CSV table, JSON tree, Parquet grid, and rendered Mermaid all display data; none of them write it back. Plain text, code, and markdown are the exception - those are editable with `Cmd+E` / `Ctrl+E`.
+Most previews in Maestro are **read-only for structured formats**. The CSV table, JSON tree, Parquet grid, and rendered Mermaid all display data; none of them write it back. There are two exceptions: plain text, code, and markdown are editable with `Cmd+E` / `Ctrl+E`, and the [SQLite Viewer](/sqlite-viewer) can change rows after you click **Enable editing**.
 
-Exporting is available where it makes sense: the Parquet viewer writes its filtered rows out as CSV or JSON Lines.
+Exporting is available where it makes sense: the Parquet viewer writes its filtered rows out as CSV or JSON Lines, and the SQLite Viewer does the same for a query result.

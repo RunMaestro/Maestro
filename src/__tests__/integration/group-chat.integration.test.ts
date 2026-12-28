@@ -2,11 +2,11 @@
  * @file group-chat.integration.test.ts
  * @description Integration tests for Group Chat feature.
  *
- * These tests require real agents and exercise the full flow:
- * - Moderator spawning and responses
- * - Multi-agent collaboration
+ * These tests run the real storage, router and prompts over a fake process
+ * manager, so no provider is started:
+ * - Moderator spawning
+ * - Routing to several participants
  * - Chat log persistence
- * - Message routing
  *
  * Run with: npm run test:integration
  * Skip in CI with: SKIP_INTEGRATION_TESTS=true
@@ -35,8 +35,9 @@ import {
 	IProcessManager,
 } from '../../main/group-chat/group-chat-moderator';
 import { addParticipant } from '../../main/group-chat/group-chat-agent';
-import { routeUserMessage } from '../../main/group-chat/group-chat-router';
+import { routeModeratorResponse, routeUserMessage } from '../../main/group-chat/group-chat-router';
 import { AgentDetector } from '../../main/agents';
+import { initializePrompts } from '../../main/prompt-manager';
 import {
 	selectTestAgents,
 	waitForAgentResponse,
@@ -125,8 +126,9 @@ function createMockAgentDetector(): AgentDetector {
 describe('Group Chat Integration Tests', () => {
 	const createdChatIds: string[] = [];
 
-	// Skip integration tests if environment variable is set
-	beforeAll(() => {
+	// The app loads its prompts before any chat can start.
+	beforeAll(async () => {
+		await initializePrompts();
 		if (shouldSkipIntegrationTests()) {
 			console.log('Skipping integration tests (SKIP_INTEGRATION_TESTS=true)');
 		}
@@ -274,7 +276,10 @@ describe('Group Chat Integration Tests', () => {
 		await addParticipant(groupChat.id, 'Writer', agents.agentA, processManager);
 		await addParticipant(groupChat.id, 'Reviewer', agents.agentB, processManager);
 
-		// Send task (sessions are spawned on-demand when the moderator routes messages)
+		const participantSession = (name: string) =>
+			Array.from(processManager.spawnedSessions.entries()).find(([k]) => k.includes(name));
+
+		// Send task
 		await routeUserMessage(
 			groupChat.id,
 			`
@@ -285,13 +290,21 @@ describe('Group Chat Integration Tests', () => {
 			agentDetector
 		);
 
-		// Verify participants have access to log path in their prompts
-		// (sessions only exist after the router spawns them during message routing)
-		const writerSession = Array.from(processManager.spawnedSessions.entries()).find(([k]) =>
-			k.includes('Writer')
+		// A participant starts when the moderator hands it work, not on the user's message
+		expect(participantSession('Writer')).toBeUndefined();
+		await routeModeratorResponse(
+			groupChat.id,
+			'@Writer: write a one-sentence definition of recursion. @Reviewer: check it.',
+			processManager,
+			agentDetector
 		);
-		expect(writerSession).toBeTruthy();
-		expect(writerSession?.[1].prompt).toContain(groupChat.logPath);
+
+		// Its prompt names the folder that holds the chat log, and quotes the recent messages
+		for (const name of ['Writer', 'Reviewer']) {
+			const prompt = participantSession(name)?.[1].prompt;
+			expect(prompt).toContain(path.dirname(groupChat.logPath));
+			expect(prompt).toContain('suggest an improvement');
+		}
 
 		// Verify message logging
 		const messages = await readLog(groupChat.logPath);
@@ -428,8 +441,9 @@ describe('Group Chat Integration Tests', () => {
 		// In a real test, we'd check available.length < 2
 		// For mock tests, we always proceed
 		const moderator = agents.moderator;
+		// With two providers on offer, agentB repeats agentA: the moderator's is the other one
 		const agentA = agents.agentA;
-		const agentB = agents.agentB;
+		const agentB = agents.moderator;
 
 		const processManager = createMockProcessManager();
 		const agentDetector = createMockAgentDetector();
@@ -457,16 +471,22 @@ describe('Group Chat Integration Tests', () => {
 			agentDetector
 		);
 
-		// Verify both participants have sessions
-		const agent1Session = Array.from(processManager.spawnedSessions.keys()).find((k) =>
-			k.includes('Agent1')
-		);
-		const agent2Session = Array.from(processManager.spawnedSessions.keys()).find((k) =>
-			k.includes('Agent2')
+		// The moderator hands work to both
+		await routeModeratorResponse(
+			groupChat.id,
+			'@Agent1: say "ping". @Agent2: respond with "pong".',
+			processManager,
+			agentDetector
 		);
 
-		expect(agent1Session).toBeTruthy();
-		expect(agent2Session).toBeTruthy();
+		// Verify both participants have sessions, each on its own provider
+		const providerOf = (name: string) =>
+			Array.from(processManager.spawnedSessions.entries()).find(([k]) => k.includes(name))?.[1]
+				.toolType;
+
+		expect(agentA).not.toBe(agentB);
+		expect(providerOf('Agent1')).toBe(agentA);
+		expect(providerOf('Agent2')).toBe(agentB);
 
 		// Clean up
 		await cleanupGroupChat(groupChat.id);

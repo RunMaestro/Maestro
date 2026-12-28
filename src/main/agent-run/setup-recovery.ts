@@ -17,8 +17,10 @@ import {
 	readAgentRuns,
 	upsertAgentRun,
 	appendAgentRunEvent,
+	compactAgentRunLedger,
 } from '../../cli/services/agent-run-store';
 import { logger } from '../utils/logger';
+import { captureException } from '../utils/sentry';
 import { recoverNonTerminalRuns } from './recover-runs';
 import { broadcastRunUpdated, broadcastEventAppended } from './broadcast';
 
@@ -30,6 +32,18 @@ const LOG_CONTEXT = '[AgentRunRecovery]';
  * the pass itself failed and was swallowed).
  */
 export function setupAgentRunRecovery(processManager: ProcessManager): number {
+	try {
+		// First, so neither this pass nor the first spawn rewrites an oversized
+		// ledger whole (see shared/agent-run/bounds.ts).
+		const compaction = compactAgentRunLedger();
+		if (compaction.compacted > 0) {
+			logger.info(`Compacted ${compaction.compacted} oversized run(s)`, LOG_CONTEXT, compaction);
+		}
+	} catch (error) {
+		// Startup goes on with the ledger as it is; the failure is a bug to see.
+		void captureException(error, { operation: 'agentRun:compactLedger' });
+		logger.warn(`Run ledger compaction failed: ${String(error)}`, LOG_CONTEXT);
+	}
 	try {
 		return recoverNonTerminalRuns({
 			listRuns: readAgentRuns,

@@ -23,6 +23,8 @@ import { useGitRunActive } from '../../stores/gitCommandRunStore';
 import { usePRCreationActive } from '../../stores/prCreationStore';
 import type { GitChangeTotals, GitStreamingOperation } from '../../../shared/gitUtils';
 import type { Session } from '../../types';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
+import { getSessionSshRemoteId } from '../../utils/sessionHelpers';
 
 export interface GitAgentActions {
 	/** False for non-git agents - callers should render nothing. */
@@ -96,13 +98,7 @@ export function resolveGitCwd(session: Session): string {
  * field and the per-session config.
  */
 export function resolveGitSshRemoteId(session: Session): string | undefined {
-	return (
-		session.sshRemoteId ||
-		(session.sessionSshRemoteConfig?.enabled
-			? session.sessionSshRemoteConfig.remoteId
-			: undefined) ||
-		undefined
-	);
+	return getSessionSshRemoteId(session);
 }
 
 /**
@@ -124,14 +120,18 @@ export function useGitAgentActions(session: Session | null | undefined): GitAgen
 	const fileDetails = session ? getFileDetails(session.id) : undefined;
 	const fileCount = session ? getFileCount(session.id) : 0;
 
+	// The polled line counts leave out new files, which Studio's review counts.
+	// Without them every readout says how many files changed, and agrees.
+	const studio = useSettingsStore(selectStudioEnabled);
 	const changes = useMemo<GitChangeTotals>(
 		() => ({
 			fileCount,
-			additions: fileDetails?.totalAdditions ?? 0,
-			deletions: fileDetails?.totalDeletions ?? 0,
-			modified: fileDetails?.modifiedCount ?? 0,
+			additions: studio ? 0 : (fileDetails?.totalAdditions ?? 0),
+			deletions: studio ? 0 : (fileDetails?.totalDeletions ?? 0),
+			modified: studio ? 0 : (fileDetails?.modifiedCount ?? 0),
 		}),
 		[
+			studio,
 			fileCount,
 			fileDetails?.totalAdditions,
 			fileDetails?.totalDeletions,
@@ -177,13 +177,19 @@ export function useGitAgentActions(session: Session | null | undefined): GitAgen
 
 	const viewDiff = useCallback(async () => {
 		if (!target) return;
-		const { diff } = await gitService.getDiff(target.cwd, undefined, target.sshRemoteId);
+		const { diff } = selectStudioEnabled(useSettingsStore.getState())
+			? await gitService.getReviewDiff(target.cwd, target.sshRemoteId)
+			: await gitService.getDiff(target.cwd, undefined, target.sshRemoteId);
 		if (diff) {
-			// Pass the repo path so the viewer opens clicked files against THIS
-			// agent's tree, not whichever agent happens to be active.
-			useModalStore
-				.getState()
-				.openModal('gitDiff', { diff, cwd: target.cwd, sessionId: target.sessionId });
+			// Pass the repo identity so the viewer opens clicked files and runs
+			// working-tree mutations against THIS agent's tree, not whichever
+			// agent happens to be active.
+			useModalStore.getState().openModal('gitDiff', {
+				diff,
+				cwd: target.cwd,
+				sessionId: target.sessionId,
+				sshRemoteId: target.sshRemoteId,
+			});
 			return;
 		}
 		// Same wording as the Cmd+Shift+D path and the command palette.

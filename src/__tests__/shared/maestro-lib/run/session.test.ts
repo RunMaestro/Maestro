@@ -49,8 +49,6 @@ import { QUERY_SOURCE_ENV_VAR } from '../../../../shared/querySource';
 // The desktop spawners' own import path: the shim must escape with that code.
 import { escapeCmdArg } from '../../../../main/process-manager/utils/shellEscape';
 import { createScratchDir, FAKE_AGENT_PATH } from './fakeAgent';
-import { isolateAgentEnv } from '../../../helpers/agentEnvIsolation';
-import { TRANSLATION_KNOWLEDGE_ENV_VAR } from '../../../../shared/maestro-lib/translation/knowledge-binding';
 
 const CWD = path.resolve(__dirname);
 const SESSION_ID = 'ses_f16769d8cffe7rc1MP406tiARM';
@@ -119,7 +117,8 @@ describe('planSessionTurn', () => {
 		expect(spec.args).toContain('--print');
 		expect(containsRun(spec.args, ['--output-format', 'stream-json'])).toBe(true);
 		expect(spec.args).toContain('--dangerously-skip-permissions');
-		expect(spec.args.slice(-2)).toEqual(['--', 'fix the bug']);
+		expect(spec.args).not.toContain('fix the bug');
+		expect(spec.stdin).toBe('fix the bug');
 	});
 
 	it('plans a read-only turn with the provider plan-mode arguments and no bypass', async () => {
@@ -138,7 +137,7 @@ describe('planSessionTurn', () => {
 	it('keeps the prompt on the command line on a Windows host, as the CLI does', async () => {
 		mocks.isWindows.mockReturnValue(true);
 
-		const { spec } = await plan({ agentId: 'claude-code' });
+		const { spec } = await plan({ agentId: 'codex' });
 
 		expect(spec.stdin).toBeUndefined();
 		expect(spec.args.slice(-2)).toEqual(['--', 'fix the bug']);
@@ -232,7 +231,6 @@ describe('planSessionTurn', () => {
 });
 
 describe('planSessionTurn with explicit prompt-file delivery', () => {
-	isolateAgentEnv([TRANSLATION_KNOWLEDGE_ENV_VAR]);
 	let scratch: ReturnType<typeof createScratchDir>;
 	let fileProvider: definitions.AgentDefinition;
 
@@ -349,7 +347,7 @@ describe('planSessionTurn with explicit prompt-file delivery', () => {
 		expect(fs.readdirSync(scratch.dir)).toEqual([]);
 	});
 
-	it.each(['omp', 'claude-code', 'codex'])(
+	it.each(['omp', 'codex'])(
 		'keeps %s legacy text delivery without creating an artifact',
 		async (agentId) => {
 			const prompt = 'ordinary provider prompt';
@@ -362,6 +360,16 @@ describe('planSessionTurn with explicit prompt-file delivery', () => {
 			expect(fs.readdirSync(scratch.dir)).toEqual([]);
 		}
 	);
+
+	it('sends a claude-code prompt over stdin without creating an artifact', async () => {
+		const prompt = 'ordinary provider prompt';
+		const { spec } = await plan({ agentId: 'claude-code', prompt });
+
+		expect(spec.args).not.toContain(prompt);
+		expect(spec.stdin).toBe(prompt);
+		expect(spec.promptArtifact).toBeUndefined();
+		expect(fs.readdirSync(scratch.dir)).toEqual([]);
+	});
 });
 
 describe('planSessionTurn on Windows with an npm .cmd shim', () => {
@@ -399,9 +407,9 @@ describe('planSessionTurn on Windows with an npm .cmd shim', () => {
 			command: shim,
 			prompt: HOSTILE_PROMPT,
 		});
-		// The same arguments, less the prompt the POSIX plan put on the command line.
-		expect(posix.args.slice(-2)).toEqual(['--', HOSTILE_PROMPT]);
-		const unescaped = posix.args.slice(0, -2);
+		// The same arguments: neither host puts a Claude prompt on the command line.
+		expect(posix.stdin).toBe(HOSTILE_PROMPT);
+		const unescaped = posix.args;
 
 		expect(spec.shell).toBe(true);
 		expect(spec.command).toBe(`"${shim}"`);
@@ -481,8 +489,7 @@ describe('planSessionTurn on Windows with an npm .cmd shim', () => {
 
 		expect(spec.shell).toBeUndefined();
 		expect(spec.command).toBe(exe);
-		expect(spec.args.slice(-2)).toEqual(['--', 'fix the bug']);
-		expect(spec.stdin).toBeUndefined();
+		expect(spec.stdin).toBe('fix the bug');
 	});
 
 	it('leaves the shim alone on a host that is not Windows', async () => {
@@ -492,7 +499,6 @@ describe('planSessionTurn on Windows with an npm .cmd shim', () => {
 
 		expect(spec.shell).toBeUndefined();
 		expect(spec.command).toBe(shim);
-		expect(spec.args.slice(-2)).toEqual(['--', HOSTILE_PROMPT]);
-		expect(spec.stdin).toBeUndefined();
+		expect(spec.stdin).toBe(HOSTILE_PROMPT);
 	});
 });

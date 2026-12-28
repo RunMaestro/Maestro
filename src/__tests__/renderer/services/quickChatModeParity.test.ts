@@ -82,8 +82,21 @@ function patchTab(tabId: string, patch: (tab: AITab) => Partial<AITab>): void {
  */
 function startTurn(mode: AgentMode, tabId: string): void {
 	if (mode !== 'hosted') return;
-	const card: LogEntry = { id: 'host-u1', timestamp: 5, source: 'user', text: 'hello' };
-	patchTab(tabId, (t) => ({ state: 'busy', logs: [...t.logs, card] }));
+	// The send drew the message at once (`sentToHost`); the host records it under
+	// the same id, so its copy takes the bubble's place.
+	patchTab(tabId, (t) => {
+		const drawn = t.logs.find((log) => log.sentToHost);
+		const card: LogEntry = {
+			id: drawn?.id ?? 'host-u1',
+			timestamp: 5,
+			source: 'user',
+			text: 'hello',
+		};
+		return {
+			state: 'busy',
+			logs: drawn ? t.logs.map((log) => (log.id === drawn.id ? card : log)) : [...t.logs, card],
+		};
+	});
 }
 
 function finishTurn(tabId: string): void {

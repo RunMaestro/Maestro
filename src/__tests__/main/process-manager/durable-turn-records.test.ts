@@ -10,10 +10,6 @@ import * as path from 'path';
 
 let dataDir = '';
 vi.mock('../../../main/utils/app-user-data', () => ({ getAppUserDataDir: () => dataDir }));
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
 
 import {
 	__resetDurableTurnRecordsForTests,

@@ -5,7 +5,8 @@
  * supervisor store is exercised end to end.
  */
 
-import { describe, it, expect, beforeEach, afterEach, vi, type MockInstance } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -48,29 +49,22 @@ vi.mock('../../../cli/services/prompt-loader', () => ({
 
 let tmpDir: string;
 let prevEnv: string | undefined;
-let logSpy: MockInstance;
-let exitSpy: MockInstance;
 
 function lastTargetId(): string {
-	const calls = logSpy.mock.calls as unknown[][];
+	const calls = spies.consoleSpy.mock.calls as unknown[][];
 	const payload = JSON.parse(String(calls[calls.length - 1][0])) as { target: { id: string } };
 	return payload.target.id;
 }
 
-beforeEach(() => {
+const spies = useCliProcessSpies({ exitBehavior: '__exit__', spyError: false }, () => {
 	prevEnv = process.env.MAESTRO_USER_DATA;
 	tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pianola-supervise-'));
 	process.env.MAESTRO_USER_DATA = tmpDir;
-	// Enable the Encore flag on disk so ensurePianolaEnabled passes.
 	fs.writeFileSync(
 		path.join(tmpDir, 'maestro-settings.json'),
 		JSON.stringify({ encoreFeatures: { pianola: true } }),
 		'utf-8'
 	);
-	logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-	exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
-		throw new Error('__exit__');
-	});
 });
 
 afterEach(() => {
@@ -91,7 +85,7 @@ describe('pianolaSuperviseList live status', () => {
 			expect.objectContaining({ channel: 'pianola:supervisor-list' }),
 			'bridge.response'
 		);
-		expect(JSON.parse(String(logSpy.mock.calls.at(-1)![0]))).toEqual({
+		expect(JSON.parse(String(spies.consoleSpy.mock.calls.at(-1)![0]))).toEqual({
 			targets: [],
 			health: [],
 			checkpoints: [],
@@ -117,7 +111,9 @@ describe('pianolaSuperviseWatch dedupe', () => {
 		expect(readPianolaSupervisorTargets()).toEqual([
 			expect.objectContaining({ id: 'old', enabled: false, migratedToScopeId: scopeId }),
 		]);
-		expect(logSpy).toHaveBeenLastCalledWith(expect.stringContaining('cannot be restarted'));
+		expect(spies.consoleSpy).toHaveBeenLastCalledWith(
+			expect.stringContaining('cannot be restarted')
+		);
 	});
 	it('reuses orchestration registration for the same plan', () => {
 		pianolaSuperviseOrchestrate('plan', { json: true });
@@ -139,7 +135,7 @@ describe('pianolaSuperviseWatch dedupe', () => {
 		expect(secondId).toBe(firstId);
 		// The replace-in-place updated the refreshed config.
 		expect(targets[0].intervalSeconds).toBe(9);
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 	});
 
 	it('rejects invalid idle hours without retaining the store lock', () => {
@@ -339,7 +335,7 @@ describe('scope acknowledgement', () => {
 			'bridge.response',
 			70_000
 		);
-		expect(JSON.parse(String(logSpy.mock.calls.at(-1)![0]))).toMatchObject({
+		expect(JSON.parse(String(spies.consoleSpy.mock.calls.at(-1)![0]))).toMatchObject({
 			success: false,
 			migration: {
 				status: 'NeedsConfiguration',
@@ -361,7 +357,7 @@ describe('scope acknowledgement', () => {
 			json: true,
 		});
 		expect(sendCommand.mock.calls.length - before).toBe(1);
-		expect(JSON.parse(String(logSpy.mock.calls.at(-1)![0]))).toMatchObject({
+		expect(JSON.parse(String(spies.consoleSpy.mock.calls.at(-1)![0]))).toMatchObject({
 			success: false,
 			migration: { status: 'Unknown' },
 		});

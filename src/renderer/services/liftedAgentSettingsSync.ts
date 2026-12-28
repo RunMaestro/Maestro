@@ -17,7 +17,9 @@
  * nothing moves until the person picks the host's value, theirs, or a merge
  * (`FederationSettingsConflictsModal`, `maestro-cli federation conflicts`). A host that refuses a
  * change keeps its value, and it comes back here with a toast. A peer that is down holds every
- * change for later; the connection coming back runs the sync again.
+ * change for later; the connection coming back runs the sync again. A connected host that does
+ * not answer (its window is gone or stuck) is asked the same thing again only after a wait that
+ * doubles each time, not on every mirror refresh: each ask holds one of its renderer callbacks.
  *
  * One writer: only the lifecycle owner runs it (`useLiftedAgentSettingsSync`). The pointer's
  * agreed state (the baseline) is kept per agent in this window's local storage.
@@ -27,6 +29,8 @@ import { useSettingsStore } from '../stores/settingsStore';
 import {
 	applyLiftSyncPull,
 	fromStored,
+	hostEnvUnknown,
+	isUnreadHostEnv,
 	liftSyncAgentValues,
 	overlaySyncValues,
 	planLiftedSettingsSync,
@@ -37,8 +41,13 @@ import {
 	type LiftSyncPlan,
 	type LiftSyncPush,
 } from '../../shared/maestro-lib/agents/lift-settings-sync';
-import { readLiftedTo, type LiftedToPointer } from '../../shared/maestro-lib/agents/lift-pointer';
-import { mirrorKey, type MirroredPeer } from '../../shared/maestro-lib/client/peer-mirror';
+import { peerOfHostedPointer, readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
+import {
+	hostReportIsCurrent,
+	mirrorKey,
+	type MirroredPeer,
+	type MirroredPeerAddress,
+} from '../../shared/maestro-lib/client/peer-mirror';
 import type { ClientErrorCode } from '../../shared/maestro-lib/client/types';
 import type {
 	FederationWindowReply,
@@ -56,6 +65,7 @@ import {
 import { notifyToast } from '../stores/notificationStore';
 import { safeStorageGet, safeStorageSet } from '../utils/safeLocalStorage';
 import { callMirroredAgentAction, type MirroredActionAnswer } from './peerMirror';
+import { linkedStationRemoteId, useFederationStationStore } from './federationStations';
 
 const STORAGE_KEY = 'maestro:federation:lifted-settings-baseline:v1';
 /** Coalesces a burst of store changes (a modal saving many fields) into one pass. */
@@ -69,6 +79,17 @@ const TRANSIENT_CODES: ReadonlySet<ClientErrorCode> = new Set([
 	'timeout',
 	'unauthorized',
 ]);
+/** The first wait before a host that did not answer is sent the same pushes again. */
+const HOLD_BASE_MS = 30_000;
+/** The longest wait: a host that recovers takes its held change within this. */
+const HOLD_MAX_MS = 5 * 60_000;
+
+/** Pushes a transient failure stopped: sent again unchanged only once `until` passes. */
+interface PushHold {
+	signature: string;
+	attempt: number;
+	until: number;
+}
 
 type FailedAnswer = Extract<MirroredActionAnswer, { ok: false }>;
 
@@ -109,17 +130,58 @@ function pulledIds(plan: LiftSyncPlan): string[] {
 	return [
 		...Object.keys(plan.pull.agent),
 		...Object.keys(plan.pull.env).map((key) => `env:${key}`),
+		...Object.entries(plan.pull.tabs).flatMap(([tabId, fields]) =>
+			Object.keys(fields).map((field) => `tab:${tabId}:${field}`)
+		),
 	];
 }
 
-/** The mirrored agent and its peer a `mirrorKey()` names, while the peer is connected. */
+/**
+ * Resolution keys settled by this sync pass: pushed fields the host answered,
+ * pulled fields (including tab metadata) not still awaiting a push, and
+ * fields compared and found equal. A pick for a field the planner could not
+ * compare (a secret env key the host does not hold) stays for when it can.
+ */
+function settledResolutionIds(plan: LiftSyncPlan, outcomeSettled: readonly string[]): string[] {
+	return [...outcomeSettled, ...pulledIds(plan).filter((id) => !(id in plan.pushed)), ...plan.same];
+}
+
+/** Keep linked settings keys disjoint from legacy peer:agent keys, even for arbitrary labels. */
+function settingsTargetKey(peerId: string, agentId: string, remoteId?: string): string {
+	return remoteId
+		? `station/${encodeURIComponent(remoteId)}/${encodeURIComponent(agentId)}`
+		: mirrorKey(peerId, agentId);
+}
+
+interface ConnectedSettingsTarget {
+	peer: MirroredPeer;
+	host: AgentRecord;
+	remoteId?: string;
+}
+
+/** Match a queued edit to an authoritative report for its exact station. */
 function connectedHostAgent(
 	peers: Readonly<Record<string, MirroredPeer>>,
 	key: string
-): { peer: MirroredPeer; host: AgentRecord } | undefined {
+): ConnectedSettingsTarget | undefined {
+	const links = useFederationStationStore.getState().links;
 	for (const peer of Object.values(peers)) {
 		if (peer.connection !== 'connected') continue;
-		const host = peer.agents.find((agent) => mirrorKey(peer.peerId, agent.id) === key);
+		const exact = peer.agents.find(
+			(agent) => settingsTargetKey(peer.peerId, agent.id, peer.remoteId) === key
+		);
+		if (exact) {
+			return hostReportIsCurrent(peer) ? { peer, host: exact, remoteId: peer.remoteId } : undefined;
+		}
+		// Old label-keyed edits carry no proof of ownership when a station claims that label.
+		if (
+			links.some(
+				(link) => link.linked && (link.remoteId === peer.remoteId || link.peerId === peer.peerId)
+			)
+		) {
+			continue;
+		}
+		const host = peer.agents.find((agent) => settingsTargetKey(peer.peerId, agent.id) === key);
 		if (host) return { peer, host };
 	}
 	return undefined;
@@ -186,11 +248,14 @@ export function startLiftedAgentSettingsSync(): () => void {
 	const baselines = loadBaselines();
 	const awaiting = new Map<string, Record<string, LiftSyncEcho>>();
 	const inFlight = new Set<string>();
+	const pointersInFlight = new Set<string>();
 	/** Conflict ids already announced per target, so a toast is raised once per new conflict. */
 	const announced = new Map<string, Set<string>>();
+	/** Per target, the pushes a host did not answer, so a mirror refresh does not resend them. */
+	const holds = new Map<string, PushHold>();
 	let rerun = false;
 	let timer: ReturnType<typeof setTimeout> | undefined;
-	const echoTimers = new Set<ReturnType<typeof setTimeout>>();
+	const laterTimers = new Set<ReturnType<typeof setTimeout>>();
 	let disposed = false;
 
 	const schedule = () => {
@@ -202,6 +267,15 @@ export function startLiftedAgentSettingsSync(): () => void {
 	};
 	scheduleSync = schedule;
 
+	/** Run a pass after `ms` (an echo wait or a hold ends). */
+	const scheduleLater = (ms: number) => {
+		const laterTimer = setTimeout(() => {
+			laterTimers.delete(laterTimer);
+			schedule();
+		}, ms);
+		laterTimers.add(laterTimer);
+	};
+
 	const runAll = () => {
 		const { sessions, sessionsReadOk } = useSessionStore.getState();
 		// Before the registry is read, an empty list is not "no lifted agents".
@@ -209,6 +283,8 @@ export function startLiftedAgentSettingsSync(): () => void {
 		// Hosted agents switched off: each works as its SSH agent, so nothing is sent to a host.
 		if (useSettingsStore.getState().federationHostedAgents !== true) return;
 		const peers = usePeerMirrorStore.getState().peers;
+		const reports = Object.values(peers);
+		const links = useFederationStationStore.getState().links;
 		const hosted = useHostedAgentSettingsStore.getState();
 		const targets = new Set<string>();
 		const lifted = new Set<string>();
@@ -216,16 +292,23 @@ export function startLiftedAgentSettingsSync(): () => void {
 			const pointer = readLiftedTo(session.liftedTo);
 			if (!pointer) continue;
 			lifted.add(session.id);
-			const key = mirrorKey(pointer.peer, pointer.agentId);
+			const remoteId = linkedStationRemoteId(pointer, links, reports);
+			if (remoteId === null) continue;
+			const peer = peerOfHostedPointer(pointer, peers, remoteId);
+			const key = settingsTargetKey(peer?.peerId ?? pointer.peer, pointer.agentId, remoteId);
 			targets.add(key);
-			if (inFlight.has(key)) {
+			if (inFlight.has(key) || pointersInFlight.has(session.id)) {
 				rerun = true;
 				continue;
 			}
-			const peer = peers[pointer.peer];
-			if (peer?.connection !== 'connected') continue;
+			if (peer?.connection !== 'connected') {
+				// A link that drops and comes back sends what it holds at once.
+				holds.delete(key);
+				continue;
+			}
+			if (remoteId && !hostReportIsCurrent(peer)) continue;
 			const host = peer.agents.find((agent) => agent.id === pointer.agentId);
-			if (host) void syncPointer(session, pointer, host);
+			if (host) void syncPointer(key, session, peer, host, remoteId);
 		}
 		for (const [key, edit] of Object.entries(hosted.pending)) {
 			if (targets.has(key)) continue;
@@ -235,11 +318,20 @@ export function startLiftedAgentSettingsSync(): () => void {
 				continue;
 			}
 			const found = connectedHostAgent(peers, key);
-			if (found) void syncPending(key, found.peer, found.host, edit);
+			if (found) void syncPending(key, found, edit);
+			else holds.delete(key);
+		}
+		for (const key of [...holds.keys()]) {
+			if (!targets.has(key)) holds.delete(key);
 		}
 		// Conflicts of an agent nothing here edits any more have nothing left to settle.
 		for (const key of Object.keys(hosted.conflicts)) {
 			if (!targets.has(key)) hosted.setConflicts(key, null);
+		}
+		for (const [key, resolutions] of Object.entries(hosted.resolutions)) {
+			if (!targets.has(key) && !inFlight.has(key)) {
+				hosted.clearResolutions(key, Object.keys(resolutions));
+			}
 		}
 		let pruned = false;
 		for (const agentId of [...baselines.keys()]) {
@@ -250,12 +342,18 @@ export function startLiftedAgentSettingsSync(): () => void {
 		if (pruned) saveBaselines(baselines);
 	};
 
-	const reportConflicts = (key: string, peerId: string, host: AgentRecord, plan: LiftSyncPlan) => {
+	const reportConflicts = (
+		key: string,
+		peerId: string,
+		host: AgentRecord,
+		plan: LiftSyncPlan,
+		remoteId?: string
+	) => {
 		const store = useHostedAgentSettingsStore.getState();
 		store.setConflicts(
 			key,
 			plan.conflicts.length > 0
-				? { peerId, agentId: host.id, agentName: host.name, conflicts: plan.conflicts }
+				? { peerId, remoteId, agentId: host.id, agentName: host.name, conflicts: plan.conflicts }
 				: null
 		);
 		const seen = announced.get(key) ?? new Set<string>();
@@ -274,12 +372,14 @@ export function startLiftedAgentSettingsSync(): () => void {
 	};
 
 	const syncPointer = async (
+		key: string,
 		session: Session,
-		pointer: LiftedToPointer,
-		host: AgentRecord
+		{ peerId, hostKind, takesRunSettings }: MirroredPeer,
+		host: AgentRecord,
+		remoteId?: string
 	): Promise<void> => {
-		const key = mirrorKey(pointer.peer, pointer.agentId);
 		inFlight.add(key);
+		pointersInFlight.add(session.id);
 		let again = false;
 		try {
 			const now = Date.now();
@@ -291,9 +391,11 @@ export function startLiftedAgentSettingsSync(): () => void {
 				baseline: baselines.get(session.id),
 				awaiting: echoes,
 				resolutions,
+				envUnknown: hostEnvUnknown(hostKind, host),
+				hostTakesRunSettings: takesRunSettings,
 				now,
 			});
-			reportConflicts(key, pointer.peer, host, plan);
+			reportConflicts(key, peerId, host, plan, remoteId);
 			if (plan.pulls) {
 				updateSessionWith(
 					session.id,
@@ -301,19 +403,25 @@ export function startLiftedAgentSettingsSync(): () => void {
 						applyLiftSyncPull(current as unknown as AgentRecord, plan.pull) as unknown as Session
 				);
 			}
-			const outcome = await sendPushes(session.name, pointer.peer, pointer.agentId, plan, echoes);
+			const outcome = await sendPushes(
+				key,
+				session.name,
+				peerId,
+				host.id,
+				plan,
+				echoes,
+				remoteId ? { remoteId } : peerId
+			);
 			again = outcome.refused;
 			// A merged value is pulled AND pushed: its pick stays until the host has taken it.
-			const settled = [
-				...outcome.settledIds,
-				...pulledIds(plan).filter((id) => !(id in plan.pushed)),
-			];
+			const settled = settledResolutionIds(plan, outcome.settledIds);
 			useHostedAgentSettingsStore.getState().clearResolutions(key, settled);
 			baselines.set(session.id, outcome.baseline);
 			awaiting.set(key, echoes);
 			saveBaselines(baselines);
 		} finally {
 			inFlight.delete(key);
+			pointersInFlight.delete(session.id);
 			if (again || rerun) {
 				rerun = false;
 				schedule();
@@ -323,31 +431,39 @@ export function startLiftedAgentSettingsSync(): () => void {
 
 	const syncPending = async (
 		key: string,
-		peer: MirroredPeer,
-		host: AgentRecord,
+		{ peer, host, remoteId }: ConnectedSettingsTarget,
 		edit: PendingHostedEdit
 	): Promise<void> => {
 		inFlight.add(key);
 		let again = false;
 		try {
 			const resolutions = useHostedAgentSettingsStore.getState().resolutions[key];
+			const envUnknown = hostEnvUnknown(peer.hostKind, host);
 			const plan = planLiftedSettingsSync({
 				local: overlaySyncValues(host, edit.values),
 				host,
 				baseline: { values: edit.base, envKeys: edit.envKeys },
 				resolutions,
+				envUnknown,
+				hostTakesRunSettings: peer.takesRunSettings,
 				now: Date.now(),
 			});
-			reportConflicts(key, peer.peerId, host, plan);
-			const outcome = await sendPushes(host.name, peer.peerId, host.id, plan, {});
+			reportConflicts(key, peer.peerId, host, plan, remoteId);
+			const outcome = await sendPushes(
+				key,
+				host.name,
+				peer.peerId,
+				host.id,
+				plan,
+				{},
+				remoteId ? { remoteId } : peer.peerId
+			);
 			again = outcome.refused;
 			// What the host took, refused, or already holds is no pending edit any more.
-			const done = new Set([
-				...outcome.settledIds,
-				...pulledIds(plan).filter((id) => !(id in plan.pushed)),
-			]);
+			const done = new Set(settledResolutionIds(plan, outcome.settledIds));
 			const hostValues = liftSyncAgentValues(host);
 			for (const id of Object.keys(edit.values)) {
+				if (isUnreadHostEnv(id, host, envUnknown)) continue;
 				if (fromStored(edit.values[id]) === hostValues[id]) done.add(id);
 			}
 			const store = useHostedAgentSettingsStore.getState();
@@ -378,34 +494,51 @@ export function startLiftedAgentSettingsSync(): () => void {
 			Object.entries(awaiting.get(key) ?? {}).filter(([, echo]) => echo.until > now)
 		);
 
-	/** Run the plan's host calls in order; stop at the first one the peer could not take. */
+	/**
+	 * Run the plan's host calls in order; stop at the first one the peer could not take. Calls a
+	 * host did not answer are held under `key`: the same calls go again only once the hold ends.
+	 */
 	const sendPushes = async (
+		key: string,
 		agentName: string,
 		peerId: string,
 		hostAgentId: string,
 		plan: LiftSyncPlan,
-		echoes: Record<string, LiftSyncEcho>
+		echoes: Record<string, LiftSyncEcho>,
+		address: MirroredPeerAddress = peerId
 	): Promise<{ baseline: LiftSyncBaseline; refused: boolean; settledIds: string[] }> => {
 		let baseline = plan.baseline;
 		let refused = false;
 		const settledIds: string[] = [];
+		const signatureFrom = (index: number) =>
+			JSON.stringify(plan.pushes.slice(index).map((push) => push.action));
+		const hold = holds.get(key);
+		if (hold && hold.signature === signatureFrom(0) && Date.now() < hold.until) {
+			return { baseline, refused, settledIds };
+		}
+		holds.delete(key);
 		const expect = (ids: readonly string[]) => {
 			const until = Date.now() + ECHO_WAIT_MS;
 			for (const id of ids) {
 				const entry = plan.pushed[id];
 				if (entry) echoes[id] = { before: entry.host, until };
 			}
-			if (ids.length > 0) {
-				// If the host's record never changes, the wait ends and the host's value is read again.
-				const echoTimer = setTimeout(() => {
-					echoTimers.delete(echoTimer);
-					schedule();
-				}, ECHO_WAIT_MS + RUN_DELAY_MS);
-				echoTimers.add(echoTimer);
-			}
+			// If the host's record never changes, the wait ends and the host's value is read again.
+			if (ids.length > 0) scheduleLater(ECHO_WAIT_MS + RUN_DELAY_MS);
 		};
-		for (const push of plan.pushes) {
-			const answer = await callMirroredAgentAction(peerId, hostAgentId, push.action);
+		for (const [index, push] of plan.pushes.entries()) {
+			if (typeof address !== 'string') {
+				const peer = Object.values(usePeerMirrorStore.getState().peers).find(
+					(candidate) => candidate.remoteId === address.remoteId
+				);
+				if (
+					!peer ||
+					!hostReportIsCurrent(peer) ||
+					!peer.agents.some((agent) => agent.id === hostAgentId)
+				)
+					break;
+			}
+			const answer = await callMirroredAgentAction(address, hostAgentId, push.action);
 			if (!answer) break;
 			if (answer.ok) {
 				baseline = settleLiftSyncBaseline(plan, baseline, push.ids);
@@ -420,7 +553,16 @@ export function startLiftedAgentSettingsSync(): () => void {
 				}
 				continue;
 			}
-			if (isTransient(answer)) break;
+			if (isTransient(answer)) {
+				// The host may be back on the next refresh, or stuck for hours: wait longer each time
+				// the same calls go unanswered, so a stuck host is not asked every few seconds.
+				const signature = signatureFrom(index);
+				const attempt = hold?.signature === signature ? hold.attempt + 1 : 0;
+				const wait = Math.min(HOLD_MAX_MS, HOLD_BASE_MS * 2 ** attempt);
+				holds.set(key, { signature, attempt, until: Date.now() + wait });
+				scheduleLater(wait + RUN_DELAY_MS);
+				break;
+			}
 			// Refused: every pushed field settles at the value sent, so next pass the host's value
 			// reads as the change and comes back here. What the host did apply waits for its echo.
 			refused = true;
@@ -444,6 +586,10 @@ export function startLiftedAgentSettingsSync(): () => void {
 	const offPeers = usePeerMirrorStore.subscribe((state, previous) => {
 		if (state.peers !== previous.peers) schedule();
 	});
+	const offLinks = useFederationStationStore.subscribe(schedule);
+	const offSettings = useSettingsStore.subscribe((state, previous) => {
+		if (state.federationHostedAgents !== previous.federationHostedAgents) schedule();
+	});
 	const offHosted = useHostedAgentSettingsStore.subscribe((state, previous) => {
 		if (state.pending !== previous.pending || state.resolutions !== previous.resolutions) {
 			schedule();
@@ -456,9 +602,11 @@ export function startLiftedAgentSettingsSync(): () => void {
 		if (scheduleSync === schedule) scheduleSync = undefined;
 		offSessions();
 		offPeers();
+		offLinks();
+		offSettings();
 		offHosted();
 		if (timer) clearTimeout(timer);
-		for (const echoTimer of echoTimers) clearTimeout(echoTimer);
-		echoTimers.clear();
+		for (const laterTimer of laterTimers) clearTimeout(laterTimer);
+		laterTimers.clear();
 	};
 }

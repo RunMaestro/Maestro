@@ -45,7 +45,10 @@ vi.mock('chokidar', async (importOriginal) => {
 	};
 });
 vi.mock('../../../cli/services/storage', () => ({ readSessions, readLiveSessions: readSessions }));
-vi.mock('../../../main/cue/cue-db', () => ({ clearGitHubSeenForSubscription: vi.fn() }));
+vi.mock('../../../main/cue/cue-db', () => ({
+	clearGitHubSeenForSubscription: vi.fn(),
+	getCueDbHandle: () => null,
+}));
 vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 
 import { cueSchedule } from '../../../cli/commands/cue-schedule';
@@ -70,6 +73,8 @@ const SUITE_OPTIONS = { timeout: 3 * NATIVE_EVENT_MS };
 
 describe('CLI interval hot reload in a running desktop runtime', SUITE_OPTIONS, () => {
 	let root: string;
+	let userDataDir: string;
+	let prevUserData: string | undefined;
 	let runtime: ReturnType<typeof createCueSessionRuntimeService>;
 	let registry: ReturnType<typeof createCueSessionRegistry>;
 	let intervals: ReturnType<typeof vi.spyOn<typeof globalThis, 'setInterval'>>;
@@ -84,6 +89,10 @@ describe('CLI interval hot reload in a running desktop runtime', SUITE_OPTIONS, 
 		intervals = vi.spyOn(globalThis, 'setInterval');
 		fs.mkdirSync('.build', { recursive: true });
 		root = fs.mkdtempSync(path.resolve('.build/cue-reload-test-'));
+		userDataDir = path.join(root, '.user-data');
+		fs.mkdirSync(userDataDir, { recursive: true });
+		prevUserData = process.env.MAESTRO_USER_DATA;
+		process.env.MAESTRO_USER_DATA = userDataDir;
 		fs.mkdirSync(path.join(root, '.maestro'));
 		fs.writeFileSync(path.join(root, '.maestro/cue.yaml'), 'subscriptions: []\n');
 		// Shared-root topology: another agent precedes the explicitly targeted agent.
@@ -120,6 +129,11 @@ describe('CLI interval hot reload in a running desktop runtime', SUITE_OPTIONS, 
 		vi.useRealTimers();
 		vi.restoreAllMocks();
 		vi.clearAllMocks();
+		if (prevUserData === undefined) {
+			delete process.env.MAESTRO_USER_DATA;
+		} else {
+			process.env.MAESTRO_USER_DATA = prevUserData;
+		}
 		fs.rmSync(root, { recursive: true, force: true });
 	});
 
@@ -140,6 +154,8 @@ describe('CLI interval hot reload in a running desktop runtime', SUITE_OPTIONS, 
 		expect(registry.get('other')?.triggerSources).toHaveLength(0);
 		const source = registry.get('target')!.triggerSources[0];
 		expect(source.nextTriggerAt()).toBeGreaterThan(Date.now());
+		// The fleet chart asks one subscription for its own next fire.
+		expect(registry.get('target')!.sourcesBySubscription?.get('completion')).toBe(source);
 		// Drive the callback of the actual registered timer without waiting 15m.
 		const heartbeat = intervals.mock.calls.find(([, delay]) => delay === 15 * 60_000);
 		expect(heartbeat).toBeDefined();
@@ -233,7 +249,7 @@ describe('CLI interval hot reload in a running desktop runtime', SUITE_OPTIONS, 
 			timeout: NATIVE_EVENT_MS,
 		});
 		expect(registry.get('target')?.triggerSources).toHaveLength(1);
-		expect(watcherReady).toHaveLength(2); // Both original watchers survived refresh.
+		expect(watcherReady).toHaveLength(1); // Shared ref-counted watcher survived refresh.
 	});
 
 	it('installs the watcher despite an initial snapshot read error without repeating a loaded interval', async () => {

@@ -1,4 +1,4 @@
-import { memo, useEffect, useState, type FormEvent } from 'react';
+import { memo, useEffect, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, MessagesSquare, ShieldQuestion, X } from 'lucide-react';
 import type { Theme } from '../../types';
@@ -69,12 +69,14 @@ export const HarnessInteractionPrompt = memo(function HarnessInteractionPrompt({
 		setTouchedQuestions({});
 	}, [request?.requestId]);
 
+	const dialogRef = useRef<HTMLDivElement>(null);
 	const cancel = () => {
 		if (request)
 			void respond({ requestId: request.requestId, outcome: 'cancelled', reason: 'cancelled' });
 	};
 	useModalLayer(MODAL_PRIORITIES.PERMISSION_PROMPT, 'Harness permission request', cancel, {
 		enabled: !!request && !responding,
+		containerRef: dialogRef,
 	});
 
 	if (!request) return null;
@@ -120,6 +122,7 @@ export const HarnessInteractionPrompt = memo(function HarnessInteractionPrompt({
 			style={{ backgroundColor: 'rgba(0,0,0,0.45)' }}
 		>
 			<div
+				ref={dialogRef}
 				role="dialog"
 				aria-label={request.kind === 'permission' ? 'Permission request' : 'Agent question'}
 				className="w-[560px] max-w-[92vw] rounded-xl shadow-2xl border p-5"
@@ -294,7 +297,7 @@ export const HarnessInteractionPrompt = memo(function HarnessInteractionPrompt({
 											optionId: option.optionId,
 										})
 									}
-									className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-md cursor-pointer disabled:opacity-50"
+									className="min-w-0 max-w-full flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-md cursor-pointer disabled:opacity-50"
 									style={{
 										color: rejection ? theme.colors.error : theme.colors.accentForeground,
 										backgroundColor: rejection ? 'transparent' : theme.colors.accent,
@@ -302,7 +305,7 @@ export const HarnessInteractionPrompt = memo(function HarnessInteractionPrompt({
 									}}
 								>
 									{rejection ? <X className="w-3.5 h-3.5" /> : <Check className="w-3.5 h-3.5" />}
-									{option.label}
+									<span className="truncate">{option.label}</span>
 								</button>
 							);
 						})}

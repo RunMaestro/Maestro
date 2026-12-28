@@ -4,6 +4,11 @@ import type { Theme } from '../../../types';
 interface FileTreeTruncatedBannerProps {
 	theme: Theme;
 	previousCap?: number;
+	/**
+	 * Present when the scan stopped solely at the `.maestro` always-visible cap
+	 * rather than the user's configured `previousCap`.
+	 */
+	maestroTruncatedCap?: number;
 	onLoadMore: () => void;
 	onLoadAll: () => void;
 	isRefreshing: boolean;
@@ -20,9 +25,30 @@ interface FileTreeTruncatedBannerProps {
 	onCollapse: () => void;
 }
 
+/**
+ * Next finite cap for the "Load more" action, or `undefined` when no finite
+ * previous cap is known. Shared by the banner label and the panel click
+ * handler so the displayed number always matches the requested override.
+ */
+export function resolveNextTruncationCap(
+	previousCap: number | undefined,
+	maestroTruncatedCap: number | undefined
+): number | undefined {
+	const hasFinitePrevious = previousCap !== undefined && Number.isFinite(previousCap);
+	const hasFiniteMaestro =
+		maestroTruncatedCap !== undefined && Number.isFinite(maestroTruncatedCap);
+	if (hasFiniteMaestro) {
+		return hasFinitePrevious && previousCap > maestroTruncatedCap
+			? previousCap
+			: maestroTruncatedCap * 2;
+	}
+	return hasFinitePrevious ? previousCap * 2 : undefined;
+}
+
 export function FileTreeTruncatedBanner({
 	theme,
 	previousCap,
+	maestroTruncatedCap,
 	onLoadMore,
 	onLoadAll,
 	isRefreshing,
@@ -30,17 +56,25 @@ export function FileTreeTruncatedBanner({
 	onCollapse,
 }: FileTreeTruncatedBannerProps) {
 	const busy = isRefreshing || pendingLoad !== null;
-	const capLabel =
-		previousCap !== undefined && Number.isFinite(previousCap)
-			? previousCap.toLocaleString()
-			: 'the configured cap';
-	const nextCap =
-		previousCap !== undefined && Number.isFinite(previousCap)
-			? (previousCap * 2).toLocaleString()
-			: 'more';
+	const hasFinitePreviousCap = previousCap !== undefined && Number.isFinite(previousCap);
+	const hasFiniteMaestroCap =
+		maestroTruncatedCap !== undefined && Number.isFinite(maestroTruncatedCap);
+	const nextCapNumber = resolveNextTruncationCap(previousCap, maestroTruncatedCap);
+	const loadMoreLabel =
+		nextCapNumber !== undefined ? `Load more (${nextCapNumber.toLocaleString()})` : 'Load more';
+	const loadingMoreLabel =
+		nextCapNumber !== undefined
+			? `Loading ${nextCapNumber.toLocaleString()}...`
+			: 'Loading more...';
+	const detailText = hasFiniteMaestroCap
+		? `Scan stopped at ${maestroTruncatedCap.toLocaleString()} entries inside .maestro to protect memory.`
+		: hasFinitePreviousCap
+			? `Scan stopped at ${previousCap.toLocaleString()} entries to protect memory. Adjust the cap in Settings → Display → File Indexing.`
+			: 'Scan stopped at the configured cap to protect memory. Adjust the cap in Settings → Display → File Indexing.';
 
 	return (
 		<div
+			data-file-scan-warning
 			className="flex items-start gap-2 px-3 py-2 rounded border mb-2"
 			style={{
 				borderColor: theme.colors.warning,
@@ -53,12 +87,13 @@ export function FileTreeTruncatedBanner({
 				style={{ color: theme.colors.warning }}
 			/>
 			<div className="flex-1 min-w-0">
-				<div className="text-xs font-medium">Unable to load all files into the file panel.</div>
-				<div className="text-xs-plus opacity-70 mt-0.5">
-					Scan stopped at {capLabel} entries to protect memory. Adjust the cap in Settings → Display
-					→ File Indexing.
+				<div data-scan-title className="text-xs font-medium">
+					File scan limit reached
 				</div>
-				<div className="flex gap-2 mt-1.5">
+				<div data-scan-detail className="text-xs-plus opacity-70 mt-0.5">
+					{detailText}
+				</div>
+				<div data-scan-actions className="flex-wrap flex gap-2 mt-1.5">
 					<button
 						type="button"
 						onClick={onLoadMore}
@@ -67,11 +102,11 @@ export function FileTreeTruncatedBanner({
 						className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs-plus font-medium transition-colors disabled:opacity-50"
 						style={{
 							backgroundColor: theme.colors.accent,
-							color: theme.colors.bgMain,
+							color: theme.colors.accentForeground,
 						}}
 					>
 						{pendingLoad === 'more' && <Loader2 className="w-3 h-3 animate-spin" />}
-						{pendingLoad === 'more' ? `Loading ${nextCap}...` : `Load more (${nextCap})`}
+						{pendingLoad === 'more' ? loadingMoreLabel : loadMoreLabel}
 					</button>
 					<button
 						type="button"

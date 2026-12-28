@@ -34,6 +34,7 @@ In this example, when `build-agent` finishes, Cue sends the same prompt to three
 - All targets receive the same prompt with the same template variable values
 - Fan-out targets must be agent names visible in the Left Bar
 - Fan-out respects `max_concurrent` - if slots are full, excess runs are queued
+- One subscription can fan out to 25 agents at most. More than 5 targets is a risk: Cue asks you to approve it when you save (see [Cue Safety and Limits](./maestro-cue-safety))
 
 ## Fan-In
 
@@ -63,6 +64,7 @@ settings:
 - Cue tracks completions from each source agent independently
 - The subscription fires only when **all** listed sources have completed
 - If `timeout_on_fail` is `'continue'`, the subscription fires with partial data after the timeout
+- `fan_in_timeout_minutes` on the subscription sets this fan-in's wait on its own (1-10080 minutes; above 1440 shows a warning when you save), and `fan_in_timeout_on_fail` its `break` or `continue`
 - If `timeout_on_fail` is `'break'` (default), the subscription is marked as timed out and does not fire
 - Completion tracking resets after the subscription fires
 
@@ -270,6 +272,16 @@ For a shell step, use `action: command` with `command: { mode: shell, shell: 'np
 
 Template variables arrive in a shell command already quoted. Cue puts each value in an environment variable and writes a quoted reference to it where the placeholder was, so ordinary shell arguments and unquoted heredoc bodies read the value as literal data rather than shell syntax. This holds with or without your own quotes around the placeholder: `gh pr comment {{CUE_GH_NUMBER}} --body "Thanks for: {{CUE_GH_TITLE}}"` posts the title exactly as its author wrote it. The variables are named `MAESTRO_VAR_<NAME>`, so the command shown in the Process Monitor reads like `gh pr comment "${MAESTRO_VAR_CUE_GH_NUMBER}" ...`. The text you write yourself is not changed. `{{MAESTRO_CLI_PATH}}` is the one exception: it is inserted as the command it names, so `{{MAESTRO_CLI_PATH}} send ...` still runs maestro-cli.
 
+This is the default `shell_arg_mode: env-only`. Set `shell_arg_mode` on the subscription (or inside `command`) to change it:
+
+| Mode           | What it does                                                                                                                                                           |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `env-only`     | The default, described above                                                                                                                                           |
+| `posix-quoted` | Writes each value in POSIX single quotes. Refused on a local Windows shell, where single quotes do not protect the value                                               |
+| `raw-legacy`   | Writes each value straight into the command, as older versions did. It is a risk: it needs an approval (`cue.risk.shell-untrusted-payload`), or the run does not start |
+
+A shell command on an external trigger (`github.*`, `webhook.received`, `plugin.event`) is also a risk. Cue asks you to approve it when you save, and checks again before each run, so a `cue.yaml` edited outside Maestro does not skip the approval. See [Cue Safety and Limits](./maestro-cue-safety#what-cue-enforces-at-run-time).
+
 Do not interpolate untrusted variables into a script string evaluated by another interpreter or child shell (for example `sh -c 'echo {{CUE_GH_TITLE}}'` or `eval ...`). Keep the child script fixed and pass template variables as separate positional arguments instead: `sh -c 'printf "%s\n" "$1"' _ {{CUE_GH_TITLE}}`.
 
 Four cases are refused and do not run:
@@ -315,14 +327,26 @@ All prompts support `{{VARIABLE}}` syntax. Variables are replaced with event pay
 
 ### Agent Variables (`agent.completed`)
 
-| Variable                      | Description                                              |
-| ----------------------------- | -------------------------------------------------------- |
-| `{{CUE_SOURCE_SESSION}}`      | Source agent name(s)                                     |
-| `{{CUE_SOURCE_OUTPUT}}`       | Source agent output (truncated to 5K)                    |
-| `{{CUE_SOURCE_STATUS}}`       | Run status (`completed`, `failed`, `stopped`, `timeout`) |
-| `{{CUE_SOURCE_EXIT_CODE}}`    | Process exit code                                        |
-| `{{CUE_SOURCE_DURATION}}`     | Run duration in milliseconds                             |
-| `{{CUE_SOURCE_TRIGGERED_BY}}` | Subscription that triggered the source run               |
+| Variable                      | Description                                                          |
+| ----------------------------- | -------------------------------------------------------------------- |
+| `{{CUE_SOURCE_SESSION}}`      | Source agent name(s)                                                 |
+| `{{CUE_SOURCE_OUTPUT}}`       | Source agent output (truncated to 5K; `max_output_chars` changes it) |
+| `{{CUE_SOURCE_STATUS}}`       | Run status (`completed`, `failed`, `stopped`, `timeout`)             |
+| `{{CUE_SOURCE_EXIT_CODE}}`    | Process exit code                                                    |
+| `{{CUE_SOURCE_DURATION}}`     | Run duration in milliseconds                                         |
+| `{{CUE_SOURCE_TRIGGERED_BY}}` | Subscription that triggered the source run                           |
+
+### Auto Run Variables (`autorun.completed`)
+
+| Variable                          | Description                                                                               |
+| --------------------------------- | ----------------------------------------------------------------------------------------- |
+| `{{CUE_SOURCE_SESSION}}`          | Name of the agent that ran the Auto Run                                                   |
+| `{{CUE_SOURCE_AGENT_ID}}`         | Id of that agent                                                                          |
+| `{{CUE_AUTORUN_STATUS}}`          | How the run ended: `completed`, `stopped`, `failed`                                       |
+| `{{CUE_AUTORUN_COMPLETED_TASKS}}` | Tasks this run completed. For a goal run: its reported progress, 0 to 100                 |
+| `{{CUE_AUTORUN_TOTAL_TASKS}}`     | Tasks in the documents, counting those checked before the run. For a goal run: always 100 |
+| `{{CUE_AUTORUN_DOCS}}`            | Comma-separated document names (empty for a goal run)                                     |
+| `{{CUE_SOURCE_DURATION}}`         | Run duration in milliseconds                                                              |
 
 ### GitHub Variables (`github.pull_request`, `github.issue`)
 
@@ -358,11 +382,35 @@ settings:
   max_concurrent: 3 # Up to 3 runs at once
 ```
 
-**Range:** 1-10. **Default:** 1 (serial execution).
+**Range:** 1-16. **Default:** 1 (serial execution). When you save, a value above your [safety preset](./maestro-cue-safety#presets) shows a warning. On Balanced, 3 or 4 is a warning and 5 or more needs your approval.
 
 With `max_concurrent: 1` (default), events are processed one at a time in order. This is the safest setting - it prevents agents from receiving overlapping prompts.
 
 Increase `max_concurrent` when your subscriptions are independent and don't conflict with each other (e.g., reviewing different PRs, scanning different files).
+
+### max_concurrent_commands
+
+Gives `action: command` subscriptions their own concurrency lane.
+
+```yaml
+settings:
+  max_concurrent: 1 # One agent prompt at a time
+  max_concurrent_commands: 6 # Up to 6 shell / CLI commands at once
+```
+
+**Range:** 1-10. **Default:** unset (commands share the `max_concurrent` slots). `0` also means unset.
+
+By default a command run and an agent prompt run compete for the same slots, so a shell job scheduled for 08:20 waits behind a 25-minute prompt that started at 08:15. With `max_concurrent_commands` set:
+
+- Command runs are counted only against `max_concurrent_commands`.
+- Agent prompt runs (and `notify` actions) are counted only against `max_concurrent`.
+- A full lane never blocks the other lane. A queued command starts as soon as a command slot is free, even when prompts are queued ahead of it.
+- Turning the lane on starts queued commands right away.
+- Both lanes share one queue (`queue_size`), and a subscription still never overlaps itself.
+
+Use it when command subscriptions must start on time and are cheap or quick to hand off. Keep it unset when commands and prompts touch the same files and must not run together.
+
+You can also set it in **Settings > Plugins > Maestro Cue > Max concurrent commands**. Like the other global Cue settings there, a value you enter is written to every project's `cue.yaml`, and clearing the field turns the lane off everywhere.
 
 ### queue_size
 
@@ -373,7 +421,7 @@ settings:
   queue_size: 20 # Buffer up to 20 events
 ```
 
-**Range:** 0-10000. **Default:** 512 (generous buffer; absorbs bursty triggers without overflow toasts).
+**Range:** 0-5000. **Default:** 512 (generous buffer; absorbs bursty triggers without overflow toasts). A save with more than 5000 is refused, and a value above 1000 or `0` shows a warning.
 
 - Events beyond the queue limit are **dropped** (and surfaced as a "Cue queue overflow" toast). The first drop shows a toast immediately and opens a 5-second window for that subscription and drop outcome. Further drops in that window produce one summary when it closes. The summary shows a count when it represents multiple drops; a single further drop gets an ordinary single-drop toast. The next drop after the window closes starts another window and shows a toast immediately, so that toast and the previous summary can appear close together
 - Set to `0` to disable queuing - events that can't run immediately are discarded
@@ -389,10 +437,16 @@ settings:
   timeout_on_fail: continue # Let downstream subscriptions proceed anyway
 ```
 
+**Range:** 1-480 minutes. **Default:** 30. A save with more than 480 is refused, and a value above 120 shows a warning.
+
 **`timeout_on_fail` options:**
 
 - `break` (default) - Timed-out runs are marked as failed. Downstream `agent.completed` subscriptions see the failure.
 - `continue` - Timed-out runs are stopped, but downstream subscriptions still fire with whatever data is available. Useful for fan-in patterns where you'd rather proceed with partial results than block the entire pipeline.
+
+### Runaway limits
+
+Cue also limits failures in a row, runs per chain, chain depth, runs per hour, runs across all agents, and daily spend. See [What Cue enforces at run time](./maestro-cue-safety#what-cue-enforces-at-run-time).
 
 ## Sleep/Wake Reconciliation
 
@@ -412,4 +466,4 @@ Cue persists its state in a local SQLite database:
 - **GitHub seen tracking** - Remembers which PRs/issues have already triggered events (30-day retention)
 - **Heartbeat** - Tracks engine uptime for sleep/wake detection
 
-Events older than your retention window are automatically pruned at engine start to keep the database lean. The window is the `cueHistoryRetentionDays` setting, 14 days by default. Change it with the **Keep** dropdown in the Cue modal's Activity Log header.
+Events older than your retention window are automatically pruned at engine start to keep the database lean. The window is the `cueHistoryRetentionDays` setting, 14 days by default. Change it with the **Keep** dropdown in the Cue modal's Activity Log header. Pruning works in whole days and removes only the individual runs. The totals of each pruned day are kept, so the [Usage Dashboard](./usage-dashboard) still counts them.

@@ -20,13 +20,8 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { AGENT_MODE_LABELS, agentModeKind } from '../../utils/agentModeLabels';
 import { formatNumber } from '../../../shared/formatters';
 import { StatCardGrid, type StatCardDatum } from '../widgets';
-import {
-	isParentAgent,
-	BAR_CHART_GRID_CLASS,
-	BAR_CHART_GRID_STYLE,
-	BAR_CHART_ROW_STYLE,
-	getSeriesColor,
-} from './chartUtils';
+import { isParentAgent, getSeriesColor } from './chartUtils';
+import { ChartCard, HorizontalBarList, type HorizontalBarItem } from './primitives';
 
 interface SessionStatsProps {
 	/** Array of all sessions */
@@ -132,47 +127,35 @@ export const SessionStats = memo(function SessionStats({
 
 	// Busiest provider first. Each row is a PROVIDER, so it is labeled with the
 	// provider's name - never one agent's name, even when only one agent uses it.
-	const sortedProviders = useMemo(
+	const providerItems = useMemo<HorizontalBarItem[]>(
 		() =>
 			Object.entries(stats.byProvider)
 				.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-				.map(([provider, count], index) => ({
-					provider: provider as ToolType,
-					count,
-					color: getSeriesColor(index, theme, colorBlindMode),
-					displayName: getAgentDisplayName(provider),
-				})),
+				.map(([provider, count], index) => {
+					const displayName = getAgentDisplayName(provider);
+					return {
+						key: provider as ToolType,
+						label: displayName,
+						value: count,
+						color: getSeriesColor(index, theme, colorBlindMode),
+						showSwatch: true,
+						valueLabel: formatNumber(count),
+						rowTitle: `${displayName}: ${count} ${count === 1 ? 'agent' : 'agents'}`,
+					};
+				}),
 		[stats.byProvider, theme, colorBlindMode]
 	);
 
-	if (agentSessions.length === 0) {
-		return (
-			<div className="p-4 rounded-lg" style={{ backgroundColor: theme.colors.bgMain }}>
-				<h3
-					className="text-sm font-medium mb-4"
-					style={{ color: theme.colors.textMain, animation: 'card-enter 0.4s ease both' }}
-				>
-					Agent Statistics
-				</h3>
-				<div
-					className="flex items-center justify-center h-24"
-					style={{ color: theme.colors.textDim }}
-				>
-					<span className="text-sm">No agents registered</span>
-				</div>
-			</div>
-		);
-	}
-
 	return (
-		<div className="p-4 rounded-lg" style={{ backgroundColor: theme.colors.bgMain }}>
-			<h3
-				className="text-sm font-medium mb-4"
-				style={{ color: theme.colors.textMain, animation: 'card-enter 0.4s ease both' }}
-			>
-				Agent Statistics
-			</h3>
-
+		<ChartCard
+			theme={theme}
+			title="Agent Statistics"
+			headingStyle={{ animation: 'card-enter 0.4s ease both' }}
+			headerClassName="flex flex-wrap items-center justify-between gap-2 mb-4"
+			empty={agentSessions.length === 0}
+			emptyMessage="No agents registered"
+			emptyHeight={96}
+		>
 			<div className="mb-6" data-testid="session-stats-cards">
 				<StatCardGrid theme={theme} cards={cards} minColumnWidth={180} />
 			</div>
@@ -184,54 +167,21 @@ export const SessionStats = memo(function SessionStats({
 				>
 					Agents by Provider
 				</h4>
-				<div className={BAR_CHART_GRID_CLASS} style={BAR_CHART_GRID_STYLE}>
-					{sortedProviders.map((row) => {
-						const percentage = stats.total > 0 ? (row.count / stats.total) * 100 : 0;
-						return (
-							<div
-								key={row.provider}
-								style={BAR_CHART_ROW_STYLE}
-								title={`${row.displayName}: ${row.count} ${row.count === 1 ? 'agent' : 'agents'}`}
-							>
-								<div
-									className="text-sm min-w-0 flex items-center gap-2"
-									style={{ color: theme.colors.textDim }}
-									data-testid="bar-chart-label"
-								>
-									<div
-										className="w-2.5 h-2.5 rounded-sm flex-shrink-0"
-										style={{ backgroundColor: row.color }}
-									/>
-									<span className="truncate">{row.displayName}</span>
-								</div>
-
-								<div
-									className="h-6 rounded overflow-hidden"
-									style={{ backgroundColor: `${theme.colors.border}30` }}
-								>
-									<div
-										className="h-full rounded"
-										style={{
-											width: `${Math.max(percentage, 2)}%`,
-											backgroundColor: row.color,
-											opacity: 0.85,
-											transition: 'width 0.5s cubic-bezier(0.4, 0, 0.2, 1)',
-										}}
-									/>
-								</div>
-
-								<div
-									className="w-12 text-xs text-right tabular-nums"
-									style={{ color: theme.colors.textDim }}
-								>
-									{formatNumber(row.count)}
-								</div>
-							</div>
-						);
-					})}
-				</div>
+				<HorizontalBarList
+					items={providerItems}
+					theme={theme}
+					maxValue={Math.max(stats.total, 1)}
+					minBarWidthPct={2}
+					barHeight={24}
+					barOpacity={0.85}
+					trackColor={`${theme.colors.border}30`}
+					labelClassName="text-sm min-w-0"
+					labelTestId="bar-chart-label"
+					valueClassName="w-12 text-xs text-right tabular-nums"
+					valueStyle={{ color: theme.colors.textDim }}
+				/>
 			</div>
-		</div>
+		</ChartCard>
 	);
 });
 

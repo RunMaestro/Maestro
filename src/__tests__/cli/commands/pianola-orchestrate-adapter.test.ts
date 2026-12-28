@@ -24,6 +24,8 @@ vi.mock('../../../cli/services/storage', () => ({
 	readGroups: () => [],
 }));
 vi.mock('../../../cli/services/pianola-store', () => ({
+	readPianolaSupervisorTargets: () => [],
+	readPianolaDecisions: () => [],
 	getPianolaPlan: mocks.readPlan,
 	upsertPianolaPlan: mocks.savePlan,
 	readPianolaPlans: () => [],

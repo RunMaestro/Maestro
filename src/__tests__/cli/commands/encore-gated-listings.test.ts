@@ -5,7 +5,8 @@
  * `prompts get`, the same as the app's own pickers.
  */
 
-import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 
 vi.mock('../../../cli/services/storage', () => ({ readSettingValue: vi.fn() }));
 vi.mock('../../../cli/services/maestro-client', () => ({ withMaestroClient: vi.fn() }));
@@ -22,20 +23,11 @@ import { ENCORE_FEATURE_DEFAULTS } from '../../../shared/encoreFeatureDefaults';
 const allFlags = (value: boolean) =>
 	Object.fromEntries(Object.keys(ENCORE_FEATURE_DEFAULTS).map((key) => [key, value]));
 
-let logSpy: MockInstance;
-
 function lastJson(): unknown {
-	return JSON.parse(String(logSpy.mock.calls[logSpy.mock.calls.length - 1][0]));
+	return JSON.parse(String(spies.consoleSpy.mock.calls[spies.consoleSpy.mock.calls.length - 1][0]));
 }
 
-beforeEach(() => {
-	vi.clearAllMocks();
-	logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-	vi.spyOn(console, 'error').mockImplementation(() => {});
-	vi.spyOn(process, 'exit').mockImplementation(() => {
-		throw new Error('__exit__');
-	});
-});
+const spies = useCliProcessSpies({ exitBehavior: '__exit__' });
 
 afterEach(() => vi.restoreAllMocks());
 

@@ -20,76 +20,84 @@ import {
 } from '../ssh-reachability';
 import type { SafeSendFn } from '../utils/safe-send';
 import { PeerMirrorService, type PeerMirrorServiceDeps } from './peer-mirror-service';
-import type { AutoFederationCoordinator } from './auto-federation';
-import {
-	emptyAutoFederationSnapshot,
-	type AutoFederationSnapshot,
-} from '../../shared/federationAuto';
 import { followHostingSetting, type HostingSetting } from './hosting-gate';
+import {
+	autoFederationSnapshot,
+	emitMirrorPush,
+	FEDERATION_AUTO_CHANNEL,
+	getAutoFederation,
+	getPeerMirrorService,
+	onMirrorPush,
+	runAutoFederationNow,
+	setAutoFederation,
+	setPeerMirrorService,
+} from './auto-state';
 
 export { PeerMirrorService } from './peer-mirror-service';
+export {
+	createFederationStationsStore,
+	getFederationStationsStore,
+	setFederationStationsStoreForTests,
+	type FederationStationsStore,
+	type FederationStationsStoreOptions,
+	type LinkedStationRecord,
+	type LinkedStationsListener,
+} from './stations-store';
+export {
+	createPairedStationId,
+	createPairedStationsStore,
+	getPairedStationsStore,
+	isPairedStationId,
+	PAIRED_STATION_ID_PREFIX,
+	setPairedStationsStoreForTests,
+	type PairedStationConfig,
+	type PairedStationsStore,
+	type PairedStationsStoreOptions,
+	type PairedStationTransport,
+	type PairedStationTransportKind,
+} from './paired-stations-store';
+export {
+	acquirePairedTransportLease,
+	CLOUDFLARE_TUNNEL_CHANGED_MESSAGE,
+	formatPairedConnectError,
+	type PairedTransportDeps,
+} from './paired-transport';
+export {
+	autoFederationSnapshot,
+	FEDERATION_AUTO_CHANNEL,
+	getAutoFederation,
+	getPeerMirrorService,
+	onMirrorPush,
+	runAutoFederationNow,
+	setAutoFederation,
+};
 
 /** One change to a mirrored peer, pushed to every window: a `MirrorPush`. */
 export const FEDERATION_EVENT_CHANNEL = 'federation:event';
 /** The service stopped: every window drops what it mirrors. */
 export const FEDERATION_RESET_CHANNEL = 'federation:reset';
 
-let service: PeerMirrorService | null = null;
-let autoFederation: AutoFederationCoordinator | null = null;
-const pushListeners = new Set<(payload: MirrorPush) => void>();
-
-/** Follow every change the mirror pushes to the windows (the auto-federation coordinator does). */
-export function onMirrorPush(listener: (payload: MirrorPush) => void): () => void {
-	pushListeners.add(listener);
-	return () => pushListeners.delete(listener);
-}
-
-/** The automatic Federation coordinator, once the IPC handlers built it. */
-export function getAutoFederation(): AutoFederationCoordinator | null {
-	return autoFederation;
-}
-
-export function setAutoFederation(next: AutoFederationCoordinator | null): void {
-	autoFederation = next;
-}
-
 // The come-home job's holder lives beside the job, so the spawn refusal can read it without this
 // module's imports.
 export { getComeHomeRunner, setComeHomeRunner } from './come-home';
-
-/**
- * What automatic Federation reports: the coordinator's snapshot, or, while it does not run (hosted
- * agents off), the idle one: nothing seen and no automatic moves in effect. The IPC and the CLI
- * bridge both answer this.
- */
-export function autoFederationSnapshot(): AutoFederationSnapshot {
-	return autoFederation?.snapshot() ?? emptyAutoFederationSnapshot(false);
-}
-
-/** Run Now: a pass while the coordinator runs; while it does not, the idle snapshot (nothing dials). */
-export function runAutoFederationNow(): Promise<AutoFederationSnapshot> {
-	return autoFederation
-		? autoFederation.runNow()
-		: Promise.resolve(emptyAutoFederationSnapshot(false));
-}
-
-/** Pushes the automatic Federation snapshot to every window. */
-export const FEDERATION_AUTO_CHANNEL = 'federation:auto';
-
-/** The running service, or null before boot started it and after quit stopped it. */
-export function getPeerMirrorService(): PeerMirrorService | null {
-	return service;
-}
 
 export interface FederationRuntimeDeps {
 	/** The stored SSH remotes. */
 	readRemotes(): SshRemoteConfig[];
 	/** Call `onChange` when the stored SSH remotes change. Returns the unsubscribe. */
 	watchRemotes(onChange: () => void): () => void;
+	/** Optional stored paired (zero-SSH) Federation stations. */
+	readPairedStations?: PeerMirrorServiceDeps['readPairedStations'];
+	/** Optional watcher for paired Federation station changes. */
+	watchPairedStations?: PeerMirrorServiceDeps['watchPairedStations'];
+	/** Optional transport lease factory for paired Federation stations. */
+	acquirePairedTransport?: PeerMirrorServiceDeps['acquirePairedTransport'];
 	/** The all-windows push. */
 	safeSend: SafeSendFn;
 	/** Whether an agent on this machine is hosted on `peerId` (`PeerMirrorServiceDeps.hostsAgents`). */
-	hostsAgents?(peerId: string): boolean;
+	hostsAgents?: PeerMirrorServiceDeps['hostsAgents'];
+	/** Settings -> Environment on this machine (`PeerMirrorServiceDeps.readShellEnvVars`). */
+	readShellEnvVars?: PeerMirrorServiceDeps['readShellEnvVars'];
 	/** Test seam: build the service from these deps instead of the real forward and client. */
 	overrides?: Partial<PeerMirrorServiceDeps>;
 }
@@ -99,15 +107,19 @@ export function buildPeerMirrorServiceDeps(deps: FederationRuntimeDeps): PeerMir
 	return {
 		readRemotes: deps.readRemotes,
 		watchRemotes: deps.watchRemotes,
+		...(deps.readPairedStations ? { readPairedStations: deps.readPairedStations } : {}),
+		...(deps.watchPairedStations ? { watchPairedStations: deps.watchPairedStations } : {}),
+		...(deps.acquirePairedTransport ? { acquirePairedTransport: deps.acquirePairedTransport } : {}),
 		acquireForward: (remote) => getSshForwardManager().acquire(remote),
 		createClient: (endpoint) => createWsMaestroClient({ endpoint }),
 		push: (payload: MirrorPush) => {
 			deps.safeSend(FEDERATION_EVENT_CHANNEL, payload);
-			for (const listener of pushListeners) listener(payload);
+			emitMirrorPush(payload);
 		},
 		reset: () => deps.safeSend(FEDERATION_RESET_CHANNEL),
 		onError: (error, operation) => void captureException(error, { operation }),
 		...(deps.hostsAgents ? { hostsAgents: deps.hostsAgents } : {}),
+		...(deps.readShellEnvVars ? { readShellEnvVars: deps.readShellEnvVars } : {}),
 		...deps.overrides,
 	};
 }
@@ -129,23 +141,25 @@ export function createFederationRuntime(deps: FederationRuntimeDeps): Federation
 	 */
 	let stopping: Promise<void> | null = null;
 	const launch = (): void => {
-		if (!wanted || service || stopping) return;
-		service = new PeerMirrorService(buildPeerMirrorServiceDeps(deps));
-		service.start();
+		if (!wanted || getPeerMirrorService() || stopping) return;
+		const next = new PeerMirrorService(buildPeerMirrorServiceDeps(deps));
+		setPeerMirrorService(next);
+		next.start();
 	};
 	return {
 		start: () => {
 			wanted = true;
-			if (service) {
-				service.reconcile();
+			const current = getPeerMirrorService();
+			if (current) {
+				current.reconcile();
 				return;
 			}
 			launch();
 		},
 		stop: () => {
 			wanted = false;
-			const running = service;
-			service = null;
+			const running = getPeerMirrorService();
+			setPeerMirrorService(null);
 			if (!running) return;
 			// The mirror reports no host from here on: an outage it raised must not outlive it.
 			forgetAllHostConnections();
@@ -168,7 +182,7 @@ export function createFederationRuntime(deps: FederationRuntimeDeps): Federation
  */
 export function noteHostedAgentsChanged(): void {
 	noteHostOutagesChanged();
-	service?.noteHostedAgentsChanged();
+	getPeerMirrorService()?.noteHostedAgentsChanged();
 }
 
 /**
@@ -183,5 +197,5 @@ export function startFederationWhileHosting(
 
 /** Test seam. */
 export function setPeerMirrorServiceForTests(next: PeerMirrorService | null): void {
-	service = next;
+	setPeerMirrorService(next);
 }

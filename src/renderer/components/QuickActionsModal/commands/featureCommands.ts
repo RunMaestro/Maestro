@@ -4,6 +4,10 @@ import { editClipboardImage } from '../../ImageAnnotator/editClipboardImage';
 import { requestEditLastQueuedMessage } from '../../../services/editQueuedMessage';
 import { requestSteerSend } from '../../../services/chatSteering';
 import { useGroupChatStore } from '../../../stores/groupChatStore';
+import { openConfirmModal, useModalStore } from '../../../stores/modalStore';
+import { notifyToast } from '../../../stores/notificationStore';
+import { isWebDesktop } from '../../../utils/runtimeContext';
+import { getProviderProfileConfig } from '../../../../shared/providerProfiles';
 
 interface BuildFeatureCommandsArgs {
 	activeSession: Session | undefined;
@@ -43,6 +47,8 @@ interface BuildFeatureCommandsArgs {
 	onOpenPianola?: () => void;
 	/** Present only when Computer History can be opened here (Encore on, desktop). */
 	onOpenComputerHistory?: () => void;
+	/** Present only when the Dataview Encore Feature is on. */
+	onOpenTaskBrowser?: () => void;
 	onConfigureCue?: (session: Session) => void;
 	onOpenLastDocumentGraph?: () => void;
 	onOpenCurrentFileInGraph?: () => void;
@@ -59,13 +65,16 @@ interface BuildFeatureCommandsArgs {
 		usageDashboard?: QuickAction['shortcut'];
 		agentSessions?: QuickAction['shortcut'];
 		openMemoryViewer?: QuickAction['shortcut'];
+		switchAccount?: QuickAction['shortcut'];
 		executionQueue?: QuickAction['shortcut'];
+		sendAllDrafts?: QuickAction['shortcut'];
 		editLastQueuedMessage?: QuickAction['shortcut'];
 		steerSend?: QuickAction['shortcut'];
 		openSymphony?: QuickAction['shortcut'];
 		directorNotes?: QuickAction['shortcut'];
 		openCue?: QuickAction['shortcut'];
 		computerHistory?: QuickAction['shortcut'];
+		taskBrowser?: QuickAction['shortcut'];
 		fuzzyFileSearch?: QuickAction['shortcut'];
 		editClipboardImage?: QuickAction['shortcut'];
 	};
@@ -108,6 +117,7 @@ export function buildFeatureCommands({
 	onOpenMaestroCue,
 	onOpenPianola,
 	onOpenComputerHistory,
+	onOpenTaskBrowser,
 	onConfigureCue,
 	onOpenLastDocumentGraph,
 	onOpenCurrentFileInGraph,
@@ -204,6 +214,19 @@ export function buildFeatureCommands({
 			},
 		});
 	}
+
+	// Listed even with no drafts, for the reason the queue editor below gives: a
+	// command hunted for by name has to be findable. The review says when it is empty.
+	commands.push({
+		id: 'sendAllDrafts',
+		label: 'Review All Draft Messages',
+		shortcut: shortcuts.sendAllDrafts,
+		subtext: 'Review, edit, send or delete unsent drafts across agents',
+		action: () => {
+			setQuickActionOpen(false);
+			useModalStore.getState().openModal('draftMessages');
+		},
+	});
 
 	if (activeGroupChatId) {
 		// The room's own queue, drawn above its composer. Same two entries and the same
@@ -317,6 +340,19 @@ export function buildFeatureCommands({
 		});
 	}
 
+	if (activeSession && getProviderProfileConfig(activeSession.toolType)) {
+		commands.push({
+			id: 'switchAccount',
+			label: 'Switch Provider Account',
+			subtext: `Move ${activeSession.name} onto another signed-in account`,
+			shortcut: shortcuts.switchAccount,
+			action: () => {
+				setQuickActionOpen(false);
+				useModalStore.getState().openModal('accountSwitcher', { sessionId: activeSession.id });
+			},
+		});
+	}
+
 	if (activeTabType === 'ai' && canSummarizeActiveTab && onSummarizeAndContinue) {
 		commands.push({
 			id: 'summarizeAndContinue',
@@ -412,6 +448,49 @@ export function buildFeatureCommands({
 				setQuickActionOpen(false);
 			},
 		});
+		commands.push({
+			id: 'maestro-cue-safety',
+			label: 'Maestro Cue: Safety & Active Overrides',
+			subtext: 'Inspect boundary presets, active overrides, and pending escalations',
+			action: () => {
+				useModalStore.getState().openModal('cueModal', { initialTab: 'safety' });
+				setQuickActionOpen(false);
+			},
+		});
+		if (!isWebDesktop()) {
+			commands.push({
+				id: 'maestro-cue-revert-overrides',
+				label: 'Maestro Cue: Revert All Safety Overrides',
+				subtext: 'Revoke all active policy waivers and return Cue to safe defaults',
+				action: () => {
+					setQuickActionOpen(false);
+					openConfirmModal(
+						'Revoke all active Maestro Cue policy waivers and revert to safe defaults?',
+						async () => {
+							try {
+								const revoked = await window.maestro.cuePolicy.revokeAllWaivers({
+									reason: 'Reverted all overrides from command palette',
+								});
+								notifyToast({
+									color: 'green',
+									title: 'Cue safety overrides reverted',
+									message:
+										revoked.length > 0
+											? `Revoked ${revoked.length} active ${revoked.length === 1 ? 'waiver' : 'waivers'}.`
+											: 'No active waivers to revoke.',
+								});
+							} catch (err) {
+								notifyToast({
+									color: 'red',
+									title: 'Failed to revert Cue overrides',
+									message: err instanceof Error ? err.message : 'Could not revoke waivers.',
+								});
+							}
+						}
+					);
+				},
+			});
+		}
 	}
 
 	if (setAgentRunDashboardOpen) {
@@ -430,7 +509,7 @@ export function buildFeatureCommands({
 		commands.push({
 			id: 'pianola',
 			label: 'Pianola',
-			subtext: 'Autonomous manager: rules and decision log',
+			subtext: 'What needs you, watched agents, rules, history and memory',
 			action: () => {
 				onOpenPianola();
 				setQuickActionOpen(false);
@@ -446,6 +525,19 @@ export function buildFeatureCommands({
 			subtext: 'Browse and search what you saw and typed across apps',
 			action: () => {
 				onOpenComputerHistory();
+				setQuickActionOpen(false);
+			},
+		});
+	}
+
+	if (onOpenTaskBrowser) {
+		commands.push({
+			id: 'task-browser',
+			label: 'Tasks',
+			shortcut: shortcuts.taskBrowser,
+			subtext: "Browse and filter the tasks in this agent's vault",
+			action: () => {
+				onOpenTaskBrowser();
 				setQuickActionOpen(false);
 			},
 		});

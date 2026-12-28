@@ -26,17 +26,11 @@ import * as path from 'path';
 
 import type { GroupChatMessage } from '../../group-chat-types';
 import { planGroupChatStart, withParticipantMentions } from '../../groupChatRemote';
+import { errorText } from '../../serializeError';
 import type { AgentRepository } from '../agents/repository';
 import { listAutoRunDocuments, resolveAutoRunFolder } from '../autorun/documents';
 import type { EventBus } from '../client/event-bus';
-import type {
-	AutoRunApi,
-	ClientError,
-	ClientErrorCode,
-	ClientMethod,
-	ClientResult,
-	GroupChatsApi,
-} from '../client/types';
+import type { AutoRunApi, ClientMethod, ClientResult, GroupChatsApi } from '../client/types';
 import {
 	mergeGroupChatLines,
 	parseGroupChatLine,
@@ -49,6 +43,7 @@ import {
 import { createGroupChatOperations } from '../groupchat/chat-ops';
 import { runGroupChatWorkflowAction } from '../groupchat/workflow/actions';
 import { groupChatAutoRunSummary } from '../groupchat/autorun-summary';
+import { fail, ok } from './result';
 import { appendToLog, readLog } from '../groupchat/log';
 import {
 	GROUP_CHAT_STEER_BLOCKED_DETAILS,
@@ -111,20 +106,6 @@ export interface RuntimeGroupChats {
 	/** The chat store, for the consult path's and a test's reads. */
 	readonly store: GroupChatStore;
 }
-
-const ok = <T>(value: T): ClientResult<T> => ({ ok: true, value });
-
-function fail<T = never>(
-	method: ClientMethod,
-	code: ClientErrorCode,
-	message: string
-): ClientResult<T> {
-	const error: ClientError = { code, message, method };
-	return { ok: false, error };
-}
-
-const errorText = (error: unknown): string =>
-	error instanceof Error ? error.message : String(error);
 
 /** The text a store throws for a chat that is gone. */
 const isMissingChat = (error: unknown): boolean => /Group chat not found/i.test(errorText(error));
@@ -678,7 +659,7 @@ export function createRuntimeGroupChats(options: RuntimeGroupChatsOptions): Runt
 			}
 		},
 
-		workflow: async (chatId, action) => {
+		workflow: async (chatId, action, edit) => {
 			const method: ClientMethod = 'groupChats.workflow';
 			if (!(await store.loadGroupChat(chatId).catch(() => null))) {
 				return fail(method, 'not-found', `No group chat ${chatId}.`);
@@ -688,6 +669,8 @@ export function createRuntimeGroupChats(options: RuntimeGroupChatsOptions): Runt
 					{
 						getRun: (id) => engine.getWorkflowRun(id),
 						cancel: (id) => engine.cancelWorkflow(id),
+						dismiss: (id) => engine.dismissWorkflow(id),
+						editStage: (id, change) => engine.editWorkflowStage(id, change),
 						// The approval is a message like any other: refused while the chat works.
 						sendApproval: async (id, message) => {
 							const sent = await api.send(id, message);
@@ -695,7 +678,8 @@ export function createRuntimeGroupChats(options: RuntimeGroupChatsOptions): Runt
 						},
 					},
 					chatId,
-					action
+					action,
+					edit
 				);
 				return result.ok ? ok(result.run) : fail(method, 'rejected', result.error);
 			} catch (error) {

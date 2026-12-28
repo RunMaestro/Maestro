@@ -7,6 +7,7 @@ import { loadLanguageExtension, hasLanguageSupport } from './languageLoader';
 import { findAllInDoc } from './searchEngine';
 import { softWrapLongLines, mapToWrappedOffset, SOFT_WRAP_MAX_LINE_LENGTH } from './softWrap';
 import { nthLineStartOffset } from '../lineSync';
+import { editorScrollFractions } from '../../../utils/searchScrollMarkers';
 import type { GiantPreviewHandle, GiantPreviewProps } from './types';
 
 /**
@@ -174,6 +175,15 @@ export const GiantPreview = forwardRef<GiantPreviewHandle, GiantPreviewProps>(fu
 					selection: EditorSelection.single(from, to),
 					effects: EditorView.scrollIntoView(from, { y: 'center' }),
 				});
+			},
+			getScrollElement: () => viewRef.current?.scrollDOM ?? null,
+			hitScrollFractions: (hits) => {
+				const view = viewRef.current;
+				if (!view) return [];
+				return editorScrollFractions(
+					view,
+					hits.map((hit) => mapToWrappedOffset(wrap.insertionsAt, hit.sourceOffset))
+				);
 			},
 			getTopLine: () => {
 				const view = viewRef.current;

@@ -1,7 +1,7 @@
 /**
  * GhostIconButton - Icon-only button with hover background
  *
- * Encapsulates the common "p-X rounded hover:bg-white/10 transition-colors" pattern
+ * Encapsulates the common "p-X rounded hover:bg-[var(--bg-hover-wash)] transition-colors" pattern
  * used throughout the app for toolbar-style icon buttons.
  *
  * The button is a centering flex container, and must stay one. Without it the
@@ -30,6 +30,7 @@ import React, { forwardRef } from 'react';
 import type { CSSProperties, ReactNode, MouseEvent } from 'react';
 
 export interface GhostIconButtonProps {
+	id?: string;
 	/** Icon (or any) content inside the button */
 	children: ReactNode;
 	/** Click handler */
@@ -38,6 +39,8 @@ export interface GhostIconButtonProps {
 	title?: string;
 	/** Accessible label (recommended for icon-only buttons) */
 	ariaLabel?: string;
+	/** `id` of an element that describes the button (e.g. its help tooltip) */
+	ariaDescribedBy?: string;
 	/**
 	 * Mark the button as a two-state toggle and say which state it is in.
 	 * Renders `aria-pressed`, so a screen reader announces "pressed"/"not
@@ -80,10 +83,12 @@ export interface GhostIconButtonProps {
 export const GhostIconButton = forwardRef<HTMLButtonElement, GhostIconButtonProps>(
 	function GhostIconButton(
 		{
+			id,
 			children,
 			onClick,
 			title,
 			ariaLabel,
+			ariaDescribedBy,
 			pressed,
 			padding = 'p-1',
 			color,
@@ -108,6 +113,7 @@ export const GhostIconButton = forwardRef<HTMLButtonElement, GhostIconButtonProp
 
 		return (
 			<button
+				id={id}
 				ref={ref}
 				type={type}
 				onClick={handleClick}
@@ -115,11 +121,12 @@ export const GhostIconButton = forwardRef<HTMLButtonElement, GhostIconButtonProp
 				onKeyDown={onKeyDown}
 				disabled={disabled}
 				title={title}
-				aria-label={ariaLabel}
+				aria-label={ariaLabel ?? title}
+				aria-describedby={ariaDescribedBy}
 				aria-pressed={pressed}
 				tabIndex={tabIndex}
 				data-testid={testId}
-				className={`inline-flex items-center justify-center ${padding} rounded hover:bg-white/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${className}`.trim()}
+				className={`inline-flex items-center justify-center ${padding} rounded hover:bg-[var(--bg-hover-wash)] transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${className}`.trim()}
 				style={{ color, ...style }}
 			>
 				{children}

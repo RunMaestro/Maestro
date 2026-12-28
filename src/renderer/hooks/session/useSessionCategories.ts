@@ -11,6 +11,7 @@ import type { Session, Group } from '../../types';
 import { useSessionStore } from '../../stores/sessionStore';
 import { sidebarSessionEquality } from '../../stores/sessionEquality';
 import { compareNamesIgnoringEmojis as compareSessionNames } from '../../../shared/emojiUtils';
+import { stationRemoteOfGroup, useStationSidebar } from '../federation/useStationSidebar';
 
 export interface SessionCategories {
 	worktreeChildrenByParentId: Map<string, Session[]>;
@@ -34,6 +35,7 @@ export interface SessionCategories {
 	 * what the "Show Hidden" button is offering.
 	 */
 	hiddenGroupIds: ReadonlySet<string>;
+	stationsByGroupId: ReturnType<typeof useStationSidebar>['stationsByGroupId'];
 }
 
 export function useSessionCategories(
@@ -52,7 +54,8 @@ export function useSessionCategories(
 	// Comma-joined signature of agents with an active Agent Resilience outage.
 	// Stuck agents are treated as "needs attention" and surface in the unread
 	// filter alongside genuinely unread ones (see stuckOutageSessionIds below).
-	stuckOutageSignature = ''
+	stuckOutageSignature = '',
+	isSecondaryWindow = false
 ): SessionCategories {
 	// PERF: Match SessionList's sidebar-only equality so categorization doesn't
 	// recompute on every streaming flush - only when a sidebar-relevant field
@@ -62,11 +65,16 @@ export function useSessionCategories(
 		(s) => s.sessions,
 		sidebarSessionEquality
 	);
-	const sessions = useMemo(
+	const scopedSessions = useMemo(
 		() => (scopeSessions ? scopeSessions(allSessions) : allSessions),
 		[allSessions, scopeSessions]
 	);
-	const groups = useSessionStore((s) => s.groups);
+	const storedGroups = useSessionStore((s) => s.groups);
+	const { sessions, groups, stationsByGroupId } = useStationSidebar(
+		scopedSessions,
+		storedGroups,
+		isSecondaryWindow
+	);
 	const headlessCounts = useHeadlessActivityStore((s) => s.counts);
 
 	// PR-A 1.3: collapse what used to be four chained `useMemo`s
@@ -233,7 +241,7 @@ export function useSessionCategories(
 		const groupedMap = new Map<string, Session[]>();
 
 		for (const s of filtered) {
-			if (s.bookmarked) {
+			if (s.bookmarked && !stationRemoteOfGroup(s.groupId)) {
 				bookmarked.push(s);
 			}
 			if (s.groupId && groupIds.has(s.groupId)) {
@@ -308,5 +316,6 @@ export function useSessionCategories(
 		sortedFilteredSessions: sessionCategories.sortedFiltered,
 		sortedGroups,
 		hiddenGroupIds,
+		stationsByGroupId,
 	};
 }

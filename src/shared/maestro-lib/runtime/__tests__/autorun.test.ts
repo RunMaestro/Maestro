@@ -582,6 +582,22 @@ describe('runtime Auto Run', () => {
 			expect(runLaunches[0].prompt).toContain('CUSTOM RUN PROMPT: tick exactly one box.');
 		});
 
+		it('works a whole document per turn when the launch says per-document, as the panel runs it', async () => {
+			const file = doc('tasks', tasks(1));
+			script = [{ text: 'Done with this document. Details.', tick: file }];
+			const runtime = await start();
+			const run = watchRun(runtime);
+
+			value(
+				await runtime.autoRun.launch('a1', { documents: [{ file }], taskSelectionMode: 'document' })
+			);
+			await run.ended();
+
+			expect(runLaunches).toHaveLength(1);
+			expect(runLaunches[0].prompt).toContain('Process ALL unchecked tasks');
+			expect(runLaunches[0].prompt).not.toContain('Process the FIRST unchecked task');
+		});
+
 		it('skips the documents’ model hints when the launch says to', async () => {
 			const hinted = '<!-- MAESTRO:MODEL tier="high" effort="high" -->\n- [ ] task 1';
 			const argsOf = async (name: string, ignoreModelHints: boolean): Promise<string[]> => {

@@ -133,30 +133,22 @@ export function composeCurrentTurn(read: CurrentTurnRead, base?: CurrentTurnRead
 	return { ...read, mode: 'full', messages };
 }
 
-/** Preserve structured native evidence in the classifier input, including tool payloads. */
+/** Preserve structured native evidence beside the text, including tool payloads. */
 export function currentTurnMessages(read: CurrentTurnRead): PianolaMessage[] {
-	return read.messages.map((row) => ({
-		id: row.id,
-		source: row.source,
+	return read.messages.map(({ id, text, source, timestamp, ...structured }) => ({
+		id,
+		source,
 		role:
-			row.source === 'ai' || row.source === 'stdout'
+			source === 'ai' || source === 'stdout'
 				? 'assistant'
-				: row.source === 'stderr'
+				: source === 'stderr'
 					? 'error'
-					: ['user', 'system', 'tool', 'thinking', 'error'].includes(row.source)
-						? (row.source as PianolaMessage['role'])
+					: ['user', 'system', 'tool', 'thinking', 'error'].includes(source)
+						? (source as PianolaMessage['role'])
 						: 'unknown',
-		content:
-			row.text +
-			'\n' +
-			canonicalJson(
-				Object.fromEntries(
-					Object.entries(row).filter(
-						([key]) => !['id', 'text', 'source', 'timestamp'].includes(key)
-					)
-				)
-			),
-		timestamp: new Date(row.timestamp).toISOString(),
+		content: text,
+		structured: canonicalJson(structured),
+		timestamp: new Date(timestamp).toISOString(),
 	}));
 }
 

@@ -12,6 +12,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import { installCliProcessSpies } from '../helpers/cliCommandHarness';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -70,6 +71,8 @@ const TZ_SUFFIX_REGEX = /[+-]\d{2}:?\d{2}$|Z$/;
 
 describe('cue schedule (create)', () => {
 	let projectRoot = '';
+	let userDataDir = '';
+	let prevUserData: string | undefined;
 	let consoleSpy: MockInstance;
 	let consoleErrorSpy: MockInstance;
 	let processExitSpy: MockInstance;
@@ -77,15 +80,28 @@ describe('cue schedule (create)', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-schedule-create-'));
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+		userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-schedule-userdata-'));
+		prevUserData = process.env.MAESTRO_USER_DATA;
+		process.env.MAESTRO_USER_DATA = userDataDir;
+		({
+			consoleSpy: consoleSpy,
+			consoleErrorSpy: consoleErrorSpy,
+			processExitSpy: processExitSpy,
+		} = installCliProcessSpies({ exitBehavior: 'noop' }));
 	});
 
 	afterEach(() => {
 		vi.restoreAllMocks();
+		if (prevUserData === undefined) {
+			delete process.env.MAESTRO_USER_DATA;
+		} else {
+			process.env.MAESTRO_USER_DATA = prevUserData;
+		}
 		if (projectRoot && fs.existsSync(projectRoot)) {
 			fs.rmSync(projectRoot, { recursive: true, force: true });
+		}
+		if (userDataDir && fs.existsSync(userDataDir)) {
+			fs.rmSync(userDataDir, { recursive: true, force: true });
 		}
 	});
 
@@ -509,11 +525,7 @@ describe('cue schedule (create)', () => {
 			]);
 
 			await expect(
-				cueSchedule({
-					in: '2h',
-					agent: 'Alpha',
-					autoRun: [path.join(projectRoot, 'missing.md')],
-				})
+				cueSchedule({ in: '2h', agent: 'Alpha', autoRun: [path.join(projectRoot, 'missing.md')] })
 			).rejects.toThrow('process.exit');
 
 			expect(consoleErrorSpy.mock.calls[0]?.[0] as string).toMatch(/does not exist/);
@@ -776,6 +788,8 @@ describe('cue schedule (create)', () => {
 			expect(JSON.parse(consoleSpy.mock.calls[0][0] as string)).toMatchObject({
 				ok: false,
 				code: 'TAB_NOT_FOUND',
+				// `session list` lists every open tab with its agent; it takes no --agent.
+				error: 'agent Alpha has no AI tab "nope" (list them with: maestro-cli session list)',
 			});
 			expect(fs.existsSync(path.join(projectRoot, '.maestro', 'cue.yaml'))).toBe(false);
 		});

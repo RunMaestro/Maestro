@@ -7,6 +7,7 @@
 import fs from 'fs/promises';
 import path from 'path';
 import type { ClaudeSkillSummary } from '../../maestroBuiltinCommandText';
+import { lenientFrontmatterFields } from '../../frontmatterFields';
 
 /** Only a missing entry means "no skill here"; a permission or I/O error is the caller's to see. */
 function isMissingEntryError(error: unknown): boolean {
@@ -42,10 +43,9 @@ async function readSkillFile(
 		}
 		if (inFrontmatter) frontmatter += line + '\n';
 	}
-	const nameMatch = frontmatter.match(/^name:\s*(.+)$/m);
-	const descMatch = frontmatter.match(/^description:\s*(.+)$/m);
-	if (nameMatch) name = nameMatch[1].trim().replace(/^["']|["']$/g, '');
-	if (descMatch) description = descMatch[1].trim().replace(/^["']|["']$/g, '');
+	const fields = lenientFrontmatterFields(frontmatter);
+	if (fields.name) name = fields.name;
+	if (fields.description) description = fields.description;
 	return { name, description, tokenCount: Math.round(content.length / 4), source };
 }
 

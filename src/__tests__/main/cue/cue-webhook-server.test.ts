@@ -12,10 +12,16 @@ import * as crypto from 'crypto';
 import { EventEmitter } from 'events';
 import * as http from 'http';
 import {
+	getCueWebhookServerForTests,
 	handleCueWebhookRequest,
 	holdCueWebhookListener,
 	registerCueWebhook,
 	resetCueWebhookServerForTests,
+	WEBHOOK_HEADERS_TIMEOUT_MS,
+	WEBHOOK_KEEP_ALIVE_TIMEOUT_MS,
+	WEBHOOK_MAX_HEADERS_COUNT,
+	WEBHOOK_RATE_LIMIT_BURST,
+	WEBHOOK_REQUEST_TIMEOUT_MS,
 	type CueWebhookDelivery,
 	type CueWebhookRegistration,
 } from '../../../main/cue/cue-webhook-server';
@@ -529,6 +535,130 @@ describe('cue-webhook-server', () => {
 			expect(deliveries).toHaveLength(1);
 			release();
 			expect((await post({ 'x-maestro-cue-secret': 's3cret' })).status).toBe(202);
+		});
+	});
+
+	describe('HTTP server hardening, rate limiting, pre-auth, and header redaction (F-08)', () => {
+		it('configures requestTimeout, headersTimeout, keepAliveTimeout, and maxHeadersCount', () => {
+			register();
+			const srv = getCueWebhookServerForTests();
+			expect(srv).not.toBeNull();
+			expect(srv!.requestTimeout).toBe(WEBHOOK_REQUEST_TIMEOUT_MS);
+			expect(srv!.headersTimeout).toBe(WEBHOOK_HEADERS_TIMEOUT_MS);
+			expect(srv!.keepAliveTimeout).toBe(WEBHOOK_KEEP_ALIVE_TIMEOUT_MS);
+			expect(srv!.maxHeadersCount).toBe(WEBHOOK_MAX_HEADERS_COUNT);
+		});
+
+		it('rejects unauthenticated direct-secret requests before reading body chunks', async () => {
+			const { deliveries } = register();
+			const res = makeResponse();
+			const req = new EventEmitter() as unknown as http.IncomingMessage & {
+				destroy: () => void;
+			};
+			req.method = 'POST';
+			req.url = '/cue/my-hook';
+			req.headers = {
+				'x-maestro-cue-secret': 'wrong-secret',
+				'content-length': String(1024 * 1024),
+			};
+			req.destroy = () => {};
+			const onSpy = vi.spyOn(req, 'on');
+
+			await handleCueWebhookRequest(req, res as unknown as http.ServerResponse);
+
+			expect(res.status).toBe(401);
+			expect(deliveries).toHaveLength(0);
+			// Pre-auth must reject without attaching a 'data' listener to buffer the body.
+			expect(onSpy.mock.calls.some(([event]) => event === 'data')).toBe(false);
+		});
+
+		it('enforces per-IP/per-path rate limiting with 429 and Retry-After', async () => {
+			register();
+			const makeFromIp = (ip: string, url = '/cue/my-hook') => {
+				const req = makeRequest({
+					url,
+					headers: { 'x-maestro-cue-secret': 's3cret' },
+					body: '{}',
+				});
+				Object.defineProperty(req, 'socket', { value: { remoteAddress: ip } });
+				return req;
+			};
+
+			for (let i = 0; i < WEBHOOK_RATE_LIMIT_BURST; i++) {
+				const res = makeResponse();
+				await handleCueWebhookRequest(
+					makeFromIp('192.0.2.10'),
+					res as unknown as http.ServerResponse
+				);
+				expect(res.status).toBe(202);
+			}
+
+			// Next request from same IP + path hits 429 with Retry-After header.
+			let retryAfter: unknown;
+			const limitedRes: FakeResponse = {
+				status: null,
+				body: null,
+				writeHead(status, headers) {
+					limitedRes.status = status;
+					retryAfter = headers['retry-after'];
+				},
+				end(payload) {
+					limitedRes.body = payload ? JSON.parse(payload) : null;
+				},
+			};
+			await handleCueWebhookRequest(
+				makeFromIp('192.0.2.10'),
+				limitedRes as unknown as http.ServerResponse
+			);
+			expect(limitedRes.status).toBe(429);
+			expect(Number(retryAfter)).toBeGreaterThanOrEqual(1);
+
+			// A different IP is unaffected.
+			const otherIpRes = makeResponse();
+			await handleCueWebhookRequest(
+				makeFromIp('192.0.2.99'),
+				otherIpRes as unknown as http.ServerResponse
+			);
+			expect(otherIpRes.status).toBe(202);
+		});
+
+		it('redacts expanded auth/signature/token/secret headers while preserving safe headers', async () => {
+			const { deliveries } = register();
+			const res = makeResponse();
+
+			await handleCueWebhookRequest(
+				makeRequest({
+					url: '/cue/my-hook',
+					headers: {
+						'x-maestro-cue-secret': 's3cret',
+						'x-api-key': 'ak-123',
+						'x-gitlab-token': 'gl-456',
+						'x-webhook-secret': 'ws-789',
+						'x-hub-signature': 'sha1=abc',
+						'x-hub-signature-256': 'sha256=def',
+						'x-signature': 'sig',
+						'x-auth-token': 'tok',
+						'x-custom-secret': 'hidden',
+						'user-agent': 'Maestro-Test/1.0',
+						'x-event-key': 'repo:push',
+					},
+					body: '{}',
+				}),
+				res as unknown as http.ServerResponse
+			);
+
+			expect(res.status).toBe(202);
+			const headers = deliveries[0].headers;
+			expect(headers['x-api-key']).toBeUndefined();
+			expect(headers['x-gitlab-token']).toBeUndefined();
+			expect(headers['x-webhook-secret']).toBeUndefined();
+			expect(headers['x-hub-signature']).toBeUndefined();
+			expect(headers['x-hub-signature-256']).toBeUndefined();
+			expect(headers['x-signature']).toBeUndefined();
+			expect(headers['x-auth-token']).toBeUndefined();
+			expect(headers['x-custom-secret']).toBeUndefined();
+			expect(headers['user-agent']).toBe('Maestro-Test/1.0');
+			expect(headers['x-event-key']).toBe('repo:push');
 		});
 	});
 });

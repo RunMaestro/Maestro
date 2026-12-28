@@ -3,8 +3,10 @@
  * Throughput Gauge (`maestro-cli throughput-gauge`).
  *
  * Every gauge action is reachable by clicking: show and hide through the
- * hotkey, the palette, the hamburger menu, and the card's close button; the
- * five settings through the gear popover; Reset peak on the card. This module
+ * hotkey, the palette, the hamburger menu, and the card's close button; dock
+ * through the card's minus button and the palette (undock by clicking the
+ * docked pill, which is `show`); the five settings through the gear popover;
+ * Reset peak on the card. This module
  * makes the same actions reachable from the CLI, plus a `status` read so a
  * script can verify what a write did. It lives in `shared/` because all three
  * processes need it: the CLI builds the request, the main process validates it
@@ -22,6 +24,8 @@
 import {
 	applyThroughputGaugeSettingsPatch,
 	DEFAULT_THROUGHPUT_GAUGE_SETTINGS,
+	isThroughputGaugePlacement,
+	type ThroughputGaugePlacement,
 	type ThroughputGaugeSettings,
 } from './throughputGauge';
 import type { ThroughputRates } from './throughputRate';
@@ -30,6 +34,7 @@ import type { ThroughputRates } from './throughputRate';
 export const THROUGHPUT_GAUGE_ACTIONS = [
 	'show',
 	'hide',
+	'dock',
 	'toggle',
 	'status',
 	'set',
@@ -64,8 +69,10 @@ export interface ThroughputGaugeCommandRequest {
 export interface ThroughputGaugeStatus {
 	/** The `throughputGauge` Encore Feature. When false nothing else is live. */
 	enabled: boolean;
-	/** Whether the floating card is on screen. */
+	/** Whether the floating card is on screen (`placement === 'floating'`). */
 	visible: boolean;
+	/** Where the gauge is drawn: the floating card, docked in the Left Bar header, or hidden. */
+	placement: ThroughputGaugePlacement;
 	settings: ThroughputGaugeSettings;
 	/** Latest published rates, tokens per second. */
 	rates: ThroughputRates;
@@ -75,7 +82,7 @@ export interface ThroughputGaugeStatus {
 	windowMs: number;
 	/**
 	 * Where the gauge's own desktop window sits on screen, in screen pixels.
-	 * Null when there is no such window: the gauge is hidden, the client is the
+	 * Null when there is no such window: the gauge is docked or hidden, the client is the
 	 * web-desktop build (the gauge is an in-app card there), or the window has
 	 * not been created yet.
 	 */
@@ -139,6 +146,12 @@ export function normalizeThroughputGaugeCommandResult(raw: unknown): ThroughputG
 		success: true,
 		status: {
 			...candidate.status,
+			// An older desktop build sends no placement; its `visible` is the whole story.
+			placement: isThroughputGaugePlacement(candidate.status.placement)
+				? candidate.status.placement
+				: candidate.status.visible
+					? 'floating'
+					: 'hidden',
 			window: normalizeThroughputGaugeWindowBounds(candidate.status.window),
 		},
 	};

@@ -544,6 +544,7 @@ export function buildCueDbModuleMock(getDb: () => InMemoryCueDb) {
 			getDb().initCueDb(onLog, dbPathOverride),
 		closeCueDb: () => getDb().closeCueDb(),
 		isCueDbReady: () => getDb().isCueDbReady(),
+		getCueDbHandle: () => null,
 		recordCueEvent: (event: Parameters<InMemoryCueDb['recordCueEvent']>[0]) =>
 			getDb().recordCueEvent(event),
 		updateCueEventStatus: (

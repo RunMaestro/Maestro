@@ -12,6 +12,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 import type { SessionInfo } from '../../../shared/types';
 import type { TimelineEvent } from '../../../shared/timeline';
 
@@ -30,6 +31,14 @@ vi.mock('../../../cli/utils/encore-gate', () => ({
 	}),
 }));
 
+/** The hosted agent, and what its host answers. */
+const host = { list: vi.fn() };
+vi.mock('../../../cli/services/peer-resolver', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../cli/services/peer-resolver')>()),
+	withPeerAgent: (_target: unknown, action: (resolved: unknown) => Promise<unknown>) =>
+		action({ client: { history: { list: host.list } }, agent: { id: 'h1' } }),
+}));
+
 import { timeline, timelineShow } from '../../../cli/commands/timeline';
 import { requireEncore } from '../../../cli/utils/encore-gate';
 
@@ -41,9 +50,6 @@ const beta = { id: 'agent-beta', name: 'Beta', cwd: '/nonexistent/beta' } as Ses
 
 let dataDir: string;
 let priorDataDir: string | undefined;
-let log: ReturnType<typeof vi.spyOn>;
-let errorLog: ReturnType<typeof vi.spyOn>;
-let exit: ReturnType<typeof vi.spyOn>;
 
 function writeJsonl(file: string, rows: unknown[]): void {
 	fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -51,7 +57,7 @@ function writeJsonl(file: string, rows: unknown[]): void {
 }
 
 function output(): string {
-	return log.mock.calls.map((c: unknown[]) => String(c[0])).join('\n');
+	return spies.consoleSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n');
 }
 
 function jsonOutput(): {
@@ -60,14 +66,15 @@ function jsonOutput(): {
 	notes?: string[];
 	error?: string;
 } {
-	return JSON.parse(String(log.mock.calls[0]?.[0]));
+	return JSON.parse(String(spies.consoleSpy.mock.calls[0]?.[0]));
 }
 
-beforeEach(() => {
+const spies = useCliProcessSpies({ exitBehavior: 'noop' }, () => {
 	dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'timeline-cli-'));
 	priorDataDir = process.env.MAESTRO_USER_DATA;
 	process.env.MAESTRO_USER_DATA = dataDir;
 	encore.computerHistory = false;
+	host.list.mockReset();
 	mockReadLiveSessions.mockReturnValue([alpha, beta]);
 	writeJsonl(path.join(dataDir, 'history', `${alpha.id}.jsonl`), [
 		{
@@ -100,9 +107,6 @@ beforeEach(() => {
 	writeJsonl(path.join(dataDir, 'journey', `${alpha.id}.jsonl`), [
 		{ ts: NOW - 10 * MIN, agentId: alpha.id, kind: 'file.save', target: `${alpha.cwd}/src/a.ts` },
 	]);
-	log = vi.spyOn(console, 'log').mockImplementation(() => {});
-	errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
-	exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
 });
 
 afterEach(() => {
@@ -144,7 +148,7 @@ describe('timeline filters', () => {
 		await timeline({ agent: alpha.id, since: '15m', json: true });
 		expect(jsonOutput().events?.map((e) => e.source)).toEqual(['journey']);
 
-		log.mockClear();
+		spies.consoleSpy.mockClear();
 		await timeline({ agent: alpha.id, since: '1w', json: true });
 		expect(jsonOutput().events?.map((e) => e.ref)).toEqual(['h-old', 'h-alpha', undefined]);
 	});
@@ -153,15 +157,15 @@ describe('timeline filters', () => {
 		await timeline({ until: '25m', json: true });
 		expect(jsonOutput().events?.map((e) => e.ref)).toEqual(['h-alpha']);
 
-		log.mockClear();
+		spies.consoleSpy.mockClear();
 		await timeline({ sources: 'journey', json: true });
 		expect(jsonOutput().events?.map((e) => e.source)).toEqual(['journey']);
 
-		log.mockClear();
+		spies.consoleSpy.mockClear();
 		await timeline({ grep: 'AUTH', json: true });
 		expect(jsonOutput().events?.map((e) => e.ref)).toEqual(['h-alpha']);
 
-		log.mockClear();
+		spies.consoleSpy.mockClear();
 		await timeline({ tail: '1', json: true });
 		expect(jsonOutput().events?.map((e) => e.source)).toEqual(['journey']);
 	});
@@ -181,20 +185,20 @@ describe('timeline filters', () => {
 		expect(result.error).toContain('transcripts');
 		expect(result.error).toContain('history, journey, git');
 		expect(result.error).not.toContain('computer');
-		expect(exit).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 
 	it('rejects a malformed --since or --tail', async () => {
 		await timeline({ since: 'yesterday-ish', json: true });
 		expect(jsonOutput().error).toContain('Invalid --since');
 
-		log.mockClear();
+		spies.consoleSpy.mockClear();
 		await timeline({ tail: '5abc' });
-		expect(String(errorLog.mock.calls[0]?.[0])).toContain('Invalid --tail');
+		expect(String(spies.consoleErrorSpy.mock.calls[0]?.[0])).toContain('Invalid --tail');
 
 		await timeline({ perSource: '-1' });
-		expect(String(errorLog.mock.calls[1]?.[0])).toContain('Invalid --per-source');
-		expect(exit).toHaveBeenCalledTimes(3);
+		expect(String(spies.consoleErrorSpy.mock.calls[1]?.[0])).toContain('Invalid --per-source');
+		expect(spies.processExitSpy).toHaveBeenCalledTimes(3);
 	});
 });
 
@@ -259,7 +263,7 @@ describe('timeline show', () => {
 		entry?: { id: string; fullResponse?: string };
 		error?: string;
 	} {
-		return JSON.parse(String(log.mock.calls[0]?.[0]));
+		return JSON.parse(String(spies.consoleSpy.mock.calls[0]?.[0]));
 	}
 
 	it('finds an entry by an id prefix across every agent', async () => {
@@ -298,16 +302,70 @@ describe('timeline show', () => {
 		await timelineShow('h-', { json: true });
 		expect(showJson().error).toContain('too short');
 
-		log.mockClear();
+		spies.consoleSpy.mockClear();
 		await timelineShow('5e621726', { json: true });
 		expect(showJson().error).toContain('git show 5e621726');
 
-		log.mockClear();
+		spies.consoleSpy.mockClear();
 		writeJsonl(path.join(dataDir, 'history', `${beta.id}.jsonl`), [
 			{ id: 'h-alpha-copy', type: 'USER', timestamp: NOW, summary: 'copy', projectPath: beta.cwd },
 		]);
 		await timelineShow('h-alpha', { json: true });
 		expect(showJson().error).toContain('matches 2 entries');
-		expect(exit).toHaveBeenCalledTimes(3);
+		expect(spies.processExitSpy).toHaveBeenCalledTimes(3);
+	});
+});
+
+describe("a hosted agent's timeline", () => {
+	beforeEach(() => {
+		// The real pointer and the real switch decide that this agent is hosted.
+		const liftedTo = { peer: 'box', agentId: 'h1', at: 1 };
+		mockReadLiveSessions.mockReturnValue([{ ...alpha, liftedTo } as SessionInfo, beta]);
+		fs.writeFileSync(
+			path.join(dataDir, 'maestro-settings.json'),
+			JSON.stringify({
+				federationHostedAgents: true,
+				migration_federationHostingDefaultOffV1: true,
+			})
+		);
+	});
+
+	const hosted = {
+		id: 'host-entry-1',
+		type: 'USER',
+		timestamp: NOW - MIN,
+		summary: 'ran on the host',
+	};
+
+	it('adds the turns its host recorded to the ones on this machine', async () => {
+		host.list.mockResolvedValue({
+			ok: true,
+			value: [hosted, { ...hosted, id: 'x', timestamp: 1 }],
+		});
+		await timeline({ agent: alpha.id, sources: 'history', json: true });
+
+		const texts = jsonOutput().events?.map((event) => event.ref) ?? [];
+		expect(host.list).toHaveBeenCalledExactlyOnceWith('h1');
+		expect(texts.at(-1)).toMatch(/^host/);
+		expect(texts.length).toBeGreaterThan(1);
+		expect(texts).not.toContain('x');
+	});
+
+	it("still prints this machine's events when the host cannot be read, and says so", async () => {
+		host.list.mockResolvedValue({ ok: false, error: { message: 'link down' } });
+		await timeline({ agent: alpha.id, sources: 'history', json: true });
+
+		const { events, notes } = jsonOutput();
+		expect(events?.length).toBeGreaterThan(0);
+		expect(notes?.join()).toContain('link down');
+	});
+
+	it('opens one of its entries in full', async () => {
+		host.list.mockResolvedValue({
+			ok: true,
+			value: [{ ...hosted, fullResponse: 'the whole reply' }],
+		});
+		await timelineShow('host-entry', { agent: alpha.id });
+		expect(output()).toContain('the whole reply');
 	});
 });

@@ -11,6 +11,8 @@ import {
 	dispatchShellCommand,
 	cancelShellCommand,
 	buildShellRunSessionId,
+	hasActiveShellCommands,
+	subscribeActiveShellCommands,
 	SHELL_COMMAND_OUTPUT_LIMIT,
 } from '../../../renderer/services/shellCommand';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
@@ -291,11 +293,10 @@ describe('runShellCommand', () => {
 		await promise;
 	});
 
-	// M8: a headless host refuses a terminal command ("has no terminal to run a command in"). A
-	// hosted agent keeps its SSH fields, so this desktop runs its `!command` over SSH itself, the
-	// same way it runs an SSH agent's: the host's refusal is never reached from the composer.
+	// Hosted agents are off here, so a record that still names a host works as the SSH agent it is.
+	// With them on, the command runs on the host: `hostedShellCommand.test.ts`.
 	test.each(AGENT_MODES)(
-		'%s: runs the command where the agent works, never on its host',
+		'%s: runs the command where the agent works while hosted agents are off',
 		async (mode) => {
 			useSessionStore.setState({
 				sessions: [
@@ -378,6 +379,13 @@ describe('cancelShellCommand', () => {
 });
 
 describe('the generating request', () => {
+	beforeEach(() => {
+		runCommand.mockImplementation(async ({ sessionId }: { sessionId: string }) => {
+			queueMicrotask(() => emitExit(sessionId, 0));
+			return { exitCode: 0 };
+		});
+	});
+
 	test('is stamped on the card when the command came from AI command mode', async () => {
 		await runShellCommand({
 			session: useSessionStore.getState().sessions[0],
@@ -412,6 +420,13 @@ describe('the generating request', () => {
 });
 
 describe('dispatchShellCommand', () => {
+	beforeEach(() => {
+		runCommand.mockImplementation(async ({ sessionId }: { sessionId: string }) => {
+			queueMicrotask(() => emitExit(sessionId, 0));
+			return { exitCode: 0 };
+		});
+	});
+
 	function history(): string[] {
 		return (
 			useSessionStore.getState().sessions.find((s) => s.id === SESSION_ID)?.aiCommandHistory ?? []
@@ -448,5 +463,51 @@ describe('dispatchShellCommand', () => {
 		await dispatchShellCommand({ session: session(), tabId: TAB_ID, command: 'ls' });
 
 		expect(history()).toEqual(['!pwd', '!ls']);
+	});
+});
+
+describe('subscribeActiveShellCommands', () => {
+	test('notifies on start and settle, and unsubscribe stops notifications', async () => {
+		let resolveRun: ((v: { exitCode: number }) => void) | null = null;
+		let startedSessionId = '';
+		runCommand.mockImplementationOnce(
+			({ sessionId }: { sessionId: string }) =>
+				new Promise<{ exitCode: number }>((resolve) => {
+					startedSessionId = sessionId;
+					resolveRun = resolve;
+				})
+		);
+
+		const snapshots: boolean[] = [];
+		const unsubscribe = subscribeActiveShellCommands(() => {
+			snapshots.push(hasActiveShellCommands());
+		});
+
+		const runPromise = runShellCommand({
+			session: useSessionStore.getState().sessions[0],
+			tabId: TAB_ID,
+			command: 'sleep 1',
+		});
+
+		expect(snapshots).toEqual([true]);
+
+		emitExit(startedSessionId, 0);
+		resolveRun!({ exitCode: 0 });
+		await runPromise;
+
+		expect(snapshots).toEqual([true, false]);
+
+		unsubscribe();
+		runCommand.mockImplementationOnce(async ({ sessionId }: { sessionId: string }) => {
+			queueMicrotask(() => emitExit(sessionId, 0));
+			return { exitCode: 0 };
+		});
+		await runShellCommand({
+			session: useSessionStore.getState().sessions[0],
+			tabId: TAB_ID,
+			command: 'echo after-unsubscribe',
+		});
+
+		expect(snapshots).toEqual([true, false]);
 	});
 });

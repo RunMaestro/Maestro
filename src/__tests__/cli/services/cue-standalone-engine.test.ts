@@ -165,6 +165,29 @@ describe('buildStandaloneCueEngineDeps', () => {
 		expect(executeCuePrompt.mock.calls[0][0].customEffort).toBeUndefined();
 	});
 
+	it('forwards an injected policyService into prompt execution configs', async () => {
+		executeCuePrompt.mockClear();
+		const fakePolicyService = { tag: 'standalone-policy' } as unknown as NonNullable<
+			Parameters<typeof buildStandaloneCueEngineDeps>[0]
+		>['policyService'];
+		const deps = buildStandaloneCueEngineDeps({
+			onLog: vi.fn(),
+			policyService: fakePolicyService,
+		});
+
+		await deps.onCueRun({
+			runId: 'run-pol',
+			sessionId: 'agent-1',
+			prompt: 'Say pong',
+			subscriptionName: 'ask',
+			event,
+			timeoutMs: 1000,
+		} as CueRunRequest);
+
+		expect(executeCuePrompt).toHaveBeenCalledTimes(1);
+		expect(executeCuePrompt.mock.calls[0][0].policyService).toBe(fakePolicyService);
+	});
+
 	describe('which binary a prompt run executes, and with what system prompt', () => {
 		const run = async () => {
 			const onLog = vi.fn();
@@ -610,5 +633,15 @@ describe('engine log sinks (--log-format)', () => {
 		expect(error).toHaveBeenCalledWith('[Cue] Engine started');
 		log.mockRestore();
 		error.mockRestore();
+	});
+});
+
+describe('history rollup attribution', () => {
+	it('names the provider from the stored agents, so pruned runs keep their stream usage', async () => {
+		const attribution = await buildStandaloneCueEngineDeps().resolveRunAttribution?.([
+			{ sessionId: 'agent-1' },
+		]);
+		expect(attribution?.agentTypeBySession.get('agent-1')).toBe('claude-code');
+		expect(attribution?.tokensByProvider.size).toBe(0);
 	});
 });

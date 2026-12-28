@@ -13,6 +13,18 @@ import { createStoreDeserializer } from '../../stores/corrupt-store-recovery';
 import { createSafeSend } from '../../utils/safe-send';
 import { createHandler } from '../../utils/ipcHandler';
 
+type NotificationAppendFn = (record: NotificationHistoryRecord) => void;
+let activeAppender: NotificationAppendFn | null = null;
+
+/**
+ * Append a durable notification record from main-process host code (e.g., Crew pushback
+ * or watchdog alert mirror) and broadcast the updated snapshot to all windows.
+ * Safe no-op if notification history handlers have not been registered yet.
+ */
+export function appendNotificationHistoryRecord(record: NotificationHistoryRecord): void {
+	activeAppender?.(record);
+}
+
 /** Each IPC turn applies a delta synchronously and persists before broadcasting its revision. */
 export function registerNotificationHistoryHandlers(): void {
 	const cwd = app.getPath('userData');
@@ -27,6 +39,23 @@ export function registerNotificationHistoryHandlers(): void {
 	});
 	const broadcast = createSafeSend(() => BrowserWindow.getAllWindows());
 	let revision = 0;
+
+	activeAppender = (record: NotificationHistoryRecord) => {
+		const records = applyNotificationHistoryChange(parseNotificationHistory(store.get('records')), {
+			action: 'append',
+			record,
+		});
+		store.set({
+			records,
+			legacyMigrationComplete: store.get('legacyMigrationComplete'),
+		});
+		const snapshot: NotificationHistorySnapshot = {
+			success: true,
+			records,
+			revision: ++revision,
+		};
+		broadcast('notification:historyChanged', snapshot);
+	};
 	ipcMain.handle(
 		'notification:changeHistory',
 		createHandler(

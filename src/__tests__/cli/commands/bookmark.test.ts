@@ -3,47 +3,28 @@
  * @description Tests for the bookmark / unbookmark CLI commands
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies, mockMaestroClientReply } from '../helpers/cliCommandHarness';
 
 vi.mock('../../../cli/services/maestro-client', () => ({ withMaestroClient: vi.fn() }));
-vi.mock('../../../cli/services/storage', () => ({
-	resolveAgentId: vi.fn((id: string) => id),
-}));
-vi.mock('../../../cli/output/formatter', () => ({
-	formatError: vi.fn((msg) => `Error: ${msg}`),
-	formatSuccess: vi.fn((msg) => `Success: ${msg}`),
-}));
+vi.mock('../../../cli/services/storage', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliStorage()
+);
+vi.mock('../../../cli/output/formatter', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliFormatter()
+);
 
 import { setBookmark } from '../../../cli/commands/bookmark';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
 import { resolveAgentId } from '../../../cli/services/storage';
 import { formatError } from '../../../cli/output/formatter';
 
-function mockClient(result: Record<string, unknown>) {
-	let captured: Record<string, unknown> = {};
-	vi.mocked(withMaestroClient).mockImplementation(async (action) =>
-		action({
-			sendCommand: vi.fn().mockImplementation((payload: Record<string, unknown>) => {
-				captured = payload;
-				return Promise.resolve(result);
-			}),
-		} as never)
-	);
-	return () => captured;
-}
+const mockClient = (result: Record<string, unknown>) =>
+	mockMaestroClientReply(withMaestroClient, result).getLastPayload;
 
 describe('bookmark commands', () => {
-	let consoleSpy: MockInstance;
-	let processExitSpy: MockInstance;
-
-	beforeEach(() => {
-		vi.clearAllMocks();
+	const spies = useCliProcessSpies({ exitBehavior: '__exit__' }, () => {
 		vi.mocked(resolveAgentId).mockImplementation((id: string) => id);
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		vi.spyOn(console, 'error').mockImplementation(() => {});
-		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('__exit__');
-		});
 	});
 
 	it('bookmark sends an explicit bookmarked:true config patch', async () => {
@@ -72,7 +53,7 @@ describe('bookmark commands', () => {
 	it('emits JSON with the resulting state for scripting', async () => {
 		mockClient({ success: true });
 		await setBookmark('agent-1', true, { json: true });
-		expect(JSON.parse(consoleSpy.mock.calls[0][0] as string)).toEqual({
+		expect(spies.getJsonOutput()).toEqual({
 			success: true,
 			agentId: 'agent-1',
 			bookmarked: true,
@@ -83,7 +64,7 @@ describe('bookmark commands', () => {
 		mockClient({ success: false, error: 'Agent not found' });
 		await expect(setBookmark('agent-1', true, {})).rejects.toThrow('__exit__');
 		expect(formatError).toHaveBeenCalledWith('Agent not found');
-		expect(processExitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 
 	it('exits non-zero when the desktop app is unreachable', async () => {

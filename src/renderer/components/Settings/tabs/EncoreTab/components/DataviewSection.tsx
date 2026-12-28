@@ -14,7 +14,7 @@ interface DataviewSectionProps {
 }
 
 /**
- * Dataview's settings, shown in its Extensions tile: the DataviewJS switch and
+ * Obsidian Compatibility's settings, shown in its Extensions tile: the DataviewJS switch and
  * the vault roots whose scripts run without asking (D3). DQL needs no setting;
  * it runs whenever the tile is on. Adding and removing a vault go through main's
  * trust service (`trustDataviewRoot()`, `untrustDataviewRoot()`), the same one
@@ -36,7 +36,7 @@ export function DataviewSection({ theme }: DataviewSectionProps) {
 		} catch (error: unknown) {
 			notifyToast({
 				color: 'red',
-				title: 'Dataview',
+				title: 'Obsidian Compatibility',
 				message: `Could not trust ${root}: ${ipcErrorMessage(error)}`,
 			});
 		}
@@ -46,7 +46,7 @@ export function DataviewSection({ theme }: DataviewSectionProps) {
 		untrustDataviewRoot(root).catch((error: unknown) => {
 			notifyToast({
 				color: 'red',
-				title: 'Dataview',
+				title: 'Obsidian Compatibility',
 				message: `Could not stop trusting ${root}: ${ipcErrorMessage(error)}`,
 			});
 		});
@@ -57,7 +57,7 @@ export function DataviewSection({ theme }: DataviewSectionProps) {
 			<div data-setting-id="encore-dataview-js">
 				<SettingsSectionHeading
 					icon={Code2}
-					description="Dataview queries (dataview blocks and inline = spans) always render while this feature is on. DataviewJS blocks are scripts, so they have their own switch."
+					description="Dataview queries (dataview blocks and inline = spans) and tasks blocks always render while this feature is on. DataviewJS blocks are scripts, so they have their own switch."
 				>
 					DataviewJS
 				</SettingsSectionHeading>

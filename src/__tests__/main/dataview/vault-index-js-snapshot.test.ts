@@ -18,7 +18,7 @@ function bullets(count: number): string {
 	return Array.from({ length: count }, (_, i) => `- [ ] task ${i}`).join('\n');
 }
 
-describe('VaultIndex.jsSnapshot size bound', () => {
+describe('VaultIndex.jsSnapshotPayload size bound', () => {
 	let tempDir: string;
 	let index: VaultIndex;
 
@@ -35,26 +35,20 @@ describe('VaultIndex.jsSnapshot size bound', () => {
 		fs.rmSync(tempDir, { recursive: true, force: true });
 	});
 
-	const listsOf = (snapshot: ReturnType<VaultIndex['jsSnapshot']>, page: string) =>
+	const decoded = async () => decodeSandboxSnapshot(await index.jsSnapshotPayload());
+	const listsOf = (snapshot: Awaited<ReturnType<typeof decoded>>, page: string) =>
 		snapshot.pages.find((p) => p.path === page)!.data.lists as unknown[];
 
-	it('drops the lists of a page past the budget but keeps the page and the small ones', () => {
-		const snapshot = index.jsSnapshot();
+	it('drops the lists of a page past the budget but keeps the page and the small ones', async () => {
+		const snapshot = await decoded();
 		expect(snapshot.pages.map((p) => p.path).sort()).toEqual(['Huge.md', 'Small.md']);
 		expect(listsOf(snapshot, 'Small.md')).toHaveLength(3);
 		expect(listsOf(snapshot, 'Huge.md')).toEqual([]);
 		expect(snapshot.omittedListPages).toBe(1);
 	});
 
-	it('keeps the cached entry intact and reuses the snapshot until the index changes', async () => {
-		const first = index.jsSnapshot();
-		expect(index.jsSnapshot()).toBe(first);
-		fs.writeFileSync(path.join(tempDir, 'Small.md'), bullets(4));
-		await index.applyChangedPaths(['Small.md']);
-		const second = index.jsSnapshot();
-		expect(second).not.toBe(first);
-		expect(listsOf(second, 'Small.md')).toHaveLength(4);
-		expect(second.omittedListPages).toBe(1);
+	it('leaves the omitted lists readable in the index', () => {
+		expect(index.getPage('Huge.md')!.lists).toHaveLength(itemsFitting + 100);
 	});
 
 	it('encodes the snapshot once per index state, and again after a change', async () => {

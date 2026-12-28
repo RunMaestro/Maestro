@@ -23,6 +23,7 @@ Settings are organized into tabs:
 | **Environment**                 | [Host media tools](#host-media-tools) and global environment variables that cascade to all agents and terminal sessions                                                                                                                                                                              |
 | **Plugins**                     | Enable or disable built-in [Encore Features](./encore-features) and community plugins, with per-plugin settings and permissions                                                                                                                                                                      |
 | **WakaTime** _(in Plugins tab)_ | WakaTime integration toggle, API key, detailed file tracking - under the **Usage & Stats** plugin's settings                                                                                                                                                                                         |
+| **About**                       | Version and build, and link pills for the website, Discord, docs, swag shop, and privacy policy. See [About Maestro](./achievements#about-maestro)                                                                                                                                                   |
 
 ## Typography
 
@@ -76,6 +77,14 @@ Type the family name exactly as the system reports it. A name that is not instal
 <Tip>
 You are offered the Default and Hacker presets once, on first run, so you do not have to find this screen to make Maestro readable. Nothing there is permanent - every choice is a setting you can change here later. See [First run](./getting-started#first-run).
 </Tip>
+
+## Curtains
+
+**Settings** -> **Display** -> **Curtains** -> **Curtain up at launch** (on by default) hangs a theatre curtain while Maestro loads and opens it once the app is ready. It opens at the moment the app would have appeared anyway, so it adds no time to startup, and it never takes a click or a key. It plays in the main window on a cold start only, not when a window reloads. Turn it off here, or run `maestro-cli settings set curtainUpAtLaunch false`.
+
+You can also close the curtains yourself: run **Curtains** from Quick Actions (`Cmd+K`), bind it a shortcut, or run `maestro-cli curtains close`. See [Keyboard Shortcuts](./keyboard-shortcuts#global-shortcuts).
+
+The curtains close over every Maestro window at once and show "Intermission" with a count: how many agents still work, and how many need you. They never show agent names or content. Agents, Auto Run, and Cue keep running behind them. While they are closed, they take every key. To raise them, press `Enter` or `Escape`, press the Curtains shortcut again, click or tap the curtain, or run `maestro-cli curtains open`. The curtains are a screen, not a lock: anyone at the keyboard can raise them.
 
 ## Maestro Prompts
 
@@ -315,33 +324,68 @@ A plugin must select a model that is listed. For example, `small` needs `ggml-sm
 
 ## Checking for Updates
 
-Maestro checks for updates automatically on startup (configurable in Settings → General → **Check for updates on startup**).
+Maestro checks for updates on startup and once a day while it runs. Turn this off in Settings → General → **Check for updates automatically**.
 
 **To manually check for updates:**
 
 - **Quick Actions:** `Cmd+K` / `Ctrl+K` → "Check for Updates or Rollback"
-- **Menu:** Click the hamburger menu (☰) → "Check for Updates or Rollback"
+- **Menu:** Click the hamburger menu (☰) → **Check for Updates** at the foot of the menu (the same window offers rollback)
 
 When an update is available, you'll see:
 
 - Current version and new version number
 - Release notes summary
-- **Download** button to get the latest release from GitHub
-- Option to enable/disable automatic update checks
+- **Download and Install Update** button, then **Restart to Update** when the download is done
+- **Include pre-release updates** checkbox, to also offer beta and release candidate versions
 
 ### Updating During an Auto Run
 
 You do not have to wait for an Auto Run to finish before you update. When you click **Restart to Update** while an Auto Run is going, choose **Restart and Resume Auto Run**. Maestro saves the place of each run, restarts into the new version, and continues each run at the document and loop pass it was on. The task in progress when the app quit starts over from the top, because its checkbox was not ticked yet.
 
+- The run's clock continues from where it stopped. The time Maestro was closed is not counted, so a resumed run still counts as one run for your longest-run record and in the Usage Dashboard.
 - A goal-driven run continues with the iterations it already used taken off its limit.
 - A reset-on-completion document continues in the working copy it was using, so the tasks it already checked off in that pass stay done.
 - A run you already asked to stop does not resume.
 - Other agents that are mid-reply when you restart are still interrupted. Only Auto Runs resume.
-- If you would rather wait, choose **Wait Until Auto Runs Finish** and Maestro restarts on its own when they are done.
+- If Restart and Resume finds other work running that cannot resume, such as a terminal command, a Cue run, a queued message or a group chat, the dialog offers **Restart Now Anyway** instead. That restart interrupts the other work and still resumes your Auto Runs.
+- If you would rather wait, choose **Restart When Idle** and Maestro restarts once interactive work ends and any short Auto Runs finish (longer ones are saved and resumed).
 
 The same applies when you quit Maestro with an Auto Run going. Confirm the quit, and the next time you open Maestro each run continues where it stopped. A run saved by a quit stays resumable for 7 days; one saved by an update restart, for 1 hour.
 
 The quit dialog has a **Resume Auto Runs on next launch** checkbox, on by default. Clear it to use the quit as an emergency stop: every Auto Run stops and none of them comes back. This is the fastest way to stop a batch of runs you started by mistake. Press `Cmd+Q` / `Ctrl+Q`, clear the box, and choose **Quit Anyway**.
+
+The same checkbox works with **Quit when idle**:
+
+| Quit when idle | Resume Auto Runs | What happens                                                                                                                                               |
+| -------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| On             | On               | Maestro waits for the other work (agent replies, terminal tasks, Cue runs, group chats), saves the Auto Runs, and quits. They continue on the next launch. |
+| On             | Off              | Maestro waits for every Auto Run to finish too, then quits.                                                                                                |
+
+### Installing Updates Automatically
+
+Turn on Settings → General → **Install updates automatically** (shown while update checks are on) and Maestro downloads a new version and restarts into it on its own, at a moment when no work is lost. It is off by default. With it on, the update window does not open for a new version. Maestro downloads the update and shows a **Maestro (version) Ready** notice. Then it checks again each time an agent or Auto Run finishes, and once a minute.
+
+- Nothing running: Maestro restarts into the update once it has downloaded.
+- An agent mid-reply, queued messages, a running terminal or `!` shell command, a busy group chat, or a Cue run in flight: Maestro waits until they finish. A reply or command cut off mid-flight could not be continued safely.
+- A terminal tab connected to an SSH remote: Maestro asks the remote what the tab's shell is running. If the remote does not answer, or has no `pgrep`, Maestro counts the tab as busy and waits.
+- An Auto Run projected to finish within **Wait for Auto Runs that finish within (hours)** (default 6): Maestro waits for it to finish. The projection is the run's remaining tasks times its own average time per task so far, with each remaining loop pass added.
+- An Auto Run that has not yet finished 3 tasks in this run has no projection yet. Maestro waits until it has one, unless the wait is `0`.
+- An Auto Run projected to take longer, or one with no projected finish (a goal-driven run, an endless loop, a run paused on an error): Maestro saves it, restarts, and continues it as described in [Updating During an Auto Run](#updating-during-an-auto-run), with its clock and Usage Dashboard row intact.
+- An Auto Run this window cannot save (one started from another Maestro window or a browser) holds the update until it finishes.
+
+Set the wait to `0` to never wait for an Auto Run that can resume. Automatic updates never install a rollback you downloaded, but they do bring you forward again from an earlier release, so turn them off to stay on one. From the CLI: `maestro-cli settings set autoInstallUpdates true` and `maestro-cli settings set autoInstallUpdatesMaxWaitHours 6`.
+
+### Restarting Into a Local Build When Idle
+
+If you build and package Maestro yourself and install the new build over the running one, open the Command Palette and choose **Restart Maestro When Idle**. Maestro waits using the same rules as [Installing Updates Automatically](#installing-updates-automatically): interactive turns, queued messages, running terminal or `!` shell commands, busy group chats, and active Cue runs hold the restart; Auto Runs projected to finish within your wait limit finish first; longer or unbounded resumable Auto Runs are saved and resumed after the relaunch.
+
+While armed, a pill above the composer shows **Restarting Maestro When Idle** with a **Cancel** button, and the Command Palette switches to **Cancel Pending Restart**; Cancel stops the restart until the last moment before it relaunches. An open Feedback draft in any window is saved before the restart commits, and a draft that cannot be saved holds the restart. If two windows hold the same draft with different changes, the second is saved as a separate draft rather than over the first. Feedback in the other windows pauses for a moment right before the restart, and resumes if Maestro stays open. The restart also waits while a Feedback reply or image is still arriving in any window. Arming **Restart Maestro When Idle** or **Quit When Idle** replaces the other while neither has committed. This action is available only in the main desktop window (not secondary windows or the browser) and refuses in unpackaged dev builds or if the launch target is missing. On Linux AppImages, Maestro relaunches the AppImage file itself.
+
+### Quit Confirmation
+
+Maestro asks before it quits, or before you close its main window, while work is running: an agent that is thinking, an Auto Run, a terminal task, a Cue run, or a group chat. The dialog lists the busy agents. Choose **Cancel** to keep everything running. Closing the main window asks too, because it stops every running agent (on macOS the app stays in the dock, but its agents stop). If a secondary window is open, closing the main window quits the app instead.
+
+To turn the dialog off, clear **Settings > General > Quit Confirmation > Confirm before quitting while agents are working**. It is on by default. With it off, Maestro quits and the window closes at once.
 
 ### Rolling Back to an Earlier Version
 
@@ -356,6 +400,16 @@ Keep these points in mind:
 - Check for Updates offers the newest version again, so you can move forward when the fix ships.
 - Maestro installs only builds signed by the same publisher as the one you run, so releases from before code signing are not offered. On macOS that is any release before v0.8.1. On Windows, only releases built after Windows code signing began are offered.
 - A rollback can be started only from the desktop app or `maestro-cli`, never from the web interface, because an older version can bring back problems that a newer release fixed.
+
+### Claude Dialog Fixes
+
+Claude Code sometimes adds or rewords a startup dialog. A Claude Code agent in TUI (maestro-p) mode then stops on that dialog. Maestro has built-in answers for the dialogs it knows. **Claude dialog fixes** (Settings → General, under the update settings, on by default) also downloads signed answers for new dialogs from runmaestro.ai, so a Claude Code update does not break those agents until the next Maestro release. Nothing about you is sent.
+
+- Maestro checks shortly after launch, then about every 4 hours, and again when a TUI turn fails.
+- Checks run only while at least one Claude Code agent can run in TUI mode. The line under the setting tells you what is in force now, or why checks are off.
+- Maestro uses a downloaded pack only when its signature is valid and it has not expired.
+
+From the CLI: `maestro-cli harness-rules` shows the status, `harness-rules check` checks now, and `harness-rules disable` / `enable` turns the setting off or on. See [Claude Dialog Fixes](./cli#claude-dialog-fixes-harness-rules).
 
 ### Anonymous Check-in
 
@@ -375,7 +429,7 @@ Alongside each update check, Maestro sends a small anonymous ping so we can coun
 
 **Frequency:** once when Maestro launches, then once per day if you leave it running.
 
-**To turn it off:** Settings → General → **Check for updates on startup**. The check-in rides along with the update check, so disabling that disables both. Development and test builds never check in.
+**To turn it off:** Settings → General → **Check for updates automatically**. The check-in rides along with the update check, so disabling that disables both. Development and test builds never check in.
 
 ### Pre-release Channel (Beta Opt-in)
 
@@ -486,7 +540,7 @@ If the target tab was closed since the toast appeared, the click still switches 
 
 The notification center is off by default. Turn it on with **Enable notification center** in **Settings → Notifications → Notification center**, or run `maestro-cli settings set notificationCenterEnabled true`. While it is off, nothing is recorded, the bell, its menu item, and its command palette entry are hidden, its shortcut does nothing, and the inbox options below are greyed out. History recorded earlier is kept for when you turn it back on.
 
-A toast is only on screen for a moment, so while the feature is on every one is also kept in the notification center: the bell icon in the Left Bar header, beside the LIVE toggle, which shows a badge with the number of unread notifications. Click the bell, choose **Notification Center** from the hamburger menu, or run **Open Notification Center** from the command palette to see them newest first.
+A toast is only on screen for a moment, so while the feature is on every one is also kept in the notification center: the bell icon in the Left Bar header, which shows a badge with the number of unread notifications. Click the bell, choose **Notification Center** from the hamburger menu, or run **Open Notification Center** from the command palette to see them newest first.
 
 - **Unread / All** switches between what still needs attention and the full history.
 - Clicking an entry marks it read and does what clicking the toast would have done, such as jumping to the agent and tab it came from.

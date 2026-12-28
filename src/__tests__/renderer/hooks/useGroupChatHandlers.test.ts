@@ -16,6 +16,7 @@ import {
 	registerGroupChatAutoRun,
 } from '../../../renderer/utils/groupChatAutoRunRegistry';
 import { createMockSession } from '../../helpers/mockSession';
+import { resetStores } from '../../helpers/resetStores';
 
 // Mock notifyToast (module-level export can't be spied - must vi.mock)
 vi.mock('../../../renderer/stores/notificationStore', async () => {
@@ -23,7 +24,10 @@ vi.mock('../../../renderer/stores/notificationStore', async () => {
 	return { ...actual, notifyToast: vi.fn() };
 });
 import { notifyToast } from '../../../renderer/stores/notificationStore';
-import type { GroupChatMessage } from '../../../shared/group-chat-types';
+import {
+	MODERATOR_LIVE_OUTPUT_NAME,
+	type GroupChatMessage,
+} from '../../../shared/group-chat-types';
 import type { ModeratorUsage } from '../../../shared/maestro-lib/groupchat/types';
 import type { GroupChatWorkflowRun } from '../../../shared/group-chat-workflow-types';
 
@@ -48,6 +52,7 @@ const mockGroupChat = {
 	onParticipantsChanged: vi.fn().mockReturnValue(() => {}),
 	onModeratorUsage: vi.fn().mockReturnValue(() => {}),
 	onParticipantState: vi.fn().mockReturnValue(() => {}),
+	onParticipantLiveOutput: vi.fn().mockReturnValue(() => {}),
 	onModeratorSessionIdChanged: vi.fn().mockReturnValue(() => {}),
 	// The queue moved into main, so the hook loads it on open and subscribes to
 	// the broadcast. Without these the hook throws before it does anything else.
@@ -61,37 +66,12 @@ const mockGroupChat = {
 	onWorkflowRunChanged: vi.fn().mockReturnValue(() => {}),
 };
 
-// ---------------------------------------------------------------------------
-// Store reset helper
-// ---------------------------------------------------------------------------
-const initialGroupChatState = {
-	groupChats: [],
-	activeGroupChatId: null,
-	groupChatMessages: [],
-	groupChatState: 'idle' as const,
-	participantStates: new Map(),
-	moderatorUsage: null,
-	workflowRun: null,
-	groupChatStates: new Map(),
-	allGroupChatParticipantStates: new Map(),
-	unreadGroupChatIds: new Set<string>(),
-	groupChatQueues: {},
-	groupChatReadOnlyMode: false,
-	groupChatRightTab: 'participants' as const,
-	groupChatParticipantColors: {},
-	groupChatStagedImagesById: {},
-	participantLiveOutput: new Map(),
-	groupChatError: null,
-};
-
 beforeEach(() => {
 	vi.clearAllMocks();
 
 	// Reset stores
-	useGroupChatStore.setState(initialGroupChatState);
-	useModalStore.setState({ modals: new Map() });
-	useSessionStore.setState({ sessions: [], activeSessionId: null });
-	useUIStore.setState({ activeFocus: 'main' });
+	resetStores(useGroupChatStore, useModalStore, useSessionStore, useUIStore);
+	useSessionStore.setState({ activeSessionId: null as unknown as string });
 
 	// Attach groupChat mock
 	if (!(window.maestro as any).groupChat) {
@@ -1551,6 +1531,48 @@ describe('useGroupChatHandlers', () => {
 			);
 		});
 
+		it('gives the moderator live output the lifetime of one moderator turn', () => {
+			useGroupChatStore.setState({ activeGroupChatId: 'gc-1', participantLiveOutput: new Map() });
+
+			let stateCallback: (id: string, state: GroupChatState) => void = () => {};
+			mockGroupChat.onStateChange.mockImplementationOnce((cb: typeof stateCallback) => {
+				stateCallback = cb;
+				return () => {};
+			});
+			let outputCallback: (id: string, name: string, chunk: string) => void = () => {};
+			mockGroupChat.onParticipantLiveOutput.mockImplementationOnce((cb: typeof outputCallback) => {
+				outputCallback = cb;
+				return () => {};
+			});
+
+			renderHook(() => useGroupChatHandlers());
+			const buffer = (name: string) =>
+				useGroupChatStore.getState().participantLiveOutput.get(`gc-1:${name}`);
+
+			// Routing turn: accumulates, then goes when the agents take over.
+			act(() => stateCallback('gc-1', 'moderator-thinking'));
+			act(() => outputCallback('gc-1', MODERATOR_LIVE_OUTPUT_NAME, 'rout'));
+			act(() => outputCallback('gc-1', MODERATOR_LIVE_OUTPUT_NAME, 'ing'));
+			expect(buffer(MODERATOR_LIVE_OUTPUT_NAME)).toBe('routing');
+			act(() => stateCallback('gc-1', 'agent-working'));
+			expect(buffer(MODERATOR_LIVE_OUTPUT_NAME)).toBeUndefined();
+
+			// A participant that shares the moderator's display name keeps its own
+			// buffer, and a moderator turn boundary does not clear it.
+			act(() => outputCallback('gc-1', 'Moderator', 'participant'));
+			// A chunk landing after the turn ended must not reach the next one.
+			act(() => outputCallback('gc-1', MODERATOR_LIVE_OUTPUT_NAME, 'late'));
+			act(() => stateCallback('gc-1', 'moderator-thinking'));
+			expect(buffer(MODERATOR_LIVE_OUTPUT_NAME)).toBeUndefined();
+
+			// Synthesis turn, ending in idle.
+			act(() => outputCallback('gc-1', MODERATOR_LIVE_OUTPUT_NAME, 'synthesis'));
+			expect(buffer(MODERATOR_LIVE_OUTPUT_NAME)).toBe('synthesis');
+			act(() => stateCallback('gc-1', 'idle'));
+			expect(buffer(MODERATOR_LIVE_OUTPUT_NAME)).toBeUndefined();
+			expect(buffer('Moderator')).toBe('participant');
+		});
+
 		it('onParticipantsChanged callback updates participants for the chat', () => {
 			useGroupChatStore.setState({
 				groupChats: [{ id: 'gc-1', name: 'Chat', participants: [] } as any],
@@ -1674,6 +1696,19 @@ describe('useGroupChatHandlers', () => {
 				totalCost: 0.01,
 				tokenCount: 100,
 			});
+		});
+
+		it('drops the moderator usage of the chat being left', () => {
+			useGroupChatStore.setState({
+				activeGroupChatId: 'gc-1',
+				moderatorUsage: { contextUsage: 50, totalCost: 0.01, tokenCount: 100 },
+			});
+			renderHook(() => useGroupChatHandlers());
+			expect(useGroupChatStore.getState().moderatorUsage).not.toBeNull();
+
+			act(() => useGroupChatStore.setState({ activeGroupChatId: 'gc-2' }));
+
+			expect(useGroupChatStore.getState().moderatorUsage).toBeNull();
 		});
 
 		it.each([0, 37.5])(

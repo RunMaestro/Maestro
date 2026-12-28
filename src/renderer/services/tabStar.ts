@@ -6,10 +6,22 @@
  * Left Bar's starred list), hands it to a hosted agent's host (`starHostedTab()`), and writes the
  * tab here. A hosted tab is drawn from its host's record, so a star held only in this window is
  * gone on the next sync. For a local or SSH agent the host step is a no-op.
+ *
+ * In the browser the desktop makes all three writes: the star goes through `starTabThroughDesktop()`,
+ * whose request ends in {@link setTabStarredAndConfirm} there.
  */
 
 import { selectSessionById, updateAiTab, useSessionStore } from '../stores/sessionStore';
-import { persistTabStarred } from '../utils/starredSessions';
+import {
+	persistSessionStarred,
+	persistTabStarred,
+	tabStarNoSessionError,
+	tabStarredRef,
+} from '../utils/starredSessions';
+import { logger } from '../utils/logger';
+import { isWebDesktop } from '../utils/runtimeContext';
+import type { StarTabResult } from '../../shared/starTab';
+import { starTabThroughDesktop } from './desktopTabEdit';
 import { starHostedTab } from './hostedTurns';
 
 /**
@@ -21,8 +33,38 @@ export function setTabStarred(sessionId: string, tabId: string, starred: boolean
 	const session = selectSessionById(sessionId)(useSessionStore.getState());
 	const tab = session?.aiTabs.find((candidate) => candidate.id === tabId);
 	if (!session || !tab) return false;
+	if (isWebDesktop()) {
+		void starTabThroughDesktop(sessionId, tabId, starred);
+		return true;
+	}
 	persistTabStarred(session, tab, starred);
 	starHostedTab(session, tabId, starred);
 	updateAiTab(sessionId, tabId, (current) => ({ ...current, starred }));
 	return true;
+}
+
+/**
+ * {@link setTabStarred} for a caller that must be told whether the star took (`maestro-cli tab
+ * star`): the provider write is awaited, and a tab the tab bar would not offer Star on is refused
+ * with the reason. Nothing changes here or on the host when the write fails.
+ */
+export async function setTabStarredAndConfirm(
+	sessionId: string,
+	tabId: string,
+	starred: boolean
+): Promise<StarTabResult> {
+	const session = selectSessionById(sessionId)(useSessionStore.getState());
+	const tab = session?.aiTabs.find((candidate) => candidate.id === tabId);
+	if (!session || !tab) return { success: false, error: `Tab not found: ${tabId}` };
+	const ref = tabStarredRef(session, tab);
+	if (!ref) return { success: false, error: tabStarNoSessionError(tabId) };
+	try {
+		await persistSessionStarred(ref, starred);
+	} catch (error) {
+		logger.error('[tabStar] Star tab failed', undefined, error);
+		return { success: false, error: error instanceof Error ? error.message : String(error) };
+	}
+	starHostedTab(session, tabId, starred);
+	updateAiTab(sessionId, tabId, (current) => ({ ...current, starred }));
+	return { success: true };
 }

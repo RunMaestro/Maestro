@@ -13,12 +13,12 @@
  */
 
 import { ipcMain, App, BrowserWindow } from 'electron';
-import Store from 'electron-store';
 import { logger } from '../../utils/logger';
-import { createIpcHandler, CreateHandlerOptions } from '../../utils/ipcHandler';
+import { createIpcHandler, createHandlerOpts } from '../../utils/ipcHandler';
 import { createSafeSend } from '../../utils/safe-send';
-import { SshRemoteConfig } from '../../../shared/types';
-import type { MaestroSettings } from './persistence';
+import { isFetchUnreachableError } from '../../utils/fetchWithTimeout';
+import { getSshRemoteById } from '../../stores';
+import { MarketplaceFetchError, MarketplaceImportError } from '../../../shared/marketplace-types';
 import {
 	getMarketplaceManifest,
 	refreshMarketplaceManifest,
@@ -32,42 +32,35 @@ const LOG_CONTEXT = '[Marketplace]';
 
 export interface MarketplaceHandlerDependencies {
 	app: App;
-	/** Settings store for SSH remote configuration lookup */
-	settingsStore?: Store<MaestroSettings>;
 	/** Main window getter, used to bridge manifest-change pushes to web clients */
 	getMainWindow?: () => BrowserWindow | null;
 }
 
-let marketplaceSettingsStore: Store<MaestroSettings> | undefined;
 let manifestWatcher: { stop: () => void } | undefined;
 
 /**
- * Get SSH remote configuration by ID from the settings store.
- * Returns undefined if not found or store not provided.
+ * The marketplace service words its failures for the user (offline, a missing document, an
+ * incompatible playbook), and has already reported the ones it caught on the way.
  */
-function getSshRemoteById(sshRemoteId: string): SshRemoteConfig | undefined {
-	if (!marketplaceSettingsStore) {
-		logger.warn(`${LOG_CONTEXT} Settings store not available for SSH remote lookup`, LOG_CONTEXT);
-		return undefined;
-	}
-	const sshRemotes = marketplaceSettingsStore.get('sshRemotes', []) as SshRemoteConfig[];
-	return sshRemotes.find((r) => r.id === sshRemoteId && r.enabled);
+function isExpectedMarketplaceError(error: unknown): boolean {
+	return (
+		error instanceof MarketplaceFetchError ||
+		error instanceof MarketplaceImportError ||
+		isFetchUnreachableError(error) ||
+		(error instanceof Error && error.message.startsWith('SSH remote not found or disabled: '))
+	);
 }
 
-const handlerOpts = (operation: string, logSuccess = true): CreateHandlerOptions => ({
-	context: LOG_CONTEXT,
-	operation,
-	logSuccess,
+const handlerOpts = createHandlerOpts(LOG_CONTEXT, true, {
+	isExpectedError: isExpectedMarketplaceError,
 });
 
 /**
  * Register all Marketplace-related IPC handlers.
  */
 export function registerMarketplaceHandlers(deps: MarketplaceHandlerDependencies): void {
-	const { app, settingsStore, getMainWindow } = deps;
+	const { app, getMainWindow } = deps;
 	const safeSend = createSafeSend(getMainWindow ?? (() => null));
-
-	marketplaceSettingsStore = settingsStore;
 
 	// Setup hot reload watcher for local manifest
 	manifestWatcher?.stop();
@@ -129,7 +122,8 @@ export function registerMarketplaceHandlers(deps: MarketplaceHandlerDependencies
 				sessionId: string,
 				sshRemoteId?: string
 			) => {
-				const sshConfig = sshRemoteId ? getSshRemoteById(sshRemoteId) : undefined;
+				const candidateRemote = sshRemoteId ? getSshRemoteById(sshRemoteId) : undefined;
+				const sshConfig = candidateRemote?.enabled ? candidateRemote : undefined;
 				// Fail loudly when the user opted into SSH but the remote
 				// can't be resolved - silently importing locally would land
 				// the playbook on the wrong host (mirrors the SSH spawn

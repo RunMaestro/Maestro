@@ -5,21 +5,17 @@
  * Move to Host (FED-SSH-06).
  */
 
-import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 
-vi.mock('electron', () => ({
-	ipcMain: { handle: vi.fn() },
-	app: { getVersion: () => '1.0.0' },
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron({
+		app: { getVersion: () => '1.0.0' },
+	})
+);
 vi.mock('../../../../main/maestro-cli-manager', () => ({
 	resolveBundledCliPathSync: () => null,
-}));
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-vi.mock('../../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
 }));
 const requestFromRenderer = vi.fn();
 vi.mock('../../../../main/web-server/callbacks/remoteRequest', () => ({
@@ -27,6 +23,10 @@ vi.mock('../../../../main/web-server/callbacks/remoteRequest', () => ({
 }));
 vi.mock('../../../../main/utils/safe-send', () => ({
 	isWebContentsAvailable: (win: unknown) => Boolean(win),
+}));
+// Moving a Claude agent asks its remote for maestro-p over ssh.
+vi.mock('../../../../main/agents/probeRemoteMaestroP', () => ({
+	ensureRemoteMaestroPProbed: vi.fn(async () => false),
 }));
 vi.mock('../../../../main/utils/agent-busy', () => ({
 	isAgentBusy: () => false,
@@ -45,6 +45,8 @@ import {
 } from '../../../../main/federation';
 import { FEDERATION_NOT_RUNNING_MESSAGE } from '../../../../shared/federationCommands';
 import type { AgentRecord } from '../../../../shared/maestro-lib/store/records';
+import { getHistoryManager } from '../../../../main/history-manager';
+import type { HistoryEntry } from '../../../../shared/types';
 
 const liftableAgent: AgentRecord = {
 	id: 'agent-1',
@@ -84,28 +86,29 @@ const peerHistory = [
 	},
 ];
 
-const handlers = new Map<string, (...args: unknown[]) => Promise<unknown>>();
-const call = (channel: string, ...args: unknown[]) => {
-	const handler = handlers.get(channel);
-	if (!handler) throw new Error(`No handler for ${channel}`);
-	return handler({}, ...args);
-};
+const ipc = createIpcMainHarness(ipcMain);
+const handlers = ipc.handlers;
+const call = (channel: string, ...args: unknown[]) => ipc.invoke(channel, ...args);
 
 function fakeService() {
 	const importAgent = vi.fn(async () => ({ ok: true, value: { agentId: 'host-1', queued: 0 } }));
+	const updateAgent = vi.fn(async () => ({ ok: true, value: {} }));
 	return {
+		updateAgent,
 		peers: vi.fn(() => [{ peerId: 'a', connection: 'connected', agentCount: 2 }]),
 		snapshot: vi.fn(() => ({ peers: [{ peerId: 'a' }] })),
 		transcript: vi.fn(async () => [{ id: 'e1' }]),
 		history: vi.fn(async () => peerHistory),
 		historyRemove: vi.fn(async () => true),
-		historyUpdate: vi.fn(async () => true),
 		reconnect: vi.fn(async (peerId: string) => ({ ok: true, peer: { peerId } })),
 		act: vi.fn(async () => ({ ok: true, result: { kind: 'new-tab', tabId: 't9' } })),
 		importAgent,
 		hostClient: vi.fn(() => ({
 			peer: 'build-box',
-			client: { agents: { import: importAgent, remove: vi.fn() } },
+			client: {
+				connection: { capabilities: async () => ({ ok: true, value: ['import-durable'] }) },
+				agents: { import: importAgent, update: updateAgent, remove: vi.fn() },
+			},
 		})),
 	};
 }
@@ -115,12 +118,7 @@ const safeSend = vi.fn();
 describe('federation IPC handlers', () => {
 	beforeEach(() => {
 		safeSend.mockReset();
-		handlers.clear();
-		(ipcMain.handle as Mock).mockImplementation(
-			(channel: string, handler: (...args: unknown[]) => Promise<unknown>) => {
-				handlers.set(channel, handler);
-			}
-		);
+		ipc.clear();
 		setPeerMirrorServiceForTests(null);
 		requestFromRenderer.mockReset();
 		sessions = [liftableAgent];
@@ -138,28 +136,46 @@ describe('federation IPC handlers', () => {
 		});
 	});
 
-	it('registers the nineteen federation channels', () => {
+	it('registers all federation channels', () => {
 		expect([...handlers.keys()].sort()).toEqual([
 			'federation:act',
 			'federation:autoRun',
 			'federation:autoStatus',
 			'federation:comeHome',
+			'federation:createAgent',
 			'federation:historyDelete',
 			'federation:historyGraph',
 			'federation:historyOffset',
 			'federation:historyPage',
-			'federation:historyUpdate',
 			'federation:hostStatus',
 			'federation:lastComeHomeReport',
 			'federation:lift',
+			'federation:linkStation',
+			'federation:listModels',
+			'federation:listPairedStations',
+			'federation:listProviders',
+			'federation:migrateStations',
+			'federation:pairCancel',
+			'federation:pairImport',
+			'federation:pairRequest',
+			'federation:pairStart',
+			'federation:pairStatus',
+			'federation:pairStop',
+			'federation:pairSubmit',
 			'federation:peers',
 			'federation:reconnect',
+			'federation:removePairedStation',
 			'federation:setupHost',
 			'federation:snapshot',
+			'federation:stations',
 			'federation:status',
 			'federation:stopHost',
 			'federation:transcript',
+			'federation:turnCancel',
+			'federation:turnStart',
+			'federation:turnWait',
 			'federation:unlift',
+			'federation:unlinkStation',
 		]);
 	});
 
@@ -261,9 +277,6 @@ describe('federation IPC handlers', () => {
 			await expect(call('federation:historyGraph', 'a', 'x', 24, null)).rejects.toThrow(off);
 			await expect(call('federation:historyOffset', 'a', 'x', NOW, null)).rejects.toThrow(off);
 			await expect(call('federation:historyDelete', 'a', 'x', 'h1')).rejects.toThrow(off);
-			await expect(
-				call('federation:historyUpdate', 'a', 'x', 'h1', { validated: true })
-			).rejects.toThrow(off);
 		});
 
 		it('still serves Stop Host and Remove Host: they need no peer mirror', async () => {
@@ -402,6 +415,11 @@ describe('federation IPC handlers', () => {
 			const answer = await call('federation:lift', 'agent-1', { withEnv: 'yes' });
 			expect(answer).toMatchObject({ ok: true, result: { target: 'build-box:host-1' } });
 			expect(service.importAgent).toHaveBeenCalledTimes(1);
+			// The host must run the token source this agent used over SSH, not its own default.
+			expect(service.updateAgent).toHaveBeenCalledExactlyOnceWith(
+				'host-1',
+				expect.objectContaining({ enableMaestroP: false, maestroPMode: 'dynamic' })
+			);
 			expect(requestFromRenderer).toHaveBeenCalledWith(
 				mainWindow,
 				'remote:updateSessionConfig',
@@ -419,21 +437,85 @@ describe('federation IPC handlers', () => {
 		});
 
 		describe('history', () => {
-			it('deletes and validates an entry through the service', async () => {
+			it('deletes an entry through the service', async () => {
 				expect(await call('federation:historyDelete', 'a', 'x', 'h1')).toBe(true);
 				expect(service.historyRemove).toHaveBeenCalledWith('a', 'x', 'h1');
-				expect(await call('federation:historyUpdate', 'a', 'x', 'h1', { validated: false })).toBe(
-					true
-				);
-				expect(service.historyUpdate).toHaveBeenCalledWith('a', 'x', 'h1', { validated: false });
 			});
 
-			it('refuses an edit with no entry id or no boolean validated', async () => {
+			it('refuses a delete with no entry id', async () => {
 				await expect(call('federation:historyDelete', 'a', 'x', '')).rejects.toThrow(/entry id/);
-				await expect(
-					call('federation:historyUpdate', 'a', 'x', 'h1', { summary: 'rewritten' })
-				).rejects.toThrow(/validated/);
-				expect(service.historyUpdate).not.toHaveBeenCalled();
+				expect(service.historyRemove).not.toHaveBeenCalled();
+			});
+
+			describe('of an agent with History here from before the move', () => {
+				const manager = getHistoryManager();
+				const local = (id: string, hoursAgo: number, extra: Partial<HistoryEntry> = {}) =>
+					({
+						id,
+						type: 'USER',
+						timestamp: NOW - hoursAgo * HOUR,
+						summary: id,
+						projectPath: '/p',
+						sessionId: 'agent-1',
+						...extra,
+					}) as HistoryEntry;
+				type Page = { entries: HistoryEntry[]; total: number; hasMore: boolean };
+
+				beforeEach(() => {
+					// The pointer names the exact remote, as every move since writes it.
+					sessions = [
+						{
+							...liftableAgent,
+							liftedTo: { peer: 'old-label', agentId: 'x', at: 1, hostRemoteId: 'remote-1' },
+						} as AgentRecord,
+					];
+					service.peers.mockReturnValue([
+						{ peerId: 'a', remoteId: 'remote-1', connection: 'connected', agentCount: 1 },
+					] as never);
+					service.history.mockResolvedValue([
+						{ ...peerHistory[0], sessionId: 'x' },
+						{ ...peerHistory[2], sessionId: 'someone-else' },
+					] as never);
+					vi.spyOn(manager, 'getEntries').mockImplementation(async (id) =>
+						id === 'agent-1'
+							? [
+									local('before-1', 3),
+									// Also in the project's shared History the host serves: the copy here is edited here.
+									local('h3', 30, { summary: 'local copy' }),
+									local('before-2', 40),
+								]
+							: []
+					);
+				});
+				afterEach(() => vi.restoreAllMocks());
+
+				it('pages, graphs, and jumps over both as one list, each entry once', async () => {
+					for (const peer of ['a', { remoteId: 'remote-1' }]) {
+						const page = (await call('federation:historyPage', peer, 'x', {
+							pagination: { offset: 1, limit: 2 },
+						})) as Page;
+						expect(page.entries.map((entry) => entry.id)).toEqual(['before-1', 'h3']);
+						expect(page).toMatchObject({ total: 4, hasMore: true });
+						expect(page.entries[1].summary).toBe('local copy');
+						// The panel opens a conversation of the host agent, where the tab is now.
+						expect(page.entries.map((entry) => entry.sessionId)).toEqual(['x', 'x']);
+					}
+					expect(await call('federation:historyGraph', 'a', 'x', 12, null)).toMatchObject({
+						totalCount: 4,
+					});
+					expect(await call('federation:historyOffset', 'a', 'x', NOW - 35 * HOUR, null)).toBe(3);
+				});
+
+				it('deletes an entry on both sides, and answers true when either has it', async () => {
+					const remove = vi.spyOn(manager, 'deleteEntry').mockResolvedValue(true);
+					service.historyRemove.mockResolvedValue(false);
+					expect(await call('federation:historyDelete', 'a', 'x', 'before-1')).toBe(true);
+					expect(remove).toHaveBeenCalledWith('agent-1', 'before-1');
+					remove.mockResolvedValue(false);
+					service.historyRemove.mockResolvedValue(true);
+					expect(await call('federation:historyDelete', 'a', 'x', 'h1')).toBe(true);
+					expect(remove).toHaveBeenCalledWith('agent-1', 'h1');
+				});
 			});
 
 			it('pages the service History newest first, after the lookback and the filters', async () => {

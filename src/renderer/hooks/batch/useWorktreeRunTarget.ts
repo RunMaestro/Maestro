@@ -10,7 +10,7 @@
 
 import { useState, useMemo, useCallback } from 'react';
 import type { Session, WorktreeRunTarget } from '../../types';
-import { getModalActions } from '../../stores/modalStore';
+import { useModalStore } from '../../stores/modalStore';
 
 export interface UseWorktreeRunTargetDeps {
 	activeSession: Session | undefined;
@@ -58,7 +58,7 @@ export function useWorktreeRunTarget({
 	const handleOpenWorktreeConfig = useCallback(() => {
 		// Open worktree config on top of the batch runner (WORKTREE_CONFIG priority 752 > BATCH_RUNNER 720).
 		// The batch runner stays open underneath so the user returns to it after configuring.
-		getModalActions().setWorktreeConfigModalOpen(true);
+		useModalStore.getState().openModal('worktreeConfig');
 	}, []);
 
 	return {

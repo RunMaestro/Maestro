@@ -21,10 +21,15 @@ import * as path from 'path';
 import { embedSystemPromptInPrompt } from '../../../shared/embeddedSystemPrompt';
 import { signalRemoteAgent } from '../../../shared/maestro-lib/control/ssh-remote-signal';
 import { isolateAgentEnv } from '../../helpers/agentEnvIsolation';
-import { GrokOutputParser } from '../../../main/parsers/grok-output-parser';
+import { ClaudeOutputParser } from '../../../shared/maestro-lib/parsers/claude-output-parser';
+import { GrokOutputParser } from '../../../shared/maestro-lib/parsers/grok-output-parser';
+import { UNAPPROVED_PROMPT_STDERR_PREFIX } from '../../../shared/unapprovedToolCalls';
+import { capabilitySnapshots } from '../../../main/agents/capability-snapshot';
+import { reportCueAuthFailure } from '../../../main/cue/cue-auth-detector';
 import * as proofIdentity from '../../../main/plugins/plugin-tool-run-identity';
 import * as wakaTime from '../../../main/wakatime-instance';
 import { logger } from '../../../main/utils/logger';
+import { installHostedLaunchGuard } from '../../../main/utils/hosted-launch-guard';
 import type { SpawnBuildResult } from '../../../main/cue/cue-spawn-builder';
 import type { ChildProcess } from 'child_process';
 import type { CueEvent, CueSubscription } from '../../../main/cue/cue-types';
@@ -148,6 +153,7 @@ vi.mock('../../../shared/maestro-lib/launch/agent-args', async (importOriginal) 
 	...(await importOriginal<typeof import('../../../shared/maestro-lib/launch/agent-args')>()),
 	buildAgentArgs: (...args: unknown[]) => mockBuildAgentArgs(...args),
 	applyAgentConfigOverrides: (...args: unknown[]) => mockApplyOverrides(...args),
+	inheritedSpawnEnv: () => ({}),
 }));
 
 // Mock wrapSpawnWithSsh
@@ -395,6 +401,74 @@ describe('cue-executor', () => {
 			await resultPromise;
 		});
 
+		describe('a hosted agent', () => {
+			const runTurn = vi.fn();
+
+			beforeEach(() => {
+				runTurn.mockReset();
+				installHostedLaunchGuard({
+					sessions: () => [
+						{ id: createMockSession().id, liftedTo: { peer: 'box', agentId: 'h1', at: 1 } },
+					],
+					hostedEnabled: () => true,
+					runTurn,
+				});
+			});
+			afterEach(() => installHostedLaunchGuard(null));
+
+			it('runs on its host and records the answer as this run', async () => {
+				runTurn.mockResolvedValue({ status: 'completed', answer: 'done', agentSessionId: 's1' });
+				const onRunTranscript = vi.fn();
+				const signal = new AbortController().signal;
+				const result = await executeCuePrompt(
+					createExecutionConfig({
+						onRunTranscript,
+						signal,
+						sshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+						customModel: 'opus',
+					})
+				);
+
+				expect(result).toMatchObject({
+					status: 'completed',
+					stdout: 'done',
+					exitCode: 0,
+					providerSessionId: 's1',
+					executionStarted: true,
+				});
+				expect(runTurn).toHaveBeenCalledExactlyOnceWith(
+					expect.objectContaining({
+						prompt: expect.stringContaining('Default test prompt body'),
+						querySource: 'cue',
+						model: 'opus',
+						timeoutMs: 30000,
+						signal,
+					})
+				);
+				expect(onRunTranscript).toHaveBeenCalledExactlyOnceWith(
+					expect.objectContaining({ rawStdout: 'done', providerSessionId: 's1' })
+				);
+				expect(mockSpawn).not.toHaveBeenCalled();
+				expect(mockWrapSpawnWithSsh).not.toHaveBeenCalled();
+			});
+
+			it.each(['failed', 'timeout'] as const)(
+				'reports a run the host did not finish (%s) with its reason, and never falls back to SSH',
+				async (status) => {
+					runTurn.mockResolvedValue({ status, error: 'box is offline', started: false });
+					const result = await executeCuePrompt(
+						createExecutionConfig({ sshRemoteConfig: { enabled: true, remoteId: 'remote-1' } })
+					);
+					expect(result).toMatchObject({
+						status,
+						stderr: expect.stringContaining('box is offline'),
+						executionStarted: false,
+					});
+					expect(mockSpawn).not.toHaveBeenCalled();
+				}
+			);
+		});
+
 		describe('New Session Message', () => {
 			// Every Cue run is a fresh provider session (no --resume), so the
 			// agent's standing instructions ride along on each one.
@@ -569,7 +643,7 @@ describe('cue-executor', () => {
 		});
 
 		describe('Maestro system prompt', () => {
-			it('delivers appendSystemPrompt with the native flag for supporting agents', async () => {
+			it('delivers appendSystemPrompt in a file for supporting agents', async () => {
 				mockGetAgentCapabilities.mockReturnValueOnce({
 					...mockGetAgentCapabilities(),
 					supportsAppendSystemPrompt: true,
@@ -580,12 +654,14 @@ describe('cue-executor', () => {
 				});
 
 				const resultPromise = executeCuePrompt(config);
-				await vi.advanceTimersByTimeAsync(0);
+				// The file is written with real I/O, which fake timers do not advance.
+				await vi.waitFor(() => expect(mockSpawn).toHaveBeenCalled());
 
 				const [, spawnedArgs] = mockSpawn.mock.calls[0] as [string, string[], unknown];
-				const idx = spawnedArgs.indexOf('--append-system-prompt');
+				const idx = spawnedArgs.indexOf('--append-system-prompt-file');
 				expect(idx).toBeGreaterThan(-1);
-				expect(spawnedArgs[idx + 1]).toBe('MAESTRO SYS');
+				expect(spawnedArgs[idx + 1]).toContain('maestro-sysprompt-');
+				expect(spawnedArgs.join(' ')).not.toContain('MAESTRO SYS');
 				expect(spawnedArgs[spawnedArgs.length - 1]).toContain('Hello world');
 
 				mockChild.emit('close', 0);
@@ -1622,6 +1698,87 @@ describe('cue-executor', () => {
 
 			expect(result.stdout).toBe('Hello, here is a longer response.');
 		});
+	});
+
+	// The run's status and its sign-in check read the same output. A run failed
+	// only because nobody could approve a tool call still answered, so words in
+	// that answer say nothing about the agent's credentials.
+	describe('refused tool calls and the sign-in check', () => {
+		let markAuthRequired: ReturnType<typeof vi.spyOn>;
+
+		beforeEach(() => {
+			markAuthRequired = vi
+				.spyOn(capabilitySnapshots, 'markAuthRequired')
+				.mockImplementation(() => undefined);
+		});
+
+		afterEach(() => {
+			markAuthRequired.mockRestore();
+			mockGetOutputParser.mockReturnValue(null);
+		});
+
+		const line = (record: Record<string, unknown>) => JSON.stringify(record) + '\n';
+		const refusedCall = line({
+			type: 'system',
+			subtype: 'permission_denied',
+			tool_name: 'Bash',
+			decision_reason_type: 'other',
+			message: 'This command requires approval',
+		});
+		const answer = (text: string, fields: Record<string, unknown> = {}) =>
+			line({ type: 'result', subtype: 'success', is_error: false, result: text, ...fields });
+
+		async function runAndReport(output: { stdout: string[]; stderr?: string }, exitCode: number) {
+			mockGetOutputParser.mockReturnValue(new ClaudeOutputParser() as never);
+			const pending = executeCuePrompt(createExecutionConfig());
+			await vi.advanceTimersByTimeAsync(0);
+			if (output.stderr) mockChild.stderr.emit('data', output.stderr);
+			for (const chunk of output.stdout) mockChild.stdout.emit('data', chunk);
+			mockChild.emit('close', exitCode);
+			const result = await pending;
+			return { result, reported: reportCueAuthFailure(null, result, 'claude-code') };
+		}
+
+		const unauthorizedAnswer = answer(
+			'I could not inspect the unauthorized response because the command requires approval.'
+		);
+
+		it.each([
+			['a print-mode refusal', { stdout: [refusedCall, unauthorizedAnswer] }],
+			[
+				'a TUI refusal',
+				{
+					stdout: [unauthorizedAnswer],
+					stderr: `${UNAPPROVED_PROMPT_STDERR_PREFIX}Do you want to create unauthorized.ts?\n`,
+				},
+			],
+		])(
+			'does not ask for sign-in after %s whose text says "unauthorized"',
+			async (_label, output) => {
+				const { result, reported } = await runAndReport(output, 0);
+
+				expect(result.status).toBe('failed');
+				expect(result.stderr).toContain('no one to approve it');
+				expect(result.stdout).toContain('unauthorized');
+				expect(reported).toBe(false);
+				expect(markAuthRequired).not.toHaveBeenCalled();
+			}
+		);
+
+		it.each([0, 1])(
+			'still asks for sign-in when it expired in a run that also had a refusal (exit %i)',
+			async (exitCode) => {
+				const expired = answer('OAuth token has expired. Please run /login.', { is_error: true });
+				const { result, reported } = await runAndReport(
+					{ stdout: [refusedCall, expired] },
+					exitCode
+				);
+
+				expect(result.status).toBe('failed');
+				expect(reported).toBe(true);
+				expect(markAuthRequired).toHaveBeenCalledOnce();
+			}
+		);
 	});
 
 	describe('provider session id extraction', () => {

@@ -12,9 +12,6 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { AutoRunDebugSnapshot } from '../../../shared/debugPackage';
 import type { AutoRunSnapshotResult } from '../../../main/debug-package/autorun-snapshots';
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
 vi.mock('../../../main/agents', () => ({}));
 vi.mock('../../../main/process-manager', () => ({}));
 vi.mock('../../../main/web-server', () => ({}));

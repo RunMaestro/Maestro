@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
 	computePercentiles,
+	computeWeightedPercentiles,
 	percentilesFromSorted,
 	percentileOfSorted,
 	emptyPercentiles,
@@ -65,6 +66,24 @@ describe('percentiles', () => {
 			const unsorted = computePercentiles([100, 1, 50, 25, 75]);
 			const sorted = percentilesFromSorted([1, 25, 50, 75, 100]);
 			expect(unsorted).toEqual(sorted);
+		});
+	});
+
+	describe('computeWeightedPercentiles', () => {
+		it('matches repeating each value by its count', () => {
+			const counts = new Map([
+				[900, 1],
+				[10, 40],
+				[25, 7],
+				[300, 12],
+			]);
+			const values = Array.from(counts).flatMap(([value, count]) => Array(count).fill(value));
+			expect(computeWeightedPercentiles(counts)).toEqual(computePercentiles(values));
+		});
+
+		it('is empty for no values, and ignores a zero count', () => {
+			expect(computeWeightedPercentiles(new Map())).toEqual(emptyPercentiles());
+			expect(computeWeightedPercentiles(new Map([[5, 0]]))).toEqual(emptyPercentiles());
 		});
 	});
 

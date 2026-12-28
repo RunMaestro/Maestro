@@ -9,10 +9,13 @@ export interface UseCueReturn {
 	activeRuns: CueRunResult[];
 	activityLog: CueRunResult[];
 	queueStatus: Record<string, number>;
-	/** Lifetime count of Cue events from the on-disk journal. */
-	eventCount: number;
 	loading: boolean;
 	error: string | null;
+	/**
+	 * Why the engine is idle although Cue is switched on, normally another
+	 * Maestro process holding the engine lease. `null` while it is running.
+	 */
+	leaseBlockedReason: string | null;
 	enable: () => Promise<void>;
 	disable: () => Promise<void>;
 	stopRun: (runId: string) => Promise<void>;
@@ -48,12 +51,16 @@ export function useCue(options?: UseCueOptions): UseCueReturn {
 	const [activeRuns, setActiveRuns] = useState<CueRunResult[]>([]);
 	const [activityLog, setActivityLog] = useState<CueRunResult[]>([]);
 	const [queueStatus, setQueueStatus] = useState<Record<string, number>>({});
-	const [eventCount, setEventCount] = useState(0);
+	const [leaseBlockedReason, setLeaseBlockedReason] = useState<string | null>(null);
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<string | null>(null);
 	const mountedRef = useRef(true);
+	// Monotonic token bumped on disable() so an older in-flight refresh()
+	// cannot restore a stale leaseBlockedReason after Cue was switched off.
+	const leaseEpochRef = useRef(0);
 
 	const refresh = useCallback(async () => {
+		const epoch = leaseEpochRef.current;
 		try {
 			setError(null);
 			// NOTE: these reads bypass the cueService wrapper deliberately.
@@ -62,19 +69,35 @@ export function useCue(options?: UseCueOptions): UseCueReturn {
 			// powers the Cue dashboard, where an IPC failure must surface as
 			// a user-visible error banner. Going direct preserves the catch
 			// path below; the wrapper would make `err` unreachable here.
-			const [statusData, runsData, logData, queueData, eventCountData] = await Promise.all([
-				window.maestro.cue.getStatus(),
-				window.maestro.cue.getActiveRuns(),
-				window.maestro.cue.getActivityLog(1000),
-				window.maestro.cue.getQueueStatus(),
-				window.maestro.cue.getEventCount(),
+			// The lease reason is settled on its own: a failure there must not
+			// discard the status data, which would leave the dashboard stale.
+			const [core, blocked] = await Promise.allSettled([
+				Promise.all([
+					window.maestro.cue.getStatus(),
+					window.maestro.cue.getActiveRuns(),
+					window.maestro.cue.getActivityLog(1000),
+					window.maestro.cue.getQueueStatus(),
+				]),
+				window.maestro.cue.getLeaseBlockedReason(),
 			]);
 			if (!mountedRef.current) return;
+			if (epoch === leaseEpochRef.current) {
+				if (blocked.status === 'fulfilled') {
+					setLeaseBlockedReason(blocked.value);
+				} else {
+					setLeaseBlockedReason(null);
+				}
+			}
+			if (core.status === 'rejected') throw core.reason;
+			const [statusData, runsData, logData, queueData] = core.value;
 			setSessions(statusData);
 			setActiveRuns(runsData);
 			setActivityLog(logData);
 			setQueueStatus(queueData);
-			setEventCount(eventCountData);
+			if (blocked.status === 'rejected') {
+				const reason = blocked.reason;
+				setError(reason instanceof Error ? reason.message : 'Failed to fetch Cue lease status');
+			}
 		} catch (err) {
 			if (!mountedRef.current) return;
 			setError(err instanceof Error ? err.message : 'Failed to fetch Cue status');
@@ -92,6 +115,10 @@ export function useCue(options?: UseCueOptions): UseCueReturn {
 
 	const disable = useCallback(async () => {
 		await cueService.disable();
+		leaseEpochRef.current += 1;
+		if (mountedRef.current) {
+			setLeaseBlockedReason(null);
+		}
 		await refresh();
 	}, [refresh]);
 
@@ -191,9 +218,9 @@ export function useCue(options?: UseCueOptions): UseCueReturn {
 		activeRuns,
 		activityLog,
 		queueStatus,
-		eventCount,
 		loading,
 		error,
+		leaseBlockedReason,
 		enable,
 		disable,
 		stopRun,

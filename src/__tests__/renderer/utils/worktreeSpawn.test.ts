@@ -35,6 +35,7 @@ import {
 	isRecentlyCreatedWorktreePath,
 	clearRecentlyCreatedWorktreePath,
 } from '../../../renderer/utils/worktreeDedup';
+import { notifyToast } from '../../../renderer/stores/notificationStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import type { BatchRunConfig } from '../../../renderer/types';
@@ -126,6 +127,27 @@ describe('spawnWorktreeAgentAndDispatch dedup-mark robustness', () => {
 		await spawnWorktreeAgentAndDispatch(parentSession, makeConfig());
 
 		expect(isRecentlyCreatedWorktreePath('/repos/other-checkout/feat-autorun')).toBe(true);
+	});
+
+	it('says it opened an existing worktree, unless the launch asked for quiet', async () => {
+		mockGit.worktreeSetup.mockResolvedValue({
+			success: true,
+			alreadyExisted: true,
+			existingPath: '/repos/other-checkout/feat-autorun',
+		});
+		const notices = () =>
+			vi
+				.mocked(notifyToast)
+				.mock.calls.filter(([toast]) => toast.title === 'Worktree Already Existed').length;
+		const before = notices();
+
+		const quiet = makeConfig();
+		quiet.worktreeTarget = { ...quiet.worktreeTarget!, quiet: true };
+		await spawnWorktreeAgentAndDispatch(parentSession, quiet);
+		expect(notices()).toBe(before);
+
+		await spawnWorktreeAgentAndDispatch(parentSession, makeConfig());
+		expect(notices()).toBe(before + 1);
 	});
 
 	it('does not leave the path marked when worktree creation fails', async () => {

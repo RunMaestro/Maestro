@@ -37,6 +37,7 @@ import { formatDurationCompact } from '../../shared/duration';
 import { captureException, captureMessage } from '../utils/sentry';
 import { generateId } from '../utils/ids';
 import { logger } from '../utils/logger';
+import type { LeaderboardRegistration } from '../types';
 
 /** Settings key holding the queue of deltas that failed to submit. */
 export const LEADERBOARD_OUTBOX_KEY = 'leaderboardDeltaOutbox';
@@ -261,6 +262,40 @@ export function authStatusMatchesEmail(statusEmail: string | undefined, email: s
 // Submission
 // ============================================================================
 
+/** The identity and social handles a submission carries for its profile. */
+export type LeaderboardProfileFields = Pick<
+	LeaderboardRegistration,
+	| 'email'
+	| 'displayName'
+	| 'githubUsername'
+	| 'twitterHandle'
+	| 'linkedinHandle'
+	| 'discordUsername'
+	| 'blueskyHandle'
+>;
+
+/**
+ * The profile part of a submit payload, from the stored registration.
+ *
+ * Every submit path must send the whole set. The server keeps the stored
+ * profile only when a submission carries no handles at all; one that carries
+ * any handle is authoritative, so a handle left out here is CLEARED on
+ * runmaestro.ai (the Bluesky icon vanished this way from background submits).
+ */
+export function leaderboardProfileFields(
+	registration: LeaderboardRegistration
+): LeaderboardProfileFields {
+	return {
+		email: registration.email,
+		displayName: registration.displayName,
+		githubUsername: registration.githubUsername,
+		twitterHandle: registration.twitterHandle,
+		linkedinHandle: registration.linkedinHandle,
+		discordUsername: registration.discordUsername,
+		blueskyHandle: registration.blueskyHandle,
+	};
+}
+
 /**
  * POST one delta. Returns false for any outcome that did not reach the server's
  * totals, so the caller can queue it rather than lose it.
@@ -276,11 +311,7 @@ async function postLeaderboardDelta(args: SubmitLeaderboardTimeDeltaArgs): Promi
 
 	try {
 		const result = await window.maestro.leaderboard.submit({
-			email: registration.email,
-			displayName: registration.displayName,
-			githubUsername: registration.githubUsername,
-			twitterHandle: registration.twitterHandle,
-			linkedinHandle: registration.linkedinHandle,
+			...leaderboardProfileFields(registration),
 			badgeLevel: badge?.level ?? 0,
 			badgeName: badge?.name ?? 'No Badge Yet',
 			cumulativeTimeMs: stats.cumulativeTimeMs,

@@ -4,9 +4,12 @@ import {
 	AA_LARGE_CONTRAST,
 	adjustBrightness,
 	blendColors,
+	contrastForegroundOn,
 	contrastRatio,
 	cssColorToHex,
+	getStatusForeground,
 	hexToRgb,
+	inferThemeMode,
 	isReadableOn,
 	readableTextOn,
 	relativeLuminance,
@@ -97,6 +100,28 @@ describe('colorContrast', () => {
 			expect(cssColorToHex('rgb(249 231 159 / 100%)')).toBe('#f9e79f');
 		});
 
+		it('returns null for a malformed number instead of a color made of NaN', () => {
+			for (const value of [
+				'hsl(0, ..%, 50%)',
+				'hsl(0, 0%, .%)',
+				'hsl(1.2.3, 0%, 50%)',
+				`hsl(${'9'.repeat(400)}, 50%, 50%)`,
+				'rgb(., 0, 0)',
+			]) {
+				expect(cssColorToHex(value), value).toBeNull();
+			}
+		});
+
+		it('reads named colors and hsl(), which a custom theme may be typed in', () => {
+			expect(cssColorToHex('White')).toBe('#ffffff');
+			expect(cssColorToHex('rebeccapurple')).toBe('#663399');
+			expect(cssColorToHex('hsl(0, 0%, 98%)')).toBe('#fafafa');
+			expect(cssColorToHex('hsl(210deg 100% 50%)')).toBe('#0080ff');
+			expect(cssColorToHex('hsl(-150, 100%, 50%)')).toBe('#0080ff');
+			expect(cssColorToHex('hsla(0, 0%, 98%, 0.5)')).toBeNull();
+			expect(cssColorToHex('hsl(210 100% 50% / 100%)')).toBe('#0080ff');
+		});
+
 		it('refuses translucent colors, whose effective color depends on the backdrop', () => {
 			expect(cssColorToHex('rgba(0, 0, 0, 0)')).toBeNull();
 			expect(cssColorToHex('rgba(249, 231, 159, 0.5)')).toBeNull();
@@ -104,7 +129,16 @@ describe('colorContrast', () => {
 		});
 
 		it('refuses everything it cannot measure', () => {
-			for (const value of ['none', 'url(#grad)', 'red', 'hsl(0, 0%, 0%)', '', undefined, null]) {
+			for (const value of [
+				'none',
+				'transparent',
+				'constructor',
+				'url(#grad)',
+				'oklch(0.6 0.1 200)',
+				'',
+				undefined,
+				null,
+			]) {
 				expect(cssColorToHex(value)).toBeNull();
 			}
 		});
@@ -153,6 +187,99 @@ describe('colorContrast', () => {
 			expect(contrastRatio(preferred, bg)).toBeLessThan(AA_CONTRAST);
 			expect(readableTextOn(preferred, [bg], AA_LARGE_CONTRAST)).toBe(preferred);
 			expect(readableTextOn(preferred, [bg])).not.toBe(preferred);
+		});
+	});
+
+	describe('contrastForegroundOn', () => {
+		const dracula = {
+			bgMain: '#282a36',
+			textMain: '#f8f8f2',
+			accentForeground: '#282a36',
+		};
+		const githubLight = {
+			bgMain: '#ffffff',
+			textMain: '#1f2328',
+			accentForeground: '#ffffff',
+		};
+
+		it('picks the theme dark pole on bright dark-theme fills and clears AA', () => {
+			const fg = contrastForegroundOn('#50fa7b', dracula);
+			expect(fg).toBe('#282a36');
+			expect(contrastRatio(fg, '#50fa7b')).toBeGreaterThanOrEqual(AA_CONTRAST);
+		});
+
+		it('picks the theme light pole on saturated light-theme fills and clears AA', () => {
+			const fg = contrastForegroundOn('#cf222e', githubLight);
+			expect(fg).toBe('#ffffff');
+			expect(contrastRatio(fg, '#cf222e')).toBeGreaterThanOrEqual(AA_CONTRAST);
+		});
+
+		it('nudges the pole when a mid-luminance status fill needs extra contrast', () => {
+			// Nord error (#bf616a) needs darker than #2e3440 to clear 4.5:1.
+			const nord = { bgMain: '#2e3440', textMain: '#eceff4' };
+			const fg = contrastForegroundOn('#bf616a', nord);
+			expect(contrastRatio(fg, '#bf616a')).toBeGreaterThanOrEqual(AA_CONTRAST);
+		});
+
+		it('clears AA on composited translucent fills (e.g. Dracula soft remove button)', () => {
+			const softErrorBg = transparentize('#ff5555', '#21222c', 0.6);
+			const fg = contrastForegroundOn(softErrorBg, dracula);
+			expect(contrastRatio(fg, softErrorBg)).toBeGreaterThanOrEqual(AA_CONTRAST);
+		});
+
+		it('normalizes rgb() and 3-digit hex backgrounds before measuring', () => {
+			expect(contrastForegroundOn('rgb(80, 250, 123)', dracula)).toBe('#282a36');
+			expect(contrastForegroundOn('#5f7', dracula)).toBe('#282a36');
+		});
+
+		it('falls back cleanly for unparseable CSS colors', () => {
+			expect(contrastForegroundOn('oklch(0.6 0.2 25)', dracula)).toBe('#282a36');
+			expect(
+				contrastForegroundOn('var(--custom-error)', { bgMain: '#111111', textMain: '#eeeeee' })
+			).toBe('#111111');
+		});
+	});
+
+	describe('getStatusForeground', () => {
+		const palette = {
+			bgMain: '#282a36',
+			textMain: '#f8f8f2',
+			accentForeground: '#282a36',
+			success: '#50fa7b',
+			warning: '#ffb86c',
+			error: '#ff5555',
+		};
+
+		it('derives AA-compliant foregrounds for all three status roles when unset', () => {
+			for (const role of ['success', 'warning', 'error'] as const) {
+				const fg = getStatusForeground(palette, role);
+				expect(contrastRatio(fg, palette[role])).toBeGreaterThanOrEqual(AA_CONTRAST);
+			}
+		});
+
+		it('honors explicit theme overrides when provided', () => {
+			const withOverrides = {
+				...palette,
+				successForeground: '#010203',
+				warningForeground: '#040506',
+				errorForeground: '#070809',
+			};
+			expect(getStatusForeground(withOverrides, 'success')).toBe('#010203');
+			expect(getStatusForeground(withOverrides, 'warning')).toBe('#040506');
+			expect(getStatusForeground(withOverrides, 'error')).toBe('#070809');
+		});
+	});
+
+	describe('inferThemeMode', () => {
+		it('classifies high-luminance surfaces as light and low-luminance surfaces as dark', () => {
+			expect(inferThemeMode('#ffffff')).toBe('light');
+			expect(inferThemeMode('#fdf6e3')).toBe('light');
+			expect(inferThemeMode('rgb(250, 250, 250)')).toBe('light');
+			expect(inferThemeMode('white')).toBe('light');
+			expect(inferThemeMode('hsl(40, 60%, 95%)')).toBe('light');
+			expect(inferThemeMode('#282a36')).toBe('dark');
+			expect(inferThemeMode('#010204')).toBe('dark');
+			expect(inferThemeMode('oklch(0.6 0.1 200)')).toBe('dark');
 		});
 	});
 });

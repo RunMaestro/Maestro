@@ -1,5 +1,7 @@
-/** Increment when a host/client setup capability cannot safely interoperate. */
+/** Increment when a host/client setup capability adds a new revision. */
 export const LITE_SETUP_REVISION = 6;
+/** Minimum host setup revision compatible with this Lite client without requiring a Lite rebuild. */
+export const LITE_MIN_SETUP_REVISION = 6;
 export interface ConnectionDescriptor {
 	path: '/.well-known/maestro/connect';
 	authentication: 'device-pairing';

@@ -19,6 +19,7 @@ import {
 	STEERED_LOG_FIELD_PREFIX,
 	type GroupChatSteerTarget,
 	parseGroupChatSteerResult,
+	steerJoinsRunningRound,
 } from '../../shared/groupChatSteering';
 
 const alice: GroupChatSteerTarget = {
@@ -229,5 +230,16 @@ describe('parseGroupChatSteerResult', () => {
 		});
 		expect(parseGroupChatSteerResult({ outcome: 'nope' })).toBeNull();
 		expect(parseGroupChatSteerResult(null)).toBeNull();
+	});
+});
+
+describe('steerJoinsRunningRound', () => {
+	const message = { timestamp: '2026-12-27T18:48:00.000Z', from: 'user', content: 'go' };
+
+	it('is true only for a user message a running turn took', () => {
+		expect(steerJoinsRunningRound({ ...message, steeredTo: ['Moderator'] })).toBe(true);
+		expect(steerJoinsRunningRound(message)).toBe(false);
+		expect(steerJoinsRunningRound({ ...message, steeredTo: [] })).toBe(false);
+		expect(steerJoinsRunningRound(undefined)).toBe(false);
 	});
 });

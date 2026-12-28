@@ -30,13 +30,9 @@ vi.mock('../../../main/pianola/pianola-store-main', () => ({
 vi.mock('../../../main/cue/cue-cli-executor', () => ({
 	resolveMaestroCliScriptPath: () => '/fake/maestro-cli.js',
 }));
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 vi.mock('fs', () => ({
 	existsSync: vi.fn(() => true),
 	watch: vi.fn(() => ({ on: vi.fn(), close: vi.fn() })),
-}));
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 // Force the POSIX kill path so killProcess uses child.kill (our spy) instead of
 // shelling out to taskkill against a fake pid on Windows.
@@ -58,6 +54,7 @@ import { captureException } from '../../../main/utils/sentry';
 import * as fs from 'fs';
 import { PIANOLA_WATCH_RETIRED_EXIT_CODE } from '../../../shared/pianola/pianola-watcher';
 import type { PianolaSupervisedTarget } from '../../../shared/pianola/storage';
+import { everythingSelection } from '../../../shared/pianola/pianola-everything';
 
 // Mirror the (unexported) source constants so timing assertions stay in sync.
 const MAX_RESTARTS = 5;
@@ -412,6 +409,33 @@ describe('PianolaSupervisor reconcile', () => {
 		sup.reconcile();
 		expect(spawned[0].killed).toBe(true);
 		expect(spawned[2].killed).toBe(true);
+	});
+	it('stops plans, programs and watches with "Pause everything", and starts them again after', () => {
+		const everything = (over: Partial<PianolaSupervisedTarget>): PianolaSupervisedTarget => ({
+			id: '11111111-1111-4111-8111-111111111111',
+			kind: 'watch-scope',
+			enabled: true,
+			createdAt: 1,
+			managerAgentId: 'pianola',
+			selection: everythingSelection(),
+			...over,
+		});
+		const others = [watchTarget(), orchestrateTarget()];
+		setTargets([everything({ drive: true }), ...others]);
+		sup.reconcile();
+		expect(spawned).toHaveLength(3);
+		setTargets([everything({ drive: true, enabled: false }), ...others]);
+		sup.reconcile();
+		expect(spawned.every(({ killed }) => killed)).toBe(true);
+		expect(sup.relaunchStale()).toBe(0);
+		// While it only watches, a watch goes on looking and a plan starts nothing.
+		setTargets([everything({ onlyWatch: true }), ...others]);
+		sup.reconcile();
+		expect(spawnArgs.slice(3).flat()).not.toContain('orchestrate');
+		expect(spawned).toHaveLength(5);
+		setTargets([everything({ drive: true }), ...others]);
+		sup.reconcile();
+		expect(spawned).toHaveLength(6);
 	});
 	it.each(['revision before exit', 'revision after exit', 'stale relaunch'] as const)(
 		'resumes a completed plan after %s without a manual target restart',

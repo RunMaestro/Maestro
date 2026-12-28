@@ -4,17 +4,12 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 
-const handlers = vi.hoisted(() => new Map<string, (...args: unknown[]) => unknown>());
-
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: (channel: string, handler: (...args: unknown[]) => unknown) => {
-			handlers.set(channel, handler);
-		},
-	},
-	BrowserWindow: { getAllWindows: () => [] },
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 // What the handlers push to every window.
 const sent = vi.hoisted(() => [] as Array<[string, ...unknown[]]>);
@@ -94,10 +89,13 @@ import { splitSqliteErrorOffset } from '../../../../shared/sqlite/queryError';
 
 const invoke = (channel: string, ...args: unknown[]) => handlers.get(channel)!({}, ...args);
 
+const ipc = createIpcMainHarness(ipcMain);
+const handlers = ipc.handlers;
+
 describe('SQLite IPC handlers', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
-		handlers.clear();
+		ipc.clear();
 		sent.length = 0;
 		statementLog.listeners = [];
 		statementLog.onSqliteStatementLogged.mockImplementation(
@@ -314,7 +312,10 @@ describe('SQLite IPC handlers', () => {
 		expect(statementLog.clearSqliteStatementLog).toHaveBeenCalledWith('h1');
 	});
 
-	it('pushes each change to a statement log to every window, with the database path', () => {
+	it('pushes each change to a statement log to every window, with the database path', async () => {
+		// Statement-log module is lazy-loaded on first open/log IPC call.
+		expect(statementLog.listeners).toHaveLength(0);
+		await invoke('sqlite:open', '/data/app.db');
 		expect(statementLog.listeners).toHaveLength(1);
 		statementLog.listeners[0]('/data/app.db');
 		expect(sent).toEqual([['sqlite:statementLogged', '/data/app.db']]);

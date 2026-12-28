@@ -1,5 +1,5 @@
 import { Package, Search } from 'lucide-react';
-import { formatShortcutKeys } from '../../../utils/shortcutFormatter';
+import { ShortcutKeys } from '../../ui/ShortcutKeys';
 import { isImeComposing } from '../../../utils/ime';
 import type { MarketplaceBrowseTabProps } from '../types';
 import { getCategoryCount, LOADING_TILE_IDS } from '../helpers';
@@ -210,16 +210,11 @@ export function MarketplaceBrowseTab({
 				<span>Use arrow keys to navigate, Enter to select</span>
 				<span className="flex items-center gap-3">
 					<span>
-						<kbd className="px-1.5 py-0.5 rounded bg-white/10 font-mono text-2xs">
-							{formatShortcutKeys(['Meta', 'f'])}
-						</kbd>{' '}
-						search
+						<ShortcutKeys theme={theme} keys={['Meta', 'f']} size="sm" /> search
 					</span>
 					<span>
-						<kbd className="px-1.5 py-0.5 rounded bg-white/10 font-mono text-2xs">
-							{formatShortcutKeys(['Meta', 'Shift'])}+[/]
-						</kbd>{' '}
-						to switch tabs
+						<ShortcutKeys theme={theme} keys={['Meta', 'Shift', '[ / ]']} size="sm" /> to switch
+						tabs
 					</span>
 				</span>
 			</div>

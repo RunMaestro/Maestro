@@ -11,6 +11,8 @@
 // gap in `Plans/maestro-tui-autorun-engine.md`, F6, not something to fix inside a move).
 
 import type { SessionInfo } from '../../shared/types';
+import { isStationPointer, liftedSendRefusal } from '../../shared/maestro-lib/agents/lift-pointer';
+import { hostedRunRefusal } from './headless-run';
 import type {
 	AutoRunDeps,
 	AutoRunTurnRequest,
@@ -41,6 +43,7 @@ function autoRunTurnOptions(session: SessionInfo): SpawnAgentOptions {
 		additionalDirectories: session.additionalDirectories,
 		customEnvVars: session.customEnvVars,
 		requiredSecrets: session.requiredSecrets,
+		projectKnowledge: session.projectKnowledge,
 		sshRemoteConfig: session.sessionSshRemoteConfig,
 		harnessControlMode: session.harnessControlMode,
 		nativeSessionId: session.id,
@@ -60,6 +63,7 @@ function goalTurnOptions(session: SessionInfo): SpawnAgentOptions {
 		sessionCustomPath: session.customPath,
 		customEnvVars: session.customEnvVars,
 		requiredSecrets: session.requiredSecrets,
+		projectKnowledge: session.projectKnowledge,
 		sshRemoteConfig: session.sessionSshRemoteConfig,
 		harnessControlMode: session.harnessControlMode,
 		nativeSessionId: session.id,
@@ -97,6 +101,10 @@ export function createCliAutoRunDeps(session: SessionInfo): AutoRunDeps {
 	return {
 		turns: {
 			async prepare() {
+				if (isStationPointer(session.liftedTo)) throw new Error(liftedSendRefusal(session));
+				// The commands refuse a hosted agent before they start; this holds for every other caller.
+				const hosted = hostedRunRefusal(session);
+				if (hosted) throw new Error(hosted);
 				appendSystemPrompt = await prepareMaestroSystemPromptCli(session);
 			},
 			run(request) {
@@ -112,6 +120,8 @@ export function createCliAutoRunDeps(session: SessionInfo): AutoRunDeps {
 							},
 							{
 								...autoRunTurnOptions(session),
+								// The agent's Codex Cyber Access Program (Daybreak), on the task turn.
+								cyberAccessProgram: session.cyberAccessProgram,
 								appendSystemPrompt,
 								// A TUI task gets Auto Run's idle budget, not maestro-p's 300s.
 								maestroPMaxWaitSeconds: autoRunMaestroPMaxWaitSeconds({
@@ -140,7 +150,11 @@ export function createCliAutoRunDeps(session: SessionInfo): AutoRunDeps {
 								source: 'cli:goal',
 								prompt: request.prompt,
 							},
-							{ ...goalTurnOptions(session), appendSystemPrompt }
+							{
+								...goalTurnOptions(session),
+								cyberAccessProgram: session.cyberAccessProgram,
+								appendSystemPrompt,
+							}
 						);
 					case 'goal-handoff':
 						return turn(

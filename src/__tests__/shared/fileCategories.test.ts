@@ -14,6 +14,7 @@ import {
 	LAUNCHABLE_FILE_EXTENSIONS,
 	getFileCategory,
 	getFileExtension,
+	isHtmlFile,
 	isLaunchableFile,
 	isPreviewableFile,
 	matchesFileCategory,
@@ -235,4 +236,17 @@ describe('isLaunchableFile', () => {
 			expect(ext.startsWith('.')).toBe(false);
 		}
 	});
+});
+
+describe('isHtmlFile', () => {
+	it.each(['index.html', 'PAGE.HTM', '/a/b/report.Html', 'C:\\site\\x.htm'])('%s is HTML', (p) => {
+		expect(isHtmlFile(p)).toBe(true);
+	});
+
+	it.each(['notes.md', 'page.xhtml', 'html', '.html', '/a.html/readme.txt'])(
+		'%s is not HTML',
+		(p) => {
+			expect(isHtmlFile(p)).toBe(false);
+		}
+	);
 });

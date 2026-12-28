@@ -15,26 +15,31 @@ import * as path from 'path';
 
 import { formatDurationHuman } from '../../shared/duration';
 import { isWindows } from '../../shared/platformDetection';
+import { errorText } from '../../shared/serializeError';
+import { pluralize } from '../../shared/stringUtils';
+import { resolveMaestroPaths, type MaestroPaths } from '../../shared/maestro-lib/paths/resolve';
+import { createProcessLock } from '../../shared/maestro-lib/runtime/lock';
 import {
 	RUNTIME_LOCK_SPEC,
-	createFileLogger,
-	createProcessLock,
-	hostHasWork,
+	type RuntimeLockInfo,
+	type RuntimeLockMode,
+} from '../../shared/maestro-lib/runtime/data-dir-lock';
+import { createFileLogger } from '../../shared/maestro-lib/runtime/file-logger';
+import {
 	isPidAlive,
 	readCliServerInfoFrom,
+	type HostEndpoint,
+} from '../../shared/maestro-lib/client/discovery';
+import { UnsupportedCommandError } from '../../shared/maestro-lib/client/bridge-connection';
+import {
+	hostHasWork,
 	requestHostStatus,
 	requestHostStop,
-	resolveMaestroPaths,
-	setMaestroLibLogger,
 	type HostCueState,
-	type HostEndpoint,
 	type HostStatusReport,
 	type HostStopReply,
 	type HostWork,
-	type MaestroPaths,
-	type RuntimeLockInfo,
-	type RuntimeLockMode,
-} from '../../shared/maestro-lib';
+} from '../../shared/maestro-lib/client/host-control';
 import { ExitCode } from '../exit-codes';
 import {
 	checkUserLinger,
@@ -43,6 +48,16 @@ import {
 	type LingerState,
 } from '../services/host-linger';
 import { startRuntimeHost, type RunningHost } from '../services/runtime-host';
+import { writeSettingValueIn } from '../services/storage';
+import {
+	HOST_PIANOLA_SETTING_KEY,
+	readHostPianola,
+} from '../../shared/maestro-lib/runtime/pianola';
+import {
+	setMaestroLibLogger,
+	setMaestroLibOpenCodeEnvAdjuster,
+} from '../../shared/maestro-lib/host';
+import { withOpenCodeUserDenyRules } from '../../main/agents/opencode-config';
 
 export interface HostCommandOptions {
 	dataDir?: string;
@@ -171,10 +186,6 @@ function fail(options: HostCommandOptions, message: string, code = ExitCode.Gene
 	process.exitCode = code;
 }
 
-function plural(count: number, noun: string): string {
-	return `${count} ${noun}${count === 1 ? '' : 's'}`;
-}
-
 /**
  * Say that lingering is off, for a human. `--json` carries it as `linger: false` and `lingerFix`
  * instead (spread `linger ?? {}` into the payload), so a script, or `remote-host status` on the
@@ -203,6 +214,19 @@ function logTail(file: string): string {
 function liveHost(userDataDir: string, deps: Pick<HostCommandDeps, 'isPidAlive'>) {
 	const info = readCliServerInfoFrom(userDataDir);
 	return info && deps.isPidAlive(info.pid) ? info : undefined;
+}
+
+/**
+ * Whether `error` is the desktop app echoing `host_status` or `host_stop` back. Only a headless host
+ * serves those two, in any build, so here the echo does not mean what `UnsupportedCommandError` says
+ * of a desktop, that it is an older build (#2407).
+ */
+function isDesktopEcho(error: unknown): boolean {
+	return error instanceof UnsupportedCommandError && error.hostKind !== 'headless';
+}
+
+function describeDesktopHost(info: { pid: number; version?: string }): string {
+	return `The Maestro desktop app is the host on this data directory (pid ${info.pid}${info.version ? `, version ${info.version}` : ''}).`;
 }
 
 // ---------------------------------------------------------------------------
@@ -305,7 +329,7 @@ async function startDetached(
 				cue = (await deps.requestStatus(paths.userDataDir)).cue;
 				cueLine = describeCueAtStart(cue);
 			} catch (error) {
-				cueLine = `Cue: unknown (the host did not answer a status request: ${error instanceof Error ? error.message : String(error)})`;
+				cueLine = `Cue: unknown (the host did not answer a status request: ${errorText(error)})`;
 			}
 			say(
 				options,
@@ -374,7 +398,7 @@ export function createSignalDrain(
 		const deadline = deps.now() + graceMs;
 		// Its runs count in `work()` below until the drain has let them finish or stopped them.
 		host.cue.drain(graceMs).catch((error: unknown) => {
-			deps.log(`Draining Cue failed: ${error instanceof Error ? error.message : String(error)}`);
+			deps.log(`Draining Cue failed: ${errorText(error)}`);
 		});
 		let current = host.work();
 		if (hostHasWork(current) && graceMs > 0) {
@@ -405,9 +429,7 @@ export function createSignalDrain(
 		}
 		draining = true;
 		drain(signal).catch((error: unknown) => {
-			deps.log(
-				`Waiting for the work in flight failed (${error instanceof Error ? error.message : String(error)}); stopping now.`
-			);
+			deps.log(`Waiting for the work in flight failed (${errorText(error)}); stopping now.`);
 			stopNow();
 		});
 	};
@@ -424,6 +446,8 @@ async function runForeground(
 	process.env.MAESTRO_USER_DATA = paths.userDataDir;
 	const logFile = hostLogFilePath(paths.userDataDir);
 	setMaestroLibLogger(createFileLogger(logFile));
+	// A hosted OpenCode agent keeps the user's own deny rules over Maestro's auto-approve (#2265).
+	setMaestroLibOpenCodeEnvAdjuster(withOpenCodeUserDenyRules);
 
 	let host;
 	try {
@@ -436,7 +460,7 @@ async function runForeground(
 			log: (line) => console.log(line),
 		});
 	} catch (error) {
-		fail(options, error instanceof Error ? error.message : String(error));
+		fail(options, errorText(error));
 		return;
 	}
 
@@ -490,10 +514,10 @@ function describeCueAtStart(cue: HostCueState): string {
 
 function describeWork(work: HostWork): string {
 	if (!hostHasWork(work)) return 'idle';
-	const parts = [plural(work.turns, 'turn')];
-	if (work.rounds) parts.push(plural(work.rounds, 'group chat round'));
-	if (work.consults) parts.push(plural(work.consults, 'consult'));
-	if (work.cueRuns) parts.push(plural(work.cueRuns, 'Cue run'));
+	const parts = [pluralize(work.turns, 'turn')];
+	if (work.rounds) parts.push(pluralize(work.rounds, 'group chat round'));
+	if (work.consults) parts.push(pluralize(work.consults, 'consult'));
+	if (work.cueRuns) parts.push(pluralize(work.cueRuns, 'Cue run'));
 	for (const run of work.runs) {
 		parts.push(`${run.kind} run on ${run.agentId}${run.paused ? ' (paused)' : ''}`);
 	}
@@ -530,12 +554,28 @@ export async function hostStatus(
 	} catch (error) {
 		const holder = lockHolder(userDataDir);
 		const reachable = liveHost(userDataDir, deps);
-		const reason = reachable
-			? `Pid ${reachable.pid} is alive but did not answer: ${error instanceof Error ? error.message : String(error)}`
-			: 'No host is running.';
+		const desktop = reachable && isDesktopEcho(error) ? reachable : undefined;
+		const reason = desktop
+			? `${describeDesktopHost(desktop)} \`host status\` reports on a headless host only.`
+			: reachable
+				? `Pid ${reachable.pid} is alive but did not answer: ${errorText(error)}`
+				: 'No host is running.';
 		say(
 			options,
-			{ running: false, reason, lockHolder: holder, ...(linger ?? {}) },
+			{
+				running: false,
+				reason,
+				...(desktop
+					? {
+							desktop: {
+								pid: desktop.pid,
+								...(desktop.version ? { version: desktop.version } : {}),
+							},
+						}
+					: {}),
+				lockHolder: holder,
+				...(linger ?? {}),
+			},
 			holder
 				? `${reason}\nLock: ${holder.mode} pid ${holder.pid}, since ${holder.startedAt}`
 				: reason
@@ -543,6 +583,41 @@ export async function hostStatus(
 		warnLinger(options, linger);
 		process.exitCode = ExitCode.NotRunning;
 	}
+}
+
+// ---------------------------------------------------------------------------
+// pianola
+// ---------------------------------------------------------------------------
+
+/**
+ * Turn headless host Pianola on or off, or report its state. A running host follows the setting
+ * change immediately; a stopped host reads it on start.
+ */
+export async function hostPianola(
+	state: string | undefined,
+	options: HostCommandOptions
+): Promise<void> {
+	if (state !== undefined && state !== 'on' && state !== 'off' && state !== 'status') {
+		fail(options, `"${state}" is not a state. Use on, off, or status.`, ExitCode.InvalidUsage);
+		return;
+	}
+	const { settingsFile } = resolveHostPaths(options);
+	if (state === 'on' || state === 'off') {
+		try {
+			writeSettingValueIn(path.dirname(settingsFile), HOST_PIANOLA_SETTING_KEY, state === 'on');
+		} catch (error) {
+			fail(options, `The setting was not written: ${errorText(error)}`);
+			return;
+		}
+	}
+	const enabled = readHostPianola(settingsFile);
+	say(
+		options,
+		{ enabled },
+		enabled
+			? 'Pianola on this host is on: it decides finished turns of agents covered by a driving Pianola scope, and answers only where the provider holds the chat to read-only.'
+			: 'Pianola on this host is off: finished turns wait for a connected desktop, or for you.'
+	);
 }
 
 // ---------------------------------------------------------------------------
@@ -592,10 +667,7 @@ export async function hostEndpoint(
 	try {
 		ownerOnly = discoveryFileIsOwnerOnly(paths.cliServerFile);
 	} catch (error) {
-		fail(
-			options,
-			`Could not read the permissions of ${paths.cliServerFile}: ${error instanceof Error ? error.message : String(error)}`
-		);
+		fail(options, `Could not read the permissions of ${paths.cliServerFile}: ${errorText(error)}`);
 		return;
 	}
 	if (!ownerOnly) {
@@ -612,6 +684,7 @@ export async function hostEndpoint(
 		token: info.token,
 		...(info.cliSecret !== undefined ? { cliSecret: info.cliSecret } : {}),
 		...(info.version !== undefined ? { version: info.version } : {}),
+		...(info.hostKind !== undefined ? { hostKind: info.hostKind } : {}),
 		pid: info.pid,
 		...(linger ?? {}),
 	};
@@ -662,7 +735,12 @@ export async function hostStop(
 		try {
 			reply = await deps.requestStop(userDataDir, { force: options.force });
 		} catch (error) {
-			fail(options, error instanceof Error ? error.message : String(error));
+			fail(
+				options,
+				isDesktopEcho(error)
+					? `${describeDesktopHost(info)} \`host stop\` stops a headless host only: quit the app to stop it.`
+					: errorText(error)
+			);
 			return;
 		}
 		if (reply.stopping || waitSeconds === undefined) break;

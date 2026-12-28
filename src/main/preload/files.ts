@@ -8,8 +8,9 @@
  */
 
 import { ipcRenderer } from 'electron';
+import { subscribeIpc } from './ipc-helpers';
 import type { HistoryEntryType } from '../../shared/types';
-import type { GraphBucket } from '../../shared/history';
+import type { GraphBucket, HistoryTabSummary } from '../../shared/history';
 
 /**
  * All-time graph data returned by `history:getGraphData` and
@@ -53,7 +54,6 @@ export interface HistoryEntry {
 	};
 	success?: boolean;
 	elapsedTimeMs?: number;
-	validated?: boolean;
 	hostname?: string;
 	/** Cross-agent attribution: the agent that consulted this one via `@mention`. */
 	sourceAgentName?: string;
@@ -129,6 +129,10 @@ export function createHistoryApi() {
 
 		listSessions: () => ipcRenderer.invoke('history:listSessions'),
 
+		/** Every named conversation one agent's History remembers (Search's tab hits). */
+		listTabNames: (sessionId: string): Promise<HistoryTabSummary[]> =>
+			ipcRenderer.invoke('history:listTabNames', sessionId),
+
 		// Cached graph buckets for a single session. The lookback parameter
 		// controls the window - `null` for "all time", or hours back from
 		// "now". Each (bucketCount, lookback) pair gets its own cached
@@ -167,11 +171,13 @@ export function createHistoryApi() {
 				types
 			),
 
-		onExternalChange: (handler: () => void) => {
-			const wrappedHandler = () => handler();
-			ipcRenderer.on('history:externalChange', wrappedHandler);
-			return () => ipcRenderer.removeListener('history:externalChange', wrappedHandler);
-		},
+		/** Whether this project's `.maestro/history/` holds entries from other hosts. */
+		hasLocalShared: (projectPath: string): Promise<boolean> =>
+			ipcRenderer.invoke('history:hasLocalShared', projectPath),
+
+		/** `sessionId` is the changed history file's name (see `sanitizeSessionId`). */
+		onExternalChange: (handler: (sessionId?: string) => void) =>
+			subscribeIpc('history:externalChange', (sessionId?: string) => handler(sessionId)),
 
 		reload: () => ipcRenderer.invoke('history:reload'),
 	};
@@ -183,11 +189,7 @@ export function createHistoryApi() {
 export function createCliApi() {
 	return {
 		getActivity: () => ipcRenderer.invoke('cli:getActivity'),
-		onActivityChange: (handler: () => void) => {
-			const wrappedHandler = () => handler();
-			ipcRenderer.on('cli:activityChange', wrappedHandler);
-			return () => ipcRenderer.removeListener('cli:activityChange', wrappedHandler);
-		},
+		onActivityChange: (handler: () => void) => subscribeIpc('cli:activityChange', () => handler()),
 	};
 }
 

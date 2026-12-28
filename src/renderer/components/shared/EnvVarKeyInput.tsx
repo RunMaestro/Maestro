@@ -21,6 +21,7 @@ import {
 import type { Theme } from '../../types';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
 import { isImeComposing } from '../../utils/ime';
+import { useEventListener } from '../../hooks/utils/useEventListener';
 
 export interface EnvVarKeyInputProps {
 	theme: Theme;
@@ -103,14 +104,13 @@ export function EnvVarKeyInput({
 
 	// A click elsewhere in the modal closes the list without waiting for blur,
 	// which never fires when the click lands on a non-focusable surface.
-	useEffect(() => {
-		if (!open) return;
-		const handlePointerDown = (event: MouseEvent) => {
+	useEventListener(
+		'mousedown',
+		(event) => {
 			if (!containerRef.current?.contains(event.target as Node)) setOpen(false);
-		};
-		document.addEventListener('mousedown', handlePointerDown);
-		return () => document.removeEventListener('mousedown', handlePointerDown);
-	}, [open]);
+		},
+		{ target: document, enabled: open }
+	);
 
 	const commitSuggestion = (key: string) => {
 		onChange(key);
@@ -195,7 +195,7 @@ export function EnvVarKeyInput({
 								commitSuggestion(suggestion.key);
 							}}
 							onMouseEnter={() => setActiveIndex(index)}
-							className="w-full text-left px-2 py-1.5 text-xs font-mono flex flex-col gap-0.5"
+							className="card-button w-full text-left px-2 py-1.5 text-xs font-mono flex flex-col gap-0.5"
 							style={{
 								backgroundColor: index === activeIndex ? `${theme.colors.accent}22` : 'transparent',
 								color: theme.colors.textMain,

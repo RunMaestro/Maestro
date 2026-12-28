@@ -4,7 +4,8 @@
  * waiting in an agent's composer: list them, or remove one).
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi, type MockInstance } from 'vitest';
+import { useCliProcessSpies, mockMaestroClientReply } from '../helpers/cliCommandHarness';
 
 vi.mock('../../../cli/services/maestro-client', () => ({
 	withMaestroClient: vi.fn(),
@@ -28,22 +29,15 @@ import { withMaestroClient } from '../../../cli/services/maestro-client';
 import { readActiveAgentId, resolveAgentId } from '../../../cli/services/storage';
 import type { DesignPickSummary } from '../../../shared/designPickCommands';
 
-type SentMessage = Record<string, unknown>;
-
 /** Stub the desktop: record what the CLI sent and answer with `reply`. */
-function stubDesktop(reply: Record<string, unknown>) {
-	const sent: Array<{ message: SentMessage; responseType: string }> = [];
-	vi.mocked(withMaestroClient).mockImplementation(async (fn) => {
-		const client = {
-			sendCommand: vi.fn(async (message: SentMessage, responseType: string) => {
-				sent.push({ message, responseType });
-				return { type: responseType, ...reply };
-			}),
-		};
-		return fn(client as never);
+const stubDesktop = (reply: Record<string, unknown>) => {
+	const sent: Array<{ message: Record<string, unknown>; responseType: string }> = [];
+	mockMaestroClientReply(withMaestroClient, (message, responseType) => {
+		sent.push({ message, responseType: responseType! });
+		return { type: responseType, ...reply };
 	});
 	return sent;
-}
+};
 
 const signUp: DesignPickSummary = {
 	id: 'pick-1',
@@ -71,22 +65,7 @@ function printed(spy: MockInstance): string[] {
 }
 
 describe('browser-picks command', () => {
-	let logSpy: MockInstance;
-	let errorSpy: MockInstance;
-	let exitSpy: MockInstance;
-
-	beforeEach(() => {
-		vi.clearAllMocks();
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
-	});
-
-	afterEach(() => {
-		logSpy.mockRestore();
-		errorSpy.mockRestore();
-		exitSpy.mockRestore();
-	});
+	const spies = useCliProcessSpies({ exitBehavior: 'noop' });
 
 	describe('list', () => {
 		it('asks the active agent for its chips and prints each with its block', async () => {
@@ -100,7 +79,7 @@ describe('browser-picks command', () => {
 					responseType: 'design_pick_command_result',
 				},
 			]);
-			expect(printed(logSpy)).toEqual([
+			expect(printed(spies.consoleSpy)).toEqual([
 				'Design Mode chips in the composer of tab ai-1 (2):',
 				[
 					'',
@@ -121,7 +100,7 @@ describe('browser-picks command', () => {
 					heading.text,
 				].join('\n'),
 			]);
-			expect(exitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('names the agent with --agent', async () => {
@@ -158,7 +137,9 @@ describe('browser-picks command', () => {
 
 			await browserPicks({});
 
-			expect(printed(logSpy)).toEqual(['No Design Mode chips in the composer of tab ai-1']);
+			expect(printed(spies.consoleSpy)).toEqual([
+				'No Design Mode chips in the composer of tab ai-1',
+			]);
 		});
 
 		it('prints the chips as JSON, every field the desktop sent', async () => {
@@ -166,8 +147,8 @@ describe('browser-picks command', () => {
 
 			await browserPicks({ json: true });
 
-			expect(logSpy).toHaveBeenCalledTimes(1);
-			expect(JSON.parse(printed(logSpy)[0])).toEqual({
+			expect(spies.consoleSpy).toHaveBeenCalledTimes(1);
+			expect(JSON.parse(printed(spies.consoleSpy)[0])).toEqual({
 				success: true,
 				sessionId: 'active-session',
 				aiTabId: 'ai-1',
@@ -188,10 +169,10 @@ describe('browser-picks command', () => {
 				sessionId: 'active-session',
 				pickId: 'pick-1',
 			});
-			expect(printed(logSpy)).toEqual([
+			expect(printed(spies.consoleSpy)).toEqual([
 				'Removed Design Mode chip pick-1 (button.cta "Sign up") from the composer of tab ai-1',
 			]);
-			expect(exitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('removes from the tab --ai-tab names', async () => {
@@ -211,7 +192,7 @@ describe('browser-picks command', () => {
 
 			await browserPicks({ remove: 'pick-1', json: true });
 
-			expect(JSON.parse(printed(logSpy)[0])).toEqual({
+			expect(JSON.parse(printed(spies.consoleSpy)[0])).toEqual({
 				success: true,
 				sessionId: 'active-session',
 				aiTabId: 'ai-1',
@@ -225,11 +206,11 @@ describe('browser-picks command', () => {
 			await browserPicks({ remove: '   ', json: true });
 
 			expect(withMaestroClient).not.toHaveBeenCalled();
-			expect(JSON.parse(printed(logSpy)[0])).toEqual({
+			expect(JSON.parse(printed(spies.consoleSpy)[0])).toEqual({
 				success: false,
 				error: '--remove needs a chip id (from browser-picks or browser-pick)',
 			});
-			expect(exitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('reports a chip that is not there and exits 1', async () => {
@@ -241,11 +222,11 @@ describe('browser-picks command', () => {
 
 			await browserPicks({ remove: 'nope', json: true });
 
-			expect(JSON.parse(printed(logSpy)[0])).toEqual({
+			expect(JSON.parse(printed(spies.consoleSpy)[0])).toEqual({
 				success: false,
 				error: 'No Design Mode chip nope in the composer of tab ai-1',
 			});
-			expect(exitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 	});
 
@@ -264,12 +245,12 @@ describe('browser-picks command', () => {
 				pickId: 'pick-1',
 				note: 'Make it blue',
 			});
-			const out = printed(logSpy);
+			const out = printed(spies.consoleSpy);
 			expect(out[0]).toBe(
 				'Updated the note on Design Mode chip pick-1 in the composer of tab ai-1'
 			);
 			expect(out[1]).toContain('Note: Make it blue');
-			expect(exitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('clears the note with an empty string, and prints JSON', async () => {
@@ -278,7 +259,7 @@ describe('browser-picks command', () => {
 			await browserPicks({ edit: 'pick-1', note: '', json: true });
 
 			expect(sent[0].message).toMatchObject({ action: 'note', note: '' });
-			expect(JSON.parse(printed(logSpy)[0])).toEqual({
+			expect(JSON.parse(printed(spies.consoleSpy)[0])).toEqual({
 				success: true,
 				sessionId: 'active-session',
 				aiTabId: 'ai-1',
@@ -297,8 +278,8 @@ describe('browser-picks command', () => {
 			await browserPicks({ ...options, json: true });
 
 			expect(withMaestroClient).not.toHaveBeenCalled();
-			expect(JSON.parse(printed(logSpy)[0])).toEqual({ success: false, error });
-			expect(exitSpy).toHaveBeenCalledWith(1);
+			expect(JSON.parse(printed(spies.consoleSpy)[0])).toEqual({ success: false, error });
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 	});
 
@@ -309,12 +290,12 @@ describe('browser-picks command', () => {
 		await browserPicks({});
 
 		expect(withMaestroClient).not.toHaveBeenCalled();
-		expect(errorSpy).toHaveBeenCalledWith(
+		expect(spies.consoleErrorSpy).toHaveBeenCalledWith(
 			expect.stringContaining(
 				'No active agent recorded. Pass --agent <id> to say whose composer you mean.'
 			)
 		);
-		expect(exitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 
 	it('reports an agent --agent cannot resolve', async () => {
@@ -326,8 +307,10 @@ describe('browser-picks command', () => {
 		await browserPicks({ agent: 'ghost' });
 
 		expect(withMaestroClient).not.toHaveBeenCalled();
-		expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('Agent not found: ghost'));
-		expect(exitSpy).toHaveBeenCalledWith(1);
+		expect(spies.consoleErrorSpy).toHaveBeenCalledWith(
+			expect.stringContaining('Agent not found: ghost')
+		);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 
 	it('reports the app being unreachable', async () => {
@@ -335,10 +318,10 @@ describe('browser-picks command', () => {
 
 		await browserPicks({ json: true });
 
-		expect(JSON.parse(printed(logSpy)[0])).toEqual({
+		expect(JSON.parse(printed(spies.consoleSpy)[0])).toEqual({
 			success: false,
 			error: 'Maestro is not running',
 		});
-		expect(exitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 });

@@ -66,6 +66,7 @@ vi.mock('../../../main/agents/remoteMaestroPCache', async (importOriginal) => ({
 	getRemoteMaestroPCanSteer: (...args: unknown[]) => mockCanSteer(...args),
 }));
 
+import { readFileSync } from 'node:fs';
 import * as os from 'os';
 import * as path from 'node:path';
 import { getAgentDefinition } from '../../../shared/maestro-lib/providers/definitions';
@@ -290,7 +291,7 @@ describe('spawnGroupChatAgent', () => {
 				capabilities: { supportsAppendSystemPrompt },
 			}) as unknown as AgentConfig;
 
-		it('passes the native flag for agents that support it', async () => {
+		it('passes a system prompt file to agents that take one', async () => {
 			mockResolve.mockReturnValue(apiDecision);
 			await spawnGroupChatAgent({
 				sessionId: 's',
@@ -303,11 +304,16 @@ describe('spawnGroupChatAgent', () => {
 				processManager,
 			});
 			const spawned = spawnSpy.mock.calls[0][0] as { args: string[]; prompt: string };
-			expect(spawned.args).toEqual(['--print', '--append-system-prompt', 'SYS']);
+			expect(spawned.args).toEqual([
+				'--print',
+				'--append-system-prompt-file',
+				expect.stringContaining('maestro-sysprompt-'),
+			]);
+			expect(readFileSync(spawned.args[2], 'utf8')).toBe('SYS');
 			expect(spawned.prompt).toBe('hello');
 		});
 
-		it('re-sends the native flag on resume', async () => {
+		it('sends the system prompt again on resume', async () => {
 			mockResolve.mockReturnValue(apiDecision);
 			await spawnGroupChatAgent({
 				sessionId: 's',
@@ -321,7 +327,7 @@ describe('spawnGroupChatAgent', () => {
 				processManager,
 			});
 			const spawned = spawnSpy.mock.calls[0][0] as { args: string[] };
-			expect(spawned.args).toContain('--append-system-prompt');
+			expect(spawned.args).toContain('--append-system-prompt-file');
 		});
 
 		it('embeds into the prompt for agents without the flag, and not on resume', async () => {
@@ -414,7 +420,11 @@ describe('spawnGroupChatAgent', () => {
 				prompt: 'hello',
 			});
 			// The CLI args stay intact for the adapter's fallback.
-			expect(spawned.args).toEqual(['--print', '--append-system-prompt', 'SYS']);
+			expect(spawned.args).toEqual([
+				'--print',
+				'--append-system-prompt-file',
+				expect.stringContaining('maestro-sysprompt-'),
+			]);
 			expect(spawned.steeringUnavailable).toBeUndefined();
 		});
 

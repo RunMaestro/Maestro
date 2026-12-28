@@ -2,7 +2,9 @@ import type {
 	GroupChatWorkflowAction,
 	GroupChatWorkflowRun,
 } from '../../group-chat-workflow-types';
-import type { ClosedTabSummary } from '../../closedTabCommands';
+import type { ChatShellCommandRequest, ChatShellRun } from '../../chatShellCommands';
+import type { AdditionalDirectory } from '../../types';
+import type { ClosedTabSummary, ClosedTabTarget } from '../../closedTabCommands';
 import type { PianolaDispatchReceipt } from '../../pianola/pianola-dispatch';
 /**
  * The `MaestroClient` interface: the one surface the TUI programs against.
@@ -32,14 +34,17 @@ import type {
 import type { CodexTransport } from '../../codexTransport';
 import type { QueueSteerResult } from '../../chatSteering';
 import type { GroupChatSteerResult } from '../../groupChatSteering';
+import type { MessagePin } from '../../messagePins';
 import type { SteeringCommandInput, SteeringCommandResult } from '../../autoRunSteeringCommands';
 import type { ProjectTokenUsage, ProjectTokenUsageProject } from '../../projectTokenUsage';
 import type { HarnessControlMode } from '../providers/native-control';
 import type { AutoRunLaunchInput, GoalRunLaunchInput } from '../autorun/launch';
 import type { AutoRunRunEvent } from '../autorun/run-tracker';
 import type { GroupChatCreateInput, GroupChatEvent, GroupChatRecord } from '../groupchat/chat';
+import type { AgentRunRequest, ShellRunResult } from './agent-run';
 import type { ExplicitHostEndpointSource } from './discovery';
 import type { CrossAgentTranscriptEntry } from '../../crossAgentTypes';
+import { isCodexCyberAccessProgram, type CodexCyberAccessProgram } from '../../codexCyberAccess';
 
 // ---------------------------------------------------------------------------
 // Results and errors
@@ -57,6 +62,8 @@ export type ClientErrorCode =
 	| 'host-lost'
 	/** The host refused this client (Web Login gate, a secret from an earlier boot). */
 	| 'unauthorized'
+	/** The paired device credential was revoked or is not authorized for Federation. */
+	| 'pairing-revoked'
 	/** The host did not answer in time. It may or may not have been applied. */
 	| 'timeout'
 	/** The agent, tab, group, or queued item does not exist. */
@@ -107,9 +114,12 @@ export type ClientMethod =
 	| 'tabs.transcript'
 	| 'tabs.closed'
 	| 'tabs.reopen'
+	| 'tabs.deleteMessage'
+	| 'tabs.shellCommand'
 	| 'turns.send'
 	| 'turns.interrupt'
 	| 'turns.queue.list'
+	| 'turns.queue.listAll'
 	| 'turns.queue.remove'
 	| 'turns.queue.setPaused'
 	| 'turns.queue.merge'
@@ -119,8 +129,8 @@ export type ClientMethod =
 	| 'turns.queue.sendNow'
 	| 'history.list'
 	| 'history.remove'
-	| 'history.update'
 	| 'usage.projectTokens'
+	| 'crewMirror.getSnapshot'
 	| 'autoRun.launch'
 	| 'autoRun.launchGoal'
 	| 'autoRun.stop'
@@ -229,6 +239,13 @@ export interface AgentCreateInput {
 	autoRunFolderPath?: string;
 	nudgeMessage?: string;
 	newSessionMessage?: string;
+	/** Studio Left Bar kind: omitted or `'agent'` = long-lasting agent; `'conversation'` = quick project thread. */
+	sessionKind?: 'agent' | 'conversation';
+	/**
+	 * Control Mode, as New Agent offers it. Only `'native'` is stored, and only for a provider with
+	 * native control (`supportsNativeControl`); omitted or `'current'` is the default.
+	 */
+	harnessControlMode?: HarnessControlMode;
 }
 
 /**
@@ -240,6 +257,7 @@ export interface AgentImportTab {
 	id: string;
 	name?: string | null;
 	starred?: boolean;
+	pinnedMessages?: MessagePin[];
 	/**
 	 * The provider session id. The SAME id on the host, so the next turn resumes the conversation
 	 * from the provider's own session files, which already sit on the host.
@@ -251,6 +269,7 @@ export interface AgentImportTab {
 	readOnlyMode?: boolean;
 	model?: string;
 	effort?: string;
+	cyberAccessProgram?: CodexCyberAccessProgram;
 	usageStats?: UsageStats;
 	/** The transcript, oldest first, as the source persisted it. */
 	logs: LogEntryRecord[];
@@ -274,6 +293,8 @@ export interface AgentImportQueuedMessage {
 	 * (`normalizeTurnOverrides()`). A host older than this field runs it on the host tab's settings.
 	 */
 	overrides?: TurnOverrides;
+	/** The computer the person sent it from (`TurnInput.originHost`). */
+	originHost?: string;
 }
 
 /**
@@ -307,6 +328,11 @@ export interface AgentImportReceipt {
 	queued: number;
 	/** A queued message the host could not accept, one line each. The agent itself was imported. */
 	notices?: string[];
+	/**
+	 * Which messages of `AgentImportInput.queue` the host did not accept, by their place in it. The
+	 * machine that moves the agent keeps those. A host from before this field sends only the count.
+	 */
+	refusedQueue?: number[];
 }
 
 /**
@@ -326,6 +352,11 @@ export interface AgentPatch {
 	customPath?: string | null;
 	customArgs?: string | null;
 	env?: Record<string, string> | null;
+	/**
+	 * Goes with `env`, from a caller that could not see the host's whole map: the host keeps these
+	 * vars, and every secret one `env` does not set, as they are (`withKeptEnvVars()`).
+	 */
+	envKeep?: string[];
 	/** Merged onto the stored settings. */
 	ssh?: Partial<AgentSshSettings>;
 	autoRunFolderPath?: string;
@@ -344,9 +375,26 @@ export interface AgentPatch {
 	codexTransport?: CodexTransport | null;
 	/** Optional native protocol mode. `current` and `null` are stored as unset. */
 	harnessControlMode?: HarnessControlMode | null;
+	/** Studio Left Bar kind. `'agent'` and `null` are stored as unset (default long-lasting agent). */
+	sessionKind?: 'agent' | 'conversation' | null;
+	/**
+	 * The run settings (`AGENT_RUN_SETTINGS`): a host without `agent-run-settings` in its
+	 * capabilities is not asked, the update answers `unsupported`. A directory the host does not
+	 * have is kept and left out of its launches.
+	 */
+	additionalDirectories?: AdditionalDirectory[] | null;
+	/** Agent Resilience: retry on 529 and outages. Unset means on. */
+	retryOnAvailabilityErrors?: boolean | null;
+	/** Agent Resilience: retry when the quota comes back. Unset means on. */
+	retryOnTokenExhaustion?: boolean | null;
+	/** Codex only: spend a saved limit reset when the quota runs out. A desktop host does it. */
+	codexAutoResetOnExhaustion?: boolean | null;
+	/** Codex only: the agent's own program. A tab's choice is `TabPatch.cyberAccessProgram`. */
+	cyberAccessProgram?: CodexCyberAccessProgram | null;
 }
 
-export type AgentPatchField = keyof AgentPatch;
+/** A setting of the agent. `envKeep` is not one: it says how `env` is written. */
+export type AgentPatchField = Exclude<keyof AgentPatch, 'envKeep'>;
 
 export interface AgentUpdateReceipt {
 	/** The fields applied, in the order they were applied. */
@@ -360,7 +408,10 @@ export interface AgentsApi {
 	list(): Promise<ClientResult<AgentRecord[]>>;
 	/** One agent, read fresh from the host. An edit form opens on this. */
 	get(agentId: string): Promise<ClientResult<AgentRecord>>;
-	create(input: AgentCreateInput): Promise<ClientResult<{ agentId: string }>>;
+	create(
+		input: AgentCreateInput,
+		options?: { timeoutMs?: number }
+	): Promise<ClientResult<{ agentId: string }>>;
 	/**
 	 * Create an agent from one another Maestro hands over, with its tabs, transcripts, provider
 	 * session ids, and queued messages (Federation lift). Same checks as `create`.
@@ -408,6 +459,8 @@ export interface TabPatch {
 	thinking?: ThinkingMode;
 	model?: string | null;
 	effort?: string | null;
+	/** Codex only: the tab's Daybreak choice; `null` inherits the agent's. */
+	cyberAccessProgram?: CodexCyberAccessProgram | null;
 	saveToHistory?: boolean;
 	enterToSend?: boolean | null;
 	/**
@@ -422,6 +475,11 @@ export interface TabPatch {
 	 * prompt and clears it, as a local send does, so the transcript shows only the typed message.
 	 */
 	mergedContext?: string;
+	/**
+	 * The tab's pinned messages, the whole list; empty when the last one goes. A host without
+	 * `message-pins` in its capabilities is not asked: the update answers `unsupported`.
+	 */
+	pinnedMessages?: MessagePin[];
 }
 
 export interface TranscriptOptions {
@@ -455,14 +513,37 @@ export interface TabsApi {
 	/**
 	 * Reopen one closed AI tab in the background (the host's view does not move): the newest, or the
 	 * one closed as `tabId`. `wasDuplicate`: the conversation was already open, and `tabId` names
-	 * that tab.
+	 * that tab. A scoped target requires the exact retained tab ID and its bound native-session
+	 * binding. WebSocket clients require the host to advertise `scoped-tab-reopen`.
 	 */
 	reopen?(
 		agentId: string,
-		target: { index?: number; tabId?: string }
+		target: ClosedTabTarget
 	): Promise<ClientResult<{ tabId: string; wasDuplicate?: boolean }>>;
 	star(agentId: string, tabId: string, starred: boolean): Promise<ClientResult<void>>;
 	update(agentId: string, tabId: string, patch: TabPatch): Promise<ClientResult<void>>;
+	/**
+	 * Delete the message the person sent as transcript entry `messageId`, with the reply that
+	 * followed it, from the tab and from the agent's provider session, so the agent forgets it too.
+	 * The removed ids are named on the tab record (`AITabRecord.deletedEntryIds`), so every client
+	 * drops them. A host that cannot answers `unsupported`.
+	 */
+	deleteMessage?(
+		agentId: string,
+		tabId: string,
+		messageId: string
+	): Promise<ClientResult<{ removedIds: string[] }>>;
+	/**
+	 * Command mode (`!`) of a tab on the host: run a command in the agent's directory there, read a
+	 * run's output, or stop it. The command is the host's own process and its card is in the host's
+	 * transcript, so every client sees it and no client's link ends it. A `run` whose `runId` the tab
+	 * already has is answered, not started again. Refused as `unsupported`, with nothing sent, on a
+	 * host without the `shell-command` capability.
+	 */
+	shellCommand?(
+		agentId: string,
+		request: Omit<ChatShellCommandRequest, 'sessionId'>
+	): Promise<ClientResult<ChatShellRun>>;
 	/** CH-5. The tab's transcript as the host persisted it, oldest first. */
 	transcript(
 		agentId: string,
@@ -486,8 +567,9 @@ export interface TurnInput {
 	/** P2 (CH-8): images as data URLs. */
 	images?: string[];
 	/**
-	 * The hostname of the machine the person sent this from. A host stamps the turn's History
-	 * entry with it, so the shared History names whose work it was (`normalizeOriginHost()`).
+	 * The hostname of the machine the person sent this from. A host stamps the message's transcript
+	 * entry (`LogEntryRecord.sentFrom`) and the turn's History entry with it, so every computer that
+	 * shares the agent sees whose work it was (`normalizeOriginHost()`).
 	 * A host that does not know the field ignores it.
 	 */
 	originHost?: string;
@@ -510,6 +592,13 @@ export interface TurnInput {
 	 * in the transcript, which shows `text` alone. A host that does not know the field ignores it.
 	 */
 	agentContext?: string;
+	/** Decision id when Pianola sent this turn automatically; stamped on `LogEntryRecord.byPianola`. */
+	byPianola?: string;
+	/**
+	 * Atomic guard: admit the turn only when the tab is idle and its latest transcript entry still
+	 * has this id. Used by headless host Pianola so a concurrent user message aborts the send.
+	 */
+	expectedLastMessageId?: string;
 	/**
 	 * Agent-only notes this one turn's prompt carries AFTER `text`, joined by a `---` rule, as a
 	 * local turn carries its `@mention` notes (`withMentionTurnNotes()`: a consult is running, the
@@ -572,11 +661,42 @@ export type TurnAgentText = Pick<TurnInput, 'agentContext' | 'agentNotes'>;
  * - `turn-agent-text`: it puts a turn's `agentContext` and `agentNotes` into the prompt.
  * - `import-held`: an imported agent's held queued message (`AgentImportQueuedMessage.held`)
  *   waits paused there; a host without it runs that message at once (R57).
+ * - `import-durable`: an `ok` to an import means the agent is in the host's sessions file. A desktop
+ *   host without it answered from memory, and a restart there could lose the agent. A headless host
+ *   has always written first.
+ * - `agent-run`: it runs one unattended turn for another machine (`ConsultAskInput.agentRun`); a
+ *   host without it would answer a read-only consult instead.
+ * - `agent-run-images`: that turn can carry images (`AgentRunRequest.images`); a host without it
+ *   would drop them.
+ * - `shell-command`: it runs a shell command for a hosted agent (`TabsApi.shellCommand`, and an
+ *   agent run's `shell`); a host without it would give a Cue command to the agent as a prompt.
+ * - `agent-run-settings`: it stores the settings in `AGENT_RUN_SETTINGS` (additional directories,
+ *   Agent Resilience, two Codex choices); a host without it drops them and still answers that they
+ *   were applied.
  */
-export type HostCapability = 'turn-agent-text' | 'import-held';
+export type HostCapability =
+	| 'turn-agent-text'
+	| 'import-held'
+	| 'import-durable'
+	| 'scoped-tab-reopen'
+	| 'agent-run'
+	| 'agent-run-images'
+	| 'shell-command'
+	| 'message-pins'
+	| 'agent-run-settings';
 
 /** Every capability a host of this build has: both host kinds answer `host_capabilities` with it. */
-export const HOST_CAPABILITIES: readonly HostCapability[] = ['turn-agent-text', 'import-held'];
+export const HOST_CAPABILITIES: readonly HostCapability[] = [
+	'turn-agent-text',
+	'import-held',
+	'import-durable',
+	'scoped-tab-reopen',
+	'agent-run',
+	'agent-run-images',
+	'shell-command',
+	'message-pins',
+	'agent-run-settings',
+];
 
 /** The capabilities a host's `host_capabilities_result` names; anything this build does not know goes. */
 export function parseHostCapabilities(raw: unknown): HostCapability[] {
@@ -588,6 +708,8 @@ export function parseHostCapabilities(raw: unknown): HostCapability[] {
 export interface TurnOverrides {
 	model?: string;
 	effort?: string;
+	/** Codex only: the sender's Daybreak choice. */
+	cyberAccessProgram?: CodexCyberAccessProgram;
 	readOnly?: boolean;
 	saveToHistory?: boolean;
 }
@@ -603,6 +725,9 @@ export function normalizeTurnOverrides(value: unknown): TurnOverrides | undefine
 	const overrides: TurnOverrides = {};
 	if (typeof raw.model === 'string' && raw.model.trim()) overrides.model = raw.model.trim();
 	if (typeof raw.effort === 'string' && raw.effort.trim()) overrides.effort = raw.effort.trim();
+	if (isCodexCyberAccessProgram(raw.cyberAccessProgram)) {
+		overrides.cyberAccessProgram = raw.cyberAccessProgram;
+	}
 	if (typeof raw.readOnly === 'boolean') overrides.readOnly = raw.readOnly;
 	if (typeof raw.saveToHistory === 'boolean') overrides.saveToHistory = raw.saveToHistory;
 	return Object.keys(overrides).length > 0 ? overrides : undefined;
@@ -632,8 +757,8 @@ export type TurnSendReceipt =
 	 */
 	| { status: 'answered' }
 	/**
-	 * The send named a message whose turn ended on an error the host retries itself (a desktop
-	 * host's Agent Resilience holds it, `TurnInput.entryId`): the host's own retry sends it, so
+	 * The send named a message whose turn ended on an error the host retries itself (its
+	 * Agent Resilience holds it, `TurnInput.entryId`): the host's own retry sends it, so
 	 * nothing ran now and the sender keeps no copy of its own. An older host never says it.
 	 */
 	| { status: 'retrying' }
@@ -671,6 +796,8 @@ export interface QueuedTurn {
 	readOnlyChoice?: 'sender';
 	/** The sender's save to History choice for this one message. Absent: the tab's own chip. */
 	saveToHistory?: boolean;
+	/** The computer the person sent it from. Absent: the host did not say, or it was sent there. */
+	originHost?: string;
 	/**
 	 * The item waits for its own tab alone (the hand-over, `handOverItem()`): it starts the moment
 	 * the tab's own hold ends, so a client draws the tab busy and a Stop there ends it as it starts.
@@ -710,22 +837,31 @@ export function parseQueuedTurnImages(raw: unknown): string[] | undefined {
 	return images.length > 0 ? images : undefined;
 }
 
-/** A waiting message's own model and effort, as the queue wire carries them. */
+/** A waiting message's own model, effort and Cyber Access Program, as the queue wire carries them. */
 export interface QueuedTurnSettingsWire {
 	model?: string;
 	effort?: string;
+	/**
+	 * Codex Cyber Access Program in force when the item was queued. `null` means
+	 * none was set (Codex follows config.toml); absent means the item was queued
+	 * by a build that did not capture it, so the live value applies.
+	 */
+	cyberAccessProgram?: CodexCyberAccessProgram | null;
 }
 
 /**
- * A waiting message's `turnSettings` off the wire: only its non-empty string fields, or
+ * A waiting message's `turnSettings` off the wire: only its well-formed fields, or
  * `undefined` when there is no object at all (the host did not say).
  */
 export function parseQueuedTurnSettings(raw: unknown): QueuedTurnSettingsWire | undefined {
 	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-	const { model, effort } = raw as Record<string, unknown>;
+	const { model, effort, cyberAccessProgram } = raw as Record<string, unknown>;
 	return {
 		...(typeof model === 'string' && model ? { model } : {}),
 		...(typeof effort === 'string' && effort ? { effort } : {}),
+		...(cyberAccessProgram === null || isCodexCyberAccessProgram(cyberAccessProgram)
+			? { cyberAccessProgram }
+			: {}),
 	};
 }
 
@@ -817,8 +953,11 @@ export type TurnEvent =
 			exitCode: number | null;
 			error?: AgentError;
 	  }
-	/** Events were missed (the host was lost and could not replay). Re-read the tab and its transcript. */
-	| { kind: 'gap'; at: number };
+	/**
+	 * Re-read the tab and its transcript. Events were missed (the host was lost and could not replay)
+	 * or, with `transcriptChanged`, the transcript changed outside a turn (`/skills`, a deleted message).
+	 */
+	| { kind: 'gap'; at: number; transcriptChanged?: true };
 
 export interface TurnsApi {
 	/** CH-2, CH-4. Runs now when the agent is idle; otherwise queues behind its current turn. */
@@ -835,6 +974,11 @@ export interface TurnsApi {
 	): Promise<ClientResult<{ stopped: boolean; stoppedItemIds?: string[] }>>;
 	readonly queue: {
 		list(agentId: string): Promise<ClientResult<QueuedTurn[]>>;
+		/**
+		 * Read every agent's waiting queue in a single `list_queue` RPC. Agents with empty
+		 * queues may be omitted from the returned map. Optional for mocks and older clients.
+		 */
+		listAll?(): Promise<ClientResult<Record<string, QueuedTurn[]>>>;
 		remove(agentId: string, itemId: string): Promise<ClientResult<{ removed: boolean }>>;
 		/**
 		 * Hold a waiting message (it keeps its place, nothing starts it) or release it: the queued
@@ -1008,12 +1152,14 @@ export interface GroupChatsApi {
 	stop(chatId: string): Promise<ClientResult<void>>;
 	/**
 	 * The chat's staged workflow run (null: none): read it, approve its plan (the
-	 * moderator is sent `go`, so the chat must be idle), or cancel it. A plan that
-	 * is not waiting, or no run to cancel, is `rejected`.
+	 * moderator is sent `go`, so the chat must be idle), cancel it, or change a stage
+	 * that has not started (`edit-stage`, with `edit` a `GroupChatWorkflowStageEdit`).
+	 * A plan that is not waiting, no run to cancel, or a stage that started is `rejected`.
 	 */
 	workflow(
 		chatId: string,
-		action: GroupChatWorkflowAction
+		action: GroupChatWorkflowAction,
+		edit?: unknown
 	): Promise<ClientResult<GroupChatWorkflowRun | null>>;
 	/** GC-1. The desktop's Left Bar reads the new name after its next load (gap G15). */
 	rename(chatId: string, name: string): Promise<ClientResult<void>>;
@@ -1068,6 +1214,12 @@ export interface ConsultAskInput {
 	sideQuestion?: boolean;
 	/** With `sideQuestion`: the target's AI tab to fork. */
 	targetTabId?: string;
+	/**
+	 * Run `question` as one unattended turn of the target instead of consulting it
+	 * (`client/agent-run.ts`). `askerKey` names the run and is required; `cancel` with it stops the
+	 * run. Refused as `unsupported`, with nothing sent, on a host without the `agent-run` capability.
+	 */
+	agentRun?: AgentRunRequest;
 }
 
 export interface ConsultAnswer {
@@ -1075,6 +1227,11 @@ export interface ConsultAnswer {
 	answer: string;
 	/** The consulted agent's name, as the host reports it. */
 	agentName?: string;
+	/** An agent run's provider session and usage, when the provider reported them. */
+	agentSessionId?: string;
+	usage?: UsageStats;
+	/** How an agent run's shell command ended (`AgentRunRequest.shell`); `answer` is then empty. */
+	shell?: ShellRunResult;
 }
 
 /**
@@ -1112,6 +1269,8 @@ export interface SettingsChange {
 export interface HistoryListOptions {
 	/** The newest this many entries. Default: the agent's whole History. */
 	limit?: number;
+	/** How long to wait for the host. Default: the client's own wait. */
+	timeoutMs?: number;
 }
 
 export interface HistoryApi {
@@ -1127,17 +1286,6 @@ export interface HistoryApi {
 	 * not this host's to delete.
 	 */
 	remove(agentId: string, entryId: string): Promise<ClientResult<{ removed: boolean }>>;
-	/** Change one entry of the agent's own History (the History panel's Validate). */
-	update(
-		agentId: string,
-		entryId: string,
-		updates: HistoryEntryUpdates
-	): Promise<ClientResult<{ updated: boolean }>>;
-}
-
-/** What `history.update` may change on an entry. */
-export interface HistoryEntryUpdates {
-	validated?: boolean;
 }
 
 export interface SettingsApi {
@@ -1187,8 +1335,9 @@ export interface ProvidersApi {
 
 export type MaestroEvent =
 	| { type: 'host.connected'; host: HostInfo; resumed: boolean }
-	| { type: 'host.lost'; reason: string }
-	| { type: 'host.reconnecting'; attempt: number; delayMs: number }
+	| { type: 'host.lost'; reason: string; code?: ClientErrorCode }
+	/** `reason`: why the attempt before this one failed. Absent on the first, which follows a `host.lost`. */
+	| { type: 'host.reconnecting'; attempt: number; delayMs: number; reason?: string }
 	/** The whole state. Follows every `host.connected` with `resumed: false`, before any delta. */
 	| { type: 'snapshot'; agents: AgentRecord[]; groups: GroupRecord[] }
 	| { type: 'agent.added'; agent: AgentRecord }
@@ -1277,6 +1426,18 @@ export interface UsageApi {
 	): Promise<ClientResult<ProjectTokenUsage>>;
 }
 
+export interface CrewMirrorApi {
+	/**
+	 * Fetch a bounded (`<= 256 KB`), read-only, DLP-scrubbed Crew mirror snapshot from a
+	 * federated remote Maestro host. Older hosts without the handler return `unsupported`.
+	 */
+	getSnapshot(options?: {
+		maxTasks?: number;
+		includeRoster?: boolean;
+		timeoutMs?: number;
+	}): Promise<ClientResult<{ supported: boolean; snapshot?: Record<string, unknown> }>>;
+}
+
 export interface MaestroClient {
 	readonly connection: ConnectionApi;
 	readonly agents: AgentsApi;
@@ -1289,6 +1450,8 @@ export interface MaestroClient {
 	readonly history: HistoryApi;
 	/** Served by the WebSocket client; an in-process runtime has no remote usage to read. */
 	readonly usage?: UsageApi;
+	/** Served by the WebSocket client for read-only Federation Crew mirroring (Floor #7). */
+	readonly crewMirror?: CrewMirrorApi;
 	readonly settings: SettingsApi;
 	readonly providers: ProvidersApi;
 	readonly events: EventsApi;

@@ -13,11 +13,7 @@
  * stdin that a batch spawn never provides.
  */
 
-import { describe, it, expect, vi } from 'vitest';
-
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
+import { describe, it, expect } from 'vitest';
 
 import { AGENT_DEFINITIONS } from '../../../main/agents/definitions';
 import { buildAgentArgs } from '../../../main/utils/agent-args';

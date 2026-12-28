@@ -11,9 +11,7 @@ vi.mock('../../../main/plugins/plugin-scan', async () => await import('../../hel
 import { describe, it, expect, vi } from 'vitest';
 import * as os from 'os';
 
-vi.mock('electron', () => ({
-	app: { getPath: () => os.tmpdir() },
-}));
+vi.mock('electron', async () => (await import('../../helpers/mockElectron')).createMockElectron());
 
 import {
 	getActivePluginManager,

@@ -3,67 +3,44 @@ import { renderHook, act } from '@testing-library/react';
 import { usePipelineMutations } from '../../../../renderer/hooks/cue/usePipelineMutations';
 import type {
 	CuePipeline,
-	CuePipelineState,
 	PipelineEdge,
 	PipelineNode,
 	TriggerNodeData,
 	AgentNodeData,
 } from '../../../../shared/cue-pipeline-types';
+import {
+	createCuePipeline,
+	createPipelineAgentNode,
+	createPipelineStateHarness,
+	createPipelineTriggerNode,
+} from '../../../helpers/cuePipelineFixtures';
 
-function triggerNode(id: string): PipelineNode {
-	return {
-		id,
-		type: 'trigger',
-		position: { x: 0, y: 0 },
-		data: { eventType: 'app.startup', label: 'Trigger', config: {} },
-	};
-}
+const triggerNode = (id: string): PipelineNode =>
+	createPipelineTriggerNode(id, { label: 'Trigger' });
 
-function agentNode(id: string, sessionName = 'Agent'): PipelineNode {
-	return {
-		id,
-		type: 'agent',
-		position: { x: 0, y: 0 },
-		data: {
-			sessionId: `s-${id}`,
-			sessionName,
-			toolType: 'claude-code',
-			inputPrompt: 'p',
-		},
-	};
-}
+const agentNode = (id: string, sessionName = 'Agent'): PipelineNode =>
+	createPipelineAgentNode(id, sessionName, { sessionId: `s-${id}`, inputPrompt: 'p' });
 
-function pipeline(
+const pipeline = (
 	id: string,
 	name: string,
 	nodes: PipelineNode[],
 	edges: PipelineEdge[] = []
-): CuePipeline {
-	return { id, name, color: '#06b6d4', nodes, edges };
-}
+): CuePipeline => createCuePipeline({ id, name, nodes, edges });
 
 function setup(options: {
 	pipelines: CuePipeline[];
 	selectedNodePipelineId?: string | null;
 	selectedEdgePipelineId?: string | null;
 }) {
-	let state: CuePipelineState = {
-		pipelines: options.pipelines,
-		selectedPipelineId: options.pipelines[0]?.id ?? null,
-	};
-	const setPipelineState = vi.fn((updater: React.SetStateAction<CuePipelineState>) => {
-		state =
-			typeof updater === 'function'
-				? (updater as (p: CuePipelineState) => CuePipelineState)(state)
-				: updater;
-	});
+	const harness = createPipelineStateHarness({ pipelines: options.pipelines });
 	const setSelectedNodeId = vi.fn();
 	const setSelectedEdgeId = vi.fn();
 
 	const { result, rerender } = renderHook(
 		({ selectedNode, selectedEdge }) =>
 			usePipelineMutations({
-				setPipelineState,
+				setPipelineState: harness.setPipelineState,
 				selection: {
 					selectedNodePipelineId: selectedNode,
 					selectedEdgePipelineId: selectedEdge,
@@ -79,7 +56,7 @@ function setup(options: {
 		}
 	);
 
-	return { result, rerender, getState: () => state, setSelectedNodeId, setSelectedEdgeId };
+	return { result, rerender, getState: harness.getState, setSelectedNodeId, setSelectedEdgeId };
 }
 
 describe('usePipelineMutations', () => {

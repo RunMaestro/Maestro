@@ -1,16 +1,15 @@
+import { isNonEmptyString, isRecord } from '../typeGuards';
+import { readOptionalFields, type OptionalFieldValidator } from '../objectValidation';
 import type {
 	Campaign,
-	CampaignMetadata,
-	CampaignSource,
 	CampaignStatus,
 	CampaignSummary,
-	CampaignSummaryValue,
 	CampaignTask,
 	CampaignTaskStatus,
 	CampaignTaskStatusCounts,
 } from './types';
 
-const CAMPAIGN_STATUSES = [
+export const CAMPAIGN_STATUSES = [
 	'queued',
 	'running',
 	'needs_review',
@@ -35,17 +34,27 @@ const CAMPAIGN_TASK_STATUSES = [
 
 const READY_DEPENDENCY_STATUSES = new Set<CampaignTaskStatus>(['passed', 'merged']);
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
+const CAMPAIGN_TASK_OPTIONAL_FIELDS: Partial<Record<keyof CampaignTask, OptionalFieldValidator>> = {
+	runId: 'string',
+	worktreePath: 'string',
+	branch: 'string',
+	pullRequestUrl: 'string',
+	prompt: 'string',
+	agentType: 'string',
+	cwd: 'string',
+	tabId: 'string',
+	error: 'string',
+	checkSummary: 'stringOrRecord',
+	reviewSummary: 'stringOrRecord',
+	mergeSummary: 'stringOrRecord',
+	metadata: 'record',
+};
 
-function isNonEmptyString(value: unknown): value is string {
-	return typeof value === 'string' && value.length > 0;
-}
-
-function validateOptionalString(value: unknown): string | undefined {
-	return typeof value === 'string' ? value : undefined;
-}
+const CAMPAIGN_OPTIONAL_FIELDS: Partial<Record<keyof Campaign, OptionalFieldValidator>> = {
+	objective: 'string',
+	source: 'stringOrRecord',
+	metadata: 'record',
+};
 
 function validateStringArray(value: unknown): string[] | null {
 	if (!Array.isArray(value)) return null;
@@ -72,83 +81,11 @@ function validateCampaignTaskStatus(value: unknown): CampaignTaskStatus | null {
 		: null;
 }
 
-function validateMetadata(value: unknown): CampaignMetadata | undefined {
-	return isRecord(value) ? { ...value } : undefined;
-}
-
-function validateSource(value: unknown): CampaignSource | undefined {
-	if (typeof value === 'string') return value;
-	return validateMetadata(value);
-}
-
-function validateSummaryValue(value: unknown): CampaignSummaryValue | undefined {
-	if (typeof value === 'string') return value;
-	return validateMetadata(value);
-}
-
-function hasInvalidOptionalStrings(raw: Record<string, unknown>, keys: string[]): boolean {
-	return keys.some((key) => raw[key] !== undefined && typeof raw[key] !== 'string');
-}
-
-function hasInvalidOptionalMetadata(raw: Record<string, unknown>, keys: string[]): boolean {
-	return keys.some((key) => raw[key] !== undefined && !isRecord(raw[key]));
-}
-
-function hasInvalidOptionalSummaryValues(raw: Record<string, unknown>, keys: string[]): boolean {
-	return keys.some((key) => {
-		const value = raw[key];
-		return value !== undefined && typeof value !== 'string' && !isRecord(value);
-	});
-}
-
-function hasInvalidOptionalSource(raw: Record<string, unknown>): boolean {
-	return raw.source !== undefined && typeof raw.source !== 'string' && !isRecord(raw.source);
-}
-
-function assignOptionalTaskString(
-	target: CampaignTask,
-	key:
-		| 'runId'
-		| 'worktreePath'
-		| 'branch'
-		| 'pullRequestUrl'
-		| 'prompt'
-		| 'agentType'
-		| 'cwd'
-		| 'tabId'
-		| 'error',
-	value: unknown
-): void {
-	const validated = validateOptionalString(value);
-	if (validated !== undefined) {
-		target[key] = validated;
-	}
-}
-
-function assignOptionalCampaignString(target: Campaign, key: 'objective', value: unknown): void {
-	const validated = validateOptionalString(value);
-	if (validated !== undefined) {
-		target[key] = validated;
-	}
-}
-
-function assignOptionalSummaryValue(
-	target: CampaignTask,
-	key: 'checkSummary' | 'reviewSummary' | 'mergeSummary',
-	value: unknown
-): void {
-	const validated = validateSummaryValue(value);
-	if (validated !== undefined) {
-		target[key] = validated;
-	}
-}
-
 function validateCampaignTask(
 	raw: unknown,
 	options: { strictOptional: boolean }
 ): CampaignTask | null {
 	if (!isRecord(raw)) return null;
-
 	if (!isNonEmptyString(raw.id) || !isNonEmptyString(raw.title)) return null;
 
 	const status = validateCampaignTaskStatus(raw.status);
@@ -156,49 +93,21 @@ function validateCampaignTask(
 
 	const dependsOn = validateStringArray(raw.dependsOn);
 	if (!dependsOn) return null;
-	if (
-		options.strictOptional &&
-		(hasInvalidOptionalStrings(raw, [
-			'runId',
-			'worktreePath',
-			'branch',
-			'pullRequestUrl',
-			'prompt',
-			'agentType',
-			'cwd',
-			'tabId',
-			'error',
-		]) ||
-			hasInvalidOptionalSummaryValues(raw, ['checkSummary', 'reviewSummary', 'mergeSummary']) ||
-			hasInvalidOptionalMetadata(raw, ['metadata']))
-	) {
-		return null;
-	}
 
-	const task: CampaignTask = {
+	const optional = readOptionalFields<CampaignTask>(
+		raw,
+		CAMPAIGN_TASK_OPTIONAL_FIELDS,
+		options.strictOptional
+	);
+	if (!optional) return null;
+
+	return {
 		id: raw.id,
 		title: raw.title,
 		status,
 		dependsOn,
+		...optional,
 	};
-
-	assignOptionalTaskString(task, 'runId', raw.runId);
-	assignOptionalTaskString(task, 'worktreePath', raw.worktreePath);
-	assignOptionalTaskString(task, 'branch', raw.branch);
-	assignOptionalTaskString(task, 'pullRequestUrl', raw.pullRequestUrl);
-	assignOptionalTaskString(task, 'prompt', raw.prompt);
-	assignOptionalTaskString(task, 'agentType', raw.agentType);
-	assignOptionalTaskString(task, 'cwd', raw.cwd);
-	assignOptionalTaskString(task, 'tabId', raw.tabId);
-	assignOptionalTaskString(task, 'error', raw.error);
-	assignOptionalSummaryValue(task, 'checkSummary', raw.checkSummary);
-	assignOptionalSummaryValue(task, 'reviewSummary', raw.reviewSummary);
-	assignOptionalSummaryValue(task, 'mergeSummary', raw.mergeSummary);
-
-	const metadata = validateMetadata(raw.metadata);
-	if (metadata) task.metadata = metadata;
-
-	return task;
 }
 
 function validateCampaignTasks(
@@ -247,7 +156,6 @@ function validateCampaignWithOptions(
 	options: { strictChildren: boolean }
 ): Campaign | null {
 	if (!isRecord(raw)) return null;
-
 	if (!isNonEmptyString(raw.id) || !isNonEmptyString(raw.title)) return null;
 
 	const createdAt = normalizeTimestamp(raw.createdAt);
@@ -260,16 +168,15 @@ function validateCampaignWithOptions(
 	const runIds = validateStringArray(raw.runIds);
 	const tasks = validateCampaignTasks(raw.tasks, options);
 	if (!runIds || !tasks || !hasValidTaskGraph(tasks)) return null;
-	if (
-		options.strictChildren &&
-		(hasInvalidOptionalStrings(raw, ['objective']) ||
-			hasInvalidOptionalSource(raw) ||
-			hasInvalidOptionalMetadata(raw, ['metadata']))
-	) {
-		return null;
-	}
 
-	const campaign: Campaign = {
+	const optional = readOptionalFields<Campaign>(
+		raw,
+		CAMPAIGN_OPTIONAL_FIELDS,
+		options.strictChildren
+	);
+	if (!optional) return null;
+
+	return {
 		id: raw.id,
 		title: raw.title,
 		createdAt,
@@ -277,17 +184,8 @@ function validateCampaignWithOptions(
 		status,
 		runIds,
 		tasks,
+		...optional,
 	};
-
-	assignOptionalCampaignString(campaign, 'objective', raw.objective);
-
-	const source = validateSource(raw.source);
-	if (source !== undefined) campaign.source = source;
-
-	const metadata = validateMetadata(raw.metadata);
-	if (metadata) campaign.metadata = metadata;
-
-	return campaign;
 }
 
 export function validateCampaign(raw: unknown): Campaign | null {

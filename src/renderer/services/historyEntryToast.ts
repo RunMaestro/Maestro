@@ -19,10 +19,11 @@ import {
 import type { LogEntryRecord } from '../../shared/maestro-lib/store/transcript';
 import { readHistoryCommandOutcome } from '../../shared/maestroBuiltinCommandText';
 import { notifyToast } from '../stores/notificationStore';
-import { usePeerMirrorStore } from '../stores/peerMirrorStore';
+import { usePeerMirrorStore, type MirrorTranscriptSlot } from '../stores/peerMirrorStore';
 import { selectSessionById, useSessionStore } from '../stores/sessionStore';
 import type { HistoryEntry, Session } from '../types';
 import { readMirrorTranscript } from './peerMirror';
+import type { HostedTarget } from './hostedTurns';
 
 /** How long a window waits for a hosted `/history` to finish before it stops watching. */
 export const HOSTED_HISTORY_WATCH_MS = 10 * 60 * 1000;
@@ -57,24 +58,38 @@ export function notifyHistoryEntryAdded(
 	});
 }
 
+type HostedHistoryTarget = Pick<HostedTarget, 'agentId' | 'tabPeer'>;
+
+/** Transcript slots use the current label, while the read stays on the captured SSH remote. */
+function hostedHistoryPeerId({ tabPeer, agentId }: HostedHistoryTarget): string | undefined {
+	if (!tabPeer) return undefined;
+	const peer = Object.values(usePeerMirrorStore.getState().peers).find(
+		(candidate) => candidate.remoteId === tabPeer.remoteId
+	);
+	return peer?.agents.some((agent) => agent.id === agentId) ? peer.peerId : undefined;
+}
+
 /**
  * The ids of the entries a mirrored tab holds before a `/history` is sent: every earlier run's
  * lines, which the watch must not take for this one. This window's copy serves when it is current;
  * a copy never read, or marked stale, is read from the host first. Undefined when that read fails.
  */
 export async function hostedTranscriptBaseline(
-	peerId: string,
-	agentId: string,
+	target: HostedHistoryTarget,
 	tabId: string
 ): Promise<ReadonlySet<string> | undefined> {
+	const { agentId, tabPeer } = target;
+	const peerId = hostedHistoryPeerId(target);
+	if (!peerId || !tabPeer) return undefined;
 	const slotOf = () =>
 		usePeerMirrorStore.getState().transcripts[peerId]?.[liveTurnKey(agentId, tabId)];
 	let slot = slotOf();
 	if (!slot?.loaded || slot.stale || slot.loading) {
-		await readMirrorTranscript(peerId, agentId, tabId);
+		await readMirrorTranscript(peerId, agentId, tabId, tabPeer);
+		if (hostedHistoryPeerId(target) !== peerId) return undefined;
 		slot = slotOf();
 	}
-	if (!slot?.loaded || slot.stale || slot.error) return undefined;
+	if (!slot?.loaded || slot.stale || slot.loading || slot.error) return undefined;
 	return new Set(slot.entries.map((entry) => entry.id));
 }
 
@@ -89,12 +104,12 @@ export async function hostedTranscriptBaseline(
  */
 export function watchHostedHistoryCommand(
 	sessionId: string,
-	target: { peerId: string; agentId: string },
+	target: HostedHistoryTarget,
 	tabId: string,
 	opts: { baseline: ReadonlySet<string>; timeoutMs?: number }
 ): () => void {
-	const key = liveTurnKey(target.agentId, tabId);
-	const slotOf = () => usePeerMirrorStore.getState().transcripts[target.peerId]?.[key];
+	const { agentId, tabPeer } = target;
+	const key = liveTurnKey(agentId, tabId);
 	const isNew = (entry: LogEntryRecord): boolean => !opts.baseline.has(entry.id);
 
 	let done = false;
@@ -108,15 +123,17 @@ export function watchHostedHistoryCommand(
 	const timer = setTimeout(stop, opts.timeoutMs ?? HOSTED_HISTORY_WATCH_MS);
 
 	// The store changes on every push of every peer; only a change to this tab's slot is news.
-	let seen: ReturnType<typeof slotOf>;
+	let seen: MirrorTranscriptSlot | undefined;
 	const check = () => {
-		if (done) return;
-		const slot = slotOf();
+		if (done || !tabPeer) return;
+		const peerId = hostedHistoryPeerId(target);
+		if (!peerId) return;
+		const slot = usePeerMirrorStore.getState().transcripts[peerId]?.[key];
 		if (slot && slot === seen) return;
 		seen = slot;
 		// A tab that is not shown is not read on its stale mark: this watch reads it.
 		if (!slot || (slot.stale && !slot.loading)) {
-			if (!slot?.loading) void readMirrorTranscript(target.peerId, target.agentId, tabId);
+			if (!slot?.loading) void readMirrorTranscript(peerId, agentId, tabId, tabPeer);
 			// The read marks the slot loading at once, which runs this check again inside it: a stale
 			// slot can already hold the saved line, and that inner run raised the one toast (M22).
 			if (!slot || done) return;
@@ -222,7 +239,7 @@ export function resetHostedSynopsisWatchesForTest(): void {
  */
 export function watchHostedTurnSynopsis(
 	sessionId: string,
-	target: { peerId: string; agentId: string },
+	target: Pick<HostedTarget, 'peerId' | 'agentId' | 'address'>,
 	tabId: string,
 	opts: {
 		/**
@@ -273,10 +290,14 @@ export function watchHostedTurnSynopsis(
 
 	const readPage = async (): Promise<HistoryEntry[] | undefined> => {
 		try {
-			const page = await window.maestro.federation.historyPage(target.peerId, target.agentId, {
-				types: ['USER'],
-				pagination: { offset: 0, limit: HOSTED_SYNOPSIS_PAGE },
-			});
+			const page = await window.maestro.federation.historyPage(
+				target.address ?? target.peerId,
+				target.agentId,
+				{
+					types: ['USER'],
+					pagination: { offset: 0, limit: HOSTED_SYNOPSIS_PAGE },
+				}
+			);
 			return Array.isArray(page?.entries) ? page.entries : undefined;
 		} catch {
 			return undefined;

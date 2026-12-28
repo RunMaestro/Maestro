@@ -29,9 +29,6 @@ vi.mock('electron', () => ({
 		unregister: (a: string) => unregister(a),
 	},
 }));
-vi.mock('../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
 vi.mock('../../shared/platformDetection', () => ({ isMacOS: () => true }));
 vi.mock('../../main/quick-chat/quick-chat-window', () => ({
 	hideQuickChatWindow: () => hideQuickChatWindow(),

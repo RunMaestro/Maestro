@@ -19,12 +19,12 @@ import {
 	type ContextCompactionBlocker,
 } from '../../shared/contextCompaction';
 import { getClaudeTokenSourceFields } from '../../shared/claudeTokenMode';
-import { selectSessionById, updateAiTab, useSessionStore } from '../stores/sessionStore';
+import { getSessionAiTab, getSessionById, updateAiTab } from '../stores/sessionStore';
 import { captureQueuedTurnSettings } from '../utils/providerTabSessions';
 import { hostedTargetOf } from './hostedTurns';
 import { generateId } from '../utils/ids';
 import { logger } from '../utils/logger';
-import type { AITab, LogEntry, Session, ToolType } from '../types';
+import type { LogEntry, Session, ToolType } from '../types';
 
 type CompactionRecord = NonNullable<LogEntry['contextCompaction']>;
 
@@ -62,6 +62,7 @@ export type HiddenTurnSpawner = (
 		customEnvVars?: Record<string, string>;
 		customModel?: string;
 		customEffort?: string;
+		cyberAccessProgram?: Session['cyberAccessProgram'];
 		customContextWindow?: number;
 		enableMaestroP?: boolean;
 		maestroPMode?: 'interactive' | 'dynamic';
@@ -83,10 +84,6 @@ export function registerContextCompactionSpawner(fn: HiddenTurnSpawner | null): 
 	hiddenTurnSpawner = fn;
 }
 
-function findTab(session: Session | undefined, tabId: string): AITab | undefined {
-	return session?.aiTabs?.find((tab) => tab.id === tabId);
-}
-
 /**
  * Whether this tab's provider session can be compacted right now: the provider
  * has a compaction command, the tab has a session to resume, and a spawner is
@@ -94,13 +91,13 @@ function findTab(session: Session | undefined, tabId: string): AITab | undefined
  */
 export function canCompactTabContext(sessionId: string, tabId: string): boolean {
 	if (!hiddenTurnSpawner) return false;
-	const session = selectSessionById(sessionId)(useSessionStore.getState());
+	const session = getSessionById(sessionId);
 	if (!session || !getContextCompactCommand(session.toolType)) return false;
 	// A hosted agent's provider session lives on its host, and the hidden compaction turn spawns
 	// here, where a hosted agent's launch is refused: no compaction, so the message is held with
 	// its error (never dropped by a compaction that cannot land; bot review on #2171).
 	if (hostedTargetOf(session)) return false;
-	return !!findTab(session, tabId)?.agentSessionId;
+	return !!getSessionAiTab(sessionId, tabId)?.agentSessionId;
 }
 
 /**
@@ -112,8 +109,8 @@ export function getTabContextCompactionBlocker(
 	sessionId: string,
 	tabId: string
 ): ContextCompactionBlocker | null {
-	const session = selectSessionById(sessionId)(useSessionStore.getState());
-	if (!session || !findTab(session, tabId)) return null;
+	const session = getSessionById(sessionId);
+	if (!session || !getSessionAiTab(sessionId, tabId)) return null;
 	return getContextCompactionBlocker(session.toolType) ?? null;
 }
 
@@ -129,8 +126,8 @@ export async function compactTabContext(
 	sessionId: string,
 	tabId: string
 ): Promise<ContextCompactionResult> {
-	const session = selectSessionById(sessionId)(useSessionStore.getState());
-	const tab = findTab(session, tabId);
+	const session = getSessionById(sessionId);
+	const tab = getSessionAiTab(sessionId, tabId);
 	const command = getContextCompactCommand(session?.toolType);
 	// A blocked provider never spawns, whatever else is wired: an unqualified
 	// operation must not run and report success.
@@ -154,6 +151,7 @@ export async function compactTabContext(
 				customEnvVars: session.customEnvVars,
 				customModel: turnSettings.model ?? session.customModel,
 				customEffort: turnSettings.effort ?? session.customEffort,
+				cyberAccessProgram: turnSettings.cyberAccessProgram ?? undefined,
 				customContextWindow: session.customContextWindow,
 				...getClaudeTokenSourceFields(session),
 				sessionSshRemoteConfig: session.sessionSshRemoteConfig,
@@ -187,8 +185,7 @@ export function recordContextCompaction(
 	sessionId: string,
 	tabId: string
 ): ContextCompactionRef | null {
-	const session = selectSessionById(sessionId)(useSessionStore.getState());
-	if (!findTab(session, tabId)) return null;
+	if (!getSessionAiTab(sessionId, tabId)) return null;
 
 	const entry = buildContextCompactionLogEntry('pending');
 	updateAiTab(sessionId, tabId, (tab) => ({ ...tab, logs: [...tab.logs, entry] }));

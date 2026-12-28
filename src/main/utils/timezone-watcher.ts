@@ -57,6 +57,8 @@ export interface TimeZoneWatcher {
 	currentZone(): string;
 	/** True when the watcher is inert because `TZ` was pinned before launch. */
 	isPinned(): boolean;
+	/** True while the polling interval is actively running. */
+	isRunning(): boolean;
 }
 
 export interface TimeZoneWatcherOptions {
@@ -78,16 +80,18 @@ export interface TimeZoneWatcherOptions {
  * than a symlink) falls back to ICU's default zone.
  */
 export function readSystemTimeZone(): string | null {
-	try {
-		const target = fs.readlinkSync('/etc/localtime');
-		const marker = 'zoneinfo/';
-		const idx = target.lastIndexOf(marker);
-		if (idx !== -1) {
-			const zone = target.slice(idx + marker.length);
-			if (isPlausibleZoneId(zone)) return zone;
+	if (process.platform !== 'win32') {
+		try {
+			const target = fs.readlinkSync('/etc/localtime');
+			const marker = 'zoneinfo/';
+			const idx = target.lastIndexOf(marker);
+			if (idx !== -1) {
+				const zone = target.slice(idx + marker.length);
+				if (isPlausibleZoneId(zone)) return zone;
+			}
+		} catch {
+			// Not a symlink, or not POSIX. Fall through to ICU.
 		}
-	} catch {
-		// Not a symlink, or not POSIX. Fall through to ICU.
 	}
 
 	try {
@@ -233,6 +237,7 @@ export function createTimeZoneWatcher(options: TimeZoneWatcherOptions = {}): Tim
 		check,
 		currentZone: () => appliedZone,
 		isPinned: () => pinned,
+		isRunning: () => timer !== null,
 	};
 }
 

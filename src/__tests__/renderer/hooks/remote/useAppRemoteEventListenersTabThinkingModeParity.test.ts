@@ -5,9 +5,7 @@
  * a hosted agent's host is told once. A star from the CLI reaches the host as the strip's does.
  */
 
-import { renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useAppRemoteEventListeners } from '../../../../renderer/hooks/remote/useAppRemoteEventListeners';
 import { usePeerMirrorStore } from '../../../../renderer/stores/peerMirrorStore';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
@@ -19,6 +17,7 @@ import { resetStores } from '../../../helpers';
 import { AGENT_MODES, createModeSession, type AgentMode } from '../../../helpers/mockSession';
 import { createMockAITab } from '../../../helpers/mockTab';
 import type { Session } from '../../../../renderer/types';
+import { dispatchRemoteEvent, mountRemoteEventListeners } from './remoteEventListenersHarness';
 
 const maestro = window.maestro as unknown as Record<string, any>;
 const act$ = vi.fn();
@@ -56,39 +55,22 @@ function seed(mode: AgentMode): Session {
 }
 
 function mount() {
-	const sessionsRef = {
-		get current() {
-			return useSessionStore.getState().sessions;
+	mountRemoteEventListeners([], {
+		sessionsRef: {
+			get current() {
+				return useSessionStore.getState().sessions;
+			},
 		},
-	};
-	renderHook(() =>
-		useAppRemoteEventListeners({
-			sessionsRef,
-			setActiveSessionId: vi.fn(),
-			setSessions: useSessionStore.getState().setSessions,
-			setGroups: vi.fn(),
-			handleOpenFileTab: vi.fn(),
-			refreshFileTree: vi.fn(),
-			handleAutoRunRefresh: vi.fn(),
-			startBatchRun: vi.fn(),
-			stopBatchRun: vi.fn(),
-			resumeAfterError: vi.fn(),
-			skipCurrentDocument: vi.fn(),
-			abortBatchOnError: vi.fn(),
-		} as any)
-	);
+		setSessions: useSessionStore.getState().setSessions,
+	});
 }
 
 function patchTab(configPatch: Record<string, unknown>) {
-	window.dispatchEvent(
-		new CustomEvent('maestro:remoteUpdateSessionConfig', {
-			detail: {
-				sessionId: 'row',
-				configPatch: { tabId: 't1', ...configPatch },
-				responseChannel: 'ch',
-			},
-		})
-	);
+	dispatchRemoteEvent('maestro:remoteUpdateSessionConfig', {
+		sessionId: 'row',
+		configPatch: { tabId: 't1', ...configPatch },
+		responseChannel: 'ch',
+	});
 }
 
 const tab = () => useSessionStore.getState().sessions[0].aiTabs[0];

@@ -45,6 +45,7 @@ import {
 	translationArtifact,
 	translationHash,
 } from '../../../shared/maestro-lib/translation/identity';
+import { canCreateFileSymlink } from '../../helpers/symlink';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -230,6 +231,14 @@ describe('all-tabs migration journal', () => {
 	it('stages and reads back every tab before committing one mapping update', async () => {
 		const s = await scenario();
 		try {
+			s.journal.resources = ['CLAUDE.md', 'AGENTS.md'].map((name) =>
+				translationArtifact(
+					'instruction',
+					path.join(s.journal.plan.source.projectRoot, name),
+					name,
+					Buffer.from(`Rules in ${name}`)
+				)
+			);
 			const result = await applyTranslation(s.archive, s.registry, s.journal, s.host, true);
 			expect(result.state).toBe('committed');
 			expect(result.mappings).toHaveLength(2);
@@ -238,12 +247,8 @@ describe('all-tabs migration journal', () => {
 			expect((await s.archive.read('agent', result.plan.id)).destinationObserved).toEqual(
 				s.journal.destinationObserved
 			);
-			expect((await s.archive.read('agent', result.plan.id)).resourceWrites).toContainEqual(
-				expect.objectContaining({
-					created: true,
-					path: expect.stringContaining('knowledge-index.md'),
-				})
-			);
+			// Project knowledge is named on the agent record, so nothing is copied for it.
+			expect((await s.archive.read('agent', result.plan.id)).resourceWrites).toEqual([]);
 			expect((await s.archive.checkpoint('agent'))?.lineage).toBeDefined();
 			expect(s.host.setMigration).toHaveBeenLastCalledWith(
 				expect.objectContaining({ state: 'committed' })
@@ -369,7 +374,11 @@ describe('all-tabs migration journal', () => {
 			const external = path.join(s.root, 'external');
 			await mkdir(external);
 			await mkdir(s.journal.plan.destination.accountRoot);
-			await symlink(external, path.join(s.journal.plan.destination.accountRoot, 'projects'), 'dir');
+			await symlink(
+				external,
+				path.join(s.journal.plan.destination.accountRoot, 'projects'),
+				'junction'
+			);
 			const result = await applyTranslation(s.archive, s.registry, s.journal, s.host, true);
 			expect(result.state).toBe('failed');
 			expect(result.error).toContain('symlink');
@@ -379,81 +388,63 @@ describe('all-tabs migration journal', () => {
 			await rm(s.root, { recursive: true, force: true });
 		}
 	});
-	it.each(['native projection', 'managed resource', 'knowledge index'] as const)(
-		'refuses rollback ownership of a colliding %s even when its bytes match',
-		async (kind) => {
+	it('refuses rollback ownership of a colliding native projection even when its bytes match', async () => {
+		const s = await scenario();
+		try {
+			const bytes = Buffer.from('selected synthetic knowledge');
+			const file = path.join(s.journal.plan.destination.projectRoot, 'CLAUDE.md');
+			s.journal.projections = [
+				{
+					path: file,
+					sha256: translationHash(bytes),
+					created: true,
+					expectedHash: null,
+					bytesBase64: bytes.toString('base64'),
+				},
+			];
+			const persist = s.archive.write.bind(s.archive);
+			let collided = false;
+			vi.spyOn(s.archive, 'write').mockImplementation(async (journal) => {
+				await persist(journal);
+				// Another writer creates the same bytes after intent, before exclusive creation.
+				if (!collided && journal.resourceWrites.some((write) => write.path === file)) {
+					collided = true;
+					await mkdir(path.dirname(file), { recursive: true });
+					await writeFile(file, bytes, { flag: 'wx' });
+				}
+			});
+			const result = await applyTranslation(s.archive, s.registry, s.journal, s.host, true);
+			expect(result.state).toBe('failed');
+			expect(s.host.commit).not.toHaveBeenCalled();
+			const durable = await s.archive.read('agent', s.journal.plan.id);
+			expect(durable.resourceWrites.find((write) => write.path === file)?.created).toBe(false);
+			await expect(recoverTranslation(s.archive, durable, s.host, true)).rejects.toThrow(
+				'Rollback refused'
+			);
+			expect(await readFile(file)).toEqual(bytes);
+		} finally {
+			await rm(s.root, { recursive: true, force: true });
+		}
+	});
+	it.skipIf(!canCreateFileSymlink)(
+		'retains a dangling symlink when exclusive creation never established ownership',
+		async () => {
 			const s = await scenario();
 			try {
-				const directory = path.join(
-					s.journal.plan.destination.projectRoot,
-					'.maestro',
-					'provider-knowledge',
-					translationHash(s.journal.plan.agentId),
-					s.journal.plan.id
+				const file = path.join(s.journal.plan.destination.projectRoot, 'CLAUDE.md');
+				await mkdir(path.dirname(file), { recursive: true });
+				await symlink('missing-user-instructions.md', file);
+				s.journal.resourceWrites.push({ path: file, sha256: translationHash(''), created: false });
+				await expect(recoverTranslation(s.archive, s.journal, s.host, true)).rejects.toThrow(
+					'creation ownership is unproved'
 				);
-				const bytes = Buffer.from(kind === 'knowledge index' ? '' : 'selected synthetic knowledge');
-				const file =
-					kind === 'native projection'
-						? path.join(s.journal.plan.destination.projectRoot, 'CLAUDE.md')
-						: path.join(
-								directory,
-								kind === 'managed resource' ? 'memory/MEMORY.md' : 'knowledge-index.md'
-							);
-				if (kind === 'native projection')
-					s.journal.projections = [
-						{
-							path: file,
-							sha256: translationHash(bytes),
-							created: true,
-							expectedHash: null,
-							bytesBase64: bytes.toString('base64'),
-						},
-					];
-				if (kind === 'managed resource')
-					s.journal.resources = [
-						translationArtifact('memory', 'synthetic', 'memory/MEMORY.md', bytes),
-					];
-				const persist = s.archive.write.bind(s.archive);
-				let collided = false;
-				vi.spyOn(s.archive, 'write').mockImplementation(async (journal) => {
-					await persist(journal);
-					// Another writer creates the same bytes after intent, before exclusive creation.
-					if (!collided && journal.resourceWrites.some((write) => write.path === file)) {
-						collided = true;
-						await mkdir(path.dirname(file), { recursive: true });
-						await writeFile(file, bytes, { flag: 'wx' });
-					}
-				});
-				const result = await applyTranslation(s.archive, s.registry, s.journal, s.host, true);
-				expect(result.state).toBe('failed');
+				expect(await readlink(file)).toBe('missing-user-instructions.md');
 				expect(s.host.commit).not.toHaveBeenCalled();
-				const durable = await s.archive.read('agent', s.journal.plan.id);
-				expect(durable.resourceWrites.find((write) => write.path === file)?.created).toBe(false);
-				await expect(recoverTranslation(s.archive, durable, s.host, true)).rejects.toThrow(
-					'Rollback refused'
-				);
-				expect(await readFile(file)).toEqual(bytes);
 			} finally {
 				await rm(s.root, { recursive: true, force: true });
 			}
 		}
 	);
-	it('retains a dangling symlink when exclusive creation never established ownership', async () => {
-		const s = await scenario();
-		try {
-			const file = path.join(s.journal.plan.destination.projectRoot, 'CLAUDE.md');
-			await mkdir(path.dirname(file), { recursive: true });
-			await symlink('missing-user-instructions.md', file);
-			s.journal.resourceWrites.push({ path: file, sha256: translationHash(''), created: false });
-			await expect(recoverTranslation(s.archive, s.journal, s.host, true)).rejects.toThrow(
-				'creation ownership is unproved'
-			);
-			expect(await readlink(file)).toBe('missing-user-instructions.md');
-			expect(s.host.commit).not.toHaveBeenCalled();
-		} finally {
-			await rm(s.root, { recursive: true, force: true });
-		}
-	});
 	it('restores a journaled deletion from its backup inside the selected project', async () => {
 		const s = await scenario();
 		try {
@@ -516,7 +507,7 @@ describe('all-tabs migration journal', () => {
 				backup: translationArtifact('skill', file, '.claude/skills/synthetic/SKILL.md', bytes),
 			});
 			await rm(directory, { recursive: true });
-			await symlink(external, directory, 'dir');
+			await symlink(external, directory, 'junction');
 			await expect(recoverTranslation(s.archive, s.journal, s.host, true)).rejects.toThrow(
 				'symlink'
 			);

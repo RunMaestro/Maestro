@@ -6,7 +6,7 @@ import { isMediaFile } from '../../../../shared/mediaTypes';
 import { useClickOutside } from '../../../hooks/ui/useClickOutside';
 import { useContextMenuPosition } from '../../../hooks/ui/useContextMenuPosition';
 import { useEventListener } from '../../../hooks/utils/useEventListener';
-import { getModalActions, useModalStore } from '../../../stores/modalStore';
+import { useModalStore } from '../../../stores/modalStore';
 import { useBatchStore } from '../../../stores/batchStore';
 import { useFileExplorerStore } from '../../../stores/fileExplorerStore';
 import { notifyToast } from '../../../stores/notificationStore';
@@ -24,6 +24,7 @@ import { downloadHostFile } from '../../../utils/clientDownload';
 import {
 	openFileInDefaultApp,
 	openFileInMaestroBrowser,
+	openFileInObsidian,
 	openFilesInDefaultApp,
 	revealInFileManager,
 	saveCopyOfFile,
@@ -75,6 +76,7 @@ interface UseFileContextMenuResult {
 	handleCopyFileName: () => void;
 	handleDownloadFile: () => Promise<void>;
 	handleOpenInDefaultApp: () => void;
+	handleOpenInObsidian: () => void;
 	handleOpenInMaestroBrowser: () => void;
 	handleOpenInExplorer: () => void;
 	handleOpenNewFile: () => void;
@@ -404,7 +406,7 @@ export function useFileContextMenu({
 		const docs = autoRunStagedDocs;
 		setContextMenu(null);
 		if (docs.length === 0) return;
-		getModalActions().openBatchRunnerWithPresets(docs);
+		useModalStore.getState().openModal('batchRunner', { presetDocuments: docs });
 	}, [autoRunStagedDocs]);
 
 	const handlePreviewMulti = useCallback(async () => {
@@ -680,6 +682,13 @@ export function useFileContextMenu({
 		setContextMenu(null);
 	}, [contextMenu, treeRoot, sshRemoteId]);
 
+	const handleOpenInObsidian = useCallback(() => {
+		if (contextMenu) {
+			void openFileInObsidian({ path: `${treeRoot}/${contextMenu.path}`, sshRemoteId });
+		}
+		setContextMenu(null);
+	}, [contextMenu, treeRoot, sshRemoteId]);
+
 	const handleOpenInMaestroBrowser = useCallback(() => {
 		if (contextMenu && contextMenu.node && contextMenu.node.type === 'file' && onOpenBrowserTabAt) {
 			void openFileInMaestroBrowser(
@@ -824,6 +833,7 @@ export function useFileContextMenu({
 		handleCopyFileName,
 		handleDownloadFile,
 		handleOpenInDefaultApp,
+		handleOpenInObsidian,
 		handleOpenInMaestroBrowser,
 		handleOpenInExplorer,
 		handleOpenNewFile,

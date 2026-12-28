@@ -347,6 +347,46 @@ describe('validateAutoRunLaunch', () => {
 			validateAutoRunLaunch({ documents: [{ file: '/p/a.md' }], loop: true, maxLoops: 1.5 })
 		).toMatchObject({ ok: false });
 	});
+
+	it('keeps a per-document mode and set auto-resume fields, and drops the defaults', () => {
+		const documents = [{ file: '/p/a.md' }];
+		expect(
+			validateAutoRunLaunch({
+				documents,
+				taskSelectionMode: 'document',
+				autoResumeOnError: false,
+				autoResumeAfterMin: 5,
+				maxAutoResumes: 2,
+			})
+		).toEqual({
+			ok: true,
+			value: {
+				documents,
+				taskSelectionMode: 'document',
+				autoResumeOnError: false,
+				autoResumeAfterMin: 5,
+				maxAutoResumes: 2,
+			},
+		});
+		expect(
+			validateAutoRunLaunch({ documents, taskSelectionMode: 'task', autoResumeOnError: true })
+		).toEqual({ ok: true, value: { documents } });
+	});
+
+	it('refuses an unknown task selection mode and a bad auto-resume count', () => {
+		const documents = [{ file: '/p/a.md' }];
+		expect(
+			validateAutoRunLaunch({ documents, taskSelectionMode: 'chapter' as never })
+		).toMatchObject({ ok: false, reason: 'Task selection must be "task" or "document".' });
+		expect(validateAutoRunLaunch({ documents, autoResumeAfterMin: 0 })).toMatchObject({
+			ok: false,
+			reason: 'Minutes before auto-resume must be a whole number of 1 or more.',
+		});
+		expect(validateAutoRunLaunch({ documents, maxAutoResumes: 2.5 })).toMatchObject({
+			ok: false,
+			reason: 'Max auto-resumes must be a whole number of 1 or more.',
+		});
+	});
 });
 
 describe('validateGoalRunLaunch', () => {
@@ -386,5 +426,21 @@ describe('validateGoalRunLaunch', () => {
 			ok: true,
 			value: { goal: 'g', exitCriteria: 'done when green', maxIterations: 5, model: 'm' },
 		});
+	});
+	it('carries persistence as an hour step and refuses anything else', () => {
+		expect(validateGoalRunLaunch({ goal: 'g', persistHours: 72 })).toEqual({
+			ok: true,
+			value: { goal: 'g', persistHours: 72 },
+		});
+		expect(validateGoalRunLaunch({ goal: 'g', persistHours: null })).toEqual({
+			ok: true,
+			value: { goal: 'g' },
+		});
+		for (const persistHours of [0, 3, 30, 6.5, 200]) {
+			expect(validateGoalRunLaunch({ goal: 'g', persistHours })).toMatchObject({
+				ok: false,
+				reason: expect.stringMatching(/one of 6h, 12h, 18h, 1d/),
+			});
+		}
 	});
 });

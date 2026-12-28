@@ -15,11 +15,14 @@ import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useModalStore } from '../../../renderer/stores/modalStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import type { Session, AITab, FilePreviewTab } from '../../../renderer/types';
-import type { BrowserTab } from '../../../shared/browserPage';
 import {
-	createMockAITab as createBaseMockAITab,
-	createMockFileTab as createBaseMockFileTab,
-} from '../../helpers/mockTab';
+	createMockAITab,
+	createMockBrowserTab,
+	createMockFileTab,
+	getSession,
+	resetTabHandlerStores,
+} from './tabs/internal/testUtils';
+import { setupSessionWithTabs } from '../../helpers/mockTab';
 import { AGENT_MODES, createMockSession, createModeSession } from '../../helpers/mockSession';
 import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
 import {
@@ -28,103 +31,12 @@ import {
 } from '../../../shared/maestro-lib/client/peer-mirror';
 import { setLiveDraft, clearLiveDraft, getLiveDraft } from '../../../renderer/utils/liveDraftStore';
 
-// ============================================================================
-// window.maestro is mocked globally in src/__tests__/setup.ts
-// We just override specific return values needed by our tests in beforeEach.
-// ============================================================================
-
 // Mock InlineWizardContext so useTabHandlers can call useInlineWizardContext()
 // outside of an InlineWizardProvider. Only `endWizard` is consumed by the hook.
 vi.mock('../../../renderer/contexts/InlineWizardContext', () => ({
-	useInlineWizardContext: () => ({
-		endWizard: vi.fn(async () => null),
-	}),
+	useInlineWizardContext: () => ({ endWizard: vi.fn(async () => null) }),
 }));
 
-// ============================================================================
-// Test Helpers
-// ============================================================================
-
-function createMockAITab(overrides: Partial<AITab> = {}): AITab {
-	const id = overrides.id ?? `tab-${Math.random().toString(36).slice(2, 8)}`;
-	return createBaseMockAITab({
-		id,
-		hasUnread: false,
-		isAtBottom: true,
-		...overrides,
-	});
-}
-
-function createMockFileTab(overrides: Partial<FilePreviewTab> = {}): FilePreviewTab {
-	const id = overrides.id ?? `file-${Math.random().toString(36).slice(2, 8)}`;
-	return createBaseMockFileTab({
-		id,
-		path: overrides.path ?? `/test/${id}.ts`,
-		name: overrides.name ?? id,
-		isLoading: false,
-		...overrides,
-	});
-}
-
-function createMockBrowserTab(overrides: Partial<BrowserTab> = {}): BrowserTab {
-	const id = overrides.id ?? `browser-${Math.random().toString(36).slice(2, 8)}`;
-	return {
-		id,
-		url: overrides.url ?? 'https://example.com/',
-		title: overrides.title ?? 'Example',
-		createdAt: Date.now(),
-		canGoBack: false,
-		canGoForward: false,
-		isLoading: false,
-		favicon: null,
-		...overrides,
-	};
-}
-
-function setupSessionWithTabs(
-	tabs: AITab[],
-	fileTabs: FilePreviewTab[] = [],
-	activeTabId?: string,
-	activeFileTabId?: string | null
-): string {
-	const sessionId = 'test-session';
-	const unifiedTabOrder = [
-		...tabs.map((t) => ({ type: 'ai' as const, id: t.id })),
-		...fileTabs.map((t) => ({ type: 'file' as const, id: t.id })),
-	];
-
-	const session = createMockSession({
-		id: sessionId,
-		aiTabs: tabs,
-		activeTabId: activeTabId ?? tabs[0]?.id ?? '',
-		filePreviewTabs: fileTabs,
-		activeFileTabId: activeFileTabId ?? null,
-		unifiedTabOrder,
-		closedTabHistory: [],
-		unifiedClosedTabHistory: [],
-	});
-
-	useSessionStore.setState({
-		sessions: [session],
-		activeSessionId: sessionId,
-	});
-
-	return sessionId;
-}
-
-function getSession(): Session {
-	const state = useSessionStore.getState();
-	return state.sessions.find((s) => s.id === state.activeSessionId)!;
-}
-
-// ============================================================================
-// Tests
-// ============================================================================
-
-/**
- * Helper: render the hook, then set up session state inside act() to avoid
- * React concurrent rendering issues with Zustand subscriptions.
- */
 function renderWithSession(
 	tabs: AITab[],
 	fileTabs: FilePreviewTab[] = [],
@@ -138,42 +50,50 @@ function renderWithSession(
 	return hookResult;
 }
 
+function runWithSession<T = void>(
+	tabs: AITab[],
+	fn: (h: ReturnType<typeof useTabHandlers>) => T,
+	fileTabs: FilePreviewTab[] = [],
+	activeTabId?: string,
+	activeFileTabId?: string | null
+): T {
+	const { result } = renderWithSession(tabs, fileTabs, activeTabId, activeFileTabId);
+	let out!: T;
+	act(() => {
+		out = fn(result.current);
+	});
+	return out;
+}
+
+function runHandler<T = void>(fn: (h: ReturnType<typeof useTabHandlers>) => T): T {
+	const { result } = renderHook(() => useTabHandlers());
+	let out!: T;
+	act(() => {
+		out = fn(result.current);
+	});
+	return out;
+}
+
+async function runHandlerAsync<T = void>(
+	fn: (h: ReturnType<typeof useTabHandlers>) => Promise<T>
+): Promise<T> {
+	const { result } = renderHook(() => useTabHandlers());
+	let out!: T;
+	await act(async () => {
+		out = await fn(result.current);
+	});
+	return out;
+}
+
+function setActiveSession(overrides: Partial<Session>, id = 'test-session'): Session {
+	const session = createMockSession({ id, ...overrides });
+	useSessionStore.setState({ sessions: [session], activeSessionId: id });
+	return session;
+}
+
 describe('useTabHandlers', () => {
 	beforeEach(() => {
-		// Reset all stores
-		useSessionStore.setState({
-			sessions: [],
-			activeSessionId: '',
-			groups: [],
-		});
-		useModalStore.setState({
-			modals: new Map(),
-		});
-		useSettingsStore.setState({
-			defaultSaveToHistory: true,
-			defaultShowThinking: undefined,
-			fileTabAutoRefreshEnabled: false,
-			browserHomeUrl: '',
-		} as any);
-
-		vi.clearAllMocks();
-
-		// Override return values needed by tab handler tests
-		vi.mocked(window.maestro.fs.readFile).mockResolvedValue('file content');
-		vi.mocked(window.maestro.fs.stat).mockResolvedValue({
-			size: 100,
-			createdAt: new Date().toISOString(),
-			modifiedAt: new Date().toISOString(),
-		} as any);
-
-		// Ensure setSessionStarred exists (may not be in global setup)
-		if (!(window.maestro.agentSessions as any).setSessionStarred) {
-			(window.maestro.agentSessions as any).setSessionStarred = vi
-				.fn()
-				.mockResolvedValue(undefined);
-		}
-
-		// Live draft store is module-level; reset known test entries.
+		resetTabHandlerStores();
 		clearLiveDraft('tab-1');
 		clearLiveDraft('tab-2');
 		clearLiveDraft('draft-1');
@@ -182,10 +102,6 @@ describe('useTabHandlers', () => {
 	afterEach(() => {
 		cleanup();
 	});
-
-	// ========================================================================
-	// Derived state lives in useTabDerivedState / getTabDerivedState (MainPanel)
-	// ========================================================================
 
 	describe('handlers-only return', () => {
 		it('does not expose derived paint fields (moved to MainPanel)', () => {
@@ -198,17 +114,10 @@ describe('useTabHandlers', () => {
 		});
 	});
 
-	// ========================================================================
-	// AI Tab Operations
-	// ========================================================================
-
 	describe('AI tab operations', () => {
 		it('handleNewAgentSession creates a new tab', () => {
 			const tab = createMockAITab({ id: 'tab-1' });
-			const { result } = renderWithSession([tab]);
-			act(() => {
-				result.current.handleNewAgentSession();
-			});
+			runWithSession([tab], (h) => h.handleNewAgentSession());
 
 			const session = getSession();
 			expect(session.aiTabs.length).toBe(2);
@@ -221,10 +130,7 @@ describe('useTabHandlers', () => {
 			// Open the agentSessions modal first
 			useModalStore.getState().openModal('agentSessions', { activeAgentSessionId: null });
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleNewAgentSession();
-			});
+			runHandler((h) => h.handleNewAgentSession());
 
 			expect(useModalStore.getState().isOpen('agentSessions')).toBe(false);
 		});
@@ -234,33 +140,21 @@ describe('useTabHandlers', () => {
 			const tab2 = createMockAITab({ id: 'tab-2' });
 			setupSessionWithTabs([tab1, tab2], [], 'tab-1');
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleTabSelect('tab-2');
-			});
+			runHandler((h) => h.handleTabSelect('tab-2'));
 
 			const session = getSession();
 			expect(session.activeTabId).toBe('tab-2');
 		});
 	});
 
-	// ========================================================================
-	// File Tab Operations
-	// ========================================================================
-
 	describe('file tab operations', () => {
 		it('handleOpenFileTab creates a new file tab', () => {
 			const aiTab = createMockAITab({ id: 'ai-1' });
 			setupSessionWithTabs([aiTab]);
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleOpenFileTab({
-					path: '/test/new.ts',
-					name: 'new.ts',
-					content: 'new content',
-				});
-			});
+			runHandler((h) =>
+				h.handleOpenFileTab({ path: '/test/new.ts', name: 'new.ts', content: 'new content' })
+			);
 
 			const session = getSession();
 			expect(session.filePreviewTabs).toHaveLength(1);
@@ -287,14 +181,9 @@ describe('useTabHandlers', () => {
 				}))
 			);
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleOpenFileTab({
-					path: '/test/new.ts',
-					name: 'new.ts',
-					content: 'new content',
-				});
-			});
+			runHandler((h) =>
+				h.handleOpenFileTab({ path: '/test/new.ts', name: 'new.ts', content: 'new content' })
+			);
 
 			const session = getSession();
 			expect(session.inputMode).toBe('ai');
@@ -314,14 +203,13 @@ describe('useTabHandlers', () => {
 				}))
 			);
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleOpenFileTab({
+			runHandler((h) =>
+				h.handleOpenFileTab({
 					path: '/test/existing.ts',
 					name: 'existing.ts',
 					content: 'updated content',
-				});
-			});
+				})
+			);
 
 			const session = getSession();
 			expect(session.inputMode).toBe('ai');
@@ -334,14 +222,13 @@ describe('useTabHandlers', () => {
 			const fileTab = createMockFileTab({ id: 'file-1', path: '/test/existing.ts' });
 			setupSessionWithTabs([aiTab], [fileTab]);
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleOpenFileTab({
+			runHandler((h) =>
+				h.handleOpenFileTab({
 					path: '/test/existing.ts',
 					name: 'existing.ts',
 					content: 'updated content',
-				});
-			});
+				})
+			);
 
 			const session = getSession();
 			expect(session.filePreviewTabs).toHaveLength(1); // No new tab created
@@ -354,10 +241,7 @@ describe('useTabHandlers', () => {
 			const fileTab = createMockFileTab({ id: 'file-1' });
 			setupSessionWithTabs([aiTab], [fileTab]);
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleSelectFileTab('file-1');
-			});
+			runHandler((h) => h.handleSelectFileTab('file-1'));
 
 			const session = getSession();
 			expect(session.activeFileTabId).toBe('file-1');
@@ -368,10 +252,7 @@ describe('useTabHandlers', () => {
 			const fileTab = createMockFileTab({ id: 'file-1', editContent: undefined });
 			setupSessionWithTabs([aiTab], [fileTab], 'ai-1', 'file-1');
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleCloseFileTab('file-1');
-			});
+			runHandler((h) => h.handleCloseFileTab('file-1'));
 
 			const session = getSession();
 			expect(session.filePreviewTabs).toHaveLength(0);
@@ -388,10 +269,7 @@ describe('useTabHandlers', () => {
 			});
 			setupSessionWithTabs([aiTab], [fileTab], 'ai-1', 'file-1');
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleCloseFileTab('file-1');
-			});
+			runHandler((h) => h.handleCloseFileTab('file-1'));
 
 			// Confirm modal should be open
 			expect(useModalStore.getState().isOpen('confirm')).toBe(true);
@@ -402,10 +280,7 @@ describe('useTabHandlers', () => {
 			const fileTab = createMockFileTab({ id: 'file-1', editMode: false });
 			setupSessionWithTabs([aiTab], [fileTab]);
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleFileTabEditModeChange('file-1', true);
-			});
+			runHandler((h) => h.handleFileTabEditModeChange('file-1', true));
 
 			const session = getSession();
 			expect(session.filePreviewTabs[0].editMode).toBe(true);
@@ -416,10 +291,7 @@ describe('useTabHandlers', () => {
 			const fileTab = createMockFileTab({ id: 'file-1' });
 			setupSessionWithTabs([aiTab], [fileTab]);
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleFileTabEditContentChange('file-1', 'edited text');
-			});
+			runHandler((h) => h.handleFileTabEditContentChange('file-1', 'edited text'));
 
 			const session = getSession();
 			expect(session.filePreviewTabs[0].editContent).toBe('edited text');
@@ -430,10 +302,7 @@ describe('useTabHandlers', () => {
 			const fileTab = createMockFileTab({ id: 'file-1', path: '/repo/a.ts' });
 			setupSessionWithTabs([aiTab], [fileTab]);
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleFileTabEditContentChange('file-1', 'edited text');
-			});
+			runHandler((h) => h.handleFileTabEditContentChange('file-1', 'edited text'));
 
 			expect(getSession().filePreviewTabs[0].editContentPath).toBe('/repo/a.ts');
 		});
@@ -448,10 +317,7 @@ describe('useTabHandlers', () => {
 			});
 			setupSessionWithTabs([aiTab], [fileTab]);
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleFileTabEditContentChange('file-1', 'draft, more');
-			});
+			runHandler((h) => h.handleFileTabEditContentChange('file-1', 'draft, more'));
 
 			expect(getSession().filePreviewTabs[0].editContent).toBe('draft, more');
 			expect(getSession().filePreviewTabs[0].editContentPath).toBe('/repo/a.ts');
@@ -467,10 +333,7 @@ describe('useTabHandlers', () => {
 			});
 			setupSessionWithTabs([aiTab], [fileTab]);
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleFileTabEditContentChange('file-1', undefined, 'saved content');
-			});
+			runHandler((h) => h.handleFileTabEditContentChange('file-1', undefined, 'saved content'));
 
 			expect(getSession().filePreviewTabs[0].editContent).toBeUndefined();
 			expect(getSession().filePreviewTabs[0].editContentPath).toBeUndefined();
@@ -481,10 +344,7 @@ describe('useTabHandlers', () => {
 			const fileTab = createMockFileTab({ id: 'file-1', content: 'old' });
 			setupSessionWithTabs([aiTab], [fileTab]);
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleFileTabEditContentChange('file-1', undefined, 'saved content');
-			});
+			runHandler((h) => h.handleFileTabEditContentChange('file-1', undefined, 'saved content'));
 
 			const session = getSession();
 			expect(session.filePreviewTabs[0].editContent).toBeUndefined();
@@ -496,10 +356,9 @@ describe('useTabHandlers', () => {
 			const fileTab = createMockFileTab({ id: 'file-1', content: 'old', lastModified: 1000 });
 			setupSessionWithTabs([aiTab], [fileTab]);
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleFileTabEditContentChange('file-1', undefined, 'saved content', 2000);
-			});
+			runHandler((h) =>
+				h.handleFileTabEditContentChange('file-1', undefined, 'saved content', 2000)
+			);
 
 			expect(getSession().filePreviewTabs[0].lastModified).toBe(2000);
 		});
@@ -509,10 +368,7 @@ describe('useTabHandlers', () => {
 			const fileTab = createMockFileTab({ id: 'file-1', content: 'old', lastModified: 1000 });
 			setupSessionWithTabs([aiTab], [fileTab]);
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleFileTabEditContentChange('file-1', undefined, 'saved content');
-			});
+			runHandler((h) => h.handleFileTabEditContentChange('file-1', undefined, 'saved content'));
 
 			expect(getSession().filePreviewTabs[0].lastModified).toBe(1000);
 		});
@@ -522,10 +378,7 @@ describe('useTabHandlers', () => {
 			const fileTab = createMockFileTab({ id: 'file-1' });
 			setupSessionWithTabs([aiTab], [fileTab]);
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleFileTabSearchQueryChange('file-1', 'search term');
-			});
+			runHandler((h) => h.handleFileTabSearchQueryChange('file-1', 'search term'));
 
 			const session = getSession();
 			expect(session.filePreviewTabs[0].searchQuery).toBe('search term');
@@ -536,19 +389,12 @@ describe('useTabHandlers', () => {
 			const fileTab = createMockFileTab({ id: 'file-1' });
 			setupSessionWithTabs([aiTab], [fileTab]);
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleFileTabScrollPositionChange('file-1', 500);
-			});
+			runHandler((h) => h.handleFileTabScrollPositionChange('file-1', 500));
 
 			const session = getSession();
 			expect(session.filePreviewTabs[0].scrollTop).toBe(500);
 		});
 	});
-
-	// ========================================================================
-	// Tab Close Operations
-	// ========================================================================
 
 	describe('tab close operations', () => {
 		it('handleTabClose closes a regular AI tab', () => {
@@ -556,10 +402,7 @@ describe('useTabHandlers', () => {
 			const tab2 = createMockAITab({ id: 'tab-2' });
 			setupSessionWithTabs([tab1, tab2], [], 'tab-1');
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleTabClose('tab-1');
-			});
+			runHandler((h) => h.handleTabClose('tab-1'));
 
 			const session = getSession();
 			expect(session.aiTabs).toHaveLength(1);
@@ -568,10 +411,7 @@ describe('useTabHandlers', () => {
 
 		it('handleNewTab creates a new AI tab', () => {
 			const tab = createMockAITab({ id: 'tab-1' });
-			const { result } = renderWithSession([tab]);
-			act(() => {
-				result.current.handleNewTab();
-			});
+			runWithSession([tab], (h) => h.handleNewTab());
 
 			const session = getSession();
 			expect(session.aiTabs.length).toBe(2);
@@ -583,10 +423,7 @@ describe('useTabHandlers', () => {
 			const tab3 = createMockAITab({ id: 'tab-3' });
 			setupSessionWithTabs([tab1, tab2, tab3]);
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleCloseAllTabs();
-			});
+			runHandler((h) => h.handleCloseAllTabs());
 
 			const session = getSession();
 			// closeTab creates a fresh tab when the last one is closed
@@ -601,10 +438,7 @@ describe('useTabHandlers', () => {
 			const tab3 = createMockAITab({ id: 'tab-3' });
 			setupSessionWithTabs([tab1, tab2, tab3]);
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleCloseAllTabs();
-			});
+			runHandler((h) => h.handleCloseAllTabs());
 
 			// Cmd+Shift+T pops the unified stack, so close-all must feed it (newest first).
 			const history = getSession().unifiedClosedTabHistory;
@@ -621,10 +455,7 @@ describe('useTabHandlers', () => {
 			const tab3 = createMockAITab({ id: 'tab-3' });
 			setupSessionWithTabs([tab1, tab2, tab3], [], 'tab-2');
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleCloseOtherTabs();
-			});
+			runHandler((h) => h.handleCloseOtherTabs());
 
 			const session = getSession();
 			expect(session.aiTabs).toHaveLength(1);
@@ -634,8 +465,7 @@ describe('useTabHandlers', () => {
 		it('handleCloseOtherTabs kills terminal processes for closed terminal tabs', () => {
 			const sessionId = 'test-session';
 			const aiTab = createMockAITab({ id: 'ai-1' });
-			const session = createMockSession({
-				id: sessionId,
+			setActiveSession({
 				aiTabs: [aiTab],
 				activeTabId: 'ai-1',
 				terminalTabs: [
@@ -649,12 +479,8 @@ describe('useTabHandlers', () => {
 					{ type: 'terminal', id: 'term-2' },
 				],
 			});
-			useSessionStore.setState({ sessions: [session], activeSessionId: sessionId });
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleCloseOtherTabs();
-			});
+			runHandler((h) => h.handleCloseOtherTabs());
 
 			expect(window.maestro.process.kill).toHaveBeenCalledWith(`${sessionId}-terminal-term-1`);
 			expect(window.maestro.process.kill).toHaveBeenCalledWith(`${sessionId}-terminal-term-2`);
@@ -667,10 +493,7 @@ describe('useTabHandlers', () => {
 			const tab3 = createMockAITab({ id: 'tab-3' });
 			setupSessionWithTabs([tab1, tab2, tab3], [], 'tab-2');
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleCloseTabsLeft();
-			});
+			runHandler((h) => h.handleCloseTabsLeft());
 
 			const session = getSession();
 			expect(session.aiTabs).toHaveLength(2);
@@ -680,8 +503,7 @@ describe('useTabHandlers', () => {
 		it('handleCloseTabsLeft kills terminal processes for closed terminal tabs', () => {
 			const sessionId = 'test-session';
 			const aiTab = createMockAITab({ id: 'ai-1' });
-			const session = createMockSession({
-				id: sessionId,
+			setActiveSession({
 				aiTabs: [aiTab],
 				activeTabId: 'ai-1',
 				terminalTabs: [{ id: 'term-1', name: null, shellType: 'zsh', pid: 1 } as any],
@@ -691,12 +513,8 @@ describe('useTabHandlers', () => {
 					{ type: 'ai', id: 'ai-1' },
 				],
 			});
-			useSessionStore.setState({ sessions: [session], activeSessionId: sessionId });
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleCloseTabsLeft();
-			});
+			runHandler((h) => h.handleCloseTabsLeft());
 
 			expect(window.maestro.process.kill).toHaveBeenCalledWith(`${sessionId}-terminal-term-1`);
 			expect(window.maestro.process.kill).toHaveBeenCalledTimes(1);
@@ -708,10 +526,7 @@ describe('useTabHandlers', () => {
 			const tab3 = createMockAITab({ id: 'tab-3' });
 			setupSessionWithTabs([tab1, tab2, tab3], [], 'tab-2');
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleCloseTabsRight();
-			});
+			runHandler((h) => h.handleCloseTabsRight());
 
 			const session = getSession();
 			expect(session.aiTabs).toHaveLength(2);
@@ -721,8 +536,7 @@ describe('useTabHandlers', () => {
 		it('handleCloseTabsRight kills terminal processes for closed terminal tabs', () => {
 			const sessionId = 'test-session';
 			const aiTab = createMockAITab({ id: 'ai-1' });
-			const session = createMockSession({
-				id: sessionId,
+			setActiveSession({
 				aiTabs: [aiTab],
 				activeTabId: 'ai-1',
 				terminalTabs: [{ id: 'term-1', name: null, shellType: 'zsh', pid: 1 } as any],
@@ -732,12 +546,8 @@ describe('useTabHandlers', () => {
 					{ type: 'terminal', id: 'term-1' },
 				],
 			});
-			useSessionStore.setState({ sessions: [session], activeSessionId: sessionId });
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleCloseTabsRight();
-			});
+			runHandler((h) => h.handleCloseTabsRight());
 
 			expect(window.maestro.process.kill).toHaveBeenCalledWith(`${sessionId}-terminal-term-1`);
 			expect(window.maestro.process.kill).toHaveBeenCalledTimes(1);
@@ -748,11 +558,7 @@ describe('useTabHandlers', () => {
 			const fileTab = createMockFileTab({ id: 'file-1' });
 			setupSessionWithTabs([aiTab], [fileTab], 'ai-1', 'file-1');
 
-			const { result } = renderHook(() => useTabHandlers());
-			let closeResult: any;
-			act(() => {
-				closeResult = result.current.handleCloseCurrentTab();
-			});
+			const closeResult = runHandler((h) => h.handleCloseCurrentTab());
 
 			expect(closeResult.type).toBe('file');
 			expect(closeResult.tabId).toBe('file-1');
@@ -768,10 +574,7 @@ describe('useTabHandlers', () => {
 			});
 			setupSessionWithTabs([aiTab], [fileTab], 'ai-1', 'file-1');
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleCloseCurrentTab();
-			});
+			runHandler((h) => h.handleCloseCurrentTab());
 
 			expect(useModalStore.getState().isOpen('confirm')).toBe(true);
 			// File should NOT be removed yet (pending user confirmation)
@@ -795,16 +598,9 @@ describe('useTabHandlers', () => {
 				],
 			});
 
-			useSessionStore.setState({
-				sessions: [session],
-				activeSessionId: sessionId,
-			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: sessionId });
 
-			const { result } = renderHook(() => useTabHandlers());
-			let closeResult: any;
-			act(() => {
-				closeResult = result.current.handleCloseCurrentTab();
-			});
+			const closeResult = runHandler((h) => h.handleCloseCurrentTab());
 
 			expect(closeResult.type).toBe('browser');
 			expect(closeResult.tabId).toBe('browser-1');
@@ -861,11 +657,7 @@ describe('useTabHandlers', () => {
 			const tab2 = createMockAITab({ id: 'tab-2' });
 			setupSessionWithTabs([tab1, tab2], [], 'tab-1');
 
-			const { result } = renderHook(() => useTabHandlers());
-			let closeResult: any;
-			act(() => {
-				closeResult = result.current.handleCloseCurrentTab();
-			});
+			const closeResult = runHandler((h) => h.handleCloseCurrentTab());
 
 			expect(closeResult.type).toBe('ai');
 			expect(closeResult.tabId).toBe('tab-1');
@@ -884,19 +676,11 @@ describe('useTabHandlers', () => {
 		});
 
 		it('handleCloseCurrentTab returns none when no session', () => {
-			const { result } = renderHook(() => useTabHandlers());
-			let closeResult: any;
-			act(() => {
-				closeResult = result.current.handleCloseCurrentTab();
-			});
+			const closeResult = runHandler((h) => h.handleCloseCurrentTab());
 
 			expect(closeResult.type).toBe('none');
 		});
 	});
-
-	// ========================================================================
-	// Browser Tab Handlers
-	// ========================================================================
 
 	describe('browser tab handlers', () => {
 		it('handleNewBrowserTab creates and activates a browser tab in unified order', () => {
@@ -933,10 +717,7 @@ describe('useTabHandlers', () => {
 				),
 			}));
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleNewBrowserTab();
-			});
+			runHandler((h) => h.handleNewBrowserTab());
 
 			const session = getSession();
 			expect(session.browserTabs).toHaveLength(1);
@@ -988,10 +769,7 @@ describe('useTabHandlers', () => {
 			const aiTab = createMockAITab({ id: 'ai-1' });
 			setupSessionWithTabs([aiTab], [], 'ai-1', null);
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleOpenBrowserTabAt('');
-			});
+			runHandler((h) => h.handleOpenBrowserTabAt(''));
 
 			const session = getSession();
 			expect(session.browserTabs ?? []).toHaveLength(0);
@@ -1023,15 +801,9 @@ describe('useTabHandlers', () => {
 				unifiedTabOrder: [{ type: 'ai', id: 'ai-1' }],
 			});
 
-			useSessionStore.setState({
-				sessions: [session],
-				activeSessionId: 'test-session',
-			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'test-session' });
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleSelectBrowserTab('browser-1');
-			});
+			runHandler((h) => h.handleSelectBrowserTab('browser-1'));
 
 			const updated = getSession();
 			expect(updated.activeBrowserTabId).toBe('browser-1');
@@ -1056,15 +828,9 @@ describe('useTabHandlers', () => {
 				],
 			});
 
-			useSessionStore.setState({
-				sessions: [session],
-				activeSessionId: 'test-session',
-			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'test-session' });
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleCloseBrowserTab('browser-1');
-			});
+			runHandler((h) => h.handleCloseBrowserTab('browser-1'));
 
 			const updated = getSession();
 			expect(updated.browserTabs).toHaveLength(0);
@@ -1074,19 +840,12 @@ describe('useTabHandlers', () => {
 		});
 	});
 
-	// ========================================================================
-	// New File Tab Handler
-	// ========================================================================
-
 	describe('new file tab handler', () => {
 		it('handleNewFileTab creates an untitled file tab in edit mode', () => {
 			const aiTab = createMockAITab({ id: 'ai-1' });
 			setupSessionWithTabs([aiTab]);
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleNewFileTab();
-			});
+			runHandler((h) => h.handleNewFileTab());
 
 			const session = getSession();
 			expect(session.filePreviewTabs).toHaveLength(1);
@@ -1112,10 +871,7 @@ describe('useTabHandlers', () => {
 			const fileTab = createMockFileTab({ id: 'file-1' });
 			setupSessionWithTabs([aiTab], [fileTab], 'ai-1', 'file-1');
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleNewFileTab();
-			});
+			runHandler((h) => h.handleNewFileTab());
 
 			const session = getSession();
 			expect(session.filePreviewTabs).toHaveLength(2);
@@ -1144,10 +900,7 @@ describe('useTabHandlers', () => {
 				),
 			}));
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleNewFileTab();
-			});
+			runHandler((h) => h.handleNewFileTab());
 
 			const session = getSession();
 			expect(session.activeTerminalTabId).toBeNull();
@@ -1156,10 +909,6 @@ describe('useTabHandlers', () => {
 		});
 	});
 
-	// ========================================================================
-	// Tab Property Handlers
-	// ========================================================================
-
 	describe('tab property handlers', () => {
 		it('handleTabReorder reorders AI tabs', () => {
 			const tab1 = createMockAITab({ id: 'tab-1' });
@@ -1167,10 +916,7 @@ describe('useTabHandlers', () => {
 			const tab3 = createMockAITab({ id: 'tab-3' });
 			setupSessionWithTabs([tab1, tab2, tab3]);
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleTabReorder(0, 2);
-			});
+			runHandler((h) => h.handleTabReorder(0, 2));
 
 			const session = getSession();
 			expect(session.aiTabs.map((t) => t.id)).toEqual(['tab-2', 'tab-3', 'tab-1']);
@@ -1181,10 +927,7 @@ describe('useTabHandlers', () => {
 			const fileTab = createMockFileTab({ id: 'file-1' });
 			setupSessionWithTabs([aiTab], [fileTab]);
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleUnifiedTabReorder('ai-1', 'file-1');
-			});
+			runHandler((h) => h.handleUnifiedTabReorder('ai-1', 'file-1'));
 
 			const session = getSession();
 			expect(session.unifiedTabOrder[0]).toEqual({ type: 'file', id: 'file-1' });
@@ -1195,10 +938,7 @@ describe('useTabHandlers', () => {
 			const aiTab = createMockAITab({ id: 'ai-1' });
 			setupSessionWithTabs([aiTab]);
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleUnifiedTabReorder('gone', 'ai-1');
-			});
+			runHandler((h) => h.handleUnifiedTabReorder('gone', 'ai-1'));
 
 			const session = getSession();
 			expect(session.unifiedTabOrder).toHaveLength(1);
@@ -1206,20 +946,14 @@ describe('useTabHandlers', () => {
 
 		it('handleRequestTabRename opens rename tab modal', () => {
 			const tab = createMockAITab({ id: 'tab-1', name: 'My Tab' });
-			const { result } = renderWithSession([tab]);
-			act(() => {
-				result.current.handleRequestTabRename('tab-1');
-			});
+			runWithSession([tab], (h) => h.handleRequestTabRename('tab-1'));
 
 			expect(useModalStore.getState().isOpen('renameTab')).toBe(true);
 		});
 
 		it('handleTabStar persists starred state', () => {
 			const tab = createMockAITab({ id: 'tab-1', agentSessionId: 'agent-1' });
-			const { result } = renderWithSession([tab]);
-			act(() => {
-				result.current.handleTabStar('tab-1', true);
-			});
+			runWithSession([tab], (h) => h.handleTabStar('tab-1', true));
 
 			const session = getSession();
 			expect(session.aiTabs[0].starred).toBe(true);
@@ -1227,10 +961,7 @@ describe('useTabHandlers', () => {
 
 		it('handleTabMarkUnread sets hasUnread on tab', () => {
 			const tab = createMockAITab({ id: 'tab-1', hasUnread: false });
-			const { result } = renderWithSession([tab]);
-			act(() => {
-				result.current.handleTabMarkUnread('tab-1');
-			});
+			runWithSession([tab], (h) => h.handleTabMarkUnread('tab-1'));
 
 			const session = getSession();
 			expect(session.aiTabs[0].hasUnread).toBe(true);
@@ -1238,10 +969,7 @@ describe('useTabHandlers', () => {
 
 		it('handleToggleTabReadOnlyMode toggles read-only', () => {
 			const tab = createMockAITab({ id: 'tab-1', readOnlyMode: false } as any);
-			const { result } = renderWithSession([tab]);
-			act(() => {
-				result.current.handleToggleTabReadOnlyMode();
-			});
+			runWithSession([tab], (h) => h.handleToggleTabReadOnlyMode());
 
 			const session = getSession();
 			expect((session.aiTabs[0] as any).readOnlyMode).toBe(true);
@@ -1249,10 +977,7 @@ describe('useTabHandlers', () => {
 
 		it('handleToggleTabSaveToHistory toggles save-to-history', () => {
 			const tab = createMockAITab({ id: 'tab-1', saveToHistory: true } as any);
-			const { result } = renderWithSession([tab]);
-			act(() => {
-				result.current.handleToggleTabSaveToHistory();
-			});
+			runWithSession([tab], (h) => h.handleToggleTabSaveToHistory());
 
 			const session = getSession();
 			expect((session.aiTabs[0] as any).saveToHistory).toBe(false);
@@ -1327,18 +1052,10 @@ describe('useTabHandlers', () => {
 		});
 
 		it('handleUpdateTabByClaudeSessionId updates tab by agent session id', () => {
-			const tab = createMockAITab({
-				id: 'tab-1',
-				agentSessionId: 'agent-1',
-				name: 'Old Name',
-			});
-			const { result } = renderWithSession([tab]);
-			act(() => {
-				result.current.handleUpdateTabByClaudeSessionId('agent-1', {
-					name: 'New Name',
-					starred: true,
-				});
-			});
+			const tab = createMockAITab({ id: 'tab-1', agentSessionId: 'agent-1', name: 'Old Name' });
+			runWithSession([tab], (h) =>
+				h.handleUpdateTabByClaudeSessionId('agent-1', { name: 'New Name', starred: true })
+			);
 
 			const session = getSession();
 			expect(session.aiTabs[0].name).toBe('New Name');
@@ -1346,17 +1063,10 @@ describe('useTabHandlers', () => {
 		});
 	});
 
-	// ========================================================================
-	// Scroll/Log Handlers
-	// ========================================================================
-
 	describe('scroll and log handlers', () => {
 		it('handleScrollPositionChange updates AI tab scroll position', () => {
 			const tab = createMockAITab({ id: 'tab-1', scrollTop: 0 });
-			const { result } = renderWithSession([tab]);
-			act(() => {
-				result.current.handleScrollPositionChange(250);
-			});
+			runWithSession([tab], (h) => h.handleScrollPositionChange(250));
 
 			const session = getSession();
 			expect(session.aiTabs[0].scrollTop).toBe(250);
@@ -1364,38 +1074,23 @@ describe('useTabHandlers', () => {
 
 		it('handleScrollPositionChange updates terminal scroll in terminal mode', () => {
 			const tab = createMockAITab({ id: 'tab-1' });
-			const session = createMockSession({
-				id: 'test-session',
+			setActiveSession({
 				aiTabs: [tab],
 				activeTabId: 'tab-1',
 				inputMode: 'terminal',
 				terminalScrollTop: 0,
 				unifiedTabOrder: [{ type: 'ai', id: 'tab-1' }],
 			});
-			useSessionStore.setState({
-				sessions: [session],
-				activeSessionId: 'test-session',
-			});
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleScrollPositionChange(300);
-			});
+			runHandler((h) => h.handleScrollPositionChange(300));
 
 			const updated = getSession();
 			expect((updated as any).terminalScrollTop).toBe(300);
 		});
 
 		it('handleAtBottomChange updates isAtBottom and clears unread', () => {
-			const tab = createMockAITab({
-				id: 'tab-1',
-				isAtBottom: false,
-				hasUnread: true,
-			});
-			const { result } = renderWithSession([tab]);
-			act(() => {
-				result.current.handleAtBottomChange(true);
-			});
+			const tab = createMockAITab({ id: 'tab-1', isAtBottom: false, hasUnread: true });
+			runWithSession([tab], (h) => h.handleAtBottomChange(true));
 
 			const session = getSession();
 			expect(session.aiTabs[0].isAtBottom).toBe(true);
@@ -1434,29 +1129,17 @@ describe('useTabHandlers', () => {
 		});
 	});
 
-	// ========================================================================
-	// File Tab Navigation
-	// ========================================================================
-
 	describe('file tab navigation', () => {
 		it('handleClearFilePreviewHistory clears history', () => {
-			const session = createMockSession({
-				id: 'test-session',
+			setActiveSession({
 				aiTabs: [createMockAITab({ id: 'ai-1' })],
 				activeTabId: 'ai-1',
 				filePreviewHistory: [{ path: '/a.ts' }, { path: '/b.ts' }] as any,
 				filePreviewHistoryIndex: 1,
 				unifiedTabOrder: [{ type: 'ai', id: 'ai-1' }],
 			});
-			useSessionStore.setState({
-				sessions: [session],
-				activeSessionId: 'test-session',
-			});
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleClearFilePreviewHistory();
-			});
+			runHandler((h) => h.handleClearFilePreviewHistory());
 
 			const updated = getSession();
 			expect((updated as any).filePreviewHistory).toEqual([]);
@@ -1477,10 +1160,7 @@ describe('useTabHandlers', () => {
 			const aiTab = createMockAITab({ id: 'ai-1' });
 			setupSessionWithTabs([aiTab], [fileTab], 'ai-1', 'file-1');
 
-			const { result } = renderHook(() => useTabHandlers());
-			await act(async () => {
-				await result.current.handleFileTabNavigateBack();
-			});
+			await runHandlerAsync((h) => h.handleFileTabNavigateBack());
 
 			const session = getSession();
 			const updatedTab = session.filePreviewTabs[0];
@@ -1502,10 +1182,7 @@ describe('useTabHandlers', () => {
 			const aiTab = createMockAITab({ id: 'ai-1' });
 			setupSessionWithTabs([aiTab], [fileTab], 'ai-1', 'file-1');
 
-			const { result } = renderHook(() => useTabHandlers());
-			await act(async () => {
-				await result.current.handleFileTabNavigateForward();
-			});
+			await runHandlerAsync((h) => h.handleFileTabNavigateForward());
 
 			const session = getSession();
 			const updatedTab = session.filePreviewTabs[0];
@@ -1528,10 +1205,7 @@ describe('useTabHandlers', () => {
 			const aiTab = createMockAITab({ id: 'ai-1' });
 			setupSessionWithTabs([aiTab], [fileTab], 'ai-1', 'file-1');
 
-			const { result } = renderHook(() => useTabHandlers());
-			await act(async () => {
-				await result.current.handleFileTabNavigateToIndex(2);
-			});
+			await runHandlerAsync((h) => h.handleFileTabNavigateToIndex(2));
 
 			const session = getSession();
 			const updatedTab = session.filePreviewTabs[0];
@@ -1539,10 +1213,6 @@ describe('useTabHandlers', () => {
 			expect(updatedTab.navigationIndex).toBe(2);
 		});
 	});
-
-	// ========================================================================
-	// handleReloadFileTab
-	// ========================================================================
 
 	describe('handleReloadFileTab', () => {
 		it('reloads file content from disk and updates tab', async () => {
@@ -1563,10 +1233,7 @@ describe('useTabHandlers', () => {
 				modifiedAt: new Date(2000).toISOString(),
 			} as any);
 
-			const { result } = renderHook(() => useTabHandlers());
-			await act(async () => {
-				await result.current.handleReloadFileTab('file-1');
-			});
+			await runHandlerAsync((h) => h.handleReloadFileTab('file-1'));
 
 			const session = getSession();
 			expect(session.filePreviewTabs[0].content).toBe('new content from disk');
@@ -1577,10 +1244,7 @@ describe('useTabHandlers', () => {
 			const aiTab = createMockAITab({ id: 'ai-1' });
 			setupSessionWithTabs([aiTab]);
 
-			const { result } = renderHook(() => useTabHandlers());
-			await act(async () => {
-				await result.current.handleReloadFileTab('nonexistent');
-			});
+			await runHandlerAsync((h) => h.handleReloadFileTab('nonexistent'));
 
 			// Should not throw
 			expect(window.maestro.fs.readFile).not.toHaveBeenCalled();
@@ -1597,20 +1261,13 @@ describe('useTabHandlers', () => {
 
 			vi.mocked(window.maestro.fs.readFile).mockRejectedValueOnce(new Error('File not found'));
 
-			const { result } = renderHook(() => useTabHandlers());
-			await act(async () => {
-				await result.current.handleReloadFileTab('file-1');
-			});
+			await runHandlerAsync((h) => h.handleReloadFileTab('file-1'));
 
 			// Content unchanged on error
 			const session = getSession();
 			expect(session.filePreviewTabs[0].content).toBe('original');
 		});
 	});
-
-	// ========================================================================
-	// handleSelectFileTab - auto-refresh
-	// ========================================================================
 
 	describe('handleSelectFileTab auto-refresh', () => {
 		it('auto-refreshes content when file changed on disk and auto-refresh enabled', async () => {
@@ -1633,10 +1290,7 @@ describe('useTabHandlers', () => {
 			} as any);
 			vi.mocked(window.maestro.fs.readFile).mockResolvedValueOnce('refreshed content');
 
-			const { result } = renderHook(() => useTabHandlers());
-			await act(async () => {
-				await result.current.handleSelectFileTab('file-1');
-			});
+			await runHandlerAsync((h) => h.handleSelectFileTab('file-1'));
 
 			const session = getSession();
 			expect(session.activeFileTabId).toBe('file-1');
@@ -1655,10 +1309,7 @@ describe('useTabHandlers', () => {
 			setupSessionWithTabs([aiTab], [fileTab]);
 			useSettingsStore.setState({ fileTabAutoRefreshEnabled: true } as any);
 
-			const { result } = renderHook(() => useTabHandlers());
-			await act(async () => {
-				await result.current.handleSelectFileTab('file-1');
-			});
+			await runHandlerAsync((h) => h.handleSelectFileTab('file-1'));
 
 			expect(window.maestro.fs.stat).not.toHaveBeenCalled();
 		});
@@ -1681,10 +1332,7 @@ describe('useTabHandlers', () => {
 				modifiedAt: new Date(fileTime - 1000).toISOString(),
 			} as any);
 
-			const { result } = renderHook(() => useTabHandlers());
-			await act(async () => {
-				await result.current.handleSelectFileTab('file-1');
-			});
+			await runHandlerAsync((h) => h.handleSelectFileTab('file-1'));
 
 			// Tab active but content not refreshed (no readFile call after stat)
 			const session = getSession();
@@ -1692,10 +1340,6 @@ describe('useTabHandlers', () => {
 			expect(session.filePreviewTabs[0].content).toBe('same');
 		});
 	});
-
-	// ========================================================================
-	// handleTabClose - wizard tab
-	// ========================================================================
 
 	describe('handleTabClose wizard tab', () => {
 		it('shows confirmation modal for wizard tab with user interaction', () => {
@@ -1713,10 +1357,7 @@ describe('useTabHandlers', () => {
 			const tab2 = createMockAITab({ id: 'tab-2' });
 			setupSessionWithTabs([wizardTab, tab2], [], 'wizard-1');
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleTabClose('wizard-1');
-			});
+			runHandler((h) => h.handleTabClose('wizard-1'));
 
 			// Should open confirm modal instead of closing directly
 			expect(useModalStore.getState().isOpen('confirm')).toBe(true);
@@ -1732,10 +1373,7 @@ describe('useTabHandlers', () => {
 			const tab2 = createMockAITab({ id: 'tab-2' });
 			setupSessionWithTabs([wizardTab, tab2], [], 'wizard-1');
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleTabClose('wizard-1');
-			});
+			runHandler((h) => h.handleTabClose('wizard-1'));
 
 			// Should close directly without modal
 			const session = getSession();
@@ -1748,10 +1386,7 @@ describe('useTabHandlers', () => {
 			const tab2 = createMockAITab({ id: 'tab-2' });
 			setupSessionWithTabs([tab1, tab2], [], 'tab-1');
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleTabClose('tab-1');
-			});
+			runHandler((h) => h.handleTabClose('tab-1'));
 
 			const session = getSession();
 			expect(session.aiTabs).toHaveLength(1);
@@ -1759,20 +1394,13 @@ describe('useTabHandlers', () => {
 		});
 	});
 
-	// ========================================================================
-	// handleTabClose - draft confirmation
-	// ========================================================================
-
 	describe('handleTabClose draft confirmation', () => {
 		it('shows confirmation modal when tab has unsent draft text', () => {
 			const draftTab = createMockAITab({ id: 'draft-1', inputValue: 'unsent message' });
 			const tab2 = createMockAITab({ id: 'tab-2' });
 			setupSessionWithTabs([draftTab, tab2], [], 'draft-1');
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleTabClose('draft-1');
-			});
+			runHandler((h) => h.handleTabClose('draft-1'));
 
 			expect(useModalStore.getState().isOpen('confirm')).toBe(true);
 			const modal = useModalStore.getState().modals.get('confirm');
@@ -1788,10 +1416,7 @@ describe('useTabHandlers', () => {
 			const tab2 = createMockAITab({ id: 'tab-2' });
 			setupSessionWithTabs([draftTab, tab2], [], 'draft-1');
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleTabClose('draft-1');
-			});
+			runHandler((h) => h.handleTabClose('draft-1'));
 
 			expect(useModalStore.getState().isOpen('confirm')).toBe(true);
 		});
@@ -1801,10 +1426,7 @@ describe('useTabHandlers', () => {
 			const tab2 = createMockAITab({ id: 'tab-2' });
 			setupSessionWithTabs([tab1, tab2], [], 'tab-1');
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleTabClose('tab-1');
-			});
+			runHandler((h) => h.handleTabClose('tab-1'));
 
 			expect(useModalStore.getState().isOpen('confirm')).toBe(false);
 			const session = getSession();
@@ -1816,10 +1438,7 @@ describe('useTabHandlers', () => {
 			const tab2 = createMockAITab({ id: 'tab-2' });
 			setupSessionWithTabs([draftTab, tab2], [], 'draft-1');
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleTabClose('draft-1');
-			});
+			runHandler((h) => h.handleTabClose('draft-1'));
 
 			// Confirm the modal
 			const modal = useModalStore.getState().modals.get('confirm');
@@ -1840,10 +1459,7 @@ describe('useTabHandlers', () => {
 			setupSessionWithTabs([tab1, tab2], [], 'tab-1');
 			setLiveDraft('tab-1', 'live typed text');
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleTabClose('tab-1');
-			});
+			runHandler((h) => h.handleTabClose('tab-1'));
 
 			expect(useModalStore.getState().isOpen('confirm')).toBe(true);
 			clearLiveDraft('tab-1');
@@ -1857,10 +1473,7 @@ describe('useTabHandlers', () => {
 			setupSessionWithTabs([tab1, tab2], [], 'tab-1');
 			setLiveDraft('tab-1', '');
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleTabClose('tab-1');
-			});
+			runHandler((h) => h.handleTabClose('tab-1'));
 
 			expect(useModalStore.getState().isOpen('confirm')).toBe(false);
 			const session = getSession();
@@ -1886,20 +1499,13 @@ describe('useTabHandlers', () => {
 		});
 	});
 
-	// ========================================================================
-	// handleCloseAllTabs - draft confirmation
-	// ========================================================================
-
 	describe('handleCloseAllTabs draft confirmation', () => {
 		it('shows confirmation modal when any tab has a draft', () => {
 			const tab1 = createMockAITab({ id: 'tab-1', inputValue: 'draft text' });
 			const tab2 = createMockAITab({ id: 'tab-2' });
 			setupSessionWithTabs([tab1, tab2]);
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleCloseAllTabs();
-			});
+			runHandler((h) => h.handleCloseAllTabs());
 
 			expect(useModalStore.getState().isOpen('confirm')).toBe(true);
 			const modal = useModalStore.getState().modals.get('confirm');
@@ -1911,10 +1517,7 @@ describe('useTabHandlers', () => {
 			const tab2 = createMockAITab({ id: 'tab-2' });
 			setupSessionWithTabs([tab1, tab2]);
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleCloseAllTabs();
-			});
+			runHandler((h) => h.handleCloseAllTabs());
 
 			expect(useModalStore.getState().isOpen('confirm')).toBe(false);
 			const session = getSession();
@@ -1923,20 +1526,13 @@ describe('useTabHandlers', () => {
 		});
 	});
 
-	// ========================================================================
-	// handleCloseOtherTabs - draft confirmation
-	// ========================================================================
-
 	describe('handleCloseOtherTabs draft handling', () => {
 		it('preserves other tabs with unsent drafts instead of prompting', () => {
 			const tab1 = createMockAITab({ id: 'tab-1' });
 			const tab2 = createMockAITab({ id: 'tab-2', inputValue: 'draft text' });
 			setupSessionWithTabs([tab1, tab2], [], 'tab-1');
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleCloseOtherTabs();
-			});
+			runHandler((h) => h.handleCloseOtherTabs());
 
 			// Bulk close never destroys a draft tab and never prompts: the draft
 			// tab is filtered out of the close set and survives alongside the active tab.
@@ -1949,10 +1545,7 @@ describe('useTabHandlers', () => {
 			const tab2 = createMockAITab({ id: 'tab-2' });
 			setupSessionWithTabs([tab1, tab2], [], 'tab-1');
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleCloseOtherTabs();
-			});
+			runHandler((h) => h.handleCloseOtherTabs());
 
 			// Active tab's draft doesn't matter - it's not being closed
 			expect(useModalStore.getState().isOpen('confirm')).toBe(false);
@@ -1962,10 +1555,6 @@ describe('useTabHandlers', () => {
 		});
 	});
 
-	// ========================================================================
-	// handleCloseTabsLeft/Right - draft confirmation
-	// ========================================================================
-
 	describe('handleCloseTabsLeft draft handling', () => {
 		it('preserves left tabs with unsent drafts instead of prompting', () => {
 			const tab1 = createMockAITab({ id: 'tab-1', inputValue: 'draft' });
@@ -1973,10 +1562,7 @@ describe('useTabHandlers', () => {
 			const tab3 = createMockAITab({ id: 'tab-3' });
 			setupSessionWithTabs([tab1, tab2, tab3], [], 'tab-2');
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleCloseTabsLeft();
-			});
+			runHandler((h) => h.handleCloseTabsLeft());
 
 			// The draft tab to the left is preserved (filtered from the close set);
 			// no confirmation modal is shown.
@@ -1992,10 +1578,7 @@ describe('useTabHandlers', () => {
 			const tab3 = createMockAITab({ id: 'tab-3', inputValue: 'draft' });
 			setupSessionWithTabs([tab1, tab2, tab3], [], 'tab-2');
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleCloseTabsRight();
-			});
+			runHandler((h) => h.handleCloseTabsRight());
 
 			// The draft tab to the right is preserved (filtered from the close set);
 			// no confirmation modal is shown.
@@ -2003,10 +1586,6 @@ describe('useTabHandlers', () => {
 			expect(getSession().aiTabs.some((t) => t.id === 'tab-3')).toBe(true);
 		});
 	});
-
-	// ========================================================================
-	// handleToggleTabShowThinking - clears logs on off
-	// ========================================================================
 
 	describe('handleToggleTabShowThinking log clearing', () => {
 		it('clears thinking logs but keeps tool logs when cycling to off', () => {
@@ -2039,10 +1618,6 @@ describe('useTabHandlers', () => {
 		});
 	});
 
-	// ========================================================================
-	// handleDeleteLog - additional coverage
-	// ========================================================================
-
 	describe('handleDeleteLog additional coverage', () => {
 		it('returns null for non-user log source', async () => {
 			const tab = createMockAITab({
@@ -2065,8 +1640,7 @@ describe('useTabHandlers', () => {
 
 		it('deletes from shell logs in terminal mode', async () => {
 			const tab = createMockAITab({ id: 'tab-1' });
-			const session = createMockSession({
-				id: 'test-session',
+			setActiveSession({
 				aiTabs: [tab],
 				activeTabId: 'tab-1',
 				inputMode: 'terminal',
@@ -2078,15 +1652,8 @@ describe('useTabHandlers', () => {
 				shellCommandHistory: ['ls', 'pwd'],
 				unifiedTabOrder: [{ type: 'ai', id: 'tab-1' }],
 			});
-			useSessionStore.setState({
-				sessions: [session],
-				activeSessionId: 'test-session',
-			});
 
-			const { result } = renderHook(() => useTabHandlers());
-			await act(async () => {
-				await result.current.handleDeleteLog('sl-1');
-			});
+			await runHandlerAsync((h) => h.handleDeleteLog('sl-1'));
 
 			const updated = getSession();
 			expect((updated as any).shellLogs).toHaveLength(1);
@@ -2104,26 +1671,18 @@ describe('useTabHandlers', () => {
 					{ id: 'log-2', source: 'ai', text: 'response', timestamp: Date.now() },
 				] as any,
 			});
-			const session = createMockSession({
-				id: 'test-session',
+			const session = setActiveSession({
 				aiTabs: [tab],
 				activeTabId: 'tab-1',
 				cwd: '/project',
 				unifiedTabOrder: [{ type: 'ai', id: 'tab-1' }],
-			});
-			useSessionStore.setState({
-				sessions: [session],
-				activeSessionId: 'test-session',
 			});
 
 			vi.mocked(window.maestro.agentSessions.deleteMessagePair).mockResolvedValue({
 				success: true,
 			});
 
-			const { result } = renderHook(() => useTabHandlers());
-			await act(async () => {
-				await result.current.handleDeleteLog('log-1');
-			});
+			await runHandlerAsync((h) => h.handleDeleteLog('log-1'));
 
 			expect(window.maestro.agentSessions.deleteMessagePair).toHaveBeenCalledWith(
 				session.toolType,
@@ -2144,53 +1703,30 @@ describe('useTabHandlers', () => {
 					{ id: 'log-1', source: 'user', text: '  hello world  ', timestamp: Date.now() },
 				] as any,
 			});
-			const session = createMockSession({
-				id: 'test-session',
+			setActiveSession({
 				aiTabs: [tab],
 				activeTabId: 'tab-1',
 				aiCommandHistory: ['hello world', 'other command'],
 				unifiedTabOrder: [{ type: 'ai', id: 'tab-1' }],
 			});
-			useSessionStore.setState({
-				sessions: [session],
-				activeSessionId: 'test-session',
-			});
 
-			const { result } = renderHook(() => useTabHandlers());
-			await act(async () => {
-				await result.current.handleDeleteLog('log-1');
-			});
+			await runHandlerAsync((h) => h.handleDeleteLog('log-1'));
 
 			const updated = getSession();
 			expect((updated as any).aiCommandHistory).toEqual(['other command']);
 		});
 	});
 
-	// ========================================================================
-	// handleAtBottomChange - edge cases
-	// ========================================================================
-
 	describe('handleAtBottomChange edge cases', () => {
 		it('preserves hasUnread when scrolled away from bottom', () => {
-			const tab = createMockAITab({
-				id: 'tab-1',
-				isAtBottom: true,
-				hasUnread: true,
-			});
-			const { result } = renderWithSession([tab]);
-			act(() => {
-				result.current.handleAtBottomChange(false);
-			});
+			const tab = createMockAITab({ id: 'tab-1', isAtBottom: true, hasUnread: true });
+			runWithSession([tab], (h) => h.handleAtBottomChange(false));
 
 			const session = getSession();
 			expect(session.aiTabs[0].isAtBottom).toBe(false);
 			expect(session.aiTabs[0].hasUnread).toBe(true); // Preserved, not cleared
 		});
 	});
-
-	// ========================================================================
-	// handleCloseOtherTabs - with file tabs
-	// ========================================================================
 
 	describe('handleCloseOtherTabs with file tabs', () => {
 		it('keeps active file tab and closes all others', () => {
@@ -2199,8 +1735,7 @@ describe('useTabHandlers', () => {
 			const fileTab1 = createMockFileTab({ id: 'file-1' });
 			const fileTab2 = createMockFileTab({ id: 'file-2' });
 
-			const session = createMockSession({
-				id: 'test-session',
+			setActiveSession({
 				aiTabs: [aiTab1, aiTab2],
 				activeTabId: 'ai-1',
 				filePreviewTabs: [fileTab1, fileTab2],
@@ -2214,15 +1749,8 @@ describe('useTabHandlers', () => {
 				closedTabHistory: [],
 				unifiedClosedTabHistory: [],
 			});
-			useSessionStore.setState({
-				sessions: [session],
-				activeSessionId: 'test-session',
-			});
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleCloseOtherTabs();
-			});
+			runHandler((h) => h.handleCloseOtherTabs());
 
 			const updated = getSession();
 			// Active file tab should remain; other file tab closed; AI tabs handled by closeTab logic
@@ -2234,8 +1762,7 @@ describe('useTabHandlers', () => {
 			const aiTab = createMockAITab({ id: 'ai-1' });
 			const browserTab = createMockBrowserTab({ id: 'browser-1', title: 'Docs' });
 
-			const session = createMockSession({
-				id: 'test-session',
+			setActiveSession({
 				aiTabs: [aiTab],
 				activeTabId: 'ai-1',
 				browserTabs: [browserTab],
@@ -2246,15 +1773,8 @@ describe('useTabHandlers', () => {
 				closedTabHistory: [],
 				unifiedClosedTabHistory: [],
 			});
-			useSessionStore.setState({
-				sessions: [session],
-				activeSessionId: 'test-session',
-			});
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleCloseOtherTabs();
-			});
+			runHandler((h) => h.handleCloseOtherTabs());
 
 			const updated = getSession();
 			expect(updated.browserTabs).toHaveLength(0);
@@ -2265,18 +1785,13 @@ describe('useTabHandlers', () => {
 		});
 	});
 
-	// ========================================================================
-	// handleCloseTabsLeft/Right - with file tabs
-	// ========================================================================
-
 	describe('handleCloseTabsLeft with file tabs', () => {
 		it('closes file tabs left of active in unified order', () => {
 			const aiTab = createMockAITab({ id: 'ai-1' });
 			const fileTab1 = createMockFileTab({ id: 'file-1' });
 			const fileTab2 = createMockFileTab({ id: 'file-2' });
 
-			const session = createMockSession({
-				id: 'test-session',
+			setActiveSession({
 				aiTabs: [aiTab],
 				activeTabId: 'ai-1',
 				filePreviewTabs: [fileTab1, fileTab2],
@@ -2289,15 +1804,8 @@ describe('useTabHandlers', () => {
 				closedTabHistory: [],
 				unifiedClosedTabHistory: [],
 			});
-			useSessionStore.setState({
-				sessions: [session],
-				activeSessionId: 'test-session',
-			});
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleCloseTabsLeft();
-			});
+			runHandler((h) => h.handleCloseTabsLeft());
 
 			const updated = getSession();
 			// ai-1 and file-1 should be closed (left of active file-2)
@@ -2310,8 +1818,7 @@ describe('useTabHandlers', () => {
 			const browserTab = createMockBrowserTab({ id: 'browser-1', title: 'Docs' });
 			const fileTab = createMockFileTab({ id: 'file-1' });
 
-			const session = createMockSession({
-				id: 'test-session',
+			setActiveSession({
 				aiTabs: [aiTab],
 				activeTabId: 'ai-1',
 				browserTabs: [browserTab],
@@ -2325,15 +1832,8 @@ describe('useTabHandlers', () => {
 				closedTabHistory: [],
 				unifiedClosedTabHistory: [],
 			});
-			useSessionStore.setState({
-				sessions: [session],
-				activeSessionId: 'test-session',
-			});
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleCloseTabsLeft();
-			});
+			runHandler((h) => h.handleCloseTabsLeft());
 
 			const updated = getSession();
 			expect(updated.browserTabs).toHaveLength(0);
@@ -2357,8 +1857,7 @@ describe('useTabHandlers', () => {
 			const fileTab1 = createMockFileTab({ id: 'file-1' });
 			const fileTab2 = createMockFileTab({ id: 'file-2' });
 
-			const session = createMockSession({
-				id: 'test-session',
+			setActiveSession({
 				aiTabs: [aiTab],
 				activeTabId: 'ai-1',
 				filePreviewTabs: [fileTab1, fileTab2],
@@ -2371,15 +1870,8 @@ describe('useTabHandlers', () => {
 				closedTabHistory: [],
 				unifiedClosedTabHistory: [],
 			});
-			useSessionStore.setState({
-				sessions: [session],
-				activeSessionId: 'test-session',
-			});
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleCloseTabsRight();
-			});
+			runHandler((h) => h.handleCloseTabsRight());
 
 			const updated = getSession();
 			// ai-1 and file-2 should be closed (right of active file-1)
@@ -2392,8 +1884,7 @@ describe('useTabHandlers', () => {
 			const browserTab = createMockBrowserTab({ id: 'browser-1', title: 'Docs' });
 			const fileTab = createMockFileTab({ id: 'file-1' });
 
-			const session = createMockSession({
-				id: 'test-session',
+			setActiveSession({
 				aiTabs: [aiTab],
 				activeTabId: 'ai-1',
 				browserTabs: [browserTab],
@@ -2407,15 +1898,8 @@ describe('useTabHandlers', () => {
 				closedTabHistory: [],
 				unifiedClosedTabHistory: [],
 			});
-			useSessionStore.setState({
-				sessions: [session],
-				activeSessionId: 'test-session',
-			});
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleCloseTabsRight();
-			});
+			runHandler((h) => h.handleCloseTabsRight());
 
 			const updated = getSession();
 			expect(updated.browserTabs).toHaveLength(0);
@@ -2426,17 +1910,12 @@ describe('useTabHandlers', () => {
 		});
 	});
 
-	// ========================================================================
-	// handleOpenFileTab - adjacent insertion
-	// ========================================================================
-
 	describe('handleOpenFileTab adjacent insertion', () => {
 		it('inserts new file tab adjacent to active file tab in unified order', () => {
 			const aiTab = createMockAITab({ id: 'ai-1' });
 			const fileTab = createMockFileTab({ id: 'file-1' });
 
-			const session = createMockSession({
-				id: 'test-session',
+			setActiveSession({
 				aiTabs: [aiTab],
 				activeTabId: 'ai-1',
 				filePreviewTabs: [fileTab],
@@ -2448,19 +1927,10 @@ describe('useTabHandlers', () => {
 				closedTabHistory: [],
 				unifiedClosedTabHistory: [],
 			});
-			useSessionStore.setState({
-				sessions: [session],
-				activeSessionId: 'test-session',
-			});
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleOpenFileTab({
-					path: '/test/new.ts',
-					name: 'new.ts',
-					content: 'new content',
-				});
-			});
+			runHandler((h) =>
+				h.handleOpenFileTab({ path: '/test/new.ts', name: 'new.ts', content: 'new content' })
+			);
 
 			const updated = getSession();
 			expect(updated.filePreviewTabs).toHaveLength(2);
@@ -2485,13 +1955,12 @@ describe('useTabHandlers', () => {
 			});
 			setupSessionWithTabs([aiTab], [fileTab], 'ai-1', 'file-1');
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleOpenFileTab(
+			runHandler((h) =>
+				h.handleOpenFileTab(
 					{ path: '/test/new.ts', name: 'new.ts', content: 'new' },
 					{ openInNewTab: false }
-				);
-			});
+				)
+			);
 
 			const session = getSession();
 			const tab = session.filePreviewTabs[0];
@@ -2500,23 +1969,13 @@ describe('useTabHandlers', () => {
 		});
 	});
 
-	// ========================================================================
-	// handleNewAgentSession - settings defaults
-	// ========================================================================
-
 	describe('handleNewAgentSession settings', () => {
 		it('applies defaultSaveToHistory and defaultShowThinking from settings', () => {
 			const tab = createMockAITab({ id: 'tab-1' });
 			setupSessionWithTabs([tab]);
-			useSettingsStore.setState({
-				defaultSaveToHistory: false,
-				defaultShowThinking: 'on',
-			} as any);
+			useSettingsStore.setState({ defaultSaveToHistory: false, defaultShowThinking: 'on' } as any);
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleNewAgentSession();
-			});
+			runHandler((h) => h.handleNewAgentSession());
 
 			const session = getSession();
 			const newTab = session.aiTabs.find((t) => t.id !== 'tab-1');
@@ -2526,30 +1985,19 @@ describe('useTabHandlers', () => {
 		});
 	});
 
-	// ========================================================================
-	// performTabClose (exposed for keyboard handler)
-	// ========================================================================
-
 	describe('performTabClose', () => {
 		it('closes an AI tab and adds to history', () => {
 			const tab1 = createMockAITab({ id: 'tab-1' });
 			const tab2 = createMockAITab({ id: 'tab-2' });
 			setupSessionWithTabs([tab1, tab2], [], 'tab-1');
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.performTabClose('tab-1');
-			});
+			runHandler((h) => h.performTabClose('tab-1'));
 
 			const session = getSession();
 			expect(session.aiTabs).toHaveLength(1);
 			expect(session.aiTabs[0].id).toBe('tab-2');
 		});
 	});
-
-	// ========================================================================
-	// Edge Cases
-	// ========================================================================
 
 	describe('edge cases', () => {
 		it('handlers are no-ops when no active session', () => {
@@ -2579,17 +2027,16 @@ describe('useTabHandlers', () => {
 			});
 			setupSessionWithTabs([aiTab], [fileTab], 'ai-1', 'file-1');
 
-			const { result } = renderHook(() => useTabHandlers());
-			act(() => {
-				result.current.handleOpenFileTab(
+			runHandler((h) =>
+				h.handleOpenFileTab(
 					{
 						path: '/test/new.ts',
 						name: 'new.ts',
 						content: 'new content',
 					},
 					{ openInNewTab: false }
-				);
-			});
+				)
+			);
 
 			const session = getSession();
 			expect(session.filePreviewTabs).toHaveLength(1);
@@ -2833,7 +2280,7 @@ describe('mode parity: tab bar actions', () => {
 			expect(outcomes[0]).toMatchObject({ addedSaveToHistory: false, addedShowThinking: 'sticky' });
 			expect(outcomes[1]).toEqual(outcomes[0]);
 			expect(outcomes[2]).toEqual(outcomes[0]);
-			expect(federationAct).toHaveBeenCalledWith('box', 'h1', {
+			expect(federationAct).toHaveBeenCalledWith({ remoteId: 'r1' }, 'h1', {
 				kind: 'update-tab',
 				tabId: 'tab-new',
 				patch: { saveToHistory: false, thinking: 'sticky' },

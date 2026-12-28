@@ -33,11 +33,13 @@ import {
 } from '../../services/contextGroomer';
 import { extractTabContext } from '../../utils/contextExtractor';
 import { createMergedSession } from '../../utils/tabHelpers';
+import { getSessionDisplayName, recordAgentCreated } from '../../utils/sessionHelpers';
 import { classifyTransferError } from '../../components/TransferErrorModal';
 import { generateId } from '../../utils/ids';
 import { useOperationStore } from '../../stores/operationStore';
 import { estimateTokensFromLogs } from '../../../shared/formatters';
 import type { TransferState, TransferLastRequest } from '../../stores/operationStore';
+import { TRANSCRIPT_NOT_LOADED, withTabTranscript } from '../../services/parkedTranscripts';
 import { logger } from '../../utils/logger';
 
 // Re-export types from the canonical store location
@@ -49,6 +51,11 @@ export type { TransferState } from '../../stores/operationStore';
  */
 const MAX_CONTEXT_TOKENS_WARNING = 100000;
 
+/** Transfer options, plus whether this hook grooms the context before it sends it. */
+interface GroomedTransferOptions extends SendToAgentOptions {
+	groomContext: boolean;
+}
+
 /**
  * Request to transfer context to another agent
  */
@@ -59,8 +66,8 @@ export interface TransferRequest {
 	sourceTabId: string;
 	/** Target agent type to transfer to */
 	targetAgent: ToolType;
-	/** Transfer options from the modal */
-	options: SendToAgentOptions;
+	/** Transfer options */
+	options: GroomedTransferOptions;
 }
 
 /**
@@ -99,13 +106,6 @@ const INITIAL_PROGRESS: GroomingProgress = {
 	progress: 0,
 	message: 'Preparing to transfer context...',
 };
-
-/**
- * Get the display name for a session
- */
-function getSessionDisplayName(session: Session): string {
-	return session.name || session.projectRoot.split('/').pop() || 'Unnamed Session';
-}
 
 /**
  * Generate a name for the transferred session
@@ -316,6 +316,7 @@ export function useSendToAgent(): UseSendToAgentResult {
 					targetAgent,
 					targetProjectRoot: sourceSession.projectRoot,
 					groomingPrompt: transferPrompt,
+					ownerAgentId: sourceSession.id,
 				};
 
 				const groomingResult = await groomingServiceRef.current.groomContexts(
@@ -527,7 +528,7 @@ export interface UseSendToAgentWithSessionsResult extends UseSendToAgentResult {
 		sourceSession: Session,
 		sourceTabId: string,
 		targetAgent: ToolType,
-		options: SendToAgentOptions
+		options: GroomedTransferOptions
 	) => Promise<MergeResult>;
 }
 
@@ -565,11 +566,14 @@ export function useSendToAgentWithSessions(
 	 */
 	const executeTransfer = useCallback(
 		async (
-			sourceSession: Session,
+			requestedSource: Session,
 			sourceTabId: string,
 			targetAgent: ToolType,
-			options: SendToAgentOptions
+			options: GroomedTransferOptions
 		): Promise<MergeResult> => {
+			const sourceSession = await withTabTranscript(requestedSource, sourceTabId);
+			if (!sourceSession) return { success: false, error: TRANSCRIPT_NOT_LOADED };
+
 			// Get source tab for name generation
 			const sourceTab = sourceSession.aiTabs.find((t) => t.id === sourceTabId);
 			if (!sourceTab) {
@@ -664,14 +668,7 @@ Please confirm you've reviewed this context and let me know you're ready to cont
 				setSessions((prev) => [...prev, newSession]);
 				// A new agent in the Left Bar: record it like every other creation path,
 				// so the Usage Dashboard's agent count includes it after it is deleted.
-				void window.maestro.stats.recordSessionCreated({
-					sessionId: newSession.id,
-					agentType: newSession.toolType,
-					projectPath: newSession.projectRoot,
-					createdAt: newSession.createdAt || Date.now(),
-					isRemote: Boolean(newSession.sessionSshRemoteConfig?.enabled),
-					isWorktree: false,
-				});
+				recordAgentCreated(newSession);
 
 				// Log transfer operation to history
 				const targetAgentName = getAgentDisplayName(targetAgent);

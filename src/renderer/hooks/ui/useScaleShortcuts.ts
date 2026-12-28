@@ -21,8 +21,8 @@
  * key. Every other surface should ride this hook rather than copy that branch.
  */
 
-import { useEffect, useRef } from 'react';
 import { isTextInputTarget } from '../../utils/messageScrollNavigation';
+import { useEventListener } from '../utils/useEventListener';
 import type { UseScalePreferenceReturn } from './useScalePreference';
 
 export interface UseScaleShortcutsOptions {
@@ -34,14 +34,10 @@ export function useScaleShortcuts(
 	control: UseScalePreferenceReturn,
 	{ enabled = true }: UseScaleShortcutsOptions = {}
 ): void {
-	// The control is rebuilt on every scale change; the listener is bound once.
-	const controlRef = useRef(control);
-	controlRef.current = control;
-
-	useEffect(() => {
-		if (!enabled) return;
-
-		const handler = (e: KeyboardEvent) => {
+	useEventListener(
+		'keydown',
+		(event) => {
+			const e = event as KeyboardEvent;
 			if (e.metaKey || e.ctrlKey || e.altKey) return;
 			if (isTextInputTarget(e.target)) return;
 
@@ -49,14 +45,14 @@ export function useScaleShortcuts(
 			switch (e.key) {
 				case '+':
 				case '=':
-					controlRef.current.adjustScale(1);
+					control.adjustScale(1);
 					break;
 				case '-':
 				case '_':
-					controlRef.current.adjustScale(-1);
+					control.adjustScale(-1);
 					break;
 				case '0':
-					controlRef.current.resetScale();
+					control.resetScale();
 					break;
 				default:
 					handled = false;
@@ -66,9 +62,7 @@ export function useScaleShortcuts(
 				e.preventDefault();
 				e.stopPropagation();
 			}
-		};
-
-		window.addEventListener('keydown', handler, { capture: true });
-		return () => window.removeEventListener('keydown', handler, { capture: true });
-	}, [enabled]);
+		},
+		{ enabled, capture: true }
+	);
 }

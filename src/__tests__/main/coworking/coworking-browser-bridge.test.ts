@@ -14,10 +14,6 @@ vi.mock('electron', () => ({
 	app: { getPath: () => '/tmp/coworking-test-userdata' },
 }));
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 vi.mock('../../../main/coworking/coworking-tools', () => ({
 	listTerminals: vi.fn(),
 	readTerminal: vi.fn(),

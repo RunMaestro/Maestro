@@ -9,6 +9,8 @@
  *   job (I5). Remotes run side by side, so one slow host does not hold up the others.
  * - Online first, through the same `returnAgentFromDesktop()` that Move Back from Host and
  *   `maestro-cli unlift` run. The host's tabs and transcripts come back and its copy is removed.
+ * - A copy another computer moved to the host, or one the host always had, stays there: this
+ *   machine gets the conversations, and the other computers keep the agent (`keepOthersHostCopy`).
  * - A turn running on the host is waited out, never interrupted: the return is retried after it,
  *   over one held connection. Past {@link COME_HOME_BUSY_MAX_WAIT_MS} the agent comes back with
  *   this machine's copy and the host keeps its own, finished later (`hostCopyLeft`).
@@ -26,13 +28,19 @@
  */
 
 import { isFederationRemote } from '../../shared/federationRemote';
-import { peerAgentRef, readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
+import {
+	isStationPointer,
+	peerAgentRef,
+	readLiftedTo,
+} from '../../shared/maestro-lib/agents/lift-pointer';
 import {
 	HOST_COPY_RETRY_MS,
 	readHostCopyLeft,
+	returnHostRemoteId,
 	type ReturnRunOptions,
 } from '../../shared/maestro-lib/agents/lift-return';
 import type { AgentRecord } from '../../shared/maestro-lib/store/records';
+import { readParkedTranscript } from '../../shared/parkedTranscript';
 import type { SshRemoteConfig } from '../../shared/types';
 import type { DesktopReturnAnswer } from './lift';
 import {
@@ -88,7 +96,9 @@ export interface ComeHomeTiming {
 
 /** The records that still point at a host. */
 export function movedAgents(agents: readonly AgentRecord[]): AgentRecord[] {
-	return agents.filter((agent) => readLiftedTo(agent.liftedTo) !== undefined);
+	return agents.filter(
+		(agent) => readLiftedTo(agent.liftedTo) && !isStationPointer(agent.liftedTo)
+	);
 }
 
 /** The records home again whose host copy is still to remove, and still worth a dial at `now`. */
@@ -109,10 +119,12 @@ export function onlineSkipReason(
 	agent: AgentRecord,
 	remotes: readonly SshRemoteConfig[]
 ): string | undefined {
-	const ssh = (agent as { sessionSshRemoteConfig?: { enabled?: boolean } }).sessionSshRemoteConfig;
-	const remoteId = remoteIdOf(agent);
-	// The same rule as the return's own (`RETURN_NO_SSH`): the host is reached through this remote.
-	if (!ssh?.enabled || !remoteId) return 'It has no SSH remote turned on in Edit Agent.';
+	const ssh = (agent as { sessionSshRemoteConfig?: { enabled?: boolean; remoteId?: unknown } })
+		.sessionSshRemoteConfig;
+	// Match the return's existing opt-in to online SSH before resolving the Federation owner.
+	if (!ssh?.enabled || typeof ssh.remoteId !== 'string' || !ssh.remoteId)
+		return 'It has no SSH remote turned on in Edit Agent.';
+	const remoteId = remoteIdOf(agent, remotes);
 	const remote = remotes.find((candidate) => candidate.id === remoteId);
 	if (!remote) return 'Its SSH remote is no longer configured on this machine.';
 	if (remote.enabled === false) return `Its SSH remote "${remote.name}" is disabled.`;
@@ -122,16 +134,17 @@ export function onlineSkipReason(
 	return undefined;
 }
 
-/** The SSH remote id an agent runs on, or undefined when it has none. */
-function remoteIdOf(agent: AgentRecord): string | undefined {
-	const remoteId = (agent as { sessionSshRemoteConfig?: { remoteId?: unknown } })
-		.sessionSshRemoteConfig?.remoteId;
-	return typeof remoteId === 'string' && remoteId ? remoteId : undefined;
+/** The connection these returns share, including retries of a copy left on the host. */
+function remoteIdOf(agent: AgentRecord, remotes: readonly SshRemoteConfig[]): string | undefined {
+	const pointer = readLiftedTo(agent.liftedTo) ?? readHostCopyLeft(agent.hostCopyLeft);
+	return pointer && returnHostRemoteId(pointer, remotes);
 }
 
 function newestRowAt(agent: AgentRecord): number | undefined {
 	let newest: number | undefined;
 	for (const tab of agent.aiTabs ?? []) {
+		const parkedAt = readParkedTranscript(tab)?.lastAt;
+		if (parkedAt !== undefined && (newest === undefined || parkedAt > newest)) newest = parkedAt;
 		for (const row of tab.logs ?? []) {
 			const at = (row as { timestamp?: unknown }).timestamp;
 			if (typeof at === 'number' && Number.isFinite(at) && (newest === undefined || at > newest)) {
@@ -162,12 +175,12 @@ async function finishHostCopy(
 		notices: [],
 	};
 	let waitedMs = 0;
-	const remoteId = remoteIdOf(agent);
+	const remoteId = remoteIdOf(agent, deps.readRemotes());
 	try {
 		for (;;) {
 			// Settings can change during a wait: no dial once hosting is on or the remote may not be dialed.
 			if (deps.hostingEnabled() || onlineSkipReason(agent, deps.readRemotes())) return null;
-			const answer = await deps.returnAgent(agent.id, {});
+			const answer = await deps.returnAgent(agent.id, { keepOthersHostCopy: true });
 			if (answer.ok) {
 				if (answer.result.hostCopyRemoved) {
 					outcome.notices.push(`Its old copy on ${left.peer} is removed.`);
@@ -202,7 +215,7 @@ async function bringHome(
 		result: 'failed',
 		notices: [],
 	};
-	const remoteId = remoteIdOf(agent);
+	const remoteId = remoteIdOf(agent, deps.readRemotes());
 	const release = async () => {
 		if (remoteId) await deps.releaseConnection?.(remoteId);
 	};
@@ -224,7 +237,7 @@ async function bringHome(
 				skipReason = 'Its host did not answer for another agent a moment ago.';
 			}
 			if (skipReason) break;
-			const answer = await deps.returnAgent(agent.id, {});
+			const answer = await deps.returnAgent(agent.id, { keepOthersHostCopy: true });
 			if (answer.ok) {
 				outcome.result = 'online';
 				outcome.notices.push(...(answer.result.notices ?? []));
@@ -295,10 +308,13 @@ async function bringHome(
 }
 
 /** The agents grouped by SSH remote, in list order; agents with no remote share one lane. */
-function lanesByRemote(agents: readonly AgentRecord[]): AgentRecord[][] {
+function lanesByRemote(
+	agents: readonly AgentRecord[],
+	remotes: readonly SshRemoteConfig[]
+): AgentRecord[][] {
 	const lanes = new Map<string, AgentRecord[]>();
 	for (const agent of agents) {
-		const key = remoteIdOf(agent) ?? '';
+		const key = remoteIdOf(agent, remotes) ?? '';
 		const lane = lanes.get(key);
 		if (lane) lane.push(agent);
 		else lanes.set(key, [agent]);
@@ -330,7 +346,7 @@ export async function runComeHome(
 		const outcomes = new Map<string, ComeHomeAgentOutcome>();
 		// One lane per SSH remote, run side by side; inside a lane, one agent at a time (I5).
 		await Promise.all(
-			lanesByRemote(moved).map(async (lane) => {
+			lanesByRemote(moved, deps.readRemotes()).map(async (lane) => {
 				for (const { id } of lane) {
 					tried.add(id);
 					// Re-read: an earlier return or a user's Move Back may have settled it meanwhile.
@@ -350,11 +366,11 @@ export async function runComeHome(
 		const leftovers = hostCopiesLeft(deps.readAgents(), deps.now());
 		const finished = new Map<string, ComeHomeAgentOutcome>();
 		await Promise.all(
-			lanesByRemote(leftovers).map(async (lane) => {
+			lanesByRemote(leftovers, deps.readRemotes()).map(async (lane) => {
 				for (const { id } of lane) {
 					const current = deps.readAgents().find((agent) => agent.id === id);
 					if (!current || tried.has(id) || deps.hostingEnabled()) continue;
-					const remoteId = remoteIdOf(current);
+					const remoteId = remoteIdOf(current, deps.readRemotes());
 					if (remoteId && unreachable.has(remoteId)) continue;
 					const outcome = await finishHostCopy(current, deps, resolved);
 					if (outcome) finished.set(id, outcome);

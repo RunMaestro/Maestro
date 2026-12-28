@@ -25,6 +25,7 @@ import { useEffect, useState } from 'react';
 import { createQuotaSnapshotStore } from './quotaSnapshotStore';
 import { getHomeDir, getHomeDirAsync } from '../utils/homeDir';
 import type { Session } from '../types';
+import type { ClaudeResetGrantCounts } from '../../shared/claudeResetGrants';
 import {
 	effectiveAgentCustomEnvVars,
 	resolveAgentBillingCredential,
@@ -68,6 +69,10 @@ export interface ClaudeUsageSnapshot {
 	 * to "Fable" - so `label` carries whatever the panel actually called it.
 	 */
 	weekSonnetOnly: { percent: number; resetsAt?: string; label?: string };
+	/** Reset-grant inventory; present only on samples read from the OAuth endpoint. */
+	resetGrants?: ClaudeResetGrantCounts;
+	/** `api` (OAuth usage endpoint) or `probe` (`/usage` screen scrape). */
+	source?: 'api' | 'probe';
 }
 
 export const useClaudeUsageStore = createQuotaSnapshotStore<ClaudeUsageSnapshot>({

@@ -16,7 +16,7 @@
 import { useCallback } from 'react';
 import type { AITab, ThinkingMode } from '../../../types';
 import { resolveTabPermissionMode } from '../../../../shared/agentMetadata';
-import { updateSessionWith } from '../../../stores/sessionStore';
+import { updateAiTab } from '../../../stores/sessionStore';
 import { setTabThinkingMode } from '../../../services/tabThinkingMode';
 import { permissionModeFields } from '../../../utils/tabHelpers';
 import type { PermissionMode } from '../components/ComposerOptionsSheet';
@@ -36,12 +36,7 @@ export function useAiTabToolbarBinding(
 	const onPermissionModeChange = useCallback(
 		(mode: PermissionMode) => {
 			if (!activeTabId) return;
-			updateSessionWith(sessionId, (s) => ({
-				...s,
-				aiTabs: s.aiTabs.map((t) =>
-					t.id === activeTabId ? { ...t, ...permissionModeFields(mode) } : t
-				),
-			}));
+			updateAiTab(sessionId, activeTabId, permissionModeFields(mode));
 		},
 		[sessionId, activeTabId]
 	);

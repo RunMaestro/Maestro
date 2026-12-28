@@ -9,10 +9,6 @@ import {
 } from '../../../../../renderer/services/fileActions';
 import { AGENT_MODES, createModeSession } from '../../../../helpers';
 
-vi.mock('../../../../../renderer/utils/sentry', () => ({
-	captureException: vi.fn(),
-}));
-
 vi.mock('../../../../../renderer/utils/runtimeContext', () => ({
 	isWebDesktop: vi.fn(() => false),
 }));
@@ -29,10 +25,9 @@ const session = {
 	] as FileNode[],
 } as any;
 
-const startDragOut = vi.fn();
-const downloadRemoteFile = vi.fn();
-const downloadRemoteFolder = vi.fn();
-(window as any).maestro = { fs: { startDragOut, downloadRemoteFile, downloadRemoteFolder } };
+const startDragOut = vi.mocked(window.maestro.fs.startDragOut);
+const downloadRemoteFile = vi.mocked(window.maestro.fs.downloadRemoteFile);
+const downloadRemoteFolder = vi.mocked(window.maestro.fs.downloadRemoteFolder);
 
 /** Let the fire-and-forget fetch inside the drag handler settle. */
 async function settleFetch(): Promise<void> {

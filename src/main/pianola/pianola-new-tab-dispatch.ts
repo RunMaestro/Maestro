@@ -39,6 +39,7 @@ class NewTabSpawnFences {
 			capturedRunId?: string;
 			dispatchId?: string;
 			queueOnly?: boolean;
+			yields?: boolean;
 			captured?: (runId: string) => void | boolean;
 			notStarted?: () => void;
 			beforeSpawn?: () => void;
@@ -79,6 +80,8 @@ class NewTabSpawnFences {
 			captured(runId: string): void | boolean;
 			notStarted(): void;
 			queueOnly?: boolean;
+			/** A message of the person's goes first when both arrive at once. */
+			yields?: boolean;
 			beforeSpawn?(): void;
 			runUpdated?(run: AgentRun, terminalOutput?: string): void;
 		}
@@ -87,6 +90,7 @@ class NewTabSpawnFences {
 		if (!entry) throw new Error('DispatchTargetNotHeld');
 		entry.dispatchId = dispatchId;
 		entry.queueOnly = lifecycle?.queueOnly;
+		entry.yields = lifecycle?.yields;
 		entry.captured = lifecycle?.captured;
 		entry.notStarted = lifecycle?.notStarted;
 		entry.beforeSpawn = lifecycle?.beforeSpawn;
@@ -118,6 +122,11 @@ class NewTabSpawnFences {
 		const entry = this.held.get(processId);
 		if (!entry) {
 			if (dispatchId) throw new Error('DispatchFenceUnavailable');
+			return Object.assign(() => {}, { notStarted() {} });
+		}
+		if (entry.yields && !entry.claimed && !dispatchId) {
+			this.held.delete(processId);
+			entry.notStarted?.();
 			return Object.assign(() => {}, { notStarted() {} });
 		}
 		if (entry.queueOnly && queueItemId !== entry.dispatchId)
@@ -242,6 +251,8 @@ export const pianolaNewTabSpawns = new NewTabSpawnFences();
 export interface PianolaExistingTabRequest extends PianolaNewTabRequest {
 	targetTabId: string;
 	images?: string[];
+	/** Deliver only if this is still the tab's last message (`dispatch --if-last-message`). */
+	ifLastMessageId?: string;
 }
 
 export interface PianolaNewTabRequest {
@@ -264,6 +275,8 @@ export class PianolaNewTabDispatch {
 	>();
 	private readonly startedRuns = new Map<string, string | undefined>();
 	private readonly callbacks = new Map<string, string | undefined>();
+	/** Why the renderer refused a dispatch in flight, by dispatch id. */
+	private readonly refusals = new Map<string, string>();
 	constructor(
 		private readonly deps: Omit<
 			PianolaDispatchAdmissionDeps,
@@ -464,7 +477,8 @@ export class PianolaNewTabDispatch {
 				}
 				if ('targetTabId' in request) {
 					if (!deps.executeCommand) return 'rejected';
-					const accepted = await deps.executeCommand(
+					const { ifLastMessageId } = request as PianolaExistingTabRequest;
+					const { accepted, reason } = await deps.executeCommand(
 						request.targetAgentId,
 						request.prompt,
 						'ai',
@@ -474,8 +488,10 @@ export class PianolaNewTabDispatch {
 						request.background,
 						request.mentionRouting,
 						true,
-						request.dispatchId
+						request.dispatchId,
+						...(ifLastMessageId ? [ifLastMessageId] : [])
 					);
+					if (!accepted && reason) this.refusals.set(request.dispatchId, reason);
 					if (this.startedRuns.has(receipt.dispatchId)) return 'accepted';
 					return accepted && !handoverNotStarted ? 'unknown' : 'rejected';
 				}
@@ -558,8 +574,9 @@ export class PianolaNewTabDispatch {
 		client: Client,
 		request: PianolaExistingTabRequest,
 		armCallback: (tabId: string) => string | undefined
-	): Promise<{ receipt: PianolaDispatchReceipt; callbackId?: string }> {
+	): Promise<{ receipt: PianolaDispatchReceipt; callbackId?: string; refusal?: string }> {
 		return this.queue.enqueue(request.dispatchId, async () => {
+			let refusal: string | undefined;
 			let receipt = await this.admission.prepare(client, {
 				dispatchId: request.dispatchId,
 				targetAgentId: request.targetAgentId,
@@ -592,12 +609,18 @@ export class PianolaNewTabDispatch {
 				receipt = this.admission.status(client, request.dispatchId);
 				if (receipt.outcome !== 'unknown') throw error;
 			} finally {
+				refusal = this.refusals.get(request.dispatchId);
+				this.refusals.delete(request.dispatchId);
 				this.requests.delete(request.dispatchId);
 				this.identities.delete(request.dispatchId);
 				if (receipt.outcome === 'not-started' || receipt.outcome === 'rejected')
 					pianolaNewTabSpawns.cancelHold(request.targetAgentId, request.targetTabId);
 			}
-			return { receipt, callbackId: this.callbacks.get(request.dispatchId) };
+			return {
+				receipt,
+				callbackId: this.callbacks.get(request.dispatchId),
+				...(refusal ? { refusal } : {}),
+			};
 		});
 	}
 

@@ -96,3 +96,43 @@ export class StatementCache {
 		this.cache.clear();
 	}
 }
+
+const dbStatementCaches = new WeakMap<Database.Database, StatementCache>();
+
+/**
+ * Retrieve (or prepare and cache) a SQL statement bound to a specific database
+ * connection. Keyed by `Database` via `WeakMap` so distinct connections never
+ * share stale prepared statements.
+ */
+export function getStmt(db: Database.Database, sql: string): Database.Statement {
+	let cache = dbStatementCaches.get(db);
+	if (!cache) {
+		cache = new StatementCache();
+		dbStatementCaches.set(db, cache);
+	}
+	return cache.get(db, sql);
+}
+
+/**
+ * Clear all cached prepared statements associated with a database connection.
+ */
+export function clearDatabaseStatements(db: Database.Database | null | undefined): void {
+	if (!db) return;
+	dbStatementCaches.get(db)?.clear();
+	dbStatementCaches.delete(db);
+}
+
+/**
+ * Run a time-range query (`WHERE <ts_col> >= ?`) using the per-DB statement
+ * cache and map each raw SQLite row to its domain type.
+ */
+export function queryRangeRows<TRow, TOut>(
+	db: Database.Database,
+	sql: string,
+	range: StatsTimeRange,
+	mapRow: (row: TRow) => TOut
+): TOut[] {
+	const startTime = getTimeRangeStart(range);
+	const rows = getStmt(db, sql).all(startTime) as TRow[];
+	return rows.map(mapRow);
+}

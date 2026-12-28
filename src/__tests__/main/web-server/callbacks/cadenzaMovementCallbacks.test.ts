@@ -2,13 +2,9 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-vi.mock('electron', () => ({
-	ipcMain: { once: vi.fn(), removeListener: vi.fn() },
-}));
-
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 vi.mock('../../../../main/utils/safe-send', () => ({
 	isWebContentsAvailable: vi.fn(() => true),
@@ -30,19 +26,11 @@ type MovementCallback = (params: MovementPayload) => Promise<boolean>;
 function setup(options: { concerto?: boolean; mainWindow?: unknown } = {}) {
 	const { concerto = true, mainWindow = { webContents: { send: vi.fn() } } } = options;
 	let movementCallback: MovementCallback | undefined;
-	// Auto-stub every setter the registrar reaches for, so adding an unrelated
-	// Concerto callback upstream doesn't fail this suite.
-	const server = new Proxy(
-		{},
-		{
-			get: (_target, prop: string) =>
-				prop === 'setMovementViewCallback'
-					? (cb: MovementCallback) => {
-							movementCallback = cb;
-						}
-					: () => {},
-		}
-	);
+	const server = {
+		registerCallbacks: (partial: { movementView?: MovementCallback }) => {
+			if (partial.movementView) movementCallback = partial.movementView;
+		},
+	};
 	registerCadenzaMovementCallbacks(
 		server as never,
 		{

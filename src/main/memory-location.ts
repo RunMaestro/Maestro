@@ -6,23 +6,31 @@
  * agent on a second account writes its memories into that account, and a
  * viewer reading the default one shows a store the agent never loads.
  *
- * An agent whose project knowledge is managed by provider translation reads
- * that managed directory instead, whatever its provider.
+ * An agent switched away from Claude keeps using Claude's project memory
+ * (`projectKnowledge.memoryDirectory`), so its viewer shows that store.
  */
 
+import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { MEMORY_INDEX_FILE, type MemoryTarget } from '../shared/agentMemory';
+import type { MemoryTarget } from '../shared/agentMemory';
 import { getProviderProfileConfig } from '../shared/providerProfiles';
 import {
 	discoverClaudeMemoryPath,
 	resolveMemoryRepositoryRoot,
 } from '../shared/maestro-lib/translation/memory';
-import { assertTranslationTarget } from '../shared/maestro-lib/translation/resource-projections';
-import { resolveAgentAccountDir } from './agents/provider-account-dirs';
+import { readProjectKnowledge } from '../shared/maestro-lib/translation/knowledge-binding';
+import { parseCustomArgs } from '../shared/maestro-lib/launch/agent-args';
+import { resolveHermesHome } from '../shared/maestro-lib/providers/hermes-home';
+import {
+	resolveQwenMemoryBaseDir,
+	resolveQwenProjectMemoryDir,
+	type QwenMemoryInput,
+} from '../shared/maestro-lib/providers/qwen-memory';
+import { resolveAgentAccountDir, resolveLiveAgentEnvValue } from './agents/provider-account-dirs';
 import { memoryLayoutFor, type MemoryLayout } from './memory-manager';
 import { isInitialized } from './stores/instances';
-import { getSessionsStore } from './stores/getters';
+import { getAgentConfigsStore, getSessionsStore } from './stores/getters';
 import { execGitReadOnly } from './utils/remote-git';
 
 export async function resolveMemoryLayout(target: MemoryTarget): Promise<MemoryLayout> {
@@ -43,15 +51,30 @@ export async function resolveMemoryLayout(target: MemoryTarget): Promise<MemoryL
 		if (agentRoot && path.resolve(agentRoot) !== path.resolve(projectPath)) {
 			throw new Error('Memory scope does not match the selected local agent');
 		}
-		const managed = session.providerTranslationKnowledgeDirectory as string | undefined;
-		if (managed) {
-			await assertTranslationTarget(path.join(managed, 'memory', MEMORY_INDEX_FILE), projectPath);
+		if (toolType !== 'claude-code' && storedMemoryDirectory(session.projectKnowledge)) {
+			const shared = readProjectKnowledge(session.projectKnowledge)?.memoryDirectory;
+			if (!shared) throw new Error('The shared project memory folder now leads somewhere else');
 			return {
-				...memoryLayoutFor('claude-code', { projectPath, accountDir: managed }),
-				directoryPath: path.join(managed, 'memory'),
+				...memoryLayoutFor('claude-code', { projectPath, accountDir: shared }),
+				directoryPath: shared,
 				boundKnowledge: true,
 			};
 		}
+	}
+
+	if (toolType === 'hermes') {
+		return memoryLayoutFor('hermes', { projectPath, accountDir: resolveAgentHermesHome(session) });
+	}
+
+	if (toolType === 'qwen3-coder') {
+		const input = resolveAgentQwenMemoryInput(session, projectPath);
+		return {
+			...memoryLayoutFor('qwen3-coder', {
+				projectPath,
+				accountDir: resolveQwenMemoryBaseDir(input),
+			}),
+			directoryPath: resolveQwenProjectMemoryDir(input),
+		};
 	}
 
 	const config = getProviderProfileConfig(toolType);
@@ -63,14 +86,87 @@ export async function resolveMemoryLayout(target: MemoryTarget): Promise<MemoryL
 	const layout = memoryLayoutFor(toolType, { projectPath, accountDir });
 	if (toolType !== 'claude-code') return layout;
 
-	// Claude honors `autoMemoryDirectory`, and keys a worktree's memory by its
-	// main checkout rather than by the worktree path.
-	const memoryProjectRoot = await resolveMemoryRepositoryRoot(projectPath, async (cwd) => {
+	return {
+		...layout,
+		directoryPath: await discoverClaudeMemoryPath(
+			projectPath,
+			accountDir,
+			await claudeMemoryProjectRoot(projectPath)
+		),
+	};
+}
+
+function storedMemoryDirectory(knowledge: unknown): unknown {
+	return (knowledge as { memoryDirectory?: unknown } | undefined)?.memoryDirectory;
+}
+
+/** Claude keys a worktree's memory by its main checkout rather than by the worktree path. */
+export function claudeMemoryProjectRoot(projectPath: string): Promise<string> {
+	return resolveMemoryRepositoryRoot(projectPath, async (cwd) => {
 		const result = await execGitReadOnly(['rev-parse', '--git-common-dir'], cwd);
 		return result.exitCode === 0 ? result.stdout : undefined;
 	});
+}
+
+/**
+ * The Hermes home a Hermes agent runs in, from the env layers and launch args
+ * its spawn uses (the agent's custom args, else the provider-level ones, as in
+ * `buildAgentArgs`). With no stored agent, Maestro's own environment decides.
+ */
+function resolveAgentHermesHome(session: Record<string, unknown> | undefined): string {
+	const agent = {
+		toolType: 'hermes',
+		customEnvVars:
+			session?.customEnvVars && typeof session.customEnvVars === 'object'
+				? (session.customEnvVars as Record<string, string>)
+				: undefined,
+	};
+	const sessionArgs = typeof session?.customArgs === 'string' ? session.customArgs : undefined;
+	const providerArgs = isInitialized()
+		? getAgentConfigsStore().get('configs', {}).hermes?.customArgs
+		: undefined;
+	return resolveHermesHome({
+		hermesHome: resolveLiveAgentEnvValue(agent, 'HERMES_HOME'),
+		dataDirSuffix: resolveLiveAgentEnvValue(agent, 'HERMES_DATA_DIR_SUFFIX'),
+		localAppData: process.env.LOCALAPPDATA,
+		args: parseCustomArgs(
+			sessionArgs ?? (typeof providerArgs === 'string' ? providerArgs : undefined)
+		),
+		homeDir: os.homedir(),
+		platform: process.platform,
+		readActiveProfile: (root) => {
+			try {
+				return fs.readFileSync(path.join(root, 'active_profile'), 'utf8');
+			} catch {
+				return undefined;
+			}
+		},
+	});
+}
+
+/**
+ * What decides where a Qwen Code agent's project memory lives, from the env
+ * layers its spawn uses. With no stored agent, Maestro's own environment decides.
+ */
+function resolveAgentQwenMemoryInput(
+	session: Record<string, unknown> | undefined,
+	projectPath: string
+): QwenMemoryInput {
+	const agent = {
+		toolType: 'qwen3-coder',
+		customEnvVars:
+			session?.customEnvVars && typeof session.customEnvVars === 'object'
+				? (session.customEnvVars as Record<string, string>)
+				: undefined,
+	};
 	return {
-		...layout,
-		directoryPath: await discoverClaudeMemoryPath(projectPath, accountDir, memoryProjectRoot),
+		projectRoot: projectPath,
+		memoryBaseDir: resolveLiveAgentEnvValue(agent, 'QWEN_CODE_MEMORY_BASE_DIR'),
+		memoryLocal: resolveLiveAgentEnvValue(agent, 'QWEN_CODE_MEMORY_LOCAL'),
+		runtimeDir: resolveLiveAgentEnvValue(agent, 'QWEN_RUNTIME_DIR'),
+		qwenHome: resolveLiveAgentEnvValue(agent, 'QWEN_HOME'),
+		homeDir: os.homedir(),
+		platform: process.platform,
+		exists: (p) => fs.existsSync(p),
 	};
 }

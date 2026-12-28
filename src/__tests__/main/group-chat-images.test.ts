@@ -9,39 +9,22 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import path from 'path';
 
 // Mock electron modules
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-	},
-	BrowserWindow: vi.fn(),
-	app: {
-		on: vi.fn(),
-		getPath: vi.fn().mockReturnValue('/mock/app/path'),
-	},
-}));
-
-// Mock logger
-vi.mock('../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-		warn: vi.fn(),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../helpers/mockElectron')).createMockElectron({
+		app: { getPath: vi.fn().mockReturnValue('/mock/app/path') },
+	})
+);
 
 // Mock fs/promises
 const mockReaddir = vi.fn();
 const mockReadFile = vi.fn();
 
-vi.mock('fs/promises', () => ({
-	default: {
+vi.mock('fs/promises', async () =>
+	(await import('../helpers/mockFs')).createMockFsPromises({
 		readdir: mockReaddir,
 		readFile: mockReadFile,
-	},
-	readdir: mockReaddir,
-	readFile: mockReadFile,
-}));
+	})
+);
 
 // Mock group-chat-storage to control loadGroupChat
 const mockLoadGroupChat = vi.fn();

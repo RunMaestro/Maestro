@@ -191,6 +191,7 @@ describe('planAgentLift', () => {
 						type: 'message',
 						text: 'next',
 						images: ['data:image/png;base64,AA', 'maestro-image://store/x'],
+						originHost: 'laptop.local',
 					},
 					{ id: 'q2', tabId: 'tab-1', type: 'command', command: '/commit' },
 					{ id: 'q3', tabId: 'tab-hidden', type: 'message', text: 'consult' },
@@ -201,7 +202,12 @@ describe('planAgentLift', () => {
 			withEnv: false,
 		});
 		expect(plan.input.queue).toEqual([
-			{ tabId: 'tab-1', text: 'next', images: ['data:image/png;base64,AA'] },
+			{
+				tabId: 'tab-1',
+				text: 'next',
+				images: ['data:image/png;base64,AA'],
+				originHost: 'laptop.local',
+			},
 		]);
 		expect(plan.movedQueueItemIds).toEqual(['q1']);
 		expect(plan.summary.queued).toEqual(['q1']);

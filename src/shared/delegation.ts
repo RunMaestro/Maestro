@@ -19,23 +19,22 @@
  * afternoon of chat is hundreds of short ones, so a count-based share would
  * report a heavily delegated day as barely delegated at all.
  *
- * THE TWO TABLES DO NOT COVER THE SAME HISTORY, and the asymmetry is severe
+ * THE TWO SIDES MAY NOT COVER THE SAME HISTORY, and the asymmetry can be severe
  * enough to invert the number if it is ignored:
  *
  *   - `query_events` is never pruned: the stats DB has no retention, so
  *     interactive and Auto Run rows go back to the install.
- *   - `cue_events` is pruned on every engine start (`pruneCueEvents` in
- *     cue-recovery-service) to the user's Cue history retention setting
- *     (`cueHistoryRetentionDays`, default 14 days; read it through
- *     `resolveCueHistoryRetentionDays()` in `src/shared/cue/retention.ts`).
+ *   - Cue totals go back to the first day Cue statistics cover
+ *     (`getCueStatsSince()`). `cue_events` itself is pruned to the user's Cue
+ *     history retention, but each pruned day is first rolled up into
+ *     `cue_daily_stats`. Builds before that rollup deleted the runs outright, so
+ *     on an older install the Cue side starts years after the interactive side.
  *
- * So a lifetime score built from both tables measures a few weeks of Cue against
- * years of interactive work, and gets WORSE the longer Maestro is installed -
- * the interactive side grows forever while the Cue side is capped. That is
- * exactly backwards for a score meant to reward delegating more. The lifetime
- * figure therefore takes its Cue half from `autoRunStats.cueTimeMs`, a
- * persisted accumulator that is never pruned (see `withLifetimeCueTime`);
- * `cue_events` is only trustworthy for a range inside the retention window.
+ * A lifetime score built from both would weigh that shorter Cue history against
+ * the whole install, which is backwards for a score meant to reward delegating
+ * more. The lifetime figure therefore takes its Cue half from
+ * `autoRunStats.cueTimeMs`, a persisted accumulator that predates the rollup
+ * (see `withLifetimeCueTime`).
  *
  * No Electron imports: the CLI and tests bundle this.
  */
@@ -105,9 +104,14 @@ export function trackedMs(totals: DelegationTotals): number {
 	return interactiveMs(totals) + delegatedMs(totals);
 }
 
+/** Turns and runs that ran without you: Auto Run plus Cue. */
+export function delegatedCount(totals: DelegationTotals): number {
+	return totals.autoRun.count + totals.cue.count;
+}
+
 /** Delegated turns/runs plus interactive turns. */
 export function trackedCount(totals: DelegationTotals): number {
-	return totals.interactive.count + totals.autoRun.count + totals.cue.count;
+	return totals.interactive.count + delegatedCount(totals);
 }
 
 /**
@@ -129,30 +133,28 @@ export function delegationPercent(totals: DelegationTotals): number {
 export function delegationPercentByCount(totals: DelegationTotals): number {
 	const total = trackedCount(totals);
 	if (total <= 0) return 0;
-	return ((totals.autoRun.count + totals.cue.count) / total) * 100;
+	return (delegatedCount(totals) / total) * 100;
 }
 
 /**
  * Swap in the lifetime Cue accumulator for a score that claims to cover all
  * history.
  *
- * `cue_events` only retains the Cue history retention window (a user setting,
- * see `resolveCueHistoryRetentionDays()`), while `query_events` is never
- * pruned, so the merged totals weigh a few weeks of Cue against the entire
- * install. `autoRunStats.cueTimeMs` is the same time counted a different way:
- * the engine credits it live as runs complete and it is persisted in settings,
- * so it survives the prune. Feeding it here is what stops the score sliding
- * downward the longer Maestro is installed.
+ * Cue statistics can start much later than `query_events` (runs pruned before
+ * the daily rollup existed are gone), so the merged totals can weigh part of the
+ * Cue history against the entire install. `autoRunStats.cueTimeMs` is the same
+ * time counted a different way: the engine credits it live as runs complete and
+ * it is persisted in settings, so no prune ever touched it.
  *
  * Takes the LARGER of the two rather than replacing outright, because the
  * accumulator floors each run to whole minutes and only started being written
  * when Cue credit was split out - on a young install, or one whose Cue runs are
- * mostly sub-minute, the live table can legitimately hold more. Either way the
+ * mostly sub-minute, the Cue database can legitimately hold more. Either way the
  * result is a lower bound, never an inflated one.
  *
  * Only `durationMs` moves. There is no lifetime Cue run COUNT to restore, and
  * the count only feeds the range-scoped Queries mode of the trend chart, which
- * reads the live table anyway.
+ * reads the Cue database anyway.
  */
 export function withLifetimeCueTime(
 	totals: DelegationTotals,
@@ -167,6 +169,35 @@ export function withLifetimeCueTime(
 	};
 }
 
+/** The delegation fields a leaderboard submission carries to runmaestro.ai. */
+export interface LeaderboardDelegationFields {
+	interactiveTimeMs: number;
+	delegatedTimeMs: number;
+}
+
+/**
+ * Lifetime interactive and delegated time for a leaderboard submission, or
+ * null when there is nothing to send.
+ *
+ * `totals` must be the all-history split (`getDelegationTotals('all')`) and
+ * `lifetimeCueMs` the persisted `autoRunStats.cueTimeMs`, so the delegated
+ * share the site computes for a one-install user equals the Overview card's
+ * Delegation Score. The two fields travel together or not at all: null when
+ * either is not a finite non-negative number, or when nothing is tracked yet.
+ */
+export function leaderboardDelegationFields(
+	totals: DelegationTotals,
+	lifetimeCueMs: number | undefined
+): LeaderboardDelegationFields | null {
+	const lifetime = withLifetimeCueTime(totals, lifetimeCueMs);
+	const interactiveTimeMs = interactiveMs(lifetime);
+	const delegatedTimeMs = delegatedMs(lifetime);
+	const valid = (ms: number) => Number.isFinite(ms) && ms >= 0;
+	if (!valid(interactiveTimeMs) || !valid(delegatedTimeMs)) return null;
+	if (interactiveTimeMs + delegatedTimeMs <= 0) return null;
+	return { interactiveTimeMs, delegatedTimeMs };
+}
+
 /** Sum a per-day series back into a single split. */
 export function sumDelegationDays(days: DelegationDay[]): DelegationTotals {
 	const totals = emptyDelegationTotals();
@@ -179,6 +210,24 @@ export function sumDelegationDays(days: DelegationDay[]): DelegationTotals {
 		totals.cue.durationMs += day.cue.durationMs;
 	}
 	return totals;
+}
+
+/** The most a conductor ever delegated in one local day. */
+export interface DelegationDayPeaks {
+	/** Agent time, summed over parallel runs, so it can pass 24 hours. */
+	maxDelegatedMsPerDay: number;
+	/** Auto Run turns plus Cue runs. */
+	maxDelegationsPerDay: number;
+}
+
+/** Both peaks over a per-day series; they may come from different days. */
+export function delegationDayPeaks(days: Iterable<DelegationDay>): DelegationDayPeaks {
+	const peaks: DelegationDayPeaks = { maxDelegatedMsPerDay: 0, maxDelegationsPerDay: 0 };
+	for (const day of days) {
+		peaks.maxDelegatedMsPerDay = Math.max(peaks.maxDelegatedMsPerDay, delegatedMs(day));
+		peaks.maxDelegationsPerDay = Math.max(peaks.maxDelegationsPerDay, delegatedCount(day));
+	}
+	return peaks;
 }
 
 /**

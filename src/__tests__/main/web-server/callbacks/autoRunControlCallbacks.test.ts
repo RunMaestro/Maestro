@@ -5,13 +5,11 @@ import type {
 	StartAutoRunCallback,
 } from '../../../../shared/autoRunRemote';
 import type { BatchRunConfig } from '../../../../shared/types';
+import type { ControlWizardCallback } from '../../../../shared/wizardRemote';
 
-vi.mock('electron', () => ({
-	ipcMain: { on: vi.fn(), removeListener: vi.fn() },
-}));
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 vi.mock('../../../../main/utils/safe-send', () => ({
 	isWebContentsAvailable: () => true,
 }));
@@ -42,22 +40,18 @@ function renderer(ownsRun: boolean) {
 function setup(resolveOwner = true) {
 	let start!: StartAutoRunCallback;
 	let control!: ControlAutoRunCallback;
-	const server = new Proxy(
-		{},
-		{
-			get: (_target, name) => {
-				if (name === 'setStartAutoRunCallback')
-					return (callback: StartAutoRunCallback) => {
-						start = callback;
-					};
-				if (name === 'setControlAutoRunCallback')
-					return (callback: ControlAutoRunCallback) => {
-						control = callback;
-					};
-				return () => {};
-			},
-		}
-	);
+	let wizard!: ControlWizardCallback;
+	const server = {
+		registerCallbacks: (partial: {
+			startAutoRun?: StartAutoRunCallback;
+			controlAutoRun?: ControlAutoRunCallback;
+			controlWizard?: ControlWizardCallback;
+		}) => {
+			if (partial.startAutoRun) start = partial.startAutoRun;
+			if (partial.controlAutoRun) control = partial.controlAutoRun;
+			if (partial.controlWizard) wizard = partial.controlWizard;
+		},
+	};
 	const primary = renderer(!resolveOwner);
 	const owner = renderer(true);
 	const getWindowForSession = vi.fn(() => owner);
@@ -65,7 +59,7 @@ function setup(resolveOwner = true) {
 		getMainWindow: () => primary,
 		...(resolveOwner ? { getWindowForSession } : {}),
 	});
-	return { start, control, primary, owner, getWindowForSession };
+	return { start, control, wizard, primary, owner, getWindowForSession };
 }
 
 describe('remote Auto Run window ownership', () => {
@@ -113,6 +107,21 @@ describe('remote Auto Run window ownership', () => {
 			'remote:controlAutoRun',
 			'detached-agent',
 			{ action: 'stop' },
+			expect.any(String)
+		);
+	});
+
+	it('acts on a wizard in the window that owns its agent', async () => {
+		const { wizard, primary, owner } = setup();
+		await expect(wizard('detached-agent', 'tab-1', { action: 'exit' })).resolves.toEqual({
+			success: true,
+		});
+		expect(primary.webContents.send).not.toHaveBeenCalled();
+		expect(owner.webContents.send).toHaveBeenCalledWith(
+			'remote:controlWizard',
+			'detached-agent',
+			'tab-1',
+			{ action: 'exit' },
 			expect.any(String)
 		);
 	});

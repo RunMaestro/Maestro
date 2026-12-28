@@ -72,6 +72,18 @@ describe('parseDiffReviewCommandRequest', () => {
 		});
 	});
 
+	it('takes a target tab on a send, for a file review and a diff review', () => {
+		const send = { action: 'send', sessionId: 'a', targetTab: ' tab-1 ' };
+		expect(parseDiffReviewCommandRequest({ ...send, file: '/p/x.md' })).toEqual({
+			ok: true,
+			request: { action: 'send', sessionId: 'a', file: '/p/x.md', targetTab: 'tab-1' },
+		});
+		expect(parseDiffReviewCommandRequest(send)).toEqual({
+			ok: true,
+			request: { action: 'send', sessionId: 'a', targetTab: 'tab-1' },
+		});
+	});
+
 	it('takes compose and background on send only as a literal true', () => {
 		expect(
 			parseDiffReviewCommandRequest({

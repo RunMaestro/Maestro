@@ -201,10 +201,23 @@ export function ignoreUnderRoot(
 				if (keepTagged.has(segments[i].toLowerCase())) continue;
 				if (isTagged(dir)) return true;
 			}
-			// Check an unstat'ed path itself too, but do not cache it: it may be a
-			// file, and the cache should only hold answers for known directories.
+			// For an unstat'ed path, only check tagCache when it is already cached or
+			// has a CACHEDIR.TAG inside it (a regular file throws ENOTDIR/ENOENT and
+			// must NOT be inserted into `tagCache`, or millions of files would evict
+			// cached directory entries).
 			if (!stats && !keepTagged.has(path.basename(absPath).toLowerCase())) {
-				return isTaggedCacheDir(absPath);
+				const cached = tagCache.get(absPath);
+				if (cached === true) return true;
+				if (cached !== undefined && cached > Date.now()) return false;
+				if (isTaggedCacheDir(absPath)) {
+					if (tagCache.size >= TAGGED_CACHE_DIR_MAX_ENTRIES) {
+						const oldest = tagCache.keys().next().value;
+						if (oldest !== undefined) tagCache.delete(oldest);
+					}
+					tagCache.set(absPath, true);
+					return true;
+				}
+				return false;
 			}
 		}
 		return false;

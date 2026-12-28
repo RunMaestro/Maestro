@@ -32,6 +32,7 @@ import type { BinaryDetectionResult } from '../launch/path-prober';
 import { assertUserDataDirExists, type UserDataDirOptions } from '../paths/userDataDir';
 import { resolveMaestroPaths, type MaestroPaths } from '../paths/resolve';
 import { readAgentConfigsStore } from '../store/read-stores';
+import { errorText } from '../../serializeError';
 import { createSessionImageStore, type SessionImageStore } from '../store/session-images';
 import { createRuntimeClient, type RuntimePhase } from './client';
 import {
@@ -48,6 +49,9 @@ import { createRuntimeHistory, type SharedHistoryIdentity } from './history';
 import { createProcessRegistry } from './processes';
 import { createRuntimeAutoRun, type RuntimeAutoRun } from './autorun';
 import { createProviderLister } from './providers';
+import { createRuntimeMessageDelete } from './message-delete';
+import { createRuntimePianola, type RuntimePianolaDeps } from './pianola';
+import { closeInterruptedShellCards, createRuntimeShellCommands } from './shell-commands';
 import { watchSettingsFile, type WatchDirectory } from './settings-watch';
 import { createRuntimeTurns, type RuntimeTurnDeps, type RuntimeTurnOptions } from './turns';
 
@@ -71,6 +75,8 @@ export type RuntimeDeps = DataDirLockDeps & {
 	background: Partial<BackgroundTurnDeps>;
 	/** The seams of the consult service: the shortest wait a caller may ask for. */
 	consults: { minTimeoutMs?: number };
+	/** The seams of headless host Pianola: optional test turn reader. */
+	pianola: RuntimePianolaDeps;
 };
 
 export interface MaestroRuntimeOptions {
@@ -124,10 +130,14 @@ export interface MaestroRuntime extends MaestroClient {
 	 * never busy: a client that attaches mid-turn still sees the tab working.
 	 */
 	liveTabs(agentId: string): ReadonlyMap<string, number>;
+	/** The agent's tabs whose failed turn this host retries itself, laid over its records the same way. */
+	retryingTabs(agentId: string): ReadonlySet<string>;
 	/** Group chats whose moderator or a participant is working (GD24). */
 	roundsInFlight(): number;
 	/** Consults waiting on another agent's answer (GD24). */
 	consultsInFlight(): number;
+	/** Whether this headless host drives finished Pianola turns for `agentId`. */
+	pianolaDrives(agentId: string): boolean;
 }
 
 /** What the status bar prints after `host: `. */
@@ -140,10 +150,6 @@ function hostLabel(mode: RuntimeLockMode, pid: number): string {
 		case 'desktop':
 			return `this desktop (pid ${pid})`;
 	}
-}
-
-function errorText(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
 }
 
 /** The refusal for a directory that is not there (or not a directory), with the message the CLI gives. */
@@ -248,6 +254,7 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 		repository.fence(reason);
 		running.stopHeartbeat?.();
 		running.settingsWatcher?.close();
+		pianola.dispose();
 		consults.dispose();
 		groupChats.stopAll().catch((error) => {
 			logger.warn(
@@ -422,7 +429,7 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 		paths,
 		registry,
 		host: options.turns ?? {},
-		beginTurn: (processId) => groupChatMetrics.begin(processId),
+		beginTurn: groupChatMetrics.begin,
 		deps: { probeBinary: deps.probeBinary, ...deps.background },
 	});
 	const groupChats = createRuntimeGroupChats({
@@ -447,9 +454,21 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 		...(options.turns ? { options: options.turns } : {}),
 		// `/btw` forks one of this host's tabs, which is the chat turns' work.
 		sideQuestions: turns.sideQuestions,
+		agentRuns: turns.agentRuns,
 		...(deps.consults?.minTimeoutMs !== undefined
 			? { minTimeoutMs: deps.consults.minTimeoutMs }
 			: {}),
+	});
+	const pianola = createRuntimePianola({
+		paths,
+		repository,
+		bus,
+		turns: turns.api,
+		background,
+		promptOptions: options.turns,
+		isTabBusy: (agentId, tabId) =>
+			registry.runningTabs(agentId).has(tabId) || turns.retryingTabs(agentId).has(tabId),
+		deps: deps.pianola,
 	});
 
 	// NF-7: a crash or a plain exit must not leave a held lock or an orphan it could have stopped.
@@ -468,6 +487,7 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 			try {
 				// Nothing new starts; the turns that run are stopped and finish recording themselves
 				// (their records are repository commands), and only then is the write queue drained.
+				pianola.dispose();
 				turns.dispose();
 				// Rounds first: stopping one records how it ended in the chat's log while the lock is
 				// still held. Then the runs (History, stats), then every process that is left, a
@@ -480,6 +500,7 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 				await consults.settled();
 				await groupChats.drain();
 				await repository.drain();
+				await turns.saved();
 				// A History edit still in flight renames its rewrite into place; it must land while
 				// the lock is held, or it could replace entries the next owner appended.
 				await historyWriter.drain();
@@ -497,6 +518,24 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 		label: hostLabel(options.mode, lock.info.pid),
 	};
 
+	// A message's Delete (`delete_message`): clients read the tab again once it left.
+	const transcriptChanged = (agentId: string, tabId: string): void =>
+		bus.emit({
+			type: 'turn',
+			agentId,
+			tabId,
+			event: { kind: 'gap', at: Date.now(), transcriptChanged: true },
+		});
+	const deleteMessage = createRuntimeMessageDelete({ paths, repository, transcriptChanged });
+	const shellCommand = createRuntimeShellCommands({
+		paths,
+		repository,
+		registry,
+		bus,
+		transcriptChanged,
+	});
+	await closeInterruptedShellCards({ repository, transcriptChanged });
+
 	const client = createRuntimeClient({
 		paths,
 		repository,
@@ -513,9 +552,20 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 			api: consults.api,
 			cancelForSource: consults.cancelForSource,
 			cancelForRemoteAsker: consults.cancelForRemoteAsker,
+			cancelAgentRun: consults.cancelAgentRun,
 		},
 		history: history.api,
+		deleteMessage,
+		shellCommand,
 	});
+
+	// Last: a restored message may start at once, and needs everything above.
+	try {
+		await turns.restore();
+	} catch (error) {
+		// Unreadable is not lost: the file stays, and the host serves without what waited in it.
+		logger.error(`The waiting messages were not restored: ${errorText(error)}`, LOG_CONTEXT);
+	}
 
 	return {
 		ok: true,
@@ -527,8 +577,10 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 			// The registry holds every process the runtime owns; the background ones are counted apart.
 			turnsInFlight: () => registry.size() - background.registeredCount(),
 			liveTabs: (agentId) => registry.runningTabs(agentId),
+			retryingTabs: turns.retryingTabs,
 			roundsInFlight: groupChats.roundsInFlight,
 			consultsInFlight: consults.inFlight,
+			pianolaDrives: pianola.drivesAgent,
 		},
 	};
 }

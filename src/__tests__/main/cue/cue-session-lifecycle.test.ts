@@ -1222,7 +1222,69 @@ describe('plugin source runtime dispatch acknowledgement', () => {
 			configurePluginCueHost(undefined);
 		}
 	});
-	it('warns about a missing plugin host and registers on an explicit later refresh', () => {
+	it('warns about a missing plugin host, registers pending sources when configurePluginCueHost installs one, and delivers events', () => {
+		const session = createMockSession();
+		const sub = {
+			name: 'plugin-input',
+			event: 'plugin.event' as const,
+			enabled: true,
+			prompt: 'work',
+			plugin: { pluginId: 'com.example.fixture', topic: 'fixture.received', config: {} },
+		};
+		mockLoadCueConfig.mockReturnValue(createMockConfig({ subscriptions: [sub] }));
+		configurePluginCueHost(undefined);
+		const onLog = vi.fn();
+		const unregister = vi.fn();
+		let registeredCtx: CueTriggerSourceContext | undefined;
+		const register = vi.fn((ctx: CueTriggerSourceContext) => {
+			registeredCtx = ctx;
+			return unregister;
+		});
+		const dispatch = vi.fn(() => 1);
+		const service = createCueSessionRuntimeService({
+			enabled: () => true,
+			getSessions: () => [session],
+			onRefreshRequested: vi.fn(),
+			onLog,
+			registry: createCueSessionRegistry(),
+			dispatchSubscription: dispatch,
+			clearQueue: vi.fn(),
+			retainQueue: vi.fn(() => 0),
+			clearFanInState: vi.fn(),
+		});
+		try {
+			service.initSession(session, { reason: 'system-boot' });
+			expect(onLog).toHaveBeenCalledWith(
+				'warn',
+				'[CUE] Plugin source was not registered: PLUGIN_UNAVAILABLE'
+			);
+			// Plugins enabled later -> configurePluginCueHost registers pending started sources.
+			configurePluginCueHost({ register, authorize: () => true, prepare: async () => true });
+			expect(register).toHaveBeenCalledTimes(1);
+			expect(registeredCtx).toBeDefined();
+
+			const event: CueEvent = {
+				id: 'plugin-event-after-enable',
+				type: 'plugin.event',
+				timestamp: '2026-12-13T23:00:00.000Z',
+				triggerName: 'plugin-input',
+				payload: { ok: true },
+			};
+			expect(registeredCtx!.emit(event)).toBe(1);
+			expect(dispatch).toHaveBeenCalledWith(session.id, sub, event, session.name);
+
+			// Explicit refresh unregisters the previous binding and re-registers cleanly.
+			service.refreshSession(session.id, session.projectRoot);
+			expect(unregister).toHaveBeenCalledTimes(1);
+			expect(register).toHaveBeenCalledTimes(2);
+		} finally {
+			service.teardownSession(session.id);
+			configurePluginCueHost(undefined);
+		}
+		expect(unregister).toHaveBeenCalledTimes(2);
+	});
+
+	it('drops pending plugin source registrations when stop() runs before configurePluginCueHost', () => {
 		const session = createMockSession();
 		mockLoadCueConfig.mockReturnValue(
 			createMockConfig({
@@ -1238,13 +1300,12 @@ describe('plugin source runtime dispatch acknowledgement', () => {
 			})
 		);
 		configurePluginCueHost(undefined);
-		const onLog = vi.fn(),
-			register = vi.fn(() => vi.fn());
+		const register = vi.fn(() => vi.fn());
 		const service = createCueSessionRuntimeService({
 			enabled: () => true,
 			getSessions: () => [session],
 			onRefreshRequested: vi.fn(),
-			onLog,
+			onLog: vi.fn(),
 			registry: createCueSessionRegistry(),
 			dispatchSubscription: vi.fn(),
 			clearQueue: vi.fn(),
@@ -1253,16 +1314,10 @@ describe('plugin source runtime dispatch acknowledgement', () => {
 		});
 		try {
 			service.initSession(session, { reason: 'system-boot' });
-			expect(onLog).toHaveBeenCalledWith(
-				'warn',
-				'[CUE] Plugin source was not registered: PLUGIN_UNAVAILABLE'
-			);
-			configurePluginCueHost({ register, authorize: () => true });
-			expect(register).not.toHaveBeenCalled(); // Configuration does not restart unrelated sources.
-			service.refreshSession(session.id, session.projectRoot);
-			expect(register).toHaveBeenCalledTimes(1);
-		} finally {
 			service.teardownSession(session.id);
+			configurePluginCueHost({ register, authorize: () => true, prepare: async () => true });
+			expect(register).not.toHaveBeenCalled();
+		} finally {
 			configurePluginCueHost(undefined);
 		}
 	});

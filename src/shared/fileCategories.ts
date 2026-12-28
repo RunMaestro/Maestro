@@ -205,6 +205,15 @@ export function getFileExtension(filePath: string): string {
 	return name.slice(lastDot + 1);
 }
 
+/**
+ * Whether a path names an HTML page (`.html` / `.htm`), the files a Maestro
+ * browser tab renders instead of the source preview.
+ */
+export function isHtmlFile(filePath: string): boolean {
+	const ext = getFileExtension(filePath);
+	return ext === 'html' || ext === 'htm';
+}
+
 /** Basename of a path, lowercased. */
 function baseName(filePath: string): string {
 	const lastSlash = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'));

@@ -26,10 +26,6 @@ vi.mock('electron', () => ({
 	},
 }));
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
-
 vi.mock('../../../main/utils/safe-send', () => ({
 	isWebContentsAvailable: (win: BrowserWindow | null | undefined) =>
 		!!(win && !win.isDestroyed() && win.webContents && !win.webContents.isDestroyed()),

@@ -92,6 +92,65 @@ attributes an agent, so the account named here and the quota bars beneath it are
 the same account. Hover the profile name for the full path. Providers with no
 per-account config directory show only the **Provider** row.
 
+### Switching an Agent's Account
+
+Once two or more accounts are signed in, you can move an agent between them
+without editing its variables by hand. Select the agent, press `Cmd+K` /
+`Ctrl+K`, and run **Switch Provider Account**. It acts on the active agent and
+has no menu entry: Command K is the way in.
+
+Two other ways reach the same dialog:
+
+- **Switch account** on the quota outage card, shown when a tab stops because
+  the account's plan window ran out.
+- A shortcut of your own. **Switch Provider Account** ships unbound; give it a
+  chord in **Settings** → **Shortcuts**.
+
+The dialog lists every account directory Maestro finds for the provider
+(Claude Code or Codex), named by the email signed into it rather than the
+directory name. Each row carries its live quota bars and a tag:
+
+| Tag               | Means                                                                         |
+| ----------------- | ----------------------------------------------------------------------------- |
+| **Current**       | The account the agent runs as now                                             |
+| **Suggested**     | The first account that is signed in, not current, and not out of quota        |
+| **Not signed in** | The directory exists but holds no login; run the provider's login there first |
+
+The refresh button samples every account's quota again. Pick an account and
+Maestro sets the account variable (`CLAUDE_CONFIG_DIR` or `CODEX_HOME`) on the
+agent. There is no login step: each directory already holds its own
+credentials.
+
+Open and snoozed conversations come along. Maestro copies each tab's transcript
+into the new account's directory (or uses it in place when the directories
+share a symlinked transcript folder), so the next message resumes where the tab
+left off. A tab whose transcript could not be carried starts a fresh
+conversation on the new account, and Maestro tells you how many did.
+
+Maestro refuses the switch when it would not change anything real, and says
+why:
+
+- **A turn is running.** Wait for it to finish, or stop it. A tab only waiting
+  on an auto-retry does not count as running.
+- **The agent authenticates with an API key, a gateway, or Bedrock / Vertex.**
+  That credential outranks the login, so a new config directory would bill the
+  same key.
+- **The agent runs over SSH.** Its accounts live on the remote host, which
+  Maestro cannot list from here.
+- **The provider keeps one credential store** (OpenCode, local models). There
+  is no second account to move to, and the command does not appear.
+
+Copilot CLI agents see the command, but every home reads **Not signed in**:
+its login is machine-wide, so there is nothing to switch to. See
+[Copilot CLI](#copilot-cli) below.
+
+From the CLI, the same switch:
+
+```bash
+maestro-cli account list --agent <agent-id>              # accounts, who is signed in, which is current
+maestro-cli account switch --agent <agent-id> --to <dir> # run the agent as that account
+```
+
 ---
 
 ## Claude Code

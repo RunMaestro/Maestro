@@ -119,6 +119,14 @@ export interface SandboxToggleTaskMessage {
 	text: string;
 }
 
+/**
+ * The user clicked a control of its own (a button, a field) in PAINTED output, which has no script behind it:
+ * run the script in this guest, so the control works.
+ */
+export interface SandboxRunLiveMessage {
+	type: 'run.live';
+}
+
 /** A run finished rendering, or its output changed height since. */
 export interface SandboxRenderDoneMessage {
 	type: 'render.done';
@@ -127,6 +135,11 @@ export interface SandboxRenderDoneMessage {
 	runId: string;
 	/** Height of the block's output in CSS pixels. The host sizes the frame to it. */
 	height: number;
+	/**
+	 * The output's HTML, on the first answer to a `run` only, and only when it fits the message cap. The host
+	 * keeps it in the render cache and sends it back with `paint` the next time the note opens unchanged.
+	 */
+	html?: string;
 }
 
 /**
@@ -173,6 +186,7 @@ export type SandboxGuestMessage =
 	| SandboxIoLoadMessage
 	| SandboxOpenLinkMessage
 	| SandboxToggleTaskMessage
+	| SandboxRunLiveMessage
 	| SandboxRenderDoneMessage
 	| SandboxRenderErrorMessage
 	| SandboxIndexReadyMessage
@@ -225,7 +239,7 @@ export interface SandboxRunMessage {
 	runId: string;
 	blockId: string;
 	source: string;
-	/** The note the block sits in: `dv.current()`, and the origin of relative links and paths. */
+	/** The note the block sits in: `dv.current()`, and the origin of relative links and paths. '' for no note. */
 	thisPath: string;
 	snapshot: SandboxSnapshotPayload;
 }
@@ -244,7 +258,7 @@ export interface SandboxEvalExpression {
 export interface SandboxEvalMessage {
 	type: 'eval';
 	runId: string;
-	/** The note the spans sit in: `dv.current()`, and the origin of relative links and paths. */
+	/** The note the spans sit in: `dv.current()`, and the origin of relative links and paths. '' for no note. */
 	thisPath: string;
 	snapshot: SandboxSnapshotPayload;
 	expressions: SandboxEvalExpression[];
@@ -271,9 +285,21 @@ export interface SandboxRequestFailedMessage {
 	message: string;
 }
 
+/**
+ * Show a block's cached output without running its script: the HTML a past run of the same script, in the
+ * same unchanged note, answered with `render.done`. The guest answers `render.done` (without `html`).
+ */
+export interface SandboxPaintMessage {
+	type: 'paint';
+	runId: string;
+	blockId: string;
+	html: string;
+}
+
 /** Everything the host may send. */
 export type SandboxHostMessage =
 	| SandboxRunMessage
+	| SandboxPaintMessage
 	| SandboxEvalMessage
 	| SandboxQueryDqlResultMessage
 	| SandboxIoLoadResultMessage
@@ -386,6 +412,11 @@ function readVaultPath(value: unknown, what: string): string {
 	return path;
 }
 
+/** A note's vault path, or '' for a script that sits in no note (a chat message): it has no page to bind. */
+function readNotePath(value: unknown, what: string): string {
+	return value === '' ? '' : readVaultPath(value, what);
+}
+
 /** An http or https URL, in the normalized form `URL` gives it. */
 function readUrl(value: unknown, what: string): string {
 	const text = readString(value, what);
@@ -470,20 +501,41 @@ export async function encodeSandboxSnapshot(
 	pause?: () => Promise<void>
 ): Promise<SandboxSnapshotPayload> {
 	const { pages, ...rest } = snapshot;
+	return encodeSandboxSnapshotPages(
+		rest,
+		pages.length,
+		(i) => JSON.stringify(pages[i], dataviewJsonReplacer),
+		pause
+	);
+}
+
+/**
+ * {@link encodeSandboxSnapshot} for pages already kept as JSON text: `pageText(i)` returns page `i` as
+ * `{ path, data }` text, or null to leave it out. Nothing is parsed, and one batch is in hand at a time.
+ */
+export async function encodeSandboxSnapshotPages(
+	rest: Omit<SandboxIndexSnapshot, 'pages'>,
+	pageCount: number,
+	pageText: (index: number) => string | null,
+	pause?: () => Promise<void>
+): Promise<SandboxSnapshotPayload> {
 	// `rest` always holds `revision`, so its text ends in a field and `}`: the pages go in before the brace.
 	const parts = [`${JSON.stringify(rest, dataviewJsonReplacer).slice(0, -1)},"pages":[`];
-	for (let start = 0; start < pages.length; start += SNAPSHOT_ENCODE_BATCH_PAGES) {
-		const batch = pages.slice(start, start + SNAPSHOT_ENCODE_BATCH_PAGES);
-		const text = batch.map((page) => JSON.stringify(page, dataviewJsonReplacer)).join(',');
-		parts.push(start > 0 ? `,${text}` : text);
-		if (pause && start + SNAPSHOT_ENCODE_BATCH_PAGES < pages.length) await pause();
+	let separator = '';
+	for (let start = 0; start < pageCount; start += SNAPSHOT_ENCODE_BATCH_PAGES) {
+		const end = Math.min(start + SNAPSHOT_ENCODE_BATCH_PAGES, pageCount);
+		for (let i = start; i < end; i++) {
+			const text = pageText(i);
+			if (text === null) continue;
+			parts.push(separator, text);
+			separator = ',';
+		}
+		if (pause && end < pageCount) await pause();
 	}
 	parts.push(']}');
 	return {
-		revision: snapshot.revision,
-		...(snapshot.omittedListPages === undefined
-			? {}
-			: { omittedListPages: snapshot.omittedListPages }),
+		revision: rest.revision,
+		...(rest.omittedListPages === undefined ? {} : { omittedListPages: rest.omittedListPages }),
 		json: parts.join(''),
 	};
 }
@@ -564,7 +616,7 @@ function parseGuestMessage(raw: unknown): SandboxGuestMessage {
 				source: readString(fields.source, `${type}.source`),
 			};
 			if ('originPath' in fields) {
-				message.originPath = readVaultPath(fields.originPath, `${type}.originPath`);
+				message.originPath = readNotePath(fields.originPath, `${type}.originPath`);
 			}
 			return message;
 		}
@@ -596,22 +648,28 @@ function parseGuestMessage(raw: unknown): SandboxGuestMessage {
 				text: readString(fields.text, `${type}.text`),
 			};
 		}
+		case 'run.live': {
+			readFields(raw, type, ['type']);
+			return { type };
+		}
 		case 'index.ready': {
 			const fields = readFields(raw, type, ['type', 'runId']);
 			return { type, runId: readId(fields.runId, `${type}.runId`) };
 		}
 		case 'render.done': {
-			const fields = readFields(raw, type, ['type', 'blockId', 'runId', 'height']);
+			const fields = readFields(raw, type, ['type', 'blockId', 'runId', 'height'], ['html']);
 			const height = fields.height;
 			if (typeof height !== 'number' || !Number.isFinite(height) || height < 0) {
 				reject(`${type}.height is not a finite number of at least 0`);
 			}
-			return {
+			const message: SandboxRenderDoneMessage = {
 				type,
 				blockId: readId(fields.blockId, `${type}.blockId`),
 				runId: readId(fields.runId, `${type}.runId`),
 				height,
 			};
+			if ('html' in fields) message.html = readString(fields.html, `${type}.html`);
+			return message;
 		}
 		case 'render.error': {
 			const fields = readFields(raw, type, ['type', 'blockId', 'runId', 'message']);
@@ -653,8 +711,17 @@ function parseHostMessage(raw: unknown): SandboxHostMessage {
 				runId: readId(fields.runId, `${type}.runId`),
 				blockId: readId(fields.blockId, `${type}.blockId`),
 				source: readString(fields.source, `${type}.source`),
-				thisPath: readVaultPath(fields.thisPath, `${type}.thisPath`),
+				thisPath: readNotePath(fields.thisPath, `${type}.thisPath`),
 				snapshot: readSnapshotPayload(fields.snapshot, `${type}.snapshot`),
+			};
+		}
+		case 'paint': {
+			const fields = readFields(raw, type, ['type', 'runId', 'blockId', 'html']);
+			return {
+				type,
+				runId: readId(fields.runId, `${type}.runId`),
+				blockId: readId(fields.blockId, `${type}.blockId`),
+				html: readString(fields.html, `${type}.html`),
 			};
 		}
 		case 'eval': {
@@ -668,7 +735,7 @@ function parseHostMessage(raw: unknown): SandboxHostMessage {
 			return {
 				type,
 				runId: readId(fields.runId, `${type}.runId`),
-				thisPath: readVaultPath(fields.thisPath, `${type}.thisPath`),
+				thisPath: readNotePath(fields.thisPath, `${type}.thisPath`),
 				snapshot: readSnapshotPayload(fields.snapshot, `${type}.snapshot`),
 				expressions: readArray(fields.expressions, `${type}.expressions`, (item, itemWhat) => {
 					const expression = readFields(item, itemWhat, ['id', 'source']);

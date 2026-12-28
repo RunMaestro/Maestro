@@ -7,17 +7,19 @@
  */
 
 import * as os from 'os';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	MIRROR_ACT_RECONNECT_WAIT_MS,
 	MIRROR_IDLE_REDIAL_MAX_MS,
+	MIRROR_ACT_PROBE_COOLDOWN_MS,
 	MIRROR_TURN_COALESCE_MS,
 	MIRROR_UNANNOUNCED_HISTORY_TTL_MS,
 	MIRROR_HISTORY_PUSH_MERGE_MS,
 	PeerMirrorService,
 	type PeerMirrorServiceDeps,
 } from '../../../main/federation/peer-mirror-service';
-import type { MirrorPush } from '../../../shared/maestro-lib/client/peer-mirror';
+import { holdShellRunEnv } from '../../../main/utils/shell-run-env';
+import type { MirrorEvent, MirrorPush } from '../../../shared/maestro-lib/client/peer-mirror';
 import { STREAM_FLUSH_INTERVAL_MS } from '../../../shared/streamFlushInterval';
 import {
 	SshForwardError,
@@ -33,6 +35,7 @@ import type {
 } from '../../../shared/maestro-lib/client/types';
 import type { AgentRecord } from '../../../shared/maestro-lib/store/records';
 import type { SshRemoteConfig } from '../../../shared/types';
+import { logger } from '../../../main/utils/logger';
 
 const remoteOf = (id: string, overrides: Partial<SshRemoteConfig> = {}): SshRemoteConfig => ({
 	id,
@@ -76,9 +79,8 @@ interface FakeHost {
 	setQueue(agentId: string, items: QueuedTurn[]): void;
 	/** `history.list`: one USER entry per call, its id counting the reads. */
 	historyList: ReturnType<typeof vi.fn>;
-	/** `history.remove` / `history.update`: an edit of the host's own History. */
+	/** `history.remove`: an edit of the host's own History. */
 	historyRemove: ReturnType<typeof vi.fn>;
-	historyUpdate: ReturnType<typeof vi.fn>;
 	close: ReturnType<typeof vi.fn>;
 	/** Resolve the forward's `ready()`; until then a connect waits. */
 	open(): void;
@@ -138,7 +140,6 @@ function fakeHost(remoteId: string, options: { manualReady?: boolean } = {}): Fa
 		],
 	}));
 	const historyRemove = vi.fn(async () => ({ ok: true, value: { removed: true } }));
-	const historyUpdate = vi.fn(async () => ({ ok: true, value: { updated: true } }));
 	const close = vi.fn(async () => undefined);
 	const client = {
 		connection: { connect, reconnect, close, state: () => state },
@@ -146,7 +147,7 @@ function fakeHost(remoteId: string, options: { manualReady?: boolean } = {}): Fa
 		groups: { list: vi.fn(async () => ({ ok: true, value: [] })) },
 		tabs: { transcript },
 		turns: { queue: { list: queueList } },
-		history: { list: historyList, remove: historyRemove, update: historyUpdate },
+		history: { list: historyList, remove: historyRemove },
 		events: {
 			subscribe: (listener: (event: MaestroEvent) => void) => {
 				eventListeners.add(listener);
@@ -170,7 +171,6 @@ function fakeHost(remoteId: string, options: { manualReady?: boolean } = {}): Fa
 		setQueue: (agentId, items) => queues.set(agentId, items),
 		historyList,
 		historyRemove,
-		historyUpdate,
 		close,
 		open: () => resolveReady(ENDPOINT),
 		fail: (error) => rejectReady(error),
@@ -265,6 +265,23 @@ describe('PeerMirrorService', () => {
 		expect(h.deps.acquireForward).not.toHaveBeenCalledWith(expect.objectContaining({ id: 'off' }));
 	});
 
+	it('says whether the host keeps the run settings, and asks again when it comes back', async () => {
+		const a = fakeHost('a');
+		const capabilities = vi.fn(async () => ({ ok: true, value: ['agent-run-settings'] }));
+		(a.client.connection as unknown as { capabilities: unknown }).capabilities = capabilities;
+		const h = harness([remoteOf('a')], { a });
+		h.service.start();
+		await settle();
+		expect(h.service.peers()[0].takesRunSettings).toBe(true);
+
+		// It came back as an older build: its missing settings must not read as cleared ones.
+		capabilities.mockResolvedValue({ ok: true, value: [] });
+		a.emit({ type: 'host.connected', host: { kind: 'headless', label: 'h' }, resumed: false });
+		expect(h.service.peers()[0].takesRunSettings).toBeUndefined();
+		await settle();
+		expect(h.service.peers()[0].takesRunSettings).toBeUndefined();
+	});
+
 	it('answers isRemoteConnected only while the peer on that remote is connected', async () => {
 		const a = fakeHost('a', { manualReady: true });
 		const h = harness([remoteOf('a')], { a });
@@ -347,6 +364,8 @@ describe('PeerMirrorService', () => {
 					tabId: 't1',
 					event: { kind: 'text', at: 1, text: 'Hey' },
 				},
+				revision: expect.any(Number),
+				generation: expect.any(Number),
 			},
 		]);
 		// The cadence a local tab flushes its output at (R34).
@@ -363,6 +382,66 @@ describe('PeerMirrorService', () => {
 		a.emit({ type: 'agent.removed', agentId: 'a-a1' });
 		expect(h.pushes.map((p) => p.event.type)).toEqual(['turn', 'agent.removed', 'peer.state']);
 		expect(h.service.snapshot().peers[0].agents).toEqual([]);
+	});
+
+	it('flushes buffered turn chunks before returning snapshot() so reconnect never repeats streamed text', async () => {
+		const a = fakeHost('a');
+		const h = harness([remoteOf('a')], { a });
+		h.service.start();
+		await settle();
+		h.pushes.length = 0;
+
+		// Emit turn chunks without flushing the coalesce timer yet.
+		a.emit({
+			type: 'turn',
+			agentId: 'a-a1',
+			tabId: 't1',
+			event: { kind: 'text', at: 1, text: 'Hello' },
+		});
+		a.emit({
+			type: 'turn',
+			agentId: 'a-a1',
+			tabId: 't1',
+			event: { kind: 'text', at: 2, text: ' world' },
+		});
+		expect(h.pushes).toEqual([]);
+
+		// Calling snapshot() flushes the buffered chunks first so snapshot().revision
+		// is at least as high as every already-folded chunk's push revision.
+		const snap = h.service.snapshot();
+		const turnKey = 'a-a1\u0000t1';
+		expect(snap.peers[0].liveTurns[turnKey]?.entries[0]?.text).toBe('Hello world');
+		expect(h.pushes).toHaveLength(1);
+		expect(h.pushes[0].event).toEqual({
+			type: 'turn',
+			agentId: 'a-a1',
+			tabId: 't1',
+			event: { kind: 'text', at: 1, text: 'Hello world' },
+		});
+		expect(snap.revision).toBeGreaterThanOrEqual(h.pushes[0].revision!);
+
+		// When the coalesce timer fires later, no duplicate push is emitted for the already-folded text.
+		const pushesBeforeTimer = h.pushes.length;
+		h.flushTimers();
+		expect(h.pushes).toHaveLength(pushesBeforeTimer);
+
+		// A subsequent chunk emitted after snapshot() is pushed with a strictly newer revision.
+		a.emit({
+			type: 'turn',
+			agentId: 'a-a1',
+			tabId: 't1',
+			event: { kind: 'text', at: 3, text: '!' },
+		});
+		h.flushTimers();
+		expect(h.pushes).toHaveLength(pushesBeforeTimer + 1);
+		const laterPush = h.pushes[h.pushes.length - 1];
+		expect(laterPush.revision!).toBeGreaterThan(snap.revision!);
+		expect(laterPush.event).toEqual({
+			type: 'turn',
+			agentId: 'a-a1',
+			tabId: 't1',
+			event: { kind: 'text', at: 3, text: '!' },
+		});
 	});
 
 	// Parity R34: a hosted reply rendered four times as often as a local one (pushes every 50 ms
@@ -399,6 +478,47 @@ describe('PeerMirrorService', () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+
+	it('a reconnect ends only the Auto Run the host did not replay, after its held frames (#2290)', async () => {
+		const runFrame = (completedTasks: number) => ({
+			isRunning: true,
+			totalTasks: 3,
+			completedTasks,
+			currentTaskIndex: completedTasks,
+			documents: ['phase-1'],
+		});
+		const runEvent = (agentId: string, completedTasks: number) =>
+			({
+				type: 'autorun',
+				agentId,
+				event: { kind: 'state', at: 1, state: null, frame: runFrame(completedTasks) },
+			}) as unknown as MaestroEvent;
+		const agents = [agent('a-a1'), agent('a-a2')];
+		const a = fakeHost('a');
+		const h = harness([remoteOf('a')], { a });
+		h.service.start();
+		await settle();
+		a.emit({ type: 'snapshot', agents, groups: [] });
+		a.emit(runEvent('a-a1', 1));
+		a.emit(runEvent('a-a2', 1));
+		a.emit({ type: 'host.lost', reason: 'socket closed' });
+		h.pushes.length = 0;
+		// The client's order on a reconnect that cannot resume: the snapshot, then (same synchronous
+		// run) the frames it held during the attach. The host replays only a-a2's live run.
+		a.emit({ type: 'host.connected', host: { kind: 'headless', label: 'h' }, resumed: false });
+		a.emit({ type: 'snapshot', agents, groups: [] });
+		const beforeReplay = h.pushes.filter((p) => p.event.type === 'agent.autorun');
+		a.emit(runEvent('a-a2', 2));
+		await settle();
+		// Nothing was cleared before the replay landed, and the live run never blinked to finished.
+		expect(beforeReplay).toEqual([]);
+		const cleared = h.pushes
+			.filter((p) => p.event.type === 'agent.autorun')
+			.map((p) => p.event as Extract<MirrorEvent, { type: 'agent.autorun' }>)
+			.filter((event) => event.state === null)
+			.map((event) => event.agentId);
+		expect(cleared).toEqual(['a-a1']);
 	});
 
 	it('keeps the last known agents when the host or the forward drops', async () => {
@@ -445,6 +565,69 @@ describe('PeerMirrorService', () => {
 		expect(h.service.snapshot().peers[0].staleTabs[key]).toBeUndefined();
 	});
 
+	it('keeps a tab stale when a turn ends during a read, so the next read gets the new entries (#2291)', async () => {
+		const a = fakeHost('a');
+		const h = harness([remoteOf('a')], { a });
+		h.service.start();
+		await settle();
+		const key = 'a-a1\u0000t1';
+		const before = [{ id: 'u1', timestamp: 1, source: 'user', text: 'first' }];
+		const after = [...before, { id: 'u2', timestamp: 3, source: 'user', text: 'follow-up' }];
+		// A slow read (a long transcript over SSH) is still out when the follow-up turn ends.
+		let release!: () => void;
+		a.transcript.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					release = () => resolve({ ok: true, value: before });
+				})
+		);
+		const inFlight = h.service.transcript('a', 'a-a1', 't1');
+		await settle();
+		a.emit({
+			type: 'turn',
+			agentId: 'a-a1',
+			tabId: 't1',
+			event: { kind: 'outcome', at: 5, outcome: 'completed' as never, exitCode: 0 },
+		});
+		expect(h.service.snapshot().peers[0].staleTabs[key]).toBe(true);
+		release();
+		// The read that started before the turn ended answers with what the host had then...
+		expect((await inFlight).map((entry) => entry.id)).toEqual(['u1']);
+		// ...but neither clears the mark the turn's end set nor stands in for the host's newer copy.
+		expect(h.service.snapshot().peers[0].staleTabs[key]).toBe(true);
+		a.transcript.mockResolvedValueOnce({ ok: true, value: after });
+		const reread = await h.service.transcript('a', 'a-a1', 't1');
+		expect(reread.map((entry) => entry.id)).toEqual(['u1', 'u2']);
+		expect(h.service.snapshot().peers[0].staleTabs[key]).toBeUndefined();
+		// Now current: served from the cache.
+		await h.service.transcript('a', 'a-a1', 't1');
+		expect(a.transcript).toHaveBeenCalledTimes(2);
+	});
+
+	it('keeps a read that started before a peer-wide resync out of the cache (#2291)', async () => {
+		const a = fakeHost('a');
+		const h = harness([remoteOf('a')], { a });
+		h.service.start();
+		await settle();
+		let release!: () => void;
+		a.transcript.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					release = () => resolve({ ok: true, value: [] });
+				})
+		);
+		const inFlight = h.service.transcript('a', 'a-a1', 't1');
+		await settle();
+		// The host's agent list arrives again (a resync): every cached transcript of the peer is
+		// dropped, so a read that started before it is behind too.
+		a.emit({ type: 'snapshot', agents: [agent('a-a1')], groups: [] });
+		await settle();
+		release();
+		await inFlight;
+		await h.service.transcript('a', 'a-a1', 't1');
+		expect(a.transcript).toHaveBeenCalledTimes(2);
+	});
+
 	it('refuses a transcript read for a peer that is not attached', async () => {
 		const a = fakeHost('a', { manualReady: true });
 		const h = harness([remoteOf('a')], { a });
@@ -487,6 +670,224 @@ describe('PeerMirrorService', () => {
 
 	// Parity R16: a host nothing here is hosted on redials slowly while it stays down; one that runs
 	// an agent of this machine keeps the forward's own pace, and an explicit act dials at once.
+	describe('logging (#2407)', () => {
+		type Level = 'debug' | 'info' | 'warn';
+		let lines: Array<{ level: Level; message: string; context?: string }>;
+
+		beforeEach(() => {
+			lines = [];
+			for (const level of ['debug', 'info', 'warn'] as const) {
+				vi.spyOn(logger, level).mockImplementation((message, context) => {
+					lines.push({ level, message, context });
+				});
+			}
+		});
+
+		afterEach(() => {
+			vi.restoreAllMocks();
+		});
+
+		const at = (level: Level) => lines.filter((l) => l.level === level).map((l) => l.message);
+
+		async function attached() {
+			const a = fakeHost('a');
+			const h = harness([remoteOf('a')], { a }, { reprobeIntervalMs: 0 });
+			h.service.start();
+			await settle();
+			return { a, h };
+		}
+
+		it('says when a peer connects, with the host version and whether missed events were replayed', async () => {
+			const { a } = await attached();
+			expect(at('info')).toEqual(['Peer "a" connected (full reload)']);
+			expect(lines.every((l) => l.context === 'Federation')).toBe(true);
+
+			lines.length = 0;
+			a.emit({ type: 'host.lost', reason: 'socket closed' });
+			a.emit({
+				type: 'host.connected',
+				host: { kind: 'desktop', label: 'desktop pid 1', version: '1.1.5-RC' },
+				resumed: true,
+			});
+			expect(at('warn')).toEqual(['Peer "a" lost: socket closed']);
+			expect(at('info')).toEqual(['Peer "a" connected (host 1.1.5-RC, missed events replayed)']);
+		});
+
+		it('says why a peer could not be reached', async () => {
+			const a = fakeHost('a', { manualReady: true });
+			const h = harness([remoteOf('a')], { a }, { reprobeIntervalMs: 0 });
+			h.service.start();
+			await settle();
+			a.fail(new SshForwardError('not-running', 'no host'));
+			await settle();
+			expect(at('warn')).toHaveLength(1);
+			expect(at('warn')[0]).toMatch(/^Peer "a" host-down: /);
+		});
+
+		it('warns once per outage about the same failure, and again after the next connection', async () => {
+			const { a } = await attached();
+			const outage = () => {
+				a.emit({ type: 'host.lost', reason: 'socket closed' });
+				a.emit({ type: 'host.reconnecting', attempt: 1, delayMs: 500 });
+				a.emit({ type: 'host.lost', reason: 'socket closed' });
+			};
+			outage();
+			expect(at('warn')).toEqual(['Peer "a" lost: socket closed']);
+			expect(at('debug')).toContain('Peer "a" lost: socket closed');
+
+			a.emitLease({ status: 'down', error: new Error('ssh exited') } as SshForwardState);
+			expect(at('warn')).toEqual(['Peer "a" lost: socket closed', 'Peer "a" lost: ssh exited']);
+
+			a.emit({
+				type: 'host.connected',
+				host: { kind: 'headless', label: 'h' },
+				resumed: true,
+			});
+			lines.length = 0;
+			outage();
+			expect(at('warn')).toEqual(['Peer "a" lost: socket closed']);
+		});
+
+		it('records each reconnect attempt with the reason the last one failed', async () => {
+			const { a } = await attached();
+			a.emit({ type: 'host.lost', reason: 'socket closed' });
+			a.emit({ type: 'host.reconnecting', attempt: 1, delayMs: 500 });
+			a.emit({
+				type: 'host.reconnecting',
+				attempt: 2,
+				delayMs: 1000,
+				reason: 'handshake timed out',
+			});
+			expect(at('debug')).toContain('Peer "a" reconnect attempt 1 in 500 ms');
+			expect(at('debug')).toContain(
+				'Peer "a" reconnect attempt 2 in 1000 ms, last one failed: handshake timed out'
+			);
+		});
+
+		it('counts the events a turn delivered, so a stream that never arrived shows', async () => {
+			const { a } = await attached();
+			lines.length = 0;
+			const turn = (event: unknown) =>
+				a.emit({ type: 'turn', agentId: 'a-a1', tabId: 't1', event } as MaestroEvent);
+			turn({ kind: 'started', at: 1 });
+			turn({ kind: 'text', at: 2, text: 'one' });
+			turn({ kind: 'text', at: 3, text: 'two' });
+			// One line per turn edge, none per chunk.
+			expect(at('debug')).toEqual(['Peer "a" turn started on tab t1 of agent a-a1']);
+
+			turn({ kind: 'outcome', at: 4, outcome: 'completed' });
+			expect(at('debug')).toContain(
+				'Peer "a" turn ended on tab t1 of agent a-a1, events received: 2'
+			);
+
+			lines.length = 0;
+			turn({ kind: 'started', at: 5 });
+			turn({ kind: 'gap', at: 6 });
+			expect(at('debug')).toContain(
+				'Peer "a" turn cut short by a reload on tab t1 of agent a-a1, events received: 0'
+			);
+		});
+
+		it('logs a transcript that changed outside a turn as that, not as a turn cut short', async () => {
+			const { a } = await attached();
+			lines.length = 0;
+			const gap = (event: unknown) =>
+				a.emit({ type: 'turn', agentId: 'a-a1', tabId: 't1', event } as MaestroEvent);
+			gap({ kind: 'gap', at: 1, transcriptChanged: true });
+			expect(at('debug')).toEqual([
+				'Peer "a" transcript changed outside a turn on tab t1 of agent a-a1',
+				'Peer "a" transcript of tab t1 of agent a-a1 is stale',
+			]);
+
+			// A turn already running when the peer was attached has no count here, and was cut short.
+			lines.length = 0;
+			gap({ kind: 'gap', at: 2 });
+			expect(at('debug')).toContain(
+				'Peer "a" turn cut short by a reload on tab t1 of agent a-a1, events received: 0'
+			);
+		});
+
+		it("keeps a peer's text on one line", async () => {
+			const { a } = await attached();
+			lines.length = 0;
+			const text = 'bye\r\n[2026-12-22] [INFO] forged\u2028line';
+			const flat = 'bye [2026-12-22] [INFO] forged line';
+			a.emit({ type: 'host.lost', reason: text });
+			a.emit({ type: 'host.reconnecting', attempt: 1, delayMs: 500, reason: text });
+			a.emit({
+				type: 'host.connected',
+				host: { kind: 'desktop', label: 'h', version: text },
+				resumed: true,
+			});
+			a.emit({
+				type: 'turn',
+				agentId: 'a-a1',
+				tabId: text,
+				event: { kind: 'started', at: 1 },
+			} as MaestroEvent);
+
+			expect(at('warn')).toEqual([`Peer "a" lost: ${flat}`]);
+			expect(at('info')).toEqual([`Peer "a" connected (host ${flat}, missed events replayed)`]);
+			expect(at('debug')).toContain(
+				`Peer "a" reconnect attempt 1 in 500 ms, last one failed: ${flat}`
+			);
+			expect(at('debug')).toContain(`Peer "a" turn started on tab ${flat} of agent a-a1`);
+			for (const { message } of lines) expect(message).not.toMatch(/[\r\n\u2028]/);
+		});
+
+		it('counts from the first event it sees when a turn was already running', async () => {
+			const { a } = await attached();
+			lines.length = 0;
+			const turn = (event: unknown) =>
+				a.emit({ type: 'turn', agentId: 'a-a1', tabId: 't1', event } as MaestroEvent);
+			turn({ kind: 'text', at: 2, text: 'one' });
+			turn({ kind: 'outcome', at: 4, outcome: 'completed' });
+			expect(at('debug')).toContain(
+				'Peer "a" turn ended on tab t1 of agent a-a1, events received: 1'
+			);
+		});
+
+		it('names a peer whose id is not its name by both', async () => {
+			const a = fakeHost('a');
+			const h = harness(
+				[remoteOf('a'), { ...remoteOf('b'), name: 'A' }],
+				{ a, b: fakeHost('b') },
+				{ reprobeIntervalMs: 0 }
+			);
+			h.service.start();
+			await settle();
+			const ids = h.service.peers().map((peer) => peer.peerId);
+			const named = at('info').filter((message) => message.includes('connected'));
+			expect(named).toHaveLength(2);
+			for (const id of ids) expect(named.some((message) => message.includes(id))).toBe(true);
+			expect(named.filter((message) => /^Peer "[aA]"/.test(message))).toHaveLength(2);
+		});
+
+		it('says when a cached transcript is dropped', async () => {
+			const { a } = await attached();
+			lines.length = 0;
+			a.emit({
+				type: 'turn',
+				agentId: 'a-a1',
+				tabId: 't1',
+				event: { kind: 'outcome', at: 4, outcome: 'completed' },
+			} as MaestroEvent);
+			expect(at('debug')).toContain('Peer "a" transcript of tab t1 of agent a-a1 is stale');
+
+			lines.length = 0;
+			a.emit({ type: 'host.connected', host: { kind: 'headless', label: 'h' }, resumed: false });
+			expect(at('debug')).toContain('Peer "a" every transcript is stale');
+		});
+
+		it('says when a peer is no longer mirrored', async () => {
+			const { h } = await attached();
+			lines.length = 0;
+			h.setRemotes([]);
+			await settle();
+			expect(at('info')).toEqual(['Peer "a" is no longer mirrored']);
+		});
+	});
+
 	describe('redial pace (R16)', () => {
 		const withCeiling = (host: FakeHost) => {
 			const setBackoffCeiling = vi.fn();
@@ -832,6 +1233,8 @@ describe('PeerMirrorService', () => {
 			expect(h.pushes.at(-1)).toEqual({
 				peerId: 'a',
 				event: { type: 'agent.history', agentId: 'a-a1' },
+				revision: expect.any(Number),
+				generation: expect.any(Number),
 			});
 			expect((await h.service.history('a', 'a-a1')).map((e) => e.id)).toEqual(['h4']);
 			// Only that agent's list was dropped.
@@ -878,8 +1281,18 @@ describe('PeerMirrorService', () => {
 			expect((await h.service.history('a', 'a-a1')).map((e) => e.id)).toEqual(['h2']);
 			fire();
 			expect(historyPushes()).toEqual([
-				{ peerId: 'a', event: { type: 'agent.history', agentId: 'a-a1' } },
-				{ peerId: 'a', event: { type: 'agent.history', agentId: 'a-a2' } },
+				{
+					peerId: 'a',
+					event: { type: 'agent.history', agentId: 'a-a1' },
+					revision: expect.any(Number),
+					generation: expect.any(Number),
+				},
+				{
+					peerId: 'a',
+					event: { type: 'agent.history', agentId: 'a-a2' },
+					revision: expect.any(Number),
+					generation: expect.any(Number),
+				},
 			]);
 			// The list read inside the burst is dropped as the push leaves: the panel reads the end.
 			expect((await h.service.history('a', 'a-a1')).map((e) => e.id)).toEqual(['h3']);
@@ -924,7 +1337,12 @@ describe('PeerMirrorService', () => {
 			a.emit({ type: 'history.changed', agentId: 'a-a1' });
 			timers.splice(0).forEach((cb) => cb());
 			expect(historyPushes()).toEqual([
-				{ peerId: 'a', event: { type: 'agent.history', agentId: 'a-a1' } },
+				{
+					peerId: 'a',
+					event: { type: 'agent.history', agentId: 'a-a1' },
+					revision: expect.any(Number),
+					generation: expect.any(Number),
+				},
 			]);
 		});
 
@@ -1011,7 +1429,7 @@ describe('PeerMirrorService', () => {
 			expect(a.historyList).toHaveBeenCalledTimes(5);
 		});
 
-		it('deletes and validates on the host, then reads the agent History again', async () => {
+		it('deletes on the host, then reads the agent History again', async () => {
 			const a = fakeHost('a');
 			const h = harness([remoteOf('a')], { a });
 			h.service.start();
@@ -1019,8 +1437,6 @@ describe('PeerMirrorService', () => {
 			await h.service.history('a', 'a-a1');
 			expect(await h.service.historyRemove('a', 'a-a1', 'h1')).toBe(true);
 			expect(a.historyRemove).toHaveBeenCalledWith('a-a1', 'h1');
-			expect(await h.service.historyUpdate('a', 'a-a1', 'h2', { validated: true })).toBe(true);
-			expect(a.historyUpdate).toHaveBeenCalledWith('a-a1', 'h2', { validated: true });
 			await h.service.history('a', 'a-a1');
 			expect(a.historyList).toHaveBeenCalledTimes(2);
 		});
@@ -1037,9 +1453,7 @@ describe('PeerMirrorService', () => {
 			await expect(h.service.historyRemove('a', 'a-a1', 'h1')).rejects.toThrow(
 				'Peer "a": Taken over.'
 			);
-			await expect(
-				h.service.historyUpdate('b', 'a-a1', 'h1', { validated: true })
-			).rejects.toThrow();
+			await expect(h.service.historyRemove('b', 'a-a1', 'h1')).rejects.toThrow();
 		});
 
 		it('does not keep a failed read: the next read asks the host again', async () => {
@@ -1108,6 +1522,81 @@ describe('PeerMirrorService', () => {
 			(host.client as unknown as Record<string, unknown>).turns = turns;
 			return { turns, tabs };
 		}
+
+		it("gives a !command the variables it gets over SSH, and nothing to the run's reads", async () => {
+			const a = fakeHost('a');
+			const shellCommand = vi.fn(async () => ({
+				ok: true,
+				value: { runId: 'r1', tabId: 't1', command: 'make', cwd: '/', status: 'running' },
+			}));
+			Object.assign(a.client.tabs, { shellCommand });
+			const h = harness(
+				[remoteOf('a', { remoteEnv: { A: 'remote', B: 'remote' } })],
+				{ a },
+				{ readShellEnvVars: () => ({ B: 'settings', C: 'settings' }) }
+			);
+			h.service.start();
+			await settle();
+			const run = { kind: 'chat-shell', tabId: 't1', runId: 'r1' } as const;
+			await h.service.act('a', 'a-a1', {
+				...run,
+				action: 'run',
+				command: 'make',
+				env: { C: 'sender' },
+			});
+			expect(shellCommand).toHaveBeenLastCalledWith(
+				'a-a1',
+				expect.objectContaining({ env: { A: 'remote', B: 'settings', C: 'sender' } })
+			);
+			// Sent here by another computer: its variables never went through a window.
+			holdShellRunEnv('r2', { C: 'other computer' });
+			await h.service.act('a', 'a-a1', { ...run, runId: 'r2', action: 'run', command: 'make' });
+			expect(shellCommand).toHaveBeenLastCalledWith(
+				'a-a1',
+				expect.objectContaining({ env: { A: 'remote', B: 'settings', C: 'other computer' } })
+			);
+			await h.service.act('a', 'a-a1', { ...run, action: 'read' });
+			expect(shellCommand).toHaveBeenLastCalledWith(
+				'a-a1',
+				expect.not.objectContaining({ env: expect.anything() })
+			);
+		});
+
+		it('keeps send and Stop usable across stations with different host capabilities', async () => {
+			const older = fakeHost('older');
+			const newer = fakeHost('newer');
+			const olderInput = withInput(older);
+			const newerInput = withInput(newer);
+			newerInput.tabs.closed = vi.fn(async () => ({ ok: true, value: [] }));
+			const h = harness([remoteOf('older'), remoteOf('newer')], { older, newer });
+			h.service.start();
+			await settle();
+
+			expect(
+				await h.service.act({ remoteId: 'older' }, 'older-a1', { kind: 'closed-tabs' })
+			).toMatchObject({ ok: false, code: 'unsupported' });
+			expect(
+				await h.service.act({ remoteId: 'newer' }, 'newer-a1', { kind: 'closed-tabs' })
+			).toMatchObject({ ok: true, result: { closedTabs: [] } });
+			for (const [remoteId, input] of [
+				['older', olderInput],
+				['newer', newerInput],
+			] as const) {
+				const id = `${remoteId}-a1`;
+				expect(
+					await h.service.act({ remoteId }, id, { kind: 'send', tabId: 't1', text: 'hi' })
+				).toMatchObject({ ok: true, result: { receipt: { status: 'started' } } });
+				expect(
+					await h.service.act({ remoteId }, id, { kind: 'interrupt', tabId: 't1' })
+				).toMatchObject({ ok: true, result: { stoppedTabIds: ['t1'] } });
+				expect(input.turns.send).toHaveBeenCalledExactlyOnceWith(
+					id,
+					't1',
+					expect.objectContaining({ text: 'hi' })
+				);
+				expect(input.turns.interrupt).toHaveBeenCalledExactlyOnceWith(id, 't1');
+			}
+		});
 
 		// Parity R16 and R18: an act (an auto-retry's send too) on a peer whose forward waits out a
 		// backoff dials at once and waits for that dial, as for a reconnect in progress.
@@ -1191,6 +1680,30 @@ describe('PeerMirrorService', () => {
 			expect(turns.interrupt).toHaveBeenCalledWith('a-a1', 't1');
 			// Input never dials: still the one forward from the connect.
 			expect(h.deps.acquireForward).toHaveBeenCalledTimes(1);
+		});
+
+		it('resolves station actions by SSH remote ID even when a peer label collides', async () => {
+			const a = fakeHost('a');
+			const b = fakeHost('b');
+			const h = harness([remoteOf('a', { name: 'renamed' }), remoteOf('b', { name: 'a' })], {
+				a,
+				b,
+			});
+			const { turns } = withInput(a);
+			const replacement = withInput(b);
+			h.service.start();
+			await settle();
+			const action = { kind: 'send', tabId: 't1', text: 'hello' } as const;
+			await expect(h.service.act({ remoteId: 'a' }, 'a-a1', action)).resolves.toMatchObject({
+				ok: true,
+			});
+			expect(turns.send).toHaveBeenCalledOnce();
+			expect(replacement.turns.send).not.toHaveBeenCalled();
+			await expect(h.service.act({ remoteId: 'renamed' }, 'a-a1', action)).resolves.toMatchObject({
+				ok: false,
+				code: 'host-unavailable',
+				notSent: true,
+			});
 		});
 
 		it('removes, holds, and resumes a waiting message on the host', async () => {
@@ -1375,6 +1888,64 @@ describe('PeerMirrorService', () => {
 			}
 		});
 
+		it('finds a host that started late when an action needs it, and never hammers a dead one', async () => {
+			let now = 1000;
+			const down = fakeHost('a', { manualReady: true });
+			const hosts = { a: down };
+			const h = harness([remoteOf('a')], hosts, { reprobeIntervalMs: 0, now: () => now });
+			h.service.start();
+			await settle();
+			down.fail(new SshForwardError('host-down', 'No host is running.'));
+			await settle();
+			expect(h.deps.acquireForward).toHaveBeenCalledTimes(1);
+
+			// A burst of actions on a host still down shares one probe, and the next waits out the cooldown.
+			const newTab = { kind: 'new-tab' } as const;
+			const refused = await Promise.all([
+				h.service.act('a', 'a-a1', newTab),
+				h.service.act('a', 'a-a1', newTab),
+			]);
+			expect(refused).toEqual([
+				expect.objectContaining({ ok: false, notSent: true, code: 'host-unavailable' }),
+				expect.objectContaining({ ok: false, notSent: true, code: 'host-unavailable' }),
+			]);
+			await h.service.act('a', 'a-a1', newTab);
+			expect(h.deps.acquireForward).toHaveBeenCalledTimes(2);
+
+			// The host starts: the first action after the cooldown reaches it, with its agents loaded.
+			hosts.a = fakeHost('a');
+			now += MIRROR_ACT_PROBE_COOLDOWN_MS;
+			expect(await h.service.act('a', 'ghost', newTab)).toEqual({
+				ok: false,
+				error: 'Peer "a" has no agent ghost.',
+			});
+			expect(h.deps.acquireForward).toHaveBeenCalledTimes(3);
+			expect(h.service.peers()[0].connection).toBe('connected');
+		});
+
+		it('bounds how long an action waits for that probe', async () => {
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+			try {
+				const down = fakeHost('a', { manualReady: true });
+				const hosts = { a: down };
+				const h = harness([remoteOf('a')], hosts, { reprobeIntervalMs: 0 });
+				h.service.start();
+				await settle();
+				down.fail(new SshForwardError('host-down', 'No host is running.'));
+				await settle();
+				hosts.a = fakeHost('a', { manualReady: true });
+				let answer: unknown;
+				void h.service.act('a', 'a-a1', { kind: 'new-tab' }).then((value) => (answer = value));
+				await settle();
+				expect(answer).toBeUndefined();
+				vi.advanceTimersByTime(MIRROR_ACT_RECONNECT_WAIT_MS);
+				await settle();
+				expect(answer).toMatchObject({ ok: false, notSent: true });
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
 		it('runs an exclusive task after the dials queued before it, never beside one', async () => {
 			const a = fakeHost('a', { manualReady: true });
 			const h = harness([remoteOf('a')], { a }, { reprobeIntervalMs: 0 });
@@ -1443,6 +2014,40 @@ describe('PeerMirrorService', () => {
 			a.emit({ type: 'host.lost', reason: 'socket closed' });
 			expect(() => h.service.hostClient('a')).toThrow(/Not connected to peer "a".*Nothing moved/);
 			expect(() => h.service.hostClient('ghost')).toThrow(/not a mirrored Federation peer/);
+		});
+
+		it('uses single-RPC turns.queue.listAll when available and falls back to per-agent list on error', async () => {
+			const a = fakeHost('a');
+			const listAll = vi.fn(async () => ({
+				ok: true as const,
+				value: {
+					'a-a1': [
+						{
+							itemId: 'q1',
+							tabId: 't1',
+							queuedAt: 10,
+							kind: 'message' as const,
+							text: 'single rpc',
+							paused: false,
+						},
+					],
+				},
+			}));
+			(a.client.turns.queue as any).listAll = listAll;
+			const h = harness([remoteOf('a')], { a });
+			h.service.start();
+			await settle();
+			expect(listAll).toHaveBeenCalledTimes(1);
+			expect(a.queueList).not.toHaveBeenCalled();
+			expect(h.service.snapshot().peers[0].queues['a-a1']).toHaveLength(1);
+
+			// If listAll fails on a subsequent reload, refreshQueues falls back cleanly to per-agent list().
+			listAll.mockResolvedValueOnce({
+				ok: false as const,
+				error: { code: 'unsupported' as const, message: 'old host', method: 'turns.queue.listAll' },
+			} as any);
+			await h.service.reconnect('a');
+			expect(a.queueList).toHaveBeenCalledWith('a-a1');
 		});
 	});
 });

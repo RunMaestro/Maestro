@@ -14,8 +14,7 @@ src/renderer/components/Wizard/
 ├── WizardContext.tsx           # Provider + hook; re-exports the constants below
 ├── WizardContext/              # reducer.ts, types.ts, constants.ts (WIZARD_TOTAL_STEPS, STEP_INDEX), persistence.ts, navigation.ts, messageIds.ts
 ├── WizardResumeModal.tsx       # Resume incomplete wizard dialog
-├── WizardExitConfirmModal.tsx  # Exit confirmation dialog
-├── ExistingDocsModal.tsx       # Existing playbook choice (ExistingAutoRunDocsModal.tsx beside it)
+├── ExistingDocsModal.tsx       # Existing playbook choice
 ├── ScreenReaderAnnouncement.tsx # Accessibility announcements
 ├── screens/                    # One folder per step: <Name>Screen.tsx + components/, hooks/, utils/, types.ts
 │   ├── AgentSelectionScreen/       # Step 1: Choose AI agent
@@ -23,7 +22,7 @@ src/renderer/components/Wizard/
 │   ├── ConversationScreen/         # Step 3: AI project discovery
 │   ├── PreparingPlanScreen/        # Step 4: Document generation (hooks/usePreparingPlanGeneration.ts)
 │   └── PhaseReviewScreen/          # Step 5: Review generated plan (DocumentReview.tsx)
-├── shared/                     # PlannerModelBar.tsx + usePlannerModel.ts, projectIdentity.ts, wizardHelpers.ts, DocumentEditor/, DocumentSelector.tsx, WizardMarkdown.tsx, TypingIndicator.tsx
+├── shared/                     # PlannerModelBar.tsx + usePlannerModel.ts, projectIdentity.ts, wizardHelpers.ts, DocumentEditor/, DocumentSelector.tsx, WizardMarkdown.tsx, TypingIndicator.tsx; also the parts both wizards share: WizardExitConfirmModal.tsx, WizardConfidenceIndicator.tsx, WizardMessageBubble.tsx, AustinFactTypewriter.tsx
 ├── services/                   # Business logic
 │   ├── wizardPrompts.ts           # System prompts, response parser
 │   ├── conversationManager.ts     # AI conversation handling
@@ -84,6 +83,15 @@ configured model applies (`applyAgentConfigOverrides`), which is the default.
 screens and offers the provider's top tier where `resolveTierModel` knows one.
 The override is scoped to the wizard run and is deliberately NOT copied onto
 the created agent.
+
+#### The interview is read-only
+
+Both interviews (onboarding and inline) spawn with `wizardInterviewSpawnFields(agent)`
+from `src/renderer/utils/wizardInterview.ts`. It sets `readOnlyMode: true`, and the
+main process adds the provider's `readOnlyArgs` and leaves out its `batchModeArgs`.
+Do not add either in the renderer. Hermes and Antigravity enforce no read-only
+mode, so their interviews keep the normal launch and CAN change files. Document
+generation writes files and does not use this.
 
 #### Skipping the playbook
 
@@ -253,6 +261,18 @@ The Inline Wizard creates Auto Run Playbook documents from within an existing ag
   when the host tab has no non-`system` log entries. Otherwise a wizard started
   in a tab with a real conversation would throw that conversation away.
 
+### A hosted agent's wizard: the conversation here, the turns on the host
+
+Wizard state is renderer memory for every agent. For a hosted (Federation) agent,
+`sendWizardMessage()` and `generateInlineDocuments()` run each turn on the agent's
+host through `runHostedUnattendedTurn()` (`src/renderer/services/hostedUnattendedTurn.ts`),
+discovery read-only and generation with full permission. So `ownerAgentId` must be
+set on every `startInlineWizardConversation()` call. Nothing streams: `onChunk`,
+`onThinkingChunk` and `onToolExecution` do not fire, and generation arms no
+inactivity timer. The documents are written on the host and read back over the
+record's SSH remote. Stop, exit, and cancel call `stopHostedUnattendedTurn()`.
+A failure never falls back to a process on this machine.
+
 ### Leaving wizard mode never destroys the conversation
 
 The wizard conversation lives ONLY in `wizardState.conversationHistory`, rendered
@@ -280,20 +300,25 @@ tab in EVERY agent - the per-tab sync effect only ever looks at the active tab,
 so relying on it left background wizard tabs showing a dead wizard until clicked.
 
 Closing the wizard TAB is the deliberate exception: it warns the user first and
-passes `skipHistory`, and the tab is going away regardless. `WizardExitConfirmDialog`
-takes a `willCloseTab` prop for exactly this reason - it must not promise the
+passes `skipHistory`, and the tab is going away regardless. `WizardExitConfirmModal`
+(`Wizard/shared/`) takes a `willCloseTab` prop in its inline variant for exactly this reason - it must not promise the
 user their progress is lost when the in-place path keeps it.
 
 ### Which wizard is running: one source of truth
 
 `useInlineWizard`'s internal `tabStates` map is the authority on what is running.
-`AITab.wizardState` is a **render mirror** of it, and the sync effect in
-`useWizardHandlers` only writes the ACTIVE tab, so the mirror drifts both ways: a
-wizard started on a background tab has none, and a wizard that ends while its tab
-is in the background keeps a stale one. Read activity from
+`AITab.wizardState` is the **drawn copy** of it. The sync effects in
+`useWizardHandlers` write every live wizard, but a wizard that ends while its tab
+is in the background can keep a stale copy. Read activity from
 `useInlineWizardContext().wizardActiveTabs` (or `useWizardActiveTabs()`, the
 non-throwing variant for leaf surfaces rendered outside the provider); read
-`wizardState` only for the conversation content the mirror exists to render.
+`wizardState` only for the conversation content the copy exists to render.
+
+On the web interface a tab can also show a wizard that runs on the DESKTOP. Its
+`wizardState.mirrored` is true and `tabStates` has no entry for it. Use
+`ownWizardState(tab)` before you end or flatten a wizard, and give every new wizard
+control an action in `src/shared/wizardRemote.ts`. See
+[WEB-MOBILE.md](docs/agent-guides/WEB-MOBILE.md), "A desktop wizard is mirrored".
 
 Two rules follow:
 
@@ -314,11 +339,9 @@ Two rules follow:
 
 ```
 src/renderer/components/InlineWizard/
-├── WizardConversationView.tsx  # Conversation phase UI (WizardMessageBubble, WizardConfidenceGauge, WizardModePrompt, WizardPill)
-├── WizardInputPanel.tsx        # Input with confidence gauge
-├── WizardExitConfirmDialog.tsx # Exit confirmation (takes willCloseTab)
-├── DocumentGenerationView/     # Generation phase: DocumentGenerationView.tsx + components/, hooks/, utils/
-├── AustinFactsDisplay.tsx      # Austin Facts shown while generating; StreamingDocumentPreview, GenerationCompleteOverlay beside it
+├── WizardConversationView.tsx  # Conversation phase UI (WizardMessageBubble from Wizard/shared/, WizardModePrompt, WizardPill)
+├── WizardInputPanel.tsx        # Input with WizardConfidenceIndicator + WizardExitConfirmModal (Wizard/shared/)
+├── DocumentGenerationView/     # Generation phase: DocumentGenerationView.tsx + components/, utils/ (Austin Facts via Wizard/shared/AustinFactTypewriter.tsx)
 └── index.ts
 
 src/renderer/hooks/batch/useInlineWizard.ts    # Thin composer over hooks/batch/inlineWizard/
@@ -333,4 +356,4 @@ src/renderer/utils/wizardActivity.ts           # Live per-tab activity + agent r
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Modify inline wizard prompts | `src/prompts/wizard-*.md`                                                                                                                                    |
 | Change confidence threshold  | `READY_CONFIDENCE_THRESHOLD` in `src/renderer/services/inlineWizardConversation.ts` (a duplicate copy sits in `WizardConversationView.tsx`; keep them equal) |
-| Modify generation UI         | `DocumentGenerationView/`, `AustinFactsDisplay.tsx`                                                                                                          |
+| Modify generation UI         | `DocumentGenerationView/`, `Wizard/shared/AustinFactTypewriter.tsx`                                                                                          |

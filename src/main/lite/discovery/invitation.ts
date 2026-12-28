@@ -2,6 +2,7 @@ import { candidate, httpsOrigin } from './types';
 import type { Candidate } from '../../../shared/lite-discovery';
 
 const MAX_LIFETIME = 5 * 60000;
+const CLOCK_SKEW_TOLERANCE_MS = 60_000;
 const PREFIX = '#maestro-invite=';
 
 /** An expiring location hint, not authentication, an account link, or saved trust. */
@@ -63,8 +64,14 @@ export function parseInvitation(text: string, now = Date.now()): Candidate {
 		typeof payload.expiresAt !== 'number' ||
 		!Number.isSafeInteger(payload.expiresAt) ||
 		payload.expiresAt <= now ||
-		payload.expiresAt > now + MAX_LIFETIME
+		payload.expiresAt > now + MAX_LIFETIME + CLOCK_SKEW_TOLERANCE_MS
 	)
 		throw new Error('Invitation expired or outside the five-minute window');
-	return candidate(payload.id, payload.name, payload.endpoint, 'cloudflare', payload.expiresAt);
+	return candidate(
+		payload.id,
+		payload.name,
+		payload.endpoint,
+		'cloudflare',
+		Math.min(payload.expiresAt, now + MAX_LIFETIME)
+	);
 }

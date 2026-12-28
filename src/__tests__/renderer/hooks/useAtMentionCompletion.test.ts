@@ -5,7 +5,7 @@ import {
 	useAtMentionCompletion,
 	type AtMentionSuggestion,
 	type UseAtMentionCompletionReturn,
-} from '../../../renderer/hooks';
+} from '../../../renderer/hooks/input/useAtMentionCompletion';
 import type { Session } from '../../../renderer/types';
 import type { FileNode } from '../../../renderer/types/fileTree';
 import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';

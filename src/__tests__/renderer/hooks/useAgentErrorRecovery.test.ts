@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
-import { useAgentErrorRecovery } from '../../../renderer/hooks';
+import { useAgentErrorRecovery } from '../../../renderer/hooks/agent/useAgentErrorRecovery';
 import type { AgentError } from '../../../shared/types';
 import { AGENT_MODES, createModeSession } from '../../helpers';
 import { isSessionRemote } from '../../../renderer/utils/sessionHelpers';
@@ -149,6 +149,31 @@ describe('useAgentErrorRecovery', () => {
 		expect(result.current.recoveryActions.map(({ id }) => id)).toEqual(['new-session']);
 		act(() => result.current.handleRecovery('authenticate'));
 		expect(onNewSession).not.toHaveBeenCalled();
+	});
+
+	it('offers the model picker first when Antigravity does not know the model', () => {
+		const onChooseModel = vi.fn();
+		const { result } = renderHook(() =>
+			useAgentErrorRecovery({
+				error: {
+					...baseError,
+					agentId: 'antigravity',
+					type: 'unknown',
+					message:
+						'Antigravity does not know the model "nope". (agy: invalid model selection (--model "nope" --effort "high"): --effort is not supported for model "nope")',
+				},
+				agentId: 'antigravity',
+				sessionId: 's1',
+				onRetry: vi.fn(),
+				onChooseModel,
+			})
+		);
+		expect(result.current.recoveryActions.map(({ id, primary }) => [id, primary])).toEqual([
+			['choose-model', true],
+			['retry', false],
+		]);
+		act(() => result.current.handleRecovery('choose-model'));
+		expect(onChooseModel).toHaveBeenCalledTimes(1);
 	});
 
 	it.each([

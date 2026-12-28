@@ -12,7 +12,12 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain, BrowserWindow } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import { spawn } from 'child_process';
+import { once } from 'events';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 
 // Create hoisted mocks for more reliable mocking
 const mocks = vi.hoisted(() => ({
@@ -22,12 +27,10 @@ const mocks = vi.hoisted(() => ({
 }));
 
 // Mock electron with a proper class for Notification
-vi.mock('electron', () => {
-	// Create a proper class for Notification
+vi.mock('electron', async () => {
+	const { createMockElectron } = await import('../../../helpers/mockElectron');
 	class MockNotification {
-		constructor(_options: { title: string; body: string; silent?: boolean }) {
-			// Store options if needed for assertions
-		}
+		constructor(_options: { title: string; body: string; silent?: boolean }) {}
 		show() {
 			mocks.mockNotificationShow();
 		}
@@ -39,26 +42,8 @@ vi.mock('electron', () => {
 		}
 	}
 
-	return {
-		ipcMain: {
-			handle: vi.fn(),
-		},
-		Notification: MockNotification,
-		BrowserWindow: {
-			getAllWindows: vi.fn().mockReturnValue([]),
-		},
-	};
+	return createMockElectron({ Notification: MockNotification });
 });
-
-// Mock logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		debug: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
 
 // Mock deep-links module (used by notification click handler)
 vi.mock('../../../../main/deep-links', () => ({
@@ -153,7 +138,8 @@ function makeFakeRegistry(
 }
 
 describe('Notification IPC Handlers', () => {
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 
 	const mockGetMainWindow = vi.fn().mockReturnValue(null);
 
@@ -162,17 +148,12 @@ describe('Notification IPC Handlers', () => {
 		vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([]);
 		mockGetMainWindow.mockReturnValue(null);
 		resetNotificationState();
-		handlers = new Map();
+		ipc.clear();
 
 		// Reset mocks
 		mocks.mockNotificationIsSupported.mockReturnValue(true);
 		mocks.mockNotificationShow.mockClear();
 		mocks.mockNotificationOn.mockClear();
-
-		// Capture registered handlers
-		vi.mocked(ipcMain.handle).mockImplementation((channel: string, handler: Function) => {
-			handlers.set(channel, handler);
-		});
 
 		registerNotificationsHandlers({ getMainWindow: mockGetMainWindow });
 	});
@@ -658,6 +639,77 @@ describe('Notification IPC Handlers', () => {
 			expect(result.success).toBe(false);
 			expect(result.error).toBe('No active notification process with that ID');
 		});
+
+		// A notification command runs in a shell, and users chain commands with
+		// pipes ("tee ~/log.txt | say"). SIGTERM to the shell alone leaves the
+		// pipeline running: the speech goes on, and the queue waits for it.
+		it.skipIf(process.platform === 'win32')(
+			'should stop every process in a piped command, not just the shell',
+			async () => {
+				const actual = await vi.importActual<typeof import('child_process')>('child_process');
+				let closed: Promise<unknown> | undefined;
+				vi.mocked(spawn).mockImplementationOnce(((...args: Parameters<typeof actual.spawn>) => {
+					const child = actual.spawn(...args);
+					closed = once(child, 'close');
+					return child;
+				}) as typeof spawn);
+
+				const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-notification-stop-'));
+				const pidFile = path.join(dir, 'speaker.pid');
+				// A killed process still answers kill(pid, 0) as a zombie until its new
+				// parent reaps it, which some hosts do late. A zombie has stopped, so
+				// ask ps for the state instead. ps exits non-zero once the pid is gone.
+				const isRunning = (pid: number): boolean => {
+					try {
+						return !actual
+							.execFileSync('ps', ['-o', 'stat=', '-p', String(pid)])
+							.toString()
+							.trim()
+							.startsWith('Z');
+					} catch {
+						return false;
+					}
+				};
+				const waitFor = async (check: () => boolean, timeoutMs: number): Promise<boolean> => {
+					const deadline = Date.now() + timeoutMs;
+					while (!check()) {
+						if (Date.now() > deadline) return false;
+						await new Promise((resolve) => setTimeout(resolve, 20));
+					}
+					return true;
+				};
+				let pid: number | undefined;
+
+				try {
+					// The second stage stands in for a speaker: it records its pid and runs on.
+					const speak = handlers.get('notification:speak')!;
+					const response = await speak(
+						{},
+						'Task finished',
+						`cat | sh -c 'echo $$ > "$1"; exec sleep 30' sh '${pidFile}'`
+					);
+					expect(response.success).toBe(true);
+					expect(
+						await waitFor(
+							() => fs.existsSync(pidFile) && fs.readFileSync(pidFile, 'utf8').trim() !== '',
+							3000
+						)
+					).toBe(true);
+					pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+
+					const stop = handlers.get('notification:stopSpeak')!;
+					expect(await stop({}, response.notificationId)).toEqual({ success: true });
+
+					await waitFor(() => !isRunning(pid!), 4000);
+					expect(isRunning(pid)).toBe(false);
+				} finally {
+					if (pid !== undefined && isRunning(pid)) process.kill(pid, 'SIGKILL');
+					// Let the queue see the command finish before the next test resets it.
+					await closed;
+					fs.rmSync(dir, { recursive: true, force: true });
+				}
+			}
+		);
 	});
 
 	describe('notification state utilities', () => {

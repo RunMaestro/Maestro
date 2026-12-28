@@ -14,17 +14,61 @@
  * sits: `"${NAME}"` unquoted, `${NAME}` inside double quotes or a heredoc,
  * `'"${NAME}"'` inside single quotes. A shell never parses the result of an
  * expansion as syntax. The quote tracker below therefore decides only how tidy
- * the value arrives: where it misreads a command (inside `$(...)`, say), the
- * worst outcome is word splitting, never a command run.
+ * the value arrives: where it misreads a command (inside backticks or `${...}`,
+ * say), the worst outcome is word splitting, never a command run.
  *
  * POSIX shells only (`sh -c`, `bash -c`, an SSH remote). cmd.exe expands
  * `%NAME%` before it parses the line, so this does not protect a Windows shell.
  */
 
 import { substituteTemplateVariables, type TemplateContext } from './templateVariables';
+import { shellEscape } from './maestro-lib/launch/shell-escape';
 
 /** Every value's environment variable starts with this. */
 export const SHELL_TEMPLATE_ENV_PREFIX = 'MAESTRO_VAR_';
+
+/** Default max characters per `MAESTRO_VAR_*` shell template env value (32 KiB). */
+export const MAX_SHELL_TEMPLATE_ENV_CHARS = 32 * 1024;
+/** Hard upper bound when a caller explicitly configures a larger output limit (100,000 chars). */
+export const HARD_MAX_SHELL_TEMPLATE_ENV_CHARS = 100_000;
+
+export interface ShellTemplateOptions {
+	/**
+	 * Optional caller-configured character budget (e.g. from `source_output_max_chars`
+	 * or `max_output_chars`). Clamped to {@link HARD_MAX_SHELL_TEMPLATE_ENV_CHARS}
+	 * so configured limits above 32 KiB are honored without risking E2BIG/ARG_MAX.
+	 */
+	maxValueChars?: number;
+}
+
+export interface ShellTemplateTruncation {
+	name: string;
+	originalChars: number;
+	maxChars: number;
+}
+
+function resolveShellValueMaxChars(options?: ShellTemplateOptions): number {
+	const configured = options?.maxValueChars;
+	if (typeof configured === 'number' && Number.isFinite(configured) && configured >= 1) {
+		return Math.min(HARD_MAX_SHELL_TEMPLATE_ENV_CHARS, Math.max(1, Math.floor(configured)));
+	}
+	return MAX_SHELL_TEMPLATE_ENV_CHARS;
+}
+
+function sanitizeShellEnvValue(
+	value: string,
+	maxChars: number
+): { text: string; truncated: boolean; originalChars: number } {
+	const withoutNul = value.includes('\0') ? value.replace(/\0/g, '') : value;
+	if (withoutNul.length > maxChars) {
+		return {
+			text: withoutNul.slice(0, maxChars),
+			truncated: true,
+			originalChars: withoutNul.length,
+		};
+	}
+	return { text: withoutNul, truncated: false, originalChars: withoutNul.length };
+}
 
 /**
  * Variables whose value IS shell syntax, written by Maestro itself.
@@ -46,6 +90,8 @@ export interface ShellTemplateResult {
 	command: string;
 	/** The values, under the names `command` expands. Set them in the shell's environment. */
 	env: Record<string, string>;
+	/** Present only when one or more values exceeded the effective character budget and were clipped. */
+	truncated?: ShellTemplateTruncation[];
 }
 
 /**
@@ -60,11 +106,14 @@ export interface ShellTemplateResult {
  */
 export function substituteShellTemplateVariables(
 	template: string,
-	context: TemplateContext
+	context: TemplateContext,
+	options?: ShellTemplateOptions
 ): ShellTemplateResult {
+	const maxChars = resolveShellValueMaxChars(options);
 	const tracker = new ShellQuoteTracker(template);
 	const env: Record<string, string> = {};
 	const envNames = new Map<string, string>();
+	const truncated: ShellTemplateTruncation[] = [];
 
 	const envNameFor = (name: string): string => {
 		const known = envNames.get(name);
@@ -106,21 +155,157 @@ export function substituteShellTemplateVariables(
 			// unquoted and nothing inside quotes. Inside an unquoted heredoc, keep an
 			// explicit expansion so deleting the placeholder cannot turn a line like
 			// `{{VAR}}EOF` into the heredoc terminator `EOF`.
-			if (value === '' && where !== 'heredoc') return where === 'plain' ? `${lead}''` : lead;
+			const sanitized = sanitizeShellEnvValue(value, maxChars);
+			if (sanitized.truncated) {
+				truncated.push({ name, originalChars: sanitized.originalChars, maxChars });
+			}
+			const safeValue = sanitized.text;
+			if (safeValue === '' && where !== 'heredoc') return where === 'plain' ? `${lead}''` : lead;
 			const envName = envNameFor(name);
-			env[envName] = value;
-			const ref = `\${${envName}}`;
-			if (where === 'plain') return `${lead}"${ref}"`;
-			// Close the author's quote, expand inside double quotes, reopen it.
-			if (where === 'single') return `'"${ref}"'`;
-			if (where === 'ansi') return `${lead}'"${ref}"$'`;
-			// Inside double quotes or an unquoted heredoc body an expansion is
-			// already one literal piece of text.
-			return lead + ref;
+			env[envName] = safeValue;
+			return expansionFor(where, lead, `\${${envName}}`);
 		},
 	});
 
-	return { command, env };
+	return truncated.length > 0 ? { command, env, truncated } : { command, env };
+}
+
+/**
+ * Substitute template variables into a POSIX shell command using strict POSIX
+ * single-quoting (`'...'` with `'` escaped as `'\''`) so substituted values
+ * cannot inject shell syntax (`$()`, backticks, `;`, pipes, newlines).
+ *
+ * POSIX shells ONLY (`sh -c`, `bash -c`, SSH remote). NEVER use on Windows
+ * `cmd.exe`, where single quotes do not prevent `%VAR%`, `^`, `&`, or `|`.
+ *
+ * @throws {ShellTemplateError} when a placeholder sits in a heredoc body,
+ * heredoc delimiter, shell arithmetic expression (`$((...))` / `((...))`), or
+ * an unsupported nested command substitution inside double quotes.
+ */
+export function substitutePosixQuotedShellTemplateVariables(
+	template: string,
+	context: TemplateContext,
+	options?: ShellTemplateOptions
+): string {
+	const maxChars = resolveShellValueMaxChars(options);
+	const tracker = new ShellQuoteTracker(template);
+
+	return substituteTemplateVariables(template, context, {
+		renderValue: (value, name, span) => {
+			tracker.advanceTo(span.start);
+			tracker.skipTo(span.end);
+			const placeholder = template.slice(span.start, span.end);
+			const { where, escaped } = tracker.placeholder(placeholder);
+
+			if (where === 'comment') return placeholder;
+			if (where === 'quoted-heredoc' || where === 'heredoc') {
+				throw new ShellTemplateError(
+					`${placeholder} is inside a heredoc, where POSIX single-quoting cannot safely protect the value. Use shell_arg_mode: env-only instead.`
+				);
+			}
+			if (where === 'arithmetic') {
+				throw new ShellTemplateError(
+					`${placeholder} is inside a shell arithmetic expression ($((...)) or ((...))), where values are evaluated as syntax rather than literal data.`
+				);
+			}
+			if (where === 'nested-command-substitution') {
+				throw new ShellTemplateError(
+					`${placeholder} is inside a command substitution nested in double quotes, where inline POSIX quoting cannot establish the shell context safely. Use shell_arg_mode: env-only or assign outside the command substitution.`
+				);
+			}
+			if (SHELL_SYNTAX_VARIABLES.has(name)) return value;
+			const safeValue = sanitizeShellEnvValue(value, maxChars).text;
+			const lead = escaped ? '\\' : '';
+			const quoted = shellEscape(safeValue);
+			if (where === 'plain') return `${lead}${quoted}`;
+			// Already inside an open single-quoted string: escape embedded single quotes
+			// without breaking out into unquoted syntax.
+			if (where === 'single') return safeValue.replace(/'/g, "'\\''");
+			// Close the open double quote, emit a strictly single-quoted literal, reopen.
+			if (where === 'double') return `${lead}"${quoted}"`;
+			// Close the open $'...' ANSI-C string, emit single-quoted literal, reopen $'.
+			return `${lead}'${quoted}$'`;
+		},
+	});
+}
+
+const RAW_CUE_SHELL_TEMPLATE_REGEX = /\{\{\s*(CUE_[A-Z0-9_]+)\s*\}\}/g;
+const SHELL_IDENT_CHAR = /[A-Za-z0-9_]/;
+
+/**
+ * Rewrite raw `{{CUE_*}}` template placeholders in a POSIX shell command to
+ * environment variable expansions (`"$CUE_VAR"`, `$CUE_VAR`, `'"$CUE_VAR"'`).
+ * Uses `ShellQuoteTracker` so unquoted heredocs emit bare `$CUE_VAR` and
+ * contexts the runtime refuses (quoted heredoc, heredoc delimiter, arithmetic)
+ * return `null`.
+ */
+export function rewriteShellCueVariablesToEnv(shell: string): string | null {
+	const tracker = new ShellQuoteTracker(shell);
+	const regex = new RegExp(RAW_CUE_SHELL_TEMPLATE_REGEX.source, 'g');
+	let out = '';
+	let lastIndex = 0;
+	let match: RegExpExecArray | null;
+
+	while ((match = regex.exec(shell)) !== null) {
+		const start = match.index;
+		const end = start + match[0].length;
+		const placeholder = match[0];
+		const varName = match[1];
+
+		tracker.advanceTo(start);
+		tracker.skipTo(end);
+
+		let where: Where;
+		let escaped: boolean;
+		try {
+			({ where, escaped } = tracker.placeholder(placeholder));
+		} catch (error) {
+			// The tracker refuses a placeholder the runtime cannot pass (a heredoc
+			// delimiter, say); anything else is a bug and should surface.
+			if (error instanceof ShellTemplateError) return null;
+			throw error;
+		}
+
+		if (where === 'quoted-heredoc' || where === 'arithmetic') {
+			return null;
+		}
+
+		out += shell.slice(lastIndex, start);
+		if (where === 'comment') {
+			out += placeholder;
+		} else {
+			const lead = escaped ? '\\' : '';
+			// Braces only where the next character would extend the name; the
+			// quoted forms close the name themselves.
+			const bareRef = SHELL_IDENT_CHAR.test(shell[end] ?? '') ? `\${${varName}}` : `$${varName}`;
+			out += expansionFor(where, lead, isQuotedForm(where) ? `$${varName}` : bareRef);
+		}
+
+		lastIndex = end;
+	}
+
+	out += shell.slice(lastIndex);
+	return out;
+}
+
+/** Whether `expansionFor` wraps the reference in its own double quotes. */
+function isQuotedForm(where: Where): boolean {
+	return where === 'plain' || where === 'single' || where === 'ansi';
+}
+
+/**
+ * The text a placeholder becomes, given where it sits and the parameter
+ * reference to expand. One rule for the runtime (`substituteShellTemplateVariables`)
+ * and the editor's fix (`rewriteShellCueVariablesToEnv`), so the two cannot drift.
+ */
+function expansionFor(where: Where, lead: string, ref: string): string {
+	if (where === 'plain') return `${lead}"${ref}"`;
+	// Close the author's quote, expand inside double quotes, reopen it.
+	if (where === 'single') return `'"${ref}"'`;
+	if (where === 'ansi') return `${lead}'"${ref}"$'`;
+	// Inside double quotes, nested command substitution, or an unquoted heredoc body
+	// an expansion is already one literal piece of text.
+	return lead + ref;
 }
 
 /** Where a placeholder sits in a shell command. */
@@ -132,7 +317,8 @@ type Where =
 	| 'comment'
 	| 'heredoc'
 	| 'quoted-heredoc'
-	| 'arithmetic';
+	| 'arithmetic'
+	| 'nested-command-substitution';
 
 interface Heredoc {
 	delimiter: string;
@@ -204,14 +390,17 @@ function closesWithDoubleParen(text: string, start: number): boolean {
 /**
  * Follows a shell command one character at a time, far enough to tell where a
  * placeholder sits: quotes (single, double, `$'...'`), backslashes, comments,
- * heredoc bodies, and arithmetic contexts (`$((...))` / `((...))`). It does
- * not follow `$(...)`, backticks or `${...}`.
+ * heredoc bodies, arithmetic contexts (`$((...))` / `((...))`), and the quotes
+ * inside a `$(...)` that sits within double quotes. It does not follow
+ * backticks or `${...}`.
  */
 class ShellQuoteTracker {
 	private mode:
 		| 'plain'
 		| 'single'
 		| 'double'
+		| 'double-cmdsubst'
+		| 'double-backtick'
 		| 'ansi'
 		| 'comment'
 		| 'heredoc'
@@ -226,6 +415,10 @@ class ShellQuoteTracker {
 	private pendingDollar = false;
 	/** An unescaped `$(` was just read (looking for `$((`). */
 	private pendingDollarParen = false;
+	/** Nesting depth and inner quote state for `$(...)` inside double quotes. */
+	private doubleCmdSubstParenDepth = 0;
+	private doubleCmdSubstQuote: "'" | '"' | null = null;
+	private doubleCmdSubstEscaped = false;
 	/** An unescaped `(` at a word boundary in plain mode was just read (looking for `((`). */
 	private pendingWordOpenParen = false;
 	/** Active nested `$((...))` / `((...))` frames. */
@@ -262,6 +455,7 @@ class ShellQuoteTracker {
 	 */
 	placeholder(placeholder: string): { where: Where; escaped: boolean } {
 		const escaped = this.escaped;
+		const wasPendingDollarParen = this.pendingDollarParen;
 		this.escaped = false;
 		this.pendingDollar = false;
 		this.pendingDollarParen = false;
@@ -275,6 +469,15 @@ class ShellQuoteTracker {
 			case 'arithmetic':
 				if (this.heredoc) this.lineHasPlaceholder = true;
 				return { where: 'arithmetic', escaped };
+			case 'double-cmdsubst':
+			case 'double-backtick':
+				return { where: 'nested-command-substitution', escaped };
+			case 'double':
+				if (wasPendingDollarParen) {
+					this.enterDoubleCmdSubst();
+					return { where: 'nested-command-substitution', escaped };
+				}
+				return { where: 'double', escaped };
 			case 'plain':
 				if (this.lessThans === 2) throw delimiterError(placeholder);
 				this.lessThans = 0;
@@ -305,6 +508,12 @@ class ShellQuoteTracker {
 			case 'double':
 				this.readDouble(ch);
 				return;
+			case 'double-cmdsubst':
+				this.readDoubleCmdSubst(ch);
+				return;
+			case 'double-backtick':
+				this.readDoubleBacktick(ch);
+				return;
 			case 'ansi':
 				if (this.escaped) this.escaped = false;
 				else if (ch === '\\') this.escaped = true;
@@ -317,6 +526,63 @@ class ShellQuoteTracker {
 		this.prev = ch;
 	}
 
+	private enterDoubleCmdSubst(): void {
+		this.mode = 'double-cmdsubst';
+		this.doubleCmdSubstParenDepth = 1;
+		this.doubleCmdSubstQuote = null;
+		this.doubleCmdSubstEscaped = false;
+	}
+
+	private readDoubleCmdSubst(ch: string): void {
+		if (this.doubleCmdSubstQuote === "'") {
+			if (ch === "'") this.doubleCmdSubstQuote = null;
+			this.prev = ch;
+			return;
+		}
+		if (this.doubleCmdSubstEscaped) {
+			this.doubleCmdSubstEscaped = false;
+			this.prev = 'a';
+			return;
+		}
+		if (ch === '\\') {
+			this.doubleCmdSubstEscaped = true;
+			this.prev = ch;
+			return;
+		}
+		if (this.doubleCmdSubstQuote === '"') {
+			if (ch === '"') this.doubleCmdSubstQuote = null;
+			this.prev = ch;
+			return;
+		}
+		if (ch === "'" || ch === '"') {
+			this.doubleCmdSubstQuote = ch;
+		} else if (ch === '(') {
+			this.doubleCmdSubstParenDepth++;
+		} else if (ch === ')') {
+			this.doubleCmdSubstParenDepth--;
+			if (this.doubleCmdSubstParenDepth <= 0) {
+				this.mode = 'double';
+				this.pendingDollar = false;
+				this.pendingDollarParen = false;
+			}
+		}
+		this.prev = ch;
+	}
+
+	private readDoubleBacktick(ch: string): void {
+		if (this.escaped) {
+			this.escaped = false;
+			this.prev = 'a';
+			return;
+		}
+		if (ch === '\\') {
+			this.escaped = true;
+		} else if (ch === '`') {
+			this.mode = 'double';
+		}
+		this.prev = ch;
+	}
+
 	private readDouble(ch: string): void {
 		if (this.escaped) {
 			this.escaped = false;
@@ -325,26 +591,38 @@ class ShellQuoteTracker {
 			this.prev = 'a';
 			return;
 		}
+		if (this.pendingDollarParen) {
+			this.pendingDollarParen = false;
+			if (ch === '(') {
+				this.enterArithmetic('double');
+				this.prev = ch;
+				return;
+			}
+			if (ch === ')') {
+				// Empty `$()` closes immediately while remaining in double quotes.
+				this.prev = ch;
+				return;
+			}
+			this.enterDoubleCmdSubst();
+			this.readDoubleCmdSubst(ch);
+			return;
+		}
 		if (ch === '\\') {
 			this.escaped = true;
 			this.pendingDollar = false;
-			this.pendingDollarParen = false;
 		} else if (ch === '"') {
 			this.mode = 'plain';
 			this.pendingDollar = false;
-			this.pendingDollarParen = false;
+		} else if (ch === '`') {
+			this.mode = 'double-backtick';
+			this.pendingDollar = false;
 		} else if (ch === '$') {
 			this.pendingDollar = true;
-			this.pendingDollarParen = false;
 		} else if (ch === '(' && this.pendingDollar) {
 			this.pendingDollar = false;
 			this.pendingDollarParen = true;
-		} else if (ch === '(' && this.pendingDollarParen) {
-			this.pendingDollarParen = false;
-			this.enterArithmetic('double');
 		} else {
 			this.pendingDollar = false;
-			this.pendingDollarParen = false;
 		}
 		this.prev = ch;
 	}

@@ -28,6 +28,7 @@ import {
 	historyOffsetForTimestamp,
 	sortEntriesByTimestamp,
 	paginateEntries,
+	summarizeHistoryTabs,
 } from '../../../shared/history';
 import { getHistoryManager } from '../../history-manager';
 import { getActingUser } from '../../web-server/auth/acting-user';
@@ -39,7 +40,7 @@ import {
 	readRemoteEntriesLocal,
 	hasLocalSharedHistory,
 } from '../../shared-history-manager';
-import { withIpcErrorLogging, CreateHandlerOptions } from '../../utils/ipcHandler';
+import { withIpcErrorLogging, createHandlerOpts } from '../../utils/ipcHandler';
 import type { SafeSendFn } from '../../utils/safe-send';
 import { captureException } from '../../utils/sentry';
 import {
@@ -256,10 +257,7 @@ function readCueGraphBuckets(
 }
 
 // Helper to create handler options with consistent context
-const handlerOpts = (operation: string): Pick<CreateHandlerOptions, 'context' | 'operation'> => ({
-	context: LOG_CONTEXT,
-	operation,
-});
+const handlerOpts = createHandlerOpts(LOG_CONTEXT);
 
 /**
  * Register all History-related IPC handlers.
@@ -269,7 +267,7 @@ const handlerOpts = (operation: string): Pick<CreateHandlerOptions, 'context' | 
  * - Add new history entry
  * - Clear history (all, by project, or by session)
  * - Delete individual history entry
- * - Update history entry (e.g., setting validated flag)
+ * - Update history entry (e.g., filling in a consult's full response)
  * - Get history file path (for AI context integration)
  * - List sessions with history
  */
@@ -664,6 +662,16 @@ export function registerHistoryHandlers(deps: HistoryHandlerDependencies): void 
 		)
 	);
 
+	// Whether a project's `.maestro/history/` holds entries from other hosts.
+	// The renderer asks before it skips a History refresh: those rows raise no
+	// change event of their own.
+	ipcMain.handle(
+		'history:hasLocalShared',
+		withIpcErrorLogging(handlerOpts('hasLocalShared'), async (projectPath: string) =>
+			hasLocalSharedHistory(projectPath)
+		)
+	);
+
 	// Force reload history from disk (no-op for new format since we read fresh each time)
 	// Kept for API compatibility
 	ipcMain.handle(
@@ -812,7 +820,7 @@ export function registerHistoryHandlers(deps: HistoryHandlerDependencies): void 
 		})
 	);
 
-	// Update a history entry (for setting validated flag, etc.)
+	// Update a history entry (e.g. to fill in a consult's full response)
 	// If sessionId is provided, search only that session; otherwise search all sessions
 	ipcMain.handle(
 		'history:update',
@@ -875,6 +883,17 @@ export function registerHistoryHandlers(deps: HistoryHandlerDependencies): void 
 		'history:getFilePath',
 		withIpcErrorLogging(handlerOpts('getFilePath'), async (sessionId: string) => {
 			return historyManager.getHistoryFilePath(sessionId);
+		})
+	);
+
+	// Every named conversation one agent's History remembers, for Search's tab
+	// hits. Folded here so the renderer gets a few rows per tab instead of every
+	// entry (and every fullResponse) of the agent's History.
+	ipcMain.handle(
+		'history:listTabNames',
+		withIpcErrorLogging(handlerOpts('listTabNames'), async (sessionId: string) => {
+			if (typeof sessionId !== 'string' || !sessionId) return [];
+			return summarizeHistoryTabs(await historyManager.getEntries(sessionId));
 		})
 	);
 

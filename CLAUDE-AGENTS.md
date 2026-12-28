@@ -138,7 +138,7 @@ moderator dropdown does not filter on it, and offers any installed provider.
 - **JSON Output:** `--format json --thinking` (`--thinking` is what makes `run` emit `reasoning` events; it rides `jsonOutputArgs` so read-only runs keep it)
 - **Batch Mode:** `run` subcommand
 - **Resume:** `--session <session-id>`
-- **Read-only:** `--agent plan` (CLI-enforced)
+- **Read-only:** `--agent plan` (CLI-enforced), plus deny rules for that agent's shell, edits and subagents in `OPENCODE_CONFIG_CONTENT`
 - **YOLO Mode:** No flag; `OPENCODE_CONFIG_CONTENT` env var (`"permission":{"*":"allow",...}`, question tool disabled) is set on every spawn, read-only included, so batch mode never blocks on a stdin prompt
 - **Session Storage:** SQLite `opencode.db` (v1.2+) with a fallback to the older `storage/` JSON folder, under `$XDG_DATA_HOME/opencode`, `~/.local/share/opencode`, or `%APPDATA%\opencode`
 - **Server transport:** opt-in `opencode serve` SDK path (`OpencodeServerSpawner`) behind the `encoreFeatures.opencodeServer` Encore gate, off by default, local + interactive + text prompts only; everything else stays on the CLI path
@@ -181,7 +181,7 @@ Beta, tier-1 qualification pending: no Grok binary is qualified (`GROK_CAPABILIT
 - **JSON Output:** `-o stream-json`
 - **Batch Mode:** `exec` subcommand with `--skip-permissions-unsafe`
 - **Resume:** `-s <session-id>` (requires a prompt)
-- **Read-only:** Default for `exec`, no flag needed (CLI-enforced)
+- **Read-only:** `--disabled-tools=Execute` on top of the `exec` default (CLI-enforced)
 - **YOLO Mode:** `--skip-permissions-unsafe` (same as batch mode)
 - **Session Storage:** `~/.factory/sessions/<encoded-project-path>/<uuid>.jsonl` (plus `<uuid>.settings.json` metadata)
 
@@ -193,6 +193,7 @@ Beta, tier-1 qualification pending: no Grok binary is qualified (`GROK_CAPABILIT
 - **Resume:** `--conversation <id>` (emitted as `conversation_id` on every event)
 - **Read-only:** CLI-enforced through a session-only `--settings` permission deny list (`ANTIGRAVITY_READ_ONLY_SETTINGS`): shell, file writes and MCP are refused in every permission mode, reads still answer. `noToolsArgs` adds `read_file`/`read_url` for tab naming. `--sandbox` restricts terminal commands only and is not a write fence (verified agy 1.5.16)
 - **Stdin prompt:** `--input-format stream-json` with one `{"event":"user",...}` line (`stdinPromptEncoder`); there is no raw-stdin form
+- **Slash commands:** skills only, discovered by `agy -p /skills --output-format json` (`antigravity-skills.ts`, local or SSH) and expanded to `/<skill> $ARGUMENTS` plus the SKILL.md path (verified agy 1.5.24)
 - **Extra directories:** `--add-dir <path>`, repeatable
 - **YOLO Mode:** `--dangerously-skip-permissions`
 - **History:** `AntigravitySessionStorage` reads `~/.gemini/antigravity-cli/conversation_summaries.db` and `conversations/<id>.db` (SQLite, protobuf steps; local only). The same stores feed lifetime stats (`getGlobalStats`) and Pianola memory history (`historical-inventory.ts`)
@@ -207,7 +208,7 @@ Beta, tier-1 qualification pending: no Grok binary is qualified (`GROK_CAPABILIT
 - **JSON Output:** `--output-format stream-json`
 - **Batch Mode:** `-y` (no subcommand)
 - **Resume:** `--resume <session-id>`
-- **Read-only:** `--approval-mode plan` (`readOnlyCliEnforced: true` in definitions)
+- **Read-only:** `--approval-mode plan` plus `--exclude-tools=` for the file-writing tools (`readOnlyCliEnforced: true` in definitions)
 - **YOLO Mode:** `-y`
 - **Working Directory:** `--include-directories <dir>`
 - **Login:** bare `qwen`, then `/auth` (the binary in `AGENT_LOGIN_COMMANDS` must equal the definition's `binaryName`; `definitions.test.ts` enforces that and the read-only parity for every agent)

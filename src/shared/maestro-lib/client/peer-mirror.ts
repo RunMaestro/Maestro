@@ -66,6 +66,14 @@ export interface MirroredPeer {
 	 * the run goes on on the host, and the host replays every live run when the connection resumes.
 	 */
 	autoRuns: Record<string, AutoRunBroadcastState>;
+	/**
+	 * Agents whose `autoRuns` entry predates the last time the link went down. A run that ended in
+	 * the outage sends no end frame, and a reconnect replays only live runs (both hosts send every
+	 * live run's frame on attach, before any request's reply). A frame since the outage confirms the
+	 * run; the first whole agent list after it drops every run still unconfirmed
+	 * (`replacePeerAgents()`).
+	 */
+	unconfirmedAutoRuns?: string[];
 	/** Tabs whose transcript must be read again on next open, by `liveTurnKey(agentId, tabId)`. */
 	staleTabs: Record<string, true>;
 	/** When the agent list was last replaced whole, epoch ms. */
@@ -82,6 +90,19 @@ export interface MirroredPeer {
 	 * no end stamp means (`turnFateAfter()`). Kept through a disconnect.
 	 */
 	hostKind?: HostKind;
+	/**
+	 * The host has the `agent-run-settings` capability, so its record's word on those settings (set
+	 * or missing) counts (`planLiftedSettingsSync()`). Absent until it says so on this attach.
+	 */
+	takesRunSettings?: true;
+	/** High-level transport family (`ssh` or `paired`). */
+	transport?: 'ssh' | 'paired';
+	/** Specific transport mechanism used to reach this peer. */
+	transportKind?: 'ssh' | 'tailscale' | 'lan' | 'cloudflare';
+	/** Paired host's stable Maestro instance ID. */
+	instanceId?: string;
+	/** True for ephemeral transports such as Cloudflare quick tunnels. */
+	temporary?: boolean;
 }
 
 /**
@@ -107,6 +128,16 @@ export interface MirrorPeerSummary {
 	reportedSinceLink?: boolean;
 	/** `MirroredPeer.hostKind`. */
 	hostKind?: HostKind;
+	/** `MirroredPeer.takesRunSettings`. */
+	takesRunSettings?: true;
+	/** `MirroredPeer.transport`. */
+	transport?: 'ssh' | 'paired';
+	/** `MirroredPeer.transportKind`. */
+	transportKind?: 'ssh' | 'tailscale' | 'lan' | 'cloudflare';
+	/** `MirroredPeer.instanceId`. */
+	instanceId?: string;
+	/** `MirroredPeer.temporary`. */
+	temporary?: boolean;
 }
 
 /** A change a window applies to its own copy of a peer. */
@@ -115,6 +146,8 @@ export type MirrorEvent =
 	| { type: 'peer.state'; peer: MirrorPeerSummary }
 	/** The whole agent list, after a snapshot or a reload. */
 	| { type: 'peer.agents'; agents: AgentRecord[]; groups: GroupRecord[]; lastSyncAt?: number }
+	/** The host's groups changed independently of the agent roster. */
+	| { type: 'peer.groups'; groups: GroupRecord[] }
 	/** Added or changed. */
 	| { type: 'agent.updated'; agent: AgentRecord }
 	| { type: 'agent.removed'; agentId: string }
@@ -151,6 +184,10 @@ export type MirrorEvent =
 export interface MirrorPush {
 	peerId: string;
 	event: MirrorEvent;
+	/** Monotonic event revision within the current PeerMirrorService generation. */
+	revision?: number;
+	/** Unique generation number for the PeerMirrorService instance that emitted this push. */
+	generation?: number;
 }
 
 /** The result of a rule: the next peer, and what to push. */
@@ -163,6 +200,13 @@ export interface MirrorContext extends LiveTurnContext {
 	now(): number;
 }
 
+export interface MirroredRemoteAddress {
+	remoteId: string;
+}
+
+/** A peer label for interactive lookups, or the exact remote ID bound to a station pointer. */
+export type MirroredPeerAddress = string | MirroredRemoteAddress;
+
 /** How a mirrored agent is keyed and addressed: `peerId:agentId`. */
 export function mirrorKey(peerId: string, agentId: string): string {
 	return peerAgentRef(peerId, agentId);
@@ -173,6 +217,10 @@ export function createMirroredPeer(input: {
 	peerId: string;
 	remoteId: string;
 	name: string;
+	transport?: 'ssh' | 'paired';
+	transportKind?: 'ssh' | 'tailscale' | 'lan' | 'cloudflare';
+	instanceId?: string;
+	temporary?: boolean;
 }): MirroredPeer {
 	return {
 		...input,
@@ -197,6 +245,11 @@ export function summarizePeer(peer: MirroredPeer): MirrorPeerSummary {
 		...(peer.lastSyncAt !== undefined ? { lastSyncAt: peer.lastSyncAt } : {}),
 		...(peer.reportedSinceLink ? { reportedSinceLink: true } : {}),
 		...(peer.hostKind ? { hostKind: peer.hostKind } : {}),
+		...(peer.takesRunSettings ? { takesRunSettings: true } : {}),
+		...(peer.transport ? { transport: peer.transport } : {}),
+		...(peer.transportKind ? { transportKind: peer.transportKind } : {}),
+		...(peer.instanceId ? { instanceId: peer.instanceId } : {}),
+		...(peer.temporary !== undefined ? { temporary: peer.temporary } : {}),
 	};
 }
 
@@ -239,6 +292,15 @@ function stateStep(peer: MirroredPeer): MirrorStep {
 	return { peer, push: [{ type: 'peer.state', peer: summarizePeer(peer) }] };
 }
 
+/** Record whether the attached host takes the run settings (`MirroredPeer.takesRunSettings`). */
+export function setPeerTakesRunSettings(peer: MirroredPeer, takes: boolean): MirrorStep {
+	if ((peer.takesRunSettings === true) === takes) return { peer, push: [] };
+	const next = { ...peer };
+	if (takes) next.takesRunSettings = true;
+	else delete next.takesRunSettings;
+	return stateStep(next);
+}
+
 /**
  * Set the connection. A change that changes nothing pushes nothing. Any state but connected means
  * the link is down: the host's next whole list is the first report since (`reportedSinceLink`).
@@ -248,15 +310,26 @@ export function setPeerConnection(
 	connection: PeerMirrorConnection,
 	error?: string
 ): MirrorStep {
-	const forgetsReport = connection !== 'connected' && peer.reportedSinceLink === true;
-	if (peer.connection === connection && peer.error === error && !forgetsReport) {
+	const linkDown = connection !== 'connected';
+	const forgetsReport = linkDown && peer.reportedSinceLink === true;
+	const unconfirmed = linkDown ? runsToReconfirm(peer) : undefined;
+	if (peer.connection === connection && peer.error === error && !forgetsReport && !unconfirmed) {
 		return { peer, push: [] };
 	}
 	const next: MirroredPeer = { ...peer, connection };
 	if (error) next.error = error;
 	else delete next.error;
 	if (forgetsReport) delete next.reportedSinceLink;
+	if (unconfirmed) next.unconfirmedAutoRuns = unconfirmed;
 	return stateStep(next);
+}
+
+/** Every held run's agent, when the link going down adds one to `unconfirmedAutoRuns`; else undefined. */
+function runsToReconfirm(peer: MirroredPeer): string[] | undefined {
+	const held = new Set(peer.unconfirmedAutoRuns);
+	const before = held.size;
+	for (const agentId of Object.keys(peer.autoRuns)) held.add(agentId);
+	return held.size > before ? [...held] : undefined;
 }
 
 function tabKeysOf(agents: readonly AgentRecord[]): Set<string> {
@@ -413,15 +486,27 @@ export function setAgentAutoRun(
 	state: AutoRunBroadcastState | null
 ): MirrorStep {
 	if (!peer.agents.some((agent) => agent.id === agentId)) return { peer, push: [] };
+	// Any frame from the host since the outage is its word on the run (`unconfirmedAutoRuns`).
+	const confirmed = peer.unconfirmedAutoRuns?.includes(agentId)
+		? withoutUnconfirmedRun(peer, agentId)
+		: peer;
 	const running = state?.isRunning ? state : null;
-	if (!running && !peer.autoRuns[agentId]) return { peer, push: [] };
-	const autoRuns = { ...peer.autoRuns };
+	if (!running && !confirmed.autoRuns[agentId]) return { peer: confirmed, push: [] };
+	const autoRuns = { ...confirmed.autoRuns };
 	if (running) autoRuns[agentId] = running;
 	else delete autoRuns[agentId];
 	return {
-		peer: { ...peer, autoRuns },
+		peer: { ...confirmed, autoRuns },
 		push: [{ type: 'agent.autorun', agentId, state: running }],
 	};
+}
+
+function withoutUnconfirmedRun(peer: MirroredPeer, agentId: string): MirroredPeer {
+	const rest = (peer.unconfirmedAutoRuns ?? []).filter((id) => id !== agentId);
+	const next = { ...peer };
+	if (rest.length > 0) next.unconfirmedAutoRuns = rest;
+	else delete next.unconfirmedAutoRuns;
+	return next;
 }
 
 /** Mark every tab stale (a connection that did not resume, a wake). */
@@ -448,6 +533,11 @@ export function replacePeerAgents(
 	now: number
 ): MirrorStep {
 	const keys = tabKeysOf(agents);
+	const autoRuns = pruneByAgent(peer.autoRuns, agents);
+	// The runs stay held: the client emits a snapshot before the frames it held during the attach,
+	// so the host's replay of a live run can still be on its way. `endUnconfirmedAutoRuns` ends the
+	// rest once those frames are in.
+	const unconfirmed = (peer.unconfirmedAutoRuns ?? []).filter((agentId) => autoRuns[agentId]);
 	const next: MirroredPeer = {
 		...peer,
 		agents,
@@ -456,18 +546,40 @@ export function replacePeerAgents(
 		queues: pruneByAgent(peer.queues, agents),
 		...(peer.queueExits ? { queueExits: pruneByAgent(peer.queueExits, agents) } : {}),
 		...(peer.queueReads ? { queueReads: pruneByAgent(peer.queueReads, agents) } : {}),
-		autoRuns: pruneByAgent(peer.autoRuns, agents),
+		autoRuns,
 		staleTabs: pruneByTabs(peer.staleTabs, keys),
 		lastSyncAt: now,
 		// Only a live link lists the agents: this is the host's report as it is now.
 		reportedSinceLink: true,
 	};
+	if (unconfirmed.length > 0) next.unconfirmedAutoRuns = unconfirmed;
+	else delete next.unconfirmedAutoRuns;
 	return {
 		peer: next,
 		push: [
 			{ type: 'peer.agents', agents, groups, lastSyncAt: now },
 			{ type: 'peer.state', peer: summarizePeer(next) },
 		],
+	};
+}
+
+/**
+ * End every run the host did not replay since the outage: it ended there, and no end frame will
+ * come. Call it only once the link is back and every frame the host sent on attach is applied
+ * (after the snapshot's held frames, or after a reload's reads). A link that is down again keeps
+ * the runs held.
+ */
+export function endUnconfirmedAutoRuns(peer: MirroredPeer): MirrorStep {
+	const held = peer.unconfirmedAutoRuns;
+	if (!held || peer.connection !== 'connected') return { peer, push: [] };
+	const autoRuns = { ...peer.autoRuns };
+	const ended = held.filter((agentId) => autoRuns[agentId]);
+	for (const agentId of ended) delete autoRuns[agentId];
+	const next: MirroredPeer = { ...peer, autoRuns };
+	delete next.unconfirmedAutoRuns;
+	return {
+		peer: next,
+		push: ended.map((agentId) => ({ type: 'agent.autorun' as const, agentId, state: null })),
 	};
 }
 
@@ -575,19 +687,28 @@ export function applyPeerEvent(
 	switch (event.type) {
 		case 'host.connected': {
 			const kind = event.host?.kind;
+			// A host that could not resume may be another build: what it takes is asked again, and its
+			// records are not read for it before it answers.
+			const known: MirrorStep = event.resumed
+				? { peer, push: [] }
+				: setPeerTakesRunSettings(peer, false);
 			const connected =
 				kind && kind !== peer.hostKind
-					? stateStep({ ...setPeerConnection(peer, 'connected').peer, hostKind: kind })
-					: setPeerConnection(peer, 'connected');
+					? stateStep({ ...setPeerConnection(known.peer, 'connected').peer, hostKind: kind })
+					: setPeerConnection(known.peer, 'connected');
 			if (event.resumed) return connected;
 			// Nothing was replayed: every transcript a window holds may be behind.
 			const stale = markAllTabsStale(connected.peer);
-			return { peer: stale.peer, push: [...connected.push, ...stale.push] };
+			return { peer: stale.peer, push: [...known.push, ...connected.push, ...stale.push] };
 		}
 		case 'host.reconnecting':
 			return setPeerConnection(peer, 'reconnecting', peer.error);
 		case 'host.lost':
-			return setPeerConnection(peer, 'lost', event.reason);
+			return setPeerConnection(
+				peer,
+				event.code === 'pairing-revoked' ? 'pairing-revoked' : 'lost',
+				event.reason
+			);
 		case 'snapshot':
 			return replacePeerAgents(peer, event.agents, event.groups, ctx.now());
 		case 'agent.added':
@@ -596,7 +717,10 @@ export function applyPeerEvent(
 		case 'agent.removed':
 			return removeAgent(peer, event.agentId);
 		case 'groups.changed':
-			return { peer: { ...peer, groups: event.groups }, push: [] };
+			return {
+				peer: { ...peer, groups: event.groups },
+				push: [{ type: 'peer.groups', groups: event.groups }],
+			};
 		case 'turn':
 			return applyTurn(peer, event.agentId, event.tabId, event.event, ctx);
 		case 'queue.changed':

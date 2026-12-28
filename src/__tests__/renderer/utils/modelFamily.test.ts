@@ -9,7 +9,11 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { getModelFamily, groupModelsByFamily } from '../../../renderer/utils/modelFamily';
+import {
+	formatModelDisplayName,
+	getModelFamily,
+	groupModelsByFamily,
+} from '../../../renderer/utils/modelFamily';
 
 describe('getModelFamily', () => {
 	it('maps vendor prefixes to family labels', () => {
@@ -70,5 +74,21 @@ describe('groupModelsByFamily', () => {
 	it('preserves the incoming order inside each group', () => {
 		const groups = groupModelsByFamily(['claude-b', 'gpt-5', 'claude-a']);
 		expect(groups.find((g) => g.family === 'Claude')?.models).toEqual(['claude-b', 'claude-a']);
+	});
+});
+
+describe('formatModelDisplayName', () => {
+	it.each([
+		['claude-opus-4-5-20251101', 'Opus 4.5'],
+		['claude-sonnet-4-5', 'Sonnet 4.5'],
+		['claude-haiku-4.5', 'Haiku 4.5'],
+		['claude-opus-4-20250514', 'Opus 4'],
+		['claude-opus-4', 'Opus 4'],
+		['gpt-5.1-codex', 'gpt-5.1-codex'],
+		['my-private-model', 'my-private-model'],
+		['claude-opus-4-5-preview', 'claude-opus-4-5-preview'],
+		['', ''],
+	])('formats %s as %s', (id, expected) => {
+		expect(formatModelDisplayName(id)).toBe(expected);
 	});
 });

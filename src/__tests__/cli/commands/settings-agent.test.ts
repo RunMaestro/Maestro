@@ -11,14 +11,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { SessionInfo } from '../../../shared/types';
 
-vi.mock('../../../cli/services/storage', () => ({
-	readAgentConfigs: vi.fn(),
-	readAgentConfig: vi.fn(),
-	readAgentConfigValue: vi.fn(),
-	writeAgentConfigValue: vi.fn(),
-	deleteAgentConfigValue: vi.fn(),
-	getSessionById: vi.fn(),
-}));
+vi.mock('../../../cli/services/storage', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliStorage({
+		readAgentConfigs: vi.fn(),
+		readAgentConfig: vi.fn(),
+	})
+);
 
 vi.mock('../../../cli/services/maestro-client', () => ({
 	withMaestroClient: vi.fn(),

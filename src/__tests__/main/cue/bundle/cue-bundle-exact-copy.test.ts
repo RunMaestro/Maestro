@@ -227,13 +227,29 @@ describe('exact copy export', () => {
 });
 
 describe('exact copy import', () => {
-	it('gives back the same agent after it was deleted, in the group asked for', async () => {
+	it('ignores local.json by default (useLocal defaults to false)', async () => {
+		seed();
+		const zip = await exportLead({ includeLocal: true });
+		writeSessions([]);
+
+		await expect(importCueBundle(importOptions(zip))).rejects.toMatchObject({
+			code: 'WORKSPACE_UNMAPPED',
+		});
+
+		const plan = await planCueBundleImport(importOptions(zip, { workspaces: { web: webRoot } }));
+		expect(plan.local?.applied).toBe(false);
+		expect(plan.local?.agents).toEqual([]);
+	});
+
+	it('gives back the same agent after it was deleted, in the group asked for, when useLocal is true', async () => {
 		seed();
 		const zip = await exportLead({ includeLocal: true });
 		writeSessions([]);
 		fs.rmSync(path.join(outsideDocs, 'runbook.md'));
 
-		const result = await importCueBundle(importOptions(zip, { groupId: 'group-1' }));
+		const result = await importCueBundle(
+			importOptions(zip, { groupId: 'group-1', useLocal: true, startPaused: false })
+		);
 
 		expect(result.plan.local).toEqual({
 			applied: true,
@@ -263,11 +279,11 @@ describe('exact copy import', () => {
 		expect(fs.existsSync(path.join(dataDir, 'autorun'))).toBe(false);
 	});
 
-	it('reports a secret the copy carries as set', async () => {
+	it('reports a secret the copy carries as set when useLocal is true', async () => {
 		seed();
 		const zip = await exportLead({ includeLocal: true });
 		writeSessions([]);
-		const plan = await planCueBundleImport(importOptions(zip));
+		const plan = await planCueBundleImport(importOptions(zip, { useLocal: true }));
 		expect(plan.secrets.find((s) => s.name === 'API_TOKEN')).toMatchObject({
 			set: true,
 			source: 'bundle',
@@ -284,7 +300,7 @@ describe('exact copy import', () => {
 		});
 
 		const result = await importCueBundle(
-			importOptions(zip, { useLocal: false, workspaces: { web: webRoot } })
+			importOptions(zip, { useLocal: false, workspaces: { web: webRoot }, startPaused: false })
 		);
 		expect(result.plan.local?.applied).toBe(false);
 		const agent = storedAgent();
@@ -302,7 +318,9 @@ describe('exact copy import', () => {
 		const elsewhere = path.join(tmp, 'elsewhere', 'web');
 		fs.mkdirSync(elsewhere, { recursive: true });
 
-		const plan = await planCueBundleImport(importOptions(zip, { workspaces: { web: elsewhere } }));
+		const plan = await planCueBundleImport(
+			importOptions(zip, { workspaces: { web: elsewhere }, useLocal: true })
+		);
 		expect(plan.local?.workspaces).toEqual({});
 		expect(plan.agents[0].cwd).toBe(elsewhere);
 	});
@@ -313,7 +331,9 @@ describe('exact copy import', () => {
 		writeSessions([]);
 		fs.rmSync(webRoot, { recursive: true });
 
-		const error = await importCueBundle(importOptions(zip)).catch((e: unknown) => e);
+		const error = await importCueBundle(importOptions(zip, { useLocal: true })).catch(
+			(e: unknown) => e
+		);
 		expect(error).toBeInstanceOf(CueBundleImportError);
 		expect((error as CueBundleImportError).code).toBe('WORKSPACE_UNMAPPED');
 	});
@@ -333,7 +353,9 @@ describe('exact copy import', () => {
 			},
 		});
 		fs.mkdirSync(webRoot, { recursive: true });
-		const plan = await planCueBundleImport(importOptions(zip, { workspaces: { proj: webRoot } }));
+		const plan = await planCueBundleImport(
+			importOptions(zip, { workspaces: { proj: webRoot }, useLocal: true })
+		);
 		expect(plan.warnings).toContain(
 			'Agent "Alpha": the exact copy\'s customPath is not valid; left out.'
 		);

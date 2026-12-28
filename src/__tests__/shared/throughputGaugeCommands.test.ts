@@ -12,6 +12,7 @@ import { DEFAULT_THROUGHPUT_GAUGE_SETTINGS } from '../../shared/throughputGauge'
 const STATUS: ThroughputGaugeStatus = {
 	enabled: true,
 	visible: true,
+	placement: 'floating',
 	settings: { ...DEFAULT_THROUGHPUT_GAUGE_SETTINGS },
 	rates: { in: 10, out: 20, combined: 30 },
 	peak: { in: 40, out: 50, combined: 90 },
@@ -30,7 +31,7 @@ describe('isThroughputGaugeAction', () => {
 
 describe('parseThroughputGaugeCommandRequest', () => {
 	it('accepts the bare verbs and drops any stray patch', () => {
-		for (const action of ['show', 'hide', 'toggle', 'status', 'reset-peak'] as const) {
+		for (const action of ['show', 'hide', 'dock', 'toggle', 'status', 'reset-peak'] as const) {
 			expect(parseThroughputGaugeCommandRequest({ action, patch: { style: 'lcd' } })).toEqual({
 				ok: true,
 				request: { action },
@@ -41,7 +42,7 @@ describe('parseThroughputGaugeCommandRequest', () => {
 	it('rejects an unknown or missing action', () => {
 		const bad = parseThroughputGaugeCommandRequest({ action: 'explode' });
 		expect(bad.ok).toBe(false);
-		if (!bad.ok) expect(bad.error).toContain('show, hide, toggle, status, set, reset-peak');
+		if (!bad.ok) expect(bad.error).toContain('show, hide, dock, toggle, status, set, reset-peak');
 		expect(parseThroughputGaugeCommandRequest({}).ok).toBe(false);
 	});
 
@@ -101,6 +102,21 @@ describe('normalizeThroughputGaugeCommandResult', () => {
 			success: false,
 			error: 'Throughput Gauge response carried no status',
 		});
+	});
+
+	it('derives the placement from visible when an older build sends none', () => {
+		const { placement: _omitted, ...olderBuild } = STATUS;
+		const read = (visible: boolean) =>
+			normalizeThroughputGaugeCommandResult({ success: true, status: { ...olderBuild, visible } })
+				.status?.placement;
+		expect(read(true)).toBe('floating');
+		expect(read(false)).toBe('hidden');
+		expect(
+			normalizeThroughputGaugeCommandResult({
+				success: true,
+				status: { ...STATUS, visible: false, placement: 'docked' },
+			}).status?.placement
+		).toBe('docked');
 	});
 
 	it('turns a missing or damaged window rectangle into null', () => {

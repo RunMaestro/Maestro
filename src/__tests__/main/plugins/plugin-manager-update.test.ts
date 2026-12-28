@@ -24,11 +24,7 @@ vi.mock('fs', async () => {
 	return { ...actual, renameSync: vi.fn(actual.renameSync) };
 });
 
-vi.mock('electron', () => ({
-	// Never actually called (MAESTRO_USER_DATA wins in dataDir()), but present so
-	// the named `app` import resolves cleanly under the test runner.
-	app: { getPath: () => os.tmpdir() },
-}));
+vi.mock('electron', async () => (await import('../../helpers/mockElectron')).createMockElectron());
 
 import { packPluginArchive } from '../../../shared/plugins/plugin-archive';
 import { PluginManager } from '../../../main/plugins/plugin-manager';
@@ -40,6 +36,7 @@ import {
 import { PLUGIN_STATE_FILENAME } from '../../../shared/plugins/storage';
 import { PluginKvStore } from '../../../main/plugins/plugin-kv-store';
 import { makeSigningKeys, signPluginDir } from './plugin-signing-helper';
+import { canCreateFileSymlink } from '../../helpers/symlink';
 
 const PLUGIN_ID = 'demo-plugin';
 
@@ -277,9 +274,10 @@ describe('PluginManager.update', () => {
 		expect(result.records.find((r) => r.id === PLUGIN_ID)?.manifest?.version).toBe('1.0.1');
 	});
 
-	it.each(['linked manifest', 'linked folder', 'other json', 'malformed manifest'])(
+	it.for(['linked manifest', 'linked folder', 'other json', 'malformed manifest'])(
 		'rejects an unsafe manifest selection while retaining installed bytes: %s',
-		async (kind) => {
+		async (kind, context) => {
+			context.skip(kind === 'linked manifest' && !canCreateFileSymlink, 'needs a file symlink');
 			const manager = makeManager();
 			const old = writeSource(path.join(workDir, 'old'), { version: '1.0.0' });
 			expect((await manager.install(old)).success).toBe(true);
@@ -290,7 +288,7 @@ describe('PluginManager.update', () => {
 				fs.symlinkSync('real.json', selected);
 			} else if (kind === 'linked folder') {
 				const alias = path.join(workDir, 'alias');
-				fs.symlinkSync(next, alias, 'dir');
+				fs.symlinkSync(next, alias, 'junction');
 				selected = path.join(alias, 'plugin.json');
 			} else if (kind === 'other json') {
 				selected = path.join(next, 'other.json');

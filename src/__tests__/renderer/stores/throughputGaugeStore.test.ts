@@ -1,5 +1,6 @@
 /**
- * Tests for throughputGaugeStore: the persisted open/closed latch, the peak
+ * Tests for throughputGaugeStore: the persisted placement (floating, docked,
+ * hidden) and its upgrade from the old open/closed latch, the peak
  * that only rises until reset, the bounded history of every metric, the
  * restart a new reading rule triggers, the idle short-circuit that keeps an
  * idle gauge at zero store writes, and the persisted per-layout card rects.
@@ -7,6 +8,9 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { installLocalStorageMock } from '../../helpers/mockLocalStorage';
 import {
+	selectThroughputGaugeDocked,
+	selectThroughputGaugeFloating,
+	THROUGHPUT_GAUGE_PLACEMENT_KEY,
 	THROUGHPUT_GAUGE_RECTS_KEY,
 	THROUGHPUT_GAUGE_VISIBLE_KEY,
 	THROUGHPUT_HISTORY_LENGTH,
@@ -26,7 +30,7 @@ describe('throughputGaugeStore', () => {
 	beforeEach(() => {
 		storage = installLocalStorageMock();
 		useThroughputGaugeStore.setState({
-			visible: true,
+			placement: 'floating',
 			rates: ZERO,
 			peak: ZERO,
 			history: EMPTY_HISTORY,
@@ -34,32 +38,65 @@ describe('throughputGaugeStore', () => {
 		});
 	});
 
-	describe('visible latch', () => {
-		it('hide, show and toggle flip visible and persist it', () => {
+	describe('placement', () => {
+		it('show, dock, hide and toggle move the gauge and persist where it is', () => {
 			const store = useThroughputGaugeStore.getState();
+			const placement = () => useThroughputGaugeStore.getState().placement;
+
+			store.dock();
+			expect(placement()).toBe('docked');
+			expect(storage.get(THROUGHPUT_GAUGE_PLACEMENT_KEY)).toBe('docked');
+
 			store.hide();
-			expect(useThroughputGaugeStore.getState().visible).toBe(false);
-			expect(storage.get(THROUGHPUT_GAUGE_VISIBLE_KEY)).toBe('false');
+			expect(placement()).toBe('hidden');
+			expect(storage.get(THROUGHPUT_GAUGE_PLACEMENT_KEY)).toBe('hidden');
 
 			store.show();
-			expect(useThroughputGaugeStore.getState().visible).toBe(true);
-			expect(storage.get(THROUGHPUT_GAUGE_VISIBLE_KEY)).toBe('true');
+			expect(placement()).toBe('floating');
+			expect(storage.get(THROUGHPUT_GAUGE_PLACEMENT_KEY)).toBe('floating');
 
 			store.toggle();
-			expect(useThroughputGaugeStore.getState().visible).toBe(false);
-			expect(storage.get(THROUGHPUT_GAUGE_VISIBLE_KEY)).toBe('false');
+			expect(placement()).toBe('hidden');
 		});
 
-		it('loads the persisted value at startup and defaults to visible', async () => {
-			storage.set(THROUGHPUT_GAUGE_VISIBLE_KEY, 'false');
+		it('toggle floats a docked gauge, the way the hotkey does', () => {
+			const store = useThroughputGaugeStore.getState();
+			store.dock();
+			store.toggle();
+			expect(useThroughputGaugeStore.getState().placement).toBe('floating');
+		});
+
+		it('the selectors tell floating from docked', () => {
+			useThroughputGaugeStore.getState().dock();
+			const state = useThroughputGaugeStore.getState();
+			expect(selectThroughputGaugeDocked(state)).toBe(true);
+			expect(selectThroughputGaugeFloating(state)).toBe(false);
+		});
+
+		it('loads the persisted placement at startup and defaults to floating', async () => {
+			storage.set(THROUGHPUT_GAUGE_PLACEMENT_KEY, 'docked');
 			vi.resetModules();
-			const hidden = await import('../../../renderer/stores/throughputGaugeStore');
-			expect(hidden.useThroughputGaugeStore.getState().visible).toBe(false);
+			const docked = await import('../../../renderer/stores/throughputGaugeStore');
+			expect(docked.useThroughputGaugeStore.getState().placement).toBe('docked');
 
 			storage.clear();
 			vi.resetModules();
 			const fresh = await import('../../../renderer/stores/throughputGaugeStore');
-			expect(fresh.useThroughputGaugeStore.getState().visible).toBe(true);
+			expect(fresh.useThroughputGaugeStore.getState().placement).toBe('floating');
+		});
+
+		it('an upgrade keeps a gauge the old open/closed latch had closed', async () => {
+			storage.set(THROUGHPUT_GAUGE_VISIBLE_KEY, 'false');
+			vi.resetModules();
+			const upgraded = await import('../../../renderer/stores/throughputGaugeStore');
+			expect(upgraded.useThroughputGaugeStore.getState().placement).toBe('hidden');
+		});
+
+		it('a damaged stored placement falls back to the old latch, then to floating', async () => {
+			storage.set(THROUGHPUT_GAUGE_PLACEMENT_KEY, 'sideways');
+			vi.resetModules();
+			const damaged = await import('../../../renderer/stores/throughputGaugeStore');
+			expect(damaged.useThroughputGaugeStore.getState().placement).toBe('floating');
 		});
 	});
 

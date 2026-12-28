@@ -52,7 +52,12 @@ import {
 	type TurnTerminal,
 } from '../streaming/turn-outcome';
 import { CodexAppServerEventTranslator, type CodexExecLine } from './event-translator';
-import { codexThreadPolicyMismatch, type CodexAppServerInvocation } from './invocation';
+import {
+	codexThreadPolicyMismatch,
+	codexThreadStartDaybreak,
+	codexTurnCyberAccessProgram,
+	type CodexAppServerInvocation,
+} from './invocation';
 import {
 	isCodexNotification,
 	isCodexResponse,
@@ -737,7 +742,7 @@ export function startCodexAppServerTurn(
 				threadMethod,
 				invocation.resumeId
 					? { ...threadParams, threadId: invocation.resumeId, excludeTurns: true }
-					: threadParams
+					: { ...threadParams, ...codexThreadStartDaybreak(invocation) }
 			);
 			if (cancelled || phase !== 'setup') return;
 			holdLines(translator.translateResponse(threadMethod, threadResult));
@@ -761,6 +766,7 @@ export function startCodexAppServerTurn(
 				input: [{ type: 'text', text: options.prompt }],
 				...(invocation.effort ? { effort: invocation.effort } : {}),
 				summary: invocation.summary ?? 'auto',
+				...codexTurnCyberAccessProgram(invocation),
 			});
 		} catch (error) {
 			if (error instanceof CodexRpcRequestError && phase === 'starting' && !cancelled) {

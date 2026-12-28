@@ -12,9 +12,7 @@ import * as path from 'path';
 import { spawn } from 'child_process';
 import { once } from 'events';
 
-vi.mock('electron', () => ({
-	app: { getPath: () => os.tmpdir() },
-}));
+vi.mock('electron', async () => (await import('../../helpers/mockElectron')).createMockElectron());
 
 import {
 	readRules,
@@ -238,7 +236,12 @@ describe('main decision contention', () => {
 			const lock = process.argv[1];
 			fs.writeFileSync(lock, process.pid + '.held', { flag: 'wx' });
 			process.stdout.write('ready');
-			process.stdin.once('data', () => { fs.unlinkSync(lock); process.exit(0); });
+			// Released as the store releases it: Windows can refuse a deleted name for a moment.
+			process.stdin.once('data', () => {
+				fs.renameSync(lock, lock + '.released');
+				fs.unlinkSync(lock + '.released');
+				process.exit(0);
+			});
 		`,
 					lock,
 				],

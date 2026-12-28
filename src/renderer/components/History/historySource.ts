@@ -4,7 +4,7 @@
  * the paging the same way for both; only this object differs.
  *
  * Both sources delete and validate an entry: a local agent's in the desktop's History, a mirrored
- * agent's on its host. The panel draws no delete or validate control for a source without a
+ * agent's on its host and in what this machine recorded before the move. The panel draws no delete or validate control for a source without a
  * handler.
  */
 
@@ -13,7 +13,14 @@ import type { PaginatedPage } from '../../hooks/history/useHistoryPagination';
 import type { PrecomputedGraphBucket } from './ActivityGraph';
 import { buildSharedHistoryContext } from '../../utils/sessionHelpers';
 import { usePeerMirrorStore } from '../../stores/peerMirrorStore';
-import { mirrorKey } from '../../../shared/maestro-lib/client/peer-mirror';
+import { useSessionStore } from '../../stores/sessionStore';
+import { hostedTargetOf, hostingEnabled } from '../../services/hostedTurns';
+import { openHostedHistoryConversation } from '../../services/quickChatRouter';
+import {
+	hostReportIsCurrent,
+	mirrorKey,
+	type MirroredPeerAddress,
+} from '../../../shared/maestro-lib/client/peer-mirror';
 
 /** What one page of the entry list is narrowed to. */
 export interface HistorySourceQuery {
@@ -44,6 +51,13 @@ export interface HistorySourceListener {
 	onReset(): void;
 }
 
+export interface HostedHistoryEntry extends Pick<
+	HistoryEntry,
+	'id' | 'sessionId' | 'nativeSessionBinding'
+> {
+	agentSessionId: string;
+}
+
 export interface HistorySource {
 	getPage(query: HistorySourceQuery): Promise<PaginatedPage<HistoryEntry>>;
 	getGraphData(bucketCount: number, lookbackHours: number | null): Promise<HistorySourceGraph>;
@@ -53,10 +67,13 @@ export interface HistorySource {
 		types: HistoryEntryType[]
 	): Promise<number>;
 	subscribe(listener: HistorySourceListener): () => void;
+	/** Open an entry owned by this host agent. Undefined leaves a shared entry to its local owner. */
+	reopenHostedEntry?(
+		entry: HostedHistoryEntry,
+		isSelectionCurrent?: () => boolean
+	): Promise<string | false | { error: string } | undefined>;
 	/** Absent: entries cannot be deleted here. */
 	remove?(entryId: string): Promise<boolean>;
-	/** Absent: entries cannot be marked validated here. */
-	update?(entryId: string, updates: { validated?: boolean }): Promise<boolean>;
 }
 
 /** The fields of a local agent its History reads. */
@@ -108,21 +125,55 @@ export function localHistorySource(agent: LocalHistoryAgent): HistorySource {
 				if (sourceSessionId === agent.id) listener.onEntry(entry as HistoryEntry);
 			}),
 		remove: (entryId) => window.maestro.history.delete(entryId, agent.id),
-		update: (entryId, updates) => window.maestro.history.update(entryId, updates, agent.id),
 	};
 }
 
 /**
  * A Federation peer's mirrored agent's History, read from its host through the main-process
- * mirror (`window.maestro.federation.history*`); Delete and Validate are made by the host. It
+ * mirror (`window.maestro.federation.history*`); Delete is made by the host. It
  * reads again from the top when the window's mirror says the agent's History moved: a turn of
  * the agent ended, or the peer reconnected or woke (`peerMirrorStore.historyVersions`).
  */
-export function mirrorHistorySource(peerId: string, agentId: string): HistorySource {
+export function mirrorHistorySource(
+	peerId: string,
+	agentId: string,
+	address: MirroredPeerAddress = peerId
+): HistorySource {
 	const key = mirrorKey(peerId, agentId);
+	let reopenGeneration = 0;
+	const remoteId = typeof address === 'string' ? undefined : address.remoteId;
+	const owner = () => {
+		if (!hostingEnabled()) return undefined;
+		const peers = usePeerMirrorStore.getState().peers;
+		const peer = remoteId
+			? Object.values(peers).find((candidate) => candidate.remoteId === remoteId)
+			: peers[peerId];
+		if (!peer || !hostReportIsCurrent(peer) || !peer.agents.some((agent) => agent.id === agentId)) {
+			return undefined;
+		}
+		return useSessionStore.getState().sessions.find((session) => {
+			const target = hostedTargetOf(session);
+			return (
+				target?.agentId === agentId &&
+				target.peerId === peer.peerId &&
+				target.address?.remoteId === remoteId
+			);
+		});
+	};
 	return {
+		reopenHostedEntry: async (entry, isSelectionCurrent = () => true) => {
+			const generation = ++reopenGeneration;
+			// Shared project History may also have entries owned by other agents.
+			if (entry.sessionId !== agentId) return undefined;
+			const session = owner();
+			if (!session) return false;
+			const isCurrent = () =>
+				reopenGeneration === generation && isSelectionCurrent() && owner()?.id === session.id;
+			const result = await openHostedHistoryConversation(session, entry, isCurrent);
+			return result === true ? session.id : result;
+		},
 		getPage: async (query) => {
-			const result = await window.maestro.federation.historyPage(peerId, agentId, {
+			const result = await window.maestro.federation.historyPage(address, agentId, {
 				lookbackHours: query.lookbackHours,
 				types: query.types,
 				hostKey: query.hostKey,
@@ -132,9 +183,9 @@ export function mirrorHistorySource(peerId: string, agentId: string): HistorySou
 			return { entries: result.entries, hasMore: result.hasMore, total: result.total };
 		},
 		getGraphData: (bucketCount, lookbackHours) =>
-			window.maestro.federation.historyGraph(peerId, agentId, bucketCount, lookbackHours),
+			window.maestro.federation.historyGraph(address, agentId, bucketCount, lookbackHours),
 		getOffsetForTimestamp: (timestamp, lookbackHours, types) =>
-			window.maestro.federation.historyOffset(peerId, agentId, timestamp, lookbackHours, types),
+			window.maestro.federation.historyOffset(address, agentId, timestamp, lookbackHours, types),
 		subscribe: (listener) => {
 			let version = usePeerMirrorStore.getState().historyVersions[key] ?? 0;
 			return usePeerMirrorStore.subscribe((state) => {
@@ -144,12 +195,6 @@ export function mirrorHistorySource(peerId: string, agentId: string): HistorySou
 				listener.onReset();
 			});
 		},
-		remove: (entryId) => window.maestro.federation.historyDelete(peerId, agentId, entryId),
-		update: (entryId, updates) =>
-			updates.validated === undefined
-				? Promise.resolve(false)
-				: window.maestro.federation.historyUpdate(peerId, agentId, entryId, {
-						validated: updates.validated,
-					}),
+		remove: (entryId) => window.maestro.federation.historyDelete(address, agentId, entryId),
 	};
 }

@@ -94,7 +94,8 @@ export const EXPERIENCE_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		category: 'onboarding',
 	},
 	didYouKnowEnabled: {
-		description: "Show a 'Did You Know?' feature tip when the app launches.",
+		description:
+			"Show a 'Did You Know?' feature tip when the app launches, once the user has an agent and about an hour of hands-on time.",
 		type: 'boolean',
 		default: true,
 		category: 'onboarding',

@@ -1,18 +1,10 @@
-import type { KeyboardEvent } from 'react';
 import type { StatsAggregation, StatsTimeRange } from '../../../../../shared/stats-types';
 import type { Group, Session, Theme } from '../../../../types';
 import type { CueSourceTotals } from '../../SourceDistributionChart';
 import type { DelegationDay, DelegationTotals } from '../../../../../shared/delegation';
-import type { SectionId } from '../sections';
 import type { UsageDashboardLayout } from '../types';
 
-export interface SectionNavigationProps {
-	focusedSection: SectionId | null;
-	setSectionRef: (sectionId: SectionId) => (el: HTMLDivElement | null) => void;
-	handleSectionKeyDown: (event: KeyboardEvent<HTMLDivElement>, sectionId: SectionId) => void;
-}
-
-export interface DashboardViewBaseProps extends SectionNavigationProps {
+export interface DashboardViewBaseProps {
 	theme: Theme;
 }
 
@@ -46,6 +38,8 @@ export interface AgentsBaseViewProps extends DashboardViewBaseProps {
 export interface ActivityViewProps extends StatsViewProps {
 	/** Per-day interactive vs delegated series for the selected range. */
 	delegationByDay: DelegationDay[];
+	/** First local day Cue statistics cover, or null when unknown or Cue is off. */
+	cueStatsSince?: string | null;
 }
 
 export interface AutoRunViewProps extends DashboardViewBaseProps {

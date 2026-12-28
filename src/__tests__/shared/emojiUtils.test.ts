@@ -5,6 +5,7 @@ import {
 	stripLeadingEmojis,
 	nameSortKey,
 	compareNamesIgnoringEmojis,
+	agentNameMatchKey,
 } from '../../shared/emojiUtils';
 
 describe('emojiUtils', () => {
@@ -240,6 +241,18 @@ describe('emojiUtils', () => {
 				const result = compareNamesIgnoringEmojis('🎉 @test', '🎊 #test');
 				expect(typeof result).toBe('number');
 			});
+		});
+	});
+
+	describe('agentNameMatchKey', () => {
+		it.each([
+			['🎼 Maestro', 'maestro'],
+			['MAESTRO', 'maestro'],
+			['  Maes tro 🧑‍💼 ', 'maestro'],
+			['Maestro Cue', 'maestrocue'],
+			['0DIN Loki', '0dinloki'],
+		])('%s -> %s', (name, key) => {
+			expect(agentNameMatchKey(name)).toBe(key);
 		});
 	});
 });

@@ -15,7 +15,7 @@
 
 import * as fs from 'fs';
 import { normalizeModelId } from '../shared/modelPricing';
-import { localCommandOutput } from './local-command-row';
+import { localCommandOutput, promptBlockedByHookMessage } from './local-command-row';
 
 /** A row that lets init go out, and the model it names (null when it names none). */
 export interface InitTrigger {
@@ -34,7 +34,8 @@ function modelAttachmentId(row: Record<string, unknown>): string | null {
  * Whether this transcript row should release the init envelope, and with which
  * model. Rows before the first model-naming row (the prompt echo, other
  * attachments, bookkeeping) return null and keep init waiting. A local slash
- * command never reaches the model, so its output row releases init with none.
+ * command never reaches the model, so its output row releases init with none,
+ * and so does the row saying a UserPromptSubmit hook blocked the prompt.
  */
 export function initModelFromEntry(entry: unknown): InitTrigger | null {
 	if (!entry || typeof entry !== 'object') return null;
@@ -45,7 +46,9 @@ export function initModelFromEntry(entry: unknown): InitTrigger | null {
 		const model = (row.message as { model?: unknown } | undefined)?.model;
 		return { model: typeof model === 'string' && model && model !== '<synthetic>' ? model : null };
 	}
-	if (localCommandOutput(entry) !== null) return { model: null };
+	if (localCommandOutput(entry) !== null || promptBlockedByHookMessage(entry) !== null) {
+		return { model: null };
+	}
 	return null;
 }
 

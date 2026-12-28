@@ -134,6 +134,33 @@ describe('storedResultSummary / commandExitCode', () => {
 		).toBe('ok\nboom');
 	});
 
+	// Captured from agy 1.6.4, which reworded the status line and merged the streams.
+	it.each([
+		['Command exited with code 3.\n\nCommand output:\nout\r\nerr\r\n', 3, 'out\nerr'],
+		[
+			'Command exited with code 137.\n\nNo output from the command.',
+			137,
+			'Command exited with code 137.',
+		],
+		['Duration: 20s\nCommand exited with code 0.\n\nCommand output:\nslept\r\n', 0, 'slept'],
+		[
+			'Duration: 20s\nCommand exited with code 1.\n\nNo output from the command.',
+			1,
+			'Command exited with code 1.',
+		],
+		// The command's own text, not a section agy added.
+		['Command exited with code 0.\n\nCommand output:\na\nStderr:\nb', 0, 'a\nStderr:\nb'],
+	])('reads the agy 1.6 wording: %j', (result, exitCode, summary) => {
+		expect(commandExitCode('run_command', result)).toBe(exitCode);
+		expect(storedResultSummary(result)).toBe(summary);
+	});
+
+	it('ignores the agy 1.6 status line anywhere but the start of a command result', () => {
+		const status = 'Command exited with code 1.\n\nCommand output:\n';
+		expect(commandExitCode('read_file', status)).toBeUndefined();
+		expect(commandExitCode('run_command', `log:\n${status}`)).toBeUndefined();
+	});
+
 	it('shows the diff an edit applied, not the instructions around it', () => {
 		const result =
 			"The following changes were made by the replace_file_content tool to: /w/hello.txt. Don't ask for permission.\n[diff_block_start]\n@@ -1,2 +1,2 @@\n alpha\n-bravo\n+BRAVO\n[diff_block_end]\n\nPlease note that the above snippet only shows the MODIFIED lines.";

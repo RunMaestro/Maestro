@@ -63,6 +63,10 @@ const ALLOWED: Record<string, Array<{ line: string; why: string }>> = {
 			line: 'const posix = !!sshRemoteId;',
 			why: 'Transport: a path on a remote always uses POSIX separators.',
 		},
+		{
+			line: 'prevProps.sshRemoteId === nextProps.sshRemoteId &&',
+			why: 'React.memo comparator: re-render when the transport remote ID prop changes.',
+		},
 	],
 	'Wizard/WizardResumeModal.tsx': [
 		{
@@ -74,6 +78,12 @@ const ALLOWED: Record<string, Array<{ line: string; why: string }>> = {
 		{
 			line: 'const prefix = sshRemoteId ? `ssh:${sshRemoteId}:` : ' + "''" + ';',
 			why: 'A cache key, so one path on two machines is two images.',
+		},
+	],
+	'ProfilingStartModal.tsx': [
+		{
+			line: "hint: isSessionRemote(a) ? 'file is on this Mac' : undefined,",
+			why: 'Every agent is listed in every mode; the hint states a fact: the hand-off prompt names a bundle path on this machine.',
 		},
 	],
 	'FilePreview/MediaViewer.tsx': [

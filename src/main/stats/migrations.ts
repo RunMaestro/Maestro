@@ -31,12 +31,15 @@ import {
 	CREATE_SHORTCUT_USAGE_BY_ID_SQL,
 	CREATE_QUERY_START_SESSION_INDEX_SQL,
 	CREATE_TOKEN_SPEED_HOURLY_SQL,
+	CREATE_ACTIVITY_COUNTERS_SQL,
 	CREATE_MULTI_WINDOW_USAGE_DAILY_SQL,
 	ADD_QUERY_EVENT_TOKEN_COLUMNS,
 	CREATE_RESILIENCE_EVENTS_SQL,
 	CREATE_RESILIENCE_EVENTS_INDEXES_SQL,
 	CREATE_WIZARD_RUNS_SQL,
 	CREATE_WIZARD_RUNS_INDEXES_SQL,
+	CREATE_PIANOLA_EVENTS_SQL,
+	CREATE_PIANOLA_EVENTS_INDEXES_SQL,
 	ADD_AUTO_RUN_SESSION_KIND_COLUMN_SQL,
 	runStatements,
 } from './schema';
@@ -161,6 +164,22 @@ function getMigrations(): Migration[] {
 			description: 'Add token_speed_hourly table (token speed timed off the live stream)',
 			up: (db) => migrateV16(db),
 			isApplied: (db) => hasTable(db, 'token_speed_hourly'),
+		},
+		{
+			// main ships this as v16, the number rc gave token_speed_hourly. A
+			// database a main build left at v16 has activity_counters but not
+			// token_speed_hourly, so v16's isApplied repairs it and this one is a no-op.
+			version: 17,
+			description:
+				'Add activity_counters table (lifetime consult, dispatch, group chat and Cue run counts)',
+			up: (db) => migrateV17(db),
+			isApplied: (db) => hasTable(db, 'activity_counters'),
+		},
+		{
+			version: 18,
+			description: 'Add pianola_events table for Pianola turn-driving usage statistics',
+			up: (db) => migrateV18(db),
+			isApplied: (db) => hasTable(db, 'pianola_events'),
 		},
 	];
 }
@@ -558,6 +577,25 @@ function migrateV15(db: Database.Database): void {
 function migrateV16(db: Database.Database): void {
 	db.prepare(CREATE_TOKEN_SPEED_HOURLY_SQL).run();
 	logger.debug('Created token_speed_hourly table', LOG_CONTEXT);
+}
+
+/**
+ * Migration v17: activity_counters, the lifetime delegation counts the
+ * leaderboard sends. CREATE IF NOT EXISTS, so a database main already took to
+ * this table (as its v16) is left as is.
+ */
+function migrateV17(db: Database.Database): void {
+	db.prepare(CREATE_ACTIVITY_COUNTERS_SQL).run();
+	logger.debug('Created activity_counters table', LOG_CONTEXT);
+}
+
+/**
+ * Migration v18: pianola_events, one row per finished turn Pianola evaluated.
+ */
+function migrateV18(db: Database.Database): void {
+	runStatements(db, CREATE_PIANOLA_EVENTS_SQL);
+	runStatements(db, CREATE_PIANOLA_EVENTS_INDEXES_SQL);
+	logger.debug('Created pianola_events table', LOG_CONTEXT);
 }
 
 /**

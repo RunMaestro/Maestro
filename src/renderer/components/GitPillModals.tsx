@@ -2,9 +2,8 @@
  * GitPillModals - host for the modals launched from the header git pill menu.
  *
  * Mounted once from AppStandaloneModals. It subscribes to just its own modal
- * IDs (rather than joining the broad useModalActions bundle) so unrelated modal
- * traffic doesn't re-render it, and it keeps the pill's launch path free of
- * prop drilling through MainPanel.
+ * IDs so unrelated modal traffic doesn't re-render it, and it keeps the pill's
+ * launch path free of prop drilling through MainPanel.
  */
 
 import { memo } from 'react';
@@ -12,7 +11,6 @@ import { GitCommandRunnerModal } from './GitCommandRunnerModal';
 import { BranchSwitcherModal } from './BranchSwitcherModal';
 import { CheckpointsModal } from './CheckpointsModal';
 import { useModalStore, selectModalData, selectModalOpen } from '../stores/modalStore';
-import { useGitCommandRunNotifier } from '../hooks/git/useGitCommandRunNotifier';
 import { gitRunKey } from '../stores/gitCommandRunStore';
 import type { Theme } from '../types';
 
@@ -28,11 +26,6 @@ export const GitPillModals = memo(function GitPillModals({ theme }: GitPillModal
 	const checkpointsOpen = useModalStore(selectModalOpen('checkpoints'));
 	const checkpointsData = useModalStore(selectModalData('checkpoints'));
 	const closeModal = useModalStore((s) => s.closeModal);
-
-	// Runs finish whether or not their console is open, so something outside the
-	// modal has to report them. Passing the visible run's key keeps it from
-	// toasting a result the user is already looking at.
-	useGitCommandRunNotifier(runnerOpen && runnerData ? gitRunKey(runnerData) : null);
 
 	return (
 		<>

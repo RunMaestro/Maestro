@@ -97,8 +97,8 @@ Proceeding with implementation in the next subtask.
   returns `null`; `findSessionFile()` does a directory walk).
 - **Token field names (raw JSONL):**
   - `turn.completed` events: `usage.input_tokens`,
-    `usage.output_tokens`, `usage.reasoning_output_tokens` (folded into
-    output), `usage.cached_input_tokens` → `cacheReadTokens`.
+    `usage.output_tokens`, `usage.reasoning_output_tokens` (a subset of
+    `output_tokens`, never added to it), `usage.cached_input_tokens` → `cacheReadTokens`.
   - `event_msg` events with `payload.type === 'token_count'`: same
     fields under `payload.info.last_token_usage` (that turn) and
     `payload.info.total_token_usage` (**cumulative** session running

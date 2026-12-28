@@ -16,6 +16,10 @@ import * as path from 'path';
 const mockExistsSync = vi.fn();
 const mockReadFileSync = vi.fn();
 const mockWriteFileSync = vi.fn();
+const mockOpenSync = vi.fn(() => 42);
+const mockFsyncSync = vi.fn();
+const mockCloseSync = vi.fn();
+const mockRenameSync = vi.fn();
 const mockMkdirSync = vi.fn();
 const mockUnlinkSync = vi.fn();
 const mockReaddirSync = vi.fn();
@@ -25,6 +29,10 @@ vi.mock('fs', () => ({
 	existsSync: (...args: unknown[]) => mockExistsSync(...args),
 	readFileSync: (...args: unknown[]) => mockReadFileSync(...args),
 	writeFileSync: (...args: unknown[]) => mockWriteFileSync(...args),
+	openSync: (...args: unknown[]) => mockOpenSync(...args),
+	fsyncSync: (...args: unknown[]) => mockFsyncSync(...args),
+	closeSync: (...args: unknown[]) => mockCloseSync(...args),
+	renameSync: (...args: unknown[]) => mockRenameSync(...args),
 	mkdirSync: (...args: unknown[]) => mockMkdirSync(...args),
 	unlinkSync: (...args: unknown[]) => mockUnlinkSync(...args),
 	readdirSync: (...args: unknown[]) => mockReaddirSync(...args),
@@ -168,13 +176,22 @@ describe('cue-config-repository', () => {
 	});
 
 	describe('writeCueConfigFile', () => {
-		it('writes to the canonical path', () => {
+		it('writes atomically to the canonical path via unique O_EXCL 0o600 temp file + rename', () => {
 			mockExistsSync.mockReturnValue(true); // .maestro/ already exists
 
 			const result = writeCueConfigFile(PROJECT_ROOT, 'subscriptions: []');
 
 			expect(result).toBe(CANONICAL);
-			expect(mockWriteFileSync).toHaveBeenCalledWith(CANONICAL, 'subscriptions: []', 'utf-8');
+			expect(mockOpenSync).toHaveBeenCalledWith(
+				expect.stringMatching(/cue\.yaml\.\d+\.[0-9a-f]{12}\.tmp$/),
+				'wx',
+				0o600
+			);
+			const tmpPath = mockOpenSync.mock.calls[0][0];
+			expect(mockWriteFileSync).toHaveBeenCalledWith(42, 'subscriptions: []', 'utf-8');
+			expect(mockFsyncSync).toHaveBeenCalledWith(42);
+			expect(mockCloseSync).toHaveBeenCalledWith(42);
+			expect(mockRenameSync).toHaveBeenCalledWith(tmpPath, CANONICAL);
 		});
 
 		it('creates .maestro/ if missing before writing', () => {
@@ -183,7 +200,7 @@ describe('cue-config-repository', () => {
 			writeCueConfigFile(PROJECT_ROOT, 'content');
 
 			expect(mockMkdirSync).toHaveBeenCalledWith(MAESTRO_DIR, { recursive: true });
-			expect(mockWriteFileSync).toHaveBeenCalledWith(CANONICAL, 'content', 'utf-8');
+			expect(mockRenameSync).toHaveBeenCalledWith(expect.stringContaining('.tmp'), CANONICAL);
 		});
 
 		it('always writes the canonical path even when only legacy exists', () => {
@@ -191,12 +208,8 @@ describe('cue-config-repository', () => {
 
 			writeCueConfigFile(PROJECT_ROOT, 'content');
 
-			expect(mockWriteFileSync).toHaveBeenCalledWith(CANONICAL, 'content', 'utf-8');
-			expect(mockWriteFileSync).not.toHaveBeenCalledWith(
-				LEGACY,
-				expect.anything(),
-				expect.anything()
-			);
+			expect(mockRenameSync).toHaveBeenCalledWith(expect.stringContaining('.tmp'), CANONICAL);
+			expect(mockRenameSync).not.toHaveBeenCalledWith(expect.anything(), LEGACY);
 		});
 	});
 

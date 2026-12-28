@@ -10,11 +10,15 @@
  */
 
 import { describe, it, expect, beforeEach } from 'vitest';
+import { resetStore } from '../../helpers/resetStores';
 import {
 	useBatchStore,
 	getBatchState,
 	selectHasAnyActiveBatch,
 	selectActiveBatchSessionIds,
+	isAutoRunPausedOnAgentError,
+	noteAutoRunEndingOnAgentError,
+	takeAutoRunEndedOnAgentError,
 } from '../../../renderer/stores/batchStore';
 import type { TaskCountEntry } from '../../../renderer/stores/batchStore';
 import type { AutoRunTreeNode } from '../../../renderer/hooks/batch/useAutoRunHandlers';
@@ -57,14 +61,7 @@ function createStartBatchPayload(overrides: Partial<StartBatchPayload> = {}): St
 describe('batchStore', () => {
 	beforeEach(() => {
 		// Reset store to initial state
-		useBatchStore.setState({
-			documentList: [],
-			documentTree: [],
-			isLoadingDocuments: false,
-			documentTaskCounts: new Map(),
-			batchRunStates: {},
-			customPrompts: {},
-		});
+		resetStore(useBatchStore);
 	});
 
 	// ==========================================================================
@@ -140,6 +137,30 @@ describe('batchStore', () => {
 		});
 	});
 
+	describe('document list truncation', () => {
+		it('starts null and records an over-cap folder', () => {
+			expect(useBatchStore.getState().documentListTruncation).toBeNull();
+			useBatchStore.getState().setDocumentListTruncation({ totalFound: 6279, shown: 1000 });
+			expect(useBatchStore.getState().documentListTruncation).toEqual({
+				totalFound: 6279,
+				shown: 1000,
+			});
+		});
+
+		it('keeps the same reference for an unchanged value', () => {
+			useBatchStore.getState().setDocumentListTruncation({ totalFound: 5000, shown: 1000 });
+			const before = useBatchStore.getState().documentListTruncation;
+			useBatchStore.getState().setDocumentListTruncation({ totalFound: 5000, shown: 1000 });
+			expect(useBatchStore.getState().documentListTruncation).toBe(before);
+		});
+
+		it('is cleared with the document list', () => {
+			useBatchStore.getState().setDocumentListTruncation({ totalFound: 5000, shown: 1000 });
+			useBatchStore.getState().clearDocumentList();
+			expect(useBatchStore.getState().documentListTruncation).toBeNull();
+		});
+	});
+
 	describe('loading state', () => {
 		it('sets isLoadingDocuments to true', () => {
 			useBatchStore.getState().setIsLoadingDocuments(true);
@@ -187,6 +208,17 @@ describe('batchStore', () => {
 			// Update existing
 			useBatchStore.getState().updateTaskCount('doc1.md', 5, 8);
 			expect(useBatchStore.getState().documentTaskCounts.get('doc1.md')?.completed).toBe(5);
+		});
+
+		it('updateTaskCount removes a document that has no tasks left, as a full pass would', () => {
+			useBatchStore.getState().updateTaskCount('doc1.md', 2, 8);
+			useBatchStore.getState().updateTaskCount('doc1.md', 0, 0);
+			expect(useBatchStore.getState().documentTaskCounts.has('doc1.md')).toBe(false);
+
+			// Nothing to remove: the Map keeps its reference.
+			const before = useBatchStore.getState().documentTaskCounts;
+			useBatchStore.getState().updateTaskCount('doc2.md', 0, 0);
+			expect(useBatchStore.getState().documentTaskCounts).toBe(before);
 		});
 
 		it('updateTaskCount does not affect other documents', () => {
@@ -949,6 +981,62 @@ describe('batchStore', () => {
 			expect(state.errorPaused).toBe(false);
 			expect(state.errorDocumentIndex).toBeUndefined();
 			expect(state.errorTaskDescription).toBeUndefined();
+		});
+	});
+
+	describe('isAutoRunPausedOnAgentError', () => {
+		const pauseOn = (type: string) => {
+			useBatchStore.getState().dispatchBatch({
+				type: 'START_BATCH',
+				sessionId: 'sess-1',
+				payload: createStartBatchPayload(),
+			});
+			useBatchStore.getState().dispatchBatch({ type: 'SET_RUNNING', sessionId: 'sess-1' });
+			useBatchStore.getState().dispatchBatch({
+				type: 'SET_ERROR',
+				sessionId: 'sess-1',
+				payload: { error: { message: 'x', type } as any, documentIndex: 0 },
+			});
+		};
+
+		it('is true while paused on an agent error, and false once the run is stopping', () => {
+			expect(isAutoRunPausedOnAgentError('sess-1')).toBe(false);
+			pauseOn('agent_crashed');
+			expect(isAutoRunPausedOnAgentError('sess-1')).toBe(true);
+
+			useBatchStore.getState().dispatchBatch({ type: 'SET_STOPPING', sessionId: 'sess-1' });
+			expect(isAutoRunPausedOnAgentError('sess-1')).toBe(false);
+		});
+
+		it('does not count a HITL gate, which pauses through the same state', () => {
+			pauseOn('hitl_gate');
+			expect(isAutoRunPausedOnAgentError('sess-1')).toBe(false);
+		});
+
+		it('remembers a run ended from the pause after the pause is cleared, once', () => {
+			pauseOn('agent_crashed');
+			// Stop and Abort record the pause, then SET_STOPPING clears the error
+			// while the task in flight is still running.
+			expect(noteAutoRunEndingOnAgentError('sess-1')).toBe(true);
+			useBatchStore.getState().dispatchBatch({ type: 'SET_STOPPING', sessionId: 'sess-1' });
+			expect(isAutoRunPausedOnAgentError('sess-1')).toBe(false);
+
+			expect(takeAutoRunEndedOnAgentError('sess-1')).toBe(true);
+			expect(takeAutoRunEndedOnAgentError('sess-1')).toBe(false);
+		});
+
+		it('reads a run that ran out with the error still standing as ended on it', () => {
+			pauseOn('agent_crashed');
+			expect(takeAutoRunEndedOnAgentError('sess-1')).toBe(true);
+		});
+
+		it('records nothing for a run stopped while it was not paused, or paused on a HITL gate', () => {
+			expect(noteAutoRunEndingOnAgentError('sess-1')).toBe(false);
+			expect(takeAutoRunEndedOnAgentError('sess-1')).toBe(false);
+
+			pauseOn('hitl_gate');
+			expect(noteAutoRunEndingOnAgentError('sess-1')).toBe(false);
+			expect(takeAutoRunEndedOnAgentError('sess-1')).toBe(false);
 		});
 	});
 

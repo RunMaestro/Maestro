@@ -8,12 +8,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { RefreshCw, RotateCcw, FolderOpen, AlertTriangle, Bot } from 'lucide-react';
 import type { Theme, AgentConfig } from '../../types';
-import { useModalLayer } from '../../hooks/ui/useModalLayer';
-import { useResizableModal } from '../../hooks/ui/useResizableModal';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import type { SerializableWizardState, WizardStep } from './WizardContext';
 import { STEP_INDEX, WIZARD_TOTAL_STEPS } from './WizardContext';
-import { ResizeHandles } from '../ui/ResizeHandles';
+import { Modal } from '../ui/Modal';
+import { Keycap } from '../ui/Keycap';
 
 interface WizardResumeModalProps {
 	theme: Theme;
@@ -57,8 +56,8 @@ export function WizardResumeModal({
 	onStartFresh,
 	onClose,
 }: WizardResumeModalProps) {
-	useModalLayer(MODAL_PRIORITIES.WIZARD_RESUME, 'Resume Setup Wizard', onClose);
 	const resumeButtonRef = useRef<HTMLButtonElement>(null);
+	const freshButtonRef = useRef<HTMLButtonElement>(null);
 	const [focusedButton, setFocusedButton] = useState<'resume' | 'fresh'>('resume');
 	const [directoryValid, setDirectoryValid] = useState<boolean | null>(null);
 	const [agentValid, setAgentValid] = useState<boolean | null>(null);
@@ -124,11 +123,6 @@ export function WizardResumeModal({
 		};
 	}, [resumeState.directoryPath, resumeState.selectedAgent]);
 
-	// Focus resume button on mount
-	useEffect(() => {
-		resumeButtonRef.current?.focus();
-	}, []);
-
 	// Handle resume click with validation status
 	const handleResume = () => {
 		onResume({
@@ -139,14 +133,13 @@ export function WizardResumeModal({
 
 	// Handle keyboard navigation between buttons
 	const handleKeyDown = (e: React.KeyboardEvent) => {
-		if (e.key === 'Tab') {
+		if (e.key === 'Tab' || e.key === 'ArrowDown' || e.key === 'ArrowUp') {
 			e.preventDefault();
-			setFocusedButton(focusedButton === 'resume' ? 'fresh' : 'resume');
-		} else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-			e.preventDefault();
-			setFocusedButton(focusedButton === 'resume' ? 'fresh' : 'resume');
+			e.stopPropagation();
+			setFocusedButton((prev) => (prev === 'resume' ? 'fresh' : 'resume'));
 		} else if (e.key === 'Enter') {
 			e.preventDefault();
+			e.stopPropagation();
 			if (focusedButton === 'resume') {
 				handleResume();
 			} else {
@@ -159,53 +152,30 @@ export function WizardResumeModal({
 	useEffect(() => {
 		if (focusedButton === 'resume') {
 			resumeButtonRef.current?.focus();
+		} else {
+			freshButtonRef.current?.focus();
 		}
 	}, [focusedButton]);
 
 	const progressPercentage = getProgressPercentage(resumeState.currentStep);
 	const stepDescription = getStepDescription(resumeState.currentStep);
-	const resizableModal = useResizableModal({
-		resizeKey: 'wizard-resume',
-		defaultSize: { width: 520, height: 620 },
-		minSize: { width: 340, height: 320 },
-	});
 
 	return (
-		<div
-			className="fixed inset-0 modal-overlay flex items-center justify-center z-[10000] animate-in fade-in duration-200"
-			role="dialog"
-			aria-modal="true"
-			aria-label="Resume Setup Wizard"
-			tabIndex={-1}
-			onKeyDown={handleKeyDown}
+		<Modal
+			theme={theme}
+			title="Resume Setup?"
+			subtitle="You have an incomplete project setup in progress."
+			priority={MODAL_PRIORITIES.WIZARD_RESUME}
+			onClose={onClose}
+			zIndex={10000}
+			showCloseButton={false}
+			initialFocusRef={resumeButtonRef}
+			resizeKey="wizard-resume"
+			defaultSize={{ width: 520, height: 620 }}
+			minSize={{ width: 340, height: 320 }}
+			contentClassName="flex-1 min-h-0 flex flex-col"
 		>
-			<div
-				ref={resizableModal.modalRef}
-				className="relative border rounded-xl shadow-2xl overflow-hidden flex flex-col"
-				style={{
-					...resizableModal.style,
-					backgroundColor: theme.colors.bgSidebar,
-					borderColor: theme.colors.border,
-				}}
-				data-modal-resize-key="wizard-resume"
-			>
-				<ResizeHandles
-					onResizeStart={resizableModal.onResizeStart}
-					accentColor={theme.colors.accent}
-					onResetSize={resizableModal.onResetSize}
-					canReset={resizableModal.canReset}
-				/>
-
-				{/* Header */}
-				<div className="p-5 border-b" style={{ borderColor: theme.colors.border }}>
-					<h2 className="text-lg font-semibold" style={{ color: theme.colors.textMain }}>
-						Resume Setup?
-					</h2>
-					<p className="text-sm mt-1" style={{ color: theme.colors.textDim }}>
-						You have an incomplete project setup in progress.
-					</p>
-				</div>
-
+			<div className="flex-1 min-h-0 flex flex-col" onKeyDown={handleKeyDown}>
 				{/* Progress Summary */}
 				<div className="p-5 space-y-4 flex-1 min-h-0 overflow-y-auto">
 					{/* Progress bar */}
@@ -414,6 +384,7 @@ export function WizardResumeModal({
 					</button>
 
 					<button
+						ref={freshButtonRef}
 						onClick={onStartFresh}
 						onFocus={() => setFocusedButton('fresh')}
 						className="w-full py-3 px-4 rounded-lg flex items-center justify-center gap-2 font-medium border transition-all duration-200 outline-none hover:bg-white/5"
@@ -431,25 +402,18 @@ export function WizardResumeModal({
 					</button>
 
 					{/* Keyboard hints */}
-					<p className="text-center text-xs pt-2" style={{ color: theme.colors.textDim }}>
-						Press{' '}
-						<kbd
-							className="px-1.5 py-0.5 rounded text-2xs font-mono"
-							style={{ backgroundColor: theme.colors.bgActivity }}
-						>
-							Tab
-						</kbd>{' '}
-						to switch,{' '}
-						<kbd
-							className="px-1.5 py-0.5 rounded text-2xs font-mono"
-							style={{ backgroundColor: theme.colors.bgActivity }}
-						>
-							Enter
-						</kbd>{' '}
-						to confirm
+					<p
+						className="text-xs pt-2 flex items-center justify-center gap-1.5 flex-wrap"
+						style={{ color: theme.colors.textDim }}
+					>
+						<span>Press</span>
+						<Keycap theme={theme}>Tab</Keycap>
+						<span>to switch,</span>
+						<Keycap theme={theme}>Enter</Keycap>
+						<span>to confirm</span>
 					</p>
 				</div>
 			</div>
-		</div>
+		</Modal>
 	);
 }

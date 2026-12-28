@@ -29,6 +29,8 @@
  */
 
 import { EventEmitter } from 'events';
+import type { SpawnResult } from '../process-manager/types';
+import type { SteeringUnavailableReason } from '../../shared/chatSteering';
 
 /**
  * Per-session replay context, captured when an interactive turn is spawned.
@@ -50,8 +52,13 @@ export interface InteractiveReplayContext<TSpawnConfig> {
 	configDirKey: string;
 	/** The user's prompt that triggered the failed interactive turn. */
 	prompt: string;
-	/** Build the API-mode spawn config at replay time. */
-	buildApiSpawnConfig(replay: { prompt: string }): TSpawnConfig | null;
+	/**
+	 * Build the API-mode spawn config at replay time. May be async: it
+	 * sanitizes the transcript the replay resumes, which streams the file.
+	 */
+	buildApiSpawnConfig(replay: {
+		prompt: string;
+	}): TSpawnConfig | null | Promise<TSpawnConfig | null>;
 }
 
 /** State mutation written through to the persistent session record. */
@@ -59,6 +66,8 @@ export interface SessionInteractiveUpdate {
 	mode: 'interactive' | 'api';
 	modeReason: 'auto' | 'limit';
 	lastUsageSnapshotKey: string;
+	/** Why this turn cannot be steered; absent when it can. */
+	steeringUnavailable?: SteeringUnavailableReason;
 }
 
 /** Payload re-emitted on `process:claude-mode-resolved` after the fallback. */
@@ -91,8 +100,11 @@ export interface InteractiveReplayDeps<TSpawnConfig> {
 	 * flips immediately, before the replay spawn lands.
 	 */
 	emitModeResolved(sessionId: string, resolution: ResolvedResolution): void;
-	/** Spawn the API-mode replay using the freshly-built spawn config. */
-	spawnReplay(sessionId: string, config: TSpawnConfig): void;
+	/**
+	 * Spawn the API-mode replay using the freshly-built spawn config. A spawn can
+	 * be refused without throwing, so the outcome is reported back.
+	 */
+	spawnReplay(sessionId: string, config: TSpawnConfig): Pick<SpawnResult, 'success'>;
 	/** Optional diagnostics sink. */
 	logger?: ReplayLogger;
 }
@@ -111,6 +123,14 @@ export interface InteractiveReplayController<TSpawnConfig> {
 	clearInteractiveReplay(sessionId: string): void;
 	/** True when the given session currently has a replay context registered. */
 	hasInteractiveReplay(sessionId: string): boolean;
+	/**
+	 * The replay an exit just started for this session, settling once it has
+	 * spawned, been skipped, or failed; null when none is running. Building the
+	 * replay config is async (it streams the transcript sanitize), so the replay
+	 * is not spawned yet when the exit listeners return. A caller deciding on
+	 * exit whether the session ended for good waits for this first.
+	 */
+	replayInFlight(sessionId: string): Promise<void> | null;
 }
 
 /** Exit code emitted by `maestro-p` when the Max-plan quota is hit mid-turn. */
@@ -127,6 +147,7 @@ export function createInteractiveReplayController<TSpawnConfig>(
 ): InteractiveReplayController<TSpawnConfig> {
 	const contexts = new Map<string, InteractiveReplayContext<TSpawnConfig>>();
 	const handlersBySessionId = new Map<string, (eventSessionId: string, code: number) => void>();
+	const inFlight = new Map<string, Promise<void>>();
 
 	function clearInteractiveReplay(sessionId: string): void {
 		const handler = handlersBySessionId.get(sessionId);
@@ -168,7 +189,10 @@ export function createInteractiveReplayController<TSpawnConfig>(
 			// `exit` listener contract is synchronous; the replay's async
 			// hops (sample, write, emit, spawn) shouldn't back up other
 			// listeners. Errors are caught inside `runReplay`.
-			void runReplay(sessionId, ctx);
+			const run = runReplay(sessionId, ctx).finally(() => {
+				if (inFlight.get(sessionId) === run) inFlight.delete(sessionId);
+			});
+			inFlight.set(sessionId, run);
 		};
 
 		handlersBySessionId.set(sessionId, handler);
@@ -177,6 +201,10 @@ export function createInteractiveReplayController<TSpawnConfig>(
 
 	function hasInteractiveReplay(sessionId: string): boolean {
 		return contexts.has(sessionId);
+	}
+
+	function replayInFlight(sessionId: string): Promise<void> | null {
+		return inFlight.get(sessionId) ?? null;
 	}
 
 	async function runReplay(
@@ -239,7 +267,7 @@ export function createInteractiveReplayController<TSpawnConfig>(
 		// agentSessionId discovered mid-turn.
 		let apiConfig: TSpawnConfig | null;
 		try {
-			apiConfig = ctx.buildApiSpawnConfig({ prompt: ctx.prompt });
+			apiConfig = await ctx.buildApiSpawnConfig({ prompt: ctx.prompt });
 		} catch (err) {
 			deps.logger?.warn?.('[ClaudeInteractiveReplay] buildApiSpawnConfig threw; replay aborted', {
 				sessionId,
@@ -256,7 +284,14 @@ export function createInteractiveReplayController<TSpawnConfig>(
 		}
 
 		try {
-			deps.spawnReplay(sessionId, apiConfig);
+			const { success } = deps.spawnReplay(sessionId, apiConfig);
+			if (!success) {
+				deps.logger?.warn?.('[ClaudeInteractiveReplay] Replay spawn was refused', {
+					sessionId,
+					configDirKey: ctx.configDirKey,
+				});
+				return;
+			}
 			deps.logger?.info?.('[ClaudeInteractiveReplay] Replay spawned under API mode', {
 				sessionId,
 				configDirKey: ctx.configDirKey,
@@ -273,5 +308,6 @@ export function createInteractiveReplayController<TSpawnConfig>(
 		registerInteractiveReplay,
 		clearInteractiveReplay,
 		hasInteractiveReplay,
+		replayInFlight,
 	};
 }

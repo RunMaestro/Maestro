@@ -15,10 +15,6 @@ import type { HarnessInteractionRequest } from '../../../shared/harness-control/
 vi.mock('../../../main/opencode-server/OpencodeServerManager', () => ({
 	opencodeServerManager: { ensureServer: vi.fn() },
 }));
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 
 const permission: Permission = {
 	id: 'permission-a',

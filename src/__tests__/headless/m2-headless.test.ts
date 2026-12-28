@@ -6,148 +6,35 @@
  * data dir with Phase 2 readers and assert both tabs, their transcripts, their
  * per-provider session ids, and history entries are intact.
  */
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fileURLToPath } from 'node:url';
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-
 import {
-	CAPTURED_RECORDINGS,
 	CAPTURED_CLAUDE_CODE_SESSION_ID,
 	CAPTURED_OPENCODE_SESSION_ID,
 } from '../main/process-manager/recordings/captured';
-import {
-	FAKE_AGENT_PATH,
-	fakeTurnFromRecording,
-	writeFakeTurn,
-} from '../shared/maestro-lib/run/fakeAgent';
-import { DEFAULT_TAB_DEFAULTS } from '../../shared/maestro-lib/agents/rules';
-import type { ClientResult } from '../../shared/maestro-lib/client/types';
 import { readHistory } from '../../shared/maestro-lib/store/read-history';
-import { runAgentTurn } from '../../shared/maestro-lib/turns/run-agent-turn';
+import type { MaestroRuntime } from '../../shared/maestro-lib/runtime';
 import {
-	createMaestroRuntime,
-	type MaestroRuntime,
-	type RuntimeDeps,
-} from '../../shared/maestro-lib/runtime';
-import type { WatchDirectory } from '../../shared/maestro-lib/runtime/settings-watch';
-
-const T0 = Date.parse('2026-10-04T12:00:00Z');
-const BUNDLED_PROMPTS = path.resolve(__dirname, '../../prompts');
-
-function value<T>(result: ClientResult<T>): T {
-	if (!result.ok) throw new Error(`expected ok, got ${result.error.code}: ${result.error.message}`);
-	return result.value;
-}
+	ROOT_BUNDLED_PROMPTS,
+	createHeadlessHarness,
+	unwrapClientResult as value,
+	watchTab as watchAgentTab,
+} from './headlessTestHarness';
 
 describe('M2 end-to-end: headless runtime with swap-and-back', () => {
-	let dir: string;
-	let work: string;
-	let recordings: Record<string, string>;
-
-	const watchDirectory: WatchDirectory = () => ({ close: () => undefined });
-
-	const fakeProvider: RuntimeDeps['turns']['runAgentTurn'] = (turn, options) => {
-		return runAgentTurn(
-			{
-				...turn,
-				launch: {
-					...turn.launch,
-					command: process.execPath,
-					args: [FAKE_AGENT_PATH, ...turn.launch.args],
-					sessionCustomEnvVars: {
-						...turn.launch.sessionCustomEnvVars,
-						FAKE_AGENT_RECORDING: recordings[turn.provider.id],
-					},
-				},
-			},
-			{ ...options, stopGraceMs: 200 }
-		);
-	};
-
-	function deps(): Partial<RuntimeDeps> {
-		let id = 0;
-		let now = 1_000;
-		return {
-			pid: 100,
-			now: () => T0,
-			bootTime: () => T0 - 3_600_000,
-			isPidAlive: (pid) => pid === 100,
-			hostname: () => 'testhost',
-			rules: { newId: () => `id-${++id}`, now: () => ++now, random: () => 0 },
-			checkCwd: () => null,
-			readTabDefaults: async () => DEFAULT_TAB_DEFAULTS,
-			watchDirectory,
-			probeBinary: async () => ({ exists: true, path: '/fake/bin/claude' }),
-			turns: { runAgentTurn: fakeProvider },
-		};
-	}
-
-	const seedAgent = (extra: Record<string, unknown> = {}) => ({
-		id: 'a1',
-		name: 'TestAgent',
-		toolType: 'claude-code',
-		cwd: work,
-		projectRoot: work,
-		aiTabs: [
-			{ id: 't1', agentSessionId: null, name: null, logs: [] },
-			{ id: 't2', agentSessionId: null, name: null, logs: [] },
-		],
-		activeTabId: 't1',
-		unifiedTabOrder: [
-			{ type: 'ai', id: 't1' },
-			{ type: 'ai', id: 't2' },
-		],
-		...extra,
+	const harness = createHeadlessHarness({
+		prefix: 'maestro-m2',
+		bundledPromptsDir: ROOT_BUNDLED_PROMPTS,
+		recordings: {
+			'claude-code': 'captured-claude-code-normal',
+			opencode: 'captured-opencode-normal',
+		},
 	});
 
-	async function startRuntime(sessions: unknown[] = [seedAgent()]): Promise<MaestroRuntime> {
-		fs.writeFileSync(
-			path.join(dir, 'maestro-sessions.json'),
-			JSON.stringify({ sessions, activeSessionId: 'a1' }, null, '\t')
-		);
-		const started = await createMaestroRuntime({
-			dataDir: dir,
-			mode: 'tui',
-			deps: deps(),
-			turns: { bundledPromptsDir: BUNDLED_PROMPTS },
-		});
-		if (!started.ok) throw new Error(`refused: ${started.refusal.message}`);
-		return started.runtime;
-	}
+	const seedAgent = (extra: Record<string, unknown> = {}) =>
+		harness.seedAgent({ tabIds: ['t1', 't2'], extra });
 
-	function watchTab(runtime: MaestroRuntime, tabId: string) {
-		const events: any[] = [];
-		const waiting: Array<{ resolve: () => void }> = [];
-		runtime.turns.subscribe('a1', tabId, (event) => {
-			events.push(event);
-			if (event.kind === 'outcome') {
-				for (const waiter of waiting.splice(0)) waiter.resolve();
-			}
-		});
-		return {
-			events,
-			kinds: () => events.map((event) => event.kind),
-			outcomes: () => events.flatMap((event) => (event.kind === 'outcome' ? [event.outcome] : [])),
-			outcome: (ms = 8_000) =>
-				new Promise<void>((resolve, reject) => {
-					if (events.some((e) => e.kind === 'outcome')) return resolve();
-					const timer = setTimeout(
-						() => reject(new Error(`no outcome; saw ${events.map((e) => e.kind)}`)),
-						ms
-					);
-					waiting.push({
-						resolve: () => {
-							clearTimeout(timer);
-							resolve();
-						},
-					});
-				}),
-		};
-	}
+	const startRuntime = (sessions: unknown[] = [seedAgent()]) => harness.startRuntime(sessions);
+	const watchTab = (runtime: MaestroRuntime, tabId: string) => watchAgentTab(runtime, 'a1', tabId);
 
 	/**
 	 * A turn's History entry is written by the synopsis turn that follows it (P8), so wait for it
@@ -167,25 +54,8 @@ describe('M2 end-to-end: headless runtime with swap-and-back', () => {
 	const tabOf = async (runtime: MaestroRuntime, tabId: string) =>
 		value(await runtime.tabs.list('a1')).find((tab) => tab.id === tabId)!;
 
-	beforeEach(() => {
-		dir = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-m2-'));
-		work = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-m2-work-'));
-		recordings = {
-			'claude-code': writeFakeTurn(
-				work,
-				fakeTurnFromRecording(CAPTURED_RECORDINGS['captured-claude-code-normal'])
-			),
-			opencode: writeFakeTurn(
-				work,
-				fakeTurnFromRecording(CAPTURED_RECORDINGS['captured-opencode-normal'])
-			),
-		};
-	});
-
-	afterEach(() => {
-		fs.rmSync(dir, { recursive: true, force: true });
-		fs.rmSync(work, { recursive: true, force: true });
-	});
+	beforeEach(() => harness.setup());
+	afterEach(() => harness.cleanup());
 
 	it('creates an agent, chats on two tabs, swaps providers and back, then reloads with everything intact', async () => {
 		// Start the runtime in-process mode (no desktop).

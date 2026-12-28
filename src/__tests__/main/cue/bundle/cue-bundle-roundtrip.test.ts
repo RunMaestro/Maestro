@@ -245,6 +245,7 @@ async function importInto(bundle: string, name: string): Promise<string> {
 		dataDir,
 		workspaces,
 		runningVersion: PRODUCER,
+		startPaused: false,
 		env: {},
 	});
 	expect(result.applied).toBe(true);
@@ -589,6 +590,8 @@ describe('Grok resources round trip', () => {
 			workspaces: { web: root },
 			runningVersion: PRODUCER,
 			claudeConfigDir: path.join(tmp, 'server-claude'),
+			allowMcpCommands: true,
+			startPaused: false,
 			env: {},
 			runSecretsDir: null,
 		});

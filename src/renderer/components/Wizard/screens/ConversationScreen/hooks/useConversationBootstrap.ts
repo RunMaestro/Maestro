@@ -58,6 +58,7 @@ export function useConversationBootstrap({
 					additionalDirectories: state.additionalDirectories,
 					claudeTokenSource: getClaudeTokenSourceFields(state),
 					harnessControlMode: state.harnessControlMode,
+					crewCompatible: Boolean(state.crewCompatible),
 				});
 
 				if (mounted) {
@@ -118,6 +119,7 @@ export function useConversationBootstrap({
 		state.maestroPMode,
 		state.maestroPPath,
 		state.sessionSshRemoteConfig,
+		state.crewCompatible,
 		conversationStarted,
 		setConversationStarted,
 		setShowInitialQuestion,

@@ -321,7 +321,10 @@ describe('Debug Package Sanitization', () => {
 			expect(result).not.toContain(username);
 			expect(result).not.toContain(hostname);
 			expect(result).toContain('[user]');
-			expect(result).toContain('[host]');
+			// A shared name is already masked by the username replacement.
+			if (hostname.toLowerCase() !== username.toLowerCase()) {
+				expect(result).toContain('[host]');
+			}
 		});
 	});
 

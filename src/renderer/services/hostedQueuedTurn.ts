@@ -104,6 +104,7 @@ import {
 	hostedTabHoldsLine,
 	releaseHostedTabLine,
 } from '../utils/hostedTabLine';
+import { sentFromFields } from './thisComputer';
 
 /**
  * Items on their way to a host, each with the host's receipt to come (null: refused, and the item
@@ -310,6 +311,7 @@ function keptBubbleFor(item: QueuedItem): LogEntry | null {
 		text: item.text ?? '',
 		...(item.images?.length ? { images: item.images } : {}),
 		...(item.readOnlyMode ? { readOnly: true } : {}),
+		...sentFromFields(item.originHost),
 		keptForHost: true,
 	};
 }
@@ -489,6 +491,7 @@ function forwardToHost(
 			...(namingText ? { nameFrom: { text: namingText, label: 'queue' } } : {}),
 			...(item.agentContext ? { agentContext: item.agentContext } : {}),
 			...(agentNotes ? { agentNotes } : {}),
+			...(item.originHost ? { originHost: item.originHost } : {}),
 			// The entry the message already is: the host writes no second one. On a host of its own
 			// (`entryId`), the id its sender named rides on to the next host.
 			...(item.hostEntryId || item.keptEntryId || item.entryId
@@ -1265,6 +1268,32 @@ export function handQueuedItemToHost(sessionId: string, itemId: string): boolean
 	if (!handed) return false;
 	void forwardToHost(sessionId, handed.item, handed.index);
 	return true;
+}
+
+/**
+ * Hand a hosted agent's waiting messages to its host, in queue order, as far as that order allows.
+ * Answers whether one was handed over.
+ *
+ * A message queued while its tab held a line here (a turn still on its way to the host, a retry
+ * waiting for the host to come back) waits in this queue for the line to go. The drain runs only
+ * a tab the host shows idle, so without this pass the message would wait for the host to finish
+ * the turn ahead, and for this machine to be awake when it does. Once the line goes it belongs in
+ * the host's queue, where it runs with this machine asleep.
+ *
+ * Each message goes through `handQueuedItemToHost()`, which keeps the order rules: the first one
+ * sent takes the tab's line, so the next waits for its receipt and goes on the next pass. A held
+ * message (one the host refused, or the user holds) and a message that mentions another agent (its
+ * consult runs here, as its turn starts) stay for the user and the drain.
+ */
+export function handWaitingItemsToHost(sessionId: string): boolean {
+	const session = selectSessionById(sessionId)(useSessionStore.getState());
+	if (!session || !hostedTargetOf(session)) return false;
+	let handed = false;
+	for (const item of session.executionQueue ?? []) {
+		if (!isRunnableQueueItem(item) || !isQueuedItemForHost(session, item)) continue;
+		if (handQueuedItemToHost(sessionId, item.id)) handed = true;
+	}
+	return handed;
 }
 
 /**

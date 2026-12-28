@@ -17,6 +17,8 @@ interface PlannerModelState {
 	isOverridden: boolean;
 	useTopTier: () => void;
 	useAgentDefault: () => void;
+	/** Plan with `model` for the rest of this run; `''` means the agent's default. */
+	selectModel: (model: string) => void;
 }
 
 /**
@@ -95,11 +97,20 @@ export function usePlannerModel({
 		setPlannerModel(undefined);
 	}, [setPlannerModel]);
 
+	const selectModel = useCallback(
+		(model: string) => {
+			const trimmed = model.trim();
+			setPlannerModel(trimmed ? trimmed : undefined);
+		},
+		[setPlannerModel]
+	);
+
 	return {
 		effectiveModel,
 		topTierModel,
 		isOverridden: !!plannerModel,
 		useTopTier,
 		useAgentDefault,
+		selectModel,
 	};
 }

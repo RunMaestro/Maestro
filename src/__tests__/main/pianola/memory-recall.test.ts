@@ -25,6 +25,7 @@ async function fixture() {
 	const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'pianola-recall-'));
 	directories.push(directory);
 	const engine = new MemoryEngine(directory);
+	engine.database.db.pragma('synchronous = OFF');
 	engines.push(engine);
 	engine.database.set('config', {
 		...engine.database.config(),

@@ -9,9 +9,16 @@
 
 import {
 	parseMarkdownLinks,
+	parseFrontMatter,
 	ExternalLink,
 	type ParseMarkdownLinksOptions,
 } from '../../utils/markdownLinkParser';
+import {
+	deriveCollectionScope,
+	parseGraphCollectionDirectives,
+	resolveCollectionFocus,
+	type GraphCollectionDirectives,
+} from './graphCollection';
 import { computeDocumentStats, DocumentStats } from '../../utils/documentStats';
 import { getRendererPerfMetrics, logger } from '../../utils/logger';
 import { PERFORMANCE_THRESHOLDS } from '../../../shared/performance-metrics';
@@ -392,9 +399,28 @@ interface LinkIndexEntry {
  * which can occur once `fs:readDir` resolves symlinked dirs as directories.
  */
 const SCAN_MAX_DEPTH = 10;
+const SCAN_IGNORED_DIRS = new Set(['node_modules', 'dist', 'build', '.git']);
+const SCAN_IGNORE_PATTERNS = ['.*', 'node_modules', 'dist', 'build', '.git'];
+
+/**
+ * Filter a root-relative path against the graph builder's hidden/ignored-dir rules.
+ */
+function isIncludedMarkdownPath(relativePath: string): boolean {
+	if (!relativePath.toLowerCase().endsWith('.md')) return false;
+	const parts = relativePath.replace(/\\/g, '/').split('/').filter(Boolean);
+	if (parts.length === 0) return false;
+	for (let i = 0; i < parts.length; i++) {
+		const part = parts[i];
+		if (part.startsWith('.')) return false;
+		if (i < parts.length - 1 && SCAN_IGNORED_DIRS.has(part)) return false;
+	}
+	return true;
+}
 
 /**
  * Recursively scan a directory for all markdown files.
+ * Uses single-round-trip `listTreeRemote` (SSH) or `readDirTree` (local) when
+ * available, falling back to recursive `readDir` when only `readDir` is exposed.
  * @param rootPath - Root directory to scan
  * @param onProgress - Optional callback for progress updates (reports number of directories scanned)
  * @param sshRemoteId - Optional SSH remote ID for remote file operations
@@ -405,6 +431,82 @@ async function scanMarkdownFiles(
 	onProgress?: ProgressCallback,
 	sshRemoteId?: string
 ): Promise<string[]> {
+	// Fast path 1: single-round-trip remote tree enumeration over SSH
+	if (sshRemoteId && typeof window.maestro?.fs?.listTreeRemote === 'function') {
+		try {
+			const result = await window.maestro.fs.listTreeRemote(rootPath, sshRemoteId, {
+				maxDepth: SCAN_MAX_DEPTH,
+				ignorePatterns: SCAN_IGNORE_PATTERNS,
+			});
+			if (onProgress) {
+				onProgress({
+					phase: 'scanning',
+					current: result.directories.length + 1,
+					total: 0,
+				});
+			}
+			const markdownFiles: string[] = [];
+			for (const relPath of result.files) {
+				const normalized = relPath.replace(/\\/g, '/');
+				if (isIncludedMarkdownPath(normalized)) {
+					markdownFiles.push(normalized);
+				}
+			}
+			return markdownFiles;
+		} catch (error) {
+			// Fall through to the recursive readDir walker (e.g. when one unreadable
+			// SSH subdirectory makes `find` exit non-zero) so readable directories
+			// are still indexed and only an unreadable root fails the scan.
+			logger.warn(
+				`[DocumentGraph] listTreeRemote failed for ${rootPath}, falling back to recursive readDir:`,
+				undefined,
+				error
+			);
+		}
+	}
+
+	// Fast path 2: single-IPC local tree walk
+	if (!sshRemoteId && typeof window.maestro?.fs?.readDirTree === 'function') {
+		try {
+			// Pass `ignorePatterns: ['.*']` for dotfiles plus case-sensitive
+			// `exactIgnoreDirs` so the main-process walker prunes `node_modules`,
+			// `dist`, and `build` before descending while preserving `Build/`.
+			const result = await window.maestro.fs.readDirTree(rootPath, {
+				maxDepth: SCAN_MAX_DEPTH,
+				ignorePatterns: ['.*'],
+				exactIgnoreDirs: Array.from(SCAN_IGNORED_DIRS),
+				honorGitignore: false,
+			});
+			if (onProgress) {
+				onProgress({
+					phase: 'scanning',
+					current: result.directoriesScanned || 1,
+					total: 0,
+				});
+			}
+			const markdownFiles: string[] = [];
+			const collect = (nodes: typeof result.tree, prefix: string): void => {
+				for (const node of nodes) {
+					if (node.name.startsWith('.')) continue;
+					if (node.type === 'folder') {
+						if (SCAN_IGNORED_DIRS.has(node.name)) continue;
+						if (node.children && node.children.length > 0) {
+							collect(node.children, prefix ? `${prefix}/${node.name}` : node.name);
+						}
+					} else if (node.name.toLowerCase().endsWith('.md')) {
+						markdownFiles.push(prefix ? `${prefix}/${node.name}` : node.name);
+					}
+				}
+			};
+			collect(result.tree, '');
+			return markdownFiles;
+		} catch (error) {
+			throw new Error(
+				`Failed to read directory: ${rootPath}. ${error instanceof Error ? error.message : 'Check permissions and path validity.'}`
+			);
+		}
+	}
+
 	const markdownFiles: string[] = [];
 	let directoriesScanned = 0;
 	let isRootDirectory = true;
@@ -439,7 +541,7 @@ async function scanMarkdownFiles(
 				if (entry.name.startsWith('.')) continue;
 
 				// Skip common non-content directories
-				if (entry.isDirectory && ['node_modules', 'dist', 'build', '.git'].includes(entry.name)) {
+				if (entry.isDirectory && SCAN_IGNORED_DIRS.has(entry.name)) {
 					continue;
 				}
 
@@ -538,6 +640,66 @@ function emptyGraph(allMarkdownFiles: string[], centerFile: string): GraphData {
 		allMarkdownFiles,
 		centerFile,
 		orphanFiles: [],
+	};
+}
+
+/**
+ * What opening the graph on one collection document resolves to. See
+ * graphCollection.ts for the front matter it reads.
+ */
+export interface GraphCollection {
+	directives: GraphCollectionDirectives;
+	/**
+	 * Files to build the graph over, set only for `graph-scope: links` with at
+	 * least one resolved link. Undefined means "build in focus mode as usual".
+	 */
+	scopeFiles?: string[];
+	/** Resolved `graph-focus`, a member of `scopeFiles`. */
+	focusFile?: string;
+}
+
+/**
+ * Read a document's graph directives and, for `graph-scope: links`, resolve
+ * the scope it stands for. Returns null for anything that is not a readable
+ * markdown file, so the caller falls back to the ordinary focus graph.
+ *
+ * Links are resolved against the whole tree with the same resolver the
+ * builder's focus mode uses, then handed to scope mode, where the cards' own
+ * links resolve against the scope alone.
+ */
+export async function loadGraphCollection(
+	rootPath: string,
+	file: string,
+	sshRemoteId?: string
+): Promise<GraphCollection | null> {
+	if (!file || !file.toLowerCase().endsWith('.md')) return null;
+
+	let content: string | null;
+	try {
+		content = await window.maestro.fs.readFile(`${rootPath}/${file}`, sshRemoteId);
+	} catch (err) {
+		logger.debug(`[DocumentGraph] Collection read failed for ${file}`, undefined, err);
+		return null;
+	}
+	if (typeof content !== 'string') return null;
+	if (content.length > LARGE_FILE_PARSE_LIMIT)
+		content = content.substring(0, LARGE_FILE_PARSE_LIMIT);
+
+	const directives = parseGraphCollectionDirectives(parseFrontMatter(content));
+	if (directives.scope !== 'links') return { directives };
+
+	const allFiles = await scanMarkdownFiles(rootPath, undefined, sshRemoteId).catch((err) => {
+		logger.warn('[DocumentGraph] Collection scan failed:', undefined, err);
+		return [] as string[];
+	});
+	const { internalLinks } = parseMarkdownLinks(content, file, { allFiles });
+	const scopeFiles = deriveCollectionScope(file, internalLinks, allFiles);
+	if (scopeFiles.length === 0) return { directives };
+
+	return {
+		directives,
+		scopeFiles,
+		focusFile: resolveCollectionFocus(directives.focus, file, allFiles, scopeFiles),
 	};
 }
 

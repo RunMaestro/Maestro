@@ -4,7 +4,8 @@
  * run-now of the app's Claude TUI canary).
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 
 const sendCommand = vi.fn();
 vi.mock('../../../cli/services/maestro-client', () => ({
@@ -27,17 +28,16 @@ const failed = {
 };
 
 describe('claude-canary', () => {
-	let log: MockInstance;
-	let exit: MockInstance;
-
-	beforeEach(() => {
-		sendCommand.mockReset();
-		log = vi.spyOn(console, 'log').mockImplementation(() => {});
-		vi.spyOn(console, 'error').mockImplementation(() => {});
-		exit = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
-			throw new Error(`exit ${code}`);
-		}) as never);
-	});
+	const spies = useCliProcessSpies(
+		{
+			exitBehavior: (code) => {
+				throw new Error(`exit ${code}`);
+			},
+		},
+		() => {
+			sendCommand.mockReset();
+		}
+	);
 
 	afterEach(() => {
 		vi.restoreAllMocks();
@@ -52,7 +52,7 @@ describe('claude-canary', () => {
 			{ type: 'claude_canary_status' },
 			'claude_canary_status_result'
 		);
-		expect(JSON.parse(log.mock.calls[0][0])).toEqual({ success: true, last: failed });
+		expect(JSON.parse(spies.consoleSpy.mock.calls[0][0])).toEqual({ success: true, last: failed });
 	});
 
 	it('prints what Claude Code showed on a failure, and exits 2', async () => {
@@ -60,7 +60,7 @@ describe('claude-canary', () => {
 
 		await expect(claudeCanary({})).rejects.toThrow('exit 2');
 
-		const printed = log.mock.calls.map((call) => String(call[0])).join('\n');
+		const printed = spies.consoleSpy.mock.calls.map((call) => String(call[0])).join('\n');
 		expect(printed).toContain('2.1.326');
 		expect(printed).toContain('startup_dialog_blocked');
 		expect(printed).toContain('❯ No, exit');
@@ -69,7 +69,7 @@ describe('claude-canary', () => {
 	it('says how to run it when it never ran', async () => {
 		sendCommand.mockResolvedValue({ success: true, last: null });
 		await claudeCanary({});
-		expect(log.mock.calls[0][0]).toContain('maestro-cli claude-canary --run');
+		expect(spies.consoleSpy.mock.calls[0][0]).toContain('maestro-cli claude-canary --run');
 	});
 
 	it('--run runs it now with a long timeout and reports the new result', async () => {
@@ -86,8 +86,11 @@ describe('claude-canary', () => {
 			expect.any(Number)
 		);
 		expect(sendCommand.mock.calls[0][2]).toBeGreaterThanOrEqual(3 * 60 * 1000);
-		expect(JSON.parse(log.mock.calls[0][0])).toMatchObject({ success: true, ran: true });
-		expect(exit).not.toHaveBeenCalled();
+		expect(JSON.parse(spies.consoleSpy.mock.calls[0][0])).toMatchObject({
+			success: true,
+			ran: true,
+		});
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 	});
 
 	it('--run exits 1 with the reason when the canary could not run', async () => {
@@ -97,6 +100,6 @@ describe('claude-canary', () => {
 		});
 
 		await expect(claudeCanary({ run: true })).rejects.toThrow('exit 1');
-		expect(log.mock.calls[0][0]).toContain('Claude Code is not installed.');
+		expect(spies.consoleSpy.mock.calls[0][0]).toContain('Claude Code is not installed.');
 	});
 });

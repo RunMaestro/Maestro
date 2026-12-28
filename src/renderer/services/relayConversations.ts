@@ -1,6 +1,6 @@
 import { canonicalJson } from '../../shared/canonicalJson';
 import type { AITab, Session } from '../types';
-import { useSessionStore, updateSessionWith } from '../stores/sessionStore';
+import { useSessionStore, updateAiTab, updateSessionWith } from '../stores/sessionStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useHeadlessActivityStore } from '../stores/headlessActivityStore';
 import { canArchiveRelayConversation } from '../../shared/relayConversation';
@@ -155,23 +155,20 @@ export function subscribeRelayConversations(
 							log.timestamp >= Math.max(tail?.timestamp ?? 0, relay.lastActivityAt)
 					);
 				if (!newUserInput) continue;
-				updateSessionWith(session.id, (current) => ({
-					...current,
-					aiTabs: current.aiTabs.map((t) =>
-						t.id === tab.id && t.relayConversation
-							? {
-									...t,
-									hidden: false,
-									relayConversation: {
-										...t.relayConversation,
-										completedAt: undefined,
-										archivedAt: undefined,
-										lastActivityAt: Date.now(),
-									},
-								}
-							: t
-					),
-				}));
+				updateAiTab(session.id, tab.id, (t) =>
+					t.relayConversation
+						? {
+								...t,
+								hidden: false,
+								relayConversation: {
+									...t.relayConversation,
+									completedAt: undefined,
+									archivedAt: undefined,
+									lastActivityAt: Date.now(),
+								},
+							}
+						: t
+				);
 			}
 		}
 	});

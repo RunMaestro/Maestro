@@ -46,10 +46,6 @@ vi.mock('../../../main/stores/getters', () => ({
 	getSshRemoteById: (id: string) => ({ id, name: `remote-${id}` }),
 }));
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() },
-}));
-
 import { listFeedbackAccounts, rememberFeedbackAccount } from '../../../main/feedback/accounts';
 import {
 	describeFeedbackAccountStatus,

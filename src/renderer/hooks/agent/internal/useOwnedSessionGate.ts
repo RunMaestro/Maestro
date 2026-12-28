@@ -34,8 +34,9 @@ const TERMINAL_SUFFIX = '-terminal';
  * Resolve the owning agent id from a raw `process:*` session id.
  *
  * Process events arrive keyed by decorated session ids - `{agentId}-ai-{tabId}`,
- * `{agentId}-terminal`, `{agentId}-batch-{ts}`, `{agentId}-synopsis-{ts}`, or a
- * bare `{agentId}`. {@link parseSessionId} strips the AI/batch/synopsis forms;
+ * `{agentId}-terminal`, `{agentId}-batch-{ts}`, `{agentId}-synopsis-{ts}`,
+ * `{agentId}-cue-assist-{ts}`, or a bare `{agentId}`. {@link parseSessionId}
+ * strips the AI/batch/synopsis/Cue assistant forms;
  * the terminal suffix it does not know about, so we peel that first. The
  * returned id is what `ownsSession` is keyed on (an agent lives in one window,
  * and all of its decorated ids - including its background batch/synopsis runs -
@@ -102,4 +103,56 @@ export function useOwnedSideEffectGate(): OwnedSessionGate {
 	}, [ownedGate]);
 
 	return gateRef;
+}
+
+type ProcessEventApi = Window['maestro']['process'];
+
+type ProcessEventKey = {
+	[K in keyof ProcessEventApi]: NonNullable<ProcessEventApi[K]> extends (cb: infer Cb) => () => void
+		? Cb extends (...args: infer Args) => void
+			? Args extends [string, ...unknown[]]
+				? K
+				: never
+			: never
+		: never;
+}[keyof ProcessEventApi];
+
+type ProcessEventCallback<K extends ProcessEventKey> =
+	NonNullable<ProcessEventApi[K]> extends (cb: infer Cb) => () => void ? Cb : never;
+
+/**
+ * Subscribe to a `window.maestro.process.*` event whose first callback argument
+ * is a raw process session id, automatically gating delivery through either
+ * {@link useOwnedSessionGate} (render events) or {@link useOwnedSideEffectGate}
+ * (one-shot desktop side effects). The handler is ref-backed so inline callbacks
+ * never trigger re-subscription.
+ */
+export function useOwnedProcessEvent<K extends ProcessEventKey>(
+	eventKey: K,
+	handler: ProcessEventCallback<K>,
+	options?: { sideEffectOnly?: boolean }
+): void {
+	const renderGate = useOwnedSessionGate();
+	const sideEffectGate = useOwnedSideEffectGate();
+	const gate = options?.sideEffectOnly ? sideEffectGate : renderGate;
+	const handlerRef = useRef(handler);
+	handlerRef.current = handler;
+
+	useEffect(() => {
+		const proc = window.maestro?.process;
+		const subscribe = proc?.[eventKey] as unknown as
+			| ((cb: (sessionId: string, ...rest: unknown[]) => void) => () => void)
+			| undefined;
+		if (typeof subscribe !== 'function') return;
+		const unsubscribe = subscribe.call(proc, (sessionId: string, ...rest: unknown[]) => {
+			if (!gate.current?.(sessionId)) return;
+			(handlerRef.current as unknown as (sessionId: string, ...rest: unknown[]) => void)(
+				sessionId,
+				...rest
+			);
+		});
+		return () => {
+			unsubscribe?.();
+		};
+	}, [eventKey, gate]);
 }

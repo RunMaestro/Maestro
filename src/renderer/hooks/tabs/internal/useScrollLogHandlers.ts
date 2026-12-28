@@ -4,11 +4,16 @@ import { useTabStore } from '../../../stores/tabStore';
 import { notifyToast } from '../../../stores/notificationStore';
 import type { Session } from '../../../types';
 import { getActiveTab } from '../../../utils/tabHelpers';
-import { logger } from '../../../utils/logger';
-import { resolveTurnProvider } from '../../../../shared/maestro-lib/agents/providerSwap';
-import { resolveSessionProjectPath } from '../../../components/AgentSessionsBrowser/utils/sessionProjectPath';
-import { deleteShellCommandLog } from './deleteShellCommandLog';
+import { messageDeletionSpan } from '../../../../shared/messageDeletion';
+import { deleteTabMessage } from '../../../services/messageDeletion';
 import type { ScrollLogHandlersReturn } from './types';
+
+/** The index of the next message the person sent at or after `from` in `logs`, else the one before. */
+function nextUserIndexAfter(logs: readonly { source?: string }[], from: number): number | null {
+	for (let i = from; i < logs.length; i++) if (logs[i].source === 'user') return i;
+	for (let i = from - 1; i >= 0; i--) if (logs[i].source === 'user') return i;
+	return null;
+}
 
 export function useScrollLogHandlers(): ScrollLogHandlersReturn {
 	const handleDeleteLog = useCallback(async (logId: string): Promise<number | null> => {
@@ -25,153 +30,47 @@ export function useScrollLogHandlers(): ScrollLogHandlersReturn {
 
 		const log = logs[logIndex];
 
-		// A command-mode card is self-contained: it owns its command AND its
-		// output, and the agent never saw either. So it deletes as a single entry
-		// rather than as the span-to-the-next-user-message the branch below walks,
-		// and it must NOT reach the provider-transcript deletion down there - there
-		// is no message pair in the agent's session to delete.
-		if (log.shellCommand) {
-			if (!isAIMode || !currentActiveTab) return null;
-			setSessions((prev: Session[]) =>
-				deleteShellCommandLog(prev, {
+		if (isAIMode) {
+			if (!currentActiveTab) return null;
+			// Only a message the person sent, or a command-mode card, has a Delete.
+			if (!log.shellCommand && log.source !== 'user') return null;
+			// Where to scroll once it is gone: the next message the person sent, else the one before.
+			const span = log.shellCommand ? null : messageDeletionSpan(logs, logIndex);
+			const outcome = await deleteTabMessage(currentSession.id, currentActiveTab.id, logId);
+			if (!outcome.ok) {
+				notifyToast({
+					color: outcome.color,
+					title: outcome.title,
+					message: outcome.message,
 					sessionId: currentSession.id,
 					tabId: currentActiveTab.id,
-					logId,
-					command: log.shellCommand!.command,
-				})
-			);
-			// No scroll target: removing one card should leave the reader where
-			// they are, not jump them to some other message.
-			return null;
+				});
+				return null;
+			}
+			// A command-mode card goes alone: removing it should leave the reader where they are.
+			if (!span) return null;
+			return nextUserIndexAfter([...logs.slice(0, span.from), ...logs.slice(span.to)], logIndex);
 		}
 
+		// The Command Terminal's own transcript: nothing of it is in an agent's context.
 		if (log.source !== 'user') return null;
-
-		if (
-			isAIMode &&
-			currentActiveTab &&
-			(currentSession.toolType === 'grok' ||
-				resolveTurnProvider(currentActiveTab, currentSession) === 'grok' ||
-				currentActiveTab.providerSessions?.grok)
-		) {
-			// A rendered log ID is not a native prompt index. Neither the Claude
-			// API nor the unscoped generic deletion API can mutate Grok safely.
-			// Logs retain no per-row provider ownership after a switch. Refuse
-			// mixed history too, even after a newer turn on another provider.
-			notifyToast({
-				color: 'yellow',
-				title: 'Grok history deletion unavailable',
-				message:
-					'Maestro cannot safely delete or edit Grok native history. This conversation is unchanged. Manage the session in Grok CLI using the same account and host, then refresh History.',
-				sessionId: currentSession.id,
-				tabId: currentActiveTab.id,
-			});
-			return null;
-		}
-
-		let endIndex = logs.length;
-		for (let i = logIndex + 1; i < logs.length; i++) {
-			if (logs[i].source === 'user') {
-				endIndex = i;
-				break;
-			}
-		}
-
-		const newLogs = [...logs.slice(0, logIndex), ...logs.slice(endIndex)];
-
-		let nextUserCommandIndex: number | null = null;
-		for (let i = logIndex; i < newLogs.length; i++) {
-			if (newLogs[i].source === 'user') {
-				nextUserCommandIndex = i;
-				break;
-			}
-		}
-		if (nextUserCommandIndex === null) {
-			for (let i = logIndex - 1; i >= 0; i--) {
-				if (newLogs[i].source === 'user') {
-					nextUserCommandIndex = i;
-					break;
-				}
-			}
-		}
-
-		if (isAIMode && currentActiveTab) {
-			// The tab's live provider session (`agentSessionId` always belongs to
-			// `session.toolType`; parked providers live in `providerSessions`). The
-			// message leaves the tab only once it has left the agent's context too,
-			// or the provider confirms it never recorded it (a turn that failed
-			// before the provider wrote anything).
-			const agentSessionId = currentActiveTab.agentSessionId;
-			if (agentSessionId) {
-				try {
-					// A remote agent's transcript lives on its SSH remote, under the
-					// remote working directory rather than the local cwd. Passing the
-					// agent's id lets main resolve its own account directory too.
-					const { projectPathForSessions, sshRemoteId } = resolveSessionProjectPath(currentSession);
-					const result = await window.maestro.agentSessions.deleteMessagePair(
-						currentSession.toolType,
-						sshRemoteId ? (projectPathForSessions ?? currentSession.cwd) : currentSession.cwd,
-						agentSessionId,
-						logId,
-						log.text,
-						sshRemoteId,
-						currentSession.id
-					);
-					if (!result.success) throw new Error(result.error || 'The provider refused deletion.');
-				} catch (error) {
-					logger.error('[handleDeleteLog] Provider deletion failed', undefined, error);
-					notifyToast({
-						color: 'red',
-						title: 'Message was not deleted',
-						message: `It remains in the agent's context. ${error instanceof Error ? error.message : String(error)}`,
-						sessionId: currentSession.id,
-						tabId: currentActiveTab.id,
-					});
-					return null;
-				}
-			}
-
-			const commandText = log.text.trim();
-			// Remove by id against the CURRENT tab: output may have streamed in
-			// while the provider edit was awaited, and a snapshot would drop it.
-			const deletedLogIds = new Set(logs.slice(logIndex, endIndex).map((entry) => entry.id));
-
-			setSessions((prev: Session[]) =>
-				prev.map((s) => {
-					if (s.id !== currentSession.id) return s;
-					const newAICommandHistory = (s.aiCommandHistory || []).filter(
-						(cmd) => cmd !== commandText
-					);
-					return {
-						...s,
-						aiCommandHistory: newAICommandHistory,
-						aiTabs: s.aiTabs.map((tab) =>
-							tab.id === currentActiveTab.id
-								? { ...tab, logs: tab.logs.filter((entry) => !deletedLogIds.has(entry.id)) }
-								: tab
-						),
-					};
-				})
-			);
-		} else {
-			const commandText = log.text.trim();
-
-			setSessions((prev: Session[]) =>
-				prev.map((s) => {
-					if (s.id !== currentSession.id) return s;
-					const newShellCommandHistory = (s.shellCommandHistory || []).filter(
-						(cmd) => cmd !== commandText
-					);
-					return {
-						...s,
-						shellLogs: newLogs,
-						shellCommandHistory: newShellCommandHistory,
-					};
-				})
-			);
-		}
-
-		return nextUserCommandIndex;
+		const span = messageDeletionSpan(logs, logIndex);
+		const newLogs = [...logs.slice(0, span.from), ...logs.slice(span.to)];
+		const commandText = log.text.trim();
+		setSessions((prev: Session[]) =>
+			prev.map((s) => {
+				if (s.id !== currentSession.id) return s;
+				const newShellCommandHistory = (s.shellCommandHistory || []).filter(
+					(cmd) => cmd !== commandText
+				);
+				return {
+					...s,
+					shellLogs: newLogs,
+					shellCommandHistory: newShellCommandHistory,
+				};
+			})
+		);
+		return nextUserIndexAfter(newLogs, logIndex);
 	}, []);
 
 	// Both scroll handlers resolve the ACTIVE AI tab and then defer to the

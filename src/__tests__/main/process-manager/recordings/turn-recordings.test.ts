@@ -9,21 +9,13 @@
  * stdout chunks to emitted events.
  *
  * See fixtures.ts for the hand-authored recordings (each pins one edge case
- * on purpose) and captured.ts for real Claude Code and OpenCode turns (normal,
- * resumed, stopped), which the second describe block below replays.
+ * on purpose) and captured.ts for real Claude Code, OpenCode, Antigravity and
+ * Codex turns (normal, resumed, stopped), which the second describe block below
+ * replays.
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'events';
-
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
-vi.mock('../../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-	captureMessage: vi.fn(),
-}));
 
 vi.mock('../../../../main/process-manager/utils/imageUtils', () => ({
 	cleanupTempFiles: vi.fn(),
@@ -57,7 +49,12 @@ import type {
 import { RECORDINGS, type TurnRecording } from './fixtures';
 import { DOCUMENTED_ANSWER, DOCUMENTED_RECORDINGS, DOCUMENTED_SESSION_IDS } from './documented';
 import { PICKABLE_AGENT_IDS } from '../../../../shared/agentMetadata';
-import { CAPTURED_CLAUDE_CODE_SESSION_ID, CAPTURED_OPENCODE_SESSION_ID } from './captured';
+import {
+	CAPTURED_ANTIGRAVITY_CONVERSATION_ID,
+	CAPTURED_CLAUDE_CODE_SESSION_ID,
+	CAPTURED_CODEX_THREAD_ID,
+	CAPTURED_OPENCODE_SESSION_ID,
+} from './captured';
 import {
 	GROK_SYNTHETIC_ROUNDS,
 	GROK_SYNTHETIC_SESSION_ID,
@@ -359,7 +356,7 @@ describe('in-band failures that exit 0', () => {
 	});
 });
 
-describe('captured turn recordings (real Claude Code and OpenCode output)', () => {
+describe('captured turn recordings (real Claude Code, OpenCode, Antigravity and Codex output)', () => {
 	beforeEach(() => {
 		resetSpawnGenerationsForTest();
 		// The Claude parser remembers each session's reported running total, so
@@ -502,6 +499,214 @@ describe('captured turn recordings (real Claude Code and OpenCode output)', () =
 		expect(events.exits).toEqual([0]);
 		expect(events.settlements[0]?.outcome).toBe('crashed');
 	});
+
+	it('Antigravity normal: conversation id, the answer, one usage event, no error', async () => {
+		const events = await runRecording(RECORDINGS['captured-antigravity-normal']);
+
+		expect(events.sessionIds).toEqual([CAPTURED_ANTIGRAVITY_CONVERSATION_ID]);
+		// agy ends its answer with a newline (the last text delta is "\n").
+		expect(events.data.join('')).toBe('The capital of France is Paris.\n');
+		expect(events.usages).toHaveLength(1);
+		expect(events.usages[0]).toMatchObject({
+			inputTokens: 11697,
+			outputTokens: 43,
+			reasoningTokens: 35,
+		});
+		expect(events.tools).toEqual([]);
+		expect(events.agentErrors).toEqual([]);
+		expect(events.exits).toEqual([0]);
+		expect(events.settlements[0]?.outcome).toBe('completed');
+	});
+
+	it('Antigravity resumed: same conversation id, and the usage event is this turn alone', async () => {
+		const events = await runRecording(RECORDINGS['captured-antigravity-resumed']);
+
+		expect(events.sessionIds).toEqual([CAPTURED_ANTIGRAVITY_CONVERSATION_ID]);
+		expect(events.data.join('')).toBe('Paris\n');
+		expect(events.agentErrors).toEqual([]);
+		// The result reports the whole conversation (num_turns 2, input 14006); the
+		// agent_response step counts this turn alone, and that is what is reported.
+		expect(events.usages).toHaveLength(1);
+		expect(events.usages[0]).toMatchObject({
+			inputTokens: 2309,
+			outputTokens: 55,
+			cacheReadInputTokens: 9648,
+		});
+	});
+
+	it.each([
+		[
+			'SIGINT (desktop Stop)',
+			'captured-antigravity-stopped-sigint',
+			'ec1ee5db-8730-461a-9124-21be43bc36c2',
+		],
+		[
+			'SIGTERM (CLI stop)',
+			'captured-antigravity-stopped-sigterm',
+			'12fb46a7-5a21-434c-b85e-bea6dee57cdb',
+		],
+	])(
+		'Antigravity stopped with %s: the interrupted result is a quiet stop that settles no tool',
+		async (_signal, name, conversationId) => {
+			const events = await runRecording(RECORDINGS[name]);
+
+			expect(events.sessionIds).toEqual([conversationId]);
+			expect(events.data).toEqual([]);
+			expect(events.agentErrors).toEqual([]);
+			// agy still reports the stopped turn's spend on its result.
+			expect(events.usages).toHaveLength(1);
+			expect(events.exits).toEqual([1]);
+			expect(events.settlements[0]?.outcome).toBe('interrupted');
+			// run_command only ever streamed ACTIVE. The Stop removes the tab's tool
+			// rows itself, so the result settles nothing: a settle here would draw
+			// the row again, failed, under "Canceled by user".
+			expect(events.tools.map((tool) => [tool.toolCallId, tool.state?.status])).toEqual([
+				[`${conversationId}:2`, 'running'],
+			]);
+		}
+	);
+
+	it('Antigravity killed with SIGTERM when nobody pressed Stop: a crash that says so, and the running tool settles', async () => {
+		const events = await runRecording(RECORDINGS['captured-antigravity-killed-sigterm']);
+
+		expect(events.agentErrors).toHaveLength(1);
+		expect(events.agentErrors[0]).toMatchObject({
+			type: 'agent_crashed',
+			message: 'Antigravity was interrupted before it finished. Please send your message again.',
+			recoverable: true,
+		});
+		expect(events.exits).toEqual([1]);
+		expect(events.settlements[0]?.outcome).toBe('crashed');
+		// Nobody stopped this turn, so its tool rows stay (Thinking sticky keeps
+		// them after the turn); without the settle run_command stays "running".
+		const toolCallId = '12fb46a7-5a21-434c-b85e-bea6dee57cdb:2';
+		expect(events.tools.map((tool) => [tool.toolCallId, tool.state?.status])).toEqual([
+			[toolCallId, 'running'],
+			[toolCallId, 'failed'],
+		]);
+		expect(events.tools[1]).toMatchObject({
+			toolName: 'run_command',
+			state: { input: { CommandLine: 'sleep 41' }, output: 'interrupted' },
+		});
+	});
+
+	/** The same capture, its last line (the result) cut before its newline. */
+	function withoutFinalNewline(name: string): TurnRecording {
+		const recording = RECORDINGS[name];
+		const chunks = [...recording.chunks];
+		chunks[chunks.length - 1] = chunks[chunks.length - 1].replace(/\n$/, '');
+		return { ...recording, name: `${name}-unterminated`, chunks };
+	}
+
+	it('Antigravity killed, result line with no trailing newline: the exit-time flush settles the running tool too', async () => {
+		const events = await runRecording(withoutFinalNewline('captured-antigravity-killed-sigterm'));
+
+		expect(events.agentErrors).toHaveLength(1);
+		expect(events.agentErrors[0]?.message).toBe(
+			'Antigravity was interrupted before it finished. Please send your message again.'
+		);
+		const toolCallId = '12fb46a7-5a21-434c-b85e-bea6dee57cdb:2';
+		expect(events.tools.map((tool) => [tool.toolCallId, tool.state?.status])).toEqual([
+			[toolCallId, 'running'],
+			[toolCallId, 'failed'],
+		]);
+	});
+
+	it('Antigravity stopped, result line with no trailing newline: still a quiet stop that settles no tool', async () => {
+		const events = await runRecording(withoutFinalNewline('captured-antigravity-stopped-sigterm'));
+
+		expect(events.agentErrors).toEqual([]);
+		expect(events.settlements[0]?.outcome).toBe('interrupted');
+		expect(events.tools.map((tool) => tool.state?.status)).toEqual(['running']);
+	});
+
+	it('Codex normal: thread id, the answer, one usage event, no error', async () => {
+		const events = await runRecording(RECORDINGS['captured-codex-normal']);
+
+		expect(events.sessionIds).toEqual([CAPTURED_CODEX_THREAD_ID]);
+		expect(events.data.join('')).toBe('The capital of France is Paris.');
+		expect(events.usages).toHaveLength(1);
+		expect(events.usages[0]).toMatchObject({
+			inputTokens: 16702,
+			cacheReadInputTokens: 5888,
+			outputTokens: 11,
+		});
+		expect(events.tools).toEqual([]);
+		expect(events.agentErrors).toEqual([]);
+		expect(events.exits).toEqual([0]);
+		expect(events.settlements[0]?.outcome).toBe('completed');
+	});
+
+	it('Codex resumed: same thread id, and the usage is the thread total `exec resume` reports, not this turn alone', async () => {
+		// `codex exec --json` prints no token_count events, so the parser's
+		// per-process baseline (usageSinceProcessStart) has nothing to work from:
+		// turn.completed is the only usage, and Codex fills it from the thread's
+		// running total (`usage.total` in codex-rs/exec/src/
+		// event_processor_with_jsonl_output.rs, 0.175.0). Codex's own token log
+		// for this thread puts this turn alone at input 16733, cached 16512,
+		// output 5. These numbers change when that is fixed.
+		const events = await runRecording(RECORDINGS['captured-codex-resumed']);
+
+		expect(events.sessionIds).toEqual([CAPTURED_CODEX_THREAD_ID]);
+		expect(events.data.join('')).toBe('Paris');
+		expect(events.agentErrors).toEqual([]);
+		expect(events.usages).toHaveLength(1);
+		expect(events.usages[0]).toMatchObject({
+			inputTokens: 16702 + 16733,
+			cacheReadInputTokens: 5888 + 16512,
+			outputTokens: 11 + 5,
+		});
+	});
+
+	it.each([
+		[
+			'SIGINT (desktop Stop)',
+			'captured-codex-stopped-sigint',
+			'01a25b67-f89c-7751-9b5d-02b5aa8f1272',
+			'Running the requested command now.',
+			'item_1',
+		],
+		[
+			'SIGTERM (CLI stop)',
+			'captured-codex-stopped-sigterm',
+			'01a25b68-3e71-7672-aab8-b2ada07cf29c',
+			'',
+			'item_0',
+		],
+	])(
+		'Codex stopped with %s: exit 1 with no terminal event is a quiet stop',
+		async (_signal, name, threadId, textBeforeTool, toolItemId) => {
+			const events = await runRecording(RECORDINGS[name]);
+
+			expect(events.sessionIds).toEqual([threadId]);
+			// What Codex said before starting the tool still flushes as the answer.
+			expect(events.data.join('')).toBe(textBeforeTool);
+			// Codex writes neither turn.completed nor turn.failed when stopped, so
+			// there is no spend to report, and nothing is shown for a stop the user
+			// asked for.
+			expect(events.usages).toEqual([]);
+			expect(events.agentErrors).toEqual([]);
+			expect(events.exits).toEqual([1]);
+			expect(events.settlements[0]?.outcome).toBe('interrupted');
+			// The Stop removes the tab's tool rows itself, so nothing settles the row here.
+			expect(
+				events.tools.map((tool) => [tool.toolCallId, tool.toolName, tool.state?.status])
+			).toEqual([[toolItemId, 'shell', 'running']]);
+		}
+	);
+
+	it('Codex killed with SIGTERM when nobody pressed Stop: exit 1 with no terminal event is a crash', async () => {
+		const events = await runRecording(RECORDINGS['captured-codex-killed-sigterm']);
+
+		expect(events.agentErrors).toHaveLength(1);
+		expect(events.agentErrors[0]).toMatchObject({
+			type: 'agent_crashed',
+			message: 'Agent exited with code 1',
+			recoverable: true,
+		});
+		expect(events.exits).toEqual([1]);
+		expect(events.settlements[0]?.outcome).toBe('crashed');
+	});
 });
 
 describe('documented-format turns (providers with no captured turn yet)', () => {
@@ -544,11 +749,10 @@ describe('documented-format turns (providers with no captured turn yet)', () => 
 	});
 
 	it('covers every provider the pickers offer that has an output parser', () => {
-		// Claude Code and OpenCode have captured turns. Hermes has no parser.
+		// Claude Code, OpenCode, Antigravity and Codex have captured turns. Hermes has no parser.
+		const captured = ['claude-code', 'opencode', 'antigravity', 'codex', 'hermes'];
 		const documented = Object.values(DOCUMENTED_RECORDINGS).map((recording) => recording.toolType);
-		const expected = PICKABLE_AGENT_IDS.filter(
-			(agentId) => agentId !== 'claude-code' && agentId !== 'opencode' && agentId !== 'hermes'
-		);
+		const expected = PICKABLE_AGENT_IDS.filter((agentId) => !captured.includes(agentId));
 
 		expect([...documented].sort()).toEqual([...expected].sort());
 	});

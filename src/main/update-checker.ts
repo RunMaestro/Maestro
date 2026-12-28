@@ -5,6 +5,7 @@
 
 import { compareVersions } from '../shared/pathUtils';
 import {
+	isReleaseTag,
 	ROLLBACK_LIST_LIMIT,
 	rollbackRefusal,
 	type RollbackTargetsResult,
@@ -31,9 +32,18 @@ const RELEASES_FETCH_TIMEOUT_MS = 15_000;
  * served from GitHub's reliable CDN instead. Pointing electron-updater at this
  * per-tag download URL via a generic provider sidesteps the atom feed entirely.
  *
+ * The tag is checked here, at the one place it is spliced into a URL, because
+ * `updates:download` takes it from the renderer and from web clients: a "tag"
+ * such as `../../../other/repo/releases/download/v99.0.0` would otherwise point
+ * the updater at release assets anybody can publish.
+ *
  * @param tag The release tag verbatim (e.g. `v1.2.3`), as returned in `tag_name`.
+ * @throws When `tag` is not a release tag.
  */
 export function getReleaseDownloadFeedUrl(tag: string): string {
+	if (typeof tag !== 'string' || !isReleaseTag(tag)) {
+		throw new Error(`Not a Maestro release tag: ${JSON.stringify(tag)}`);
+	}
 	return `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/download/${tag}/`;
 }
 

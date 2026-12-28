@@ -190,6 +190,68 @@ describe('uiStore', () => {
 				expect(useUIStore.getState().leftSidebarOpen).toBe(true);
 			});
 		});
+
+		describe('closeDrawersFromBackdrop', () => {
+			const setViewport = (width: number, height = 900) => {
+				Object.defineProperty(window, 'innerWidth', {
+					configurable: true,
+					writable: true,
+					value: width,
+				});
+				Object.defineProperty(window, 'innerHeight', {
+					configurable: true,
+					writable: true,
+					value: height,
+				});
+			};
+			const originalWidth = window.innerWidth;
+			const originalHeight = window.innerHeight;
+
+			afterEach(() => {
+				setViewport(originalWidth, originalHeight);
+			});
+
+			it('keeps the Left Bar column open when dismissing the Right Bar drawer', () => {
+				// An iPad mini held sideways: the Left Bar is a column, the Right Bar
+				// a drawer. Tapping the backdrop used to fold both.
+				for (const [w, h] of [
+					[1133, 744],
+					[820, 1180],
+				]) {
+					setViewport(w, h);
+					useUIStore.getState().setLeftSidebarOpen(true);
+					useUIStore.getState().setRightPanelOpen(true);
+					useUIStore.getState().closeDrawersFromBackdrop();
+					expect(useUIStore.getState().rightPanelOpen).toBe(false);
+					expect(useUIStore.getState().leftSidebarOpen).toBe(true);
+				}
+			});
+
+			it('closes the left drawer on a narrow viewport', () => {
+				setViewport(390, 844);
+				useUIStore.getState().setLeftSidebarOpen(true);
+				useUIStore.getState().setRightPanelOpen(false);
+				useUIStore.getState().closeDrawersFromBackdrop();
+				expect(useUIStore.getState().leftSidebarOpen).toBe(false);
+			});
+
+			it('closes the right drawer on a narrow viewport', () => {
+				setViewport(700, 1000);
+				useUIStore.getState().setLeftSidebarOpen(false);
+				useUIStore.getState().setRightPanelOpen(true);
+				useUIStore.getState().closeDrawersFromBackdrop();
+				expect(useUIStore.getState().rightPanelOpen).toBe(false);
+			});
+
+			it('is a no-op when nothing it may close is open', () => {
+				setViewport(1133, 744);
+				useUIStore.getState().setLeftSidebarOpen(true);
+				useUIStore.getState().setRightPanelOpen(false);
+				const before = useUIStore.getState();
+				useUIStore.getState().closeDrawersFromBackdrop();
+				expect(useUIStore.getState()).toBe(before);
+			});
+		});
 	});
 
 	describe('focus state', () => {

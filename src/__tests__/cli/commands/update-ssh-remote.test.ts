@@ -3,22 +3,21 @@
  * @description Tests for the update-ssh-remote CLI command
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 import type { SshRemoteConfig } from '../../../shared/types';
 
 // Mock storage
-vi.mock('../../../cli/services/storage', () => ({
-	readSshRemotesForEdit: vi.fn(),
-	writeSshRemotes: vi.fn(),
-	writeSettingValueIn: vi.fn(),
-	resolveSshRemoteId: vi.fn((id: string) => id),
-}));
+vi.mock('../../../cli/services/storage', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliStorage({
+		readSshRemotesForEdit: vi.fn(),
+	})
+);
 
 // Mock formatter
-vi.mock('../../../cli/output/formatter', () => ({
-	formatError: vi.fn((msg) => `Error: ${msg}`),
-	formatSuccess: vi.fn((msg) => `Success: ${msg}`),
-}));
+vi.mock('../../../cli/output/formatter', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliFormatter()
+);
 
 import { updateSshRemote } from '../../../cli/commands/update-ssh-remote';
 import {
@@ -53,15 +52,7 @@ function written(): SshRemoteConfig {
 }
 
 describe('update-ssh-remote command', () => {
-	let consoleSpy: MockInstance;
-	let consoleErrorSpy: MockInstance;
-	let processExitSpy: MockInstance;
-
-	beforeEach(() => {
-		vi.clearAllMocks();
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+	const spies = useCliProcessSpies({ exitBehavior: 'noop' }, () => {
 		mockStoredRemotes([mockRemote()]);
 		vi.mocked(resolveSshRemoteId).mockImplementation((id: string) => id);
 	});
@@ -102,7 +93,7 @@ describe('update-ssh-remote command', () => {
 			updateSshRemote('remote-1', { enabled: 'maybe' });
 
 			expect(formatError).toHaveBeenCalledWith(expect.stringContaining('--enabled'));
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('switches the remote to ssh-config mode', () => {
@@ -181,7 +172,7 @@ describe('update-ssh-remote command', () => {
 			updateSshRemote('remote-1', { sshOption: ['RequestTTY=force'] });
 
 			expect(formatError).toHaveBeenCalledWith(expect.stringContaining('cannot be overridden'));
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 	});
 
@@ -264,7 +255,7 @@ describe('update-ssh-remote command', () => {
 
 			updateSshRemote('remote-1', { json: true });
 
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			expect(parsed.sshOptionsDisabled).toEqual({ ProxyCommand: 'tailcat tcABC 22' });
 			expect(parsed.resolvedSshOptions).not.toHaveProperty('ProxyCommand');
 		});
@@ -295,14 +286,14 @@ describe('update-ssh-remote command', () => {
 			updateSshRemote('nope', { name: 'x' });
 
 			expect(formatError).toHaveBeenCalledWith(expect.stringContaining('not found'));
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('rejects an out-of-range port', () => {
 			updateSshRemote('remote-1', { port: '99999' });
 
 			expect(formatError).toHaveBeenCalledWith('--port must be a number between 1 and 65535');
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('sets the remote as default when asked', () => {
@@ -314,7 +305,7 @@ describe('update-ssh-remote command', () => {
 		it('emits the resolved option set in JSON mode', () => {
 			updateSshRemote('remote-1', { sshOption: ['ConnectTimeout=45'], json: true });
 
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			expect(parsed.success).toBe(true);
 			expect(parsed.sshOptions).toEqual({ ConnectTimeout: '45' });
 			expect(parsed.resolvedSshOptions).toMatchObject({
@@ -345,7 +336,7 @@ describe('update-ssh-remote command', () => {
 			updateSshRemote('remote-1', { federation: 'sometimes' });
 
 			expect(formatError).toHaveBeenCalledWith(expect.stringContaining('--federation'));
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('stores keep-turns for --keep-turns on, and clears it again for off', () => {
@@ -364,25 +355,25 @@ describe('update-ssh-remote command', () => {
 			updateSshRemote('remote-1', { name: 'Renamed', json: true });
 
 			expect(written()).toMatchObject({ name: 'Renamed', keepTurnsOnDisconnect: true });
-			expect(JSON.parse(consoleSpy.mock.calls[0][0]).keepTurnsOnDisconnect).toBe(true);
+			expect(spies.getJsonOutput().keepTurnsOnDisconnect).toBe(true);
 		});
 
 		it('rejects a --keep-turns value that is not on or off', () => {
 			updateSshRemote('remote-1', { keepTurns: 'sometimes' });
 
 			expect(formatError).toHaveBeenCalledWith(expect.stringContaining('--keep-turns'));
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('reports federation in JSON: on unless the remote opted out', () => {
 			mockStoredRemotes([mockRemote()]);
 			updateSshRemote('remote-1', { json: true });
-			expect(JSON.parse(consoleSpy.mock.calls[0][0]).federation).toBe(true);
+			expect(spies.getJsonOutput().federation).toBe(true);
 
 			mockStoredRemotes([mockRemote({ federation: false })]);
-			consoleSpy.mockClear();
+			spies.consoleSpy.mockClear();
 			updateSshRemote('remote-1', { json: true });
-			expect(JSON.parse(consoleSpy.mock.calls[0][0]).federation).toBe(false);
+			expect(spies.getJsonOutput().federation).toBe(false);
 		});
 
 		it('reports a failure as JSON when --json is set', () => {
@@ -390,9 +381,9 @@ describe('update-ssh-remote command', () => {
 
 			updateSshRemote('nope', { name: 'x', json: true });
 
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			expect(parsed.success).toBe(false);
-			expect(consoleErrorSpy).not.toHaveBeenCalled();
+			expect(spies.consoleErrorSpy).not.toHaveBeenCalled();
 		});
 	});
 });

@@ -18,11 +18,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { syncHostedAgents } from '../../../renderer/services/hostedAgentSync';
 import {
 	__resetHostedLinkLossForTests,
-	HOST_REPORT_REQUEST_MS,
 	cutHostedTurnTabs,
 	cutTurnFate,
 	hostedCutsKept,
 } from '../../../renderer/services/hostedLinkLoss';
+import { HOST_REPORT_REQUEST_MS } from '../../../renderer/services/peerMirror';
 import {
 	handQueuedItemToHost,
 	keepTurnForHost,
@@ -462,8 +462,85 @@ describe('a turn cut by a lost link (Agent Resilience off: the cut draws its not
 	it('Stop with the host connected still goes to the host', async () => {
 		act$.mockResolvedValue({ ok: true, result: { kind: 'interrupt' } });
 		await interruptTurn('row', { tabId: 't1' });
-		expect(act$).toHaveBeenCalledWith('box', 'h1', { kind: 'interrupt', tabId: 't1' });
+		expect(act$).toHaveBeenCalledWith({ remoteId: 'r1' }, 'h1', { kind: 'interrupt', tabId: 't1' });
 		expect(toastMock).not.toHaveBeenCalled();
+	});
+
+	// Pedsidian, 2026-12-17: an older desktop host served a stored `busy` that outlived its turn, so
+	// the tab drew "Thinking" for 11 hours and Stop, which the host answered with nothing stopped,
+	// changed nothing here.
+	describe('a busy report the host disowns when told to stop it', () => {
+		const disowned = { kind: 'interrupt', targetTabIds: ['t1'], stoppedTabIds: [] };
+
+		it('draws the tab idle until the host reports the tab idle or a new turn', async () => {
+			hostReports('busy', 'connected', 1_000);
+			syncHostedAgents();
+			expect(tab().state).toBe('busy');
+
+			act$.mockResolvedValue({ ok: true, result: disowned });
+			await interruptTurn('row', { tabId: 't1' });
+			expect(tab().state).toBe('idle');
+			expect(record().state).toBe('idle');
+
+			// The same stale report again: still idle.
+			hostReports('busy', 'connected', 1_000);
+			syncHostedAgents();
+			expect(tab().state).toBe('idle');
+
+			// A new turn on the host: drawn running.
+			hostReports('busy', 'connected', 2_000);
+			syncHostedAgents();
+			expect(tab().state).toBe('busy');
+			expect(tab().thinkingStartTime).toBe(2_000);
+		});
+
+		it('forgets the disowned report once the host reports the tab idle', async () => {
+			hostReports('busy', 'connected', 1_000);
+			syncHostedAgents();
+			act$.mockResolvedValue({ ok: true, result: disowned });
+			await interruptTurn('row', { tabId: 't1' });
+
+			hostReports('idle', 'connected');
+			syncHostedAgents();
+			// The host's next turn reuses no state from the old one, even with the same start stamp.
+			hostReports('busy', 'connected', 1_000);
+			syncHostedAgents();
+			expect(tab().state).toBe('busy');
+		});
+
+		it('draws a turn the host streams after the Stop, though its record did not move', async () => {
+			hostReports('busy', 'connected', 1_000);
+			syncHostedAgents();
+			act$.mockResolvedValue({ ok: true, result: disowned });
+			await interruptTurn('row', { tabId: 't1' });
+			expect(tab().state).toBe('idle');
+
+			usePeerMirrorStore.setState((current) => ({
+				peers: {
+					...current.peers,
+					box: {
+						...current.peers.box!,
+						liveTurns: {
+							[liveTurnKey('h1', 't1')]: { startedAt: Date.now() + 1_000, entries: [], busy: true },
+						},
+					},
+				},
+			}));
+			syncHostedAgents();
+			expect(tab().state).toBe('busy');
+		});
+
+		it('leaves a tab the host did stop to the host', async () => {
+			hostReports('busy', 'connected', 1_000);
+			syncHostedAgents();
+			act$.mockResolvedValue({
+				ok: true,
+				result: { kind: 'interrupt', targetTabIds: ['t1'], stoppedTabIds: ['t1'] },
+			});
+			await interruptTurn('row', { tabId: 't1' });
+			syncHostedAgents();
+			expect(tab().state).toBe('busy');
+		});
 	});
 
 	it('draws a running turn running once the mirror is connected, while the SSH outage is still on record (R11)', async () => {
@@ -487,7 +564,7 @@ describe('a turn cut by a lost link (Agent Resilience off: the cut draws its not
 		// Stop goes to the host, as for any running hosted turn: nothing ends here.
 		act$.mockResolvedValue({ ok: true, result: { kind: 'interrupt' } });
 		await interruptTurn('row', { tabId: 't1' });
-		expect(act$).toHaveBeenCalledWith('box', 'h1', { kind: 'interrupt', tabId: 't1' });
+		expect(act$).toHaveBeenCalledWith({ remoteId: 'r1' }, 'h1', { kind: 'interrupt', tabId: 't1' });
 		expect(toastMock).not.toHaveBeenCalled();
 
 		// The cut is settled by the host's report: nothing is kept or sent again.
@@ -967,6 +1044,22 @@ describe('a turn cut by a lost link is kept under the retry card, drawn once (R1
 		expect(linkNotes()).toHaveLength(1);
 	});
 
+	it('keeps the message drawn here a moment before the host stamped its turn', () => {
+		updateSessionWith('row', (session) => ({
+			...session,
+			aiTabs: session.aiTabs.map((tab) => ({
+				...tab,
+				logs: tab.logs.map((entry) =>
+					entry.id === QUESTION.id ? { ...entry, sentToHost: true } : entry
+				),
+			})),
+		}));
+		hostReports('busy', 'reconnecting', QUESTION.timestamp + 11);
+		confirmOutage();
+		syncHostedAgents();
+		expect(queue().map((item) => item.text)).toEqual([QUESTION.text]);
+	});
+
 	// Parity R60: a reload while the host is down keeps the queue (the kept copy) and loses the cut
 	// and the retry. The cut the reloaded window notes again keeps that same copy, never a second
 	// one, and the card ends on "Connection restored" once it is sent.
@@ -1139,6 +1232,36 @@ describe('a turn cut by a lost link is kept under the retry card, drawn once (R1
 		await flush();
 		expect(sends()).toHaveLength(0);
 		expect(getRetryEntry('row', 't1')).toBeUndefined();
+		expect(queue()).toHaveLength(0);
+	});
+
+	it('keeps the station tab and never resends its accepted turn after a link cut', async () => {
+		const before = record();
+		useSessionStore.getState().updateSession(before.id, {
+			liftedTo: { ...before.liftedTo!, stationRemoteId: 'r1' },
+		});
+		cut();
+		expect(queue()).toHaveLength(0);
+		const partial: LogEntry = { id: 'o1', timestamp: 15, source: 'stdout', text: 'Partial reply' };
+		transcript.mockResolvedValue([QUESTION, partial]);
+		useSshOutageStore.getState().applyReachability({ ...hostOutage, reachable: true, since: 60 });
+		usePeerMirrorStore
+			.getState()
+			.hydrate([{ ...peerWith('idle', 'connected'), peerId: 'renamed', hostKind: 'desktop' }]);
+		syncHostedAgents();
+		await flush();
+		syncHostedAgents();
+		await flush();
+		expect(record().id).toBe(before.id);
+		expect(tab().id).toBe(before.activeTabId);
+		expect(tab().logs).toEqual(expect.arrayContaining([expect.objectContaining(partial)]));
+		expect(transcript).toHaveBeenCalledWith(
+			{ remoteId: 'r1' },
+			'h1',
+			't1',
+			expect.objectContaining({ tail: expect.any(Number) })
+		);
+		expect(sends()).toHaveLength(0);
 		expect(queue()).toHaveLength(0);
 	});
 
@@ -1889,7 +2012,13 @@ describe('a turn cut by a lost link is kept under the retry card, drawn once (R1
 		]);
 		expect(sends()).toHaveLength(1);
 		expect(sends()[0][2]).toMatchObject({ kind: 'send', text: edited });
-		expect(sends()[0][2]).not.toHaveProperty('entryId');
+		// Its own entry (drawn at the send), never the original's, which the host already answered.
+		expect((sends()[0][2] as { entryId?: string }).entryId).not.toBe(QUESTION.id);
+		expect(
+			useSessionStore
+				.getState()
+				.sessions[0].aiTabs[0].logs.filter((entry) => entry.id === QUESTION.id)
+		).toHaveLength(1);
 		expect(queue()).toHaveLength(0);
 	});
 

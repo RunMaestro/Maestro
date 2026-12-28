@@ -6,6 +6,7 @@
  * `src/renderer/utils/agentWorkingDirectory.ts` and builds on these.
  */
 
+import { isStationPointer } from './maestro-lib/agents/lift-pointer';
 import { joinPath } from './formatters';
 import { comparablePath, isSameDirectory, trimTrailingSeparators } from './sameDirectory';
 
@@ -32,16 +33,21 @@ export function rebasePathOntoRoot(target: string, oldRoot: string, newRoot: str
 	return target;
 }
 
-/**
- * Why the agent's working directory cannot be changed right now, or `null`
- * when it can. A spawned process keeps the cwd it was launched with, so moving
- * the agent mid-turn would leave the process and the UI describing two
- * different directories. Same rule `update-agent --cwd` enforces.
- */
-export function workingDirectoryChangeBlocker(session: {
+interface WorkingDirectoryAgent {
 	state?: string;
 	aiPid?: number;
-}): string | null {
+	liftedTo?: unknown;
+}
+
+/**
+ * Why this desktop cannot change the working directory. A station owns the
+ * checkout for rows it creates. For other rows, a spawned process keeps the
+ * cwd it was launched with, so the agent has to stop before it can move.
+ */
+export function workingDirectoryChangeBlocker(session: WorkingDirectoryAgent): string | null {
+	if (isStationPointer(session.liftedTo)) {
+		return 'Change this agent’s working directory on its Federation station.';
+	}
 	if (session.state === 'busy' || session.state === 'connecting' || (session.aiPid ?? 0) > 0) {
 		return 'Stop the agent before changing its working directory.';
 	}

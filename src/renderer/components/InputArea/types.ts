@@ -1,7 +1,12 @@
+import type { ReactNode } from 'react';
 import type React from 'react';
-import type { TabCompletionFilter, TabCompletionSuggestion } from '../../hooks';
+import type {
+	TabCompletionFilter,
+	TabCompletionSuggestion,
+} from '../../hooks/input/useTabCompletion';
 import type { MentionPickerItem, MentionCategory } from '../../hooks/input/useMentionPicker';
 import type { BatchRunState, Shortcut, Session, Theme, ThinkingMode } from '../../types';
+import type { CodexDaybreakControl } from '../../../shared/codexCyberAccess';
 import type {
 	GroomingProgress,
 	MergeResult,
@@ -10,6 +15,8 @@ import type {
 } from '../../types/contextMerge';
 
 export interface SlashCommand {
+	/** Where the command comes from; Studio's menu groups by it. */
+	source?: string;
 	command: string;
 	description: string;
 	terminalOnly?: boolean;
@@ -25,6 +32,10 @@ export interface AtMentionSuggestion {
 }
 
 export interface InputAreaProps {
+	/** Studio: why the thread stopped, and what to do about it. */
+	failureNotice?: ReactNode;
+	/** Studio: opens the review from an empty thread. */
+	onReviewChanges?: () => void;
 	session: Session;
 	theme: Theme;
 	setInputValue: (value: string) => void;
@@ -118,8 +129,15 @@ export interface InputAreaProps {
 	onToggleWizardShowThinking?: () => void;
 	currentModel?: string;
 	currentEffort?: string;
+	/** What the CLI's own settings file picks when nothing here does, where Maestro reads it. */
+	cliDefaultModel?: string;
+	cliDefaultEffort?: string;
 	availableModels?: string[];
+	/** Codex: the tab's Daybreak switch and per-model support, or null to draw neither. */
+	daybreak?: CodexDaybreakControl | null;
+	onDaybreakChange?: (on: boolean) => void;
 	availableEfforts?: string[];
+	loadingModelOptions?: boolean;
 	onModelChange?: (model: string) => void;
 	onEffortChange?: (effort: string) => void;
 	/** Re-run model discovery past the cache; omit to hide the dropdown's Refresh. */

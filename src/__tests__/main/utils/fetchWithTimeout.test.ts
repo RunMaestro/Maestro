@@ -1,7 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
+	fetchWithBodyTimeout,
 	fetchWithTimeout,
 	isFetchTimeoutError,
+	isFetchUnreachableError,
 	DEFAULT_FETCH_TIMEOUT_MS,
 } from '../../../main/utils/fetchWithTimeout';
 
@@ -138,6 +140,41 @@ describe('fetchWithTimeout', () => {
 	});
 });
 
+describe('fetchWithBodyTimeout', () => {
+	const originalFetch = global.fetch;
+
+	afterEach(() => {
+		global.fetch = originalFetch;
+		vi.restoreAllMocks();
+	});
+
+	it('resolves with the consumed body when headers and body arrive within budget', async () => {
+		global.fetch = vi.fn().mockResolvedValue({
+			ok: true,
+			json: async () => ({ hello: 'world' }),
+		}) as unknown as typeof fetch;
+
+		const body = await fetchWithBodyTimeout(
+			'https://example.com/api',
+			(res) => res.json(),
+			{},
+			1_000
+		);
+		expect(body).toEqual({ hello: 'world' });
+	});
+
+	it('rejects with TimeoutError when headers arrive promptly but the body stalls past the deadline', async () => {
+		global.fetch = vi.fn().mockResolvedValue({
+			ok: true,
+			json: () => new Promise(() => {}),
+		}) as unknown as typeof fetch;
+
+		await expect(
+			fetchWithBodyTimeout('https://example.com/api', (res) => res.json(), {}, 15)
+		).rejects.toSatisfy(isFetchTimeoutError);
+	});
+});
+
 describe('isFetchTimeoutError', () => {
 	it('is false for ordinary transport errors', () => {
 		expect(isFetchTimeoutError(new Error('ECONNRESET'))).toBe(false);
@@ -148,5 +185,16 @@ describe('isFetchTimeoutError', () => {
 	it('is true only for the DOMException this helper raises', () => {
 		expect(isFetchTimeoutError(new DOMException('too slow', 'TimeoutError'))).toBe(true);
 		expect(isFetchTimeoutError(new DOMException('cancelled', 'AbortError'))).toBe(false);
+	});
+});
+
+describe('isFetchUnreachableError', () => {
+	it('is true for a request that got no whole answer, and false for any other failure', () => {
+		expect(isFetchUnreachableError(new TypeError('fetch failed'))).toBe(true);
+		// undici's error for a connection that drops while the body is read.
+		expect(isFetchUnreachableError(new TypeError('terminated'))).toBe(true);
+		expect(isFetchUnreachableError(new DOMException('too slow', 'TimeoutError'))).toBe(true);
+		expect(isFetchUnreachableError(new TypeError('x is not a function'))).toBe(false);
+		expect(isFetchUnreachableError(new SyntaxError('Unexpected token <'))).toBe(false);
 	});
 });

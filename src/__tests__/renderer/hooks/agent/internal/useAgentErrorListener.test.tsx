@@ -1,7 +1,9 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { resetStore } from '../../../../helpers/resetStores';
 import { renderHook, waitFor } from '@testing-library/react';
 import { useAgentErrorListener } from '../../../../../renderer/hooks/agent/internal/useAgentErrorListener';
 import { useSessionStore } from '../../../../../renderer/stores/sessionStore';
+import { useSettingsStore } from '../../../../../renderer/stores/settingsStore';
 import { useModalStore } from '../../../../../renderer/stores/modalStore';
 import { createMockSession } from '../../../../helpers/mockSession';
 import { createMockAITab } from '../../../../helpers/mockTab';
@@ -12,7 +14,6 @@ import {
 	cancelRetry,
 	cancelContextCompaction,
 	noteFailedTurnExited,
-	registerBatchResumer,
 	scheduleRetryForError,
 	retryNow,
 	getRetryEntry,
@@ -21,9 +22,15 @@ import {
 } from '../../../../../renderer/stores/retryStore';
 import { AGENT_MODES, createModeSession } from '../../../../helpers';
 import { getSessionSshRemoteId } from '../../../../../renderer/utils/sessionHelpers';
+import { registerBatchResumer } from '../../../../../renderer/services/batchResumer';
 import { useAgentStore } from '../../../../../renderer/stores/agentStore';
+import {
+	clearAutoResume,
+	useAutoRunResumeStore,
+} from '../../../../../renderer/stores/autoRunResumeStore';
 import { registerContextCompactionSpawner } from '../../../../../renderer/services/contextCompaction';
 import { useAuthOutageStore } from '../../../../../renderer/stores/authOutageStore';
+import { useGroupChatStore } from '../../../../../renderer/stores/groupChatStore';
 import * as runtimeContext from '../../../../../renderer/utils/runtimeContext';
 import { useSshOutageStore } from '../../../../../renderer/stores/sshOutageStore';
 import {
@@ -68,13 +75,7 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	handler = undefined;
 	authExpiredHandler = undefined;
-	useSessionStore.setState({
-		sessions: [],
-		groups: [],
-		activeSessionId: '',
-		initialLoadComplete: false,
-		removedWorktreePaths: new Set(),
-	});
+	resetStore(useSessionStore);
 	useModalStore.getState().closeAll();
 	useAuthOutageStore.setState({ outages: {} });
 	useRetryStore.setState({ retries: {}, outages: {} });
@@ -128,7 +129,7 @@ describe('useAgentErrorListener', () => {
 	it('opens the agentError modal and stamps session error state', () => {
 		const tab = createMockAITab({ id: 'tab-1' });
 		const session = createMockSession({ id: 'sess-1', aiTabs: [tab], activeTabId: 'tab-1' });
-		useSessionStore.setState({ sessions: [session] } as any);
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id } as any);
 
 		renderHook(() => useAgentErrorListener(makeDeps()));
 		handler!('sess-1-ai-tab-1', { ...baseError, type: 'agent_crashed' });
@@ -143,6 +144,83 @@ describe('useAgentErrorListener', () => {
 		expect(agentErrorEntry).toBeDefined();
 		expect(agentErrorEntry?.data).toEqual({ sessionId: 'sess-1' });
 	});
+
+	it('keeps a failure in the thread in Studio, under an id every client agrees on', () => {
+		const { encoreFeatures } = useSettingsStore.getState();
+		useSettingsStore.setState({ encoreFeatures: { ...encoreFeatures, studio: true } });
+		const tab = createMockAITab({ id: 'tab-1' });
+		const session = createMockSession({ id: 'sess-1', aiTabs: [tab], activeTabId: 'tab-1' });
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+
+		renderHook(() => useAgentErrorListener(makeDeps()));
+		handler!('sess-1-ai-tab-1', { ...baseError, type: 'agent_crashed' });
+		useSettingsStore.setState({ encoreFeatures });
+
+		expect(useModalStore.getState().modals.get('agentError')?.open ?? false).toBe(false);
+		const [failed] = useSessionStore.getState().sessions[0].aiTabs;
+		expect(failed.agentError?.type).toBe('agent_crashed');
+		expect(failed.logs.at(-1)?.id).toBe(`agent-error-tab-1-${baseError.timestamp}`);
+	});
+
+	it('tells about a background agent with a toast and leaves the view alone', () => {
+		useNotificationStore.setState({ toasts: [] });
+		const tab = createMockAITab({ id: 'tab-1' });
+		const background = createMockSession({ id: 'sess-bg', aiTabs: [tab], activeTabId: 'tab-1' });
+		const onScreen = createMockSession({ id: 'sess-front' });
+		useSessionStore.setState({
+			sessions: [onScreen, background],
+			activeSessionId: onScreen.id,
+		} as any);
+
+		renderHook(() => useAgentErrorListener(makeDeps()));
+		handler!('sess-bg-ai-tab-1', { ...baseError, type: 'agent_crashed' });
+
+		expect(useModalStore.getState().modals.get('agentError')?.open ?? false).toBe(false);
+		expect(useNotificationStore.getState().toasts).toEqual([
+			expect.objectContaining({ type: 'error', sessionId: 'sess-bg', tabId: 'tab-1' }),
+		]);
+		// The error itself still lands on the agent and its tab.
+		const updated = useSessionStore.getState().sessions.find((s) => s.id === 'sess-bg')!;
+		expect(updated.state).toBe('error');
+		expect(updated.aiTabs[0].agentError?.type).toBe('agent_crashed');
+	});
+
+	it('treats the active agent as hidden while a group chat covers it', () => {
+		useNotificationStore.setState({ toasts: [] });
+		const session = createMockSession({ id: 'sess-1', aiTabs: [createMockAITab({ id: 'tab-1' })] });
+		useSessionStore.setState({ sessions: [session], activeSessionId: 'sess-1' } as any);
+		useGroupChatStore.setState({ activeGroupChatId: 'chat-1' });
+		const { unmount } = renderHook(() => useAgentErrorListener(makeDeps()));
+		try {
+			handler!('sess-1-ai-tab-1', { ...baseError, type: 'agent_crashed' });
+			expect(useModalStore.getState().modals.get('agentError')?.open ?? false).toBe(false);
+			expect(useNotificationStore.getState().toasts).toHaveLength(1);
+		} finally {
+			unmount();
+			useGroupChatStore.setState({ activeGroupChatId: null });
+		}
+	});
+
+	it('toasts in a browser too, but leaves the notification command to the host', () => {
+		const remote = vi.spyOn(runtimeContext, 'isWebDesktop').mockReturnValue(true);
+		useNotificationStore.setState({ toasts: [] });
+		const session = createMockSession({
+			id: 'sess-bg',
+			aiTabs: [createMockAITab({ id: 'tab-1' })],
+		});
+		useSessionStore.setState({ sessions: [session], activeSessionId: 'sess-front' } as any);
+		const { unmount } = renderHook(() => useAgentErrorListener(makeDeps()));
+		try {
+			handler!('sess-bg-ai-tab-1', { ...baseError, type: 'agent_crashed' });
+			expect(useNotificationStore.getState().toasts).toEqual([
+				expect.objectContaining({ sessionId: 'sess-bg', skipCustomNotification: true }),
+			]);
+		} finally {
+			unmount();
+			remote.mockRestore();
+		}
+	});
+
 	it('renders remote errors without scheduling a second host retry', () => {
 		const remote = vi.spyOn(runtimeContext, 'isWebDesktop').mockReturnValue(true);
 		const tab = createMockAITab({ id: 'remote-tab' });
@@ -343,7 +421,7 @@ describe('useAgentErrorListener', () => {
 				activeTabId: activeTab.id,
 				contextUsage: 37,
 			});
-			useSessionStore.setState({ sessions: [session] });
+			useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
 			seedSnapshot(session.id, tab.id);
 			const deps = makeDeps();
 			const error = {
@@ -824,48 +902,126 @@ describe('useAgentErrorListener', () => {
 		cancelRetry('sess-1', 'tab-1');
 	});
 
-	it('auto-continues an Auto Run batch (resumes instead of pausing for the user)', () => {
-		const tab = createMockAITab({ id: 'tab-1' });
-		const session = createMockSession({ id: 'sess-1', aiTabs: [tab], activeTabId: 'tab-1' });
-		useSessionStore.setState({ sessions: [session] } as any);
-
-		// A running batch owns the turn; register the resume hook App normally wires.
+	describe('while an Auto Run is running on the same agent', () => {
+		const policy = { delayMs: 60_000, maxAttempts: 3 };
 		const resumer = vi.fn();
-		registerBatchResumer(resumer);
-		const pauseBatchOnError = vi.fn();
-		const deps = {
-			...makeDeps(),
-			getBatchStateRef: {
-				current: () => ({
-					isRunning: true,
-					errorPaused: false,
-					documents: ['plan.md'],
-					currentDocumentIndex: 0,
-				}),
-			},
-			pauseBatchOnErrorRef: { current: pauseBatchOnError },
-		} as any;
+		const processQueuedItem = vi.fn().mockResolvedValue(true);
+		const realProcessQueuedItem = useAgentStore.getState().processQueuedItem;
 
-		renderHook(() => useAgentErrorListener(deps));
-		handler!('sess-1-ai-tab-1', overloadError);
+		function setup() {
+			const tab = createMockAITab({ id: 'tab-1' });
+			const session = createMockSession({ id: 'sess-1', aiTabs: [tab], activeTabId: 'tab-1' });
+			useSessionStore.setState({ sessions: [session] } as any);
+			const pauseBatchOnError = vi.fn();
+			const addHistoryEntry = vi.fn();
+			const deps = {
+				...makeDeps(),
+				getBatchStateRef: {
+					current: () => ({
+						isRunning: true,
+						errorPaused: false,
+						documents: ['plan.md'],
+						currentDocumentIndex: 0,
+						autoResumePolicy: policy,
+					}),
+				},
+				pauseBatchOnErrorRef: { current: pauseBatchOnError },
+				addHistoryEntryRef: { current: addHistoryEntry },
+			} as any;
+			renderHook(() => useAgentErrorListener(deps));
+			return { pauseBatchOnError, addHistoryEntry };
+		}
 
-		// The batch was parked (so the loop can be resumed) but the modal stays shut.
-		expect(pauseBatchOnError).toHaveBeenCalled();
-		expect(useModalStore.getState().modals.get('agentError')?.open ?? false).toBe(false);
+		beforeEach(() => {
+			registerBatchResumer(resumer);
+			useAgentStore.setState({ processQueuedItem } as any);
+			useNotificationStore.setState({ toasts: [] });
+			useAutoRunResumeStore.setState({ entries: {} });
+		});
 
-		// A batch-resume retry was scheduled (no prompt snapshot needed).
-		const entry = useRetryStore.getState().retries['sess-1:tab-1'];
-		expect(entry?.mode).toBe('batch-resume');
-		expect(entry?.strategy).toBe('availability');
+		afterEach(() => {
+			cancelRetry('sess-1', 'tab-1');
+			clearAutoResume('sess-1');
+			registerBatchResumer(null);
+			useAgentStore.setState({ processQueuedItem: realProcessQueuedItem });
+		});
 
-		cancelRetry('sess-1', 'tab-1');
-		registerBatchResumer(null);
+		// The run's tasks have their own `-batch-` process. A chat tab failing beside
+		// it used to be taken for the run's failure: the retry resumed the run instead
+		// of re-sending the message, and its card stuck on "Next attempt now...".
+		it('re-sends a failed chat turn and leaves the run alone', () => {
+			const { pauseBatchOnError, addHistoryEntry } = setup();
+			seedSnapshot('sess-1', 'tab-1');
+
+			handler!('sess-1-ai-tab-1', overloadError);
+
+			expect(pauseBatchOnError).not.toHaveBeenCalled();
+			expect(addHistoryEntry).not.toHaveBeenCalled();
+			expect(useNotificationStore.getState().toasts).toHaveLength(0);
+			expect(useRetryStore.getState().retries['sess-1:tab-1']?.heldItemId).toBe('item-1');
+
+			retryNow('sess-1', 'tab-1');
+			expect(processQueuedItem).toHaveBeenCalledWith(
+				'sess-1',
+				expect.objectContaining({ id: 'item-1', text: 'hi' }),
+				expect.anything()
+			);
+			expect(resumer).not.toHaveBeenCalled();
+		});
+
+		it('leaves the run alone when the chat failure cannot be retried', () => {
+			const { pauseBatchOnError, addHistoryEntry } = setup();
+			useSessionStore.setState({ activeSessionId: 'sess-1' });
+
+			handler!('sess-1-ai-tab-1', { ...baseError, type: 'agent_crashed' });
+
+			expect(pauseBatchOnError).not.toHaveBeenCalled();
+			expect(addHistoryEntry).not.toHaveBeenCalled();
+			expect(useAutoRunResumeStore.getState().entries['sess-1']).toBeUndefined();
+			// The chat tab still surfaces its own error.
+			expect(useSessionStore.getState().sessions[0].aiTabs[0].agentError?.type).toBe(
+				'agent_crashed'
+			);
+			expect(useModalStore.getState().modals.get('agentError')?.open).toBe(true);
+		});
+
+		it("parks the run and schedules its auto-resume when the run's own task fails", () => {
+			const { pauseBatchOnError, addHistoryEntry } = setup();
+
+			handler!('sess-1-batch-1700000000000', { ...baseError, type: 'agent_crashed' });
+
+			expect(pauseBatchOnError).toHaveBeenCalledTimes(1);
+			expect(addHistoryEntry).toHaveBeenCalledTimes(1);
+			expect(useNotificationStore.getState().toasts).toHaveLength(1);
+			expect(useAutoRunResumeStore.getState().entries['sess-1']).toMatchObject({
+				attempts: 1,
+				maxAttempts: policy.maxAttempts,
+			});
+			expect(useRetryStore.getState().retries).toEqual({});
+		});
+
+		// The limit coordinator resumes a run parked on a limit. No chat retry or
+		// compaction may take the task over.
+		it.each([
+			['a context limit', { type: 'token_exhaustion' }],
+			['a Grok context limit', { type: 'token_exhaustion', agentId: 'grok' }],
+			['a provider overload', overloadError],
+		])("arms no chat retry when the run's own task fails on %s", (_label, error) => {
+			const { pauseBatchOnError } = setup();
+			seedSnapshot('sess-1', 'tab-1');
+
+			handler!('sess-1-batch-1700000000000', { ...baseError, ...error });
+
+			expect(pauseBatchOnError).toHaveBeenCalledTimes(1);
+			expect(useRetryStore.getState().retries).toEqual({});
+			expect(processQueuedItem).not.toHaveBeenCalled();
+		});
 	});
 
 	it('falls back to the error modal when there is no prompt to resend', () => {
 		const tab = createMockAITab({ id: 'tab-2' });
 		const session = createMockSession({ id: 'sess-2', aiTabs: [tab], activeTabId: 'tab-2' });
-		useSessionStore.setState({ sessions: [session] } as any);
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id } as any);
 		// No seedSnapshot → nothing captured → cannot auto-retry.
 
 		renderHook(() => useAgentErrorListener(makeDeps()));
@@ -986,7 +1142,7 @@ describe('useAgentErrorListener', () => {
 			aiTabs: [tab],
 			activeTabId: 'tab-1',
 		});
-		useSessionStore.setState({ sessions: [session] } as any);
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id } as any);
 		seedSnapshot('sess-1', 'tab-1');
 
 		renderHook(() => useAgentErrorListener(makeDeps()));
@@ -1019,6 +1175,18 @@ describe('useAgentErrorListener', () => {
 		handler!('sess-1-synopsis', baseError);
 
 		expect(useSessionStore.getState().sessions[0].state).not.toBe('error');
+	});
+
+	it('leaves the open chat tab alone when the Cue assistant fails', () => {
+		const tab = createMockAITab({ id: 'tab-1', agentSessionId: 'chat-1' });
+		const session = createMockSession({ id: 'sess-1', aiTabs: [tab], activeTabId: 'tab-1' });
+		useSessionStore.setState({ sessions: [session] } as any);
+
+		renderHook(() => useAgentErrorListener(makeDeps()));
+		handler!('sess-1-cue-assist-1700000000000', { ...baseError, type: 'session_not_found' });
+		handler!('sess-1-cue-assist-1700000000000', baseError);
+
+		expect(useSessionStore.getState().sessions[0]).toBe(session);
 	});
 
 	describe('effort refused by the provider', () => {
@@ -1156,7 +1324,7 @@ describe('useAgentErrorListener', () => {
 				aiTabs: [tab],
 				activeTabId: 'tab-1',
 			});
-			useSessionStore.setState({ sessions: [session] } as any);
+			useSessionStore.setState({ sessions: [session], activeSessionId: session.id } as any);
 			noteDispatch(
 				id,
 				{ id: `turn-${id}`, timestamp: 1, tabId: 'tab-1', type: 'message', text: PROMPT },
@@ -1295,7 +1463,7 @@ describe('useAgentErrorListener - SSH transport errors', () => {
 	function seedSshSession() {
 		const tab = createMockAITab({ id: 'tab-1' });
 		const session = createMockSession({ id: 'sess-ssh', aiTabs: [tab], activeTabId: 'tab-1' });
-		useSessionStore.setState({ sessions: [session] } as any);
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id } as any);
 	}
 
 	function mockReachability(reachable: boolean) {
@@ -1396,7 +1564,7 @@ describe('Auto Run history hint for agent_not_installed', () => {
 		};
 
 		renderHook(() => useAgentErrorListener(deps as any));
-		handler!('sess-batch-ai-tab-1', error);
+		handler!('sess-batch-batch-1700000000000', error);
 		return addHistoryEntry;
 	}
 

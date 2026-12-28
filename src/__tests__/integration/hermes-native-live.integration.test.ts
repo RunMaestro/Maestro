@@ -80,12 +80,10 @@ describe.skipIf(!LIVE)('Hermes native gateway live control', () => {
 			sessionId: 'hermes-live-native',
 			toolType: 'hermes',
 			cwd: workspace,
-			command: 'C:/Users/Administrator/AppData/Local/hermes/hermes-agent/venv/Scripts/python.exe',
-			args: ['-m', 'tui_gateway.entry'],
-			customEnvVars: {
-				PYTHONPATH: 'C:/Users/Administrator/AppData/Local/hermes/hermes-agent',
-				HERMES_HOME: 'C:/Users/Administrator/AppData/Local/hermes/hermes-agent',
-			},
+			// The installed `hermes` launcher; the spawner resolves the gateway from it
+			// (a checkout venv, or `hermes --run-module` on v1.0.0 and later).
+			command: process.env.HERMES_LIVE_COMMAND || 'hermes',
+			args: [],
 			harnessControlMode: 'native',
 			permissionMode: 'standard',
 			prompt:

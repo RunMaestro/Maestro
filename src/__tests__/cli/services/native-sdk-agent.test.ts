@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { query } from '@anthropic-ai/claude-agent-sdk';
-import { spawnNativeSdkAgent } from '../../../cli/services/native-sdk-agent';
+import { spawnNativeSdkAgent, withNativeTimeout } from '../../../cli/services/native-sdk-agent';
 import { initializeOutputParsers } from '../../../main/parsers';
 
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: vi.fn() }));
@@ -508,6 +508,21 @@ describe('CLI native SDK ownership', () => {
 		}
 	});
 
+	it('returns interruptedResult at entry to withNativeTimeout when signal is already aborted', async () => {
+		const controller = new AbortController();
+		controller.abort();
+		const run = vi.fn();
+
+		const result = await withNativeTimeout(
+			{ harnessControlMode: 'native', signal: controller.signal, timeoutMs: 1_000 },
+			run
+		);
+
+		expect(run).not.toHaveBeenCalled();
+		expect(result.success).toBe(false);
+		expect(result.outcome).toBe('interrupted');
+	});
+
 	it('preserves session identity and usage when a started turn is cancelled', async () => {
 		const controller = new AbortController();
 		queryMock.mockImplementation(
@@ -535,5 +550,37 @@ describe('CLI native SDK ownership', () => {
 		expect(result.outcome).toBe('interrupted');
 		expect(result.agentSessionId).toBe('session-cancelled');
 		expect(result.usageStats).toBeDefined();
+	});
+
+	it.each([
+		['succeeds when the model answered after a denied tool call', 'end_turn', undefined, true],
+		['fails when the flagged result is an API failure', 'stop_sequence', 404, false],
+	])('%s', async (_name, stop_reason, api_error_status, success) => {
+		queryMock.mockImplementation(
+			() =>
+				({
+					close: vi.fn(),
+					async *[Symbol.asyncIterator]() {
+						yield {
+							type: 'result',
+							subtype: 'success',
+							is_error: true,
+							result: 'ANSWER',
+							stop_reason,
+							api_error_status,
+							permission_denials: [{ tool_name: 'Bash', tool_use_id: 'tool-1', tool_input: {} }],
+							session_id: 'claude-session',
+						};
+						throw new Error('Claude Code returned an error result: ANSWER');
+					},
+				}) as never
+		);
+
+		const result = await spawnNativeSdkAgent('claude-code', process.cwd(), 'test', undefined, {
+			harnessControlMode: 'native',
+		});
+
+		expect(result.success).toBe(success);
+		if (success) expect(result.response).toBe('ANSWER');
 	});
 });

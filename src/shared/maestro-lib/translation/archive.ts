@@ -28,7 +28,6 @@ export interface TranslationJournal {
 	result?: TranslationResult;
 	error?: string;
 	failurePhase?: TranslationOperationState;
-	knowledgeDirectory?: string;
 	/** Native hashes captured at staged readback, never reconstructed from later destination work. */
 	destinationObserved?: Record<string, string>;
 }

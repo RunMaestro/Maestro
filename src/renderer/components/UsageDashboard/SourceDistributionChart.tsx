@@ -27,6 +27,8 @@ import {
 import { useTokenSeries } from './TokenSeriesContext';
 import { ChartLoadingOverlay } from './ChartLoadingOverlay';
 import { DistributionDonut, type DonutSliceDatum } from './DistributionDonut';
+import { ChartCard } from './primitives';
+import { DONUT_HEADER_INSET } from './chartUtils';
 import { delegationColors } from './delegationColors';
 import { usePersistedChoice } from '../../hooks/ui/usePersistedChoice';
 
@@ -56,10 +58,10 @@ interface SourceDistributionChartProps {
 	/** Input + output tokens across Cue runs in range, for Tokens mode. */
 	cueTokens?: number | null;
 	/**
-	 * Set when the range reaches further back than Cue keeps its run history: the
-	 * Cue slice then only covers the last N days, and the chart says so.
+	 * Set when the range starts before Cue statistics do (`cueStatsStartNote()`):
+	 * the Cue slice then covers only part of the range, and the chart says so.
 	 */
-	cueRetentionDays?: number | null;
+	cueStatsNote?: string | null;
 }
 
 export const SourceDistributionChart = memo(function SourceDistributionChart({
@@ -69,7 +71,7 @@ export const SourceDistributionChart = memo(function SourceDistributionChart({
 	delegation = null,
 	includeCue = false,
 	cueTokens = null,
-	cueRetentionDays = null,
+	cueStatsNote = null,
 }: SourceDistributionChartProps) {
 	const stored = usePersistedChoice(METRIC_STORAGE_KEY, METRIC_MODES, 'count');
 	const modes = useMemo<ChartMetricMode[]>(
@@ -131,28 +133,39 @@ export const SourceDistributionChart = memo(function SourceDistributionChart({
 	const showTokenError = metricMode === 'tokens' && !tokensLoading && !!tokensError;
 
 	return (
-		<div
-			className="p-4 rounded-lg"
-			style={{ backgroundColor: theme.colors.bgMain }}
+		<ChartCard
+			theme={theme}
+			title="Query Source"
+			headerClassName="flex flex-wrap items-center justify-between gap-2 mb-4"
+			headerRight={
+				// Lines the toggle's right edge up with the centered donut + legend block.
+				<div style={{ marginRight: DONUT_HEADER_INSET }}>
+					<MetricModeToggle
+						mode={metricMode}
+						onChange={stored.setValue}
+						theme={theme}
+						modes={modes}
+						labels={OVERVIEW_METRIC_LABELS}
+						tokensLoading={tokensLoading}
+					/>
+				</div>
+			}
 			role="figure"
-			aria-label={`Query source chart showing ${metricModeNoun(metricMode)} by source: ${
+			ariaLabel={`Query source chart showing ${metricModeNoun(metricMode)} by source: ${
 				includeCue ? 'Interactive, Auto Run, and Cue' : 'Interactive and Auto Run'
 			}.`}
+			footer={
+				includeCue && cueStatsNote ? (
+					<p
+						className="mt-3 text-2xs"
+						style={{ color: theme.colors.textDim }}
+						data-testid="source-cue-stats-note"
+					>
+						{cueStatsNote}, so the Cue slice covers only part of this range.
+					</p>
+				) : undefined
+			}
 		>
-			<div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-				<h3 className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-					Query Source
-				</h3>
-				<MetricModeToggle
-					mode={metricMode}
-					onChange={stored.setValue}
-					theme={theme}
-					modes={modes}
-					labels={OVERVIEW_METRIC_LABELS}
-					tokensLoading={tokensLoading}
-				/>
-			</div>
-
 			<div className="relative">
 				<ChartLoadingOverlay visible={tokensLoading} theme={theme} />
 				{showTokenError ? (
@@ -181,18 +194,7 @@ export const SourceDistributionChart = memo(function SourceDistributionChart({
 					/>
 				)}
 			</div>
-
-			{includeCue && cueRetentionDays != null && (
-				<p
-					className="mt-3 text-2xs"
-					style={{ color: theme.colors.textDim }}
-					data-testid="source-cue-retention"
-				>
-					Cue keeps {cueRetentionDays} days of run history, so the Cue slice covers only the last{' '}
-					{cueRetentionDays} days of this range.
-				</p>
-			)}
-		</div>
+		</ChartCard>
 	);
 });
 

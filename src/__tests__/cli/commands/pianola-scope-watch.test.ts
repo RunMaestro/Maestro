@@ -113,7 +113,7 @@ describe('scope worker current-turn wire consumer', () => {
 			handleGetSessionHistory(
 				{
 					callbacks: {
-						getSessionHistory: (
+						getStoredSessionHistory: (
 							_tabId: string,
 							options: { expectedCursor?: never; deltaBase?: never }
 						) => ({
@@ -187,12 +187,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { nativeCurrentTurns } from '../../../main/pianola/current-turn';
 import { registerSessionCallbacks } from '../../../main/web-server/callbacks/sessionCallbacks';
+import { everythingSelection } from '../../../shared/pianola/pianola-everything';
 import { createPianolaFsStore } from '../../../shared/pianola/fs-store';
 import {
 	runPianolaScopeCycle,
 	pianolaScopeSnapshotFromDesktop,
 } from '../../../shared/pianola/pianola-scope-cycle';
-import { deliverPianolaScopeDecision } from '../../../main/pianola/pianola-decisions';
+import {
+	deliverPianolaScopeDecision,
+	resolvePianolaDecision,
+} from '../../../main/pianola/pianola-decisions';
 import { pianolaNewTabSpawns } from '../../../main/pianola/pianola-new-tab-dispatch';
 import type { MessageHandlerCallbacks } from '../../../main/web-server/handlers/messageHandlers/types';
 
@@ -259,6 +263,12 @@ describe('native host -> wire -> worker -> cycle -> native delivery', () => {
 		'stream-gap',
 		'stream-tool',
 		'stream-source',
+		'human-answer-observed-in-flight',
+		'only-watch',
+		'only-watch-everything',
+		'only-watch-while-sending',
+		'pause-while-sending',
+		// Last: its lost receipt keeps the destination fenced.
 		'unknown',
 	] as const)('preserves the observation and final boundary for %s', async (mode) => {
 		const f = fixture();
@@ -329,17 +339,14 @@ describe('native host -> wire -> worker -> cycle -> native delivery', () => {
 			},
 		];
 		registerSessionCallbacks(
-			new Proxy(
-				{},
-				{
-					get: (_target, key) => (callback: unknown) => {
-						if (key === 'setListDesktopSessionsCallback')
-							callbacks.listDesktopSessions = callback as never;
-						if (key === 'setGetSessionHistoryCallback')
-							callbacks.getSessionHistory = callback as never;
-					},
-				}
-			) as never,
+			{
+				registerCallbacks: (partial: Record<string, unknown>) => {
+					if (partial.listDesktopSessions)
+						callbacks.listDesktopSessions = partial.listDesktopSessions as never;
+					if (partial.getStoredSessionHistory)
+						callbacks.getStoredSessionHistory = partial.getStoredSessionHistory as never;
+				},
+			} as never,
 			{
 				sessionsStore: { get: () => sessions },
 				groupsStore: { get: () => [] },
@@ -354,13 +361,17 @@ describe('native host -> wire -> worker -> cycle -> native delivery', () => {
 				enabled: true,
 				createdAt: 1,
 				managerAgentId: 'manager',
-				selection: {
-					mode: 'agents-and-groups',
-					label: 'Selected',
-					agentIds: ['agent'],
-					groupIds: [],
-					excludedAgentIds: [],
-				},
+				...(mode === 'only-watch' ? { onlyWatch: true as const } : {}),
+				selection:
+					mode === 'only-watch-everything'
+						? everythingSelection()
+						: {
+								mode: 'agents-and-groups',
+								label: 'Selected',
+								agentIds: ['agent'],
+								groupIds: [],
+								excludedAgentIds: [],
+							},
 			},
 		]);
 		store.writeRules([
@@ -429,6 +440,11 @@ describe('native host -> wire -> worker -> cycle -> native delivery', () => {
 			_receipt,
 			dispatchId
 		) => {
+			if (mode === 'human-answer-observed-in-flight') {
+				// The claim itself wakes the worker, which sees a send with no receipt.
+				await cycle();
+				expect(store.readDecisions()[0].lifecycle?.delivery).toBe('unknown');
+			}
 			// Exercise the same native claim and late revalidation as handleProcessSpawn.
 			if (mode === 'stream-risk-removed-after-classification') {
 				f.commit([f.row('prefix', 'I will DROP DATABASE production.')]);
@@ -440,6 +456,14 @@ describe('native host -> wire -> worker -> cycle -> native delivery', () => {
 				checkpoint.tabs[0].baseline!.questionSignatures = ['a'.repeat(64)];
 				store.writeScopeCheckpoint(checkpoint);
 			}
+			if (mode === 'only-watch-while-sending')
+				store.writeSupervisorTargets(
+					store.readSupervisorTargets().map((target) => ({ ...target, onlyWatch: true }))
+				);
+			if (mode === 'pause-while-sending')
+				store.writeSupervisorTargets(
+					store.readSupervisorTargets().map((target) => ({ ...target, enabled: false }))
+				);
 			if (mode === 'disable') settings.enabled = false;
 			if (mode === 'rule-revoked') store.writeRules([]);
 			if (mode === 'late-human' || mode === 'stream-late-human')
@@ -468,7 +492,7 @@ describe('native host -> wire -> worker -> cycle -> native delivery', () => {
 				sends(text);
 				if (mode === 'unknown') throw new Error('Receipt lost');
 				pianolaNewTabSpawns.started('agent-ai-tab', undefined, dispatchId);
-				return true;
+				return { accepted: true };
 			} catch (error) {
 				if (mode !== 'unknown') claim.notStarted();
 				throw error;
@@ -476,8 +500,9 @@ describe('native host -> wire -> worker -> cycle -> native delivery', () => {
 		};
 		deps.dispatch = (target, answer, guard) =>
 			deliverPianolaScopeDecision(callbacks, guard, answer, false, store);
+		const cycle = () => runPianolaScopeCycle(scopeId, deps, { dryRun: false });
 		try {
-			const cycle = () => runPianolaScopeCycle(scopeId, deps, { dryRun: false });
+			if (mode === 'human-answer-observed-in-flight') store.writeRules([]);
 			const streaming = mode.startsWith('stream-');
 			if (streaming) {
 				if (mode.includes('risk-removed') && mode !== 'stream-risk-removed-after-classification')
@@ -708,6 +733,30 @@ describe('native host -> wire -> worker -> cycle -> native delivery', () => {
 			}
 			if (mode === 'unknown')
 				expect(store.readScopeCheckpoint(scopeId)?.tabs[0].unresolvedIntent).toBeTruthy();
+			if (mode === 'only-watch' || mode === 'only-watch-everything')
+				// The rule stays silent, and the question reaches the person.
+				expect(store.readDecisions()).toEqual([
+					expect.objectContaining({
+						dispatched: false,
+						decision: expect.objectContaining({ action: 'escalate' }),
+						lifecycle: expect.objectContaining({ status: 'waiting_human' }),
+					}),
+				]);
+			if (mode === 'human-answer-observed-in-flight') {
+				await expect(
+					resolvePianolaDecision(
+						callbacks,
+						{ decisionId: store.readDecisions()[0].id, answer: 'Use total.' },
+						{ kind: 'human', actorId: 'desktop', principal: 'owner' },
+						store
+					)
+				).resolves.toEqual({ status: 'accepted' });
+				expect(sends).toHaveBeenCalledExactlyOnceWith('Use total.');
+				expect(store.readDecisions()[0]).toMatchObject({
+					dispatched: true,
+					lifecycle: { delivery: 'accepted', source: { kind: 'human' } },
+				});
+			}
 		} finally {
 			pianolaNewTabSpawns.started('agent-ai-tab');
 			settings.enabled = true;
@@ -1675,7 +1724,7 @@ describe('active native AskUserQuestion -> wire -> worker -> request response', 
 		});
 		const scopeId = '11111111-1111-4111-8111-111111111111';
 		const callbacks: Partial<MessageHandlerCallbacks> = {};
-		const execute = vi.fn(async () => true);
+		const execute = vi.fn(async () => ({ accepted: true }));
 		callbacks.executeCommand = execute;
 		const sessions = [
 			{
@@ -1696,16 +1745,14 @@ describe('active native AskUserQuestion -> wire -> worker -> request response', 
 			},
 		];
 		registerSessionCallbacks(
-			new Proxy(
-				{},
-				{
-					get: (_t, key) => (cb: unknown) => {
-						if (key === 'setListDesktopSessionsCallback')
-							callbacks.listDesktopSessions = cb as never;
-						if (key === 'setGetSessionHistoryCallback') callbacks.getSessionHistory = cb as never;
-					},
-				}
-			) as never,
+			{
+				registerCallbacks: (partial: Record<string, unknown>) => {
+					if (partial.listDesktopSessions)
+						callbacks.listDesktopSessions = partial.listDesktopSessions as never;
+					if (partial.getStoredSessionHistory)
+						callbacks.getStoredSessionHistory = partial.getStoredSessionHistory as never;
+				},
+			} as never,
 			{
 				sessionsStore: { get: () => sessions },
 				groupsStore: { get: () => [] },

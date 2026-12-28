@@ -1,49 +1,64 @@
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
 import { TerminalSearchBar } from '../../../renderer/components/TerminalSearchBar';
-import { LayerStackProvider } from '../../../renderer/contexts/LayerStackContext';
+import { MODAL_PRIORITIES } from '../../../renderer/constants/modalPriorities';
+import { createLayerProbe, pressEscape } from '../../helpers/layerProbe';
 import { mockTheme } from '../../helpers/mockTheme';
+import { renderWithLayerStack } from '../../helpers/renderWithLayerStack';
 
 function setup() {
-	const onSearchNext = vi.fn(() => true);
-	const onSearchPrevious = vi.fn(() => true);
-	render(
-		<LayerStackProvider>
+	const probe = createLayerProbe();
+	const ui = (isOpen: boolean, onClose: () => void) => (
+		<>
+			<probe.Probe />
 			<TerminalSearchBar
 				theme={mockTheme}
-				isOpen={true}
-				onClose={vi.fn()}
-				onSearch={vi.fn(() => true)}
-				onSearchNext={onSearchNext}
-				onSearchPrevious={onSearchPrevious}
+				isOpen={isOpen}
+				onClose={onClose}
+				onSearch={() => true}
+				onSearchNext={() => true}
+				onSearchPrevious={() => true}
 			/>
-		</LayerStackProvider>
+		</>
 	);
-	const input = screen.getByPlaceholderText('Search...');
-	fireEvent.change(input, { target: { value: 'needle' } });
-	return { input, onSearchNext, onSearchPrevious };
+	return { probe, ui };
 }
 
-describe('TerminalSearchBar Enter', () => {
-	it('moves to the next match on Enter and the previous one on Shift+Enter', () => {
-		const { input, onSearchNext, onSearchPrevious } = setup();
+describe('TerminalSearchBar layer', () => {
+	it('registers a non-blocking overlay only while it is open', () => {
+		const { probe, ui } = setup();
+		const view = renderWithLayerStack(ui(false, vi.fn()));
+		expect(probe.layers()).toEqual([]);
 
-		expect(fireEvent.keyDown(input, { key: 'Enter' })).toBe(false);
-		expect(onSearchNext).toHaveBeenCalledTimes(1);
+		view.rerender(ui(true, vi.fn()));
+		expect(probe.layers()).toEqual([
+			expect.objectContaining({
+				type: 'overlay',
+				priority: MODAL_PRIORITIES.SLASH_AUTOCOMPLETE,
+				blocksLowerLayers: false,
+				capturesFocus: false,
+				blocksAppShortcuts: true,
+				focusTrap: 'none',
+				allowClickOutside: true,
+			}),
+		]);
 
-		expect(fireEvent.keyDown(input, { key: 'Enter', shiftKey: true })).toBe(false);
-		expect(onSearchPrevious).toHaveBeenCalledTimes(1);
+		view.rerender(ui(false, vi.fn()));
+		expect(probe.layers()).toEqual([]);
 	});
 
-	it('leaves Enter to the input method during an IME composition', () => {
-		const { input, onSearchNext, onSearchPrevious } = setup();
+	it('closes on Escape with the newest onClose, and does nothing once closed', () => {
+		const { ui } = setup();
+		const first = vi.fn();
+		const newest = vi.fn();
+		const view = renderWithLayerStack(ui(true, first));
+		view.rerender(ui(true, newest));
 
-		for (const ime of [{ isComposing: true }, { keyCode: 229 }]) {
-			expect(fireEvent.keyDown(input, { key: 'Enter', ...ime })).toBe(true);
-			expect(fireEvent.keyDown(input, { key: 'Enter', shiftKey: true, ...ime })).toBe(true);
-		}
+		pressEscape();
+		expect(first).not.toHaveBeenCalled();
+		expect(newest).toHaveBeenCalledTimes(1);
 
-		expect(onSearchNext).not.toHaveBeenCalled();
-		expect(onSearchPrevious).not.toHaveBeenCalled();
+		view.rerender(ui(false, newest));
+		pressEscape();
+		expect(newest).toHaveBeenCalledTimes(1);
 	});
 });

@@ -11,6 +11,7 @@ import type {
 	QueuedItemEditPatch,
 } from '../../types';
 import type { FileNode } from '../../types/fileTree';
+import type { TypedMark } from '../../../shared/typedWords';
 import type Convert from 'ansi-to-html';
 
 /** Structured result from summarizeToolInput for richer rendering */
@@ -71,7 +72,7 @@ export interface LogItemProps {
 	markdownEditMode: boolean;
 	onToggleMarkdownEditMode: () => void;
 	// Replay message callback (AI mode only)
-	onReplayMessage?: (text: string, images?: string[]) => void;
+	onReplayMessage?: (text: string, images?: string[], typed?: TypedMark) => void;
 	// File linking support
 	fileTree?: FileNode[];
 	cwd?: string;
@@ -115,6 +116,10 @@ export interface LogItemProps {
 	 * down to it instead of ending at its own header.
 	 */
 	steerRunContinues?: boolean;
+	/** This tool call is held until the person allows it. */
+	awaitsApproval?: boolean;
+	/** Name the sending computer on user messages: several computers write to this conversation. */
+	showSender?: boolean;
 	/**
 	 * Draw Codex's assistant directives (`:codex-followup[...]{...}`) as chips
 	 * on this entry's markdown body. True only for a Codex agent: the syntax is
@@ -139,6 +144,12 @@ export interface LogItemProps {
 	isAdaptiveMode: boolean;
 	/** Display setting: when false the provider mode pill is suppressed entirely. */
 	showProviderModePill: boolean;
+	/** Studio: true when this thinking log is actively streaming in a busy tab. */
+	isStreamingThinking?: boolean;
+	/** Studio: elapsed reasoning duration in ms for settled thinking rows ("Thought for 14s"). */
+	thinkingDurationMs?: number;
+	/** A parent activity disclosure already controls this thought. */
+	inlineThinking?: boolean;
 	// Session recovery (session_not_found inline card). Only consumed when
 	// log.recoveryAction is set; otherwise these props are ignored.
 	sessionId: string;
@@ -172,6 +183,11 @@ export type TranscriptViewSession = Pick<
 	Partial<
 		Pick<
 			Session,
+			| 'name'
+			| 'sessionKind'
+			| 'state'
+			| 'busySource'
+			| 'thinkingStartTime'
 			| 'projectRoot'
 			| 'remoteCwd'
 			| 'sshRemoteId'
@@ -184,6 +200,8 @@ export type TranscriptViewSession = Pick<
 
 export interface TerminalOutputProps {
 	session: TranscriptViewSession;
+	/** Opens Git Diff. Given only where this device can review the agent's folder. */
+	onReviewChanges?: () => void;
 	/**
 	 * Show the transcript without any action that writes: no message pins, no
 	 * save to file, and no paging of older history from local provider files.
@@ -237,7 +255,7 @@ export interface TerminalOutputProps {
 	initialIsAtBottom?: boolean; // Whether the tab was following the bottom when it lost focus; undefined means legacy tab / treated as "was at bottom"
 	markdownEditMode: boolean; // Whether to show raw markdown or rendered markdown for AI responses
 	setMarkdownEditMode: (value: boolean) => void; // Toggle markdown mode
-	onReplayMessage?: (text: string, images?: string[]) => void; // Replay a user message
+	onReplayMessage?: (text: string, images?: string[], typed?: TypedMark) => void; // Replay a user message
 	onForkConversation?: (logId: string) => void; // Fork conversation from a specific message
 	fileTree?: FileNode[]; // File tree for linking file references
 	cwd?: string; // Current working directory for proximity-based matching

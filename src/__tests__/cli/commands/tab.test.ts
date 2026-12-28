@@ -3,7 +3,12 @@
  * @description Tests for the tab CLI command group
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import {
+	installCliProcessSpies,
+	type CliProcessSpies,
+	mockMaestroClientWith,
+} from '../helpers/cliCommandHarness';
 
 vi.mock('../../../cli/services/maestro-client', () => ({
 	withMaestroClient: vi.fn(),
@@ -14,6 +19,11 @@ vi.mock('../../../cli/services/storage', () => ({
 	resolveAgentId: vi.fn((id: string) => id),
 	readActiveAgentId: vi.fn(() => null),
 	readLiveSessions: vi.fn(() => []),
+	getSessionById: vi.fn(() => undefined),
+}));
+vi.mock('../../../cli/services/codex-access', () => ({
+	readAgentCodexAccess: vi.fn(() => null),
+	describeAgentCodexModelIssue: vi.fn(() => null),
 }));
 vi.mock('../../../cli/output/formatter', () => ({
 	formatError: vi.fn((msg) => `Error: ${msg}`),
@@ -32,10 +42,12 @@ import {
 	tabReadOnly,
 	tabModel,
 	tabEffort,
+	tabCyberAccess,
 	tabEnterToSend,
 	tabShow,
 	tabClosed,
 	tabReopen,
+	tabRefresh,
 	tabCompact,
 	tabMerge,
 	tabTransfer,
@@ -46,7 +58,13 @@ import {
 	tabPinsShow,
 } from '../../../cli/commands/tab';
 import { withMaestroClient, CommandTimeoutError } from '../../../cli/services/maestro-client';
-import { resolveAgentId, readActiveAgentId, readLiveSessions } from '../../../cli/services/storage';
+import {
+	getSessionById,
+	resolveAgentId,
+	readActiveAgentId,
+	readLiveSessions,
+} from '../../../cli/services/storage';
+import { describeAgentCodexModelIssue } from '../../../cli/services/codex-access';
 import { formatError } from '../../../cli/output/formatter';
 
 // agent-1 owns three tabs in tab-bar order so reordering has something to move
@@ -79,7 +97,11 @@ const SESSIONS = [
 	entry('tab-aaaa', 'agent-1', { active: true, thinking: 'on' }),
 	entry('tab-cccc', 'agent-1'),
 	entry('tab-dddd', 'agent-1'),
-	entry('tab-bbbb', 'agent-2', { active: true, model: 'opus', effort: 'high' }),
+	entry('tab-bbbb', 'agent-2', {
+		active: true,
+		model: 'opus',
+		effort: 'high',
+	}),
 ];
 
 /**
@@ -104,8 +126,9 @@ function mockTab(result: Record<string, unknown>) {
 }
 
 describe('tab commands', () => {
-	let consoleSpy: MockInstance;
-	let processExitSpy: MockInstance;
+	let spies: CliProcessSpies;
+	let consoleSpy: CliProcessSpies['consoleSpy'];
+	let processExitSpy: CliProcessSpies['processExitSpy'];
 
 	beforeEach(() => {
 		vi.clearAllMocks();
@@ -145,9 +168,7 @@ describe('tab commands', () => {
 			.fn()
 			.mockResolvedValueOnce({ success: true, agents: [{ id: 'fresh-id', name: 'fresh' }] })
 			.mockResolvedValueOnce({ success: true, tabId: 'new-tab' });
-		vi.mocked(withMaestroClient).mockImplementation(async (action) =>
-			action({ sendCommand } as never)
-		);
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 		await tabNew({ agent: 'fresh', background: true, json: true });
 		expect(resolveAgentId).toHaveBeenCalledWith('fresh', [{ id: 'fresh-id', name: 'fresh' }]);
 		expect(sendCommand).toHaveBeenLastCalledWith(
@@ -227,40 +248,43 @@ describe('tab commands', () => {
 		expect(getUnstar().starred).toBe(false);
 	});
 
-	it('tab move derives fromIndex from live tab order, scoped to the owning agent', async () => {
-		const getPayload = mockTab({ success: true });
+	it('tab move names the tab by ID and reports the places the desktop answered', async () => {
+		const getPayload = mockTab({ success: true, fromIndex: 2, toIndex: 0 });
 		await tabMove('tab-dddd', '0', {});
 		const p = getPayload();
-		expect(p.type).toBe('reorder_tab');
-		expect(p.sessionId).toBe('agent-1');
-		// agent-2's tab sits after agent-1's in the flat list; it must not shift
-		// the index that agent-1's own tab bar sees.
-		expect(p.fromIndex).toBe(2);
-		expect(p.toIndex).toBe(0);
+		expect(p).toMatchObject({
+			type: 'reorder_tab',
+			sessionId: 'agent-1',
+			tabId: 'tab-dddd',
+			toIndex: 0,
+		});
+		// The saved listing lags the strip, so no position is taken from it.
+		expect(p.fromIndex).toBeUndefined();
+		expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('from position 2 to 0'));
 	});
 
 	it('tab move accepts "first" and "last"', async () => {
-		const getFirst = mockTab({ success: true });
+		const getFirst = mockTab({ success: true, fromIndex: 2, toIndex: 0 });
 		await tabMove('tab-dddd', 'first', {});
 		expect(getFirst().toIndex).toBe(0);
 
-		const getLast = mockTab({ success: true });
+		const getLast = mockTab({ success: true, fromIndex: 0, toIndex: 2 });
 		await tabMove('tab-aaaa', 'last', {});
-		expect(getLast().toIndex).toBe(2);
+		// The desktop clamps to the last AI tab; the CLI only asks for "past the end".
+		expect(getLast().toIndex).toBeGreaterThan(1000);
+		expect(consoleSpy).toHaveBeenLastCalledWith(expect.stringContaining('to 2'));
 	});
 
-	it('tab move clamps an out-of-range index to the last position', async () => {
-		const getPayload = mockTab({ success: true });
-		await tabMove('tab-aaaa', '99', {});
-		expect(getPayload().toIndex).toBe(2);
-	});
-
-	it('tab move is a no-op when the tab is already at the target position', async () => {
-		const getPayload = mockTab({ success: true });
+	it('tab move says so when the tab was already there', async () => {
+		mockTab({ success: true, fromIndex: 0, toIndex: 0 });
 		await tabMove('tab-aaaa', '0', {});
-		// No reorder_tab message is sent, so nothing is captured.
-		expect(getPayload()).toEqual({});
 		expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('already at position 0'));
+	});
+
+	it('tab move exits non-zero with the reason the desktop gave', async () => {
+		mockTab({ success: false, error: 'Tab tab-aaaa has no place of its own in the tab bar' });
+		await expect(tabMove('tab-aaaa', 'last', {})).rejects.toThrow('__exit__');
+		expect(formatError).toHaveBeenCalledWith(expect.stringContaining('no place of its own'));
 	});
 
 	it('tab move rejects a non-numeric position', async () => {
@@ -335,6 +359,64 @@ describe('tab commands', () => {
 		const getEnter = mockTab({ success: true });
 		await tabEnterToSend('tab-bbbb', null, {});
 		expect(getEnter().configPatch).toEqual({ tabId: 'tab-bbbb', enterToSend: null });
+	});
+
+	describe('tab cyber-access', () => {
+		const codexTab = entry('tab-codex', 'agent-codex', {
+			toolType: 'codex',
+			model: 'gpt-6.3-astra',
+			cyberAccessProgram: 'standard',
+		});
+		beforeEach(() => SESSIONS.push(codexTab));
+		afterEach(() => {
+			SESSIONS.pop();
+			vi.mocked(getSessionById).mockReturnValue(undefined);
+			vi.mocked(describeAgentCodexModelIssue).mockReturnValue(null);
+		});
+
+		it('sets the override and clears it with null', async () => {
+			const getSet = mockTab({ success: true });
+			await tabCyberAccess('tab-codex', 'daybreak_blue', {});
+			expect(getSet().configPatch).toEqual({
+				tabId: 'tab-codex',
+				cyberAccessProgram: 'daybreak_blue',
+			});
+
+			const getClear = mockTab({ success: true });
+			await tabCyberAccess('tab-codex', null, {});
+			expect(getClear().configPatch).toEqual({ tabId: 'tab-codex', cyberAccessProgram: null });
+		});
+
+		it('judges the new program against the tab model and returns the warning', async () => {
+			const agent = { id: 'agent-codex', toolType: 'codex' } as never;
+			vi.mocked(getSessionById).mockReturnValue(agent);
+			vi.mocked(describeAgentCodexModelIssue).mockReturnValue('Codex refuses every turn');
+			mockTab({ success: true });
+
+			await tabCyberAccess('tab-codex', null, { json: true });
+
+			expect(describeAgentCodexModelIssue).toHaveBeenCalledWith(agent, null, {
+				model: 'gpt-6.3-astra',
+				cyberAccessProgram: null,
+			});
+			expect(JSON.parse(consoleSpy.mock.calls[0][0])).toMatchObject({
+				cyberAccessProgram: null,
+				codexModelWarning: 'Codex refuses every turn',
+			});
+		});
+
+		it('refuses a tab of another provider', async () => {
+			mockTab({ success: true });
+			await expect(tabCyberAccess('tab-cccc', 'standard', {})).rejects.toThrow('__exit__');
+			expect(formatError).toHaveBeenCalledWith(expect.stringContaining('only applies to Codex'));
+		});
+
+		it('tab show names the override', async () => {
+			mockTab({ success: true });
+			await tabShow('tab-codex', {});
+			const out = consoleSpy.mock.calls.map((c: unknown[]) => c[0]).join('\n');
+			expect(out).toMatch(/Cyber access:\s+Standard/);
+		});
 	});
 
 	it('"active" targets the agent named by --agent', async () => {
@@ -589,6 +671,34 @@ describe('tab commands', () => {
 		});
 	});
 
+	describe('tab refresh', () => {
+		it('sends the tab to refresh and reports what was reloaded', async () => {
+			const getPayload = mockTab({ success: true, changed: true, messageCount: 12 });
+			await tabRefresh('tab-bbbb', { json: true });
+			expect(getPayload()).toEqual({
+				type: 'refresh_session',
+				sessionId: 'agent-2',
+				tabId: 'tab-bbbb',
+			});
+			expect(JSON.parse(consoleSpy.mock.calls.at(-1)?.[0] as string)).toEqual({
+				success: true,
+				agentId: 'agent-2',
+				tabId: 'tab-bbbb',
+				changed: true,
+				messageCount: 12,
+			});
+		});
+
+		it("exits non-zero with the desktop's refusal", async () => {
+			mockTab({ success: false, error: 'This tab has no provider session yet' });
+			await expect(tabRefresh('tab-bbbb', { json: true })).rejects.toThrow('__exit__');
+			expect(JSON.parse(consoleSpy.mock.calls.at(-1)?.[0] as string)).toEqual({
+				success: false,
+				error: 'This tab has no provider session yet',
+			});
+		});
+	});
+
 	describe('tab compact / merge / transfer', () => {
 		/** Capture every command the verb sends with its timeout, answering the op with `result`. */
 		function mockContextOp(result: unknown) {
@@ -720,6 +830,51 @@ describe('tab commands', () => {
 				tabMerge('tab-aaaa', { into: 'agent-2', targetTab: 'tab-cccc' })
 			).rejects.toThrow('__exit__');
 			expect(sent).toHaveLength(0);
+		});
+
+		it('tab merge --new-agent asks for a new agent and returns its id', async () => {
+			const sent = mockContextOp({
+				success: true,
+				targetTabId: 'tab-bbbb',
+				newAgentId: 'agent-new',
+				newTabId: 'tab-new',
+			});
+			await tabMerge('tab-dddd', { into: 'agent-2', newAgent: true, background: true, json: true });
+
+			expect(sent[0].payload).toEqual({
+				type: 'merge_context',
+				sourceSessionId: 'agent-1',
+				targetSessionId: 'agent-2',
+				tabId: 'tab-dddd',
+				newAgent: true,
+				background: true,
+			});
+			expect(lastJson()).toEqual({
+				success: true,
+				agentId: 'agent-1',
+				tabId: 'tab-dddd',
+				targetAgentId: 'agent-2',
+				targetTabId: 'tab-bbbb',
+				newAgentId: 'agent-new',
+				newTabId: 'tab-new',
+				background: true,
+			});
+
+			await tabMerge('tab-dddd', { into: 'agent-2', newAgent: true });
+			expect(consoleSpy).toHaveBeenCalledWith('  Agent: agent-new');
+			expect(consoleSpy).toHaveBeenCalledWith('  Tab: tab-new');
+		});
+
+		it('tab merge --new-agent fails when an older desktop merged into the tab instead', async () => {
+			mockContextOp({ success: true, targetTabId: 'tab-bbbb' });
+			await expect(
+				tabMerge('tab-dddd', { into: 'agent-2', newAgent: true, json: true })
+			).rejects.toThrow('__exit__');
+			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(lastJson().success).toBe(false);
+			expect(lastJson().error).toContain(
+				'merged the context into the existing tab of agent agent-2'
+			);
 		});
 
 		it('tab transfer opens a tab in the target and prints its id', async () => {

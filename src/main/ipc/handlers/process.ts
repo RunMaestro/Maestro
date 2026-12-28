@@ -6,8 +6,12 @@ import {
 	getLiveRelayConversationTurns,
 } from '../../plugins/relay-conversations';
 import { canonicalJson } from '../../../shared/canonicalJson';
-import { queuedItemRunsReadOnly } from '../../../shared/queuedTurnSettings';
+import {
+	queuedItemRunsReadOnly,
+	queuedCyberAccessProgram,
+} from '../../../shared/queuedTurnSettings';
 import { prependNewSessionMessageOnFirstTurn } from '../../../shared/newSessionMessage';
+import { prependProviderHandoff } from '../../../shared/maestro-lib/turns/prompt';
 import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
 import { getPrompt } from '../../prompt-manager';
 import { getPendingPermissionSnapshot } from '../../permission-relay/registry';
@@ -22,30 +26,50 @@ import { AgentDetector } from '../../agents';
 import type { InteractiveReplayController } from '../../agents/claude-interactive-replay';
 import type { ProcessConfig as ProcessSpawnConfig, SpawnResult } from '../../process-manager/types';
 import { logger } from '../../utils/logger';
-import { getChildProcesses } from '../../process-manager/utils/childProcessInfo';
+import {
+	getChildProcesses,
+	type ChildProcessInfo,
+} from '../../process-manager/utils/childProcessInfo';
+import { sampleProcessUsage } from '../../process-manager/utils/processUsage';
+import { REMOTE_SHELL_PID_REPORT } from '../../process-manager/utils/remoteShellPid';
+import { getRemoteChildProcesses } from '../../utils/remote-process-info';
 import { addBreadcrumb } from '../../utils/sentry';
 import { isWebContentsAvailable } from '../../utils/safe-send';
 import {
 	withIpcErrorLogging,
 	requireProcessManager,
-	CreateHandlerOptions,
+	createHandlerOpts,
 } from '../../utils/ipcHandler';
 import { getSshRemoteConfig, createSshRemoteStoreAdapter } from '../../utils/ssh-remote-resolver';
 import { shellEscape, shellEscapeRemotePath } from '../../utils/shell-escape';
+import { takeShellRunEnv } from '../../utils/shell-run-env';
 import { resolveSshPath } from '../../utils/cliDetection';
 import type { SshRemoteConfig } from '../../../shared/types';
 import { buildSshOptionArgs } from '../../../shared/sshOptions';
+import { sshRemoteLabel } from '../../../shared/sshConnection';
 import { noteSshExit } from '../../ssh-reachability';
 import { readHostingSwitches } from '../../federation/hosting-gate';
 import { MaestroSettings } from './persistence';
 import { getDefaultShell, resolveConfiguredShell } from '../../stores/defaults';
-import { handleProcessSpawn, cancelPendingDesktopSpawns } from './process/handle-spawn';
+import {
+	handleProcessSpawn,
+	cancelPendingDesktopSpawns,
+	RESTART_COMMITTED_SPAWN_ERROR,
+	registerPendingDesktopSpawn,
+} from './process/handle-spawn';
 import type { SpawnProcessConfig } from './process/spawn-types';
 import {
 	HOSTED_AGENTS_SETTING,
+	isStationPointer,
 	liftedOwnerOfProcess,
 	liftedSendRefusal,
 } from '../../../shared/maestro-lib/agents/lift-pointer';
+import {
+	isPairedStationRemoteId,
+	isPairedStationSession,
+	isProcessOfAgent,
+	PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+} from '../../../shared/executionTarget';
 import { statelessHelperOfProcess } from '../../../shared/maestro-lib/agents/hosted-launch';
 import {
 	TRANSCRIPT_CHANGED_CHANNEL,
@@ -64,20 +88,14 @@ import {
 	resolveHarnessInteractionResponse,
 } from '../../harness-control/integration';
 import { releaseConcertoHtmlDocument, restoreConcertoHtmlDocument } from '../../concerto-html';
+import { displayHostName } from '../../../shared/hostName';
 
 const LOG_CONTEXT = '[ProcessManager]';
 
 /**
  * Helper to create handler options with consistent context
  */
-const handlerOpts = (
-	operation: string,
-	extra?: Partial<CreateHandlerOptions>
-): Pick<CreateHandlerOptions, 'context' | 'operation'> => ({
-	context: LOG_CONTEXT,
-	operation,
-	...extra,
-});
+const handlerOpts = createHandlerOpts(LOG_CONTEXT);
 
 /** Extract a fail-closed owner from either an Electron or bridge invocation event. */
 function harnessControlOwner(event: { sender?: { id: number }; clientId?: unknown }): {
@@ -146,6 +164,26 @@ async function settleTerminalPid(
 // AgentConfigsData imported from stores/types
 
 /**
+ * Name the computer a started terminal's shell is on. Read from the live terminal, never from the
+ * request: an attached one stays where it was started, whatever its agent is configured for now.
+ * `requested` covers a shell that is gone already, which must not be named after this computer.
+ */
+function withTerminalComputer(
+	processManager: ProcessManager,
+	sessionId: string,
+	result: SpawnResult,
+	requested?: SshRemoteConfig
+): SpawnResult {
+	if (!result.success) return result;
+	const live = processManager.get(sessionId);
+	const remote = live ? live.terminalSshRemote : requested;
+	return {
+		...result,
+		computer: remote ? sshRemoteLabel(remote) : displayHostName(os.hostname()),
+	};
+}
+
+/**
  * Dependencies required for process handler registration
  */
 /** Cue process info returned by the getCueProcesses callback */
@@ -168,6 +206,17 @@ interface ProcessQuery {
 	includeChildProcesses?: boolean;
 	/** Also return each AI turn's answer text main still holds (`unsentAnswer`), for a quit. */
 	includeUnsentAnswer?: boolean;
+	/** Skip the 1s TTL cache and perform a fresh scan (used by Process Monitor manual Refresh). */
+	bypassCache?: boolean;
+	/**
+	 * For SSH terminal tabs, ask the remote what the shell is running instead of
+	 * scanning the local `ssh` client (which never has children). One ssh round
+	 * trip per SSH terminal, so only fail-closed quit and restart checks ask for
+	 * it, and the result is never cached.
+	 */
+	includeRemoteTerminalWork?: boolean;
+	/** Sample CPU and memory too. Off by default: only the Process Monitor shows them. */
+	includeUsage?: boolean;
 }
 
 export interface ProcessHandlerDependencies {
@@ -191,6 +240,8 @@ export interface ProcessHandlerDependencies {
 	 * can omit it cleanly.
 	 */
 	interactiveReplayController?: InteractiveReplayController<ProcessSpawnConfig>;
+	/** Returns true once a restart or update install is committed in main. */
+	isRestartCommitted?: () => boolean;
 }
 
 /**
@@ -206,6 +257,49 @@ export interface ProcessHandlerDependencies {
  * - runCommand: Execute a single command and capture output
  */
 export function registerProcessHandlers(deps: ProcessHandlerDependencies): void {
+	const ACTIVE_PROCESSES_CACHE_TTL_MS = 1000;
+	type ActiveProcessCacheKey = 'with-children' | 'no-children';
+	interface ActiveProcessCacheEntry {
+		signature: string;
+		expiresAt: number;
+		promise?: Promise<Array<Record<string, unknown>>>;
+		result?: Array<Record<string, unknown>>;
+	}
+	const activeProcessesCache = new Map<ActiveProcessCacheKey, ActiveProcessCacheEntry>();
+	const watchedProcessManagers = new WeakSet<object>();
+	const invalidateActiveProcessesCache = (): void => {
+		activeProcessesCache.clear();
+	};
+	const watchProcessManagerForCacheInvalidation = (processManager: ProcessManager): void => {
+		if (watchedProcessManagers.has(processManager)) return;
+		watchedProcessManagers.add(processManager);
+		if (typeof processManager.on === 'function') {
+			processManager.on('exit', invalidateActiveProcessesCache);
+		}
+	};
+	const computeActiveProcessesSignature = (
+		processes: ReturnType<ProcessManager['getAll']>,
+		relayTurns: ReturnType<typeof getLiveRelayConversationTurns>,
+		cueProcesses: CueProcessEntry[]
+	): string => {
+		const parts: string[] = [];
+		for (let i = 0; i < processes.length; i++) {
+			const p = processes[i];
+			parts.push(
+				`m:${p.sessionId}:${p.pid ?? ''}:${p.isTerminal ? 1 : 0}:${p.startTime ?? ''}:${p.toolType ?? ''}`
+			);
+		}
+		for (let i = 0; i < relayTurns.length; i++) {
+			const r = relayTurns[i];
+			parts.push(`r:${r.sessionId}:${r.pid ?? ''}:${r.startTime ?? ''}`);
+		}
+		for (let i = 0; i < cueProcesses.length; i++) {
+			const c = cueProcesses[i];
+			parts.push(`c:${c.runId}:${c.pid}:${c.startTime}`);
+		}
+		return parts.join('|');
+	};
+
 	// One observer per actual SSH terminal, rather than per attach request.
 	const sshTerminalExits = new Map<
 		string,
@@ -224,11 +318,36 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 		safeSend,
 	} = deps;
 
+	/**
+	 * What an SSH terminal tab's shell is running on its remote, or `null` when
+	 * that cannot be told: the remote is gone or disabled, the shell never
+	 * reported its pid, or the remote did not answer. Fail-closed callers read
+	 * `null` as busy, as they do for a local scan that fails.
+	 *
+	 * The question goes to the host the terminal connected to (`connectedWith`),
+	 * not the remote's current settings: after an edit to its host, port or
+	 * user, the saved pid would be looked up on another machine, which could
+	 * report nothing and let a restart cut the running command.
+	 */
+	const getSshTerminalChildProcesses = async (
+		connectedWith: SshRemoteConfig,
+		remoteShellPid: number | undefined
+	): Promise<ChildProcessInfo[] | null> => {
+		if (!remoteShellPid) return null;
+		const stillConfigured = getSshRemoteConfig(createSshRemoteStoreAdapter(settingsStore), {
+			sessionSshConfig: { enabled: true, remoteId: connectedWith.id },
+		}).config;
+		if (!stillConfigured) return null;
+		return getRemoteChildProcesses(connectedWith, remoteShellPid);
+	};
+
 	// The launches that skip process:spawn (group chat, consults, Cue, groomed one-shots) check a
 	// hosted agent against the same records this handler's backstop reads.
 	installHostedLaunchGuard({
 		sessions: () => deps.sessionsStore.get('sessions', []),
 		hostedEnabled: () => readHostingSwitches(settingsStore)[HOSTED_AGENTS_SETTING],
+		runTurn: async (turn) =>
+			(await import('../../utils/hosted-agent-turn')).runHostedAgentTurn(turn),
 	});
 
 	// Wire the Claude Code permission relay: surface requests to the renderer
@@ -286,9 +405,31 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 		resolveHarnessInteractionResponse(response, harnessControlOwner(event))
 	);
 
+	const isPairedStationProcess = (
+		processSessionId: string,
+		sessionSshRemoteConfig?: { enabled?: boolean; remoteId?: string | null }
+	): boolean => {
+		if (isPairedStationRemoteId(sessionSshRemoteConfig?.remoteId)) return true;
+		const sessions = deps.sessionsStore?.get('sessions', []) ?? [];
+		return sessions.some(
+			(session) =>
+				!!session &&
+				typeof session.id === 'string' &&
+				isProcessOfAgent(processSessionId, session.id) &&
+				isPairedStationSession(session)
+		);
+	};
+
 	// Spawn a new process for a session
 	// Supports agent-specific argument builders for batch mode, JSON output, resume, read-only mode, YOLO mode
 	ipcMain.handle('process:spawn', async (event, config: SpawnProcessConfig) => {
+		if (deps.isRestartCommitted?.()) {
+			throw new Error(RESTART_COMMITTED_SPAWN_ERROR);
+		}
+		// Paired Zero-SSH Federation station sessions never spawn local or SSH processes on the hub.
+		if (isPairedStationProcess(config.sessionId, config.sessionSshRemoteConfig)) {
+			throw new Error(PAIRED_STATION_LOCAL_OP_UNAVAILABLE);
+		}
 		// A lifted agent runs on its Federation host now. Its local copy keeps every tab, but no turn
 		// of it may start here: it would resume the provider session the host owns. Shell tabs stay,
 		// and so does a named stateless helper (`HOSTED_STATELESS_HELPERS`): it writes nothing into
@@ -299,7 +440,8 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 			const lifted = liftedOwnerOfProcess(deps.sessionsStore.get('sessions', []), config.sessionId);
 			const refusal =
 				lifted &&
-				!statelessHelperOfProcess(config.sessionId, lifted.id) &&
+				(isStationPointer(lifted.liftedTo) ||
+					!statelessHelperOfProcess(config.sessionId, lifted.id)) &&
 				(liftedSendRefusal(lifted, readHostingSwitches(settingsStore)[HOSTED_AGENTS_SETTING]) ??
 					movedAgentWaitRefusal(lifted));
 			if (refusal) throw new Error(refusal);
@@ -373,16 +515,24 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 					command: hostQueueAgent.path || hostQueueAgent.binaryName,
 					args: [...(hostQueueAgent.apiModeArgs ?? hostQueueAgent.args)],
 					agentSessionId: tab.agentSessionId ?? undefined,
-					prompt: prependNewSessionMessageOnFirstTurn(
-						expected,
-						agent.newSessionMessage,
-						tab.agentSessionId
+					prompt: prependProviderHandoff(
+						prependNewSessionMessageOnFirstTurn(
+							expected,
+							agent.newSessionMessage,
+							tab.agentSessionId
+						),
+						tab.pendingProviderHandoff,
+						agent.toolType
 					),
 					images: item.images,
 					sessionCustomModel: settings ? settings.model : (tab.customModel ?? agent.customModel),
 					sessionCustomEffort: settings
 						? settings.effort
 						: (tab.customEffort ?? agent.customEffort),
+					sessionCyberAccessProgram: queuedCyberAccessProgram(
+						settings,
+						tab.cyberAccessProgram ?? agent.cyberAccessProgram
+					),
 					readOnlyMode: readOnly,
 					permissionMode: readOnly ? 'readonly' : resolveTabPermissionMode(tab),
 					sessionCustomPath: agent.customPath,
@@ -407,15 +557,21 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 				config.cwd !== agent.cwd ||
 				config.agentSessionId !== (tab.agentSessionId ?? undefined) ||
 				config.prompt !==
-					prependNewSessionMessageOnFirstTurn(
-						expected,
-						agent.newSessionMessage,
-						tab.agentSessionId
+					prependProviderHandoff(
+						prependNewSessionMessageOnFirstTurn(
+							expected,
+							agent.newSessionMessage,
+							tab.agentSessionId
+						),
+						tab.pendingProviderHandoff,
+						agent.toolType
 					) ||
 				config.sessionCustomModel !==
 					(settings ? settings.model : (tab.customModel ?? agent.customModel)) ||
 				config.sessionCustomEffort !==
 					(settings ? settings.effort : (tab.customEffort ?? agent.customEffort)) ||
+				config.sessionCyberAccessProgram !==
+					queuedCyberAccessProgram(settings, tab.cyberAccessProgram ?? agent.cyberAccessProgram) ||
 				config.readOnlyMode !== readOnly ||
 				config.permissionMode !== (readOnly ? 'readonly' : resolveTabPermissionMode(tab)) ||
 				canonicalJson(config.images ?? []) !== canonicalJson(item.images ?? []) ||
@@ -477,7 +633,7 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 						pianolaQueueReconciled: true,
 					};
 			}
-			return handleProcessSpawn(config, {
+			const spawned = await handleProcessSpawn(config, {
 				getProcessManager,
 				getAgentDetector,
 				agentConfigsStore,
@@ -487,7 +643,10 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 				sessionsStore: deps.sessionsStore,
 				interactiveReplayController: deps.interactiveReplayController,
 				assertQueueOwner: config.pianolaQueueItemId ? assertOwner : undefined,
+				isRestartCommitted: deps.isRestartCommitted,
 			});
+			invalidateActiveProcessesCache();
+			return spawned;
 		})(event);
 	});
 
@@ -571,9 +730,11 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 		'process:interrupt',
 		withIpcErrorLogging(handlerOpts('interrupt'), async (sessionId: string) => {
 			const processManager = requireProcessManager(getProcessManager);
+			invalidateActiveProcessesCache();
+			const cancelledPendingSpawn = cancelPendingDesktopSpawns(sessionId);
 			if (
 				!processManager.get(sessionId) &&
-				(cancelPendingDesktopSpawns(sessionId) || cancelRelayConversationTurn(sessionId))
+				(cancelledPendingSpawn || cancelRelayConversationTurn(sessionId))
 			)
 				return true;
 			logger.info(`Interrupting process: ${sessionId}`, LOG_CONTEXT, { sessionId });
@@ -586,9 +747,11 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 		'process:kill',
 		withIpcErrorLogging(handlerOpts('kill'), async (sessionId: string) => {
 			const processManager = requireProcessManager(getProcessManager);
+			invalidateActiveProcessesCache();
+			const cancelledPendingSpawn = cancelPendingDesktopSpawns(sessionId);
 			if (
 				!processManager.get(sessionId) &&
-				(cancelPendingDesktopSpawns(sessionId) || cancelRelayConversationTurn(sessionId))
+				(cancelledPendingSpawn || cancelRelayConversationTurn(sessionId))
 			)
 				return true;
 			logger.info(`Killing process: ${sessionId}`, LOG_CONTEXT, { sessionId });
@@ -602,6 +765,7 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 	);
 	ipcMain.handle('process:closeAgent', (_event, agentId: string) => {
 		const processManager = requireProcessManager(getProcessManager);
+		invalidateActiveProcessesCache();
 		processManager.closeAgent(agentId);
 		return true;
 	});
@@ -623,71 +787,153 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 		'process:getActiveProcesses',
 		withIpcErrorLogging(handlerOpts('getActiveProcesses'), async (options?: ProcessQuery) => {
 			const processManager = requireProcessManager(getProcessManager);
+			watchProcessManagerForCacheInvalidation(processManager);
+			const includeChildProcesses = options?.includeChildProcesses !== false;
+			const includeUnsentAnswer = options?.includeUnsentAnswer === true;
+			const includeRemoteTerminalWork = options?.includeRemoteTerminalWork === true;
+			const bypassCache = options?.bypassCache === true;
 			const processes = processManager.getAll();
-			// Return serializable process info (exclude non-serializable PTY/child process objects)
-			// For terminal processes, also fetch child processes to show what's running inside the shell
-			const result: Array<Record<string, unknown>> = await Promise.all(
-				processes.map(async (p) => {
-					const entry: Record<string, unknown> = {
-						sessionId: p.sessionId,
-						toolType: p.toolType,
-						pid: p.pid,
-						cwd: p.cwd,
-						isTerminal: p.isTerminal,
-						isBatchMode: p.isBatchMode || false,
-						startTime: p.startTime,
-						command: p.command,
-						args: p.args,
-						maestroEnvVars: p.maestroEnvVars,
-						sshRemoteCommand: p.sshRemoteCommand,
-					};
-					// A stream-json provider's answer reaches the tab only when its turn ends: a confirmed
-					// quit reads it here so the cut turn keeps what it streamed (F-H6-4).
-					if (options?.includeUnsentAnswer && !p.resultEmitted && p.streamedText) {
-						entry.unsentAnswer = p.streamedText;
-					}
-					// A durable SSH turn the quit detaches keeps running on its remote and
-					// reattaches at the next launch (ProcessManager.kill): it is not cut.
-					if (options?.includeUnsentAnswer && p.detachDurableTurn && p.interrupted !== true) {
-						entry.outlivesQuit = true;
-					}
-					if (options?.includeChildProcesses !== false && p.isTerminal && p.pid) {
-						const children = await getChildProcesses(p.pid);
-						if (children.length > 0) {
-							entry.childProcesses = children;
-						}
-					}
-					return entry;
-				})
-			);
+			const relayTurns = getLiveRelayConversationTurns();
+			const cueProcesses = deps.getCueProcesses?.() ?? [];
 
-			// Direct Host Relay runners do not spawn through ProcessManager. Include
-			// their authoritative registry so renderer reloads can restore Stop.
-			const managedIds = new Set(result.map((entry) => entry.sessionId));
-			for (const turn of getLiveRelayConversationTurns()) {
-				if (!managedIds.has(turn.sessionId)) result.push(turn);
+			const buildResult = async (): Promise<Array<Record<string, unknown>>> => {
+				// Return serializable process info (exclude non-serializable PTY/child process objects)
+				// For terminal processes, also fetch child processes to show what's running inside the shell
+				const result: Array<Record<string, unknown>> = await Promise.all(
+					processes.map(async (p) => {
+						const entry: Record<string, unknown> = {
+							sessionId: p.sessionId,
+							toolType: p.toolType,
+							pid: p.pid,
+							cwd: p.cwd,
+							isTerminal: p.isTerminal,
+							isBatchMode: p.isBatchMode || false,
+							startTime: p.startTime,
+							command: p.command,
+							args: p.args,
+							maestroEnvVars: p.maestroEnvVars,
+							sshRemoteCommand: p.sshRemoteCommand,
+						};
+						// A stream-json provider's answer reaches the tab only when its turn ends: a confirmed
+						// quit reads it here so the cut turn keeps what it streamed (F-H6-4).
+						if (includeUnsentAnswer && !p.resultEmitted && p.streamedText) {
+							entry.unsentAnswer = p.streamedText;
+						}
+						// A durable SSH turn the quit detaches keeps running on its remote and
+						// reattaches at the next launch (ProcessManager.kill): it is not cut.
+						if (includeUnsentAnswer && p.detachDurableTurn && p.interrupted !== true) {
+							entry.outlivesQuit = true;
+						}
+						if (includeChildProcesses && p.isTerminal) {
+							// A Windows ConPTY terminal has pid 0 until settleTerminalPid fills it
+							// in. Its children cannot be scanned yet, so report them unknown and let
+							// a fail-closed caller hold the restart instead of reading it as idle.
+							const children =
+								includeRemoteTerminalWork && p.terminalSshRemote
+									? await getSshTerminalChildProcesses(p.terminalSshRemote, p.remoteShellPid)
+									: p.pid
+										? await getChildProcesses(p.pid, { reportUnknown: true })
+										: null;
+							if (children === null) {
+								entry.childProcessesUnknown = true;
+							} else if (children.length > 0) {
+								entry.childProcesses = children;
+							}
+						}
+						return entry;
+					})
+				);
+
+				// Direct Host Relay runners do not spawn through ProcessManager. Include
+				// their authoritative registry so renderer reloads can restore Stop.
+				const managedIds = new Set(result.map((entry) => entry.sessionId));
+				for (const turn of relayTurns) {
+					if (!managedIds.has(turn.sessionId)) result.push(turn);
+				}
+
+				// Append active Cue run processes if available
+				for (const cue of cueProcesses) {
+					result.push({
+						sessionId: `cue-run-${cue.runId}`,
+						toolType: cue.toolType,
+						pid: cue.pid,
+						cwd: cue.cwd,
+						isTerminal: false,
+						isBatchMode: false,
+						startTime: cue.startTime,
+						command: cue.command,
+						args: cue.args,
+						sshRemoteCommand: cue.sshRemoteCommand,
+						isCueRun: true,
+						cueRunId: cue.runId,
+						cueSessionName: cue.sessionName,
+						cueSubscriptionName: cue.subscriptionName,
+						cueEventType: cue.eventType,
+					});
+				}
+				return result;
+			};
+
+			let result: Array<Record<string, unknown>>;
+			if (includeUnsentAnswer || includeRemoteTerminalWork) {
+				// Quit-time unsent answer snapshots must always reflect live streamedText state,
+				// and a remote terminal check answers a fail-closed check that must be fresh.
+				result = await buildResult();
+			} else {
+				const cacheKey: ActiveProcessCacheKey = includeChildProcesses
+					? 'with-children'
+					: 'no-children';
+				const signature = computeActiveProcessesSignature(processes, relayTurns, cueProcesses);
+				const now = Date.now();
+				const cached = activeProcessesCache.get(cacheKey);
+				if (
+					!bypassCache &&
+					cached &&
+					cached.signature === signature &&
+					cached.result &&
+					now < cached.expiresAt
+				) {
+					result = cached.result.slice();
+				} else if (!bypassCache && cached && cached.signature === signature && cached.promise) {
+					result = (await cached.promise).slice();
+				} else {
+					const entry: ActiveProcessCacheEntry = { signature, expiresAt: 0 };
+					const pending = buildResult()
+						.then((built) => {
+							if (activeProcessesCache.get(cacheKey) === entry) {
+								entry.result = built;
+								entry.promise = undefined;
+								entry.expiresAt = Date.now() + ACTIVE_PROCESSES_CACHE_TTL_MS;
+							}
+							return built;
+						})
+						.catch((error) => {
+							if (activeProcessesCache.get(cacheKey) === entry) {
+								activeProcessesCache.delete(cacheKey);
+							}
+							throw error;
+						});
+					entry.promise = pending;
+					activeProcessesCache.set(cacheKey, entry);
+					result = (await pending).slice();
+				}
 			}
 
-			// Append active Cue run processes if available
-			const cueProcesses = deps.getCueProcesses?.() ?? [];
-			for (const cue of cueProcesses) {
-				result.push({
-					sessionId: `cue-run-${cue.runId}`,
-					toolType: cue.toolType,
-					pid: cue.pid,
-					cwd: cue.cwd,
-					isTerminal: false,
-					isBatchMode: false,
-					startTime: cue.startTime,
-					command: cue.command,
-					args: cue.args,
-					sshRemoteCommand: cue.sshRemoteCommand,
-					isCueRun: true,
-					cueRunId: cue.runId,
-					cueSessionName: cue.sessionName,
-					cueSubscriptionName: cue.subscriptionName,
-					cueEventType: cue.eventType,
-				});
+			if (options?.includeUsage) {
+				// An SSH process is only the local ssh client. Its figures would pass for
+				// the remote agent's, so it reports none.
+				const remotePids = new Set([
+					...processes.filter((p) => p.sshRemoteCommand || p.sshRemoteId).map((p) => p.pid),
+					...cueProcesses.filter((cue) => cue.sshRemoteCommand).map((cue) => cue.pid),
+				]);
+				const localPids = result
+					.map((entry) => entry.pid as number)
+					// 0 is a turn with no process of its own (a relay turn) or a terminal still starting.
+					.filter((pid) => pid > 0 && !remotePids.has(pid));
+				const usage = await sampleProcessUsage(localPids);
+				// Copies: the entries are shared with the result cache, whose other readers
+				// did not ask for figures and would get stale ones.
+				result = result.map((entry) => ({ ...entry, ...usage.get(entry.pid as number) }));
 			}
 
 			// A renderer asking for the live turns has restored its tabs and can
@@ -724,6 +970,8 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 			async (config: {
 				sessionId: string;
 				cwd: string;
+				oneShotCommand?: unknown;
+				oneShotSshBinding?: unknown;
 				shell?: string;
 				shellArgs?: string;
 				shellEnvVars?: Record<string, string>;
@@ -733,6 +981,8 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 				toolType?: string;
 				// Session-level custom env vars (override agent-level)
 				sessionCustomEnvVars?: Record<string, string>;
+				// Skip the env configured on this computer: the login of an agent only a host knows
+				omitLocalEnv?: boolean;
 				// Per-session SSH remote config
 				sessionSshRemoteConfig?: {
 					enabled: boolean;
@@ -740,6 +990,39 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 					workingDirOverride?: string;
 				};
 			}) => {
+				if (deps.isRestartCommitted?.()) {
+					throw new Error(RESTART_COMMITTED_SPAWN_ERROR);
+				}
+				const { oneShotCommand, oneShotSshBinding } = config;
+				if (oneShotCommand !== undefined && typeof oneShotCommand !== 'string') {
+					return {
+						success: false,
+						pid: 0,
+						error: 'The one-shot terminal command must be a string.',
+					};
+				}
+				const changedDestination = {
+					success: false,
+					pid: 0,
+					error: 'The terminal destination changed or is unavailable. Run the code block again.',
+				};
+				if (
+					oneShotCommand &&
+					oneShotSshBinding !== undefined &&
+					!config.sessionSshRemoteConfig?.enabled
+				) {
+					return changedDestination;
+				}
+				if (isPairedStationProcess(config.sessionId, config.sessionSshRemoteConfig)) {
+					logger.warn(
+						'Refusing terminal tab spawn for paired Zero-SSH station session',
+						LOG_CONTEXT,
+						{
+							sessionId: config.sessionId,
+						}
+					);
+					throw new Error(PAIRED_STATION_LOCAL_OP_UNAVAILABLE);
+				}
 				const processManager = requireProcessManager(getProcessManager);
 
 				// Resolve shell: prefer config.shell, then settings default
@@ -763,8 +1046,7 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 				// Merge env vars: global → agent-level → session-level → per-invocation
 				// Each layer takes precedence over the previous
 				const mergedEnvVars = {
-					...globalShellEnvVars,
-					...agentCustomEnvVars,
+					...(config.omitLocalEnv === true ? {} : { ...globalShellEnvVars, ...agentCustomEnvVars }),
 					...(config.sessionCustomEnvVars || {}),
 					...(config.shellEnvVars || {}),
 				};
@@ -784,6 +1066,17 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 					const sshResult = getSshRemoteConfig(sshStoreAdapter, {
 						sessionSshConfig: config.sessionSshRemoteConfig,
 					});
+					if (
+						oneShotCommand &&
+						(!sshResult.config ||
+							oneShotSshBinding !==
+								canonicalJson({
+									remote: sshResult.config,
+									cwd: config.sessionSshRemoteConfig.workingDirOverride,
+								}))
+					) {
+						return changedDestination;
+					}
 					if (sshResult.config) {
 						logger.info(`Terminal tab will connect via SSH`, LOG_CONTEXT, {
 							sessionId: config.sessionId,
@@ -806,8 +1099,11 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 						if (sshResult.config.privateKeyPath) {
 							sshArgs.push('-i', sshResult.config.privateKeyPath);
 						}
-						if (sshResult.config.port && sshResult.config.port !== 22) {
-							sshArgs.push('-p', String(sshResult.config.port));
+						// Match agent launches so a default Port in ~/.ssh/config cannot
+						// redirect commands for a remote configured with an explicit port.
+						const port = sshResult.config.port ?? 22;
+						if (!sshResult.config.useSshConfig || port !== 22) {
+							sshArgs.push('-p', String(port));
 						}
 
 						// -t forces PTY allocation, required for interactive SSH terminals
@@ -844,6 +1140,9 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 							remoteParts.push(envExports.join(' && '));
 						}
 
+						// Report the remote shell's pid (the shell `exec` keeps it) so a quit
+						// or restart check can ask the remote what the terminal is running.
+						remoteParts.push(REMOTE_SHELL_PID_REPORT);
 						// `-l` makes the remote shell a LOGIN shell, matching what the user gets from
 						// a plain `ssh host`. Because we pass a remote command, sshd runs it under a
 						// non-login shell, so without `-l` the login profiles never run. On macOS that
@@ -851,17 +1150,30 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 						// missing every /etc/paths + /etc/paths.d entry (/opt/homebrew/bin, TeX, etc.)
 						// while still having the ~/.zshrc additions. Local terminals already spawn with
 						// `-l -i` (see PtySpawner), so this keeps remote terminals consistent.
-						remoteParts.push('exec "$SHELL" -l');
+						remoteParts.push(
+							oneShotCommand
+								? `exec "$SHELL" -l -i -c ${shellEscape(oneShotCommand)}`
+								: 'exec "$SHELL" -l'
+						);
 						sshArgs.push(remoteParts.join(' && '));
 
 						// The terminal shows ssh's own error text; also tell the reachability
 						// tracker, so a host that dropped raises the same dialog as an agent.
 						const terminalSessionId = config.sessionId;
 						const remoteId = sshResult.config.id;
+						const pending = oneShotCommand
+							? registerPendingDesktopSpawn(terminalSessionId)
+							: undefined;
 						let dispose: (() => void) | undefined;
 						let settledSuccessfully = false;
 						try {
 							const command = await resolveSshPath();
+							if (deps.isRestartCommitted?.()) {
+								throw new Error(RESTART_COMMITTED_SPAWN_ERROR);
+							}
+							if (pending?.signal.aborted) {
+								return { success: false, pid: 0, error: 'The terminal command was cancelled.' };
+							}
 							const result = processManager.spawn({
 								sessionId: config.sessionId,
 								reuseTerminal: true,
@@ -869,6 +1181,8 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 								cwd: os.homedir(),
 								command,
 								args: sshArgs,
+								terminalSshRemote: { ...sshResult.config },
+								...(oneShotCommand && { oneShotCommand }),
 								shellEnvVars: mergedEnvVars,
 								cols: config.cols || 80,
 								rows: config.rows || 24,
@@ -905,8 +1219,15 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 							}
 							const settled = await settleTerminalPid(processManager, terminalSessionId, result);
 							settledSuccessfully = settled.success;
-							return settled;
+							invalidateActiveProcessesCache();
+							return withTerminalComputer(
+								processManager,
+								terminalSessionId,
+								settled,
+								sshResult.config
+							);
 						} finally {
+							pending?.release();
 							if (!settledSuccessfully) dispose?.();
 							const current = sshTerminalExits.get(terminalSessionId);
 							if (current && current.process !== processManager.get(terminalSessionId))
@@ -923,19 +1244,25 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 					return { success: false, pid: 0 };
 				}
 
-				return settleTerminalPid(
+				if (deps.isRestartCommitted?.()) {
+					throw new Error(RESTART_COMMITTED_SPAWN_ERROR);
+				}
+				const settled = await settleTerminalPid(
 					processManager,
 					config.sessionId,
 					processManager.spawnTerminalTab({
 						sessionId: config.sessionId,
 						cwd: config.cwd,
 						shell: shellToUse,
+						...(oneShotCommand && { oneShotCommand }),
 						shellArgs: config.shellArgs || settingsStore.get('shellArgs', ''),
 						shellEnvVars: mergedEnvVars,
 						cols: config.cols || 80,
 						rows: config.rows || 24,
 					})
 				);
+				invalidateActiveProcessesCache();
+				return withTerminalComputer(processManager, config.sessionId, settled);
 			}
 		)
 	);
@@ -958,7 +1285,16 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 					remoteId: string | null;
 					workingDirOverride?: string;
 				};
+				/** The run another computer asked for, whose variables wait in `shell-run-env.ts`. */
+				runId?: string;
 			}) => {
+				if (isPairedStationProcess(config.sessionId, config.sessionSshRemoteConfig)) {
+					logger.warn('Refusing runCommand for paired Zero-SSH station session', LOG_CONTEXT, {
+						sessionId: config.sessionId,
+					});
+					throw new Error(PAIRED_STATION_LOCAL_OP_UNAVAILABLE);
+				}
+
 				logger.warn(
 					'process:runCommand is deprecated - use process:spawnTerminalTab for persistent PTY sessions'
 				);
@@ -969,7 +1305,10 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 				const shell = config.shell || resolveConfiguredShell(settingsStore);
 
 				// Get shell env vars for passing to runCommand
-				const shellEnvVars = settingsStore.get('shellEnvVars', {}) as Record<string, string>;
+				const shellEnvVars = {
+					...(settingsStore.get('shellEnvVars', {}) as Record<string, string>),
+					...takeShellRunEnv(config.runId),
+				};
 
 				// ========================================================================
 				// SSH Remote Execution: Resolve SSH config if provided

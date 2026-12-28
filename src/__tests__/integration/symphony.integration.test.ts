@@ -14,8 +14,19 @@
  * - Performance considerations
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain, BrowserWindow, App } from 'electron';
+import { createIpcMainHarness } from '../helpers/mockElectron';
+import {
+	createGitHubIssueResponse,
+	createMockIssue,
+	createMockRegistry,
+	createGitExecImpl,
+	createSymphonyDeps,
+	execFail,
+	execOk,
+	mockGitHubJson,
+} from '../helpers/symphonyTestHelpers';
 import fs from 'fs/promises';
 import path from 'path';
 import os from 'os';
@@ -45,17 +56,7 @@ import type {
 // Minimal Mocking - Only External Services
 // ============================================================================
 
-// Mock electron IPC (required for handler registration)
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-	app: {
-		getPath: vi.fn(),
-	},
-	BrowserWindow: vi.fn(),
-}));
+vi.mock('electron', async () => (await import('../helpers/mockElectron')).createMockElectron());
 
 // Mock execFileNoThrow for git/gh CLI operations (external service)
 vi.mock('../../main/utils/execFile', () => ({
@@ -64,12 +65,7 @@ vi.mock('../../main/utils/execFile', () => ({
 
 // Mock logger (not an external service, but avoid console noise)
 vi.mock('../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
+	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
 // Mock global fetch for GitHub API calls (external service)
@@ -79,24 +75,12 @@ global.fetch = mockFetch;
 // Import mocked functions
 import { execFileNoThrow } from '../../main/utils/execFile';
 
-// ============================================================================
-// Test Utilities
-// ============================================================================
-
-/**
- * Create a temporary directory for test isolation.
- * Each test gets its own directory to avoid interference.
- */
 async function createTempDir(): Promise<string> {
 	const tempBase = path.join(os.tmpdir(), 'maestro-symphony-tests');
 	await fs.mkdir(tempBase, { recursive: true });
-	const testTempDir = await fs.mkdtemp(path.join(tempBase, 'test-'));
-	return testTempDir;
+	return fs.mkdtemp(path.join(tempBase, 'test-'));
 }
 
-/**
- * Clean up a temporary directory after test.
- */
 async function cleanupTempDir(testTempDir: string): Promise<void> {
 	try {
 		await fs.rm(testTempDir, { recursive: true, force: true });
@@ -105,221 +89,77 @@ async function cleanupTempDir(testTempDir: string): Promise<void> {
 	}
 }
 
-/**
- * Create a mock registry response.
- */
-function createMockRegistry(overrides: Partial<SymphonyRegistry> = {}): SymphonyRegistry {
-	return {
-		schemaVersion: '1.0',
-		lastUpdated: new Date().toISOString(),
-		repositories: [
-			{
-				slug: 'test-owner/test-repo',
-				name: 'Test Repository',
-				description: 'A test repository for Symphony',
-				url: 'https://github.com/test-owner/test-repo',
-				category: 'developer-tools',
-				maintainer: { name: 'Test Maintainer' },
-				isActive: true,
-				addedAt: new Date().toISOString(),
-			},
-		],
-		...overrides,
-	};
-}
-
-/**
- * Create a mock issue response.
- */
-function createMockIssue(overrides: Partial<SymphonyIssue> = {}): SymphonyIssue {
-	return {
-		number: 1,
-		title: 'Test Issue',
-		body: '- `docs/task.md`\n- `docs/setup.md`',
-		url: 'https://api.github.com/repos/test-owner/test-repo/issues/1',
-		htmlUrl: 'https://github.com/test-owner/test-repo/issues/1',
-		author: 'test-author',
-		createdAt: new Date().toISOString(),
-		updatedAt: new Date().toISOString(),
-		documentPaths: [
-			{ name: 'task.md', path: 'docs/task.md', isExternal: false },
-			{ name: 'setup.md', path: 'docs/setup.md', isExternal: false },
-		],
-		status: 'available',
-		...overrides,
-	};
-}
-
-/**
- * Create mock GitHub API issue response.
- */
-function createGitHubIssueResponse(
-	issues: Partial<SymphonyIssue>[] = [createMockIssue()]
-): unknown[] {
-	return issues.map((issue, index) => ({
-		number: issue.number ?? index + 1,
-		title: issue.title ?? `Test Issue ${index + 1}`,
-		body: issue.body ?? '- `docs/task.md`',
-		url: issue.url ?? `https://api.github.com/repos/test-owner/test-repo/issues/${index + 1}`,
-		html_url: issue.htmlUrl ?? `https://github.com/test-owner/test-repo/issues/${index + 1}`,
-		user: { login: issue.author ?? 'test-author' },
-		created_at: issue.createdAt ?? new Date().toISOString(),
-		updated_at: issue.updatedAt ?? new Date().toISOString(),
-	}));
-}
-
-/**
- * Helper to invoke a registered IPC handler.
- */
-async function invokeHandler(
-	handlers: Map<string, Function>,
-	channel: string,
-	...args: unknown[]
-): Promise<unknown> {
-	const handler = handlers.get(channel);
-	if (!handler) {
-		throw new Error(`No handler registered for channel: ${channel}`);
-	}
-	// IPC handlers receive (event, ...args) but our handlers unwrap the args
-	return await handler({}, ...args);
-}
-
 // ============================================================================
 // Integration Test Suite
 // ============================================================================
 
 describe('Symphony Integration Tests', () => {
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	let mockApp: App;
 	let mockMainWindow: BrowserWindow;
 	let mockDeps: SymphonyHandlerDependencies;
 	let testTempDir: string;
+	/** The agents in the app. Symphony hides a contribution whose agent is gone. */
+	let agents: { id: string }[];
 
-	beforeAll(async () => {
-		// Nothing to do - each test creates its own temp directory
-	});
-
-	afterAll(async () => {
-		// Nothing to do - each test cleans its own temp directory
-	});
+	/** Register a contribution the way the app does: its agent exists first. */
+	const registerActive = (params: { sessionId: string } & Record<string, unknown>) => {
+		agents.push({ id: params.sessionId });
+		return ipc.invoke('symphony:registerActive', params);
+	};
 
 	beforeEach(async () => {
 		vi.clearAllMocks();
+		ipc.clear();
 
-		// Create a fresh temp directory for each test to ensure isolation
 		testTempDir = await createTempDir();
-
-		// Capture all registered handlers
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
-
-		// Setup mock app with real temp directory
-		mockApp = {
-			getPath: vi.fn().mockReturnValue(testTempDir),
-		} as unknown as App;
-
-		// Setup mock main window
-		mockMainWindow = {
-			isDestroyed: vi.fn().mockReturnValue(false),
-			webContents: {
-				send: vi.fn(),
-			},
-		} as unknown as BrowserWindow;
-
-		// Setup mock sessions store (returns empty by default - no sessions)
-		const mockSessionsStore = {
-			get: vi.fn().mockReturnValue([]),
-			set: vi.fn(),
-		};
-
-		// Setup dependencies
-		mockDeps = {
-			app: mockApp,
-			getMainWindow: () => mockMainWindow,
-			sessionsStore: mockSessionsStore as any,
-		};
+		const deps = createSymphonyDeps(testTempDir);
+		({ mockApp, mockMainWindow, mockDeps } = deps);
+		agents = [];
+		deps.mockSessionsStore.get.mockImplementation(() => agents);
 
 		// Default fetch mock (successful responses)
 		mockFetch.mockImplementation(async (url: string) => {
-			if (url.includes('symphony-registry.json')) {
-				return {
-					ok: true,
-					json: async () => createMockRegistry(),
-				};
-			}
-			if (url.includes('/issues')) {
-				return {
-					ok: true,
-					json: async () => createGitHubIssueResponse(),
-				};
-			}
-			if (url.includes('/pulls')) {
-				return {
-					ok: true,
-					json: async () => [], // No PRs by default
-				};
-			}
+			if (url.includes('symphony-registry.json')) return mockGitHubJson(createMockRegistry());
+			if (url.includes('/issues')) return mockGitHubJson(createGitHubIssueResponse());
+			if (url.includes('/pulls')) return mockGitHubJson([]);
 			return { ok: false, status: 404, statusText: 'Not Found' };
 		});
 
 		// Default execFileNoThrow mock (successful git operations)
-		vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args, _cwd) => {
-			// gh auth status - authenticated
+		vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args) => {
 			if (cmd === 'gh' && args?.[0] === 'auth' && args?.[1] === 'status') {
-				return { stdout: 'Logged in to github.com', stderr: '', exitCode: 0 };
+				return execOk('Logged in to github.com');
 			}
-			// git clone
-			if (cmd === 'git' && args?.[0] === 'clone') {
-				return { stdout: '', stderr: '', exitCode: 0 };
+			if (cmd === 'git' && ['clone', 'checkout', 'push'].includes(args?.[0] ?? '')) return execOk();
+			if (cmd === 'git' && args?.[0] === 'symbolic-ref') return execOk('refs/remotes/origin/main');
+			if (cmd === 'git' && args?.[0] === 'rev-list') return execOk('1');
+			// The signed-in user can push to the repository, so no fork is made
+			if (cmd === 'gh' && args?.[0] === 'api' && args?.[1] === 'user') return execOk('test-user');
+			if (cmd === 'gh' && args?.[0] === 'api' && args?.includes('.permissions.push')) {
+				return execOk('true');
 			}
-			// git checkout -b (create branch)
-			if (cmd === 'git' && args?.[0] === 'checkout' && args?.[1] === '-b') {
-				return { stdout: '', stderr: '', exitCode: 0 };
-			}
-			// git symbolic-ref (get default branch)
-			if (cmd === 'git' && args?.[0] === 'symbolic-ref') {
-				return { stdout: 'refs/remotes/origin/main', stderr: '', exitCode: 0 };
-			}
-			// git rev-list (count commits)
-			if (cmd === 'git' && args?.[0] === 'rev-list') {
-				return { stdout: '1', stderr: '', exitCode: 0 };
-			}
-			// git rev-parse (get branch name)
-			if (cmd === 'git' && args?.[0] === 'rev-parse') {
-				return { stdout: 'symphony/issue-1-test', stderr: '', exitCode: 0 };
-			}
-			// git push
-			if (cmd === 'git' && args?.[0] === 'push') {
-				return { stdout: '', stderr: '', exitCode: 0 };
-			}
-			// gh pr create
+			if (cmd === 'git' && args?.[0] === 'rev-parse') return execOk('symphony/issue-1-test');
 			if (cmd === 'gh' && args?.[0] === 'pr' && args?.[1] === 'create') {
-				return {
-					stdout: 'https://github.com/test-owner/test-repo/pull/1',
-					stderr: '',
-					exitCode: 0,
-				};
+				return execOk('https://github.com/test-owner/test-repo/pull/1');
 			}
-			// gh pr ready
-			if (cmd === 'gh' && args?.[0] === 'pr' && args?.[1] === 'ready') {
-				return { stdout: '', stderr: '', exitCode: 0 };
+			if (
+				cmd === 'gh' &&
+				args?.[0] === 'pr' &&
+				(args?.[1] === 'ready' || args?.[1] === 'comment')
+			) {
+				return execOk();
 			}
-			// gh pr comment
-			if (cmd === 'gh' && args?.[0] === 'pr' && args?.[1] === 'comment') {
-				return { stdout: '', stderr: '', exitCode: 0 };
-			}
-			// Default: command not found
-			return { stdout: '', stderr: 'command not found', exitCode: 127 };
+			return execFail('command not found', 127);
 		});
 
-		// Register handlers
 		registerSymphonyHandlers(mockDeps);
 	});
 
 	afterEach(async () => {
 		handlers.clear();
+		vi.useRealTimers();
 		// Clean up temp directory after each test
 		if (testTempDir) {
 			await cleanupTempDir(testTempDir);
@@ -392,7 +232,7 @@ describe('Symphony Integration Tests', () => {
 			await fs.mkdir(repoDir, { recursive: true });
 
 			// 1. Start contribution - this creates branch and initial state
-			const startResult = (await invokeHandler(handlers, 'symphony:startContribution', {
+			const startResult = (await ipc.invoke('symphony:startContribution', {
 				contributionId: 'contrib_test',
 				sessionId: 'session-123',
 				repoSlug: 'test-owner/test-repo',
@@ -406,7 +246,7 @@ describe('Symphony Integration Tests', () => {
 			expect(startResult.branchName).toMatch(/^symphony\/issue-1-/);
 
 			// 2. Register the active contribution (simulating App.tsx behavior)
-			const registerResult = (await invokeHandler(handlers, 'symphony:registerActive', {
+			const registerResult = (await registerActive({
 				contributionId: 'contrib_test',
 				sessionId: 'session-123',
 				repoSlug: 'test-owner/test-repo',
@@ -422,20 +262,11 @@ describe('Symphony Integration Tests', () => {
 			expect(registerResult.success).toBe(true);
 
 			// 3. Update status with progress
-			const updateResult = (await invokeHandler(handlers, 'symphony:updateStatus', {
+			const updateResult = (await ipc.invoke('symphony:updateStatus', {
 				contributionId: 'contrib_test',
 				status: 'running',
-				progress: {
-					totalDocuments: 1,
-					completedDocuments: 1,
-					totalTasks: 5,
-					completedTasks: 3,
-				},
-				tokenUsage: {
-					inputTokens: 1000,
-					outputTokens: 500,
-					estimatedCost: 0.05,
-				},
+				progress: { totalDocuments: 1, completedDocuments: 1, totalTasks: 5, completedTasks: 3 },
+				tokenUsage: { inputTokens: 1000, outputTokens: 500, estimatedCost: 0.05 },
 				timeSpent: 60000, // 1 minute
 			})) as { updated: boolean };
 
@@ -459,7 +290,7 @@ describe('Symphony Integration Tests', () => {
 				})
 			);
 
-			const prResult = (await invokeHandler(handlers, 'symphony:createDraftPR', {
+			const prResult = (await ipc.invoke('symphony:createDraftPR', {
 				contributionId: 'contrib_test',
 			})) as { success: boolean; draftPrNumber?: number; draftPrUrl?: string };
 
@@ -468,14 +299,14 @@ describe('Symphony Integration Tests', () => {
 			expect(prResult.draftPrUrl).toContain('github.com');
 
 			// 5. Update with PR info
-			await invokeHandler(handlers, 'symphony:updateStatus', {
+			await ipc.invoke('symphony:updateStatus', {
 				contributionId: 'contrib_test',
 				draftPrNumber: prResult.draftPrNumber,
 				draftPrUrl: prResult.draftPrUrl,
 			});
 
 			// 6. Complete the contribution
-			const completeResult = (await invokeHandler(handlers, 'symphony:complete', {
+			const completeResult = (await ipc.invoke('symphony:complete', {
 				contributionId: 'contrib_test',
 				stats: {
 					inputTokens: 2000,
@@ -491,7 +322,7 @@ describe('Symphony Integration Tests', () => {
 			expect(completeResult.prNumber).toBe(1);
 
 			// 7. Verify state after completion
-			const state = (await invokeHandler(handlers, 'symphony:getState')) as {
+			const state = (await ipc.invoke('symphony:getState')) as {
 				state: SymphonyState;
 			};
 
@@ -513,7 +344,7 @@ describe('Symphony Integration Tests', () => {
 			const repoDir = path.join(testTempDir, 'symphony-repos', 'persist-test');
 			await fs.mkdir(repoDir, { recursive: true });
 
-			await invokeHandler(handlers, 'symphony:registerActive', {
+			await registerActive({
 				contributionId: 'persist_test',
 				sessionId: 'session-persist',
 				repoSlug: 'test-owner/test-repo',
@@ -544,7 +375,7 @@ describe('Symphony Integration Tests', () => {
 				const repoDir = path.join(testTempDir, 'symphony-repos', `concurrent-${contributions[i]}`);
 				await fs.mkdir(repoDir, { recursive: true });
 
-				await invokeHandler(handlers, 'symphony:registerActive', {
+				await registerActive({
 					contributionId: contributions[i],
 					sessionId: `session-${contributions[i]}`,
 					repoSlug: `test-owner/repo-${i}`,
@@ -559,14 +390,14 @@ describe('Symphony Integration Tests', () => {
 			}
 
 			// Verify all contributions are tracked
-			const activeResult = (await invokeHandler(handlers, 'symphony:getActive')) as {
+			const activeResult = (await ipc.invoke('symphony:getActive')) as {
 				contributions: ActiveContribution[];
 			};
 			expect(activeResult.contributions.length).toBe(3);
 
 			// Update each contribution with different progress
 			for (let i = 0; i < contributions.length; i++) {
-				await invokeHandler(handlers, 'symphony:updateStatus', {
+				await ipc.invoke('symphony:updateStatus', {
 					contributionId: contributions[i],
 					progress: {
 						totalTasks: 10,
@@ -576,7 +407,7 @@ describe('Symphony Integration Tests', () => {
 			}
 
 			// Verify each contribution has correct progress
-			const stateResult = (await invokeHandler(handlers, 'symphony:getState')) as {
+			const stateResult = (await ipc.invoke('symphony:getState')) as {
 				state: SymphonyState;
 			};
 			for (let i = 0; i < contributions.length; i++) {
@@ -590,7 +421,7 @@ describe('Symphony Integration Tests', () => {
 			await fs.mkdir(repoDir, { recursive: true });
 
 			// Start a contribution
-			await invokeHandler(handlers, 'symphony:registerActive', {
+			await registerActive({
 				contributionId: 'recovery_test',
 				sessionId: 'session-recovery',
 				repoSlug: 'test-owner/recovery-repo',
@@ -608,7 +439,7 @@ describe('Symphony Integration Tests', () => {
 			registerSymphonyHandlers(mockDeps);
 
 			// State should be recovered from disk
-			const stateResult = (await invokeHandler(handlers, 'symphony:getState')) as {
+			const stateResult = (await ipc.invoke('symphony:getState')) as {
 				state: SymphonyState;
 			};
 			const recoveredContrib = stateResult.state.active.find((c) => c.id === 'recovery_test');
@@ -626,7 +457,7 @@ describe('Symphony Integration Tests', () => {
 	describe('State Persistence', () => {
 		it('should survive state across handler registrations', async () => {
 			// Create initial state
-			await invokeHandler(handlers, 'symphony:registerActive', {
+			await registerActive({
 				contributionId: 'state_persist_1',
 				sessionId: 'session-1',
 				repoSlug: 'owner/repo1',
@@ -644,7 +475,7 @@ describe('Symphony Integration Tests', () => {
 			registerSymphonyHandlers(mockDeps);
 
 			// State should persist
-			const result = (await invokeHandler(handlers, 'symphony:getState')) as {
+			const result = (await ipc.invoke('symphony:getState')) as {
 				state: SymphonyState;
 			};
 			expect(result.state.active.some((c) => c.id === 'state_persist_1')).toBe(true);
@@ -652,7 +483,7 @@ describe('Symphony Integration Tests', () => {
 
 		it('should create cache file that is readable', async () => {
 			// Fetch registry (creates cache)
-			await invokeHandler(handlers, 'symphony:getRegistry', false);
+			await ipc.invoke('symphony:getRegistry', false);
 
 			// Verify cache file exists and is readable
 			const cacheFile = path.join(testTempDir, 'symphony', 'symphony-cache.json');
@@ -665,7 +496,7 @@ describe('Symphony Integration Tests', () => {
 
 		it('should create state file that is readable', async () => {
 			// Create some state
-			await invokeHandler(handlers, 'symphony:registerActive', {
+			await registerActive({
 				contributionId: 'state_file_test',
 				sessionId: 'session-state',
 				repoSlug: 'owner/repo',
@@ -699,7 +530,7 @@ describe('Symphony Integration Tests', () => {
 			registerSymphonyHandlers(mockDeps);
 
 			// Should return defaults
-			const result = (await invokeHandler(handlers, 'symphony:getState')) as {
+			const result = (await ipc.invoke('symphony:getState')) as {
 				state: SymphonyState;
 			};
 			expect(result.state.active).toEqual([]);
@@ -713,7 +544,7 @@ describe('Symphony Integration Tests', () => {
 			await fs.writeFile(cacheFile, 'not valid json at all');
 
 			// Should fetch fresh data
-			const result = (await invokeHandler(handlers, 'symphony:getRegistry', false)) as {
+			const result = (await ipc.invoke('symphony:getRegistry', false)) as {
 				registry: SymphonyRegistry;
 				fromCache: boolean;
 			};
@@ -730,7 +561,7 @@ describe('Symphony Integration Tests', () => {
 	describe('Cache Behavior', () => {
 		it('should expire registry cache after REGISTRY_CACHE_TTL_MS', async () => {
 			// First fetch - caches data
-			await invokeHandler(handlers, 'symphony:getRegistry', false);
+			await ipc.invoke('symphony:getRegistry', false);
 
 			// Manually expire cache by modifying timestamp
 			const cacheFile = path.join(testTempDir, 'symphony', 'symphony-cache.json');
@@ -746,7 +577,7 @@ describe('Symphony Integration Tests', () => {
 			mockFetch.mockClear();
 
 			// Should fetch fresh
-			const result = (await invokeHandler(handlers, 'symphony:getRegistry', false)) as {
+			const result = (await ipc.invoke('symphony:getRegistry', false)) as {
 				fromCache: boolean;
 			};
 
@@ -756,7 +587,7 @@ describe('Symphony Integration Tests', () => {
 
 		it('should expire issues cache after ISSUES_CACHE_TTL_MS', async () => {
 			// First fetch
-			await invokeHandler(handlers, 'symphony:getIssues', 'test-owner/test-repo', false);
+			await ipc.invoke('symphony:getIssues', 'test-owner/test-repo', false);
 
 			// Expire cache
 			const cacheFile = path.join(testTempDir, 'symphony', 'symphony-cache.json');
@@ -772,12 +603,7 @@ describe('Symphony Integration Tests', () => {
 			mockFetch.mockClear();
 
 			// Should fetch fresh
-			const result = (await invokeHandler(
-				handlers,
-				'symphony:getIssues',
-				'test-owner/test-repo',
-				false
-			)) as {
+			const result = (await ipc.invoke('symphony:getIssues', 'test-owner/test-repo', false)) as {
 				fromCache: boolean;
 			};
 
@@ -786,12 +612,12 @@ describe('Symphony Integration Tests', () => {
 
 		it('should clear all cached data with clearCache', async () => {
 			// Create cache
-			await invokeHandler(handlers, 'symphony:getRegistry', false);
-			await invokeHandler(handlers, 'symphony:getIssues', 'owner/repo1', false);
-			await invokeHandler(handlers, 'symphony:getIssues', 'owner/repo2', false);
+			await ipc.invoke('symphony:getRegistry', false);
+			await ipc.invoke('symphony:getIssues', 'owner/repo1', false);
+			await ipc.invoke('symphony:getIssues', 'owner/repo2', false);
 
 			// Clear cache
-			const result = (await invokeHandler(handlers, 'symphony:clearCache')) as { cleared: boolean };
+			const result = (await ipc.invoke('symphony:clearCache')) as { cleared: boolean };
 			expect(result.cleared).toBe(true);
 
 			// Verify cache is empty
@@ -803,8 +629,8 @@ describe('Symphony Integration Tests', () => {
 
 		it('should maintain repo-specific cache for issues', async () => {
 			// Fetch issues for different repos
-			await invokeHandler(handlers, 'symphony:getIssues', 'owner/repo-a', false);
-			await invokeHandler(handlers, 'symphony:getIssues', 'owner/repo-b', false);
+			await ipc.invoke('symphony:getIssues', 'owner/repo-a', false);
+			await ipc.invoke('symphony:getIssues', 'owner/repo-b', false);
 
 			// Verify cache has both
 			const cacheFile = path.join(testTempDir, 'symphony', 'symphony-cache.json');
@@ -823,7 +649,7 @@ describe('Symphony Integration Tests', () => {
 		it('should truncate extremely long repo names (>100 chars)', async () => {
 			const longRepoName = 'a'.repeat(150);
 
-			await invokeHandler(handlers, 'symphony:registerActive', {
+			await registerActive({
 				contributionId: 'long_name_test',
 				sessionId: 'session-long',
 				repoSlug: `owner/${longRepoName}`,
@@ -836,7 +662,7 @@ describe('Symphony Integration Tests', () => {
 				agentType: 'claude-code',
 			});
 
-			const state = (await invokeHandler(handlers, 'symphony:getState')) as {
+			const state = (await ipc.invoke('symphony:getState')) as {
 				state: SymphonyState;
 			};
 			// Repo name in slug might be preserved, but local path sanitization applies
@@ -844,7 +670,7 @@ describe('Symphony Integration Tests', () => {
 		});
 
 		it('should handle repo names with unicode characters', async () => {
-			await invokeHandler(handlers, 'symphony:registerActive', {
+			await registerActive({
 				contributionId: 'unicode_test',
 				sessionId: 'session-unicode',
 				repoSlug: 'owner/测试仓库',
@@ -857,7 +683,7 @@ describe('Symphony Integration Tests', () => {
 				agentType: 'claude-code',
 			});
 
-			const state = (await invokeHandler(handlers, 'symphony:getState')) as {
+			const state = (await ipc.invoke('symphony:getState')) as {
 				state: SymphonyState;
 			};
 			expect(state.state.active.some((c) => c.id === 'unicode_test')).toBe(true);
@@ -866,7 +692,7 @@ describe('Symphony Integration Tests', () => {
 		it('should handle repo names with special characters through clone', async () => {
 			// Special chars in repo names are valid - GitHub allows them in repo names
 			// The clone will succeed (mocked) but the repo name is preserved
-			const result = (await invokeHandler(handlers, 'symphony:cloneRepo', {
+			const result = (await ipc.invoke('symphony:cloneRepo', {
 				repoUrl: 'https://github.com/owner/special-repo',
 				localPath: path.join(testTempDir, 'special-repo'),
 			})) as { success: boolean; error?: string };
@@ -876,7 +702,7 @@ describe('Symphony Integration Tests', () => {
 		});
 
 		it('should handle document paths with encoded characters', async () => {
-			await invokeHandler(handlers, 'symphony:registerActive', {
+			await registerActive({
 				contributionId: 'encoded_path_test',
 				sessionId: 'session-encoded',
 				repoSlug: 'owner/repo',
@@ -889,7 +715,7 @@ describe('Symphony Integration Tests', () => {
 				agentType: 'claude-code',
 			});
 
-			const state = (await invokeHandler(handlers, 'symphony:getState')) as {
+			const state = (await ipc.invoke('symphony:getState')) as {
 				state: SymphonyState;
 			};
 			expect(state.state.active.some((c) => c.id === 'encoded_path_test')).toBe(true);
@@ -924,12 +750,7 @@ describe('Symphony Integration Tests', () => {
 			}));
 
 			// Force fresh fetch (not from cache)
-			const result = (await invokeHandler(
-				handlers,
-				'symphony:getIssues',
-				'owner/exact-size-test',
-				true
-			)) as {
+			const result = (await ipc.invoke('symphony:getIssues', 'owner/exact-size-test', true)) as {
 				issues: SymphonyIssue[];
 				fromCache: boolean;
 			};
@@ -977,12 +798,7 @@ describe('Symphony Integration Tests', () => {
 			}));
 
 			// Force fresh fetch
-			const result = (await invokeHandler(
-				handlers,
-				'symphony:getIssues',
-				'owner/oversize-test',
-				true
-			)) as {
+			const result = (await ipc.invoke('symphony:getIssues', 'owner/oversize-test', true)) as {
 				issues: SymphonyIssue[];
 				fromCache: boolean;
 			};
@@ -1016,12 +832,10 @@ describe('Symphony Integration Tests', () => {
 				});
 			});
 
-			try {
-				await invokeHandler(handlers, 'symphony:getRegistry', true);
-				expect.fail('Should have thrown');
-			} catch (error) {
-				expect(error).toBeDefined();
-			}
+			expect(await ipc.invoke('symphony:getRegistry', true)).toEqual({
+				success: false,
+				error: expect.stringContaining('registry'),
+			});
 		});
 
 		it('should handle GitHub API rate limiting (403)', async () => {
@@ -1031,12 +845,10 @@ describe('Symphony Integration Tests', () => {
 				statusText: 'Forbidden',
 			}));
 
-			try {
-				await invokeHandler(handlers, 'symphony:getIssues', 'owner/repo', true);
-				expect.fail('Should have thrown');
-			} catch (error) {
-				expect(error).toBeDefined();
-			}
+			expect(await ipc.invoke('symphony:getIssues', 'owner/repo', true)).toEqual({
+				success: false,
+				error: expect.stringContaining('403'),
+			});
 		});
 
 		it('should handle GitHub API not found (404)', async () => {
@@ -1046,22 +858,18 @@ describe('Symphony Integration Tests', () => {
 				statusText: 'Not Found',
 			}));
 
-			try {
-				await invokeHandler(handlers, 'symphony:getIssues', 'nonexistent/repo', true);
-				expect.fail('Should have thrown');
-			} catch (error) {
-				expect(error).toBeDefined();
-			}
+			expect(await ipc.invoke('symphony:getIssues', 'nonexistent/repo', true)).toEqual({
+				success: false,
+				error: expect.stringContaining('404'),
+			});
 		});
 
 		it('should handle network disconnection during clone', async () => {
-			vi.mocked(execFileNoThrow).mockImplementationOnce(async () => ({
-				stdout: '',
-				stderr: 'fatal: unable to access: Connection refused',
-				exitCode: 128,
-			}));
+			vi.mocked(execFileNoThrow).mockImplementationOnce(async () =>
+				execFail('fatal: unable to access: Connection refused', 128)
+			);
 
-			const result = (await invokeHandler(handlers, 'symphony:cloneRepo', {
+			const result = (await ipc.invoke('symphony:cloneRepo', {
 				repoUrl: 'https://github.com/owner/repo',
 				localPath: path.join(testTempDir, 'network-fail'),
 			})) as { success: boolean; error?: string };
@@ -1089,23 +897,16 @@ describe('Symphony Integration Tests', () => {
 			);
 
 			// Mock push failure due to network
-			vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args) => {
-				if (cmd === 'git' && args?.[0] === 'push') {
-					return { stdout: '', stderr: 'fatal: unable to access remote', exitCode: 128 };
-				}
-				if (cmd === 'git' && args?.[0] === 'rev-list') {
-					return { stdout: '1', stderr: '', exitCode: 0 };
-				}
-				if (cmd === 'git' && args?.[0] === 'symbolic-ref') {
-					return { stdout: 'refs/remotes/origin/main', stderr: '', exitCode: 0 };
-				}
-				if (cmd === 'gh' && args?.[0] === 'auth') {
-					return { stdout: 'Logged in', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: '', exitCode: 0 };
-			});
+			vi.mocked(execFileNoThrow).mockImplementation(
+				createGitExecImpl({
+					gitPush: execFail('fatal: unable to access remote', 128),
+					gitRevList: execOk('1'),
+					gitSymbolicRef: execOk('refs/remotes/origin/main'),
+					ghAuth: execOk('Logged in'),
+				})
+			);
 
-			const result = (await invokeHandler(handlers, 'symphony:createDraftPR', {
+			const result = (await ipc.invoke('symphony:createDraftPR', {
 				contributionId: 'network_pr_fail',
 			})) as { success: boolean; error?: string };
 
@@ -1122,13 +923,11 @@ describe('Symphony Integration Tests', () => {
 			const existingDir = path.join(testTempDir, 'existing-repo');
 			await fs.mkdir(existingDir, { recursive: true });
 
-			vi.mocked(execFileNoThrow).mockImplementationOnce(async () => ({
-				stdout: '',
-				stderr: 'fatal: destination path already exists',
-				exitCode: 128,
-			}));
+			vi.mocked(execFileNoThrow).mockImplementationOnce(async () =>
+				execFail('fatal: destination path already exists', 128)
+			);
 
-			const result = (await invokeHandler(handlers, 'symphony:cloneRepo', {
+			const result = (await ipc.invoke('symphony:cloneRepo', {
 				repoUrl: 'https://github.com/owner/repo',
 				localPath: existingDir,
 			})) as { success: boolean; error?: string };
@@ -1138,20 +937,17 @@ describe('Symphony Integration Tests', () => {
 		});
 
 		it('should handle branch creation when branch already exists', async () => {
-			vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args) => {
-				if (cmd === 'git' && args?.[0] === 'checkout' && args?.[1] === '-b') {
-					return { stdout: '', stderr: 'fatal: A branch named X already exists', exitCode: 128 };
-				}
-				if (cmd === 'gh' && args?.[0] === 'auth') {
-					return { stdout: 'Logged in', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: '', exitCode: 0 };
-			});
+			vi.mocked(execFileNoThrow).mockImplementation(
+				createGitExecImpl({
+					gitCheckout: execFail('fatal: A branch named X already exists', 128),
+					ghAuth: execOk('Logged in'),
+				})
+			);
 
 			const repoDir = path.join(testTempDir, 'branch-exists-test');
 			await fs.mkdir(repoDir, { recursive: true });
 
-			const result = (await invokeHandler(handlers, 'symphony:startContribution', {
+			const result = (await ipc.invoke('symphony:startContribution', {
 				contributionId: 'branch_exists',
 				sessionId: 'session-branch',
 				repoSlug: 'owner/repo',
@@ -1183,30 +979,18 @@ describe('Symphony Integration Tests', () => {
 				})
 			);
 
-			vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args) => {
-				if (cmd === 'gh' && args?.[0] === 'pr' && args?.[1] === 'create') {
-					return { stdout: '', stderr: 'pull request already exists', exitCode: 1 };
-				}
-				if (cmd === 'git' && args?.[0] === 'push') {
-					// Push succeeds
-					return { stdout: '', stderr: '', exitCode: 0 };
-				}
-				if (cmd === 'git' && args?.[0] === 'rev-list') {
-					return { stdout: '1', stderr: '', exitCode: 0 };
-				}
-				if (cmd === 'git' && args?.[0] === 'symbolic-ref') {
-					return { stdout: 'refs/remotes/origin/main', stderr: '', exitCode: 0 };
-				}
-				if (cmd === 'git' && args?.[0] === 'rev-parse') {
-					return { stdout: 'symphony/issue-1', stderr: '', exitCode: 0 };
-				}
-				if (cmd === 'gh' && args?.[0] === 'auth') {
-					return { stdout: 'Logged in', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: '', exitCode: 0 };
-			});
+			vi.mocked(execFileNoThrow).mockImplementation(
+				createGitExecImpl({
+					ghPrCreate: execFail('pull request already exists'),
+					gitPush: execOk(),
+					gitRevList: execOk('1'),
+					gitSymbolicRef: execOk('refs/remotes/origin/main'),
+					gitRevParse: execOk('symphony/issue-1'),
+					ghAuth: execOk('Logged in'),
+				})
+			);
 
-			const result = (await invokeHandler(handlers, 'symphony:createDraftPR', {
+			const result = (await ipc.invoke('symphony:createDraftPR', {
 				contributionId: 'pr_exists_test',
 			})) as { success: boolean; error?: string };
 
@@ -1249,21 +1033,21 @@ hint: 'git pull ...') before pushing again.`,
 					};
 				}
 				if (cmd === 'git' && args?.[0] === 'rev-list') {
-					return { stdout: '1', stderr: '', exitCode: 0 };
+					return execOk('1');
 				}
 				if (cmd === 'git' && args?.[0] === 'symbolic-ref') {
-					return { stdout: 'refs/remotes/origin/main', stderr: '', exitCode: 0 };
+					return execOk('refs/remotes/origin/main');
 				}
 				if (cmd === 'git' && args?.[0] === 'rev-parse') {
-					return { stdout: 'symphony/issue-1-test', stderr: '', exitCode: 0 };
+					return execOk('symphony/issue-1-test');
 				}
 				if (cmd === 'gh' && args?.[0] === 'auth') {
-					return { stdout: 'Logged in', stderr: '', exitCode: 0 };
+					return execOk('Logged in');
 				}
-				return { stdout: '', stderr: '', exitCode: 0 };
+				return execOk();
 			});
 
-			const result = (await invokeHandler(handlers, 'symphony:createDraftPR', {
+			const result = (await ipc.invoke('symphony:createDraftPR', {
 				contributionId: 'push_conflict_test',
 			})) as { success: boolean; error?: string };
 
@@ -1304,21 +1088,21 @@ hint: (e.g., 'git pull ...') before pushing again.`,
 					};
 				}
 				if (cmd === 'git' && args?.[0] === 'rev-list') {
-					return { stdout: '1', stderr: '', exitCode: 0 };
+					return execOk('1');
 				}
 				if (cmd === 'git' && args?.[0] === 'symbolic-ref') {
-					return { stdout: 'refs/remotes/origin/main', stderr: '', exitCode: 0 };
+					return execOk('refs/remotes/origin/main');
 				}
 				if (cmd === 'git' && args?.[0] === 'rev-parse') {
-					return { stdout: 'symphony/issue-2-test', stderr: '', exitCode: 0 };
+					return execOk('symphony/issue-2-test');
 				}
 				if (cmd === 'gh' && args?.[0] === 'auth') {
-					return { stdout: 'Logged in', stderr: '', exitCode: 0 };
+					return execOk('Logged in');
 				}
-				return { stdout: '', stderr: '', exitCode: 0 };
+				return execOk();
 			});
 
-			const result = (await invokeHandler(handlers, 'symphony:createDraftPR', {
+			const result = (await ipc.invoke('symphony:createDraftPR', {
 				contributionId: 'fetch_first_test',
 			})) as { success: boolean; error?: string };
 
@@ -1366,21 +1150,21 @@ error: failed to push some refs to 'https://github.com/owner/hook-test-repo.git'
 					};
 				}
 				if (cmd === 'git' && args?.[0] === 'rev-list') {
-					return { stdout: '2', stderr: '', exitCode: 0 }; // 2 commits
+					return execOk('2'); // 2 commits
 				}
 				if (cmd === 'git' && args?.[0] === 'symbolic-ref') {
-					return { stdout: 'refs/remotes/origin/main', stderr: '', exitCode: 0 };
+					return execOk('refs/remotes/origin/main');
 				}
 				if (cmd === 'git' && args?.[0] === 'rev-parse') {
-					return { stdout: 'symphony/issue-42-hook', stderr: '', exitCode: 0 };
+					return execOk('symphony/issue-42-hook');
 				}
 				if (cmd === 'gh' && args?.[0] === 'auth') {
-					return { stdout: 'Logged in', stderr: '', exitCode: 0 };
+					return execOk('Logged in');
 				}
-				return { stdout: '', stderr: '', exitCode: 0 };
+				return execOk();
 			});
 
-			const result1 = (await invokeHandler(handlers, 'symphony:createDraftPR', {
+			const result1 = (await ipc.invoke('symphony:createDraftPR', {
 				contributionId: 'hook_modified_test',
 			})) as { success: boolean; error?: string };
 
@@ -1404,25 +1188,21 @@ error: failed to push some refs to 'https://github.com/owner/hook-test-repo.git'
 					};
 				}
 				if (cmd === 'gh' && args?.[0] === 'pr' && args?.[1] === 'create') {
-					return {
-						stdout: 'https://github.com/owner/hook-test-repo/pull/123',
-						stderr: '',
-						exitCode: 0,
-					};
+					return execOk('https://github.com/owner/hook-test-repo/pull/123');
 				}
 				if (cmd === 'git' && args?.[0] === 'rev-list') {
-					return { stdout: '2', stderr: '', exitCode: 0 };
+					return execOk('2');
 				}
 				if (cmd === 'git' && args?.[0] === 'symbolic-ref') {
-					return { stdout: 'refs/remotes/origin/main', stderr: '', exitCode: 0 };
+					return execOk('refs/remotes/origin/main');
 				}
 				if (cmd === 'git' && args?.[0] === 'rev-parse') {
-					return { stdout: 'symphony/issue-42-hook', stderr: '', exitCode: 0 };
+					return execOk('symphony/issue-42-hook');
 				}
 				if (cmd === 'gh' && args?.[0] === 'auth') {
-					return { stdout: 'Logged in', stderr: '', exitCode: 0 };
+					return execOk('Logged in');
 				}
-				return { stdout: '', stderr: '', exitCode: 0 };
+				return execOk();
 			});
 
 			// Reset the metadata (simulate fresh state)
@@ -1440,7 +1220,7 @@ error: failed to push some refs to 'https://github.com/owner/hook-test-repo.git'
 				})
 			);
 
-			const result2 = (await invokeHandler(handlers, 'symphony:createDraftPR', {
+			const result2 = (await ipc.invoke('symphony:createDraftPR', {
 				contributionId: 'hook_modified_test',
 			})) as { success: boolean; draftPrNumber?: number; draftPrUrl?: string; error?: string };
 
@@ -1496,21 +1276,21 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 					};
 				}
 				if (cmd === 'git' && args?.[0] === 'rev-list') {
-					return { stdout: '1', stderr: '', exitCode: 0 };
+					return execOk('1');
 				}
 				if (cmd === 'git' && args?.[0] === 'symbolic-ref') {
-					return { stdout: 'refs/remotes/origin/main', stderr: '', exitCode: 0 };
+					return execOk('refs/remotes/origin/main');
 				}
 				if (cmd === 'git' && args?.[0] === 'rev-parse') {
-					return { stdout: 'symphony/issue-99-test', stderr: '', exitCode: 0 };
+					return execOk('symphony/issue-99-test');
 				}
 				if (cmd === 'gh' && args?.[0] === 'auth') {
-					return { stdout: 'Logged in', stderr: '', exitCode: 0 };
+					return execOk('Logged in');
 				}
-				return { stdout: '', stderr: '', exitCode: 0 };
+				return execOk();
 			});
 
-			const result = (await invokeHandler(handlers, 'symphony:createDraftPR', {
+			const result = (await ipc.invoke('symphony:createDraftPR', {
 				contributionId: 'pre_receive_test',
 			})) as { success: boolean; error?: string };
 
@@ -1526,7 +1306,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 
 	describe('State Edge Cases', () => {
 		it('should handle state with maximum contributions (100+)', async () => {
-			const state = (await invokeHandler(handlers, 'symphony:getState')) as {
+			const state = (await ipc.invoke('symphony:getState')) as {
 				state: SymphonyState;
 			};
 
@@ -1542,11 +1322,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 					completedAt: new Date(Date.now() - i * 86400000 + 3600000).toISOString(),
 					prUrl: `https://github.com/owner/repo-${i}/pull/${i + 1}`,
 					prNumber: i + 1,
-					tokenUsage: {
-						inputTokens: 1000,
-						outputTokens: 500,
-						totalCost: 0.05,
-					},
+					tokenUsage: { inputTokens: 1000, outputTokens: 500, totalCost: 0.05 },
 					timeSpent: 60000,
 					documentsProcessed: 1,
 					tasksCompleted: 5,
@@ -1568,7 +1344,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 			registerSymphonyHandlers(mockDeps);
 
 			// Read state back
-			const result = (await invokeHandler(handlers, 'symphony:getState')) as {
+			const result = (await ipc.invoke('symphony:getState')) as {
 				state: SymphonyState;
 			};
 
@@ -1577,14 +1353,14 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 			expect(result.state.stats.totalContributions).toBe(150);
 
 			// Verify completed list operation works with pagination
-			const completedResult = (await invokeHandler(handlers, 'symphony:getCompleted', 10)) as {
+			const completedResult = (await ipc.invoke('symphony:getCompleted', 10)) as {
 				contributions: CompletedContribution[];
 			};
 			expect(completedResult.contributions.length).toBe(10);
 		});
 
 		it('should handle stats overflow for large token counts', async () => {
-			const state = (await invokeHandler(handlers, 'symphony:getState')) as {
+			const state = (await ipc.invoke('symphony:getState')) as {
 				state: SymphonyState;
 			};
 
@@ -1609,7 +1385,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 			const repoDir = path.join(testTempDir, 'symphony-repos', 'overflow-test');
 			await fs.mkdir(repoDir, { recursive: true });
 
-			await invokeHandler(handlers, 'symphony:registerActive', {
+			await registerActive({
 				contributionId: 'overflow_contrib',
 				sessionId: 'session-overflow',
 				repoSlug: 'owner/overflow-repo',
@@ -1623,16 +1399,13 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 			});
 
 			// Update with large token usage
-			await invokeHandler(handlers, 'symphony:updateStatus', {
+			await ipc.invoke('symphony:updateStatus', {
 				contributionId: 'overflow_contrib',
-				tokenUsage: {
-					inputTokens: 1_000_000,
-					outputTokens: 500_000,
-				},
+				tokenUsage: { inputTokens: 1_000_000, outputTokens: 500_000 },
 			});
 
 			// Get stats (includes active contribution stats)
-			const statsResult = (await invokeHandler(handlers, 'symphony:getStats')) as {
+			const statsResult = (await ipc.invoke('symphony:getStats')) as {
 				stats: ContributorStats;
 			};
 
@@ -1643,14 +1416,14 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 		});
 
 		it('should handle streak calculation across year boundary', async () => {
-			// Test streak that spans December 31 -> January 1
-			const state = (await invokeHandler(handlers, 'symphony:getState')) as {
+			// Streaks count ISO weeks: the last week of 2024 is followed by 2025-W1,
+			// which holds January 1
+			const state = (await ipc.invoke('symphony:getState')) as {
 				state: SymphonyState;
 			};
 
-			// Set last contribution to December 31, 2024
-			const dec31 = new Date('2024-12-31T23:59:59Z');
-			state.state.stats.lastContributionDate = dec31.toDateString();
+			// Set last contribution to the week of December 23 to 29, 2024
+			state.state.stats.lastContributionDate = '2024-W52';
 			state.state.stats.currentStreak = 5;
 			state.state.stats.longestStreak = 5;
 			state.state.stats.totalContributions = 5;
@@ -1693,7 +1466,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 			);
 
 			// Register the active contribution
-			await invokeHandler(handlers, 'symphony:registerActive', {
+			await registerActive({
 				contributionId: 'year_boundary_contrib',
 				sessionId: 'session-year',
 				repoSlug: 'owner/year-repo',
@@ -1707,13 +1480,13 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 			});
 
 			// Update with PR info
-			await invokeHandler(handlers, 'symphony:updateStatus', {
+			await ipc.invoke('symphony:updateStatus', {
 				contributionId: 'year_boundary_contrib',
 				draftPrNumber: 42,
 				draftPrUrl: 'https://github.com/owner/year-repo/pull/42',
 			});
 
-			// Mock the date to be January 1, 2025 (one day after Dec 31)
+			// Mock the date to be January 1, 2025 (the week after 2024-W52)
 			const originalDate = global.Date;
 			const mockDate = class extends Date {
 				constructor(...args: Parameters<typeof Date>) {
@@ -1733,7 +1506,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 
 			try {
 				// Complete the contribution
-				const completeResult = (await invokeHandler(handlers, 'symphony:complete', {
+				const completeResult = (await ipc.invoke('symphony:complete', {
 					contributionId: 'year_boundary_contrib',
 					stats: {
 						inputTokens: 1000,
@@ -1748,11 +1521,11 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 				expect(completeResult.prNumber).toBe(42);
 
 				// Check that streak was maintained across year boundary
-				const finalState = (await invokeHandler(handlers, 'symphony:getState')) as {
+				const finalState = (await ipc.invoke('symphony:getState')) as {
 					state: SymphonyState;
 				};
 
-				// Streak should have increased since Jan 1 is the day after Dec 31
+				// Streak should have increased since 2025-W1 is the week after 2024-W52
 				expect(finalState.state.stats.currentStreak).toBe(6);
 				expect(finalState.state.stats.longestStreak).toBe(6);
 			} finally {
@@ -1761,14 +1534,15 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 		});
 
 		it('should handle streak calculation with timezone edge cases', async () => {
-			// Test when contribution is made near midnight in different timezone interpretation
-			const state = (await invokeHandler(handlers, 'symphony:getState')) as {
+			// Sunday, one minute before midnight: still the same ISO week where the user
+			// is, already the next one in time zones to the east
+			vi.useFakeTimers({ toFake: ['Date'], now: new Date(2025, 0, 19, 23, 59) });
+			const state = (await ipc.invoke('symphony:getState')) as {
 				state: SymphonyState;
 			};
 
-			// Last contribution was "today" according to local time
-			const today = new Date();
-			state.state.stats.lastContributionDate = today.toDateString();
+			// Last contribution was earlier in the same local week, January 13 to 19
+			state.state.stats.lastContributionDate = '2025-W3';
 			state.state.stats.currentStreak = 3;
 			state.state.stats.longestStreak = 10;
 
@@ -1803,7 +1577,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 				})
 			);
 
-			await invokeHandler(handlers, 'symphony:registerActive', {
+			await registerActive({
 				contributionId: 'tz_contrib',
 				sessionId: 'session-tz',
 				repoSlug: 'owner/tz-repo',
@@ -1816,14 +1590,14 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 				agentType: 'claude-code',
 			});
 
-			await invokeHandler(handlers, 'symphony:updateStatus', {
+			await ipc.invoke('symphony:updateStatus', {
 				contributionId: 'tz_contrib',
 				draftPrNumber: 99,
 				draftPrUrl: 'https://github.com/owner/tz-repo/pull/99',
 			});
 
-			// Complete on the same day - streak should stay the same (not increment)
-			await invokeHandler(handlers, 'symphony:complete', {
+			// Complete in the same week - streak should stay the same (not increment)
+			await ipc.invoke('symphony:complete', {
 				contributionId: 'tz_contrib',
 				stats: {
 					inputTokens: 500,
@@ -1835,21 +1609,20 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 				},
 			});
 
-			const finalState = (await invokeHandler(handlers, 'symphony:getState')) as {
+			const finalState = (await ipc.invoke('symphony:getState')) as {
 				state: SymphonyState;
 			};
 
-			// Same day contribution should increment streak (behavior: today or yesterday counts)
-			// The implementation checks: if lastDate === yesterday || lastDate === today, increment
-			expect(finalState.state.stats.currentStreak).toBe(4);
+			// A week counts once: only a contribution in the week after adds to the streak
+			expect(finalState.state.stats.currentStreak).toBe(3);
+			expect(finalState.state.stats.lastContributionDate).toBe('2025-W3');
 			// Longest streak should not change since current < longest
 			expect(finalState.state.stats.longestStreak).toBe(10);
 		});
 
 		it('should handle concurrent state updates without file corruption', async () => {
 			// Test that concurrent operations don't corrupt the state file (malformed JSON)
-			// Note: Due to read-modify-write race conditions, some entries may be lost,
-			// but the file structure should remain valid JSON
+			// and that no update is lost to another one
 
 			const concurrentUpdates = 10;
 
@@ -1858,7 +1631,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 				const repoDir = path.join(testTempDir, 'symphony-repos', `concurrent-${i}`);
 				await fs.mkdir(repoDir, { recursive: true });
 
-				await invokeHandler(handlers, 'symphony:registerActive', {
+				await registerActive({
 					contributionId: `concurrent_${i}`,
 					sessionId: `session-concurrent-${i}`,
 					repoSlug: `owner/concurrent-repo-${i}`,
@@ -1873,7 +1646,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 			}
 
 			// Verify all registrations succeeded
-			const initialState = (await invokeHandler(handlers, 'symphony:getState')) as {
+			const initialState = (await ipc.invoke('symphony:getState')) as {
 				state: SymphonyState;
 			};
 			expect(initialState.state.active.length).toBe(concurrentUpdates);
@@ -1882,16 +1655,10 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 			const updatePromises: Promise<unknown>[] = [];
 			for (let i = 0; i < concurrentUpdates; i++) {
 				updatePromises.push(
-					invokeHandler(handlers, 'symphony:updateStatus', {
+					ipc.invoke('symphony:updateStatus', {
 						contributionId: `concurrent_${i}`,
-						progress: {
-							totalTasks: 10,
-							completedTasks: i,
-						},
-						tokenUsage: {
-							inputTokens: 100 * (i + 1),
-							outputTokens: 50 * (i + 1),
-						},
+						progress: { totalTasks: 10, completedTasks: i },
+						tokenUsage: { inputTokens: 100 * (i + 1), outputTokens: 50 * (i + 1) },
 					})
 				);
 			}
@@ -1910,7 +1677,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 				throw new Error(`State file corrupted after concurrent writes: ${error}`);
 			}
 
-			// Verify structure is intact (regardless of which updates "won")
+			// Verify structure is intact
 			expect(Array.isArray(state.active)).toBe(true);
 			expect(Array.isArray(state.history)).toBe(true);
 			expect(state.stats).toBeDefined();
@@ -1925,6 +1692,13 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 				expect(typeof contrib.repoSlug).toBe('string');
 				expect(typeof contrib.progress.totalTasks).toBe('number');
 				expect(typeof contrib.tokenUsage.inputTokens).toBe('number');
+			}
+
+			// Every update should have been kept
+			for (let i = 0; i < concurrentUpdates; i++) {
+				const contrib = state.active.find((c) => c.id === `concurrent_${i}`);
+				expect(contrib?.progress.completedTasks).toBe(i);
+				expect(contrib?.tokenUsage.inputTokens).toBe(100 * (i + 1));
 			}
 		});
 	});
@@ -1969,8 +1743,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 				}));
 
 				// Force fresh fetch to bypass cache
-				const result = (await invokeHandler(
-					handlers,
+				const result = (await ipc.invoke(
 					'symphony:getIssues',
 					`owner/special-${filename.substring(0, 10)}`,
 					true
@@ -2013,12 +1786,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 					],
 				}));
 
-				const result = (await invokeHandler(
-					handlers,
-					'symphony:getIssues',
-					'owner/spaces-test',
-					true
-				)) as {
+				const result = (await ipc.invoke('symphony:getIssues', 'owner/spaces-test', true)) as {
 					issues: SymphonyIssue[];
 				};
 
@@ -2034,15 +1802,9 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 			await fs.mkdir(repoDir, { recursive: true });
 
 			// Mock git operations to succeed
-			vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args) => {
-				if (cmd === 'git' && args?.[0] === 'checkout' && args?.[1] === '-b') {
-					return { stdout: '', stderr: '', exitCode: 0 };
-				}
-				if (cmd === 'gh' && args?.[0] === 'auth') {
-					return { stdout: 'Logged in', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: '', exitCode: 0 };
-			});
+			vi.mocked(execFileNoThrow).mockImplementation(
+				createGitExecImpl({ gitCheckout: execOk(), ghAuth: execOk('Logged in') })
+			);
 
 			// Mock fetch to return 404 for document URL
 			mockFetch.mockImplementation(async (url: string) => {
@@ -2057,7 +1819,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 				return { ok: true, json: async () => ({}) };
 			});
 
-			const result = (await invokeHandler(handlers, 'symphony:startContribution', {
+			const result = (await ipc.invoke('symphony:startContribution', {
 				contributionId: 'doc_404_test',
 				sessionId: 'session-404',
 				repoSlug: 'owner/repo',
@@ -2085,15 +1847,9 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 			await fs.mkdir(repoDir, { recursive: true });
 
 			// Mock git operations to succeed
-			vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args) => {
-				if (cmd === 'git' && args?.[0] === 'checkout' && args?.[1] === '-b') {
-					return { stdout: '', stderr: '', exitCode: 0 };
-				}
-				if (cmd === 'gh' && args?.[0] === 'auth') {
-					return { stdout: 'Logged in', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: '', exitCode: 0 };
-			});
+			vi.mocked(execFileNoThrow).mockImplementation(
+				createGitExecImpl({ gitCheckout: execOk(), ghAuth: execOk('Logged in') })
+			);
 
 			let redirectCount = 0;
 			mockFetch.mockImplementation(async (url: string) => {
@@ -2108,7 +1864,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 				return { ok: true, json: async () => ({}) };
 			});
 
-			const result = (await invokeHandler(handlers, 'symphony:startContribution', {
+			const result = (await ipc.invoke('symphony:startContribution', {
 				contributionId: 'doc_redirect_test',
 				sessionId: 'session-redirect',
 				repoSlug: 'owner/repo',
@@ -2136,17 +1892,11 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 
 			// Don't create the document file - it was "deleted"
 
-			vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args) => {
-				if (cmd === 'git' && args?.[0] === 'checkout' && args?.[1] === '-b') {
-					return { stdout: '', stderr: '', exitCode: 0 };
-				}
-				if (cmd === 'gh' && args?.[0] === 'auth') {
-					return { stdout: 'Logged in', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: '', exitCode: 0 };
-			});
+			vi.mocked(execFileNoThrow).mockImplementation(
+				createGitExecImpl({ gitCheckout: execOk(), ghAuth: execOk('Logged in') })
+			);
 
-			const result = (await invokeHandler(handlers, 'symphony:startContribution', {
+			const result = (await ipc.invoke('symphony:startContribution', {
 				contributionId: 'doc_deleted_test',
 				sessionId: 'session-deleted',
 				repoSlug: 'owner/repo',
@@ -2176,17 +1926,11 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 			await fs.mkdir(docsDir, { recursive: true });
 			await fs.writeFile(path.join(docsDir, 'empty.md'), ''); // 0 bytes
 
-			vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args) => {
-				if (cmd === 'git' && args?.[0] === 'checkout' && args?.[1] === '-b') {
-					return { stdout: '', stderr: '', exitCode: 0 };
-				}
-				if (cmd === 'gh' && args?.[0] === 'auth') {
-					return { stdout: 'Logged in', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: '', exitCode: 0 };
-			});
+			vi.mocked(execFileNoThrow).mockImplementation(
+				createGitExecImpl({ gitCheckout: execOk(), ghAuth: execOk('Logged in') })
+			);
 
-			const result = (await invokeHandler(handlers, 'symphony:startContribution', {
+			const result = (await ipc.invoke('symphony:startContribution', {
 				contributionId: 'empty_doc_test',
 				sessionId: 'session-empty',
 				repoSlug: 'owner/repo',
@@ -2222,17 +1966,11 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 			const largeContent = 'x'.repeat(11 * 1024 * 1024); // 11MB of 'x'
 			await fs.writeFile(path.join(docsDir, 'large.md'), largeContent);
 
-			vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args) => {
-				if (cmd === 'git' && args?.[0] === 'checkout' && args?.[1] === '-b') {
-					return { stdout: '', stderr: '', exitCode: 0 };
-				}
-				if (cmd === 'gh' && args?.[0] === 'auth') {
-					return { stdout: 'Logged in', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: '', exitCode: 0 };
-			});
+			vi.mocked(execFileNoThrow).mockImplementation(
+				createGitExecImpl({ gitCheckout: execOk(), ghAuth: execOk('Logged in') })
+			);
 
-			const result = (await invokeHandler(handlers, 'symphony:startContribution', {
+			const result = (await ipc.invoke('symphony:startContribution', {
 				contributionId: 'large_doc_test',
 				sessionId: 'session-large',
 				repoSlug: 'owner/repo',
@@ -2263,15 +2001,9 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 			const repoDir = path.join(testTempDir, 'symphony-repos', 'large-external-test');
 			await fs.mkdir(repoDir, { recursive: true });
 
-			vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args) => {
-				if (cmd === 'git' && args?.[0] === 'checkout' && args?.[1] === '-b') {
-					return { stdout: '', stderr: '', exitCode: 0 };
-				}
-				if (cmd === 'gh' && args?.[0] === 'auth') {
-					return { stdout: 'Logged in', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: '', exitCode: 0 };
-			});
+			vi.mocked(execFileNoThrow).mockImplementation(
+				createGitExecImpl({ gitCheckout: execOk(), ghAuth: execOk('Logged in') })
+			);
 
 			// Create large buffer (5MB - reasonable for an attachment)
 			const largeBuffer = Buffer.alloc(5 * 1024 * 1024, 'x');
@@ -2286,7 +2018,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 				return { ok: true, json: async () => ({}) };
 			});
 
-			const result = (await invokeHandler(handlers, 'symphony:startContribution', {
+			const result = (await ipc.invoke('symphony:startContribution', {
 				contributionId: 'large_external_test',
 				sessionId: 'session-large-ext',
 				repoSlug: 'owner/repo',
@@ -2341,10 +2073,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 							wasMerged: false, // Not yet tracked as merged
 						},
 					],
-					stats: {
-						...DEFAULT_CONTRIBUTOR_STATS,
-						totalContributions: 1,
-					},
+					stats: { ...DEFAULT_CONTRIBUTOR_STATS, totalContributions: 1 },
 				})
 			);
 
@@ -2369,7 +2098,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 				return { ok: false, status: 404 };
 			});
 
-			const result = (await invokeHandler(handlers, 'symphony:checkPRStatuses')) as {
+			const result = (await ipc.invoke('symphony:checkPRStatuses')) as {
 				checked: number;
 				merged: number;
 				closed: number;
@@ -2382,7 +2111,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 			expect(result.errors.length).toBe(0);
 
 			// Verify state was updated
-			const stateAfter = (await invokeHandler(handlers, 'symphony:getState')) as {
+			const stateAfter = (await ipc.invoke('symphony:getState')) as {
 				state: SymphonyState;
 			};
 			expect(stateAfter.state.history[0].wasMerged).toBe(true);
@@ -2417,10 +2146,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 							wasMerged: false,
 						},
 					],
-					stats: {
-						...DEFAULT_CONTRIBUTOR_STATS,
-						totalContributions: 1,
-					},
+					stats: { ...DEFAULT_CONTRIBUTOR_STATS, totalContributions: 1 },
 				})
 			);
 
@@ -2442,7 +2168,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 				return { ok: false, status: 404 };
 			});
 
-			const result = (await invokeHandler(handlers, 'symphony:checkPRStatuses')) as {
+			const result = (await ipc.invoke('symphony:checkPRStatuses')) as {
 				checked: number;
 				merged: number;
 				closed: number;
@@ -2455,7 +2181,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 			expect(result.closed).toBe(0);
 			expect(result.errors.length).toBe(0);
 
-			const stateAfter = (await invokeHandler(handlers, 'symphony:getState')) as {
+			const stateAfter = (await ipc.invoke('symphony:getState')) as {
 				state: SymphonyState;
 			};
 			expect(stateAfter.state.history[0].wasMerged).toBe(true);
@@ -2486,10 +2212,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 							wasMerged: false,
 						},
 					],
-					stats: {
-						...DEFAULT_CONTRIBUTOR_STATS,
-						totalContributions: 1,
-					},
+					stats: { ...DEFAULT_CONTRIBUTOR_STATS, totalContributions: 1 },
 				})
 			);
 
@@ -2508,7 +2231,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 				return { ok: false, status: 404 };
 			});
 
-			const result = (await invokeHandler(handlers, 'symphony:checkPRStatuses')) as {
+			const result = (await ipc.invoke('symphony:checkPRStatuses')) as {
 				checked: number;
 				merged: number;
 				closed: number;
@@ -2548,10 +2271,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 							wasMerged: false,
 						},
 					],
-					stats: {
-						...DEFAULT_CONTRIBUTOR_STATS,
-						totalContributions: 1,
-					},
+					stats: { ...DEFAULT_CONTRIBUTOR_STATS, totalContributions: 1 },
 				})
 			);
 
@@ -2570,7 +2290,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 				return { ok: false, status: 503 };
 			});
 
-			const result = (await invokeHandler(handlers, 'symphony:checkPRStatuses')) as {
+			const result = (await ipc.invoke('symphony:checkPRStatuses')) as {
 				checked: number;
 				merged: number;
 				closed: number;
@@ -2585,7 +2305,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 			expect(result.errors[0]).toContain('503');
 
 			// State should remain unchanged (PR still shows as not merged)
-			const stateAfter = (await invokeHandler(handlers, 'symphony:getState')) as {
+			const stateAfter = (await ipc.invoke('symphony:getState')) as {
 				state: SymphonyState;
 			};
 			expect(stateAfter.state.history[0].wasMerged).toBe(false);
@@ -2598,7 +2318,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 
 	describe('Security - Path Traversal Prevention', () => {
 		it('should sanitize repoName with ../ sequences', async () => {
-			const result = (await invokeHandler(handlers, 'symphony:cloneRepo', {
+			const result = (await ipc.invoke('symphony:cloneRepo', {
 				repoUrl: 'https://github.com/../../../etc/passwd',
 				localPath: path.join(testTempDir, 'traversal-test'),
 			})) as { success: boolean; error?: string };
@@ -2608,7 +2328,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 		});
 
 		it('should reject document paths with path traversal', async () => {
-			const result = (await invokeHandler(handlers, 'symphony:startContribution', {
+			const result = (await ipc.invoke('symphony:startContribution', {
 				contributionId: 'traversal_test',
 				sessionId: 'session-traversal',
 				repoSlug: 'owner/repo',
@@ -2623,7 +2343,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 		});
 
 		it('should reject document paths that are absolute', async () => {
-			const result = (await invokeHandler(handlers, 'symphony:startContribution', {
+			const result = (await ipc.invoke('symphony:startContribution', {
 				contributionId: 'absolute_path_test',
 				sessionId: 'session-abs',
 				repoSlug: 'owner/repo',
@@ -2640,7 +2360,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 		it('should reject document paths with embedded traversal sequences', async () => {
 			// This tests a more subtle path traversal where a valid-looking path
 			// contains ../ sequences that could escape the repo directory
-			const result = (await invokeHandler(handlers, 'symphony:startContribution', {
+			const result = (await ipc.invoke('symphony:startContribution', {
 				contributionId: 'embedded_traversal_test',
 				sessionId: 'session-embedded',
 				repoSlug: 'owner/repo',
@@ -2657,7 +2377,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 		it('should reject external URL to non-GitHub domain', async () => {
 			// External document URLs should only be allowed from GitHub domains
 			// to prevent SSRF attacks and data exfiltration
-			const result = (await invokeHandler(handlers, 'symphony:startContribution', {
+			const result = (await ipc.invoke('symphony:startContribution', {
 				contributionId: 'non_github_url_test',
 				sessionId: 'session-nongithub',
 				repoSlug: 'owner/repo',
@@ -2680,7 +2400,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 		// ----------------------------------------------------------------------
 
 		it('should reject a contributionId containing traversal in startContribution', async () => {
-			const result = (await invokeHandler(handlers, 'symphony:startContribution', {
+			const result = (await ipc.invoke('symphony:startContribution', {
 				contributionId: '../../../evil',
 				sessionId: 'session-id-traversal',
 				repoSlug: 'owner/repo',
@@ -2695,7 +2415,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 		});
 
 		it('should reject a contributionId containing a separator in createDraftPR', async () => {
-			const result = (await invokeHandler(handlers, 'symphony:createDraftPR', {
+			const result = (await ipc.invoke('symphony:createDraftPR', {
 				contributionId: '../../etc/passwd',
 			})) as { success: boolean; error?: string };
 
@@ -2711,9 +2431,10 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 			// logic, otherwise the rejection tests above could pass simply because
 			// every ID is refused.
 			for (const id of ['contrib_abc123_def456', 'manual_42_1700000000000']) {
-				const result = (await invokeHandler(handlers, 'symphony:createDraftPR', {
-					contributionId: id,
-				})) as { success: boolean; error?: string };
+				const result = (await ipc.invoke('symphony:createDraftPR', { contributionId: id })) as {
+					success: boolean;
+					error?: string;
+				};
 
 				expect(result.error).not.toContain('Invalid contribution ID');
 				expect(result.error).toContain('metadata not found');
@@ -2781,7 +2502,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 			];
 
 			for (const payload of xssPayloads) {
-				const result = (await invokeHandler(handlers, 'symphony:registerActive', {
+				const result = (await registerActive({
 					contributionId: `xss_test_${Math.random().toString(36).substring(2, 8)}`,
 					sessionId: 'session-xss',
 					repoSlug: 'owner/repo',
@@ -2804,7 +2525,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 
 			// The start handler sanitizes repo name for local path construction
 			// The result should be safe - no < > " ' ; characters should remain in paths
-			const state = (await invokeHandler(handlers, 'symphony:getState')) as {
+			const state = (await ipc.invoke('symphony:getState')) as {
 				state: SymphonyState;
 			};
 
@@ -2827,7 +2548,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 
 			for (const payload of sqlPayloads) {
 				const contributionId = `sql_test_${Math.random().toString(36).substring(2, 8)}`;
-				const result = (await invokeHandler(handlers, 'symphony:registerActive', {
+				const result = (await registerActive({
 					contributionId,
 					sessionId: 'session-sql',
 					repoSlug: 'owner/repo',
@@ -2843,7 +2564,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 				expect(result.success).toBe(true);
 
 				// Verify the title is stored correctly (not executed as SQL)
-				const state = (await invokeHandler(handlers, 'symphony:getState')) as {
+				const state = (await ipc.invoke('symphony:getState')) as {
 					state: SymphonyState;
 				};
 				const contrib = state.state.active.find((c) => c.id === contributionId);
@@ -2852,7 +2573,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 				expect(contrib?.issueTitle).toBe(payload);
 
 				// Cleanup - cancel this contribution
-				await invokeHandler(handlers, 'symphony:cancel', contributionId, false);
+				await ipc.invoke('symphony:cancel', contributionId, false);
 			}
 		});
 
@@ -2869,7 +2590,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 				const repoDir = path.join(testTempDir, `cmd-inject-repo-${issueNum}`);
 				await fs.mkdir(repoDir, { recursive: true });
 
-				const result = (await invokeHandler(handlers, 'symphony:startContribution', {
+				const result = (await ipc.invoke('symphony:startContribution', {
 					contributionId: `cmd_inject_${issueNum}`,
 					sessionId: 'session-cmd',
 					repoSlug: 'owner/repo',
@@ -2893,7 +2614,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 			// The key security property is that duplicate IDs don't overwrite existing contributions
 
 			// First, create a contribution
-			const result1 = (await invokeHandler(handlers, 'symphony:registerActive', {
+			const result1 = (await registerActive({
 				contributionId: 'legit_contrib_123',
 				sessionId: 'session-legit',
 				repoSlug: 'owner/legit-repo',
@@ -2909,7 +2630,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 			expect(result1.success).toBe(true);
 
 			// Try to register another contribution with the same ID (should be idempotent, not overwrite)
-			const result2 = (await invokeHandler(handlers, 'symphony:registerActive', {
+			const result2 = (await registerActive({
 				contributionId: 'legit_contrib_123', // Same ID
 				sessionId: 'session-evil',
 				repoSlug: 'owner/evil-repo', // Different repo
@@ -2926,7 +2647,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 			expect(result2.success).toBe(true);
 
 			// Verify the original contribution is preserved
-			const state = (await invokeHandler(handlers, 'symphony:getState')) as {
+			const state = (await ipc.invoke('symphony:getState')) as {
 				state: SymphonyState;
 			};
 			const contrib = state.state.active.find((c) => c.id === 'legit_contrib_123');
@@ -2947,72 +2668,40 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 	// ==========================================================================
 
 	describe('Security - URL Validation', () => {
-		it('should reject javascript: URLs', async () => {
-			const result = (await invokeHandler(handlers, 'symphony:cloneRepo', {
-				repoUrl: 'javascript:alert(1)',
-				localPath: path.join(testTempDir, 'js-url'),
-			})) as { success: boolean; error?: string };
-
+		it.each<[string, string, string, string?]>([
+			['should reject javascript: URLs', 'javascript:alert(1)', 'js-url'],
+			['should reject file: URLs', 'file:///etc/passwd', 'file-url'],
+			[
+				'should reject URLs with non-GitHub hosts',
+				'https://evil.com/owner/repo',
+				'evil-url',
+				'GitHub',
+			],
+			[
+				'should reject HTTP protocol (only HTTPS allowed)',
+				'http://github.com/owner/repo',
+				'http-url',
+				'HTTPS',
+			],
+			['should reject data: URLs', 'data:text/html,<script>alert(1)</script>', 'data-url'],
+		])('%s', async (_label, repoUrl, dir, expectedErr) => {
+			const result = await ipc.invoke<{ success: boolean; error?: string }>('symphony:cloneRepo', {
+				repoUrl,
+				localPath: path.join(testTempDir, dir),
+			});
 			expect(result.success).toBe(false);
-		});
-
-		it('should reject file: URLs', async () => {
-			const result = (await invokeHandler(handlers, 'symphony:cloneRepo', {
-				repoUrl: 'file:///etc/passwd',
-				localPath: path.join(testTempDir, 'file-url'),
-			})) as { success: boolean; error?: string };
-
-			expect(result.success).toBe(false);
-		});
-
-		it('should reject URLs with non-GitHub hosts', async () => {
-			const result = (await invokeHandler(handlers, 'symphony:cloneRepo', {
-				repoUrl: 'https://evil.com/owner/repo',
-				localPath: path.join(testTempDir, 'evil-url'),
-			})) as { success: boolean; error?: string };
-
-			expect(result.success).toBe(false);
-			expect(result.error).toContain('GitHub');
-		});
-
-		it('should reject HTTP protocol (only HTTPS allowed)', async () => {
-			const result = (await invokeHandler(handlers, 'symphony:cloneRepo', {
-				repoUrl: 'http://github.com/owner/repo',
-				localPath: path.join(testTempDir, 'http-url'),
-			})) as { success: boolean; error?: string };
-
-			expect(result.success).toBe(false);
-			expect(result.error).toContain('HTTPS');
-		});
-
-		it('should reject data: URLs', async () => {
-			// data: URLs could be used to embed arbitrary content
-			const result = (await invokeHandler(handlers, 'symphony:cloneRepo', {
-				repoUrl: 'data:text/html,<script>alert(1)</script>',
-				localPath: path.join(testTempDir, 'data-url'),
-			})) as { success: boolean; error?: string };
-
-			expect(result.success).toBe(false);
+			if (expectedErr) expect(result.error).toContain(expectedErr);
 		});
 
 		it('should reject URLs with authentication credentials', async () => {
-			// URLs with embedded credentials (user:pass@host) could be used
-			// to exfiltrate credentials or bypass authentication
-			const result = (await invokeHandler(handlers, 'symphony:cloneRepo', {
+			const result = await ipc.invoke<{ success: boolean; error?: string }>('symphony:cloneRepo', {
 				repoUrl: 'https://user:password@github.com/owner/repo',
 				localPath: path.join(testTempDir, 'creds-url'),
-			})) as { success: boolean; error?: string };
-
-			// This URL is technically valid but the host extraction should still work
-			// The validation rejects non-GitHub hosts; embedded creds don't change hostname
-			// However, this is a security concern that should be flagged
-			// Current implementation may accept this - we document the behavior
-			// For now, verify the URL is at least processed (success or explicit rejection)
+			});
 			expect(result).toBeDefined();
 		});
 
 		it('should reject localhost/internal IP URLs', async () => {
-			// Localhost and internal IPs could be used for SSRF attacks
 			const internalUrls = [
 				'https://localhost/owner/repo',
 				'https://127.0.0.1/owner/repo',
@@ -3021,17 +2710,17 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 				'https://172.16.0.1/owner/repo',
 				'https://[::1]/owner/repo',
 			];
-
 			for (const url of internalUrls) {
-				const result = (await invokeHandler(handlers, 'symphony:cloneRepo', {
-					repoUrl: url,
-					localPath: path.join(
-						testTempDir,
-						`internal-${Math.random().toString(36).substring(2, 8)}`
-					),
-				})) as { success: boolean; error?: string };
-
-				// Should be rejected because they're not github.com
+				const result = await ipc.invoke<{ success: boolean; error?: string }>(
+					'symphony:cloneRepo',
+					{
+						repoUrl: url,
+						localPath: path.join(
+							testTempDir,
+							`internal-${Math.random().toString(36).substring(2, 8)}`
+						),
+					}
+				);
 				expect(result.success).toBe(false);
 				expect(result.error).toContain('GitHub');
 			}
@@ -3065,7 +2754,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 
 			// Should complete quickly without hanging
 			const start = Date.now();
-			await invokeHandler(handlers, 'symphony:getIssues', 'owner/repo', true);
+			await ipc.invoke('symphony:getIssues', 'owner/repo', true);
 			const elapsed = Date.now() - start;
 
 			// Should complete in less than 5 seconds
@@ -3075,10 +2764,10 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 		it('should handle concurrent API calls correctly', async () => {
 			// Launch multiple concurrent calls
 			const promises = [
-				invokeHandler(handlers, 'symphony:getRegistry', true),
-				invokeHandler(handlers, 'symphony:getIssues', 'owner/repo1', true),
-				invokeHandler(handlers, 'symphony:getIssues', 'owner/repo2', true),
-				invokeHandler(handlers, 'symphony:getState'),
+				ipc.invoke('symphony:getRegistry', true),
+				ipc.invoke('symphony:getIssues', 'owner/repo1', true),
+				ipc.invoke('symphony:getIssues', 'owner/repo2', true),
+				ipc.invoke('symphony:getState'),
 			];
 
 			const results = await Promise.all(promises);
@@ -3100,7 +2789,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 			const writePromises = [];
 			for (let i = 0; i < 10; i++) {
 				writePromises.push(
-					invokeHandler(handlers, 'symphony:registerActive', {
+					registerActive({
 						contributionId: `atomic_test_${i}`,
 						sessionId: `session-atomic-${i}`,
 						repoSlug: `owner/repo-${i}`,
@@ -3180,7 +2869,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 
 			// Time the cache read operation
 			const start = Date.now();
-			const result = (await invokeHandler(handlers, 'symphony:getRegistry', false)) as {
+			const result = (await ipc.invoke('symphony:getRegistry', false)) as {
 				registry: SymphonyRegistry;
 				fromCache: boolean;
 			};

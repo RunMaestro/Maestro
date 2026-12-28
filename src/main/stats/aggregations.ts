@@ -139,7 +139,7 @@ interface Bounds {
 
 const BOUNDS_SQL = `
   SELECT MIN(start_time) AS first_query,
-         (SELECT MIN(start_time) FROM query_events WHERE source != 'auto') AS first_prompt
+         (SELECT MIN(start_time) FROM query_events WHERE source = 'user') AS first_prompt
   FROM query_events
 `;
 
@@ -321,6 +321,7 @@ interface AgentRow {
 	cache_creation_tokens: number;
 	cost_usd: number | null;
 	priced_queries: number;
+	agent_type: string;
 }
 
 /**
@@ -332,6 +333,10 @@ interface AgentRow {
  * counts rows that reported ANY usage, which is how the dashboard can say
  * "cost covers 40 of 900 queries" rather than implying the total is complete:
  * every row written before migration v9 reports nothing.
+ *
+ * Grouped by provider too: an agent switched from one provider to another keeps
+ * both providers' turns under one session id, and their token counts mean
+ * different things (see `SessionTokenTotals.parts`).
  */
 const PER_AGENT_SQL = `
   SELECT session_id,
@@ -352,16 +357,58 @@ const PER_AGENT_SQL = `
                   OR cache_creation_tokens IS NOT NULL
                   OR cost_usd IS NOT NULL
                 THEN 1 ELSE 0 END
-         ) AS priced_queries
+         ) AS priced_queries,
+         agent_type
   FROM query_events
   WHERE start_time >= ?
-  GROUP BY 1, 2, 3
+  GROUP BY 1, 2, 3, agent_type
 `;
 
 type AgentRollup = Pick<
 	StatsAggregation,
 	'totalSessions' | 'bySessionByDay' | 'bySessionSource' | 'bySessionLastQuery' | 'bySessionTokens'
 >;
+
+function emptySessionTokens(agentType: string): SessionTokenTotals {
+	return {
+		inputTokens: 0,
+		outputTokens: 0,
+		cacheReadTokens: 0,
+		cacheCreationTokens: 0,
+		costUsd: null,
+		pricedQueries: 0,
+		agentType,
+	};
+}
+
+function addSessionTokens(
+	into: SessionTokenTotals,
+	add: Omit<SessionTokenTotals, 'agentType' | 'parts'>
+): void {
+	into.inputTokens += add.inputTokens;
+	into.outputTokens += add.outputTokens;
+	into.cacheReadTokens += add.cacheReadTokens;
+	into.cacheCreationTokens += add.cacheCreationTokens;
+	// An unreported charge stays unknown (null); it never becomes a 0.
+	if (add.costUsd !== null) into.costUsd = (into.costUsd ?? 0) + add.costUsd;
+	into.pricedQueries += add.pricedQueries;
+}
+
+/**
+ * One session's totals from its per-provider totals. A single provider is
+ * returned as is. Several are summed, labeled with the busiest, and carried in
+ * `parts` (priced providers only) so readers normalize each one on its own terms.
+ */
+function mergeProviderTokens(perProvider: SessionTokenTotals[]): SessionTokenTotals | null {
+	const priced = perProvider.filter((p) => p.pricedQueries > 0);
+	if (priced.length === 0) return perProvider[0] ?? null;
+	if (priced.length === 1) return priced[0];
+	priced.sort((a, b) => b.pricedQueries - a.pricedQueries);
+	const merged = emptySessionTokens(priced[0].agentType ?? '');
+	for (const part of priced) addSessionTokens(merged, part);
+	merged.parts = priced;
+	return merged;
+}
 
 function queryPerAgent(db: Database.Database, startTime: number): AgentRollup {
 	const perfStart = perfMetrics.start();
@@ -370,7 +417,9 @@ function queryPerAgent(db: Database.Database, startTime: number): AgentRollup {
 	const days = new Map<string, Map<string, Slice>>();
 	const bySessionSource: StatsAggregation['bySessionSource'] = {};
 	const bySessionLastQuery: StatsAggregation['bySessionLastQuery'] = {};
-	const tokens = new Map<string, SessionTokenTotals>();
+	// Session id -> provider -> totals. Kept per provider until the end so a
+	// switched agent's parts stay apart (see `SessionTokenTotals.parts`).
+	const tokens = new Map<string, Map<string, SessionTokenTotals>>();
 
 	for (const row of rows) {
 		const id = row.session_id;
@@ -387,21 +436,21 @@ function queryPerAgent(db: Database.Database, startTime: number): AgentRollup {
 
 		bySessionLastQuery[id] = Math.max(bySessionLastQuery[id] ?? 0, row.last_query);
 
-		const total: SessionTokenTotals = tokens.get(id) ?? {
-			inputTokens: 0,
-			outputTokens: 0,
-			cacheReadTokens: 0,
-			cacheCreationTokens: 0,
-			costUsd: null,
-			pricedQueries: 0,
-		};
-		total.inputTokens += row.input_tokens;
-		total.outputTokens += row.output_tokens;
-		total.cacheReadTokens += row.cache_read_tokens;
-		total.cacheCreationTokens += row.cache_creation_tokens;
-		if (row.cost_usd !== null) total.costUsd = (total.costUsd ?? 0) + row.cost_usd;
-		total.pricedQueries += row.priced_queries;
-		tokens.set(id, total);
+		let byProvider = tokens.get(id);
+		if (!byProvider) {
+			byProvider = new Map();
+			tokens.set(id, byProvider);
+		}
+		const total = byProvider.get(row.agent_type) ?? emptySessionTokens(row.agent_type);
+		addSessionTokens(total, {
+			inputTokens: row.input_tokens,
+			outputTokens: row.output_tokens,
+			cacheReadTokens: row.cache_read_tokens,
+			cacheCreationTokens: row.cache_creation_tokens,
+			costUsd: row.cost_usd,
+			pricedQueries: row.priced_queries,
+		});
+		byProvider.set(row.agent_type, total);
 	}
 
 	const bySessionByDay: StatsAggregation['bySessionByDay'] = {};
@@ -414,8 +463,9 @@ function queryPerAgent(db: Database.Database, startTime: number): AgentRollup {
 	// Agents that never reported usage are omitted entirely, so consumers can
 	// tell "no data" from "zero" without inspecting the numbers.
 	const bySessionTokens: StatsAggregation['bySessionTokens'] = {};
-	for (const [id, total] of tokens) {
-		if (total.pricedQueries > 0) bySessionTokens[id] = total;
+	for (const [id, byProvider] of tokens) {
+		const total = mergeProviderTokens([...byProvider.values()]);
+		if (total && total.pricedQueries > 0) bySessionTokens[id] = total;
 	}
 
 	perfMetrics.end(perfStart, 'getAggregatedStats:perAgent', { agentCount: days.size });

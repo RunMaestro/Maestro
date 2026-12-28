@@ -30,13 +30,18 @@ const DATAVIEW_GUEST_MARKER = '<!-- @dataview-guest-runtime -->';
 // Shared esbuild options for every preload bundle. Sandboxed preloads cannot use
 // multi-file CommonJS requires, so each entry is bundled into one CJS file with
 // electron kept external (provided by the Electron runtime).
+// Keep identifiers & function names intact (no minifyIdentifiers) and emit
+// linked sourcemaps so Chromium associates preload maps cleanly while stripping
+// whitespace and redundant syntax (~3x smaller preloads).
 const sharedOptions = {
 	bundle: true,
 	platform: 'node',
 	target: 'node18', // Match Electron's Node version
 	format: 'cjs',
-	sourcemap: false,
-	minify: false, // Keep readable for debugging
+	sourcemap: 'linked',
+	minifyWhitespace: true,
+	minifySyntax: true,
+	keepNames: true,
 	external: ['electron'], // Don't bundle electron - it's provided by Electron runtime
 };
 
@@ -68,7 +73,7 @@ async function buildDataviewGuest() {
 		format: 'iife',
 		target: 'es2022',
 		sourcemap: false,
-		minify: false,
+		minify: true,
 		write: false,
 	});
 	const template = fs.readFileSync(dataviewGuestTemplate, 'utf8');

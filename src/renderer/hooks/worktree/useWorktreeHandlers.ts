@@ -21,7 +21,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import type { Session, SessionWorktreeConfig } from '../../types';
 import type { PRDetails } from '../../components/CreatePRModal';
 import type { RightPanelHandle } from '../../components/RightPanel';
-import { getModalActions, useModalStore } from '../../stores/modalStore';
+import { useModalStore } from '../../stores/modalStore';
 import {
 	useSessionStore,
 	updateSessionWith,
@@ -31,7 +31,17 @@ import {
 import { useSettingsStore } from '../../stores/settingsStore';
 import { gitService } from '../../services/git';
 import { notifyToast } from '../../stores/notificationStore';
-import { buildWorktreeSession, recordWorktreeAgentsCreated } from '../../utils/worktreeSession';
+import {
+	buildWorktreeSession,
+	getWorktreeSshRemoteId as getSshRemoteId,
+	recordWorktreeAgentsCreated,
+} from '../../utils/worktreeSession';
+import { killAgentAiProcesses } from '../../services/process';
+import { checkWorktreeRemoval, worktreeDeletionBlocker } from '../../services/worktreeRemoval';
+import {
+	describeWorktreeRemovalRisks,
+	worktreeRemovalNeedsForce,
+} from '../../../shared/worktreeRemoval';
 import { isPathAtOrUnderRoot } from '../../../shared/worktreePaths';
 import {
 	isRecentlyCreatedWorktreePath,
@@ -42,11 +52,17 @@ import {
 import { runWorktreeSetupScript } from '../../utils/worktreeSetupScript';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
+import { isExpectedBridgeError } from '../../../shared/bridgeError';
 import { generateId } from '../../utils/ids';
 
 // ============================================================================
 // Dependencies
 // ============================================================================
+
+export interface DeleteWorktreeOnDiskOptions {
+	/** The person chose to destroy uncommitted work. Without it, such work stops the deletion. */
+	force?: boolean;
+}
 
 export interface UseWorktreeHandlersDeps {
 	rightPanelRef?: React.RefObject<RightPanelHandle | null>;
@@ -95,7 +111,7 @@ export interface WorktreeHandlersReturn {
 	handleCreateWorktree: (branchName: string, baseBranch?: string) => Promise<void>;
 	handleCloseDeleteWorktreeModal: () => void;
 	handleConfirmDeleteWorktree: () => void;
-	handleConfirmAndDeleteWorktreeOnDisk: () => Promise<void>;
+	handleConfirmAndDeleteWorktreeOnDisk: (options?: DeleteWorktreeOnDiskOptions) => Promise<void>;
 	handlePRCreated: (prDetails: PRDetails) => Promise<void>;
 	refreshWorktreeState: () => Promise<void>;
 }
@@ -103,20 +119,6 @@ export interface WorktreeHandlersReturn {
 // ============================================================================
 // Private helpers
 // ============================================================================
-
-/** Extract SSH remote ID, optionally inheriting a worktree parent's comparison target. */
-function getSshRemoteId(session: Session, inheritParent = false): string | undefined {
-	// Runtime SSH fields describe the last spawn and can survive a config change.
-	// An explicit local config must also prevent inheritance from the parent.
-	const config = session.sessionSshRemoteConfig;
-	if (config) return config.enabled ? config.remoteId || undefined : undefined;
-	const remoteId = session.sshRemoteId || undefined;
-	if (remoteId || !inheritParent || !session.parentSessionId) return remoteId;
-	const parent = useSessionStore.getState().sessions.find((s) => s.id === session.parentSessionId);
-	// Generated children copy the parent's config. A child without one remains
-	// local when its parent is later configured for SSH; only legacy state inherits.
-	return parent && !parent.sessionSshRemoteConfig ? getSshRemoteId(parent) : undefined;
-}
 
 /** Reopen only this parent's child on the same host, even when another root path matches. */
 function findOwnedWorktreeSession(parentSession: Session, path: string): Session | undefined {
@@ -630,11 +632,11 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 	}, []);
 
 	const handleOpenWorktreeConfig = useCallback(() => {
-		getModalActions().setWorktreeConfigModalOpen(true);
+		useModalStore.getState().openModal('worktreeConfig');
 	}, []);
 
 	const handleQuickCreateWorktree = useCallback((session: Session) => {
-		getModalActions().setCreateWorktreeSession(session);
+		useModalStore.getState().openModal('createWorktree', { session });
 	}, []);
 
 	const handleOpenWorktreeConfigSession = useCallback((session: Session) => {
@@ -642,11 +644,11 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 		// Opening a config dialog must not change which agent is selected: the
 		// activation was a side effect the user never asked for, and it silently
 		// retargeted every other surface bound to the active agent.
-		getModalActions().setWorktreeConfigSession(session);
+		useModalStore.getState().openModal('worktreeConfig', { session });
 	}, []);
 
 	const handleDeleteWorktreeSession = useCallback((session: Session) => {
-		getModalActions().setDeleteWorktreeSession(session);
+		useModalStore.getState().openModal('deleteWorktree', { session });
 	}, []);
 
 	const handleToggleWorktreeExpanded = useCallback((sessionId: string) => {
@@ -661,7 +663,7 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 	// ---------------------------------------------------------------------------
 
 	const handleCloseWorktreeConfigModal = useCallback(() => {
-		getModalActions().setWorktreeConfigModalOpen(false);
+		useModalStore.getState().closeModal('worktreeConfig');
 	}, []);
 
 	const handleSaveWorktreeConfig = useCallback(async (config: SessionWorktreeConfig) => {
@@ -980,8 +982,7 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 	);
 
 	const handleCloseCreateWorktreeModal = useCallback(() => {
-		getModalActions().setCreateWorktreeModalOpen(false);
-		getModalActions().setCreateWorktreeSession(null);
+		useModalStore.getState().closeModal('createWorktree');
 	}, []);
 
 	const handleCreateWorktree = useCallback(async (branchName: string, baseBranch?: string) => {
@@ -992,9 +993,10 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 			useSettingsStore.getState();
 
 		// Determine base path: use configured path or default to parent directory
+		// (handles both POSIX '/' and Windows '\' separators cleanly).
 		const basePath =
 			createWtSession.worktreeConfig?.basePath ||
-			createWtSession.cwd.replace(/\/[^/]+$/, '') + '/worktrees';
+			createWtSession.cwd.replace(/[\\/][^\\/]+$/, '') + '/worktrees';
 
 		const worktreePath = `${basePath}/${branchName}`;
 
@@ -1108,8 +1110,7 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 	}, []);
 
 	const handleCloseDeleteWorktreeModal = useCallback(() => {
-		getModalActions().setDeleteWorktreeModalOpen(false);
-		getModalActions().setDeleteWorktreeSession(null);
+		useModalStore.getState().closeModal('deleteWorktree');
 	}, []);
 
 	const handleConfirmDeleteWorktree = useCallback(() => {
@@ -1121,18 +1122,45 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 			.setSessions((prev) => prev.filter((s) => s.id !== deleteWtSession.id));
 	}, []);
 
-	const handleConfirmAndDeleteWorktreeOnDisk = useCallback(async () => {
-		const deleteWtSession = useModalStore.getState().getData('deleteWorktree')?.session ?? null;
-		if (!deleteWtSession) return;
-		// Remove the session AND delete the worktree from disk
-		const result = await window.maestro.git.removeWorktree(deleteWtSession.cwd, true);
-		if (!result.success) {
-			throw new Error(result.error || 'Failed to remove worktree');
-		}
-		useSessionStore
-			.getState()
-			.setSessions((prev) => prev.filter((s) => s.id !== deleteWtSession.id));
-	}, []);
+	const handleConfirmAndDeleteWorktreeOnDisk = useCallback(
+		async ({ force = false }: DeleteWorktreeOnDiskOptions = {}) => {
+			const deleteWtSession = useModalStore.getState().getData('deleteWorktree')?.session ?? null;
+			if (!deleteWtSession) return;
+			const blocker = worktreeDeletionBlocker(deleteWtSession);
+			if (blocker) throw new Error(blocker);
+			if (!force) {
+				// Ask before stopping anything: a refusal must leave the agent running.
+				const status = await checkWorktreeRemoval(deleteWtSession);
+				if (worktreeRemovalNeedsForce(status)) {
+					throw new Error(describeWorktreeRemovalRisks(status).join(' '));
+				}
+			}
+			// Stop running AI/terminal processes before deleting on disk (prevents Windows EBUSY locks).
+			try {
+				await killAgentAiProcesses(deleteWtSession.id);
+			} catch {
+				// Best-effort process cleanup
+			}
+			try {
+				await window.maestro.process.kill(`${deleteWtSession.id}-terminal`);
+			} catch {
+				// Best-effort process cleanup
+			}
+			// Remove the session AND delete the worktree from disk
+			const result = await window.maestro.git.removeWorktree(
+				deleteWtSession.cwd,
+				force,
+				getSshRemoteId(deleteWtSession, true)
+			);
+			if (!result.success) {
+				throw new Error(result.error || 'Failed to remove worktree');
+			}
+			useSessionStore
+				.getState()
+				.setSessions((prev) => prev.filter((s) => s.id !== deleteWtSession.id));
+		},
+		[]
+	);
 
 	const handlePRCreated = useCallback(
 		async (prDetails: PRDetails) => {
@@ -1174,7 +1202,7 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 				});
 				rightPanelRef.current?.refreshHistoryPanel();
 			}
-			getModalActions().setCreatePRSession(null);
+			useModalStore.getState().closeModal('createPR');
 		},
 		[rightPanelRef]
 	);
@@ -1774,7 +1802,15 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 			cleanupRemovalListener();
 			document.removeEventListener('visibilitychange', handleVisibilityChange);
 			for (const session of watchableSessions) {
-				window.maestro.git.unwatchWorktreeDirectory(session.id);
+				void Promise.resolve(window.maestro.git.unwatchWorktreeDirectory(session.id)).catch(
+					(err) => {
+						if (!isExpectedBridgeError(err)) {
+							captureException(err, {
+								extra: { operation: 'git:unwatchWorktreeDirectory', sessionId: session.id },
+							});
+						}
+					}
+				);
 			}
 		};
 	}, [isLifecycleOwner, worktreeConfigKey, defaultSaveToHistory, scanWorktreeConfigs]);

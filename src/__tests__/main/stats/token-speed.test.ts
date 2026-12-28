@@ -10,17 +10,18 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type Database from 'better-sqlite3';
 import { canLoadNodeSqlite, openNodeSqliteDb } from '../../helpers/nodeSqlite';
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 import { runMigrations } from '../../../main/stats/migrations';
+import { CREATE_META_TABLE_SQL } from '../../../main/stats/schema';
 import {
 	recordTokenSpeedSample,
 	getTokenSpeedSources,
+	getTokenHourPeaks,
+	raiseTokenHourPeaks,
+	rememberThroughputRecord,
 	clearTokenSpeedCache,
 } from '../../../main/stats/token-speed';
 import { localHourStart, summarizeTokenSpeed } from '../../../shared/tokenSpeed';
+import { emptyThroughputRecord, measureThroughput } from '../../../shared/throughputLevels';
 
 const HOUR = new Date(2026, 10, 15, 14, 0, 0).getTime();
 
@@ -31,6 +32,24 @@ describe.skipIf(!canLoadNodeSqlite())('token_speed_hourly', () => {
 		clearTokenSpeedCache();
 		db = openNodeSqliteDb<Database.Database>();
 		runMigrations(db);
+	});
+
+	it('raises the busiest token hours and never lowers them', () => {
+		db.prepare(CREATE_META_TABLE_SQL).run();
+		expect(getTokenHourPeaks(db)).toEqual({
+			maxOutputTokensPerHour: 0,
+			maxTokensPerHour: 0,
+			observedAt: 0,
+		});
+
+		raiseTokenHourPeaks(db, { maxOutputTokensPerHour: 50, maxTokensPerHour: 900 }, HOUR);
+		raiseTokenHourPeaks(db, { maxOutputTokensPerHour: 70, maxTokensPerHour: 100 }, HOUR + 1);
+
+		expect(getTokenHourPeaks(db)).toEqual({
+			maxOutputTokensPerHour: 70,
+			maxTokensPerHour: 900,
+			observedAt: HOUR + 1,
+		});
 	});
 
 	it('folds calls into one bucket per provider, model and local hour', () => {
@@ -112,5 +131,30 @@ describe.skipIf(!canLoadNodeSqlite())('token_speed_hourly', () => {
 		expect(summary.measuredAgents).toEqual(['copilot-cli']);
 		expect(summary.measurableAgents).toEqual(['copilot-cli']);
 		expect(summary.overall.avgOutputTps).toBe(50);
+	});
+});
+
+describe.skipIf(!canLoadNodeSqlite())('rememberThroughputRecord', () => {
+	let db: Database.Database;
+
+	beforeEach(() => {
+		clearTokenSpeedCache();
+		db = openNodeSqliteDb<Database.Database>();
+		// StatsDB.initialize() creates this table before it runs migrations.
+		db.prepare(CREATE_META_TABLE_SQL).run();
+		runMigrations(db);
+	});
+
+	it('keeps a record after the transcripts behind it are gone, and raises it when beaten', () => {
+		const first = measureThroughput(new Map([[HOUR, 2_304_000]]));
+		expect(rememberThroughputRecord(db, first)).toEqual(first);
+		expect(rememberThroughputRecord(db, emptyThroughputRecord())).toEqual(first);
+
+		const weaker = measureThroughput(new Map([[HOUR + 3_600_000, 1_000]]));
+		expect(rememberThroughputRecord(db, weaker)).toEqual(first);
+
+		const better = measureThroughput(new Map([[HOUR + 3_600_000, 7_200_000]]));
+		expect(rememberThroughputRecord(db, better)).toEqual(better);
+		expect(rememberThroughputRecord(db, emptyThroughputRecord())).toEqual(better);
 	});
 });

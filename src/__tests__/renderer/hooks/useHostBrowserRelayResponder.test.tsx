@@ -1,9 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { useHostBrowserRelayResponder } from '../../../renderer/hooks/browser/useHostBrowserRelayResponder';
-import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import { updateBrowserTab, useSessionStore } from '../../../renderer/stores/sessionStore';
+import {
+	handBrowserTabBackToDesktop,
+	isBrowserTabHandingBack,
+} from '../../../renderer/services/browserTabHandBack';
 import { createMockSession } from '../../helpers/mockSession';
 import type { BrowserRelayRequest } from '../../../shared/browserRelay';
+import type { BrowserPageEvent } from '../../../shared/browserPage';
 
 vi.mock('../../../renderer/utils/runtimeContext', () => ({ isWebDesktop: () => false }));
 const windowContext = vi.hoisted(() => ({
@@ -25,6 +30,9 @@ const target = {
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	// clearAllMocks keeps implementations: one test's assertion inside
+	// `respond` must not fire in the next.
+	respond.mockReset();
 	windowContext.current = null;
 	useSessionStore.setState({
 		sessions: [
@@ -91,6 +99,83 @@ describe('native browser relay resolution', () => {
 				expect.objectContaining({ ok: true, webContentsId: undefined })
 			)
 		);
+	});
+});
+
+// A tab a remote client streamed used to stay an 8 fps picture on the desktop
+// until restart. Looking at it hands it back to a native webview.
+describe('handing a streamed tab back to a native webview', () => {
+	const tabState = () => useSessionStore.getState().sessions[0].browserTabs?.[0];
+	const mountGuest = () => {
+		const guest = Object.assign(document.createElement('webview'), { getWebContentsId: () => 42 });
+		guest.setAttribute('data-maestro-browser-tab', target.tabId);
+		document.body.append(guest);
+	};
+	let pageEvent: (event: BrowserPageEvent) => void;
+	let closePage: () => void;
+
+	beforeEach(() => {
+		updateBrowserTab(target.sessionId, target.tabId, { remotePage: true });
+		window.maestro.browserSession.onPageEvent = vi.fn((callback) => {
+			pageEvent = callback;
+			return () => {};
+		});
+		window.maestro.browserSession.pageClose = vi.fn(
+			() => new Promise<void>((resolve) => (closePage = resolve))
+		);
+	});
+
+	it('shows the native webview before closing the offscreen page', async () => {
+		const handBack = handBrowserTabBackToDesktop(target);
+		expect(tabState()?.remotePage).toBe(false);
+		expect(window.maestro.browserSession.pageClose).toHaveBeenCalledWith(target);
+		expect(isBrowserTabHandingBack(target.tabId)).toBe(true);
+		closePage();
+		mountGuest();
+		await handBack;
+		expect(isBrowserTabHandingBack(target.tabId)).toBe(false);
+	});
+
+	it('answers a relay request with the webview that is mounting, not a new offscreen page', async () => {
+		renderHook(() => useHostBrowserRelayResponder());
+		const handBack = handBrowserTabBackToDesktop(target);
+		act(() => request(target));
+		closePage();
+		setTimeout(mountGuest, 40);
+		await handBack;
+		await waitFor(() =>
+			expect(respond).toHaveBeenCalledWith(
+				target.requestId,
+				expect.objectContaining({ ok: true, webContentsId: 42 })
+			)
+		);
+		expect(tabState()?.remotePage).toBe(false);
+	});
+
+	it('keeps the closing offscreen page from marking the tab streamed again', async () => {
+		renderHook(() => useHostBrowserRelayResponder());
+		const handBack = handBrowserTabBackToDesktop(target);
+		const state = {
+			offscreen: true,
+			width: 1024,
+			height: 768,
+			url: 'https://example.com',
+			title: 'Example',
+			canGoBack: false,
+			canGoForward: false,
+			isLoading: false,
+			webContentsId: 7,
+			ready: true,
+			favicon: null,
+		};
+		act(() => pageEvent({ target, type: 'page-title-updated', state }));
+		expect(tabState()?.remotePage).toBe(false);
+		closePage();
+		mountGuest();
+		await handBack;
+		// Once the hand-back is over, a real offscreen page still marks the tab.
+		act(() => pageEvent({ target, type: 'page-opened', state }));
+		expect(tabState()?.remotePage).toBe(true);
 	});
 });
 

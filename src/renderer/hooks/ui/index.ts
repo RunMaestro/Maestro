@@ -32,6 +32,7 @@ export type {
 // Horizontal strip scrolling (edge affordances + wheel-to-horizontal)
 export { useHorizontalScroll } from './useHorizontalScroll';
 export type { HorizontalScrollState } from './useHorizontalScroll';
+export { useScrollMeasure } from './useScrollMeasure';
 
 // Live CSS-grid column count (for arrow navigation over a responsive grid)
 export { useGridColumnCount } from './useGridColumnCount';
@@ -47,7 +48,8 @@ export {
 	REVEAL_ACTIVE_ATTRIBUTE,
 } from './useRevealActiveItem';
 export type { RevealAlign, RevealAxis } from './useRevealActiveItem';
-export { useStickToBottom } from './useStickToBottom';
+export { useStickToBottom, useStickToBottomState } from './useStickToBottom';
+export type { StickToBottomOptions, StickToBottomState } from './useStickToBottom';
 
 // Edge auto-scroll while an HTML5 drag hovers a scrollable container
 export { useDragAutoScroll } from './useDragAutoScroll';
@@ -155,7 +157,12 @@ export { useToastAvoidZone, useToastAvoidZoneStore, toastBottomInset } from './u
 export type { ToastAvoidRect } from './useToastAvoidZone';
 
 // Whether an optional inline label still fits, so it can be dropped not clipped
-export { useOptionalLabelFits } from './useOptionalLabelFits';
+export {
+	useOptionalLabelFits,
+	useOptionalContentFits,
+	useFittingStep,
+} from './useOptionalLabelFits';
+export type { OptionalContentFitsOptions, FittingStepOptions } from './useOptionalLabelFits';
 
 // App-level handlers (drag, file, folder operations)
 export { useAppHandlers } from './useAppHandlers';
@@ -173,6 +180,7 @@ export { useIdleNotification } from './useIdleNotification';
 
 // Deferred update-restart (installs downloaded update on idle transition)
 export { useRestartWhenIdle } from './useRestartWhenIdle';
+export { useAutoInstallUpdates } from './useAutoInstallUpdates';
 
 // Responsive viewport breakpoint (drives drawer-mode sidebars on narrow widths)
 export { useViewportBreakpoint } from './useViewportBreakpoint';
@@ -185,3 +193,6 @@ export { useWindowState } from './useWindowState';
 // Folds the Left Bar and Right Bar while Design Mode is up in a browser tab,
 // then brings back only what it closed (rules in utils/sidePanelCollapse.ts)
 export { useDesignModePanelCollapse } from './useDesignModePanelCollapse';
+
+// Reactive view of whether any composer shell command (`!`) is currently running
+export { useHasActiveShellCommands } from './useHasActiveShellCommands';

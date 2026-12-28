@@ -3,18 +3,38 @@ import fs from 'fs/promises';
 import path from 'path';
 import crypto from 'crypto';
 import { createWriteStream } from 'fs';
-import archiver from 'archiver';
+import { playbooksFilePath } from '../../../shared/playbookFile';
 import { readZipArchive } from '../../utils/zip-archive';
 import { logger } from '../../utils/logger';
-import { createIpcHandler, CreateHandlerOptions } from '../../utils/ipcHandler';
+import { createIpcHandler, createHandlerOpts } from '../../utils/ipcHandler';
 
 const LOG_CONTEXT = '[Playbooks]';
 
+const EXPECTED_PLAYBOOK_ERRORS = new Set([
+	'Playbook not found',
+	'Export cancelled',
+	'Import cancelled',
+	'Invalid playbook file: missing manifest.json',
+	'Invalid playbook manifest',
+]);
+
+/** The folder refused the files (read-only, no permission, full disk): a fact about the disk. */
+const REFUSED_WRITE_CODES = new Set(['EACCES', 'EPERM', 'EROFS', 'ENOSPC']);
+
+function isExpectedPlaybookError(error: unknown): boolean {
+	if (!(error instanceof Error)) {
+		return false;
+	}
+	if (EXPECTED_PLAYBOOK_ERRORS.has(error.message) || error.message.startsWith('Refusing zip:')) {
+		return true;
+	}
+	const { code } = error as { code?: unknown };
+	return typeof code === 'number' || (typeof code === 'string' && REFUSED_WRITE_CODES.has(code));
+}
+
 // Helper to create handler options with consistent context
-const handlerOpts = (operation: string, logSuccess = true): CreateHandlerOptions => ({
-	context: LOG_CONTEXT,
-	operation,
-	logSuccess,
+const handlerOpts = createHandlerOpts(LOG_CONTEXT, true, {
+	isExpectedError: isExpectedPlaybookError,
 });
 
 /**
@@ -30,8 +50,7 @@ export interface PlaybooksHandlerDependencies {
  * Get path to playbooks file for a session
  */
 function getPlaybooksFilePath(app: App, sessionId: string): string {
-	const userDataPath = app.getPath('userData');
-	return path.join(userDataPath, 'playbooks', `${sessionId}.json`);
+	return playbooksFilePath(app.getPath('userData'), sessionId);
 }
 
 /**
@@ -280,6 +299,7 @@ export function registerPlaybooksHandlers(deps: PlaybooksHandlerDependencies): v
 				const zipPath = result.filePath;
 
 				// Create ZIP archive
+				const { default: archiver } = await import('archiver');
 				const output = createWriteStream(zipPath);
 				const archive = archiver('zip', { zlib: { level: 9 } });
 
@@ -389,10 +409,27 @@ export function registerPlaybooksHandlers(deps: PlaybooksHandlerDependencies): v
 					throw new Error('Invalid playbook file: missing manifest.json');
 				}
 
-				const manifest = JSON.parse(manifestEntry.getData().toString('utf-8'));
+				let manifest: any;
+				try {
+					manifest = JSON.parse(manifestEntry.getData().toString('utf-8'));
+				} catch {
+					throw new Error('Invalid playbook manifest');
+				}
 
 				// Validate manifest
-				if (!manifest.name || !Array.isArray(manifest.documents)) {
+				if (
+					!manifest ||
+					typeof manifest !== 'object' ||
+					typeof manifest.name !== 'string' ||
+					!manifest.name ||
+					!Array.isArray(manifest.documents) ||
+					manifest.documents.some(
+						(doc: unknown) =>
+							!doc ||
+							typeof doc !== 'object' ||
+							typeof (doc as { filename?: unknown }).filename !== 'string'
+					)
+				) {
 					throw new Error('Invalid playbook manifest');
 				}
 

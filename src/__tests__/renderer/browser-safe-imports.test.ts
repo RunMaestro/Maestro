@@ -18,10 +18,28 @@ import * as path from 'path';
 import { formatChain, namedBuiltinImports, staticGraph } from '../helpers/staticImportGraph';
 
 const SRC = path.join(__dirname, '../..');
-const ENTRY = path.join(SRC, 'renderer/main.tsx');
+// Walk main.tsx plus each lazy-loaded renderer window root so every mode's
+// static import graph (including MainAppRoot -> App.tsx) is checked.
+const ENTRIES = [
+	path.join(SRC, 'renderer/main.tsx'),
+	path.join(SRC, 'renderer/MainAppRoot.tsx'),
+	path.join(SRC, 'renderer/cadenzaHud.tsx'),
+	path.join(SRC, 'renderer/quickChat/QuickChatRoot.tsx'),
+	path.join(SRC, 'renderer/floatingWidget/FloatingWidgetRoot.tsx'),
+];
+
+function combinedStaticGraph(entries: readonly string[]): Map<string, string[]> {
+	const merged = new Map<string, string[]>();
+	for (const entry of entries) {
+		for (const [file, chain] of staticGraph(entry)) {
+			if (!merged.has(file)) merged.set(file, chain);
+		}
+	}
+	return merged;
+}
 
 describe('renderer static imports are browser-safe', () => {
-	const graph = staticGraph(ENTRY);
+	const graph = combinedStaticGraph(ENTRIES);
 
 	it('walks a real graph (guards against a walker that silently finds nothing)', () => {
 		const rel = [...graph.keys()].map((f) => path.relative(SRC, f).split(path.sep).join('/'));

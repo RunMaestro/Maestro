@@ -4,10 +4,6 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // Mocks (must be declared before imports)
 // ============================================================================
 
-vi.mock('../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 vi.mock('../../main/constants', () => ({
 	CLAUDE_SESSION_PARSE_LIMITS: {
 		FIRST_MESSAGE_SCAN_LINES: 50,
@@ -86,15 +82,7 @@ vi.mock('electron-store', () => {
 	return { default: MockStore };
 });
 
-vi.mock('fs/promises', () => ({
-	default: {
-		readFile: vi.fn(),
-		readdir: vi.fn(),
-		stat: vi.fn(),
-		access: vi.fn(),
-		writeFile: vi.fn(),
-	},
-}));
+vi.mock('fs/promises', async () => (await import('../helpers/mockFs')).createMockFsPromises());
 
 // Transcript reads stream; feed them from the readFile stub above.
 vi.mock('../../main/utils/jsonl-stream', async () =>

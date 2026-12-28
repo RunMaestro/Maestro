@@ -97,9 +97,25 @@ export function computeTypographyVars(input: TypographyVarInput): Record<string,
  * Tailwind's rem-based spacing scale resolves against it; a custom property
  * cannot serve that role.
  */
+const STUDIO_FONT_FAMILY_RE = /\b(?:Figtree|Source Sans 3)\b/i;
+let studioFontsCssPromise: Promise<unknown> | null = null;
+
+function ensureStudioFontsLoaded(values: Iterable<string>): void {
+	if (studioFontsCssPromise) return;
+	for (const value of values) {
+		if (STUDIO_FONT_FAMILY_RE.test(value)) {
+			studioFontsCssPromise = import('../generated-fonts-studio.css').catch(() => {
+				studioFontsCssPromise = null;
+			});
+			return;
+		}
+	}
+}
+
 export function applyTypographyVars(input: TypographyVarInput, root?: HTMLElement): void {
 	const target = root ?? document.documentElement;
 	const vars = computeTypographyVars(input);
+	ensureStudioFontsLoaded(Object.values(vars));
 
 	for (const [name, value] of Object.entries(vars)) {
 		target.style.setProperty(name, value);
@@ -146,6 +162,7 @@ export function applyHeadingTypographyVars(
 ): void {
 	const target = root ?? document.documentElement;
 	const vars = computeHeadingTypographyVars(headings, zoom);
+	ensureStudioFontsLoaded(Object.values(vars));
 	for (const level of HEADING_LEVELS) {
 		for (const name of [headingFontVar(level), headingSizeVar(level)]) {
 			if (vars[name] !== undefined) target.style.setProperty(name, vars[name]);

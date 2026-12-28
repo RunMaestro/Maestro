@@ -3,24 +3,29 @@ import { useInlineWizardContext } from '../../../contexts/InlineWizardContext';
 import { useModalStore } from '../../../stores/modalStore';
 import { useSettingsStore } from '../../../stores/settingsStore';
 import {
-	selectActiveSession,
+	getActiveSession,
+	getSessionById,
+	updateActiveAiTab,
 	updateAiTab,
 	updateSessionWith,
 	useSessionStore,
 } from '../../../stores/sessionStore';
 import { clearLiveDraft } from '../../../utils/liveDraftStore';
 import { logger } from '../../../utils/logger';
-import { snapshotClosedTabTranscript } from '../../../utils/starredSessions';
+import { canStarTab, snapshotClosedTabTranscript } from '../../../utils/starredSessions';
 import { persistTabPins } from '../../../services/messagePins';
 import { isWebDesktop } from '../../../utils/runtimeContext';
 import { requestDesktopTabClose, requestDesktopTabCloses } from '../../../services/desktopTabClose';
 import { cycleTabThinkingMode } from '../../../services/tabThinkingMode';
+import {
+	markTabUnreadThroughDesktop,
+	renameTabThroughDesktop,
+	starTabThroughDesktop,
+} from '../../../services/desktopTabEdit';
 import { noteDesktopAiTabSelection } from '../../../utils/desktopTabSelectionSync';
 import {
 	addAiTabToUnifiedHistory,
-	aiTabFocusFields,
 	closeTab,
-	createTab,
 	getActiveTab,
 	getInitialRenameValue,
 	getRepairedUnifiedTabOrder,
@@ -33,7 +38,8 @@ import {
 	visibleAiTabs,
 } from '../../../utils/tabHelpers';
 import type { AITabHandlersReturn } from './types';
-import { closeHostedTab, hostedTargetOf, openHostedTabOrHere } from '../../../services/hostedTurns';
+import { closeHostedTab, hostedTargetOf } from '../../../services/hostedTurns';
+import { openNewAiTab } from '../../../services/newAiTab';
 import { setTabStarred } from '../../../services/tabStar';
 
 /** Manage AI tabs, delegating browser inventory changes to the owning desktop. */
@@ -44,74 +50,20 @@ export function useAITabHandlers(
 
 	const createNewAITab = useCallback(() => {
 		const { activeSessionId } = useSessionStore.getState();
-		const { defaultSaveToHistory, defaultShowThinking } = useSettingsStore.getState();
 		if (!activeSessionId) return;
-
-		// A hosted agent's AI tabs live on its host: the host makes the tab, and it shows here
-		// at once (`openHostedTabOrHere()`) with the same defaults a local new tab starts with; the
-		// host sync fills it in. With the host down it opens here and is made there later (R15).
-		const activeSession = selectActiveSession(useSessionStore.getState());
-		if (!isWebDesktop() && hostedTargetOf(activeSession)) {
-			inputRef?.current?.focus();
-			if (activeSession) {
-				void openHostedTabOrHere(activeSession, {
-					fields: { saveToHistory: defaultSaveToHistory, showThinking: defaultShowThinking },
-				});
-			}
-			return;
-		}
-
-		if (isWebDesktop()) {
+		if (isWebDesktop() || hostedTargetOf(getActiveSession())) {
 			// Focus the composer SYNCHRONOUSLY, inside the tap that asked for the
 			// tab. iOS raises the on-screen keyboard only for a focus() that runs
 			// in the user gesture's own call stack, and the tab itself is minted by
-			// the desktop a WebSocket round trip away - so a focus deferred until
-			// the answer lands moves the caret and leaves the keyboard down, which
-			// on a phone means tapping the composer anyway. The textarea is not
-			// keyed on the tab, so it keeps focus through the switch below.
+			// its owner a round trip away - so a focus deferred until the answer
+			// lands moves the caret and leaves the keyboard down, which on a phone
+			// means tapping the composer anyway. The textarea is not keyed on the
+			// tab, so it keeps focus through the switch.
 			inputRef?.current?.focus();
-			// Create on the host without moving another client's selected session or tab.
-			void window.maestro.web
-				.requestNewTab(activeSessionId, true)
-				.then((result) => {
-					if (!result?.tabId) return;
-					// Draw the tab NOW rather than waiting to be told about it. The
-					// desktop owns the tab inventory and publishes it from a 500ms
-					// poll (`useRemoteIntegration`), so a client that only reacted to
-					// the broadcast sat there doing nothing for up to half a second
-					// after the tap. The answer already carries the id the desktop
-					// minted, so adopt it: the inventory sync that follows matches on
-					// id and keeps the tab this client already has.
-					updateSessionWith(activeSessionId, (session) => {
-						// The broadcast can win the race. Then the tab is already here
-						// and all that is left is to make it the visible one - an
-						// inventory snapshot deliberately never moves a browser
-						// client's tab, since that focus belongs to whoever holds this
-						// client, not to whoever is at the desktop.
-						if (session.aiTabs.some((tab) => tab.id === result.tabId)) {
-							return { ...session, ...aiTabFocusFields(result.tabId) };
-						}
-						const created = createTab(session, {
-							id: result.tabId,
-							saveToHistory: defaultSaveToHistory,
-							showThinking: defaultShowThinking,
-						});
-						return created?.session ?? session;
-					});
-				})
-				.catch((error) =>
-					logger.error('[useAITabHandlers] Failed to create desktop tab:', undefined, error)
-				);
-			return;
 		}
-
-		updateSessionWith(activeSessionId, (session) => {
-			const result = createTab(session, {
-				saveToHistory: defaultSaveToHistory,
-				showThinking: defaultShowThinking,
-			});
-			return result?.session ?? session;
-		});
+		void openNewAiTab(activeSessionId).catch((error) =>
+			logger.error('[useAITabHandlers] Failed to create a new AI tab:', undefined, error)
+		);
 	}, [inputRef]);
 
 	const handleNewAgentSession = useCallback(() => {
@@ -146,9 +98,7 @@ export function useAITabHandlers(
 	const performTabClose = useCallback(
 		(tabId: string) => {
 			const { activeSessionId } = useSessionStore.getState();
-			const sessionBeforeClose = useSessionStore
-				.getState()
-				.sessions.find((s) => s.id === activeSessionId);
+			const sessionBeforeClose = getSessionById(activeSessionId);
 			const tabBeforeClose = sessionBeforeClose?.aiTabs.find((t) => t.id === tabId);
 			const wasWizardTab = !!tabBeforeClose && hasActiveWizard(tabBeforeClose);
 
@@ -192,7 +142,7 @@ export function useAITabHandlers(
 
 	const handleTabClose = useCallback(
 		(tabId: string) => {
-			const session = selectActiveSession(useSessionStore.getState());
+			const session = getActiveSession();
 			const tab = session?.aiTabs.find((t) => t.id === tabId);
 
 			if (tab && hasWizardInteraction(tab)) {
@@ -220,8 +170,8 @@ export function useAITabHandlers(
 	// cross-agent @mentions) have no chip, so closing one here would silently
 	// destroy a transcript and its resume id the user was never shown.
 	const performCloseAllTabs = useCallback(() => {
-		const { activeSessionId, sessions } = useSessionStore.getState();
-		const activeSession = sessions.find((s) => s.id === activeSessionId);
+		const { activeSessionId } = useSessionStore.getState();
+		const activeSession = getSessionById(activeSessionId);
 		if (isWebDesktop()) {
 			void requestDesktopTabCloses(
 				activeSessionId,
@@ -277,7 +227,7 @@ export function useAITabHandlers(
 	}, [endInlineWizard]);
 
 	const handleCloseAllTabs = useCallback(() => {
-		const session = selectActiveSession(useSessionStore.getState());
+		const session = getActiveSession();
 		if (!session) return;
 
 		const hasAnyDraft = visibleAiTabs(session.aiTabs).some((tab) => hasDraft(tab));
@@ -292,7 +242,7 @@ export function useAITabHandlers(
 	}, [performCloseAllTabs]);
 
 	const handleRequestTabRename = useCallback((tabId: string) => {
-		const session = selectActiveSession(useSessionStore.getState());
+		const session = getActiveSession();
 		if (!session) return;
 		const tab = session.aiTabs?.find((t) => t.id === tabId);
 		if (tab) {
@@ -320,6 +270,19 @@ export function useAITabHandlers(
 	const handleUpdateTabByClaudeSessionId = useCallback(
 		(agentSessionId: string, updates: { name?: string | null; starred?: boolean }) => {
 			const { activeSessionId } = useSessionStore.getState();
+			if (isWebDesktop()) {
+				const session = getActiveSession();
+				for (const tab of session?.aiTabs ?? []) {
+					if (tab.agentSessionId !== agentSessionId) continue;
+					if (updates.name !== undefined) {
+						void renameTabThroughDesktop(activeSessionId, tab.id, updates.name);
+					}
+					if (updates.starred !== undefined) {
+						void starTabThroughDesktop(activeSessionId, tab.id, updates.starred);
+					}
+				}
+				return;
+			}
 			updateSessionWith(activeSessionId, (s) => {
 				const tabIndex = s.aiTabs.findIndex((tab) => tab.agentSessionId === agentSessionId);
 				if (tabIndex === -1) return s;
@@ -341,43 +304,33 @@ export function useAITabHandlers(
 	);
 
 	const handleTabStar = useCallback((tabId: string, starred: boolean) => {
-		const session = selectActiveSession(useSessionStore.getState());
+		const session = getActiveSession();
 		if (!session) return;
 		const tabToStar = session.aiTabs.find((t) => t.id === tabId);
-		if (!tabToStar?.agentSessionId) return;
+		if (!tabToStar || !canStarTab(tabToStar)) return;
 
 		setTabStarred(session.id, tabId, starred);
 	}, []);
 
 	const handleTabMarkUnread = useCallback((tabId: string) => {
 		const { activeSessionId } = useSessionStore.getState();
+		if (isWebDesktop()) {
+			void markTabUnreadThroughDesktop(activeSessionId, tabId, true);
+			return;
+		}
 		updateAiTab(activeSessionId, tabId, (t) => ({ ...t, hasUnread: true }));
 	}, []);
 
 	const handleToggleTabReadOnlyMode = useCallback(() => {
-		const session = selectActiveSession(useSessionStore.getState());
-		if (!session) return;
-		const currentActiveTab = getActiveTab(session);
-		if (!currentActiveTab) return;
-		updateAiTab(session.id, currentActiveTab.id, (tab) => ({
-			...tab,
-			...toggleReadOnlyModeFields(tab),
-		}));
+		updateActiveAiTab((tab) => ({ ...tab, ...toggleReadOnlyModeFields(tab) }));
 	}, []);
 
 	const handleToggleTabSaveToHistory = useCallback(() => {
-		const session = selectActiveSession(useSessionStore.getState());
-		if (!session) return;
-		const currentActiveTab = getActiveTab(session);
-		if (!currentActiveTab) return;
-		updateAiTab(session.id, currentActiveTab.id, (tab) => ({
-			...tab,
-			saveToHistory: !tab.saveToHistory,
-		}));
+		updateActiveAiTab((tab) => ({ ...tab, saveToHistory: !tab.saveToHistory }));
 	}, []);
 
 	const handleToggleTabShowThinking = useCallback(() => {
-		const session = selectActiveSession(useSessionStore.getState());
+		const session = getActiveSession();
 		if (!session) return;
 		const currentActiveTab = getActiveTab(session);
 		if (!currentActiveTab) return;
@@ -385,12 +338,8 @@ export function useAITabHandlers(
 	}, []);
 
 	const handleToggleTabEnterToSend = useCallback(() => {
-		const session = selectActiveSession(useSessionStore.getState());
-		if (!session) return;
-		const currentActiveTab = getActiveTab(session);
-		if (!currentActiveTab) return;
 		const globalDefault = useSettingsStore.getState().enterToSendAI;
-		updateAiTab(session.id, currentActiveTab.id, (tab) => ({
+		updateActiveAiTab((tab) => ({
 			...tab,
 			enterToSend: !(tab.enterToSend ?? globalDefault),
 		}));

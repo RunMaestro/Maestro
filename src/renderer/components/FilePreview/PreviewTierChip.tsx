@@ -1,10 +1,11 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { ChevronDown, Zap, Sparkles, Database } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { Theme } from '../../constants/themes';
 import type { PreviewTier } from './filePreviewUtils';
 import { HoverTooltip } from '../ui/HoverTooltip';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
+import { useEventListener } from '../../hooks/utils/useEventListener';
 
 export interface PreviewTierChipProps {
 	/** The tier the auto-picker would choose for the current file. */
@@ -67,27 +68,25 @@ export const PreviewTierChip: React.FC<PreviewTierChipProps> = ({
 	const Icon = TIER_META[effective].icon;
 
 	// Close on outside click and Escape so the popover doesn't strand itself.
-	useEffect(() => {
-		if (!open) return;
-		const onDocClick = (event: MouseEvent) => {
-			if (!wrapperRef.current) return;
-			if (!wrapperRef.current.contains(event.target as Node)) {
+	useEventListener(
+		'mousedown',
+		(event) => {
+			if (wrapperRef.current && !wrapperRef.current.contains(event.target as Node)) {
 				setOpen(false);
 			}
-		};
-		const onKey = (event: KeyboardEvent) => {
-			if (event.key === 'Escape') {
+		},
+		{ target: document, enabled: open }
+	);
+	useEventListener(
+		'keydown',
+		(event) => {
+			if ((event as KeyboardEvent).key === 'Escape') {
 				event.stopPropagation();
 				setOpen(false);
 			}
-		};
-		document.addEventListener('mousedown', onDocClick);
-		document.addEventListener('keydown', onKey);
-		return () => {
-			document.removeEventListener('mousedown', onDocClick);
-			document.removeEventListener('keydown', onKey);
-		};
-	}, [open]);
+		},
+		{ target: document, enabled: open }
+	);
 
 	if (!visible) return null;
 
@@ -118,6 +117,8 @@ export const PreviewTierChip: React.FC<PreviewTierChipProps> = ({
 						onClick={() => setOpen((v) => !v)}
 						className={headerBtnClass}
 						style={{ color: override ? theme.colors.accent : theme.colors.textDim }}
+						aria-label={hoverLabel}
+						title={triggerTitle}
 						aria-haspopup="menu"
 						aria-expanded={open}
 						data-testid="preview-tier-chip-button"
@@ -215,7 +216,7 @@ const MenuRow: React.FC<MenuRowProps> = ({ theme, active, label, description, ic
 		// keep the accent-tinted background via inline style - leaving that off
 		// when inactive lets `:hover` win (an inline `background: transparent`
 		// would otherwise override the hover class).
-		className={`w-full text-left px-3 py-2 flex items-start gap-2 transition-colors ${
+		className={`card-button w-full text-left px-3 py-2 flex items-start gap-2 transition-colors ${
 			active ? '' : 'hover:bg-white/10'
 		}`}
 		style={{

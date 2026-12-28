@@ -1,14 +1,18 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { Copy, Check, PenLine, Trash2 } from 'lucide-react';
-import { useLayerStack } from '../contexts/LayerStackContext';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
+import { useLayerStack } from '../contexts/LayerStackContext';
+import { useModalLayer } from '../hooks/ui/useModalLayer';
+import { useSwipeNavigation } from '../hooks/ui/useSwipeNavigation';
 import { ConfirmModal } from './ConfirmModal';
+import { LightboxImage } from './ui/LightboxImage';
 import { useImageAnnotatorStore } from './ImageAnnotator/imageAnnotatorStore';
 import type { Theme } from '../types';
 import { formatShortcutKeys } from '../utils/shortcutFormatter';
 import { safeClipboardWriteImage } from '../utils/clipboard';
 import { logger } from '../utils/logger';
 import { displayImageSrc } from '../utils/sessionImageSrc';
+import { useEventListener } from '../hooks/utils/useEventListener';
 
 interface LightboxModalProps {
 	image: string;
@@ -37,8 +41,7 @@ export function LightboxModal({
 	const canNavigate = stagedImages.length > 1;
 	const canDelete = Boolean(onDelete);
 	const canAnnotate = Boolean(onUpdateImage);
-	const layerIdRef = useRef<string>();
-	const { registerLayer, unregisterLayer, updateLayerHandler, getTopLayer } = useLayerStack();
+	const { getTopLayer } = useLayerStack();
 	const openAnnotator = useImageAnnotatorStore((state) => state.openAnnotator);
 	const [copied, setCopied] = useState(false);
 	const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
@@ -55,33 +58,10 @@ export function LightboxModal({
 		}
 	};
 
-	// Register layer on mount
-	useEffect(() => {
-		const layerId = registerLayer({
-			type: 'overlay',
-			priority: MODAL_PRIORITIES.LIGHTBOX,
-			blocksLowerLayers: true,
-			capturesFocus: true,
-			focusTrap: 'none',
-			ariaLabel: 'Image Lightbox',
-			onEscape: onClose,
-			allowClickOutside: true,
-		});
-		layerIdRef.current = layerId;
-
-		return () => {
-			if (layerIdRef.current) {
-				unregisterLayer(layerIdRef.current);
-			}
-		};
-	}, [registerLayer, unregisterLayer]);
-
-	// Update handler when onClose changes
-	useEffect(() => {
-		if (layerIdRef.current) {
-			updateLayerHandler(layerIdRef.current, onClose);
-		}
-	}, [onClose, updateLayerHandler]);
+	useModalLayer(MODAL_PRIORITIES.LIGHTBOX, 'Image Lightbox', onClose, {
+		type: 'overlay',
+		focusTrap: 'none',
+	});
 
 	useEffect(() => {
 		// Focus the lightbox when it opens
@@ -117,16 +97,11 @@ export function LightboxModal({
 		setShowDeleteConfirm(true);
 	}, [onDelete]);
 
-	const goToPrevRef = useRef(goToPrev);
-	const goToNextRef = useRef(goToNext);
-	const promptDeleteRef = useRef(promptDelete);
-	const copyImageRef = useRef(copyImageToClipboard);
-	const openAnnotatorRef = useRef(openAnnotatorFromLightbox);
-	goToPrevRef.current = goToPrev;
-	goToNextRef.current = goToNext;
-	promptDeleteRef.current = promptDelete;
-	copyImageRef.current = copyImageToClipboard;
-	openAnnotatorRef.current = openAnnotatorFromLightbox;
+	const swipeNavigation = useSwipeNavigation({
+		onPrevious: goToPrev,
+		onNext: goToNext,
+		enabled: canNavigate && !showDeleteConfirm,
+	});
 
 	// Window-level keyboard handler. The div-level approach only fires when the
 	// lightbox div has focus, which is lost when the annotator (or any other
@@ -134,31 +109,32 @@ export function LightboxModal({
 	// behind. Capturing on `window` is focus-independent. Guarded by
 	// `getTopLayer` so the lightbox doesn't react while a higher-priority
 	// layer (annotator, etc.) is on top.
-	useEffect(() => {
-		const handler = (e: KeyboardEvent) => {
+	useEventListener(
+		'keydown',
+		(event) => {
+			const e = event as KeyboardEvent;
 			if (showDeleteConfirm) return;
-			const top = getTopLayer();
-			if (!top || top.id !== layerIdRef.current) return;
+			if (getTopLayer()?.priority !== MODAL_PRIORITIES.LIGHTBOX) return;
 
 			let handled = false;
 			if (e.key === 'ArrowLeft') {
 				if (canNavigate) {
-					goToPrevRef.current();
+					goToPrev();
 					handled = true;
 				}
 			} else if (e.key === 'ArrowRight') {
 				if (canNavigate) {
-					goToNextRef.current();
+					goToNext();
 					handled = true;
 				}
 			} else if ((e.key === 'Delete' || e.key === 'Backspace') && canDelete) {
-				promptDeleteRef.current();
+				promptDelete();
 				handled = true;
 			} else if (e.key === 'c' && (e.metaKey || e.ctrlKey)) {
-				void copyImageRef.current();
+				void copyImageToClipboard();
 				handled = true;
 			} else if ((e.key === 'e' || e.key === 'E') && (e.metaKey || e.ctrlKey) && canAnnotate) {
-				openAnnotatorRef.current();
+				openAnnotatorFromLightbox();
 				handled = true;
 			}
 
@@ -166,11 +142,9 @@ export function LightboxModal({
 				e.preventDefault();
 				e.stopPropagation();
 			}
-		};
-
-		window.addEventListener('keydown', handler, { capture: true });
-		return () => window.removeEventListener('keydown', handler, { capture: true });
-	}, [canNavigate, canDelete, canAnnotate, showDeleteConfirm, getTopLayer]);
+		},
+		{ capture: true }
+	);
 
 	// Handle confirmed deletion
 	const handleDeleteConfirmed = useCallback(() => {
@@ -229,7 +203,13 @@ export function LightboxModal({
 			role="dialog"
 			aria-modal="true"
 			aria-label="Image Lightbox"
+			{...swipeNavigation}
 		>
+			<LightboxImage
+				src={displayImageSrc(image)}
+				alt="Expanded image preview"
+				layerPriority={MODAL_PRIORITIES.LIGHTBOX}
+			/>
 			{canNavigate && (
 				<button
 					onClick={(e) => {
@@ -241,13 +221,6 @@ export function LightboxModal({
 					←
 				</button>
 			)}
-			<img
-				src={displayImageSrc(image)}
-				alt="Expanded image preview"
-				className="max-w-[90%] max-h-[90%] rounded shadow-2xl"
-				onMouseDown={(e) => e.stopPropagation()}
-				onClick={(e) => e.stopPropagation()}
-			/>
 
 			{/* Top right buttons: Annotate, Copy, Delete (if available) */}
 			<div className="absolute top-4 right-4 flex gap-2">

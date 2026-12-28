@@ -3,8 +3,13 @@
  */
 
 import type { Session } from '../types';
+import { isStationPointer } from '../../shared/maestro-lib/agents/lift-pointer';
 
-/** Whether an agent can be exported: not a terminal, not the Pianola manager. */
-export function canExportAgent(session: Pick<Session, 'toolType' | 'isPianola'>): boolean {
-	return session.toolType !== 'terminal' && !session.isPianola;
+/** Whether the local row is eligible for bundling. */
+export function canExportAgent(
+	session: Pick<Session, 'toolType' | 'isPianola' | 'liftedTo'>
+): boolean {
+	return (
+		session.toolType !== 'terminal' && !session.isPianola && !isStationPointer(session.liftedTo)
+	);
 }

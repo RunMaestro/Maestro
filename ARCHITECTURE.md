@@ -1530,7 +1530,7 @@ Touch and mobile affordances live in the shared renderer, gated on `isCoarsePoin
 - `src/renderer/hooks/utils/` - `useSwipeGestures`, `useLongPress`, `useVoiceInput`, `useKeyboardVisibility`
 - `src/renderer/components/TerminalTouchBar.tsx`, `shared/LongPressable.tsx` - touch-facing UI
 
-> The remaining `src/web/{components,hooks,utils,constants}` files are orphaned dead code from the retired mobile app; only `src/web/public/` is still built.
+> `src/web/` holds only the PWA assets (`public/`) and the service worker registration (`utils/serviceWorker.ts`, `utils/logger.ts`). The browser UI itself is `src/renderer/`.
 
 ### Communication
 
@@ -1583,19 +1583,20 @@ src/cli/
 
 ### Available Commands
 
-| Command                      | Description                 |
-| ---------------------------- | --------------------------- |
-| `maestro list-agents`        | List available AI agents    |
-| `maestro list-groups`        | List session groups         |
-| `maestro list-playbooks`     | List saved playbooks        |
-| `maestro show-agent <id>`    | Show agent details          |
-| `maestro show-playbook <id>` | Show playbook configuration |
-| `maestro run-playbook <id>`  | Execute a playbook          |
+| Command                          | Description                 |
+| -------------------------------- | --------------------------- |
+| `maestro-cli list agents`        | List available AI agents    |
+| `maestro-cli list groups`        | List session groups         |
+| `maestro-cli list playbooks`     | List saved playbooks        |
+| `maestro-cli show agent <id>`    | Show agent details          |
+| `maestro-cli show playbook <id>` | Show playbook configuration |
+| `maestro-cli playbook <id>`      | Execute a playbook          |
 
 ### Output Formats
 
 - **Human-readable**: Formatted tables and text (default)
-- **JSONL**: Streaming JSON lines for programmatic use (`--format jsonl`)
+- **JSON**: `--json` on list and show commands prints one JSON document (`list ssh-remotes --json` is the exception: one JSON object per remote, one per line)
+- **JSONL**: `--json` on run commands (`playbook <id>`, `goal-run`) streams one JSON event per line
 
 ---
 

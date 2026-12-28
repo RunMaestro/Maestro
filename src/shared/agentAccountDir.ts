@@ -58,20 +58,44 @@ export function resolveAgentAccountDir(
 	const config = getProviderProfileConfig(agent.toolType);
 	if (!config) return undefined;
 
-	const usable = (value: unknown): value is string =>
-		typeof value === 'string' && !isBlankEnvValue(value);
-	const custom = effectiveAgentCustomEnvVars(agent.customEnvVars, layers.agentLevelEnvVars)[
-		config.envVar
-	];
+	if (agent.sshRemote) {
+		const custom = effectiveAgentCustomEnvVars(agent.customEnvVars, layers.agentLevelEnvVars)[
+			config.envVar
+		];
+		return usableEnvValue(custom) ? custom.trim() : undefined;
+	}
 
-	if (agent.sshRemote) return usable(custom) ? custom.trim() : undefined;
+	const chosen = resolveAgentEnvValue(agent, layers, config.envVar);
+	if (chosen === undefined) return path.join(layers.homeDir, config.defaultSubdir);
+	return path.resolve(expandTilde(chosen, layers.homeDir));
+}
 
-	// Select before checking for blanks, matching the launch environment's
-	// merge-then-unset rule. A blank override must not revive another account.
-	const chosen =
-		custom ?? layers.globalShellEnvVars?.[config.envVar] ?? layers.env?.[config.envVar];
-	if (!usable(chosen)) return path.join(layers.homeDir, config.defaultSubdir);
-	return path.resolve(expandTilde(chosen.trim(), layers.homeDir));
+function usableEnvValue(value: unknown): value is string {
+	return typeof value === 'string' && !isBlankEnvValue(value);
+}
+
+/**
+ * The value one env var takes in an agent's LOCAL spawn, trimmed, by the
+ * precedence above; undefined when the winning layer leaves it unset or blank.
+ * For a setting that picks a provider's folder without being an account
+ * (`HERMES_HOME`), so it is read exactly as the spawner reads it.
+ */
+export function resolveAgentEnvValue(
+	agent: Pick<AgentAccountDirInput, 'customEnvVars'>,
+	layers: Omit<AgentAccountDirLayers, 'homeDir'>,
+	name: string
+): string | undefined {
+	const holds = (vars: Record<string, string> | undefined): vars is Record<string, string> =>
+		!!vars && Object.prototype.hasOwnProperty.call(vars, name);
+	const agentVars = effectiveAgentCustomEnvVars(agent.customEnvVars, layers.agentLevelEnvVars);
+	// The first user layer that HOLDS the key decides, as in the spawner: a blank
+	// there deletes the var from the child env, so the provider runs on its
+	// default dir. Skipping that blank to a lower layer reports the account the
+	// global setting or Maestro's own launch env names, which the process never
+	// sees. Only with no user layer holding the key does the host env count.
+	const deciding = [agentVars, layers.globalShellEnvVars].find(holds);
+	const chosen = deciding ? deciding[name] : layers.env?.[name];
+	return usableEnvValue(chosen) ? chosen.trim() : undefined;
 }
 
 /**
@@ -85,6 +109,25 @@ export function resolveAgentAccountDir(
 export function nativeAccountRef(providerId: string, accountDir: string): string {
 	const normalized = accountDir.replace(/\\/g, '/').replace(/\/+$/, '');
 	return sha256Hex(canonicalJson({ providerId, accountDir: normalized }));
+}
+
+/** Resolve Grok's account from the child process environment and working directory. */
+export function resolveLocalGrokLaunchAccount(
+	launchCwd: string,
+	env: NodeJS.ProcessEnv,
+	homedir: () => string
+): string | undefined {
+	const nativeHome = isWindows() ? env.USERPROFILE : env.HOME;
+	const rawAccount = env.GROK_HOME;
+	if (!rawAccount && nativeHome !== undefined && !path.isAbsolute(nativeHome)) return undefined;
+	if (rawAccount !== undefined && rawAccount !== rawAccount.trim()) return undefined;
+	return resolveAgentAccountDir(
+		{
+			toolType: 'grok',
+			customEnvVars: !rawAccount ? {} : { GROK_HOME: path.resolve(launchCwd, rawAccount) },
+		},
+		{ homeDir: nativeHome || homedir(), env: {} }
+	);
 }
 
 /** Host-owned observations; none may read credentials or historical content. */
@@ -180,21 +223,10 @@ export async function observeGrokLaunchScope(
 			return next.success && canonicalJson(next.data) === canonicalJson(observed.data);
 		};
 	} else {
-		const homeDir = (isWindows() ? env.USERPROFILE : env.HOME) || ports.local.homedir();
 		// Resolve a relative provider root in the CHILD's cwd, not the desktop's.
 		if (!path.isAbsolute(config.cwd)) return unknown;
 		const launchCwd = path.resolve(expandTilde(config.cwd));
-		const rawAccount = env.GROK_HOME;
-		const nativeHome = isWindows() ? env.USERPROFILE : env.HOME;
-		if (!rawAccount && nativeHome !== undefined && !path.isAbsolute(nativeHome)) return unknown;
-		if (rawAccount !== undefined && rawAccount !== rawAccount.trim()) return unknown;
-		const accountDir = resolveAgentAccountDir(
-			{
-				toolType: 'grok',
-				customEnvVars: !rawAccount ? {} : { GROK_HOME: path.resolve(launchCwd, rawAccount) },
-			},
-			{ homeDir, env: {} }
-		);
+		const accountDir = resolveLocalGrokLaunchAccount(launchCwd, env, ports.local.homedir);
 		if (!accountDir) return unknown;
 		try {
 			[cwd, account] = await Promise.all([

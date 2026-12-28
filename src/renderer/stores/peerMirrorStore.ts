@@ -3,9 +3,8 @@
  *
  * Memory only (FED-SSH-05). The main-process `PeerMirrorService` owns the truth;
  * `usePeerMirrorBridge()` loads its snapshot and folds its `federation:event` pushes in here. A
- * mirrored agent NEVER enters `sessionStore`, `maestro-sessions.json`, or any persisted store:
- * this store has no `persist` middleware and nothing here calls an IPC writer, so a disconnect or
- * a removed peer can never change local data. Input (FED-SSH-06) goes out through
+ * mirrored host record lives here only. Linked stations keep separate, local session pointers
+ * through `federationStations.ts`. Input (FED-SSH-06) goes out through
  * `services/peerMirror.ts`.
  *
  * There is no view of its own: a hosted agent draws through the Main Window as its own Left Bar
@@ -75,11 +74,15 @@ export interface PeerMirrorData {
 	 * up, so it says every write. An older host never does: `noteHostHistoryEntry()` stands in for it.
 	 */
 	historyAnnounced: Record<string, true>;
+	/** Service instance generation of the last hydrated snapshot or applied push. */
+	generation?: number;
+	/** Highest monotonic revision applied within the current generation. */
+	lastRevision: number;
 }
 
 export interface PeerMirrorActions {
 	/** Replace everything with a snapshot from main. */
-	hydrate(peers: MirroredPeer[]): void;
+	hydrate(peers: MirroredPeer[], meta?: { revision?: number; generation?: number }): void;
 	/** Drop everything: the feature turned off, or this window stopped following the mirror. */
 	reset(): void;
 	/** Fold one `federation:event` push. The only writer of `peers` besides `hydrate`. */
@@ -111,6 +114,8 @@ const EMPTY: PeerMirrorData = {
 	transcripts: {},
 	historyVersions: {},
 	historyAnnounced: {},
+	generation: undefined,
+	lastRevision: 0,
 };
 
 /** Bump the History version of one agent, or of every agent the peer has. */
@@ -232,6 +237,13 @@ export function reducePeerMirrorPush(state: PeerMirrorData, push: MirrorPush): P
 			peerId,
 			remoteId: event.type === 'peer.state' ? event.peer.remoteId : '',
 			name: event.type === 'peer.state' ? event.peer.name : peerId,
+			...(event.type === 'peer.state'
+				? {
+						transport: event.peer.transport,
+						transportKind: event.peer.transportKind,
+						temporary: event.peer.temporary,
+					}
+				: {}),
 		});
 
 	switch (event.type) {
@@ -249,6 +261,13 @@ export function reducePeerMirrorPush(state: PeerMirrorData, push: MirrorPush): P
 			if (summary.reportedSinceLink) next.reportedSinceLink = true;
 			else delete next.reportedSinceLink;
 			if (summary.hostKind) next.hostKind = summary.hostKind;
+			if (summary.takesRunSettings) next.takesRunSettings = true;
+			else delete next.takesRunSettings;
+			if (summary.transport) next.transport = summary.transport;
+			if (summary.transportKind) next.transportKind = summary.transportKind;
+			else delete next.transportKind;
+			if (summary.temporary !== undefined) next.temporary = summary.temporary;
+			else delete next.temporary;
 			return settlePeer(state, peerId, next);
 		}
 		case 'peer.agents': {
@@ -265,6 +284,12 @@ export function reducePeerMirrorPush(state: PeerMirrorData, push: MirrorPush): P
 				next.agents.map((agent) => agent.id)
 			);
 		}
+		case 'peer.groups':
+			return settlePeer(
+				state,
+				peerId,
+				applyPeerEvent(peer, { type: 'groups.changed', groups: event.groups }, foldContext).peer
+			);
 		case 'agent.updated':
 			return settlePeer(
 				state,
@@ -362,7 +387,7 @@ export function reducePeerMirrorPush(state: PeerMirrorData, push: MirrorPush): P
 export const usePeerMirrorStore = create<PeerMirrorState>()((set, get) => ({
 	...EMPTY,
 
-	hydrate: (peers) =>
+	hydrate: (peers, meta) =>
 		set((state) => {
 			const record: Record<string, MirroredPeer> = {};
 			for (const peer of peers) record[peer.peerId] = peer;
@@ -376,12 +401,51 @@ export const usePeerMirrorStore = create<PeerMirrorState>()((set, get) => ({
 				historyVersions: bumpAll(state.historyVersions, peers),
 				// Whether a host says it writes History is learned again from its pushes.
 				historyAnnounced: {},
+				generation: meta?.generation,
+				lastRevision: meta?.revision ?? 0,
 			};
 		}),
 
 	reset: () => set({ ...EMPTY }),
 
-	applyPush: (push) => set((state) => reducePeerMirrorPush(state, push)),
+	applyPush: (push) =>
+		set((state) => {
+			if (
+				push.generation !== undefined &&
+				state.generation !== undefined &&
+				push.generation < state.generation
+			) {
+				return state;
+			}
+			if (
+				push.generation === state.generation &&
+				push.revision !== undefined &&
+				push.revision <= state.lastRevision
+			) {
+				return state;
+			}
+			// A new peer starts with peer.state after Federation is turned back on.
+			const base =
+				!state.enabled && push.event.type === 'peer.state' ? { ...state, enabled: true } : state;
+			const reduced = reducePeerMirrorPush(base, push);
+			const generationAdvanced =
+				push.generation !== undefined &&
+				(state.generation === undefined || push.generation > state.generation);
+			const nextGeneration = generationAdvanced ? push.generation : state.generation;
+			const nextLastRevision = generationAdvanced
+				? (push.revision ?? 0)
+				: push.revision !== undefined
+					? Math.max(state.lastRevision, push.revision)
+					: state.lastRevision;
+			if (nextGeneration === reduced.generation && nextLastRevision === reduced.lastRevision) {
+				return reduced;
+			}
+			return {
+				...reduced,
+				generation: nextGeneration,
+				lastRevision: nextLastRevision,
+			};
+		}),
 
 	beginTranscriptRead: (peerId, agentId, tabId) => {
 		const key = liveTurnKey(agentId, tabId);

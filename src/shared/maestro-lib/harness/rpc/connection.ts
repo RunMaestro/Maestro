@@ -90,15 +90,28 @@ export class NdJsonConnection {
 	private onData(chunk: unknown): void {
 		if (this.closed) return;
 		const text = String(chunk);
-		this.buffer += text;
-		this.bufferBytes += Buffer.byteLength(text);
-		let index = this.buffer.indexOf('\n');
+		const buf = this.buffer ? this.buffer + text : text;
+		let start = 0;
+		let index = buf.indexOf('\n', start);
 		while (index !== -1) {
-			const line = this.buffer.slice(0, index);
-			this.bufferBytes -= Buffer.byteLength(this.buffer.slice(0, index + 1));
-			this.buffer = this.buffer.slice(index + 1);
-			if (line.trim()) this.onLine(line);
-			index = this.buffer.indexOf('\n');
+			const line = buf.slice(start, index);
+			start = index + 1;
+			if (line.trim()) {
+				this.onLine(line);
+				if (this.closed) {
+					this.buffer = '';
+					this.bufferBytes = 0;
+					return;
+				}
+			}
+			index = buf.indexOf('\n', start);
+		}
+		if (start === 0) {
+			this.buffer = buf;
+			this.bufferBytes += Buffer.byteLength(text);
+		} else {
+			this.buffer = start < buf.length ? buf.slice(start) : '';
+			this.bufferBytes = this.buffer ? Buffer.byteLength(this.buffer) : 0;
 		}
 		if (this.bufferBytes > (this.options.maxLineBytes ?? DEFAULT_MAX_LINE_BYTES)) {
 			this.buffer = '';

@@ -18,8 +18,9 @@
  * ```
  */
 
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
+import { useCallback, useState, type RefObject } from 'react';
 import { useEventListener } from '../utils/useEventListener';
+import { useScrollMeasure } from './useScrollMeasure';
 
 /** Absorbs fractional scrollLeft values so an end-stop reads as "at the end". */
 const EDGE_SLACK_PX = 2;
@@ -78,42 +79,17 @@ export function useHorizontalScroll(
 	const [canScrollLeft, setCanScrollLeft] = useState(false);
 	const [canScrollRight, setCanScrollRight] = useState(false);
 
-	// `useEventListener` takes the element itself, not a ref, and a ref filling in
-	// does not re-render. Mirroring it into state gives the listeners a real
-	// target on the render after mount, instead of subscribing to null forever.
-	const [element, setElement] = useState<HTMLElement | null>(null);
-	useEffect(() => {
-		setElement(ref.current);
-	}, [ref, resetKey]);
-
-	const measure = useCallback(() => {
-		if (!element) return;
-		const maxScrollLeft = element.scrollWidth - element.clientWidth;
-		setCanScrollLeft(element.scrollLeft > EDGE_SLACK_PX);
-		setCanScrollRight(element.scrollLeft < maxScrollLeft - EDGE_SLACK_PX);
-	}, [element]);
-
-	// Coalesce to one measurement per frame. A scroll event fires far faster than
-	// the screen repaints, and `measure` reads `scrollWidth`/`clientWidth`, so
-	// measuring per event forces a synchronous layout on the main thread for every
-	// event in a flick - work the user pays for as stutter and that no one ever sees.
-	const measureFrameRef = useRef<number | null>(null);
-	const scheduleMeasure = useCallback(() => {
-		if (measureFrameRef.current !== null) return;
-		measureFrameRef.current = requestAnimationFrame(() => {
-			measureFrameRef.current = null;
-			measure();
-		});
-	}, [measure]);
-
-	useEffect(
-		() => () => {
-			if (measureFrameRef.current !== null) cancelAnimationFrame(measureFrameRef.current);
+	// Scroll (one measurement per frame), a resize of the strip, and a change in
+	// its content all re-run this; `useScrollMeasure` owns that plumbing.
+	const element = useScrollMeasure(
+		ref,
+		(strip) => {
+			const maxScrollLeft = strip.scrollWidth - strip.clientWidth;
+			setCanScrollLeft(strip.scrollLeft > EDGE_SLACK_PX);
+			setCanScrollRight(strip.scrollLeft < maxScrollLeft - EDGE_SLACK_PX);
 		},
-		[]
+		resetKey
 	);
-
-	useEventListener('scroll', scheduleMeasure, { target: element, passive: true });
 
 	// A strip has no vertical overflow of its own, so a VERTICAL wheel gesture over
 	// it would otherwise scroll an ancestor (or nothing at all).
@@ -153,18 +129,6 @@ export function useHorizontalScroll(
 		},
 		{ target: element, passive: false }
 	);
-
-	useEffect(() => {
-		if (!element) return;
-		measure();
-
-		// jsdom has no layout engine and no ResizeObserver by default; skip the
-		// observer rather than throwing so component tests render without a polyfill.
-		if (typeof ResizeObserver === 'undefined') return;
-		const observer = new ResizeObserver(() => measure());
-		observer.observe(element);
-		return () => observer.disconnect();
-	}, [element, measure, resetKey]);
 
 	const scrollByPage = useCallback(
 		(direction: 'left' | 'right') => {

@@ -19,7 +19,19 @@ import {
 	DEFAULT_CAPABILITIES,
 	type AgentCapabilities,
 } from '../agent/useAgentCapabilities';
-import { useSessionStore, updateAiTab, updateSessionWith } from '../../stores/sessionStore';
+import {
+	useSessionStore,
+	updateAiTab,
+	updateSessionWith,
+	restorePendingMergedContext,
+	restorePendingProviderHandoff,
+} from '../../stores/sessionStore';
+import { useSettingsStore } from '../../stores/settingsStore';
+import {
+	flushSessionPersistenceNow,
+	flushSessionTranscriptNow,
+} from '../../services/sessionPersistenceFlush';
+import { takeTurnPrompt } from '../../services/turnPrompt';
 import { useUIStore } from '../../stores/uiStore';
 import {
 	getActiveTab,
@@ -27,6 +39,8 @@ import {
 	settleAgentStateFromTabs,
 	settleTabThinkingState,
 } from '../../utils/tabHelpers';
+import { isTranscriptParked, PARKED_TRANSCRIPT_UNREADABLE } from '../../../shared/parkedTranscript';
+import { ensureTabTranscript } from '../../services/parkedTranscripts';
 import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
 import { generateId } from '../../utils/ids';
 import { codifyTurnSettings } from '../../utils/providerTabSessions';
@@ -35,10 +49,9 @@ import { getGrokCommandScope, getGrokSlashCommandRefusal } from '../../slashComm
 import { canonicalJson } from '../../../shared/canonicalJson';
 import { captureException } from '../../utils/sentry';
 import { isAgentAlreadyRunningError } from '../../../shared/processErrors';
-import { prependNewSessionMessageOnFirstTurn } from '../../../shared/newSessionMessage';
 import { filterYoloArgs } from '../../utils/agentArgs';
 import { prepareMaestroSystemPrompt } from '../../utils/spawnHelpers';
-import { DEFAULT_IMAGE_ONLY_PROMPT } from '../input/useInputProcessing';
+import { DEFAULT_IMAGE_ONLY_PROMPT, loadInputProcessingPrompts } from '../input/useInputProcessing';
 import {
 	planCrossAgentMentions,
 	dispatchCrossAgentMentions,
@@ -46,15 +59,29 @@ import {
 	withMentionTurnNotes,
 } from '../../services/crossAgentMentions';
 import type { MentionRouting } from '../../../shared/crossAgentContext';
+import {
+	HOST_CANNOT_GUARD_REASON,
+	HOST_DID_NOT_TAKE_IT,
+	hostRefusedReason,
+} from '../../../shared/federationCommands';
+import {
+	LAST_MESSAGE_CHANGED_REASON,
+	lastSessionMessageId,
+	PERSON_WRITING_REASON,
+} from '../../../shared/sessionHistoryMessages';
 import { noteDirectDispatch } from '../../stores/retryStore';
 import { requestTabAutoNameForMessage } from '../../services/tabAutoNaming';
 import { hostedTargetOf, sendHostedTurn } from '../../services/hostedTurns';
+import { dispatchShellCommand } from '../../services/shellCommand';
 import {
 	runMaestroBuiltinCommand,
 	runsOutsideComposer,
 } from '../../services/maestroBuiltinCommands';
 import { parseMaestroBuiltinCommand } from '../../../shared/maestroBuiltinCommands';
 import { logger } from '../../utils/logger';
+import { sentFromFields } from '../../services/thisComputer';
+import { useComposerInputStore } from '../../stores/composerInputStore';
+import { userInputHold } from '../../utils/userInputActivity';
 
 // ============================================================================
 // Dependencies interface
@@ -100,8 +127,27 @@ function managedDispatchTargetAvailable(
 	);
 }
 
+/** A draft that was touched this recently is a message about to be sent. */
+const WRITING_WITHIN_MS = 10 * 60_000;
+
+/** Whether the person has a draft in this chat's message box and is still at it. */
+function isPersonWritingIn(tabId: string | undefined): boolean {
+	const { aiValue, aiValueTabId } = useComposerInputStore.getState();
+	return (
+		aiValueTabId === tabId &&
+		aiValue.trim().length > 0 &&
+		userInputHold({ quietMs: WRITING_WITHIN_MS, activeElement: null }) !== null
+	);
+}
+
 // The same values are compared at reservation and passed to the native spawn.
-function remoteLaunchSettings(session: Session) {
+/**
+ * The settings a remote dispatch launches with. The model, effort and Cyber Access Program are the
+ * target tab's own, the same ones stamped on it: they travel together, since one without the other
+ * can be a pair Codex refuses on every turn.
+ */
+function remoteLaunchSettings(session: Session, tab: Session['aiTabs'][number]) {
+	const { turnModel, turnEffort, turnCyberAccessProgram } = codifyTurnSettings(tab, session);
 	return {
 		codexTransport: session.codexTransport,
 		cwd: session.cwd,
@@ -109,7 +155,9 @@ function remoteLaunchSettings(session: Session) {
 		sessionCustomArgs: session.customArgs,
 		sessionAdditionalDirectories: session.additionalDirectories,
 		sessionCustomEnvVars: session.customEnvVars,
-		sessionCustomModel: session.customModel,
+		sessionCustomModel: turnModel,
+		sessionCustomEffort: turnEffort,
+		sessionCyberAccessProgram: turnCyberAccessProgram,
 		sessionCustomContextWindow: session.customContextWindow,
 		sessionSshRemoteConfig: session.sessionSshRemoteConfig,
 	};
@@ -152,7 +200,6 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 			.map((sess) => `${sess.name}|${sess.sessionSshRemoteConfig!.remoteId}`)
 			.join('\n')
 	);
-	const setSessions = useMemo(() => useSessionStore.getState().setSessions, []);
 	const addLogToTab = useMemo(() => useSessionStore.getState().addLogToTab, []);
 	const setSuccessFlashNotification = useMemo(
 		() => useUIStore.getState().setSuccessFlashNotification,
@@ -218,6 +265,9 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				 *  in-renderer synthetic dispatches. */
 				receiptChannel?: string;
 				pianolaDispatchId?: string;
+				/** Refuse unless this is still the target tab's last message
+				 *  (`dispatch --if-last-message`). */
+				ifLastMessageId?: string;
 			}>;
 			const {
 				sessionId,
@@ -230,6 +280,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				mentionRouting,
 				receiptChannel,
 				pianolaDispatchId,
+				ifLastMessageId,
 			} = customEvent.detail;
 
 			// Receipts confirm handover to native launch or to the queue.
@@ -285,31 +336,43 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 			}
 			// Handle terminal mode commands
 			if (effectiveInputMode === 'terminal') {
+				// A hosted agent's folder is on its host, so the command runs there, as the chat's
+				// `!command` does. Its card is where the output goes: this path has no other view of it.
+				if (hostedTargetOf(session)) {
+					const tab = requestedTabId
+						? session.aiTabs?.find((t) => t.id === requestedTabId)
+						: getActiveTab(session);
+					if (!tab) {
+						reportDelivery(
+							false,
+							requestedTabId ? `tab-not-found:${requestedTabId}` : 'no-target-tab'
+						);
+						return;
+					}
+					void dispatchShellCommand({ session, tabId: tab.id, command, reveal: false });
+					reportDelivery(true);
+					return;
+				}
 				logger.info('[Remote] Terminal mode - using runCommand for clean output');
 
 				// Add user message to shell logs and set state to busy
-				setSessions((prev) =>
-					prev.map((s) => {
-						if (s.id !== sessionId) return s;
-						return {
-							...s,
-							state: 'busy' as SessionState,
-							busySource: 'terminal',
-							// TODO: Remove shellLogs once terminal tabs migration is complete
-							...(!s.terminalTabs?.length && {
-								shellLogs: [
-									...s.shellLogs,
-									{
-										id: generateId(),
-										timestamp: Date.now(),
-										source: 'user',
-										text: command,
-									},
-								],
-							}),
-						};
-					})
-				);
+				updateSessionWith(sessionId, (s) => ({
+					...s,
+					state: 'busy' as SessionState,
+					busySource: 'terminal',
+					// TODO: Remove shellLogs once terminal tabs migration is complete
+					...(!s.terminalTabs?.length && {
+						shellLogs: [
+							...s.shellLogs,
+							{
+								id: generateId(),
+								timestamp: Date.now(),
+								source: 'user',
+								text: command,
+							},
+						],
+					}),
+				}));
 
 				// The command is committed to the shell path from here on, so ack
 				// delivery before awaiting the run - the receipt reports handover,
@@ -340,26 +403,21 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 						},
 					});
 					const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-					setSessions((prev) =>
-						prev.map((s) => {
-							if (s.id !== sessionId) return s;
-							return {
-								...settleAgentStateFromTabs(s),
-								// TODO: Remove shellLogs once terminal tabs migration is complete
-								...(!s.terminalTabs?.length && {
-									shellLogs: [
-										...s.shellLogs,
-										{
-											id: generateId(),
-											timestamp: Date.now(),
-											source: 'system',
-											text: `Error: Failed to run command - ${errorMessage}`,
-										},
-									],
-								}),
-							};
-						})
-					);
+					updateSessionWith(sessionId, (s) => ({
+						...settleAgentStateFromTabs(s),
+						// TODO: Remove shellLogs once terminal tabs migration is complete
+						...(!s.terminalTabs?.length && {
+							shellLogs: [
+								...s.shellLogs,
+								{
+									id: generateId(),
+									timestamp: Date.now(),
+									source: 'system',
+									text: `Error: Failed to run command - ${errorMessage}`,
+								},
+							],
+						}),
+					}));
 				}
 				return;
 			}
@@ -398,12 +456,43 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				reportDelivery(false, mentionOnly ? 'no-target-tab-for-mention' : 'no-target-tab');
 				return;
 			}
+			// `dispatch --if-last-message`: the prompt answers one message, so it must
+			// not land after anything newer. A running turn counts as moved on. Reads
+			// the store, not `targetTab`, because it runs again after the awaits below.
+			const hasMovedOn = (live = useSessionStore.getState().sessions): boolean => {
+				if (ifLastMessageId === undefined) return false;
+				const liveTab = live
+					.find((s) => s.id === sessionId)
+					?.aiTabs?.find((t) => t.id === writeTabId);
+				return (
+					!liveTab ||
+					liveTab.state === 'busy' ||
+					lastSessionMessageId(liveTab.id, liveTab.logs) !== ifLastMessageId
+				);
+			};
+			if (ifLastMessageId !== undefined && hostedTarget) {
+				// The transcript and the running turn are the host's, and its send has no
+				// guard: it would queue the prompt behind a newer turn. Refuse, never guess.
+				reportDelivery(false, HOST_CANNOT_GUARD_REASON);
+				return;
+			}
+			if (ifLastMessageId !== undefined && targetTab && isTranscriptParked(targetTab)) {
+				// The last message is in the tab's file. Unread, it can prove nothing.
+				if (!(await ensureTabTranscript(sessionId, targetTab.id))) {
+					reportDelivery(false, PARKED_TRANSCRIPT_UNREADABLE);
+					return;
+				}
+			}
+			if (hasMovedOn()) {
+				reportDelivery(false, LAST_MESSAGE_CHANGED_REASON);
+				return;
+			}
 			const commandText = command.trim();
 			const resolvesAsCommand =
 				commandText.startsWith('/') && (!literalPrompt || session.toolType === 'grok');
 			const launchSettings =
 				targetTab && !hostedTarget && !resolvesAsCommand
-					? structuredClone(remoteLaunchSettings(session))
+					? structuredClone(remoteLaunchSettings(session, targetTab))
 					: undefined;
 
 			if (targetTab && !hostedTarget && !resolvesAsCommand) {
@@ -422,18 +511,18 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 			}
 
 			const sendToHost = async (namesTab = false) => {
-				const receipt = await sendHostedTurn(
-					session,
-					writeTabId,
-					command,
-					images ?? [],
-					namesTab ? { nameFrom: { text: command, label: 'remote' } } : {}
-				);
+				let refusal: string | undefined;
+				const receipt = await sendHostedTurn(session, writeTabId, command, images ?? [], {
+					...(namesTab ? { nameFrom: { text: command, label: 'remote' } } : {}),
+					onRefused: (message) => {
+						refusal = message;
+					},
+				});
 				// A host has no `--force`: a message for a busy host tab waits in its queue, and the
 				// CLI says queued, never delivered.
 				reportDelivery(
 					!!receipt,
-					receipt ? undefined : 'host-refused',
+					receipt ? undefined : hostRefusedReason(refusal ?? HOST_DID_NOT_TAKE_IT),
 					receipt?.status === 'queued'
 						? { itemId: receipt.itemId, position: receipt.position }
 						: undefined
@@ -498,6 +587,13 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					supportsBatchMode,
 				});
 				reportDelivery(false, `not-a-batch-mode-agent:${session.toolType}`);
+				return;
+			}
+
+			// Checked again after the capability lookup, before any branch that hands the
+			// prompt over without a further await.
+			if (hasMovedOn()) {
+				reportDelivery(false, LAST_MESSAGE_CHANGED_REASON);
 				return;
 			}
 
@@ -594,18 +690,12 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 						reportDelivery(false, 'command-target-unavailable');
 						return;
 					}
-					setSessions((prev) =>
-						prev.map((s) =>
-							s.id === sessionId
-								? {
-										...s,
-										aiCommandHistory: Array.from(
-											new Set([...(s.aiCommandHistory || []), commandText])
-										).slice(-50),
-									}
-								: s
-						)
-					);
+					updateSessionWith(sessionId, (s) => ({
+						...s,
+						aiCommandHistory: Array.from(
+							new Set([...(s.aiCommandHistory || []), commandText])
+						).slice(-50),
+					}));
 					// Delivery is accepted by the queue, not proof of provider execution.
 					reportDelivery(true);
 					if (force) sendQueuedItemNow(sessionId, queued.id);
@@ -659,6 +749,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 							text: command,
 							images,
 							mentionRouting,
+							automated: true,
 						})
 					: null;
 				if (!queued) {
@@ -728,6 +819,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					timestamp: Date.now(),
 					source: 'user',
 					text: command,
+					...sentFromFields(),
 					...(images && images.length > 0 && { images }),
 				};
 				updateAiTab(sessionId, writeTabId, (tab) => ({
@@ -752,16 +844,28 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 			let pendingStartId: string | undefined;
 			let handoverTimer: ReturnType<typeof setTimeout> | undefined;
 			let targetSessionId: string | undefined;
+			let claimedProviderHandoff:
+				| NonNullable<Session['aiTabs'][number]['pendingProviderHandoff']>
+				| undefined;
+			let claimedMergedContext: string | undefined;
 			try {
 				// Managed sends read the same host prompt as the spawn guard. Resolve it
 				// after routing so a customized default remains literal image prompt text.
-				const imagePrompt = resolveImageOnlyPrompt(command, !!images?.length, () => {
-					if (!pianolaDispatchId) return DEFAULT_IMAGE_ONLY_PROMPT;
-					return window.maestro.prompts.get('image-only-default').then((result) => {
-						if (!result.success || result.content === undefined)
-							throw new Error('Image-only prompt unavailable');
-						return result.content;
-					});
+				const imagePrompt = resolveImageOnlyPrompt(command, !!images?.length, async () => {
+					if (!pianolaDispatchId) {
+						if (!DEFAULT_IMAGE_ONLY_PROMPT) {
+							try {
+								await loadInputProcessingPrompts();
+							} catch {
+								// Non-fatal: fall back to current value if prompt bridge is unavailable
+							}
+						}
+						return DEFAULT_IMAGE_ONLY_PROMPT;
+					}
+					const result = await window.maestro.prompts.get('image-only-default');
+					if (!result.success || result.content === undefined)
+						throw new Error('Image-only prompt unavailable');
+					return result.content;
 				});
 
 				const promptToSend = typeof imagePrompt === 'string' ? imagePrompt : await imagePrompt;
@@ -787,21 +891,14 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 
 				const remoteImages = images && images.length > 0 ? images : undefined;
 
-				// A dispatch that opens the tab's first turn starts a new provider
-				// session, so it carries the New Session Message like a typed message
-				// does. Agent-only: the user bubble below keeps the plain `promptToSend`.
-				const agentPrompt = prependNewSessionMessageOnFirstTurn(
-					promptToSend,
-					session.newSessionMessage,
-					tabAgentSessionId
-				);
-
 				// Add user message to target tab's logs and set state to busy
 				const userLogEntry: LogEntry = {
 					id: generateId(),
 					timestamp: Date.now(),
 					source: 'user',
 					text: promptToSend,
+					...sentFromFields(),
+					...(pianolaDispatchId && { byPianola: pianolaDispatchId }),
 					...(remoteImages && { images: remoteImages }),
 				};
 
@@ -814,6 +911,18 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 							!managedDispatchTargetAvailable(s, requestedTabId, webInputMode || s.inputMode))
 					) {
 						refusal = 'DispatchTargetUnavailable';
+						return s;
+					}
+					// The person always comes first, also in the middle of a sentence.
+					if (pianolaDispatchId && isPersonWritingIn(requestedTabId)) {
+						refusal = PERSON_WRITING_REASON;
+						return s;
+					}
+
+					// The last check and the user row are one store write, so a second send
+					// answering the same message is refused.
+					if (hasMovedOn([s])) {
+						refusal = LAST_MESSAGE_CHANGED_REASON;
 						return s;
 					}
 
@@ -834,7 +943,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 						livePermissionMode !== effectivePermissionMode ||
 						canonicalJson(currentTab.nativeSessionBinding ?? null) !==
 							canonicalJson(targetTab.nativeSessionBinding ?? null) ||
-						canonicalJson(remoteLaunchSettings(s)) !== launchFingerprint
+						canonicalJson(remoteLaunchSettings(s, currentTab)) !== launchFingerprint
 					) {
 						refusal = 'dispatch-target-changed';
 						return s;
@@ -880,6 +989,22 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					reportDelivery(false, refusal);
 					return;
 				}
+
+				// A typed message's layers, less the nudge: a dispatch is not typed. Agent-only: the
+				// user bubble keeps the plain `promptToSend`. Taken only now that the tab is ours.
+				const turnPrompt = takeTurnPrompt({
+					sessionId,
+					tabId: dispatchTabId,
+					toolType: session.toolType,
+					text: promptToSend,
+					newSessionMessage: session.newSessionMessage,
+					agentSessionId: tabAgentSessionId,
+					readOnly: isReadOnly,
+					keepMergedContext: !!pianolaDispatchId,
+				});
+				const agentPrompt = turnPrompt.prompt;
+				claimedProviderHandoff = turnPrompt.claimed;
+				claimedMergedContext = turnPrompt.mergedContext;
 
 				logger.info('[Remote] Spawning agent:', undefined, {
 					maestroSessionId: sessionId,
@@ -927,7 +1052,20 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 						tabId: targetTab.id,
 						type: 'message',
 						text: promptToSend,
+						automated: true,
 					});
+				}
+
+				// The host learns of a chat made a moment ago with the next save. Pianola can only
+				// follow a turn of a chat that the host knew when it started.
+				if (!tabAgentSessionId && useSettingsStore.getState().encoreFeatures.pianola) {
+					try {
+						await flushSessionPersistenceNow(useSessionStore.getState().sessions);
+						await flushSessionTranscriptNow(sessionId, dispatchTabId, userLogEntry.id);
+					} catch (error) {
+						// The message still goes out. Only Pianola does not follow this first turn.
+						logger.warn('[Remote] Chat not saved before its first turn', undefined, error);
+					}
 				}
 
 				if (disposed || targetLifetime.removed) throw new Error('DispatchTargetUnavailable');
@@ -960,6 +1098,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 
 				// The native process now owns the busy interval and settles it on exit.
 				busyOwner = undefined;
+				claimedMergedContext = undefined;
 				reportDelivery(true);
 				logger.info(`[Remote] ${session.toolType} spawn initiated successfully`);
 				// Trailing mention: this agent answers AND the mentioned agent is
@@ -968,6 +1107,8 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					dispatchCrossAgentMentions(mentionPlan, command, session, writeTabId, images);
 				}
 			} catch (error: unknown) {
+				restorePendingProviderHandoff(sessionId, dispatchTabId, claimedProviderHandoff);
+				restorePendingMergedContext(sessionId, dispatchTabId, claimedMergedContext, error);
 				// A remote command that lands while the agent is mid-turn is refused
 				// by ProcessManager, on purpose - the session already owns a live
 				// process. That is an ordinary race, not a fault: the caller gets an
@@ -1062,10 +1203,12 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 	const handleQuickActionsToggleRemoteControl = useCallback(async () => {
 		await toggleGlobalLive();
 		if (isLiveMode) {
-			setSuccessFlashNotification('Remote Control: OFFLINE - See indicator at top of left panel');
+			setSuccessFlashNotification(
+				'Remote Control: OFFLINE - See the radio icon at top of left panel'
+			);
 		} else {
 			setSuccessFlashNotification(
-				'Remote Control: LIVE - See LIVE indicator at top of left panel for QR code'
+				'Remote Control: LIVE - Click the green radio icon at top of left panel for QR code'
 			);
 		}
 		setTimeout(() => setSuccessFlashNotification(null), 4000);

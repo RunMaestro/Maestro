@@ -141,7 +141,7 @@ export const SqliteQueryHistoryRail = memo(function SqliteQueryHistoryRail({
 							<button
 								type="button"
 								onClick={() => onPick(entry)}
-								className="w-full text-left px-3 py-1.5 pr-7 flex flex-col gap-0.5"
+								className="card-button w-full text-left px-3 py-1.5 pr-7 flex flex-col gap-0.5"
 								title={`${entry.sql}\n\nPut this statement back in the editor`}
 								data-testid="sqlite-query-history-pick"
 							>

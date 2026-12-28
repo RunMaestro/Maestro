@@ -34,12 +34,11 @@ vi.mock('electron-store', () => {
 });
 
 // Mock fs module
-vi.mock('fs', () => ({
-	existsSync: vi.fn(() => false),
-	statSync: vi.fn(() => ({ size: 0, isDirectory: () => false })),
-	readdirSync: vi.fn(() => []),
-	readFileSync: vi.fn(() => ''),
-}));
+vi.mock('fs', async () =>
+	(await import('../../helpers/mockFs')).createMockFsSync({
+		statSync: vi.fn(() => ({ size: 0, isDirectory: () => false })),
+	})
+);
 
 // Mock cliDetection
 vi.mock('../../../main/utils/cliDetection', () => ({

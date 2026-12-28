@@ -12,6 +12,7 @@ import {
 	PATH_PATTERN,
 	WIKI_LINK_PATTERN,
 } from './patterns';
+import { resolveWikiLink, splitLinkFragment } from './wikiReference';
 
 type ParserToken = ReturnType<MarkdownIt['parse']>[number];
 
@@ -94,6 +95,7 @@ function rewriteStandardLinks(
 
 		const decoded = safeDecodeURIComponent(hrefAttr);
 		let resolved: string | null = null;
+		let heading: string | undefined;
 
 		if (projectRoot && decoded.startsWith('/')) {
 			resolved = toRelativePath(decoded, projectRoot);
@@ -119,10 +121,19 @@ function rewriteStandardLinks(
 		if (!resolved) {
 			resolved = findClosestMatch(decoded, indices, cwd);
 		}
+		// `[text](Note.md#heading)`: retry on the path alone, as remarkFileLinks does.
+		if (!resolved) {
+			const split = splitLinkFragment(hrefAttr);
+			if (split) {
+				resolved = findClosestMatch(safeDecodeURIComponent(split.path), indices, cwd);
+				heading = split.heading;
+			}
+		}
 		if (!resolved) continue;
 
 		token.attrSet('href', `maestro-file://${resolved}`);
 		token.attrSet('data-maestro-file', resolved);
+		if (heading) token.attrSet('data-maestro-heading', heading);
 	}
 }
 
@@ -181,11 +192,17 @@ function rewriteInlineWikiAndImageEmbeds(
 interface InlineMatch {
 	start: number;
 	end: number;
-	kind: 'wiki' | 'image' | 'deep-link';
-	/** For wiki/image: relative path resolved against the file tree. For deep-link: the full `maestro://` URL. */
+	kind: 'wiki' | 'image' | 'deep-link' | 'anchor';
+	/**
+	 * For wiki/image: relative path resolved against the file tree. For
+	 * deep-link: the full `maestro://` URL. For anchor (a same-note
+	 * `[[#Heading]]`): the `#slug` href.
+	 */
 	resolvedPath: string;
 	display: string;
 	imageWidth?: number;
+	/** For wiki: slug of the heading to land on inside the file. */
+	heading?: string;
 }
 
 /**
@@ -225,7 +242,7 @@ function expandTextToken(
 			out.push(before);
 		}
 
-		if (match.kind === 'deep-link') {
+		if (match.kind === 'deep-link' || match.kind === 'anchor') {
 			const open = newToken('link_open', 'a', 1);
 			open.attrSet('href', match.resolvedPath);
 			const label = newToken('text', '', 0);
@@ -256,6 +273,7 @@ function expandTextToken(
 			const open = newToken('link_open', 'a', 1);
 			open.attrSet('href', `maestro-file://${match.resolvedPath}`);
 			open.attrSet('data-maestro-file', match.resolvedPath);
+			if (match.heading) open.attrSet('data-maestro-heading', match.heading);
 			const label = newToken('text', '', 0);
 			label.content = match.display;
 			const close = newToken('link_close', 'a', -1);
@@ -315,17 +333,16 @@ function collectInlineMatches(text: string, indices: FileTreeIndices, cwd: strin
 		const inside = matches.some((m) => wikiMatch!.index >= m.start && wikiMatch!.index < m.end);
 		if (inside) continue;
 
-		const reference = wikiMatch[1];
-		const displayText = wikiMatch[2];
-		const resolved = findClosestMatch(reference, indices, cwd);
+		const resolved = resolveWikiLink(wikiMatch[1], wikiMatch[2], indices, cwd);
 		if (!resolved) continue;
 
 		matches.push({
 			start: wikiMatch.index,
 			end: wikiMatch.index + wikiMatch[0].length,
-			kind: 'wiki',
-			resolvedPath: resolved,
-			display: displayText || reference,
+			kind: resolved.kind === 'anchor' ? 'anchor' : 'wiki',
+			resolvedPath: resolved.kind === 'anchor' ? resolved.href : resolved.path,
+			display: resolved.display,
+			...(resolved.kind === 'file' ? { heading: resolved.heading } : {}),
 		});
 	}
 

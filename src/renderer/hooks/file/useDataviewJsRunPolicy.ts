@@ -28,16 +28,36 @@ export interface DataviewJsRunState {
 }
 
 /** The cache key of a note's vault root. */
-export function dataviewJsRootCacheKey(agentId: string, filePath: string): string {
+export function dataviewJsRootCacheKey(agentId: string, filePath: string | null): string {
 	return JSON.stringify(['dataview:jsRoot', agentId, filePath]);
+}
+
+/** The same decision outside a component, asking main for the root when the policy depends on it. */
+export async function resolveDataviewJsRunPolicy(note: {
+	agentId: string;
+	filePath: string;
+}): Promise<DataviewJsRunPolicy> {
+	const { encoreFeatures, dataviewJsEnabled, dataviewJsTrustedRoots } = useSettingsStore.getState();
+	const input = {
+		encoreOn: encoreFeatures?.dataview === true,
+		jsEnabled: dataviewJsEnabled,
+		trustedRoots: dataviewJsTrustedRoots,
+		isWebDesktop: isWebDesktop(),
+		inNote: true,
+	};
+	const unrooted = dataviewJsRunPolicy({ ...input, root: null });
+	if (unrooted !== 'ask') return unrooted;
+	const { root } = await window.maestro.dataview.jsRoot(note);
+	return dataviewJsRunPolicy({ ...input, root });
 }
 
 export function useDataviewJsRunPolicy(note: {
 	agentId: string;
-	filePath: string;
+	filePath: string | null;
+	scripts?: boolean;
 }): DataviewJsRunState {
 	const encoreOn = useSettingsStore((s) => s.encoreFeatures?.dataview === true);
-	const jsEnabled = useSettingsStore((s) => s.dataviewJsEnabled);
+	const jsEnabled = useSettingsStore((s) => s.dataviewJsEnabled) && note.scripts !== false;
 	const trustedRoots = useSettingsStore((s) => s.dataviewJsTrustedRoots);
 	const webDesktop = isWebDesktop();
 	const needsRoot = encoreOn && jsEnabled && !webDesktop;
@@ -56,6 +76,7 @@ export function useDataviewJsRunPolicy(note: {
 			trustedRoots,
 			root,
 			isWebDesktop: webDesktop,
+			inNote: filePath !== null,
 		}),
 		root,
 		resolving: needsRoot && resource.loading,

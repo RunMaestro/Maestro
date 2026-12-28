@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { CopilotOutputParser } from '../../../main/parsers/copilot-output-parser';
+import { CopilotOutputParser } from '../../../shared/maestro-lib/parsers/copilot-output-parser';
 
 describe('CopilotOutputParser', () => {
 	it('parses final assistant messages as result events', () => {

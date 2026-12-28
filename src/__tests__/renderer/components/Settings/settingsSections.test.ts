@@ -25,6 +25,7 @@ const NO_INLINE_SECTION = new Set([
 	'encore-pianola',
 	'encore-concerto',
 	'encore-groups-plus',
+	'encore-studio',
 	'encore-web-login',
 	'cue-history-retention',
 ]);

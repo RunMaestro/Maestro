@@ -584,7 +584,7 @@ describe('tabExport', () => {
 				const tab = createMockTab({ name: "Tab's Name" });
 				const html = generateTabExportHtml(tab, mockSession, mockTheme);
 
-				expect(html).toContain('Tab&#039;s Name');
+				expect(html).toContain('Tab&#39;s Name');
 			});
 
 			it('escapes source labels in messages', () => {

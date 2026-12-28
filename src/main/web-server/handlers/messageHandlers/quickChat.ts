@@ -43,7 +43,7 @@ function toEngineCommand(message: WebClientMessage): QuickChatCommand | { error:
 			return { type: 'setPersistent', persistent: message.persistent !== false };
 		case 'tab': {
 			const choice = parseQuickChatTabChoice(message.tab);
-			if (!choice) return { error: 'Give a tab id, new, or auto' };
+			if (!choice) return { error: 'Give a tab id, new, auto, daily, or yesterday' };
 			return { type: 'setTab', choice };
 		}
 		case 'thinking': {

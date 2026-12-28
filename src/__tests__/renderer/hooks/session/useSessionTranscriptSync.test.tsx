@@ -16,12 +16,10 @@ import type { LogEntry, TerminalTab } from '../../../../renderer/types';
 import type { BrowserTab } from '../../../../shared/browserPage';
 import type { SessionTranscriptPatch } from '../../../../shared/sessionTranscript';
 import { useAgentThinkingListener } from '../../../../renderer/hooks/agent/internal/useAgentThinkingListener';
-import { OmpOutputParser } from '../../../../main/parsers/omp-output-parser';
+import { OmpOutputParser } from '../../../../shared/maestro-lib/parsers/omp-output-parser';
 import { BridgeTransportError } from '../../../../shared/bridgeError';
 import { captureException } from '../../../../renderer/utils/sentry';
 import { registerBatchedOutputFlush } from '../../../../renderer/services/sessionPersistenceFlush';
-
-vi.mock('../../../../renderer/utils/sentry', () => ({ captureException: vi.fn() }));
 
 let web = false;
 vi.mock('../../../../renderer/utils/runtimeContext', () => ({ isWebDesktop: () => web }));
@@ -169,6 +167,46 @@ describe('owning host transcript identities', () => {
 			batch.unmount();
 			sync.unmount();
 		}
+	});
+
+	it('never tells a client that parked rows were deleted, and answers a read with all of them', async () => {
+		const rows: LogEntry[] = [
+			{ id: 'ask', source: 'user', text: 'Explain', timestamp: 1 },
+			{ id: 'reply', source: 'stdout', text: 'Done', timestamp: 2 },
+		];
+		const sync = renderHook(() => useSessionTranscriptSync(ready));
+		await act(async () =>
+			useSessionStore.setState({
+				sessions: [
+					createMockSession({ id: 'host', aiTabs: [createMockAITab({ id: 'tab', logs: rows })] }),
+				],
+			})
+		);
+		published = [];
+		await act(async () =>
+			updateAiTab('host', 'tab', (tab) => ({
+				...tab,
+				logs: [],
+				parkedTranscript: { v: 1 } as never,
+			}))
+		);
+		expect(published.flatMap((patch) => patch.removedIds)).toEqual([]);
+		expect(published.some((patch) => patch.snapshot)).toBe(false);
+
+		const read = vi.fn().mockResolvedValue({ ok: true, rows });
+		window.maestro.sessions.readParkedTranscript = read;
+		const answer = (id: string) =>
+			vi
+				.mocked(window.maestro.sessions.publishTranscript)
+				.mock.calls.find(([, requestId]) => requestId === id)?.[0];
+		await act(async () => request({ sessionId: 'host', tabId: 'tab', requestId: 'whole' }));
+		await vi.waitFor(() => expect(answer('whole')).toBeDefined(), { interval: 5 });
+		expect(answer('whole')?.upserts.map((row) => row.id)).toEqual(['ask', 'reply']);
+
+		read.mockResolvedValue({ ok: false, code: 'missing', message: 'Missing' });
+		await act(async () => request({ sessionId: 'host', tabId: 'tab', requestId: 'unreadable' }));
+		expect(answer('unreadable')).toBeUndefined();
+		sync.unmount();
 	});
 
 	it('publishes ordered native observation commits for same-length rewrites and snooze', async () => {
@@ -463,6 +501,43 @@ describe('owning host transcript identities', () => {
 		owner.unmount();
 	});
 
+	it('carries a wizard from the desktop to a web client, by event and by inventory', async () => {
+		const wizardState = { isActive: true, mode: 'new', confidence: 10, conversationHistory: [] };
+		const chat = createMockAITab({ id: 'chat', logs: [] });
+		const wiz = createMockAITab({ id: 'wiz', logs: [] });
+		useSessionStore.setState({ sessions: [createMockSession({ id: 's', aiTabs: [chat, wiz] })] });
+		const owner = renderHook(() => useSessionTranscriptSync(ready));
+		published = [];
+		const setWizard = (state: object | undefined) =>
+			act(() => updateAiTab('s', 'wiz', (tab) => ({ ...tab, wizardState: state as never })));
+		setWizard(wizardState);
+		setWizard({ ...wizardState, confidence: 70 });
+		expect(published.map((patch) => patch.wizard?.state)).toEqual([
+			expect.objectContaining({ isActive: true, confidence: 10 }),
+			{ confidence: 70 },
+		]);
+		await act(async () => {
+			request({ sessionId: 's', tabId: '', requestId: 'inventory', metadataOnly: true });
+		});
+		const inventory = published.find((patch) => patch.snapshot)!.tabInventory!;
+		expect(inventory[1].wizardState).toMatchObject({ confidence: 70, mirrored: true });
+		setWizard(undefined);
+		const patches = published.filter((patch) => patch.wizard);
+		expect(patches.at(-1)!.wizard!.state).toBeNull();
+		owner.unmount();
+
+		web = true;
+		useSessionStore.setState({ sessions: [createMockSession({ id: 's', aiTabs: [chat] })] });
+		const mirror = renderHook(() => useSessionTranscriptSync(ready));
+		const drawn = () =>
+			useSessionStore.getState().sessions[0].aiTabs.find((tab) => tab.id === 'wiz');
+		await act(async () => patches.slice(0, 2).forEach((patch) => receive(patch)));
+		expect(drawn()?.wizardState).toMatchObject({ confidence: 70, mirrored: true });
+		await act(async () => receive(patches.at(-1)!));
+		expect(drawn()?.wizardState).toBeUndefined();
+		mirror.unmount();
+	});
+
 	it('drops pre-recovery transcript work without delaying fresh host output', async () => {
 		web = true;
 		let release!: () => void;
@@ -744,5 +819,278 @@ describe('new empty enrollment provenance', () => {
 		expect(
 			published.filter((patch) => patch.tabId).every((patch) => !patch.observation?.emptyCreation)
 		).toBe(true);
+	});
+});
+
+describe('transcript publish coalescing and zero-subscriber bypass', () => {
+	it('coalesces rapid streaming updates per (sessionId, tabId) within 150ms and flushes on idle transition', async () => {
+		vi.useFakeTimers();
+		try {
+			const session = createMockSession({
+				id: 'stream',
+				aiTabs: [createMockAITab({ id: 'tab', state: 'busy', logs: [] })],
+			});
+			useSessionStore.setState({ sessions: [session] });
+			const { unmount } = renderHook(() => useSessionTranscriptSync(ready));
+			published = [];
+
+			// Leading chunk ships immediately
+			act(() =>
+				updateAiTab('stream', 'tab', (tab) => ({
+					...tab,
+					logs: [{ id: 'out-1', source: 'stdout', text: 'A', timestamp: 1 }],
+				}))
+			);
+			expect(published).toHaveLength(1);
+
+			// Subsequent rapid streaming updates within 150ms coalesce
+			act(() =>
+				updateAiTab('stream', 'tab', (tab) => ({
+					...tab,
+					logs: [{ id: 'out-1', source: 'stdout', text: 'AB', timestamp: 1 }],
+				}))
+			);
+			act(() =>
+				updateAiTab('stream', 'tab', (tab) => ({
+					...tab,
+					logs: [{ id: 'out-1', source: 'stdout', text: 'ABC', timestamp: 1 }],
+				}))
+			);
+			expect(published).toHaveLength(1);
+
+			// Timer flushes a single coalesced patch with the final text
+			act(() => {
+				vi.advanceTimersByTime(150);
+			});
+			expect(published).toHaveLength(2);
+			expect(published[1].upserts).toEqual([
+				{ id: 'out-1', source: 'stdout', text: 'ABC', timestamp: 1 },
+			]);
+
+			// Idle transition flushes pending streaming tail immediately without waiting 150ms
+			act(() =>
+				updateAiTab('stream', 'tab', (tab) => ({
+					...tab,
+					logs: [{ id: 'out-1', source: 'stdout', text: 'ABCD', timestamp: 1 }],
+				}))
+			);
+			expect(published).toHaveLength(2);
+			act(() =>
+				updateAiTab('stream', 'tab', (tab) => ({
+					...tab,
+					state: 'idle',
+					logs: [{ id: 'out-1', source: 'stdout', text: 'ABCDE', timestamp: 1 }],
+				}))
+			);
+			expect(published).toHaveLength(3);
+			expect(published[2].upserts[0].text).toBe('ABCDE');
+			expect(published[2].runtime?.state).toBe('idle');
+			unmount();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('skips live publishTranscript when main reports 0 subscribers while still answering onTranscriptRequest snapshots', async () => {
+		let notifySubscribers: ((active: boolean) => void) | null = null;
+		window.maestro.sessions.hasTranscriptSubscribers = vi.fn().mockResolvedValue(false);
+		window.maestro.sessions.onTranscriptSubscribersChanged = vi.fn((cb) => {
+			notifySubscribers = cb;
+			return () => {
+				notifySubscribers = null;
+			};
+		});
+
+		const session = createMockSession({
+			id: 'solo',
+			aiTabs: [createMockAITab({ id: 'tab', state: 'busy', logs: [] })],
+		});
+		useSessionStore.setState({ sessions: [session] });
+		const { unmount } = renderHook(() => useSessionTranscriptSync(ready));
+		// Let initial hasTranscriptSubscribers() resolve false
+		await act(async () => {
+			await Promise.resolve();
+			await Promise.resolve();
+		});
+		published = [];
+
+		act(() =>
+			updateAiTab('solo', 'tab', (tab) => ({
+				...tab,
+				logs: [{ id: 'out-1', source: 'stdout', text: 'local only', timestamp: 1 }],
+			}))
+		);
+		expect(published).toHaveLength(0);
+
+		// On-demand snapshot requests still succeed even with 0 live subscribers
+		await act(async () => {
+			request({ sessionId: 'solo', tabId: 'tab', requestId: 'snap-1' });
+		});
+		expect(published).toHaveLength(1);
+		expect(published[0].snapshot).toBe(true);
+		expect(published[0].upserts[0].text).toBe('local only');
+
+		// Once a subscriber connects, live publishing resumes immediately
+		published = [];
+		act(() => notifySubscribers?.(true));
+		act(() =>
+			updateAiTab('solo', 'tab', (tab) => ({
+				...tab,
+				logs: [{ id: 'out-1', source: 'stdout', text: 'now shared', timestamp: 1 }],
+			}))
+		);
+		expect(published).toHaveLength(1);
+		expect(published[0].upserts[0].text).toBe('now shared');
+		unmount();
+	});
+
+	it('flushes pending coalesced transcript updates on unmount before marking disposed', () => {
+		vi.useFakeTimers();
+		try {
+			const session = createMockSession({
+				id: 'unmount-flush',
+				aiTabs: [createMockAITab({ id: 'tab', state: 'busy', logs: [] })],
+			});
+			useSessionStore.setState({ sessions: [session] });
+			const { unmount } = renderHook(() => useSessionTranscriptSync(ready));
+			published = [];
+
+			// Leading chunk ships immediately
+			act(() =>
+				updateAiTab('unmount-flush', 'tab', (tab) => ({
+					...tab,
+					logs: [{ id: 'out-1', source: 'stdout', text: 'first', timestamp: 1 }],
+				}))
+			);
+			expect(published).toHaveLength(1);
+
+			// Trailing update is held in pendingPublishes within the 150ms coalesce window
+			act(() =>
+				updateAiTab('unmount-flush', 'tab', (tab) => ({
+					...tab,
+					logs: [{ id: 'out-1', source: 'stdout', text: 'first+tail', timestamp: 1 }],
+				}))
+			);
+			expect(published).toHaveLength(1);
+
+			// Unmount must flush the pending trailing update immediately before disposing
+			unmount();
+			expect(published).toHaveLength(2);
+			expect(published[1].upserts[0].text).toBe('first+tail');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('answers batched bootstrap transcript requests in one response IPC call and unsubscribes on unmount', async () => {
+		let batchHandler:
+			| ((request: { sessionIds: string[]; requestId: string; metadataOnly?: boolean }) => void)
+			| undefined;
+		const unsubscribeBatch = vi.fn();
+		const sendBatchResponse = vi.fn().mockResolvedValue(true);
+		const prevAgentSessions = window.maestro.agentSessions;
+		window.maestro.agentSessions = {
+			...window.maestro.agentSessions,
+			onTranscriptBatchRequest: (handler) => {
+				batchHandler = handler;
+				return unsubscribeBatch;
+			},
+			sendTranscriptBatchResponse: sendBatchResponse,
+		};
+		try {
+			const s1 = createMockSession({
+				id: 'batch-s1',
+				state: 'busy',
+				aiTabs: [createMockAITab({ id: 'tab-1', state: 'busy' })],
+			});
+			const s2 = createMockSession({
+				id: 'batch-s2',
+				state: 'waiting_input',
+				aiTabs: [createMockAITab({ id: 'tab-2', state: 'idle' })],
+			});
+			useSessionStore.setState({ sessions: [s1, s2] });
+			const { unmount } = renderHook(() => useSessionTranscriptSync(ready));
+			expect(batchHandler).toBeDefined();
+
+			await act(async () => {
+				batchHandler?.({
+					sessionIds: ['batch-s1', 'batch-s2'],
+					requestId: 'batch-req-1',
+					metadataOnly: true,
+				});
+			});
+
+			expect(sendBatchResponse).toHaveBeenCalledTimes(1);
+			const [requestId, patches] = sendBatchResponse.mock.calls[0] as [
+				string,
+				SessionTranscriptPatch<LogEntry>[],
+			];
+			expect(requestId).toBe('batch-req-1');
+			expect(patches).toHaveLength(2);
+			expect(
+				patches.map((p) => ({ id: p.sessionId, snapshot: p.snapshot, state: p.runtime?.state }))
+			).toEqual([
+				{ id: 'batch-s1', snapshot: true, state: 'busy' },
+				{ id: 'batch-s2', snapshot: true, state: 'waiting_input' },
+			]);
+			expect(patches[0].tabInventory).toEqual([expect.objectContaining({ id: 'tab-1' })]);
+			expect(patches[1].tabInventory).toEqual([expect.objectContaining({ id: 'tab-2' })]);
+
+			unmount();
+			expect(unsubscribeBatch).toHaveBeenCalledTimes(1);
+		} finally {
+			window.maestro.agentSessions = prevAgentSessions;
+		}
+	});
+});
+
+// #2291: a host announces a steered message (`steerQueuedItem()`). It joins the running turn, so a
+// window watching that turn draws the bubble without restarting the turn's clock or counters.
+describe('a steered message from another window', () => {
+	it('draws the bubble into the running turn and takes its stamp in place', async () => {
+		const answer: LogEntry = { id: 'answer', timestamp: 100, source: 'stdout', text: 'working' };
+		useSessionStore.setState({
+			sessions: [
+				createMockSession({
+					id: 'session',
+					state: 'busy',
+					busySource: 'ai',
+					thinkingStartTime: 100,
+					currentCycleTokens: 42,
+					activeTabId: 'tab',
+					aiTabs: [
+						createMockAITab({ id: 'tab', state: 'busy', thinkingStartTime: 100, logs: [answer] }),
+					],
+				}),
+			],
+		});
+		renderHook(() => useAgentUserInputListener());
+		const steered: LogEntry = {
+			id: 'steer-bubble',
+			timestamp: 500,
+			source: 'user',
+			text: 'go left instead',
+			steered: true,
+			steerState: 'pending',
+		};
+		const send = (entry: LogEntry) =>
+			act(() =>
+				user({
+					originId: 'host-origin',
+					sessionId: 'session',
+					tabId: 'tab',
+					inputMode: 'ai',
+					entry,
+				})
+			);
+
+		send(steered);
+		send({ ...steered, steerState: 'absorbed' });
+
+		const session = useSessionStore.getState().sessions[0];
+		expect(session.aiTabs[0].logs).toEqual([answer, { ...steered, steerState: 'absorbed' }]);
+		expect(session.aiTabs[0].thinkingStartTime).toBe(100);
+		expect(session.thinkingStartTime).toBe(100);
+		expect(session.currentCycleTokens).toBe(42);
 	});
 });

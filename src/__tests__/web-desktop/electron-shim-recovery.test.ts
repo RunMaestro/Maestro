@@ -485,6 +485,7 @@ describe('bounded bridge requests and failed application recovery', () => {
 	it('replaces a stale opening handshake immediately on wake', async () => {
 		await import('../../web-desktop/electron-shim');
 		const first = Socket.instances[0];
+		await vi.advanceTimersByTimeAsync(2000);
 		window.dispatchEvent(new Event('pageshow'));
 		expect(first.readyState).toBe(3);
 		await vi.advanceTimersByTimeAsync(1000);
@@ -525,6 +526,56 @@ describe('bounded bridge requests and failed application recovery', () => {
 				result: [],
 			});
 			await expect(read).resolves.toEqual([]);
+		} finally {
+			window.removeEventListener('maestro:webBridgeReconcile', reconcile);
+			random.mockRestore();
+		}
+	});
+	it('still aborts a hung recovery at 30s despite unrelated background reads and chunk traffic', async () => {
+		const { ipcRenderer } = await import('../../web-desktop/electron-shim');
+		const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+		const first = Socket.instances[0];
+		first.open();
+		let attempts = 0;
+		const reconcile = (event: Event) => {
+			const detail = (event as CustomEvent).detail;
+			if (!detail?.authoritative) return;
+			attempts++;
+			detail.waitUntil(attempts === 1 ? new Promise<void>(() => {}) : Promise.resolve());
+		};
+		window.addEventListener('maestro:webBridgeReconcile', reconcile);
+		try {
+			first.close();
+			await vi.advanceTimersByTimeAsync(1000);
+			const second = Socket.instances[1];
+			second.open();
+			expect(attempts).toBe(1);
+			// Issue an unrelated background poll during recovery and stream chunked broadcasts.
+			const bgRead = ipcRenderer.invoke('git:status', '/repo');
+			const bgRejected = expect(bgRead).rejects.toMatchObject({ code: 'BRIDGE_RECOVERY_PENDING' });
+			for (let elapsed = 0; elapsed < 31_000; elapsed += 2500) {
+				const event = JSON.stringify({
+					type: 'bridge.event',
+					channel: 'sessions:transcriptSync',
+					args: [{}],
+					seq: elapsed + 1,
+				});
+				second.frame({
+					type: 'bridge.chunk',
+					data: event,
+					offset: 0,
+					total: event.length,
+					final: true,
+				});
+				second.frame({ type: 'pong' });
+				await vi.advanceTimersByTimeAsync(2500);
+			}
+			await bgRejected;
+			expect(attempts).toBe(2);
+			await vi.advanceTimersByTimeAsync(0);
+			expect((window as unknown as Record<string, unknown>).__MAESTRO_BRIDGE_STATE__).toBe(
+				'connected'
+			);
 		} finally {
 			window.removeEventListener('maestro:webBridgeReconcile', reconcile);
 			random.mockRestore();

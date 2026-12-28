@@ -20,9 +20,6 @@ vi.mock('electron', () => ({
 	app: { getPath: () => path.resolve('/fixture/private-data') },
 	utilityProcess: { fork },
 }));
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
 vi.mock('../../../main/plugins/plugin-manager-singleton', () => ({
 	getActivePluginManager: () => active.manager,
 	isPluginsFeatureEnabled: () => true,
@@ -51,8 +48,11 @@ import type {
 } from '../../../main/web-server/handlers/messageHandlers/types';
 import { RELAY_PUBLISHER_KEY } from '../../../shared/plugins/relay-identity';
 
-const source = fs.readFileSync(path.join(__dirname, '../../../main/index.ts'), 'utf8');
-const sf = ts.createSourceFile('index.ts', source, ts.ScriptTarget.Latest, true);
+const source = fs.readFileSync(
+	path.join(__dirname, '../../../main/plugins/bootstrap-plugins.ts'),
+	'utf8'
+);
+const sf = ts.createSourceFile('bootstrap-plugins.ts', source, ts.ScriptTarget.Latest, true);
 const owner = 'fixture-relay-agent';
 const proofBase = path.resolve('/fixture/private-data');
 

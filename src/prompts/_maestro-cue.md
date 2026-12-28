@@ -16,19 +16,26 @@ Each subscription has a unique `name`, an `event` type, an `enabled` flag, a `pr
 
 ### Event Types
 
-| Event                 | Fires when…                                                            | Key config fields                                                                                              |
-| --------------------- | ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `app.startup`         | Maestro launches                                                       | -                                                                                                              |
-| `time.heartbeat`      | Every N minutes                                                        | `interval_minutes`                                                                                             |
-| `time.scheduled`      | At specific clock times (cron-like)                                    | `schedule_times`, `schedule_days`                                                                              |
-| `time.once`           | At a specific wall-clock moment, exactly once (self-destructs after)   | `fire_at`, optional `grace_minutes`, `self_destruct_on_failure`                                                |
-| `file.changed`        | Files matching a glob are added/changed/removed                        | `watch` (glob)                                                                                                 |
-| `agent.completed`     | An upstream agent finishes a run                                       | `source_session` (name or names)                                                                               |
-| `github.pull_request` | A PR matches a filter (polled, optionally also by webhook)             | `repo`, `gh_state`, `label`, `poll_minutes`, `filter`, `retrigger_on_comments`, `max_notifications`, `webhook` |
-| `github.issue`        | An issue matches a filter (polled, optionally also by webhook)         | `repo`, `gh_state`, `label`, `poll_minutes`, `filter`, `retrigger_on_comments`, `max_notifications`, `webhook` |
-| `github.label`        | A label is added to a PR or issue (polled, optionally also by webhook) | `repo`, `gh_label_target` (`pr`/`issue`/`both`), `gh_labels`, `poll_minutes`, `filter`, `webhook`              |
-| `task.pending`        | Pending `- [ ]` tasks detected in watched files                        | `watch`                                                                                                        |
-| `cli.trigger`         | Manually fired via `maestro-cli cue trigger`                           | -                                                                                                              |
+| Event                 | Fires when…                                                                                   | Key config fields                                                                                              |
+| --------------------- | --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `app.startup`         | Maestro launches                                                                              | -                                                                                                              |
+| `time.heartbeat`      | Every N minutes                                                                               | `interval_minutes`                                                                                             |
+| `time.scheduled`      | At specific clock times (cron-like)                                                           | `schedule_times`, `schedule_days`                                                                              |
+| `time.once`           | At a specific wall-clock moment, exactly once (self-destructs after)                          | `fire_at`, optional `grace_minutes`, `self_destruct_on_failure`                                                |
+| `file.changed`        | Files matching a glob are added/changed/removed                                               | `watch` (glob)                                                                                                 |
+| `agent.completed`     | An upstream agent finishes a run                                                              | `source_session` (name or names)                                                                               |
+| `autorun.completed`   | An agent's Auto Run (playbook) ends, once per run                                             | `source_session` (name or names) and/or `source_session_ids`                                                   |
+| `github.pull_request` | A PR matches a filter (polled, optionally also by webhook)                                    | `repo`, `gh_state`, `label`, `poll_minutes`, `filter`, `retrigger_on_comments`, `max_notifications`, `webhook` |
+| `github.issue`        | An issue matches a filter (polled, optionally also by webhook)                                | `repo`, `gh_state`, `label`, `poll_minutes`, `filter`, `retrigger_on_comments`, `max_notifications`, `webhook` |
+| `github.label`        | A label is added to a PR or issue (polled, optionally also by webhook)                        | `repo`, `gh_label_target` (`pr`/`issue`/`both`), `gh_labels`, `poll_minutes`, `filter`, `webhook`              |
+| `task.pending`        | Pending `- [ ]` tasks detected in watched files                                               | `watch`                                                                                                        |
+| `cli.trigger`         | Manually fired via `maestro-cli cue trigger`                                                  | -                                                                                                              |
+| `webhook.received`    | Inbound authenticated HTTP delivery on the local webhook listener                             | `webhook` (`path`, `secret_env` or `secret`, optional `signature_header`)                                      |
+| `plugin.event`        | Durable event emitted by an installed Maestro plugin                                          | `plugin_event`                                                                                                 |
+| `presence.return`     | The user comes back to the machine (unlock, or first input after going idle) after an absence | `away_minutes` (minimum absence, default 10), `settle_minutes` (0 = fire immediately)                          |
+| `presence.leave`      | The user has been away from the machine for `away_minutes` (locked, idle, or switched out)    | `away_minutes` (default 10)                                                                                    |
+| `system.wake`         | The computer running Maestro wakes from sleep                                                 | `min_sleep_minutes` (shortest sleep that fires, default 1)                                                     |
+| `agent.idle`          | The owning agent has no turn, Auto Run, queued message or Cue run for `idle_minutes`          | `idle_minutes` (default 1)                                                                                     |
 
 ### Scheduled Tasks (one-shot and repeating)
 
@@ -222,7 +229,7 @@ A **Command node** is a subscription that runs a shell command or invokes `maest
 
 ```yaml
 - name: <unique-within-file>
-  event: <any of the 10 event types - see Event Types table>
+  event: <any of the 13 event types - see Event Types table>
   enabled: true
   action: command # required to become a Command node
   command: # required when action: command
@@ -284,7 +291,7 @@ Cue substitutes event variables before delivery. Existing Maestro custom and pro
 - `mode: shell` honors the owning session's SSH remote config - runs on the remote host via `bash -c <substituted-command>` with the remote `projectRoot` as cwd.
 - `mode: cli` is intentionally **local-only**. `maestro-cli send` targets the local Maestro daemon, so SSH-wrapping it would point at the wrong daemon.
 
-**Trigger compatibility:** **All 10 event types can fire a Command node directly** (`app.startup`, `time.heartbeat`, `time.scheduled`, `file.changed`, `agent.completed`, `github.pull_request`, `github.issue`, `github.label`, `task.pending`, `cli.trigger`). Event-specific required fields (`interval_minutes`, `schedule_times`, `watch`, `repo`, `source_session`, etc.) apply normally regardless of `action`. The only `action: command`-specific restriction is the `fan_out` rejection above.
+**Trigger compatibility:** **Every event type can fire a Command node directly** (`app.startup`, `time.heartbeat`, `time.scheduled`, `time.once`, `file.changed`, `agent.completed`, `autorun.completed`, `github.pull_request`, `github.issue`, `github.label`, `task.pending`, `cli.trigger`, `presence.return`, `presence.leave`, `webhook.received`, `plugin.event`). Event-specific required fields (`interval_minutes`, `schedule_times`, `watch`, `repo`, `source_session`, etc.) apply normally regardless of `action`. The only `action: command`-specific restriction is the `fan_out` rejection above. Note that `action: command` (`mode: shell`) defaults to `shell_arg_mode: env-only` (reading `CUE_*` environment variables rather than raw template interpolation) and requires a Tier 2 policy waiver on external triggers (`github.*`, `webhook.received`).
 
 **Output exposure & chaining (READ THIS):** Command runs route through the **same** completion path as agent runs and emit `agent.completed`. Downstream subscriptions chain off Command nodes the exact same way they chain off prompt subs - there is **no** separate `{{CUE_COMMAND_OUTPUT}}` variable, no separate event type:
 
@@ -348,6 +355,20 @@ subscriptions:
       Give me a 5-bullet briefing: what shipped, what's open, who's blocked.
 ```
 
+#### Concurrency: keeping commands on time (`settings.max_concurrent_commands`)
+
+Each agent runs at most `settings.max_concurrent` Cue runs at once (default 1); extra events wait in a queue of `settings.queue_size`. By default a command run and an agent prompt run share those slots, so a scheduled shell job can start late behind a long prompt.
+
+Set `settings.max_concurrent_commands` (integer 1-10, optional; `0` means unset) to give `action: command` runs their own lane. Commands are then counted only against that value, prompts only against `max_concurrent`, and neither lane blocks the other. Leave it unset when commands and prompts must not run together.
+
+```yaml
+settings:
+  max_concurrent: 1 # one agent prompt at a time
+  max_concurrent_commands: 6 # up to 6 commands, never delayed by a prompt
+```
+
+A subscription never overlaps itself in either lane.
+
 ### Template Variables Available in Cue Prompts
 
 **Always available:**
@@ -362,6 +383,9 @@ subscriptions:
 **`agent.completed`:**
 `{{CUE_SOURCE_SESSION}}`, `{{CUE_SOURCE_OUTPUT}}`, `{{CUE_SOURCE_STATUS}}` (`completed` | `failed` | `timeout`), `{{CUE_SOURCE_EXIT_CODE}}`, `{{CUE_SOURCE_DURATION}}`, `{{CUE_SOURCE_TRIGGERED_BY}}`
 
+**`autorun.completed`:**
+`{{CUE_SOURCE_SESSION}}` (name of the agent that ran the Auto Run), `{{CUE_SOURCE_AGENT_ID}}` (its id, the thing to hand `maestro-cli dispatch`), `{{CUE_AUTORUN_STATUS}}` (`completed` | `stopped` | `failed`), `{{CUE_AUTORUN_COMPLETED_TASKS}}` (tasks this run completed; for a goal run, its reported progress from 0 to 100), `{{CUE_AUTORUN_TOTAL_TASKS}}` (tasks in the documents, counting those already checked before the run; always 100 for a goal run), `{{CUE_AUTORUN_DOCS}}` (comma-separated document names, empty for a goal run), `{{CUE_SOURCE_DURATION}}` (ms). A Command action reads each one from the environment variable of the same name: `$CUE_SOURCE_SESSION`, `$CUE_SOURCE_AGENT_ID`, `$CUE_SOURCE_DURATION`, `$CUE_AUTORUN_STATUS`, `$CUE_AUTORUN_DOCS`, `$CUE_AUTORUN_COMPLETED_TASKS`, `$CUE_AUTORUN_TOTAL_TASKS`. An empty one is left unset (`$CUE_AUTORUN_DOCS` for a goal run), so write `${CUE_AUTORUN_DOCS:-}` in a script that runs under `set -u`. There is no `{{CUE_SOURCE_OUTPUT}}`: the event carries what the run did, not what its tasks printed.
+
 **`github.*`:**
 `{{CUE_GH_TYPE}}`, `{{CUE_GH_NUMBER}}`, `{{CUE_GH_TITLE}}`, `{{CUE_GH_AUTHOR}}`, `{{CUE_GH_URL}}`, `{{CUE_GH_BODY}}`, `{{CUE_GH_LABELS}}`, `{{CUE_GH_STATE}}`, `{{CUE_GH_REPO}}`, `{{CUE_GH_BRANCH}}`, `{{CUE_GH_BASE_BRANCH}}`, `{{CUE_GH_ASSIGNEES}}`, `{{CUE_GH_MERGED_AT}}`, `{{CUE_GH_LABEL}}` / `{{CUE_GH_LABEL_ACTOR}}` / `{{CUE_GH_LABELED_AT}}` (github.label: the label that landed, who applied it, when), `{{CUE_NEW_COMMENTS}}` (comments posted since the last fire - only populated when `retrigger_on_comments: true`), `{{CUE_GH_IS_RETRIGGER}}` (`"true"` / `"false"`), `{{CUE_GH_RETRIGGER_COUNT}}` (re-fire counter, `0` on initial discovery)
 
@@ -369,6 +393,14 @@ subscriptions:
 `{{CUE_CLI_PROMPT}}`, `{{CUE_SOURCE_AGENT_ID}}`
 
 **`time.once`:** `{{CUE_FIRE_AT}}` (the originally-scheduled fire timestamp, ISO-8601 with timezone - handy for "you asked me to remind you at {{CUE_FIRE_AT}}" phrasing in notify messages or prompts)
+
+**`presence.return` / `presence.leave`:** `{{CUE_PRESENCE_REASON}}` (`unlock`, `input`, `session-active` on a return; `lock`, `idle`, `suspend`, `session-inactive` on a leave), `{{CUE_AWAY_SINCE}}` (ISO timestamp of the user's last input before the absence; on a return that a settle window carried forward, the start of the original absence), `{{CUE_AWAY_MINUTES}}` (whole minutes away)
+
+Presence is measured on the machine running Maestro, never on an SSH remote. Reach for it when the user says "when I get back", "when I sit down", "when I step away", or "when I leave my desk" - not for a fixed clock time, which is `time.scheduled`. A `presence.leave` is cancelled by a sleep that covers the `away_minutes` mark; a short sleep before the mark does not cancel it. With `settle_minutes`, a return waits that long and is dropped if the user locks or goes idle again first, so a quick glance at the screen does not fire it.
+
+**`system.wake`:** `{{CUE_SLEEP_MINUTES}}`, `{{CUE_SLEPT_AT}}` (ISO timestamp). It is about the machine; use `presence.return` when the user means "when I get back". Missed timers are already replayed on wake without it.
+
+**`agent.idle`:** `{{CUE_IDLE_MINUTES}}`, `{{CUE_IDLE_SINCE}}` (ISO timestamp). Fires once each time the agent goes from working to idle. Work it starts, and the chain after it, does not re-arm it, so it gives one step per piece of outside work and is not a way to loop. For a loop, use `time.heartbeat` or an Auto Run.
 
 ### CLI
 
@@ -381,9 +413,32 @@ subscriptions:
     [-p, --prompt "custom prompt"] \
     [--source-agent-id {{AGENT_ID}}] \
     [--json]
+
+# Suspend or resume whole pipelines: by name, every pipeline an agent owns,
+# or every pipeline owned by an agent in a Left Bar group (names or ids)
+{{MAESTRO_CLI_PATH}} cue pipelines [--agent <agent>] [--group <group>] [--json]
+{{MAESTRO_CLI_PATH}} cue suspend [<pipeline>...] [--agent <agent>] [--group <group>] [--dry-run] [--json]
+{{MAESTRO_CLI_PATH}} cue resume  [<pipeline>...] [--agent <agent>] [--group <group>] [--dry-run] [--json]
+
+# Inspect and validate .maestro/cue.yaml (schema + boundary policies; exits 6 if policy-blocked)
+{{MAESTRO_CLI_PATH}} cue config show [--agent {{AGENT_ID}}] [--json]
+{{MAESTRO_CLI_PATH}} cue config validate [--agent {{AGENT_ID}}] [--json]
+
+# Manage global settings, desktop engine toggle, active runs, backups, and pipeline renames
+{{MAESTRO_CLI_PATH}} cue settings get|set [--max-concurrent <n>] [--json]
+{{MAESTRO_CLI_PATH}} cue engine enable|disable [--json]
+{{MAESTRO_CLI_PATH}} cue run list|stop <run-id>|stop-all [--json]
+{{MAESTRO_CLI_PATH}} cue backup create|list|inspect <id>|diff <id>|restore <id> [--file <rel>|--all]|delete <id> [--json]
+{{MAESTRO_CLI_PATH}} cue pipeline rename <old-name> <new-name> [--json]
+
+# Inspect and manage 4-tier Cue boundary policies, waivers, escalations, and SusFactor quarantine
+{{MAESTRO_CLI_PATH}} cue policy list|preset|waivers|waive|revoke|escalations|resolve|audit [--json]
+{{MAESTRO_CLI_PATH}} cue susfactor list|allow|dismiss [--json]
 ```
 
 Pass `--source-agent-id {{AGENT_ID}}` so a subscription with `cli_output` can route its result back to you as a reply.
+
+"Pause the X pipelines", "stop everything in the SANS group", "turn the Bench Lab automation back on" are `cue suspend` / `cue resume`. Suspend switches `enabled: false` onto every subscription of each selected pipeline, in every cue.yaml it spans, without deleting anything; resume switches them all back on, including one that was off before the suspend. An agent owns a pipeline when it declares the most of its subscriptions, the same grouping the Pipeline List's By agent view shows. Run `cue pipelines` first when the user's wording could name several pipelines, and `--dry-run` to show what would change. For one subscription inside a pipeline, use `cue disable <name>` instead.
 
 `cue list --json` reports each subscription's `health`: `failing` once it failed `settings.failure_alert_threshold` runs in a row (default 3) on that agent, `ok` again after a run succeeds. A `failureStreak` object (count, first and last failure time, last error) appears from the first failure. Check it before you say a pipeline works.
 
@@ -510,6 +565,27 @@ subscriptions:
     Status: {{CUE_SOURCE_STATUS}}. Review for correctness and style;
     respond with a short approval or a numbered list of required changes.
 ```
+
+**"After the worker's playbook finishes, have a reviewer check it" → `autorun.completed`**
+
+`agent.completed` never sees an Auto Run: its tasks run as batch processes, and it would fire once per task if it did. `autorun.completed` fires exactly once when the whole run ends, and it fires however the run ended, so read `{{CUE_AUTORUN_STATUS}}` (or add `filter: { status: completed }` to skip stopped and failed runs). The source is required: `source_session` (the name of the agent whose Auto Run to wait for), `source_session_ids` (its id), or both, so a rename does not break it. Either one alone is valid. List several agents and any one of them fires it: unlike `agent.completed`, a list here is never a fan-in wait.
+
+```yaml
+- name: review-after-run
+  event: autorun.completed
+  enabled: true
+  source_session: Worker
+  source_session_ids: [<worker-agent-id>]
+  agent_id: <reviewer-agent-id>
+  prompt: |
+    {{CUE_SOURCE_SESSION}} finished an Auto Run ({{CUE_AUTORUN_STATUS}}, {{CUE_AUTORUN_COMPLETED_TASKS}}/{{CUE_AUTORUN_TOTAL_TASKS}} tasks, docs: {{CUE_AUTORUN_DOCS}}).
+
+    Review the changes it made. If you find issues, send them back with:
+    maestro-cli dispatch {{CUE_SOURCE_AGENT_ID}} "<the issues>"
+    Stop after 2 review rounds.
+```
+
+The reviewer's `dispatch` is an ordinary turn on the worker, not an Auto Run, so it does not fire this subscription again. `status` meanings: `completed` = ran to its natural end (tasks can still be unchecked, and the two counts do not say whether they are: the total includes tasks checked before the run, so have the reviewer read the documents); `stopped` = ended early on purpose (Stop, Kill, or the agent's own halt marker); `failed` = ended on an agent error (stopped while paused on one, or ran out with one unresolved). An Auto Run that a Cue `action: autorun` started continues that chain, so `max_chain_depth` stops a pipeline whose `autorun.completed` trigger starts the next run. Do not rely on that limit across a restart: the link is held in memory while the run is going, so a run that ends after Maestro restarted, or after Cue was switched off, starts a new chain. A run on a hosted (Federation) agent always starts a new chain, and reports only `completed` or `stopped` (a failed or halted run there reads as `completed`).
 
 **"When all of A, B, and C complete, summarize" → `agent.completed` (fan-in)**
 

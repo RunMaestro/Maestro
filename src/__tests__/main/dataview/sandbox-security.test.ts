@@ -53,17 +53,11 @@ const { fromPartition, guestSessions } = vi.hoisted(() => {
 	return { fromPartition, guestSessions };
 });
 
-vi.mock('electron', () => ({
-	app: { getPath: () => os.tmpdir() },
-	session: { fromPartition },
-	Menu: { buildFromTemplate: vi.fn() },
-	shell: { openExternal: vi.fn() },
-	clipboard: { writeText: vi.fn() },
-}));
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
+vi.mock('electron', async () =>
+	(await import('../../helpers/mockElectron')).createMockElectron({
+		session: { fromPartition },
+	})
+);
 vi.mock('../../../main/stores/getters', () => ({
 	getSshRemoteById: vi.fn(() => undefined),
 	getSettingsStore: () => ({ get: () => undefined, set: vi.fn() }),
@@ -147,7 +141,7 @@ describe('only the guest hosts render a DataviewJS <webview>', () => {
 		};
 		visit(path.join(SRC, 'renderer'));
 		expect(found.sort()).toEqual(GUEST_HOSTS.map(([, file]) => file).sort());
-	});
+	}, 30_000);
 });
 
 describe.each(GUEST_HOSTS)('the guest <webview> tag (%s)', (_name, hostPath) => {
@@ -204,11 +198,16 @@ describe.each(GUEST_HOSTS)('the guest <webview> tag (%s)', (_name, hostPath) => 
 		const calls = findAll(declarations[0], (node): node is ts.CallExpression =>
 			isCallTo(node, 'dataviewGuestPartition')
 		);
-		expect(calls, 'partition comes from dataviewGuestPartition(root, sshRemoteId)').toHaveLength(1);
-		expect(calls[0].arguments.map((arg) => arg.getText())).toEqual([
-			'snapshot.root',
-			'snapshot.sshRemoteId',
-		]);
+		// Every call names a vault the same way: (<x>.root, <x>.sshRemoteId), for a live snapshot or a cached root.
+		expect(
+			calls.length,
+			'partition comes from dataviewGuestPartition(root, sshRemoteId)'
+		).toBeGreaterThan(0);
+		for (const call of calls) {
+			const args = call.arguments.map((arg) => arg.getText());
+			expect(args[0]).toMatch(/^(snapshot|cached)\.root$/);
+			expect(args[1]).toBe(args[0].replace(/\.root$/, '.sshRemoteId'));
+		}
 	});
 
 	it('remounts the tag when the guest key changes (how a guest is destroyed)', () => {

@@ -23,6 +23,11 @@
  */
 
 import { canonicalJson } from '../../shared/canonicalJson';
+import {
+	readDeletedEntryIds,
+	withDeletedEntryIds,
+	withoutDeletedEntries,
+} from '../../shared/messageDeletion';
 import type { LiveTurn } from '../../shared/maestro-lib/client/live-turn';
 import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
 import { liveTurnKey } from '../../shared/maestro-lib/client/live-turn';
@@ -31,9 +36,12 @@ import type { AgentRecord, AITabRecord } from '../../shared/maestro-lib/store/re
 import type { LogEntryRecord } from '../../shared/maestro-lib/store/transcript';
 import { HAND_OVER_MAX_MS } from '../../shared/maestro-lib/turns/queue';
 import { logsKeptAtTurnEnd, logsShownMidTurn, type AgentError } from '../../shared/types';
+import { getClaudeTokenMode } from '../../shared/claudeTokenMode';
+import { normalizeMessagePins, sameMessagePins, type MessagePin } from '../../shared/messagePins';
+import { tabHasTranscript } from '../../shared/parkedTranscript';
 import type { AITab, LogEntry, QueuedItem, Session, UnifiedTabRef } from '../types';
 import { mirrorLogEntry, mirrorQueuedItem, mirrorTab, mirrorUsageStats } from './peerMirrorView';
-import { isAiTabHidden } from './unifiedTabOrderUtils';
+import { ensureAgentHasVisibleTab, isAiTabHidden } from './unifiedTabOrderUtils';
 import { normalizeTabGroups } from './panelLayout';
 import { closeTab } from './tabHelpers';
 import type { HandOverClock } from './hostedTabLine';
@@ -43,16 +51,62 @@ export interface HostedTranscript {
 	entries: LogEntryRecord[];
 	loaded: boolean;
 	carryover?: LogEntryRecord[];
+	/** Why the last read failed (`failTranscriptRead()`): drawn as a note until a read succeeds. */
+	error?: string;
 }
 
-/** A tab's name or star changed here and sent to its host, which has not reported it yet. */
+/**
+ * The id of the note a tab shows while its host could not give its transcript back. One per tab,
+ * so a second failed read rewords it instead of adding another, and a read that lands removes it.
+ */
+export function hostTranscriptNoteId(tabId: string): string {
+	return `host-transcript-${tabId}`;
+}
+
+/** The words of that note: what failed, then the host's own reason. */
+export function hostTranscriptNoteText(error: string): string {
+	return `Could not load this conversation from its host. ${error}`;
+}
+
+/**
+ * `logs` with the tab's transcript note in step with `slot`: present (last) while the host's read
+ * failed and nothing it read is here, gone otherwise. `prior` back when that draws the same, so
+ * the projection settles. A note already drawn keeps its timestamp.
+ */
+function withHostTranscriptNote(
+	logs: LogEntry[],
+	prior: readonly LogEntry[],
+	tabId: string,
+	slot: HostedTranscript | undefined,
+	now: number
+): LogEntry[] {
+	const id = hostTranscriptNoteId(tabId);
+	const without = logs.some((entry) => entry.id === id)
+		? logs.filter((entry) => entry.id !== id)
+		: logs;
+	if (!slot?.error || slot.loaded) return without;
+	const drawn = prior.find((entry) => entry.id === id);
+	const next = [
+		...without,
+		{
+			id,
+			timestamp: drawn?.timestamp ?? now,
+			source: 'system' as const,
+			text: hostTranscriptNoteText(slot.error),
+		},
+	];
+	return sameEntries(next, prior) ? (prior as LogEntry[]) : next;
+}
+
+/** A tab's name, star or pins changed here and sent to its host, which has not reported them yet. */
 export interface HostTabEdit {
 	name?: string;
 	starred?: boolean;
+	pinnedMessages?: MessagePin[];
 }
 
 /** The host's tab with the edits it has not reported yet laid over it. */
-export function withHostTabEdit<T extends Pick<AITabRecord, 'name' | 'starred'>>(
+export function withHostTabEdit<T extends Pick<AITabRecord, 'name' | 'starred' | 'pinnedMessages'>>(
 	host: T,
 	edit: HostTabEdit | undefined
 ): T {
@@ -61,6 +115,7 @@ export function withHostTabEdit<T extends Pick<AITabRecord, 'name' | 'starred'>>
 		...host,
 		...(edit.name !== undefined ? { name: edit.name } : {}),
 		...(edit.starred !== undefined ? { starred: edit.starred } : {}),
+		...(edit.pinnedMessages !== undefined ? { pinnedMessages: edit.pinnedMessages } : {}),
 	};
 }
 
@@ -77,6 +132,11 @@ export interface HostedProjectionInput {
 	viewing?: boolean;
 	/** Tabs closed here whose close the host has not reported yet: never drawn back. */
 	closing?: ReadonlySet<string>;
+	/**
+	 * Tabs this machine opened on the host that the host has not listed yet (`openingHostTabIds()`):
+	 * kept, never taken for an added agent's blank placeholder, so New Tab stays the visible tab.
+	 */
+	opening?: ReadonlySet<string>;
 	/**
 	 * Name and star edits made here that the host has not reported yet, by tab id
 	 * (`hostTabEditsOf()`): drawn as edited, as a local tab draws its own edit at once.
@@ -244,11 +304,55 @@ function sameEntries(a: readonly LogEntry[], b: readonly LogEntry[]): boolean {
 			entry === b[i] ||
 			(entry.text === b[i].text &&
 				!!entry.delivered === !!b[i].delivered &&
-				sameMetadata(entry.metadata, b[i].metadata))
+				sameMetadata(entry.metadata, b[i].metadata) &&
+				sameShellCard(entry, b[i]))
 	);
 }
 
+/** Whether two entries carry the same command card (`!command`): its status is what moves. */
+function sameShellCard(a: LogEntry, b: LogEntry): boolean {
+	return (
+		a.shellCommand === b.shellCommand ||
+		canonicalJson(a.shellCommand ?? null) === canonicalJson(b.shellCommand ?? null)
+	);
+}
+
+/**
+ * The command card to draw when this record and the host both hold it. The host stores a card when
+ * its command starts and when it ends, so its running copy never carries output this machine already
+ * read (`hostedShellCommand.ts`), and a read from before the end never reopens a finished card.
+ */
+function currentShellCard(local: LogEntry | undefined, host: LogEntry): LogEntry {
+	if (!local?.shellCommand || host.shellCommand?.status !== 'running') return host;
+	const localIsAhead =
+		local.shellCommand.status !== 'running' || local.text.length >= host.text.length;
+	return localIsAhead ? local : host;
+}
+
 const persistedViews = new WeakMap<readonly LogEntryRecord[], LogEntry[]>();
+
+const persistedWithoutDeleted = new WeakMap<
+	readonly LogEntryRecord[],
+	{ key: string; entries: LogEntryRecord[] }
+>();
+
+/**
+ * The host's saved entries without the ones a delete removed: the same array when none is there,
+ * and one copy per array and id list, so `persistedView()`'s cache still holds while a read that
+ * predates the delete is shown.
+ */
+function withoutDeletedPersisted(
+	entries: LogEntryRecord[],
+	deleted: readonly string[]
+): LogEntryRecord[] {
+	if (deleted.length === 0) return entries;
+	const key = deleted.join('\u0000');
+	const cached = persistedWithoutDeleted.get(entries);
+	if (cached?.key === key) return cached.entries;
+	const filtered = withoutDeletedEntries(entries, deleted);
+	persistedWithoutDeleted.set(entries, { key, entries: filtered });
+	return filtered;
+}
 
 function persistedView(entries: readonly LogEntryRecord[]): LogEntry[] {
 	let view = persistedViews.get(entries);
@@ -288,6 +392,10 @@ function byTime(local: readonly LogEntry[], host: readonly LogEntry[]): LogEntry
 
 /** Sources of an agent's answer text. */
 const ANSWER_SOURCES = new Set<LogEntry['source']>(['stdout', 'ai']);
+
+/** Whether an entry is the agent's answer: a command's card is `stdout` too, and is not one. */
+const isAnswer = (entry: LogEntry): boolean =>
+	ANSWER_SOURCES.has(entry.source) && !entry.shellCommand;
 
 /**
  * `entry` with its delivered tick set to `answered`, as one object per entry and value across
@@ -335,7 +443,7 @@ function withAnswerDelivery(entries: LogEntry[], fromHost: ReadonlySet<string>):
 			settle();
 			pendingUser = i;
 			answered = false;
-		} else if (ANSWER_SOURCES.has(entry.source) && !entry.hostLive) {
+		} else if (isAnswer(entry) && !entry.hostLive) {
 			answered = true;
 		}
 	});
@@ -503,7 +611,10 @@ export function mergeHostedLogs(
 					}
 				: entry
 		);
-	const hostEntries = persisted ? persistedView(persisted).map(rewritten) : [];
+	const cards = new Map(kept.filter((entry) => entry.shellCommand).map((e) => [e.id, e]));
+	const hostEntries = (persisted ? persistedView(persisted).map(rewritten) : []).map((entry) =>
+		entry.shellCommand ? currentShellCard(cards.get(entry.id), entry) : entry
+	);
 	const hostIds = new Set(hostEntries.map((entry) => entry.id));
 	const older = persisted ? kept.filter((entry) => !hostIds.has(entry.id)) : kept;
 	const seen = new Set([...older.map((entry) => entry.id), ...hostIds]);
@@ -541,7 +652,10 @@ export function mergeHostedLogs(
 		const tickChanged = next.some((entry, i) => !!entry.delivered !== !!local[i].delivered);
 		// A saved entry the host rewrote in place (a command's progress line settled to its
 		// outcome, M22) keeps its id: its text is what changed.
-		const savedChanged = next.some((entry, i) => !entry.hostLive && entry.text !== local[i].text);
+		const savedChanged = next.some(
+			(entry, i) =>
+				!entry.hostLive && (entry.text !== local[i].text || !sameShellCard(entry, local[i]))
+		);
 		const keptChanged = next.some((entry, i) => !!entry.keptForHost !== !!local[i].keptForHost);
 		if (!liveChanged && !tickChanged && !savedChanged && !keptChanged) return local;
 	}
@@ -677,7 +791,9 @@ function sameQueue(a: readonly QueuedItem[], b: readonly QueuedItem[]): boolean 
 				item.command === other.command &&
 				item.commandArgs === other.commandArgs &&
 				item.tabId === other.tabId &&
+				item.originHost === other.originHost &&
 				item.hostImagesPending === other.hostImagesPending &&
+				item.hostHeldForRetry === other.hostHeldForRetry &&
 				sameImages(item.images, other.images) &&
 				canonicalJson(item.turnSettings ?? null) === canonicalJson(other.turnSettings ?? null)
 			);
@@ -734,9 +850,7 @@ function answerArrived(local: AITab, logs: readonly LogEntry[]): boolean {
 	const watchedRun = local.state === 'busy' || prior.some((entry) => entry.hostLive);
 	if (!watchedRun) return false;
 	const drawn = new Set(prior.map((entry) => entry.id));
-	return logs.some(
-		(entry) => !entry.hostLive && ANSWER_SOURCES.has(entry.source) && !drawn.has(entry.id)
-	);
+	return logs.some((entry) => !entry.hostLive && isAnswer(entry) && !drawn.has(entry.id));
 }
 
 /**
@@ -804,6 +918,15 @@ function projectTab(
 	const name = host.name ?? null;
 	const agentSessionId = host.agentSessionId ?? local.agentSessionId ?? null;
 	const starred = host.starred === true;
+	// A tab opened from here starts with no date (its host makes it): the host's first report has it.
+	const createdAt = local.createdAt || (host.createdAt ?? local.createdAt);
+	// A host that never held pins for the tab (an older one, or none made yet) leaves the ones here.
+	const hostPins =
+		host.pinnedMessages === undefined ? undefined : normalizeMessagePins(host.pinnedMessages);
+	const pinnedMessages =
+		hostPins && !sameMessagePins(hostPins, local.pinnedMessages ?? [])
+			? hostPins
+			: local.pinnedMessages;
 	const state = busy ? 'busy' : 'idle';
 	const agentError =
 		noted && link.lost ? link.lost : hostedTabError(local, busy, logs, link.lost !== undefined);
@@ -815,10 +938,16 @@ function projectTab(
 		hostUsage && !(local.usageStats && canonicalJson(local.usageStats) === canonicalJson(hostUsage))
 			? hostUsage
 			: local.usageStats;
+	// The host draws a chip for it (a consult it revealed): so does this machine. A tab kept hidden
+	// here after its host showed it left the strip empty over a drawn conversation (2026-12-21).
+	const hidden = host.hidden === true;
 	if (
+		(local.hidden === true) === hidden &&
 		local.name === name &&
 		local.agentSessionId === agentSessionId &&
 		local.starred === starred &&
+		local.createdAt === createdAt &&
+		local.pinnedMessages === pinnedMessages &&
 		local.state === state &&
 		local.thinkingStartTime === thinkingStartTime &&
 		local.logs === logs &&
@@ -834,6 +963,8 @@ function projectTab(
 		name,
 		agentSessionId,
 		starred,
+		createdAt,
+		...(pinnedMessages ? { pinnedMessages } : {}),
 		state,
 		thinkingStartTime,
 		logs,
@@ -841,6 +972,7 @@ function projectTab(
 		...(hasUnread !== undefined ? { hasUnread } : {}),
 		...(hostSeenAt !== undefined ? { hostSeenAt } : {}),
 		...(usageStats ? { usageStats } : {}),
+		hidden: hidden || undefined,
 	};
 }
 
@@ -849,12 +981,33 @@ function projectTab(
  * that run from this machine, but the host spawns each AI turn on its own machine: no SSH hop. A
  * check about the turn itself (can it be steered) reads this view, so a hosted agent answers as a
  * local agent on the host would, never as an SSH agent.
+ *
+ * A Claude agent's `claudeInteractive.mode` is what a spawn on THIS machine resolved, and a hosted
+ * agent's turns never spawn here: the record keeps the `api` it was created with, which refused
+ * every Steer of a hosted TUI turn (2026-12-21). The view takes the configured token source
+ * instead, as the host does; a dynamic agent reads as interactive, and the host refuses a steer of
+ * a turn that fell back to API with its own reason.
  */
-export function hostRunView<T extends Pick<Session, 'sshRemoteId' | 'sessionSshRemoteConfig'>>(
-	session: T
-): T {
-	if (!session.sshRemoteId && !session.sessionSshRemoteConfig) return session;
-	return { ...session, sshRemoteId: undefined, sessionSshRemoteConfig: undefined };
+export function hostRunView<
+	T extends Pick<
+		Session,
+		| 'sshRemoteId'
+		| 'sessionSshRemoteConfig'
+		| 'toolType'
+		| 'claudeInteractive'
+		| 'enableMaestroP'
+		| 'maestroPMode'
+	>,
+>(session: T): T {
+	const view: T = { ...session, sshRemoteId: undefined, sessionSshRemoteConfig: undefined };
+	if (session.toolType !== 'claude-code') return view;
+	return {
+		...view,
+		claudeInteractive: {
+			mode: getClaudeTokenMode(session) === 'api' ? 'api' : 'interactive',
+			modeReason: 'auto',
+		},
+	};
 }
 
 /**
@@ -895,6 +1048,39 @@ export function hostQueueHandOver(
 	return now - seen < limitMs ? { tabId: next.tabId, since: says ? since : seen } : undefined;
 }
 
+/**
+ * A hosted agent's closed-but-thinking tabs (`closeTab()` parks a busy tab there), settled. A local
+ * orphan leaves when its process exits; a hosted one has no process here (its turn runs on the
+ * host), so nothing would ever take it out, and the Thinking pill listed it for ever, once per
+ * close. One the host still lists is that same tab, drawn again (a close the host refused): gone.
+ * One the host no longer lists stays only as the target of a message still queued here, idle,
+ * because no turn of it runs here. The same array back when nothing changes.
+ */
+function hostedOrphans(
+	orphans: AITab[] | undefined,
+	hostListed: ReadonlySet<string>,
+	ownQueue: readonly QueuedItem[]
+): AITab[] | undefined {
+	if (!orphans?.length) return orphans;
+	const queuedTabs = new Set(ownQueue.map((item) => item.tabId));
+	const seen = new Set<string>();
+	let changed = false;
+	const kept: AITab[] = [];
+	for (const tab of orphans) {
+		if (hostListed.has(tab.id) || !queuedTabs.has(tab.id) || seen.has(tab.id)) {
+			changed = true;
+			continue;
+		}
+		seen.add(tab.id);
+		if (tab.state === 'busy') {
+			changed = true;
+			kept.push({ ...tab, state: 'idle', thinkingStartTime: undefined });
+		} else kept.push(tab);
+	}
+	if (!changed) return orphans;
+	return kept.length > 0 ? kept : undefined;
+}
+
 /** `session` with the host's tabs, transcripts, busy state, and queue folded in. */
 export function projectHostedSession(incoming: Session, input: HostedProjectionInput): Session {
 	const { agent } = input;
@@ -922,28 +1108,37 @@ export function projectHostedSession(incoming: Session, input: HostedProjectionI
 	// The live tail shows what a local turn shows under the tab's Thinking mode: with it off, no
 	// thinking row (Claude's reply streams as thinking chunks too), so the reply is drawn once.
 	// A turn cut by the lost link ended here: its tail is drawn as a local turn's at its end.
+	// A message's Delete, here or on any client: the entries the host names on its tab record, and
+	// the ones this machine deleted before that record arrived, are drawn by no client (a read is a
+	// tail, so an entry missing from it is no proof of a delete).
 	const logsFor = (
 		tabId: string,
-		local: LogEntry[],
+		ownLogs: LogEntry[],
 		thinking: AITab['showThinking'],
+		deleted: readonly string[],
 		cut = false
 	): LogEntry[] => {
 		const key = liveTurnKey(agent.id, tabId);
 		const slot = input.transcripts?.[key];
 		const live = input.liveTurns?.[key];
+		// The transcript note is this projection's own row, kept last: never merged in time order.
+		const noteId = hostTranscriptNoteId(tabId);
+		const own = ownLogs.some((entry) => entry.id === noteId)
+			? ownLogs.filter((entry) => entry.id !== noteId)
+			: ownLogs;
+		const local = withoutDeletedEntries(own, deleted);
+		const persisted = slot?.loaded ? withoutDeletedPersisted(slot.entries, deleted) : undefined;
+		const noted = (logs: LogEntry[]) =>
+			withHostTranscriptNote(logs, ownLogs, tabId, slot, input.now ?? Date.now());
 		if (cut && live) {
 			// Nothing of it is a live tail any more: its rows are this machine's.
-			return mergeHostedLogs(
-				cutTurnLogs(tabId, local, live, thinking),
-				slot?.loaded ? slot.entries : undefined,
-				undefined
+			return noted(
+				mergeHostedLogs(cutTurnLogs(tabId, local, live, thinking), persisted, undefined)
 			);
 		}
 		const tail = live?.entries ?? slot?.carryover;
-		return mergeHostedLogs(
-			local,
-			slot?.loaded ? slot.entries : undefined,
-			tail ? logsShownMidTurn(tail, thinking) : undefined
+		return noted(
+			mergeHostedLogs(local, persisted, tail ? logsShownMidTurn(tail, thinking) : undefined)
 		);
 	};
 
@@ -952,17 +1147,20 @@ export function projectHostedSession(incoming: Session, input: HostedProjectionI
 	// An added agent starts with one blank local tab; once the host has a tab to show it is only
 	// noise. A tab the host lists (a hidden one too) is the host's, never this placeholder.
 	// A tab opened here while the host was down waits to be made there (`pendingHostTab`): kept.
+	// So is a tab the host just made for New Tab here, before its report lists it (`opening`).
 	const isBlankLocalOnly = (tab: AITab) =>
 		!tab.pendingHostTab &&
+		!input.opening?.has(tab.id) &&
 		!hostListed.has(tab.id) &&
 		!tab.agentSessionId &&
-		(tab.logs?.length ?? 0) === 0 &&
+		!tabHasTranscript(tab) &&
 		!tab.inputValue &&
 		(tab.stagedImages?.length ?? 0) === 0;
+	// Only a host tab this machine will draw replaces it: one closing here is not drawn, so the blank
+	// tab a close of the last tab left stays until the host's own replacement arrives.
+	const hostShowsTab = hostTabs.some((tab) => !input.closing?.has(tab.id));
 	const dropped = new Set(
-		hostTabs.length > 0
-			? session.aiTabs.filter((tab) => isBlankLocalOnly(tab)).map((tab) => tab.id)
-			: []
+		hostShowsTab ? session.aiTabs.filter((tab) => isBlankLocalOnly(tab)).map((tab) => tab.id) : []
 	);
 
 	// When each tab's next turn started its hand-over: on its way from here, or waiting in the host's
@@ -1016,6 +1214,7 @@ export function projectHostedSession(incoming: Session, input: HostedProjectionI
 				local.id,
 				local.logs ?? [],
 				local.showThinking,
+				withDeletedEntryIds(host.deletedEntryIds, readDeletedEntryIds(local.deletedEntryIds)),
 				host.state === 'busy' && input.linkLost !== undefined
 			),
 			input.liveTurns?.[liveTurnKey(agent.id, local.id)],
@@ -1028,12 +1227,13 @@ export function projectHostedSession(incoming: Session, input: HostedProjectionI
 			},
 			nextWaitingSince.get(local.id)
 		);
-		// Its first report is the host's blank tab: the name and pills given here stay, and go to
+		// Its first report is the host's blank tab: the name, star and pills given here stay, and go to
 		// the host with the answer to its creation (`createPendingHostTab()`).
 		const next = local.pendingHostTab
 			? {
 					...projected,
 					name: local.name ?? projected.name,
+					starred: local.starred || projected.starred,
 					saveToHistory: local.saveToHistory,
 					showThinking: local.showThinking,
 				}
@@ -1045,7 +1245,7 @@ export function projectHostedSession(incoming: Session, input: HostedProjectionI
 	for (const host of hostTabs) {
 		if (localIds.has(host.id) || input.closing?.has(host.id)) continue;
 		const tab = mirrorTab(host);
-		tab.logs = logsFor(host.id, [], tab.showThinking);
+		tab.logs = logsFor(host.id, [], tab.showThinking, readDeletedEntryIds(host.deletedEntryIds));
 		if (hostingAt !== undefined) tab.hostSeenAt = hostingAt;
 		if (input.linkLost && tab.state === 'busy') {
 			// First drawn while the link is down: nothing here can follow its turn either.
@@ -1068,18 +1268,31 @@ export function projectHostedSession(incoming: Session, input: HostedProjectionI
 			...added.map((tab): UnifiedTabRef => ({ type: 'ai', id: tab.id })),
 		];
 	}
+	// A tab with a chip: landing on a hidden consult draws its conversation under no chip. Opening
+	// one reveals it first (`revealAiTab()`), so an active hidden tab is always a stale focus.
+	const shown = (id: string | undefined) =>
+		!!id && aiTabs.some((tab) => tab.id === id && !isAiTabHidden(tab));
 	let activeTabId = session.activeTabId;
-	if (dropped.has(activeTabId) || !aiTabs.some((tab) => tab.id === activeTabId)) {
+	if (dropped.has(activeTabId) || !shown(activeTabId)) {
 		activeTabId =
-			(agent.activeTabId && aiTabs.some((tab) => tab.id === agent.activeTabId)
+			(shown(agent.activeTabId)
 				? agent.activeTabId
-				: aiTabs[0]?.id) ?? activeTabId;
+				: aiTabs.find((tab) => !isAiTabHidden(tab))?.id) ?? activeTabId;
 		if (activeTabId !== session.activeTabId) changed = true;
 	}
 
-	const hostQueue = (input.queue ?? []).map(
-		(item): QueuedItem => ({ ...mirrorQueuedItem(item), hostQueued: true })
+	// The host parks a failed turn at the head of its tab's queue until its retry sends it.
+	const awaitingHeld = new Set(
+		(agent.aiTabs ?? []).filter((tab) => tab.retryPending).map((tab) => tab.id)
 	);
+	const hostQueue = (input.queue ?? []).map((item): QueuedItem => {
+		const held = !item.paused && awaitingHeld.delete(item.tabId);
+		return {
+			...mirrorQueuedItem(item),
+			hostQueued: true,
+			...(held ? { hostHeldForRetry: true } : {}),
+		};
+	});
 	const localQueue = session.executionQueue ?? [];
 	const ownQueue = localQueue.filter((item) => !item.hostQueued);
 	const executionQueue = [...ownQueue, ...hostQueue];
@@ -1113,7 +1326,11 @@ export function projectHostedSession(incoming: Session, input: HostedProjectionI
 	const busySource = terminalBusy ? session.busySource : anyBusy ? 'ai' : undefined;
 	if (state !== session.state || busySource !== session.busySource) changed = true;
 
-	if (!changed) return session;
+	const orphanedThinkingTabs = hostedOrphans(session.orphanedThinkingTabs, hostListed, ownQueue);
+	if (orphanedThinkingTabs !== session.orphanedThinkingTabs) changed = true;
+
+	// Never an empty strip, as after a local close: a blank tab here until the host draws one.
+	if (!changed) return ensureAgentHasVisibleTab(session);
 	const projected: Session = {
 		...session,
 		aiTabs,
@@ -1124,9 +1341,12 @@ export function projectHostedSession(incoming: Session, input: HostedProjectionI
 		busySource,
 		agentError,
 		agentErrorTabId,
+		orphanedThinkingTabs,
 	};
 	// A tab left the strip: its pane leaves its tile group, as after a local close.
-	return session !== incoming || dropped.size > 0 ? normalizeTabGroups(projected) : projected;
+	return ensureAgentHasVisibleTab(
+		session !== incoming || dropped.size > 0 ? normalizeTabGroups(projected) : projected
+	);
 }
 
 /**

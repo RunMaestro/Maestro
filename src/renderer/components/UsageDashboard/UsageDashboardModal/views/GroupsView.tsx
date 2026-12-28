@@ -1,6 +1,5 @@
 import type { GroupLike, GroupStatRollup } from '../../../../../shared/statsGroupRollup';
 import { GroupOverviewCards } from '../../GroupOverviewCards';
-import { ChartErrorBoundary } from '../../ChartErrorBoundary';
 import { DashboardSection } from '../components';
 import { DashboardTabPanel } from './DashboardTabPanel';
 import type { AgentsBaseViewProps } from './types';
@@ -21,30 +20,22 @@ export function GroupsView({
 	groups,
 	activeGroupId,
 	onSelectGroup,
-	focusedSection,
-	setSectionRef,
-	handleSectionKeyDown,
 }: GroupsViewProps) {
 	return (
 		<DashboardTabPanel viewMode="groups">
 			<DashboardSection
 				sectionId="group-overview-cards"
-				focusedSection={focusedSection}
-				setSectionRef={setSectionRef}
-				handleSectionKeyDown={handleSectionKeyDown}
-				theme={theme}
+				chartName="Group Overview"
 				style={{ animationDelay: '0ms' }}
 			>
-				<ChartErrorBoundary theme={theme} chartName="Group Overview">
-					<GroupOverviewCards
-						groups={groups}
-						sessions={sessions}
-						data={data}
-						theme={theme}
-						activeGroupId={activeGroupId}
-						onSelectGroup={onSelectGroup}
-					/>
-				</ChartErrorBoundary>
+				<GroupOverviewCards
+					groups={groups}
+					sessions={sessions}
+					data={data}
+					theme={theme}
+					activeGroupId={activeGroupId}
+					onSelectGroup={onSelectGroup}
+				/>
 			</DashboardSection>
 		</DashboardTabPanel>
 	);

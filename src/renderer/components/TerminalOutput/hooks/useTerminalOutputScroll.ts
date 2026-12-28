@@ -1,10 +1,15 @@
 import { useRef, useState, useEffect, useCallback } from 'react';
-import { useThrottledCallback } from '../../../hooks';
+import { useThrottledCallback } from '../../../hooks/utils/useThrottle';
 import { useEventListener } from '../../../hooks/utils/useEventListener';
 import {
 	TRANSCRIPT_SCROLL_TO_BOTTOM_EVENT,
 	type TranscriptScrollToBottomDetail,
 } from '../../../services/transcriptScroll';
+import {
+	alignToTranscriptScrollAnchor,
+	captureTranscriptScrollAnchor,
+	type TranscriptScrollAnchor,
+} from '../utils/transcriptScrollAnchor';
 
 /** How long a programmatic bottom-jump keeps its scroll-event guard armed. */
 const PROGRAMMATIC_SCROLL_GUARD_MS = 100;
@@ -72,6 +77,7 @@ function measureScrollState(
 	container: HTMLElement,
 	isProgrammatic: boolean,
 	programmaticTargetTop: number,
+	parkedSize: { scrollHeight: number; clientHeight: number },
 	userScrolledRecently: boolean
 ): { scrollTop: number; atBottom: boolean; parkedAtProgrammaticTarget: boolean } {
 	const { scrollTop, scrollHeight, clientHeight } = container;
@@ -93,10 +99,19 @@ function measureScrollState(
 		// as ours whenever the user has not touched the scroll recently, armed or
 		// not. `programmaticTargetTop < 0` means we have not written one yet, or
 		// the user's own input superseded it.
+		//
+		// The browser moves the offset too: when a reflow (a font swap, a width
+		// change as the window finishes its layout) leaves the content shorter than
+		// the offset, it clamps, and the event arrives after the content has grown
+		// back. That offset IS below the target, yet nobody scrolled. The size we
+		// parked at tells the two apart: every resize while following re-parks, so a
+		// deliberate scroll finds the size unchanged.
 		parkedAtProgrammaticTarget:
 			programmaticTargetTop >= 0 &&
 			(isProgrammatic || !userScrolledRecently) &&
-			scrollTop >= programmaticTargetTop - PROGRAMMATIC_TARGET_EPSILON_PX,
+			(scrollTop >= programmaticTargetTop - PROGRAMMATIC_TARGET_EPSILON_PX ||
+				(!userScrolledRecently &&
+					(scrollHeight !== parkedSize.scrollHeight || clientHeight !== parkedSize.clientHeight))),
 	};
 }
 
@@ -111,10 +126,19 @@ interface UseTerminalOutputScrollOptions {
 	contentRef?: React.RefObject<HTMLElement | null>;
 	initialScrollTop?: number;
 	initialIsAtBottom?: boolean;
+	/**
+	 * The row a scrolled-up tab was left on. Preferred over `initialScrollTop`
+	 * whenever that row is mounted: an absolute offset does not survive rows
+	 * remounting at their `content-visibility` estimate (see
+	 * transcriptScrollAnchor.ts). The offset stays the fallback.
+	 */
+	initialScrollAnchor?: TranscriptScrollAnchor;
 	sessionId: string;
 	activeTabId: string | undefined;
 	filteredLogsLength: number;
-	onScrollPositionChange?: (scrollTop: number) => void;
+	lastLogId?: string;
+	/** `anchor` is the row at the viewport top, given whenever the view is scrolled up. */
+	onScrollPositionChange?: (scrollTop: number, anchor?: TranscriptScrollAnchor) => void;
 	onAtBottomChange?: (isAtBottom: boolean) => void;
 	/**
 	 * Fired when the user scrolls within `TRANSCRIPT_BACKFILL_TOP_THRESHOLD` of
@@ -131,9 +155,11 @@ export function useTerminalOutputScroll({
 	contentRef,
 	initialScrollTop,
 	initialIsAtBottom,
+	initialScrollAnchor,
 	sessionId,
 	activeTabId,
 	filteredLogsLength,
+	lastLogId,
 	onScrollPositionChange,
 	onAtBottomChange,
 	onNearTop,
@@ -142,6 +168,7 @@ export function useTerminalOutputScroll({
 	const [hasNewMessages, setHasNewMessages] = useState(false);
 	const [newMessageCount, setNewMessageCount] = useState(0);
 	const lastLogCountRef = useRef(0);
+	const lastTailLogIdRef = useRef<string | undefined>(undefined);
 	const prevIsAtBottomRef = useRef(true);
 	const isAtBottomRef = useRef(true);
 	// Records the user's intent separately from React state. The public scroll
@@ -169,13 +196,28 @@ export function useTerminalOutputScroll({
 	// scrolls; comparing against it tells our own scroll events apart from a
 	// real user scroll-up. -1 = no programmatic jump yet.
 	const programmaticTargetTopRef = useRef(-1);
+	// How large the transcript and its viewport were at that moment.
+	const parkedSizeRef = useRef({ scrollHeight: 0, clientHeight: 0 });
 	// When the user last actually touched the scroll: wheel, trackpad, touch, a
 	// scroll key, or a scrollbar drag. This is the only proof a scroll came from
 	// them - this component moves the offset constantly on its own, and each of
 	// those writes fires an indistinguishable `scroll` event.
 	const lastUserInputAtRef = useRef(0);
+	// True while the user holds the pointer down on the container/scrollbar so
+	// scrollbar-thumb drags lasting longer than USER_SCROLL_WINDOW_MS still count
+	// as user scrolling and trigger top-backfill.
+	const isPointerDraggingRef = useRef(false);
 	// ONE shared guard timer so overlapping jumps can't clear each other's guard.
 	const programmaticGuardTimerRef = useRef<number | undefined>(undefined);
+	// Coalesces bursty MutationObserver / ResizeObserver callbacks into at most
+	// one scroll-to-bottom rAF per frame; canceled on cleanup or user scroll-up.
+	const pendingScrollRafRef = useRef<number | null>(null);
+	const cancelPendingScrollRaf = useCallback(() => {
+		if (pendingScrollRafRef.current !== null) {
+			cancelAnimationFrame(pendingScrollRafRef.current);
+			pendingScrollRafRef.current = null;
+		}
+	}, []);
 	const tabReadStateRef = useRef<Map<string, number>>(new Map());
 	const scrollSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const hasRestoredScrollRef = useRef(false);
@@ -193,11 +235,15 @@ export function useTerminalOutputScroll({
 		// the guard is armed; handle everything else - including a user scroll-up
 		// within the guard window - as a real position change so it correctly
 		// pauses auto-scroll. (#1140)
+		const userScrolledRecently =
+			isPointerDraggingRef.current ||
+			Date.now() - lastUserInputAtRef.current < USER_SCROLL_WINDOW_MS;
 		const { scrollTop, atBottom, parkedAtProgrammaticTarget } = measureScrollState(
 			scrollContainerRef.current,
 			isProgrammaticScrollRef.current,
 			programmaticTargetTopRef.current,
-			Date.now() - lastUserInputAtRef.current < USER_SCROLL_WINDOW_MS
+			parkedSizeRef.current,
+			userScrolledRecently
 		);
 		// A restore in flight owns these three refs outright. Every offset it
 		// writes fires a real scroll event, and while it is still short of its
@@ -225,7 +271,10 @@ export function useTerminalOutputScroll({
 				// mount-time bottom jump snaps the user back down. Writing both
 				// halves in the same tick, in both directions, keeps the saved pair
 				// coherent no matter when the component goes away. (Y1)
-				onScrollPositionChange?.(scrollTop);
+				onScrollPositionChange?.(
+					scrollTop,
+					atBottom ? undefined : captureTranscriptScrollAnchor(scrollContainerRef.current)
+				);
 			}
 
 			if (atBottom) {
@@ -241,11 +290,17 @@ export function useTerminalOutputScroll({
 		}
 
 		// Reaching the top pulls the next page of older history in from the
-		// provider transcript (issue #1407). Guarded on the container actually
-		// being scrollable so a short transcript that sits at scrollTop 0 does
-		// not fire a read on every scroll event.
+		// provider transcript (issue #1407) or expands the local render window.
+		// Guarded on actual user scrolling (not mount-time scrollTop=0 or
+		// programmatic restores) and on the container being scrollable.
 		const { scrollHeight, clientHeight } = scrollContainerRef.current;
-		if (scrollTop < TRANSCRIPT_BACKFILL_TOP_THRESHOLD && scrollHeight > clientHeight) {
+		if (
+			userScrolledRecently &&
+			!isProgrammaticScrollRef.current &&
+			!restoreInFlightRef.current &&
+			scrollTop < TRANSCRIPT_BACKFILL_TOP_THRESHOLD &&
+			scrollHeight > clientHeight
+		) {
 			onNearTopRef.current?.();
 		}
 
@@ -266,8 +321,14 @@ export function useTerminalOutputScroll({
 				clearTimeout(scrollSaveTimerRef.current);
 			}
 			scrollSaveTimerRef.current = setTimeout(() => {
-				onScrollPositionChange(scrollTop);
 				scrollSaveTimerRef.current = null;
+				// Measured when the save lands, not per scroll event: finding the top
+				// row walks the mounted rows, which is too much for every frame.
+				const container = scrollContainerRef.current;
+				onScrollPositionChange(
+					scrollTop,
+					!atBottom && container ? captureTranscriptScrollAnchor(container) : undefined
+				);
 			}, 200);
 		}
 	}, [
@@ -287,7 +348,9 @@ export function useTerminalOutputScroll({
 				container,
 				isProgrammaticScrollRef.current,
 				programmaticTargetTopRef.current,
-				Date.now() - lastUserInputAtRef.current < USER_SCROLL_WINDOW_MS
+				parkedSizeRef.current,
+				isPointerDraggingRef.current ||
+					Date.now() - lastUserInputAtRef.current < USER_SCROLL_WINDOW_MS
 			);
 
 			// The throttled handler persists position and updates UI state, but the
@@ -300,11 +363,12 @@ export function useTerminalOutputScroll({
 			} else if (!parkedAtProgrammaticTarget) {
 				userScrolledAwayRef.current = true;
 				isAtBottomRef.current = false;
+				cancelPendingScrollRaf();
 			}
 		}
 
 		throttledHandleScroll();
-	}, [scrollContainerRef, throttledHandleScroll]);
+	}, [scrollContainerRef, throttledHandleScroll, cancelPendingScrollRaf]);
 
 	// Single choke point for programmatic bottom-jumps. Records the clamped
 	// bottom target so handleScrollInner can tell our own scroll events apart
@@ -314,7 +378,9 @@ export function useTerminalOutputScroll({
 		const container = scrollContainerRef.current;
 		if (!container) return;
 		isProgrammaticScrollRef.current = true;
-		programmaticTargetTopRef.current = Math.max(0, container.scrollHeight - container.clientHeight);
+		const { scrollHeight, clientHeight } = container;
+		programmaticTargetTopRef.current = Math.max(0, scrollHeight - clientHeight);
+		parkedSizeRef.current = { scrollHeight, clientHeight };
 		container.scrollTo({ top: container.scrollHeight, behavior: 'auto' });
 		window.clearTimeout(programmaticGuardTimerRef.current);
 		programmaticGuardTimerRef.current = window.setTimeout(() => {
@@ -358,11 +424,17 @@ export function useTerminalOutputScroll({
 		}
 
 		lastLogCountRef.current = currentCount;
+		lastTailLogIdRef.current = lastLogId;
 	}, [activeTabId]);
 
 	useEffect(() => {
 		const currentCount = filteredLogsLength;
-		if (currentCount > lastLogCountRef.current) {
+		const tailChangedOnCappedBuffer =
+			Boolean(lastLogId) &&
+			Boolean(lastTailLogIdRef.current) &&
+			lastLogId !== lastTailLogIdRef.current &&
+			currentCount >= lastLogCountRef.current;
+		if (currentCount > lastLogCountRef.current || tailChangedOnCappedBuffer) {
 			// A newly-appended entry (e.g. a tall tool badge) must not pause a user
 			// who is already following the bottom. Re-measuring the container here
 			// would read the PRE-scroll position - the MutationObserver's rAF jump
@@ -374,14 +446,15 @@ export function useTerminalOutputScroll({
 			if (isAtBottomRef.current && !userScrolledAwayRef.current) {
 				if (activeTabId) tabReadStateRef.current.set(activeTabId, currentCount);
 			} else {
-				const newCount = currentCount - lastLogCountRef.current;
+				const newCount = Math.max(1, currentCount - lastLogCountRef.current);
 				setHasNewMessages(true);
 				setNewMessageCount((prev) => prev + newCount);
 				setIsAtBottom(false);
 			}
 		}
 		lastLogCountRef.current = currentCount;
-	}, [filteredLogsLength, activeTabId]);
+		lastTailLogIdRef.current = lastLogId;
+	}, [filteredLogsLength, lastLogId, activeTabId]);
 
 	useEffect(() => {
 		const container = scrollContainerRef.current;
@@ -389,7 +462,9 @@ export function useTerminalOutputScroll({
 
 		const scrollToBottom = () => {
 			if (!scrollContainerRef.current) return;
-			requestAnimationFrame(() => {
+			if (pendingScrollRafRef.current !== null) return;
+			pendingScrollRafRef.current = requestAnimationFrame(() => {
+				pendingScrollRafRef.current = null;
 				// Re-check isAtBottomRef inside the rAF so a scroll-up that happens
 				// after schedule but before paint cancels the yank (#1140).
 				if (
@@ -417,10 +492,12 @@ export function useTerminalOutputScroll({
 			}
 		});
 
+		// Observe structural child additions/removals only; ResizeObserver below
+		// already tracks content height growth from text updates without paying
+		// MutationObserver callback overhead on every characterData mutation.
 		observer.observe(container, {
 			childList: true,
 			subtree: true,
-			characterData: true,
 		});
 
 		// Content can grow WITHOUT any DOM mutation - an image decoding, a web font
@@ -434,20 +511,27 @@ export function useTerminalOutputScroll({
 		// jumpToBottom choke point, so the #1140 guard bookkeeping stays in one place.
 		const content = contentRef?.current;
 		let resizeObserver: ResizeObserver | undefined;
-		if (content && typeof ResizeObserver !== 'undefined') {
+		if (typeof ResizeObserver !== 'undefined') {
 			resizeObserver = new ResizeObserver(() => {
-				if (isAtBottomRef.current) {
+				if (isAtBottomRef.current && !userScrolledAwayRef.current) {
 					scrollToBottom();
 				}
 			});
-			resizeObserver.observe(content);
+			if (content) {
+				resizeObserver.observe(content);
+			}
+			// Also observe the scroll container itself so shrinking the viewport
+			// (e.g., expanding the mobile composer or Auto Run bar) re-pins the
+			// transcript tail when the user was already following the bottom.
+			resizeObserver.observe(container);
 		}
 
 		return () => {
+			cancelPendingScrollRaf();
 			observer.disconnect();
 			resizeObserver?.disconnect();
 		};
-	}, [autoScrollPaused, scrollContainerRef, contentRef, jumpToBottom]);
+	}, [autoScrollPaused, scrollContainerRef, contentRef, jumpToBottom, cancelPendingScrollRaf]);
 
 	// Declared BEFORE the restore effect on purpose. React runs effects in
 	// declaration order, so on mount and every tab switch this clears the latch
@@ -461,9 +545,25 @@ export function useTerminalOutputScroll({
 		// across a switch would suppress persistence for the incoming tab forever.
 		restoreInFlightRef.current = false;
 		userScrolledAwayRef.current = initialIsAtBottom === false;
+		// A save still pending from the outgoing tab would land on the incoming
+		// one: the persistence callback resolves the ACTIVE tab when it fires.
+		// Dropping it costs at most the last ~200ms of scroll refinement, which
+		// the boundary write in handleScrollInner already bounds (Y1).
+		if (scrollSaveTimerRef.current) {
+			clearTimeout(scrollSaveTimerRef.current);
+			scrollSaveTimerRef.current = null;
+		}
 	}, [sessionId, activeTabId]);
 
+	// Primitive deps: a new object for the same row must not cancel a restore
+	// that is still settling.
+	const anchorLogId = initialScrollAnchor?.logId;
+	const anchorOffset = initialScrollAnchor?.offset;
 	useEffect(() => {
+		const anchor =
+			anchorLogId !== undefined && anchorOffset !== undefined
+				? { logId: anchorLogId, offset: anchorOffset }
+				: undefined;
 		// `>= 0`, not `> 0`: scrolling to the ABSOLUTE TOP of an overflowing
 		// transcript persists `scrollTop: 0` with `isAtBottom: false`, which is a
 		// perfectly ordinary deliberate position. Requiring a positive offset made
@@ -563,9 +663,27 @@ export function useTerminalOutputScroll({
 			// installed and the tab opened wherever the estimate-height content
 			// happened to end - a fixed fraction down a transcript that then grew
 			// several times taller underneath it. (#1535)
+			const holdScrolledUp = () => {
+				userScrolledAwayRef.current = true;
+				isAtBottomRef.current = false;
+				setAutoScrollPaused(true);
+				setIsAtBottom(false);
+			};
+
 			const applyRestore = (): boolean => {
 				const container = scrollContainerRef.current;
 				if (!container) return true;
+				// The row the tab was left on wins whenever it is mounted. It is
+				// re-aligned on every growth like the offset below, but from live
+				// geometry, so the rows above it settling from their estimate to
+				// their real height cannot push it off target.
+				if (anchor) {
+					const alignment = alignToTranscriptScrollAnchor(container, anchor);
+					if (alignment !== 'missing') {
+						holdScrolledUp();
+						return alignment === 'reached';
+					}
+				}
 				const { scrollHeight, clientHeight } = container;
 				const maxScroll = Math.max(0, scrollHeight - clientHeight);
 				const targetScroll = Math.min(initialScrollTop, maxScroll);
@@ -576,10 +694,7 @@ export function useTerminalOutputScroll({
 					// live bottom, and a bottom-follower claiming the view there
 					// re-pins to every growth the restore is trying to walk up
 					// through.
-					userScrolledAwayRef.current = true;
-					isAtBottomRef.current = false;
-					setAutoScrollPaused(true);
-					setIsAtBottom(false);
+					holdScrolledUp();
 				} else {
 					userScrolledAwayRef.current = false;
 				}
@@ -640,7 +755,14 @@ export function useTerminalOutputScroll({
 			});
 		}
 		return () => cancelRestoreSettleRef.current?.();
-	}, [initialScrollTop, initialIsAtBottom, scrollContainerRef, contentRef]);
+	}, [
+		initialScrollTop,
+		initialIsAtBottom,
+		anchorLogId,
+		anchorOffset,
+		scrollContainerRef,
+		contentRef,
+	]);
 
 	useEffect(() => {
 		return () => {
@@ -660,15 +782,17 @@ export function useTerminalOutputScroll({
 			if (scrollSaveTimerRef.current) {
 				clearTimeout(scrollSaveTimerRef.current);
 			}
+			cancelPendingScrollRaf();
 			window.clearTimeout(programmaticGuardTimerRef.current);
 		};
-	}, []);
+	}, [cancelPendingScrollRaf]);
 
 	const pauseForJump = useCallback(() => {
+		cancelPendingScrollRaf();
 		isAtBottomRef.current = false;
 		setAutoScrollPaused(true);
 		setIsAtBottom(false);
-	}, []);
+	}, [cancelPendingScrollRaf]);
 
 	const scrollToBottomAndResume = useCallback(() => {
 		userScrolledAwayRef.current = false;
@@ -711,6 +835,17 @@ export function useTerminalOutputScroll({
 		scrollToBottomAndResume();
 	});
 
+	// Release pointer-drag tracking on window pointerup/pointercancel so a drag
+	// that ends outside the scroll container never leaves the flag stuck.
+	const clearPointerDrag = useCallback(() => {
+		if (isPointerDraggingRef.current) {
+			isPointerDraggingRef.current = false;
+			lastUserInputAtRef.current = Date.now();
+		}
+	}, []);
+	useEventListener('pointerup', clearPointerDrag);
+	useEventListener('pointercancel', clearPointerDrag);
+
 	// Timestamp the user's own scroll input. Pointer events are included for the
 	// scrollbar itself, which drags without ever sending a wheel. Keys are
 	// filtered to the ones that actually move a scroll box - typing in an inline
@@ -719,6 +854,9 @@ export function useTerminalOutputScroll({
 		if (event.type === 'keydown') {
 			const key = (event as React.KeyboardEvent).key;
 			if (!SCROLL_KEYS.has(key)) return;
+		}
+		if (event.type === 'pointerdown') {
+			isPointerDraggingRef.current = true;
 		}
 		lastUserInputAtRef.current = Date.now();
 		// Their input supersedes wherever we last put the view, so stop treating

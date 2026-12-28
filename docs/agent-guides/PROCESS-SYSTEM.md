@@ -282,7 +282,7 @@ All listeners receive a `ProcessListenerDependencies` object containing:
 - Group chat moderator exit: loads chat, parses buffered output via `extractTextFromStreamJson()`, routes response (checks for @mentions), sets state to idle. Includes retry logic for transient chat load failures.
 - Group chat participant exit: parses buffered output, handles session recovery (detects `session_not_found`, respawns with recovery context), routes agent response, triggers synthesis when all participants have responded
 - Regular sessions: forwards via `safeSend('process:exit', ...)`
-- Web broadcast: extracts base session ID, broadcasts `session_exit`
+- Web broadcast: extracts base session ID, broadcasts `session_exit` with the exit code. A chat tab's turn adds `tabId`; a settled turn adds `outcome` (`completed`, `completed-with-warning`, `interrupted`, `crashed`) and `answerCaptured`. A batch or synopsis run has no `tabId`, and a terminal has no `outcome`
 
 **wakatime-listener.ts** - WakaTime integration:
 
@@ -325,8 +325,6 @@ The web server provides HTTP and WebSocket access to Maestro for mobile devices 
 **URL structure:**
 
 ```text
-http://IP:PORT/                          -> Redirect to runmaestro.ai
-http://IP:PORT/health                    -> Health check (no auth)
 http://IP:PORT/$TOKEN/                   -> Dashboard (SPA)
 http://IP:PORT/$TOKEN/session/$UUID      -> Session view (SPA)
 http://IP:PORT/$TOKEN/api/*              -> REST API
@@ -334,13 +332,14 @@ http://IP:PORT/$TOKEN/ws                 -> WebSocket
 http://IP:PORT/$TOKEN/assets/*           -> Static assets
 http://IP:PORT/$TOKEN/manifest.json      -> PWA manifest
 http://IP:PORT/$TOKEN/sw.js              -> Service worker
+http://IP:PORT/<anything else>           -> 302 to https://runmaestro.ai (no body)
 ```
 
 ### Security
 
-- UUID security token required in all URLs (except `/health`)
+- UUID security token required in all URLs. The two exceptions are unguessable too: the Concerto token prefix and the tunnel monitor's `TUNNEL_PROBE_PATH` (`src/main/tunnel-health.ts`), both random per launch
 - Token regenerated per app restart (ephemeral mode) or persisted in settings (persistent web link mode)
-- Invalid/missing tokens redirect to `runmaestro.ai`
+- Without a valid prefix every request gets the same 302 to `https://runmaestro.ai`, with `Referrer-Policy: no-referrer` and `Cache-Control: no-store`. The target is a constant, never built from the request. One `onRequest` hook does this (`tokenlessPathHook` in `src/main/web-server/tokenless.ts`), ahead of the origin policy and body parsing. A new route outside the token prefix cannot be reached until its prefix is added to that hook
 - Token validated as UUID v4 format when loading from storage
 - Session IDs and tab IDs sanitized to alphanumeric+hyphens to prevent XSS injection in HTML responses
 
@@ -360,12 +359,10 @@ Lifecycle: `constructor()` initializes all components, `start()` registers middl
 
 **Static Routes** (`routes/staticRoutes.ts`):
 
-- `/` - Redirect to runmaestro.ai
-- `/health` - Health check
+- `TUNNEL_PROBE_PATH` - Answers the tunnel monitor (204)
 - `/$TOKEN/manifest.json`, `/$TOKEN/sw.js` - PWA files (cached after first read)
 - `/$TOKEN`, `/$TOKEN/` - Dashboard SPA
 - `/$TOKEN/session/:sessionId` - Session view SPA (injects config script with token, session ID, tab ID)
-- `/:token` - Invalid token catch-all redirect
 
 **API Routes** (`routes/apiRoutes.ts`):
 
@@ -415,7 +412,9 @@ Sends messages to connected WebSocket clients:
 - `broadcastToAll(message)` - sends to every connected client
 - `broadcastToSession(sessionId, message)` - sends to clients subscribed to that session (or unsubscribed clients watching everything)
 
-Broadcast message types: `session_live`, `session_offline`, `session_state_change`, `session_added`, `session_removed`, `sessions_list`, `active_session_changed`, `tabs_changed`, `theme`, `custom_commands`, `autorun_state`, `user_input`, `session_output`
+Broadcast message types: `session_live`, `session_offline`, `session_state_change`, `session_added`, `session_removed`, `sessions_list`, `active_session_changed`, `tabs_changed`, `theme`, `custom_commands`, `autorun_state`, `user_input`, `session_output`, `tool_event`, `thinking_chunk`
+
+`tool_event` and `thinking_chunk` go only to clients subscribed to that agent. `thinking_chunk` carries `{ sessionId, tabId, data, answer? }`, batched like the `process:thinking-chunk` IPC event; `answer: true` marks partial answer text, which arrives again in full as `session_output`.
 
 ### Live Session Manager (`managers/LiveSessionManager.ts`)
 
@@ -437,7 +436,7 @@ The actual callback implementations live one directory down, in `web-server/call
 
 Two cross-domain details worth knowing before touching this code:
 
-- `createRemoteRequest(getMainWindow)` (`callbacks/remoteRequest.ts`) is a shared IPC round-trip helper used by both `autoRunControlCallbacks.ts` and `playbookCallbacks.ts`.
+- `callbacks/remoteRequest.ts` holds the shared main-to-renderer round trip: `requestFromRenderer()` for one request, and `createRendererBridge()` / `createBridgeCallbacks()`, which most callback modules (`autoRunControlCallbacks.ts`, `playbookCallbacks.ts`, `tabCallbacks.ts`, ...) build their requests on.
 - `cadenzaMovementCallbacks.ts` owns the only genuine cross-callback mutable state in the module: a `pendingMovementRendererOperation` promise chain that serializes movement updates against designer inspections so a renderer HTML update can't land mid-inspection. It's declared inside `registerCadenzaMovementCallbacks`'s function scope (one instance per `createWebServer()` call), not at module top level.
 
 All callback bodies still forward to the renderer via `mainWindow.webContents.send()` (or the request/reply variant, `requestFromRenderer()`) guarded by `isWebContentsAvailable()`, so forwarding stays safe even while the renderer window is closing.

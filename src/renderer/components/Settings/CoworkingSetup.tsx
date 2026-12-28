@@ -21,7 +21,8 @@ import {
 	DEFAULT_BROWSER_CONFIRM_POLICY,
 	type BrowserConfirmPolicy,
 } from '../../../shared/coworkingBrowser';
-import { ToggleSettingRow } from './tabs/DisplayTab/components/ToggleSettingRow';
+import type { CoworkingInstallStatus } from '../../../shared/ipcContractTypes';
+import { ToggleSettingRow } from './primitives';
 
 /** Labels for the per-call approval policies. */
 const CONFIRM_POLICY_OPTIONS: ReadonlyArray<{ value: BrowserConfirmPolicy; label: string }> = [
@@ -36,12 +37,6 @@ const CONFIRM_POLICY_DESCRIPTIONS: Record<BrowserConfirmPolicy, string> = {
 	all: 'Asks before every browser action, including clicks and screenshots.',
 	off: 'Asks before running JavaScript. Typing follows its own setting below. Other actions run immediately.',
 };
-
-interface CoworkingInstallStatus {
-	agentId: string;
-	configPath: string;
-	installed: boolean;
-}
 
 export interface CoworkingSetupProps {
 	theme: Theme;
@@ -351,7 +346,7 @@ export function CoworkingSetup({ theme }: CoworkingSetupProps) {
 											className="text-xs px-2.5 py-1 rounded transition-colors disabled:opacity-40"
 											style={{
 												backgroundColor: theme.colors.accent,
-												color: theme.colors.bgMain,
+												color: theme.colors.accentForeground,
 											}}
 										>
 											{isBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : 'Install'}
@@ -417,7 +412,7 @@ export function CoworkingSetup({ theme }: CoworkingSetupProps) {
 																confirmPolicy === opt.value ? theme.colors.accent : 'transparent',
 															color:
 																confirmPolicy === opt.value
-																	? theme.colors.bgMain
+																	? theme.colors.accentForeground
 																	: theme.colors.textDim,
 														}}
 														role="radio"

@@ -57,7 +57,12 @@ export const CREATE_QUERY_EVENTS_INDEXES_SQL = `
   CREATE INDEX IF NOT EXISTS idx_query_project_path ON query_events(project_path);
   CREATE INDEX IF NOT EXISTS idx_query_time_agent ON query_events(start_time, agent_type);
   CREATE INDEX IF NOT EXISTS idx_query_time_project ON query_events(start_time, project_path);
-  CREATE INDEX IF NOT EXISTS idx_query_time_source ON query_events(start_time, source)
+  CREATE INDEX IF NOT EXISTS idx_query_time_source ON query_events(start_time, source);
+  CREATE INDEX IF NOT EXISTS idx_query_source_time ON query_events(source, start_time)
+`;
+
+export const CREATE_QUERY_SOURCE_TIME_INDEX_SQL = `
+  CREATE INDEX IF NOT EXISTS idx_query_source_time ON query_events(source, start_time)
 `;
 
 // ============================================================================
@@ -236,6 +241,23 @@ export const CREATE_TOKEN_SPEED_HOURLY_SQL = `
 `;
 
 // ============================================================================
+// Activity Counters (Migration v16)
+// ============================================================================
+
+/**
+ * Lifetime counters for delegation actions (consults, dispatches, group chat
+ * rounds, Cue runs). One row per counter name, so the table never grows past
+ * the handful of names in `ACTIVITY_COUNTERS` (`src/shared/activityCounters.ts`).
+ */
+export const CREATE_ACTIVITY_COUNTERS_SQL = `
+  CREATE TABLE IF NOT EXISTS activity_counters (
+    counter TEXT PRIMARY KEY,
+    count INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL
+  )
+`;
+
+// ============================================================================
 // Multi-Window Usage Daily (Migration v8)
 // ============================================================================
 export const CREATE_MULTI_WINDOW_USAGE_DAILY_SQL = `
@@ -310,6 +332,29 @@ export const CREATE_WIZARD_RUNS_SQL = `
 export const CREATE_WIZARD_RUNS_INDEXES_SQL = `
   CREATE INDEX IF NOT EXISTS idx_wizard_started ON wizard_runs(started_at);
   CREATE INDEX IF NOT EXISTS idx_wizard_surface ON wizard_runs(surface, started_at)
+`;
+
+// ============================================================================
+// Pianola Events (Migration v18)
+// ============================================================================
+
+/**
+ * One row per finished turn Pianola evaluated while keeping agents moving.
+ * Keyed by decision id (`INSERT OR REPLACE`) so a turn initially recorded as
+ * `unavailable` updates in place once a reader answers and settles it.
+ */
+export const CREATE_PIANOLA_EVENTS_SQL = `
+  CREATE TABLE IF NOT EXISTS pianola_events (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    agent_type TEXT NOT NULL,
+    outcome TEXT NOT NULL CHECK(outcome IN ('sent', 'done', 'person', 'held', 'unavailable', 'superseded')),
+    decided_at INTEGER NOT NULL
+  )
+`;
+
+export const CREATE_PIANOLA_EVENTS_INDEXES_SQL = `
+  CREATE INDEX IF NOT EXISTS idx_pianola_decided ON pianola_events(decided_at)
 `;
 
 // ============================================================================

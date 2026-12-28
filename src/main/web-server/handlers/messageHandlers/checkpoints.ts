@@ -20,6 +20,8 @@ import {
 	type CheckpointTarget,
 } from '../../../git/checkpoints';
 import type { CheckpointOrigin } from '../../../../shared/gitCheckpoints';
+import { captureException } from '../../../utils/sentry';
+import type { MessageHandlerFn } from './shared';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 
 /**
@@ -226,3 +228,39 @@ export async function handleCheckpointDelete(
 		requestId: message.requestId,
 	});
 }
+
+/**
+ * Answer an unexpected throw with the handler's own typed `*_result` frame.
+ *
+ * The handlers already report every failure they expect. The CLI matches a reply
+ * on type and request id, so without this a throw would leave the command
+ * waiting for its timeout.
+ */
+function withCheckpointReply(type: string, handler: MessageHandlerFn): MessageHandlerFn {
+	return async (ctx, client, message) => {
+		try {
+			await handler(ctx, client, message);
+		} catch (error) {
+			const err = error instanceof Error ? error : new Error(String(error));
+			captureException(err, {
+				extra: { area: 'web-server', handler: type, requestId: message.requestId },
+			});
+			ctx.send(client, {
+				type: `${type}_result`,
+				success: false,
+				error: `Checkpoint operation failed: ${err.message}`,
+				...(type === 'worktree_checkpoint_list' ? { checkpoints: [] } : {}),
+				requestId: message.requestId,
+			});
+		}
+	};
+}
+
+export const CHECKPOINT_HANDLERS: Record<string, MessageHandlerFn> = Object.fromEntries(
+	Object.entries<MessageHandlerFn>({
+		worktree_checkpoint_create: handleCheckpointCreate,
+		worktree_checkpoint_list: handleCheckpointList,
+		worktree_checkpoint_restore: handleCheckpointRestore,
+		worktree_checkpoint_delete: handleCheckpointDelete,
+	}).map(([type, handler]) => [type, withCheckpointReply(type, handler)])
+);

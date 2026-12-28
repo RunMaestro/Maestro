@@ -16,19 +16,6 @@ import type { QueryEvent } from '../../../shared/stats-types';
 import { logger } from '../../../main/utils/logger';
 import { captureException } from '../../../main/utils/sentry';
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		debug: vi.fn(),
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
-
-vi.mock('../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-}));
-
 interface MockStatement {
 	run: ReturnType<typeof vi.fn>;
 }

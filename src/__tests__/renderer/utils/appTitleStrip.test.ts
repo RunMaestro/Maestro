@@ -1,43 +1,18 @@
-import { describe, expect, it } from 'vitest';
-import {
-	APP_TITLE_STRIP_HEIGHT,
-	shouldShowAppTitleStrip,
-} from '../../../renderer/utils/appTitleStrip';
+import { describe, it, expect } from 'vitest';
+import { shouldShowAppTitleStrip } from '../../../renderer/utils/appTitleStrip';
+
+const desktop = { isMobileLandscape: false, useNativeTitleBar: false, isWebDesktop: false };
 
 describe('shouldShowAppTitleStrip', () => {
-	const flags = [
-		'isMobileLandscape',
-		'useNativeTitleBar',
-		'isMdDownViewport',
-		'isWebDesktop',
-	] as const;
-
-	// Every combination of the four conditions: the strip is drawn only when all
-	// of them are false.
-	for (let mask = 0; mask < 1 << flags.length; mask++) {
-		const conditions = {
-			isMobileLandscape: !!(mask & 1),
-			useNativeTitleBar: !!(mask & 2),
-			isMdDownViewport: !!(mask & 4),
-			isWebDesktop: !!(mask & 8),
-		};
-		const on = flags.filter((f) => conditions[f]);
-		it(`is ${mask === 0} with ${on.length ? on.join(' + ') : 'nothing set'}`, () => {
-			expect(shouldShowAppTitleStrip(conditions)).toBe(mask === 0);
-		});
-	}
-
-	it('asks the live runtime when web-desktop is not passed (Electron in tests)', () => {
-		expect(
-			shouldShowAppTitleStrip({
-				isMobileLandscape: false,
-				useNativeTitleBar: false,
-				isMdDownViewport: false,
-			})
-		).toBe(true);
+	it('keeps the strip on a narrow desktop window', () => {
+		// The strip is the window's only drag region and the room the macOS traffic
+		// lights sit in, so the width of the window has no say in it.
+		const narrow = { ...desktop, isMdDownViewport: true };
+		expect(shouldShowAppTitleStrip(narrow)).toBe(true);
 	});
 
-	it('matches the 40px strip AppShell pads for', () => {
-		expect(APP_TITLE_STRIP_HEIGHT).toBe(40);
+	it('draws no strip where the OS or the browser already has a title bar', () => {
+		expect(shouldShowAppTitleStrip({ ...desktop, useNativeTitleBar: true })).toBe(false);
+		expect(shouldShowAppTitleStrip({ ...desktop, isWebDesktop: true })).toBe(false);
 	});
 });

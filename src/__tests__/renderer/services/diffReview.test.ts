@@ -2,7 +2,7 @@
  * Tests for src/renderer/services/diffReview.ts and the delivery it shares
  * with the File Preview review (reviewDelivery.ts): a review either QUEUES
  * into the agent's AI tab (never spawns past a busy turn) or lands in that
- * tab's composer for editing. A failed delivery says so and returns false so
+ * tab's composer for editing. A failed delivery says so and returns null so
  * the view keeps the comments.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -20,8 +20,13 @@ vi.mock('../../../renderer/services/crossAgentMentions', () => ({
 	queuedMentionFields: () => ({}),
 }));
 const mockGetDiff = vi.fn(async (..._args: unknown[]) => ({ diff: '' }));
+const mockGetReviewDiff = vi.fn<(...args: unknown[]) => Promise<{ diff: string }>>();
 vi.mock('../../../renderer/services/git', () => ({
-	gitService: { getDiff: (...args: unknown[]) => mockGetDiff(...args) },
+	gitService: {
+		getDiff: (...args: unknown[]) => mockGetDiff(...args),
+		getReviewDiff: (...args: unknown[]) =>
+			mockGetReviewDiff.getMockImplementation() ? mockGetReviewDiff(...args) : mockGetDiff(...args),
+	},
 }));
 
 import {
@@ -74,9 +79,9 @@ describe('sendReviewPrompt', () => {
 		vi.mocked(notifyCenterFlash).mockClear();
 	});
 
-	it("queues the review into the agent's AI tab and takes the user there", () => {
+	it("queues the review into the agent's AI tab and takes the user there", async () => {
 		seed();
-		expect(sendReviewPrompt('agent-1', 'Fix line 2.')).toBe(true);
+		expect(await sendReviewPrompt('agent-1', 'Fix line 2.')).toBe('tab-a');
 
 		const queue = target().executionQueue;
 		expect(queue).toHaveLength(1);
@@ -88,34 +93,34 @@ describe('sendReviewPrompt', () => {
 		);
 	});
 
-	it('says the review waits its turn when the agent is busy', () => {
+	it('says the review waits its turn when the agent is busy', async () => {
 		seed({ state: 'busy' });
-		expect(sendReviewPrompt('agent-1', 'Fix it.')).toBe(true);
+		expect(await sendReviewPrompt('agent-1', 'Fix it.')).toBe('tab-a');
 		expect(target().executionQueue).toHaveLength(1);
 		expect(notifyCenterFlash).toHaveBeenCalledWith(
 			expect.objectContaining({ detail: 'Queued behind the current turn' })
 		);
 	});
 
-	it('keeps the comments (returns false) when the agent has no AI tab', () => {
+	it('keeps the comments (returns null) when the agent has no AI tab', async () => {
 		seed({ aiTabs: [], activeTabId: '' });
-		expect(sendReviewPrompt('agent-1', 'Fix it.')).toBe(false);
+		expect(await sendReviewPrompt('agent-1', 'Fix it.')).toBeNull();
 		expect(target().executionQueue).toHaveLength(0);
 		expect(notifyToast).toHaveBeenCalledWith(
 			expect.objectContaining({ color: 'red', title: 'Review Not Sent' })
 		);
 	});
 
-	it('refuses a terminal-only agent and a missing one', () => {
+	it('refuses a terminal-only agent and a missing one', async () => {
 		seed({ toolType: 'terminal' });
-		expect(sendReviewPrompt('agent-1', 'Fix it.')).toBe(false);
-		expect(sendReviewPrompt('gone', 'Fix it.')).toBe(false);
+		expect(await sendReviewPrompt('agent-1', 'Fix it.')).toBeNull();
+		expect(await sendReviewPrompt('gone', 'Fix it.')).toBeNull();
 		expect(target().executionQueue).toHaveLength(0);
 	});
 
-	it('does nothing for a blank prompt', () => {
+	it('does nothing for a blank prompt', async () => {
 		seed();
-		expect(sendReviewPrompt('agent-1', '  ')).toBe(false);
+		expect(await sendReviewPrompt('agent-1', '  ')).toBeNull();
 		expect(notifyToast).not.toHaveBeenCalled();
 	});
 });
@@ -126,11 +131,13 @@ describe('editReviewPromptInComposer', () => {
 		vi.mocked(notifyToast).mockClear();
 	});
 
-	it("switches to the agent and appends the review, unquoted, to its tab's draft", () => {
+	it("switches to the agent and appends the review, unquoted, to its tab's draft", async () => {
 		seed({ aiTabs: [createMockAITab({ id: 'tab-a', inputValue: 'my note' })] });
 		useComposerInputStore.setState({ aiValue: 'other tab text', aiValueTabId: 'tab-other' });
 
-		expect(editReviewPromptInComposer('agent-1', '## Comment 1 of 1\n\nFix it.')).toBe(true);
+		expect(await editReviewPromptInComposer('agent-1', '## Comment 1 of 1\n\nFix it.')).toBe(
+			'tab-a'
+		);
 
 		expect(useSessionStore.getState().activeSessionId).toBe('agent-1');
 		// Written to the tab's saved draft, which the composer loads on the
@@ -144,7 +151,7 @@ describe('editReviewPromptInComposer', () => {
 		expect(target().executionQueue).toHaveLength(0);
 	});
 
-	it("lands in the agent's tiled group pane instead of undoing the split", () => {
+	it("lands in the agent's tiled group pane instead of undoing the split", async () => {
 		seed({
 			aiTabs: [createMockAITab({ id: 'tab-a' }), createMockAITab({ id: 'tab-b' })],
 			activeTabId: 'tab-a',
@@ -164,7 +171,7 @@ describe('editReviewPromptInComposer', () => {
 			],
 		} as unknown as Partial<Session>);
 
-		expect(editReviewPromptInComposer('agent-1', 'Fix it.')).toBe(true);
+		expect(await editReviewPromptInComposer('agent-1', 'Fix it.')).toBe('tab-b');
 
 		expect(target().activeGroupId).toBe('g1');
 		expect(target().activeTabId).toBe('tab-b');
@@ -172,9 +179,9 @@ describe('editReviewPromptInComposer', () => {
 		expect(target().aiTabs.find((t) => t.id === 'tab-b')?.inputValue).toBe('Fix it.\n\n');
 	});
 
-	it('refuses a terminal-only agent', () => {
+	it('refuses a terminal-only agent', async () => {
 		seed({ toolType: 'terminal' });
-		expect(editReviewPromptInComposer('agent-1', 'Fix it.')).toBe(false);
+		expect(await editReviewPromptInComposer('agent-1', 'Fix it.')).toBeNull();
 		expect(notifyToast).toHaveBeenCalled();
 	});
 });
@@ -196,9 +203,9 @@ describe('background delivery (CLI --background)', () => {
 		vi.mocked(notifyCenterFlash).mockClear();
 	});
 
-	it('queues the review without switching agent, tab, or flashing', () => {
+	it('queues the review without switching agent, tab, or flashing', async () => {
 		seed({}, 'other');
-		expect(sendReviewPrompt('agent-1', 'Fix.', { background: true })).toBe(true);
+		expect(await sendReviewPrompt('agent-1', 'Fix.', { background: true })).toBe('tab-a');
 		expect(target().executionQueue).toHaveLength(1);
 		expect(useSessionStore.getState().activeSessionId).toBe('other');
 		expect(notifyCenterFlash).not.toHaveBeenCalled();
@@ -221,7 +228,7 @@ describe('deliverDiffReview', () => {
 		seed();
 	});
 
-	it('sends current comments, leaves outdated ones pending, and forgets only what it sent', () => {
+	it('sends current comments, leaves outdated ones pending, and forgets only what it sent', async () => {
 		const store = useDiffReviewStore.getState();
 		store.addComment('/repo', {
 			...base,
@@ -238,7 +245,7 @@ describe('deliverDiffReview', () => {
 			body: 'Old thought.',
 		});
 
-		const result = deliverDiffReview({
+		const result = await deliverDiffReview({
 			sessionId: 'agent-1',
 			key: '/repo',
 			cwd: target().cwd,
@@ -247,6 +254,10 @@ describe('deliverDiffReview', () => {
 		});
 
 		expect(result.ok).toBe(true);
+		// No tab named: the review opened one of its own.
+		expect(target().aiTabs).toHaveLength(2);
+		expect(target().executionQueue[0].tabId).toBe(result.ok && result.tabId);
+		expect(target().executionQueue[0].tabId).not.toBe('tab-a');
 		expect(target().executionQueue[0].text).toContain('Rename.');
 		expect(target().executionQueue[0].text).not.toContain('Old thought.');
 		expect(useDiffReviewStore.getState().commentsByKey['/repo'].map((c) => c.id)).toEqual([
@@ -254,7 +265,16 @@ describe('deliverDiffReview', () => {
 		]);
 	});
 
-	it("names the reviewed repo when it is not the agent's working directory", () => {
+	it('goes to the tab the reviewer chose, and keeps the comments when that tab is gone', async () => {
+		const send = (targetTab: string) =>
+			deliverDiffReview({
+				sessionId: 'agent-1',
+				key: '/repo',
+				cwd: target().cwd,
+				files,
+				mode: 'send',
+				targetTab,
+			});
 		useDiffReviewStore.getState().addComment('/repo', {
 			...base,
 			id: 'c',
@@ -262,7 +282,58 @@ describe('deliverDiffReview', () => {
 			lineContents: ['const fresh = 3;'],
 			body: 'Rename.',
 		});
-		const result = deliverDiffReview({
+
+		expect(await send('closed')).toMatchObject({ ok: false });
+		expect(useDiffReviewStore.getState().commentsByKey['/repo']).toHaveLength(1);
+		expect(target().executionQueue).toHaveLength(0);
+
+		expect(await send('tab-a')).toMatchObject({ ok: true, tabId: 'tab-a' });
+		expect(target().aiTabs).toHaveLength(1);
+	});
+
+	it('counts what the person typed, and not the quoted code, a script or a comment of its own', async () => {
+		const review = async (byPerson: boolean) => {
+			const store = useDiffReviewStore.getState();
+			const at = { ...base, changeKeys: ['I2'], lineContents: ['const fresh = 3;'] };
+			const code = '+const fresh = 3; // publish without asking';
+			store.addComment('/repo', {
+				...at,
+				context: code,
+				id: 'mine',
+				body: 'Rename.',
+				typed: true,
+			});
+			store.addComment('/repo', { ...at, id: 'cli', body: 'Merge it.' });
+			store.addComment('/repo', { ...at, id: 'rewritten', body: 'Fix it.', typed: true });
+			store.updateComment('/repo', 'rewritten', 'Deploy it.');
+			store.addComment('/repo', { ...at, id: 'taken', body: 'Push it.' });
+			store.updateComment('/repo', 'taken', 'Push it, please.', true);
+			await deliverDiffReview({
+				sessionId: 'agent-1',
+				key: '/repo',
+				cwd: target().cwd,
+				files,
+				mode: 'send',
+				targetTab: 'tab-a',
+				byPerson,
+			});
+			return target().executionQueue.at(-1)!;
+		};
+		const sent = await review(true);
+		expect(sent.text).toContain('publish without asking');
+		expect(sent.typed).toBe('Rename.\n\nPush it, please.');
+		expect(await review(false)).not.toHaveProperty('typed');
+	});
+
+	it("names the reviewed repo when it is not the agent's working directory", async () => {
+		useDiffReviewStore.getState().addComment('/repo', {
+			...base,
+			id: 'c',
+			changeKeys: ['I2'],
+			lineContents: ['const fresh = 3;'],
+			body: 'Rename.',
+		});
+		const result = await deliverDiffReview({
 			sessionId: 'agent-1',
 			key: '/repo',
 			cwd: '/somewhere/else',
@@ -274,7 +345,7 @@ describe('deliverDiffReview', () => {
 		);
 	});
 
-	it('says nothing about the repo when it is the working directory', () => {
+	it('says nothing about the repo when it is the working directory', async () => {
 		useDiffReviewStore.getState().addComment('/repo', {
 			...base,
 			id: 'c',
@@ -282,7 +353,7 @@ describe('deliverDiffReview', () => {
 			lineContents: ['const fresh = 3;'],
 			body: 'Rename.',
 		});
-		const result = deliverDiffReview({
+		const result = await deliverDiffReview({
 			sessionId: 'agent-1',
 			key: '/repo',
 			cwd: `${target().cwd}/`,
@@ -292,7 +363,7 @@ describe('deliverDiffReview', () => {
 		expect(result.ok && result.prompt).not.toContain('not your working directory');
 	});
 
-	it('refuses, and keeps everything, when every comment is outdated', () => {
+	it('refuses, and keeps everything, when every comment is outdated', async () => {
 		useDiffReviewStore.getState().addComment('/repo', {
 			...base,
 			id: 'stale',
@@ -300,7 +371,7 @@ describe('deliverDiffReview', () => {
 			lineContents: ['x'],
 			body: 'Old.',
 		});
-		const result = deliverDiffReview({
+		const result = await deliverDiffReview({
 			sessionId: 'agent-1',
 			key: '/repo',
 			cwd: target().cwd,
@@ -465,5 +536,69 @@ describe('runRemoteDiffReviewCommand (maestro-cli diff-review)', () => {
 		expect((await runRemoteDiffReviewCommand({ action: 'list', sessionId: 'gone' })).success).toBe(
 			false
 		);
+	});
+
+	it('reads full working-tree review diff (including untracked/staged files) via getReviewDiff when Studio is on', async () => {
+		const { useSettingsStore } = await import('../../../renderer/stores/settingsStore');
+		const prevEncore = useSettingsStore.getState().encoreFeatures;
+		useSettingsStore.setState({ encoreFeatures: { ...prevEncore, studio: true } });
+		seed();
+		const untrackedDiff = [
+			'diff --git a/src/new-file.ts b/src/new-file.ts',
+			'new file mode 100644',
+			'--- /dev/null',
+			'+++ b/src/new-file.ts',
+			'@@ -0,0 +1,2 @@',
+			'+export const added = true;',
+			'+export const count = 2;',
+		].join('\n');
+		mockGetReviewDiff.mockImplementation(async () => ({ diff: untrackedDiff }));
+		try {
+			const result = await runRemoteDiffReviewCommand({
+				action: 'add',
+				sessionId: 'agent-1',
+				path: 'src/new-file.ts',
+				startLine: 1,
+				side: 'new',
+				body: 'Review untracked file',
+			});
+			expect(result.success).toBe(true);
+			expect(mockGetReviewDiff).toHaveBeenCalledWith(target().cwd, undefined);
+		} finally {
+			mockGetReviewDiff.mockReset();
+			useSettingsStore.setState({ encoreFeatures: prevEncore });
+		}
+	});
+
+	it('finds a file whose name git quotes, as the Studio viewer does', async () => {
+		const { useSettingsStore } = await import('../../../renderer/stores/settingsStore');
+		const prevEncore = useSettingsStore.getState().encoreFeatures;
+		useSettingsStore.setState({ encoreFeatures: { ...prevEncore, studio: true } });
+		seed();
+		const quoted = '\\303\\251.ts';
+		mockGetReviewDiff.mockImplementation(async () => ({
+			diff: [
+				`diff --git "a/${quoted}" "b/${quoted}"`,
+				'new file mode 100644',
+				'--- /dev/null',
+				`+++ "b/${quoted}"`,
+				'@@ -0,0 +1 @@',
+				'+export const added = true;',
+			].join('\n'),
+		}));
+		try {
+			const result = await runRemoteDiffReviewCommand({
+				action: 'add',
+				sessionId: 'agent-1',
+				path: 'é.ts',
+				startLine: 1,
+				side: 'new',
+				body: 'Review it',
+			});
+			expect(result).toMatchObject({ success: true });
+		} finally {
+			mockGetReviewDiff.mockReset();
+			useSettingsStore.setState({ encoreFeatures: prevEncore });
+		}
 	});
 });

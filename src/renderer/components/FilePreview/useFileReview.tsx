@@ -21,6 +21,7 @@ import { useSessionStore } from '../../stores/sessionStore';
 import { fileReviewKey, useFileReviewStore } from '../../stores/fileReviewStore';
 import { selectReviewComments } from '../../stores/reviewCommentStore';
 import { canReceiveReview, type ReviewDeliveryMode } from '../../services/reviewDelivery';
+import { useReviewDelivery } from '../../hooks/session/useReviewDelivery';
 import { deliverFileReview, fileReviewPath } from '../../services/fileReview';
 import {
 	anchorForFileLines,
@@ -30,6 +31,7 @@ import {
 	type FileCommentAnchor,
 } from '../../utils/fileReviewComments';
 import { generateId } from '../../utils/ids';
+import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { ReviewCommentCard, ReviewCommentEditor, ReviewTray } from '../ReviewComments';
 import type { CommentSlotsPayload } from './markdownEditor/commentSlots';
@@ -59,6 +61,8 @@ export interface UseFileReviewOptions {
 	editMode: boolean;
 	setEditMode?: (editMode: boolean) => void;
 	editorRef: React.RefObject<MarkdownEditorHandle | null>;
+	/** Increments when the lazy editor finishes mounting so pending reveals run on cold open. */
+	editorMountCount?: number;
 }
 
 export interface FileReview {
@@ -90,6 +94,7 @@ export function useFileReview({
 	editMode,
 	setEditMode,
 	editorRef,
+	editorMountCount,
 }: UseFileReviewOptions): FileReview {
 	const session = useSessionStore((s) =>
 		sessionId ? s.sessions.find((x) => x.id === sessionId) : undefined
@@ -135,8 +140,8 @@ export function useFileReview({
 			const text = body.trim();
 			if (!current || !text || !key) return;
 			const store = useFileReviewStore.getState();
-			if (current.id) store.updateComment(key, current.id, text);
-			else store.addComment(key, { ...current.anchor, id: generateId(), body: text });
+			if (current.id) store.updateComment(key, current.id, text, true);
+			else store.addComment(key, { ...current.anchor, id: generateId(), body: text, typed: true });
 			closeEditor();
 		},
 		[key, closeEditor]
@@ -165,7 +170,7 @@ export function useFileReview({
 	}, [editorRef]);
 	useEffect(() => {
 		if (editMode) revealPendingLine();
-	}, [editMode, editing, revealPendingLine]);
+	}, [editMode, editing, editorMountCount, revealPendingLine]);
 
 	const showInEditor = useCallback(
 		(line: number) => {
@@ -217,19 +222,37 @@ export function useFileReview({
 		closeEditor();
 	}, [key, closeEditor]);
 
+	const {
+		destination,
+		sending,
+		sendLabel,
+		deliver: runDelivery,
+	} = useReviewDelivery({
+		sessionId,
+		reviewKey: key,
+		active: enabled && comments.length > 0,
+		layerPriority: MODAL_PRIORITIES.FILE_REVIEW_TAB_MENU,
+	});
 	const deliver = useCallback(
-		(mode: ReviewDeliveryMode) => {
-			if (!enabled) return;
-			// A box with text in it is part of the review the user is sending.
-			if (editingRef.current && draftBodyRef.current.trim()) saveComment(draftBodyRef.current);
-			const result = deliverFileReview({ sessionId: sessionId!, key, content, mode });
-			if (!result.ok) {
-				notifyCenterFlash({ message: result.error, color: 'orange' });
-				return;
-			}
-			closeEditor();
-		},
-		[enabled, sessionId, key, content, saveComment, closeEditor]
+		(mode: ReviewDeliveryMode) =>
+			runDelivery(async (targetTab) => {
+				if (!enabled) return false;
+				// A box with text in it is part of the review the user is sending. It
+				// closes before the delivery, so it cannot take focus back afterwards.
+				if (editingRef.current && draftBodyRef.current.trim()) saveComment(draftBodyRef.current);
+				else closeEditor();
+				const result = await deliverFileReview({
+					sessionId: sessionId!,
+					key,
+					content,
+					mode,
+					targetTab,
+					byPerson: true,
+				});
+				if (!result.ok) notifyCenterFlash({ message: result.error, color: 'orange' });
+				return result.ok;
+			}),
+		[runDelivery, enabled, sessionId, key, content, saveComment, closeEditor]
 	);
 
 	// A discard from elsewhere (`maestro-cli file-review clear`) closes the box.
@@ -261,8 +284,9 @@ export function useFileReview({
 				);
 			} else if (draft.body.trim()) {
 				const exists = (store.commentsByKey[key] ?? []).some((c) => c.id === draft.id);
-				if (draft.id && exists) store.updateComment(key, draft.id, draft.body.trim());
-				else store.addComment(key, { ...draft.anchor, id: generateId(), body: draft.body.trim() });
+				const body = draft.body.trim();
+				if (draft.id && exists) store.updateComment(key, draft.id, body, true);
+				else store.addComment(key, { ...draft.anchor, id: generateId(), body, typed: true });
 			}
 		}
 		return () => {
@@ -389,11 +413,14 @@ export function useFileReview({
 				formatLocation={formatFileCommentLocation}
 				outdatedIds={outdatedIds}
 				targetName={agentName}
+				destination={destination}
+				sending={sending}
 				onEdit={editComment}
 				onRemove={removeComment}
 				onDiscard={discardReview}
-				onSend={() => deliver('send')}
-				onEditInComposer={() => deliver('compose')}
+				onSend={() => void deliver('send')}
+				sendLabel={sendLabel}
+				onEditInComposer={() => void deliver('compose')}
 			/>
 		) : null;
 

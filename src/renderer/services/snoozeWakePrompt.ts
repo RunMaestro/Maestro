@@ -53,7 +53,7 @@ export function runSnoozeWakePrompt(
 		return false;
 	}
 
-	const item = enqueuePromptForTab({ sessionId, tabId, text: prompt });
+	const item = enqueuePromptForTab({ sessionId, tabId, text: prompt, automated: true });
 	if (!item) {
 		logger.warn(`[snooze] wake prompt for ${entry.id} could not be queued`, undefined, {
 			sessionId,

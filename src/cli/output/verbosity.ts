@@ -26,14 +26,6 @@ export function setVerbosity(opts: { quiet?: boolean; verbose?: boolean }): void
 	}
 }
 
-export function getVerbosity(): Verbosity {
-	return current;
-}
-
 export function isQuiet(): boolean {
 	return current === 'quiet';
-}
-
-export function isVerbose(): boolean {
-	return current === 'verbose';
 }

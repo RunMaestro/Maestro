@@ -33,6 +33,7 @@ async function database() {
 	const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pianola-provenance-'));
 	directories.push(dir);
 	const db = new MemoryDatabase(path.join(dir, 'memory.sqlite'));
+	db.db.pragma('synchronous = OFF');
 	databases.push(db);
 	return db;
 }

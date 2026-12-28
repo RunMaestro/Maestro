@@ -27,6 +27,14 @@ const claude = (): AgentConfig =>
 		capabilities: getAgentCapabilities('claude-code'),
 	}) as AgentConfig;
 
+const codexAgent = (): AgentConfig =>
+	({
+		...getAgentDefinition('codex')!,
+		available: true,
+		path: '/usr/local/bin/codex',
+		capabilities: getAgentCapabilities('codex'),
+	}) as AgentConfig;
+
 const spawnOf = (overrides: Partial<GroupChatSpawn> = {}): GroupChatSpawn => ({
 	processId: 'group-chat-p1',
 	providerId: 'claude-code',
@@ -82,7 +90,26 @@ describe('prepareGroupChatSpawn', () => {
 				prompt: 'the prompt',
 				readOnlyMode: false,
 			});
-			expect(deps.beginTurn).toHaveBeenCalledExactlyOnceWith('group-chat-p1');
+			expect(deps.beginTurn).toHaveBeenCalledExactlyOnceWith('group-chat-p1', {
+				toolType: 'claude-code',
+			});
+		});
+
+		it('starts the clock with the model the turn runs, so its tokens can be priced', async () => {
+			const deps = depsOf();
+			await prepareGroupChatSpawn(
+				spawnOf({
+					providerId: 'codex',
+					agent: codexAgent(),
+					nativeTurn: { permissionMode: 'full', modelId: 'gpt-6.2-sol' },
+				}),
+				deps
+			);
+
+			expect(deps.beginTurn).toHaveBeenCalledExactlyOnceWith('group-chat-p1', {
+				toolType: 'codex',
+				customModel: 'gpt-6.2-sol',
+			});
 		});
 
 		it('prefers an explicit command over the agent’s, and carries the read-only flag', async () => {
@@ -124,7 +151,10 @@ describe('prepareGroupChatSpawn', () => {
 		// consult whose prompt carried a long history went into argv and the spawn died with E2BIG.
 		it('sends a prompt too long for the command line over stdin, for an agent that reads it', async () => {
 			const long = 'x'.repeat(POSIX_PROMPT_ARGV_MAX_BYTES + 1);
-			const prepared = await prepareGroupChatSpawn(spawnOf({ prompt: long }), depsOf());
+			const prepared = await prepareGroupChatSpawn(
+				spawnOf({ providerId: 'codex', agent: codexAgent(), prompt: long }),
+				depsOf()
+			);
 
 			expect(prepared.prompt).toBe(long);
 			expect(prepared.sendPromptViaStdinRaw).toBe(true);
@@ -132,8 +162,16 @@ describe('prepareGroupChatSpawn', () => {
 		});
 
 		it('keeps a normal prompt on the command line', async () => {
-			const prepared = await prepareGroupChatSpawn(spawnOf(), depsOf());
+			const prepared = await prepareGroupChatSpawn(
+				spawnOf({ providerId: 'codex', agent: codexAgent() }),
+				depsOf()
+			);
 			expect(prepared.sendPromptViaStdinRaw).toBe(false);
+		});
+
+		it('sends every Claude Code prompt over stdin, however short', async () => {
+			const prepared = await prepareGroupChatSpawn(spawnOf(), depsOf());
+			expect(prepared.sendPromptViaStdinRaw).toBe(true);
 		});
 
 		it('keeps an over-long prompt in argv for an agent that cannot read stdin', async () => {
@@ -580,7 +618,9 @@ describe('prepareGroupChatSpawn', () => {
 						sendPromptViaStdinRaw: false,
 					});
 					expect(promptArgs).not.toHaveBeenCalled();
-					expect(deps.beginTurn).toHaveBeenCalledExactlyOnceWith('group-chat-p1');
+					expect(deps.beginTurn).toHaveBeenCalledExactlyOnceWith('group-chat-p1', {
+						toolType: 'grok',
+					});
 					if (ssh) {
 						expect(artifact).toMatchObject(destination);
 						expect(prepared.command).toBe('ssh');
@@ -785,7 +825,9 @@ describe('prepareGroupChatSpawn', () => {
 					expect(prepared.sshRemoteCommand).not.toContain(artifact.content);
 					expect([...prepared.args, script].join('\n')).not.toContain('replacement');
 					expect(script).not.toContain(grok.path);
-					expect(deps.beginTurn).toHaveBeenCalledExactlyOnceWith(request.processId);
+					expect(deps.beginTurn).toHaveBeenCalledExactlyOnceWith(request.processId, {
+						toolType: request.providerId,
+					});
 				}
 			);
 		});

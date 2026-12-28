@@ -77,12 +77,6 @@ vi.mock('electron', () => ({
 vi.mock('../../../main/maestro-cli-manager', () => ({
 	resolveBundledCliPathSync: () => null,
 }));
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-vi.mock('../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-}));
 vi.mock('../../../main/web-server/callbacks/remoteRequest', () => ({
 	requestFromRenderer: vi.fn(),
 }));
@@ -112,6 +106,7 @@ import {
 	followHostingSetting,
 	hostingSettingOf,
 	readHostingSwitches,
+	watchSshRemotes,
 	type HostingSettingStore,
 } from '../../../main/federation/hosting-gate';
 import { registerFederationHandlers } from '../../../main/ipc/handlers/federation';
@@ -128,6 +123,9 @@ import type { SshForwardLease } from '../../../shared/maestro-lib/client/ssh-for
 import type { MaestroClient } from '../../../shared/maestro-lib/client/types';
 import type { AgentRecord } from '../../../shared/maestro-lib/store/records';
 import type { SshRemoteConfig } from '../../../shared/types';
+import { STORE_WATCH_COALESCE_MS, watchStoreValue } from '../../../main/stores/store-watch';
+import { AUTO_FEDERATION_DEBOUNCE_MS } from '../../../main/federation/auto-federation';
+import { makeDeferredSessionsStore } from '../../helpers/deferredSessionsStore';
 
 const remoteOf = (id: string): SshRemoteConfig =>
 	({
@@ -190,6 +188,8 @@ function bootApp(options: {
 	/** Bring a settings store the test already prepared (the migration ran on it). */
 	settings?: ReturnType<typeof fakeStore>;
 	transport?: { acquireForward: (remote: SshRemoteConfig) => SshForwardLease };
+	/** Bring the sessions store (the app's deferred one) in place of the fake. */
+	sessions?: { get(key: string): unknown; set(key: string, value: unknown): void };
 }) {
 	const settings =
 		options.settings ??
@@ -199,12 +199,13 @@ function bootApp(options: {
 			...(options.migrated === false ? {} : { [MIGRATION_MARKER]: true }),
 			sshRemotes: options.remotes ?? [remoteOf('r1')],
 		});
-	const sessions = fakeStore({ sessions: options.agents ?? [sshAgent('a1', 'r1')] });
+	const sessions =
+		options.sessions ?? fakeStore({ sessions: options.agents ?? [sshAgent('a1', 'r1')] });
 	const safeSend = vi.fn();
 	const hosting = hostingSettingOf(settings as unknown as HostingSettingStore);
 	const stopFederation = startFederationWhileHosting({
 		readRemotes: () => settings.get('sshRemotes') as SshRemoteConfig[],
-		watchRemotes: (onChange) => settings.onDidChange('sshRemotes', onChange),
+		watchRemotes: (onChange) => watchSshRemotes(settings, onChange),
 		safeSend,
 		hosting,
 		...(options.transport
@@ -228,7 +229,9 @@ function bootApp(options: {
 			return switches.federationAutoMove && switches.federationHostedAgents;
 		},
 		hosting,
-		watchSessions: (onChange) => sessions.onDidChange('sessions', onChange),
+		// As the IPC bootstrap wires it.
+		watchAgents: (read, onChange) =>
+			watchStoreValue({ store: sessions, key: 'sessions', read, onChange }),
 		safeSend,
 	});
 	const handlers = new Map<string, (...args: unknown[]) => Promise<unknown>>(
@@ -485,6 +488,30 @@ describe('a change made outside the store (maestro-cli settings set)', () => {
 		expect(vi.getTimerCount()).toBe(0);
 		app.stopFederation();
 	});
+
+	it('mirrors an SSH remote added after Federation started, and drops one that was removed', async () => {
+		vi.useFakeTimers();
+		const transport = countingTransport();
+		const app = bootApp({ hosting: true, remotes: [], agents: [], transport });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(transport.live()).toBe(0);
+
+		app.settings.writeFile('sshRemotes', [remoteOf('late')]);
+		settleHostingAfterExternalChange();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(transport.live()).toBe(1);
+
+		// Any other outside change leaves the connection alone.
+		settleHostingAfterExternalChange();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(transport.live()).toBe(1);
+
+		app.settings.writeFile('sshRemotes', []);
+		settleHostingAfterExternalChange();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(transport.live()).toBe(0);
+		app.stopFederation();
+	});
 });
 
 describe('hosting on, automatic moves off', () => {
@@ -526,6 +553,106 @@ describe('hosting on, automatic moves off', () => {
 		const { setupCalls } = await threePasses(true);
 		expect(setupCalls).toBeGreaterThan(0);
 		expect(setupHostFromDesktop).toHaveBeenCalled();
+	});
+});
+
+describe('an agent edit, through the real deferred sessions store', () => {
+	const SETTLE_MS = STORE_WATCH_COALESCE_MS + AUTO_FEDERATION_DEBOUNCE_MS;
+	const local = { ...sshAgent('local', 'r1'), sessionSshRemoteConfig: undefined } as AgentRecord;
+	let stored: ReturnType<typeof makeDeferredSessionsStore>;
+	let nudge: ReturnType<typeof vi.spyOn>;
+
+	beforeEach(() => {
+		stored = makeDeferredSessionsStore([sshAgent('a1', 'down'), local]);
+		nudge = vi.spyOn(AutoFederationCoordinator.prototype, 'nudge');
+		vi.useFakeTimers();
+	});
+	afterEach(() => {
+		nudge.mockRestore();
+		vi.useRealTimers();
+		stored.cleanup();
+	});
+
+	const agents = () => stored.store.get('sessions') as AgentRecord[];
+	const edit = (id: string, patch: Partial<AgentRecord>) =>
+		stored.store.set(
+			'sessions',
+			agents().map((agent) => (agent.id === id ? { ...agent, ...patch } : agent))
+		);
+
+	async function boot(options: { hosting: boolean; autoMove: boolean }) {
+		const app = bootApp({
+			...options,
+			remotes: [remoteOf('down')],
+			sessions: stored.store as never,
+			transport: countingTransport({ down: 'host-down' }),
+		});
+		// Past the first pass, so what follows is the edit's doing and not the launch's.
+		await vi.advanceTimersByTimeAsync(31_000);
+		nudge.mockClear();
+		vi.mocked(setupHostFromDesktop).mockClear();
+		processCalls.length = 0;
+		return {
+			...app,
+			shutDown: () => {
+				app.settings.set('federationHostedAgents', false);
+				app.stopFederation();
+			},
+		};
+	}
+
+	it('starts one pass, soon after the edit', async () => {
+		const app = await boot({ hosting: true, autoMove: false });
+		const passAt = async () =>
+			((await app.call('federation:autoStatus')) as { lastPassAt?: number }).lastPassAt ?? 0;
+		const before = await passAt();
+
+		edit('a1', { cwd: '/home/me/other' });
+		edit('a1', { customEnvVars: { MODE: 'x' } } as Partial<AgentRecord>);
+		await vi.advanceTimersByTimeAsync(SETTLE_MS);
+
+		expect(nudge).toHaveBeenCalledTimes(1);
+		expect(await passAt()).toBeGreaterThan(before);
+		app.shutDown();
+	});
+
+	it('ignores tab rows, tab names, provider sessions, and local agents', async () => {
+		const app = await boot({ hosting: true, autoMove: false });
+		for (let row = 0; row < 20; row++) {
+			const tab = { id: 'a1-tab', name: `n${row}`, agentSessionId: `s${row}`, logs: [{ id: row }] };
+			edit('a1', { aiTabs: [tab], state: row % 2 ? 'busy' : 'idle' } as never);
+			edit('local', { cwd: `/work/${row}` });
+			await vi.advanceTimersByTimeAsync(STORE_WATCH_COALESCE_MS);
+		}
+		expect(nudge).not.toHaveBeenCalled();
+		app.shutDown();
+	});
+
+	it('runs a pass that changes no host with automatic moves off', async () => {
+		const app = await boot({ hosting: true, autoMove: false });
+		edit('a1', { cwd: '/home/me/other' });
+		await vi.advanceTimersByTimeAsync(SETTLE_MS);
+		expect(nudge).toHaveBeenCalledTimes(1);
+		expect(setupHostFromDesktop).not.toHaveBeenCalled();
+		expect(processCalls.filter((call) => /\b(ssh|scp)\b/.test(call))).toEqual([]);
+		app.shutDown();
+	});
+
+	it('does nothing with hosted agents off, or turned off after the edit', async () => {
+		const off = await boot({ hosting: false, autoMove: true });
+		edit('a1', { cwd: '/home/me/other' });
+		await vi.advanceTimersByTimeAsync(20 * MINUTE);
+		expect(nudge).not.toHaveBeenCalled();
+		expect(processCalls).toEqual([]);
+
+		off.settings.set('federationHostedAgents', true);
+		await vi.advanceTimersByTimeAsync(0);
+		nudge.mockClear();
+		edit('a1', { cwd: '/home/me/third' });
+		off.shutDown();
+		await vi.advanceTimersByTimeAsync(20 * MINUTE);
+		expect(nudge).not.toHaveBeenCalled();
+		expect(setupHostFromDesktop).not.toHaveBeenCalled();
 	});
 });
 

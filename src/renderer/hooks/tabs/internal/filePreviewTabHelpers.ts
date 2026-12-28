@@ -174,6 +174,8 @@ export function draftWrittenElsewhere(
 	return owner !== undefined && owner !== path ? owner : undefined;
 }
 
+import { withBridgeReadRecovery } from '../../../../shared/bridgeError';
+
 /** A file's current bytes and modification time, as a preview tab stores them. */
 export interface FilePreviewDiskContent {
 	content: string;
@@ -189,13 +191,15 @@ export async function readFilePreviewContent(
 	path: string,
 	sshRemoteId?: string
 ): Promise<FilePreviewDiskContent | null> {
-	const [content, stat] = await Promise.all([
-		window.maestro.fs.readFile(path, sshRemoteId),
-		window.maestro.fs.stat(path, sshRemoteId),
-	]);
-	if (content === null) return null;
-	return {
-		content,
-		lastModified: stat?.modifiedAt ? new Date(stat.modifiedAt).getTime() : Date.now(),
-	};
+	return withBridgeReadRecovery(async () => {
+		const [content, stat] = await Promise.all([
+			window.maestro.fs.readFile(path, sshRemoteId),
+			window.maestro.fs.stat(path, sshRemoteId),
+		]);
+		if (content === null) return null;
+		return {
+			content,
+			lastModified: stat?.modifiedAt ? new Date(stat.modifiedAt).getTime() : Date.now(),
+		};
+	});
 }

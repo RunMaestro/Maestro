@@ -4,11 +4,13 @@
  * change relay, failure handling, and the Encore gate (D3).
  */
 
+import { nodeSqliteBetterSqlite3Mock } from '../../helpers/nodeSqlite';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as path from 'path';
 import * as os from 'os';
 import * as fs from 'fs';
 
+vi.mock('better-sqlite3', () => nodeSqliteBetterSqlite3Mock());
 vi.mock('electron', () => ({ app: { getPath: () => os.tmpdir() } }));
 vi.mock('../../../main/utils/remote-fs', () => ({
 	findAncestorWithDirRemote: vi.fn(),
@@ -31,12 +33,12 @@ vi.mock('../../../main/stores/getters', () => ({
 		},
 	}),
 }));
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 
 import {
 	DATAVIEW_INDEX_IDLE_MS,
 	DATAVIEW_JS_DISABLED_MESSAGE,
 	DATAVIEW_JS_MAX_READ_BYTES,
+	DATAVIEW_HEAP_PRESSURE_BYTES,
 	DATAVIEW_MAX_OPEN_ROOTS,
 	DataviewService,
 	dataviewJsUntrustedMessage,
@@ -46,10 +48,11 @@ import {
 	setDataviewServiceForTests,
 	shutdownDataviewService,
 	type DataviewChangeEvent,
+	type DataviewServiceOptions,
 } from '../../../main/dataview/dataview-service';
 import type { VaultFs, VaultListing } from '../../../main/dataview/vault-fs';
 import { encoreDisabledMessage } from '../../../shared/encoreFeatureDefaults';
-import { PageIndex, decodeSandboxSnapshot } from '../../../shared/dataview';
+import { PageIndex, dataviewContentHash, decodeSandboxSnapshot } from '../../../shared/dataview';
 
 /** In-memory vaults by root. Each file is `{ text, mtime }` so a test can edit one in place. */
 type MemoryVault = Record<string, string>;
@@ -93,8 +96,9 @@ describe('DataviewService', () => {
 		return root;
 	}
 
-	function createService(): DataviewService {
+	function createService(overrides: DataviewServiceOptions = {}): DataviewService {
 		return new DataviewService({
+			...overrides,
 			cacheDir: () => cacheDir,
 			resolveRoot,
 			watch: false,
@@ -220,6 +224,24 @@ describe('DataviewService', () => {
 		expect(service.status(roots[1])).toBeNull();
 		expect(dispose).not.toHaveBeenCalled();
 		expect(service.statuses().at(-1)?.root).toBe(roots[DATAVIEW_MAX_OPEN_ROOTS]);
+	});
+
+	it('closes the other roots before opening one while the heap is nearly full', async () => {
+		let usedHeap = 0;
+		const pressed = createService({ usedHeapBytes: () => usedHeap });
+		const [a, b, c] = [vault('heap-a'), vault('heap-b'), vault('heap-c')];
+		await pressed.getIndex(fileIn(a), agent);
+		await pressed.getIndex(fileIn(b), agent);
+		expect(pressed.openRootCount).toBe(2);
+
+		usedHeap = DATAVIEW_HEAP_PRESSURE_BYTES;
+		// A root that is already open costs nothing new, so nothing closes.
+		await pressed.getIndex(fileIn(a), agent);
+		expect(pressed.openRootCount).toBe(2);
+
+		await pressed.getIndex(fileIn(c), agent);
+		expect(pressed.statuses().map((status) => status.root)).toEqual([c]);
+		await pressed.disposeAll();
 	});
 
 	it('never lets a root revision go back when its index is reopened', async () => {
@@ -404,6 +426,27 @@ describe('DataviewService requests', () => {
 		if (response.result.kind !== 'list') return;
 		expect(response.result.items).toHaveLength(1);
 		expect(resolveAgent).toHaveBeenCalledWith('local');
+	});
+
+	it('queries the vault of the agent for markdown that is no note, with an empty `this`', async () => {
+		const response = await service.query({
+			source: 'LIST FROM "People" WHERE !this.file',
+			agentId: 'local',
+		});
+
+		expect(response).toMatchObject({ root: localRoot, path: '' });
+		expect(response.result.kind).toBe('list');
+		if (response.result.kind !== 'list') return;
+		expect(response.result.items).toHaveLength(2);
+
+		await expect(
+			service.queryInline({ filePath: null, expression: 'this.file.name', agentId: 'remote' })
+		).resolves.toMatchObject({
+			root: remoteRoot,
+			sshRemoteId: 'remote-1',
+			path: '',
+			result: { kind: 'value', value: null },
+		});
 	});
 
 	it('runs a TABLE over a folder source and returns wire values', async () => {
@@ -614,6 +657,296 @@ describe('DataviewService requests', () => {
 			).rejects.toThrow('Dataview: block must be a whole number from 1');
 		});
 	});
+
+	describe('noteEmbed', () => {
+		const embedFiles: MemoryVault = {
+			'Notes/Host.md': '![[Target]]',
+			'Deep/Target.md':
+				'---\nk: v\n---\n# One\nseen %%hidden%%\n![[pic.png|300]] ![[gone.png]]\n# Two\ntwo',
+			'Notes/C#.md': 'sharp',
+			'assets/pic.png': '',
+			'files/report.pdf': '',
+		};
+		let embedService: DataviewService;
+		const embed = async (reference: string) =>
+			(
+				await embedService.noteEmbed({
+					filePath: `${remoteRoot}/Notes/Host.md`,
+					agentId: 'remote',
+					reference,
+				})
+			).result;
+
+		beforeEach(() => {
+			embedService = new DataviewService({
+				resolveRoot,
+				resolveAgent,
+				watch: false,
+				cacheDir: () => null,
+				createVaultFs: (root, sshRemoteId) => memoryFs(root, embedFiles, sshRemoteId),
+			});
+		});
+
+		afterEach(async () => {
+			await embedService.disposeAll();
+		});
+
+		it('answers the section without comments, and the vault path of each image it names', async () => {
+			expect(await embed('Target#One')).toEqual({
+				kind: 'note',
+				path: 'Deep/Target.md',
+				markdown: '# One\nseen\n![[pic.png|300]] ![[gone.png]]',
+				images: { 'pic.png': 'assets/pic.png' },
+			});
+		});
+
+		it('resolves a fragment alone to the note it sits in, and a file name that holds a #', async () => {
+			expect(await embed('#Nope')).toEqual({ kind: 'missing-section', path: 'Notes/Host.md' });
+			expect(await embed('C#')).toMatchObject({ path: 'Notes/C#.md', markdown: 'sharp' });
+		});
+
+		it('names a file that is no note, and says when nothing is there', async () => {
+			expect(await embed('report.pdf')).toEqual({ kind: 'file', path: 'files/report.pdf' });
+			expect(await embed('Missing')).toEqual({ kind: 'missing-note' });
+			expect(await embed('../../etc/passwd')).toEqual({ kind: 'missing-note' });
+		});
+	});
+
+	describe('Obsidian Tasks blocks and the render cache', () => {
+		const taskFiles: MemoryVault = {
+			...files,
+			'Tasks/Home.md': '# Home\n- [ ] fix roof\n- [x] paid tax\n- [ ] sell car #car\n',
+			'templates/T.md': '- [ ] template task\n',
+			'.obsidian/plugins/obsidian-tasks-plugin/data.json': JSON.stringify({
+				globalFilter: '',
+				globalQuery: 'path does not include templates/',
+			}),
+			'Notes/Mixed.md': [
+				'```tasks', //            1
+				'not done', //            2
+				'```', //                 3
+				'```dataviewjs', //       4
+				'dv.paragraph(1)', //     5
+				'```', //                 6
+				'```dataview', //         7
+				'LIST FROM "People"', //  8
+				'```', //                 9
+			].join('\n'),
+		};
+		let tasksService: DataviewService;
+		let renderDir: string;
+
+		beforeEach(() => {
+			renderDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dataview-render-'));
+			tasksService = new DataviewService({
+				resolveRoot,
+				resolveAgent,
+				watch: false,
+				cacheDir: () => null,
+				renderCacheDir: () => renderDir,
+				createVaultFs: (root, sshRemoteId) => memoryFs(root, taskFiles, sshRemoteId),
+			});
+		});
+
+		afterEach(async () => {
+			await tasksService.disposeAll();
+			fs.rmSync(renderDir, { recursive: true, force: true });
+		});
+
+		/** The task texts of a task result, group headings dropped. */
+		const taskTexts = (result: unknown): string[] => {
+			const flatten = (rows: unknown[]): string[] =>
+				rows.flatMap((row) => {
+					const record = row as { rows?: unknown[]; text?: string };
+					return record.rows ? flatten(record.rows) : [String(record.text)];
+				});
+			return flatten((result as { groups?: unknown[] }).groups ?? []);
+		};
+
+		it("runs a tasks query as Obsidian Tasks would, with the vault's global query applied", async () => {
+			const response = await tasksService.query({
+				filePath: path.join(localRoot, 'Notes', 'C.md'),
+				source: 'not done',
+				agentId: 'local',
+				language: 'tasks',
+			});
+
+			expect(response.result.kind).toBe('task');
+			expect(taskTexts(response.result).sort()).toEqual(['fix roof', 'sell car #car']);
+		});
+
+		it('notes instructions it left out as a warning, and still runs the rest', async () => {
+			const response = await tasksService.query({
+				filePath: path.join(localRoot, 'Notes', 'C.md'),
+				source: 'tags include #car\nsort by urgency',
+				agentId: 'local',
+				language: 'tasks',
+			});
+
+			expect(taskTexts(response.result)).toEqual(['sell car #car']);
+			expect(response.result.kind === 'task' && response.result.warnings).toEqual([
+				expect.stringContaining('sort by urgency'),
+			]);
+		});
+
+		it('numbers tasks and dataview fences together in queryFile, skipping dataviewjs', async () => {
+			const response = await tasksService.queryFile({
+				filePath: path.join(localRoot, 'Notes', 'Mixed.md'),
+				agentId: 'local',
+			});
+
+			expect(response.result.kind).toBe('blocks');
+			if (response.result.kind !== 'blocks') return;
+			expect(response.result.blockCount).toBe(2);
+			expect(response.result.blocks.map(({ language, block }) => ({ language, block }))).toEqual([
+				{ language: 'tasks', block: 1 },
+				{ language: 'dataviewjs', block: null },
+				{ language: 'dataview', block: 2 },
+			]);
+			expect(response.result.blocks[0].result?.kind).toBe('task');
+		});
+
+		it('keeps a block output per note content and host, and Rebuild Index drops the vault outputs', async () => {
+			const filePath = path.join(localRoot, 'Notes', 'C.md');
+			const request = {
+				filePath,
+				agentId: 'local',
+				contentHash: 'h1',
+				kind: 'tasks' as const,
+				source: 'not done',
+			};
+
+			expect(await tasksService.renderCacheGet(request)).toBeNull();
+			expect(
+				await tasksService.renderCachePut({
+					...request,
+					value: { kept: true },
+					root: localRoot,
+					revision: 1,
+				})
+			).toBe(true);
+			expect(await tasksService.renderCacheGet(request)).toEqual({
+				value: { kept: true },
+				renderedAt: expect.any(Number),
+			});
+			expect(await tasksService.renderCacheGet({ ...request, contentHash: 'h2' })).toBeNull();
+			// The same path on another host is another note.
+			expect(await tasksService.renderCacheGet({ ...request, agentId: 'remote' })).toBeNull();
+
+			await tasksService.rebuildIndex({ root: localRoot });
+			expect(await tasksService.renderCacheGet(request)).toBeNull();
+		});
+
+		describe('whether a kept output is still current', () => {
+			const note = () => path.join(localRoot, 'Notes', 'Mixed.md');
+			const source = 'LIST FROM "People"';
+
+			/** Run the note's `dataview` block and keep its output, as a window does. */
+			async function renderAndKeep(service: DataviewService) {
+				const { root, revision, result } = await service.query({
+					filePath: note(),
+					agentId: 'local',
+					source,
+				});
+				const request = {
+					filePath: note(),
+					agentId: 'local',
+					contentHash: dataviewContentHash(taskFiles['Notes/Mixed.md'] as string),
+					kind: 'dataview' as const,
+					source,
+				};
+				await service.renderCachePut({ ...request, value: { result }, root, revision });
+				return { request, revision };
+			}
+
+			/** The app after a restart: a new service over the same folders. */
+			function restarted(vault: MemoryVault): DataviewService {
+				return new DataviewService({
+					resolveRoot,
+					resolveAgent,
+					watch: false,
+					cacheDir: () => null,
+					renderCacheDir: () => renderDir,
+					createVaultFs: (root, sshRemoteId) => memoryFs(root, vault, sshRemoteId),
+				});
+			}
+
+			it('is current while no file of the vault changed, in this session and the next', async () => {
+				const { request, revision } = await renderAndKeep(tasksService);
+				expect(await tasksService.renderCacheCheck(request)).toBe(revision);
+
+				const next = restarted(taskFiles);
+				try {
+					expect(await next.renderCacheCheck(request)).not.toBeNull();
+				} finally {
+					await next.disposeAll();
+				}
+			});
+
+			it('is stale once ANOTHER note changed while Maestro was not running', async () => {
+				const { request } = await renderAndKeep(tasksService);
+				const next = restarted({ ...taskFiles, 'Tasks/Home.md': '# Home, rewritten\n' });
+				try {
+					expect(await next.renderCacheGet(request)).not.toBeNull();
+					expect(await next.renderCacheCheck(request)).toBeNull();
+				} finally {
+					await next.disposeAll();
+				}
+			});
+
+			it('takes the revision of an output too large to keep, and nothing for one never kept', async () => {
+				const { request, revision } = await renderAndKeep(tasksService);
+				const unkept = { ...request, source: 'LIST' };
+				expect(await tasksService.renderCacheCheck(unkept)).toBeNull();
+				expect(await tasksService.renderCacheCheck({ ...unkept, revision })).toBe(revision);
+			});
+
+			it('keeps an output the vault has moved past, but as stale', async () => {
+				const { request, revision } = await renderAndKeep(tasksService);
+				await tasksService.renderCachePut({
+					...request,
+					value: 'late',
+					root: localRoot,
+					revision: revision - 1,
+				});
+				expect(await tasksService.renderCacheGet(request)).toMatchObject({ value: 'late' });
+				expect(await tasksService.renderCacheCheck(request)).toBeNull();
+			});
+
+			it('reports every block of a note with its render time and whether it is current', async () => {
+				await renderAndKeep(tasksService);
+				const status = await tasksService.noteRenderStatus({ filePath: note(), agentId: 'local' });
+
+				expect(status).toMatchObject({ root: localRoot, path: 'Notes/Mixed.md' });
+				expect(status.blocks).toEqual([
+					{ language: 'tasks', line: 1, renderedAt: null, current: false },
+					{ language: 'dataviewjs', line: 4, renderedAt: null, current: false },
+					{ language: 'dataview', line: 7, renderedAt: expect.any(Number), current: true },
+				]);
+				expect(status.renderedAt).toBe(status.blocks[2].renderedAt);
+			});
+		});
+
+		it('refuses a malformed render-cache request', async () => {
+			const filePath = path.join(localRoot, 'Notes', 'C.md');
+			const request = {
+				filePath,
+				agentId: 'local',
+				contentHash: 'h1',
+				kind: 'tasks' as const,
+				source: 'x',
+			};
+			await expect(
+				tasksService.renderCacheGet({ ...request, kind: 'calendar' as never })
+			).rejects.toThrow('Dataview: kind must be dataview, tasks, or dataviewjs');
+			await expect(
+				tasksService.renderCacheGet({ ...request, filePath: 'Notes/C.md' })
+			).rejects.toThrow('Dataview: filePath must be an absolute path');
+			await expect(tasksService.renderCacheGet({ ...request, contentHash: '' })).rejects.toThrow(
+				'Dataview: contentHash must be a non-empty string'
+			);
+		});
+	});
 });
 
 describe('the Dataview Encore gate (D3)', () => {
@@ -646,7 +979,7 @@ describe('the Dataview Encore gate (D3)', () => {
 	it('refuses every request with the turned-off message while the flag is off, and opens nothing', async () => {
 		const off = encoreDisabledMessage('dataview');
 		expect(off).toBe(
-			'Dataview is turned off. Turn it on in Settings > Plugins, or run: maestro-cli encore enable dataview'
+			'Obsidian Compatibility is turned off. Turn it on in Settings > Plugins, or run: maestro-cli encore enable dataview'
 		);
 		const agentId = 'agent-1';
 
@@ -791,6 +1124,14 @@ describe('DataviewJS requests (D3, D4)', () => {
 			);
 			expect(snapshot.pages.map((page) => page.path)).toContain('Notes/Other.md');
 			expect(snapshot.stars).toEqual([]);
+		});
+
+		it('answers a script in no note with the same index and no page to bind', async () => {
+			const noteless = await service.jsSnapshot({ filePath: null, agentId: 'local' });
+			const inNote = await service.jsSnapshot({ filePath: note, agentId: 'local' });
+			expect(noteless.path).toBe('');
+			expect(noteless.root).toBe(root);
+			expect(noteless.result).toBe(inNote.result);
 		});
 
 		it('encodes once per index state: every block that asks gets the same text', async () => {
@@ -1031,6 +1372,11 @@ describe('DataviewJS trust (D3, DV-12, D8)', () => {
 			await expect(service.jsRoot({ filePath: remoteNote, agentId: 'remote' })).resolves.toEqual({
 				root: remoteRoot,
 				sshRemoteId: 'remote-1',
+			});
+			// A chat message is held to the trust of the vault its agent works in.
+			await expect(service.jsRoot({ filePath: null, agentId: 'local' })).resolves.toEqual({
+				root,
+				sshRemoteId: null,
 			});
 			expect(opened).toBe(0);
 		});

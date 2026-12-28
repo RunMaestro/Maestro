@@ -11,7 +11,8 @@
  *    whole id.
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi, type MockInstance } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 
 vi.mock('../../../cli/services/maestro-client', () => ({
 	withMaestroClient: vi.fn(),
@@ -121,28 +122,17 @@ function printed(logSpy: MockInstance): string {
 }
 
 describe('maestro-cli steer-auto-run', () => {
-	let exitSpy: MockInstance;
-	let logSpy: MockInstance;
-
-	beforeEach(() => {
-		vi.clearAllMocks();
+	const spies = useCliProcessSpies({ exitBehavior: 'process.exit' }, () => {
 		sent = [];
 		cliActivity.busy = false;
 		cliActivity.activity = undefined;
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		vi.spyOn(console, 'error').mockImplementation(() => {});
-		// The real `process.exit` never returns, and `failCommand` is typed
-		// `never` on that promise, so the stand-in throws to keep the same flow.
-		exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('process.exit');
-		});
 		stubDesktop();
 	});
 
 	/** Run a command that is expected to bail out, swallowing the fake exit. */
 	async function expectExit(run: Promise<void>): Promise<void> {
 		await expect(run).rejects.toThrow('process.exit');
-		expect(exitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	}
 
 	describe('send', () => {
@@ -158,7 +148,7 @@ describe('maestro-cli steer-auto-run', () => {
 					background: false,
 				},
 			]);
-			expect(JSON.parse(printed(logSpy))).toMatchObject({
+			expect(JSON.parse(printed(spies.consoleSpy))).toMatchObject({
 				success: true,
 				sessionId: 'agent-1',
 				note: { id: 'note-new' },
@@ -175,14 +165,16 @@ describe('maestro-cli steer-auto-run', () => {
 			await expectExit(steerAutoRunSend('use the v3 endpoint', { agent: 'alpha', json: true }));
 
 			expect(sent).toHaveLength(0);
-			const output = [...errors.mock.calls, ...logSpy.mock.calls].map(String).join('\n');
+			const output = [...errors.mock.calls, ...spies.consoleSpy.mock.calls].map(String).join('\n');
 			expect(output).toContain('running headless in maestro-cli (PID 4242)');
 			expect(output).toContain('--visible');
 		});
 
 		it('says the note opens the next task or goal iteration', async () => {
 			await steerAutoRunSend('use the v3 endpoint', { agent: 'alpha' });
-			expect(printed(logSpy)).toContain('it opens the next Auto Run task or goal iteration');
+			expect(printed(spies.consoleSpy)).toContain(
+				'it opens the next Auto Run task or goal iteration'
+			);
 		});
 
 		it('refuses an empty note without talking to the desktop', async () => {
@@ -214,7 +206,7 @@ describe('maestro-cli steer-auto-run', () => {
 			stubDesktop({ fail: 'No Auto Run is active on this agent' });
 
 			await expectExit(steerAutoRunSend('steer left', { agent: 'alpha', json: true }));
-			expect(printed(logSpy)).toContain('No Auto Run is active on this agent');
+			expect(printed(spies.consoleSpy)).toContain('No Auto Run is active on this agent');
 		});
 	});
 
@@ -222,7 +214,7 @@ describe('maestro-cli steer-auto-run', () => {
 		it('returns everything as JSON, full replies included', async () => {
 			await steerAutoRunList({ agent: 'alpha', json: true });
 
-			expect(JSON.parse(printed(logSpy))).toEqual({
+			expect(JSON.parse(printed(spies.consoleSpy))).toEqual({
 				success: true,
 				sessionId: 'agent-1',
 				steerable: true,
@@ -234,7 +226,7 @@ describe('maestro-cli steer-auto-run', () => {
 		it('shows each delivered note with its reply for a human', async () => {
 			await steerAutoRunList({ agent: 'alpha' });
 
-			const out = printed(logSpy);
+			const out = printed(spies.consoleSpy);
 			expect(out).toContain('note-aaa111');
 			expect(out).toContain('stop after this doc');
 			expect(out).toContain('reply: [steered] Halting after this document.');
@@ -244,7 +236,7 @@ describe('maestro-cli steer-auto-run', () => {
 			stubDesktop({ deliveries: [{ deliveryId: 'd1', notes: [PENDING[0]] }] });
 			await steerAutoRunList({ agent: 'alpha' });
 
-			expect(printed(logSpy)).toContain('reply: still working');
+			expect(printed(spies.consoleSpy)).toContain('reply: still working');
 		});
 
 		// With no run in flight nothing is left to answer, so "still working"
@@ -253,7 +245,7 @@ describe('maestro-cli steer-auto-run', () => {
 			stubDesktop({ steerable: false, deliveries: [{ deliveryId: 'd1', notes: [PENDING[0]] }] });
 			await steerAutoRunList({ agent: 'alpha' });
 
-			const out = printed(logSpy);
+			const out = printed(spies.consoleSpy);
 			expect(out).toContain('No steerable Auto Run');
 			expect(out).toContain('reply: the run ended before this task replied');
 		});
@@ -270,14 +262,14 @@ describe('maestro-cli steer-auto-run', () => {
 			});
 			await steerAutoRunList({ agent: 'alpha' });
 
-			expect(printed(logSpy)).toContain('reply: FAILED: context limit reached');
+			expect(printed(spies.consoleSpy)).toContain('reply: FAILED: context limit reached');
 		});
 
 		it('says so when there are no notes at all', async () => {
 			stubDesktop({ pending: [], deliveries: [] });
 			await steerAutoRunList({ agent: 'alpha' });
 
-			expect(printed(logSpy)).toContain('No steering notes.');
+			expect(printed(spies.consoleSpy)).toContain('No steering notes.');
 		});
 	});
 
@@ -303,7 +295,7 @@ describe('maestro-cli steer-auto-run', () => {
 
 			await expectExit(steerAutoRunCancel('note-old', { agent: 'alpha', json: true }));
 			expect(sent[1]).toMatchObject({ action: 'cancel', noteId: 'note-old' });
-			expect(printed(logSpy)).toContain('already delivered');
+			expect(printed(spies.consoleSpy)).toContain('already delivered');
 		});
 	});
 
@@ -323,7 +315,7 @@ describe('maestro-cli steer-auto-run', () => {
 
 			expect(sent.map((m) => m.action)).toEqual(['list', 'dismiss']);
 			expect(sent[1]).toMatchObject({ sessionId: 'agent-1', deliveryId: 'dlv-bbb222' });
-			expect(printed(logSpy)).toContain('watchdog correction');
+			expect(printed(spies.consoleSpy)).toContain('watchdog correction');
 		});
 
 		it('refuses an ambiguous prefix rather than guessing', async () => {
@@ -351,6 +343,6 @@ describe('maestro-cli steer-auto-run', () => {
 	it('list prints each delivery id so a human can dismiss it', async () => {
 		await steerAutoRunList({ agent: 'alpha' });
 
-		expect(printed(logSpy)).toContain('delivery d1');
+		expect(printed(spies.consoleSpy)).toContain('delivery d1');
 	});
 });

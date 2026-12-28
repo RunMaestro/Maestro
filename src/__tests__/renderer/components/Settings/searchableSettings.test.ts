@@ -79,6 +79,16 @@ describe('searchableSettings', () => {
 		}
 	);
 
+	it.each(['Sanitized Share Mode', 'codename', 'redact'])(
+		'finds Crew Sanitized Share Mode for %s only while Crew is enabled',
+		(query) => {
+			const id = 'encore-crew-sanitized-share';
+			expect(searchSettings(query, [], { crew: true }).some((s) => s.id === id)).toBe(true);
+			expect(searchSettings(query, [], { crew: false }).some((s) => s.id === id)).toBe(false);
+			expect(encoreTileForSetting(id)).toBe('crew');
+		}
+	);
+
 	describe('ALL_SEARCHABLE_SETTINGS', () => {
 		it('should contain entries from all tabs', () => {
 			const tabs = new Set(ALL_SEARCHABLE_SETTINGS.map((s) => s.tab));
@@ -209,12 +219,18 @@ describe('searchableSettings', () => {
 		it('hides the sub-settings of an Encore Feature that is off, but keeps its tile', () => {
 			const off = searchSettings('cue', [], { maestroCue: false }).map((s) => s.id);
 			expect(off).toContain('encore-cue');
+			expect(off).not.toContain('encore-cue-safety');
 			expect(off).not.toContain('cue-history-retention');
 			expect(off).not.toContain('general-group-cue-entries');
 
 			const on = searchSettings('cue', [], { maestroCue: true }).map((s) => s.id);
 			expect(on).toEqual(
-				expect.arrayContaining(['encore-cue', 'cue-history-retention', 'general-group-cue-entries'])
+				expect.arrayContaining([
+					'encore-cue',
+					'encore-cue-safety',
+					'cue-history-retention',
+					'general-group-cue-entries',
+				])
 			);
 		});
 
@@ -285,6 +301,7 @@ describe('searchableSettings', () => {
 				'encore-throughput-gauge',
 				'encore-dataview',
 				'encore-federation',
+				'encore-studio',
 				'encore-plugins',
 			]);
 			for (const entry of tiles) expect(tileIds.has(entry.id), entry.id).toBe(false);
@@ -356,10 +373,18 @@ describe('searchableSettings', () => {
 			['rotation starts over', 'general-did-you-know-reset'],
 			['Auto Run Inactivity Timeout', 'general-autorun-inactivity-timeout'],
 			['refactor', 'general-autorun-inactivity-timeout'],
+			['Show the programme when an Auto Run finishes', 'general-autorun-programme'],
+			["don't show this again", 'general-autorun-programme'],
+			['completion', 'general-autorun-programme'],
 			['resume paused', 'general-auto-resume'],
 			['rate limit', 'general-auto-resume'],
 			['quota', 'general-auto-resume'],
 			['give up', 'general-auto-resume-interval'],
+			['Claude dialog fixes', 'general-harness-rule-updates'],
+			['harness rules', 'general-harness-rule-updates'],
+			['startup dialogs', 'general-harness-rule-updates'],
+			['built-in rules', 'general-harness-rule-updates'],
+			['runmaestro.ai', 'general-harness-rule-updates'],
 			['forced parallel execution', 'general-input-behavior'],
 			['shift+enter', 'general-input-behavior'],
 			['prompt composer', 'general-input-behavior'],
@@ -389,7 +414,10 @@ describe('searchableSettings', () => {
 			['final response', 'general-thinking-mode'],
 			['spell check', 'general-spell-check'],
 			['spelling', 'general-spell-check'],
+			['quit confirmation', 'general-confirm-quit-while-busy'],
 			['typo', 'general-spell-check'],
+			['applause', 'general-applause'],
+			['standing ovation', 'general-applause'],
 			['user journey', 'general-user-journey'],
 			['record the files', 'general-user-journey'],
 			// Theme tab
@@ -440,6 +468,8 @@ describe('searchableSettings', () => {
 			['speed reading', 'display-bionify-reading-mode'],
 			['alt menu bar', 'display-window-chrome'],
 			['custom title bar', 'display-window-chrome'],
+			['curtain up at launch', 'display-curtains'],
+			['intermission', 'display-curtains'],
 			['compaction', 'display-context-warnings'],
 			['mindmap', 'display-document-graph'],
 			['backlinks', 'display-document-graph'],
@@ -465,6 +495,9 @@ describe('searchableSettings', () => {
 			['github pr', 'encore-cue'],
 			['cron', 'encore-cue'],
 			['global cue settings', 'encore-cue'],
+			['boundary preset', 'encore-cue-safety'],
+			['susfactor', 'encore-cue-safety'],
+			['spend cap', 'encore-cue-safety'],
 			['playbook registry', 'encore-symphony'],
 			['synopsis provider', 'encore-director-notes'],
 			['computer history', 'encore-computer-history'],
@@ -483,6 +516,8 @@ describe('searchableSettings', () => {
 			['reset peak', 'encore-throughput-gauge-display'],
 			['dataview', 'encore-dataview'],
 			['obsidian', 'encore-dataview'],
+			['obsidian compatibility', 'encore-dataview'],
+			['obsidian tasks', 'encore-dataview'],
 			['dataviewjs', 'encore-dataview-js'],
 			['trusted vaults', 'encore-dataview-trusted-roots'],
 

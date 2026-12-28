@@ -1,0 +1,46 @@
+/* The theatre variant's level pips: marquee bulbs, lit once the level is
+   reached. Fixed colours, as on the About sign. */
+.achievement-bulb {
+	display: block;
+	width: 10px;
+	height: 10px;
+	border-radius: 50%;
+	background: #4a3a1c;
+	box-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.45);
+	transition: transform 0.15s ease-out;
+}
+
+.achievement-bulb--lit {
+	background: radial-gradient(circle, #fffbe0, #ffd75e 55%, #d4a017);
+	/* The rim keeps a lit bulb visible on a light theme's card. */
+	box-shadow:
+		0 0 0 1px rgba(160, 112, 20, 0.7),
+		0 0 8px 2px rgba(255, 207, 90, 0.55);
+}
+
+.achievement-bulb-cell:hover > .achievement-bulb {
+	transform: scale(1.3);
+}
+
+/* The theatre variant's timeline: two columns that fill top to bottom, in
+   rows of a fixed height (the panel's own height and row template are set
+   inline from utils/badgeHistory.ts, which About's layout also reads). */
+.achievement-timeline {
+	display: grid;
+	grid-auto-flow: column;
+	grid-template-columns: 1fr 1fr;
+	column-gap: 28px;
+	padding: 8px 12px;
+	border-radius: 6px;
+	overflow: hidden;
+	font-size: 12px;
+}
+
+.achievement-timeline-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	min-width: 0;
+	white-space: nowrap;
+}

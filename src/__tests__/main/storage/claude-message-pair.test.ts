@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { removeClaudeMessagePair } from '../../../main/storage/claude-message-pair';
+import { removeClaudeMessagePair } from '../../../shared/maestro-lib/translation/claude-message-pair';
 
 const line = (entry: unknown) => JSON.stringify(entry);
 const jsonl = (...entries: unknown[]) => entries.map(line).join('\n') + '\n';

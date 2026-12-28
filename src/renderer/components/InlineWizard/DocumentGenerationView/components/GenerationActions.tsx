@@ -1,4 +1,5 @@
 import type { Theme } from '../../../../types';
+import { getStatusForeground } from '../../../../../shared/colorContrast';
 
 interface GenerationActionsProps {
 	theme: Theme;
@@ -34,7 +35,7 @@ export function GenerationActions({
 					className="px-6 py-3 text-base font-semibold rounded-lg transition-all hover:opacity-90 hover:scale-105"
 					style={{
 						backgroundColor: theme.colors.success,
-						color: 'white',
+						color: getStatusForeground(theme.colors, 'success'),
 					}}
 				>
 					Start Auto Run

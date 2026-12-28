@@ -23,6 +23,7 @@ import {
 	SSH_REDUCE_ENTRY_CAP_MIN_FRACTION,
 	SSH_REDUCE_ENTRY_CAP_STEP,
 } from '../../stores/settingsStore';
+import { Checkbox } from '../ui/Checkbox';
 
 export interface FilePanelSettingsSectionProps {
 	theme: Theme;
@@ -151,7 +152,7 @@ export function FilePanelSettingsSection({
 									className="px-2 py-1 rounded text-xs font-mono transition-colors"
 									style={{
 										backgroundColor: isActive ? theme.colors.accent : theme.colors.bgActivity,
-										color: isActive ? theme.colors.bgMain : theme.colors.textMain,
+										color: isActive ? theme.colors.accentForeground : theme.colors.textMain,
 										border: `1px solid ${isActive ? theme.colors.accent : theme.colors.border}`,
 									}}
 								>
@@ -178,12 +179,10 @@ export function FilePanelSettingsSection({
 								separate round-trip, so a smaller cap returns sooner on large remote trees.
 							</p>
 						</div>
-						<input
-							type="checkbox"
+						<Checkbox
+							theme={theme}
 							checked={sshReduceEntryCapEnabled}
-							onChange={(e) => onSshReduceEntryCapEnabledChange(e.target.checked)}
-							className="w-4 h-4 flex-shrink-0 cursor-pointer"
-							style={{ accentColor: theme.colors.accent }}
+							onChange={onSshReduceEntryCapEnabledChange}
 						/>
 					</label>
 

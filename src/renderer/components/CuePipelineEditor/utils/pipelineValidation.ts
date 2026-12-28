@@ -25,11 +25,16 @@ export const DEFAULT_TRIGGER_LABELS: Record<CueEventType, string> = {
 	'time.once': 'One-Time',
 	'file.changed': 'File Change',
 	'agent.completed': 'Agent Done',
+	'autorun.completed': 'Auto Run Done',
 	'github.pull_request': 'Pull Request',
 	'github.issue': 'Issue',
 	'github.label': 'Label Added',
 	'task.pending': 'Pending Task',
 	'cli.trigger': 'CLI Trigger',
+	'presence.return': 'User Returns',
+	'presence.leave': 'User Leaves',
+	'system.wake': 'Computer Wakes',
+	'agent.idle': 'Agent Idle',
 	'webhook.received': 'Webhook',
 	'plugin.event': 'Plugin Event',
 };
@@ -91,6 +96,49 @@ function validateTriggerConfig(
 				errors.push(`"${pipelineName}": ${label} trigger needs a "watch" glob pattern`);
 			}
 			break;
+		case 'presence.return':
+		case 'presence.leave':
+			if (
+				cfg.away_minutes !== undefined &&
+				(typeof cfg.away_minutes !== 'number' ||
+					!Number.isFinite(cfg.away_minutes) ||
+					cfg.away_minutes < 1)
+			) {
+				errors.push(`"${pipelineName}": ${label} trigger needs an away time of at least 1 minute`);
+			}
+			if (
+				cfg.settle_minutes !== undefined &&
+				(typeof cfg.settle_minutes !== 'number' ||
+					!Number.isFinite(cfg.settle_minutes) ||
+					cfg.settle_minutes < 0)
+			) {
+				errors.push(`"${pipelineName}": ${label} trigger has a negative settle time`);
+			}
+			break;
+		case 'system.wake':
+		case 'agent.idle': {
+			const isWake = data.eventType === 'system.wake';
+			const minutes = isWake ? cfg.min_sleep_minutes : cfg.idle_minutes;
+			if (
+				minutes !== undefined &&
+				(typeof minutes !== 'number' || !Number.isFinite(minutes) || minutes < 1)
+			) {
+				errors.push(
+					`"${pipelineName}": ${label} trigger needs ${isWake ? 'a sleep' : 'an idle'} time of at least 1 minute`
+				);
+			}
+			break;
+		}
+		case 'autorun.completed': {
+			// Mirrors the YAML validator: with no source the loader rejects the file.
+			const sources = [cfg.source_session, cfg.source_session_ids].flat();
+			if (!sources.some((source) => typeof source === 'string' && source.trim().length > 0)) {
+				errors.push(
+					`"${pipelineName}": ${label} trigger needs the agent whose Auto Run it waits for`
+				);
+			}
+			break;
+		}
 		case 'github.pull_request':
 		case 'github.issue':
 		case 'github.label':
@@ -208,8 +256,11 @@ export function validatePipelines(pipelines: CuePipeline[]): string[] {
 				// `cue-config-validator.ts` accepts an empty prompt there. Any
 				// agent fed by a `cue schedule --notify` task has such an edge,
 				// and demanding a prompt for it reported a permanent phantom
-				// error that blocked Save for EVERY pipeline in the editor.
-				const allEdgesHavePrompts = triggerEdges.every((e) => e.notify || e.prompt?.trim());
+				// error that blocked Save for EVERY pipeline in the editor. An
+				// Auto Run edge carries its documents instead, the same way.
+				const allEdgesHavePrompts = triggerEdges.every(
+					(e) => e.notify || e.autoRun || e.prompt?.trim()
+				);
 				if (!hasNodePrompt && !allEdgesHavePrompts) {
 					const name = agentData.sessionName;
 					errors.push(`"${pipeline.name}": agent "${name}" is missing a prompt`);

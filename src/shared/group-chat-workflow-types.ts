@@ -73,11 +73,50 @@ export interface GroupChatWorkflowRun {
 	 * cannot turn a read-only plan into a read-write run.
 	 */
 	readOnly?: boolean;
+	/**
+	 * When the user dismissed the finished run's banner (the Stage Strip's X, or
+	 * `maestro-cli group-chat workflow --dismiss`). Set only on a complete or aborted run;
+	 * a new plan is a new run without it, so its banner shows again.
+	 */
+	dismissedAt?: number;
 }
 
-/** What a caller can do to a chat's workflow run: the Stage Strip's buttons, and the CLI's flags. */
-export const GROUP_CHAT_WORKFLOW_ACTIONS = ['show', 'approve', 'cancel'] as const;
+/** The fields of a stage a person sets. Null clears an optional one. */
+export interface GroupChatWorkflowStageFields extends Pick<
+	GroupChatWorkflowStage,
+	'name' | 'agents' | 'mode' | 'instruction'
+> {
+	expects: string | null;
+	autoRun: GroupChatWorkflowStage['autoRun'] | null;
+}
+
+/**
+ * One change to the stages that have not started (`index` counts from 0). `runId` is the plan
+ * the caller was looking at: the edit is refused when another plan replaced it, since stage
+ * IDs repeat from plan to plan.
+ */
+export type GroupChatWorkflowStageEdit = { runId?: string } & (
+	| { op: 'update'; stageId: string; changes: Partial<GroupChatWorkflowStageFields> }
+	| { op: 'add'; stage: Partial<GroupChatWorkflowStageFields>; index?: number }
+	| { op: 'remove'; stageId: string }
+	| { op: 'move'; stageId: string; index: number }
+);
+
+/**
+ * What a caller can do to a chat's workflow run: the Stage Strip's controls, and the CLI's flags.
+ * `edit-stage` carries a `GroupChatWorkflowStageEdit`; the others carry nothing.
+ */
+export const GROUP_CHAT_WORKFLOW_ACTIONS = [
+	'show',
+	'approve',
+	'cancel',
+	'dismiss',
+	'edit-stage',
+] as const;
 export type GroupChatWorkflowAction = (typeof GROUP_CHAT_WORKFLOW_ACTIONS)[number];
+
+/** What a surface answers when the action it was sent is not one of them. */
+export const GROUP_CHAT_WORKFLOW_ACTION_ERROR = `action must be one of: ${GROUP_CHAT_WORKFLOW_ACTIONS.join(', ')}`;
 
 export function isGroupChatWorkflowAction(value: unknown): value is GroupChatWorkflowAction {
 	return (GROUP_CHAT_WORKFLOW_ACTIONS as readonly unknown[]).includes(value);

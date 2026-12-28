@@ -30,10 +30,9 @@ import {
 	isAbsentTranscriptError,
 	listClaudeSubagentTranscriptPaths,
 } from '../../shared/claudeSessionUsage';
-import { CodexTokenCounts } from '../../shared/codexTokenUsage';
 import { createClaudeMessageCounter } from '../../shared/claudeTranscriptMessages';
-import { createClaudeUsageAccumulator } from '../../shared/modelPricing';
-import { claudeModelUsage } from '../../shared/modelUsage';
+import { createClaudeUsageAccumulator, modelTokenSplit } from '../../shared/modelPricing';
+import { claudeModelUsage, repriceableSplits } from '../../shared/modelUsage';
 import {
 	createClaudeSpeedSampler,
 	TokenSpeedBucketer,
@@ -195,7 +194,7 @@ function claudeUsageStatsFold(sizeBytes: number): ClaudeSessionFold<UsageStatsPa
 		beginSubagent() {},
 		subagentLine: usage.addLine,
 		finish() {
-			const { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens, costUsd } =
+			const { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens, costUsd, byModel } =
 				usage.finish();
 			return {
 				messages: messages.count(),
@@ -206,53 +205,51 @@ function claudeUsageStatsFold(sizeBytes: number): ClaudeSessionFold<UsageStatsPa
 				cachedInputTokens: 0,
 				sizeBytes,
 				costUsd,
+				byModel: byModel.map(modelTokenSplit),
 			};
 		},
 	};
 }
 
-/** Usage totals for one Codex transcript, fed one line at a time. */
+/**
+ * Usage totals for one Codex transcript, fed one line at a time. Derived from the
+ * SAME fold the session list and the Usage Dashboard read a rollout with
+ * (`codexSessionInfoFold`), so a lifetime total and a dashboard range count and
+ * price one rollout identically: cost per model from `modelPricing`, and input
+ * reduced to its fresh part (Codex counts cached input INSIDE `input_tokens`),
+ * with the cached part in `cacheReadTokens`, as the dashboard's `withFreshInput`.
+ */
 function codexUsageStatsFold(sizeBytes: number): {
 	line(line: string): void;
 	finish(): UsageStatsParse;
 } {
-	let messageCount = 0;
-	const tokenCounts = new CodexTokenCounts();
-
+	const fold = codexSessionInfoFold('', { size: sizeBytes, mtimeMs: 0 });
 	return {
-		line(line) {
-			try {
-				const entry = JSON.parse(line);
-
-				// Count messages from response_item entries
-				if (entry.type === 'response_item' && entry.payload?.type === 'message') {
-					const role = entry.payload.role;
-					if (role === 'user' || role === 'assistant') {
-						messageCount++;
-					}
-				}
-
-				// Extract token usage from event_msg with token_count payload.
-				// `total_token_usage` is cumulative, so it must never be summed - see
-				// CodexTokenCounts.
-				if (entry.type === 'event_msg' && entry.payload?.type === 'token_count') {
-					tokenCounts.addTokenCountEvent(entry.payload.info);
-				}
-			} catch {
-				// Skip malformed lines
-			}
-		},
+		line: fold.line,
 		finish() {
-			return {
-				messages: messageCount,
-				inputTokens: tokenCounts.inputTokens,
-				outputTokens: tokenCounts.outputTokens,
-				cacheReadTokens: 0,
-				cacheCreationTokens: 0,
-				cachedInputTokens: tokenCounts.cachedTokens,
-				sizeBytes,
-			};
+			return codexUsageStatsFromInfo(fold.finish(), sizeBytes);
 		},
+	};
+}
+
+/** The global stats entry for one Codex rollout's session info (`null`: an empty file). */
+export function codexUsageStatsFromInfo(
+	info: AgentSessionInfo | null,
+	sizeBytes: number
+): UsageStatsParse {
+	const cachedTokens = info?.cacheReadTokens ?? 0;
+	// The split as Codex reported it (cached input inside input), priced at read time.
+	const byModel = repriceableSplits(info?.byModel, false);
+	return {
+		messages: info?.messageCount ?? 0,
+		inputTokens: Math.max(0, (info?.inputTokens ?? 0) - cachedTokens),
+		outputTokens: info?.outputTokens ?? 0,
+		cacheReadTokens: cachedTokens,
+		cacheCreationTokens: 0,
+		cachedInputTokens: 0,
+		sizeBytes,
+		costUsd: (info?.byModel ?? []).reduce((sum, model) => sum + model.costUsd, 0),
+		...(byModel ? { byModel } : {}),
 	};
 }
 

@@ -130,8 +130,10 @@ vi.mock('../../../main/stores/claudeUsageStore', () => ({
 vi.mock('fs', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('fs')>();
 	// Make the resolved maestro-p script read as present; leave every other fs
-	// function untouched so the rest of the import graph behaves normally.
-	return { ...actual, existsSync: () => true };
+	// function untouched so the rest of the import graph behaves normally. No
+	// app.asar: a dev layout, as a desktop main process (which sets
+	// process.resourcesPath) never looks for one beside maestro-p.
+	return { ...actual, existsSync: (p: unknown) => !String(p).includes('app.asar') };
 });
 
 // Real platform detection, but `isWindows` is a spy so the system-prompt tests
@@ -610,6 +612,32 @@ describe('cue-spawn-builder', () => {
 			if (result.ok) {
 				expect(result.spec.command).toBe('claude');
 				expect(result.spec.cwd).toBe('/projects/test');
+			}
+		});
+
+		// claude 2.1.358 still offers Monitor with the background-task variable set.
+		it.each([
+			['denies Monitor by default', undefined, true],
+			['leaves Monitor alone when the shell sets the variable to 0', '0', false],
+		])('%s', async (_label, shellValue, denied) => {
+			vi.stubEnv('CLAUDE_CODE_DISABLE_BACKGROUND_TASKS', shellValue as string);
+			const { getAgentDefinition } = await vi.importActual<
+				typeof import('../../../main/agents/definitions')
+			>('../../../main/agents/definitions');
+			const { applyAgentConfigOverrides } = await vi.importActual<typeof AgentArgs>(
+				'../../../shared/maestro-lib/launch/agent-args'
+			);
+			mockGetAgentDefinition.mockReturnValue(getAgentDefinition('claude-code'));
+			mockApplyOverrides.mockImplementationOnce(applyAgentConfigOverrides as never);
+
+			const result = await buildSpawnSpec(createConfig(), 'hello world');
+
+			expect(result.ok).toBe(true);
+			if (result.ok) {
+				const { args, env } = result.spec;
+				expect(args.includes('--disallowedTools=Monitor')).toBe(denied);
+				expect(env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS).toBe(denied ? '1' : '0');
+				expect(args.slice(-2)).toEqual(['--', 'hello world']);
 			}
 		});
 
@@ -1126,7 +1154,7 @@ describe('cue-spawn-builder', () => {
 			supportsAppendSystemPrompt: true,
 		});
 
-		it('passes the native flag for agents that support it, before the prompt positional', async () => {
+		it('passes a system prompt file to agents that take one, before the prompt positional', async () => {
 			mockGetAgentCapabilities.mockReturnValueOnce(nativeCaps() as any);
 
 			const result = await buildSpawnSpec(createConfig({ appendSystemPrompt: 'SYS' }), 'Do it');
@@ -1134,9 +1162,10 @@ describe('cue-spawn-builder', () => {
 			expect(result.ok).toBe(true);
 			if (!result.ok) return;
 			const args = result.spec.args;
-			const flagIdx = args.indexOf('--append-system-prompt');
+			const flagIdx = args.indexOf('--append-system-prompt-file');
 			expect(flagIdx).toBeGreaterThan(-1);
-			expect(args[flagIdx + 1]).toBe('SYS');
+			expect(args[flagIdx + 1]).toContain('maestro-sysprompt-');
+			expect(args).not.toContain('SYS');
 			// The user prompt is untouched and still last.
 			expect(args.slice(-2)).toEqual(['--', 'Do it']);
 		});
@@ -1866,6 +1895,33 @@ describe('cue-spawn-builder', () => {
 				expect.arrayContaining(['--add-dir', privateRoot, '/write-root'])
 			);
 			expect(result.spec.promptArtifact).toBeUndefined();
+		});
+	});
+
+	describe('PR-0A inherited loader env sanitization (F-11, PM-07)', () => {
+		it('strips inherited loader vars while preserving PATH and HOME', async () => {
+			vi.stubEnv('LD_PRELOAD', '/tmp/evil.so');
+			vi.stubEnv('DYLD_INSERT_LIBRARIES', '/tmp/evil.dylib');
+			vi.stubEnv('BASH_ENV', '/tmp/evil.sh');
+			vi.stubEnv('NODE_OPTIONS', '--require /tmp/evil.js');
+			vi.stubEnv('NODE_TLS_REJECT_UNAUTHORIZED', '0');
+			vi.stubEnv('ELECTRON_RUN_AS_NODE', '1');
+			vi.stubEnv('HOME', '/Users/tester');
+			try {
+				const result = await buildSpawnSpec(createConfig({ enableMaestroP: false }), 'hello');
+				expect(result.ok).toBe(true);
+				if (!result.ok) return;
+				expect(result.spec.env.PATH).toBeTruthy();
+				expect(result.spec.env.HOME).toBe('/Users/tester');
+				expect(result.spec.env.LD_PRELOAD).toBeUndefined();
+				expect(result.spec.env.DYLD_INSERT_LIBRARIES).toBeUndefined();
+				expect(result.spec.env.BASH_ENV).toBeUndefined();
+				expect(result.spec.env.NODE_OPTIONS).toBeUndefined();
+				expect(result.spec.env.NODE_TLS_REJECT_UNAUTHORIZED).toBeUndefined();
+				expect(result.spec.env.ELECTRON_RUN_AS_NODE).toBeUndefined();
+			} finally {
+				vi.unstubAllEnvs();
+			}
 		});
 	});
 });

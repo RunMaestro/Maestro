@@ -1,8 +1,12 @@
 import { describe, it, expect, beforeAll } from 'vitest';
-import { AntigravityOutputParser } from '../../../main/parsers/antigravity-output-parser';
+import {
+	AntigravityOutputParser,
+	storedResultSummary,
+} from '../../../shared/maestro-lib/parsers/antigravity-output-parser';
 import { MAX_PERSISTED_TOOL_OUTPUT_CHARS } from '../../../shared/toolOutput';
 import { initializeOutputParsers } from '../../../main/parsers';
 import { classifyRetryableError } from '../../../shared/retryClassification';
+import { parseEffortRejection } from '../../../shared/effortRejection';
 
 beforeAll(() => {
 	// detectErrorFromParsed / detectErrorFromExit consult the error-pattern registry.
@@ -221,6 +225,73 @@ describe('AntigravityOutputParser', () => {
 		});
 	});
 
+	it('counts a turn once: the steps sum to the result, and only the result reports it', () => {
+		const parser = new AntigravityOutputParser();
+		// Captured from a live `agy` 1.5.20 run (gemini-4-hydrogen-low): two
+		// agent_response steps, then a result whose usage is their exact sum.
+		const lines = [
+			{
+				event: 'step_update',
+				step_update: {
+					conversation_id: 'c',
+					step_index: 1,
+					state: 'DONE',
+					step_type: 'agent_response',
+					usage: {
+						input_tokens: 15017,
+						output_tokens: 121,
+						thinking_tokens: 69,
+						cache_read_tokens: 0,
+						total_tokens: 15138,
+					},
+				},
+			},
+			{
+				event: 'step_update',
+				step_update: {
+					conversation_id: 'c',
+					step_index: 3,
+					state: 'DONE',
+					step_type: 'agent_response',
+					usage: {
+						input_tokens: 2209,
+						output_tokens: 39,
+						thinking_tokens: 37,
+						cache_read_tokens: 12968,
+						total_tokens: 2248,
+					},
+				},
+			},
+			{
+				event: 'result',
+				result: {
+					conversation_id: 'c',
+					status: 'SUCCESS',
+					response: 'Two',
+					usage: {
+						input_tokens: 17226,
+						output_tokens: 160,
+						thinking_tokens: 106,
+						cache_read_tokens: 12968,
+						total_tokens: 17386,
+					},
+				},
+			},
+		];
+
+		const totals = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 };
+		for (const line of lines) {
+			const event = parser.parseJsonObject(line);
+			const usage = event ? parser.extractUsage(event) : null;
+			if (!usage) continue;
+			totals.inputTokens += usage.inputTokens;
+			totals.outputTokens += usage.outputTokens;
+			totals.cacheReadTokens += usage.cacheReadTokens ?? 0;
+		}
+
+		expect(totals).toEqual({ inputTokens: 17226, outputTokens: 160, cacheReadTokens: 12968 });
+	});
+
 	it('leaves contextWindow unset so the configured window drives the meter', () => {
 		const parser = new AntigravityOutputParser();
 
@@ -269,6 +340,110 @@ describe('AntigravityOutputParser', () => {
 		expect(error).toEqual(
 			expect.objectContaining({ type: 'rate_limited', agentId: 'antigravity', recoverable: true })
 		);
+	});
+
+	// The lines of a stopped agy 1.5.25 turn: run_command streams ACTIVE and never
+	// settles, then the interrupted result ends the run.
+	const runningCommand = (conversationId: string, stepIndex: number) => ({
+		event: 'step_update',
+		step_update: {
+			conversation_id: conversationId,
+			step_index: stepIndex,
+			state: 'ACTIVE',
+			step_type: 'tool',
+			tool_name: 'run_command',
+			tool_info: { name: 'run_command', parameters: { CommandLine: 'sleep 41' } },
+		},
+	});
+	const interruptedResult = (conversationId: string) => ({
+		event: 'result',
+		result: {
+			conversation_id: conversationId,
+			status: 'ERROR',
+			response: '',
+			error: 'interrupted',
+			num_turns: 1,
+			finished_reason: 'interrupted',
+		},
+	});
+
+	it('settles a tool step a failed result left running as failed, with the error', () => {
+		const parser = new AntigravityOutputParser();
+		parser.parseJsonObject(runningCommand('conv-stop', 2));
+
+		const event = parser.parseJsonObject(interruptedResult('conv-stop'));
+
+		expect(event?.type).toBe('error');
+		expect(event?.toolResultBlocks).toEqual([
+			{
+				toolName: 'run_command',
+				toolCallId: 'conv-stop:2',
+				toolState: { status: 'failed', input: { CommandLine: 'sleep 41' }, output: 'interrupted' },
+			},
+		]);
+		// StdoutHandler can parse the same result line twice; both parses settle it.
+		expect(parser.parseJsonObject(interruptedResult('conv-stop'))?.toolResultBlocks).toHaveLength(
+			1
+		);
+	});
+
+	it('settles nothing for a tool step that settled itself, a successful result, or an earlier turn', () => {
+		const parser = new AntigravityOutputParser();
+		parser.parseJsonObject(runningCommand('conv-a', 2));
+		parser.parseJsonObject({
+			event: 'step_update',
+			step_update: {
+				conversation_id: 'conv-a',
+				step_index: 2,
+				state: 'DONE',
+				step_type: 'tool',
+				tool_info: { name: 'run_command', output: 'ok' },
+			},
+		});
+		expect(parser.parseJsonObject(interruptedResult('conv-a'))?.toolResultBlocks).toBeUndefined();
+
+		parser.parseJsonObject(runningCommand('conv-b', 2));
+		const success = parser.parseJsonObject({
+			event: 'result',
+			result: { conversation_id: 'conv-b', status: 'SUCCESS', response: 'done' },
+		});
+		expect(success?.toolResultBlocks).toBeUndefined();
+
+		// The next turn in conv-b starts fresh: the step left over from the last turn
+		// is not settled by this turn's failure.
+		parser.parseJsonObject({
+			event: 'step_update',
+			step_update: {
+				conversation_id: 'conv-b',
+				step_index: 3,
+				state: 'DONE',
+				step_type: 'user_input',
+			},
+		});
+		expect(parser.parseJsonObject(interruptedResult('conv-b'))?.toolResultBlocks).toBeUndefined();
+	});
+
+	it("names agy's interrupted result and stderr line as an interrupted run", () => {
+		const parser = new AntigravityOutputParser();
+		const expected = {
+			type: 'agent_crashed',
+			message: 'Antigravity was interrupted before it finished. Please send your message again.',
+			recoverable: true,
+		};
+
+		expect(parser.detectErrorFromParsed(interruptedResult('conv-kill'))).toEqual(
+			expect.objectContaining(expected)
+		);
+		expect(parser.detectErrorFromExit(1, 'error: interrupted\n', '')).toEqual(
+			expect.objectContaining(expected)
+		);
+		// Prose that mentions an interruption is not agy's own interrupted line.
+		expect(
+			parser.detectErrorFromParsed({
+				event: 'result',
+				result: { status: 'ERROR', error: 'the request was interrupted by the server' },
+			})
+		).toEqual(expect.objectContaining({ type: 'unknown' }));
 	});
 
 	it('does not report an error for a successful result', () => {
@@ -342,6 +517,42 @@ describe('AntigravityOutputParser', () => {
 		expect(error).toEqual(
 			expect.objectContaining({ type: 'network_error', recoverable: true, agentId: 'antigravity' })
 		);
+	});
+
+	// Both verbatim from agy 1.6.4. With an effort, agy blames the effort for a model it
+	// does not know.
+	it.each([
+		[
+			'invalid model selection (--model "nope-9" --effort ""): model nope-9 is not recognized as a known model or custom model in settings\nAvailable models:\n  Gemini Neon (High)',
+			null,
+		],
+		[
+			'invalid model selection (--model "nope-9" --effort "high"): --effort is not supported for model "nope-9"',
+			'high',
+		],
+	])('names the unknown model in %s', (text, refusedEffort) => {
+		const parser = new AntigravityOutputParser();
+		const line = JSON.stringify({ event: 'result', result: { status: 'ERROR', error: text } });
+
+		for (const error of [
+			parser.detectErrorFromLine(line),
+			parser.detectErrorFromExit(1, `error: ${text}\n`, ''),
+		]) {
+			expect(error?.type).toBe('unknown');
+			expect(error?.message).toMatch(/^(Unknown|Antigravity does not know the) model "nope-9"/);
+			expect(error?.message).not.toContain('Available models');
+			// Headless callers read the refused effort out of the message to retry without it.
+			expect(parseEffortRejection(error?.message)?.value ?? null).toBe(refusedEffort);
+		}
+	});
+
+	it('leaves a refused effort on a known model as it is', () => {
+		const text =
+			'invalid model selection (--model "gemini-4-carbon" --effort "xhigh"): gemini-4-carbon has no "xhigh" effort (available: low, medium, high)';
+		const error = new AntigravityOutputParser().detectErrorFromLine(
+			JSON.stringify({ event: 'result', result: { status: 'ERROR', error: text } })
+		);
+		expect(error?.message).toBe(text);
 	});
 
 	// agy 1.2.x+ returns the partial answer and exits 0 when --print-timeout
@@ -702,6 +913,63 @@ describe('AntigravityOutputParser with the conversation store', () => {
 			output: 'The command exited with code 1.',
 			exitCode: 1,
 		});
+	});
+
+	// agy 1.6 streams the status line, so an SSH remote's failed command (no local
+	// store to read) is known too, and the badge shows what the command printed.
+	it.each([
+		['with the store', { 2: 'Command exited with code 3.\n\nCommand output:\nout\r\nerr\r\n' }],
+		['with no store', {}],
+	])('reads the exit code agy 1.6 streams, %s', (_name, results) => {
+		const { parser } = parserWith({ results });
+
+		const done = parser.parseJsonObject(
+			step({
+				step_index: 2,
+				state: 'DONE',
+				step_type: 'tool',
+				tool_name: 'run_command',
+				tool_info: {
+					name: 'run_command',
+					parameters: { CommandLine: 'exit 3' },
+					output: 'Command exited with code 3.\n\nCommand output:\nout\r\nerr\r\n',
+				},
+			})
+		);
+
+		expect(done?.toolState).toEqual({
+			status: 'failed',
+			input: { CommandLine: 'exit 3' },
+			output: 'out\nerr',
+			exitCode: 3,
+		});
+	});
+
+	// Before 1.6 the stream was the command's own text, so a printed status line is not one.
+	it('does not read a status line that a command printed', () => {
+		const printed = 'The command exited with code 1.\nOutput:\nfrom a saved log\n';
+		const { parser } = parserWith({ results: {} });
+
+		const done = parser.parseJsonObject(
+			step({
+				step_index: 2,
+				state: 'DONE',
+				step_type: 'tool',
+				tool_name: 'run_command',
+				tool_info: { name: 'run_command', parameters: {}, output: printed },
+			})
+		);
+
+		expect(done?.toolState).toMatchObject({ status: 'completed', output: printed.trim() });
+		expect(done?.toolState).not.toHaveProperty('exitCode', 1);
+	});
+
+	it('keeps all of what a command printed when it contains edit markers', () => {
+		expect(
+			storedResultSummary(
+				'Command exited with code 1.\n\nCommand output:\nbefore\n[diff_block_start]\n+x\n[diff_block_end]\nafter\n'
+			)
+		).toBe('before\n[diff_block_start]\n+x\n[diff_block_end]\nafter');
 	});
 
 	it("keeps the stream's own output, cleaned of CRLF, for a successful command", () => {

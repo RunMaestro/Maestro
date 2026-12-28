@@ -1,11 +1,10 @@
-import {
+import type {
 	CopilotClient,
-	RuntimeConnection,
-	type CopilotSession,
-	type ElicitationContext,
-	type PermissionHandler,
-	type PermissionRequest,
-	type ElicitationResult,
+	CopilotSession,
+	ElicitationContext,
+	PermissionHandler,
+	PermissionRequest,
+	ElicitationResult,
 } from '@github/copilot-sdk';
 import type { ProcessConfig } from '../types';
 import { buildChildProcessEnv } from '../utils/envBuilder';
@@ -74,18 +73,10 @@ export class CopilotConnectionManager {
 			await this.close(existing);
 		}
 
-		const client = new CopilotClient({
-			connection: RuntimeConnection.forStdio({
-				path: resolveCopilotRuntimeExecutable(config.command),
-			}),
-			workingDirectory: config.cwd,
-			env: buildChildProcessEnv(config.customEnvVars, !!config.agentSessionId, config.shellEnvVars),
-			logLevel: 'error',
-		});
 		const lease: CopilotConnectionLease = {
 			key: owner,
 			identity,
-			client,
+			client: undefined as unknown as CopilotClient,
 			session: undefined as unknown as CopilotSession,
 			handlers,
 			refs: 1,
@@ -98,6 +89,23 @@ export class CopilotConnectionManager {
 		// initializing another runtime for the same owner.
 		this.leases.set(owner, lease);
 		try {
+			const { CopilotClient, RuntimeConnection } = await import('@github/copilot-sdk');
+			if (lease.closed) {
+				throw new Error('Copilot session closed during initialization');
+			}
+			const client = new CopilotClient({
+				connection: RuntimeConnection.forStdio({
+					path: resolveCopilotRuntimeExecutable(config.command),
+				}),
+				workingDirectory: config.cwd,
+				env: buildChildProcessEnv(
+					config.customEnvVars,
+					!!config.agentSessionId,
+					config.shellEnvVars
+				),
+				logLevel: 'error',
+			});
+			lease.client = client;
 			await client.start();
 			const sessionConfig = {
 				model: config.modelId,
@@ -149,7 +157,7 @@ export class CopilotConnectionManager {
 		lease.closed = true;
 		lease.initializing = false;
 		if (!lease.replacing && this.leases.get(lease.key) === lease) this.leases.delete(lease.key);
-		await lease.client.forceStop();
+		if (lease.client) await lease.client.forceStop();
 	}
 
 	async closeAll(): Promise<void> {

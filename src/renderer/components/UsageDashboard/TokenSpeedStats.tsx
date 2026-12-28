@@ -1,6 +1,7 @@
 /**
  * TokenSpeedStats - the Tokens tab's speed section: how fast tokens moved, over
- * time, per provider, per model, and by hour of day.
+ * time, per provider, per model, and by hour of day. `TokenSpeedTables` holds
+ * the same rates as sortable tables, which the tab draws last, under every chart.
  *
  * Every chart here reads ONE metric at a time (output, input, or total) chosen
  * from the section's toggle. Input runs two to three orders of magnitude above
@@ -11,7 +12,7 @@
  * `TOKEN_SPEED_PEAK_MIN_BUCKET_MS` of call time; see `shared/tokenSpeed.ts` for why.
  */
 
-import { memo, useMemo, useState } from 'react';
+import { memo, useMemo } from 'react';
 import { format } from 'date-fns';
 import type { Theme } from '../../types';
 import {
@@ -31,9 +32,10 @@ import { SortableTh } from '../ui/SortableTh';
 import { useTableSort } from '../../hooks/ui/useTableSort';
 import { usePersistedChoice } from '../../hooks/ui/usePersistedChoice';
 import { ChartErrorBoundary } from './ChartErrorBoundary';
-import { ChartTooltip } from '../widgets';
+import { ThroughputLevelCard } from './ThroughputLevelCard';
 import { TokenSpeedCards } from './TokenSpeedCards';
 import { getSeriesColor } from './chartUtils';
+import { VerticalBarChart, type VerticalBarItem } from './primitives';
 
 type SpeedMetric = 'output' | 'input' | 'total';
 
@@ -181,11 +183,12 @@ export const TokenSpeedStats = memo(function TokenSpeedStats({
 
 	if (speed.overall.calls === 0) {
 		return (
-			<section data-testid="token-speed-stats">
-				<h3 className="text-sm font-semibold mb-2" style={{ color: theme.colors.textMain }}>
+			<section className="flex flex-col gap-3" data-testid="token-speed-stats">
+				<h3 className="text-sm font-semibold" style={{ color: theme.colors.textMain }}>
 					Token Speed
 				</h3>
 				<TokenSpeedCards speed={speed} theme={theme} />
+				<ThroughputLevelCard speed={speed} theme={theme} />
 			</section>
 		);
 	}
@@ -221,6 +224,7 @@ export const TokenSpeedStats = memo(function TokenSpeedStats({
 			</div>
 
 			<TokenSpeedCards speed={speed} theme={theme} />
+			<ThroughputLevelCard speed={speed} theme={theme} />
 
 			<ChartErrorBoundary theme={theme} chartName="Token Speed Over Time">
 				<div data-testid="token-speed-timeline">
@@ -272,21 +276,6 @@ export const TokenSpeedStats = memo(function TokenSpeedStats({
 					color={getSeriesColor(0, theme, colorBlindMode)}
 				/>
 			</ChartErrorBoundary>
-
-			<SpeedTable
-				title="By Provider"
-				groups={speed.byAgent}
-				theme={theme}
-				testId="token-speed-by-agent"
-				labelFor={(g) => g.label || getAgentDisplayName(g.key)}
-			/>
-			<SpeedTable
-				title="By Model"
-				groups={speed.byModel}
-				theme={theme}
-				testId="token-speed-by-model"
-				labelFor={(g) => g.label}
-			/>
 		</section>
 	);
 });
@@ -303,6 +292,8 @@ interface HourOfDayBarsProps {
 	color: string;
 }
 
+const HOUR_AXIS_TICKS = [0, 6, 12, 18, 23].map((h) => ({ label: formatHourOfDay(h) }));
+
 /** Average speed per local clock hour; empty hours keep their slot so 24 bars always line up. */
 const HourOfDayBars = memo(function HourOfDayBars({
 	hours,
@@ -311,12 +302,18 @@ const HourOfDayBars = memo(function HourOfDayBars({
 	theme,
 	color,
 }: HourOfDayBarsProps) {
-	const [hovered, setHovered] = useState<{ hour: number; x: number; y: number } | null>(null);
-	const values = hours.map((h) => avgOf(h, metric));
-	const max = Math.max(...values, 0);
+	const values = useMemo(() => hours.map((h) => avgOf(h, metric)), [hours, metric]);
 	const measured = values.filter((v) => v > 0);
 	const fastest = measured.length ? values.indexOf(Math.max(...measured)) : -1;
 	const slowest = measured.length ? values.indexOf(Math.min(...measured)) : -1;
+	const items = useMemo<VerticalBarItem[]>(
+		() =>
+			values.map((v, hour) => ({
+				key: String(hour),
+				segments: [{ value: v, color }],
+			})),
+		[values, color]
+	);
 
 	return (
 		<div data-testid="token-speed-by-hour">
@@ -331,44 +328,27 @@ const HourOfDayBars = memo(function HourOfDayBars({
 					</span>
 				)}
 			</div>
-			<div className="flex items-end gap-0.5 h-28">
-				{values.map((v, hour) => (
-					<div
-						key={hour}
-						className="flex-1 h-full flex flex-col justify-end min-w-0"
-						onMouseEnter={(e) => setHovered({ hour, x: e.clientX, y: e.clientY })}
-						onMouseMove={(e) => setHovered({ hour, x: e.clientX, y: e.clientY })}
-						onMouseLeave={() => setHovered(null)}
-					>
-						<div
-							className="w-full rounded-t-sm transition-opacity"
-							style={{
-								height: `${max > 0 ? (v / max) * 100 : 0}%`,
-								minHeight: v > 0 ? 2 : 0,
-								backgroundColor: color,
-								opacity: hovered && hovered.hour !== hour ? 0.5 : 1,
-							}}
-						/>
-					</div>
-				))}
-			</div>
-			<div className="flex justify-between mt-1 text-2xs" style={{ color: theme.colors.textDim }}>
-				{[0, 6, 12, 18, 23].map((h) => (
-					<span key={h}>{formatHourOfDay(h)}</span>
-				))}
-			</div>
-			{hovered && (
-				<ChartTooltip anchor={{ x: hovered.x, y: hovered.y }} theme={theme}>
-					<div className="font-semibold mb-1">
-						{formatHourOfDay(hovered.hour)} - {formatHourOfDay((hovered.hour + 1) % 24)}
-					</div>
-					<div>Average: {formatTokensPerSecond(avgOf(hours[hovered.hour], metric))} tok/s</div>
-					<div>
-						Peak model-hour: {formatTokensPerSecond(peakOf(hours[hovered.hour], metric))} tok/s
-					</div>
-					<div>Calls: {formatNumber(hours[hovered.hour].calls)}</div>
-				</ChartTooltip>
-			)}
+			<VerticalBarChart
+				items={items}
+				theme={theme}
+				ariaLabel={`${metricLabel} speed by hour of day`}
+				height={112}
+				minBarPx={2}
+				inactiveOpacity={1}
+				dimOthersOpacity={0.5}
+				barRoundedClassName="rounded-t-sm"
+				axisTicks={HOUR_AXIS_TICKS}
+				renderTooltip={(hour) => (
+					<>
+						<div className="font-semibold mb-1">
+							{formatHourOfDay(hour)} - {formatHourOfDay((hour + 1) % 24)}
+						</div>
+						<div>Average: {formatTokensPerSecond(avgOf(hours[hour], metric))} tok/s</div>
+						<div>Peak model-hour: {formatTokensPerSecond(peakOf(hours[hour], metric))} tok/s</div>
+						<div>Calls: {formatNumber(hours[hour].calls)}</div>
+					</>
+				)}
+			/>
 		</div>
 	);
 });
@@ -376,6 +356,38 @@ const HourOfDayBars = memo(function HourOfDayBars({
 // ---------------------------------------------------------------------------
 // Tables
 // ---------------------------------------------------------------------------
+
+const providerLabel = (g: TokenSpeedGroup) => g.label || getAgentDisplayName(g.key);
+const modelLabel = (g: TokenSpeedGroup) => g.label;
+
+/**
+ * The per-provider and per-model speed tables. Their titles say "speed" because
+ * they sit apart from the speed charts, near the cost breakdown's own "By Model".
+ */
+export const TokenSpeedTables = memo(function TokenSpeedTables({
+	speed,
+	theme,
+}: Pick<TokenSpeedStatsProps, 'speed' | 'theme'>) {
+	if (speed.overall.calls === 0) return null;
+	return (
+		<section className="flex flex-col gap-6" data-testid="token-speed-tables">
+			<SpeedTable
+				title="Token Speed by Provider"
+				groups={speed.byAgent}
+				theme={theme}
+				testId="token-speed-by-agent"
+				labelFor={providerLabel}
+			/>
+			<SpeedTable
+				title="Token Speed by Model"
+				groups={speed.byModel}
+				theme={theme}
+				testId="token-speed-by-model"
+				labelFor={modelLabel}
+			/>
+		</section>
+	);
+});
 
 type SpeedColumn =
 	| 'label'
@@ -447,14 +459,17 @@ const SpeedTable = memo(function SpeedTable({
 
 	return (
 		<div data-testid={testId}>
-			<h4 className="text-xs font-semibold mb-2" style={{ color: theme.colors.textMain }}>
+			<h3 className="text-sm font-semibold mb-2" style={{ color: theme.colors.textMain }}>
 				{title}
-			</h4>
+				<span className="ml-2 font-normal text-xs" style={{ color: theme.colors.textDim }}>
+					tokens per second
+				</span>
+			</h3>
 			<div className="overflow-x-auto">
 				<table
 					className="w-full text-sm"
 					style={{ borderCollapse: 'separate', borderSpacing: 0 }}
-					aria-label={`Token speed ${title.toLowerCase()}`}
+					aria-label={title}
 				>
 					<thead>
 						<tr>

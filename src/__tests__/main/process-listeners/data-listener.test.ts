@@ -17,10 +17,6 @@
 import { EventEmitter } from 'events';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-vi.mock('../../../main/utils/sentry', () => ({
-	captureMessage: vi.fn().mockResolvedValue(undefined),
-}));
-
 vi.mock('../../../main/agents/capability-snapshot', () => ({
 	capabilitySnapshots: { markAuthRequired: vi.fn() },
 }));
@@ -198,5 +194,67 @@ describe('setupDataListener - output ahead of an agent error', () => {
 		processManager.emit('agent-error', AI_SESSION_ID, authError);
 
 		expect(channels(safeSend)).toEqual(['agent:error']);
+	});
+});
+
+describe('setupDataListener - web broadcast gating and coalescing', () => {
+	it('skips web broadcasts completely when 0 web clients are connected', () => {
+		const pm = new EventEmitter();
+		const send = vi.fn();
+		const webServer = {
+			getWebClientCount: vi.fn(() => 0),
+			broadcastToSessionClients: vi.fn(),
+		};
+		setupDataListener(pm as never, {
+			...createDeps(send),
+			getWebServer: () => webServer as never,
+		});
+
+		pm.emit('data', 'session-1-ai-tab-1', 'chunk 1 ');
+		pm.emit('data', 'session-1-ai-tab-1', 'chunk 2');
+		vi.advanceTimersByTime(20);
+
+		expect(send).toHaveBeenCalledWith('process:data', 'session-1-ai-tab-1', 'chunk 1 chunk 2');
+		expect(webServer.broadcastToSessionClients).not.toHaveBeenCalled();
+	});
+
+	it('coalesces session_output and terminal_data onto the 16ms flushData boundary when web clients are connected', () => {
+		const pm = new EventEmitter();
+		const send = vi.fn();
+		const webServer = {
+			getWebClientCount: vi.fn(() => 2),
+			broadcastToSessionClients: vi.fn(),
+		};
+		setupDataListener(pm as never, {
+			...createDeps(send),
+			getWebServer: () => webServer as never,
+		});
+
+		pm.emit('data', 'session-1-ai-tab-1', 'hello ');
+		pm.emit('data', 'session-1-ai-tab-1', 'world');
+		pm.emit('data', 'session-2-terminal', 'ls ');
+		pm.emit('data', 'session-2-terminal', '-la');
+
+		// Nothing broadcast before the 16ms coalescing boundary
+		expect(webServer.broadcastToSessionClients).not.toHaveBeenCalled();
+
+		vi.advanceTimersByTime(16);
+
+		expect(webServer.broadcastToSessionClients).toHaveBeenCalledTimes(2);
+		expect(webServer.broadcastToSessionClients).toHaveBeenCalledWith(
+			'session-1-ai-tab-1',
+			expect.objectContaining({
+				type: 'session_output',
+				data: 'hello world',
+				source: 'ai',
+			})
+		);
+		expect(webServer.broadcastToSessionClients).toHaveBeenCalledWith(
+			'session-2',
+			expect.objectContaining({
+				type: 'terminal_data',
+				data: 'ls -la',
+			})
+		);
 	});
 });

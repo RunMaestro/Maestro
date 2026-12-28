@@ -13,6 +13,15 @@ import { safeDecodeURIComponent } from './stringUtils';
 const PROTOCOL = 'maestro://';
 
 /**
+ * Whether an argv entry or string is a Maestro custom-protocol URL
+ * (`maestro://...` or Windows `maestro:...`). Used by cold-start deep-link
+ * detection and relaunch argument filtering so both agree.
+ */
+export function isMaestroDeepLinkUrl(value: string): boolean {
+	return value.startsWith('maestro://') || value.startsWith('maestro:');
+}
+
+/**
  * Build a deep link URL for a session, optionally targeting a specific tab.
  */
 export function buildSessionDeepLink(sessionId: string, tabId?: string): string {

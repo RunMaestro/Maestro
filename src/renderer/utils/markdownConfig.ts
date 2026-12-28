@@ -25,9 +25,10 @@ import { strictCssColors } from '../../shared/cssColor';
 import { openUrl } from './openUrl';
 import { BionifyText, getBionifyReadingModeStyles } from './bionifyReadingMode';
 import { AlertCallout } from '../components/Markdown/components/AlertCallout';
-import { alertTypeFromClassName } from '../components/Markdown/remarkAlert';
+import { alertFoldFromClassName, alertTypeFromClassName } from '../components/Markdown/remarkAlert';
 import { TaskCheckbox } from '../components/Markdown/components/TaskCheckbox';
 import { MarkerPill } from '../components/Markdown/components/MarkerPill';
+import { tableCellWhiteSpace } from '../components/Markdown/tableCells';
 import {
 	INLINE_CODE_CLICK_PROPS,
 	INLINE_CODE_CLICK_STYLE,
@@ -40,6 +41,7 @@ import { InlineCode } from '../components/Markdown/components/InlineCode';
 import { CopyablePre } from '../components/CodeFence/CodeCopyButton';
 import { isWebUrl } from '../../shared/urlRoutingHint';
 import { HEADING_DEFAULT_SCALE, headingFontCss } from '../../shared/typography';
+import type { FileLinkClickOptions } from './fileLinks/clickOptions';
 
 // ============================================================================
 // Types
@@ -66,7 +68,7 @@ export interface MarkdownComponentsOptions {
 	/** Custom code block renderer for specific languages (e.g., mermaid) */
 	customLanguageRenderers?: Record<string, React.ComponentType<{ code: string; theme: Theme }>>;
 	/** Callback when internal file link is clicked (maestro-file:// protocol) */
-	onFileClick?: (filePath: string, options?: { openInNewTab?: boolean }) => void;
+	onFileClick?: (filePath: string, options?: FileLinkClickOptions) => void;
 	/** Callback when external link is clicked - if not provided, uses default browser behavior */
 	onExternalLinkClick?: (href: string, options?: { ctrlKey?: boolean }) => void;
 	/** Callback when anchor link is clicked (same-page #section links) */
@@ -133,6 +135,17 @@ export type InlineWizardPreviewVariant = 'document' | 'streaming';
  * const styles = generateProseStyles({ theme });
  * // In component: <style>{styles}</style>
  */
+/**
+ * Collapsible `<details>` blocks agents write into prose. The disclosure
+ * triangle is the only sign a block expands, so hovering (or keyboard-focusing)
+ * the summary row lights it in the accent color and the row takes a pointer.
+ */
+function getDetailsSummaryStyles(s: string, accent: string): string {
+	return `
+    ${s} summary { cursor: pointer; }
+    ${s} summary:hover::marker, ${s} summary:focus-visible::marker { color: ${accent}; }`;
+}
+
 export function generateProseStyles(options: ProseStylesOptions): string {
 	const {
 		theme,
@@ -202,6 +215,7 @@ export function generateProseStyles(options: ProseStylesOptions): string {
     ${s} th { background-color: ${colors.bgActivity}; font-weight: bold; }
     ${s} strong { font-weight: bold; }
     ${s} em { font-style: italic; }
+    ${getDetailsSummaryStyles(s, colors.accent)}
     ${getBionifyReadingModeStyles(s, theme)}
   `.trim();
 
@@ -399,7 +413,7 @@ export function applyReadableTextTransforms(
 }
 
 /** The text content of a hast node (its text descendants, in order). */
-function hastText(node: unknown): string {
+export function hastText(node: unknown): string {
 	if (!node || typeof node !== 'object') return '';
 	const { type, value, children } = node as { type?: string; value?: unknown; children?: unknown };
 	if (type === 'text' && typeof value === 'string') return value;
@@ -467,8 +481,14 @@ export function createMarkdownComponents(options: MarkdownComponentsOptions): Pa
 		li: ({ children, node: _node, ...props }: any) =>
 			React.createElement('li', props, withReadableTransforms(children)),
 
-		// Override table cells to apply search highlighting
-		td: ({ children }: any) => React.createElement('td', null, withReadableTransforms(children)),
+		// Override table cells to apply search highlighting. Short cells stay on
+		// one line so a prose column gives up the width, not a `12-14` column.
+		td: ({ children, node, style, ...props }: any) =>
+			React.createElement(
+				'td',
+				{ ...props, style: { whiteSpace: tableCellWhiteSpace(node), ...(style || {}) } },
+				withReadableTransforms(children)
+			),
 		th: ({ children }: any) => React.createElement('th', null, withReadableTransforms(children)),
 
 		// Override blockquote to apply search highlighting; render GitHub
@@ -479,7 +499,9 @@ export function createMarkdownComponents(options: MarkdownComponentsOptions): Pa
 				return React.createElement(AlertCallout, {
 					type: alertType,
 					theme,
-					children: withReadableTransforms(children),
+					fold: alertFoldFromClassName(className),
+					transformText: withReadableTransforms,
+					children,
 				});
 			}
 			return React.createElement(
@@ -594,7 +616,6 @@ export function createMarkdownComponents(options: MarkdownComponentsOptions): Pa
  * Scoped prose styles for inline wizard preview surfaces.
  * Keeps rendering style definitions centralized for:
  * - InlineWizard/DocumentGenerationView
- * - InlineWizard/StreamingDocumentPreview
  */
 export function generateInlineWizardPreviewProseStyles(
 	theme: Theme,
@@ -854,6 +875,7 @@ export function generateTerminalProseStyles(theme: Theme, scopeSelector: string)
     ${s} li > strong:first-child, ${s} li > b:first-child, ${s} li > em:first-child, ${s} li > code:first-child, ${s} li > a:first-child,
     ${s} li > p:first-child > strong:first-child, ${s} li > p:first-child > b:first-child, ${s} li > p:first-child > em:first-child, ${s} li > p:first-child > code:first-child, ${s} li > p:first-child > a:first-child { vertical-align: baseline; line-height: inherit; }
     ${s} li::marker { font-weight: normal; }
+    ${getDetailsSummaryStyles(s, c.accent)}
     ${getBionifyReadingModeStyles(s, theme)}
   `;
 }

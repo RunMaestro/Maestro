@@ -10,13 +10,21 @@ import {
 	resolveAntigravityModelEffortArgs,
 	resolveAntigravitySelection,
 } from '../../antigravityModels';
+import { isBlankEnvValue } from '../../agentEnvironment';
 import { logger } from '../host';
 
 /** Fields applyAgentConfigOverrides actually reads. Accepting this narrower
  * shape lets CLI callers pass AgentDefinition (no capabilities/available). */
 type AgentConfigOverridable = Pick<
 	AgentConfig,
-	'configOptions' | 'defaultEnvVars' | 'readOnlyArgs' | 'resumeArgs' | 'batchModePrefix'
+	| 'configOptions'
+	| 'defaultEnvVars'
+	| 'envGatedArgs'
+	| 'readOnlyArgs'
+	| 'readOnlyEnvOverrides'
+	| 'resumeArgs'
+	| 'batchModePrefix'
+	| 'cyberAccessProgramArgs'
 > &
 	Partial<Pick<AgentConfig, 'id'>>;
 
@@ -221,6 +229,21 @@ export type AgentConfigOverrides = {
 	sessionCustomEffort?: string;
 	sessionCustomArgs?: string;
 	sessionCustomEnvVars?: Record<string, string>;
+	/**
+	 * The agent's Cyber access program (Codex Daybreak), from its typed
+	 * `cyberAccessProgram` field. Emitted through the agent's
+	 * `cyberAccessProgramArgs`; ignored by providers without one. When set, a
+	 * stale `--cyber-access-program` left in custom args is dropped so the CLI
+	 * never sees the flag twice (Codex refuses a repeated flag).
+	 */
+	sessionCyberAccessProgram?: string;
+	/**
+	 * The env the process gets beneath the agent's own vars, from
+	 * `inheritedSpawnEnv()`. Read only for the agent's `envGatedArgs` variable, so
+	 * a value the user exported in their shell or set globally beats the agent
+	 * default. Left undefined, only the default and the agent's vars count.
+	 */
+	inheritedEnv?: NodeJS.ProcessEnv;
 	/** Optional host-scoped wire menu, checked against the final model flag. */
 	grokEffortMenu?: GrokEffortMenu;
 	/**
@@ -566,6 +589,47 @@ export function placeResumeSelectorLast(
 	return [...args.slice(0, start), ...args.slice(end), ...args.slice(start, end)];
 }
 
+/**
+ * The env a spawned agent inherits beneath its own vars: this process's env,
+ * then the global Shell Configuration vars. An SSH remote has its own
+ * environment, so only the global vars cross to it.
+ */
+export function inheritedSpawnEnv(options: {
+	remote: boolean;
+	globalShellEnvVars?: Record<string, string>;
+	/** This machine's env, for a caller that gathers its inputs up front. */
+	processEnv?: NodeJS.ProcessEnv;
+}): NodeJS.ProcessEnv {
+	return {
+		...(options.remote ? {} : (options.processEnv ?? process.env)),
+		...(options.globalShellEnvVars ?? {}),
+	};
+}
+
+/**
+ * The agent's default env vars, with the variable that gates `envGatedArgs`
+ * taken from the inherited env when it is set there. The merged record is laid
+ * over the inherited env at spawn, so without this the agent default would beat
+ * a value the user exported or set globally, and the args would disagree with
+ * it. The user's own vars still go on top of the result.
+ */
+export function gatedDefaultEnvVars(
+	agent: Pick<AgentConfig, 'defaultEnvVars' | 'envGatedArgs'> | null | undefined,
+	inheritedEnv: NodeJS.ProcessEnv | undefined
+): Record<string, string> | undefined {
+	const envVar = agent?.envGatedArgs?.envVar;
+	const inherited = envVar ? inheritedEnv?.[envVar] : undefined;
+	if (!envVar || inherited === undefined || isBlankEnvValue(inherited)) {
+		return agent?.defaultEnvVars;
+	}
+	return { ...agent?.defaultEnvVars, [envVar]: inherited };
+}
+
+/** Whether a CLI reads an on/off env value as on. Unset, blank and `0` are off. */
+function isEnvFlagOn(value: string | undefined): boolean {
+	return ['1', 'true', 'yes', 'on'].includes((value ?? '').trim().toLowerCase());
+}
+
 /** Apply agent configuration overrides (custom args, env vars, model selection) to base args. */
 export function applyAgentConfigOverrides(
 	agent: AgentConfigOverridable | AgentDefinition | AgentConfig | null | undefined,
@@ -652,16 +716,26 @@ export function applyAgentConfigOverrides(
 			? 'agent'
 			: 'none';
 
+	const cyberArgs =
+		overrides.sessionCyberAccessProgram && agent?.cyberAccessProgramArgs
+			? agent.cyberAccessProgramArgs(overrides.sessionCyberAccessProgram)
+			: [];
+	const cyberFlag = new Set(cyberArgs.length > 0 ? [cyberArgs[0]] : []);
 	const parsedCustomArgs = stripFlags(
-		parseCustomArgs(effectiveCustomArgs, agent?.id === 'grok'),
-		readOnlyPinnedFlags,
-		readOnlyValueTakingFlags
+		stripFlags(
+			parseCustomArgs(effectiveCustomArgs, agent?.id === 'grok'),
+			readOnlyPinnedFlags,
+			readOnlyValueTakingFlags
+		),
+		cyberFlag,
+		cyberFlag
 	);
 	if (parsedCustomArgs.length > 0) {
 		finalArgs = [...finalArgs, ...parsedCustomArgs];
 	} else {
 		customArgsSource = 'none';
 	}
+	finalArgs = [...finalArgs, ...cyberArgs];
 	if (agent?.id === 'grok') {
 		finalArgs = resolveGrokModelEffortArgs(finalArgs, overrides.grokEffortMenu);
 	}
@@ -687,7 +761,7 @@ export function applyAgentConfigOverrides(
 	const userEnvVars =
 		overrides.sessionCustomEnvVars ??
 		(agentConfigValues.customEnvVars as Record<string, string> | undefined);
-	const agentDefaultEnvVars = agent?.defaultEnvVars;
+	const agentDefaultEnvVars = gatedDefaultEnvVars(agent, overrides.inheritedEnv);
 
 	// Start with agent defaults, then layer on user config
 	let effectiveCustomEnvVars: Record<string, string> | undefined;
@@ -696,6 +770,17 @@ export function applyAgentConfigOverrides(
 			...(agentDefaultEnvVars || {}),
 			...(userEnvVars || {}),
 		};
+	}
+
+	// Read-only values come last, as at the desktop and CLI spawns: a user var must
+	// not replace the config that keeps the turn read-only.
+	if (overrides.readOnlyMode && agent?.readOnlyEnvOverrides) {
+		effectiveCustomEnvVars = { ...effectiveCustomEnvVars, ...agent.readOnlyEnvOverrides };
+	}
+
+	const gate = agent?.envGatedArgs;
+	if (gate && isEnvFlagOn(effectiveCustomEnvVars?.[gate.envVar])) {
+		finalArgs = [...finalArgs, ...gate.args];
 	}
 
 	// Config options and custom args were appended after `buildAgentArgs()` put

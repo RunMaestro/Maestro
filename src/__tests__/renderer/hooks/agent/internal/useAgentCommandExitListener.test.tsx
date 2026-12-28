@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { resetStore } from '../../../../helpers/resetStores';
 import { act, renderHook } from '@testing-library/react';
 import { useAgentCommandExitListener } from '../../../../../renderer/hooks/agent/internal/useAgentCommandExitListener';
 import { useSessionStore } from '../../../../../renderer/stores/sessionStore';
@@ -21,13 +22,7 @@ const mockProcess = {
 beforeEach(() => {
 	vi.clearAllMocks();
 	handler = undefined;
-	useSessionStore.setState({
-		sessions: [],
-		groups: [],
-		activeSessionId: '',
-		initialLoadComplete: false,
-		removedWorktreePaths: new Set(),
-	});
+	resetStore(useSessionStore);
 	(window as any).maestro = { ...((window as any).maestro || {}), process: mockProcess };
 });
 

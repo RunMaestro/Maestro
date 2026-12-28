@@ -5,20 +5,25 @@
  * - Loading bundled prompts from src/prompts/{specDir}/
  * - Checking user prompts directory first (downloaded updates), then bundled fallback
  * - User customization with ability to reset to defaults
- * - Refresh hook for fetching latest prompts from an upstream source
+ * - Optional per-manager mutation serialization via createKeyedWriteQueue()
+ * - Refresh metadata persistence helper
  *
- * Used by both the SpecKit and OpenSpec managers. Each wrapper provides its own
+ * Used by the SpecKit, OpenSpec, and BMAD managers. Each wrapper provides its own
  * config (command list, file paths, source URL, refresh strategy) and this module
  * implements the common logic.
  */
 
+import { AsyncLocalStorage } from 'async_hooks';
 import fs from 'fs/promises';
 import path from 'path';
 import { app } from 'electron';
+import { createKeyedWriteQueue } from '../shared/keyedWriteQueue';
 import { logger } from './utils/logger';
 
 export interface SpecCommandDefinition {
 	id: string;
+	/** Optional explicit slash command (defaults to `/${filePrefix}.${id}`). */
+	command?: string;
 	description: string;
 	isCustom: boolean;
 }
@@ -50,18 +55,21 @@ export interface StoredData {
 	prompts: Record<string, StoredPrompt>;
 }
 
+export type SpecLoadErrorOperation = 'loadUserCustomizations' | 'loadBundledPrompt';
+
 /**
  * Configuration for a spec command manager instance.
- * Provides the per-source values that differentiate SpecKit from OpenSpec.
  */
 export interface SpecCommandManagerConfig {
-	/** Log context prefix, e.g. '[SpecKit]' or '[OpenSpec]'. */
+	/** Log context prefix, e.g. '[SpecKit]', '[OpenSpec]', or '[BMAD]'. */
 	logContext: string;
 	/**
-	 * Prefix used in filenames and slash commands (e.g. 'speckit' or 'openspec').
-	 * Prompt files are named `${filePrefix}.${id}.md`. Slash commands are `/${filePrefix}.${id}`.
+	 * Prefix used in filenames and default slash commands (e.g. 'speckit', 'openspec', 'bmad').
+	 * Prompt files are named `${filePrefix}.${id}.md`. Default slash commands are `/${filePrefix}.${id}`.
 	 */
 	filePrefix: string;
+	/** Label used in "Unknown <label> command: <id>" errors (defaults to `filePrefix`). */
+	unknownCommandLabel?: string;
 	/** Subdirectory name under src/prompts/ and process.resourcesPath/prompts/. */
 	bundledDirName: string;
 	/** Filename for the user customizations JSON file in userData. */
@@ -72,6 +80,10 @@ export interface SpecCommandManagerConfig {
 	commands: readonly SpecCommandDefinition[];
 	/** Default metadata returned if neither user nor bundled metadata files exist. */
 	defaultMetadata: SpecMetadata;
+	/** When true, serialize save/reset/refresh mutations through a keyed write queue. */
+	serializeMutations?: boolean;
+	/** Optional hook called on non-ENOENT load errors (e.g. Sentry reporting). */
+	onLoadError?: (error: unknown, operation: SpecLoadErrorOperation) => void;
 }
 
 /**
@@ -89,6 +101,15 @@ export interface SpecCommandManager {
 	loadUserCustomizations(): Promise<StoredData | null>;
 	saveUserCustomizations(data: StoredData): Promise<void>;
 	getBundledMetadata(): Promise<SpecMetadata>;
+	persistRefreshedMetadata(metadata: SpecMetadata): Promise<void>;
+	withMutationLock<T>(fn: () => Promise<T>): Promise<T>;
+}
+
+function isEnoent(error: unknown): boolean {
+	return (
+		(error as NodeJS.ErrnoException)?.code === 'ENOENT' ||
+		(error instanceof Error && /ENOENT/.test(error.message))
+	);
 }
 
 /**
@@ -98,12 +119,25 @@ export function createSpecCommandManager(config: SpecCommandManagerConfig): Spec
 	const {
 		logContext,
 		filePrefix,
+		unknownCommandLabel = filePrefix,
 		bundledDirName,
 		customizationsFileName,
 		userPromptsDirName,
 		commands,
 		defaultMetadata,
+		serializeMutations = false,
+		onLoadError,
 	} = config;
+
+	const writeQueue = serializeMutations ? createKeyedWriteQueue() : null;
+	const lockContext = new AsyncLocalStorage<boolean>();
+
+	function withMutationLock<T>(fn: () => Promise<T>): Promise<T> {
+		if (!writeQueue || lockContext.getStore()) {
+			return fn();
+		}
+		return writeQueue.enqueue(filePrefix, () => lockContext.run(true, fn));
+	}
 
 	function getUserDataPath(): string {
 		return path.join(app.getPath('userData'), customizationsFileName);
@@ -114,8 +148,9 @@ export function createSpecCommandManager(config: SpecCommandManagerConfig): Spec
 			const content = await fs.readFile(getUserDataPath(), 'utf-8');
 			return JSON.parse(content);
 		} catch (error: unknown) {
-			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-			return null;
+			if (isEnoent(error)) return null;
+			onLoadError?.(error, 'loadUserCustomizations');
+			throw error;
 		}
 	}
 
@@ -142,43 +177,24 @@ export function createSpecCommandManager(config: SpecCommandManagerConfig): Spec
 		const result: Record<string, { prompt: string; description: string; isCustom: boolean }> = {};
 
 		for (const cmd of commands) {
-			// For custom commands, always use bundled
-			if (cmd.isCustom) {
+			// For upstream commands, check user prompts directory first (downloaded updates)
+			if (!cmd.isCustom) {
 				try {
-					const promptPath = path.join(bundledPromptsDir, `${filePrefix}.${cmd.id}.md`);
-					const prompt = await fs.readFile(promptPath, 'utf-8');
+					const userPromptPath = path.join(userPromptsDir, `${filePrefix}.${cmd.id}.md`);
+					const prompt = await fs.readFile(userPromptPath, 'utf-8');
 					result[cmd.id] = {
 						prompt,
 						description: cmd.description,
 						isCustom: cmd.isCustom,
 					};
-				} catch (error) {
-					logger.warn(`Failed to load bundled prompt for ${cmd.id}: ${error}`, logContext);
-					result[cmd.id] = {
-						prompt: `# ${cmd.id}\n\nPrompt not available.`,
-						description: cmd.description,
-						isCustom: cmd.isCustom,
-					};
+					continue;
+				} catch (error: unknown) {
+					if (!isEnoent(error)) throw error;
+					// User prompt not found, try bundled
 				}
-				continue;
 			}
 
-			// For upstream commands, check user prompts directory first (downloaded updates)
-			try {
-				const userPromptPath = path.join(userPromptsDir, `${filePrefix}.${cmd.id}.md`);
-				const prompt = await fs.readFile(userPromptPath, 'utf-8');
-				result[cmd.id] = {
-					prompt,
-					description: cmd.description,
-					isCustom: cmd.isCustom,
-				};
-				continue;
-			} catch (error: unknown) {
-				if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-				// User prompt not found, try bundled
-			}
-
-			// Fall back to bundled prompts
+			// Custom commands and fallback for upstream commands: read from bundled prompts
 			try {
 				const promptPath = path.join(bundledPromptsDir, `${filePrefix}.${cmd.id}.md`);
 				const prompt = await fs.readFile(promptPath, 'utf-8');
@@ -188,6 +204,7 @@ export function createSpecCommandManager(config: SpecCommandManagerConfig): Spec
 					isCustom: cmd.isCustom,
 				};
 			} catch (error) {
+				onLoadError?.(error, 'loadBundledPrompt');
 				logger.warn(`Failed to load bundled prompt for ${cmd.id}: ${error}`, logContext);
 				result[cmd.id] = {
 					prompt: `# ${cmd.id}\n\nPrompt not available.`,
@@ -210,7 +227,7 @@ export function createSpecCommandManager(config: SpecCommandManagerConfig): Spec
 			const content = await fs.readFile(userMetadataPath, 'utf-8');
 			return JSON.parse(content);
 		} catch (error: unknown) {
-			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+			if (!isEnoent(error)) throw error;
 			// User metadata not found, try bundled
 		}
 
@@ -220,7 +237,7 @@ export function createSpecCommandManager(config: SpecCommandManagerConfig): Spec
 			const content = await fs.readFile(metadataPath, 'utf-8');
 			return JSON.parse(content);
 		} catch (error: unknown) {
-			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+			if (!isEnoent(error)) throw error;
 			return { ...defaultMetadata };
 		}
 	}
@@ -237,58 +254,76 @@ export function createSpecCommandManager(config: SpecCommandManagerConfig): Spec
 		const bundled = await getBundledPrompts();
 		const customizations = await loadUserCustomizations();
 
-		const result: SpecCommand[] = [];
-
-		for (const [id, data] of Object.entries(bundled)) {
-			const customPrompt = customizations?.prompts?.[id];
+		return commands.map((cmd) => {
+			const data = bundled[cmd.id];
+			const customPrompt = customizations?.prompts?.[cmd.id];
 			const isModified = customPrompt?.isModified ?? false;
 			const prompt = isModified && customPrompt ? customPrompt.content : data.prompt;
 
-			result.push({
-				id,
-				command: `/${filePrefix}.${id}`,
+			return {
+				id: cmd.id,
+				command: cmd.command ?? `/${filePrefix}.${cmd.id}`,
 				description: data.description,
 				prompt,
 				isCustom: data.isCustom,
 				isModified,
-			});
-		}
-
-		return result;
+			};
+		});
 	}
 
 	async function savePrompt(id: string, content: string): Promise<void> {
-		const customizations = (await loadUserCustomizations()) ?? {
-			metadata: await getBundledMetadata(),
-			prompts: {},
-		};
+		return withMutationLock(async () => {
+			const customizations = (await loadUserCustomizations()) ?? {
+				metadata: await getBundledMetadata(),
+				prompts: {},
+			};
 
-		customizations.prompts[id] = {
-			content,
-			isModified: true,
-			modifiedAt: new Date().toISOString(),
-		};
+			customizations.prompts[id] = {
+				content,
+				isModified: true,
+				modifiedAt: new Date().toISOString(),
+			};
 
-		await saveUserCustomizations(customizations);
-		logger.info(`Saved customization for ${filePrefix}.${id}`, logContext);
+			await saveUserCustomizations(customizations);
+			logger.info(`Saved customization for ${filePrefix}.${id}`, logContext);
+		});
 	}
 
 	async function resetPrompt(id: string): Promise<string> {
-		const bundled = await getBundledPrompts();
-		const defaultPrompt = bundled[id];
+		return withMutationLock(async () => {
+			const bundled = await getBundledPrompts();
+			const defaultPrompt = bundled[id];
 
-		if (!defaultPrompt) {
-			throw new Error(`Unknown ${filePrefix} command: ${id}`);
-		}
+			if (!defaultPrompt) {
+				throw new Error(`Unknown ${unknownCommandLabel} command: ${id}`);
+			}
 
-		const customizations = await loadUserCustomizations();
-		if (customizations?.prompts?.[id]) {
-			delete customizations.prompts[id];
+			const customizations = await loadUserCustomizations();
+			if (customizations?.prompts?.[id]) {
+				delete customizations.prompts[id];
+				await saveUserCustomizations(customizations);
+				logger.info(`Reset ${filePrefix}.${id} to bundled default`, logContext);
+			}
+
+			return defaultPrompt.prompt;
+		});
+	}
+
+	async function persistRefreshedMetadata(metadata: SpecMetadata): Promise<void> {
+		return withMutationLock(async () => {
+			await fs.writeFile(
+				path.join(getUserPromptsPath(), 'metadata.json'),
+				JSON.stringify(metadata, null, 2),
+				'utf-8'
+			);
+
+			const customizations = (await loadUserCustomizations()) ?? {
+				metadata,
+				prompts: {},
+			};
+			customizations.metadata = metadata;
 			await saveUserCustomizations(customizations);
-			logger.info(`Reset ${filePrefix}.${id} to bundled default`, logContext);
-		}
-
-		return defaultPrompt.prompt;
+		});
 	}
 
 	async function getCommand(id: string): Promise<SpecCommand | null> {
@@ -312,5 +347,7 @@ export function createSpecCommandManager(config: SpecCommandManagerConfig): Spec
 		loadUserCustomizations,
 		saveUserCustomizations,
 		getBundledMetadata,
+		persistRefreshedMetadata,
+		withMutationLock,
 	};
 }

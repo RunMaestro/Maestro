@@ -14,7 +14,6 @@ import { captureException } from '../../../../renderer/utils/sentry';
 import { loadAllSettings, useSettingsStore } from '../../../../renderer/stores/settingsStore';
 
 vi.mock('../../../../renderer/stores/notificationStore', () => ({ notifyToast: vi.fn() }));
-vi.mock('../../../../renderer/utils/sentry', () => ({ captureException: vi.fn() }));
 
 function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void } {
 	let resolve!: (v: T) => void;
@@ -337,8 +336,8 @@ describe('usePianolaSupervisor', () => {
 
 	it('reports an unexpected mutation failure (toast + Sentry) but resolves', async () => {
 		// A watch toggle is a recoverable user action: it surfaces + reports the
-		// error, then RESOLVES rather than rejecting (mirroring PianolaModal's
-		// handlers) so a fire-and-forget click never becomes an unhandled rejection.
+		// error, then RESOLVES rather than rejecting so a fire-and-forget click
+		// never becomes an unhandled rejection.
 		addImpl = () => Promise.reject(new Error('disk full'));
 		const { result } = renderHook(() => usePianolaSupervisor());
 		await act(async () => {
@@ -356,5 +355,26 @@ describe('usePianolaSupervisor', () => {
 		});
 		expect(notifyToast).toHaveBeenCalledWith(expect.objectContaining({ color: 'red' }));
 		expect(captureException).not.toHaveBeenCalled();
+	});
+
+	it('hands a refused selection back to its form instead of raising a toast', async () => {
+		addImpl = () =>
+			Promise.resolve({
+				...emptySnap,
+				migration: {
+					status: 'NeedsConfiguration',
+					scopeId: 's',
+					watchIds: ['cli-watch'],
+					reason: 'Native census unavailable; legacy ownership is unchanged',
+				},
+			});
+		const { result } = renderHook(() => usePianolaSupervisor());
+		await act(async () => {
+			await expect(result.current.saveScope({ kind: 'watch-scope' })).resolves.toMatchObject({
+				reason: expect.stringContaining('census unavailable'),
+				blockedBy: ['cli-watch'],
+			});
+		});
+		expect(notifyToast).not.toHaveBeenCalled();
 	});
 });

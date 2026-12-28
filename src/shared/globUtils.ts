@@ -3,20 +3,32 @@
  * Used by both the renderer (file tree loading) and main process (directory stats).
  */
 
-// Cache compiled regexes per pattern string. File-tree traversals call
-// matchGlobPattern once per (file × pattern), so without this cache every
+// Cache compiled regexes per pattern string (bounded LRU). File-tree traversals call
+// matchGlobPattern once per (file x pattern), so without this cache every
 // refresh recompiles tens of thousands of identical regexes.
+const MAX_GLOB_REGEX_CACHE_ENTRIES = 2048;
 const globRegexCache = new Map<string, RegExp>();
 
 function compileGlobRegex(pattern: string): RegExp {
 	const cached = globRegexCache.get(pattern);
-	if (cached) return cached;
+	if (cached) {
+		// Refresh LRU position on hit
+		globRegexCache.delete(pattern);
+		globRegexCache.set(pattern, cached);
+		return cached;
+	}
 	const regexStr = pattern
 		.replace(/[.+^${}()|[\]\\]/g, '\\$&') // Escape special chars
 		.replace(/\*/g, '.*') // * matches any chars
 		.replace(/\?/g, '.'); // ? matches single char
 	const regex = new RegExp(`^${regexStr}$`, 'i');
 	globRegexCache.set(pattern, regex);
+	if (globRegexCache.size > MAX_GLOB_REGEX_CACHE_ENTRIES) {
+		const oldest = globRegexCache.keys().next().value;
+		if (oldest !== undefined) {
+			globRegexCache.delete(oldest);
+		}
+	}
 	return regex;
 }
 
@@ -127,3 +139,12 @@ export function parseGitignoreContent(content: string): string[] {
 
 /** Default local ignore patterns (used when no user-configured patterns are provided) */
 export const LOCAL_IGNORE_DEFAULTS = ['node_modules', '__pycache__'];
+
+/**
+ * Hard ceiling on the file entries a Files tree scan loads from always-visible
+ * directories (`.maestro`). Those directories skip the user's entry cap so
+ * playbooks and Cue files are never truncated away, but without a ceiling a
+ * `.maestro` holding a million entries is walked and shipped to the renderer
+ * in full on every refresh, which exhausts the renderer heap (issue #2208).
+ */
+export const ALWAYS_VISIBLE_MAX_ENTRIES = 20_000;

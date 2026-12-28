@@ -11,7 +11,7 @@
  */
 
 import { ipcMain } from 'electron';
-import { withIpcErrorLogging } from '../../utils/ipcHandler';
+import { createHandlerOpts, requireDependency, withIpcErrorLogging } from '../../utils/ipcHandler';
 import { getComputerHistoryService } from '../../computer-history';
 import type { ComputerHistoryService } from '../../computer-history';
 import { getSettingsStore } from '../../stores';
@@ -43,15 +43,29 @@ export interface ComputerHistoryRangeRequest {
 	untilMs?: number;
 }
 
-function requireService(): ComputerHistoryService {
-	const service = getComputerHistoryService();
-	if (!service) throw new Error('Computer History is not available in this session');
-	return service;
+let serviceFactory: (() => ComputerHistoryService | null) | null = null;
+
+/**
+ * Register a lazy service factory so status, read, and clear IPC handlers can
+ * instantiate ComputerHistoryService on demand even when recording is off at boot.
+ */
+export function setComputerHistoryServiceFactory(
+	factory: (() => ComputerHistoryService | null) | null
+): void {
+	serviceFactory = factory;
 }
 
-function opts(operation: string) {
-	return { context: LOG_CONTEXT, operation };
-}
+const resolveService = (): ComputerHistoryService | null =>
+	getComputerHistoryService() ?? serviceFactory?.() ?? null;
+
+const requireService = (): ComputerHistoryService =>
+	requireDependency(
+		resolveService,
+		'Computer History',
+		'Computer History is not available in this session'
+	);
+
+const opts = createHandlerOpts(LOG_CONTEXT);
 
 /**
  * Writes that drive or reconfigure the recorder refuse while Computer History

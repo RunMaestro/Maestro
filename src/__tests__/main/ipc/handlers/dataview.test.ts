@@ -8,28 +8,33 @@
  */
 
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { ipcMain } from 'electron';
 import type { DataviewChangeEvent } from '../../../../shared/dataview';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 
 const h = vi.hoisted(() => ({
-	handlers: new Map<string, (...args: unknown[]) => unknown>(),
 	changeListeners: [] as Array<(event: unknown) => void>,
 	trustListeners: [] as Array<(roots: string[]) => void>,
 	service: null as Record<string, ReturnType<typeof vi.fn>> | null,
+	mainWindow: null as object | null,
+	requestFromRenderer: vi.fn(),
 }));
 
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: (channel: string, fn: (...args: unknown[]) => unknown) => h.handlers.set(channel, fn),
-	},
-}));
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 vi.mock('../../../../main/dataview/dataview-service', () => ({
 	getDataviewService: () => h.service,
 }));
 
-import { registerDataviewHandlers } from '../../../../main/ipc/handlers/dataview';
+vi.mock('../../../../main/web-server/callbacks/remoteRequest', () => ({
+	requestFromRenderer: h.requestFromRenderer,
+}));
+
+import {
+	refreshDataviewNote,
+	registerDataviewHandlers,
+} from '../../../../main/ipc/handlers/dataview';
 import {
 	isDataviewJsServing,
 	setDataviewJsServingCheck,
@@ -54,17 +59,31 @@ const status = {
 	watchMode: 'chokidar',
 };
 
-const invoke = (channel: string, ...args: unknown[]) => h.handlers.get(channel)!({}, ...args);
+const invoke = (channel: string, ...args: unknown[]) => ipc.handlers.get(channel)!({}, ...args);
 
 let safeSend: Mock<(channel: string, ...args: unknown[]) => void>;
 
+const ipc = createIpcMainHarness(ipcMain);
+
 beforeEach(() => {
-	h.handlers.clear();
+	ipc.clear();
 	h.changeListeners = [];
 	h.trustListeners = [];
+	h.mainWindow = { isDestroyed: () => false };
+	h.requestFromRenderer.mockReset();
 	h.service = {
+		renderCacheCheck: vi.fn(async () => 3),
+		locateNoteFile: vi.fn((request: object) => ({ ...request, sshRemoteId: 'remote-1' })),
+		noteRenderStatus: vi.fn(async () => ({
+			root: '/vault',
+			path: 'People/A.md',
+			renderedAt: 5,
+			blocks: [],
+		})),
 		query: vi.fn(async () => queryResponse),
 		queryInline: vi.fn(async () => ({ ...queryResponse, result: { kind: 'value', value: 'A' } })),
+		noteEmbed: vi.fn(async () => ({ ...queryResponse, result: { kind: 'missing-note' } })),
+		openInObsidian: vi.fn(async () => ({ root: '/vault', path: 'People/A.md' })),
 		indexStatus: vi.fn(() => [status]),
 		rebuildIndex: vi.fn(async () => status),
 		jsSnapshot: vi.fn(async () => ({ ...queryResponse, result: { revision: 3, pages: [] } })),
@@ -91,24 +110,37 @@ beforeEach(() => {
 	};
 	safeSend = vi.fn<(channel: string, ...args: unknown[]) => void>();
 	setDataviewJsServingCheck(() => false);
-	registerDataviewHandlers({ safeSend });
+	registerDataviewHandlers({ safeSend, getMainWindow: () => h.mainWindow as never });
 });
 
 describe('dataview IPC', () => {
-	it('registers the four DQL channels, the DataviewJS channels, and the trust channels', () => {
-		expect([...h.handlers.keys()].sort()).toEqual([
+	it('registers the DQL and note embed channels, Open in Obsidian, the DataviewJS channels, the render cache, and the trust channels', () => {
+		expect([...ipc.handlers.keys()].sort()).toEqual([
 			'dataview:jsRoot',
 			'dataview:jsRunOnce',
 			'dataview:jsSnapshot',
+			'dataview:noteEmbed',
+			'dataview:openInObsidian',
 			'dataview:query',
 			'dataview:queryInline',
 			'dataview:readInRoot',
 			'dataview:rebuild',
+			'dataview:renderCacheCheck',
+			'dataview:renderCacheGet',
+			'dataview:renderCachePut',
 			'dataview:status',
 			'dataview:trust',
 			'dataview:trustedRoots',
 			'dataview:untrust',
 		]);
+	});
+
+	it('answers a note embed and Open in Obsidian through the service', async () => {
+		const embed = { filePath: '/vault/People/A.md', agentId: 'agent-1', reference: 'B#H' };
+		await invoke('dataview:noteEmbed', embed);
+		expect(h.service!.noteEmbed).toHaveBeenCalledWith(embed);
+		await invoke('dataview:openInObsidian', { filePath: '/vault/People/A.md' });
+		expect(h.service!.openInObsidian).toHaveBeenCalledWith({ filePath: '/vault/People/A.md' });
 	});
 
 	it('answers the trust gate through the service', async () => {
@@ -132,7 +164,46 @@ describe('dataview IPC', () => {
 		expect(h.service!.untrustRoot).toHaveBeenCalledWith({ root: '/vault' });
 	});
 
-	it('tells every window to reload settings after a trust edit', () => {
+	describe('refreshDataviewNote (maestro-cli dataview refresh)', () => {
+		const note = { filePath: '/vault/People/A.md', agentId: 'agent-1' };
+
+		it('asks the main window to render the note, then answers what is kept with the problems', async () => {
+			const problems = [{ language: 'dataviewjs', line: 4, message: 'boom' }];
+			h.requestFromRenderer.mockResolvedValue({ problems });
+
+			await expect(refreshDataviewNote(note)).resolves.toEqual({
+				root: '/vault',
+				path: 'People/A.md',
+				renderedAt: 5,
+				blocks: [],
+				problems,
+			});
+			const [win, channel, options] = h.requestFromRenderer.mock.calls[0];
+			expect(win).toBe(h.mainWindow);
+			expect(channel).toBe('dataview:refreshNote');
+			expect(options.args).toEqual([{ ...note, sshRemoteId: 'remote-1' }]);
+		});
+
+		it('rejects when there is no window to run it', async () => {
+			h.mainWindow = null;
+			await expect(refreshDataviewNote(note)).rejects.toThrow('needs the Maestro window');
+			expect(h.requestFromRenderer).not.toHaveBeenCalled();
+		});
+
+		it('rejects with the text of a window that could not do it', async () => {
+			h.requestFromRenderer.mockResolvedValue({ error: 'could not be read', problems: [] });
+			await expect(refreshDataviewNote(note)).rejects.toThrow('could not be read');
+			expect(h.service!.noteRenderStatus).not.toHaveBeenCalled();
+		});
+	});
+
+	it('defers DataviewService instantiation until first IPC call', () => {
+		expect(h.changeListeners).toHaveLength(0);
+		expect(h.trustListeners).toHaveLength(0);
+	});
+
+	it('tells every window to reload settings after a trust edit', async () => {
+		await invoke('dataview:trustedRoots');
 		expect(h.trustListeners).toHaveLength(1);
 		h.trustListeners[0](['/vault']);
 		expect(safeSend).toHaveBeenCalledWith('settings:externalChange');
@@ -156,7 +227,8 @@ describe('dataview IPC', () => {
 		);
 	});
 
-	it('wires the guest host to ask the service whether DataviewJS may run', () => {
+	it('wires the guest host to ask the service whether DataviewJS may run', async () => {
+		await invoke('dataview:status');
 		expect(isDataviewJsServing()).toBe(true);
 		h.service!.jsServing.mockReturnValue(false);
 		expect(isDataviewJsServing()).toBe(false);
@@ -200,7 +272,8 @@ describe('dataview IPC', () => {
 		await expect(invoke('dataview:query', queryRequest)).rejects.toThrow(/SSH remote execution/);
 	});
 
-	it('sends every index change to all windows as dataview:changed', () => {
+	it('sends every index change to all windows as dataview:changed', async () => {
+		await invoke('dataview:status');
 		const event: DataviewChangeEvent = {
 			root: '/vault',
 			sshRemoteId: null,

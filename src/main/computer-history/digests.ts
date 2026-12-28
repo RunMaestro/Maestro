@@ -31,6 +31,18 @@
  * queued and in-flight jobs for the cleared range; right before writing, a
  * job re-checks that its window was not cleared and its inputs still exist;
  * the agent's answer goes through redactSecrets; files are written 0600.
+ *
+ * Continuity: a window gets the previous digest only when it has
+ * MIN_EVENTS_FOR_PREVIOUS_DIGEST events, and an answer that restates the
+ * previous digest (digestRepeatsPrevious) is asked for again without it. A
+ * small writer otherwise copies the fuller digest into a quiet window, and
+ * the roll-up built from those copies reports work that did not happen. A
+ * thread kept alive under the previous digest's name with nothing in this
+ * window behind it is dropped (pruneCarriedThreads); when that leaves no
+ * thread, the digest is asked for again without the previous one.
+ *
+ * Length: writers overrun the bullet limit the prompt sets, so every digest
+ * is held to it in code (capDigestBullets) before it is written.
  */
 
 import * as fs from 'fs/promises';
@@ -47,17 +59,27 @@ import {
 	rollupBlockStartMs,
 	rollupDigestRelativePath,
 } from '../../shared/computer-history/paths';
-import { readIndex } from '../../shared/computer-history/reader';
+import { eventSearchFields, readIndex, readSegment } from '../../shared/computer-history/reader';
 import type { ComputerHistoryConfig, SegmentIndexEntry } from '../../shared/computer-history/types';
 import {
 	DIGEST_ACCURACY_RULES,
+	MAX_DIGEST_BULLETS,
+	MAX_ROLLUP_BULLETS,
+	MIN_EVENTS_FOR_PREVIOUS_DIGEST,
 	PREVIOUS_DIGEST_LOOKBACK_WINDOWS,
 	PREVIOUS_DIGEST_RULE,
 	digestFormatInstructions,
 	formatDigestSources,
 } from '../../shared/computer-history/digestFormat';
-import { redactSecrets } from '../../shared/redactSecrets';
+import {
+	capDigestBullets,
+	digestRepeatsPrevious,
+	pruneCarriedThreads,
+	splitDigestBody,
+} from '../../shared/computer-history/digestBody';
+import { SCREEN_REDACTION_OPTIONS, redactSecrets } from '../../shared/redactSecrets';
 import type { DigestStatus } from '../../shared/computer-history/status';
+import { atomicWriteFile } from '../utils/atomic-json-store';
 import { STORE_DIR_MODE, STORE_FILE_MODE } from './segment-writer';
 
 /** Mirrors ConsultAgentParams / ConsultAgentResult from the web-server types. */
@@ -72,6 +94,8 @@ export interface DigestSchedulerDeps {
 	getConfig: () => ComputerHistoryConfig;
 	/** Null until the app has a window to route the consult through. */
 	getConsult: () => DigestConsult | null;
+	/** Run while no history is being deleted: a deletion holds the same turn. */
+	exclusive: <T>(fn: () => Promise<T>) => Promise<T>;
 	now?: () => number;
 	log?: (level: 'info' | 'warn', message: string) => void;
 }
@@ -141,6 +165,15 @@ export function buildRollupPrompt(opts: {
 		'',
 		UNTRUSTED_RULE,
 	].join('\n');
+}
+
+/** The summary of the digest file at `path`, or null when it is gone. */
+async function readDigestSummary(digestPath: string): Promise<string | null> {
+	try {
+		return splitDigestBody(await fs.readFile(digestPath, 'utf-8')).summary;
+	} catch {
+		return null; // cleared or pruned since it was picked: nothing to compare
+	}
 }
 
 async function exists(abs: string): Promise<boolean> {
@@ -389,19 +422,29 @@ export class DigestScheduler {
 		return result.answer;
 	}
 
-	private async writeDigest(
+	/**
+	 * Publish a digest, or nothing when `wanted` says no. Both run in one turn with the deletions of
+	 * a clear, so a digest is either there to be deleted or sees that its history is gone.
+	 */
+	private writeDigest(
 		rel: string,
+		wanted: () => Promise<boolean>,
 		header: string[],
 		answer: string,
 		footer = ''
-	): Promise<void> {
+	): Promise<boolean> {
 		const abs = resolveStorePath(this.deps.storeDir, rel);
-		await fs.mkdir(path.dirname(abs), { recursive: true, mode: STORE_DIR_MODE });
 		// The agent read untrusted, possibly secret-bearing text: scrub its answer.
-		const parts = [...header, '', redactSecrets(answer.trim()).text];
+		const parts = [...header, '', redactSecrets(answer.trim(), SCREEN_REDACTION_OPTIONS).text];
 		if (footer) parts.push('', footer);
 		const body = [...parts, ''].join('\n');
-		await fs.writeFile(abs, body, { encoding: 'utf-8', mode: STORE_FILE_MODE });
+		return this.deps.exclusive(async () => {
+			if (!(await wanted())) return false;
+			await fs.mkdir(path.dirname(abs), { recursive: true, mode: STORE_DIR_MODE });
+			// Whole or not at all: agents and the app read digests, and a file that exists counts as written.
+			await atomicWriteFile(abs, body, { mode: STORE_FILE_MODE });
+			return true;
+		});
 	}
 
 	/** One 15-minute digest for one closed segment. */
@@ -411,26 +454,59 @@ export class DigestScheduler {
 		const startedAtSeq = this.cancelSeq;
 		const windowStartIso = new Date(startMs).toISOString();
 		const windowEndIso = new Date(startMs + SEGMENT_MS).toISOString();
-		const answer = await this.ask(
-			digests.agentId!,
+		const prompt = (previousDigestPath: string | null) =>
 			buildDigestPrompt({
 				segmentPath: resolveStorePath(this.deps.storeDir, entry.file),
 				schemaPath: resolveStorePath(this.deps.storeDir, SCHEMA_FILE),
 				entry,
 				windowStartIso,
 				windowEndIso,
-				previousDigestPath: await this.previousDigestPath(startMs),
-			})
-		);
+				previousDigestPath,
+			});
+		const previousDigestPath =
+			entry.events >= MIN_EVENTS_FOR_PREVIOUS_DIGEST
+				? await this.previousDigestPath(startMs)
+				: null;
+		let answer = await this.ask(digests.agentId!, prompt(previousDigestPath));
+		const previous =
+			answer !== null && previousDigestPath ? await readDigestSummary(previousDigestPath) : null;
+		if (answer !== null && previous !== null) {
+			const events = await readSegment(this.deps.storeDir, entry.file);
+			const pruned = pruneCarriedThreads(
+				previous,
+				answer,
+				events.flatMap(eventSearchFields).join('\n')
+			);
+			if (
+				digestRepeatsPrevious(previous, answer) ||
+				(pruned.dropped.length > 0 && pruned.threadsLeft === 0)
+			) {
+				this.deps.log?.(
+					'info',
+					`Computer History digest for ${windowStartIso} restated the previous digest; asking again without it`
+				);
+				answer = await this.ask(digests.agentId!, prompt(null));
+			} else if (pruned.dropped.length > 0) {
+				this.deps.log?.(
+					'info',
+					`Computer History digest for ${windowStartIso} carried ${pruned.dropped.length} thread(s) over from the previous digest with nothing in this window; dropped them`
+				);
+				answer = pruned.summary;
+			}
+		}
 		if (answer === null) return;
+		answer = capDigestBullets(answer, MAX_DIGEST_BULLETS).summary;
 		// The consult can take minutes. Re-check right before writing: the user
 		// may have stopped the feature, cleared this window, or the segment may
 		// be gone (retention, clear --all). A digest must never outlive it.
-		if (this.stopped || this.cancelledSince(startedAtSeq, startMs, SEGMENT_MS)) return;
-		if (!(await exists(resolveStorePath(this.deps.storeDir, entry.file)))) return;
+		const wanted = async () =>
+			!this.stopped &&
+			!this.cancelledSince(startedAtSeq, startMs, SEGMENT_MS) &&
+			(await exists(resolveStorePath(this.deps.storeDir, entry.file)));
 		const rel = digestRelativePath(startMs);
-		await this.writeDigest(
+		const written = await this.writeDigest(
 			rel,
+			wanted,
 			[
 				`# ${SEGMENT_MINUTES}-minute digest ${windowStartIso} - ${windowEndIso}`,
 				'',
@@ -438,6 +514,7 @@ export class DigestScheduler {
 			],
 			answer
 		);
+		if (!written) return;
 		this.last15mFile = rel;
 		this.last15mAt = new Date(this.now()).toISOString();
 		this.lastError = null;
@@ -459,20 +536,25 @@ export class DigestScheduler {
 			buildRollupPrompt({ digestPaths: inputs, blockStartIso, blockEndIso })
 		);
 		if (answer === null) return;
-		if (this.stopped || this.cancelledSince(startedAtSeq, blockStartMs, ROLLUP_MS)) return;
-		for (const input of inputs) if (!(await exists(input))) return;
-		await this.writeDigest(
+		const wanted = async () => {
+			if (this.stopped || this.cancelledSince(startedAtSeq, blockStartMs, ROLLUP_MS)) return false;
+			for (const input of inputs) if (!(await exists(input))) return false;
+			return true;
+		};
+		const written = await this.writeDigest(
 			rel,
+			wanted,
 			[
 				`# ${ROLLUP_HOURS}-hour roll-up ${blockStartIso} - ${blockEndIso}`,
 				'',
 				`From ${inputs.length} ${SEGMENT_MINUTES}-minute digest(s). Written by agent \`${digests.agentId}\`.`,
 			],
-			answer,
+			capDigestBullets(answer, MAX_ROLLUP_BULLETS).summary,
 			formatDigestSources(
 				inputs.map((abs) => path.relative(this.deps.storeDir, abs).split(path.sep).join('/'))
 			)
 		);
+		if (!written) return;
 		this.lastRollupFile = rel;
 		this.lastRollupAt = new Date(this.now()).toISOString();
 		this.lastError = null;

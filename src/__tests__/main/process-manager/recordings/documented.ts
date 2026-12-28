@@ -1,9 +1,10 @@
 /**
  * Documented-format turn recordings - NOT captured from a run.
  *
- * captured.ts holds real turns, byte for byte, for the two providers that were
- * installed and logged in on the capturing machine (Claude Code and OpenCode).
- * The providers below were not, so there is no real turn of theirs to replay.
+ * captured.ts holds real turns, byte for byte, for the providers that were
+ * installed and logged in on a capturing machine (Claude Code, OpenCode,
+ * Antigravity and Codex). The providers below were not, so there is no real
+ * turn of theirs to replay.
  * Each recording here is one normal turn WRITTEN from that provider's wire
  * format as its output parser documents it and as that parser's own tests
  * exercise it. The file each shape comes from is named beside the recording.
@@ -39,7 +40,6 @@ function documented(
 
 /** The session id each documented turn announces, by recording name. */
 export const DOCUMENTED_SESSION_IDS: Record<string, string> = {
-	'documented-codex-normal': '019b29f7-ff2c-78f1-8bcb-ffb434a8e802',
 	'documented-copilot-cli-normal': '8654632e-5527-4b25-8994-66b1be2c6cc8',
 	'documented-factory-droid-normal': 'droid-session-7f3a2c',
 	'documented-grok-normal': '0197c3a2-5b7e-7d10-9a41-3f2c8e6b1d04',
@@ -47,7 +47,6 @@ export const DOCUMENTED_SESSION_IDS: Record<string, string> = {
 	'documented-omp-normal': 'omp-session-2b91',
 	'documented-pi-normal': 'pi-session-5c07',
 	'documented-qwen3-coder-normal': 'qwen-session-a41e',
-	'documented-antigravity-normal': 'agy-conversation-93d2',
 };
 
 /** The answer every documented turn gives. */
@@ -107,28 +106,6 @@ export const DOCUMENTED_RECORDINGS: Record<string, TurnRecording> = {
 					},
 					cost: 0,
 				},
-			}),
-		]
-	),
-
-	// Shapes: codex-output-parser.ts ("Legacy stdout format"), which is what
-	// `codex exec --json` prints: thread.started, turn.started, item.completed,
-	// turn.completed.
-	'documented-codex-normal': documented(
-		'documented-codex-normal',
-		'codex',
-		'Documented Codex `exec --json` turn: thread.started, a reasoning item, an agent_message item, turn.completed with usage. Exit 0.',
-		[
-			line({ type: 'thread.started', thread_id: id('documented-codex-normal') }),
-			line({ type: 'turn.started' }),
-			line({
-				type: 'item.completed',
-				item: { id: 'item_0', type: 'reasoning', text: 'A one-line factual answer.' },
-			}),
-			line({ type: 'item.completed', item: { id: 'item_1', type: 'agent_message', text: ANSWER } }),
-			line({
-				type: 'turn.completed',
-				usage: { input_tokens: 7956, cached_input_tokens: 6528, output_tokens: 8 },
 			}),
 		]
 	),
@@ -256,51 +233,6 @@ export const DOCUMENTED_RECORDINGS: Record<string, TurnRecording> = {
 				result: ANSWER,
 				session_id: id('documented-qwen3-coder-normal'),
 				usage: { input_tokens: 7956, output_tokens: 8 },
-			}),
-		]
-	),
-
-	// Shapes: antigravity-output-parser.ts, "Derived from the published
-	// headless-mode contract, not from a captured live run".
-	'documented-antigravity-normal': documented(
-		'documented-antigravity-normal',
-		'antigravity',
-		'Documented Antigravity `--output-format stream-json` turn: init, the answer as step_update text deltas, a result envelope with usage. Exit 0.',
-		[
-			line({
-				event: 'init',
-				init: { cwd: '/project', tools: [], permission_mode: 'default', model: 'gemini-3-pro' },
-			}),
-			line({
-				event: 'step_update',
-				step_update: {
-					conversation_id: id('documented-antigravity-normal'),
-					step_index: 0,
-					state: 'ACTIVE',
-					step_type: 'agent_response',
-					text_delta: 'The capital of France ',
-				},
-			}),
-			line({
-				event: 'step_update',
-				step_update: {
-					conversation_id: id('documented-antigravity-normal'),
-					step_index: 0,
-					state: 'DONE',
-					step_type: 'agent_response',
-					text_delta: 'is Paris.',
-				},
-			}),
-			line({
-				event: 'result',
-				result: {
-					conversation_id: id('documented-antigravity-normal'),
-					status: 'success',
-					response: ANSWER,
-					duration_seconds: 1.2,
-					num_turns: 1,
-					usage: { input_tokens: 7956, output_tokens: 8, total_tokens: 7964 },
-				},
 			}),
 		]
 	),

@@ -12,16 +12,8 @@
  * folder, because the env var wins over every platform default.
  */
 
-import {
-	describe,
-	it,
-	expect,
-	vi,
-	beforeAll,
-	beforeEach,
-	afterEach,
-	type MockInstance,
-} from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterEach, type MockInstance } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -43,27 +35,18 @@ const MISSING_LOCATION = path.join(
 let tmp: string;
 let dataDir: string;
 let savedUserData: string | undefined;
-let logSpy: MockInstance;
-let errorSpy: MockInstance;
-let exitSpy: MockInstance;
 
 beforeAll(() => {
 	// A machine that has this folder would turn the missing-location cases into something else.
 	expect(fs.existsSync(MISSING_LOCATION)).toBe(false);
 });
 
-beforeEach(() => {
+const spies = useCliProcessSpies({ exitBehavior: '__exit__' }, () => {
 	tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'clean-playbooks-')));
 	dataDir = path.join(tmp, 'Maestro');
 	fs.mkdirSync(path.join(dataDir, 'playbooks'), { recursive: true });
 	savedUserData = process.env.MAESTRO_USER_DATA;
 	process.env.MAESTRO_USER_DATA = dataDir;
-	logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-	// The shared Storage Location rule logs each path it refuses, so this is not only the refusal.
-	errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
-		throw new Error('__exit__');
-	});
 });
 
 afterEach(() => {
@@ -103,13 +86,14 @@ const printed = (spy: MockInstance): string =>
 	spy.mock.calls.map((call) => String(call[0])).join('\n');
 
 /** The last thing written to stderr: the refusal, after any line the Storage Location rule logged. */
-const lastError = (): string => String(errorSpy.mock.calls[errorSpy.mock.calls.length - 1]?.[0]);
+const lastError = (): string =>
+	String(spies.consoleErrorSpy.mock.calls[spies.consoleErrorSpy.mock.calls.length - 1]?.[0]);
 
 /** Run the command, expect it to refuse (exit 1), and return the refusal text. */
 function runRefused(options: Parameters<typeof cleanPlaybooks>[0] = {}): string {
 	expect(() => cleanPlaybooks(options)).toThrow('__exit__');
-	expect(exitSpy).toHaveBeenCalledTimes(1);
-	expect(exitSpy).toHaveBeenCalledWith(1);
+	expect(spies.processExitSpy).toHaveBeenCalledTimes(1);
+	expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	return lastError();
 }
 
@@ -123,8 +107,8 @@ describe('clean playbooks: normal cleanup', () => {
 
 		expect(fs.existsSync(live)).toBe(true);
 		expect(fs.existsSync(gone)).toBe(false);
-		expect(printed(logSpy)).toContain('Removed 1 orphaned playbook file(s)');
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(printed(spies.consoleSpy)).toContain('Removed 1 orphaned playbook file(s)');
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 	});
 
 	it('prints the count as JSON', () => {
@@ -134,7 +118,7 @@ describe('clean playbooks: normal cleanup', () => {
 
 		cleanPlaybooks({ json: true });
 
-		expect(JSON.parse(printed(logSpy))).toMatchObject({ count: 1 });
+		expect(JSON.parse(printed(spies.consoleSpy))).toMatchObject({ count: 1 });
 	});
 
 	it('with --dry-run lists the orphans and removes nothing', () => {
@@ -146,9 +130,9 @@ describe('clean playbooks: normal cleanup', () => {
 
 		expect(fs.existsSync(live)).toBe(true);
 		expect(fs.existsSync(gone)).toBe(true);
-		expect(printed(logSpy)).toContain('Would remove 1 orphaned playbook file(s)');
-		expect(printed(logSpy)).toContain(gone);
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(printed(spies.consoleSpy)).toContain('Would remove 1 orphaned playbook file(s)');
+		expect(printed(spies.consoleSpy)).toContain(gone);
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 	});
 
 	it('with --dry-run --json lists the orphans as JSON', () => {
@@ -158,7 +142,7 @@ describe('clean playbooks: normal cleanup', () => {
 
 		cleanPlaybooks({ dryRun: true, json: true });
 
-		expect(JSON.parse(printed(logSpy))).toMatchObject({
+		expect(JSON.parse(printed(spies.consoleSpy))).toMatchObject({
 			dryRun: true,
 			count: 1,
 			wouldRemove: [{ sessionId: 'gone-agent', filePath: gone }],
@@ -172,8 +156,8 @@ describe('clean playbooks: normal cleanup', () => {
 		cleanPlaybooks({});
 
 		expect(fs.existsSync(live)).toBe(true);
-		expect(printed(logSpy)).toContain('No orphaned playbooks found');
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(printed(spies.consoleSpy)).toContain('No orphaned playbooks found');
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 	});
 
 	it('is not an error when there is no playbooks folder at all', () => {
@@ -181,8 +165,8 @@ describe('clean playbooks: normal cleanup', () => {
 
 		cleanPlaybooks({});
 
-		expect(printed(logSpy)).toContain('No orphaned playbooks found');
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(printed(spies.consoleSpy)).toContain('No orphaned playbooks found');
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 	});
 });
 
@@ -218,7 +202,7 @@ describe('clean playbooks: an empty agent list', () => {
 		const refusal = runRefused({ dryRun: true });
 
 		expect(refusal).toContain('found no agents');
-		expect(printed(logSpy)).not.toContain('Would remove');
+		expect(printed(spies.consoleSpy)).not.toContain('Would remove');
 		expect(fs.existsSync(playbook)).toBe(true);
 	});
 
@@ -228,7 +212,7 @@ describe('clean playbooks: an empty agent list', () => {
 		const refusal = runRefused({ json: true });
 
 		expect(JSON.parse(refusal).error).toContain('found no agents');
-		expect(logSpy).not.toHaveBeenCalled();
+		expect(spies.consoleSpy).not.toHaveBeenCalled();
 		expect(fs.existsSync(playbook)).toBe(true);
 	});
 
@@ -240,8 +224,8 @@ describe('clean playbooks: an empty agent list', () => {
 
 		expect(fs.existsSync(first)).toBe(false);
 		expect(fs.existsSync(second)).toBe(false);
-		expect(printed(logSpy)).toContain('Removed 2 orphaned playbook file(s)');
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(printed(spies.consoleSpy)).toContain('Removed 2 orphaned playbook file(s)');
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 	});
 
 	it('with --force --dry-run lists everything and removes nothing', () => {
@@ -252,15 +236,15 @@ describe('clean playbooks: an empty agent list', () => {
 
 		expect(fs.existsSync(first)).toBe(true);
 		expect(fs.existsSync(second)).toBe(true);
-		expect(printed(logSpy)).toContain('Would remove 2 orphaned playbook file(s)');
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(printed(spies.consoleSpy)).toContain('Would remove 2 orphaned playbook file(s)');
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 	});
 
 	it('does not stop a cleanup that has nothing to remove', () => {
 		cleanPlaybooks({});
 
-		expect(printed(logSpy)).toContain('No orphaned playbooks found');
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(printed(spies.consoleSpy)).toContain('No orphaned playbooks found');
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 	});
 
 	it('leaves --force harmless when the agent list is not empty', () => {
@@ -304,7 +288,7 @@ describe('clean playbooks: a Storage Location that is not in use', () => {
 		const refusal = runRefused({ dryRun: true });
 
 		expect(refusal).toContain(`Custom sync path does not exist: ${MISSING_LOCATION}`);
-		expect(printed(logSpy)).not.toContain('Would remove');
+		expect(printed(spies.consoleSpy)).not.toContain('Would remove');
 		expect(fs.existsSync(newer)).toBe(true);
 	});
 
@@ -317,7 +301,7 @@ describe('clean playbooks: a Storage Location that is not in use', () => {
 		expect(JSON.parse(refusal).error).toContain(
 			`Custom sync path does not exist: ${MISSING_LOCATION}`
 		);
-		expect(logSpy).not.toHaveBeenCalled();
+		expect(spies.consoleSpy).not.toHaveBeenCalled();
 		expect(fs.existsSync(playbook)).toBe(true);
 	});
 
@@ -332,7 +316,7 @@ describe('clean playbooks: a Storage Location that is not in use', () => {
 		expect(fs.existsSync(first)).toBe(true);
 
 		// Stale list: the same, with an agent in the data folder's copy.
-		exitSpy.mockClear();
+		spies.processExitSpy.mockClear();
 		writeAgents('old-agent');
 		runRefused({ force: true, dryRun: true });
 		expect(fs.existsSync(first)).toBe(true);
@@ -356,8 +340,8 @@ describe('clean playbooks: a Storage Location that is not in use', () => {
 		cleanPlaybooks({});
 
 		expect(fs.existsSync(old)).toBe(true);
-		expect(printed(logSpy)).toContain('No orphaned playbooks found');
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(printed(spies.consoleSpy)).toContain('No orphaned playbooks found');
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 	});
 
 	it('reads a bootstrap file that names no location as the default one', () => {
@@ -368,7 +352,7 @@ describe('clean playbooks: a Storage Location that is not in use', () => {
 		cleanPlaybooks({});
 
 		expect(fs.existsSync(gone)).toBe(false);
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 	});
 
 	it('captures sessions and sync fallback status in one resolution pass', () => {

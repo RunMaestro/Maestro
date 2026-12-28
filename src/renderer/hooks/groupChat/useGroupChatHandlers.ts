@@ -11,7 +11,10 @@ import type { GroupChatMessagesHandle } from '../../components/GroupChatMessages
 import type { GroupChatRightTab } from '../../components/GroupChatRightPanel';
 import type { RecoveryAction } from '../../components/AgentErrorModal';
 import { useGroupChatStore } from '../../stores/groupChatStore';
-import type { GroupChatQueueState } from '../../../shared/group-chat-types';
+import {
+	MODERATOR_LIVE_OUTPUT_NAME,
+	type GroupChatQueueState,
+} from '../../../shared/group-chat-types';
 import { ipcErrorMessage } from '../../../shared/serializeError';
 import { useModalStore } from '../../stores/modalStore';
 import { useSessionStore } from '../../stores/sessionStore';
@@ -172,9 +175,11 @@ export function useGroupChatHandlers(): GroupChatHandlersReturn {
 		setTimeout(() => groupChatInputRef.current?.focus(), 0);
 	}, []);
 
-	const groupChats = useGroupChatStore((s) => s.groupChats);
-	const moderatorAgentId = (groupChats.find((c) => c.id === activeGroupChatId)?.moderatorAgentId ??
-		'claude-code') as ToolType;
+	const moderatorAgentId = useGroupChatStore(
+		(s) =>
+			(s.groupChats.find((c) => c.id === s.activeGroupChatId)?.moderatorAgentId ??
+				'claude-code') as ToolType
+	);
 
 	const { recoveryActions: groupChatRecoveryActions } = useAgentErrorRecovery({
 		error: groupChatError?.error,
@@ -211,6 +216,10 @@ export function useGroupChatHandlers(): GroupChatHandlersReturn {
 			if (id === useGroupChatStore.getState().activeGroupChatId) {
 				setGroupChatState(state);
 			}
+			// Every room state change is a moderator turn boundary: 'moderator-thinking'
+			// starts a routing or synthesis turn, anything else ends one. Clearing at
+			// both ends also drops chunks a killed moderator flushed after its turn.
+			clearParticipantLiveOutput(`${id}:${MODERATOR_LIVE_OUTPUT_NAME}`);
 		});
 
 		const unsubParticipants = window.maestro.groupChat.onParticipantsChanged((id, participants) => {
@@ -402,6 +411,8 @@ export function useGroupChatHandlers(): GroupChatHandlersReturn {
 		return () => {
 			unsubMessage();
 			unsubModeratorUsage?.();
+			// The reading belongs to the chat being left, not to the next one.
+			setModeratorUsage(null);
 		};
 	}, [activeGroupChatId]);
 

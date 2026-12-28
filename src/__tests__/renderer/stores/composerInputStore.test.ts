@@ -7,6 +7,7 @@
  * tests pin the setter / updater semantics the input subsystem relies on.
  */
 import { describe, it, expect, beforeEach } from 'vitest';
+import { resetStore } from '../../helpers/resetStores';
 import {
 	useComposerInputStore,
 	selectAiComposerValue,
@@ -16,11 +17,7 @@ import {
 
 describe('composerInputStore', () => {
 	beforeEach(() => {
-		useComposerInputStore.setState({
-			aiValue: '',
-			terminalValue: '',
-			mentionRoutingOverride: null,
-		});
+		resetStore(useComposerInputStore);
 	});
 
 	it('initializes both slices empty', () => {

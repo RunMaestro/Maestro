@@ -2,11 +2,10 @@
  * Tests for retryStore - the Agent Resilience auto-retry engine.
  *
  * Covers scheduling/classification gating, the scheduled → in-flight state
- * machine, backoff continuation, resend vs batch-resume modes, dispatch
- * supersession, and the manual retry-now / cancel / settle transitions.
+ * machine, backoff continuation, dispatch supersession, and the manual retry-now / cancel / settle transitions.
  *
  * Uses fake timers so the scheduled setTimeout is deterministic. `fireRetry`
- * invokes `processQueuedItem` (or the batch resumer) synchronously before its
+ * invokes `processQueuedItem` synchronously before its
  * first await, so assertions can run immediately after a timer flush or
  * retryNow without additional microtask flushing.
  */
@@ -14,6 +13,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
 	scheduleRetryForError,
+	scheduleHarnessRulesRetry,
 	noteDispatch,
 	retryNow,
 	cancelRetry,
@@ -24,12 +24,13 @@ import {
 	hasPendingRetry,
 	getOutage,
 	sessionHasActiveOutage,
-	registerBatchResumer,
 	registerDispatchDepsProvider,
 	noteDirectDispatch,
 	replayAfterAuth,
 	stopRetriesForAgent,
 	resetPersistedSnapshotsForTests,
+	persistDispatchSnapshotForAuth,
+	prunePersistedSnapshots,
 	useRetryStore,
 	noteFailedTurnExited,
 	cancelContextCompaction,
@@ -37,7 +38,11 @@ import {
 	isAwaitingContextCompaction,
 	registerAgentErrorSurfacer,
 	outageCauseOf,
+	queueRetryHolds,
 	noteOutageCutReply,
+	withSleepContinuation,
+	SLEEP_CONTINUATION_NOTE,
+	retryStartupOutagesNow,
 } from '../../../renderer/stores/retryStore';
 import {
 	registerContextCompactionSpawner,
@@ -51,6 +56,7 @@ import {
 	updateSessionWith,
 } from '../../../renderer/stores/sessionStore';
 import { settleTabThinkingState } from '../../../renderer/utils/tabHelpers';
+import { useAuthOutageStore } from '../../../renderer/stores/authOutageStore';
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
 import { useAgentStore, type ProcessQueuedItemDeps } from '../../../renderer/stores/agentStore';
 import {
@@ -113,7 +119,7 @@ function setupTabs(id: string, tabIds: string[], overrides = {}) {
 	useSessionStore.setState({ sessions: [session] } as any);
 }
 
-/** Record a dispatch snapshot so a `resend` retry has something to replay. */
+/** Record a dispatch snapshot so a retry has something to replay. */
 function seedSnapshot(id: string, tabId: string) {
 	noteDispatch(id, { id: 'item-1', timestamp: 1, tabId, type: 'message', text: 'hi' }, deps);
 }
@@ -127,13 +133,11 @@ beforeEach(() => {
 	// opposite, and `fireRetry` reads that as a prompt that was never sent.
 	processQueuedItem = vi.fn().mockResolvedValue(true);
 	useAgentStore.setState({ processQueuedItem } as any);
-	registerBatchResumer(null);
 });
 
 afterEach(() => {
 	vi.clearAllTimers();
 	vi.useRealTimers();
-	registerBatchResumer(null);
 	registerDispatchDepsProvider(null);
 });
 
@@ -170,7 +174,6 @@ describe('scheduleRetryForError - classification gating', () => {
 
 		const entry = getRetryEntry('s1', 't1');
 		expect(entry?.strategy).toBe('availability');
-		expect(entry?.mode).toBe('resend');
 		expect(entry?.status).toBe('scheduled');
 		expect(entry?.attempt).toBe(0);
 		expect(entry?.nextRetryAt).toBe(NOW + availabilityDelayMs(0));
@@ -349,6 +352,120 @@ describe('scheduleRetryForError - backoff continuation', () => {
 		expect(entry?.attempt).toBe(1);
 		expect(entry?.nextRetryAt).toBe(NOW + availabilityDelayMs(1));
 		expect(availabilityDelayMs(1)).toBeGreaterThan(availabilityDelayMs(0));
+	});
+});
+
+describe('scheduleRetryForError - another turn held the session', () => {
+	const collision = () =>
+		err({
+			type: 'network_error',
+			message: 'Claude Code recorded a different prompt than the one Maestro typed.',
+			parsedJson: { type: 'result', is_error: true, error: 'prompt_replaced' },
+		});
+
+	it('resends the message by itself after 2 seconds', async () => {
+		setupSession('c1', 't1');
+		seedSnapshot('c1', 't1');
+
+		expect(scheduleRetryForError('c1', 't1', collision())).toBe(true);
+		await vi.advanceTimersByTimeAsync(1_999);
+		expect(processQueuedItem).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1);
+		expect(processQueuedItem).toHaveBeenCalledTimes(1);
+		expect(processQueuedItem.mock.calls[0][1]).toMatchObject({ id: 'item-1', text: 'hi' });
+	});
+
+	it('waits longer each time the other turn is still running', async () => {
+		setupSession('c1', 't1');
+		seedSnapshot('c1', 't1');
+
+		scheduleRetryForError('c1', 't1', collision());
+		await vi.advanceTimersByTimeAsync(2_000);
+		scheduleRetryForError('c1', 't1', collision());
+		expect(getRetryEntry('c1', 't1')!.nextRetryAt - Date.now()).toBe(5_000);
+	});
+
+	it('names a collision on the card and holds only its own tab', () => {
+		setupTabs('c1', ['t1', 't2']);
+		seedSnapshot('c1', 't1');
+
+		scheduleRetryForError('c1', 't1', collision());
+		expect(outageCauseOf(collision())).toBe('collision');
+		expect(queueRetryHolds('c1')).toEqual(new Map([['t1', 'tab']]));
+	});
+});
+
+describe('scheduleRetryForError - turn cut off by machine sleep', () => {
+	const sleepCut = () =>
+		err({
+			type: 'network_error',
+			message: 'The connection to the provider was lost while the computer slept.',
+			interruption: 'system-sleep',
+		});
+
+	it('resends almost at once instead of after the availability delay', () => {
+		setupSession('sl1', 't1');
+		seedSnapshot('sl1', 't1');
+
+		expect(scheduleRetryForError('sl1', 't1', sleepCut())).toBe(true);
+		const entry = getRetryEntry('sl1', 't1');
+		expect(entry?.continueAfterSleep).toBe(true);
+		expect(entry!.nextRetryAt - NOW).toBeLessThan(availabilityDelayMs(0));
+	});
+
+	it('asks the agent to continue, as agent-only context ahead of the original prompt', () => {
+		setupSession('sl2', 't1');
+		seedSnapshot('sl2', 't1');
+		scheduleRetryForError('sl2', 't1', sleepCut());
+
+		vi.advanceTimersByTime(availabilityDelayMs(0));
+
+		expect(processQueuedItem).toHaveBeenCalledWith(
+			'sl2',
+			expect.objectContaining({ text: 'hi', agentContext: SLEEP_CONTINUATION_NOTE }),
+			withCancelCheck(deps)
+		);
+	});
+
+	it('keeps the continuation through a resend that fails again, on the normal backoff', () => {
+		setupSession('sl3', 't1');
+		seedSnapshot('sl3', 't1');
+		scheduleRetryForError('sl3', 't1', sleepCut());
+		// The resend hit a plain network error (network still coming back).
+		scheduleRetryForError('sl3', 't1', err({ type: 'network_error', message: 'ECONNRESET' }));
+
+		const entry = getRetryEntry('sl3', 't1');
+		expect(entry?.continueAfterSleep).toBe(true);
+		expect(entry?.nextRetryAt).toBe(NOW + availabilityDelayMs(1));
+	});
+
+	it('leaves an ordinary outage resend untouched', () => {
+		setupSession('sl4', 't1');
+		seedSnapshot('sl4', 't1');
+		scheduleRetryForError('sl4', 't1', overload());
+
+		vi.advanceTimersByTime(availabilityDelayMs(0));
+
+		const sent = processQueuedItem.mock.calls[0][1];
+		expect(sent.agentContext).toBeUndefined();
+		expect(getRetryEntry('sl4', 't1')?.continueAfterSleep).toBeUndefined();
+	});
+
+	it('withSleepContinuation keeps existing agent context and skips slash commands', () => {
+		const message = withSleepContinuation({
+			id: 'm',
+			timestamp: 1,
+			tabId: 't1',
+			type: 'message',
+			text: 'hi',
+			agentContext: 'consult replies',
+		});
+		expect(message.agentContext).toBe(`${SLEEP_CONTINUATION_NOTE}\n\nconsult replies`);
+		// Idempotent across repeated resends.
+		expect(withSleepContinuation(message).agentContext).toBe(message.agentContext);
+
+		const command = { id: 'c', timestamp: 1, tabId: 't1', type: 'command' as const, command: '/x' };
+		expect(withSleepContinuation(command)).toBe(command);
 	});
 });
 
@@ -897,6 +1014,33 @@ describe('cancel and settle transitions', () => {
 });
 
 describe('noteDispatch supersession', () => {
+	it('takes a freshly dispatched tab off the auth outage roster', () => {
+		useAuthOutageStore.setState({
+			outages: {
+				'claude-code': {
+					providerKey: 'claude-code',
+					toolType: 'claude-code',
+					message: 'expired',
+					startedAt: 1,
+					blocked: [{ sessionId: 'sess-auth', tabIds: ['tab-1', 'tab-2'] }],
+					fromPipeline: false,
+					initiatedBy: 'failure',
+				},
+			},
+		});
+
+		noteDispatch(
+			'sess-auth',
+			{ id: 'again', timestamp: 2, tabId: 'tab-1', type: 'message', text: 'hi' },
+			deps
+		);
+
+		expect(useAuthOutageStore.getState().outages['claude-code'].blocked).toEqual([
+			{ sessionId: 'sess-auth', tabIds: ['tab-2'] },
+		]);
+		useAuthOutageStore.setState({ outages: {} });
+	});
+
 	it('a fresh dispatch (new item id) cancels a pending scheduled retry', () => {
 		setupSession('s13', 't1');
 		seedSnapshot('s13', 't1');
@@ -1177,27 +1321,6 @@ describe('hasPendingRetry', () => {
 
 	it('is false for a tab with no retry at all', () => {
 		expect(hasPendingRetry('nope', 'nope')).toBe(false);
-	});
-});
-
-describe('batch-resume mode', () => {
-	it('schedules without a snapshot and resumes the batch instead of resending', () => {
-		const resumer = vi.fn();
-		registerBatchResumer(resumer);
-		setupSession('s15', 't1');
-		// No snapshot - batch resume does not need one.
-
-		expect(scheduleRetryForError('s15', 't1', overload(), { batch: true })).toBe(true);
-		expect(getRetryEntry('s15', 't1')?.mode).toBe('batch-resume');
-
-		vi.advanceTimersByTime(availabilityDelayMs(0));
-		expect(resumer).toHaveBeenCalledWith('s15');
-		expect(processQueuedItem).not.toHaveBeenCalled();
-	});
-
-	it('returns false when batch mode is requested but no resumer is registered', () => {
-		setupSession('s16', 't1');
-		expect(scheduleRetryForError('s16', 't1', overload(), { batch: true })).toBe(false);
 	});
 });
 
@@ -1701,6 +1824,154 @@ describe('replayAfterAuth', () => {
 });
 
 /**
+ * Auth replay snapshots live in the settings file, so every byte in them is paid
+ * on each settings write and each sync read. A field file carried 1.7 MB of
+ * them: two entries days past their TTL (only ever filtered in memory), each
+ * holding the whole custom-command list and conductor profile.
+ */
+describe('persisted auth replay snapshots', () => {
+	const HOUR = 60 * 60 * 1000;
+	const ship = { command: '/ship', description: 'Ship', prompt: 'ship {{CONDUCTOR_PROFILE}}' };
+	const bigDeps = {
+		conductorProfile: 'a long conductor profile',
+		customAICommands: [ship, { command: '/other', description: 'Other', prompt: 'x'.repeat(5000) }],
+		speckitCommands: [{ command: '/speckit.plan', description: 'Plan', prompt: 'plan' }],
+		openspecCommands: [],
+		bmadCommands: [],
+	} as unknown as ProcessQueuedItemDeps;
+	const message = (tabId: string) => ({
+		id: 'item-m',
+		timestamp: 1,
+		tabId,
+		type: 'message' as const,
+		text: 'hi',
+	});
+	const command = (tabId: string) => ({
+		id: 'item-c',
+		timestamp: 1,
+		tabId,
+		type: 'command' as const,
+		command: '/ship',
+		text: '/ship',
+	});
+
+	let settingsGet: ReturnType<typeof vi.fn>;
+	let settingsSet: ReturnType<typeof vi.fn>;
+	let prevSettings: unknown;
+
+	function onDisk(value: unknown) {
+		settingsGet.mockResolvedValue(value);
+	}
+
+	beforeEach(() => {
+		resetPersistedSnapshotsForTests();
+		settingsGet = vi.fn().mockResolvedValue(undefined);
+		settingsSet = vi.fn().mockResolvedValue(undefined);
+		prevSettings = (window as any).maestro?.settings;
+		(window as any).maestro = {
+			...(window as any).maestro,
+			settings: { get: settingsGet, set: settingsSet },
+		};
+	});
+
+	afterEach(() => {
+		resetPersistedSnapshotsForTests();
+		(window as any).maestro = { ...(window as any).maestro, settings: prevSettings };
+	});
+
+	it('writes the pruned set back when an entry has expired', async () => {
+		const live = { item: message('tab-1'), savedAt: NOW - HOUR };
+		onDisk({
+			'sess:tab-1': live,
+			'sess:tab-old': { item: message('tab-old'), savedAt: NOW - 25 * HOUR },
+		});
+
+		await prunePersistedSnapshots();
+
+		expect(settingsSet).toHaveBeenCalledTimes(1);
+		expect(settingsSet).toHaveBeenCalledWith('authReplaySnapshots', { 'sess:tab-1': live });
+	});
+
+	it('empties the key when every entry has expired', async () => {
+		onDisk({ 'sess:tab-old': { item: message('tab-old'), savedAt: NOW - 48 * HOUR } });
+
+		await prunePersistedSnapshots();
+
+		expect(settingsSet).toHaveBeenCalledWith('authReplaySnapshots', {});
+	});
+
+	it('leaves the settings file alone when nothing has expired', async () => {
+		onDisk({ 'sess:tab-1': { item: message('tab-1'), savedAt: NOW - HOUR } });
+
+		await prunePersistedSnapshots();
+		await prunePersistedSnapshots();
+
+		expect(settingsGet).toHaveBeenCalledTimes(1);
+		expect(settingsSet).not.toHaveBeenCalled();
+	});
+
+	it('persists a plain message without any deps', async () => {
+		setupSession('sess-pm', 'tab-1');
+		noteDispatch('sess-pm', message('tab-1'), bigDeps);
+
+		await persistDispatchSnapshotForAuth('sess-pm', 'tab-1');
+
+		const written = settingsSet.mock.calls[0][1]['sess-pm:tab-1'];
+		expect(written).toEqual({ item: expect.objectContaining({ text: 'hi' }), savedAt: NOW });
+		expect(written).not.toHaveProperty('deps');
+	});
+
+	it('persists only the definition a command replay needs', async () => {
+		setupSession('sess-pc', 'tab-1');
+		noteDispatch('sess-pc', command('tab-1'), bigDeps);
+
+		await persistDispatchSnapshotForAuth('sess-pc', 'tab-1');
+
+		expect(settingsSet.mock.calls[0][1]['sess-pc:tab-1'].deps).toEqual({
+			conductorProfile: 'a long conductor profile',
+			customAICommands: [ship],
+			speckitCommands: [],
+			openspecCommands: [],
+			bmadCommands: [],
+		});
+	});
+
+	it('replays a persisted message against the live deps', async () => {
+		setupSession('sess-rm', 'tab-1');
+		registerDispatchDepsProvider(() => bigDeps);
+		onDisk({ 'sess-rm:tab-1': { item: message('tab-1'), savedAt: NOW - HOUR } });
+
+		replayAfterAuth('sess-rm', ['tab-1']);
+
+		await vi.waitFor(() => expect(processQueuedItem).toHaveBeenCalledTimes(1));
+		expect(processQueuedItem).toHaveBeenCalledWith(
+			'sess-rm',
+			expect.objectContaining({ text: 'hi', tabId: 'tab-1' }),
+			bigDeps
+		);
+	});
+
+	it('replays a persisted command with its send-time definition over the live deps', async () => {
+		setupSession('sess-rc', 'tab-1');
+		const edited = { ...ship, prompt: 'edited while signing back in' };
+		registerDispatchDepsProvider(() => ({ ...bigDeps, customAICommands: [edited] }));
+		const savedDeps = {
+			conductorProfile: 'send-time profile',
+			customAICommands: [ship],
+			speckitCommands: [],
+			openspecCommands: [],
+			bmadCommands: [],
+		};
+		onDisk({ 'sess-rc:tab-1': { item: command('tab-1'), deps: savedDeps, savedAt: NOW - HOUR } });
+
+		replayAfterAuth('sess-rc', ['tab-1']);
+
+		await vi.waitFor(() => expect(processQueuedItem).toHaveBeenCalledTimes(1));
+		expect(processQueuedItem.mock.calls[0][2]).toEqual(savedDeps);
+	});
+});
+
+/**
  * The queue is the record of what is still owed.
  *
  * A deep queue that hits a quota wall must finish the turn that failed BEFORE
@@ -2174,13 +2445,13 @@ describe('Grok context-limit recovery is a visible blocker', () => {
 	}
 
 	/** The user's Grok turn goes out and is refused on the context limit. */
-	function failGrokOnContextLimit(id: string, tabId: string, options?: { batch?: boolean }) {
+	function failGrokOnContextLimit(id: string, tabId: string) {
 		noteDispatch(
 			id,
 			{ id: `turn-${id}`, timestamp: 1, tabId, type: 'message', text: ORIGINAL_PROMPT },
 			deps
 		);
-		return scheduleRetryForError(id, tabId, grokContextLimit(), options);
+		return scheduleRetryForError(id, tabId, grokContextLimit());
 	}
 
 	function grokTab(id: string, tabId: string) {
@@ -2305,15 +2576,6 @@ describe('Grok context-limit recovery is a visible blocker', () => {
 		await vi.advanceTimersByTimeAsync(0);
 
 		expectNothingTakenOver('g5', 't1');
-	});
-
-	it('leaves an Auto Run task to the batch, unchanged', () => {
-		setupGrok('g6', 't1');
-		expect(failGrokOnContextLimit('g6', 't1', { batch: true })).toBe(false);
-		// The batch owns the turn: the recovery is never consulted, so not even the
-		// blocker decline runs for an Auto Run task.
-		expect(blockerWarns()).toHaveLength(0);
-		expectNothingTakenOver('g6', 't1');
 	});
 
 	it('scopes the blocker to compaction: a Grok availability refusal still retries', () => {
@@ -2594,5 +2856,146 @@ describe('Grok retry and reset', () => {
 		expect(getRetryEntry('gr9', 't1')).toBeUndefined();
 		expect(getOutage(outageId)?.status).toBe('failed');
 		expectUntouched('gr9');
+	});
+});
+
+// A Claude TUI turn that failed on a startup dialog, retried once because a
+// newer harness rules pack landed (services/harnessRulesRecovery.ts).
+describe('scheduleHarnessRulesRetry', () => {
+	const tuiExited = () => err({ type: 'agent_crashed', message: 'claude exited (tui_exited)' });
+
+	it('arms an immediate retry from the snapshot when no retry exists', () => {
+		setupSession('hr1', 't1');
+		seedSnapshot('hr1', 't1');
+
+		expect(scheduleHarnessRulesRetry('hr1', 't1', tuiExited())).toBe(true);
+
+		const entry = getRetryEntry('hr1', 't1');
+		expect(entry).toMatchObject({
+			status: 'scheduled',
+			strategy: 'availability',
+			attempt: 0,
+			nextRetryAt: NOW,
+			heldItemId: 'item-1',
+		});
+		expect(processQueuedItem).not.toHaveBeenCalled();
+
+		vi.advanceTimersByTime(0);
+		expect(processQueuedItem).toHaveBeenCalledTimes(1);
+		expect(processQueuedItem).toHaveBeenCalledWith(
+			'hr1',
+			expect.objectContaining({ id: 'item-1', tabId: 't1' }),
+			withCancelCheck(deps)
+		);
+		expect(getRetryEntry('hr1', 't1')?.status).toBe('in-flight');
+	});
+
+	it('fires a retry already counting down now instead of arming another', () => {
+		setupSession('hr2', 't1');
+		seedSnapshot('hr2', 't1');
+		scheduleRetryForError('hr2', 't1', overload());
+		const before = getRetryEntry('hr2', 't1')!;
+		expect(before.nextRetryAt).toBe(NOW + availabilityDelayMs(0));
+
+		expect(scheduleHarnessRulesRetry('hr2', 't1', tuiExited())).toBe(true);
+
+		expect(processQueuedItem).toHaveBeenCalledTimes(1);
+		const after = getRetryEntry('hr2', 't1')!;
+		expect(after.status).toBe('in-flight');
+		expect(after.outageId).toBe(before.outageId);
+		// The old backoff timer is gone: no second resend when it would have fired.
+		vi.advanceTimersByTime(availabilityDelayMs(0));
+		expect(processQueuedItem).toHaveBeenCalledTimes(1);
+	});
+
+	it('leaves a retry already on the wire alone and returns false', () => {
+		setupSession('hr3', 't1');
+		seedSnapshot('hr3', 't1');
+		scheduleRetryForError('hr3', 't1', overload());
+		retryNow('hr3', 't1');
+		expect(getRetryEntry('hr3', 't1')?.status).toBe('in-flight');
+		const inFlight = getRetryEntry('hr3', 't1');
+
+		expect(scheduleHarnessRulesRetry('hr3', 't1', tuiExited())).toBe(false);
+
+		expect(getRetryEntry('hr3', 't1')).toEqual(inFlight);
+		expect(processQueuedItem).toHaveBeenCalledTimes(1);
+	});
+
+	it('returns false with no prompt snapshot to resend', () => {
+		setupSession('hr4', 't1');
+
+		expect(scheduleHarnessRulesRetry('hr4', 't1', tuiExited())).toBe(false);
+		expect(getRetryEntry('hr4', 't1')).toBeUndefined();
+	});
+});
+
+// An ended login that maestro-p could not name fails as a startup timeout, so its message sat in a
+// backoff of up to 30 minutes after the sign-in that fixed it.
+describe('startup retries once the account works again', () => {
+	const neverBegan = () =>
+		err({
+			type: 'network_error',
+			message: 'Claude Code started but never began the turn after the prompt was sent.',
+			parsedJson: { type: 'result', is_error: true, error: 'first_byte_timeout' },
+		});
+
+	/** `waiting` has a failed turn in backoff; `working` runs a turn begun at `turnStartedAt`. */
+	function setupPair(turnStartedAt: number, workingOverrides = {}) {
+		useSessionStore.setState({
+			sessions: [
+				createMockSession({ id: 'waiting', aiTabs: [createMockAITab({ id: 't1' })] }),
+				createMockSession({
+					id: 'working',
+					aiTabs: [createMockAITab({ id: 't2', thinkingStartTime: turnStartedAt })],
+					...workingOverrides,
+				}),
+			],
+		} as any);
+		seedSnapshot('waiting', 't1');
+		expect(scheduleRetryForError('waiting', 't1', neverBegan())).toBe(true);
+	}
+
+	it('sends the message at the sign-in, not at the end of its backoff', () => {
+		setupPair(NOW);
+
+		expect(retryStartupOutagesNow(new Set(['working']))).toBe(0);
+		expect(processQueuedItem).not.toHaveBeenCalled();
+
+		expect(retryStartupOutagesNow(new Set(['waiting']))).toBe(1);
+		expect(processQueuedItem).toHaveBeenCalledTimes(1);
+	});
+
+	it('leaves a provider overload on its backoff', () => {
+		setupSession('busy', 't1');
+		seedSnapshot('busy', 't1');
+		scheduleRetryForError('busy', 't1', overload());
+
+		expect(retryStartupOutagesNow(new Set(['busy']))).toBe(0);
+		expect(processQueuedItem).not.toHaveBeenCalled();
+	});
+
+	it('sends it when a later turn on the same account produces output, once per outage', () => {
+		setupPair(NOW + 1000);
+
+		noteRetryProgress('working', 't2');
+		expect(processQueuedItem).toHaveBeenCalledTimes(1);
+
+		// It failed again, so the account was not the cause: the backoff stands.
+		scheduleRetryForError('waiting', 't1', neverBegan());
+		noteRetryProgress('working', 't2');
+		expect(processQueuedItem).toHaveBeenCalledTimes(1);
+	});
+
+	it('takes no proof from a turn that was already running when the outage began', () => {
+		setupPair(NOW - 1000);
+		noteRetryProgress('working', 't2');
+		expect(processQueuedItem).not.toHaveBeenCalled();
+	});
+
+	it('takes no proof from another account', () => {
+		setupPair(NOW + 1000, { customEnvVars: { CLAUDE_CONFIG_DIR: '/home/u/.claude-work' } });
+		noteRetryProgress('working', 't2');
+		expect(processQueuedItem).not.toHaveBeenCalled();
 	});
 });

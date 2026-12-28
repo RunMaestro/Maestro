@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { resetStore } from '../../../../helpers/resetStores';
 import { renderHook, act } from '@testing-library/react';
+import { noteStopRunHere } from '../../../../../renderer/services/turnInterrupt';
 import { useAgentExitListener } from '../../../../../renderer/hooks/agent/internal/useAgentExitListener';
 import { useSessionStore } from '../../../../../renderer/stores/sessionStore';
 import {
@@ -69,18 +71,10 @@ beforeEach(() => {
 	handler = undefined;
 	mockIsWebDesktop = false;
 	useRetryStore.setState({ retries: {}, outages: {} } as any);
-	useSessionStore.setState({
-		sessions: [],
-		groups: [],
-		activeSessionId: '',
-		initialLoadComplete: false,
-		removedWorktreePaths: new Set(),
-	});
+	resetStore(useSessionStore);
 	(window as any).maestro = {
-		...((window as any).maestro || {}),
+		...window.maestro,
 		process: mockProcess,
-		stats: { recordQuery: vi.fn().mockResolvedValue(undefined) },
-		logger: { log: vi.fn() },
 	};
 });
 
@@ -126,6 +120,67 @@ describe('useAgentExitListener', () => {
 		const updated = useSessionStore.getState().sessions[0];
 		expect(updated.aiTabs[0].state).toBe('idle');
 		expect(updated.state).toBe('idle');
+	});
+
+	it('does not say the user stopped a turn that failed after a sleep', async () => {
+		const failure = {
+			id: 'failed',
+			timestamp: 2,
+			source: 'error' as const,
+			text: 'No answer after the computer woke up',
+			agentError: { type: 'network_error', message: 'x', recoverable: true, timestamp: 2 },
+		};
+		useSessionStore.setState({
+			sessions: [
+				createMockSession({
+					id: 'sess-1',
+					aiTabs: [createMockAITab({ id: 'tab-1', state: 'busy', logs: [failure as any] })],
+					activeTabId: 'tab-1',
+					state: 'busy',
+				}),
+			],
+		} as any);
+		renderHook(() => useAgentExitListener(makeDeps()));
+		await act(async () => {
+			await (handler as any)('sess-1-ai-tab-1', 0, undefined, false, true);
+		});
+		const { logs } = useSessionStore.getState().sessions[0].aiTabs[0];
+		expect(logs.map((log) => log.id)).toEqual(['failed']);
+	});
+
+	it('writes the canceled line for a Stop pressed in a browser, and not for its own', async () => {
+		const ask = { id: 'ask', timestamp: 1, source: 'user' as const, text: 'go' };
+		const seed = () =>
+			useSessionStore.setState({
+				sessions: [
+					createMockSession({
+						id: 'sess-1',
+						aiTabs: [createMockAITab({ id: 'tab-1', state: 'busy', logs: [ask] })],
+						activeTabId: 'tab-1',
+						state: 'busy',
+					}),
+				],
+			} as any);
+		const lines = () =>
+			useSessionStore.getState().sessions[0].aiTabs[0].logs.map((log) => [log.id, log.text]);
+		renderHook(() => useAgentExitListener(makeDeps()));
+		const exitCanceled = () =>
+			act(async () => {
+				await (handler as any)('sess-1-ai-tab-1', 0, undefined, false, true);
+			});
+
+		seed();
+		await exitCanceled();
+		// The browser wrote its own copy under the same id, so the two sync into one row.
+		expect(lines()).toEqual([
+			['ask', 'go'],
+			['turn-canceled-ask', 'Canceled by user'],
+		]);
+
+		seed();
+		noteStopRunHere('sess-1-ai-tab-1');
+		await exitCanceled();
+		expect(lines()).toEqual([['ask', 'go']]);
 	});
 
 	// 2026-10-12: a `--print` turn emits its whole reply on the final result, an
@@ -405,6 +460,7 @@ describe('useAgentExitListener', () => {
 		runModelOverride?: string;
 		turnProvider?: string;
 		turnModel?: string;
+		tabConversation?: string | null;
 	}) {
 		const tab = createMockAITab({
 			id: 'tab-1',
@@ -412,7 +468,7 @@ describe('useAgentExitListener', () => {
 			turnModel: opts.turnModel,
 			state: 'busy',
 			thinkingStartTime: 0,
-			agentSessionId: 'asid-1',
+			agentSessionId: opts.tabConversation === undefined ? 'asid-1' : opts.tabConversation,
 			// Auto Run tabs opt into the exit-path synopsis via saveToHistory.
 			saveToHistory: true,
 			// Thinking on -> tool logs are recorded, so the activity gate trusts the
@@ -430,6 +486,8 @@ describe('useAgentExitListener', () => {
 			state: 'busy',
 			toolType: 'codex',
 			customModel: opts.sessionCustomModel,
+			// What another tab of this agent reported last.
+			agentSessionId: 'asid-other-tab',
 		});
 		useSessionStore.setState({ sessions: [session] } as any);
 
@@ -465,6 +523,25 @@ describe('useAgentExitListener', () => {
 		const sessionConfig = spawn.mock.calls[0][5];
 		expect(sessionConfig.customModel).toBe('run-opus');
 	});
+
+	it.each([
+		{ tabConversation: 'asid-1', resumed: ['asid-1'] },
+		{ tabConversation: null, resumed: [] },
+	])(
+		'resumes only the finished tab own conversation (tab: $tabConversation)',
+		async ({ tabConversation, resumed }) => {
+			const { deps, spawn } = setupSynopsisRun({ tabConversation });
+
+			renderHook(() => useAgentExitListener(deps));
+			await act(async () => {
+				await handler!('sess-1-ai-tab-1', 0);
+				await new Promise((r) => setTimeout(r, 0));
+			});
+
+			// 3rd arg is the conversation the synopsis resumes.
+			expect(spawn.mock.calls.map((call) => call[2])).toEqual(resumed);
+		}
+	);
 
 	it('falls back to the session model when the run has no model override', async () => {
 		const { deps, spawn } = setupSynopsisRun({
@@ -625,7 +702,6 @@ describe('useAgentExitListener', () => {
 						tabId: 'tab-1',
 						key: 'sess-1:tab-1',
 						outageId: 'outage-1',
-						mode: 'resend',
 						status: 'scheduled',
 						attempt: 0,
 						startedAt: 0,
@@ -789,6 +865,40 @@ describe('useAgentExitListener', () => {
 			expect(useNotificationStore.getState().history).toHaveLength(1);
 			expect(useNotificationStore.getState().toasts).toHaveLength(viewing ? 0 : 1);
 			expect(speak).toHaveBeenCalledTimes(1);
+		}
+	);
+
+	it.each([
+		['a hidden quiet tab (a callback main opened)', { hidden: true, quietCompletion: true }, 0, 0],
+		['a quiet tab the user revealed', { hidden: false, quietCompletion: true }, 1, 1],
+		['an ordinary hidden dispatch tab', { hidden: true }, 1, 1],
+	])(
+		'finishing in %s records the completion, with %i popups and %i cues',
+		async (_label, fields, popups, cues) => {
+			const tab = createMockAITab({
+				id: 'tab-1',
+				state: 'busy',
+				thinkingStartTime: Date.now() - 100,
+				logs: [],
+				...fields,
+			});
+			useSessionStore.setState({
+				sessions: [
+					createMockSession({ id: 'sess-1', aiTabs: [tab], activeTabId: 'tab-1', state: 'busy' }),
+				],
+				activeSessionId: '',
+			});
+			const speak = vi.fn().mockResolvedValue(undefined);
+			window.maestro.notification.speak = speak;
+			useNotificationStore.getState().setAudioFeedback(true, 'say');
+			renderHook(() => useAgentExitListener(makeDeps()));
+			await act(async () => {
+				await handler!('sess-1-ai-tab-1', 0);
+				await new Promise((resolve) => setTimeout(resolve, 0));
+			});
+			expect(useNotificationStore.getState().history).toHaveLength(1);
+			expect(useNotificationStore.getState().toasts).toHaveLength(popups);
+			expect(speak).toHaveBeenCalledTimes(cues);
 		}
 	);
 

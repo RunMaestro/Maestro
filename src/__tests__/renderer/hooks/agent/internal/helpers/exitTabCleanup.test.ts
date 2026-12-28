@@ -40,20 +40,24 @@ describe('exitTabCleanup helpers', () => {
 			expect(out).toBe(logs);
 		});
 
-		it("'on' drops thinking and tool entries", () => {
+		it("'on' drops thinking entries while keeping tool entries", () => {
 			const logs = [
 				log({ id: 'a', source: 'thinking' }),
 				log({ id: 'b', source: 'tool' }),
 				log({ id: 'c', source: 'ai' }),
 			];
 			const out = applyExitThinkingPolicy(logs, { showThinking: 'on' });
-			expect(out.map((l) => l.id)).toEqual(['c']);
+			expect(out.map((l) => l.id)).toEqual(['b', 'c']);
 		});
 
-		it("'off' (the default) drops thinking and tool entries", () => {
-			const logs = [log({ id: 'a', source: 'thinking' }), log({ id: 'b', source: 'ai' })];
+		it("'off' (the default) drops thinking entries while keeping tool entries", () => {
+			const logs = [
+				log({ id: 'a', source: 'thinking' }),
+				log({ id: 't', source: 'tool' }),
+				log({ id: 'b', source: 'ai' }),
+			];
 			const out = applyExitThinkingPolicy(logs, {});
-			expect(out.map((l) => l.id)).toEqual(['b']);
+			expect(out.map((l) => l.id)).toEqual(['t', 'b']);
 		});
 
 		it('returns same array reference when nothing to drop', () => {
@@ -64,6 +68,23 @@ describe('exitTabCleanup helpers', () => {
 	});
 
 	describe('cleanupExitedTabLogs', () => {
+		it('closes a tool call the turn never finished, in every thinking mode', () => {
+			// Stop pressed in a browser: the window that owns the transcript only hears the exit.
+			const open = log({
+				id: 't',
+				source: 'tool',
+				metadata: { toolState: { status: 'running', input: { command: 'npm test' } } },
+			});
+			for (const showThinking of ['off', 'on', 'sticky'] as const) {
+				const [row] = cleanupExitedTabLogs([open], 'tab-1', { showThinking });
+				expect(row.metadata?.toolState).toEqual({
+					status: 'failed',
+					interrupted: true,
+					input: { command: 'npm test' },
+				});
+			}
+		});
+
 		it('chains hidden-progress removal with thinking-policy drop', () => {
 			const hiddenId = buildHiddenProgressLogId('tab-1');
 			const logs = [
@@ -100,11 +121,16 @@ describe('exitTabCleanup helpers', () => {
 			expect(turnFateAfter(again, 0, 'desktop')).toBe('answered');
 		});
 
-		// CodeRabbit on #2167: a sticky turn that ended on a tool card keeps its stamp on an entry a
-		// later exit in 'on' mode (which drops every thinking and tool card) does not remove.
-		it('keeps an earlier turn stamped when a later exit drops its thinking and tool cards', () => {
+		// CodeRabbit on #2167: a sticky turn that ended on a thinking/tool card keeps its stamp on an
+		// entry a later exit in 'on' mode (which drops thinking cards while retaining tool cards) does
+		// not remove.
+		it('keeps an earlier turn stamped when a later exit drops its thinking cards', () => {
 			const sticky = cleanupExitedTabLogs(
-				[log({ id: 'u1', source: 'user' }), log({ id: 't1', source: 'tool' })],
+				[
+					log({ id: 'u1', source: 'user' }),
+					log({ id: 'k1', source: 'thinking' }),
+					log({ id: 't1', source: 'tool' }),
+				],
 				'tab-1',
 				{ showThinking: 'sticky' }
 			);
@@ -115,6 +141,7 @@ describe('exitTabCleanup helpers', () => {
 			);
 			expect(later.map((l) => [l.id, l.turnEnded === true])).toEqual([
 				['u1', true],
+				['t1', false],
 				['u2', false],
 				['a2', true],
 			]);

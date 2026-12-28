@@ -24,18 +24,13 @@ import {
 } from '../../stores/hostedAgentSettingsStore';
 import { usePeerMirrorStore } from '../../stores/peerMirrorStore';
 import { proposeSettingsMerge } from '../../services/hostedSettingsMerge';
-import type {
-	LiftSyncConflict,
-	SyncValue,
+import { hostReportIsCurrent } from '../../../shared/maestro-lib/client/peer-mirror';
+import {
+	liftSyncValueText,
+	type LiftSyncConflict,
 } from '../../../shared/maestro-lib/agents/lift-settings-sync';
 
-function shown(value: SyncValue): string {
-	if (value === undefined) return '(not set)';
-	if (typeof value === 'boolean') return value ? 'On' : 'Off';
-	return String(value);
-}
-
-function ValueBox({ theme, label, value }: { theme: Theme; label: string; value: SyncValue }) {
+function ValueBox({ theme, label, value }: { theme: Theme; label: string; value?: string }) {
 	return (
 		<div className="flex-1 min-w-0">
 			<div
@@ -52,7 +47,7 @@ function ValueBox({ theme, label, value }: { theme: Theme; label: string; value:
 					color: value === undefined ? theme.colors.textDim : theme.colors.textMain,
 				}}
 			>
-				{shown(value)}
+				{value ?? '(not set)'}
 			</pre>
 		</div>
 	);
@@ -65,7 +60,7 @@ function ConflictRow({
 	conflict,
 }: {
 	theme: Theme;
-	/** The conflict set's key in the store (`mirrorKey()` of the host agent). */
+	/** The conflict set's key in the store. */
 	targetKey: string;
 	set: HostedConflictSet;
 	conflict: LiftSyncConflict;
@@ -76,9 +71,12 @@ function ConflictRow({
 	const resolve = useHostedAgentSettingsStore((s) => s.resolve);
 
 	const merge = useCallback(async () => {
-		const peer = usePeerMirrorStore.getState().peers[set.peerId];
+		const { peers } = usePeerMirrorStore.getState();
+		const peer = set.remoteId
+			? Object.values(peers).find((candidate) => candidate.remoteId === set.remoteId)
+			: peers[set.peerId];
 		const host = peer?.agents.find((agent) => agent.id === set.agentId);
-		if (!peer || !host) {
+		if (!peer || !host || (set.remoteId && !hostReportIsCurrent(peer))) {
 			setError('The agent is not on its host right now.');
 			return;
 		}
@@ -91,7 +89,7 @@ function ConflictRow({
 		} finally {
 			setMerging(false);
 		}
-	}, [conflict, set.peerId, set.agentId]);
+	}, [conflict, set.peerId, set.remoteId, set.agentId]);
 
 	const button = (label: string, onClick: () => void, primary = false, disabled = false) => (
 		<button
@@ -123,8 +121,16 @@ function ConflictRow({
 				)}
 			</div>
 			<div className="flex gap-3">
-				<ValueBox theme={theme} label={`On ${set.peerId}`} value={conflict.host} />
-				<ValueBox theme={theme} label="On this machine" value={conflict.local} />
+				<ValueBox
+					theme={theme}
+					label={`On ${set.peerId}`}
+					value={liftSyncValueText(conflict.id, conflict.host)}
+				/>
+				<ValueBox
+					theme={theme}
+					label="On this machine"
+					value={liftSyncValueText(conflict.id, conflict.local)}
+				/>
 			</div>
 			{proposal !== null && (
 				<div className="space-y-1">

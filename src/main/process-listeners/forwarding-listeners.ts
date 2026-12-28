@@ -12,6 +12,10 @@ import type { SteeringResultFrame } from '../../shared/chatSteering';
 const THINKING_CHUNK_FLUSH_INTERVAL_MS = 50;
 /** Hard cap on buffered thinking chunk size - flush early if exceeded. */
 const THINKING_CHUNK_FLUSH_SIZE = 8 * 1024;
+/** Coalesce process:stderr chunks for one frame before flushing to the renderer. */
+const STDERR_FLUSH_INTERVAL_MS = 16;
+/** Hard cap on buffered process:stderr size - flush early if exceeded. */
+const STDERR_FLUSH_SIZE = 64 * 1024;
 
 /**
  * Best-effort lifecycle string for a tool execution (running / completed /
@@ -29,7 +33,8 @@ function extractToolPhase(state: unknown): string | undefined {
 /**
  * Sets up simple forwarding listeners that pass events directly to renderer.
  * These are lightweight handlers that don't require any processing logic.
- * Also broadcasts tool-execution events to web clients for UX parity.
+ * Also broadcasts thinking chunks and tool-execution events to typed (non-bridge)
+ * web clients for UX parity.
  */
 export function setupForwardingListeners(
 	processManager: ProcessManager,
@@ -39,7 +44,27 @@ export function setupForwardingListeners(
 	>
 ): void {
 	const { safeSend, getWebServer, patterns, emitPluginEvent } = deps;
-	const { REGEX_AI_SUFFIX, REGEX_AI_TAB_ID } = patterns;
+	const { REGEX_AI_SUFFIX, REGEX_AI_TAB_ID, REGEX_BATCH_SESSION, REGEX_SYNOPSIS_SESSION } =
+		patterns;
+
+	/** The web server when a typed (non-bridge) client may be listening, else null. */
+	const getTypedClientServer = () => {
+		const webServer = getWebServer();
+		if (!webServer) return null;
+		const hasListeners =
+			typeof webServer.hasNonBridgeClients === 'function'
+				? webServer.hasNonBridgeClients()
+				: typeof webServer.getWebClientCount === 'function'
+					? webServer.getWebClientCount() > 0
+					: true;
+		return hasListeners ? webServer : null;
+	};
+
+	/** Split a process id (`{agentId}-ai-{tabId}`) into the ids typed frames carry. */
+	const toTypedFrameIds = (sessionId: string) => ({
+		baseSessionId: sessionId.replace(REGEX_AI_SUFFIX, ''),
+		tabId: sessionId.match(REGEX_AI_TAB_ID)?.[1] ?? '',
+	});
 
 	// Handle slash commands from Claude Code init message
 	processManager.on('slash-commands', (sessionId: string, slashCommands: string[]) => {
@@ -69,6 +94,17 @@ export function setupForwardingListeners(
 		if (content) {
 			if (entry.answer) safeSend('process:thinking-chunk', sessionId, content, true);
 			else safeSend('process:thinking-chunk', sessionId, content);
+
+			// Typed clients are not sent the `bridge.event` mirror of the IPC event above.
+			// An Auto Run or synopsis id names no agent a client can subscribe to, so its chunks would
+			// only push deliverable frames out of the replay.
+			const background =
+				REGEX_BATCH_SESSION.test(sessionId) || REGEX_SYNOPSIS_SESSION.test(sessionId);
+			const webServer = background ? null : getTypedClientServer();
+			if (webServer) {
+				const { baseSessionId, tabId } = toTypedFrameIds(sessionId);
+				webServer.broadcastThinkingChunk(baseSessionId, tabId, content, entry.answer);
+			}
 		}
 	};
 
@@ -103,9 +139,17 @@ export function setupForwardingListeners(
 	// the final tail isn't held back by the 50ms timer.
 	processManager.on('query-complete', (sessionId: string) => {
 		flushThinking(sessionId);
+		flushStderr(sessionId);
 	});
 	processManager.on('exit', (sessionId: string) => {
 		flushThinking(sessionId);
+		flushStderr(sessionId);
+	});
+	processManager.on('command-exit', (sessionId: string) => {
+		flushStderr(sessionId);
+	});
+	processManager.on('agent-error', (sessionId: string) => {
+		flushStderr(sessionId);
 	});
 
 	// Per-call usage feeds only the Throughput Gauge's live reading. Sent at once,
@@ -137,12 +181,10 @@ export function setupForwardingListeners(
 			});
 		}
 
-		// Broadcast to web clients for UX parity with desktop thinking stream
-		const webServer = getWebServer();
+		// Broadcast to legacy non-bridge web clients for UX parity with desktop thinking stream
+		const webServer = getTypedClientServer();
 		if (webServer) {
-			const baseSessionId = sessionId.replace(REGEX_AI_SUFFIX, '');
-			const tabIdMatch = sessionId.match(REGEX_AI_TAB_ID);
-			const tabId = tabIdMatch ? tabIdMatch[1] : '';
+			const { baseSessionId, tabId } = toTypedFrameIds(sessionId);
 
 			const toolState = toolEvent.state as Record<string, unknown> | undefined;
 			webServer.broadcastToolEvent(baseSessionId, tabId, {
@@ -169,9 +211,57 @@ export function setupForwardingListeners(
 		safeSend('process:steering-verdict', sessionId, verdict);
 	});
 
+	// Per-session stderr leading + trailing coalescing buffers (16ms / 64 KB).
+	// The first chunk when no burst timer is active ships immediately (0ms latency),
+	// while follow-up chunks within the 16ms window coalesce into a single trailing
+	// send and flush early before `command-exit`, `exit`, `query-complete`, and
+	// `agent-error` (this module registers ahead of data/error/exit listeners).
+	const stderrBuffers = new Map<
+		string,
+		{ content: string; timer: ReturnType<typeof setTimeout> | null }
+	>();
+
+	const flushStderr = (sessionId: string) => {
+		const entry = stderrBuffers.get(sessionId);
+		if (!entry) return;
+		if (entry.timer) {
+			clearTimeout(entry.timer);
+			entry.timer = null;
+		}
+		const content = entry.content;
+		stderrBuffers.delete(sessionId);
+		if (content) {
+			safeSend('process:stderr', sessionId, content);
+		}
+	};
+
 	// Handle stderr separately from runCommand (for clean command execution)
 	processManager.on('stderr', (sessionId: string, data: string) => {
-		safeSend('process:stderr', sessionId, data);
+		if (!data) return;
+		const entry = stderrBuffers.get(sessionId);
+		if (!entry) {
+			// Leading edge: deliver the first stderr chunk immediately, then open a
+			// 16ms trailing coalescing window so stderr storms collapse into one IPC.
+			safeSend('process:stderr', sessionId, data);
+			const nextEntry: { content: string; timer: ReturnType<typeof setTimeout> | null } = {
+				content: '',
+				timer: null,
+			};
+			nextEntry.timer = setTimeout(() => {
+				nextEntry.timer = null;
+				const trailing = nextEntry.content;
+				stderrBuffers.delete(sessionId);
+				if (trailing) {
+					safeSend('process:stderr', sessionId, trailing);
+				}
+			}, STDERR_FLUSH_INTERVAL_MS);
+			stderrBuffers.set(sessionId, nextEntry);
+			return;
+		}
+		entry.content += data;
+		if (entry.content.length >= STDERR_FLUSH_SIZE) {
+			flushStderr(sessionId);
+		}
 	});
 
 	// NOTE: `command-exit` is deliberately NOT forwarded here. It has to be sent

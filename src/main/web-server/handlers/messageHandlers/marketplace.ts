@@ -1,21 +1,16 @@
 /**
  * Marketplace domain WebSocket message handlers.
  *
- * Extracted from WebSocketMessageHandler.ts. Handles: marketplace_get_manifest,
- * marketplace_get_document, marketplace_get_readme, marketplace_import_playbook.
+ * Handles: marketplace_get_manifest, marketplace_get_document,
+ * marketplace_get_readme, marketplace_import_playbook.
  */
 
-import { captureException } from '../../../utils/sentry';
+import { invokeCallbackReply, type MessageHandlerFn } from './shared';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 
 /**
  * Reject a `playbookPath` that points at the local filesystem (absolute
  * path or `~`-prefixed) or contains traversal segments / backslashes.
- * Web clients can browse the official + local catalog by id, but they
- * must never be able to coerce the server into reading arbitrary files
- * via the marketplace fetch helpers. Defense-in-depth: downstream
- * resolvers also validate, but rejecting at the entry point keeps
- * future code changes from re-opening the bypass.
  */
 function isUntrustedLocalPath(playbookPath: string): boolean {
 	if (
@@ -23,360 +18,173 @@ function isUntrustedLocalPath(playbookPath: string): boolean {
 		playbookPath.startsWith('\\') ||
 		playbookPath.startsWith('~/') ||
 		playbookPath.startsWith('~\\') ||
-		/^[a-zA-Z]:[\\/]/.test(playbookPath)
+		/^[a-zA-Z]:[\\/]/.test(playbookPath) ||
+		playbookPath.includes('\\')
 	) {
 		return true;
 	}
-	// Reject any backslash anywhere - official/local manifest paths use
-	// forward slashes, so a backslash is either a Windows-style absolute
-	// fragment or a deliberate normalization-bypass attempt.
-	if (playbookPath.includes('\\')) {
-		return true;
-	}
-	// Reject `.` / `..` segments. `path.resolve()` collapses these later
-	// but checking up front prevents a relative-traversal payload from
-	// reaching downstream code at all.
-	const segments = playbookPath.split('/');
-	for (const segment of segments) {
-		if (segment === '.' || segment === '..') {
-			return true;
-		}
-	}
-	return false;
+	return playbookPath.split('/').some((segment) => segment === '.' || segment === '..');
 }
 
-/**
- * Send a typed `marketplace_*_result` failure rather than a generic
- * `error` frame. Clients that wait on the typed result type would
- * otherwise miss the failure and time out (coderabbit feedback).
- */
 function sendMarketplaceFailure(
 	ctx: MessageHandlerContext,
 	client: WebClient,
-	type:
-		| 'marketplace_get_manifest_result'
-		| 'marketplace_get_document_result'
-		| 'marketplace_get_readme_result'
-		| 'marketplace_import_playbook_result',
+	type: string,
 	error: string,
 	message: WebClientMessage,
 	extra?: Record<string, unknown>
 ): void {
-	ctx.send(client, {
-		type,
-		success: false,
-		error,
-		requestId: message.requestId,
-		...extra,
-	});
+	ctx.send(client, { type, success: false, error, requestId: message.requestId, ...extra });
 }
 
-/**
- * Report an unexpected marketplace-handler exception to Sentry, then
- * send a typed failure to the client. Mirrors `reportHandlerError` but
- * preserves the `marketplace_*_result` typing the mobile client waits
- * on. Without the Sentry capture step, transient production faults in
- * the marketplace flow stay invisible because the client only sees the
- * typed failure.
- */
-function reportMarketplaceHandlerError(
-	ctx: MessageHandlerContext,
-	client: WebClient,
-	error: unknown,
-	type:
-		| 'marketplace_get_manifest_result'
-		| 'marketplace_get_document_result'
-		| 'marketplace_get_readme_result'
-		| 'marketplace_import_playbook_result',
-	handler: string,
-	message: WebClientMessage,
-	userMessagePrefix: string,
-	extra?: Record<string, unknown>
-): void {
-	const err = error instanceof Error ? error : new Error(String(error));
-	captureException(err, { extra: { area: 'web-server', handler, ...extra } });
-	sendMarketplaceFailure(ctx, client, type, `${userMessagePrefix}: ${err.message}`, message, extra);
-}
-
-/**
- * Handle marketplace_get_manifest - return merged official + local catalog.
- */
 export function handleMarketplaceGetManifest(
 	ctx: MessageHandlerContext,
 	client: WebClient,
 	message: WebClientMessage
 ): void {
 	const refresh = message.refresh === true;
-
-	if (!ctx.callbacks.getMarketplaceManifest) {
-		ctx.send(client, {
-			type: 'marketplace_get_manifest_result',
-			success: false,
-			error: 'Marketplace not configured',
-			requestId: message.requestId,
-		});
-		return;
-	}
-
-	ctx.callbacks
-		.getMarketplaceManifest({ refresh })
-		.then((result) => {
-			if (!result) {
-				ctx.send(client, {
-					type: 'marketplace_get_manifest_result',
-					success: false,
-					error: 'No manifest available',
-					requestId: message.requestId,
-				});
-				return;
-			}
-			ctx.send(client, {
-				type: 'marketplace_get_manifest_result',
-				success: true,
-				manifest: result.manifest,
-				fromCache: result.fromCache,
-				cacheAge: result.cacheAge,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			reportMarketplaceHandlerError(
-				ctx,
-				client,
-				error,
-				'marketplace_get_manifest_result',
-				'marketplace_get_manifest',
-				message,
-				'Failed to load marketplace'
-			);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'getMarketplaceManifest',
+		notConfigured: 'Marketplace not configured',
+		replyType: 'marketplace_get_manifest_result',
+		invoke: (cb) => cb({ refresh }),
+		formatReply: (result) =>
+			result
+				? {
+						success: true,
+						manifest: result.manifest,
+						fromCache: result.fromCache,
+						cacheAge: result.cacheAge,
+					}
+				: { success: false, error: 'No manifest available' },
+		errorMode: 'typed',
+		captureRejection: true,
+		handlerName: 'marketplace_get_manifest',
+		errorPrefix: 'Failed to load marketplace',
+	});
 }
 
-/**
- * Handle marketplace_get_document - fetch a single document's content.
- */
 export function handleMarketplaceGetDocument(
 	ctx: MessageHandlerContext,
 	client: WebClient,
 	message: WebClientMessage
 ): void {
+	const replyType = 'marketplace_get_document_result';
 	const playbookPath = message.playbookPath;
 	const filename = message.filename;
 
 	if (typeof playbookPath !== 'string' || playbookPath.trim() === '') {
-		sendMarketplaceFailure(
-			ctx,
-			client,
-			'marketplace_get_document_result',
-			'Missing or invalid playbookPath',
-			message
-		);
+		sendMarketplaceFailure(ctx, client, replyType, 'Missing or invalid playbookPath', message);
 		return;
 	}
 	if (isUntrustedLocalPath(playbookPath)) {
 		sendMarketplaceFailure(
 			ctx,
 			client,
-			'marketplace_get_document_result',
+			replyType,
 			'Local filesystem paths are not allowed from web clients',
 			message
 		);
 		return;
 	}
 	if (typeof filename !== 'string' || filename.trim() === '') {
-		sendMarketplaceFailure(
-			ctx,
-			client,
-			'marketplace_get_document_result',
-			'Missing or invalid filename',
-			message
-		);
+		sendMarketplaceFailure(ctx, client, replyType, 'Missing or invalid filename', message);
 		return;
 	}
 	if (filename.includes('..') || filename.includes('/') || filename.includes('\\')) {
-		sendMarketplaceFailure(
-			ctx,
-			client,
-			'marketplace_get_document_result',
-			'Invalid filename',
-			message
-		);
+		sendMarketplaceFailure(ctx, client, replyType, 'Invalid filename', message);
 		return;
 	}
 
-	if (!ctx.callbacks.getMarketplaceDocument) {
-		sendMarketplaceFailure(
-			ctx,
-			client,
-			'marketplace_get_document_result',
-			'Marketplace not configured',
-			message
-		);
-		return;
-	}
-
-	ctx.callbacks
-		.getMarketplaceDocument(playbookPath, filename)
-		.then((result) => {
-			if (!result) {
-				sendMarketplaceFailure(
-					ctx,
-					client,
-					'marketplace_get_document_result',
-					'Marketplace not configured',
-					message
-				);
-				return;
-			}
-			ctx.send(client, {
-				type: 'marketplace_get_document_result',
-				success: true,
-				content: result.content,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			reportMarketplaceHandlerError(
-				ctx,
-				client,
-				error,
-				'marketplace_get_document_result',
-				'marketplace_get_document',
-				message,
-				'Failed to fetch document',
-				{ playbookPath, filename }
-			);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'getMarketplaceDocument',
+		notConfigured: 'Marketplace not configured',
+		replyType,
+		invoke: (cb) => cb(playbookPath, filename),
+		formatReply: (result) =>
+			result
+				? { success: true, content: result.content }
+				: { success: false, error: 'Marketplace not configured' },
+		errorMode: 'typed',
+		captureRejection: true,
+		handlerName: 'marketplace_get_document',
+		errorExtra: { playbookPath, filename },
+		errorPrefix: 'Failed to fetch document',
+	});
 }
 
-/**
- * Handle marketplace_get_readme - fetch a playbook's README.
- */
 export function handleMarketplaceGetReadme(
 	ctx: MessageHandlerContext,
 	client: WebClient,
 	message: WebClientMessage
 ): void {
+	const replyType = 'marketplace_get_readme_result';
 	const playbookPath = message.playbookPath;
 	if (typeof playbookPath !== 'string' || playbookPath.trim() === '') {
-		sendMarketplaceFailure(
-			ctx,
-			client,
-			'marketplace_get_readme_result',
-			'Missing or invalid playbookPath',
-			message
-		);
+		sendMarketplaceFailure(ctx, client, replyType, 'Missing or invalid playbookPath', message);
 		return;
 	}
 	if (isUntrustedLocalPath(playbookPath)) {
 		sendMarketplaceFailure(
 			ctx,
 			client,
-			'marketplace_get_readme_result',
+			replyType,
 			'Local filesystem paths are not allowed from web clients',
 			message
 		);
 		return;
 	}
 
-	if (!ctx.callbacks.getMarketplaceReadme) {
-		sendMarketplaceFailure(
-			ctx,
-			client,
-			'marketplace_get_readme_result',
-			'Marketplace not configured',
-			message
-		);
-		return;
-	}
-
-	ctx.callbacks
-		.getMarketplaceReadme(playbookPath)
-		.then((result) => {
-			if (!result) {
-				sendMarketplaceFailure(
-					ctx,
-					client,
-					'marketplace_get_readme_result',
-					'Marketplace not configured',
-					message
-				);
-				return;
-			}
-			ctx.send(client, {
-				type: 'marketplace_get_readme_result',
-				success: true,
-				content: result.content,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			reportMarketplaceHandlerError(
-				ctx,
-				client,
-				error,
-				'marketplace_get_readme_result',
-				'marketplace_get_readme',
-				message,
-				'Failed to fetch README',
-				{ playbookPath }
-			);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'getMarketplaceReadme',
+		notConfigured: 'Marketplace not configured',
+		replyType,
+		invoke: (cb) => cb(playbookPath),
+		formatReply: (result) =>
+			result
+				? { success: true, content: result.content }
+				: { success: false, error: 'Marketplace not configured' },
+		errorMode: 'typed',
+		captureRejection: true,
+		handlerName: 'marketplace_get_readme',
+		errorExtra: { playbookPath },
+		errorPrefix: 'Failed to fetch README',
+	});
 }
 
-/**
- * Handle marketplace_import_playbook - import a playbook into the
- * session's Auto Run folder. The server resolves both the folder path
- * and SSH config from the session, so the mobile client doesn't need
- * to send them - and can't lie about them.
- */
 export function handleMarketplaceImportPlaybook(
 	ctx: MessageHandlerContext,
 	client: WebClient,
 	message: WebClientMessage
 ): void {
+	const replyType = 'marketplace_import_playbook_result';
 	const sessionId = message.sessionId;
 	const playbookId = message.playbookId;
 	const targetFolderName = message.targetFolderName;
 
 	if (typeof sessionId !== 'string' || sessionId.trim() === '') {
-		sendMarketplaceFailure(
-			ctx,
-			client,
-			'marketplace_import_playbook_result',
-			'Missing sessionId',
-			message
-		);
+		sendMarketplaceFailure(ctx, client, replyType, 'Missing sessionId', message);
 		return;
 	}
 	if (typeof playbookId !== 'string' || playbookId.trim() === '') {
-		sendMarketplaceFailure(
-			ctx,
-			client,
-			'marketplace_import_playbook_result',
-			'Missing playbookId',
-			message,
-			{
-				sessionId,
-			}
-		);
+		sendMarketplaceFailure(ctx, client, replyType, 'Missing playbookId', message, { sessionId });
 		return;
 	}
 	if (typeof targetFolderName !== 'string' || targetFolderName.trim() === '') {
-		sendMarketplaceFailure(
-			ctx,
-			client,
-			'marketplace_import_playbook_result',
-			'Missing targetFolderName',
-			message,
-			{ sessionId }
-		);
+		sendMarketplaceFailure(ctx, client, replyType, 'Missing targetFolderName', message, {
+			sessionId,
+		});
 		return;
 	}
-	// Reject path separators and traversal so the import folder cannot
-	// escape the session's Auto Run root. The service-layer guard
-	// (assertSafeTargetFolderName) is the source of truth, but
-	// short-circuiting here returns a cleaner WebSocket error code.
 	const trimmedFolder = targetFolderName.trim();
 	if (
 		trimmedFolder.includes('..') ||
@@ -388,7 +196,7 @@ export function handleMarketplaceImportPlaybook(
 		sendMarketplaceFailure(
 			ctx,
 			client,
-			'marketplace_import_playbook_result',
+			replyType,
 			'targetFolderName must be a single folder name without separators',
 			message,
 			{ sessionId }
@@ -396,42 +204,34 @@ export function handleMarketplaceImportPlaybook(
 		return;
 	}
 
-	if (!ctx.callbacks.importMarketplacePlaybook) {
-		sendMarketplaceFailure(
-			ctx,
-			client,
-			'marketplace_import_playbook_result',
-			'Marketplace import not configured',
-			message,
-			{ sessionId }
-		);
-		return;
-	}
-
-	ctx.callbacks
-		.importMarketplacePlaybook(sessionId, playbookId, trimmedFolder)
-		.then((result) => {
-			ctx.send(client, {
-				type: 'marketplace_import_playbook_result',
-				success: result.success,
-				error: result.error,
-				playbook: result.playbook,
-				importedDocs: result.importedDocs,
-				importedAssets: result.importedAssets,
-				sessionId,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			reportMarketplaceHandlerError(
-				ctx,
-				client,
-				error,
-				'marketplace_import_playbook_result',
-				'marketplace_import_playbook',
-				message,
-				'Import failed',
-				{ sessionId, playbookId, targetFolderName: trimmedFolder }
-			);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'importMarketplacePlaybook',
+		notConfigured: 'Marketplace import not configured',
+		replyType,
+		invoke: (cb) => cb(sessionId, playbookId, trimmedFolder),
+		formatReply: (result) => ({
+			success: result.success,
+			error: result.error,
+			playbook: result.playbook,
+			importedDocs: result.importedDocs,
+			importedAssets: result.importedAssets,
+			sessionId,
+		}),
+		errorMode: 'typed',
+		captureRejection: true,
+		handlerName: 'marketplace_import_playbook',
+		errorExtra: { sessionId, playbookId, targetFolderName: trimmedFolder },
+		typedFailureExtra: { sessionId, playbookId, targetFolderName: trimmedFolder },
+		errorPrefix: 'Import failed',
+	});
 }
+
+export const MARKETPLACE_HANDLERS: Record<string, MessageHandlerFn> = {
+	marketplace_get_manifest: handleMarketplaceGetManifest,
+	marketplace_get_document: handleMarketplaceGetDocument,
+	marketplace_get_readme: handleMarketplaceGetReadme,
+	marketplace_import_playbook: handleMarketplaceImportPlaybook,
+};

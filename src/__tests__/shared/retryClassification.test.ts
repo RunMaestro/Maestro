@@ -5,6 +5,9 @@
 import { describe, it, expect } from 'vitest';
 import {
 	classifyRetryableError,
+	isLocalStartupFailure,
+	isSessionCollision,
+	sessionCollisionDelayMs,
 	availabilityDelayMs,
 	tokenExhaustionResetAt,
 	tokenExhaustionDelayMs,
@@ -142,6 +145,24 @@ describe('classifyRetryableError', () => {
 		}
 	});
 
+	it('does not take an unreachable quota service for a used-up quota', () => {
+		expect(
+			classifyRetryableError(
+				err({ type: 'unknown', message: 'The quota service could not be reached' })
+			)
+		).toBeNull();
+	});
+
+	it.each(['reached', 'exhausted'])(
+		'retries the "quota %s" notice Antigravity raises, which names no reset time',
+		(word) => {
+			const message = `Antigravity quota ${word}. Wait for the quota to reset and try again.`;
+			expect(classifyRetryableError(err({ agentId: 'antigravity', message }))).toBe(
+				'token-exhaustion'
+			);
+		}
+	);
+
 	it('classifies plan/quota exhaustion messages as token-exhaustion', () => {
 		for (const message of [
 			'Usage limit reached. Check your plan for available quota.',
@@ -255,6 +276,25 @@ describe('tokenExhaustionResetAt', () => {
 	it('returns undefined when nothing parseable is present', () => {
 		expect(tokenExhaustionResetAt(err({ message: 'Usage limit reached' }), now)).toBeUndefined();
 	});
+
+	it.each([
+		['2h51m1s', (2 * 3600 + 51 * 60 + 1) * 1000],
+		['4m9s', (4 * 60 + 9) * 1000],
+		['45s', 45 * 1000],
+		['1d 3h', 27 * 3600 * 1000],
+	])('reads every unit of "Resets in %s"', (duration, ms) => {
+		const e = err({ message: `Antigravity quota reached. Resets in ${duration}.` });
+		expect(tokenExhaustionResetAt(e, now)).toBe(now + ms + RESET_TIME_BUFFER_MS);
+	});
+
+	it.each(['Resets in 0s.', 'Resets in a while.', 'Resets in 3 monthly cycles.'])(
+		'reads no reset from "%s"',
+		(text) => {
+			expect(tokenExhaustionResetAt(err({ message: `Quota reached. ${text}` }), now)).toBe(
+				undefined
+			);
+		}
+	);
 
 	it('reads relative seconds from parsedJson retryAfter', () => {
 		const e = err({ message: 'quota exceeded', parsedJson: { retryAfter: 120 } });
@@ -752,4 +792,46 @@ describe('Grok retry requires host-owned proof of no dispatch', () => {
 			expect(classifyRetryableError({ ...error, type: 'permission_denied' })).toBeNull();
 		}
 	);
+});
+
+describe('session collisions', () => {
+	it('reads the collision from the maestro-p code, never from prose', () => {
+		const failed = (error: string) => ({ parsedJson: { type: 'result', is_error: true, error } });
+		expect(isSessionCollision(failed('prompt_replaced'))).toBe(true);
+		expect(isSessionCollision(failed('prompt_truncated'))).toBe(false);
+		expect(isLocalStartupFailure(failed('prompt_replaced'))).toBe(false);
+		expect(isSessionCollision({ parsedJson: undefined })).toBe(false);
+	});
+
+	it('resends within seconds at first, then joins the availability backoff', () => {
+		expect([0, 1, 2, 3, 4].map(sessionCollisionDelayMs)).toEqual([
+			2_000,
+			5_000,
+			15_000,
+			availabilityDelayMs(0),
+			availabilityDelayMs(1),
+		]);
+		expect(sessionCollisionDelayMs(1_000)).toBe(AVAILABILITY_MAX_DELAY_MS);
+	});
+});
+
+describe('isLocalStartupFailure', () => {
+	const failedResult = (error: unknown) => ({
+		parsedJson: { type: 'result', is_error: true, subtype: 'error_during_execution', error },
+	});
+
+	it('names the maestro-p codes where Claude Code never started the turn', () => {
+		expect(isLocalStartupFailure(failedResult('ready_timeout'))).toBe(true);
+		expect(isLocalStartupFailure(failedResult('first_byte_timeout'))).toBe(true);
+	});
+
+	it('is false for a stall mid-turn, other codes, and provider errors', () => {
+		expect(isLocalStartupFailure(failedResult('timeout'))).toBe(false);
+		expect(isLocalStartupFailure(failedResult('prompt_truncated'))).toBe(false);
+		expect(isLocalStartupFailure({ parsedJson: { type: 'error', error: 'ready_timeout' } })).toBe(
+			false
+		);
+		expect(isLocalStartupFailure({ parsedJson: undefined })).toBe(false);
+		expect(isLocalStartupFailure({ parsedJson: ['ready_timeout'] })).toBe(false);
+	});
 });

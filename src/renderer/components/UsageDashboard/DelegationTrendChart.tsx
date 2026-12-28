@@ -12,13 +12,12 @@
  * is the part that moves.
  */
 
-import { memo, useMemo, useState, type MouseEvent } from 'react';
+import { memo, useMemo } from 'react';
 import type { Theme } from '../../types';
 import type { DelegationDay } from '../../../shared/delegation';
 import { formatDurationHuman, formatNumber } from '../../../shared/formatters';
 import { parseLocalYmd } from '../../../shared/localDay';
-import { resolveCueHistoryRetentionDays } from '../../../shared/cue/retention';
-import { useSettingsStore } from '../../stores/settingsStore';
+import { cueStatsStartNote } from '../../../shared/cue/stats-since';
 import { usePersistedChoice } from '../../hooks/ui/usePersistedChoice';
 import { MetricModeToggle, type ChartMetricMode } from './MetricModeToggle';
 import { computeAxisLabelIndices, PHONE_AXIS_LABELS } from './chartUtils';
@@ -31,7 +30,12 @@ import {
 	bucketInteractiveValue,
 	type DelegationBucket,
 } from './delegationTrendUtils';
-import { ChartTooltip } from '../widgets';
+import {
+	ChartCard,
+	VerticalBarChart,
+	type VerticalBarAxisTick,
+	type VerticalBarItem,
+} from './primitives';
 
 interface DelegationTrendChartProps {
 	/**
@@ -42,13 +46,15 @@ interface DelegationTrendChartProps {
 	/**
 	 * The calendar window of the selected range (`StatsAggregation.window`). The
 	 * bars span all of it, so a quiet start or end of the range draws as quiet.
-	 * It also decides whether the Cue slice covers the whole window: Cue run
-	 * history is pruned to the user's retention setting, so a longer window
-	 * draws real interactive and Auto Run bars beside Cue bars that were deleted,
-	 * which reads as "I stopped using Cue" rather than "that data is gone". The
-	 * chart says so instead.
 	 */
 	dayWindow?: { startYmd: string; endYmd: string };
+	/**
+	 * First local day Cue statistics cover (`CueStatsSourceTotals.statsSince`). A
+	 * window that starts earlier draws interactive and Auto Run bars with no Cue
+	 * beside them, which reads as "I did not use Cue" rather than "that was never
+	 * counted". The chart says so instead.
+	 */
+	cueStatsSince?: string | null;
 	theme: Theme;
 	colorBlindMode?: boolean;
 }
@@ -76,6 +82,7 @@ function formatBucketLabel(bucket: DelegationBucket): string {
 export const DelegationTrendChart = memo(function DelegationTrendChart({
 	days,
 	dayWindow,
+	cueStatsSince = null,
 	theme,
 	colorBlindMode = false,
 }: DelegationTrendChartProps) {
@@ -83,11 +90,6 @@ export const DelegationTrendChart = memo(function DelegationTrendChart({
 		'usageDashboard.activity.delegationMode',
 		TREND_MODES,
 		'duration'
-	);
-	const [hovered, setHovered] = useState<number | null>(null);
-	const [anchor, setAnchor] = useState<{ x: number; y: number } | null>(null);
-	const retentionDays = resolveCueHistoryRetentionDays(
-		useSettingsStore((s) => s.cueHistoryRetentionDays)
 	);
 
 	const colors = delegationColors(theme, colorBlindMode);
@@ -98,16 +100,6 @@ export const DelegationTrendChart = memo(function DelegationTrendChart({
 				throughDate: dayWindow?.endYmd,
 			}),
 		[days, dayWindow?.startYmd, dayWindow?.endYmd]
-	);
-
-	const maxTotal = useMemo(
-		() =>
-			buckets.reduce(
-				(max, bucket) =>
-					Math.max(max, bucketInteractiveValue(bucket, mode) + bucketDelegatedValue(bucket, mode)),
-				0
-			),
-		[buckets, mode]
 	);
 
 	const totals = useMemo(() => {
@@ -122,35 +114,37 @@ export const DelegationTrendChart = memo(function DelegationTrendChart({
 	}, [buckets, mode]);
 
 	const phone = usePhoneLayout();
-	const labelIndices = useMemo(
-		() => computeAxisLabelIndices(buckets.length, phone ? PHONE_AXIS_LABELS : undefined),
-		[buckets.length, phone]
+	const axisTicks = useMemo<VerticalBarAxisTick[]>(() => {
+		const indices = computeAxisLabelIndices(buckets.length, phone ? PHONE_AXIS_LABELS : undefined);
+		const ticks: VerticalBarAxisTick[] = [];
+		buckets.forEach((bucket, index) => {
+			if (indices.has(index)) {
+				ticks.push({ index, label: formatBucketLabel(bucket).split(' - ')[0] });
+			}
+		});
+		return ticks;
+	}, [buckets, phone]);
+
+	const items = useMemo<VerticalBarItem[]>(
+		() =>
+			buckets.map((bucket) => ({
+				key: bucket.date,
+				segments: [
+					{ value: bucketDelegatedValue(bucket, mode), color: colors.delegated },
+					{ value: bucketInteractiveValue(bucket, mode), color: colors.interactive },
+				],
+				testId: 'delegation-trend-bar',
+			})),
+		[buckets, mode, colors.delegated, colors.interactive]
 	);
-	const hoveredBucket = hovered !== null ? buckets[hovered] : null;
-	const windowDays = buckets.reduce((sum, bucket) => sum + bucket.days, 0);
-	const cueTruncated = windowDays > retentionDays;
+	const cueStatsNote = cueStatsStartNote(buckets[0]?.date, cueStatsSince);
 	const hasActivity = totals.all > 0;
-	const hoverBar = (index: number) => (event: MouseEvent) => {
-		setHovered(index);
-		setAnchor({ x: event.clientX, y: event.clientY });
-	};
-	const leaveBar = () => {
-		setHovered(null);
-		setAnchor(null);
-	};
 
 	return (
-		<div
-			className="p-4 rounded-lg"
-			style={{ backgroundColor: theme.colors.bgMain }}
-			data-testid="delegation-trend-chart"
-			role="figure"
-			aria-label={`Interactive versus delegated ${mode === 'duration' ? 'time' : 'queries'} per day`}
-		>
-			<div className="flex items-center justify-between gap-3 mb-1">
-				<h3 className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-					Interactive vs Delegated
-				</h3>
+		<ChartCard
+			theme={theme}
+			title="Interactive vs Delegated"
+			headerRight={
 				<MetricModeToggle
 					mode={mode}
 					onChange={(next) => setMode(next as TrendMode)}
@@ -159,10 +153,9 @@ export const DelegationTrendChart = memo(function DelegationTrendChart({
 					labels={{ duration: 'Time', count: 'Queries' }}
 					variant="subtle"
 				/>
-			</div>
-
-			<div className="text-xs mb-4" style={{ color: theme.colors.textDim }}>
-				{!hasActivity ? (
+			}
+			subtitle={
+				!hasActivity ? (
 					'No activity in this range'
 				) : (
 					<>
@@ -170,121 +163,59 @@ export const DelegationTrendChart = memo(function DelegationTrendChart({
 						- {formatValue(mode, totals.delegated)} ran without you,{' '}
 						{formatValue(mode, totals.interactive)} interactive
 					</>
-				)}
-			</div>
-
+				)
+			}
+			testId="delegation-trend-chart"
+			role="figure"
+			ariaLabel={`Interactive versus delegated ${mode === 'duration' ? 'time' : 'queries'} per day`}
+		>
 			{hasActivity && (
-				<div className="relative">
-					{hoveredBucket && (
-						<ChartTooltip anchor={anchor} theme={theme} testId="delegation-trend-tooltip">
-							<div className="font-medium mb-1">{formatBucketLabel(hoveredBucket)}</div>
-							<div className="flex flex-col gap-0.5" style={{ color: theme.colors.textDim }}>
-								<span>
-									Interactive {formatValue(mode, bucketInteractiveValue(hoveredBucket, mode))}
-								</span>
-								<span>
-									Auto Run{' '}
-									{formatValue(
-										mode,
-										mode === 'duration'
-											? hoveredBucket.autoRun.durationMs
-											: hoveredBucket.autoRun.count
-									)}
-								</span>
-								<span>
-									Cue{' '}
-									{formatValue(
-										mode,
-										mode === 'duration' ? hoveredBucket.cue.durationMs : hoveredBucket.cue.count
-									)}
-								</span>
-								<span style={{ color: theme.colors.textMain }}>
-									{Math.round(bucketDelegatedPercent(hoveredBucket, mode))}% delegated
-								</span>
-							</div>
-						</ChartTooltip>
-					)}
-
-					<div
-						className="flex items-end gap-0.5"
-						style={{ height: CHART_HEIGHT }}
-						role="img"
-						aria-label="Stacked bars: interactive time below, delegated time above"
-					>
-						{buckets.map((bucket, index) => {
-							const interactive = bucketInteractiveValue(bucket, mode);
-							const delegated = bucketDelegatedValue(bucket, mode);
-							const total = interactive + delegated;
-							const totalPct = maxTotal > 0 ? (total / maxTotal) * 100 : 0;
-							const delegatedShare = total > 0 ? delegated / total : 0;
-							const isHovered = hovered === index;
-
+				<div>
+					<VerticalBarChart
+						items={items}
+						theme={theme}
+						ariaLabel="Stacked bars: interactive time below, delegated time above"
+						height={CHART_HEIGHT}
+						stackDirection="top-down"
+						minBarPct={1.5}
+						inactiveOpacity={1}
+						dimOthersOpacity={0.55}
+						axisTicks={axisTicks}
+						axisClassName="mt-2 text-2xs"
+						tooltipTestId="delegation-trend-tooltip"
+						renderTooltip={(idx) => {
+							const hoveredBucket = buckets[idx];
 							return (
-								<div
-									key={bucket.date}
-									className="flex-1 h-full flex flex-col justify-end cursor-default"
-									onMouseEnter={hoverBar(index)}
-									onMouseMove={hoverBar(index)}
-									onMouseLeave={leaveBar}
-									data-testid="delegation-trend-bar"
-								>
-									<div
-										className="w-full rounded-t overflow-hidden flex flex-col"
-										style={{
-											height: `${total > 0 ? Math.max(totalPct, 1.5) : 0}%`,
-											opacity: hovered === null || isHovered ? 1 : 0.55,
-											transition: 'opacity 150ms ease',
-										}}
-									>
-										<div
-											style={{
-												height: `${delegatedShare * 100}%`,
-												backgroundColor: colors.delegated,
-											}}
-										/>
-										<div
-											style={{
-												height: `${(1 - delegatedShare) * 100}%`,
-												backgroundColor: colors.interactive,
-											}}
-										/>
+								<>
+									<div className="font-medium mb-1">{formatBucketLabel(hoveredBucket)}</div>
+									<div className="flex flex-col gap-0.5" style={{ color: theme.colors.textDim }}>
+										<span>
+											Interactive {formatValue(mode, bucketInteractiveValue(hoveredBucket, mode))}
+										</span>
+										<span>
+											Auto Run{' '}
+											{formatValue(
+												mode,
+												mode === 'duration'
+													? hoveredBucket.autoRun.durationMs
+													: hoveredBucket.autoRun.count
+											)}
+										</span>
+										<span>
+											Cue{' '}
+											{formatValue(
+												mode,
+												mode === 'duration' ? hoveredBucket.cue.durationMs : hoveredBucket.cue.count
+											)}
+										</span>
+										<span style={{ color: theme.colors.textMain }}>
+											{Math.round(bucketDelegatedPercent(hoveredBucket, mode))}% delegated
+										</span>
 									</div>
-								</div>
+								</>
 							);
-						})}
-					</div>
-
-					{/* Axis labels are absolutely positioned over the bar row rather
-					    than living in a per-bar cell. A long range draws 100+ bars, so a
-					    cell is a couple of pixels wide and would clip "Mar 14" down to
-					    nothing - the labels have to be free to overhang their bar. */}
-					<div
-						className="relative mt-2 h-4 text-2xs"
-						style={{ color: theme.colors.textDim }}
-						aria-hidden="true"
-					>
-						{buckets.map((bucket, index) =>
-							labelIndices.has(index) ? (
-								<span
-									key={bucket.date}
-									className="absolute top-0 whitespace-nowrap"
-									style={{
-										left: `${((index + 0.5) / buckets.length) * 100}%`,
-										// The first and last labels anchor to their edge so they
-										// can't run off the chart.
-										transform:
-											index === 0
-												? 'translateX(0)'
-												: index === buckets.length - 1
-													? 'translateX(-100%)'
-													: 'translateX(-50%)',
-									}}
-								>
-									{formatBucketLabel(bucket).split(' - ')[0]}
-								</span>
-							) : null
-						)}
-					</div>
+						}}
+					/>
 
 					<div
 						className="flex items-center gap-4 mt-3 pt-3 border-t text-2xs"
@@ -308,20 +239,19 @@ export const DelegationTrendChart = memo(function DelegationTrendChart({
 						</span>
 					</div>
 
-					{cueTruncated && (
+					{cueStatsNote && (
 						<div
 							className="mt-2 text-2xs"
 							style={{ color: theme.colors.textDim }}
 							data-testid="delegation-trend-cue-notice"
 						>
-							Cue runs older than {retentionDays} {retentionDays === 1 ? 'day' : 'days'} are pruned
-							(Cue history retention setting), so days before then show Auto Run only. The
-							Delegation Score still counts your full Cue time.
+							{cueStatsNote}, so days before then show Auto Run only. The Delegation Score still
+							counts your full Cue time.
 						</div>
 					)}
 				</div>
 			)}
-		</div>
+		</ChartCard>
 	);
 });
 

@@ -55,6 +55,20 @@ describe('useThinkingItems', () => {
 		expect(result.current.map((item) => item.session.id)).toEqual(['local-1']);
 	});
 
+	it('lists a turn stopped on a question only when asked to, so Studio can still stop it', () => {
+		const session = createMockSession({
+			id: 'asking',
+			state: 'waiting_input',
+			busySource: 'ai',
+			aiTabs: [createMockAITab({ id: 't1', state: 'busy' })],
+		});
+		useSessionStore.setState({ sessions: [session] });
+		const studio = renderHook(() => useThinkingItems(undefined, true));
+		expect(studio.result.current.map((item) => item.tab?.id)).toEqual(['t1']);
+		const classic = renderHook(() => useThinkingItems());
+		expect(classic.result.current).toEqual([]);
+	});
+
 	it("lists a hosted agent once, from its own record, never again from the host's mirror", () => {
 		const row = createMockSession({
 			id: 'row-a1',
@@ -76,5 +90,33 @@ describe('useThinkingItems', () => {
 		act(() => useSessionStore.setState({ sessions: [hostedRow()] }));
 		// The row is idle until the host sync marks its tab busy.
 		expect(result.current).toEqual([]);
+	});
+
+	it('does not re-emit when only currentCycleTokens ticks during streaming', () => {
+		const session = createMockSession({
+			id: 'stream-1',
+			state: 'busy',
+			busySource: 'ai',
+			currentCycleTokens: 100,
+			aiTabs: [createMockAITab({ id: 't1', state: 'busy' })],
+		});
+		useSessionStore.setState({ sessions: [session] });
+
+		let renderCount = 0;
+		const { result } = renderHook(() => {
+			renderCount++;
+			return useThinkingItems();
+		});
+		const initialItems = result.current;
+		expect(renderCount).toBe(1);
+
+		act(() => {
+			useSessionStore.setState({
+				sessions: [{ ...session, currentCycleTokens: 2500 }],
+			});
+		});
+
+		expect(renderCount).toBe(1);
+		expect(result.current).toBe(initialItems);
 	});
 });

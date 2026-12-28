@@ -19,15 +19,6 @@ vi.mock('../../../cli/services/agent-run-store', () => ({
 	appendAgentRunEvent: vi.fn(),
 }));
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		error: vi.fn(),
-		warn: vi.fn(),
-		info: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 describe('settlementFromAgentResult', () => {
 	it('settles interrupted outcome as cancelled with SIGINT exit code', () => {
 		const settlement = settlementFromAgentResult({
@@ -233,6 +224,35 @@ describe('captureCliRun', () => {
 		);
 
 		expect(result).toEqual({ success: true });
+	});
+});
+
+describe('captureCliRun prompt', () => {
+	beforeEach(() => {
+		vi.mocked(upsertAgentRun).mockReset();
+	});
+
+	it('stores the prompt redacted and capped, as a desktop run does, never verbatim', async () => {
+		// An Auto Run document or a synopsis prompt runs to megabytes, and a prompt
+		// can carry a pasted credential; the ledger is rewritten whole on every write.
+		const secret = 'ghp_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8';
+		await captureCliRun(
+			{
+				toolType: 'claude-code',
+				cwd: '/w',
+				source: 'cli:send',
+				prompt: `token ${secret} ${'x '.repeat(50_000)}`,
+			},
+			async () => ({ success: true, outcome: 'completed' as const }),
+			settlementFromAgentResult
+		);
+
+		const stored = vi.mocked(upsertAgentRun).mock.calls.map(([run]) => run as AgentRun);
+		expect(stored).toHaveLength(2);
+		for (const run of stored) {
+			expect(run.prompt).not.toContain(secret);
+			expect(run.prompt!.length).toBeLessThan(4100);
+		}
 	});
 });
 

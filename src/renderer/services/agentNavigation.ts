@@ -22,6 +22,10 @@ import { useUIStore } from '../stores/uiStore';
 import { useFileExplorerStore } from '../stores/fileExplorerStore';
 import { useGroupChatStore } from '../stores/groupChatStore';
 import { useModalStore } from '../stores/modalStore';
+import { usePermissionRequestStore } from '../stores/permissionRequestStore';
+import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
+import { isPinnedSectionCollapsed } from '../utils/pinnedGroup';
+import { parseSessionId } from '../utils/sessionIdParser';
 import { aiTabFocusFields } from '../utils/tabFocusFields';
 import { requestSidebarReveal } from '../utils/sidebarReveal';
 import { findLeafByTabRef, focusPaneInSession } from '../utils/panelLayout';
@@ -54,9 +58,22 @@ export function revealAgentInSidebar(session: Session): void {
 		? !groups.find((g) => g.id === session.groupId)?.collapsed
 		: false;
 	const { bookmarksCollapsed, setBookmarksCollapsed } = useUIStore.getState();
-	if (bookmarksCollapsed && !groupOpen) {
+	// Studio's Pinned group always shows the bookmark row, so there is nothing to open.
+	const studio = selectStudioEnabled(useSettingsStore.getState());
+	if (isPinnedSectionCollapsed(bookmarksCollapsed, studio) && !groupOpen) {
 		setBookmarksCollapsed(false);
 	}
+}
+
+/** Dismiss the views that are drawn over, or instead of, the selected agent. */
+export function dismissAgentCover(): void {
+	const fileExplorer = useFileExplorerStore.getState();
+	if (fileExplorer.isGraphViewOpen) {
+		fileExplorer.closeGraphView();
+	}
+	// A group chat renders instead of the agent's transcript, so selecting the
+	// agent without dismissing it lands on the chat.
+	useGroupChatStore.getState().setActiveGroupChatId(null);
 }
 
 export interface JumpToAgentOptions {
@@ -90,14 +107,7 @@ export function jumpToAgent(sessionId: string, options: JumpToAgentOptions = {})
 	const session = sessions.find((s) => s.id === sessionId);
 	if (!session) return false;
 
-	const fileExplorer = useFileExplorerStore.getState();
-	if (fileExplorer.isGraphViewOpen) {
-		fileExplorer.closeGraphView();
-	}
-	// A group chat renders instead of the agent's transcript, so selecting the
-	// agent without dismissing it lands on the chat.
-	useGroupChatStore.getState().setActiveGroupChatId(null);
-
+	dismissAgentCover();
 	setActiveSessionId(sessionId);
 
 	// Narrow viewports: the left drawer is an overlay over the very agent this
@@ -132,6 +142,22 @@ export function jumpToAgent(sessionId: string, options: JumpToAgentOptions = {})
 
 	revealAgentInSidebar(session);
 	return true;
+}
+
+/**
+ * Studio: opening an agent that asks lands on the question, in the chat that asks it, with the
+ * keyboard there. Does nothing for one that does not ask.
+ */
+export function jumpToOpenRequest(sessionId: string): void {
+	const request = usePermissionRequestStore
+		.getState()
+		.queue.find((r) => parseSessionId(r.sessionId).baseSessionId === sessionId);
+	if (!request) return;
+	usePermissionRequestStore.setState({ focusRequestId: request.requestId });
+	jumpToAgent(sessionId, {
+		tabId: parseSessionId(request.sessionId).tabId ?? undefined,
+		stayInTiledGroup: true,
+	});
 }
 
 /** Open the Edit Agent modal for an agent (the per-agent settings pane). */

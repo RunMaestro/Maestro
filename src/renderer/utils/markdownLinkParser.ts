@@ -1,4 +1,5 @@
 import { logger } from './logger';
+import { parseWikiReference, splitLinkFragment } from './fileLinks/wikiReference';
 /**
  * markdownLinkParser - Utility for extracting links and metadata from markdown files.
  *
@@ -158,7 +159,7 @@ export function extractDomain(url: string): string {
  * Handles basic YAML syntax (key: value on each line).
  * Does not handle nested objects or arrays.
  */
-function parseFrontMatter(content: string): Record<string, unknown> {
+export function parseFrontMatter(content: string): Record<string, unknown> {
 	const match = content.match(FRONT_MATTER_PATTERN);
 	if (!match) {
 		return {};
@@ -322,6 +323,10 @@ function resolveRelativePath(linkPath: string, currentFilePath: string): string 
 		return null;
 	}
 
+	// `other.md#section` points into other.md; the fragment is not part of
+	// the file name. Strip it before decoding, so an encoded `%23` survives.
+	linkPath = splitLinkFragment(linkPath)?.path ?? linkPath;
+
 	// Get the directory of the current file
 	const currentDir = dirname(currentFilePath || '');
 
@@ -350,6 +355,71 @@ function resolveRelativePath(linkPath: string, currentFilePath: string): string 
 	}
 
 	return resolved;
+}
+
+/**
+ * Resolve a `[[wiki]]` reference: relative to the linking file first, then
+ * (when the file tree is known) by filename anywhere in it, closest match
+ * winning. The single definition both `parseMarkdownLinks` and
+ * `resolveWikiLinkTarget` go through, so a reference resolves the same way
+ * whether it sits in a document body or in a front matter value.
+ */
+function resolveWikiReference(
+	linkPath: string,
+	filePath: string,
+	filenameIndex: Map<string, string[]> | null,
+	allFilesSet: Set<string> | null
+): string | null {
+	const literal = resolveWikiReferenceExact(linkPath, filePath, filenameIndex, allFilesSet);
+	// `[[Note#Heading]]` / `[[Note#^block]]` link to Note. Exact first, so a
+	// file whose name really contains `#` keeps resolving.
+	if ((literal && allFilesSet?.has(literal)) || !linkPath.includes('#')) return literal;
+	const { target } = parseWikiReference(linkPath);
+	// `[[#Heading]]` points into the same note: no edge.
+	if (!target) return null;
+	return resolveWikiReferenceExact(target, filePath, filenameIndex, allFilesSet);
+}
+
+function resolveWikiReferenceExact(
+	linkPath: string,
+	filePath: string,
+	filenameIndex: Map<string, string[]> | null,
+	allFilesSet: Set<string> | null
+): string | null {
+	const resolved = resolveRelativePath(linkPath, filePath);
+
+	// Fallback: if relative resolution produced a path not in the file tree,
+	// try filename-based lookup (matches remarkFileLinks behavior)
+	if (resolved && filenameIndex && allFilesSet && !allFilesSet.has(resolved)) {
+		const fallback = findFileByName(linkPath, filePath, filenameIndex, allFilesSet);
+		if (fallback) return fallback;
+	}
+	return resolved;
+}
+
+/**
+ * Resolve one wiki-link target (`Note Name`, `Folder/Note`, or `[[Note|alias]]`)
+ * written in `currentFilePath`, against the known markdown files.
+ *
+ * Returns the matching path from `allFiles`, or null when nothing in the tree
+ * matches - unlike a body link, a lone reference that resolves to a file that
+ * does not exist is of no use to a caller.
+ */
+export function resolveWikiLinkTarget(
+	reference: string,
+	currentFilePath: string,
+	allFiles: string[]
+): string | null {
+	const inner = reference.trim().replace(/^\[\[/, '').replace(/\]\]$/, '').split('|')[0].trim();
+	if (!inner) return null;
+	const allFilesSet = new Set(allFiles);
+	const resolved = resolveWikiReference(
+		inner,
+		currentFilePath,
+		buildFilenameIndex(allFiles),
+		allFilesSet
+	);
+	return resolved && allFilesSet.has(resolved) ? resolved : null;
 }
 
 /**
@@ -411,17 +481,7 @@ export function parseMarkdownLinks(
 				continue;
 			}
 
-			// Resolve the path relative to current file
-			let resolved = resolveRelativePath(linkPath, filePath);
-
-			// Fallback: if relative resolution produced a path not in the file tree,
-			// try filename-based lookup (matches remarkFileLinks behavior)
-			if (resolved && filenameIndex && allFilesSet && !allFilesSet.has(resolved)) {
-				const fallback = findFileByName(linkPath, filePath, filenameIndex, allFilesSet);
-				if (fallback) {
-					resolved = fallback;
-				}
-			}
+			const resolved = resolveWikiReference(linkPath, filePath, filenameIndex, allFilesSet);
 
 			if (resolved && !seenInternal.has(resolved)) {
 				seenInternal.add(resolved);

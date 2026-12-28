@@ -8,6 +8,7 @@ import { problemMarkExtension, setProblemRangeEffect } from './problemMark';
 import { searchHighlightExtension, setSearchMatchesEffect } from './searchHighlight';
 import { commentSlotsExtension, setCommentSlots } from './commentSlots';
 import type { MarkdownEditorHandle, MarkdownEditorProps } from './types';
+import { editorScrollFractions } from '../../../utils/searchScrollMarkers';
 
 /**
  * Writable CodeMirror 6 editor for the markdown / text edit mode in
@@ -91,6 +92,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
 			commentSlots,
 			onCommentSlotElement,
 			problemRange = null,
+			onContentHeightChange,
 			className,
 		},
 		ref
@@ -112,6 +114,8 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
 		onLineContextMenuRef.current = onLineContextMenu;
 		const onCommentSlotElementRef = useRef(onCommentSlotElement);
 		onCommentSlotElementRef.current = onCommentSlotElement;
+		const onContentHeightRef = useRef(onContentHeightChange);
+		onContentHeightRef.current = onContentHeightChange;
 		// Only whether a menu exists changes the extension set; the handlers
 		// themselves are read through the refs.
 		const hasSelectionContextMenu = Boolean(onSelectionContextMenu);
@@ -180,6 +184,9 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
 			const baseExt: Extension = buildBase();
 
 			const updateListener = EditorView.updateListener.of((update) => {
+				if (update.heightChanged || update.geometryChanged) {
+					onContentHeightRef.current?.(update.view.contentHeight);
+				}
 				if (!update.docChanged) return;
 				if (applyingExternalRef.current) return;
 				onChangeRef.current?.(update.state.doc.toString());
@@ -205,6 +212,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
 
 			const view = new EditorView({ state, parent: host });
 			viewRef.current = view;
+			onContentHeightRef.current?.(view.contentHeight);
 
 			// Async language load. A host-built grammar (`languageExtension`)
 			// arrives through the language effect below instead.
@@ -494,6 +502,13 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
 					const host = hostRef.current;
 					if (!host) return null;
 					return host.querySelector('.cm-content') as HTMLElement | null;
+				},
+				getScrollEl() {
+					return viewRef.current?.scrollDOM ?? null;
+				},
+				getScrollFractions(positions) {
+					const view = viewRef.current;
+					return view ? editorScrollFractions(view, positions) : [];
 				},
 			}),
 			[]

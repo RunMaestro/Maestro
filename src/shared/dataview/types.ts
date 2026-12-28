@@ -111,17 +111,29 @@ export type RevivedDataviewInlineResult = DataviewInlineResult<Literal>;
 
 /** Run one `dataview` block (`dataview:query`). Main resolves the vault root and SSH from the agent. */
 export interface DataviewQueryRequest {
-	/** Absolute path of the note that holds the block. It binds `this`. */
-	filePath: string;
-	/** The block's DQL source. */
+	/**
+	 * Absolute path of the note that holds the block. It binds `this`. Absent or null for markdown that is no
+	 * note (an agent's chat message): the query runs in the agent's own vault with an empty `this`.
+	 */
+	filePath?: string | null;
+	/** The block's source: DQL, or an Obsidian Tasks query when `language` is `tasks`. */
 	source: string;
+	/**
+	 * The fence language. `tasks` translates the source with `translateTasksQuery()` (the vault's Tasks plugin
+	 * settings applied) and runs the resulting `TASK` query. Default `dataview`.
+	 */
+	language?: DataviewQueryLanguage;
 	/** The agent the note belongs to: its cwd is the fallback root (DV-4), its SSH remote the host (DV-6). */
 	agentId: string;
 }
 
+/** The fence languages `dataview:query` runs. */
+export type DataviewQueryLanguage = 'dataview' | 'tasks';
+
 /** Evaluate one inline `` `= expr` `` (`dataview:queryInline`). */
 export interface DataviewInlineQueryRequest {
-	filePath: string;
+	/** As in {@link DataviewQueryRequest}. */
+	filePath?: string | null;
 	/** The expression, with or without its leading `=`. */
 	expression: string;
 	agentId: string;
@@ -137,7 +149,7 @@ export interface DataviewQueryResponse<R = DataviewResult> {
 	sshRemoteId: string | null;
 	/** The index revision the query read. Revisions only go up per root. */
 	revision: number;
-	/** The note's vault-relative POSIX path, the one `this` was bound to. */
+	/** The note's vault-relative POSIX path, the one `this` was bound to; empty when the request named no note. */
 	path: string;
 	result: R;
 }
@@ -198,8 +210,8 @@ export interface DataviewFileQueryRequest {
 
 /** One fence of a note and what it rendered to. */
 export interface DataviewFileBlock<V = DataviewWireValue> {
-	language: 'dataview' | 'dataviewjs';
-	/** 1-based position among the note's `dataview` fences; null for a `dataviewjs` fence. */
+	language: 'dataview' | 'dataviewjs' | 'tasks';
+	/** 1-based position among the note's `dataview` and `tasks` fences; null for a `dataviewjs` fence. */
 	block: number | null;
 	/** 1-based line of the opening fence. */
 	line: number;
@@ -218,13 +230,54 @@ export type DataviewFileQueryResult<V = DataviewWireValue> =
 	  }
 	| DataviewErrorResult;
 
+/** The note an `![[embed]]` names, to draw it in place (`dataview:noteEmbed`). */
+export interface DataviewNoteEmbedRequest {
+	/** Absolute path of the note that holds the embed. The link resolves from here, by Obsidian's rules. */
+	filePath: string;
+	agentId: string;
+	/** What the brackets name, without the alias: `Note`, `Note#Heading`, `#^block`. */
+	reference: string;
+}
+
+/** What an `![[embed]]` shows. Paths are vault-relative. */
+export type DataviewNoteEmbed =
+	| {
+			kind: 'note';
+			path: string;
+			/** The part of the note the embed names, without frontmatter and Obsidian comments. */
+			markdown: string;
+			/** The vault path of each `![[image]]` in `markdown`, by the name written there. */
+			images: Record<string, string>;
+	  }
+	/** The embed names a file that is not a note. */
+	| { kind: 'file'; path: string }
+	| { kind: 'missing-note' }
+	| { kind: 'missing-section'; path: string }
+	| DataviewErrorResult;
+
+/** Open a file in the Obsidian app on this computer (`dataview:openInObsidian`, `maestro-cli dataview open`). */
+export interface OpenInObsidianRequest {
+	/** Absolute path of a file on this computer. */
+	filePath: string;
+}
+
+export interface OpenInObsidianResponse {
+	/** The vault that holds the file. */
+	root: string;
+	/** The file's vault-relative path. */
+	path: string;
+}
+
 /**
  * The index as a DataviewJS run sees it (`dataview:jsSnapshot`, D4). Main refuses it unless DataviewJS is on
  * and the note's vault root is trusted.
  */
 export interface DataviewJsSnapshotRequest {
-	/** Absolute path of the note that holds the `dataviewjs` block. It binds `dv.current()`. */
-	filePath: string;
+	/**
+	 * Absolute path of the note that holds the `dataviewjs` block. It binds `dv.current()`, which is undefined
+	 * when the block sits in no note (absent or null, as in {@link DataviewQueryRequest}).
+	 */
+	filePath?: string | null;
 	agentId: string;
 }
 
@@ -234,8 +287,8 @@ export interface DataviewJsSnapshotRequest {
  * through a symlink) or that the index does not hold, and refuses unless DataviewJS is on and the root trusted.
  */
 export interface DataviewReadInRootRequest {
-	/** Absolute path of the note the script runs in. Its vault root bounds the read. */
-	filePath: string;
+	/** Absolute path of the note the script runs in, if any. Its vault root (else the agent's) bounds the read. */
+	filePath?: string | null;
 	agentId: string;
 	/** Vault-relative POSIX path of the file to read. */
 	path: string;
@@ -293,6 +346,9 @@ export type DataviewCommandAction =
 	| 'queryFile'
 	| 'status'
 	| 'rebuild'
+	| 'rendered'
+	| 'refresh'
+	| 'open'
 	| 'trust'
 	| 'untrust'
 	| 'trusted';

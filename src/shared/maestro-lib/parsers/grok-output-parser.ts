@@ -61,7 +61,8 @@
 import type { ToolType, AgentError, UsageCost, UsageBreakdown } from '../../types';
 import type { TurnTerminal } from '../streaming/turn-outcome';
 import { usageCostUsd } from '../streaming/usage-totals';
-import type { AgentOutputParser, ParsedEvent } from './agent-output-parser';
+import type { ParsedEvent } from './agent-output-parser';
+import { BaseOutputParser, normalizeToolLifecycleStatus } from './base-output-parser';
 import { getErrorPatterns, matchErrorPattern, stripJsonEventLines } from './error-patterns';
 import { cleanToolOutputText } from '../../toolOutput';
 import { preserveJsonNumberTokens } from '../../jsonUtils';
@@ -215,21 +216,6 @@ function grokExitCode(msg: GrokRawMessage): number | undefined {
 	return typeof raw?.exit_code === 'number' ? raw.exit_code : undefined;
 }
 
-/** Grok statuses that mean the call has settled, mapped onto the status
- *  vocabulary StdoutHandler and the tool badge read (`running` | `completed` |
- *  `failed`). An unrecognized status is treated as still running so a badge is
- *  never wrongly reported as finished. */
-function normalizeToolStatus(status: unknown): 'running' | 'completed' | 'failed' {
-	const value = typeof status === 'string' ? status.trim().toLowerCase() : '';
-	if (value === 'completed' || value === 'success' || value === 'succeeded' || value === 'done') {
-		return 'completed';
-	}
-	if (value === 'failed' || value === 'error' || value === 'cancelled' || value === 'canceled') {
-		return 'failed';
-	}
-	return 'running';
-}
-
 /** First non-empty string among the candidates, or undefined. */
 function firstString(...candidates: unknown[]): string | undefined {
 	for (const candidate of candidates) {
@@ -302,7 +288,7 @@ function incompleteTurnMessage(stopReason: string): string {
  * `isReasoning: true` per the Thinking / Tool Log Contract
  * (docs/agent-guides/AGENT-INFRA.md).
  */
-export class GrokOutputParser implements AgentOutputParser {
+export class GrokOutputParser extends BaseOutputParser {
 	readonly agentId: ToolType = 'grok';
 
 	/** Tool name per open call id. `tool_call_update` lines carry the id but not
@@ -321,7 +307,7 @@ export class GrokOutputParser implements AgentOutputParser {
 
 	/** Parse a single JSON line from Grok's JSONL output stream.
 	 *  Non-JSON lines (e.g. stray stderr text like `Error: ...`) return null. */
-	parseJsonLine(line: string): ParsedEvent | null {
+	override parseJsonLine(line: string): ParsedEvent | null {
 		if (!line.trim()) {
 			return null;
 		}
@@ -634,7 +620,7 @@ export class GrokOutputParser implements AgentOutputParser {
 		}
 
 		const exitCode = isUpdate ? grokExitCode(msg) : undefined;
-		let status = isUpdate ? normalizeToolStatus(msg.status) : 'running';
+		let status = isUpdate ? normalizeToolLifecycleStatus(msg.status) : 'running';
 		// grok settles a non-zero shell exit as `completed` (verified on 1.0.41
 		// with `false`); the exit code is the only failure signal it sends.
 		if (status === 'completed' && exitCode !== undefined && exitCode !== 0) {
@@ -683,30 +669,19 @@ export class GrokOutputParser implements AgentOutputParser {
 	}
 
 	/** Check whether a parsed event represents a completed agent response. */
-	isResultMessage(event: ParsedEvent): boolean {
+	override isResultMessage(event: ParsedEvent): boolean {
 		return event.type === 'result' && (!event.terminal || event.terminal.status === 'success');
 	}
 
 	/** Extract the Grok session ID from a parsed event, if present.
 	 *  Grok reports the session ID only on the final `end` event. */
-	extractSessionId(event: ParsedEvent): string | null {
+	override extractSessionId(event: ParsedEvent): string | null {
 		if (typeof event.sessionId === 'string' && event.sessionId) {
 			return event.sessionId;
 		}
 
 		const raw = event.raw as GrokRawMessage | undefined;
 		return typeof raw?.sessionId === 'string' && raw.sessionId ? raw.sessionId : null;
-	}
-
-	/** Terminal end/error spend (grok 1.x); 0.x reports none. */
-	extractUsage(event: ParsedEvent): ParsedEvent['usage'] | null {
-		return event.usage || null;
-	}
-
-	/** Extract slash commands from events. Returns null - Grok has no init event
-	 *  and never advertises slash commands in the stream. */
-	extractSlashCommands(_event: ParsedEvent): string[] | null {
-		return null;
 	}
 
 	/**
@@ -717,7 +692,7 @@ export class GrokOutputParser implements AgentOutputParser {
 	 * exit. Unmatched free-form stderr returns null so classification can
 	 * wait for the exit path (avoids false mid-stream unknowns).
 	 */
-	detectErrorFromLine(line: string): AgentError | null {
+	override detectErrorFromLine(line: string): AgentError | null {
 		if (!line.trim()) {
 			return null;
 		}
@@ -749,7 +724,7 @@ export class GrokOutputParser implements AgentOutputParser {
 	 *  handling of its failed terminal envelope. */
 	detectErrorFromParsed(parsed: unknown): AgentError | null {
 		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-			return this.toAgentError(
+			return this.buildAgentError(
 				'unknown',
 				'Grok emitted a malformed native error envelope.',
 				false,
@@ -762,7 +737,7 @@ export class GrokOutputParser implements AgentOutputParser {
 			const terminal =
 				this.terminal?.status !== 'success' && this.terminal ? this.terminal : nativeTerminal(msg);
 			if (terminal.status === 'success') return null;
-			return this.toAgentError(
+			return this.buildAgentError(
 				'unknown',
 				this.terminalText ?? incompleteTurnMessage(firstString(msg.stopReason) ?? 'missing'),
 				false,
@@ -772,7 +747,7 @@ export class GrokOutputParser implements AgentOutputParser {
 		if (msg.type !== 'error') return null;
 		const errorText = firstString(msg.message)?.trim();
 		if (!errorText)
-			return this.toAgentError(
+			return this.buildAgentError(
 				'unknown',
 				'Grok emitted a malformed native error envelope.',
 				false,
@@ -785,7 +760,7 @@ export class GrokOutputParser implements AgentOutputParser {
 		}
 
 		// Truncate unmatched bodies for UI; full text remains in parsedJson.
-		return this.toAgentError('unknown', truncateErrorText(errorText), true, {
+		return this.buildAgentError('unknown', truncateErrorText(errorText), true, {
 			parsedJson: parsed,
 		});
 	}
@@ -793,7 +768,11 @@ export class GrokOutputParser implements AgentOutputParser {
 	/** Detect agent errors from process exit code and stderr/stdout content.
 	 *  Grok duplicates its error message on stderr (`Error: <message>`) and
 	 *  exits 1, so the combined text is matched against the pattern bank. */
-	detectErrorFromExit(exitCode: number, stderr: string, stdout: string): AgentError | null {
+	override detectErrorFromExit(
+		exitCode: number,
+		stderr: string,
+		stdout: string
+	): AgentError | null {
 		if (exitCode === 0) {
 			// Some callers only ask at exit. Inspect native envelopes without mutating
 			// parser state or matching phrases inside successful answer/tool payloads.
@@ -809,7 +788,7 @@ export class GrokOutputParser implements AgentOutputParser {
 					? this.terminal
 					: (replay.terminal ?? this.terminal);
 			if (terminal?.status === 'success') return null;
-			return this.toAgentError(
+			return this.buildAgentError(
 				'unknown',
 				this.terminalText ??
 					replay.terminalText ??
@@ -827,7 +806,12 @@ export class GrokOutputParser implements AgentOutputParser {
 			return matched;
 		}
 
-		return this.toAgentError('agent_crashed', `Agent exited with code ${exitCode}`, true, { raw });
+		return this.buildAgentError(
+			'agent_crashed',
+			`${this.exitAgentLabel} exited with code ${exitCode}`,
+			true,
+			{ raw }
+		);
 	}
 
 	/**
@@ -856,27 +840,9 @@ export class GrokOutputParser implements AgentOutputParser {
 				: {}),
 		};
 
-		return this.toAgentError(match.type, match.message, match.recoverable, {
+		return this.buildAgentError(match.type, match.message, match.recoverable, {
 			raw: Object.keys(raw).length > 0 ? raw : undefined,
 			parsedJson,
 		});
-	}
-
-	/** Build a consistent AgentError payload. */
-	private toAgentError(
-		type: AgentError['type'],
-		message: string,
-		recoverable: boolean,
-		options: { raw?: AgentError['raw']; parsedJson?: unknown } = {}
-	): AgentError {
-		return {
-			type,
-			message,
-			recoverable,
-			agentId: this.agentId,
-			timestamp: Date.now(),
-			...(options.raw ? { raw: options.raw } : {}),
-			...(options.parsedJson !== undefined ? { parsedJson: options.parsedJson } : {}),
-		};
 	}
 }

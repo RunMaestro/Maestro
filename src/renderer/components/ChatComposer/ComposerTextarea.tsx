@@ -66,6 +66,8 @@ export interface ComposerTextareaProps {
 	fontFamily?: string;
 	/** Read-only keeps focus (disabled would not), so keys still reach onKeyDown. */
 	readOnly?: boolean;
+	/** The agent waits for an answer above, so Studio keeps the send buttons neutral. */
+	awaitingAnswer?: boolean;
 	onChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => void;
 	onKeyDown: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void;
 	onPaste: (e: React.ClipboardEvent<HTMLTextAreaElement>) => void;
@@ -86,6 +88,7 @@ export const ComposerTextarea = memo(function ComposerTextarea({
 	prefix,
 	fontFamily,
 	readOnly,
+	awaitingAnswer,
 	onChange,
 	onKeyDown,
 	onPaste,
@@ -112,6 +115,7 @@ export const ComposerTextarea = memo(function ComposerTextarea({
 			/>
 			<textarea
 				ref={inputRef}
+				data-studio-waiting={awaitingAnswer || undefined}
 				className={`relative flex-1 bg-transparent text-sm outline-none ${prefix ? 'pl-1.5' : 'pl-3'} ${geometry.className} resize-none scrollbar-thin`}
 				style={{
 					...MENTION_OVERLAY_TYPOGRAPHY,

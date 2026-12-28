@@ -190,8 +190,6 @@ export function useDidYouKnowRotation({ startTipId }: { startTipId?: string }) {
 
 	return {
 		tip,
-		index: tip ? order.indexOf(tip) + 1 : 0,
-		total: order.length,
 		canGoBack: cursor > 0,
 		isReading,
 		openDocs,

@@ -10,6 +10,7 @@
  * browser.
  */
 
+import { isDeepStrictEqual } from 'util';
 import type Store from 'electron-store';
 import type {
 	ClaudeSessionOrigin,
@@ -43,7 +44,13 @@ export function mergeClaudeSessionOrigin(
 	return Object.values(rest).some((value) => value !== undefined) ? merged : origin;
 }
 
-/** Read-merge-write one session's origin record in the shared store. */
+/**
+ * Read-merge-write one session's origin record in the shared store.
+ *
+ * A patch that changes nothing is not written: `registerSessionOrigin` repeats
+ * the stored origin and name on every turn, and a write serializes the whole
+ * store synchronously on the main thread.
+ */
 export function setClaudeSessionOrigin(
 	store: Store<ClaudeSessionOriginsData>,
 	projectPath: string,
@@ -52,7 +59,9 @@ export function setClaudeSessionOrigin(
 ): StoredClaudeSessionOrigin {
 	const origins = store.get('origins', {});
 	const project = origins[projectPath] ?? {};
-	const next = mergeClaudeSessionOrigin(project[agentSessionId], patch);
+	const existing = project[agentSessionId];
+	const next = mergeClaudeSessionOrigin(existing, patch);
+	if (isDeepStrictEqual(next, existing)) return next;
 	origins[projectPath] = { ...project, [agentSessionId]: next };
 	store.set('origins', origins);
 	return next;

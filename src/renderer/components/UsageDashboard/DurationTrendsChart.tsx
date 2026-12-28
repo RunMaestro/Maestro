@@ -25,7 +25,9 @@ import { fillDaySeries } from '../../../shared/daySeries';
 import { parseLocalYmd } from '../../../shared/localDay';
 import { usePersistedToggle } from '../../hooks/ui/usePersistedToggle';
 import { MultiLineChart, type LineSeries } from '../widgets';
+import { ToggleSwitch } from '../ui/ToggleSwitch';
 import { heatmapWindow } from './activityHeatmapUtils';
+import { ChartCard } from './primitives';
 
 /** Windows longer than this are drawn per week instead of per day. */
 export const WEEKLY_AFTER_DAYS = 120;
@@ -161,66 +163,45 @@ export const DurationTrendsChart = memo(function DurationTrendsChart({
 	}, [slots, weekly, smoothing.value, primaryColor, secondaryColor, trailingLabel, trailingSize]);
 
 	return (
-		<div
-			className="p-4 rounded-lg"
-			style={{ backgroundColor: theme.colors.bgMain }}
-			role="figure"
-			aria-label={`Mean query duration per ${weekly ? 'week' : 'day'}${smoothing.value ? `, with a trailing ${trailingLabel}` : ''}.`}
-			data-testid="duration-trends-chart"
-		>
-			<div className="flex flex-wrap items-center justify-between gap-2 mb-1">
-				<h3 className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-					Duration Trends
-				</h3>
+		<ChartCard
+			theme={theme}
+			title="Duration Trends"
+			subtitle={`Mean time per query, weighted by query count. Gaps are ${weekly ? 'weeks' : 'days'} with no queries.`}
+			headerRight={
 				<label
 					className="flex items-center gap-2 cursor-pointer"
 					style={{ color: theme.colors.textDim }}
 				>
 					<span className="text-xs">{trailingLabel}</span>
-					<button
-						type="button"
-						role="switch"
-						aria-checked={smoothing.value}
-						onClick={smoothing.toggle}
-						className="relative w-9 h-5 rounded-full transition-colors"
-						style={{
-							backgroundColor: smoothing.value ? primaryColor : `${theme.colors.border}80`,
-						}}
-						aria-label={`Show the trailing ${trailingLabel}`}
-						data-testid="duration-trends-smoothing"
-					>
-						<span
-							className="absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform shadow-sm"
-							style={{ transform: smoothing.value ? 'translateX(16px)' : 'translateX(0)' }}
+					<span data-testid="duration-trends-smoothing">
+						<ToggleSwitch
+							checked={smoothing.value}
+							onChange={() => smoothing.toggle()}
+							theme={theme}
+							activeColor={primaryColor}
+							ariaLabel={`Show the trailing ${trailingLabel}`}
 						/>
-					</button>
+					</span>
 				</label>
-			</div>
-			<p className="text-xs mb-3" style={{ color: theme.colors.textDim }}>
-				Mean time per query, weighted by query count. Gaps are {weekly ? 'weeks' : 'days'} with no
-				queries.
-			</p>
-
-			{totalQueries === 0 ? (
-				<div
-					className="flex items-center justify-center text-sm"
-					style={{ height: 160, color: theme.colors.textDim }}
-					data-testid="duration-trends-empty"
-				>
-					No queries in this range
-				</div>
-			) : (
-				<MultiLineChart
-					theme={theme}
-					ariaLabel={`Mean query duration per ${weekly ? 'week' : 'day'}.${rangeText}`}
-					xLabels={xLabels}
-					series={series}
-					formatValue={formatDurationHuman}
-					showLegend={smoothing.value}
-					testId="duration-trends"
-				/>
-			)}
-		</div>
+			}
+			empty={totalQueries === 0}
+			emptyMessage="No queries in this range"
+			emptyHeight={160}
+			emptyTestId="duration-trends-empty"
+			role="figure"
+			ariaLabel={`Mean query duration per ${weekly ? 'week' : 'day'}${smoothing.value ? `, with a trailing ${trailingLabel}` : ''}.`}
+			testId="duration-trends-chart"
+		>
+			<MultiLineChart
+				theme={theme}
+				ariaLabel={`Mean query duration per ${weekly ? 'week' : 'day'}.${rangeText}`}
+				xLabels={xLabels}
+				series={series}
+				formatValue={formatDurationHuman}
+				showLegend={smoothing.value}
+				testId="duration-trends"
+			/>
+		</ChartCard>
 	);
 });
 

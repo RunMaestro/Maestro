@@ -12,6 +12,7 @@ import { ENCORE_FEATURE_DEFAULTS } from '../../shared/encoreFeatureDefaults';
 import { DEFAULT_CUE_HISTORY_RETENTION_DAYS } from '../../shared/cue/retention';
 import { DEFAULT_QUICK_CHAT_SETTINGS } from '../../shared/quickChat';
 import { DEFAULT_THROUGHPUT_GAUGE_SETTINGS } from '../../shared/throughputGauge';
+import { DEFAULT_OMP_WORKBENCH_SETTINGS } from '../../shared/ompWorkbench';
 
 import type {
 	MaestroSettings,
@@ -116,6 +117,8 @@ export const SETTINGS_DEFAULTS: MaestroSettings = {
 	webAuthEnabled: false,
 	webAuthToken: null,
 	persistentWebLink: false,
+	webInterfaceWasLive: false,
+	webInterfaceLastPort: null,
 	webInterfaceAutoStart: false,
 	webInterfaceUseCustomPort: false,
 	webInterfaceCustomPort: 8080,
@@ -131,15 +134,19 @@ export const SETTINGS_DEFAULTS: MaestroSettings = {
 	wakatimeDetailedTracking: false,
 	totalActiveTimeMs: 0,
 	delegationMilestone: 0,
+	lifetimeCostAdjustmentUsd: 0,
 	lastSelectedPromptId: null,
+	profilingStartChoice: null,
 	modalSizes: {},
 	concertoStageFloating: false,
 	concertoStagePosition: null,
 	spellCheck: false,
 	userJourneyEnabled: true,
+	confirmQuitWhileBusy: true,
 	usageRefreshIntervals: {},
 	pianolaAutoWatchNewAgents: false,
 	pianolaAutoFixEnabled: false,
+	pianolaJudgeAnswers: true,
 	annotatorPenColor: '#9146FF',
 	annotatorPenSize: 10,
 	annotatorThinning: 0.5,
@@ -159,6 +166,8 @@ export const SETTINGS_DEFAULTS: MaestroSettings = {
 	},
 	// Throughput Gauge: scope, metric, layout, style, and rate window
 	throughputGaugeSettings: { ...DEFAULT_THROUGHPUT_GAUGE_SETTINGS },
+	// OMP Workbench: experimental warm RPC, lean wrapper, power status, editable todos, safety guards
+	ompWorkbenchSettings: { ...DEFAULT_OMP_WORKBENCH_SETTINGS },
 	// Utility agent for auxiliary tasks (tab naming, context grooming); null = use session agent
 	utilityAgentId: null,
 	utilityModelId: null,

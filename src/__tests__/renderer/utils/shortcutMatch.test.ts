@@ -13,6 +13,7 @@ import {
 	eventMatchesShortcutKeys,
 	type ShortcutKeyEvent,
 } from '../../../renderer/utils/shortcutMatch';
+import { DEFAULT_SHORTCUTS } from '../../../renderer/constants/shortcuts';
 
 function keyEvent(key: string, overrides: Partial<ShortcutKeyEvent> = {}): ShortcutKeyEvent {
 	return {
@@ -26,6 +27,31 @@ function keyEvent(key: string, overrides: Partial<ShortcutKeyEvent> = {}): Short
 }
 
 describe('eventMatchesShortcutKeys', () => {
+	it('folds a Shift-rewritten ? back to / and keeps Cmd+/ distinct', () => {
+		const shiftSlash = ['Meta', 'Shift', '/'];
+		expect(
+			eventMatchesShortcutKeys(keyEvent('?', { metaKey: true, shiftKey: true }), shiftSlash)
+		).toBe(true);
+		expect(
+			eventMatchesShortcutKeys(keyEvent('/', { metaKey: true, shiftKey: true }), shiftSlash)
+		).toBe(true);
+		expect(eventMatchesShortcutKeys(keyEvent('/', { metaKey: true }), shiftSlash)).toBe(false);
+		expect(
+			eventMatchesShortcutKeys(keyEvent('?', { metaKey: true, shiftKey: true }), ['Meta', '/'])
+		).toBe(false);
+	});
+
+	// The event shapes are what Electron reports on macOS for the real keys: Option
+	// rewrites the character, so only `code` still names the key.
+	it('matches Search (Opt+Cmd+F) by key code, apart from in-tab Find (Cmd+F)', () => {
+		const search = DEFAULT_SHORTCUTS.recall.keys;
+		const searchPress = keyEvent('\u0192', { code: 'KeyF', metaKey: true, altKey: true });
+		const oldRecallPress = keyEvent('\u00e5', { code: 'KeyA', metaKey: true, altKey: true });
+		expect(eventMatchesShortcutKeys(searchPress, search)).toBe(true);
+		expect(eventMatchesShortcutKeys(keyEvent('f', { metaKey: true }), search)).toBe(false);
+		expect(eventMatchesShortcutKeys(oldRecallPress, search)).toBe(false);
+	});
+
 	it('matches a plain modifier combination', () => {
 		expect(eventMatchesShortcutKeys(keyEvent('k', { metaKey: true }), ['Meta', 'k'])).toBe(true);
 	});

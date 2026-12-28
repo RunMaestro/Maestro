@@ -21,7 +21,7 @@
  */
 
 import { memo, useEffect, useMemo } from 'react';
-import { Info, Rocket } from 'lucide-react';
+import { Rocket } from 'lucide-react';
 import type { Theme } from '../../types';
 import type { DelegationTotals } from '../../../shared/delegation';
 import {
@@ -36,7 +36,7 @@ import {
 	type DelegationMilestone,
 } from '../../../shared/delegation';
 import { formatDurationHuman } from '../../../shared/formatters';
-import { HoverTooltip } from '../ui/HoverTooltip';
+import { HelpHoverIcon } from '../ui/HelpHoverIcon';
 import { DelegationSplitBar } from './DelegationSplitBar';
 import { DELEGATION_MILESTONE_GOLD } from './delegationColors';
 
@@ -122,17 +122,14 @@ export const DelegationScoreCard = memo(function DelegationScoreCard({
 					>
 						all time
 					</span>
-					<HoverTooltip label={TOOLTIP_LABEL} theme={theme} maxWidth={360}>
-						<button
-							type="button"
-							className="inline-flex items-center rounded"
-							style={{ color: theme.colors.textDim }}
-							aria-label="What counts as delegated work"
-							data-testid="delegation-score-info"
-						>
-							<Info className="w-3.5 h-3.5" />
-						</button>
-					</HoverTooltip>
+					<HelpHoverIcon
+						theme={theme}
+						label={TOOLTIP_LABEL}
+						ariaLabel="What counts as delegated work"
+						iconClassName="w-3.5 h-3.5"
+						padding="p-0.5"
+						testId="delegation-score-info"
+					/>
 				</div>
 				{unlockedMilestone > 0 && (
 					<span

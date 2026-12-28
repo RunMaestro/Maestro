@@ -6,8 +6,11 @@ import type { Session, AITab, FilePreviewTab, TerminalTab } from '../../../rende
 import {
 	createMockAITab as createBaseMockAITab,
 	createMockFileTab as createBaseMockFileTab,
+	setupSessionWithTabs,
 } from '../../helpers/mockTab';
-import { createMockSession } from '../../helpers/mockSession';
+import { createMockSession, pairedStationFields } from '../../helpers/mockSession';
+import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
+import { useNotificationStore } from '../../../renderer/stores/notificationStore';
 
 // ============================================================================
 // Test Helpers
@@ -31,43 +34,6 @@ function createMockFileTab(overrides: Partial<FilePreviewTab> = {}): FilePreview
 		name: overrides.name ?? id,
 		...overrides,
 	});
-}
-
-// createMockSession imported from shared helper
-
-/**
- * Set up sessionStore with an active session that has tabs.
- * Returns the session ID for assertions.
- */
-function setupSessionWithTabs(
-	tabs: AITab[],
-	fileTabs: FilePreviewTab[] = [],
-	activeTabId?: string,
-	activeFileTabId?: string | null
-): string {
-	const sessionId = 'test-session';
-	const unifiedTabOrder = [
-		...tabs.map((t) => ({ type: 'ai' as const, id: t.id })),
-		...fileTabs.map((t) => ({ type: 'file' as const, id: t.id })),
-	];
-
-	const session = createMockSession({
-		id: sessionId,
-		aiTabs: tabs,
-		activeTabId: activeTabId ?? tabs[0]?.id ?? '',
-		filePreviewTabs: fileTabs,
-		activeFileTabId: activeFileTabId ?? null,
-		unifiedTabOrder,
-		closedTabHistory: [],
-		unifiedClosedTabHistory: [],
-	});
-
-	useSessionStore.setState({
-		sessions: [session],
-		activeSessionId: sessionId,
-	});
-
-	return sessionId;
 }
 
 // ============================================================================
@@ -456,6 +422,27 @@ describe('tabStore', () => {
 			useTabStore.getState().setTabModel('tab-1', '');
 			session = useSessionStore.getState().sessions[0];
 			expect(session.aiTabs[0].customModel).toBeUndefined();
+		});
+
+		it('sets the model and the Cyber Access override in one write, and leaves siblings alone', () => {
+			setupSessionWithTabs([createMockAITab({ id: 'tab-1' }), createMockAITab({ id: 'tab-2' })]);
+
+			useTabStore
+				.getState()
+				.setTabModel('tab-1', 'gpt-6.3-astra', { cyberAccessProgram: 'standard' });
+			let tabs = useSessionStore.getState().sessions[0].aiTabs;
+			expect(tabs[0].customModel).toBe('gpt-6.3-astra');
+			expect(tabs[0].cyberAccessProgram).toBe('standard');
+			expect(tabs[1].cyberAccessProgram).toBeUndefined();
+
+			// A plain model change does not touch the override.
+			useTabStore.getState().setTabModel('tab-1', 'gpt-6-sol');
+			tabs = useSessionStore.getState().sessions[0].aiTabs;
+			expect(tabs[0].cyberAccessProgram).toBe('standard');
+
+			useTabStore.getState().setTabCyberAccess('tab-1', undefined);
+			tabs = useSessionStore.getState().sessions[0].aiTabs;
+			expect(tabs[0].cyberAccessProgram).toBeUndefined();
 		});
 
 		it('should set and clear per-tab customEffort', () => {
@@ -1090,6 +1077,32 @@ function setupSessionWithTerminalTabs(terminalTabs: TerminalTab[]): string {
 
 	return sessionId;
 }
+
+describe('createTerminalTab', () => {
+	it('opens no dead tab for an agent on a paired station, and names the host even with toasts off', () => {
+		const sessionId = setupSessionWithTerminalTabs([]);
+		useSessionStore.setState((state) => ({
+			sessions: state.sessions.map((session) => ({
+				...session,
+				inputMode: 'ai' as const,
+				...pairedStationFields('paired:st1', 'st1'),
+			})),
+		}));
+		usePeerMirrorStore.setState({
+			peers: { st1: { peerId: 'st1', remoteId: 'paired:st1', name: 'Studio' } },
+		} as never);
+		const { config } = useNotificationStore.getState();
+		useNotificationStore.setState({ toasts: [], config: { ...config, defaultDuration: -1 } });
+
+		useTabStore.getState().createTerminalTab();
+
+		const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId)!;
+		expect(session.terminalTabs).toEqual([]);
+		expect(session.inputMode).toBe('ai');
+		expect(useNotificationStore.getState().toasts.at(-1)?.message).toContain('Studio');
+		useNotificationStore.setState({ toasts: [], config });
+	});
+});
 
 describe('closeTerminalTab', () => {
 	beforeEach(() => {

@@ -19,12 +19,15 @@ import { useCallback, useEffect, useMemo } from 'react';
 import type { LogEntry, UsageStats } from '../../types';
 import type { FlatFileItem } from '../../components/FileSearchModal';
 import type { FileNode } from '../../types/fileTree';
-import { useSessionStore, selectActiveSession, updateSessionWith } from '../../stores/sessionStore';
+import {
+	useSessionStore,
+	selectActiveSession,
+	updateSession,
+	updateSessionWith,
+} from '../../stores/sessionStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useFileExplorerStore } from '../../stores/fileExplorerStore';
 import { aiTabFocusFields, focusAiTabInSession } from '../../utils/tabHelpers';
-import { outputSearchKeyFor } from '../../utils/outputSearch';
-import type { CrossTabSearchJumpTarget } from '../../components/CrossTabSearchModal';
 import { subscribeToInAppDeepLinks } from '../../utils/openMaestroLink';
 import type { ParsedDeepLink } from '../../../shared/types';
 import { isWebDesktop } from '../../utils/runtimeContext';
@@ -96,8 +99,6 @@ export interface UseSessionSwitchCallbacksReturn {
 	handleUtilityFileTabSelect: (tabId: string) => void;
 	/** Preview a file selected from fuzzy file search */
 	handleFileSearchSelect: (file: FlatFileItem) => void;
-	/** Jump to one message in one AI tab, from cross-tab message search */
-	handleCrossTabSearchJump: (target: CrossTabSearchJumpTarget) => void;
 }
 
 // ============================================================================
@@ -110,7 +111,6 @@ export function useSessionSwitchCallbacks(
 	const { setActiveSessionId, handleResumeSession, inputRef, handleFileClick } = deps;
 
 	// Self-source stable actions from stores
-	const setSessions = useMemo(() => useSessionStore.getState().setSessions, []);
 	const setGroups = useMemo(() => useSessionStore.getState().setGroups, []);
 	const setActiveFocus = useMemo(() => useUIStore.getState().setActiveFocus, []);
 
@@ -122,33 +122,16 @@ export function useSessionSwitchCallbacks(
 		(sessionId: string, tabId?: string, processType?: string) => {
 			setActiveSessionId(sessionId);
 			if (processType === 'terminal') {
-				// Switch to the terminal tab and set terminal mode
-				setSessions((prev) =>
-					prev.map((s) =>
-						s.id === sessionId
-							? {
-									...s,
-									inputMode: 'terminal' as const,
-									activeFileTabId: null,
-									...(tabId && { activeTerminalTabId: tabId }),
-								}
-							: s
-					)
-				);
+				updateSession(sessionId, {
+					inputMode: 'terminal' as const,
+					activeFileTabId: null,
+					...(tabId && { activeTerminalTabId: tabId }),
+				});
 			} else if (tabId) {
-				// Switch to the specific AI tab within the session, through the shared
-				// jump transform. It clears the file/terminal/browser selections that
-				// outrank the AI tab (without that, activeTabId changes and the session
-				// still renders its previous non-AI view), AND it REVEALS the tab first.
-				// The reveal is what makes a cross-agent consult row usable: consult tabs
-				// are hidden, so activating one the strip refuses to draw strands the
-				// user on a tab with no chip.
-				setSessions((prev) =>
-					prev.map((s) => (s.id === sessionId ? focusAiTabInSession(s, tabId) : s))
-				);
+				updateSessionWith(sessionId, (s) => focusAiTabInSession(s, tabId));
 			}
 		},
-		[setActiveSessionId, setSessions]
+		[setActiveSessionId]
 	);
 
 	// Navigate from toast notification to a session/tab
@@ -289,50 +272,21 @@ export function useSessionSwitchCallbacks(
 	const handleUtilityTabSelect = useCallback((tabId: string) => {
 		const activeSession = selectActiveSession(useSessionStore.getState());
 		if (!activeSession) return;
-		// Land on the AI tab, clearing any active file/terminal/browser view that
-		// would otherwise outrank it in the render precedence.
-		updateSessionWith(activeSession.id, (s) => ({ ...s, ...aiTabFocusFields(tabId) }));
+		updateSession(activeSession.id, aiTabFocusFields(tabId));
 		if (!isWebDesktop()) {
 			noteDesktopAiTabSelection(activeSession.id, tabId);
 		}
 	}, []);
 
-	// Jump to a specific message from cross-tab search: land on the tab, seed that
-	// tab's Find bar with the same query (so every hit stays highlighted and
-	// next/prev works), and leave a jump request the transcript consumes to scroll
-	// + flash the entry.
-	const handleCrossTabSearchJump = useCallback(
-		({ tabId, logId, query, regex }: CrossTabSearchJumpTarget) => {
-			const activeSession = selectActiveSession(useSessionStore.getState());
-			if (!activeSession) return;
-			updateSessionWith(activeSession.id, (s) => ({ ...s, ...aiTabFocusFields(tabId) }));
-			if (!isWebDesktop()) {
-				noteDesktopAiTabSelection(activeSession.id, tabId);
-			}
-
-			const ui = useUIStore.getState();
-			const searchKey = outputSearchKeyFor(activeSession.id, tabId);
-			ui.setOutputSearchQuery(searchKey, query);
-			ui.setOutputSearchRegex(searchKey, regex);
-			ui.setOutputSearchOpen(searchKey, true);
-			ui.setPendingLogJump({ sessionId: activeSession.id, tabId, logId });
-			setActiveFocus('main');
-		},
-		[setActiveFocus]
-	);
-
 	// Switch to a file tab from utility modals
 	const handleUtilityFileTabSelect = useCallback((tabId: string) => {
 		const activeSession = selectActiveSession(useSessionStore.getState());
 		if (!activeSession) return;
-		// Set activeFileTabId, keep activeTabId as-is (for when returning to AI tabs).
-		// Also reset inputMode to 'ai' and clear activeTerminalTabId in case we're coming from terminal mode.
-		updateSessionWith(activeSession.id, (s) => ({
-			...s,
+		updateSession(activeSession.id, {
 			activeFileTabId: tabId,
 			activeTerminalTabId: null,
 			inputMode: 'ai',
-		}));
+		});
 	}, []);
 
 	const handleFileSearchSelect = useCallback(
@@ -352,6 +306,5 @@ export function useSessionSwitchCallbacks(
 		handleUtilityTabSelect,
 		handleUtilityFileTabSelect,
 		handleFileSearchSelect,
-		handleCrossTabSearchJump,
 	};
 }

@@ -233,4 +233,125 @@ describe('CueSessionRuntimeService missing-config retry', () => {
 		expect(stop).toHaveBeenCalledOnce();
 		runtime.clearAll();
 	});
+
+	it('ref-counts YAML watchers across sessions sharing the same canonical projectRoot', async () => {
+		const sessionA = createMockSession({
+			id: 'sess-a',
+			name: 'A',
+			projectRoot: '/projects/shared',
+		});
+		const sessionB = createMockSession({
+			id: 'sess-b',
+			name: 'B',
+			projectRoot: '/projects/shared',
+		});
+		const registry = createCueSessionRegistry();
+		const onRefreshRequested = vi.fn();
+		let capturedOnChange: (() => void) | undefined;
+		const cleanup = vi.fn();
+		vi.mocked(watchCueYaml).mockImplementation((_root, onChange) => {
+			capturedOnChange = onChange;
+			return cleanup;
+		});
+
+		const deps: CueSessionRuntimeServiceDeps = {
+			enabled: () => true,
+			getSessions: () => [sessionA, sessionB],
+			onRefreshRequested,
+			onLog: vi.fn(),
+			registry,
+			dispatchSubscription: vi.fn(() => 0),
+			clearQueue: vi.fn(),
+			retainQueue: vi.fn(),
+			clearFanInState: vi.fn(),
+		};
+		const runtime = createCueSessionRuntimeService(deps);
+
+		await runtime.initSession(sessionA, { reason: 'user-toggle' });
+		await runtime.initSession(sessionB, { reason: 'user-toggle' });
+
+		// Single shared watcher for both sessions on the same projectRoot
+		expect(watchCueYaml).toHaveBeenCalledTimes(1);
+
+		// A single YAML change refreshes both attached sessions
+		capturedOnChange?.();
+		expect(onRefreshRequested).toHaveBeenCalledWith('sess-a', '/projects/shared');
+		expect(onRefreshRequested).toHaveBeenCalledWith('sess-b', '/projects/shared');
+
+		// Removing the first session keeps the shared watcher open
+		runtime.removeSession('sess-a');
+		expect(cleanup).not.toHaveBeenCalled();
+
+		// Removing the last session on that root closes the watcher
+		runtime.removeSession('sess-b');
+		expect(cleanup).toHaveBeenCalledTimes(1);
+	});
+
+	it('deduplicates watchers only on exact configured projectRoot strings (no case-folding or path rewriting)', async () => {
+		const sessionUpper = createMockSession({
+			id: 'sess-upper',
+			name: 'Upper',
+			projectRoot: 'C:\\Projects\\App',
+		});
+		const sessionLower = createMockSession({
+			id: 'sess-lower',
+			name: 'Lower',
+			projectRoot: 'C:\\Projects\\app',
+		});
+		const sessionTrailing = createMockSession({
+			id: 'sess-trailing',
+			name: 'Trailing',
+			projectRoot: 'C:\\Projects\\App\\',
+		});
+		const registry = createCueSessionRegistry();
+		const cleanups = [vi.fn(), vi.fn(), vi.fn()];
+		let nextCleanup = 0;
+		vi.mocked(watchCueYaml).mockImplementation(() => cleanups[nextCleanup++] ?? vi.fn());
+
+		const deps: CueSessionRuntimeServiceDeps = {
+			enabled: () => true,
+			getSessions: () => [sessionUpper, sessionLower, sessionTrailing],
+			onRefreshRequested: vi.fn(),
+			onLog: vi.fn(),
+			registry,
+			dispatchSubscription: vi.fn(() => 0),
+			clearQueue: vi.fn(),
+			retainQueue: vi.fn(),
+			clearFanInState: vi.fn(),
+		};
+		const runtime = createCueSessionRuntimeService(deps);
+
+		await runtime.initSession(sessionUpper, { reason: 'user-toggle' });
+		await runtime.initSession(sessionLower, { reason: 'user-toggle' });
+		await runtime.initSession(sessionTrailing, { reason: 'user-toggle' });
+
+		expect(watchCueYaml).toHaveBeenCalledTimes(3);
+		expect(watchCueYaml).toHaveBeenNthCalledWith(
+			1,
+			'C:\\Projects\\App',
+			expect.any(Function),
+			expect.any(Object)
+		);
+		expect(watchCueYaml).toHaveBeenNthCalledWith(
+			2,
+			'C:\\Projects\\app',
+			expect.any(Function),
+			expect.any(Object)
+		);
+		expect(watchCueYaml).toHaveBeenNthCalledWith(
+			3,
+			'C:\\Projects\\App\\',
+			expect.any(Function),
+			expect.any(Object)
+		);
+
+		runtime.removeSession('sess-upper');
+		expect(cleanups[0]).toHaveBeenCalledTimes(1);
+		expect(cleanups[1]).not.toHaveBeenCalled();
+		expect(cleanups[2]).not.toHaveBeenCalled();
+
+		runtime.clearAll();
+		expect(cleanups[1]).toHaveBeenCalledTimes(1);
+		expect(cleanups[2]).toHaveBeenCalledTimes(1);
+	});
 });
