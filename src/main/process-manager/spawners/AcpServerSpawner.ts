@@ -8,6 +8,7 @@ import {
 	AcpAgentEventTranslator,
 	AcpEventTranslator,
 } from '../../../shared/maestro-lib/harness/acp/events';
+import { acpImageBlocks } from '../../../shared/maestro-lib/harness/acp/prompt';
 import { AcpSessionRecord } from '../../../shared/maestro-lib/harness/acp/session-record';
 import {
 	acpAgentSupport,
@@ -18,7 +19,7 @@ import {
 	cancelAcpPrompt,
 	connectAcpClient,
 	initializeAcpAgent,
-	isAcpModeRefusal,
+	isAcpTurnRefusal,
 	openAcpSession,
 	submitAcpPrompt,
 	type AcpSdk,
@@ -286,20 +287,16 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 	}
 
 	protected promptContent(): acp.ContentBlock[] {
-		const content: acp.ContentBlock[] = [{ type: 'text', text: this.promptText() }];
-		if ((this.config.images?.length ?? 0) > 0) {
-			if (!this.capabilities.imagePrompts) {
-				throw new Error('ACP agent does not advertise image prompt support');
-			}
-			const images = this.parsePromptImages({
-				strict: true,
-				errorMessage: 'ACP agent does not advertise image prompt support',
-			});
-			for (const parsed of images) {
-				content.push({ type: 'image', data: parsed.base64, mimeType: parsed.mediaType });
-			}
-		}
-		return content;
+		return [{ type: 'text', text: this.promptText() }, ...this.imageBlocks()];
+	}
+
+	private imageBlocks(): acp.ContentBlock[] {
+		return acpImageBlocks(this.config.images, this.capabilities.imagePrompts);
+	}
+
+	/** Refuse an `acp` turn whose images cannot be sent, before it opens a session. */
+	protected assertImagesDeliverable(): void {
+		if (this.nativeOnly) this.imageBlocks();
 	}
 
 	protected handleSessionUpdate(notification: SessionNotification): void {
@@ -431,6 +428,7 @@ class AcpTurn extends AcpTurnBase {
 			resume: loadSession || canResume,
 			imagePrompts,
 		};
+		this.assertImagesDeliverable();
 		if ((config.sessionAdditionalDirectories?.length ?? 0) > 0) {
 			throw new Error('ACP native mode cannot preserve per-directory read/write grants');
 		}
@@ -541,6 +539,7 @@ class WarmAcpTurn extends AcpTurnBase {
 			imagePrompts: lease.supportsImagePrompts,
 		};
 		if (await this.cleanupIfCancelled()) return;
+		this.assertImagesDeliverable();
 
 		if (
 			config.toolType !== 'antigravity' &&
@@ -655,7 +654,8 @@ class WarmAcpTurn extends AcpTurnBase {
 		};
 		// A refused turn sent nothing, so the process keeps its conversation. One that this
 		// turn just started over holds none, and the next turn must say so again.
-		const keepLease = isAcpModeRefusal(error) && !this.startedOver;
+		const keepLease =
+			isAcpTurnRefusal(error) && !this.startedOver && this.lease?.providerSessionId !== undefined;
 		this.handleRunError(error, {
 			errorPrefix: 'Warm ACP transport error',
 			onCancelled: () => {

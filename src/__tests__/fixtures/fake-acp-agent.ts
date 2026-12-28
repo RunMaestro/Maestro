@@ -27,6 +27,8 @@ export class FakeAcpAgent extends EventEmitter {
 	sessionId = 'acp-session';
 	/** Advertise `session/resume`, and answer it. */
 	resumeSession = false;
+	/** Advertise that a prompt can hold images. */
+	imagePrompts = true;
 	/** The requests this agent never answers. */
 	ignores: string[] = [];
 	/** Answer every request that opens a session with this error. */
@@ -131,7 +133,7 @@ export class FakeAcpAgent extends EventEmitter {
 					protocolVersion: this.protocolVersion,
 					agentCapabilities: {
 						loadSession: this.loadSession,
-						promptCapabilities: { image: true },
+						promptCapabilities: { image: this.imagePrompts },
 						...(this.resumeSession ? { sessionCapabilities: { resume: {} } } : {}),
 					},
 					agentInfo: { name: 'fixture-acp', version: '1.0.0' },

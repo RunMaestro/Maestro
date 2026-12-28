@@ -3,6 +3,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SpawnAgentOptions } from '../../../cli/services/agent-spawner';
 import { spawnNativeSdkAgent } from '../../../cli/services/native-sdk-agent';
 import { initializeOutputParsers } from '../../../main/parsers';
+import { embedSystemPromptInPrompt } from '../../../shared/embeddedSystemPrompt';
 import type { TurnExit } from '../../../shared/maestro-lib/run/start-turn';
 import { FakeAcpAgent } from '../../fixtures/fake-acp-agent';
 
@@ -200,5 +201,33 @@ describe('the permission mode of an acp turn in the CLI', () => {
 			error: expect.stringContaining('cannot run in Read-Only'),
 		});
 		expect(unable.sentCalls().map((call) => call.method)).not.toContain('session/prompt');
+	});
+});
+
+describe('the prompt of an acp turn in the CLI', () => {
+	beforeAll(() => initializeOutputParsers());
+	beforeEach(() => vi.clearAllMocks());
+	const images = ['data:image/png;base64,aGk='];
+
+	it('carries the system prompt and the images', async () => {
+		const agent = new FakeAcpAgent(false);
+		await expect(
+			run(agent, undefined, undefined, { images, appendSystemPrompt: 'You run in Maestro.' })
+		).resolves.toMatchObject({ success: true });
+
+		expect(agent.sentCalls().at(-1)?.params?.prompt).toEqual([
+			{ type: 'text', text: embedSystemPromptInPrompt('You run in Maestro.', 'hello') },
+			{ type: 'image', data: 'aGk=', mimeType: 'image/png' },
+		]);
+	});
+
+	it('opens no session when the agent takes no images', async () => {
+		const agent = new FakeAcpAgent(false);
+		agent.imagePrompts = false;
+		await expect(run(agent, undefined, undefined, { images })).resolves.toMatchObject({
+			success: false,
+			error: expect.stringContaining('cannot read images'),
+		});
+		expect(agent.sentCalls().map((call) => call.method)).toEqual(['initialize']);
 	});
 });

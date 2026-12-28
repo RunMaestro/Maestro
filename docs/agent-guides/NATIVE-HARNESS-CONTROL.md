@@ -76,6 +76,14 @@ The `acp` provider handles every ACP v1 session update (`AcpAgentEventTranslator
 
 A turn that ends with `max_tokens`, `max_turn_requests`, `refusal`, an unknown reason, or a cancel that nobody asked for keeps its answer. The desktop adds a notice that says why it stopped. `maestro-cli` returns a failed turn with the same text.
 
+## What an `acp` agent receives
+
+A prompt is one text block, then one image block for each image. New and resumed turns, one-shot and persistent processes, and `maestro-cli` build it the same way (`acpImageBlocks()` in `src/shared/maestro-lib/harness/acp/prompt.ts`).
+
+- **System prompt:** on the first turn of a session, at the top of the text (`embedSystemPromptInPrompt()`). A resumed turn does not send it again. `transcriptMessagesToLogEntries()` strips it from a conversation that is read back.
+- **Images:** only when the live agent advertises `promptCapabilities.image`. Otherwise, or when an image cannot be read, the turn ends with the reason before a session opens. Nothing is sent, so the next message is still a first turn and gets the system prompt.
+- **Files the user mentions with `@`:** the path stays in the text as the user typed it, as for every provider. The agent reads the file with its own tools.
+
 ## Permissions of an `acp` agent
 
 An `acp` agent is started without knowing the permission mode, so Maestro applies the mode of each turn over the protocol. `decideAcpPermission()` in `src/shared/maestro-lib/harness/acp/interactions.ts` answers a request, and `applyAcpTurnMode()` in `session-mode.ts` beside it sets the session mode. The other ACP providers are started in their mode and do not use these rules.

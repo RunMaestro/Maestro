@@ -2118,7 +2118,8 @@ async function spawnAgentOnce(
 		if (options.sshRemoteConfig?.enabled) {
 			return spawnFailureResult('Native CLI control is local-only; use the current SSH transport');
 		}
-		if (options.images?.length) {
+		// An `acp` agent takes them as content blocks, and says itself when it cannot.
+		if (options.images?.length && !isNativeOnlyProvider(toolType)) {
 			return spawnFailureResult('Native CLI control takes no images. Nothing was started.');
 		}
 		const command = agentCommand ?? (await resolveLocalAgentCommand(toolType));

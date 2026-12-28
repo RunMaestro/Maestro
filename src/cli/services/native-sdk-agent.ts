@@ -47,6 +47,7 @@ import {
 	AcpEventTranslator,
 } from '../../shared/maestro-lib/harness/acp/events';
 import { applyAcpTurnMode } from '../../shared/maestro-lib/harness/acp/session-mode';
+import { acpImageBlocks } from '../../shared/maestro-lib/harness/acp/prompt';
 import { AcpSessionRecord } from '../../shared/maestro-lib/harness/acp/session-record';
 import { askAcpPermission } from '../../shared/maestro-lib/harness/acp/interactions';
 import {
@@ -870,7 +871,8 @@ async function spawnAcpNative(
 		launch.initialized = initialized;
 		if (options.signal?.aborted) throw new Error('Native turn interrupted');
 		assertAcpProtocolVersion(initialized);
-		const { loadSession, resumeSession } = acpAgentSupport(initialized);
+		const { loadSession, resumeSession, imagePrompts } = acpAgentSupport(initialized);
+		const images = acpImageBlocks(options.images, imagePrompts);
 		const opened = await openAcpSession(sdk, connection, {
 			cwd,
 			resumeSessionId: agentSessionId,
@@ -894,7 +896,7 @@ async function spawnAcpNative(
 		promptSent = true;
 		const result = await submitAcpPrompt(sdk, connection, {
 			sessionId: providerSessionId,
-			prompt: [{ type: 'text', text: prompt }],
+			prompt: [{ type: 'text', text: prompt }, ...images],
 			translator,
 			stopRequested: () => options.signal?.aborted === true,
 			guard,

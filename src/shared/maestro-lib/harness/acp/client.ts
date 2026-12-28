@@ -70,7 +70,10 @@ export type AcpSetupProblem =
 	/** A turn was refused, because the session stayed in the mode of a Read-Only turn. */
 	| 'read-only-stuck'
 	/** The agent left the read-only mode while a Read-Only turn ran. */
-	| 'read-only-left';
+	| 'read-only-left'
+	/** The message has images, and the agent takes none. */
+	| 'images-unsupported'
+	| 'image-unreadable';
 
 /** Keeps the name `Error`: other providers show `String(error)` to the user. */
 export class AcpSetupError extends Error {
@@ -85,11 +88,17 @@ export class AcpSetupError extends Error {
 }
 
 /** True when the prompt was never sent and the session is as good as before. */
-export function isAcpModeRefusal(error: unknown): boolean {
-	return (
-		error instanceof AcpSetupError &&
-		(error.problem === 'read-only-unavailable' || error.problem === 'read-only-stuck')
-	);
+export function isAcpTurnRefusal(error: unknown): boolean {
+	if (!(error instanceof AcpSetupError)) return false;
+	switch (error.problem) {
+		case 'read-only-unavailable':
+		case 'read-only-stuck':
+		case 'images-unsupported':
+		case 'image-unreadable':
+			return true;
+		default:
+			return false;
+	}
 }
 
 /** Wait for one handshake answer, at most `limitMs` of awake time. No limit waits forever. */

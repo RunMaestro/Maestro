@@ -965,6 +965,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Known ACP agents, and the `acpPresetId` an agent may store:** `ACP_PRESETS`, `getAcpPreset()`, `acpPresetDescription()`, `acpPresetIdFor()`, `acpPresetProblem()` in `src/shared/acp/presets.ts`
 - **The protocol steps of an ACP turn:** `connectAcpClient()`, `initializeAcpAgent()`, `openAcpSession()`, `submitAcpPrompt()`, `cancelAcpPrompt()` in `src/shared/maestro-lib/harness/acp/client.ts`; `askAcpPermission()` in `src/shared/maestro-lib/harness/acp/interactions.ts`
 - **The permission mode of an `acp` turn (answers, Read-Only mode):** `decideAcpPermission()` in `src/shared/maestro-lib/harness/acp/interactions.ts`; `applyAcpTurnMode()`, `AcpSessionMode` in `src/shared/maestro-lib/harness/acp/session-mode.ts`
+- **The images of an ACP prompt:** `acpImageBlocks()` in `src/shared/maestro-lib/harness/acp/prompt.ts`
 - **What to tell the user when an `acp` turn fails:** `describeAcpFailure()`, `AcpLaunchRecord`, `ACP_NO_COMMAND_MESSAGE` in `src/shared/maestro-lib/harness/acp/failure.ts`
 - **Showing what an ACP agent sends (every update, content type and stop reason):** `AcpAgentEventTranslator`, `acpTurnTokens()` in `src/shared/maestro-lib/harness/acp/events.ts`, over `acpContentText()`, `AcpToolCalls`, `describeAcpStop()` beside it
 - **What an ACP session told outside its answers (commands, title, context, cost):** `AcpSessionRecord` in `src/shared/maestro-lib/harness/acp/session-record.ts`

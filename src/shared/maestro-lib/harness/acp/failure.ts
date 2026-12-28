@@ -237,6 +237,14 @@ export function describeAcpFailure(
 				return failure(
 					`${name} left its read-only mode during this turn, so Maestro stopped it. Check for changes it made before that.`
 				);
+			case 'images-unsupported':
+				return failure(
+					`${name} cannot read images. This message was not sent. Remove the images, then send it again.`
+				);
+			case 'image-unreadable':
+				return failure(
+					'An attached image could not be read. This message was not sent. Remove the image, then send it again.'
+				);
 		}
 	}
 	if (exit) {

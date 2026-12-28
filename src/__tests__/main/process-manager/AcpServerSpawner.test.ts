@@ -527,7 +527,7 @@ describe('the persistent process of an acp chat tab', () => {
 			await vi.waitFor(() => expect(exits).toHaveLength(before + 1), { interval: 5 });
 			expect(exits[before][1]).toBe(0);
 		}
-		return { ...h, start, turn, notices };
+		return { ...h, start, turn, notices, exits };
 	}
 
 	const methods = (agent: FakeAcpAgent) => agent.sentCalls().map((call) => call.method);
@@ -680,6 +680,63 @@ describe('the persistent process of an acp chat tab', () => {
 			expect(d.errors).toEqual([]);
 		}
 	);
+
+	const IMAGE = 'data:image/png;base64,aGk=';
+	const IMAGE_BLOCK = { type: 'image', data: 'aGk=', mimeType: 'image/png' };
+
+	it('sends images on a new and a resumed turn, and a file mention as the user typed it', async () => {
+		const agent = new FakeAcpAgent(false);
+		const d = desktop(agent);
+		const text = 'Compare this with @src/app.ts';
+		await d.turn('tab-1', { prompt: text, images: [IMAGE] });
+		await d.turn('tab-1', { prompt: 'And this', images: [IMAGE], agentSessionId: 'acp-session' });
+
+		const prompts = agent.sentCalls().filter((call) => call.method === 'session/prompt');
+		expect(prompts.map((call) => call.params?.prompt)).toEqual([
+			[{ type: 'text', text }, IMAGE_BLOCK],
+			[{ type: 'text', text: 'And this' }, IMAGE_BLOCK],
+		]);
+	});
+
+	// An announced session would make the next message a resume, which gets no system prompt.
+	it.each([
+		['the agent takes none', true, false, IMAGE, 'Gemini CLI cannot read images'],
+		['the agent takes none (one-shot)', false, false, IMAGE, 'Gemini CLI cannot read images'],
+		['one cannot be read', true, true, 'not-an-image', 'image could not be read'],
+	])(
+		'refuses images before it opens a session when %s',
+		async (_label, persistentNativeProcess, imagePrompts, image, words) => {
+			const agent = new FakeAcpAgent(false);
+			agent.imagePrompts = imagePrompts;
+			const d = desktop(agent);
+			const sessionIds: string[] = [];
+			d.emitter.on('session-id', (_sessionId, id: string) => sessionIds.push(id));
+			d.start('tab-1', { images: [image], persistentNativeProcess });
+
+			await expect(d.exited).resolves.not.toBe(0);
+			expect(methods(agent)).toEqual(['initialize']);
+			expect(d.errors).toEqual([
+				expect.objectContaining({ message: expect.stringContaining(words) }),
+			]);
+			expect(sessionIds).toEqual([]);
+			expect(d.fallbackToCli).not.toHaveBeenCalled();
+		}
+	);
+
+	it('keeps the conversation of a turn whose images it refused', async () => {
+		const agent = new FakeAcpAgent(false, false);
+		agent.imagePrompts = false;
+		const d = desktop(agent);
+		await d.turn('tab-1');
+		d.start('tab-1', { images: [IMAGE], agentSessionId: 'acp-session' });
+		await vi.waitFor(() => expect(d.exits).toHaveLength(2), { interval: 5 });
+		expect(d.errors).toHaveLength(1);
+		expect(isOpen('tab-1')).toBe(true);
+		await d.turn('tab-1', { agentSessionId: 'acp-session' });
+
+		expect(mockSpawn).toHaveBeenCalledOnce();
+		expect(methods(agent).filter((method) => method === 'session/prompt')).toHaveLength(2);
+	});
 
 	it.each([
 		['can reopen', true, ACP_IDLE_LIMIT_MS],
