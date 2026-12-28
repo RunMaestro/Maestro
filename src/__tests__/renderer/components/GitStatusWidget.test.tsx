@@ -2,7 +2,8 @@
  * @fileoverview Tests for GitStatusWidget component
  *
  * GitStatusWidget displays git change statistics (additions, deletions, modifications)
- * with a hover tooltip showing per-file changes with GitHub-style diff bars.
+ * with an overlay showing per-file changes with GitHub-style diff bars. A mouse
+ * peeks at the overlay on hover and clicks through to the diff; a tap pins it.
  *
  * The component uses the centralized GitStatusContext for git data instead
  * of calling gitService directly. Tests mock the useGitStatus hook.
@@ -18,6 +19,8 @@ import type { GitStatusData, GitFileChange } from '../../../renderer/contexts/Gi
 import { mockTheme } from '../../helpers/mockTheme';
 import { formatCount } from '../../../shared/formatters';
 import { getElevatedSurfaceColors } from '../../../renderer/utils/elevatedSurface';
+import { resetPointerTypeTrackingForTests } from '../../../renderer/utils/touch';
+
 // Mock the GitStatusContext hooks (focused contexts)
 const mockGetFileCount = vi.fn<[string], number>();
 const mockGetFileDetails = vi.fn<
@@ -110,6 +113,7 @@ describe('GitStatusWidget', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
+		resetPointerTypeTrackingForTests();
 		// Default: no git status (renders null)
 		mockGetStatus.mockReturnValue(undefined);
 		mockGetFileCount.mockReturnValue(0);
@@ -290,7 +294,7 @@ describe('GitStatusWidget', () => {
 			render(<GitStatusWidget {...defaultProps} />);
 
 			const container = screen.getByRole('button').parentElement!;
-			fireEvent.mouseEnter(container);
+			fireEvent.pointerEnter(container, { pointerType: 'mouse' });
 
 			const viewDiffButton = screen.getByText('View Full Diff');
 			fireEvent.click(viewDiffButton);
@@ -302,7 +306,7 @@ describe('GitStatusWidget', () => {
 			render(<GitStatusWidget {...defaultProps} />);
 
 			const container = screen.getByRole('button').parentElement!;
-			fireEvent.mouseEnter(container);
+			fireEvent.pointerEnter(container, { pointerType: 'mouse' });
 
 			const viewLogButton = screen.getByText('View Git Log');
 			fireEvent.click(viewLogButton);
@@ -315,9 +319,102 @@ describe('GitStatusWidget', () => {
 			render(<GitStatusWidget {...propsWithoutLog} />);
 
 			const container = screen.getByRole('button').parentElement!;
-			fireEvent.mouseEnter(container);
+			fireEvent.pointerEnter(container, { pointerType: 'mouse' });
 
 			expect(screen.queryByText('View Git Log')).not.toBeInTheDocument();
+		});
+	});
+
+	describe('Pointer-specific activation', () => {
+		/** The events a real press produces: pointer events first, then the click. */
+		const press = (el: Element, pointerType: 'touch' | 'mouse') => {
+			fireEvent.pointerEnter(el, { pointerType });
+			fireEvent.pointerDown(el, { pointerType });
+			fireEvent.mouseDown(el);
+			fireEvent.click(el, { detail: 1 });
+		};
+		const widgetButton = () =>
+			document.querySelector('.header-git-status-full')!.closest('button')!;
+		const overlay = () => screen.queryByTestId('git-status-tooltip');
+
+		beforeEach(() => {
+			mockGetStatus.mockReturnValue(createGitStatusData());
+		});
+
+		it('opens the overlay on a touch tap instead of the diff', () => {
+			render(<GitStatusWidget {...defaultProps} />);
+			press(widgetButton(), 'touch');
+			expect(overlay()).toBeInTheDocument();
+			expect(mockOnViewDiff).not.toHaveBeenCalled();
+		});
+
+		it('closes the overlay on a second tap', () => {
+			render(<GitStatusWidget {...defaultProps} />);
+			press(widgetButton(), 'touch');
+			press(widgetButton(), 'touch');
+			expect(overlay()).not.toBeInTheDocument();
+			expect(mockOnViewDiff).not.toHaveBeenCalled();
+		});
+
+		it('closes the overlay on a tap outside', () => {
+			render(<GitStatusWidget {...defaultProps} />);
+			press(widgetButton(), 'touch');
+			press(document.body, 'touch');
+			expect(overlay()).not.toBeInTheDocument();
+		});
+
+		it('closes the overlay on Escape', () => {
+			render(<GitStatusWidget {...defaultProps} />);
+			press(widgetButton(), 'touch');
+			fireEvent.keyDown(overlay()!, { key: 'Escape' });
+			expect(overlay()).not.toBeInTheDocument();
+		});
+
+		it.each([
+			['View Full Diff', mockOnViewDiff],
+			['View Git Log', mockOnViewLog],
+		])('closes the overlay and runs the action on "%s"', (label, action) => {
+			render(<GitStatusWidget {...defaultProps} />);
+			press(widgetButton(), 'touch');
+			press(screen.getByText(label), 'touch');
+			expect(action).toHaveBeenCalledTimes(1);
+			expect(overlay()).not.toBeInTheDocument();
+			// Focus belongs to whatever the action opened.
+			expect(widgetButton()).not.toHaveFocus();
+		});
+
+		it('opens the diff on a mouse click', () => {
+			render(<GitStatusWidget {...defaultProps} />);
+			press(widgetButton(), 'mouse');
+			expect(mockOnViewDiff).toHaveBeenCalledTimes(1);
+		});
+
+		// A tablet with a trackpad: the overlay a tap pinned must not cover the diff.
+		it('drops a tapped-open overlay when a mouse click opens the diff', () => {
+			render(<GitStatusWidget {...defaultProps} />);
+			press(widgetButton(), 'touch');
+			fireEvent.pointerDown(widgetButton(), { pointerType: 'mouse' });
+			fireEvent.click(widgetButton(), { detail: 1 });
+			expect(mockOnViewDiff).toHaveBeenCalledTimes(1);
+			expect(overlay()).not.toBeInTheDocument();
+		});
+
+		it('opens the diff on keyboard activation, even after a touch', () => {
+			render(<GitStatusWidget {...defaultProps} />);
+			fireEvent.pointerDown(document.body, { pointerType: 'touch' });
+			fireEvent.click(widgetButton(), { detail: 0 });
+			expect(mockOnViewDiff).toHaveBeenCalledTimes(1);
+			expect(overlay()).not.toBeInTheDocument();
+		});
+
+		it('opens with its actions before the file details have loaded', () => {
+			mockGetFileCount.mockReturnValue(4);
+			mockGetFileDetails.mockReturnValue(undefined);
+			render(<GitStatusWidget {...defaultProps} />);
+			press(widgetButton(), 'touch');
+			expect(screen.getByText('Changed Files (4)')).toBeInTheDocument();
+			expect(screen.getByText('View Full Diff')).toBeInTheDocument();
+			expect(screen.getByText('View Git Log')).toBeInTheDocument();
 		});
 	});
 
@@ -327,7 +424,7 @@ describe('GitStatusWidget', () => {
 			render(<GitStatusWidget {...defaultProps} />);
 
 			const container = screen.getByRole('button').parentElement!;
-			fireEvent.mouseEnter(container);
+			fireEvent.pointerEnter(container, { pointerType: 'mouse' });
 			expect(screen.getByText('View Full Diff')).toBeInTheDocument();
 		});
 
@@ -337,10 +434,10 @@ describe('GitStatusWidget', () => {
 			render(<GitStatusWidget {...defaultProps} />);
 
 			const container = screen.getByRole('button').parentElement!;
-			fireEvent.mouseEnter(container);
+			fireEvent.pointerEnter(container, { pointerType: 'mouse' });
 			expect(screen.getByText('View Full Diff')).toBeInTheDocument();
 
-			fireEvent.mouseLeave(container);
+			fireEvent.pointerLeave(container, { pointerType: 'mouse' });
 			act(() => {
 				vi.advanceTimersByTime(200); // 150ms delay + buffer
 			});
@@ -355,14 +452,14 @@ describe('GitStatusWidget', () => {
 			render(<GitStatusWidget {...defaultProps} />);
 
 			const container = screen.getByRole('button').parentElement!;
-			fireEvent.mouseEnter(container);
+			fireEvent.pointerEnter(container, { pointerType: 'mouse' });
 			expect(screen.getByText('View Full Diff')).toBeInTheDocument();
 
-			fireEvent.mouseLeave(container);
+			fireEvent.pointerLeave(container, { pointerType: 'mouse' });
 			vi.advanceTimersByTime(50);
 
 			const tooltip = screen.getByText('View Full Diff').closest('div');
-			fireEvent.mouseEnter(tooltip!);
+			fireEvent.pointerEnter(tooltip!, { pointerType: 'mouse' });
 			vi.advanceTimersByTime(150);
 			expect(screen.getByText('View Full Diff')).toBeInTheDocument();
 
@@ -375,11 +472,11 @@ describe('GitStatusWidget', () => {
 			render(<GitStatusWidget {...defaultProps} />);
 
 			const container = screen.getByRole('button').parentElement!;
-			fireEvent.mouseEnter(container);
+			fireEvent.pointerEnter(container, { pointerType: 'mouse' });
 
 			const tooltip = screen.getByText('View Full Diff').closest('div');
-			fireEvent.mouseEnter(tooltip!);
-			fireEvent.mouseLeave(tooltip!);
+			fireEvent.pointerEnter(tooltip!, { pointerType: 'mouse' });
+			fireEvent.pointerLeave(tooltip!, { pointerType: 'mouse' });
 
 			act(() => {
 				vi.advanceTimersByTime(200); // 150ms delay + buffer
@@ -395,10 +492,10 @@ describe('GitStatusWidget', () => {
 			render(<GitStatusWidget {...defaultProps} />);
 
 			const container = screen.getByRole('button').parentElement!;
-			fireEvent.mouseEnter(container);
-			fireEvent.mouseLeave(container);
+			fireEvent.pointerEnter(container, { pointerType: 'mouse' });
+			fireEvent.pointerLeave(container, { pointerType: 'mouse' });
 			vi.advanceTimersByTime(50);
-			fireEvent.mouseEnter(container);
+			fireEvent.pointerEnter(container, { pointerType: 'mouse' });
 			vi.advanceTimersByTime(150);
 			expect(screen.getByText('View Full Diff')).toBeInTheDocument();
 
@@ -416,7 +513,7 @@ describe('GitStatusWidget', () => {
 			render(<GitStatusWidget {...defaultProps} />);
 
 			const container = screen.getByRole('button').parentElement!;
-			fireEvent.mouseEnter(container);
+			fireEvent.pointerEnter(container, { pointerType: 'mouse' });
 			expect(screen.getByText('src/components/Widget.tsx')).toBeInTheDocument();
 		});
 
@@ -433,7 +530,7 @@ describe('GitStatusWidget', () => {
 			render(<GitStatusWidget {...defaultProps} />);
 
 			const container = screen.getByRole('button').parentElement!;
-			fireEvent.mouseEnter(container);
+			fireEvent.pointerEnter(container, { pointerType: 'mouse' });
 			expect(screen.getByText('file1.ts')).toBeInTheDocument();
 			expect(screen.getByText('file2.ts')).toBeInTheDocument();
 		});
@@ -449,7 +546,7 @@ describe('GitStatusWidget', () => {
 			render(<GitStatusWidget {...defaultProps} />);
 
 			const container = screen.getByRole('button').parentElement!;
-			fireEvent.mouseEnter(container);
+			fireEvent.pointerEnter(container, { pointerType: 'mouse' });
 			expect(screen.getByText('+15')).toBeInTheDocument();
 			// Component uses unicode minus sign (−) not hyphen-minus (-)
 			expect(screen.getByText('−7')).toBeInTheDocument();
@@ -467,10 +564,9 @@ describe('GitStatusWidget', () => {
 			render(<GitStatusWidget {...defaultProps} />);
 
 			const container = screen.getByRole('button').parentElement!;
-			fireEvent.mouseEnter(container);
-			// Header format: "Changed Files ({totalChanges}) • +{additions} −{deletions}"
-			// totalChanges = additions + deletions + modified = 25 + 10 + 3 = 38
-			expect(screen.getByText(/Changed Files \(38\)/)).toBeInTheDocument();
+			fireEvent.pointerEnter(container, { pointerType: 'mouse' });
+			// The count is files, not a sum of lines and files.
+			expect(screen.getByText('Changed Files (3) • +25 −10')).toBeInTheDocument();
 		});
 
 		it('should not display addition count when 0 for a file', () => {
@@ -482,7 +578,7 @@ describe('GitStatusWidget', () => {
 			render(<GitStatusWidget {...defaultProps} />);
 
 			const container = screen.getByRole('button').parentElement!;
-			fireEvent.mouseEnter(container);
+			fireEvent.pointerEnter(container, { pointerType: 'mouse' });
 			expect(screen.queryByText('+0')).not.toBeInTheDocument();
 		});
 
@@ -495,7 +591,7 @@ describe('GitStatusWidget', () => {
 			render(<GitStatusWidget {...defaultProps} />);
 
 			const container = screen.getByRole('button').parentElement!;
-			fireEvent.mouseEnter(container);
+			fireEvent.pointerEnter(container, { pointerType: 'mouse' });
 			expect(screen.queryByText('-0')).not.toBeInTheDocument();
 		});
 	});
@@ -589,7 +685,7 @@ describe('GitStatusWidget', () => {
 			render(<GitStatusWidget {...defaultProps} />);
 
 			const container = screen.getByRole('button').parentElement!;
-			fireEvent.mouseEnter(container);
+			fireEvent.pointerEnter(container, { pointerType: 'mouse' });
 
 			const tooltip = screen.getByText('View Full Diff').closest('div');
 			expect(tooltip).toHaveStyle({
@@ -602,7 +698,7 @@ describe('GitStatusWidget', () => {
 			render(<GitStatusWidget {...defaultProps} />);
 
 			const container = screen.getByRole('button').parentElement!;
-			fireEvent.mouseEnter(container);
+			fireEvent.pointerEnter(container, { pointerType: 'mouse' });
 
 			const tooltip = screen.getByText('View Full Diff').closest('div');
 			expect(tooltip).toHaveStyle({
@@ -621,7 +717,7 @@ describe('GitStatusWidget', () => {
 			render(<GitStatusWidget {...defaultProps} />);
 
 			const container = screen.getByRole('button').parentElement!;
-			fireEvent.mouseEnter(container);
+			fireEvent.pointerEnter(container, { pointerType: 'mouse' });
 
 			// Check for the green (additions) and red (deletions) bars with Tailwind classes
 			const tooltip = screen.getByText('file.ts').closest('div')!.parentElement!;
@@ -640,7 +736,7 @@ describe('GitStatusWidget', () => {
 			render(<GitStatusWidget {...defaultProps} />);
 
 			const container = screen.getByRole('button').parentElement!;
-			fireEvent.mouseEnter(container);
+			fireEvent.pointerEnter(container, { pointerType: 'mouse' });
 			expect(screen.getByText('+10')).toBeInTheDocument();
 		});
 
@@ -655,7 +751,7 @@ describe('GitStatusWidget', () => {
 			render(<GitStatusWidget {...defaultProps} />);
 
 			const container = screen.getByRole('button').parentElement!;
-			fireEvent.mouseEnter(container);
+			fireEvent.pointerEnter(container, { pointerType: 'mouse' });
 			// Component uses unicode minus sign (−) not hyphen-minus (-)
 			expect(screen.getByText('−10')).toBeInTheDocument();
 		});
@@ -670,7 +766,7 @@ describe('GitStatusWidget', () => {
 			render(<GitStatusWidget {...defaultProps} />);
 
 			const container = screen.getByRole('button').parentElement!;
-			fireEvent.mouseEnter(container);
+			fireEvent.pointerEnter(container, { pointerType: 'mouse' });
 			expect(screen.queryByText('+0')).not.toBeInTheDocument();
 			expect(screen.queryByText('-0')).not.toBeInTheDocument();
 		});
@@ -692,7 +788,7 @@ describe('GitStatusWidget', () => {
 			render(<GitStatusWidget {...defaultProps} />);
 
 			const container = screen.getByRole('button').parentElement!;
-			fireEvent.mouseEnter(container);
+			fireEvent.pointerEnter(container, { pointerType: 'mouse' });
 			expect(screen.getByText('src/[components]/file (1).tsx')).toBeInTheDocument();
 		});
 
@@ -748,7 +844,7 @@ describe('GitStatusWidget', () => {
 			render(<GitStatusWidget {...defaultProps} />);
 
 			const container = screen.getByRole('button').parentElement!;
-			fireEvent.mouseEnter(container);
+			fireEvent.pointerEnter(container, { pointerType: 'mouse' });
 
 			// The text sits in a <bdi> inside the start-truncating span that carries the title.
 			const filePath = screen
@@ -772,7 +868,7 @@ describe('GitStatusWidget', () => {
 			);
 			const { container } = render(<GitStatusWidget {...defaultProps} />);
 
-			fireEvent.mouseEnter(screen.getByRole('button').parentElement!);
+			fireEvent.pointerEnter(screen.getByRole('button').parentElement!, { pointerType: 'mouse' });
 
 			const tooltip = screen.getByTestId('git-status-tooltip');
 			expect(container.contains(tooltip)).toBe(false);
@@ -790,10 +886,10 @@ describe('GitStatusWidget', () => {
 				render(<GitStatusWidget {...defaultProps} />);
 				const anchor = screen.getByRole('button').parentElement!;
 
-				fireEvent.mouseEnter(anchor);
+				fireEvent.pointerEnter(anchor, { pointerType: 'mouse' });
 				expect(screen.getByTestId('git-status-tooltip')).toBeInTheDocument();
 
-				fireEvent.mouseLeave(anchor);
+				fireEvent.pointerLeave(anchor, { pointerType: 'mouse' });
 				act(() => {
 					vi.advanceTimersByTime(200);
 				});
@@ -815,12 +911,12 @@ describe('GitStatusWidget', () => {
 				render(<GitStatusWidget {...defaultProps} />);
 				const anchor = screen.getByRole('button').parentElement!;
 
-				fireEvent.mouseEnter(anchor);
+				fireEvent.pointerEnter(anchor, { pointerType: 'mouse' });
 				const tooltip = screen.getByTestId('git-status-tooltip');
 
 				// Pointer travels from widget to panel: the close timer must be cancelled.
-				fireEvent.mouseLeave(anchor);
-				fireEvent.mouseEnter(tooltip);
+				fireEvent.pointerLeave(anchor, { pointerType: 'mouse' });
+				fireEvent.pointerEnter(tooltip, { pointerType: 'mouse' });
 				act(() => {
 					vi.advanceTimersByTime(200);
 				});
