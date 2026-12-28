@@ -11,6 +11,13 @@ import {
 	type PianolaBriefingReport,
 } from '../../shared/pianola/pianola-briefing';
 import type { PianolaSupervisorSnapshot } from '../../main/ipc/handlers/pianola';
+import { MEMORY_CLI_PROVIDER_IDS } from '../../shared/pianola/memory';
+import {
+	hasInvalidLocalEndpoint,
+	isMemoryCliProvider,
+	type PianolaReaderSetting,
+	type PianolaReaderState,
+} from '../../shared/pianola/reader-setting';
 import { everythingSelection } from '../../shared/pianola/pianola-everything';
 import {
 	STARTER_INSTRUCTIONS,
@@ -155,4 +162,76 @@ export async function pianolaWatchAll(
 		options.onlyWatch ? 'Pianola watches all of Maestro.' : 'Pianola keeps all of Maestro moving.',
 		{ scopeId: migration.scopeId }
 	);
+}
+
+/** Show which model currently reads finished turns for Pianola. */
+export async function pianolaReader(options: CliJsonOption): Promise<void> {
+	ensurePianolaEnabled(options.json);
+	const reader = await invoke<PianolaReaderState>(options, 'pianola:get-reader');
+	const lines = [
+		`Reader: ${reader.name ?? 'none'}`,
+		`Mode: ${reader.setting.mode}`,
+		...(reader.setting.mode === 'custom'
+			? [
+					`Provider: ${reader.setting.provider}`,
+					...(reader.setting.model ? [`Model: ${reader.setting.model}`] : []),
+				]
+			: []),
+		...(reader.setting.mode === 'local'
+			? [
+					`Model: ${reader.setting.model}`,
+					...(reader.setting.endpoint ? [`Endpoint: ${reader.setting.endpoint}`] : []),
+				]
+			: []),
+		...(reader.problem ? [`Problem: ${reader.problem}`] : []),
+	];
+	report(options, lines.join('\n'), { reader });
+}
+
+interface SetReaderOptions extends CliJsonOption {
+	provider?: string;
+	model?: string;
+	endpoint?: string;
+}
+
+/** Choose which model reads finished turns for Pianola. The owner approves it in the app. */
+export async function pianolaSetReader(mode: string, options: SetReaderOptions): Promise<void> {
+	ensurePianolaEnabled(options.json);
+	let setting: PianolaReaderSetting;
+	if (mode === 'strong' || mode === 'small') {
+		setting = { mode };
+	} else if (mode === 'custom') {
+		if (!options.provider || !isMemoryCliProvider(options.provider)) {
+			return fail(
+				`Pass --provider with one of: ${MEMORY_CLI_PROVIDER_IDS.join(', ')}`,
+				options.json
+			);
+		}
+		setting = {
+			mode: 'custom',
+			provider: options.provider,
+			model: options.model?.trim() ?? '',
+		};
+	} else if (mode === 'local') {
+		if (!options.model?.trim()) {
+			return fail('Pass --model with the local model name', options.json);
+		}
+		if (hasInvalidLocalEndpoint(options.endpoint)) {
+			return fail(
+				'Pass a loopback http:// or https:// URL for --endpoint (127.0.0.1, localhost, or [::1])',
+				options.json
+			);
+		}
+		setting = {
+			mode: 'local',
+			model: options.model.trim(),
+			...(options.endpoint?.trim() ? { endpoint: options.endpoint.trim() } : {}),
+		};
+	} else {
+		return fail('Say strong, small, custom, or local', options.json);
+	}
+	const snap = await invoke<PianolaSupervisorSnapshot>(options, 'pianola:set-reader', setting);
+	report(options, `Pianola turn reader set to ${snap.reader.name ?? mode}.`, {
+		reader: snap.reader,
+	});
 }

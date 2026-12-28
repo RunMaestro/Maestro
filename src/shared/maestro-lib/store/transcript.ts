@@ -69,6 +69,8 @@ export interface LogEntryRecord extends UnknownFields {
 	sentFrom?: string;
 	/** The words a person typed (`typedFields()`), on a message of theirs. */
 	typed?: true | string;
+	/** Decision id when Pianola sent this user entry automatically. */
+	byPianola?: string;
 	readOnly?: boolean;
 	/** A user message steered into the turn already running (`SteeredMessageHeader`). */
 	steered?: boolean;

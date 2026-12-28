@@ -22,6 +22,7 @@ import type {
 	SessionLifecycleEvent,
 	ResilienceEvent,
 	WizardRun,
+	PianolaEvent,
 	StatsTimeRange,
 	StatsTable,
 	StatsFilters,
@@ -261,6 +262,14 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 	});
 
 	registerStatsWrite({
+		channel: 'stats:record-pianola',
+		op: 'recordPianola',
+		table: 'pianola',
+		disabledLabel: 'Pianola event',
+		run: (db, event: PianolaEvent) => db.recordPianolaEvent(event),
+	});
+
+	registerStatsWrite({
 		channel: 'stats:record-shortcut-usage',
 		op: 'recordShortcutUsage',
 		table: 'shortcut_usage',
@@ -356,6 +365,9 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 	);
 	registerStatsRead('stats:get-wizard-runs', 'getWizardRuns', (range: StatsTimeRange) =>
 		getStatsDB().getWizardRuns(range)
+	);
+	registerStatsRead('stats:get-pianola', 'getPianola', (range: StatsTimeRange) =>
+		getStatsDB().getPianolaEvents(range)
 	);
 	registerStatsRead('stats:get-session-lifecycle', 'getSessionLifecycle', (range: StatsTimeRange) =>
 		getStatsDB().getSessionLifecycleEvents(range)

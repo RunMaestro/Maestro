@@ -184,6 +184,11 @@ export interface AgentRecord extends UnknownFields {
 	liftedFromAgentId?: string;
 	/** Federation: home again, with a host copy still to remove. Read it through `readHostCopyLeft()`. */
 	hostCopyLeft?: import('../agents/lift-return-record').HostCopyLeft;
+	/**
+	 * Reported live by a headless host when it drives this agent with Pianola itself, never stored.
+	 * Connected desktops leave its turns alone so both never answer the same turn.
+	 */
+	hostPianolaDrives?: boolean;
 }
 
 /** One Left Bar group, mirroring `Group` in `src/shared/types.ts`. */

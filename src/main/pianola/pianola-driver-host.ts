@@ -1,5 +1,6 @@
 /** The driver wired to this desktop: its stores, its model and its way to send. */
 
+import { BrowserWindow } from 'electron';
 import { isEncoreFeatureEnabled } from '../../shared/encoreFeatureDefaults';
 import { stripMarkdown } from '../../shared/markdown';
 import {
@@ -17,8 +18,12 @@ import {
 } from '../../shared/pianola/turn/instructions';
 import { pianolaScopeSnapshotFromDesktop } from '../../shared/pianola/pianola-scope-cycle';
 import { withStoredTranscriptSync } from '../storage/parked-transcript-store';
+import { getStatsDB } from '../stats';
+import { isStatsCollectionEnabled } from '../stats/utils';
+import type { PianolaOutcome } from '../../shared/stats-types';
 import { getSessionsStore, getSettingsStore } from '../stores';
 import { logger } from '../utils/logger';
+import { createSafeSend } from '../utils/safe-send';
 import type { MessageHandlerCallbacks } from '../web-server/handlers/messageHandlers/types';
 import { awaitsDriver, PianolaDriver, type ChatRow, type DriverContext } from './pianola-driver';
 import { stoppedCommand } from './pianola-driven-turn';
@@ -164,6 +169,30 @@ function context(decisionId: string, orphan = false): DriverContext | null {
 
 const PAUSED = 'Pianola was paused before it answered';
 
+/** Record one settled driven turn in SQLite usage stats and notify open dashboards. */
+function recordPianolaStat(record: PianolaDecisionRecord, outcome: PianolaOutcome): void {
+	try {
+		if (!isStatsCollectionEnabled(getSettingsStore())) return;
+		const db = getStatsDB();
+		if (!db.isReady()) return;
+		const agent = storedAgents().find((session) => session.id === record.agentId);
+		db.recordPianolaEvent({
+			id: record.id,
+			sessionId: record.agentId,
+			agentType: agent?.toolType ?? 'unknown',
+			outcome,
+			decidedAt: Date.now(),
+		});
+		if (typeof BrowserWindow?.getAllWindows === 'function') {
+			createSafeSend(() => BrowserWindow.getAllWindows())('stats:updated', 'pianola');
+		}
+	} catch (error) {
+		logger.debug('Pianola stat not recorded', '[PianolaDriver]', {
+			reason: error instanceof Error ? error.message : String(error),
+		});
+	}
+}
+
 async function send(
 	decisionId: string,
 	message: string,
@@ -177,7 +206,13 @@ async function send(
 				{ decisionId, answer: message },
 				{ kind: 'driver', drive }
 			);
-	if (outcome.status !== 'rejected') return null;
+	if (outcome.status !== 'rejected') {
+		if (outcome.status === 'accepted') {
+			const sentRecord = store.readDecisions().find((entry) => entry.id === decisionId);
+			if (sentRecord) recordPianolaStat(sentRecord, 'sent');
+		}
+		return null;
+	}
 	const record = store.readDecisions().find((entry) => entry.id === decisionId);
 	const list = store
 		.readSupervisorTargets()
@@ -215,6 +250,7 @@ async function send(
 			new Date().toISOString()
 		)
 	);
+	recordPianolaStat(record, 'superseded');
 	return null;
 }
 
@@ -320,9 +356,15 @@ function theDriver(native: Callbacks): PianolaDriver {
 		context,
 		decisions: store.readDecisions,
 		send,
-		settle: (record) => store.appendDecisionAsync(record),
+		settle: async (record) => {
+			await store.appendDecisionAsync(record);
+			if (record.drive?.outcome === 'done') recordPianolaStat(record, 'done');
+			else if (record.drive?.outcome === 'person')
+				recordPianolaStat(record, record.drive.stop ? 'held' : 'person');
+		},
 		notify,
 		readerDown,
+		onUnread: (record) => recordPianolaStat(record, 'unavailable'),
 		read: readerDeps ? createTurnReader(readerDeps) : async () => null,
 	});
 	return driver;

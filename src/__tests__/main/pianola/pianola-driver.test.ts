@@ -338,6 +338,31 @@ describe('keeping an agent going', () => {
 		}
 	});
 
+	it('calls onUnread for every waiting turn during a single reader outage while notifying readerDown once', async () => {
+		vi.useFakeTimers();
+		try {
+			const r1 = finished('d1');
+			const r2 = { ...finished('d2'), tabId: 't2' };
+			const { actions } = setUp({ reply: 'Still open.', reading: null });
+			const first = actions.context()!;
+			const onUnread = vi.fn();
+			const driver = new PianolaDriver({
+				...actions,
+				onUnread,
+				context: (id) => ({ ...first, record: id === 'd1' ? r1 : r2 }),
+				decisions: () => [r1, r2],
+			});
+			driver.take('d1');
+			driver.take('d2');
+			await vi.advanceTimersByTimeAsync(10);
+			expect(onUnread).toHaveBeenCalledTimes(2);
+			expect(onUnread.mock.calls.map(([rec]) => rec.id)).toEqual(['d1', 'd2']);
+			expect(actions.readerDown).toHaveBeenCalledTimes(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('answers a turn nobody holds after a restart, once, and gives it to the person when it cannot', async () => {
 		const open = setUp({ reply: 'The first part is in.' });
 		await open.driver.resume();

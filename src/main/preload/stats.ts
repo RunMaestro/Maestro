@@ -22,6 +22,7 @@ import type {
 	StatsTable,
 	ResilienceEvent,
 	WizardRun,
+	PianolaEvent,
 	UsageExportFormat,
 	UsageExportResult,
 } from '../../shared/stats-types';
@@ -120,6 +121,8 @@ export function createStatsApi() {
 		getResilience: invoke<[range: StatsTimeRange], ResilienceEvent[]>('get-resilience'),
 		recordWizardRun: invoke<[run: WizardRun], string | null>('record-wizard-run'),
 		getWizardRuns: invoke<[range: StatsTimeRange], WizardRun[]>('get-wizard-runs'),
+		recordPianola: invoke<[event: PianolaEvent], string | null>('record-pianola'),
+		getPianola: invoke<[range: StatsTimeRange], PianolaEvent[]>('get-pianola'),
 		recordSessionCreated: invoke<[event: SessionCreatedEvent], string | null>(
 			'record-session-created'
 		),

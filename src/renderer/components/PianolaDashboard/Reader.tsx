@@ -1,9 +1,11 @@
 /** Which model reads finished turns, what that cost today, and what Pianola learned from it. */
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
 import { formatCost } from '../../../shared/formatters';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
+import { MEMORY_CLI_PROVIDER_IDS, type MemoryCliProvider } from '../../../shared/pianola/memory';
+import { DEFAULT_LOCAL_ENDPOINT } from '../../../shared/pianola/reader-setting';
 import { useSessionStore } from '../../stores/sessionStore';
 import { Notice, PnlButton, Section } from './controls';
 import type { PianolaSupervisorState } from './usePianolaSupervisor';
@@ -47,13 +49,34 @@ export function Reader({
 }) {
 	const pianola = useSessionStore((state) => state.sessions.find((session) => session.isPianola));
 	const { setting } = reader;
-	const [mode, setMode] = useState(setting.mode);
-	const [model, setModel] = useState(setting.mode === 'local' ? setting.model : '');
+	const savedMode = setting.mode;
+	const savedProvider = setting.mode === 'custom' ? setting.provider : MEMORY_CLI_PROVIDER_IDS[0];
+	const savedModel = setting.mode === 'custom' || setting.mode === 'local' ? setting.model : '';
+	const savedEndpoint = setting.mode === 'local' ? (setting.endpoint ?? '') : '';
+
+	const [mode, setMode] = useState(savedMode);
+	const [customProvider, setCustomProvider] = useState<MemoryCliProvider>(savedProvider);
+	const [customModel, setCustomModel] = useState(setting.mode === 'custom' ? setting.model : '');
+	const [localModel, setLocalModel] = useState(setting.mode === 'local' ? setting.model : '');
+	const [localEndpoint, setLocalEndpoint] = useState(savedEndpoint);
+	// Depend on primitive saved values rather than the polled `setting` object reference
+	// so 4-second supervisor polls never wipe unsaved edits in progress.
+	useEffect(() => {
+		setMode(savedMode);
+		if (savedMode === 'custom') {
+			setCustomProvider(savedProvider);
+			setCustomModel(savedModel);
+		} else if (savedMode === 'local') {
+			setLocalModel(savedModel);
+			setLocalEndpoint(savedEndpoint);
+		}
+	}, [savedMode, savedProvider, savedModel, savedEndpoint]);
+
 	const { turns, read, cost } = readingToday(decisions, Date.now());
 	const vendor = pianola ? getAgentDisplayName(pianola.toolType) : "Pianola's agent";
 	const choose = (next: typeof mode): void => {
 		setMode(next);
-		if (next !== 'local') void setReader({ mode: next });
+		if (next === 'strong' || next === 'small') void setReader({ mode: next });
 	};
 	return (
 		<Section title="Who reads the end of a turn">
@@ -75,32 +98,86 @@ export function Reader({
 			>
 				<option value="strong">The strongest one, from {vendor}</option>
 				<option value="small">Small, fast and cheaper, from {vendor}</option>
-				<option value="local">A model on this device</option>
+				<option value="custom">Another CLI provider and model</option>
+				<option value="local">A model on this device (Ollama or OpenAI-compatible)</option>
 			</select>
 			{mode !== 'strong' && (
 				<p className="pnl-soft mt-2">
 					{mode === 'small'
 						? 'Not meant for work you leave alone. In our tests the small model believed an agent that made up what a command does, and called half-finished work done. Use it while you are around.'
-						: 'Not meant for work you leave alone. We did not test this one, and in our tests a small model believed an agent that made up what a command does, and called half-finished work done.'}
+						: mode === 'custom'
+							? 'Uses any installed CLI provider and model id. Leave the model blank to use that provider default.'
+							: 'Not meant for work you leave alone. Runs against a loopback Ollama or OpenAI-compatible server on this device (127.0.0.1, localhost, or [::1]).'}
 				</p>
+			)}
+			{mode === 'custom' && (
+				<form
+					className="pnl-reply mt-2 flex-wrap sm:flex-nowrap"
+					onSubmit={(event) => {
+						event.preventDefault();
+						void setReader({
+							mode: 'custom',
+							provider: customProvider,
+							model: customModel.trim(),
+						});
+					}}
+				>
+					<select
+						className="pnl-field pnl-pick"
+						value={customProvider}
+						disabled={!canConfigure}
+						aria-label="CLI provider for turn reader"
+						onChange={(event) => setCustomProvider(event.target.value as MemoryCliProvider)}
+					>
+						{MEMORY_CLI_PROVIDER_IDS.map((providerId) => (
+							<option key={providerId} value={providerId}>
+								{getAgentDisplayName(providerId)}
+							</option>
+						))}
+					</select>
+					<input
+						className="pnl-field"
+						value={customModel}
+						disabled={!canConfigure}
+						aria-label="Model id for CLI provider"
+						placeholder="Model id (optional, default when blank)"
+						onChange={(event) => setCustomModel(event.target.value)}
+					/>
+					<PnlButton type="submit" kind="primary" disabled={!canConfigure}>
+						Use it
+					</PnlButton>
+				</form>
 			)}
 			{mode === 'local' && (
 				<form
-					className="pnl-reply mt-2"
+					className="pnl-reply mt-2 flex-wrap sm:flex-nowrap"
 					onSubmit={(event) => {
 						event.preventDefault();
-						void setReader({ mode: 'local', model });
+						const endpoint = localEndpoint.trim();
+						void setReader({
+							mode: 'local',
+							model: localModel.trim(),
+							...(endpoint ? { endpoint } : {}),
+						});
 					}}
 				>
 					<input
 						className="pnl-field"
-						value={model}
+						value={localModel}
 						disabled={!canConfigure}
-						aria-label="Model name in Ollama"
-						placeholder="Model name, as Ollama lists it"
-						onChange={(event) => setModel(event.target.value)}
+						aria-label="Local model name"
+						placeholder="Model name, as Ollama or your server lists it"
+						onChange={(event) => setLocalModel(event.target.value)}
 					/>
-					<PnlButton type="submit" kind="primary" disabled={!model.trim() || !canConfigure}>
+					<input
+						className="pnl-field"
+						value={localEndpoint}
+						disabled={!canConfigure}
+						aria-label="Local endpoint URL"
+						placeholder={`${DEFAULT_LOCAL_ENDPOINT} (Ollama) or http://127.0.0.1:1234/v1`}
+						onChange={(event) => setLocalEndpoint(event.target.value)}
+					/>
+					<PnlButton type="submit" kind="primary" disabled={!localModel.trim() || !canConfigure}>
 						Use it
 					</PnlButton>
 				</form>

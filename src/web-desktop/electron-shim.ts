@@ -182,6 +182,7 @@ const BACKGROUND_CHANNELS = new Set([
 	'claude:usage:refresh-all',
 	'codex:usage:refresh-all',
 	'stats:record-image-annotation',
+	'stats:record-pianola',
 	'stats:record-query',
 	'stats:record-resilience',
 	'stats:record-session-closed',

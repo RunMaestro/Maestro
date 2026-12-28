@@ -256,6 +256,8 @@ interface TurnItem extends QueueItem {
 	 * (a resend of a message the host wrote down before its turn died), no second one is written.
 	 */
 	entryId?: string;
+	/** Decision id when Pianola sent this turn automatically (`LogEntryRecord.byPianola`). */
+	byPianola?: string;
 	/** Its turn began and failed on a provider error, and an automatic retry put it back to run again. */
 	resend?: true;
 }
@@ -333,7 +335,7 @@ function parseSavedItem(raw: Record<string, unknown>): TurnItem | undefined {
 	const images = Array.isArray(raw.images)
 		? raw.images.filter((image): image is string => typeof image === 'string')
 		: [];
-	const string = (key: 'originHost' | 'agentContext' | 'agentNotes' | 'entryId') =>
+	const string = (key: 'originHost' | 'agentContext' | 'agentNotes' | 'entryId' | 'byPianola') =>
 		typeof raw[key] === 'string' && raw[key] ? { [key]: raw[key] as string } : {};
 	const overrides = normalizeTurnOverrides(raw.overrides);
 	return {
@@ -354,6 +356,7 @@ function parseSavedItem(raw: Record<string, unknown>): TurnItem | undefined {
 		...string('agentContext'),
 		...string('agentNotes'),
 		...string('entryId'),
+		...string('byPianola'),
 		...(raw.resend === true ? { resend: true } : {}),
 	};
 }
@@ -869,6 +872,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 				...buildUserTranscriptEntry(turn.entry, startedAt, ctx),
 				queuedItemId: item.id,
 				...(item.originHost ? { sentFrom: item.originHost } : {}),
+				...(item.byPianola ? { byPianola: item.byPianola } : {}),
 			};
 			// Asked again now: an edit or a merge while it waited makes it another message.
 			const entryId = item.entryId
@@ -1437,6 +1441,15 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 		if (entryId && (runsNow || (userEntryAnswered(tabLogs, sentEntry) && !orphanedCard))) {
 			return ok({ status: 'answered' });
 		}
+		if (input.expectedLastMessageId !== undefined) {
+			const queueNow = queues.get(agentId);
+			const tabBusyNow =
+				queueNow?.isTabBusy(tabId) === true ||
+				(queueNow?.items().some((entry) => entry.tabId === tabId) ?? false);
+			if (tabBusyNow || tabLogs[tabLogs.length - 1]?.id !== input.expectedLastMessageId) {
+				return fail(method, 'rejected', 'The chat moved on.');
+			}
+		}
 
 		const item: TurnItem = {
 			id: ctx.newId(),
@@ -1455,6 +1468,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 		if (overrides) item.overrides = overrides;
 		if (agentContext.value) item.agentContext = agentContext.value;
 		if (agentNotes.value) item.agentNotes = agentNotes.value;
+		if (typeof input.byPianola === 'string' && input.byPianola) item.byPianola = input.byPianola;
 		// Whether it stands for an entry the tab holds is decided against the entry the turn writes (a
 		// command's expanded prompt, an edit while it waited).
 		if (entryId) item.entryId = entryId;
