@@ -4,6 +4,7 @@ import { useMainKeyboardHandler } from '../../../renderer/hooks/keyboard/useMain
 import { useKeyboardShortcutHelpers } from '../../../renderer/hooks/keyboard/useKeyboardShortcutHelpers';
 import { DEFAULT_SHORTCUTS, TAB_SHORTCUTS } from '../../../renderer/constants/shortcuts';
 import type { Shortcut } from '../../../renderer/types';
+import { useCenterFlashStore } from '../../../renderer/stores/centerFlashStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { buildTipOrder } from '../../../shared/didYouKnow';
 import { FONT_ZOOM_MAX, FONT_ZOOM_MIN } from '../../../shared/typography';
@@ -254,6 +255,31 @@ describe('useMainKeyboardHandler', () => {
 		}) as never;
 		dispatchKey({ key: 'F8', cancelable: true });
 		expect(focusView).toHaveBeenCalledExactlyOnceWith(view);
+	});
+
+	it('goToSubagents answers with a flash when the tab has none, and is not taken while its plugin is off', () => {
+		const { encoreFeatures } = useSettingsStore.getState();
+		const focusView = vi.fn();
+		const { result } = renderHook(() => useMainKeyboardHandler());
+		result.current.keyboardHandlerRef.current = createMockContext({
+			isShortcut: (_e: KeyboardEvent, shortcutId: string) => shortcutId === 'goToSubagents',
+			rightPanelRef: { current: { focusView } },
+		}) as never;
+		const press = () => dispatchKey({ key: 'F8', cancelable: true });
+		try {
+			useCenterFlashStore.setState({ active: null });
+			useSettingsStore.setState({ encoreFeatures: { ...encoreFeatures, subagents: false } });
+			press();
+			expect(useCenterFlashStore.getState().active).toBeNull();
+
+			useSettingsStore.setState({ encoreFeatures: { ...encoreFeatures, subagents: true } });
+			press();
+			expect(useCenterFlashStore.getState().active?.message).toBe('This tab has no subagents');
+			expect(focusView).not.toHaveBeenCalled();
+		} finally {
+			useSettingsStore.setState({ encoreFeatures });
+			useCenterFlashStore.setState({ active: null });
+		}
 	});
 
 	describe('hook initialization', () => {

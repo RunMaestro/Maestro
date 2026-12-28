@@ -226,6 +226,7 @@
 		"steer_queue_item",
 		"stop_auto_run",
 		"stop_group_chat",
+		"subagents_command",
 		"subscribe",
 		"summarize_context",
 		"support_package_create",

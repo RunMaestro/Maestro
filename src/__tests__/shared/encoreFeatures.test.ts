@@ -30,6 +30,10 @@ describe('ENCORE_FEATURE_DEFAULTS', () => {
 		expect(ENCORE_FEATURE_DEFAULTS.dataview).toBe(false);
 	});
 
+	it('ships Subagents off', () => {
+		expect(ENCORE_FEATURE_DEFAULTS.subagents).toBe(false);
+	});
+
 	it('has no Federation flag: Federation is built in and opportunistic', () => {
 		expect(ENCORE_FEATURE_DEFAULTS).not.toHaveProperty('federation');
 	});

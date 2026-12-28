@@ -196,6 +196,8 @@ describe('agentSessions IPC handlers', () => {
 				'agentSessions:search',
 				'agentSessions:getPath',
 				'agentSessions:deleteMessagePair',
+				'agentSessions:listSubagents',
+				'agentSessions:readSubagent',
 				'agentSessions:hasStorage',
 				'agentSessions:getAvailableStorages',
 			];

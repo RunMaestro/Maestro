@@ -8,6 +8,7 @@ import * as os from 'os';
 import * as path from 'path';
 import {
 	readDirRemote,
+	readMetaFilesRemote,
 	readFileRemote,
 	readFileFirstLineRemote,
 	readFileInRootRemote,
@@ -2203,6 +2204,47 @@ finally:
 			const result = await statRemote(p, baseConfig, deps);
 			expect(result.success).toBe(false);
 			expect(result.error).toContain(expectedErr);
+		});
+	});
+
+	describe('readMetaFilesRemote', () => {
+		const options = {
+			metaSuffix: '.meta.json',
+			dataSuffix: '.jsonl',
+			edgePattern: '"timestamp":"[0-9TZ:.-]+"',
+			tailPattern: '"stop_reason":"[a-z_]+"',
+		};
+
+		it('splits one answer into its files, in one SSH call', async () => {
+			const deps = depsOk('\x1eagent-a\x1f{"id":1}\n\x1ft1\nt2\nend\n\x1eagent-b\x1f{}\x1f');
+			expect(await readMetaFilesRemote('~/s/subagents', baseConfig, options, deps)).toEqual({
+				success: true,
+				data: [
+					{ stem: 'agent-a', meta: '{"id":1}\n', matches: ['t1', 't2', 'end'] },
+					{ stem: 'agent-b', meta: '{}', matches: [] },
+				],
+			});
+			expect(deps.execSsh).toHaveBeenCalledTimes(1);
+			// A quoted `~` would name a folder called `~`.
+			expect(lastRemoteCmd(deps)).not.toContain("'~");
+		});
+
+		it('answers an empty list for a folder that does not exist', async () => {
+			const result = await readMetaFilesRemote('/s', baseConfig, options, depsOk(''));
+			expect(result).toEqual({ success: true, data: [] });
+		});
+
+		it.each([
+			[1, 'cd: Permission denied'],
+			[255, 'Connection refused'],
+		])('fails on exit %i, never with an empty list', async (exitCode, stderr) => {
+			const result = await readMetaFilesRemote(
+				'/s',
+				baseConfig,
+				options,
+				depsFail(stderr, exitCode)
+			);
+			expect(result).toEqual({ success: false, error: viaSsh(exitCode, stderr) });
 		});
 	});
 

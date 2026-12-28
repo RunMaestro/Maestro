@@ -1,0 +1,234 @@
+/**
+ * The tree behind the Right Bar tab, the badges and `maestro-cli subagents`. The rows
+ * and records below have the shapes captured from claude 2.1.358.
+ */
+
+import { describe, expect, it } from 'vitest';
+import {
+	buildSubagentTree,
+	hasOpenBackgroundSubagent,
+	subagentContent,
+	type SubagentLogRow,
+} from '../../../shared/subagents/subagentTree';
+import type { SubagentDetail, SubagentRecord } from '../../../shared/subagents/types';
+
+type ToolState = NonNullable<NonNullable<SubagentLogRow['metadata']>['toolState']>;
+
+const tool = (
+	id: string,
+	text: string,
+	toolState: ToolState,
+	parentToolUseId?: string
+): SubagentLogRow => ({
+	id: `tool-${id}`,
+	source: 'tool',
+	text,
+	timestamp: 1_000,
+	metadata: { toolState, parentToolUseId },
+});
+const spawn = (id: string, toolState: ToolState = { status: 'running' }, parent?: string) =>
+	tool(
+		id,
+		'Agent',
+		{
+			input: { description: `job ${id}`, prompt: `do ${id}`, subagent_type: 'Explore' },
+			...toolState,
+		},
+		parent
+	);
+const said = (over: Partial<SubagentLogRow> = {}): SubagentLogRow => ({
+	id: 'row',
+	source: 'stdout',
+	text: 'hello',
+	timestamp: 2_000,
+	...over,
+});
+const record = (toolCallId: string, over: Partial<SubagentRecord> = {}): SubagentRecord => ({
+	toolCallId,
+	agentId: `agent-of-${toolCallId}`,
+	background: false,
+	ended: null,
+	startedAt: 1_100,
+	lastActivityAt: 5_000,
+	...over,
+});
+const RECEIPT = 'Async agent launched successfully.\nagentId: agent-of-bg (internal)';
+const background = (status = 'completed') =>
+	spawn('bg', {
+		status,
+		output: RECEIPT,
+		input: { description: 'bg job', run_in_background: true },
+	});
+const statusOf = (
+	rows: SubagentLogRow[],
+	options: Parameters<typeof buildSubagentTree>[1] = { turnActive: true }
+) => buildSubagentTree(rows, options).nodes.map((node) => node.status);
+
+describe('buildSubagentTree', () => {
+	it('lists nothing for a conversation with no subagents', () => {
+		const rows = [said(), tool('t1', 'Read', { status: 'completed' })];
+		expect(buildSubagentTree(rows, { turnActive: true }).nodes).toEqual([]);
+	});
+
+	it('gathers a subagent with its own calls, and counts the ones that run', () => {
+		const tree = buildSubagentTree(
+			[
+				spawn('a'),
+				tool(
+					'r1',
+					'Read',
+					{ status: 'completed', input: { file_path: 'a.txt' }, output: 'x' },
+					'a'
+				),
+				tool('r2', 'Bash', { status: 'running' }, 'a'),
+				spawn('b', { status: 'completed', output: 'found it' }),
+			],
+			{ turnActive: true }
+		);
+		expect(tree.runningCount).toBe(1);
+		expect(tree.nodes.map((node) => [node.id, node.name, node.agentType, node.status])).toEqual([
+			['a', 'job a', 'Explore', 'running'],
+			['b', 'job b', 'Explore', 'completed'],
+		]);
+		expect(tree.nodes[0].steps).toMatchObject([
+			{ id: 'r1', name: 'Read', status: 'completed' },
+			{ id: 'r2', name: 'Bash', status: 'running' },
+		]);
+		expect(tree.nodes[1]).toMatchObject({ prompt: 'do b', answer: 'found it' });
+	});
+
+	it('takes any call that owns other calls as a subagent, whatever the provider named it', () => {
+		const rows = [
+			tool('p', 'spawn_helper', { status: 'running' }),
+			tool('c', 'read', { status: 'completed' }, 'p'),
+		];
+		expect(buildSubagentTree(rows, { turnActive: true }).nodes).toMatchObject([
+			{ id: 'p', name: 'spawn_helper' },
+		]);
+	});
+
+	it('nests by log lineage and by what only the disk knows, parents first', () => {
+		const tree = buildSubagentTree(
+			[spawn('a'), spawn('b', { status: 'running' }, 'a'), spawn('z', { status: 'completed' })],
+			{
+				turnActive: true,
+				records: [
+					record('a'),
+					record('b'),
+					record('deep', { parentAgentId: 'agent-of-b', description: 'disk only' }),
+				],
+			}
+		);
+		expect(tree.nodes.map((node) => [node.id, node.depth, node.name])).toEqual([
+			['a', 0, 'job a'],
+			['b', 1, 'job b'],
+			['deep', 2, 'disk only'],
+			['z', 0, 'job z'],
+		]);
+		expect(tree.roots.map((node) => node.id)).toEqual(['a', 'z']);
+	});
+
+	it('drops the subagents of a provider session that was lost', () => {
+		const rows = [
+			spawn('old', { status: 'completed' }),
+			said({ recoveryAction: {} }),
+			spawn('new'),
+		];
+		expect(buildSubagentTree(rows, { turnActive: true }).nodes.map((node) => node.id)).toEqual([
+			'new',
+		]);
+	});
+
+	describe('status', () => {
+		it('says an unfinished subagent stopped once its turn is over', () => {
+			expect(statusOf([spawn('a')])).toEqual(['running']);
+			expect(statusOf([spawn('a')], { turnActive: false })).toEqual(['stopped']);
+			// A later turn runs, but the process that ran this one is gone.
+			expect(statusOf([spawn('a'), said({ turnEnded: true })])).toEqual(['stopped']);
+			expect(statusOf([spawn('a', { status: 'running', interrupted: true })])).toEqual(['stopped']);
+		});
+
+		it('reports failure and the outcomes Grok names', () => {
+			expect(statusOf([spawn('a', { status: 'error' })])).toEqual(['failed']);
+			expect(statusOf([spawn('a', { status: 'completed', outcome: 'cancelled' })])).toEqual([
+				'stopped',
+			]);
+			expect(statusOf([spawn('a', { status: 'completed', outcome: 'unknown' })])).toEqual([
+				'unknown',
+			]);
+		});
+
+		it('never takes the launch receipt of a background subagent for its end or its answer', () => {
+			const tree = buildSubagentTree([background()], { turnActive: true });
+			expect(tree.nodes[0]).toMatchObject({ status: 'running', background: true });
+			expect(tree.nodes[0].answer).toBeUndefined();
+			expect(hasOpenBackgroundSubagent(tree)).toBe(true);
+		});
+
+		it('settles a background subagent from the disk, also after its turn ended', () => {
+			const ended = record('bg', { background: true, ended: 'completed' });
+			for (const turnActive of [true, false]) {
+				const tree = buildSubagentTree([background(), said({ turnEnded: true })], {
+					turnActive,
+					records: [ended],
+				});
+				expect(tree.nodes[0]).toMatchObject({ status: 'completed', endedAt: 5_000 });
+				expect(hasOpenBackgroundSubagent(tree)).toBe(false);
+			}
+		});
+
+		it('does not guess how a background subagent ended when nothing says so', () => {
+			expect(statusOf([background()], { turnActive: false })).toEqual(['unknown']);
+			expect(
+				statusOf([background()], {
+					turnActive: false,
+					records: [record('bg', { background: true })],
+				})
+			).toEqual(['stopped']);
+		});
+
+		it('says a background subagent stopped when a later call stopped its task', () => {
+			const stop = tool('s', 'TaskStop', {
+				status: 'completed',
+				input: { task_id: 'agent-of-bg' },
+			});
+			expect(statusOf([background(), stop])).toEqual(['stopped']);
+		});
+	});
+});
+
+describe('subagentContent', () => {
+	const [node] = buildSubagentTree(
+		[
+			spawn('a', { status: 'completed', output: 'cut answer' }),
+			tool('r1', 'Read', { status: 'completed' }, 'a'),
+		],
+		{ turnActive: false }
+	).nodes;
+
+	it('prefers the transcript, which holds the full text', () => {
+		const detail: SubagentDetail = {
+			record: record('a', { ended: 'completed' }),
+			prompt: 'full prompt',
+			steps: [{ kind: 'text', id: 'text-0', text: 'thinking' }],
+			answer: 'full answer',
+		};
+		expect(subagentContent(node, detail)).toEqual({
+			prompt: 'full prompt',
+			steps: detail.steps,
+			answer: 'full answer',
+		});
+	});
+
+	it('falls back to the tab for what the transcript lacks', () => {
+		expect(subagentContent(node, null)).toMatchObject({
+			prompt: 'do a',
+			steps: [{ id: 'r1' }],
+			answer: 'cut answer',
+		});
+	});
+
+	it('gives no answer while the subagent runs', () => {
+		expect(subagentContent({ ...node, status: 'running' }, null).answer).toBeUndefined();
+	});
+});
