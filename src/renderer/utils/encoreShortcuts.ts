@@ -32,6 +32,7 @@ export const SHORTCUT_ENCORE_FLAGS: Readonly<Record<string, keyof EncoreFeatureF
 	ompStackSwitcher: 'ompWorkbench',
 	ompSessionTree: 'ompWorkbench',
 	newScratchpadThread: 'ompWorkbench',
+	goToSubagents: 'subagents',
 };
 
 type EncoreFlagsInput = Partial<EncoreFeatureFlags> | null | undefined;

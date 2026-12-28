@@ -12,10 +12,13 @@ interface BuildRightPanelCommandsArgs {
 	onAutoRunResetTasks?: () => void;
 	/** "Show last Auto Run programme": the newest finished run, printed. */
 	onOpenAutoRunProgramme?: () => void;
+	/** Show the active tab's subagents, or say it has none. Absent while the plugin is off. */
+	onGoToSubagents?: () => void;
 	shortcuts: {
 		goToFiles?: QuickAction['shortcut'];
 		goToHistory?: QuickAction['shortcut'];
 		goToAutoRun?: QuickAction['shortcut'];
+		goToSubagents?: QuickAction['shortcut'];
 		toggleAutoRunExpanded?: QuickAction['shortcut'];
 		autoRunProgramme?: QuickAction['shortcut'];
 	};
@@ -31,6 +34,7 @@ export function buildRightPanelCommands({
 	onToggleAutoRunExpanded,
 	onAutoRunResetTasks,
 	onOpenAutoRunProgramme,
+	onGoToSubagents,
 	shortcuts,
 }: BuildRightPanelCommandsArgs): QuickAction[] {
 	const commands: QuickAction[] = [
@@ -55,6 +59,19 @@ export function buildRightPanelCommands({
 			},
 		},
 	];
+
+	if (onGoToSubagents) {
+		commands.push({
+			id: 'goToSubagents',
+			label: 'Go to Subagents Tab',
+			subtext: 'What the subagents of this tab were asked, did, and answered',
+			shortcut: shortcuts.goToSubagents,
+			action: () => {
+				setQuickActionOpen(false);
+				onGoToSubagents();
+			},
+		});
+	}
 
 	if (!autoRunDisabled) {
 		commands.push({

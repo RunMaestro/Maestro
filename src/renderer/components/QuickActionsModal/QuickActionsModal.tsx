@@ -102,6 +102,7 @@ import { mergePluginContributions } from '../../utils/pluginContributionMerge';
 import { buildNotificationCommands } from './commands/notificationCommands';
 import { buildRightPanelCommands } from './commands/rightPanelCommands';
 import { openLastAutoRunProgramme } from '../../services/autoRunProgramme';
+import { goToSubagents, subagentsEnabled } from '../../services/subagents';
 import { buildFilePreviewCommands } from './commands/filePreviewCommands';
 import { buildSearchCommands } from './commands/searchCommands';
 import {
@@ -967,10 +968,12 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 				onToggleAutoRunExpanded,
 				onAutoRunResetTasks,
 				onOpenAutoRunProgramme: () => void openLastAutoRunProgramme(),
+				onGoToSubagents: subagentsEnabled() ? () => void goToSubagents() : undefined,
 				shortcuts: {
 					goToFiles: shortcuts.goToFiles,
 					goToHistory: shortcuts.goToHistory,
 					goToAutoRun: shortcuts.goToAutoRun,
+					goToSubagents: shortcuts.goToSubagents,
 					toggleAutoRunExpanded: shortcuts.toggleAutoRunExpanded,
 					autoRunProgramme: shortcuts.autoRunProgramme,
 				},

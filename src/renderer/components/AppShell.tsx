@@ -24,6 +24,7 @@ import { ToastContainer } from './Toast';
 import { CenterFlash } from './CenterFlash';
 import { ImageContextMenuHost } from './ImageContextMenuHost';
 import { MediaPlaybackHost } from './MediaPlayback';
+import { SubagentRecordsHost } from './SubagentsPanel/SubagentRecordsHost';
 import { ThroughputGaugeHost } from './ThroughputGauge';
 import { PermissionPrompt } from './PermissionPrompt';
 import { HarnessInteractionPrompt } from './HarnessInteractionPrompt';
@@ -542,6 +543,8 @@ export function AppShell({
 			    Floating tokens/sec dial. Renders nothing and listens to nothing
 			    while the throughputGauge flag is off. See ThroughputGaugeHost. */}
 			<ThroughputGaugeHost theme={theme} />
+			{/* Keeps subagent file reads current; mounts nothing while the plugin is off. */}
+			<SubagentRecordsHost />
 			<LazyBoundary
 				errorFallback={
 					thoughtStreamOpen

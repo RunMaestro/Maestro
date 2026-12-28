@@ -16,6 +16,7 @@ import {
 import { GhostIconButton } from './ui/GhostIconButton';
 import { LongPressable, longPressMouseEvent } from './shared/LongPressable';
 import { WorktreePill } from './ui/WorktreePill';
+import { RunningSubagentsBadge } from './SubagentsPanel/RunningSubagentsBadge';
 import { CueIndicator } from './SessionList/CueIndicator';
 import { StartupCommandIndicator } from './SessionList/StartupCommandIndicator';
 import { WizardIndicator } from './SessionList/WizardIndicator';
@@ -568,6 +569,7 @@ const SessionItemInner = memo(function SessionItemInner({
 							nextResumeAt={autoResumeEntry?.nextResumeAt}
 							exhausted={autoResumeEntry?.exhausted}
 						/>
+						<RunningSubagentsBadge theme={theme} sessionId={session.id} />
 						{/* Worktree badge to visually mark worktree children */}
 						{variant === 'worktree' && showWorktreePill && <WorktreePill theme={theme} />}
 					</div>

@@ -12,7 +12,7 @@ import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { createMockSession } from '../../helpers/mockSession';
 import { createMockTheme } from '../../helpers/mockTheme';
 import { LayerStackProvider } from '../../../renderer/contexts/LayerStackContext';
-import type { BatchRunState } from '../../../renderer/types';
+import type { BatchRunState, RightPanelTab } from '../../../renderer/types';
 
 let fileExplorerRenderCount = 0;
 
@@ -96,8 +96,7 @@ describe('RightPanel performance isolation', () => {
 
 	it('keeps focus on the tab strip while arrows walk it, and gives it to the view on a click', async () => {
 		const props = buildRightPanelProps({
-			setActiveRightTab: (tab: 'files' | 'history' | 'autorun') =>
-				useUIStore.setState({ activeRightTab: tab }),
+			setActiveRightTab: (tab: RightPanelTab) => useUIStore.setState({ activeRightTab: tab }),
 		});
 		const panel = React.createRef<RightPanelHandle>();
 		render(
@@ -151,8 +150,7 @@ describe('RightPanel performance isolation', () => {
 	it('drops a focus request for a view the user walked away from', async () => {
 		const panel = React.createRef<RightPanelHandle>();
 		const props = buildRightPanelProps({
-			setActiveRightTab: (tab: 'files' | 'history' | 'autorun') =>
-				useUIStore.setState({ activeRightTab: tab }),
+			setActiveRightTab: (tab: RightPanelTab) => useUIStore.setState({ activeRightTab: tab }),
 		});
 		render(
 			<LayerStackProvider>

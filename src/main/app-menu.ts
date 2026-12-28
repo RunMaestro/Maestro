@@ -113,6 +113,7 @@ const VIEW_MENU_COMMANDS: MenuEntry[] = [
 	{ label: 'Files', shortcutId: 'goToFiles' },
 	{ label: 'History', shortcutId: 'goToHistory' },
 	{ label: 'Auto Run', shortcutId: 'goToAutoRun' },
+	{ label: 'Subagents', shortcutId: 'goToSubagents', encoreFlag: 'subagents' },
 	'separator',
 	{ label: 'Previous Tab', shortcutId: 'prevTab' },
 	{ label: 'Next Tab', shortcutId: 'nextTab' },
