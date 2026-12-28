@@ -124,6 +124,7 @@ surfaces:
 | Go to Files Tab                    | `Cmd+Shift+F`         | `Ctrl+Shift+F`        |
 | Go to History Tab                  | `Cmd+Shift+H`         | `Ctrl+Shift+H`        |
 | Go to Auto Run Tab                 | `Cmd+Shift+1`         | `Ctrl+Shift+1`        |
+| Go to Subagents Tab (plugin)       | `Opt+Cmd+Shift+S`     | `Alt+Ctrl+Shift+S`    |
 | Toggle Edit/Preview (Markdown)     | `Cmd+E`               | `Ctrl+E`              |
 | Toggle Chat Plain Text / Formatted | unassigned by default | unassigned by default |
 | Run Auto Run                       | `Cmd+Shift+2`         | `Ctrl+Shift+2`        |

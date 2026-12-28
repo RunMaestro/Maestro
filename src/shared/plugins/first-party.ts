@@ -1350,6 +1350,7 @@ export const SUBAGENTS_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 	// subagents is working or on screen.
 	backgroundServices: [],
 	usage: {
+		docsSlug: 'subagents',
 		overview: [
 			'When the active tab has started a subagent, a Subagents tab appears in the Right Bar after Auto Run. It lists every subagent of that conversation, nested under the one that started it, with its status. Open a row to read the prompt it got, the steps it took, and the answer it returned.',
 			'While subagents run, the agent in the Left Bar and the AI tab show how many. The tab goes away when the conversation starts over, and it never appears for a tab with no subagents.',

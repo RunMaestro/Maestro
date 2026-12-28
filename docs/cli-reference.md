@@ -827,6 +827,30 @@ Read placement, settings, live rates, and peaks
 | -------- | ----------------------------------------------------------------------------- | ------- |
 | `--json` | Output as JSON (enabled, visible, placement, settings, rates, peak, windowMs) | -       |
 
+## `maestro-cli subagents`
+
+Read the subagents an AI tab started: status, prompt, steps, and answer
+
+## `maestro-cli subagents list`
+
+List the subagents of a tab's conversation, each under the one that started it
+
+| Option               | Description                                                     | Default |
+| -------------------- | --------------------------------------------------------------- | ------- |
+| `-t, --tab <tab-id>` | The AI tab (exact, unique prefix, or "active"; default: active) | -       |
+| `-a, --agent <id>`   | Whose active tab, when the tab is "active"                      | -       |
+| `--json`             | Output as JSON (for scripting)                                  | -       |
+
+## `maestro-cli subagents show <subagent-id>`
+
+Read one subagent: its prompt, its steps, and its answer (id: exact or unique prefix)
+
+| Option               | Description                                                     | Default |
+| -------------------- | --------------------------------------------------------------- | ------- |
+| `-t, --tab <tab-id>` | The AI tab (exact, unique prefix, or "active"; default: active) | -       |
+| `-a, --agent <id>`   | Whose active tab, when the tab is "active"                      | -       |
+| `--json`             | Output as JSON (for scripting)                                  | -       |
+
 ## `maestro-cli curtains`
 
 Close, raise, or read the theatre curtain over every Maestro window (a visual screen, not a lock)

@@ -971,12 +971,17 @@ interface ProcessConfig {
 }
 ```
 
-## Commonly-reimplemented functions: Codex and Antigravity
+## Commonly-reimplemented functions: Subagents, Codex and Antigravity
 
 These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.md`. They live here because `CLAUDE.md` is loaded into every session and has a size budget. The same rules apply: one line per entry, symbols and paths only, and the full entry under the same title in [CANONICAL-UTILITIES.md](CANONICAL-UTILITIES.md). `npm run docs:verify` checks these lines together with the `CLAUDE.md` index.
 
 #### Providers, accounts, and auth
 
+- **Whether a provider reports its subagents:** `agentSubagentLineage(agentId)` in `src/shared/maestro-lib/providers/capabilities.ts` (never a provider id check)
+- **A tab's subagents (which run, what each was asked, did and answered):** `tabSubagentTree()`, `runningSubagentCount()`, `readSubagentDetail()`, `goToSubagents()` in `src/renderer/services/subagents.ts`, over `buildSubagentTree()`, `subagentContent()` in `src/shared/subagents/subagentTree.ts`
+- **Reading a Claude session's subagent files (local and SSH):** `listClaudeSubagents()`, `readClaudeSubagent()` in `src/main/storage/claude-subagents.ts`, over `src/shared/subagents/claudeSubagentTranscript.ts`
+- **Many small remote files, with pattern matches from a large companion of each, in one SSH call:** `readMetaFilesRemote()` in `src/main/utils/remote-fs.ts`
+- **The one item an id or a unique id prefix names:** `matchId(items, id, getId, noun)` in `src/shared/matchId.ts`
 - **Sending waiting startup retries once an account signs in:** `retryStartupOutagesNow()` in `src/renderer/stores/retryStore.ts`; `sharesProviderAccount()` in `src/renderer/stores/authOutageStore.ts`
 - **Discovering installed Codex skills:** `discoverCodexSkills()` in `src/main/agents/codex-skills.ts`
 - **Reading a Codex account's credentials off disk:** `readCodexAuth()`, `codexAuthHeaders()`, `extractEmailFromJwt()` in `src/main/agents/codex-auth.ts`
