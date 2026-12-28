@@ -256,6 +256,16 @@ describe('filterCheckpointsForWorktree', () => {
 		expect(result).toHaveLength(1);
 	});
 
+	it('reads a backslash as part of the name on a POSIX host', () => {
+		const both = [make('backslash', '/repo/a\\b'), make('slash', '/repo/a/b')];
+		expect(filterCheckpointsForWorktree(both, '/repo/a/b', true).map((c) => c.id)).toEqual([
+			'slash',
+		]);
+		expect(filterCheckpointsForWorktree(both, '/repo/a\\b', true).map((c) => c.id)).toEqual([
+			'backslash',
+		]);
+	});
+
 	it('keeps case-distinct sibling worktrees apart', () => {
 		// On a case-sensitive filesystem these are two different trees. Folding
 		// case would offer one's checkpoints for restore over the other.

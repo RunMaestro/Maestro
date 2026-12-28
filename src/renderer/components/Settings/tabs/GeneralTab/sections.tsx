@@ -257,7 +257,7 @@ const AUTORUN_CHECKPOINTS_SPEC: SettingsSectionSpec = {
 			description: (s) =>
 				s.autoRunCheckpointsIncludeIgnored
 					? "Checkpoints also capture .gitignore'd files, so a restore brings back your .env and local state. In a repo that ignores large build output or dependencies, this snapshots all of it on every pass."
-					: "Checkpoints skip .gitignore'd files. A restore leaves your .env and build output exactly as they are now.",
+					: "Checkpoints skip .gitignore'd files. A restore leaves them as they are now, except a file that git tracked when the checkpoint was taken: that one goes back to its saved version.",
 			getValue: (s) => s.autoRunCheckpointsIncludeIgnored,
 			setValue: (s, v) => s.setAutoRunCheckpointsIncludeIgnored(v),
 			ariaLabel: 'Include ignored files in Auto Run checkpoints',

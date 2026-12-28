@@ -21,7 +21,7 @@
  * and by Auto Run task boundaries, so local state would drift from the repo.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Camera, GitBranch, History, RotateCcw, Trash2 } from 'lucide-react';
 import { Modal } from './ui/Modal';
 import { Spinner } from './ui/Spinner';
@@ -69,9 +69,15 @@ export function CheckpointsModal({ theme, data, onClose }: CheckpointsModalProps
 	 * Always a fresh read rather than a local patch: checkpoints are also created
 	 * by `maestro-cli worktree checkpoint` and by Auto Run task boundaries, so
 	 * anything held locally drifts from the repo.
+	 *
+	 * Only the newest read is shown: two can overlap, and an older one that
+	 * answers last would bring back a deleted checkpoint or another agent's list.
 	 */
+	const latestReload = useRef(0);
 	const reload = useCallback(async () => {
+		const thisReload = ++latestReload.current;
 		const result = await gitService.listCheckpoints(cwd, undefined, sshRemoteId, remoteCwd);
+		if (thisReload !== latestReload.current) return;
 		setCheckpoints(result.checkpoints);
 		setError(result.success ? null : (result.error ?? 'Failed to list checkpoints'));
 		setLoading(false);
@@ -103,7 +109,8 @@ export function CheckpointsModal({ theme, data, onClose }: CheckpointsModalProps
 			setError(result.error || 'Failed to create checkpoint');
 			return;
 		}
-		setLabel('');
+		// Keep a name typed for the next checkpoint while this one was being taken.
+		setLabel((current) => (current === label ? '' : current));
 		await reload();
 		notifyToast({
 			color: 'green',
@@ -162,7 +169,7 @@ export function CheckpointsModal({ theme, data, onClose }: CheckpointsModalProps
 							title: 'Checkpoint restored',
 							message:
 								kept.length > 0
-									? `${base} Nested git repositories created since were left in place: ${kept.join(', ')}.`
+									? `${base} Nested git repositories and submodules added since were left in place: ${kept.join(', ')}.`
 									: base,
 						});
 					})();
@@ -242,7 +249,7 @@ export function CheckpointsModal({ theme, data, onClose }: CheckpointsModalProps
 						onClick={() => void handleCreate()}
 						disabled={busy !== null}
 						className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium transition-colors disabled:opacity-50"
-						style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}
+						style={{ backgroundColor: theme.colors.accent, color: theme.colors.accentForeground }}
 						data-testid="checkpoints-create"
 					>
 						{busy === 'create' ? <Spinner size={12} /> : <Camera className="w-3.5 h-3.5" />}

@@ -227,6 +227,60 @@ describe('createCheckpoint', () => {
 	});
 });
 
+describe('finding the right repository', () => {
+	it('ignores GIT_DIR and GIT_WORK_TREE inherited from the process that started Maestro', async () => {
+		const other = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-ckpt-other-'));
+		try {
+			execFileSync('git', ['init', '-q', '.'], { cwd: other });
+			vi.stubEnv('GIT_DIR', path.join(other, '.git'));
+			vi.stubEnv('GIT_WORK_TREE', other);
+			vi.stubEnv('GIT_INDEX_FILE', path.join(other, '.git', 'index'));
+			write('tracked.txt', 'edited\n');
+
+			const created = await createCheckpoint({ cwd: repo });
+			const listed = await listCheckpoints({ cwd: repo });
+			vi.unstubAllEnvs();
+
+			expect(listed.checkpoints.map((c) => c.id)).toEqual([created.checkpoint!.id]);
+			expect(git('show', `${created.checkpoint!.treeSha}:tracked.txt`)).toBe('edited\n');
+		} finally {
+			vi.unstubAllEnvs();
+			fs.rmSync(other, { recursive: true, force: true });
+		}
+	});
+
+	// Windows allows neither a trailing space nor a backslash in a directory name.
+	it.skipIf(process.platform === 'win32')(
+		'works in a directory whose name ends in a space',
+		async () => {
+			const spaced = path.join(repo, 'project ');
+			git('worktree', 'add', '-q', '--detach', spaced);
+			fs.writeFileSync(path.join(spaced, 'tracked.txt'), 'saved\n');
+
+			const created = await createCheckpoint({ cwd: spaced });
+			expect(created.error).toBeUndefined();
+			fs.writeFileSync(path.join(spaced, 'tracked.txt'), 'later\n');
+			const result = await restoreCheckpoint({ cwd: spaced }, created.checkpoint!.id);
+
+			expect(result.success).toBe(true);
+			expect(fs.readFileSync(path.join(spaced, 'tracked.txt'), 'utf8')).toBe('saved\n');
+		}
+	);
+
+	it.skipIf(process.platform === 'win32')(
+		'does not offer the checkpoints of `a/b` in a worktree named `a\\b`',
+		async () => {
+			git('worktree', 'add', '-q', '--detach', path.join(repo, 'wt/a/b'));
+			git('worktree', 'add', '-q', '--detach', path.join(repo, 'wt/a\\b'));
+			await createCheckpoint({ cwd: path.join(repo, 'wt/a/b') });
+
+			const listed = await listCheckpoints({ cwd: path.join(repo, 'wt/a\\b') });
+
+			expect(listed).toEqual({ success: true, checkpoints: [] });
+		}
+	);
+});
+
 describe('listCheckpoints', () => {
 	it('returns an empty list for a repo with no checkpoints', async () => {
 		const result = await listCheckpoints({ cwd: repo });
@@ -344,6 +398,155 @@ describe('restoreCheckpoint', () => {
 		expect(result.keptNestedRepositories).toEqual(['nested-lib']);
 	});
 
+	describe('a nested repository the checkpoint would write over', () => {
+		/** A repository with a commit and an uncommitted edit, which no checkpoint can hold. */
+		function nestedRepo(relative: string): void {
+			const dir = path.join(repo, relative);
+			fs.mkdirSync(dir, { recursive: true });
+			const nestedGit = (...args: string[]) => execFileSync('git', args, { cwd: dir });
+			nestedGit('init', '-q', '.');
+			write(`${relative}/own.txt`, 'committed\n');
+			nestedGit('add', '.');
+			nestedGit('-c', 'user.email=t@example.com', '-c', 'user.name=T', 'commit', '-qm', 'nested');
+			write(`${relative}/own.txt`, 'uncommitted\n');
+		}
+
+		it.each([
+			['a file at its path', 'slot', 'slot'],
+			['a file inside it', 'slot/own.txt', 'slot'],
+			['a file where its parent directory is', 'slot', 'slot/deep'],
+		])('refuses when the checkpoint has %s, and changes nothing', async (_case, saved, nested) => {
+			write(saved, 'from the checkpoint\n');
+			const created = await createCheckpoint({ cwd: repo });
+			fs.rmSync(path.join(repo, 'slot'), { recursive: true });
+			nestedRepo(nested);
+			write('stray.txt', 'untracked\n');
+			const before = status();
+
+			const result = await restoreCheckpoint({ cwd: repo }, created.checkpoint!.id);
+
+			expect(result.success).toBe(false);
+			expect(result.error).toContain(`is now: ${nested}.`);
+			expect(read(`${nested}/own.txt`)).toBe('uncommitted\n');
+			expect(exists(`${nested}/.git`)).toBe(true);
+			expect(status()).toEqual(before);
+			// With no safety checkpoint reported, the caller knows nothing was touched.
+			expect(result.safetyCheckpoint).toBeUndefined();
+			const { checkpoints } = await listCheckpoints({ cwd: repo });
+			expect(checkpoints.map((c) => c.id)).toEqual([created.checkpoint!.id]);
+		});
+
+		it.each(['slot', 'slot/deep'])(
+			'refuses when %s is ignored and took the place of a tracked file',
+			async (nested) => {
+				write('slot', 'from the checkpoint\n');
+				git('add', 'slot');
+				git('commit', '-qm', 'track slot');
+				const created = await createCheckpoint({ cwd: repo });
+				fs.rmSync(path.join(repo, 'slot'));
+				nestedRepo(nested);
+				write('.gitignore', '/slot/\n');
+
+				const result = await restoreCheckpoint({ cwd: repo }, created.checkpoint!.id);
+
+				expect(result.success).toBe(false);
+				expect(result.error).toContain(`is now: ${nested}.`);
+				expect(read(`${nested}/own.txt`)).toBe('uncommitted\n');
+			}
+		);
+
+		it('refuses when the nested repository has no commit to record', async () => {
+			write('slot', 'from the checkpoint\n');
+			git('add', 'slot');
+			git('commit', '-qm', 'track slot');
+			const created = await createCheckpoint({ cwd: repo });
+			fs.rmSync(path.join(repo, 'slot'));
+			write('slot/own.txt', 'uncommitted\n');
+			execFileSync('git', ['init', '-q', '.'], { cwd: path.join(repo, 'slot') });
+			write('.gitignore', '/slot/\n');
+
+			const result = await restoreCheckpoint({ cwd: repo }, created.checkpoint!.id);
+
+			expect(result.success).toBe(false);
+			expect(result.safetyCheckpoint).toBeUndefined();
+			expect(read('slot/own.txt')).toBe('uncommitted\n');
+			expect(exists('slot/.git')).toBe(true);
+		});
+
+		it('refuses when only letter case differs on a filesystem that ignores case', async () => {
+			write('Slot', 'from the checkpoint\n');
+			const created = await createCheckpoint({ cwd: repo });
+			fs.rmSync(path.join(repo, 'Slot'));
+			nestedRepo('slot');
+			// The setting `git init` writes on macOS and Windows.
+			git('config', 'core.ignorecase', 'true');
+
+			const result = await restoreCheckpoint({ cwd: repo }, created.checkpoint!.id);
+
+			expect(result.success).toBe(false);
+			expect(read('slot/own.txt')).toBe('uncommitted\n');
+		});
+	});
+
+	describe('submodules', () => {
+		let library: string;
+		const addSubmodule = () => {
+			git('-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', library, 'lib');
+			git('commit', '-qm', 'add submodule');
+		};
+
+		beforeEach(() => {
+			library = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-ckpt-lib-'));
+			const libraryGit = (...args: string[]) => execFileSync('git', args, { cwd: library });
+			libraryGit('init', '-q', '.');
+			fs.writeFileSync(path.join(library, 'own.txt'), 'committed\n');
+			libraryGit('add', '.');
+			libraryGit('-c', 'user.email=t@example.com', '-c', 'user.name=T', 'commit', '-qm', 'lib');
+		});
+
+		afterEach(() => {
+			fs.rmSync(library, { recursive: true, force: true });
+		});
+
+		it('leaves edits inside one alone even with submodule.recurse on', async () => {
+			addSubmodule();
+			const created = await createCheckpoint({ cwd: repo });
+			write('lib/own.txt', 'uncommitted\n');
+			git('config', 'submodule.recurse', 'true');
+
+			const result = await restoreCheckpoint({ cwd: repo }, created.checkpoint!.id);
+
+			expect(result.success).toBe(true);
+			expect(read('lib/own.txt')).toBe('uncommitted\n');
+			expect(result.keptNestedRepositories).toBeUndefined();
+		});
+
+		it('refuses to put a file back over one', async () => {
+			write('lib', 'from the checkpoint\n');
+			const created = await createCheckpoint({ cwd: repo });
+			fs.rmSync(path.join(repo, 'lib'));
+			addSubmodule();
+			write('lib/own.txt', 'uncommitted\n');
+
+			const result = await restoreCheckpoint({ cwd: repo }, created.checkpoint!.id);
+
+			expect(result.success).toBe(false);
+			expect(read('lib/own.txt')).toBe('uncommitted\n');
+		});
+
+		it('keeps and names one added after the checkpoint', async () => {
+			const created = await createCheckpoint({ cwd: repo });
+			addSubmodule();
+			write('lib/own.txt', 'uncommitted\n');
+
+			const result = await restoreCheckpoint({ cwd: repo }, created.checkpoint!.id);
+
+			expect(result.success).toBe(true);
+			expect(read('lib/own.txt')).toBe('uncommitted\n');
+			expect(result.keptNestedRepositories).toEqual(['lib']);
+		});
+	});
+
 	it('reports no kept nested repositories for an ordinary restore', async () => {
 		const created = await createCheckpoint({ cwd: repo });
 		write('stray.txt', 'plain untracked file\n');
@@ -448,6 +651,25 @@ describe('restoreCheckpoint', () => {
 		expect(result.error).toContain('incomplete');
 		expect(result.safetyCheckpoint).toBeUndefined();
 		expect(read('tracked.txt')).toBe('work in progress\n');
+	});
+
+	it('saves a wholly ignored directory that took the place of a tracked file', async () => {
+		// The index still has the file `cache`, and git leaves an ignored directory
+		// of the same name out of its listing.
+		write('cache', 'from the checkpoint\n');
+		git('add', 'cache');
+		git('commit', '-qm', 'track cache');
+		const created = await createCheckpoint({ cwd: repo });
+		fs.rmSync(path.join(repo, 'cache'));
+		write('cache/state.txt', 'written after the checkpoint\n');
+		write('.gitignore', '/cache/\n');
+
+		const result = await restoreCheckpoint({ cwd: repo }, created.checkpoint!.id);
+
+		expect(result.success).toBe(true);
+		expect(read('cache')).toBe('from the checkpoint\n');
+		await restoreCheckpoint({ cwd: repo }, result.safetyCheckpoint!.id);
+		expect(read('cache/state.txt')).toBe('written after the checkpoint\n');
 	});
 
 	it('saves an ignored file inside a directory the restore replaces with a file', async () => {

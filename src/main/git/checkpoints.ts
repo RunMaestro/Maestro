@@ -61,6 +61,7 @@ import * as fsp from 'fs/promises';
 import { execGit, execShellRemote } from '../utils/remote-git';
 import { createKeyedWriteQueue } from '../utils/atomic-json-store';
 import { normalizeWorktreePath } from '../../shared/worktreePaths';
+import { isWindows } from '../../shared/platformDetection';
 import { shellEscape } from '../utils/shell-escape';
 import { logger } from '../utils/logger';
 import type { SshRemoteConfig } from '../../shared/types';
@@ -111,6 +112,19 @@ function failureText(result: ExecResult, fallback: string): string {
 }
 
 /**
+ * A path git printed, without its line ending. Never `trim()`: a directory name
+ * may itself start or end with a space.
+ */
+function pathFromGit(stdout: string): string | null {
+	return stdout.replace(/\r?\n$/, '') || null;
+}
+
+/** Whether a backslash is an ordinary character in this target's paths. */
+function hasPosixPaths(target: CheckpointTarget): boolean {
+	return Boolean(target.sshRemote) || !isWindows();
+}
+
+/**
  * A short random tail for checkpoint ids.
  *
  * Not `generateUUID()`: the id is a ref path segment and shows up in CLI output
@@ -134,7 +148,7 @@ function randomTail(): string {
 async function resolveScratchIndexPath(target: CheckpointTarget): Promise<string | null> {
 	const result = await run(target, ['rev-parse', '--absolute-git-dir']);
 	if (result.exitCode !== 0) return null;
-	const gitDir = result.stdout.trim();
+	const gitDir = pathFromGit(result.stdout);
 	if (!gitDir) return null;
 	// Always POSIX-joined: this string is handed to git, which accepts forward
 	// slashes on every platform, and over SSH the remote is POSIX regardless of
@@ -178,7 +192,7 @@ async function readHead(target: CheckpointTarget): Promise<string | null> {
 async function readWorktreeRoot(target: CheckpointTarget): Promise<string | null> {
 	const result = await run(target, ['rev-parse', '--show-toplevel']);
 	if (result.exitCode !== 0) return null;
-	return result.stdout.trim() || null;
+	return pathFromGit(result.stdout);
 }
 
 /**
@@ -224,7 +238,7 @@ const treeLocks = createKeyedWriteQueue();
 
 function treeLockKey(target: CheckpointTarget, worktreeRoot: string): string {
 	const host = target.sshRemote ? `ssh:${target.sshRemote.id}` : 'local';
-	return `${host}\0${normalizeWorktreePath(worktreeRoot, Boolean(target.sshRemote))}`;
+	return `${host}\0${normalizeWorktreePath(worktreeRoot, hasPosixPaths(target))}`;
 }
 
 /**
@@ -257,7 +271,7 @@ export async function createCheckpoint(
 		return { success: false, error: 'Not a git repository' };
 	}
 	return treeLocks.enqueue(treeLockKey(target, worktreePath), () =>
-		createCheckpointAtRoot(atWorktreeRoot(target, worktreePath), worktreePath, options, [])
+		createCheckpointAtRoot(atWorktreeRoot(target, worktreePath), worktreePath, options)
 	);
 }
 
@@ -265,15 +279,15 @@ export async function createCheckpoint(
  * The body of `createCheckpoint`, for a caller that already holds the tree's
  * lock and has re-anchored at its root (a restore taking its safety snapshot).
  *
- * `forceInclude` names ignored paths to capture even when `includeIgnored` is
- * off: the ones a restore is about to overwrite, which would otherwise be lost
- * with nothing to undo it from.
+ * `restoringTree` is the tree a restore is about to write. The ignored files it
+ * overwrites are captured even when `includeIgnored` is off: they would otherwise
+ * be lost with nothing to undo it from.
  */
 async function createCheckpointAtRoot(
 	root: CheckpointTarget,
 	worktreePath: string,
 	options: CreateCheckpointOptions,
-	forceInclude: string[]
+	restoringTree?: string
 ): Promise<CheckpointResult> {
 	const includeIgnored = options.includeIgnored === true;
 	const origin = options.origin ?? 'manual';
@@ -343,14 +357,26 @@ async function createCheckpointAtRoot(
 		if (add.exitCode !== 0) {
 			return { success: false, error: failureText(add, 'git add failed') };
 		}
-		if (forceInclude.length > 0) {
-			const forced = await run(
-				root,
-				['add', '-f', '--', ...forceInclude.map(literalPathspec)],
-				env
-			);
-			if (forced.exitCode !== 0) {
-				return { success: false, error: failureText(forced, 'git add -f failed') };
+		// An ignored-inclusive checkpoint already holds them all.
+		if (restoringTree && !includeIgnored) {
+			// Listed from the scratch index, now that it matches the disk. The real
+			// one can still hold a file whose place an ignored directory took, and
+			// git leaves that directory out of the listing.
+			const ignored = await listIgnoredPaths(root, env);
+			if (ignored === null) return { success: false, error: 'Could not list ignored files' };
+			const overwritten = await ignoredPathsInTree(root, restoringTree, ignored);
+			if (overwritten === null) {
+				return { success: false, error: 'Could not read the checkpoint tree' };
+			}
+			if (overwritten.length > 0) {
+				const forced = await run(
+					root,
+					['add', '-f', '--', ...overwritten.map(literalPathspec)],
+					env
+				);
+				if (forced.exitCode !== 0) {
+					return { success: false, error: failureText(forced, 'git add -f failed') };
+				}
 			}
 		}
 
@@ -498,7 +524,11 @@ export async function listCheckpoints(
 
 	const scoped = options.allWorktrees
 		? checkpoints
-		: filterCheckpointsForWorktree(checkpoints, (await readWorktreeRoot(target)) || target.cwd);
+		: filterCheckpointsForWorktree(
+				checkpoints,
+				(await readWorktreeRoot(target)) || target.cwd,
+				hasPosixPaths(target)
+			);
 
 	// Newest first, tie-broken by id (itself timestamp-prefixed) so the order is
 	// deterministic rather than whatever `for-each-ref` emitted.
@@ -573,18 +603,6 @@ async function restoreAtRoot(
 		}
 	}
 
-	// What is ignored NOW, to find the ignored files the snapshot overwrites. A
-	// checkpoint that captured ignored files takes an ignored-inclusive safety
-	// snapshot, which holds them all, so it needs no list.
-	const ignoredNow = checkpoint.includesIgnored ? [] : await listIgnoredPaths(root);
-	if (ignoredNow === null) {
-		return { success: false, error: 'Could not list ignored files; nothing was changed.' };
-	}
-	const overwritten = await ignoredPathsInTree(root, checkpoint.treeSha, ignoredNow);
-	if (overwritten === null) {
-		return { success: false, error: 'Could not read the checkpoint tree; nothing was changed.' };
-	}
-
 	// Taken BEFORE anything is overwritten. If this fails the restore does not
 	// proceed: an irreversible restore is not the feature that was asked for.
 	const safety = await createCheckpointAtRoot(
@@ -598,9 +616,7 @@ async function restoreAtRoot(
 			includeIgnored: checkpoint.includesIgnored,
 			origin: 'pre-restore',
 		},
-		// An ignored file the checkpoint tree also holds is overwritten by step 2,
-		// and nothing else would keep its current contents.
-		overwritten
+		checkpoint.treeSha
 	);
 	if (!safety.success || !safety.checkpoint) {
 		return {
@@ -609,6 +625,30 @@ async function restoreAtRoot(
 		};
 	}
 	const safetyCheckpoint: GitCheckpoint = safety.checkpoint;
+
+	// A checkpoint records a nested repository or a submodule only as a commit
+	// id, never its files or history. Where the restore would write over one, the
+	// safety checkpoint could not bring it back, so stop while nothing has
+	// changed. The safety checkpoint then has nothing to undo and goes too.
+	const nested = await compareNestedRepositories(
+		root,
+		checkpoint.treeSha,
+		safetyCheckpoint.treeSha
+	);
+	if (nested === null || nested.overwritten.length > 0) {
+		await run(root, [
+			'update-ref',
+			'-d',
+			checkpointRef(safetyCheckpoint.id),
+			safetyCheckpoint.commitSha,
+		]);
+		return {
+			success: false,
+			error: nested
+				? `The checkpoint has files where a nested git repository or submodule is now: ${nested.overwritten.join(', ')}. Restoring would delete work in it that no checkpoint can hold. Move it out of the working tree and restore again. Nothing was changed.`
+				: 'Could not compare the checkpoint with the working tree; nothing was changed.',
+		};
+	}
 
 	// Remove the untracked files, before the snapshot comes back: the
 	// `.gitignore` read here is the user's current one, so what is ignored now
@@ -622,15 +662,11 @@ async function restoreAtRoot(
 		return { success: false, safetyCheckpoint, error: failureText(clean, 'git clean failed') };
 	}
 
-	// A nested repository created after the checkpoint survives `clean -fd`:
-	// removing one takes a second `-f`. That is deliberately NOT passed. The
-	// safety checkpoint above recorded the nested repository only as a gitlink,
-	// so deleting it would destroy its files and history with nothing left to
-	// restore them from. List what a double-force clean WOULD remove (after the
-	// clean above, that is exactly the nested repositories) and report them, so
-	// the result never claims an exact match it did not achieve.
-	const nested = await run(root, ['clean', '-n', '-ffd', ...cleanFlags]);
-	const keptNestedRepositories = nested.exitCode === 0 ? parseCleanDryRun(nested.stdout) : [];
+	// One added after the checkpoint stays: `clean -fd` skips nested repositories
+	// (removing one takes a second `-f`), and `read-tree` leaves a submodule's
+	// files behind. Report them, so the result never claims an exact match it did
+	// not achieve.
+	const keptNestedRepositories = nested.kept;
 	if (keptNestedRepositories.length > 0) {
 		logger.warn('Restore left nested repositories in place', LOG_CONTEXT, {
 			checkpointId: id,
@@ -640,8 +676,16 @@ async function restoreAtRoot(
 
 	// Index + working tree to the snapshot. `--reset` discards conflicting
 	// entries instead of refusing, which is what makes this work on a dirty tree
-	// (the only kind anyone ever restores).
-	const readTree = await run(root, ['read-tree', '--reset', '-u', checkpoint.treeSha]);
+	// (the only kind anyone ever restores). `--no-recurse-submodules` overrides a
+	// `submodule.recurse` config, which would reset the files inside submodules
+	// too, and the safety checkpoint does not hold those.
+	const readTree = await run(root, [
+		'read-tree',
+		'--reset',
+		'-u',
+		'--no-recurse-submodules',
+		checkpoint.treeSha,
+	]);
 	if (readTree.exitCode !== 0) {
 		return {
 			success: false,
@@ -675,19 +719,20 @@ async function restoreAtRoot(
 }
 
 /**
- * Untracked paths git ignores right now, relative to the root. `--directory`
- * collapses a wholly ignored directory to one `dir/` entry, so `node_modules`
- * is one line, not a hundred thousand. Null when git could not answer.
+ * Paths git ignores right now and `env`'s index does not track, relative to the
+ * root. `--directory` collapses a wholly ignored directory to one `dir/` entry,
+ * so `node_modules` is one line, not a hundred thousand. Null when git could not
+ * answer.
  */
-async function listIgnoredPaths(root: CheckpointTarget): Promise<string[] | null> {
-	const result = await run(root, [
-		'ls-files',
-		'-z',
-		'--others',
-		'--ignored',
-		'--exclude-standard',
-		'--directory',
-	]);
+async function listIgnoredPaths(
+	root: CheckpointTarget,
+	env: Record<string, string>
+): Promise<string[] | null> {
+	const result = await run(
+		root,
+		['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory'],
+		env
+	);
 	if (result.exitCode !== 0) return null;
 	return result.stdout.split('\0').filter((entry) => entry.length > 0);
 }
@@ -724,14 +769,57 @@ function literalPathspec(entry: string): string {
 	return `:(literal)${entry.replace(/\/$/, '')}`;
 }
 
-/** Paths from `git clean -n` output (`Would remove <path>`), trailing slash dropped. */
-function parseCleanDryRun(stdout: string): string[] {
-	const prefix = 'Would remove ';
-	return stdout
-		.split('\n')
-		.filter((line) => line.startsWith(prefix))
-		.map((line) => line.slice(prefix.length).replace(/\/$/, ''))
-		.filter((path) => path.length > 0);
+/** The tree-entry mode of a nested repository or submodule. */
+const GITLINK_MODE = '160000';
+const NO_ENTRY_MODE = '000000';
+
+/**
+ * The nested repositories and submodules in `currentTree` that `targetTree`
+ * does not have: the ones a restore of `targetTree` would write over, and the
+ * ones it leaves alone. Null when git could not compare the trees.
+ */
+async function compareNestedRepositories(
+	root: CheckpointTarget,
+	targetTree: string,
+	currentTree: string
+): Promise<{ overwritten: string[]; kept: string[] } | null> {
+	const diff = await run(root, [
+		'diff-tree',
+		'-r',
+		'-z',
+		'--no-renames',
+		'--ignore-submodules=none',
+		targetTree,
+		currentTree,
+	]);
+	if (diff.exitCode !== 0) return null;
+
+	// `-z` alternates `:<old mode> <new mode> <old sha> <new sha> <status>` and path.
+	const fields = diff.stdout.split('\0');
+	const nested: string[] = [];
+	const restoredFiles: string[] = [];
+	for (let i = 0; i + 1 < fields.length; i += 2) {
+		const [oldMode, newMode] = fields[i].slice(1).split(' ');
+		if (oldMode === GITLINK_MODE) continue;
+		if (newMode === GITLINK_MODE) nested.push(fields[i + 1]);
+		if (oldMode !== NO_ENTRY_MODE) restoredFiles.push(fields[i + 1]);
+	}
+	if (nested.length === 0) return { overwritten: [], kept: [] };
+
+	// Where the filesystem folds case, a file `Lib` lands on a directory `lib`.
+	const ignoreCase = await run(root, ['config', '--type=bool', '--get', 'core.ignorecase']);
+	const fold = (path: string) => (ignoreCase.stdout.trim() === 'true' ? path.toLowerCase() : path);
+	const files = restoredFiles.map(fold);
+	const isOverwritten = (repository: string) => {
+		const path = fold(repository);
+		return files.some(
+			(file) => file === path || file.startsWith(`${path}/`) || path.startsWith(`${file}/`)
+		);
+	};
+	return {
+		overwritten: nested.filter(isOverwritten),
+		kept: nested.filter((repository) => !isOverwritten(repository)),
+	};
 }
 
 /**

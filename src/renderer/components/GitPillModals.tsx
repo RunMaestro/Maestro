@@ -52,6 +52,13 @@ export const GitPillModals = memo(function GitPillModals({ theme }: GitPillModal
 			{checkpointsOpen && checkpointsData && (
 				<CheckpointsModal
 					theme={theme}
+					// Remount per working tree, so one agent's list, name and errors are
+					// never shown for another.
+					key={JSON.stringify([
+						checkpointsData.sshRemoteId,
+						checkpointsData.remoteCwd,
+						checkpointsData.cwd,
+					])}
 					data={checkpointsData}
 					onClose={() => closeModal('checkpoints')}
 				/>

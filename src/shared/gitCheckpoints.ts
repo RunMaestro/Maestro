@@ -129,11 +129,12 @@ export interface RestoreCheckpointResult {
 	 */
 	safetyCheckpoint?: GitCheckpoint;
 	/**
-	 * Nested git repositories created after the checkpoint and left in place,
-	 * worktree-relative. A checkpoint records a nested repository only as a
-	 * gitlink, never its files or history, so deleting one is the single step
-	 * a safety checkpoint could not undo. The restore keeps them and names
-	 * them here so the caller can tell the user the tree is not an exact match.
+	 * Nested git repositories and submodules added after the checkpoint and left
+	 * in place, worktree-relative. A checkpoint records one only as a gitlink,
+	 * never its files or history, so deleting it is the single step a safety
+	 * checkpoint could not undo. The restore keeps them and names them here so
+	 * the caller can tell the user the tree is not an exact match. A restore that
+	 * would have to write over one is refused instead.
 	 */
 	keptNestedRepositories?: string[];
 	error?: string;
@@ -370,10 +371,14 @@ function isCheckpointOrigin(value: string | undefined): value is CheckpointOrigi
  * so an unfiltered listing shows every sibling worktree's snapshots too.
  * Offering those for restore would be actively dangerous - they describe a tree
  * that isn't the one on screen.
+ *
+ * Pass `posix` for a tree on macOS, Linux or an SSH host, where a backslash is
+ * part of a directory name and `/repo/a\b` is not `/repo/a/b`.
  */
 export function filterCheckpointsForWorktree(
 	checkpoints: GitCheckpoint[],
-	worktreePath: string
+	worktreePath: string,
+	posix = false
 ): GitCheckpoint[] {
 	// Case is preserved on purpose. Both sides come from `git rev-parse
 	// --show-toplevel`, which spells a path the same way every time, and a
@@ -381,8 +386,8 @@ export function filterCheckpointsForWorktree(
 	// worktrees: folding case would offer one tree's checkpoints for restore
 	// over the other. The stored side was decoded when it was parsed, so both
 	// sides are the real path.
-	const target = normalizeWorktreePath(worktreePath);
-	return checkpoints.filter((c) => normalizeWorktreePath(c.worktreePath) === target);
+	const target = normalizeWorktreePath(worktreePath, posix);
+	return checkpoints.filter((c) => normalizeWorktreePath(c.worktreePath, posix) === target);
 }
 
 /** Human-readable one-liner for CLI list output and UI subtitles. */

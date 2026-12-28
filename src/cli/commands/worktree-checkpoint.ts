@@ -14,7 +14,8 @@
 // See `src/shared/gitCheckpoints.ts` for what a checkpoint is and why it is
 // ref-backed rather than a copy of the tree.
 
-import { withMaestroClient, resolveTargetSessionId } from '../services/maestro-client';
+import { CommandTimeoutError, withMaestroClient } from '../services/maestro-client';
+import { failFromError, failPlain, resolveOptionalAgentOrFail } from '../services/session-command';
 import { resolveTargetAgent } from '../utils/owning-agent';
 import {
 	describeCheckpointOrigin,
@@ -31,22 +32,6 @@ interface CheckpointOptions {
 	includeIgnored?: boolean;
 	allWorktrees?: boolean;
 	json?: boolean;
-}
-
-/**
- * Report a failure in whichever shape the caller asked for and exit non-zero.
- *
- * `--json` consumers are scripts, so an error has to be parseable JSON on
- * stdout rather than prose on stderr, or the script sees an empty parse and
- * reports something unrelated.
- */
-function fail(json: boolean, message: string): never {
-	if (json) {
-		console.log(JSON.stringify({ success: false, error: message }));
-	} else {
-		console.error(`Error: ${message}`);
-	}
-	process.exit(1);
 }
 
 /**
@@ -70,23 +55,24 @@ const CHECKPOINT_READ_TIMEOUT_MS = 60_000;
  * caller did not mean is the one mistake this verb cannot make.
  */
 function resolveCheckpointAgent(options: CheckpointOptions): string {
-	if (options.agent) return resolveTargetSessionId(options.agent);
+	const named = resolveOptionalAgentOrFail(options.agent, options.json);
+	if (named) return named;
 	const resolved = resolveTargetAgent(null, undefined);
-	if ('error' in resolved) return fail(!!options.json, resolved.error);
+	if ('error' in resolved) return failPlain(resolved.error, options.json);
 	return resolved.agent.id;
 }
 
 /**
- * A timed-out write may still be running on the desktop; say so, and how to
- * check. The `list` command names the agent the write was for: run from another
- * agent's directory, a bare `list` would show that agent's checkpoints instead.
+ * Report a failed create or restore and exit. A timed-out one may still be
+ * running on the desktop, so say so, and how to check. The `list` command names
+ * the agent the write was for: run from another agent's directory, a bare
+ * `list` would show that agent's checkpoints instead.
  */
-function describeWriteFailure(error: unknown, sessionId: string): string {
-	const message = error instanceof Error ? error.message : String(error);
-	if (error instanceof Error && error.name === 'CommandTimeoutError') {
-		return `${message}. The desktop may still be working on it: run "maestro-cli worktree checkpoint list --agent ${sessionId}" to see whether it finished.`;
+function failWrite(error: unknown, sessionId: string, json: boolean): never {
+	if (error instanceof CommandTimeoutError) {
+		error.message = `${error.message} The desktop may still be working on it: run "maestro-cli worktree checkpoint list --agent ${sessionId}" to see whether it finished.`;
 	}
-	return message;
+	return failFromError(error, json);
 }
 
 /** The command that restores a safety checkpoint, aimed at the agent it belongs to. */
@@ -121,7 +107,7 @@ export async function worktreeCheckpointCreate(options: CheckpointOptions): Prom
 		);
 
 		if (!result.success || !result.checkpoint) {
-			return fail(json, result.error || 'Failed to create checkpoint');
+			return failPlain(result.error || 'Failed to create checkpoint', json);
 		}
 
 		if (json) {
@@ -134,7 +120,7 @@ export async function worktreeCheckpointCreate(options: CheckpointOptions): Prom
 			}
 		}
 	} catch (error) {
-		return fail(json, describeWriteFailure(error, sessionId));
+		return failWrite(error, sessionId, json);
 	}
 }
 
@@ -156,13 +142,13 @@ export async function worktreeCheckpointList(options: CheckpointOptions): Promis
 		);
 
 		if (!result.success) {
-			return fail(json, result.error || 'Failed to list checkpoints');
+			return failPlain(result.error || 'Failed to list checkpoints', json);
 		}
 
 		// The contract says `checkpoints` is always present on success. A reply
 		// without it is a transport regression, not an empty list.
 		if (!Array.isArray(result.checkpoints)) {
-			return fail(json, 'Malformed reply from Maestro: no checkpoint list');
+			return failPlain('Malformed reply from Maestro: no checkpoint list', json);
 		}
 		const checkpoints = result.checkpoints;
 		if (json) {
@@ -180,7 +166,7 @@ export async function worktreeCheckpointList(options: CheckpointOptions): Promis
 			console.log(formatCheckpointLine(checkpoint));
 		}
 	} catch (error) {
-		return fail(json, error instanceof Error ? error.message : String(error));
+		return failFromError(error, json);
 	}
 }
 
@@ -190,7 +176,7 @@ export async function worktreeCheckpointRestore(
 ): Promise<void> {
 	const json = !!options.json;
 	if (!checkpointId || checkpointId.trim() === '') {
-		return fail(json, 'A checkpoint id is required (see "worktree checkpoint list")');
+		return failPlain('A checkpoint id is required (see "worktree checkpoint list")', json);
 	}
 	const sessionId = resolveCheckpointAgent(options);
 
@@ -227,7 +213,7 @@ export async function worktreeCheckpointRestore(
 				}
 				process.exit(1);
 			}
-			return fail(json, error);
+			return failPlain(error, json);
 		}
 
 		if (json) {
@@ -250,12 +236,12 @@ export async function worktreeCheckpointRestore(
 			const kept = result.keptNestedRepositories ?? [];
 			if (kept.length > 0) {
 				console.log(
-					`  Left in place (nested git repositories created after the checkpoint): ${kept.join(', ')}`
+					`  Left in place (nested git repositories and submodules added after the checkpoint): ${kept.join(', ')}`
 				);
 			}
 		}
 	} catch (error) {
-		return fail(json, describeWriteFailure(error, sessionId));
+		return failWrite(error, sessionId, json);
 	}
 }
 
@@ -265,7 +251,7 @@ export async function worktreeCheckpointDelete(
 ): Promise<void> {
 	const json = !!options.json;
 	if (!checkpointId || checkpointId.trim() === '') {
-		return fail(json, 'A checkpoint id is required (see "worktree checkpoint list")');
+		return failPlain('A checkpoint id is required (see "worktree checkpoint list")', json);
 	}
 	const sessionId = resolveCheckpointAgent(options);
 
@@ -283,7 +269,7 @@ export async function worktreeCheckpointDelete(
 		);
 
 		if (!result.success) {
-			return fail(json, result.error || 'Failed to delete checkpoint');
+			return failPlain(result.error || 'Failed to delete checkpoint', json);
 		}
 
 		if (json) {
@@ -292,6 +278,6 @@ export async function worktreeCheckpointDelete(
 			console.log(`Deleted checkpoint ${checkpointId.trim()}`);
 		}
 	} catch (error) {
-		return fail(json, error instanceof Error ? error.message : String(error));
+		return failFromError(error, json);
 	}
 }

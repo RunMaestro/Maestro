@@ -3119,6 +3119,11 @@ Roll the working tree back to a checkpoint. Your branch and commit history are
 untouched, and the pre-restore state is saved as a new checkpoint so this can be
 undone.
 
+A nested git repository or submodule added after the checkpoint is left in place
+and listed. If the checkpoint has files at that path, the restore is refused
+before anything changes, because no checkpoint can hold a nested repository's
+work.
+
 | Option                     | Description                                                                                                                  | Default |
 | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ------- |
 | `-a, --agent <id-or-name>` | Target agent (defaults to the agent whose shell runs this, else the one whose working directory holds the current directory) | -       |
