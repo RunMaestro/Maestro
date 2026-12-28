@@ -48,6 +48,14 @@ import {
 } from '../../shared/maestro-lib/harness/acp/events';
 import { applyAcpTurnMode } from '../../shared/maestro-lib/harness/acp/session-mode';
 import { acpImageBlocks } from '../../shared/maestro-lib/harness/acp/prompt';
+import {
+	acpMcpRefusedNotice,
+	acpStdioMcpServer,
+	assertAcpDirectoryRoots,
+} from '../../shared/maestro-lib/harness/acp/workspace';
+import { presentDirectories } from '../../shared/maestro-lib/launch/cwd';
+import { MCP_SERVER_NAME } from '../../shared/plugins/mcp-agent-config';
+import { hostPluginBridge } from './plugin-bridge';
 import { AcpSessionRecord } from '../../shared/maestro-lib/harness/acp/session-record';
 import { askAcpPermission } from '../../shared/maestro-lib/harness/acp/interactions';
 import {
@@ -871,17 +879,30 @@ async function spawnAcpNative(
 		launch.initialized = initialized;
 		if (options.signal?.aborted) throw new Error('Native turn interrupted');
 		assertAcpProtocolVersion(initialized);
-		const { loadSession, resumeSession, imagePrompts } = acpAgentSupport(initialized);
-		const images = acpImageBlocks(options.images, imagePrompts);
+		const support = acpAgentSupport(initialized);
+		const images = acpImageBlocks(options.images, support.imagePrompts);
+		const additionalDirectories = nativeOnly
+			? assertAcpDirectoryRoots(
+					presentDirectories(options.additionalDirectories),
+					support.additionalDirectories
+				)
+			: undefined;
+		const bridge = nativeOnly ? hostPluginBridge(options) : undefined;
+		const mcpServers = bridge && [acpStdioMcpServer(MCP_SERVER_NAME, bridge)];
 		const opened = await openAcpSession(sdk, connection, {
 			cwd,
 			resumeSessionId: agentSessionId,
-			loadSession,
-			resumeSession: nativeOnly && resumeSession,
+			loadSession: support.loadSession,
+			resumeSession: nativeOnly && support.resumeSession,
+			additionalDirectories,
+			mcpServers,
 			limitMs: nativeOnly ? ACP_SESSION_TIMEOUT_MS : undefined,
 		});
 		providerSessionId = opened.sessionId;
 		record?.open(opened.sessionId, opened.response);
+		if (mcpServers && opened.mcpServersRefused) {
+			console.error(`[maestro-cli] ${acpMcpRefusedNotice(mcpServers, options.acpPresetId)}`);
+		}
 		const guard =
 			record &&
 			(await applyAcpTurnMode(sdk, connection, {

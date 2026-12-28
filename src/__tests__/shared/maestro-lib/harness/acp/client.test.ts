@@ -3,6 +3,7 @@ import * as sdk from '@agentclientprotocol/sdk';
 import type { StopReason } from '@agentclientprotocol/sdk';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+	ACP_AUTH_REQUIRED_CODE,
 	ACP_INITIALIZE_TIMEOUT_MS,
 	acpAgentSupport,
 	assertAcpProtocolVersion,
@@ -129,6 +130,39 @@ describe('shared ACP client steps', () => {
 			method,
 			params: { sessionId: 'earlier', cwd: '/repo', mcpServers: [] },
 		});
+	});
+
+	const SERVER = { name: 'maestro', command: '/bin/node', args: [], env: [] };
+
+	it('asks once more without MCP servers when the agent refuses them', async () => {
+		const agent = new FakeAcpAgent(false);
+		agent.refusesMcpServers = true;
+		const opened = await openAcpSession(sdk, connect(agent).connection, {
+			cwd: '/repo',
+			loadSession: true,
+			additionalDirectories: ['/data'],
+			mcpServers: [SERVER],
+		});
+
+		expect(opened).toMatchObject({ sessionId: 'acp-session', mcpServersRefused: true });
+		const workspace = { cwd: '/repo', additionalDirectories: ['/data'] };
+		expect(agent.sentCalls().map((call) => call.params)).toEqual([
+			{ ...workspace, mcpServers: [SERVER] },
+			{ ...workspace, mcpServers: [] },
+		]);
+	});
+
+	it('does not ask twice when signing in is what is missing', async () => {
+		const agent = new FakeAcpAgent(false);
+		agent.sessionError = { code: ACP_AUTH_REQUIRED_CODE, message: 'Authentication required' };
+		await expect(
+			openAcpSession(sdk, connect(agent).connection, {
+				cwd: '/repo',
+				loadSession: true,
+				mcpServers: [SERVER],
+			})
+		).rejects.toMatchObject({ code: ACP_AUTH_REQUIRED_CODE });
+		expect(agent.sentCalls()).toHaveLength(1);
 	});
 
 	it('refuses a resume the agent cannot do instead of starting a new conversation', async () => {

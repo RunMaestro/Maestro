@@ -21,6 +21,7 @@ import type {
 	ClientConnection,
 	ContentBlock,
 	InitializeResponse,
+	McpServer,
 	RequestPermissionRequest,
 	RequestPermissionResponse,
 	SessionNotification,
@@ -73,7 +74,13 @@ export type AcpSetupProblem =
 	| 'read-only-left'
 	/** The message has images, and the agent takes none. */
 	| 'images-unsupported'
-	| 'image-unreadable';
+	| 'image-unreadable'
+	/** The agent has additional directories set, and takes none. */
+	| 'directories-unsupported'
+	/** A directory is granted for reading only, which ACP cannot enforce. Names the directories. */
+	| 'directory-read-only'
+	/** The directories changed, and the agent cannot reopen its conversation with the new ones. */
+	| 'directories-changed';
 
 /** Keeps the name `Error`: other providers show `String(error)` to the user. */
 export class AcpSetupError extends Error {
@@ -95,6 +102,9 @@ export function isAcpTurnRefusal(error: unknown): boolean {
 		case 'read-only-stuck':
 		case 'images-unsupported':
 		case 'image-unreadable':
+		case 'directories-unsupported':
+		case 'directory-read-only':
+		case 'directories-changed':
 			return true;
 		default:
 			return false;
@@ -186,17 +196,26 @@ export function assertAcpProtocolVersion(initialized: InitializeResponse): void 
 }
 
 /** What a turn needs to know from `initialize` before it opens a session. */
-export function acpAgentSupport(initialized: InitializeResponse): {
+export interface AcpAgentSupport {
 	loadSession: boolean;
 	/** `session/resume`: like a load, but the agent does not send the old messages again. */
 	resumeSession: boolean;
 	imagePrompts: boolean;
-} {
+	additionalDirectories: boolean;
+	/** MCP servers over these transports. Every agent takes stdio ones. */
+	mcpHttp: boolean;
+	mcpSse: boolean;
+}
+
+export function acpAgentSupport(initialized: InitializeResponse): AcpAgentSupport {
 	const capabilities = initialized.agentCapabilities;
 	return {
 		loadSession: capabilities?.loadSession === true,
 		resumeSession: isRecord(capabilities?.sessionCapabilities?.resume),
 		imagePrompts: capabilities?.promptCapabilities?.image === true,
+		additionalDirectories: isRecord(capabilities?.sessionCapabilities?.additionalDirectories),
+		mcpHttp: capabilities?.mcpCapabilities?.http === true,
+		mcpSse: capabilities?.mcpCapabilities?.sse === true,
 	};
 }
 
@@ -214,11 +233,16 @@ export interface OpenedAcpSession {
 	sessionId: string;
 	/** The raw answer: models, modes and config options are read from it. */
 	response: unknown;
+	/** The agent refused the MCP servers, and opened the session without them. */
+	mcpServersRefused: boolean;
 }
 
 /**
  * Reopen `resumeSessionId` when given, else start a new session. Only `acp` passes
  * `resumeSession`: the other providers reopen a conversation with a load or not at all.
+ *
+ * MCP servers are an extra. An agent that refuses the request is asked once more without
+ * them, because a session with fewer tools is better than none.
  */
 export async function openAcpSession(
 	sdk: AcpSdk,
@@ -228,30 +252,49 @@ export async function openAcpSession(
 		resumeSessionId?: string;
 		loadSession: boolean;
 		resumeSession?: boolean;
+		/** Set only for an agent that advertises them: another would ignore the field. */
+		additionalDirectories?: string[];
+		mcpServers?: McpServer[];
 		limitMs?: number;
 	}
 ): Promise<OpenedAcpSession> {
-	const { cwd, resumeSessionId, limitMs } = options;
+	const { cwd, resumeSessionId, additionalDirectories, mcpServers = [], limitMs } = options;
 	const { load, resume } = sdk.methods.agent.session;
 	const reopen = options.loadSession ? load : resume;
 	if (resumeSessionId) {
 		assertAcpResumeSupported(options.loadSession || options.resumeSession === true);
 	}
-	const response: unknown = resumeSessionId
-		? await withinHandshakeLimit(
-				reopen,
-				connection.agent.request(reopen, { sessionId: resumeSessionId, cwd, mcpServers: [] }),
-				limitMs
-			)
-		: await withinHandshakeLimit(
-				'session/new',
-				connection.agent.request(sdk.methods.agent.session.new, { cwd, mcpServers: [] }),
-				limitMs
-			);
+	const open = (servers: McpServer[]): Promise<unknown> => {
+		const workspace = {
+			cwd,
+			...(additionalDirectories?.length ? { additionalDirectories } : {}),
+			mcpServers: servers,
+		};
+		return resumeSessionId
+			? withinHandshakeLimit(
+					reopen,
+					connection.agent.request(reopen, { sessionId: resumeSessionId, ...workspace }),
+					limitMs
+				)
+			: withinHandshakeLimit(
+					'session/new',
+					connection.agent.request(sdk.methods.agent.session.new, workspace),
+					limitMs
+				);
+	};
+	let mcpServersRefused = false;
+	let response: unknown;
+	try {
+		response = await open(mcpServers);
+	} catch (error) {
+		if (mcpServers.length === 0 || !isAcpRefusal(error)) throw error;
+		response = await open([]);
+		mcpServersRefused = true;
+	}
 	// A load or resume answer carries no session id: success confirms the one we asked for.
 	const sessionId = nonEmptyString(asRecord(response)?.sessionId) ?? resumeSessionId;
 	if (!sessionId) throw new Error('ACP session did not return a session id');
-	return { sessionId, response };
+	return { sessionId, response, mcpServersRefused };
 }
 
 /** Ask the agent to change the session's mode. Its answer means that it did. */

@@ -5,6 +5,7 @@ import type { OpencodeClient } from '@opencode-ai/sdk';
 import type { AgentOutputParser, ParsedEvent } from '../parsers';
 import type { AgentError, CallUsage, SshRemoteConfig } from '../../shared/types';
 import type { AcpObservedSession } from '../../shared/acp/capabilities';
+import type { AcpMcpGrant } from '../../shared/maestro-lib/harness/acp/workspace';
 import type { UsageAccumulator } from '../../shared/maestro-lib/streaming/usage-accumulator';
 import type { TurnOutcome } from '../../shared/maestro-lib/streaming/turn-outcome';
 import type { CodexAppServerSshLaunch } from '../codex-app-server/ssh-launch';
@@ -193,6 +194,9 @@ export interface ProcessConfig extends BaseProcessConfig {
 	/** Prove to the host which agent such a process runs for. Called once as the process
 	 *  starts; its owner disposes the proof when the process ends. */
 	issueProcessCallerProof?: () => { runTokenFile: string; dispose(): void } | undefined;
+	/** The MCP servers of the user's Maestro settings. Called each time an `acp` session opens;
+	 *  the owner of the process disposes the grant when the process ends. */
+	openAcpMcpServers?: () => Promise<AcpMcpGrant>;
 	/** An `acp` turn's session opened, or showed something new. Called with its `initialize`
 	 *  answer and everything the session has shown so far. */
 	onAcpSession?: (initializeResult: unknown, observed: AcpObservedSession) => void;

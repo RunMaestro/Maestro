@@ -10,6 +10,7 @@
  * path + bridge socket env var.
  */
 
+import { enabledProviderIds, type EncoreFlagsSource } from '../../shared/providerEncoreGate';
 import { logger } from '../utils/logger';
 import { getBridgeEnvVar } from './coworking-bridge';
 import { buildMcpServerSpec, ensureCoworkingServerScript } from './coworking-server-paths';
@@ -25,10 +26,19 @@ async function buildSpec(): Promise<CoworkingMcpServerSpec> {
 	return await buildMcpServerSpec({ [env.name]: env.value });
 }
 
-/** List install status for every supported agent. */
-export async function getInstallStatus(): Promise<CoworkingInstallStatus[]> {
+/** The server as it is now, when the user installed it for this agent. */
+export async function installedServerSpec(
+	agentId: string
+): Promise<CoworkingMcpServerSpec | undefined> {
+	return (await getInstaller(agentId)?.isInstalled()) ? buildSpec() : undefined;
+}
+
+/** List install status for every supported agent whose provider is switched on. */
+export async function getInstallStatus(
+	encoreFeatures: EncoreFlagsSource
+): Promise<CoworkingInstallStatus[]> {
 	const out: CoworkingInstallStatus[] = [];
-	for (const agentId of COWORKING_SUPPORTED_AGENTS) {
+	for (const agentId of enabledProviderIds(COWORKING_SUPPORTED_AGENTS, encoreFeatures)) {
 		const inst = getInstaller(agentId);
 		if (!inst) continue;
 		let installed = false;
@@ -66,12 +76,12 @@ export async function uninstallFor(agentId: string): Promise<void> {
  * Install for all supported agents. Returns per-agent results so the UI can
  * surface partial failures. Continues past errors instead of aborting.
  */
-export async function installForAll(): Promise<
-	Array<{ agentId: string; ok: boolean; error?: string }>
-> {
+export async function installForAll(
+	encoreFeatures: EncoreFlagsSource
+): Promise<Array<{ agentId: string; ok: boolean; error?: string }>> {
 	const spec = await buildSpec();
 	const out: Array<{ agentId: string; ok: boolean; error?: string }> = [];
-	for (const agentId of COWORKING_SUPPORTED_AGENTS) {
+	for (const agentId of enabledProviderIds(COWORKING_SUPPORTED_AGENTS, encoreFeatures)) {
 		const inst = getInstaller(agentId);
 		if (!inst) continue;
 		try {

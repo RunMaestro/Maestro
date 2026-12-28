@@ -29,6 +29,10 @@ export class FakeAcpAgent extends EventEmitter {
 	resumeSession = false;
 	/** Advertise that a prompt can hold images. */
 	imagePrompts = true;
+	/** Advertise that a session can have additional directories. */
+	additionalDirectories = false;
+	/** Refuse to open a session that names an MCP server. */
+	refusesMcpServers = false;
 	/** The requests this agent never answers. */
 	ignores: string[] = [];
 	/** Answer every request that opens a session with this error. */
@@ -134,7 +138,10 @@ export class FakeAcpAgent extends EventEmitter {
 					agentCapabilities: {
 						loadSession: this.loadSession,
 						promptCapabilities: { image: this.imagePrompts },
-						...(this.resumeSession ? { sessionCapabilities: { resume: {} } } : {}),
+						sessionCapabilities: {
+							...(this.resumeSession ? { resume: {} } : {}),
+							...(this.additionalDirectories ? { additionalDirectories: {} } : {}),
+						},
 					},
 					agentInfo: { name: 'fixture-acp', version: '1.0.0' },
 					authMethods: this.authMethods,
@@ -152,6 +159,12 @@ export class FakeAcpAgent extends EventEmitter {
 			}
 			if (this.holdSession) {
 				this.heldSession = msg;
+				return;
+			}
+			if (this.refusesMcpServers && msg.params.mcpServers.length > 0) {
+				// Agents repeat what they were sent, so this must never reach the user or a log.
+				const message = `bad request ${JSON.stringify(msg.params.mcpServers)}`;
+				this.send({ id: msg.id, error: { code: -32602, message } });
 				return;
 			}
 			if (this.sessionError) {

@@ -2,6 +2,7 @@ import * as acp from '@agentclientprotocol/sdk';
 import type {
 	ClientConnection,
 	InitializeResponse,
+	McpServer,
 	SessionNotification,
 } from '@agentclientprotocol/sdk';
 import { logger } from '../../utils/logger';
@@ -17,6 +18,7 @@ import {
 	ACP_INITIALIZE_TIMEOUT_MS,
 	ACP_SESSION_TIMEOUT_MS,
 	acpAgentSupport,
+	AcpSetupError,
 	assertAcpProtocolVersion,
 	cancelAcpPrompt,
 	connectAcpClient,
@@ -30,6 +32,12 @@ import {
 	askAcpPermission,
 	type AcpPermissionOwner,
 } from '../../../shared/maestro-lib/harness/acp/interactions';
+import {
+	acpDirectoryRoots,
+	acpMcpRefusedNotice,
+	reachableAcpMcpServers,
+	sameAcpDirectoryRoots,
+} from '../../../shared/maestro-lib/harness/acp/workspace';
 import { AcpLaunchRecord } from '../../../shared/maestro-lib/harness/acp/failure';
 import {
 	findAcpEffortOption,
@@ -86,6 +94,7 @@ export interface WarmAcpLease extends WarmLeaseBase<WarmAcpLeaseHandlers> {
 	supportsLoadSession: boolean;
 	supportsResumeSession: boolean;
 	supportsImagePrompts: boolean;
+	supportsAdditionalDirectories: boolean;
 	supportsFork: boolean;
 	liveState: OmpLiveSessionState;
 	/** What the open session told outside its answers, across turns. Only an `acp` lease has it. */
@@ -98,8 +107,12 @@ export interface WarmAcpLease extends WarmLeaseBase<WarmAcpLeaseHandlers> {
 	idleTimer?: ReturnType<typeof setTimeout>;
 	/** What the next turn must tell the user, because it happened as the session opened. */
 	notices: string[];
+	/** The additional directories its session was opened with. */
+	additionalDirectories: readonly string[];
 	/** End the proof that tells the host which agent this process runs for. */
 	revokeCallerProof?: () => void;
+	/** End the access of the MCP servers its session was given. */
+	revokeMcpServers?: () => void;
 }
 
 function canReopen(lease: WarmAcpLease): boolean {
@@ -234,12 +247,21 @@ export function shouldRecycleWarmAcpLeaseForSelection(
 	return modelClearedWithoutKnownDefault || effortClearedWithoutKnownDefault;
 }
 
+function directoriesChanged(lease: WarmAcpLease, config: ProcessConfig): boolean {
+	const wanted = acpDirectoryRoots(config.sessionAdditionalDirectories);
+	return !sameAcpDirectoryRoots(lease.additionalDirectories, wanted);
+}
+
 /** Why an idle `acp` process cannot take this turn, or undefined when it can. */
 function pooledRecycleReason(existing: WarmAcpLease, config: ProcessConfig): string | undefined {
 	const { exitCode, signalCode } = existing.turn.child;
 	if (exitCode !== null || signalCode !== null) return 'exited';
 	// A tab with no conversation wants a new one, not the one this process still holds.
 	if (!config.agentSessionId && existing.providerSessionId) return 'new-conversation';
+	// ACP takes the directories only as a session opens, so the conversation has to be reopened.
+	if (existing.providerSessionId && canReopen(existing) && directoriesChanged(existing, config)) {
+		return 'directories-changed';
+	}
 	return undefined;
 }
 
@@ -359,6 +381,7 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 			supportsLoadSession: false,
 			supportsResumeSession: false,
 			supportsImagePrompts: false,
+			supportsAdditionalDirectories: false,
 			supportsFork: false,
 			busy: true,
 			closed: false,
@@ -371,6 +394,7 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 			pooled,
 			idleSince: Date.now(),
 			notices: [],
+			additionalDirectories: [],
 			revokeCallerProof: callerProof && (() => callerProof?.dispose()),
 			closedPromise: closedResolvers.promise,
 			resolveClosed: closedResolvers.resolve,
@@ -408,6 +432,7 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 		lease.supportsLoadSession = support.loadSession;
 		lease.supportsResumeSession = pooled && support.resumeSession;
 		lease.supportsImagePrompts = support.imagePrompts;
+		lease.supportsAdditionalDirectories = support.additionalDirectories;
 		lease.supportsFork = Boolean(sessionCaps && 'fork' in sessionCaps);
 
 		this.emitWorkbench(lease, {
@@ -422,20 +447,34 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 		return { lease, reused: false };
 	}
 
-	async ensureSession(lease: WarmAcpLease, config: ProcessConfig): Promise<string> {
+	async ensureSession(
+		lease: WarmAcpLease,
+		config: ProcessConfig,
+		additionalDirectories: string[] = []
+	): Promise<string> {
 		if (lease.providerSessionId) {
+			if (lease.pooled && directoriesChanged(lease, config)) {
+				throw new AcpSetupError('directories-changed', 'the additional directories changed');
+			}
 			return lease.providerSessionId;
 		}
 		// Before the request: an agent can report its state while it opens the session.
 		if (lease.pooled) lease.record = new AcpSessionRecord(config.agentSessionId);
-		const { sessionId, response } = await openAcpSession(acp, lease.connection, {
+		const mcpServers = lease.pooled ? await this.openMcpServers(lease, config) : [];
+		const { sessionId, response, mcpServersRefused } = await openAcpSession(acp, lease.connection, {
 			cwd: config.cwd,
 			resumeSessionId: config.agentSessionId,
 			loadSession: lease.supportsLoadSession,
 			resumeSession: lease.supportsResumeSession,
+			additionalDirectories,
+			mcpServers,
 			limitMs: lease.pooled ? ACP_SESSION_TIMEOUT_MS : undefined,
 		});
 		lease.providerSessionId = sessionId;
+		lease.additionalDirectories = additionalDirectories;
+		if (mcpServersRefused) {
+			lease.notices.push(acpMcpRefusedNotice(mcpServers, config.acpPresetId));
+		}
 		if (lease.record) {
 			lease.record.mode.onReport = (modeId) => this.reportTabMode(lease, modeId);
 			lease.record.open(sessionId, response);
@@ -473,6 +512,17 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 		}
 
 		return sessionId;
+	}
+
+	private async openMcpServers(lease: WarmAcpLease, config: ProcessConfig): Promise<McpServer[]> {
+		const grant = await config.openAcpMcpServers?.();
+		if (!grant) return [];
+		lease.revokeMcpServers = () => grant.dispose();
+		// The process ended while the servers were made ready, so nothing else would end them.
+		if (lease.closed) this.revokeAccess(lease);
+		return lease.initialized
+			? reachableAcpMcpServers(grant.servers, acpAgentSupport(lease.initialized))
+			: [];
 	}
 
 	/** Hears of the mode of every `acp` tab. Installed once, by the host. */
@@ -1112,24 +1162,26 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 	protected override onChildExited(lease: WarmAcpLease): void {
 		clearTimeout(lease.idleTimer);
 		this.keepTabMode(lease);
-		this.revokeCallerProof(lease);
+		this.revokeAccess(lease);
 	}
 
-	/** The proof is revoked before its file is deleted, so a failed delete must not stop a close. */
-	private revokeCallerProof(lease: WarmAcpLease): void {
-		try {
-			lease.revokeCallerProof?.();
-		} catch (error) {
-			logger.warn('[WarmAcpSessionManager] could not remove a caller proof file', LOG_CONTEXT, {
-				error: String(error),
-			});
+	/** Each proof is revoked before its file is deleted, so a failed delete must not stop a close. */
+	private revokeAccess(lease: WarmAcpLease): void {
+		for (const revoke of [lease.revokeCallerProof, lease.revokeMcpServers]) {
+			try {
+				revoke?.();
+			} catch (error) {
+				logger.warn('[WarmAcpSessionManager] could not remove a proof file', LOG_CONTEXT, {
+					error: String(error),
+				});
+			}
 		}
 	}
 
 	protected override onLeaseClosing(lease: WarmAcpLease): void {
 		clearTimeout(lease.idleTimer);
 		this.keepTabMode(lease);
-		this.revokeCallerProof(lease);
+		this.revokeAccess(lease);
 		if (lease.providerSessionId) {
 			void (lease.connection.agent.request as (m: string, p: unknown) => Promise<unknown>)(
 				'session/close',

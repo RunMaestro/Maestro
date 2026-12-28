@@ -25,6 +25,8 @@ Enabling the feature is only half of it. The agent reaches Maestro through an MC
 | OpenCode      | `~/.config/opencode/opencode.json` (XDG aware) |
 | Factory Droid | `~/.factory/mcp.json`                          |
 
+An ACP agent has no entry in its own config. Maestro keeps your choice in its own data folder and gives the server to the agent when a conversation opens, so a change applies to the next conversation you open. The row shows only while **ACP Agents** is on.
+
 The setup pane shows install status per provider, and installing is reversible. Removing the entry is a supported action, not something you have to go hand-edit.
 
 ## What the agent can actually do

@@ -36,6 +36,7 @@ import {
 	mcpInjectionProblem,
 	mergeMcpInjectionArgs,
 	MCP_CONFIG_BY_AGENT,
+	pluginBridgeServerSpec,
 	type NativeMcpConfigFacts,
 } from '../../../../shared/plugins/mcp-agent-config';
 import { parse as parseToml } from 'smol-toml';
@@ -43,6 +44,7 @@ import { resolveAgentOwnCommand } from '../../../../shared/maestro-lib/launch/ag
 import type { AcpLaunchSettings } from '../../../../shared/acp/capabilities';
 import { acpPresetIdFor } from '../../../../shared/acp/presets';
 import { recordAcpCapabilities } from '../../../agents/acp-capabilities';
+import { openAcpMcpServers } from '../../../agents/acp-mcp-servers';
 import { presentDirectories } from '../../../../shared/maestro-lib/launch/cwd';
 import type { InteractiveReplayController } from '../../../agents/claude-interactive-replay';
 import type {
@@ -1046,23 +1048,13 @@ async function handleProcessSpawnImpl(
 				cleanupRunProofs();
 				throw error;
 			}
-			const mcpSpec = {
-				command: process.execPath,
-				args: [resolveMaestroCliScriptPath(), 'mcp', 'serve', '--tab', baseSessionId],
-				env: {
-					ELECTRON_RUN_AS_NODE: '1',
-					MAESTRO_PLUGIN_RUN_TOKEN_FILE: pluginRunProofFile,
-					// The agent's MCP client forwards only a sanitized env subset to
-					// the spawned bridge; forward the data-dir overrides the app
-					// itself honors so the bridge resolves the SAME discovery file
-					// (else custom-data-dir / dev installs silently connect nowhere
-					// and advertise zero tools).
-					...(process.env.MAESTRO_USER_DATA
-						? { MAESTRO_USER_DATA: process.env.MAESTRO_USER_DATA }
-						: {}),
-					...(process.env.XDG_CONFIG_HOME ? { XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME } : {}),
-				},
-			};
+			const mcpSpec = pluginBridgeServerSpec({
+				execPath: process.execPath,
+				cliScriptPath: resolveMaestroCliScriptPath(),
+				runProofFile: pluginRunProofFile,
+				hostEnv: process.env,
+				tabId: baseSessionId,
+			});
 			// Cheap pure pre-build to learn whether this strategy needs temp
 			// files; only then allocate a unique per-spawn dir (so concurrent
 			// spawns never share/clobber a config) and rebuild with real paths.
@@ -1771,6 +1763,25 @@ async function handleProcessSpawnImpl(
 		ompWorkbenchWarmRpc,
 		persistentNativeProcess,
 		issueProcessCallerProof,
+		openAcpMcpServers:
+			config.toolType === 'acp' && !sshRemoteUsed
+				? () =>
+						openAcpMcpServers({
+							agentId: baseSessionId,
+							agentExists: callerAgentExists(),
+							coworkingEnabled: isEncoreFeatureEnabled(settingsStore, 'coworking'),
+							// Turns of any source share a process that stays open.
+							unattended: persistentNativeProcess || config.querySource !== 'user',
+							processBinding:
+								persistentNativeProcess && callerTabId
+									? {
+											agentId: baseSessionId,
+											tabId: callerTabId,
+											spawnGeneration: callerSpawnGeneration,
+										}
+									: undefined,
+						})
+				: undefined,
 		// Under the agent's saved settings, because every reader looks its capabilities up by
 		// those. An agent that is not saved yet is recorded on its next turn.
 		onAcpSession:

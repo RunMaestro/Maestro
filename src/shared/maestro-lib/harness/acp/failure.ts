@@ -245,6 +245,18 @@ export function describeAcpFailure(
 				return failure(
 					'An attached image could not be read. This message was not sent. Remove the image, then send it again.'
 				);
+			case 'directories-unsupported':
+				return failure(
+					`${name} cannot use additional directories. This message was not sent. Remove them under Additional Directories in this agent's settings, then send it again.`
+				);
+			case 'directory-read-only':
+				return failure(
+					`${name} cannot be held to read-only access in ${plainText(error.message)}, because the Agent Client Protocol can only open a directory whole. This message was not sent. Under Additional Directories in this agent's settings, allow writing there or remove the directory, then send it again.`
+				);
+			case 'directories-changed':
+				return failure(
+					`The Additional Directories of this agent changed, and ${preset?.label ?? 'the ACP agent'} can use the new ones only in a new conversation. This message was not sent. Open a new tab, or undo the change.`
+				);
 		}
 	}
 	if (exit) {

@@ -221,6 +221,43 @@ describe('the prompt of an acp turn in the CLI', () => {
 		]);
 	});
 
+	it('opens the session with the directories and the plugin tools of the run', async () => {
+		const agent = new FakeAcpAgent(false);
+		agent.additionalDirectories = true;
+		await expect(
+			run(agent, undefined, undefined, {
+				additionalDirectories: [{ path: process.cwd(), read: true, write: true }],
+				pluginRunProofFile: '/proof',
+				mcpCliScriptPath: '/cli.js',
+			})
+		).resolves.toMatchObject({ success: true });
+
+		expect(agent.sentCalls().find((call) => call.method === 'session/new')?.params).toMatchObject({
+			additionalDirectories: [process.cwd()],
+			mcpServers: [
+				{
+					name: 'maestro',
+					args: ['/cli.js', 'mcp', 'serve'],
+					env: expect.arrayContaining([{ name: 'MAESTRO_PLUGIN_RUN_TOKEN_FILE', value: '/proof' }]),
+				},
+			],
+		});
+	});
+
+	it('opens no session when a directory is granted for reading only', async () => {
+		const agent = new FakeAcpAgent(false);
+		agent.additionalDirectories = true;
+		await expect(
+			run(agent, undefined, undefined, {
+				additionalDirectories: [{ path: process.cwd(), read: true, write: false }],
+			})
+		).resolves.toMatchObject({
+			success: false,
+			error: expect.stringContaining('read-only access'),
+		});
+		expect(agent.sentCalls().map((call) => call.method)).toEqual(['initialize']);
+	});
+
 	it('opens no session when the agent takes no images', async () => {
 		const agent = new FakeAcpAgent(false);
 		agent.imagePrompts = false;

@@ -9,6 +9,11 @@ import {
 	AcpEventTranslator,
 } from '../../../shared/maestro-lib/harness/acp/events';
 import { acpImageBlocks } from '../../../shared/maestro-lib/harness/acp/prompt';
+import {
+	acpMcpRefusedNotice,
+	assertAcpDirectoryRoots,
+	reachableAcpMcpServers,
+} from '../../../shared/maestro-lib/harness/acp/workspace';
 import { AcpSessionRecord } from '../../../shared/maestro-lib/harness/acp/session-record';
 import {
 	acpAgentSupport,
@@ -299,6 +304,19 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 		if (this.nativeOnly) this.imageBlocks();
 	}
 
+	/**
+	 * The directories to open the session with. Refuses a turn whose grants the agent cannot
+	 * keep to, before it opens a session. Another provider has no way to take them.
+	 */
+	protected directoryRoots(supported: boolean): string[] {
+		const grants = this.config.sessionAdditionalDirectories;
+		if (this.nativeOnly) return assertAcpDirectoryRoots(grants, supported);
+		if (grants?.length) {
+			throw new Error('ACP native mode cannot preserve per-directory read/write grants');
+		}
+		return [];
+	}
+
 	protected handleSessionUpdate(notification: SessionNotification): void {
 		if (this.isSuperseded() || !this.promptSent) return;
 		if (this.providerSessionId && notification.sessionId !== this.providerSessionId) return;
@@ -420,8 +438,9 @@ class AcpTurn extends AcpTurnBase {
 		this.launch.initialized = initialized;
 		if (this.finishIfCancelled()) return;
 		assertAcpProtocolVersion(initialized);
-		const { loadSession, resumeSession, imagePrompts } = acpAgentSupport(initialized);
-		const canResume = this.nativeOnly && resumeSession;
+		const support = acpAgentSupport(initialized);
+		const { loadSession, imagePrompts } = support;
+		const canResume = this.nativeOnly && support.resumeSession;
 		this.capabilities = {
 			...this.capabilities,
 			agentVersion: initialized.agentInfo?.version,
@@ -429,16 +448,21 @@ class AcpTurn extends AcpTurnBase {
 			imagePrompts,
 		};
 		this.assertImagesDeliverable();
-		if ((config.sessionAdditionalDirectories?.length ?? 0) > 0) {
-			throw new Error('ACP native mode cannot preserve per-directory read/write grants');
-		}
-		const { sessionId, response } = await openAcpSession(sdk, this.connection, {
+		const additionalDirectories = this.directoryRoots(support.additionalDirectories);
+		const mcp = await config.openAcpMcpServers?.();
+		if (mcp) void this.turn.done.then(() => mcp.dispose());
+		if (this.finishIfCancelled()) return;
+		const mcpServers = reachableAcpMcpServers(mcp?.servers ?? [], support);
+		const { sessionId, response, mcpServersRefused } = await openAcpSession(sdk, this.connection, {
 			cwd: config.cwd,
 			resumeSessionId: config.agentSessionId,
 			loadSession,
 			resumeSession: canResume,
+			additionalDirectories,
+			mcpServers,
 			limitMs: this.nativeOnly ? ACP_SESSION_TIMEOUT_MS : undefined,
 		});
+		if (mcpServersRefused) this.notices.push(acpMcpRefusedNotice(mcpServers, config.acpPresetId));
 		record?.open(sessionId, response);
 		if (this.finishIfCancelled()) return;
 		this.providerSessionId = sessionId;
@@ -541,12 +565,11 @@ class WarmAcpTurn extends AcpTurnBase {
 		if (await this.cleanupIfCancelled()) return;
 		this.assertImagesDeliverable();
 
-		if (
-			config.toolType !== 'antigravity' &&
-			(config.sessionAdditionalDirectories?.length ?? 0) > 0
-		) {
-			throw new Error('ACP native mode cannot preserve per-directory read/write grants');
-		}
+		// Antigravity got them as launch arguments.
+		const additionalDirectories =
+			config.toolType === 'antigravity'
+				? []
+				: this.directoryRoots(lease.supportsAdditionalDirectories);
 		const needsLoadSession =
 			Boolean(config.agentSessionId) && lease.providerSessionId !== config.agentSessionId;
 		if (needsLoadSession && !lease.supportsLoadSession && !lease.supportsResumeSession) {
@@ -557,7 +580,8 @@ class WarmAcpTurn extends AcpTurnBase {
 
 		const providerSessionId = await warmAcpSessionManager.ensureSession(
 			lease,
-			this.startedOver ? { ...config, agentSessionId: undefined } : config
+			this.startedOver ? { ...config, agentSessionId: undefined } : config,
+			additionalDirectories
 		);
 		if (await this.cleanupIfCancelled()) return;
 		this.providerSessionId = providerSessionId;

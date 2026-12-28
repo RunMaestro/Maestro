@@ -55,6 +55,7 @@ import {
 	buildMcpInjection,
 	mergeMcpInjectionArgs,
 	MCP_CONFIG_BY_AGENT,
+	pluginBridgeServerSpec,
 } from '../../shared/plugins/mcp-agent-config';
 import {
 	getActivePluginManager,
@@ -933,20 +934,12 @@ export async function buildSpawnSpec(
 			pluginRunProofFile = createPluginRunProofFile(pluginRunToken, config.timeoutMs + 60_000);
 			const injection = buildMcpInjection(
 				mcpCap,
-				{
-					command: process.execPath,
-					args: [resolveMaestroCliScriptPath(), 'mcp', 'serve'],
-					env: {
-						ELECTRON_RUN_AS_NODE: '1',
-						MAESTRO_PLUGIN_RUN_TOKEN_FILE: pluginRunProofFile,
-						...(process.env.MAESTRO_USER_DATA
-							? { MAESTRO_USER_DATA: process.env.MAESTRO_USER_DATA }
-							: {}),
-						...(process.env.XDG_CONFIG_HOME
-							? { XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME }
-							: {}),
-					},
-				},
+				pluginBridgeServerSpec({
+					execPath: process.execPath,
+					cliScriptPath: resolveMaestroCliScriptPath(),
+					runProofFile: pluginRunProofFile,
+					hostEnv: process.env,
+				}),
 				{ tmpDir: os.tmpdir(), join: path.join }
 			);
 			if (injection.files.length === 0) {

@@ -84,6 +84,12 @@ A prompt is one text block, then one image block for each image. New and resumed
 - **Images:** only when the live agent advertises `promptCapabilities.image`. Otherwise, or when an image cannot be read, the turn ends with the reason before a session opens. Nothing is sent, so the next message is still a first turn and gets the system prompt.
 - **Files the user mentions with `@`:** the path stays in the text as the user typed it, as for every provider. The agent reads the file with its own tools.
 
+A session is opened with its directories and MCP servers, on `session/new` and on `session/load` (`workspace.ts` in the same folder):
+
+- **Additional directories:** in `additionalDirectories`, only when the live agent advertises that capability. ACP cannot hold an agent to read-only access, so a read-only grant stops the turn and names the directory. Without the capability, any grant stops the turn and names the setting. Both stop it before a session opens. When the grants change while a persistent process runs, Maestro reopens the conversation in a new process. An agent that cannot reopen one gets no prompt, and the user is told to open a new tab.
+- **MCP servers:** the plugin tool bridge, and Coworking when the user installed it for ACP agents (`openAcpMcpServers()` in `src/main/agents/acp-mcp-servers.ts`; `maestro-cli` passes the bridge only). Nothing is written to the agent's own configuration. An HTTP or SSE server goes only to an agent that advertises that transport. When the agent refuses the list, Maestro asks once more with an empty list and shows a notice with the names of the servers. The notice never repeats the agent's error, which can contain what Maestro sent. Access to plugin tools ends with the process.
+- **A run that requires plugin tools** is refused for `acp`, because an agent may refuse the servers.
+
 ## Permissions of an `acp` agent
 
 An `acp` agent is started without knowing the permission mode, so Maestro applies the mode of each turn over the protocol. `decideAcpPermission()` in `src/shared/maestro-lib/harness/acp/interactions.ts` answers a request, and `applyAcpTurnMode()` in `session-mode.ts` beside it sets the session mode. The other ACP providers are started in their mode and do not use these rules.

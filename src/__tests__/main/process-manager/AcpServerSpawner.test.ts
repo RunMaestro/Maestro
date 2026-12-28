@@ -723,6 +723,112 @@ describe('the persistent process of an acp chat tab', () => {
 		}
 	);
 
+	const DATA = { path: '/data', read: true, write: true };
+	const roots = (agent: FakeAcpAgent) =>
+		agent
+			.sentCalls()
+			.filter((call) => call.method === 'session/new' || call.method === 'session/load')
+			.map((call) => [call.method, call.params?.additionalDirectories]);
+
+	it('reopens the conversation when the additional directories change', async () => {
+		const agents = [new FakeAcpAgent(false), new FakeAcpAgent(false)];
+		for (const agent of agents) agent.additionalDirectories = true;
+		const d = desktop(...agents);
+		const more = [DATA, { ...DATA, path: '/more' }];
+		await d.turn('tab-1', { sessionAdditionalDirectories: [DATA] });
+		await d.turn('tab-1', {
+			sessionAdditionalDirectories: more,
+			agentSessionId: 'acp-session',
+		});
+		await d.turn('tab-1', {
+			sessionAdditionalDirectories: more.toReversed(),
+			agentSessionId: 'acp-session',
+		});
+
+		expect(agents.map(roots)).toEqual([
+			[['session/new', ['/data']]],
+			[['session/load', ['/data', '/more']]],
+		]);
+	});
+
+	it('sends nothing when directories change and the agent cannot reopen', async () => {
+		const agent = new FakeAcpAgent(false, false);
+		agent.additionalDirectories = true;
+		const d = desktop(agent);
+		await d.turn('tab-1', { sessionAdditionalDirectories: [DATA] });
+		d.start('tab-1', { agentSessionId: 'acp-session' });
+		await vi.waitFor(() => expect(d.exits).toHaveLength(2), { interval: 5 });
+
+		expect(d.errors).toEqual([
+			expect.objectContaining({ message: expect.stringContaining('Open a new tab') }),
+		]);
+		expect(methods(agent).filter((method) => method === 'session/prompt')).toHaveLength(1);
+		expect(isOpen('tab-1')).toBe(true);
+	});
+
+	it.each([
+		['a read-only directory', true, { ...DATA, write: false }, 'read-only access in "/data"'],
+		['any directory without the capability', false, DATA, "Additional Directories in this agent's"],
+	])('refuses %s before it opens a session', async (_label, supported, directory, words) => {
+		for (const persistentNativeProcess of [true, false]) {
+			const agent = new FakeAcpAgent(false);
+			agent.additionalDirectories = supported;
+			const d = desktop(agent);
+			d.start('tab-1', { persistentNativeProcess, sessionAdditionalDirectories: [directory] });
+			await expect(d.exited).resolves.not.toBe(0);
+			expect(methods(agent)).toEqual(['initialize']);
+			expect(d.errors).toEqual([
+				expect.objectContaining({ message: expect.stringContaining(words) }),
+			]);
+		}
+	});
+
+	it.each([
+		['one persistent process', true],
+		['a one-shot process', false],
+	])('gives MCP servers to %s until it ends', async (_label, persistentNativeProcess) => {
+		const agent = new FakeAcpAgent(false);
+		const d = desktop(agent);
+		const dispose = vi.fn();
+		const env = [{ name: 'SECRET', value: 'token-value' }];
+		const servers = [{ name: 'maestro', command: '/bin/node', args: [], env }];
+		const openAcpMcpServers = vi.fn(async () => ({ servers, dispose }));
+		await d.turn('tab-1', { openAcpMcpServers, persistentNativeProcess });
+
+		const opening = agent.sentCalls().find((call) => call.method === 'session/new');
+		expect(opening?.params?.mcpServers).toEqual(servers);
+		if (persistentNativeProcess) {
+			await d.turn('tab-1', { openAcpMcpServers, agentSessionId: 'acp-session' });
+			expect(openAcpMcpServers).toHaveBeenCalledOnce();
+			expect(dispose).not.toHaveBeenCalled();
+			await warmAcpSessionManager.closeTab('tab-1');
+		} else {
+			agent.exit(0);
+		}
+		await vi.waitFor(() => expect(dispose).toHaveBeenCalled(), { interval: 5 });
+	});
+
+	it.each([[true], [false]])(
+		'says once that the agent refused the servers, and repeats no secret (persistent: %s)',
+		async (persistentNativeProcess) => {
+			const agent = new FakeAcpAgent(false);
+			agent.refusesMcpServers = true;
+			const d = desktop(agent);
+			const env = [{ name: 'SECRET', value: 'token-value' }];
+			await d.turn('tab-1', {
+				persistentNativeProcess,
+				openAcpMcpServers: async () => ({
+					servers: [{ name: 'maestro', command: '/bin/node', args: [], env }],
+					dispose: () => {},
+				}),
+			});
+
+			expect(d.notices.join('').match(/refused the MCP servers/g)).toHaveLength(1);
+			expect(d.notices.join('')).toContain('"maestro"');
+			expect(JSON.stringify([d.notices, d.data, d.errors])).not.toContain('token-value');
+		}
+	);
+
 	it('keeps the conversation of a turn whose images it refused', async () => {
 		const agent = new FakeAcpAgent(false, false);
 		agent.imagePrompts = false;

@@ -97,6 +97,7 @@ import {
 	mergeMcpInjectionArgs,
 	MCP_CONFIG_BY_AGENT,
 } from '../../shared/plugins/mcp-agent-config';
+import { hostPluginBridge } from './plugin-bridge';
 import type { AgentSendProgressEvent } from '../../shared/plugins/rpc-protocol';
 import { buildCliWakaTimeHeartbeat } from './wakatime';
 import {
@@ -446,24 +447,9 @@ function localPluginMcp(
 	overrides: SpawnOverrides
 ): { args: string[]; env: Record<string, string> } {
 	const cap = MCP_CONFIG_BY_AGENT[toolType];
-	if (!cap?.verified || !overrides.pluginRunProofFile || !overrides.mcpCliScriptPath)
-		return { args: [], env: {} };
-	const injection = buildMcpInjection(
-		cap,
-		{
-			command: process.execPath,
-			args: [overrides.mcpCliScriptPath, 'mcp', 'serve'],
-			env: {
-				ELECTRON_RUN_AS_NODE: '1',
-				MAESTRO_PLUGIN_RUN_TOKEN_FILE: overrides.pluginRunProofFile,
-				...(process.env.MAESTRO_USER_DATA
-					? { MAESTRO_USER_DATA: process.env.MAESTRO_USER_DATA }
-					: {}),
-				...(process.env.XDG_CONFIG_HOME ? { XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME } : {}),
-			},
-		},
-		{ tmpDir: os.tmpdir(), join: path.join }
-	);
+	const bridge = hostPluginBridge(overrides);
+	if (!cap?.verified || !bridge) return { args: [], env: {} };
+	const injection = buildMcpInjection(cap, bridge, { tmpDir: os.tmpdir(), join: path.join });
 	if (injection.files.length) return { args: [], env: {} };
 	return { args: injection.globalArgs, env: injection.env };
 }

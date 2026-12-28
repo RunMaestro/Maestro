@@ -30,6 +30,7 @@ import {
 	requireEncoreFeature,
 	type EncoreSettingsReader,
 } from '../../../shared/encoreFeatureDefaults';
+import { providerDisabledReason } from '../../../shared/providerEncoreGate';
 
 const LOG_CTX = '[Coworking][IPC]';
 
@@ -53,6 +54,7 @@ export function registerCoworkingHandlers(deps: CoworkingHandlerDependencies): v
 	// install wrote, and turning the feature off is exactly when a user cleans up.
 	const requireCoworking = () =>
 		requireEncoreFeature(deps.settingsStore, 'coworking', 'CoworkingDisabled');
+	const encoreFeatures = () => deps.settingsStore.get('encoreFeatures');
 
 	ipcMain.handle(
 		'coworking:getInstallStatus',
@@ -60,7 +62,7 @@ export function registerCoworkingHandlers(deps: CoworkingHandlerDependencies): v
 			handlerOpts('getInstallStatus'),
 			async (): Promise<CoworkingInstallStatus[]> => {
 				const { getInstallStatus } = await import('../../coworking/coworking-installer');
-				return getInstallStatus();
+				return getInstallStatus(encoreFeatures);
 			}
 		)
 	);
@@ -69,6 +71,8 @@ export function registerCoworkingHandlers(deps: CoworkingHandlerDependencies): v
 		'coworking:install',
 		withIpcErrorLogging(handlerOpts('install'), async (agentId: string): Promise<void> => {
 			requireCoworking();
+			const providerOff = providerDisabledReason(agentId, encoreFeatures);
+			if (providerOff) throw new Error(providerOff);
 			const { installFor } = await import('../../coworking/coworking-installer');
 			await installFor(agentId);
 		})
@@ -87,7 +91,7 @@ export function registerCoworkingHandlers(deps: CoworkingHandlerDependencies): v
 		withIpcErrorLogging(handlerOpts('installAll'), async () => {
 			requireCoworking();
 			const { installForAll } = await import('../../coworking/coworking-installer');
-			return installForAll();
+			return installForAll(encoreFeatures);
 		})
 	);
 
