@@ -14,6 +14,7 @@ vi.mock('../../../main/utils/logger', () => ({
 }));
 
 import { runMigrations } from '../../../main/stats/migrations';
+import { CREATE_META_TABLE_SQL } from '../../../main/stats/schema';
 import {
 	clearConductorActivityCache,
 	getActivityCounts,
@@ -62,6 +63,7 @@ describe.skipIf(!canLoadNodeSqlite())('conductor activity (real SQLite)', () => 
 	beforeEach(() => {
 		clearConductorActivityCache();
 		db = openNodeSqliteDb<Database.Database>();
+		db.prepare(CREATE_META_TABLE_SQL).run();
 		runMigrations(db);
 	});
 
