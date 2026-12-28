@@ -305,9 +305,14 @@ Start only after every release in scope verifies.
    2048px JPEG, `release-<versions>-<subject>-share.jpg`.
 7. **X: the last announcement out.** One post as @RunMaestroAI with the share
    JPEG: `node scripts/x-post.mjs --text-file <f> --image <share.jpg>`, with
-   `--dry-run` first. At most 280 weighted characters (a URL counts 23). Name each
-   version, lead with the step 2 top scorer in user words, and link the
-   release page (both pages for `all`, if they fit). The notes style rules apply: one emoji per item, no
+   `--dry-run` first. The text file holds the post, a line of exactly `---`,
+   then the follow-up: one short line plus the release page URL (both pages for
+   `all`, if they fit). Each part is at most 280 weighted characters (a URL
+   counts 23). The post carries no URL and must make sense alone: name each
+   version and lead with the step 2 top scorer in user words. The script posts
+   the first part and queues the second, and the RunMaestro.ai Cue command
+   `x-followups` sends it as a reply 30 minutes later. Do not wait for that reply
+   or post it by hand. The notes style rules apply: one emoji per item, no
    em or en dashes, and no line from the previous release post (read the last <!-- doc-refs-ignore -->
    `scripts/announce-drafts/*-x.md`). Report the tweet URL.
 8. Commit the template, the Discord draft, the art, and the X text
@@ -360,14 +365,15 @@ One message to the conductor, ending with a BLUF. The tweet URL in it is what
 
 ## Recovery
 
-| Symptom                                             | Response                                                                                                                             |
-| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| A check failed in a test unrelated to the release   | Re-run the failed jobs once (`gh run rerun <id> --failed`). A second failure stops the release: report the test name and error       |
-| A check failed in something the release changed     | Stop. The branch owner fixes it on main (merged into rc for rc), then `tag` again                                                    |
-| A platform build failed                             | The draft stays unpublished with the files that built. Re-run the failed build job; the publish step attaches the rest and publishes |
-| Empty public release, curated draft holds the files | `verify --tag vX --repair`                                                                                                           |
-| Two release runs for one tag                        | `watch` cancels the twin; nothing to do                                                                                              |
-| An agent's turn hit the 30-minute limit             | Ask it to check state first (`preflight`, `watch`, `verify` are all safe to repeat) and not redo work that landed                    |
-| Resend refuses the broadcast                        | Stop. Report the error; the broadcast stays a draft and can be sent later without rebuilding                                         |
-| Artlist hangs or every Interceptor verb goes stale  | Retry once in a fresh `INTERCEPTOR_GROUP`. A second failure: post nothing to X, report the session URL. The conductor decides        |
-| `x-post.mjs` refuses (wrong account, no compose)    | Nothing was posted. Report the error; the post can go out later from the committed text and the share JPEG                           |
+| Symptom                                                                     | Response                                                                                                                                                                                                                                                        |
+| --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A check failed in a test unrelated to the release                           | Re-run the failed jobs once (`gh run rerun <id> --failed`). A second failure stops the release: report the test name and error                                                                                                                                  |
+| A check failed in something the release changed                             | Stop. The branch owner fixes it on main (merged into rc for rc), then `tag` again                                                                                                                                                                               |
+| A platform build failed                                                     | The draft stays unpublished with the files that built. Re-run the failed build job; the publish step attaches the rest and publishes                                                                                                                            |
+| Empty public release, curated draft holds the files                         | `verify --tag vX --repair`                                                                                                                                                                                                                                      |
+| Two release runs for one tag                                                | `watch` cancels the twin; nothing to do                                                                                                                                                                                                                         |
+| An agent's turn hit the 30-minute limit                                     | Ask it to check state first (`preflight`, `watch`, `verify` are all safe to repeat) and not redo work that landed                                                                                                                                               |
+| Resend refuses the broadcast                                                | Stop. Report the error; the broadcast stays a draft and can be sent later without rebuilding                                                                                                                                                                    |
+| Artlist hangs or every Interceptor verb goes stale                          | Retry once in a fresh `INTERCEPTOR_GROUP`. A second failure: post nothing to X, report the session URL. The conductor decides                                                                                                                                   |
+| `x-post.mjs` refuses (wrong account, no compose, link above the `---` line) | Nothing was posted. For a link, move it below `---` and run it again. Otherwise report the error; the post can go out later from the committed text and the share JPEG                                                                                          |
+| `x-post.mjs` exits with an error after the post went up                     | Do not run it again. Find the post on https://x.com/RunMaestroAI, then run `node scripts/x-followup.mjs list` in RunMaestro.ai to see whether its link is queued. If it is not: `node scripts/x-followup.mjs add --key <name> --post <url> --text-file <draft>` |
