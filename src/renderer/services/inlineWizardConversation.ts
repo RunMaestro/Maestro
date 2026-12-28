@@ -13,6 +13,7 @@ import type { ToolType, ProcessConfig } from '../types';
 import type { InlineWizardMessage } from '../hooks/batch/inlineWizard/types';
 import type { ExistingDocument as BaseExistingDocument } from '../utils/existingDocsDetector';
 import { logger } from '../utils/logger';
+import { CLAUDE_WIZARD_INTERVIEW_ARGS } from '../utils/claudeWizard';
 import { extractGrokTextFromJsonl, GROK_WIZARD_DISCOVERY_ARGS } from '../utils/grokWizard';
 import {
 	parseStructuredOutput,
@@ -562,13 +563,14 @@ function buildArgsForAgent(agent: any): string[] {
 			if (!args.includes('--include-partial-messages')) {
 				args.push('--include-partial-messages');
 			}
-			// Restrict to read-only tools during wizard conversation
-			// The agent can read files to understand the project, but cannot write/edit
-			// This ensures the wizard conversation phase doesn't make code changes
+			// The interview reads the project and must not change it.
+			// --allowedTools only pre-approves the read tools; the interview args
+			// are what block the shell and file-writing tools.
 			if (!args.includes('--allowedTools')) {
 				// Split tools into separate arguments for better cross-platform compatibility (especially Windows)
 				args.push('--allowedTools', 'Read', 'Glob', 'Grep', 'LS');
 			}
+			args.push(...CLAUDE_WIZARD_INTERVIEW_ARGS);
 			return args;
 		}
 

@@ -29,6 +29,7 @@ import {
 import { wizardDebugLogger } from './phaseGenerator';
 import { agentNotInstalledMessage } from '../../../../shared/agentInstall';
 import { getPlatform } from '../../../utils/platformUtils';
+import { CLAUDE_WIZARD_INTERVIEW_ARGS } from '../../../utils/claudeWizard';
 import { extractGrokTextFromJsonl, GROK_WIZARD_DISCOVERY_ARGS } from '../../../utils/grokWizard';
 import {
 	getClaudeTokenSourceFields,
@@ -815,6 +816,8 @@ class ConversationManager {
 				if (!args.includes('--include-partial-messages')) {
 					args.push('--include-partial-messages');
 				}
+				// The interview reads the project and must not change it.
+				args.push(...CLAUDE_WIZARD_INTERVIEW_ARGS);
 				return args;
 			}
 

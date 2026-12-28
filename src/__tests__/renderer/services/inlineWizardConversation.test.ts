@@ -28,6 +28,7 @@ import {
 	startInlineWizardConversation,
 	sendWizardMessage,
 } from '../../../renderer/services/inlineWizardConversation';
+import { CLAUDE_WIZARD_INTERVIEW_ARGS } from '../../../renderer/utils/claudeWizard';
 
 describe('inlineWizardConversation', () => {
 	beforeEach(() => {
@@ -78,8 +79,11 @@ describe('inlineWizardConversation', () => {
 			// Also verify --include-partial-messages is present
 			expect(spawnCall.args).toContain('--include-partial-messages');
 
-			// Verify read-only tools restriction
+			// Reading is pre-approved; the shell and file-writing tools are denied
 			expect(spawnCall.args).toContain('--allowedTools');
+			expect(spawnCall.args).toEqual(expect.arrayContaining([...CLAUDE_WIZARD_INTERVIEW_ARGS]));
+			// Plan mode would park a TUI interview on a permission dialog
+			expect(spawnCall.args).not.toContain('--permission-mode');
 
 			// Clean up - simulate exit
 			const exitCallback = mockMaestro.process.onExit.mock.calls[0][0];
