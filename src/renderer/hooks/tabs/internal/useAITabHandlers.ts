@@ -17,6 +17,11 @@ import { isWebDesktop } from '../../../utils/runtimeContext';
 import { closeAiTabInSession } from '../../../services/aiTabClose';
 import { requestDesktopTabCloses } from '../../../services/desktopTabClose';
 import { cycleTabThinkingMode } from '../../../services/tabThinkingMode';
+import {
+	markTabUnreadThroughDesktop,
+	renameTabThroughDesktop,
+	starTabThroughDesktop,
+} from '../../../services/desktopTabEdit';
 import { noteDesktopAiTabSelection } from '../../../utils/desktopTabSelectionSync';
 import {
 	addAiTabToUnifiedHistory,
@@ -236,7 +241,26 @@ export function useAITabHandlers(
 			sessionId?: string
 		) => {
 			const { activeSessionId } = useSessionStore.getState();
-			updateSessionWith(sessionId ?? activeSessionId, (s) => {
+			const targetSessionId = sessionId ?? activeSessionId;
+			if (isWebDesktop()) {
+				const session = targetSessionId ? getSessionById(targetSessionId) : undefined;
+				for (const tab of session?.aiTabs ?? []) {
+					const owned = projectTabProvider(
+						session!,
+						tab,
+						provider ?? resolveTabNativeProvider(tab, session!)
+					).tab;
+					if (owned?.agentSessionId !== agentSessionId) continue;
+					if (updates.name !== undefined) {
+						void renameTabThroughDesktop(targetSessionId, tab.id, updates.name);
+					}
+					if (updates.starred !== undefined) {
+						void starTabThroughDesktop(targetSessionId, tab.id, updates.starred);
+					}
+				}
+				return;
+			}
+			updateSessionWith(targetSessionId, (s) => {
 				return {
 					...s,
 					aiTabs: s.aiTabs.map((tab) =>
@@ -266,6 +290,10 @@ export function useAITabHandlers(
 
 	const handleTabMarkUnread = useCallback((tabId: string) => {
 		const { activeSessionId } = useSessionStore.getState();
+		if (isWebDesktop()) {
+			void markTabUnreadThroughDesktop(activeSessionId, tabId, true);
+			return;
+		}
 		updateAiTab(activeSessionId, tabId, (t) => ({ ...t, hasUnread: true }));
 	}, []);
 

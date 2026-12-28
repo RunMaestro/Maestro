@@ -13,6 +13,7 @@ import * as os from 'os';
 
 import { agentGroupLookup, type GroupVisibilityFields } from '../../groupHierarchy';
 import { resolveGroupLeads, type PeerRosterGroup } from '../../groupLead';
+import { readProjectKnowledge } from '../translation/knowledge-binding';
 import type { GroupChatSessionInfo } from './types';
 
 /** The persisted agent fields a mention reads. Every one is optional: a record is not trusted. */
@@ -25,6 +26,7 @@ export interface MentionableSession {
 	customPath?: string;
 	customArgs?: string;
 	customEnvVars?: Record<string, string>;
+	projectKnowledge?: unknown;
 	customModel?: string;
 	customEffort?: string;
 	cyberAccessProgram?: string;
@@ -95,6 +97,7 @@ export function toGroupChatSessionInfo(
 		customPath: session.customPath,
 		customArgs: session.customArgs,
 		customEnvVars: session.customEnvVars,
+		projectKnowledge: readProjectKnowledge(session.projectKnowledge),
 		customModel: session.customModel,
 		// The agent's own effort override, so a participant thinks as hard as its tab does.
 		customEffort: session.customEffort,

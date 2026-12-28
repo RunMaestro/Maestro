@@ -125,6 +125,53 @@ describe('crossProcessLock', () => {
 				expect(fs.readdirSync(dir)).toEqual([]);
 			});
 		});
+
+		it.skipIf(process.platform === 'win32')(
+			'preserves existing restrictive file permissions when replacing without explicit mode',
+			() => {
+				const target = path.join(dir, 'settings.json');
+				fs.writeFileSync(target, '{"token":"old"}', { mode: 0o600 });
+				fs.chmodSync(target, 0o600);
+
+				atomicWriteFileSync(target, '{"token":"new"}');
+
+				expect(fs.readFileSync(target, 'utf-8')).toBe('{"token":"new"}');
+				expect(fs.statSync(target).mode & 0o777).toBe(0o600);
+			}
+		);
+
+		it.skipIf(process.platform === 'win32')(
+			'honors an explicit mode option over the existing file mode',
+			() => {
+				const target = path.join(dir, 'token.json');
+				fs.writeFileSync(target, '{"token":"old"}', { mode: 0o644 });
+				fs.chmodSync(target, 0o644);
+
+				atomicWriteFileSync(target, '{"token":"new"}', { mode: 0o600 });
+
+				expect(fs.readFileSync(target, 'utf-8')).toBe('{"token":"new"}');
+				expect(fs.statSync(target).mode & 0o777).toBe(0o600);
+			}
+		);
+
+		it('skips POSIX mode preservation on Windows so synthetic mode bits are not copied', () => {
+			const originalDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+			Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+			const statSpy = vi.spyOn(fs, 'statSync');
+			const chmodSpy = vi.spyOn(fs, 'chmodSync');
+			try {
+				const target = path.join(dir, 'win-store.json');
+				fs.writeFileSync(target, '{"v":1}');
+
+				atomicWriteFileSync(target, '{"v":2}');
+
+				expect(fs.readFileSync(target, 'utf-8')).toBe('{"v":2}');
+				expect(statSpy).not.toHaveBeenCalled();
+				expect(chmodSpy).not.toHaveBeenCalled();
+			} finally {
+				if (originalDescriptor) Object.defineProperty(process, 'platform', originalDescriptor);
+			}
+		});
 	});
 
 	describe('backoffDelayMs', () => {

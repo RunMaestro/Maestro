@@ -320,6 +320,12 @@ export function extractNativeConversation(
 					break;
 				case 'function_call_output':
 				case 'custom_tool_call_output':
+					// Codex injects runtime context (a goal objective) as a named output that answers no call.
+					// It is not tool evidence. An unnamed output with no call ID stays a broken link.
+					if (payload.call_id === undefined && typeof payload.name === 'string') {
+						blocks.push({ kind: 'opaque', native: payload });
+						break;
+					}
 					role = 'user';
 					blocks.push({
 						kind: 'tool-result',

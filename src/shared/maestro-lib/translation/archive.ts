@@ -28,10 +28,11 @@ export interface TranslationJournal {
 	result?: TranslationResult;
 	error?: string;
 	failurePhase?: TranslationOperationState;
-	/** App-local for new operations; legacy in-repo paths remain intact for recovery/rollback. */
+	/**
+	 * Only on an operation an older build started, which staged a copy of the project
+	 * knowledge here. Recovery and rollback still have to find those files.
+	 */
 	knowledgeDirectory?: string;
-	/** Content-addressed resource lineage, independent of the selected conversation. */
-	resourceImport?: { key: string; operationId: string };
 	/** Native hashes captured at staged readback, never reconstructed from later destination work. */
 	destinationObserved?: Record<string, string>;
 }

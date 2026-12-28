@@ -29,6 +29,8 @@
  */
 
 import { EventEmitter } from 'events';
+import type { SpawnResult } from '../process-manager/types';
+import type { SteeringUnavailableReason } from '../../shared/chatSteering';
 
 /**
  * Per-session replay context, captured when an interactive turn is spawned.
@@ -64,6 +66,8 @@ export interface SessionInteractiveUpdate {
 	mode: 'interactive' | 'api';
 	modeReason: 'auto' | 'limit';
 	lastUsageSnapshotKey: string;
+	/** Why this turn cannot be steered; absent when it can. */
+	steeringUnavailable?: SteeringUnavailableReason;
 }
 
 /** Payload re-emitted on `process:claude-mode-resolved` after the fallback. */
@@ -96,8 +100,11 @@ export interface InteractiveReplayDeps<TSpawnConfig> {
 	 * flips immediately, before the replay spawn lands.
 	 */
 	emitModeResolved(sessionId: string, resolution: ResolvedResolution): void;
-	/** Spawn the API-mode replay using the freshly-built spawn config. */
-	spawnReplay(sessionId: string, config: TSpawnConfig): void;
+	/**
+	 * Spawn the API-mode replay using the freshly-built spawn config. A spawn can
+	 * be refused without throwing, so the outcome is reported back.
+	 */
+	spawnReplay(sessionId: string, config: TSpawnConfig): Pick<SpawnResult, 'success'>;
 	/** Optional diagnostics sink. */
 	logger?: ReplayLogger;
 }
@@ -277,7 +284,14 @@ export function createInteractiveReplayController<TSpawnConfig>(
 		}
 
 		try {
-			deps.spawnReplay(sessionId, apiConfig);
+			const { success } = deps.spawnReplay(sessionId, apiConfig);
+			if (!success) {
+				deps.logger?.warn?.('[ClaudeInteractiveReplay] Replay spawn was refused', {
+					sessionId,
+					configDirKey: ctx.configDirKey,
+				});
+				return;
+			}
 			deps.logger?.info?.('[ClaudeInteractiveReplay] Replay spawned under API mode', {
 				sessionId,
 				configDirKey: ctx.configDirKey,

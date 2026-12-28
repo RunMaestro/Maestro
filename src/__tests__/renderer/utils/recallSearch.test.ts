@@ -8,6 +8,7 @@ import {
 	recentRecallTabs,
 	resolveRecallWireFilters,
 	searchRecall,
+	searchableAiTabs,
 	speakerOf,
 	RECALL_LOCAL_HOST,
 	RECALL_MAX_RAW_MATCHES,
@@ -113,6 +114,24 @@ describe('buildRecallCorpus', () => {
 		const a2 = corpus.find((a) => a.agentId === 'a2')!;
 		expect(a2.groupLabel).toBe('Ungrouped');
 		expect(a2.hostKey).toBe('ssh:box');
+	});
+});
+
+describe('searchableAiTabs', () => {
+	it("keeps Quick Chat's hidden daily tabs, and no other hidden tab", () => {
+		const tabs = [
+			createMockAITab({ id: 'shown' }),
+			createMockAITab({ id: 'consult', hidden: true }),
+			createMockAITab({ id: 'ephemeral', name: 'A question', hidden: true, quickChat: true }),
+			createMockAITab({
+				id: 'daily',
+				name: 'Quick Chat 2026-12-07',
+				hidden: true,
+				quickChat: true,
+			}),
+		];
+		expect(searchableAiTabs(tabs).map((t) => t.id)).toEqual(['shown', 'daily']);
+		expect(searchableAiTabs(undefined)).toEqual([]);
 	});
 });
 

@@ -57,6 +57,8 @@ export interface TurnArgsInput {
 	sessionCyberAccessProgram?: string;
 	sessionCustomArgs?: string;
 	sessionCustomEnvVars?: Record<string, string>;
+	/** The env beneath the agent's own vars, from `inheritedSpawnEnv()`. */
+	inheritedEnv?: NodeJS.ProcessEnv;
 	/**
 	 * Resume `resumeSessionId` as a throwaway fork (`ephemeralForkArgs`), or save no session when
 	 * there is none to resume (`noPersistenceArgs`): a `/btw` side question. The caller checks the
@@ -81,9 +83,8 @@ export interface TurnArgs {
  * arguments (`buildAgentArgs`), then every config option and the custom arguments
  * (`applyAgentConfigOverrides`), in that order.
  *
- * `readOnlyMode` is deliberately NOT handed to the overrides, as on the desktop: a
- * config option or custom argument that repeats a read-only flag lands after it and
- * wins (F10). Fixing that is one change for both surfaces, not a difference here.
+ * Read-only mode is handed to the overrides too, as on the desktop: a config option or
+ * custom argument that repeats a read-only flag would land after it and win (F10).
  */
 export function buildTurnArgs(input: TurnArgsInput): TurnArgs {
 	const built = buildAgentArgs(input.provider, {
@@ -105,6 +106,8 @@ export function buildTurnArgs(input: TurnArgsInput): TurnArgs {
 		sessionCyberAccessProgram: input.sessionCyberAccessProgram,
 		sessionCustomArgs: input.sessionCustomArgs,
 		sessionCustomEnvVars: input.sessionCustomEnvVars,
+		readOnlyMode: input.permissionMode ? input.permissionMode === 'readonly' : input.readOnly,
+		inheritedEnv: input.inheritedEnv,
 	});
 	const noTools = input.disableTools ? (input.provider?.noToolsArgs ?? []) : [];
 	return {

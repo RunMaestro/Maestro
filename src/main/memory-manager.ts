@@ -102,8 +102,8 @@ export interface MemoryLayout extends MemoryLayoutInfo {
 	 */
 	writeLockSuffix?: string;
 	/**
-	 * Explicitly bound translation knowledge (`providerTranslationKnowledgeDirectory`), not
-	 * native provider memory: every entry is checked against the root for symlink escapes
+	 * Another provider's project memory this agent shares (`projectKnowledge.memoryDirectory`), not
+	 * its own native memory: every entry is checked against the root for symlink escapes
 	 * and never written through a link.
 	 */
 	boundKnowledge?: boolean;
@@ -208,7 +208,7 @@ export function memoryLayoutFor(
 				isProtected: (name) => name === MEMORY_INDEX_FILE,
 			};
 		case 'grok':
-			// Explicitly bound translation knowledge is separate from native provider memory.
+			// A shared project memory (`projectKnowledge`) is separate from native provider memory.
 			throw new Error(
 				'Grok native project memory is not supported in Maestro: the active account, workspace, and memory storage binding have not been verified. Project rules do not establish persistent memory support.'
 			);

@@ -64,7 +64,7 @@ interface DraftMessagesModalProps {
 
 /**
  * Review every unsent draft across agents before sending them (Cmd+K ->
- * "Send All Draft Messages"). Laid out like the Execution Queue: a count in the
+ * "Review All Draft Messages"). Laid out like the Execution Queue: a count in the
  * header, the Current Agent / All Agents bar, one card per draft. Drafts can be
  * edited and deleted in place; a checked set (or all of them) is sent or
  * deleted behind a confirmation. All of it runs through `services/draftMessages`,
@@ -75,7 +75,7 @@ export function DraftMessagesModal({ theme, onClose }: DraftMessagesModalProps) 
 	const ownsSession = useWindowContextOptional()?.ownsSession;
 	const activeSessionId = useSessionStore((s) => s.activeSessionId);
 
-	// The command is "Send ALL Draft Messages", so the review opens on every agent.
+	// The command is "Review ALL Draft Messages", so the review opens on every agent.
 	const [scope, setScope] = useState<AgentScope>('global');
 	const [selected, setSelected] = useState<Set<string>>(() => new Set());
 	const [cursor, setCursor] = useState(0);

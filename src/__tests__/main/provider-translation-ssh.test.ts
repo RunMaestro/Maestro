@@ -13,7 +13,8 @@ import { resolveSshTranslationHost } from '../../main/provider-translation-ssh';
 import { execGitReadOnly, execShellRemote } from '../../main/utils/remote-git';
 import { execFileNoThrow } from '../../main/utils/execFile';
 import { wrapSpawnWithSsh } from '../../main/utils/ssh-spawn-wrapper';
-import { collectTranslationResources } from '../../shared/maestro-lib/translation/resources';
+import { resolveProjectMemory } from '../../shared/maestro-lib/translation/resources';
+import { encodeClaudeProjectPath } from '../../shared/pathUtils';
 import type { TranslationServiceHost } from '../../shared/maestro-lib/translation/service';
 import type { SshRemoteConfig } from '../../shared/types';
 import { openCodexTranslationConnection } from '../../shared/maestro-lib/codex/connection';
@@ -209,15 +210,13 @@ describe('remote translation identity', () => {
 		await fs.writeFile(path.join(root, 'home/memory/fact.md'), 'Remote fact');
 		const host = (await resolveSshTranslationHost(session, store, providers))!;
 		const identity = await host.resolveIdentity!(session, 'claude-code', true);
-		const resources = await collectTranslationResources(
-			identity,
-			{ projectKnowledge: true, selectedUserResources: [] },
-			undefined,
-			port.nativeFs
+		const memory = await resolveProjectMemory(identity, port.nativeFs);
+		expect(memory.directory).toBe(
+			`/remote/home/.claude/projects/${encodeClaudeProjectPath('/remote/repo')}/memory`
 		);
-		expect(
-			resources.artifacts.find((artifact) => artifact.relativePath === 'memory/fact.md')
-		).toBeUndefined();
+		expect(memory.limitations).toContainEqual(
+			expect.objectContaining({ code: 'project-memory-directory-ignored' })
+		);
 	});
 
 	it('uses the destination binary name and account instead of source overrides', async () => {

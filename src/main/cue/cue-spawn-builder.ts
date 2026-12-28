@@ -12,7 +12,7 @@ import type { CueSubscription } from './cue-types';
 import type { CueDispatchPolicyContext } from './cue-queue-persistence';
 import type { SessionInfo } from '../../shared/types';
 import { getAgentDefinition, getAgentCapabilities } from '../agents';
-import { buildAgentArgs, applyAgentConfigOverrides } from '../utils/agent-args';
+import { buildAgentArgs, applyAgentConfigOverrides, inheritedSpawnEnv } from '../utils/agent-args';
 import {
 	wrapSpawnWithSsh,
 	sshUnresolvedRemoteMessage,
@@ -671,6 +671,7 @@ export async function buildSpawnSpec(
 		sessionCustomEnvVars: customEnvVars,
 		readOnlyMode: effectivePermissionMode === 'readonly',
 		sessionCyberAccessProgram: cyberAccessProgram,
+		inheritedEnv: inheritedSpawnEnv({ remote: !!sshRemoteConfig?.enabled }),
 	});
 	finalArgs = configResolution.args;
 
@@ -757,6 +758,7 @@ export async function buildSpawnSpec(
 		cwd: projectRoot,
 		// Preserve grants for planner refusal when the provider has no native builder.
 		additionalDirectories: session?.additionalDirectories,
+		projectKnowledge: session?.projectKnowledge,
 		prompt: promptToSend,
 		...(agentDef.promptFile && fileTarget?.kind === 'remote'
 			? {
@@ -892,6 +894,7 @@ export async function buildSpawnSpec(
 			promptArgs: agentDef.promptArgs,
 			noPromptSeparator: agentDef.noPromptSeparator,
 			querySource: 'cue',
+			projectKnowledge: plan.projectKnowledge,
 			// Every Cue SSH run records its remote pid, so Stop, the timeout and
 			// shutdown reach the agent on its host (cue-process-lifecycle.ts).
 			launchViaStdinScript: true,

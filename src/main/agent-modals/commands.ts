@@ -60,10 +60,16 @@ export async function runAgentModalCommand(
 			return { success: true, modal: controller.open(request) };
 		case 'update':
 			return { success: true, modal: controller.update(request.id, request.content) };
+		case 'reopen':
+			return { success: true, modal: controller.reopen(request.id, request.background) };
 		case 'close':
 			return { success: true, modal: controller.close(request.id) };
 		case 'list':
-			return { success: true, modals: controller.list() };
+			return {
+				success: true,
+				modals: controller.list(),
+				...(request.recent ? { recent: controller.recent() } : {}),
+			};
 		case 'result':
 		case 'wait': {
 			const modal =

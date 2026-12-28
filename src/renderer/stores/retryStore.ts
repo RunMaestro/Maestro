@@ -84,7 +84,6 @@ import type {
 } from '../types';
 import { failedHostedTurnItem } from '../services/hostedLinkLoss';
 import { hostedTargetOf } from '../services/hostedTurns';
-import { registerBatchResumer, getBatchResumer } from '../services/batchResumer';
 import { isArchivedConversation } from '../utils/studioThreads';
 import { ACCOUNT_SWITCH_HOLD_MS, isAccountSwitchInFlight } from './accountSwitchInFlight';
 
@@ -108,7 +107,6 @@ export type {
 	OutageStatus,
 	RefusalRecovery,
 	RetryEntryStrategy,
-	RetryMode,
 	RetryStatus,
 } from '../../shared/maestro-lib/resilience/outage';
 export type { OutageCause };
@@ -386,7 +384,6 @@ const engine = createRetryEngine<QueuedItem, ProcessQueuedItemDeps>({
 				.setRefusalOutcome(eventId, outcome)
 				.catch((error) => logger.warn('Outcome not counted', REFUSAL_LOG_CONTEXT, error)),
 	},
-	batchResumer: () => getBatchResumer(),
 	raiseError: (sessionId, tabId, error) => agentErrorSurfacer?.(`${sessionId}-ai-${tabId}`, error),
 	notify: (notice) => void notifyToast({ color: 'yellow', ...notice }),
 	recordOutcome: (record, result) =>
@@ -635,9 +632,6 @@ async function forgetPersistedSnapshot(key: string): Promise<void> {
 	delete next[key];
 	writePersistedSnapshots(next);
 }
-
-/** Re-exported for App and tests that register batch resumers through this module. */
-export { registerBatchResumer };
 
 /** Supplies `ProcessQueuedItemDeps` for replays, registered once by `useQueueProcessing`. */
 let dispatchDepsProvider: (() => ProcessQueuedItemDeps) | null = null;

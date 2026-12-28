@@ -18,6 +18,7 @@ import {
 	migrationHoldsTurns,
 } from '../../shared/maestro-lib/translation/session';
 import {
+	providerOverridesFor,
 	resolveTabProvider,
 	switchAgentProvider,
 } from '../../shared/maestro-lib/agents/providerSwap';
@@ -155,7 +156,7 @@ async function applyReport(agentId: string, report: TranslationReport): Promise<
 			report.plan!.destination.provider,
 			report.plan!.id,
 			result.mappings,
-			stored?.providerTranslationKnowledgeDirectory,
+			stored && providerOverridesFor(stored, report.plan!.destination.provider).projectKnowledge,
 			report.plan!.source.provider,
 			report.plan!.tabId,
 			report.plan!.deferredTabs

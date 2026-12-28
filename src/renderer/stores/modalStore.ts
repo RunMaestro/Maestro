@@ -581,6 +581,8 @@ export type ModalId =
 	| 'queueBrowser'
 	| 'draftMessages'
 	| 'signInEverywhere'
+	// Open and recent agent modals
+	| 'agentModals'
 	| 'batchRunner'
 	| 'autoRunSetup'
 	| 'marketplace'

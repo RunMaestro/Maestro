@@ -22,12 +22,14 @@ import type { CueEventType } from '../cue-types';
 import { createCueFileWatcherTriggerSource } from './cue-file-watcher-trigger-source';
 import { createCueGitHubPollerTriggerSource } from './cue-github-poller-trigger-source';
 import { createCueHeartbeatTriggerSource } from './cue-heartbeat-trigger-source';
+import { createCueIdleTriggerSource } from './cue-idle-trigger-source';
 import { createCueOnceTriggerSource } from './cue-once-trigger-source';
 import { createCuePowerTriggerSource } from './cue-power-trigger-source';
 import { createCuePresenceTriggerSource } from './cue-presence-trigger-source';
 import { createCueScheduledTriggerSource } from './cue-scheduled-trigger-source';
 import { createCueTaskScannerTriggerSource } from './cue-task-scanner-trigger-source';
 import type { CueTriggerSource, CueTriggerSourceContext } from './cue-trigger-source';
+import { createCueWakeTriggerSource } from './cue-wake-trigger-source';
 import { createCueWebhookTriggerSource } from './cue-webhook-trigger-source';
 
 export function createTriggerSource(
@@ -57,6 +59,10 @@ export function createTriggerSource(
 		case 'power.battery':
 		case 'power.ac':
 			return createCuePowerTriggerSource(ctx);
+		case 'system.wake':
+			return createCueWakeTriggerSource(ctx);
+		case 'agent.idle':
+			return createCueIdleTriggerSource(ctx);
 		case 'webhook.received':
 			return createCueWebhookTriggerSource(ctx);
 		case 'agent.completed':

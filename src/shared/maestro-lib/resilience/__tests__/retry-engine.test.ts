@@ -86,7 +86,6 @@ function plainHost() {
 			noteStands: vi.fn(),
 			recordOutcome: vi.fn(),
 		},
-		batchResumer: () => null,
 		raiseError: vi.fn(),
 		notify: vi.fn(),
 		recordOutcome,

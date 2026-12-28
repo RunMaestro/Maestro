@@ -1365,11 +1365,17 @@ export function markTabBusyFromOutput(session: Session, tabId: string): Session 
  * tab mid-turn under a green "Ready" agent.
  *
  * Leaves alone what the tabs do not decide: the blocking `error` state, a
- * connecting agent, a running shell command, and a CLI playbook run. Returns
+ * connecting agent, an agent waiting for the user's answer (its tab stays busy
+ * while it asks), a running shell command, and a CLI playbook run. Returns
  * the session itself when nothing changes, so a steady snapshot writes nothing.
  */
 export function syncAgentStateToTabs(session: Session): Session {
-	if (session.state === 'error' || session.state === 'connecting' || session.cliActivity) {
+	if (
+		session.state === 'error' ||
+		session.state === 'connecting' ||
+		session.state === 'waiting_input' ||
+		session.cliActivity
+	) {
 		return session;
 	}
 	if (session.state === 'busy' && session.busySource === 'terminal') return session;

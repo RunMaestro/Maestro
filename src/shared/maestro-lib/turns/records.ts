@@ -13,6 +13,7 @@ import { isValidAgentId } from '../../agentIds';
 import { sshRecordOf } from '../agents/rules';
 import { presentDirectories } from '../launch/cwd';
 import type { AgentRecord, AITabRecord } from '../store/records';
+import { readProjectKnowledge } from '../translation/knowledge-binding';
 import type { TurnAgent, TurnTab } from './assemble';
 import { isCodexCyberAccessProgram } from '../../codexCyberAccess';
 
@@ -94,6 +95,7 @@ export function toTurnAgent(record: AgentRecord): TurnAgent | undefined {
 		customPath: str(record.customPath),
 		customArgs: str(record.customArgs),
 		customEnvVars: stringMap(record.customEnvVars),
+		projectKnowledge: readProjectKnowledge(record.projectKnowledge),
 		customModel: str(record.customModel),
 		customEffort: str(record.customEffort),
 		cyberAccessProgram: isCodexCyberAccessProgram(record.cyberAccessProgram)

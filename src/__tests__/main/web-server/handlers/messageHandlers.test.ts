@@ -1115,6 +1115,68 @@ describe('WebSocketMessageHandler', () => {
 		});
 	});
 
+	describe('requestId on error replies (#2465)', () => {
+		const replies = () =>
+			vi.mocked(client.socket.send).mock.calls.map(([frame]) => JSON.parse(frame as string));
+
+		it('echoes the requestId when a handler refuses the request', () => {
+			handler.handleMessage(client, { type: 'refresh_auto_run_docs', requestId: 'req-1' });
+
+			expect(replies()).toEqual([
+				expect.objectContaining({
+					type: 'error',
+					message: 'Missing sessionId',
+					requestId: 'req-1',
+				}),
+			]);
+		});
+
+		it('sends no requestId when the message had none', () => {
+			handler.handleMessage(client, { type: 'refresh_auto_run_docs' });
+
+			expect(replies()[0].type).toBe('error');
+			expect(replies()[0]).not.toHaveProperty('requestId');
+		});
+
+		it('keeps overlapping async failures matched to their own requests', async () => {
+			let failRefresh!: (error: Error) => void;
+			vi.mocked(callbacks.refreshAutoRunDocs).mockReturnValue(
+				new Promise((_, reject) => {
+					failRefresh = reject;
+				})
+			);
+			vi.mocked(callbacks.resetAutoRunDocTasks).mockRejectedValue(new Error('disk full'));
+
+			handler.handleMessage(client, {
+				type: 'refresh_auto_run_docs',
+				requestId: 'slow',
+				sessionId: 'session-1',
+			});
+			handler.handleMessage(client, {
+				type: 'reset_auto_run_doc_tasks',
+				requestId: 'fast',
+				sessionId: 'session-1',
+				filename: 'step-1',
+			});
+			await vi.waitFor(() => expect(replies()).toHaveLength(1), { interval: 5 });
+			failRefresh(new Error('gone'));
+			await vi.waitFor(() => expect(replies()).toHaveLength(2), { interval: 5 });
+
+			expect(replies()).toEqual([
+				expect.objectContaining({
+					type: 'error',
+					message: 'Failed to reset auto-run doc tasks: disk full',
+					requestId: 'fast',
+				}),
+				expect.objectContaining({
+					type: 'error',
+					message: 'Failed to refresh auto-run docs: gone',
+					requestId: 'slow',
+				}),
+			]);
+		});
+	});
+
 	describe('Session Subscription', () => {
 		it('should subscribe client to session updates', () => {
 			handler.handleMessage(client, { type: 'subscribe', sessionId: 'session-1' });
@@ -2071,6 +2133,31 @@ describe('WebSocketMessageHandler', () => {
 
 			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
 			expect(response).toMatchObject({ type: 'command_result', success: false });
+		});
+
+		it('answers a failed send_command with one frame carrying its requestId', async () => {
+			(callbacks.executeCommand as any).mockRejectedValue(new Error('Execution failed'));
+
+			handler.handleMessage(client, {
+				type: 'send_command',
+				sessionId: 'session-1',
+				command: 'test',
+				requestId: 'req-1',
+			});
+
+			await vi.waitFor(() => {
+				expect((client.socket.send as any).mock.calls.length).toBeGreaterThan(0);
+			});
+			await new Promise((resolve) => setTimeout(resolve, 0));
+
+			// The CLI client matches by requestId first. A second frame with the same id
+			// would reject the wrong pending request, so exactly one may carry it.
+			const frames = (client.socket.send as any).mock.calls.map((c: any[]) => JSON.parse(c[0]));
+			expect(frames.filter((f: any) => f.requestId === 'req-1')).toHaveLength(1);
+			expect(frames.find((f: any) => f.requestId === 'req-1')).toMatchObject({
+				type: 'command_result',
+				success: false,
+			});
 		});
 
 		it('should handle command execution failure', async () => {

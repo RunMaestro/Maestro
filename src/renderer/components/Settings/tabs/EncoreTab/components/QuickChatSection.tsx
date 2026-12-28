@@ -29,9 +29,9 @@ const DEFAULT_TAB_OPTIONS: ReadonlyArray<RadioOption<QuickChatDefaultTab>> = [
 	},
 ];
 
-/** The day's tab is always kept, so in Daily tab mode this toggle covers only the tabs you start yourself. */
+/** The day's tab is hidden or shown by this toggle too, but starting the next chat never deletes it. */
 const DAILY_PERSISTENCE_NOTE =
-	" In Daily tab mode the day's tab is always kept; this applies to a new tab you pick in the window.";
+	" The day's tab follows this setting too, but it is never deleted: every chat that day goes back to it.";
 
 /**
  * Quick Chat's settings, shown in its Extensions tile: the system-wide hotkey,
@@ -127,8 +127,8 @@ export function QuickChatSection({ theme }: SettingsSectionProps) {
 						title="Keep new chats as tabs"
 						description={
 							(quickChatSettings.persistent
-								? 'A tab a chat creates is visible on its agent and stays after you start the next chat.'
-								: 'A tab a chat creates is ephemeral: hidden, and deleted when you start the next chat. The bookmark in the window keeps one. Tabs you already had are never touched.') +
+								? 'A tab a chat creates or reopens is visible on its agent and stays after you start the next chat.'
+								: 'A tab a chat creates or reopens is ephemeral: hidden, and deleted when you start the next chat. The bookmark in the window keeps one. Tabs you already had open are never touched.') +
 							(quickChatSettings.defaultTab === 'daily' ? DAILY_PERSISTENCE_NOTE : '')
 						}
 						checked={quickChatSettings.persistent}

@@ -136,6 +136,7 @@ import {
 } from '../../../main/group-chat/group-chat-storage';
 import { readLog } from '../../../main/group-chat/group-chat-log';
 import { AgentDetector } from '../../../main/agents';
+import { getAgentDefinition } from '../../../main/agents/definitions';
 import { groupChatEmitters } from '../../../main/ipc/handlers/groupChat';
 import { getPrompt } from '../../../main/prompt-manager';
 import * as platformDetection from '../../../shared/platformDetection';
@@ -178,7 +179,7 @@ describe('group-chat-router', () => {
 				command: 'claude',
 				args: ['--print', '--verbose', '--output-format', 'stream-json'],
 				fullAccessArgs: ['--dangerously-skip-permissions'],
-				readOnlyArgs: ['--permission-mode', 'plan'],
+				readOnlyArgs: getAgentDefinition('claude-code')!.readOnlyArgs,
 				readOnlyCliEnforced: true,
 				available: true,
 				path: '/usr/local/bin/claude',
@@ -1761,7 +1762,7 @@ describe('group-chat-router', () => {
 			expect(readOnlyRecoverySpawn).toBeDefined();
 			expect(readOnlyRecoverySpawn?.[0].readOnlyMode).toBe(true);
 			expect(readOnlyRecoverySpawn?.[0].args).toEqual(
-				expect.arrayContaining(['--permission-mode', 'plan'])
+				expect.arrayContaining(['--permission-mode', 'plan', '--disallowedTools=Bash'])
 			);
 			expect(readOnlyRecoverySpawn?.[0].args).not.toContain('--dangerously-skip-permissions');
 		});

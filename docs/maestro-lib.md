@@ -38,7 +38,7 @@ It is not:
 | `windows-shell` | On Windows, the provider is installed as a `.cmd` shim that only starts through cmd.exe, and an argument cannot pass through cmd.exe intact (a line break, a `%NAME%` pair or `^`; for the prompt, only when the provider cannot read it from stdin). See [Windows](#windows). |
 | `launch`        | The launch could not be planned. The message says why.                                                                                                                                                                                                                         |
 
-What each provider supports in maestro-lib `0.10.0`:
+What each provider supports in maestro-lib `0.11.0`:
 
 | Agent id        | Name            | Runs a turn | Resume | Read-only |
 | --------------- | --------------- | ----------- | ------ | --------- |
@@ -448,6 +448,9 @@ Since `0.3.0` the entry also exports what lets Maestro run with no desktop. This
 - **Auto Drive on a headless runtime (since `0.10.0`):** a runtime made with `mode: 'host'` answers finished turns itself when its settings hold `hostAutoDriveEnabled: true`. It is off by default. `runtime.autoDrives()` reads the state, and `HelperModels` for a host with no model engine is `createRuntimeHelperModels`, which asks providers only.
 - **Turn routing (since `0.9.0`):** `createTurnRouter` decides how much model and effort a turn needs, on routers your host supplies (`TurnRouterHost`), inside a hard timeout.
 - **Client and discovery:** the `MaestroClient` interface with its WebSocket implementation, and the discovery file (`cli-server.json`) a client finds a running host by. See `Plans/maestro-tui-client-api.md`.
+
+Since `0.8.0` there is no `client.history.update()` and `HistoryWriter` has no `update`: the only field they
+could change, a history entry's `validated` mark, is gone.
 
 Since `0.7.0`, `client.tabs.closed(agentId)` includes the observed native-session
 binding for retained AI tabs when available. `client.tabs.reopen(agentId, target)`

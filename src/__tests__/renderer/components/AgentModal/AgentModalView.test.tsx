@@ -91,6 +91,13 @@ describe('AgentModalView', () => {
 		await waitFor(() => expect(respond).toHaveBeenCalledWith('m', { kind: 'dismiss' }));
 	});
 
+	it('starts a reopened form from the last answer, and closes it without asking', async () => {
+		show({ ...form, previousValues: { channel: 'beta' } });
+		expect(screen.getByLabelText('beta')).toBeChecked();
+		fireEvent.click(screen.getByText('ESC'));
+		await waitFor(() => expect(respond).toHaveBeenCalledWith('m', { kind: 'dismiss' }));
+	});
+
 	it('closes at once when nothing was entered', async () => {
 		show();
 		fireEvent.click(screen.getByText('ESC'));

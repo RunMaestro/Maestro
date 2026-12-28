@@ -3,11 +3,10 @@
  *
  * The desktop header puts up to fourteen icon buttons in one row beside the file
  * name, then a directory path line, then a stats subbar. At 390px that costs
- * roughly 400px of an 844px screen before a word of the file is readable: the
- * 44px tap-target floor `src/web/index.css` sets on every button under 767px
- * turns seven visible icons into two full rows on its own. So on a phone the
- * header keeps the file name, Save (a primary action with a dirty state, which
- * must not go two taps deep), and a single "..." that opens this sheet.
+ * roughly 400px of an 844px screen before a word of the file is readable. So on a
+ * phone the header keeps the file name, Save (a primary action with a dirty
+ * state, which must not go two taps deep), and a single "..." that opens this
+ * sheet.
  *
  * The sheet holds the same buttons as labelled rows plus the path and the stats,
  * which have nowhere else to go once the header is one line. The ACTIONS ARE NOT

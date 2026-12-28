@@ -312,6 +312,30 @@ subscriptions:
 `,
 	},
 	{
+		id: 'agent-idle',
+		name: 'When Idle',
+		description: 'Give an agent its next job when it runs out of work',
+		explanation:
+			'Fires once when the agent has had no turn, Auto Run, queued message or Cue run for `idle_minutes`. Work this trigger starts does not fire it again, so it cannot loop: it is ready again after the agent does something else. Use `system.wake` to act when the computer itself wakes from sleep.',
+		yaml: `subscriptions:
+  - name: "next backlog item"
+    event: agent.idle
+    idle_minutes: 5
+    prompt: "You have had no work since {{CUE_IDLE_SINCE}}. Take the next open item from BACKLOG.md and finish it."
+    enabled: true
+
+  - name: "sync after sleep"
+    event: system.wake
+    min_sleep_minutes: 60   # ignore short naps
+    prompt: "This computer slept for {{CUE_SLEEP_MINUTES}} minutes. Fetch the remote and summarize what changed on main."
+    enabled: true
+
+# Template variables available in your prompt:
+#   {{CUE_IDLE_MINUTES}} / {{CUE_IDLE_SINCE}}  - How long the agent has been idle, and since when
+#   {{CUE_SLEEP_MINUTES}} / {{CUE_SLEPT_AT}}   - How long the computer slept, and since when
+`,
+	},
+	{
 		id: 'webhook-received',
 		name: 'Webhook',
 		description: 'Trigger from any external service over HTTP',

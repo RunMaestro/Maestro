@@ -2459,7 +2459,7 @@ Any long scrollable surface that wants a jump list uses the shared TOC. Do NOT r
 | ------------------- | ----------------------------------- | ----------------------------------------------------------------------------------- |
 | `<TocOverlay>`      | `components/Toc/TocOverlay.tsx`     | The button + panel, entry rendering, Arrow/Home/End navigation, focus-first-on-open |
 | `useTocOverlay()`   | `hooks/ui/useTocOverlay.ts`         | Open state, toggle hotkey, Escape, click-outside, focus restore on close            |
-| `computeTocWidth()` | `components/Toc/tocWidth.ts`        | Panel width from the longest entry (clamped 200-500px)                              |
+| `computeTocWidth()` | `components/Toc/tocWidth.ts`        | Panel width from the longest entry (clamped 240-500px)                              |
 | `tocDepth.ts`       | `components/Toc/tocDepth.ts`        | The header's depth control: which levels are listed, remembered in localStorage     |
 | `extractHeadings()` | `components/Toc/extractHeadings.ts` | Markdown headings -> `TocEntry[]`, code-fence aware, `github-slugger` slugs         |
 
@@ -2472,9 +2472,13 @@ Two things a host must get right:
 
 Escape ordering is the host's call. On a layer-stack modal, delegate to `closeIfOpen()` first and only close the modal when it returns false, so Escape dismisses the panel before the modal.
 
+## Left Bar Status Strip
+
+Achievements, the web interface switch, and agent modals sit in a strip under the Left Bar header (`data-testid="left-bar-status-strip"` in `SessionList.tsx`), in the same order whether the Left Bar is open or a 64px rail. Each is one icon in an equal cell (`STATUS_CELL_CLASS`): state is color plus `<CornerCountBadge>`, words go in the tooltip, and an idle icon is dimmed, never removed, so nothing shifts. The strip takes the tab bar's height from `TAB_BAR_HEIGHT_CSS_VAR` (`src/renderer/hooks/ui/useTabBarHeight.ts`), so their bottom lines meet. Studio has no strip and keeps the three in its header.
+
 ## Left Bar Header Width Gates
 
-The Left Bar header is a single row that neither wraps nor scrolls, and the user can drag the sidebar down to 256px. Every control added to it (the badge pill, the now-playing pill, the LIVE toggle) takes room from a fixed budget, so the row needs a declared yield order rather than whatever CSS happens to shrink first.
+The Left Bar header is a single row that neither wraps nor scrolls, and the user can drag the sidebar down to 256px. Every control added to it (the now-playing pill, the docked gauge, the bell) takes room from a fixed budget, so the row needs a declared yield order rather than whatever CSS happens to shrink first.
 
 **The row is three zones: identity, indicators, menu.** The wand and the wordmark sit in a `shrink-0` zone on the left, the hamburger in a `shrink-0` zone on the right, and every status control goes in the `flex-1 justify-center min-w-0` band between them (`data-testid="sidebar-header-indicators"`). `flex-1` is what centers the band: it takes whatever the two fixed zones leave and centers its contents in that, so the indicators read as their own group rather than as a tail on the wordmark. A new status control belongs in the band, not beside the wordmark.
 
@@ -2484,7 +2488,7 @@ Voice has no header control. A Cappella lives at the foot of the Left Bar: in th
 
 1. Every label shown.
 2. The now-playing filename drops.
-3. The LIVE / OFFLINE text drops. The radio icon and its color still tell the state.
+3. The LIVE / OFFLINE text drops. The radio icon and its color still tell the state. Only Studio has this label in the header; elsewhere the switch is an icon in the strip above.
 4. The wordmark drops. The LIVE text returns when the space it left is enough.
 5. Icons only.
 
@@ -2862,7 +2866,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Screenshotting a surface exactly as it is painted:** `window.maestro.shell.capturePage(rect?)` (preload `src/main/preload/system.ts`, handler in `src/main/ipc/handlers/system.ts`)
 - **Loading an image for canvas compositing:** `loadImageElement(src)` in `src/renderer/utils/loadImage.ts`
 - **Wrapping or fitting text on a canvas:** `wrapCanvasText()`, `fitCanvasText()` in `src/renderer/utils/canvasText.ts`; SVG `<text>`: `fitTextToWidth()` in `src/renderer/utils/measureTextWidth.ts`
-- **Pan and zoom a diagram or image:** `usePanZoom()` in `src/renderer/hooks/ui/usePanZoom.ts`; full-window viewer via `openZoomViewer(element)` in `src/renderer/components/ZoomViewer/zoomViewerStore.ts`
+- **Pan and zoom a diagram or image:** `usePanZoom()` in `src/renderer/hooks/ui/usePanZoom.ts`; viewer `openZoomViewer()` in `src/renderer/components/ZoomViewer/zoomViewerStore.ts`; a lightbox's `<LightboxImage>` in `src/renderer/components/ui/LightboxImage.tsx`
 - **Diagram content clipped at the SVG edge:** `expandSvgViewBoxToContent(svg, padding?)` in `src/renderer/utils/svgViewBox.ts`
 - **Rendering agent-written mermaid (grammar repair):** `prepareMermaidSource()`, `normalizeMermaidSource()` in `src/shared/mermaidSource.ts`; per-diagram repairs in `src/shared/mermaidDiagramRepairs.ts`
 - **Overlapping x-axis labels on a mermaid xychart:** `xyChartLabelRotation()`, `withXyChartLabelRotation()`, `anchorRotatedXyChartLabels()` in `src/renderer/utils/xyChartAxisLabels.ts`
@@ -2936,7 +2940,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **A button label that must never wrap (swap to a short label):** `<FittingLabel>` in `src/renderer/components/ui/FittingLabel.tsx`
 - **A line of text that scrolls sideways when it does not fit:** `<ScrollingText>` in `src/renderer/components/ui/ScrollingText.tsx`
 - **A Settings section the search can show inline:** `GENERAL_SECTIONS`, `DISPLAY_SECTIONS`, `ENCORE_SECTIONS` in each tab's `sections.tsx`, `findSettingsSection(settingId)` in `src/renderer/components/Settings/settingsSections.ts`
-- **Adding a control to the Left Bar header:** three zones (identity, indicators, menu); a status control goes in the CENTER band and the wordmark is the last label to drop (`useSidebarHeaderForm()` in `src/renderer/components/SessionList/useSidebarHeaderForm.ts`)
+- **Adding a control to the Left Bar header:** fixed icons go in the status strip under it (`STATUS_CELL_CLASS` in `SessionList.tsx`), others in the CENTER band and the wordmark is the last label to drop (`useSidebarHeaderForm()` in `src/renderer/components/SessionList/useSidebarHeaderForm.ts`)
 - **Diagram labels on fills the AUTHOR chose:** `repairDiagramLabelContrast(svg)` in `src/renderer/utils/diagramLabelContrast.ts`, over `cssColorToHex()` in `src/shared/colorContrast.ts`
 - **Whether a string is a CSS color (lenient, or safe to write raw into CSS text):** `isValidCssColor()`, `isStrictCssColor()`, `strictCssColors()` in `src/shared/cssColor.ts`
 - **Naming the OS file manager in copy:** `getFileManagerName()`, `fileManagerName()`, `getRevealLabel()`, `getOpenInLabel()` in `src/renderer/utils/platformUtils.ts`

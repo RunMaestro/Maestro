@@ -14,10 +14,8 @@ import {
 	ChevronRight,
 	AlertTriangle,
 	User,
-	Check,
 } from 'lucide-react';
 import type { Theme, HistoryEntry, ToolType } from '../types';
-import { getStatusForeground } from '../../shared/colorContrast';
 import type { FileNode } from '../types/fileTree';
 import { useEventListener } from '../hooks/utils/useEventListener';
 import { useModalLayer } from '../hooks/ui/useModalLayer';
@@ -35,8 +33,7 @@ import { DataviewSourceProvider } from './Markdown/components/DataviewSourceCont
 import { generateTerminalProseStyles } from '../utils/markdownConfig';
 import { calculateContextDisplay, calculateDisplayInputTokens } from '../utils/contextUsage';
 import { getContextColor } from '../utils/theme';
-import { DoubleCheck, getPillColor, getEntryIcon, hasRunOutcome } from './History';
-import { HoverTooltip } from './ui/HoverTooltip';
+import { getPillColor, getEntryIcon, hasRunOutcome } from './History';
 import { GhostIconButton } from './ui/GhostIconButton';
 import { safeClipboardWrite } from '../utils/clipboard';
 import { copyTextWithFlash } from '../utils/inlineCodeCopy';
@@ -60,7 +57,6 @@ interface HistoryDetailModalProps {
 	 */
 	onResumeSession?: HistoryEntryItemProps['onOpenSessionAsTab'];
 	onDelete?: (entryId: string) => void;
-	onUpdate?: (entryId: string, updates: { validated?: boolean }) => Promise<boolean>;
 	// Navigation props for prev/next
 	filteredEntries?: HistoryEntry[];
 	currentIndex?: number;
@@ -85,7 +81,6 @@ export function HistoryDetailModal({
 	onJumpToAgentSession: _onJumpToAgentSession,
 	onResumeSession,
 	onDelete,
-	onUpdate,
 	filteredEntries,
 	currentIndex,
 	onNavigate,
@@ -333,35 +328,16 @@ export function HistoryDetailModal({
 									className="flex items-center justify-center w-6 h-6 rounded-full"
 									style={{
 										backgroundColor: entry.success
-											? entry.validated
-												? theme.colors.success
-												: theme.colors.success + '20'
+											? theme.colors.success + '20'
 											: theme.colors.error + '20',
 										border: `1px solid ${
-											entry.success
-												? entry.validated
-													? theme.colors.success
-													: theme.colors.success + '40'
-												: theme.colors.error + '40'
+											entry.success ? theme.colors.success + '40' : theme.colors.error + '40'
 										}`,
 									}}
-									title={
-										entry.success
-											? entry.validated
-												? 'Task completed successfully, and you marked it as checked'
-												: 'Task completed successfully'
-											: 'Task failed'
-									}
+									title={entry.success ? 'Task completed successfully' : 'Task failed'}
 								>
 									{entry.success ? (
-										entry.validated ? (
-											<DoubleCheck
-												className="w-4 h-4"
-												style={{ color: getStatusForeground(theme.colors, 'success') }}
-											/>
-										) : (
-											<CheckCircle className="w-4 h-4" style={{ color: theme.colors.success }} />
-										)
+										<CheckCircle className="w-4 h-4" style={{ color: theme.colors.success }} />
 									) : (
 										<XCircle className="w-4 h-4" style={{ color: theme.colors.error }} />
 									)}
@@ -487,38 +463,6 @@ export function HistoryDetailModal({
 									{entry.cueTriggerName}
 									{entry.cueEventType && ` \u2022 ${humanizeCueEventType(entry.cueEventType)}`}
 								</span>
-							)}
-
-							{/* Validated toggle for dispatched work (AUTO / CUE / AGENT) */}
-							{hasRunOutcome(entry.type) && entry.success && onUpdate && (
-								<HoverTooltip
-									theme={theme}
-									maxWidth={260}
-									label={
-										entry.validated
-											? 'Clear the mark that says you checked this entry yourself.'
-											: 'Mark that you checked this entry yourself. Entirely optional, and only a bookmark for your own review pass - it changes nothing about the run.'
-									}
-								>
-									<button
-										onClick={() => onUpdate(entry.id, { validated: !entry.validated })}
-										className="flex items-center gap-1.5 px-2 py-0.5 rounded-full text-2xs font-bold uppercase transition-colors hover:opacity-80"
-										style={{
-											backgroundColor: entry.validated
-												? theme.colors.success + '20'
-												: theme.colors.bgActivity,
-											color: entry.validated ? theme.colors.success : theme.colors.textDim,
-											border: `1px solid ${entry.validated ? theme.colors.success + '40' : theme.colors.border}`,
-										}}
-									>
-										{entry.validated ? (
-											<DoubleCheck className="w-3 h-3" />
-										) : (
-											<Check className="w-3 h-3" />
-										)}
-										Validated
-									</button>
-								</HoverTooltip>
 							)}
 
 							{/* Timestamp - right-justified (last element pushes to the right edge) */}

@@ -109,6 +109,14 @@ describe('what a modal asks', () => {
 	});
 });
 
+it('lists the ended modals only when asked, and reopens in front unless told not to', () => {
+	const parse = (raw: Record<string, unknown>) => parseAgentModalCommand(raw);
+	expect(parse({ action: 'list' })).toMatchObject({ value: { recent: false } });
+	expect(parse({ action: 'list', recent: true })).toMatchObject({ value: { recent: true } });
+	expect(parse({ action: 'reopen', id: 'm' })).toMatchObject({ value: { background: false } });
+	expect(parse({ action: 'reopen' })).toMatchObject({ ok: false });
+});
+
 it('indents the answer, so a value with a code fence cannot break out of it', () => {
 	const text = formatAgentModalAnswer({ ...report, action: 'go', values: { a: '```\nrm' } });
 	expect(text).toContain('`go`');

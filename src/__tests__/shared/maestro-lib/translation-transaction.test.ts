@@ -56,6 +56,19 @@ import { canCreateFileSymlink } from '../../helpers/symlink';
 
 afterEach(() => vi.restoreAllMocks());
 
+/** What a build that copied knowledge left on disk and in its journal. */
+async function stageOldKnowledge(journal: TranslationJournal, directory: string) {
+	const file = path.join(directory, 'knowledge-index.md');
+	await mkdir(directory, { recursive: true });
+	await writeFile(file, '');
+	journal.resourceWrites.push({
+		path: file,
+		sha256: translationHash(''),
+		created: true,
+	});
+	journal.knowledgeDirectory = directory;
+}
+
 async function scenario() {
 	const root = await mkdtemp(path.join(os.tmpdir(), 'maestro-translation-'));
 	const source = {
@@ -205,7 +218,7 @@ describe('all-tabs migration journal', () => {
 				expect(result.state).toBe(action === 'commit' ? 'committed' : 'failed');
 				const journal = await s.archive.read(s.journal.plan.agentId, s.journal.plan.id);
 				expect(journal.mappings).toHaveLength(2);
-				expect(journal.resourceWrites.length).toBeGreaterThan(1);
+				expect(journal.resourceWrites.map((write) => write.path)).toEqual([file]);
 				expect(await nativeFs.readFile(file)).toEqual(Buffer.from('incoming'));
 				await expect(
 					readFile(s.archive.operationPath(journal.plan.agentId, journal.plan.id))
@@ -226,11 +239,9 @@ describe('all-tabs migration journal', () => {
 					expect(await nativeFs.readFile(file)).toEqual(Buffer.from('original'));
 					expect(await nativeFs.exists(journal.mappings[0].artifacts[0].path)).toBe(false);
 					expect(nativeFs.unlink).toHaveBeenCalledWith(journal.mappings[0].artifacts[0].path);
-				} else {
-					expect(
-						await nativeFs.readFile(path.join(journal.knowledgeDirectory!, 'memory/MEMORY.md'))
-					).toEqual(Buffer.from('Remember exactly this.\r\n'));
 				}
+				// The memory stays where it is, for both providers.
+				expect(journal.knowledgeDirectory).toBeUndefined();
 				expect(nativeFs.atomicWrite).toHaveBeenCalled();
 				expect(nativeFs.realpath).toHaveBeenCalled();
 			} finally {
@@ -314,9 +325,8 @@ describe('all-tabs migration journal', () => {
 					);
 					expect(result.state).toBe('committed');
 					expect(result.mappings.map((mapping) => mapping.tabId)).toEqual([conversation.tabId]);
+					expect(s.journal.resourceWrites).toEqual([]);
 					if (checkpoint) {
-						expect(s.journal.resourceWrites).toEqual([]);
-						expect(s.journal.resourceImport).toEqual(checkpoint.resourceImport);
 						const merged = (await s.archive.checkpoint('agent'))!;
 						expect(merged.conversations.map((c) => c.tabId)).toEqual(['one', 'two']);
 						expect(merged.lineage).toMatchObject(checkpoint.lineage);
@@ -328,12 +338,10 @@ describe('all-tabs migration journal', () => {
 						);
 						// Native lineage identities, not repeated text, prevent re-imported records.
 						expect(reconcileConversation(imported, merged).newRecords).toBe(0);
-					} else expect(s.journal.resourceWrites).toHaveLength(2);
+					}
 				}
 				expect(stage).toHaveBeenCalledTimes(2);
-				expect(
-					await readdir(path.join(s.host.knowledgeRoot, translationHash('agent')))
-				).toHaveLength(1);
+				await expect(readdir(s.host.knowledgeRoot)).rejects.toMatchObject({ code: 'ENOENT' });
 			} finally {
 				await rm(s.root, { recursive: true, force: true });
 			}
@@ -434,9 +442,6 @@ describe('all-tabs migration journal', () => {
 				true
 			);
 			expect(rolledBack.state).toBe('rolled-back');
-			expect(
-				await readFile(path.join(s.journal.knowledgeDirectory!, 'memory/MEMORY.md'), 'utf8')
-			).toBe('Shared memory survives rollback');
 			await expect(readFile(stale.mappings[0].artifacts[0].path)).rejects.toMatchObject({
 				code: 'ENOENT',
 			});
@@ -852,33 +857,9 @@ describe('all-tabs migration journal', () => {
 			expect((await s.archive.read('agent', result.plan.id)).destinationObserved).toEqual(
 				s.journal.destinationObserved
 			);
-			expect((await s.archive.read('agent', result.plan.id)).resourceWrites).toContainEqual(
-				expect.objectContaining({
-					created: true,
-					path: expect.stringContaining('knowledge-index.md'),
-				})
-			);
+			// Project knowledge is named on the agent record, so nothing is copied for it.
+			expect((await s.archive.read('agent', result.plan.id)).resourceWrites).toEqual([]);
 			expect((await s.archive.checkpoint('agent'))?.lineage).toBeDefined();
-			const directory = path.join(s.host.knowledgeRoot, translationHash('agent'), result.plan.id);
-			expect(s.journal.knowledgeDirectory).toBe(directory);
-			expect(await readFile(path.join(directory, 'memory/MEMORY.md'), 'utf8')).toBe(
-				'Selected fact'
-			);
-			await expect(readdir(s.journal.plan.destination.projectRoot)).rejects.toMatchObject({
-				code: 'ENOENT',
-			});
-			const index = await readFile(
-				path.join(s.journal.knowledgeDirectory!, 'knowledge-index.md'),
-				'utf8'
-			);
-			for (const resource of s.journal.resources.filter((r) => r.kind === 'instruction')) {
-				expect(index).toContain(
-					`instruction: ${path.join(s.journal.plan.destination.projectRoot, resource.relativePath)}`
-				);
-				expect(
-					await readFile(path.join(s.journal.knowledgeDirectory!, resource.relativePath), 'utf8')
-				).toBe(Buffer.from(resource.bytesBase64, 'base64').toString());
-			}
 			expect(s.host.setMigration).toHaveBeenLastCalledWith(
 				expect.objectContaining({ state: 'committed' })
 			);
@@ -893,7 +874,6 @@ describe('all-tabs migration journal', () => {
 			try {
 				s.host.commit.mockRejectedValueOnce(new Error('interrupted commit'));
 				await applyTranslation(s.archive, s.registry, s.journal, s.host, true);
-				const oldDirectory = s.journal.knowledgeDirectory!;
 				const legacyDirectory = path.join(
 					s.journal.plan.destination.projectRoot,
 					'.maestro/provider-knowledge',
@@ -901,13 +881,7 @@ describe('all-tabs migration journal', () => {
 					s.journal.plan.id
 				);
 				await mkdir(legacyDirectory, { recursive: true });
-				for (const write of s.journal.resourceWrites) {
-					const bytes = await readFile(write.path);
-					await rm(write.path);
-					write.path = path.join(legacyDirectory, path.relative(oldDirectory, write.path));
-					await writeFile(write.path, bytes);
-				}
-				s.journal.knowledgeDirectory = legacyDirectory;
+				await stageOldKnowledge(s.journal, legacyDirectory);
 				await s.archive.write(s.journal);
 				const durable = await s.archive.read('agent', s.journal.plan.id);
 				expect(durable.knowledgeDirectory).toBe(legacyDirectory);
@@ -937,18 +911,20 @@ describe('all-tabs migration journal', () => {
 			}
 		}
 	);
-	it('refuses managed writes through a redirected agent directory', async () => {
+	it('refuses to roll back copied knowledge through a redirected agent directory', async () => {
 		const s = await scenario();
 		try {
+			s.host.commit.mockRejectedValueOnce(new Error('interrupted commit'));
+			await applyTranslation(s.archive, s.registry, s.journal, s.host, true);
+			const agentDirectory = path.join(s.host.knowledgeRoot, translationHash('agent'));
+			await stageOldKnowledge(s.journal, path.join(agentDirectory, s.journal.plan.id));
 			const external = path.join(s.root, 'external');
-			await mkdir(s.host.knowledgeRoot, { recursive: true });
-			await mkdir(external);
-			await symlink(external, path.join(s.host.knowledgeRoot, translationHash('agent')), 'dir');
-			const result = await applyTranslation(s.archive, s.registry, s.journal, s.host, true);
-			expect(result.state).toBe('failed');
-			expect(result.error).toContain('symlink');
-			expect(s.host.commit).not.toHaveBeenCalled();
-			expect(await readdir(external)).toEqual([]);
+			await rename(agentDirectory, external);
+			await symlink(external, agentDirectory, 'dir');
+			await expect(recoverTranslation(s.archive, s.journal, s.host, true)).rejects.toThrow(
+				'symlink'
+			);
+			expect(await readdir(path.join(external, s.journal.plan.id))).toEqual(['knowledge-index.md']);
 		} finally {
 			await rm(s.root, { recursive: true, force: true });
 		}
@@ -1084,64 +1060,45 @@ describe('all-tabs migration journal', () => {
 			await rm(s.root, { recursive: true, force: true });
 		}
 	});
-	it.each(['native projection', 'managed resource', 'knowledge index'] as const)(
-		'refuses rollback ownership of a colliding %s even when its bytes match',
-		async (kind) => {
-			const s = await scenario();
-			try {
-				const directory = path.join(
-					s.host.knowledgeRoot,
-					translationHash(s.journal.plan.agentId),
-					s.journal.plan.id
-				);
-				const bytes = Buffer.from(kind === 'knowledge index' ? '' : 'selected synthetic knowledge');
-				const file =
-					kind === 'native projection'
-						? path.join(s.journal.plan.destination.projectRoot, 'CLAUDE.md')
-						: path.join(
-								directory,
-								kind === 'managed resource' ? 'memory/MEMORY.md' : 'knowledge-index.md'
-							);
-				if (kind === 'native projection') s.journal.plan.scope.projectResourcesIntoRepo = true;
-				if (kind === 'native projection')
-					s.journal.projections = [
-						{
-							path: file,
-							sha256: translationHash(bytes),
-							created: true,
-							expectedHash: null,
-							bytesBase64: bytes.toString('base64'),
-						},
-					];
-				if (kind === 'managed resource')
-					s.journal.resources = [
-						translationArtifact('memory', 'synthetic', 'memory/MEMORY.md', bytes),
-					];
-				const persist = s.archive.write.bind(s.archive);
-				let collided = false;
-				vi.spyOn(s.archive, 'write').mockImplementation(async (journal) => {
-					await persist(journal);
-					// Another writer creates the same bytes after intent, before exclusive creation.
-					if (!collided && journal.resourceWrites.some((write) => write.path === file)) {
-						collided = true;
-						await mkdir(path.dirname(file), { recursive: true });
-						await writeFile(file, bytes, { flag: 'wx' });
-					}
-				});
-				const result = await applyTranslation(s.archive, s.registry, s.journal, s.host, true);
-				expect(result.state).toBe('failed');
-				expect(s.host.commit).not.toHaveBeenCalled();
-				const durable = await s.archive.read('agent', s.journal.plan.id);
-				expect(durable.resourceWrites.find((write) => write.path === file)?.created).toBe(false);
-				await expect(recoverTranslation(s.archive, durable, s.host, true)).rejects.toThrow(
-					'Rollback refused'
-				);
-				expect(await readFile(file)).toEqual(bytes);
-			} finally {
-				await rm(s.root, { recursive: true, force: true });
-			}
+	it('refuses rollback ownership of a colliding native projection even when its bytes match', async () => {
+		const s = await scenario();
+		try {
+			const bytes = Buffer.from('selected synthetic knowledge');
+			const file = path.join(s.journal.plan.destination.projectRoot, 'CLAUDE.md');
+			s.journal.plan.scope.projectResourcesIntoRepo = true;
+			s.journal.projections = [
+				{
+					path: file,
+					sha256: translationHash(bytes),
+					created: true,
+					expectedHash: null,
+					bytesBase64: bytes.toString('base64'),
+				},
+			];
+			const persist = s.archive.write.bind(s.archive);
+			let collided = false;
+			vi.spyOn(s.archive, 'write').mockImplementation(async (journal) => {
+				await persist(journal);
+				// Another writer creates the same bytes after intent, before exclusive creation.
+				if (!collided && journal.resourceWrites.some((write) => write.path === file)) {
+					collided = true;
+					await mkdir(path.dirname(file), { recursive: true });
+					await writeFile(file, bytes, { flag: 'wx' });
+				}
+			});
+			const result = await applyTranslation(s.archive, s.registry, s.journal, s.host, true);
+			expect(result.state).toBe('failed');
+			expect(s.host.commit).not.toHaveBeenCalled();
+			const durable = await s.archive.read('agent', s.journal.plan.id);
+			expect(durable.resourceWrites.find((write) => write.path === file)?.created).toBe(false);
+			await expect(recoverTranslation(s.archive, durable, s.host, true)).rejects.toThrow(
+				'Rollback refused'
+			);
+			expect(await readFile(file)).toEqual(bytes);
+		} finally {
+			await rm(s.root, { recursive: true, force: true });
 		}
-	);
+	});
 	it.skipIf(!canCreateFileSymlink)(
 		'retains a dangling symlink when exclusive creation never established ownership',
 		async () => {

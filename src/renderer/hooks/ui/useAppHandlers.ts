@@ -19,6 +19,7 @@ import { logger } from '../../utils/logger';
 import { notifyToast } from '../../stores/notificationStore';
 import { openFileInDefaultApp, resolveOpenSource } from '../../services/fileActions';
 import { hostShellAvailable } from '../../services/hostShell';
+import { getSessionSshRemoteId } from '../../utils/sessionHelpers';
 
 /**
  * If a remote-file loading tab is still in flight in the target session,
@@ -381,8 +382,7 @@ export function useAppHandlers(deps: UseAppHandlersDeps): UseAppHandlersReturn {
 			// (where it doesn't exist), which surfaces "Failed to load image" for remote
 			// previews. Whenever the session has a remote, keep routing over SSH
 			// regardless of whether the path is absolute.
-			const sessionSshRemoteId =
-				activeSession.sshRemoteId || activeSession.sessionSshRemoteConfig?.remoteId || undefined;
+			const sessionSshRemoteId = getSessionSshRemoteId(activeSession);
 			const sshRemoteId = isAbsoluteInput && !sessionSshRemoteId ? undefined : sessionSshRemoteId;
 
 			// A file Maestro cannot preview opens in this machine's default app,

@@ -22,7 +22,7 @@ database, automation engine, or host server.
 ### Prepare the host
 
 1. Start ordinary Maestro on the machine with your workspaces and agent CLIs.
-2. Enable the web interface with **OFFLINE** in the Left Bar, then copy its URL.
+2. Click the radio icon at the top of the Left Bar to enable the web interface, then copy its URL.
 3. Enable **Custom Port** and retain the current link if you want a saved Lite
    profile to keep working after a host restart. Otherwise update the profile
    when the port or URL token changes.
@@ -425,8 +425,8 @@ A few things act on the computer running Maestro itself, or manage its secrets, 
 
 ## Local Access (Same Network)
 
-1. Click the **OFFLINE** button in the Left Bar header to enable the web interface
-2. The button changes to **LIVE** (pulsing) and a QR code overlay appears automatically
+1. Click the radio icon at the top of the Left Bar to enable the web interface
+2. The icon turns green and a QR code overlay appears automatically
 3. Scan the QR code or copy the secure URL to access from your phone on the same network
 
 To have the web interface on every time Maestro starts, turn on **Turn on web interface at launch** in **Settings -> General -> Web Interface** (off by default; turning it on also starts the web interface now). From a terminal: `maestro-cli live on` now, and `maestro-cli settings set webInterfaceAutoStart true` for every launch. A browser cannot change this setting.
@@ -437,12 +437,12 @@ The web interface uses your local IP address (e.g., `192.168.x.x`) for LAN acces
 
 ## Network Exposure
 
-Maestro always runs a small server so `maestro-cli` can talk to the app. While the button reads **OFFLINE**, that server listens on `127.0.0.1` only, so nothing on your network can reach it. Turning on **LIVE** restarts it on every interface (`0.0.0.0`) so your phone can connect, and turning **LIVE** off puts it back on `127.0.0.1` with a new token.
+Maestro always runs a small server so `maestro-cli` can talk to the app. While the web interface is off (a gray icon), that server listens on `127.0.0.1` only, so nothing on your network can reach it. Turning it on restarts it on every interface (`0.0.0.0`) so your phone can connect, and turning it off puts it back on `127.0.0.1` with a new token.
 
 The server also refuses any browser request that comes from a page it did not serve. A web page that learns your Maestro URL cannot read from it or open its WebSocket.
 
 <Warning>
-The URL token is the only credential. Anyone who has the URL while **LIVE** is on has full control of Maestro, including its terminals. The LAN URL is plain HTTP, so share it only on a network you trust, and prefer the Cloudflare tunnel (HTTPS) on shared Wi-Fi.
+The URL token is the only credential. Anyone who has the URL while the web interface is on has full control of Maestro, including its terminals. The LAN URL is plain HTTP, so share it only on a network you trust, and prefer the Cloudflare tunnel (HTTPS) on shared Wi-Fi.
 </Warning>
 
 ## Remote Control (Outside Your Network)
@@ -450,7 +450,7 @@ The URL token is the only credential. Anyone who has the URL while **LIVE** is o
 To access Maestro from outside your local network (e.g., on mobile data or from another location):
 
 1. Install cloudflared: `brew install cloudflared` (macOS) or [download for other platforms](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)
-2. Enable the web interface (**OFFLINE** → **LIVE**)
+2. Enable the web interface with the radio icon at the top of the Left Bar
 3. Toggle **Remote Control** in the Live overlay panel
 4. A secure Cloudflare tunnel URL (e.g., `https://abc123.trycloudflare.com`) will be generated within ~30 seconds
 5. Use the **Local/Remote** pill selector to switch between QR codes

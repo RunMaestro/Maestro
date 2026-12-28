@@ -21,6 +21,7 @@ import {
 	MCP_CONFIG_BY_AGENT,
 	mergeMcpInjectionArgs,
 } from '../../shared/plugins/mcp-agent-config';
+import { getAgentDefinition } from '../../main/agents/definitions';
 
 describe('parseArgs', () => {
 	let warnSpy: ReturnType<typeof vi.fn<(message: string) => void>>;
@@ -143,6 +144,14 @@ describe('parseArgs', () => {
 		it('forwards every value of a variadic flag (--allowedTools a b c)', () => {
 			const result = callArgs(['--allowedTools', 'Read', 'Glob', 'Grep', '--', 'the prompt']);
 			expect(result.passThroughArgs).toEqual(['--allowedTools', 'Read', 'Glob', 'Grep']);
+			expect(result.prompt).toBe('the prompt');
+		});
+
+		it('forwards the args of a read-only turn untouched', () => {
+			const readOnlyArgs = getAgentDefinition('claude-code')!.readOnlyArgs!;
+			const result = callArgs([...readOnlyArgs, 'the prompt']);
+			expect(result.passThroughArgs).toEqual(readOnlyArgs);
+			expect(result.passThroughArgs).toContain('--disallowedTools=Bash');
 			expect(result.prompt).toBe('the prompt');
 		});
 

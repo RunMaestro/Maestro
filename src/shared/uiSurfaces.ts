@@ -543,7 +543,7 @@ export const UI_SURFACES: UiSurface[] = [
 		modal: 'draftMessages',
 		description: 'Review, edit, send or delete the unsent drafts across every agent.',
 		shortcutId: 'sendAllDrafts',
-		commandPalette: 'Send All Draft Messages',
+		commandPalette: 'Review All Draft Messages',
 		click: 'Main menu > Draft Messages',
 	},
 	{
@@ -732,10 +732,11 @@ export const UI_SURFACES: UiSurface[] = [
 		label: 'Agent Modals',
 		aliases: ['agent-modal', 'agent-reports'],
 		modal: 'agentModals',
-		description: 'The oldest report or form an agent opened that is waiting or set aside.',
+		description: 'Reports and forms from your agents: open, set aside, and ended in the last day.',
 		shortcutId: 'agentModals',
-		commandPalette: 'Open Waiting Agent Modal',
-		click: 'its notice, or Agent Modals in the Left Bar hamburger menu while one waits',
+		commandPalette: 'Agent Modals',
+		click:
+			'Agent Modals in the Left Bar hamburger menu, or the robot icon below the Left Bar header',
 	},
 	{
 		id: 'auto-run-programme',

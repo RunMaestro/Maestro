@@ -170,6 +170,49 @@ describe('useAITabHandlers', () => {
 		expect(session.activeTabId).toBe('ai-2');
 	});
 
+	it('sends an unread mark made in the browser to the desktop', async () => {
+		setupSession({ id: 'session-1', aiTabs: [createMockAITab({ id: 'ai-1' })] });
+		runtimeMocks.isWebDesktop.mockReturnValue(true);
+		const requestMarkTabUnread = vi.fn().mockResolvedValue({ success: true });
+		Object.assign(window.maestro.web, { requestMarkTabUnread });
+		const { result } = renderHook(() => useAITabHandlers());
+
+		await act(async () => {
+			result.current.handleTabMarkUnread('ai-1');
+		});
+
+		expect(requestMarkTabUnread).toHaveBeenCalledWith('session-1', 'ai-1', true);
+		expect(getSession().aiTabs[0].hasUnread).toBe(true);
+	});
+
+	it('sends browser stars and names to the desktop', async () => {
+		setupSession({
+			id: 'session-1',
+			aiTabs: [createMockAITab({ id: 'ai-1', agentSessionId: 'provider-1', name: 'Old' })],
+		});
+		runtimeMocks.isWebDesktop.mockReturnValue(true);
+		const requestStarTab = vi.fn().mockResolvedValue({ success: true });
+		const requestRenameTab = vi.fn().mockResolvedValue({ success: true });
+		Object.assign(window.maestro.web, { requestStarTab, requestRenameTab });
+		const { result } = renderHook(() => useAITabHandlers());
+
+		await act(async () => {
+			result.current.handleTabStar('ai-1', true);
+		});
+		expect(requestStarTab).toHaveBeenLastCalledWith('session-1', 'ai-1', true);
+		expect(getSession().aiTabs[0].starred).toBe(true);
+
+		await act(async () => {
+			result.current.handleUpdateTabByClaudeSessionId('provider-1', {
+				name: 'New',
+				starred: false,
+			});
+		});
+		expect(requestRenameTab).toHaveBeenCalledWith('session-1', 'ai-1', 'New');
+		expect(requestStarTab).toHaveBeenLastCalledWith('session-1', 'ai-1', false);
+		expect(getSession().aiTabs[0]).toMatchObject({ name: 'New', starred: false });
+	});
+
 	it('focuses the composer inside the tap, not when the answer arrives', async () => {
 		setupSession({ id: 'session-1', aiTabs: [createMockAITab({ id: 'ai-1' })] });
 		runtimeMocks.isWebDesktop.mockReturnValue(true);

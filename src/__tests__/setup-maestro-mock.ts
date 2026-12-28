@@ -1262,6 +1262,8 @@ export function createMockMaestro() {
 		},
 		agentModals: {
 			list: vi.fn().mockResolvedValue([]),
+			recent: vi.fn().mockResolvedValue([]),
+			reopen: vi.fn().mockRejectedValue(new Error('No modal by that id')),
 			respond: vi.fn().mockResolvedValue({ success: true }),
 			onChanged: vi.fn().mockReturnValue(() => {}),
 			onRequestSnapshot: vi.fn().mockReturnValue(() => {}),
@@ -1544,7 +1546,6 @@ export function createMockMaestro() {
 			historyGraph: vi.fn().mockResolvedValue({ buckets: [] }),
 			historyOffset: vi.fn().mockResolvedValue(0),
 			historyDelete: vi.fn().mockResolvedValue(false),
-			historyUpdate: vi.fn().mockResolvedValue(false),
 			reconnect: vi.fn().mockResolvedValue({ ok: false }),
 			act: vi.fn().mockResolvedValue({ ok: false, error: 'not mocked' }),
 			turnStart: vi.fn().mockResolvedValue(undefined),

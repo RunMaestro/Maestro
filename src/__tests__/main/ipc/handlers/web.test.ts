@@ -163,6 +163,12 @@ describe('web handlers', () => {
 			requestNewTab: vi.fn().mockResolvedValue({ tabId: 'tab-2' }),
 			requestCloseTab: vi.fn().mockResolvedValue(true),
 			requestReopenTab: vi.fn().mockResolvedValue({ tabId: 'restored' }),
+			requestSteerQueueItem: vi
+				.fn()
+				.mockResolvedValue({ success: true, result: { outcome: 'delivered' } }),
+			requestRenameTab: vi.fn().mockResolvedValue({ success: true }),
+			requestStarTab: vi.fn().mockResolvedValue({ success: true }),
+			requestMarkTabUnread: vi.fn().mockResolvedValue({ success: true }),
 			broadcastSessionStateChange: vi.fn(),
 			getWebClientCount: vi.fn().mockReturnValue(1),
 			getSecurityToken: vi.fn().mockReturnValue('mock-security-token'),
@@ -340,6 +346,29 @@ describe('web handlers', () => {
 		});
 	});
 
+	describe.each([
+		['web:requestRenameTab', 'requestRenameTab', 'New name'],
+		['web:requestStarTab', 'requestStarTab', true],
+		['web:requestMarkTabUnread', 'requestMarkTabUnread', false],
+	] as const)('%s', (channel, method, value) => {
+		it('returns the answer of the desktop, a refusal included', async () => {
+			const handler = registeredHandlers.get(channel);
+			expect(await handler!({}, 'session-123', 'tab-1', value)).toEqual({ success: true });
+			expect(mockWebServer[method]).toHaveBeenCalledWith('session-123', 'tab-1', value);
+
+			const refusal = { success: false, error: 'Tab not found: tab-1' };
+			mockWebServer[method].mockResolvedValue(refusal);
+			expect(await handler!({}, 'session-123', 'tab-1', value)).toEqual(refusal);
+		});
+
+		it('fails when no web server is running', async () => {
+			webServerRef.current = null;
+			expect(
+				await registeredHandlers.get(channel)!({}, 'session-123', 'tab-1', value)
+			).toMatchObject({ success: false });
+		});
+	});
+
 	describe('web:requestCloseTab', () => {
 		it('routes the close through the desktop callback registry', async () => {
 			const handler = registeredHandlers.get('web:requestCloseTab');
@@ -372,6 +401,20 @@ describe('web handlers', () => {
 		expect(mockWebServer.requestReopenTab).toHaveBeenCalledWith('session-1', 'closed-tab');
 		webServerRef.current = null;
 		expect(await handler({}, 'session-1', 'closed-tab')).toBeNull();
+	});
+
+	it('steers a queued message through its desktop owner', async () => {
+		const handler = registeredHandlers.get('web:requestSteerQueueItem')!;
+		expect(await handler({}, 'session-1', 'item-1')).toEqual({
+			success: true,
+			result: { outcome: 'delivered' },
+		});
+		expect(mockWebServer.requestSteerQueueItem).toHaveBeenCalledWith('session-1', 'item-1');
+		mockWebServer.requestSteerQueueItem.mockClear();
+		expect(await handler({}, 'session-1', 42)).toMatchObject({ success: false });
+		expect(mockWebServer.requestSteerQueueItem).not.toHaveBeenCalled();
+		webServerRef.current = null;
+		expect(await handler({}, 'session-1', 'item-1')).toMatchObject({ success: false });
 	});
 
 	describe('web:broadcastUserInput', () => {

@@ -5,6 +5,7 @@ import type { Session, Group, Theme } from '../../types';
 import { getStatusColor } from '../../utils/theme';
 import { hasNoClaudeProviderSession } from '../SessionItem';
 import { SessionTooltipContent } from './SessionTooltipContent';
+import { AgentModalButton } from '../AgentModal/AgentModalButton';
 import { PluginUiItemsSlot } from '../plugins/PluginUiItemsSlot';
 import { CornerDot } from '../ui/CornerDot';
 import { Spinner } from '../ui/Spinner';
@@ -169,6 +170,14 @@ export const SkinnySidebar = memo(function SkinnySidebar({
 
 	return (
 		<div className="flex-1 min-h-0 flex flex-col items-center py-4 gap-2 overflow-y-auto overflow-x-visible no-scrollbar">
+			{/* Studio only: everywhere else the status strip above the rail has it. */}
+			{statusOf && (
+				<AgentModalButton
+					theme={theme}
+					className="flex h-6 w-8 shrink-0 items-center justify-center rounded transition-colors hover:bg-white/10"
+					hideWhenIdle
+				/>
+			)}
 			<PluginUiItemsSlot surface="activity-bar" />
 			{visibleSessions.map((session, index) => {
 				const isInBatch = activeBatchSessionIds.includes(session.id);

@@ -14,26 +14,28 @@ Cue is an event-driven automation system that triggers AI agent prompts in respo
 
 ### Supported Trigger Types
 
-All 16 trigger types defined in `CUE_EVENT_TYPES` (`src/shared/cue/contracts.ts`):
+The trigger types defined in `CUE_EVENT_TYPES` (`src/shared/cue/contracts.ts`):
 
-| Event Type                           | Description                                                                   | Source Module                                                            |
-| ------------------------------------ | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| `app.startup`                        | Fires once per process lifecycle on Electron launch                           | `cue-session-runtime-service` (runtime loop)                             |
-| `time.heartbeat`                     | Periodic interval timer ("run every N minutes")                               | `triggers/cue-heartbeat-trigger-source.ts`                               |
-| `time.scheduled`                     | Cron-like triggers (specific times/days)                                      | `triggers/cue-scheduled-trigger-source.ts`                               |
-| `time.once`                          | One-shot wall-clock trigger (`fire_at`, self-destructs after)                 | `triggers/cue-once-trigger-source.ts`                                    |
-| `file.changed`                       | File system change via chokidar watcher                                       | `triggers/cue-file-watcher-trigger-source.ts`                            |
-| `agent.completed`                    | Fires when another agent finishes                                             | `cue-completion-service.ts` (reactive)                                   |
-| `autorun.completed`                  | Fires once when an agent's Auto Run ends                                      | `cue-completion-service.ts` (reactive)                                   |
-| `github.pull_request`                | New PRs detected via `gh` CLI polling / optional webhook                      | `triggers/cue-github-poller-trigger-source.ts`                           |
-| `github.issue`                       | New issues detected via `gh` CLI polling / optional webhook                   | `triggers/cue-github-poller-trigger-source.ts`                           |
-| `github.label`                       | A label added to a PR or issue (repo issue-event feed)                        | `triggers/cue-github-poller-trigger-source.ts`                           |
-| `task.pending`                       | Unchecked markdown tasks (`- [ ]`) found in watched files                     | `triggers/cue-task-scanner-trigger-source.ts`                            |
-| `cli.trigger`                        | Manually fired via `maestro-cli cue trigger`                                  | `cue-engine.ts` (`triggerSubscription`)                                  |
-| `webhook.received`                   | Inbound authenticated HTTP delivery on local webhook listener                 | `triggers/cue-webhook-trigger-source.ts`                                 |
-| `plugin.event`                       | Durable plugin event emitted through the plugin runtime                       | `triggers/cue-plugin-trigger-source.ts`                                  |
-| `presence.return` / `presence.leave` | The user comes back to / steps away from the machine (OS lock + idle signals) | `triggers/cue-presence-trigger-source.ts` over `cue-presence-monitor.ts` |
-| `power.battery` / `power.ac`         | This computer switched to battery / back to mains, and it lasted              | `triggers/cue-power-trigger-source.ts` over `cue-power-monitor.ts`       |
+| Event Type                           | Description                                                                   | Source Module                                                                            |
+| ------------------------------------ | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `app.startup`                        | Fires once per process lifecycle on Electron launch                           | `cue-session-runtime-service` (runtime loop)                                             |
+| `time.heartbeat`                     | Periodic interval timer ("run every N minutes")                               | `triggers/cue-heartbeat-trigger-source.ts`                                               |
+| `time.scheduled`                     | Cron-like triggers (specific times/days)                                      | `triggers/cue-scheduled-trigger-source.ts`                                               |
+| `time.once`                          | One-shot wall-clock trigger (`fire_at`, self-destructs after)                 | `triggers/cue-once-trigger-source.ts`                                                    |
+| `file.changed`                       | File system change via chokidar watcher                                       | `triggers/cue-file-watcher-trigger-source.ts`                                            |
+| `agent.completed`                    | Fires when another agent finishes                                             | `cue-completion-service.ts` (reactive)                                                   |
+| `autorun.completed`                  | Fires once when an agent's Auto Run ends                                      | `cue-completion-service.ts` (reactive)                                                   |
+| `github.pull_request`                | New PRs detected via `gh` CLI polling / optional webhook                      | `triggers/cue-github-poller-trigger-source.ts`                                           |
+| `github.issue`                       | New issues detected via `gh` CLI polling / optional webhook                   | `triggers/cue-github-poller-trigger-source.ts`                                           |
+| `github.label`                       | A label added to a PR or issue (repo issue-event feed)                        | `triggers/cue-github-poller-trigger-source.ts`                                           |
+| `task.pending`                       | Unchecked markdown tasks (`- [ ]`) found in watched files                     | `triggers/cue-task-scanner-trigger-source.ts`                                            |
+| `cli.trigger`                        | Manually fired via `maestro-cli cue trigger`                                  | `cue-engine.ts` (`triggerSubscription`)                                                  |
+| `webhook.received`                   | Inbound authenticated HTTP delivery on local webhook listener                 | `triggers/cue-webhook-trigger-source.ts`                                                 |
+| `plugin.event`                       | Durable plugin event emitted through the plugin runtime                       | `triggers/cue-plugin-trigger-source.ts`                                                  |
+| `presence.return` / `presence.leave` | The user comes back to / steps away from the machine (OS lock + idle signals) | `triggers/cue-presence-trigger-source.ts` over `cue-presence-monitor.ts`                 |
+| `power.battery` / `power.ac`         | This computer switched to battery / back to mains, and it lasted              | `triggers/cue-power-trigger-source.ts` over `cue-power-monitor.ts`                       |
+| `system.wake`                        | This computer wakes from a sleep of at least `min_sleep_minutes`              | `triggers/cue-wake-trigger-source.ts` over `utils/sleep-tracker.ts`                      |
+| `agent.idle`                         | The owning agent has had no work for `idle_minutes`                           | `triggers/cue-idle-trigger-source.ts` over `cue-idle-monitor.ts` and `cue-agent-work.ts` |
 
 ### Execution Patterns
 
@@ -52,7 +54,7 @@ Thin re-export shim. Most type definitions have moved to `src/shared/cue/` (cano
 
 Canonical types now live in `src/shared/cue/contracts.ts` (re-exported via `src/shared/cue/index.ts`):
 
-- `CueEventType` - Union of all 13 trigger types (including `app.startup`, `time.once`, `cli.trigger`, `webhook.received`, and `plugin.event`)
+- `CueEventType` - Union of every trigger type (including `app.startup`, `time.once`, `cli.trigger`, `webhook.received`, and `plugin.event`)
 - `CueSubscription` - A trigger-prompt pairing with optional filter, fan-out, schedule, watch pattern, etc.
 - `CueSettings` - Global config: `timeout_minutes` (default 30), `timeout_on_fail` ("break"/"continue"), `max_concurrent` (default 1), `max_concurrent_commands` (optional 1-10, separate lane for `action: command`), `queue_size` (default 512, max 10000)
 - `CueConfig` - Top-level parsed YAML: `{ subscriptions, settings }`
@@ -125,6 +127,8 @@ Template variables populated for events:
 - `task.pending`: `cue.taskFile`, `cue.taskCount`, `cue.taskList`, `cue.taskContent`
 - `presence.*`: `cue.presenceReason`, `cue.awaySince`, `cue.awayMinutes`
 - `power.*`: `cue.powerSource`, `cue.powerChangedAt`
+- `system.wake`: `cue.sleptAt`, `cue.sleepMinutes`
+- `agent.idle`: `cue.idleSince`, `cue.idleMinutes`
 - `github.*`: `cue.ghNumber`, `cue.ghTitle`, `cue.ghAuthor`, `cue.ghUrl`, `cue.ghBody`, `cue.ghLabels`, etc.
 
 ### cue-yaml-loader.ts (~119 lines)
@@ -156,6 +160,8 @@ The `cue-subscription-setup.ts` module was deleted on rc. Each event source is n
 | `cue-plugin-trigger-source.ts`        | `plugin.event` durable plugin event trigger source                                 |
 | `cue-presence-trigger-source.ts`      | `presence.return` / `presence.leave` thresholds (`away_minutes`, `settle_minutes`) |
 | `cue-power-trigger-source.ts`         | `power.battery` / `power.ac`, once per change that lasted                          |
+| `cue-wake-trigger-source.ts`          | `system.wake` threshold (`min_sleep_minutes`) and settle delay                     |
+| `cue-idle-trigger-source.ts`          | `agent.idle` threshold (`idle_minutes`), one fire per idle period                  |
 
 ### cue-run-manager.ts (~452 lines)
 
@@ -853,6 +859,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 #### Main process: stores, persistence, platform
 
+- **Everything an agent is doing or has waiting (main process):** `collectAgentWork(agentId, sources)` in `src/main/cue/cue-agent-work.ts`, over `listAgentAiProcesses()` in `src/main/utils/agent-busy.ts`
 - **Coalescing a burst of repeated Cue reports (queue overflow, per-event log lines):** `createCueDropCoalescer()` in `src/main/cue/cue-drop-coalescer.ts`
 
 #### Auto Run, Cue, Group Chat, Director's Notes

@@ -100,7 +100,7 @@ This covers a missing or stale discovery file, a connection that never opens, an
 
 A few verbs do not follow this yet: `steer-auto-run`, `quick-chat`, `window`, `maestro-run` and `plugin list|update` print the same message but exit `1` with no `code`, and the `computer-history` writes exit `1` with the message wrapped in `Could not reach the Maestro app (...)`. In a script, treat exit `1` from these as possibly meaning the app is not running.
 
-When `MAESTRO_CALLER_RUN_PROOF_FILE` is set while a CLI secret is present in discovery, no `MAESTRO_CLI_HOST` override is set, and no explicit endpoint is passed, a missing or invalid proof file fails with `CallerRunUnavailable`. The same applies when the host rejects the proof with WebSocket close code `1008` (`CallerRunUnavailable`). Every verb that reports `MAESTRO_NOT_RUNNING` (excluding the exceptions listed above) reports this failure by exiting `1`, emitting JSON code `CALLER_RUN_UNAVAILABLE`, and writing an actionable hint to stderr naming `MAESTRO_CALLER_RUN_PROOF_FILE` (never the proof path, file contents, or OS error).
+When `MAESTRO_CALLER_RUN_PROOF_FILE` is set while a CLI secret is present in discovery, no `MAESTRO_CLI_HOST` override is set, and no explicit endpoint is passed, a missing or invalid proof file fails with `CallerRunUnavailable` if anything is listening on the discovered port. The same applies when the host rejects the proof with WebSocket close code `1008` (`CallerRunUnavailable`). When nothing is listening on the discovered port, the app is not running, and the verb reports `MAESTRO_NOT_RUNNING` (`send` runs the agent itself). Every verb that reports `MAESTRO_NOT_RUNNING` (excluding the exceptions listed above) reports this failure by exiting `1`, emitting JSON code `CALLER_RUN_UNAVAILABLE`, and writing an actionable hint to stderr naming `MAESTRO_CALLER_RUN_PROOF_FILE` (never the proof path, file contents, or OS error).
 
 ### Who Moves the View (`--background` / `--focus`)
 
@@ -2207,11 +2207,12 @@ maestro-cli modal open tuner --title "Tune it" --html-file ./tuner.html --data '
 maestro-cli modal update tuner --data '{"base": 5}'
 maestro-cli modal result tuner --json
 maestro-cli modal inspect tuner --output ./tuner.png
-maestro-cli modal list
+maestro-cli modal list --recent
 maestro-cli modal close tuner
+maestro-cli modal reopen tuner
 ```
 
-Give one kind of content: `--body` / `--body-file` (JSON blocks), `--markdown` / `--markdown-file`, or `--html-file`. `--action id:Label[:tone]` adds a button (up to five). `--background` announces the modal and waits for the user to open it. Without `--wait`, the answer arrives as a message in the calling agent's tab. Exit codes: `0` submitted, `1` dismissed or closed, `2` invalid content, `5` `--timeout` passed.
+Give one kind of content: `--body` / `--body-file` (JSON blocks), `--markdown` / `--markdown-file`, or `--html-file`. `--action id:Label[:tone]` adds a button (up to five). `--background` announces the modal and waits for the user to open it. Without `--wait`, the answer arrives as a message in the calling agent's tab. `modal reopen` brings back one that ended in the last day, and `modal list --recent` lists those. Exit codes: `0` submitted, `1` dismissed or closed, `2` invalid content, `5` `--timeout` passed.
 
 ### Custom Theme Palette
 

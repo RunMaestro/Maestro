@@ -95,7 +95,10 @@ import { getSshRemoteConfig } from '../../../shared/maestro-lib/launch/ssh-remot
 import { logger } from '../../../shared/maestro-lib/host';
 import type { SpawnGroupChatAgentConfig } from '../../../main/group-chat/spawnGroupChatAgent';
 import { spawnGroupChatAgent } from '../../../main/group-chat/spawnGroupChatAgent';
-import { embedSystemPromptInPrompt } from '../../../shared/embeddedSystemPrompt';
+import {
+	embedSystemPromptInPrompt,
+	stripEmbeddedSystemPrompt,
+} from '../../../shared/embeddedSystemPrompt';
 import type { AgentConfig } from '../../../main/agents/definitions';
 import type { IProcessManager } from '../../../main/group-chat/group-chat-moderator';
 import type { ProcessConfig } from '../../../main/process-manager/types';
@@ -650,6 +653,46 @@ describe('spawnGroupChatAgent', () => {
 			});
 			const wrapConfig = mockWrapSpawnWithSsh.mock.calls[0][0] as { prompt: string };
 			expect(wrapConfig.prompt).toBe(embedSystemPromptInPrompt('SYS', 'hello'));
+		});
+	});
+
+	describe('shared project knowledge', () => {
+		const turn = () => ({
+			sessionId: 's',
+			agentId: 'codex',
+			agent: { ...makeAgent(), id: 'codex' } as unknown as AgentConfig,
+			args: ['exec'],
+			cwd: '/tmp/work',
+			prompt: 'hello',
+			processManager,
+		});
+
+		it('is named in the prompt of a local turn', async () => {
+			const memoryDirectory = path.resolve('/account/projects/-project/memory');
+			await spawnGroupChatAgent({ ...turn(), projectKnowledge: { memoryDirectory } });
+			const { prompt } = spawnSpy.mock.calls[0][0] as { prompt: string };
+			expect(prompt).toContain(memoryDirectory);
+			expect(stripEmbeddedSystemPrompt(prompt)).toBe('hello');
+		});
+
+		it('is left for the SSH wrapper to check and name on a remote turn', async () => {
+			mockWrapSpawnWithSsh.mockResolvedValue({
+				command: 'ssh',
+				args: ['host'],
+				cwd: '/remote',
+				sshRemoteUsed: { id: 'r1', name: 'R', host: 'h' },
+			});
+			const projectKnowledge = { remoteHost: 'a'.repeat(64), memoryDirectory: '/remote/memory' };
+			await spawnGroupChatAgent({
+				...turn(),
+				projectKnowledge,
+				sshRemoteConfig: { enabled: true, remoteId: 'r1' },
+				sshStore: { getSshRemotes: () => [] } as any,
+			});
+			expect(mockWrapSpawnWithSsh.mock.calls[0][0]).toMatchObject({
+				prompt: 'hello',
+				projectKnowledge,
+			});
 		});
 	});
 

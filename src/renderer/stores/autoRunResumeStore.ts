@@ -2,11 +2,9 @@
  * Auto Run auto-resume: the fallback that clicks Resume for you.
  *
  * An Auto Run that hits an agent error parks on its error-resolution promise
- * and waits. Two mechanisms already un-park it, and both are conditional on
- * what went wrong - Agent Resilience wants a classified upstream failure, and
- * the limit coordinator wants a quota pause. An ordinary mid-run failure
- * matches neither and sits there until a human notices, which on a long
- * unattended run means the run is dead for however many hours that takes.
+ * and waits. The limit coordinator un-parks it, but only for a limit pause. An
+ * ordinary mid-run failure would sit there until a human notices, which on a
+ * long unattended run means the run is dead for however many hours that takes.
  *
  * This store is the fallback for that case: wait the run's
  * configured interval, resume, and stop after its configured number of
@@ -16,15 +14,13 @@
  * Grok still requires the canonical safe-replay decision: an uncertain turn
  * must stay paused even when Agent Resilience declined to handle it.
  *
- * ## Ordering with the two mechanisms that outrank it
+ * ## Staying out of the limit coordinator's way
  *
- * The error listener asks Agent Resilience first and only falls through to
- * here when resilience declined, so a classified outage keeps its own backoff
- * and its own transcript card - this never double-books a resume. The limit
- * coordinator is not consulted, because it runs on its own clock rather than
- * on the error: instead `scheduleAutoResume` refuses limit errors outright and
- * leaves them to it. Two timers resolving the same promise would resume once
- * and then resume an already-running loop.
+ * The limit coordinator is not consulted, because it runs on its own clock
+ * rather than on the error: instead `scheduleAutoResume` refuses limit errors
+ * outright and leaves them to it. Two timers resolving the same promise would
+ * resume once and then resume an already-running loop. Agent Resilience never
+ * competes: it resends chat turns, and an Auto Run task owns no tab.
  *
  * ## Attempts are counted per run, not per error
  *

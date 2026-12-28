@@ -1,5 +1,5 @@
 /**
- * Tests for the Draft Messages review (Cmd+K -> "Send All Draft Messages").
+ * Tests for the Draft Messages review (Cmd+K -> "Review All Draft Messages").
  *
  * The rules the modal owns, on top of the service it calls: it opens on every
  * agent, nothing is sent or deleted without a confirmation, a Send or Delete

@@ -9,6 +9,7 @@ import {
 	parseGroupChatSessionId,
 	isSynopsisSession,
 	isBatchSession,
+	isCueAssistSession,
 	getBaseSessionId,
 	getTabId,
 	REGEX_AI_TAB,
@@ -67,6 +68,16 @@ describe('sessionIdParser', () => {
 				tabId: null,
 				baseSessionId: 'session-123',
 				type: 'batch',
+			});
+		});
+
+		it('should parse Cue assistant session IDs', () => {
+			const result = parseSessionId('session-123-cue-assist-1704067200000');
+			expect(result).toEqual({
+				actualSessionId: 'session-123-cue-assist-1704067200000',
+				tabId: null,
+				baseSessionId: 'session-123',
+				type: 'cue-assist',
 			});
 		});
 
@@ -176,6 +187,15 @@ describe('sessionIdParser', () => {
 			it('should not match false positives with batch in UUID', () => {
 				// Session ID with "batch" in the UUID should NOT match
 				expect(isBatchSession('session-batch-uuid-ai-tab1')).toBe(false);
+			});
+		});
+
+		describe('isCueAssistSession', () => {
+			it('should match only Cue assistant sessions', () => {
+				expect(isCueAssistSession('session-123-cue-assist-1234567890')).toBe(true);
+				expect(isCueAssistSession('session-123-batch-1234567890')).toBe(false);
+				expect(isCueAssistSession('session-123-ai-tab1')).toBe(false);
+				expect(isCueAssistSession('session-123')).toBe(false);
 			});
 		});
 

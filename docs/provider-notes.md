@@ -103,7 +103,7 @@ Some provider CLIs ask whether you trust a folder before they work in it. In a f
 | ------------------ | ------------------------------------------------------------------------------ |
 | Image attachments  | ✅ New and resumed sessions                                                    |
 | Session resume     | ✅ `--resume` flag                                                             |
-| Read-only mode     | ✅ `--permission-mode plan`                                                    |
+| Read-only mode     | ✅ `--permission-mode plan`, shell tools off                                   |
 | Ask-back questions | ✅ Standard permission mode only                                               |
 | Slash commands     | ⚠️ Batch-mode commands only ([details](/slash-commands#agent-native-commands)) |
 | Cost tracking      | ✅ Full cost breakdown                                                         |
@@ -115,7 +115,7 @@ Some provider CLIs ask whether you trust a folder before they work in it. In a f
 **Notes**:
 
 - Claude Code's TUI supports injecting user messages mid-turn (between tool calls in its agentic loop), but this is not available in batch mode (`--print`). Maestro uses batch mode, so new messages are queued and sent after the current turn completes via `--resume`. This is a limitation of the CLI's batch interface, not Maestro.
-- Maestro sets `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` by default for every Claude Code spawn (desktop UI, CLI batch, `--live`, SSH). This disables Claude Code's `Bash run_in_background` + `Monitor` feature, which is incompatible with Maestro for two reasons: (1) short-lived CLI batch sessions exit before background tasks finish, silently losing results; and (2) the polling wrapper Claude Code generates around each background task can deadlock on a self-matching `pgrep -f` predicate when the watched command regex appears verbatim in the wrapper's own argv, leaving long-running desktop tabs stuck on a zsh `until` loop that can never satisfy its exit condition. Maestro's multi-tab terminals cover the same use cases (watch a dev server, tail a log) more reliably. To re-enable, export `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=0` from your shell, or set it per-agent under **Settings → Providers → Claude Code → Environment Variables**.
+- Maestro sets `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` by default for every Claude Code spawn (desktop UI, CLI batch, `--live`, SSH). This disables Claude Code's `Bash run_in_background`. The variable alone no longer covers the `Monitor` tool (current Claude Code still offers it), so while the variable is on Maestro also passes `--disallowedTools=Monitor`. Background tasks and Monitors are incompatible with Maestro for three reasons: (1) short-lived CLI batch sessions exit before background tasks finish, silently losing results; (2) the polling wrapper Claude Code generates around each background task can deadlock on a self-matching `pgrep -f` predicate when the watched command regex appears verbatim in the wrapper's own argv, leaving long-running desktop tabs stuck on a zsh `until` loop that can never satisfy its exit condition; and (3) in TUI mode Maestro quits Claude Code when the turn ends, which kills a Monitor the agent said it was watching with. Maestro's multi-tab terminals cover the same use cases (watch a dev server, tail a log) more reliably. To re-enable, export `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=0` from your shell, or set it per-agent under **Settings → Providers → Claude Code → Environment Variables**. That brings back both features.
 - Ask-back questions require Standard permission mode. In Standard mode Maestro injects a permission relay into Claude Code (on the API path and the TUI path alike) that surfaces tool approvals and `AskUserQuestion` ask-backs as in-app prompts you answer inline. Full Access passes `--dangerously-skip-permissions` and skips the relay, so an `AskUserQuestion` call there has nowhere to go: the question never appears and the turn stalls until you stop the agent. A follow-up message won't recover it either: it only queues behind the stalled turn, which never completes to dispatch it. Read-Only mode also runs without the relay. SSH remote agents can't use Standard mode at all: a Standard-mode Claude Code spawn over SSH fails loudly (the relay socket is local-only and can't mediate a remote spawn) rather than downgrading, so SSH agents always run in Full Access or Read-Only, which is why ask-backs never surface there. This is the expected trade-off of bypassing permissions, not a defect; switch the tab to Standard mode when you want ask-back questions to work.
 
 ### Token Source
@@ -213,7 +213,7 @@ Thinking off, in dark and light themes:
 | ------------------ | ------------------------------ |
 | Image attachments  | ✅ New and resumed sessions    |
 | Session resume     | ✅ `--session` flag            |
-| Read-only mode     | ✅ `--agent plan`              |
+| Read-only mode     | ✅ `--agent plan`, shell off   |
 | Slash commands     | ❌ Not supported               |
 | Cost tracking      | ✅ Per-step costs              |
 | Model selection    | ✅ `--model provider/model`    |
@@ -227,20 +227,20 @@ Thinking off, in dark and light themes:
 
 ## Factory Droid
 
-| Feature            | Support                       |
-| ------------------ | ----------------------------- |
-| Image attachments  | ✅ New and resumed sessions   |
-| Session resume     | ✅ `-s, --session-id` flag    |
-| Read-only mode     | ✅ Default mode (no `--auto`) |
-| Slash commands     | ❌ Not supported              |
-| Cost tracking      | ❌ Token counts only          |
-| Model selection    | ✅ `-m, --model` flag         |
-| Context operations | ✅ Merge and transfer         |
-| Thinking display   | ✅ Emits thinking content     |
+| Feature            | Support                     |
+| ------------------ | --------------------------- |
+| Image attachments  | ✅ New and resumed sessions |
+| Session resume     | ✅ `-s, --session-id` flag  |
+| Read-only mode     | ✅ Default mode, shell off  |
+| Slash commands     | ❌ Not supported            |
+| Cost tracking      | ❌ Token counts only        |
+| Model selection    | ✅ `-m, --model` flag       |
+| Context operations | ✅ Merge and transfer       |
+| Thinking display   | ✅ Emits thinking content   |
 
 **Notes**:
 
-- Maestro drives Factory Droid through its `droid exec` batch subcommand with `-o stream-json` output. Read-only agents run in the default mode with no auto-approval flags.
+- Maestro drives Factory Droid through its `droid exec` batch subcommand with `-o stream-json` output. Read-only agents run in the default mode with no auto-approval flags and with the shell tool (`Execute`) off, so they read and search but do not run commands such as `git log`.
 
 ## Copilot-CLI
 
@@ -363,7 +363,7 @@ Grok works in tabs, Auto Run, Maestro Cue, group chats (as a participant, not a 
 | ------------------ | ------------------------- |
 | Image attachments  | ❌ Not wired              |
 | Session resume     | ✅ `--resume` flag        |
-| Read-only mode     | ⚠️ Prompt-only (via `-y`) |
+| Read-only mode     | ✅ `--approval-mode plan` |
 | Slash commands     | ❌ Not supported          |
 | Cost tracking      | ❌ Not supported          |
 | Model selection    | ✅ `-m` flag              |
@@ -390,4 +390,4 @@ Grok works in tabs, Auto Run, Maestro Cue, group chats (as a participant, not a 
 **Notes**:
 
 - [Oh My Pi](https://www.npmjs.com/package/@oh-my-pi/pi-coding-agent) is a multi-model coding agent, invoked via the `omp` CLI.
-- **OpenCode Agent** (in an agent's settings) picks the primary OpenCode agent for that Maestro agent, running it as `opencode run --agent <name>`. Use it to keep an agent pinned to a specific persona, model, and instruction set: point one Maestro agent at `build`, another at a plugin-provided agent, then group chat across them. Plugin agents (for example the ones oh-my-opencode registers) work even though `opencode agent list` doesn't print them, since OpenCode resolves the name at run time. The value is stored in that agent's Custom Arguments, so it is per-agent rather than shared across every OpenCode agent. Plan mode still forces `--agent plan` and ignores the selection for that turn.
+- **OpenCode Agent** (in an agent's settings) picks the primary OpenCode agent for that Maestro agent, running it as `opencode run --agent <name>`. Use it to keep an agent pinned to a specific persona, model, and instruction set: point one Maestro agent at `build`, another at a plugin-provided agent, then group chat across them. Plugin agents (for example the ones oh-my-opencode registers) work even though `opencode agent list` doesn't print them, since OpenCode resolves the name at run time. The value is stored in that agent's Custom Arguments, so it is per-agent rather than shared across every OpenCode agent. Plan mode still forces `--agent plan` and ignores the selection for that turn; the shell, file edits and subagents are off for it, while reading, searching and web fetches still work.

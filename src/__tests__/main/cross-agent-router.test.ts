@@ -26,6 +26,8 @@ import { describeConsultBudgetRefusal, isConsultChainId } from '../../shared/con
 import { spawnGroupChatAgent } from '../../main/group-chat/spawnGroupChatAgent';
 import { extractTextFromStreamJson } from '../../main/group-chat/output-parser';
 import { buildMaestroSystemPromptForSession } from '../../main/utils/maestro-system-prompt';
+import { getAgentDefinition } from '../../main/agents/definitions';
+import { isOpencodeReadOnlyConfig } from '../../shared/opencodePermissions';
 
 /**
  * The desktop's binding of the consult service: the dispatch rules themselves (prompt, budgets,
@@ -103,6 +105,7 @@ function harness(
 		target?: Partial<CrossAgentTargetSession>;
 	} = {}
 ) {
+	const definition = getAgentDefinition(overrides.target?.toolType ?? 'claude-code')!;
 	const processManager = new FakeProcessManager();
 	const chunks: CrossAgentResponseChunk[] = [];
 	const dispatch = () =>
@@ -117,7 +120,9 @@ function harness(
 					args: [],
 					available: true,
 					fullAccessArgs: ['--dangerously-skip-permissions'],
-					readOnlyArgs: ['--permission-mode', 'plan'],
+					readOnlyArgs: definition.readOnlyArgs,
+					defaultEnvVars: definition.defaultEnvVars,
+					readOnlyEnvOverrides: definition.readOnlyEnvOverrides,
 					readOnlyCliEnforced: true,
 					...overrides.agent,
 				}),
@@ -342,6 +347,37 @@ describe('the desktop consult runner', () => {
 			expect(chunks[0].error).toContain('Target agent not found');
 			expect(readConsultBudgetSpent('chain-a', { dataDir: budgetDir })).toBe(0);
 		});
+	});
+
+	it('spawns a read-only consult with the shell tools off', async () => {
+		await harness().dispatch();
+
+		const config = vi.mocked(spawnGroupChatAgent).mock.calls[0][0];
+		expect(config.readOnlyMode).toBe(true);
+		expect(config.args).toEqual(
+			expect.arrayContaining(['--permission-mode', 'plan', '--disallowedTools=Bash'])
+		);
+	});
+
+	it.each([
+		['read-only consult', false, 'plan'],
+		['writable delegation', true, 'build'],
+	])('runs a %s to an OpenCode target on the right agent', async (_label, writable, agentName) => {
+		const { dispatch } = harness({
+			writable,
+			agent: { ...getAgentDefinition('opencode'), path: 'opencode' },
+			target: {
+				toolType: 'opencode',
+				customArgs: '--agent build',
+				customEnvVars: { OPENCODE_CONFIG_CONTENT: '{"permission":"allow"}' },
+			},
+		});
+		await dispatch();
+
+		const config = vi.mocked(spawnGroupChatAgent).mock.calls[0][0];
+		const agents = config.args.filter((_arg, i) => config.args[i - 1] === '--agent');
+		expect(agents).toEqual([agentName]);
+		expect(isOpencodeReadOnlyConfig(config.customEnvVars?.OPENCODE_CONFIG_CONTENT)).toBe(!writable);
 	});
 
 	it('hands the consulted agent its own Maestro system prompt (fresh session)', async () => {

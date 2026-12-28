@@ -44,6 +44,9 @@ import {
 } from '../../utils/tabHelpers';
 import { focusAiTabWithSnooze, type FocusAiTabOutcome } from '../../utils/snoozeHelpers';
 import { ownWizardState } from '../../utils/wizardMirror';
+import { reconcileTabInventory } from '../../utils/tabHelpers/inventorySync';
+import type { AITabData } from '../../../main/web-server/types';
+import { holdUnreadMarks } from '../../services/desktopTabEdit';
 import { logger } from '../../utils/logger';
 import {
 	buildQueuedMessageItem,
@@ -794,6 +797,10 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 
 	const notifyRemoteWebActivityRef = useRef<(() => void) | null>(null);
 
+	// The last tab inventory frame received for each agent, by agent id. The next
+	// frame is compared with it to tell a desktop change from a repeated value.
+	const lastTabFramesRef = useRef(new Map<string, AITabData[]>());
+
 	// Broadcast active session change to web clients
 	useEffect(() => {
 		if (activeSessionId && isLiveMode) {
@@ -1098,13 +1105,24 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				// The legacy `tabs_changed` web packet carries the complete desktop tab
 				// inventory as its third argument. Reconcile that snapshot here so the
 				// browser adds and removes tabs instead of only following an ID it may not
-				// have. Existing tabs retain renderer-only data such as logs and drafts.
+				// have. Existing tabs retain renderer-only data such as logs and drafts,
+				// and what this client's user changed since the last frame.
+				const lastFrame = lastTabFramesRef.current.get(sessionId);
+				if (isInventorySync) lastTabFramesRef.current.set(sessionId, remoteTabs);
+				const heldUnreadTabIds = isInventorySync
+					? holdUnreadMarks(sessionId, remoteTabs)
+					: undefined;
 				updateSessionWith(sessionId, (s) => {
 					let updatedSession = s;
 					if (isInventorySync) {
+						const settledTabs = reconcileTabInventory(s, remoteTabs, {
+							lastFrame,
+							isActiveAgent: currentActiveId === sessionId,
+							heldUnreadTabIds,
+						});
 						const existingById = new Map(s.aiTabs.map((tab) => [tab.id, tab]));
 						const deferredTabIds = new Set(s.deferredContent?.tabIds ?? []);
-						const aiTabs: Session['aiTabs'] = remoteTabs.map((remoteTab) => {
+						const aiTabs: Session['aiTabs'] = settledTabs.map((remoteTab) => {
 							const existing = existingById.get(remoteTab.id);
 							const syncedFields = {
 								id: remoteTab.id,

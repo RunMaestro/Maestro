@@ -3,8 +3,9 @@
  *
  * The row neither wraps nor scrolls. The brand is the last label to go: the
  * now-playing filename drops first (the pill's tooltip names the file), then
- * the LIVE / OFFLINE text (its icon and color still tell the state), then the
- * wordmark. A label is drawn whole or not at all.
+ * the LIVE / OFFLINE text (its icon and color still tell the state; outside
+ * Studio it sits in the status strip instead), then the wordmark. A label is
+ * drawn whole or not at all.
  *
  * Each form is measured by `useFittingStep`, not predicted from pixel
  * constants. The constants reserved room for the widest label in every state,

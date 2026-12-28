@@ -364,6 +364,8 @@ Cue supports seventeen event types that trigger subscriptions:
 | `presence.leave`      | You step away from the machine           | `away_minutes`                           |
 | `power.battery`       | This computer switches to battery        | -                                        |
 | `power.ac`            | This computer is back on mains power     | -                                        |
+| `system.wake`         | This computer wakes from sleep           | `min_sleep_minutes`                      |
+| `agent.idle`          | The agent has nothing left to do         | `idle_minutes`                           |
 | `webhook.received`    | An HTTP POST reaches Cue's listener      | `webhook`                                |
 
 See [Event Types](./maestro-cue-events) for detailed documentation and examples for each type.

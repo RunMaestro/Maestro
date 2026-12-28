@@ -27,6 +27,7 @@ import {
 	type GroupChatHistoryEntry,
 	type GroupChatMessage as GroupChatRoomMessage,
 	GROUP_CHAT_USER_NAME,
+	MODERATOR_LIVE_OUTPUT_NAME,
 	extractAllMentions,
 	findAgentByGuidMention,
 	findParticipantSourceAgent,
@@ -54,7 +55,7 @@ import {
 } from '../../groupChatSteering';
 import { getClaudeTokenMode } from '../../claudeTokenMode';
 import type { UsageStats } from '../../types';
-import { buildAgentArgs, applyAgentConfigOverrides } from '../launch/agent-args';
+import { buildAgentArgs, applyAgentConfigOverrides, inheritedSpawnEnv } from '../launch/agent-args';
 import { groupChatNativeTurn } from './spawn';
 import { resolveAgentBinary } from '../launch/agent-binary';
 import type { AgentConfig } from '../providers/definitions';
@@ -1380,6 +1381,7 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 			sessionCustomArgs: chat.moderatorConfig?.customArgs,
 			sessionCustomEnvVars: chat.moderatorConfig?.customEnvVars,
 			readOnlyMode: true,
+			inheritedEnv: inheritedSpawnEnv({ remote: !!moderatorSsh?.enabled }),
 		};
 		const configResolution = applyAgentConfigOverrides(agent, baseArgs, configOverrides);
 
@@ -1500,6 +1502,7 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 			sessionCustomEnvVars: matchingSession?.customEnvVars,
 			sessionCyberAccessProgram: matchingSession?.cyberAccessProgram,
 			readOnlyMode: readOnly,
+			inheritedEnv: inheritedSpawnEnv({ remote: !!matchingSession?.sshRemoteConfig?.enabled }),
 		};
 		const configResolution = applyAgentConfigOverrides(agent, baseArgs, configOverrides);
 
@@ -1524,6 +1527,7 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 			prompt,
 			customEnvVars:
 				configResolution.effectiveCustomEnvVars ?? agents.providerEnvVars(participant.agentId),
+			projectKnowledge: matchingSession?.projectKnowledge,
 			agentConfigValues,
 			sshRemoteConfig: matchingSession?.sshRemoteConfig,
 			maestroAgentId: matchingSession?.id,
@@ -3466,12 +3470,17 @@ Review the agent responses above. Either:
 			});
 	}
 
-	/** A participant's output as it streams, for a peek panel. A moderator's is not shown. */
+	/** A participant's or the moderator's output as it streams, for its peek panel. */
 	function liveOutput(processId: string, chunk: string): void {
 		if (!processId.startsWith(GROUP_CHAT_PREFIX)) return;
 		const participant = parseParticipantSessionId(processId);
 		if (participant) {
 			events.participantLiveOutput(participant.groupChatId, participant.participantName, chunk);
+			return;
+		}
+		const moderatorChatId = parseModeratorSessionId(processId);
+		if (moderatorChatId) {
+			events.participantLiveOutput(moderatorChatId, MODERATOR_LIVE_OUTPUT_NAME, chunk);
 		}
 	}
 

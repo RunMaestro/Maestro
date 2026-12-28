@@ -391,6 +391,20 @@ These rules keep the clients in sync:
   transcript data. Its history entry is consumed only on success; an inventory
   snapshot arriving before the reply must not create a duplicate. Close and
   reopen requests share a per-agent queue in `desktopTabClose.ts`.
+- **A name, star or unread mark made in the browser goes through the desktop
+  too.** `renameTabThroughDesktop()`, `starTabThroughDesktop()` and
+  `markTabUnreadThroughDesktop()` (`src/renderer/services/desktopTabEdit.ts`)
+  show the edit at once, send it through `web.requestRenameTab` /
+  `web.requestStarTab` / `web.requestMarkTabUnread`, and put the old value back
+  if the desktop refuses. Automatic tab names use the same path. A dot cleared
+  by looking at the tab stays local. A snooze does NOT reach the desktop, so its
+  tab comes back with the next frame.
+- **A `tabs_changed` frame is the whole inventory, not a list of changes.** It is
+  sent when any tab of the agent changes, so `reconcileTabInventory()`
+  (`src/renderer/utils/tabHelpers/inventorySync.ts`) compares it with the last
+  frame, and keeps this client's names, stars and cleared dots when the desktop
+  only repeated its old values. The desktop can always clear a dot, except while
+  an unread mark made here is on its way (`holdUnreadMarks()`).
 - **Focus the composer INSIDE the tap, never when the round trip answers.** iOS
   raises the on-screen keyboard only for a `focus()` that runs in the user
   gesture's own call stack. Deferred into a `.then()`, the caret moves and the
@@ -629,8 +643,8 @@ runtime reports 0 for the insets and the same value for `100%` and `100dvh`:
 ### A dead button on the phone is usually the bridge, not the button
 
 Every `window.maestro.*` call in the browser is a `bridge.invoke` frame over one
-WebSocket (`src/web-desktop/electron-shim.ts`). Two properties of that path make
-a working control look broken, and both are fixed in the bridge rather than per
+WebSocket (`src/web-desktop/electron-shim.ts`). These properties of that path make
+a working control look broken, and each is fixed in the bridge rather than per
 caller:
 
 - **A suspended socket does not reliably fire `close`.** iOS freezes the
@@ -651,8 +665,23 @@ caller:
   now falls back to `ipcMain.emit` when a channel has `on` listeners. This was
   per-DIRECTION, not per-channel: any `send` API added later was born broken.
 
+- **The bridge is an allowlist.** A channel that `METHODS` / `EVENTS` in
+  `src/main/web-server/handlers/bridgeDenyList.ts` does not name is refused, so a
+  new IPC channel behind a control the browser draws is born dead there. Add the
+  name in the same change, or do not draw the control. `/btw`, Steer, a group
+  chat's workflow strip, and Suspend in the Cue modal all shipped without it.
+- **A browser never holds an agent's env vars**, so any turn it asks main to run
+  as an agent needs them put back on the host: `withHostAgentEnv()` for
+  `process:spawn`, and one row in `HELPER_TURN_ENV`
+  (`src/main/web-server/handlers/remoteSpawnEnv.ts`) for a one-shot helper turn.
+  Without it the turn runs on the default provider account.
+- **A steer runs on the desktop.** `process:steer` stays off the bridge: the turn,
+  its queue, and the transcript verdict belong to the desktop, so a browser's
+  `steerQueuedItem()` asks through `web:requestSteerQueueItem`, the callback
+  behind `maestro-cli queue steer`, and parks nothing itself.
+
 When a control genuinely does nothing on the phone but works on the desktop,
-check for a third shape before hunting the component: a handler that `await`s an
+check for one more shape before hunting the component: a handler that `await`s an
 IPC call **before** it renders anything. `probeSessionAiProcesses` did, so a slow
 or hung round trip meant Enter produced no bubble, no queued card, and no error.
 Draw the optimistic state first, or bound the call.
@@ -710,7 +739,7 @@ page beacon its numbers to the serving host; screenshots are not needed for them
 
 ## PWA (Progressive Web App)
 
-The install prompt, offline shell, and app icons come from a small set of static assets that are the only load-bearing part of `src/web/` at runtime.
+The install prompt, offline shell, and app icons come from a small set of static assets in `src/web/`.
 
 ### Assets - `src/web/public/`
 
@@ -721,7 +750,7 @@ src/web/public/
 └── icons/              # icon-72x72 ... icon-512x512 (8 sizes)
 ```
 
-The web-desktop Vite config sets `publicDir: src/web/public`, so a `build:web-desktop` copies these into `dist/web-desktop/` alongside the app. This is the ONLY surviving consumer of `src/web/public/`.
+The web-desktop Vite config sets `publicDir: src/web/public`, so a `build:web-desktop` copies these into `dist/web-desktop/` alongside the app. This is the only consumer of `src/web/public/`.
 
 ### Serving
 
@@ -733,7 +762,7 @@ The web-desktop Vite config sets `publicDir: src/web/public`, so a `build:web-de
 
 `registerServiceWorker()` (called from `bootstrap.ts`) reads the security token from `window.__MAESTRO_CONFIG__` and registers `/$TOKEN/sw.js` at scope `/$TOKEN/`. It swallows its own failures (unsupported browser, registration error) so it never affects boot. Its only dependency inside `src/web/` is `src/web/utils/logger.ts`.
 
-**Load-bearing subset of `src/web/`:** `public/`, `utils/serviceWorker.ts`, and its transitive dep `utils/logger.ts`. Everything else under `src/web/` (`components/`, most of `hooks/` and `utils/`, `constants/`) is orphaned dead code after the legacy mobile retirement; nothing outside `src/web/` imports it. It is a candidate for a future sweep.
+**All of `src/web/`:** `public/`, `utils/serviceWorker.ts`, and its dependency `utils/logger.ts`. Do not add browser UI here; it belongs in `src/renderer/`.
 
 ---
 
@@ -787,6 +816,8 @@ Phase 06 retired it in three steps:
 2. **Deletion (step 2):** `git rm -r src/web/mobile`; removed the four orphaned hoisted hooks from `src/web/hooks/`; removed the mobile entry points (`src/web/{App.tsx,main.tsx,index.html,index.ts}`); removed npm scripts `dev:web`/`build:web`, dropped `&& npm run build:web` from `build`, and deleted `vite.config.web.mts`; removed the legacy `dist/web/assets/` static mount. To keep the PWA alive, the asset source was repointed: the web-desktop Vite config gained `publicDir: src/web/public`, and `resolveWebAssetsPath()` now probes `manifest.json` in the web-desktop bundle instead of the retired `dist/web` directory.
 3. **Documentation (step 3):** this rewrite.
 
+The leftovers that nothing imported (`src/web/{components,constants,hooks}`, `index.css`, and `utils/{config,cssCustomProperties,index,viewState}.ts`, with their tests) were deleted on 2026-12-28.
+
 ### Retirement inventory (references outside `src/web/`)
 
 Compiled 2026-07-03 (step 1). Acted on in step 2.
@@ -818,6 +849,8 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **A desktop wizard on the web interface (whose it is, and acting on it):** `isMirroredWizard()`, `ownWizardState()` in `src/renderer/utils/wizardMirror.ts`; `controlMirroredWizard()`, `toggleWizardThinking()` in `src/renderer/services/wizardControl.ts`; `WizardRemoteAction` in `src/shared/wizardRemote.ts`
 - **The typed WebSocket protocol's version and push frames (`host_capabilities`):** `TYPED_PROTOCOL_VERSION`, `PUSH_FRAME_TYPES`, `PushFrame` in `src/shared/typedProtocol.ts`; `pushFramesFor(client)` in `src/main/web-server/services/broadcastService.ts`
 - **Answering a web request that holds no token (one redirect to the website for every path):** `tokenlessPathHook()`, `redirectToWebsite()`, `TOKENLESS_REDIRECT_URL`, `pathOfUrl()`, `isUnderPathPrefix()` in `src/main/web-server/tokenless.ts`.
+- **Settling a desktop tab frame (`tabs_changed`) against what a browser user changed:** `reconcileTabInventory(session, frame, { lastFrame, isActiveAgent, heldUnreadTabIds })` in `src/renderer/utils/tabHelpers/inventorySync.ts`.
+- **Renaming, starring, or marking an AI tab read / unread from the browser:** `renameTabThroughDesktop()`, `starTabThroughDesktop()`, `markTabUnreadThroughDesktop()` in `src/renderer/services/desktopTabEdit.ts`, only behind `isWebDesktop()`.
 - **Whether a surface is on a phone:** `usePhoneLayout()` / `isPhoneLayout()` in `src/renderer/hooks/ui/useViewportBreakpoint.ts` (never `window.innerWidth < 640`)
 - **Touch primitives:** `isCoarsePointer()`, `triggerHaptic()`, `supportsHaptics()`, `HAPTIC_PATTERNS`, `GESTURE_THRESHOLDS`, `MIN_TOUCH_TARGET` in `src/renderer/utils/touch.ts`
 - **Long-press gesture:** `useLongPress()` in `src/renderer/hooks/utils/useLongPress.ts` (never `setTimeout` + `touchmove`)

@@ -77,6 +77,18 @@ export const CUE_YAML_TEMPLATE = `# .maestro/cue.yaml
 #     prompt: prompts/on-battery.md  # {{CUE_POWER_SOURCE}} / {{CUE_POWER_CHANGED_AT}}
 #     enabled: true
 #
+#   - name: "sync after sleep"
+#     event: system.wake
+#     min_sleep_minutes: 60        # shortest sleep that fires (default 1)
+#     prompt: prompts/sync.md      # {{CUE_SLEEP_MINUTES}} / {{CUE_SLEPT_AT}}
+#     enabled: true
+#
+#   - name: "next backlog item"
+#     event: agent.idle
+#     idle_minutes: 5              # no work for this long (default 1)
+#     prompt: prompts/next-item.md # {{CUE_IDLE_MINUTES}} / {{CUE_IDLE_SINCE}}
+#     enabled: true
+#
 # settings:
 #   timeout_minutes: 30
 #   timeout_on_fail: break

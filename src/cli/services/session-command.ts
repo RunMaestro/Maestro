@@ -53,9 +53,9 @@ export async function sendSimpleCommand<
 
 /**
  * Older handlers answer a failure with a generic `{ type: 'error', message }`
- * frame instead of their typed `*_result`. When that frame carries the
- * requestId the client resolves with it, so a caller must check for it rather
- * than read the missing typed fields as an empty success.
+ * frame instead of their typed `*_result`. `MaestroClient.sendCommand` rejects
+ * with `CommandRefusedError` on such a frame, so this check is a backstop for a
+ * reply that reaches a caller some other way.
  */
 export function errorFrameMessage(reply: unknown): string | null {
 	if (reply && typeof reply === 'object' && (reply as { type?: unknown }).type === 'error') {

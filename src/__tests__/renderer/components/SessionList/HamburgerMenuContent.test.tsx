@@ -3,18 +3,20 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { mockTheme } from '../../../helpers/mockTheme';
 import {
 	HamburgerMenuContent,
 	sortFeatureEntries,
 } from '../../../../renderer/components/SessionList/HamburgerMenuContent';
+import { useAgentModalStore } from '../../../../renderer/stores/agentModalStore';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { useModalStore } from '../../../../renderer/stores/modalStore';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 import { THEMES } from '../../../../renderer/constants/themes';
 import { getElevatedSurfaceColors } from '../../../../renderer/utils/elevatedSurface';
 import { AA_CONTRAST, contrastRatio, cssColorToHex } from '../../../../shared/colorContrast';
+import type { AgentModalRecord } from '../../../../shared/agentModal';
 import { createMockSession } from '../../../helpers/mockSession';
 import { createMockAITab } from '../../../helpers/mockTab';
 
@@ -115,14 +117,16 @@ describe('HamburgerMenuContent', () => {
 		expect(setMenuOpen).toHaveBeenCalledWith(false);
 	});
 
-	it('heads the Agents section only when it has a row', () => {
-		useSessionStore.setState({ sessions: [] });
-		const { rerender } = render(<HamburgerMenuContent theme={mockTheme} setMenuOpen={vi.fn()} />);
-		expect(screen.queryByText('AGENTS')).toBeNull();
-		rerender(
-			<HamburgerMenuContent theme={mockTheme} setMenuOpen={vi.fn()} onNewAgentSession={vi.fn()} />
+	it('always lists Agent Modals, and counts only the waiting ones', () => {
+		useAgentModalStore.setState({ modals: [], activeId: null, shownIds: [] });
+		render(<HamburgerMenuContent theme={mockTheme} setMenuOpen={vi.fn()} />);
+		expect(screen.queryByTestId('hamburger-agent-modal-count')).toBeNull();
+		act(() =>
+			useAgentModalStore.setState({ modals: [{ id: 'a' }, { id: 'b' }] as AgentModalRecord[] })
 		);
-		expect(screen.getByText('AGENTS')).toBeTruthy();
+		expect(screen.getByTestId('hamburger-agent-modal-count')).toHaveTextContent('2');
+		fireEvent.click(screen.getByText('Agent Modals'));
+		expect(useModalStore.getState().modals.get('agentModals')?.open).toBe(true);
 	});
 
 	it('shows Tasks only while the Dataview Encore Feature is on', () => {

@@ -33,7 +33,7 @@ import { useFeedbackDraftStore } from '../../stores/feedbackDraftStore';
 import { useQuitWhenIdleStore } from '../../stores/quitWhenIdleStore';
 import { useAgentErrorRecovery } from '../agent/useAgentErrorRecovery';
 import { aiTabFocusFields } from '../../utils/tabHelpers';
-import { isSessionRemote } from '../../utils/sessionHelpers';
+import { getSessionSshRemoteId, isSessionRemote } from '../../utils/sessionHelpers';
 import { resolveActiveTabRef, resolveTabRefRenameValue, sameTabRef } from '../../utils/panelLayout';
 import { CONDUCTOR_BADGES } from '../../constants/conductorBadges';
 import { gitService } from '../../services/git';
@@ -714,12 +714,7 @@ export function useModalHandlers(
 			activeSession.inputMode === 'terminal'
 				? activeSession.shellCwd || activeSession.cwd
 				: activeSession.cwd;
-		const sshRemoteId =
-			activeSession.sshRemoteId ||
-			(activeSession.sessionSshRemoteConfig?.enabled
-				? activeSession.sessionSshRemoteConfig.remoteId
-				: undefined) ||
-			undefined;
+		const sshRemoteId = getSessionSshRemoteId(activeSession);
 		const diff = selectStudioEnabled(useSettingsStore.getState())
 			? await gitService.getReviewDiff(cwd, sshRemoteId)
 			: await gitService.getDiff(cwd, undefined, sshRemoteId);

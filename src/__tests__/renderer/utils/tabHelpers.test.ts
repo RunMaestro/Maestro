@@ -1364,6 +1364,31 @@ describe('tabHelpers', () => {
 				expect(result!.session.orphanedThinkingTabs ?? []).toHaveLength(0);
 			});
 		});
+
+		it('lands on the tiled group to the left of the closed tab', () => {
+			const session = createMockSession({
+				aiTabs: [createMockTab({ id: 'tiled' }), createMockTab({ id: 'closing' })],
+				activeTabId: 'closing',
+				tabGroups: [
+					{
+						id: 'g1',
+						name: 'Group',
+						createdAt: 0,
+						focusedPaneId: 'leaf-1',
+						layout: { kind: 'leaf', id: 'leaf-1', tab: { type: 'ai', id: 'tiled' } },
+					},
+				],
+				unifiedTabOrder: [
+					{ type: 'group', id: 'g1' },
+					{ type: 'ai', id: 'closing' },
+				],
+			});
+
+			const result = closeTab(session, 'closing', false);
+
+			expect(result!.session.activeGroupId).toBe('g1');
+			expect(result!.session.activeTabId).toBe('tiled');
+		});
 	});
 
 	describe('reopenClosedTab', () => {
@@ -6725,6 +6750,15 @@ describe('syncAgentStateToTabs', () => {
 		expect(syncAgentStateToTabs(error)).toBe(error);
 		expect(syncAgentStateToTabs(shell)).toBe(shell);
 		expect(syncAgentStateToTabs(playbook)).toBe(playbook);
+	});
+
+	it('keeps an agent that waits for an answer waiting while its tab is busy', () => {
+		const asking = createMockSession({
+			state: 'waiting_input',
+			aiTabs: [createMockTab({ id: 't1', state: 'busy' })],
+		});
+
+		expect(syncAgentStateToTabs(asking)).toBe(asking);
 	});
 });
 

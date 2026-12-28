@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, it, expect, vi } from 'vitest';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import {
 	acceptanceProviderVersion,
@@ -15,7 +16,6 @@ import {
 	extractNativeConversation,
 	planTabTranslation,
 	projectConversation,
-	TranslationArchive,
 	type TranslationJournal,
 	type TranslationResult,
 } from '../../../shared/maestro-lib/translation';
@@ -257,44 +257,20 @@ describe('acceptance native context window', () => {
 	);
 });
 
-describe('acceptance memory delta checkpoint', () => {
-	it('retains committed lineage and records while adding both the memory topic and its index', async () => {
-		const { plan, destination, conversation } = await acceptanceScenario();
-		const scratch = path.resolve('.maestro/scratch');
-		await mkdir(scratch, { recursive: true });
-		const root = await mkdtemp(path.join(scratch, 'acceptance-memory-inputs-'));
+describe('acceptance memory delta', () => {
+	it('adds a topic to the live memory folder and keeps the index that was there', async () => {
+		const memory = await mkdtemp(path.join(tmpdir(), 'acceptance-memory-'));
 		try {
-			const archive = new TranslationArchive(path.join(root, 'archive'));
-			const checkpoint = {
-				operationId: plan.id,
-				observed: { 'native-destination': 'preserved-hash' },
-				lineage: { 'native-destination': conversation.records.at(-1)!.origin },
-				conversations: [conversation],
-				resources: [],
-				resourceBases: {},
-				providerRoots: {},
-			};
-			await archive.saveCheckpoint(plan.agentId, checkpoint);
-			await seedAcceptanceMemoryDelta(archive, plan, destination, path.join(root, 'knowledge'));
-			const updated = await archive.checkpoint(plan.agentId);
-			expect(updated).toMatchObject({
-				operationId: checkpoint.operationId,
-				observed: checkpoint.observed,
-				lineage: checkpoint.lineage,
-				conversations: JSON.parse(JSON.stringify(checkpoint.conversations)),
-			});
-			expect(updated!.resources.map((resource) => resource.relativePath)).toEqual(
-				expect.arrayContaining(['memory/MEMORY.md', 'memory/acceptance-delta.md'])
+			await writeFile(path.join(memory, 'MEMORY.md'), '- [Kept](kept.md)');
+			await seedAcceptanceMemoryDelta(memory);
+			expect(await readFile(path.join(memory, 'MEMORY.md'), 'utf8')).toBe(
+				'- [Kept](kept.md)\n[Isolated acceptance memory](acceptance-delta.md)\n'
 			);
-			expect(
-				Buffer.from(
-					updated!.resources.find((r) => r.relativePath === 'memory/acceptance-delta.md')!
-						.bytesBase64,
-					'base64'
-				).toString()
-			).toContain('violet heron');
+			expect(await readFile(path.join(memory, 'acceptance-delta.md'), 'utf8')).toContain(
+				'violet heron'
+			);
 		} finally {
-			await rm(root, { recursive: true, force: true });
+			await rm(memory, { recursive: true, force: true });
 		}
 	});
 });

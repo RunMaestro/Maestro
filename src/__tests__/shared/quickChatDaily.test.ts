@@ -8,6 +8,7 @@ import { parseQuickChatTabChoice, resolveQuickChatSettings } from '../../shared/
 import {
 	QUICK_CHAT_DAILY_IDLE_ROLLOVER_MS,
 	decideDailyRollover,
+	isPastQuickChatDailyTab,
 	parseQuickChatDailyTabDay,
 	quickChatDailyTabName,
 	quickChatDailyTabNameForDay,
@@ -45,6 +46,19 @@ describe('daily tab names', () => {
 		expect(parseQuickChatDailyTabDay('Quick Chat 2026-12-09 notes')).toBeNull();
 		expect(parseQuickChatDailyTabDay('Fix the cache bug')).toBeNull();
 		expect(parseQuickChatDailyTabDay(null)).toBeNull();
+	});
+});
+
+describe('isPastQuickChatDailyTab', () => {
+	const now = at(2026, 12, 9, 10);
+	const daily = (day: string, quickChat = true) => ({ name: `Quick Chat ${day}`, quickChat });
+
+	it("is true only for Quick Chat's own tab of a day before yesterday", () => {
+		expect(isPastQuickChatDailyTab(daily('2026-12-07'), now)).toBe(true);
+		expect(isPastQuickChatDailyTab(daily('2026-12-08'), now)).toBe(false);
+		expect(isPastQuickChatDailyTab(daily('2026-12-09'), now)).toBe(false);
+		expect(isPastQuickChatDailyTab(daily('2026-12-07', false), now)).toBe(false);
+		expect(isPastQuickChatDailyTab({ name: 'API work', quickChat: true }, now)).toBe(false);
 	});
 });
 

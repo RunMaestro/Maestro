@@ -8,10 +8,12 @@
 import {
 	BatteryMedium,
 	Clock,
+	Coffee,
 	FileText,
 	Zap,
 	GitPullRequest,
 	CircleDot,
+	Sunrise,
 	Tag,
 	CheckSquare,
 	ListChecks,
@@ -50,6 +52,8 @@ export const EVENT_ICONS: Record<CueEventType, typeof Clock> = {
 	'presence.leave': UserX,
 	'power.battery': BatteryMedium,
 	'power.ac': PlugZap,
+	'system.wake': Sunrise,
+	'agent.idle': Coffee,
 	'webhook.received': Webhook,
 	'plugin.event': Webhook,
 };
@@ -113,6 +117,9 @@ All labels: {{CUE_GH_LABELS}}
 	'presence.leave': 'The user stepped away at {{CUE_AWAY_SINCE}} ({{CUE_PRESENCE_REASON}}).\n\n',
 	'power.battery': 'This computer switched to battery at {{CUE_POWER_CHANGED_AT}}.\n\n',
 	'power.ac': 'This computer was plugged in at {{CUE_POWER_CHANGED_AT}}.\n\n',
+	'system.wake':
+		'The computer just woke after {{CUE_SLEEP_MINUTES}} minutes asleep (since {{CUE_SLEPT_AT}}).\n\n',
+	'agent.idle': 'This agent has had no work since {{CUE_IDLE_SINCE}}.\n\n',
 };
 
 /**
@@ -142,6 +149,8 @@ export const EVENT_COLORS: Record<CueEventType, string> = {
 	'presence.leave': '#f43f5e',
 	'power.battery': '#eab308',
 	'power.ac': '#0ea5e9',
+	'system.wake': '#eab308',
+	'agent.idle': '#14b8a6',
 	'webhook.received': '#ec4899',
 	'plugin.event': '#22c55e',
 };

@@ -276,15 +276,15 @@ describe('startRuntimeHost', () => {
 				if (event.type === 'history.changed') changed.push(event.agentId);
 			});
 			const before = await client.history.list('a1');
-			expect(before.ok && before.value.map((entry) => entry.validated)).toEqual([undefined]);
+			expect(before.ok && before.value.map((entry) => entry.id)).toEqual(['e1']);
 			// Written on the host, not by this client.
-			expect(await host.runtime.history.update('a1', 'e1', { validated: true })).toEqual({
+			expect(await host.runtime.history.remove('a1', 'e1')).toEqual({
 				ok: true,
-				value: { updated: true },
+				value: { removed: true },
 			});
 			await vi.waitFor(() => expect(changed).toEqual(['a1']));
 			const after = await client.history.list('a1');
-			expect(after.ok && after.value.map((entry) => entry.validated)).toEqual([true]);
+			expect(after.ok && after.value).toEqual([]);
 		} finally {
 			await client.connection.close();
 		}

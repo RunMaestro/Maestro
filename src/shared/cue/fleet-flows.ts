@@ -59,6 +59,8 @@ export type CueFlowGroupKind =
 	| 'webhook'
 	| 'presence'
 	| 'power'
+	| 'wake'
+	| 'idle'
 	| 'startup'
 	| 'cli'
 	| 'plugin'
@@ -77,6 +79,8 @@ export const CUE_FLOW_GROUP_ORDER: readonly CueFlowGroupKind[] = [
 	'webhook',
 	'presence',
 	'power',
+	'wake',
+	'idle',
 	'startup',
 	'cli',
 	'plugin',
@@ -95,6 +99,8 @@ export const CUE_FLOW_GROUP_LABELS: Record<CueFlowGroupKind, string> = {
 	webhook: 'When a webhook is called',
 	presence: 'When you leave or come back',
 	power: 'When the power source changes',
+	wake: 'When the computer wakes',
+	idle: 'When an agent goes idle',
 	startup: 'At app start',
 	cli: 'From the CLI',
 	plugin: 'When a plugin reports an event',
@@ -117,6 +123,8 @@ const GROUP_OF_EVENT: Record<Exclude<CueEventType, 'agent.completed'>, CueFlowGr
 	'presence.leave': 'presence',
 	'power.battery': 'power',
 	'power.ac': 'power',
+	'system.wake': 'wake',
+	'agent.idle': 'idle',
 	'app.startup': 'startup',
 	'cli.trigger': 'cli',
 	'plugin.event': 'plugin',
@@ -298,6 +306,16 @@ export function describeCueFlowTrigger(fleetSub: CueFleetSubscription): {
 			return { trigger: 'Switched to battery' };
 		case 'power.ac':
 			return { trigger: 'Plugged in' };
+		case 'system.wake':
+			return {
+				trigger: 'Computer wakes',
+				...(sub.min_sleep_minutes ? { detail: `after ${sub.min_sleep_minutes}m asleep` } : {}),
+			};
+		case 'agent.idle':
+			return {
+				trigger: 'Agent goes idle',
+				...(sub.idle_minutes ? { detail: `for ${sub.idle_minutes}m` } : {}),
+			};
 		case 'app.startup':
 			return { trigger: 'At app start' };
 		case 'cli.trigger':

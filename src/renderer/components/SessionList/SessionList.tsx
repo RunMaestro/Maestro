@@ -119,6 +119,8 @@ import { canExportAgent } from '../../utils/agentBundles';
 import { WizardIndicator } from './WizardIndicator';
 import { PluginUiItemsSlot } from '../plugins/PluginUiItemsSlot';
 import { BusyWand } from './BusyWand';
+import { AgentModalButton } from '../AgentModal/AgentModalButton';
+import { selectWaitingAgentModals, useAgentModalStore } from '../../stores/agentModalStore';
 import { HamburgerMenuContent } from './HamburgerMenuContent';
 import { requestUnlinkStation } from '../LinkStationModal';
 import {
@@ -172,6 +174,7 @@ import { isWebDesktop } from '../../utils/runtimeContext';
 import { requestPrefetchSession } from '../../services/webTranscriptCache';
 import { jumpToOpenRequest } from '../../services/agentNavigation';
 import { isMacOSPlatform } from '../../utils/platformUtils';
+import { TAB_BAR_HEIGHT_CSS_VAR } from '../../hooks/ui/useTabBarHeight';
 import { SIDE_PANEL_WIDTH_CSS_VAR } from '../../utils/sidePanelWidth';
 import { getBusyGroupChatIds } from '../../utils/groupChatStatus';
 import { useEventListener } from '../../hooks/utils/useEventListener';
@@ -208,6 +211,10 @@ import {
 	passesUnreadFilter,
 	starredSectionPassesUnreadFilter,
 } from '../../utils/sidebarMembership';
+
+/** One icon of the status strip. The cells share the width, so three fit the collapsed rail. */
+const STATUS_CELL_CLASS =
+	'flex min-w-0 flex-1 items-center justify-center rounded transition-colors hover:bg-white/10';
 
 // ============================================================================
 // SessionContextMenu - Right-click context menu for session items
@@ -293,24 +300,41 @@ interface SessionListProps {
 const UNGROUPED_DROP_TARGET = '__ungrouped__';
 
 /**
- * Isolated achievements trophy pill in the sidebar header. Owns the full
+ * Isolated achievements trophy for the status strip and Studio's header. Owns the full
  * `autoRunStats` subscription so periodic cumulativeTimeMs ticks during Auto Run
  * re-render only this tiny button instead of the entire SessionList tree.
  */
-const AchievementBadgeButton = memo(function AchievementBadgeButton({ theme }: { theme: Theme }) {
+const AchievementBadgeButton = memo(function AchievementBadgeButton({
+	theme,
+	iconOnly = false,
+}: {
+	theme: Theme;
+	/** A status strip cell: always drawn, with the level in the tooltip. */
+	iconOnly?: boolean;
+}) {
 	const autoRunStats = useSettingsStore((s) => s.autoRunStats);
-	if (!autoRunStats || autoRunStats.currentBadgeLevel <= 0) return null;
+	const level = autoRunStats?.currentBadgeLevel ?? 0;
+	if (level <= 0 && !iconOnly) return null;
+	const label =
+		level > 0
+			? `${getBadgeForTime(autoRunStats.cumulativeTimeMs)?.name || 'Apprentice'} (level ${level}) - Click to view achievements`
+			: 'Achievements: no level yet';
+	const levelColor = level >= 8 ? '#FFD700' : theme.colors.accent;
 	return (
 		<button
+			type="button"
 			onClick={modalOpener('about')}
-			className="flex items-center gap-1 px-1.5 py-0.5 rounded text-2xs font-bold transition-colors hover:bg-white/10"
-			title={`${getBadgeForTime(autoRunStats.cumulativeTimeMs)?.name || 'Apprentice'} - Click to view achievements`}
-			style={{
-				color: autoRunStats.currentBadgeLevel >= 8 ? '#FFD700' : theme.colors.accent,
-			}}
+			className={
+				iconOnly
+					? STATUS_CELL_CLASS
+					: 'flex items-center gap-1 px-1.5 py-0.5 rounded text-2xs font-bold transition-colors hover:bg-white/10'
+			}
+			title={label}
+			aria-label={label}
+			style={{ color: level > 0 ? levelColor : theme.colors.textDim }}
 		>
-			<Trophy className="w-3 h-3" />
-			<span>{autoRunStats.currentBadgeLevel}</span>
+			<Trophy className={iconOnly ? 'w-4 h-4' : 'w-3 h-3'} />
+			{!iconOnly && <span>{level}</span>}
 		</button>
 	);
 });
@@ -918,15 +942,16 @@ function SessionListInner(props: SessionListProps) {
 	const nowPlayingName = useMediaPlaybackStore((s) =>
 		selectNowPlayingVisible(s) ? selectActiveMediaItem(s)?.name : undefined
 	);
-	const liveLabel = studio ? (isLiveMode ? 'Live' : 'Web') : isLiveMode ? 'LIVE' : 'OFFLINE';
+	const agentModalCount = useAgentModalStore((s) => selectWaitingAgentModals(s).length);
 	const headerRowRef = useRef<HTMLDivElement>(null);
 	const headerForm = useSidebarHeaderForm(
 		headerRowRef,
 		JSON.stringify([
 			leftSidebarOpen,
 			studio,
-			isLiveMode,
-			headerBadgeLevel,
+			studio && isLiveMode,
+			studio && headerBadgeLevel,
+			studio && agentModalCount,
 			cueDecisionCount,
 			notificationCenterEnabled,
 			gaugeEnabled && gaugeDocked,
@@ -2375,6 +2400,84 @@ function SessionListInner(props: SessionListProps) {
 		/>
 	);
 
+	// The LIVE toggle and its overlay, drawn in the status strip or in Studio's
+	// header. Hidden in the web-desktop bundle, where toggling it would kill the
+	// webserver the user's browser is currently connected to.
+	const liveToggle = !isWebDesktop() && (
+		<div
+			className={studio ? 'ml-2 relative z-10' : 'relative flex min-w-0 flex-1'}
+			ref={liveOverlayRef}
+			data-tour="remote-control"
+			data-live={isLiveMode || undefined}
+		>
+			<button
+				onClick={() => {
+					if (!isLiveMode) {
+						void toggleGlobalLive();
+						setLiveOverlayOpen(true);
+					} else {
+						setLiveOverlayOpen(!liveOverlayOpen);
+					}
+				}}
+				className={
+					studio
+						? `flex items-center gap-1.5 px-2 py-0.5 rounded text-2xs font-bold transition-colors ${
+								isLiveMode
+									? 'bg-green-500/20 text-green-500 hover:bg-green-500/30'
+									: 'text-gray-500 hover:bg-white/10'
+							}`
+						: `${STATUS_CELL_CLASS} ${isLiveMode ? 'text-green-500' : 'text-gray-500'}`
+				}
+				aria-label={studio ? undefined : isLiveMode ? 'Web interface on' : 'Web interface off'}
+				title={
+					isLiveMode ? 'Web interface active - Click to show URL' : 'Click to enable web interface'
+				}
+			>
+				{/* Static on purpose. Live mode is a standing state that can stay on
+				    for days, so a pulse here never stops and keeps the window
+				    producing frames for as long as it is on (a Nov 2026 field trace
+				    logged ~75 animation invalidations a second on this one icon).
+				    The green icon already says "live". */}
+				<Radio className={studio ? 'w-3 h-3' : 'w-4 h-4'} />
+				{studio && headerForm.liveLabel && (isLiveMode ? 'Live' : 'Web')}
+			</button>
+
+			{/* LIVE Overlay with URL and QR Code */}
+			{isLiveMode && liveOverlayOpen && webInterfaceUrl && (
+				<Suspense fallback={null}>
+					<LiveOverlayPanel
+						theme={theme}
+						webInterfaceUrl={webInterfaceUrl}
+						tunnelStatus={tunnelStatus}
+						tunnelUrl={tunnelUrl}
+						tunnelError={tunnelError}
+						cloudflaredInstalled={cloudflaredInstalled}
+						activeUrlTab={activeUrlTab}
+						setActiveUrlTab={setActiveUrlTab}
+						copyFlash={copyFlash}
+						setCopyFlash={setCopyFlash}
+						handleTunnelToggle={handleTunnelToggle}
+						persistentWebLink={persistentWebLink}
+						setPersistentWebLink={setPersistentWebLink}
+						webInterfaceUseCustomPort={webInterfaceUseCustomPort}
+						webInterfaceCustomPort={webInterfaceCustomPort}
+						setWebInterfaceUseCustomPort={setWebInterfaceUseCustomPort}
+						setWebInterfaceCustomPort={setWebInterfaceCustomPort}
+						isLiveMode={isLiveMode}
+						toggleGlobalLive={toggleGlobalLive}
+						setLiveOverlayOpen={setLiveOverlayOpen}
+						restartWebServer={restartWebServer}
+						restartTunnel={restartTunnel}
+						namedTunnel={namedTunnel}
+						saveNamedTunnel={saveNamedTunnel}
+						stableLink={stableLink}
+						changeStableLink={changeStableLink}
+					/>
+				</Suspense>
+			)}
+		</div>
+	);
+
 	return (
 		<div
 			ref={sidebarContainerRef}
@@ -2503,93 +2606,29 @@ function SessionListInner(props: SessionListProps) {
 								data-testid="sidebar-header-indicators"
 								className="flex flex-1 items-center justify-center gap-2"
 							>
-								{/* Badge Level Indicator */}
-								<AchievementBadgeButton theme={theme} />
+								{/* Studio has no status strip, so its header keeps these three. */}
+								{studio && (
+									<>
+										<AchievementBadgeButton theme={theme} />
+										<AgentModalButton
+											theme={theme}
+											className="flex shrink-0 items-center rounded px-1.5 py-0.5 transition-colors hover:bg-white/10"
+											hideWhenIdle
+										/>
+									</>
+								)}
 								{/* Something Cue stopped waits for the user. Never behind a
 								    notification setting: with those off it is the only sign. */}
 								<CueDecisionIndicator theme={theme} count={cueDecisionCount} />
 								{/* Now playing - only while the floating player is hidden, so the
 								    user can always see that audio is coming from Maestro and get
 								    the widget back with one click. Sheds its label on a narrow
-								    sidebar, the same way the LIVE pill below does. */}
+								    sidebar. */}
 								<NowPlayingIndicator theme={theme} compact={!headerForm.nowPlayingLabel} />
 								{/* Docked Throughput Gauge - self-gating (Encore flag on and
 								    docked). Hover peeks at the reading, click floats the card. */}
 								<ThroughputGaugeDockedPill theme={theme} />
-								{/* Global LIVE Toggle - hidden in the web-desktop bundle, where
-								    toggling it would kill the webserver the user's browser is
-								    currently connected to. */}
-								{!isWebDesktop() && (
-									<div
-										className="ml-2 relative z-10"
-										ref={liveOverlayRef}
-										data-tour="remote-control"
-										data-live={isLiveMode || undefined}
-									>
-										<button
-											onClick={() => {
-												if (!isLiveMode) {
-													void toggleGlobalLive();
-													setLiveOverlayOpen(true);
-												} else {
-													setLiveOverlayOpen(!liveOverlayOpen);
-												}
-											}}
-											className={`flex items-center gap-1.5 px-2 py-0.5 rounded text-2xs font-bold transition-colors ${
-												isLiveMode
-													? 'bg-green-500/20 text-green-500 hover:bg-green-500/30'
-													: 'text-gray-500 hover:bg-white/10'
-											}`}
-											title={
-												isLiveMode
-													? 'Web interface active - Click to show URL'
-													: 'Click to enable web interface'
-											}
-										>
-											{/* Static on purpose. Live mode is a standing state that can stay on
-											    for days, so a pulse here never stops and keeps the window
-											    producing frames for as long as it is on (a Nov 2026 field trace
-											    logged ~75 animation invalidations a second on this one icon).
-											    The green badge already says "live". */}
-											<Radio className="w-3 h-3" />
-											{headerForm.liveLabel && liveLabel}
-										</button>
-
-										{/* LIVE Overlay with URL and QR Code */}
-										{isLiveMode && liveOverlayOpen && webInterfaceUrl && (
-											<Suspense fallback={null}>
-												<LiveOverlayPanel
-													theme={theme}
-													webInterfaceUrl={webInterfaceUrl}
-													tunnelStatus={tunnelStatus}
-													tunnelUrl={tunnelUrl}
-													tunnelError={tunnelError}
-													cloudflaredInstalled={cloudflaredInstalled}
-													activeUrlTab={activeUrlTab}
-													setActiveUrlTab={setActiveUrlTab}
-													copyFlash={copyFlash}
-													setCopyFlash={setCopyFlash}
-													handleTunnelToggle={handleTunnelToggle}
-													persistentWebLink={persistentWebLink}
-													setPersistentWebLink={setPersistentWebLink}
-													webInterfaceUseCustomPort={webInterfaceUseCustomPort}
-													webInterfaceCustomPort={webInterfaceCustomPort}
-													setWebInterfaceUseCustomPort={setWebInterfaceUseCustomPort}
-													setWebInterfaceCustomPort={setWebInterfaceCustomPort}
-													isLiveMode={isLiveMode}
-													toggleGlobalLive={toggleGlobalLive}
-													setLiveOverlayOpen={setLiveOverlayOpen}
-													restartWebServer={restartWebServer}
-													restartTunnel={restartTunnel}
-													namedTunnel={namedTunnel}
-													saveNamedTunnel={saveNamedTunnel}
-													stableLink={stableLink}
-													changeStableLink={changeStableLink}
-												/>
-											</Suspense>
-										)}
-									</div>
-								)}
+								{studio && liveToggle}
 								{/* Notification Center bell (Encore Feature). App-wide history, so it
 								    lives with the other global indicators, not in an agent's header. */}
 								{notificationCenterEnabled && <NotificationCenter theme={theme} />}
@@ -2688,6 +2727,25 @@ function SessionListInner(props: SessionListProps) {
 					</div>
 				)}
 			</div>
+
+			{/* Status strip: the same icons in the same place whether the Left Bar is
+			    open or collapsed. As tall as the tab bar beside it, so their bottom
+			    lines meet. z-10 keeps the header's menu over it and the web interface
+			    panel over the rows. */}
+			{!studio && (
+				<div
+					data-testid="left-bar-status-strip"
+					className="relative z-10 flex shrink-0 items-stretch border-b px-1"
+					style={{
+						height: `var(${TAB_BAR_HEIGHT_CSS_VAR}, 2.5rem)`,
+						borderColor: theme.colors.border,
+					}}
+				>
+					<AchievementBadgeButton theme={theme} iconOnly />
+					{liveToggle}
+					<AgentModalButton theme={theme} className={STATUS_CELL_CLASS} />
+				</div>
+			)}
 
 			{studioActions}
 			<div

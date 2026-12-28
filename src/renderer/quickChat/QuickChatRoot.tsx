@@ -35,6 +35,7 @@ import {
 	EMPTY_QUICK_CHAT_SNAPSHOT,
 	newChatFirstRouteFlip,
 	QUICK_CHAT_COMPACT_HEIGHT,
+	isQuickChatDailyTarget,
 	type QuickChatCommand,
 	type QuickChatMessage,
 	type QuickChatRoute,
@@ -951,8 +952,12 @@ function QuickChatWindow() {
 					label={snapshot.persistent ? 'Kept as a tab' : 'Keep as a tab'}
 					hint={
 						snapshot.persistent
-							? `This chat stays as a tab on ${agentName} after you start a new one. Click to make it temporary again.`
-							: `Temporary: this chat is deleted when you start a new one. Click to keep it as a tab on ${agentName}.`
+							? isQuickChatDailyTarget(snapshot.next)
+								? `The day's tab shows on ${agentName}. Click to hide it. It is kept either way.`
+								: `This chat stays as a tab on ${agentName} after you start a new one. Click to make it temporary again.`
+							: isQuickChatDailyTarget(snapshot.next)
+								? `The day's tab is hidden on ${agentName}, and it is kept when you start a new chat. Click to show it as a tab.`
+								: `Temporary: this chat is deleted when you start a new one. Click to keep it as a tab on ${agentName}.`
 					}
 					shortcut={['Meta', QUICK_CHAT_KEYS.keep]}
 					onClick={togglePersistent}

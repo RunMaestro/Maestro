@@ -8,7 +8,10 @@ import { localTranslationFs } from '../../../shared/maestro-lib/translation/loca
 import type { TranslationFs } from '../../../shared/maestro-lib/translation/fs-port';
 import { remapTranslationFs } from '../../helpers/translationFs';
 import { discoverClaudeMemoryRoot } from '../../../shared/maestro-lib/translation/memory';
-import { collectTranslationResources } from '../../../shared/maestro-lib/translation/resources';
+import {
+	collectTranslationResources,
+	resolveProjectMemory,
+} from '../../../shared/maestro-lib/translation/resources';
 import {
 	assertTranslationTarget,
 	planResourceProjections,
@@ -199,12 +202,13 @@ describe('translation filesystem boundary', () => {
 			const { artifacts } = await collectTranslationResources(
 				identity,
 				{ projectKnowledge: true, selectedUserResources: [] },
-				undefined,
 				nativeFs
 			);
-			expect(artifacts.find((a) => a.relativePath === 'memory/MEMORY.md')?.bytesBase64).toBe(
-				Buffer.from('Keep these bytes.\r\n').toString('base64')
-			);
+			// Memory is shared where it is, so it is located and never collected as bytes.
+			expect(await resolveProjectMemory(identity, nativeFs)).toMatchObject({
+				directory: path.join(projectRoot, 'memory'),
+			});
+			expect(artifacts.map((a) => a.relativePath)).toEqual(['CLAUDE.md']);
 			const destination = { ...identity, provider: 'codex' as const, version: '0.162.1' };
 			const projected = await planResourceProjections(
 				artifacts,

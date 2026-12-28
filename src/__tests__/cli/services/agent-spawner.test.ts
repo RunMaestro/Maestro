@@ -986,6 +986,7 @@ describe('agent-spawner', () => {
 			expect(command).toBe(process.execPath);
 			expect(String(args[0])).toMatch(/maestro-p\.js$/);
 			expect(args).toContain('--dangerously-skip-permissions');
+			expect(args).toContain('--disallowedTools=Monitor');
 			expect(args).not.toContain('Test prompt');
 			expect(mockStdin.write).toHaveBeenCalledWith('Test prompt', expect.any(Function));
 			expect(options.env.MAESTRO_CLAUDE_BIN).toBeTruthy();
@@ -1386,7 +1387,15 @@ describe('agent-spawner', () => {
 				CLAUDE_OK()
 			);
 			const { args } = spawnCall();
-			expect(args).toEqual(expect.arrayContaining(['--permission-mode', 'plan', '--print']));
+			expect(args).toEqual(
+				expect.arrayContaining([
+					'--permission-mode',
+					'plan',
+					'--print',
+					'--disallowedTools=Bash',
+					'--disallowedTools=PowerShell',
+				])
+			);
 			expect(args).not.toContain('--dangerously-skip-permissions');
 		});
 
@@ -1431,6 +1440,7 @@ describe('agent-spawner', () => {
 			const { args } = spawnCall();
 			expect(args).not.toContain('--permission-mode');
 			expect(args).not.toContain('plan');
+			expect(args).not.toContain('--disallowedTools=Bash');
 			expect(args).toContain('--dangerously-skip-permissions');
 		});
 
@@ -1471,6 +1481,7 @@ describe('agent-spawner', () => {
 				CLAUDE_OK()
 			);
 			expect(spawnCall().options.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS).toBe('1');
+			expect(spawnCall().args).toContain('--disallowedTools=Monitor');
 		});
 
 		it('should spawn copilot-cli with -p prompt arg and parse its result event', async () => {
@@ -1932,6 +1943,7 @@ describe('agent-spawner', () => {
 			process.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS = '0';
 			await driveSpawnToCompletion(spawnAgent('claude-code', '/project', 'prompt'), 0, CLAUDE_OK());
 			expect(spawnCall().options.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS).toBe('0');
+			expect(spawnCall().args).not.toContain('--disallowedTools=Monitor');
 		});
 	});
 
@@ -3086,6 +3098,7 @@ describe('agent-spawner', () => {
 			);
 			expect(result.success).toBe(true);
 			expect(mockWrapSpawnWithSsh).toHaveBeenCalledTimes(1);
+			expect(mockWrapSpawnWithSsh.mock.calls[0][0].args).toContain('--disallowedTools=Monitor');
 			expect(spawnCall()).toMatchObject({
 				command: 'ssh',
 				args: ['remotehost', 'claude --print -- hi'],

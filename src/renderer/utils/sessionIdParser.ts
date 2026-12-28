@@ -10,6 +10,7 @@
  * - Legacy AI: `{sessionId}-ai`
  * - Synopsis: `{sessionId}-synopsis-{timestamp}`
  * - Batch: `{sessionId}-batch-{timestamp}`
+ * - Cue assistant: `{sessionId}-cue-assist-{timestamp}`
  * - Group chat moderator: `group-chat-{groupChatId}-moderator-{timestamp}`
  * - Group chat participant: `group-chat-{groupChatId}-{participantName}-{timestamp}`
  *
@@ -28,6 +29,9 @@ export const REGEX_SYNOPSIS = /^(.+)-synopsis-\d+$/;
 
 /** Match batch session IDs: `{sessionId}-batch-{timestamp}` */
 export const REGEX_BATCH = /^(.+)-batch-\d+$/;
+
+/** Match Cue assistant session IDs: `{sessionId}-cue-assist-{timestamp}` */
+export const REGEX_CUE_ASSIST = /^(.+)-cue-assist-\d+$/;
 
 /** Match group chat moderator: `group-chat-{id}-moderator-{timestamp}` */
 export const REGEX_GROUP_CHAT_MODERATOR =
@@ -52,10 +56,10 @@ export interface ParsedSessionId {
 	actualSessionId: string;
 	/** The tab ID if this is an AI tab session */
 	tabId: string | null;
-	/** The base session ID (for synopsis/batch, this is the parent session) */
+	/** The base session ID (for synopsis/batch/cue-assist, this is the parent session) */
 	baseSessionId: string;
 	/** Session type classification */
-	type: 'ai-tab' | 'legacy-ai' | 'synopsis' | 'batch' | 'regular';
+	type: 'ai-tab' | 'legacy-ai' | 'synopsis' | 'batch' | 'cue-assist' | 'regular';
 }
 
 /**
@@ -86,6 +90,7 @@ export interface ParsedGroupChatSessionId {
  * - Legacy AI: `{sessionId}-ai` → actualSessionId={sessionId}, tabId=null
  * - Synopsis: `{sessionId}-synopsis-{timestamp}` → actualSessionId=original, baseSessionId={sessionId}
  * - Batch: `{sessionId}-batch-{timestamp}` → actualSessionId=original, baseSessionId={sessionId}
+ * - Cue assistant: `{sessionId}-cue-assist-{timestamp}` → actualSessionId=original, baseSessionId={sessionId}
  * - Regular: `{sessionId}` → actualSessionId={sessionId}
  *
  * @param sessionId - The raw session ID from an IPC event
@@ -140,6 +145,17 @@ export function parseSessionId(sessionId: string): ParsedSessionId {
 			tabId: null,
 			baseSessionId: batchMatch[1],
 			type: 'batch',
+		};
+	}
+
+	// Check Cue assistant format
+	const cueAssistMatch = sessionId.match(REGEX_CUE_ASSIST);
+	if (cueAssistMatch) {
+		return {
+			actualSessionId: sessionId,
+			tabId: null,
+			baseSessionId: cueAssistMatch[1],
+			type: 'cue-assist',
 		};
 	}
 
@@ -207,6 +223,16 @@ export function isSynopsisSession(sessionId: string): boolean {
  */
 export function isBatchSession(sessionId: string): boolean {
 	return REGEX_BATCH.test(sessionId);
+}
+
+/**
+ * Check if a session ID is a Cue assistant session.
+ *
+ * @param sessionId - The raw session ID
+ * @returns True if this is the Cue editor's assistant chat
+ */
+export function isCueAssistSession(sessionId: string): boolean {
+	return REGEX_CUE_ASSIST.test(sessionId);
 }
 
 /**

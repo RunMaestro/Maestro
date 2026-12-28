@@ -153,6 +153,8 @@ const TRIGGER_TYPE_LABELS: Record<string, string> = {
 	'presence.leave': 'User Left',
 	'power.battery': 'Switched to Battery',
 	'power.ac': 'Plugged In',
+	'system.wake': 'Computer Woke',
+	'agent.idle': 'Agent Idle',
 	'webhook.received': 'Webhook',
 };
 

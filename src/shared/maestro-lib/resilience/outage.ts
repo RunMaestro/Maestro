@@ -20,16 +20,6 @@ import type { RefusalSideStep } from '../refusal/side-step';
 export type RetryStatus = 'scheduled' | 'in-flight';
 
 /**
- * How the retry re-runs the failed work:
- *  - `resend` - interactive turn: replay the snapshotted QueuedItem through
- *    `processQueuedItem`.
- *  - `batch-resume` - an Auto Run batch owns the turn: the batch loop is parked
- *    at its error-resolution await, so we resume it (goal-based or spec-driven
- *    alike) via the registered resumer instead of resending a prompt.
- */
-export type RetryMode = 'resend' | 'batch-resume';
-
-/**
  * What drives an entry: one of the backoff strategies, or a repair
  * (`context-compaction`, `refusal-side-step`), which waits for nothing but the
  * failed turn's own process to exit.
@@ -78,7 +68,6 @@ export interface RetryEntry<Settings = unknown> {
 	 */
 	outageId: string;
 	strategy: RetryEntryStrategy;
-	mode: RetryMode;
 	status: RetryStatus;
 	/** 0-indexed count of the NEXT resend (0 = first retry). */
 	attempt: number;

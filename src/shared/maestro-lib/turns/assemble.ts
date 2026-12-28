@@ -23,7 +23,7 @@ import { prependNewSessionMessageOnFirstTurn } from '../../newSessionMessage';
 import { buildSideQuestionPrompt, sideQuestionForkRefusal } from '../../sideQuestion';
 import { substituteTemplateVariables } from '../../templateVariables';
 import type { AdditionalDirectory, AgentSshRemoteConfig } from '../../types';
-import { filterYoloArgs, getContextWindowValue } from '../launch/agent-args';
+import { filterYoloArgs, getContextWindowValue, inheritedSpawnEnv } from '../launch/agent-args';
 import type { AgentLaunchInput } from '../launch/launch-plan';
 import type { SystemPromptDelivery } from '../launch/prompt-delivery';
 import type { AgentConfig } from '../providers/definitions';
@@ -41,6 +41,7 @@ import {
 import { queuedCyberAccessProgram } from '../../queuedTurnSettings';
 import type { QueuedTurnSettingsWire } from '../client/types';
 import type { CodexCyberAccessProgram } from '../../codexCyberAccess';
+import type { ProjectKnowledge } from '../translation/types';
 import type { QuerySource } from '../../querySource';
 
 /** The environment variable that names the data directory a process should use. */
@@ -72,6 +73,8 @@ export interface TurnAgent {
 	customPath?: string;
 	customArgs?: string;
 	customEnvVars?: Record<string, string>;
+	/** Live project files this provider does not load by itself, set by a provider switch. */
+	projectKnowledge?: ProjectKnowledge;
 	customModel?: string;
 	customEffort?: string;
 	cyberAccessProgram?: CodexCyberAccessProgram;
@@ -144,6 +147,8 @@ export interface TurnContext {
 	providerConfig: Readonly<Record<string, unknown>>;
 	/** Settings -> Environment (`shellEnvVars`). */
 	globalEnvVars?: Readonly<Record<string, string>>;
+	/** This machine's environment, which a local agent inherits. */
+	processEnv?: Readonly<NodeJS.ProcessEnv>;
 	conductorProfile?: string;
 	prompts: {
 		/** Absent when it could not be loaded: the turn goes without one, as on desktop. */
@@ -407,6 +412,11 @@ export function assembleTurn(
 		sessionCyberAccessProgram: cyberAccessProgram,
 		sessionCustomArgs: agent.customArgs,
 		sessionCustomEnvVars: agent.customEnvVars,
+		inheritedEnv: inheritedSpawnEnv({
+			remote: sshEnabled,
+			globalShellEnvVars: context.globalEnvVars,
+			processEnv: context.processEnv ?? {},
+		}),
 		...(sideQuestion ? { ephemeralFork: true } : {}),
 		...(bare ? { disableTools: true } : {}),
 	});
@@ -465,6 +475,7 @@ export function assembleTurn(
 				cwd: agent.cwd,
 				// Keep the selected grants with this turn even if the session is edited later.
 				additionalDirectories: agent.additionalDirectories?.map((directory) => ({ ...directory })),
+				projectKnowledge: agent.projectKnowledge,
 				prompt: finalPrompt,
 				hasImages,
 				globalShellEnvVars: context.globalEnvVars ? { ...context.globalEnvVars } : undefined,

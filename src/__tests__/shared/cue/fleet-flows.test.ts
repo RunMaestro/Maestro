@@ -513,6 +513,11 @@ describe('describeCueFlowTrigger', () => {
 			trigger: 'todo.md',
 			detail: 'unchecked task',
 		});
+		expect(words({ event: 'system.wake', min_sleep_minutes: 60 })).toEqual({
+			trigger: 'Computer wakes',
+			detail: 'after 60m asleep',
+		});
+		expect(words({ event: 'agent.idle' })).toEqual({ trigger: 'Agent goes idle' });
 		expect(words({ event: 'presence.return', away_minutes: 30 })).toEqual({
 			trigger: 'You come back',
 			detail: 'after 30m away',

@@ -685,6 +685,7 @@ export async function send(
 					// The tier's target when Auto decided the place, else the agent's own.
 					runOn: turnRunOnTarget(autoTurn ?? {}, agent.runOn),
 					requiredSecrets: agent.requiredSecrets,
+					projectKnowledge: agent.projectKnowledge,
 					sshRemoteConfig: agent.sessionSshRemoteConfig,
 					// Honor the agent's Claude token source for every CLI transport.
 					enableMaestroP: agent.enableMaestroP,

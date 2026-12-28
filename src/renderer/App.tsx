@@ -1,5 +1,5 @@
 import { getAgentCommands } from './utils/agentCommands';
-import { resolveTabProvider } from './utils/providerTabSessions';
+import { providerOverridesFor, resolveTabProvider } from './utils/providerTabSessions';
 import React, {
 	useState,
 	useEffect,
@@ -1649,7 +1649,9 @@ function MaestroConsoleInner() {
 	const scopedAgentCommands = getAgentCommands(activeSession, commandTab);
 	const { hasCapability: hasActiveSessionCapability } = useAgentCapabilities(
 		commandProvider,
-		activeSession?.providerTranslationKnowledgeDirectory
+		activeSession && commandProvider
+			? providerOverridesFor(activeSession, commandProvider).projectKnowledge?.memoryDirectory
+			: undefined
 	);
 
 	// Merge & Transfer handlers (Phase 2.5)
@@ -1817,8 +1819,7 @@ function MaestroConsoleInner() {
 		handleClearAgentError,
 	});
 
-	// Agent Resilience: give the retry engine a way to resume a parked Auto Run
-	// batch so batch turns can auto-continue after transient upstream/quota errors.
+	// Give the Auto Run auto-resume timers a way to resume a parked run.
 	useEffect(() => {
 		registerBatchResumer(resumeAutoRunAfterError);
 		return () => registerBatchResumer(null);

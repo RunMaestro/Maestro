@@ -1,6 +1,7 @@
 /**
  * Quick Chat's "Daily tab" mode: one tab per local calendar day, named
- * `Quick Chat YYYY-MM-DD`.
+ * `Quick Chat YYYY-MM-DD`. It is hidden until the user keeps or opens it, and
+ * it is never deleted when a chat ends.
  *
  * The day changes only when a message is sent, never on a timer. A message sent
  * on a new day while the chat is still in yesterday's tab is the one decision
@@ -50,6 +51,27 @@ export function quickChatDailyTabName(now: number | Date): string {
 export function parseQuickChatDailyTabDay(name: string | null | undefined): string | null {
 	const match = name ? DAILY_NAME.exec(name.trim()) : null;
 	return match ? match[1] : null;
+}
+
+/**
+ * Whether a tab is a daily tab Quick Chat made: its marker and its name. Such a
+ * tab may be `hidden` like an ephemeral one, but it outlives the chat, because
+ * every chat of its day goes back to it.
+ */
+export function isQuickChatDailyTab(tab: { quickChat?: boolean; name?: string | null }): boolean {
+	return tab.quickChat === true && parseQuickChatDailyTabDay(tab.name) !== null;
+}
+
+/**
+ * Whether a daily tab's day is over: older than yesterday, the last day the
+ * window offers to go back to.
+ */
+export function isPastQuickChatDailyTab(
+	tab: { quickChat?: boolean; name?: string | null },
+	now: number | Date
+): boolean {
+	const day = isQuickChatDailyTab(tab) ? parseQuickChatDailyTabDay(tab.name) : null;
+	return day !== null && day < quickChatYesterday(now);
 }
 
 export interface DailyRolloverInput {

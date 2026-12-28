@@ -166,6 +166,7 @@ function toTargetSession(record: AgentRecord): CrossAgentTargetSession | undefin
 		customPath: agent.customPath,
 		customArgs: agent.customArgs,
 		customEnvVars: agent.customEnvVars,
+		projectKnowledge: agent.projectKnowledge,
 		customModel: agent.customModel,
 		customEffort: agent.customEffort,
 		cyberAccessProgram: agent.cyberAccessProgram,

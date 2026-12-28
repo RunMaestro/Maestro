@@ -11,20 +11,7 @@ import React, {
 	Suspense,
 } from 'react';
 import { useStoreWithEqualityFn } from 'zustand/traditional';
-import {
-	PanelRightClose,
-	PanelRightOpen,
-	GitBranch,
-	Skull,
-	AlertTriangle,
-	Play,
-	X,
-	XCircle,
-	Square,
-	Brain,
-	ScrollText,
-	BookOpen,
-} from 'lucide-react';
+import { PanelRightClose, PanelRightOpen, GitBranch, Skull, AlertTriangle, X } from 'lucide-react';
 import { Spinner } from './ui/Spinner';
 import type { Session, Theme, RightPanelTab, BatchRunState } from '../types';
 import { getStatusForeground } from '../../shared/colorContrast';
@@ -71,20 +58,16 @@ import {
 	RIGHT_PANEL_TAB_LINE_HEIGHT,
 } from '../constants/rightPanel';
 import { PluginUiItemsSlot } from './plugins/PluginUiItemsSlot';
-import {
-	AutoFollowToggle,
-	AutoRunDocumentProgress,
-	AutoRunOverallProgress,
-} from './AutoRun/AutoRunRunProgress';
+import { AutoRunDocumentProgress, AutoRunOverallProgress } from './AutoRun/AutoRunRunProgress';
+import { AutoRunCardActions } from './AutoRun/AutoRunCardActions';
 import { describePendingDelegations } from '../../shared/autoRunDelegation';
-import { getSessionSshRemoteId } from '../utils/sessionHelpers';
 import { goalLoopInFlight } from '../../shared/goalDriven/goalExitEvaluator';
 import {
 	MIRRORED_RUN_CONTROL_TITLE,
 	useIsMirroredBatchRun,
 } from '../hooks/batch/useAutoRunStateMirror';
-import { STOP_BUTTON_TEXT_COLOR } from './ui/StopTurnButton';
 import type { FileLinkClickOptions } from '../utils/fileLinks/clickOptions';
+import { getSessionSshRemoteId } from '../utils/sessionHelpers';
 
 /** The Right Bar views that take the focus when their tab is activated. */
 type FocusableView = 'history' | 'autorun';
@@ -1099,8 +1082,7 @@ export const RightPanel = memo(
 						<AutoRunDocumentProgress theme={theme} batchState={currentSessionBatchState} />
 
 						{/* Status line on its own row so it can use the full card width and
-						    truncate cleanly, without competing with the controls row below
-						    (which must always show "View History" / "View Thoughts" intact).
+						    truncate cleanly, without competing with the controls row below.
 						    Counts and percent live in the stat strip, so this row only
 						    appears when there is something the strip cannot say: an error,
 						    a pending stop, or the goal agent's rationale. */}
@@ -1146,168 +1128,23 @@ export const RightPanel = memo(
 							</div>
 						)}
 
-						{/* Action row - left: Playbook and the (spec-only) follow-task toggle;
-						    right: the action links + Stop, all on one plane to keep the card
-						    compact.
-						    Kept off the status-line row so a long rationale can't clip it.
-						    Every control here is whitespace-nowrap and must stay legible, so
-						    the row wraps instead of overflowing when the Right Panel is
-						    narrow: `justify-end` + `mr-auto` on the left group keeps the controls
-						    hard against the right edge on one line, and drops them onto their
-						    own right-aligned line once they no longer fit beside it. */}
-						<div className="mt-1.5 flex flex-wrap items-center justify-end gap-x-2 gap-y-1.5">
-							<div className="mr-auto flex flex-wrap items-center gap-x-2 gap-y-1.5 min-w-0">
-								{/* Playbook: the expanded Auto Run view scoped to this run.
-								    This card is its only way in. */}
-								{!autoRunDisabled && (
-									<button
-										onClick={handleOpenPlaybookView}
-										className="flex items-center gap-1 px-2 py-0.5 rounded text-2xs font-medium whitespace-nowrap transition-colors hover:opacity-80"
-										style={{
-											color: theme.colors.accent,
-											border: `1px solid ${theme.colors.accent}40`,
-											backgroundColor: `${theme.colors.accent}15`,
-										}}
-										title={
-											currentSessionBatchState.goalMode
-												? "Open this run's goal, exit criteria, and progress"
-												: "Open this run's documents, progress, and active task"
-										}
-									>
-										<BookOpen className="w-3 h-3" />
-										Playbook
-									</button>
-								)}
-								{/* "Follow active task" only applies to task-based runs that step
-								    through a document. Goal mode iterates a single goal with no
-								    discrete task list to follow, so hide the checkbox there. */}
-								{!currentSessionBatchState.goalMode && (
-									<AutoFollowToggle
-										theme={theme}
-										checked={autoFollowEnabled}
-										onChange={setAutoFollowEnabled}
-									/>
-								)}
-							</div>
-							{/* Wraps internally too, so the links/Stop stay inside the card even
-							    at the narrowest panel width where they alone can't fit a line. */}
-							<div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1.5 min-w-0">
-								{/* Loop iteration indicator */}
-								{currentSessionBatchState.loopEnabled && (
-									<span
-										className="text-2xs px-1.5 py-0.5 rounded whitespace-nowrap"
-										style={{
-											backgroundColor: theme.colors.accent + '20',
-											color: theme.colors.accent,
-										}}
-									>
-										Loop {currentSessionBatchState.loopIteration + 1} of{' '}
-										{currentSessionBatchState.maxLoops ?? '∞'}
-									</span>
-								)}
-								{/* Thought Stream - peer into the agent's live reasoning. Opens a
-								    persistent, searchable panel; works for goal and task runs. */}
-								{sessionId && (
-									<button
-										className="flex items-center gap-1 text-2xs whitespace-nowrap bg-transparent border-none p-0 cursor-pointer hover:opacity-80"
-										style={{
-											color: bufferedActivity > 0 ? theme.colors.accent : theme.colors.textDim,
-											textDecoration: 'underline',
-										}}
-										onClick={() => openThoughtStream(sessionId)}
-										title={
-											bufferedActivity > 0
-												? `${bufferedActivity} buffered thought${bufferedActivity === 1 ? '' : 's'} and tool call${bufferedActivity === 1 ? '' : 's'} - click to read`
-												: "Peer into the agent's reasoning and tool calls"
-										}
-									>
-										<Brain className="w-3 h-3" />
-										View Thoughts
-									</button>
-								)}
-								{/* View history link - shown on all tabs except history */}
-								{activeRightTab !== 'history' && (
-									<button
-										className="flex items-center gap-1 text-2xs whitespace-nowrap bg-transparent border-none p-0 cursor-pointer hover:opacity-80"
-										style={{
-											color: theme.colors.textDim,
-											textDecoration: 'underline',
-										}}
-										onClick={() => setActiveRightTab('history')}
-									>
-										<ScrollText className="w-3 h-3" />
-										View History
-									</button>
-								)}
-								{/* Resume/Abort when error-paused; otherwise the Stop button -
-								    all share this row with the action links. */}
-								{errorPaused ? (
-									<>
-										{batchError?.recoverable && onResumeAfterError && (
-											<button
-												onClick={onResumeAfterError}
-												disabled={isMirroredRun}
-												className={`flex items-center gap-1 px-2 py-0.5 rounded text-2xs font-medium transition-colors ${isMirroredRun ? 'cursor-not-allowed' : 'hover:opacity-80'}`}
-												style={{
-													backgroundColor: theme.colors.accent,
-													color: theme.colors.accentForeground,
-													opacity: isMirroredRun ? 0.6 : 1,
-												}}
-												title={
-													isMirroredRun
-														? MIRRORED_RUN_CONTROL_TITLE
-														: 'Resume Auto Run after re-authenticating'
-												}
-											>
-												<Play className="w-3 h-3" />
-												Resume
-											</button>
-										)}
-										{onAbortBatchOnError && (
-											<button
-												onClick={onAbortBatchOnError}
-												disabled={isMirroredRun}
-												className={`flex items-center gap-1 px-2 py-0.5 rounded text-2xs font-medium transition-colors ${isMirroredRun ? 'cursor-not-allowed' : 'hover:opacity-80'}`}
-												style={{
-													backgroundColor: theme.colors.error,
-													color: STOP_BUTTON_TEXT_COLOR,
-													opacity: isMirroredRun ? 0.6 : 1,
-												}}
-												title={
-													isMirroredRun ? MIRRORED_RUN_CONTROL_TITLE : 'Stop Auto Run completely'
-												}
-											>
-												<XCircle className="w-3 h-3" />
-												Abort
-											</button>
-										)}
-									</>
-								) : (
-									!currentSessionBatchState.isStopping &&
-									onStopBatchRun && (
-										<button
-											onClick={() => onStopBatchRun(session.id)}
-											disabled={isMirroredRun}
-											className={`flex items-center gap-1 px-2 py-0.5 rounded text-2xs font-medium transition-colors ${isMirroredRun ? 'cursor-not-allowed' : 'hover:opacity-80'}`}
-											style={{
-												backgroundColor: theme.colors.error,
-												color: STOP_BUTTON_TEXT_COLOR,
-												border: `1px solid ${theme.colors.error}`,
-												opacity: isMirroredRun ? 0.6 : 1,
-											}}
-											title={
-												isMirroredRun
-													? MIRRORED_RUN_CONTROL_TITLE
-													: 'Stop auto-run after the current task finishes'
-											}
-										>
-											<Square className="w-3 h-3" />
-											Stop
-										</button>
-									)
-								)}
-							</div>
-						</div>
+						<AutoRunCardActions
+							theme={theme}
+							batchState={currentSessionBatchState}
+							bufferedActivity={bufferedActivity}
+							autoFollowEnabled={autoFollowEnabled}
+							onAutoFollowChange={setAutoFollowEnabled}
+							lockedReason={isMirroredRun ? MIRRORED_RUN_CONTROL_TITLE : undefined}
+							errorPaused={errorPaused}
+							onOpenPlaybook={autoRunDisabled ? undefined : handleOpenPlaybookView}
+							onOpenThoughts={sessionId ? () => openThoughtStream(sessionId) : undefined}
+							onOpenHistory={
+								activeRightTab === 'history' ? undefined : () => setActiveRightTab('history')
+							}
+							onResume={batchError?.recoverable ? onResumeAfterError : undefined}
+							onAbort={onAbortBatchOnError}
+							onStop={onStopBatchRun && (() => onStopBatchRun(session.id))}
+						/>
 					</div>
 				)}
 

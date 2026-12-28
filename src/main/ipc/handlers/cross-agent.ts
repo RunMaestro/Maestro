@@ -115,6 +115,7 @@ export function registerCrossAgentHandlers(deps: CrossAgentHandlerDependencies):
 			customPath: s.customPath,
 			customArgs: s.customArgs,
 			customEnvVars: s.customEnvVars,
+			projectKnowledge: s.projectKnowledge,
 			customModel: s.customModel,
 			customEffort: s.customEffort,
 			cyberAccessProgram: s.cyberAccessProgram,

@@ -12,7 +12,7 @@
  */
 
 import { createSleepTracker } from '../../shared/sleepTracking';
-import type { SleepAwareSpan } from '../../shared/sleepTracking';
+import type { SleepAwareSpan, SleepHandler } from '../../shared/sleepTracking';
 import { logger } from './logger';
 
 export type { SleepAwareSpan } from '../../shared/sleepTracking';
@@ -50,6 +50,11 @@ export function noteSystemResume(): number {
 /** Cumulative machine sleep measured since this process started, in ms. */
 export function getTotalSleepMs(): number {
 	return tracker.getTotalSleepMs();
+}
+
+/** Subscribe to measured sleeps, one call per wake. Returns an unsubscribe function. */
+export function onSystemSleep(handler: SleepHandler): () => void {
+	return tracker.onSleep(handler);
 }
 
 /** Start a span whose elapsed time will exclude any machine sleep. */

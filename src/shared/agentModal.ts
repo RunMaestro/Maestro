@@ -76,6 +76,17 @@ export interface AgentModalRecord {
 	action?: string;
 	values?: Record<string, unknown>;
 	settledAt?: number;
+	/** What the user answered before they reopened it. The form starts from this. */
+	previousValues?: Record<string, unknown>;
+}
+
+/** An ended modal in the list of recent ones, without its content. */
+export interface AgentModalSummary extends Pick<
+	AgentModalRecord,
+	'id' | 'title' | 'agentId' | 'agentName' | 'status' | 'action' | 'createdAt' | 'settledAt'
+> {
+	/** It asked something, so its end was an answer. Otherwise it was a report. */
+	asks: boolean;
 }
 
 /** What the user did, sent from the renderer. */
@@ -125,14 +136,17 @@ export type AgentModalCommandRequest =
 	  }
 	| { action: 'update'; id: string; content: AgentModalContent }
 	| { action: 'close' | 'result' | 'inspect'; id: string }
+	| { action: 'reopen'; id: string; background: boolean }
 	| { action: 'wait'; id: string; waitMs: number }
-	| { action: 'list' };
+	| { action: 'list'; recent: boolean };
 
 export interface AgentModalCommandResult {
 	success: boolean;
 	error?: string;
 	modal?: AgentModalRecord;
 	modals?: AgentModalRecord[];
+	/** The ended ones, newest first. Set when `list` asked for them. */
+	recent?: AgentModalSummary[];
 	inspection?: AgentModalInspection;
 }
 
@@ -215,7 +229,7 @@ export function parseAgentModalCommand(
 	raw: Record<string, unknown>
 ): Parsed<AgentModalCommandRequest> {
 	const { action } = raw;
-	if (action === 'list') return { ok: true, value: { action } };
+	if (action === 'list') return { ok: true, value: { action, recent: raw.recent === true } };
 	const id = optionalString(raw.id);
 	if (!id || !ID_PATTERN.test(id)) {
 		return bad('A modal id is 1 to 64 letters, digits, dots, dashes or underscores');
@@ -252,6 +266,8 @@ export function parseAgentModalCommand(
 				value: { action, id, waitMs: Math.min(waitMs, AGENT_MODAL_WAIT_SLICE_MS) },
 			};
 		}
+		case 'reopen':
+			return { ok: true, value: { action, id, background: raw.background === true } };
 		case 'close':
 		case 'result':
 		case 'inspect':
@@ -306,10 +322,13 @@ export function agentModalFooter(
 		: [{ id: 'done', label: 'Done', tone: 'primary' }];
 }
 
-/** The answer as a message to the agent, for when no CLI was left waiting for it. */
-export function formatAgentModalAnswer(modal: AgentModalRecord): string {
+/**
+ * The answer as a message to the agent, for when no CLI was left waiting for it.
+ * `changed` is for a modal the user had answered before and then reopened.
+ */
+export function formatAgentModalAnswer(modal: AgentModalRecord, changed = false): string {
 	const lines = [
-		`I answered your modal "${modal.title}" (id \`${modal.id}\`)${
+		`I ${changed ? 'changed my answer to' : 'answered'} your modal "${modal.title}" (id \`${modal.id}\`)${
 			modal.action ? ` with \`${modal.action}\`` : ''
 		}.`,
 	];
@@ -327,7 +346,9 @@ export function agentModalNoticeText(title: string): string {
 }
 
 /** One line a person reads in the CLI. */
-export function describeAgentModal(modal: AgentModalRecord): string {
+export function describeAgentModal(
+	modal: Pick<AgentModalRecord, 'id' | 'title' | 'agentName' | 'status' | 'action'>
+): string {
 	const by = modal.agentName ? ` by ${modal.agentName}` : '';
 	const action = modal.action ? ` (${modal.action})` : '';
 	return `${modal.id}  ${modal.status}${action}  "${modal.title}"${by}`;

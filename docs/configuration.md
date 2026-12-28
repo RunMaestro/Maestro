@@ -557,7 +557,7 @@ If the target tab was closed since the toast appeared, the click still switches 
 
 The notification center is off by default. Turn it on with **Enable notification center** in **Settings → Notifications → Notification center**, or run `maestro-cli settings set notificationCenterEnabled true`. While it is off, nothing is recorded, the bell, its menu item, and its command palette entry are hidden, its shortcut does nothing, and the inbox options below are greyed out. History recorded earlier is kept for when you turn it back on.
 
-A toast is only on screen for a moment, so while the feature is on every one is also kept in the notification center: the bell icon in the Left Bar header, beside the LIVE toggle, which shows a badge with the number of unread notifications. Click the bell, choose **Notification Center** from the hamburger menu, or run **Open Notification Center** from the command palette to see them newest first.
+A toast is only on screen for a moment, so while the feature is on every one is also kept in the notification center: the bell icon in the Left Bar header, which shows a badge with the number of unread notifications. Click the bell, choose **Notification Center** from the hamburger menu, or run **Open Notification Center** from the command palette to see them newest first.
 
 - **Unread / All** switches between what still needs attention and the full history.
 - Clicking an entry marks it read and does what clicking the toast would have done, such as jumping to the agent and tab it came from.

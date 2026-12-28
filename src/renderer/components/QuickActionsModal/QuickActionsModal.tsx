@@ -85,7 +85,6 @@ import { buildQuickChatCommands } from './commands/quickChatCommands';
 import { buildDelegationGraphCommands } from './commands/delegationGraphCommands';
 import { buildAgentModalCommands } from './commands/agentModalCommands';
 import { buildCurtainsCommands } from './commands/curtainsCommands';
-import { openWaitingAgentModal } from '../../services/agentModals';
 import { closeCurtains } from '../../services/curtains';
 import { selectWaitingAgentModals, useAgentModalStore } from '../../stores/agentModalStore';
 import { isWebDesktop } from '../../utils/runtimeContext';
@@ -872,7 +871,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 			}),
 			...buildAgentModalCommands({
 				waitingCount: waitingAgentModalCount,
-				openWaitingAgentModal,
+				openAgentModals: () => useModalStore.getState().openModal('agentModals'),
 				setQuickActionOpen,
 				shortcut: shortcuts.agentModals,
 			}),

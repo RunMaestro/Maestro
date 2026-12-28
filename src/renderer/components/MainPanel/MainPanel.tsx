@@ -512,7 +512,7 @@ export const MainPanel = React.memo(
 		// Get agent capabilities for conditional feature rendering
 		const { hasCapability } = useAgentCapabilities(
 			composerProvider?.agent.toolType,
-			activeSession?.providerTranslationKnowledgeDirectory,
+			composerProvider?.agent.projectKnowledge?.memoryDirectory,
 			getSessionSshRemoteId(activeSession)
 		);
 

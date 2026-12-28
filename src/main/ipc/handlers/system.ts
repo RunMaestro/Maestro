@@ -974,7 +974,8 @@ const LOGGER_FORWARD_FLUSH_INTERVAL_MS = 50;
 /** Hard cap on buffered entries - flush early if we exceed this size. */
 const LOGGER_FORWARD_FLUSH_SIZE = 100;
 
-/** Active IPC listeners for ref-counted log forwarding (replaced on re-setup in tests). */
+/** Active listeners for ref-counted log forwarding (replaced when the main window is set up again). */
+let activeLoggerListener: ((entry: unknown) => void) | null = null;
 let activeLoggerSubscribeListener: ((event: Electron.IpcMainEvent) => void) | null = null;
 let activeLoggerUnsubscribeListener: ((event: Electron.IpcMainEvent) => void) | null = null;
 
@@ -991,6 +992,10 @@ let activeLoggerUnsubscribeListener: ((event: Electron.IpcMainEvent) => void) | 
  * buffering and IPC are skipped completely.
  */
 export function setupLoggerEventForwarding(getMainWindow: () => BrowserWindow | null): void {
+	// The new setup starts with no subscribers, so there is no viewer to hand
+	// entries the old listener still held to.
+	if (activeLoggerListener) logger.off('newLog', activeLoggerListener);
+
 	const safeSend = createSafeSend(getMainWindow);
 	const subscribers = new Set<number>();
 	const destroyListeners = new Map<
@@ -1080,7 +1085,7 @@ export function setupLoggerEventForwarding(getMainWindow: () => BrowserWindow | 
 		safeSend('logger:newLogBatch', batch);
 	};
 
-	logger.on('newLog', (entry) => {
+	activeLoggerListener = (entry: unknown) => {
 		if (subscribers.size === 0) return;
 		buffer.push(entry);
 
@@ -1092,5 +1097,7 @@ export function setupLoggerEventForwarding(getMainWindow: () => BrowserWindow | 
 		if (!flushTimer) {
 			flushTimer = setTimeout(flush, LOGGER_FORWARD_FLUSH_INTERVAL_MS);
 		}
-	});
+	};
+
+	logger.on('newLog', activeLoggerListener);
 }

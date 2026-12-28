@@ -23,7 +23,7 @@ import { errorText } from '../../serializeError';
 import type { AgentSshRemoteConfig, HistoryEntry } from '../../types';
 import { sshRecordOf } from '../agents/rules';
 import type { AgentRepository } from '../agents/repository';
-import type { ClientMethod, ClientResult, HistoryApi } from '../client/types';
+import type { ClientResult, HistoryApi } from '../client/types';
 import { logger } from '../host';
 import type { MaestroPaths } from '../paths/resolve';
 import type { DataDirVerdict } from './data-dir-lock';
@@ -57,7 +57,7 @@ export interface RuntimeHistoryOptions {
 	/** Is this process still the data directory's writer? Asked before every write. */
 	fence?: () => DataDirVerdict;
 	/**
-	 * Called once an agent's own History changed: an entry was appended, removed, or updated. The
+	 * Called once an agent's own History changed: an entry was appended or removed. The
 	 * runtime says it to its clients (`history.changed`), so one that holds the list reads it again.
 	 */
 	onChanged?(agentId: string): void;
@@ -72,20 +72,16 @@ export interface RuntimeHistory {
 	share(agentId: string, entry: HistoryEntry): void;
 	/**
 	 * The one writer of the agents' own History: every turn's entry (copied to the shared History
-	 * through `share`), and the panel's Delete and Validate (`api.remove` / `api.update`).
+	 * through `share`), and the panel's Delete (`api.remove`).
 	 */
 	readonly writer: HistoryWriter;
 }
 
-/** An edit's result as the client API answers it. */
-function editOutcome<K extends 'removed' | 'updated'>(
-	method: ClientMethod,
-	key: K,
-	result: HistoryEditResult
-): ClientResult<Record<K, boolean>> {
-	if (result.ok) return { ok: true, value: { [key]: result.changed } as Record<K, boolean> };
-	if (result.reason === 'fenced') return fail(method, 'host-lost', result.message);
-	return fail(method, 'failed', result.message);
+/** A delete's result as the client API answers it. */
+function removeOutcome(result: HistoryEditResult): ClientResult<{ removed: boolean }> {
+	if (result.ok) return { ok: true, value: { removed: result.changed } };
+	if (result.reason === 'fenced') return fail('history.remove', 'host-lost', result.message);
+	return fail('history.remove', 'failed', result.message);
 }
 
 export function createRuntimeHistory(options: RuntimeHistoryOptions): RuntimeHistory {
@@ -152,21 +148,7 @@ export function createRuntimeHistory(options: RuntimeHistoryOptions): RuntimeHis
 				return fail('history.remove', 'not-found', `No agent ${agentId}.`);
 			}
 			if (!entryId) return fail('history.remove', 'invalid', 'An entry id is required.');
-			return editOutcome('history.remove', 'removed', await writer.remove(agentId, entryId));
-		},
-		update: async (agentId, entryId, updates) => {
-			if (!repository.getAgent(agentId)) {
-				return fail('history.update', 'not-found', `No agent ${agentId}.`);
-			}
-			if (!entryId) return fail('history.update', 'invalid', 'An entry id is required.');
-			if (updates.validated === undefined) {
-				return fail('history.update', 'invalid', 'Nothing to change: pass validated.');
-			}
-			return editOutcome(
-				'history.update',
-				'updated',
-				await writer.update(agentId, entryId, updates)
-			);
+			return removeOutcome(await writer.remove(agentId, entryId));
 		},
 	};
 
@@ -201,8 +183,6 @@ export function createRuntimeHistory(options: RuntimeHistoryOptions): RuntimeHis
 	const writer: HistoryWriter = {
 		...written,
 		remove: async (agentId, entryId) => said(agentId, await written.remove(agentId, entryId)),
-		update: async (agentId, entryId, updates) =>
-			said(agentId, await written.update(agentId, entryId, updates)),
 	};
 
 	return { api, share, writer };

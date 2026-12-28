@@ -58,6 +58,7 @@ import {
 	CallerRunUnavailableError,
 	CommandTimeoutError,
 	ConnectionClosedError,
+	CommandRefusedError,
 	UnsupportedCommandError,
 	withBridgeConnection,
 } from '../bridge-connection';
@@ -173,7 +174,7 @@ describe('BridgeConnection', () => {
 			client.disconnect();
 		});
 
-		it('sanitizes a missing or malformed proof file without leaking contents or path', async () => {
+		it('sends no credentials for a missing or malformed proof file, and leaks neither contents nor path', async () => {
 			mockRunningServer({ ...RUNNING_SERVER, cliSecret: 'host-secret' });
 			vi.stubEnv(CALLER_RUN_PROOF_FILE_ENV_VAR, '/private/proof');
 			for (const read of [
@@ -183,7 +184,13 @@ describe('BridgeConnection', () => {
 				() => 'secret-invalid',
 			]) {
 				vi.mocked(readFileSync).mockImplementation(read as never);
-				const error = await new BridgeConnection().connect().catch((e: unknown) => e);
+				const refused = new BridgeConnection().connect().catch((e: unknown) => e);
+				expect(mockWsUrl).toBe('ws://127.0.0.1:3000');
+				expect(mockWsOptions).toBeUndefined();
+				mockWsInstance.emit('open');
+				const error = await refused;
+				expect(mockWsInstance.close).toHaveBeenCalledTimes(1);
+				expect(mockWsInstance.send).not.toHaveBeenCalled();
 				expect(error).toBeInstanceOf(CallerRunUnavailableError);
 				expect((error as CallerRunUnavailableError).message).toBe('CallerRunUnavailable');
 				expect((error as CallerRunUnavailableError).code).toBe(CALLER_RUN_UNAVAILABLE_CODE);
@@ -191,6 +198,62 @@ describe('BridgeConnection', () => {
 				expect((error as CallerRunUnavailableError).hint).not.toContain('/private/proof');
 				expect((error as CallerRunUnavailableError).hint).not.toContain('secret');
 			}
+		});
+
+		// A crashed app leaves its discovery file, and on Windows a reused pid passes for the app
+		// (CodeRabbit on #2364). Only a port nobody listens on proves the app is gone.
+		describe('without a readable proof', () => {
+			const connectWithoutProof = () => {
+				mockRunningServer({ ...RUNNING_SERVER, cliSecret: 'host-secret' });
+				vi.stubEnv(CALLER_RUN_PROOF_FILE_ENV_VAR, '/private/proof');
+				vi.mocked(readFileSync).mockImplementation(() => {
+					throw new Error('/private/proof secret');
+				});
+				return new BridgeConnection().connect().catch((e: unknown) => e);
+			};
+
+			it('says the app is not running when nothing listens on its port', async () => {
+				const failed = connectWithoutProof();
+				mockWsInstance.emit(
+					'error',
+					Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' })
+				);
+				const error = await failed;
+				expect(error).toBeInstanceOf(MaestroNotRunningError);
+				expect(error).toMatchObject({ reason: 'connect-failed' });
+			});
+
+			it.each<[string, () => void]>([
+				[
+					'rejects the upgrade',
+					() => mockWsInstance.emit('unexpected-response', {}, { statusCode: 403 }),
+				],
+				[
+					'answers with a bad handshake',
+					() => mockWsInstance.emit('error', new Error('bad handshake')),
+				],
+				[
+					'answers with something that is not HTTP',
+					() =>
+						mockWsInstance.emit(
+							'error',
+							Object.assign(new Error('Parse Error'), { code: 'HPE_INVALID_CONSTANT' })
+						),
+				],
+				['accepts the socket and says nothing', () => vi.runOnlyPendingTimers()],
+				[
+					'accepts the socket and drops it',
+					() =>
+						mockWsInstance.emit(
+							'error',
+							Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' })
+						),
+				],
+			])('refuses an app that %s', async (_answer, answer) => {
+				const refused = connectWithoutProof();
+				answer();
+				expect(await refused).toBeInstanceOf(CallerRunUnavailableError);
+			});
 		});
 
 		it('rejects pending commands with CallerRunUnavailableError when the host closes with 1008', async () => {
@@ -574,6 +637,20 @@ describe('BridgeConnection', () => {
 			await expect(commandPromise).rejects.toThrow("does not support the 'brand_new_cmd' command");
 			await expect(commandPromise).rejects.toBeInstanceOf(UnsupportedCommandError);
 			await expect(commandPromise).rejects.toMatchObject({ commandType: 'brand_new_cmd' });
+		});
+
+		it('rejects with the reason when the app answers with an error frame', async () => {
+			const client = await createConnectedClient();
+
+			const commandPromise = client.sendCommand({ type: 'start_goal' }, 'start_goal_result');
+			const sent = lastSentPayload();
+			mockWsInstance.emit(
+				'message',
+				JSON.stringify({ type: 'error', message: 'Missing goal', requestId: sent.requestId })
+			);
+
+			await expect(commandPromise).rejects.toBeInstanceOf(CommandRefusedError);
+			await expect(commandPromise).rejects.toThrow('Missing goal');
 		});
 
 		it('says the headless host does not support the command when the peer is one', async () => {

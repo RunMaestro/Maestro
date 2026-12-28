@@ -1595,17 +1595,28 @@ Take a modal down without an answer
 | -------- | ------------------------------ | ------- |
 | `--json` | Output as JSON (for scripting) | -       |
 
+## `maestro-cli modal reopen <id>`
+
+Bring back a modal that was dismissed, answered, or closed in the last day
+
+| Option         | Description                                                                 | Default |
+| -------------- | --------------------------------------------------------------------------- | ------- |
+| `--background` | Announce it and let the user open it when ready, instead of coming up       | -       |
+| `--focus`      | Bring it up by itself, once nothing else has the user's attention (default) | -       |
+| `--json`       | Output as JSON (for scripting)                                              | -       |
+
 ## `maestro-cli modal list`
 
 List the open modals
 
-| Option   | Description                    | Default |
-| -------- | ------------------------------ | ------- |
-| `--json` | Output as JSON (for scripting) | -       |
+| Option     | Description                                                 | Default |
+| ---------- | ----------------------------------------------------------- | ------- |
+| `--recent` | Also list the ones that ended in the last day, newest first | -       |
+| `--json`   | Output as JSON (for scripting)                              | -       |
 
 ## `maestro-cli modal result <id>`
 
-Read how a modal ended, or that it is still open (kept for an hour)
+Read how a modal ended, or that it is still open (kept for a day)
 
 | Option                | Description                                       | Default |
 | --------------------- | ------------------------------------------------- | ------- |

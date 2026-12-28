@@ -1530,7 +1530,7 @@ Touch and mobile affordances live in the shared renderer, gated on `isCoarsePoin
 - `src/renderer/hooks/utils/` - `useSwipeGestures`, `useLongPress`, `useVoiceInput`, `useKeyboardVisibility`
 - `src/renderer/components/TerminalTouchBar.tsx`, `shared/LongPressable.tsx` - touch-facing UI
 
-> The remaining `src/web/{components,hooks,utils,constants}` files are orphaned dead code from the retired mobile app; only `src/web/public/` is still built.
+> `src/web/` holds only the PWA assets (`public/`) and the service worker registration (`utils/serviceWorker.ts`, `utils/logger.ts`). The browser UI itself is `src/renderer/`.
 
 ### Communication
 

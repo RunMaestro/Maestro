@@ -506,7 +506,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 	);
 	const { hasCapability } = useAgentCapabilities(
 		composerProvider.agent.toolType,
-		session.providerTranslationKnowledgeDirectory,
+		composerProvider.agent.projectKnowledge?.memoryDirectory,
 		getSessionSshRemoteId(session)
 	);
 	const hasStandardCapability =

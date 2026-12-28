@@ -31,6 +31,15 @@ const parks = (tab: AITab, over?: Partial<Session>) =>
 describe('canParkTranscript', () => {
 	it('parks an idle hidden tab', () => expect(parks(hidden())).toBe(true));
 
+	it('parks a Quick Chat daily tab once its day is over', () => {
+		const now = new Date(2026, 11, 9, 10).getTime();
+		const daily = (day: string) => hidden({ quickChat: true, name: `Quick Chat ${day}` });
+		const parksNow = (tab: AITab) => canParkTranscript(agent(tab), tab, now);
+		expect(parksNow(daily('2026-12-07'))).toBe(true);
+		expect(parksNow(daily('2026-12-08'))).toBe(false);
+		expect(parksNow(daily('2026-12-09'))).toBe(false);
+	});
+
 	it.each<[string, Partial<AITab>, Partial<Session>?]>([
 		['visible', { hidden: false }],
 		['selected', {}, { activeTabId: 'hidden' }],

@@ -154,6 +154,7 @@ vi.mock('../../../shared/maestro-lib/launch/agent-args', async (importOriginal) 
 	...(await importOriginal<typeof import('../../../shared/maestro-lib/launch/agent-args')>()),
 	buildAgentArgs: (...args: unknown[]) => mockBuildAgentArgs(...args),
 	applyAgentConfigOverrides: (...args: unknown[]) => mockApplyOverrides(...args),
+	inheritedSpawnEnv: () => ({}),
 }));
 
 // Mock wrapSpawnWithSsh

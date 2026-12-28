@@ -1,5 +1,5 @@
 /**
- * Agent modals, renderer side: send the user's answer, bring a waiting modal
+ * Agent modals, renderer side: send the user's answer, bring an ended modal
  * back, and answer `maestro-cli modal inspect`.
  */
 
@@ -9,8 +9,7 @@ import type {
 	AgentModalSnapshot,
 } from '../../shared/agentModal';
 import { getConcertoDesignerFrameSnapshot } from '../components/Concerto/concertoDesignerBridge';
-import { selectWaitingAgentModals, useAgentModalStore } from '../stores/agentModalStore';
-import { notifyCenterFlash } from '../stores/centerFlashStore';
+import { useAgentModalStore } from '../stores/agentModalStore';
 import { notifyToast } from '../stores/notificationStore';
 import { selectSessionById, useSessionStore } from '../stores/sessionStore';
 import { ipcErrorMessage } from '../utils/ipcErrorMessage';
@@ -77,21 +76,21 @@ export async function respondToAgentModal(
 	return true;
 }
 
-/**
- * Bring up the oldest waiting modal: the palette entry, the menu item, the
- * hotkey, and `maestro-cli open agent-modals`. Returns why nothing came up.
- */
-export function openWaitingAgentModal(): string | null {
-	const state = useAgentModalStore.getState();
-	if (state.activeId !== null) return 'An agent modal is already on screen';
-	const [next] = selectWaitingAgentModals(state);
-	if (!next) {
-		const message = 'No agent modals are waiting';
-		notifyCenterFlash({ message });
-		return message;
+/** Bring an ended modal back and show it here. False, with a notice, when it is no longer kept. */
+export async function reopenAgentModal(id: string): Promise<boolean> {
+	try {
+		useAgentModalStore.getState().reveal(await window.maestro.agentModals.reopen(id));
+		return true;
+	} catch (error) {
+		notifyToast({
+			color: 'red',
+			title: 'Could not reopen the modal',
+			message: ipcErrorMessage(error),
+			dismissible: true,
+			showWhenToastsOff: true,
+		});
+		return false;
 	}
-	state.show(next.id);
-	return null;
 }
 
 /** Where a modal is drawn in this window, once it has settled. Null when it is not on screen. */

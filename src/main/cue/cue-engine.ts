@@ -93,6 +93,7 @@ import {
 	type CueEscalationApprovedQueueInfo,
 	type CueEscalationGate,
 } from './policy/cue-escalation-gate';
+import type { AgentWorkItem } from './cue-idle-monitor';
 import { createCueRunManager } from './cue-run-manager';
 import type {
 	CueCliRouteSupportRequest,
@@ -2938,6 +2939,11 @@ export class CueEngine {
 		this.forEachTriggerSource('cue.handleTimeZoneChange', 'onTimeZoneChange() threw', (source) => {
 			if (typeof source.onTimeZoneChange === 'function') source.onTimeZoneChange();
 		});
+	}
+
+	/** An agent's active and queued Cue runs, for the idle monitor. */
+	getSessionWork(sessionId: string): AgentWorkItem[] {
+		return this.runManager.getSessionWork(sessionId);
 	}
 
 	/** Returns queue depth per session (for the Cue Modal) */

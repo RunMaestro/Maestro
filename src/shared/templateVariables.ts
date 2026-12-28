@@ -77,7 +77,7 @@ import type { SystemOnePromptVariables } from './local-models/system-one-prompt'
  *   {{SYSTEM_ONE_BUDGET}}     - The daily budget and roughly how much of it is left
  *
  * Cue Variables (Cue automation only):
- *   {{CUE_EVENT_TYPE}}      - Cue event type (app.startup, time.heartbeat, time.scheduled, file.changed, agent.completed, autorun.completed, github.*, task.pending, cli.trigger, presence.*, power.*, webhook.received)
+ *   {{CUE_EVENT_TYPE}}      - Cue event type (app.startup, time.heartbeat, time.scheduled, file.changed, agent.completed, autorun.completed, github.*, task.pending, cli.trigger, presence.*, power.*, system.wake, agent.idle, webhook.received)
  *   {{CUE_EVENT_TIMESTAMP}} - Cue event timestamp
  *   {{CUE_TRIGGER_NAME}}   - Cue trigger/subscription name
  *   {{CUE_RUN_ID}}         - Cue run UUID
@@ -130,6 +130,11 @@ import type { SystemOnePromptVariables } from './local-models/system-one-prompt'
  *
  *   {{CUE_POWER_SOURCE}}     - The power source this computer switched to: battery or ac (power.* events)
  *   {{CUE_POWER_CHANGED_AT}} - ISO timestamp of the switch; for one made during sleep, when the computer woke (power.* events)
+ *
+ *   {{CUE_SLEPT_AT}}        - ISO timestamp of when the computer went to sleep (system.wake events)
+ *   {{CUE_SLEEP_MINUTES}}   - How long the computer slept, in whole minutes (system.wake events)
+ *   {{CUE_IDLE_SINCE}}      - ISO timestamp of when the agent's last work ended (agent.idle events)
+ *   {{CUE_IDLE_MINUTES}}    - How long the agent has been idle, in whole minutes (agent.idle events)
  *
  *   {{CUE_WEBHOOK_BODY}}        - Webhook payload, pretty-printed JSON (webhook.received events)
  *   {{CUE_WEBHOOK_EVENT}}       - Vendor event name, e.g. "pull_request" (webhook.received events)
@@ -374,6 +379,12 @@ export interface TemplateContext {
 		// Power fields (power.battery, power.ac)
 		powerSource?: string;
 		powerChangedAt?: string;
+		// Wake fields (system.wake)
+		sleptAt?: string;
+		sleepMinutes?: string;
+		// Idle fields (agent.idle)
+		idleSince?: string;
+		idleMinutes?: string;
 		// CLI trigger fields (cli.trigger)
 		cliPrompt?: string;
 		sourceAgentId?: string;
@@ -583,6 +594,26 @@ export const TEMPLATE_VARIABLES = [
 	{
 		variable: '{{CUE_POWER_CHANGED_AT}}',
 		description: 'When the power source changed (power.*)',
+		cueOnly: true,
+	},
+	{
+		variable: '{{CUE_SLEPT_AT}}',
+		description: 'When the computer went to sleep (system.wake)',
+		cueOnly: true,
+	},
+	{
+		variable: '{{CUE_SLEEP_MINUTES}}',
+		description: 'How long the computer slept, in minutes (system.wake)',
+		cueOnly: true,
+	},
+	{
+		variable: '{{CUE_IDLE_SINCE}}',
+		description: "When the agent's last work ended (agent.idle)",
+		cueOnly: true,
+	},
+	{
+		variable: '{{CUE_IDLE_MINUTES}}',
+		description: 'How long the agent has been idle, in minutes (agent.idle)',
 		cueOnly: true,
 	},
 	{ variable: '{{CUE_RUN_ID}}', description: 'Cue run UUID', cueOnly: true },
@@ -1069,6 +1100,12 @@ export function substituteTemplateVariables(
 		// Cue power variables
 		CUE_POWER_SOURCE: context.cue?.powerSource || '',
 		CUE_POWER_CHANGED_AT: context.cue?.powerChangedAt || '',
+
+		// Cue wake and idle variables
+		CUE_SLEPT_AT: context.cue?.sleptAt || '',
+		CUE_SLEEP_MINUTES: context.cue?.sleepMinutes || '',
+		CUE_IDLE_SINCE: context.cue?.idleSince || '',
+		CUE_IDLE_MINUTES: context.cue?.idleMinutes || '',
 
 		// Cue webhook.received variables
 		CUE_WEBHOOK_PATH: context.cue?.webhookPath || '',

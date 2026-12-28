@@ -15,6 +15,7 @@ import { expandTilde } from '../../shared/pathUtils';
 import { logger } from '../utils/logger';
 import {
 	OPENCODE_AUTO_APPROVE_CONFIG_CONTENT,
+	OPENCODE_READ_ONLY_CONFIG_CONTENT,
 	collectOpencodeDenyRules,
 	composeOpencodeAutoApproveConfig,
 	type OpencodeDenyRule,
@@ -386,7 +387,7 @@ export async function readOpenCodeDenyRules(
  * Keep the user's own OpenCode deny rules in force on a LOCAL spawn (#2265).
  *
  * When `envVars.OPENCODE_CONFIG_CONTENT` is still Maestro's blanket
- * auto-approve, it would override every deny rule in the user's opencode.json,
+ * auto-approve (or its read-only form), it would override every deny rule in the user's opencode.json,
  * because OpenCode loads the inline config last and the last matching rule
  * wins. This returns a copy whose inline config ends with those deny rules.
  * Any other value (the user set their own inline config) is returned as is.
@@ -402,7 +403,10 @@ export async function withOpenCodeUserDenyRules<T extends Record<string, string 
 	cwd?: string,
 	shellEnv?: Record<string, string | undefined>
 ): Promise<T> {
-	if (envVars.OPENCODE_CONFIG_CONTENT !== OPENCODE_AUTO_APPROVE_CONFIG_CONTENT) return envVars;
+	const readOnly = envVars.OPENCODE_CONFIG_CONTENT === OPENCODE_READ_ONLY_CONFIG_CONTENT;
+	if (!readOnly && envVars.OPENCODE_CONFIG_CONTENT !== OPENCODE_AUTO_APPROVE_CONFIG_CONTENT) {
+		return envVars;
+	}
 	const denyRules = await readOpenCodeDenyRules(cwd, {
 		...process.env,
 		...shellEnv,
@@ -415,6 +419,6 @@ export async function withOpenCodeUserDenyRules<T extends Record<string, string 
 	);
 	return {
 		...envVars,
-		OPENCODE_CONFIG_CONTENT: composeOpencodeAutoApproveConfig(denyRules),
+		OPENCODE_CONFIG_CONTENT: composeOpencodeAutoApproveConfig(denyRules, readOnly),
 	} as T;
 }

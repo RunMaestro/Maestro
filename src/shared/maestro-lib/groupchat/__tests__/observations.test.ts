@@ -16,6 +16,7 @@ import * as path from 'path';
 import { createGroupChatEngine } from '../router';
 import { createGroupChatStore, type GroupChatStore } from '../storage';
 import { createGroupChatTurnMetrics } from '../turn-metrics';
+import { MODERATOR_LIVE_OUTPUT_NAME } from '../../../group-chat-types';
 import { createSleepTracker } from '../../../sleepTracking';
 import type { UsageStats } from '../../../types';
 import type { GroupChat, GroupChatEventSink, GroupChatParticipant } from '../types';
@@ -584,8 +585,29 @@ describe('group chat engine: observations of a running turn', () => {
 			);
 		});
 
-		it("does not show a moderator's output, nor a process that is not a group chat's", () => {
-			engine.liveOutput(moderatorProcess, 'chunk');
+		it.each([
+			['routing', () => `group-chat-${chat.id}-moderator-1702934567890`],
+			['synthesis', () => `group-chat-${chat.id}-moderator-synthesis-1702934567890`],
+		])("streams the moderator's %s chunks under its reserved name", (_turn, processId) => {
+			engine.liveOutput(processId(), 'chunk');
+
+			expect(events.participantLiveOutput).toHaveBeenCalledTimes(1);
+			expect(events.participantLiveOutput).toHaveBeenCalledWith(
+				chat.id,
+				MODERATOR_LIVE_OUTPUT_NAME,
+				'chunk'
+			);
+		});
+
+		it('keeps a participant named "Moderator" apart from the moderator', () => {
+			engine.liveOutput(`group-chat-${chat.id}-participant-Moderator-1702934567890`, 'chunk');
+
+			expect(events.participantLiveOutput).toHaveBeenCalledTimes(1);
+			expect(events.participantLiveOutput).toHaveBeenCalledWith(chat.id, 'Moderator', 'chunk');
+			expect(MODERATOR_LIVE_OUTPUT_NAME).not.toBe('Moderator');
+		});
+
+		it("ignores a process that is not a group chat's", () => {
 			engine.liveOutput('regular-session-123', 'chunk');
 
 			expect(events.participantLiveOutput).not.toHaveBeenCalled();

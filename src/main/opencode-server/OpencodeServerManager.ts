@@ -23,7 +23,11 @@ import { logger } from '../utils/logger';
 import { captureException } from '../utils/sentry';
 import { buildChildProcessEnv } from '../process-manager/utils/envBuilder';
 import { withOpenCodeUserDenyRules } from '../agents/opencode-config';
-import { OPENCODE_AUTO_APPROVE_CONFIG_CONTENT } from '../../shared/opencodePermissions';
+import {
+	OPENCODE_AUTO_APPROVE_CONFIG_CONTENT,
+	OPENCODE_READ_ONLY_CONFIG_CONTENT,
+	isOpencodeReadOnlyConfig,
+} from '../../shared/opencodePermissions';
 import { withoutCallerIdentityEnv } from '../../shared/agentDelegation';
 import { QUERY_USER_ENV_VAR } from '../../shared/webLogin';
 
@@ -138,14 +142,19 @@ class OpencodeServerManager {
 		// The user's own deny rules are appended after the auto-approve (#2265).
 		// The server is shared across working directories, so only the global
 		// config files are read: one project's opencode.json must not apply its
-		// rules to every project.
+		// rules to every project. The turn's config is part of the server key, so
+		// read-only turns get a server of their own.
 		env.OPENCODE_CONFIG_CONTENT =
 			opts.permissionMode === 'standard'
 				? STANDARD_PERMISSION_CONFIG_CONTENT
 				: (
 						await withOpenCodeUserDenyRules({
 							...env,
-							OPENCODE_CONFIG_CONTENT: OPENCODE_AUTO_APPROVE_CONFIG_CONTENT,
+							OPENCODE_CONFIG_CONTENT: isOpencodeReadOnlyConfig(
+								opts.customEnvVars?.OPENCODE_CONFIG_CONTENT
+							)
+								? OPENCODE_READ_ONLY_CONFIG_CONTENT
+								: OPENCODE_AUTO_APPROVE_CONFIG_CONTENT,
 						})
 					).OPENCODE_CONFIG_CONTENT;
 
