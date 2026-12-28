@@ -20,9 +20,11 @@ export interface MentionableSession {
 	toolType: string;
 	cwd?: string;
 	fullPath?: string;
+	customPath?: string;
 	customArgs?: string;
 	customEnvVars?: Record<string, string>;
 	customModel?: string;
+	cyberAccessProgram?: string;
 	enableMaestroP?: boolean;
 	maestroPMode?: 'interactive' | 'dynamic';
 	maestroPPath?: string;
@@ -55,9 +57,13 @@ export function toGroupChatSessionInfo(
 		name: session.name,
 		toolType: session.toolType,
 		cwd: session.cwd || session.fullPath || context.homeDir || os.homedir(),
+		// The agent's own binary, so a participant runs what its tab runs.
+		customPath: session.customPath,
 		customArgs: session.customArgs,
 		customEnvVars: session.customEnvVars,
 		customModel: session.customModel,
+		// Codex Daybreak, so a participant turn requests what its tab requests.
+		cyberAccessProgram: session.cyberAccessProgram,
 		// Claude token-source selection, so group chat participants honor
 		// the same maestro-p TUI / API / dynamic choice as their agent.
 		enableMaestroP: session.enableMaestroP,

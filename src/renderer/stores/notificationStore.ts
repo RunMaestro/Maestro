@@ -15,9 +15,12 @@
  */
 
 import { create } from 'zustand';
+import { isBridgeRecoverableReadError } from '../../shared/bridgeError';
 import { logger } from '../utils/logger';
 import { isWebDesktop } from '../utils/runtimeContext';
 import type { ToastClickAction } from '../../shared/toastClickAction';
+import { areToastsEnabled } from '../../shared/toastDuration';
+import { notifyCenterFlash } from './centerFlashStore';
 import { safeLocalStorage, safeStorageGet } from '../utils/safeLocalStorage';
 import { generateId } from '../utils/ids';
 import { useSessionStore } from './sessionStore';
@@ -117,6 +120,12 @@ export interface NotificationConfig {
 	osNotificationsEnabled: boolean;
 	idleNotificationEnabled: boolean;
 	idleNotificationCommand: string;
+	/**
+	 * Whether toasts are recorded into the history. Mirrors the
+	 * `notificationCenterEnabled` setting: with the inbox off there is nowhere
+	 * to read a record, so none is written.
+	 */
+	historyEnabled: boolean;
 }
 
 // ============================================================================
@@ -160,6 +169,8 @@ export interface NotificationStoreActions {
 	setOsNotifications: (enabled: boolean) => void;
 	/** Configure idle notification (fires when all agents/batches stop). */
 	setIdleNotification: (enabled: boolean, command: string) => void;
+	/** Turn history recording on or off. Off also closes the inbox. */
+	setHistoryEnabled: (enabled: boolean) => void;
 }
 
 export type NotificationStore = NotificationStoreState & NotificationStoreActions;
@@ -199,6 +210,8 @@ export const useNotificationStore = create<NotificationStore>()((set) => ({
 		osNotificationsEnabled: true,
 		idleNotificationEnabled: false,
 		idleNotificationCommand: '',
+		// Off until settings load says otherwise, matching `notificationCenterEnabled`.
+		historyEnabled: false,
 	},
 
 	// --- Toast CRUD ---
@@ -299,6 +312,12 @@ export const useNotificationStore = create<NotificationStore>()((set) => ({
 		set((s) => ({
 			config: { ...s.config, idleNotificationEnabled: enabled, idleNotificationCommand: command },
 		})),
+
+	setHistoryEnabled: (enabled) =>
+		set((s) => ({
+			config: { ...s.config, historyEnabled: enabled },
+			...(!enabled ? { notificationCenterOpen: false, notificationCenterExpandedId: null } : {}),
+		})),
 }));
 
 /** Pending deltas overlay host snapshots so an acknowledgement cannot erase newer UI work. */
@@ -326,6 +345,7 @@ function applyHistorySnapshot(snapshot: NotificationHistorySnapshot): void {
 
 /** Serialize this renderer's mutations; main serializes mutations across all clients. */
 function persistNotificationHistoryChange(change: NotificationHistoryChange): void {
+	if (isWebDesktop()) return; // Remote inboxes are client-local; host history APIs stay private.
 	const api = window.maestro?.notification?.changeHistory;
 	if (!api) return; // Legacy/test hosts retain the guarded localStorage fallback.
 	pendingHistoryChanges.push(change);
@@ -362,6 +382,7 @@ export async function flushNotificationHistoryWrites(): Promise<void> {
 
 /** Subscribe before migrating so notifications from another window cannot be missed. */
 export function startNotificationHistorySync(): () => void {
+	if (isWebDesktop()) return () => {};
 	const api = window.maestro?.notification;
 	if (!api?.changeHistory || !api.onHistoryChanged) return () => {};
 	const unsubscribe = api.onHistoryChanged(applyHistorySnapshot);
@@ -371,7 +392,10 @@ export function startNotificationHistorySync(): () => void {
 }
 
 useNotificationStore.subscribe((state, prev) => {
-	if (state.history !== prev.history && !window.maestro?.notification?.changeHistory) {
+	if (
+		state.history !== prev.history &&
+		(isWebDesktop() || !window.maestro?.notification?.changeHistory)
+	) {
 		const historyPersistenceFailed = !saveNotificationHistory(state.history);
 		if (historyPersistenceFailed !== state.historyPersistenceFailed) {
 			useNotificationStore.setState({ historyPersistenceFailed });
@@ -395,7 +419,25 @@ export type NotifyToastInput = Omit<Toast, 'id' | 'timestamp' | 'color' | 'type'
 	color?: ToastColor;
 	/** @deprecated Use `color`. */
 	type?: ToastType;
+	/**
+	 * Set on feedback for something the user just clicked. With in-app toasts
+	 * turned off the toast never shows, and a click that ends in nothing visible
+	 * reads as a broken button. So when toasts are off this also fires a Center
+	 * Flash with the same title and message. Renderer-only: never stored.
+	 */
+	flashWhenToastsOff?: boolean;
+	/**
+	 * Show the real popup even when in-app toasts are turned off. Only for the
+	 * RESULT of something the user explicitly started and is waiting on (a
+	 * performance capture they ran), which is not ambient noise and usually
+	 * carries buttons a Center Flash cannot. Pair with `dismissible`, so it stays
+	 * until the user deals with it. Renderer-only: never stored.
+	 */
+	showWhenToastsOff?: boolean;
 };
+
+/** How long a {@link NotifyToastInput.flashWhenToastsOff} flash stays: long enough to read a sentence. */
+export const TOAST_FALLBACK_FLASH_MS = 4000;
 
 /**
  * Fire a toast notification. Handles:
@@ -403,8 +445,8 @@ export type NotifyToastInput = Omit<Toast, 'id' | 'timestamp' | 'color' | 'type'
  * 2. Color resolution (color > legacy type > 'theme')
  * 3. Duration calculation (seconds → ms; sticky when dismissible)
  * 4. Adding to visible queue (unless toasts disabled) and to the notification
- *    history (always, unless `skipHistory` - with toasts disabled the history is
- *    the only place the notification shows up)
+ *    history (whenever the Notification Center is on, unless `skipHistory` -
+ *    with toasts disabled the history is the only place the notification shows up)
  * 5. Logging via window.maestro.logger.toast
  * 6. Audio feedback via window.maestro.notification.speak
  * 7. OS notifications via window.maestro.notification.show
@@ -413,16 +455,20 @@ export type NotifyToastInput = Omit<Toast, 'id' | 'timestamp' | 'color' | 'type'
  * `historyOnly` records without delivering a popup, audio command, OS notification,
  * or auto-dismiss timer. Callers preserve any existing audio policy separately.
  *
+ * `flashWhenToastsOff` shows a Center Flash instead of the popup when toasts are off.
+ * `showWhenToastsOff` shows the popup itself when toasts are off (explicit results only).
+ *
  * Callable from React components and non-React code alike.
  *
  * @returns The generated toast ID
  */
-export function notifyToast(toast: NotifyToastInput): string {
+export function notifyToast(input: NotifyToastInput): string {
+	const { flashWhenToastsOff, showWhenToastsOff, ...toast } = input;
 	const store = useNotificationStore.getState();
 	const { config } = store;
 
 	const id = `toast-${generateId()}`;
-	const toastsDisabled = config.defaultDuration === -1;
+	const toastsDisabled = !areToastsEnabled(config.defaultDuration);
 
 	const color = resolveToastColor(toast);
 	// Legacy `type` field - derive from color for callers that still read it.
@@ -436,6 +482,15 @@ export function notifyToast(toast: NotifyToastInput): string {
 					? 'error'
 					: 'info');
 
+	// Defense-in-depth: never leak raw internal bridge disconnect strings into
+	// user-facing error or warning toasts when a phone briefly drops its socket.
+	const normalizedMessage =
+		(legacyType === 'error' || legacyType === 'warning') &&
+		typeof toast.message === 'string' &&
+		isBridgeRecoverableReadError(toast.message)
+			? 'Connection to the Maestro host was interrupted. Waiting to reconnect...'
+			: toast.message;
+
 	// Dismissible toasts have no auto-dismiss - duration is forced to 0.
 	// Otherwise: explicit duration wins, then config default, then 0.
 	const durationMs = toast.dismissible
@@ -448,6 +503,7 @@ export function notifyToast(toast: NotifyToastInput): string {
 
 	const newToast: Toast = {
 		...toast,
+		message: normalizedMessage,
 		id,
 		color,
 		type: legacyType,
@@ -456,11 +512,19 @@ export function notifyToast(toast: NotifyToastInput): string {
 	};
 
 	// Only add to visible toast queue if not disabled
-	if (!toastsDisabled && !toast.historyOnly) {
+	if ((!toastsDisabled || showWhenToastsOff) && !toast.historyOnly) {
 		store.addToast(newToast);
+	} else if (toastsDisabled && flashWhenToastsOff && !toast.historyOnly) {
+		notifyCenterFlash({
+			message: toast.title,
+			detail: toast.message,
+			wrapDetail: true,
+			color,
+			duration: TOAST_FALLBACK_FLASH_MS,
+		});
 	}
 
-	if (!toast.skipHistory) {
+	if (!toast.skipHistory && config.historyEnabled) {
 		store.recordNotification(newToast);
 	}
 
@@ -584,13 +648,14 @@ export function triggerCustomNotification(
 	message: string | undefined,
 	vars?: { agent?: string; tab?: string; group?: string; task?: string }
 ): boolean {
+	if (isWebDesktop()) return false;
 	const { config } = useNotificationStore.getState();
 	const hasContent = !!message && message.trim().length > 0;
 	const shouldFire = config.audioFeedbackEnabled && !!config.audioFeedbackCommand && hasContent;
 	// The command runs on the HOST, and the desktop renderer that owns the
 	// side effects fires it. A browser client firing it too would double the
 	// cue, and the bridge refuses `notification:speak` anyway.
-	if (!shouldFire || isWebDesktop()) return false;
+	if (!shouldFire) return false;
 
 	if (typeof window !== 'undefined' && window.maestro?.notification?.speak) {
 		// Stay 2-arg when no context is provided so callers (and their tests) that

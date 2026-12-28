@@ -5,7 +5,7 @@
  * Mounted in EncoreTab in place of the old plugins-only section.
  */
 
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Search, FolderPlus, Puzzle, ChevronLeft } from 'lucide-react';
 import type { EncoreFeatureFlags, Theme } from '../../../types';
 import type { ReactNode } from 'react';
@@ -18,12 +18,16 @@ import { useExtensions } from './useExtensions';
 import { ExtensionsGrid, ACTIVE_EXTENSION_TILE_SELECTOR } from './ExtensionsGrid';
 import { ExtensionDetails } from './ExtensionDetails';
 import { SegmentedControl } from '../../ui/SegmentedControl';
+import { ToggleSwitchTrack } from '../../ui/ToggleSwitch';
 import { FirstPartyEnableModal } from './FirstPartyEnableModal';
+import type { EncoreTileRequest } from '../tabs/EncoreTab/types';
 import {
-	CATEGORY_FILTERS,
 	EXTENSION_SORT_STORAGE_KEY,
 	EXTENSION_SORT_VALUES,
 	SORT_OPTIONS,
+	builtinExtensionKey,
+	availableCategoryFilters,
+	countByCategoryFilter,
 	filterExtensions,
 	filterLabel,
 	sortExtensions,
@@ -37,9 +41,11 @@ interface ExtensionsViewProps {
 	/** Config bodies for first-party tiles' Settings sub-tab, keyed by Encore
 	 * flag. Supplied by the Plugins tab; absent when mounted standalone. */
 	settingsBodies?: Partial<Record<keyof EncoreFeatureFlags, ReactNode>>;
+	/** Open this built-in tile's details pane (a deep link into its settings). */
+	tileRequest?: EncoreTileRequest | null;
 }
 
-export function ExtensionsView({ theme, settingsBodies }: ExtensionsViewProps) {
+export function ExtensionsView({ theme, settingsBodies, tileRequest }: ExtensionsViewProps) {
 	const {
 		extensions,
 		contributions,
@@ -62,6 +68,10 @@ export function ExtensionsView({ theme, settingsBodies }: ExtensionsViewProps) {
 	const [category, setCategory] = useState<CategoryFilter>('all');
 	const [onlyInstalled, setOnlyInstalled] = useState(false);
 	const [selectedKey, setSelectedKey] = useState<string | null>(null);
+	// A cleared request (the user picked a tab) returns to the grid too.
+	useEffect(() => {
+		setSelectedKey(tileRequest ? builtinExtensionKey(tileRequest.flag) : null);
+	}, [tileRequest]);
 	// Remembered rather than reset per visit: which order the grid reads in is a
 	// standing preference, and Settings unmounts this view on every tab switch.
 	const { value: sort, setValue: setSort } = usePersistedChoice<ExtensionSort>(
@@ -70,9 +80,23 @@ export function ExtensionsView({ theme, settingsBodies }: ExtensionsViewProps) {
 		'name'
 	);
 
+	// Empty categories get no pill. If the selected one empties (its last plugin
+	// was uninstalled), fall back to All rather than strand the user on a pill
+	// that is no longer drawn.
+	const filters = useMemo(() => availableCategoryFilters(extensions), [extensions]);
+	const activeCategory: CategoryFilter = filters.includes(category) ? category : 'all';
+	const filterCounts = useMemo(
+		() => countByCategoryFilter(extensions, { onlyInstalled, query }),
+		[extensions, onlyInstalled, query]
+	);
+
 	const visible = useMemo(
-		() => sortExtensions(filterExtensions(extensions, { category, onlyInstalled, query }), sort),
-		[extensions, category, onlyInstalled, query, sort]
+		() =>
+			sortExtensions(
+				filterExtensions(extensions, { category: activeCategory, onlyInstalled, query }),
+				sort
+			),
+		[extensions, activeCategory, onlyInstalled, query, sort]
 	);
 
 	// The selected tile, resolved against the live list so it stays fresh after
@@ -137,8 +161,23 @@ export function ExtensionsView({ theme, settingsBodies }: ExtensionsViewProps) {
 		focusTrap: 'none',
 	});
 
+	const rootRef = useRef<HTMLDivElement>(null);
+
+	// Keyed on WHICH tile is open, never on the tile object: `selected` is
+	// re-resolved from the live list, so every list refresh (a plugin poll, a
+	// setting written from inside a details pane) hands it a new identity, and
+	// keying on that threw the user back to the top mid-scroll.
+	const selectedTileKey = selected?.key;
+	useEffect(() => {
+		if (!selectedTileKey) return;
+		const scrollParent = rootRef.current?.closest('.overflow-y-auto, [data-settings-scroll]');
+		if (scrollParent instanceof HTMLElement) {
+			scrollParent.scrollTop = 0;
+		}
+	}, [selectedTileKey]);
+
 	return (
-		<div data-testid="extensions-view" data-setting-id="encore-plugins">
+		<div ref={rootRef} data-testid="extensions-view" data-setting-id="encore-plugins">
 			{/* Settings-search anchor: Pianola is managed as a marketplace tile in
 			    this view; the registry/DOM parity contract needs the literal
 			    attribute present where the search should scroll to. */}
@@ -146,6 +185,8 @@ export function ExtensionsView({ theme, settingsBodies }: ExtensionsViewProps) {
 			<span data-setting-id="encore-concerto" aria-hidden="true" />
 			<span data-setting-id="encore-groups-plus" aria-hidden="true" />
 			<span data-setting-id="encore-web-login" aria-hidden="true" />
+			<span data-setting-id="encore-studio" aria-hidden="true" />
+			<span data-setting-id="encore-omp-workbench" aria-hidden="true" />
 			<div className="flex items-center justify-between gap-3 mb-1">
 				<h3 className="text-sm font-bold" style={{ color: theme.colors.textMain }}>
 					Plugins
@@ -165,15 +206,26 @@ export function ExtensionsView({ theme, settingsBodies }: ExtensionsViewProps) {
 						<ChevronLeft className="w-3.5 h-3.5" /> All plugins
 					</button>
 				) : !pluginsSubsystemEnabled ? null : (
-					<button
-						type="button"
-						data-testid="extensions-install"
-						onClick={() => void installPlugin()}
-						className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs transition-colors hover:bg-white/5"
-						style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
-					>
-						<FolderPlus className="w-3.5 h-3.5" /> Install plugin…
-					</button>
+					<div className="flex items-center gap-2">
+						<button
+							type="button"
+							data-testid="extensions-install"
+							onClick={() => void installPlugin()}
+							className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs transition-colors hover:bg-white/5"
+							style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
+						>
+							<FolderPlus className="w-3.5 h-3.5" /> Install archive…
+						</button>
+						<button
+							type="button"
+							data-testid="extensions-install-folder"
+							onClick={() => void installPlugin(true)}
+							className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs transition-colors hover:bg-white/5"
+							style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
+						>
+							Install from folder…
+						</button>
+					</div>
 				)}
 			</div>
 			<p className="text-xs mb-4" style={{ color: theme.colors.textDim }}>
@@ -195,7 +247,7 @@ export function ExtensionsView({ theme, settingsBodies }: ExtensionsViewProps) {
 						data-testid="extensions-enable-subsystem"
 						onClick={enablePluginsSubsystem}
 						className="px-2.5 py-1.5 rounded-lg text-xs font-medium flex-shrink-0"
-						style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}
+						style={{ backgroundColor: theme.colors.accent, color: theme.colors.accentForeground }}
 					>
 						Enable plugins
 					</button>
@@ -215,13 +267,14 @@ export function ExtensionsView({ theme, settingsBodies }: ExtensionsViewProps) {
 					onRevoke={revokePlugin}
 					getGrants={getGrants}
 					settingsBody={selected.flag ? settingsBodies?.[selected.flag] : undefined}
+					settingsRequest={tileRequest?.flag === selected.flag ? tileRequest : null}
 				/>
 			) : (
 				<>
 					{/* Filter bar */}
 					<div className="flex items-center gap-1.5 flex-wrap mb-3">
-						{CATEGORY_FILTERS.map((cat) => {
-							const active = category === cat;
+						{filters.map((cat) => {
+							const active = activeCategory === cat;
 							return (
 								<button
 									key={cat}
@@ -233,10 +286,16 @@ export function ExtensionsView({ theme, settingsBodies }: ExtensionsViewProps) {
 									className="px-2.5 py-1 rounded-full text-xs font-medium transition-colors"
 									style={{
 										backgroundColor: active ? theme.colors.accent : theme.colors.bgActivity,
-										color: active ? theme.colors.bgMain : theme.colors.textDim,
+										color: active ? theme.colors.accentForeground : theme.colors.textDim,
 									}}
 								>
 									{filterLabel(cat)}
+									<span
+										data-testid="extensions-filter-count"
+										className="ml-1.5 tabular-nums opacity-70"
+									>
+										{filterCounts[cat]}
+									</span>
 								</button>
 							);
 						})}
@@ -293,17 +352,12 @@ export function ExtensionsView({ theme, settingsBodies }: ExtensionsViewProps) {
 								backgroundColor: onlyInstalled ? `${theme.colors.accent}10` : 'transparent',
 							}}
 						>
-							<span
-								className="relative w-8 h-4 rounded-full transition-colors flex-shrink-0"
-								style={{
-									backgroundColor: onlyInstalled ? theme.colors.accent : theme.colors.border,
-								}}
-							>
-								<span
-									className="absolute left-0 top-0.5 w-3 h-3 rounded-full bg-white transition-transform"
-									style={{ transform: onlyInstalled ? 'translateX(18px)' : 'translateX(2px)' }}
-								/>
-							</span>
+							<ToggleSwitchTrack
+								checked={onlyInstalled}
+								theme={theme}
+								size="sm"
+								inactiveColor={theme.colors.border}
+							/>
 							Only installed
 						</button>
 					</div>

@@ -1,6 +1,8 @@
 import { generateUUID } from '../../uuid';
 import { canonicalJson } from '../../canonicalJson';
+import { formatCount } from '../../formatters';
 import { translationHash } from './identity';
+import { encodeGrokCwdDirname } from './native-records';
 import type {
 	TranslationAdapter,
 	TranslationIdentity,
@@ -10,7 +12,134 @@ import type {
 	TranslationLimitation,
 	TranslationDirection,
 	TranslationArtifact,
+	PortableRecord,
 } from './types';
+
+/** How many transcript limitations of one kind a plan lists one by one before it folds them. */
+const MAX_LISTED_PER_LIMITATION = 5;
+
+/**
+ * The limitations a plan carries: each distinct one once, and a transcript limitation (one with a
+ * `tabId`) that repeats past the cap as one entry with its count and first example. Extractors
+ * report per native record, so a long transcript yields thousands, and a plan's list is drawn on
+ * cards, printed by the CLI and stored with the agent. Resource limitations name what the user is
+ * consenting to, so they are never folded. Consent compares whole entries: the digest makes a
+ * folded one change whenever any member does.
+ */
+function boundedLimitations(
+	limitations: readonly TranslationLimitation[]
+): TranslationLimitation[] {
+	const kinds = new Map<string, Map<string, TranslationLimitation>>();
+	for (const limitation of limitations) {
+		const identity = canonicalJson(limitation);
+		const { severity, code, tabId } = limitation;
+		const key = tabId === undefined ? identity : canonicalJson([severity, code, tabId]);
+		const kind = kinds.get(key) ?? new Map<string, TranslationLimitation>();
+		kinds.set(key, kind.set(identity, limitation));
+	}
+	return [...kinds.values()].flatMap((kind) => {
+		const [first] = kind.values();
+		if (kind.size <= MAX_LISTED_PER_LIMITATION) return [...kind.values()];
+		return [
+			{
+				code: first.code,
+				severity: first.severity,
+				tabId: first.tabId,
+				message: `${formatCount(kind.size)} like this, the first: ${first.message}`,
+				digest: translationHash(canonicalJson([...kind.keys()].sort())),
+			},
+		];
+	});
+}
+
+/** Records a native stage writes: user and assistant rows, never sidechains. */
+function isProjectedRecord(record: PortableRecord): boolean {
+	return (
+		(record.role === 'user' || record.role === 'assistant') &&
+		!(record.native as { isSidechain?: boolean } | undefined)?.isSidechain
+	);
+}
+
+/**
+ * What a Grok destination cannot carry. Grok's
+ * `ContentPart` has only text and image, its tool result has no error flag, its
+ * rows have no timestamps, and the stage writes only the transcript and summary.
+ */
+function grokDestinationLimitations(
+	destination: TranslationIdentity,
+	conversations: PortableConversation[]
+): TranslationLimitation[] {
+	const limitations: TranslationLimitation[] = [];
+	for (const conversation of conversations) {
+		const tabId = conversation.tabId;
+		const records = conversation.records.filter(isProjectedRecord);
+		const blocks = records.flatMap((record) => record.blocks.map((block) => ({ record, block })));
+		for (const { record, block } of blocks)
+			if (
+				block.kind === 'attachment' &&
+				record.role === 'user' &&
+				!/^image\/[A-Za-z0-9.+-]+$/.test(block.mediaType)
+			)
+				limitations.push({
+					code: 'unsupported-attachment-type',
+					severity: 'block',
+					tabId,
+					artifactId: block.artifactId,
+					message: `Grok messages carry only text and images; the ${block.mediaType} attachment cannot be written.`,
+				});
+		if (blocks.some(({ block }) => block.kind === 'tool-call' && block.custom))
+			limitations.push({
+				code: 'custom-tool-flattened',
+				severity: 'warning',
+				tabId,
+				message:
+					'Custom tool calls are written as ordinary Grok tool calls with their raw input as arguments.',
+			});
+		if (blocks.some(({ block }) => block.kind === 'tool-result' && block.isError))
+			limitations.push({
+				code: 'tool-error-flag-lost',
+				severity: 'warning',
+				tabId,
+				message:
+					'Grok tool results have no error flag. Failed tool results keep their text, but are not marked as errors.',
+			});
+		if (records.some((record) => record.timestamp))
+			limitations.push({
+				code: 'source-timestamps-dropped',
+				severity: 'warning',
+				tabId,
+				message:
+					'Grok history rows have no timestamps; the original message times are not carried.',
+			});
+	}
+	if (encodeGrokCwdDirname(destination.projectRoot) === null)
+		limitations.push({
+			code: 'grok-long-cwd-unsupported',
+			severity: 'block',
+			message:
+				'Grok stores this project under a hashed folder name that Maestro does not reproduce.',
+		});
+	limitations.push(
+		{
+			code: 'grok-native-replay-absent',
+			severity: 'warning',
+			message:
+				"Grok's own screen replay of the carried turns may be empty: only the model history and summary are written, not its UI update stream.",
+		},
+		{
+			code: 'grok-search-index-unaffected',
+			severity: 'warning',
+			message: "Grok's session search may not find the carried session until Grok reindexes it.",
+		},
+		{
+			code: 'grok-remote-session-sync-unverified',
+			severity: 'warning',
+			message:
+				'A Grok account configured for remote session storage may upload the carried session after resume; this is unverified.',
+		}
+	);
+	return limitations;
+}
 
 export class TranslationRegistry {
 	private readonly adapters = new Map<string, TranslationAdapter>();
@@ -82,7 +211,7 @@ export function planTranslation(options: {
 		? []
 		: [...(options.limitations ?? []), ...conversations.flatMap((c) => c.limitations)];
 	if (!noop) {
-		if (destination.provider === 'codex')
+		if (destination.provider === 'codex' || destination.provider === 'grok')
 			for (const conversation of conversations) {
 				if (
 					conversation.records.some(
@@ -96,9 +225,23 @@ export function planTranslation(options: {
 						severity: 'warning',
 						tabId: conversation.tabId,
 						message:
-							'Assistant image output is preserved in the archive but is not projected into Codex assistant Responses messages.',
+							destination.provider === 'codex'
+								? 'Assistant image output is preserved in the archive but is not projected into Codex assistant Responses messages.'
+								: 'Assistant image output is preserved in the archive but is not projected: Grok assistant messages have no image field.',
 					});
 			}
+		if (destination.provider === 'grok')
+			limitations.push(...grokDestinationLimitations(destination, conversations));
+		if (destination.provider === 'claude-code')
+			for (const conversation of conversations)
+				if (conversation.records.some((record) => isProjectedRecord(record) && !record.timestamp))
+					limitations.push({
+						code: 'synthetic-timestamps',
+						severity: 'warning',
+						tabId: conversation.tabId,
+						message:
+							'Some source messages have no recorded time; the destination shows the migration time for them, not when they were written.',
+					});
 		for (const identity of [source, destination]) {
 			const adapter = registry.get(identity.provider);
 			if (!adapter)
@@ -138,7 +281,7 @@ export function planTranslation(options: {
 				message: `${source.provider} -> ${destination.provider} native resume and repeated round-trip continuity have not been verified.`,
 			});
 	}
-	const unique = [...new Map(limitations.map((l) => [canonicalJson(l), l])).values()];
+	const unique = boundedLimitations(limitations);
 	const artifacts = [...conversations.flatMap((c) => c.artifacts), ...(options.resources ?? [])];
 	return {
 		schemaVersion: 1,

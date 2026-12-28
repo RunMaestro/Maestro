@@ -112,6 +112,17 @@ describe('classifyMessages - heuristics', () => {
 		expect(c.confidence).toBe('low');
 	});
 
+	it.each([
+		'I changed nothing.\n\nShould quoted commas be supported?',
+		'It is ready.\n\nDo tabs or spaces fit your editor?',
+		'**Is the `README.md` heading fine as it is?**',
+	])('is sure about a closing sentence built as a question: %s', (text) => {
+		const c = classifyMessages([msg('assistant', text)]);
+		expect(c).toMatchObject({ kind: 'question', confidence: 'medium' });
+		// The topic is the question, not whatever the message opened with.
+		expect(c.topic).toMatch(/\?\**$/);
+	});
+
 	it('returns none for a plain statement', () => {
 		const c = classifyMessages([msg('assistant', 'I finished updating the README.')]);
 		expect(c.kind).toBe('none');
@@ -393,5 +404,73 @@ describe('classifyMessages - full-turn risk (per-message bypass fix)', () => {
 		// must not bleed into this turn's risk.
 		expect(c.kind).toBe('question');
 		expect(c.risk).toBe('low');
+	});
+});
+
+describe('RF03 bounded optional question text', () => {
+	it.each([
+		['ASCII', 'x'.repeat(7998), 'x'.repeat(7999)],
+		['Unicode', 'é'.repeat(3999), 'é'.repeat(4000)],
+		['escaped control characters', '\n'.repeat(3999), '\n'.repeat(4000)],
+	])(
+		'preserves fitting %s text and omits oversized text without losing risk',
+		(_name, fitting, oversized) => {
+			const signal: AwaitingInputSignal = { kind: 'question', prompt: 'Should I continue?' };
+			const classify = (content: string) =>
+				classifyMessages([
+					msg('assistant', 'I will deploy to production.'),
+					msg('assistant', content, signal),
+				]);
+			expect(classify(fitting)).toMatchObject({
+				kind: 'question',
+				risk: 'high',
+				questionText: fitting,
+			});
+			const result = classify(oversized);
+			expect(result).toMatchObject({ kind: 'question', risk: 'high' });
+			expect(result.questionText).toBeUndefined();
+		}
+	);
+});
+
+describe('classifyMessages - sign-offs', () => {
+	it.each([
+		'The guide is finished. Let me know if you want anything else.',
+		'All green. Let me know if you have any questions!',
+		"Shipped the fix. Please let me know if there's anything else.",
+		'Shipped the fix. Let me know if you have any further questions.',
+	])('does not read a finished turn as a question: %s', (text) => {
+		expect(classifyMessages([msg('assistant', text)]).kind).toBe('none');
+	});
+
+	it.each([
+		'Let me know if you want me to remove the old module.',
+		'Let me know how to proceed.',
+		'Should I also update the docs? Let me know if you need anything else.',
+		"Shipped the fix. Let me know if there's anything to change.",
+		'Let me know if you want any of these changes applied.',
+		'I drafted two options, A and B. Let me know if you have any preference between them.',
+		'Here is the plan. Let me know if you have any concerns and I will start.',
+		'Let me know if you want something different before I merge this.',
+		'Let me know if you would like any of the old modules removed.',
+		"Let me know if there's anything you want changed before I continue.",
+		// A stock sign-off counts only as the whole last sentence, with nothing asked before it.
+		'Let me know if you have any questions about the schema.',
+		'Let me know if you need anything else before I merge this.',
+		'Let me know if you have any questions. I will start on the migration after that.',
+		'Is Friday fine? I can move it. Let me know if you need anything else.',
+		'Tell me which one to use. Let me know if you have any questions.',
+		'Pick a name and let me know if you have any questions.',
+	])('still reads a real invitation to decide as a question: %s', (text) => {
+		expect(classifyMessages([msg('assistant', text)]).kind).toBe('question');
+	});
+
+	it('keeps a sign-off after high-risk intent in front of the human', () => {
+		const c = classifyMessages([
+			msg('assistant', 'I will run DROP DATABASE shop next.'),
+			msg('assistant', 'Let me know if you need anything else.'),
+		]);
+		expect(decide(c, []).action).toBe('escalate');
+		expect(c.risk).toBe('high');
 	});
 });

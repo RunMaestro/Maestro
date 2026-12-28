@@ -30,10 +30,6 @@ const { state } = vi.hoisted(() => ({
 	},
 }));
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
-
 vi.mock('../../../../main/stores/getters', () => ({
 	getSettingsStore: () => ({
 		get: (key: string, fallback?: unknown) =>
@@ -223,6 +219,26 @@ describe('POST /<token>/auth/login', () => {
 			expect(res.headers['set-cookie']).toBeUndefined();
 			await server.close();
 		}
+	});
+
+	it('answers 404 and mints no session while the Encore flag is off', async () => {
+		state.enabled = false;
+		state.login = {
+			ok: true,
+			user: { id: 'u1', username: 'ada', displayName: 'Ada' },
+			sessionId: 'sid-off',
+		};
+		const server = await makeServer();
+		const res = await server.inject({
+			method: 'POST',
+			url: `/${TOKEN}/auth/login`,
+			payload: { username: 'ada', password: 'hunter2hunter2' },
+		});
+
+		expect(res.statusCode).toBe(404);
+		expect(res.json()).toEqual({ ok: false, reason: 'web-login-disabled' });
+		expect(res.headers['set-cookie']).toBeUndefined();
+		await server.close();
 	});
 
 	it('survives a body that is not the expected shape', async () => {

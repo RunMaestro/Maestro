@@ -1,9 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { QuickAction } from '../../../../../renderer/components/QuickActionsModal/types';
 import {
 	alphabetizeKey,
 	filterAndSortQuickActions,
 	shouldShowAgentBucketHeaders,
+	withSearchForQueryAction,
+	SEARCH_FOR_QUERY_ACTION_ID,
 } from '../../../../../renderer/components/QuickActionsModal/utils/quickActionSorting';
 
 const action = (
@@ -28,6 +30,44 @@ describe('quickActionSorting', () => {
 		]);
 	});
 
+	it('finds an action by words with others between them, and by its subtext', () => {
+		const actions = [
+			action({ id: 'zoom', label: 'Zoom In' }),
+			action({ id: 'newAgent', label: 'Create New Agent' }),
+			action({ id: 'import', label: 'Import Agents', subtext: 'Add agents from a bundle' }),
+		];
+
+		expect(filterAndSortQuickActions(actions, 'create agent', 'main').map((a) => a.id)).toEqual([
+			'newAgent',
+		]);
+		expect(filterAndSortQuickActions(actions, 'bundle', 'main').map((a) => a.id)).toEqual([
+			'import',
+		]);
+	});
+
+	it('puts labels that contain the query ahead of looser matches, best match first', () => {
+		const actions = [
+			action({ id: 'scattered', label: 'Show Every Thread' }),
+			action({ id: 'subtext', label: 'Appearance', subtext: 'set' }),
+			action({ id: 'inside', label: 'Reset Layout' }),
+			action({ id: 'prefix', label: 'Settings' }),
+		];
+
+		const ids = filterAndSortQuickActions(actions, 'set', 'main').map((a) => a.id);
+		expect(ids.slice(0, 2)).toEqual(['prefix', 'inside']);
+		expect(ids.slice(2).sort()).toEqual(['scattered', 'subtext']);
+	});
+
+	it('does not let a loose match on a live agent outrank the idle agent that was named', () => {
+		const actions = [
+			action({ id: 'live', label: 'Maestro Cue', isRunningAgent: true }),
+			action({ id: 'named', label: 'rc', isRunningAgent: false }),
+		];
+
+		expect(filterAndSortQuickActions(actions, 'rc', 'agents').map((a) => a.id)).toEqual(['named']);
+		expect(filterAndSortQuickActions(actions, 'mcue', 'agents').map((a) => a.id)).toEqual(['live']);
+	});
+
 	it('prefers bookmarked jump actions when two entries share the same agent sort key', () => {
 		const sorted = filterAndSortQuickActions(
 			[
@@ -39,6 +79,20 @@ describe('quickActionSorting', () => {
 		);
 
 		expect(sorted[0].id).toBe('root');
+	});
+
+	it('keeps the bookmarked entry first while searching, though its label is longer', () => {
+		const actions = [
+			action({ id: 'root', label: 'Jump to: rc', agentSortKey: 'rc' }),
+			action({
+				id: 'child',
+				label: 'Jump to Maestro subagent: rc',
+				agentSortKey: 'rc',
+				bookmarked: true,
+			}),
+		];
+
+		expect(filterAndSortQuickActions(actions, 'rc', 'main')[0].id).toBe('child');
 	});
 
 	it('sorts agents by live bucket, then alphabetically with leading emoji skipped', () => {
@@ -144,5 +198,30 @@ describe('quickActionSorting - hidden tier', () => {
 	it('shows bucket headers once a hidden agent joins a single-bucket list', () => {
 		expect(shouldShowAgentBucketHeaders([idle], 'agents')).toBe(false);
 		expect(shouldShowAgentBucketHeaders([idle, hidden], 'agents')).toBe(true);
+	});
+});
+
+describe('withSearchForQueryAction (Cmd+K "Search for" row)', () => {
+	it('replaces the "No actions found" dead end with a search for the typed text', () => {
+		const open = vi.fn();
+		const rows = withSearchForQueryAction([], '  kadsfk ', 'main', open);
+		expect(rows).toHaveLength(1);
+		expect(rows[0].id).toBe(SEARCH_FOR_QUERY_ACTION_ID);
+		expect(rows[0].label).toBe('Search for "kadsfk"');
+		rows[0].action();
+		expect(open).toHaveBeenCalledWith('kadsfk');
+	});
+
+	it('comes last, after every action that matched', () => {
+		const matched = [action({ id: 'settings', label: 'Settings' })];
+		const rows = withSearchForQueryAction(matched, 'set', 'main', vi.fn());
+		expect(rows.map((r) => r.id)).toEqual(['settings', SEARCH_FOR_QUERY_ACTION_ID]);
+	});
+
+	it('is absent with an empty query and outside the main palette', () => {
+		const matched = [action({ id: 'a', label: 'A' })];
+		expect(withSearchForQueryAction(matched, '   ', 'main', vi.fn())).toBe(matched);
+		expect(withSearchForQueryAction(matched, 'a', 'agents', vi.fn())).toBe(matched);
+		expect(withSearchForQueryAction(matched, 'a', 'move-to-group', vi.fn())).toBe(matched);
 	});
 });

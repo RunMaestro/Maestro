@@ -11,10 +11,6 @@ vi.mock('electron', () => ({
 	app: { getPath: () => '/tmp/coworking-test-userdata' },
 }));
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 import { redactBrowserOpDetail } from '../../../main/coworking/coworking-audit';
 
 describe('redactBrowserOpDetail', () => {

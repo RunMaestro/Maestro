@@ -238,9 +238,13 @@ export function asResetCreditStatus(value: unknown): CodexResetCreditStatus {
  *
  * Day-resolution on purpose: these live for about a month, so an hours-and-
  * minutes countdown is noise, and a credit expiring today is the only case
- * worth naming precisely.
+ * worth naming precisely. Takes only the expiry so Claude reset grants
+ * (`endsAt`) share the same wording.
  */
-export function describeCreditExpiry(credit: CodexResetCredit, nowMs: number): string {
+export function describeCreditExpiry(
+	credit: Pick<CodexResetCredit, 'expiresAt'>,
+	nowMs: number
+): string {
 	const expiresMs = parseIsoMs(credit.expiresAt);
 	if (expiresMs === null) return 'Does not expire';
 	const remaining = expiresMs - nowMs;

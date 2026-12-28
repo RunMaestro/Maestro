@@ -11,6 +11,7 @@ import { ENCORE_FEATURE_DEFAULTS } from './encoreFeatureDefaults';
 import { DEFAULT_CUE_HISTORY_RETENTION_DAYS } from './cue/retention';
 import { DEFAULT_QUICK_CHAT_SETTINGS } from './quickChat';
 import { DEFAULT_THROUGHPUT_GAUGE_SETTINGS } from './throughputGauge';
+import { DEFAULT_OMP_WORKBENCH_SETTINGS } from './ompWorkbench';
 
 export const FEATURES_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 	// --- Integrations ---
@@ -69,6 +70,13 @@ export const FEATURES_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		default: 10,
 		category: 'editor',
 	},
+	designModeCollapsePanels: {
+		description:
+			'When enabled, turning on Design Mode in a browser tab folds the Left Bar and Right Bar away so the page gets the full width, and turning it off (or leaving the tab) brings back only the bars Design Mode closed.',
+		type: 'boolean',
+		default: true,
+		category: 'editor',
+	},
 
 	// --- Encore Features (experimental) ---
 	encoreFeatures: {
@@ -76,6 +84,20 @@ export const FEATURES_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 			'Feature flags for Encore Features. Object with boolean flags; see ENCORE_FEATURE_DEFAULTS.',
 		type: 'object',
 		default: { ...ENCORE_FEATURE_DEFAULTS },
+		category: 'advanced',
+	},
+	pianolaAutoFixEnabled: {
+		description:
+			'Allow bounded automatic repairs for Pianola tasks that need review. Requires Pianola; does not authorize merging.',
+		type: 'boolean',
+		default: false,
+		category: 'advanced',
+	},
+	pianolaJudgeAnswers: {
+		description:
+			'Let the agent that judges for Pianola answer low and medium risk questions no rule fits, from a saved decision profile. Off sends all of them to you.',
+		type: 'boolean',
+		default: true,
 		category: 'advanced',
 	},
 	pianolaAutoWatchNewAgents: {
@@ -110,9 +132,16 @@ export const FEATURES_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		default: { ...DEFAULT_THROUGHPUT_GAUGE_SETTINGS },
 		category: 'advanced',
 	},
+	ompWorkbenchSettings: {
+		description:
+			'Native Workbench settings: persistent warm RPC/ACP sessions, auto-native harness routing, lean interactive wrapper, live status indicators, editable live todos, working-directory delete path guards, and >100 MB transcript streaming.',
+		type: 'object',
+		default: { ...DEFAULT_OMP_WORKBENCH_SETTINGS },
+		category: 'advanced',
+	},
 	cueHistoryRetentionDays: {
 		description:
-			'How many days of Maestro Cue run history to keep in the Cue database. Rows older than this are pruned when the Cue engine starts. Raise it to keep a longer Activity Log, lower it to keep the database small.',
+			'How many days of individual Maestro Cue runs to keep in the Cue database. Older runs are pruned when the Cue engine starts; their daily totals stay in the Usage Dashboard. Raise it to keep a longer Activity Log, lower it to keep the database small.',
 		type: 'number',
 		default: DEFAULT_CUE_HISTORY_RETENTION_DAYS,
 		category: 'advanced',
@@ -133,9 +162,16 @@ export const FEATURES_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 	},
 	coworkingBrowserInteractionConfirm: {
 		description:
-			'Per-agent policy (off | dangerous | all) for requiring per-call user approval of Coworking browser interaction ops. Missing agents default to "dangerous" (confirm navigate and eval).',
+			'Per-agent policy (off | dangerous | all) for requiring per-call user approval of Coworking browser interaction ops. Missing agents default to "dangerous". JavaScript always requires confirmation and typing has a separate opt-in.',
 		type: 'object',
 		default: {},
+		category: 'advanced',
+	},
+	coworkingBrowserTypingWithoutConfirmation: {
+		description:
+			'Provider ids allowed to use Coworking browser_type without per-call confirmation when browser interaction is enabled and the policy is not Every action. Empty array means typing always requires confirmation.',
+		type: 'array',
+		default: [],
 		category: 'advanced',
 	},
 	coworkingBackgroundBrowsers: {
@@ -150,6 +186,20 @@ export const FEATURES_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 			'Maximum number of background Coworking webviews kept alive at once (LRU-evicted, clamped 1-10).',
 		type: 'number',
 		default: 2,
+		category: 'advanced',
+	},
+	dataviewJsEnabled: {
+		description:
+			'Run `dataviewjs` blocks and inline `$=` spans in File Preview (Obsidian Compatibility Encore Feature). DataviewJS runs code from your notes, in an isolated sandbox, and only in vault roots you trust.',
+		type: 'boolean',
+		default: false,
+		category: 'advanced',
+	},
+	dataviewJsTrustedRoots: {
+		description:
+			'Vault roots (absolute paths) whose DataviewJS scripts run without asking. Manage with `maestro-cli dataview trust` and `untrust`.',
+		type: 'array',
+		default: [],
 		category: 'advanced',
 	},
 
@@ -170,6 +220,13 @@ export const FEATURES_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		description:
 			'ID of the prompt most recently edited in Settings → Maestro Prompts. Restored on reopen.',
 		type: 'string',
+		default: null,
+		category: 'internal',
+	},
+	profilingStartChoice: {
+		description:
+			'Last choices in the Start Performance Profiling dialog: how long a capture runs (maxDuration: 30s, 1m, 2m, 5m, or full) and whether the saved profile is sent to an agent (sendTo, agentId). The dialog opens on them. Null until the dialog is first used.',
+		type: 'object',
 		default: null,
 		category: 'internal',
 	},

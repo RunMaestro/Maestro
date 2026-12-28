@@ -263,6 +263,7 @@ describe('the docs, prompts, CLI, guides, and surfaces an agent or a contributor
 	it('never mention the chain of thought export', () => {
 		const leaks: Leak[] = [];
 		for (const file of walkedFiles(ROOT)) {
+			if (BINARY_EXTENSIONS.has(path.extname(file).toLowerCase())) continue;
 			const bytes = fs.readFileSync(file);
 			if (!isText(file, bytes)) continue;
 			leaks.push(...leaksIn(path.relative(ROOT, file), bytes.toString('utf8')));

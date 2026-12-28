@@ -7,7 +7,8 @@
  */
 
 import { ipcRenderer } from 'electron';
-import type { SessionInfo } from '../../shared/types';
+import { bindInvoke, subscribeIpc } from './ipc-helpers';
+import type { CueBundleAgentChange } from '../../shared/cue-bundle-types';
 import type {
 	CueBundleExportOutcome,
 	CueBundleExportRequest,
@@ -16,35 +17,26 @@ import type {
 	CueBundleInspectOutcome,
 } from '../cue-bundle-service';
 
-/** Agents an import adds (`created`) and replaces by id (`updated`). */
-export interface CueBundleAgentChange {
-	created: SessionInfo[];
-	updated: SessionInfo[];
-}
+export type { CueBundleAgentChange };
+
+const invoke = bindInvoke('cueBundle');
 
 export function createCueBundleApi() {
 	return {
-		export: (request: CueBundleExportRequest): Promise<CueBundleExportOutcome> =>
-			ipcRenderer.invoke('cueBundle:export', request),
+		export: invoke<[request: CueBundleExportRequest], CueBundleExportOutcome>('export'),
 
 		/** Open dialog for a bundle zip. Null when cancelled. */
-		chooseFile: (): Promise<string | null> => ipcRenderer.invoke('cueBundle:chooseFile'),
+		chooseFile: invoke<[], string | null>('chooseFile'),
 
 		inspect: (bundlePath: string): Promise<CueBundleInspectOutcome> =>
 			ipcRenderer.invoke('cueBundle:inspect', { bundlePath }),
 
-		import: (request: CueBundleImportRequest): Promise<CueBundleImportOutcome> =>
-			ipcRenderer.invoke('cueBundle:import', request),
+		import: invoke<[request: CueBundleImportRequest], CueBundleImportOutcome>('import'),
 
 		/** Main asks the renderer to add the agents an import brings. */
 		onApplyAgents: (
 			callback: (change: CueBundleAgentChange, responseChannel: string) => void
-		): (() => void) => {
-			const handler = (_: unknown, change: CueBundleAgentChange, responseChannel: string) =>
-				callback(change, responseChannel);
-			ipcRenderer.on('cueBundle:applyAgents', handler);
-			return () => ipcRenderer.removeListener('cueBundle:applyAgents', handler);
-		},
+		): (() => void) => subscribeIpc('cueBundle:applyAgents', callback),
 
 		sendApplyAgentsResponse: (
 			responseChannel: string,

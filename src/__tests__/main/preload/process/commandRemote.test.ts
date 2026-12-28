@@ -30,7 +30,40 @@ describe('Process CommandRemote Preload API', () => {
 	});
 
 	describe('onRemoteCommand', () => {
-		it('should register listener and invoke callback with all parameters including tabId, force, images, and background', () => {
+		it('keeps the host dispatch marker separate from the reply channel', () => {
+			const callback = vi.fn();
+			api.onRemoteCommand(callback);
+			const handler = mockOn.mock.calls.find((c) => c[0] === 'remote:executeCommand')![1];
+			handler(
+				{},
+				'worker',
+				'work',
+				'ai',
+				'tab',
+				false,
+				undefined,
+				true,
+				undefined,
+				'dispatch-id',
+				'log-9',
+				'reply-channel'
+			);
+			expect(callback).toHaveBeenCalledWith(
+				'worker',
+				'work',
+				'ai',
+				'tab',
+				false,
+				undefined,
+				true,
+				undefined,
+				'reply-channel',
+				'dispatch-id',
+				'log-9'
+			);
+		});
+
+		it('should register listener and invoke callback with all parameters including tabId, force, images, background, and mentionRouting', () => {
 			const callback = vi.fn();
 			let registeredHandler: (
 				event: unknown,
@@ -41,6 +74,9 @@ describe('Process CommandRemote Preload API', () => {
 				force?: boolean,
 				images?: string[],
 				background?: boolean,
+				mentionRouting?: string,
+				pianolaDispatchId?: string,
+				ifLastMessageId?: string,
 				receiptChannel?: string
 			) => void;
 
@@ -61,6 +97,9 @@ describe('Process CommandRemote Preload API', () => {
 				true,
 				images,
 				true,
+				'handoff',
+				undefined,
+				undefined,
 				'receipt-channel'
 			);
 
@@ -72,7 +111,10 @@ describe('Process CommandRemote Preload API', () => {
 				true,
 				images,
 				true,
-				'receipt-channel'
+				'handoff',
+				'receipt-channel',
+				undefined,
+				undefined
 			);
 		});
 
@@ -87,6 +129,9 @@ describe('Process CommandRemote Preload API', () => {
 				force?: boolean,
 				images?: string[],
 				background?: boolean,
+				mentionRouting?: string,
+				pianolaDispatchId?: string,
+				ifLastMessageId?: string,
 				receiptChannel?: string
 			) => void;
 
@@ -103,6 +148,9 @@ describe('Process CommandRemote Preload API', () => {
 				'session-123',
 				'test command',
 				'ai',
+				undefined,
+				undefined,
+				undefined,
 				undefined,
 				undefined,
 				undefined,
@@ -125,6 +173,9 @@ describe('Process CommandRemote Preload API', () => {
 				force?: boolean,
 				images?: string[],
 				background?: boolean,
+				mentionRouting?: string,
+				pianolaDispatchId?: string,
+				ifLastMessageId?: string,
 				receiptChannel?: string
 			) => void;
 
@@ -154,8 +205,46 @@ describe('Process CommandRemote Preload API', () => {
 				undefined,
 				undefined,
 				false,
+				undefined,
+				undefined,
+				undefined,
 				undefined
 			);
+		});
+	});
+
+	describe('onRemoteReadTabHistory', () => {
+		const register = (callback: Parameters<typeof api.onRemoteReadTabHistory>[0]) => {
+			let handler: ((...args: unknown[]) => void) | undefined;
+			mockOn.mockImplementation((_channel: string, registered: typeof handler) => {
+				handler = registered;
+			});
+			api.onRemoteReadTabHistory(callback);
+			return handler!;
+		};
+
+		it('replies with what the callback returns', () => {
+			const history = {
+				agentId: 'agent-1',
+				agentSessionId: null,
+				messages: [],
+				lastTimestamp: 5,
+			};
+			const callback = vi.fn(() => history);
+
+			register(callback)({}, 'tab-1', { tail: 1 }, 'reply-channel');
+
+			expect(callback).toHaveBeenCalledWith('tab-1', { tail: 1 });
+			expect(mockSend).toHaveBeenCalledWith('reply-channel', history);
+		});
+
+		it('still replies when the callback throws, so the caller falls back at once', () => {
+			const handler = register(() => {
+				throw new Error('boom');
+			});
+
+			expect(() => handler({}, 'tab-1', {}, 'reply-channel')).toThrow('boom');
+			expect(mockSend).toHaveBeenCalledWith('reply-channel', null);
 		});
 	});
 

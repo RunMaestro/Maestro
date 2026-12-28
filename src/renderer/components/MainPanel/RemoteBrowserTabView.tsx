@@ -16,8 +16,10 @@ import type {
 	BrowserRelayViewport,
 } from '../../../shared/browserRelay';
 import { useSessionStore } from '../../stores/sessionStore';
+import { useSettingsStore } from '../../stores/settingsStore';
 import { resolveBrowserTabNavigationTarget } from '../../utils/browserTabPersistence';
 import { safeClipboardWrite } from '../../utils/clipboard';
+import { DEFAULT_BROWSER_VIEWPORT_PRESET } from '../../../shared/browserViewport';
 import { chunkBrowserRelayText } from '../../../shared/browserRelay';
 
 interface RemoteBrowserTabViewProps {
@@ -42,6 +44,13 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 		updateRef.current = onUpdateTab;
 		const [frame, setFrame] = useState<BrowserRelayFrame | null>(null);
 		const [error, setError] = useState<string | null>(null);
+		// Frame polling must not erase a failed navigation before the user sees it.
+		const [navigationError, setNavigationError] = useState<string | null>(null);
+		const requestedNavigation = useRef<string>();
+		const requestedNavigationSequence = useRef(0);
+		const navigationGeneration = useRef(0);
+		const latestRequestedUrl = useRef(tab.requestedUrl);
+		latestRequestedUrl.current = tab.requestedUrl;
 		const [bridgeConnected, setBridgeConnected] = useState(true);
 		useEffect(() => {
 			const listener = (event: Event) => {
@@ -57,6 +66,9 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 		const [findOpen, setFindOpen] = useState(false);
 		const [find, setFind] = useState('');
 		const [clearArmed, setClearArmed] = useState(false);
+		// Only coworking agents read browser tabs, so the visibility toggle exists
+		// only while that Encore Feature is on (same gate as BrowserTabView).
+		const coworkingEnabled = useSettingsStore((s) => s.encoreFeatures?.coworking === true);
 		const clearTimer = useRef<number>();
 
 		const enqueue = useCallback(<T,>(operation: (id: string) => Promise<T>): Promise<T> => {
@@ -100,15 +112,51 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 			[enqueue]
 		);
 		const navigate = useCallback(
-			(url: string) => {
+			(url: string, onSettled?: () => void) => {
 				const target = resolveBrowserTabNavigationTarget(url);
 				if (target.kind === 'error') throw new Error(target.message);
 				setAddress(target.url);
-				void action({ kind: 'navigate', url: target.url }).catch(() => {});
+				setNavigationError(null);
+				const generation = ++navigationGeneration.current;
+				void action({ kind: 'navigate', url: target.url })
+					.catch((err: unknown) => {
+						if (alive.current && generation === navigationGeneration.current)
+							setNavigationError(err instanceof Error ? err.message : String(err));
+					})
+					.finally(onSettled);
 				return target.url;
 			},
 			[action]
 		);
+
+		useEffect(() => {
+			const url = tab.requestedUrl;
+			if (!url) {
+				requestedNavigation.current = undefined;
+				return;
+			}
+			if (!frame || !lease.current || !alive.current || requestedNavigation.current === url) return;
+			requestedNavigation.current = url;
+			const sequence = ++requestedNavigationSequence.current;
+			const requestLease = lease.current;
+			const settled = () => {
+				// A newer tip may have requested another URL while this was in flight.
+				if (
+					alive.current &&
+					lease.current === requestLease &&
+					requestedNavigationSequence.current === sequence &&
+					latestRequestedUrl.current === url
+				) {
+					updateRef.current(tab.id, { requestedUrl: undefined });
+				}
+			};
+			try {
+				navigate(url, settled);
+			} catch (err) {
+				setNavigationError(err instanceof Error ? err.message : String(err));
+				settled();
+			}
+		}, [tab.id, tab.requestedUrl, frame, navigate]);
 
 		useImperativeHandle(
 			ref,
@@ -142,8 +190,21 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 				},
 				openFind: () => setFindOpen(true),
 				focusWebview: () => keyboardInput.current?.focus(),
+				// Design Mode scripts and crops a live guest; a streamed page has neither.
+				toggleDesignMode: () => {},
+				inspectElement: async () => {
+					throw new Error('Design Mode needs a browser tab running in this window');
+				},
+				inspectRegion: async () => {
+					throw new Error('Design Mode needs a browser tab running in this window');
+				},
+				// The preset is tab state: it is saved here and applied when the tab
+				// opens in a window with a live guest. A streamed page is drawn at the
+				// size this view relays, so it shows no preset of its own.
+				getViewportPreset: () => tab.viewportPreset ?? DEFAULT_BROWSER_VIEWPORT_PRESET,
+				setViewportPreset: (preset) => updateRef.current(tab.id, { viewportPreset: preset }),
 			}),
-			[action, enqueue, navigate, tab.id, tab.title, tab.url]
+			[action, enqueue, navigate, tab.id, tab.title, tab.url, tab.viewportPreset]
 		);
 
 		useEffect(() => {
@@ -214,6 +275,8 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 				stopped = true;
 				alive.current = false;
 				lease.current = null;
+				requestedNavigation.current = undefined;
+				navigationGeneration.current++;
 				observer.disconnect();
 				if (timer) window.clearTimeout(timer);
 				host.removeEventListener('wheel', preventLocalScroll);
@@ -394,15 +457,17 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 					>
 						External
 					</button>
-					<button
-						title={
-							tab.hiddenFromAgent ? 'Expose to coworking agents' : 'Hide from coworking agents'
-						}
-						aria-pressed={tab.hiddenFromAgent === true}
-						onClick={() => updateRef.current(tab.id, { hiddenFromAgent: !tab.hiddenFromAgent })}
-					>
-						{tab.hiddenFromAgent ? 'Hidden' : 'Visible'}
-					</button>
+					{coworkingEnabled && (
+						<button
+							title={
+								tab.hiddenFromAgent ? 'Expose to coworking agents' : 'Hide from coworking agents'
+							}
+							aria-pressed={tab.hiddenFromAgent === true}
+							onClick={() => updateRef.current(tab.id, { hiddenFromAgent: !tab.hiddenFromAgent })}
+						>
+							{tab.hiddenFromAgent ? 'Hidden' : 'Visible'}
+						</button>
+					)}
 					<button
 						title="Clear host browsing data (click twice)"
 						onClick={() => {
@@ -421,9 +486,9 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 						{clearArmed ? 'Confirm clear' : 'Clear'}
 					</button>
 				</div>
-				{error && (
+				{(navigationError || error) && (
 					<div role="alert" className="px-3 py-2 text-sm" style={{ color: theme.colors.error }}>
-						{error}
+						{navigationError || error}
 					</div>
 				)}
 				{findOpen && (

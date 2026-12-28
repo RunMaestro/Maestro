@@ -26,9 +26,11 @@ import type { AgentDetector } from '../../agents';
 import type Store from 'electron-store';
 import type { AgentConfigsData, MaestroSettings } from '../../stores/types';
 import { captureException } from '../../utils/sentry';
-import { cheapTurnSettings } from '../../../shared/modelTiers';
+import { cheapTurnSettings, helperTurnChatModel } from '../../../shared/modelTiers';
 import type { ToolType } from '../../../shared/types';
 import type { ClaudeTokenSourceFields } from '../../../shared/claudeTokenMode';
+import type { SessionSshRemoteConfig } from '../../../shared/processConfigTypes';
+import { hostedTurnRunner } from '../../utils/hosted-launch-guard';
 
 const LOG_CONTEXT = '[ContextMerge]';
 
@@ -79,6 +81,13 @@ export function registerContextHandlers(deps: ContextHandlerDependencies): void 
 				projectRoot: string,
 				sessionId: string
 			): Promise<SessionMessagesResult | null> => {
+				// This legacy API has no owner/account/host arguments. Grok context
+				// export uses agentSessions:read's observed scope and native view.
+				if (agentId === 'grok') {
+					throw new Error(
+						'Grok context export requires a selected owner. Use agentSessions.read with ownerAgentId and includeNativeRecords.'
+					);
+				}
 				logger.debug('Getting stored session context', LOG_CONTEXT, {
 					agentId,
 					projectRoot,
@@ -124,14 +133,17 @@ export function registerContextHandlers(deps: ContextHandlerDependencies): void 
 				agentType: string,
 				prompt: string,
 				options?: {
-					sshRemoteConfig?: {
-						enabled: boolean;
-						remoteId: string | null;
-						workingDirOverride?: string;
-					};
+					sshRemoteConfig?: SessionSshRemoteConfig;
 					customPath?: string;
 					customArgs?: string;
 					customEnvVars?: Record<string, string>;
+					/**
+					 * The model the calling agent's chat turns run on (the tab's, then
+					 * the agent's). The turn runs on it unless a cheap tier picks one,
+					 * so a provider with no cheap model (Codex among them) does not fall
+					 * back to a CLI default the account may refuse.
+					 */
+					customModel?: string;
 					/**
 					 * Pin this turn to the bottom of both ladders. Summarization sets it;
 					 * grooming and transfer must not, because their output becomes the
@@ -150,14 +162,32 @@ export function registerContextHandlers(deps: ContextHandlerDependencies): void 
 					timeoutMs?: number;
 					/** The session agent's Claude token source (see GroomContextOptions). */
 					claudeTokenSource?: ClaudeTokenSourceFields;
+					/**
+					 * The agent record this turn belongs to. A hosted agent's turn runs on
+					 * its host, with its own provider and read-only.
+					 */
+					ownerAgentId?: string;
+					/**
+					 * Quick Chat's tab routing: a stateless helper, which runs from here for
+					 * a hosted agent too (`HOSTED_STATELESS_HELPERS`).
+					 */
+					quickChatRoute?: boolean;
 				}
 			): Promise<string> => {
 				const processManager = requireDependency(getProcessManager, 'Process manager');
 				const agentDetector = requireDependency(getAgentDetector, 'Agent detector');
 
+				const ownerAgentId = options?.ownerAgentId;
+				const quickChatRoute = options?.quickChatRoute === true;
+				// The host runs the hosted agent's own provider, so a utility agent chosen
+				// for this machine does not apply to that turn.
+				const runsOnHost = !!ownerAgentId && !quickChatRoute && !!hostedTurnRunner(ownerAgentId);
+
 				// Resolve the agent: use the utility agent if configured, otherwise the
 				// requested agent. Null/empty leaves behavior unchanged (session agent).
-				const utilityAgentId = settingsStore.get('utilityAgentId', null) as string | null;
+				const utilityAgentId = runsOnHost
+					? null
+					: (settingsStore.get('utilityAgentId', null) as string | null);
 				const utilityModelId = settingsStore.get('utilityModelId', null) as string | null;
 				const effectiveAgentType = utilityAgentId || agentType;
 
@@ -178,7 +208,19 @@ export function registerContextHandlers(deps: ContextHandlerDependencies): void 
 
 				// Only summarization opts in (see `cheapTurn` above). Left undefined
 				// for grooming and transfer, which keep the agent's configured model.
-				const cheapTurn = options?.cheapTurn ? cheapTurnSettings(agentType as ToolType) : undefined;
+				// The tier belongs to the provider that runs the turn: a utility
+				// agent of another provider would get a model name it does not know.
+				const cheapTurn = options?.cheapTurn
+					? cheapTurnSettings(effectiveAgentType as ToolType)
+					: undefined;
+				// The model the agent's chat turns use, by the same rule as its binary
+				// and arguments above, and never over a utility model the user chose.
+				const chatModel = helperTurnChatModel({
+					chatModel: options?.customModel,
+					agentType,
+					effectiveAgentType,
+					utilityModelId: utilityAgentId ? utilityModelId : null,
+				});
 
 				// Use the shared groomContext utility
 				const result = await groomContext(
@@ -186,8 +228,9 @@ export function registerContextHandlers(deps: ContextHandlerDependencies): void 
 						projectRoot,
 						agentType: effectiveAgentType,
 						prompt,
-						// Only apply the model override when a utility agent is actually in use.
-						modelId: utilityAgentId ? (utilityModelId ?? undefined) : undefined,
+						// No `modelId`: a chosen utility model goes in once, as
+						// `sessionCustomModel` below. Both paths append a model flag, and
+						// Codex refuses `-m` given twice.
 						// Pass SSH and custom config for remote execution support.
 						// The store lets groomContext resolve `remoteId` and actually
 						// wrap the spawn with ssh - without it grooming would run the
@@ -201,12 +244,14 @@ export function registerContextHandlers(deps: ContextHandlerDependencies): void 
 						sessionCustomPath: usingUtilityAgent ? undefined : options?.customPath,
 						sessionCustomArgs: usingUtilityAgent ? undefined : options?.customArgs,
 						sessionCustomEnvVars: usingUtilityAgent ? undefined : options?.customEnvVars,
-						// Undefined unless the caller asked for a cheap turn, and
-						// undefined means "inherit the agent's own value" all the way
-						// down - so grooming and transfer are untouched by this. An
-						// explicit tier is not the caller's own setting leaking, so it
-						// applies to a utility agent too.
-						sessionCustomModel: cheapTurn?.model,
+						// A utility model the user chose always decides. Without one, a
+						// cheap turn's tier model when the provider has one, otherwise the
+						// model the agent's chat turns use. The tier is the utility agent's
+						// own, so it applies to a utility agent too; the chat model does
+						// not (see `chatModel`). This is the one model flag the turn gets,
+						// so the agent's configured model cannot follow and replace it.
+						sessionCustomModel:
+							(utilityAgentId && utilityModelId) || (cheapTurn?.model ?? chatModel),
 						sessionCustomEffort: cheapTurn?.effort,
 						// The token source belongs to the session's agent, like its path
 						// and env above, so a utility agent runs on its own default.
@@ -215,6 +260,8 @@ export function registerContextHandlers(deps: ContextHandlerDependencies): void 
 						readOnlyMode: options?.readOnly,
 						disableTools: options?.disableTools,
 						timeoutMs: options?.timeoutMs,
+						ownerAgentId,
+						launchFeature: quickChatRoute ? 'quick-chat-route' : 'groom-context',
 					},
 					processManager,
 					agentDetector

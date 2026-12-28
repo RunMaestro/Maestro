@@ -73,6 +73,31 @@ describe('resolveSshOptions', () => {
 			expect(resolved.ClearAllForwardings).toBe('yes');
 		});
 
+		it('keeps an open terminal alive and dials a host that does not answer once more', () => {
+			// ssh makes the second attempt itself, before it authenticates, so a
+			// retry can never follow a shell that started.
+			expect(resolveSshOptions(undefined, { context: 'interactive' })).toMatchObject({
+				ServerAliveInterval: '15',
+				ServerAliveCountMax: '8',
+				ConnectionAttempts: '2',
+			});
+			const command = resolveSshOptions(undefined);
+			expect(command).not.toHaveProperty('ServerAliveInterval');
+			expect(command).not.toHaveProperty('ConnectionAttempts');
+		});
+
+		it("lets the remote's own keepalive and attempts win, in any spelling", () => {
+			const resolved = resolveSshOptions(
+				{ serveraliveinterval: '60', connectionattempts: '1' },
+				{ context: 'interactive' }
+			);
+			expect(resolved.ServerAliveInterval).toBe('60');
+			expect(resolved.ConnectionAttempts).toBe('1');
+			expect(resolved).not.toHaveProperty('serveraliveinterval');
+			// In a command the same override still goes out as the user typed it.
+			expect(resolveSshOptions({ ServerAliveInterval: '60' }).ServerAliveInterval).toBe('60');
+		});
+
 		it('does not let an override reinstate a dropped option', () => {
 			const resolved = resolveSshOptions({ BatchMode: 'yes' }, { context: 'interactive' });
 			expect(resolved).not.toHaveProperty('BatchMode');

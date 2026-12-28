@@ -12,7 +12,10 @@
  * 2. Web → Desktop: Commands, mode switch, session/tab selection
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, rmSync } from 'fs';
+import os from 'os';
+import path from 'path';
 import { WebSocket } from 'ws';
 import {
 	BroadcastService,
@@ -72,8 +75,8 @@ class MockWebServer {
 		this.messageHandler.setCallbacks({
 			getSessionDetail: () => ({ state: 'idle', inputMode: 'ai', agentSessionId: 'claude-123' }),
 			executeCommand: async (sessionId, command, inputMode) => {
-				if (!this.executeCommandCallback) return false;
-				return this.executeCommandCallback(sessionId, command, inputMode);
+				if (!this.executeCommandCallback) return { accepted: false };
+				return { accepted: await this.executeCommandCallback(sessionId, command, inputMode) };
 			},
 			switchMode: async (sessionId, mode) => {
 				if (!this.switchModeCallback) return false;
@@ -159,9 +162,18 @@ function createMockWebClient(id: string): WebClientInfo & { sentMessages: any[] 
 
 describe('Remote Control Sync - Integration Tests', () => {
 	let server: MockWebServer;
+	let dataDirectory: string;
 
 	beforeEach(() => {
+		// A sent command looks up earlier deliveries in the app's data folder; give it an empty one
+		dataDirectory = mkdtempSync(path.join(os.tmpdir(), 'maestro-remote-sync-'));
+		vi.stubEnv('MAESTRO_USER_DATA', dataDirectory);
 		server = new MockWebServer();
+	});
+
+	afterEach(() => {
+		vi.unstubAllEnvs();
+		rmSync(dataDirectory, { recursive: true, force: true });
 	});
 
 	describe('Desktop → Web Sync', () => {

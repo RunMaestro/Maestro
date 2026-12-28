@@ -14,25 +14,25 @@
 
 Maestro is a cross-platform desktop app for orchestrating your fleet of AI agents and projects. It's a high-velocity solution for hackers who are juggling multiple projects in parallel. Designed for power users who live on the keyboard and rarely touch the mouse.
 
-Collaborate with AI to create detailed specification documents, then let Auto Run execute them automatically, each task in a fresh session with clean context. Allowing for long-running unattended sessions, my current record is nearly 24 hours of continuous runtime.
+Collaborate with AI to create detailed specification documents, then let Auto Run execute them automatically, each task in a fresh session with clean context. Allowing for long-running unattended sessions, my current record is over 61 hours of continuous runtime.
 
 Run multiple agents in parallel with a Linear/Superhuman-level responsive interface. Currently supporting **Claude Code**, **OpenAI Codex**, **OpenCode**, **Factory Droid**, **Copilot-CLI** (beta), **Qwen3 Coder** (beta), and **Oh My Pi** (beta) with plans for additional agentic coding tools (Gemini CLI) based on user demand.
 
 > **How It Works:** Maestro is a pass-through to your AI provider. Whatever MCP tools, skills, permissions, or authentication you have configured in Claude Code, Codex, or OpenCode works identically in Maestro. The only difference is we're not running interactively - each task gets a prompt and returns a response, whether it's a new session or resuming a prior one.
 
 <div align="center">
-  <a href="https://youtu.be/3wX5Q1I0sgI?si=oJkJDxgAWUvBXX4D">
-    <img src="https://github.com/user-attachments/assets/deaf601d-1898-4ede-bf5a-42e46874ebb3"
+  <a href="https://youtu.be/iU8pHkcYzCo">
+    <img src="https://runmaestro.ai/assets/demo-thumbnail.png"
          alt="Maestro Video Thumbnail"
          width="650" />
   </a>
 
   <div>
-    <a href="https://youtu.be/3wX5Q1I0sgI?si=oJkJDxgAWUvBXX4D">~1m Intro Video</a>
+    <a href="https://youtu.be/iU8pHkcYzCo">~1m Intro Video</a>
     &nbsp;|&nbsp;
-    <a href="https://youtu.be/fmwwTOg7cyA?si=VOkjO6oYjCSQvM0A">~27m Walkthrough and Demo</a>
+    <a href="https://youtu.be/-4OPNS0TPpk">~27m Walkthrough and Demo</a>
     &nbsp;|&nbsp;
-    <a href="https://youtu.be/3wX5Q1I0sgI?si=oJkJDxgAWUvBXX4D">~6m Onboarding Demo</a>
+    <a href="https://youtu.be/OqvQzAJoylI">~6m Onboarding Demo</a>
   </div>
 </div>
 
@@ -52,7 +52,7 @@ Run multiple agents in parallel with a Linear/Superhuman-level responsive interf
 
 ### Core Features
 
-- 🔄 **Dual-Mode Sessions** - Each agent has both an AI Terminal and Command Terminal. Switch seamlessly between AI conversation and shell commands with `Cmd+J`.
+- 🔄 **Dual-Mode Sessions** - Each agent has both an AI Terminal and Command Terminal. Open a new terminal tab with `Cmd+J`, or jump to the nearest one with `Opt+Cmd+J`.
 - ⌨️ **[Keyboard-First Design](https://docs.runmaestro.ai/keyboard-shortcuts)** - Full keyboard control with customizable shortcuts and [mastery tracking](https://docs.runmaestro.ai/keyboard-shortcuts#keyboard-mastery) that rewards you for leveling up. `Cmd+K` quick actions, rapid agent switching, and focus management designed for flow state.
 - 📋 **Session Discovery** - Automatically discovers and imports existing sessions from all supported providers, including conversations from before Maestro was installed. Browse, search, star, rename, and resume any session.
 - 🔀 **Git Integration** - Automatic repo detection, branch display, diff viewer, commit logs, and git-aware file completion. Work with git without leaving the app.
@@ -109,7 +109,13 @@ Additional interactions: Drag nodes to reposition, scroll to zoom, use mini-map 
 
 ### Installation
 
-Download the latest release for your platform from the [Releases page](https://github.com/RunMaestro/Maestro/releases).
+On macOS or Linux, install from the command line with [Homebrew](https://brew.sh):
+
+```bash
+brew install --cask maestro
+```
+
+On Windows, or without Homebrew, download the latest release for your platform from the [Releases page](https://github.com/RunMaestro/Maestro/releases).
 
 Or build from source:
 
@@ -119,6 +125,10 @@ cd Maestro
 npm install
 npm run dev
 ```
+
+### Development Builds
+
+**[Download Pedram's Build](https://pedramamini.com/dropbox/maestro.zip)**, an unofficial development build for **macOS on Apple Silicon only**. It may include unfinished features.
 
 ### Requirements
 
@@ -137,12 +147,12 @@ npm run dev
 | ------------------- | ----------------- | ------------------- |
 | Quick Actions       | `Cmd+K`           | `Ctrl+K`            |
 | New Agent           | `Cmd+N`           | `Ctrl+N`            |
-| Switch AI/Terminal  | `Cmd+J`           | `Ctrl+J`            |
+| New Terminal Tab    | `Cmd+J`           | `Ctrl+J`            |
 | Previous/Next Agent | `Cmd+[` / `Cmd+]` | `Ctrl+[` / `Ctrl+]` |
-| Toggle Sidebar      | `Cmd+B`           | `Ctrl+B`            |
+| Toggle Left Panel   | `Opt+Cmd+Left`    | `Alt+Ctrl+Left`     |
 | New Tab             | `Cmd+T`           | `Ctrl+T`            |
 | Usage Dashboard     | `Opt+Cmd+U`       | `Alt+Ctrl+U`        |
-| Concerto Stage      | `Opt+C`           | `Alt+C`             |
+| Concerto Stage      | `Opt+Cmd+C`       | `Alt+Ctrl+C`        |
 | All Shortcuts       | `Cmd+/`           | `Ctrl+/`            |
 
 [Full keyboard shortcut reference](https://docs.runmaestro.ai/keyboard-shortcuts)
@@ -193,6 +203,7 @@ Full documentation and usage guide available at **[docs.runmaestro.ai](https://d
 
 - **Discord**: [Join Us](https://runmaestro.ai/discord)
 - **GitHub Issues**: [Report bugs & request features](https://github.com/RunMaestro/Maestro/issues)
+- **Swag**: [Maestro swag shop](https://runmaestro.ai/swag/) - everything is sold at cost
 
 ## Team
 

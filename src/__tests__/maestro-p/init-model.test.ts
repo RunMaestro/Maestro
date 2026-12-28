@@ -55,6 +55,17 @@ describe('initModelFromEntry', () => {
 		).toEqual({ model: null });
 	});
 
+	// Measured live: the row sat in the pre-init buffer and the run timed out.
+	it('releases init with no model when a UserPromptSubmit hook blocked the prompt', () => {
+		expect(
+			initModelFromEntry({
+				type: 'system',
+				subtype: 'informational',
+				content: 'UserPromptSubmit operation blocked by hook:\n[exit 2]: no',
+			})
+		).toEqual({ model: null });
+	});
+
 	it('keeps init waiting on the prompt echo and other attachments', () => {
 		expect(initModelFromEntry({ type: 'user', message: { role: 'user', content: 'hi' } })).toBe(
 			null

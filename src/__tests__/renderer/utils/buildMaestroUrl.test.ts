@@ -43,6 +43,7 @@ describe('buildMaestroUrl', () => {
 			'ayu-light',
 			'pedurple',
 			'maestros-choice',
+			'maestro-hall',
 			'dre-synth',
 			'winamp',
 		];

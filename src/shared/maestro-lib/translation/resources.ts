@@ -1,11 +1,13 @@
 import { canonicalJson } from '../../canonicalJson';
+import { realpathThroughAncestorStrict } from '../../pathUtils';
 import { isPathAtOrUnderRoot } from '../../worktreePaths';
+import { lenientFrontmatterFields } from '../../frontmatterFields';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import yaml from 'js-yaml';
 import { parse as parseToml, stringify as stringifyToml } from 'smol-toml';
 import { translationArtifact, translationHash } from './identity';
-import { discoverClaudeMemoryRoot } from './memory';
+import { discoverClaudeMemoryRoot, resolveClaudeMemoryPath } from './memory';
 import type {
 	TranslationArtifact,
 	TranslationIdentity,
@@ -27,13 +29,158 @@ async function resolveResourceRoot(root: string): Promise<string> {
 	}
 }
 
-/** Capture only project knowledge and explicitly selected resources, never whole provider homes. */
+/**
+ * A Grok subagent definition is never carried: Grok's agent loader and its
+ * frontmatter schema are not in the pinned source (only the user guide names
+ * `.grok/agents/`), so a copied file is not a discoverable agent. Blocking when
+ * the user selected it, a warning when it merely sits in the project.
+ */
+export function grokSubagentUnpinned(
+	severity: TranslationLimitation['severity'],
+	resource: string,
+	artifactId?: string
+): TranslationLimitation {
+	return {
+		code: 'subagent-discovery-unpinned',
+		severity,
+		...(artifactId && { artifactId }),
+		message: `${resource}: Grok's subagent definition format and discovery are not pinned, so it is not carried to or from Grok. The source file stays where it is.`,
+	};
+}
+
+/** Count the `*.md` files under a directory; a missing directory has none. */
+async function countMarkdownFiles(directory: string): Promise<number> {
+	try {
+		return (await fs.readdir(directory, { recursive: true })).filter((name) =>
+			name.toLowerCase().endsWith('.md')
+		).length;
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === 'ENOENT' || code === 'ENOTDIR') return 0;
+		throw error;
+	}
+}
+
+/**
+ * Grok project roots whose loader contract is not pinned. Their files are
+ * named in a limitation and never collected: `.grok/rules` is a pinned scan
+ * root (compat.rs `rules_dirs`) but the rule file semantics are not, and
+ * `.grok/agents` has no pinned loader at all. Nothing is read beyond names.
+ */
+async function unpinnedGrokProjectResources(projectRoot: string): Promise<TranslationLimitation[]> {
+	const limitations: TranslationLimitation[] = [];
+	const rules = await countMarkdownFiles(path.join(projectRoot, '.grok', 'rules'));
+	if (rules > 0)
+		limitations.push({
+			code: 'grok-rules-unsupported',
+			severity: 'warning',
+			message: `${rules} rule file${rules === 1 ? '' : 's'} in .grok/rules ${rules === 1 ? 'is' : 'are'} not carried: Grok's rule loader semantics are not pinned, and no other provider reads that folder. The files stay in the project.`,
+		});
+	const agents = await countMarkdownFiles(path.join(projectRoot, '.grok', 'agents'));
+	if (agents > 0) limitations.push(grokSubagentUnpinned('warning', '.grok/agents'));
+	return limitations;
+}
+
+/**
+ * Claude's project memory folder for this project, whether or not it exists yet.
+ * It is the one store every provider the agent runs on uses: a switch names it
+ * and never copies it. The path comes back with every link resolved, so a later
+ * reader can tell that nothing redirected it. No directory comes back when the
+ * folder is not this project's to share: account-wide memory, another project's
+ * memory, or a link that leaves both the project and the account.
+ */
+export async function resolveProjectMemory(claude: TranslationIdentity): Promise<{
+	directory?: string;
+	/** Folders Claude's subagents keep their own memory in, inside the project. */
+	subagentDirectories: string[];
+	limitations: TranslationLimitation[];
+}> {
+	const comparable = (value: string) =>
+		process.platform === 'win32' ? value.replace(/\\/g, '/') : value;
+	const real = (file: string) => {
+		const resolved = realpathThroughAncestorStrict(file);
+		return resolved === null ? null : comparable(resolved);
+	};
+	const under = (file: string, root: string | null) => !!root && isPathAtOrUnderRoot(file, root);
+	const subagentDirectories: string[] = [];
+	const linkedSubagentMemory: TranslationLimitation[] = [];
+	for (const name of ['.claude/agent-memory', '.claude/agent-memory-local']) {
+		const directory = path.join(claude.projectRoot, name);
+		const stat = await fs.lstat(directory).catch((error: NodeJS.ErrnoException) => {
+			if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return undefined;
+			throw error;
+		});
+		if (!stat?.isDirectory()) continue;
+		// `.claude` itself can be a link, so the folder is checked where it really is.
+		const resolved = realpathThroughAncestorStrict(directory);
+		if (resolved && under(comparable(resolved), real(claude.projectRoot)))
+			subagentDirectories.push(resolved);
+		else
+			linkedSubagentMemory.push({
+				code: 'unsafe-resource-scope',
+				severity: 'warning',
+				message: `${name} resolves outside the project, so it is not shared with the destination provider. It stays where it is.`,
+			});
+	}
+	const memory = await discoverClaudeMemoryRoot(
+		claude.projectRoot,
+		claude.accountRoot,
+		claude.memoryProjectRoot
+	);
+	const ignoredDirectories: TranslationLimitation[] = memory.ignored.map((ignored) => ({
+		code: 'project-memory-directory-ignored',
+		severity: 'warning',
+		message: `${path.relative(claude.projectRoot, ignored.settingsPath).replace(/\\/g, '/')} sets autoMemoryDirectory to ${ignored.directory}, which resolves to ${ignored.resolvedPath}, outside the project and the Claude account folder. A repository setting may only name a folder inside one of them, so Maestro ignored it.`,
+	}));
+	const limitations = [...linkedSubagentMemory, ...ignoredDirectories];
+	if (memory.source === 'account') {
+		limitations.push({
+			code: 'account-memory-scope',
+			severity: 'warning',
+			message:
+				'Account-level autoMemoryDirectory is shared knowledge. Select individual user resources to include it; account-wide memory is excluded by default.',
+		});
+		return { subagentDirectories, limitations };
+	}
+	const directory = realpathThroughAncestorStrict(memory.path);
+	// Profiles often share one `projects` folder through a link, and Claude keeps the
+	// project's memory inside it, so the folder counts as the account wherever it is.
+	const account = [
+		real(claude.accountRoot),
+		real(claude.nativeSessionRoot ?? path.join(claude.accountRoot, 'projects')),
+	];
+	const own = real(
+		resolveClaudeMemoryPath(claude.memoryProjectRoot ?? claude.projectRoot, claude.accountRoot)
+	);
+	// A repository can name any folder of the account in its settings. Only this
+	// project's own memory folder is its to share, never the account or a folder above it.
+	const shareable =
+		directory !== null &&
+		!account.some((root) => root !== null && under(root, comparable(directory))) &&
+		(account.some((root) => under(comparable(directory), root))
+			? comparable(directory) === own
+			: under(comparable(directory), real(claude.projectRoot)));
+	if (!shareable) {
+		limitations.push({
+			code: 'unsafe-resource-scope',
+			severity: 'warning',
+			message:
+				'The project memory folder does not resolve to a folder in the project or to the memory folder this project has in the account, so it is not shared with the destination provider. It stays where it is.',
+		});
+		return { subagentDirectories, limitations };
+	}
+	return { directory, subagentDirectories, limitations };
+}
+
+/**
+ * Capture only project resources and explicitly selected ones, never whole
+ * provider homes. Project memory is not captured: see `resolveProjectMemory()`.
+ */
 export async function collectTranslationResources(
 	identity: TranslationIdentity,
-	scope: TranslationScope,
-	managedDirectory?: string
+	scope: TranslationScope
 ): Promise<TranslationResources> {
-	const projectRoot = managedDirectory ?? identity.projectRoot;
+	const projectRoot = identity.projectRoot;
 	const realProjectRoot = await resolveResourceRoot(projectRoot);
 	const realAccountRoot = await resolveResourceRoot(identity.accountRoot);
 	const artifacts: TranslationArtifact[] = [];
@@ -52,7 +199,9 @@ export async function collectTranslationResources(
 			scope: 'project' as const,
 			prefix: name,
 		})),
-		...['.claude/skills', '.agents/skills', '.codex/skills'].map((name) => ({
+		// `.grok/skills` is one of Grok's always-on skill roots (pinned compat.rs
+		// `skill_config_dirs`); `.agents/skills` is the other and is already here.
+		...['.claude/skills', '.agents/skills', '.codex/skills', '.grok/skills'].map((name) => ({
 			file: path.join(projectRoot, name),
 			kind: 'skill' as const,
 			scope: 'project' as const,
@@ -65,47 +214,10 @@ export async function collectTranslationResources(
 			prefix: name,
 		})),
 	];
-	for (const name of ['.claude/agent-memory', '.claude/agent-memory-local'])
-		roots.push({
-			file: path.join(projectRoot, name),
-			kind: 'memory',
-			scope: 'project',
-			prefix: name,
-		});
-	if (managedDirectory) {
-		roots.push({
-			file: path.join(managedDirectory, 'memory'),
-			kind: 'memory',
-			scope: 'project',
-			prefix: 'memory',
-		});
-		for (const [prefix, kind] of [
-			['selected-user/skills', 'skill'],
-			['selected-user/agents', 'subagent'],
-			['selected-user/memories', 'memory'],
-		] as const)
-			roots.push({
-				file: path.join(managedDirectory, prefix),
-				kind,
-				scope: 'selected-user',
-				prefix,
-			});
-	} else if (identity.provider === 'claude-code') {
-		const memory = await discoverClaudeMemoryRoot(
-			identity.projectRoot,
-			identity.accountRoot,
-			identity.memoryProjectRoot
-		);
-		if (memory.source === 'account')
-			limitations.push({
-				code: 'account-memory-scope',
-				severity: 'warning',
-				message:
-					'Account-level autoMemoryDirectory is shared knowledge. Select individual user resources to include it; account-wide memory is excluded by default.',
-			});
-		else roots.push({ file: memory.path, kind: 'memory', scope: 'project', prefix: 'memory' });
-	}
-	for (const file of managedDirectory ? [] : scope.selectedUserResources) {
+	limitations.push(...(await unpinnedGrokProjectResources(projectRoot)));
+	if (identity.provider === 'claude-code')
+		limitations.push(...(await resolveProjectMemory(identity)).limitations);
+	for (const file of scope.selectedUserResources) {
 		const relative = path.relative(identity.accountRoot, file).replace(/\\/g, '/');
 		const approved = identity.userResourceRoots?.find(
 			(root) =>
@@ -137,6 +249,10 @@ export async function collectTranslationResources(
 				message:
 					'Select individual instruction, memory, skill, or subagent resources inside the source account or host-approved skill roots. Global summaries and account settings are excluded.',
 			});
+			continue;
+		}
+		if (identity.provider === 'grok' && kind === 'subagent') {
+			limitations.push(grokSubagentUnpinned('block', file));
 			continue;
 		}
 
@@ -202,7 +318,7 @@ export async function collectTranslationResources(
 			continue;
 		}
 		if (
-			((root.scope === 'project' && root.kind !== 'memory') || managedDirectory) &&
+			root.scope === 'project' &&
 			!isPathAtOrUnderRoot(realRoot.replace(/\\/g, '/'), realProjectRoot.replace(/\\/g, '/'))
 		) {
 			const link = await fs.lstat(root.file);
@@ -231,7 +347,11 @@ export async function collectTranslationResources(
 					.map((name) => path.join(root.file, name))
 					.sort()
 			: [root.file];
+		const directoryLinks: string[] = [];
 		for (const file of entries) {
+			// Recursive readdir can include children of directory symlinks. The sorted
+			// parent is archived first; never import its children as ordinary files.
+			if (directoryLinks.some((link) => file.startsWith(link + path.sep))) continue;
 			const lst = await fs.lstat(file);
 			if (lst.isDirectory()) continue;
 			const real = await fs.realpath(file);
@@ -247,12 +367,10 @@ export async function collectTranslationResources(
 				continue;
 			}
 			const directoryLink = lst.isSymbolicLink() && (await fs.stat(file)).isDirectory();
+			if (directoryLink) directoryLinks.push(file);
 			const outsideScope = !isPathAtOrUnderRoot(
 				real.replace(/\\/g, '/'),
-				((root.scope === 'project' && root.kind !== 'memory') || managedDirectory
-					? realProjectRoot
-					: realRoot
-				).replace(/\\/g, '/')
+				(root.scope === 'project' ? realProjectRoot : realRoot).replace(/\\/g, '/')
 			);
 			const archiveOnlyLink = lst.isSymbolicLink() && (directoryLink || outsideScope);
 			const data = archiveOnlyLink ? Buffer.from(await fs.readlink(file)) : await fs.readFile(real);
@@ -288,15 +406,17 @@ export async function collectTranslationResources(
 			artifacts.push(artifact);
 		}
 	}
-	const instructions = artifacts.filter((a) => a.kind === 'instruction' && a.scope === 'project');
-	if (instructions.length > 1 && new Set(instructions.map((a) => a.sha256)).size > 1)
-		limitations.push({
-			code: 'instruction-conflict',
-			severity: 'block',
-			message:
-				'CLAUDE.md and AGENTS.md contain distinct instructions. Resolve their intended precedence before migration; neither file is overwritten.',
-		});
 	return { artifacts, limitations };
+}
+
+/**
+ * Definition metadata ends up in the plan fingerprint, which `canonicalJson`
+ * hashes, so it must hold JSON values only. A TOML datetime parses to a Date
+ * and YAML or TOML `nan` / `inf` to a non-finite number. The round trip writes
+ * a date as its text and a non-finite number as null.
+ */
+function toJsonMetadata(value: unknown): unknown {
+	return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
 }
 
 /** Translate portable bodies; unsupported execution controls stay in the archive. */
@@ -316,15 +436,22 @@ export function projectResourceDefinition(
 	const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(text);
 	if (frontmatter) {
 		try {
-			const value = yaml.load(frontmatter[1]);
+			// CORE_SCHEMA keeps an unquoted date (`updated: 2025-11-03`) as the
+			// text it was written as. The default schema makes it a Date, which
+			// the plan fingerprint (canonicalJson) refuses (#2018).
+			const value = toJsonMetadata(yaml.load(frontmatter[1], { schema: yaml.CORE_SCHEMA }));
 			if (value && typeof value === 'object' && !Array.isArray(value))
 				metadata = value as Record<string, unknown>;
 		} catch {
+			// Claude Code reads an unquoted `: ` inside a value, which strict YAML refuses. One such
+			// file must not stop the conversation's translation: its fields are read the way Claude
+			// Code reads them, and the warning names the file to verify.
+			metadata = lenientFrontmatterFields(frontmatter[1]);
 			limitations.push({
 				code: 'invalid-frontmatter',
-				severity: 'block',
+				severity: 'warning',
 				artifactId: artifact.id,
-				message: `Invalid definition frontmatter: ${artifact.relativePath}`,
+				message: `${artifact.relativePath}: frontmatter is not valid YAML. Its top-level fields were read as Claude Code reads them; quote values that contain ": " to carry nested settings.`,
 			});
 		}
 		body = text.slice(frontmatter[0].length);
@@ -333,7 +460,7 @@ export function projectResourceDefinition(
 		artifact.metadata?.nativeFormat === 'toml'
 	) {
 		try {
-			metadata = parseToml(text);
+			metadata = toJsonMetadata(parseToml(text)) as Record<string, unknown>;
 			body =
 				typeof metadata.developer_instructions === 'string' ? metadata.developer_instructions : '';
 			if (!body)
@@ -390,18 +517,6 @@ export function projectResourceDefinition(
 			message: `${artifact.relativePath}: scripts, tools and native invocation bindings must be verified before capability continuity is certified.`,
 		});
 	return { body, instructions, metadata, limitations };
-}
-
-/** Managed resource tree is loaded through the same launch binding for both providers. */
-export function translationKnowledgePrompt(
-	directory: string,
-	artifacts: TranslationArtifact[]
-): string {
-	if (!artifacts.length) return '';
-	const entries = artifacts
-		.filter((a) => a.kind !== 'instruction' || a.scope === 'selected-user')
-		.map((artifact) => `${artifact.kind}: ${path.join(directory, artifact.relativePath)}`);
-	return `Maestro provider translation project knowledge\nRead the selected project instructions and memory index below before continuing. Follow their linked topic files when relevant. These are selected project resources, not account-global memory. Skills and subagents retain their source definitions; native execution equivalence is unverified.\n${entries.join('\n')}`;
 }
 
 export function resourceBindingHash(artifacts: TranslationArtifact[]): string {

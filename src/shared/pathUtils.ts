@@ -64,9 +64,28 @@ export function expandTilde(filePath: string, homeDir?: string): string {
  * trailing slash (e.g. "/path/to/repo/"). Encoding that verbatim yields a
  * "...-repo-" directory that never exists, so every lookup silently comes back
  * empty. See: https://github.com/RunMaestro/Maestro/issues/1409
+ *
+ * A name longer than {@link CLAUDE_PROJECT_DIR_MAX} is cut there and given `-` and a hash of
+ * the path, as Claude Code 2.1.353 names it (measured: a 311-character cwd).
  */
 export function encodeClaudeProjectPath(projectPath: string): string {
-	return stripTrailingSeparators(projectPath).replace(/[^a-zA-Z0-9]/g, '-');
+	const trimmed = stripTrailingSeparators(projectPath);
+	const encoded = trimmed.replace(/[^a-zA-Z0-9]/g, '-');
+	if (encoded.length <= CLAUDE_PROJECT_DIR_MAX) return encoded;
+	return `${encoded.slice(0, CLAUDE_PROJECT_DIR_MAX)}-${claudeProjectPathHash(trimmed)}`;
+}
+
+/** The longest project folder name Claude Code writes in full. */
+export const CLAUDE_PROJECT_DIR_MAX = 200;
+
+/** Claude Code's hash for a long project path: a 32-bit string hash, its magnitude in base 36. */
+function claudeProjectPathHash(projectPath: string): string {
+	let hash = 0;
+	for (let i = 0; i < projectPath.length; i++) {
+		hash = (hash << 5) - hash + projectPath.charCodeAt(i);
+		hash |= 0;
+	}
+	return Math.abs(hash).toString(36);
 }
 
 /**
@@ -77,6 +96,69 @@ function stripTrailingSeparators(filePath: string): string {
 	const trimmed = filePath.replace(/[/\\]+$/, '');
 	if (trimmed === '' || /^[a-zA-Z]:$/.test(trimmed)) return filePath;
 	return trimmed;
+}
+
+const MISSING_PATH_COMPONENT_CODES = new Set(['ENOENT', 'ENOTDIR']);
+
+function walkRealpathThroughAncestor(startPath: string, strictMissingOnly: boolean): string | null {
+	let current = startPath;
+	const rest: string[] = [];
+	const maxSteps = strictMissingOnly ? 64 : Number.POSITIVE_INFINITY;
+	for (let i = 0; i < maxSteps; i++) {
+		try {
+			const real = fs.realpathSync.native(current);
+			return rest.length > 0 ? path.join(real, ...rest.reverse()) : real;
+		} catch (err) {
+			if (strictMissingOnly) {
+				const code = (err as { code?: unknown } | null)?.code;
+				if (typeof code !== 'string' || !MISSING_PATH_COMPONENT_CODES.has(code)) {
+					return null;
+				}
+				try {
+					fs.lstatSync(current);
+					// An entry exists at `current` (e.g., a dangling symlink or a symlink
+					// whose target traverses a non-directory) yet realpath could not resolve
+					// it. Fail closed instead of climbing past the unresolved entry.
+					return null;
+				} catch (lstatErr) {
+					const lstatCode = (lstatErr as { code?: unknown } | null)?.code;
+					if (typeof lstatCode !== 'string' || !MISSING_PATH_COMPONENT_CODES.has(lstatCode)) {
+						return null;
+					}
+				}
+			}
+			const parent = path.dirname(current);
+			if (parent === current) return null;
+			rest.push(path.basename(current));
+			current = parent;
+		}
+	}
+	return null;
+}
+
+/**
+ * Resolve symlinks through the nearest existing ancestor (sync), so a path that is not created yet resolves
+ * to where it would land. `p` unchanged when nothing on it resolves.
+ *
+ * It calls `fs.realpathSync.native`, never the JS `fs.realpathSync`: only the native one returns the on-disk
+ * case on macOS, where the file system is case-insensitive. The main process's real-path containment
+ * helpers (`src/main/utils/real-path-containment.ts`) and the memory-folder check in
+ * `src/shared/maestro-lib/translation/memory.ts` both judge a path through it.
+ */
+export function realpathThroughAncestor(p: string): string {
+	return walkRealpathThroughAncestor(p, false) ?? p;
+}
+
+/**
+ * Strict variant of {@link realpathThroughAncestor} that normalizes via `path.resolve(p)`
+ * and walks upward ONLY when each unresolved component is confirmed absent (`ENOENT` or
+ * `ENOTDIR` from both `fs.realpathSync.native` and `fs.lstatSync`). Existing entries that
+ * cannot be resolved (such as dangling symlinks or symlinks traversing a non-directory),
+ * inconclusive filesystem errors (`EACCES`, `ELOOP`, `EIO`, etc.), reaching the filesystem
+ * root without resolving, or exceeding the traversal cap fail closed by returning `null`.
+ */
+export function realpathThroughAncestorStrict(p: string): string | null {
+	return walkRealpathThroughAncestor(path.resolve(p), true);
 }
 
 /**
@@ -154,9 +236,32 @@ export function compareVersions(a: string, b: string): number {
 	if (preA && !preB) return -1; // 0.15.0-rc.1 < 0.15.0
 	if (!preA && !preB) return 0; // both stable, equal
 
-	// Both have pre-release suffixes - compare lexically
-	if (preA! < preB!) return -1;
-	if (preA! > preB!) return 1;
+	// Both have pre-release suffixes - apply semver 2.0.0 §11.4 precedence:
+	// compare dot-separated identifiers left-to-right; numeric identifiers compare
+	// numerically and sort below alphanumeric ones; a shorter list sorts lower.
+	const idsA = preA!.split('.');
+	const idsB = preB!.split('.');
+	const minLen = Math.min(idsA.length, idsB.length);
+	const numericRe = /^\d+$/;
+	for (let i = 0; i < minLen; i++) {
+		const idA = idsA[i];
+		const idB = idsB[i];
+		if (idA === idB) continue;
+		const aIsNum = numericRe.test(idA);
+		const bIsNum = numericRe.test(idB);
+		if (aIsNum && bIsNum) {
+			const na = Number(idA);
+			const nb = Number(idB);
+			if (na !== nb) return na < nb ? -1 : 1;
+		} else if (aIsNum !== bIsNum) {
+			return aIsNum ? -1 : 1;
+		} else {
+			return idA < idB ? -1 : 1;
+		}
+	}
+	if (idsA.length !== idsB.length) {
+		return idsA.length < idsB.length ? -1 : 1;
+	}
 	return 0;
 }
 
@@ -332,6 +437,8 @@ export function buildExpandedPath(customPaths?: string[]): string {
 			path.join(appData, 'npm', 'node_modules', '@anthropic-ai', 'claude-code', 'cli'),
 			// Codex CLI install location (npm global)
 			path.join(appData, 'npm', 'node_modules', '@openai', 'codex', 'bin'),
+			// Antigravity CLI (agy) install.ps1 / install.cmd location
+			path.join(localAppData, 'agy', 'bin'),
 			// User local programs
 			path.join(localAppData, 'Programs'),
 			path.join(localAppData, 'Microsoft', 'WindowsApps'),
@@ -354,6 +461,7 @@ export function buildExpandedPath(customPaths?: string[]): string {
 			// Scoop package manager
 			path.join(home, 'scoop', 'shims'),
 			path.join(home, 'scoop', 'apps', 'opencode', 'current'),
+			path.join(home, 'scoop', 'apps', 'kilo', 'current'),
 			// Chocolatey
 			path.join(process.env.ChocolateyInstall || 'C:\\ProgramData\\chocolatey', 'bin'),
 			// Go binaries
@@ -380,6 +488,7 @@ export function buildExpandedPath(customPaths?: string[]): string {
 			`${home}/bin`, // User bin directory
 			`${home}/.claude/local`, // Claude local install location
 			`${home}/.opencode/bin`, // OpenCode installer default location
+			`${home}/.kilo/bin`, // Kilo installer default location
 			'/home/linuxbrew/.linuxbrew/bin', // Linuxbrew
 			'/usr/bin',
 			'/bin',

@@ -12,6 +12,8 @@ import {
 import type { CrossAgentRequest, CrossAgentResponseChunk } from '../../shared/crossAgentTypes';
 import { spawnGroupChatAgent } from '../../main/group-chat/spawnGroupChatAgent';
 import { buildMaestroSystemPromptForSession } from '../../main/utils/maestro-system-prompt';
+import { getAgentDefinition } from '../../main/agents/definitions';
+import { isOpencodeReadOnlyConfig } from '../../shared/opencodePermissions';
 
 /**
  * The desktop's binding of the consult service: the dispatch rules themselves (prompt, budgets,
@@ -67,8 +69,14 @@ const targetSession = (): CrossAgentTargetSession => ({
 
 function harness(
 	sshStore: unknown = null,
-	overrides: { request?: Partial<CrossAgentRequest>; agent?: Record<string, unknown> } = {}
+	overrides: {
+		request?: Partial<CrossAgentRequest>;
+		agent?: Record<string, unknown>;
+		target?: Partial<CrossAgentTargetSession>;
+		writable?: boolean;
+	} = {}
 ) {
+	const definition = getAgentDefinition(overrides.target?.toolType ?? 'claude-code')!;
 	const processManager = new FakeProcessManager();
 	const chunks: CrossAgentResponseChunk[] = [];
 	const dispatch = () =>
@@ -83,13 +91,16 @@ function harness(
 					args: [],
 					available: true,
 					fullAccessArgs: ['--dangerously-skip-permissions'],
-					readOnlyArgs: ['--permission-mode', 'plan'],
+					readOnlyArgs: definition.readOnlyArgs,
+					defaultEnvVars: definition.defaultEnvVars,
+					readOnlyEnvOverrides: definition.readOnlyEnvOverrides,
 					readOnlyCliEnforced: true,
 					...overrides.agent,
 				}),
 			} as never,
 			sshStore: sshStore as never,
-			getTargetSession: targetSession,
+			getTargetSession: () => ({ ...targetSession(), ...overrides.target }),
+			writable: overrides.writable,
 			onChunk: (c) => chunks.push(c),
 		});
 	// The runner keys its listeners on `cross-agent-<requestId>`; request() uses 'r1'.
@@ -121,6 +132,37 @@ describe('the desktop consult runner', () => {
 	it('exports the prompt builders the renderer and tests still import from here', () => {
 		expect(serializeTranscript([{ source: 'user', text: 'Hi' }])).toBe('**User:** Hi');
 		expect(buildCrossAgentPrompt(request())).toContain('There is no prior conversation to read');
+	});
+
+	it('spawns a read-only consult with the shell tools off', async () => {
+		await harness().dispatch();
+
+		const config = vi.mocked(spawnGroupChatAgent).mock.calls[0][0];
+		expect(config.readOnlyMode).toBe(true);
+		expect(config.args).toEqual(
+			expect.arrayContaining(['--permission-mode', 'plan', '--disallowedTools=Bash'])
+		);
+	});
+
+	it.each([
+		['read-only consult', false, 'plan'],
+		['writable delegation', true, 'build'],
+	])('runs a %s to an OpenCode target on the right agent', async (_label, writable, agentName) => {
+		const { dispatch } = harness(null, {
+			writable,
+			agent: { ...getAgentDefinition('opencode'), path: 'opencode' },
+			target: {
+				toolType: 'opencode',
+				customArgs: '--agent build',
+				customEnvVars: { OPENCODE_CONFIG_CONTENT: '{"permission":"allow"}' },
+			},
+		});
+		await dispatch();
+
+		const config = vi.mocked(spawnGroupChatAgent).mock.calls[0][0];
+		const agents = config.args.filter((_arg, i) => config.args[i - 1] === '--agent');
+		expect(agents).toEqual([agentName]);
+		expect(isOpencodeReadOnlyConfig(config.customEnvVars?.OPENCODE_CONFIG_CONTENT)).toBe(!writable);
 	});
 
 	it('hands the consulted agent its own Maestro system prompt (fresh session)', async () => {
@@ -271,6 +313,27 @@ describe('the desktop consult runner', () => {
 		emitExit(0);
 
 		for (const evt of LISTENED) expect(processManager.listenerCount(evt)).toBe(0);
+	});
+
+	// Only an older maestro-p (an SSH remote) still exits 7: current maestro-p
+	// always answers claude's folder-trust prompt "Yes".
+	it('names the untrusted folder when maestro-p exits 7, not "no visible output"', async () => {
+		const { chunks, dispatch, emitExit } = harness();
+		await dispatch();
+
+		emitExit(7);
+
+		expect(chunks[0].error).toContain('has not trusted the folder /proj');
+		expect(chunks[0].error).not.toContain('no visible output');
+	});
+
+	it('keeps the generic message for exit 7 from a non-Claude target', async () => {
+		const { chunks, dispatch, emitExit } = harness(null, { target: { toolType: 'codex' } });
+		await dispatch();
+
+		emitExit(7);
+
+		expect(chunks[0].error).toContain('produced no visible output (exit code 7)');
 	});
 
 	it('kills the process and flushes the partial output once it goes silent', async () => {

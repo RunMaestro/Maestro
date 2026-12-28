@@ -10,6 +10,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as os from 'os';
 import * as path from 'path';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import { registerDirectorNotesHandlers } from '../../../../main/ipc/handlers/director-notes';
 import {
 	HistoryBucketCache,
@@ -20,6 +21,13 @@ import type { HistoryManager } from '../../../../main/history-manager';
 import type { HistoryEntry } from '../../../../shared/types';
 import { MAX_ENTRIES_PER_SESSION } from '../../../../shared/history';
 import {
+	HOSTED_HISTORY_BUDGET_MS,
+	resetHostedHistoryCache,
+} from '../../../../main/utils/director-notes-hosted-history';
+import { setPeerMirrorService } from '../../../../main/federation/auto-state';
+import type { PeerMirrorService } from '../../../../main/federation/peer-mirror-service';
+import {
+	prepareSharedHistoryForSynopsis,
 	resetSharedHistoryScopeCache,
 	SSH_SCOPE_BUDGET_MS,
 	SSH_SCOPE_FRESH_MS,
@@ -27,18 +35,11 @@ import {
 
 // Mock electron's ipcMain. `app` is needed because the shared-history collector
 // materializes its cross-host corpus into userData for the synopsis agent.
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-	app: {
-		getPath: vi.fn(() => '/tmp/maestro-test-userdata'),
-	},
-	BrowserWindow: {
-		getAllWindows: vi.fn(() => []),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron({
+		app: { getPath: vi.fn(() => '/tmp/maestro-test-userdata') },
+	})
+);
 
 // Mock the history-manager module
 vi.mock('../../../../main/history-manager', () => ({
@@ -87,16 +88,6 @@ vi.mock('../../../../main/stores', () => ({
 	getSettingsStore: (...args: any[]) => mockGetSettingsStore(...args),
 }));
 
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 // Mock the context-groomer module
 vi.mock('../../../../main/utils/context-groomer', () => ({
 	groomContext: vi.fn(),
@@ -111,7 +102,8 @@ vi.mock('../../../../main/prompt-manager', () => ({
 }));
 
 describe('director-notes IPC handlers', () => {
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	let mockHistoryManager: Partial<HistoryManager>;
 	let mockProcessManager: any;
 	let mockAgentDetector: any;
@@ -132,6 +124,7 @@ describe('director-notes IPC handlers', () => {
 		// SSH scope reads are cached for SSH_SCOPE_FRESH_MS; without a reset one
 		// case's remote entries leak into the next.
 		resetSharedHistoryScopeCache();
+		resetHostedHistoryCache();
 
 		// Create mock process manager and agent detector
 		mockProcessManager = {
@@ -164,11 +157,7 @@ describe('director-notes IPC handlers', () => {
 			get: vi.fn().mockReturnValue([]),
 		});
 
-		// Capture all registered handlers
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		// Register handlers with mock dependencies
 		registerDirectorNotesHandlers({
@@ -181,6 +170,7 @@ describe('director-notes IPC handlers', () => {
 
 	afterEach(() => {
 		handlers.clear();
+		setPeerMirrorService(null);
 	});
 
 	describe('registration', () => {
@@ -233,6 +223,52 @@ describe('director-notes IPC handlers', () => {
 			expect(result.entries[1].sourceSessionId).toBe('session-2');
 			expect(result.total).toBe(2);
 			expect(result.hasMore).toBe(false);
+		});
+
+		// The renderer used to search only the page it had loaded, so a match past
+		// the newest 100 rows was invisible. The search now runs here, before
+		// pagination, and reaches fields the old filter skipped (tab name, response).
+		it('searches the whole window before paginating, leaving stats unsearched', async () => {
+			const now = Date.now();
+			vi.mocked(mockHistoryManager.listSessionsWithHistory).mockReturnValue(['session-1']);
+			vi.mocked(mockHistoryManager.getEntries).mockReturnValue([
+				...Array.from({ length: 150 }, (_, i) =>
+					createMockEntry({ id: `noise-${i}`, timestamp: now - 1000 - i, summary: 'Heartbeat' })
+				),
+				createMockEntry({
+					id: 'tab-hit',
+					timestamp: now - 60_000,
+					summary: 'Confirmed no desktop exists',
+					sessionName: 'Banaco Persona Desktop Setup Check',
+				}),
+				createMockEntry({
+					id: 'response-hit',
+					timestamp: now - 70_000,
+					summary: 'Renamed the desktop',
+					fullResponse: 'The Maestro PERSONAS seat desktop stays on 3020.',
+				}),
+			]);
+
+			const handler = handlers.get('director-notes:getUnifiedHistory');
+			const result = await handler!({} as any, { lookbackDays: 7, limit: 100, search: 'persona' });
+
+			expect(result.entries.map((e: any) => e.id)).toEqual(['tab-hit', 'response-hit']);
+			expect(result.total).toBe(2);
+			expect(result.stats.totalCount).toBe(152);
+		});
+
+		it('treats a blank search as no search', async () => {
+			const now = Date.now();
+			vi.mocked(mockHistoryManager.listSessionsWithHistory).mockReturnValue(['session-1']);
+			vi.mocked(mockHistoryManager.getEntries).mockReturnValue([
+				createMockEntry({ id: 'e1', timestamp: now - 1000 }),
+				createMockEntry({ id: 'e2', timestamp: now - 2000 }),
+			]);
+
+			const handler = handlers.get('director-notes:getUnifiedHistory');
+			const result = await handler!({} as any, { lookbackDays: 7, search: '   ' });
+
+			expect(result.total).toBe(2);
 		});
 
 		it('should include stats in the response', async () => {
@@ -1132,6 +1168,38 @@ describe('director-notes IPC handlers', () => {
 			expect(result.stats.agentCount).toBe(2);
 		});
 
+		// History sharing is one setting stored in two fields; Director's Notes reads
+		// the remote folder for an SSH agent that shares through either one.
+		it('reads the remote folder of an SSH agent shared through either field', async () => {
+			mockGetSessionsStore.mockReturnValue({
+				get: vi.fn().mockReturnValue([
+					{
+						id: 'session-1',
+						name: 'Local Agent',
+						cwd: '/remote/project',
+						projectRoot: '/remote/project',
+						sessionSshRemoteConfig: {
+							enabled: true,
+							remoteId: 'petopswatt',
+							shareHistoryToProjectDir: true,
+						},
+					},
+				]),
+			});
+			mockGetSshRemoteById.mockReturnValue({ id: 'petopswatt', host: 'petopswatt', port: 22 });
+			vi.mocked(mockHistoryManager.listSessionsWithHistory).mockReturnValue([]);
+			mockReadRemoteEntriesSsh.mockResolvedValue([]);
+
+			const handler = handlers.get('director-notes:getUnifiedHistory');
+			await handler!({} as any, { lookbackDays: 7 });
+
+			expect(mockReadRemoteEntriesSsh).toHaveBeenCalledWith(
+				'/remote/project',
+				expect.objectContaining({ id: 'petopswatt' }),
+				expect.anything()
+			);
+		});
+
 		it('reads a peer host’s file up to the user’s entry limit', async () => {
 			withSshAgent();
 			mockGetSettingsStore.mockReturnValue({
@@ -1349,12 +1417,135 @@ describe('director-notes IPC handlers', () => {
 		});
 	});
 
+	describe('hosted agents', () => {
+		const hostRead = vi.fn<(peer: unknown, agentId: string) => Promise<HistoryEntry[]>>();
+
+		beforeEach(() => {
+			hostRead.mockReset();
+			mockGetSessionsStore.mockReturnValue({
+				get: vi.fn().mockReturnValue([
+					{
+						id: 'session-1',
+						name: 'Moved Agent',
+						cwd: '/p',
+						liftedTo: { peer: 'station', agentId: 'host-agent', at: 1 },
+					},
+				]),
+			});
+			setPeerMirrorService({ history: hostRead } as unknown as PeerMirrorService);
+			vi.mocked(mockHistoryManager.listSessionsWithHistory!).mockResolvedValue(['session-1']);
+			vi.mocked(mockHistoryManager.getEntries!).mockResolvedValue([
+				createMockEntry({ id: 'before-move', timestamp: Date.now() - 5000 }),
+				createMockEntry({ id: 'on-both', timestamp: Date.now() - 4000 }),
+			]);
+		});
+
+		afterEach(() => {
+			vi.useRealTimers();
+		});
+
+		const list = () =>
+			handlers.get('director-notes:getUnifiedHistory')!({} as any, { lookbackDays: 7 });
+		const hostEntry = (id: string, overrides: Partial<HistoryEntry> = {}) =>
+			createMockEntry({
+				id,
+				sessionId: 'host-agent',
+				timestamp: Date.now() - 1000,
+				...overrides,
+			});
+
+		it('adds what the host recorded to the local agent, each entry once', async () => {
+			hostRead.mockResolvedValue([hostEntry('after-move'), hostEntry('on-both')]);
+
+			const result = await list();
+
+			expect(hostRead).toHaveBeenCalledWith('station', 'host-agent');
+			expect(result.entries.map((e: HistoryEntry) => e.id).sort()).toEqual([
+				'after-move',
+				'before-move',
+				'on-both',
+			]);
+			expect(
+				new Set(result.entries.map((e: any) => `${e.sourceSessionId}/${e.sessionId}`))
+			).toEqual(new Set(['session-1/session-1']));
+			expect(result.stats).toMatchObject({ agentCount: 1, totalCount: 3 });
+		});
+
+		it('lists a hosted agent with no History file on this machine', async () => {
+			vi.mocked(mockHistoryManager.listSessionsWithHistory!).mockResolvedValue([]);
+			hostRead.mockResolvedValue([hostEntry('after-move')]);
+
+			const result = await list();
+
+			expect(result.entries).toEqual([
+				expect.objectContaining({ id: 'after-move', agentName: 'Moved Agent' }),
+			]);
+		});
+
+		it('never waits past the budget for a dead host, and keeps its last good read', async () => {
+			vi.useFakeTimers();
+			hostRead.mockReturnValueOnce(new Promise(() => {}));
+			const first = list();
+			await vi.advanceTimersByTimeAsync(HOSTED_HISTORY_BUDGET_MS);
+			expect((await first).entries).toHaveLength(2);
+
+			hostRead.mockResolvedValueOnce([hostEntry('after-move')]);
+			expect((await list()).entries).toHaveLength(3);
+
+			hostRead.mockRejectedValueOnce(new Error('not connected'));
+			expect((await list()).entries).toHaveLength(3);
+		});
+
+		it('never serves or stores a cached graph, whose fingerprint cannot see the host', async () => {
+			const cache = { get: vi.fn(), set: vi.fn() };
+			setHistoryBucketCacheForTest(cache as unknown as HistoryBucketCache);
+			try {
+				hostRead.mockResolvedValue([hostEntry('after-move')]);
+				const graph = await handlers.get('director-notes:getGraphData')!({} as any, 10, null);
+				expect(graph.totalCount).toBe(3);
+				expect(cache.get).not.toHaveBeenCalled();
+				expect(cache.set).not.toHaveBeenCalled();
+			} finally {
+				setHistoryBucketCacheForTest(null);
+			}
+		});
+
+		it('hands the synopsis only what the host recorded, with the agent named', async () => {
+			hostRead.mockResolvedValue([hostEntry('after-move'), hostEntry('on-both')]);
+
+			await prepareSharedHistoryForSynopsis(0);
+
+			const written = JSON.parse(mockWriteFile.mock.calls[0][1]);
+			expect(written.entries).toEqual([
+				expect.objectContaining({
+					id: 'after-move',
+					sessionId: 'session-1',
+					agentName: 'Moved Agent',
+				}),
+			]);
+		});
+	});
+
 	describe('director-notes:generateSynopsis', () => {
 		// The manifest is scoped to sessions that have entries inside the lookback
 		// window, so default getEntries to a fresh entry. Tests that exercise the
 		// empty / out-of-window paths override this explicitly.
 		beforeEach(() => {
 			vi.mocked(mockHistoryManager.getEntries).mockReturnValue([createMockEntry()]);
+		});
+
+		it("refuses before resolving a provider while Director's Notes is off", async () => {
+			mockGetSettingsStore.mockReturnValueOnce({
+				get: vi.fn((key: string) =>
+					key === 'encoreFeatures' ? { directorNotes: false } : undefined
+				),
+			});
+
+			const handler = handlers.get('director-notes:generateSynopsis');
+			await expect(
+				handler!({} as any, { lookbackDays: 7, provider: 'claude-code' })
+			).rejects.toThrow('DirectorNotesDisabled');
+			expect(mockAgentDetector.getAgent).not.toHaveBeenCalled();
 		});
 
 		it('should return error when agent is not available', async () => {

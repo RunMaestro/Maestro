@@ -17,13 +17,13 @@ import { logger } from '../host';
  * Characters that require quoting in cmd.exe.
  * Based on cmd.exe special characters: https://ss64.com/nt/syntax-esc.html
  */
-const CMD_SPECIAL_CHARS = /[ &|<>^%!()"\n\r#?*]/;
+const CMD_SPECIAL_CHARS = /[ \t&|<>^%!()"\n\r#?*]/;
 
 /**
  * Characters that require quoting in PowerShell.
  * Based on PowerShell special characters: https://ss64.com/ps/syntax-esc.html
  */
-const POWERSHELL_SPECIAL_CHARS = /[ &|<>^%!()"\n\r#?*`$@{}[\]';,]/;
+const POWERSHELL_SPECIAL_CHARS = /[ \t&|<>^%!()"\n\r#?*`$@{}[\]';,]/;
 
 /**
  * Escape a single argument for use in cmd.exe.
@@ -36,7 +36,10 @@ const POWERSHELL_SPECIAL_CHARS = /[ &|<>^%!()"\n\r#?*`$@{}[\]';,]/;
  * @param arg - The argument to escape
  * @returns The escaped argument safe for cmd.exe
  */
+/** Quote one cmd.exe argument, preserving empty strings and shell-special characters. */
 export function escapeCmdArg(arg: string): string {
+	// cmd.exe drops an unquoted empty element; preserve it as an actual empty argument.
+	if (arg.length === 0) return '""';
 	// If no special characters and not too long, return as-is
 	if (!CMD_SPECIAL_CHARS.test(arg) && arg.length <= 100) {
 		return arg;
@@ -63,6 +66,8 @@ export function escapeCmdArg(arg: string): string {
  * @returns The escaped argument safe for PowerShell
  */
 export function escapePowerShellArg(arg: string): string {
+	// PowerShell drops an unquoted empty element; preserve it as an actual empty argument.
+	if (arg.length === 0) return "''";
 	// If no special characters and not too long, return as-is
 	if (!POWERSHELL_SPECIAL_CHARS.test(arg) && arg.length <= 100) {
 		return arg;

@@ -37,6 +37,7 @@ import { formatDurationCompact } from '../../shared/duration';
 import { captureException, captureMessage } from '../utils/sentry';
 import { generateId } from '../utils/ids';
 import { logger } from '../utils/logger';
+import type { LeaderboardRegistration } from '../types';
 
 /** Settings key holding the queue of deltas that failed to submit. */
 export const LEADERBOARD_OUTBOX_KEY = 'leaderboardDeltaOutbox';
@@ -234,8 +235,66 @@ export async function recoverUncommittedAutoRunCredit(): Promise<number> {
 }
 
 // ============================================================================
+// Install binding
+// ============================================================================
+
+/** The server's spelling of an email: it trims and lowercases before every lookup. */
+export function normalizeLeaderboardEmail(email: string): string {
+	return email.trim().toLowerCase();
+}
+
+/**
+ * Whether an `auth-status` answer belongs to the email this install registers.
+ *
+ * The server resolves `auth-status` by clientToken alone. An install that has
+ * confirmed two different emails leaves its clientToken on BOTH subscriber
+ * rows, and the server answers with the older one. The client then stored the
+ * previous email's auth token under the current email, and every submit and
+ * Pull Down came back 401 (issue #2011). An answer that names no email (an
+ * older server) is accepted as before.
+ */
+export function authStatusMatchesEmail(statusEmail: string | undefined, email: string): boolean {
+	if (!statusEmail) return true;
+	return normalizeLeaderboardEmail(statusEmail) === normalizeLeaderboardEmail(email);
+}
+
+// ============================================================================
 // Submission
 // ============================================================================
+
+/** The identity and social handles a submission carries for its profile. */
+export type LeaderboardProfileFields = Pick<
+	LeaderboardRegistration,
+	| 'email'
+	| 'displayName'
+	| 'githubUsername'
+	| 'twitterHandle'
+	| 'linkedinHandle'
+	| 'discordUsername'
+	| 'blueskyHandle'
+>;
+
+/**
+ * The profile part of a submit payload, from the stored registration.
+ *
+ * Every submit path must send the whole set. The server keeps the stored
+ * profile only when a submission carries no handles at all; one that carries
+ * any handle is authoritative, so a handle left out here is CLEARED on
+ * runmaestro.ai (the Bluesky icon vanished this way from background submits).
+ */
+export function leaderboardProfileFields(
+	registration: LeaderboardRegistration
+): LeaderboardProfileFields {
+	return {
+		email: registration.email,
+		displayName: registration.displayName,
+		githubUsername: registration.githubUsername,
+		twitterHandle: registration.twitterHandle,
+		linkedinHandle: registration.linkedinHandle,
+		discordUsername: registration.discordUsername,
+		blueskyHandle: registration.blueskyHandle,
+	};
+}
 
 /**
  * POST one delta. Returns false for any outcome that did not reach the server's
@@ -252,11 +311,7 @@ async function postLeaderboardDelta(args: SubmitLeaderboardTimeDeltaArgs): Promi
 
 	try {
 		const result = await window.maestro.leaderboard.submit({
-			email: registration.email,
-			displayName: registration.displayName,
-			githubUsername: registration.githubUsername,
-			twitterHandle: registration.twitterHandle,
-			linkedinHandle: registration.linkedinHandle,
+			...leaderboardProfileFields(registration),
 			badgeLevel: badge?.level ?? 0,
 			badgeName: badge?.name ?? 'No Badge Yet',
 			cumulativeTimeMs: stats.cumulativeTimeMs,

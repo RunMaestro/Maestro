@@ -15,7 +15,7 @@
  */
 
 /** The verbs a window command can carry. */
-export const WINDOW_COMMAND_ACTIONS = ['list', 'move-agent', 'move-group'] as const;
+export const WINDOW_COMMAND_ACTIONS = ['list', 'agent-roster', 'move-agent', 'move-group'] as const;
 
 export type WindowCommandAction = (typeof WINDOW_COMMAND_ACTIONS)[number];
 
@@ -55,6 +55,8 @@ export interface WindowSummary {
 export interface WindowCommandResult {
 	success: boolean;
 	error?: string;
+	/** `agent-roster` only: every agent the renderer holds, worktree children included. */
+	agents?: Array<{ id: string; name: string }>;
 	/** `list` only. */
 	windows?: WindowSummary[];
 	/** Moves only: the window the agents landed in. */
@@ -63,6 +65,14 @@ export interface WindowCommandResult {
 	windowLabel?: string;
 	/** Moves only: every agent id that moved, worktree children included. */
 	movedAgentIds?: string[];
+}
+
+/** The two fields a caller resolves an agent by. A row missing either is dropped. */
+function rosterRows(rows: unknown[]): Array<{ id: string; name: string }> {
+	return rows.flatMap((row) => {
+		const { id, name } = (row ?? {}) as { id?: unknown; name?: unknown };
+		return typeof id === 'string' && typeof name === 'string' ? [{ id, name }] : [];
+	});
 }
 
 /**
@@ -83,6 +93,7 @@ export function normalizeWindowCommandResult(raw: unknown): WindowCommandResult 
 	}
 	return {
 		success: true,
+		...(Array.isArray(candidate.agents) ? { agents: rosterRows(candidate.agents) } : {}),
 		...(Array.isArray(candidate.windows) ? { windows: candidate.windows } : {}),
 		...(typeof candidate.windowId === 'string' ? { windowId: candidate.windowId } : {}),
 		...(typeof candidate.windowLabel === 'string' ? { windowLabel: candidate.windowLabel } : {}),
@@ -105,7 +116,7 @@ export function parseWindowCommandRequest(
 			error: `Invalid or missing window action. Must be one of: ${WINDOW_COMMAND_ACTIONS.join(', ')}`,
 		};
 	}
-	if (action === 'list') return { ok: true, request: { action } };
+	if (action === 'list' || action === 'agent-roster') return { ok: true, request: { action } };
 
 	const targetId = typeof message.targetId === 'string' ? message.targetId.trim() : '';
 	const to = typeof message.to === 'string' ? message.to.trim() : '';

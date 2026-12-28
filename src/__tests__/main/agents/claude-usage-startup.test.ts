@@ -55,34 +55,14 @@ vi.mock('fs', async () => {
 	};
 });
 
-vi.mock('electron-store', () => {
-	return {
-		default: class MockStore {
-			data: Record<string, unknown>;
-			constructor(options: Record<string, unknown>) {
-				this.data = { ...((options.defaults as Record<string, unknown>) ?? {}) };
-			}
-			get(key: string, defaultValue?: unknown): unknown {
-				if (Object.prototype.hasOwnProperty.call(this.data, key)) {
-					return this.data[key];
-				}
-				return defaultValue;
-			}
-			set(key: string, value: unknown): void {
-				this.data[key] = value;
-			}
-		},
-	};
+vi.mock('electron-store', async () => {
+	const { createElectronStoreMock } = await import('../../helpers/mockElectronStore');
+	return createElectronStoreMock();
 });
 
 vi.mock('os', async () => {
-	const actual = await vi.importActual<typeof import('os')>('os');
-	const homedir = () => '/Users/test';
-	return {
-		...actual,
-		homedir,
-		default: { ...actual, homedir },
-	};
+	const { createMockOsWithHomedir } = await import('../../helpers/mockElectronStore');
+	return createMockOsWithHomedir(() => vi.importActual<typeof import('os')>('os'));
 });
 
 import * as fs from 'fs';
@@ -99,6 +79,7 @@ import {
 	type UsageSnapshot,
 } from '../../../main/stores/claudeUsageStore';
 import { canonKey } from '../../helpers/pathExpect';
+import { makeFakeStore as makeStore } from '../../helpers/mockElectronStore';
 import {
 	clearRememberedQuotaAccounts,
 	getRememberedQuotaAccountKeys,
@@ -108,28 +89,6 @@ import {
 
 const FROZEN_NOW = new Date('2026-05-15T12:00:00.000Z').getTime();
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
-
-interface FakeStore<T> {
-	get(key: string, defaultValue?: unknown): unknown;
-	set(key: string, value: unknown): void;
-	_data: T;
-}
-
-function makeStore<T extends Record<string, unknown>>(data: T): FakeStore<T> {
-	const _data = { ...data };
-	return {
-		_data,
-		get(key: string, defaultValue?: unknown): unknown {
-			if (Object.prototype.hasOwnProperty.call(_data, key)) {
-				return (_data as Record<string, unknown>)[key];
-			}
-			return defaultValue;
-		},
-		set(key: string, value: unknown): void {
-			(_data as Record<string, unknown>)[key] = value;
-		},
-	};
-}
 
 function makeDetector(agentResult: unknown): {
 	getAgent: ReturnType<typeof vi.fn>;
@@ -1050,6 +1009,90 @@ describe('claude-usage-startup → runStartupUsageSampling', () => {
 				expect(sampleUsageMock).toHaveBeenCalledWith(
 					expect.objectContaining({ configDir: remoteKey })
 				);
+			});
+
+			it('keeps default-login mode (no configDir) when refreshing a remembered ~/.claude account', async () => {
+				const defaultKey = canonKey(path.join('/Users/test', '.claude'));
+				setSnapshot(makeSnapshot({ configDirKey: defaultKey, explicitConfigDir: false }));
+				sampleUsageMock.mockResolvedValue(
+					makeSnapshot({ configDirKey: defaultKey, explicitConfigDir: false })
+				);
+				const restore = stubAccountDirs([]);
+				const stat = vi
+					.spyOn(fs.promises, 'stat')
+					.mockResolvedValue({ isDirectory: () => true } as never);
+
+				try {
+					await runStartupUsageSampling(sshOnlyDeps());
+				} finally {
+					stat.mockRestore();
+					restore();
+				}
+
+				expect(sampleUsageMock).toHaveBeenCalledTimes(1);
+				const call = sampleUsageMock.mock.calls[0][0];
+				expect(call.configDir).toBeUndefined();
+				expect(call.configDirKey).toBe(defaultKey);
+				expect(call.explicitConfigDir).toBe(false);
+			});
+
+			it('strips inherited agent-level CLAUDE_CONFIG_DIR for a remembered default account', async () => {
+				const defaultKey = canonKey(path.join('/Users/test', '.claude'));
+				setSnapshot(makeSnapshot({ configDirKey: defaultKey, explicitConfigDir: false }));
+				sampleUsageMock.mockResolvedValue(
+					makeSnapshot({ configDirKey: defaultKey, explicitConfigDir: false })
+				);
+				const restore = stubAccountDirs([]);
+				const stat = vi
+					.spyOn(fs.promises, 'stat')
+					.mockResolvedValue({ isDirectory: () => true } as never);
+
+				const deps = sshOnlyDeps();
+				(deps.agentConfigsStore as any) = {
+					get: () => ({
+						'claude-code': {
+							customEnvVars: { CLAUDE_CONFIG_DIR: '/Users/test/.claude-other', FOO: 'bar' },
+						},
+					}),
+				};
+
+				try {
+					await runStartupUsageSampling(deps);
+				} finally {
+					stat.mockRestore();
+					restore();
+				}
+
+				expect(sampleUsageMock).toHaveBeenCalledTimes(1);
+				const call = sampleUsageMock.mock.calls[0][0];
+				expect(call.configDir).toBeUndefined();
+				expect(call.configDirKey).toBe(defaultKey);
+				expect(call.explicitConfigDir).toBe(false);
+				expect(call.customEnvVars?.CLAUDE_CONFIG_DIR).toBeUndefined();
+				expect(call.customEnvVars?.FOO).toBe('bar');
+			});
+
+			it('keeps explicitConfigDir unset for a remembered ~/.claude account with no stored mode', async () => {
+				const defaultKey = canonKey(path.join('/Users/test', '.claude'));
+				rememberQuotaAccounts('claude-code', [defaultKey]);
+				sampleUsageMock.mockResolvedValue(makeSnapshot({ configDirKey: defaultKey }));
+				const restore = stubAccountDirs([]);
+				const stat = vi
+					.spyOn(fs.promises, 'stat')
+					.mockResolvedValue({ isDirectory: () => true } as never);
+
+				try {
+					await runStartupUsageSampling(sshOnlyDeps());
+				} finally {
+					stat.mockRestore();
+					restore();
+				}
+
+				expect(sampleUsageMock).toHaveBeenCalledTimes(1);
+				const call = sampleUsageMock.mock.calls[0][0];
+				expect(call.configDir).toBeUndefined();
+				expect(call.configDirKey).toBe(defaultKey);
+				expect(call.explicitConfigDir).toBeUndefined();
 			});
 
 			it('does not re-sample a remembered account whose dir is gone', async () => {

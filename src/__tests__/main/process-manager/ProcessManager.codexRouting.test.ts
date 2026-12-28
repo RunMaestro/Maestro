@@ -16,6 +16,7 @@
  * The spawners are capture-only stubs, so nothing is launched.
  */
 
+import * as os from 'os';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { ProcessConfig, SpawnResult } from '../../../main/process-manager';
 
@@ -82,15 +83,6 @@ vi.mock('../../../main/process-manager/spawners/CodexAppServerSpawner', () => ({
 	},
 }));
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		debug: vi.fn(),
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
-
 import { ProcessManager } from '../../../main/process-manager';
 import type { ManagedProcess } from '../../../main/process-manager/types';
 import type { CodexAppServerProcessHandle } from '../../../main/codex-app-server/protocol';
@@ -103,7 +95,9 @@ function codexTurn(overrides: Partial<ProcessConfig> = {}): ProcessConfig {
 	return {
 		sessionId: `codex-agent-ai-tab-${nextId}`,
 		toolType: 'codex',
-		cwd: '/tmp',
+		// A directory that exists on every platform: spawn() refuses a missing cwd, and
+		// a drive-relative `/tmp` only exists on Windows when something created it.
+		cwd: os.tmpdir(),
 		command: 'codex',
 		args: ['exec', '--json', '--dangerously-bypass-approvals-and-sandbox'],
 		prompt: 'fix the bug',
@@ -124,15 +118,17 @@ describe('ProcessManager Codex transport routing', () => {
 		pm = new ProcessManager(undefined, { appVersion: '9.9.9' });
 	});
 
-	it('hands the app version to the app-server spawner', () => {
+	it('lazily instantiates the app-server spawner on first Codex turn and hands it the app version', () => {
+		expect(captured.appServerOptions).toEqual([]);
+		pm.spawn(codexTurn());
 		expect(captured.appServerOptions).toEqual([{ clientVersion: '9.9.9' }]);
 	});
 
-	it('runs a Codex turn with no transport on exec (the default)', () => {
+	it('routes a Codex turn with no transport to app-server (the default)', () => {
 		pm.spawn(codexTurn({ codexTransport: undefined }));
 
-		expect(captured.child).toHaveLength(1);
-		expect(captured.appServer).toHaveLength(0);
+		expect(captured.appServer).toHaveLength(1);
+		expect(captured.child).toHaveLength(0);
 	});
 
 	it('runs a Codex turn set to exec on exec', () => {
@@ -168,11 +164,35 @@ describe('ProcessManager Codex transport routing', () => {
 		expect(onSpawn).toHaveBeenCalledWith(config);
 	});
 
-	it('keeps an SSH turn on exec', () => {
+	it('keeps an SSH turn with no app-server launch on exec', () => {
 		pm.spawn(codexTurn({ sshRemoteId: 'remote-1' }));
 
 		expect(captured.child).toHaveLength(1);
 		expect(captured.appServer).toHaveLength(0);
+	});
+
+	it('routes an SSH turn that carries an app-server launch to app-server', () => {
+		pm.spawn(
+			codexTurn({
+				command: 'ssh',
+				args: ['host', '/bin/bash', '--norc', '--noprofile', '-s'],
+				prompt: undefined,
+				sshRemoteId: 'remote-1',
+				sshStdinScript: 'exec codex exec --json',
+				codexAppServerSsh: {
+					command: 'ssh',
+					args: ['host', '/bin/bash', '--norc', '--noprofile', '-s'],
+					stdinScript: 'exec codex app-server\n',
+					remoteCommandLine: 'codex app-server',
+					execArgs: ['exec', '--json', '--dangerously-bypass-approvals-and-sandbox'],
+					cwd: '/home/me/proj',
+					prompt: 'fix the bug',
+				},
+			})
+		);
+
+		expect(captured.appServer).toHaveLength(1);
+		expect(captured.child).toHaveLength(0);
 	});
 
 	it('keeps an image turn on exec', () => {
@@ -214,6 +234,7 @@ describe('ProcessManager Codex transport routing', () => {
 
 describe('ProcessManager.steer on Codex', () => {
 	let pm: ProcessManager;
+	const processesOf = () => (pm as unknown as { processes: Map<string, ManagedProcess> }).processes;
 
 	beforeEach(() => {
 		captured.socketSteers.length = 0;
@@ -236,7 +257,7 @@ describe('ProcessManager.steer on Codex', () => {
 			},
 			onTurnEnd: () => () => {},
 		};
-		captured.appServerProcesses!.set(sessionId, {
+		processesOf().set(sessionId, {
 			sessionId,
 			toolType: 'codex',
 			codexAppServer: handle,
@@ -278,7 +299,7 @@ describe('ProcessManager.steer on Codex', () => {
 	});
 
 	it('sends a process without a codexAppServer handle (exec) to the socket client', async () => {
-		captured.appServerProcesses!.set('codex-exec-ai-tab', {
+		processesOf().set('codex-exec-ai-tab', {
 			sessionId: 'codex-exec-ai-tab',
 			toolType: 'codex',
 		} as unknown as ManagedProcess);
@@ -287,5 +308,94 @@ describe('ProcessManager.steer on Codex', () => {
 
 		expect(captured.socketSteers).toHaveLength(1);
 		expect(result).toMatchObject({ verdict: 'refused', refusal: 'not-running' });
+	});
+});
+
+describe('ProcessManager.steer on a turn whose spawn knew it has no channel', () => {
+	let pm: ProcessManager;
+	const processesOf = () => (pm as unknown as { processes: Map<string, ManagedProcess> }).processes;
+
+	beforeEach(() => {
+		captured.socketSteers.length = 0;
+		captured.child.length = 0;
+		pm = new ProcessManager(undefined, { appVersion: '9.9.9' });
+	});
+
+	/** Spawn on the CLI stub, then register the process the stub does not. */
+	function spawnTurn(sessionId: string, extra: Partial<ProcessConfig> = {}): void {
+		pm.spawn({
+			sessionId,
+			toolType: 'opencode',
+			cwd: os.tmpdir(),
+			command: 'opencode',
+			args: [],
+			prompt: 'hi',
+			...extra,
+		});
+		processesOf().set(sessionId, {
+			sessionId,
+			toolType: 'opencode',
+		} as unknown as ManagedProcess);
+	}
+
+	it('refuses with the reason the spawn recorded, without dialing a socket', async () => {
+		spawnTurn('group-chat-c-participant-P-1', {
+			steeringUnavailable: 'OpenCode has no transport that takes a message mid-turn',
+		});
+
+		const result = await pm.steer('group-chat-c-participant-P-1', 'use tabs');
+
+		expect(result).toMatchObject({
+			verdict: 'refused',
+			refusal: 'not-running',
+			detail:
+				'this turn is not steerable - OpenCode has no transport that takes a message mid-turn',
+		});
+		expect(captured.socketSteers).toEqual([]);
+	});
+
+	it('forgets the reason when the next spawn of the same id names none', async () => {
+		spawnTurn('group-chat-c-moderator-1', { steeringUnavailable: 'no transport' });
+		spawnTurn('group-chat-c-moderator-1');
+
+		await pm.steer('group-chat-c-moderator-1', 'use tabs');
+
+		expect(captured.socketSteers).toHaveLength(1);
+	});
+
+	it('forgets the reason once the turn exits', async () => {
+		spawnTurn('group-chat-c-moderator-2', { steeringUnavailable: 'no transport' });
+		processesOf().delete('group-chat-c-moderator-2');
+		pm.emit('exit', 'group-chat-c-moderator-2', 0);
+		processesOf().set('group-chat-c-moderator-2', {
+			sessionId: 'group-chat-c-moderator-2',
+			toolType: 'opencode',
+		} as unknown as ManagedProcess);
+
+		await pm.steer('group-chat-c-moderator-2', 'use tabs');
+
+		expect(captured.socketSteers).toHaveLength(1);
+	});
+
+	it('names a native adapter that fell back to the CLI', async () => {
+		const config = {
+			sessionId: 'group-chat-c-moderator-3',
+			toolType: 'claude-code',
+			cwd: os.tmpdir(),
+			command: 'claude',
+			args: [],
+			prompt: 'hi',
+			harnessControlMode: 'native',
+		} as ProcessConfig;
+		(pm as unknown as { fallbackToCli(c: ProcessConfig): SpawnResult }).fallbackToCli(config);
+		processesOf().set(config.sessionId, {
+			sessionId: config.sessionId,
+			toolType: 'claude-code',
+		} as unknown as ManagedProcess);
+
+		const result = await pm.steer(config.sessionId, 'use tabs');
+
+		expect(result.detail).toMatch(/native control transport could not start/);
+		expect(captured.socketSteers).toEqual([]);
 	});
 });

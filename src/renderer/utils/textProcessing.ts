@@ -101,16 +101,34 @@ export const filterTextByLinesHelper = (
 
 /**
  * Maximum number of entries in the ANSI to HTML conversion cache.
- * Uses LRU-style eviction when full.
+ * Uses LRU eviction when either the entry cap or byte budget is exceeded.
  */
 export const ANSI_CACHE_MAX_SIZE = 500;
 
 /**
- * LRU-style cache for ANSI to HTML conversions.
+ * Maximum total byte budget across all cached ANSI HTML entries (~16 MB,
+ * measured as UTF-16 code units * 2). Prevents large terminal outputs from
+ * pinning hundreds of MB inside the 500-entry cache.
+ */
+export const ANSI_CACHE_MAX_BYTES = 16 * 1024 * 1024;
+
+/**
+ * Skip caching individual entries larger than 512 KB so a single huge output
+ * dump does not evict the rest of the working set.
+ */
+export const ANSI_CACHE_MAX_ENTRY_BYTES = 512 * 1024;
+
+/**
+ * LRU cache for ANSI to HTML conversions.
  * Cache key is hash of (text content + theme ID), value is sanitized HTML.
  * This avoids re-converting the same text on every render.
  */
 const ansiCache = new Map<string, string>();
+let ansiCacheBytes = 0;
+
+function estimateStringPairBytes(key: string, value: string): number {
+	return (key.length + value.length) * 2;
+}
 
 /**
  * Get cached ANSI-to-HTML conversion or compute and cache it.
@@ -131,19 +149,35 @@ export function getCachedAnsiHtml(text: string, themeId: string, converter: Conv
 
 	const cached = ansiCache.get(cacheKey);
 	if (cached !== undefined) {
+		// True LRU refresh: move hit entry to the most-recently-used end.
+		ansiCache.delete(cacheKey);
+		ansiCache.set(cacheKey, cached);
 		return cached;
 	}
 
 	// Convert and sanitize
 	const html = DOMPurify.sanitize(converter.toHtml(text));
+	const entryBytes = estimateStringPairBytes(cacheKey, html);
 
-	// LRU eviction: remove oldest entries if cache is full
-	if (ansiCache.size >= ANSI_CACHE_MAX_SIZE) {
-		const firstKey = ansiCache.keys().next().value;
-		if (firstKey) ansiCache.delete(firstKey);
+	// Skip caching huge individual outputs (>512 KB) so they don't thrash the LRU.
+	if (entryBytes <= ANSI_CACHE_MAX_ENTRY_BYTES) {
+		while (
+			ansiCache.size > 0 &&
+			(ansiCache.size >= ANSI_CACHE_MAX_SIZE || ansiCacheBytes + entryBytes > ANSI_CACHE_MAX_BYTES)
+		) {
+			const firstKey = ansiCache.keys().next().value;
+			if (firstKey === undefined) break;
+			const evicted = ansiCache.get(firstKey);
+			ansiCache.delete(firstKey);
+			if (evicted !== undefined) {
+				ansiCacheBytes -= estimateStringPairBytes(firstKey, evicted);
+			}
+		}
+
+		ansiCache.set(cacheKey, html);
+		ansiCacheBytes += entryBytes;
 	}
 
-	ansiCache.set(cacheKey, html);
 	return html;
 }
 
@@ -152,6 +186,14 @@ export function getCachedAnsiHtml(text: string, themeId: string, converter: Conv
  */
 export function clearAnsiCache(): void {
 	ansiCache.clear();
+	ansiCacheBytes = 0;
+}
+
+/**
+ * Current ANSI cache occupancy (for diagnostics and unit tests).
+ */
+export function getAnsiCacheStats(): { entries: number; bytes: number } {
+	return { entries: ansiCache.size, bytes: ansiCacheBytes };
 }
 
 // ============================================================================

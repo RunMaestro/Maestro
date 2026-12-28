@@ -67,7 +67,9 @@ export function buildShellCommand(command: string, args: string[]): string {
  * - ` (command substitution)
  * - \ (escape character)
  * - " (quote terminator)
- * - ! (history expansion in some shells)
+ *
+ * `!` is left alone: every shell this text reaches is non-interactive, where
+ * history expansion is off and a `\!` in double quotes keeps its backslash.
  *
  * Use this when the outer command needs double quotes (e.g., for $SHELL expansion)
  * but the inner content should be treated literally.
@@ -80,8 +82,7 @@ export function shellEscapeForDoubleQuotes(str: string): string {
 		.replace(/\\/g, '\\\\') // Escape backslashes first
 		.replace(/"/g, '\\"') // Escape double quotes
 		.replace(/\$/g, '\\$') // Escape dollar signs
-		.replace(/`/g, '\\`') // Escape backticks
-		.replace(/!/g, '\\!'); // Escape history expansion
+		.replace(/`/g, '\\`'); // Escape backticks
 }
 
 /**
@@ -110,12 +111,41 @@ export function shellEscapeRemotePath(remotePath: string): string {
 	}
 
 	if (remotePath.startsWith('~/')) {
-		return `"$HOME/${shellEscapeForDoubleQuotes(remotePath.slice(2))}"`;
+		return homeRelative(remotePath.slice(2));
 	}
 
 	if (remotePath.startsWith('$HOME/')) {
-		return `"$HOME/${shellEscapeForDoubleQuotes(remotePath.slice('$HOME/'.length))}"`;
+		return homeRelative(remotePath.slice('$HOME/'.length));
 	}
 
 	return shellEscape(remotePath);
+}
+
+/**
+ * `"$HOME/rest"`, with `rest` kept byte for byte. A `!` has no escape that every
+ * shell drops inside double quotes, so a remainder with one is single-quoted
+ * after the expandable `"$HOME"` instead.
+ */
+function homeRelative(rest: string): string {
+	if (rest.includes('!')) return `"$HOME"${shellEscape(`/${rest}`)}`;
+	return `"$HOME/${shellEscapeForDoubleQuotes(rest)}"`;
+}
+
+/** `~` or a one-line `~/<path>`: a path into the remote user's home. */
+const HOME_RELATIVE_ARG = /^~(\/[^\n]*)?$/;
+
+/**
+ * Escape one agent argument for the command line an SSH run executes remotely.
+ *
+ * A home-relative path (`~` or a one-line `~/...`, spaces allowed) goes
+ * through `shellEscapeRemotePath()` so it expands on the remote. That is what
+ * a home-relative Additional Directory grant needs: `--add-dir '~/ref'` names
+ * a directory literally called `~`, and the local home is wrong for the
+ * remote. The prompt never travels as an argument on an SSH run (it goes over
+ * stdin or a private prompt file), so this cannot rewrite prompt text. Every
+ * other argument stays single-quoted exactly as `shellEscape()` renders it,
+ * and `$HOME/...` stays literal.
+ */
+export function shellEscapeRemoteArg(arg: string): string {
+	return HOME_RELATIVE_ARG.test(arg) ? shellEscapeRemotePath(arg) : shellEscape(arg);
 }

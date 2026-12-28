@@ -9,11 +9,9 @@ vi.mock('../../../cli/services/storage', () => ({
 		return true;
 	}),
 }));
-vi.mock('../../../cli/output/formatter', () => ({
-	formatError: vi.fn((msg: string) => `Error: ${msg}`),
-	formatSuccess: vi.fn((msg: string) => `Success: ${msg}`),
-	formatWarning: vi.fn((msg: string) => `Warning: ${msg}`),
-}));
+vi.mock('../../../cli/output/formatter', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliFormatter()
+);
 vi.mock('../../../cli/output/jsonl', () => ({ emitJsonl: vi.fn() }));
 
 import {

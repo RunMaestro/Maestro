@@ -98,6 +98,20 @@ export const DEFAULT_SHORTCUTS = {
 		label: 'Toggle Edit/Preview',
 		keys: ['Meta', 'e'],
 	},
+	// Ships unbound. It used to ride Cmd+E (toggleMarkdownMode), which was too
+	// easy to hit by accident in the chat and not obvious to undo. The eye /
+	// page button on every message still toggles it; bind a chord in
+	// Settings -> Shortcuts to get a key back. toggleMarkdownMode keeps Cmd+E
+	// for File Preview, Auto Run, and the other edit/preview surfaces.
+	toggleChatRawText: {
+		id: 'toggleChatRawText',
+		label: 'Toggle Chat Plain Text / Formatted',
+		keys: [],
+	},
+	// The Curtains: a visual screen over every window, not a lock. Ships
+	// unbound; bind a chord in Settings -> Shortcuts. Pressing it again (or
+	// Enter, Escape, a click) raises them.
+	curtains: { id: 'curtains', label: 'Curtains', keys: [] },
 	toggleAutoRunExpanded: {
 		id: 'toggleAutoRunExpanded',
 		label: 'Auto Run Expanded Preview',
@@ -139,10 +153,22 @@ export const DEFAULT_SHORTCUTS = {
 		keys: ['Alt', 'Meta', 'p'],
 	},
 	usageDashboard: { id: 'usageDashboard', label: 'Usage Dashboard', keys: ['Alt', 'Meta', 'u'] },
+	// Unbound by default: every free Alt+Meta / Meta+Shift letter near it is a
+	// chord someone already uses. Listing it here is what puts it in Settings ->
+	// Shortcuts, the help sheet, and Cmd+K, so it can be bound.
+	switchAccount: { id: 'switchAccount', label: 'Switch Provider Account', keys: [] },
 	executionQueue: {
 		id: 'executionQueue',
 		label: 'View Execution Queue',
 		keys: ['Meta', 'Shift', 'x'],
+	},
+	// Opt+Cmd+Shift+D: D for Drafts. Cmd+Shift+D is the git diff and Ctrl+Cmd+D
+	// splits a pane (Win+Ctrl+D also opens a virtual desktop on Windows), and
+	// Opt+Cmd+D is the macOS Dock toggle, which never reaches the app.
+	sendAllDrafts: {
+		id: 'sendAllDrafts',
+		label: 'Review All Draft Messages',
+		keys: ['Alt', 'Meta', 'Shift', 'd'],
 	},
 	editLastQueuedMessage: {
 		id: 'editLastQueuedMessage',
@@ -166,6 +192,11 @@ export const DEFAULT_SHORTCUTS = {
 		keys: ['Meta', 'Shift', 'y'],
 	},
 	toggleTabStar: { id: 'toggleTabStar', label: 'Toggle Tab Star', keys: ['Meta', 'Shift', 's'] },
+	toggleMessagePins: {
+		id: 'toggleMessagePins',
+		label: 'Toggle Pinned Messages',
+		keys: ['Control', 'Meta', 'p'],
+	},
 	openPromptComposer: {
 		id: 'openPromptComposer',
 		label: 'Open Prompt Composer',
@@ -196,6 +227,23 @@ export const DEFAULT_SHORTCUTS = {
 		label: 'Computer History',
 		keys: ['Control', 'Meta', 'h'],
 	},
+	// Ctrl+Cmd+C for Crew HQ (Alt+Meta+C belongs to Concerto). Matched strictly
+	// via isPaneShortcut so plain Cmd+C / Ctrl+C copy is never intercepted.
+	openCrew: {
+		id: 'openCrew',
+		label: 'Crew: Open Crew HQ',
+		keys: ['Control', 'Meta', 'c'],
+	},
+	openCrewDossiers: {
+		id: 'openCrewDossiers',
+		label: 'Crew: Open Team Dossiers',
+		keys: [],
+	},
+	toggleCrewFloating: {
+		id: 'toggleCrewFloating',
+		label: 'Crew: Dock / Float Live Stage',
+		keys: [],
+	},
 	// Opt+Cmd, not a bare Opt: on macOS a plain Opt+letter is a TEXT-ENTRY combo
 	// (Opt+C types "ç", Opt+U starts a dead-key umlaut), so it lands as a
 	// character whenever the composer has focus - which is Maestro's usual state.
@@ -220,6 +268,14 @@ export const DEFAULT_SHORTCUTS = {
 		id: 'toggleThroughputGauge',
 		label: 'Show/Hide Throughput Gauge',
 		keys: ['Alt', 'Meta', 'Shift', 't'],
+	},
+	// L for Link. Opt+Cmd+L is System Logs and Cmd+Shift+L is taken, so the
+	// four-key chord is the free one in the L family. Inert unless the Prompt
+	// Links Encore Feature is on.
+	openPromptLinks: {
+		id: 'openPromptLinks',
+		label: 'Prompt Links',
+		keys: ['Alt', 'Meta', 'Shift', 'l'],
 	},
 	filterUnreadAgents: {
 		id: 'filterUnreadAgents',
@@ -286,10 +342,49 @@ export const DEFAULT_SHORTCUTS = {
 		label: 'Focus Active Tab',
 		keys: ['Alt', 'Meta', 'ArrowUp'],
 	},
-	searchAllTabs: {
-		id: 'searchAllTabs',
-		label: 'Search Messages (All Agent Tabs)',
+	// Search: one search over every agent's conversations. The id stays `recall`
+	// (the feature's internal name) so users' stored bindings carry over; the
+	// user-facing name is Search. Opt+Cmd+F reads as an escalation of Cmd+F
+	// (find in this tab). It took the chord from the retired per-agent cross-tab
+	// search, which Search's Agent facet covers.
+	//
+	// NOT Cmd+Shift+/. macOS binds that chord to "Show Help menu" (symbolic hotkey
+	// 98, on by default), and Chromium never hands a system-reserved hotkey to the
+	// web contents: the keydown reaches neither `before-input-event` nor the
+	// renderer, so the binding was dead on every Mac that kept the default.
+	recall: {
+		id: 'recall',
+		label: 'Search',
 		keys: ['Alt', 'Meta', 'f'],
+	},
+	// Tasks: every Obsidian-style task in the active agent's vault. A Dataview
+	// Encore Feature surface, so it is listed in SHORTCUT_ENCORE_FLAGS. X as in the
+	// `[x]` that ticks a task off: Opt+Cmd+T is the Tab Switcher, and Opt+Cmd+K
+	// belongs to New Sketch Book on the acappella branch.
+	taskBrowser: {
+		id: 'taskBrowser',
+		label: 'Tasks',
+		keys: ['Alt', 'Meta', 'x'],
+	},
+	ompBackgroundJobs: {
+		id: 'ompBackgroundJobs',
+		label: 'Background Jobs & Workers',
+		keys: ['Alt', 'Meta', 'Shift', 'j'],
+	},
+	ompStackSwitcher: {
+		id: 'ompStackSwitcher',
+		label: 'Roles, Modes & Agents',
+		keys: ['Alt', 'Meta', 'Shift', 'm'],
+	},
+	ompSessionTree: {
+		id: 'ompSessionTree',
+		label: 'Session Tree',
+		keys: ['Alt', 'Meta', 'Shift', 'b'],
+	},
+	newScratchpadThread: {
+		id: 'newScratchpadThread',
+		label: 'New Scratchpad Thread',
+		keys: ['Alt', 'Meta', 'n'],
 	},
 	editClipboardImage: {
 		id: 'editClipboardImage',
@@ -443,9 +538,25 @@ export const DEFAULT_SHORTCUTS = {
 		label: 'Open Notification Center',
 		keys: [],
 	},
+	// Brings back a report or form an agent opened that is waiting or set aside.
+	agentModals: { id: 'agentModals', label: 'Agent Modals', keys: [] },
+	didYouKnow: { id: 'didYouKnow', label: 'Did You Know?', keys: [] },
+	autoRunProgramme: {
+		id: 'autoRunProgramme',
+		label: 'Show last Auto Run programme',
+		keys: [],
+	},
+	linkFederationStation: { id: 'linkFederationStation', label: 'Link Station', keys: [] },
 	clearAllNotifications: {
 		id: 'clearAllNotifications',
 		label: 'Clear All Notifications',
+		keys: [],
+	},
+	// Unbound by default: the bell popover and the palette already reach it, and
+	// listing it here is what lets a user bind it in Settings -> Shortcuts.
+	toggleInAppToasts: {
+		id: 'toggleInAppToasts',
+		label: 'Toggle In-App Toasts',
 		keys: [],
 	},
 	openThemeSettings: { id: 'openThemeSettings', label: 'Open Theme Settings', keys: [] },
@@ -510,6 +621,84 @@ export const FIXED_SHORTCUTS: Record<string, Shortcut> = {
 		label: 'Decrease Font Size',
 		keys: ['Meta', '-'],
 	},
+	// File Preview code editor (markdownEditor/codeEditing.ts). Live only while
+	// the editor has focus; ids match CODE_EDITOR_SHORTCUT_IDS there.
+	editorToggleComment: {
+		id: 'editorToggleComment',
+		label: 'File Editor: Toggle Comment',
+		keys: ['Meta', '/'],
+	},
+	// Cmd+D / Cmd+Shift+D work in every text field and editor, not just the
+	// File Preview: native fields through services/textFieldMultiSelection.ts,
+	// CodeMirror through markdownEditor/occurrenceKeymap.ts. Cmd+Shift+D is
+	// Git: View Diff unless the focused field has text selected.
+	editorSelectNextOccurrence: {
+		id: 'editorSelectNextOccurrence',
+		label: 'Text: Select Next Occurrence (edit all at once)',
+		keys: ['Meta', 'd'],
+	},
+	editorSelectPreviousOccurrence: {
+		id: 'editorSelectPreviousOccurrence',
+		label: 'Text: Select Previous Occurrence (with text selected)',
+		keys: ['Meta', 'Shift', 'd'],
+	},
+	editorMoveLineUp: {
+		id: 'editorMoveLineUp',
+		label: 'File Editor: Move Line Up',
+		keys: ['Alt', 'ArrowUp'],
+	},
+	editorMoveLineDown: {
+		id: 'editorMoveLineDown',
+		label: 'File Editor: Move Line Down',
+		keys: ['Alt', 'ArrowDown'],
+	},
+	editorDuplicateLineUp: {
+		id: 'editorDuplicateLineUp',
+		label: 'File Editor: Duplicate Line Up',
+		keys: ['Alt', 'Shift', 'ArrowUp'],
+	},
+	editorDuplicateLineDown: {
+		id: 'editorDuplicateLineDown',
+		label: 'File Editor: Duplicate Line Down',
+		keys: ['Alt', 'Shift', 'ArrowDown'],
+	},
+	editorAcceptCompletion: {
+		id: 'editorAcceptCompletion',
+		label: 'File Editor: Accept Completion',
+		keys: ['Tab'],
+	},
+	editorReplaceAll: {
+		id: 'editorReplaceAll',
+		label: 'File Editor: Replace All (in the replace field)',
+		keys: ['Meta', 'Enter'],
+	},
+	// Git Diff viewer review comments (GitDiffViewer.tsx). Live only while the
+	// viewer is open over an agent that can take a review.
+	gitDiffMoveLineCursor: {
+		id: 'gitDiffMoveLineCursor',
+		label: 'Git Diff: Move Line Cursor (Down / Up)',
+		keys: ['ArrowDown'],
+	},
+	gitDiffExtendLineSelection: {
+		id: 'gitDiffExtendLineSelection',
+		label: 'Git Diff: Extend Line Selection (Down / Up)',
+		keys: ['Shift', 'ArrowDown'],
+	},
+	gitDiffCommentOnLines: {
+		id: 'gitDiffCommentOnLines',
+		label: 'Git Diff: Comment on Selected Lines',
+		keys: ['c'],
+	},
+	gitDiffSaveComment: {
+		id: 'gitDiffSaveComment',
+		label: 'Git Diff: Save Comment (in the comment box)',
+		keys: ['Meta', 'Enter'],
+	},
+	gitDiffSendReview: {
+		id: 'gitDiffSendReview',
+		label: 'Git Diff: Send Review to Agent',
+		keys: ['Meta', 'Shift', 'Enter'],
+	},
 };
 
 // Tab navigation shortcuts (AI mode only)
@@ -522,6 +711,12 @@ export const TAB_SHORTCUTS = {
 		id: 'focusBrowserAddress',
 		label: 'Focus Browser Address Bar',
 		keys: ['Meta', 'l'],
+	},
+	// Chrome's own "inspect element" chord, so the hand already knows it.
+	toggleBrowserDesignMode: {
+		id: 'toggleBrowserDesignMode',
+		label: 'Toggle Browser Design Mode',
+		keys: ['Meta', 'Shift', 'c'],
 	},
 	closeTab: { id: 'closeTab', label: 'Close Tab', keys: ['Meta', 'w'] },
 	closeAllTabs: { id: 'closeAllTabs', label: 'Close All Tabs', keys: ['Meta', 'Shift', 'w'] },
@@ -543,6 +738,9 @@ export const TAB_SHORTCUTS = {
 		keys: ['Meta', 'Shift', 't'],
 	},
 	renameTab: { id: 'renameTab', label: 'Rename Tab', keys: ['Meta', 'Shift', 'r'] },
+	// Unbound by default: Rename Tab already reaches a tiled pane, and the group
+	// itself is renamed from its chip or the command palette.
+	renameTabGroup: { id: 'renameTabGroup', label: 'Rename Tab Group', keys: [] },
 	moveTabToStart: {
 		id: 'moveTabToStart',
 		label: 'Move Tab to First',

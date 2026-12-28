@@ -1,4 +1,5 @@
-import { useEffect } from 'react';
+import { useEventListener } from '../utils/useEventListener';
+import { isEditingTextTarget } from '../../utils/editableTarget';
 
 /**
  * Window-level fallback that routes Cmd+Z / Cmd+Shift+Z (and Ctrl+Y on
@@ -16,33 +17,24 @@ import { useEffect } from 'react';
  * handler bails out for text targets, so the two don't conflict.
  */
 export function useTextEditorUndo(): void {
-	useEffect(() => {
-		const onKeyDown = (e: KeyboardEvent) => {
-			if (e.defaultPrevented) return;
-			const mod = e.metaKey || e.ctrlKey;
-			if (!mod || e.altKey) return;
+	useEventListener('keydown', (event) => {
+		const e = event as KeyboardEvent;
+		if (e.defaultPrevented) return;
+		const mod = e.metaKey || e.ctrlKey;
+		if (!mod || e.altKey) return;
 
-			const key = e.key.toLowerCase();
-			let command: 'undo' | 'redo' | null = null;
-			if (key === 'z') {
-				command = e.shiftKey ? 'redo' : 'undo';
-			} else if (key === 'y' && !e.shiftKey && e.ctrlKey && !e.metaKey) {
-				command = 'redo';
-			}
-			if (!command) return;
+		const key = e.key.toLowerCase();
+		let command: 'undo' | 'redo' | null = null;
+		if (key === 'z') {
+			command = e.shiftKey ? 'redo' : 'undo';
+		} else if (key === 'y' && !e.shiftKey && e.ctrlKey && !e.metaKey) {
+			command = 'redo';
+		}
+		if (!command) return;
 
-			const target = e.target as HTMLElement | null;
-			const isTextField =
-				target instanceof HTMLInputElement ||
-				target instanceof HTMLTextAreaElement ||
-				(target instanceof HTMLElement && target.isContentEditable);
-			if (!isTextField) return;
+		if (!isEditingTextTarget(e.target)) return;
 
-			e.preventDefault();
-			document.execCommand(command);
-		};
-
-		window.addEventListener('keydown', onKeyDown);
-		return () => window.removeEventListener('keydown', onKeyDown);
-	}, []);
+		e.preventDefault();
+		document.execCommand(command);
+	});
 }

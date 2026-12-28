@@ -1,5 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useRef } from 'react';
-import { useSettingsStore } from '../../stores/settingsStore';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef } from 'react';
+import { useStoreWithEqualityFn } from 'zustand/traditional';
+import { useComposerVimMode } from '../../hooks/input/useComposerVimMode';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import {
 	useComposerInputStore,
 	selectAiComposerValue,
@@ -7,53 +9,327 @@ import {
 	selectTerminalComposerValue,
 } from '../../stores/composerInputStore';
 import { ThinkingStatusPill } from '../ThinkingStatusPill';
-import { ConcertoCreationPipeline } from '../ConcertoCreationPipeline';
-import { QuitWhenIdleIndicator } from '../QuitWhenIdleIndicator';
 import { CrossAgentResponseIndicator } from '../CrossAgentResponseIndicator';
 import { getActiveTab } from '../../utils/tabHelpers';
 import { MergeProgressOverlay } from '../MergeProgressOverlay';
 import { ExecutionQueueIndicator } from '../ExecutionQueueIndicator';
+import { StudioRequestDock } from '../PermissionPrompt/StudioRequest';
+import { StudioStart } from '../TerminalOutput/components/StudioStart';
 import { AgentTaskListBar } from '../AgentTaskListBar';
 import { ContextWarningSash } from '../ContextWarningSash';
 import { SummarizeProgressOverlay } from '../SummarizeProgressOverlay';
-import { WizardInputPanel } from '../InlineWizard';
+import type { WizardInputPanelProps } from '../InlineWizard/WizardInputPanel';
+import { useWizardCrewToggle } from '../../hooks/wizard/useWizardCrewToggle';
 import { useImageAnnotatorStore } from '../ImageAnnotator/imageAnnotatorStore';
-import { useAgentCapabilities, useScrollIntoView, useVoiceInput } from '../../hooks';
+import { useAgentCapabilities } from '../../hooks/agent/useAgentCapabilities';
+import { useContextWindow } from '../../hooks/mainPanel/useContextWindow';
+import { useScrollIntoView } from '../../hooks/ui/useScrollIntoView';
+import { useVoiceInput } from '../../hooks/utils/useVoiceInput';
+import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { useThinkingItems } from '../../hooks/session/useThinkingItems';
 import { useWindowContextOptional } from '../../contexts/WindowContext';
+import { useConcertoCreationActivityStore } from '../../stores/concertoCreationActivityStore';
+
+const ConcertoCreationPipeline = lazy(() =>
+	import('../ConcertoCreationPipeline').then((m) => ({ default: m.ConcertoCreationPipeline }))
+);
+const WizardInputPanel = lazy(() =>
+	import('../InlineWizard/WizardInputPanel').then((m) => ({ default: m.WizardInputPanel }))
+);
 import { filterSlashCommands } from '../../utils/search';
 import { InputTextarea } from './components/InputTextarea';
-import { NotificationSendControls } from './components/NotificationSendControls';
-import { PhoneComposerHandle } from './components/PhoneComposerHandle';
-import { StagedImagesStrip } from './components/StagedImagesStrip';
-import { ToolbarControls } from './components/ToolbarControls';
-import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
-import { usePersistedToggle } from '../../hooks/ui/usePersistedToggle';
+import { useAiTabToolbarBinding } from './hooks/useAiTabToolbarBinding';
+import { formatTerminalCwd } from './utils/terminalPath';
+import {
+	ChatComposerFrame,
+	aiCanAttachImages,
+	deriveAiComposerCapabilities,
+	useChatComposerFold,
+	type ChatComposerToolbarProps,
+	type ChatComposerVoice,
+} from '../ChatComposer';
+import { useAiSendMenu } from './hooks/useAiSendMenu';
+import { DesignPickChips } from './components/DesignPickChips';
 import { useInputAreaAutosize } from './hooks/useInputAreaAutosize';
 import { useInputAreaTextChange } from './hooks/useInputAreaTextChange';
 import { useModelEffortMenus } from './hooks/useModelEffortMenus';
 import { AtMentionPopover } from './overlays/AtMentionPopover';
 import { CommandHistoryPopover } from './overlays/CommandHistoryPopover';
+import { CrewSquadDraftPicker } from '../Crew/CrewSquadDraftPicker';
+import { useCrewStore } from '../../stores/crewStore';
+import { useResolvedCrewWorkspaceHash } from '../../utils/crewWorkspaceHash';
+import { isSessionRemote } from '../../utils/sessionHelpers';
 import { SlashCommandPopover } from './overlays/SlashCommandPopover';
 import { TabCompletionPopover } from './overlays/TabCompletionPopover';
 import type { InputAreaProps } from './types';
 import { filterCommandHistory, getCurrentCommandHistory } from './utils/commandHistory';
 import { resolveCommandCwd } from '../../services/shellCommand';
+import { interruptTurnFromUI } from '../../services/turnInterrupt';
 import { CommandModeBar } from './components/CommandModeBar';
 import { MentionRoutingBar } from './components/MentionRoutingBar';
 import { useMentionRouting } from './hooks/useMentionRouting';
 import { AiCommandProposal } from './components/AiCommandProposal';
+import { SideQuestionCard } from './components/SideQuestionCard';
+import { selectSideQuestionEntry, useSideQuestionStore } from '../../stores/sideQuestionStore';
+import { dismissSideQuestion } from '../../services/sideQuestion';
 import { useAiCommandStore, selectAiCommandEntry, aiCommandKey } from '../../stores/aiCommandStore';
 import { acceptAiCommand, dismissAiCommand } from '../../services/aiCommand';
 import { codifyTurnSettings } from '../../utils/providerTabSessions';
-import {
-	buildSlotRemap,
-	moveStagedImage,
-	renumberScreenshotReferences,
-} from '../../utils/stagedImageOrder';
+import { hasStandardApprovalChannel, getAgentDisplayName } from '../../../shared/agentMetadata';
+import { tabHasTranscript } from '../../../shared/parkedTranscript';
+import { parseMaestroBuiltinCommand } from '../../../shared/maestroBuiltinCommands';
+import { resolveWorkbenchCommand } from '../../slashCommands';
+import { selectOmpRuntimeForTab, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
+import { updateAiTab, useSessionStore } from '../../stores/sessionStore';
+import { Sparkles, X } from 'lucide-react';
+import { removeStagedDesignPick, setStagedDesignPickNote } from '../../services/stagedDesignPicks';
+import type {
+	AITab,
+	BatchRunState,
+	Session,
+	StagedDesignPick,
+	Theme,
+	UsageStats,
+} from '../../types';
+
+interface LiveContextUsageSlice {
+	tabUsageStats: UsageStats | undefined;
+	sessionContextUsage: number;
+}
+
+function liveContextUsageSliceEqual(
+	a: LiveContextUsageSlice | null,
+	b: LiveContextUsageSlice | null
+): boolean {
+	if (a === b) return true;
+	if (!a || !b) return false;
+	if (a.sessionContextUsage !== b.sessionContextUsage) return false;
+	const ua = a.tabUsageStats;
+	const ub = b.tabUsageStats;
+	if (ua === ub) return true;
+	if (!ua || !ub) return false;
+	return (
+		ua.inputTokens === ub.inputTokens &&
+		ua.outputTokens === ub.outputTokens &&
+		ua.cacheReadInputTokens === ub.cacheReadInputTokens &&
+		ua.cacheCreationInputTokens === ub.cacheCreationInputTokens &&
+		ua.contextWindow === ub.contextWindow &&
+		ua.contextWindowResolved === ub.contextWindowResolved &&
+		ua.absoluteUsage?.inputTokens === ub.absoluteUsage?.inputTokens &&
+		ua.absoluteUsage?.cacheReadInputTokens === ub.absoluteUsage?.cacheReadInputTokens &&
+		ua.absoluteUsage?.cacheCreationInputTokens === ub.absoluteUsage?.cacheCreationInputTokens
+	);
+}
+
+/**
+ * Isolated wrapper around ThinkingStatusPill, ConcertoCreationPipeline, and
+ * CrossAgentResponseIndicator. Owns the `useThinkingItems` subscription so
+ * background agent busy/idle transitions do 0 re-renders on `InputArea`.
+ */
+const InputAreaThinkingStrip = React.memo(function InputAreaThinkingStrip({
+	theme,
+	sessionId,
+	activeTabId,
+	sourceTabId,
+	studio,
+	phone,
+	sendStop,
+	namedSessions,
+	onSessionClick,
+	autoRunState,
+	onStopAutoRun,
+	onInterrupt,
+}: {
+	theme: Theme;
+	sessionId: string;
+	activeTabId: string;
+	sourceTabId: string | undefined;
+	studio: boolean;
+	phone: boolean;
+	sendStop: boolean;
+	namedSessions?: Record<string, string>;
+	onSessionClick?: (sessionId: string, tabId?: string) => void;
+	autoRunState?: BatchRunState;
+	onStopAutoRun?: () => void;
+	onInterrupt: () => void;
+}) {
+	const ownsSession = useWindowContextOptional()?.ownsSession;
+	const thinkingItems = useThinkingItems(ownsSession, studio);
+	const hasConcertoTracks = useConcertoCreationActivityStore((s) => s.tracks.length > 0);
+	const pillItems = useMemo(
+		() =>
+			studio && !phone
+				? thinkingItems.filter(
+						(item) =>
+							item.session.id !== sessionId || (item.tab !== null && item.tab.id !== activeTabId)
+					)
+				: thinkingItems,
+		[studio, phone, thinkingItems, sessionId, activeTabId]
+	);
+
+	return (
+		<>
+			{/* CrossAgentResponseIndicator - "N agents responding..." while consulted
+			    agents stream replies into this tab. Only meaningful in AI mode. */}
+			<CrossAgentResponseIndicator
+				theme={theme}
+				sourceSessionId={sessionId}
+				sourceTabId={sourceTabId}
+				onSessionClick={onSessionClick}
+				// An unrelated running turn does not cover a mention-only consult.
+				onInterrupt={
+					studio
+						? sendStop || !sourceTabId
+							? undefined
+							: () => void interruptTurnFromUI(sessionId, sourceTabId)
+						: thinkingItems.length > 0 || autoRunState?.isRunning
+							? undefined
+							: onInterrupt
+				}
+			/>
+
+			{/* Concerto creation tracks stay separate from the ordinary agent status. */}
+			{hasConcertoTracks && thinkingItems.length > 0 && (
+				<Suspense fallback={null}>
+					<ConcertoCreationPipeline
+						thinkingItems={thinkingItems}
+						theme={theme}
+						activeSessionId={sessionId}
+						activeTabId={activeTabId}
+					/>
+				</Suspense>
+			)}
+
+			{/* ThinkingStatusPill - AI mode only. It renders nothing when no work is running: it also
+			    watches Auto Runs on OTHER agents, which only it subscribes to. */}
+			<ThinkingStatusPill
+				thinkingItems={pillItems}
+				theme={theme}
+				onSessionClick={onSessionClick}
+				namedSessions={namedSessions}
+				autoRunState={autoRunState}
+				activeSessionId={sessionId}
+				activeTabId={activeTabId}
+				onStopAutoRun={onStopAutoRun}
+				onInterrupt={onInterrupt}
+			/>
+		</>
+	);
+});
+
+/**
+ * Narrowly subscribes to the active tab's live usageStats / session contextUsage
+ * so streaming usage ticks update ContextWarningSash without re-rendering
+ * MainPanel, TabBar, or InputArea. Falls back to `fallbackContextUsage` when
+ * rendered standalone in unit tests without sessionStore.
+ */
+const LiveContextWarningSash = React.memo(function LiveContextWarningSash({
+	session,
+	activeTab,
+	fallbackContextUsage,
+	theme,
+	yellowThreshold,
+	redThreshold,
+	enabled,
+	onSummarizeClick,
+	tabId,
+}: {
+	session: Session;
+	activeTab: AITab | null;
+	fallbackContextUsage: number;
+	theme: Theme;
+	yellowThreshold: number;
+	redThreshold: number;
+	enabled: boolean;
+	onSummarizeClick: () => void;
+	tabId?: string;
+}) {
+	const activeTabId = activeTab?.id;
+	const liveUsage = useStoreWithEqualityFn(
+		useSessionStore,
+		useCallback(
+			(s): LiveContextUsageSlice | null => {
+				const liveSession = s.sessions.find((item) => item.id === session.id);
+				if (!liveSession) return null;
+				const liveTab = activeTabId
+					? liveSession.aiTabs?.find((t) => t.id === activeTabId)
+					: undefined;
+				return {
+					tabUsageStats: liveTab?.usageStats,
+					sessionContextUsage: liveSession.contextUsage,
+				};
+			},
+			[session.id, activeTabId]
+		),
+		liveContextUsageSliceEqual
+	);
+	const sessionForWindow = useMemo(
+		() => (liveUsage ? { ...session, contextUsage: liveUsage.sessionContextUsage } : null),
+		[session, liveUsage]
+	);
+	const tabForWindow = useMemo(
+		() => (liveUsage && activeTab ? { ...activeTab, usageStats: liveUsage.tabUsageStats } : null),
+		[activeTab, liveUsage]
+	);
+	const { activeTabContextUsage } = useContextWindow(sessionForWindow, tabForWindow);
+	const effectiveUsage = liveUsage ? activeTabContextUsage : fallbackContextUsage;
+
+	return (
+		<ContextWarningSash
+			theme={theme}
+			contextUsage={effectiveUsage}
+			yellowThreshold={yellowThreshold}
+			redThreshold={redThreshold}
+			enabled={enabled}
+			onSummarizeClick={onSummarizeClick}
+			tabId={tabId}
+		/>
+	);
+});
 
 /** localStorage key for the phone composer fold (see PhoneComposerHandle). */
 export const PHONE_COMPOSER_COLLAPSED_KEY = 'phone.composer.collapsed';
+
+// Stable fallbacks: a fresh `[]` default per render would hand the memoized
+// toolbar a new array on every keystroke.
+const NO_OPTIONS: string[] = [];
+
+/**
+ * Bridges per-tab Crew Playbook state from InlineWizardContext into WizardInputPanel
+ * without subscribing ordinary non-wizard composer renders to wizard context updates.
+ */
+function InlineWizardInputPanelHost(
+	props: Omit<WizardInputPanelProps, 'crewCompatible' | 'onToggleCrewCompatible'>
+) {
+	const crew = useWizardCrewToggle(props.session.id, props.session.activeTabId);
+	return <WizardInputPanel {...props} {...crew} />;
+}
+
+/** One shared "no chips", so a tab without any never hands the strip a fresh []. */
+const EMPTY_DESIGN_PICKS: StagedDesignPick[] = [];
+
+/**
+ * Allocation-free equivalent of `buildThinkingItems(sessions, ownsSession).length > 0`
+ * (see `utils/thinkingItems.ts`). Counts an owned session only when it is actively
+ * busy in AI mode OR has a busy orphaned tab (never idle parked orphans).
+ */
+export function hasAnyThinkingSessionForPhone(
+	sessions: Session[],
+	ownsSession?: (sessionId: string) => boolean
+): boolean {
+	for (let i = 0; i < sessions.length; i++) {
+		const ses = sessions[i];
+		if (ownsSession && !ownsSession(ses.id)) continue;
+		if (ses.state === 'busy' && ses.busySource === 'ai') return true;
+		const orphans = ses.orphanedThinkingTabs;
+		if (orphans) {
+			for (let j = 0; j < orphans.length; j++) {
+				if (orphans[j].state === 'busy') return true;
+			}
+		}
+	}
+	return false;
+}
 
 export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 	const {
@@ -111,6 +387,8 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		autoRunState,
 		onStopAutoRun,
 		onOpenQueueBrowser,
+		failureNotice,
+		onReviewChanges,
 		tabReadOnlyMode = false,
 		tabSaveToHistory = false,
 		onToggleTabSaveToHistory,
@@ -149,18 +427,51 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		// Model/Effort quick-change pills
 		currentModel,
 		currentEffort,
-		availableModels = [],
-		availableEfforts = [],
+		cliDefaultModel,
+		cliDefaultEffort,
+		availableModels = NO_OPTIONS,
+		daybreak,
+		onDaybreakChange,
+		availableEfforts = NO_OPTIONS,
+		loadingModelOptions,
 		onModelChange,
 		onEffortChange,
+		onRefreshModels,
+		refreshingModels,
 	} = props;
 
-	// Self-source thinking items with a narrow store equality so App/MainPanel
-	// are not re-rendered on every streaming log flush.
 	const ownsSession = useWindowContextOptional()?.ownsSession;
-	const thinkingItems = useThinkingItems(ownsSession);
+	const studio = useSettingsStore(selectStudioEnabled);
+	const phone = usePhoneLayout();
+	// Studio lists this thread's own queue at the end of its transcript; the strip above the
+	// composer is left for messages waiting in the agent's other tabs.
+	const queueStripSession = useMemo(
+		() =>
+			studio
+				? {
+						...session,
+						executionQueue: session.executionQueue?.filter(
+							(item) => item.tabId !== session.activeTabId
+						),
+					}
+				: session,
+		[studio, session]
+	);
+	// Narrow boolean subscription used ONLY for the non-Studio phone fold handle
+	// dot. Returns false immediately on desktop / Studio so background streaming
+	// causes 0 re-renders on InputArea.
+	const hasAnyThinkingForPhone = useSessionStore(
+		useCallback(
+			(s) => {
+				if (studio || !phone) return false;
+				return hasAnyThinkingSessionForPhone(s.sessions, ownsSession);
+			},
+			[studio, phone, ownsSession]
+		)
+	);
 
 	const spellCheckEnabled = useSettingsStore((state) => state.spellCheck);
+	const encoreFeatures = useSettingsStore((state) => state.encoreFeatures);
 	const openAnnotator = useImageAnnotatorStore((state) => state.openAnnotator);
 	const {
 		modelMenuOpen,
@@ -173,6 +484,16 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 
 	// Get agent capabilities for conditional feature rendering
 	const { hasCapability } = useAgentCapabilities(session.toolType);
+	const hasStandardCapability =
+		hasCapability('supportsStandardPermissionMode') &&
+		hasStandardApprovalChannel({
+			toolType: session.toolType,
+			harnessControlMode: session.harnessControlMode,
+			codexTransport: session.codexTransport,
+			opencodeServer: encoreFeatures.opencodeServer === true,
+			sshEnabled: session.sessionSshRemoteConfig?.enabled === true,
+			hasImages: stagedImages.length > 0,
+		});
 
 	// PERF: Memoize activeTab lookup to avoid O(n) search on every render
 	const activeTab = useMemo(
@@ -186,18 +507,26 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 	// PERF: Memoize derived state to avoid recalculation on every render
 	const isResumingSession = !!activeTab?.agentSessionId;
 	const commandMode = useComposerInputStore(selectAiCommandMode);
-	const canAttachImages = useMemo(() => {
-		// Neither command rung has anywhere to put an image: one pipes the draft to
-		// a shell, the other asks for a command line. Hide the affordance rather
-		// than leaving a button that stages an attachment the send path drops on
-		// the floor.
-		if (commandMode !== 'off') return false;
-		// Check if images are supported - depends on whether we're resuming an existing session
-		// If the active tab has an agentSessionId, we're resuming and need to check supportsImageInputOnResume
-		return isResumingSession
-			? hasCapability('supportsImageInputOnResume')
-			: hasCapability('supportsImageInput');
-	}, [isResumingSession, hasCapability, commandMode]);
+	// Hide the attach affordance rather than leaving a button that stages an
+	// attachment the send path drops on the floor (see aiCanAttachImages).
+	const canAttachImages = useMemo(
+		() => aiCanAttachImages({ commandMode, isResumingSession, hasCapability }),
+		[isResumingSession, hasCapability, commandMode]
+	);
+	// What the toolbar offers. Memoized on its sources so a keystroke, which
+	// re-renders this component, hands the memoized toolbar the same object.
+	const composerCapabilities = useMemo(
+		() =>
+			deriveAiComposerCapabilities({
+				inputMode: session.inputMode,
+				commandMode,
+				isResumingSession,
+				hasCapability,
+				supportsThinking,
+			}),
+		[session.inputMode, commandMode, isResumingSession, hasCapability, supportsThinking]
+	);
+	const toolbarBinding = useAiTabToolbarBinding(session.id, activeTab);
 
 	// PERF: Memoize mode-related derived state
 	// `isReadOnlyMode` stays off the destructure: rc's ToolbarControls reads the
@@ -252,6 +581,9 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 	// The in-flight suggestion / proposed command for THIS tab, if any. Parked
 	// per tab, so switching away and back finds the same card waiting.
 	const aiCommandEntry = useAiCommandStore(selectAiCommandEntry(session.id, session.activeTabId));
+	const sideQuestionEntry = useSideQuestionStore(
+		selectSideQuestionEntry(session.id, session.activeTabId)
+	);
 	const setAiCommandChoice = useAiCommandStore((s) => s.setAiCommandChoice);
 	// What the bar advertises. While a request is in flight the entry's stamp
 	// wins: settings are codified at send time, so changing the model mid-request
@@ -266,24 +598,30 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 	// thinkingItems self-sourced via useThinkingItems (narrow store equality)
 	// Non-reactive store handles for the change handler below.
 	const setAiCommandMode = useMemo(() => useComposerInputStore.getState().setAiCommandMode, []);
+	const setMentionRoutingOverride = useMemo(
+		() => useComposerInputStore.getState().setMentionRoutingOverride,
+		[]
+	);
 	const getAiValueAtCallTime = useMemo(() => () => useComposerInputStore.getState().aiValue, []);
 
-	// Reordering the strip reorders what the agent receives, so any `Screenshot N`
-	// already sitting in the draft is now pointing at the wrong picture. Rewrite
-	// those references through the same permutation, in one place, so the strip
-	// and the organizer modal cannot drift on it.
-	const handleReorderStagedImages = useCallback(
-		(from: number, to: number) => {
-			const remap = buildSlotRemap(stagedImages.length, from, to);
-			if (remap.size === 0) return;
-			setStagedImages((prev) => moveStagedImage(prev, from, to));
-			// Read at call time: this fires on a drop, so the store always holds the
-			// live draft and subscribing here would re-render on every keystroke.
-			const draft = useComposerInputStore.getState().aiValue;
-			const renumbered = renumberScreenshotReferences(draft, remap);
-			if (renumbered !== draft) setInputValue(renumbered);
+	// The Design Mode chips staged on the tab this composer drafts for. They live
+	// on the tab, so the strip edits them there, by id, and a tab switch shows
+	// the next tab's chips.
+	const activeTabId = activeTab?.id;
+	const tabDesignPicks = activeTab?.stagedDesignPicks;
+	const stagedDesignPicks =
+		tabDesignPicks && tabDesignPicks.length > 0 ? tabDesignPicks : EMPTY_DESIGN_PICKS;
+	const handleDesignPickNoteChange = useCallback(
+		(pickId: string, note: string) => {
+			if (activeTabId) setStagedDesignPickNote(session.id, activeTabId, pickId, note);
 		},
-		[stagedImages.length, setStagedImages, setInputValue]
+		[session.id, activeTabId]
+	);
+	const handleRemoveDesignPick = useCallback(
+		(pickId: string) => {
+			if (activeTabId) removeStagedDesignPick(session.id, activeTabId, pickId);
+		},
+		[session.id, activeTabId]
 	);
 
 	// thinkingItems is now passed directly from App.tsx (pre-filtered) for better performance
@@ -347,6 +685,14 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		[currentCommandHistory, commandHistoryFilter]
 	);
 
+	const handleComposerKeyDown = useComposerVimMode({
+		inputRef,
+		inputValue,
+		setInputValue,
+		isPopoverOpen: slashCommandOpen || commandHistoryOpen || tabCompletionOpen || atMentionOpen,
+		fallbackOnKeyDown: handleInputKeyDown,
+	});
+
 	// PERF: shared handoff flag so the keystroke path and the autosize effect don't
 	// both reflow the textarea on the same keystroke. onChange sets it and schedules
 	// a single deferred (rAF) resize; the effect, which fires synchronously in the
@@ -356,10 +702,20 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 	// restore, slash/template insertion) that never fire onChange.
 	const keystrokeResizeScheduledRef = useRef(false);
 
+	// Phone: the whole composer folds away behind a slim handle so the transcript
+	// gets the screen; the user pulls it up to type. Remembered across reloads,
+	// and it starts folded - on a handheld the composer is in the way far more
+	// often than it is in use. The handle keeps a busy dot, since Stop lives in
+	// the folded thinking pill, and a pencil for an unsent draft. Called here,
+	// above the early returns, so the fold survives them like every other hook,
+	// and above the autosize, which re-measures the textarea an unfold mounts.
+	const composerFold = useChatComposerFold(PHONE_COMPOSER_COLLAPSED_KEY);
+
 	useInputAreaAutosize({
 		inputRef,
 		inputValue,
 		activeTabId: session.activeTabId,
+		isFolded: composerFold.isFolded,
 		keystrokeResizeScheduledRef,
 	});
 
@@ -402,15 +758,174 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 	voiceToggleRef.current = voice.toggleVoiceInput;
 	const handleToggleVoiceInput = useCallback(() => voiceToggleRef.current(), []);
 
-	// Phone: the whole composer folds away behind a slim handle so the transcript
-	// gets the screen; the user pulls it up to type. Remembered across reloads,
-	// and it starts folded - on a handheld the composer is in the way far more
-	// often than it is in use. The handle keeps a busy dot, since Stop lives in
-	// the folded thinking pill, and a pencil for an unsent draft.
-	const phone = usePhoneLayout();
-	const composerFold = usePersistedToggle(PHONE_COMPOSER_COLLAPSED_KEY, true);
-	const phoneHandleBusy = thinkingItems.length > 0 || !!autoRunState?.isRunning;
-	const phoneHandleHasDraft = inputValue.trim().length > 0 || stagedImages.length > 0;
+	const voiceBinding = useMemo<ChatComposerVoice>(
+		() => ({
+			supported: voice.voiceSupported,
+			listening: voice.isListening,
+			onToggle: handleToggleVoiceInput,
+		}),
+		[voice.voiceSupported, voice.isListening, handleToggleVoiceInput]
+	);
+
+	const phoneHandleBusy = studio
+		? !isShellInput &&
+			!isAiCommandDraft &&
+			(activeTab?.state === 'busy' || (!!autoRunState?.isRunning && !tabReadOnlyMode))
+		: hasAnyThinkingForPhone || !!autoRunState?.isRunning;
+	// Chips are an AI draft, like staged images (which read empty in terminal mode).
+	const phoneHandleHasDraft =
+		inputValue.trim().length > 0 ||
+		stagedImages.length > 0 ||
+		(!isTerminalMode && stagedDesignPicks.length > 0);
+
+	// Studio: while the active tab works, Stop sits in the composer corner. With
+	// nothing to send it takes the Send slot; once there is a draft (or staged
+	// images), Send returns beside it, so typing ahead never stops the agent.
+	const sendStop = studio && !isTerminalMode && activeTab?.state === 'busy';
+	const sendVisible = !sendStop || phoneHandleHasDraft;
+	// Provider commands and prompt macros queue like ordinary messages. Only
+	// commands handled before dispatch should keep the immediate Send action.
+	const busyDraft = sendStop && commandMode === 'off';
+	const slash = busyDraft && inputValue.trimStart().startsWith('/') ? inputValue.trim() : '';
+	const workbench =
+		slash && encoreFeatures.ompWorkbench ? resolveWorkbenchCommand(slash, session) : null;
+	const warmCompact = useOmpWorkbenchStore(
+		(s) =>
+			workbench === '/compact' &&
+			!!selectOmpRuntimeForTab(s.sessions, session.id, activeTab?.id)?.warm
+	);
+	const immediate =
+		(slash && parseMaestroBuiltinCommand(slash, session.toolType)) ||
+		(workbench === '/compact' ? warmCompact : workbench);
+	const queueMessage = busyDraft && !immediate;
+	const sendTitle = isShellInput
+		? 'Run command (Enter)'
+		: isAiCommandDraft
+			? 'Generate command'
+			: queueMessage
+				? 'Queue a message'
+				: 'Send message';
+
+	const sendMenu = useAiSendMenu(theme, isTerminalMode, processInput);
+
+	// Keep stable memoized Crew Squad Draft extras so typing in the composer
+	// NEVER triggers ToolbarControls re-renders (preserves InputArea render budget).
+	// The selected squad's directive is attached seamlessly at send time in useInputProcessing.
+	// Key workspace resolution strictly to the session's current directory path so changing
+	// working directory never reuses a cached Crew task's workspace hash from an old checkout.
+	const crewEnabled = useSettingsStore((s) => s.encoreFeatures.crew === true);
+	const composerWorkspacePath = session.cwd || session.projectRoot || null;
+	const composerWorkspaceScopeKey = `${session.id}::${composerWorkspacePath ?? ''}`;
+	const composerSessionIsRemote = isSessionRemote(session);
+	const { hash: resolvedComposerWorkspaceHash } = useResolvedCrewWorkspaceHash({
+		path: composerWorkspacePath,
+		isRemote: composerSessionIsRemote,
+		enabled: crewEnabled && !isTerminalMode,
+	});
+	const composerWorkspaceHash = resolvedComposerWorkspaceHash ?? null;
+
+	// Invalidate any stale or in-flight composer squad draft when the session or workspace changes.
+	const prevComposerScopeRef = useRef<string>(composerWorkspaceScopeKey);
+	useEffect(() => {
+		if (prevComposerScopeRef.current === composerWorkspaceScopeKey) return;
+		prevComposerScopeRef.current = composerWorkspaceScopeKey;
+		if (crewEnabled) {
+			useCrewStore.getState().clearActiveDraft();
+		}
+	}, [crewEnabled, composerWorkspaceScopeKey]);
+
+	const crewToolbarExtra = useMemo(
+		() =>
+			crewEnabled && !isTerminalMode ? (
+				<CrewSquadDraftPicker
+					theme={theme}
+					surface="toolbar"
+					workspaceHash={composerWorkspaceHash}
+					workspacePath={composerWorkspacePath}
+					isRemote={composerSessionIsRemote}
+					workspaceScopeKey={composerWorkspaceScopeKey}
+				/>
+			) : undefined,
+		[
+			crewEnabled,
+			isTerminalMode,
+			theme,
+			composerWorkspaceHash,
+			composerWorkspacePath,
+			composerSessionIsRemote,
+			composerWorkspaceScopeKey,
+		]
+	);
+
+	const crewSheetExtra = useMemo(
+		() =>
+			crewEnabled && !isTerminalMode ? (
+				<CrewSquadDraftPicker
+					theme={theme}
+					surface="phone-sheet"
+					workspaceHash={composerWorkspaceHash}
+					workspacePath={composerWorkspacePath}
+					isRemote={composerSessionIsRemote}
+					workspaceScopeKey={composerWorkspaceScopeKey}
+				/>
+			) : undefined,
+		[
+			crewEnabled,
+			isTerminalMode,
+			theme,
+			composerWorkspaceHash,
+			composerWorkspacePath,
+			composerSessionIsRemote,
+			composerWorkspaceScopeKey,
+		]
+	);
+
+	// The AI-only toolbar fields. The toolbar is memoized field by field, so this
+	// bag's identity does not matter, only that each field is stable.
+	const toolbarProps: ChatComposerToolbarProps = {
+		isTerminalMode,
+		terminalCwd: isTerminalMode ? formatTerminalCwd(session) : undefined,
+		agentId: session.toolType,
+		session,
+		hasStandardCapability,
+		permissionMode: toolbarBinding.permissionMode,
+		onPermissionModeChange: toolbarBinding.onPermissionModeChange,
+		onThinkingModeChange: toolbarBinding.onThinkingModeChange,
+		tabSaveToHistory,
+		onToggleTabSaveToHistory,
+		tabShowThinking,
+		onToggleTabShowThinking,
+		currentModel,
+		currentEffort,
+		lastReportedModel: activeTab?.lastReportedModel,
+		cliDefaultModel,
+		cliDefaultEffort,
+		availableModels,
+		daybreak,
+		onDaybreakChange,
+		availableEfforts,
+		loadingModelOptions,
+		onModelChange,
+		onEffortChange,
+		onRefreshModels,
+		refreshingModels,
+		modelMenuOpen,
+		setModelMenuOpen,
+		modelMenuRef,
+		effortMenuOpen,
+		setEffortMenuOpen,
+		effortMenuRef,
+	};
+
+	// Stable callback for AgentTaskListBar so keystrokes never bust its memo.
+	const handleSteerTodoEdits = useCallback(
+		(note: string) => {
+			const current = useComposerInputStore.getState().aiValue.trim();
+			setInputValue(current ? `${current}\n\n${note}` : note);
+			inputRef.current?.focus();
+		},
+		[setInputValue, inputRef]
+	);
 
 	// Show summarization progress overlay when active for this tab
 	if (isSummarizing && session.inputMode === 'ai' && onCancelSummarize) {
@@ -444,220 +959,232 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 	// When in terminal mode, show the normal terminal input even if wizard is active
 	if (wizardState?.isActive && onExitWizard && session.inputMode === 'ai') {
 		return (
-			<WizardInputPanel
-				session={session}
-				theme={theme}
-				inputValue={inputValue}
-				setInputValue={setInputValue}
-				inputRef={inputRef}
-				handleInputKeyDown={handleInputKeyDown}
-				handlePaste={handlePaste}
-				processInput={processInput}
-				stagedImages={stagedImages}
-				setStagedImages={setStagedImages}
-				onOpenPromptComposer={onOpenPromptComposer}
-				toggleInputMode={toggleInputMode}
-				confidence={wizardState.confidence}
-				canAttachImages={canAttachImages}
-				isInitializing={wizardState.isInitializing ?? false}
-				isBusy={wizardState.isWaiting || activeTab?.state === 'busy'}
-				onExitWizard={onExitWizard}
-				onStopTurn={onStopWizardTurn}
-				enterToSend={enterToSend}
-				setEnterToSend={setEnterToSend}
-				onInputFocus={onInputFocus}
-				onInputBlur={onInputBlur}
-				showFlashNotification={showFlashNotification}
-				setLightboxImage={setLightboxImage}
-				showThinking={wizardShowThinking}
-				onToggleShowThinking={onToggleWizardShowThinking}
-			/>
-		);
-	}
-
-	// Folded: nothing but the handle. Every hook above has already run, so the
-	// draft, voice, autosize, and menu state all survive the fold.
-	if (phone && composerFold.value) {
-		return (
-			<PhoneComposerHandle
-				theme={theme}
-				collapsed
-				onToggle={composerFold.toggle}
-				busy={phoneHandleBusy}
-				hasDraft={phoneHandleHasDraft}
-			/>
-		);
-	}
-
-	return (
-		<div
-			className={`relative border-t ${phone ? 'px-3 pb-3 pt-0' : 'p-4'}`}
-			style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
-		>
-			{phone && (
-				<PhoneComposerHandle
-					theme={theme}
-					collapsed={false}
-					onToggle={composerFold.toggle}
-					busy={phoneHandleBusy}
-				/>
-			)}
-
-			{/* QuitWhenIdleIndicator - sits above the thinking pill while a deferred quit is armed */}
-			<QuitWhenIdleIndicator theme={theme} />
-
-			{/* CrossAgentResponseIndicator - "N agents responding…" while consulted
-			    agents stream replies into this tab. Only meaningful in AI mode. */}
-			{session.inputMode === 'ai' && (
-				<CrossAgentResponseIndicator
-					theme={theme}
-					sourceSessionId={session.id}
-					sourceTabId={getActiveTab(session)?.id}
-					onSessionClick={onSessionClick}
-					// A message that LEADS with a mention is answered only by the consulted
-					// agents, so this agent never goes busy and the thinking pill (the usual
-					// home of Stop) never appears - leaving the user with nothing to press
-					// while other agents work on their behalf. Carry Stop here in exactly
-					// that case, and stay out of the way when the thinking pill is already
-					// offering it: both buttons run the same agent-level interrupt, so two
-					// of them on screen is just a second copy of one control.
-					onInterrupt={
-						thinkingItems.length > 0 || autoRunState?.isRunning ? undefined : handleInterrupt
-					}
-				/>
-			)}
-
-			{/* Concerto creation tracks stay separate from the ordinary agent status. */}
-			{session.inputMode === 'ai' && thinkingItems.length > 0 && (
-				<ConcertoCreationPipeline
-					thinkingItems={thinkingItems}
-					theme={theme}
-					activeSessionId={session.id}
-					activeTabId={session.activeTabId}
-				/>
-			)}
-
-			{/* ThinkingStatusPill - AI mode only. It renders nothing when no work is running: it also
-			    watches Auto Runs on OTHER agents, which only it subscribes to. */}
-			{session.inputMode === 'ai' && (
-				<ThinkingStatusPill
-					thinkingItems={thinkingItems}
-					theme={theme}
-					onSessionClick={onSessionClick}
-					namedSessions={namedSessions}
-					autoRunState={autoRunState}
-					activeSessionId={session.id}
-					activeTabId={session.activeTabId}
-					onStopAutoRun={onStopAutoRun}
-					onInterrupt={handleInterrupt}
-				/>
-			)}
-
-			{/* ExecutionQueueIndicator - show when items are queued in AI mode */}
-			{session.inputMode === 'ai' && onOpenQueueBrowser && (
-				<ExecutionQueueIndicator
+			<Suspense fallback={null}>
+				<InlineWizardInputPanelHost
 					session={session}
 					theme={theme}
-					onClick={onOpenQueueBrowser}
-					onSwitchTab={onSessionClick}
+					inputValue={inputValue}
+					setInputValue={setInputValue}
+					inputRef={inputRef}
+					handleInputKeyDown={handleInputKeyDown}
+					handlePaste={handlePaste}
+					processInput={processInput}
+					stagedImages={stagedImages}
+					setStagedImages={setStagedImages}
+					onOpenPromptComposer={onOpenPromptComposer}
+					toggleInputMode={toggleInputMode}
+					confidence={wizardState.confidence}
+					canAttachImages={canAttachImages}
+					isInitializing={wizardState.isInitializing ?? false}
+					isBusy={wizardState.isWaiting || activeTab?.state === 'busy'}
+					onExitWizard={onExitWizard}
+					onStopTurn={onStopWizardTurn}
+					enterToSend={enterToSend}
+					setEnterToSend={setEnterToSend}
+					onInputFocus={onInputFocus}
+					onInputBlur={onInputBlur}
+					showFlashNotification={showFlashNotification}
+					setLightboxImage={setLightboxImage}
+					showThinking={wizardShowThinking}
+					onToggleShowThinking={onToggleWizardShowThinking}
+					designPicks={stagedDesignPicks}
+					onDesignPickNoteChange={handleDesignPickNoteChange}
+					onRemoveDesignPick={handleRemoveDesignPick}
 				/>
-			)}
+			</Suspense>
+		);
+	}
 
-			{/* AgentTaskListBar - the agent's current checklist, pinned above the
-			    composer so it doesn't scroll away with the conversation. */}
-			{session.inputMode === 'ai' && <AgentTaskListBar theme={theme} logs={activeTab?.logs} />}
+	const isFresh =
+		studio &&
+		!phone &&
+		session.inputMode === 'ai' &&
+		!!activeTab &&
+		!tabHasTranscript(activeTab) &&
+		!session.executionQueue?.length &&
+		!session.deferredContent?.tabIds.includes(activeTab.id);
 
-			<StagedImagesStrip
-				isVisible={session.inputMode === 'ai'}
-				stagedImages={stagedImages}
+	return (
+		<>
+			<ChatComposerFrame
 				theme={theme}
-				setLightboxImage={setLightboxImage}
-				setStagedImages={setStagedImages}
-				openAnnotator={openAnnotator}
-				onReorder={handleReorderStagedImages}
-			/>
+				capabilities={composerCapabilities}
+				fold={composerFold}
+				isBusy={phoneHandleBusy}
+				hasDraft={phoneHandleHasDraft}
+				warningBorder={showQueueingBorder}
+				sendStop={sendStop}
+				queueMessage={queueMessage}
+				onInterrupt={
+					sendStop ? () => void interruptTurnFromUI(session.id, activeTab.id) : handleInterrupt
+				}
+				sendVisible={sendVisible}
+				// MainPanelContent registers the toast avoid zone around all of InputArea.
+				avoidToasts={false}
+				raised
+				aboveComposer={
+					<>
+						{session.inputMode === 'ai' && (
+							<InputAreaThinkingStrip
+								theme={theme}
+								sessionId={session.id}
+								activeTabId={session.activeTabId}
+								sourceTabId={activeTab?.id ?? getActiveTab(session)?.id}
+								studio={studio}
+								phone={phone}
+								sendStop={sendStop}
+								namedSessions={namedSessions}
+								onSessionClick={onSessionClick}
+								autoRunState={autoRunState}
+								onStopAutoRun={onStopAutoRun}
+								onInterrupt={handleInterrupt}
+							/>
+						)}
 
-			<SlashCommandPopover
-				isOpen={slashCommandOpen}
-				commands={filteredSlashCommands}
-				inputValueLower={inputValueLower}
-				selectedIndex={safeSelectedIndex}
-				itemRefs={slashCommandItemRefs}
-				theme={theme}
-				setInputValue={setInputValue}
-				setSlashCommandOpen={setSlashCommandOpen}
-				setSelectedSlashCommandIndex={setSelectedSlashCommandIndex}
-				inputRef={inputRef}
-			/>
+						{/* ExecutionQueueIndicator - show when items are queued in AI mode */}
+						{session.inputMode === 'ai' && onOpenQueueBrowser && (
+							<ExecutionQueueIndicator
+								session={queueStripSession}
+								theme={theme}
+								onClick={onOpenQueueBrowser}
+								onSwitchTab={onSessionClick}
+							/>
+						)}
 
-			<CommandHistoryPopover
-				isOpen={commandHistoryOpen}
-				isTerminalMode={isTerminalMode}
-				filter={commandHistoryFilter}
-				selectedIndex={commandHistorySelectedIndex}
-				filteredHistory={filteredCommandHistory}
-				theme={theme}
-				setFilter={setCommandHistoryFilter}
-				setOpen={setCommandHistoryOpen}
-				setSelectedIndex={setCommandHistorySelectedIndex}
-				setInputValue={setInputValue}
-				inputRef={inputRef}
-			/>
+						{/* AgentTaskListBar - the agent's current checklist, pinned above the
+					    composer so it doesn't scroll away with the conversation. */}
+						{session.inputMode === 'ai' && (
+							<AgentTaskListBar
+								theme={theme}
+								logs={activeTab?.logs}
+								tabKey={`${session.id}:${activeTab?.id ?? 'default'}`}
+								onSteerTodoEdits={handleSteerTodoEdits}
+							/>
+						)}
 
-			<TabCompletionPopover
-				isOpen={tabCompletionOpen}
-				isShellInput={isShellInput}
-				isGitRepo={session.isGitRepo}
-				suggestions={tabCompletionSuggestions}
-				selectedIndex={selectedTabCompletionIndex}
-				filter={tabCompletionFilter}
-				itemRefs={tabCompletionItemRefs}
-				theme={theme}
-				setInputValue={setInputValue}
-				setOpen={setTabCompletionOpen}
-				setFilter={setTabCompletionFilter}
-				setSelectedIndex={setSelectedTabCompletionIndex}
-				inputRef={inputRef}
-			/>
+						{studio && session.inputMode === 'ai' && (
+							<>
+								{failureNotice}
+								<StudioRequestDock theme={theme} session={session} tabId={activeTab?.id} />
+							</>
+						)}
 
-			<AtMentionPopover
-				isOpen={atMentionOpen}
-				isTerminalMode={isTerminalMode}
-				items={atMentionItems}
-				counts={atMentionCounts}
-				category={atMentionCategory}
-				setCategory={setAtMentionCategory}
-				selectedIndex={selectedAtMentionIndex}
-				filter={atMentionFilter}
-				startIndex={atMentionStartIndex}
-				inputValue={inputValue}
-				itemRefs={atMentionItemRefs}
-				theme={theme}
-				setInputValue={setInputValue}
-				setOpen={setAtMentionOpen}
-				setFilter={setAtMentionFilter}
-				setStartIndex={setAtMentionStartIndex}
-				setSelectedIndex={setSelectedAtMentionIndex}
-				inputRef={inputRef}
-			/>
+						{/* Mid-thread CLI handoff notice - docked cleanly above the composer until sent or cleared. */}
+						{session.inputMode === 'ai' &&
+							activeTab?.pendingProviderHandoff?.toProvider === session.toolType && (
+								<div className="flex items-center">
+									<div
+										data-studio-handoff-strip
+										className="inline-flex items-center gap-2 text-xs px-3 py-1 rounded-t-lg border border-b-0 ml-5 -mb-px relative z-[1]"
+										style={{
+											borderColor: theme.colors.border,
+											backgroundColor: theme.colors.bgSidebar,
+											color: theme.colors.textDim,
+										}}
+									>
+										<Sparkles className="w-3 h-3 shrink-0" style={{ color: theme.colors.accent }} />
+										<span>
+											Continuing in{' '}
+											<strong style={{ color: theme.colors.textMain }}>
+												{getAgentDisplayName(session.toolType)}
+											</strong>{' '}
+											with prior thread context
+										</span>
+										<button
+											type="button"
+											data-studio-handoff-clear
+											onClick={() =>
+												updateAiTab(session.id, activeTab.id, (t) => ({
+													...t,
+													pendingProviderHandoff: undefined,
+												}))
+											}
+											title="Start fresh without prior thread context"
+											aria-label="Clear pending CLI handoff context"
+											className="p-0.5 rounded transition-colors"
+											style={{ color: theme.colors.textDim }}
+										>
+											<X className="w-3 h-3" />
+										</button>
+									</div>
+								</div>
+							)}
+					</>
+				}
+				overlays={
+					<>
+						<SlashCommandPopover
+							isOpen={slashCommandOpen}
+							commands={filteredSlashCommands}
+							inputValueLower={inputValueLower}
+							selectedIndex={safeSelectedIndex}
+							itemRefs={slashCommandItemRefs}
+							theme={theme}
+							setInputValue={setInputValue}
+							setSlashCommandOpen={setSlashCommandOpen}
+							setSelectedSlashCommandIndex={setSelectedSlashCommandIndex}
+							inputRef={inputRef}
+						/>
 
-			<div className="flex min-w-0 gap-3">
-				<div className="flex min-w-0 flex-1 flex-col">
-					<div
-						className="chrome-raised relative flex min-w-0 flex-1 flex-col rounded-lg border bg-opacity-50"
-						style={{
-							borderColor: showQueueingBorder ? theme.colors.warning : theme.colors.border,
-							backgroundColor: showQueueingBorder
-								? `${theme.colors.warning}15`
-								: theme.colors.bgMain,
-						}}
-					>
+						<CommandHistoryPopover
+							isOpen={commandHistoryOpen}
+							isTerminalMode={isTerminalMode}
+							filter={commandHistoryFilter}
+							selectedIndex={commandHistorySelectedIndex}
+							filteredHistory={filteredCommandHistory}
+							theme={theme}
+							setFilter={setCommandHistoryFilter}
+							setOpen={setCommandHistoryOpen}
+							setSelectedIndex={setCommandHistorySelectedIndex}
+							setInputValue={setInputValue}
+							inputRef={inputRef}
+						/>
+
+						<TabCompletionPopover
+							isOpen={tabCompletionOpen}
+							isShellInput={isShellInput}
+							isGitRepo={session.isGitRepo}
+							suggestions={tabCompletionSuggestions}
+							selectedIndex={selectedTabCompletionIndex}
+							filter={tabCompletionFilter}
+							itemRefs={tabCompletionItemRefs}
+							theme={theme}
+							setInputValue={setInputValue}
+							setOpen={setTabCompletionOpen}
+							setFilter={setTabCompletionFilter}
+							setSelectedIndex={setSelectedTabCompletionIndex}
+							inputRef={inputRef}
+						/>
+
+						<AtMentionPopover
+							isOpen={atMentionOpen}
+							isTerminalMode={isTerminalMode}
+							items={atMentionItems}
+							counts={atMentionCounts}
+							category={atMentionCategory}
+							setCategory={setAtMentionCategory}
+							selectedIndex={selectedAtMentionIndex}
+							filter={atMentionFilter}
+							startIndex={atMentionStartIndex}
+							inputValue={inputValue}
+							itemRefs={atMentionItemRefs}
+							theme={theme}
+							setInputValue={setInputValue}
+							setOpen={setAtMentionOpen}
+							setFilter={setAtMentionFilter}
+							setStartIndex={setAtMentionStartIndex}
+							setSelectedIndex={setSelectedAtMentionIndex}
+							inputRef={inputRef}
+						/>
+					</>
+				}
+				inputHeader={
+					<>
 						{(isShellCommandDraft || isAiCommandDraft) && (
 							<CommandModeBar
 								theme={theme}
 								mode={isAiCommandDraft ? 'ai' : 'shell'}
 								cwd={resolveCommandCwd(session)}
-								remoteName={session.sshRemote?.name}
 								isGitRepo={session.isGitRepo}
 								model={aiCommandModel}
 								effort={aiCommandEffort}
@@ -668,7 +1195,18 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 							<MentionRoutingBar
 								theme={theme}
 								routing={mentionRouting.routing}
+								inferredRouting={mentionRouting.inferredRouting}
+								explicit={mentionRouting.explicit}
 								agentNames={mentionRouting.agentNames}
+								onRoutingChange={setMentionRoutingOverride}
+							/>
+						)}
+
+						{sideQuestionEntry && (
+							<SideQuestionCard
+								theme={theme}
+								entry={sideQuestionEntry}
+								onDismiss={() => dismissSideQuestion(session.id, sideQuestionEntry.tabId)}
 							/>
 						)}
 
@@ -689,88 +1227,79 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 								}
 							/>
 						)}
-
-						<InputTextarea
+					</>
+				}
+				textarea={
+					<InputTextarea
+						agentId={session.id}
+						agentName={session.name}
+						toolType={session.toolType}
+						theme={theme}
+						isTerminalMode={isTerminalMode}
+						isCommandModeDraft={isShellCommandDraft}
+						isAiCommandDraft={isAiCommandDraft}
+						awaitingAiCommand={!!aiCommandEntry}
+						inputValue={inputValue}
+						spellCheckEnabled={spellCheckEnabled}
+						inputRef={inputRef}
+						onInputFocus={onInputFocus}
+						onInputBlur={onInputBlur}
+						onChange={handleTextChange}
+						handleInputKeyDown={handleComposerKeyDown}
+						handlePaste={handlePaste}
+						handleDrop={handleDrop}
+					/>
+				}
+				// Context Warning Sash - AI mode only, appears below input when context usage is high
+				belowInput={
+					session.inputMode === 'ai' &&
+					contextWarningsEnabled &&
+					onSummarizeAndContinue && (
+						<LiveContextWarningSash
 							session={session}
+							activeTab={activeTab ?? null}
+							fallbackContextUsage={contextUsage}
 							theme={theme}
-							isTerminalMode={isTerminalMode}
-							isCommandModeDraft={isShellCommandDraft}
-							isAiCommandDraft={isAiCommandDraft}
-							awaitingAiCommand={!!aiCommandEntry}
-							inputValue={inputValue}
-							spellCheckEnabled={spellCheckEnabled}
-							inputRef={inputRef}
-							onInputFocus={onInputFocus}
-							onInputBlur={onInputBlur}
-							onChange={handleTextChange}
-							handleInputKeyDown={handleInputKeyDown}
-							handlePaste={handlePaste}
-							handleDrop={handleDrop}
-						/>
-
-						<ToolbarControls
-							session={session}
-							theme={theme}
-							isTerminalMode={isTerminalMode}
-							canAttachImages={canAttachImages}
-							hasReadOnlyCapability={hasCapability('supportsReadOnlyMode')}
-							hasStandardCapability={hasCapability('supportsStandardPermissionMode')}
-							enterToSend={enterToSend}
-							setEnterToSend={setEnterToSend}
-							setStagedImages={setStagedImages}
-							onUploadFiles={onUploadFiles}
-							voiceSupported={voice.voiceSupported}
-							isVoiceListening={voice.isListening}
-							onToggleVoiceInput={handleToggleVoiceInput}
-							onOpenPromptComposer={onOpenPromptComposer}
-							shortcuts={shortcuts}
-							showFlashNotification={showFlashNotification}
-							tabSaveToHistory={tabSaveToHistory}
-							onToggleTabSaveToHistory={onToggleTabSaveToHistory}
-							tabShowThinking={tabShowThinking}
-							onToggleTabShowThinking={onToggleTabShowThinking}
-							supportsThinking={supportsThinking}
-							currentModel={currentModel}
-							currentEffort={currentEffort}
-							availableModels={availableModels}
-							availableEfforts={availableEfforts}
-							onModelChange={onModelChange}
-							onEffortChange={onEffortChange}
-							modelMenuOpen={modelMenuOpen}
-							setModelMenuOpen={setModelMenuOpen}
-							modelMenuRef={modelMenuRef}
-							effortMenuOpen={effortMenuOpen}
-							setEffortMenuOpen={setEffortMenuOpen}
-							effortMenuRef={effortMenuRef}
-							processInput={processInput}
-						/>
-					</div>
-					{/* Context Warning Sash - AI mode only, appears below input when context usage is high */}
-					{session.inputMode === 'ai' && contextWarningsEnabled && onSummarizeAndContinue && (
-						<ContextWarningSash
-							theme={theme}
-							contextUsage={contextUsage}
 							yellowThreshold={contextWarningYellowThreshold}
 							redThreshold={contextWarningRedThreshold}
 							enabled={contextWarningsEnabled}
 							onSummarizeClick={onSummarizeAndContinue}
 							tabId={session.activeTabId}
 						/>
-					)}
-				</div>
-
-				{/* Phone: this column is gone. The notification bell opens a settings
-				    popover that has no business on a 390px composer, and send has moved
-				    into the toolbar row (see ToolbarControls' phone branch) so the
-				    composer gets the full width it needs to show what is being typed. */}
-				{!phone && (
-					<NotificationSendControls
+					)
+				}
+				stagedImages={stagedImages}
+				stagedImagesVisible={session.inputMode === 'ai'}
+				belowStagedImages={
+					<DesignPickChips
+						isVisible={session.inputMode === 'ai'}
+						picks={stagedDesignPicks}
 						theme={theme}
-						isTerminalMode={isTerminalMode}
-						processInput={processInput}
+						onNoteChange={handleDesignPickNoteChange}
+						onRemove={handleRemoveDesignPick}
 					/>
-				)}
-			</div>
-		</div>
+				}
+				setStagedImages={setStagedImages}
+				draftValue={inputValue}
+				onDraftChange={setInputValue}
+				setLightboxImage={setLightboxImage}
+				openAnnotator={openAnnotator}
+				enterToSend={enterToSend}
+				setEnterToSend={setEnterToSend}
+				voice={voiceBinding}
+				onUploadFiles={onUploadFiles}
+				// The prompt composer is an AI-mode affordance; terminal mode offers none.
+				onOpenPromptComposer={session.inputMode === 'ai' ? onOpenPromptComposer : undefined}
+				shortcuts={shortcuts}
+				showFlashNotification={showFlashNotification}
+				toolbarProps={toolbarProps}
+				toolbarExtras={crewToolbarExtra}
+				sheetExtras={crewSheetExtra}
+				onSend={processInput}
+				sendTitle={sendTitle}
+				sendMenu={sendMenu}
+			/>
+			{isFresh && <StudioStart sessionId={session.id} onReview={onReviewChanges} />}
+		</>
 	);
 });

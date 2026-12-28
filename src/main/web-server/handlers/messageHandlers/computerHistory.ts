@@ -15,10 +15,21 @@
 
 import { logger } from '../../../utils/logger';
 import { getComputerHistoryService } from '../../../computer-history';
+import { getSettingsStore } from '../../../stores';
+import { isEncoreFeatureEnabled } from '../../../../shared/encoreFeatureDefaults';
 import { LOG_CONTEXT } from './shared';
 import type { ComputerHistoryCommandAction } from '../../../../shared/computer-history/status';
 import type { ComputerHistoryConfigPatch } from '../../../../shared/computer-history/config';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
+
+/** Actions that work while the feature is off: reading status, deleting
+ *  what was recorded, and scrubbing it. Everything else drives or
+ *  reconfigures the recorder. */
+const ALLOWED_WHILE_OFF: ReadonlySet<ComputerHistoryCommandAction> = new Set([
+	'status',
+	'clear',
+	'redact',
+]);
 
 const ACTIONS: ReadonlySet<ComputerHistoryCommandAction> = new Set([
 	'status',
@@ -27,6 +38,7 @@ const ACTIONS: ReadonlySet<ComputerHistoryCommandAction> = new Set([
 	'rules-add',
 	'rules-remove',
 	'clear',
+	'redact',
 	'enable-accessibility',
 	'config-set',
 ]);
@@ -67,6 +79,18 @@ export async function handleComputerHistoryCommand(
 	const service = getComputerHistoryService();
 	if (!service) {
 		reply({ success: false, error: 'Computer History is not available in this session' });
+		return;
+	}
+
+	if (
+		!ALLOWED_WHILE_OFF.has(action) &&
+		!isEncoreFeatureEnabled(getSettingsStore(), 'computerHistory')
+	) {
+		reply({
+			success: false,
+			error:
+				'Computer History is turned off. Run `maestro-cli encore enable computerHistory` first.',
+		});
 		return;
 	}
 
@@ -118,6 +142,9 @@ export async function handleComputerHistoryCommand(
 				reply({ success: true, ...(await service.clear(all ? { all } : { sinceMs })) });
 				return;
 			}
+			case 'redact':
+				reply({ success: true, ...(await service.redactStored({ dryRun: m.dryRun === true })) });
+				return;
 			case 'enable-accessibility':
 				reply({ success: true, result: await service.requestAccessibility() });
 				return;

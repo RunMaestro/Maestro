@@ -43,9 +43,11 @@ import { cancelShellCommand } from '../services/shellCommand';
 import { useStickToBottom } from '../hooks/ui/useStickToBottom';
 import { useFixedPitchFont } from '../hooks/ui/useFixedPitchFont';
 import { CopyIconButton } from './ui/CopyIconButton';
+import { OriginHostPill } from './ui/OriginHostPill';
 import { formatDuration } from '../../shared/performance-metrics';
 import { truncatePath } from '../../shared/formatters';
 import { stripAnsiCodes } from '../../shared/stringUtils';
+import { getStatusForeground } from '../../shared/colorContrast';
 
 interface ShellCommandCardProps {
 	log: LogEntry;
@@ -62,6 +64,8 @@ interface ShellCommandCardProps {
 	 * the user's to edit (exports, read-only views), which hides the affordance.
 	 */
 	onDelete?: (logId: string) => void;
+	/** Name the computer that sent the command, as message bubbles do in a shared conversation. */
+	showSender?: boolean;
 	/** Log id currently showing its "Delete?" confirmation, if any. */
 	deleteConfirmLogId?: string | null;
 	/** Arm / disarm that confirmation. */
@@ -74,6 +78,7 @@ export function ShellCommandCard({
 	fontFamily,
 	ansiConverter,
 	onDelete,
+	showSender,
 	deleteConfirmLogId,
 	onSetDeleteConfirmLogId,
 }: ShellCommandCardProps): React.ReactElement | null {
@@ -107,7 +112,10 @@ export function ShellCommandCard({
 	const [stopping, setStopping] = useState(false);
 	const handleStop = useCallback(() => {
 		setStopping(true);
-		void cancelShellCommand(log.id);
+		// Not stopped (a hosted agent's host is out of reach): the button is offered again.
+		void cancelShellCommand(log.id).then((stopped) => {
+			if (!stopped) setStopping(false);
+		});
 	}, [log.id]);
 
 	if (!shell) return null;
@@ -135,6 +143,12 @@ export function ShellCommandCard({
 				borderColor: failed ? `${theme.colors.error}60` : theme.colors.border,
 			}}
 		>
+			{showSender && log.sentFrom && (
+				<div className="flex px-3 pt-2">
+					<OriginHostPill hostname={log.sentFrom} theme={theme} titlePrefix="Sent from" />
+				</div>
+			)}
+
 			{/* Provenance: what was asked, for a command AI command mode generated.
 			    Above the command because that is the order it happened, and because
 			    a transcript read weeks later needs the intent to make sense of the
@@ -214,9 +228,8 @@ export function ShellCommandCard({
 					<span
 						className="text-2xs hidden sm:inline"
 						style={{ color: theme.colors.textDim }}
-						title={shell.remoteName ? `${shell.remoteName}:${shell.cwd}` : shell.cwd}
+						title={shell.cwd}
 					>
-						{shell.remoteName ? `${shell.remoteName}:` : ''}
 						{truncatePath(shell.cwd, 32)}
 					</span>
 
@@ -302,7 +315,10 @@ export function ShellCommandCard({
 										onDelete?.(log.id);
 									}}
 									className="px-1.5 py-0.5 rounded text-2xs font-medium hover:opacity-80"
-									style={{ backgroundColor: theme.colors.error, color: '#fff' }}
+									style={{
+										backgroundColor: theme.colors.error,
+										color: getStatusForeground(theme.colors, 'error'),
+									}}
 									data-testid="shell-command-delete-yes"
 								>
 									Yes

@@ -10,7 +10,8 @@
  * MAESTRO_USER_DATA fix, and creates nothing.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -41,20 +42,12 @@ import { withMaestroClient } from '../../../cli/services/maestro-client';
 let tmp: string;
 let missing: string;
 let savedUserData: string | undefined;
-let logSpy: MockInstance;
-let errorSpy: MockInstance;
-let exitSpy: MockInstance;
 
-beforeEach(() => {
+const spies = useCliProcessSpies({ exitBehavior: '__exit__' }, () => {
 	tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cli-data-dir-guard-')));
 	missing = path.join(tmp, 'Maestro');
 	savedUserData = process.env.MAESTRO_USER_DATA;
 	process.env.MAESTRO_USER_DATA = missing;
-	logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-	errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
-		throw new Error('__exit__');
-	});
 });
 
 afterEach(() => {
@@ -75,8 +68,8 @@ const verbs: Array<[string, (json: boolean) => Promise<void>]> = [
 describe.each(verbs)('%s with a missing data dir', (_name, run) => {
 	it('refuses with exit 1, names MAESTRO_USER_DATA, and creates nothing', async () => {
 		await expect(run(false)).rejects.toThrow('__exit__');
-		expect(exitSpy.mock.calls[0]).toEqual([1]);
-		const stderr = errorSpy.mock.calls.map((c) => String(c[0])).join('\n');
+		expect(spies.processExitSpy.mock.calls[0]).toEqual([1]);
+		const stderr = spies.consoleErrorSpy.mock.calls.map((c) => String(c[0])).join('\n');
 		expect(stderr).toContain(`not found at ${missing}`);
 		expect(stderr).toContain('MAESTRO_USER_DATA');
 		expect(fs.existsSync(missing)).toBe(false);
@@ -85,7 +78,7 @@ describe.each(verbs)('%s with a missing data dir', (_name, run) => {
 
 	it('reports DATA_DIR_NOT_FOUND in JSON', async () => {
 		await expect(run(true)).rejects.toThrow('__exit__');
-		const payload = JSON.parse(String(logSpy.mock.calls[0][0]));
+		const payload = spies.getJsonOutput();
 		expect(payload).toMatchObject({ success: false, code: 'DATA_DIR_NOT_FOUND' });
 		expect(payload.error).toContain(`not found at ${missing}`);
 		expect(fs.existsSync(missing)).toBe(false);
@@ -96,8 +89,8 @@ describe('a data dir that exists', () => {
 	it('lets the verb proceed past the guard', async () => {
 		fs.mkdirSync(missing);
 		await cueEngineStatus({ json: true });
-		expect(exitSpy).not.toHaveBeenCalled();
-		expect(JSON.parse(String(logSpy.mock.calls[0][0]))).toEqual({ running: false });
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
+		expect(spies.getJsonOutput()).toEqual({ running: false });
 	});
 });
 
@@ -123,8 +116,8 @@ describe.each(flagVerbs)('%s --data-dir', (_name, run) => {
 		const typo = path.join(tmp, 'typo');
 
 		await expect(run(typo, true)).rejects.toThrow('__exit__');
-		expect(exitSpy.mock.calls[0]).toEqual([1]);
-		const payload = JSON.parse(String(logSpy.mock.calls[0][0]));
+		expect(spies.processExitSpy.mock.calls[0]).toEqual([1]);
+		const payload = spies.getJsonOutput();
 		expect(payload).toMatchObject({ success: false, code: 'DATA_DIR_NOT_FOUND' });
 		expect(payload.error).toContain(`not found at ${typo}`);
 		expect(fs.existsSync(typo)).toBe(false);
@@ -139,8 +132,8 @@ describe('--data-dir precedence', () => {
 		const real = path.join(tmp, 'real');
 		fs.mkdirSync(real);
 		await cueEngineStatus({ dataDir: real, json: true });
-		expect(exitSpy).not.toHaveBeenCalled();
-		expect(JSON.parse(String(logSpy.mock.calls[0][0]))).toEqual({ running: false });
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
+		expect(spies.getJsonOutput()).toEqual({ running: false });
 		expect(process.env.MAESTRO_USER_DATA).toBe(real);
 	});
 
@@ -149,7 +142,7 @@ describe('--data-dir precedence', () => {
 		fs.mkdirSync(real);
 		vi.spyOn(process, 'cwd').mockReturnValue(tmp);
 		await cueEngineStatus({ dataDir: 'rel', json: true });
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 		expect(process.env.MAESTRO_USER_DATA).toBe(real);
 	});
 });

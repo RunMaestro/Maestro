@@ -33,10 +33,6 @@ vi.mock('os', async () => {
 // helper is used here.
 vi.mock('electron-store', () => ({ default: class {} }));
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
-
 import * as os from 'os';
 import { resolveConfigDirKey } from '../../../main/stores/claudeUsageStore';
 import {
@@ -327,11 +323,11 @@ describe('Claude Code resume on macOS', () => {
 			return file;
 		}
 
-		it('strips the subscription shells from the transcript the TUI wrote, keeping the thread intact', () => {
+		it('strips the subscription shells from the transcript the TUI wrote, keeping the thread intact', async () => {
 			const configDir = configDirSeenBySpawn({ CLAUDE_CONFIG_DIR: '~/.claude-work' });
 			const file = writeInteractiveTranscript(configDir, 2);
 
-			const result = stripThinkingFromTranscript(
+			const result = await stripThinkingFromTranscript(
 				transcriptPath(
 					configDirSeenBySanitizer({ CLAUDE_CONFIG_DIR: '~/.claude-work' }),
 					ICLOUD_PROJECT
@@ -354,11 +350,11 @@ describe('Claude Code resume on macOS', () => {
 			}
 		});
 
-		it('sanitizes the transcript under a globally configured config dir', () => {
+		it('sanitizes the transcript under a globally configured config dir', async () => {
 			const layers: OtherLayers = { global: { CLAUDE_CONFIG_DIR: '~/.claude-work' } };
 			const file = writeInteractiveTranscript(configDirSeenBySpawn(undefined, layers));
 
-			const result = stripThinkingFromTranscript(
+			const result = await stripThinkingFromTranscript(
 				transcriptPath(configDirSeenBySanitizer(undefined, layers), ICLOUD_PROJECT)
 			);
 
@@ -366,7 +362,7 @@ describe('Claude Code resume on macOS', () => {
 			expect(file.startsWith(path.join(homeRef.current, '.claude-work'))).toBe(true);
 		});
 
-		it('keeps API-signed thinking (non-empty reasoning) that the next API turn must re-send verbatim', () => {
+		it('keeps API-signed thinking (non-empty reasoning) that the next API turn must re-send verbatim', async () => {
 			const configDir = configDirSeenBySpawn({});
 			const file = transcriptPath(configDir, ICLOUD_PROJECT);
 			fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -388,23 +384,25 @@ describe('Claude Code resume on macOS', () => {
 				])
 			);
 
-			stripThinkingFromTranscript(transcriptPath(configDirSeenBySanitizer({}), ICLOUD_PROJECT));
+			await stripThinkingFromTranscript(
+				transcriptPath(configDirSeenBySanitizer({}), ICLOUD_PROJECT)
+			);
 
 			const apiRow = readRows(file).find((r) => r.uuid === 't2-api');
 			expect(apiRow?.message.content[0]).toEqual(apiThinking);
 		});
 
-		it('backs the original up once and is a byte-for-byte no-op on the next API resume', () => {
+		it('backs the original up once and is a byte-for-byte no-op on the next API resume', async () => {
 			const configDir = configDirSeenBySpawn({});
 			const file = writeInteractiveTranscript(configDir);
 			const original = fs.readFileSync(file, 'utf8');
 
-			const first = stripThinkingFromTranscript(file);
+			const first = await stripThinkingFromTranscript(file);
 			expect(first.backupPath).toBe(`${file}.maestro-presanitize.bak`);
 			expect(fs.readFileSync(first.backupPath!, 'utf8')).toBe(original);
 
 			const sanitized = fs.readFileSync(file, 'utf8');
-			const second = stripThinkingFromTranscript(file);
+			const second = await stripThinkingFromTranscript(file);
 			expect(second).toMatchObject({ sanitized: false, backupPath: null });
 			expect(fs.readFileSync(file, 'utf8')).toBe(sanitized);
 			// No temp file left in the project folder.
@@ -413,17 +411,17 @@ describe('Claude Code resume on macOS', () => {
 			);
 		});
 
-		it('handles ping-pong: API resume, another interactive turn, then API resume again', () => {
+		it('handles ping-pong: API resume, another interactive turn, then API resume again', async () => {
 			const configDir = configDirSeenBySpawn({});
 			const file = writeInteractiveTranscript(configDir);
 			const original = fs.readFileSync(file, 'utf8');
-			stripThinkingFromTranscript(file);
+			await stripThinkingFromTranscript(file);
 
 			// Quota resets; the next turn runs interactive again and maestro-p
 			// appends a fresh shell-bearing turn to the same transcript.
 			fs.appendFileSync(file, jsonl(interactiveTurn('t2', 't1-answer')));
 
-			const again = stripThinkingFromTranscript(file);
+			const again = await stripThinkingFromTranscript(file);
 			expect(again).toMatchObject({ sanitized: true, droppedRows: 1, strippedBlocks: 1 });
 			expect(readRows(file).map((r) => r.uuid)).toEqual([
 				't1-user',
@@ -435,9 +433,9 @@ describe('Claude Code resume on macOS', () => {
 			expect(fs.readFileSync(`${file}.maestro-presanitize.bak`, 'utf8')).toBe(original);
 		});
 
-		it('is a harmless no-op when the resumed session has no transcript on this Mac', () => {
+		it('is a harmless no-op when the resumed session has no transcript on this Mac', async () => {
 			const missing = transcriptPath(configDirSeenBySanitizer({}), ICLOUD_PROJECT, 'never-written');
-			expect(stripThinkingFromTranscript(missing)).toMatchObject({ sanitized: false });
+			expect(await stripThinkingFromTranscript(missing)).toMatchObject({ sanitized: false });
 			expect(fs.existsSync(path.dirname(missing))).toBe(false);
 		});
 	});

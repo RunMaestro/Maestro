@@ -3,45 +3,28 @@
  * @description Tests for the gloss CLI command
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies, mockMaestroClientReply } from '../helpers/cliCommandHarness';
 
 vi.mock('../../../cli/services/maestro-client', () => ({ withMaestroClient: vi.fn() }));
-vi.mock('../../../cli/services/storage', () => ({ readSettingValue: vi.fn() }));
-vi.mock('../../../cli/output/formatter', () => ({
-	formatError: vi.fn((msg) => `Error: ${msg}`),
-	formatSuccess: vi.fn((msg) => `Success: ${msg}`),
-}));
+vi.mock('../../../cli/services/storage', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliStorage()
+);
+vi.mock('../../../cli/output/formatter', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliFormatter()
+);
 
 import { gloss } from '../../../cli/commands/gloss';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
 import { readSettingValue } from '../../../cli/services/storage';
 import { formatError } from '../../../cli/output/formatter';
 
-function mockSend(result: Record<string, unknown>) {
-	let captured: Record<string, unknown> = {};
-	vi.mocked(withMaestroClient).mockImplementation(async (action) =>
-		action({
-			sendCommand: vi.fn().mockImplementation((payload: Record<string, unknown>) => {
-				captured = payload;
-				return Promise.resolve(result);
-			}),
-		} as never)
-	);
-	return () => captured;
-}
+const mockSend = (result: Record<string, unknown>) =>
+	mockMaestroClientReply(withMaestroClient, result).getLastPayload;
 
 describe('gloss command', () => {
-	let consoleSpy: MockInstance;
-	let processExitSpy: MockInstance;
-
-	beforeEach(() => {
-		vi.clearAllMocks();
+	const spies = useCliProcessSpies({ exitBehavior: '__exit__' }, () => {
 		vi.mocked(readSettingValue).mockReturnValue('off');
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		vi.spyOn(console, 'error').mockImplementation(() => {});
-		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('__exit__');
-		});
 	});
 
 	it('sets a level via set_setting/themeGloss', async () => {
@@ -66,20 +49,20 @@ describe('gloss command', () => {
 		await expect(gloss('shiny', {})).rejects.toThrow('__exit__');
 		expect(formatError).toHaveBeenCalledWith(expect.stringContaining('Unknown gloss level'));
 		expect(withMaestroClient).not.toHaveBeenCalled();
-		expect(processExitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 
 	it('reports the current level without connecting when no level is given', async () => {
 		vi.mocked(readSettingValue).mockReturnValue('sheen');
 		await gloss(undefined, {});
-		expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('Gloss levels'));
+		expect(spies.consoleSpy).toHaveBeenCalledWith(expect.stringContaining('Gloss levels'));
 		expect(withMaestroClient).not.toHaveBeenCalled();
 	});
 
 	it('reports an unrecognized stored level as off rather than echoing it back', async () => {
 		vi.mocked(readSettingValue).mockReturnValue('nonsense');
 		await gloss(undefined, { json: true });
-		const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+		const parsed = spies.getJsonOutput();
 		expect(parsed.level).toBe('off');
 		expect(parsed.levels.map((l: { value: string }) => l.value)).toEqual([
 			'off',
@@ -93,6 +76,6 @@ describe('gloss command', () => {
 		mockSend({ success: false, error: 'Setting modification not configured' });
 		await expect(gloss('max', {})).rejects.toThrow('__exit__');
 		expect(formatError).toHaveBeenCalledWith('Setting modification not configured');
-		expect(processExitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 });

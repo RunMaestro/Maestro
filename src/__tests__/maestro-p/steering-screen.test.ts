@@ -16,7 +16,7 @@ import {
 	editorIsAcceptingInput,
 	editorShowsTypedText,
 	findEditorRegion,
-	MAX_EDITOR_ROWS,
+	readKeyboardOwner,
 	screenShowsTypedText,
 } from '../../maestro-p/steering-screen';
 
@@ -162,9 +162,145 @@ describe('findEditorRegion', () => {
 		expect(editorIsAcceptingInput(screen)).toBe(false);
 	});
 
-	it('does not stretch one box across rules that are too far apart', () => {
-		const filler = Array.from({ length: MAX_EDITOR_ROWS + 1 }, (_, i) => `row ${i}`);
-		expect(findEditorRegion([RULE, '❯ x', ...filler, RULE].join('\n'))).toBeNull();
+	it('does not stretch one box across rows the composer never draws', () => {
+		// Everything typed is indented, so a row at the left edge is not the composer.
+		expect(findEditorRegion([RULE, '❯ x', '⏺ A reply.', RULE].join('\n'))).toBeNull();
+	});
+
+	it('reads a composer of any height', () => {
+		const lines = Array.from({ length: 200 }, (_, i) => `  line ${i}`);
+		expect(findEditorRegion([RULE, '❯ first', ...lines, RULE].join('\n'))).toHaveLength(201);
+	});
+});
+
+describe('readKeyboardOwner', () => {
+	const long = Array.from({ length: 40 }, (_, i) => `  line ${i}`);
+	const scrolled = `─── ↑ 70 more ${'─'.repeat(106)}`;
+	const quoted = PERMISSION_SCREEN.split('\n').map((row) => `  ${row}`);
+
+	it('is the editor when idle and mid-turn', () => {
+		expect(readKeyboardOwner(IDLE_SCREEN)).toBe('editor');
+		expect(readKeyboardOwner(STREAMING_SCREEN)).toBe('editor');
+	});
+
+	it('is a dialog for a permission, a trust and an unseen numbered dialog', () => {
+		expect(readKeyboardOwner(PERMISSION_SCREEN)).toBe('dialog');
+		expect(readKeyboardOwner(TRUST_SCREEN)).toBe('dialog');
+		expect(readKeyboardOwner(' New thing?\n ❯ 1. Proceed\n   2. Later')).toBe('dialog');
+	});
+
+	it('is a dialog when the screen names Enter as its key, options or not', () => {
+		expect(readKeyboardOwner('  Welcome back\n\n  Press Enter to continue')).toBe('dialog');
+	});
+
+	it('is unknown for a boot, a panel and an empty screen', () => {
+		expect(readKeyboardOwner('Loading MCP servers...')).toBe('unknown');
+		expect(readKeyboardOwner('  Current session\n  23% used\n  Esc to close')).toBe('unknown');
+		expect(readKeyboardOwner('')).toBe('unknown');
+	});
+
+	it('is the editor when a long prompt scrolled the top of the box', () => {
+		// claude 2.1.358, fullscreen renderer: no prompt glyph is in view.
+		expect(readKeyboardOwner([scrolled, ...long, RULE, '  status'].join('\n'))).toBe('editor');
+	});
+
+	it('is the editor when the top border is off the screen, but only past dialog height', () => {
+		expect(readKeyboardOwner([...long, ...long, RULE].join('\n'))).toBe('editor');
+		expect(readKeyboardOwner(['  a short frame', '  of a dialog', RULE].join('\n'))).toBe(
+			'unknown'
+		);
+	});
+
+	it('is the editor when a dialog is quoted above it or inside it', () => {
+		const above = [...PERMISSION_SCREEN.split('\n'), RULE, '❯', RULE, '  status'];
+		expect(readKeyboardOwner(above.join('\n'))).toBe('editor');
+		const inside = [RULE, '❯ explain this', ...quoted, RULE, '  status'];
+		expect(readKeyboardOwner(inside.join('\n'))).toBe('editor');
+	});
+
+	it('is the editor with the command menu drawn under the box', () => {
+		const menu = [RULE, '❯ /mod', RULE, '❯ /model    Set the AI model', '  /memory   Edit memory'];
+		expect(readKeyboardOwner(menu.join('\n'))).toBe('editor');
+	});
+
+	it('is a dialog when one is drawn under a box still on screen', () => {
+		const under = [RULE, '❯', RULE, ' Allow this?', ' ❯ 1. Yes', '   2. No'];
+		expect(readKeyboardOwner(under.join('\n'))).toBe('dialog');
+	});
+});
+
+/**
+ * claude 2.1.341 writes the conversation title, and "(Branch N)" on a resumed
+ * fork, into the editor box's TOP border. Shape from a capture of a session
+ * carried to another account (200 columns); the title is replaced.
+ */
+function labeledBorder(label: string, width = 200): string {
+	const head = `${'─'.repeat(width - label.length - 4)} ${label} `;
+	return `${head}${'─'.repeat(width - [...head].length)}`;
+}
+
+const LABELED_TOP = labeledBorder('An earlier prompt. (Branch 5)');
+
+describe('the labeled top border', () => {
+	const box = (top: string) =>
+		[
+			'∷ Copied to <email>. The original stays with the account that started it.',
+			top,
+			'❯',
+			'─'.repeat(200),
+			'  [pedram:~/Scratch/mp-lab]',
+			'  ⏵⏵ bypass permissions on (shift+tab to cycle)',
+		].join('\n');
+
+	it('counts as the editor box top for ready and steering alike', () => {
+		const screen = box(LABELED_TOP);
+		expect(findEditorRegion(screen)).toEqual(['❯']);
+		expect(editorIsAcceptingInput(screen)).toBe(true);
+		const typed = box(LABELED_TOP).replace('\n❯\n', '\n❯ stop and summarize\n');
+		expect(editorShowsTypedText(typed, 'stop and summarize')).toBe(true);
+	});
+
+	it('accepts a label made only of the branch marker', () => {
+		expect(editorIsAcceptingInput(box(labeledBorder('(Branch 2)', 80)))).toBe(true);
+	});
+
+	it('accepts a label longer than its dashes when the border is as wide as the box', () => {
+		// The title is the first ~100 characters of the opening prompt, so a fork of
+		// a conversation with a long first message leaves 86 dashes for 112 characters.
+		const title = `${'a long opening prompt '.repeat(5).slice(0, 99)}. (Branch 12)`;
+		expect(title).toHaveLength(112);
+		const screen = box(`${'─'.repeat(85)} ${title} ─`);
+		expect(findEditorRegion(screen)).toEqual(['❯']);
+		expect(editorIsAcceptingInput(screen)).toBe(true);
+	});
+
+	it('refuses a row with two labels', () => {
+		const two = `${'─'.repeat(60)} first ${'─'.repeat(60)} second ${'─'.repeat(60)}`;
+		expect(editorIsAcceptingInput(box(two))).toBe(false);
+	});
+
+	it('refuses a label that outweighs its dashes', () => {
+		const heavy = `──── ${'x'.repeat(60)} ────`;
+		expect(editorIsAcceptingInput(box(heavy))).toBe(false);
+	});
+
+	it('refuses a short labeled row', () => {
+		expect(editorIsAcceptingInput(box('──── tag ────'))).toBe(false);
+	});
+
+	it('refuses a label that holds a selector or a box side', () => {
+		expect(editorIsAcceptingInput(box(labeledBorder('❯ 1. Yes')))).toBe(false);
+		expect(editorIsAcceptingInput(box(labeledBorder('a │ b')))).toBe(false);
+	});
+
+	it('refuses a plain text row in place of the top border', () => {
+		expect(editorIsAcceptingInput(box('An earlier prompt. (Branch 5)'))).toBe(false);
+	});
+
+	it('is not accepted as the bottom border', () => {
+		// Only the top carries a label; a labeled row below the prompt is not the box.
+		const screen = [RULE, '❯', LABELED_TOP].join('\n');
+		expect(findEditorRegion(screen)).toBeNull();
 	});
 });
 
@@ -199,6 +335,46 @@ describe('describeBlockingDialog', () => {
 		expect(describeBlockingDialog('Bypass Permissions mode\n 1. No, exit')).toBe(
 			'the bypass-permissions gate'
 		);
+	});
+
+	it('names the add-directory prompt (Claude Code 2.1.326)', () => {
+		expect(
+			describeBlockingDialog(
+				'Adding a new directory:\n\n/work/sec590\n\n ❯ 1. Yes, add it\n   2. No, exit'
+			)
+		).toBe('an add-directory prompt');
+	});
+
+	it('does not name an add-directory prompt the conversation only quotes', () => {
+		// The quote sits above a real permission prompt: the label must be the
+		// permission prompt, not the dialog the conversation talked about.
+		const screen = [
+			'⏺ The turn failed on "Adding a new directory: /work/sec590 … Yes, add it".',
+			'',
+			' Do you want to make this edit to notes.md?',
+			' ❯ 1. Yes',
+			'   2. No',
+		].join('\n');
+		expect(describeBlockingDialog(screen)).toBe('a permission prompt');
+	});
+
+	it('names the account-switch prompt', () => {
+		expect(
+			describeBlockingDialog(
+				[
+					' This session belongs to another account',
+					'',
+					' Started as    another account',
+					' Logged in as  me@example.com',
+					'',
+					' ❯ Exit Claude Code',
+					'   Change login',
+					'   Copy to me@example.com and continue',
+					'',
+					' Enter to confirm · Esc to exit',
+				].join('\n')
+			)
+		).toBe('an account-switch prompt');
 	});
 
 	it('returns null on an ordinary screen', () => {

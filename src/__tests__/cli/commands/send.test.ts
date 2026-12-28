@@ -11,6 +11,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import { installCliProcessSpies, type CliProcessSpies } from '../helpers/cliCommandHarness';
 import type { SessionInfo } from '../../../shared/types';
 
 const desktop = vi.hoisted(() => ({
@@ -48,10 +49,24 @@ vi.mock('../../../cli/services/system-prompt', () => ({
 }));
 
 // Mock storage
+// A hosted agent's local id takes the `peer:agent` route; the host link is the seam.
+vi.mock('../../../cli/services/peer-resolver', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../cli/services/peer-resolver')>()),
+	withPeerAgent: vi.fn(),
+}));
+
 vi.mock('../../../cli/services/storage', () => ({
 	resolveAgentId: vi.fn(),
 	getSessionById: vi.fn(),
 	addHistoryEntry: vi.fn(),
+	readStoredAiTabs: vi.fn(() => []),
+	readSettings: vi.fn(() => ({})),
+}));
+
+// Mock the desktop tab list `--session` is checked against
+vi.mock('../../../cli/services/session-command', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../cli/services/session-command')>()),
+	listDesktopTabs: vi.fn(),
 }));
 
 // Mock prompt-loader so the synopsis turn gets a fixed prompt
@@ -81,15 +96,31 @@ import { send } from '../../../cli/commands/send';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
 import { UnsupportedCommandError } from '../../../cli/services/maestro-client';
 import { spawnAgent, detectAgent } from '../../../cli/services/agent-spawner';
-import { resolveAgentId, getSessionById, addHistoryEntry } from '../../../cli/services/storage';
+import {
+	resolveAgentId,
+	getSessionById,
+	addHistoryEntry,
+	readStoredAiTabs,
+	readSettings,
+} from '../../../cli/services/storage';
+import { listDesktopTabs } from '../../../cli/services/session-command';
+import type { DesktopTabEntry } from '../../../shared/desktopTabs';
 import { estimateContextUsage } from '../../../shared/maestro-lib/parsers/usage-aggregator';
 import { prepareMaestroSystemPromptCli } from '../../../cli/services/system-prompt';
 import { CALLER_AGENT_ID_ENV_VAR } from '../../../shared/agentDelegation';
+import {
+	CALLER_RUN_UNAVAILABLE_CODE,
+	CALLER_RUN_UNAVAILABLE_HINT,
+	CALLER_RUN_UNAVAILABLE_MESSAGE,
+	CallerRunUnavailableError,
+} from '../../../cli/services/caller-run-unavailable';
 import { QUERY_SOURCE_ENV_VAR } from '../../../shared/querySource';
+import { PeerResolveError, withPeerAgent } from '../../../cli/services/peer-resolver';
 
 describe('send command', () => {
-	let consoleSpy: MockInstance;
-	let processExitSpy: MockInstance;
+	let spies: CliProcessSpies;
+	let consoleSpy: CliProcessSpies['consoleSpy'];
+	let processExitSpy: CliProcessSpies['processExitSpy'];
 
 	const mockAgent = (overrides: Partial<SessionInfo> = {}): SessionInfo => ({
 		id: 'agent-abc-123',
@@ -103,12 +134,14 @@ describe('send command', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		desktop.connect.mockRejectedValue(new Error('desktop unavailable'));
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+		spies = installCliProcessSpies({ exitBehavior: 'noop', spyError: false });
+		({ consoleSpy, processExitSpy: processExitSpy } = spies);
 		// Default: system-prompt builder returns undefined so existing assertions
 		// that don't include `appendSystemPrompt` keep passing (vitest treats
 		// undefined-valued object keys as absent in `toHaveBeenCalledWith`).
 		vi.mocked(prepareMaestroSystemPromptCli).mockResolvedValue(undefined);
+		vi.mocked(listDesktopTabs).mockResolvedValue([]);
+		vi.mocked(readStoredAiTabs).mockReturnValue([]);
 		// A test run started from an agent's own shell inherits its caller
 		// identity and its turn's origin, which would turn every entry here into
 		// an AGENT or CUE entry. Blank reads as absent.
@@ -135,12 +168,96 @@ describe('send command', () => {
 		await send('agent-abc', 'hello', { synopsis: false });
 
 		expect(spawnAgent).toHaveBeenCalledOnce();
-		expect(JSON.parse(consoleSpy.mock.calls[0][0])).toMatchObject({
-			success: true,
-			response: 'standalone answer',
-		});
+		expect(spies.getJsonOutput()).toMatchObject({ success: true, response: 'standalone answer' });
 		expect(addHistoryEntry).toHaveBeenCalledWith(
 			expect.objectContaining({ type: 'USER', fullResponse: 'standalone answer', success: true })
+		);
+	});
+
+	it('reports CALLER_RUN_UNAVAILABLE without spawning or writing History when connect rejects the proof', async () => {
+		vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+		vi.mocked(getSessionById).mockReturnValue(mockAgent());
+		vi.mocked(detectAgent).mockResolvedValue({ available: true, path: '/usr/bin/claude' });
+		desktop.connect.mockRejectedValue(new CallerRunUnavailableError());
+		const stderrSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+		await send('agent-abc', 'hello', {});
+
+		expect(desktop.disconnect).toHaveBeenCalled();
+		expect(spawnAgent).not.toHaveBeenCalled();
+		expect(addHistoryEntry).not.toHaveBeenCalled();
+		expect(spies.getJsonOutput()).toEqual({
+			success: false,
+			error: CALLER_RUN_UNAVAILABLE_MESSAGE,
+			code: CALLER_RUN_UNAVAILABLE_CODE,
+		});
+		expect(stderrSpy).toHaveBeenCalledWith(CALLER_RUN_UNAVAILABLE_HINT);
+		expect(processExitSpy).toHaveBeenCalledWith(1);
+		stderrSpy.mockRestore();
+	});
+
+	it('reports CALLER_RUN_UNAVAILABLE instead of PLUGIN_TOOLS_UNAVAILABLE when --require-plugin-tools is set', async () => {
+		vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+		vi.mocked(getSessionById).mockReturnValue(mockAgent({ toolType: 'codex' }));
+		vi.mocked(detectAgent).mockResolvedValue({ available: true, path: '/usr/bin/codex' });
+		desktop.connect.mockRejectedValue(new CallerRunUnavailableError());
+		const stderrSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+		await send('agent-abc', 'hello', { requirePluginTools: true });
+
+		expect(desktop.disconnect).toHaveBeenCalled();
+		expect(spawnAgent).not.toHaveBeenCalled();
+		expect(addHistoryEntry).not.toHaveBeenCalled();
+		expect(spies.getJsonOutput()).toEqual({
+			success: false,
+			error: CALLER_RUN_UNAVAILABLE_MESSAGE,
+			code: CALLER_RUN_UNAVAILABLE_CODE,
+		});
+		expect(stderrSpy).toHaveBeenCalledWith(CALLER_RUN_UNAVAILABLE_HINT);
+		expect(processExitSpy).toHaveBeenCalledWith(1);
+		stderrSpy.mockRestore();
+	});
+
+	it('reports CALLER_RUN_UNAVAILABLE without spawning or writing History when the host closes with 1008', async () => {
+		vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+		vi.mocked(getSessionById).mockReturnValue(mockAgent());
+		vi.mocked(detectAgent).mockResolvedValue({ available: true, path: '/usr/bin/claude' });
+		desktop.connect.mockResolvedValue(undefined);
+		desktop.sendCommand.mockRejectedValue(new CallerRunUnavailableError({ closeCode: 1008 }));
+		const stderrSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+		await send('agent-abc', 'hello', {});
+
+		expect(desktop.disconnect).toHaveBeenCalled();
+		expect(spawnAgent).not.toHaveBeenCalled();
+		expect(addHistoryEntry).not.toHaveBeenCalled();
+		expect(spies.getJsonOutput()).toEqual({
+			success: false,
+			error: CALLER_RUN_UNAVAILABLE_MESSAGE,
+			code: CALLER_RUN_UNAVAILABLE_CODE,
+		});
+		expect(stderrSpy).toHaveBeenCalledWith(CALLER_RUN_UNAVAILABLE_HINT);
+		expect(processExitSpy).toHaveBeenCalledWith(1);
+		stderrSpy.mockRestore();
+	});
+
+	it('still runs locally when no desktop is running and no caller proof error occurs', async () => {
+		vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+		vi.mocked(getSessionById).mockReturnValue(mockAgent());
+		vi.mocked(detectAgent).mockResolvedValue({ available: true, path: '/usr/bin/claude' });
+		desktop.connect.mockRejectedValue(new Error('desktop unavailable'));
+		vi.mocked(spawnAgent).mockResolvedValue({
+			success: true,
+			response: 'local answer',
+			agentSessionId: 'provider-local',
+		});
+
+		await send('agent-abc', 'hello', { synopsis: false });
+
+		expect(spawnAgent).toHaveBeenCalledOnce();
+		expect(spies.getJsonOutput()).toMatchObject({ success: true, response: 'local answer' });
+		expect(addHistoryEntry).toHaveBeenCalledWith(
+			expect.objectContaining({ type: 'USER', fullResponse: 'local answer', success: true })
 		);
 	});
 
@@ -155,7 +272,7 @@ describe('send command', () => {
 			expect(desktop.connect).not.toHaveBeenCalled();
 			expect(desktop.sendCommand).not.toHaveBeenCalled();
 			expect(spawnAgent).not.toHaveBeenCalled();
-			expect(JSON.parse(consoleSpy.mock.calls[0][0])).toMatchObject({
+			expect(spies.getJsonOutput()).toMatchObject({
 				success: false,
 				code: 'PLUGIN_TOOLS_UNAVAILABLE',
 			});
@@ -179,7 +296,7 @@ describe('send command', () => {
 			await send('agent-abc', 'report', { requirePluginTools: true });
 			expect(desktop.sendCommand).not.toHaveBeenCalled();
 			expect(spawnAgent).not.toHaveBeenCalled();
-			expect(JSON.parse(consoleSpy.mock.calls[0][0])).toMatchObject({
+			expect(spies.getJsonOutput()).toMatchObject({
 				success: false,
 				code: 'PLUGIN_TOOLS_UNAVAILABLE',
 			});
@@ -193,7 +310,7 @@ describe('send command', () => {
 		vi.mocked(detectAgent).mockResolvedValue({ available: true, path: '/usr/bin/codex' });
 		await send('agent-abc', 'report', { requirePluginTools: true });
 		expect(spawnAgent).not.toHaveBeenCalled();
-		expect(JSON.parse(consoleSpy.mock.calls[0][0])).toMatchObject({
+		expect(spies.getJsonOutput()).toMatchObject({
 			success: false,
 			code: 'PLUGIN_TOOLS_UNAVAILABLE',
 		});
@@ -211,7 +328,7 @@ describe('send command', () => {
 		});
 		await send('agent-abc', 'report', { requirePluginTools: true });
 		expect(spawnAgent).not.toHaveBeenCalled();
-		expect(JSON.parse(consoleSpy.mock.calls[0][0])).toMatchObject({
+		expect(spies.getJsonOutput()).toMatchObject({
 			success: false,
 			error: 'Plugin headless runner unavailable',
 		});
@@ -226,9 +343,7 @@ describe('send command', () => {
 		desktop.sendCommand.mockRejectedValue(new UnsupportedCommandError('plugins_send_agent'));
 		await send('agent-abc', 'report', { requirePluginTools: true });
 		expect(spawnAgent).not.toHaveBeenCalled();
-		expect(JSON.parse(consoleSpy.mock.calls[0][0])).toMatchObject({
-			success: false,
-		});
+		expect(spies.getJsonOutput()).toMatchObject({ success: false });
 		expect(processExitSpy).toHaveBeenCalledWith(1);
 	});
 
@@ -245,7 +360,7 @@ describe('send command', () => {
 		});
 		await send('agent-abc', 'report', { requirePluginTools: true, synopsis: false });
 		expect(spawnAgent).not.toHaveBeenCalled();
-		expect(JSON.parse(consoleSpy.mock.calls[0][0])).toMatchObject({
+		expect(spies.getJsonOutput()).toMatchObject({
 			success: true,
 			response: '{"messageIds":["123"]}',
 			sessionId: 'provider-1',
@@ -306,10 +421,10 @@ describe('send command', () => {
 				requirePluginTools: true,
 			}),
 			'plugins_send_agent_result',
-			61 * 60_000
+			361 * 60_000
 		);
 		expect(spawnAgent).not.toHaveBeenCalled();
-		expect(JSON.parse(consoleSpy.mock.calls[0][0])).toMatchObject({
+		expect(spies.getJsonOutput()).toMatchObject({
 			success: true,
 			toolReceipts: [{ agentId: 'agent-abc-123', messageIds: ['123'] }],
 		});
@@ -355,7 +470,7 @@ describe('send command', () => {
 				toolReceipts,
 			});
 			await send('agent-abc', 'report', { requireToolReceipt: 'sh.maestro.relay/send' });
-			expect(JSON.parse(consoleSpy.mock.calls[0][0])).toMatchObject({
+			expect(spies.getJsonOutput()).toMatchObject({
 				success: false,
 				response: null,
 				error: 'Required plugin tool returned no delivery receipt',
@@ -383,7 +498,7 @@ describe('send command', () => {
 			],
 		});
 		await send('agent-abc', 'report', { requireToolReceipt: 'sh.maestro.relay/send' });
-		expect(JSON.parse(consoleSpy.mock.calls[0][0])).toMatchObject({
+		expect(spies.getJsonOutput()).toMatchObject({
 			success: false,
 			response: null,
 			error: 'provider failed after the tool call',
@@ -402,10 +517,7 @@ describe('send command', () => {
 		await send('agent-abc', 'hello', {});
 
 		expect(spawnAgent).not.toHaveBeenCalled();
-		expect(JSON.parse(consoleSpy.mock.calls[0][0])).toMatchObject({
-			success: false,
-			error: 'Connection closed',
-		});
+		expect(spies.getJsonOutput()).toMatchObject({ success: false, error: 'Connection closed' });
 	});
 
 	it('should query an agent and return JSON response for new session', async () => {
@@ -438,7 +550,7 @@ describe('send command', () => {
 			{ readOnlyMode: undefined, signal: expect.any(AbortSignal) }
 		);
 
-		const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+		const output = spies.getJsonOutput();
 		expect(output).toEqual({
 			agentId: 'agent-abc-123',
 			agentName: 'Test Agent',
@@ -487,7 +599,7 @@ describe('send command', () => {
 			{ readOnlyMode: undefined, signal: expect.any(AbortSignal) }
 		);
 
-		const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+		const output = spies.getJsonOutput();
 		expect(output.success).toBe(true);
 		expect(output.sessionId).toBe('session-xyz-789');
 		expect(output.usage.contextUsagePercent).toBe(4);
@@ -605,10 +717,115 @@ describe('send command', () => {
 
 		await send('bad-id', 'Hello', {});
 
-		const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+		const output = spies.getJsonOutput();
 		expect(output.success).toBe(false);
 		expect(output.code).toBe('AGENT_NOT_FOUND');
 		expect(processExitSpy).toHaveBeenCalledWith(1);
+	});
+
+	// Addressed by its local id, a hosted agent's turn runs where its turns run: on its host, over
+	// the `peer:agent` route, as the desktop's own send does. Nothing spawns here.
+	it("runs a hosted agent's turn on its host by the local id", async () => {
+		vi.mocked(readSettings).mockReturnValueOnce({ federationHostedAgents: true });
+		vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+		vi.mocked(getSessionById).mockReturnValueOnce(
+			mockAgent({ liftedTo: { peer: 'build-box', agentId: 'host-1', at: 1 } })
+		);
+		vi.mocked(withPeerAgent).mockRejectedValueOnce(
+			new PeerResolveError('host-down', 'No host on build-box.', 3, 'build-box')
+		);
+
+		await send('agent-abc', 'Hello', {});
+
+		expect(withPeerAgent).toHaveBeenCalledWith(
+			{ peer: 'build-box', agent: 'host-1' },
+			expect.any(Function)
+		);
+		const output = spies.getJsonOutput();
+		expect(output.code).not.toBe('AGENT_LIFTED');
+		expect(output.success).toBe(false);
+		expect(spawnAgent).not.toHaveBeenCalled();
+	});
+
+	it("takes --model for a hosted agent's local id, as it does for peer:agent, and refuses it for a local agent", async () => {
+		vi.mocked(readSettings).mockReturnValueOnce({ federationHostedAgents: true });
+		vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+		vi.mocked(getSessionById).mockReturnValueOnce(
+			mockAgent({ liftedTo: { peer: 'build-box', agentId: 'host-1', at: 1 } })
+		);
+		vi.mocked(withPeerAgent).mockRejectedValueOnce(
+			new PeerResolveError('host-down', 'No host on build-box.', 3, 'build-box')
+		);
+
+		await send('agent-abc', 'Hello', { model: 'opus' });
+
+		expect(withPeerAgent).toHaveBeenCalledWith(
+			{ peer: 'build-box', agent: 'host-1' },
+			expect.any(Function)
+		);
+		expect(spies.getJsonOutput().code).not.toBe('INVALID_OPTION');
+
+		consoleSpy.mockClear();
+		vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+		vi.mocked(getSessionById).mockReturnValueOnce(mockAgent());
+
+		await send('agent-abc', 'Hello', { model: 'opus' });
+
+		expect(spies.getJsonOutput().code).toBe('INVALID_OPTION');
+		expect(spawnAgent).not.toHaveBeenCalled();
+	});
+
+	it('refuses an unknown Cyber Access Program, and any program on a local agent', async () => {
+		await send('agent-abc', 'Hello', { cyberAccessProgram: 'daybreak_green' });
+		expect(spies.getJsonOutput()).toMatchObject({
+			code: 'INVALID_OPTION',
+			error: expect.stringContaining('daybreak_green'),
+		});
+
+		consoleSpy.mockClear();
+		vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+		vi.mocked(getSessionById).mockReturnValueOnce(mockAgent());
+		await send('agent-abc', 'Hello', { cyberAccessProgram: 'standard' });
+		expect(spies.getJsonOutput()).toMatchObject({
+			code: 'INVALID_OPTION',
+			error: expect.stringContaining('--cyber-access-program is for an agent that runs on a host'),
+		});
+		expect(spawnAgent).not.toHaveBeenCalled();
+	});
+
+	it('lets a lifted agent through as an SSH agent while hosting was never switched on', async () => {
+		vi.mocked(resolveAgentId).mockReturnValue('agent-term-1');
+		vi.mocked(getSessionById).mockReturnValue(
+			mockAgent({
+				id: 'agent-term-1',
+				toolType: 'terminal',
+				liftedTo: { peer: 'build-box', agentId: 'host-1', at: 1 },
+			})
+		);
+
+		await send('agent-term', 'Hello', {});
+
+		// Past the lifted gate: the next check (agent type) answers instead.
+		const output = spies.getJsonOutput();
+		expect(output.code).toBe('AGENT_UNSUPPORTED');
+	});
+
+	it('refuses a station row while hosting is disabled without handing it to the desktop or a provider', async () => {
+		vi.mocked(readSettings).mockReturnValueOnce({ federationHostedAgents: false });
+		vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+		vi.mocked(getSessionById).mockReturnValueOnce(
+			mockAgent({
+				liftedTo: { peer: 'build-box', agentId: 'host-1', at: 1, stationRemoteId: 'r1' },
+				sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' },
+			})
+		);
+
+		await send('agent-abc', 'Hello', {});
+
+		expect(spies.getJsonOutput()).toMatchObject({ success: false, code: 'PEER_FEDERATION_OFF' });
+		expect(withPeerAgent).not.toHaveBeenCalled();
+		expect(desktop.connect).not.toHaveBeenCalled();
+		expect(spawnAgent).not.toHaveBeenCalled();
 	});
 
 	it('should exit with error for unsupported agent type', async () => {
@@ -619,7 +836,7 @@ describe('send command', () => {
 
 		await send('agent-term', 'Hello', {});
 
-		const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+		const output = spies.getJsonOutput();
 		expect(output.success).toBe(false);
 		expect(output.code).toBe('AGENT_UNSUPPORTED');
 		expect(processExitSpy).toHaveBeenCalledWith(1);
@@ -632,7 +849,7 @@ describe('send command', () => {
 
 		await send('agent-abc', 'Hello', {});
 
-		const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+		const output = spies.getJsonOutput();
 		expect(output.success).toBe(false);
 		expect(output.code).toBe('CLAUDE_CODE_NOT_FOUND');
 		expect(processExitSpy).toHaveBeenCalledWith(1);
@@ -663,7 +880,7 @@ describe('send command', () => {
 		// A caller that only reads stderr must still see the failure (#1770).
 		expect(stderrSpy).toHaveBeenCalledWith('maestro-cli send failed: Agent crashed');
 		stderrSpy.mockRestore();
-		const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+		const output = spies.getJsonOutput();
 		expect(output.success).toBe(false);
 		expect(output.error).toBe('Agent crashed');
 		expect(output.agentId).toBe('agent-abc-123');
@@ -685,7 +902,7 @@ describe('send command', () => {
 
 		await send('agent-abc', 'Bad request', {});
 
-		const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+		const output = spies.getJsonOutput();
 		expect(output.outcome).toBe('crashed');
 		expect(processExitSpy).toHaveBeenCalledWith(1);
 	});
@@ -702,7 +919,7 @@ describe('send command', () => {
 
 		await send('agent-abc', 'Long request', {});
 
-		const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+		const output = spies.getJsonOutput();
 		expect(output.outcome).toBe('interrupted');
 		expect(processExitSpy).toHaveBeenCalledWith(130);
 		expect(processExitSpy).not.toHaveBeenCalledWith(1);
@@ -726,10 +943,7 @@ describe('send command', () => {
 
 		expect(desktop.disconnect).toHaveBeenCalled();
 		expect(spawnAgent).not.toHaveBeenCalled();
-		expect(JSON.parse(consoleSpy.mock.calls[0][0])).toMatchObject({
-			success: false,
-			outcome: 'interrupted',
-		});
+		expect(spies.getJsonOutput()).toMatchObject({ success: false, outcome: 'interrupted' });
 		expect(processExitSpy).toHaveBeenCalledWith(130);
 		expect(process.listenerCount('SIGINT')).toBe(listenersBefore);
 	});
@@ -746,7 +960,7 @@ describe('send command', () => {
 
 		await send('agent-abc', 'Request', {});
 
-		const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+		const output = spies.getJsonOutput();
 		expect(output).toMatchObject({
 			success: true,
 			outcome: 'completed-with-warning',
@@ -843,7 +1057,7 @@ describe('send command', () => {
 		const callArgs = vi.mocked(spawnAgent).mock.calls[0];
 		expect(callArgs[4]?.appendSystemPrompt).toBeUndefined();
 		// And the send must still succeed end-to-end
-		const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+		const output = spies.getJsonOutput();
 		expect(output.success).toBe(true);
 	});
 
@@ -859,7 +1073,7 @@ describe('send command', () => {
 
 		await send('agent-abc', 'Simple message', {});
 
-		const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+		const output = spies.getJsonOutput();
 		expect(output.success).toBe(true);
 		expect(output.usage).toBeNull();
 	});
@@ -994,11 +1208,7 @@ describe('send command', () => {
 
 			expect(vi.mocked(spawnAgent).mock.calls[0][4]).toMatchObject({ querySource: 'cue' });
 			const entry = vi.mocked(addHistoryEntry).mock.calls[0][0];
-			expect(entry).toMatchObject({
-				type: 'CUE',
-				summary: 'Triaged the queue.',
-				success: true,
-			});
+			expect(entry).toMatchObject({ type: 'CUE', summary: 'Triaged the queue.', success: true });
 			expect(entry.sourceAgentName).toBeUndefined();
 			// Setting these would pair the entry with the run's own `cue_events`
 			// row and hide that row from the History panel.
@@ -1141,6 +1351,22 @@ describe('send command', () => {
 			errSpy.mockRestore();
 		});
 
+		it("runs the turn and its synopsis on the agent's own custom binary", async () => {
+			ready({ customPath: '/agent/bin/claude' });
+			vi.mocked(spawnAgent)
+				.mockResolvedValueOnce({ success: true, response: 'Done', agentSessionId: 'session-1' })
+				.mockResolvedValueOnce({ success: true, response: '**Summary:** Did it.' });
+
+			await send('agent-abc', 'Do it', {});
+
+			expect(vi.mocked(spawnAgent).mock.calls[0][4]).toMatchObject({
+				sessionCustomPath: '/agent/bin/claude',
+			});
+			expect(vi.mocked(spawnAgent).mock.calls[1][4]).toMatchObject({
+				sessionCustomPath: '/agent/bin/claude',
+			});
+		});
+
 		it('keeps the agent model for the synopsis when the cheap tier would shrink the context window', async () => {
 			ready({ customModel: 'opus[1m]' });
 			vi.mocked(spawnAgent)
@@ -1227,6 +1453,91 @@ describe('send command', () => {
 			expect(processExitSpy).not.toHaveBeenCalled();
 			expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('disk full'));
 			errSpy.mockRestore();
+		});
+	});
+
+	describe('--session safety checks', () => {
+		const desktopTab = (overrides: Partial<DesktopTabEntry>): DesktopTabEntry =>
+			({
+				tabId: 'tab-810d',
+				agentId: 'agent-abc-123',
+				agentSessionId: 'provider-2515',
+				state: 'idle',
+				...overrides,
+			}) as DesktopTabEntry;
+
+		beforeEach(() => {
+			vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+			vi.mocked(getSessionById).mockReturnValue(mockAgent());
+			vi.mocked(detectAgent).mockResolvedValue({ available: true, path: '/usr/bin/claude' });
+			vi.spyOn(console, 'error').mockImplementation(() => {});
+			processExitSpy.mockImplementation(() => {
+				throw new Error('process.exit');
+			});
+		});
+
+		it('refuses a Maestro tab id and names the dispatch that delivers into it', async () => {
+			vi.mocked(listDesktopTabs).mockResolvedValue([desktopTab({})]);
+
+			await expect(send('agent-abc', 'hi', { session: 'tab-810d' })).rejects.toThrow(
+				'process.exit'
+			);
+
+			expect(spawnAgent).not.toHaveBeenCalled();
+			const output = spies.getJsonOutput();
+			expect(output.code).toBe('SESSION_IS_TAB_ID');
+			expect(output.error).toContain('provider-2515');
+			expect(output.error).toContain('dispatch agent-abc-123 "<message>" --tab tab-810d --queue');
+		});
+
+		it('refuses the provider session of a tab that is mid-turn', async () => {
+			vi.mocked(listDesktopTabs).mockResolvedValue([desktopTab({ state: 'busy' })]);
+
+			await expect(send('agent-abc', 'hi', { session: 'provider-2515' })).rejects.toThrow(
+				'process.exit'
+			);
+
+			expect(spawnAgent).not.toHaveBeenCalled();
+			expect(spies.getJsonOutput().code).toBe('TAB_BUSY');
+		});
+
+		it('resumes the provider session of an idle tab', async () => {
+			vi.mocked(listDesktopTabs).mockResolvedValue([desktopTab({})]);
+			vi.mocked(spawnAgent).mockResolvedValue({ success: true, response: 'ok' });
+
+			await send('agent-abc', 'hi', { session: 'provider-2515' });
+
+			expect(spawnAgent).toHaveBeenCalled();
+		});
+
+		it('ignores tabs of other agents', async () => {
+			vi.mocked(listDesktopTabs).mockResolvedValue([
+				desktopTab({ agentId: 'someone-else', state: 'busy' }),
+			]);
+			vi.mocked(spawnAgent).mockResolvedValue({ success: true, response: 'ok' });
+
+			await send('agent-abc', 'hi', { session: 'provider-2515' });
+
+			expect(spawnAgent).toHaveBeenCalled();
+		});
+
+		it('still catches a tab id from the persisted tabs when the desktop is down', async () => {
+			vi.mocked(listDesktopTabs).mockRejectedValue(new Error('Maestro desktop app is not running'));
+			vi.mocked(readStoredAiTabs).mockReturnValue([{ id: 'tab-810d' }]);
+
+			await expect(send('agent-abc', 'hi', { session: 'tab-810d' })).rejects.toThrow(
+				'process.exit'
+			);
+
+			expect(spies.getJsonOutput().code).toBe('SESSION_IS_TAB_ID');
+		});
+
+		it('does not consult the desktop for a send that opens a new session', async () => {
+			vi.mocked(spawnAgent).mockResolvedValue({ success: true, response: 'ok' });
+
+			await send('agent-abc', 'hi', {});
+
+			expect(listDesktopTabs).not.toHaveBeenCalled();
 		});
 	});
 });

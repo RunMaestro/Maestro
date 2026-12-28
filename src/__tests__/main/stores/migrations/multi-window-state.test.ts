@@ -1,10 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-// Logger the migration depends on - silence it in tests.
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
-
 import { migrateWindowStateToMultiWindow } from '../../../../main/stores/migrations/multi-window-state';
 
 /**

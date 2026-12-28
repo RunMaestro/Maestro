@@ -8,7 +8,8 @@
  * push rc", "every weekday at 9am summarize the PR queue").
  *
  * Modes, selected by flag:
- *   - default:            create a task (one-shot, daily, or interval)
+ *   - default:            create a task (one-shot, daily, or interval); `--tab` /
+ *                         `--here` deliver its prompt into an existing AI tab
  *   - `--list`:           enumerate scheduled tasks across every agent
  *   - `--cancel <name>`:  delete a task
  *   - `--reschedule <n>`: change WHEN an existing task fires
@@ -20,14 +21,19 @@
  * the desktop app running - the engine's YAML watcher picks them up.
  */
 import * as fs from 'fs';
-import { readSessions } from '../services/storage';
+import { readLiveSessions, resolveStoredAiTabId } from '../services/storage';
+import { readCallerIdentity } from '../../shared/agentDelegation';
 import { resolveCliPath } from '../utils/parse';
+import { formatTextTable } from '../output/formatter';
 import { humanizeDuration, DURATION_LADDER_DAYS } from '../../shared/duration';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import {
+	buildScheduledTaskSubscriptions,
 	cancelScheduledTask,
 	collectScheduledTasks,
 	createScheduledTask,
+	formatOnceTaskName,
+	formatRecurringTaskName,
 	updateScheduledTask,
 	type ScheduledTaskAgent,
 } from '../../main/cue/cue-scheduled-tasks';
@@ -52,8 +58,14 @@ import type {
 import { parseCueAutoRunWorktree } from '../../shared/cue/autorun-worktree';
 import { formatCueTurnSettings, parseCueTurnSettingsInput } from '../../shared/cue/turn-settings';
 import type { SessionInfo } from '../../shared/types';
+import type { CueSubscriptionPolicyInput } from '../../main/cue/policy/cue-policy-service';
+import { applyDataDirOption } from '../services/data-dir-option';
+import {
+	enforceConfigPolicyWithInlineFlags,
+	type InlineCuePolicyOptions,
+} from '../services/cue-policy-cli';
 
-export interface CueScheduleOptions {
+export interface CueScheduleOptions extends InlineCuePolicyOptions {
 	in?: string;
 	at?: string;
 	every?: string;
@@ -93,6 +105,10 @@ export interface CueScheduleOptions {
 	baseBranch?: string;
 	createPr?: boolean;
 	tier?: string;
+	/** Deliver the prompt into this existing AI tab of `--agent`. */
+	tab?: string;
+	/** Deliver into the AI tab this command runs from (`MAESTRO_CALLER_TAB_ID`). */
+	here?: boolean;
 	json?: boolean;
 }
 
@@ -164,7 +180,7 @@ function loadTasks(options: CueScheduleOptions): {
 	tasks: ScheduledTask[];
 	sessions: SessionInfo[];
 } {
-	const sessions = readSessions();
+	const sessions = readLiveSessions();
 	const { tasks, warnings } = collectScheduledTasks(sessions.map(toTaskAgent));
 	if (!options.json) {
 		for (const warning of warnings) console.error(`Warning: ${warning}`);
@@ -187,6 +203,8 @@ interface ScheduledTaskRow {
 	agent_name: string;
 	project_root: string;
 	action: string;
+	/** AI tab the prompt is delivered into; empty for a detached Cue turn. */
+	tab_id: string;
 	label: string;
 	/** What an `autorun` task will launch: documents, run options, and the
 	 *  worktree it fires in. Present only on autorun rows, so a schedule written
@@ -211,6 +229,7 @@ function toRow(task: ScheduledTask, now: number): ScheduledTaskRow {
 		agent_name: task.agentName,
 		project_root: task.projectRoot,
 		action: task.action,
+		tab_id: task.tabId ?? '',
 		label: task.label,
 		...(task.autoRun ? { auto_run: task.autoRun } : {}),
 		tier: task.tier ?? '',
@@ -225,29 +244,19 @@ function toRow(task: ScheduledTask, now: number): ScheduledTaskRow {
 
 /** Render a fixed-width table. Column widths flex to the widest value. */
 function renderTable(rows: ScheduledTaskRow[]): string {
-	const pad = (text: string, width: number) =>
-		text.length >= width ? text : text + ' '.repeat(width - text.length);
 	const columns: { header: string; get: (row: ScheduledTaskRow) => string }[] = [
 		{ header: 'NAME', get: (r) => r.name },
 		{ header: 'KIND', get: (r) => (r.enabled ? r.kind : `${r.kind} (paused)`) },
 		{ header: 'SCHEDULE', get: (r) => r.schedule },
 		{ header: 'IN', get: (r) => r.in },
 		{ header: 'AGENT', get: (r) => r.agent_name },
-		{ header: 'ACTION', get: (r) => r.action },
+		{ header: 'ACTION', get: (r) => (r.tab_id ? `tab ${r.tab_id.slice(0, 8)}` : r.action) },
 		{ header: 'LABEL', get: (r) => r.label },
 	];
-	const widths = columns.map((col) =>
-		Math.max(col.header.length, ...rows.map((row) => col.get(row).length))
+	return formatTextTable(
+		columns.map((col) => col.header),
+		rows.map((row) => columns.map((col) => col.get(row)))
 	);
-	const line = (cells: string[]) =>
-		cells
-			.map((cell, i) => (i === columns.length - 1 ? cell : pad(cell, widths[i])))
-			.join('  ')
-			.trimEnd();
-	return [
-		line(columns.map((col) => col.header)),
-		...rows.map((row) => line(columns.map((col) => col.get(row)))),
-	].join('\n');
 }
 
 async function runList(options: CueScheduleOptions): Promise<void> {
@@ -735,18 +744,83 @@ function buildAutoRunConfig(
 	};
 }
 
-async function runCreate(options: CueScheduleOptions): Promise<void> {
-	const timing = parseTiming(options);
+/**
+ * Resolve `--here` / `--tab` to the AI tab the prompt is delivered into, or
+ * `undefined` for a detached Cue turn. `--here` takes the tab this command runs
+ * from, which only an agent's own shell knows; the agent it implies becomes the
+ * default `--agent`. Errors out (never returns) on a conflict or an unknown tab.
+ */
+function resolveTargetTab(options: CueScheduleOptions): {
+	tabId?: string;
+	impliedAgentId?: string;
+} {
+	if (options.here && options.tab !== undefined) {
+		errorOut('--here and --tab are mutually exclusive', options, 'CONFLICTING_TAB');
+	}
+	if (options.here) {
+		const caller = readCallerIdentity(process.env);
+		if (!caller?.tabId) {
+			errorOut(
+				'--here only works from inside a Maestro AI tab (no caller tab id in the environment); pass --tab <tab-id> instead',
+				options,
+				'NOT_IN_TAB'
+			);
+		}
+		return { tabId: caller.tabId, impliedAgentId: caller.agentId };
+	}
+	if (options.tab !== undefined) {
+		if (options.tab.trim().length === 0) errorOut('--tab needs a tab id', options, 'MISSING_TAB');
+		return { tabId: options.tab.trim() };
+	}
+	return {};
+}
 
-	if (!options.agent) errorOut('--agent <id-or-name> is required', options, 'MISSING_AGENT');
-	const sessions = readSessions();
+async function runCreate(options: CueScheduleOptions): Promise<void> {
+	if (options.dataDir !== undefined) {
+		applyDataDirOption(options.dataDir);
+	}
+	const timing = parseTiming(options);
+	const target = resolveTargetTab(options);
+
+	const agentInput = options.agent ?? target.impliedAgentId;
+	if (!agentInput) errorOut('--agent <id-or-name> is required', options, 'MISSING_AGENT');
+	const sessions = readLiveSessions();
 	let agent: SessionInfo | null;
 	try {
-		agent = resolveAgent(options.agent, sessions);
+		agent = resolveAgent(agentInput, sessions);
 	} catch (err) {
 		errorOut(err instanceof Error ? err.message : String(err), options, 'AMBIGUOUS_AGENT');
 	}
-	if (!agent) errorOut(`agent "${options.agent}" not found`, options, 'AGENT_NOT_FOUND');
+	if (!agent) errorOut(`agent "${agentInput}" not found`, options, 'AGENT_NOT_FOUND');
+	if (target.impliedAgentId && agent.id !== target.impliedAgentId) {
+		errorOut(
+			`--here delivers into this tab, which belongs to agent ${target.impliedAgentId}, not ${agent.id}; drop --agent or pass --tab`,
+			options,
+			'TAB_AGENT_MISMATCH'
+		);
+	}
+
+	// An explicit --tab is checked against the agent's tabs now, so a typo fails
+	// here instead of quietly falling back to a new tab when the task fires. The
+	// caller's own tab (--here) is authoritative and skips the check: a tab
+	// opened a moment ago may not be on disk yet.
+	let tabId = target.tabId;
+	if (tabId && !target.impliedAgentId) {
+		let resolvedTab: string | null;
+		try {
+			resolvedTab = resolveStoredAiTabId(agent.id, tabId);
+		} catch (err) {
+			errorOut(err instanceof Error ? err.message : String(err), options, 'AMBIGUOUS_TAB');
+		}
+		if (!resolvedTab) {
+			errorOut(
+				`agent ${agent.name || agent.id} has no AI tab "${tabId}" (list them with: maestro-cli session list)`,
+				options,
+				'TAB_NOT_FOUND'
+			);
+		}
+		tabId = resolvedTab;
+	}
 
 	const promptText = options.prompt ?? '';
 	const autoRun = buildAutoRunConfig(options, promptText, sessions);
@@ -763,6 +837,13 @@ async function runCreate(options: CueScheduleOptions): Promise<void> {
 	}
 	if (options.sticky && !hasNotify) {
 		errorOut('--sticky requires --notify', options, 'STICKY_WITHOUT_NOTIFY');
+	}
+	if (tabId && !hasPrompt) {
+		errorOut(
+			'--tab and --here need --prompt (the message to deliver)',
+			options,
+			'TAB_WITHOUT_PROMPT'
+		);
 	}
 
 	// `--model` and `--effort` mean two things. With --auto-run they are the
@@ -789,6 +870,13 @@ async function runCreate(options: CueScheduleOptions): Promise<void> {
 	if ((tier || model || effort) && !hasPrompt) {
 		errorOut('--tier, --model, and --effort need --prompt', options, 'MODEL_WITHOUT_PROMPT');
 	}
+	if ((tier || model || effort) && tabId) {
+		errorOut(
+			"--tier, --model, and --effort do not apply with --tab or --here: the prompt runs on that tab's own model",
+			options,
+			'MODEL_WITH_TAB'
+		);
+	}
 
 	let graceMinutes: number | undefined;
 	if (options.graceMinutes !== undefined) {
@@ -812,6 +900,20 @@ async function runCreate(options: CueScheduleOptions): Promise<void> {
 		(hasPrompt ? promptText : undefined) ??
 		'Task fired';
 
+	// Resolve the exact base name once BEFORE the policy gate so the evaluated
+	// candidate subscription(s) (including auto-generated names and `-prompt` /
+	// `-notify` suffixes) match the exact subscription identities written to disk.
+	const resolvedBaseName = options.name?.length
+		? options.name
+		: timing.kind === 'once'
+			? formatOnceTaskName(new Date(Date.parse(timing.fireAt!)))
+			: formatRecurringTaskName({
+					agentId: agent.id,
+					kind: timing.kind,
+					scheduleTimes: timing.scheduleTimes,
+					intervalMinutes: timing.intervalMinutes,
+				});
+
 	const input: ScheduledTaskCreateInput = {
 		agentId: agent.id,
 		kind: timing.kind,
@@ -822,7 +924,7 @@ async function runCreate(options: CueScheduleOptions): Promise<void> {
 		prompt: hasPrompt ? promptText : undefined,
 		notify: hasNotify ? { message: notifyMessage, sticky: options.sticky === true } : undefined,
 		autoRun,
-		name: options.name,
+		name: resolvedBaseName,
 		label: options.label,
 		pipelineName: options.pipeline,
 		graceMinutes,
@@ -833,11 +935,31 @@ async function runCreate(options: CueScheduleOptions): Promise<void> {
 		tier,
 		model,
 		effort,
+		tabId,
 	};
+
+	const taskAgent = toTaskAgent(agent);
+	let candidateSubs: CueSubscriptionPolicyInput[];
+	try {
+		candidateSubs = buildScheduledTaskSubscriptions(
+			taskAgent,
+			input
+		) as unknown as CueSubscriptionPolicyInput[];
+	} catch (err) {
+		errorOut(err instanceof Error ? err.message : String(err), options, 'INVALID_SCHEDULE');
+	}
+	await enforceConfigPolicyWithInlineFlags(
+		{
+			config: { subscriptions: candidateSubs },
+			projectRoot: agent.projectRoot,
+			chokePoint: 'config-save',
+		},
+		options
+	);
 
 	let names: string[];
 	try {
-		names = createScheduledTask(toTaskAgent(agent), input).names;
+		names = (await createScheduledTask(taskAgent, input)).names;
 	} catch (err) {
 		errorOut(
 			`failed to write cue.yaml: ${err instanceof Error ? err.message : String(err)}`,
@@ -862,6 +984,7 @@ async function runCreate(options: CueScheduleOptions): Promise<void> {
 				schedule_days: timing.scheduleDays ?? [],
 				interval_minutes: timing.intervalMinutes ?? null,
 				agent_id: agent.id,
+				tab_id: tabId ?? '',
 				pipeline_name: pipelineName,
 				tier: tier ?? '',
 				model: model ?? '',
@@ -875,7 +998,8 @@ async function runCreate(options: CueScheduleOptions): Promise<void> {
 	const noun = names.length === 1 ? 'task' : 'tasks';
 	const modelLabel = formatCueTurnSettings({ tier, model, effort });
 	const modelNote = modelLabel ? ` (${modelLabel})` : '';
+	const tabNote = tabId ? `, into tab ${tabId}` : '';
 	console.log(
-		`Scheduled ${noun} ${quoted} on agent ${agentDisplay}: ${describeTiming(timing)}${modelNote}`
+		`Scheduled ${noun} ${quoted} on agent ${agentDisplay}${tabNote}: ${describeTiming(timing)}${modelNote}`
 	);
 }

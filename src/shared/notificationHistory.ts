@@ -1,4 +1,9 @@
-import { parseToastClickAction, type ToastClickAction } from './toastClickAction';
+import {
+	parseToastActionButtons,
+	parseToastClickAction,
+	type ToastActionButton,
+	type ToastClickAction,
+} from './toastClickAction';
 
 /**
  * Five canonical Toast colors - same design language as Center Flash.
@@ -52,6 +57,12 @@ export interface ToastData {
 	// Action link - clickable URL shown below message (e.g., PR URL)
 	actionUrl?: string; // URL to open when clicked
 	actionLabel?: string; // Label for the action link (defaults to URL)
+	/**
+	 * In-app action for the same link slot, when it opens a surface rather than
+	 * a URL (an Auto Run's "View programme"). Needs `actionLabel`; `actionUrl`
+	 * wins when both are set.
+	 */
+	actionClick?: ToastClickAction;
 	// Skip custom notification command for this toast (used for synopsis messages)
 	skipCustomNotification?: boolean;
 	// Skip the OS/device notification for this toast. Two callers want it: the
@@ -70,6 +81,11 @@ export interface ToastData {
 	// `onClick` wins (it can do anything; `clickAction` is the limited subset
 	// that survives serialization).
 	clickAction?: ToastClickAction;
+	/**
+	 * Labeled buttons under the message ("Copy path", "Reveal"), run through the
+	 * same dispatcher as `clickAction`. A button acts without dismissing the toast.
+	 */
+	actions?: ToastActionButton[];
 }
 
 /** Serializable durable notification data, shared by main and every renderer. */
@@ -107,6 +123,8 @@ function isNotificationRecord(value: unknown): value is NotificationHistoryRecor
 		) &&
 		v.onClick === undefined &&
 		!parseToastClickAction(v.clickAction).error &&
+		!parseToastClickAction(v.actionClick).error &&
+		!parseToastActionButtons(v.actions).error &&
 		typeof v.read === 'boolean'
 	);
 }
@@ -120,6 +138,8 @@ export function parseNotificationHistory(value: unknown): NotificationHistoryRec
 		.map((record) => ({
 			...record,
 			clickAction: parseToastClickAction(record.clickAction).action,
+			actionClick: parseToastClickAction(record.actionClick).action,
+			actions: parseToastActionButtons(record.actions).actions,
 		}));
 }
 

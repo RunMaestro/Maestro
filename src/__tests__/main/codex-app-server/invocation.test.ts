@@ -3,7 +3,12 @@ import {
 	parseCodexAppServerInvocation,
 	codexAppServerConfigBlocker,
 	codexThreadPolicyMismatch,
+	codexThreadStartDaybreak,
+	codexTurnCyberAccessProgram,
+	wantsCodexAppServer,
 } from '../../../main/codex-app-server/invocation';
+import { getAgentDefinition } from '../../../shared/maestro-lib/providers/definitions';
+import type { CodexAppServerSshLaunch } from '../../../main/codex-app-server/ssh-launch';
 import type { ProcessConfig } from '../../../main/process-manager/types';
 
 function config(args: string[], overrides: Partial<ProcessConfig> = {}): ProcessConfig {
@@ -69,6 +74,16 @@ describe('parseCodexAppServerInvocation', () => {
 		});
 	});
 
+	it('reads the default reasoning summary flag the Codex definition builds', () => {
+		const summaryArgs =
+			getAgentDefinition('codex')
+				?.configOptions?.find((opt) => opt.key === 'reasoningSummary')
+				?.argBuilder?.('') ?? [];
+		expect(summaryArgs).toEqual(['-c', 'model_reasoning_summary="auto"']);
+		const result = parseCodexAppServerInvocation(config([...EXEC, ...summaryArgs]));
+		expect(result.ok && result.invocation.summary).toBe('auto');
+	});
+
 	it('lets the bypass flag win over --sandbox, as exec does', () => {
 		const result = parseCodexAppServerInvocation(
 			config([...EXEC, '--sandbox', 'read-only', '--dangerously-bypass-approvals-and-sandbox'])
@@ -109,7 +124,49 @@ describe('parseCodexAppServerInvocation', () => {
 		});
 	});
 
+	// `applyAgentConfigOverrides()` appends the program as the LAST args, after `resume <id>`.
 	it.each([
+		[['--cyber-access-program', 'daybreak_blue'], 'daybreak_blue', 'daybreakBlue'],
+		[['--cyber-access-program=daybreak_red'], 'daybreak_red', 'daybreakRed'],
+		[['--cyber-access-program', 'standard'], 'standard', 'standard'],
+	])('carries %j to turn/start', (flag, program, wire) => {
+		const result = parseCodexAppServerInvocation(
+			config([...EXEC, '--dangerously-bypass-approvals-and-sandbox', 'resume', 'thread-1', ...flag])
+		);
+		expect(result).toEqual({
+			ok: true,
+			invocation: {
+				cwd: '/spawn/cwd',
+				sandbox: 'danger-full-access',
+				resumeId: 'thread-1',
+				configArgs: [],
+				cyberAccessProgram: program,
+			},
+		});
+		expect(result.ok && codexTurnCyberAccessProgram(result.invocation)).toEqual({
+			cyberAccessProgram: wire,
+		});
+	});
+
+	it.each([
+		['daybreak_blue', { daybreakEnabled: true }],
+		['daybreak_red', { daybreakEnabled: true }],
+		['standard', {}],
+		[undefined, {}],
+	] as const)('thread/start Daybreak choice for %s', (program, params) => {
+		expect(codexThreadStartDaybreak({ cyberAccessProgram: program })).toEqual(params);
+	});
+
+	it('sends no cyber access program when the args name none', () => {
+		const result = parseCodexAppServerInvocation(config(EXEC));
+		expect(result.ok && result.invocation.cyberAccessProgram).toBeUndefined();
+		expect(result.ok && codexTurnCyberAccessProgram(result.invocation)).toEqual({});
+	});
+
+	it.each([
+		[['--cyber-access-program', 'bogus'], 'unknown cyber access program: bogus'],
+		[['--cyber-access-program=toString'], 'unknown cyber access program: toString'],
+		[['--cyber-access-program'], 'unsupported argument: --cyber-access-program'],
 		[['--add-dir', '/other'], 'write grant (--add-dir) outside full access'],
 		[
 			['--sandbox', 'workspace-write', '--add-dir', '/other'],
@@ -144,7 +201,8 @@ describe('codexAppServerConfigBlocker', () => {
 	it.each([
 		[{ prompt: undefined }, 'no prompt'],
 		[{ images: ['data:x'] }, 'image prompt'],
-		[{ sshRemoteId: 'remote-1' }, 'SSH remote'],
+		[{ sshRemoteId: 'remote-1' }, 'SSH remote without an app-server launch'],
+		[{ sshStdinScript: 'exec codex exec' }, 'SSH remote without an app-server launch'],
 		[{ promptAlreadyInArgs: true }, 'prompt embedded in args'],
 	] as Array<[Partial<ProcessConfig>, string]>)('blocks %j', (overrides, reason) => {
 		expect(codexAppServerConfigBlocker(config(EXEC, overrides))).toBe(reason);
@@ -152,6 +210,61 @@ describe('codexAppServerConfigBlocker', () => {
 
 	it('allows a plain local text turn', () => {
 		expect(codexAppServerConfigBlocker(config(EXEC))).toBeNull();
+	});
+});
+
+describe('an SSH turn with an app-server launch', () => {
+	/** An SSH config as the spawn handler hands it over: ssh args, the local cwd, no prompt. */
+	const sshConfig = (launch: Partial<CodexAppServerSshLaunch> = {}) =>
+		config(['-o', 'BatchMode=yes', 'host', '/bin/bash', '--norc', '--noprofile', '-s'], {
+			cwd: '/Users/me',
+			prompt: undefined,
+			sshRemoteId: 'remote-1',
+			sshStdinScript: 'exec codex exec --json',
+			codexAppServerSsh: {
+				command: 'ssh',
+				args: ['host', '/bin/bash', '--norc', '--noprofile', '-s'],
+				stdinScript: 'exec codex app-server\n',
+				remoteCommandLine: 'codex app-server',
+				execArgs: [...EXEC, '--dangerously-bypass-approvals-and-sandbox', '-m', 'gpt-x'],
+				cwd: '/home/me/proj',
+				prompt: 'fix the bug',
+				...launch,
+			},
+		});
+
+	it('is carried, read from the planned exec turn and the remote cwd', () => {
+		expect(codexAppServerConfigBlocker(sshConfig())).toBeNull();
+		expect(parseCodexAppServerInvocation(sshConfig())).toEqual({
+			ok: true,
+			invocation: {
+				cwd: '/home/me/proj',
+				sandbox: 'danger-full-access',
+				model: 'gpt-x',
+				configArgs: [],
+			},
+		});
+	});
+
+	it('still needs a prompt and an exec arg list app-server can carry', () => {
+		expect(codexAppServerConfigBlocker(sshConfig({ prompt: '' }))).toBe('no prompt');
+		expect(parseCodexAppServerInvocation(sshConfig({ execArgs: [...EXEC, '--oss'] }))).toEqual({
+			ok: false,
+			reason: 'unsupported argument: --oss',
+		});
+	});
+});
+
+describe('wantsCodexAppServer', () => {
+	it('is true only for an opted-in Codex agent on a turn a person sent', () => {
+		const want = (overrides: Partial<ProcessConfig>) =>
+			wantsCodexAppServer({ toolType: 'codex', codexTransport: 'app-server', ...overrides });
+		expect(want({})).toBe(true);
+		expect(want({ querySource: 'user' })).toBe(true);
+		expect(want({ querySource: 'auto' })).toBe(false);
+		expect(want({ querySource: 'cue' })).toBe(false);
+		expect(want({ codexTransport: 'exec' })).toBe(false);
+		expect(want({ toolType: 'claude-code' })).toBe(false);
 	});
 });
 

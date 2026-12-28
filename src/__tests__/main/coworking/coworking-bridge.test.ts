@@ -15,10 +15,6 @@ vi.mock('electron', () => ({
 	},
 }));
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 vi.mock('../../../main/coworking/coworking-tools', () => {
 	return {
 		listTerminals: vi.fn((sessionId: string) => ({

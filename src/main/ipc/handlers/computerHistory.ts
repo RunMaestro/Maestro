@@ -11,9 +11,11 @@
  */
 
 import { ipcMain } from 'electron';
-import { withIpcErrorLogging } from '../../utils/ipcHandler';
+import { createHandlerOpts, requireDependency, withIpcErrorLogging } from '../../utils/ipcHandler';
 import { getComputerHistoryService } from '../../computer-history';
 import type { ComputerHistoryService } from '../../computer-history';
+import { getSettingsStore } from '../../stores';
+import { requireEncoreFeature } from '../../../shared/encoreFeatureDefaults';
 import { compileGrep } from '../../../shared/computer-history/reader';
 import type { ComputerHistoryConfigPatch } from '../../../shared/computer-history/config';
 import type { DigestKind } from '../../../shared/computer-history/paths';
@@ -41,14 +43,39 @@ export interface ComputerHistoryRangeRequest {
 	untilMs?: number;
 }
 
-function requireService(): ComputerHistoryService {
-	const service = getComputerHistoryService();
-	if (!service) throw new Error('Computer History is not available in this session');
-	return service;
+let serviceFactory: (() => ComputerHistoryService | null) | null = null;
+
+/**
+ * Register a lazy service factory so status, read, and clear IPC handlers can
+ * instantiate ComputerHistoryService on demand even when recording is off at boot.
+ */
+export function setComputerHistoryServiceFactory(
+	factory: (() => ComputerHistoryService | null) | null
+): void {
+	serviceFactory = factory;
 }
 
-function opts(operation: string) {
-	return { context: LOG_CONTEXT, operation };
+const resolveService = (): ComputerHistoryService | null =>
+	getComputerHistoryService() ?? serviceFactory?.() ?? null;
+
+const requireService = (): ComputerHistoryService =>
+	requireDependency(
+		resolveService,
+		'Computer History',
+		'Computer History is not available in this session'
+	);
+
+const opts = createHandlerOpts(LOG_CONTEXT);
+
+/**
+ * Writes that drive or reconfigure the recorder refuse while Computer History
+ * is off (the CLI's WS verbs check the same flag). Status, reads, and `clear`
+ * stay open: deleting what was recorded is always the user's right, and the
+ * tile's settings body only renders once the feature is on.
+ */
+function requireEnabledService(): ComputerHistoryService {
+	requireEncoreFeature(getSettingsStore(), 'computerHistory', 'ComputerHistoryDisabled');
+	return requireService();
 }
 
 export function registerComputerHistoryHandlers(): void {
@@ -63,18 +90,18 @@ export function registerComputerHistoryHandlers(): void {
 	ipcMain.handle(
 		'computerHistory:setConfig',
 		withIpcErrorLogging(opts('setConfig'), async (patch: ComputerHistoryConfigPatch) =>
-			requireService().setConfig(patch ?? {})
+			requireEnabledService().setConfig(patch ?? {})
 		)
 	);
 	ipcMain.handle(
 		'computerHistory:pause',
 		withIpcErrorLogging(opts('pause'), async (forMs?: number | null) =>
-			requireService().pause(forMs)
+			requireEnabledService().pause(forMs)
 		)
 	);
 	ipcMain.handle(
 		'computerHistory:resume',
-		withIpcErrorLogging(opts('resume'), async () => requireService().resume())
+		withIpcErrorLogging(opts('resume'), async () => requireEnabledService().resume())
 	);
 	ipcMain.handle(
 		'computerHistory:listRules',
@@ -85,13 +112,13 @@ export function registerComputerHistoryHandlers(): void {
 		withIpcErrorLogging(
 			opts('addRule'),
 			async (match: CaptureRuleMatch, value: string, action?: CaptureRuleAction) =>
-				requireService().addRule(match, value, action ?? 'ignore')
+				requireEnabledService().addRule(match, value, action ?? 'ignore')
 		)
 	);
 	ipcMain.handle(
 		'computerHistory:removeRule',
 		withIpcErrorLogging(opts('removeRule'), async (idOrValue: string, action?: CaptureRuleAction) =>
-			requireService().removeRule(idOrValue, action)
+			requireEnabledService().removeRule(idOrValue, action)
 		)
 	);
 	ipcMain.handle(
@@ -103,7 +130,7 @@ export function registerComputerHistoryHandlers(): void {
 	ipcMain.handle(
 		'computerHistory:requestAccessibility',
 		withIpcErrorLogging(opts('requestAccessibility'), async () =>
-			requireService().requestAccessibility()
+			requireEnabledService().requestAccessibility()
 		)
 	);
 	ipcMain.handle(
@@ -134,13 +161,16 @@ export function registerComputerHistoryHandlers(): void {
 		'computerHistory:digests',
 		withIpcErrorLogging(
 			opts('digests'),
-			async (request: ComputerHistoryRangeRequest & { kind?: DigestKind; limit?: number }) => {
+			async (
+				request: ComputerHistoryRangeRequest & { kind?: DigestKind; limit?: number; grep?: string }
+			) => {
 				const r = request ?? {};
 				return requireService().digestsWithBodies({
 					sinceMs: r.sinceMs,
 					untilMs: r.untilMs,
 					kind: r.kind === '15m' || r.kind === '6h' ? r.kind : undefined,
 					limit: r.limit,
+					grep: typeof r.grep === 'string' ? r.grep : undefined,
 				});
 			}
 		)

@@ -3,6 +3,7 @@
  * Sets up process-level error handling to prevent crashes and log errors.
  */
 
+import { app } from 'electron';
 import { logger } from '../utils/logger';
 
 /**
@@ -11,6 +12,7 @@ import { logger } from '../utils/logger';
  *
  * - Catches uncaught exceptions and logs them without crashing
  * - Catches unhandled promise rejections and logs them
+ * - Logs every Chromium child process (GPU, utility) that exits
  */
 export function setupGlobalErrorHandlers(): void {
 	process.on('uncaughtException', (error: Error) => {
@@ -30,5 +32,21 @@ export function setupGlobalErrorHandlers(): void {
 			stack: reasonStack,
 			promise: String(promise),
 		});
+	});
+
+	// Renderers report through `render-process-gone` in window-crash-handlers.ts.
+	// A clean exit is routine for utility processes, so it is not a warning.
+	app.on('child-process-gone', (_event, { type, serviceName, name, reason, exitCode }) => {
+		const level = reason === 'clean-exit' ? 'info' : 'warn';
+		logger[level](
+			`Child process gone: ${serviceName || name || type} (${reason})`,
+			'ChildProcess',
+			{
+				type,
+				serviceName,
+				reason,
+				exitCode,
+			}
+		);
 	});
 }

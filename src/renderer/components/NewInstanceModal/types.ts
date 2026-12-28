@@ -1,7 +1,17 @@
 import type React from 'react';
-import type { AdditionalDirectory, AgentConfig, Session, ToolType, Theme } from '../../types';
+import type {
+	AdditionalDirectory,
+	AgentConfig,
+	AITab,
+	Session,
+	ToolType,
+	Theme,
+} from '../../types';
+import type { CodexAccountAccess, CodexCyberAccessProgram } from '../../../shared/codexCyberAccess';
 import { PICKABLE_AGENT_IDS } from '../../../shared/agentMetadata';
 import type { CodexTransport } from '../../../shared/codexTransport';
+import type { HarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
+import type { ProviderRefreshDebugInfo } from '../../../shared/detectedProviders';
 
 // Maximum character length for nudge message and new session message
 export const NUDGE_MESSAGE_MAX_LENGTH = 1000;
@@ -16,17 +26,8 @@ export const NEW_SESSION_MESSAGE_MAX_LENGTH = 5000;
  */
 export const SUPPORTED_AGENTS: readonly string[] = PICKABLE_AGENT_IDS;
 
-export interface AgentDebugInfo {
-	agentId: string;
-	available: boolean;
-	path: string | null;
-	binaryName: string;
-	envPath: string;
-	homeDir: string;
-	platform: string;
-	whichCommand: string;
-	error: string | null;
-}
+/** Why a refreshed provider is still missing (`agents:refresh`); one shape with `maestro-cli list providers`. */
+export type AgentDebugInfo = ProviderRefreshDebugInfo;
 
 export interface SessionSshRemoteConfig {
 	enabled: boolean;
@@ -63,13 +64,20 @@ export interface NewInstanceModalProps {
 		/** Codex only: spend a reset credit automatically on quota exhaustion. Defaults off. */
 		codexAutoResetOnExhaustion?: boolean,
 		/** Codex only: which transport chat turns use. `undefined` means `exec`. */
-		codexTransport?: CodexTransport
+		codexTransport?: CodexTransport,
+		harnessControlMode?: HarnessControlMode,
+		/** Permission mode for the fresh initial tab; omitted for ordinary new agents. */
+		permissionMode?: AITab['permissionMode'],
+		/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
+		cyberAccessProgram?: CodexCyberAccessProgram
 	) => void;
 	theme: Theme;
 	existingSessions: Session[];
 	sourceSession?: Session; // Optional session to duplicate from
 	presetGroupId?: string | null; // Group to place the new agent in (ignored when duplicating - duplicate inherits source's group)
 	presetWorkingDir?: string | null; // Working directory to seed, plus a default name from its basename (ignored when duplicating - duplicate inherits source's cwd)
+	presetSshRemoteId?: string | null; // SSH remote presetWorkingDir is on (ignored when duplicating)
+	targetStationRemoteId?: string | null; // Connected Federation Station to create the new agent on (ignored when duplicating)
 }
 
 export interface EditAgentModalProps {
@@ -104,9 +112,14 @@ export interface EditAgentModalProps {
 		codexAutoResetOnExhaustion?: boolean,
 		/** Codex only: which transport chat turns use. `undefined` means `exec`. */
 		codexTransport?: CodexTransport,
+		harnessControlMode?: HarnessControlMode,
 		acceptTranslationLimitations?: boolean,
 		selectedUserResources?: string[],
-		migrationPlanId?: string
+		migrationPlanId?: string,
+		/** On a provider change: convert memory and session history (opt-in) or switch plainly. */
+		convertProviderHistory?: boolean,
+		/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
+		cyberAccessProgram?: CodexCyberAccessProgram
 	) => void | Promise<void>;
 	theme: Theme;
 	session: Session | null;
@@ -136,7 +149,6 @@ export interface NudgeMessageFieldProps {
 export interface RemotePathStatusProps {
 	theme: Theme;
 	validation: RemotePathValidationState;
-	remoteHost?: string;
 }
 
 export interface AgentPickerGridProps {
@@ -180,6 +192,8 @@ export interface AgentPickerGridProps {
 	onEnvVarValueChange: (agentId: string, key: string, value: string) => void;
 	onEnvVarRemove: (agentId: string, key: string) => void;
 	onEnvVarAdd: (agentId: string) => void;
+	/** Replace an agent's variables whole (Advanced `.env` mode). */
+	onEnvVarsReplace: (agentId: string, vars: Record<string, string>) => void;
 	onConfigChange: (agentId: string, key: string, value: any) => void;
 	onConfigBlur: (agentId: string, key: string, value: any) => void;
 	onRefreshModels: (agentId: string) => void;
@@ -191,7 +205,15 @@ export interface AgentPickerGridProps {
 	/** Codex automatic usage resets, per agent id. Defaults off when absent. */
 	codexAutoResetByAgent?: Record<string, boolean>;
 	onCodexAutoResetChange?: (agentId: string, value: boolean) => void;
-	/** Codex transport, per agent id. Defaults to `exec` when absent. */
-	codexTransportByAgent?: Record<string, CodexTransport>;
+	/** Codex transport, per agent id. Absent means the default (app-server). */
+	codexTransportByAgent?: Partial<Record<string, CodexTransport>>;
 	onCodexTransportChange?: (agentId: string, value: CodexTransport) => void;
+	/** Native protocol mode, per agent id. Defaults to current. */
+	harnessControlModeByAgent?: Record<string, HarnessControlMode>;
+	onHarnessControlModeChange?: (agentId: string, value: HarnessControlMode) => void;
+	/** Codex Daybreak program, per agent id. `''` / absent is Off. */
+	cyberAccessProgramByAgent?: Record<string, CodexCyberAccessProgram | ''>;
+	onCyberAccessProgramChange?: (agentId: string, value: CodexCyberAccessProgram | '') => void;
+	/** The Codex account's model access list (Daybreak compatibility), for the codex row. */
+	codexModelAccess?: CodexAccountAccess | null;
 }

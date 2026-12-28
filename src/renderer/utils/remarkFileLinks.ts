@@ -34,6 +34,7 @@ import {
 	TILDE_PATH_PATTERN,
 	WIKI_LINK_PATTERN,
 } from './fileLinks/patterns';
+import { resolveWikiLink, splitLinkFragment } from './fileLinks/wikiReference';
 
 // Re-export the shared core so existing callers don't need to learn a new
 // import path. New code should import from `./fileLinks/matcher` directly.
@@ -51,13 +52,20 @@ export interface RemarkFileLinksOptions {
 	projectRoot?: string;
 	/** User's home directory (e.g. /Users/pedram) - used to expand ~/... paths */
 	homeDir?: string;
+	/**
+	 * Whether an absolute path exists: `true`, `false`, or `undefined` while
+	 * unknown. Consulted only for a path with whitespace in it, whose extent the
+	 * pattern had to guess (see ABSOLUTE_PATH_PATTERN); such a path links only
+	 * on `true`. Without it, every match links, as before.
+	 */
+	pathExists?: (absolutePath: string) => boolean | undefined;
 }
 
 /**
  * The remark plugin
  */
 export function remarkFileLinks(options: RemarkFileLinksOptions) {
-	const { fileTree, indices, cwd, projectRoot, homeDir } = options;
+	const { fileTree, indices, cwd, projectRoot, homeDir, pathExists } = options;
 
 	// Resolve indices: prefer pre-built (caller memoized), build from fileTree
 	// as a fallback, or use empty indices when neither is provided.
@@ -95,8 +103,8 @@ export function remarkFileLinks(options: RemarkFileLinksOptions) {
 				resolvedPath: string;
 				type: 'link' | 'image';
 				isRelativeToCwd?: boolean; // For images: true if path needs cwd prepended (fallback paths)
-				isFromFileTree?: boolean; // For images: true if path was found in file tree (complete from project root)
 				imageWidth?: number; // For images: optional width in pixels
+				heading?: string; // For links: slug of the heading to land on inside the file
 				absoluteUrl?: string; // For links outside projectRoot: use file:// URL instead of maestro-file://
 			}
 			const matches: Match[] = [];
@@ -135,12 +143,9 @@ export function remarkFileLinks(options: RemarkFileLinksOptions) {
 				let resolvedPath: string;
 				let isRelativeToCwd = false; // Track if path needs cwd prepended
 
-				let isFromFileTree = false;
-
 				if (foundPath) {
 					// Found in file tree - path is already complete from project root
 					resolvedPath = foundPath;
-					isFromFileTree = true;
 				} else {
 					// Not found - use _attachments fallback relative to current document
 					resolvedPath = `_attachments/${imagePath}`;
@@ -154,7 +159,6 @@ export function remarkFileLinks(options: RemarkFileLinksOptions) {
 					resolvedPath,
 					type: 'image',
 					isRelativeToCwd,
-					isFromFileTree,
 					imageWidth,
 				});
 			}
@@ -172,16 +176,19 @@ export function remarkFileLinks(options: RemarkFileLinksOptions) {
 				);
 				if (isInsideExisting) continue;
 
-				const resolvedPath = findClosestMatch(reference);
+				const resolved = resolveWikiLink(reference, displayText, resolvedIndices, cwd);
 
-				if (resolvedPath) {
+				if (resolved) {
 					matches.push({
 						start: wikiMatch.index,
 						end: wikiMatch.index + wikiMatch[0].length,
-						// Use display text if provided, otherwise use the reference
-						display: displayText || reference,
-						resolvedPath,
+						display: resolved.display,
+						resolvedPath: resolved.kind === 'file' ? resolved.path : resolved.href,
 						type: 'link',
+						// A same-note `[[#Heading]]` is an in-page anchor, not a file.
+						...(resolved.kind === 'anchor'
+							? { absoluteUrl: resolved.href }
+							: { heading: resolved.heading }),
 					});
 				}
 			}
@@ -207,6 +214,21 @@ export function remarkFileLinks(options: RemarkFileLinksOptions) {
 
 					// Convert to relative path
 					const relativePath = toRelativePath(absolutePath);
+
+					// A space-free path's extent is unambiguous. One with whitespace
+					// is the pattern's best guess at where a path ends, and the same
+					// text could be prose that runs into a file name, so it links only
+					// once the file is known to exist: from the file tree when it is
+					// in the project, otherwise from the filesystem.
+					if (
+						pathExists &&
+						/\s/.test(absolutePath) &&
+						!(relativePath && allPaths.has(relativePath)) &&
+						pathExists(absolutePath) !== true
+					) {
+						continue;
+					}
+
 					// For absolute paths within projectRoot, always create a link even if not in file tree
 					// The file click handler will attempt to open the file from disk
 					if (relativePath) {
@@ -319,7 +341,8 @@ export function remarkFileLinks(options: RemarkFileLinksOptions) {
 				if (match.type === 'image') {
 					// Add image node - construct file:// URL for the image
 					// For AI terminal (has projectRoot): build absolute file:// URL
-					// For FilePreview (no projectRoot): use relative path (resolveImagePath handles it)
+					// For FilePreview (no projectRoot): emit a relative reference and let the
+					// preview's resolveEmbedCandidates find the file
 					let imageSrc: string;
 					if (projectRoot) {
 						// Build full path:
@@ -333,8 +356,11 @@ export function remarkFileLinks(options: RemarkFileLinksOptions) {
 						}
 						imageSrc = `file://${fullPath}`;
 					} else {
-						// Relative path - FilePreview's resolveImagePath will resolve from markdown file location
-						imageSrc = match.resolvedPath;
+						// Found in the tree: a root-relative path. Not found: the name exactly
+						// as written, since resolveEmbedCandidates already tries the
+						// attachment folders (`_attachments/` among them) and the note's own
+						// folder, which a pre-guessed `_attachments/` prefix would rule out.
+						imageSrc = match.isRelativeToCwd ? match.display : match.resolvedPath;
 					}
 					// Build style string - use specified width or default to max-width: 100%
 					const imageStyle = match.imageWidth
@@ -349,7 +375,6 @@ export function remarkFileLinks(options: RemarkFileLinksOptions) {
 							hProperties: {
 								'data-maestro-image': match.resolvedPath,
 								'data-maestro-width': match.imageWidth?.toString(),
-								'data-maestro-from-tree': match.isFromFileTree ? 'true' : undefined,
 								style: imageStyle,
 							},
 						},
@@ -371,6 +396,7 @@ export function remarkFileLinks(options: RemarkFileLinksOptions) {
 						data: {
 							hProperties: {
 								'data-maestro-file': match.resolvedPath,
+								...(match.heading ? { 'data-maestro-heading': match.heading } : {}),
 							},
 						},
 						children: [{ type: 'text', value: match.display }],
@@ -408,20 +434,23 @@ export function remarkFileLinks(options: RemarkFileLinksOptions) {
 			// First try wiki-style
 			const wikiMatch = code.match(/^\[\[([^\]|]+)(?:\|([^\]]+))?\]\]$/);
 			if (wikiMatch) {
-				const reference = wikiMatch[1];
-				const displayText = wikiMatch[2];
-				const resolvedPath = findClosestMatch(reference);
-				if (resolvedPath) {
-					const link: Link = {
-						type: 'link',
-						url: `maestro-file://${resolvedPath}`,
-						data: {
-							hProperties: {
-								'data-maestro-file': resolvedPath,
-							},
-						},
-						children: [{ type: 'text', value: displayText || reference }],
-					};
+				const resolved = resolveWikiLink(wikiMatch[1], wikiMatch[2], resolvedIndices, cwd);
+				if (resolved) {
+					const children: Link['children'] = [{ type: 'text', value: resolved.display }];
+					const link: Link =
+						resolved.kind === 'anchor'
+							? { type: 'link', url: resolved.href, children }
+							: {
+									type: 'link',
+									url: `maestro-file://${resolved.path}`,
+									data: {
+										hProperties: {
+											'data-maestro-file': resolved.path,
+											...(resolved.heading ? { 'data-maestro-heading': resolved.heading } : {}),
+										},
+									},
+									children,
+								};
 					parent.children.splice(index, 1, link);
 					return index + 1;
 				}
@@ -540,6 +569,7 @@ export function remarkFileLinks(options: RemarkFileLinksOptions) {
 			const decodedHref = safeDecodeURIComponent(href);
 
 			let resolvedPath: string | null = null;
+			let heading: string | undefined;
 
 			// Handle absolute paths first - agents (e.g. Codex) emit [file.tsx](/Users/name/Project/src/file.tsx)
 			// These should be resolved directly, not searched via filename index
@@ -572,6 +602,17 @@ export function remarkFileLinks(options: RemarkFileLinksOptions) {
 				resolvedPath = findClosestMatch(decodedHref);
 			}
 
+			// `[text](Note.md#heading)`: the fragment names a spot inside the file,
+			// not part of its name. Retry on the path alone (exact match first, so
+			// a real `#` in a file name still wins).
+			if (!resolvedPath) {
+				const split = splitLinkFragment(href);
+				if (split) {
+					resolvedPath = findClosestMatch(safeDecodeURIComponent(split.path));
+					heading = split.heading;
+				}
+			}
+
 			if (resolvedPath) {
 				// Convert to maestro-file:// protocol
 				node.url = `maestro-file://${resolvedPath}`;
@@ -580,6 +621,7 @@ export function remarkFileLinks(options: RemarkFileLinksOptions) {
 				(node.data as any).hProperties = {
 					...((node.data as any).hProperties || {}),
 					'data-maestro-file': resolvedPath,
+					...(heading ? { 'data-maestro-heading': heading } : {}),
 				};
 			}
 		});

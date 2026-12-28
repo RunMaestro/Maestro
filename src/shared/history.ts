@@ -19,6 +19,8 @@
 
 import type { HistoryEntry, HistoryEntryType } from './types';
 import { stripJsonBom } from './jsonUtils';
+import { truncateAtWordBoundary } from './formatters';
+import { escapeRegExp } from './stringUtils';
 
 /**
  * Every history entry type, in the order filter UIs display them.
@@ -101,6 +103,134 @@ export const HISTORY_VERSION = 1;
  * Settings is the value every writer falls back to.
  */
 export const MAX_ENTRIES_PER_SESSION = 10000;
+
+/**
+ * Most characters of a history summary a list row will lay out. The row clamps
+ * to three lines, so this is far more than it can show.
+ *
+ * The cap exists because a summary is not always short: a failed PR push once
+ * wrote its whole 4.4 MB pre-push log into `summary`, and a list row that
+ * reached it (a Director's Notes search moved it into view) froze the renderer
+ * laying out 72,000 lines behind a three-line clamp.
+ */
+export const MAX_HISTORY_SUMMARY_PREVIEW_CHARS = 1000;
+
+/**
+ * The part of a summary a list row renders. Returns the input unchanged when it
+ * fits, so the common case allocates nothing.
+ */
+export function historySummaryPreview(summary: string): string {
+	if (summary.length <= MAX_HISTORY_SUMMARY_PREVIEW_CHARS) return summary;
+	return `${summary.slice(0, MAX_HISTORY_SUMMARY_PREVIEW_CHARS)}…`;
+}
+
+/**
+ * The predicate every history search runs: the History panel, Director's Notes
+ * (in the main process, over the whole lookback window, not one loaded page),
+ * and `maestro-cli director-notes history --search`.
+ *
+ * It matches every field a row SHOWS or a user would type from one: the tab name
+ * (`sessionName`) is the bold pill on every row, so leaving it out made a search
+ * for words in that pill come back empty. Case-insensitive substring match.
+ *
+ * Returns null for a blank query, meaning "no search", so callers skip the scan
+ * outright. The regex is compiled once per search, not once per entry, and
+ * `test()` with the `i` flag never allocates a lowercased copy of a 250 KB
+ * `fullResponse`.
+ */
+export function createHistorySearchMatcher(
+	query: string | null | undefined
+): ((entry: HistoryEntry & { agentName?: string }) => boolean) | null {
+	const trimmed = query?.trim();
+	if (!trimmed) return null;
+	const pattern = new RegExp(escapeRegExp(trimmed), 'i');
+	return (entry) =>
+		[
+			entry.summary,
+			entry.fullResponse,
+			entry.sessionName,
+			entry.agentName,
+			entry.agentSessionId,
+			entry.hostname,
+			// Both halves of the sender pill: the pill draws the display name, the
+			// filter and the CLI speak the username.
+			entry.userName,
+			entry.userDisplayName,
+			// The trigger name is the whole label on a collapsed Cue row.
+			entry.cueTriggerName,
+		].some((field) => typeof field === 'string' && pattern.test(field));
+}
+
+/** Longest one-line summary a producer should write from free-form text. */
+export const MAX_HISTORY_SUMMARY_LINE_CHARS = 200;
+
+/**
+ * Reduce free-form text (an error, a command's output) to the one line a
+ * history `summary` should carry. Keep the full text in `fullResponse`.
+ */
+export function historySummaryLine(
+	text: string,
+	maxLength: number = MAX_HISTORY_SUMMARY_LINE_CHARS
+): string {
+	const firstLine = text.trimStart().split('\n', 1)[0].trimEnd();
+	return truncateAtWordBoundary(firstLine, maxLength);
+}
+
+/**
+ * Most characters a stored `summary` may hold. Real summaries run to a few
+ * thousand; anything past this is a producer dumping a log into a one-line field.
+ */
+export const MAX_HISTORY_SUMMARY_STORED_CHARS = 10_000;
+
+/** Most characters a stored `fullResponse` may hold (real ones top out near 25 KB). */
+export const MAX_HISTORY_FULL_RESPONSE_STORED_CHARS = 250_000;
+
+/** Room kept under the cap for the truncation notice, so a clamped value is itself within the cap. */
+const TRUNCATION_NOTICE_RESERVE = 48;
+
+function clampStoredText(text: string, max: number): string {
+	// Within the cap (a value clamped before included): leave it alone, so a
+	// second clamp never rewrites the first one's removed-character count.
+	if (text.length <= max) return text;
+	let end = max - TRUNCATION_NOTICE_RESERVE;
+	// Do not cut a surrogate pair in half.
+	const code = text.charCodeAt(end - 1);
+	if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+	return `${text.slice(0, end)}\n[truncated ${text.length - end} characters]`;
+}
+
+/**
+ * The entry as it may be stored. Returns the SAME object when nothing is over
+ * a cap, so the common case allocates nothing.
+ *
+ * Every write funnels through {@link serializeHistoryEntryLine}, so this is the
+ * one guard that covers the app, the CLI, and a rotation rewriting old lines
+ * (which also heals an oversized entry already on disk the next time its file
+ * is rotated). A failed PR push once put its 4.7 MB pre-push log in both fields
+ * and froze the History list for minutes.
+ */
+export function clampHistoryEntry(entry: HistoryEntry): HistoryEntry {
+	const summaryOver =
+		typeof entry.summary === 'string' && entry.summary.length > MAX_HISTORY_SUMMARY_STORED_CHARS;
+	const responseOver =
+		typeof entry.fullResponse === 'string' &&
+		entry.fullResponse.length > MAX_HISTORY_FULL_RESPONSE_STORED_CHARS;
+	if (!summaryOver && !responseOver) return entry;
+	return {
+		...entry,
+		...(summaryOver
+			? { summary: clampStoredText(entry.summary, MAX_HISTORY_SUMMARY_STORED_CHARS) }
+			: {}),
+		...(responseOver
+			? {
+					fullResponse: clampStoredText(
+						entry.fullResponse as string,
+						MAX_HISTORY_FULL_RESPONSE_STORED_CHARS
+					),
+				}
+			: {}),
+	};
+}
 
 /**
  * Session ID used for history entries that don't have an associated session.
@@ -239,6 +369,133 @@ export function sortEntriesByTimestamp(entries: HistoryEntry[]): HistoryEntry[] 
 	return [...entries].sort((a, b) => b.timestamp - a.timestamp);
 }
 
+/**
+ * Append `incoming` to `base`, skipping ids already present, and sort newest-first: how History
+ * from another source (another host's shared file, Cue runs) joins an agent's own entries.
+ */
+export function mergeEntriesById(base: HistoryEntry[], incoming: HistoryEntry[]): HistoryEntry[] {
+	if (incoming.length === 0) return base;
+	const seenIds = new Set(base.map((entry) => entry.id));
+	const merged = [...base];
+	for (const entry of incoming) {
+		if (seenIds.has(entry.id)) continue;
+		seenIds.add(entry.id);
+		merged.push(entry);
+	}
+	return sortEntriesByTimestamp(merged);
+}
+
+/**
+ * The entries of `incoming` that `existing` has no id of, each once and oldest first: the lines to
+ * append to an agent's own file when History comes home from another host.
+ */
+export function missingHistoryEntries(
+	existing: ReadonlyArray<Pick<HistoryEntry, 'id'>>,
+	incoming: readonly HistoryEntry[]
+): HistoryEntry[] {
+	const known = new Set(existing.map((entry) => entry.id));
+	const missing = incoming.filter((entry) => {
+		if (known.has(entry.id)) return false;
+		known.add(entry.id);
+		return true;
+	});
+	return missing.sort((a, b) => a.timestamp - b.timestamp);
+}
+
+/**
+ * A hosted agent's History before this machine's Cue runs join it: what its host serves, and what
+ * this machine recorded for the local records that point at it, from before the move and since. An
+ * entry the host recorded wins over a copy here (a kept host copy); one that is here and also in
+ * the project's shared History is taken from here, where Validate edits it. A local entry takes the
+ * host agent's id, so the panel opens its conversation on the host, where the tab now is. A Cue row
+ * keeps the local id its runs are stored under.
+ */
+export function withLocalHistoryOfHosted(
+	hostEntries: HistoryEntry[],
+	localEntries: readonly HistoryEntry[],
+	hostAgentId: string
+): HistoryEntry[] {
+	if (localEntries.length === 0) return hostEntries;
+	const own = hostEntries.filter((entry) => entry.sessionId === hostAgentId);
+	const shared = hostEntries.filter((entry) => entry.sessionId !== hostAgentId);
+	const local = localEntries.map((entry) =>
+		entry.type === 'CUE' ? entry : { ...entry, sessionId: hostAgentId }
+	);
+	return mergeEntriesById(mergeEntriesById(own, local), shared);
+}
+
+/** The host key of an entry with no `hostname` (one written on this machine). */
+export const LOCAL_HOST_AGG_KEY = '__local__';
+
+/**
+ * Entries as this machine reads them: one stamped with this machine's own `hostname` (a hosted
+ * agent's turn sent from here, which its host records with the sender's name) reads as written
+ * here, with no `hostname`, as a local or SSH agent's own entry does. An entry another machine
+ * sent keeps its name, as a shared History entry does. Same array back when nothing changed.
+ */
+export function withOwnHostAsLocal<T extends Pick<HistoryEntry, 'hostname'>>(
+	entries: T[],
+	ownHostname: string | undefined
+): T[] {
+	if (!ownHostname || !entries.some((entry) => entry.hostname === ownHostname)) return entries;
+	return entries.map((entry) => {
+		if (entry.hostname !== ownHostname) return entry;
+		const { hostname: _own, ...rest } = entry;
+		return rest as T;
+	});
+}
+
+/** The oldest timestamp a lookback of `lookbackHours` keeps, or 0 for no lookback. */
+export function historyLookbackCutoff(
+	lookbackHours: number | null | undefined,
+	now: number = Date.now()
+): number {
+	return lookbackHours !== null && lookbackHours !== undefined && lookbackHours > 0
+		? now - lookbackHours * 60 * 60 * 1000
+		: 0;
+}
+
+/** What a History list is narrowed to before it is paged. */
+export interface HistoryListFilter {
+	/** Keep entries at or after this time. 0 or absent: no lookback. */
+	cutoffTime?: number;
+	/** Keep these types only. Absent: every type; empty: none. */
+	types?: readonly HistoryEntryType[] | null;
+	/** Keep one host: an entry's `hostname`, or `LOCAL_HOST_AGG_KEY` for entries without one. */
+	hostKey?: string | null;
+}
+
+/**
+ * The entries a History list shows, before paging. Run before `paginateEntries()` so a page holds
+ * the newest N entries OF THE FILTER, never the newest N entries with the filter applied after.
+ */
+export function filterHistoryEntries<
+	T extends Pick<HistoryEntry, 'timestamp' | 'type' | 'hostname'>,
+>(entries: T[], filter: HistoryListFilter): T[] {
+	const cutoff = filter.cutoffTime ?? 0;
+	const types = filter.types ? new Set(filter.types) : null;
+	const hostKey = filter.hostKey;
+	if (cutoff <= 0 && !types && !hostKey) return entries;
+	return entries.filter(
+		(entry) =>
+			(cutoff <= 0 || entry.timestamp >= cutoff) &&
+			(!types || types.has(entry.type)) &&
+			(!hostKey || (entry.hostname ?? LOCAL_HOST_AGG_KEY) === hostKey)
+	);
+}
+
+/**
+ * Where an entry at or before `timestamp` sits in a newest-first list: the offset a History list
+ * jumps to for a bar of its activity graph. The last offset when every entry is newer; 0 when
+ * there are none.
+ */
+export function historyOffsetForTimestamp(entries: HistoryEntry[], timestamp: number): number {
+	if (entries.length === 0) return 0;
+	const sorted = sortEntriesByTimestamp(entries);
+	const index = sorted.findIndex((entry) => entry.timestamp <= timestamp);
+	return index >= 0 ? index : sorted.length - 1;
+}
+
 // ─── JSONL storage format ───────────────────────────────────────────────────
 
 /** Extension for the current (append-only) per-session history format. */
@@ -255,7 +512,7 @@ export const HISTORY_LEGACY_JSON_EXT = '.json';
  * recover from a torn write by dropping a single line.
  */
 export function serializeHistoryEntryLine(entry: HistoryEntry): string {
-	return `${JSON.stringify(entry)}\n`;
+	return `${JSON.stringify(clampHistoryEntry(entry))}\n`;
 }
 
 /** Result of parsing a JSONL history file. */
@@ -378,4 +635,79 @@ export function parseHistoryFileData(raw: string): { data: HistoryFileData; reco
 		const data = JSON.parse(normalized.slice(0, firstObjectEnd)) as HistoryFileData;
 		return { data, recovered: true };
 	}
+}
+
+/** One History entry as a tab summary shows it: when, what kind, and its summary line. */
+export interface HistoryTabTurn {
+	timestamp: number;
+	type: HistoryEntryType;
+	summary: string;
+}
+
+/**
+ * One conversation an agent's History remembers, keyed by provider session.
+ * History keeps a tab's name (`sessionName`) long after the tab and its
+ * closed-tab slot are gone, so this is what lets Search find every tab name the
+ * agent ever had, not only the open and recently closed ones.
+ */
+export interface HistoryTabSummary {
+	agentSessionId: string;
+	/** The newest name the tab carried. */
+	name: string;
+	firstTimestamp: number;
+	lastTimestamp: number;
+	/** History entries recorded for this conversation. */
+	entryCount: number;
+	/** The oldest entries, oldest first (at most `edge`). */
+	first: HistoryTabTurn[];
+	/** The newest entries not already in `first`, oldest first (at most `edge`). */
+	last: HistoryTabTurn[];
+}
+
+/** Longest summary a tab summary carries per turn; a preview line, not the record. */
+export const HISTORY_TAB_TURN_MAX_CHARS = 400;
+
+/**
+ * Fold History entries into one summary per named conversation, newest first.
+ * Entries with no provider session or no tab name say nothing about a tab and
+ * are skipped, and so are Cue runs: a Cue run is not a tab the user named.
+ */
+export function summarizeHistoryTabs(
+	entries: readonly HistoryEntry[],
+	edge = 2
+): HistoryTabSummary[] {
+	const bySession = new Map<string, HistoryEntry[]>();
+	for (const entry of entries) {
+		const sessionId = entry.agentSessionId;
+		if (!sessionId || !entry.sessionName?.trim()) continue;
+		if (normalizeHistoryEntryType(entry) === 'CUE') continue;
+		let list = bySession.get(sessionId);
+		if (!list) {
+			list = [];
+			bySession.set(sessionId, list);
+		}
+		list.push(entry);
+	}
+	const turn = (entry: HistoryEntry): HistoryTabTurn => ({
+		timestamp: entry.timestamp,
+		type: normalizeHistoryEntryType(entry),
+		summary: truncateAtWordBoundary(entry.summary ?? '', HISTORY_TAB_TURN_MAX_CHARS),
+	});
+	const summaries: HistoryTabSummary[] = [];
+	for (const [agentSessionId, list] of bySession) {
+		list.sort((a, b) => a.timestamp - b.timestamp);
+		const newest = list[list.length - 1];
+		const firstCount = Math.min(edge, list.length);
+		const lastCount = Math.min(edge, list.length - firstCount);
+		summaries.push({
+			agentSessionId,
+			name: (newest.sessionName as string).trim(),
+			firstTimestamp: list[0].timestamp,
+			lastTimestamp: newest.timestamp,
+			entryCount: list.length,
+			first: list.slice(0, firstCount).map(turn),
+			last: list.slice(list.length - lastCount).map(turn),
+		});
+	}
+	return summaries.sort((a, b) => b.lastTimestamp - a.lastTimestamp);
 }

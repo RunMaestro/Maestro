@@ -1,13 +1,10 @@
 import { ipcMain } from 'electron';
-import { withIpcErrorLogging, CreateHandlerOptions } from '../../utils/ipcHandler';
+import { withIpcErrorLogging, createHandlerOpts } from '../../utils/ipcHandler';
 import { MaestroCliManager } from '../../maestro-cli-manager';
 
 const LOG_CONTEXT = '[MaestroCLI]';
 
-const handlerOpts = (operation: string): Pick<CreateHandlerOptions, 'context' | 'operation'> => ({
-	context: LOG_CONTEXT,
-	operation,
-});
+const handlerOpts = createHandlerOpts(LOG_CONTEXT);
 
 export function registerMaestroCliHandlers(maestroCliManager: MaestroCliManager): void {
 	ipcMain.handle(

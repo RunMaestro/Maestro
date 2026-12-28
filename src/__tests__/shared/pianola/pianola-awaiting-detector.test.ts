@@ -6,7 +6,10 @@
 import { describe, it, expect } from 'vitest';
 import {
 	detectAwaitingInput,
+	extractQuestionCores,
 	enrichWithAwaitingInput,
+	lastQuestion,
+	offeredAnswers,
 } from '../../../shared/pianola/pianola-awaiting-detector';
 import { classifyMessages } from '../../../shared/pianola/pianola-classifier';
 import type { PianolaMessage } from '../../../shared/pianola/types';
@@ -145,5 +148,96 @@ describe('detector + classifier integration', () => {
 		expect(c.evidence.structured).toBe(true);
 		expect(c.kind).toBe('blocked'); // choice maps to blocked (awaiting a pick)
 		expect(c.risk).toBe('low');
+	});
+});
+
+describe('bounded native question cores', () => {
+	it.each([
+		'Should I name it count or total?',
+		'Progress complete. Should I name it count or total?',
+		'Progress complete: Should I name it count or total?',
+		'Should I name it count or total? Progress complete.',
+		'**Should I** name it  count\n or `total`?',
+	])('ignores unrelated prose and formatting: %s', (text) => {
+		expect(extractQuestionCores(text)).toEqual(['should i name it count or total?']);
+	});
+	it('retains all historical cores instead of only the last question', () => {
+		expect(extractQuestionCores('Should I use count? Should I use total?')).toEqual([
+			'should i use count?',
+			'should i use total?',
+		]);
+	});
+	it('distinguishes absence from ambiguous or over-budget questions', () => {
+		expect(extractQuestionCores('Working.')).toEqual([]);
+		expect(extractQuestionCores('Ready?')).toBeNull();
+		expect(extractQuestionCores('Please choose [a/b]')).toBeNull();
+		expect(extractQuestionCores('Should I ' + 'x'.repeat(2048) + '?')).toBeNull();
+		expect(extractQuestionCores('Should I run tests? '.repeat(33))).toBeNull();
+	});
+	it('handles long delimiter-free streams and preserves sentence boundaries', () => {
+		const progress = 'x'.repeat(131_072);
+		expect(extractQuestionCores(progress)).toEqual([]);
+		expect(extractQuestionCores(`${progress}. Should I run tests? ${progress}`)).toEqual([
+			'should i run tests?',
+		]);
+		expect(extractQuestionCores('Should I run tests??')).toBeNull();
+		expect(
+			detectAwaitingInput(`${progress}\nDo you want me to run tests? ${progress}`)?.prompt
+		).toBe('Do you want me to run tests?');
+	});
+});
+
+describe('offeredAnswers', () => {
+	it('offers the options of the list the question is about', () => {
+		const text = [
+			'Checked so far:',
+			'1. the parser',
+			'2. the tests',
+			'',
+			'Options:',
+			'1. **Overview**: what it is',
+			'2. **Getting started**: how to use it',
+			'',
+			'Which one do you prefer, 1 or 2?',
+		].join('\n');
+		expect(offeredAnswers(text)).toEqual([
+			'**Overview**: what it is',
+			'**Getting started**: how to use it',
+		]);
+	});
+
+	it('finds an open question that closes on its own list of answers', () => {
+		// Word for word what a real agent wrote.
+		const text = [
+			'How should `parse` treat empty fields, as in `a,,b`?',
+			'',
+			'1. Keep them as empty strings (current behavior)',
+			'2. Return them as `null`',
+			'3. Drop them from the result',
+		].join('\n');
+		expect(detectAwaitingInput(text)?.kind).toBe('choice');
+		expect(offeredAnswers(text)).toHaveLength(3);
+		const bullets = text.replace(/^\d\./gm, '-');
+		expect(classifyMessages([msg('assistant', bullets)]).kind).toBe('question');
+	});
+
+	it('does not take a heading over a list of changes for a question', () => {
+		const text = 'All done. What changed?\n1. The parser keeps quotes\n2. The README has a title';
+		expect(detectAwaitingInput(text)).toBeNull();
+		expect(classifyMessages([msg('assistant', text)]).kind).toBe('none');
+		const plan = 'Should I go ahead?\n1. Add package.json\n2. Add the tests';
+		expect(offeredAnswers(plan)).toEqual([]);
+	});
+
+	it('does not offer the steps of a plan as answers', () => {
+		const text =
+			'Plan\n1. Add package.json\n2. Add parser.test.js\n\nShould I go ahead with this plan?';
+		expect(offeredAnswers(text)).toEqual([]);
+	});
+
+	it('keeps the whole question when it names a file', () => {
+		expect(lastQuestion('Done. Which title fits `README.md` best?')).toBe(
+			'Which title fits `README.md` best?'
+		);
 	});
 });

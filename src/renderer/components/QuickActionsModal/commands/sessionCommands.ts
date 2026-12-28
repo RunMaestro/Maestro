@@ -1,9 +1,14 @@
 import type React from 'react';
 import { getAgentDisplayName, getAgentLoginCommand } from '../../../../shared/agentMetadata';
 import { startManualReauth } from '../../../stores/authOutageStore';
-import { getModalActions } from '../../../stores/modalStore';
+import { useModalStore } from '../../../stores/modalStore';
+import { canExportAgent } from '../../../utils/agentBundles';
+import { sessionNoun } from '../../../utils/sessionNoun';
 import type { Session } from '../../../types';
 import { sessionJumpShortcut } from '../../../utils/sessionJumpSlots';
+import { getRunningJumpTab } from '../../../utils/tabHelpers';
+import { getSessionActivityTimestamp } from '../../../utils/studioThreads';
+import { getBasename } from '../../../../shared/formatters';
 import type { QuickAction } from '../types';
 import { alphabetizeKey } from '../utils/quickActionSorting';
 import { makeAgentJumpAction, type GetSessionWindow } from './agentJumpAction';
@@ -17,6 +22,8 @@ interface BuildSessionCommandsArgs {
 	getSessionWindow?: GetSessionWindow;
 	/** Agent ID -> Opt+Cmd+# digit, for agents in the Left Bar's first ten slots. */
 	jumpSlots?: Map<string, string>;
+	/** Names threads plainly, with their folder, and orders them by recency. */
+	studio?: boolean;
 }
 
 interface BuildSessionManagementCommandsArgs {
@@ -41,10 +48,13 @@ export function buildSessionJumpCommands({
 	revealJumpTarget,
 	getSessionWindow,
 	jumpSlots,
+	studio = false,
 }: BuildSessionCommandsArgs): QuickAction[] {
 	return sessions.map((session) => {
 		let label: string;
-		if (session.parentSessionId) {
+		if (studio) {
+			label = session.name;
+		} else if (session.parentSessionId) {
 			const parentSession = sessions.find((p) => p.id === session.parentSessionId);
 			const parentName = parentSession?.name || 'Unknown';
 			label = `Jump to ${parentName} subagent: ${session.name}`;
@@ -56,15 +66,20 @@ export function buildSessionJumpCommands({
 		return {
 			id: `jump-${session.id}`,
 			label,
-			shortcut: jumpDigit ? sessionJumpShortcut(jumpDigit) : undefined,
+			// Studio's rows carry the palette's own number and no second one.
+			shortcut: jumpDigit && !studio ? sessionJumpShortcut(jumpDigit) : undefined,
 			action: makeAgentJumpAction({
 				session,
 				setActiveSessionId,
 				revealJumpTarget,
 				getSessionWindow,
+				tabId: getRunningJumpTab(session)?.id,
 			}),
-			subtext: session.state.toUpperCase(),
+			subtext: studio
+				? `${session.parentSessionId ? 'Worktree' : sessionNoun(session)} in ${getBasename(session.cwd)}`
+				: session.state.toUpperCase(),
 			bookmarked: !!session.bookmarked,
+			...(studio ? { recentAt: getSessionActivityTimestamp(session) } : {}),
 			agentSortKey: alphabetizeKey(session.name),
 		};
 	});
@@ -90,7 +105,7 @@ export function buildSessionManagementCommands({
 	if (activeSession) {
 		commands.push({
 			id: 'rename',
-			label: `Rename Agent: ${activeSession.name}`,
+			label: `Rename ${sessionNoun(activeSession)}: ${activeSession.name}`,
 			action: () => {
 				setRenameInstanceValue(activeSession.name);
 				setRenameInstanceModalOpen(true);
@@ -102,7 +117,7 @@ export function buildSessionManagementCommands({
 	if (activeSession && onEditAgent) {
 		commands.push({
 			id: 'editAgent',
-			label: `Edit Agent: ${activeSession.name}`,
+			label: `Edit ${sessionNoun(activeSession)}: ${activeSession.name}`,
 			shortcut: agentSettingsShortcut,
 			action: () => {
 				onEditAgent(activeSession);
@@ -131,6 +146,28 @@ export function buildSessionManagementCommands({
 		});
 	}
 
+	if (activeSession && canExportAgent(activeSession)) {
+		commands.push({
+			id: 'exportAgent',
+			label: `Export ${sessionNoun(activeSession)}: ${activeSession.name}`,
+			subtext: 'Save its settings, playbooks and assets to a bundle',
+			action: () => {
+				setQuickActionOpen(false);
+				useModalStore.getState().openModal('agentExport', { sessionId: activeSession.id });
+			},
+		});
+	}
+
+	commands.push({
+		id: 'importAgent',
+		label: 'Import Agent...',
+		subtext: activeSession?.groupId ? "Into the active agent's group" : 'Add agents from a bundle',
+		action: () => {
+			setQuickActionOpen(false);
+			useModalStore.getState().openModal('agentImport', { groupId: activeSession?.groupId });
+		},
+	});
+
 	if (sessions.some((session) => session.bookmarked)) {
 		commands.push({
 			id: 'clearAllBookmarks',
@@ -156,7 +193,9 @@ export function buildSessionManagementCommands({
 			action: () => {
 				const { providerKey } = startManualReauth(activeSession.id);
 				setQuickActionOpen(false);
-				if (providerKey) getModalActions().openReauthModal({ providerKey });
+				if (providerKey) {
+					useModalStore.getState().openModal('reauth', { providerKey, startLogin: true });
+				}
 			},
 		});
 	}
@@ -164,7 +203,7 @@ export function buildSessionManagementCommands({
 	if (activeSession) {
 		commands.push({
 			id: 'kill',
-			label: `Remove Agent: ${activeSession.name}`,
+			label: `Remove ${sessionNoun(activeSession)}: ${activeSession.name}`,
 			shortcut: killShortcut,
 			action: () => deleteSession(activeSessionId),
 		});

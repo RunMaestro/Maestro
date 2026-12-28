@@ -1,5 +1,14 @@
-import { buildMaestroUrl } from '../../../utils/buildMaestroUrl';
+import {
+	buildMaestroUrl,
+	MAESTRO_DISCORD_URL,
+	MAESTRO_DOCS_URL,
+	MAESTRO_PRIVACY_URL,
+	MAESTRO_SWAG_URL,
+	MAESTRO_WEBSITE_URL,
+} from '../../../utils/buildMaestroUrl';
 import type { NotifyToastInput } from '../../../stores/notificationStore';
+import type { NotifyCenterFlashOptions } from '../../../stores/centerFlashStore';
+import { describeAppUptime } from '../../../../shared/appUptime';
 import { captureException } from '../../../utils/sentry';
 import type { SettingsTab } from '../../../types';
 import type { QuickAction } from '../types';
@@ -15,17 +24,24 @@ interface BuildSupportCommandsArgs {
 	setSettingsTab: (tab: SettingsTab) => void;
 	setShortcutsHelpOpen: (open: boolean) => void;
 	setAboutModalOpen: (open: boolean) => void;
+	onOpenDidYouKnow: () => void;
 	onOpenLeaderboardRegistration: () => void;
 	isLeaderboardRegistered: boolean;
 	setFeedbackModalOpen: (open: boolean) => void;
 	setLogViewerOpen: (open: boolean) => void;
 	setProcessMonitorOpen: (open: boolean) => void;
 	setUpdateCheckModalOpen?: (open: boolean) => void;
+	restartMode?: 'update' | 'relaunch' | null;
+	restartCommitted?: boolean;
+	onToggleRestartWhenIdle?: () => void;
 	setDebugPackageModalOpen?: (open: boolean) => void;
 	startTour?: () => void;
 	getFeedbackDraft: () => FeedbackDraftActions;
 	createDebugPackage: () => Promise<{ success?: boolean; path?: string; error?: string }>;
 	notifyToast: (args: NotifyToastInput) => void;
+	notifyCenterFlash: (opts: NotifyCenterFlashOptions) => void;
+	/** When the app started (ms); `undefined` until main answers, which hides the uptime row. */
+	appStartedAt?: number;
 	openUrl: (url: string) => void;
 	toggleDevtools: () => void;
 	shortcuts: {
@@ -35,6 +51,7 @@ interface BuildSupportCommandsArgs {
 		processMonitor?: QuickAction['shortcut'];
 		openThemeSettings?: QuickAction['shortcut'];
 		openLeaderboard?: QuickAction['shortcut'];
+		didYouKnow?: QuickAction['shortcut'];
 	};
 }
 
@@ -44,21 +61,30 @@ export function buildSupportCommands({
 	setSettingsTab,
 	setShortcutsHelpOpen,
 	setAboutModalOpen,
+	onOpenDidYouKnow,
 	onOpenLeaderboardRegistration,
 	isLeaderboardRegistered,
 	setFeedbackModalOpen,
 	setLogViewerOpen,
 	setProcessMonitorOpen,
 	setUpdateCheckModalOpen,
+	restartMode,
+	restartCommitted,
+	onToggleRestartWhenIdle,
 	setDebugPackageModalOpen,
 	startTour,
 	getFeedbackDraft,
 	createDebugPackage,
 	notifyToast,
+	notifyCenterFlash,
+	appStartedAt,
 	openUrl,
 	toggleDevtools,
 	shortcuts,
 }: BuildSupportCommandsArgs): QuickAction[] {
+	// The palette matches labels only, so the answer rides in the subtext: typing
+	// "uptime" shows it without running anything.
+	const uptime = appStartedAt === undefined ? null : describeAppUptime(appStartedAt);
 	const commands: QuickAction[] = [
 		{
 			id: 'settings',
@@ -131,6 +157,33 @@ export function buildSupportCommands({
 				setQuickActionOpen(false);
 			},
 		},
+		...(uptime
+			? [
+					{
+						id: 'appUptime',
+						label: 'Show Maestro Uptime',
+						subtext: `Up ${uptime.duration}, since ${uptime.since}`,
+						action: () => {
+							notifyCenterFlash({
+								message: `Maestro up ${uptime.duration}`,
+								detail: `Since ${uptime.since}`,
+								duration: 3000,
+							});
+							setQuickActionOpen(false);
+						},
+					},
+				]
+			: []),
+		{
+			id: 'didYouKnow',
+			label: 'Did You Know?',
+			subtext: 'Show a Maestro feature tip',
+			shortcut: shortcuts.didYouKnow,
+			action: () => {
+				onOpenDidYouKnow();
+				setQuickActionOpen(false);
+			},
+		},
 		{
 			id: 'leaderboard',
 			label: isLeaderboardRegistered ? 'Leaderboard Registration' : 'Join Leaderboard',
@@ -162,7 +215,7 @@ export function buildSupportCommands({
 			label: 'Maestro Website',
 			subtext: 'Open the Maestro website',
 			action: () => {
-				openUrl(buildMaestroUrl('https://runmaestro.ai/'));
+				openUrl(buildMaestroUrl(MAESTRO_WEBSITE_URL));
 				setQuickActionOpen(false);
 			},
 		},
@@ -171,7 +224,7 @@ export function buildSupportCommands({
 			label: 'Documentation and User Guide',
 			subtext: 'Open the Maestro documentation',
 			action: () => {
-				openUrl(buildMaestroUrl('https://docs.runmaestro.ai/'));
+				openUrl(buildMaestroUrl(MAESTRO_DOCS_URL));
 				setQuickActionOpen(false);
 			},
 		},
@@ -180,7 +233,25 @@ export function buildSupportCommands({
 			label: 'Join Discord',
 			subtext: 'Join the Maestro community',
 			action: () => {
-				openUrl(buildMaestroUrl('https://runmaestro.ai/discord'));
+				openUrl(buildMaestroUrl(MAESTRO_DISCORD_URL));
+				setQuickActionOpen(false);
+			},
+		},
+		{
+			id: 'swag',
+			label: 'Swag Shop',
+			subtext: 'Maestro gear, sold at cost',
+			action: () => {
+				openUrl(buildMaestroUrl(MAESTRO_SWAG_URL));
+				setQuickActionOpen(false);
+			},
+		},
+		{
+			id: 'privacy',
+			label: 'Privacy Policy',
+			subtext: 'What Maestro sends off your machine, and how to turn it off',
+			action: () => {
+				openUrl(buildMaestroUrl(MAESTRO_PRIVACY_URL));
 				setQuickActionOpen(false);
 			},
 		},
@@ -243,9 +314,28 @@ export function buildSupportCommands({
 	if (setUpdateCheckModalOpen) {
 		commands.push({
 			id: 'updateCheck',
-			label: 'Check for Updates',
+			label: 'Check for Updates or Rollback',
+			subtext: 'Install the latest version, or roll back to an earlier release',
 			action: () => {
 				setUpdateCheckModalOpen(true);
+				setQuickActionOpen(false);
+			},
+		});
+	}
+
+	if (onToggleRestartWhenIdle && !restartCommitted) {
+		const isPending = Boolean(restartMode);
+		commands.push({
+			id: 'restartWhenIdle',
+			label: isPending ? 'Cancel Pending Restart' : 'Restart Maestro When Idle',
+			subtext:
+				restartMode === 'update'
+					? 'Cancel the scheduled restart to install the downloaded update'
+					: restartMode === 'relaunch'
+						? 'Cancel the scheduled restart into the installed build'
+						: 'Relaunch into the installed build when safe; long Auto Runs resume',
+			action: () => {
+				onToggleRestartWhenIdle();
 				setQuickActionOpen(false);
 			},
 		});

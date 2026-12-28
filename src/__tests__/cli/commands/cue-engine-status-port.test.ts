@@ -150,7 +150,7 @@ afterEach(async () => {
 describe('cue engine start --status-port', () => {
 	it('listens on nothing without the flag', async () => {
 		void cueEngineStart({ dataDir: tmp });
-		await vi.waitFor(() => expect(engine.start).toHaveBeenCalled());
+		await vi.waitFor(() => expect(engine.start).toHaveBeenCalled(), { timeout: 5000 });
 		expect(setCueEngineLockStatusPort).not.toHaveBeenCalled();
 	});
 

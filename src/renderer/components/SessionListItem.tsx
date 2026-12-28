@@ -16,6 +16,7 @@
  */
 
 import React from 'react';
+import { isImeComposing } from '../utils/ime';
 import {
 	Star,
 	Play,
@@ -28,7 +29,7 @@ import {
 } from 'lucide-react';
 import type { Theme } from '../types';
 import { formatSize, formatRelativeTime } from '../utils/formatters';
-import type { ClaudeSession } from '../hooks';
+import type { ClaudeSession } from '../hooks/agent/useSessionViewer';
 
 /**
  * Search result info for content-based searches
@@ -190,10 +191,10 @@ export const SessionListItem = React.memo(function SessionListItem({
 							onChange={(e) => onRenameChange(e.target.value)}
 							onKeyDown={(e) => {
 								e.stopPropagation();
-								if (e.key === 'Enter') {
+								if (e.key === 'Enter' && !isImeComposing(e)) {
 									e.preventDefault();
 									onSubmitRename(session.sessionId);
-								} else if (e.key === 'Escape') {
+								} else if (e.key === 'Escape' && !isImeComposing(e)) {
 									e.preventDefault();
 									onCancelRename();
 								}

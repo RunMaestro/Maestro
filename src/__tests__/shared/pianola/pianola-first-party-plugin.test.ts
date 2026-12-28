@@ -152,6 +152,11 @@ describe('first-party plugin registry', () => {
 			['quickChat', 'com.maestro.quick-chat'],
 			['maestroRun', 'com.maestro.maestro-run'],
 			['throughputGauge', 'com.maestro.throughput-gauge'],
+			['dataview', 'com.maestro.dataview'],
+			['promptLinks', 'com.maestro.prompt-links'],
+			['crew', 'com.maestro.crew'],
+			['studio', 'com.maestro.studio'],
+			['ompWorkbench', 'com.maestro.omp-workbench'],
 		]);
 	});
 

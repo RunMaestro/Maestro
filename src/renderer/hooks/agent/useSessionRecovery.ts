@@ -19,7 +19,10 @@
 
 import { useCallback, useState } from 'react';
 import type { LogEntry } from '../../types';
-import { useSessionStore, updateSessionWith } from '../../stores/sessionStore';
+import { typedMarkOf } from '../../../shared/typedWords';
+import type { ProcessInputOptions } from '../input/useInputProcessing';
+import { getSessionById, updateAiTab } from '../../stores/sessionStore';
+import { getSessionDisplayName } from '../../utils/sessionHelpers';
 import { contextGroomingService, buildContextTransferPrompt } from '../../services/contextGroomer';
 import { extractTabContext } from '../../utils/contextExtractor';
 import { logger } from '../../utils/logger';
@@ -34,22 +37,13 @@ export interface StartRecoveryOptions {
 }
 
 export interface UseSessionRecoveryDeps {
-	processInputRef: React.MutableRefObject<
-		(
-			text?: string,
-			options?: { forceParallel?: boolean; images?: string[]; sessionId?: string; tabId?: string }
-		) => void
-	>;
+	processInputRef: React.MutableRefObject<(text?: string, options?: ProcessInputOptions) => void>;
 }
 
 export interface UseSessionRecoveryResult {
 	startRecovery: (opts: StartRecoveryOptions) => Promise<void>;
 	isRecovering: boolean;
 	recoveryError: string | null;
-}
-
-function getSessionDisplayName(name?: string, projectRoot?: string): string {
-	return name || projectRoot?.split('/').pop() || 'Unnamed Session';
 }
 
 function formatLogsAsConversation(logs: LogEntry[]): string {
@@ -78,16 +72,12 @@ export function useSessionRecovery(deps: UseSessionRecoveryDeps): UseSessionReco
 			setRecoveryError(null);
 
 			try {
-				const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
+				const session = getSessionById(sessionId);
 				if (!session) throw new Error('Session not found in store');
 				const tab = session.aiTabs.find((t) => t.id === tabId);
 				if (!tab) throw new Error('Tab not found in session');
 
-				const sourceContext = extractTabContext(
-					tab,
-					getSessionDisplayName(session.name, session.projectRoot),
-					session
-				);
+				const sourceContext = extractTabContext(tab, getSessionDisplayName(session), session);
 
 				let conversationText: string;
 				if (groomContext) {
@@ -98,6 +88,7 @@ export function useSessionRecovery(deps: UseSessionRecoveryDeps): UseSessionReco
 							targetAgent: session.toolType,
 							targetProjectRoot: session.projectRoot,
 							groomingPrompt: transferPrompt,
+							ownerAgentId: session.id,
 						},
 						() => {
 							/* progress not surfaced in the inline card */
@@ -129,9 +120,10 @@ ${conversationText}
 					: undefined;
 
 				if (pendingMergedContext) {
-					updateSessionWith(sessionId, (s) => ({
-						...s,
-						aiTabs: s.aiTabs.map((t) => (t.id === tabId ? { ...t, pendingMergedContext } : t)),
+					updateAiTab(sessionId, tabId, (t) => ({
+						...t,
+						pendingMergedContext,
+						pendingContextInLogs: true,
 					}));
 				}
 
@@ -140,7 +132,11 @@ ${conversationText}
 
 				// Pin session/tab from recovery start - the user may have switched focus
 				// during grooming.
-				deps.processInputRef.current(lastUserPrompt, { sessionId, tabId });
+				deps.processInputRef.current(lastUserPrompt, {
+					sessionId,
+					tabId,
+					...typedMarkOf(tab.logs, lastUserPrompt),
+				});
 			} catch (err) {
 				const message = err instanceof Error ? err.message : 'Unknown recovery error';
 				setRecoveryError(message);

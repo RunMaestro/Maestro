@@ -18,8 +18,11 @@
  * userData / named-pipe machinery).
  */
 
+import os from 'node:os';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { ProcessConfig, SpawnResult } from '../../main/process-manager';
+
+const TEST_CWD = os.tmpdir();
 
 // The literal env var names the generated MCP server script actually reads.
 // Asserting the literals (not the source constants) pins the real wire contract
@@ -75,14 +78,6 @@ vi.mock('../../main/process-manager/spawners/OpencodeServerSpawner', () => ({
 }));
 
 // Avoid logger side effects (mirrors the existing process-manager test).
-vi.mock('../../main/utils/logger', () => ({
-	logger: {
-		debug: vi.fn(),
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
 
 import { ProcessManager } from '../../main/process-manager';
 import { getCoworkingServerScript } from '../../main/coworking/coworking-server-script';
@@ -103,7 +98,7 @@ describe('ProcessManager per-spawn coworking socket override', () => {
 		pm.spawn({
 			sessionId: 'agent-1',
 			toolType: 'claude-code',
-			cwd: '/tmp',
+			cwd: TEST_CWD,
 			command: 'claude',
 			args: [],
 		});
@@ -116,11 +111,34 @@ describe('ProcessManager per-spawn coworking socket override', () => {
 		expect(forwarded.customEnvVars?.[OVERRIDE_ENV]).toBe(SENTINEL_SOCKET);
 	});
 
+	it('injects no coworking env at all while the coworking Encore flag is off', () => {
+		let coworkingOn = false;
+		const gated = new ProcessManager(undefined, { isCoworkingEnabled: () => coworkingOn });
+		const spawnAgent = (sessionId: string) =>
+			gated.spawn({
+				sessionId,
+				toolType: 'claude-code',
+				cwd: TEST_CWD,
+				command: 'claude',
+				args: [],
+			});
+
+		spawnAgent('agent-off');
+		expect(captured.child[0].customEnvVars?.[SESSION_ID_ENV]).toBeUndefined();
+		expect(captured.child[0].customEnvVars?.[OVERRIDE_ENV]).toBeUndefined();
+		expect(mockGetBridgeSocketPath).not.toHaveBeenCalled();
+
+		// Read live on every spawn: turning the flag on applies to the next one.
+		coworkingOn = true;
+		spawnAgent('agent-on');
+		expect(captured.child[1].customEnvVars?.[OVERRIDE_ENV]).toBe(SENTINEL_SOCKET);
+	});
+
 	it('does not inject the socket override for terminal spawns', () => {
 		pm.spawn({
 			sessionId: 'term-1',
 			toolType: 'terminal',
-			cwd: '/tmp',
+			cwd: TEST_CWD,
 			command: 'zsh',
 			args: [],
 			shell: 'zsh',
@@ -141,7 +159,7 @@ describe('ProcessManager per-spawn coworking socket override', () => {
 		pm.spawn({
 			sessionId: 'oc-gate-off',
 			toolType: 'opencode',
-			cwd: '/tmp',
+			cwd: TEST_CWD,
 			command: 'opencode',
 			args: [],
 			prompt: 'do a thing',
@@ -169,7 +187,7 @@ describe('ProcessManager per-spawn coworking socket override', () => {
 		pmOn.spawn({
 			sessionId: 'oc-gate-on',
 			toolType: 'opencode',
-			cwd: '/tmp',
+			cwd: TEST_CWD,
 			command: 'opencode',
 			args: [],
 			prompt: 'do a thing',
@@ -193,7 +211,7 @@ describe('ProcessManager per-spawn coworking socket override', () => {
 		pm.spawn({
 			sessionId: 'agent-2',
 			toolType: 'claude-code',
-			cwd: '/tmp',
+			cwd: TEST_CWD,
 			command: 'claude',
 			args: [],
 			customEnvVars: { [OVERRIDE_ENV]: callerSocket },

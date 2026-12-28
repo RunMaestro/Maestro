@@ -9,15 +9,19 @@
  * - Cleanup handles all resources properly
  */
 
+import { EventEmitter } from 'events';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // Track event handlers
 let beforeQuitHandler: ((event: { preventDefault: () => void }) => void) | null = null;
 const ipcHandlers = new Map<string, (...args: unknown[]) => void>();
+const ipcInvokeHandlers = new Map<string, (...args: unknown[]) => unknown>();
 
 // Mock app
 const mockQuit = vi.fn();
 const mockExit = vi.fn();
+const mockReleaseSingleInstanceLock = vi.fn();
+let mockIsPackaged = true;
 const mockAppOn = vi.fn((event: string, handler: (e: { preventDefault: () => void }) => void) => {
 	if (event === 'before-quit') {
 		beforeQuitHandler = handler;
@@ -28,15 +32,23 @@ const mockAppOn = vi.fn((event: string, handler: (e: { preventDefault: () => voi
 const mockIpcMainOn = vi.fn((channel: string, handler: (...args: unknown[]) => void) => {
 	ipcHandlers.set(channel, handler);
 });
+const mockIpcMainHandle = vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
+	ipcInvokeHandlers.set(channel, handler);
+});
 
 vi.mock('electron', () => ({
 	app: {
+		get isPackaged() {
+			return mockIsPackaged;
+		},
 		on: (...args: unknown[]) => mockAppOn(...args),
 		quit: () => mockQuit(),
 		exit: (...args: unknown[]) => mockExit(...args),
+		releaseSingleInstanceLock: () => mockReleaseSingleInstanceLock(),
 	},
 	ipcMain: {
 		on: (...args: unknown[]) => mockIpcMainOn(...args),
+		handle: (...args: unknown[]) => mockIpcMainHandle(...args),
 	},
 	BrowserWindow: vi.fn(),
 }));
@@ -58,6 +70,11 @@ vi.mock('../../../main/tunnel-manager', () => ({
 	tunnelManager: {
 		stop: vi.fn().mockResolvedValue(undefined),
 	},
+}));
+
+const markStableLinkOffline = vi.hoisted(() => vi.fn());
+vi.mock('../../../main/web-server/live-mode', () => ({
+	getLiveModeController: () => ({ markStableLinkOffline }),
 }));
 
 // Mock power-manager for the typeof import
@@ -89,19 +106,37 @@ vi.mock('../../../main/cot-export/config-store', () => ({
 	flushCotConfigStoreSync: (...args: unknown[]) => mockFlushDeviceState(...args),
 }));
 
-// Platform is controllable per-test: the update-install hard-exit only applies
-// on macOS (Squirrel.Mac/ShipIt), while Windows/Linux keep the graceful path.
+// Dataview indexes hold chokidar watchers and remote pollers; the quit path disposes them.
+const mockShutdownDataview = vi.fn().mockResolvedValue(undefined);
+vi.mock('../../../main/dataview/dataview-service', () => ({
+	shutdownDataviewService: (...args: unknown[]) => mockShutdownDataview(...args),
+}));
+
+const mockCaptureMessage = vi.fn().mockResolvedValue(undefined);
+const mockFlushSentry = vi.fn().mockResolvedValue(true);
+vi.mock('../../../main/utils/sentry', () => ({
+	captureException: vi.fn().mockResolvedValue(undefined),
+	captureMessage: (...args: unknown[]) => mockCaptureMessage(...args),
+	flushSentry: (...args: unknown[]) => mockFlushSentry(...args),
+}));
+
+// Platform is controllable per-test: the update-install hard-exit applies on
+// macOS (Squirrel.Mac/ShipIt) and Linux, while Windows keeps the graceful path.
 let mockIsMacOS = true;
+let mockIsLinux = false;
 vi.mock('../../../shared/platformDetection', () => ({
 	isMacOS: () => mockIsMacOS,
-	isWindows: () => false,
-	isLinux: () => false,
+	isWindows: () => !mockIsMacOS && !mockIsLinux,
+	isLinux: () => mockIsLinux,
 }));
 
 describe('app-lifecycle/quit-handler', () => {
 	let mockMainWindow: {
 		isDestroyed: ReturnType<typeof vi.fn>;
-		webContents: { send: ReturnType<typeof vi.fn>; isDestroyed: ReturnType<typeof vi.fn> };
+		webContents: EventEmitter & {
+			send: ReturnType<typeof vi.fn>;
+			isDestroyed: ReturnType<typeof vi.fn>;
+		};
 	};
 	let mockProcessManager: {
 		killAll: ReturnType<typeof vi.fn>;
@@ -137,6 +172,7 @@ describe('app-lifecycle/quit-handler', () => {
 		beforeQuitHandler = null;
 		ipcHandlers.clear();
 		mockIsMacOS = true;
+		mockIsLinux = false;
 
 		// Stub process.kill so the production hardExit() (SIGKILL to self) never
 		// actually terminates the test runner. Restored by vi.restoreAllMocks().
@@ -144,7 +180,10 @@ describe('app-lifecycle/quit-handler', () => {
 
 		mockMainWindow = {
 			isDestroyed: vi.fn().mockReturnValue(false),
-			webContents: { send: vi.fn(), isDestroyed: vi.fn().mockReturnValue(false) },
+			webContents: Object.assign(new EventEmitter(), {
+				send: vi.fn(),
+				isDestroyed: vi.fn().mockReturnValue(false),
+			}),
 		};
 		mockProcessManager = {
 			killAll: vi.fn(),
@@ -280,6 +319,107 @@ describe('app-lifecycle/quit-handler', () => {
 		});
 	});
 
+	describe('main window close guard', () => {
+		async function setupWithClosableWindow() {
+			const close = vi.fn();
+			deps.getMainWindow.mockReturnValue({ ...mockMainWindow, close });
+			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+			return { quitHandler, close };
+		}
+
+		it('asks the renderer before closing, then closes only the window once confirmed', async () => {
+			const { quitHandler, close } = await setupWithClosableWindow();
+
+			const first = { preventDefault: vi.fn() };
+			quitHandler.handleMainWindowClose(first);
+			expect(first.preventDefault).toHaveBeenCalled();
+			expect(mockMainWindow.webContents.send).toHaveBeenCalledWith('app:requestQuitConfirmation');
+
+			ipcHandlers.get('app:quitConfirmed')!();
+			expect(close).toHaveBeenCalledTimes(1);
+			expect(mockQuit).not.toHaveBeenCalled();
+			expect(quitHandler.isQuitConfirmed()).toBe(false);
+
+			// The close that confirmation re-issued goes through.
+			const confirmed = { preventDefault: vi.fn() };
+			quitHandler.handleMainWindowClose(confirmed);
+			expect(confirmed.preventDefault).not.toHaveBeenCalled();
+
+			// The pass is one-shot: a later close (a reopened window) asks again.
+			const later = { preventDefault: vi.fn() };
+			quitHandler.handleMainWindowClose(later);
+			expect(later.preventDefault).toHaveBeenCalled();
+		});
+
+		it('keeps the window open when the user cancels', async () => {
+			const { quitHandler, close } = await setupWithClosableWindow();
+
+			quitHandler.handleMainWindowClose({ preventDefault: vi.fn() });
+			ipcHandlers.get('app:quitCancelled')!();
+			expect(close).not.toHaveBeenCalled();
+
+			const retry = { preventDefault: vi.fn() };
+			quitHandler.handleMainWindowClose(retry);
+			expect(retry.preventDefault).toHaveBeenCalled();
+			expect(mockMainWindow.webContents.send).toHaveBeenCalledTimes(2);
+		});
+
+		it('quits when a quit arrives while a window close is pending', async () => {
+			const { quitHandler, close } = await setupWithClosableWindow();
+
+			quitHandler.handleMainWindowClose({ preventDefault: vi.fn() });
+			beforeQuitHandler!({ preventDefault: vi.fn() });
+			expect(mockMainWindow.webContents.send).toHaveBeenCalledTimes(1);
+
+			ipcHandlers.get('app:quitConfirmed')!();
+			expect(mockQuit).toHaveBeenCalled();
+			expect(close).not.toHaveBeenCalled();
+		});
+
+		it.each(['render-process-gone', 'did-start-loading'])(
+			'asks again after the renderer is lost to %s while its modal is open',
+			async (rendererEvent) => {
+				const { quitHandler } = await setupWithClosableWindow();
+
+				beforeQuitHandler!({ preventDefault: vi.fn() });
+				// The modal is up: the dead-renderer timeout is disarmed.
+				ipcHandlers.get('app:quitConfirmationPending')!();
+				mockMainWindow.webContents.emit(rendererEvent);
+
+				// Without the reset this quit would be swallowed as a duplicate.
+				const retry = { preventDefault: vi.fn() };
+				beforeQuitHandler!(retry);
+				expect(retry.preventDefault).toHaveBeenCalled();
+				expect(mockMainWindow.webContents.send).toHaveBeenCalledTimes(2);
+				expect(mockQuit).not.toHaveBeenCalled();
+				expect(quitHandler.isQuitConfirmed()).toBe(false);
+			}
+		);
+
+		it('stops watching the renderer once the user answers', async () => {
+			await setupWithClosableWindow();
+
+			beforeQuitHandler!({ preventDefault: vi.fn() });
+			expect(mockMainWindow.webContents.listenerCount('render-process-gone')).toBe(1);
+			expect(mockMainWindow.webContents.listenerCount('did-start-loading')).toBe(1);
+
+			ipcHandlers.get('app:quitCancelled')!();
+			expect(mockMainWindow.webContents.listenerCount('render-process-gone')).toBe(0);
+			expect(mockMainWindow.webContents.listenerCount('did-start-loading')).toBe(0);
+		});
+
+		it('lets the window close during a confirmed quit', async () => {
+			const { quitHandler } = await setupWithClosableWindow();
+
+			ipcHandlers.get('app:quitConfirmed')!();
+			const event = { preventDefault: vi.fn() };
+			quitHandler.handleMainWindowClose(event);
+			expect(event.preventDefault).not.toHaveBeenCalled();
+		});
+	});
+
 	describe('before-quit handler', () => {
 		it('should prevent default and ask renderer for confirmation when not confirmed', async () => {
 			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
@@ -323,6 +463,63 @@ describe('app-lifecycle/quit-handler', () => {
 			expect(mockQuit).toHaveBeenCalled();
 		});
 
+		it('holds a Windows or Linux update install until opened remote copies have sent their saved changes, then quits again', async () => {
+			mockIsMacOS = false;
+			vi.useFakeTimers();
+			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
+			let landWrites!: () => void;
+			const quitHandler = createQuitHandler({
+				...(deps as Parameters<typeof createQuitHandler>[0]),
+				flushPendingRemoteWrites: () => new Promise<void>((resolve) => (landWrites = resolve)),
+			});
+			quitHandler.setup();
+			quitHandler.confirmQuit();
+
+			const first = { preventDefault: vi.fn() };
+			beforeQuitHandler!(first);
+			expect(first.preventDefault).toHaveBeenCalled();
+			// A second quit request while the writes go is held too.
+			const reentrant = { preventDefault: vi.fn() };
+			beforeQuitHandler!(reentrant);
+			expect(reentrant.preventDefault).toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(1000);
+			expect(mockQuit).not.toHaveBeenCalled();
+
+			landWrites();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(mockQuit).toHaveBeenCalledTimes(1);
+			// The quit it starts runs the graceful teardown the installer handoff needs.
+			const again = { preventDefault: vi.fn() };
+			beforeQuitHandler!(again);
+			expect(again.preventDefault).not.toHaveBeenCalled();
+			expect(process.kill).not.toHaveBeenCalled();
+			expect(mockExit).not.toHaveBeenCalled();
+			// Cleanup ran once, on the first before-quit.
+			expect(mockHistoryManager.stopWatching).toHaveBeenCalledTimes(1);
+			vi.useRealTimers();
+		});
+
+		it('lets a Windows or Linux update install go on after the remote-copy bound runs out', async () => {
+			mockIsMacOS = false;
+			vi.useFakeTimers();
+			const { createQuitHandler, REMOTE_WRITE_FLUSH_MAX_MS } =
+				await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler({
+				...(deps as Parameters<typeof createQuitHandler>[0]),
+				flushPendingRemoteWrites: () => new Promise<void>(() => undefined),
+			});
+			quitHandler.setup();
+			quitHandler.confirmQuit();
+			beforeQuitHandler!({ preventDefault: vi.fn() });
+
+			await vi.advanceTimersByTimeAsync(REMOTE_WRITE_FLUSH_MAX_MS - 1);
+			expect(mockQuit).not.toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(1);
+			expect(mockQuit).toHaveBeenCalledTimes(1);
+			expect(process.kill).not.toHaveBeenCalled();
+			vi.useRealTimers();
+		});
+
 		it('should hard-exit on the macOS update-install path after the grace window', async () => {
 			mockIsMacOS = true;
 			vi.useFakeTimers();
@@ -348,21 +545,49 @@ describe('app-lifecycle/quit-handler', () => {
 			vi.useRealTimers();
 		});
 
-		it('should perform cleanup on the update-install path without force-exiting off macOS', async () => {
+		it('should hard-exit on the Linux update-install path after the grace window', async () => {
 			mockIsMacOS = false;
+			mockIsLinux = true;
 			vi.useFakeTimers();
 			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
 
 			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
 			quitHandler.setup();
-			// confirmQuit() is the auto-updater path - on Windows/Linux the graceful
-			// teardown must proceed so electron-updater can apply the update.
+			// The Linux updaters finish inside quitAndInstall (package manager run and
+			// app.relaunch() armed, or the new AppImage spawned). The graceful quit
+			// could be cancelled by a refused window close, leaving Maestro running
+			// with the update modal open (#2223), so Linux hard-exits like macOS.
 			quitHandler.confirmQuit();
 
 			const mockEvent = { preventDefault: vi.fn() };
 			beforeQuitHandler!(mockEvent);
 
-			// Off macOS we must NOT hold the loop open or hard-exit, so the native
+			expect(mockEvent.preventDefault).toHaveBeenCalled();
+			expect(mockProcessManager.killAll).toHaveBeenCalled();
+			vi.advanceTimersByTime(1999);
+			expect(process.kill).not.toHaveBeenCalled();
+			vi.advanceTimersByTime(1);
+			expect(process.kill).toHaveBeenCalledWith(process.pid, 'SIGKILL');
+			expect(mockExit).not.toHaveBeenCalled();
+			vi.useRealTimers();
+		});
+
+		it('should perform cleanup on the update-install path without force-exiting on Windows', async () => {
+			mockIsMacOS = false;
+			mockIsLinux = false;
+			vi.useFakeTimers();
+			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
+
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+			// confirmQuit() is the auto-updater path - on Windows the graceful
+			// teardown must proceed so the NSIS installer handoff can run.
+			quitHandler.confirmQuit();
+
+			const mockEvent = { preventDefault: vi.fn() };
+			beforeQuitHandler!(mockEvent);
+
+			// On Windows we must NOT hold the loop open or hard-exit, so the native
 			// will-quit/quit teardown can run the installer handoff.
 			expect(mockEvent.preventDefault).not.toHaveBeenCalled();
 			vi.advanceTimersByTime(60_000);
@@ -386,6 +611,11 @@ describe('app-lifecycle/quit-handler', () => {
 			const clearOrder = mockPowerManager.clearAllReasons.mock.invocationCallOrder[0];
 			expect(killOrder).toBeLessThan(clearOrder);
 			expect(mockTunnelManager.stop).toHaveBeenCalled();
+			// The stable link relay hears "offline" before the tunnel goes down.
+			expect(markStableLinkOffline).toHaveBeenCalled();
+			expect(markStableLinkOffline.mock.invocationCallOrder[0]).toBeLessThan(
+				mockTunnelManager.stop.mock.invocationCallOrder[0]
+			);
 			expect(mockWebServer.stop).toHaveBeenCalled();
 			expect(deps.closeStatsDB).toHaveBeenCalled();
 		});
@@ -461,6 +691,20 @@ describe('app-lifecycle/quit-handler', () => {
 			const killOrder = mockProcessManager.killAll.mock.invocationCallOrder[0];
 			expect(firstFlush).toBeLessThan(killOrder);
 			expect(secondFlush).toBeGreaterThan(killOrder);
+		});
+
+		it('disposes the Dataview indexes during cleanup', async () => {
+			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
+
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+			quitHandler.confirmQuit();
+
+			beforeQuitHandler!({ preventDefault: vi.fn() });
+
+			await vi.waitFor(() => {
+				expect(mockShutdownDataview).toHaveBeenCalledTimes(1);
+			});
 		});
 
 		it('finishes cleanup when the device-state write fails', async () => {
@@ -582,6 +826,166 @@ describe('app-lifecycle/quit-handler', () => {
 			vi.useRealTimers();
 		});
 
+		it('should extend the safety timeout for a pending save and still quit after the deadline', async () => {
+			vi.useFakeTimers();
+
+			const { createQuitHandler, QUIT_SAVE_TIMEOUT_MS } =
+				await import('../../../main/app-lifecycle/quit-handler');
+
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+
+			const mockEvent = { preventDefault: vi.fn() };
+			beforeQuitHandler!(mockEvent);
+
+			// Renderer signals it is saving sessions before confirming quit.
+			const savePendingHandler = ipcHandlers.get('app:quitSavePending')!;
+			savePendingHandler();
+
+			// Past the initial 5s timeout, past the renderer's 30s cap, and just before
+			// main's 35s save deadline: still waiting so the renderer can report a stuck save first.
+			vi.advanceTimersByTime(5000);
+			expect(mockQuit).not.toHaveBeenCalled();
+			expect(quitHandler.isQuitConfirmed()).toBe(false);
+
+			vi.advanceTimersByTime(30_000 - 5000);
+			expect(mockQuit).not.toHaveBeenCalled();
+			expect(quitHandler.isQuitConfirmed()).toBe(false);
+
+			vi.advanceTimersByTime(QUIT_SAVE_TIMEOUT_MS - 30_000 - 1);
+			expect(mockQuit).not.toHaveBeenCalled();
+			expect(quitHandler.isQuitConfirmed()).toBe(false);
+
+			// Once the save deadline expires without confirmation, main completes the quit.
+			vi.advanceTimersByTime(1);
+			expect(mockQuit).toHaveBeenCalledTimes(1);
+			expect(quitHandler.isQuitConfirmed()).toBe(true);
+
+			vi.useRealTimers();
+		});
+
+		it('should start the save deadline after cancelQuit (Quit when idle) and quit if renderer never confirms', async () => {
+			vi.useFakeTimers();
+
+			const { createQuitHandler, QUIT_SAVE_TIMEOUT_MS } =
+				await import('../../../main/app-lifecycle/quit-handler');
+
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+
+			const mockEvent = { preventDefault: vi.fn() };
+			beforeQuitHandler!(mockEvent);
+
+			// User picked "Quit when idle": modal closes and sends cancelQuit().
+			const cancelHandler = ipcHandlers.get('app:quitCancelled')!;
+			cancelHandler();
+
+			// Later, the idle watcher invokes saveSessionsAndConfirmQuit().
+			const savePendingHandler = ipcHandlers.get('app:quitSavePending')!;
+			savePendingHandler();
+
+			vi.advanceTimersByTime(QUIT_SAVE_TIMEOUT_MS - 1);
+			expect(mockQuit).not.toHaveBeenCalled();
+			expect(quitHandler.isQuitConfirmed()).toBe(false);
+
+			vi.advanceTimersByTime(1);
+			expect(mockQuit).toHaveBeenCalledTimes(1);
+			expect(quitHandler.isQuitConfirmed()).toBe(true);
+
+			vi.useRealTimers();
+		});
+
+		it('should not extend the save deadline on duplicate app:quitSavePending signals', async () => {
+			vi.useFakeTimers();
+
+			const { createQuitHandler, QUIT_SAVE_TIMEOUT_MS } =
+				await import('../../../main/app-lifecycle/quit-handler');
+
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+
+			const savePendingHandler = ipcHandlers.get('app:quitSavePending')!;
+			savePendingHandler();
+
+			vi.advanceTimersByTime(10_000);
+			savePendingHandler();
+
+			vi.advanceTimersByTime(QUIT_SAVE_TIMEOUT_MS - 10_000);
+			expect(mockQuit).toHaveBeenCalledTimes(1);
+			expect(quitHandler.isQuitConfirmed()).toBe(true);
+
+			vi.useRealTimers();
+		});
+
+		it('should ignore app:quitSavePending after quit is already confirmed', async () => {
+			vi.useFakeTimers();
+
+			const { createQuitHandler, QUIT_SAVE_TIMEOUT_MS } =
+				await import('../../../main/app-lifecycle/quit-handler');
+
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+			quitHandler.confirmQuit();
+
+			const savePendingHandler = ipcHandlers.get('app:quitSavePending')!;
+			savePendingHandler();
+
+			vi.advanceTimersByTime(QUIT_SAVE_TIMEOUT_MS);
+			expect(mockQuit).not.toHaveBeenCalled();
+
+			vi.useRealTimers();
+		});
+
+		it('should keep the save deadline when a stale app:quitConfirmationPending arrives during save', async () => {
+			vi.useFakeTimers();
+
+			const { createQuitHandler, QUIT_SAVE_TIMEOUT_MS } =
+				await import('../../../main/app-lifecycle/quit-handler');
+
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+
+			const savePendingHandler = ipcHandlers.get('app:quitSavePending')!;
+			const modalPendingHandler = ipcHandlers.get('app:quitConfirmationPending')!;
+			savePendingHandler();
+			modalPendingHandler();
+
+			vi.advanceTimersByTime(QUIT_SAVE_TIMEOUT_MS - 1);
+			expect(mockQuit).not.toHaveBeenCalled();
+			expect(quitHandler.isQuitConfirmed()).toBe(false);
+
+			vi.advanceTimersByTime(1);
+			expect(mockQuit).toHaveBeenCalledTimes(1);
+			expect(quitHandler.isQuitConfirmed()).toBe(true);
+
+			vi.useRealTimers();
+		});
+
+		it('should keep the save deadline when a stale app:quitCancelled arrives during save', async () => {
+			vi.useFakeTimers();
+
+			const { createQuitHandler, QUIT_SAVE_TIMEOUT_MS } =
+				await import('../../../main/app-lifecycle/quit-handler');
+
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+
+			const savePendingHandler = ipcHandlers.get('app:quitSavePending')!;
+			const cancelHandler = ipcHandlers.get('app:quitCancelled')!;
+			savePendingHandler();
+			cancelHandler();
+
+			vi.advanceTimersByTime(QUIT_SAVE_TIMEOUT_MS - 1);
+			expect(mockQuit).not.toHaveBeenCalled();
+			expect(quitHandler.isQuitConfirmed()).toBe(false);
+
+			vi.advanceTimersByTime(1);
+			expect(mockQuit).toHaveBeenCalledTimes(1);
+			expect(quitHandler.isQuitConfirmed()).toBe(true);
+
+			vi.useRealTimers();
+		});
+
 		it('should clear safety timeout when renderer cancels quit', async () => {
 			vi.useFakeTimers();
 
@@ -655,6 +1059,191 @@ describe('app-lifecycle/quit-handler', () => {
 			vi.useRealTimers();
 		});
 
+		it('holds the hard exit until opened remote copies have sent their saved changes', async () => {
+			vi.useFakeTimers();
+			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
+			let landWrites!: () => void;
+			const flushPendingRemoteWrites = vi.fn(
+				() => new Promise<void>((resolve) => (landWrites = resolve))
+			);
+			const quitHandler = createQuitHandler({
+				...(deps as Parameters<typeof createQuitHandler>[0]),
+				flushPendingRemoteWrites,
+			});
+			quitHandler.setup();
+			ipcHandlers.get('app:quitConfirmed')!();
+			beforeQuitHandler!({ preventDefault: vi.fn() });
+
+			await vi.advanceTimersByTimeAsync(750);
+			expect(flushPendingRemoteWrites).toHaveBeenCalledTimes(1);
+			expect(process.kill).not.toHaveBeenCalled();
+
+			landWrites();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(process.kill).toHaveBeenCalledWith(process.pid, 'SIGKILL');
+			vi.useRealTimers();
+		});
+
+		it('holds a second quit request behind the remote-copy wait too', async () => {
+			vi.useFakeTimers();
+			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler({
+				...(deps as Parameters<typeof createQuitHandler>[0]),
+				flushPendingRemoteWrites: () => new Promise<void>(() => undefined),
+			});
+			quitHandler.setup();
+			ipcHandlers.get('app:quitConfirmed')!();
+			beforeQuitHandler!({ preventDefault: vi.fn() });
+			await vi.advanceTimersByTimeAsync(1000);
+
+			const again = { preventDefault: vi.fn() };
+			beforeQuitHandler!(again);
+			expect(again.preventDefault).toHaveBeenCalled();
+			expect(process.kill).not.toHaveBeenCalled();
+			vi.useRealTimers();
+		});
+
+		it('stops waiting for remote copy writes after the bound', async () => {
+			vi.useFakeTimers();
+			const { createQuitHandler, REMOTE_WRITE_FLUSH_MAX_MS } =
+				await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler({
+				...(deps as Parameters<typeof createQuitHandler>[0]),
+				// A dead connection: the writes never settle.
+				flushPendingRemoteWrites: () => new Promise<void>(() => undefined),
+			});
+			quitHandler.setup();
+			ipcHandlers.get('app:quitConfirmed')!();
+			beforeQuitHandler!({ preventDefault: vi.fn() });
+
+			await vi.advanceTimersByTimeAsync(REMOTE_WRITE_FLUSH_MAX_MS - 1);
+			expect(process.kill).not.toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(1);
+			expect(process.kill).toHaveBeenCalledWith(process.pid, 'SIGKILL');
+			vi.useRealTimers();
+		});
+
+		it('names the remote copies still not sent when it stops waiting, and tells Sentry only how many', async () => {
+			vi.useFakeTimers();
+			const { createQuitHandler, REMOTE_WRITE_FLUSH_MAX_MS } =
+				await import('../../../main/app-lifecycle/quit-handler');
+			const unsent = ['/home/me/notes.md (SSH remote r1)'];
+			const quitHandler = createQuitHandler({
+				...(deps as Parameters<typeof createQuitHandler>[0]),
+				flushPendingRemoteWrites: () => new Promise<void>(() => undefined),
+				listPendingRemoteWrites: () => unsent,
+			});
+			quitHandler.setup();
+			ipcHandlers.get('app:quitConfirmed')!();
+			beforeQuitHandler!({ preventDefault: vi.fn() });
+
+			await vi.advanceTimersByTimeAsync(REMOTE_WRITE_FLUSH_MAX_MS);
+			expect(mockLogger.warn).toHaveBeenCalledWith(
+				'Quit stopped waiting for remote copy writes',
+				'Shutdown',
+				expect.objectContaining({ unsent })
+			);
+			// A message, not an exception, and never the user's paths.
+			expect(mockCaptureMessage).toHaveBeenCalledWith(
+				'Quit stopped waiting for remote copy writes',
+				'warning',
+				{ waitedMs: REMOTE_WRITE_FLUSH_MAX_MS, unsentCount: 1 }
+			);
+			vi.useRealTimers();
+		});
+
+		it('gives the Sentry report a bounded chance to be sent before the hard exit', async () => {
+			vi.useFakeTimers();
+			const { createQuitHandler, REMOTE_WRITE_FLUSH_MAX_MS, REMOTE_WRITE_REPORT_MAX_MS } =
+				await import('../../../main/app-lifecycle/quit-handler');
+			let sent!: (value: boolean) => void;
+			mockFlushSentry.mockImplementationOnce(
+				() => new Promise<boolean>((resolve) => (sent = resolve))
+			);
+			const quitHandler = createQuitHandler({
+				...(deps as Parameters<typeof createQuitHandler>[0]),
+				flushPendingRemoteWrites: () => new Promise<void>(() => undefined),
+				listPendingRemoteWrites: () => ['/home/me/notes.md (SSH remote r1)'],
+			});
+			quitHandler.setup();
+			ipcHandlers.get('app:quitConfirmed')!();
+			beforeQuitHandler!({ preventDefault: vi.fn() });
+
+			await vi.advanceTimersByTimeAsync(REMOTE_WRITE_FLUSH_MAX_MS);
+			// The report was queued and is being sent: the hard exit waits for it.
+			expect(mockFlushSentry).toHaveBeenCalledWith(REMOTE_WRITE_REPORT_MAX_MS);
+			expect(process.kill).not.toHaveBeenCalled();
+			sent(true);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(process.kill).toHaveBeenCalledWith(process.pid, 'SIGKILL');
+			vi.useRealTimers();
+		});
+
+		it('keeps waiting for the Sentry report when the writes land while it is being sent', async () => {
+			vi.useFakeTimers();
+			const { createQuitHandler, REMOTE_WRITE_FLUSH_MAX_MS } =
+				await import('../../../main/app-lifecycle/quit-handler');
+			let sent!: (value: boolean) => void;
+			mockFlushSentry.mockImplementationOnce(
+				() => new Promise<boolean>((resolve) => (sent = resolve))
+			);
+			let landWrites!: () => void;
+			const quitHandler = createQuitHandler({
+				...(deps as Parameters<typeof createQuitHandler>[0]),
+				flushPendingRemoteWrites: () => new Promise<void>((resolve) => (landWrites = resolve)),
+			});
+			quitHandler.setup();
+			ipcHandlers.get('app:quitConfirmed')!();
+			beforeQuitHandler!({ preventDefault: vi.fn() });
+
+			await vi.advanceTimersByTimeAsync(REMOTE_WRITE_FLUSH_MAX_MS);
+			expect(mockFlushSentry).toHaveBeenCalled();
+			// The writes land after the bound, while the report is still going out.
+			landWrites();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(process.kill).not.toHaveBeenCalled();
+			sent(true);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(process.kill).toHaveBeenCalledWith(process.pid, 'SIGKILL');
+			vi.useRealTimers();
+		});
+
+		it('does not wait for the Sentry report past its own bound', async () => {
+			vi.useFakeTimers();
+			const { createQuitHandler, REMOTE_WRITE_FLUSH_MAX_MS, REMOTE_WRITE_REPORT_MAX_MS } =
+				await import('../../../main/app-lifecycle/quit-handler');
+			mockFlushSentry.mockImplementationOnce(() => new Promise<boolean>(() => undefined));
+			const quitHandler = createQuitHandler({
+				...(deps as Parameters<typeof createQuitHandler>[0]),
+				flushPendingRemoteWrites: () => new Promise<void>(() => undefined),
+			});
+			quitHandler.setup();
+			ipcHandlers.get('app:quitConfirmed')!();
+			beforeQuitHandler!({ preventDefault: vi.fn() });
+
+			await vi.advanceTimersByTimeAsync(REMOTE_WRITE_FLUSH_MAX_MS + REMOTE_WRITE_REPORT_MAX_MS - 1);
+			expect(process.kill).not.toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(1);
+			expect(process.kill).toHaveBeenCalledWith(process.pid, 'SIGKILL');
+			vi.useRealTimers();
+		});
+
+		it('says nothing to Sentry when the remote copy writes land in time', async () => {
+			vi.useFakeTimers();
+			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler({
+				...(deps as Parameters<typeof createQuitHandler>[0]),
+				flushPendingRemoteWrites: async () => undefined,
+				listPendingRemoteWrites: () => [],
+			});
+			quitHandler.setup();
+			ipcHandlers.get('app:quitConfirmed')!();
+			beforeQuitHandler!({ preventDefault: vi.fn() });
+			await vi.advanceTimersByTimeAsync(10_000);
+			expect(mockCaptureMessage).not.toHaveBeenCalled();
+			vi.useRealTimers();
+		});
+
 		it('should not run cleanup or arm the timer twice on a re-entrant before-quit', async () => {
 			vi.useFakeTimers();
 			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
@@ -687,6 +1276,538 @@ describe('app-lifecycle/quit-handler', () => {
 			expect(quitHandler.isQuitConfirmed()).toBe(false);
 			quitHandler.confirmQuit();
 			expect(quitHandler.isQuitConfirmed()).toBe(true);
+		});
+	});
+
+	describe('resolveRelaunchCommand', () => {
+		it('uses APPIMAGE on Linux when running as an AppImage', async () => {
+			const { resolveRelaunchCommand } = await import('../../../main/app-lifecycle/quit-handler');
+			expect(
+				resolveRelaunchCommand({
+					platform: 'linux',
+					execPath: '/tmp/.mount_Maestro123/maestro',
+					appImage: '/home/user/Applications/Maestro.AppImage',
+					appDir: '/tmp/.mount_Maestro123',
+					argv: ['--foo', '--updated'],
+				})
+			).toEqual({
+				command: '/home/user/Applications/Maestro.AppImage',
+				args: ['--foo'],
+				targetPath: '/home/user/Applications/Maestro.AppImage',
+			});
+		});
+
+		it('ignores APPIMAGE on Linux when APPDIR is missing or does not contain execPath', async () => {
+			const { resolveRelaunchCommand } = await import('../../../main/app-lifecycle/quit-handler');
+			expect(
+				resolveRelaunchCommand({
+					platform: 'linux',
+					execPath: '/usr/bin/maestro',
+					appImage: '/home/user/Applications/Other.AppImage',
+					appDir: undefined,
+					argv: ['--flag'],
+				})
+			).toEqual({
+				command: '/usr/bin/maestro',
+				args: ['--flag'],
+				targetPath: '/usr/bin/maestro',
+			});
+			expect(
+				resolveRelaunchCommand({
+					platform: 'linux',
+					execPath: '/usr/bin/maestro',
+					appImage: '/home/user/Applications/Other.AppImage',
+					appDir: '/tmp/.mount_Other123',
+					argv: ['--flag'],
+				})
+			).toEqual({
+				command: '/usr/bin/maestro',
+				args: ['--flag'],
+				targetPath: '/usr/bin/maestro',
+			});
+		});
+
+		it('uses execPath on Linux when not running as an AppImage', async () => {
+			const { resolveRelaunchCommand } = await import('../../../main/app-lifecycle/quit-handler');
+			expect(
+				resolveRelaunchCommand({
+					platform: 'linux',
+					execPath: '/usr/bin/maestro',
+					appImage: '',
+					argv: ['--flag'],
+				})
+			).toEqual({
+				command: '/usr/bin/maestro',
+				args: ['--flag'],
+				targetPath: '/usr/bin/maestro',
+			});
+		});
+
+		it('drops maestro:// and maestro: deep link URLs from relaunch args while keeping persistent flags like --lite', async () => {
+			const { resolveRelaunchCommand } = await import('../../../main/app-lifecycle/quit-handler');
+			expect(
+				resolveRelaunchCommand({
+					platform: 'linux',
+					execPath: '/usr/bin/maestro',
+					appImage: '',
+					argv: ['--lite', '--updated', 'maestro://run/secret-token-12345', 'maestro:session/abc'],
+				})
+			).toEqual({
+				command: '/usr/bin/maestro',
+				args: ['--lite'],
+				targetPath: '/usr/bin/maestro',
+			});
+			expect(
+				resolveRelaunchCommand({
+					platform: 'darwin',
+					execPath: '/Applications/Maestro.app/Contents/MacOS/Maestro',
+					argv: ['--lite', 'maestro://run/secret-token-12345'],
+				})
+			).toEqual({
+				command: '/usr/bin/open',
+				args: ['-n', '/Applications/Maestro.app', '--args', '--lite'],
+				targetPath: '/Applications/Maestro.app',
+			});
+		});
+
+		it('uses PORTABLE_EXECUTABLE_FILE on Windows portable builds and execPath otherwise', async () => {
+			const { resolveRelaunchCommand } = await import('../../../main/app-lifecycle/quit-handler');
+			expect(
+				resolveRelaunchCommand({
+					platform: 'win32',
+					execPath: 'C:\\Users\\user\\AppData\\Local\\Temp\\2xyz\\Maestro.exe',
+					portableExecutableFile: 'C:\\Tools\\Maestro-Portable.exe',
+					argv: ['--lite', '--updated', 'maestro:run/secret-token'],
+				})
+			).toEqual({
+				command: 'C:\\Tools\\Maestro-Portable.exe',
+				args: ['--lite'],
+				targetPath: 'C:\\Tools\\Maestro-Portable.exe',
+			});
+
+			expect(
+				resolveRelaunchCommand({
+					platform: 'win32',
+					execPath: 'C:\\Program Files\\Maestro\\Maestro.exe',
+					portableExecutableFile: '',
+					argv: ['--lite'],
+				})
+			).toEqual({
+				command: 'C:\\Program Files\\Maestro\\Maestro.exe',
+				args: ['--lite'],
+				targetPath: 'C:\\Program Files\\Maestro\\Maestro.exe',
+			});
+		});
+
+		it('uses open -n on the .app bundle on macOS', async () => {
+			const { resolveRelaunchCommand } = await import('../../../main/app-lifecycle/quit-handler');
+			expect(
+				resolveRelaunchCommand({
+					platform: 'darwin',
+					execPath: '/Applications/Maestro.app/Contents/MacOS/Maestro',
+					argv: [],
+				})
+			).toEqual({
+				command: '/usr/bin/open',
+				args: ['-n', '/Applications/Maestro.app'],
+				targetPath: '/Applications/Maestro.app',
+			});
+			expect(
+				resolveRelaunchCommand({
+					platform: 'darwin',
+					execPath: '/Applications/Maestro.app/Contents/MacOS/Maestro',
+					argv: ['--updated', '--debug'],
+				})
+			).toEqual({
+				command: '/usr/bin/open',
+				args: ['-n', '/Applications/Maestro.app', '--args', '--debug'],
+				targetPath: '/Applications/Maestro.app',
+			});
+		});
+	});
+
+	describe('app:relaunch', () => {
+		beforeEach(() => {
+			mockIsPackaged = true;
+			mockReleaseSingleInstanceLock.mockReset();
+			ipcInvokeHandlers.clear();
+		});
+
+		it('refuses to relaunch in an unpackaged dev build', async () => {
+			mockIsPackaged = false;
+			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+
+			const can = ipcInvokeHandlers.get('app:canRelaunch')!();
+			expect(can).toEqual({
+				success: false,
+				error: 'Restarting Maestro into a new build is only available in packaged builds.',
+			});
+
+			const result = ipcInvokeHandlers.get('app:relaunch')!();
+			expect(result).toEqual({
+				success: false,
+				error: 'Restarting Maestro into a new build is only available in packaged builds.',
+			});
+			expect(mockQuit).not.toHaveBeenCalled();
+			expect(quitHandler.isQuitConfirmed()).toBe(false);
+		});
+
+		it('clears the pending save timer when app:relaunch is refused so the app does not quit', async () => {
+			vi.useFakeTimers();
+			mockIsPackaged = false;
+			const { createQuitHandler, QUIT_SAVE_TIMEOUT_MS } =
+				await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+
+			ipcHandlers.get('app:quitSavePending')!();
+			const result = ipcInvokeHandlers.get('app:relaunch')!();
+			expect(result).toMatchObject({ success: false });
+
+			vi.advanceTimersByTime(QUIT_SAVE_TIMEOUT_MS + 1000);
+			expect(mockQuit).not.toHaveBeenCalled();
+			expect(quitHandler.isQuitConfirmed()).toBe(false);
+			vi.useRealTimers();
+		});
+
+		it('refuses before quitting and clears pending save timer when the launch target is missing', async () => {
+			vi.useFakeTimers();
+			const { createQuitHandler, QUIT_SAVE_TIMEOUT_MS } =
+				await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler({
+				...(deps as Parameters<typeof createQuitHandler>[0]),
+				checkRelaunchTarget: (targetPath) => ({
+					success: false,
+					error: `Cannot restart: launch target was not found (${targetPath}).`,
+				}),
+			});
+			quitHandler.setup();
+
+			expect(ipcInvokeHandlers.get('app:canRelaunch')!()).toMatchObject({
+				success: false,
+				error: expect.stringContaining('not found'),
+			});
+
+			ipcHandlers.get('app:quitSavePending')!();
+			const result = ipcInvokeHandlers.get('app:relaunch')!();
+			expect(result).toMatchObject({
+				success: false,
+				error: expect.stringContaining('not found'),
+			});
+
+			vi.advanceTimersByTime(QUIT_SAVE_TIMEOUT_MS + 1000);
+			expect(mockQuit).not.toHaveBeenCalled();
+			expect(quitHandler.isQuitConfirmed()).toBe(false);
+			vi.useRealTimers();
+		});
+
+		it('releases the single-instance lock, spawns the replacement, then hard-exits', async () => {
+			vi.useFakeTimers();
+			const order: string[] = [];
+			mockReleaseSingleInstanceLock.mockImplementation(() => order.push('release-lock'));
+			const spawnRelaunch = vi.fn(() => order.push('spawn'));
+			vi.mocked(process.kill).mockImplementation(() => {
+				order.push('hard-exit');
+				return true;
+			});
+
+			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler({
+				...(deps as Parameters<typeof createQuitHandler>[0]),
+				checkRelaunchTarget: () => ({ success: true }),
+				spawnRelaunch,
+			});
+			quitHandler.setup();
+
+			const result = ipcInvokeHandlers.get('app:relaunch')!();
+			expect(result).toEqual({ success: true });
+			expect(mockQuit).toHaveBeenCalledTimes(1);
+
+			beforeQuitHandler!({ preventDefault: vi.fn() });
+			expect(spawnRelaunch).not.toHaveBeenCalled();
+
+			vi.advanceTimersByTime(750);
+			expect(order).toEqual(['release-lock', 'spawn', 'hard-exit']);
+
+			vi.useRealTimers();
+		});
+
+		it('quits without relaunching when a user quit arrived during restart preparation', async () => {
+			vi.useFakeTimers();
+			const spawnRelaunch = vi.fn();
+			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler({
+				...(deps as Parameters<typeof createQuitHandler>[0]),
+				checkRelaunchTarget: () => ({ success: true }),
+				spawnRelaunch,
+			});
+			quitHandler.setup();
+
+			// Restart prep is saving when the user presses Cmd+Q: the quit is queued.
+			ipcHandlers.get('app:quitSavePending')!({ sender: { id: 1 } }, { restartPrep: true });
+			const queuedQuit = { preventDefault: vi.fn() };
+			beforeQuitHandler!(queuedQuit);
+			expect(queuedQuit.preventDefault).toHaveBeenCalledTimes(1);
+			expect(mockMainWindow.webContents.send).not.toHaveBeenCalled();
+
+			// The restart then commits: the queued quit wins, so the app quits only.
+			const result = ipcInvokeHandlers.get('app:relaunch')!();
+			expect(result).toEqual({ success: true });
+			expect(mockQuit).toHaveBeenCalledTimes(1);
+			expect(quitHandler.isQuitConfirmed()).toBe(true);
+
+			beforeQuitHandler!({ preventDefault: vi.fn() });
+			vi.advanceTimersByTime(750);
+			expect(spawnRelaunch).not.toHaveBeenCalled();
+			expect(mockReleaseSingleInstanceLock).not.toHaveBeenCalled();
+			expect(process.kill).toHaveBeenCalled();
+			expect(mockMainWindow.webContents.send).not.toHaveBeenCalled();
+
+			vi.useRealTimers();
+		});
+
+		it('still relaunches when only a main-window close arrived during restart preparation', async () => {
+			vi.useFakeTimers();
+			const spawnRelaunch = vi.fn();
+			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler({
+				...(deps as Parameters<typeof createQuitHandler>[0]),
+				checkRelaunchTarget: () => ({ success: true }),
+				spawnRelaunch,
+			});
+			quitHandler.setup();
+
+			ipcHandlers.get('app:quitSavePending')!({ sender: { id: 1 } }, { restartPrep: true });
+			quitHandler.handleMainWindowClose({ preventDefault: vi.fn() });
+
+			expect(ipcInvokeHandlers.get('app:relaunch')!()).toEqual({ success: true });
+			beforeQuitHandler!({ preventDefault: vi.fn() });
+			vi.advanceTimersByTime(750);
+			expect(spawnRelaunch).toHaveBeenCalledTimes(1);
+
+			vi.useRealTimers();
+		});
+
+		it('disarms the save deadline when app:quitSaveCancelled arrives', async () => {
+			vi.useFakeTimers();
+			const { createQuitHandler, QUIT_SAVE_TIMEOUT_MS } =
+				await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+
+			ipcHandlers.get('app:quitSavePending')!({ sender: { id: 1 } }, { restartPrep: true });
+			ipcHandlers.get('app:quitSaveCancelled')!({ sender: { id: 1 } });
+
+			vi.advanceTimersByTime(QUIT_SAVE_TIMEOUT_MS + 1000);
+			expect(mockQuit).not.toHaveBeenCalled();
+			expect(mockMainWindow.webContents.send).not.toHaveBeenCalled();
+			expect(quitHandler.isQuitConfirmed()).toBe(false);
+			vi.useRealTimers();
+		});
+
+		it('replays a user quit or main-window close that arrived during the save when app:quitSaveCancelled arrives', async () => {
+			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+
+			// Deferred restart arms save pending, then user closes the main window and presses Cmd+Q.
+			ipcHandlers.get('app:quitSavePending')!({ sender: { id: 1 } }, { restartPrep: true });
+			const closeEvent = { preventDefault: vi.fn() };
+			quitHandler.handleMainWindowClose(closeEvent);
+			expect(closeEvent.preventDefault).toHaveBeenCalledTimes(1);
+			expect(mockMainWindow.webContents.send).not.toHaveBeenCalled();
+
+			const quitEvent = { preventDefault: vi.fn() };
+			beforeQuitHandler!(quitEvent);
+			expect(quitEvent.preventDefault).toHaveBeenCalledTimes(1);
+
+			ipcHandlers.get('app:quitSaveCancelled')!({ sender: { id: 1 } });
+			expect(mockMainWindow.webContents.send).toHaveBeenCalledTimes(1);
+			expect(mockMainWindow.webContents.send).toHaveBeenCalledWith('app:requestQuitConfirmation');
+
+			// Confirming the replayed request quits the app (quit upgraded close-window).
+			ipcHandlers.get('app:quitConfirmed')!();
+			expect(mockQuit).toHaveBeenCalledTimes(1);
+		});
+
+		it('replays a main-window close intent when only close arrived during the save', async () => {
+			const close = vi.fn();
+			deps.getMainWindow.mockReturnValue({ ...mockMainWindow, close });
+			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+
+			ipcHandlers.get('app:quitSavePending')!({ sender: { id: 1 } }, { restartPrep: true });
+			const closeEvent = { preventDefault: vi.fn() };
+			quitHandler.handleMainWindowClose(closeEvent);
+			expect(closeEvent.preventDefault).toHaveBeenCalledTimes(1);
+
+			ipcHandlers.get('app:quitSaveCancelled')!({ sender: { id: 1 } });
+			expect(mockMainWindow.webContents.send).toHaveBeenCalledWith('app:requestQuitConfirmation');
+
+			ipcHandlers.get('app:quitConfirmed')!();
+			expect(close).toHaveBeenCalledTimes(1);
+			expect(mockQuit).not.toHaveBeenCalled();
+		});
+
+		it('replays a queued user quit when the final app:relaunch check refuses', async () => {
+			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler({
+				...(deps as Parameters<typeof createQuitHandler>[0]),
+				checkRelaunchTarget: () => ({ success: false, error: 'Target missing.' }),
+			});
+			quitHandler.setup();
+
+			ipcHandlers.get('app:quitSavePending')!();
+			beforeQuitHandler!({ preventDefault: vi.fn() });
+			expect(mockMainWindow.webContents.send).not.toHaveBeenCalled();
+
+			const result = ipcInvokeHandlers.get('app:relaunch')!();
+			expect(result).toMatchObject({ success: false });
+			expect(mockMainWindow.webContents.send).toHaveBeenCalledWith('app:requestQuitConfirmation');
+		});
+
+		it('tracks isRestartCommitted and clears it on resetInstallConfirmation', async () => {
+			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+
+			expect(quitHandler.isRestartCommitted()).toBe(false);
+			quitHandler.confirmQuit();
+			expect(quitHandler.isRestartCommitted()).toBe(true);
+			expect(quitHandler.isQuitConfirmed()).toBe(true);
+
+			quitHandler.resetInstallConfirmation();
+			expect(quitHandler.isRestartCommitted()).toBe(false);
+			expect(quitHandler.isQuitConfirmed()).toBe(false);
+		});
+
+		it('app:restartPrepPending replaces the forced-quit deadline with an abort-only deadline and replays queued quit', async () => {
+			vi.useFakeTimers();
+			const { createQuitHandler, RESTART_PREP_TIMEOUT_MS } =
+				await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+
+			ipcHandlers.get('app:quitSavePending')!({ sender: { id: 1 } }, { restartPrep: true });
+			ipcHandlers.get('app:restartPrepPending')!({ sender: { id: 1 } });
+
+			// User presses Cmd+Q while post-flush checks are still running.
+			beforeQuitHandler!({ preventDefault: vi.fn() });
+			expect(mockMainWindow.webContents.send).not.toHaveBeenCalled();
+
+			// Advance past the prep deadline: Maestro must NOT force-quit without relaunching,
+			// and the queued user quit must be replayed to the renderer.
+			vi.advanceTimersByTime(RESTART_PREP_TIMEOUT_MS + 1000);
+			expect(mockQuit).not.toHaveBeenCalled();
+			expect(quitHandler.isQuitConfirmed()).toBe(false);
+			expect(mockMainWindow.webContents.send).toHaveBeenCalledWith('app:requestQuitConfirmation');
+			vi.useRealTimers();
+		});
+
+		it('refuses app:relaunch as busy when main-side work (Cue or command-card) is active and replays a queued user quit', async () => {
+			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler({
+				...(deps as Parameters<typeof createQuitHandler>[0]),
+				getActiveWorkReason: () => 'A shell command is currently active.',
+			});
+			quitHandler.setup();
+
+			ipcHandlers.get('app:quitSavePending')!();
+			beforeQuitHandler!({ preventDefault: vi.fn() });
+
+			const result = ipcInvokeHandlers.get('app:relaunch')!();
+			expect(result).toEqual({
+				success: false,
+				busy: true,
+				work: true,
+				error: 'A shell command is currently active.',
+			});
+			expect(mockQuit).not.toHaveBeenCalled();
+			expect(quitHandler.isRestartCommitted()).toBe(false);
+			expect(mockMainWindow.webContents.send).toHaveBeenCalledWith('app:requestQuitConfirmation');
+		});
+
+		it('ignores app:restartPrepPending and app:quitSaveCancelled during an ordinary user quit save or from another sender', async () => {
+			vi.useFakeTimers();
+			const { createQuitHandler, QUIT_SAVE_TIMEOUT_MS } =
+				await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+
+			// Ordinary user quit save (restartPrep is NOT set), owned by sender 1.
+			ipcHandlers.get('app:quitSavePending')!({ sender: { id: 1 } });
+			// Another window (sender 2) and even sender 1 cannot swap or cancel a user quit save.
+			ipcHandlers.get('app:restartPrepPending')!({ sender: { id: 2 } });
+			ipcHandlers.get('app:restartPrepPending')!({ sender: { id: 1 } });
+			ipcHandlers.get('app:quitSaveCancelled')!({ sender: { id: 2 } });
+			ipcHandlers.get('app:quitSaveCancelled')!({ sender: { id: 1 } });
+
+			// The force-quit save deadline must still fire and quit the app.
+			vi.advanceTimersByTime(QUIT_SAVE_TIMEOUT_MS + 100);
+			expect(mockQuit).toHaveBeenCalledTimes(1);
+			vi.useRealTimers();
+		});
+
+		it('does not force-quit when a restart-prep save times out before restartPrepPending', async () => {
+			vi.useFakeTimers();
+			const { createQuitHandler, QUIT_SAVE_TIMEOUT_MS, RESTART_PREP_TIMEOUT_MS } =
+				await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+
+			ipcHandlers.get('app:quitSavePending')!({ sender: { id: 1 } }, { restartPrep: true });
+
+			vi.advanceTimersByTime(Math.max(QUIT_SAVE_TIMEOUT_MS, RESTART_PREP_TIMEOUT_MS) + 1000);
+			expect(mockQuit).not.toHaveBeenCalled();
+			expect(quitHandler.isQuitConfirmed()).toBe(false);
+			expect(quitHandler.isRestartCommitted()).toBe(false);
+			// Pending state was cleared so a subsequent quit prompts normally.
+			beforeQuitHandler!({ preventDefault: vi.fn() });
+			expect(mockMainWindow.webContents.send).toHaveBeenCalledWith('app:requestQuitConfirmation');
+			vi.useRealTimers();
+		});
+
+		it('replays a queued quit when a restart-prep save times out before restartPrepPending', async () => {
+			vi.useFakeTimers();
+			const { createQuitHandler, RESTART_PREP_TIMEOUT_MS } =
+				await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+
+			ipcHandlers.get('app:quitSavePending')!({ sender: { id: 1 } }, { restartPrep: true });
+			beforeQuitHandler!({ preventDefault: vi.fn() });
+			expect(mockMainWindow.webContents.send).not.toHaveBeenCalled();
+
+			vi.advanceTimersByTime(RESTART_PREP_TIMEOUT_MS + 1000);
+			expect(mockQuit).not.toHaveBeenCalled();
+			expect(mockMainWindow.webContents.send).toHaveBeenCalledWith('app:requestQuitConfirmation');
+			vi.useRealTimers();
+		});
+
+		it('isolates restart-prep save signals to the owning sender', async () => {
+			vi.useFakeTimers();
+			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+
+			ipcHandlers.get('app:quitSavePending')!({ sender: { id: 1 } }, { restartPrep: true });
+			// Queue a user quit during the save.
+			beforeQuitHandler!({ preventDefault: vi.fn() });
+			expect(mockMainWindow.webContents.send).not.toHaveBeenCalled();
+
+			// Sender 2 cannot advance or cancel sender 1's restart-prep save.
+			ipcHandlers.get('app:restartPrepPending')!({ sender: { id: 2 } });
+			ipcHandlers.get('app:quitSaveCancelled')!({ sender: { id: 2 } });
+			expect(mockMainWindow.webContents.send).not.toHaveBeenCalled();
+
+			// Sender 1 can advance and cancel its own restart-prep save, replaying the queued quit.
+			ipcHandlers.get('app:restartPrepPending')!({ sender: { id: 1 } });
+			ipcHandlers.get('app:quitSaveCancelled')!({ sender: { id: 1 } });
+			expect(mockMainWindow.webContents.send).toHaveBeenCalledWith('app:requestQuitConfirmation');
+			expect(quitHandler.isQuitConfirmed()).toBe(false);
+			vi.useRealTimers();
 		});
 	});
 });

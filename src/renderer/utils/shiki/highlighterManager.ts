@@ -1,87 +1,101 @@
 /**
  * Shared Shiki highlighter singleton used by every code-rendering surface in
- * the app (AI chat code fences, FilePreview markdown/text Fast tiers).
+ * the app (AI chat code fences, FilePreview Rich/Fast tiers, Markdown code
+ * blocks, and ToolDetailViews).
  *
- * Why one module:
- *   Shiki's WASM/regex engine is ~60 KB and creating a highlighter is
- *   expensive. Having multiple `createHighlighter` call sites would load the
- *   engine twice and waste startup time. This module ensures exactly one
- *   highlighter instance lives at runtime, with languages loaded on demand.
+ * Why one module with `shiki/core` + JavaScript regex engine:
+ *   - Using `shiki/core` with `createJavaScriptRegexEngine({ forgiving: true })`
+ *     eliminates the 608 KB Oniguruma WASM binary and avoids bundling all ~250+
+ *     grammars and ~60 themes into `dist/renderer/assets` and
+ *     `dist/web-desktop/assets`.
+ *   - Only Maestro's 2 themes (`github-light`, `github-dark`) and ~60 curated
+ *     developer languages are referenced, each via explicit dynamic import.
+ *   - Exactly one highlighter instance lives at runtime, with non-core
+ *     languages loaded lazily on demand and deduplicated across concurrent
+ *     callers.
  *
  * Public API:
  *   - `getHighlighter()` - returns a Promise that resolves to the singleton.
- *     Triggers the dynamic `import('shiki')` on first call.
+ *     Triggers dynamic imports for `shiki/core`, the JS regex engine, themes,
+ *     and core languages on first call.
  *   - `ensureLanguage(highlighter, lang)` - lazily loads a language grammar
  *     after the initial bundle. Returns the resolved language id (after alias
- *     normalisation) or `null` if Shiki doesn't ship that language.
+ *     normalisation) or `null` if the language is unsupported.
  *   - `resolveLanguage(input)` - normalise a raw fence tag (`'ts'`,
- *     `'TypeScript'`, `'sh'`) to a bundled Shiki language id, or null.
+ *     `'TypeScript'`, `'sh'`) to a curated Shiki language id, or null.
  *   - `themeNameForMode(mode)` - pick `github-light` / `github-dark` from a
  *     Theme.mode.
  */
 
+import type { HighlighterCore, LanguageRegistration } from 'shiki/core';
 import type { ThemeMode } from '../../../shared/theme-types';
+import { DATAVIEW_JS_LANGUAGE_IDS } from '../../../shared/dataview/syntax';
 import { captureException } from '../sentry';
+import { DATAVIEW_SHIKI_GRAMMAR } from '../dataviewSyntax';
+import {
+	CURATED_ALIAS_MAP,
+	CURATED_LANGUAGE_ENTRIES,
+	CURATED_LANGUAGE_IDS,
+	type CuratedThemeName,
+	loadCuratedLanguage,
+	loadCuratedTheme,
+} from './curatedLanguages';
 
-type ShikiModule = typeof import('shiki');
-type Highlighter = Awaited<ReturnType<ShikiModule['createHighlighter']>>;
+export type ShikiHighlighter = HighlighterCore;
 
-type ShikiApi = Pick<
-	ShikiModule,
-	'createHighlighter' | 'bundledLanguagesInfo' | 'bundledLanguagesAlias'
->;
+type ShikiCoreModule = typeof import('shiki/core');
+type ShikiJsEngineModule = typeof import('shiki/engine/javascript');
+
+type ShikiCoreApi = Pick<ShikiCoreModule, 'createHighlighterCore'>;
+type ShikiJsEngineApi = Pick<ShikiJsEngineModule, 'createJavaScriptRegexEngine'>;
 
 /**
  * Dynamic imports through Vite 8 / Rolldown sometimes hand back a module
  * where the runtime API lives under `.default` (CJS interop) instead of the
- * top-level namespace. This matches the same defensive normaliser the
- * `languageDetect` module applies to `highlight.js` - silently picking the
- * wrong shape is exactly what would produce "Shiki loaded but
- * `createHighlighter` is undefined → catch → fallback → no colors".
+ * top-level namespace. Normalize defensively so Shiki never silently fails
+ * with "createHighlighterCore is undefined".
  */
-function isShikiApi(value: unknown): value is ShikiApi {
+function isShikiCoreApi(value: unknown): value is ShikiCoreApi {
 	return (
 		typeof value === 'object' &&
 		value !== null &&
-		typeof (value as { createHighlighter?: unknown }).createHighlighter === 'function'
+		typeof (value as { createHighlighterCore?: unknown }).createHighlighterCore === 'function'
 	);
 }
 
-function normalizeShikiModule(mod: unknown): ShikiApi {
-	if (isShikiApi(mod)) return mod;
+function normalizeShikiCoreModule(mod: unknown): ShikiCoreApi {
+	if (isShikiCoreApi(mod)) return mod;
 	const defaultExport = (mod as { default?: unknown }).default;
-	if (isShikiApi(defaultExport)) return defaultExport;
-	throw new Error('shiki module did not expose createHighlighter');
+	if (isShikiCoreApi(defaultExport)) return defaultExport;
+	throw new Error('shiki/core module did not expose createHighlighterCore');
 }
 
-/** Languages preloaded with the highlighter to cover the common cases hot. */
+function isShikiJsEngineApi(value: unknown): value is ShikiJsEngineApi {
+	return (
+		typeof value === 'object' &&
+		value !== null &&
+		typeof (value as { createJavaScriptRegexEngine?: unknown }).createJavaScriptRegexEngine ===
+			'function'
+	);
+}
+
+function normalizeShikiJsEngineModule(mod: unknown): ShikiJsEngineApi {
+	if (isShikiJsEngineApi(mod)) return mod;
+	const defaultExport = (mod as { default?: unknown }).default;
+	if (isShikiJsEngineApi(defaultExport)) return defaultExport;
+	throw new Error('shiki/engine/javascript module did not expose createJavaScriptRegexEngine');
+}
+
+/** Core languages preloaded with the highlighter; all others load lazily on demand. */
 export const PRELOADED_LANGUAGES = [
 	'javascript',
 	'typescript',
 	'tsx',
-	'jsx',
 	'json',
-	'python',
 	'bash',
-	'shell',
-	'sh',
-	'html',
-	'css',
-	'scss',
+	'python',
 	'markdown',
-	'md',
-	'yaml',
-	'yml',
-	'rust',
-	'go',
-	'java',
-	'c',
-	'cpp',
-	'sql',
-	'xml',
 	'diff',
-	'toml',
-	'docker',
 ] as const;
 
 /**
@@ -91,56 +105,79 @@ export const PRELOADED_LANGUAGES = [
 export const LANGUAGE_ALIASES: Record<string, string> = {
 	ts: 'typescript',
 	js: 'javascript',
+	...Object.fromEntries(DATAVIEW_JS_LANGUAGE_IDS.map((id) => [id, 'javascript'])),
 	py: 'python',
+	sh: 'bash',
+	shell: 'bash',
 	zsh: 'bash',
+	md: 'markdown',
+	yml: 'yaml',
 	dockerfile: 'docker',
+	text: 'text',
+	plain: 'text',
 	plaintext: 'text',
+	txt: 'text',
 	'': 'text',
 };
 
-export const LIGHT_THEME = 'github-light';
-export const DARK_THEME = 'github-dark';
+/**
+ * Grammars Shiki does not ship, loaded as registration objects by `ensureLanguage()`. Keyed by the
+ * fence tag, which is also the grammar's `name`.
+ */
+export const CUSTOM_LANGUAGES: Record<string, LanguageRegistration> = {
+	[DATAVIEW_SHIKI_GRAMMAR.name]: DATAVIEW_SHIKI_GRAMMAR,
+};
+
+export const LIGHT_THEME: CuratedThemeName = 'github-light';
+export const DARK_THEME: CuratedThemeName = 'github-dark';
 
 export type ShikiThemeName = typeof LIGHT_THEME | typeof DARK_THEME;
 
 export function themeNameForMode(mode: ThemeMode): ShikiThemeName {
-	// Match react-syntax-highlighter's existing pairing: 'vibe' themes use the
-	// dark syntax palette (see src/renderer/utils/syntaxTheme.ts).
+	// Match existing pairing: 'vibe' themes use the dark syntax palette.
 	return mode === 'light' ? LIGHT_THEME : DARK_THEME;
 }
 
-let highlighterPromise: Promise<Highlighter> | null = null;
-let bundledLanguagesPromise: Promise<Set<string>> | null = null;
-let bundledAliasMapPromise: Promise<Map<string, string>> | null = null;
+let highlighterPromise: Promise<HighlighterCore> | null = null;
+const inFlightLanguageLoads = new WeakMap<HighlighterCore, Map<string, Promise<string | null>>>();
 
 /**
  * Get (or lazily create) the singleton Shiki highlighter. Both light/dark
- * themes are preloaded so callers can switch without an extra round trip.
+ * themes and the 8 core languages are preloaded so callers can switch themes
+ * and highlight common code fences without an extra round trip.
  */
-export function getHighlighter(): Promise<Highlighter> {
+export function getHighlighter(): Promise<HighlighterCore> {
 	if (highlighterPromise) return highlighterPromise;
 	highlighterPromise = (async () => {
-		const shiki = normalizeShikiModule(await import('shiki'));
-		return shiki.createHighlighter({
-			themes: [LIGHT_THEME, DARK_THEME],
-			langs: [...PRELOADED_LANGUAGES],
+		const [coreMod, engineMod, lightTheme, darkTheme, ...preloadedLangs] = await Promise.all([
+			import('shiki/core'),
+			import('shiki/engine/javascript'),
+			loadCuratedTheme(LIGHT_THEME),
+			loadCuratedTheme(DARK_THEME),
+			...PRELOADED_LANGUAGES.map((id) => loadCuratedLanguage(id)),
+		]);
+		const core = normalizeShikiCoreModule(coreMod);
+		const engineApi = normalizeShikiJsEngineModule(engineMod);
+		const langs = preloadedLangs.filter(
+			(lang): lang is LanguageRegistration | LanguageRegistration[] => lang !== null
+		);
+		return core.createHighlighterCore({
+			themes: [lightTheme, darkTheme],
+			langs,
+			engine: engineApi.createJavaScriptRegexEngine({ forgiving: true }),
 		});
-	})();
+	})().catch((err) => {
+		highlighterPromise = null;
+		throw err;
+	});
 	return highlighterPromise;
 }
 
 /**
- * Return the set of language ids Shiki ships in its full bundle. Used by the
- * language picker to populate its dropdown. Lazy-loaded so the metadata
- * doesn't pull in the highlighter when we only need the list of names.
+ * Return the set of curated language ids available for on-demand loading.
  */
 export async function getBundledLanguageIds(): Promise<Set<string>> {
-	if (bundledLanguagesPromise) return bundledLanguagesPromise;
-	bundledLanguagesPromise = (async () => {
-		const shiki = normalizeShikiModule(await import('shiki'));
-		return new Set(shiki.bundledLanguagesInfo.map((l) => l.id));
-	})();
-	return bundledLanguagesPromise;
+	return new Set(CURATED_LANGUAGE_IDS);
 }
 
 export interface BundledLanguageEntry {
@@ -150,55 +187,21 @@ export interface BundledLanguageEntry {
 }
 
 /**
- * Returns the full bundled-language list with names + aliases, sorted by
- * display name. Used by the LanguagePicker to populate its dropdown. Goes
- * through the same shape-normaliser as the highlighter to dodge Vite/Rolldown
- * default-export interop quirks.
+ * Returns the curated language list with names + aliases, sorted by display
+ * name. Used by the LanguagePicker to populate its dropdown.
  */
 export async function getBundledLanguageEntries(): Promise<BundledLanguageEntry[]> {
-	const shiki = normalizeShikiModule(await import('shiki'));
-	return shiki.bundledLanguagesInfo
-		.map((info) => ({
-			id: info.id,
-			name: info.name ?? info.id,
-			aliases: info.aliases ?? [],
-		}))
-		.sort((a, b) => a.name.localeCompare(b.name));
+	return CURATED_LANGUAGE_ENTRIES.map((entry) => ({
+		id: entry.id,
+		name: entry.name,
+		aliases: [...entry.aliases],
+	}));
 }
 
 /**
- * Return a map from any known alias to its canonical Shiki language id (e.g.
- * `'ts' -> 'typescript'`). Combines Shiki's own alias table with our local
- * overrides.
- */
-async function getAliasMap(): Promise<Map<string, string>> {
-	if (bundledAliasMapPromise) return bundledAliasMapPromise;
-	bundledAliasMapPromise = (async () => {
-		const shiki = normalizeShikiModule(await import('shiki'));
-		const map = new Map<string, string>();
-		// `bundledLanguagesInfo` carries each canonical id plus its aliases,
-		// which is everything we need. We deliberately ignore Shiki's
-		// `bundledLanguagesAlias` (it maps to language *registrations*, not
-		// canonical ids, so it would require value-equality comparisons to
-		// reverse-resolve).
-		for (const info of shiki.bundledLanguagesInfo) {
-			map.set(info.id.toLowerCase(), info.id);
-			for (const alias of info.aliases ?? []) {
-				map.set(alias.toLowerCase(), info.id);
-			}
-		}
-		for (const [alias, target] of Object.entries(LANGUAGE_ALIASES)) {
-			map.set(alias.toLowerCase(), target);
-		}
-		return map;
-	})();
-	return bundledAliasMapPromise;
-}
-
-/**
- * Synchronously resolve a fence tag against our local alias overrides only.
- * Use this for the fast-path before falling through to `resolveLanguageAsync`
- * (which can hit Shiki's bundle for full alias coverage).
+ * Synchronously resolve a fence tag against our local alias overrides and
+ * preloaded languages only. Use this for the fast-path before falling through
+ * to `resolveLanguage`.
  */
 export function resolveLanguageSync(input: string | null | undefined): string | null {
 	if (input == null) return null;
@@ -207,54 +210,86 @@ export function resolveLanguageSync(input: string | null | undefined): string | 
 	// Hit the alias table even for empty strings - `LANGUAGE_ALIASES['']` maps
 	// the no-fence-tag case to `'text'`.
 	if (lower in LANGUAGE_ALIASES) return LANGUAGE_ALIASES[lower];
+	if (lower in CUSTOM_LANGUAGES) return lower;
 	return null;
 }
 
 /**
- * Resolve any fence tag to a canonical bundled Shiki language id, or null if
- * Shiki doesn't ship a grammar for it. Asynchronous because it may need to
- * consult Shiki's full alias map.
+ * Synchronously resolve any fence tag or curated alias (e.g. `'c++'` -> `'cpp'`,
+ * `'env'` -> `'dotenv'`, `'ts'` -> `'typescript'`, `''` -> `'text'`) to its
+ * canonical curated or custom Shiki language id, or `null` if unsupported.
+ *
+ * Shared by both synchronous token-cache lookups and async highlighting so
+ * curated aliases never miss the cache.
  */
-export async function resolveLanguage(input: string | null | undefined): Promise<string | null> {
+export function resolveCanonicalLanguageId(input: string | null | undefined): string | null {
 	const sync = resolveLanguageSync(input);
 	if (sync) return sync;
 	if (!input) return null;
-	const aliasMap = await getAliasMap();
 	const lower = input.toLowerCase().trim();
-	const direct = aliasMap.get(lower);
-	if (direct) return direct;
-	// `input` may itself already be a canonical id we haven't preloaded.
-	const bundled = await getBundledLanguageIds();
-	if (bundled.has(lower)) return lower;
+	if (!lower) return 'text';
+	const aliasMatch = CURATED_ALIAS_MAP.get(lower);
+	if (aliasMatch) return aliasMatch;
+	if (CURATED_LANGUAGE_IDS.has(lower)) return lower;
 	return null;
+}
+
+/**
+ * Resolve any fence tag to a canonical curated Shiki language id, or null if
+ * the language is not in the curated or custom grammar sets.
+ */
+export async function resolveLanguage(input: string | null | undefined): Promise<string | null> {
+	return resolveCanonicalLanguageId(input);
 }
 
 /**
  * Ensure a language grammar is loaded on the highlighter. Returns the
- * canonical language id on success, or null when Shiki doesn't ship the
- * requested language (callers should fall back to plain rendering).
+ * canonical language id on success, `'text'` for plain text, or null when the
+ * requested language is unsupported (callers should fall back to plain
+ * rendering). Concurrent loads for the same language are deduplicated.
  */
 export async function ensureLanguage(
-	highlighter: Highlighter,
+	highlighter: HighlighterCore,
 	lang: string
 ): Promise<string | null> {
-	const resolved = await resolveLanguage(lang);
+	const resolved = resolveCanonicalLanguageId(lang);
 	if (!resolved) return null;
+	if (resolved === 'text') return 'text';
 	if (highlighter.getLoadedLanguages().includes(resolved)) {
 		return resolved;
 	}
-	try {
-		// Shiki's `loadLanguage` accepts a `BundledLangKeys` string union or a
-		// registration object. The runtime check above already proved `resolved`
-		// is a bundled id, but TS can't narrow string → union, so cast.
-		await highlighter.loadLanguage(resolved as Parameters<Highlighter['loadLanguage']>[0]);
-		return resolved;
-	} catch (err) {
-		captureException(err, {
-			extra: { component: 'shikiHighlighterManager', stage: 'loadLanguage', lang: resolved },
-		});
-		return null;
+
+	let pendingForHighlighter = inFlightLanguageLoads.get(highlighter);
+	if (!pendingForHighlighter) {
+		pendingForHighlighter = new Map();
+		inFlightLanguageLoads.set(highlighter, pendingForHighlighter);
 	}
+	const existing = pendingForHighlighter.get(resolved);
+	if (existing) return existing;
+
+	const loadPromise = (async (): Promise<string | null> => {
+		try {
+			const custom = CUSTOM_LANGUAGES[resolved];
+			if (custom) {
+				await highlighter.loadLanguage(custom);
+				return resolved;
+			}
+			const grammar = await loadCuratedLanguage(resolved);
+			if (!grammar) return null;
+			await highlighter.loadLanguage(grammar);
+			return resolved;
+		} catch (err) {
+			captureException(err, {
+				extra: { component: 'shikiHighlighterManager', stage: 'loadLanguage', lang: resolved },
+			});
+			return null;
+		} finally {
+			pendingForHighlighter.delete(resolved);
+		}
+	})();
+
+	pendingForHighlighter.set(resolved, loadPromise);
+	return loadPromise;
 }
 
 /**
@@ -262,6 +297,4 @@ export async function ensureLanguage(
  */
 export function __resetForTests(): void {
 	highlighterPromise = null;
-	bundledLanguagesPromise = null;
-	bundledAliasMapPromise = null;
 }

@@ -8,9 +8,8 @@
  * No shared state with other listeners.
  */
 
-import { useEffect } from 'react';
 import { REGEX_AI_TAB } from '../../../utils/sessionIdParser';
-import { useOwnedSideEffectGate } from './useOwnedSessionGate';
+import { useOwnedProcessEvent } from './useOwnedSessionGate';
 import type { BatchedUpdater } from './types';
 
 export interface UseAgentStderrListenerDeps {
@@ -18,37 +17,18 @@ export interface UseAgentStderrListenerDeps {
 }
 
 export function useAgentStderrListener(deps: UseAgentStderrListenerDeps): void {
-	const ownedGate = useOwnedSideEffectGate();
-	useEffect(() => {
-		const unsubscribe = window.maestro.process.onStderr((sessionId: string, data: string) => {
-			// Window scoping: ignore agents this window doesn't own (broadcast events).
-			if (!ownedGate.current?.(sessionId)) return;
+	useOwnedProcessEvent(
+		'onStderr',
+		(sessionId: string, data: string) => {
 			if (!data.trim()) return;
-
-			let actualSessionId: string;
-			let tabIdFromSession: string | undefined;
-			let isFromAi = false;
 
 			const aiTabMatch = sessionId.match(REGEX_AI_TAB);
 			if (aiTabMatch) {
-				actualSessionId = aiTabMatch[1];
-				tabIdFromSession = aiTabMatch[2];
-				isFromAi = true;
-			} else if (sessionId.includes('-batch-')) {
-				return;
-			} else {
-				actualSessionId = sessionId;
+				deps.batchedUpdater.appendLog(aiTabMatch[1], aiTabMatch[2], true, data, true);
+			} else if (!sessionId.includes('-batch-')) {
+				deps.batchedUpdater.appendLog(sessionId, null, false, data, true);
 			}
-
-			if (isFromAi && tabIdFromSession) {
-				deps.batchedUpdater.appendLog(actualSessionId, tabIdFromSession, true, data, true);
-			} else {
-				deps.batchedUpdater.appendLog(actualSessionId, null, false, data, true);
-			}
-		});
-
-		return () => {
-			unsubscribe();
-		};
-	}, [deps.batchedUpdater, ownedGate]);
+		},
+		{ sideEffectOnly: true }
+	);
 }

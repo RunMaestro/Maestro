@@ -9,7 +9,8 @@
  * the flag -> `clickAction` mapping that crosses the WebSocket bridge.
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 
 vi.mock('../../../cli/services/maestro-client', () => ({
 	withMaestroClient: vi.fn(),
@@ -32,17 +33,9 @@ interface CapturedToast {
 
 describe('notify-toast command click actions', () => {
 	let captured: CapturedToast;
-	let consoleErrorSpy: MockInstance;
-	let processExitSpy: MockInstance;
 
-	beforeEach(() => {
-		vi.clearAllMocks();
+	const spies = useCliProcessSpies({ exitBehavior: 'noop' }, () => {
 		captured = {};
-		vi.spyOn(console, 'log').mockImplementation(() => {});
-		consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		// Mocked so an error path keeps running and we can assert on BOTH the
-		// message and the non-zero exit, the way the other CLI tests do.
-		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
 		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
 			const mockClient = {
 				sendCommand: vi.fn().mockImplementation((msg) => {
@@ -54,20 +47,20 @@ describe('notify-toast command click actions', () => {
 		});
 	});
 
-	const errors = (): string => consoleErrorSpy.mock.calls.map((c) => String(c[0])).join('\n');
+	const errors = (): string => spies.consoleErrorSpy.mock.calls.map((c) => String(c[0])).join('\n');
 
 	it('sends no clickAction when no agent and no --open-* flag are given', async () => {
 		await notifyToast('Title', 'Message', {});
 
 		expect(captured.type).toBe('notify_toast');
 		expect(captured.clickAction).toBeUndefined();
-		expect(processExitSpy).not.toHaveBeenCalled();
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 	});
 
 	it('keeps --timeout in seconds on the existing WebSocket wire contract', async () => {
 		await notifyToast('Timeout', 'Message', { timeout: '5' });
 		expect(captured.duration).toBe(5);
-		expect(processExitSpy).not.toHaveBeenCalled();
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 	});
 
 	it('maps --open-file to an open-file action scoped to the agent', async () => {
@@ -132,7 +125,7 @@ describe('notify-toast command click actions', () => {
 		await notifyToast('Title', 'Message', { openUrl: 'https://example.com/docs' });
 
 		expect(captured.clickAction).toEqual({ kind: 'open-url', url: 'https://example.com/docs' });
-		expect(processExitSpy).not.toHaveBeenCalled();
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 	});
 
 	it('leaves the agent jump to the legacy fields when no --open-* flag is given', async () => {
@@ -154,7 +147,7 @@ describe('notify-toast command click actions', () => {
 		await notifyToast('Title', 'Message', options);
 
 		expect(errors()).toContain(`Error: ${flag} requires --agent`);
-		expect(processExitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 
 	it('rejects two --open-* flags as mutually exclusive', async () => {
@@ -165,7 +158,7 @@ describe('notify-toast command click actions', () => {
 		});
 
 		expect(errors()).toContain('--open-file, --open-url are mutually exclusive');
-		expect(processExitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 
 	it('names every offending flag when more than two collide', async () => {
@@ -180,7 +173,7 @@ describe('notify-toast command click actions', () => {
 		expect(message).toContain('--open-file');
 		expect(message).toContain('--open-terminal');
 		expect(message).toContain('--open-browser');
-		expect(processExitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 
 	it('treats empty --open-* values as absent rather than as a collision', async () => {
@@ -189,7 +182,7 @@ describe('notify-toast command click actions', () => {
 		// legitimate jump-session fallback.
 		await notifyToast('Title', 'Message', { agent: 'Test Agent', openFile: '', openUrl: '' });
 
-		expect(processExitSpy).not.toHaveBeenCalled();
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 		expect(captured.clickAction).toBeUndefined();
 		expect(captured.sessionId).toBe('session-123');
 	});

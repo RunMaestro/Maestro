@@ -16,6 +16,8 @@
  */
 
 import * as fs from 'fs/promises';
+import { mkdirSync, realpathSync, statSync } from 'fs';
+import * as os from 'os';
 
 import { createSleepTracker } from '../../sleepTracking';
 import { createAgentRepository } from '../agents/repository';
@@ -23,12 +25,15 @@ import type { RepositoryLoadFailure } from '../agents/repository';
 import type { RuleContext, TabDefaults } from '../agents/rules';
 import { createEventBus } from '../client/event-bus';
 import type { HostInfo, MaestroClient } from '../client/types';
-import { logger } from '../host';
+import { logger, setMaestroLibImageRefResolver } from '../host';
+import { grokInstallationId } from '../grok/host-seams';
 import { createGroupChatTurnMetrics } from '../groupchat/turn-metrics';
 import type { BinaryDetectionResult } from '../launch/path-prober';
 import { assertUserDataDirExists, type UserDataDirOptions } from '../paths/userDataDir';
 import { resolveMaestroPaths, type MaestroPaths } from '../paths/resolve';
 import { readAgentConfigsStore } from '../store/read-stores';
+import { errorText } from '../../serializeError';
+import { createSessionImageStore, type SessionImageStore } from '../store/session-images';
 import { createRuntimeClient, type RuntimePhase } from './client';
 import {
 	acquireDataDirLock,
@@ -40,9 +45,13 @@ import {
 import { createBackgroundTurns, type BackgroundTurnDeps } from './background-turns';
 import { createRuntimeConsults } from './consults';
 import { createRuntimeGroupChats } from './group-chats';
+import { createRuntimeHistory, type SharedHistoryIdentity } from './history';
 import { createProcessRegistry } from './processes';
 import { createRuntimeAutoRun, type RuntimeAutoRun } from './autorun';
 import { createProviderLister } from './providers';
+import { createRuntimeMessageDelete } from './message-delete';
+import { createRuntimePianola, type RuntimePianolaDeps } from './pianola';
+import { closeInterruptedShellCards, createRuntimeShellCommands } from './shell-commands';
 import { watchSettingsFile, type WatchDirectory } from './settings-watch';
 import { createRuntimeTurns, type RuntimeTurnDeps, type RuntimeTurnOptions } from './turns';
 
@@ -66,6 +75,8 @@ export type RuntimeDeps = DataDirLockDeps & {
 	background: Partial<BackgroundTurnDeps>;
 	/** The seams of the consult service: the shortest wait a caller may ask for. */
 	consults: { minTimeoutMs?: number };
+	/** The seams of headless host Pianola: optional test turn reader. */
+	pianola: RuntimePianolaDeps;
 };
 
 export interface MaestroRuntimeOptions {
@@ -83,6 +94,12 @@ export interface MaestroRuntimeOptions {
 	quarantineCorruptStores?: boolean;
 	/** What the runtime needs to run turns: the SQLite loader, the CLI script, the bundled prompts. */
 	turns?: RuntimeTurnOptions;
+	/**
+	 * Take part in the shared History of each agent's project (`.maestro/history/`) as this
+	 * identity: a host's own entries are copied there, and the other writers' are read back with
+	 * the agent's. Absent (the TUI): the agent's own History only.
+	 */
+	sharedHistory?: SharedHistoryIdentity;
 	deps?: Partial<RuntimeDeps>;
 }
 
@@ -107,10 +124,20 @@ export interface MaestroRuntime extends MaestroClient {
 	readonly runs: Pick<RuntimeAutoRun, 'activeRuns' | 'latestState'>;
 	/** Chat turns running now. With the rest, the work `host stop` refuses to cut off. */
 	turnsInFlight(): number;
+	/**
+	 * The agent's tabs with a process running now, and when each started (epoch ms). A host lays
+	 * this over every agent record it sends (`withLiveTabState`), because the stored tab state is
+	 * never busy: a client that attaches mid-turn still sees the tab working.
+	 */
+	liveTabs(agentId: string): ReadonlyMap<string, number>;
+	/** The agent's tabs whose failed turn this host retries itself, laid over its records the same way. */
+	retryingTabs(agentId: string): ReadonlySet<string>;
 	/** Group chats whose moderator or a participant is working (GD24). */
 	roundsInFlight(): number;
 	/** Consults waiting on another agent's answer (GD24). */
 	consultsInFlight(): number;
+	/** Whether this headless host drives finished Pianola turns for `agentId`. */
+	pianolaDrives(agentId: string): boolean;
 }
 
 /** What the status bar prints after `host: `. */
@@ -123,10 +150,6 @@ function hostLabel(mode: RuntimeLockMode, pid: number): string {
 		case 'desktop':
 			return `this desktop (pid ${pid})`;
 	}
-}
-
-function errorText(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
 }
 
 /** The refusal for a directory that is not there (or not a directory), with the message the CLI gives. */
@@ -155,6 +178,23 @@ async function isDirectory(dir: string): Promise<boolean> {
  * refuses and nothing is written before the lock is held (the start rule, section
  * 3 of the design).
  */
+/**
+ * The runtime's session image store over `paths.sessionImagesDir` (created on first use), registered
+ * as the library's image ref resolver so a spawn can read a stored image back.
+ */
+function createRuntimeImageStore(paths: MaestroPaths): SessionImageStore {
+	let ready = false;
+	const store = createSessionImageStore(() => {
+		if (!ready) {
+			mkdirSync(paths.sessionImagesDir, { recursive: true });
+			ready = true;
+		}
+		return paths.sessionImagesDir;
+	});
+	setMaestroLibImageRefResolver(store.resolveToBytesSync);
+	return store;
+}
+
 export async function createMaestroRuntime(options: MaestroRuntimeOptions): Promise<RuntimeStart> {
 	const deps = options.deps ?? {};
 	const env = { MAESTRO_USER_DATA: options.dataDir };
@@ -214,6 +254,7 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 		repository.fence(reason);
 		running.stopHeartbeat?.();
 		running.settingsWatcher?.close();
+		pianola.dispose();
 		consults.dispose();
 		groupChats.stopAll().catch((error) => {
 			logger.warn(
@@ -243,9 +284,15 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 		return verdict;
 	};
 
+	// The data directory's image store, the folder the desktop uses (`<syncDir>/session-images`). A
+	// pasted image is kept there and its ref on the transcript and the queue, as on the desktop, and a
+	// provider spawn reads a ref back through the resolver registered here (M10).
+	const images = createRuntimeImageStore(paths);
+
 	const repository = createAgentRepository({
 		paths,
 		bus,
+		images,
 		processes: registry,
 		fence,
 		quarantineCorruptStores: options.quarantineCorruptStores,
@@ -296,28 +343,79 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 		now: deps.now,
 	});
 
-	// The run releases what it held back (queued chat messages) when it ends, and the turn service
-	// asks whether a run holds an agent: each needs the other, so the run reaches `turns`, declared
-	// below, only when a run ends.
+	// The run has the chat queue looked at again when it starts holding the tree (a hand-over ends,
+	// U9) and releases what it held back when it ends, and the turn service asks whether a run holds
+	// an agent: each needs the other, so the run reaches `turns`, declared below, only when a run
+	// starts or ends.
+	// One History writer for every kind of turn, so each entry is copied to the project's shared
+	// History the same way, whether a chat turn, an Auto Run task, or a consult wrote it.
+	const history = createRuntimeHistory({
+		paths,
+		repository,
+		fence,
+		...(options.sharedHistory ? { shared: options.sharedHistory } : {}),
+		// A synopsis is written after its turn's end: a client that read the History then reads again.
+		onChanged: (agentId) => bus.emit({ type: 'history.changed', agentId }),
+	});
+	const historyWriter = history.writer;
+
 	const autoRun = createRuntimeAutoRun({
 		paths,
 		repository,
 		bus,
 		registry,
 		fence,
+		historyWriter,
 		options: options.turns,
 		deps: { probeBinary: deps.probeBinary, ...deps.turns },
 		onRunEnded: (agentId) => turns.drain(agentId),
+		onRunStarted: (agentId) => turns.drain(agentId),
+	});
+	// The host identity a Grok native session is bound to, computed as the desktop computes it.
+	const grokInstallation = grokInstallationId({
+		hostname: os.hostname(),
+		productionDataDir: paths.productionDataDir,
 	});
 	const turns = createRuntimeTurns({
 		paths,
 		repository,
+		images,
 		bus,
 		registry,
 		fence,
+		historyWriter,
 		rules: deps.rules,
 		autoRunHolds: (agentId) => autoRun.holds(agentId),
-		options: options.turns,
+		options: {
+			...options.turns,
+			grokLaunchScope: options.turns?.grokLaunchScope ?? {
+				local: {
+					homedir: () => os.homedir(),
+					realpath: (directory) => fs.realpath(directory),
+					stat: (directory) => fs.stat(directory),
+					realpathSync: (directory) => {
+						const resolved = realpathSync(directory);
+						return statSync(resolved).isDirectory() ? resolved : '';
+					},
+					isExpectedError: (error) =>
+						['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EBUSY', 'EISDIR'].includes(
+							(error as NodeJS.ErrnoException | null)?.code ?? ''
+						),
+					installationId: () => grokInstallation,
+				},
+				// The headless host has no qualified SSH directory observer. Unknown
+				// scope must refuse resume; an SSH config alias is not a host identity.
+				remote: {
+					observe: async () => ({
+						success: false,
+						errorCode: 'unavailable',
+						error: 'This host cannot observe Grok SSH launch ownership.',
+					}),
+					qualify: async () => undefined,
+					isExpectedError: () => false,
+				},
+			},
+		},
 		deps: { probeBinary: deps.probeBinary, ...deps.turns },
 	});
 
@@ -331,7 +429,7 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 		paths,
 		registry,
 		host: options.turns ?? {},
-		beginTurn: (processId) => groupChatMetrics.begin(processId),
+		beginTurn: groupChatMetrics.begin,
 		deps: { probeBinary: deps.probeBinary, ...deps.background },
 	});
 	const groupChats = createRuntimeGroupChats({
@@ -349,13 +447,28 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 		paths,
 		repository,
 		fence,
+		historyWriter,
 		background,
 		rules: deps.rules,
 		// Where the prompts and the CLI script are, as the chat turns are told.
 		...(options.turns ? { options: options.turns } : {}),
+		// `/btw` forks one of this host's tabs, which is the chat turns' work.
+		sideQuestions: turns.sideQuestions,
+		agentRuns: turns.agentRuns,
 		...(deps.consults?.minTimeoutMs !== undefined
 			? { minTimeoutMs: deps.consults.minTimeoutMs }
 			: {}),
+	});
+	const pianola = createRuntimePianola({
+		paths,
+		repository,
+		bus,
+		turns: turns.api,
+		background,
+		promptOptions: options.turns,
+		isTabBusy: (agentId, tabId) =>
+			registry.runningTabs(agentId).has(tabId) || turns.retryingTabs(agentId).has(tabId),
+		deps: deps.pianola,
 	});
 
 	// NF-7: a crash or a plain exit must not leave a held lock or an orphan it could have stopped.
@@ -374,6 +487,7 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 			try {
 				// Nothing new starts; the turns that run are stopped and finish recording themselves
 				// (their records are repository commands), and only then is the write queue drained.
+				pianola.dispose();
 				turns.dispose();
 				// Rounds first: stopping one records how it ended in the chat's log while the lock is
 				// still held. Then the runs (History, stats), then every process that is left, a
@@ -386,6 +500,10 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 				await consults.settled();
 				await groupChats.drain();
 				await repository.drain();
+				await turns.saved();
+				// A History edit still in flight renames its rewrite into place; it must land while
+				// the lock is held, or it could replace entries the next owner appended.
+				await historyWriter.drain();
 			} finally {
 				process.off('exit', onExit);
 				lock.release();
@@ -400,6 +518,24 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 		label: hostLabel(options.mode, lock.info.pid),
 	};
 
+	// A message's Delete (`delete_message`): clients read the tab again once it left.
+	const transcriptChanged = (agentId: string, tabId: string): void =>
+		bus.emit({
+			type: 'turn',
+			agentId,
+			tabId,
+			event: { kind: 'gap', at: Date.now(), transcriptChanged: true },
+		});
+	const deleteMessage = createRuntimeMessageDelete({ paths, repository, transcriptChanged });
+	const shellCommand = createRuntimeShellCommands({
+		paths,
+		repository,
+		registry,
+		bus,
+		transcriptChanged,
+	});
+	await closeInterruptedShellCards({ repository, transcriptChanged });
+
 	const client = createRuntimeClient({
 		paths,
 		repository,
@@ -412,8 +548,24 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 		turns: turns.api,
 		autoRun: autoRun.api,
 		groupChats: groupChats.api,
-		consults: { api: consults.api, cancelForSource: consults.cancelForSource },
+		consults: {
+			api: consults.api,
+			cancelForSource: consults.cancelForSource,
+			cancelForRemoteAsker: consults.cancelForRemoteAsker,
+			cancelAgentRun: consults.cancelAgentRun,
+		},
+		history: history.api,
+		deleteMessage,
+		shellCommand,
 	});
+
+	// Last: a restored message may start at once, and needs everything above.
+	try {
+		await turns.restore();
+	} catch (error) {
+		// Unreadable is not lost: the file stays, and the host serves without what waited in it.
+		logger.error(`The waiting messages were not restored: ${errorText(error)}`, LOG_CONTEXT);
+	}
 
 	return {
 		ok: true,
@@ -424,8 +576,11 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 			runs: { activeRuns: autoRun.activeRuns, latestState: autoRun.latestState },
 			// The registry holds every process the runtime owns; the background ones are counted apart.
 			turnsInFlight: () => registry.size() - background.registeredCount(),
+			liveTabs: (agentId) => registry.runningTabs(agentId),
+			retryingTabs: turns.retryingTabs,
 			roundsInFlight: groupChats.roundsInFlight,
 			consultsInFlight: consults.inFlight,
+			pianolaDrives: pianola.drivesAgent,
 		},
 	};
 }

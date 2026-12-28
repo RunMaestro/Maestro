@@ -1,8 +1,9 @@
 /**
  * Tests for useResizablePanel - shared drag-to-resize logic. Exercises the
  * Pointer Events path (converted from mouse events) including delta direction
- * per side, min/max clamping, width persistence on pointer up, and listener
- * teardown.
+ * per side, min/max clamping, the commit on pointer up (the caller's setWidth
+ * owns persistence; the hook never writes a setting), the rendered-width
+ * commit, the live custom property, and listener teardown.
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -39,7 +40,7 @@ describe('useResizablePanel', () => {
 		width?: number;
 		minWidth?: number;
 		maxWidth?: number;
-		settingsKey?: string;
+		widthCssVar?: string;
 		setWidth: (w: number) => void;
 	}) {
 		const externalRef = { current: panel } as React.RefObject<HTMLDivElement>;
@@ -48,10 +49,10 @@ describe('useResizablePanel', () => {
 				width: opts.width ?? 200,
 				minWidth: opts.minWidth ?? 100,
 				maxWidth: opts.maxWidth ?? 300,
-				settingsKey: opts.settingsKey ?? 'panelWidth',
 				setWidth: opts.setWidth,
 				side: opts.side,
 				externalRef,
+				widthCssVar: opts.widthCssVar,
 			})
 		);
 	}
@@ -89,12 +90,14 @@ describe('useResizablePanel', () => {
 		});
 		expect(panel.style.width).toBe('300px');
 
-		// Release: commit React state + persist the clamped width.
+		// Release: commit the clamped width through the caller's setter, which
+		// owns persistence. The hook itself writes no setting.
 		act(() => {
 			handle.dispatchEvent(pointer('pointerup', 500));
 		});
+		expect(setWidth).toHaveBeenCalledTimes(1);
 		expect(setWidth).toHaveBeenCalledWith(300);
-		expect(window.maestro.settings.set).toHaveBeenCalledWith('panelWidth', 300);
+		expect(window.maestro.settings.set).not.toHaveBeenCalled();
 		expect(result.current.isResizing).toBe(false);
 	});
 
@@ -120,7 +123,162 @@ describe('useResizablePanel', () => {
 			handle.dispatchEvent(pointer('pointerup', 400));
 		});
 		expect(setWidth).toHaveBeenCalledWith(150);
-		expect(window.maestro.settings.set).toHaveBeenCalledWith('panelWidth', 150);
+		expect(window.maestro.settings.set).not.toHaveBeenCalled();
+	});
+
+	describe('committing the rendered width', () => {
+		// The layout can refuse part of a drag: the main panel's floor squeezes a
+		// column, and a drawer stops at its viewport cap. jsdom lays nothing out,
+		// so the rendered width is stubbed.
+		function renderedAs(width: number) {
+			vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue({ width } as DOMRect);
+		}
+
+		it('commits what the layout gave the panel when that is less than the drag asked for', () => {
+			const setWidth = vi.fn();
+			const { result } = render({
+				side: 'right',
+				width: 384,
+				minWidth: 360,
+				maxWidth: 800,
+				setWidth,
+			});
+			renderedAs(477.4);
+
+			startDrag(result, 700);
+			act(() => {
+				handle.dispatchEvent(pointer('pointermove', 400)); // asks for 684
+			});
+			expect(panel.style.width).toBe('684px');
+			act(() => {
+				handle.dispatchEvent(pointer('pointerup', 400));
+			});
+
+			// 684 would leave the next drag starting 207px away from the panel.
+			expect(setWidth).toHaveBeenCalledWith(477);
+		});
+
+		it('never commits below minWidth, however small the panel rendered', () => {
+			const setWidth = vi.fn();
+			const { result } = render({
+				side: 'right',
+				width: 384,
+				minWidth: 360,
+				maxWidth: 800,
+				setWidth,
+			});
+			renderedAs(200);
+
+			startDrag(result, 700);
+			act(() => {
+				handle.dispatchEvent(pointer('pointermove', 600));
+			});
+			act(() => {
+				handle.dispatchEvent(pointer('pointerup', 600));
+			});
+			expect(setWidth).toHaveBeenCalledWith(360);
+		});
+
+		it('keeps the requested width when the panel rendered at least that wide', () => {
+			const setWidth = vi.fn();
+			const { result } = render({ side: 'left', setWidth });
+			renderedAs(250);
+
+			startDrag(result, 100);
+			act(() => {
+				handle.dispatchEvent(pointer('pointermove', 150));
+			});
+			act(() => {
+				handle.dispatchEvent(pointer('pointerup', 150));
+			});
+			expect(setWidth).toHaveBeenCalledWith(250);
+		});
+
+		it('keeps the requested width when the panel is not laid out (measures 0)', () => {
+			const setWidth = vi.fn();
+			const { result } = render({ side: 'left', setWidth });
+			renderedAs(0);
+
+			startDrag(result, 100);
+			act(() => {
+				handle.dispatchEvent(pointer('pointermove', 150));
+			});
+			act(() => {
+				handle.dispatchEvent(pointer('pointerup', 150));
+			});
+			expect(setWidth).toHaveBeenCalledWith(250);
+		});
+	});
+
+	describe('starting from the rendered width', () => {
+		// Stored 558, laid out at 345: the main panel's floor is squeezing a
+		// Right Bar whose width was picked on a bigger screen.
+		function renderedAs(width: number) {
+			vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue({ width } as DOMRect);
+		}
+
+		it('moves with the finger from the first pixel when the panel is squeezed', () => {
+			const setWidth = vi.fn();
+			const { result } = render({
+				side: 'right',
+				width: 558,
+				minWidth: 300,
+				maxWidth: 800,
+				setWidth,
+			});
+			renderedAs(345);
+
+			startDrag(result, 700);
+			// 20px toward the panel's own edge shrinks it by 20 from what is on
+			// screen (345), not from the stored 558.
+			act(() => {
+				handle.dispatchEvent(pointer('pointermove', 720));
+			});
+			expect(panel.style.width).toBe('325px');
+		});
+
+		it('starts from the stored width when the panel is laid out at it', () => {
+			const { result } = render({ side: 'left', width: 200, setWidth: vi.fn() });
+			renderedAs(200);
+
+			startDrag(result, 100);
+			act(() => {
+				handle.dispatchEvent(pointer('pointermove', 130));
+			});
+			expect(panel.style.width).toBe('230px');
+		});
+	});
+
+	describe('widthCssVar', () => {
+		it('keeps the custom property in step with the width during the drag', () => {
+			const { result } = render({
+				side: 'left',
+				widthCssVar: '--panel-width',
+				setWidth: vi.fn(),
+			});
+
+			startDrag(result, 100);
+			act(() => {
+				handle.dispatchEvent(pointer('pointermove', 150));
+			});
+			expect(panel.style.getPropertyValue('--panel-width')).toBe('250px');
+
+			act(() => {
+				handle.dispatchEvent(pointer('pointermove', 900));
+			});
+			expect(panel.style.getPropertyValue('--panel-width')).toBe('300px');
+		});
+
+		it('writes no custom property when none is named', () => {
+			const { result } = render({ side: 'left', setWidth: vi.fn() });
+			const setProperty = vi.spyOn(panel.style, 'setProperty');
+
+			startDrag(result, 100);
+			act(() => {
+				handle.dispatchEvent(pointer('pointermove', 150));
+			});
+			expect(setProperty).not.toHaveBeenCalled();
+		});
 	});
 
 	it('stops tracking after pointer up (later moves have no effect)', () => {

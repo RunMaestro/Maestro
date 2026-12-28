@@ -7,6 +7,7 @@ import { getSshRemoteById } from '../../../stores';
 import { withIpcErrorLogging } from '../../../utils/ipcHandler';
 import { getShellPath } from '../../../runtime/getShellPath';
 import { captureMessage } from '../../../utils/sentry';
+import { sendToInvoker, type InvokerEvent } from '../../../utils/safe-send';
 import { processCarriageReturns, stripAnsiCodes } from '../../../../shared/stringUtils';
 import type { GitRunCommandResult, GitStreamingOperation } from '../../../../shared/gitUtils';
 import type { SshRemoteConfig } from '../../../../shared/types';
@@ -15,6 +16,11 @@ import { LOG_CONTEXT, handlerOpts } from './shared';
 
 // Cancel callbacks for in-flight streaming git commands, keyed by runId.
 const streamingGitRuns = new Map<string, () => void>();
+
+/** Coalesce git:commandOutput chunks per (runId, stream) for one frame before IPC. */
+const GIT_OUTPUT_FLUSH_INTERVAL_MS = 16;
+/** Hard cap on buffered git:commandOutput chunk size - flush early if exceeded. */
+const GIT_OUTPUT_FLUSH_SIZE = 32 * 1024;
 
 /**
  * runIds cancelled before their process existed.
@@ -78,7 +84,7 @@ function plainGitErrorText(stderr: string): string {
  * arrives and resolving once the process exits.
  */
 async function runStreamingGitCommand(
-	event: Electron.IpcMainInvokeEvent,
+	event: InvokerEvent,
 	options: {
 		runId: string;
 		operation: GitStreamingOperation;
@@ -146,7 +152,7 @@ async function runStreamingGitCommand(
 }
 
 async function spawnStreamingGitCommand(
-	event: Electron.IpcMainInvokeEvent,
+	event: InvokerEvent,
 	options: {
 		runId: string;
 		operation: GitStreamingOperation;
@@ -199,9 +205,41 @@ async function spawnStreamingGitCommand(
 		spawnCwd = undefined;
 	}
 
+	let bufferedStream: 'stdout' | 'stderr' | null = null;
+	let bufferedChunk = '';
+	let flushTimer: ReturnType<typeof setTimeout> | null = null;
+
+	const flushOutput = () => {
+		if (flushTimer) {
+			clearTimeout(flushTimer);
+			flushTimer = null;
+		}
+		if (!bufferedStream || !bufferedChunk) {
+			bufferedStream = null;
+			bufferedChunk = '';
+			return;
+		}
+		const stream = bufferedStream;
+		const chunk = bufferedChunk;
+		bufferedStream = null;
+		bufferedChunk = '';
+		sendToInvoker(event, 'git:commandOutput', { runId, stream, chunk });
+	};
+
 	const send = (chunk: string, stream: 'stdout' | 'stderr') => {
-		if (event.sender.isDestroyed()) return;
-		event.sender.send('git:commandOutput', { runId, stream, chunk });
+		if (!chunk) return;
+		if (bufferedStream && bufferedStream !== stream) {
+			flushOutput();
+		}
+		bufferedStream = stream;
+		bufferedChunk += chunk;
+		if (bufferedChunk.length >= GIT_OUTPUT_FLUSH_SIZE) {
+			flushOutput();
+			return;
+		}
+		if (!flushTimer) {
+			flushTimer = setTimeout(flushOutput, GIT_OUTPUT_FLUSH_INTERVAL_MS);
+		}
 	};
 
 	const handle = execFileStreaming(command, args, {
@@ -215,6 +253,7 @@ async function spawnStreamingGitCommand(
 
 	try {
 		const result = await handle.result;
+		flushOutput();
 		const cancelled = result.exitCode === 'SIGTERM';
 		return {
 			success: result.exitCode === 0,
@@ -226,6 +265,7 @@ async function spawnStreamingGitCommand(
 					: plainGitErrorText(result.stderr) || `git ${operation} exited with ${result.exitCode}`,
 		};
 	} finally {
+		flushOutput();
 		streamingGitRuns.delete(runId);
 		pendingGitCancels.delete(runId);
 	}

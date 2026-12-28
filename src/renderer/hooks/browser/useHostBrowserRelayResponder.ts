@@ -9,6 +9,11 @@ import { DEFAULT_BROWSER_TAB_URL } from '../../utils/browserTabPersistence';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { ensureInUnifiedTabOrder } from '../../utils/tabHelpers';
 import { prepareSessionForPersistence } from '../utils/useDebouncedPersistence';
+import {
+	findNativeBrowserGuest,
+	isBrowserTabHandingBack,
+	waitForNativeBrowserGuest,
+} from '../../services/browserTabHandBack';
 
 /** The trusted owning renderer authorizes tabs and resolves their live native guest, if mounted. */
 export function useHostBrowserRelayResponder(): void {
@@ -18,6 +23,13 @@ export function useHostBrowserRelayResponder(): void {
 	useEffect(() => {
 		if (isWebDesktop()) return;
 		const api = window.maestro.browserSession;
+		// Readiness belongs to the primary window: main's `browser:relayReady`
+		// refuses every other sender. A secondary window still answers relay
+		// requests for the agents it owns (below), but registering readiness from
+		// it threw "Only the owning host renderer can register browser readiness"
+		// as an unhandled rejection every time one opened (MAESTRO-16N).
+		// `isMainWindow` is fixed for the window's lifetime (read from its URL).
+		const registersReadiness = contextRef.current?.isMainWindow ?? true;
 		const known = new Map<string, BrowserRelayTarget>();
 		const unsubscribe = api.onRelayRequest((request) => {
 			void (async () => {
@@ -30,11 +42,11 @@ export function useHostBrowserRelayResponder(): void {
 				if (!tab?.partition)
 					throw new Error('Browser tab does not exist in the requested host session');
 				// Resolve the actual DOM guest instead of a persisted/stale webContents id.
-				const native = Array.from(
-					document.querySelectorAll('webview[data-maestro-browser-tab]')
-				).find((element) => element.getAttribute('data-maestro-browser-tab') === tab.id) as
-					| (HTMLElement & { getWebContentsId(): number })
-					| undefined;
+				// A tab going back to a native webview is about to have one: wait for it
+				// rather than open a second, offscreen copy of the page.
+				const native =
+					findNativeBrowserGuest(tab.id) ??
+					(isBrowserTabHandingBack(tab.id) ? await waitForNativeBrowserGuest(tab.id) : undefined);
 				let webContentsId: number | undefined;
 				if (native) {
 					const deadline = Date.now() + 8000;
@@ -139,6 +151,9 @@ export function useHostBrowserRelayResponder(): void {
 				return;
 			}
 			const state = event.state;
+			// The offscreen page of a tab going back to native is closing; its last
+			// events must not mark the tab streamed again.
+			if (state.offscreen && isBrowserTabHandingBack(tab.id)) return;
 			const title = getBrowserTabTitle(state.url, state.title || tab.title);
 			if (
 				tab.url === state.url &&
@@ -183,13 +198,13 @@ export function useHostBrowserRelayResponder(): void {
 				void api.pageClose(target);
 			}
 		});
-		void api.relayReady(true);
+		if (registersReadiness) void api.relayReady(true);
 		return () => {
 			unsubscribe();
 			creations();
 			events();
 			sessions();
-			void api.relayReady(false);
+			if (registersReadiness) void api.relayReady(false);
 		};
 	}, []);
 }

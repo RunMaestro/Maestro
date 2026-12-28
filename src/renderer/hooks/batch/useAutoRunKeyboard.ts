@@ -1,5 +1,6 @@
 import type { RefObject, MutableRefObject } from 'react';
 import type { MarkdownEditorHandle } from '../../components/FilePreview/markdownEditor';
+import { isImeComposing } from '../../utils/ime';
 
 export interface UseAutoRunKeyboardParams {
 	localContent: string;
@@ -9,7 +10,7 @@ export interface UseAutoRunKeyboardParams {
 	handleUndo: () => void;
 	handleRedo: () => void;
 	isDirty: boolean;
-	handleSave: () => Promise<void>;
+	handleSave: () => Promise<boolean>;
 	isLocked: boolean;
 	toggleMode: () => void;
 	openSearch: () => void;
@@ -96,9 +97,7 @@ export function useAutoRunKeyboard(params: UseAutoRunKeyboardParams) {
 			e.preventDefault();
 			e.stopPropagation();
 			if (isDirty) {
-				handleSave().catch(() => {
-					// Save errors are logged by handleSave; nothing to do here
-				});
+				void handleSave();
 			}
 			return true;
 		}
@@ -145,7 +144,7 @@ export function useAutoRunKeyboard(params: UseAutoRunKeyboardParams) {
 			return true;
 		}
 
-		if (key === 'Enter' && !e.shiftKey) {
+		if (key === 'Enter' && !e.shiftKey && !isImeComposing(e)) {
 			const cursorPos = editorRef.current?.getCaret() ?? 0;
 			const textBeforeCursor = localContent.substring(0, cursorPos);
 			const textAfterCursor = localContent.substring(cursorPos);

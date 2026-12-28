@@ -36,6 +36,12 @@ export interface CueHeartbeat {
  * taking a direct dependency on the metrics collector.
  */
 export interface CueHeartbeatHooks {
+	/**
+	 * Optional pre-tick gate. When it returns `false`, the tick is aborted
+	 * before writing `cue_heartbeat.last_seen` or running `onTick` (used by
+	 * CueEngine to verify lease ownership before writing).
+	 */
+	onBeforeTick?: () => boolean;
 	onTick?: () => void;
 	onFailure?: (payload: CueLogPayload & { type: 'heartbeatFailure' }) => void;
 	/**
@@ -148,6 +154,7 @@ export function createCueHeartbeat(hooksOrOnTick?: CueHeartbeatHooks | (() => vo
 				// Restarted (or stopped) by the hook: that start already wrote.
 				if (heartbeatInterval !== interval) return;
 			}
+			if (hooks.onBeforeTick && !hooks.onBeforeTick()) return;
 			attempt();
 			hooks.onTick?.();
 		}, HEARTBEAT_INTERVAL_MS);

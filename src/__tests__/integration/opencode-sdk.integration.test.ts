@@ -21,7 +21,7 @@
 import { describe, it, expect } from 'vitest';
 import { createOpencodeServer, createOpencodeClient, type Event } from '@opencode-ai/sdk';
 import { OpencodeEventTranslator } from '../../main/opencode-server/event-translator';
-import { OpenCodeOutputParser } from '../../main/parsers/opencode-output-parser';
+import { OpenCodeOutputParser } from '../../shared/maestro-lib/parsers/opencode-output-parser';
 import type { ParsedEvent } from '../../main/parsers';
 
 const LIVE = process.env.OPENCODE_LIVE === '1';

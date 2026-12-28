@@ -13,10 +13,14 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mockCleanup = vi.fn();
 const mockCreateCueFileWatcher = vi.fn(() => mockCleanup);
-vi.mock('../../../../main/cue/cue-file-watcher', () => ({
-	createCueFileWatcher: (...args: unknown[]) =>
-		mockCreateCueFileWatcher(...(args as Parameters<typeof mockCreateCueFileWatcher>)),
-}));
+vi.mock('../../../../main/cue/cue-file-watcher', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('../../../../main/cue/cue-file-watcher')>();
+	return {
+		...actual,
+		createCueFileWatcher: (...args: unknown[]) =>
+			mockCreateCueFileWatcher(...(args as Parameters<typeof mockCreateCueFileWatcher>)),
+	};
+});
 
 import { createCueFileWatcherTriggerSource } from '../../../../main/cue/triggers/cue-file-watcher-trigger-source';
 import { createCueSessionRegistry } from '../../../../main/cue/cue-session-registry';

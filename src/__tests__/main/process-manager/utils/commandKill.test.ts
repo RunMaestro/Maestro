@@ -29,10 +29,6 @@ vi.mock('../../../../shared/platformDetection', () => ({
 	isWindows: mockIsWindows,
 }));
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { warn: vi.fn(), debug: vi.fn(), info: vi.fn(), error: vi.fn() },
-}));
-
 import {
 	killProcessTreeNow,
 	sweepStragglers,

@@ -3,6 +3,7 @@ import type { Session } from '../../types';
 import type { FileNode } from '../../types/fileTree';
 import { useSessionStore, selectActiveSession } from '../../stores/sessionStore';
 import { SHELL_COMMAND_PREFIX } from '../../utils/shellCommandInput';
+import { workingDirectoryFileTree } from '../../utils/fileTreeRoot';
 
 export interface TabCompletionSuggestion {
 	value: string;
@@ -59,7 +60,7 @@ function pickTabCompletionFields(session: Session): TabCompletionSessionFields {
 	return {
 		cwd: session.cwd,
 		shellCwd: session.shellCwd,
-		fileTree: session.fileTree,
+		fileTree: workingDirectoryFileTree(session) ?? [],
 		shellCommandHistory: session.shellCommandHistory,
 		aiCommandHistory: session.aiCommandHistory,
 		isGitRepo: session.isGitRepo,
@@ -137,9 +138,13 @@ export function useTabCompletion(session?: Session | null): UseTabCompletionRetu
 	const storeShellCwd = useSessionStore((s) =>
 		injected ? undefined : selectActiveSession(s)?.shellCwd
 	);
-	const storeFileTree = useSessionStore((s) =>
-		injected ? undefined : selectActiveSession(s)?.fileTree
-	);
+	// Completion is relative to the working directory: while the Files panel
+	// browses an additional directory, its tree does not describe the cwd.
+	const storeFileTree = useSessionStore((s) => {
+		if (injected) return undefined;
+		const active = selectActiveSession(s);
+		return active ? workingDirectoryFileTree(active) : undefined;
+	});
 	const storeShellHistory = useSessionStore((s) =>
 		injected ? undefined : selectActiveSession(s)?.shellCommandHistory
 	);

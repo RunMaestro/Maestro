@@ -22,7 +22,9 @@
  *   silently become an allow-all.
  */
 
+import { parsePluginEndpointScopes } from './primitives';
 import { isValidServiceCallTarget } from './services';
+import { isRecord as isPlainObject } from '../typeGuards';
 
 /**
  * The fixed vocabulary of things a sandboxed plugin can ask to do. Adding a
@@ -30,6 +32,12 @@ import { isValidServiceCallTarget } from './services';
  * brokered host call; there is no generic "eval"/"exec arbitrary" capability.
  */
 export type PluginCapability =
+	| 'invocations:inspect'
+	| 'net:tls'
+	| 'secrets:use'
+	| 'records:read'
+	| 'records:confirm'
+	| 'events:publish'
 	| 'fs:read' // read files under a path scope
 	| 'fs:write' // write files under a path scope
 	| 'services:call'
@@ -68,6 +76,13 @@ export type PluginCapability =
 	| 'ui:render-unsafe'; // high-trust custom UI in host-approved, non-protected regions
 
 export const PLUGIN_CAPABILITIES: readonly PluginCapability[] = [
+	'invocations:inspect',
+	'net:tls',
+	'secrets:use',
+	'records:read',
+	'records:confirm',
+	'events:publish',
+
 	'fs:read',
 	'fs:write',
 	'services:call',
@@ -110,6 +125,13 @@ export const PLUGIN_CAPABILITIES: readonly PluginCapability[] = [
 export type CapabilityRisk = 'low' | 'medium' | 'high';
 
 const CAPABILITY_RISK: Record<PluginCapability, CapabilityRisk> = {
+	'invocations:inspect': 'low',
+	'net:tls': 'high',
+	'secrets:use': 'high',
+	'records:read': 'medium',
+	'records:confirm': 'high',
+	'events:publish': 'high',
+
 	'notifications:toast': 'low',
 	'settings:read': 'low',
 	'agents:read': 'low',
@@ -159,9 +181,16 @@ const CAPABILITY_RISK: Record<PluginCapability, CapabilityRisk> = {
  * substring or wildcard), and an unscoped grant is a wildcard and therefore
  * DENIED - the opposite of path/host, where unscoped means broadest.
  */
-type ScopeKind = 'path' | 'host' | 'allowlist' | 'none';
+type ScopeKind = 'path' | 'host' | 'endpoint' | 'allowlist' | 'none';
 
 const CAPABILITY_SCOPE_KIND: Record<PluginCapability, ScopeKind> = {
+	'invocations:inspect': 'none',
+	'net:tls': 'endpoint',
+	'secrets:use': 'endpoint',
+	'records:read': 'allowlist',
+	'records:confirm': 'allowlist',
+	'events:publish': 'allowlist',
+
 	'fs:read': 'path',
 	'fs:write': 'path',
 	'fs:watch': 'path',
@@ -251,11 +280,14 @@ export interface PermissionRequest {
 	capability: PluginCapability;
 	/**
 	 * Optional narrowing scope. For path capabilities this is a directory the
-	 * plugin may touch; for net it is a host (or host suffix). Absent means the
-	 * plugin asks for the unscoped (broadest) form, which the consent UI must
-	 * present as such. For allowlist capabilities the scope is a comma-separated
-	 * list of EXACT names (agent ids / host-blessed binary names) and is
-	 * REQUIRED - an unscoped act-verb request is a wildcard and is rejected.
+	 * plugin may touch; for net it is a host (or host suffix). For
+	 * `shell:openExternal` it is a host, or a `file:` URL (`file:///abs/dir`,
+	 * `file:` for every local file), the only scope that lets it open a local
+	 * file. Absent means the plugin asks for the unscoped (broadest) form, which
+	 * the consent UI must present as such. For allowlist capabilities the scope
+	 * is a comma-separated list of EXACT names (agent ids / host-blessed binary
+	 * names) and is REQUIRED - an unscoped act-verb request is a wildcard and is
+	 * rejected.
 	 */
 	scope?: string;
 	/** Optional human-readable justification shown at the consent prompt. */
@@ -275,15 +307,13 @@ export interface PermissionGrant {
 	 * user clicks must not thereby dispatch on a timer. Revocable like any grant.
 	 */
 	unattended?: boolean;
+	/** Host-stamped separate original-audio export consent; never inferred from a legacy scope. */
+	originalAudioExport?: boolean;
 }
 
 export interface PermissionParseResult {
 	requests: PermissionRequest[];
 	errors: string[];
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /**
@@ -315,6 +345,10 @@ export function parsePermissions(input: unknown): PermissionParseResult {
 		}
 		if (scopeKind === 'none' && typeof scope === 'string' && scope.trim() !== '') {
 			out.errors.push(`capability "${capability}" does not take a scope`);
+			continue;
+		}
+		if (scopeKind === 'endpoint' && parsePluginEndpointScopes(scope) === null) {
+			out.errors.push(`capability ${capability} requires an exact DNS-name:port scope`);
 			continue;
 		}
 		if (scopeKind === 'allowlist') {
@@ -359,9 +393,12 @@ export function grantsFromRequests(
  */
 function normalizePath(p: string): string {
 	const unified = p.replace(/\\/g, '/');
-	const isAbsolute = unified.startsWith('/');
+	const driveMatch = unified.match(/^([A-Za-z]:)(\/|$)/);
+	const rootPrefix = driveMatch ? `${driveMatch[1]}/` : unified.startsWith('/') ? '/' : '';
+	const isAbsolute = rootPrefix.length > 0;
+	const remainder = driveMatch ? unified.slice(driveMatch[1].length) : unified;
 	const segments: string[] = [];
-	for (const seg of unified.split('/')) {
+	for (const seg of remainder.split('/')) {
 		if (seg === '' || seg === '.') continue;
 		if (seg === '..') {
 			if (segments.length > 0 && segments[segments.length - 1] !== '..') {
@@ -374,8 +411,8 @@ function normalizePath(p: string): string {
 		}
 		segments.push(seg);
 	}
-	const joined = (isAbsolute ? '/' : '') + segments.join('/');
-	if (joined === '') return isAbsolute ? '/' : '.';
+	const joined = rootPrefix + segments.join('/');
+	if (joined === '') return isAbsolute ? rootPrefix : '.';
 	return joined;
 }
 
@@ -385,7 +422,8 @@ function pathScopeCovers(scope: string, target: string): boolean {
 	const s = normalizePath(scope);
 	const t = normalizePath(target);
 	if (s === '/') return true;
-	return t === s || t.startsWith(`${s}/`);
+	const prefix = s.endsWith('/') ? s : `${s}/`;
+	return t === s || t.startsWith(prefix);
 }
 
 /** Does host `scope` cover `target`? Exact host, or `target` is a subdomain of
@@ -394,6 +432,46 @@ function hostScopeCovers(scope: string, target: string): boolean {
 	const s = scope.toLowerCase().replace(/^\.+/, '');
 	const t = target.toLowerCase();
 	return t === s || t.endsWith(`.${s}`);
+}
+
+/** Is a host-kind target a `file:` URL (`shell.openExternal` on a local file)?
+ * A hostname never starts with `file:`, so the two cannot be confused. */
+function isFileUrlTarget(target: string): boolean {
+	return /^file:/i.test(target);
+}
+
+/** The decoded path of a local `file:` URL (no host), or null for anything
+ * else: another scheme, a host, an encoded separator (`%2F`, `%5C`), a
+ * malformed escape, or not a URL at all. */
+function localFileUrlPath(value: string): string | null {
+	let parsed: URL;
+	try {
+		parsed = new URL(value);
+	} catch {
+		return null;
+	}
+	if (parsed.protocol !== 'file:' || parsed.hostname !== '') return null;
+	// Encoded separators never belong in a local file URL: `%2F` is refused by
+	// `fileURLToPath`, and `%5C` stays a literal backslash on POSIX while
+	// `normalizePath` would otherwise fold it to `/`, confusing a sibling file
+	// `allowed\secret.pdf` with a child `allowed/secret.pdf`.
+	if (/%2f|%5c/i.test(parsed.pathname)) return null;
+	try {
+		return decodeURIComponent(parsed.pathname);
+	} catch {
+		return null;
+	}
+}
+
+/** Does a `file:` scope cover a `file:` target? Both must be local `file:`
+ * URLs; the target's path must be inside the scope's, on a separator boundary.
+ * `file:` alone (`file:///`) covers every local file. A host scope is not a
+ * `file:` URL, so it covers no file. */
+function fileScopeCovers(scope: string, target: string): boolean {
+	const scopePath = localFileUrlPath(scope);
+	const targetPath = localFileUrlPath(target);
+	if (scopePath === null || targetPath === null) return false;
+	return pathScopeCovers(scopePath, targetPath);
 }
 
 /**
@@ -479,6 +557,9 @@ function allowlistScopeCovers(scope: string | undefined, target: string): boolea
  * - For path/host capabilities, an unscoped grant permits anything; a scoped
  *   grant permits only matching targets. A request WITHOUT a target against a
  *   scoped grant is denied (the broker must always pass the concrete target).
+ *   One exception: a host capability's `file:` target (`shell.openExternal`
+ *   on a local file) is permitted only by a grant whose scope is a `file:` URL
+ *   that contains it, never by the unscoped form or a host scope.
  * - For allowlist capabilities (the Phase-4 act verbs) an unscoped grant is
  *   DENIED (never wildcard), a request without a concrete target is DENIED,
  *   and a scoped grant permits only exact set-membership matches.
@@ -491,7 +572,18 @@ export function isPermitted(
 	const scopeKind = CAPABILITY_SCOPE_KIND[capability];
 	for (const grant of grants) {
 		if (grant.capability !== capability) continue;
+		if (
+			capability === 'media:tools' &&
+			target === 'discord-original-audio' &&
+			grant.originalAudioExport !== true
+		)
+			continue;
 		if (scopeKind === 'none') return true;
+		if (scopeKind === 'endpoint') {
+			if (typeof target === 'string' && parsePluginEndpointScopes(grant.scope)?.includes(target))
+				return true;
+			continue;
+		}
 		if (scopeKind === 'allowlist') {
 			// Service pairs must also be valid when read from persisted grants;
 			// malformed/wildcard members never authorize even an exact target.
@@ -500,6 +592,12 @@ export function isPermitted(
 			// Never wildcard: an unscoped act-verb grant and a target-less call
 			// are both denied; only an exact named member matches.
 			if (target !== undefined && allowlistScopeCovers(grant.scope, target)) return true;
+			continue;
+		}
+		if (scopeKind === 'host' && target !== undefined && isFileUrlTarget(target)) {
+			// A local file is not a host. Neither the broad (unscoped) form nor a
+			// host scope covers one: only a grant that names a `file:` scope does.
+			if (grant.scope && fileScopeCovers(grant.scope, target)) return true;
 			continue;
 		}
 		if (!grant.scope) return true; // unscoped grant = broadest
@@ -532,6 +630,19 @@ export function isPermittedUnattended(
 /** Human-readable, stable description of a capability for the consent UI. */
 export function describeCapability(capability: PluginCapability): string {
 	switch (capability) {
+		case 'invocations:inspect':
+			return 'Inspect its own active host-verified invocation';
+		case 'net:tls':
+			return 'Exchange arbitrary bounded TLS bytes with this exact endpoint; protocol and read-only policy are enforced by the trusted plugin';
+		case 'secrets:use':
+			return 'Store a secret in the native keyring and consume it as encoded bytes on this exact endpoint; no secret export';
+		case 'records:read':
+			return 'Read its own integrity-protected records';
+		case 'records:confirm':
+			return 'Request trusted user confirmation to change its own sealed records';
+		case 'events:publish':
+			return 'Publish durable events to explicitly enabled Cue consumers owned by the user';
+
 		case 'fs:read':
 			return 'Read files';
 		case 'fs:write':

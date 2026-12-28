@@ -15,7 +15,7 @@ import {
 } from '../../shared/claudeAccountIdentity';
 
 describe('parseClaudeAccountIdentity', () => {
-	it('extracts email, uuid, and org name from a real-shaped oauthAccount', () => {
+	it('extracts email, uuid, org name, and org id from a real-shaped oauthAccount', () => {
 		const identity = parseClaudeAccountIdentity({
 			userID: 'abc123',
 			oauthAccount: {
@@ -30,6 +30,7 @@ describe('parseClaudeAccountIdentity', () => {
 			email: 'pedram@smashlabs.com',
 			accountUuid: '2acf84ae-d765-4a12-ae90-296b9f903018',
 			organizationName: "pedram@smashlabs.com's Organization",
+			organizationUuid: '69e417ec-08ca-417c-a435-0ae061aee8b3',
 		});
 	});
 

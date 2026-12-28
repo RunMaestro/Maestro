@@ -1,3 +1,4 @@
+import { isExpectedBridgeError } from '../../shared/bridgeError';
 import { logger } from '../utils/logger';
 /**
  * IPC Wrapper Utility
@@ -97,7 +98,8 @@ export async function createIpcMethod<T>(options: IpcMethodOptions<T>): Promise<
 	try {
 		result = await options.call();
 	} catch (error) {
-		logger.error(`${options.errorContext} error:`, undefined, error);
+		const expected = isExpectedBridgeError(error);
+		if (!expected) logger.error(`${options.errorContext} error:`, undefined, error);
 		if (options.rethrow) {
 			// Caller is responsible for handling/reporting.
 			throw error;
@@ -105,7 +107,7 @@ export async function createIpcMethod<T>(options: IpcMethodOptions<T>): Promise<
 		// Swallow path: the caller never sees this error, so report it to
 		// Sentry here - otherwise IPC failures behind read methods (return
 		// default on error) would be invisible in production.
-		void captureException(error, { extra: { context: options.errorContext } });
+		if (!expected) captureException(error, { extra: { context: options.errorContext } });
 		return options.defaultValue as T;
 	}
 	return options.transform ? options.transform(result) : result;
@@ -126,22 +128,13 @@ interface CacheEntry<T> {
  */
 class IpcCache {
 	private cache = new Map<string, CacheEntry<unknown>>();
+	private inFlight = new Map<string, Promise<unknown>>();
 	private defaultTTL = 30000; // 30 seconds
 
 	/**
 	 * Get cached data or fetch fresh data if cache is stale/missing.
-	 *
-	 * @param key - Unique cache key
-	 * @param fetcher - Function to fetch fresh data
-	 * @param ttl - Time-to-live in milliseconds (default: 30s)
-	 * @returns Cached or fresh data
-	 *
-	 * @example
-	 * const configs = await ipcCache.getOrFetch(
-	 *   'ssh-configs',
-	 *   () => window.maestro.sshRemote.getConfigs(),
-	 *   30000
-	 * );
+	 * Deduplicates concurrent in-flight fetches for the same key so N mounted
+	 * rows (e.g. sidebar items querying `ssh-remote:getConfigs`) share one RPC.
 	 */
 	async getOrFetch<T>(key: string, fetcher: () => Promise<T>, ttl?: number): Promise<T> {
 		const entry = this.cache.get(key) as CacheEntry<T> | undefined;
@@ -152,9 +145,26 @@ class IpcCache {
 			return entry.data;
 		}
 
-		const data = await fetcher();
-		this.cache.set(key, { data, timestamp: now });
-		return data;
+		const pending = this.inFlight.get(key) as Promise<T> | undefined;
+		if (pending) {
+			return pending;
+		}
+
+		const work = fetcher()
+			.then((data) => {
+				// Only populate cache if this request was not invalidated while in flight.
+				if (this.inFlight.get(key) === work) {
+					this.cache.set(key, { data, timestamp: Date.now() });
+				}
+				return data;
+			})
+			.finally(() => {
+				if (this.inFlight.get(key) === work) {
+					this.inFlight.delete(key);
+				}
+			});
+		this.inFlight.set(key, work);
+		return work;
 	}
 
 	/**
@@ -163,6 +173,7 @@ class IpcCache {
 	 */
 	invalidate(key: string): void {
 		this.cache.delete(key);
+		this.inFlight.delete(key);
 	}
 
 	/**
@@ -175,6 +186,11 @@ class IpcCache {
 				this.cache.delete(key);
 			}
 		}
+		for (const key of this.inFlight.keys()) {
+			if (key.startsWith(prefix)) {
+				this.inFlight.delete(key);
+			}
+		}
 	}
 
 	/**
@@ -182,6 +198,7 @@ class IpcCache {
 	 */
 	clear(): void {
 		this.cache.clear();
+		this.inFlight.clear();
 	}
 }
 

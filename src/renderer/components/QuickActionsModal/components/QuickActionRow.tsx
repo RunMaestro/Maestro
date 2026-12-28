@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { Bot } from 'lucide-react';
 import type { Theme } from '../../../types';
 import { ShortcutKeys } from '../../ui/ShortcutHint';
@@ -18,7 +18,7 @@ interface QuickActionRowProps {
 	onClick: (action: QuickAction) => void;
 }
 
-export function QuickActionRow({
+export const QuickActionRow = memo(function QuickActionRow({
 	action,
 	isSelected,
 	showNumber,
@@ -33,9 +33,10 @@ export function QuickActionRow({
 		<button
 			ref={isSelected ? selectedItemRef : null}
 			onClick={() => onClick(action)}
+			data-menu-selected={isSelected || undefined}
 			onMouseEnter={() => setIsHovered(true)}
 			onMouseLeave={() => setIsHovered(false)}
-			className="w-full text-left px-4 py-3 flex items-center gap-3"
+			className="card-button w-full text-left px-4 py-3 flex items-center gap-3"
 			style={{
 				backgroundColor: isSelected
 					? theme.colors.accent
@@ -74,19 +75,7 @@ export function QuickActionRow({
 					<span className="font-medium truncate" data-action-label={action.label}>
 						{action.label}
 					</span>
-					{action.isInBatch && (
-						<div
-							className="flex-shrink-0 flex items-center gap-1 px-1.5 py-0.5 rounded text-3xs font-bold uppercase"
-							style={{
-								backgroundColor: theme.colors.warning + '30',
-								color: theme.colors.warning,
-							}}
-							title="Auto Run active"
-						>
-							<Bot className="w-2.5 h-2.5" />
-							AUTO
-						</div>
-					)}
+					{action.isInBatch && <AutoRunPill progress={action.autoRunProgress} theme={theme} />}
 				</div>
 				{action.runningInfo ? (
 					<RunningAgentSubtext
@@ -96,7 +85,11 @@ export function QuickActionRow({
 						isSelected={isSelected}
 					/>
 				) : (
-					action.subtext && <span className="text-2xs opacity-50">{action.subtext}</span>
+					action.subtext && (
+						<span className={`text-2xs ${isSelected ? 'opacity-85' : 'opacity-60'}`}>
+							{action.subtext}
+						</span>
+					)
 				)}
 			</div>
 			{/* Length check, not just presence: an action can ship UNBOUND and still
@@ -106,5 +99,41 @@ export function QuickActionRow({
 				<ShortcutKeys theme={theme} keys={action.shortcut.keys} onAccent={isSelected} />
 			) : null}
 		</button>
+	);
+});
+
+/**
+ * The AUTO pill, filled left to right by how far the run is. A goal-mode run
+ * reports the agent's own estimate, so its percent carries a `~`.
+ */
+function AutoRunPill({
+	progress,
+	theme,
+}: {
+	progress: QuickAction['autoRunProgress'];
+	theme: Theme;
+}) {
+	const percentLabel = progress ? `${progress.goalMode ? '~' : ''}${progress.percent}%` : null;
+	return (
+		<div
+			className="relative flex-shrink-0 flex items-center gap-1 px-1.5 py-0.5 rounded overflow-hidden text-3xs font-bold uppercase"
+			style={{
+				backgroundColor: theme.colors.warning + '30',
+				color: theme.colors.warning,
+			}}
+			title={percentLabel ? `Auto Run active: ${percentLabel} complete` : 'Auto Run active'}
+		>
+			{progress && (
+				<span
+					className="absolute inset-y-0 left-0 transition-[width] duration-500"
+					style={{ width: `${progress.percent}%`, backgroundColor: theme.colors.warning + '40' }}
+					data-testid="auto-run-pill-fill"
+					aria-hidden="true"
+				/>
+			)}
+			<Bot className="relative w-2.5 h-2.5" />
+			<span className="relative">AUTO</span>
+			{percentLabel && <span className="relative tabular-nums">{percentLabel}</span>}
+		</div>
 	);
 }

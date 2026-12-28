@@ -34,14 +34,14 @@ interface AutoRunnerHelpModalProps {
 	theme: Theme;
 	onClose: () => void;
 	/**
-	 * Visual stacking z-index. Defaults to 50 for the standalone Auto Run panel.
-	 * When opened on top of another modal (e.g. the Maestro Auto Run config
-	 * modal at z-9999), pass a higher value so the guide renders above it.
+	 * Visual stacking z-index. Defaults to 9999 so the portaled guide renders
+	 * above drawers and panels. When opened on top of another modal (e.g. the
+	 * Maestro Auto Run config modal at z-9999), pass a higher value.
 	 */
 	zIndex?: number;
 }
 
-export function AutoRunnerHelpModal({ theme, onClose, zIndex = 50 }: AutoRunnerHelpModalProps) {
+export function AutoRunnerHelpModal({ theme, onClose, zIndex = 9999 }: AutoRunnerHelpModalProps) {
 	return (
 		<Modal
 			theme={theme}
@@ -52,6 +52,7 @@ export function AutoRunnerHelpModal({ theme, onClose, zIndex = 50 }: AutoRunnerH
 			defaultSize={{ width: 880, height: 760 }}
 			minSize={{ width: 520, height: 400 }}
 			closeOnBackdropClick
+			portal
 			zIndex={zIndex}
 			footer={
 				<button
@@ -59,7 +60,7 @@ export function AutoRunnerHelpModal({ theme, onClose, zIndex = 50 }: AutoRunnerH
 					className="px-4 py-2 rounded text-sm font-medium transition-colors hover:opacity-90"
 					style={{
 						backgroundColor: theme.colors.accent,
-						color: 'white',
+						color: theme.colors.accentForeground,
 					}}
 				>
 					Got it
@@ -309,8 +310,8 @@ export function AutoRunnerHelpModal({ theme, onClose, zIndex = 50 }: AutoRunnerH
 					</div>
 					<div className="text-sm space-y-2 pl-7" style={{ color: theme.colors.textDim }}>
 						<p>
-							Paste images directly into your documents or click the camera button to attach files.
-							Images are saved to an <code>images/</code> subfolder and linked with relative paths.
+							Paste images directly into your documents. Images are saved to an <code>images/</code>{' '}
+							subfolder and linked with relative paths.
 						</p>
 						<p>
 							Use images to provide visual context - screenshots of bugs, UI mockups, diagrams, or
@@ -451,6 +452,13 @@ export function AutoRunnerHelpModal({ theme, onClose, zIndex = 50 }: AutoRunnerH
 								<strong style={{ color: theme.colors.textMain }}>Infinite</strong> to run until the
 								goal is reached or a deadlock is detected.
 							</li>
+							<li>
+								<strong style={{ color: theme.colors.textMain }}>Persistence</strong> - keep the run
+								going for 6, 12 or 18 hours, or 1 to 7 days, whatever the agent reports. Inside the
+								window, a completion, a deadlock or a stall does not stop it: the next iteration
+								hardens the work or tries a different approach. A persisting run has no iteration
+								limit. Press Stop to end it early.
+							</li>
 						</ul>
 						<p>
 							<strong style={{ color: theme.colors.textMain }}>Progress marker.</strong> At the end
@@ -473,7 +481,7 @@ export function AutoRunnerHelpModal({ theme, onClose, zIndex = 50 }: AutoRunnerH
 						</p>
 						<p>
 							<strong style={{ color: theme.colors.textMain }}>
-								A goal run stops on any of four conditions:
+								A goal run stops on any of these conditions:
 							</strong>
 						</p>
 						<ul className="list-disc ml-4 space-y-1">
@@ -510,6 +518,11 @@ export function AutoRunnerHelpModal({ theme, onClose, zIndex = 50 }: AutoRunnerH
 							<li>
 								<strong style={{ color: theme.colors.textMain }}>Stalled</strong> - progress doesn't
 								move upward for three iterations in a row, so the run stops instead of spinning.
+							</li>
+							<li>
+								<strong style={{ color: theme.colors.textMain }}>Persisted</strong> - a run with
+								Persistence on reached the end of its window. Until then it ignores the conditions
+								above. If the last iteration reports the goal complete, the run ends as Completed.
 							</li>
 						</ul>
 						<p>
@@ -783,8 +796,10 @@ export function AutoRunnerHelpModal({ theme, onClose, zIndex = 50 }: AutoRunnerH
 							the panel.
 						</p>
 						<p>
-							When the run genuinely must wait on a person, use a HITL (human-in-the-loop) gate
-							marker on its own line, above the tasks that depend on the human:
+							Auto Runs are meant to run unattended, so human steps belong in the Manual Follow-Up
+							section below by default. Only when the run must stop and wait on a person at a
+							specific point, use a HITL (human-in-the-loop) gate marker on its own line, above the
+							tasks that depend on the human:
 						</p>
 						<div
 							className="font-mono text-xs p-2 rounded border"

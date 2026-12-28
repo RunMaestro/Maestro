@@ -13,6 +13,7 @@ import { renderHook, act, waitFor } from '@testing-library/react';
 import { useTranscriptBackfill } from '../../../../renderer/hooks/agent/useTranscriptBackfill';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { createMockSession } from '../../../helpers/mockSession';
+import { createMockAITab } from '../../../helpers/mockTab';
 import type { AITab, Session } from '../../../../renderer/types';
 
 const read = vi.fn();
@@ -37,20 +38,12 @@ function page(total: number, count: number) {
 	};
 }
 
-function makeTab(overrides: Partial<AITab> = {}): AITab {
-	return {
-		id: 'tab-1',
+const makeTab = (overrides: Partial<AITab> = {}): AITab =>
+	createMockAITab({
 		agentSessionId: 'agent-session-1',
-		name: null,
-		starred: false,
-		logs: [],
-		inputValue: '',
-		stagedImages: [],
 		createdAt: 0,
-		state: 'idle',
 		...overrides,
-	} as AITab;
-}
+	});
 
 function seedStore(tab: AITab): Session {
 	const session = createMockSession({
@@ -169,8 +162,8 @@ describe('useTranscriptBackfill', () => {
 		// The first window is seeded from TRANSCRIPT_RESUME_READ_LIMIT (500), not
 		// from the tab's entry count, so it clears the depth the resume path
 		// already put on screen. Each further page adds one TRANSCRIPT_BACKFILL_PAGE.
-		expect(read.mock.calls[0][3]).toEqual({ offset: 0, limit: 750 });
-		expect(read.mock.calls[1][3]).toEqual({ offset: 0, limit: 1000 });
+		expect(read.mock.calls[0][3]).toEqual({ offset: 0, limit: 750, omitToolUse: true });
+		expect(read.mock.calls[1][3]).toEqual({ offset: 0, limit: 1000, omitToolUse: true });
 	});
 
 	it('stops once the window covers the whole transcript', async () => {

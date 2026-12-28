@@ -1,19 +1,46 @@
-import type { CueSubscription } from './cue-types';
+import type { AgentCompletionData, CueRunStatus, CueSubscription } from './cue-types';
 
 export const SOURCE_OUTPUT_MAX_CHARS = 5000;
+export const MAX_CONFIGURABLE_SOURCE_OUTPUT_CHARS = 100_000;
 
-export interface FanInSourceCompletion {
+/**
+ * Resolve the effective upstream source output character cap for a
+ * subscription, honoring `max_output_chars` / `source_output_max_chars` up to
+ * 100,000 chars and falling back to {@link SOURCE_OUTPUT_MAX_CHARS} (5,000).
+ */
+export function resolveSourceOutputMaxChars(
+	sub?: Pick<CueSubscription, 'max_output_chars' | 'source_output_max_chars'>
+): number {
+	const raw = sub?.max_output_chars ?? sub?.source_output_max_chars;
+	if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 1) {
+		return Math.min(MAX_CONFIGURABLE_SOURCE_OUTPUT_CHARS, Math.floor(raw));
+	}
+	return SOURCE_OUTPUT_MAX_CHARS;
+}
+
+export interface FanInSourceCompletion extends Pick<
+	AgentCompletionData,
+	'sourceProcessId' | 'sourceTabId'
+> {
 	sessionId: string;
 	sessionName: string;
 	output: string;
 	truncated: boolean;
 	chainDepth: number;
+	status?: CueRunStatus;
+	chainRootId?: string;
+	parentEventId?: string;
 }
 
 export interface FilteredOutputs {
 	outputCompletions: FanInSourceCompletion[];
 	perSourceOutputs: Record<string, string>;
 	forwardedOutputs: Record<string, string>;
+	/** Known desktop identities, keyed by the base agent used for fan-in counting. */
+	perSourceCompletions: Record<
+		string,
+		Pick<AgentCompletionData, 'sourceProcessId' | 'sourceTabId'>
+	>;
 }
 
 /**
@@ -58,7 +85,18 @@ export function buildFilteredOutputs(
 		}
 	}
 
-	return { outputCompletions, perSourceOutputs, forwardedOutputs };
+	// Output inclusion controls stdout, not which worker satisfied a source.
+	const perSourceCompletions: FilteredOutputs['perSourceCompletions'] = {};
+	for (const c of completions) {
+		if (c.sourceProcessId || c.sourceTabId) {
+			perSourceCompletions[c.sessionId] = {
+				...(c.sourceProcessId ? { sourceProcessId: c.sourceProcessId } : {}),
+				...(c.sourceTabId ? { sourceTabId: c.sourceTabId } : {}),
+			};
+		}
+	}
+
+	return { outputCompletions, perSourceOutputs, forwardedOutputs, perSourceCompletions };
 }
 
 /**

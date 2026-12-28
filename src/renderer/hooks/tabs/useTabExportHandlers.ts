@@ -17,7 +17,9 @@ import { notifyToast } from '../../stores/notificationStore';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { logger } from '../../utils/logger';
-import { getModalActions } from '../../stores/modalStore';
+import { useModalStore } from '../../stores/modalStore';
+import { isTranscriptParked } from '../../../shared/parkedTranscript';
+import { TRANSCRIPT_NOT_LOADED } from '../../services/parkedTranscripts';
 
 // ============================================================================
 // Dependencies interface
@@ -95,6 +97,11 @@ export function useTabExportHandlers(deps: UseTabExportHandlersDeps): UseTabExpo
 		const currentSession = sessionsRef.current?.find((s) => s.id === activeSessionIdRef.current);
 		if (!currentSession) return null;
 		const tab = currentSession.aiTabs.find((t) => t.id === tabId);
+		if (tab && isTranscriptParked(tab)) {
+			// An export of the rows in memory would pass for the whole conversation.
+			notifyToast({ type: 'error', title: 'Not Exported', message: TRANSCRIPT_NOT_LOADED });
+			return null;
+		}
 		if (!tab || !tab.logs || tab.logs.length === 0) return null;
 		return { session: currentSession, tab };
 	};
@@ -249,7 +256,7 @@ export function useTabExportHandlers(deps: UseTabExportHandlersDeps): UseTabExpo
 			return;
 		}
 		useTabStore.getState().setPendingTerminalBufferSend({ content: text, sourceName });
-		getModalActions().setSendToAgentModalOpen(true);
+		useModalStore.getState().openModal('sendToAgent');
 	}, []);
 
 	return {

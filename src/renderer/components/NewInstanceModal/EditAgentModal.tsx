@@ -1,14 +1,18 @@
 import { requestProviderTranslation } from '../../services/providerTranslation';
 import type { TranslationPlan } from '../../../shared/maestro-lib/translation/types';
 import { getDeclaredTranslationDirection } from '../../../shared/maestro-lib/translation/support';
+import { providerOverridesFor } from '../../../shared/maestro-lib/agents/providerSwap';
+import { canonicalJson } from '../../../shared/canonicalJson';
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { Info, Copy, Check, X, Folder } from 'lucide-react';
 import { GhostIconButton } from '../ui/GhostIconButton';
 import { Spinner } from '../ui/Spinner';
+import { MiniBadge } from '../ui/MiniBadge';
+import { ThemedSelect } from '../shared/ThemedSelect';
 import { AgentResilienceSection } from './AgentResilienceSection';
 import { AgentCotExportSection } from './AgentCotExportSection';
 import { resilienceEnabled } from '../../../shared/agentConstants';
-import { getClaudeTokenMode } from '../../../shared/claudeTokenMode';
+import { claudeTurnMayUseTui } from '../../../shared/claudeTokenMode';
 import { normalizeAdditionalDirectories } from '../../../shared/additionalDirectories';
 import { formatTokensCompact } from '../../../shared/formatters';
 import { getActiveTab } from '../../utils/tabHelpers';
@@ -18,28 +22,64 @@ import {
 	isStoredContextWindowOverridden,
 } from '../../utils/contextWindowPrecedence';
 import type { AdditionalDirectory, AgentConfig, ToolType } from '../../types';
-import type { SshRemoteConfig, AgentSshRemoteConfig } from '../../../shared/types';
+import type {
+	SshRemoteConfig,
+	AgentSshRemoteConfig,
+	AgentDiscoveryRequest,
+} from '../../../shared/types';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
+import { useEventListener } from '../../hooks/utils/useEventListener';
+import { pickDirectory, usePathPickerStore } from '../../services/pathPicker';
 import { validateEditSession } from '../../utils/sessionValidation';
+import { sharesHistoryInProject } from '../../../shared/historySharing';
 import { FormInput } from '../ui/FormInput';
 import { Modal, ModalFooter } from '../ui/Modal';
 import { AdditionalDirectoriesSection } from '../shared/AdditionalDirectoriesSection';
 import { AgentConfigPanel } from '../shared/AgentConfigPanel';
 import { useHomeDir } from '../../hooks/utils/useHomeDir';
+import { useAgentModelEffortOptions } from '../../hooks/agent/useAgentModelEffortOptions';
+import { useAgentPianola } from '../../hooks/agent/useAgentPianola';
 import { SshRemoteSelector } from '../shared/SshRemoteSelector';
+import { HostedAgentSection } from './HostedAgentSection';
 import { getEffortConfigKey } from '../../utils/agentEffort';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import { useRemotePathValidation } from '../../hooks/agent/useRemotePathValidation';
 import { NudgeMessageField } from './NudgeMessageField';
+import { PianolaField } from './PianolaField';
 import { RemotePathStatus } from './RemotePathStatus';
 import type { EditAgentModalProps } from './types';
 import { SUPPORTED_AGENTS, NEW_SESSION_MESSAGE_MAX_LENGTH } from './types';
 import { logger } from '../../utils/logger';
 import { isAbsolutePath } from '../../../shared/formatters';
-import { isSameDirectory, workingDirectoryChangeBlocker } from '../../utils/agentWorkingDirectory';
-import { withBlankEnvVarRow } from '../../../shared/envVarCatalog';
-import type { CodexTransport } from '../../../shared/codexTransport';
+import { hostedPointer, isStationPointer } from '../../../shared/maestro-lib/agents/lift-pointer';
+import { useSettingsStore } from '../../stores/settingsStore';
+import { sessionNoun } from '../../utils/sessionNoun';
+import { workingDirectoryChangeBlocker } from '../../utils/agentWorkingDirectory';
+import { isSameDirectory } from '../../../shared/sameDirectory';
+import { BLANK_ENV_VAR_KEY, withBlankEnvVarRow } from '../../../shared/envVarCatalog';
+import {
+	agentEnvVarDraft,
+	diffAgentEnvVarDraft,
+	refreshOwnEnvVars,
+	withoutHeldEnvValues,
+	type AgentEnvVarEntry,
+} from '../../../shared/agentEnvVarEdit';
+import { ipcErrorMessage } from '../../../shared/serializeError';
+import { isWebDesktop } from '../../utils/runtimeContext';
+import { isImeComposing } from '../../utils/ime';
+import {
+	isCodexTransport,
+	resolveCodexTransport,
+	type CodexTransport,
+} from '../../../shared/codexTransport';
+import type { HarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
+import {
+	extractCodexCyberAccessFromArgs,
+	type CodexCyberAccessProgram,
+} from '../../../shared/codexCyberAccess';
+import { useCodexModelAccess } from '../../hooks/agent/useCodexModelAccess';
+import { Checkbox } from '../ui/Checkbox';
 
 /**
  * EditAgentModal - Modal for editing an existing agent's settings
@@ -52,17 +92,38 @@ export function EditAgentModal({
 	onClose,
 	onSave,
 	theme,
-	session,
+	session: openedSession,
 	existingSessions,
 }: EditAgentModalProps) {
+	// The opener's copy of the agent can be stale. The Left Bar subscribes with
+	// `sidebarSessionEquality`, which ignores fields it does not draw, so after a
+	// save its copy still holds the old Additional Directories, nudge and New
+	// Session Message. Seeding the form from that copy shows the old values, and
+	// saving writes them back over the new ones (#2068). Read the store's copy
+	// once per open instead; the modal unmounts on close, so this never moves
+	// the fields under someone mid-edit.
+	const session = useMemo(
+		() =>
+			openedSession
+				? (selectSessionById(openedSession.id)(useSessionStore.getState()) ?? openedSession)
+				: null,
+		[openedSession]
+	);
 	const [instanceName, setInstanceName] = useState('');
 	const [workingDir, setWorkingDir] = useState('');
 	const [nudgeMessage, setNudgeMessage] = useState('');
 	const [newSessionMessage, setNewSessionMessage] = useState('');
+	const pianola = useAgentPianola(session, isOpen);
+	const savePianola = pianola.save;
 	const [additionalDirectories, setAdditionalDirectories] = useState<AdditionalDirectory[]>([]);
 	const homeDir = useHomeDir();
 	const [agent, setAgent] = useState<AgentConfig | null>(null);
 	const [agentConfig, setAgentConfig] = useState<Record<string, any>>({});
+	const [loadedConfigFor, setLoadedConfigFor] = useState<{
+		session: typeof session;
+		toolType: ToolType;
+	}>();
+	const [grokRefreshVersion, setGrokRefreshVersion] = useState(0);
 	/**
 	 * The context window the config panel was SEEDED with, so save can tell a
 	 * deliberate edit from an untouched round-trip (finding AD1). A ref, not
@@ -77,6 +138,16 @@ export function EditAgentModal({
 	const [customEnvVars, setCustomEnvVars] = useState<Record<string, string>>({});
 	// Vars the user switched off: listed and editable, never passed to the agent.
 	const [customEnvVarsDisabled, setCustomEnvVarsDisabled] = useState<Record<string, string>>({});
+	/**
+	 * A browser never holds an agent's env vars, so there the host lists them by
+	 * name and Save sends the changes back to it (#2432). This is the list the
+	 * draft was seeded from.
+	 */
+	const hostManagesEnv = isWebDesktop();
+	/** The host's list the edit is compared with. Null until it loads, which an empty list is not. */
+	const [hostEnvVars, setHostEnvVars] = useState<AgentEnvVarEntry[] | null>(null);
+	const [hostEnvError, setHostEnvError] = useState('');
+	const [hostEnvAttempt, setHostEnvAttempt] = useState(0);
 	// Tri-state, NOT coerced to a boolean: undefined = never configured (so the
 	// SSH default - TUI - applies), false = explicit API, true = explicit
 	// maestro-p. Coercing undefined->false here (or false->undefined on save)
@@ -95,7 +166,10 @@ export function EditAgentModal({
 	// rule: reset credits are finite and irreversible.
 	const [codexAutoReset, setCodexAutoReset] = useState(false);
 	// Codex transport. `exec` is the default; app-server is an experimental opt-in.
-	const [codexTransport, setCodexTransport] = useState<CodexTransport>('exec');
+	const [codexTransport, setCodexTransport] = useState<CodexTransport | undefined>(undefined);
+	const [harnessControlMode, setHarnessControlMode] = useState<HarnessControlMode>('current');
+	// Codex Daybreak program. '' is Off.
+	const [cyberAccessProgram, setCyberAccessProgram] = useState<CodexCyberAccessProgram | ''>('');
 	const [editDynamicOptions, setEditDynamicOptions] = useState<Record<string, string[]>>({});
 	const [editLoadingDynamicOptions, setEditLoadingDynamicOptions] = useState(false);
 	const [refreshingAgent, setRefreshingAgent] = useState(false);
@@ -104,6 +178,8 @@ export function EditAgentModal({
 	const [selectedToolType, setSelectedToolType] = useState<ToolType>(
 		session?.toolType ?? 'claude-code'
 	);
+	const selectedToolTypeRef = useRef<ToolType | undefined>(selectedToolType);
+	selectedToolTypeRef.current = isOpen ? selectedToolType : undefined;
 	// SSH Remote configuration
 	const [sshRemotes, setSshRemotes] = useState<SshRemoteConfig[]>([]);
 	const [sshRemoteConfig, setSshRemoteConfig] = useState<AgentSshRemoteConfig | undefined>(
@@ -146,34 +222,66 @@ export function EditAgentModal({
 	const [migrationError, setMigrationError] = useState('');
 	const [migrationLoading, setMigrationLoading] = useState(false);
 	const [migrationSaving, setMigrationSaving] = useState(false);
-	const [acceptTranslationLimitations, setAcceptTranslationLimitations] = useState(false);
 	const [selectedUserResources, setSelectedUserResources] = useState<string[]>(['']);
 	const [selectionRevision, setSelectionRevision] = useState(0);
-	const carryDestinations = SUPPORTED_AGENTS.filter((provider) =>
-		getDeclaredTranslationDirection(session?.toolType ?? selectedToolType, provider)
+	// Converting memory and session history is opt-in. Off, a provider change is
+	// a plain switch: tabs and transcripts stay, and each tab starts a fresh
+	// conversation on the new provider.
+	const [convertProviderHistory, setConvertProviderHistory] = useState(false);
+	const canConvertProvider =
+		providerChanged && !!getDeclaredTranslationDirection(session?.toolType ?? '', selectedToolType);
+	const convertingProvider = canConvertProvider && convertProviderHistory;
+	/** What the incoming provider parked when the agent last left it; the form is seeded from it. */
+	const parkedOverrides = useMemo(
+		() => (session && providerChanged ? providerOverridesFor(session, selectedToolType) : {}),
+		[session, providerChanged, selectedToolType]
+	);
+	const carryOverBadge = useMemo(
+		() => (
+			<MiniBadge
+				label="Carry Over"
+				theme={theme}
+				className="inline-flex align-middle whitespace-nowrap"
+				style={{ textTransform: 'none', borderRadius: '9999px' }}
+			/>
+		),
+		[theme]
+	);
+	const providerOptions = useMemo(
+		() =>
+			SUPPORTED_AGENTS.map((provider) => ({
+				value: provider,
+				label: getAgentDisplayName(provider),
+				rightContent: getDeclaredTranslationDirection(session?.toolType ?? '', provider)
+					? carryOverBadge
+					: undefined,
+			})),
+		[session?.toolType, carryOverBadge]
 	);
 	const currentMigration = (liveSession ?? session)?.providerMigration;
 	const migrationState =
 		currentMigration?.operationId === migrationPlan?.id
 			? currentMigration?.state
 			: migrationPlan?.status;
-	const migrationActivity = migrationSaving
-		? migrationState === 'deferred'
-			? 'Waiting for the current turn to finish...'
-			: migrationState === 'staged' || migrationState === 'committing'
-				? 'Finishing provider switch...'
-				: 'Translating memory and session history...'
-		: migrationLoading
-			? 'Reading memory and session history...'
-			: null;
+	const migrationActivity = !convertingProvider
+		? null
+		: migrationSaving
+			? migrationState === 'deferred'
+				? 'Waiting for the current turn to finish...'
+				: migrationState === 'staged' || migrationState === 'committing'
+					? 'Finishing provider switch...'
+					: 'Translating memory and session history...'
+			: migrationLoading
+				? 'Reading memory and session history...'
+				: null;
 	useEffect(() => {
-		if (!isOpen || !session || !providerChanged) {
+		if (!isOpen || !session || !convertingProvider) {
 			setMigrationPlan(null);
+			setMigrationError('');
 			return;
 		}
 		let disposed = false;
 		setMigrationLoading(true);
-		setAcceptTranslationLimitations(false);
 		setMigrationError('');
 		void requestProviderTranslation({
 			agentId: session.id,
@@ -197,7 +305,7 @@ export function EditAgentModal({
 			disposed = true;
 		};
 		// Resource edits are reviewed explicitly, so typing does not repeatedly scan native history.
-	}, [isOpen, session?.id, providerChanged, selectedToolType, selectionRevision]);
+	}, [isOpen, session?.id, convertingProvider, selectedToolType, selectionRevision]);
 
 	// Resolve the auto-detected maestro-p path so the Batch Mode toggle can show
 	// it as helper text in the path-override input.
@@ -210,11 +318,17 @@ export function EditAgentModal({
 
 	// Load agent info, config, custom settings, and models when modal opens or provider changes
 	useEffect(() => {
+		setLoadedConfigFor(undefined);
+		setRefreshingAgent(false);
 		if (!isOpen || !session) return;
 
 		let stale = false;
 		const activeToolType = selectedToolType;
 		const isProviderSwitch = activeToolType !== session.toolType;
+		// On a provider switch the form edits what the incoming provider parked
+		// when the agent last left it (blank if it never ran there), so saving
+		// keeps the configuration a switch back would restore.
+		const overrides = isProviderSwitch ? providerOverridesFor(session, activeToolType) : session;
 
 		// Load agent definition (for configOptions) and the agent-level config together:
 		// seeding the config panel needs the agent's effort key, which only the
@@ -232,7 +346,7 @@ export function EditAgentModal({
 				setAgent(foundAgent || null);
 
 				// Load models if agent supports model selection
-				if (foundAgent?.capabilities?.supportsModelSelection) {
+				if (activeToolType !== 'grok' && foundAgent?.capabilities?.supportsModelSelection) {
 					setLoadingModels(true);
 					window.maestro.agents
 						.getModels(activeToolType)
@@ -251,7 +365,7 @@ export function EditAgentModal({
 				const dynamicSelects = foundAgent?.configOptions?.filter(
 					(opt: any) => opt.type === 'select' && opt.dynamic
 				);
-				if (dynamicSelects && dynamicSelects.length > 0) {
+				if (activeToolType !== 'grok' && dynamicSelects && dynamicSelects.length > 0) {
 					setEditLoadingDynamicOptions(true);
 					Promise.all(
 						dynamicSelects.map(async (opt: any) => {
@@ -287,37 +401,30 @@ export function EditAgentModal({
 				// overrides win. Model, contextWindow and effort are per-session: showing
 				// the agent-level effort here while the session override silently drove
 				// the spawn is what made "Effort: high" run at max.
-				if (isProviderSwitch) {
-					// When provider changed, use agent-level defaults for the new provider
-					setAgentConfig(globalConfig);
-					// The new provider's default is the seed, so leaving it alone is not
-					// an edit. The provider switch clears the old override anyway.
-					seededContextWindowRef.current = globalConfig.contextWindow;
-				} else {
-					// Empty string means explicitly cleared, undefined means never set (use agent-level default)
-					const effortKey = getEffortConfigKey(foundAgent);
-					const modelValue =
-						session.customModel !== undefined ? session.customModel : (globalConfig.model ?? '');
-					const contextWindowValue = session.customContextWindow ?? globalConfig.contextWindow;
-					// Remember what the control was SEEDED with so save can tell an
-					// actual edit from an untouched round-trip. Seeding from
-					// `globalConfig.contextWindow` when the session has no override is
-					// exactly how the agent-level default gets materialized into a
-					// per-session value just by opening this modal and pressing Save
-					// (finding P1); without this the write would be indistinguishable
-					// from a deliberate choice (finding AD1).
-					seededContextWindowRef.current = contextWindowValue;
-					const effortValue =
-						session.customEffort !== undefined
-							? session.customEffort
-							: (globalConfig[effortKey] ?? '');
-					setAgentConfig({
-						...globalConfig,
-						model: modelValue,
-						contextWindow: contextWindowValue,
-						[effortKey]: effortValue,
-					});
-				}
+				// Empty string means explicitly cleared, undefined means never set (use agent-level default)
+				const effortKey = getEffortConfigKey(foundAgent);
+				const modelValue =
+					overrides.customModel !== undefined ? overrides.customModel : (globalConfig.model ?? '');
+				const contextWindowValue = overrides.customContextWindow ?? globalConfig.contextWindow;
+				// Remember what the control was SEEDED with so save can tell an
+				// actual edit from an untouched round-trip. Seeding from
+				// `globalConfig.contextWindow` when the session has no override is
+				// exactly how the agent-level default gets materialized into a
+				// per-session value just by opening this modal and pressing Save
+				// (finding P1); without this the write would be indistinguishable
+				// from a deliberate choice (finding AD1).
+				seededContextWindowRef.current = contextWindowValue;
+				const effortValue =
+					overrides.customEffort !== undefined
+						? overrides.customEffort
+						: (globalConfig[effortKey] ?? '');
+				setAgentConfig({
+					...globalConfig,
+					model: modelValue,
+					contextWindow: contextWindowValue,
+					[effortKey]: effortValue,
+				});
+				setLoadedConfigFor({ session, toolType: activeToolType });
 			})
 			.catch((err) => {
 				logger.error('Failed to detect agents:', undefined, err);
@@ -333,7 +440,8 @@ export function EditAgentModal({
 		// disabled, so the checkbox can stay toggled on for locally-executed
 		// agents that are controlled by another Maestro instance over SSH.
 		const persisted = session.sessionSshRemoteConfig;
-		if (persisted?.enabled && persisted.remoteId) {
+		// An unresolved enabled target must stay remote, never fall back to a local account.
+		if (persisted?.enabled) {
 			setSshRemoteConfig({
 				enabled: true,
 				remoteId: persisted.remoteId,
@@ -341,7 +449,7 @@ export function EditAgentModal({
 				syncHistory: persisted.syncHistory,
 				shareHistoryToProjectDir: persisted.shareHistoryToProjectDir,
 			});
-		} else if (persisted?.shareHistoryToProjectDir) {
+		} else if (sharesHistoryInProject(persisted)) {
 			setSshRemoteConfig({
 				enabled: false,
 				remoteId: null,
@@ -362,42 +470,87 @@ export function EditAgentModal({
 			})
 			.catch((err) => logger.error('Failed to load SSH remotes:', undefined, err));
 
-		// Load per-session config (stored on the session/agent instance)
-		// When provider changed, clear provider-specific overrides
-		if (isProviderSwitch) {
-			setCustomPath('');
-			setCustomArgs('');
-			setCustomEnvVars({});
-			setCustomEnvVarsDisabled({});
-			setEnableMaestroP(undefined);
-			setMaestroPMode('dynamic');
-			setMaestroPPath('');
-			setRetryOnAvailabilityErrors(true);
-			setRetryOnTokenExhaustion(true);
-		} else {
-			setCustomPath(session.customPath ?? '');
-			setCustomArgs(session.customArgs ?? '');
-			setCustomEnvVars(session.customEnvVars ?? {});
-			setCustomEnvVarsDisabled(session.customEnvVarsDisabled ?? {});
-			// Preserve the tri-state (undefined stays undefined) so an unconfigured
-			// SSH agent keeps its "unset" signal instead of looking like explicit API.
-			setEnableMaestroP(session.enableMaestroP);
-			setMaestroPMode(session.maestroPMode ?? 'dynamic');
-			setMaestroPPath(session.maestroPPath ?? '');
-			// Both default ON; `undefined` (never configured) reads as enabled.
-			setRetryOnAvailabilityErrors(resilienceEnabled(session.retryOnAvailabilityErrors));
-			setRetryOnTokenExhaustion(resilienceEnabled(session.retryOnTokenExhaustion));
-			setCodexAutoReset(session.codexAutoResetOnExhaustion === true);
-			// Read the stored value, not `resolveCodexTransport`: that answers `exec`
-			// for a non-Codex agent, and saving it back would erase the preference
-			// of an agent that was moved off Codex and may move back.
-			setCodexTransport(session.codexTransport === 'app-server' ? 'app-server' : 'exec');
+		// Load per-session config (stored on the session/agent instance). The
+		// provider-specific overrides come from `overrides` above.
+		setCustomPath(overrides.customPath ?? '');
+		// An agent set up before the typed field enabled Daybreak with
+		// `--cyber-access-program` in Custom Arguments, where it is invisible
+		// and unvalidated. Move it into the field; Save makes it stick. A
+		// provider switch starts the new provider with no program.
+		const legacy =
+			!isProviderSwitch && session.toolType === 'codex' && !session.cyberAccessProgram
+				? extractCodexCyberAccessFromArgs(overrides.customArgs ?? '')
+				: null;
+		setCustomArgs(legacy?.found ? legacy.rest : (overrides.customArgs ?? ''));
+		setCyberAccessProgram(
+			isProviderSwitch ? '' : (session.cyberAccessProgram ?? legacy?.program ?? '')
+		);
+		if (!hostManagesEnv) {
+			setCustomEnvVars(overrides.customEnvVars ?? {});
+			setCustomEnvVarsDisabled(overrides.customEnvVarsDisabled ?? {});
 		}
+		// Preserve the tri-state (undefined stays undefined) so an unconfigured
+		// SSH agent keeps its "unset" signal instead of looking like explicit API.
+		setEnableMaestroP(overrides.enableMaestroP);
+		setMaestroPMode(overrides.maestroPMode ?? 'dynamic');
+		setMaestroPPath(overrides.maestroPPath ?? '');
+		// Provider-agnostic: a switch keeps them. Both default ON; `undefined`
+		// (never configured) reads as enabled.
+		setRetryOnAvailabilityErrors(resilienceEnabled(session.retryOnAvailabilityErrors));
+		setRetryOnTokenExhaustion(resilienceEnabled(session.retryOnTokenExhaustion));
+		setCodexAutoReset(session.codexAutoResetOnExhaustion === true);
+		// When Codex is selected (including switching a non-Codex agent to Codex),
+		// resolve an unset value to the Codex default (`app-server`). For other
+		// providers, keep any stored Codex preference intact and leave unset as
+		// undefined so saving a non-Codex agent does not stamp a Codex transport.
+		setCodexTransport(
+			selectedToolType === 'codex'
+				? resolveCodexTransport({ toolType: 'codex', codexTransport: session.codexTransport })
+				: isCodexTransport(session.codexTransport)
+					? session.codexTransport
+					: undefined
+		);
+		setHarnessControlMode(session.harnessControlMode === 'native' ? 'native' : 'current');
 
 		return () => {
 			stale = true;
 		};
 	}, [isOpen, session, selectedToolType]);
+
+	// Seed the env var editor from the host's list (browser only). The reset is its
+	// own effect so that a retry keeps the rows the user typed after a failed load.
+	const sessionId = session?.id;
+	const sessionToolType = session?.toolType;
+	useEffect(() => {
+		if (!hostManagesEnv || !isOpen || !sessionId) return;
+		setCustomEnvVars({});
+		setCustomEnvVarsDisabled({});
+	}, [hostManagesEnv, isOpen, sessionId]);
+	useEffect(() => {
+		if (!hostManagesEnv || !isOpen || !sessionId || !sessionToolType) return;
+		let stale = false;
+		setHostEnvVars(null);
+		setHostEnvError('');
+		window.maestro.sessions
+			.getEnvVars(sessionId, sessionToolType)
+			.then((entries) => {
+				if (stale) return;
+				const draft = agentEnvVarDraft(entries);
+				setHostEnvVars(entries);
+				setHostEnvError('');
+				// A row the user added while this loaded stays.
+				setCustomEnvVars((prev) => ({ ...draft.enabled, ...prev }));
+				setCustomEnvVarsDisabled((prev) => ({ ...draft.disabled, ...prev }));
+			})
+			.catch((err: unknown) => {
+				if (stale) return;
+				logger.error('Failed to load agent environment variables:', undefined, err);
+				setHostEnvError(`Could not load the saved environment variables: ${ipcErrorMessage(err)}`);
+			});
+		return () => {
+			stale = true;
+		};
+	}, [hostManagesEnv, isOpen, sessionId, sessionToolType, hostEnvAttempt]);
 
 	// Populate form when session changes or modal opens
 	useEffect(() => {
@@ -412,7 +565,7 @@ export function EditAgentModal({
 			// Only reset if different to avoid re-triggering the config loading effect
 			setSelectedToolType((prev) => (prev === session.toolType ? prev : session.toolType));
 			setSelectedUserResources(['']);
-			setAcceptTranslationLimitations(false);
+			setConvertProviderHistory(false);
 			setSelectionRevision((v) => v + 1);
 		}
 	}, [isOpen, session?.id]);
@@ -426,19 +579,11 @@ export function EditAgentModal({
 		return validateEditSession(name, session.id, existingSessions);
 	}, [instanceName, session, existingSessions]);
 
-	// Check if SSH remote is enabled
+	// A missing remote ID does not make an enabled SSH draft local. The existing
+	// path validator withholds checks until its remote is known.
 	const isSshEnabled = useMemo(() => {
-		return sshRemoteConfig?.enabled && !!sshRemoteConfig?.remoteId;
+		return sshRemoteConfig?.enabled;
 	}, [sshRemoteConfig]);
-
-	// Get SSH remote host for display
-	const sshRemoteHost = useMemo(() => {
-		if (!isSshEnabled) return undefined;
-		const remoteId = sshRemoteConfig?.remoteId;
-		if (!remoteId) return undefined;
-		const remote = sshRemotes.find((r) => r.id === remoteId);
-		return remote?.host;
-	}, [isSshEnabled, sshRemoteConfig?.remoteId, sshRemotes]);
 
 	const trimmedWorkingDir = workingDir.trim();
 	// Compared as directories, so a trailing slash is not a move.
@@ -446,6 +591,73 @@ export function EditAgentModal({
 		!!session &&
 		trimmedWorkingDir !== '' &&
 		!isSameDirectory(trimmedWorkingDir, session.projectRoot);
+	// Discovery must never receive the placeholder of a value the host held back.
+	const knownEnvVars = useMemo(
+		() => (hostManagesEnv ? withoutHeldEnvValues(customEnvVars) : customEnvVars),
+		[hostManagesEnv, customEnvVars]
+	);
+	// Match save semantics while retaining an existing explicit empty override.
+	const draftEnvVars =
+		Object.keys(knownEnvVars).length > 0 ||
+		(selectedToolType === 'grok' && !providerChanged && session?.customEnvVars !== undefined)
+			? knownEnvVars
+			: undefined;
+	const grokDiscoveryContext = useMemo<AgentDiscoveryRequest['context'] | undefined>(() => {
+		// A completed refresh invalidates this context so the shared hook reloads it.
+		void grokRefreshVersion;
+		return isOpen &&
+			selectedToolType === 'grok' &&
+			loadedConfigFor?.session === session &&
+			loadedConfigFor?.toolType === selectedToolType
+			? {
+					kind: 'draft',
+					cwd: trimmedWorkingDir,
+					customPath: customPath.trim() || undefined,
+					customEnvVars: draftEnvVars,
+					model: agentConfig.model?.trim(),
+					effort: agentConfig[getEffortConfigKey(agent)]?.trim(),
+					sshRemoteId: session?.sshRemoteId,
+					sessionSshRemoteConfig: sshRemoteConfig?.enabled
+						? {
+								...sshRemoteConfig,
+								workingDirOverride: workingDirChanged
+									? trimmedWorkingDir
+									: sshRemoteConfig.workingDirOverride || session?.projectRoot,
+							}
+						: { enabled: false, remoteId: null },
+				}
+			: undefined;
+	}, [
+		isOpen,
+		selectedToolType,
+		loadedConfigFor,
+		session,
+		trimmedWorkingDir,
+		customPath,
+		draftEnvVars,
+		agentConfig,
+		agent,
+		sshRemoteConfig,
+		workingDirChanged,
+		grokRefreshVersion,
+	]);
+	const grokOptions = useAgentModelEffortOptions(
+		grokDiscoveryContext ? 'grok' : undefined,
+		grokDiscoveryContext
+	);
+	const currentGrokContext = useRef(grokDiscoveryContext);
+	currentGrokContext.current = grokDiscoveryContext;
+	useEffect(() => {
+		currentGrokContext.current = grokDiscoveryContext;
+		selectedToolTypeRef.current = isOpen ? selectedToolType : undefined;
+		return () => {
+			currentGrokContext.current = undefined;
+			selectedToolTypeRef.current = undefined;
+		};
+	}, [grokDiscoveryContext, isOpen, selectedToolType]);
+	const stationOwned = isStationPointer(session?.liftedTo);
+	const hostingOn = useSettingsStore((s) => s.federationHostedAgents === true);
+	const runsOnHost = !!session && hostedPointer(session, hostingOn) !== undefined;
 	const workingDirBlocker = session ? workingDirectoryChangeBlocker(session) : null;
 	// A local path is typed as well as picked, so it is checked for shape here
 	// and for existence below. A remote path may start with `~`, which only the
@@ -458,7 +670,7 @@ export function EditAgentModal({
 	// then workingDirOverride (user-specified remote path), then session.projectRoot.
 	const remotePathValidation = useRemotePathValidation({
 		isSshEnabled: !!isSshEnabled,
-		validateLocal: workingDirChanged && !isSshEnabled && !localWorkingDirRelative,
+		validateLocal: !isSshEnabled && !localWorkingDirRelative,
 		path: workingDirChanged
 			? trimmedWorkingDir
 			: (sshRemoteConfig?.workingDirOverride ?? session?.projectRoot ?? ''),
@@ -475,24 +687,24 @@ export function EditAgentModal({
 		if (!session) return undefined;
 		if (!trimmedWorkingDir) return 'Working directory is required';
 		if (localWorkingDirRelative) return 'Enter an absolute path';
-		// The SSH status line below the field reports remote failures.
-		if (workingDirChanged && !isSshEnabled && remotePathValidation.error) {
-			return remotePathValidation.error;
-		}
+		// The path status line below the field reports a missing directory, in every mode.
 		return undefined;
-	}, [
-		session,
-		trimmedWorkingDir,
-		localWorkingDirRelative,
-		workingDirChanged,
-		isSshEnabled,
-		remotePathValidation.error,
-	]);
+	}, [session, trimmedWorkingDir, localWorkingDirRelative, workingDirChanged, isSshEnabled]);
 
+	// Where Browse lists folders: this disk, the agent's remote, or `null` for an SSH draft whose
+	// remote is not resolved yet (the picker says so rather than browse the wrong disk).
+	const pickerRemoteId = isSshEnabled ? sshRemoteConfig?.remoteId || null : undefined;
 	const handleSelectFolder = useCallback(async () => {
-		const folder = await window.maestro.dialog.selectFolder();
+		const folder = await pickDirectory({
+			sshRemoteId: pickerRemoteId,
+			title: 'Select Working Directory',
+			startPath: workingDir.trim() || undefined,
+		});
 		if (folder) setWorkingDir(folder);
-	}, []);
+	}, [pickerRemoteId, workingDir]);
+
+	// The agent's own account's model access list (Daybreak compatibility).
+	const codexModelAccess = useCodexModelAccess(selectedToolType, knownEnvVars, !!isSshEnabled);
 
 	/**
 	 * Advisory note for the context-window control when the stored value is NOT
@@ -542,16 +754,21 @@ export function EditAgentModal({
 		};
 	}, [liveSession, session, providerChanged]);
 
+	// The opted-in conversion was refused or failed. Saving is never blocked on
+	// it: the notice says so, and the save switches providers without converting.
+	const conversionFailed =
+		convertingProvider &&
+		!migrationLoading &&
+		!migrationSaving &&
+		(!!migrationError || migrationPlan?.status === 'blocked');
+	const conversionRunnable =
+		convertingProvider && !!migrationPlan && migrationPlan.status !== 'blocked' && !migrationError;
+
 	const handleSave = useCallback(async () => {
 		if (!session || migrationSaving) return;
-		if (
-			providerChanged &&
-			(!migrationPlan ||
-				migrationLoading ||
-				migrationPlan.status === 'blocked' ||
-				(migrationPlan.limitations.length > 0 && !acceptTranslationLimitations))
-		)
-			return;
+		// Wait for the plan being read; anything but a runnable plan saves plainly.
+		if (convertingProvider && migrationLoading) return;
+		const converting = conversionRunnable;
 		const name = instanceName.trim();
 		if (!name) return;
 
@@ -578,46 +795,107 @@ export function EditAgentModal({
 					undefined
 				: contextWindowValue !== seededContextWindowRef.current
 					? ('user-edited' as const)
-					: session.contextWindowSource;
+					: providerChanged
+						? parkedOverrides.contextWindowSource
+						: session.contextWindowSource;
 		const effortValue = agentConfig[getEffortConfigKey(agent)]?.trim() ?? undefined;
 
 		// Build per-session SSH remote config: ALWAYS pass explicitly to override any agent-level config.
-		// When disabled or no remoteId, we explicitly pass enabled: false to ensure local execution.
+		// Only an explicitly disabled/unconfigured draft is local. Keep enabled targets
+		// without a remote ID unresolved so the host can refuse them instead of running locally.
 		// `shareHistoryToProjectDir` is preserved independently of SSH enablement so a
 		// locally-executed agent can still be flagged as remote-controlled.
-		const sessionSshRemoteConfig =
-			sshRemoteConfig?.enabled && sshRemoteConfig?.remoteId
-				? {
-						enabled: true,
-						remoteId: sshRemoteConfig.remoteId,
-						// Ensure workingDirOverride is set: a newly entered directory wins, then
-						// the explicit override, then session's projectRoot (which is the remote
-						// path the user originally configured).
-						workingDirOverride: workingDirChanged
-							? trimmedWorkingDir
-							: sshRemoteConfig.workingDirOverride || session?.projectRoot || undefined,
-						syncHistory: sshRemoteConfig.syncHistory,
-						shareHistoryToProjectDir: sshRemoteConfig.shareHistoryToProjectDir,
-					}
-				: {
-						enabled: false,
-						remoteId: null,
-						shareHistoryToProjectDir: sshRemoteConfig?.shareHistoryToProjectDir,
-					};
+		const sessionSshRemoteConfig = sshRemoteConfig?.enabled
+			? {
+					enabled: true,
+					remoteId: sshRemoteConfig.remoteId,
+					// Ensure workingDirOverride is set: a newly entered directory wins, then
+					// the explicit override, then session's projectRoot (which is the remote
+					// path the user originally configured).
+					workingDirOverride: workingDirChanged
+						? trimmedWorkingDir
+						: sshRemoteConfig.workingDirOverride || session?.projectRoot || undefined,
+					syncHistory: sshRemoteConfig.syncHistory,
+					shareHistoryToProjectDir: sshRemoteConfig.shareHistoryToProjectDir,
+				}
+			: {
+					enabled: false,
+					remoteId: null,
+					shareHistoryToProjectDir: sshRemoteConfig?.shareHistoryToProjectDir,
+				};
+
+		const formCustomPath = customPath.trim() || undefined;
+		const formCustomArgs = customArgs.trim() || undefined;
+		// A conversion owns the binary, arguments and account environment, so
+		// only a value the user actually changed from the parked seed is sent
+		// (and refused by the save, which asks for it in a separate edit).
+		const editedFromParked = <T,>(value: T | undefined, parked: T | undefined) =>
+			converting && canonicalJson(value ?? null) === canonicalJson(parked ?? null)
+				? undefined
+				: value;
+
+		// Without the host's list there is nothing to compare an edit with: a variable
+		// the host has switched off would look new. Other fields can still be saved.
+		if (
+			hostManagesEnv &&
+			!hostEnvVars &&
+			[...Object.keys(customEnvVars), ...Object.keys(customEnvVarsDisabled)].some(
+				(key) => key !== BLANK_ENV_VAR_KEY
+			)
+		) {
+			setHostEnvError(
+				'The saved environment variables are not loaded, so your changes to them cannot be saved yet.'
+			);
+			return;
+		}
 
 		// Save with per-session config fields including model, contextWindow, and SSH config
 		setMigrationSaving(true);
 		setMigrationError('');
 		try {
+			let savedEnvVars = editedFromParked(draftEnvVars, parkedOverrides.customEnvVars);
+			let savedEnvVarsDisabled =
+				Object.keys(customEnvVarsDisabled).length > 0 ? customEnvVarsDisabled : undefined;
+			if (hostManagesEnv) {
+				const changes = hostEnvVars
+					? diffAgentEnvVarDraft(hostEnvVars, customEnvVars, customEnvVarsDisabled)
+					: [];
+				if (changes.length > 0) {
+					if (converting)
+						throw new Error(
+							'Save provider migration separately from binary, arguments or account environment edits'
+						);
+					// The rows are the current provider's. The switch parks them, so an
+					// edit saved with it would not reach the provider the user picked.
+					if (providerChanged)
+						throw new Error(
+							'Save the environment variable edits and the provider change separately'
+						);
+					setHostEnvVars(
+						await window.maestro.sessions.editEnvVars(session.id, session.toolType, changes)
+					);
+				}
+				const edited = changes.length > 0;
+				// This client's own copy. After a switch it is what the incoming
+				// provider parked, never the outgoing provider's live record.
+				const own = providerChanged ? parkedOverrides : session;
+				const ownEnvVars = edited
+					? refreshOwnEnvVars(own.customEnvVars, customEnvVars, selectedToolType === 'grok')
+					: own.customEnvVars;
+				savedEnvVars = converting ? undefined : ownEnvVars;
+				savedEnvVarsDisabled = edited
+					? refreshOwnEnvVars(own.customEnvVarsDisabled, customEnvVarsDisabled)
+					: own.customEnvVarsDisabled;
+			}
 			const saveArguments: Parameters<typeof onSave> = [
 				session.id,
 				name,
 				providerChanged ? selectedToolType : undefined,
 				nudgeMessage.trim() || undefined,
 				newSessionMessage.trim() || undefined,
-				customPath.trim() || undefined,
-				customArgs.trim() || undefined,
-				Object.keys(customEnvVars).length > 0 ? customEnvVars : undefined,
+				editedFromParked(formCustomPath, parkedOverrides.customPath),
+				editedFromParked(formCustomArgs, parkedOverrides.customArgs),
+				savedEnvVars,
 				modelValue,
 				effortValue,
 				contextWindowValue,
@@ -631,18 +909,24 @@ export function EditAgentModal({
 				retryOnTokenExhaustion,
 				normalizeAdditionalDirectories(additionalDirectories, homeDir),
 				contextWindowSource,
-				Object.keys(customEnvVarsDisabled).length > 0 ? customEnvVarsDisabled : undefined,
+				savedEnvVarsDisabled,
 				workingDirChanged ? trimmedWorkingDir : undefined,
 				codexAutoReset,
 				codexTransport,
 			];
-			if (providerChanged) {
-				saveArguments[23] = acceptTranslationLimitations;
-				saveArguments[24] = selectedUserResources.map((p) => p.trim()).filter(Boolean);
-				saveArguments[25] = migrationPlan?.id;
+			if (harnessControlMode === 'native') saveArguments[23] = 'native';
+			if (converting) {
+				// Limitations are shown as a notice; opting in and saving accepts them.
+				saveArguments[24] = true;
+				saveArguments[25] = selectedUserResources.map((p) => p.trim()).filter(Boolean);
+				saveArguments[26] = migrationPlan?.id;
+				saveArguments[27] = true;
 			}
+			if (cyberAccessProgram) saveArguments[28] = cyberAccessProgram;
 			const saved = onSave(...saveArguments);
 			if (saved) await saved;
+			// Last, with its own message: everything else is saved by now.
+			if (!(await savePianola())) return;
 			onClose();
 		} catch (error) {
 			setMigrationError(error instanceof Error ? error.message : String(error));
@@ -651,9 +935,12 @@ export function EditAgentModal({
 		}
 	}, [
 		migrationSaving,
+		savePianola,
+		convertingProvider,
+		conversionRunnable,
+		parkedOverrides,
 		migrationPlan,
 		migrationLoading,
-		acceptTranslationLimitations,
 		selectedUserResources,
 		session,
 		instanceName,
@@ -667,6 +954,9 @@ export function EditAgentModal({
 		homeDir,
 		customPath,
 		customArgs,
+		draftEnvVars,
+		hostManagesEnv,
+		hostEnvVars,
 		customEnvVars,
 		customEnvVarsDisabled,
 		enableMaestroP,
@@ -676,6 +966,8 @@ export function EditAgentModal({
 		retryOnTokenExhaustion,
 		codexAutoReset,
 		codexTransport,
+		harnessControlMode,
+		cyberAccessProgram,
 		agent,
 		agentConfig,
 		sshRemoteConfig,
@@ -689,90 +981,96 @@ export function EditAgentModal({
 	// Refresh available models
 	const refreshModels = useCallback(async () => {
 		if (!agent?.capabilities?.supportsModelSelection) return;
+		if (selectedToolType === 'grok') {
+			if (!grokDiscoveryContext) return;
+			// Refresh the host cache; only the shared hook may publish scoped results.
+			await window.maestro.agents
+				.getModels({
+					providerId: 'grok',
+					context: grokDiscoveryContext,
+					forceRefresh: true,
+				})
+				.catch(() => undefined);
+			if (currentGrokContext.current === grokDiscoveryContext) {
+				setGrokRefreshVersion((value) => value + 1);
+			}
+			return;
+		}
 		setLoadingModels(true);
 		try {
 			const models = await window.maestro.agents.getModels(selectedToolType, true);
-			setAvailableModels(models);
+			if (selectedToolTypeRef.current === selectedToolType) setAvailableModels(models);
 		} catch (err) {
 			logger.error('Failed to refresh models:', undefined, err);
 		} finally {
-			setLoadingModels(false);
+			if (selectedToolTypeRef.current === selectedToolType) setLoadingModels(false);
 		}
-	}, [selectedToolType, agent]);
+	}, [selectedToolType, agent, grokDiscoveryContext]);
 
 	// Refresh agent detection
 	const handleRefreshAgent = useCallback(async () => {
 		setRefreshingAgent(true);
 		try {
 			const result = await window.maestro.agents.refresh(selectedToolType);
+			if (selectedToolTypeRef.current !== selectedToolType) return;
 			const foundAgent = result.agents.find((a: AgentConfig) => a.id === selectedToolType);
 			setAgent(foundAgent || null);
 		} catch (error) {
 			logger.error('Failed to refresh agent:', undefined, error);
 		} finally {
-			setRefreshingAgent(false);
+			if (selectedToolTypeRef.current === selectedToolType) setRefreshingAgent(false);
 		}
 	}, [selectedToolType]);
 
 	// Check if form is valid for submission
-	const isFormValid = useMemo(() => {
-		// Path validation only blocks a NEW directory (newWorkingDirUnverified).
-		// The existing path stays informational so an agent whose remote is offline
-		// can still be edited.
-		return (
-			!!instanceName.trim() &&
-			validation.valid &&
-			!workingDirError &&
-			!newWorkingDirUnverified &&
-			!migrationSaving &&
-			(!providerChanged ||
-				(!!migrationPlan &&
-					!migrationLoading &&
-					migrationPlan.status !== 'blocked' &&
-					(migrationPlan.limitations.length === 0 || acceptTranslationLimitations)))
-		);
-	}, [
-		instanceName,
-		validation.valid,
-		workingDirError,
-		newWorkingDirUnverified,
-		migrationSaving,
-		providerChanged,
-		migrationPlan,
-		migrationLoading,
-		acceptTranslationLimitations,
-	]);
+	// Path validation only blocks a NEW directory (newWorkingDirUnverified).
+	// The existing path stays informational so an agent whose remote is offline
+	// can still be edited.
+	const baseFormValid =
+		!!instanceName.trim() &&
+		validation.valid &&
+		!workingDirError &&
+		!newWorkingDirUnverified &&
+		!migrationSaving;
+	const isFormValid = baseFormValid && !(convertingProvider && migrationLoading);
 
 	// Handle keyboard shortcuts via window listener (Modal stops propagation on its backdrop)
-	useEffect(() => {
-		if (!isOpen) return;
-		const handler = (e: KeyboardEvent) => {
+	useEventListener(
+		'keydown',
+		(event) => {
+			const e = event as KeyboardEvent;
+			// The folder picker sits above this modal and owns the keyboard while it is open.
+			if (usePathPickerStore.getState().request) return;
 			if ((e.metaKey || e.ctrlKey) && (e.key === 'Enter' || e.key === 's') && !e.shiftKey) {
+				if (isImeComposing(e)) return;
 				e.preventDefault();
 				if (isFormValid) {
 					handleSave();
 				}
 			}
-		};
-		window.addEventListener('keydown', handler, true);
-		return () => window.removeEventListener('keydown', handler, true);
-	}, [isOpen, isFormValid, handleSave]);
+		},
+		{ enabled: isOpen, capture: true }
+	);
 
 	if (!isOpen || !session) return null;
 
+	const noun = sessionNoun(session);
 	const agentName = getAgentDisplayName(selectedToolType);
 	// Whether a turn of this agent can run through the claude TUI, as the form
-	// stands now. Dynamic counts: it starts on the TUI and leaves it only near a
-	// limit. Read through the one resolver every spawn uses, so an SSH agent
-	// that was never configured (TUI by default) is answered the same way here.
+	// stands now, by the spawn's own rule (`claudeTurnMayUseTui()`): the same
+	// answer for every agent that runs that way. A hosted agent's host runs it
+	// as a local agent of its own.
 	const usesInteractiveTokenSource =
 		selectedToolType === 'claude-code' &&
-		getClaudeTokenMode({ enableMaestroP, maestroPMode }, { sshEnabled: !!isSshEnabled }) !== 'api';
+		claudeTurnMayUseTui(
+			{ enableMaestroP, maestroPMode, customPath: customPath.trim() || undefined },
+			{ sshEnabled: !!isSshEnabled && !runsOnHost }
+		);
 
 	return (
 		<Modal
 			theme={theme}
-			title={`Edit Agent: ${session.name}`}
+			title={`Edit ${noun}: ${session.name}`}
 			priority={MODAL_PRIORITIES.NEW_INSTANCE}
 			onClose={onClose}
 			width={600}
@@ -783,7 +1081,7 @@ export function EditAgentModal({
 					style={{ borderColor: theme.colors.border }}
 				>
 					<h2 className="text-sm font-bold" style={{ color: theme.colors.textMain }}>
-						Edit Agent: {session.name}
+						Edit {noun}: {session.name}
 					</h2>
 					<div className="flex items-center gap-2">
 						<button
@@ -812,9 +1110,9 @@ export function EditAgentModal({
 				<ModalFooter
 					theme={theme}
 					onCancel={onClose}
-					onConfirm={handleSave}
+					onConfirm={() => void handleSave()}
 					confirmLabel={
-						migrationSaving
+						migrationSaving && convertingProvider
 							? migrationState === 'deferred'
 								? 'Waiting for current turn'
 								: 'Translating provider'
@@ -830,7 +1128,7 @@ export function EditAgentModal({
 					ref={nameInputRef}
 					id="edit-agent-name-input"
 					theme={theme}
-					label="Agent Name"
+					label={`${noun} Name`}
 					value={instanceName}
 					onChange={setInstanceName}
 					placeholder=""
@@ -846,33 +1144,17 @@ export function EditAgentModal({
 					>
 						Agent Provider
 					</div>
-					<select
+					<ThemedSelect
 						aria-label="Agent Provider"
 						value={selectedToolType}
+						options={providerOptions}
+						theme={theme}
 						disabled={migrationSaving}
-						onChange={(e) => setSelectedToolType(e.target.value as ToolType)}
-						className="w-full p-2 rounded border bg-transparent outline-none text-sm"
-						style={{
-							borderColor: theme.colors.border,
-							color: theme.colors.textMain,
-							backgroundColor: theme.colors.bgMain,
-						}}
-					>
-						{SUPPORTED_AGENTS.map((agentId) => {
-							const direction = getDeclaredTranslationDirection(session.toolType, agentId);
-							return (
-								<option key={agentId} value={agentId}>
-									{direction
-										? `→ ${getAgentDisplayName(agentId)} · Memory + history (${direction.verification === 'verified' ? 'verified' : 'preview'})`
-										: getAgentDisplayName(agentId)}
-								</option>
-							);
-						})}
-					</select>
+						onChange={(value) => setSelectedToolType(value as ToolType)}
+					/>
 					<div className="mt-2 text-xs" style={{ color: theme.colors.textDim }}>
-						{carryDestinations.length > 0
-							? '→ Memory + session carry. Preview conversions are unverified; installed versions and content are checked before saving.'
-							: 'Memory + session carry is not available from this provider.'}
+						Some providers support the ability to transfer sessions, memories, subagents, etc
+						between them. They are denoted as {carryOverBadge} in the list.
 					</div>
 					{providerChanged && migrationActivity && (
 						<div role="status" aria-live="polite" className="mt-2 flex items-center gap-2 text-xs">
@@ -892,80 +1174,113 @@ export function EditAgentModal({
 							<div className="flex items-start gap-2">
 								<Info className="w-3.5 h-3.5 mt-0.5 shrink-0" />
 								<span>
-									Tabs, transcripts, drafts, queue and file previews are preserved. Native
-									conversion remains unverified until resume and round-trip acceptance are proved.
+									{convertingProvider
+										? 'Tabs, transcripts, drafts, queue and file previews are preserved.'
+										: `Tabs, transcripts, drafts, queue and file previews are kept. Each tab starts a new ${agentName} conversation; switching back to ${getAgentDisplayName(session.toolType)} resumes where it left off.`}
 								</span>
 							</div>
-							{selectedUserResources.map((resource, index) => (
-								<FormInput
-									key={index}
-									theme={theme}
-									label={`Selected user resource ${index + 1} (optional)`}
-									value={resource}
-									onChange={(value) => {
-										setSelectedUserResources((paths) =>
-											paths.map((p, i) => (i === index ? value : p))
-										);
-										setMigrationPlan(null);
-										setAcceptTranslationLimitations(false);
-									}}
-									placeholder="Absolute path to a selected skill, memory, instruction or subagent"
-									disabled={migrationSaving}
-								/>
-							))}
-							<div className="flex gap-3">
-								<button
-									type="button"
-									disabled={migrationSaving}
-									onClick={() => setSelectedUserResources((paths) => [...paths, ''])}
+							{canConvertProvider && (
+								<label
+									className="flex items-start gap-2 px-2 py-1.5 rounded cursor-pointer transition-colors hover:bg-white/5"
+									style={{ backgroundColor: theme.colors.bgActivity }}
 								>
-									Add resource
-								</button>
-								<button
-									type="button"
-									disabled={migrationLoading || migrationSaving}
-									onClick={() => setSelectionRevision((v) => v + 1)}
-								>
-									Review selection
-								</button>
-							</div>
-							{migrationPlan && (
-								<div>
-									{migrationPlan.tabs.length} conversations, {migrationPlan.counts.records} native
-									records, {migrationPlan.counts.artifacts} artifacts.{' '}
-									{migrationPlan.status === 'deferred'
-										? 'Migration waits for the current turn to finish.'
-										: ''}
-								</div>
+									<Checkbox
+										theme={theme}
+										checked={convertProviderHistory}
+										disabled={migrationSaving}
+										onChange={setConvertProviderHistory}
+										className="mt-0.5"
+										aria-label="Convert memory and session history"
+									/>
+									<div className="flex flex-col min-w-0">
+										<span className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
+											Convert memory and session history
+										</span>
+										<span className="text-2xs" style={{ color: theme.colors.textDim }}>
+											Carry conversations, project memory and selected resources into {agentName} so
+											tabs resume where they left off.
+										</span>
+									</div>
+								</label>
 							)}
-							{migrationPlan?.limitations.map((limit, index) => (
-								<div
-									key={`${limit.code}-${index}`}
-									style={{
-										color: limit.severity === 'block' ? theme.colors.error : theme.colors.textDim,
-									}}
-								>
-									{limit.message}
-								</div>
-							))}
-							{migrationPlan &&
-								migrationPlan.status !== 'blocked' &&
-								migrationPlan.limitations.length > 0 && (
-									<label className="flex items-center gap-2">
-										<input
-											type="checkbox"
-											checked={acceptTranslationLimitations}
+							{convertingProvider && (
+								<>
+									{selectedUserResources.map((resource, index) => (
+										<FormInput
+											key={index}
+											theme={theme}
+											label={`Selected user resource ${index + 1} (optional)`}
+											value={resource}
+											onChange={(value) => {
+												setSelectedUserResources((paths) =>
+													paths.map((p, i) => (i === index ? value : p))
+												);
+												setMigrationPlan(null);
+											}}
+											placeholder="Absolute path to a selected skill, memory, instruction or subagent"
 											disabled={migrationSaving}
-											onChange={(e) => setAcceptTranslationLimitations(e.target.checked)}
 										/>
-										Accept the listed conversion limitations
-									</label>
-								)}
+									))}
+									<div className="flex gap-3">
+										<button
+											type="button"
+											disabled={migrationSaving}
+											onClick={() => setSelectedUserResources((paths) => [...paths, ''])}
+										>
+											Add resource
+										</button>
+										<button
+											type="button"
+											disabled={migrationLoading || migrationSaving}
+											onClick={() => setSelectionRevision((v) => v + 1)}
+										>
+											Review selection
+										</button>
+									</div>
+									{migrationPlan && (
+										<div>
+											{migrationPlan.tabs.length} conversations, {migrationPlan.counts.records}{' '}
+											native records, {migrationPlan.counts.artifacts} artifacts.{' '}
+											{migrationPlan.status === 'deferred'
+												? 'Migration waits for the current turn to finish.'
+												: ''}
+										</div>
+									)}
+									{migrationPlan?.limitations.map((limit, index) => (
+										<div
+											key={`${limit.code}-${index}`}
+											style={{
+												color:
+													limit.severity === 'block' ? theme.colors.error : theme.colors.textDim,
+											}}
+										>
+											{limit.message}
+										</div>
+									))}
+								</>
+							)}
+						</div>
+					)}
+					{hostEnvError && (
+						<div role="alert" className="mt-2 text-xs" style={{ color: theme.colors.error }}>
+							{hostEnvError}{' '}
+							<button
+								type="button"
+								className="underline"
+								onClick={() => setHostEnvAttempt((attempt) => attempt + 1)}
+							>
+								Load again
+							</button>
 						</div>
 					)}
 					{migrationError && (
 						<div role="alert" className="mt-2 text-xs" style={{ color: theme.colors.error }}>
 							{migrationError}
+						</div>
+					)}
+					{conversionFailed && (
+						<div className="mt-2 text-xs" style={{ color: theme.colors.textDim }}>
+							The conversion cannot run, so saving switches providers without converting.
 						</div>
 					)}
 				</div>
@@ -999,11 +1314,7 @@ export function EditAgentModal({
 						label="Working Directory"
 						value={workingDir}
 						onChange={setWorkingDir}
-						placeholder={
-							isSshEnabled
-								? `Enter remote path${sshRemoteHost ? ` on ${sshRemoteHost}` : ''} (e.g., /home/user/project)`
-								: 'Select directory...'
-						}
+						placeholder="Select directory..."
 						error={workingDirError}
 						helperText={
 							workingDirBlocker ??
@@ -1018,28 +1329,18 @@ export function EditAgentModal({
 							<button
 								type="button"
 								onClick={handleSelectFolder}
-								disabled={isSshEnabled || !!workingDirBlocker}
-								className={`p-2 rounded border transition-colors ${isSshEnabled || workingDirBlocker ? 'opacity-40 cursor-not-allowed' : 'row-hover'}`}
+								disabled={!!workingDirBlocker}
+								className={`p-2 rounded border transition-colors ${workingDirBlocker ? 'opacity-40 cursor-not-allowed' : 'row-hover'}`}
 								style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
-								title={
-									isSshEnabled
-										? `Folder picker unavailable for SSH remote${sshRemoteHost ? ` (${sshRemoteHost})` : ''}. Enter the remote path manually.`
-										: 'Browse folders'
-								}
+								title="Browse folders"
 								aria-label="Browse folders"
 							>
 								<Folder className="w-5 h-5" />
 							</button>
 						}
 					/>
-					{/* Remote path validation status (only shown when SSH is enabled) */}
-					{isSshEnabled && (
-						<RemotePathStatus
-							theme={theme}
-							validation={remotePathValidation}
-							remoteHost={sshRemoteHost || 'remote'}
-						/>
-					)}
+					{/* Path status, drawn the same way for a local and a remote directory */}
+					<RemotePathStatus theme={theme} validation={remotePathValidation} />
 				</div>
 
 				{/* Additional Directories: extra read/write grants beyond the working dir */}
@@ -1047,7 +1348,7 @@ export function EditAgentModal({
 					theme={theme}
 					directories={additionalDirectories}
 					onChange={setAdditionalDirectories}
-					disableBrowse={!!isSshEnabled}
+					sshRemoteId={pickerRemoteId}
 					nativelyEnforced={!!agent?.capabilities?.supportsAdditionalDirectories}
 				/>
 
@@ -1066,6 +1367,15 @@ export function EditAgentModal({
 				{/* Nudge Message */}
 				<NudgeMessageField theme={theme} value={nudgeMessage} onChange={setNudgeMessage} />
 
+				{pianola.offered && (
+					<PianolaField
+						theme={theme}
+						value={pianola.value}
+						onChange={pianola.setValue}
+						error={pianola.error}
+					/>
+				)}
+
 				{/* Agent Configuration (custom path, args, env vars, agent-specific settings) */}
 				{/* Per-session config (path, args, env vars) saved on modal save, not on blur */}
 				{agent && (
@@ -1079,7 +1389,21 @@ export function EditAgentModal({
 						<AgentConfigPanel
 							theme={theme}
 							agent={agent}
-							configOptionNotes={configOptionNotes}
+							configOptionNotes={
+								selectedToolType === 'grok'
+									? {
+											...configOptionNotes,
+											model:
+												grokOptions.modelStatus === 'discovered'
+													? undefined
+													: 'Model discovery unavailable. Keep or enter a model manually.',
+											[getEffortConfigKey(agent)]:
+												grokOptions.effortStatus === 'discovered'
+													? undefined
+													: 'Effort discovery unavailable. Keep or enter an effort manually.',
+										}
+									: configOptionNotes
+							}
 							customPath={customPath}
 							onCustomPathChange={setCustomPath}
 							onCustomPathBlur={() => {
@@ -1127,6 +1451,10 @@ export function EditAgentModal({
 							onEnvVarAdd={() => {
 								setCustomEnvVars((prev) => withBlankEnvVarRow(prev));
 							}}
+							onEnvVarsReplace={(vars, disabledVars) => {
+								setCustomEnvVars(vars);
+								setCustomEnvVarsDisabled(disabledVars);
+							}}
 							onEnvVarsBlur={() => {
 								/* Saved on modal save */
 							}}
@@ -1161,16 +1489,29 @@ export function EditAgentModal({
 										);
 									});
 							}}
-							availableModels={availableModels}
-							loadingModels={loadingModels}
+							availableModels={selectedToolType === 'grok' ? grokOptions.models : availableModels}
+							loadingModels={
+								selectedToolType === 'grok'
+									? !!grokDiscoveryContext && !grokOptions.loaded
+									: loadingModels
+							}
 							onRefreshModels={refreshModels}
-							dynamicOptions={editDynamicOptions}
-							loadingDynamicOptions={editLoadingDynamicOptions}
+							dynamicOptions={
+								selectedToolType === 'grok'
+									? { [getEffortConfigKey(agent)]: grokOptions.efforts }
+									: editDynamicOptions
+							}
+							loadingDynamicOptions={
+								selectedToolType === 'grok'
+									? !!grokDiscoveryContext && !grokOptions.loaded
+									: editLoadingDynamicOptions
+							}
 							onRefreshAgent={handleRefreshAgent}
 							refreshingAgent={refreshingAgent}
 							showBuiltInEnvVars
 							isSshEnabled={isSshEnabled}
 							sshRemoteId={sshRemoteConfig?.remoteId ?? undefined}
+							runsOnHost={runsOnHost}
 							enableMaestroP={enableMaestroP}
 							onEnableMaestroPChange={setEnableMaestroP}
 							maestroPMode={maestroPMode}
@@ -1185,21 +1526,39 @@ export function EditAgentModal({
 							onCodexAutoResetChange={setCodexAutoReset}
 							codexTransport={codexTransport}
 							onCodexTransportChange={setCodexTransport}
+							harnessControlMode={harnessControlMode}
+							onHarnessControlModeChange={setHarnessControlMode}
+							cyberAccessProgram={cyberAccessProgram}
+							onCyberAccessProgramChange={setCyberAccessProgram}
+							codexModelAccess={codexModelAccess}
 						/>
 					</div>
 				)}
 
-				{/* SSH Remote Execution - Top Level.
-				    Always rendered (not gated on sshRemotes.length) because the
-				    "remote-controlled" toggle inside is meaningful even when no
-				    local remotes exist - it lets a Maestro SSH'd into this
-				    machine see mirrored history for this agent. */}
-				<SshRemoteSelector
-					theme={theme}
-					sshRemotes={sshRemotes}
-					sshRemoteConfig={sshRemoteConfig}
-					onSshRemoteConfigChange={setSshRemoteConfig}
-				/>
+				{/* Independently managed agents can share mirrored history even if no
+				    SSH hosts are configured, so keep their selector in that case. */}
+				{stationOwned ? (
+					<p className="text-sm" style={{ color: theme.colors.textDim }}>
+						This agent runs on its Federation station. Change its SSH settings there.
+					</p>
+				) : (
+					<>
+						<SshRemoteSelector
+							theme={theme}
+							sshRemotes={sshRemotes}
+							sshRemoteConfig={sshRemoteConfig}
+							onSshRemoteConfigChange={setSshRemoteConfig}
+						/>
+						{session && (
+							<HostedAgentSection
+								theme={theme}
+								session={session}
+								sshRemotes={sshRemotes}
+								draftRemoteId={sshRemoteConfig?.enabled ? sshRemoteConfig.remoteId : null}
+							/>
+						)}
+					</>
+				)}
 			</div>
 		</Modal>
 	);

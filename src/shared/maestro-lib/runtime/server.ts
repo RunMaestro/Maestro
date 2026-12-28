@@ -22,6 +22,7 @@ import * as http from 'http';
 import type { Duplex } from 'stream';
 import { WebSocketServer, WebSocket } from 'ws';
 
+import { canonicalJson } from '../../canonicalJson';
 import { CLI_SECRET_HEADER } from '../../webLogin';
 import {
 	HOST_STATUS_MESSAGE,
@@ -56,7 +57,20 @@ export interface RuntimeServerOptions {
 	/** The host agreed to stop and said so; the caller shuts the process down. */
 	onStopRequested(): void;
 	/** What only the host process knows: where Cue stands, how many Cue runs are in flight, and the build version. */
-	describe?(): { cue: HostCueState; cueRuns?: number; version?: string };
+	describe?(): {
+		cue: HostCueState;
+		cueRuns?: number;
+		version?: string;
+		/** A macOS host holding the machine awake for its work in flight. */
+		preventingSleep?: boolean;
+	};
+	/**
+	 * Desktop bridge messages the runtime does not serve but the host process can, asked after the
+	 * runtime declined: Cue's, answered by the engine the host runs. The message and reply types are
+	 * the desktop's own, so no client learns anything new. `undefined` echoes the message, as for any
+	 * message nobody serves.
+	 */
+	answer?(message: Record<string, unknown>): Frame | undefined | Promise<Frame | undefined>;
 }
 
 export interface RuntimeServer {
@@ -85,8 +99,17 @@ function refuse(socket: Duplex, status: string): void {
 export async function startRuntimeServer(options: RuntimeServerOptions): Promise<RuntimeServer> {
 	const { runtime } = options;
 	const epoch = crypto.randomUUID();
-	const handle = createRequestHandler(runtime);
-	const frameState = createFrameState();
+	// Every agent record the host sends carries its live tab state, in replies and in pushes alike.
+	const handle = createRequestHandler(runtime, {
+		liveTabs: runtime.liveTabs,
+		retryingTabs: runtime.retryingTabs,
+		pianolaDrives: runtime.pianolaDrives,
+	});
+	const frameState = createFrameState(
+		runtime.liveTabs,
+		runtime.retryingTabs,
+		runtime.pianolaDrives
+	);
 	const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD_BYTES });
 	const sockets = new Set<WebSocket>();
 	const expectedPath = `/${options.token}/ws`;
@@ -98,7 +121,13 @@ export async function startRuntimeServer(options: RuntimeServerOptions): Promise
 
 	server.on('upgrade', (request, socket, head) => {
 		if (request.headers.origin !== undefined) return refuse(socket, '403 Forbidden');
-		const pathname = new URL(request.url ?? '/', 'http://127.0.0.1').pathname;
+		let pathname: string;
+		try {
+			pathname = new URL(request.url ?? '/', 'http://127.0.0.1').pathname;
+		} catch {
+			// A target such as `//a:b`. Thrown from here it would end the host.
+			return refuse(socket, '400 Bad Request');
+		}
 		const header = request.headers[CLI_SECRET_HEADER];
 		const secret = Array.isArray(header) ? header[0] : header;
 		if (!sameSecret(expectedPath, pathname) || !sameSecret(options.cliSecret, secret)) {
@@ -113,8 +142,14 @@ export async function startRuntimeServer(options: RuntimeServerOptions): Promise
 
 	/** A push every attached client hears, numbered the way the desktop numbers its own. */
 	const broadcast = (frame: Frame): void => {
-		const numbered = { ...frame, seq: ++seq };
-		for (const ws of sockets) send(ws, numbered);
+		const nextSeq = ++seq;
+		if (sockets.size === 0) return;
+		let serialized: string | undefined;
+		for (const ws of sockets) {
+			if (ws.readyState !== WebSocket.OPEN) continue;
+			serialized ??= JSON.stringify({ ...frame, seq: nextSeq });
+			ws.send(serialized);
+		}
 	};
 
 	/** A Cue run is the host's work too: it is a process only this host can end. */
@@ -138,6 +173,9 @@ export async function startRuntimeServer(options: RuntimeServerOptions): Promise
 			clients: sockets.size,
 			work: work(described.cueRuns),
 			cue: described.cue,
+			...(described.preventingSleep !== undefined
+				? { preventingSleep: described.preventingSleep }
+				: {}),
 		};
 	};
 
@@ -163,12 +201,14 @@ export async function startRuntimeServer(options: RuntimeServerOptions): Promise
 	}
 
 	async function onMessage(ws: WebSocket, raw: string): Promise<void> {
-		let message: Record<string, unknown>;
+		let parsed: unknown;
 		try {
-			message = JSON.parse(raw) as Record<string, unknown>;
+			parsed = JSON.parse(raw);
 		} catch {
 			return;
 		}
+		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+		const message = parsed as Record<string, unknown>;
 		const requestId = message.requestId;
 		const reply = (frame: Frame, afterSend?: () => void): void => {
 			const numbered = requestId === undefined ? frame : { ...frame, requestId };
@@ -181,8 +221,24 @@ export async function startRuntimeServer(options: RuntimeServerOptions): Promise
 				reply(control.frame, control.afterSend);
 				return;
 			}
-			const answer = await handle(message);
+			const answer = (await handle(message)) ?? (await options.answer?.(message));
 			if (answer) {
+				if (message.type === 'get_sessions' && answer.type === 'sessions_list') {
+					const version = crypto
+						.createHash('sha256')
+						.update(canonicalJson(answer.sessions ?? []))
+						.digest('base64url')
+						.slice(0, 16);
+					if (
+						typeof message.ifNoneMatchVersion === 'string' &&
+						message.ifNoneMatchVersion === version
+					) {
+						reply({ type: 'sessions_list', unchanged: true, version });
+						return;
+					}
+					reply({ ...answer, version });
+					return;
+				}
 				reply(answer);
 				return;
 			}

@@ -11,6 +11,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useEditorTemplateAutocomplete } from '../../../renderer/hooks/input/useEditorTemplateAutocomplete';
+import { beginImeComposition } from '../../helpers/ime';
 import type { MarkdownEditorHandle } from '../../../renderer/components/FilePreview/markdownEditor';
 
 /** Minimal stand-in for the editor: a document string and a caret offset. */
@@ -90,6 +91,29 @@ describe('useEditorTemplateAutocomplete', () => {
 		});
 		expect(taken).toBe(true);
 		expect(result.current.autocompleteState.selectedIndex).toBe(1);
+	});
+
+	it('leaves Enter to the input method during an IME composition', () => {
+		const { result } = renderHook(() =>
+			useEditorTemplateAutocomplete({ editorRef: editor.ref, onChange })
+		);
+
+		act(() => editor.type(result.current, '{{'));
+		const before = editor.state.doc;
+
+		beginImeComposition();
+		for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+			let taken = true;
+			act(() => {
+				taken = result.current.handleKeyDown(
+					new KeyboardEvent('keydown', { key: 'Enter', ...init })
+				);
+			});
+			expect(taken).toBe(false);
+		}
+
+		expect(result.current.autocompleteState.isOpen).toBe(true);
+		expect(editor.state.doc).toBe(before);
 	});
 
 	it('replaces the trigger through the editor when a variable is chosen', () => {

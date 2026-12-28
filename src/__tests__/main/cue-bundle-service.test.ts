@@ -1,5 +1,5 @@
 /**
- * The running app's bundle service: what the Cue modal's Bundles tab and
+ * The running app's bundle service: what the Export Agent and Import Agent modals and
  * `maestro-cli bundle export|import` (through the WebSocket bridge) both call.
  */
 
@@ -228,6 +228,7 @@ describe('importBundleIntoApp', () => {
 		expect(ctx.applyAgents).toHaveBeenCalledWith({
 			created: [expect.objectContaining({ id: AGENT_ID, name: 'Planner', projectRoot: dst })],
 			updated: [],
+			exact: false,
 		});
 		expect(fs.readFileSync(path.join(dst, '.maestro/cue.yaml'), 'utf-8')).toContain('hourly');
 	});
@@ -252,6 +253,7 @@ describe('importBundleIntoApp', () => {
 		expect(ctx.applyAgents).toHaveBeenLastCalledWith({
 			created: [],
 			updated: [expect.objectContaining({ id: AGENT_ID })],
+			exact: false,
 		});
 	});
 
@@ -280,8 +282,16 @@ describe('importBundleIntoApp', () => {
 		const ctx = context([]);
 
 		const results = await Promise.all([
-			importBundleIntoApp(ctx, { bundlePath: first, workspaces: { proj: dst } }),
-			importBundleIntoApp(ctx, { bundlePath: second, workspaces: { proj: dst } }),
+			importBundleIntoApp(ctx, {
+				bundlePath: first,
+				workspaces: { proj: dst },
+				allowMcpCommands: true,
+			}),
+			importBundleIntoApp(ctx, {
+				bundlePath: second,
+				workspaces: { proj: dst },
+				allowMcpCommands: true,
+			}),
 		]);
 
 		expect(results.map((r) => r.ok)).toEqual([true, true]);

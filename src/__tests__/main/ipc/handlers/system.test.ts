@@ -15,67 +15,18 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as path from 'path';
 import { ipcMain, dialog, shell, clipboard, nativeImage, BrowserWindow, App } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import Store from 'electron-store';
 import {
 	registerSystemHandlers,
+	setupLoggerEventForwarding,
 	SystemHandlerDependencies,
 } from '../../../../main/ipc/handlers/system';
 
 // Mock electron modules
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		on: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-	dialog: {
-		showOpenDialog: vi.fn(),
-		showSaveDialog: vi.fn(),
-	},
-	shell: {
-		openExternal: vi.fn(),
-		openPath: vi.fn(),
-		showItemInFolder: vi.fn(),
-		trashItem: vi.fn(),
-	},
-	BrowserWindow: {
-		getFocusedWindow: vi.fn(),
-	},
-	app: {
-		getVersion: vi.fn(),
-		getPath: vi.fn(),
-	},
-	clipboard: {
-		writeImage: vi.fn(),
-		readImage: vi.fn(),
-	},
-	nativeImage: {
-		createFromDataURL: vi.fn(),
-		createFromBuffer: vi.fn(),
-	},
-}));
-
-// Mock logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-		toast: vi.fn(),
-		autorun: vi.fn(),
-		getLogs: vi.fn(),
-		clearLogs: vi.fn(),
-		setLogLevel: vi.fn(),
-		getLogLevel: vi.fn(),
-		setMaxLogBuffer: vi.fn(),
-		getMaxLogBuffer: vi.fn(),
-		getLogFilePath: vi.fn(),
-		isFileLoggingEnabled: vi.fn(),
-		enableFileLogging: vi.fn(),
-		on: vi.fn(),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 // Mock shell detector
 vi.mock('../../../../main/utils/shellDetector', () => ({
@@ -91,9 +42,6 @@ vi.mock('../../../../main/utils/cliDetection', () => ({
 vi.mock('../../../../shared/maestro-lib/launch/getShellPath', () => ({
 	peekShellPath: vi.fn(() => '/opt/homebrew/bin:/usr/bin:/bin'),
 }));
-vi.mock('../../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-}));
 vi.mock('../../../../main/utils/execFile', () => ({
 	execFileNoThrow: vi.fn(),
 }));
@@ -101,6 +49,7 @@ vi.mock('../../../../main/utils/execFile', () => ({
 // Mock update checker
 vi.mock('../../../../main/update-checker', () => ({
 	checkForUpdates: vi.fn(),
+	listRollbackTargets: vi.fn(),
 }));
 
 // Mock auto-updater
@@ -122,27 +71,29 @@ vi.mock('../../../../main/power-manager', () => ({
 	},
 }));
 
-// Mock tunnel manager
-vi.mock('../../../../main/tunnel-manager', () => ({
-	tunnelManager: {
-		start: vi.fn(),
-		stop: vi.fn(),
-		getStatus: vi.fn(),
-	},
+// Mock the Live mode controller registry (the tunnel channels route to it)
+vi.mock('../../../../main/web-server/live-mode', () => ({
+	getLiveModeController: vi.fn(),
 }));
 
 // Mock fs
-vi.mock('fs', () => ({
-	default: {
+vi.mock('fs', async () =>
+	(await import('../../../helpers/mockFs')).createMockFsSync({
 		existsSync: vi.fn(),
-		mkdirSync: vi.fn(),
+		cpSync: vi.fn(),
 		readFileSync: vi.fn(),
-		copyFileSync: vi.fn(),
-	},
-	existsSync: vi.fn(),
-	mkdirSync: vi.fn(),
-	readFileSync: vi.fn(),
-	copyFileSync: vi.fn(),
+		realpathSync: vi.fn((target: string) => target),
+		statSync: vi.fn(() => ({ isFile: () => true, mode: 0o100644 })),
+	})
+);
+
+// shell.openPath never settles on Linux (MAESTRO-QH), so the handlers branch on
+// the platform. Default to "not Linux" so the rest of the suite is platform-neutral
+// on every CI leg; the Linux cases flip it explicitly.
+const { mockIsLinux } = vi.hoisted(() => ({ mockIsLinux: vi.fn(() => false) }));
+vi.mock('../../../../shared/platformDetection', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../../shared/platformDetection')>()),
+	isLinux: mockIsLinux,
 }));
 
 // Import mocked modules for test control
@@ -151,30 +102,35 @@ import { detectShells } from '../../../../main/utils/shellDetector';
 import { isCloudflaredInstalled } from '../../../../main/utils/cliDetection';
 import { execFileNoThrow } from '../../../../main/utils/execFile';
 import { captureException } from '../../../../main/utils/sentry';
-import { checkForUpdates } from '../../../../main/update-checker';
+import { checkForUpdates, listRollbackTargets } from '../../../../main/update-checker';
 import { setAllowPrerelease } from '../../../../main/auto-updater';
-import { tunnelManager } from '../../../../main/tunnel-manager';
+import { getLiveModeController } from '../../../../main/web-server/live-mode';
 import { powerManager } from '../../../../main/power-manager';
 import * as fsSync from 'fs';
+import { INSTALL_DIR_SYNC_PATH_ERROR } from '../../../../shared/syncPath';
 
 describe('system IPC handlers', () => {
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	let mockMainWindow: any;
 	let mockApp: any;
 	let mockSettingsStore: any;
 	let mockBootstrapStore: any;
-	let mockWebServer: any;
-	let mockTunnelManager: any;
+	let mockLiveMode: {
+		getStatus: ReturnType<typeof vi.fn>;
+		startRemoteControl: ReturnType<typeof vi.fn>;
+		stopRemoteControl: ReturnType<typeof vi.fn>;
+		getNamedTunnel: ReturnType<typeof vi.fn>;
+		setNamedTunnel: ReturnType<typeof vi.fn>;
+		getStableLink: ReturnType<typeof vi.fn>;
+		setStableLink: ReturnType<typeof vi.fn>;
+	};
 	let deps: SystemHandlerDependencies;
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-
-		// Capture all registered handlers
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		mockIsLinux.mockReturnValue(false);
+		ipc.clear();
 
 		// Setup mock main window
 		mockMainWindow = {
@@ -207,21 +163,23 @@ describe('system IPC handlers', () => {
 			delete: vi.fn(),
 		};
 
-		// Setup mock web server
-		mockWebServer = {
-			getSecureUrl: vi.fn().mockReturnValue('http://localhost:3000/token-path'),
+		// The registered Live mode controller
+		mockLiveMode = {
+			getStatus: vi.fn(),
+			startRemoteControl: vi.fn(),
+			stopRemoteControl: vi.fn(),
+			getNamedTunnel: vi.fn(() => null),
+			setNamedTunnel: vi.fn(),
+			getStableLink: vi.fn(() => null),
+			setStableLink: vi.fn(),
 		};
-
-		// Setup mock tunnel manager (use the imported mock)
-		mockTunnelManager = tunnelManager;
+		vi.mocked(getLiveModeController).mockReturnValue(mockLiveMode as any);
 
 		// Create dependencies
 		deps = {
 			getMainWindow: () => mockMainWindow,
 			app: mockApp as unknown as App,
 			settingsStore: mockSettingsStore as unknown as Store<any>,
-			tunnelManager: mockTunnelManager,
-			getWebServer: () => mockWebServer,
 			bootstrapStore: mockBootstrapStore as unknown as Store<any>,
 		};
 
@@ -238,6 +196,7 @@ describe('system IPC handlers', () => {
 			const expectedChannels = [
 				// Dialog handlers
 				'dialog:selectFolder',
+				'dialog:selectFile',
 				'dialog:saveFile',
 				// Font handlers
 				'fonts:detect',
@@ -252,6 +211,12 @@ describe('system IPC handlers', () => {
 				'tunnel:start',
 				'tunnel:stop',
 				'tunnel:getStatus',
+				'tunnel:getNamedTunnel',
+				'tunnel:setNamedTunnel',
+				'tunnel:getStableLink',
+				'tunnel:setStableLink',
+				// App handlers
+				'app:getDiagnostics',
 				// DevTools handlers
 				'devtools:open',
 				'devtools:close',
@@ -259,6 +224,7 @@ describe('system IPC handlers', () => {
 				// Update handlers
 				'updates:check',
 				'updates:checkin',
+				'updates:listRollbackTargets',
 				'updates:setAllowPrerelease',
 				// Logger handlers
 				'logger:log',
@@ -285,6 +251,8 @@ describe('system IPC handlers', () => {
 				'power:addReason',
 				'power:removeReason',
 				// Clipboard handlers
+				'app:getStartedAt',
+				'app:getHostName',
 				'clipboard:writeText',
 				'clipboard:writeImage',
 				'clipboard:readImage',
@@ -510,6 +478,55 @@ describe('system IPC handlers', () => {
 
 			expect(result).toBeNull();
 			expect(dialog.showOpenDialog).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('dialog:selectFile', () => {
+		it('opens an archive file picker without removing folder selection', async () => {
+			const selectedPath = path.resolve('releases', 'relay.tgz');
+			vi.mocked(dialog.showOpenDialog).mockResolvedValue({
+				canceled: false,
+				filePaths: [selectedPath],
+			});
+			const options = {
+				title: 'Update Relay',
+				filters: [{ name: 'Plugin archives', extensions: ['tgz', 'tar.gz'] }],
+			};
+			expect(await handlers.get('dialog:selectFile')!({} as any, options)).toBe(selectedPath);
+			expect(dialog.showOpenDialog).toHaveBeenCalledWith(mockMainWindow, {
+				properties: ['openFile'],
+				...options,
+			});
+			expect(handlers.has('dialog:selectFolder')).toBe(true);
+		});
+
+		it('remembers a valid selected file directory and forgets a retired directory', async () => {
+			const selectedPath = path.resolve('current', 'relay.tgz');
+			vi.mocked(fsSync.existsSync).mockReturnValue(true);
+			vi.mocked(fsSync.lstatSync).mockReturnValue({ isFile: () => true } as ReturnType<
+				typeof fsSync.lstatSync
+			>);
+			vi.mocked(dialog.showOpenDialog)
+				.mockResolvedValueOnce({ canceled: false, filePaths: [selectedPath] })
+				.mockResolvedValue({ canceled: true, filePaths: [] });
+			const handler = handlers.get('dialog:selectFile')!;
+			await handler({}, {});
+			await handler({}, {});
+			expect(dialog.showOpenDialog).toHaveBeenLastCalledWith(
+				mockMainWindow,
+				expect.objectContaining({ defaultPath: path.dirname(selectedPath) })
+			);
+			vi.mocked(fsSync.existsSync).mockReturnValue(false);
+			await handler({}, {});
+			expect(dialog.showOpenDialog).toHaveBeenLastCalledWith(
+				mockMainWindow,
+				expect.objectContaining({ defaultPath: undefined })
+			);
+		});
+
+		it('returns null when archive selection is cancelled', async () => {
+			vi.mocked(dialog.showOpenDialog).mockResolvedValue({ canceled: true, filePaths: [] });
+			expect(await handlers.get('dialog:selectFile')!({} as any, {})).toBeNull();
 		});
 	});
 
@@ -992,6 +1009,136 @@ describe('system IPC handlers', () => {
 			// Should not throw - logs warning instead
 			await expect(handler!({} as any, '/path/to/file.xyz')).resolves.toBeUndefined();
 		});
+
+		// MAESTRO-QH: Electron's Linux openPath never runs its completion callback,
+		// so awaiting it left the invoke unanswered ("reply was never sent").
+		it('replies on Linux even though shell.openPath never settles there', async () => {
+			mockIsLinux.mockReturnValue(true);
+			vi.mocked(fsSync.existsSync).mockReturnValue(true);
+			vi.mocked(shell.openPath).mockReturnValue(new Promise<string>(() => {}));
+
+			const handler = handlers.get('shell:openPath');
+			await expect(handler!({} as any, '/path/to/file.txt')).resolves.toBeUndefined();
+			expect(shell.openPath).toHaveBeenCalledWith(path.resolve('/path/to/file.txt'));
+		});
+
+		it('openExternal with a file:// URL also replies on Linux', async () => {
+			mockIsLinux.mockReturnValue(true);
+			vi.mocked(fsSync.existsSync).mockReturnValue(true);
+			vi.mocked(shell.openPath).mockReturnValue(new Promise<string>(() => {}));
+
+			const handler = handlers.get('shell:openExternal');
+			await expect(handler!({} as any, 'file:///tmp/report.pdf')).resolves.toBeUndefined();
+			expect(shell.openPath).toHaveBeenCalledWith('/tmp/report.pdf');
+		});
+	});
+
+	// RC-F05: a link click must never launch a program. Every route that ends in
+	// shell.openPath for a caller's path reveals an app, script or installer in the
+	// file manager instead.
+	describe('launch guard (apps, scripts and installers are revealed, never opened)', () => {
+		beforeEach(() => {
+			vi.mocked(fsSync.existsSync).mockReturnValue(true);
+			vi.mocked(shell.openPath).mockResolvedValue('');
+		});
+
+		it.each([
+			'/Applications/Calculator.app',
+			'/Users/test/Downloads/run.command',
+			'/Users/test/Downloads/install.sh',
+			'/Volumes/Installer/Setup.pkg',
+			'/Users/test/Downloads/Disk.dmg',
+			'/Users/test/Downloads/setup.exe',
+		])('shell:openPath reveals %s', async (target) => {
+			const handler = handlers.get('shell:openPath');
+			await expect(handler!({} as any, target)).resolves.toBeUndefined();
+
+			expect(shell.showItemInFolder).toHaveBeenCalledWith(path.resolve(target));
+			expect(shell.openPath).not.toHaveBeenCalled();
+		});
+
+		it('shell:openExternal reveals a file:// URL to an installer', async () => {
+			const handler = handlers.get('shell:openExternal');
+			await expect(
+				handler!({} as any, 'file:///Volumes/Installer/Setup.pkg')
+			).resolves.toBeUndefined();
+
+			expect(shell.showItemInFolder).toHaveBeenCalledWith('/Volumes/Installer/Setup.pkg');
+			expect(shell.openPath).not.toHaveBeenCalled();
+			expect(shell.openExternal).not.toHaveBeenCalled();
+		});
+
+		it('shell:openExternal reveals an absolute path to an app (an Open PR url that is a path)', async () => {
+			const handler = handlers.get('shell:openExternal');
+			await expect(handler!({} as any, '/Applications/Calculator.app')).resolves.toBeUndefined();
+
+			expect(shell.showItemInFolder).toHaveBeenCalledWith('/Applications/Calculator.app');
+			expect(shell.openPath).not.toHaveBeenCalled();
+			expect(shell.openExternal).not.toHaveBeenCalled();
+		});
+
+		it('judges the resolved target: a document name that is a symlink to an app', async () => {
+			vi.mocked(fsSync.realpathSync).mockReturnValueOnce('/Applications/Calculator.app');
+
+			const handler = handlers.get('shell:openExternal');
+			await handler!({} as any, 'file:///Users/test/Downloads/report.pdf');
+
+			expect(shell.showItemInFolder).toHaveBeenCalledWith('/Users/test/Downloads/report.pdf');
+			expect(shell.openPath).not.toHaveBeenCalled();
+		});
+
+		it.skipIf(process.platform === 'win32')(
+			'reveals a regular file with an executable bit (POSIX)',
+			async () => {
+				vi.mocked(fsSync.statSync).mockReturnValueOnce({
+					isFile: () => true,
+					mode: 0o100755,
+				} as unknown as fsSync.Stats);
+
+				const handler = handlers.get('shell:openPath');
+				await handler!({} as any, '/Users/test/repo/scripts/build');
+
+				expect(shell.showItemInFolder).toHaveBeenCalledWith(
+					path.resolve('/Users/test/repo/scripts/build')
+				);
+				expect(shell.openPath).not.toHaveBeenCalled();
+			}
+		);
+
+		it('still opens a folder, whose search bit is not an executable bit', async () => {
+			vi.mocked(fsSync.statSync).mockReturnValueOnce({
+				isFile: () => false,
+				mode: 0o40755,
+			} as unknown as fsSync.Stats);
+
+			const handler = handlers.get('shell:openPath');
+			await handler!({} as any, '/Users/test/repo');
+
+			expect(shell.openPath).toHaveBeenCalledWith(path.resolve('/Users/test/repo'));
+			expect(shell.showItemInFolder).not.toHaveBeenCalled();
+		});
+
+		it('still opens a document', async () => {
+			const handler = handlers.get('shell:openExternal');
+			await handler!({} as any, 'file:///Users/test/report.pdf');
+
+			expect(shell.openPath).toHaveBeenCalledWith('/Users/test/report.pdf');
+			expect(shell.showItemInFolder).not.toHaveBeenCalled();
+		});
+
+		it('reveals a target it cannot inspect', async () => {
+			vi.mocked(fsSync.realpathSync).mockImplementationOnce(() => {
+				throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+			});
+
+			const handler = handlers.get('shell:openPath');
+			await handler!({} as any, '/Users/test/locked/report.pdf');
+
+			expect(shell.showItemInFolder).toHaveBeenCalledWith(
+				path.resolve('/Users/test/locked/report.pdf')
+			);
+			expect(shell.openPath).not.toHaveBeenCalled();
+		});
 	});
 
 	describe('tunnel:isCloudflaredInstalled', () => {
@@ -1014,90 +1161,72 @@ describe('system IPC handlers', () => {
 		});
 	});
 
+	// The tunnel channels are the LIVE panel's Remote Control row. They route to
+	// the Live mode controller, the object `maestro-cli live tunnel` reaches too;
+	// the controller's own behavior is covered in live-mode.test.ts.
 	describe('tunnel:start', () => {
-		it('should start tunnel and return full URL with token', async () => {
-			mockWebServer.getSecureUrl.mockReturnValue('http://localhost:3000/secret-token');
-			vi.mocked(mockTunnelManager.start).mockResolvedValue({
-				success: true,
-				url: 'https://abc.trycloudflare.com',
-			});
-
-			const handler = handlers.get('tunnel:start');
-			const result = await handler!({} as any);
-
-			expect(mockTunnelManager.start).toHaveBeenCalledWith(3000);
-			expect(result).toEqual({
+		it('starts Remote Control through the Live mode controller', async () => {
+			mockLiveMode.startRemoteControl.mockResolvedValue({
 				success: true,
 				url: 'https://abc.trycloudflare.com/secret-token',
+				status: {},
 			});
+
+			const result = await handlers.get('tunnel:start')!({} as any);
+
+			expect(mockLiveMode.startRemoteControl).toHaveBeenCalledTimes(1);
+			expect(result).toEqual({ success: true, url: 'https://abc.trycloudflare.com/secret-token' });
 		});
 
-		it('should return error when web server not running', async () => {
-			deps.getWebServer = () => null;
-			handlers.clear();
-			registerSystemHandlers(deps);
+		it('relays the refusal while Live mode is off', async () => {
+			mockLiveMode.startRemoteControl.mockResolvedValue({
+				success: false,
+				error: 'Live mode is off. Turn it on before starting Remote Control.',
+				status: {},
+			});
 
-			const handler = handlers.get('tunnel:start');
-			const result = await handler!({} as any);
+			const result = await handlers.get('tunnel:start')!({} as any);
 
 			expect(result).toEqual({
 				success: false,
-				error: 'Web server not running',
+				error: 'Live mode is off. Turn it on before starting Remote Control.',
 			});
 		});
 
-		it('should return error when web server URL not available', async () => {
-			mockWebServer.getSecureUrl.mockReturnValue(null);
+		it('answers before startup has registered the controller', async () => {
+			vi.mocked(getLiveModeController).mockReturnValue(null);
 
-			const handler = handlers.get('tunnel:start');
-			const result = await handler!({} as any);
-
-			expect(result).toEqual({
-				success: false,
-				error: 'Web server not running',
-			});
-		});
-
-		it('should return tunnel manager error result', async () => {
-			mockWebServer.getSecureUrl.mockReturnValue('http://localhost:3000/token');
-			vi.mocked(mockTunnelManager.start).mockResolvedValue({
-				success: false,
-				error: 'Tunnel failed to start',
-			});
-
-			const handler = handlers.get('tunnel:start');
-			const result = await handler!({} as any);
+			const result = await handlers.get('tunnel:start')!({} as any);
 
 			expect(result).toEqual({
 				success: false,
-				error: 'Tunnel failed to start',
+				error: 'Live mode is not available yet. Try again in a moment.',
 			});
 		});
 	});
 
 	describe('tunnel:stop', () => {
-		it('should stop tunnel and return success', async () => {
-			vi.mocked(mockTunnelManager.stop).mockResolvedValue(undefined);
+		it('stops Remote Control through the Live mode controller', async () => {
+			mockLiveMode.stopRemoteControl.mockResolvedValue({ success: true, status: {} });
 
-			const handler = handlers.get('tunnel:stop');
-			const result = await handler!({} as any);
+			const result = await handlers.get('tunnel:stop')!({} as any);
 
-			expect(mockTunnelManager.stop).toHaveBeenCalled();
+			expect(mockLiveMode.stopRemoteControl).toHaveBeenCalledTimes(1);
 			expect(result).toEqual({ success: true });
 		});
 	});
 
 	describe('tunnel:getStatus', () => {
-		it('should append web server token path to running tunnel URL', async () => {
-			mockWebServer.getSecureUrl.mockReturnValue('http://localhost:3000/secret-token');
-			vi.mocked(mockTunnelManager.getStatus).mockReturnValue({
-				isRunning: true,
-				url: 'https://abc.trycloudflare.com',
-				error: null,
+		it('reads Remote Control from the controller status', async () => {
+			mockLiveMode.getStatus.mockReturnValue({
+				live: true,
+				url: 'http://192.168.1.5:3000/secret-token',
+				remoteControl: true,
+				remoteControlUrl: 'https://abc.trycloudflare.com/secret-token',
+				revision: 1,
 			});
 
-			const handler = handlers.get('tunnel:getStatus');
-			const result = await handler!({} as any);
+			const result = await handlers.get('tunnel:getStatus')!({} as any);
 
 			expect(result).toEqual({
 				isRunning: true,
@@ -1106,126 +1235,96 @@ describe('system IPC handlers', () => {
 			});
 		});
 
-		it('should not double-append token when URL already contains it', async () => {
-			mockWebServer.getSecureUrl.mockReturnValue('http://localhost:3000/secret-token');
-			vi.mocked(mockTunnelManager.getStatus).mockReturnValue({
-				isRunning: true,
-				url: 'https://abc.trycloudflare.com/secret-token',
-				error: null,
+		it('passes the tunnel error through', async () => {
+			mockLiveMode.getStatus.mockReturnValue({
+				live: true,
+				url: 'http://192.168.1.5:3000/secret-token',
+				remoteControl: false,
+				remoteControlUrl: null,
+				remoteControlError: 'cloudflared exited',
+				revision: 1,
 			});
 
-			const handler = handlers.get('tunnel:getStatus');
-			const result = await handler!({} as any);
+			const result = await handlers.get('tunnel:getStatus')!({} as any);
 
-			expect(result.url).toBe('https://abc.trycloudflare.com/secret-token');
+			expect(result).toEqual({ isRunning: false, url: null, error: 'cloudflared exited' });
 		});
 
-		it('should return bare status when tunnel is not running', async () => {
-			const mockStatus = { isRunning: false, url: null, error: null };
-			vi.mocked(mockTunnelManager.getStatus).mockReturnValue(mockStatus);
+		it('reports not running before the controller is registered', async () => {
+			vi.mocked(getLiveModeController).mockReturnValue(null);
 
-			const handler = handlers.get('tunnel:getStatus');
-			const result = await handler!({} as any);
+			const result = await handlers.get('tunnel:getStatus')!({} as any);
 
-			expect(result).toEqual(mockStatus);
-		});
-
-		it('should return bare tunnel URL when web server is unavailable', async () => {
-			deps.getWebServer = () => null;
-			vi.mocked(ipcMain.handle).mockClear();
-			handlers.clear();
-			vi.mocked(ipcMain.handle).mockImplementation((channel: string, handler: Function) => {
-				handlers.set(channel, handler);
-			});
-			registerSystemHandlers(deps);
-
-			vi.mocked(mockTunnelManager.getStatus).mockReturnValue({
-				isRunning: true,
-				url: 'https://abc.trycloudflare.com',
-				error: null,
-			});
-
-			const handler = handlers.get('tunnel:getStatus');
-			const result = await handler!({} as any);
-
-			expect(result.url).toBe('https://abc.trycloudflare.com');
+			expect(result).toEqual({ isRunning: false, url: null, error: null });
 		});
 	});
 
-	// Regression guard: a previous bug had tunnel:start returning a tokenized
-	// URL while tunnel:getStatus returned a bare one. The renderer polls
-	// getStatus every 500-2000ms, so the bare URL overwrote the good one
-	// within seconds, breaking the QR code and remote access. These tests
-	// lock in the invariant that both channels agree on the URL.
-	describe('tunnel URL consistency between start and getStatus', () => {
-		it('tunnel:start and tunnel:getStatus must return the same URL for the same session', async () => {
-			mockWebServer.getSecureUrl.mockReturnValue('http://localhost:3000/abc-123-token');
-			const bareTunnelUrl = 'https://raise-skins-flickr-wagner.trycloudflare.com';
+	describe('tunnel:getStableLink / tunnel:setStableLink', () => {
+		it('changes the link through the Live mode controller and relays its answer', async () => {
+			const answer = { success: true, stableLink: { slug: 'slug' } };
+			mockLiveMode.setStableLink.mockResolvedValue(answer);
 
-			vi.mocked(mockTunnelManager.start).mockResolvedValue({
-				success: true,
-				url: bareTunnelUrl,
-			});
-			vi.mocked(mockTunnelManager.getStatus).mockReturnValue({
-				isRunning: true,
-				url: bareTunnelUrl,
-				error: null,
-			});
-
-			const startHandler = handlers.get('tunnel:start');
-			const statusHandler = handlers.get('tunnel:getStatus');
-
-			const startResult = await startHandler!({} as any);
-			const statusResult = await statusHandler!({} as any);
-
-			expect(startResult.url).toBe(statusResult.url);
-			expect(startResult.url).toBe(`${bareTunnelUrl}/abc-123-token`);
+			expect(await handlers.get('tunnel:setStableLink')!({} as any, 'rotate')).toBe(answer);
+			expect(mockLiveMode.setStableLink).toHaveBeenCalledWith('rotate');
 		});
 
-		it('repeated polling of tunnel:getStatus must not drop the token', async () => {
-			mockWebServer.getSecureUrl.mockReturnValue('http://localhost:3000/persistent-token');
-			const bareTunnelUrl = 'https://xyz.trycloudflare.com';
+		it('reads null and refuses a change before the controller is registered', async () => {
+			vi.mocked(getLiveModeController).mockReturnValue(null);
 
-			vi.mocked(mockTunnelManager.start).mockResolvedValue({
-				success: true,
-				url: bareTunnelUrl,
+			expect(await handlers.get('tunnel:getStableLink')!({} as any)).toBeNull();
+			expect(await handlers.get('tunnel:setStableLink')!({} as any, 'on')).toEqual({
+				success: false,
+				error: 'Live mode is not available yet. Try again in a moment.',
+				stableLink: null,
 			});
-			vi.mocked(mockTunnelManager.getStatus).mockReturnValue({
-				isRunning: true,
-				url: bareTunnelUrl,
-				error: null,
-			});
+		});
+	});
 
-			const startHandler = handlers.get('tunnel:start');
-			const statusHandler = handlers.get('tunnel:getStatus');
-
-			const startResult = await startHandler!({} as any);
-			const expectedUrl = `${bareTunnelUrl}/persistent-token`;
-			expect(startResult.url).toBe(expectedUrl);
-
-			// Simulate the renderer's polling loop (useLiveOverlay.ts:131-136).
-			// Every call must return the tokenized URL - never the bare one.
-			for (let i = 0; i < 5; i++) {
-				const pollResult = await statusHandler!({} as any);
-				expect(pollResult.url).toBe(expectedUrl);
-				expect(pollResult.url).not.toBe(bareTunnelUrl);
-			}
+	describe('tunnel:getNamedTunnel / tunnel:setNamedTunnel', () => {
+		it('reports no named tunnel before one is saved', async () => {
+			expect(await handlers.get('tunnel:getNamedTunnel')!({} as any)).toBeNull();
+			expect(mockLiveMode.getNamedTunnel).toHaveBeenCalledTimes(1);
 		});
 
-		it('tunnel:getStatus URL must always contain the web server security token path', async () => {
-			mockWebServer.getSecureUrl.mockReturnValue('http://localhost:3000/mandatory-token');
-			vi.mocked(mockTunnelManager.getStatus).mockReturnValue({
-				isRunning: true,
-				url: 'https://tunnel.trycloudflare.com',
-				error: null,
+		it('reports no named tunnel before the controller is registered', async () => {
+			vi.mocked(getLiveModeController).mockReturnValue(null);
+
+			expect(await handlers.get('tunnel:getNamedTunnel')!({} as any)).toBeNull();
+		});
+
+		it('saves through the Live mode controller and relays its answer', async () => {
+			const answer = {
+				success: true,
+				namedTunnel: {
+					hostname: 'maestro.example.com',
+					kind: 'name',
+					name: 'maestro',
+					service: null,
+				},
+				status: {},
+			};
+			mockLiveMode.setNamedTunnel.mockResolvedValue(answer);
+			const input = { hostname: 'maestro.example.com', tunnel: 'maestro' };
+
+			const result = await handlers.get('tunnel:setNamedTunnel')!({} as any, input);
+
+			expect(mockLiveMode.setNamedTunnel).toHaveBeenCalledWith(input);
+			expect(result).toBe(answer);
+		});
+
+		it('refuses to save before startup has registered the controller', async () => {
+			vi.mocked(getLiveModeController).mockReturnValue(null);
+
+			const result = await handlers.get('tunnel:setNamedTunnel')!({} as any, {
+				hostname: 'maestro.example.com',
+				tunnel: 'maestro',
 			});
 
-			const handler = handlers.get('tunnel:getStatus');
-			const result = await handler!({} as any);
-
-			// The token path is required for the web server to accept the request.
-			// Without it, the remote tunnel URL 404s.
-			expect(result.url).toMatch(/\/mandatory-token$/);
+			expect(result).toEqual({
+				success: false,
+				error: 'Live mode is not available yet. Try again in a moment.',
+				namedTunnel: null,
+			});
 		});
 	});
 
@@ -1368,6 +1467,36 @@ describe('system IPC handlers', () => {
 			const result = await handler!({} as any);
 
 			expect(result).toEqual(mockUpdateInfo);
+		});
+	});
+
+	describe('updates:listRollbackTargets', () => {
+		it('lists rollback targets for the running version (stable only by default)', async () => {
+			const targets = {
+				currentVersion: '1.0.0',
+				releases: [],
+				releasesUrl: 'https://github.com/RunMaestro/Maestro/releases',
+			};
+			vi.mocked(listRollbackTargets).mockResolvedValue(targets);
+
+			const handler = handlers.get('updates:listRollbackTargets');
+			const result = await handler!({} as any);
+
+			expect(listRollbackTargets).toHaveBeenCalledWith('1.0.0', false);
+			expect(result).toEqual(targets);
+		});
+
+		it('passes the includePrerelease flag through', async () => {
+			vi.mocked(listRollbackTargets).mockResolvedValue({
+				currentVersion: '1.0.0',
+				releases: [],
+				releasesUrl: 'https://github.com/RunMaestro/Maestro/releases',
+			});
+
+			const handler = handlers.get('updates:listRollbackTargets');
+			await handler!({} as any, true);
+
+			expect(listRollbackTargets).toHaveBeenCalledWith('1.0.0', true);
 		});
 	});
 
@@ -1776,6 +1905,22 @@ describe('system IPC handlers', () => {
 			});
 		});
 
+		it('should reject a path inside the install directory (#1875)', async () => {
+			mockBootstrapStore.get.mockReturnValue(null);
+			const exe = path.join(path.resolve('/apps/Maestro'), 'Maestro.exe');
+			mockApp.getPath.mockImplementation((name: string) =>
+				name === 'exe' ? exe : '/default/path'
+			);
+
+			const handler = handlers.get('sync:setCustomPath');
+			const result = await handler!({} as any, path.join(path.dirname(exe), 'storage'));
+
+			expect(result).toEqual({ success: false, error: INSTALL_DIR_SYNC_PATH_ERROR });
+			expect(fsSync.mkdirSync).not.toHaveBeenCalled();
+			expect(fsSync.copyFileSync).not.toHaveBeenCalled();
+			expect(mockBootstrapStore.set).not.toHaveBeenCalled();
+		});
+
 		it('should migrate settings files to new location', async () => {
 			mockBootstrapStore.get.mockReturnValue(null);
 			mockApp.getPath.mockReturnValue('/default/path');
@@ -1796,6 +1941,30 @@ describe('system IPC handlers', () => {
 			expect(result.migrated).toBeGreaterThan(0);
 			expect(result.requiresRestart).toBe(true);
 			expect(mockBootstrapStore.set).toHaveBeenCalledWith('customSyncPath', '/new/path');
+		});
+
+		it('copies parked transcripts, and does not move without them', async () => {
+			mockBootstrapStore.get.mockReturnValue(null);
+			mockApp.getPath.mockReturnValue('/default/path');
+			vi.mocked(fsSync.existsSync).mockReturnValue(true);
+			const cpSync = vi.mocked(fsSync.cpSync);
+			const handler = handlers.get('sync:setCustomPath')!;
+			try {
+				await handler({} as any, '/new/path');
+				expect(cpSync).toHaveBeenCalledWith(
+					path.join('/default/path', 'parked-transcripts'),
+					path.join('/new/path', 'parked-transcripts'),
+					{ recursive: true }
+				);
+				mockBootstrapStore.set.mockClear();
+				cpSync.mockImplementation(() => {
+					throw new Error('ENOSPC');
+				});
+				expect(await handler({} as any, '/new/path')).toMatchObject({ success: false });
+				expect(mockBootstrapStore.set).not.toHaveBeenCalled();
+			} finally {
+				cpSync.mockReset();
+			}
 		});
 
 		it('should backup existing destination files', async () => {
@@ -1857,6 +2026,46 @@ describe('system IPC handlers', () => {
 			expect(result.success).toBe(false);
 			expect(result.errors).toBeDefined();
 			expect(result.errors!.length).toBeGreaterThan(0);
+		});
+	});
+
+	describe('setupLoggerEventForwarding', () => {
+		it('removes the exact destroyed listener on logger:unsubscribe so reopen cycles never accumulate listeners', () => {
+			const onListeners = new Map<string, (...args: any[]) => void>();
+			vi.mocked(ipcMain.on).mockImplementation((channel: string, listener: any) => {
+				onListeners.set(channel, listener);
+				return ipcMain;
+			});
+
+			setupLoggerEventForwarding(() => mockMainWindow);
+
+			const subscribe = onListeners.get('logger:subscribe');
+			const unsubscribe = onListeners.get('logger:unsubscribe');
+			expect(subscribe).toBeTypeOf('function');
+			expect(unsubscribe).toBeTypeOf('function');
+
+			const destroyedListeners: Array<() => void> = [];
+			const sender = {
+				id: 42,
+				once: vi.fn((event: string, fn: () => void) => {
+					if (event === 'destroyed') destroyedListeners.push(fn);
+				}),
+				removeListener: vi.fn((event: string, fn: () => void) => {
+					if (event === 'destroyed') {
+						const idx = destroyedListeners.indexOf(fn);
+						if (idx >= 0) destroyedListeners.splice(idx, 1);
+					}
+				}),
+			};
+
+			// Repeated LogViewer open/close cycles must leave 0 leaked destroyed listeners.
+			for (let i = 0; i < 5; i++) {
+				subscribe?.({ sender });
+				expect(destroyedListeners).toHaveLength(1);
+				unsubscribe?.({ sender });
+				expect(destroyedListeners).toHaveLength(0);
+			}
+			expect(sender.removeListener).toHaveBeenCalledTimes(5);
 		});
 	});
 });

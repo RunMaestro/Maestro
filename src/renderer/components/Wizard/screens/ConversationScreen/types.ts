@@ -40,7 +40,7 @@ export interface SendStateSetters {
 	setShowInitialQuestion: Dispatch<SetStateAction<boolean>>;
 	setStreamingText: Dispatch<SetStateAction<string>>;
 	setFillerPhrase: Dispatch<SetStateAction<string>>;
-	setDetectedError: Dispatch<SetStateAction<WizardError | null>>;
+	setDetectedError: (error: WizardError | null) => void;
 	setThinkingContent: Dispatch<SetStateAction<string>>;
 	setToolExecutions: Dispatch<SetStateAction<ToolExecutionEvent[]>>;
 	setErrorRetryCount: Dispatch<SetStateAction<number>>;
@@ -55,8 +55,14 @@ export type WizardConversationState = Pick<
 	| 'isConversationLoading'
 	| 'existingDocsChoice'
 	| 'plannerModel'
+	| 'customPath'
+	| 'customArgs'
+	| 'customEnvVars'
 	| 'sessionSshRemoteConfig'
+	| 'additionalDirectories'
 	| 'enableMaestroP'
 	| 'maestroPMode'
 	| 'maestroPPath'
+	| 'harnessControlMode'
+	| 'crewCompatible'
 >;

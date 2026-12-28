@@ -15,6 +15,25 @@ export const APPEARANCE_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		default: 'dracula',
 		category: 'appearance',
 	},
+	themeFollowSystem: {
+		description:
+			"Follow the device's light/dark appearance (prefers-color-scheme) instead of activeThemeId. Each client resolves it on its own, so a phone on the web interface follows the phone and the desktop follows the computer.",
+		type: 'boolean',
+		default: false,
+		category: 'appearance',
+	},
+	lightThemeId: {
+		description: 'Theme shown when themeFollowSystem is on and the device is in light appearance.',
+		type: 'string',
+		default: 'github-light',
+		category: 'appearance',
+	},
+	darkThemeId: {
+		description: 'Theme shown when themeFollowSystem is on and the device is in dark appearance.',
+		type: 'string',
+		default: 'dracula',
+		category: 'appearance',
+	},
 	themeGloss: {
 		description:
 			"How much light the app chrome catches: 'off' (flat, the shipped look), 'sheen', 'strong', or 'max'. Adds highlights and shadows only; it changes no theme color, and it has no effect on light themes.",
@@ -100,6 +119,13 @@ export const APPEARANCE_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 			'Font size in px for a file being edited, before zoom. 0 means inherit the interface font size.',
 		type: 'number',
 		default: 0,
+		category: 'appearance',
+	},
+	headingTypography: {
+		description:
+			'Per-level font overrides for rendered markdown headings, keyed h1-h6: { "h1": { "fontFamily": "Georgia", "fontSize": 28 } }. An empty fontFamily keeps the surrounding text font; a fontSize of 0 keeps the default relative size. Sizes are px before zoom. Applies to the AI chat, file previews, Auto Run, and every other rendered markdown view. Use "maestro-cli display heading" to edit one level.',
+		type: 'object',
+		default: {},
 		category: 'appearance',
 	},
 	documentGraphFontFamily: {
@@ -201,6 +227,13 @@ export const APPEARANCE_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		description: 'Alignment of user messages in the AI chat view.',
 		type: 'string',
 		default: 'right',
+		category: 'appearance',
+	},
+	curtainUpAtLaunch: {
+		description:
+			'Open the theatre curtains over the main window when Maestro starts. They hang closed while the app loads and open once it is ready, without delaying startup.',
+		type: 'boolean',
+		default: true,
 		category: 'appearance',
 	},
 	useNativeTitleBar: {
@@ -310,7 +343,7 @@ export const APPEARANCE_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 	},
 	showLeftPanelLocationPills: {
 		description:
-			'Show the REMOTE / LOCAL / GIT location pills next to agents in the left side bar.',
+			'Show the GIT pill next to git repository agents in the left side bar. The LOCAL / REMOTE / HOSTED mode pill always shows.',
 		type: 'boolean',
 		default: true,
 		category: 'appearance',
@@ -363,6 +396,13 @@ export const APPEARANCE_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		default: true,
 		category: 'appearance',
 	},
+	fileEditVimMode: {
+		description:
+			'Vim keybindings (normal, insert, and visual modes, plus :commands) in the File Preview code editor. Escape returns to normal mode instead of leaving the editor; Cmd+E / Ctrl+E still switches back to the preview.',
+		type: 'boolean',
+		default: false,
+		category: 'appearance',
+	},
 	filePreviewToolbarVisibility: {
 		description:
 			'Per-button visibility map for the file preview / edit toolbar. Keys: save, wordWrap, remoteImages, htmlRender, openInBrowser, previewTier, editToggle, editImage, copyContent, publishGist, documentGraph, openInDefault, revealInFolder, copyPath, delete.',
@@ -393,13 +433,6 @@ export const APPEARANCE_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		default: 'rich',
 		category: 'appearance',
 	},
-	fileTreeBranchConnectors: {
-		description:
-			"Draw elbow connectors from a folder's guide line into each of its children in the Files pane, and stop the guide at the folder's last child. Off by default, which draws plain full-height indent guides.",
-		type: 'boolean',
-		default: false,
-		category: 'appearance',
-	},
 	toastWidth: {
 		description:
 			"Width of toast notifications. Options: small, medium, large, dynamic (default, matches the width of the side bar on the toast's side).",
@@ -416,6 +449,13 @@ export const APPEARANCE_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 	},
 	disableConfetti: {
 		description: 'Disable confetti animations for badge unlocks and achievements.',
+		type: 'boolean',
+		default: false,
+		category: 'appearance',
+	},
+	applauseOnLevelUp: {
+		description:
+			'Play a short recording of real applause when the Standing Ovation celebrates a new conductor level. Off by default.',
 		type: 'boolean',
 		default: false,
 		category: 'appearance',

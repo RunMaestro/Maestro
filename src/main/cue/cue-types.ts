@@ -29,6 +29,10 @@ import type { CueEvent, CueEventType, CueRunStatus } from '../../shared/cue';
 /** Data passed with an agent completion notification for chaining */
 export interface AgentCompletionData {
 	sessionName?: string;
+	/** Desktop process identity, separate from the base agent used to match sources. */
+	sourceProcessId?: string;
+	/** Explicit worker tab, when the desktop process identifies one. Never guessed from the active tab. */
+	sourceTabId?: string;
 	status?: CueRunStatus;
 	exitCode?: number | null;
 	durationMs?: number;
@@ -66,9 +70,3 @@ export function createCueEvent(
 
 /** Default filename for Cue configuration */
 export const CUE_YAML_FILENAME = 'maestro-cue.yaml';
-
-/**
- * @deprecated Import CUE_CONFIG_PATH from shared/maestro-paths instead.
- * Kept for backwards compat references that check legacy location.
- */
-export const LEGACY_CUE_YAML_FILENAME = CUE_YAML_FILENAME;

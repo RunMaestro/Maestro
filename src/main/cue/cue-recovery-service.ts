@@ -23,7 +23,13 @@ import {
 	getLastHeartbeat,
 	initCueDb,
 	pruneCueEvents,
+	quarantineCorruptCueDb,
 } from './cue-db';
+import { isSqliteCorruptionError } from '../../shared/sqliteErrors';
+import {
+	formatCueStartFailureReason,
+	isCueDbFromNewerBuildError,
+} from '../../shared/cue/lease-reason';
 import {
 	reconcileMissedTimeEvents,
 	type ReconcileConfig,
@@ -31,6 +37,7 @@ import {
 } from './cue-reconciler';
 import { captureException } from '../utils/sentry';
 import type { CueConfig, CueEvent, CueSubscription } from './cue-types';
+import type { ResolveCueRunAttribution } from './stats/cue-run-attribution';
 
 /** Sleep gap threshold for triggering reconciliation. Same as the old heartbeat module. */
 export const SLEEP_THRESHOLD_MS = 120_000; // 2 minutes
@@ -54,7 +61,10 @@ export type CueRecoveryInitResult = { ok: true } | { ok: false; error: Error };
 export interface CueRecoveryServiceDeps {
 	onLog: (level: MainLogLevel, message: string, data?: unknown) => void;
 	/** Snapshot of current sessions, used by the reconciler to fire missed events. */
-	getSessions: () => Map<string, { config: CueConfig; sessionName: string }>;
+	getSessions: () => Map<
+		string,
+		{ config: CueConfig; sessionName: string; ownershipWarning?: string }
+	>;
 	/** Dispatch a missed event back through the engine's normal execution path. */
 	onDispatch: (sessionId: string, sub: CueSubscription, event: CueEvent) => void;
 	/**
@@ -74,6 +84,12 @@ export interface CueRecoveryServiceDeps {
 	 * {@link EVENT_PRUNE_AGE_MS}.
 	 */
 	getCueHistoryRetentionDays?: () => unknown;
+	/**
+	 * Finds the tokens and provider of runs the prune is about to delete, so
+	 * the daily statistics keep them. Omit (tests) to keep counts and run time
+	 * only.
+	 */
+	resolveRunAttribution?: ResolveCueRunAttribution;
 }
 
 export interface CueRecoveryService {
@@ -94,20 +110,60 @@ export interface CueRecoveryService {
 }
 
 export function createCueRecoveryService(deps: CueRecoveryServiceDeps): CueRecoveryService {
+	function openCueDb(): void {
+		initCueDb((level, msg) => deps.onLog(level as MainLogLevel, msg));
+		// Throws here when the file is damaged; the rollup itself finishes in the
+		// background, after the orphan sweep below has settled every row it reads.
+		const pruning = pruneCueEvents(
+			resolveCueHistoryRetentionMs(deps.getCueHistoryRetentionDays?.()),
+			{ orphanedMessage: ORPHANED_RUN_MESSAGE, resolveAttribution: deps.resolveRunAttribution }
+		);
+		void Promise.resolve(pruning).catch(reportPruneFailure);
+		const orphaned = failOrphanedRunningEvents(ORPHANED_RUN_MESSAGE);
+		if (orphaned > 0) {
+			deps.onLog(
+				'warn',
+				`[CUE] Marked ${orphaned} run(s) left running by an engine that exited unexpectedly as failed`
+			);
+		}
+	}
+
+	/** Not fatal: the rows that were not pruned stay, and the next engine start tries again. */
+	function reportPruneFailure(error: unknown): void {
+		const err = error instanceof Error ? error : new Error(String(error));
+		deps.onLog('warn', `[CUE] Could not prune old Cue history: ${err.message}`);
+		captureException(err, { extra: { operation: 'cue.pruneHistory' } });
+	}
+
 	function init(): CueRecoveryInitResult {
 		try {
-			initCueDb((level, msg) => deps.onLog(level as MainLogLevel, msg));
-			pruneCueEvents(resolveCueHistoryRetentionMs(deps.getCueHistoryRetentionDays?.()));
-			const orphaned = failOrphanedRunningEvents(ORPHANED_RUN_MESSAGE);
-			if (orphaned > 0) {
+			try {
+				openCueDb();
+			} catch (error) {
+				// A damaged cue.db fails the same way on every boot, so without this
+				// Cue never starts again until the user finds and deletes the file.
+				// Corruption can surface in initCueDb() or only on the first write
+				// (pruneCueEvents), which is why the whole open sequence is retried.
+				if (!isSqliteCorruptionError(error) || !quarantineCorruptCueDb()) throw error;
 				deps.onLog(
 					'warn',
-					`[CUE] Marked ${orphaned} run(s) left running by an engine that exited unexpectedly as failed`
+					'[CUE] Cue database was corrupt - moved it aside and started a new one. Past Cue activity history is not shown.'
 				);
+				// Reported, not thrown: the engine recovers, but we still want to
+				// know how often this happens.
+				captureException(error, { extra: { operation: 'cue.dbCorruptRecovered' } });
+				openCueDb();
 			}
 			return { ok: true };
 		} catch (error) {
 			const err = error instanceof Error ? error : new Error(String(error));
+			if (isCueDbFromNewerBuildError(err)) {
+				// An expected state after going back from a Release Candidate, not a
+				// bug: the newer build fenced cue.db on purpose. Say so in words the
+				// user can act on, and keep it out of Sentry.
+				deps.onLog('warn', `[CUE] ${formatCueStartFailureReason(err)} (${err.message})`);
+				return { ok: false, error: err };
+			}
 			deps.onLog(
 				'error',
 				`[CUE] Failed to initialize Cue database - engine will not start: ${err.message}`
@@ -155,6 +211,7 @@ export function createCueRecoveryService(deps: CueRecoveryServiceDeps): CueRecov
 				reconcileSessions.set(sessionId, {
 					config: state.config,
 					sessionName: state.sessionName,
+					ownershipWarning: state.ownershipWarning,
 				});
 			}
 

@@ -1,5 +1,4 @@
 import {
-	analyzeMemoryLinks,
 	discoverClaudeMemoryRoot,
 	resolveMemoryRepositoryRoot,
 } from '../shared/maestro-lib/translation/memory';
@@ -8,7 +7,8 @@ import {
 	nativeResourceVariant,
 	assertTranslationTarget,
 } from '../shared/maestro-lib/translation/resource-projections';
-import { TRANSLATION_KNOWLEDGE_ENV_VAR } from '../shared/maestro-lib/translation/knowledge-binding';
+import { buildProjectKnowledge } from '../shared/maestro-lib/translation/knowledge-binding';
+import type { ProviderAgentOverrides } from '../shared/maestro-lib/agents/providerOverrides';
 import { estimateTokenCount } from '../shared/formatters';
 import { getContextWindowForAgent } from '../shared/agentConstants';
 import { app } from 'electron';
@@ -24,16 +24,23 @@ import { isAgentBusy, type ProcessLivenessProbe } from './utils/agent-busy';
 import { capabilitySnapshots } from './agents/capability-snapshot';
 import { execGitReadOnly } from './utils/remote-git';
 import { execFileNoThrow } from './utils/execFile';
+import { readTranscriptBytes } from './utils/jsonl-stream';
 import { CodexSessionStorage } from './storage/codex-session-storage';
 import { getHistoryManager } from './history-manager';
-import { resolveAgentAccountKey } from '../shared/providerProfiles';
+import { getProviderProfileConfig, resolveAgentAccountKey } from '../shared/providerProfiles';
 import { buildAgentEnvironment } from '../shared/maestro-lib/launch/env';
 import { expandTilde, encodeClaudeProjectPath } from '../shared/pathUtils';
 import { AGENT_IDS } from '../shared/agentIds';
+import { getAgentDisplayName } from '../shared/agentMetadata';
 import { canonicalJson } from '../shared/canonicalJson';
 import { isPathAtOrUnderRoot } from '../shared/worktreePaths';
 import { createKeyedWriteQueue } from '../shared/keyedWriteQueue';
-import { createTranslationRegistry } from '../shared/maestro-lib/translation/adapters';
+import {
+	createTranslationRegistry,
+	projectConversation,
+	projectGrokConversation,
+	readGrokSessionSnapshot,
+} from '../shared/maestro-lib/translation/adapters';
 import {
 	TranslationArchive,
 	type TranslationJournal,
@@ -43,7 +50,10 @@ import {
 	reconcileConversation,
 	reconcileResource,
 } from '../shared/maestro-lib/translation/reconcile';
-import { collectTranslationResources } from '../shared/maestro-lib/translation/resources';
+import {
+	collectTranslationResources,
+	resolveProjectMemory,
+} from '../shared/maestro-lib/translation/resources';
 import { translationHash, nativeRecordKey } from '../shared/maestro-lib/translation/identity';
 import {
 	commitTranslationSession,
@@ -66,7 +76,13 @@ import type {
 	TranslationReport,
 	TranslationRequest,
 } from '../shared/maestro-lib/translation/types';
-import { TranslationSourceBusyError } from '../shared/maestro-lib/translation/types';
+import {
+	NativeSessionMissingError,
+	TranslationSourceBusyError,
+} from '../shared/maestro-lib/translation/types';
+import { ipcErrorMessage } from '../shared/serializeError';
+import { isTranscriptParked } from '../shared/parkedTranscript';
+import { withStoredTranscriptSync } from './storage/parked-transcript-store';
 
 export interface ProviderTranslationDependencies {
 	sessionsStore: Store<SessionsData>;
@@ -74,6 +90,11 @@ export interface ProviderTranslationDependencies {
 	agentConfigsStore: Store<AgentConfigsData>;
 	getAgentDetector(): AgentDetector | null;
 	getProcessManager(): ProcessLivenessProbe | null;
+}
+
+/** Whether `conversation()` found the provider no longer has this tab's transcript. */
+function isTranscriptMissing(conversation: PortableConversation): boolean {
+	return conversation.limitations.some((l) => l.code === 'native-session-missing');
 }
 
 export class ProviderTranslationService {
@@ -106,7 +127,7 @@ export class ProviderTranslationService {
 		});
 	}
 	private async identity(
-		session: StoredSession,
+		session: StoredSession & TranslatableSession,
 		provider: ToolType,
 		source: boolean,
 		checkpoint?: TranslationCheckpoint
@@ -115,11 +136,19 @@ export class ProviderTranslationService {
 		if (!detector) throw new Error('Agent detector unavailable');
 		const detected = await detector.getAgent(provider);
 		const providerConfig = this.deps.agentConfigsStore.get('configs', {})[provider] ?? {};
+		// The agent's own settings for this provider: live for the source, and for
+		// the destination only whatever it parked when it last left that provider
+		// (never the live fields, which belong to the source). A round trip
+		// (Claude -> Codex -> Claude) then returns to the agent's own Claude
+		// account, not the global default.
+		const overrides: ProviderAgentOverrides = source
+			? session
+			: (session.providerOverrides?.[provider] ?? {});
 		const env = buildAgentEnvironment({
 			surface: 'desktop',
 			globalShellEnvVars: this.deps.settingsStore.get('shellEnvVars', {}) as Record<string, string>,
 			defaultEnvVars: detected?.defaultEnvVars,
-			sessionCustomEnvVars: source ? session.customEnvVars : undefined,
+			sessionCustomEnvVars: overrides.customEnvVars,
 			agentCustomEnvVars: providerConfig.customEnvVars as Record<string, string> | undefined,
 		});
 		const selectedRoot = !source ? checkpoint?.providerRoots[provider]?.accountRoot : undefined;
@@ -133,7 +162,7 @@ export class ProviderTranslationService {
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
 		}
-		const customBinary = source ? session.customPath : undefined;
+		const customBinary = overrides.customPath;
 		const binary = customBinary || detected?.path;
 		let version = '';
 		if (binary) {
@@ -141,6 +170,28 @@ export class ProviderTranslationService {
 			if (probe.exitCode === 0) version = /\d+\.\d+\.\d+/.exec(probe.stdout)?.[0] ?? '';
 		}
 		const projectRoot = await fs.realpath(session.projectRoot || session.cwd);
+		let nativeSessionRoot: string | undefined;
+		if (provider === 'claude-code') {
+			nativeSessionRoot = path.join(root, 'projects');
+			try {
+				nativeSessionRoot = await fs.realpath(nativeSessionRoot);
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+			}
+		} else if (provider === 'grok' && root) {
+			// Grok reads and writes confine to this root, so it is only ever inside the
+			// selected account: a sessions folder linked elsewhere is refused. A folder
+			// not created yet keeps its plain path, so staging it does not change the
+			// identity the pre-commit check compares.
+			nativeSessionRoot = path.join(root, 'sessions');
+			try {
+				nativeSessionRoot = await fs.realpath(nativeSessionRoot);
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+			}
+			if (!isPathAtOrUnderRoot(nativeSessionRoot.replace(/\\/g, '/'), root.replace(/\\/g, '/')))
+				throw new Error('Grok sessions folder resolves outside the selected account');
+		}
 		const memoryProjectRoot = await resolveMemoryRepositoryRoot(projectRoot, async (cwd) => {
 			const result = await execGitReadOnly(['rev-parse', '--git-common-dir'], cwd);
 			return result.exitCode === 0 ? result.stdout : undefined;
@@ -157,6 +208,7 @@ export class ProviderTranslationService {
 			provider,
 			version,
 			accountRoot: root,
+			...(nativeSessionRoot && { nativeSessionRoot }),
 			projectRoot,
 			memoryProjectRoot,
 			userResourceRoots,
@@ -194,19 +246,68 @@ export class ProviderTranslationService {
 				],
 			};
 		if (!/^[a-zA-Z0-9_-]+$/.test(sessionId)) throw new Error('Unsafe native session ID');
-		const file =
-			identity.provider === 'claude-code'
-				? path.join(
-						identity.accountRoot,
-						'projects',
-						encodeClaudeProjectPath(identity.projectRoot),
-						`${sessionId}.jsonl`
-					)
-				: await new CodexSessionStorage().findSessionFile(sessionId, identity.accountRoot);
-		if (!file) throw new Error(`Selected native session missing for tab ${tabId}`);
-		await assertTranslationTarget(file, identity.accountRoot);
-		const stat = await fs.stat(file);
-		const bytes = await fs.readFile(file);
+		// A transcript the provider no longer has is a limitation of this tab, never a refusal of
+		// the whole review: the plan still lists it, and accepting it starts the tab fresh. Only a
+		// confirmed absence lands here; an unreadable folder or file still refuses the review.
+		const missing = (): PortableConversation => ({
+			tabId,
+			nativeSessionId: sessionId,
+			identity,
+			records: [],
+			artifacts: [],
+			limitations: [
+				{
+					code: 'native-session-missing',
+					severity: 'warning',
+					tabId,
+					message: `The ${getAgentDisplayName(identity.provider)} transcript for native session ${sessionId} is no longer on disk. Its Maestro record remains intact; accepting starts this tab without carried context.`,
+				},
+			],
+		});
+		if (identity.provider === 'grok') {
+			// Two files under the selected account and project, sampled twice by the reader.
+			let snapshot: Awaited<ReturnType<typeof readGrokSessionSnapshot>>;
+			try {
+				snapshot = await readGrokSessionSnapshot(identity, sessionId);
+			} catch (error) {
+				if (error instanceof NativeSessionMissingError) return missing();
+				throw error;
+			}
+			const bundle = adapter.extract(identity, tabId, sessionId, snapshot.bytes);
+			bundle.artifacts[0].sourcePath = snapshot.transcriptPath;
+			return bundle;
+		}
+		let file: string | null;
+		if (identity.provider === 'claude-code')
+			file = path.join(
+				identity.nativeSessionRoot ?? path.join(identity.accountRoot, 'projects'),
+				encodeClaudeProjectPath(identity.projectRoot),
+				`${sessionId}.jsonl`
+			);
+		else {
+			const unreadable = { dirs: 0, files: 0 };
+			file = await new CodexSessionStorage().findSessionFile(
+				sessionId,
+				identity.accountRoot,
+				undefined,
+				unreadable
+			);
+			if (!file && (unreadable.dirs > 0 || unreadable.files > 0))
+				throw new Error(
+					`Codex session history could not be fully read (${unreadable.dirs} folder(s), ${unreadable.files} file(s)); native session ${sessionId} may still exist`
+				);
+		}
+		if (!file) return missing();
+		await assertTranslationTarget(file, identity.nativeSessionRoot ?? identity.accountRoot);
+		let stat: Awaited<ReturnType<typeof fs.stat>>;
+		try {
+			stat = await fs.stat(file);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+			return missing();
+		}
+		// Codex compresses a rollout it is done with (`.jsonl.zst`): translate its records, not zstd frames.
+		const bytes = await readTranscriptBytes(file);
 		const after = await fs.stat(file);
 		if (stat.size !== after.size || stat.mtimeMs !== after.mtimeMs)
 			throw new Error('Native source changed during snapshot');
@@ -239,6 +340,22 @@ export class ProviderTranslationService {
 				message:
 					'Remote native translation requires an SSH adapter; local roots cannot stand in for remote accounts.',
 			});
+		// Maestro writes a Claude or Grok destination under the account folder itself
+		// and never creates that folder, so an account the provider has never used is
+		// refused here by name rather than by a symlink-escape error at staging.
+		if (
+			source.provider !== destination.provider &&
+			destination.nativeSessionRoot &&
+			!(await fs.stat(destination.accountRoot).then(
+				(stat) => stat.isDirectory(),
+				() => false
+			))
+		)
+			limitations.push({
+				code: 'destination-account-missing',
+				severity: 'block',
+				message: `The selected ${getAgentDisplayName(destination.provider)} account folder does not exist yet. Run ${getAgentDisplayName(destination.provider)} once with this account, then plan the migration again.`,
+			});
 		const tabs = translationSessionTabs(session);
 		const conversations: PortableConversation[] = [];
 		const newRecords: Record<string, number> = {};
@@ -256,9 +373,11 @@ export class ProviderTranslationService {
 		if (!busy && source.provider !== destination.provider) {
 			for (const tab of tabs) {
 				const native = await this.conversation(source, tab.id, tab.agentSessionId);
+				const whole = tab.agentSessionId ? undefined : withStoredTranscriptSync(tab as any);
 				if (
-					!tab.agentSessionId &&
-					(tab as any).logs?.some((l: any) => l.source === 'user' || l.source === 'ai')
+					whole &&
+					(isTranscriptParked(whole) ||
+						whole.logs?.some((l: any) => l.source === 'user' || l.source === 'ai'))
 				)
 					native.limitations.push({
 						code: 'missing-native-session',
@@ -267,22 +386,48 @@ export class ProviderTranslationService {
 						message:
 							'Displayed conversation has no native identity. A flattened transcript cannot be used as transport.',
 					});
-				const reconciled = reconcileConversation(native, checkpoint);
+				// A transcript that is gone is not a truncated one: reconciling it would restore the
+				// checkpoint's records and block on `truncated-native-history`, so it stays empty.
+				const reconciled = isTranscriptMissing(native)
+					? { conversation: native, newRecords: 0 }
+					: reconcileConversation(native, checkpoint);
 				// A parked destination with independently authored deltas is a real fork, not an overwrite warrant.
 				const parkedId = tab.providerSessions?.[destination.provider]?.agentSessionId;
 				if (parkedId) {
 					const parked = await this.conversation(destination, tab.id, parkedId);
-					const parkedResult = reconcileConversation(parked, checkpoint);
-					limitations.push(...parkedResult.limitations);
-					if (parkedResult.newRecords > 0)
+					if (isTranscriptMissing(parked)) {
+						// The source conversation is still carried; the generic fresh-start text would be wrong here.
 						limitations.push({
-							code: 'destination-divergence',
-							severity: 'block',
+							code: 'native-session-missing',
+							severity: 'warning',
 							tabId: tab.id,
-							message:
-								'Parked destination has new native events. Both branches are retained; choose the branch before applying.',
+							message: isTranscriptMissing(native)
+								? `The parked ${getAgentDisplayName(destination.provider)} transcript for native session ${parkedId} is no longer on disk either. Accepting starts this tab without carried context.`
+								: `The parked ${getAgentDisplayName(destination.provider)} transcript for native session ${parkedId} is no longer on disk. The source conversation is still carried; only the parked session's own history is lost.`,
 						});
-					for (const artifact of parked.artifacts) reconciled.conversation.artifacts.push(artifact);
+						// The checkpoint's transcripts (the parked one and any older round's) stay archived
+						// with their bytes, but their files may be gone: apply re-reads only the source
+						// transcript this plan just read, never an inherited one.
+						const live = new Set(native.artifacts.map((artifact) => artifact.id));
+						reconciled.conversation.artifacts = reconciled.conversation.artifacts.map((artifact) =>
+							artifact.kind === 'transcript' && !live.has(artifact.id)
+								? { ...artifact, metadata: { ...artifact.metadata, archivedOnly: true } }
+								: artifact
+						);
+					} else {
+						const parkedResult = reconcileConversation(parked, checkpoint);
+						limitations.push(...parkedResult.limitations);
+						if (parkedResult.newRecords > 0)
+							limitations.push({
+								code: 'destination-divergence',
+								severity: 'block',
+								tabId: tab.id,
+								message:
+									'Parked destination has new native events. Both branches are retained; choose the branch before applying.',
+							});
+						for (const artifact of parked.artifacts)
+							reconciled.conversation.artifacts.push(artifact);
+					}
 				}
 				conversations.push(reconciled.conversation);
 				newRecords[tab.id] = reconciled.newRecords;
@@ -304,11 +449,17 @@ export class ProviderTranslationService {
 					const nativeId = mapped ?? entry.agentSessionId;
 					if (mapped && tabs.some((tab) => tab.agentSessionId === mapped)) continue;
 					const native = await this.conversation(source, key, nativeId);
-					conversations.push(reconcileConversation(native, checkpoint).conversation);
+					conversations.push(
+						isTranscriptMissing(native)
+							? native
+							: reconcileConversation(native, checkpoint).conversation
+					);
 					for (const record of native.records)
 						nextCheckpoint.observed[nativeRecordKey(source, nativeId, record.nativeId)] =
 							record.semanticHash;
-				} catch {
+				} catch (error) {
+					// A closed history is best effort: one that cannot be read is named, never imported,
+					// and never refuses the review of the open tabs.
 					conversations.push({
 						tabId: key,
 						nativeSessionId: entry.agentSessionId,
@@ -320,7 +471,7 @@ export class ProviderTranslationService {
 					limitations.push({
 						code: 'history-provider-ownership',
 						severity: 'warning',
-						message: `History ${entry.agentSessionId} has no current-provider ownership proof. Its Maestro record remains intact; it is not imported under a guessed provider.`,
+						message: `History ${entry.agentSessionId} could not be read from the current ${getAgentDisplayName(source.provider)} account (${ipcErrorMessage(error)}). Its Maestro record remains intact; it is not imported.`,
 					});
 				}
 			}
@@ -362,46 +513,11 @@ export class ProviderTranslationService {
 				});
 		}
 
-		if (checkpoint && session.providerTranslationKnowledgeDirectory) {
-			await assertTranslationTarget(
-				session.providerTranslationKnowledgeDirectory,
-				source.projectRoot
-			);
-			const managedResources = await collectTranslationResources(
-				source,
-				{ projectKnowledge: true, selectedUserResources: [] },
-				session.providerTranslationKnowledgeDirectory
-			);
-			limitations.push(...managedResources.limitations);
-			const previousPaths = new Set(checkpoint.resources.map((a) => a.relativePath));
-			for (const artifact of managedResources.artifacts)
-				if (!previousPaths.has(artifact.relativePath)) {
-					resources.set(artifact.relativePath, artifact);
-					delete nextCheckpoint.resourceTombstones[artifact.relativePath];
-				}
+		if (checkpoint) {
 			for (const base of checkpoint.resources) {
-				let managed: TranslationArtifact | null = null;
-				const managedPath = path.join(
-					session.providerTranslationKnowledgeDirectory,
-					base.relativePath
-				);
-				try {
-					await assertTranslationTarget(managedPath, session.providerTranslationKnowledgeDirectory);
-					const bytes = await fs.readFile(managedPath);
-					managed = {
-						...base,
-						sourcePath: managedPath,
-						bytesBase64: bytes.toString('base64'),
-						sha256: translationHash(bytes),
-						...(base.metadata?.directoryLink
-							? {
-									metadata: { ...base.metadata, directoryLink: false, originalDirectoryLink: true },
-								}
-							: {}),
-					};
-				} catch (error) {
-					if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-				}
+				// Project memory is one live store both providers use, so there is nothing to
+				// reconcile. A checkpoint from a build that copied it still lists it.
+				if (base.kind === 'memory' && base.scope === 'project') continue;
 				let original: TranslationArtifact | null = resources.get(base.relativePath) ?? null;
 				if (!original) {
 					const file = base.originPath ?? base.sourcePath;
@@ -415,12 +531,16 @@ export class ProviderTranslationService {
 							sourcePath: file,
 							bytesBase64: bytes.toString('base64'),
 							sha256: translationHash(bytes),
+							...(base.metadata?.originalDirectoryLink
+								? { metadata: { ...base.metadata, directoryLink: true } }
+								: {}),
 						};
 					} catch (error) {
 						if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
 					}
 				}
-				let activeVariant = managed;
+				// Unchanged until a file this agent's own switch created says otherwise.
+				let activeVariant: TranslationArtifact | null = base;
 				for (const [file, owned] of Object.entries(checkpoint.ownedResources ?? {})) {
 					if (owned.resourceKey !== base.relativePath) continue;
 					let bytes: Buffer | undefined;
@@ -440,7 +560,7 @@ export class ProviderTranslationService {
 							code: 'resource-conflict',
 							severity: 'block',
 							artifactId: base.id,
-							message: `Native and managed versions both changed: ${base.relativePath}. Both variants are retained.`,
+							message: `Two destination copies both changed: ${base.relativePath}. Both variants are retained.`,
 						});
 						if (variant)
 							resources.set(`conflicts/${translationHash(file)}/${base.relativePath}`, {
@@ -459,7 +579,7 @@ export class ProviderTranslationService {
 						code: 'resource-conflict',
 						severity: 'block',
 						artifactId: base.id,
-						message: `Both versions changed: ${base.relativePath}. Native and managed variants are retained.`,
+						message: `Both providers changed ${base.relativePath}. Both versions are retained.`,
 					});
 					if (activeVariant)
 						resources.set(`conflicts/${base.id}/${base.relativePath}`, {
@@ -480,12 +600,11 @@ export class ProviderTranslationService {
 							severity: 'block',
 							artifactId: base.id,
 							message:
-								'A managed instruction deletion cannot disable a user-owned native instruction file. Resolve its canonical discovery binding first.',
+								'An instruction deletion cannot disable a user-owned native instruction file. Resolve its canonical discovery binding first.',
 						});
 				} else {
-					const selected = (
-						delta.state === 'destination' ? original : (activeVariant ?? original)
-					)!;
+					// The user's own file is the source of truth while it holds the winning bytes.
+					const selected = (original?.sha256 === delta.value ? original : activeVariant)!;
 					resources.set(base.relativePath, {
 						...selected,
 						...(original && original.sha256 === delta.value
@@ -495,19 +614,6 @@ export class ProviderTranslationService {
 				}
 			}
 		}
-		const memoryLinks = analyzeMemoryLinks(
-			new Map(
-				[...resources.values()]
-					.filter((a) => a.kind === 'memory')
-					.map((a) => [a.relativePath, Buffer.from(a.bytesBase64, 'base64').toString('utf8')])
-			)
-		);
-		for (const link of memoryLinks.brokenLinks)
-			limitations.push({
-				code: 'broken-memory-link',
-				severity: 'block',
-				message: `Memory ${link.source} links to missing topic ${link.target}.`,
-			});
 		const resourceProjections = await planResourceProjections(
 			[...resources.values()],
 			destination,
@@ -526,8 +632,45 @@ export class ProviderTranslationService {
 			destination.provider,
 			capabilitySnapshots.get(destination.provider)
 		);
+		// Grok's window belongs to the selected model and account and is unknown
+		// here (0), so it is reported instead of passing a check against nothing.
+		if (destination.provider === 'grok' && capacity <= 0)
+			limitations.push({
+				code: 'context-capacity-unknown',
+				severity: 'warning',
+				message:
+					'The Grok context window for the selected model is unknown, so the carried history is not checked against it. No history is truncated or summarized.',
+			});
 		for (const conversation of conversations) {
-			if (estimateTokenCount(canonicalJson(conversation.records.map((r) => r.blocks))) > capacity)
+			let projected: unknown[] = [];
+			if (destination.provider === 'codex' || destination.provider === 'claude-code')
+				projected = projectConversation(conversation, destination.provider, 'capacity-preview').map(
+					(row) => row.item
+				);
+			else if (destination.provider === 'grok') {
+				const visible = conversation.records.some(
+					(r) => r.role === 'user' || r.role === 'assistant'
+				);
+				try {
+					projected = projectGrokConversation(conversation).map((row) => row.item);
+				} catch (error) {
+					limitations.push({
+						code: 'grok-projection-refused',
+						severity: 'block',
+						tabId: conversation.tabId,
+						message: `This conversation cannot be written as a Grok session: ${error instanceof Error ? error.message : String(error)}`,
+					});
+				}
+				if (visible && !this.destinationModel(session, destination.provider, conversation.tabId))
+					limitations.push({
+						code: 'destination-model-missing',
+						severity: 'block',
+						tabId: conversation.tabId,
+						message:
+							'Select a Grok model for this agent before migrating. A Grok session names its model; none is copied from the source or invented.',
+					});
+			}
+			if (capacity > 0 && estimateTokenCount(canonicalJson(projected)) > capacity)
 				limitations.push({
 					code: 'context-capacity',
 					severity: 'block',
@@ -567,8 +710,46 @@ export class ProviderTranslationService {
 			projections: resourceProjections.projections,
 		};
 	}
+	/**
+	 * The model a tab runs with on the destination after commit: its parked
+	 * destination model (restored by the provider switch), else the provider's
+	 * configured model. The source model is never used.
+	 */
+	private destinationModel(
+		session: StoredSession & TranslatableSession,
+		provider: ToolType,
+		tabId: string
+	): string | undefined {
+		const tab = translationSessionTabs(session).find((t) => t.id === tabId);
+		const configured = this.deps.agentConfigsStore.get('configs', {})[provider]?.model;
+		return [tab?.providerSessions?.[provider]?.customModel, configured]
+			.find((model): model is string => typeof model === 'string' && model.trim().length > 0)
+			?.trim();
+	}
+	/** What the destination must be told about. Claude loads its own memory, so it is never told of it. */
+	private async projectKnowledge(journal: TranslationJournal) {
+		const { source, destination } = journal.plan;
+		const claude =
+			source.provider === 'claude-code' ? source : journal.checkpoint?.providerRoots['claude-code'];
+		const memory =
+			claude && destination.provider !== 'claude-code'
+				? await resolveProjectMemory(claude)
+				: undefined;
+		return buildProjectKnowledge({
+			resources: journal.resources,
+			destination: destination.provider,
+			memoryDirectory: memory?.directory,
+			subagentMemoryDirectories: memory?.subagentDirectories,
+		});
+	}
 	private host(journal: TranslationJournal): TranslationTransactionHost {
 		return {
+			destinationModel: (tabId) =>
+				this.destinationModel(
+					this.session(journal.plan.agentId),
+					journal.plan.destination.provider,
+					tabId
+				),
 			assertSourceUnchanged: async (operation) => {
 				const session = this.session(operation.plan.agentId);
 				if (session.toolType !== operation.plan.source.provider)
@@ -583,23 +764,16 @@ export class ProviderTranslationService {
 				const actual = await this.identity(session, session.toolType, true, operation.checkpoint);
 				if (canonicalJson(actual) !== canonicalJson(operation.plan.source))
 					throw new Error('Source account, project root or provider version changed');
-				if (session.providerTranslationKnowledgeDirectory)
-					await assertTranslationTarget(
-						session.providerTranslationKnowledgeDirectory,
-						actual.projectRoot
-					);
+				const destination = await this.identity(
+					session,
+					operation.plan.destination.provider,
+					false,
+					operation.checkpoint
+				);
+				if (canonicalJson(destination) !== canonicalJson(operation.plan.destination))
+					throw new Error('Destination account, project root or provider version changed');
 				for (const artifact of operation.resources)
 					if (path.isAbsolute(artifact.sourcePath)) {
-						const managedDirectory = session.providerTranslationKnowledgeDirectory;
-						if (
-							managedDirectory &&
-							isPathAtOrUnderRoot(
-								path.resolve(artifact.sourcePath).replace(/\\/g, '/'),
-								path.resolve(managedDirectory).replace(/\\/g, '/')
-							) &&
-							!artifact.metadata?.directoryLink
-						)
-							await assertTranslationTarget(artifact.sourcePath, managedDirectory);
 						const bytes = artifact.metadata?.directoryLink
 							? Buffer.from(await fs.readlink(artifact.sourcePath))
 							: await fs.readFile(artifact.sourcePath);
@@ -608,7 +782,11 @@ export class ProviderTranslationService {
 					}
 				for (const conversation of operation.conversations)
 					for (const artifact of conversation.artifacts) {
-						if (artifact.kind === 'transcript' && path.isAbsolute(artifact.sourcePath)) {
+						if (
+							artifact.kind === 'transcript' &&
+							path.isAbsolute(artifact.sourcePath) &&
+							!artifact.metadata?.archivedOnly
+						) {
 							const identity = [
 								operation.plan.source,
 								operation.plan.destination,
@@ -616,12 +794,17 @@ export class ProviderTranslationService {
 							].find((root) =>
 								isPathAtOrUnderRoot(
 									path.resolve(artifact.sourcePath).replace(/\\/g, '/'),
-									path.resolve(root.accountRoot).replace(/\\/g, '/')
+									path.resolve(root.nativeSessionRoot ?? root.accountRoot).replace(/\\/g, '/')
 								)
 							);
 							if (!identity) throw new Error('Native source is outside selected provider accounts');
-							await assertTranslationTarget(artifact.sourcePath, identity.accountRoot);
-							if (translationHash(await fs.readFile(artifact.sourcePath)) !== artifact.sha256)
+							await assertTranslationTarget(
+								artifact.sourcePath,
+								identity.nativeSessionRoot ?? identity.accountRoot
+							);
+							if (
+								translationHash(await readTranscriptBytes(artifact.sourcePath)) !== artifact.sha256
+							)
 								throw new Error('Native source changed since preflight');
 						}
 					}
@@ -633,27 +816,32 @@ export class ProviderTranslationService {
 				this.session(journal.plan.agentId).providerMigration?.operationId === id &&
 				this.session(journal.plan.agentId).toolType === journal.plan.destination.provider,
 			commit: async (operation) => {
+				const projectKnowledge = await this.projectKnowledge(operation);
 				this.persist(operation.plan.agentId, (session) => {
 					const result = commitTranslationSession(
 						session,
 						operation.plan.destination.provider,
 						operation.plan.id,
 						operation.mappings,
-						operation.knowledgeDirectory
+						projectKnowledge
 					);
-					const envKey =
-						operation.plan.destination.provider === 'codex' ? 'CODEX_HOME' : 'CLAUDE_CONFIG_DIR';
+					const destinationProvider = operation.plan.destination.provider;
+					// The destination account binds through its own variable (GROK_HOME for
+					// Grok), never another provider's; an inline Grok credential is not carried.
+					const envKey = getProviderProfileConfig(destinationProvider)?.envVar;
+					if (!envKey) throw new Error(`No account variable for ${destinationProvider}`);
+					const inherited: Record<string, string> = {
+						...((this.deps.agentConfigsStore.get('configs', {})[destinationProvider]
+							?.customEnvVars as Record<string, string> | undefined) ?? {}),
+					};
+					if (destinationProvider === 'grok') delete inherited.GROK_AUTH;
 					return {
 						...result,
 						providerMigration: { ...result.providerMigration!, state: 'committing' },
 						customEnvVars: {
-							...(this.deps.agentConfigsStore.get('configs', {})[
-								operation.plan.destination.provider
-							]?.customEnvVars ?? {}),
+							...inherited,
+							...result.customEnvVars,
 							[envKey]: operation.plan.destination.accountRoot,
-							...(operation.knowledgeDirectory && {
-								[TRANSLATION_KNOWLEDGE_ENV_VAR]: operation.knowledgeDirectory,
-							}),
 						},
 					};
 				});

@@ -1,5 +1,4 @@
 import { AutoRunStats } from '../../AutoRunStats';
-import { ChartErrorBoundary } from '../../ChartErrorBoundary';
 import { LongestAutoRunsTable } from '../../LongestAutoRunsTable';
 import { PercentilesCard } from '../../PercentilesCard';
 import { TasksByHourChart } from '../../TasksByHourChart';
@@ -8,28 +7,15 @@ import { DashboardSection } from '../components';
 import { DashboardTabPanel } from './DashboardTabPanel';
 import type { AutoRunViewProps } from './types';
 
-export function AutoRunView({
-	data,
-	timeRange,
-	theme,
-	layout,
-	focusedSection,
-	setSectionRef,
-	handleSectionKeyDown,
-}: AutoRunViewProps) {
+export function AutoRunView({ data, timeRange, theme }: AutoRunViewProps) {
 	return (
 		<DashboardTabPanel viewMode="autorun">
 			<DashboardSection
 				sectionId="autorun-stats"
-				focusedSection={focusedSection}
-				setSectionRef={setSectionRef}
-				handleSectionKeyDown={handleSectionKeyDown}
-				theme={theme}
+				chartName="Auto Run Stats"
 				style={{ animationDelay: '0ms' }}
 			>
-				<ChartErrorBoundary theme={theme} chartName="Auto Run Stats">
-					<AutoRunStats timeRange={timeRange} theme={theme} columns={layout.autoRunStatsCols} />
-				</ChartErrorBoundary>
+				<AutoRunStats timeRange={timeRange} theme={theme} />
 			</DashboardSection>
 
 			{/* Wizard: what the /wizard conversations cost and produced.
@@ -38,59 +24,41 @@ export function AutoRunView({
 			    documents Auto Run then executes. */}
 			<DashboardSection
 				sectionId="wizard-stats"
-				focusedSection={focusedSection}
-				setSectionRef={setSectionRef}
-				handleSectionKeyDown={handleSectionKeyDown}
-				theme={theme}
+				chartName="Wizard Stats"
 				style={{ animationDelay: '25ms' }}
 			>
-				<ChartErrorBoundary theme={theme} chartName="Wizard Stats">
-					<WizardStats timeRange={timeRange} theme={theme} />
-				</ChartErrorBoundary>
+				<WizardStats timeRange={timeRange} theme={theme} />
 			</DashboardSection>
 
 			<DashboardSection
 				sectionId="autorun-task-percentiles"
-				focusedSection={focusedSection}
-				setSectionRef={setSectionRef}
-				handleSectionKeyDown={handleSectionKeyDown}
-				theme={theme}
+				chartName="Auto Run Agent Turn Duration Percentiles"
 				style={{ animationDelay: '50ms' }}
 			>
-				<ChartErrorBoundary theme={theme} chartName="Auto Run Task Duration Percentiles">
-					<PercentilesCard
-						theme={theme}
-						title="Task Duration Percentiles"
-						unitLabel="tasks"
-						distribution={data.autoRunTaskDurationPercentiles}
-					/>
-				</ChartErrorBoundary>
+				{/* Per agent TURN (one invocation on a document), not per checkbox:
+				    the tiles above count checkboxes, this reads auto_run_tasks. */}
+				<PercentilesCard
+					theme={theme}
+					title="Agent Turn Duration Percentiles"
+					unitLabel="agent turns"
+					distribution={data.autoRunTaskDurationPercentiles}
+				/>
 			</DashboardSection>
 
 			<DashboardSection
 				sectionId="tasks-by-hour"
-				focusedSection={focusedSection}
-				setSectionRef={setSectionRef}
-				handleSectionKeyDown={handleSectionKeyDown}
-				theme={theme}
+				chartName="Agent Turns by Time of Day"
 				style={{ animationDelay: '100ms' }}
 			>
-				<ChartErrorBoundary theme={theme} chartName="Tasks by Hour">
-					<TasksByHourChart timeRange={timeRange} theme={theme} />
-				</ChartErrorBoundary>
+				<TasksByHourChart timeRange={timeRange} theme={theme} />
 			</DashboardSection>
 
 			<DashboardSection
 				sectionId="longest-autoruns"
-				focusedSection={focusedSection}
-				setSectionRef={setSectionRef}
-				handleSectionKeyDown={handleSectionKeyDown}
-				theme={theme}
+				chartName="Longest Auto Runs"
 				style={{ animationDelay: '200ms' }}
 			>
-				<ChartErrorBoundary theme={theme} chartName="Longest Auto Runs">
-					<LongestAutoRunsTable timeRange={timeRange} theme={theme} />
-				</ChartErrorBoundary>
+				<LongestAutoRunsTable timeRange={timeRange} theme={theme} />
 			</DashboardSection>
 		</DashboardTabPanel>
 	);

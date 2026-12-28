@@ -50,6 +50,7 @@ import {
 	type GitHubLabelEventSnapshot,
 	type GitHubLabelFilters,
 } from './cue-github-items';
+import { resolveSusFactorMaxChars } from './cue-susfactor';
 
 export type { GitHubComment } from './cue-github-items';
 
@@ -160,17 +161,6 @@ function labelSnapshotFromFeed(ev: RawLabelEvent): GitHubLabelEventSnapshot {
 	};
 }
 
-/**
- * Render a comment list into the `{{CUE_NEW_COMMENTS}}` template variable.
- * Returns an empty string when there are no new comments so the prompt
- * substitution leaves a clean gap rather than emitting "no comments" filler.
- * Exported for the template context builder.
- */
-export function formatNewCommentsForTemplate(comments: GitHubComment[]): string {
-	if (comments.length === 0) return '';
-	return comments.map((c) => `[@${c.author} at ${c.createdAt}]\n${c.body}`).join('\n\n---\n\n');
-}
-
 /** Max backoff for GitHub rate-limit recovery. One hour is the standard
  * window for primary rate limits on personal tokens; secondary limits expire
  * sooner but we don't get reliable signals to distinguish them. */
@@ -231,6 +221,9 @@ const ghEnv = getExpandedEnv();
  * nothing downstream (logs, Sentry, the Cue database) can carry one.
  * `onTokenProblems` receives the unusable token files, by name and path.
  */
+/** Raised stdout/stderr cap for `gh` CLI JSON responses (F-16). */
+export const GITHUB_CLI_MAX_BUFFER_BYTES = 16 * 1024 * 1024;
+
 function execFileAsync(
 	cmd: string,
 	args: string[],
@@ -240,13 +233,18 @@ function execFileAsync(
 	const { env, tokens, problems } = buildGhEnv(ghEnv);
 	onTokenProblems?.(problems);
 	return new Promise((resolve, reject) => {
-		cpExecFile(cmd, args, { ...opts, env }, (error, stdout, stderr) => {
-			if (error) {
-				reject(scrubGhError(error, tokens));
-			} else {
-				resolve({ stdout: stdout.toString(), stderr: stderr.toString() });
+		cpExecFile(
+			cmd,
+			args,
+			{ maxBuffer: GITHUB_CLI_MAX_BUFFER_BYTES, ...opts, env },
+			(error, stdout, stderr) => {
+				if (error) {
+					reject(scrubGhError(error, tokens));
+				} else {
+					resolve({ stdout: stdout.toString(), stderr: stderr.toString() });
+				}
 			}
-		});
+		);
 	});
 }
 
@@ -317,11 +315,14 @@ export interface CueGitHubPollerConfig {
 	onReady?: (handle: { pollNow: () => void; getRepo: () => string | null }) => void;
 	/**
 	 * Optional gate: when this returns `false`, doPoll skips the HTTP fetch
-	 * to gh CLI. The 24h prune timer keeps running (cheap). Used by the
-	 * visibility-aware pause; see CLAUDE-PERFORMANCE.md§"Visibility-Aware
-	 * Operations". Defaults to always-active when omitted.
+	 * to gh CLI. The 24h prune timer keeps running (cheap). The GitHub
+	 * trigger source does not pass it. Defaults to always-active when omitted.
 	 */
 	isActive?: () => boolean;
+	/** Whether SusFactor truncation alignment is active (defaults to true). */
+	susfactorEnabled?: boolean;
+	/** Max cumulative characters scored/injected when SusFactor is active (defaults to 20,000). */
+	susfactorMaxChars?: number;
 }
 
 /**
@@ -389,8 +390,9 @@ export function createCueGitHubPoller(config: CueGitHubPollerConfig): () => void
 
 	async function resolveGh(): Promise<string | null> {
 		if (ghCommand !== null) return ghCommand;
+		let cmd: string | null = null;
 		try {
-			const cmd = await resolveGhPath();
+			cmd = await resolveGhPath();
 			await runGh(cmd, ['--version']);
 			ghCommand = cmd;
 		} catch (err) {
@@ -398,7 +400,22 @@ export function createCueGitHubPoller(config: CueGitHubPollerConfig): () => void
 			// Sentry report fires for every shape EXCEPT ENOENT. Errors without
 			// a `code` (e.g. unexpected throws from `resolveGhPath`) used to slip
 			// through the old `code && code !== 'ENOENT'` guard silently.
-			const code = (err as { code?: string } | undefined)?.code;
+			const code = (err as { code?: unknown } | undefined)?.code;
+			// A NUMERIC code means the binary we resolved actually ran and exited
+			// non-zero: the user's own gh install is broken, not our lookup. The
+			// common case is a version-manager shim with no version selected
+			// (asdf: "No version is set for command gh"), which fails identically
+			// on every poll, so reporting it paged Sentry once per tick from a
+			// single machine (MAESTRO-15J). Say what is wrong instead, quoting the
+			// tool's own explanation so the user can act on it.
+			if (typeof code === 'number') {
+				const detail = err instanceof Error ? err.message.split('\n')[1]?.trim() : '';
+				onLog(
+					'warn',
+					`[CUE] GitHub CLI (gh) at "${cmd}" exited with code ${code} - skipping "${triggerName}"${detail ? `: ${detail}` : ''}`
+				);
+				return null;
+			}
 			onLog('warn', `[CUE] GitHub CLI (gh) not found - skipping "${triggerName}"`);
 			if (code !== 'ENOENT') {
 				void captureException(err, { operation: 'cue:github:resolveGh', triggerName });
@@ -464,12 +481,18 @@ export function createCueGitHubPoller(config: CueGitHubPollerConfig): () => void
 	 * a re-fire. Rate limit errors bubble up so the outer doPoll can apply
 	 * exponential backoff.
 	 */
+	interface FetchedCommentsResult {
+		comments: GitHubComment[];
+		omitted: boolean;
+		lastIncludedCreatedAt: string | null;
+	}
+
 	async function fetchNewComments(
 		itemType: 'pr' | 'issue',
 		repo: string,
 		itemNumber: number,
 		sinceIso: string | null
-	): Promise<GitHubComment[] | null> {
+	): Promise<FetchedCommentsResult | null> {
 		try {
 			const { stdout } = await runGh(
 				ghCommand!,
@@ -479,7 +502,7 @@ export function createCueGitHubPoller(config: CueGitHubPollerConfig): () => void
 			const parsed = JSON.parse(stdout) as { comments?: RawGitHubComment[] };
 			const rawComments = parsed.comments ?? [];
 			const sinceMs = sinceIso ? Date.parse(sinceIso) : 0;
-			const filtered = rawComments
+			const mapped = rawComments
 				.filter((c) => {
 					if (!c.createdAt) return false;
 					if (!sinceMs) return true;
@@ -492,8 +515,49 @@ export function createCueGitHubPoller(config: CueGitHubPollerConfig): () => void
 					body: (c.body ?? '').slice(0, 5000),
 					createdAt: c.createdAt ?? '',
 					url: c.url ?? '',
-				}));
-			return filtered;
+				}))
+				.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+			if (config.susfactorEnabled === false) {
+				return {
+					comments: mapped,
+					omitted: false,
+					lastIncludedCreatedAt: mapped.length > 0 ? mapped[mapped.length - 1].createdAt : null,
+				};
+			}
+			// Bound cumulative comment bytes to the active SusFactor scan budget
+			// so unscanned tail comments cannot ride past MAX_SCORED_CHARS (F-04).
+			// Track when comments are omitted so the retrigger cursor does not
+			// advance past unread comments.
+			let remaining = resolveSusFactorMaxChars(config.susfactorMaxChars);
+			const bounded: GitHubComment[] = [];
+			let omitted = false;
+			for (let i = 0; i < mapped.length; i++) {
+				const comment = mapped[i];
+				if (comment.body.length === 0) {
+					bounded.push(comment);
+					continue;
+				}
+				if (remaining <= 0) {
+					omitted = true;
+					break;
+				}
+				if (comment.body.length <= remaining) {
+					bounded.push(comment);
+					remaining -= comment.body.length;
+				} else {
+					bounded.push({ ...comment, body: comment.body.slice(0, remaining) });
+					remaining = 0;
+					if (i + 1 < mapped.length) {
+						omitted = true;
+					}
+					break;
+				}
+			}
+			return {
+				comments: bounded,
+				omitted,
+				lastIncludedCreatedAt: bounded.length > 0 ? bounded[bounded.length - 1].createdAt : null,
+			};
 		} catch (err) {
 			if (isGitHubRateLimitError(err)) throw err;
 			const message = err instanceof Error ? err.message : String(err);
@@ -536,13 +600,17 @@ export function createCueGitHubPoller(config: CueGitHubPollerConfig): () => void
 
 		if (decision.kind === 'retrigger') {
 			// Held from the decision on, so a webhook cannot fire the same change
-			// while the comments load or the event is scored.
+			// while the comments load or the event is scored. When the SusFactor
+			// comment batch budget omits later comments, advance the cursor only
+			// to the last included comment so omitted comments are delivered on
+			// the next poll instead of falling behind `updatedAt`.
+			let recordedRevision = updatedAt;
 			const reservation = reserveGitHubChange(subscriptionId, itemKey, () =>
-				recordGitHubRetrigger(subscriptionId, itemKey, updatedAt)
+				recordGitHubRetrigger(subscriptionId, itemKey, recordedRevision)
 			);
-			let newComments: GitHubComment[] | null;
+			let fetched: FetchedCommentsResult | null;
 			try {
-				newComments = await fetchNewComments(
+				fetched = await fetchNewComments(
 					itemEventType === 'github.pull_request' ? 'pr' : 'issue',
 					repo,
 					item.number,
@@ -551,6 +619,16 @@ export function createCueGitHubPoller(config: CueGitHubPollerConfig): () => void
 			} catch (err) {
 				reservation.release();
 				throw err;
+			}
+			if (fetched?.omitted && fetched.lastIncludedCreatedAt) {
+				const lastIncludedMs = Date.parse(fetched.lastIncludedCreatedAt);
+				const updatedAtMs = Date.parse(updatedAt);
+				if (
+					Number.isFinite(lastIncludedMs) &&
+					(!Number.isFinite(updatedAtMs) || lastIncludedMs < updatedAtMs)
+				) {
+					recordedRevision = fetched.lastIncludedCreatedAt;
+				}
 			}
 			const current = getGitHubItemState(subscriptionId, itemKey);
 			if (
@@ -565,7 +643,7 @@ export function createCueGitHubPoller(config: CueGitHubPollerConfig): () => void
 			fire(
 				buildGitHubItemEvent(itemEventType, triggerName, repo, item, {
 					retriggerCount: current.fireCount + 1,
-					newComments: newComments ?? [],
+					newComments: fetched?.comments ?? [],
 				}),
 				reservation
 			);

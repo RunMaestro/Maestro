@@ -22,9 +22,11 @@ import {
 import { generateProseStyles } from '../../../utils/markdownConfig';
 import { Markdown } from '../../Markdown';
 import { openUrl } from '../../../utils/openUrl';
+import { useEventListener } from '../../../hooks/utils/useEventListener';
 import { STATUS_COLORS } from '../helpers/statusInfo';
 import { useDocumentCycle } from '../hooks/useDocumentCycle';
 import { IssueCard } from './IssueCard';
+import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
 
 export interface RepositoryDetailViewProps {
 	theme: Theme;
@@ -78,15 +80,15 @@ export function RepositoryDetailView({
 		[theme]
 	);
 
-	useEffect(() => {
-		const handleClickOutside = (e: MouseEvent) => {
+	useEventListener(
+		'mousedown',
+		(e) => {
 			if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
 				setShowDocDropdown(false);
 			}
-		};
-		document.addEventListener('mousedown', handleClickOutside);
-		return () => document.removeEventListener('mousedown', handleClickOutside);
-	}, []);
+		},
+		{ target: document }
+	);
 
 	useEffect(() => {
 		if (selectedIssue && selectedIssue.documentPaths.length > 0) {
@@ -133,12 +135,12 @@ export function RepositoryDetailView({
 							Maestro Symphony:{' '}
 							<button
 								type="button"
-								className="hover:underline inline-flex items-center gap-1"
+								className="min-w-0 max-w-full hover:underline inline-flex items-center gap-1"
 								style={{ color: theme.colors.accent }}
 								onClick={() => handleOpenExternal(repo.url)}
 								title="View repository on GitHub"
 							>
-								{repo.name}
+								<span className="truncate">{repo.name}</span>
 								<ExternalLink className="w-3.5 h-3.5" />
 							</button>
 						</h2>
@@ -191,11 +193,13 @@ export function RepositoryDetailView({
 						{repo.maintainer.url ? (
 							<button
 								type="button"
-								className="text-sm hover:underline inline-flex items-center gap-1"
+								className="min-w-0 max-w-full text-sm hover:underline inline-flex items-center gap-1"
 								style={{ color: theme.colors.accent }}
 								onClick={() => handleOpenExternal(repo.maintainer.url!)}
 							>
-								{repo.maintainer.name}
+								<span className="truncate" title={repo.maintainer.name}>
+									{repo.maintainer.name}
+								</span>
 								<ExternalLink className="w-3 h-3" />
 							</button>
 						) : (
@@ -382,10 +386,9 @@ export function RepositoryDetailView({
 
 									{showDocDropdown && (
 										<div
-											className="absolute top-full left-0 right-0 mt-1 rounded shadow-lg z-10 overflow-hidden max-h-64 overflow-y-auto"
+											className="absolute top-full left-0 right-0 mt-1 rounded z-10 overflow-hidden max-h-64 overflow-y-auto"
 											style={{
-												backgroundColor: theme.colors.bgSidebar,
-												border: `1px solid ${theme.colors.border}`,
+												...elevatedSurfaceStyle(theme),
 											}}
 										>
 											{selectedIssue.documentPaths.map((doc, index) => (
@@ -394,7 +397,8 @@ export function RepositoryDetailView({
 													onClick={() => handleSelectDoc(index)}
 													onMouseEnter={() => setHoveredDocIndex(index)}
 													onMouseLeave={() => setHoveredDocIndex(null)}
-													className="w-full px-3 py-2 text-sm text-left transition-colors"
+													className="truncate w-full px-3 py-2 text-sm text-left transition-colors"
+													title={doc.name}
 													style={{
 														color:
 															selectedDocIndex === index

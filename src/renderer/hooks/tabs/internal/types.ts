@@ -19,6 +19,8 @@ export interface FileTabOpenParams {
 	isLoading?: boolean;
 	loadRequestId?: string;
 	pendingScrollToLine?: number;
+	/** Slug of the heading to land on once the preview renders. */
+	pendingScrollToHeading?: string;
 }
 
 export interface TabDerivedState {
@@ -104,13 +106,15 @@ export interface UnifiedTabHandlersReturn {
 	handleCloseOtherTabs: (pivotTabId?: string) => void;
 	handleCloseTabsLeft: (pivotTabId?: string) => void;
 	handleCloseTabsRight: (pivotTabId?: string) => void;
+	/** Close every tab in a tiled group (confirmed by the caller). */
+	handleCloseTabGroup: (groupId: string) => void;
 	handleCloseCurrentTab: () => CloseCurrentTabResult;
 }
 
 export interface ScrollLogHandlersReturn {
 	handleScrollPositionChange: (scrollTop: number) => void;
 	handleAtBottomChange: (isAtBottom: boolean) => void;
-	handleDeleteLog: (logId: string) => number | null;
+	handleDeleteLog: (logId: string) => Promise<number | null>;
 }
 
 export interface TabHandlersReturn

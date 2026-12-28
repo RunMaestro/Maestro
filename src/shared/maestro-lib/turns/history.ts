@@ -20,6 +20,11 @@
  *
  * Never throws: a failure is a result, because history is the memory of a turn that already
  * happened and must not fail it.
+ *
+ * `remove` is the History panel's Delete on a host, the same edit `HistoryManager.deleteEntry`
+ * makes on a desktop. It rewrites the whole file (atomically) on the same per-agent queue as the
+ * appends, so an edit never races a turn's entry.
+ * A line that does not parse is kept as it is: an edit must not drop what it cannot read.
  */
 
 import * as fsp from 'fs/promises';
@@ -28,11 +33,15 @@ import * as path from 'path';
 import {
 	HISTORY_JSONL_EXT,
 	HISTORY_LEGACY_JSON_EXT,
+	missingHistoryEntries,
+	parseHistoryJsonl,
 	sanitizeSessionId,
 	serializeHistoryEntryLine,
 } from '../../history';
+import { stripJsonBom } from '../../jsonUtils';
 import { createKeyedWriteQueue } from '../../keyedWriteQueue';
 import type { HistoryEntry } from '../../types';
+import { atomicWriteFile } from '../store/atomic-write';
 import { logger } from '../host';
 import type { DataDirVerdict } from '../runtime/data-dir-lock';
 import type { MaestroPaths } from '../paths/resolve';
@@ -48,15 +57,45 @@ export type HistoryAppendResult =
 			message: string;
 	  };
 
+export type HistoryEditResult =
+	| {
+			ok: true;
+			/** False: the agent's own History has no entry with that id (nothing was written). */
+			changed: boolean;
+	  }
+	| Extract<HistoryAppendResult, { ok: false }>;
+
 export interface HistoryWriterOptions {
 	paths: Pick<MaestroPaths, 'historyDir'>;
 	/** Is this process still the data directory's writer? Asked before every append. Default: always. */
 	fence?: () => DataDirVerdict;
+	/**
+	 * Called with each entry once it is in the agent's own History, in append order (a host copies
+	 * it to the project's shared History here). A throw is logged; the append still succeeded.
+	 */
+	onAppended?(agentId: string, entry: HistoryEntry): void;
 }
 
 export interface HistoryWriter {
 	/** Append one entry to `agentId`'s history. Appends to one agent are written in call order. */
 	append(agentId: string, entry: HistoryEntry): Promise<HistoryAppendResult>;
+	/** Delete the entry `entryId` from `agentId`'s own History. */
+	remove(agentId: string, entryId: string): Promise<HistoryEditResult>;
+	/**
+	 * Resolves once every append and edit accepted so far has finished. Shutdown awaits it before
+	 * releasing the data-dir lock, so a rewrite still in flight cannot rename over a file the next
+	 * owner has appended to.
+	 */
+	drain(): Promise<void>;
+}
+
+/** The writer of a machine an agent comes home to. */
+export interface HistoryImporter {
+	/**
+	 * Append the entries of `entries` that `agentId`'s History has no id of, in one write: the
+	 * History a hosted agent brings home. `onAppended` is not called: nothing new happened.
+	 */
+	appendMissing(agentId: string, entries: readonly HistoryEntry[]): Promise<HistoryAppendResult>;
 }
 
 async function exists(file: string): Promise<boolean> {
@@ -83,16 +122,88 @@ async function endsCleanly(file: string): Promise<boolean> {
 	}
 }
 
-export function createHistoryWriter(options: HistoryWriterOptions): HistoryWriter {
+function isEntryWithId(value: unknown, entryId: string): value is HistoryEntry {
+	return (
+		typeof value === 'object' &&
+		value !== null &&
+		!Array.isArray(value) &&
+		(value as { id?: unknown }).id === entryId
+	);
+}
+
+export function createHistoryWriter(
+	options: HistoryWriterOptions
+): HistoryWriter & HistoryImporter {
 	const queue = createKeyedWriteQueue();
 
-	async function appendNow(agentId: string, entry: HistoryEntry): Promise<HistoryAppendResult> {
+	function agentFiles(agentId: string): { file: string; legacy: string } {
+		const safeId = sanitizeSessionId(agentId);
+		return {
+			file: path.join(options.paths.historyDir, `${safeId}${HISTORY_JSONL_EXT}`),
+			legacy: path.join(options.paths.historyDir, `${safeId}${HISTORY_LEGACY_JSON_EXT}`),
+		};
+	}
+
+	/**
+	 * Rewrite `agentId`'s file without the entries whose id is `entryId`. Every other line is
+	 * written back byte for byte.
+	 */
+	async function removeNow(agentId: string, entryId: string): Promise<HistoryEditResult> {
 		const verdict = options.fence?.();
 		if (verdict && !verdict.ok) return { ok: false, reason: 'fenced', message: verdict.reason };
 
-		const safeId = sanitizeSessionId(agentId);
-		const file = path.join(options.paths.historyDir, `${safeId}${HISTORY_JSONL_EXT}`);
-		const legacy = path.join(options.paths.historyDir, `${safeId}${HISTORY_LEGACY_JSON_EXT}`);
+		const { file, legacy } = agentFiles(agentId);
+		try {
+			let raw: string;
+			try {
+				raw = await fsp.readFile(file, 'utf-8');
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+				if (await exists(legacy)) {
+					return {
+						ok: false,
+						reason: 'legacy-format',
+						message: `${path.basename(legacy)} has not been migrated to JSONL yet; open the desktop once so it can, then entries can be edited.`,
+					};
+				}
+				return { ok: true, changed: false };
+			}
+
+			let changed = false;
+			const lines: string[] = [];
+			for (const line of stripJsonBom(raw).split('\n')) {
+				if (!line.trim()) continue;
+				let parsed: unknown;
+				try {
+					parsed = JSON.parse(line);
+				} catch {
+					lines.push(line);
+					continue;
+				}
+				if (!isEntryWithId(parsed, entryId)) {
+					lines.push(line);
+					continue;
+				}
+				changed = true;
+			}
+			if (!changed) return { ok: true, changed: false };
+			await atomicWriteFile(file, lines.map((line) => `${line}\n`).join(''));
+			return { ok: true, changed: true };
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			logger.error(`Failed to edit history for agent ${agentId}: ${message}`, LOG_CONTEXT);
+			return { ok: false, reason: 'failed', message };
+		}
+	}
+
+	async function appendNow(
+		agentId: string,
+		select: (file: string, exists: boolean) => readonly HistoryEntry[] | Promise<HistoryEntry[]>
+	): Promise<HistoryAppendResult> {
+		const verdict = options.fence?.();
+		if (verdict && !verdict.ok) return { ok: false, reason: 'fenced', message: verdict.reason };
+
+		const { file, legacy } = agentFiles(agentId);
 		try {
 			await fsp.mkdir(options.paths.historyDir, { recursive: true });
 			const hasJsonl = await exists(file);
@@ -103,10 +214,12 @@ export function createHistoryWriter(options: HistoryWriterOptions): HistoryWrite
 					message: `${path.basename(legacy)} has not been migrated to JSONL yet; open the desktop once so it can, then new entries will be recorded.`,
 				};
 			}
+			const entries = await select(file, hasJsonl);
+			if (entries.length === 0) return { ok: true, file };
 			const prefix = hasJsonl && !(await endsCleanly(file)) ? '\n' : '';
 			// O_APPEND: the kernel seeks to EOF as part of the write, so another process
 			// appending at the same moment cannot overwrite these bytes.
-			await fsp.appendFile(file, prefix + serializeHistoryEntryLine(entry), 'utf-8');
+			await fsp.appendFile(file, prefix + entries.map(serializeHistoryEntryLine).join(''), 'utf-8');
 			return { ok: true, file };
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
@@ -116,6 +229,27 @@ export function createHistoryWriter(options: HistoryWriterOptions): HistoryWrite
 	}
 
 	return {
-		append: (agentId, entry) => queue.enqueue(agentId, () => appendNow(agentId, entry)),
+		append: (agentId, entry) =>
+			queue.enqueue(agentId, async () => {
+				const result = await appendNow(agentId, () => [entry]);
+				if (result.ok && options.onAppended) {
+					try {
+						options.onAppended(agentId, entry);
+					} catch (error) {
+						const message = error instanceof Error ? error.message : String(error);
+						logger.warn(`After-append hook failed for agent ${agentId}: ${message}`, LOG_CONTEXT);
+					}
+				}
+				return result;
+			}),
+		appendMissing: (agentId, entries) =>
+			queue.enqueue(agentId, () =>
+				appendNow(agentId, async (file, exists) => {
+					const raw = exists ? await fsp.readFile(file, 'utf-8') : '';
+					return missingHistoryEntries(parseHistoryJsonl(stripJsonBom(raw)).entries, entries);
+				})
+			),
+		remove: (agentId, entryId) => queue.enqueue(agentId, () => removeNow(agentId, entryId)),
+		drain: () => queue.idle(),
 	};
 }

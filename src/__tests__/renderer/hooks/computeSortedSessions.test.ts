@@ -114,6 +114,84 @@ describe('computeSortedSessions - unread filter jump-badge visibility', () => {
 
 		expect(visibleSessions.map((s) => s.name)).toContain('Parent');
 	});
+
+	it('gives no jump slot to the Bookmarks section the filter hides', () => {
+		const agent = createMockSession({ id: 'b1', name: 'Marked', bookmarked: true, state: 'busy' });
+		const input = { sessions: [agent], groups: [], bookmarksCollapsed: false };
+
+		expect(computeSortedSessions(input).visibleSessions).toHaveLength(2);
+		expect(
+			computeSortedSessions({ ...input, showUnreadAgentsOnly: true }).visibleSessions
+		).toHaveLength(1);
+	});
+
+	it('gives collapsed worktree children a nav row only while the filter forces them open', () => {
+		const parent = createMockSession({ id: 'p1', name: 'Parent', worktreesExpanded: false });
+		const child = createMockSession({ id: 'c1', name: 'Child', parentSessionId: 'p1' });
+		const input = { sessions: [parent, child], groups: [], bookmarksCollapsed: false };
+
+		expect(computeSortedSessions(input).navSessions.map((s) => s.id)).toEqual(['p1']);
+		expect(
+			computeSortedSessions({ ...input, showUnreadAgentsOnly: true }).navSessions.map((s) => s.id)
+		).toEqual(['p1', 'c1']);
+	});
+});
+
+describe('computeSortedSessions - linked station hierarchy', () => {
+	it('keeps host groups together, worktrees below their parent, and collapsed descendants out of jump targets', () => {
+		const station = { id: 'station', name: 'Zulu Station', emoji: '', collapsed: false };
+		const hostGroup = {
+			id: 'host-group',
+			name: 'Alpha Group',
+			emoji: '',
+			collapsed: false,
+			parentGroupId: station.id,
+		};
+		const subgroup = {
+			id: 'subgroup',
+			name: 'Subgroup',
+			emoji: '',
+			collapsed: false,
+			parentGroupId: hostGroup.id,
+		};
+		const local = { id: 'local', name: 'Local', emoji: '', collapsed: false };
+		const parent = createMockSession({ id: 'parent', groupId: subgroup.id, bookmarked: true });
+		const child = createMockSession({
+			id: 'worktree',
+			groupId: subgroup.id,
+			parentSessionId: parent.id,
+		});
+		const sessions = [
+			parent,
+			child,
+			createMockSession({ id: 'direct', groupId: station.id }),
+			createMockSession({ id: 'local-agent', groupId: local.id }),
+		];
+		const input = {
+			sessions,
+			groups: [station, hostGroup, subgroup, local],
+			stationGroups: new Map([[station.id, {}]]),
+			bookmarksCollapsed: false,
+		};
+		const expanded = computeSortedSessions(input);
+		expect(expanded.sortedSessions.map((s) => s.id)).toEqual([
+			'local-agent',
+			'direct',
+			'parent',
+			'worktree',
+		]);
+		expect(expanded.navSessions.map((s) => s.id)).toEqual(expanded.sortedSessions.map((s) => s.id));
+		expect(expanded.bookmarkNavSize).toBe(0);
+		expect(expanded.navIndexMap.get('group:subgroup:wt:worktree')).toBe(3);
+		expect(expanded.visibleSessions.map((s) => s.id)).toEqual(['local-agent', 'direct', 'parent']);
+		hostGroup.collapsed = true;
+		expect(computeSortedSessions(input).visibleSessions.map((s) => s.id)).toEqual([
+			'local-agent',
+			'direct',
+		]);
+		station.collapsed = true;
+		expect(computeSortedSessions(input).visibleSessions.map((s) => s.id)).toEqual(['local-agent']);
+	});
 });
 
 describe('computeSortedSessions - hidden groups', () => {

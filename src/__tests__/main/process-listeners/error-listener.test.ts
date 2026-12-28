@@ -12,10 +12,6 @@
 import { EventEmitter } from 'events';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-vi.mock('../../../main/utils/sentry', () => ({
-	captureMessage: vi.fn().mockResolvedValue(undefined),
-}));
-
 vi.mock('../../../main/agents/capability-snapshot', () => ({
 	capabilitySnapshots: { markAuthRequired: vi.fn() },
 }));

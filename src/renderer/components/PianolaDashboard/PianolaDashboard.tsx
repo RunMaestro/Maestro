@@ -1,531 +1,507 @@
 /**
- * Pianola Dashboard - the pinned status view in Pianola's workspace.
+ * Pianola's workspace: the one home for watching, answering, rules, history and
+ * memory. It sits in the pinned Pianola agent, next to its chat.
  *
- * Glanceable board of the other agents: who needs the user, who is working, who
- * recently finished, and a feed of Pianola's recent autonomous decisions. Rows
- * jump to the owning agent on click. Data comes from `usePianolaDashboardData`
- * (live session state + the polled decision log).
+ * The header answers "is it on, and what does it need from me" on every page.
  */
 
-import React from 'react';
 import {
-	AlertCircle,
-	Loader2,
-	CheckCircle2,
-	ListChecks,
-	RefreshCw,
-	CornerUpRight,
-	ShieldQuestion,
-	MessageSquareReply,
-	EyeOff,
-	GitBranch,
-	Eye,
-	Plus,
-	X,
-	ChevronDown,
-	ChevronRight,
-} from 'lucide-react';
-import type { Theme } from '../../types';
+	useCallback,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+	type KeyboardEvent,
+	type ReactNode,
+} from 'react';
+import { ChevronRight, MoreHorizontal, Pause, Play, RotateCw } from 'lucide-react';
+import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
+import type { PianolaRule } from '../../../shared/pianola/types';
 import { formatRelativeTime } from '../../../shared/formatters';
+import { useSessionStore } from '../../stores/sessionStore';
+import { useUIStore, type PianolaPage } from '../../stores/uiStore';
+import type { Theme } from '../../types';
+import { Dot, FailureNotice, PnlButton } from './controls';
+import { DamagedFiles, useDamagedFiles } from './DamagedFiles';
+import { deriveHistory, recentActivity, type HistoryFilter } from './history';
+import { HistoryPage } from './HistoryPage';
+import { MemoryPage } from './MemoryPage';
+import { Instructions, useInstructions } from './Instructions';
+import { NeedsYou } from './NeedsYou';
+import { StartPage } from './StartPage';
+import { Away, Finished, Moving, OutcomeBox } from './Work';
+import { Reader, ReaderProblem } from './Reader';
+import { ProgramsPage } from './ProgramsPage';
+import { RuleEditor } from './RuleEditor';
+import { RulesApproval } from './RulesApproval';
+import { ruleFromAsk } from './ruleText';
+import { RulesPage } from './RulesPage';
 import {
-	usePianolaDashboardData,
-	type DashboardAgentRow,
-	type DashboardActivityRow,
-} from './usePianolaDashboardData';
-import { usePianolaSupervisor, type PianolaSupervisorState } from './usePianolaSupervisor';
-import type { PianolaSupervisedState } from '../../../main/pianola/pianola-supervisor';
+	cannotRead,
+	refreshPianolaFeed,
+	usePianolaFeedPolling,
+	usePianolaFeedStore,
+	usePianolaStatus,
+} from './usePianolaFeed';
+import { usePianolaRules } from './usePianolaRules';
+import { usePianolaSupervisor } from './usePianolaSupervisor';
+import type { WatchList as WatchListData } from './watch';
+import { restartList, WatchList } from './WatchList';
+import { WatchPickerDialog } from './WatchPicker';
+import './pianola.css';
 
 interface PianolaDashboardProps {
 	theme: Theme;
-	onJumpToAgent: (sessionId: string) => void;
+	onJumpToAgent: (sessionId: string, tabId?: string) => void;
 }
 
-/** A titled, icon-led section with a count, an empty-state line, and an optional
- * right-aligned header action. */
-function Section({
-	theme,
-	icon,
-	title,
-	count,
-	emptyLabel,
-	headerAction,
-	controlRow,
-	collapsed = false,
-	children,
-}: {
-	theme: Theme;
-	icon: React.ReactNode;
-	title: string;
-	count: number;
-	emptyLabel: string;
-	headerAction?: React.ReactNode;
-	controlRow?: React.ReactNode;
-	collapsed?: boolean;
-	children: React.ReactNode;
-}): React.ReactElement {
+const DAY_MS = 86_400_000;
+/** After this, waiting quietly is no longer an answer. */
+const SLOW_LOAD_MS = 5000;
+
+/** Shapes of what is coming, and no number or name that could be wrong. */
+function Loading({ onRetry }: { onRetry: () => void }) {
+	const [slow, setSlow] = useState(false);
+	useEffect(() => {
+		const timer = setTimeout(() => setSlow(true), SLOW_LOAD_MS);
+		return () => clearTimeout(timer);
+	}, []);
 	return (
-		<div className="mb-5">
-			<div
-				className="flex items-center gap-2 mb-2 text-xs font-bold uppercase tracking-wider"
-				style={{ color: theme.colors.textDim }}
-			>
-				{icon}
-				<span>{title}</span>
-				<span className="opacity-60">({count})</span>
-				{headerAction && <div className="ml-auto">{headerAction}</div>}
-			</div>
-			{controlRow}
-			{count === 0 ? (
-				<div className="text-sm italic px-3 py-2" style={{ color: theme.colors.textDim }}>
-					{emptyLabel}
+		<div className="pnl-loading">
+			<div className="pnl-now" aria-hidden="true">
+				<div className="pnl-stack">
+					<div className="pnl-ghost" data-shape="card" />
+					<div className="pnl-ghost" data-shape="card" />
 				</div>
-			) : collapsed ? null : (
-				<div className="flex flex-col gap-1.5">{children}</div>
+				<div className="pnl-stack">
+					<div className="pnl-ghost" />
+					<div className="pnl-ghost" />
+					<div className="pnl-ghost" />
+				</div>
+			</div>
+			{slow && (
+				<div className="pnl-actions" role="status">
+					<span>Still loading. The connection is slow.</span>
+					<PnlButton onClick={onRetry}>Try again</PnlButton>
+				</div>
 			)}
 		</div>
 	);
 }
 
-/** A clickable agent row: name, description, and (optional) relative time. */
-function AgentRow({
-	theme,
-	row,
-	accent,
-	onJump,
-}: {
-	theme: Theme;
-	row: DashboardAgentRow;
-	accent: string;
-	onJump: (sessionId: string) => void;
-}): React.ReactElement {
-	const clickable = !!row.sessionId;
-	const children = row.worktreeChildren ?? [];
+export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps) {
+	usePianolaFeedPolling('open');
+	const { decisions, portfolio: snapshot, loaded, error } = usePianolaFeedStore();
+	const sessions = useSessionStore((state) => state.sessions);
+	const supervisor = usePianolaSupervisor();
+	const status = usePianolaStatus();
+	const { state, overview, coverage, driving, held, judgeDown, needs, portfolio, tasksHeld } =
+		status;
+	const { entries, chats, away } = status;
+	const instructions = useInstructions();
+	const [offering, setOffering] = useState(false);
+	useEffect(() => {
+		if (driving) setOffering(false);
+	}, [driving]);
+	const rules = usePianolaRules();
+	const page = useUIStore((store) => store.pianolaPage);
+	const setPage = useUIStore((store) => store.setPianolaPage);
+	const refreshRules = rules.refresh;
+	useEffect(() => {
+		// Suggestions and CLI edits arrive while the workspace stays open.
+		if (page === 'rules') void refreshRules();
+	}, [page, refreshRules]);
+	const [picking, setPicking] = useState<{ list?: WatchListData } | null>(null);
+	const [editing, setEditing] = useState<{
+		rule: PianolaRule;
+		isNew: boolean;
+		source?: PianolaDecisionRecord;
+	} | null>(null);
+	const [filter, setFilter] = useState<HistoryFilter>('all');
+	const [focusId, setFocusId] = useState<string>();
+	const [toolsOpen, setToolsOpen] = useState(false);
+	const tabsRef = useRef<HTMLDivElement>(null);
+
+	const damaged = useDamagedFiles(
+		[error, supervisor.error, rules.error, rules.malformed].join('\n')
+	);
+	const refreshAll = (): void => {
+		void refreshPianolaFeed();
+		void refreshRules();
+		void damaged.check();
+		supervisor.refresh();
+	};
+
+	const openIds = useMemo(() => new Set(needs.questions.map((question) => question.id)), [needs]);
+	const activity = useMemo(
+		() =>
+			recentActivity(
+				deriveHistory(decisions, sessions, { rules: rules.rules, openIds }),
+				Date.now() - DAY_MS
+			),
+		[decisions, sessions, rules.rules, openIds]
+	);
+
+	const hasPrograms =
+		portfolio.programs.length + portfolio.running.length + portfolio.results.length > 0;
+	const suggestionCount = rules.suggestions?.candidates?.length ?? 0;
+	const pages: { id: PianolaPage; label: string; count?: number }[] = [
+		{ id: 'now', label: 'Now' },
+		{ id: 'rules', label: 'Instructions', count: suggestionCount },
+		{ id: 'history', label: 'History' },
+		{ id: 'memory', label: 'Memory' },
+		...(hasPrograms ? [{ id: 'programs' as const, label: 'Programs' }] : []),
+	];
+	const current = pages.some((entry) => entry.id === page) ? page : 'now';
+	const goTo = (next: PianolaPage): void => {
+		setFocusId(undefined);
+		setPage(next);
+	};
+	const showHistory = (next: HistoryFilter): void => {
+		setFilter(next);
+		goTo('history');
+	};
+
+	const makeRule = useCallback(
+		(record: PianolaDecisionRecord, answer: string) =>
+			setEditing({ rule: ruleFromAsk(record, answer, rules.rules), isNew: true, source: record }),
+		[rules.rules]
+	);
+	const editRule = useCallback(
+		(rule: PianolaRule, isNew = false) => setEditing({ rule, isNew }),
+		[]
+	);
+
+	const onTabKey = (event: KeyboardEvent): void => {
+		const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+		if (!step) return;
+		event.preventDefault();
+		const at = pages.findIndex((entry) => entry.id === current);
+		const next = (at + step + pages.length) % pages.length;
+		goTo(pages[next].id);
+		tabsRef.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
+	};
+
+	const ready = loaded && state.kind !== 'loading';
+	const unread = driving && supervisor.loaded && cannotRead(supervisor.reader);
+	const readError = error ?? supervisor.error;
+	const unwatched = ready && state.kind === 'none';
+	// One list is "the" watch, so its switch belongs next to the status.
+	const only =
+		overview.lists.length === 1 && overview.chats.length === 0 ? overview.lists[0] : null;
+	const judges = new Set(overview.lists.flatMap(({ target }) => target.managerAgentId ?? []));
+	const judgeName =
+		(judges.size === 1 && sessions.find((session) => judges.has(session.id))?.name) || 'Pianola';
+
+	const checked = supervisor.checkpoints.flatMap(({ coverage }) =>
+		coverage?.status !== 'paused' && coverage?.censusAt ? [coverage.censusAt] : []
+	);
+	const isWatching =
+		state.kind === 'watching' || state.kind === 'signed-out' || state.kind === 'partly';
+	const did = [
+		activity.byRules > 0 ? `${activity.byRules} answered by rules` : '',
+		activity.judged > 0 ? `${activity.judged} answered by the judge` : '',
+		activity.undelivered > 0 ? `${activity.undelivered} not delivered` : '',
+		activity.ignored > 0 ? `${activity.ignored} left alone by a rule` : '',
+	].filter(Boolean);
+
+	// Starting again would fail the same way until the file is repaired.
+	const unreadable = damaged.files.some((file) => file.id === 'decisions');
+	const primary: ReactNode = only &&
+		state.kind === 'stopped' &&
+		only.restartable &&
+		!unreadable && (
+			<PnlButton kind="primary" onClick={() => void restartList(supervisor, only)}>
+				<RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
+				Restart
+			</PnlButton>
+		);
+	const resume: ReactNode = only && state.kind === 'paused' && (
+		<PnlButton kind="primary" onClick={() => void supervisor.setEnabled(only.target.id, true)}>
+			<Play className="w-3.5 h-3.5" aria-hidden="true" />
+			Resume
+		</PnlButton>
+	);
+
+	const nothing = readError
+		? 'Pianola cannot tell whether an agent waits. Check your chats until this is fixed.'
+		: state.kind === 'paused' || state.kind === 'stopped' || state.kind === 'restarting'
+			? ''
+			: 'Nothing needs you.';
+	const included = [
+		`${overview.agentCount} ${overview.agentCount === 1 ? 'agent' : 'agents'} included`,
+		...(coverage.leftOut.length > 0 ? [`${coverage.leftOut.length} left out`] : []),
+		...(coverage.mode === 'everything' && coverage.seenOnly.length > 0
+			? [`${coverage.seenOnly.length} on another machine`]
+			: []),
+	].join(', ');
+
 	return (
-		<div className="flex flex-col gap-1">
-			<button
-				type="button"
-				disabled={!clickable}
-				onClick={() => row.sessionId && onJump(row.sessionId)}
-				className="w-full text-left rounded px-3 py-2 flex items-center gap-3 transition-colors hover:bg-white/5 disabled:cursor-default"
-				style={{ backgroundColor: theme.colors.bgSidebar, borderLeft: `2px solid ${accent}` }}
-				title={clickable ? `Jump to ${row.agentName}` : row.agentName}
-			>
-				<span
-					className="text-sm font-medium truncate shrink-0 max-w-[40%]"
-					style={{ color: theme.colors.textMain }}
-				>
-					{row.agentName}
-				</span>
-				<span className="text-sm truncate flex-1" style={{ color: theme.colors.textDim }}>
-					{row.description}
-				</span>
-				{row.timestamp !== undefined && (
-					<span className="text-xs shrink-0" style={{ color: theme.colors.textDim }}>
-						{formatRelativeTime(row.timestamp)}
-					</span>
-				)}
-			</button>
-			{children.length > 0 && (
-				<div className="flex flex-col gap-1 pl-4">
-					{children.map((child) => (
-						<button
-							key={child.key}
-							type="button"
-							disabled={!child.sessionId}
-							onClick={() => child.sessionId && onJump(child.sessionId)}
-							className="w-full text-left rounded px-3 py-1.5 flex items-center gap-2 transition-colors hover:bg-white/5 disabled:cursor-default"
-							style={{ backgroundColor: theme.colors.bgSidebar, borderLeft: `2px solid ${accent}` }}
-							title={child.sessionId ? `Jump to ${child.agentName}` : child.agentName}
-						>
-							<GitBranch className="w-3 h-3 shrink-0" style={{ color: theme.colors.textDim }} />
-							<span
-								className="text-xs font-medium truncate shrink-0 max-w-[45%]"
-								style={{ color: theme.colors.textMain }}
+		<div data-pianola-dashboard className="pnl flex-1 min-h-0">
+			<div className="pnl-page pnl-scroll scrollbar-thin">
+				<header className="pnl-status" data-state={state.kind} hidden={unwatched}>
+					<div className="pnl-status-text">
+						<h2 role="status">
+							<Dot tone={!ready ? 'busy' : unread ? 'warn' : state.tone} />
+							{!ready
+								? 'Loading Pianola'
+								: unread
+									? 'Finished turns wait to be read'
+									: state.headline}
+						</h2>
+						{ready && state.detail && <p className="pnl-soft">{state.detail}</p>}
+						{ready && isWatching && !driving && !error && (
+							<p className="pnl-meta">
+								{checked.length > 0 &&
+									`Checked ${formatRelativeTime(Math.min(...checked), { includeSeconds: true })}. `}
+								{did.length > 0 && (
+									<button
+										type="button"
+										className="pnl-link"
+										onClick={() => showHistory(activity.undelivered > 0 ? 'undelivered' : 'all')}
+									>
+										In the last 24 hours: {did.join(', ')}
+									</button>
+								)}
+							</p>
+						)}
+					</div>
+					{ready && !unwatched && state.kind !== 'unknown' && (
+						<>
+							{primary || resume}
+							<PnlButton
+								className="pnl-tools-toggle"
+								aria-label="Watching options"
+								aria-expanded={toolsOpen}
+								aria-controls="pnl-tools"
+								onClick={() => setToolsOpen((open) => !open)}
 							>
-								{child.agentName}
-							</span>
-							<span className="text-xs truncate flex-1" style={{ color: theme.colors.textDim }}>
-								{child.description}
-							</span>
+								<MoreHorizontal className="w-4 h-4" aria-hidden="true" />
+								Options
+							</PnlButton>
+							<div
+								id="pnl-tools"
+								className="pnl-actions pnl-tools"
+								data-open={toolsOpen || undefined}
+							>
+								{only?.target.enabled && state.kind !== 'stopped' && (
+									<PnlButton onClick={() => void supervisor.setEnabled(only.target.id, false)}>
+										<Pause className="w-3.5 h-3.5" aria-hidden="true" />
+										{driving && coverage.mode === 'everything' ? 'Pause everything' : 'Pause'}
+									</PnlButton>
+								)}
+								{driving && (
+									<PnlButton kind="quiet" onClick={() => void supervisor.setDrive(false)}>
+										Only watch
+									</PnlButton>
+								)}
+								{coverage.mode !== 'everything' && (
+									<PnlButton onClick={() => setPicking({ list: only ?? undefined })}>
+										{only || overview.lists.length === 0 ? 'Choose agents' : 'Add a list'}
+									</PnlButton>
+								)}
+							</div>
+						</>
+					)}
+				</header>
+
+				<div
+					ref={tabsRef}
+					className="pnl-tabs"
+					role="tablist"
+					aria-label="Pianola"
+					onKeyDown={onTabKey}
+				>
+					{pages.map((entry) => (
+						<button
+							key={entry.id}
+							type="button"
+							role="tab"
+							id={`pnl-tab-${entry.id}`}
+							className="pnl-tab"
+							aria-selected={entry.id === current}
+							aria-controls="pnl-panel"
+							tabIndex={entry.id === current ? 0 : -1}
+							onClick={() => goTo(entry.id)}
+						>
+							{entry.label}
+							{!!entry.count && ready && <span className="pnl-count">{entry.count}</span>}
 						</button>
 					))}
 				</div>
-			)}
-		</div>
-	);
-}
 
-const ACTION_META: Record<
-	DashboardActivityRow['action'],
-	{ label: string; icon: React.ReactNode; color: (t: Theme) => string }
-> = {
-	auto_answer: {
-		label: 'Auto-answered',
-		icon: <MessageSquareReply className="w-3.5 h-3.5" />,
-		color: (t) => t.colors.success,
-	},
-	escalate: {
-		label: 'Escalated to you',
-		icon: <ShieldQuestion className="w-3.5 h-3.5" />,
-		color: (t) => t.colors.warning,
-	},
-	handoff: {
-		label: 'Handed to Pianola',
-		icon: <CornerUpRight className="w-3.5 h-3.5" />,
-		color: (t) => t.colors.accent,
-	},
-	ignore: {
-		label: 'Ignored',
-		icon: <EyeOff className="w-3.5 h-3.5" />,
-		color: (t) => t.colors.textDim,
-	},
-};
-
-/** A row in the recent-activity feed. */
-function ActivityRow({
-	theme,
-	row,
-	onJump,
-}: {
-	theme: Theme;
-	row: DashboardActivityRow;
-	onJump: (sessionId: string) => void;
-}): React.ReactElement {
-	const meta = ACTION_META[row.action];
-	const color = meta.color(theme);
-	const clickable = !!row.sessionId;
-	return (
-		<button
-			type="button"
-			disabled={!clickable}
-			onClick={() => row.sessionId && onJump(row.sessionId)}
-			className="w-full text-left rounded px-3 py-1.5 flex items-center gap-2.5 transition-colors hover:bg-white/5 disabled:cursor-default"
-			style={{ backgroundColor: theme.colors.bgSidebar }}
-			title={clickable ? `Jump to ${row.agentName}` : row.agentName}
-		>
-			<span className="shrink-0 flex items-center gap-1.5" style={{ color }}>
-				{meta.icon}
-				<span className="text-xs font-medium">{meta.label}</span>
-			</span>
-			<span
-				className="text-sm font-medium truncate shrink-0 max-w-[28%]"
-				style={{ color: theme.colors.textMain }}
-			>
-				{row.agentName}
-			</span>
-			<span className="text-sm truncate flex-1" style={{ color: theme.colors.textDim }}>
-				{row.topic}
-			</span>
-			<span className="text-xs shrink-0" style={{ color: theme.colors.textDim }}>
-				{formatRelativeTime(row.timestamp)}
-			</span>
-		</button>
-	);
-}
-
-/** Status-dot color for a watched target's live daemon state. */
-function watchStateColor(theme: Theme, state?: PianolaSupervisedState): string {
-	switch (state) {
-		case 'running':
-			return theme.colors.success;
-		case 'backing-off':
-			return theme.colors.warning;
-		case 'failed':
-			return theme.colors.error;
-		default:
-			return theme.colors.textDim;
-	}
-}
-
-/**
- * "Watched by Pianola": the live watch targets plus a "+ Watch an agent" picker
- * that adds one through the same supervisor path the CLI uses. This is the
- * in-app home for adding agents to Pianola's watch list.
- */
-function WatchedSection({
-	theme,
-	onJumpToAgent,
-	supervisor,
-}: {
-	theme: Theme;
-	onJumpToAgent: (sessionId: string) => void;
-	supervisor: PianolaSupervisorState;
-}): React.ReactElement {
-	const {
-		watched,
-		watchable,
-		watch,
-		unwatch,
-		setEnabled,
-		autoWatchNewAgents,
-		setAutoWatchNewAgents,
-	} = supervisor;
-	const [pickerOpen, setPickerOpen] = React.useState(false);
-	const [expanded, setExpanded] = React.useState(false);
-	const canCollapse = watched.length > 5;
-	const collapsed = canCollapse && !expanded;
-	const failingCount = watched.filter(
-		(row) => row.enabled && (row.state === 'failed' || row.state === 'backing-off')
-	).length;
-
-	const addButton = (
-		<div className="relative">
-			<button
-				type="button"
-				disabled={watchable.length === 0}
-				onClick={() => setPickerOpen((o) => !o)}
-				className="flex items-center gap-1 text-xs px-2 py-1 rounded hover:bg-white/5 transition-colors disabled:opacity-40 disabled:cursor-default normal-case"
-				style={{ color: theme.colors.textDim }}
-				title={watchable.length === 0 ? 'No unwatched agents' : 'Watch an agent with Pianola'}
-			>
-				<Plus className="w-3.5 h-3.5" />
-				Watch an agent
-			</button>
-			{pickerOpen && watchable.length > 0 && (
-				<>
-					<button
-						type="button"
-						aria-hidden
-						tabIndex={-1}
-						className="fixed inset-0 z-40 cursor-default"
-						onClick={() => setPickerOpen(false)}
-					/>
-					<div
-						className="absolute right-0 mt-1 z-50 rounded shadow-lg overflow-y-auto scrollbar-thin whitespace-nowrap normal-case py-1"
-						style={{
-							minWidth: '12rem',
-							maxWidth: '20rem',
-							maxHeight: '15rem',
-							backgroundColor: theme.colors.bgSidebar,
-							border: `1px solid ${theme.colors.border}`,
-						}}
-					>
-						{watchable.map((a) => (
-							<button
-								key={a.agentId}
-								type="button"
-								onClick={() => {
-									setPickerOpen(false);
-									void watch(a.agentId, a.tabId);
-								}}
-								className="w-full text-left px-3 py-1.5 text-sm flex items-center gap-2 hover:bg-white/5 transition-colors"
-								style={{ color: theme.colors.textMain }}
-							>
-								<Eye className="w-3.5 h-3.5 shrink-0" style={{ color: theme.colors.textDim }} />
-								<span className="truncate">{a.agentName}</span>
-							</button>
-						))}
-					</div>
-				</>
-			)}
-		</div>
-	);
-
-	return (
-		<Section
-			theme={theme}
-			icon={<Eye className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />}
-			title="Watched by Pianola"
-			count={watched.length}
-			emptyLabel="No agents watched yet. Add one and Pianola babysits its questions."
-			collapsed={collapsed}
-			headerAction={
-				<div className="flex items-center gap-1">
-					{collapsed && failingCount > 0 && (
-						<span
-							className="text-xs normal-case"
-							style={{ color: theme.colors.error }}
-							role="status"
-						>
-							{failingCount} failing
-						</span>
+				<div id="pnl-panel" role="tabpanel" aria-labelledby={`pnl-tab-${current}`}>
+					{current !== 'memory' && (
+						<DamagedFiles
+							theme={theme}
+							files={damaged.files}
+							canRepair={supervisor.canConfigure || !!supervisor.error}
+							onChanged={refreshAll}
+						/>
 					)}
-					{canCollapse && (
-						<button
-							type="button"
-							aria-expanded={!collapsed}
-							onClick={() => setExpanded((value) => !value)}
-							className="flex items-center gap-1 text-xs px-2 py-1 rounded hover:bg-white/5 normal-case"
-							style={{ color: theme.colors.textDim }}
-						>
-							{collapsed ? (
-								<ChevronRight className="w-3.5 h-3.5" />
-							) : (
-								<ChevronDown className="w-3.5 h-3.5" />
+					{current !== 'memory' && readError && damaged.files.length === 0 && (
+						<div className="mb-5">
+							<FailureNotice
+								what="Some of Pianola's data could not be read, so this may be out of date"
+								error={readError}
+								action={<PnlButton onClick={refreshAll}>Try again</PnlButton>}
+							/>
+						</div>
+					)}
+					{!ready && current !== 'memory' && <Loading onRetry={refreshAll} />}
+					{current === 'now' && ready && (unwatched || offering) && (
+						<StartPage
+							key={instructions.saved ? 'ready' : 'loading'}
+							theme={theme}
+							status={status}
+							supervisor={supervisor}
+							instructions={instructions}
+							onOpen={onJumpToAgent}
+						/>
+					)}
+					{current === 'now' && ready && !unwatched && !offering && (
+						<div className="pnl-now">
+							{away && <Away away={away} onOpen={onJumpToAgent} />}
+							{driving && <ReaderProblem reader={supervisor.reader} />}
+							{!driving && state.kind !== 'paused' && supervisor.canConfigure && !readError && (
+								<div className="pnl-offer">
+									<p>
+										{held === 'only-watch'
+											? 'Pianola only watches. No rule and no judge answers. '
+											: 'Pianola watches, and answers only where a rule or a judge of yours does. '}
+										It can also keep your agents going until the work is done.
+									</p>
+									<PnlButton onClick={() => setOffering(true)}>Keep my agents moving</PnlButton>
+								</div>
 							)}
-							{collapsed ? 'Show agents' : 'Hide agents'}
-						</button>
+							{entries.length > 0 ? (
+								<NeedsYou
+									entries={entries}
+									approval={
+										<RulesApproval
+											supervisor={supervisor}
+											held={tasksHeld}
+											rules={rules.rules}
+											waiting={portfolio.waiting}
+										/>
+									}
+									decisions={decisions}
+									rules={rules.rules}
+									focusId={focusId}
+									onOpen={onJumpToAgent}
+									onMakeRule={makeRule}
+									onEditRule={editRule}
+								/>
+							) : (
+								nothing && <p className="pnl-calm">{nothing}</p>
+							)}
+							<Moving chats={chats} onOpen={onJumpToAgent} />
+							<Finished chats={chats} onOpen={onJumpToAgent} />
+							<details className="pnl-who">
+								<summary>
+									<ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+									{included}
+								</summary>
+								<WatchList
+									theme={theme}
+									overview={overview}
+									coverage={coverage}
+									known={state.kind !== 'unknown' && !readError}
+									tasks={portfolio.stuckTasks}
+									needs={needs}
+									supervisor={supervisor}
+									onOpen={onJumpToAgent}
+									onEdit={(list) => setPicking({ list })}
+								/>
+							</details>
+						</div>
 					)}
-					{addButton}
-				</div>
-			}
-			controlRow={
-				<label
-					className="flex items-center gap-2 text-xs mb-2 px-1 cursor-pointer"
-					style={{ color: theme.colors.textDim }}
-				>
-					<input
-						type="checkbox"
-						checked={autoWatchNewAgents}
-						onChange={(event) => void setAutoWatchNewAgents(event.target.checked)}
-					/>
-					Automatically watch new agents
-				</label>
-			}
-		>
-			{watched.map((row) => (
-				<div
-					key={row.targetId}
-					className="rounded px-3 py-2 flex items-center gap-3"
-					style={{
-						backgroundColor: theme.colors.bgSidebar,
-						borderLeft: `2px solid ${theme.colors.accent}`,
-					}}
-				>
-					<span
-						className="w-2 h-2 rounded-full shrink-0"
-						style={{ backgroundColor: watchStateColor(theme, row.state) }}
-						title={row.enabled ? (row.state ?? 'starting') : 'disabled'}
-					/>
-					<button
-						type="button"
-						onClick={() => onJumpToAgent(row.agentId)}
-						className="text-sm font-medium truncate flex-1 text-left hover:underline"
-						style={{ color: theme.colors.textMain }}
-						title={`Jump to ${row.agentName}`}
-					>
-						{row.agentName}
-					</button>
-					{row.lastError && (
-						<span
-							className="text-xs truncate max-w-[30%]"
-							style={{ color: theme.colors.error }}
-							title={row.lastError}
-						>
-							{row.lastError}
-						</span>
+					{current === 'rules' && ready && (
+						<>
+							<Instructions
+								state={instructions}
+								decisions={decisions}
+								driven={driving ? sessions.filter(({ id }) => coverage.seen.has(id)) : []}
+								canEdit={supervisor.canConfigure}
+							/>
+							{driving && <Reader supervisor={supervisor} decisions={decisions} />}
+						</>
 					)}
-					<button
-						type="button"
-						onClick={() => void setEnabled(row.targetId, !row.enabled)}
-						className="text-xs px-2 py-0.5 rounded hover:bg-white/5 transition-colors shrink-0"
-						style={{ color: theme.colors.textDim }}
-						title={row.enabled ? 'Pause watching' : 'Resume watching'}
-					>
-						{row.enabled ? 'Disable' : 'Enable'}
-					</button>
-					<button
-						type="button"
-						onClick={() => void unwatch(row.targetId)}
-						className="p-1 rounded hover:bg-white/5 transition-colors shrink-0"
-						style={{ color: theme.colors.textDim }}
-						title="Stop watching"
-					>
-						<X className="w-3.5 h-3.5" />
-					</button>
+					{current === 'rules' && ready && (
+						<RulesPage
+							theme={theme}
+							state={rules}
+							supervisor={supervisor}
+							judgeName={judgeName}
+							judgeDown={judgeDown}
+							driving={driving}
+							onlyWatching={held === 'only-watch'}
+							explained={damaged.files.length > 0 || !!readError}
+							decisions={decisions}
+							onEdit={editRule}
+							onMakeRule={makeRule}
+							onUndelivered={() => showHistory('undelivered')}
+							onOpen={onJumpToAgent}
+						/>
+					)}
+					{current === 'history' && ready && (
+						<HistoryPage
+							theme={theme}
+							decisions={decisions}
+							rules={rules.rules}
+							programs={snapshot.programs}
+							openIds={openIds}
+							incomplete={!!readError}
+							filter={filter}
+							onFilter={setFilter}
+							onAnswer={(id) => {
+								goTo('now');
+								setFocusId(id);
+							}}
+							onOpen={onJumpToAgent}
+							onMakeRule={makeRule}
+							onEditRule={editRule}
+						/>
+					)}
+					{current === 'memory' && <MemoryPage theme={theme} />}
+					{current === 'programs' && ready && (
+						<ProgramsPage
+							portfolio={portfolio}
+							held={held}
+							onShowNeeds={() => goTo('now')}
+							onOpen={onJumpToAgent}
+						/>
+					)}
 				</div>
-			))}
-		</Section>
-	);
-}
-export function PianolaDashboard({
-	theme,
-	onJumpToAgent,
-}: PianolaDashboardProps): React.ReactElement {
-	const { data, refresh } = usePianolaDashboardData();
-	const supervisor = usePianolaSupervisor();
-
-	return (
-		<div
-			className="flex-1 min-h-0 overflow-y-auto scrollbar-thin px-4 py-4"
-			style={{ backgroundColor: theme.colors.bgMain }}
-		>
-			<div className="flex items-center justify-between mb-4">
-				<h2 className="text-base font-bold" style={{ color: theme.colors.textMain }}>
-					Agent Dashboard
-				</h2>
-				<button
-					type="button"
-					onClick={() => {
-						refresh();
-						supervisor.refresh();
-					}}
-					className="flex items-center gap-1.5 text-xs px-2 py-1 rounded hover:bg-white/5 transition-colors"
-					style={{ color: theme.colors.textDim }}
-					title="Refresh"
-				>
-					<RefreshCw className="w-3.5 h-3.5" />
-					Refresh
-				</button>
 			</div>
 
-			<WatchedSection theme={theme} onJumpToAgent={onJumpToAgent} supervisor={supervisor} />
+			{current === 'now' && ready && driving && !offering && (
+				<div className="pnl-composer scrollbar-thin">
+					<OutcomeBox />
+				</div>
+			)}
 
-			<Section
-				theme={theme}
-				icon={<AlertCircle className="w-3.5 h-3.5" style={{ color: theme.colors.warning }} />}
-				title="Needs your input"
-				count={data.needsInput.length}
-				emptyLabel="No agents are waiting on you."
-			>
-				{data.needsInput.map((row) => (
-					<AgentRow
-						key={row.key}
-						theme={theme}
-						row={row}
-						accent={theme.colors.warning}
-						onJump={onJumpToAgent}
-					/>
-				))}
-			</Section>
-
-			<Section
-				theme={theme}
-				icon={<Loader2 className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />}
-				title="Working now"
-				count={data.working.length}
-				emptyLabel="No agents are working right now."
-			>
-				{data.working.map((row) => (
-					<AgentRow
-						key={row.key}
-						theme={theme}
-						row={row}
-						accent={theme.colors.accent}
-						onJump={onJumpToAgent}
-					/>
-				))}
-			</Section>
-
-			<Section
-				theme={theme}
-				icon={<CheckCircle2 className="w-3.5 h-3.5" style={{ color: theme.colors.success }} />}
-				title="Recently done"
-				count={data.recentlyDone.length}
-				emptyLabel="Nothing finished recently."
-			>
-				{data.recentlyDone.map((row) => (
-					<AgentRow
-						key={row.key}
-						theme={theme}
-						row={row}
-						accent={theme.colors.success}
-						onJump={onJumpToAgent}
-					/>
-				))}
-			</Section>
-
-			<Section
-				theme={theme}
-				icon={<ListChecks className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />}
-				title="Recent decisions"
-				count={data.activity.length}
-				emptyLabel="No decisions recorded yet."
-			>
-				{data.activity.map((row) => (
-					<ActivityRow key={row.id} theme={theme} row={row} onJump={onJumpToAgent} />
-				))}
-			</Section>
+			{picking && (
+				<WatchPickerDialog
+					theme={theme}
+					supervisor={supervisor}
+					target={picking.list?.target}
+					onClose={() => setPicking(null)}
+				/>
+			)}
+			{editing && (
+				<RuleEditor
+					key={editing.rule.id}
+					theme={theme}
+					rule={editing.rule}
+					isNew={editing.isNew}
+					source={editing.source}
+					rules={rules.rules}
+					decisions={decisions}
+					onSave={rules.saveRule}
+					onClose={() => setEditing(null)}
+				/>
+			)}
 		</div>
 	);
 }

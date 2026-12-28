@@ -29,20 +29,13 @@ const mockWatch = vi.fn((...args: unknown[]) => {
 	} as unknown as FSWatcher;
 });
 
-vi.mock('fs', () => ({
-	default: {
+vi.mock('fs', async () =>
+	(await import('../../helpers/mockFs')).createMockFsSync({
 		existsSync: (...args: unknown[]) => mockExistsSync(...args),
 		mkdirSync: (...args: unknown[]) => mockMkdirSync(...args),
 		watch: (...args: unknown[]) => mockWatch(...args),
-	},
-	existsSync: (...args: unknown[]) => mockExistsSync(...args),
-	mkdirSync: (...args: unknown[]) => mockMkdirSync(...args),
-	watch: (...args: unknown[]) => mockWatch(...args),
-}));
-
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { error: vi.fn(), info: vi.fn(), warn: vi.fn(), debug: vi.fn() },
-}));
+	})
+);
 
 describe('app-lifecycle/settings-watcher', () => {
 	let send: ReturnType<typeof vi.fn>;
@@ -57,12 +50,18 @@ describe('app-lifecycle/settings-watcher', () => {
 		}
 	}
 
-	async function startWatcher() {
+	async function startWatcher(
+		hooks: {
+			onSettingsChangedExternally?: () => void;
+			onAgentConfigsChangedExternally?: () => void;
+		} = {}
+	) {
 		const { createSettingsWatcher } = await import('../../../main/app-lifecycle/settings-watcher');
 		const watcher = createSettingsWatcher({
 			getBroadcastWindows,
 			getSettingsPath: () => '/test/sync',
 			getAgentConfigsPath: () => '/test/sync',
+			...hooks,
 		});
 		watcher.start();
 		return watcher;
@@ -158,11 +157,70 @@ describe('app-lifecycle/settings-watcher', () => {
 		expect(send).toHaveBeenCalledWith('settings:externalChange');
 	});
 
+	it('tells main-process consumers about an outside agent-config write, and only that file', async () => {
+		// A provider custom path set by `maestro-cli settings agent set` must reach
+		// the agent detector, which holds its own copy of the paths.
+		const onAgentConfigsChangedExternally = vi.fn();
+		const onSettingsChangedExternally = vi.fn();
+		await startWatcher({ onAgentConfigsChangedExternally, onSettingsChangedExternally });
+
+		emitChange('maestro-agent-configs.json');
+		vi.advanceTimersByTime(400);
+
+		expect(onAgentConfigsChangedExternally).toHaveBeenCalledTimes(1);
+		expect(onSettingsChangedExternally).not.toHaveBeenCalled();
+	});
+
+	it("does not reload agent configs for the app's own write", async () => {
+		const { markInternalWrite } = await import('../../../main/stores/write-tracker');
+		const onAgentConfigsChangedExternally = vi.fn();
+		await startWatcher({ onAgentConfigsChangedExternally });
+
+		markInternalWrite('maestro-agent-configs.json');
+		emitChange('maestro-agent-configs.json');
+		vi.advanceTimersByTime(400);
+
+		expect(onAgentConfigsChangedExternally).not.toHaveBeenCalled();
+	});
+
 	it('stops watching on stop()', async () => {
 		const watcher = await startWatcher();
 
 		watcher.stop();
 
 		expect(mockClose).toHaveBeenCalled();
+	});
+
+	it('deduplicates fs.watch handles when settings and agent configs share one directory', async () => {
+		await startWatcher();
+
+		expect(mockWatch).toHaveBeenCalledTimes(1);
+		expect(mockWatch).toHaveBeenCalledWith('/test/sync', expect.any(Function));
+	});
+
+	it('watches both directories separately when settings and agent configs live in different dirs', async () => {
+		const { createSettingsWatcher } = await import('../../../main/app-lifecycle/settings-watcher');
+		const onSettingsChangedExternally = vi.fn();
+		const onAgentConfigsChangedExternally = vi.fn();
+		const watcher = createSettingsWatcher({
+			getBroadcastWindows,
+			getSettingsPath: () => '/test/sync',
+			getAgentConfigsPath: () => '/test/prod',
+			onSettingsChangedExternally,
+			onAgentConfigsChangedExternally,
+		});
+		watcher.start();
+
+		expect(mockWatch).toHaveBeenCalledTimes(2);
+		expect(mockWatch).toHaveBeenCalledWith('/test/sync', expect.any(Function));
+		expect(mockWatch).toHaveBeenCalledWith('/test/prod', expect.any(Function));
+
+		watcherCallbacks[0]('change', 'maestro-settings.json');
+		watcherCallbacks[1]('change', 'maestro-agent-configs.json');
+		vi.advanceTimersByTime(400);
+
+		expect(onSettingsChangedExternally).toHaveBeenCalledTimes(1);
+		expect(onAgentConfigsChangedExternally).toHaveBeenCalledTimes(1);
+		watcher.stop();
 	});
 });

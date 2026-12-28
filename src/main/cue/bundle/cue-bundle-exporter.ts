@@ -22,17 +22,25 @@
  *
  * A workspace a Claude Code agent works in also carries its Claude assets
  * (skills, `.mcp.json`, memory), scrubbed by `cue-bundle-claude-assets.ts`.
+ * A workspace a Grok agent works in carries its selected Grok project resources
+ * (`collectGrokResources`): the phase 06 roots only, MCP servers by name and
+ * secret names, and every resource left behind with its reason. Nothing under
+ * the Grok account home is ever read.
  */
 
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as crypto from 'crypto';
-import archiver from 'archiver';
+import { writeZipArchive } from '../../utils/zip-archive';
+import { isRecord } from '../../../shared/typeGuards';
+import { errorText } from '../../../shared/serializeError';
 import * as yaml from 'js-yaml';
 import type { Playbook, SessionInfo } from '../../../shared/types';
 import type { CuePipeline, PipelineLayoutState } from '../../../shared/cue-pipeline-types';
 import { CUE_CONFIG_PATH } from '../../../shared/maestro-paths';
+import { hasGitMetadataSegment } from '../../../shared/pathContainment';
+import { isStationPointer } from '../../../shared/maestro-lib/agents/lift-pointer';
 import {
 	effectiveAgentCustomEnvVars,
 	resolveAgentAccountKey,
@@ -40,15 +48,28 @@ import {
 import { isSecretEnvKey } from '../../../shared/agentEnvironment';
 import {
 	CUE_BUNDLE_LAYOUT_PATH,
+	CUE_BUNDLE_LOCAL_AGENT_FIELDS,
+	CUE_BUNDLE_LOCAL_PATH,
 	CUE_BUNDLE_MANIFEST_PATH,
 	CUE_BUNDLE_MIN_ENGINE_VERSION,
 	CUE_BUNDLE_README_PATH,
 	CUE_BUNDLE_VERSION,
+	CUE_BUNDLE_GROK_RESOURCE_ROOTS,
+	CUE_BUNDLE_GROK_RESOURCES_FORMAT,
+	CUE_BUNDLE_GROK_RESOURCES_VERSION,
+	CUE_BUNDLE_GROK_SCHEMA_SOURCE,
+	classifyForbiddenBundleEntry,
 	type CueBundleAgent,
 	type CueBundleAgentSettings,
 	type CueBundleClaudeAssetSelection,
 	type CueBundleFileEntry,
+	type CueBundleGrokMcpServer,
+	type CueBundleGrokResource,
+	type CueBundleGrokResources,
+	type CueBundleGrokUnsupportedResource,
 	type CueBundleKind,
+	type CueBundleLocalAgent,
+	type CueBundleLocalData,
 	type CueBundleManifest,
 	type CueBundleRequirements,
 	type CueBundleWorkspace,
@@ -58,7 +79,19 @@ import { resolveCueConfigPath } from '../config/cue-config-repository';
 import { resolveConfigOwner } from '../cue-session-state';
 import { readSessionsStoreFile } from '../../stores/sessions-store-file';
 import { readAgentConfigsStoreFile } from '../../stores/agent-configs-store-file';
-import { collectClaudeAssets, resolveClaudeAssetSelection } from './cue-bundle-claude-assets';
+import {
+	MCP_CONFIG_FILE,
+	collectClaudeAssets,
+	mcpConfigReferences,
+	resolveClaudeAssetSelection,
+	scrubMcpConfig,
+} from './cue-bundle-claude-assets';
+import { redactCredentialTokens } from '../../../shared/agent-run/redact';
+import {
+	grokCompatScannerEnvName,
+	readGrokNativeTrust,
+} from '../../../shared/plugins/mcp-agent-config';
+import { grokSubagentUnpinned } from '../../../shared/maestro-lib/translation/resources';
 import {
 	CUE_BUNDLE_CONFIG_ISSUE_CODES,
 	validateCueBundleArchive,
@@ -98,6 +131,19 @@ export interface CueBundleExportOptions {
 	sessions?: SessionInfo[];
 	/** Folder of `maestro-agent-configs.json`, when it is not the data directory. */
 	agentConfigsDir?: string;
+	/**
+	 * Agent exports only: carry the agent's Cue subscriptions. Defaults to on;
+	 * off when Cue is disabled, so the bundle holds no cue.yaml at all.
+	 */
+	includeCue?: boolean;
+	/**
+	 * Make an EXACT COPY: also write `local.json` with the agents' secret
+	 * values, binary paths, SSH settings, other providers' settings and the
+	 * folders they lived in, so an import on this machine restores them as
+	 * they were. The bundle then names local paths and holds secrets: it is a
+	 * backup, not something to share.
+	 */
+	includeLocal?: boolean;
 }
 
 export interface CueBundleExportResult {
@@ -204,9 +250,7 @@ function readJsonFile<T>(filePath: string): T | undefined {
 		return JSON.parse(fs.readFileSync(filePath, 'utf-8')) as T;
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-		throw new Error(
-			`Could not read ${path.basename(filePath)}: ${error instanceof Error ? error.message : String(error)}`
-		);
+		throw new Error(`Could not read ${path.basename(filePath)}: ${errorText(error)}`);
 	}
 }
 
@@ -366,7 +410,7 @@ function readCueDocument(root: string): RawCueDocument | undefined {
 		parsed = yaml.load(fs.readFileSync(configPath, 'utf-8'));
 	} catch (error) {
 		throw new Error(
-			`Could not parse the Cue config in workspace "${path.basename(root)}": ${error instanceof Error ? error.message : String(error)}`
+			`Could not parse the Cue config in workspace "${path.basename(root)}": ${errorText(error)}`
 		);
 	}
 	return parsed && typeof parsed === 'object' ? (parsed as RawCueDocument) : undefined;
@@ -374,9 +418,7 @@ function readCueDocument(root: string): RawCueDocument | undefined {
 
 function rawSubscriptions(doc: RawCueDocument | undefined): RawSubscription[] {
 	if (!doc || !Array.isArray(doc.subscriptions)) return [];
-	return doc.subscriptions.filter(
-		(s): s is RawSubscription => !!s && typeof s === 'object' && !Array.isArray(s)
-	);
+	return doc.subscriptions.filter(isRecord);
 }
 
 function agentRoot(session: SessionInfo): string {
@@ -419,6 +461,12 @@ class BundleBuilder {
 	readonly executables = new Set<string>();
 
 	add(archivePath: string, content: Buffer | string): void {
+		const forbidden = classifyForbiddenBundleEntry(archivePath);
+		if (forbidden) {
+			throw new Error(
+				`Refusing to pack forbidden bundle path "${archivePath}": ${forbidden.reason}`
+			);
+		}
 		const buf = typeof content === 'string' ? Buffer.from(content, 'utf-8') : content;
 		const existing = this.files.get(archivePath);
 		if (existing && !existing.equals(buf)) {
@@ -569,7 +617,9 @@ function buildAgentSettings(
 	root: string,
 	autoRun: CueBundleAgentSettings['autoRun'],
 	builder: BundleBuilder,
-	mcpSecrets: readonly string[]
+	mcpSecrets: readonly string[],
+	/** An exact copy carries what the portable settings leave out; skip the "set it again" warnings. */
+	exact: boolean
 ): CueBundleAgentSettings {
 	const settings: CueBundleAgentSettings = {
 		id: session.id,
@@ -580,7 +630,7 @@ function buildAgentSettings(
 	if (session.cwd) {
 		const cwd = path.resolve(session.cwd);
 		if (isWithin(root, cwd)) settings.cwd = toPosix(path.relative(root, cwd));
-		else
+		else if (!exact)
 			builder.warnings.add(
 				`Agent "${session.name}" works outside its project root; its working directory was not exported.`
 			);
@@ -596,6 +646,25 @@ function buildAgentSettings(
 	if (session.nudgeMessage) settings.nudgeMessage = session.nudgeMessage;
 	if (typeof session.enableMaestroP === 'boolean') settings.enableMaestroP = session.enableMaestroP;
 	if (session.maestroPMode) settings.maestroPMode = session.maestroPMode;
+	const record = session as SessionInfo & {
+		contextWindowSource?: 'user-edited';
+		fileTreeAutoRefreshInterval?: number;
+		documentGraphLayout?: string;
+	};
+	if (record.contextWindowSource) settings.contextWindowSource = record.contextWindowSource;
+	for (const flag of [
+		'retryOnAvailabilityErrors',
+		'retryOnTokenExhaustion',
+		'codexAutoResetOnExhaustion',
+	] as const) {
+		if (typeof session[flag] === 'boolean') settings[flag] = session[flag];
+	}
+	if (session.codexTransport) settings.codexTransport = session.codexTransport;
+	if (session.harnessControlMode === 'native') settings.harnessControlMode = 'native';
+	if (typeof record.fileTreeAutoRefreshInterval === 'number') {
+		settings.fileTreeAutoRefreshInterval = record.fileTreeAutoRefreshInterval;
+	}
+	if (record.documentGraphLayout) settings.documentGraphLayout = record.documentGraphLayout;
 
 	// The effective env is the agent's own record OR the provider's, never a
 	// merge (`effectiveAgentCustomEnvVars`). Parked vars live in a separate
@@ -624,17 +693,18 @@ function buildAgentSettings(
 	// the requirement the original bundle stated. A Claude agent also declares
 	// the secrets its workspace's `.mcp.json` references (`mcpSecrets`): on a
 	// server its launch carries only its own secrets, and Claude Code expands
-	// the references from that environment.
+	// the references from that environment. A Grok agent declares the secret
+	// names its workspace's Grok MCP servers read, for the same reason.
 	for (const name of [...(session.requiredSecrets ?? []), ...mcpSecrets]) {
 		if (!required.includes(name) && !(name in values)) required.push(name);
 	}
 	required.sort();
-	if (secretByValue.length > 0) {
+	if (secretByValue.length > 0 && !exact) {
 		builder.warnings.add(
 			`Agent "${session.name}" sets ${secretByValue.join(', ')} to a value that looks like a credential; ${secretByValue.length === 1 ? 'it was' : 'they were'} exported by name only. Set ${secretByValue.length === 1 ? 'it' : 'them'} again after import.`
 		);
 	}
-	if (machineSpecific.length > 0) {
+	if (machineSpecific.length > 0 && !exact) {
 		builder.warnings.add(
 			`Agent "${session.name}" sets ${machineSpecific.join(', ')} to a local path; set ${machineSpecific.length === 1 ? 'it' : 'them'} again after import.`
 		);
@@ -647,6 +717,261 @@ function buildAgentSettings(
 		};
 	}
 	return settings;
+}
+
+/**
+ * An exact copy's machine-bound fields for one agent (`local.json`): the
+ * {@link CUE_BUNDLE_LOCAL_AGENT_FIELDS} it has, verbatim, plus its working
+ * directory and Auto Run folder when either sat outside the project root,
+ * where the portable settings cannot name them.
+ */
+function buildLocalAgent(session: SessionInfo, root: string): CueBundleLocalAgent {
+	const record = session as unknown as Record<string, unknown>;
+	const local: CueBundleLocalAgent = {};
+	for (const field of CUE_BUNDLE_LOCAL_AGENT_FIELDS) {
+		if (record[field] !== undefined) local[field] = record[field];
+	}
+	if (session.cwd && !isWithin(root, path.resolve(session.cwd))) {
+		local.cwd = path.resolve(session.cwd);
+	}
+	if (session.autoRunFolderPath && !isWithin(root, path.resolve(session.autoRunFolderPath))) {
+		local.autoRunFolderPath = path.resolve(session.autoRunFolderPath);
+	}
+	return local;
+}
+
+// Grok project resources. The roots are the translation resource collection's
+// (`collectTranslationResources`), as pinned in CUE_BUNDLE_GROK_RESOURCE_ROOTS.
+
+/** A Grok resource file over this size, or past this count, is left out with a warning (the Claude skill limits). */
+const MAX_GROK_RESOURCE_FILE_BYTES = 1024 * 1024;
+const MAX_GROK_RESOURCE_FILES = 500;
+/** The compat scanner that loads a project `.mcp.json` into Grok (pinned compat.rs). */
+const GROK_PROJECT_MCP_SCANNER = grokCompatScannerEnvName('claude', 'mcps');
+
+interface GrokResourceCollection {
+	files: Array<{ archivePath: string; content: Buffer; executable?: boolean }>;
+	/** Secret names the workspace's Grok MCP servers read. */
+	secrets: string[];
+	warnings: string[];
+	/** The manifest block; undefined when the workspace has no Grok resource at all. */
+	resources?: CueBundleGrokResources;
+}
+
+function lstatIfPresent(p: string): fs.Stats | undefined {
+	try {
+		return fs.lstatSync(p);
+	} catch {
+		return undefined;
+	}
+}
+
+function sortedDirEntries(dir: string): fs.Dirent[] {
+	// A skill kept as a git clone has a `.git` of its own; git metadata never travels in a bundle.
+	return fs
+		.readdirSync(dir, { withFileTypes: true })
+		.filter((entry) => entry.name !== '.DS_Store' && !hasGitMetadataSegment(entry.name))
+		.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
+
+/**
+ * Collect one workspace's Grok project resources for the Grok agents working
+ * in it. Only regular files under real (not linked) folders of the workspace
+ * travel, text redacted exactly as the Claude assets are; a link is listed as
+ * unsupported, never followed. The project `.mcp.json` (loaded by Grok's
+ * Claude compat scanner) travels scrubbed, and its servers are described by
+ * name, the secret names they read, and whether the agents' environment leaves
+ * that scanner on. Grok's own MCP servers live in its account-global
+ * `config.toml`, which is never read, and neither is anything else under the
+ * Grok home. `verification` stays `unverified` until Phase 11 qualifies
+ * discovery by a real binary.
+ */
+function collectGrokResources(
+	root: string,
+	key: string,
+	agentEnvs: Array<Record<string, string>>,
+	includeMcp: boolean
+): GrokResourceCollection {
+	const files: GrokResourceCollection['files'] = [];
+	const warnings: string[] = [];
+	const resources: CueBundleGrokResource[] = [];
+	const unsupported: CueBundleGrokUnsupportedResource[] = [];
+	const mcpServers: CueBundleGrokMcpServer[] = [];
+	const secrets = new Set<string>();
+	const addFile = (rel: string) => {
+		const abs = path.join(root, rel);
+		let content = fs.readFileSync(abs);
+		if (!content.subarray(0, 8000).includes(0)) {
+			const { text, redacted } = redactCredentialTokens(content.toString('utf-8'));
+			if (redacted > 0) {
+				warnings.push(
+					`Redacted ${redacted} secret-looking token${redacted === 1 ? '' : 's'} in ${key}/${rel}.`
+				);
+			}
+			content = Buffer.from(text, 'utf-8');
+		}
+		const executable = (fs.statSync(abs).mode & 0o111) !== 0;
+		files.push({
+			archivePath: `workspaces/${key}/${rel}`,
+			content,
+			...(executable ? { executable } : {}),
+		});
+	};
+	const linked = (rel: string) =>
+		unsupported.push({
+			path: rel,
+			code: 'grok-resource-symlink',
+			reason: 'it is a symbolic link; only regular files and folders inside the workspace travel',
+		});
+	/** Whether every segment of `rel` is a real directory, recording the first link met. */
+	const realDirectory = (rel: string): boolean => {
+		const parts = rel.split('/');
+		for (let i = 1; i <= parts.length; i++) {
+			const sub = parts.slice(0, i).join('/');
+			const stat = lstatIfPresent(path.join(root, sub));
+			if (stat?.isSymbolicLink()) {
+				if (!unsupported.some((u) => u.path === sub)) linked(sub);
+				return false;
+			}
+			if (!stat?.isDirectory()) return false;
+		}
+		return true;
+	};
+
+	for (const rel of CUE_BUNDLE_GROK_RESOURCE_ROOTS.instruction) {
+		const stat = lstatIfPresent(path.join(root, rel));
+		if (stat?.isSymbolicLink()) linked(rel);
+		else if (stat?.isFile()) {
+			addFile(rel);
+			resources.push({ kind: 'instruction', root: rel, path: rel, trust: 'enabled' });
+		}
+	}
+
+	let fileCount = 0;
+	let truncated = false;
+	for (const skillRoot of CUE_BUNDLE_GROK_RESOURCE_ROOTS.skill) {
+		if (!realDirectory(skillRoot)) continue;
+		for (const entry of sortedDirEntries(path.join(root, skillRoot))) {
+			const rel = `${skillRoot}/${entry.name}`;
+			if (entry.isSymbolicLink()) {
+				linked(rel);
+				continue;
+			}
+			if (!entry.isDirectory()) {
+				unsupported.push({
+					path: rel,
+					code: 'grok-skill-not-folder',
+					reason: `a Grok skill is one folder directly under ${skillRoot}`,
+				});
+				continue;
+			}
+			const skillFiles: string[] = [];
+			let links = 0;
+			const walk = (dirRel: string) => {
+				for (const child of sortedDirEntries(path.join(root, dirRel))) {
+					const childRel = `${dirRel}/${child.name}`;
+					if (child.isSymbolicLink()) links++;
+					else if (child.isDirectory()) walk(childRel);
+					else if (!child.isFile()) continue;
+					else if (fs.statSync(path.join(root, childRel)).size > MAX_GROK_RESOURCE_FILE_BYTES) {
+						warnings.push(`Workspace "${key}": skipped ${childRel}, which is over 1 MB.`);
+					} else if (fileCount >= MAX_GROK_RESOURCE_FILES) truncated = true;
+					else {
+						skillFiles.push(childRel);
+						fileCount++;
+					}
+				}
+			};
+			walk(rel);
+			if (links > 0) {
+				warnings.push(
+					`Workspace "${key}": skipped ${links} symbolic link${links === 1 ? '' : 's'} in ${rel}.`
+				);
+			}
+			if (skillFiles.length === 0) continue;
+			for (const file of skillFiles) addFile(file);
+			resources.push({ kind: 'skill', root: skillRoot, path: rel, trust: 'enabled' });
+		}
+	}
+	if (truncated) {
+		warnings.push(
+			`Workspace "${key}": its Grok skills have more than ${MAX_GROK_RESOURCE_FILES} files; only the first ${MAX_GROK_RESOURCE_FILES} were exported.`
+		);
+	}
+
+	// Seen, never carried: their loader contract is not pinned (phase 06 limitations).
+	const hasMarkdown = (rel: string) =>
+		realDirectory(rel) &&
+		(fs.readdirSync(path.join(root, rel), { recursive: true }) as string[]).some((name) =>
+			name.toLowerCase().endsWith('.md')
+		);
+	if (hasMarkdown('.grok/rules')) {
+		unsupported.push({
+			path: '.grok/rules',
+			code: 'grok-rules-unsupported',
+			reason:
+				"Grok's rule loader semantics are not pinned, so rules are not carried. The files stay in the project.",
+		});
+	}
+	if (hasMarkdown('.grok/agents')) {
+		const limitation = grokSubagentUnpinned('warning', '.grok/agents');
+		unsupported.push({
+			path: '.grok/agents',
+			code: limitation.code,
+			reason: limitation.message.slice('.grok/agents: '.length),
+		});
+	}
+
+	const mcpStat = includeMcp ? lstatIfPresent(path.join(root, MCP_CONFIG_FILE)) : undefined;
+	if (mcpStat?.isSymbolicLink()) linked(MCP_CONFIG_FILE);
+	else if (mcpStat?.isFile()) {
+		try {
+			const scrubbed = scrubMcpConfig(fs.readFileSync(path.join(root, MCP_CONFIG_FILE), 'utf-8'));
+			files.push({
+				archivePath: `workspaces/${key}/${MCP_CONFIG_FILE}`,
+				content: Buffer.from(scrubbed.content, 'utf-8'),
+			});
+			warnings.push(...scrubbed.warnings);
+			const cells = agentEnvs.map(
+				(env) => readGrokNativeTrust(env).scanners[GROK_PROJECT_MCP_SCANNER]
+			);
+			const enabled = !cells.includes('disabled');
+			if (!enabled && cells.some((cell) => cell !== 'disabled')) {
+				warnings.push(
+					`Workspace "${key}": its Grok agents disagree on ${GROK_PROJECT_MCP_SCANNER}; its MCP servers are described as disabled.`
+				);
+			}
+			const servers = (JSON.parse(scrubbed.content) as { mcpServers?: Record<string, unknown> })
+				.mcpServers;
+			for (const name of scrubbed.servers) {
+				const serverSecrets = mcpConfigReferences(JSON.stringify(servers?.[name] ?? {})).filter(
+					(ref) => scrubbed.secrets.includes(ref)
+				);
+				for (const ref of serverSecrets) secrets.add(ref);
+				mcpServers.push({ name, enabled, secrets: serverSecrets });
+			}
+		} catch (error) {
+			warnings.push(`Workspace "${key}": ${MCP_CONFIG_FILE} was left out (${errorText(error)}).`);
+		}
+	}
+
+	if (resources.length === 0 && mcpServers.length === 0 && unsupported.length === 0) {
+		return { files, secrets: [], warnings };
+	}
+	return {
+		files,
+		secrets: [...secrets].sort(),
+		warnings,
+		resources: {
+			format: CUE_BUNDLE_GROK_RESOURCES_FORMAT,
+			version: CUE_BUNDLE_GROK_RESOURCES_VERSION,
+			schemaSource: CUE_BUNDLE_GROK_SCHEMA_SOURCE,
+			verification: 'unverified',
+			resources,
+			...(mcpServers.length > 0 ? { mcpServers } : {}),
+			...(unsupported.length > 0 ? { unsupported } : {}),
+		},
+	};
 }
 
 /** Every `.md` under a folder, as folder-relative POSIX paths, sorted. */
@@ -726,7 +1051,14 @@ function buildReadme(manifest: Omit<CueBundleManifest, 'files'>): string {
 		`- Secrets: ${manifest.requirements.secrets.length ? manifest.requirements.secrets.map((s) => `\`${s}\``).join(', ') : 'none'}`,
 		'',
 	];
-	if (manifest.requirements.secrets.length > 0) {
+	if (manifest.local) {
+		lines.push(
+			'## Exact copy',
+			'',
+			`This bundle also holds \`${manifest.local}\`: secret values, binary paths and the folders the agents lived in on the machine that exported it. It is a backup for that machine. Do not share it.`,
+			''
+		);
+	} else if (manifest.requirements.secrets.length > 0) {
 		lines.push(
 			'Secret values are never included. Set each secret above as an environment variable on the machine that imports this bundle.',
 			''
@@ -783,23 +1115,19 @@ async function writeZip(
 	await fs.promises.mkdir(path.dirname(outputPath), { recursive: true });
 	const tmpPath = `${outputPath}.${process.pid}.tmp`;
 	try {
-		await new Promise<void>((resolve, reject) => {
-			const output = fs.createWriteStream(tmpPath);
-			const archive = archiver('zip', { zlib: { level: 9 } });
-			output.on('close', () => resolve());
-			output.on('error', reject);
-			archive.on('error', reject);
-			archive.on('warning', reject);
-			archive.pipe(output);
-			for (const name of [...files.keys()].sort()) {
-				archive.append(files.get(name)!, {
-					name,
-					date: CUE_BUNDLE_FIXED_MTIME,
-					mode: executables.has(name) ? 0o755 : 0o644,
-				});
-			}
-			void archive.finalize();
-		});
+		await writeZipArchive(
+			tmpPath,
+			(archive) => {
+				for (const name of [...files.keys()].sort()) {
+					archive.append(files.get(name)!, {
+						name,
+						date: CUE_BUNDLE_FIXED_MTIME,
+						mode: executables.has(name) ? 0o755 : 0o644,
+					});
+				}
+			},
+			{ level: 9, failOnWarning: true }
+		);
 		await fs.promises.rename(tmpPath, outputPath);
 	} catch (error) {
 		await fs.promises.rm(tmpPath, { force: true });
@@ -830,6 +1158,11 @@ export async function exportCueBundle(
 	const sessionById = new Map(sessions.map((s) => [s.id, s]));
 	const builder = new BundleBuilder();
 	const createdAt = resolveCreatedAt(options);
+	const includeCue = options.includeCue !== false;
+	const exact = options.includeLocal === true;
+	if (options.pipeline && !includeCue) {
+		throw new Error('A pipeline export always carries its Cue subscriptions');
+	}
 
 	let kind: CueBundleKind;
 	let bundleName: string;
@@ -870,24 +1203,35 @@ export async function exportCueBundle(
 		kind = 'maestro-agent';
 		const agent = sessionById.get(options.agentId!);
 		if (!agent) throw new Error(`Agent not found: ${options.agentId}`);
+		if (isStationPointer(agent.liftedTo)) {
+			throw new Error(`"${agent.name}" belongs to a linked station. Export it from its host.`);
+		}
 		bundleName = agent.name;
 		agentIds.add(agent.id);
 		const root = agentRoot(agent);
-		const doc = readCueDocument(root);
-		const unownedTarget = resolveUnownedTarget(doc, root, sessions, rawSubscriptions(doc), builder);
-		const subs = rawSubscriptions(doc).filter((s) =>
-			typeof s.agent_id === 'string' && s.agent_id
-				? s.agent_id === agent.id
-				: unownedTarget === agent.id
-		);
-		if (doc) configByRoot.set(root, { subs, settings: doc.settings });
-		const foreign = sortedUnique(referencedAgentIds(subs, sessions, unownedTarget)).filter(
-			(id) => id !== agent.id
-		);
-		if (foreign.length > 0) {
-			builder.warnings.add(
-				`Subscriptions reference other agents that are not in this bundle: ${foreign.map((id) => sessionById.get(id)?.name ?? id).join(', ')}.`
+		const doc = includeCue ? readCueDocument(root) : undefined;
+		if (doc) {
+			const unownedTarget = resolveUnownedTarget(
+				doc,
+				root,
+				sessions,
+				rawSubscriptions(doc),
+				builder
 			);
+			const subs = rawSubscriptions(doc).filter((s) =>
+				typeof s.agent_id === 'string' && s.agent_id
+					? s.agent_id === agent.id
+					: unownedTarget === agent.id
+			);
+			configByRoot.set(root, { subs, settings: doc.settings });
+			const foreign = sortedUnique(referencedAgentIds(subs, sessions, unownedTarget)).filter(
+				(id) => id !== agent.id
+			);
+			if (foreign.length > 0) {
+				builder.warnings.add(
+					`Subscriptions reference other agents that are not in this bundle: ${foreign.map((id) => sessionById.get(id)?.name ?? id).join(', ')}.`
+				);
+			}
 		}
 	}
 
@@ -910,6 +1254,9 @@ export async function exportCueBundle(
 	const includedAgents: SessionInfo[] = [];
 	for (const id of [...agentIds].sort()) {
 		const session = sessionById.get(id);
+		if (session && isStationPointer(session.liftedTo)) {
+			throw new Error(`"${session.name}" belongs to a linked station. Export it from its host.`);
+		}
 		if (session) includedAgents.push(session);
 		else builder.warnings.add(`Subscriptions reference an agent that no longer exists: ${id}.`);
 	}
@@ -942,6 +1289,8 @@ export async function exportCueBundle(
 	const secrets = new Set<string>();
 	/** Workspace key -> secrets its exported `.mcp.json` references. */
 	const mcpSecretsByKey = new Map<string, string[]>();
+	/** Workspace key -> secrets its Grok MCP servers read; its Grok agents declare them. */
+	const grokMcpSecretsByKey = new Map<string, string[]>();
 	// Ordered by key, the bundle's only name for a project root. Ordering by the
 	// root's absolute path would make the manifest depend on where the projects
 	// happen to be checked out, so a bundle re-exported after an import into
@@ -1014,6 +1363,27 @@ export async function exportCueBundle(
 			for (const warning of claude.warnings) builder.warnings.add(warning);
 			if (claude.assets) entry.claude = claude.assets;
 		}
+		const grokAgents = includedAgents.filter(
+			(a) => a.toolType === 'grok' && agentRoot(a) === ws.root
+		);
+		if (grokAgents.length > 0) {
+			const grok = collectGrokResources(
+				ws.root,
+				ws.key,
+				grokAgents.map((a) =>
+					effectiveAgentCustomEnvVars(a.customEnvVars, readProviderEnv(agentConfigsDir, a.toolType))
+				),
+				claudeSelection.mcp
+			);
+			for (const file of grok.files) {
+				builder.add(file.archivePath, file.content);
+				if (file.executable) builder.executables.add(file.archivePath);
+			}
+			for (const name of grok.secrets) secrets.add(name);
+			grokMcpSecretsByKey.set(ws.key, grok.secrets);
+			for (const warning of grok.warnings) builder.warnings.add(warning);
+			if (grok.resources) entry.grok = grok.resources;
+		}
 		manifestWorkspaces.push(entry);
 	}
 
@@ -1022,7 +1392,7 @@ export async function exportCueBundle(
 	for (const session of includedAgents) {
 		const root = agentRoot(session);
 		const wsKey = keyByRoot.get(root)!;
-		if (session.sessionSshRemoteConfig?.enabled) {
+		if (session.sessionSshRemoteConfig?.enabled && !exact) {
 			builder.warnings.add(
 				`Agent "${session.name}" runs over SSH on the exporting machine; its remote configuration was not exported.`
 			);
@@ -1077,7 +1447,12 @@ export async function exportCueBundle(
 			root,
 			autoRun,
 			builder,
-			session.toolType === 'claude-code' ? (mcpSecretsByKey.get(wsKey) ?? []) : []
+			session.toolType === 'claude-code'
+				? (mcpSecretsByKey.get(wsKey) ?? [])
+				: session.toolType === 'grok'
+					? (grokMcpSecretsByKey.get(wsKey) ?? [])
+					: [],
+			exact
 		);
 		for (const key of settings.env?.required ?? []) secrets.add(key);
 		const settingsPath = `agents/${session.id}.json`;
@@ -1101,6 +1476,17 @@ export async function exportCueBundle(
 		addGenerated(CUE_BUNDLE_LAYOUT_PATH, JSON.stringify(pipeline, null, '\t') + '\n');
 	}
 
+	// The one file allowed to name local paths, so it is added outside
+	// `generated` and the path guard below never scans it.
+	if (exact) {
+		const local: CueBundleLocalData = { workspaces: {}, agents: {} };
+		for (const ws of byKey) local.workspaces[ws.key] = ws.root;
+		for (const session of includedAgents) {
+			local.agents[session.id] = buildLocalAgent(session, agentRoot(session));
+		}
+		builder.addJson(CUE_BUNDLE_LOCAL_PATH, local);
+	}
+
 	const tools = new Set<string>();
 	if ([...events].some((e) => e.startsWith('github.'))) tools.add('gh');
 	if (manifestWorkspaces.some((w) => w.source?.gitRemote)) tools.add('git');
@@ -1121,6 +1507,7 @@ export async function exportCueBundle(
 		agents: manifestAgents,
 		requirements,
 		...(warnings.length ? { warnings } : {}),
+		...(exact ? { local: CUE_BUNDLE_LOCAL_PATH } : {}),
 		...(createdAt ? { createdAt } : {}),
 	};
 	addGenerated(CUE_BUNDLE_README_PATH, buildReadme(head));

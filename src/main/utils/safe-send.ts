@@ -3,7 +3,7 @@
  * Handles cases where the renderer has been disposed.
  */
 
-import { BrowserWindow } from 'electron';
+import { BrowserWindow, type WebContents } from 'electron';
 import { logger } from './logger';
 import { broadcastBridgeEvent } from '../web-server/handlers/bridgeHandlers';
 
@@ -23,6 +23,24 @@ export type GetBroadcastWindows = () =>
 	| null
 	| undefined
 	| ReadonlyArray<BrowserWindow | null | undefined>;
+
+/**
+ * Optional filter deciding whether a BrowserWindow should receive a broadcast
+ * on `channel`. Installed once at startup so offscreen host browser pages and
+ * non-app feature windows (Quick Chat, Cadenza HUD, Floating Widgets) do not
+ * receive high-volume app-only broadcasts they never listen to.
+ */
+export type SafeSendRecipientFilter = (win: BrowserWindow, channel: string) => boolean;
+
+let recipientFilter: SafeSendRecipientFilter | null = null;
+
+/**
+ * Register a process-wide filter applied by every `createSafeSend` broadcast.
+ * Pass `null` to clear (used in unit tests).
+ */
+export function setSafeSendRecipientFilter(filter: SafeSendRecipientFilter | null): void {
+	recipientFilter = filter;
+}
 
 /**
  * Creates a safeSend function with the provided window enumerator.
@@ -65,9 +83,10 @@ export function createSafeSend(getWindows: GetBroadcastWindows) {
 			? target
 			: [target];
 
+		const filter = recipientFilter;
 		for (const win of windows) {
 			try {
-				if (isWebContentsAvailable(win)) {
+				if (isWebContentsAvailable(win) && (!filter || filter(win, channel))) {
 					win.webContents.send(channel, ...args);
 				}
 			} catch (error) {
@@ -87,8 +106,49 @@ export function createSafeSend(getWindows: GetBroadcastWindows) {
 export type SafeSendFn = ReturnType<typeof createSafeSend>;
 
 /**
+ * The part of an `ipcMain.handle` event that `sendToInvoker` reads. `sender` is
+ * optional on purpose: the web-desktop bridge (`handleBridgeInvoke` in
+ * `web-server/handlers/bridgeHandlers.ts`) calls the same handlers with a
+ * synthetic event that has no WebContents at all.
+ */
+export interface InvokerEvent {
+	sender?: Pick<WebContents, 'isDestroyed' | 'send'> | null;
+}
+
+/**
+ * Push a progress message back to whoever invoked an `ipcMain.handle` channel.
+ *
+ * A desktop window gets it on its own WebContents, so two windows never see each
+ * other's progress. A web-desktop browser client has no WebContents - the bridge
+ * invokes the handler with a synthetic event - so the push goes out as a
+ * `bridge.event` instead, the same route `safeSend` uses for every other push.
+ *
+ * Reading `event.sender.isDestroyed()` directly is what threw
+ * `Cannot read properties of undefined (reading 'isDestroyed')` from inside a git
+ * child's stdout handler for every pull or push started from a browser
+ * (MAESTRO-14Y): an uncaught exception in the main process, and a live console
+ * that never showed a line of output.
+ */
+export function sendToInvoker(event: InvokerEvent, channel: string, ...args: unknown[]): void {
+	const sender = event.sender;
+	if (!sender) {
+		broadcastBridgeEvent(channel, args);
+		return;
+	}
+	if (sender.isDestroyed()) return;
+	sender.send(channel, ...args);
+}
+
+/**
  * Check if a BrowserWindow's webContents is available for IPC.
  * This is useful for inline checks when safeSend cannot be used.
+ *
+ * A crashed renderer counts as unavailable. Its WebContents is not destroyed,
+ * so `send()` succeeds and the message is silently lost; a request that waits
+ * for a reply then sits out its whole timeout and fails with a misleading
+ * "did not answer" error. A window whose renderer died and never came back
+ * (the crash-loop give-up in `window-crash-handlers.ts`) looked healthy to every
+ * caller this way.
  *
  * @param win - The BrowserWindow to check (can be null or undefined)
  * @returns true if the window and webContents are available for sending messages
@@ -96,5 +156,9 @@ export type SafeSendFn = ReturnType<typeof createSafeSend>;
 export function isWebContentsAvailable(
 	win: BrowserWindow | null | undefined
 ): win is BrowserWindow {
-	return !!(win && !win.isDestroyed() && win.webContents && !win.webContents.isDestroyed());
+	if (!win || win.isDestroyed()) return false;
+	const contents = win.webContents;
+	// `isCrashed?.()`: many callers are exercised against partial WebContents
+	// doubles that predate this check; a real WebContents always has it.
+	return !!contents && !contents.isDestroyed() && !contents.isCrashed?.();
 }

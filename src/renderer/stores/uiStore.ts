@@ -11,9 +11,10 @@
  */
 
 import { create } from 'zustand';
+import { resolve } from './utils';
 import type { FocusArea, RightPanelTab, UnifiedTabRef, UsageDashboardViewMode } from '../types';
 import { notifyCenterFlash } from './centerFlashStore';
-import { isNarrowViewportNow } from '../hooks/ui/useViewportBreakpoint';
+import { isMdDownViewportNow, isNarrowViewportNow } from '../hooks/ui/useViewportBreakpoint';
 
 /**
  * Keyboard-selection cursor for the two Left Bar sections that are NOT plain
@@ -27,6 +28,20 @@ import { isNarrowViewportNow } from '../hooks/ui/useViewportBreakpoint';
 export type SidebarExtraSelection =
 	| { kind: 'starred'; key: string }
 	| { kind: 'groupChat'; id: string };
+
+/** Pages of Pianola's workspace. */
+export type PianolaPage = 'now' | 'rules' | 'history' | 'memory' | 'programs';
+
+/** Where a thread or agent menu opens, and for which session. */
+export interface SessionMenuRequest {
+	x: number;
+	y: number;
+	sessionId: string;
+	/** Opened from the keyboard: the menu takes focus and hands it back. */
+	fromKeyboard?: boolean;
+	/** Hang the menu off this button instead of the point. */
+	anchor?: HTMLElement;
+}
 
 /** Per-window state for the AI chat "Find" bar (one slot per agent+AI-tab). */
 export interface OutputSearchSlot {
@@ -52,6 +67,12 @@ export interface UIStoreState {
 	leftSidebarOpen: boolean;
 	leftSidebarHidden: boolean;
 	rightPanelOpen: boolean;
+	/**
+	 * True once useWindowState has applied this window's persisted panel state
+	 * (or found none). Logic that reacts to the panels' open state across
+	 * restarts must wait for it, or hydration overwrites what it decided.
+	 */
+	panelStateHydrated: boolean;
 
 	// Focus
 	activeFocus: FocusArea;
@@ -102,14 +123,18 @@ export interface UIStoreState {
 	preFilterActiveTabId: string | null;
 	preTerminalFileTabId: string | null;
 
-	// Pianola workspace: which pinned view is showing (its chat or the agent dashboard).
+	// Pianola workspace: which pinned view is showing (its chat or the dashboard),
+	// and which of the dashboard's pages.
 	pianolaView: 'chat' | 'dashboard';
+	pianolaPage: PianolaPage;
 
 	// Session sidebar selection
 	selectedSidebarIndex: number;
 	// Keyboard cursor when it lands on a Starred / Group Chat row (see type docs).
 	// null when the cursor is on a plain agent row (tracked by selectedSidebarIndex).
 	sidebarExtraSelection: SidebarExtraSelection | null;
+	/** The open thread or agent menu. The Left Bar draws it, whoever opened it. */
+	sessionMenu: SessionMenuRequest | null;
 
 	// Output search (the AI chat "Find" bar). Scoped per agent+AI-tab so a search
 	// opened in one chat window doesn't follow the user - state, open flag, and
@@ -121,6 +146,10 @@ export interface UIStoreState {
 	// Pending "jump to this message" request from cross-tab search. Null when no
 	// jump is in flight; the target transcript clears it once it has scrolled.
 	pendingLogJump: PendingLogJump | null;
+
+	// The AI tab whose pinned-messages panel is open, or null. Keyed by tab so
+	// switching tabs never carries an open panel over to another transcript.
+	messagePinsTabId: string | null;
 
 	// Session filter (sidebar agent search)
 	sessionFilterOpen: boolean;
@@ -212,6 +241,7 @@ export interface UIStoreActions {
 	setLeftSidebarHidden: (hidden: boolean | ((prev: boolean) => boolean)) => void;
 	cycleLeftSidebar: () => void;
 	setRightPanelOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
+	setPanelStateHydrated: (hydrated: boolean) => void;
 	toggleRightPanel: () => void;
 	/**
 	 * Narrow viewports: the left drawer covers the main panel, so activating
@@ -241,6 +271,16 @@ export interface UIStoreActions {
 	 * can never change for it.
 	 */
 	closeRightPanelForNavigation: () => void;
+	/**
+	 * A tap on the dimmed backdrop behind an open drawer. It closes the Right Bar
+	 * and folds the Left Bar ONLY where the Left Bar is a drawer too (xs, sm, or a
+	 * phone). Above that the Left Bar is a column beside the main panel, and the
+	 * backdrop there belongs to the Right Bar drawer alone: dismissing it used to
+	 * fold the column as well (an iPad held sideways lost its Left Bar every time
+	 * the user closed the Right Bar). The Left Bar stays open unless the user
+	 * closes it, at every width where it is a column.
+	 */
+	closeDrawersFromBackdrop: () => void;
 
 	// Focus
 	setActiveFocus: (focus: FocusArea | ((prev: FocusArea) => FocusArea)) => void;
@@ -270,10 +310,12 @@ export interface UIStoreActions {
 	setPreFilterActiveTabId: (id: string | null) => void;
 	setPreTerminalFileTabId: (id: string | null) => void;
 	setPianolaView: (view: 'chat' | 'dashboard') => void;
+	setPianolaPage: (page: PianolaPage) => void;
 
 	// Session sidebar selection
 	setSelectedSidebarIndex: (index: number | ((prev: number) => number)) => void;
 	setSidebarExtraSelection: (selection: SidebarExtraSelection | null) => void;
+	setSessionMenu: (menu: SessionMenuRequest | null) => void;
 
 	/**
 	 * Compatibility shim - fires a yellow center flash.
@@ -298,6 +340,10 @@ export interface UIStoreActions {
 
 	// Cross-tab search jump target
 	setPendingLogJump: (jump: PendingLogJump | null) => void;
+	/** Open the pin panel over `tabId`, or close it with null. */
+	setMessagePinsTabId: (tabId: string | null) => void;
+	/** Open the pin panel over `tabId`, or close it if it is already open there. */
+	toggleMessagePins: (tabId: string) => void;
 	/** Clear only if the pending jump still points at this exact entry. */
 	clearPendingLogJump: (logId: string) => void;
 
@@ -348,13 +394,6 @@ export interface UIStoreActions {
 }
 
 export type UIStore = UIStoreState & UIStoreActions;
-
-/**
- * Helper to resolve a value-or-updater argument, matching React's setState signature.
- */
-function resolve<T>(valOrFn: T | ((prev: T) => T), prev: T): T {
-	return typeof valOrFn === 'function' ? (valOrFn as (prev: T) => T)(prev) : valOrFn;
-}
 
 const DEFAULT_OUTPUT_SEARCH: OutputSearchSlot = { open: false, query: '', regex: false };
 
@@ -421,6 +460,7 @@ export const useUIStore = create<UIStore>()((set) => ({
 	leftSidebarOpen: true,
 	leftSidebarHidden: false,
 	rightPanelOpen: true,
+	panelStateHydrated: false,
 	activeFocus: 'main',
 	activeRightTab: 'files',
 	zoomedPaneId: null,
@@ -432,10 +472,13 @@ export const useUIStore = create<UIStore>()((set) => ({
 	preFilterActiveTabId: null,
 	preTerminalFileTabId: null,
 	pianolaView: 'dashboard',
+	pianolaPage: 'now',
 	selectedSidebarIndex: 0,
 	sidebarExtraSelection: null,
+	sessionMenu: null,
 	outputSearchByKey: {},
 	pendingLogJump: null,
+	messagePinsTabId: null,
 	sessionFilterOpen: false,
 	sessionFilter: '',
 	showArchivedGroupChats: false,
@@ -467,11 +510,21 @@ export const useUIStore = create<UIStore>()((set) => ({
 			return { leftSidebarOpen: false, leftSidebarHidden: true };
 		}),
 	setRightPanelOpen: (v) => set((s) => ({ rightPanelOpen: resolve(v, s.rightPanelOpen) })),
+	setPanelStateHydrated: (hydrated) => set({ panelStateHydrated: hydrated }),
 	toggleRightPanel: () => set((s) => ({ rightPanelOpen: !s.rightPanelOpen })),
 	closeLeftSidebarForNavigation: () =>
 		set((s) => (s.leftSidebarOpen && isNarrowViewportNow() ? { leftSidebarOpen: false } : s)),
 	closeRightPanelForNavigation: () =>
-		set((s) => (s.rightPanelOpen && isNarrowViewportNow() ? { rightPanelOpen: false } : s)),
+		set((s) => (s.rightPanelOpen && isMdDownViewportNow() ? { rightPanelOpen: false } : s)),
+	closeDrawersFromBackdrop: () =>
+		set((s) => {
+			const closeLeft = s.leftSidebarOpen && isNarrowViewportNow();
+			if (!closeLeft && !s.rightPanelOpen) return s;
+			return {
+				rightPanelOpen: false,
+				leftSidebarOpen: closeLeft ? false : s.leftSidebarOpen,
+			};
+		}),
 
 	setActiveFocus: (v) => set((s) => ({ activeFocus: resolve(v, s.activeFocus) })),
 	setActiveRightTab: (v) => set((s) => ({ activeRightTab: resolve(v, s.activeRightTab) })),
@@ -504,10 +557,12 @@ export const useUIStore = create<UIStore>()((set) => ({
 	setPreFilterActiveTabId: (id) => set({ preFilterActiveTabId: id }),
 	setPreTerminalFileTabId: (id) => set({ preTerminalFileTabId: id }),
 	setPianolaView: (view) => set({ pianolaView: view }),
+	setPianolaPage: (page) => set({ pianolaPage: page }),
 
 	setSelectedSidebarIndex: (v) =>
 		set((s) => ({ selectedSidebarIndex: resolve(v, s.selectedSidebarIndex) })),
 	setSidebarExtraSelection: (selection) => set({ sidebarExtraSelection: selection }),
+	setSessionMenu: (menu) => set({ sessionMenu: menu }),
 
 	setFlashNotification: (v) => {
 		const value = typeof v === 'function' ? v(null) : v;
@@ -546,6 +601,9 @@ export const useUIStore = create<UIStore>()((set) => ({
 		})),
 
 	setPendingLogJump: (jump) => set({ pendingLogJump: jump }),
+	setMessagePinsTabId: (tabId) => set({ messagePinsTabId: tabId }),
+	toggleMessagePins: (tabId) =>
+		set((s) => ({ messagePinsTabId: s.messagePinsTabId === tabId ? null : tabId })),
 	// Guarded so a stale consumer can't wipe a newer jump the user just queued.
 	clearPendingLogJump: (logId) =>
 		set((s) => (s.pendingLogJump?.logId === logId ? { pendingLogJump: null } : s)),

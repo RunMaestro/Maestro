@@ -9,11 +9,17 @@
  * live in the canonical `redactSecrets()` (src/shared/redactSecrets.ts).
  */
 
-import { redactSecrets } from '../redactSecrets';
+import { redactSecrets as redactCanonicalSecrets } from '../redactSecrets';
 
-const MAX_PROMPT_CHARS = 4000;
+/** The longest prompt the run ledger keeps, before its truncation marker. */
+export const AGENT_RUN_PROMPT_MAX_CHARS = 4000;
 
 const PLACEHOLDER = '[redacted]';
+
+/** Redact secrets from memory evidence without the ledger's prompt-length cap. */
+export function redactSecrets(text: string): string {
+	return redactCanonicalSecrets(text, { placeholder: PLACEHOLDER, hexBlobs: true }).text;
+}
 
 /**
  * Tokens shaped like a known credential: OpenAI and Anthropic (`sk-`, `rk-`,
@@ -51,9 +57,18 @@ export function redactCredentialTokens(text: string): { text: string; redacted: 
  */
 export function redactPrompt(prompt: string | undefined): string | undefined {
 	if (!prompt) return undefined;
-	let out = redactSecrets(prompt, { placeholder: PLACEHOLDER, hexBlobs: true }).text;
-	if (out.length > MAX_PROMPT_CHARS) {
-		out = `${out.slice(0, MAX_PROMPT_CHARS)}...[truncated ${out.length - MAX_PROMPT_CHARS} chars]`;
-	}
-	return out;
+	return clipLedgerPrompt(redactSecrets(prompt));
+}
+
+/** Cap a ledger prompt at the stored length, marking how much was cut. */
+export function clipLedgerPrompt(prompt: string): string {
+	if (prompt.length <= AGENT_RUN_PROMPT_MAX_CHARS) return prompt;
+	return `${prompt.slice(0, AGENT_RUN_PROMPT_MAX_CHARS)}...[truncated ${prompt.length - AGENT_RUN_PROMPT_MAX_CHARS} chars]`;
+}
+
+/** Redact before clipping, so a tail boundary cannot remove a credential's label. */
+export function redactAnswerTail(answer: string): string {
+	return redactCanonicalSecrets(answer, { placeholder: PLACEHOLDER, hexBlobs: true }).text.slice(
+		-4000
+	);
 }

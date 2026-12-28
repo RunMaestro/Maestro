@@ -1,289 +1,202 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { logger, LogLevel } from '../../../renderer/utils/logger';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-describe('logger', () => {
-	let logSpy: ReturnType<typeof vi.fn>;
-	let originalMaestro: typeof window.maestro;
+// Unmock the default renderer logger stub so we test the real RendererLogger.
+vi.unmock('../../../renderer/utils/logger');
+
+let mockWebDesktop = false;
+vi.mock('../../../renderer/utils/runtimeContext', () => ({
+	isWebDesktop: () => mockWebDesktop,
+}));
+
+const serializeSpy = vi.fn((data: unknown) => data);
+vi.mock('../../../shared/serializeError', () => ({
+	toLoggableData: (data: unknown) => serializeSpy(data),
+}));
+
+import { logger } from '../../../renderer/utils/logger';
+import { WEB_BRIDGE_STATE_EVENT } from '../../../shared/bridgeError';
+
+describe('RendererLogger minLevel caching', () => {
+	let logMock: ReturnType<typeof vi.fn>;
+	let levelChangeHandler: ((level: string) => void) | null;
 
 	beforeEach(() => {
-		// Save original maestro
-		originalMaestro = window.maestro;
+		mockWebDesktop = false;
+		serializeSpy.mockClear();
+		logMock = vi.fn();
+		levelChangeHandler = null;
+	});
 
-		// Create mock log function
-		logSpy = vi.fn();
-
-		// Set up window.maestro mock with logger
+	function installLoggerBridge(initialLevel: string) {
 		(window as any).maestro = {
+			...(window as any).maestro,
 			logger: {
-				log: logSpy,
+				log: logMock,
+				getLogLevel: vi.fn().mockResolvedValue(initialLevel),
+				onLogLevelChanged: vi.fn((cb: (level: string) => void) => {
+					levelChangeHandler = cb;
+					return () => {
+						levelChangeHandler = null;
+					};
+				}),
 			},
 		};
+	}
+
+	it('short-circuits logger.debug in O(1) before toLoggableData and IPC when minLevel is info', async () => {
+		installLoggerBridge('info');
+
+		// First call triggers async seeding from getLogLevel()
+		logger.info('boot', 'App');
+		await Promise.resolve();
+		await Promise.resolve();
+
+		logMock.mockClear();
+		serializeSpy.mockClear();
+
+		// Debug calls must skip both toLoggableData and IPC
+		logger.debug('noisy debug', 'HotLoop', { huge: true });
+		expect(serializeSpy).not.toHaveBeenCalled();
+		expect(logMock).not.toHaveBeenCalled();
+
+		// Info and higher still forward normally
+		logger.info('important', 'App', { ok: true });
+		expect(serializeSpy).toHaveBeenCalledTimes(1);
+		expect(logMock).toHaveBeenCalledWith('info', 'important', 'App', { ok: true });
 	});
 
-	afterEach(() => {
-		// Restore original maestro
-		(window as any).maestro = originalMaestro;
+	it('updates cached minLevel immediately when onLogLevelChanged fires', async () => {
+		installLoggerBridge('info');
+
+		logger.info('init', 'App');
+		await Promise.resolve();
+		await Promise.resolve();
+
+		logMock.mockClear();
+		logger.debug('suppressed', 'App');
+		expect(logMock).not.toHaveBeenCalled();
+
+		// Switching level to debug enables debug immediately
+		levelChangeHandler?.('debug');
+		logger.debug('now visible', 'App', { detail: 1 });
+		expect(logMock).toHaveBeenCalledWith('debug', 'now visible', 'App', { detail: 1 });
+
+		// Switching level to error suppresses info and warn
+		logMock.mockClear();
+		levelChangeHandler?.('error');
+		logger.info('suppressed info', 'App');
+		logger.warn('suppressed warn', 'App');
+		expect(logMock).not.toHaveBeenCalled();
+		logger.error('visible error', 'App');
+		expect(logMock).toHaveBeenCalledWith('error', 'visible error', 'App', undefined);
 	});
 
-	describe('LogLevel type', () => {
-		it('should accept valid log levels', () => {
-			const levels: LogLevel[] = ['debug', 'info', 'warn', 'error'];
-			expect(levels).toHaveLength(4);
-		});
+	it('filters below-threshold logs on web-desktop too and reacts to live logger:levelChanged', async () => {
+		mockWebDesktop = true;
+		installLoggerBridge('warn');
+
+		logger.warn('boot warning', 'WebApp');
+		await Promise.resolve();
+		await Promise.resolve();
+
+		logMock.mockClear();
+		serializeSpy.mockClear();
+
+		// Debug and info calls must be suppressed locally before crossing WS
+		logger.debug('web debug', 'WebApp', { ok: true });
+		logger.info('web info', 'WebApp', { ok: true });
+		expect(serializeSpy).not.toHaveBeenCalled();
+		expect(logMock).not.toHaveBeenCalled();
+
+		// Live host log level change to debug immediately re-enables debug forwarding
+		levelChangeHandler?.('debug');
+		logger.debug('web debug enabled', 'WebApp', { ok: true });
+		expect(logMock).toHaveBeenCalledWith('debug', 'web debug enabled', 'WebApp', { ok: true });
 	});
 
-	describe('logger singleton', () => {
-		it('should be defined', () => {
-			expect(logger).toBeDefined();
-		});
-
-		it('should have debug method', () => {
-			expect(logger.debug).toBeInstanceOf(Function);
-		});
-
-		it('should have info method', () => {
-			expect(logger.info).toBeInstanceOf(Function);
-		});
-
-		it('should have warn method', () => {
-			expect(logger.warn).toBeInstanceOf(Function);
-		});
-
-		it('should have error method', () => {
-			expect(logger.error).toBeInstanceOf(Function);
-		});
-	});
-
-	describe('debug', () => {
-		it('should call window.maestro.logger.log with debug level', () => {
-			logger.debug('test message');
-			expect(logSpy).toHaveBeenCalledWith('debug', 'test message', undefined, undefined);
-		});
-
-		it('should pass context parameter', () => {
-			logger.debug('test message', 'TestContext');
-			expect(logSpy).toHaveBeenCalledWith('debug', 'test message', 'TestContext', undefined);
-		});
-
-		it('should pass data parameter', () => {
-			const data = { key: 'value' };
-			logger.debug('test message', 'TestContext', data);
-			expect(logSpy).toHaveBeenCalledWith('debug', 'test message', 'TestContext', data);
-		});
-
-		it('should handle empty message', () => {
-			logger.debug('');
-			expect(logSpy).toHaveBeenCalledWith('debug', '', undefined, undefined);
-		});
-
-		it('should handle complex data objects', () => {
-			const data = {
-				nested: { deep: { value: 123 } },
-				array: [1, 2, 3],
-				bool: true,
-			};
-			logger.debug('complex', 'Context', data);
-			expect(logSpy).toHaveBeenCalledWith('debug', 'complex', 'Context', data);
-		});
-	});
-
-	describe('info', () => {
-		it('should call window.maestro.logger.log with info level', () => {
-			logger.info('info message');
-			expect(logSpy).toHaveBeenCalledWith('info', 'info message', undefined, undefined);
-		});
-
-		it('should pass context parameter', () => {
-			logger.info('info message', 'InfoContext');
-			expect(logSpy).toHaveBeenCalledWith('info', 'info message', 'InfoContext', undefined);
-		});
-
-		it('should pass data parameter', () => {
-			const data = ['array', 'data'];
-			logger.info('info message', 'InfoContext', data);
-			expect(logSpy).toHaveBeenCalledWith('info', 'info message', 'InfoContext', data);
-		});
-	});
-
-	describe('warn', () => {
-		it('should call window.maestro.logger.log with warn level', () => {
-			logger.warn('warning message');
-			expect(logSpy).toHaveBeenCalledWith('warn', 'warning message', undefined, undefined);
-		});
-
-		it('should pass context parameter', () => {
-			logger.warn('warning message', 'WarnContext');
-			expect(logSpy).toHaveBeenCalledWith('warn', 'warning message', 'WarnContext', undefined);
-		});
-
-		it('should pass data parameter', () => {
-			const data = new Date();
-			logger.warn('warning message', 'WarnContext', data);
-			expect(logSpy).toHaveBeenCalledWith('warn', 'warning message', 'WarnContext', data);
-		});
-	});
-
-	describe('error', () => {
-		it('should call window.maestro.logger.log with error level', () => {
-			logger.error('error message');
-			expect(logSpy).toHaveBeenCalledWith('error', 'error message', undefined, undefined);
-		});
-
-		it('should pass context parameter', () => {
-			logger.error('error message', 'ErrorContext');
-			expect(logSpy).toHaveBeenCalledWith('error', 'error message', 'ErrorContext', undefined);
-		});
-
-		it('should pass data parameter', () => {
-			const error = new Error('test error');
-			logger.error('error message', 'ErrorContext', error);
-			expect(logSpy).toHaveBeenCalledWith('error', 'error message', 'ErrorContext', error);
-		});
-
-		it('should handle error objects as data', () => {
-			const error = { code: 'ERR_001', details: 'Something went wrong' };
-			logger.error('error occurred', 'ErrorHandler', error);
-			expect(logSpy).toHaveBeenCalledWith('error', 'error occurred', 'ErrorHandler', error);
-		});
-	});
-
-	describe('window.maestro unavailable', () => {
-		it('should handle undefined window.maestro gracefully', () => {
-			(window as any).maestro = undefined;
-
-			// Should not throw
-			expect(() => logger.debug('test')).not.toThrow();
-			expect(() => logger.info('test')).not.toThrow();
-			expect(() => logger.warn('test')).not.toThrow();
-			expect(() => logger.error('test')).not.toThrow();
-		});
-
-		it('should handle null window.maestro gracefully', () => {
-			(window as any).maestro = null;
-
-			expect(() => logger.debug('test')).not.toThrow();
-			expect(() => logger.info('test')).not.toThrow();
-			expect(() => logger.warn('test')).not.toThrow();
-			expect(() => logger.error('test')).not.toThrow();
-		});
-
-		it('should handle undefined logger gracefully', () => {
-			(window as any).maestro = { logger: undefined };
-
-			expect(() => logger.debug('test')).not.toThrow();
-			expect(() => logger.info('test')).not.toThrow();
-			expect(() => logger.warn('test')).not.toThrow();
-			expect(() => logger.error('test')).not.toThrow();
-		});
-
-		it('should handle null logger gracefully', () => {
-			(window as any).maestro = { logger: null };
-
-			expect(() => logger.debug('test')).not.toThrow();
-			expect(() => logger.info('test')).not.toThrow();
-			expect(() => logger.warn('test')).not.toThrow();
-			expect(() => logger.error('test')).not.toThrow();
-		});
-	});
-
-	describe('edge cases', () => {
-		it('should handle undefined data', () => {
-			logger.debug('message', 'context', undefined);
-			expect(logSpy).toHaveBeenCalledWith('debug', 'message', 'context', undefined);
-		});
-
-		it('should handle null data', () => {
-			logger.debug('message', 'context', null);
-			expect(logSpy).toHaveBeenCalledWith('debug', 'message', 'context', null);
-		});
-
-		it('should handle numeric data', () => {
-			logger.debug('message', 'context', 42);
-			expect(logSpy).toHaveBeenCalledWith('debug', 'message', 'context', 42);
-		});
-
-		it('should handle string data', () => {
-			logger.debug('message', 'context', 'string data');
-			expect(logSpy).toHaveBeenCalledWith('debug', 'message', 'context', 'string data');
-		});
-
-		it('should handle boolean data', () => {
-			logger.debug('message', 'context', true);
-			expect(logSpy).toHaveBeenCalledWith('debug', 'message', 'context', true);
-		});
-
-		it('should handle empty context', () => {
-			logger.debug('message', '');
-			expect(logSpy).toHaveBeenCalledWith('debug', 'message', '', undefined);
-		});
-
-		it('should handle special characters in message', () => {
-			const message = 'Message with special chars: éàü ™ © ® 日本語 🎉';
-			logger.debug(message);
-			expect(logSpy).toHaveBeenCalledWith('debug', message, undefined, undefined);
-		});
-
-		it('should handle very long messages', () => {
-			const longMessage = 'a'.repeat(10000);
-			logger.debug(longMessage);
-			expect(logSpy).toHaveBeenCalledWith('debug', longMessage, undefined, undefined);
-		});
-
-		it('should handle circular reference in data gracefully', () => {
-			const circular: any = { a: 1 };
-			circular.self = circular;
-
-			// The logger just passes the data to IPC, doesn't stringify
-			expect(() => logger.debug('message', 'context', circular)).not.toThrow();
-			expect(logSpy).toHaveBeenCalledWith('debug', 'message', 'context', circular);
-		});
-
-		it('should handle functions in data', () => {
-			const func = () => 'test';
-			logger.debug('message', 'context', func);
-			expect(logSpy).toHaveBeenCalledWith('debug', 'message', 'context', func);
-		});
-
-		it('should handle Symbol in data', () => {
-			const sym = Symbol('test');
-			logger.debug('message', 'context', sym);
-			expect(logSpy).toHaveBeenCalledWith('debug', 'message', 'context', sym);
-		});
-	});
-
-	describe('multiple calls', () => {
-		it('should handle multiple consecutive calls', () => {
-			logger.debug('debug 1');
-			logger.info('info 1');
-			logger.warn('warn 1');
-			logger.error('error 1');
-
-			expect(logSpy).toHaveBeenCalledTimes(4);
-			expect(logSpy).toHaveBeenNthCalledWith(1, 'debug', 'debug 1', undefined, undefined);
-			expect(logSpy).toHaveBeenNthCalledWith(2, 'info', 'info 1', undefined, undefined);
-			expect(logSpy).toHaveBeenNthCalledWith(3, 'warn', 'warn 1', undefined, undefined);
-			expect(logSpy).toHaveBeenNthCalledWith(4, 'error', 'error 1', undefined, undefined);
-		});
-
-		it('should handle rapid successive calls', () => {
-			for (let i = 0; i < 100; i++) {
-				logger.debug(`message ${i}`);
+	it('re-fetches log level when web-desktop bridge transitions to connected and ignores stale replies superseded by logger:levelChanged', async () => {
+		mockWebDesktop = true;
+		let currentLevel = 'warn';
+		let resolvePendingRead: ((level: string) => void) | null = null;
+		const getLogLevel = vi.fn(() => {
+			if (resolvePendingRead === null) {
+				return Promise.resolve(currentLevel);
 			}
-			expect(logSpy).toHaveBeenCalledTimes(100);
+			return new Promise<string>((resolve) => {
+				resolvePendingRead = resolve;
+			});
 		});
-	});
 
-	describe('type safety', () => {
-		it('should accept unknown type for data parameter', () => {
-			// These should all compile and work
-			logger.debug('msg', 'ctx', 123);
-			logger.debug('msg', 'ctx', 'string');
-			logger.debug('msg', 'ctx', { obj: true });
-			logger.debug('msg', 'ctx', [1, 2, 3]);
-			logger.debug('msg', 'ctx', null);
-			logger.debug('msg', 'ctx', undefined);
+		(window as any).__MAESTRO_BRIDGE_STATE__ = 'connected';
+		(window as any).maestro = {
+			...(window as any).maestro,
+			logger: {
+				log: logMock,
+				getLogLevel,
+				onLogLevelChanged: vi.fn((cb: (level: string) => void) => {
+					levelChangeHandler = cb;
+					return () => {
+						levelChangeHandler = null;
+					};
+				}),
+			},
+		};
 
-			expect(logSpy).toHaveBeenCalledTimes(6);
-		});
+		try {
+			// Initial sync fetches 'warn'.
+			logger.warn('initial warn', 'WebApp');
+			await Promise.resolve();
+			await Promise.resolve();
+			expect(getLogLevel).toHaveBeenCalledTimes(1);
+
+			logMock.mockClear();
+			logger.debug('suppressed at warn', 'WebApp');
+			expect(logMock).not.toHaveBeenCalled();
+
+			// Simulate host changing level to 'debug' while disconnected, followed by reconnect recovery -> connected.
+			currentLevel = 'debug';
+			(window as any).__MAESTRO_BRIDGE_STATE__ = 'reconnecting';
+			window.dispatchEvent(
+				new CustomEvent(WEB_BRIDGE_STATE_EVENT, { detail: { state: 'reconnecting' } })
+			);
+			(window as any).__MAESTRO_BRIDGE_STATE__ = 'connected';
+			window.dispatchEvent(
+				new CustomEvent(WEB_BRIDGE_STATE_EVENT, { detail: { state: 'connected' } })
+			);
+			await Promise.resolve();
+			await Promise.resolve();
+			expect(getLogLevel).toHaveBeenCalledTimes(2);
+
+			logger.debug('re-enabled after reconnect', 'WebApp');
+			expect(logMock).toHaveBeenCalledWith(
+				'debug',
+				're-enabled after reconnect',
+				'WebApp',
+				undefined
+			);
+
+			// Now simulate a slow getLogLevel reply superseded by a newer live logger:levelChanged event.
+			logMock.mockClear();
+			resolvePendingRead = () => {};
+			window.dispatchEvent(
+				new CustomEvent(WEB_BRIDGE_STATE_EVENT, { detail: { state: 'connected' } })
+			);
+			expect(getLogLevel).toHaveBeenCalledTimes(3);
+
+			// Live level change to 'error' arrives while getLogLevel is still in flight.
+			levelChangeHandler?.('error');
+			// Stale getLogLevel reply ('debug') settles afterward and must be ignored.
+			resolvePendingRead('debug');
+			await Promise.resolve();
+			await Promise.resolve();
+
+			logger.debug('must stay suppressed', 'WebApp');
+			logger.warn('must stay suppressed too', 'WebApp');
+			expect(logMock).not.toHaveBeenCalled();
+			logger.error('error passes', 'WebApp');
+			expect(logMock).toHaveBeenCalledWith('error', 'error passes', 'WebApp', undefined);
+		} finally {
+			delete (window as any).__MAESTRO_BRIDGE_STATE__;
+		}
 	});
 });

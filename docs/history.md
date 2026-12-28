@@ -1,10 +1,10 @@
 ---
 title: History
-description: Track all agent activity with searchable, filterable history including Auto Run completions and user annotations.
+description: Track all agent activity with searchable, filterable history including Auto Run completions and manual entries.
 icon: clock
 ---
 
-The History panel provides a timestamped log of all agent activity - both automated (Auto Run) and manual (user interactions). Use it to review past work, resume sessions, and validate completed tasks.
+The History panel provides a timestamped log of all agent activity - both automated (Auto Run) and manual (user interactions). Use it to review past work and resume sessions.
 
 ![History Panel](./screenshots/history-1.png)
 
@@ -101,7 +101,7 @@ Click any history entry to open the **Detail View**:
 
 The detail view shows:
 
-- **Full entry header** with type badge, session ID, timestamp, and validation status
+- **Full entry header** with type badge, session ID, timestamp, and success status
 - **Context usage** - tokens consumed and context window percentage
 - **Token breakdown** - input tokens, output tokens
 - **Duration** and **cost**
@@ -113,33 +113,6 @@ The detail view shows:
 - **Prev / Next** buttons to navigate between entries (or use `←` / `→` arrow keys)
 - **Close** button to return to the list view
 - **Delete** button to remove the entry (with confirmation dialog)
-
-## Validating Entries
-
-The **Validated** flag is a bookmark for your own review pass: it records which Auto Run and Cue entries you have gone through and double-checked yourself.
-
-It is entirely optional, and it does nothing beyond marking. Toggling it does not re-run the task, change the entry, gate anything downstream, or tell the agent anything. If you never want to review your history entry by entry, you can ignore the flag completely. It exists for the case where you do: an overnight Auto Run leaves a stack of entries, and this is how you keep your place while working through them.
-
-![Toggling Validated Status](./screenshots/history-3.png)
-
-**To mark an entry as validated:**
-
-1. Open the entry detail view
-2. Click the **VALIDATED** toggle in the header
-
-![Validated Icon in List](./screenshots/history-4.png)
-
-Validated entries show a **checkmark icon** (✓✓) in the list view, making it easy to see at a glance which tasks have been reviewed.
-
-**Workflow tip:** After an Auto Run session completes, use the History panel to review each task:
-
-1. Open the first AUTO entry
-2. Click **RESUME** to jump to the session and verify the work
-3. If satisfied, toggle **VALIDATED**
-4. Click **Next** to review the next entry
-5. Repeat until all entries are validated
-
-The flag only appears on successful AUTO and CUE entries, since those are the ones that ran without you watching. Your own chat turns are not marked.
 
 ## Resuming Sessions
 
@@ -189,7 +162,7 @@ This enables:
 - **Same user, multiple machines** - see your work from any machine you use
 - **Team collaboration** - see what teammates have done on a shared project
 
-Enable this per-session via the **Sync history to remote** toggle in the SSH Remote Execution dropdown. See [Collaborating over SSH](/ssh-remote-execution#collaborating-over-ssh) for full details.
+Enable this per agent with the **Share history in the project folder** toggle under SSH Remote Execution in Edit Agent. The toggle reads the same for a local, a remote, and a hosted agent. See [Collaborating over SSH](/ssh-remote-execution#collaborating-over-ssh) for full details.
 
 ## Storage
 
@@ -200,6 +173,23 @@ History is stored per-session in JSON files within the `history/` subdirectory o
 - **Linux**: `~/.config/maestro/history/<sessionId>.json`
 
 The maximum number of entries per session is controlled by the **Maximum Log Buffer** setting in Settings → Display (default: 10,000). History files can be passed to AI agents as context for understanding past work patterns.
+
+## User Journey
+
+History records what agents did. The **User Journey** records what you did inside Maestro, per agent, so an agent can follow a reference such as "the file I just saved" or "the page I had open":
+
+- Files you open, close, save, create, rename, or delete in File Preview and the Files panel.
+- Pages you open, navigate to, or close in a browser tab.
+
+Only names, paths, page titles, and page addresses are kept. File contents and diffs are never recorded. Query strings, fragments, and credentials are removed from page addresses before they are stored, because they often carry tokens. Edits made in other editors, or by agents, are not part of the journey.
+
+The journey stays on this computer, in `journey/<agentId>.jsonl` in the Maestro data folder. Entries older than 90 days are removed, and each agent keeps at most 25,000 entries.
+
+To stop recording, turn off **Settings → General → Privacy → Record the files and pages you open in Maestro**. Turning it off does not delete the entries already recorded.
+
+## Timeline
+
+`maestro-cli timeline` merges an agent's History, its User Journey, and the git commits in its working directory into one list, oldest first. When [Computer History](./computer-history) is on, it can include that too. Agents use it to answer "where were we" without asking you. See [Timeline and User Journey](./cli#timeline-and-user-journey) in the CLI docs.
 
 ## Help Panel
 

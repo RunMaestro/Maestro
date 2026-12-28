@@ -7,7 +7,7 @@ import type {
 	LeaderboardRegistration,
 	UsageDashboardViewMode as ViewMode,
 } from '../../../types';
-import type { AchievementShareGlobalStats } from '../../AchievementShareButton';
+import type { AchievementShareGlobalStats } from '../../../utils/achievementShareImage';
 
 export interface UsageDashboardModalProps {
 	isOpen: boolean;

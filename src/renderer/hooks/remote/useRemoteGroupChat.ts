@@ -1,5 +1,5 @@
 /**
- * Wires the five group chat requests from the WebSocket bridge (maestro-cli
+ * Wires the seven group chat requests from the WebSocket bridge (maestro-cli
  * `group-chat`, the web/mobile client) to the renderer service that answers
  * them. Without these listeners every request times out in main.
  *
@@ -10,9 +10,11 @@
 import { useEffect } from 'react';
 import { captureException } from '../../utils/sentry';
 import {
+	archiveGroupChat,
 	getRemoteGroupChatState,
 	listRemoteGroupChats,
 	sendRemoteGroupChatMessage,
+	setRemoteGroupChatUnread,
 	startRemoteGroupChat,
 	stopGroupChatWork,
 } from '../../services/remoteGroupChat';
@@ -70,6 +72,24 @@ export function useRemoteGroupChat(): void {
 					.catch((error) => {
 						report('stop', error, { chatId });
 						process.sendRemoteStopGroupChatResponse(responseChannel, false);
+					});
+			}),
+
+			process.onRemoteArchiveGroupChat((chatId, archived, responseChannel) => {
+				archiveGroupChat(chatId, archived)
+					.then(() => process.sendRemoteArchiveGroupChatResponse(responseChannel, true))
+					.catch((error) => {
+						report('archive', error, { chatId, archived });
+						process.sendRemoteArchiveGroupChatResponse(responseChannel, false);
+					});
+			}),
+
+			process.onRemoteSetGroupChatUnread((chatId, unread, responseChannel) => {
+				setRemoteGroupChatUnread(chatId, unread)
+					.then((ok) => process.sendRemoteSetGroupChatUnreadResponse(responseChannel, ok))
+					.catch((error) => {
+						report('unread', error, { chatId, unread });
+						process.sendRemoteSetGroupChatUnreadResponse(responseChannel, false);
 					});
 			}),
 		];

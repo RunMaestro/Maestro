@@ -26,7 +26,9 @@ import {
 	formatWarning,
 	formatSessions,
 	formatSshRemotes,
+	formatDetectedProviders,
 	formatDirectorNotesHistory,
+	formatTextTable,
 	type GroupDisplay,
 	type AgentDisplay,
 	type PlaybookDisplay,
@@ -211,6 +213,35 @@ describe('formatter', () => {
 			expect(result).toContain('agent-abc123');
 		});
 
+		it("should name each row's group and tag a hidden one", () => {
+			const result = formatAgents([
+				{ id: 'a1', name: 'Shown', toolType: 'codex', cwd: '/a', groupName: 'Active' },
+				{
+					id: 'a2',
+					name: 'Parked',
+					toolType: 'codex',
+					cwd: '/b',
+					groupName: 'Retired',
+					groupHidden: true,
+				},
+			]);
+			const lines = result.split('\n');
+			const shown = lines.find((line) => line.includes('Shown'))!;
+			const parked = lines.find((line) => line.includes('Parked'))!;
+			expect(shown).toContain('in Active');
+			expect(shown).not.toContain('[hidden group]');
+			expect(parked).toContain('in Retired');
+			expect(parked).toContain('[hidden group]');
+		});
+
+		it('should not repeat the group on each row when the list is one group', () => {
+			const result = formatAgents(
+				[{ id: 'a1', name: 'Shown', toolType: 'codex', cwd: '/a', groupName: 'Active' }],
+				'Active'
+			);
+			expect(result.split('\n').find((line) => line.includes('Shown'))).not.toContain('in Active');
+		});
+
 		it('should format multiple agents', () => {
 			const agents: AgentDisplay[] = [
 				{
@@ -232,6 +263,39 @@ describe('formatter', () => {
 			expect(result).toContain('(2)');
 			expect(result).toContain('Agent One');
 			expect(result).toContain('Agent Two');
+		});
+
+		it('titles a peer list and tags peer rows with the peer and a peer:id target', () => {
+			const agents: AgentDisplay[] = [
+				{ id: 'h1', name: 'Remote', toolType: 'codex', cwd: '/srv/h1', peer: 'build-box' },
+			];
+
+			const result = formatAgents(agents, undefined, { peer: 'build-box' });
+
+			expect(result).toContain('on peer build-box');
+			expect(result).toContain('@build-box');
+			expect(result).toContain('build-box:h1');
+			expect(formatAgents([], undefined, { peer: 'build-box' })).toContain(
+				'No agents found on peer build-box.'
+			);
+		});
+
+		it('adds a "moved to peer:agentId" line for a lifted agent only', () => {
+			const agents: AgentDisplay[] = [
+				{
+					id: 'a1',
+					name: 'Lifted',
+					toolType: 'claude-code',
+					cwd: '/p',
+					liftedTo: 'build-box:host-1',
+				},
+				{ id: 'a2', name: 'Local', toolType: 'claude-code', cwd: '/q' },
+			];
+
+			const result = formatAgents(agents);
+
+			expect(result).toContain('moved to build-box:host-1');
+			expect(result.match(/moved to/g)).toHaveLength(1);
 		});
 
 		it('should show group name in title when provided', () => {
@@ -1007,6 +1071,35 @@ describe('formatter', () => {
 			expect(result).toContain('/home/user/project');
 		});
 
+		it('shows the Codex cyber access program and a model warning', () => {
+			const result = formatAgentDetail({
+				...baseAgent,
+				toolType: 'codex',
+				cyberAccessProgram: 'daybreak_blue',
+				codexModelWarning: 'gpt-6-astra does not support Daybreak Blue on this account',
+				codexModels: [
+					{ model: 'gpt-6-sol', daybreak: true, programs: ['standard', 'daybreak_blue'] },
+					{ model: 'gpt-6-astra', daybreak: false, programs: ['standard'] },
+				],
+			});
+
+			expect(result).toContain('Cyber access');
+			expect(result).toContain('Daybreak Blue');
+			expect(result).toContain('Model warning');
+			expect(result).toContain('gpt-6-astra does not support Daybreak Blue');
+			expect(result).toMatch(/Daybreak models:.*gpt-6-sol/);
+			expect(result).toMatch(/No Daybreak:.*gpt-6-astra/);
+		});
+
+		it('labels an unset Codex agent as following config.toml', () => {
+			const result = formatAgentDetail({ ...baseAgent, toolType: 'codex' });
+			expect(result).toContain('Codex default (config.toml)');
+		});
+
+		it('omits the cyber access row for a non-Codex agent', () => {
+			expect(formatAgentDetail(baseAgent)).not.toContain('Cyber access');
+		});
+
 		it('should show group name when provided', () => {
 			const agent: AgentDetailDisplay = {
 				...baseAgent,
@@ -1017,6 +1110,15 @@ describe('formatter', () => {
 
 			expect(result).toContain('Group:');
 			expect(result).toContain('My Group');
+		});
+
+		it('should tag a hidden group', () => {
+			expect(
+				formatAgentDetail({ ...baseAgent, groupName: 'Retired', groupHidden: true })
+			).toContain('[hidden group]');
+			expect(formatAgentDetail({ ...baseAgent, groupName: 'Live' })).not.toContain(
+				'[hidden group]'
+			);
 		});
 
 		it('should show the Codex transport for a Codex agent only', () => {
@@ -1030,6 +1132,19 @@ describe('formatter', () => {
 
 			const claude = formatAgentDetail({ ...baseAgent, codexTransport: 'app-server' });
 			expect(claude).not.toContain('Codex transport:');
+		});
+
+		it('should show the Control Mode only when it is native', () => {
+			const native = formatAgentDetail({ ...baseAgent, harnessControlMode: 'native' });
+			expect(native).toContain('Control mode:');
+			expect(native).toContain('native');
+
+			expect(formatAgentDetail({ ...baseAgent, harnessControlMode: 'current' })).not.toContain(
+				'Control mode:'
+			);
+			expect(formatAgentDetail({ ...baseAgent, harnessControlMode: null })).not.toContain(
+				'Control mode:'
+			);
 		});
 
 		it('should show auto run folder when provided', () => {
@@ -1465,6 +1580,157 @@ describe('formatter', () => {
 		it('should show remote ID', () => {
 			const result = formatSshRemotes([baseRemote]);
 			expect(result).toContain('remote-abc-123');
+		});
+	});
+
+	// ============================================================================
+	// formatDetectedProviders Tests
+	// ============================================================================
+
+	describe('formatDetectedProviders', () => {
+		const found = {
+			id: 'claude-code',
+			name: 'Claude Code',
+			binaryName: 'claude',
+			available: true,
+			path: '/usr/local/bin/claude',
+			customPath: null,
+			status: 'ok' as const,
+			version: '2.1.0',
+			error: null,
+		};
+		const missing = {
+			id: 'codex',
+			name: 'Codex',
+			binaryName: 'codex',
+			available: false,
+			path: null,
+			customPath: null,
+			status: 'not_installed' as const,
+			version: null,
+			error: null,
+		};
+
+		it('says so when there are no providers', () => {
+			expect(formatDetectedProviders([])).toContain('No providers.');
+		});
+
+		it('counts the found providers and shows where each was found', () => {
+			const result = formatDetectedProviders([found, missing]);
+			expect(result).toContain('PROVIDERS (1 of 2 found)');
+			expect(result).toContain('Claude Code (claude-code) found 2.1.0');
+			expect(result).toContain('/usr/local/bin/claude');
+			expect(result).toContain('Codex (codex) not found');
+			expect(result).toContain('looks for codex');
+		});
+
+		it('names a readiness problem that found / not found does not cover', () => {
+			const result = formatDetectedProviders([
+				{ ...found, status: 'auth_required', error: 'Not logged in' },
+			]);
+			expect(result).toContain('[auth required]');
+			expect(result).toContain('Not logged in');
+			expect(formatDetectedProviders([found])).not.toContain('[ok]');
+			expect(formatDetectedProviders([missing])).not.toContain('[not installed]');
+		});
+
+		it('explains why a rechecked provider is still missing, and how to install it', () => {
+			const result = formatDetectedProviders([missing], {
+				agentId: 'codex',
+				available: false,
+				path: null,
+				binaryName: 'codex',
+				envPath: '/usr/bin:/bin',
+				homeDir: '/home/dev',
+				platform: 'linux',
+				whichCommand: 'which',
+				error: 'which codex failed (exit code 1): Binary not found in PATH\n',
+			});
+			expect(result).toContain('Why codex was not found');
+			expect(result).toContain('Looked for: codex with which (linux)');
+			// The lookup's trailing newline does not leave a blank line before PATH.
+			expect(result).toContain(
+				'Result: which codex failed (exit code 1): Binary not found in PATH\n  PATH: /usr/bin:/bin'
+			);
+			expect(result).toContain('Install command: maestro-cli install-command codex');
+			expect(result).not.toContain('--platform');
+		});
+
+		it('names the remote installer when the check ran on an SSH remote', () => {
+			const result = formatDetectedProviders(
+				[missing],
+				{
+					agentId: 'codex',
+					available: false,
+					path: null,
+					binaryName: 'codex',
+					envPath: '',
+					homeDir: '',
+					platform: 'unknown',
+					whichCommand: 'command -v',
+					error: 'command -v codex found nothing on build-box',
+				},
+				{ onSshRemote: true }
+			);
+			// The install runs in the remote's POSIX shell, whatever this machine is.
+			expect(result).toContain(
+				'Install command: maestro-cli install-command codex --platform linux'
+			);
+		});
+
+		it('adds no explanation for a provider the recheck found', () => {
+			const result = formatDetectedProviders([found], {
+				agentId: 'claude-code',
+				available: true,
+				path: '/usr/local/bin/claude',
+				binaryName: 'claude',
+				envPath: '/usr/bin',
+				homeDir: '/home/dev',
+				platform: 'linux',
+				whichCommand: 'which',
+				error: null,
+			});
+			expect(result).not.toContain('was not found');
+		});
+	});
+
+	describe('formatTextTable', () => {
+		const headers = ['NAME', 'ROLE', 'NOTE'];
+		const rows = [
+			['Rami Example', 'Engineer', 'first'],
+			['Dana', 'Designer and long-time collaborator', 'second'],
+		];
+
+		it('pads each column to its widest cell and leaves the last column unpadded', () => {
+			expect(formatTextTable(headers, rows)).toBe(
+				[
+					'NAME          ROLE                                 NOTE',
+					'Rami Example  Engineer                             first',
+					'Dana          Designer and long-time collaborator  second',
+				].join('\n')
+			);
+		});
+
+		it('shrinks the widest columns with an ellipsis to fit maxWidth', () => {
+			const table = formatTextTable(headers, rows, { maxWidth: 40 });
+			const lines = table.split('\n');
+			for (const line of lines) expect(line.length).toBeLessThanOrEqual(40);
+			expect(lines[2]).toContain('…');
+			expect(lines[1].startsWith('Rami Example')).toBe(true);
+		});
+
+		it('leaves a table that fits alone, and never shrinks a column below the minimum', () => {
+			expect(formatTextTable(headers, rows, { maxWidth: 200 })).toBe(
+				formatTextTable(headers, rows)
+			);
+			const narrow = formatTextTable(['A', 'B'], [['abcdefghij', 'klmnopqrst']], { maxWidth: 4 });
+			expect(narrow.split('\n')[1]).toBe('abcd…  klmn…');
+		});
+
+		it('keeps a row on one line and fills missing cells', () => {
+			expect(formatTextTable(['A', 'B'], [['one\ntwo', 'x\ty'], ['z']])).toBe(
+				['A        B', 'one two  x y', 'z'].join('\n')
+			);
 		});
 	});
 });

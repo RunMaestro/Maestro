@@ -1,13 +1,12 @@
 // Update SSH remote command - edit an existing SSH remote configuration
 
 import {
-	readSshRemotes,
+	readSshRemotesForEdit,
 	writeSshRemotes,
 	resolveSshRemoteId,
-	writeSettingValue,
+	writeSettingValueIn,
 } from '../services/storage';
-import { formatError, formatSuccess } from '../output/formatter';
-import { parseCliBool } from '../utils/parse';
+import { failCommand } from '../services/session-command';
 import type { SshRemoteConfig } from '../../shared/types';
 import {
 	normalizeSshOptions,
@@ -15,6 +14,13 @@ import {
 	resolveSshOptions,
 } from '../../shared/sshOptions';
 import { setKeysParked, type ParkedRecordPair } from '../../shared/parkedRecords';
+import { federationFieldFor, isFederationRemote } from '../../shared/federationRemote';
+import {
+	parseBoolFlag,
+	parseEnvAssignments,
+	parseSshPort,
+	printSshRemoteDetails,
+} from './create-ssh-remote';
 
 interface UpdateSshRemoteOptions {
 	name?: string;
@@ -32,35 +38,12 @@ interface UpdateSshRemoteOptions {
 	enableSshOption?: string[];
 	sshConfig?: string;
 	enabled?: string;
+	/** `on` / `off`: Federation for this remote; `off` is the only value stored */
+	federation?: string;
+	/** `on` / `off`: keep turns running when the connection drops; only `on` is stored */
+	keepTurns?: string;
 	setDefault?: boolean;
 	json?: boolean;
-}
-
-/** Report a failure in whichever shape the caller asked for, then exit. */
-function fail(message: string, json: boolean | undefined): never {
-	if (json) {
-		console.log(JSON.stringify({ success: false, error: message }));
-	} else {
-		console.error(formatError(message));
-	}
-	return process.exit(1);
-}
-
-/**
- * Parse repeated `KEY=VALUE` entries into a record.
- *
- * Splits on the first `=` only, so a value may contain more of them.
- */
-function parseAssignments(entries: string[], flag: string, json?: boolean): Record<string, string> {
-	const result: Record<string, string> = {};
-	for (const entry of entries) {
-		const eqIndex = entry.indexOf('=');
-		if (eqIndex === -1) {
-			fail(`Invalid ${flag} format "${entry}". Expected KEY=VALUE`, json);
-		}
-		result[entry.slice(0, eqIndex)] = entry.slice(eqIndex + 1);
-	}
-	return result;
 }
 
 /** Keys of `SshRemoteConfig` holding a `Record<string, string>` pair half. */
@@ -95,34 +78,30 @@ export function updateSshRemote(remoteId: string, options: UpdateSshRemoteOption
 	try {
 		resolvedId = resolveSshRemoteId(remoteId);
 	} catch (error) {
-		fail(error instanceof Error ? error.message : String(error), options.json);
+		failCommand(error instanceof Error ? error.message : String(error), options.json);
 	}
 
-	const remotes = readSshRemotes();
+	const { remotes, dir } = readSshRemotesForEdit();
 	const index = remotes.findIndex((r) => r.id === resolvedId);
 	if (index === -1) {
-		fail(`SSH remote not found: ${resolvedId}`, options.json);
+		failCommand(`SSH remote not found: ${resolvedId}`, options.json);
 	}
 
 	const existing = remotes[index];
 	const updated: SshRemoteConfig = { ...existing };
 
 	if (options.name !== undefined) {
-		if (!options.name.trim()) fail('Name cannot be empty', options.json);
+		if (!options.name.trim()) failCommand('Name cannot be empty', options.json);
 		updated.name = options.name.trim();
 	}
 
 	if (options.host !== undefined) {
-		if (!options.host.trim()) fail('Host cannot be empty', options.json);
+		if (!options.host.trim()) failCommand('Host cannot be empty', options.json);
 		updated.host = options.host.trim();
 	}
 
 	if (options.port !== undefined) {
-		const port = parseInt(options.port, 10);
-		if (isNaN(port) || port < 1 || port > 65535) {
-			fail('--port must be a number between 1 and 65535', options.json);
-		}
-		updated.port = port;
+		updated.port = parseSshPort(options.port, options.json);
 	}
 
 	// Empty string is a meaningful value for both: it clears the override and
@@ -131,22 +110,26 @@ export function updateSshRemote(remoteId: string, options: UpdateSshRemoteOption
 	if (options.key !== undefined) updated.privateKeyPath = options.key.trim();
 
 	if (options.sshConfig !== undefined) {
-		let useSshConfig: boolean;
-		try {
-			useSshConfig = parseCliBool(options.sshConfig, '--ssh-config');
-		} catch (error) {
-			fail(error instanceof Error ? error.message : String(error), options.json);
-		}
+		const useSshConfig = parseBoolFlag(options.sshConfig, '--ssh-config', options.json);
 		updated.useSshConfig = useSshConfig || undefined;
 		updated.sshConfigHost = useSshConfig ? updated.host : undefined;
 	}
 
 	if (options.enabled !== undefined) {
-		try {
-			updated.enabled = parseCliBool(options.enabled, '--enabled');
-		} catch (error) {
-			fail(error instanceof Error ? error.message : String(error), options.json);
-		}
+		updated.enabled = parseBoolFlag(options.enabled, '--enabled', options.json);
+	}
+
+	if (options.federation !== undefined) {
+		// Federation is opportunistic: only an opt-out is stored.
+		updated.federation = federationFieldFor(
+			parseBoolFlag(options.federation, '--federation', options.json)
+		);
+	}
+
+	if (options.keepTurns !== undefined) {
+		// Stored only when on, so a remote that never opted in carries no trace.
+		updated.keepTurnsOnDisconnect =
+			parseBoolFlag(options.keepTurns, '--keep-turns', options.json) || undefined;
 	}
 
 	// Env and -o options MERGE by default so a single edit does not silently drop
@@ -158,7 +141,7 @@ export function updateSshRemote(remoteId: string, options: UpdateSshRemoteOption
 		updated.remoteEnvDisabled = undefined;
 	}
 	if (options.env && options.env.length > 0) {
-		const parsed = parseAssignments(options.env, '--env', options.json);
+		const parsed = parseEnvAssignments(options.env, '--env', options.json);
 		const merged = { ...(updated.remoteEnv ?? {}), ...parsed };
 		updated.remoteEnv = Object.keys(merged).length > 0 ? merged : undefined;
 	}
@@ -176,7 +159,7 @@ export function updateSshRemote(remoteId: string, options: UpdateSshRemoteOption
 	}
 	if (options.sshOption && options.sshOption.length > 0) {
 		const parsed = parseSshOptionAssignments(options.sshOption);
-		if (parsed.error) fail(parsed.error, options.json);
+		if (parsed.error) failCommand(parsed.error, options.json);
 		updated.sshOptions = normalizeSshOptions({ ...(updated.sshOptions ?? {}), ...parsed.options });
 	}
 	applyParkChanges(
@@ -188,10 +171,10 @@ export function updateSshRemote(remoteId: string, options: UpdateSshRemoteOption
 	);
 
 	remotes[index] = updated;
-	writeSshRemotes(remotes);
+	writeSshRemotes(remotes, dir);
 
 	if (options.setDefault) {
-		writeSettingValue('defaultSshRemoteId', updated.id);
+		writeSettingValueIn(dir, 'defaultSshRemoteId', updated.id);
 	}
 
 	if (options.json) {
@@ -214,29 +197,17 @@ export function updateSshRemote(remoteId: string, options: UpdateSshRemoteOption
 				// override is usually to change one of those, so echoing only the
 				// overrides would not answer "did my ConnectTimeout take effect?"
 				resolvedSshOptions: resolveSshOptions(updated.sshOptions),
+				federation: isFederationRemote(updated),
+				keepTurnsOnDisconnect: updated.keepTurnsOnDisconnect === true,
 			})
 		);
 		return;
 	}
 
-	console.log(formatSuccess(`Updated SSH remote "${updated.name}"`));
-	console.log(`  ID:   ${updated.id}`);
-	console.log(
-		`  Host: ${updated.username ? `${updated.username}@` : ''}${updated.host}${updated.port !== 22 ? `:${updated.port}` : ''}`
-	);
-	if (updated.useSshConfig) {
-		console.log(`  Mode: ssh-config`);
-	}
-	for (const [key, value] of Object.entries(resolveSshOptions(updated.sshOptions))) {
-		console.log(`  -o    ${key}=${value}`);
-	}
-	for (const key of Object.keys(updated.sshOptionsDisabled ?? {})) {
-		console.log(`  -o    ${key} (off)`);
-	}
-	for (const key of Object.keys(updated.remoteEnvDisabled ?? {})) {
-		console.log(`  env   ${key} (off)`);
-	}
-	if (options.setDefault) {
-		console.log(`  Set as default`);
-	}
+	printSshRemoteDetails(updated, {
+		verb: 'Updated',
+		sshOptionsEntries: Object.entries(resolveSshOptions(updated.sshOptions)),
+		showDisabled: true,
+		setDefault: options.setDefault,
+	});
 }

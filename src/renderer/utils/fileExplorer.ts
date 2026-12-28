@@ -1,11 +1,51 @@
+import { isExpectedBridgeError } from '../../shared/bridgeError';
+import { canonicalJson } from '../../shared/canonicalJson';
 import {
 	getAllFolderPaths as getAllFolderPathsShared,
 	walkTreePartitioned,
 } from '../../shared/treeUtils';
 import { isImageFile } from '../../shared/gitUtils';
+import { unloadedFileTreeState as sharedUnloadedFileTreeState } from '../../shared/fileTreeCache';
 import { isMediaFile } from '../../shared/mediaTypes';
-import { shouldIgnore, parseGitignoreContent, LOCAL_IGNORE_DEFAULTS } from '../../shared/globUtils';
+import {
+	shouldIgnore,
+	parseGitignoreContent,
+	LOCAL_IGNORE_DEFAULTS,
+	ALWAYS_VISIBLE_MAX_ENTRIES,
+} from '../../shared/globUtils';
 import { logger } from './logger';
+import { isWebDesktop } from './runtimeContext';
+import type { Session } from '../types';
+
+/** Session fields that describe the in-memory file-tree scan, not the agent. */
+export type FileTreeCacheFields = Pick<
+	Session,
+	| 'fileTree'
+	| 'fileTreeStats'
+	| 'fileTreeTruncated'
+	| 'fileTreeLoadedCap'
+	| 'fileTreeMaestroTruncatedCap'
+	| 'fileTreeLoading'
+	| 'fileTreeLoadingProgress'
+	| 'fileTreeLastScanTime'
+	| 'fileTreeError'
+	| 'fileTreeRetryAt'
+>;
+
+/**
+ * The file-tree fields of an agent whose tree has not been scanned yet.
+ *
+ * The auto-loader in useFileTreeManagement decides "already loaded" from
+ * `fileTreeLoadedCap` and `fileTreeStats`. The tree itself is never persisted,
+ * so any of these fields that survives a restart (or a directory move) next to
+ * an empty tree tells the loader to skip a folder it never scanned, and the
+ * Files panel stays on "No files found". Persistence, restore, and relocation
+ * all reset through this one object, which the main process's write boundary
+ * shares (`src/shared/fileTreeCache.ts`), so a new field cannot be missed.
+ */
+export function unloadedFileTreeState(): FileTreeCacheFields {
+	return sharedUnloadedFileTreeState();
+}
 
 /**
  * Check if a file should be opened in external app based on extension
@@ -153,14 +193,20 @@ interface LoadingState {
 	isRemote: boolean;
 	/** Max file entries before we stop walking. Folders do not count. */
 	maxEntries: number;
+	/** Max file entries inside always-visible subtrees (`.maestro`). */
+	alwaysVisibleMaxEntries: number;
 	/**
 	 * Files counted toward the entry cap. Files inside an always-visible subtree
 	 * (e.g. `.maestro`) are excluded so prioritized content can never starve
 	 * sibling directories of their budget.
 	 */
 	budgetUsed: number;
-	/** True once we've hit the entry cap and started skipping further files. */
-	truncated: boolean;
+	/** Files loaded from always-visible subtrees, bounded by alwaysVisibleMaxEntries. */
+	alwaysVisibleUsed: number;
+	/** True once we've hit the main entry cap and started skipping further files. */
+	mainTruncated: boolean;
+	/** True once we've hit the always-visible (`.maestro`) entry cap. */
+	alwaysVisibleTruncated: boolean;
 	/** Optional abort signal - when aborted, the recursion stops issuing new readDir calls. */
 	signal?: AbortSignal;
 }
@@ -182,6 +228,11 @@ export interface FileTreeLoadResult {
 	tree: FileTreeNode[];
 	/** True if the scan stopped early because the entry cap was reached. */
 	truncated: boolean;
+	/**
+	 * True when truncation was caused solely by the always-visible (`.maestro`)
+	 * cap rather than the main `maxEntries` cap.
+	 */
+	alwaysVisibleTruncatedOnly?: boolean;
 	/** Total file entries observed during the scan (may exceed maxEntries by the last batch). */
 	filesFound: number;
 }
@@ -200,6 +251,96 @@ export interface LocalFileTreeOptions {
 	 * so a folder the depth cap cut off shows its contents once it is opened.
 	 */
 	expandedPaths?: string[];
+	/**
+	 * Optional override for the always-visible (`.maestro`) file cap.
+	 * Omit for {@link ALWAYS_VISIBLE_MAX_ENTRIES}; pass a positive number for
+	 * "Load more" or `null` for unlimited ("Load all").
+	 */
+	alwaysVisibleMaxEntries?: number | null;
+	/** Skip the short-TTL web-desktop cache and force a fresh host scan (explicit refresh). */
+	bypassCache?: boolean;
+}
+
+const WEB_DIR_TREE_CACHE_TTL_MS = 30_000;
+const WEB_DIR_TREE_CACHE_MAX_ENTRIES = 8;
+// Trees above this entry count are held via WeakRef so they share across agents in the
+// same workspace while active, yet release immediately on GC once dehydrated out of MRU.
+const WEB_DIR_TREE_STRONG_MAX_FILES = 10_000;
+
+type DirTreeRawResult = Awaited<ReturnType<typeof window.maestro.fs.readDirTree>>;
+type DirTreeMeta = Omit<DirTreeRawResult, 'tree'>;
+interface WeakRefLike<T extends object> {
+	deref(): T | undefined;
+}
+type WeakRefCtor = new <T extends object>(target: T) => WeakRefLike<T>;
+type DirTreeCacheEntry = {
+	strong?: DirTreeRawResult;
+	// Reference `result.tree` (the array retained on `session.fileTree`), not the ephemeral wrapper.
+	weakTree?: WeakRefLike<DirTreeRawResult['tree']>;
+	meta?: DirTreeMeta;
+	expiresAt: number;
+};
+const webDirTreeCache = new Map<string, DirTreeCacheEntry>();
+const webDirTreeInFlight = new Map<string, Promise<DirTreeRawResult>>();
+
+function getWebDirTreeCacheKey(
+	dirPath: string,
+	maxDepth: number,
+	maxEntries: number,
+	localOptions?: LocalFileTreeOptions
+): string {
+	return canonicalJson([
+		dirPath,
+		Number.isFinite(maxDepth) ? maxDepth : null,
+		Number.isFinite(maxEntries) ? maxEntries : null,
+		localOptions?.ignorePatterns ?? null,
+		Boolean(localOptions?.honorGitignore),
+		localOptions?.expandedPaths ?? null,
+		localOptions?.alwaysVisibleMaxEntries !== undefined &&
+		Number.isFinite(localOptions.alwaysVisibleMaxEntries)
+			? localOptions.alwaysVisibleMaxEntries
+			: null,
+	]);
+}
+
+function readWebDirTreeCache(key: string, now: number): DirTreeRawResult | undefined {
+	const entry = webDirTreeCache.get(key);
+	if (!entry) return undefined;
+	if (entry.expiresAt <= now) {
+		webDirTreeCache.delete(key);
+		return undefined;
+	}
+	let result = entry.strong;
+	if (!result && entry.weakTree && entry.meta) {
+		const tree = entry.weakTree.deref();
+		if (tree) result = { ...entry.meta, tree };
+	}
+	if (!result) {
+		webDirTreeCache.delete(key);
+		return undefined;
+	}
+	webDirTreeCache.delete(key);
+	webDirTreeCache.set(key, entry);
+	return result;
+}
+
+function storeWebDirTreeCache(key: string, result: DirTreeRawResult): void {
+	webDirTreeCache.delete(key);
+	const expiresAt = Date.now() + WEB_DIR_TREE_CACHE_TTL_MS;
+	const WeakRefImpl = (globalThis as unknown as { WeakRef?: WeakRefCtor }).WeakRef;
+	let entry: DirTreeCacheEntry;
+	if (result.filesFound <= WEB_DIR_TREE_STRONG_MAX_FILES || typeof WeakRefImpl !== 'function') {
+		entry = { strong: result, expiresAt };
+	} else {
+		const { tree, ...meta } = result;
+		entry = { weakTree: new WeakRefImpl(tree), meta, expiresAt };
+	}
+	webDirTreeCache.set(key, entry);
+	while (webDirTreeCache.size > WEB_DIR_TREE_CACHE_MAX_ENTRIES) {
+		const oldest = webDirTreeCache.keys().next().value;
+		if (oldest === undefined) break;
+		webDirTreeCache.delete(oldest);
+	}
 }
 
 /** Find the node at a `/`-joined path relative to the tree root. */
@@ -267,7 +408,8 @@ function withFolderChildren(
  * processed before other entries at every level and walked with an unlimited
  * budget - their files do not count toward `maxEntries`. This guarantees that
  * project-critical content survives even on SSH remotes where the cap has
- * been reduced.
+ * been reduced. They still stop at the hard `ALWAYS_VISIBLE_MAX_ENTRIES`
+ * ceiling, so a runaway `.maestro` cannot flood the renderer.
  *
  * @param dirPath - The directory path to load
  * @param maxDepth - Maximum recursion depth (default: 5)
@@ -298,20 +440,60 @@ export async function loadFileTree(
 	// a walk worth ~100ms of disk work stretched into minutes of spinner.
 	if (!isRemote) {
 		if (signal?.aborted) throw new FileTreeAbortError();
-		const result = await window.maestro.fs.readDirTree(dirPath, {
+		const readOptions = {
 			maxDepth,
 			maxEntries: Number.isFinite(maxEntries) ? maxEntries : undefined,
 			ignorePatterns: localOptions?.ignorePatterns,
 			honorGitignore: localOptions?.honorGitignore,
 			expandedPaths: localOptions?.expandedPaths,
-		});
+			...(localOptions?.alwaysVisibleMaxEntries !== undefined
+				? { alwaysVisibleMaxEntries: localOptions.alwaysVisibleMaxEntries }
+				: {}),
+		};
+		let result: DirTreeRawResult;
+		if (isWebDesktop()) {
+			const cacheKey = getWebDirTreeCacheKey(dirPath, maxDepth, maxEntries, localOptions);
+			const cached = !localOptions?.bypassCache
+				? readWebDirTreeCache(cacheKey, Date.now())
+				: undefined;
+			if (cached) {
+				result = cached;
+			} else {
+				let req = !localOptions?.bypassCache ? webDirTreeInFlight.get(cacheKey) : undefined;
+				if (!req) {
+					const currentReq = window.maestro.fs
+						.readDirTree(dirPath, readOptions)
+						.then((fresh) => {
+							if (webDirTreeInFlight.get(cacheKey) === currentReq) {
+								storeWebDirTreeCache(cacheKey, fresh);
+							}
+							return fresh;
+						})
+						.finally(() => {
+							if (webDirTreeInFlight.get(cacheKey) === currentReq) {
+								webDirTreeInFlight.delete(cacheKey);
+							}
+						});
+					req = currentReq;
+					webDirTreeInFlight.set(cacheKey, currentReq);
+				}
+				result = await req;
+			}
+		} else {
+			result = await window.maestro.fs.readDirTree(dirPath, readOptions);
+		}
 		if (signal?.aborted) throw new FileTreeAbortError();
 		onProgress?.({
 			directoriesScanned: result.directoriesScanned,
 			filesFound: result.filesFound,
 			currentDirectory: dirPath,
 		});
-		return { tree: result.tree, truncated: result.truncated, filesFound: result.filesFound };
+		return {
+			tree: result.tree,
+			truncated: result.truncated,
+			...(result.alwaysVisibleTruncatedOnly ? { alwaysVisibleTruncatedOnly: true } : {}),
+			filesFound: result.filesFound,
+		};
 	}
 
 	// Build effective ignore patterns
@@ -329,7 +511,8 @@ export async function loadFileTree(
 					sshContext.sshRemoteId
 				);
 				ignorePatterns = [...ignorePatterns, ...gitignorePatterns];
-			} catch {
+			} catch (error) {
+				if (isExpectedBridgeError(error)) throw error;
 				// Silently ignore - .gitignore may not exist or be readable
 			}
 		}
@@ -344,11 +527,20 @@ export async function loadFileTree(
 				if (content) {
 					ignorePatterns = [...ignorePatterns, ...parseGitignoreContent(content)];
 				}
-			} catch {
+			} catch (error) {
+				if (isExpectedBridgeError(error)) throw error;
 				// .gitignore may not exist or be readable - not an error
 			}
 		}
 	}
+
+	const resolvedAlwaysVisibleMaxEntries =
+		localOptions?.alwaysVisibleMaxEntries === null
+			? Number.POSITIVE_INFINITY
+			: typeof localOptions?.alwaysVisibleMaxEntries === 'number' &&
+				  localOptions.alwaysVisibleMaxEntries > 0
+				? localOptions.alwaysVisibleMaxEntries
+				: ALWAYS_VISIBLE_MAX_ENTRIES;
 
 	// Initialize loading state at the top level
 	const state: LoadingState = {
@@ -358,13 +550,24 @@ export async function loadFileTree(
 		ignorePatterns,
 		isRemote,
 		maxEntries: maxEntries > 0 ? maxEntries : Number.POSITIVE_INFINITY,
+		alwaysVisibleMaxEntries: resolvedAlwaysVisibleMaxEntries,
 		budgetUsed: 0,
-		truncated: false,
+		alwaysVisibleUsed: 0,
+		mainTruncated: false,
+		alwaysVisibleTruncated: false,
 		signal,
 	};
 
 	const tree = await loadFileTreeRecursive(dirPath, maxDepth, currentDepth, sshContext, state);
-	return { tree, truncated: state.truncated, filesFound: state.filesFound };
+	const truncated = state.mainTruncated || state.alwaysVisibleTruncated;
+	return {
+		tree,
+		truncated,
+		...(state.alwaysVisibleTruncated && !state.mainTruncated
+			? { alwaysVisibleTruncatedOnly: true }
+			: {}),
+		filesFound: state.filesFound,
+	};
 }
 
 /**
@@ -380,7 +583,8 @@ async function fetchRemoteGitignorePatterns(
 	try {
 		const content = await window.maestro.fs.readFile(`${dirPath}/.gitignore`, sshRemoteId);
 		return content ? parseGitignoreContent(content) : [];
-	} catch {
+	} catch (error) {
+		if (isExpectedBridgeError(error)) throw error;
 		return [];
 	}
 }
@@ -390,7 +594,8 @@ async function fetchRemoteGitignorePatterns(
  *
  * @param unlimitedBudget When true, the entry cap is bypassed for this subtree
  *   and its descendants. Used to fully load always-visible directories like
- *   `.maestro` even when the SSH-reduced cap has been reached elsewhere.
+ *   `.maestro` even when the SSH-reduced cap has been reached elsewhere. The
+ *   subtree still stops at the hard ALWAYS_VISIBLE_MAX_ENTRIES ceiling.
  */
 async function loadFileTreeRecursive(
 	dirPath: string,
@@ -454,6 +659,9 @@ async function loadFileTreeRecursive(
 			// e.g. all of `.maestro/playbooks/**` survives the cap.
 			const childUnlimited =
 				unlimitedBudget || (entry.isDirectory && ALWAYS_VISIBLE_FILES.has(entry.name));
+			const hasBudget = childUnlimited
+				? state.alwaysVisibleUsed < state.alwaysVisibleMaxEntries
+				: state.budgetUsed < state.maxEntries;
 
 			if (entry.isDirectory) {
 				if (state.signal?.aborted) throw new FileTreeAbortError();
@@ -461,7 +669,7 @@ async function loadFileTreeRecursive(
 				// subdirectory (permissions, spaces in name over SSH, broken
 				// symlinks, etc.) doesn't kill the entire tree walk.
 				let children: FileTreeNode[] = [];
-				if (childUnlimited || state.budgetUsed < state.maxEntries) {
+				if (hasBudget) {
 					try {
 						children = await loadFileTreeRecursive(
 							`${dirPath}/${entry.name}`,
@@ -474,12 +682,14 @@ async function loadFileTreeRecursive(
 					} catch (childErr) {
 						// Re-throw aborts so the whole walk stops; skip unreadable child
 						// directories so a single failing subdir doesn't kill the walk.
-						if (childErr instanceof FileTreeAbortError) throw childErr;
+						if (childErr instanceof FileTreeAbortError || isExpectedBridgeError(childErr))
+							throw childErr;
 					}
 				} else {
 					// Cap hit before we could recurse: fold this in as an empty placeholder
 					// so the user still sees that the folder exists.
-					state.truncated = true;
+					if (childUnlimited) state.alwaysVisibleTruncated = true;
+					else state.mainTruncated = true;
 				}
 				tree.push({
 					name: entry.name,
@@ -487,13 +697,15 @@ async function loadFileTreeRecursive(
 					children,
 				});
 			} else if (entry.isFile) {
-				if (!unlimitedBudget && state.budgetUsed >= state.maxEntries) {
-					state.truncated = true;
+				if (!hasBudget) {
+					if (childUnlimited) state.alwaysVisibleTruncated = true;
+					else state.mainTruncated = true;
 					// Stop adding files at this level; siblings in deeper dirs
 					// also short-circuit via the directory guard above.
 					continue;
 				}
-				if (!unlimitedBudget) state.budgetUsed++;
+				if (unlimitedBudget) state.alwaysVisibleUsed++;
+				else state.budgetUsed++;
 				state.filesFound++;
 				tree.push({
 					name: entry.name,
@@ -518,7 +730,7 @@ async function loadFileTreeRecursive(
 			return a.name.localeCompare(b.name);
 		});
 	} catch (error) {
-		if (error instanceof FileTreeAbortError) throw error;
+		if (error instanceof FileTreeAbortError || isExpectedBridgeError(error)) throw error;
 		logger.error('Error loading file tree:', undefined, error);
 		throw error; // Propagate error to be caught by caller
 	}
@@ -657,6 +869,11 @@ export interface RemoteBatchedLoadOptions {
 	maxDepth: number;
 	/** Soft cap on file entries (folders are always complete to maxDepth). */
 	maxEntries: number;
+	/**
+	 * Cap on file entries inside `.maestro`. Omit for {@link ALWAYS_VISIBLE_MAX_ENTRIES};
+	 * pass a positive number for "Load more" or `null` for unlimited ("Load all").
+	 */
+	alwaysVisibleMaxEntries?: number | null;
 	/** Glob name patterns to prune server-side via `find -name`. */
 	ignorePatterns: string[];
 	/** Whether to fetch and merge the remote root `.gitignore`. */
@@ -707,6 +924,7 @@ export async function loadFileTreeRemoteBatched(
 	const {
 		maxDepth,
 		maxEntries,
+		alwaysVisibleMaxEntries,
 		ignorePatterns,
 		honorGitignore,
 		sshRemoteId,
@@ -716,26 +934,24 @@ export async function loadFileTreeRemoteBatched(
 		onPhase,
 	} = options;
 
-	if (signal?.aborted) throw new FileTreeAbortError();
-
-	let effectiveIgnorePatterns = ignorePatterns;
-	if (honorGitignore) {
-		try {
-			const gitignorePatterns = await fetchRemoteGitignorePatterns(rootPath, sshRemoteId);
-			effectiveIgnorePatterns = [...effectiveIgnorePatterns, ...gitignorePatterns];
-		} catch {
-			// .gitignore may not exist or be readable - not an error
-		}
-	}
+	const alwaysVisibleMaxFiles =
+		alwaysVisibleMaxEntries === null
+			? undefined
+			: typeof alwaysVisibleMaxEntries === 'number' &&
+				  Number.isFinite(alwaysVisibleMaxEntries) &&
+				  alwaysVisibleMaxEntries > 0
+				? alwaysVisibleMaxEntries
+				: ALWAYS_VISIBLE_MAX_ENTRIES;
 
 	if (signal?.aborted) throw new FileTreeAbortError();
 
 	const partial: { maestro?: FileTreeNode[]; rest?: FileTreeNode[] } = {};
 
-	// Phase 1: .maestro subtree (unlimited budget). May fail benignly if the
-	// directory doesn't exist (most projects without Maestro state). The whole
-	// phase is best-effort: a missing or unreadable `.maestro` should not block
-	// the rest of the tree from loading.
+	// Overlap `.maestro` listing with `.gitignore` (and with `rest` immediately
+	// when `!honorGitignore` or as soon as `.gitignore` settles). `.maestro`
+	// always runs with `ignorePatterns: []`, so it never depends on `.gitignore`
+	// and can paint progressively via `onPhase('maestro', partial)` as soon as
+	// it settles.
 	if (onProgress) {
 		onProgress({
 			directoriesScanned: 0,
@@ -743,92 +959,208 @@ export async function loadFileTreeRemoteBatched(
 			currentDirectory: `${rootPath}/.maestro`,
 		});
 	}
+
 	let maestroChildren: FileTreeNode[] = [];
 	let maestroDirsScanned = 0;
 	let maestroFilesFound = 0;
-	try {
-		const maestroResult = await window.maestro.fs.listTreeRemote(
-			`${rootPath}/.maestro`,
-			sshRemoteId,
-			{
-				maxDepth,
-				ignorePatterns: [],
-				maxFiles: undefined,
+	let maestroTruncated = false;
+
+	const maestroPromise = (async () => {
+		try {
+			const maestroResult = await window.maestro.fs.listTreeRemote(
+				`${rootPath}/.maestro`,
+				sshRemoteId,
+				{
+					maxDepth,
+					ignorePatterns: [],
+					// Exempt from the user's entry cap, but bounded by default so a `.maestro`
+					// holding thousands of Auto Run documents does not stall automatic scans.
+					// Explicit Load more / Load all overrides lift this ceiling.
+					maxFiles: alwaysVisibleMaxFiles,
+				}
+			);
+			if (signal?.aborted) throw new FileTreeAbortError();
+			maestroChildren = buildTreeFromPaths(maestroResult.directories, maestroResult.files);
+			maestroDirsScanned = maestroResult.directories.length;
+			maestroFilesFound = maestroResult.files.length;
+			maestroTruncated = maestroResult.truncated;
+			partial.maestro = maestroChildren;
+			onPhase?.('maestro', { ...partial });
+		} catch (err) {
+			if (err instanceof FileTreeAbortError || isExpectedBridgeError(err)) throw err;
+			// .maestro missing/unreadable - log and continue with empty subtree
+			logger.debug('[loadFileTreeRemoteBatched] .maestro phase failed:', undefined, err);
+		}
+	})();
+
+	let effectiveIgnorePatterns = ignorePatterns;
+	const restPromise = (async () => {
+		if (honorGitignore) {
+			try {
+				const gitignorePatterns = await fetchRemoteGitignorePatterns(rootPath, sshRemoteId);
+				effectiveIgnorePatterns = [...effectiveIgnorePatterns, ...gitignorePatterns];
+			} catch (error) {
+				if (isExpectedBridgeError(error)) throw error;
+				// .gitignore may not exist or be readable - not an error
 			}
-		);
-		if (signal?.aborted) throw new FileTreeAbortError();
-		maestroChildren = buildTreeFromPaths(maestroResult.directories, maestroResult.files);
-		maestroDirsScanned = maestroResult.directories.length;
-		maestroFilesFound = maestroResult.files.length;
-		partial.maestro = maestroChildren;
-		onPhase?.('maestro', partial);
-	} catch (err) {
-		if (err instanceof FileTreeAbortError) throw err;
-		// .maestro missing/unreadable - log and continue with empty subtree
-		logger.debug('[loadFileTreeRemoteBatched] .maestro phase failed:', undefined, err);
-	}
+			if (signal?.aborted) throw new FileTreeAbortError();
+		}
 
-	// Phase 2: rest of tree with .maestro pruned and file cap applied.
-	if (onProgress) {
-		onProgress({
-			directoriesScanned: maestroDirsScanned,
-			filesFound: maestroFilesFound,
-			currentDirectory: rootPath,
+		if (onProgress) {
+			onProgress({
+				directoriesScanned: maestroDirsScanned,
+				filesFound: maestroFilesFound,
+				currentDirectory: rootPath,
+			});
+		}
+
+		const restResult = await window.maestro.fs.listTreeRemote(rootPath, sshRemoteId, {
+			maxDepth,
+			ignorePatterns: effectiveIgnorePatterns,
+			excludePaths: ['.maestro'],
+			maxFiles: maxEntries > 0 && Number.isFinite(maxEntries) ? maxEntries : undefined,
 		});
-	}
-	const restResult = await window.maestro.fs.listTreeRemote(rootPath, sshRemoteId, {
-		maxDepth,
-		ignorePatterns: effectiveIgnorePatterns,
-		excludePaths: ['.maestro'],
-		maxFiles: maxEntries > 0 && Number.isFinite(maxEntries) ? maxEntries : undefined,
-	});
-	if (signal?.aborted) throw new FileTreeAbortError();
+		if (signal?.aborted) throw new FileTreeAbortError();
 
-	const restTree = buildTreeFromPaths(restResult.directories, restResult.files);
-	partial.rest = restTree;
-	onPhase?.('rest', partial);
+		const restTree = buildTreeFromPaths(restResult.directories, restResult.files);
+		partial.rest = restTree;
+		onPhase?.('rest', { ...partial });
+		return { restResult, restTree };
+	})();
+
+	// Await both concurrently; preserve bridge/abort errors cleanly without
+	// leaving an unhandled rejection if one settles after the other rejects.
+	const [maestroSettled, restSettled] = await Promise.allSettled([maestroPromise, restPromise]);
+	if (maestroSettled.status === 'rejected') throw maestroSettled.reason;
+	if (restSettled.status === 'rejected') throw restSettled.reason;
+	const { restResult, restTree } = restSettled.value;
+	if (signal?.aborted) throw new FileTreeAbortError();
 
 	let finalTree = spliceMaestroIntoTree(restTree, maestroChildren);
 
 	// Phase 3: folders the user expanded past the depth cap. `find -maxdepth`
-	// lists such a folder but not its contents, so each gets a one-level listing
-	// of its own. Shallowest first, so a nested expanded folder finds its parent
-	// already filled in.
-	const deepFolders = [...(expandedPaths ?? [])].sort(
-		(a, b) => a.split('/').length - b.split('/').length
-	);
+	// lists such a folder but not its contents, so we restore them one depth
+	// level at a time (shallowest first, so a nested expanded folder finds its
+	// parent already filled in). Multiple folders at the same depth level are
+	// fetched in a single batched SSH call via `listTreeBatchRemote`, with
+	// automatic fallback to per-folder `listTreeRemote` if batching is
+	// unavailable or fails.
+	const deepFoldersByDepth = new Map<number, string[]>();
+	const seenDeep = new Set<string>();
+	for (const relPath of expandedPaths ?? []) {
+		if (!relPath || seenDeep.has(relPath)) continue;
+		seenDeep.add(relPath);
+		const depth = relPath.split('/').length;
+		let bucket = deepFoldersByDepth.get(depth);
+		if (!bucket) {
+			bucket = [];
+			deepFoldersByDepth.set(depth, bucket);
+		}
+		bucket.push(relPath);
+	}
+	const sortedDepths = [...deepFoldersByDepth.keys()].sort((a, b) => a - b);
+
 	let deepListings = 0;
 	let deepDirsScanned = 0;
 	let deepFilesFound = 0;
-	for (const relPath of deepFolders) {
-		if (deepListings >= MAX_REMOTE_DEEP_FOLDER_LISTINGS) break;
-		if (!isDepthCappedFolder(finalTree, relPath, maxDepth)) continue;
-		deepListings++;
+	let deepMaestroTruncated = false;
+	let deepRestTruncated = false;
+
+	const applyDeepListing = (
+		relPath: string,
+		inMaestro: boolean,
+		listing: { directories: string[]; files: string[]; truncated: boolean }
+	): void => {
+		if (listing.truncated) {
+			if (inMaestro) deepMaestroTruncated = true;
+			else deepRestTruncated = true;
+		}
+		finalTree = withFolderChildren(
+			finalTree,
+			relPath.split('/'),
+			buildTreeFromPaths(listing.directories, listing.files)
+		);
+		deepDirsScanned += listing.directories.length;
+		deepFilesFound += listing.files.length;
+	};
+
+	const buildDeepOptions = (inMaestro: boolean) => ({
+		maxDepth: 1,
+		// `.maestro` is never subject to ignore patterns, at any depth,
+		// and shares the same ceiling as its top-level listing.
+		ignorePatterns: inMaestro ? [] : effectiveIgnorePatterns,
+		maxFiles: inMaestro ? alwaysVisibleMaxFiles : undefined,
+	});
+
+	const listDeepSingle = async (relPath: string, inMaestro: boolean): Promise<void> => {
 		try {
 			const listing = await window.maestro.fs.listTreeRemote(
 				`${rootPath}/${relPath}`,
 				sshRemoteId,
-				{
-					maxDepth: 1,
-					// `.maestro` is never subject to ignore patterns, at any depth.
-					ignorePatterns:
-						relPath === '.maestro' || relPath.startsWith('.maestro/')
-							? []
-							: effectiveIgnorePatterns,
-				}
+				buildDeepOptions(inMaestro)
 			);
 			if (signal?.aborted) throw new FileTreeAbortError();
-			finalTree = withFolderChildren(
-				finalTree,
-				relPath.split('/'),
-				buildTreeFromPaths(listing.directories, listing.files)
-			);
-			deepDirsScanned += listing.directories.length;
-			deepFilesFound += listing.files.length;
+			applyDeepListing(relPath, inMaestro, listing);
 		} catch (err) {
-			if (err instanceof FileTreeAbortError) throw err;
+			if (err instanceof FileTreeAbortError || isExpectedBridgeError(err)) throw err;
 			// Unreadable or since-deleted folder: leave it empty, keep the tree.
 			logger.debug('[loadFileTreeRemoteBatched] expanded folder listing failed:', undefined, err);
+		}
+	};
+
+	for (const depth of sortedDepths) {
+		if (deepListings >= MAX_REMOTE_DEEP_FOLDER_LISTINGS) break;
+		const levelFolders = deepFoldersByDepth.get(depth)!;
+		const eligible: Array<{ relPath: string; inMaestro: boolean }> = [];
+		for (const relPath of levelFolders) {
+			if (deepListings + eligible.length >= MAX_REMOTE_DEEP_FOLDER_LISTINGS) break;
+			if (!isDepthCappedFolder(finalTree, relPath, maxDepth)) continue;
+			eligible.push({
+				relPath,
+				inMaestro: relPath === '.maestro' || relPath.startsWith('.maestro/'),
+			});
+		}
+		if (eligible.length === 0) continue;
+		deepListings += eligible.length;
+
+		const listTreeBatchFn = window.maestro.fs.listTreeBatchRemote;
+		if (eligible.length > 1 && typeof listTreeBatchFn === 'function') {
+			let batchHandled = false;
+			try {
+				const batchEntries = eligible.map(({ relPath, inMaestro }) => ({
+					rootPath: `${rootPath}/${relPath}`,
+					options: buildDeepOptions(inMaestro),
+				}));
+				const batchResults = await listTreeBatchFn(batchEntries, sshRemoteId);
+				if (signal?.aborted) throw new FileTreeAbortError();
+				if (Array.isArray(batchResults) && batchResults.length === eligible.length) {
+					batchHandled = true;
+					for (let i = 0; i < eligible.length; i++) {
+						const item = batchResults[i];
+						if (item?.success && item.data) {
+							applyDeepListing(eligible[i].relPath, eligible[i].inMaestro, item.data);
+						} else {
+							logger.debug(
+								'[loadFileTreeRemoteBatched] batched expanded folder listing failed:',
+								undefined,
+								item?.error
+							);
+						}
+					}
+				}
+			} catch (err) {
+				if (err instanceof FileTreeAbortError || isExpectedBridgeError(err)) throw err;
+				logger.debug(
+					'[loadFileTreeRemoteBatched] batched listing failed, falling back to per-folder:',
+					undefined,
+					err
+				);
+			}
+			if (batchHandled) continue;
+		}
+
+		for (const { relPath, inMaestro } of eligible) {
+			await listDeepSingle(relPath, inMaestro);
 		}
 	}
 
@@ -842,7 +1174,15 @@ export async function loadFileTreeRemoteBatched(
 		});
 	}
 
-	return { tree: finalTree, truncated: restResult.truncated, filesFound: totalFiles };
+	const mainTruncated = restResult.truncated || deepRestTruncated;
+	const alwaysVisibleTruncated = maestroTruncated || deepMaestroTruncated;
+
+	return {
+		tree: finalTree,
+		truncated: mainTruncated || alwaysVisibleTruncated,
+		...(alwaysVisibleTruncated && !mainTruncated ? { alwaysVisibleTruncatedOnly: true } : {}),
+		filesFound: totalFiles,
+	};
 }
 
 export interface FlatTreeNode extends FileTreeNode {
@@ -915,6 +1255,26 @@ function collectPaths(
 	return paths;
 }
 
+// Matching ordered shapes guarantee equal path sets, even with duplicate names.
+// Any difference falls back to the set comparison, which handles reordering and duplicates.
+function sameTreeStructure(oldNodes: FileTreeNode[], newNodes: FileTreeNode[]): boolean {
+	if (oldNodes === newNodes) return true;
+	if (oldNodes.length !== newNodes.length) return false;
+	for (let i = 0; i < oldNodes.length; i++) {
+		const oldNode = oldNodes[i];
+		const newNode = newNodes[i];
+		if (oldNode.name !== newNode.name || oldNode.type !== newNode.type) return false;
+		if (oldNode.type === 'folder') {
+			const oldChildren = oldNode.children;
+			const newChildren = newNode.children;
+			if (oldChildren && newChildren) {
+				if (!sameTreeStructure(oldChildren, newChildren)) return false;
+			} else if ((oldChildren?.length ?? 0) !== (newChildren?.length ?? 0)) return false;
+		}
+	}
+	return true;
+}
+
 /**
  * Compare two file trees and count the differences
  */
@@ -922,6 +1282,11 @@ export function compareFileTrees(
 	oldTree: FileTreeNode[],
 	newTree: FileTreeNode[]
 ): FileTreeChanges {
+	if (sameTreeStructure(oldTree, newTree)) {
+		const cached = rootPathSetsCache.get(oldTree);
+		if (cached) rootPathSetsCache.set(newTree, cached);
+		return { totalChanges: 0, newFiles: 0, newFolders: 0, removedFiles: 0, removedFolders: 0 };
+	}
 	const oldPaths = collectPaths(oldTree);
 	const newPaths = collectPaths(newTree);
 

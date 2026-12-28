@@ -36,16 +36,19 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { getStroke } from 'perfect-freehand';
 import getSvgPathFromStroke from './getSvgPathFromStroke';
-import type {
-	Shape,
-	ShapeKind,
-	ShapeStyle,
-	TextBox,
-	UseAnnotatorStateReturn,
+import {
+	isFillableShapeTool,
+	type Shape,
+	type ShapeKind,
+	type ShapeStyle,
+	type TextBox,
+	type UseAnnotatorStateReturn,
 } from './useAnnotatorState';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useEventListener } from '../../hooks/utils/useEventListener';
+import { isEditingTextTarget } from '../../utils/editableTarget';
 import { generateId } from '../../utils/ids';
+import { isImeComposing } from '../../utils/ime';
 import {
 	clampCropRect,
 	defaultCropRect,
@@ -209,6 +212,7 @@ export const AnnotatorCanvas = forwardRef<SVGSVGElement, AnnotatorCanvasProps>(
 			editingTextId,
 			selectedTextId,
 			tool,
+			shapeFilled,
 			view,
 			setView,
 			beginStroke,
@@ -351,11 +355,7 @@ export const AnnotatorCanvas = forwardRef<SVGSVGElement, AnnotatorCanvasProps>(
 		// Delete/Backspace removes selected shape, Escape deselects/cancels).
 		useEventListener('keydown', (event: Event) => {
 			const e = event as KeyboardEvent;
-			if (
-				e.target instanceof HTMLInputElement ||
-				e.target instanceof HTMLTextAreaElement ||
-				(e.target instanceof HTMLElement && e.target.isContentEditable)
-			) {
+			if (isEditingTextTarget(e.target)) {
 				return;
 			}
 			if (e.code === 'Space' && !e.repeat) {
@@ -521,7 +521,13 @@ export const AnnotatorCanvas = forwardRef<SVGSVGElement, AnnotatorCanvasProps>(
 						y1: pt[1],
 						x2: pt[0],
 						y2: pt[1],
-						style: { color: penColor, size: penSize, filled: true },
+						// Arrows ignore `filled` (the head is always solid); squares and
+						// circles take the S / C toggle, border by default.
+						style: {
+							color: penColor,
+							size: penSize,
+							filled: isFillableShapeTool(tool) ? shapeFilled : true,
+						},
 					});
 				}
 				return;
@@ -1431,6 +1437,10 @@ function TextEditor({ textBox, onChange, onCommit, bbox }: TextEditorProps) {
 			return;
 		}
 		if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+			if (isImeComposing(e)) {
+				e.stopPropagation();
+				return;
+			}
 			e.preventDefault();
 			e.stopPropagation();
 			onCommit();

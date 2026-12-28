@@ -30,22 +30,13 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import type Database from 'better-sqlite3';
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 import { runMigrations, getCurrentVersion } from '../../../main/stats/migrations';
 import { ADD_QUERY_EVENT_TOKEN_COLUMNS } from '../../../main/stats/schema';
 import { INSERT_QUERY_EVENT_SQL } from '../../../main/stats/query-event-insert';
 import { logger } from '../../../main/utils/logger';
 
 /** rc's highest stats migration. Bump alongside a new entry in getMigrations(). */
-const RC_TARGET_VERSION = 14;
+const RC_TARGET_VERSION = 18;
 
 function openDb(): Database.Database {
 	const raw = new DatabaseSync(':memory:');
@@ -185,6 +176,104 @@ describe('runMigrations repairs schema skipped by a cross-branch user_version', 
 		expect(columnNames(db, 'wizard_runs')).toContain('active_ms');
 		expect(logger.warn).toHaveBeenCalledTimes(1);
 		expect(vi.mocked(logger.warn).mock.calls[0][0]).toContain('v13');
+		expect(getCurrentVersion(db)).toBe(RC_TARGET_VERSION);
+	});
+
+	it('v14 creates shortcut_usage_by_id and the (start_time, session_id) query index', () => {
+		const db = openDb();
+		runMigrations(db);
+
+		expect(hasTable(db, 'shortcut_usage_by_id')).toBe(true);
+		expect(columnNames(db, 'shortcut_usage_by_id')).toEqual(['date', 'shortcut_id', 'count']);
+		const index = db
+			.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name = ?")
+			.get('idx_query_start_session');
+		expect(index).toBeTruthy();
+	});
+
+	it('recreates shortcut_usage_by_id for a database stamped v14 without it', () => {
+		const db = openDb();
+		runMigrations(db);
+		db.exec('DROP TABLE shortcut_usage_by_id');
+
+		runMigrations(db);
+
+		expect(hasTable(db, 'shortcut_usage_by_id')).toBe(true);
+		expect(vi.mocked(logger.warn).mock.calls[0][0]).toContain('v14');
+	});
+
+	it("gives an rc database stamped v14 (kind column, no shortcut_usage_by_id) main's v14", () => {
+		// rc first shipped auto_run_sessions.kind as v14, the number main gave
+		// shortcut_usage_by_id. Such a database must get the table by repair, and
+		// v15 must not try to add kind a second time.
+		const db = openDb();
+		runMigrations(db);
+		db.exec('DROP TABLE shortcut_usage_by_id');
+		db.pragma('user_version = 14');
+
+		runMigrations(db);
+
+		expect(hasTable(db, 'shortcut_usage_by_id')).toBe(true);
+		expect(columnNames(db, 'auto_run_sessions')).toContain('kind');
+		expect(logger.warn).toHaveBeenCalledTimes(1);
+		expect(vi.mocked(logger.warn).mock.calls[0][0]).toContain('v14');
+		expect(getCurrentVersion(db)).toBe(RC_TARGET_VERSION);
+	});
+
+	it('adds auto_run_sessions.kind to a main database at v14', () => {
+		const db = openDb();
+		runMigrations(db);
+		db.exec('ALTER TABLE auto_run_sessions DROP COLUMN kind');
+		db.pragma('user_version = 14');
+
+		runMigrations(db);
+
+		expect(columnNames(db, 'auto_run_sessions')).toContain('kind');
+		expect(logger.warn).not.toHaveBeenCalled();
+		expect(getCurrentVersion(db)).toBe(RC_TARGET_VERSION);
+	});
+
+	it("gives a main database stamped v15 (token_speed_hourly, no kind column) rc's v15", () => {
+		// main ships token_speed_hourly as v15, the number rc gave the `kind`
+		// column. Such a database must get `kind` by repair, and v16 must leave the
+		// existing token_speed_hourly table in place.
+		const db = openDb();
+		runMigrations(db);
+		db.exec('ALTER TABLE auto_run_sessions DROP COLUMN kind');
+		db.exec(
+			"INSERT INTO token_speed_hourly (hour_start, agent_type, model, calls, input_tokens, output_tokens, duration_ms) VALUES (0, 'opencode', 'm', 1, 10, 20, 1000)"
+		);
+		db.pragma('user_version = 15');
+
+		runMigrations(db);
+
+		expect(columnNames(db, 'auto_run_sessions')).toContain('kind');
+		expect(logger.warn).toHaveBeenCalledTimes(1);
+		expect(vi.mocked(logger.warn).mock.calls[0][0]).toContain('v15');
+		expect(
+			(db.prepare('SELECT COUNT(*) AS n FROM token_speed_hourly').get() as { n: number }).n
+		).toBe(1);
+		expect(getCurrentVersion(db)).toBe(RC_TARGET_VERSION);
+	});
+
+	it("gives a main database stamped v16 (activity_counters, no token_speed_hourly) rc's v16", () => {
+		// main ships activity_counters as v16, the number rc gave token_speed_hourly.
+		// Such a database must get token_speed_hourly by repair, and v17 must leave
+		// the existing activity_counters rows in place.
+		const db = openDb();
+		runMigrations(db);
+		db.exec('DROP TABLE token_speed_hourly');
+		db.exec("INSERT INTO activity_counters (counter, count, updated_at) VALUES ('consults', 3, 0)");
+		db.pragma('user_version = 16');
+
+		runMigrations(db);
+
+		expect(hasTable(db, 'token_speed_hourly')).toBe(true);
+		expect(logger.warn).toHaveBeenCalledTimes(1);
+		expect(vi.mocked(logger.warn).mock.calls[0][0]).toContain('v16');
+		expect(
+			(db.prepare('SELECT COUNT(*) AS n FROM activity_counters').get() as { n: number }).n
+		).toBe(1);
 		expect(getCurrentVersion(db)).toBe(RC_TARGET_VERSION);
 	});
 });

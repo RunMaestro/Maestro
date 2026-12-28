@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
 	handlers: new Map<string, (...args: unknown[]) => unknown>(),
 	service: null as Record<string, ReturnType<typeof vi.fn>> | null,
+	encoreFeatures: { computerHistory: true } as Record<string, boolean>,
 }));
 
 vi.mock('electron', () => ({
@@ -11,24 +12,35 @@ vi.mock('electron', () => ({
 		handle: (channel: string, fn: (...args: unknown[]) => unknown) => h.handlers.set(channel, fn),
 	},
 }));
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 vi.mock('../../../main/computer-history', () => ({
 	getComputerHistoryService: () => h.service,
 }));
+vi.mock('../../../main/stores', () => ({
+	getSettingsStore: () => ({
+		get: (key: string) => (key === 'encoreFeatures' ? h.encoreFeatures : undefined),
+	}),
+}));
 
-import { registerComputerHistoryHandlers } from '../../../main/ipc/handlers/computerHistory';
+import {
+	registerComputerHistoryHandlers,
+	setComputerHistoryServiceFactory,
+} from '../../../main/ipc/handlers/computerHistory';
 import { createComputerHistorySupervisorHooks } from '../../../main/computer-history/first-party';
 import { handleBridgeInvoke } from '../../../main/web-server/handlers/bridgeHandlers';
 
 beforeEach(() => {
 	h.handlers.clear();
+	setComputerHistoryServiceFactory(null);
+	h.encoreFeatures = { computerHistory: true };
 	h.service = {
 		status: vi.fn(() => ({ state: 'recording' })),
 		pause: vi.fn(async () => ({ state: 'paused' })),
-		query: vi.fn(async () => ({ events: [], limited: false, segmentsScanned: 0 })),
+		query: vi.fn(async () => ({
+			events: [],
+			limited: false,
+			segmentsScanned: 0,
+			draftsCollapsed: 0,
+		})),
 		addRule: vi.fn(async () => ({ id: 'r' })),
 		removeRule: vi.fn(async () => null),
 		activity: vi.fn(async () => ({ buckets: [], apps: [], totalEvents: 0 })),
@@ -71,6 +83,31 @@ describe('computerHistory IPC', () => {
 		expect(opts.limit).toBe(5);
 	});
 
+	it('refuses recorder writes while the feature is off, but keeps status and clear', async () => {
+		h.encoreFeatures = { computerHistory: false };
+		h.service!.clear = vi.fn(async () => ({ deletedSegments: 0, freedBytes: 0 }));
+		const refused: Array<[string, unknown[]]> = [
+			['computerHistory:pause', [null]],
+			['computerHistory:resume', []],
+			['computerHistory:setConfig', [{ snapshots: true }]],
+			['computerHistory:addRule', ['app', 'com.x']],
+			['computerHistory:removeRule', ['com.x']],
+			['computerHistory:requestAccessibility', []],
+		];
+		for (const [channel, args] of refused) {
+			await expect(h.handlers.get(channel)!({}, ...args)).rejects.toThrow(
+				'ComputerHistoryDisabled'
+			);
+		}
+		expect(h.service!.pause).not.toHaveBeenCalled();
+		expect(h.service!.addRule).not.toHaveBeenCalled();
+		await expect(h.handlers.get('computerHistory:status')!({})).resolves.toEqual({
+			state: 'recording',
+		});
+		await h.handlers.get('computerHistory:clear')!({}, { all: true });
+		expect(h.service!.clear).toHaveBeenCalledWith({ all: true });
+	});
+
 	it('passes ranges to activity and sanitizes the digest kind', async () => {
 		await h.handlers.get('computerHistory:activity')!({}, { sinceMs: 1, untilMs: 2 });
 		expect(h.service!.activity).toHaveBeenCalledWith({ sinceMs: 1, untilMs: 2 });
@@ -80,12 +117,56 @@ describe('computerHistory IPC', () => {
 			untilMs: undefined,
 			kind: undefined,
 			limit: 3,
+			grep: undefined,
 		});
+		await h.handlers.get('computerHistory:digests')!({}, { grep: 'gmail', limit: 5 });
+		expect(h.service!.digestsWithBodies).toHaveBeenLastCalledWith(
+			expect.objectContaining({ grep: 'gmail', limit: 5 })
+		);
+		await h.handlers.get('computerHistory:digests')!({}, { grep: 42 });
+		expect(h.service!.digestsWithBodies).toHaveBeenLastCalledWith(
+			expect.objectContaining({ grep: undefined })
+		);
 	});
 
 	it('rejects with a clear message before the service exists', async () => {
 		h.service = null;
 		await expect(h.handlers.get('computerHistory:status')!({})).rejects.toThrow(/not available/);
+	});
+
+	it('lazily creates the service via factory for status, reads, and clear even when recording is off', async () => {
+		h.encoreFeatures = { computerHistory: false };
+		const lazySvc = {
+			status: vi.fn(() => ({ state: 'off' })),
+			query: vi.fn(async () => ({
+				events: [],
+				limited: false,
+				segmentsScanned: 0,
+				draftsCollapsed: 0,
+			})),
+			clear: vi.fn(async () => ({ deletedSegments: 2, freedBytes: 128 })),
+			pause: vi.fn(async () => ({ state: 'paused' })),
+		};
+		h.service = null;
+		const factory = vi.fn(() => lazySvc as never);
+		setComputerHistoryServiceFactory(factory);
+
+		// Recorder mutations still refuse while disabled without invoking the factory.
+		await expect(h.handlers.get('computerHistory:pause')!({}, null)).rejects.toThrow(
+			'ComputerHistoryDisabled'
+		);
+		expect(factory).not.toHaveBeenCalled();
+
+		// Status, reads, and clear lazily construct the service even while disabled.
+		await expect(h.handlers.get('computerHistory:status')!({})).resolves.toEqual({ state: 'off' });
+		await expect(h.handlers.get('computerHistory:query')!({}, {})).resolves.toMatchObject({
+			events: [],
+		});
+		await expect(h.handlers.get('computerHistory:clear')!({}, { all: true })).resolves.toEqual({
+			deletedSegments: 2,
+			freedBytes: 128,
+		});
+		expect(factory).toHaveBeenCalled();
 	});
 });
 

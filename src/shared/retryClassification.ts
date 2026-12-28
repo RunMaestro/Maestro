@@ -19,22 +19,36 @@
  *    account can be switched, the plan can roll over early, and the notice can
  *    name the wrong window. See {@link tokenExhaustionDelayMs}.
  *
- * This module is intentionally pure and dependency-free so it can run in either
+ * This module is intentionally pure and renderer-safe so it can run in either
  * the renderer or the main process. It classifies by MESSAGE CONTENT rather than
  * {@link AgentErrorType} because Maestro's taxonomy lumps plan-quota exhaustion
  * in with rate limits under `rate_limited` (while the `token_exhaustion` type
  * actually means the *context window* is full, which retrying can't fix).
  */
 
-import type { AgentErrorType } from './types';
+import type { AgentError, AgentErrorType } from './types';
+import { resilienceEnabled } from './agentConstants';
+import type { TurnTerminal } from './maestro-lib/streaming/turn-outcome';
+import { getErrorPatterns, matchErrorPattern, stripJsonEventLines } from './agentErrorPatterns';
+import { withoutFailureScreen } from './failureScreen';
 
 /** Which backoff strategy applies to a retryable error. */
 export type RetryStrategy = 'availability' | 'token-exhaustion';
+
+/** How far a pending retry holds an agent's queue: only its own tab, or every tab. */
+export type RetryHoldScope = 'tab' | 'agent';
 
 /** Base delay for the availability backoff: first retry waits 30s. */
 export const AVAILABILITY_BASE_DELAY_MS = 30 * 1000;
 /** Ceiling for the availability backoff: once reached, retries repeat every 30m. */
 export const AVAILABILITY_MAX_DELAY_MS = 30 * 60 * 1000;
+/**
+ * Waits before the first resends of a turn that collided with another turn in
+ * the same provider session. The other turn is usually one that is just ending,
+ * so the first resend goes almost at once. Past the last step the collision is
+ * a long turn, and the availability backoff takes over.
+ */
+export const SESSION_COLLISION_STEPS_MS: readonly number[] = [2 * 1000, 5 * 1000, 15 * 1000];
 /**
  * The token-exhaustion poll cadence, written out rather than computed.
  *
@@ -78,6 +92,7 @@ const NON_RETRYABLE_TYPES: ReadonlySet<AgentErrorType> = new Set<AgentErrorType>
 	'hitl_gate',
 	'token_exhaustion',
 	'agent_crashed',
+	'agent_not_installed',
 ]);
 
 /**
@@ -86,7 +101,7 @@ const NON_RETRYABLE_TYPES: ReadonlySet<AgentErrorType> = new Set<AgentErrorType>
  * strategy rather than the fast backoff.
  */
 const TOKEN_EXHAUSTION_RE =
-	/usage[\s-]?limit|quota\b[^.]*\bexceeded|exceeded\b[^.]*\bquota|hit your.*limit|plan\s+limit|weekly\s+limit|5[\s-]?hour\s+limit|limit\s+reached|reached your.*limit|out of (?:credits|tokens)|insufficient.*(?:quota|credit|balance)|resets?\s+(?:at|on|in)\b/i;
+	/usage[\s-]?limit|quota\b[^.]*\bexceeded|quota\s+(?:reached|exhausted)|exceeded\b[^.]*\bquota|hit your.*limit|plan\s+limit|weekly\s+limit|5[\s-]?hour\s+limit|limit\s+reached|reached your.*limit|out of (?:credits|tokens)|insufficient.*(?:quota|credit|balance)|resets?\s+(?:at|on|in)\b/i;
 
 /**
  * Transient upstream availability / throttling phrasing. HTTP status codes use
@@ -147,16 +162,44 @@ const PERMANENT_FAILURE_RE =
  * the CLI bundle can call it.
  */
 function isPermanentFailure(error: ClassifiableError): boolean {
-	const json = error.parsedJson;
-	if (json && typeof json === 'object') {
-		const obj = json as Record<string, unknown>;
-		if (typeof obj.status === 'number' && PERMANENT_HTTP_STATUSES.has(obj.status)) return true;
-		const inner = obj.error;
-		if (inner && typeof inner === 'object') {
-			const innerType = (inner as Record<string, unknown>).type;
-			if (typeof innerType === 'string' && PERMANENT_ERROR_TYPES.has(innerType)) return true;
+	let json = error.parsedJson;
+	if (error.agentId === 'grok' && json === undefined) {
+		const raw = error.raw?.errorLine ?? error.message;
+		if (typeof raw === 'string' && /^\s*[\[{]/.test(raw)) {
+			try {
+				json = JSON.parse(raw);
+			} catch {
+				return true;
+			}
 		}
-		if (typeof obj.type === 'string' && PERMANENT_ERROR_TYPES.has(obj.type)) return true;
+	}
+	if (json && typeof json === 'object') {
+		const pending: unknown[] = [json];
+		const seen = new Set<object>();
+		// Only error/data envelopes, never arbitrary response/tool/content trees.
+		// Bound traversal even for malformed or cyclic host-supplied metadata.
+		for (let index = 0; index < pending.length && index < 16; index++) {
+			const value = pending[index];
+			if (!value || typeof value !== 'object' || Array.isArray(value) || seen.has(value)) continue;
+			seen.add(value);
+			const obj = value as Record<string, unknown>;
+			if (
+				(index === 0 || error.agentId === 'grok') &&
+				typeof obj.status === 'number' &&
+				PERMANENT_HTTP_STATUSES.has(obj.status)
+			)
+				return true;
+			if (typeof obj.type === 'string' && PERMANENT_ERROR_TYPES.has(obj.type)) return true;
+			// ACP parse/params/method faults, auth-required, missing resources and
+			// cancellation cannot be repaired by replaying the same prompt.
+			if (
+				error.agentId === 'grok' &&
+				[-32700, -32600, -32601, -32602, -32000, -32002, -32800].includes(obj.code as number)
+			)
+				return true;
+			if (error.agentId === 'grok') pending.push(obj.error, obj.data);
+			else if (index === 0) pending.push(obj.error);
+		}
 	}
 	return classifiableTexts(error).some((text) => PERMANENT_FAILURE_RE.test(text));
 }
@@ -166,6 +209,10 @@ export interface ClassifiableError {
 	type: AgentErrorType;
 	message: string;
 	recoverable: boolean;
+	/** Existing AgentError identity; absent retains legacy-provider behavior. */
+	agentId?: string;
+	/** Host-owned settlement, never inferred from provider prose or copied out of raw JSON. */
+	terminal?: TurnTerminal;
 	/** Optional structured payload from the agent; may carry a reset/retry hint. */
 	parsedJson?: unknown;
 	/**
@@ -197,9 +244,97 @@ export interface ClassifiableError {
 function classifiableTexts(error: ClassifiableError): string[] {
 	const texts: string[] = [];
 	const rawLine = error.raw?.errorLine;
+	if (error.agentId === 'grok') {
+		let payload = error.parsedJson;
+		const source = rawLine ?? error.message;
+		if (payload === undefined && typeof source === 'string' && /^\s*[\[{]/.test(source)) {
+			try {
+				payload = JSON.parse(source);
+			} catch {
+				// Malformed frames are not evidence of a transient provider failure.
+				return [];
+			}
+		}
+		if (payload !== undefined) {
+			if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return [];
+			const obj = payload as Record<string, unknown>;
+			// Existing callers may supply only reset metadata, rather than a wire
+			// envelope. These fields say nothing about dispatch or success.
+			const hintsOnly = isResetHintMetadata(obj);
+			// Native errors and ACP error responses only. A success,
+			// notification, tool or answer containing error words cannot authorize retry.
+			const body =
+				obj.type === 'error'
+					? obj
+					: obj.jsonrpc === '2.0' &&
+						  (typeof obj.id === 'string' || typeof obj.id === 'number') &&
+						  !('method' in obj) &&
+						  !('result' in obj)
+						? obj.error
+						: undefined;
+			if (!hintsOnly) {
+				if (!body || typeof body !== 'object' || Array.isArray(body)) return [];
+				const record = body as Record<string, unknown>;
+				if (typeof record.message !== 'string' || !record.message.trim()) return [];
+				texts.push(record.message);
+				if (obj.jsonrpc === '2.0' && typeof record.data === 'string') texts.push(record.data);
+			} else if (typeof rawLine === 'string' && !/^\s*[\[{]/.test(rawLine)) {
+				texts.push(stripJsonEventLines(rawLine, { dropMalformed: true }));
+			}
+		} else if (typeof rawLine === 'string') {
+			texts.push(stripJsonEventLines(rawLine, { dropMalformed: true }));
+		}
+		if (typeof error.message === 'string')
+			texts.push(stripJsonEventLines(withoutFailureScreen(error.message), { dropMalformed: true }));
+		return texts.filter((text) => text.trim() !== '');
+	}
 	if (typeof rawLine === 'string' && rawLine.trim() !== '') texts.push(rawLine);
-	if (typeof error.message === 'string' && error.message !== '') texts.push(error.message);
+	// A terminal screen shown under the message is evidence for a person, not a
+	// diagnosis: its text must never choose the retry (see failureScreen.ts).
+	const message = typeof error.message === 'string' ? withoutFailureScreen(error.message) : '';
+	if (message !== '') texts.push(message);
 	return texts;
+}
+
+/**
+ * maestro-p failure codes that mean Claude Code never started the turn on the
+ * machine that ran it: it did not reach its input prompt (`ready_timeout`), or
+ * it took the prompt and never began (`first_byte_timeout`). Both are retried
+ * on the availability backoff (the parser types them `network_error`), but they
+ * are not a provider wall: nothing reached the provider, and another tab of the
+ * same agent can be working fine. A startup modal maestro-p cannot answer makes
+ * them repeat on every attempt, so the outage card names them for what they are.
+ */
+const LOCAL_STARTUP_FAILURE_CODES: ReadonlySet<string> = new Set([
+	'ready_timeout',
+	'first_byte_timeout',
+]);
+
+/**
+ * The maestro-p failure code an error carries. Read from the failed `result`
+ * envelope the parser keeps on `parsedJson`, never from prose, so a curated
+ * rewrite of the message cannot change the answer.
+ */
+function maestroPFailureCode(error: Pick<ClassifiableError, 'parsedJson'>): string | undefined {
+	const json = error.parsedJson;
+	if (!json || typeof json !== 'object' || Array.isArray(json)) return undefined;
+	const obj = json as Record<string, unknown>;
+	return obj.type === 'result' && typeof obj.error === 'string' ? obj.error.trim() : undefined;
+}
+
+/** Whether this error is a local startup failure (see {@link LOCAL_STARTUP_FAILURE_CODES}). */
+export function isLocalStartupFailure(error: Pick<ClassifiableError, 'parsedJson'>): boolean {
+	const code = maestroPFailureCode(error);
+	return code !== undefined && LOCAL_STARTUP_FAILURE_CODES.has(code);
+}
+
+/**
+ * Whether this turn was stopped, before Claude acted on it, because another turn
+ * was writing the same provider session (`prompt_replaced`). Nothing is down:
+ * the message only has to wait for the other turn.
+ */
+export function isSessionCollision(error: Pick<ClassifiableError, 'parsedJson'>): boolean {
+	return maestroPFailureCode(error) === 'prompt_replaced';
 }
 
 /**
@@ -211,6 +346,17 @@ function classifiableTexts(error: ClassifiableError): string[] {
 export function classifyRetryableError(error: ClassifiableError): RetryStrategy | null {
 	if (!error.recoverable) return null;
 	if (NON_RETRYABLE_TYPES.has(error.type)) return null;
+	const terminal = error.terminal;
+	if (
+		terminal &&
+		(terminal.status !== 'failed' ||
+			terminal.kind !== 'provider' ||
+			terminal.dispatchState !== 'not-dispatched')
+	)
+		return null;
+	// Native errors may follow completed tools, and ACP loss cannot prove whether
+	// a prompt ran. Existing Grok callers without host dispatch facts fail closed.
+	if (error.agentId === 'grok' && terminal?.dispatchState !== 'not-dispatched') return null;
 
 	// Exhaustion is decided across EVERY text before availability is considered
 	// for any of them, not per text in turn. A quota notice that also says "429"
@@ -223,11 +369,70 @@ export function classifyRetryableError(error: ClassifiableError): RetryStrategy 
 	if (isPermanentFailure(error)) return null;
 
 	const texts = classifiableTexts(error);
+	if (error.agentId === 'grok') {
+		if (texts.length === 0) return null;
+		// Reuse the canonical bank for permanent/cancelled/malformed prose, including
+		// nested ACP error.data strings; a transient phrase must not override it.
+		for (const text of texts) {
+			const matched = matchErrorPattern(getErrorPatterns('grok'), text);
+			if (matched && (!matched.recoverable || NON_RETRYABLE_TYPES.has(matched.type))) return null;
+		}
+	}
 	if (texts.some((text) => TOKEN_EXHAUSTION_RE.test(text))) return 'token-exhaustion';
 	if (texts.some((text) => AVAILABILITY_RE.test(text)) || error.type === 'network_error') {
 		return 'availability';
 	}
 	return null;
+}
+
+/** An agent's Agent Resilience switches, as its record holds them (absent reads as on). */
+export interface ResilienceSwitches {
+	retryOnAvailabilityErrors?: boolean;
+	retryOnTokenExhaustion?: boolean;
+}
+
+/** The retry that takes `error` over on this agent, or null when none does (its switch is off). */
+export function retryStrategyFor(
+	error: ClassifiableError,
+	agent: ResilienceSwitches
+): RetryStrategy | null {
+	const strategy = classifyRetryableError(error);
+	if (!strategy) return null;
+	const enabled =
+		strategy === 'availability' ? agent.retryOnAvailabilityErrors : agent.retryOnTokenExhaustion;
+	return resilienceEnabled(enabled) ? strategy : null;
+}
+
+/**
+ * A provider wall holds every tab of the agent: the next one would hit it too. A turn that never
+ * reached the provider (a startup failure, a session collision) holds only its own tab.
+ */
+export function retryHoldScopeFor(error: Pick<ClassifiableError, 'parsedJson'>): RetryHoldScope {
+	return isLocalStartupFailure(error) || isSessionCollision(error) ? 'tab' : 'agent';
+}
+
+/**
+ * A turn the wake-stall guard ended has already waited out its grace period,
+ * and the network is back by then, so the first resend goes almost at once
+ * rather than after the availability strategy's 30s opening delay. A resend
+ * that fails again falls back to the normal backoff.
+ */
+const SLEEP_INTERRUPTION_RETRY_DELAY_MS = 2 * 1000;
+
+/**
+ * When the resend after `error` goes, epoch ms. `attempt` is 0-indexed (0 = the first retry). The
+ * one schedule: the desktop's retry store and a headless host's queue both read it.
+ */
+export function nextRetryAt(
+	strategy: RetryStrategy,
+	error: ClassifiableError & Pick<AgentError, 'interruption'>,
+	attempt: number,
+	now: number
+): number {
+	if (error.interruption === 'system-sleep') return now + SLEEP_INTERRUPTION_RETRY_DELAY_MS;
+	if (isSessionCollision(error)) return now + sessionCollisionDelayMs(attempt);
+	if (strategy === 'availability') return now + availabilityDelayMs(attempt);
+	return now + tokenExhaustionDelayMs(attempt, tokenExhaustionResetAt(error, now), now);
 }
 
 /**
@@ -244,10 +449,23 @@ export function availabilityDelayMs(attempt: number): number {
 }
 
 /**
+ * Delay before resending a turn that hit a session collision: the
+ * {@link SESSION_COLLISION_STEPS_MS} steps, then the availability backoff from
+ * its start. `attempt` is 0-indexed (0 = the first retry).
+ */
+export function sessionCollisionDelayMs(attempt: number): number {
+	const safeAttempt = Math.max(0, Math.floor(attempt));
+	return (
+		SESSION_COLLISION_STEPS_MS[safeAttempt] ??
+		availabilityDelayMs(safeAttempt - SESSION_COLLISION_STEPS_MS.length)
+	);
+}
+
+/**
  * Absolute epoch-ms timestamp to wait until for a token-exhaustion retry.
  *
  * Best-effort, in descending order of confidence: a structured retry/reset hint
- * on `parsedJson`, a `retry after N seconds/minutes` phrase, the legacy
+ * on `parsedJson`, a `retry after N seconds/minutes` or `Resets in 2h51m1s` phrase, the legacy
  * `usage limit reached|<epoch>` marker, then a wall-clock reset that names its
  * own IANA timezone ("resets 11:40am (America/Chicago)").
  *
@@ -266,13 +484,17 @@ export function availabilityDelayMs(attempt: number): number {
  * @param now   current epoch ms (injectable for tests)
  */
 export function tokenExhaustionResetAt(error: ClassifiableError, now: number): number | undefined {
+	// Do not extract a retry clock from successful answer/tool JSON or broken frames.
+	const texts = classifiableTexts(error);
+	if (error.agentId === 'grok' && texts.length === 0 && !isResetHintMetadata(error.parsedJson))
+		return undefined;
 	const fromJson = parseResetFromJson(error.parsedJson, now);
 	if (fromJson !== undefined) return fromJson + RESET_TIME_BUFFER_MS;
 
 	// The provider's own line first: a curated bank message never carries a reset
 	// hint, so for any agent whose parser rewrites `message` this is the only
 	// place a "resets in 4h 12m" can still be read.
-	for (const text of classifiableTexts(error)) {
+	for (const text of texts) {
 		const fromMessage = parseRetryAfterFromMessage(text, now);
 		if (fromMessage !== undefined) return fromMessage + RESET_TIME_BUFFER_MS;
 
@@ -377,6 +599,20 @@ function coerceResetNumber(value: number, now: number): number | undefined {
  */
 const RESET_JSON_CONTAINERS = ['quotaLimits', 'quota_limits', 'rateLimit', 'rate_limit'] as const;
 
+/** Legacy reset-only payloads carry no provider envelope or answer/tool content. */
+function isResetHintMetadata(value: unknown): boolean {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+	const keys = Object.keys(value);
+	return (
+		keys.length > 0 &&
+		keys.every(
+			(key) =>
+				RESET_JSON_KEYS.some((hint) => hint === key) ||
+				RESET_JSON_CONTAINERS.some((hint) => hint === key)
+		)
+	);
+}
+
 /** Scan one flat object for any recognized reset key. */
 function scanResetKeys(record: Record<string, unknown>, now: number): number | undefined {
 	for (const key of RESET_JSON_KEYS) {
@@ -428,7 +664,25 @@ function parseRetryAfterFromMessage(message: string, now: number): number | unde
 	const hours = /(?:retry after|try again in|wait)\s+(\d+)\s*(?:h|hr|hrs|hours?)\b/i.exec(message);
 	if (hours) return now + Number(hours[1]) * 60 * 60 * 1000;
 
-	return undefined;
+	return parseResetsInFromMessage(message, now);
+}
+
+const DURATION_UNIT_MS: Record<string, number> = {
+	d: 24 * 60 * 60 * 1000,
+	h: 60 * 60 * 1000,
+	m: 60 * 1000,
+	s: 1000,
+};
+
+/** Parse "Resets in 2h51m1s", as Antigravity says it. Zero left names no future reset. */
+function parseResetsInFromMessage(message: string, now: number): number | undefined {
+	const duration = /\bresets?\s+in\s+((?:\d+\s*[dhms]\s*)+)(?![a-z0-9])/i.exec(message)?.[1];
+	if (!duration) return undefined;
+	let total = 0;
+	for (const [, value, unit] of duration.matchAll(/(\d+)\s*([dhms])/gi)) {
+		total += Number(value) * DURATION_UNIT_MS[unit.toLowerCase()];
+	}
+	return total > 0 ? now + total : undefined;
 }
 
 /**

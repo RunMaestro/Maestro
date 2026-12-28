@@ -1,10 +1,12 @@
 /**
  * The closed-tab archive (CH-1, gap G13, decision RT6).
  *
- * The desktop keeps closed tabs only in memory: `useDebouncedPersistence` strips
- * `closedTabHistory` and `useSessionRestoration` resets it to `[]` on load. A closed
- * tab the runtime wrote into the agent record would therefore be erased by the
- * desktop's first flush, so the runtime keeps its own archive, one file per agent:
+ * The desktop never stores the legacy `closedTabHistory`: `useDebouncedPersistence`
+ * strips it, main deletes it at every write, and `useSessionRestoration` resets it
+ * to `[]` on load. (The desktop's `unifiedClosedTabHistory` IS stored, as pointers;
+ * see `src/shared/closedTabHistory.ts`.) A closed tab the runtime wrote into the
+ * legacy field would therefore be erased, so the runtime keeps its own archive,
+ * one file per agent:
  *
  *   `<syncDir>/closed-tabs/<agentId>.json`  ->  `{ "closedTabs": [ ClosedTab, ... ] }`
  *
@@ -21,15 +23,16 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 
-import { MAX_PERSISTED_SESSION_LOGS } from '../../deferredSessionContent';
+import { MAX_CLOSED_TAB_HISTORY } from '../../closedTabHistory';
+import { trimPersistedLogs } from '../../deferredSessionContent';
 import { logger } from '../host';
 import { quarantineStoreFile, readStoreDocument, writeStoreDocument } from '../store/io';
 import type { ClosedTabRecord } from '../store/records';
 
 const LOG_CONTEXT = '[ClosedTabs]';
 
-/** Tabs kept per agent. The desktop's `MAX_CLOSED_TAB_HISTORY`. */
-export const MAX_CLOSED_TAB_ARCHIVE = 25;
+/** Tabs kept per agent: the desktop's cap. */
+export const MAX_CLOSED_TAB_ARCHIVE = MAX_CLOSED_TAB_HISTORY;
 
 /** Folder under the sync directory holding one archive per agent. */
 export const CLOSED_TABS_DIR = 'closed-tabs';
@@ -54,8 +57,10 @@ export function closedTabsFile(syncDir: string, agentId: string): string {
 
 function capLogs(entry: ClosedTabRecord): ClosedTabRecord {
 	const logs = entry.tab.logs;
-	if (!Array.isArray(logs) || logs.length <= MAX_PERSISTED_SESSION_LOGS) return entry;
-	return { ...entry, tab: { ...entry.tab, logs: logs.slice(-MAX_PERSISTED_SESSION_LOGS) } };
+	if (!Array.isArray(logs)) return entry;
+	// Over the cap, tool and thinking rows go first (#2266).
+	const trimmed = trimPersistedLogs(logs as { source?: string }[]);
+	return trimmed === logs ? entry : { ...entry, tab: { ...entry.tab, logs: trimmed } };
 }
 
 /**
@@ -100,4 +105,30 @@ export async function archiveClosedTab(
 /** Delete an agent's archive with the agent. A missing file is fine. */
 export async function removeClosedTabArchive(syncDir: string, agentId: string): Promise<void> {
 	await fs.rm(closedTabsFile(syncDir, agentId), { force: true });
+}
+
+/**
+ * Take one entry off an agent's archive for a reopen: the entry the caller picks from the newest
+ * first list, and a function that writes the archive without it. Null when nothing matches.
+ */
+export async function takeClosedTab(
+	syncDir: string,
+	agentId: string,
+	pick: (archive: readonly ClosedTabRecord[]) => number
+): Promise<{ closed: ClosedTabRecord; commit: () => Promise<void> } | null> {
+	const file = closedTabsFile(syncDir, agentId);
+	const archive = await readClosedTabs(file);
+	const at = pick(archive);
+	if (at < 0 || at >= archive.length) return null;
+	const closed = archive[at];
+	return {
+		closed,
+		commit: async () => {
+			// Read again: another close may have landed while the reopen was planned.
+			const current = await readClosedTabs(file);
+			await writeStoreDocument(file, {
+				closedTabs: current.filter((entry) => entry.tab.id !== closed.tab.id),
+			});
+		},
+	};
 }

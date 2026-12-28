@@ -57,7 +57,12 @@ export const CREATE_QUERY_EVENTS_INDEXES_SQL = `
   CREATE INDEX IF NOT EXISTS idx_query_project_path ON query_events(project_path);
   CREATE INDEX IF NOT EXISTS idx_query_time_agent ON query_events(start_time, agent_type);
   CREATE INDEX IF NOT EXISTS idx_query_time_project ON query_events(start_time, project_path);
-  CREATE INDEX IF NOT EXISTS idx_query_time_source ON query_events(start_time, source)
+  CREATE INDEX IF NOT EXISTS idx_query_time_source ON query_events(start_time, source);
+  CREATE INDEX IF NOT EXISTS idx_query_source_time ON query_events(source, start_time)
+`;
+
+export const CREATE_QUERY_SOURCE_TIME_INDEX_SQL = `
+  CREATE INDEX IF NOT EXISTS idx_query_source_time ON query_events(source, start_time)
 `;
 
 // ============================================================================
@@ -103,7 +108,7 @@ export const CREATE_AUTO_RUN_SESSIONS_INDEXES_SQL = `
 `;
 
 /**
- * Auto Run kind column (Migration v14).
+ * Auto Run kind column (Migration v15).
  *
  * Unlike the token columns this one DOES default: every row written before it
  * existed came from the document runner or predates goal runs, so reading those
@@ -185,6 +190,74 @@ export const CREATE_SHORTCUT_USAGE_DAILY_SQL = `
 `;
 
 // ============================================================================
+// Shortcut Usage by Shortcut (Migration v14)
+// ============================================================================
+
+/**
+ * Per-shortcut firing counts, bucketed by local day so the dashboard's range
+ * filter applies to them the same way it applies to `shortcut_usage_daily`.
+ * One row per (day, shortcut id): bounded by days x bound shortcuts.
+ */
+export const CREATE_SHORTCUT_USAGE_BY_ID_SQL = `
+  CREATE TABLE IF NOT EXISTS shortcut_usage_by_id (
+    date TEXT NOT NULL,
+    shortcut_id TEXT NOT NULL,
+    count INTEGER NOT NULL,
+    PRIMARY KEY (date, shortcut_id)
+  )
+`;
+
+// ============================================================================
+// Query events by time and agent (Migration v14)
+// ============================================================================
+
+/** Serves "distinct agents with a query in range" without a table scan. */
+export const CREATE_QUERY_START_SESSION_INDEX_SQL = `
+  CREATE INDEX IF NOT EXISTS idx_query_start_session ON query_events(start_time, session_id)
+`;
+
+// ============================================================================
+// Token speed from the live stream, hourly (Migration v15)
+// ============================================================================
+
+/**
+ * Model API calls timed off a provider's live stream, summed per local clock
+ * hour, provider and model: the same `TokenSpeedBucket` shape the transcript
+ * path builds in memory, so both feed one summary. Agents measured from their
+ * transcript write here only when they ran on an SSH host. Bounded by hours x
+ * providers x models; peaks are read from these hourly sums.
+ */
+export const CREATE_TOKEN_SPEED_HOURLY_SQL = `
+  CREATE TABLE IF NOT EXISTS token_speed_hourly (
+    hour_start INTEGER NOT NULL,
+    agent_type TEXT NOT NULL,
+    model TEXT NOT NULL,
+    calls INTEGER NOT NULL,
+    input_tokens INTEGER NOT NULL,
+    output_tokens INTEGER NOT NULL,
+    duration_ms INTEGER NOT NULL,
+    PRIMARY KEY (hour_start, agent_type, model)
+  )
+`;
+
+// ============================================================================
+// Activity Counters (Migration v16)
+// ============================================================================
+
+/**
+ * Lifetime counters for delegation actions (consults, dispatches, group chat
+ * rounds, Cue runs). One row per counter name, so the table never grows past
+ * the handful of names in `ACTIVITY_COUNTERS` (`src/shared/activityCounters.ts`).
+ */
+export const CREATE_ACTIVITY_COUNTERS_SQL = `
+  CREATE TABLE IF NOT EXISTS activity_counters (
+    counter TEXT PRIMARY KEY,
+    count INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL
+  )
+`;
+
+// ============================================================================
 // Multi-Window Usage Daily (Migration v8)
 // ============================================================================
 export const CREATE_MULTI_WINDOW_USAGE_DAILY_SQL = `
@@ -259,6 +332,29 @@ export const CREATE_WIZARD_RUNS_SQL = `
 export const CREATE_WIZARD_RUNS_INDEXES_SQL = `
   CREATE INDEX IF NOT EXISTS idx_wizard_started ON wizard_runs(started_at);
   CREATE INDEX IF NOT EXISTS idx_wizard_surface ON wizard_runs(surface, started_at)
+`;
+
+// ============================================================================
+// Pianola Events (Migration v18)
+// ============================================================================
+
+/**
+ * One row per finished turn Pianola evaluated while keeping agents moving.
+ * Keyed by decision id (`INSERT OR REPLACE`) so a turn initially recorded as
+ * `unavailable` updates in place once a reader answers and settles it.
+ */
+export const CREATE_PIANOLA_EVENTS_SQL = `
+  CREATE TABLE IF NOT EXISTS pianola_events (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    agent_type TEXT NOT NULL,
+    outcome TEXT NOT NULL CHECK(outcome IN ('sent', 'done', 'person', 'held', 'unavailable', 'superseded')),
+    decided_at INTEGER NOT NULL
+  )
+`;
+
+export const CREATE_PIANOLA_EVENTS_INDEXES_SQL = `
+  CREATE INDEX IF NOT EXISTS idx_pianola_decided ON pianola_events(decided_at)
 `;
 
 // ============================================================================

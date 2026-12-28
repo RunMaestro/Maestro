@@ -396,6 +396,35 @@ describe('round-trip: trigger event configs survive serialization', () => {
 		expect(data.config.filter).toEqual({ extension: 'ts' });
 	});
 
+	it('system.wake preserves min_sleep_minutes and agent.idle preserves idle_minutes', () => {
+		const wake = getReconstructedTriggerConfig('system.wake', { min_sleep_minutes: 60 });
+		expect(wake.eventType).toBe('system.wake');
+		expect(wake.config.min_sleep_minutes).toBe(60);
+		const idle = getReconstructedTriggerConfig('agent.idle', { idle_minutes: 5 });
+		expect(idle.eventType).toBe('agent.idle');
+		expect(idle.config.idle_minutes).toBe(5);
+	});
+
+	it('presence.return preserves away_minutes and settle_minutes', () => {
+		const data = getReconstructedTriggerConfig('presence.return', {
+			away_minutes: 30,
+			settle_minutes: 5,
+		});
+		expect(data.eventType).toBe('presence.return');
+		expect(data.config.away_minutes).toBe(30);
+		expect(data.config.settle_minutes).toBe(5);
+	});
+
+	it('presence.leave preserves away_minutes and never writes settle_minutes', () => {
+		const data = getReconstructedTriggerConfig('presence.leave', {
+			away_minutes: 15,
+			settle_minutes: 5,
+		});
+		expect(data.eventType).toBe('presence.leave');
+		expect(data.config.away_minutes).toBe(15);
+		expect(data.config.settle_minutes).toBeUndefined();
+	});
+
 	it('github.pull_request preserves repo and poll_minutes', () => {
 		const data = getReconstructedTriggerConfig('github.pull_request', {
 			repo: 'org/repo',
@@ -817,5 +846,35 @@ describe('round-trip: action notify and one-shot timing', () => {
 		expect(
 			(twice[0].nodes.find((n) => n.type === 'trigger')!.data as TriggerNodeData).config.fire_at
 		).toBe(ONE_SHOT);
+	});
+});
+
+describe('round-trip: authenticated plugin source configuration', () => {
+	it('preserves separate source owners and nested opaque config through two saves', () => {
+		const sources = [
+			{ pluginId: 'com.example.source', topic: 'item.received', config: { source: { id: 'one' } } },
+			{ pluginId: 'com.example.source', topic: 'item.received', config: { source: { id: 'two' } } },
+		];
+		const original = pipeline(
+			'PluginSources',
+			'#06b6d4',
+			[
+				trigger('t1', 'plugin.event', { plugin: sources[0] }),
+				trigger('t2', 'plugin.event', { plugin: sources[1] }),
+				agent('a1', 'sess-a', 'Alpha'),
+			],
+			[
+				edge('e1', 't1', 'a1', { prompt: 'process first source' }),
+				edge('e2', 't2', 'a1', { prompt: 'process second source' }),
+			]
+		);
+		const sessions: PipelineSession[] = [{ id: 'sess-a', name: 'Alpha', toolType: 'claude-code' }];
+		const first = roundTrip([original], sessions);
+		const second = roundTrip(first, sessions);
+		const restored = second[0].nodes
+			.filter((node) => node.type === 'trigger')
+			.map((node) => (node.data as TriggerNodeData).config.plugin);
+		expect(restored).toHaveLength(2);
+		expect(restored).toEqual(expect.arrayContaining(sources));
 	});
 });

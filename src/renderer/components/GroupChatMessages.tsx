@@ -23,15 +23,17 @@ import { stripMarkdown } from '../utils/textProcessing';
 import { displayImageSrc } from '../utils/sessionImageSrc';
 import { generateParticipantColor, buildParticipantColorMap } from '../utils/participantColors';
 import { generateTerminalProseStyles } from '../utils/markdownConfig';
-import { formatShortcutKeys } from '../utils/shortcutFormatter';
+import { shortcutSuffix } from './ui/ShortcutHint';
 import { safeClipboardWrite } from '../utils/clipboard';
-import { formatTimestamp as formatTimestampShared } from '../../shared/formatters';
+import { formatTimestamp } from '../../shared/formatters';
 import { isDirectModeratorMessage } from '../../shared/groupChatModeratorView';
 import { useMessageGistStore } from '../stores/messageGistStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { isTextInputTarget } from '../utils/messageScrollNavigation';
+import { DataviewSourceProvider } from './Markdown/components/DataviewSourceContext';
 import { JumpToMessageTopButton } from './JumpToMessageTopButton';
-import { SteeredMessageHeader } from './SteeredMessageHeader';
+import { SteeredMessageHeader, SteerTurnConnector } from './SteeredMessageHeader';
+import { steerJoinsRunningRound } from '../../shared/groupChatSteering';
 import { useVirtualizer } from '@tanstack/react-virtual';
 
 interface GroupChatMessagesProps {
@@ -70,6 +72,8 @@ interface GroupChatMessagesProps {
 /** Handle exposed via ref for scrolling to messages */
 export interface GroupChatMessagesHandle {
 	scrollToMessage: (timestamp: number) => void;
+	/** Focus the transcript so it takes the arrow-key scrolling. */
+	focus: () => void;
 }
 
 export const GroupChatMessages = memo(
@@ -200,6 +204,7 @@ export const GroupChatMessages = memo(
 					};
 					requestAnimationFrame(highlightWhenMounted);
 				},
+				focus: () => containerRef.current?.focus(),
 			}),
 			[messages, virtualizer]
 		);
@@ -210,6 +215,7 @@ export const GroupChatMessages = memo(
 
 		const publishedGists = useMessageGistStore((s) => s.published);
 		const groupChatAutoScroll = useSettingsStore((s) => s.groupChatAutoScroll);
+		const chatRawTextKeys = useSettingsStore((s) => s.shortcuts.toggleChatRawText?.keys);
 
 		const toggleExpanded = useCallback((msgKey: string) => {
 			setExpandedMessages((prev) => {
@@ -273,29 +279,6 @@ export const GroupChatMessages = memo(
 			return participantColors[name] || generateParticipantColor(0, theme);
 		};
 
-		// Format timestamp like AI Terminal (outside bubble)
-		// Accepts both ISO string and Unix timestamp
-		// Returns JSX for non-today dates (date on one line, time on another)
-		const formatTimestamp = (timestamp: string | number) => {
-			const date = new Date(timestamp);
-			const today = new Date();
-			const isToday = date.toDateString() === today.toDateString();
-			const time = formatTimestampShared(timestamp, 'time');
-			if (isToday) {
-				return time;
-			}
-			const year = date.getFullYear();
-			const month = String(date.getMonth() + 1).padStart(2, '0');
-			const day = String(date.getDate()).padStart(2, '0');
-			return (
-				<>
-					<div>
-						{year}-{month}-{day}
-					</div>
-					<div>{time}</div>
-				</>
-			);
-		};
 		const typingIndicatorContent = state !== 'idle' && (
 			<>
 				{/* Matches the timestamp gutter, which only exists from `sm` up. */}
@@ -440,6 +423,10 @@ export const GroupChatMessages = memo(
 							const { msg, index } = row;
 							const isUser = msg.from === 'user';
 							const isSystem = msg.from === 'system';
+							// A message steered into a running round never started one: it hangs
+							// off the message drawn above it, as in an agent's own chat.
+							const isSteered = steerJoinsRunningRound(msg);
+							const isStitchedSteer = isSteered && virtualIndex > 0;
 							const msgKey = `${msg.timestamp}-${index}`;
 							const isExpanded = expandedMessages.has(msgKey);
 
@@ -451,6 +438,8 @@ export const GroupChatMessages = memo(
 								shouldCollapse && !isExpanded
 									? msg.content.split('\n').slice(0, maxOutputLines).join('\n')
 									: msg.content;
+
+							const sourceAgentId = participants.find((p) => p.name === msg.from)?.sourceSessionId;
 
 							// Get sender color for non-user messages
 							// Use 'Moderator' (capitalized) to match the color map key
@@ -474,7 +463,7 @@ export const GroupChatMessages = memo(
 									// it's the classic side-by-side layout with the w-20 timestamp
 									// column. Same treatment as the AI Terminal's own rows in
 									// TerminalOutput/components/LogItem.tsx.
-									className={`flex flex-col gap-1 sm:gap-4 group ${isUser ? 'sm:flex-row-reverse' : 'sm:flex-row'} px-3 sm:px-6 py-2`}
+									className={`flex flex-col gap-1 sm:gap-4 group ${isUser ? 'sm:flex-row-reverse' : 'sm:flex-row'} px-3 sm:px-6 py-2 ${isStitchedSteer ? 'sm:pt-0' : ''}`}
 									style={{
 										position: 'absolute',
 										top: 0,
@@ -491,6 +480,14 @@ export const GroupChatMessages = memo(
 										{formatTimestamp(msg.timestamp)}
 									</div>
 
+									{isStitchedSteer && (
+										<SteerTurnConnector
+											theme={theme}
+											mirrored={isUser}
+											continues={steerJoinsRunningRound(visibleMessages[virtualIndex + 1]?.msg)}
+										/>
+									)}
+
 									{/* Message bubble */}
 									<div
 										className={`flex-1 min-w-0 p-4 pb-10 rounded-xl border ${isUser ? 'rounded-tr-none' : 'rounded-tl-none'} relative overflow-hidden`}
@@ -498,14 +495,16 @@ export const GroupChatMessages = memo(
 											backgroundColor: isUser
 												? `color-mix(in srgb, ${theme.colors.accent} 20%, ${theme.colors.bgSidebar})`
 												: theme.colors.bgActivity,
-											borderColor: isUser ? theme.colors.accent + '40' : theme.colors.border,
-											borderLeftWidth: !isUser ? '3px' : undefined,
-											borderLeftColor: !isUser ? senderColor : undefined,
+											borderColor: isUser
+												? theme.colors.accent + (isStitchedSteer ? 'AA' : '40')
+												: theme.colors.border,
+											// Spread, never `undefined`: React clears an undefined longhand, which
+											// drops the left edge out of `borderColor` and paints it in text color.
+											...(!isUser && { borderLeftWidth: '3px', borderLeftColor: senderColor }),
 											color: theme.colors.textMain,
 										}}
 									>
-										{/* A message steered into a running round never started one */}
-										{isUser && msg.steeredTo && msg.steeredTo.length > 0 && (
+										{isSteered && (
 											<SteeredMessageHeader
 												state={undefined}
 												theme={theme}
@@ -551,106 +550,109 @@ export const GroupChatMessages = memo(
 											</div>
 										)}
 
-										{/* Message content */}
-										{shouldCollapse && !isExpanded ? (
-											// Collapsed view
-											<div>
-												<div
-													className="text-sm overflow-hidden"
-													style={{ maxHeight: `${maxOutputLines * 1.5}em` }}
-												>
-													{!markdownEditMode ? (
-														<MarkdownRenderer
-															content={displayContent}
-															theme={theme}
-															onCopy={copyToClipboard}
-															chatLineBreaks
-															chatMath
-														/>
-													) : (
-														<div className="whitespace-pre-wrap">
-															{isUser ? displayContent : stripMarkdown(displayContent)}
-														</div>
-													)}
+										{/* Message content. A participant's message may query its own agent's
+										    vault; the user, the moderator, and the system have none. */}
+										<DataviewSourceProvider agentId={sourceAgentId}>
+											{shouldCollapse && !isExpanded ? (
+												// Collapsed view
+												<div>
+													<div
+														className="text-sm overflow-hidden"
+														style={{ maxHeight: `${maxOutputLines * 1.5}em` }}
+													>
+														{!markdownEditMode ? (
+															<MarkdownRenderer
+																content={displayContent}
+																theme={theme}
+																onCopy={copyToClipboard}
+																chatLineBreaks
+																chatMath
+															/>
+														) : (
+															<div className="whitespace-pre-wrap">
+																{isUser ? displayContent : stripMarkdown(displayContent)}
+															</div>
+														)}
+													</div>
+													<button
+														onClick={() => toggleExpanded(msgKey)}
+														className="flex items-center gap-2 mt-2 text-xs px-3 py-1.5 rounded border hover:opacity-70 transition-opacity"
+														style={{
+															borderColor: theme.colors.border,
+															backgroundColor: theme.colors.bgActivity,
+															color: theme.colors.accent,
+														}}
+													>
+														<ChevronDown className="w-3 h-3" />
+														Show all {lineCount} lines
+													</button>
 												</div>
-												<button
-													onClick={() => toggleExpanded(msgKey)}
-													className="flex items-center gap-2 mt-2 text-xs px-3 py-1.5 rounded border hover:opacity-70 transition-opacity"
-													style={{
-														borderColor: theme.colors.border,
-														backgroundColor: theme.colors.bgActivity,
-														color: theme.colors.accent,
-													}}
-												>
-													<ChevronDown className="w-3 h-3" />
-													Show all {lineCount} lines
-												</button>
-											</div>
-										) : shouldCollapse && isExpanded ? (
-											// Expanded view (was collapsed)
-											<div>
-												<div
-													className="text-sm overflow-auto scrollbar-thin"
-													style={{ maxHeight: '600px', overscrollBehavior: 'contain' }}
-													onWheel={(e) => {
-														const el = e.currentTarget;
-														const { scrollTop, scrollHeight, clientHeight } = el;
-														const atTop = scrollTop <= 0;
-														const atBottom = scrollTop + clientHeight >= scrollHeight - 1;
-														if ((e.deltaY < 0 && !atTop) || (e.deltaY > 0 && !atBottom)) {
-															e.stopPropagation();
-														}
-													}}
-												>
-													{!markdownEditMode ? (
-														<MarkdownRenderer
-															content={msg.content}
-															theme={theme}
-															onCopy={copyToClipboard}
-															chatLineBreaks
-															chatMath
-														/>
-													) : (
-														<div className="whitespace-pre-wrap">
-															{isUser ? msg.content : stripMarkdown(msg.content)}
-														</div>
-													)}
+											) : shouldCollapse && isExpanded ? (
+												// Expanded view (was collapsed)
+												<div>
+													<div
+														className="text-sm overflow-auto scrollbar-thin"
+														style={{ maxHeight: '600px', overscrollBehavior: 'contain' }}
+														onWheel={(e) => {
+															const el = e.currentTarget;
+															const { scrollTop, scrollHeight, clientHeight } = el;
+															const atTop = scrollTop <= 0;
+															const atBottom = scrollTop + clientHeight >= scrollHeight - 1;
+															if ((e.deltaY < 0 && !atTop) || (e.deltaY > 0 && !atBottom)) {
+																e.stopPropagation();
+															}
+														}}
+													>
+														{!markdownEditMode ? (
+															<MarkdownRenderer
+																content={msg.content}
+																theme={theme}
+																onCopy={copyToClipboard}
+																chatLineBreaks
+																chatMath
+															/>
+														) : (
+															<div className="whitespace-pre-wrap">
+																{isUser ? msg.content : stripMarkdown(msg.content)}
+															</div>
+														)}
+													</div>
+													<button
+														onClick={() => toggleExpanded(msgKey)}
+														className="flex items-center gap-2 mt-2 text-xs px-3 py-1.5 rounded border hover:opacity-70 transition-opacity"
+														style={{
+															borderColor: theme.colors.border,
+															backgroundColor: theme.colors.bgActivity,
+															color: theme.colors.accent,
+														}}
+													>
+														<ChevronUp className="w-3 h-3" />
+														Show less
+													</button>
 												</div>
-												<button
-													onClick={() => toggleExpanded(msgKey)}
-													className="flex items-center gap-2 mt-2 text-xs px-3 py-1.5 rounded border hover:opacity-70 transition-opacity"
-													style={{
-														borderColor: theme.colors.border,
-														backgroundColor: theme.colors.bgActivity,
-														color: theme.colors.accent,
-													}}
-												>
-													<ChevronUp className="w-3 h-3" />
-													Show less
-												</button>
-											</div>
-										) : !markdownEditMode ? (
-											// Normal non-collapsed markdown view (#622: user
-											// messages get the same markdown treatment as
-											// assistant messages by default - toggle exposes
-											// the raw view consistently for both)
-											<div className="text-sm">
-												<MarkdownRenderer
-													content={msg.content}
-													theme={theme}
-													onCopy={copyToClipboard}
-													chatLineBreaks
-													chatMath
-												/>
-											</div>
-										) : (
-											// Raw mode - user sees their literal input; for
-											// assistant content we strip markdown so the raw
-											// view is readable as plain text.
-											<div className="text-sm whitespace-pre-wrap">
-												{isUser ? msg.content : stripMarkdown(msg.content)}
-											</div>
-										)}
+											) : !markdownEditMode ? (
+												// Normal non-collapsed markdown view (#622: user
+												// messages get the same markdown treatment as
+												// assistant messages by default - toggle exposes
+												// the raw view consistently for both)
+												<div className="text-sm">
+													<MarkdownRenderer
+														content={msg.content}
+														theme={theme}
+														onCopy={copyToClipboard}
+														chatLineBreaks
+														chatMath
+													/>
+												</div>
+											) : (
+												// Raw mode - user sees their literal input; for
+												// assistant content we strip markdown so the raw
+												// view is readable as plain text.
+												<div className="text-sm whitespace-pre-wrap">
+													{isUser ? msg.content : stripMarkdown(msg.content)}
+												</div>
+											)}
+										</DataviewSourceProvider>
 
 										{/* Jump to top of this message - bottom left corner */}
 										<JumpToMessageTopButton
@@ -676,8 +678,8 @@ export const GroupChatMessages = memo(
 													}}
 													title={
 														markdownEditMode
-															? `Show formatted (${formatShortcutKeys(['Meta', 'e'])})`
-															: `Show plain text (${formatShortcutKeys(['Meta', 'e'])})`
+															? `Show formatted in all chats${shortcutSuffix(chatRawTextKeys)}`
+															: `Show plain text in all chats${shortcutSuffix(chatRawTextKeys)}`
 													}
 												>
 													{markdownEditMode ? (

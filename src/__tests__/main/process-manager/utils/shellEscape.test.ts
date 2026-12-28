@@ -17,6 +17,11 @@ describe('shellEscape', () => {
 			expect(escapeCmdArg('file.txt')).toBe('file.txt');
 		});
 
+		it('should preserve empty arguments as quoted empty strings', () => {
+			expect(escapeCmdArg('')).toBe('""');
+			expect(escapeCmdArgs(['--tools', ''])).toEqual(['--tools', '""']);
+		});
+
 		it('should escape arguments with spaces', () => {
 			expect(escapeCmdArg('hello world')).toBe('"hello world"');
 			expect(escapeCmdArg('path with spaces')).toBe('"path with spaces"');
@@ -45,6 +50,10 @@ describe('shellEscape', () => {
 		it('should escape long arguments', () => {
 			const longArg = 'a'.repeat(150);
 			expect(escapeCmdArg(longArg)).toBe(`"${longArg}"`);
+		});
+
+		it('should quote tabs for cmd.exe', () => {
+			expect(escapeCmdArg('col1\tcol2')).toBe('"col1\tcol2"');
 		});
 	});
 
@@ -79,6 +88,11 @@ describe('shellEscape', () => {
 		it('should escape long arguments', () => {
 			const longArg = 'a'.repeat(150);
 			expect(escapePowerShellArg(longArg)).toBe(`'${longArg}'`);
+		});
+
+		it('should preserve empty strings and quote tabs for PowerShell', () => {
+			expect(escapePowerShellArg('')).toBe("''");
+			expect(escapePowerShellArg('col1\tcol2')).toBe("'col1\tcol2'");
 		});
 	});
 

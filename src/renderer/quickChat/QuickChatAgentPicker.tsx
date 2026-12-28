@@ -7,12 +7,7 @@
 
 import { useMemo } from 'react';
 import type { QuickChatAgentOption } from '../../shared/quickChat';
-import {
-	QuickChatPicker,
-	filterQuickChatPickerItems,
-	matchQuickChatPickerItem,
-	type QuickChatPickerItem,
-} from './QuickChatPicker';
+import { QuickChatPicker, type QuickChatPickerItem } from './QuickChatPicker';
 import type { Theme } from '../types';
 
 interface QuickChatAgentPickerProps {
@@ -25,12 +20,6 @@ interface QuickChatAgentPickerProps {
 	onClose: () => void;
 }
 
-interface FilteredAgent {
-	agent: QuickChatAgentOption;
-	nameIndices: Set<number>;
-	score: number;
-}
-
 function agentItem(agent: QuickChatAgentOption): QuickChatPickerItem {
 	return {
 		id: agent.id,
@@ -38,28 +27,6 @@ function agentItem(agent: QuickChatAgentOption): QuickChatPickerItem {
 		detail: [agent.groupName, agent.provider].filter(Boolean).join(' - ') || undefined,
 		extras: [agent.groupName, agent.provider],
 	};
-}
-
-/** Match one agent against the query; a name hit outranks a group or provider hit. */
-export function matchQuickChatAgent(
-	agent: QuickChatAgentOption,
-	query: string
-): FilteredAgent | null {
-	const hit = matchQuickChatPickerItem(agentItem(agent), query);
-	return hit ? { agent, nameIndices: hit.nameIndices, score: hit.score } : null;
-}
-
-/** Filter and order the agents for a query: given order with none, best match first with one. */
-export function filterQuickChatAgents(
-	agents: QuickChatAgentOption[],
-	query: string
-): FilteredAgent[] {
-	const byId = new Map(agents.map((agent) => [agent.id, agent]));
-	return filterQuickChatPickerItems(agents.map(agentItem), query).map((hit) => ({
-		agent: byId.get(hit.item.id)!,
-		nameIndices: hit.nameIndices,
-		score: hit.score,
-	}));
 }
 
 export function QuickChatAgentPicker({

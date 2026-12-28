@@ -35,11 +35,27 @@
  * oscillate. Instead the required width measured while the label WAS shown is
  * remembered, and the label returns only when the row is at least that wide
  * again. That number is a real measurement rather than an estimate, so the
- * restore cannot flap: at that width the label demonstrably fit.
+ * restore cannot flap: at that width the label demonstrably fit. It holds for
+ * one font size only, so a changed root font size shows the label again and
+ * measures afresh.
  *
  * Returns `true` before the first measurement, so a label renders by default
  * and is removed only once something is known to be too tight. In jsdom, where
  * there is no layout engine and both widths read 0, it stays `true`.
+ *
+ * ## The same decision, vertically
+ *
+ * `useOptionalContentFits(ref, { axis: 'height' })` asks it of a column: the
+ * Settings sidebar shows the Models subtree expanded whenever it fits without
+ * scrolling the sidebar, and collapses it (open only under the selected tab)
+ * when it would not. The element must be the one that scrolls or clips, so its
+ * `scrollHeight` is what it wants and `clientHeight` what it has. Measurement
+ * runs in a layout effect, so content shown optimistically and then dropped
+ * never paints.
+ *
+ * `contentKey` is for content the caller changes on purpose (rows added or
+ * removed). A change shows the optional content again so the new requirement
+ * is measured with it present, rather than judged against a stale number.
  *
  * ```tsx
  * const rowRef = useRef<HTMLDivElement>(null);
@@ -53,35 +69,74 @@
  * ```
  */
 
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 
-export function useOptionalLabelFits(rowRef: RefObject<HTMLElement | null>): boolean {
-	const [fits, setFits] = useState(true);
-	/**
-	 * Row width required WITH the label, captured on the last frame it was
-	 * shown. Null until measured, which is why a label that has never rendered
-	 * is never hidden.
-	 */
-	const requiredWidth = useRef<number | null>(null);
+export interface OptionalContentFitsOptions {
+	/** Which way the content overflows. Defaults to `width`. */
+	axis?: 'width' | 'height';
+	/** Changes when the caller changes the container's content; forces a fresh measurement. */
+	contentKey?: string | number;
+}
 
-	useEffect(() => {
-		const element = rowRef.current;
+export interface FittingStepOptions extends OptionalContentFitsOptions {
+	/** How many times the content can give something up. Step `steps` is its smallest form. */
+	steps: number;
+}
+
+/**
+ * The first step, from 0 (everything shown) to `steps` (the smallest form), at
+ * which the container's content fits. Use it when content gives way in more
+ * than one stage: icon and label, then label, then icon. Do not stack two
+ * `useOptionalLabelFits` on one row for that; each would record a width that
+ * the other had already changed.
+ */
+export function useFittingStep(
+	containerRef: RefObject<HTMLElement | null>,
+	{ steps, axis = 'width', contentKey }: FittingStepOptions
+): number {
+	const [step, setStep] = useState(0);
+	/** Size each step wanted, captured on the last frame that step was shown. */
+	const required = useRef<number[]>([]);
+	/** What `required` was measured for. A change makes every number in it stale. */
+	const measuredKey = useRef(contentKey);
+	const measuredFontSize = useRef<string | null>(null);
+
+	useLayoutEffect(() => {
+		const element = containerRef.current;
 		if (!element) return;
 
+		const wanted = () => (axis === 'width' ? element.scrollWidth : element.scrollHeight);
+		const available = () => (axis === 'width' ? element.clientWidth : element.clientHeight);
+
 		const measure = () => {
-			if (fits) {
-				// scrollWidth is the row's true appetite because the label refuses
-				// to shrink. Record it before hiding, since it is the only moment
-				// the real requirement is observable.
-				requiredWidth.current = element.scrollWidth;
-				if (element.scrollWidth > element.clientWidth) setFits(false);
-				return;
+			// The `fontSize` setting writes the root font size.
+			const fontSize = document.documentElement.style.fontSize;
+			if (measuredKey.current !== contentKey || measuredFontSize.current !== fontSize) {
+				measuredKey.current = contentKey;
+				measuredFontSize.current = fontSize;
+				required.current = [];
+				// Show everything again and measure afresh.
+				if (step !== 0) {
+					setStep(0);
+					return;
+				}
 			}
-			// Hidden: the row fits trivially, so compare against the remembered
-			// requirement instead of the current overflow.
-			if (requiredWidth.current !== null && element.clientWidth >= requiredWidth.current) {
-				setFits(true);
+
+			if (step < steps) {
+				// The scroll size is the container's true appetite because the
+				// optional content refuses to shrink. Record it before hiding,
+				// since it is the only moment the real requirement is observable.
+				required.current[step] = wanted();
+				if (wanted() > available()) {
+					setStep(step + 1);
+					return;
+				}
 			}
+
+			// Something is hidden, so the container fits trivially: compare against
+			// the remembered requirements instead of the current overflow.
+			const roomier = required.current.slice(0, step).findIndex((size) => available() >= size);
+			if (roomier !== -1) setStep(roomier);
 		};
 
 		measure();
@@ -93,7 +148,20 @@ export function useOptionalLabelFits(rowRef: RefObject<HTMLElement | null>): boo
 		const observer = new ResizeObserver(measure);
 		observer.observe(element);
 		return () => observer.disconnect();
-	}, [rowRef, fits]);
+	}, [containerRef, step, steps, axis, contentKey]);
 
-	return fits;
+	return step;
+}
+
+/** Whether optional content fits its container: {@link useFittingStep} with one step. */
+export function useOptionalContentFits(
+	containerRef: RefObject<HTMLElement | null>,
+	options: OptionalContentFitsOptions = {}
+): boolean {
+	return useFittingStep(containerRef, { ...options, steps: 1 }) === 0;
+}
+
+/** Whether an optional label fits its row: {@link useOptionalContentFits} across the width. */
+export function useOptionalLabelFits(rowRef: RefObject<HTMLElement | null>): boolean {
+	return useOptionalContentFits(rowRef);
 }

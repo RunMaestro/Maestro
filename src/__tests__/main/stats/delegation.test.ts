@@ -19,7 +19,11 @@ vi.mock('electron', () => ({
 	},
 }));
 
-import { getQuerySourceTotals, getQuerySourceByDay } from '../../../main/stats/delegation';
+import {
+	getQuerySourceTotals,
+	getQuerySourceByDay,
+	clearDelegationCache,
+} from '../../../main/stats/delegation';
 
 type Row = Record<string, unknown>;
 
@@ -99,5 +103,53 @@ describe('getQuerySourceByDay', () => {
 	it('returns an empty series when nothing was recorded', () => {
 		const { db } = fakeDb([]);
 		expect(getQuerySourceByDay(db)).toEqual([]);
+	});
+});
+
+describe('delegation memoization', () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		clearDelegationCache();
+	});
+
+	it('caches totals and by-day queries until total_changes, data_version, or local day changes', () => {
+		let totalChanges = 1;
+		let dataVersion = 1;
+		let rows: Row[] = [{ source: 'user', count: 2, duration: 100 }];
+		const all = vi.fn(() => rows);
+		const prepare = vi.fn((sql: string) => {
+			if (sql.includes('total_changes()')) {
+				return { get: vi.fn(() => ({ n: totalChanges })) };
+			}
+			return { all };
+		});
+		const pragma = vi.fn(() => dataVersion);
+		const db = { prepare, pragma } as unknown as Parameters<typeof getQuerySourceTotals>[0];
+		const now = new Date(2026, 5, 10, 12, 0, 0).getTime();
+
+		const first = getQuerySourceTotals(db, 'week', now);
+		const second = getQuerySourceTotals(db, 'week', now + 1000);
+		expect(second).toBe(first);
+		expect(all).toHaveBeenCalledTimes(1);
+
+		// Invalidates on total_changes
+		totalChanges = 2;
+		rows = [{ source: 'user', count: 3, duration: 200 }];
+		const third = getQuerySourceTotals(db, 'week', now + 2000);
+		expect(third.interactive.count).toBe(3);
+		expect(all).toHaveBeenCalledTimes(2);
+
+		// Invalidates on data_version
+		dataVersion = 2;
+		getQuerySourceTotals(db, 'week', now + 3000);
+		expect(all).toHaveBeenCalledTimes(3);
+
+		// Invalidates on local day rollover
+		getQuerySourceTotals(db, 'week', now + 24 * 60 * 60 * 1000);
+		expect(all).toHaveBeenCalledTimes(4);
+
+		// Reuses cached prepared statements across invalidations
+		const totalsPrepares = prepare.mock.calls.filter(([sql]) => sql.includes('GROUP BY source'));
+		expect(totalsPrepares).toHaveLength(1);
 	});
 });

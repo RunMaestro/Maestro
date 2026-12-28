@@ -86,7 +86,7 @@ export function loadCueConfigDetailed(projectRoot: string): LoadCueConfigDetaile
 	// settings) are still fatal, but per-subscription errors only drop that one
 	// subscription. A single malformed subscription must not block valid
 	// pipelines belonging to other agents that share the same project root.
-	const partitioned = partitionValidSubscriptions(parsed);
+	const partitioned = partitionValidSubscriptions(parsed, { lenientLegacySettings: true });
 	if (partitioned.configErrors.length > 0) {
 		const rawSettings = (parsed as Record<string, unknown>).settings;
 		// Only readable ownership may replace the last known owner. Validate
@@ -154,10 +154,17 @@ export function loadCueConfigDetailed(projectRoot: string): LoadCueConfigDetaile
 
 	const materialized = materializeCueConfig(filteredDocument);
 
-	// Surface skipped subscriptions as warnings so the user sees what was
-	// excluded and can fix the YAML, but the rest of the config still loads.
+	// Surface skipped subscriptions and legacy settings fallbacks as warnings so
+	// the user sees what was adjusted and can update the YAML, while valid
+	// subscriptions continue loading.
 	const warnings = [...materialized.warnings];
 	const healthWarnings = [...materialized.healthWarnings];
+	for (const settingsWarning of partitioned.settingsWarnings) {
+		warnings.push(settingsWarning);
+		healthWarnings.push({
+			warningIndex: warnings.length - 1,
+		});
+	}
 	for (const entry of partitioned.subscriptionErrors) {
 		const detail = entry.errors.join('; ');
 		const message = `Skipped invalid subscription at index ${entry.index} - ${detail}`;

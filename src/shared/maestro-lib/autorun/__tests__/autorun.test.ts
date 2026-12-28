@@ -113,7 +113,7 @@ describe('listAutoRunDocuments (AR-1)', () => {
 
 	it('does not loop on a symlink back to the folder', () => {
 		write('a.md', '- [ ] one');
-		fs.symlinkSync(dir, path.join(dir, 'loop'));
+		fs.symlinkSync(dir, path.join(dir, 'loop'), 'junction');
 		const listing = listAutoRunDocuments(dir);
 		expect(listing.status === 'ok' && listing.documents.map((d) => d.name)).toEqual(['a']);
 	});

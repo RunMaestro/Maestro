@@ -6,6 +6,7 @@ import {
 	type ClaudeSpawnEnvLayers,
 } from '../../../agents/claudeSpawnCore';
 import { ensureRemoteMaestroPProbed } from '../../../agents/probeRemoteMaestroP';
+import { getRemoteMaestroPCanSteer } from '../../../agents/remoteMaestroPCache';
 import { getClaudeTokenMode } from '../../../../shared/claudeTokenMode';
 import { resolveConfigDirKey } from '../../../stores/claudeUsageStore';
 import { REGEX_AI_SUFFIX } from '../../../constants';
@@ -22,18 +23,19 @@ export interface ClaudeSpawnContext {
 	isClaudeCode: boolean;
 	isSshEnabled: boolean;
 	baseSessionId: string;
-	/**
-	 * Id of the persisted agent whose token source this spawn resolved from
-	 * (falls back to `baseSessionId` when no record owns the process id). The
-	 * `claudeInteractive` write-back targets this record.
-	 */
-	tokenSourceSessionId: string;
 	claudeResolvedMode: 'interactive' | 'api';
 	claudeResolvedReason: 'auto' | 'limit';
 	resolvedMaestroPBinPath: string | null;
 	resolvedConfigDirKey: string | undefined;
 	claudeDecisionRealBinPath: string | undefined;
 	claudeResolvedRemote: boolean;
+	/**
+	 * For a TUI turn on an SSH remote: whether that remote's maestro-p serves the
+	 * steering relay (`undefined` when no probe has said, and for every other
+	 * turn). The SSH spawn opens a remote steering channel only on `true`, and the
+	 * `claudeInteractive` write-back names `false` so the Steer controls say why.
+	 */
+	remoteMaestroPCanSteer?: boolean;
 }
 
 type PersistedSessionRecord = {
@@ -104,13 +106,6 @@ export async function resolveClaudeSpawnContext(
 	// renderer mirror (`process:claude-mode-resolved`) already strips this suffix on
 	// its side, so it still receives `config.sessionId` unchanged.
 	const baseSessionId = config.sessionId.replace(REGEX_AI_SUFFIX, '');
-	// The persisted agent this spawn runs on behalf of. Stripping `-ai-` is not
-	// enough: Auto Run and goal iterations spawn as `{agentId}-batch-{ts}`, the Cue
-	// assistant as `{agentId}-cue-assist-{ts}`, and none of those send the token
-	// fields inline, so they all missed the record and ran `claude --print` on an
-	// agent set to TUI. Matching the record whose id prefixes the process id
-	// covers every `{agentId}-*` shape, including ones added later.
-	let tokenSourceSessionId = baseSessionId;
 
 	let claudeResolvedMode: 'interactive' | 'api' = 'api';
 	let claudeResolvedReason: 'auto' | 'limit' = 'auto';
@@ -122,6 +117,7 @@ export async function resolveClaudeSpawnContext(
 	// Interactive resolved for an SSH remote spawn: maestro-p runs on the
 	// remote host (not a local script). Realized in the SSH block below.
 	let claudeResolvedRemote = false;
+	let remoteMaestroPCanSteer: boolean | undefined;
 
 	// Resolve the Claude token source (maestro-p TUI vs `claude --print`)
 	// through the shared resolver. Token-mode fields are read from the
@@ -132,12 +128,17 @@ export async function resolveClaudeSpawnContext(
 	// dynamic/interactive selection, the direct-maestro-p-Path power-user
 	// case, and stale `claudeInteractive` cleanup.
 	if (isClaudeCode) {
+		// The persisted agent this spawn runs on behalf of. Stripping `-ai-` is not
+		// enough: Auto Run and goal iterations spawn as `{agentId}-batch-{ts}`, the Cue
+		// assistant as `{agentId}-cue-assist-{ts}`, and none of those send the token
+		// fields inline, so they all missed the record and ran `claude --print` on an
+		// agent set to TUI. Matching the record whose id prefixes the process id
+		// covers every `{agentId}-*` shape, including ones added later.
 		const persistedSession = findOwningSessionRecord(
 			deps.sessionsStore.get('sessions', []) as PersistedSessionRecord[],
 			config.sessionId,
 			baseSessionId
 		);
-		if (persistedSession?.id) tokenSourceSessionId = persistedSession.id;
 
 		// Over SSH, warm the remote maestro-p probe BEFORE resolving so the
 		// resolver's TUI->API backstop fires on the very first spawn - the
@@ -146,12 +147,14 @@ export async function resolveClaudeSpawnContext(
 		// Without this an unconfigured/interactive SSH agent resolves to the
 		// remote TUI on a cold cache and exits 127 when maestro-p is absent.
 		let remoteMaestroPAvailable: boolean | undefined;
+		let probedRemoteId: string | undefined;
 		if (isSshEnabled) {
 			const sshRemote = getSshRemoteConfig(createSshRemoteStoreAdapter(deps.settingsStore), {
 				sessionSshConfig: config.sessionSshRemoteConfig,
 			}).config;
 			if (sshRemote) {
 				remoteMaestroPAvailable = await ensureRemoteMaestroPProbed(sshRemote);
+				probedRemoteId = sshRemote.id;
 			}
 		}
 
@@ -192,6 +195,10 @@ export async function resolveClaudeSpawnContext(
 		resolvedConfigDirKey = decision.configDirKey;
 		claudeDecisionRealBinPath = decision.claudeRealBinPath;
 		claudeResolvedRemote = !!decision.remote;
+		// Read after the probe above refreshed the cache, for the remote it probed.
+		if (claudeResolvedRemote && claudeResolvedMode === 'interactive') {
+			remoteMaestroPCanSteer = getRemoteMaestroPCanSteer(probedRemoteId);
+		}
 	}
 
 	// Resuming a Claude Code conversation under the API token source? Strip
@@ -206,7 +213,7 @@ export async function resolveClaudeSpawnContext(
 	if (claudeResolvedMode === 'api' && config.agentSessionId && isClaudeCode && !isSshEnabled) {
 		const configDirKey =
 			resolvedConfigDirKey ?? resolveConfigDirKey(mergeClaudeSpawnEnvLayers(deps.envLayers));
-		sanitizeClaudeTranscriptBeforeApiResume({
+		await sanitizeClaudeTranscriptBeforeApiResume({
 			configDirKey,
 			cwd: config.cwd,
 			agentSessionId: config.agentSessionId,
@@ -218,12 +225,12 @@ export async function resolveClaudeSpawnContext(
 		isClaudeCode,
 		isSshEnabled,
 		baseSessionId,
-		tokenSourceSessionId,
 		claudeResolvedMode,
 		claudeResolvedReason,
 		resolvedMaestroPBinPath,
 		resolvedConfigDirKey,
 		claudeDecisionRealBinPath,
 		claudeResolvedRemote,
+		...(remoteMaestroPCanSteer === undefined ? {} : { remoteMaestroPCanSteer }),
 	};
 }

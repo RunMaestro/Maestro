@@ -544,6 +544,7 @@ export function buildCueDbModuleMock(getDb: () => InMemoryCueDb) {
 			getDb().initCueDb(onLog, dbPathOverride),
 		closeCueDb: () => getDb().closeCueDb(),
 		isCueDbReady: () => getDb().isCueDbReady(),
+		getCueDbHandle: () => null,
 		recordCueEvent: (event: Parameters<InMemoryCueDb['recordCueEvent']>[0]) =>
 			getDb().recordCueEvent(event),
 		updateCueEventStatus: (
@@ -553,6 +554,8 @@ export function buildCueDbModuleMock(getDb: () => InMemoryCueDb) {
 			failure?: { errorMessage?: string | null; exitCode?: number | null }
 		) => getDb().updateCueEventStatus(id, status, providerSessionId, failure),
 		getRecentCueEvents: (since: number, limit?: number) => getDb().getRecentCueEvents(since, limit),
+		// Streak seeding reads real SQL the mirror does not model; start with none.
+		getCueFailureStreakRecords: () => [],
 		getHistoricalConductorCreditMs: () => getDb().getHistoricalConductorCreditMs(),
 		safeRecordCueEvent: (event: Parameters<InMemoryCueDb['recordCueEvent']>[0]) =>
 			getDb().safeRecordCueEvent(event),

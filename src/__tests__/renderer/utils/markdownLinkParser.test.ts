@@ -12,6 +12,7 @@
 import {
 	parseMarkdownLinks,
 	extractDomain,
+	resolveWikiLinkTarget,
 	type ParsedMarkdownLinks,
 	type ParseMarkdownLinksOptions,
 } from '../../../renderer/utils/markdownLinkParser';
@@ -1054,5 +1055,92 @@ See [First](https://en.wikipedia.org/wiki/A_(letter)) and
 			expect(result.internalLinks).toHaveLength(1);
 			expect(result.internalLinks).toContain('standalone.md');
 		});
+	});
+});
+
+// ---------------------------------------------------------------------------
+// resolveWikiLinkTarget
+// ---------------------------------------------------------------------------
+
+describe('resolveWikiLinkTarget', () => {
+	const allFiles = [
+		'People/Groups/OpenAI.md',
+		'People/Greg Brockman.md',
+		'Archive/Greg Brockman.md',
+		'People/Clint Gibler.md',
+	];
+
+	it('resolves a bare note name by filename, closest to the linking file', () => {
+		expect(resolveWikiLinkTarget('Greg Brockman', 'People/Groups/OpenAI.md', allFiles)).toBe(
+			'People/Greg Brockman.md'
+		);
+	});
+
+	it('resolves a path relative to the linking file', () => {
+		expect(resolveWikiLinkTarget('../Clint Gibler', 'People/Groups/OpenAI.md', allFiles)).toBe(
+			'People/Clint Gibler.md'
+		);
+	});
+
+	it('accepts the [[target|alias]] form', () => {
+		expect(
+			resolveWikiLinkTarget('[[Clint Gibler|Clint]]', 'People/Groups/OpenAI.md', allFiles)
+		).toBe('People/Clint Gibler.md');
+	});
+
+	it('returns null when nothing in the tree matches', () => {
+		expect(resolveWikiLinkTarget('Nobody', 'People/Groups/OpenAI.md', allFiles)).toBeNull();
+		expect(resolveWikiLinkTarget('  ', 'People/Groups/OpenAI.md', allFiles)).toBeNull();
+	});
+
+	it('resolves the same target parseMarkdownLinks does for the same link', () => {
+		const fromBody = parseMarkdownLinks('[[Greg Brockman]]', 'People/Groups/OpenAI.md', {
+			allFiles,
+		}).internalLinks[0];
+		expect(resolveWikiLinkTarget('Greg Brockman', 'People/Groups/OpenAI.md', allFiles)).toBe(
+			fromBody
+		);
+	});
+});
+
+describe('links into a note (#heading, #^block)', () => {
+	const allFiles = ['Labs/Readiness.md', 'Notes/Today.md', 'C#.md'];
+
+	it('records the note for a heading, nested heading or block wiki link', () => {
+		const content = '[[Readiness#Fixes landed (2026-10-27)]] [[Today#H1#H2]] [[Today#^abc]]';
+		const result = parseMarkdownLinks(content, 'Index.md', { allFiles });
+		expect(result.internalLinks).toEqual(['Labs/Readiness.md', 'Notes/Today.md']);
+	});
+
+	it('records no edge for a same-note heading link', () => {
+		const result = parseMarkdownLinks('[[#Heading]] and [[#^abc]]', 'Index.md', { allFiles });
+		expect(result.internalLinks).toEqual([]);
+	});
+
+	it('records the note for a heading wiki link without a file tree', () => {
+		const result = parseMarkdownLinks('[[Other#Heading]]', 'docs/Index.md');
+		expect(result.internalLinks).toEqual(['docs/Other.md']);
+	});
+
+	it('still prefers a file whose name contains #', () => {
+		const result = parseMarkdownLinks('[[C#]]', 'Index.md', { allFiles });
+		expect(result.internalLinks).toEqual(['C#.md']);
+	});
+
+	it('strips the fragment from a markdown link', () => {
+		const result = parseMarkdownLinks('[a](other.md#section) [b](../up.md#x)', 'docs/Index.md');
+		expect(result.internalLinks).toEqual(['docs/other.md', 'up.md']);
+	});
+
+	it('keeps an encoded # in a markdown link file name', () => {
+		const result = parseMarkdownLinks('[c](C%23.md)', 'Index.md', { allFiles });
+		expect(result.internalLinks).toEqual(['C#.md']);
+	});
+
+	it('resolveWikiLinkTarget resolves a heading reference to its note', () => {
+		expect(resolveWikiLinkTarget('[[Readiness#Gaps|gaps]]', 'Index.md', allFiles)).toBe(
+			'Labs/Readiness.md'
+		);
+		expect(resolveWikiLinkTarget('#Gaps', 'Index.md', allFiles)).toBeNull();
 	});
 });

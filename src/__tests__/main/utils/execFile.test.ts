@@ -6,23 +6,19 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import path from 'path';
 import type { ExecResult } from '../../../main/utils/execFile';
+import { createScratchDir } from '../../shared/maestro-lib/run/fakeAgent';
 
 // Create mock function
 const mockExecFile = vi.fn();
 
 // Mock child_process module using vi.mock with dynamic import
-vi.mock('child_process', async (importOriginal) => {
-	const actual = await importOriginal<typeof import('child_process')>();
-	return {
-		...actual,
-		default: {
-			...actual,
-			execFile: mockExecFile,
-		},
+vi.mock('child_process', async (importOriginal) =>
+	(await import('../../helpers/mockChildProcess')).createPartialChildProcessMock(importOriginal, {
 		execFile: mockExecFile,
-	};
-});
+	})
+);
 
 // Mock util.promisify to return our mock function wrapped in a promise
 vi.mock('util', async (importOriginal) => {
@@ -121,10 +117,56 @@ describe('execFile.ts', () => {
 				NODE,
 				['-e', 'process.stdout.write(process.env.MAESTRO_TEST_VAR || "MISSING")'],
 				undefined,
-				{ input: 'unused stdin content', env: { MAESTRO_TEST_VAR: 'present' } }
+				{ input: 'unused stdin content', env: { ...process.env, MAESTRO_TEST_VAR: 'present' } }
 			);
 
 			expect(result.stdout).toBe('present');
+		});
+
+		it('reports early stdin closure instead of crashing on EPIPE', async () => {
+			const { execFileNoThrow } = await import('../../../main/utils/execFile');
+			const result = await execFileNoThrow(
+				NODE,
+				['-e', 'process.stdin.destroy(); process.exit(0)'],
+				undefined,
+				{ input: 'x'.repeat(1_000_000), timeout: 5000 }
+			);
+			expect(result.exitCode).not.toBe(0);
+			expect(result.stderr).toMatch(/EPIPE|EOF/);
+		});
+
+		it.skipIf(process.platform === 'win32')(
+			'reports the signal of a process a signal killed',
+			async () => {
+				const { execFileNoThrow } = await import('../../../main/utils/execFile');
+				const result = await execFileNoThrow(
+					NODE,
+					['-e', 'process.stdin.on("data", () => process.kill(process.pid, "SIGKILL"))'],
+					undefined,
+					{ input: 'go' }
+				);
+
+				expect(result.exitCode).toBe(1);
+				expect(result.signal).toBe('SIGKILL');
+			}
+		);
+
+		it('kills the process tree and resolves on timeout', async () => {
+			const { execFileNoThrow } = await import('../../../main/utils/execFile');
+			const script = [
+				'const { spawn } = require("child_process");',
+				'const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: ["ignore", "inherit", "inherit"] });',
+				'process.stdout.write("pid:" + child.pid + "\\n");',
+				'setInterval(() => {}, 1000);',
+			].join('');
+			const result = await execFileNoThrow(NODE, ['-e', script], undefined, {
+				input: '',
+				timeout: 2000,
+			});
+			expect(result.exitCode).toBe('ETIMEDOUT');
+			const grandchildPid = Number(/pid:(\d+)/.exec(result.stdout)?.[1]);
+			expect(grandchildPid).toBeGreaterThan(0);
+			await vi.waitFor(() => expect(() => process.kill(grandchildPid, 0)).toThrow());
 		});
 	});
 
@@ -212,6 +254,27 @@ describe('execFile.ts', () => {
 				// kill(pid, 0) throws ESRCH once the process is gone.
 				expect(() => process.kill(grandchildPid, 0)).toThrow();
 			});
+		});
+
+		it('cancel() signals nothing when the process failed to start', async () => {
+			const { execFileStreaming } = await import('../../../main/utils/execFile');
+			const { ChildProcess } = await import('child_process');
+			const scratch = createScratchDir('maestro-failed-start');
+			// Stubbed: Node would signal this test run's own process group.
+			const kill = vi.spyOn(ChildProcess.prototype, 'kill').mockReturnValue(true);
+			try {
+				const handle = execFileStreaming(NODE, ['-e', '0'], {
+					cwd: path.join(scratch.dir, 'no-such-folder'),
+					onChunk: () => {},
+				});
+				handle.cancel();
+
+				expect((await handle.result).exitCode).toBe('ENOENT');
+				expect(kill).not.toHaveBeenCalled();
+			} finally {
+				kill.mockRestore();
+				scratch.cleanup();
+			}
 		});
 
 		it('resolves with the spawn error code when the binary is missing', async () => {
@@ -633,12 +696,24 @@ describe('execFile.ts', () => {
 				);
 
 				const { execFileNoThrow } = await import('../../../main/utils/execFile');
-				await execFileNoThrow('echo', ['hello world', 'test=value', '"quoted"']);
-
-				expect(mockExecFile).toHaveBeenCalledWith(
+				const args = ['hello world', 'test=value', '"quoted"'];
+				const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
+				await execFileNoThrow('echo', args);
+				expect(mockExecFile).toHaveBeenLastCalledWith(
 					'echo',
-					['hello world', 'test=value', '"quoted"'],
-					expect.any(Object),
+					args,
+					expect.objectContaining({ shell: false }),
+					expect.any(Function)
+				);
+
+				// `echo` has no .exe on Windows, so it runs through cmd.exe, which splits an
+				// unquoted argument at its spaces.
+				platform.mockReturnValue('win32');
+				await execFileNoThrow('echo', args);
+				expect(mockExecFile).toHaveBeenLastCalledWith(
+					'echo',
+					['"hello world"', 'test=value', '"""quoted"""'],
+					expect.objectContaining({ shell: true }),
 					expect.any(Function)
 				);
 			});
@@ -919,6 +994,108 @@ describe('execFile.ts', () => {
 				const result = await execFileNoThrow('cmd');
 
 				expect(result.exitCode).toBe(1);
+			});
+
+			it('reports the signal of a process a signal killed, keeping exitCode 1', async () => {
+				// What Node hands back for a child killed by a signal it did not send itself.
+				const error = new Error('Command failed') as any;
+				error.killed = false;
+				error.code = null;
+				error.signal = 'SIGKILL';
+				error.stdout = '';
+				error.stderr = '';
+
+				mockExecFile.mockImplementation(
+					(_cmd: string, _args: readonly string[], _options: any, callback?: any) => {
+						if (callback) {
+							callback(error, '', '');
+						}
+						return {} as any;
+					}
+				);
+
+				const { execFileNoThrow } = await import('../../../main/utils/execFile');
+				const result = await execFileNoThrow('ssh', ['host', 'pgrep'], undefined, {
+					timeout: 5000,
+				});
+
+				expect(result.exitCode).toBe(1);
+				expect(result.signal).toBe('SIGKILL');
+			});
+
+			it('leaves signal out when the process exited with a code', async () => {
+				const error = new Error('Command failed') as any;
+				error.code = 1;
+				error.signal = null;
+				error.stdout = '';
+				error.stderr = '';
+
+				mockExecFile.mockImplementation(
+					(_cmd: string, _args: readonly string[], _options: any, callback?: any) => {
+						if (callback) {
+							callback(error, '', '');
+						}
+						return {} as any;
+					}
+				);
+
+				const { execFileNoThrow } = await import('../../../main/utils/execFile');
+				const result = await execFileNoThrow('pgrep', ['-P', '1']);
+
+				expect(result.exitCode).toBe(1);
+				expect(result).not.toHaveProperty('signal');
+			});
+		});
+
+		describe('Windows cmd.exe shell hardening', () => {
+			it('quotes spaced .cmd paths, escapes metacharacters, and refuses cmd.exe injection args', async () => {
+				const originalDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+				Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+				try {
+					mockExecFile.mockImplementation(
+						(_cmd: string, _args: readonly string[], _options: any, callback?: any) => {
+							if (callback) callback(null, 'ok', '');
+							return {} as any;
+						}
+					);
+
+					const { execFileNoThrow, execFileBufferNoThrow, execFileStreaming } =
+						await import('../../../main/utils/execFile');
+
+					const ok = await execFileNoThrow(
+						'C:\\Users\\First Last\\AppData\\Roaming\\npm\\tool.cmd',
+						['--arg', 'a & calc.exe']
+					);
+					expect(ok.exitCode).toBe(0);
+					expect(mockExecFile).toHaveBeenCalledWith(
+						'"C:\\Users\\First Last\\AppData\\Roaming\\npm\\tool.cmd"',
+						['--arg', '"a & calc.exe"'],
+						expect.objectContaining({ shell: true }),
+						expect.any(Function)
+					);
+
+					mockExecFile.mockClear();
+					const refusedLineBreak = await execFileNoThrow('tool.cmd', ['safe\ncalc.exe']);
+					expect(refusedLineBreak.exitCode).toBe(1);
+					expect(refusedLineBreak.stderr).toContain('line break');
+					expect(mockExecFile).not.toHaveBeenCalled();
+
+					const refusedPercent = await execFileBufferNoThrow('tool.cmd', ['%COMSPEC%']);
+					expect(refusedPercent.exitCode).toBe(1);
+					expect(refusedPercent.stderr).toContain('%NAME%');
+					expect(mockExecFile).not.toHaveBeenCalled();
+
+					const streamHandle = execFileStreaming('tool.cmd', ['bad^arg'], {
+						onChunk: () => {},
+					});
+					const streamResult = await streamHandle.result;
+					expect(streamResult.exitCode).toBe(1);
+					expect(streamResult.stderr).toContain('^');
+				} finally {
+					if (originalDescriptor) {
+						Object.defineProperty(process, 'platform', originalDescriptor);
+					}
+				}
 			});
 		});
 	});

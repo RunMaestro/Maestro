@@ -4,8 +4,9 @@ import type { StatsTimeRange, UsageExportFormat } from '../../../../../shared/st
 import { useClickOutside } from '../../../../hooks/ui/useClickOutside';
 import { usePhoneLayout } from '../../../../hooks/ui/useViewportBreakpoint';
 import { AchievementShareButton } from '../../../AchievementShareButton';
-import { TIME_RANGE_OPTIONS } from '../constants';
+import { TIME_RANGE_OPTIONS, getTimeRangeLabel } from '../constants';
 import type { UsageDashboardModalProps } from '../types';
+import { elevatedSurfaceStyle } from '../../../../utils/elevatedSurface';
 
 const EXPORT_OPTIONS: { format: UsageExportFormat; label: string; detail: string }[] = [
 	{ format: 'json', label: 'JSON', detail: 'Every table and the dashboard totals, one file' },
@@ -16,6 +17,8 @@ interface UsageDashboardHeaderProps {
 	theme: UsageDashboardModalProps['theme'];
 	showNewDataIndicator: boolean;
 	timeRange: StatsTimeRange;
+	/** First query ever recorded (ms), so All Time can say where it starts. */
+	earliestQueryAt?: number | null;
 	onTimeRangeChange: (timeRange: StatsTimeRange) => void;
 	onExport: (format: UsageExportFormat) => void;
 	isExporting: boolean;
@@ -31,6 +34,7 @@ export function UsageDashboardHeader({
 	theme,
 	showNewDataIndicator,
 	timeRange,
+	earliestQueryAt = null,
 	onTimeRangeChange,
 	onExport,
 	isExporting,
@@ -122,7 +126,7 @@ export function UsageDashboardHeader({
 					>
 						{TIME_RANGE_OPTIONS.map((option) => (
 							<option key={option.value} value={option.value}>
-								{option.label}
+								{getTimeRangeLabel(option.value, earliestQueryAt)}
 							</option>
 						))}
 					</select>
@@ -171,10 +175,9 @@ export function UsageDashboardHeader({
 					{exportMenuOpen && (
 						<div
 							role="menu"
-							className="absolute right-0 top-full mt-1 p-1.5 rounded-lg shadow-xl z-50"
+							className="absolute right-0 top-full mt-1 p-1.5 rounded-lg z-50"
 							style={{
-								backgroundColor: theme.colors.bgSidebar,
-								border: `1px solid ${theme.colors.border}`,
+								...elevatedSurfaceStyle(theme),
 							}}
 						>
 							{EXPORT_OPTIONS.map((option) => (

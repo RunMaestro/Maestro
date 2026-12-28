@@ -1,7 +1,11 @@
 import { useHeadlessActivityStore } from '../../stores/headlessActivityStore';
 import React, {
+	Fragment,
+	Suspense,
+	lazy,
 	useState,
 	useEffect,
+	useLayoutEffect,
 	useRef,
 	useMemo,
 	memo,
@@ -14,9 +18,11 @@ import {
 	ChevronRight,
 	ChevronDown,
 	X,
+	Search,
 	Radio,
 	Folder,
 	Menu,
+	MoreHorizontal,
 	Bookmark,
 	Trophy,
 	Trash2,
@@ -24,10 +30,17 @@ import {
 	Star,
 	Eye,
 	EyeOff,
+	Link2,
+	Network,
+	PanelLeftClose,
+	Unlink2,
 } from 'lucide-react';
 import { GhostIconButton } from '../ui/GhostIconButton';
 import { HamburgerDropdown } from './HamburgerDropdown';
 import { NowPlayingIndicator } from '../MediaPlayback/NowPlayingIndicator';
+import { ThroughputGaugeDockedPill } from '../ThroughputGauge/ThroughputGaugeDockedPill';
+import { isImeComposing } from '../../utils/ime';
+import { NotificationCenter } from '../NotificationCenter';
 import {
 	subscribeSidebarReveal,
 	getSidebarRevealToken,
@@ -36,6 +49,10 @@ import {
 	takeLeftBarPointerInput,
 } from '../../utils/sidebarReveal';
 import { useMediaPlaybackStore, selectNowPlayingVisible } from '../../stores/mediaPlaybackStore';
+import {
+	selectThroughputGaugeDocked,
+	useThroughputGaugeStore,
+} from '../../stores/throughputGaugeStore';
 import type { Session, Group, Theme } from '../../types';
 import { isWorktreeGroup } from '../../../shared/types';
 import { canSetGroupParent, removeGroupAndPromoteChildren } from '../../../shared/groupHierarchy';
@@ -43,16 +60,22 @@ import { orderLeftBarGroups } from '../../utils/leftBarOrder';
 import { resolveGroupAppearance } from '../ui/groupAppearanceOptions';
 import { SafeSvgIcon } from '../ui/SafeSvgIcon';
 import { getBadgeForTime } from '../../constants/conductorBadges';
-import { SessionItem } from '../SessionItem';
+import { COLORBLIND_STATUS_COLORS } from '../../constants/colorblindPalettes';
+import { getConnectingColor } from '../../utils/theme';
+import { SessionItem, selectSessionItemDisplayPrefs } from '../SessionItem';
 import { LongPressable, longPressMouseEvent } from '../shared/LongPressable';
 import { GroupChatList } from '../GroupChatList';
-import { useLiveOverlay, useResizablePanel, useViewportBreakpoint } from '../../hooks';
+import { useLiveOverlay } from '../../hooks/remote/useLiveOverlay';
+import { useResizablePanel } from '../../hooks/ui/useResizablePanel';
+import { useViewportBreakpoint } from '../../hooks/ui/useViewportBreakpoint';
+import { useRevealActiveItem } from '../../hooks/ui/useRevealActiveItem';
 import { useGitFileStatus } from '../../contexts/GitStatusContext';
 import { useUIStore } from '../../stores/uiStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { selectGroupsPlusEnabled, useSettingsStore } from '../../stores/settingsStore';
 import { useBatchStore, selectActiveBatchSessionIds } from '../../stores/batchStore';
 import { useActiveOutageSessionSignature } from '../../stores/retryStore';
+import { shallow } from 'zustand/shallow';
 import { useShallow } from 'zustand/react/shallow';
 import { useStoreWithEqualityFn } from 'zustand/traditional';
 import { sidebarSessionEquality } from '../../stores/sessionEquality';
@@ -62,9 +85,22 @@ import { useInlineWizardContext } from '../../contexts/InlineWizardContext';
 import { useWindowContextOptional } from '../../contexts/WindowContext';
 import { rollUpWizardActivityToSessions } from '../../utils/wizardActivity';
 import { buildSessionJumpSlotMap } from '../../utils/sessionJumpSlots';
-import { collectHiddenGroupIds } from '../../utils/sidebarMembership';
-import { getModalActions, useModalStore } from '../../stores/modalStore';
+import { isPinnedSectionCollapsed } from '../../utils/pinnedGroup';
+import { filterSessionsVisibleInSidebar } from '../../utils/sessionVisibility';
+import { refuseStationAgentRemoval } from '../../services/localAgentRemoval';
+import { modalOpener, useModalStore } from '../../stores/modalStore';
 import { SessionContextMenu } from './SessionContextMenu';
+import { StudioSessionMenu, type StudioSessionMenuProps } from './StudioSessionMenu';
+import { StudioStatusMark, StudioStatusSummary } from './StudioStatus';
+import { StudioAttention, visibleAttention } from './StudioAttention';
+import { StudioRow } from './StudioRow';
+import { STUDIO_STATUS_WORDS, studioStatusIn } from '../../utils/studioStatus';
+import {
+	useListHeld,
+	useRowTravel,
+	useStudioAttention,
+	useStudioStatusContext,
+} from '../../hooks/session/useStudioAttention';
 import {
 	buildGroupWindowMoveTargets,
 	buildWindowMoveTargets,
@@ -72,15 +108,52 @@ import {
 	scopeSessionsToOwningWindow,
 } from '../../utils/windowTargets';
 import { GroupContextMenu } from './GroupContextMenu';
+import { canExportAgent } from '../../utils/agentBundles';
 import { WizardIndicator } from './WizardIndicator';
 import { PluginUiItemsSlot } from '../plugins/PluginUiItemsSlot';
 import { BusyWand } from './BusyWand';
+import { AgentModalButton } from '../AgentModal/AgentModalButton';
+import { selectWaitingAgentModals, useAgentModalStore } from '../../stores/agentModalStore';
 import { HamburgerMenuContent } from './HamburgerMenuContent';
+import { requestUnlinkStation } from '../LinkStationModal';
+import {
+	setStationGroupCollapsed,
+	stationRemoteOfGroup,
+} from '../../hooks/federation/useStationSidebar';
+import { usePeerMirrorStore } from '../../stores/peerMirrorStore';
 import { CollapsedSessionPillRows } from './CollapsedSessionPill';
 import { EscCloseButton } from '../ui/EscCloseButton';
+import { shortcutSuffix } from '../ui/ShortcutHint';
 import { SidebarActions } from './SidebarActions';
+import { StudioSidebarNotices } from './StudioSidebarNotices';
 import { SkinnySidebar } from './SkinnySidebar';
-import { LiveOverlayPanel } from './LiveOverlayPanel';
+import { StudioSidebarTopActions } from './StudioSidebarTopActions';
+import { ArchivedThreadsDrawer } from './ArchivedThreadsDrawer';
+import { StudioProjectThreadsSection, type StudioProjectView } from './StudioProjectThreadsSection';
+const OmpStudioSidebarDock = lazy(() =>
+	import('../OmpWorkbench/OmpStudioSidebarDock').then((m) => ({ default: m.OmpStudioSidebarDock }))
+);
+import {
+	getSessionActivityTimestamp,
+	getSessionOrderTimestamp,
+	groupConversationsByProject,
+	isArchivedConversation,
+	isConversationSession,
+	isStudioProjectThread,
+	isUntouchedThread,
+	recentProjectThreads,
+	studioActivityAge,
+} from '../../utils/studioThreads';
+import {
+	archiveConversation,
+	archiveConversationBlocker,
+	promoteConversationToAgent,
+	unarchiveConversation,
+} from '../../services/studioProviderSwitch';
+import { useStudioThreadsStore } from '../../stores/studioThreadsStore';
+const LiveOverlayPanel = lazy(() =>
+	import('./LiveOverlayPanel').then((m) => ({ default: m.LiveOverlayPanel }))
+);
 import { useSessionCategories } from '../../hooks/session/useSessionCategories';
 import { useSessionFilterMode } from '../../hooks/session/useSessionFilterMode';
 import {
@@ -91,14 +164,46 @@ import {
 import { cueService } from '../../services/cue';
 import { captureException } from '../../utils/sentry';
 import { isWebDesktop } from '../../utils/runtimeContext';
+import { requestPrefetchSession } from '../../services/webTranscriptCache';
+import { jumpToOpenRequest } from '../../services/agentNavigation';
+import { isMacOSPlatform } from '../../utils/platformUtils';
+import { TAB_BAR_HEIGHT_CSS_VAR } from '../../hooks/ui/useTabBarHeight';
+import { SIDE_PANEL_WIDTH_CSS_VAR } from '../../utils/sidePanelWidth';
 import { getBusyGroupChatIds } from '../../utils/groupChatStatus';
 import { useEventListener } from '../../hooks/utils/useEventListener';
 import type { StarredItem } from '../../hooks/session/useStarredItems';
+import { safeClipboardWrite } from '../../utils/clipboard';
+import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
+import { buildSessionDeepLink } from '../../../shared/deep-link-urls';
 import { useHeaderTextDelta } from '../../hooks/ui/useHeaderTextDelta';
 import { Wordmark } from '../ui/Wordmark';
 import { usePluginContributions } from '../../hooks/usePluginContributions';
 import { usePluginGroupings } from '../../hooks/usePluginGroupings';
 import { buildVirtualGrouping } from '../../utils/pluginGroupings';
+import { withAgentInGroup } from '../../../shared/maestro-lib/agents/rules';
+import { isGroupChatBusy, type GroupChatBusySnapshot } from '../../utils/groupChatStatus';
+import { selectVisibleGroupChats } from '../../utils/groupChatOrdering';
+import {
+	buildSidebarRowOrder,
+	layoutGroupSections,
+	layoutVirtualGroupSections,
+	sidebarChildNavKey,
+	sidebarNavGroupId,
+	sidebarNavKey,
+	sidebarWorktreeChildren,
+	sidebarWorktreesExpanded,
+	withFoldedWorktreeChildren,
+	type SidebarRowVariant,
+	type SidebarNavigationSection,
+	type SidebarNavGroup,
+	type SidebarSessionSection,
+} from '../../utils/sidebarRowOrder';
+import {
+	collectHiddenGroupIds,
+	countHiddenGroups,
+	passesUnreadFilter,
+	starredSectionPassesUnreadFilter,
+} from '../../utils/sidebarMembership';
 
 /**
  * Sidebar widths at which the header's two pills can afford their text labels.
@@ -118,17 +223,27 @@ import { buildVirtualGrouping } from '../../utils/pluginGroupings';
  * re-measure them against whatever font you happen to be running: the delta
  * would then be applied on top of a correction already baked in.
  */
-const LIVE_LABEL_MIN_WIDTH = 256;
 const NOW_PLAYING_LABEL_MIN_WIDTH = 401;
 /**
- * Room the achievements badge takes when the conductor has one, pushing both
- * label thresholds out by the same amount. Shared so the two cannot drift.
+ * Room the achievements badge takes when the conductor has one, in Studio's
+ * header. The agent modal button is about the same box and is charged the same.
  */
 const HEADER_BADGE_WIDTH = 39;
 /**
+ * Room the Notification Center bell takes while that Encore Feature is on: the
+ * icon button plus the band's gap. Charged like the badge, against the
+ * wordmark first.
+ */
+const HEADER_BELL_WIDTH = 30;
+/**
+ * Room the docked Throughput Gauge pill takes: a bordered icon button plus the
+ * band's gap. Charged like the bell, against the wordmark first.
+ */
+const HEADER_GAUGE_WIDTH = 32;
+/**
  * Width the header's left cluster needs before the MAESTRO wordmark is drawn:
  * the wand, the wordmark itself, the hamburger, and the row's own padding.
- * Excludes the LIVE pill and the now-playing pill, which are added below.
+ * Excludes Studio's LIVE pill and the now-playing pill, which are added below.
  *
  * The wordmark is drawn IN FULL or not at all. It used to `truncate`, which is
  * how a narrow sidebar rendered the brand as "MAE...", and a clipped brand
@@ -138,8 +253,8 @@ const HEADER_BADGE_WIDTH = 39;
  */
 const WORDMARK_MIN_WIDTH = 232;
 /**
- * The LIVE toggle's own reserve, broken out rather than folded into the
- * constant above so a build that hides the toggle can zero it in one line.
+ * Studio's LIVE toggle. Everywhere else the toggle sits in the status strip and
+ * costs the header nothing.
  */
 const LIVE_PILL_RESERVE = 48;
 /**
@@ -150,6 +265,9 @@ const LIVE_PILL_RESERVE = 48;
  */
 const NOW_PLAYING_COMPACT_RESERVE = 59;
 const NOW_PLAYING_LABEL_RESERVE = 181;
+/** One icon of the status strip. The cells share the width, so three fit the collapsed rail. */
+const STATUS_CELL_CLASS =
+	'flex min-w-0 flex-1 items-center justify-center rounded transition-colors hover:bg-white/10';
 
 // ============================================================================
 // SessionContextMenu - Right-click context menu for session items
@@ -165,11 +283,6 @@ interface SessionListProps {
 	webInterfaceUrl: string | null;
 	showSessionJumpNumbers?: boolean;
 	visibleSessions?: Session[];
-
-	/** @deprecated Prefer sidebarNavStore; optional when sync host is mounted. */
-	starredItems?: StarredItem[];
-	/** @deprecated Prefer sidebarNavStore; optional when sync host is mounted. */
-	activateStarredItem?: (item: StarredItem) => void | Promise<void>;
 
 	// Ref for the sidebar container (for focus management)
 	sidebarContainerRef?: React.RefObject<HTMLDivElement>;
@@ -201,6 +314,9 @@ interface SessionListProps {
 
 	// Duplicate agent handlers (for context menu duplicate)
 	onNewAgentSession: () => void;
+
+	// Create a new agent directly on a connected Federation Station
+	onNewStationAgent?: (remoteId: string) => void;
 
 	// Worktree handlers
 	onToggleWorktreeExpanded?: (sessionId: string) => void;
@@ -236,11 +352,51 @@ interface SessionListProps {
 // Real group ids are prefixed `group-`, so this can never collide with one.
 const UNGROUPED_DROP_TARGET = '__ungrouped__';
 
+/**
+ * Isolated achievements trophy for the status strip and Studio's header. Owns the full
+ * `autoRunStats` subscription so periodic cumulativeTimeMs ticks during Auto Run
+ * re-render only this tiny button instead of the entire SessionList tree.
+ */
+const AchievementBadgeButton = memo(function AchievementBadgeButton({
+	theme,
+	iconOnly = false,
+}: {
+	theme: Theme;
+	/** A status strip cell: always drawn, with the level in the tooltip. */
+	iconOnly?: boolean;
+}) {
+	const autoRunStats = useSettingsStore((s) => s.autoRunStats);
+	const level = autoRunStats?.currentBadgeLevel ?? 0;
+	if (level <= 0 && !iconOnly) return null;
+	const label =
+		level > 0
+			? `${getBadgeForTime(autoRunStats.cumulativeTimeMs)?.name || 'Apprentice'} (level ${level}) - Click to view achievements`
+			: 'Achievements: no level yet';
+	const levelColor = level >= 8 ? '#FFD700' : theme.colors.accent;
+	return (
+		<button
+			type="button"
+			onClick={modalOpener('about')}
+			className={
+				iconOnly
+					? STATUS_CELL_CLASS
+					: 'flex items-center gap-1 px-1.5 py-0.5 rounded text-2xs font-bold transition-colors hover:bg-white/10'
+			}
+			title={label}
+			aria-label={label}
+			style={{ color: level > 0 ? levelColor : theme.colors.textDim }}
+		>
+			<Trophy className={iconOnly ? 'w-4 h-4' : 'w-3 h-3'} />
+			{!iconOnly && <span>{level}</span>}
+		</button>
+	);
+});
+
 function SessionListInner(props: SessionListProps) {
 	const pluginContributions = usePluginContributions();
 	// Store subscriptions
 	// PERF: Equality fn skips re-renders driven purely by streaming log/usage
-	// updates. The sidebar only reads name/state/bookmarked/groupId/aiTabs.hasUnread,
+	// updates. The sidebar reads placement, status, and unread state,
 	// so the 200ms batched flush no longer cascades a sidebar re-render unless a
 	// sidebar-relevant field actually changed. See sessionEquality.ts.
 	const allSessions = useStoreWithEqualityFn(
@@ -272,8 +428,60 @@ function SessionListInner(props: SessionListProps) {
 		[scopeSessionsToWindow, allSessions]
 	);
 	const groups = useSessionStore((s) => s.groups);
+	// Lightweight per-station metadata (connection, transport, temporary) so paired station
+	// badges and revoked cues update without re-rendering on streaming turns.
+	const stationPeerMetaByRemoteId = useStoreWithEqualityFn(
+		usePeerMirrorStore,
+		({ order, peers }) => {
+			const meta = new Map<
+				string,
+				{
+					connection: string;
+					transport?: 'ssh' | 'paired';
+					transportKind?: 'ssh' | 'tailscale' | 'lan' | 'cloudflare';
+					temporary?: boolean;
+				}
+			>();
+			for (const id of order) {
+				const peer = peers[id];
+				if (peer) {
+					meta.set(peer.remoteId, {
+						connection: peer.connection,
+						transport: peer.transport,
+						transportKind: peer.transportKind,
+						temporary: peer.temporary,
+					});
+				}
+			}
+			return meta;
+		},
+		(a, b) => {
+			if (a.size !== b.size) return false;
+			for (const [key, value] of a) {
+				const other = b.get(key);
+				if (!other || !shallow(value, other)) return false;
+			}
+			return true;
+		}
+	);
+	const occupiedGroupIds = useMemo(
+		() =>
+			new Set(
+				sessions.filter((session) => !session.parentSessionId).map((session) => session.groupId)
+			),
+		[sessions]
+	);
 	const activeSessionId = useSessionStore((s) => s.activeSessionId);
 	const leftSidebarOpen = useUIStore((s) => s.leftSidebarOpen);
+	// Read shared SessionItem display settings once here and pass down as a prop
+	// so N sidebar rows share 1 settings subscription instead of ~13*N.
+	const sessionItemDisplayPrefs = useStoreWithEqualityFn(
+		useSettingsStore,
+		selectSessionItemDisplayPrefs,
+		shallow
+	);
+	const studio = sessionItemDisplayPrefs.studio;
+	const setLeftSidebarOpen = useUIStore((s) => s.setLeftSidebarOpen);
 	const activeFocus = useUIStore((s) => s.activeFocus);
 	const selectedSidebarIndex = useUIStore((s) => s.selectedSidebarIndex);
 	// Keyboard cursor when it lands on a Starred / Group Chat row (the non-agent
@@ -300,24 +508,39 @@ function SessionListInner(props: SessionListProps) {
 	const settingsLoaded = useSettingsStore((s) => s.settingsLoaded);
 	const starredSectionCollapsed = useSettingsStore((s) => s.starredSessionsCollapsed);
 	const showStarredSessionsSection = useSettingsStore((s) => s.showStarredSessionsSection);
+	const showStarredInUnreadFilter = useSettingsStore((s) => s.showStarredInUnreadFilter);
 	const pianolaEnabled = useSettingsStore((s) => s.encoreFeatures?.pianola);
+	const ompWorkbenchEnabled = useSettingsStore((s) => Boolean(s.encoreFeatures?.ompWorkbench));
+	const notificationCenterEnabled = useSettingsStore((s) => s.notificationCenterEnabled);
 	const groupsPlusEnabled = useSettingsStore(selectGroupsPlusEnabled);
-	const pianolaSession = useSessionStore((s) => s.sessions.find((x) => x.isPianola));
+	const pianolaSession = useMemo(() => sessions.find((x) => x.isPianola), [sessions]);
+	// The agents the Left Bar may surface: drops a dormant Pianola agent (its
+	// Encore flag is off) so header tells - busy wand, unread bell dot, the
+	// "no agents" state, the group-chat agent count - never react to it.
+	const liveSessions = useMemo(
+		() => filterSessionsVisibleInSidebar(sessions, { pianolaEnabled }),
+		[sessions, pianolaEnabled]
+	);
 	const showLeftPanelGroupMemberCount = useSettingsStore((s) => s.showLeftPanelGroupMemberCount);
 	const showLeftPanelCollapsedInitials = useSettingsStore((s) => s.showLeftPanelCollapsedInitials);
 	const leftPanelCollapsedPillsPerRow = useSettingsStore((s) => s.leftPanelCollapsedPillsPerRow);
-	const autoRunStats = useSettingsStore((s) => s.autoRunStats);
+	// Only subscribe to whether the badge slot is occupied (boolean) so periodic
+	// Auto Run cumulativeTimeMs updates never re-render SessionList.
+	const hasAchievementBadge = useSettingsStore((s) => (s.autoRunStats?.currentBadgeLevel ?? 0) > 0);
 	// How much wider the header's own labels render in the current interface font
 	// than in the one the thresholds below were measured against. Zero when the
 	// user is on the original monospace face.
 	const headerTextDelta = useHeaderTextDelta();
-	// The badge pill occupies part of the header's left cluster, so both label
-	// thresholds below shift by the same amount when it is showing. Its box is
-	// rem-built, so it grows with the root size.
+	// Whatever the indicator band draws pushes both label thresholds below out by
+	// the same amount. Their boxes are rem-built, so they grow with the root size.
+	const gaugeDocked = useThroughputGaugeStore(selectThroughputGaugeDocked);
+	const gaugeEnabled = useSettingsStore((s) => s.encoreFeatures?.throughputGauge === true);
+	const agentModalWaiting = useAgentModalStore((s) => selectWaitingAgentModals(s).length > 0);
 	const headerBadgeWidth =
-		autoRunStats && autoRunStats.currentBadgeLevel > 0
-			? HEADER_BADGE_WIDTH * headerTextDelta.remScale
-			: 0;
+		(studio && hasAchievementBadge ? HEADER_BADGE_WIDTH : 0) * headerTextDelta.remScale +
+		(studio && agentModalWaiting ? HEADER_BADGE_WIDTH : 0) * headerTextDelta.remScale +
+		(notificationCenterEnabled ? HEADER_BELL_WIDTH * headerTextDelta.remScale : 0) +
+		(gaugeEnabled && gaugeDocked ? HEADER_GAUGE_WIDTH * headerTextDelta.remScale : 0);
 	// Whether the now-playing pill is on screen, and in which form. Read from the
 	// store's own selector rather than re-derived here, so the reserve below
 	// cannot end up describing a header nobody is looking at.
@@ -327,10 +550,7 @@ function SessionListInner(props: SessionListProps) {
 		? 0
 		: (nowPlayingCompact ? NOW_PLAYING_COMPACT_RESERVE : NOW_PLAYING_LABEL_RESERVE) *
 			headerTextDelta.remScale;
-	// Constant on this build. The indirection is deliberate: a build that hides
-	// the LIVE toggle zeroes this one line instead of re-deriving the threshold.
-	// The label's own delta rides with it, since the reserve exists to hold it.
-	const livePillReserve = LIVE_PILL_RESERVE + headerTextDelta.liveLabel;
+	const livePillReserve = studio ? LIVE_PILL_RESERVE + headerTextDelta.liveLabel : 0;
 	const showWordmark =
 		leftSidebarWidthState >=
 		WORDMARK_MIN_WIDTH +
@@ -401,25 +621,32 @@ function SessionListInner(props: SessionListProps) {
 		return { groups, bookmarkActive, bookmarkGenerating };
 	}, [wizardActiveSessions, sessions]);
 
-	// Cue session status map: sessionId → { count, active }
-	// Always fetched - the indicator shows whenever a .maestro/cue.yaml has subscriptions,
-	// regardless of whether the Cue Encore Feature is enabled (that only gates execution).
+	// Cue session status map: sessionId → { count, active, failing }
+	// Fetched only while the Cue Encore Feature is on. A disabled feature has no
+	// footprint: no status poll, no activity subscription, and no row indicator,
+	// so the map is emptied the moment the flag goes off.
+	const maestroCueEnabled = sessionItemDisplayPrefs.maestroCueEnabled;
 	const [cueSessionMap, setCueSessionMap] = useState<
-		Map<string, { count: number; active: boolean }>
+		Map<string, { count: number; active: boolean; failing: number }>
 	>(new Map());
 	useEffect(() => {
+		if (!maestroCueEnabled) {
+			setCueSessionMap((prev) => (prev.size === 0 ? prev : new Map()));
+			return;
+		}
 		let mounted = true;
 
 		const fetchCueStatus = async () => {
 			try {
 				const statuses = await cueService.getStatus();
 				if (!mounted) return;
-				const map = new Map<string, { count: number; active: boolean }>();
+				const map = new Map<string, { count: number; active: boolean; failing: number }>();
 				for (const s of statuses) {
 					if (s.subscriptionCount > 0) {
 						map.set(s.sessionId, {
 							count: s.subscriptionCount,
 							active: s.activeRuns > 0,
+							failing: s.enabled ? (s.failingSubscriptions?.length ?? 0) : 0,
 						});
 					}
 				}
@@ -431,7 +658,13 @@ function SessionListInner(props: SessionListProps) {
 					if (prev.size !== map.size) return map;
 					for (const [id, next] of map) {
 						const cur = prev.get(id);
-						if (!cur || cur.count !== next.count || cur.active !== next.active) return map;
+						if (
+							!cur ||
+							cur.count !== next.count ||
+							cur.active !== next.active ||
+							cur.failing !== next.failing
+						)
+							return map;
 					}
 					return prev;
 				});
@@ -457,13 +690,10 @@ function SessionListInner(props: SessionListProps) {
 			unsubscribe();
 		};
 		// Re-fetch when sessions change so newly added agents show their Cue indicator
-	}, [sessions.length]);
-	// Starred Sessions: prefer sidebarNavStore (shared with Cmd+[ / ] cycling).
-	// Props remain for tests that inject fixtures without mounting SidebarNavSync.
-	const storeStarredItems = useSidebarNavStore((s) => s.starredItems);
-	const storeActivateStarredItem = useSidebarNavStore((s) => s.activateStarredItem);
-	const starredItems = props.starredItems ?? storeStarredItems;
-	const activateStarredItem = props.activateStarredItem ?? storeActivateStarredItem;
+	}, [sessions.length, maestroCueEnabled]);
+	// Starred Sessions from sidebarNavStore (shared with Cmd+[ / ] cycling)
+	const starredItems = useSidebarNavStore((s) => s.starredItems);
+	const activateStarredItem = useSidebarNavStore((s) => s.activateStarredItem);
 	const setStarredSectionCollapsed = useSettingsStore.getState().setStarredSessionsCollapsed;
 
 	const groupChats = useGroupChatStore((s) => s.groupChats);
@@ -484,17 +714,15 @@ function SessionListInner(props: SessionListProps) {
 
 	// Shared with the group chat rows' status dots and the agent jumper's LIVE
 	// bucket, so all three agree on what "running" means.
-	const isAnyGroupChatBusy = useMemo(
-		() =>
-			getBusyGroupChatIds(groupChats, {
-				activeGroupChatId,
-				groupChatState,
-				participantStates,
-				groupChatStates,
-				allGroupChatParticipantStates,
-			}).length > 0,
+	const groupChatBusySnapshot = useMemo(
+		(): GroupChatBusySnapshot => ({
+			activeGroupChatId,
+			groupChatState,
+			participantStates,
+			groupChatStates,
+			allGroupChatParticipantStates,
+		}),
 		[
-			groupChats,
 			activeGroupChatId,
 			groupChatState,
 			participantStates,
@@ -502,6 +730,45 @@ function SessionListInner(props: SessionListProps) {
 			allGroupChatParticipantStates,
 		]
 	);
+	const isAnyGroupChatBusy = useMemo(
+		() => getBusyGroupChatIds(groupChats, groupChatBusySnapshot).length > 0,
+		[groupChats, groupChatBusySnapshot]
+	);
+
+	/** The drawn row the keyboard cursor is on. */
+	const cursorRowElement = useCallback((): HTMLElement | null => {
+		const cursor = navCursorRef.current;
+		let navKey: string | null = null;
+		if (cursor.sidebarExtraSelection?.kind === 'starred') {
+			navKey = `starred:${cursor.sidebarExtraSelection.key}`;
+		} else if (cursor.sidebarExtraSelection?.kind === 'groupChat') {
+			navKey = `groupchat:${cursor.sidebarExtraSelection.id}`;
+		} else if (cursor.activeGroupChatId) {
+			navKey = `groupchat:${cursor.activeGroupChatId}`;
+		} else if (cursor.selectedSidebarIndex >= 0) {
+			navKey = `idx:${cursor.selectedSidebarIndex}`;
+		}
+		if (!navKey) return null;
+		// Studio draws the threads that wait for you above the list's own scroll.
+		const list = listScrollRef.current?.closest('[data-panel="left"]') ?? listScrollRef.current;
+		return list?.querySelector<HTMLElement>(`[data-nav-key="${CSS.escape(navKey)}"]`) ?? null;
+	}, []);
+
+	const openCursorRowMenu = (): boolean => {
+		const row = cursorRowElement();
+		if (!row) return false;
+		row.scrollIntoView({ block: 'nearest' });
+		const { left, bottom } = row.getBoundingClientRect();
+		row.dispatchEvent(
+			new MouseEvent('contextmenu', {
+				bubbles: true,
+				cancelable: true,
+				clientX: left + 24,
+				clientY: bottom,
+			})
+		);
+		return true;
+	};
 
 	// Bring the keyboard cursor into view whenever the active agent or group chat
 	// changes, or when a caller asks (`requestSidebarReveal`) - except when the
@@ -528,28 +795,13 @@ function SessionListInner(props: SessionListProps) {
 		const switched = activeGroupChatId
 			? activeGroupChatId !== prev.groupChatId
 			: activeSessionId !== prev.sessionId;
-		const revealSwitch = switched && !takeLeftBarPointerInput();
-		if (!requested && !revealSwitch) return;
+		const clicked = switched && takeLeftBarPointerInput();
+		if (!requested && (!switched || clicked)) return;
 		const frame = requestAnimationFrame(() => {
-			const container = listScrollRef.current;
-			if (!container) return;
-			const cursor = navCursorRef.current;
-			let navKey: string | null = null;
-			if (cursor.sidebarExtraSelection?.kind === 'starred') {
-				navKey = `starred:${cursor.sidebarExtraSelection.key}`;
-			} else if (cursor.sidebarExtraSelection?.kind === 'groupChat') {
-				navKey = `groupchat:${cursor.sidebarExtraSelection.id}`;
-			} else if (cursor.activeGroupChatId) {
-				navKey = `groupchat:${cursor.activeGroupChatId}`;
-			} else if (cursor.selectedSidebarIndex >= 0) {
-				navKey = `idx:${cursor.selectedSidebarIndex}`;
-			}
-			if (!navKey) return;
-			const el = container.querySelector(`[data-nav-key="${CSS.escape(navKey)}"]`);
-			el?.scrollIntoView({ block: 'nearest' });
+			cursorRowElement()?.scrollIntoView({ block: 'nearest' });
 		});
 		return () => cancelAnimationFrame(frame);
-	}, [revealToken, activeSessionId, activeGroupChatId]);
+	}, [revealToken, activeSessionId, activeGroupChatId, cursorRowElement]);
 
 	// Track where the user's latest input went, so a switch made by clicking a
 	// Left Bar row is not re-aimed. Window capture runs before React's root
@@ -588,14 +840,6 @@ function SessionListInner(props: SessionListProps) {
 	const setShowHiddenGroups = useSettingsStore.getState().setShowHiddenGroups;
 	const setLeftSidebarWidthState = useSettingsStore.getState().setLeftSidebarWidth;
 
-	// Modal actions (stable, accessed via store)
-	const {
-		setAboutModalOpen,
-		setRenameInstanceModalOpen,
-		setRenameInstanceValue,
-		setRenameInstanceSessionId,
-	} = getModalActions();
-
 	const storeSortedSessions = useSidebarNavStore((s) => s.sortedSessions);
 	const storeNavIndexMap = useSidebarNavStore((s) => s.navIndexMap);
 	const storeVisibleSessions = useSidebarNavStore((s) => s.visibleSessions);
@@ -627,6 +871,7 @@ function SessionListInner(props: SessionListProps) {
 		onDeleteWorktreeGroup,
 		onEditAgent,
 		onNewAgentSession,
+		onNewStationAgent,
 		onToggleWorktreeExpanded,
 		onOpenCreatePR,
 		onQuickCreateWorktree,
@@ -665,10 +910,10 @@ function SessionListInner(props: SessionListProps) {
 	const headlessCounts = useHeadlessActivityStore((s) => s.counts);
 	const isAnyBusy = useMemo(
 		() =>
-			sessions.some((s) => s.state === 'busy' || (headlessCounts[s.id] ?? 0) > 0) ||
+			liveSessions.some((s) => s.state === 'busy' || (headlessCounts[s.id] ?? 0) > 0) ||
 			activeBatchSessionIds.length > 0 ||
 			isAnyGroupChatBusy,
-		[sessions, activeBatchSessionIds, isAnyGroupChatBusy, headlessCounts]
+		[liveSessions, activeBatchSessionIds, isAnyGroupChatBusy, headlessCounts]
 	);
 
 	const { sessionFilter, setSessionFilter } = useSessionFilterMode();
@@ -681,10 +926,10 @@ function SessionListInner(props: SessionListProps) {
 			width: leftSidebarWidthState,
 			minWidth: 280,
 			maxWidth: 600,
-			settingsKey: 'leftSidebarWidth',
 			setWidth: setLeftSidebarWidthState,
 			side: 'left',
 			externalRef: sidebarContainerRef,
+			widthCssVar: SIDE_PANEL_WIDTH_CSS_VAR,
 		});
 	const sessionFilterOpen = useUIStore((s) => s.sessionFilterOpen);
 	const setSessionFilterOpen = useUIStore((s) => s.setSessionFilterOpen);
@@ -708,9 +953,9 @@ function SessionListInner(props: SessionListProps) {
 	// through sessionNeedsAttention so this can't drift from the filter itself.
 	const hasUnreadAgents = useMemo(
 		() =>
-			sessions.some((s) => sessionNeedsAttention(s, attentionCtx)) ||
+			liveSessions.some((s) => sessionNeedsAttention(s, attentionCtx)) ||
 			groupChats.some((c) => !c.archived && unreadGroupChatIds.has(c.id)),
-		[sessions, attentionCtx, groupChats, unreadGroupChatIds]
+		[liveSessions, attentionCtx, groupChats, unreadGroupChatIds]
 	);
 	const [menuOpen, setMenuOpen] = useState(false);
 
@@ -726,18 +971,22 @@ function SessionListInner(props: SessionListProps) {
 		tunnelError,
 		activeUrlTab,
 		setActiveUrlTab,
+		namedTunnel,
+		saveNamedTunnel,
+		stableLink,
+		changeStableLink,
 		copyFlash,
 		setCopyFlash,
 		handleTunnelToggle,
 		restartTunnel,
 	} = useLiveOverlay(isLiveMode);
 
-	// Context menu state
-	const [contextMenu, setContextMenu] = useState<{
-		x: number;
-		y: number;
-		sessionId: string;
-	} | null>(null);
+	const SessionMenu: React.ComponentType<StudioSessionMenuProps> = studio
+		? StudioSessionMenu
+		: SessionContextMenu;
+	const contextMenu = useUIStore((s) => s.sessionMenu);
+	const setContextMenu = useUIStore.getState().setSessionMenu;
+	useEffect(() => () => setContextMenu(null), [setContextMenu]);
 	const contextMenuSession = contextMenu
 		? sessions.find((s) => s.id === contextMenu.sessionId)
 		: null;
@@ -767,10 +1016,22 @@ function SessionListInner(props: SessionListProps) {
 	);
 	const menuRef = useRef<HTMLDivElement>(null);
 	// Phones swap the anchored hamburger dropdown for a full-screen sheet.
-	const { isXs } = useViewportBreakpoint();
+	const { isXs, isPhone } = useViewportBreakpoint();
 	const ignoreNextBlurRef = useRef(false);
 	// Scrollable list viewport - used to keep the keyboard-selected row in view.
-	const listScrollRef = useRef<HTMLDivElement>(null);
+	const listScrollRef = useRef<HTMLDivElement | null>(null);
+	// Keep the selection clear of the footer on restore, resize and filter exit.
+	const filteringSessions = sessionFilterOpen || !!deferredSessionFilter;
+	const revealActive = useRevealActiveItem<HTMLDivElement>(
+		filteringSessions ? null : activeSessionId
+	);
+	const setListViewport = useCallback(
+		(element: HTMLDivElement | null) => {
+			listScrollRef.current = element;
+			revealActive(studio && !isPhone && !filteringSessions ? element : null);
+		},
+		[studio, isPhone, filteringSessions, revealActive]
+	);
 	const sessionFilterInputRef = useRef<HTMLInputElement>(null);
 
 	// Drag-over highlight for the group / ungrouped drop zones. While an agent is
@@ -847,11 +1108,24 @@ function SessionListInner(props: SessionListProps) {
 	);
 
 	// Context menu handlers - memoized to prevent SessionItem re-renders
-	const handleContextMenu = useCallback((e: React.MouseEvent, sessionId: string) => {
-		e.preventDefault();
-		e.stopPropagation();
-		setContextMenu({ x: e.clientX, y: e.clientY, sessionId });
-	}, []);
+	const handleContextMenu = useCallback(
+		(e: React.MouseEvent, sessionId: string) => {
+			e.preventDefault();
+			e.stopPropagation();
+			// The menu key fires a contextmenu event with no pointer behind it.
+			const pointer = e.button === 2 || !!(e.nativeEvent as PointerEvent | undefined)?.pointerType;
+			// Enter on a row's "..." button is a click at no particular point.
+			const button = !pointer && e.clientX === 0 && e.clientY === 0 && e.currentTarget;
+			const at = button ? button.getBoundingClientRect() : null;
+			setContextMenu({
+				x: at ? at.left : e.clientX,
+				y: at ? at.bottom : e.clientY,
+				sessionId,
+				fromKeyboard: studio && !pointer,
+			});
+		},
+		[studio]
+	);
 
 	const handleGroupContextMenu = useCallback((e: React.MouseEvent, groupId: string) => {
 		e.preventDefault();
@@ -861,78 +1135,70 @@ function SessionListInner(props: SessionListProps) {
 
 	const handleMoveToGroup = useCallback(
 		(sessionId: string, groupId: string) => {
-			const normalizedGroupId = groupId || undefined;
-			setSessions((prev) =>
-				prev.map((s) => {
-					if (s.id === sessionId) return { ...s, groupId: normalizedGroupId };
-					// Also update worktree children to keep groupId in sync
-					if (s.parentSessionId === sessionId) return { ...s, groupId: normalizedGroupId };
-					return s;
-				})
-			);
+			setSessions((prev) => withAgentInGroup(prev, sessionId, groupId));
 		},
 		[setSessions]
 	);
 
 	const handleDeleteSession = (sessionId: string) => {
+		const session = sessions.find((s) => s.id === sessionId);
+		if (session && isConversationSession(session) && !isArchivedConversation(session)) {
+			void archiveConversation(session.id);
+			return;
+		}
 		// Use the parent's delete handler if provided (includes proper cleanup)
 		if (onDeleteSession) {
 			onDeleteSession(sessionId);
 			return;
 		}
 		// Fallback to local delete logic
-		const session = sessions.find((s) => s.id === sessionId);
-		if (!session) return;
-		showConfirmation(
-			`Are you sure you want to remove "${session.name}"? This action cannot be undone.`,
-			() => {
-				setSessions((prev) => {
-					const remaining = prev.filter((s) => s.id !== sessionId);
-					// If deleting the active session, switch to another one
-					const currentActive = useSessionStore.getState().activeSessionId;
-					if (currentActive === sessionId && remaining.length > 0) {
-						setActiveSessionId(remaining[0].id);
-					}
-					return remaining;
-				});
-			}
-		);
+		if (!session || refuseStationAgentRemoval(session)) return;
+		const confirmMessage = isConversationSession(session)
+			? `Permanently delete archived thread "${session.name}"? Your project folder and files will not be touched. This action cannot be undone.`
+			: `Are you sure you want to remove "${session.name}"? This action cannot be undone.`;
+		showConfirmation(confirmMessage, () => {
+			setSessions((prev) => {
+				const remaining = prev.filter((s) => s.id !== sessionId);
+				// If deleting the active session, switch to another one
+				const currentActive = useSessionStore.getState().activeSessionId;
+				if (currentActive === sessionId && remaining.length > 0) {
+					setActiveSessionId(remaining[0].id);
+				}
+				return remaining;
+			});
+		});
 	};
 
 	// Close menu when clicking outside. Clicks inside the phone full-screen
 	// sheet don't count as outside - it renders through a body portal (see
 	// HamburgerDropdown), so menuRef.contains() can't see it.
-	useEffect(() => {
-		const handleClickOutside = (e: MouseEvent) => {
+	useEventListener(
+		'mousedown',
+		(e: Event) => {
 			if ((e.target as Element).closest?.('[data-hamburger-sheet]')) return;
 			if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
 				setMenuOpen(false);
 			}
-		};
-		if (menuOpen) {
-			document.addEventListener('mousedown', handleClickOutside);
-			return () => document.removeEventListener('mousedown', handleClickOutside);
-		}
-	}, [menuOpen]);
+		},
+		{ target: document, enabled: menuOpen }
+	);
 
 	// Close overlays/menus with Escape key
-	useEffect(() => {
-		const handleEscKey = (e: KeyboardEvent) => {
-			if (e.key === 'Escape') {
-				if (liveOverlayOpen) {
-					setLiveOverlayOpen(false);
-					e.stopPropagation();
-				} else if (menuOpen) {
-					setMenuOpen(false);
-					e.stopPropagation();
-				}
+	useEventListener(
+		'keydown',
+		(e: Event) => {
+			const ke = e as KeyboardEvent;
+			if (ke.key !== 'Escape') return;
+			if (liveOverlayOpen) {
+				setLiveOverlayOpen(false);
+				ke.stopPropagation();
+			} else if (menuOpen) {
+				setMenuOpen(false);
+				ke.stopPropagation();
 			}
-		};
-		if (liveOverlayOpen || menuOpen) {
-			document.addEventListener('keydown', handleEscKey);
-			return () => document.removeEventListener('keydown', handleEscKey);
-		}
-	}, [liveOverlayOpen, menuOpen]);
+		},
+		{ target: document, enabled: liveOverlayOpen || menuOpen }
+	);
 
 	// Listen for tour UI actions to control hamburger menu state
 	useEventListener('tour:action', (event: Event) => {
@@ -964,12 +1230,12 @@ function SessionListInner(props: SessionListProps) {
 		sortedBookmarkedSessions,
 		sortedBookmarkedParentSessions,
 		sortedGroupSessionsById,
-		ungroupedSessions,
 		sortedUngroupedSessions,
 		sortedUngroupedParentSessions,
 		sortedFilteredSessions,
 		sortedGroups,
 		hiddenGroupIds,
+		stationsByGroupId,
 	} = useSessionCategories(
 		deferredSessionFilter,
 		sortedSessions,
@@ -980,7 +1246,8 @@ function SessionListInner(props: SessionListProps) {
 		// useSessionCategories reads sessions from the store itself, so the scope must
 		// be applied here, not just via the scoped sortedSessions param above.
 		scopeSessionsToWindow,
-		stuckOutageSignature
+		stuckOutageSignature,
+		isSecondaryWindow
 	);
 
 	const pluginGroupings = usePluginGroupings();
@@ -1000,7 +1267,10 @@ function SessionListInner(props: SessionListProps) {
 	const virtualGrouping = useMemo(
 		() =>
 			activeVirtualGrouping
-				? buildVirtualGrouping(activeVirtualGrouping, sortedFilteredSessions)
+				? buildVirtualGrouping(
+						activeVirtualGrouping,
+						sortedFilteredSessions.filter((session) => !stationRemoteOfGroup(session.groupId))
+					)
 				: undefined,
 		[activeVirtualGrouping, sortedFilteredSessions]
 	);
@@ -1009,7 +1279,7 @@ function SessionListInner(props: SessionListProps) {
 		void window.maestro.settings.set('leftSidebarGroupingMode', id);
 	}, []);
 
-	const { orderedGroups, groupById, childrenByParentId } = useMemo(() => {
+	const { orderedGroups, childrenByParentId } = useMemo(() => {
 		// `groupById` stays COMPLETE - it resolves a nested group's parent, and a
 		// child whose parent is suppressed still has to find it to know it is
 		// nested. Only the rendered list is narrowed.
@@ -1018,16 +1288,10 @@ function SessionListInner(props: SessionListProps) {
 			hiddenGroupIds.size > 0
 				? sortedGroups.filter((group) => !hiddenGroupIds.has(group.id))
 				: sortedGroups;
-		return { ...orderLeftBarGroups(visibleGroups, groupById, groupsPlusEnabled), groupById };
-	}, [groupsPlusEnabled, sortedGroups, hiddenGroupIds]);
+		return orderLeftBarGroups(visibleGroups, groupById, groupsPlusEnabled, stationsByGroupId);
+	}, [groupsPlusEnabled, sortedGroups, hiddenGroupIds, stationsByGroupId]);
 
-	// Counted off the groups themselves, never off `hiddenGroupIds`: that set is
-	// EMPTY while "Show Hidden" is on, so counting it would make the button
-	// announce "0" at exactly the moment it has to offer the way back.
-	const hiddenGroupCount = useMemo(
-		() => sortedGroups.reduce((n, group) => (group.hidden ? n + 1 : n), 0),
-		[sortedGroups]
-	);
+	const hiddenGroupCount = useMemo(() => countHiddenGroups(sortedGroups), [sortedGroups]);
 
 	// Every group that is parked, whether by its own flag or by its parent's.
 	// The fade reads this rather than `group.hidden`: a child renders as its own
@@ -1043,14 +1307,587 @@ function SessionListInner(props: SessionListProps) {
 	// the flat focused list.
 	const displayGroups = useMemo(() => {
 		if (!isSecondaryWindow) return orderedGroups;
-		const holdsOwned = (groupId: string) => (sortedGroupSessionsById.get(groupId)?.length ?? 0) > 0;
-		return orderedGroups.filter(
-			(group) =>
-				holdsOwned(group.id) ||
-				(childrenByParentId.get(group.id) ?? []).some((child) => holdsOwned(child.id))
+		const ownedGroupIds = new Set<string>();
+		for (const group of [...orderedGroups].reverse()) {
+			if (
+				stationsByGroupId.has(group.id) ||
+				sortedGroupSessionsById.get(group.id)?.length ||
+				(childrenByParentId.get(group.id) ?? []).some((child) => ownedGroupIds.has(child.id))
+			)
+				ownedGroupIds.add(group.id);
+		}
+		return orderedGroups.filter((group) => ownedGroupIds.has(group.id));
+	}, [
+		isSecondaryWindow,
+		orderedGroups,
+		sortedGroupSessionsById,
+		childrenByParentId,
+		stationsByGroupId,
+	]);
+	const hasDisplayGroups =
+		stationsByGroupId.size > 0 ||
+		(isSecondaryWindow ? displayGroups.length > 0 : groups.length > 0);
+
+	// ---------------------------------------------------------------------------
+	// What the list draws. Every section decision below is read by BOTH the JSX
+	// and the published row order (sidebarNavStore.visibleRows) that Cmd+[ /
+	// Cmd+] walks, so the shortcut can only ever step onto a row on screen.
+	// ---------------------------------------------------------------------------
+	const showArchivedGroupChats = useUIStore((s) => s.showArchivedGroupChats);
+	const worktreeChildrenFor = useCallback(
+		(session: Session): Session[] =>
+			sidebarWorktreeChildren(sortedWorktreeChildrenByParentId.get(session.id) ?? [], {
+				showUnreadAgentsOnly,
+				activeSessionId,
+				attentionCtx,
+			}),
+		[sortedWorktreeChildrenByParentId, showUnreadAgentsOnly, activeSessionId, attentionCtx]
+	);
+	const pianolaRowDrawn = !!(pianolaEnabled && pianolaSession);
+	const starredSectionDrawn =
+		showStarredSessionsSection &&
+		starredSectionPassesUnreadFilter({ showUnreadAgentsOnly, showStarredInUnreadFilter }) &&
+		!isSecondaryWindow &&
+		starredItems.length > 0;
+	const bookmarksSectionDrawn =
+		bookmarkedSessions.length > 0 && !showUnreadAgentsOnly && !isSecondaryWindow;
+	const renderStudioThreadsSection = studio && !isSecondaryWindow && !activeVirtualGrouping;
+	// Studio draws every row once: a pinned thread or agent is under Pinned and
+	// leaves its project or group until it is unpinned.
+	const pinnedIds = useMemo(
+		() => new Set(studio && bookmarksSectionDrawn ? sortedBookmarkedSessions.map((s) => s.id) : []),
+		[studio, bookmarksSectionDrawn, sortedBookmarkedSessions]
+	);
+	const studioSavedProjects = useStudioThreadsStore((s) => s.projectFolders);
+	const studioCollapsedProjects = useStudioThreadsStore((s) => s.collapsedProjects);
+	const statusContext = useStudioStatusContext(attentionCtx);
+	const isDrawnActive = useCallback(
+		(id: string) =>
+			id === activeSessionId && !activeGroupChatId && sidebarExtraSelection?.kind !== 'starred',
+		[activeSessionId, activeGroupChatId, sidebarExtraSelection]
+	);
+	const statusOf = useCallback(
+		(session: Session) => studioStatusIn(session, statusContext, isDrawnActive(session.id)),
+		[statusContext, isDrawnActive]
+	);
+	// Studio gathers the threads and agents that wait for a person above the list,
+	// from wherever they live: a project, a group, Pinned or under a parent.
+	const { held: listHeld, handlers: listHoldHandlers } = useListHeld();
+	const attentionCandidates = useMemo(
+		() => (studio ? liveSessions.filter((s) => !isArchivedConversation(s)) : []),
+		[studio, liveSessions]
+	);
+	const attentionItems = useStudioAttention(attentionCandidates, statusOf, listHeld);
+	const attentionKey = attentionItems.map(({ session }) => session.id).join();
+	const attentionIds = useMemo(
+		() => new Set(attentionKey ? attentionKey.split(',') : []),
+		[attentionKey]
+	);
+	const [attentionOpen, setAttentionOpen] = useState(false);
+	const rowTravel = useRowTravel(attentionKey);
+	/** What is left of a list once the rows drawn above it are taken out. */
+	const withoutAttention = useCallback(
+		(list: readonly Session[]) => list.filter((s) => !attentionIds.has(s.id)),
+		[attentionIds]
+	);
+	// The order a held list was drawn in, so work that starts or ends meanwhile
+	// does not move a row from under the pointer.
+	const drawnOrder = useRef(new Map<string, number>());
+	const studioConversationSessions = useMemo(
+		() =>
+			renderStudioThreadsSection
+				? sortedFilteredSessions.filter(
+						(s) =>
+							isStudioProjectThread(s) &&
+							!isArchivedConversation(s) &&
+							!pinnedIds.has(s.id) &&
+							(s.id === activeSessionId ||
+								!isUntouchedThread(s) ||
+								sortedWorktreeChildrenByParentId.has(s.id))
+					)
+				: [],
+		[
+			renderStudioThreadsSection,
+			sortedFilteredSessions,
+			pinnedIds,
+			activeSessionId,
+			sortedWorktreeChildrenByParentId,
+		]
+	);
+	const [showArchivedThreads, setShowArchivedThreads] = useState(false);
+	const archivedConversationSessions = useMemo(
+		() =>
+			sortedFilteredSessions
+				.filter((s) => isArchivedConversation(s))
+				.sort((a, b) => (b.archivedAt ?? 0) - (a.archivedAt ?? 0)),
+		[sortedFilteredSessions]
+	);
+	/** Whether a parent still has a row here: its own, or one of a worktree it leaves behind. */
+	const keepsRow = (s: Session) =>
+		!attentionIds.has(s.id) || withoutAttention(worktreeChildrenFor(s)).length > 0;
+	const pinnedBelowAttention = bookmarksSectionDrawn
+		? sortedBookmarkedSessions.filter(keepsRow)
+		: [];
+	const drawnBelowThreads = useCallback(
+		(s: Session) =>
+			!isArchivedConversation(s) &&
+			!pinnedIds.has(s.id) &&
+			!(renderStudioThreadsSection && isStudioProjectThread(s)),
+		[renderStudioThreadsSection, pinnedIds]
+	);
+	const flatAgentSessions = useMemo(
+		() => sortedFilteredSessions.filter(drawnBelowThreads),
+		[sortedFilteredSessions, drawnBelowThreads]
+	);
+	const ungroupedAgentSessions = useMemo(
+		() => sortedUngroupedSessions.filter(drawnBelowThreads),
+		[sortedUngroupedSessions, drawnBelowThreads]
+	);
+	const ungroupedAgentParentSessions = useMemo(
+		() => sortedUngroupedParentSessions.filter(drawnBelowThreads),
+		[sortedUngroupedParentSessions, drawnBelowThreads]
+	);
+	const drawnGroupSessionsById = useMemo(() => {
+		if (pinnedIds.size === 0) return sortedGroupSessionsById;
+		return new Map(
+			[...sortedGroupSessionsById].map(([id, members]) => [
+				id,
+				members.filter((s) => !pinnedIds.has(s.id)),
+			])
 		);
-	}, [isSecondaryWindow, orderedGroups, sortedGroupSessionsById, childrenByParentId]);
-	const hasDisplayGroups = isSecondaryWindow ? displayGroups.length > 0 : groups.length > 0;
+	}, [sortedGroupSessionsById, pinnedIds]);
+	const [olderShown, setOlderShown] = useState<ReadonlySet<string>>(new Set());
+	const studioThreadGroups = useMemo((): StudioProjectView[] => {
+		if (!renderStudioThreadsSection) return [];
+		if (!listHeld) {
+			drawnOrder.current = new Map(
+				studioConversationSessions.map((s) => [s.id, getSessionOrderTimestamp(s)])
+			);
+		}
+		return groupConversationsByProject(
+			studioConversationSessions,
+			showUnreadAgentsOnly ? [] : studioSavedProjects,
+			(s) => drawnOrder.current.get(s.id) ?? getSessionOrderTimestamp(s)
+		).flatMap((project) => {
+			const held = project.threads.flatMap((thread) =>
+				withoutAttention([thread, ...worktreeChildrenFor(thread)])
+			);
+			// A project whose every thread is drawn above has nothing left to head.
+			if (held.length === 0 && project.threads.length > 0) return [];
+			const hasNews = (s: Session) => isDrawnActive(s.id) || statusOf(s) !== null;
+			const recent = recentProjectThreads(
+				project.threads,
+				// A worktree is drawn below its parent, so it goes out of sight with it.
+				(s) =>
+					hasNews(s) || !!s.bookmarked || withoutAttention(worktreeChildrenFor(s)).some(hasNews)
+			);
+			const all = olderShown.has(project.key) || !!deferredSessionFilter;
+			return [
+				{
+					...project,
+					held,
+					threads: all ? project.threads : recent,
+					olderCount: all ? 0 : project.threads.length - recent.length,
+					showsOlder: olderShown.has(project.key) && recent.length < project.threads.length,
+				},
+			];
+		});
+	}, [
+		renderStudioThreadsSection,
+		studioConversationSessions,
+		showUnreadAgentsOnly,
+		studioSavedProjects,
+		listHeld,
+		withoutAttention,
+		worktreeChildrenFor,
+		isDrawnActive,
+		statusOf,
+		olderShown,
+		deferredSessionFilter,
+	]);
+	const toggleOlderThreads = useCallback((projectKey: string) => {
+		setOlderShown((shown) => {
+			const next = new Set(shown);
+			if (!next.delete(projectKey)) next.add(projectKey);
+			return next;
+		});
+	}, []);
+
+	// The rail has no project expanders. Keep every thread reachable, in
+	// project order, with the same branches beneath it as the full Left Bar.
+	const railSessions = useMemo(() => {
+		if (leftSidebarOpen || !renderStudioThreadsSection) return sortedSessions;
+		// Whoever waits comes first here too.
+		const rows: Session[] = attentionItems.map(({ session }) => session);
+		const threads = new Set<string>();
+		for (const project of studioThreadGroups) {
+			for (const thread of project.threads) {
+				threads.add(thread.id);
+				rows.push(...withoutAttention([thread]));
+				if (sidebarWorktreesExpanded(thread, showUnreadAgentsOnly)) {
+					rows.push(...withoutAttention(worktreeChildrenFor(thread)));
+				}
+			}
+		}
+		for (const row of sortedSessions) {
+			if (threads.has(row.parentSessionId ?? row.id) || attentionIds.has(row.id)) continue;
+			if (row.id === activeSessionId || !isUntouchedThread(row)) rows.push(row);
+		}
+		return rows;
+	}, [
+		leftSidebarOpen,
+		renderStudioThreadsSection,
+		sortedSessions,
+		studioThreadGroups,
+		showUnreadAgentsOnly,
+		worktreeChildrenFor,
+		activeSessionId,
+		attentionItems,
+		attentionIds,
+		withoutAttention,
+	]);
+	const visibleRailSessions = useMemo(() => {
+		if (leftSidebarOpen) return [];
+		if (!showUnreadAgentsOnly) return railSessions.filter((s) => !isArchivedConversation(s));
+		// The unread filter unfolds every parent, so the rail has to see the children
+		// `railSessions` leaves out of a folded parent, and it asks the same shared
+		// predicate as the expanded list (a parent stays while a child needs attention).
+		return withFoldedWorktreeChildren(railSessions, sortedWorktreeChildrenByParentId).filter(
+			(s) =>
+				!isArchivedConversation(s) &&
+				passesUnreadFilter(s, {
+					showUnreadAgentsOnly,
+					activeSessionId,
+					worktreeChildren: sortedWorktreeChildrenByParentId.get(s.id),
+					headlessCounts: attentionCtx.headlessCounts,
+					batchSessionIds: attentionCtx.batchSessionIds,
+					stuckOutageIds: attentionCtx.stuckOutageIds,
+				})
+		);
+	}, [
+		leftSidebarOpen,
+		railSessions,
+		showUnreadAgentsOnly,
+		activeSessionId,
+		attentionCtx,
+		sortedWorktreeChildrenByParentId,
+	]);
+
+	const groupSectionLayouts = useMemo(
+		() =>
+			layoutGroupSections(
+				activeVirtualGrouping
+					? displayGroups.filter((group) => !!stationRemoteOfGroup(group.id))
+					: displayGroups,
+				{
+					sessionsByGroupId: drawnGroupSessionsById,
+					childrenByParentId,
+					showUnreadAgentsOnly,
+					alwaysShowGroupIds: stationsByGroupId,
+				}
+			),
+		[
+			displayGroups,
+			drawnGroupSessionsById,
+			childrenByParentId,
+			showUnreadAgentsOnly,
+			activeVirtualGrouping,
+			stationsByGroupId,
+		]
+	);
+	const virtualGroupSectionLayouts = useMemo(
+		() =>
+			virtualGrouping
+				? layoutVirtualGroupSections(
+						virtualGrouping,
+						virtualCollapsed,
+						sortedFilteredSessions.filter((s) => !isArchivedConversation(s) && !pinnedIds.has(s.id))
+					)
+				: [],
+		[virtualGrouping, virtualCollapsed, sortedFilteredSessions, pinnedIds]
+	);
+
+	// 'flat' when no groups are drawn, 'folder' for the Ungrouped Agents folder.
+	// Studio always heads its ungrouped agents, as "Agents".
+	const ungroupedLayout: 'flat' | 'folder' | 'none' = activeVirtualGrouping
+		? 'none'
+		: studio
+			? ungroupedAgentSessions.some(keepsRow)
+				? 'folder'
+				: 'none'
+			: sessions.length > 0 && !hasDisplayGroups
+				? 'flat'
+				: hasDisplayGroups && ungroupedAgentSessions.length > 0
+					? 'folder'
+					: 'none';
+	const groupChatSectionDrawn =
+		!!(
+			onNewGroupChat &&
+			onOpenGroupChat &&
+			onEditGroupChat &&
+			onRenameGroupChat &&
+			onDeleteGroupChat
+		) &&
+		liveSessions.filter((s) => s.toolType !== 'terminal').length >= 2 &&
+		(!studio || groupChats.length > 0);
+
+	const setSidebarGroupCollapsed = useCallback(
+		(groupId: string, collapsed: boolean) => {
+			if (stationRemoteOfGroup(groupId)) return setStationGroupCollapsed(groupId, collapsed);
+			toggleGroup(groupId);
+			return true;
+		},
+		[toggleGroup]
+	);
+	const setVirtualGroupCollapsed = useCallback((groupId: string, collapsed: boolean) => {
+		setVirtualCollapsed((previous) => ({ ...previous, [groupId]: collapsed }));
+		return true;
+	}, []);
+
+	/** The key a row has where it lives, for one drawn above the list instead. */
+	const homeNavKey = useCallback(
+		(session: Session): string => {
+			const parent = session.parentSessionId;
+			const variant: SidebarRowVariant = pinnedIds.has(parent ?? session.id) ? 'bookmark' : 'group';
+			return parent
+				? sidebarChildNavKey(variant, session.id, session.groupId)
+				: sidebarNavKey(variant, session.id, session.groupId);
+		},
+		[pinnedIds]
+	);
+
+	const navigationSections = useMemo(() => {
+		if (!leftSidebarOpen)
+			return [
+				{
+					id: 'rail',
+					rows: visibleRailSessions.map(({ id }) => ({ type: 'session' as const, id, navKey: '' })),
+					collapsed: false,
+				},
+			];
+		const sections: SidebarNavigationSection[] = [];
+		const drawnWorktreeChildren = (parent: Session) =>
+			onToggleWorktreeExpanded &&
+			(sidebarWorktreesExpanded(parent, showUnreadAgentsOnly) || attentionIds.has(parent.id))
+				? withoutAttention(worktreeChildrenFor(parent))
+				: [];
+		if (attentionItems.length > 0) {
+			const { rows, folds } = visibleAttention(attentionItems, attentionOpen);
+			sections.push({
+				id: 'attention',
+				rows: rows.map(({ session }) => ({
+					type: 'session',
+					id: session.id,
+					navKey: homeNavKey(session),
+				})),
+				controlIds: folds ? ['sidebar-attention-more'] : undefined,
+				collapsed: false,
+			});
+		}
+		const addAgentSection = (
+			id: string,
+			section: SidebarSessionSection,
+			collapsed = false,
+			setCollapsed?: SidebarNavigationSection['setCollapsed'],
+			parentSectionId?: string,
+			extraControlIds?: string[]
+		) => {
+			const rows = buildSidebarRowOrder({
+				starredItems: [],
+				sections: [section],
+				drawnWorktreeChildren,
+				groupChats: [],
+				drawnElsewhere: attentionIds,
+			});
+			const controlIds = extraControlIds
+				? [`sidebar-header:${id}`, ...extraControlIds]
+				: setCollapsed && rows.length === 0
+					? [`sidebar-header:${id}`]
+					: undefined;
+			sections.push({ id, parentSectionId, rows, collapsed, setCollapsed, controlIds });
+		};
+		if (pianolaRowDrawn && pianolaSession) {
+			addAgentSection('pianola', { variant: 'flat', sessions: [pianolaSession] });
+		}
+		if (starredSectionDrawn) {
+			const rows = buildSidebarRowOrder({
+				starredItems,
+				sections: [],
+				drawnWorktreeChildren,
+				groupChats: [],
+				drawnElsewhere: attentionIds,
+			});
+			sections.push({
+				id: 'starred',
+				rows,
+				collapsed: isPinnedSectionCollapsed(starredSectionCollapsed, studio),
+			});
+		}
+		if (bookmarksSectionDrawn) {
+			addAgentSection(
+				'bookmarks',
+				{ variant: 'bookmark', sessions: sortedBookmarkedSessions },
+				isPinnedSectionCollapsed(bookmarksCollapsed, studio)
+			);
+		}
+		if (renderStudioThreadsSection) {
+			// A project's header and "+" come before its threads, as drawn. The
+			// header holds no rows, so the arrows can stop on a collapsed project.
+			for (const project of studioThreadGroups) {
+				const id = `studioProject:${project.key}`;
+				const headerControlId = `sidebar-header:${id}`;
+				const collapsed = !!studioCollapsedProjects[project.key];
+				const setCollapsed = (next: boolean) => {
+					useStudioThreadsStore.getState().setProjectCollapsed(project.key, next);
+					return true;
+				};
+				sections.push(
+					{
+						id,
+						rows: [],
+						controlIds: project.canCreateQuickThread
+							? [headerControlId, `sidebar-new-thread:${project.key}`]
+							: [headerControlId],
+						collapsed,
+						setCollapsed,
+					},
+					{
+						id: `studioProjectThreads:${project.key}`,
+						parentSectionId: id,
+						rows: buildSidebarRowOrder({
+							starredItems: [],
+							sections: [{ variant: 'flat', sessions: project.threads }],
+							drawnWorktreeChildren,
+							groupChats: [],
+							drawnElsewhere: attentionIds,
+						}),
+						controlIds:
+							project.olderCount > 0 || project.showsOlder
+								? [`sidebar-older:${project.key}`]
+								: undefined,
+						collapsed,
+						setCollapsed,
+						headerControlId,
+					}
+				);
+			}
+		}
+		for (const { group, parent, collapsed, sessions } of virtualGroupSectionLayouts) {
+			addAgentSection(
+				`group:${group.id}`,
+				{ variant: 'group', useSavedGroup: true, sessions },
+				collapsed,
+				(next) => setVirtualGroupCollapsed(group.id, next),
+				parent ? `group:${parent.id}` : undefined
+			);
+		}
+		for (const { group, parentGroupId, expanded, sessions } of groupSectionLayouts) {
+			const station = stationsByGroupId.get(group.id);
+			addAgentSection(
+				`group:${group.id}`,
+				{ variant: 'group', groupId: group.id, sessions },
+				!expanded,
+				(next) => setSidebarGroupCollapsed(group.id, next),
+				parentGroupId ? `group:${parentGroupId}` : undefined,
+				station
+					? [
+							...(station.status === 'Connected' ? [`sidebar-new-agent:${group.id}`] : []),
+							`sidebar-unlink:${group.id}`,
+						]
+					: stationRemoteOfGroup(group.id)
+						? []
+						: undefined
+			);
+		}
+		if (ungroupedLayout === 'flat') {
+			addAgentSection('flat', { variant: 'flat', sessions: flatAgentSessions });
+		} else if (ungroupedLayout === 'folder') {
+			addAgentSection(
+				'ungrouped',
+				{ variant: 'ungrouped', sessions: ungroupedAgentSessions },
+				ungroupedCollapsed
+			);
+		}
+		if (groupChatSectionDrawn) {
+			const rows = buildSidebarRowOrder({
+				starredItems: [],
+				sections: [],
+				drawnWorktreeChildren,
+				groupChats: selectVisibleGroupChats(groupChats, {
+					sortAlphabetical: groupChatSortAlphabetical,
+					showArchived: showArchivedGroupChats,
+					showUnreadAgentsOnly,
+					activeGroupChatId,
+					isChatBusy: (id) => isGroupChatBusy(id, groupChatBusySnapshot),
+					isChatUnread: (id) => unreadGroupChatIds.has(id),
+				}),
+			});
+			sections.push({ id: 'groupChats', rows, collapsed: !groupChatsExpanded });
+		}
+		if (studio && archivedConversationSessions.length > 0) {
+			sections.push({
+				id: 'studioArchived',
+				rows: [],
+				controlIds: [
+					'sidebar-archived-toggle',
+					...(showArchivedThreads
+						? archivedConversationSessions.map((s) => `sidebar-archived:${s.id}`)
+						: []),
+				],
+				collapsed: false,
+			});
+		}
+		return sections;
+	}, [
+		leftSidebarOpen,
+		visibleRailSessions,
+		studio,
+		attentionItems,
+		attentionOpen,
+		attentionIds,
+		withoutAttention,
+		homeNavKey,
+		pianolaRowDrawn,
+		pianolaSession,
+		bookmarksSectionDrawn,
+		bookmarksCollapsed,
+		sortedBookmarkedSessions,
+		renderStudioThreadsSection,
+		studioThreadGroups,
+		studioCollapsedProjects,
+		archivedConversationSessions,
+		showArchivedThreads,
+		activeVirtualGrouping,
+		virtualGroupSectionLayouts,
+		groupSectionLayouts,
+		stationsByGroupId,
+		setVirtualGroupCollapsed,
+		setSidebarGroupCollapsed,
+		ungroupedLayout,
+		ungroupedCollapsed,
+		flatAgentSessions,
+		ungroupedAgentSessions,
+		starredSectionDrawn,
+		starredSectionCollapsed,
+		starredItems,
+		onToggleWorktreeExpanded,
+		showUnreadAgentsOnly,
+		worktreeChildrenFor,
+		groupChatSectionDrawn,
+		groupChatsExpanded,
+		groupChats,
+		groupChatSortAlphabetical,
+		showArchivedGroupChats,
+		activeGroupChatId,
+		groupChatBusySnapshot,
+		unreadGroupChatIds,
+	]);
+	// Publish before paint so keyboard actions see the same layout as the sidebar.
+	const setNavigationSections = useSidebarNavStore((s) => s.setNavigationSections);
+	useLayoutEffect(() => {
+		setNavigationSections(navigationSections);
+	}, [navigationSections, setNavigationSections]);
+	useLayoutEffect(() => () => setNavigationSections(null), [setNavigationSections]);
 
 	// PERF: Cached callback maps to prevent SessionItem re-renders.
 	// These Maps store stable function references keyed by session id. They only
@@ -1072,54 +1909,67 @@ function SessionListInner(props: SessionListProps) {
 	const getSessionWindowRef = useRef(windowCtx?.getSessionWindow);
 	getSessionWindowRef.current = windowCtx?.getSessionWindow;
 
-	const selectHandlers = useMemo(() => {
-		const map = new Map<string, () => void>();
-		sessionsRef.current.forEach((s) => {
-			map.set(s.id, () => {
+	// Studio's rows hand back their id, so one callback serves them all.
+	const selectStudioRow = useCallback(
+		(id: string) => {
+			const otherWindow = getSessionWindowRef.current?.(id);
+			if (otherWindow) {
+				void window.maestro.windows.focusWindow(otherWindow.windowId);
+				return;
+			}
+			setActiveSessionId(id);
+			jumpToOpenRequest(id);
+		},
+		[setActiveSessionId]
+	);
+	const archiveStudioRow = useCallback((id: string) => void archiveConversation(id), []);
+	const restoreStudioRow = useCallback((id: string) => void unarchiveConversation(id), []);
+	const prefetchTimer = useRef<ReturnType<typeof setTimeout>>();
+	useEffect(() => () => clearTimeout(prefetchTimer.current), []);
+	// A browser loads a transcript when it is opened; resting on a row starts that early.
+	const prefetchOnHover = useCallback((session: Session, inside: boolean) => {
+		clearTimeout(prefetchTimer.current);
+		if (!inside || !isWebDesktop() || !session.deferredContent?.tabIds.length) return;
+		prefetchTimer.current = setTimeout(() => requestPrefetchSession(session.id), 120);
+	}, []);
+
+	const buildSessionHandlerMap = <T,>(factory: (id: string) => T) =>
+		new Map(sessionsRef.current.map((s) => [s.id, factory(s.id)] as const));
+
+	const selectHandlers = useMemo(
+		() =>
+			buildSessionHandlerMap((id) => () => {
 				// Agent lives in another window: focus that window instead of stealing
 				// it (single-window-per-agent). Otherwise select it here as before.
-				const otherWindow = getSessionWindowRef.current?.(s.id);
+				const otherWindow = getSessionWindowRef.current?.(id);
 				if (otherWindow) {
 					void window.maestro.windows.focusWindow(otherWindow.windowId);
 					return;
 				}
-				setActiveSessionId(s.id);
-			});
-		});
-		return map;
-	}, [sessionIdsKey, setActiveSessionId]);
+				setActiveSessionId(id);
+			}),
+		[sessionIdsKey, setActiveSessionId]
+	);
 
-	const dragStartHandlers = useMemo(() => {
-		const map = new Map<string, () => void>();
-		sessionsRef.current.forEach((s) => {
-			map.set(s.id, () => handleDragStart(s.id));
-		});
-		return map;
-	}, [sessionIdsKey, handleDragStart]);
+	const dragStartHandlers = useMemo(
+		() => buildSessionHandlerMap((id) => () => handleDragStart(id)),
+		[sessionIdsKey, handleDragStart]
+	);
 
-	const contextMenuHandlers = useMemo(() => {
-		const map = new Map<string, (e: React.MouseEvent) => void>();
-		sessionsRef.current.forEach((s) => {
-			map.set(s.id, (e: React.MouseEvent) => handleContextMenu(e, s.id));
-		});
-		return map;
-	}, [sessionIdsKey, handleContextMenu]);
+	const contextMenuHandlers = useMemo(
+		() => buildSessionHandlerMap((id) => (e: React.MouseEvent) => handleContextMenu(e, id)),
+		[sessionIdsKey, handleContextMenu]
+	);
 
-	const finishRenameHandlers = useMemo(() => {
-		const map = new Map<string, (newName: string) => void>();
-		sessionsRef.current.forEach((s) => {
-			map.set(s.id, (newName: string) => finishRenamingSession(s.id, newName));
-		});
-		return map;
-	}, [sessionIdsKey, finishRenamingSession]);
+	const finishRenameHandlers = useMemo(
+		() => buildSessionHandlerMap((id) => (newName: string) => finishRenamingSession(id, newName)),
+		[sessionIdsKey, finishRenamingSession]
+	);
 
-	const toggleBookmarkHandlers = useMemo(() => {
-		const map = new Map<string, () => void>();
-		sessionsRef.current.forEach((s) => {
-			map.set(s.id, () => toggleBookmark(s.id));
-		});
-		return map;
-	}, [sessionIdsKey, toggleBookmark]);
+	const toggleBookmarkHandlers = useMemo(
+		() => buildSessionHandlerMap((id) => () => toggleBookmark(id)),
+		[sessionIdsKey, toggleBookmark]
+	);
 
 	// `onStartRename` was the one row prop still built inline, so every row got a
 	// fresh callback identity on each SessionList render and SessionItem's memo
@@ -1159,172 +2009,246 @@ function SessionListInner(props: SessionListProps) {
 		return map;
 	}, [groupIdsKey, handleDropOnGroup]);
 
-	// Helper: compute navIndexMap key for a session based on render context
-	const getNavKey = (variant: string, session: Session, groupId?: string): string => {
-		if (variant === 'bookmark') return `bookmark:${session.id}`;
-		if (variant === 'group' && groupId) return `group:${groupId}:${session.id}`;
-		return `ungrouped:${session.id}`;
+	// Threads and agents share the same branch rows, including their keyboard targets.
+	const renderWorktreeChildren = (
+		session: Session,
+		worktreeChildren: Session[],
+		variant: SidebarRowVariant = 'flat',
+		navGroupId?: string,
+		dragDisabled = false
+	) => (
+		<div
+			className="tree-children overflow-hidden"
+			style={
+				{
+					'--tree-line-color': `${theme.colors.accent}30`,
+					'--tree-bg-color': theme.colors.bgSidebar,
+				} as React.CSSProperties
+			}
+		>
+			{worktreeChildren.map((child) => {
+				const childNavKey = sidebarChildNavKey(variant, child.id, navGroupId);
+				const childGlobalIdx =
+					navIndexMap?.get(childNavKey) ?? sortedSessionIndexById.get(child.id) ?? -1;
+				const isChildKeyboardSelected =
+					activeFocus === 'sidebar' &&
+					!sidebarExtraSelection &&
+					childGlobalIdx === selectedSidebarIndex;
+				return (
+					<div key={`worktree-${session.id}-${child.id}`} className="tree-child">
+						<SessionItem
+							session={child}
+							variant="worktree"
+							theme={theme}
+							displayPrefs={sessionItemDisplayPrefs}
+							navDomKey={childGlobalIdx >= 0 ? `idx:${childGlobalIdx}` : undefined}
+							isActive={
+								activeSessionId === child.id &&
+								!activeGroupChatId &&
+								sidebarExtraSelection?.kind !== 'starred'
+							}
+							isKeyboardSelected={isChildKeyboardSelected}
+							isDragging={draggingSessionId === child.id}
+							isEditing={editingSessionId === `worktree-${session.id}-${child.id}`}
+							leftSidebarOpen={leftSidebarOpen}
+							gitFileCount={getFileCount(child.id)}
+							isInBatch={activeBatchSessionIds.includes(child.id)}
+							jumpNumber={getSessionJumpNumber(child.id)}
+							cueSubscriptionCount={cueSessionMap.get(child.id)?.count}
+							cueActiveRun={cueSessionMap.get(child.id)?.active}
+							cueFailingCount={cueSessionMap.get(child.id)?.failing}
+							wizardActive={wizardActiveSessions.has(child.id)}
+							wizardGeneratingDocs={!!wizardActiveSessions.get(child.id)?.isGeneratingDocs}
+							otherWindowNumber={windowCtx?.getSessionWindow(child.id)?.windowNumber}
+							dragDisabled={dragDisabled}
+							onSelect={selectHandlers.get(child.id)!}
+							onDragStart={dragStartHandlers.get(child.id)!}
+							onContextMenu={contextMenuHandlers.get(child.id)!}
+							onFinishRename={finishRenameHandlers.get(child.id)!}
+							onStartRename={getStartRenameHandler(`worktree-${session.id}-${child.id}`)}
+							onToggleBookmark={toggleBookmarkHandlers.get(child.id)!}
+						/>
+					</div>
+				);
+			})}
+		</div>
+	);
+
+	/** One row of Studio's Left Bar, wherever it is drawn. */
+	const renderStudioRow = (
+		session: Session,
+		options: {
+			navKey: string;
+			keyPrefix: string;
+			reason?: string;
+			group?: Group;
+			isBranch?: boolean;
+			branches?: Session[];
+			dragDisabled?: boolean;
+			onDrop?: () => void;
+		}
+	) => {
+		const { id } = session;
+		const index = navIndexMap?.get(options.navKey) ?? sortedSessionIndexById.get(id) ?? -1;
+		const renameKey = `${options.keyPrefix}-${id}`;
+		const cue = cueSessionMap.get(id);
+		const isThread = isConversationSession(session);
+		return (
+			<StudioRow
+				key={renameKey}
+				session={session}
+				theme={theme}
+				prefs={sessionItemDisplayPrefs}
+				status={statusOf(session)}
+				age={studioActivityAge(getSessionActivityTimestamp(session))}
+				isActive={isDrawnActive(id)}
+				isKeyboardSelected={
+					activeFocus === 'sidebar' && !sidebarExtraSelection && index === selectedSidebarIndex
+				}
+				navDomKey={index >= 0 ? `idx:${index}` : undefined}
+				reason={options.reason}
+				group={options.group}
+				jumpNumber={getSessionJumpNumber(id)}
+				branchCount={options.branches?.length}
+				branchesOpen={sidebarWorktreesExpanded(session, showUnreadAgentsOnly)}
+				isBranch={options.isBranch}
+				phone={isPhone}
+				gitFileCount={getFileCount(id)}
+				cueCount={cue?.count}
+				cueActive={cue?.active}
+				cueFailing={cue?.failing}
+				wizardActive={wizardActiveSessions.has(id)}
+				wizardGeneratingDocs={!!wizardActiveSessions.get(id)?.isGeneratingDocs}
+				windowNumber={windowCtx?.getSessionWindow(id)?.windowNumber}
+				isEditing={editingSessionId === renameKey}
+				isDragging={draggingSessionId === id}
+				archiveBlocker={
+					isThread ? archiveConversationBlocker(session, getWorktreeChildren(id)) : undefined
+				}
+				onSelect={selectStudioRow}
+				onToggleBranches={showUnreadAgentsOnly ? undefined : onToggleWorktreeExpanded}
+				onArchive={isThread && !session.parentSessionId ? archiveStudioRow : undefined}
+				onContextMenu={handleContextMenu}
+				onFinishRename={finishRenamingSession}
+				onStartRename={getStartRenameHandler(renameKey)}
+				onHoverChange={prefetchOnHover}
+				draggable={!options.dragDisabled}
+				onDragStart={options.dragDisabled ? undefined : handleDragStart}
+				onDragOver={options.dragDisabled ? undefined : handleDragOver}
+				onDrop={options.dragDisabled ? undefined : (options.onDrop ?? handleUngroupedDrop)}
+			/>
+		);
 	};
 
-	// Helper: compute navIndexMap key for a worktree child based on render context
-	const getChildNavKey = (variant: string, childId: string, groupId?: string): string => {
-		if (variant === 'bookmark') return `bookmark:wt:${childId}`;
-		if (variant === 'group' && groupId) return `group:${groupId}:wt:${childId}`;
-		return `ungrouped:wt:${childId}`;
-	};
-
-	// Helper component: Renders a session item with its worktree children (if any)
 	const renderSessionWithWorktrees = (
 		session: Session,
-		variant: 'bookmark' | 'group' | 'flat' | 'ungrouped',
-		options: {
+		variant: SidebarRowVariant,
+		options: SidebarNavGroup & {
 			keyPrefix: string;
-			groupId?: string;
 			group?: Group;
 			onDrop?: () => void;
 		}
 	) => {
-		const allWorktreeChildren = getWorktreeChildren(session.id);
-		// When filtering unread, only show worktree children that need attention:
-		// unread, busy, in an error state, auto-running an Auto Run batch, or stuck
-		// auto-retrying an outage (the shared predicate, plus the active child).
-		const worktreeChildren = showUnreadAgentsOnly
-			? allWorktreeChildren.filter(
-					(child) => child.id === activeSessionId || sessionNeedsAttention(child, attentionCtx)
-				)
-			: allWorktreeChildren;
+		// When filtering unread, only worktree children that need attention (or are
+		// active) are drawn, and the unread filter forces them open. Shared with the
+		// published row order (sidebarRowOrder) so Cmd+[ / Cmd+] walks the same rows.
+		const worktreeChildren = worktreeChildrenFor(session);
 		const hasWorktrees = worktreeChildren.length > 0;
-		// Force expand worktrees when filtering by unread
-		const worktreesExpanded = showUnreadAgentsOnly ? true : (session.worktreesExpanded ?? true);
+		const worktreesExpanded = sidebarWorktreesExpanded(session, showUnreadAgentsOnly);
 		// Use navIndexMap for keyboard selection (context-aware: distinguishes bookmark vs group instances)
-		const navKey = getNavKey(variant, session, options.groupId);
+		const navGroupId = sidebarNavGroupId(session, options);
+		const navKey = sidebarNavKey(variant, session.id, navGroupId);
 		const globalIdx = navIndexMap?.get(navKey) ?? sortedSessionIndexById.get(session.id) ?? -1;
-		// Suppressed while a Starred/Group-Chat cursor is live so only one row is highlighted.
-		const isKeyboardSelected =
-			activeFocus === 'sidebar' && !sidebarExtraSelection && globalIdx === selectedSidebarIndex;
+		const needsWorktreeWrapper = hasWorktrees && variant === 'flat';
+		const effectiveVariant = needsWorktreeWrapper ? 'ungrouped' : variant;
+		const dragDisabled =
+			variant === 'bookmark' ||
+			activeVirtualGrouping !== undefined ||
+			!!stationRemoteOfGroup(options.groupId);
 
-		// In flat/ungrouped view, wrap sessions with worktrees in a left-bordered container
-		// to visually associate parent and worktrees together (similar to grouped view)
-		const needsWorktreeWrapper = hasWorktrees && (variant === 'flat' || variant === 'ungrouped');
+		if (studio) {
+			// A parent that waits for you is drawn above; its worktrees stay here, as
+			// rows of their own.
+			const above = attentionIds.has(session.id);
+			const branches = withoutAttention(worktreeChildren);
+			return (
+				<Fragment key={`${options.keyPrefix}-${session.id}`}>
+					{!above &&
+						renderStudioRow(session, {
+							...options,
+							navKey,
+							branches: onToggleWorktreeExpanded ? branches : undefined,
+							dragDisabled,
+						})}
+					{onToggleWorktreeExpanded &&
+						(worktreesExpanded || above) &&
+						branches.map((child) =>
+							renderStudioRow(child, {
+								navKey: sidebarChildNavKey(variant, child.id, navGroupId),
+								keyPrefix: `worktree-${session.id}`,
+								isBranch: !above,
+								dragDisabled,
+								onDrop: options.onDrop,
+							})
+						)}
+				</Fragment>
+			);
+		}
 
-		// When wrapped, use 'ungrouped' styling for flat sessions (no mx-3, consistent with grouped look)
-		const effectiveVariant = needsWorktreeWrapper && variant === 'flat' ? 'ungrouped' : variant;
-
-		// The Bookmarks section is a filtered view, not a real container - dragging
-		// agents out of it or dropping them into it has no meaningful target (drops
-		// previously fell through to "ungroup"). Disable drag/drop for those rows.
-		const dragDisabled = variant === 'bookmark' || activeVirtualGrouping !== undefined;
+		const sharedItemProps = (target: Session, rowIdx: number, renameKey: string) => ({
+			session: target,
+			theme,
+			displayPrefs: sessionItemDisplayPrefs,
+			navDomKey: rowIdx >= 0 ? `idx:${rowIdx}` : undefined,
+			isActive:
+				activeSessionId === target.id &&
+				!activeGroupChatId &&
+				sidebarExtraSelection?.kind !== 'starred',
+			isKeyboardSelected:
+				activeFocus === 'sidebar' && !sidebarExtraSelection && rowIdx === selectedSidebarIndex,
+			isDragging: draggingSessionId === target.id,
+			isEditing: editingSessionId === renameKey,
+			leftSidebarOpen,
+			gitFileCount: getFileCount(target.id),
+			isInBatch: activeBatchSessionIds.includes(target.id),
+			jumpNumber: getSessionJumpNumber(target.id),
+			cueSubscriptionCount: cueSessionMap.get(target.id)?.count,
+			cueActiveRun: cueSessionMap.get(target.id)?.active,
+			cueFailingCount: cueSessionMap.get(target.id)?.failing,
+			wizardActive: wizardActiveSessions.has(target.id),
+			wizardGeneratingDocs: !!wizardActiveSessions.get(target.id)?.isGeneratingDocs,
+			otherWindowNumber: windowCtx?.getSessionWindow(target.id)?.windowNumber,
+			dragDisabled,
+			onSelect: selectHandlers.get(target.id)!,
+			onDragStart: dragStartHandlers.get(target.id)!,
+			onContextMenu: contextMenuHandlers.get(target.id)!,
+			onFinishRename: finishRenameHandlers.get(target.id)!,
+			onStartRename: getStartRenameHandler(renameKey),
+			onToggleBookmark: toggleBookmarkHandlers.get(target.id)!,
+		});
 
 		const content = (
 			<>
 				{/* Parent session - chevron in SessionItem toggles worktree expansion. */}
 				<SessionItem
-					session={session}
+					{...sharedItemProps(session, globalIdx, `${options.keyPrefix}-${session.id}`)}
 					variant={effectiveVariant}
-					theme={theme}
-					navDomKey={globalIdx >= 0 ? `idx:${globalIdx}` : undefined}
-					isActive={
-						activeSessionId === session.id &&
-						!activeGroupChatId &&
-						// While the keyboard cursor is parked on a Starred row, suppress the
-						// parent agent's active highlight so the starred row is the sole
-						// highlighted item - otherwise the agent's (stronger) active styling
-						// steals visual focus from the row you actually navigated to.
-						sidebarExtraSelection?.kind !== 'starred'
-					}
-					isKeyboardSelected={isKeyboardSelected}
-					isDragging={draggingSessionId === session.id}
-					isEditing={editingSessionId === `${options.keyPrefix}-${session.id}`}
-					leftSidebarOpen={leftSidebarOpen}
 					group={options.group}
 					groupId={options.groupId}
-					gitFileCount={getFileCount(session.id)}
-					isInBatch={activeBatchSessionIds.includes(session.id)}
-					jumpNumber={getSessionJumpNumber(session.id)}
-					cueSubscriptionCount={cueSessionMap.get(session.id)?.count}
-					cueActiveRun={cueSessionMap.get(session.id)?.active}
-					wizardActive={wizardActiveSessions.has(session.id)}
-					wizardGeneratingDocs={!!wizardActiveSessions.get(session.id)?.isGeneratingDocs}
 					worktreeChildCount={worktreeChildren.length}
-					otherWindowNumber={windowCtx?.getSessionWindow(session.id)?.windowNumber}
-					dragDisabled={dragDisabled}
-					onSelect={selectHandlers.get(session.id)!}
-					onDragStart={dragStartHandlers.get(session.id)!}
 					onDragOver={handleDragOver}
 					onDrop={options.onDrop || handleUngroupedDrop}
-					onContextMenu={contextMenuHandlers.get(session.id)!}
-					onFinishRename={finishRenameHandlers.get(session.id)!}
-					onStartRename={getStartRenameHandler(`${options.keyPrefix}-${session.id}`)}
-					onToggleBookmark={toggleBookmarkHandlers.get(session.id)!}
 					onToggleWorktrees={onToggleWorktreeExpanded}
 				/>
 
-				{/* Worktree children with tree-connector visualization. Always rendered
-				    so maxHeight + opacity drive the expand/collapse animation. */}
-				{hasWorktrees && onToggleWorktreeExpanded && (
-					<div
-						className="tree-children transition-all duration-200 ease-in-out overflow-hidden"
-						style={
-							{
-								'--tree-line-color': `${theme.colors.accent}30`,
-								'--tree-bg-color': theme.colors.bgSidebar,
-								maxHeight: worktreesExpanded ? `${worktreeChildren.length * 48}px` : '0px',
-								opacity: worktreesExpanded ? 1 : 0,
-							} as React.CSSProperties
-						}
-					>
-						{(showUnreadAgentsOnly
-							? worktreeChildren
-							: sortedWorktreeChildrenByParentId.get(session.id) || []
-						).map((child) => {
-							const childNavKey = getChildNavKey(variant, child.id, options.groupId);
-							const childGlobalIdx =
-								navIndexMap?.get(childNavKey) ?? sortedSessionIndexById.get(child.id) ?? -1;
-							const isChildKeyboardSelected =
-								activeFocus === 'sidebar' &&
-								!sidebarExtraSelection &&
-								childGlobalIdx === selectedSidebarIndex;
-							return (
-								<div key={`worktree-${session.id}-${child.id}`} className="tree-child">
-									<SessionItem
-										session={child}
-										variant="worktree"
-										theme={theme}
-										navDomKey={childGlobalIdx >= 0 ? `idx:${childGlobalIdx}` : undefined}
-										isActive={
-											activeSessionId === child.id &&
-											!activeGroupChatId &&
-											sidebarExtraSelection?.kind !== 'starred'
-										}
-										isKeyboardSelected={isChildKeyboardSelected}
-										isDragging={draggingSessionId === child.id}
-										isEditing={editingSessionId === `worktree-${session.id}-${child.id}`}
-										leftSidebarOpen={leftSidebarOpen}
-										gitFileCount={getFileCount(child.id)}
-										isInBatch={activeBatchSessionIds.includes(child.id)}
-										jumpNumber={getSessionJumpNumber(child.id)}
-										cueSubscriptionCount={cueSessionMap.get(child.id)?.count}
-										cueActiveRun={cueSessionMap.get(child.id)?.active}
-										wizardActive={wizardActiveSessions.has(child.id)}
-										wizardGeneratingDocs={!!wizardActiveSessions.get(child.id)?.isGeneratingDocs}
-										otherWindowNumber={windowCtx?.getSessionWindow(child.id)?.windowNumber}
-										dragDisabled={dragDisabled}
-										onSelect={selectHandlers.get(child.id)!}
-										onDragStart={dragStartHandlers.get(child.id)!}
-										onContextMenu={contextMenuHandlers.get(child.id)!}
-										onFinishRename={finishRenameHandlers.get(child.id)!}
-										onStartRename={getStartRenameHandler(`worktree-${session.id}-${child.id}`)}
-										onToggleBookmark={toggleBookmarkHandlers.get(child.id)!}
-									/>
-								</div>
-							);
-						})}
-					</div>
-				)}
+				{hasWorktrees &&
+					onToggleWorktreeExpanded &&
+					worktreesExpanded &&
+					renderWorktreeChildren(session, worktreeChildren, variant, navGroupId, dragDisabled)}
 			</>
 		);
 
-		// Wrap in left-bordered container for flat/ungrouped sessions with worktrees
+		// Wrap in left-bordered container for flat sessions with worktrees
 		// Use ml-3 to align left edge, mr-3 minus the extra px-1 from ungrouped (px-4 vs px-3)
 		if (needsWorktreeWrapper) {
 			return (
@@ -1351,6 +2275,267 @@ function SessionListInner(props: SessionListProps) {
 		return jumpNumberMap.get(sessionId) ?? null;
 	};
 
+	const renderStarredRow = (item: StarredItem) => {
+		// Not focus-gated: a starred row has no separate "active" highlight,
+		// so this doubles as the indicator when Cmd+[ / Cmd+] (a global
+		// shortcut, fired with focus on the main panel) lands here.
+		const isStarredKeyboardSelected =
+			sidebarExtraSelection?.kind === 'starred' && sidebarExtraSelection.key === item.key;
+		// Open rows carry a tab, so they get the same deep link and unread
+		// dot as the tab itself. A closed row has no tab for a link to open.
+		const showUnread = item.kind === 'open' && item.hasUnread;
+		const copyLink = () => {
+			if (item.kind !== 'open') return;
+			const link = buildSessionDeepLink(item.parentSessionId, item.tabId);
+			void safeClipboardWrite(link).then((ok) => {
+				if (ok) flashCopiedToClipboard(link);
+			});
+		};
+		if (studio) {
+			return (
+				<div
+					key={item.key}
+					data-studio-row={`starred:${item.key}`}
+					data-status={showUnread ? 'unread' : undefined}
+					data-cursor={isStarredKeyboardSelected || undefined}
+				>
+					<button
+						type="button"
+						data-nav-key={`starred:${item.key}`}
+						data-studio-row-open
+						onClick={() => void activateStarredItem(item)}
+						title={`${item.displayName}, starred tab in ${item.agentName}`}
+					>
+						<span data-studio-row-name>{item.displayName}</span>
+						{showUnread && (
+							<>
+								<StudioStatusMark status="unread" theme={theme} />
+								<span className="sr-only">{STUDIO_STATUS_WORDS.unread}</span>
+							</>
+						)}
+						<span data-studio-row-side>{item.agentName}</span>
+					</button>
+					{item.kind === 'open' && (
+						<span data-studio-row-actions>
+							<button
+								type="button"
+								onClick={copyLink}
+								title="Copy Deep Link"
+								aria-label={`Copy deep link to ${item.displayName}`}
+							>
+								<Link2 size={14} />
+							</button>
+						</span>
+					)}
+				</div>
+			);
+		}
+		return (
+			<div
+				key={item.key}
+				className="group flex items-center hover:bg-white/5 transition-colors"
+				style={{
+					backgroundColor: isStarredKeyboardSelected ? theme.colors.bgActivity + '40' : undefined,
+					boxShadow: isStarredKeyboardSelected
+						? `inset 2px 0 0 0 ${theme.colors.accent}`
+						: undefined,
+				}}
+			>
+				<button
+					type="button"
+					data-nav-key={`starred:${item.key}`}
+					onClick={() => void activateStarredItem(item)}
+					className="flex-1 min-w-0 px-3 py-1.5 flex flex-col text-left"
+					style={{ color: theme.colors.textMain }}
+					title={`${item.displayName} - ${item.agentName}${showUnread ? ' (unread)' : ''}`}
+				>
+					<span className="flex items-center gap-1.5 text-sm min-w-0 w-full">
+						<Star
+							className="w-3 h-3 flex-shrink-0"
+							fill={theme.colors.accent}
+							stroke={theme.colors.accent}
+						/>
+						<span className="truncate">{item.displayName}</span>
+						{showUnread && (
+							<span
+								className="w-1.5 h-1.5 rounded-full flex-shrink-0"
+								style={{ backgroundColor: theme.colors.error }}
+								title="Unread messages"
+								data-testid="starred-unread-dot"
+							/>
+						)}
+					</span>
+					<span
+						className="text-xs opacity-60 truncate ml-[1.125rem]"
+						style={{ color: theme.colors.textDim }}
+					>
+						{item.agentName}
+					</span>
+				</button>
+				{item.kind === 'open' && (
+					<GhostIconButton
+						onClick={copyLink}
+						stopPropagation
+						title="Copy Deep Link"
+						ariaLabel={`Copy deep link to ${item.displayName}`}
+						color={theme.colors.textDim}
+						className="mr-2 flex-shrink-0 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+						testId="starred-copy-link"
+					>
+						<Link2 className="w-3.5 h-3.5" />
+					</GhostIconButton>
+				)}
+			</div>
+		);
+	};
+
+	const renderCollapsedPills = (
+		pillSessions: Session[],
+		keyPrefix: string,
+		onContainerClick: () => void
+	) => {
+		// Studio says in words what a closed group hides.
+		if (studio) {
+			return (
+				<div data-studio-group-summary onClick={onContainerClick}>
+					<StudioStatusSummary
+						statuses={withoutAttention(
+							pillSessions.flatMap((s) => [s, ...worktreeChildrenFor(s)])
+						).map(statusOf)}
+						theme={theme}
+					/>
+				</div>
+			);
+		}
+		return (
+			<CollapsedSessionPillRows
+				sessions={pillSessions}
+				keyPrefix={keyPrefix}
+				maxPerRow={leftPanelCollapsedPillsPerRow}
+				onContainerClick={onContainerClick}
+				theme={theme}
+				activeBatchSessionIds={activeBatchSessionIds}
+				leftSidebarWidth={leftSidebarWidthState}
+				contextWarningYellowThreshold={contextWarningYellowThreshold}
+				contextWarningRedThreshold={contextWarningRedThreshold}
+				getFileCount={getFileCount}
+				getWorktreeChildren={getWorktreeChildren}
+				setActiveSessionId={setActiveSessionId}
+			/>
+		);
+	};
+
+	const renderBookmarkRow = (session: Session) => {
+		const group = groups.find((g) => g.id === session.groupId);
+		return renderSessionWithWorktrees(session, 'bookmark', {
+			keyPrefix: 'bookmark',
+			group,
+		});
+	};
+
+	useEffect(() => {
+		if (!isXs || !leftSidebarOpen) return;
+		const frame = requestAnimationFrame(() => {
+			const activeEl = sidebarContainerRef?.current?.querySelector<HTMLElement>(
+				'[data-row-active], [data-thread-active]'
+			);
+			// Studio's creation actions scroll with the list, so it moves only as far
+			// as the active row needs.
+			activeEl?.scrollIntoView({ block: studio ? 'nearest' : 'center', behavior: 'instant' });
+		});
+		return () => cancelAnimationFrame(frame);
+	}, [isXs, leftSidebarOpen, activeSessionId, studio]);
+
+	const studioActions = studio && leftSidebarOpen && !sessionFilterOpen && (
+		<StudioSidebarTopActions
+			theme={theme}
+			onNewAgent={addNewSession}
+			onSearch={() => setSessionFilterOpen(true)}
+			showUnreadOnly={showUnreadAgentsOnly}
+			hasNews={hasUnreadAgents}
+			onToggleUnreadOnly={toggleShowUnreadAgentsOnly}
+			unreadOnlyKeys={shortcuts.filterUnreadAgents?.keys}
+		/>
+	);
+
+	// The LIVE toggle and its overlay, drawn in the status strip or in Studio's
+	// header. Hidden in the web-desktop bundle, where toggling it would kill the
+	// webserver the user's browser is currently connected to.
+	const liveToggle = !isWebDesktop() && (
+		<div
+			className={studio ? 'ml-2 relative z-10' : 'relative flex min-w-0 flex-1'}
+			ref={liveOverlayRef}
+			data-tour="remote-control"
+			data-live={isLiveMode || undefined}
+		>
+			<button
+				onClick={() => {
+					if (!isLiveMode) {
+						void toggleGlobalLive();
+						setLiveOverlayOpen(true);
+					} else {
+						setLiveOverlayOpen(!liveOverlayOpen);
+					}
+				}}
+				className={
+					studio
+						? `flex items-center gap-1.5 px-2 py-0.5 rounded text-2xs font-bold transition-colors ${
+								isLiveMode
+									? 'bg-green-500/20 text-green-500 hover:bg-green-500/30'
+									: 'text-gray-500 hover:bg-white/10'
+							}`
+						: `${STATUS_CELL_CLASS} ${isLiveMode ? 'text-green-500' : 'text-gray-500'}`
+				}
+				aria-label={studio ? undefined : isLiveMode ? 'Web interface on' : 'Web interface off'}
+				title={
+					isLiveMode ? 'Web interface active - Click to show URL' : 'Click to enable web interface'
+				}
+			>
+				{/* Static on purpose. Live mode is a standing state that can stay on
+				    for days, so a pulse here never stops and keeps the window
+				    producing frames for as long as it is on (a Nov 2026 field trace
+				    logged ~75 animation invalidations a second on this one icon).
+				    The green icon already says "live". */}
+				<Radio className={studio ? 'w-3 h-3' : 'w-4 h-4'} />
+				{studio && (isLiveMode ? 'Live' : 'Web')}
+			</button>
+
+			{/* LIVE Overlay with URL and QR Code */}
+			{isLiveMode && liveOverlayOpen && webInterfaceUrl && (
+				<Suspense fallback={null}>
+					<LiveOverlayPanel
+						theme={theme}
+						webInterfaceUrl={webInterfaceUrl}
+						tunnelStatus={tunnelStatus}
+						tunnelUrl={tunnelUrl}
+						tunnelError={tunnelError}
+						cloudflaredInstalled={cloudflaredInstalled}
+						activeUrlTab={activeUrlTab}
+						setActiveUrlTab={setActiveUrlTab}
+						copyFlash={copyFlash}
+						setCopyFlash={setCopyFlash}
+						handleTunnelToggle={handleTunnelToggle}
+						persistentWebLink={persistentWebLink}
+						setPersistentWebLink={setPersistentWebLink}
+						webInterfaceUseCustomPort={webInterfaceUseCustomPort}
+						webInterfaceCustomPort={webInterfaceCustomPort}
+						setWebInterfaceUseCustomPort={setWebInterfaceUseCustomPort}
+						setWebInterfaceCustomPort={setWebInterfaceCustomPort}
+						isLiveMode={isLiveMode}
+						toggleGlobalLive={toggleGlobalLive}
+						setLiveOverlayOpen={setLiveOverlayOpen}
+						restartWebServer={restartWebServer}
+						restartTunnel={restartTunnel}
+						namedTunnel={namedTunnel}
+						saveNamedTunnel={saveNamedTunnel}
+						stableLink={stableLink}
+						changeStableLink={changeStableLink}
+					/>
+				</Suspense>
+			)}
+		</div>
+	);
+
 	return (
 		<div
 			ref={sidebarContainerRef}
@@ -1362,18 +2547,34 @@ function SessionListInner(props: SessionListProps) {
 			style={
 				{
 					width: leftSidebarOpen ? `${leftSidebarWidthState}px` : '64px',
+					// The drawer rule reads the open width from here (index.css).
+					[SIDE_PANEL_WIDTH_CSS_VAR]: `${leftSidebarWidthState}px`,
 					backgroundColor: theme.colors.bgSidebar,
 					borderColor: theme.colors.border,
 					boxShadow:
-						activeFocus === 'sidebar' && !activeGroupChatId
+						!studio && activeFocus === 'sidebar' && !activeGroupChatId
 							? `inset -1px 0 0 ${theme.colors.accent}, inset 1px 0 0 ${theme.colors.accent}, inset 0 -1px 0 ${theme.colors.accent}`
 							: undefined,
 				} as React.CSSProperties
 			}
 			onPointerDownCapture={markLeftBarPointerInput}
+			onContextMenu={(e) => {
+				// The menu key fires on the focused element, which is this container
+				// while the arrows walk the rows, so pass it on to the cursor's row.
+				if (studio && e.target === e.currentTarget && e.button !== 2 && openCursorRowMenu()) {
+					e.preventDefault();
+				}
+			}}
 			onClick={() => setActiveFocus('sidebar')}
 			onFocus={() => setActiveFocus('sidebar')}
+			onBlur={studio ? listHoldHandlers.onBlur : undefined}
 			onKeyDown={(e) => {
+				if (studio) listHoldHandlers.onKeyDown();
+				// macOS has no menu key event; everywhere else Shift+F10 raises one.
+				if (studio && isMacOSPlatform() && e.shiftKey && e.key === 'F10' && openCursorRowMenu()) {
+					e.preventDefault();
+					return;
+				}
 				// Open (or re-focus) the session filter with Cmd+F when the sidebar
 				// has focus. If the filter is already open and the user has moved
 				// focus elsewhere (e.g. arrow-key navigation through agents), pull
@@ -1410,6 +2611,8 @@ function SessionListInner(props: SessionListProps) {
 			{/* Branding Header */}
 			<div
 				className="p-4 border-b flex items-center justify-between h-16 shrink-0 relative z-20"
+				// Styling hook only (studio.css).
+				data-panel-header
 				style={{ borderColor: theme.colors.border }}
 			>
 				{leftSidebarOpen ? (
@@ -1430,7 +2633,7 @@ function SessionListInner(props: SessionListProps) {
 								type="button"
 								onClick={() => {
 									if (sessions.length > 0) {
-										getModalActions().setQuickActionOpen(true, 'agents');
+										useModalStore.getState().openModal('quickAction', { initialMode: 'agents' });
 									}
 								}}
 								className="flex items-center justify-center rounded hover:bg-white/10 transition-colors p-0.5 -m-0.5"
@@ -1441,7 +2644,7 @@ function SessionListInner(props: SessionListProps) {
 									busy={isAnyBusy}
 									profiling={profilingActive}
 									sizeClass="w-5 h-5"
-									color={theme.colors.accent}
+									color={studio ? theme.colors.textMain : theme.colors.accent}
 								/>
 							</button>
 							{showWordmark && (
@@ -1462,92 +2665,29 @@ function SessionListInner(props: SessionListProps) {
 							data-testid="sidebar-header-indicators"
 							className="flex flex-1 items-center justify-center gap-2 min-w-0"
 						>
-							{/* Badge Level Indicator */}
-							{autoRunStats && autoRunStats.currentBadgeLevel > 0 && (
-								<button
-									onClick={() => setAboutModalOpen(true)}
-									className="flex items-center gap-1 px-1.5 py-0.5 rounded text-2xs font-bold transition-colors hover:bg-white/10"
-									title={`${getBadgeForTime(autoRunStats.cumulativeTimeMs)?.name || 'Apprentice'} - Click to view achievements`}
-									style={{
-										color: autoRunStats.currentBadgeLevel >= 8 ? '#FFD700' : theme.colors.accent,
-									}}
-								>
-									<Trophy className="w-3 h-3" />
-									<span>{autoRunStats.currentBadgeLevel}</span>
-								</button>
+							{/* Studio has no status strip, so its header keeps these three. */}
+							{studio && (
+								<>
+									<AchievementBadgeButton theme={theme} />
+									<AgentModalButton
+										theme={theme}
+										className="flex items-center rounded px-1.5 py-0.5 transition-colors hover:bg-white/10"
+										hideWhenIdle
+									/>
+								</>
 							)}
 							{/* Now playing - only while the floating player is hidden, so the
 							    user can always see that audio is coming from Maestro and get
 							    the widget back with one click. Sheds its label on a narrow
-							    sidebar, the same way the LIVE pill below does. */}
+							    sidebar. */}
 							<NowPlayingIndicator theme={theme} compact={nowPlayingCompact} />
-							{/* Global LIVE Toggle - hidden in the web-desktop bundle, where
-							    toggling it would kill the webserver the user's browser is
-							    currently connected to. */}
-							{!isWebDesktop() && (
-								<div className="ml-2 relative z-10" ref={liveOverlayRef} data-tour="remote-control">
-									<button
-										onClick={() => {
-											if (!isLiveMode) {
-												void toggleGlobalLive();
-												setLiveOverlayOpen(true);
-											} else {
-												setLiveOverlayOpen(!liveOverlayOpen);
-											}
-										}}
-										className={`flex items-center gap-1.5 px-2 py-0.5 rounded text-2xs font-bold transition-colors ${
-											isLiveMode
-												? 'bg-green-500/20 text-green-500 hover:bg-green-500/30'
-												: 'text-gray-500 hover:bg-white/10'
-										}`}
-										title={
-											isLiveMode
-												? 'Web interface active - Click to show URL'
-												: 'Click to enable web interface'
-										}
-									>
-										<Radio className={`w-3 h-3 ${isLiveMode ? 'animate-pulse' : ''}`} />
-										{/* The badge is an indicator and the wordmark is the yield ahead of
-										    it: once the wordmark has been dropped the row already holds more
-										    width than the badge costs, so charging for it either way is what
-										    left a 256px sidebar showing a bare radio dot beside the space the
-										    wordmark had just vacated. */}
-										{leftSidebarWidthState >=
-											LIVE_LABEL_MIN_WIDTH +
-												headerTextDelta.liveLabel +
-												headerTextDelta.wordmark +
-												(showWordmark ? headerBadgeWidth : 0) && (isLiveMode ? 'LIVE' : 'OFFLINE')}
-									</button>
-
-									{/* LIVE Overlay with URL and QR Code */}
-									{isLiveMode && liveOverlayOpen && webInterfaceUrl && (
-										<LiveOverlayPanel
-											theme={theme}
-											webInterfaceUrl={webInterfaceUrl}
-											tunnelStatus={tunnelStatus}
-											tunnelUrl={tunnelUrl}
-											tunnelError={tunnelError}
-											cloudflaredInstalled={cloudflaredInstalled}
-											activeUrlTab={activeUrlTab}
-											setActiveUrlTab={setActiveUrlTab}
-											copyFlash={copyFlash}
-											setCopyFlash={setCopyFlash}
-											handleTunnelToggle={handleTunnelToggle}
-											persistentWebLink={persistentWebLink}
-											setPersistentWebLink={setPersistentWebLink}
-											webInterfaceUseCustomPort={webInterfaceUseCustomPort}
-											webInterfaceCustomPort={webInterfaceCustomPort}
-											setWebInterfaceUseCustomPort={setWebInterfaceUseCustomPort}
-											setWebInterfaceCustomPort={setWebInterfaceCustomPort}
-											isLiveMode={isLiveMode}
-											toggleGlobalLive={toggleGlobalLive}
-											setLiveOverlayOpen={setLiveOverlayOpen}
-											restartWebServer={restartWebServer}
-											restartTunnel={restartTunnel}
-										/>
-									)}
-								</div>
-							)}
+							{/* Docked Throughput Gauge - self-gating (Encore flag on and
+							    docked). Hover peeks at the reading, click floats the card. */}
+							<ThroughputGaugeDockedPill theme={theme} />
+							{studio && liveToggle}
+							{/* Notification Center bell (Encore Feature). App-wide history, so it
+							    lives with the other global indicators, not in an agent's header. */}
+							{notificationCenterEnabled && <NotificationCenter theme={theme} />}
 						</div>
 						<div className="flex items-center shrink-0">
 							{/* Hamburger Menu */}
@@ -1558,7 +2698,11 @@ function SessionListInner(props: SessionListProps) {
 									title="Menu"
 									color={theme.colors.textDim}
 								>
-									<Menu className="w-4 h-4" />
+									{studio && isXs ? (
+										<MoreHorizontal className="w-4 h-4" />
+									) : (
+										<Menu className="w-4 h-4" />
+									)}
 								</GhostIconButton>
 								{/* Menu Overlay */}
 								{menuOpen && (
@@ -1574,38 +2718,51 @@ function SessionListInner(props: SessionListProps) {
 											openWizard={openWizard}
 											startTour={startTour}
 											setMenuOpen={setMenuOpen}
+											openFeedback={studio ? props.openFeedback : undefined}
 										/>
 									</HamburgerDropdown>
 								)}
 							</div>
+							{studio && !isXs && (
+								<GhostIconButton
+									onClick={() => setLeftSidebarOpen(false)}
+									disabled={liveSessions.length === 0}
+									padding="p-2"
+									title={`Collapse Sidebar${shortcutSuffix(shortcuts.toggleSidebar?.keys)}`}
+									ariaLabel="Collapse Sidebar"
+									color={theme.colors.textDim}
+								>
+									<PanelLeftClose className="w-4 h-4" />
+								</GhostIconButton>
+							)}
+							{studio && isXs && (
+								<button
+									type="button"
+									onClick={() => setLeftSidebarOpen(false)}
+									aria-label="Close sidebar"
+									title="Close sidebar"
+									className="flex h-10 w-10 items-center justify-center rounded-full transition-colors active:bg-white/10"
+									style={{ color: theme.colors.textDim }}
+								>
+									<X className="w-4 h-4" />
+								</button>
+							)}
 						</div>
 					</>
 				) : (
-					// The collapsed rail gets the pill too, in its compact form.
-					//
-					// It used to be left out on the grounds that a 64px icon strip is
-					// for agents and a media control there competes with them. That
-					// reasoning ignored what minimizing MEANS: the pill is the only
-					// place the widget parks, so on the rail "minimize" hid the player
-					// with nothing left on screen and no way back - the user reads that
-					// as the player having closed itself, which is precisely what the
-					// minimize/close split exists to prevent. A control the user can
-					// always get back to is worth more than 24px of rail.
-					//
-					// The compact form is the transport and the restore button and
-					// nothing else, which fits the rail's width without a label to clip.
+					// The collapsed rail carries no media pill and no docked gauge. The
+					// rail is an icon strip for agents; both are restored by expanding
+					// the Left Bar, where their pills live.
 					<div className="w-full flex flex-col items-center gap-2 relative z-30" ref={menuRef}>
 						<GhostIconButton onClick={() => setMenuOpen(!menuOpen)} padding="p-2" title="Menu">
 							<BusyWand
 								busy={isAnyBusy}
 								profiling={profilingActive}
 								sizeClass="w-6 h-6"
-								color={theme.colors.accent}
+								color={studio ? theme.colors.textMain : theme.colors.accent}
 							/>
 						</GhostIconButton>
-						{/* Renders nothing unless the player is actually minimized, so
-						    the rail is unchanged for anyone not playing anything. */}
-						<NowPlayingIndicator theme={theme} compact />
+						{notificationCenterEnabled && <NotificationCenter theme={theme} />}
 						{/* Menu Overlay for Collapsed Sidebar */}
 						{menuOpen && (
 							<HamburgerDropdown theme={theme} isPhone={isXs} onClose={() => setMenuOpen(false)}>
@@ -1615,6 +2772,7 @@ function SessionListInner(props: SessionListProps) {
 									openWizard={openWizard}
 									startTour={startTour}
 									setMenuOpen={setMenuOpen}
+									openFeedback={studio ? props.openFeedback : undefined}
 								/>
 							</HamburgerDropdown>
 						)}
@@ -1622,103 +2780,223 @@ function SessionListInner(props: SessionListProps) {
 				)}
 			</div>
 
-			{/* SIDEBAR CONTENT: EXPANDED */}
-			{leftSidebarOpen ? (
+			{/* Status strip: the same icons in the same place whether the Left Bar is
+			    open or collapsed. As tall as the tab bar beside it, so their bottom
+			    lines meet. z-10 keeps the header's menu over it and the web interface
+			    panel over the rows. */}
+			{!studio && (
 				<div
-					ref={listScrollRef}
-					className="flex-1 min-h-0 flex flex-col overflow-y-auto py-2 select-none scrollbar-thin"
-					data-tour="session-list"
+					data-testid="left-bar-status-strip"
+					className="relative z-10 flex shrink-0 items-stretch border-b px-1"
+					style={{
+						height: `var(${TAB_BAR_HEIGHT_CSS_VAR}, 2.5rem)`,
+						borderColor: theme.colors.border,
+					}}
 				>
-					{/* Session Filter */}
-					{sessionFilterOpen && (
-						<div className="mx-3 mb-3 relative">
-							<input
-								ref={sessionFilterInputRef}
-								autoFocus
-								type="text"
-								placeholder="Filter agents..."
-								value={sessionFilter}
-								onChange={(e) => setSessionFilter(e.target.value)}
-								onKeyDown={(e) => {
-									if (e.key === 'Escape') {
+					<AchievementBadgeButton theme={theme} iconOnly />
+					{liveToggle}
+					<AgentModalButton theme={theme} className={STATUS_CELL_CLASS} />
+				</div>
+			)}
+
+			{studioActions}
+			<div
+				ref={rowTravel.root}
+				onClickCapture={studio ? rowTravel.onClickCapture : undefined}
+				className="contents"
+				onPointerMove={studio ? listHoldHandlers.onPointerMove : undefined}
+				onPointerLeave={studio ? listHoldHandlers.onPointerLeave : undefined}
+				onKeyDown={(event) => {
+					// A focused button acts on Enter and Space itself. Without this the
+					// list's own cursor would open its row instead.
+					if (!studio || !(event.target instanceof HTMLButtonElement)) return;
+					if (event.key !== 'Enter' && event.key !== ' ') return;
+					if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+					event.stopPropagation();
+				}}
+			>
+				{studio && leftSidebarOpen && (
+					<StudioAttention
+						items={attentionItems}
+						open={attentionOpen}
+						onToggleOpen={() => setAttentionOpen((open) => !open)}
+						renderRow={(session, reason) =>
+							renderStudioRow(session, {
+								navKey: homeNavKey(session),
+								keyPrefix: 'attention',
+								reason,
+								group: groups.find((group) => group.id === session.groupId),
+								dragDisabled: true,
+							})
+						}
+					/>
+				)}
+				{/* SIDEBAR CONTENT: EXPANDED */}
+				{leftSidebarOpen ? (
+					<div
+						ref={setListViewport}
+						className="flex-1 min-h-0 flex flex-col overflow-y-auto py-2 select-none scrollbar-thin"
+						data-tour="session-list"
+					>
+						{/* Session Filter */}
+						{sessionFilterOpen && (
+							<div className="mx-3 mb-3 relative">
+								<input
+									ref={sessionFilterInputRef}
+									autoFocus
+									type="text"
+									data-session-filter
+									placeholder={studio ? 'Filter threads and agents...' : 'Filter agents...'}
+									value={sessionFilter}
+									onChange={(e) => setSessionFilter(e.target.value)}
+									onKeyDown={(e) => {
+										if (e.key === 'Escape' && !isImeComposing(e)) {
+											setSessionFilterOpen(false);
+											setSessionFilter('');
+										}
+									}}
+									className="w-full pl-3 pr-14 py-2 rounded border bg-transparent outline-none text-sm"
+									style={{ borderColor: theme.colors.accent, color: theme.colors.textMain }}
+								/>
+								<EscCloseButton
+									theme={theme}
+									variant="adornment"
+									label="Close filter (Esc)"
+									onClose={() => {
 										setSessionFilterOpen(false);
 										setSessionFilter('');
-									}
-								}}
-								className="w-full pl-3 pr-14 py-2 rounded border bg-transparent outline-none text-sm"
-								style={{ borderColor: theme.colors.accent, color: theme.colors.textMain }}
-							/>
-							<EscCloseButton
-								theme={theme}
-								variant="adornment"
-								label="Close filter (Esc)"
-								onClose={() => {
+									}}
+								/>
+							</div>
+						)}
+						{studio && sessionFilterOpen && sessionFilter.trim() && (
+							<button
+								type="button"
+								data-studio-search-conversations
+								onClick={() => {
+									useModalStore.getState().openModal('recall', { query: sessionFilter.trim() });
 									setSessionFilterOpen(false);
 									setSessionFilter('');
 								}}
-							/>
-						</div>
-					)}
-
-					{pluginGroupings.length > 0 && !isSecondaryWindow && (
-						<label
-							className="mx-3 mb-2 flex items-center gap-2 text-xs"
-							style={{ color: theme.colors.textDim }}
-						>
-							<span>Session grouping</span>
-							<select
-								aria-label="Session grouping mode"
-								value={activeVirtualGrouping?.id ?? 'manual'}
-								onChange={(event) => selectGroupingMode(event.target.value)}
-								className="min-w-0 flex-1 rounded border bg-transparent px-1 py-0.5"
-								style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
+								style={{ color: theme.colors.textMain }}
 							>
-								<option value="manual">Manual</option>
-								{pluginGroupings.map((grouping) => (
-									<option key={grouping.id} value={grouping.id}>
-										{grouping.label}
-									</option>
-								))}
-							</select>
-						</label>
-					)}
+								<Search className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+								<span className="truncate">Search all messages</span>
+							</button>
+						)}
 
-					{/* PIANOLA - the single pinned manager agent, rendered as one clean row at
+						{pluginGroupings.length > 0 && !isSecondaryWindow && (
+							<label
+								className="mx-3 mb-2 flex items-center gap-2 text-xs"
+								style={{ color: theme.colors.textDim }}
+							>
+								<span>Session grouping</span>
+								<select
+									aria-label="Session grouping mode"
+									value={activeVirtualGrouping?.id ?? 'manual'}
+									onChange={(event) => selectGroupingMode(event.target.value)}
+									className="min-w-0 flex-1 rounded border bg-transparent px-1 py-0.5"
+									style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
+								>
+									<option value="manual">Manual</option>
+									{pluginGroupings.map((grouping) => (
+										<option key={grouping.id} value={grouping.id}>
+											{grouping.label}
+										</option>
+									))}
+								</select>
+							</label>
+						)}
+
+						{/* PIANOLA - the single pinned manager agent, rendered as one clean row at
 					    the very top of the list (no section header or bordered box, so it reads
 					    as "the manager, pinned" rather than a category). A pin marker on the row
 					    distinguishes it; a divider sets it apart from the sections below. Gated by
 					    the pianola Encore flag. Stays pinned at the top even while filtering by
 					    unread agents (it is the control surface, always reachable), rendered before
 					    the empty state so it is not pushed down. Excluded from all normal categories. */}
-					{pianolaEnabled && pianolaSession && (
-						<div className="mb-1">
-							{renderSessionWithWorktrees(pianolaSession, 'flat', {
-								keyPrefix: 'pianola',
-							})}
-							<div className="mx-3 mt-1 border-t" style={{ borderColor: theme.colors.border }} />
-						</div>
-					)}
+						{!studio && pianolaRowDrawn && pianolaSession && (
+							<div className="mb-1">
+								{renderSessionWithWorktrees(pianolaSession, 'flat', {
+									keyPrefix: 'pianola',
+								})}
+								<div className="mx-3 mt-1 border-t" style={{ borderColor: theme.colors.border }} />
+							</div>
+						)}
 
-					{/* Empty state for unread agents filter */}
-					{showUnreadAgentsOnly && sortedFilteredSessions.length === 0 && (
-						<div
-							className="flex-1 flex flex-col items-center justify-center gap-3 px-4"
-							style={{ color: theme.colors.textDim }}
-						>
-							<Bot className="w-8 h-8 opacity-30" />
-							<span className="text-xs italic">No unread, working, or errored agents</span>
-						</div>
-					)}
+						{/* Studio: ONE PINNED GROUP. The pinned manager agent, then starred tabs,
+					    then bookmarked agents, under one Pinned label instead of three
+					    blocks. Each kind keeps its own order, visibility rules and rows
+					    (star icon, bookmark toggle, context menu); only the Starred and
+					    Bookmarks headers go, and with them their collapse, so a collapse
+					    flag saved in Classic never hides rows here. A kind with nothing to
+					    show adds no rows. */}
+						{studio &&
+							(pianolaRowDrawn || starredSectionDrawn || pinnedBelowAttention.length > 0) && (
+								<section aria-label="Pinned" data-pinned-group data-list-section>
+									<h2 data-list-heading>Pinned</h2>
+									{pianolaRowDrawn &&
+										pianolaSession &&
+										renderSessionWithWorktrees(pianolaSession, 'flat', { keyPrefix: 'pianola' })}
+									{starredSectionDrawn && starredItems.map(renderStarredRow)}
+									{pinnedBelowAttention.map(renderBookmarkRow)}
+								</section>
+							)}
 
-					{/* STARRED SESSIONS SECTION - hidden when filtering by unread agents.
+						{renderStudioThreadsSection && (
+							<StudioProjectThreadsSection
+								theme={theme}
+								projects={studioThreadGroups}
+								isActive={isDrawnActive}
+								statusOf={statusOf}
+								renderThread={(thread) =>
+									renderSessionWithWorktrees(thread, 'flat', { keyPrefix: 'thread' })
+								}
+								onToggleOlder={toggleOlderThreads}
+							/>
+						)}
+
+						{/* Calm empty state for Studio when no threads or agents exist yet */}
+						{studio &&
+							!showUnreadAgentsOnly &&
+							!sessionFilter &&
+							liveSessions.length === 0 &&
+							studioThreadGroups.length === 0 &&
+							archivedConversationSessions.length === 0 && (
+								<div
+									data-studio-sidebar-empty
+									className="px-5 py-10 flex flex-col items-center text-center gap-1.5"
+									style={{ color: theme.colors.textDim }}
+								>
+									<span className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
+										No threads or agents yet
+									</span>
+									<span className="text-2xs leading-relaxed opacity-75">
+										{ompWorkbenchEnabled
+											? 'Start a thread above or import recent CLI sessions below.'
+											: 'Start a thread or create an agent above.'}
+									</span>
+								</div>
+							)}
+
+						{/* Empty state for unread agents filter */}
+						{showUnreadAgentsOnly && sortedFilteredSessions.length === 0 && (
+							<div
+								className="flex-1 flex flex-col items-center justify-center gap-3 px-4"
+								style={{ color: theme.colors.textDim }}
+							>
+								<Bot className="w-8 h-8 opacity-30" />
+								<span className="text-xs italic">No unread, working, or errored agents</span>
+							</div>
+						)}
+
+						{/* STARRED SESSIONS SECTION - under the unread filter, drawn only when
+					    "Show starred tabs when filtering by unread" is on.
 					    Lists every starred AI tab (open) plus every starred closed session
 					    aggregated from agentSessions.getAllNamedSessions, across all agents.
 					    Click switches to the owning agent and either jumps to the open tab
 					    or resumes the closed session. */}
-					{showStarredSessionsSection &&
-						!showUnreadAgentsOnly &&
-						!isSecondaryWindow &&
-						starredItems.length > 0 && (
+						{!studio && starredSectionDrawn && (
 							<div className="mb-1">
 								<button
 									type="button"
@@ -1748,155 +3026,79 @@ function SessionListInner(props: SessionListProps) {
 								{!starredSectionCollapsed && (
 									<div
 										className="flex flex-col border-l ml-4"
+										data-group-body
 										style={{ borderColor: theme.colors.accent }}
 									>
-										{starredItems.map((item) => {
-											// Not focus-gated: a starred row has no separate "active" highlight,
-											// so this doubles as the indicator when Cmd+[ / Cmd+] (a global
-											// shortcut, fired with focus on the main panel) lands here.
-											const isStarredKeyboardSelected =
-												sidebarExtraSelection?.kind === 'starred' &&
-												sidebarExtraSelection.key === item.key;
-											return (
-												<button
-													key={item.key}
-													type="button"
-													data-nav-key={`starred:${item.key}`}
-													onClick={() => void activateStarredItem(item)}
-													className="px-3 py-1.5 flex flex-col text-left hover:bg-white/5 transition-colors"
-													style={{
-														color: theme.colors.textMain,
-														backgroundColor: isStarredKeyboardSelected
-															? theme.colors.bgActivity + '40'
-															: undefined,
-														boxShadow: isStarredKeyboardSelected
-															? `inset 2px 0 0 0 ${theme.colors.accent}`
-															: undefined,
-													}}
-													title={`${item.displayName} - ${item.agentName}`}
-												>
-													<span className="flex items-center gap-1.5 text-sm truncate">
-														<Star
-															className="w-3 h-3 flex-shrink-0"
-															fill={theme.colors.accent}
-															stroke={theme.colors.accent}
-														/>
-														<span className="truncate">{item.displayName}</span>
-													</span>
-													<span
-														className="text-xs opacity-60 truncate ml-[1.125rem]"
-														style={{ color: theme.colors.textDim }}
-													>
-														{item.agentName}
-													</span>
-												</button>
-											);
-										})}
+										{starredItems.map(renderStarredRow)}
 									</div>
 								)}
 							</div>
 						)}
 
-					{/* BOOKMARKS SECTION - hidden when filtering by unread agents */}
-					{bookmarkedSessions.length > 0 && !showUnreadAgentsOnly && !isSecondaryWindow && (
-						<div className="mb-1">
-							<button
-								type="button"
-								className="w-full px-3 py-1.5 flex items-center justify-between cursor-pointer row-hover group"
-								onClick={() => setBookmarksCollapsed(!bookmarksCollapsed)}
-								aria-expanded={!bookmarksCollapsed}
-							>
-								<div
-									className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider flex-1"
-									style={{ color: theme.colors.accent }}
+						{/* BOOKMARKS SECTION - hidden when filtering by unread agents */}
+						{!studio && bookmarksSectionDrawn && (
+							<div className="mb-1">
+								<button
+									type="button"
+									className="w-full px-3 py-1.5 flex items-center justify-between cursor-pointer row-hover group"
+									onClick={() => setBookmarksCollapsed(!bookmarksCollapsed)}
+									aria-expanded={!bookmarksCollapsed}
 								>
-									{bookmarksCollapsed ? (
-										<ChevronRight className="w-3 h-3" />
-									) : (
-										<ChevronDown className="w-3 h-3" />
-									)}
-									<Bookmark className="w-3.5 h-3.5" fill={theme.colors.accent} />
-									<span>
-										Bookmarks
-										{showLeftPanelGroupMemberCount && sortedBookmarkedParentSessions.length > 0 && (
-											<span className="ml-1 opacity-60">
-												({sortedBookmarkedParentSessions.length})
-											</span>
+									<div
+										className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider flex-1"
+										style={{ color: theme.colors.accent }}
+									>
+										{bookmarksCollapsed ? (
+											<ChevronRight className="w-3 h-3" />
+										) : (
+											<ChevronDown className="w-3 h-3" />
 										)}
-									</span>
-									<WizardIndicator
-										active={wizardRollup.bookmarkActive}
-										generatingDocs={wizardRollup.bookmarkGenerating}
-									/>
-								</div>
-							</button>
+										<Bookmark className="w-3.5 h-3.5" fill={theme.colors.accent} />
+										<span>
+											Bookmarks
+											{showLeftPanelGroupMemberCount &&
+												sortedBookmarkedParentSessions.length > 0 && (
+													<span className="ml-1 opacity-60">
+														({sortedBookmarkedParentSessions.length})
+													</span>
+												)}
+										</span>
+										<WizardIndicator
+											active={wizardRollup.bookmarkActive}
+											generatingDocs={wizardRollup.bookmarkGenerating}
+										/>
+									</div>
+								</button>
 
-							{!bookmarksCollapsed ? (
-								<div
-									className="flex flex-col border-l ml-4"
-									style={{ borderColor: theme.colors.accent }}
-								>
-									{sortedBookmarkedSessions.map((session) => {
-										const group = groups.find((g) => g.id === session.groupId);
-										return renderSessionWithWorktrees(session, 'bookmark', {
-											keyPrefix: 'bookmark',
-											group,
-										});
-									})}
-								</div>
-							) : (
-								/* Collapsed Bookmarks Palette - uses subdivided pills for worktrees */
-								<CollapsedSessionPillRows
-									sessions={sortedBookmarkedParentSessions}
-									keyPrefix="bookmark-collapsed"
-									maxPerRow={leftPanelCollapsedPillsPerRow}
-									onContainerClick={() => setBookmarksCollapsed(false)}
-									theme={theme}
-									activeBatchSessionIds={activeBatchSessionIds}
-									leftSidebarWidth={leftSidebarWidthState}
-									contextWarningYellowThreshold={contextWarningYellowThreshold}
-									contextWarningRedThreshold={contextWarningRedThreshold}
-									getFileCount={getFileCount}
-									getWorktreeChildren={getWorktreeChildren}
-									setActiveSessionId={setActiveSessionId}
-								/>
-							)}
-						</div>
-					)}
+								{!bookmarksCollapsed ? (
+									<div
+										className="flex flex-col border-l ml-4"
+										data-group-body
+										style={{ borderColor: theme.colors.accent }}
+									>
+										{sortedBookmarkedSessions.map(renderBookmarkRow)}
+									</div>
+								) : (
+									/* Collapsed Bookmarks Palette - uses subdivided pills for worktrees */
+									renderCollapsedPills(sortedBookmarkedParentSessions, 'bookmark-collapsed', () =>
+										setBookmarksCollapsed(false)
+									)
+								)}
+							</div>
+						)}
 
-					{activeVirtualGrouping &&
-						virtualGrouping &&
-						virtualGrouping.groups
-							.filter(
-								(group) =>
-									!group.parentGroupId ||
-									!virtualGrouping.groups.some((candidate) => candidate.id === group.parentGroupId)
-							)
-							.flatMap((group) => [
-								group,
-								...virtualGrouping.groups.filter(
-									(candidate) => candidate.parentGroupId === group.id
-								),
-							])
-							.map((group) => {
-								const parent = group.parentGroupId
-									? virtualGrouping.groups.find((candidate) => candidate.id === group.parentGroupId)
-									: undefined;
-								const collapsed = virtualCollapsed[group.id] === true;
-								if (parent && virtualCollapsed[parent.id] === true) return null;
-								const groupSessions = sortedFilteredSessions.filter(
-									(session) => virtualGrouping.assignments[session.id] === group.id
-								);
+						{activeVirtualGrouping &&
+							virtualGroupSectionLayouts.map((layout) => {
+								const { group, parent, collapsed, sessions: groupSessions } = layout;
 								return (
 									<div key={group.id} className={parent ? 'ml-4 mb-1 rounded' : 'mb-1 rounded'}>
 										<button
+											id={`sidebar-header:group:${group.id}`}
 											type="button"
 											className="w-full px-3 py-1.5 flex items-center gap-2 text-xs font-bold uppercase tracking-wider row-hover"
 											style={{ color: theme.colors.textDim }}
 											aria-expanded={!collapsed}
-											onClick={() =>
-												setVirtualCollapsed((previous) => ({ ...previous, [group.id]: !collapsed }))
-											}
+											onClick={() => setVirtualGroupCollapsed(group.id, !collapsed)}
 										>
 											{collapsed ? (
 												<ChevronRight className="w-3 h-3" />
@@ -1904,7 +3106,7 @@ function SessionListInner(props: SessionListProps) {
 												<ChevronDown className="w-3 h-3" />
 											)}
 											<Folder className="w-3.5 h-3.5" />
-											<span>{group.name}</span>
+											<span className="truncate">{group.name}</span>
 											<span className="normal-case font-normal opacity-60">
 												from {activeVirtualGrouping.pluginName ?? activeVirtualGrouping.pluginId}
 											</span>
@@ -1912,11 +3114,13 @@ function SessionListInner(props: SessionListProps) {
 										{!collapsed && (
 											<div
 												className="flex flex-col border-l ml-4"
+												data-group-body
 												style={{ borderColor: theme.colors.border }}
 											>
 												{groupSessions.map((session) =>
 													renderSessionWithWorktrees(session, 'group', {
 														keyPrefix: ['virtual', group.id].join('-'),
+														useSavedGroup: true,
 													})
 												)}
 											</div>
@@ -1925,248 +3129,542 @@ function SessionListInner(props: SessionListProps) {
 								);
 							})}
 
-					{/* GROUPS - a secondary window draws only the groups holding its owned
+						{/* GROUPS - a secondary window draws only the groups holding its owned
 					    agents (see `displayGroups`). */}
-					{!activeVirtualGrouping &&
-						displayGroups.map((group) => {
-							const groupSessions = sortedGroupSessionsById.get(group.id) || [];
-							const parentGroup =
-								groupsPlusEnabled && group.parentGroupId
-									? groupById.get(group.parentGroupId)
-									: undefined;
-							const isNestedGroup = Boolean(parentGroup && !parentGroup.parentGroupId);
-							if (isNestedGroup && parentGroup?.collapsed && !showUnreadAgentsOnly) return null;
-							const childGroups = groupsPlusEnabled ? (childrenByParentId.get(group.id) ?? []) : [];
-							const hasVisibleChild = childGroups.some(
-								(childGroup) => (sortedGroupSessionsById.get(childGroup.id) || []).length > 0
-							);
-							// Keep a parent visible for a matching child while filtering by unread agents.
-							if (showUnreadAgentsOnly && groupSessions.length === 0 && !hasVisibleChild)
-								return null;
-							const groupCollapsedPills = groupSessions.filter(
-								(session) => !session.parentSessionId
-							);
-							const appearance = resolveGroupAppearance(
-								groupsPlusEnabled ? group.icon : undefined,
-								groupsPlusEnabled ? group.color : undefined,
-								groupsPlusEnabled ? (pluginContributions.iconPacks ?? []) : []
-							);
-							return (
-								<div
-									key={group.id}
-									data-group-depth={isNestedGroup ? 1 : 0}
-									className={`${isNestedGroup ? 'ml-4 ' : ''}mb-1 rounded`}
-									style={{
-										// A parked group only reaches this list while "Show Hidden" is on
-										// (or while it holds the active agent), so it is drawn faded:
-										// without it a revealed group is indistinguishable from a normal
-										// one and the toggle reads as having done nothing.
-										...(parkedGroupIds.has(group.id) ? { opacity: 0.45 } : undefined),
-										...(dragOverTarget === group.id
-											? {
-													outline: `1px dashed ${theme.colors.accent}`,
-													outlineOffset: '-2px',
-													backgroundColor: `${theme.colors.accent}14`,
-												}
-											: undefined),
-									}}
-									onDragEnter={() => handleDropTargetEnter(group.id)}
-									onDragLeave={handleDropTargetLeave}
-								>
-									<LongPressable
-										role="button"
-										tabIndex={0}
-										draggable={groupsPlusEnabled && editingGroupId !== group.id}
-										onDragStart={
-											groupsPlusEnabled
-												? (event) => {
-														event.dataTransfer.effectAllowed = 'move';
-														event.dataTransfer.setData('text/plain', group.id);
-														setDraggingGroupId(group.id);
-													}
-												: undefined
+						{groupSectionLayouts.length > 0 &&
+							groupSectionLayouts.map((layout) => {
+								const { group, sessions: groupSessions, depth, expanded } = layout;
+								const station = stationsByGroupId.get(group.id);
+								const stationGroup = !!stationRemoteOfGroup(group.id);
+								const toggle = () => setSidebarGroupCollapsed(group.id, expanded);
+								const groupCollapsedPills = groupSessions.filter(
+									(session) => !session.parentSessionId
+								);
+								const groupMemberCount = groupCollapsedPills.length;
+								if (stationGroup && !expanded) {
+									// The station's collapsed status strip summarizes the whole station,
+									// including agents in its host groups and their worktrees.
+									const appendDescendantPills = (parentId: string) => {
+										for (const child of childrenByParentId.get(parentId) ?? []) {
+											groupCollapsedPills.push(
+												...(sortedGroupSessionsById.get(child.id) ?? []).filter(
+													(session) => !session.parentSessionId
+												)
+											);
+											appendDescendantPills(child.id);
 										}
-										onDragEnd={
-											groupsPlusEnabled
-												? () => {
-														setDraggingGroupId(null);
-														setDragOverTarget(null);
-													}
-												: undefined
-										}
-										aria-expanded={!group.collapsed}
-										onKeyDown={(e) => {
-											if (e.target !== e.currentTarget) return;
-											if (e.key === 'Enter' || e.key === ' ') {
-												e.preventDefault();
-												toggleGroup(group.id);
-											}
-										}}
-										className="px-3 py-1.5 flex items-center justify-between cursor-pointer row-hover group"
-										style={
-											dragOverTarget === group.id
-												? { backgroundColor: `${theme.colors.accent}33` }
-												: undefined
-										}
-										onClick={() => toggleGroup(group.id)}
-										onContextMenu={(e) => handleGroupContextMenu(e, group.id)}
-										// Touch: a long-press opens the same group context menu right-click opens.
-										onLongPress={(rect) =>
-											handleGroupContextMenu(longPressMouseEvent(rect), group.id)
-										}
-										onDragOver={handleDragOver}
-										onDrop={() => handleGroupDrop(group.id)}
+									};
+									appendDescendantPills(group.id);
+								}
+								const rows = expanded ? (
+									<div
+										className="flex flex-col border-l ml-4"
+										data-group-body
+										style={{ borderColor: theme.colors.border }}
 									>
+										{groupSessions.map((session) =>
+											renderSessionWithWorktrees(session, 'group', {
+												keyPrefix: `group-${group.id}`,
+												groupId: group.id,
+												onDrop: dropOnGroupHandlers.get(group.id),
+											})
+										)}
+									</div>
+								) : groupCollapsedPills.length > 0 ? (
+									/* Collapsed Group Palette - uses subdivided pills for worktrees */
+									renderCollapsedPills(groupCollapsedPills, `group-collapsed-${group.id}`, toggle)
+								) : null;
+								if (station) {
+									const peerMeta = stationPeerMetaByRemoteId.get(station.remoteId);
+									const isPaired = peerMeta?.transport === 'paired';
+									const isPairingRevoked = isPaired && peerMeta?.connection === 'pairing-revoked';
+									const isTemporary = isPaired && peerMeta?.temporary === true;
+									const stationConnected = station.status === 'Connected';
+									const stationConnecting =
+										station.status === 'Connecting' || station.status === 'Reconnecting';
+									const statusColors = sessionItemDisplayPrefs.colorBlindMode
+										? COLORBLIND_STATUS_COLORS
+										: theme.colors;
+									const statusColor = isPairingRevoked
+										? statusColors.warning
+										: stationConnected
+											? statusColors.success
+											: stationConnecting
+												? sessionItemDisplayPrefs.colorBlindMode
+													? COLORBLIND_STATUS_COLORS.connecting
+													: getConnectingColor(theme)
+												: station.status === 'Federation off'
+													? theme.colors.textDim
+													: statusColors.error;
+									const statusDisplay = isPairingRevoked
+										? 'Pairing revoked - re-pair to reconnect'
+										: station.status;
+									const handleCreateOnStation = () => {
+										if (onNewStationAgent) {
+											onNewStationAgent(station.remoteId);
+										} else {
+											useModalStore.getState().openModal('newInstance', {
+												duplicatingSessionId: null,
+												targetStationRemoteId: station.remoteId,
+											});
+										}
+									};
+									return (
+										<div key={group.id} className="mb-1 rounded">
+											<div className="flex items-center pr-2">
+												<button
+													id={`sidebar-header:group:${group.id}`}
+													type="button"
+													className="min-w-0 flex-1 px-3 py-1.5 flex items-center gap-2 text-xs font-bold uppercase tracking-wider row-hover"
+													style={{ color: theme.colors.textDim }}
+													title={
+														isPairingRevoked
+															? `${group.name} - Pairing revoked - re-pair to reconnect`
+															: group.name
+													}
+													aria-label={`${group.name}, ${statusDisplay}`}
+													aria-expanded={expanded}
+													onClick={toggle}
+												>
+													{expanded ? (
+														<ChevronDown className="w-3 h-3 shrink-0" />
+													) : (
+														<ChevronRight className="w-3 h-3 shrink-0" />
+													)}
+													<Network className="w-4 h-4 shrink-0" />
+													<span className="truncate">{group.name}</span>
+													{isTemporary && (
+														<span
+															className="shrink-0 normal-case font-medium text-2xs px-1 py-0.5 rounded"
+															style={{
+																backgroundColor: `${theme.colors.warning}20`,
+																color: theme.colors.warning,
+															}}
+															title="Temporary quick-tunnel link"
+														>
+															Temporary
+														</span>
+													)}
+													<span
+														className={`ml-auto shrink-0 w-2 h-2 rounded-full${stationConnecting ? ' animate-pulse' : ''}`}
+														style={{
+															backgroundColor: statusColor,
+														}}
+														title={statusDisplay}
+														aria-hidden="true"
+													/>
+												</button>
+												{stationConnected && (
+													<GhostIconButton
+														id={`sidebar-new-agent:${group.id}`}
+														title={`New Agent on ${group.name}`}
+														ariaLabel={`New Agent on ${group.name}`}
+														color={theme.colors.textDim}
+														onClick={handleCreateOnStation}
+													>
+														<Plus className="w-3.5 h-3.5" />
+													</GhostIconButton>
+												)}
+												<GhostIconButton
+													id={`sidebar-unlink:${group.id}`}
+													title="Unlink Station"
+													ariaLabel={`Unlink Station: ${group.name}`}
+													color={theme.colors.textDim}
+													onClick={() => requestUnlinkStation(station.remoteId, group.name)}
+												>
+													<Unlink2 className="w-3.5 h-3.5" />
+												</GhostIconButton>
+											</div>
+											{rows}
+										</div>
+									);
+								}
+								const appearance = resolveGroupAppearance(
+									groupsPlusEnabled || stationGroup ? group.icon : undefined,
+									groupsPlusEnabled || stationGroup ? group.color : undefined,
+									groupsPlusEnabled || stationGroup ? (pluginContributions.iconPacks ?? []) : []
+								);
+								const groupIcon = appearance.icon ? (
+									appearance.icon.kind === 'plugin' ? (
+										<SafeSvgIcon
+											className="w-4 h-4"
+											path={appearance.icon.path}
+											viewBox={appearance.icon.viewBox}
+											style={{ color: appearance.color || theme.colors.textDim }}
+										/>
+									) : (
+										<appearance.icon.Icon
+											className="w-4 h-4"
+											style={{ color: appearance.color || theme.colors.textDim }}
+										/>
+									)
+								) : group.emoji ? (
+									<span className="text-sm">{group.emoji}</span>
+								) : (
+									<Folder className="w-4 h-4" />
+								);
+								if (stationGroup) {
+									return (
 										<div
-											className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider flex-1"
-											style={{ color: theme.colors.textDim }}
+											key={group.id}
+											data-group-depth={depth}
+											className="mb-1 rounded"
+											style={{ marginLeft: `${depth}rem` }}
 										>
-											{group.collapsed && !showUnreadAgentsOnly ? (
-												<ChevronRight className="w-3 h-3" />
-											) : (
-												<ChevronDown className="w-3 h-3" />
-											)}
-											{appearance.icon ? (
-												appearance.icon.kind === 'plugin' ? (
-													<SafeSvgIcon
-														className="w-4 h-4"
-														path={appearance.icon.path}
-														viewBox={appearance.icon.viewBox}
-														style={{ color: appearance.color || theme.colors.textDim }}
+											<button
+												id={`sidebar-header:group:${group.id}`}
+												type="button"
+												className="w-full px-3 py-1.5 flex items-center gap-2 text-xs font-bold uppercase tracking-wider row-hover"
+												style={{ color: theme.colors.textDim }}
+												title={group.name}
+												aria-expanded={expanded}
+												onClick={toggle}
+											>
+												{expanded ? (
+													<ChevronDown className="w-3 h-3 shrink-0" />
+												) : (
+													<ChevronRight className="w-3 h-3 shrink-0" />
+												)}
+												{groupIcon}
+												<span className="truncate" style={{ color: appearance.color || undefined }}>
+													{group.name}
+												</span>
+												{showLeftPanelGroupMemberCount && groupMemberCount > 0 && (
+													<span className="shrink-0 opacity-60">({groupMemberCount})</span>
+												)}
+											</button>
+											{rows}
+										</div>
+									);
+								}
+
+								return (
+									<div
+										key={group.id}
+										data-group-depth={depth}
+										className={`${depth ? 'ml-4 ' : ''}mb-1 rounded`}
+										style={{
+											// A parked group only reaches this list while "Show Hidden" is on
+											// (or while it holds the active agent), so it is drawn faded:
+											// without it a revealed group is indistinguishable from a normal
+											// one and the toggle reads as having done nothing.
+											...(parkedGroupIds.has(group.id) ? { opacity: 0.45 } : undefined),
+											...(dragOverTarget === group.id
+												? {
+														outline: `1px dashed ${theme.colors.accent}`,
+														outlineOffset: '-2px',
+														backgroundColor: `${theme.colors.accent}14`,
+													}
+												: undefined),
+										}}
+										onDragEnter={() => handleDropTargetEnter(group.id)}
+										onDragLeave={handleDropTargetLeave}
+									>
+										<LongPressable
+											id={`sidebar-header:group:${group.id}`}
+											role="button"
+											tabIndex={0}
+											draggable={groupsPlusEnabled && editingGroupId !== group.id}
+											onDragStart={
+												groupsPlusEnabled
+													? (event) => {
+															event.dataTransfer.effectAllowed = 'move';
+															event.dataTransfer.setData('text/plain', group.id);
+															setDraggingGroupId(group.id);
+														}
+													: undefined
+											}
+											onDragEnd={
+												groupsPlusEnabled
+													? () => {
+															setDraggingGroupId(null);
+															setDragOverTarget(null);
+														}
+													: undefined
+											}
+											aria-expanded={!group.collapsed}
+											onKeyDown={(e) => {
+												if (e.target !== e.currentTarget) return;
+												if (e.key === 'Enter' || e.key === ' ') {
+													e.preventDefault();
+													toggle();
+												}
+											}}
+											className="px-3 py-1.5 flex items-center justify-between cursor-pointer row-hover group"
+											style={
+												dragOverTarget === group.id
+													? { backgroundColor: `${theme.colors.accent}33` }
+													: undefined
+											}
+											onClick={toggle}
+											onContextMenu={(e) => handleGroupContextMenu(e, group.id)}
+											// Touch: a long-press opens the same group context menu right-click opens.
+											onLongPress={(rect) =>
+												handleGroupContextMenu(longPressMouseEvent(rect), group.id)
+											}
+											onDragOver={handleDragOver}
+											onDrop={() => handleGroupDrop(group.id)}
+										>
+											<div
+												className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider flex-1"
+												style={{ color: theme.colors.textDim }}
+											>
+												{group.collapsed ? (
+													<ChevronRight className="w-3 h-3" />
+												) : (
+													<ChevronDown className="w-3 h-3" />
+												)}
+												{groupIcon}
+												{editingGroupId === group.id ? (
+													<input
+														autoFocus
+														className="bg-transparent outline-none w-full border-b border-indigo-500"
+														defaultValue={group.name}
+														onClick={(e) => e.stopPropagation()}
+														onBlur={(e) => {
+															if (ignoreNextBlurRef.current) {
+																ignoreNextBlurRef.current = false;
+																return;
+															}
+															finishRenamingGroup(group.id, e.target.value);
+														}}
+														onKeyDown={(e) => {
+															e.stopPropagation();
+															if (e.key === 'Enter' && !isImeComposing(e)) {
+																ignoreNextBlurRef.current = true;
+																finishRenamingGroup(group.id, e.currentTarget.value);
+															}
+														}}
 													/>
 												) : (
-													<appearance.icon.Icon
-														className="w-4 h-4"
-														style={{ color: appearance.color || theme.colors.textDim }}
-													/>
-												)
-											) : group.emoji ? (
-												<span className="text-sm">{group.emoji}</span>
-											) : (
-												<Folder className="w-4 h-4" />
-											)}
-											{editingGroupId === group.id ? (
-												<input
-													autoFocus
-													className="bg-transparent outline-none w-full border-b border-indigo-500"
-													defaultValue={group.name}
-													onClick={(e) => e.stopPropagation()}
-													onBlur={(e) => {
-														if (ignoreNextBlurRef.current) {
-															ignoreNextBlurRef.current = false;
-															return;
-														}
-														finishRenamingGroup(group.id, e.target.value);
-													}}
-													onKeyDown={(e) => {
-														e.stopPropagation();
-														if (e.key === 'Enter') {
-															ignoreNextBlurRef.current = true;
-															finishRenamingGroup(group.id, e.currentTarget.value);
-														}
-													}}
+													<span
+														onDoubleClick={() => startRenamingGroup(group.id)}
+														style={appearance.color ? { color: appearance.color } : undefined}
+													>
+														{group.name}
+														{showLeftPanelGroupMemberCount && groupCollapsedPills.length > 0 && (
+															<span className="ml-1 opacity-60">
+																({groupCollapsedPills.length})
+															</span>
+														)}
+													</span>
+												)}
+												<WizardIndicator
+													active={wizardRollup.groups.has(group.id)}
+													generatingDocs={!!wizardRollup.groups.get(group.id)?.isGeneratingDocs}
 												/>
-											) : (
-												<span
-													onDoubleClick={() => startRenamingGroup(group.id)}
-													style={appearance.color ? { color: appearance.color } : undefined}
-												>
-													{group.name}
-													{showLeftPanelGroupMemberCount && groupCollapsedPills.length > 0 && (
-														<span className="ml-1 opacity-60">({groupCollapsedPills.length})</span>
-													)}
-												</span>
-											)}
-											<WizardIndicator
-												active={wizardRollup.groups.has(group.id)}
-												generatingDocs={!!wizardRollup.groups.get(group.id)?.isGeneratingDocs}
-											/>
-										</div>
-										<PluginUiItemsSlot surface="groupHeaderBadge" className="mr-2 shrink-0" />
-										{/* Delete button for empty groups */}
-										{groupSessions.length === 0 && (
-											<button
-												onClick={(e) => {
-													e.stopPropagation();
-													showConfirmation(
-														`Are you sure you want to delete the group "${group.name}"?`,
-														() => {
-															setGroups((prev) => removeGroupAndPromoteChildren(prev, group.id));
-														}
-													);
-												}}
-												className="p-1 rounded hover:bg-red-500/20 opacity-0 group-hover:opacity-100 transition-opacity"
-												style={{ color: theme.colors.error }}
-												title="Delete empty group"
-											>
-												<X className="w-3 h-3" />
-											</button>
-										)}
-										{/* Delete button for worktree groups with agents */}
-										{isWorktreeGroup(group) &&
-											groupSessions.length > 0 &&
-											onDeleteWorktreeGroup && (
+											</div>
+											<PluginUiItemsSlot surface="groupHeaderBadge" className="mr-2 shrink-0" />
+											{/* Delete button for empty groups */}
+											{!occupiedGroupIds.has(group.id) && (
 												<button
 													onClick={(e) => {
 														e.stopPropagation();
-														onDeleteWorktreeGroup(group.id);
+														showConfirmation(
+															`Are you sure you want to delete the group "${group.name}"?`,
+															() => {
+																setGroups((prev) => removeGroupAndPromoteChildren(prev, group.id));
+															}
+														);
 													}}
 													className="p-1 rounded hover:bg-red-500/20 opacity-0 group-hover:opacity-100 transition-opacity"
 													style={{ color: theme.colors.error }}
-													title="Remove group and all agents"
+													title="Delete empty group"
 												>
-													<Trash2 className="w-3 h-3" />
+													<X className="w-3 h-3" />
 												</button>
 											)}
-									</LongPressable>
+											{/* Delete button for worktree groups with agents */}
+											{isWorktreeGroup(group) &&
+												occupiedGroupIds.has(group.id) &&
+												onDeleteWorktreeGroup && (
+													<button
+														onClick={(e) => {
+															e.stopPropagation();
+															onDeleteWorktreeGroup(group.id);
+														}}
+														className="p-1 rounded hover:bg-red-500/20 opacity-0 group-hover:opacity-100 transition-opacity"
+														style={{ color: theme.colors.error }}
+														title="Remove group and all agents"
+													>
+														<Trash2 className="w-3 h-3" />
+													</button>
+												)}
+										</LongPressable>
 
-									{!group.collapsed || showUnreadAgentsOnly ? (
-										<div
-											className="flex flex-col border-l ml-4"
-											style={{ borderColor: theme.colors.border }}
-										>
-											{groupSessions.map((session) =>
-												renderSessionWithWorktrees(session, 'group', {
-													keyPrefix: `group-${group.id}`,
-													groupId: group.id,
-													onDrop: dropOnGroupHandlers.get(group.id),
-												})
-											)}
-										</div>
-									) : groupCollapsedPills.length > 0 ? (
-										/* Collapsed Group Palette - uses subdivided pills for worktrees */
-										<CollapsedSessionPillRows
-											sessions={groupCollapsedPills}
-											keyPrefix={`group-collapsed-${group.id}`}
-											maxPerRow={leftPanelCollapsedPillsPerRow}
-											onContainerClick={() => toggleGroup(group.id)}
-											theme={theme}
-											activeBatchSessionIds={activeBatchSessionIds}
-											leftSidebarWidth={leftSidebarWidthState}
-											contextWarningYellowThreshold={contextWarningYellowThreshold}
-											contextWarningRedThreshold={contextWarningRedThreshold}
-											getFileCount={getFileCount}
-											getWorktreeChildren={getWorktreeChildren}
-											setActiveSessionId={setActiveSessionId}
-										/>
-									) : null}
-								</div>
-							);
-						})}
+										{rows}
+									</div>
+								);
+							})}
 
-					{/* SESSIONS - Flat list when no groups are drawn (a secondary window with
+						{/* SESSIONS - Flat list when no groups are drawn (a secondary window with
 					    no owned grouped agents counts), otherwise the Ungrouped folder. */}
-					{!activeVirtualGrouping && sessions.length > 0 && !hasDisplayGroups ? (
-						/* FLAT LIST - No groups exist yet, show sessions directly with New Group button */
-						<>
-							<div className="flex flex-col">
-								{sortedFilteredSessions.map((session) =>
-									renderSessionWithWorktrees(session, 'flat', { keyPrefix: 'flat' })
+						{ungroupedLayout === 'flat' ? (
+							/* FLAT LIST - No groups exist yet, show sessions directly with New Group button */
+							<>
+								<div className="flex flex-col">
+									{flatAgentSessions.map((session) =>
+										renderSessionWithWorktrees(session, 'flat', { keyPrefix: 'flat' })
+									)}
+								</div>
+								{!studio && !showUnreadAgentsOnly && !isSecondaryWindow && (
+									<div className="mt-3 px-3">
+										<button
+											type="button"
+											onClick={() => createNewGroup()}
+											className="w-full px-2 py-1.5 rounded-full text-2xs font-medium hover:opacity-80 transition-opacity flex items-center justify-center gap-1"
+											style={{
+												backgroundColor: theme.colors.accent + '20',
+												color: theme.colors.accent,
+												border: `1px solid ${theme.colors.accent}40`,
+											}}
+											title="Create new group"
+											data-new-group-action
+										>
+											<Plus className="w-3 h-3" />
+											<span>New Group</span>
+										</button>
+									</div>
+								)}
+							</>
+						) : ungroupedLayout === 'folder' ? (
+							/* UNGROUPED FOLDER - Groups exist and there are ungrouped agents */
+							<div
+								className="mb-1 mt-4 rounded"
+								style={
+									dragOverTarget === UNGROUPED_DROP_TARGET
+										? {
+												outline: `1px dashed ${theme.colors.accent}`,
+												outlineOffset: '-2px',
+												backgroundColor: `${theme.colors.accent}14`,
+											}
+										: undefined
+								}
+								onDragEnter={() => handleDropTargetEnter(UNGROUPED_DROP_TARGET)}
+								onDragLeave={handleDropTargetLeave}
+							>
+								<div
+									className="px-3 py-1.5 flex items-center justify-between cursor-pointer row-hover group"
+									style={
+										dragOverTarget === UNGROUPED_DROP_TARGET
+											? { backgroundColor: `${theme.colors.accent}33` }
+											: undefined
+									}
+									onClick={() => setUngroupedCollapsed(!ungroupedCollapsed)}
+									onDragOver={handleDragOver}
+									onDrop={handleUngroupedDrop}
+								>
+									<div
+										className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider flex-1"
+										style={{ color: theme.colors.textDim }}
+									>
+										{ungroupedCollapsed ? (
+											<ChevronRight className="w-3 h-3" />
+										) : (
+											<ChevronDown className="w-3 h-3" />
+										)}
+										<Folder className="w-3.5 h-3.5" />
+										<span>
+											{studio ? 'Agents' : 'Ungrouped Agents'}
+											{showLeftPanelGroupMemberCount && ungroupedAgentParentSessions.length > 0 && (
+												<span className="ml-1 opacity-60">
+													({ungroupedAgentParentSessions.length})
+												</span>
+											)}
+										</span>
+										<WizardIndicator
+											active={wizardRollup.groups.has(null)}
+											generatingDocs={!!wizardRollup.groups.get(null)?.isGeneratingDocs}
+										/>
+									</div>
+									{studio && !isSecondaryWindow && (
+										<button
+											type="button"
+											onClick={(e) => {
+												e.stopPropagation();
+												addNewSession();
+											}}
+											title="New agent"
+											aria-label="New agent"
+											data-section-action
+										>
+											<Plus size={14} />
+										</button>
+									)}
+									{/* Studio makes groups from a row's Move to Group menu. */}
+									{!studio && !showUnreadAgentsOnly && (
+										<button
+											onClick={(e) => {
+												e.stopPropagation();
+												createNewGroup();
+											}}
+											className="px-2 py-0.5 rounded-full text-2xs font-medium hover:opacity-80 transition-opacity flex items-center gap-1"
+											style={{
+												backgroundColor: theme.colors.accent + '20',
+												color: theme.colors.accent,
+												border: `1px solid ${theme.colors.accent}40`,
+											}}
+											title="Create new group"
+											data-section-action
+										>
+											<Plus className="w-3 h-3" />
+											<span>New Group</span>
+										</button>
+									)}
+								</div>
+
+								{!ungroupedCollapsed ? (
+									<div
+										className="flex flex-col border-l ml-4"
+										data-group-body
+										style={{ borderColor: theme.colors.border }}
+									>
+										{ungroupedAgentSessions.map((session) =>
+											renderSessionWithWorktrees(session, 'ungrouped', { keyPrefix: 'ungrouped' })
+										)}
+									</div>
+								) : (
+									/* Collapsed Ungrouped Palette - uses subdivided pills for worktrees */
+									renderCollapsedPills(ungroupedAgentParentSessions, 'ungrouped-collapsed', () =>
+										setUngroupedCollapsed(false)
+									)
 								)}
 							</div>
-							{!showUnreadAgentsOnly && !isSecondaryWindow && (
-								<div className="mt-4 px-3">
+						) : !activeVirtualGrouping &&
+						  !isSecondaryWindow &&
+						  groups.length > 0 &&
+						  !showUnreadAgentsOnly ? (
+							/* NO UNGROUPED AGENTS - Show drop zone for ungrouping + New Group button */
+							<div
+								className="mt-4 px-3"
+								onDragOver={handleDragOver}
+								onDragEnter={() => handleDropTargetEnter(UNGROUPED_DROP_TARGET)}
+								onDragLeave={handleDropTargetLeave}
+								onDrop={handleUngroupedDrop}
+							>
+								{/* Drop zone indicator when dragging - intensifies on hover so the
+							    drop destination is obvious, matching the group-header affordance. */}
+								{(draggingSessionId || draggingGroupId) && (
+									<div
+										className="mb-2 px-3 py-2 rounded border-2 border-dashed text-center text-xs transition-colors"
+										style={{
+											borderColor: theme.colors.accent,
+											color:
+												dragOverTarget === UNGROUPED_DROP_TARGET
+													? theme.colors.textMain
+													: theme.colors.textDim,
+											backgroundColor:
+												dragOverTarget === UNGROUPED_DROP_TARGET
+													? `${theme.colors.accent}33`
+													: theme.colors.accent + '10',
+										}}
+									>
+										Drop here to ungroup
+									</div>
+								)}
+								{!studio && (
 									<button
+										type="button"
 										onClick={() => createNewGroup()}
 										className="w-full px-2 py-1.5 rounded-full text-2xs font-medium hover:opacity-80 transition-opacity flex items-center justify-center gap-1"
 										style={{
@@ -2175,279 +3673,217 @@ function SessionListInner(props: SessionListProps) {
 											border: `1px solid ${theme.colors.accent}40`,
 										}}
 										title="Create new group"
-									>
-										<Plus className="w-3 h-3" />
-										<span>New Group</span>
-									</button>
-								</div>
-							)}
-						</>
-					) : !activeVirtualGrouping && hasDisplayGroups && ungroupedSessions.length > 0 ? (
-						/* UNGROUPED FOLDER - Groups exist and there are ungrouped agents */
-						<div
-							className="mb-1 mt-4 rounded"
-							style={
-								dragOverTarget === UNGROUPED_DROP_TARGET
-									? {
-											outline: `1px dashed ${theme.colors.accent}`,
-											outlineOffset: '-2px',
-											backgroundColor: `${theme.colors.accent}14`,
-										}
-									: undefined
-							}
-							onDragEnter={() => handleDropTargetEnter(UNGROUPED_DROP_TARGET)}
-							onDragLeave={handleDropTargetLeave}
-						>
-							<div
-								className="px-3 py-1.5 flex items-center justify-between cursor-pointer row-hover group"
-								style={
-									dragOverTarget === UNGROUPED_DROP_TARGET
-										? { backgroundColor: `${theme.colors.accent}33` }
-										: undefined
-								}
-								onClick={() => setUngroupedCollapsed(!ungroupedCollapsed)}
-								onDragOver={handleDragOver}
-								onDrop={handleUngroupedDrop}
-							>
-								<div
-									className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider flex-1"
-									style={{ color: theme.colors.textDim }}
-								>
-									{ungroupedCollapsed ? (
-										<ChevronRight className="w-3 h-3" />
-									) : (
-										<ChevronDown className="w-3 h-3" />
-									)}
-									<Folder className="w-3.5 h-3.5" />
-									<span>
-										Ungrouped Agents
-										{showLeftPanelGroupMemberCount && sortedUngroupedParentSessions.length > 0 && (
-											<span className="ml-1 opacity-60">
-												({sortedUngroupedParentSessions.length})
-											</span>
-										)}
-									</span>
-									<WizardIndicator
-										active={wizardRollup.groups.has(null)}
-										generatingDocs={!!wizardRollup.groups.get(null)?.isGeneratingDocs}
-									/>
-								</div>
-								{!showUnreadAgentsOnly && (
-									<button
-										onClick={(e) => {
-											e.stopPropagation();
-											createNewGroup();
-										}}
-										className="px-2 py-0.5 rounded-full text-2xs font-medium hover:opacity-80 transition-opacity flex items-center gap-1"
-										style={{
-											backgroundColor: theme.colors.accent + '20',
-											color: theme.colors.accent,
-											border: `1px solid ${theme.colors.accent}40`,
-										}}
-										title="Create new group"
+										data-new-group-action
 									>
 										<Plus className="w-3 h-3" />
 										<span>New Group</span>
 									</button>
 								)}
 							</div>
+						) : null}
 
-							{!ungroupedCollapsed ? (
-								<div
-									className="flex flex-col border-l ml-4"
-									style={{ borderColor: theme.colors.border }}
-								>
-									{sortedUngroupedSessions.map((session) =>
-										renderSessionWithWorktrees(session, 'ungrouped', { keyPrefix: 'ungrouped' })
-									)}
-								</div>
-							) : (
-								/* Collapsed Ungrouped Palette - uses subdivided pills for worktrees */
-								<CollapsedSessionPillRows
-									sessions={sortedUngroupedParentSessions}
-									keyPrefix="ungrouped-collapsed"
-									maxPerRow={leftPanelCollapsedPillsPerRow}
-									onContainerClick={() => setUngroupedCollapsed(false)}
-									theme={theme}
-									activeBatchSessionIds={activeBatchSessionIds}
-									leftSidebarWidth={leftSidebarWidthState}
-									contextWarningYellowThreshold={contextWarningYellowThreshold}
-									contextWarningRedThreshold={contextWarningRedThreshold}
-									getFileCount={getFileCount}
-									getWorktreeChildren={getWorktreeChildren}
-									setActiveSessionId={setActiveSessionId}
-								/>
-							)}
-						</div>
-					) : !activeVirtualGrouping &&
-					  !isSecondaryWindow &&
-					  groups.length > 0 &&
-					  !showUnreadAgentsOnly ? (
-						/* NO UNGROUPED AGENTS - Show drop zone for ungrouping + New Group button */
-						<div
-							className="mt-4 px-3"
-							onDragOver={handleDragOver}
-							onDragEnter={() => handleDropTargetEnter(UNGROUPED_DROP_TARGET)}
-							onDragLeave={handleDropTargetLeave}
-							onDrop={handleUngroupedDrop}
-						>
-							{/* Drop zone indicator when dragging - intensifies on hover so the
-							    drop destination is obvious, matching the group-header affordance. */}
-							{(draggingSessionId || draggingGroupId) && (
-								<div
-									className="mb-2 px-3 py-2 rounded border-2 border-dashed text-center text-xs transition-colors"
-									style={{
-										borderColor: theme.colors.accent,
-										color:
-											dragOverTarget === UNGROUPED_DROP_TARGET
-												? theme.colors.textMain
-												: theme.colors.textDim,
-										backgroundColor:
-											dragOverTarget === UNGROUPED_DROP_TARGET
-												? `${theme.colors.accent}33`
-												: theme.colors.accent + '10',
-									}}
-								>
-									Drop here to ungroup
-								</div>
-							)}
-							<button
-								onClick={() => createNewGroup()}
-								className="w-full px-2 py-1.5 rounded-full text-2xs font-medium hover:opacity-80 transition-opacity flex items-center justify-center gap-1"
-								style={{
-									backgroundColor: theme.colors.accent + '20',
-									color: theme.colors.accent,
-									border: `1px solid ${theme.colors.accent}40`,
-								}}
-								title="Create new group"
-							>
-								<Plus className="w-3 h-3" />
-								<span>New Group</span>
-							</button>
-						</div>
-					) : null}
+						{/* ARCHIVED THREADS FALLBACK - when Studio's Threads section is not
+					    drawn (Classic mode, plugin virtual grouping, or secondary windows),
+					    keep archived threads reachable and restorable at the foot of the list. */}
+						{!studio && archivedConversationSessions.length > 0 && (
+							<ArchivedThreadsDrawer
+								theme={theme}
+								archivedConversations={archivedConversationSessions}
+								activeSessionId={activeSessionId}
+								activeGroupChatId={activeGroupChatId}
+								sidebarExtraSelection={sidebarExtraSelection}
+								onSelectSession={setActiveSessionId}
+								onDeleteArchivedSession={handleDeleteSession}
+								onContextMenu={(e, thread) => handleContextMenu(e, thread.id)}
+							/>
+						)}
 
-					{/* SHOW HIDDEN - only exists once something is actually parked, so the
+						{/* SHOW HIDDEN - only exists once something is actually parked, so the
 					    foot of the list stays empty for anyone not using the feature. It is
 					    the ONLY way back to a hidden group: its header is off the list, so
 					    the right-click that hid it is out of reach. Suppressed while the
 					    unread filter is on, like the other list-foot controls. */}
-					{!activeVirtualGrouping &&
-						!isSecondaryWindow &&
-						!showUnreadAgentsOnly &&
-						hiddenGroupCount > 0 && (
-							<div className="mt-2 px-3">
-								<button
-									type="button"
-									onClick={() => setShowHiddenGroups(!showHiddenGroups)}
-									disabled={!settingsLoaded}
-									aria-pressed={showHiddenGroups}
-									data-testid="show-hidden-groups-toggle"
-									className="w-full px-2 py-1.5 rounded-full text-2xs font-medium hover:opacity-80 transition-opacity flex items-center justify-center gap-1 disabled:opacity-40 disabled:cursor-default"
-									style={{
-										backgroundColor: showHiddenGroups ? theme.colors.accent + '20' : 'transparent',
-										color: showHiddenGroups ? theme.colors.accent : theme.colors.textDim,
-										border: `1px solid ${showHiddenGroups ? theme.colors.accent + '40' : theme.colors.border}`,
-									}}
-									title={
-										showHiddenGroups
-											? 'Suppress hidden groups from this list again'
-											: `Reveal ${hiddenGroupCount} hidden group${hiddenGroupCount === 1 ? '' : 's'}`
+						{!activeVirtualGrouping &&
+							!isSecondaryWindow &&
+							!showUnreadAgentsOnly &&
+							hiddenGroupCount > 0 && (
+								<div className="mt-2 px-3">
+									<button
+										type="button"
+										onClick={() => setShowHiddenGroups(!showHiddenGroups)}
+										disabled={!settingsLoaded}
+										aria-pressed={showHiddenGroups}
+										data-testid="show-hidden-groups-toggle"
+										className="w-full px-2 py-1.5 rounded-full text-2xs font-medium hover:opacity-80 transition-opacity flex items-center justify-center gap-1 disabled:opacity-40 disabled:cursor-default"
+										style={{
+											backgroundColor: showHiddenGroups
+												? theme.colors.accent + '20'
+												: 'transparent',
+											color: showHiddenGroups ? theme.colors.accent : theme.colors.textDim,
+											border: `1px solid ${showHiddenGroups ? theme.colors.accent + '40' : theme.colors.border}`,
+										}}
+										title={
+											showHiddenGroups
+												? 'Suppress hidden groups from this list again'
+												: `Reveal ${hiddenGroupCount} hidden group${hiddenGroupCount === 1 ? '' : 's'}`
+										}
+									>
+										{showHiddenGroups ? (
+											<EyeOff className="w-3 h-3" />
+										) : (
+											<Eye className="w-3 h-3" />
+										)}
+										<span>
+											{showHiddenGroups ? 'Hide Hidden' : 'Show Hidden'} ({hiddenGroupCount})
+										</span>
+									</button>
+								</div>
+							)}
+
+						{/* Flexible spacer to push group chats to bottom. `data-group-chats-spacer`
+					    is a styling hook only: Studio (studio.css) collapses it so group chats
+					    follow the agent list. */}
+						<div className="flex-grow min-h-4" data-group-chats-spacer />
+
+						{/* GROUP CHATS SECTION - Only show when at least 2 AI agents exist */}
+						{groupChatSectionDrawn &&
+							onNewGroupChat &&
+							onOpenGroupChat &&
+							onEditGroupChat &&
+							onRenameGroupChat &&
+							onDeleteGroupChat && (
+								<GroupChatList
+									theme={theme}
+									groupChats={groupChats}
+									activeGroupChatId={activeGroupChatId}
+									keyboardSelectedChatId={
+										activeFocus === 'sidebar' && sidebarExtraSelection?.kind === 'groupChat'
+											? sidebarExtraSelection.id
+											: null
 									}
-								>
-									{showHiddenGroups ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
-									<span>
-										{showHiddenGroups ? 'Hide Hidden' : 'Show Hidden'} ({hiddenGroupCount})
-									</span>
-								</button>
-							</div>
-						)}
+									onOpenGroupChat={onOpenGroupChat}
+									onNewGroupChat={onNewGroupChat}
+									onEditGroupChat={onEditGroupChat}
+									onRenameGroupChat={onRenameGroupChat}
+									onDeleteGroupChat={onDeleteGroupChat}
+									onArchiveGroupChat={onArchiveGroupChat}
+									onDeleteAllArchivedGroupChats={onDeleteAllArchivedGroupChats}
+									isExpanded={groupChatsExpanded}
+									onExpandedChange={setGroupChatsExpanded}
+									sortAlphabetical={groupChatSortAlphabetical}
+									onSortAlphabeticalChange={setGroupChatSortAlphabetical}
+									groupChatState={groupChatState}
+									participantStates={participantStates}
+									groupChatStates={groupChatStates}
+									allGroupChatParticipantStates={allGroupChatParticipantStates}
+									showUnreadAgentsOnly={showUnreadAgentsOnly}
+									unreadGroupChatIds={unreadGroupChatIds}
+								/>
+							)}
 
-					{/* Flexible spacer to push group chats to bottom */}
-					<div className="flex-grow min-h-4" />
-
-					{/* GROUP CHATS SECTION - Only show when at least 2 AI agents exist */}
-					{onNewGroupChat &&
-						onOpenGroupChat &&
-						onEditGroupChat &&
-						onRenameGroupChat &&
-						onDeleteGroupChat &&
-						sessions.filter((s) => s.toolType !== 'terminal').length >= 2 && (
-							<GroupChatList
-								theme={theme}
-								groupChats={groupChats}
-								activeGroupChatId={activeGroupChatId}
-								keyboardSelectedChatId={
-									activeFocus === 'sidebar' && sidebarExtraSelection?.kind === 'groupChat'
-										? sidebarExtraSelection.id
-										: null
-								}
-								onOpenGroupChat={onOpenGroupChat}
-								onNewGroupChat={onNewGroupChat}
-								onEditGroupChat={onEditGroupChat}
-								onRenameGroupChat={onRenameGroupChat}
-								onDeleteGroupChat={onDeleteGroupChat}
-								onArchiveGroupChat={onArchiveGroupChat}
-								onDeleteAllArchivedGroupChats={onDeleteAllArchivedGroupChats}
-								isExpanded={groupChatsExpanded}
-								onExpandedChange={setGroupChatsExpanded}
-								sortAlphabetical={groupChatSortAlphabetical}
-								onSortAlphabeticalChange={setGroupChatSortAlphabetical}
-								groupChatState={groupChatState}
-								participantStates={participantStates}
-								groupChatStates={groupChatStates}
-								allGroupChatParticipantStates={allGroupChatParticipantStates}
-								showUnreadAgentsOnly={showUnreadAgentsOnly}
-								unreadGroupChatIds={unreadGroupChatIds}
-							/>
+						{studio && archivedConversationSessions.length > 0 && (
+							<section aria-label="Archived" data-list-section data-studio-archived>
+								<div data-list-heading>
+									<button
+										id="sidebar-archived-toggle"
+										type="button"
+										aria-expanded={showArchivedThreads}
+										onClick={() => setShowArchivedThreads((show) => !show)}
+									>
+										<span>Archived</span>
+										{showArchivedThreads ? (
+											<ChevronDown size={13} aria-hidden="true" />
+										) : (
+											<ChevronRight size={13} aria-hidden="true" />
+										)}
+										{!showArchivedThreads && (
+											<span data-studio-row-side>{archivedConversationSessions.length}</span>
+										)}
+									</button>
+								</div>
+								{showArchivedThreads &&
+									archivedConversationSessions.map((thread) => (
+										<StudioRow
+											key={thread.id}
+											session={thread}
+											theme={theme}
+											prefs={sessionItemDisplayPrefs}
+											status={null}
+											age={studioActivityAge(thread.archivedAt ?? 0)}
+											isActive={isDrawnActive(thread.id)}
+											phone={isPhone}
+											onSelect={selectStudioRow}
+											onRestore={restoreStudioRow}
+											onDelete={handleDeleteSession}
+											onContextMenu={handleContextMenu}
+										/>
+									))}
+							</section>
 						)}
-				</div>
-			) : (
-				/* SIDEBAR CONTENT: SKINNY MODE */
-				<SkinnySidebar
+					</div>
+				) : (
+					/* SIDEBAR CONTENT: SKINNY MODE */
+					<SkinnySidebar
+						theme={theme}
+						sortedSessions={railSessions}
+						projectThreads={renderStudioThreadsSection}
+						activeSessionId={activeSessionId}
+						groups={sortedGroups}
+						activeBatchSessionIds={activeBatchSessionIds}
+						contextWarningYellowThreshold={contextWarningYellowThreshold}
+						contextWarningRedThreshold={contextWarningRedThreshold}
+						getFileCount={getFileCount}
+						setActiveSessionId={setActiveSessionId}
+						handleContextMenu={handleContextMenu}
+						visibleSessions={visibleRailSessions}
+						showInitials={showLeftPanelCollapsedInitials}
+						statusOf={studio ? statusOf : undefined}
+						worktreeChildrenByParentId={sortedWorktreeChildrenByParentId}
+					/>
+				)}
+			</div>
+
+			<div data-sidebar-bottom className="contents">
+				{studio && ompWorkbenchEnabled && !isSecondaryWindow && leftSidebarOpen && (
+					<Suspense fallback={null}>
+						<OmpStudioSidebarDock theme={theme} />
+					</Suspense>
+				)}
+				{studio && leftSidebarOpen && <StudioSidebarNotices theme={theme} />}
+				<SidebarActions
 					theme={theme}
-					sortedSessions={sortedSessions}
-					activeSessionId={activeSessionId}
-					groups={groups}
-					activeBatchSessionIds={activeBatchSessionIds}
-					contextWarningYellowThreshold={contextWarningYellowThreshold}
-					contextWarningRedThreshold={contextWarningRedThreshold}
-					getFileCount={getFileCount}
-					setActiveSessionId={setActiveSessionId}
-					handleContextMenu={handleContextMenu}
+					leftSidebarOpen={leftSidebarOpen}
+					hasNoSessions={liveSessions.length === 0}
+					shortcuts={shortcuts}
 					showUnreadAgentsOnly={showUnreadAgentsOnly}
-					stuckOutageSignature={stuckOutageSignature}
-					showInitials={showLeftPanelCollapsedInitials}
+					hasUnreadAgents={hasUnreadAgents}
+					addNewSession={addNewSession}
+					openFeedback={props.openFeedback}
+					toggleShowUnreadAgentsOnly={toggleShowUnreadAgentsOnly}
 				/>
-			)}
-
-			{/* SIDEBAR BOTTOM ACTIONS */}
-			<SidebarActions
-				theme={theme}
-				leftSidebarOpen={leftSidebarOpen}
-				hasNoSessions={sessions.length === 0}
-				shortcuts={shortcuts}
-				showUnreadAgentsOnly={showUnreadAgentsOnly}
-				hasUnreadAgents={hasUnreadAgents}
-				sidebarWidth={leftSidebarWidthState}
-				addNewSession={addNewSession}
-				openFeedback={props.openFeedback}
-				toggleShowUnreadAgentsOnly={toggleShowUnreadAgentsOnly}
-			/>
+			</div>
 
 			{/* Session Context Menu */}
 			{contextMenu && contextMenuSession && (
-				<SessionContextMenu
+				<SessionMenu
 					x={contextMenu.x}
 					y={contextMenu.y}
+					focusOnOpen={contextMenu.fromKeyboard}
+					anchor={contextMenu.anchor}
+					onActivate={() => {
+						if (activeSessionId !== contextMenuSession.id || activeGroupChatId) {
+							setActiveSessionId(contextMenuSession.id);
+						}
+					}}
 					theme={theme}
 					session={contextMenuSession}
 					groups={groups}
 					hasWorktreeChildren={sessions.some((s) => s.parentSessionId === contextMenuSession.id)}
 					onRename={() => {
-						setRenameInstanceValue(contextMenuSession.name);
-						setRenameInstanceSessionId(contextMenuSession.id);
-						setRenameInstanceModalOpen(true);
+						useModalStore.getState().openModal('renameInstance', {
+							sessionId: contextMenuSession.id,
+							value: contextMenuSession.name,
+						});
 					}}
 					onEdit={() => onEditAgent(contextMenuSession)}
 					onDuplicate={() => {
@@ -2456,10 +3892,33 @@ function SessionListInner(props: SessionListProps) {
 							.openModal('newInstance', { duplicatingSessionId: contextMenuSession.id });
 						setContextMenu(null);
 					}}
+					onExport={
+						canExportAgent(contextMenuSession)
+							? () =>
+									useModalStore
+										.getState()
+										.openModal('agentExport', { sessionId: contextMenuSession.id })
+							: undefined
+					}
 					onToggleBookmark={() => toggleBookmark(contextMenuSession.id)}
 					showGroupActions={!activeVirtualGrouping}
 					onMoveToGroup={(groupId) => handleMoveToGroup(contextMenuSession.id, groupId)}
 					onDelete={() => handleDeleteSession(contextMenuSession.id)}
+					onArchive={
+						isConversationSession(contextMenuSession)
+							? () => void archiveConversation(contextMenuSession.id)
+							: undefined
+					}
+					onRestore={
+						isArchivedConversation(contextMenuSession)
+							? () => void unarchiveConversation(contextMenuSession.id)
+							: undefined
+					}
+					onPromoteToAgent={
+						isConversationSession(contextMenuSession)
+							? () => promoteConversationToAgent(contextMenuSession.id)
+							: undefined
+					}
 					onDismiss={() => setContextMenu(null)}
 					onCreatePR={
 						onOpenCreatePR && contextMenuSession.parentSessionId
@@ -2550,13 +4009,13 @@ function SessionListInner(props: SessionListProps) {
 							: undefined
 					}
 					onRename={() => {
-						const modalActions = getModalActions();
-						modalActions.setRenameGroupId(groupContextMenuGroup.id);
-						modalActions.setRenameGroupValue(groupContextMenuGroup.name);
-						modalActions.setRenameGroupEmoji(groupContextMenuGroup.emoji);
-						modalActions.setRenameGroupIcon(groupContextMenuGroup.icon);
-						modalActions.setRenameGroupColor(groupContextMenuGroup.color);
-						modalActions.setRenameGroupModalOpen(true);
+						useModalStore.getState().openModal('renameGroup', {
+							groupId: groupContextMenuGroup.id,
+							value: groupContextMenuGroup.name,
+							emoji: groupContextMenuGroup.emoji,
+							icon: groupContextMenuGroup.icon,
+							color: groupContextMenuGroup.color,
+						});
 					}}
 					onNewAgent={() => {
 						// Expand the group so the new agent is visible when it lands here.
@@ -2566,6 +4025,15 @@ function SessionListInner(props: SessionListProps) {
 						useModalStore.getState().openModal('newInstance', {
 							duplicatingSessionId: null,
 							presetGroupId: groupContextMenuGroup.id,
+						});
+					}}
+					onImportAgent={() => {
+						// Expand the group so the imported agents are visible when they land.
+						if (groupContextMenuGroup.collapsed) {
+							toggleGroup(groupContextMenuGroup.id);
+						}
+						useModalStore.getState().openModal('agentImport', {
+							groupId: groupContextMenuGroup.id,
 						});
 					}}
 					onDelete={

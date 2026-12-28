@@ -20,6 +20,7 @@
  */
 
 import type { Session, SessionState, AITab } from '../types';
+import { settleOpenToolCalls } from '../../shared/types';
 import { parseSessionId } from './sessionIdParser';
 
 /**
@@ -33,6 +34,7 @@ export interface LiveAiTurn {
 	/** The AI tab the turn was spawned on. */
 	tabId: string;
 	/** OS pid of the agent process. */
+	/** OS PID, or 0 for a Host-owned Relay turn cancelled by session ID. */
 	pid: number;
 	/** When main started the process, for the elapsed-time pill. */
 	startTime?: number;
@@ -97,6 +99,8 @@ function earliestStart(turns: LiveAiTurn[], now: number): number {
  * `state === 'error'` is left alone: a limit pause is deliberately restored as
  * a live error so auto-resume re-finds it, and overwriting that with 'busy'
  * would hide the pause the coordinator is waiting on.
+ * A live process can also be blocked on user input: preserve the host's
+ * `waiting_input` signal until it explicitly resolves that request.
  */
 export function applyLiveAiTurns(
 	sessions: Session[],
@@ -107,6 +111,16 @@ export function applyLiveAiTurns(
 
 	const bySession = new Map<string, LiveAiTurn[]>();
 	for (const turn of turns) {
+		if (turn.pid === 0) {
+			// Host Relay has no process:exit event. A delayed query must not
+			// resurrect a turn whose newer lifecycle metadata already settled.
+			const session = sessions.find((candidate) => candidate.id === turn.sessionId);
+			const tab = [...(session?.aiTabs ?? []), ...(session?.orphanedThinkingTabs ?? [])].find(
+				(candidate) => candidate.id === turn.tabId
+			);
+			const status = tab?.relayConversation?.status;
+			if (status !== 'queued' && status !== 'running') continue;
+		}
 		const existing = bySession.get(turn.sessionId);
 		if (existing) existing.push(turn);
 		else bySession.set(turn.sessionId, [turn]);
@@ -134,7 +148,7 @@ export function applyLiveAiTurns(
 		changed = true;
 		return {
 			...session,
-			state: 'busy' as SessionState,
+			state: session.state === 'waiting_input' ? session.state : ('busy' as SessionState),
 			busySource: 'ai' as const,
 			thinkingStartTime: earliestStart(sessionTurns, now),
 			aiPid: sessionTurns[0].pid,
@@ -145,5 +159,29 @@ export function applyLiveAiTurns(
 		};
 	});
 
+	return changed ? next : sessions;
+}
+
+/**
+ * Close the tool rows a turn left open on tabs nothing runs on any more: the app quit or crashed
+ * mid-call, so no exit was ever heard. `turns` is main's whole process table; a tab in it, or
+ * drawn busy for another reason (a hosted turn), keeps its open rows.
+ */
+export function settleEndedToolCalls(sessions: Session[], turns: LiveAiTurn[]): Session[] {
+	const live = new Set(turns.map((turn) => turn.tabId));
+	let changed = false;
+	const next = sessions.map((session) => {
+		let touched = false;
+		const aiTabs = session.aiTabs.map((tab) => {
+			if (tab.state === 'busy' || live.has(tab.id)) return tab;
+			const logs = settleOpenToolCalls(tab.logs);
+			if (logs === tab.logs) return tab;
+			touched = true;
+			return { ...tab, logs };
+		});
+		if (!touched) return session;
+		changed = true;
+		return { ...session, aiTabs };
+	});
 	return changed ? next : sessions;
 }

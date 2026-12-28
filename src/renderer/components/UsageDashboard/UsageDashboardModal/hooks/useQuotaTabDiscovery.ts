@@ -1,12 +1,10 @@
 import { useEffect, useRef } from 'react';
-import { useClaudeUsageStore } from '../../../../stores/claudeUsageStore';
-import { useCodexUsageStore } from '../../../../stores/codexUsageStore';
-import { logger } from '../../../../utils/logger';
-import {
-	hasUsefulAnthropicQuotaDetails,
-	hasUsefulCodexQuotaDetails,
-} from '../../../../../shared/usageQuota';
+import { QUOTA_SOURCES } from '../../quota/quotaSources';
 
+/**
+ * Samples plan quota once per open for every source in `QUOTA_SOURCES` with no
+ * usable reading, so the Provider Usage tab and its groups can appear.
+ */
 export function useQuotaTabDiscovery(isOpen: boolean, usageStatsTabEnabled: boolean): void {
 	const quotaSampledForOpenRef = useRef(false);
 
@@ -20,40 +18,12 @@ export function useQuotaTabDiscovery(isOpen: boolean, usageStatsTabEnabled: bool
 		quotaSampledForOpenRef.current = true;
 
 		void (async () => {
-			await Promise.all([
-				useClaudeUsageStore.getState().refresh(),
-				useCodexUsageStore.getState().refresh(),
-			]);
-
-			const claudeHasData = Object.values(useClaudeUsageStore.getState().snapshots).some(
-				hasUsefulAnthropicQuotaDetails
+			await Promise.all(QUOTA_SOURCES.map((source) => source.load()));
+			// The store owns the sample, so the panel's Refresh button shows it
+			// in flight and a click while it runs joins it instead of stacking.
+			await Promise.all(
+				QUOTA_SOURCES.filter((source) => !source.hasDetails()).map((source) => source.sample())
 			);
-			const codexHasData = Object.values(useCodexUsageStore.getState().snapshots).some(
-				hasUsefulCodexQuotaDetails
-			);
-
-			const jobs: Promise<unknown>[] = [];
-			if (!claudeHasData) {
-				jobs.push(
-					window.maestro.agents
-						.refreshClaudeUsageSnapshots()
-						.then(() => useClaudeUsageStore.getState().refresh())
-						.catch((err) => {
-							logger.warn('Failed to sample Anthropic usage details:', undefined, err);
-						})
-				);
-			}
-			if (!codexHasData) {
-				jobs.push(
-					window.maestro.agents
-						.refreshCodexUsageSnapshots()
-						.then(() => useCodexUsageStore.getState().refresh())
-						.catch((err) => {
-							logger.warn('Failed to sample OpenAI usage details:', undefined, err);
-						})
-				);
-			}
-			await Promise.all(jobs);
 		})();
 	}, [isOpen, usageStatsTabEnabled]);
 }

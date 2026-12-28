@@ -17,19 +17,59 @@ import {
 	QUEUE_STEER_RENDERER_TIMEOUT_MS,
 	QUEUE_STEER_ROUND_TRIP_TIMEOUT_MS,
 	STEERING_REPLY_TIMEOUT_MS,
-	startsWithTuiCommandPrefix,
+	readsAsTuiCommand,
+	STEERING_TURN_FINISHED_DETAIL,
+	steerRefusalSentence,
 } from '../../shared/chatSteering';
 
-describe('startsWithTuiCommandPrefix', () => {
+describe('steerRefusalSentence', () => {
+	const fallback = 'The agent could not take the message right now.';
+
+	it('turns a blocking-dialog name into a sentence, not a bare noun phrase', () => {
+		expect(
+			steerRefusalSentence({ refusal: 'blocking-dialog', detail: 'a permission prompt' }, fallback)
+		).toBe('A permission prompt is waiting for an answer, so the message was not typed.');
+	});
+
+	it('capitalizes a lowercase clause and closes it with a period', () => {
+		expect(
+			steerRefusalSentence(
+				{ refusal: 'not-running', detail: STEERING_TURN_FINISHED_DETAIL },
+				fallback
+			)
+		).toBe('That turn has already finished, so there is nothing to steer.');
+	});
+
+	it('leaves a detail that is already a sentence alone', () => {
+		expect(steerRefusalSentence({ detail: 'The editor is busy.' }, fallback)).toBe(
+			'The editor is busy.'
+		);
+	});
+
+	it('uses the fallback when there is no detail', () => {
+		expect(steerRefusalSentence({ refusal: 'tui-exited' }, fallback)).toBe(fallback);
+		expect(steerRefusalSentence({ refusal: 'blocking-dialog', detail: '  ' }, fallback)).toBe(
+			fallback
+		);
+	});
+});
+
+describe('readsAsTuiCommand', () => {
 	it('flags text a TUI reads as a slash command or bash mode, after leading whitespace', () => {
 		for (const text of ['/compact', '!commit', '  /clear', '\n\t!ls']) {
-			expect(startsWithTuiCommandPrefix(text)).toBe(true);
+			expect(readsAsTuiCommand(text)).toBe(true);
+		}
+	});
+
+	it('flags an exit word alone, which quits the TUI and the turn with it', () => {
+		for (const text of ['exit', ' quit\n', ':q', ':q!', ':wq', ':wq!']) {
+			expect(readsAsTuiCommand(text)).toBe(true);
 		}
 	});
 
 	it('leaves a message with a slash or bang later on alone', () => {
-		for (const text of ['see a/b', 'done!', '', '   ']) {
-			expect(startsWithTuiCommandPrefix(text)).toBe(false);
+		for (const text of ['see a/b', 'done!', '', '   ', 'Exit', 'exit now', ':qa']) {
+			expect(readsAsTuiCommand(text)).toBe(false);
 		}
 	});
 });

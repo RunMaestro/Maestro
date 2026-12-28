@@ -14,7 +14,11 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { requestEditLastQueuedMessage } from '../../../renderer/services/editQueuedMessage';
+import {
+	requestEditLastQueuedMessage,
+	saveGroupChatQueuedItemEdit,
+} from '../../../renderer/services/editQueuedMessage';
+import { useGroupChatStore } from '../../../renderer/stores/groupChatStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useUIStore } from '../../../renderer/stores/uiStore';
 import { notifyCenterFlash } from '../../../renderer/stores/centerFlashStore';
@@ -61,6 +65,7 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	useUIStore.setState({ editingQueuedItemId: null } as never);
 	useSessionStore.setState({ sessions: [], activeSessionId: null } as never);
+	useGroupChatStore.setState({ activeGroupChatId: null, groupChatQueues: {} } as never);
 });
 
 describe('requestEditLastQueuedMessage', () => {
@@ -171,5 +176,81 @@ describe('requestEditLastQueuedMessage', () => {
 	it('reports no agent rather than throwing when nothing is selected', () => {
 		expect(requestEditLastQueuedMessage()).toBe(false);
 		expect(flashMessage()).toBe('No agent selected');
+	});
+
+	describe('in a group chat room', () => {
+		const roomItem = (id: string, extra: object = {}) => ({ id, timestamp: 1, text: id, ...extra });
+		const openRoom = (items: object[]) =>
+			useGroupChatStore.setState({
+				activeGroupChatId: 'chat-1',
+				groupChatQueues: { 'chat-1': { items, paused: false } },
+			} as never);
+
+		it("edits the room's newest queued message, never the agent's under the room", () => {
+			seed({
+				aiTabs: [tab('tab-1')],
+				activeTabId: 'tab-1',
+				executionQueue: [queued('q1', 'tab-1')],
+			});
+			openRoom([roomItem('r1'), roomItem('r2')]);
+
+			expect(requestEditLastQueuedMessage()).toBe(true);
+			expect(useUIStore.getState().editingQueuedItemId).toBe('r2');
+		});
+
+		it('skips a message already on its way to the moderator', () => {
+			openRoom([roomItem('r1'), roomItem('r2', { sending: true })]);
+
+			expect(requestEditLastQueuedMessage()).toBe(true);
+			expect(useUIStore.getState().editingQueuedItemId).toBe('r1');
+		});
+
+		it('says which empty it hit', () => {
+			openRoom([]);
+			expect(requestEditLastQueuedMessage()).toBe(false);
+			expect(flashMessage()).toBe('Nothing queued to edit');
+
+			openRoom([roomItem('r1', { sending: true })]);
+			expect(requestEditLastQueuedMessage()).toBe(false);
+			expect(flashMessage()).toBe('The queued message is already being sent');
+			expect(useUIStore.getState().editingQueuedItemId).toBeNull();
+		});
+	});
+
+	describe('saveGroupChatQueuedItemEdit', () => {
+		const queueEdit = vi.fn();
+		beforeEach(() => {
+			queueEdit.mockReset();
+			(window as unknown as { maestro: unknown }).maestro = { groupChat: { queueEdit } };
+		});
+
+		it('sends the text and images to the room queue and reports a save', async () => {
+			queueEdit.mockResolvedValue({ outcome: 'saved' });
+			const patch = { text: 'new', images: ['data:x'], turnSettings: {} };
+
+			await expect(saveGroupChatQueuedItemEdit('chat-1', 'r1', patch)).resolves.toEqual({
+				saved: true,
+			});
+			expect(queueEdit).toHaveBeenCalledWith('chat-1', 'r1', { text: 'new', images: ['data:x'] });
+		});
+
+		it("keeps the modal open with main's reason when the message can no longer change", async () => {
+			queueEdit.mockResolvedValue({ outcome: 'sending' });
+
+			await expect(
+				saveGroupChatQueuedItemEdit('chat-1', 'r1', { text: 'x', images: [], turnSettings: {} })
+			).resolves.toEqual({ saved: false, reason: expect.stringMatching(/on its way/) });
+		});
+
+		it('reports a request that never reached the app', async () => {
+			queueEdit.mockRejectedValue(new Error('bridge down'));
+
+			const outcome = await saveGroupChatQueuedItemEdit('chat-1', 'r1', {
+				text: 'x',
+				images: [],
+				turnSettings: {},
+			});
+			expect(outcome.saved).toBe(false);
+		});
 	});
 });

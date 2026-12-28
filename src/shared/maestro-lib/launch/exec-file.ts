@@ -2,6 +2,8 @@ import { execFile, execFileSync, spawn } from 'child_process';
 import { promisify } from 'util';
 import * as path from 'path';
 import { isWindows } from '../../platformDetection';
+import { cmdShellArgsRefusal, quoteCommandForCmdShell } from './windows-command';
+import { escapeCmdArgs } from './windows-shell-escape';
 // Cycle-safe: processTree only reaches back into this module from inside its
 // own function bodies, so neither module's top level depends on the other.
 import { killProcessTreeNow } from '../control/process-tree';
@@ -34,6 +36,11 @@ export interface ExecResult {
 	 * - A string error code ('ENOENT', 'EPERM', 'EACCES', etc.) when the process couldn't be spawned
 	 */
 	exitCode: number | string;
+	/**
+	 * The signal that ended the process, when one did. A signal kill has no exit
+	 * code, so `exitCode` reads 1 then; check this to tell the two apart.
+	 */
+	signal?: string;
 }
 
 /**
@@ -44,16 +51,21 @@ export interface ExecResult {
  *   to prevent percent-sign escaping issues in arguments
  * - Executables (.exe, .com) can run directly
  */
+/** Return whether Windows must use a shell, including quoted npm shim paths. */
 export function needsWindowsShell(command: string): boolean {
 	const lowerCommand = command.toLowerCase();
+	const commandForDetection =
+		lowerCommand.startsWith('"') && lowerCommand.endsWith('"')
+			? lowerCommand.slice(1, -1)
+			: lowerCommand;
 
 	// Batch files always need shell
-	if (lowerCommand.endsWith('.cmd') || lowerCommand.endsWith('.bat')) {
+	if (commandForDetection.endsWith('.cmd') || commandForDetection.endsWith('.bat')) {
 		return true;
 	}
 
 	// Known executables don't need shell
-	if (lowerCommand.endsWith('.exe') || lowerCommand.endsWith('.com')) {
+	if (commandForDetection.endsWith('.exe') || commandForDetection.endsWith('.com')) {
 		return false;
 	}
 
@@ -73,14 +85,21 @@ export function needsWindowsShell(command: string): boolean {
 		'python3',
 		'pip',
 		'pip3',
+		'where',
+		'ssh',
+		'scp',
+		'powershell',
+		'pwsh',
+		'cloudflared',
+		'taskkill',
 	]);
-	const commandBaseName = lowerCommand.split(/[\\/]/).pop() || lowerCommand;
+	const commandBaseName = commandForDetection.split(/[\\/]/).pop() || commandForDetection;
 	if (knownExeCommands.has(commandBaseName)) {
 		return false;
 	}
 
 	// Other commands without extension still need shell for PATHEXT resolution
-	const hasExtension = path.extname(command).length > 0;
+	const hasExtension = path.extname(commandForDetection).length > 0;
 	return !hasExtension;
 }
 
@@ -151,6 +170,33 @@ function resolveExecOptions(options: ExecOptions | NodeJS.ProcessEnv | undefined
  * @param cwd - Working directory for the command
  * @param options - Additional options (input for stdin, env for environment)
  */
+type PreparedExec =
+	| { ok: true; command: string; args: string[]; shell: boolean }
+	| { ok: false; error: string };
+
+/**
+ * When a Windows command requires cmd.exe (`needsWindowsShell`), quote the
+ * command path, reject arguments cmd.exe cannot pass intact (newlines,
+ * `%VAR%` pairs, carets), and escape shell metacharacters before spawning.
+ */
+function prepareExecCommand(command: string, args: string[]): PreparedExec {
+	const useShell = isWindows() && needsWindowsShell(command);
+	if (!useShell) return { ok: true, command, args, shell: false };
+	const refusal = cmdShellArgsRefusal(args);
+	if (refusal) {
+		return {
+			ok: false,
+			error: `${command} only starts through cmd.exe, which ${refusal}`,
+		};
+	}
+	return {
+		ok: true,
+		command: quoteCommandForCmdShell(command),
+		args: escapeCmdArgs(args),
+		shell: true,
+	};
+}
+
 export async function execFileNoThrow(
 	command: string,
 	args: string[] = [],
@@ -164,17 +210,22 @@ export async function execFileNoThrow(
 		return execFileWithInput(command, args, cwd, input, timeout, env);
 	}
 
-	try {
-		// On Windows, some commands need shell execution
-		// This is safe because we're executing a specific file path, not user input
-		const useShell = isWindows() && needsWindowsShell(command);
+	const prepared = prepareExecCommand(command, args);
+	if (!prepared.ok) {
+		return {
+			stdout: '',
+			stderr: prepared.error,
+			exitCode: 1,
+		};
+	}
 
-		const { stdout, stderr } = await execFileAsync(command, args, {
+	try {
+		const { stdout, stderr } = await execFileAsync(prepared.command, prepared.args, {
 			cwd,
 			env,
 			encoding: 'utf8',
 			maxBuffer: EXEC_MAX_BUFFER,
-			shell: useShell,
+			shell: prepared.shell,
 			timeout,
 		});
 
@@ -200,6 +251,7 @@ export async function execFileNoThrow(
 				? `${error.stderr || ''}\nETIMEDOUT: process timed out after ${timeout}ms`
 				: error.stderr || error.message || '',
 			exitCode: isTimeout ? 'ETIMEDOUT' : (error.code ?? 1),
+			...(error.signal ? { signal: String(error.signal) } : {}),
 		};
 	}
 }
@@ -226,14 +278,21 @@ export async function execFileBufferNoThrow(
 	cwd?: string,
 	maxBuffer: number = EXEC_MAX_BUFFER
 ): Promise<ExecBufferResult> {
-	try {
-		const useShell = isWindows() && needsWindowsShell(command);
+	const prepared = prepareExecCommand(command, args);
+	if (!prepared.ok) {
+		return {
+			stdout: Buffer.alloc(0),
+			stderr: prepared.error,
+			exitCode: 1,
+		};
+	}
 
-		const { stdout, stderr } = await execFileAsync(command, args, {
+	try {
+		const { stdout, stderr } = await execFileAsync(prepared.command, prepared.args, {
 			cwd,
 			encoding: 'buffer',
 			maxBuffer,
-			shell: useShell,
+			shell: prepared.shell,
 		});
 
 		return {
@@ -283,12 +342,23 @@ export function execFileStreaming(
 	options: ExecStreamingOptions
 ): ExecStreamingHandle {
 	const { cwd, env, onChunk } = options;
-	const useShell = isWindows() && needsWindowsShell(command);
+	const prepared = prepareExecCommand(command, args);
+	if (!prepared.ok) {
+		return {
+			result: Promise.resolve({
+				stdout: '',
+				stderr: prepared.error,
+				exitCode: 1,
+			}),
+			cancel: () => {},
+		};
+	}
 
-	const child = spawn(command, args, {
+	const child = spawn(prepared.command, prepared.args, {
 		cwd,
 		env,
-		shell: useShell,
+		shell: prepared.shell,
+		windowsHide: true,
 		stdio: ['ignore', 'pipe', 'pipe'],
 	});
 
@@ -359,8 +429,9 @@ export function execFileStreaming(
 			// SIGTERM to the direct child is not enough: `git push` runs its hooks
 			// as children, so signalling git alone leaves a pre-push test suite
 			// running and the transfer neither dead nor finished. Kill the tree.
+			// No pid means the spawn failed, and `child.kill()` would then signal
+			// this process and its whole group on POSIX. `error` settles the result.
 			if (child.pid) killProcessTreeNow(child.pid, { label: `exec:${command}` });
-			else child.kill();
 		},
 	};
 }
@@ -369,6 +440,7 @@ export function execFileStreaming(
  * Execute a command with input written to stdin
  * Uses spawn to allow writing to the process stdin
  */
+/** Spawn with stdin, handle early closure, and terminate the whole tree on timeout. */
 async function execFileWithInput(
 	command: string,
 	args: string[],
@@ -377,60 +449,85 @@ async function execFileWithInput(
 	timeout?: number,
 	env?: NodeJS.ProcessEnv
 ): Promise<ExecResult> {
-	return new Promise((resolve) => {
-		const useShell = isWindows() && needsWindowsShell(command);
+	const prepared = prepareExecCommand(command, args);
+	if (!prepared.ok) {
+		return {
+			stdout: '',
+			stderr: prepared.error,
+			exitCode: 1,
+		};
+	}
 
-		const child = spawn(command, args, {
+	return new Promise((resolve) => {
+		const child = spawn(prepared.command, prepared.args, {
 			cwd,
 			env,
-			shell: useShell,
+			shell: prepared.shell,
+			windowsHide: true,
 			stdio: ['pipe', 'pipe', 'pipe'],
 		});
 
 		let stdout = '';
 		let stderr = '';
 		let killed = false;
-
-		// spawn() doesn't support timeout natively, so implement it manually
+		let settled = false;
+		let stdinError: NodeJS.ErrnoException | undefined;
 		let timer: ReturnType<typeof setTimeout> | undefined;
+		const settle = (result: ExecResult) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			resolve(result);
+		};
+		const timeoutResult = (): ExecResult => ({
+			stdout,
+			stderr: `${stderr}\nETIMEDOUT: process timed out after ${timeout}ms`,
+			exitCode: 'ETIMEDOUT',
+		});
+
 		if (timeout && timeout > 0) {
 			timer = setTimeout(() => {
 				killed = true;
-				child.kill();
+				if (child.pid) killProcessTreeNow(child.pid, { label: `exec:${command}` });
+				else child.kill();
 			}, timeout);
 		}
 
 		child.stdout?.on('data', (data) => {
 			stdout += data.toString();
 		});
-
 		child.stderr?.on('data', (data) => {
 			stderr += data.toString();
 		});
-
-		child.on('close', (code) => {
-			if (timer) clearTimeout(timer);
-			resolve({
-				stdout,
-				stderr: killed ? `${stderr}\nETIMEDOUT: process timed out after ${timeout}ms` : stderr,
-				exitCode: killed ? 'ETIMEDOUT' : (code ?? 1),
-			});
+		// A cancelled run resolves on exit, not close: a descendant that inherited
+		// the pipes must not hold the operation open after the tree is terminated.
+		child.on('exit', () => {
+			if (killed) settle(timeoutResult());
 		});
-
-		child.on('error', (err) => {
-			if (timer) clearTimeout(timer);
-			resolve({
-				stdout: '',
-				stderr: err.message,
-				exitCode: 1,
-			});
+		child.on('close', (code, signal) => {
+			settle(
+				killed
+					? timeoutResult()
+					: {
+							stdout,
+							stderr: stdinError ? `${stderr}${stderr ? '\n' : ''}${stdinError.message}` : stderr,
+							exitCode: stdinError?.code ?? code ?? 1,
+							...(signal ? { signal } : {}),
+						}
+			);
 		});
-
-		// Write input to stdin and close it
-		if (child.stdin) {
-			child.stdin.write(input);
-			child.stdin.end();
-		}
+		child.on('error', (err: NodeJS.ErrnoException) => {
+			settle({ stdout, stderr: stderr || err.message, exitCode: err.code ?? 1 });
+		});
+		// stdin emits its own errors when a CLI exits before the prompt is written.
+		// Without a listener, EPIPE is an uncaught exception in the host process.
+		child.stdin?.on('error', (error) => {
+			stdinError ??= error;
+		});
+		child.stdin?.write(input, (error) => {
+			if (error) stdinError ??= error;
+		});
+		child.stdin?.end();
 	});
 }
 

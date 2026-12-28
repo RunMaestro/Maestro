@@ -2,12 +2,14 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 
-vi.mock('fs', () => ({
-	readFileSync: vi.fn(),
-	existsSync: vi.fn(),
-}));
+vi.mock('fs', async () => (await import('../helpers/mockFs')).createMockFsSync());
 
-import { resolveSyncDir, isValidSyncPath, BOOTSTRAP_STORE_FILE } from '../../shared/syncPath';
+import {
+	resolveSyncDir,
+	isValidSyncPath,
+	isInsideInstallDir,
+	BOOTSTRAP_STORE_FILE,
+} from '../../shared/syncPath';
 
 const USER_DATA = '/Users/test/Library/Application Support/maestro';
 const SYNC_DIR = '/Users/test/iCloud/Maestro';
@@ -97,6 +99,33 @@ describe('shared/syncPath', () => {
 
 			expect(resolveSyncDir(USER_DATA)).toBe(USER_DATA);
 			expect(fs.existsSync).toHaveBeenCalledWith(SYNC_DIR);
+			expect(fs.mkdirSync).not.toHaveBeenCalled();
+		});
+
+		it('creates and selects a missing directory for a write, as the app does at startup', () => {
+			mockBootstrap(JSON.stringify({ customSyncPath: SYNC_DIR }));
+			vi.mocked(fs.existsSync).mockReturnValue(false);
+
+			expect(resolveSyncDir(USER_DATA, { create: true })).toBe(SYNC_DIR);
+			expect(fs.mkdirSync).toHaveBeenCalledWith(SYNC_DIR, { recursive: true });
+		});
+
+		it('falls back for a write when the missing directory cannot be created', () => {
+			mockBootstrap(JSON.stringify({ customSyncPath: SYNC_DIR }));
+			vi.mocked(fs.existsSync).mockReturnValue(false);
+			vi.mocked(fs.mkdirSync).mockImplementationOnce(() => {
+				throw new Error('EACCES: permission denied');
+			});
+
+			expect(resolveSyncDir(USER_DATA, { create: true })).toBe(USER_DATA);
+		});
+
+		it('never creates a directory the app would reject', () => {
+			mockBootstrap(JSON.stringify({ customSyncPath: 'relative/path' }));
+			vi.mocked(fs.existsSync).mockReturnValue(false);
+
+			expect(resolveSyncDir(USER_DATA, { create: true })).toBe(USER_DATA);
+			expect(fs.mkdirSync).not.toHaveBeenCalled();
 		});
 
 		it('rethrows a read failure that is not a missing file', () => {
@@ -127,6 +156,29 @@ describe('shared/syncPath', () => {
 			const sensitive = process.platform === 'win32' ? 'C:\\Windows\\maestro' : '/etc/maestro';
 
 			expect(isValidSyncPath(sensitive)).toBe(false);
+		});
+	});
+
+	describe('isInsideInstallDir', () => {
+		const INSTALL_DIR = path.resolve('/apps/Maestro');
+
+		it('flags the install directory itself and anything under it', () => {
+			expect(isInsideInstallDir(INSTALL_DIR, INSTALL_DIR)).toBe(true);
+			expect(isInsideInstallDir(path.join(INSTALL_DIR, 'storage'), INSTALL_DIR)).toBe(true);
+			expect(isInsideInstallDir(path.join(INSTALL_DIR, 'a', 'b'), INSTALL_DIR)).toBe(true);
+		});
+
+		it('allows a sibling whose name starts with the install directory name', () => {
+			expect(isInsideInstallDir(path.resolve('/apps/Maestro-Data'), INSTALL_DIR)).toBe(false);
+		});
+
+		it('allows the parent and unrelated folders', () => {
+			expect(isInsideInstallDir(path.resolve('/apps'), INSTALL_DIR)).toBe(false);
+			expect(isInsideInstallDir(SYNC_DIR, INSTALL_DIR)).toBe(false);
+		});
+
+		it.runIf(process.platform === 'win32')('ignores case on Windows', () => {
+			expect(isInsideInstallDir('d:\\apps\\maestro\\storage', 'D:\\Apps\\Maestro')).toBe(true);
 		});
 	});
 });

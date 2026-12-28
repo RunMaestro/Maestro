@@ -14,10 +14,44 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ReactFlowProvider, useReactFlow, useStore, type Node, type Edge } from 'reactflow';
+import { flushSync } from 'react-dom';
+import {
+	ReactFlowProvider,
+	useReactFlow,
+	useStore,
+	type Node,
+	type Edge,
+	type ReactFlowState,
+} from 'reactflow';
 import type { Theme } from '../../types';
-import type { CueGraphSession } from '../../../shared/cue-pipeline-types';
-import { convertToReactFlowNodes, convertToReactFlowEdges } from './utils/pipelineGraph';
+import type {
+	CueGraphSession,
+	CuePipeline,
+	TriggerNodeData,
+} from '../../../shared/cue-pipeline-types';
+import type { CueSubscription } from '../../../shared/cue/contracts';
+import type { CuePolicyViolation } from '../../../shared/cue/policy-contracts';
+import { canonicalJson } from '../../../shared/canonicalJson';
+import { useSessionStore } from '../../stores/sessionStore';
+import { flushAllPendingEdits } from '../../hooks/cue/pendingEditsRegistry';
+import {
+	convertToReactFlowNodes,
+	convertToReactFlowEdges,
+	computePipelineYOffsets,
+} from './utils/pipelineGraph';
+import { pipelineToYamlSubscriptions, type SubscriptionOwner } from './utils/pipelineToYaml';
+import {
+	applyPolicySafeFixToState,
+	matchPolicyViolationNodes,
+	resolvePolicySafeFix,
+} from './utils/policyNodeMatch';
+import { CuePolicyReviewModal } from '../CueModal/policy/CuePolicyReviewModal';
+import { useStableElements, withMeasuredSize } from './utils/stableFlowElements';
+import {
+	pipelineAgentScopes,
+	resolvePipelineHomes,
+	type PipelineAgentScope,
+} from './utils/pipelineMembership';
 import { usePipelineState } from '../../hooks/cue/usePipelineState';
 import type { SessionInfo, ActiveRunInfo } from '../../hooks/cue/usePipelineState';
 import { usePipelineSelection } from '../../hooks/cue/usePipelineSelection';
@@ -25,6 +59,7 @@ import { usePipelineViewport } from '../../hooks/cue/usePipelineViewport';
 import { usePipelineCanvasCallbacks } from '../../hooks/cue/usePipelineCanvasCallbacks';
 import { usePipelineKeyboard } from '../../hooks/cue/usePipelineKeyboard';
 import { usePipelineContextMenu } from '../../hooks/cue/usePipelineContextMenu';
+import { useStableCallback } from '../../hooks/utils/useStableCallback';
 import { PipelineToolbar } from './PipelineToolbar';
 import { PipelineCanvas, type CanvasInteractionMode } from './PipelineCanvas';
 import { PipelineContextMenu } from './PipelineContextMenu';
@@ -37,22 +72,17 @@ import {
 } from './utils/pipelineAutoArrange';
 import { ConfirmModal } from '../ConfirmModal';
 import { LayoutGrid } from 'lucide-react';
-import type { TriggerNodeData } from '../../../shared/cue-pipeline-types';
 
 export { validatePipelines, DEFAULT_TRIGGER_LABELS } from '../../hooks/cue/usePipelineState';
 export type { SessionInfo, ActiveRunInfo } from '../../hooks/cue/usePipelineState';
 
 /**
- * Restricts the All Pipelines view to one agent's pipelines. Set when the user
- * clicks "View in Graph" on an agent that owns several - selecting just one of
- * them would be arbitrary, and showing every pipeline on the machine answers a
- * question nobody asked.
+ * Restricts the All Pipelines view to one agent's pipelines. Set by the graph's
+ * Agents picker, or when the user clicks "View in Graph" on an agent that owns
+ * several - selecting just one of them would be arbitrary, and showing every
+ * pipeline on the machine answers a question nobody asked.
  */
-export interface CueGraphScope {
-	sessionId: string;
-	sessionName: string;
-	pipelineIds: string[];
-}
+export type CueGraphScope = PipelineAgentScope;
 
 /** Navigation token produced by "View in Graph". */
 export interface CueGraphTarget {
@@ -83,6 +113,27 @@ export interface CuePipelineEditorProps {
 	 *  hook's own pipeline-restore state to render a loading spinner instead of
 	 *  flashing the "Create your first pipeline" CTA before pipelines arrive. */
 	graphLoading?: boolean;
+}
+
+/**
+ * Store selector for every node's measured width, as one comparable string.
+ *
+ * React Flow runs selectors on every store write, which during a pan or zoom is
+ * every frame, while widths change only when it replaces `nodeInternals`. The
+ * string is rebuilt on that and reused otherwise.
+ */
+function createMeasuredWidthSelector() {
+	let measured: ReactFlowState['nodeInternals'] | null = null;
+	let signature = '';
+	return (s: ReactFlowState) => {
+		if (s.nodeInternals === measured) return signature;
+		measured = s.nodeInternals;
+		signature = '';
+		measured.forEach((n) => {
+			signature += `${n.id}:${Math.round(n.width ?? 0)};`;
+		});
+		return signature;
+	};
 }
 
 function CuePipelineEditorInner({
@@ -173,8 +224,9 @@ function CuePipelineEditorInner({
 		pipelineState: stateHook.pipelineState,
 	});
 
-	// Agent scope for the All Pipelines view (see CueGraphScope). Cleared by any
-	// manual pipeline selection - the user has navigated somewhere else.
+	// Agent scope for the All Pipelines view (see CueGraphScope). Survives a
+	// drill-down into one of its own pipelines, so the toolbar can lead back to
+	// it; cleared by choosing All Pipelines or a pipeline outside the scope.
 	const [graphScope, setGraphScope] = useState<CueGraphScope | null>(null);
 
 	// When opened via "View in Graph", apply the resolved target once the
@@ -253,6 +305,21 @@ function CuePipelineEditorInner({
 		handleConfigureNode,
 	} = selectionHook;
 
+	// ─── Agent clusters ────────────────────────────────────────────────────
+	// Every pipeline is filed under ONE home agent. All Pipelines draws a
+	// labeled box per agent and Arrange packs each agent's cards together, so
+	// an agent filter is a view of one region of a map that stays consistent.
+	const pipelineHomes = useMemo(
+		() => resolvePipelineHomes(pipelineState.pipelines, graphSessions),
+		[pipelineState.pipelines, graphSessions]
+	);
+
+	// Agents the graph can be narrowed to, for the selector's Agents section.
+	const agentScopes = useMemo(
+		() => pipelineAgentScopes(sessions, pipelineState.pipelines, graphSessions),
+		[sessions, pipelineState.pipelines, graphSessions]
+	);
+
 	// ─── Agent scope (All Pipelines view only) ─────────────────────────────
 	// The scope narrows what the CANVAS renders; it never touches canonical
 	// state. Selecting a single pipeline supersedes it, and every mutation is
@@ -268,26 +335,70 @@ function CuePipelineEditorInner({
 		return live.size > 0 ? live : null;
 	}, [graphScope, pipelineState.pipelines, pipelineState.selectedPipelineId]);
 
-	const visiblePipelines = useMemo(
+	// A scoped view packs ITS pipelines afresh, with the same clustered packing
+	// All Pipelines uses, so the agent's pipelines sit together in the same
+	// order instead of floating at their All Pipelines coordinates with holes
+	// where the filtered-out pipelines were. The packed offsets exist only on
+	// these display copies: nothing scoped is ever written back to canonical
+	// state, so a filtered view cannot move anything in All Pipelines.
+	const visiblePipelines = useMemo(() => {
+		if (!scopedPipelineIds) return pipelineState.pipelines;
+		const subset = pipelineState.pipelines.filter((p) => scopedPipelineIds.has(p.id));
+		// Read order from the FULL board's auto-stack, so never-dragged
+		// pipelines sort exactly as they do in All Pipelines.
+		const offsets = arrangePipelineGroups(
+			subset,
+			computePipelineYOffsets(pipelineState.pipelines, null),
+			undefined,
+			pipelineHomes
+		);
+		return subset.map((p) => {
+			const viewOffset = offsets.get(p.id);
+			return viewOffset ? { ...p, viewOffset } : p;
+		});
+	}, [pipelineState.pipelines, scopedPipelineIds, pipelineHomes]);
+
+	// The scope as DRAWN: only the pipelines that still exist. The toolbar names
+	// and counts this, so its label always matches the canvas.
+	const activeScope = useMemo<PipelineAgentScope | null>(
 		() =>
-			scopedPipelineIds
-				? pipelineState.pipelines.filter((p) => scopedPipelineIds.has(p.id))
-				: pipelineState.pipelines,
-		[pipelineState.pipelines, scopedPipelineIds]
+			graphScope && scopedPipelineIds
+				? { ...graphScope, pipelineIds: [...scopedPipelineIds] }
+				: null,
+		[graphScope, scopedPipelineIds]
 	);
 
-	const activeScope = scopedPipelineIds ? graphScope : null;
+	// The scope a single-pipeline view was drilled into from, if any: what the
+	// toolbar's back crumb returns to.
+	const selectedId = pipelineState.selectedPipelineId;
+	const parentScope =
+		graphScope && selectedId !== null && graphScope.pipelineIds.includes(selectedId)
+			? graphScope
+			: null;
 
-	// Any manual navigation drops the scope - the user asked for somewhere else.
+	// Opening one of the scope's own pipelines keeps the scope as a breadcrumb;
+	// anywhere else (All Pipelines, a pipeline outside it) drops it.
 	const handleSelectPipeline = useCallback(
 		(id: string | null) => {
-			setGraphScope(null);
+			setGraphScope((scope) =>
+				scope && id !== null && scope.pipelineIds.includes(id) ? scope : null
+			);
 			selectPipeline(id);
 		},
 		[selectPipeline]
 	);
 
+	const handleSelectAgentScope = useCallback(
+		(scope: CueGraphScope) => {
+			setGraphScope(scope);
+			selectPipeline(null);
+		},
+		[selectPipeline]
+	);
+
 	const handleClearScope = useCallback(() => setGraphScope(null), []);
+
+	const handleReturnToScope = useCallback(() => selectPipeline(null), [selectPipeline]);
 
 	// Wrap the manual-trigger handler so the click produces immediate UI feedback:
 	// mark the owning pipeline as optimistically triggered so the trigger
@@ -361,10 +472,395 @@ function CuePipelineEditorInner({
 		scopeKey: activeScope?.sessionId ?? null,
 	});
 
+	// ─── Policy evaluation & save gate ──────────────────────────────────────
+	const [policyViolations, setPolicyViolations] = useState<CuePolicyViolation[]>([]);
+	const [policyChecking, setPolicyChecking] = useState(false);
+	const [policyError, setPolicyError] = useState<string | null>(null);
+	const [policyCheckNonce, setPolicyCheckNonce] = useState(0);
+	const [pendingPolicyReview, setPendingPolicyReview] = useState<{
+		violations: CuePolicyViolation[];
+		saveAfterGrant: boolean;
+		snapshot?: string;
+	} | null>(null);
+
+	const policyEvalTargets = useMemo(() => {
+		if (pipelineState.selectedPipelineId !== null) {
+			const selected = pipelineState.pipelines.find(
+				(p) => p.id === pipelineState.selectedPipelineId
+			);
+			return selected ? [selected] : [];
+		}
+		return visiblePipelines;
+	}, [pipelineState.pipelines, pipelineState.selectedPipelineId, visiblePipelines]);
+
+	const policyEvalTargetsRef = useRef(policyEvalTargets);
+	policyEvalTargetsRef.current = policyEvalTargets;
+	const sessionsRef = useRef(sessions);
+	sessionsRef.current = sessions;
+	const policyCheckNonceRef = useRef(policyCheckNonce);
+	policyCheckNonceRef.current = policyCheckNonce;
+	const activeScopeSessionId = activeScope?.sessionId;
+	const activeScopeSessionIdRef = useRef(activeScopeSessionId);
+	activeScopeSessionIdRef.current = activeScopeSessionId;
+	const policyMountedRef = useRef(true);
+	const policyEvalSeqRef = useRef(0);
+	const policyEvalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const lastEvaluatedPolicyRef = useRef<{
+		snapshot: string;
+		violations: CuePolicyViolation[];
+		error: string | null;
+	} | null>(null);
+
+	useEffect(() => {
+		policyMountedRef.current = true;
+		return () => {
+			policyMountedRef.current = false;
+			if (policyEvalTimerRef.current !== null) {
+				clearTimeout(policyEvalTimerRef.current);
+				policyEvalTimerRef.current = null;
+			}
+		};
+	}, []);
+
+	const buildPolicySnapshot = useCallback(
+		(
+			targets: readonly CuePipeline[],
+			currentSessions: readonly SessionInfo[],
+			nonce: number,
+			scopeSessionId?: string
+		) => {
+			const subscriptions = targets.flatMap((pipeline) => {
+				const owners = new Map<CueSubscription, SubscriptionOwner>();
+				const subs = pipelineToYamlSubscriptions(pipeline, owners);
+				return subs.map((sub) => {
+					const owner = owners.get(sub);
+					const resolvedOwnerId =
+						owner?.id?.trim() ||
+						(owner?.name ? currentSessions.find((s) => s.name === owner.name)?.id : undefined);
+					return {
+						...sub,
+						...(resolvedOwnerId && !sub.agent_id ? { agent_id: resolvedOwnerId } : {}),
+						...(pipeline.name && !sub.pipeline_name ? { pipeline_name: pipeline.name } : {}),
+					};
+				});
+			});
+			const ownerIds = Array.from(
+				new Set(
+					subscriptions.map((sub) => sub.agent_id?.trim()).filter((id): id is string => Boolean(id))
+				)
+			);
+			const owningSessionId =
+				scopeSessionId ??
+				(ownerIds.length === 1
+					? ownerIds[0]
+					: ownerIds.length === 0
+						? currentSessions[0]?.id
+						: undefined);
+			const owningSession = owningSessionId
+				? currentSessions.find((s) => s.id === owningSessionId)
+				: undefined;
+			const firstSessionRoot =
+				owningSession?.projectRoot ?? currentSessions.find((s) => s.projectRoot)?.projectRoot;
+			const normalized = JSON.parse(
+				JSON.stringify({
+					projectRoot: firstSessionRoot ?? null,
+					sessionId: owningSessionId ?? null,
+					nonce,
+					subscriptions,
+				})
+			);
+			return {
+				subscriptions,
+				firstSessionRoot,
+				owningSessionId,
+				snapshot: canonicalJson(normalized),
+			};
+		},
+		[]
+	);
+
+	const runPolicyEvaluationNow = useCallback(
+		async (
+			targets: readonly CuePipeline[],
+			currentSessions: readonly SessionInfo[],
+			nonce: number,
+			scopeSessionId?: string
+		): Promise<{
+			snapshot: string;
+			violations: CuePolicyViolation[];
+			error: string | null;
+		} | null> => {
+			if (policyEvalTimerRef.current !== null) {
+				clearTimeout(policyEvalTimerRef.current);
+				policyEvalTimerRef.current = null;
+			}
+			const seq = ++policyEvalSeqRef.current;
+			const { subscriptions, firstSessionRoot, owningSessionId, snapshot } = buildPolicySnapshot(
+				targets,
+				currentSessions,
+				nonce,
+				scopeSessionId
+			);
+			const evaluateConfig =
+				typeof window !== 'undefined' ? window.maestro?.cuePolicy?.evaluateConfig : undefined;
+			if (!evaluateConfig || subscriptions.length === 0) {
+				const clean = { snapshot, violations: [] as CuePolicyViolation[], error: null };
+				lastEvaluatedPolicyRef.current = clean;
+				if (policyMountedRef.current) {
+					setPolicyViolations([]);
+					setPolicyError(null);
+					setPolicyChecking(false);
+				}
+				return clean;
+			}
+			if (policyMountedRef.current) {
+				setPolicyChecking(true);
+			}
+			try {
+				const result = await evaluateConfig({
+					config: { subscriptions },
+					projectRoot: firstSessionRoot,
+					...(owningSessionId ? { sessionId: owningSessionId } : {}),
+					chokePoint: 'config-save',
+				});
+				if (!policyMountedRef.current || seq !== policyEvalSeqRef.current) {
+					return null;
+				}
+				const violations = Array.isArray(result?.violations) ? result.violations : [];
+				const evaluated = { snapshot, violations, error: null };
+				lastEvaluatedPolicyRef.current = evaluated;
+				setPolicyViolations(violations);
+				setPolicyError(null);
+				setPolicyChecking(false);
+				return evaluated;
+			} catch (err: unknown) {
+				if (!policyMountedRef.current || seq !== policyEvalSeqRef.current) {
+					return null;
+				}
+				const message = err instanceof Error ? err.message : 'Policy evaluation failed';
+				const failed = { snapshot, violations: [] as CuePolicyViolation[], error: message };
+				lastEvaluatedPolicyRef.current = failed;
+				setPolicyViolations([]);
+				setPolicyError(message);
+				setPolicyChecking(false);
+				return failed;
+			}
+		},
+		[buildPolicySnapshot]
+	);
+
+	useEffect(() => {
+		const evaluateConfig =
+			typeof window !== 'undefined' ? window.maestro?.cuePolicy?.evaluateConfig : undefined;
+		if (!evaluateConfig || policyEvalTargets.length === 0) {
+			const { snapshot } = buildPolicySnapshot(
+				policyEvalTargets,
+				sessions,
+				policyCheckNonce,
+				activeScopeSessionId
+			);
+			lastEvaluatedPolicyRef.current = { snapshot, violations: [], error: null };
+			setPolicyViolations([]);
+			setPolicyError(null);
+			setPolicyChecking(false);
+			return;
+		}
+		setPolicyChecking(true);
+		const timer = setTimeout(() => {
+			policyEvalTimerRef.current = null;
+			void runPolicyEvaluationNow(
+				policyEvalTargets,
+				sessions,
+				policyCheckNonce,
+				activeScopeSessionId
+			);
+		}, 500);
+		policyEvalTimerRef.current = timer;
+		return () => {
+			clearTimeout(timer);
+			if (policyEvalTimerRef.current === timer) {
+				policyEvalTimerRef.current = null;
+			}
+			policyEvalSeqRef.current += 1;
+		};
+	}, [
+		policyEvalTargets,
+		sessions,
+		policyCheckNonce,
+		activeScopeSessionId,
+		buildPolicySnapshot,
+		runPolicyEvaluationNow,
+	]);
+
+	// Map each policy violation to matching canvas node compositeIds (`pipelineId:nodeId`)
+	const nodePolicyViolations = useMemo(() => {
+		const map = new Map<string, CuePolicyViolation[]>();
+		if (policyViolations.length === 0) return map;
+
+		for (const violation of policyViolations) {
+			for (const { pipeline, node } of matchPolicyViolationNodes(violation, policyEvalTargets)) {
+				const compositeId = `${pipeline.id}:${node.id}`;
+				const existing = map.get(compositeId);
+				if (existing) existing.push(violation);
+				else map.set(compositeId, [violation]);
+			}
+		}
+		return map;
+	}, [policyViolations, policyEvalTargets]);
+
+	const handleSelectPolicyNode = useCallback(
+		(violation: CuePolicyViolation) => {
+			// Resolve the violation the user clicked: two violations can share a
+			// `nodeKey` (a trigger warning and an agent warning on one subscription)
+			// and point at different nodes.
+			const matches = matchPolicyViolationNodes(violation, policyEvalTargets);
+			if (matches.length === 0) return;
+			const { pipeline, node } = matches[0];
+			if (pipelineState.selectedPipelineId !== pipeline.id) {
+				handleSelectPipeline(pipeline.id);
+			}
+			setSelectedNodeId(`${pipeline.id}:${node.id}`);
+		},
+		[policyEvalTargets, pipelineState.selectedPipelineId, handleSelectPipeline, setSelectedNodeId]
+	);
+
+	// Sessions are read when a fix is checked or applied, not subscribed to: the
+	// session list changes on every streamed chunk, and only an agent's SSH
+	// remote matters here.
+	const canApplyPolicySafeFix = useCallback(
+		(violation: CuePolicyViolation) => {
+			if (isAllPipelinesView) return false;
+			const { sessions } = useSessionStore.getState();
+			return resolvePolicySafeFix(violation, policyEvalTargets, { sessions }) !== null;
+		},
+		[isAllPipelinesView, policyEvalTargets]
+	);
+
+	const handleApplyPolicySafeFix = useCallback(
+		(violation: CuePolicyViolation) => {
+			if (isAllPipelinesView) return;
+			flushAllPendingEdits();
+			const { sessions } = useSessionStore.getState();
+			setPipelineState((prev) => applyPolicySafeFixToState(prev, violation, { sessions }));
+		},
+		[isAllPipelinesView, setPipelineState]
+	);
+
+	/** The review modal's 1-click fix, offered only when the violation it applies can be fixed. */
+	const saferAlternativeFor = useCallback(
+		(applied: CuePolicyViolation | undefined) =>
+			applied && canApplyPolicySafeFix(applied)
+				? (violation: CuePolicyViolation) => {
+						handleApplyPolicySafeFix(violation);
+						setPendingPolicyReview(null);
+					}
+				: undefined,
+		[canApplyPolicySafeFix, handleApplyPolicySafeFix]
+	);
+
+	const elevatedViolations = useMemo(
+		() => policyViolations.filter((v) => v.tier >= 2),
+		[policyViolations]
+	);
+
+	const pendingPolicyModalContext = useMemo(() => {
+		if (!pendingPolicyReview) return undefined;
+		const violationSessionIds = Array.from(
+			new Set(
+				pendingPolicyReview.violations
+					.map((v) => v.sessionId?.trim())
+					.filter((id): id is string => Boolean(id))
+			)
+		);
+		const { owningSessionId, firstSessionRoot } = buildPolicySnapshot(
+			policyEvalTargets,
+			sessions,
+			policyCheckNonce,
+			activeScopeSessionId
+		);
+		const resolvedSessionId =
+			violationSessionIds.length === 1
+				? violationSessionIds[0]
+				: violationSessionIds.length > 1
+					? undefined
+					: owningSessionId;
+		const resolvedSession = resolvedSessionId
+			? sessions.find((s) => s.id === resolvedSessionId)
+			: undefined;
+		const resolvedProjectRoot = resolvedSession?.projectRoot ?? firstSessionRoot;
+		const pipelineName = policyEvalTargets.length === 1 ? policyEvalTargets[0].name : undefined;
+		return {
+			projectRoot: resolvedProjectRoot,
+			sessionId: resolvedSessionId,
+			pipelineName,
+		};
+	}, [
+		pendingPolicyReview,
+		buildPolicySnapshot,
+		policyEvalTargets,
+		sessions,
+		policyCheckNonce,
+		activeScopeSessionId,
+	]);
+
+	const handleSaveWithPolicyCheck = useCallback(async () => {
+		let draftsValid = true;
+		flushSync(() => {
+			draftsValid = flushAllPendingEdits();
+		});
+		if (!draftsValid) {
+			await handleSave();
+			return;
+		}
+
+		const targets = policyEvalTargetsRef.current;
+		const currentSessions = sessionsRef.current;
+		const nonce = policyCheckNonceRef.current;
+		const scopeSessionId = activeScopeSessionIdRef.current;
+		const { snapshot: currentSnapshot } = buildPolicySnapshot(
+			targets,
+			currentSessions,
+			nonce,
+			scopeSessionId
+		);
+
+		const evaluated =
+			lastEvaluatedPolicyRef.current?.snapshot === currentSnapshot
+				? lastEvaluatedPolicyRef.current
+				: await runPolicyEvaluationNow(targets, currentSessions, nonce, scopeSessionId);
+
+		if (!evaluated) return;
+
+		// Ensure the draft did not change again while the policy check was in flight.
+		const { snapshot: latestSnapshot } = buildPolicySnapshot(
+			policyEvalTargetsRef.current,
+			sessionsRef.current,
+			policyCheckNonceRef.current,
+			activeScopeSessionIdRef.current
+		);
+		if (latestSnapshot !== currentSnapshot) return;
+
+		if (evaluated.error || evaluated.violations.some((v) => v.tier === 0)) {
+			return;
+		}
+		const elevated = evaluated.violations.filter((v) => v.tier >= 2);
+		if (elevated.length > 0) {
+			setPendingPolicyReview({
+				violations: elevated,
+				saveAfterGrant: true,
+				snapshot: currentSnapshot,
+			});
+			return;
+		}
+		await handleSave();
+	}, [buildPolicySnapshot, runPolicyEvaluationNow, handleSave]);
+
 	// ─── ReactFlow nodes/edges ──────────────────────────────────────────────
 
-	// Compute canonical nodes from pipeline state.
-	const computedNodes = useMemo(
+	// Compute canonical nodes from pipeline state. The memo re-runs on every Cue
+	// activity event and poll; `useStableElements` keeps the identity of each node
+	// that came out the same, so only the cards that changed re-render.
+	const rebuiltNodes = useMemo(
 		() =>
 			convertToReactFlowNodes(
 				visiblePipelines,
@@ -376,12 +872,20 @@ function CuePipelineEditorInner({
 					runningPipelineIds,
 					runningSubscriptionsByPipeline,
 					runningAgentsByPipeline,
+					nodePolicyViolations,
 				},
 				theme,
 				stableYOffsets,
-				interactionMode === 'hand'
+				// A scoped view is laid out on the fly and never saved, so its
+				// cards must not be draggable: a drag would commit an offset
+				// computed for the filtered view into the All Pipelines layout.
+				// Treating it like the pan tool keeps the cards inert.
+				interactionMode === 'hand' || activeScope !== null,
+				pipelineHomes
 			),
 		[
+			activeScope,
+			pipelineHomes,
 			visiblePipelines,
 			pipelineState.selectedPipelineId,
 			handleConfigureNodeGuarded,
@@ -390,11 +894,13 @@ function CuePipelineEditorInner({
 			runningPipelineIds,
 			runningSubscriptionsByPipeline,
 			runningAgentsByPipeline,
+			nodePolicyViolations,
 			theme,
 			stableYOffsets,
 			interactionMode,
 		]
 	);
+	const computedNodes = useStableElements(rebuiltNodes);
 
 	// Local display nodes that ReactFlow controls directly. During drag,
 	// applyNodeChanges updates this state (cheap setState, no useMemo recompute).
@@ -414,6 +920,10 @@ function CuePipelineEditorInner({
 	// from a background recompute is what lets the dirty-freeze below hold the
 	// arrangement still WITHOUT stranding nodes when the user switches views.
 	const lastSyncedSelectedIdRef = useRef(pipelineState.selectedPipelineId);
+	// Same for the agent scope: narrowing All Pipelines to an agent (or
+	// widening it back) re-packs the visible cards, which is navigation too.
+	const activeScopeId = activeScope?.sessionId ?? null;
+	const lastSyncedScopeIdRef = useRef(activeScopeId);
 	// Snapshot of the LAST computedNodes positions (by id). In the CLEAN state,
 	// when neither the pipelines reference nor the selection changed, the resync
 	// compares each fresh computed position against this snapshot to adopt genuine
@@ -432,9 +942,12 @@ function CuePipelineEditorInner({
 	const forceAdoptComputedRef = useRef(false);
 	useEffect(() => {
 		const pipelinesChanged = lastSyncedPipelinesRef.current !== visiblePipelines;
-		const selectionChanged = lastSyncedSelectedIdRef.current !== pipelineState.selectedPipelineId;
+		const selectionChanged =
+			lastSyncedSelectedIdRef.current !== pipelineState.selectedPipelineId ||
+			lastSyncedScopeIdRef.current !== activeScopeId;
 		lastSyncedPipelinesRef.current = visiblePipelines;
 		lastSyncedSelectedIdRef.current = pipelineState.selectedPipelineId;
+		lastSyncedScopeIdRef.current = activeScopeId;
 		// Capture the PREVIOUS computed positions before overwriting the ref, so
 		// the state updater (which runs during reconciliation, after this effect
 		// body) closes over the right snapshot.
@@ -444,17 +957,20 @@ function CuePipelineEditorInner({
 		const forceAdopt = forceAdoptComputedRef.current;
 		forceAdoptComputedRef.current = false;
 		setDisplayNodes((prev) => {
+			const prevById = new Map(prev.map((n) => [n.id, n]));
+			const adoptComputed = () =>
+				computedNodes.map((cn) => withMeasuredSize(cn, prevById.get(cn.id)));
 			// Explicit user-initiated re-layout (Tidy/Arrange): adopt the fresh
 			// layout in full, even while dirty - this is the user asking for it.
-			if (forceAdopt) return computedNodes;
+			if (forceAdopt) return adoptComputed();
 			// User navigation (selecting a different pipeline, or single vs All):
 			// adopt fresh geometry. Not a background refresh; the user asked for it.
-			if (selectionChanged) return computedNodes;
+			if (selectionChanged) return adoptComputed();
 			// A CLEAN committed mutation (drag-stop on an otherwise-unchanged
 			// pipeline, save, discard): adopt the fresh layout in full. When DIRTY
 			// we deliberately fall through to the per-node freeze below so that
 			// committing one move never disturbs anything else on the canvas.
-			if (pipelinesChanged && !isDirty) return computedNodes;
+			if (pipelinesChanged && !isDirty) return adoptComputed();
 			// A drag/rearrange is IN FLIGHT (ReactFlow stamps `dragging: true` on
 			// the nodes under the cursor). This is the FIRST move of a clean
 			// pipeline, before the drag-stop commit has flipped `isDirty`. A
@@ -463,12 +979,14 @@ function CuePipelineEditorInner({
 			// position. Skip until the gesture ends.
 			if (prev.some((n) => n.dragging)) return prev;
 
-			const prevById = new Map(prev.map((n) => [n.id, n]));
 			return computedNodes.map((cn) => {
 				const existing = prevById.get(cn.id);
 				// New node, or a band / content node that appears when switching into
 				// All-Pipelines view: surface it. Adding a node is never a "revert".
 				if (!existing) return cn;
+				// Same data object: `useStableElements` found nothing new for this
+				// node, so what is on screen is already current.
+				if (existing.data === cn.data) return existing;
 				// UNSAVED EDITS: freeze every existing node's on-screen position.
 				// Once the user has moved something the pipeline is dirty, and NO
 				// recompute - background (activeRuns poll, theme change,
@@ -480,22 +998,23 @@ function CuePipelineEditorInner({
 				// user asked for: as soon as you move something, the view holds
 				// still until you commit or revert. Explicit Tidy/Arrange
 				// (`forceAdopt`) and Save/Discard are the only ways out.
-				if (isDirty) return { ...cn, position: existing.position };
+				const sized = withMeasuredSize(cn, existing);
+				if (isDirty) return { ...sized, position: existing.position };
 				// CLEAN state: adopt a genuine canonical position change (band/offset
 				// lag on a view switch); otherwise preserve to avoid needless churn.
 				const prevPos = prevComputedPos.get(cn.id);
 				if (!prevPos || prevPos.x !== cn.position.x || prevPos.y !== cn.position.y) {
-					return cn;
+					return sized;
 				}
-				return { ...cn, position: existing.position };
+				return { ...sized, position: existing.position };
 			});
 		});
 		lastComputedPosRef.current = new Map(computedNodes.map((n) => [n.id, n.position]));
-	}, [computedNodes, visiblePipelines, pipelineState.selectedPipelineId, isDirty]);
+	}, [computedNodes, visiblePipelines, pipelineState.selectedPipelineId, activeScopeId, isDirty]);
 
 	const nodes = displayNodes;
 
-	const edges = useMemo(
+	const rebuiltEdges = useMemo(
 		() =>
 			convertToReactFlowEdges(
 				visiblePipelines,
@@ -514,6 +1033,7 @@ function CuePipelineEditorInner({
 			theme,
 		]
 	);
+	const edges = useStableElements(rebuiltEdges);
 
 	// ─── Auto-arrange ──────────────────────────────────────────────────────
 	// In All-Pipelines view, pack the group cards into a grid (viewOffset per
@@ -531,6 +1051,9 @@ function CuePipelineEditorInner({
 		const measuredWidths = new Map<string, number>();
 		for (const n of reactFlowInstance.getNodes()) {
 			if (typeof n.width !== 'number' || n.width <= 0) continue;
+			// A cluster box is keyed by session id, not a canonical node id, and
+			// its width is derived from the cards rather than measured content.
+			if (n.type === 'agent-cluster') continue;
 			const sep = n.id.indexOf(':');
 			measuredWidths.set(sep === -1 ? n.id : n.id.slice(sep + 1), n.width);
 		}
@@ -544,11 +1067,12 @@ function CuePipelineEditorInner({
 			setPipelineState((prev) => {
 				if (prev.selectedPipelineId === null) {
 					// All-Pipelines view: no edges between cards to cross, so both
-					// modes just pack the group cards into a tidy grid.
+					// modes just pack the group cards, one cluster per home agent.
 					const offsets = arrangePipelineGroups(
 						prev.pipelines,
 						stableYOffsetsRef.current,
-						measuredWidths
+						measuredWidths,
+						resolvePipelineHomes(prev.pipelines, graphSessions)
 					);
 					if (offsets.size === 0) return prev;
 					// Explicit re-layout that actually moves something: let the next
@@ -599,6 +1123,7 @@ function CuePipelineEditorInner({
 			reactFlowInstance,
 			containerRef,
 			snapshotMeasuredWidths,
+			graphSessions,
 		]
 	);
 
@@ -661,7 +1186,12 @@ function CuePipelineEditorInner({
 			rect && rect.width > 0 && rect.height > 0
 				? { width: rect.width, height: rect.height }
 				: { width: window.innerWidth, height: window.innerHeight };
-		const healed = beautifyPipelineLayouts(basePipelines, viewport, snapshotMeasuredWidths());
+		const healed = beautifyPipelineLayouts(
+			basePipelines,
+			viewport,
+			snapshotMeasuredWidths(),
+			resolvePipelineHomes(basePipelines, graphSessions)
+		);
 		const baseJson = JSON.stringify(basePipelines);
 		const healedJson = JSON.stringify(healed);
 		if (healedJson === baseJson) return;
@@ -683,6 +1213,7 @@ function CuePipelineEditorInner({
 		persistLayout,
 		savedStateRef,
 		snapshotMeasuredWidths,
+		graphSessions,
 	]);
 
 	// ─── Collision guard: two nodes may never be drawn on top of each other ──
@@ -699,13 +1230,7 @@ function CuePipelineEditorInner({
 	// changes and pushes any colliding nodes apart. It is a no-op unless nodes
 	// genuinely overlap, which is what lets it watch every measurement without
 	// fighting the user's own arrangement.
-	const measuredWidthSignature = useStore((s) => {
-		let signature = '';
-		s.nodeInternals.forEach((n) => {
-			signature += `${n.id}:${Math.round(n.width ?? 0)};`;
-		});
-		return signature;
-	});
+	const measuredWidthSignature = useStore(useMemo(createMeasuredWidthSelector, []));
 	useEffect(() => {
 		if (!pipelinesLoaded) return;
 		// The guard's authority IS the measurement: with nothing measured yet
@@ -750,7 +1275,7 @@ function CuePipelineEditorInner({
 	const arrangeConfirmMessage = useMemo(() => {
 		if (isAllPipelinesView) {
 			const count = pipelineState.pipelines.filter((p) => p.nodes.length > 0).length;
-			return `This will reposition all ${count} pipeline${count === 1 ? '' : 's'} into a tidy grid. Your current placement is preserved as ordering, just aligned. You can undo with Discard before saving.`;
+			return `This will group all ${count} pipeline${count === 1 ? '' : 's'} by the agent that owns them and pack each group into a tidy grid. Your current placement is preserved as ordering, just aligned. You can undo with Discard before saving.`;
 		}
 		const name = pipelineState.pipelines.find(
 			(p) => p.id === pipelineState.selectedPipelineId
@@ -795,7 +1320,7 @@ function CuePipelineEditorInner({
 		setTriggerDrawerOpen,
 		setAgentDrawerOpen,
 		setInteractionMode,
-		handleSave,
+		handleSave: handleSaveWithPolicyCheck,
 		zoomIn: reactFlowInstance.zoomIn,
 		zoomOut: reactFlowInstance.zoomOut,
 		fitView: reactFlowInstance.fitView,
@@ -839,6 +1364,11 @@ function CuePipelineEditorInner({
 		[isAllPipelinesView, onEdgeClick]
 	);
 
+	// Stable identities, so `PipelineCanvas`'s memo holds across a poll.
+	const handleCloseNodeConfig = useStableCallback(() => setSelectedNodeId(null));
+	const handleTidyRequest = useStableCallback(() => setArrangeConfirmMode('tidy'));
+	const handleArrangeRequest = useStableCallback(() => setArrangeConfirmMode('untangle'));
+
 	// ─── Render ──────────────────────────────────────────────────────────────
 
 	return (
@@ -857,18 +1387,37 @@ function CuePipelineEditorInner({
 				pipelines={pipelineState.pipelines}
 				selectedPipelineId={pipelineState.selectedPipelineId}
 				selectPipeline={handleSelectPipeline}
-				scopeLabel={activeScope?.sessionName ?? null}
-				scopePipelineCount={visiblePipelines.length}
+				agentScopes={agentScopes}
+				activeScope={activeScope}
+				onSelectAgentScope={handleSelectAgentScope}
 				onClearScope={handleClearScope}
+				parentScope={parentScope}
+				onReturnToScope={handleReturnToScope}
 				createPipeline={createPipeline}
 				deletePipeline={deletePipeline}
 				renamePipeline={renamePipeline}
 				changePipelineColor={changePipelineColor}
 				isDirty={isDirty}
 				saveStatus={saveStatus}
-				handleSave={handleSave}
+				handleSave={handleSaveWithPolicyCheck}
 				handleDiscard={handleDiscard}
 				validationErrors={validationErrors}
+				policyViolations={policyViolations}
+				policyChecking={policyChecking}
+				policyError={policyError}
+				onRetryPolicyCheck={() => setPolicyCheckNonce((n) => n + 1)}
+				onSelectPolicyNode={handleSelectPolicyNode}
+				onApplyPolicySafeFix={handleApplyPolicySafeFix}
+				canApplyPolicySafeFix={canApplyPolicySafeFix}
+				onReviewPolicyElevated={
+					elevatedViolations.length > 0
+						? () =>
+								setPendingPolicyReview({
+									violations: elevatedViolations,
+									saveAfterGrant: false,
+								})
+						: undefined
+				}
 			/>
 
 			<PipelineCanvas
@@ -899,8 +1448,12 @@ function CuePipelineEditorInner({
 				pipelineCount={pipelineState.pipelines.length}
 				createPipeline={createPipeline}
 				selectedPipelineId={pipelineState.selectedPipelineId}
-				pipelines={pipelineState.pipelines}
-				selectPipeline={selectPipeline}
+				// The legend lists what is drawn: a scoped view names only its own
+				// pipelines. Config panels read this too, but they only render in
+				// a single-pipeline view, where no scope applies and this is the
+				// full canonical list.
+				pipelines={visiblePipelines}
+				selectPipeline={handleSelectPipeline}
 				selectedNode={selectedNode}
 				selectedEdge={selectedEdge}
 				selectedNodeHasOutgoingEdge={selectedNodeHasOutgoingEdge}
@@ -911,7 +1464,7 @@ function CuePipelineEditorInner({
 				onUpdateNode={onUpdateNode}
 				onUpdateEdgePrompt={onUpdateEdgePrompt}
 				onDeleteNode={onDeleteNode}
-				onCloseNodeConfig={() => setSelectedNodeId(null)}
+				onCloseNodeConfig={handleCloseNodeConfig}
 				onSwitchToSession={onSwitchToSession}
 				triggerDrawerOpenForConfig={triggerDrawerOpen}
 				agentDrawerOpenForConfig={agentDrawerOpen}
@@ -928,8 +1481,10 @@ function CuePipelineEditorInner({
 				setInteractionMode={setInteractionMode}
 				isLocked={isLocked}
 				setIsLocked={setIsLocked}
-				onTidy={() => setArrangeConfirmMode('tidy')}
-				onArrange={() => setArrangeConfirmMode('untangle')}
+				onTidy={handleTidyRequest}
+				// A scoped view is packed on the fly and never saved, so there is
+				// nothing for Arrange to do there.
+				onArrange={activeScope ? undefined : handleArrangeRequest}
 			/>
 
 			{arrangeConfirmMode !== null && (
@@ -954,6 +1509,34 @@ function CuePipelineEditorInner({
 					onDelete={handleContextMenuDelete}
 					onDuplicate={handleContextMenuDuplicate}
 					onDismiss={() => setContextMenu(null)}
+				/>
+			)}
+
+			{pendingPolicyReview && (
+				<CuePolicyReviewModal
+					theme={theme}
+					violations={pendingPolicyReview.violations}
+					targetLabel={policyEvalTargets.length === 1 ? policyEvalTargets[0].name : 'Cue Pipelines'}
+					context={pendingPolicyModalContext}
+					resolveSaferAlternative={saferAlternativeFor}
+					onGranted={() => {
+						const shouldSave = pendingPolicyReview.saveAfterGrant;
+						const reviewedSnapshot = pendingPolicyReview.snapshot;
+						setPendingPolicyReview(null);
+						setPolicyCheckNonce((n) => n + 1);
+						if (shouldSave) {
+							const { snapshot: latestSnapshot } = buildPolicySnapshot(
+								policyEvalTargetsRef.current,
+								sessionsRef.current,
+								policyCheckNonceRef.current,
+								activeScopeSessionIdRef.current
+							);
+							if (!reviewedSnapshot || latestSnapshot === reviewedSnapshot) {
+								void handleSave();
+							}
+						}
+					}}
+					onClose={() => setPendingPolicyReview(null)}
 				/>
 			)}
 		</div>

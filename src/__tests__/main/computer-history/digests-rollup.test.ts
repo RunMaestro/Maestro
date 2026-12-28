@@ -4,6 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { DigestScheduler, MAX_PENDING_15M } from '../../../main/computer-history/digests';
 import { defaultComputerHistoryConfig } from '../../../shared/computer-history/config';
+import { digestFormatInstructions } from '../../../shared/computer-history/digestFormat';
 import { digestRelativePath, segmentRelativePath } from '../../../shared/computer-history/paths';
 import type { ComputerHistoryConfig } from '../../../shared/computer-history/types';
 
@@ -40,6 +41,7 @@ function scheduler(consult: (p: { question: string }) => Promise<Answer>) {
 		storeDir: dir,
 		getConfig: () => config,
 		getConsult: () => consult as never,
+		exclusive: (fn) => fn(),
 		now: () => now,
 	});
 	s.start();
@@ -48,6 +50,9 @@ function scheduler(consult: (p: { question: string }) => Promise<Answer>) {
 
 const isRollup = (q: string) => q.startsWith('You are writing a 6-hour');
 const flush = () => new Promise((r) => setTimeout(r, 30));
+/** The scheduler reports a roll-up once its file is whole. */
+const rollupWritten = (s: DigestScheduler) =>
+	vi.waitFor(() => expect(s.status().lastRollupFile).not.toBeNull(), { timeout: 8_000 });
 
 beforeEach(() => {
 	dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-rollup-'));
@@ -73,7 +78,7 @@ describe('6-hour roll-up', () => {
 		const s = scheduler(consult);
 		s.onSegmentClosed(entryFor(LAST_WINDOW), LAST_WINDOW);
 		const out = path.join(dir, ...ROLLUP_FILE);
-		await vi.waitFor(() => expect(fs.existsSync(out)).toBe(true));
+		await rollupWritten(s);
 		expect(order).toEqual(['15m', '6h']);
 		const rollupQuestion = consult.mock.calls[1][0].question;
 		// Paths, never contents, plus the untrusted rule.
@@ -84,6 +89,11 @@ describe('6-hour roll-up', () => {
 		const body = fs.readFileSync(out, 'utf-8');
 		expect(body).toContain('6-hour roll-up');
 		expect(body).toContain('[REDACTED_API_KEY]');
+		// The scheduler, not the writer, lists the digests the roll-up came from.
+		expect(body.trimEnd()).toMatch(
+			/### Sources\n\n- `digests\/2026-10-03\/1200Z\.md`\n- `digests\/2026-10-03\/1745Z\.md`$/
+		);
+		expect(rollupQuestion).toContain(digestFormatInstructions('6h'));
 		if (process.platform !== 'win32') expect(fs.statSync(out).mode & 0o777).toBe(0o600);
 		expect(s.status().lastRollupFile).toBe('digests/2026-10-03/6h-1200Z.md');
 		expect(s.status().lastRollupAt).not.toBeNull();
@@ -106,7 +116,8 @@ describe('6-hour roll-up', () => {
 		await flush();
 		expect(consult).not.toHaveBeenCalled();
 		s.tick(null);
-		await vi.waitFor(() => expect(fs.existsSync(path.join(dir, ...ROLLUP_FILE))).toBe(true));
+		await rollupWritten(s);
+		expect(fs.existsSync(path.join(dir, ...ROLLUP_FILE))).toBe(true);
 		// Queued at most once per block.
 		s.tick(null);
 		s.onSegmentClosed(entryFor(LAST_WINDOW, 0), LAST_WINDOW);

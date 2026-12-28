@@ -22,9 +22,11 @@ import {
 	type UiSurface,
 } from '../../shared/uiSurfaces';
 import { exitIfMaestroNotRunning } from '../services/session-command';
+import { readEncoreFlags, requireEncore } from '../utils/encore-gate';
 
 interface OpenModalOptions {
 	tab?: string;
+	persona?: string;
 	list?: boolean;
 	json?: boolean;
 }
@@ -44,11 +46,24 @@ function shortcutFor(surface: UiSurface): string | undefined {
 	return formatShortcutKeysFor(shortcut.keys, isMacOS(), '+');
 }
 
+/**
+ * The surfaces, and their tabs, that exist right now: a switched-off Encore
+ * Feature's are left out, the same as in the app.
+ */
+function availableSurfaces(): UiSurface[] {
+	const flags = readEncoreFlags();
+	const exists = (entry: { encore?: UiSurface['encore'] }) => !entry.encore || flags[entry.encore];
+	return UI_SURFACES.filter(exists).map((surface) =>
+		surface.tabs ? { ...surface, tabs: surface.tabs.filter(exists) } : surface
+	);
+}
+
 function printSurfaceList(options: OpenModalOptions): void {
+	const surfaces = availableSurfaces();
 	if (options.json) {
 		console.log(
 			JSON.stringify(
-				UI_SURFACES.map((surface) => ({
+				surfaces.map((surface) => ({
 					id: surface.id,
 					label: surface.label,
 					aliases: surface.aliases ?? [],
@@ -62,8 +77,8 @@ function printSurfaceList(options: OpenModalOptions): void {
 		);
 		return;
 	}
-	const width = Math.max(...UI_SURFACES.map((surface) => surface.id.length));
-	for (const surface of UI_SURFACES) {
+	const width = Math.max(...surfaces.map((surface) => surface.id.length));
+	for (const surface of surfaces) {
 		const shortcut = shortcutFor(surface);
 		const tabs = surfaceTabIds(surface);
 		const extras = [
@@ -93,15 +108,21 @@ export async function openModal(
 
 	const surface = resolveUiSurface(surfaceName);
 	if (!surface) {
-		const valid = UI_SURFACES.map((entry) => entry.id).join(', ');
+		const valid = availableSurfaces()
+			.map((entry) => entry.id)
+			.join(', ');
 		fail(`Unknown surface "${surfaceName}". Valid surfaces: ${valid}`, options);
 	}
+	if (surface.encore) requireEncore(surface.encore, options.json);
 
 	let tabId: string | undefined;
 	if (options.tab !== undefined) {
 		const tab = resolveUiSurfaceTab(surface, options.tab);
+		if (tab?.encore) requireEncore(tab.encore, options.json);
 		if (!tab) {
-			const valid = surfaceTabIds(surface);
+			const valid = surfaceTabIds(
+				availableSurfaces().find((entry) => entry.id === surface.id) ?? surface
+			);
 			fail(
 				valid.length > 0
 					? `Unknown tab "${options.tab}" for ${surface.label}. Valid tabs: ${valid.join(', ')}`
@@ -112,10 +133,23 @@ export async function openModal(
 		tabId = tab.id;
 	}
 
+	const persona =
+		typeof options.persona === 'string' && options.persona.trim().length > 0
+			? options.persona.trim().toLowerCase()
+			: undefined;
+	if (persona && surface.id !== 'crew') {
+		fail(`--persona is only supported with the "crew" surface.`, options);
+	}
+
 	try {
 		const result = await withMaestroClient(async (client) =>
 			client.sendCommand<{ type: string; success: boolean; error?: string }>(
-				{ type: 'open_modal', surface: surface.id, tab: tabId },
+				{
+					type: 'open_modal',
+					surface: surface.id,
+					tab: tabId,
+					...(persona ? { params: { persona } } : {}),
+				},
 				'open_modal_result'
 			)
 		);
@@ -132,6 +166,7 @@ export async function openModal(
 					surface: surface.id,
 					label: surface.label,
 					tab: tabId ?? '',
+					...(persona ? { persona } : {}),
 					shortcut: shortcutFor(surface) ?? '',
 					command_palette: surface.commandPalette ?? '',
 					click: surface.click ?? '',

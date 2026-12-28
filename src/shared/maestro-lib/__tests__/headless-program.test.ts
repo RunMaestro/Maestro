@@ -23,6 +23,7 @@ import {
 	CAPTURED_OPENCODE_SESSION_ID,
 } from '../../../__tests__/main/process-manager/recordings/captured';
 import type { TurnRecording } from '../../../__tests__/main/process-manager/recordings/fixtures';
+import { ANTIGRAVITY_READ_ONLY_SETTINGS } from '../providers/definitions';
 
 const ENTRY = path.resolve(__dirname, '../bin/run-turn.ts');
 const FAKE_AGENT = path.resolve(__dirname, '../../../__tests__/fixtures/fake-agent.mjs');
@@ -57,16 +58,20 @@ interface ProgramRun {
 	stderr: string;
 	/** The arguments the provider was started with. */
 	providerArgs: string[] | undefined;
+	/** What the provider read from stdin. Captured only with `captureStdin`. */
+	providerStdin: string | undefined;
 }
 
 function runProgram(
 	args: string[],
 	recording?: TurnRecording,
-	{ readAfterMs = 0 }: { readAfterMs?: number } = {}
+	{ readAfterMs = 0, captureStdin = false }: { readAfterMs?: number; captureStdin?: boolean } = {}
 ): Promise<ProgramRun> {
 	const id = ++sequence;
 	const argvOut = path.join(scratch, `argv-${id}.json`);
+	const stdinOut = path.join(scratch, `stdin-${id}.txt`);
 	const env: NodeJS.ProcessEnv = { ...process.env, FAKE_AGENT_ARGV_OUT: argvOut };
+	if (captureStdin) env.FAKE_AGENT_STDIN_OUT = stdinOut;
 	if (recording) {
 		const recordingFile = path.join(scratch, `recording-${id}.json`);
 		fs.writeFileSync(
@@ -106,6 +111,7 @@ function runProgram(
 				providerArgs: fs.existsSync(argvOut)
 					? (JSON.parse(fs.readFileSync(argvOut, 'utf8')) as string[])
 					: undefined,
+				providerStdin: fs.existsSync(stdinOut) ? fs.readFileSync(stdinOut, 'utf8') : undefined,
 			});
 		});
 	});
@@ -173,7 +179,8 @@ posixOnly('the headless program', () => {
 		async (agentId, recording, resumeArgs) => {
 			const run = await runProgram(
 				turnArgs(agentId, ['--resume', resumeArgs[1]]),
-				CAPTURED_RECORDINGS[recording]
+				CAPTURED_RECORDINGS[recording],
+				{ captureStdin: agentId === 'claude-code' }
 			);
 
 			expect(run.status).toBe(0);
@@ -184,7 +191,14 @@ posixOnly('the headless program', () => {
 			const at = args.indexOf(resumeArgs[0]);
 			expect(at).toBeGreaterThanOrEqual(0);
 			expect(args[at + 1]).toBe(resumeArgs[1]);
-			expect(args).toContain('What is the capital of France?');
+			const prompt = 'What is the capital of France?';
+			if (agentId === 'claude-code') {
+				// Claude's prompt stays off the command line, where `pkill -f` would match it.
+				expect(args).not.toContain(prompt);
+				expect(run.providerStdin).toBe(prompt);
+			} else {
+				expect(args).toContain(prompt);
+			}
 		}
 	);
 
@@ -231,12 +245,18 @@ posixOnly('the headless program', () => {
 		expect(run.providerArgs).toBeUndefined();
 	});
 
-	it('exits 2 for a read-only turn the provider cannot enforce', async () => {
-		const run = await runProgram(turnArgs('antigravity', ['--read-only']));
+	it("starts a read-only Antigravity turn with agy's session deny list", async () => {
+		// Only the launch arguments are asserted; the recording just lets the fake
+		// agent start and record them (there is no captured Antigravity turn).
+		const run = await runProgram(
+			turnArgs('antigravity', ['--read-only']),
+			CAPTURED_RECORDINGS['captured-opencode-normal']
+		);
 
-		expect(run.status).toBe(2);
-		expect(run.stderr).toContain('cannot enforce a read-only turn');
-		expect(run.providerArgs).toBeUndefined();
+		const args = run.providerArgs ?? [];
+		const at = args.indexOf('--settings');
+		expect(at).toBeGreaterThanOrEqual(0);
+		expect(args[at + 1]).toBe(ANTIGRAVITY_READ_ONLY_SETTINGS);
 	});
 
 	it('exits 1 and names the failure when the turn crashed', async () => {

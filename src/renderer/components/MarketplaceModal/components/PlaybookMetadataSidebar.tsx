@@ -110,7 +110,8 @@ export function PlaybookMetadataSidebar({
 							<li key={doc.filename}>
 								<button
 									onClick={() => onSelectDocument(doc.filename)}
-									className="text-sm text-left transition-colors hover:opacity-80 w-full px-2 py-1 rounded"
+									className="truncate text-sm text-left transition-colors hover:opacity-80 w-full px-2 py-1 rounded"
+									title={doc.filename}
 									style={{
 										color: theme.colors.accent,
 										fontWeight: isActive ? 600 : 400,
@@ -139,6 +140,9 @@ export function PlaybookMetadataSidebar({
 							? `Yes (max ${playbook.maxLoops})`
 							: 'Yes (unlimited)'
 						: 'No'}
+				</p>
+				<p className="text-sm" style={{ color: theme.colors.textMain }}>
+					Fresh context per: {playbook.taskSelectionMode === 'document' ? 'Document' : 'Task'}
 				</p>
 			</div>
 

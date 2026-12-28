@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { resetStore } from '../../../../helpers/resetStores';
 import { renderHook } from '@testing-library/react';
 import { useAgentUsageListener } from '../../../../../renderer/hooks/agent/internal/useAgentUsageListener';
 import { useSessionStore } from '../../../../../renderer/stores/sessionStore';
@@ -18,6 +19,7 @@ const mockProcess = {
 		handler = h;
 		return mockUnsubscribe;
 	}),
+	onModelReported: vi.fn(() => vi.fn()),
 };
 
 function makeBatched(): BatchedUpdater {
@@ -35,13 +37,7 @@ function makeBatched(): BatchedUpdater {
 beforeEach(() => {
 	vi.clearAllMocks();
 	handler = undefined;
-	useSessionStore.setState({
-		sessions: [],
-		groups: [],
-		activeSessionId: '',
-		initialLoadComplete: false,
-		removedWorktreePaths: new Set(),
-	});
+	resetStore(useSessionStore);
 	(window as any).maestro = { ...((window as any).maestro || {}), process: mockProcess };
 	useContextTimelineStore.setState({ buffers: {} });
 	__resetConfiguredContextWindowCacheForTests();

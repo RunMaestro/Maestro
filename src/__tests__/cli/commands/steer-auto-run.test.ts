@@ -6,11 +6,13 @@
  *  - A note that cannot be sent (empty, over the limit) fails BEFORE a round
  *    trip, and is never cut to fit.
  *  - `--background` reaches the wire only when asked, and `--focus` wins.
- *  - `cancel` resolves a unique id prefix against the pending list, so the far
- *    side is always handed a whole id.
+ *  - `cancel` resolves a unique id prefix against the pending list, and
+ *    `dismiss` against the delivered list, so the far side is always handed a
+ *    whole id.
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi, type MockInstance } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 
 vi.mock('../../../cli/services/maestro-client', () => ({
 	withMaestroClient: vi.fn(),
@@ -34,8 +36,18 @@ vi.mock('../../../cli/services/storage', () => ({
 	getSessionHistoryMtimeMs: vi.fn(() => 0),
 }));
 
+const cliActivity = vi.hoisted(() => ({
+	busy: false,
+	activity: undefined as { playbookName: string; pid: number } | undefined,
+}));
+vi.mock('../../../shared/cli-activity', () => ({
+	isSessionBusyWithCli: vi.fn(() => cliActivity.busy),
+	getCliActivityForSession: vi.fn(() => cliActivity.activity),
+}));
+
 import {
 	steerAutoRunCancel,
+	steerAutoRunDismiss,
 	steerAutoRunList,
 	steerAutoRunSend,
 } from '../../../cli/commands/steer-auto-run';
@@ -89,6 +101,13 @@ function stubDesktop(
 					};
 				}
 				if (options.fail) return { success: false, error: options.fail };
+				if (msg.action === 'dismiss') {
+					const deliveries = options.deliveries ?? DELIVERIES;
+					return {
+						success: true,
+						delivery: deliveries.find((d) => d.deliveryId === msg.deliveryId) ?? deliveries[0],
+					};
+				}
 				if (msg.action === 'cancel') {
 					return { success: true, note: pending.find((n) => n.id === msg.noteId) ?? PENDING[0] };
 				}
@@ -103,26 +122,17 @@ function printed(logSpy: MockInstance): string {
 }
 
 describe('maestro-cli steer-auto-run', () => {
-	let exitSpy: MockInstance;
-	let logSpy: MockInstance;
-
-	beforeEach(() => {
-		vi.clearAllMocks();
+	const spies = useCliProcessSpies({ exitBehavior: 'process.exit' }, () => {
 		sent = [];
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		vi.spyOn(console, 'error').mockImplementation(() => {});
-		// The real `process.exit` never returns, and `failCommand` is typed
-		// `never` on that promise, so the stand-in throws to keep the same flow.
-		exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('process.exit');
-		});
+		cliActivity.busy = false;
+		cliActivity.activity = undefined;
 		stubDesktop();
 	});
 
 	/** Run a command that is expected to bail out, swallowing the fake exit. */
 	async function expectExit(run: Promise<void>): Promise<void> {
 		await expect(run).rejects.toThrow('process.exit');
-		expect(exitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	}
 
 	describe('send', () => {
@@ -138,11 +148,33 @@ describe('maestro-cli steer-auto-run', () => {
 					background: false,
 				},
 			]);
-			expect(JSON.parse(printed(logSpy))).toMatchObject({
+			expect(JSON.parse(printed(spies.consoleSpy))).toMatchObject({
 				success: true,
 				sessionId: 'agent-1',
 				note: { id: 'note-new' },
 			});
+		});
+
+		// A headless run's loop is in a maestro-cli process the desktop's notes never
+		// reach: queuing the note would leave it waiting through every iteration.
+		it('refuses a note for a run that runs headless in maestro-cli', async () => {
+			cliActivity.busy = true;
+			cliActivity.activity = { playbookName: 'Goal: ship it', pid: 4242 };
+			const errors = vi.mocked(console.error);
+
+			await expectExit(steerAutoRunSend('use the v3 endpoint', { agent: 'alpha', json: true }));
+
+			expect(sent).toHaveLength(0);
+			const output = [...errors.mock.calls, ...spies.consoleSpy.mock.calls].map(String).join('\n');
+			expect(output).toContain('running headless in maestro-cli (PID 4242)');
+			expect(output).toContain('--visible');
+		});
+
+		it('says the note opens the next task or goal iteration', async () => {
+			await steerAutoRunSend('use the v3 endpoint', { agent: 'alpha' });
+			expect(printed(spies.consoleSpy)).toContain(
+				'it opens the next Auto Run task or goal iteration'
+			);
 		});
 
 		it('refuses an empty note without talking to the desktop', async () => {
@@ -174,7 +206,7 @@ describe('maestro-cli steer-auto-run', () => {
 			stubDesktop({ fail: 'No Auto Run is active on this agent' });
 
 			await expectExit(steerAutoRunSend('steer left', { agent: 'alpha', json: true }));
-			expect(printed(logSpy)).toContain('No Auto Run is active on this agent');
+			expect(printed(spies.consoleSpy)).toContain('No Auto Run is active on this agent');
 		});
 	});
 
@@ -182,7 +214,7 @@ describe('maestro-cli steer-auto-run', () => {
 		it('returns everything as JSON, full replies included', async () => {
 			await steerAutoRunList({ agent: 'alpha', json: true });
 
-			expect(JSON.parse(printed(logSpy))).toEqual({
+			expect(JSON.parse(printed(spies.consoleSpy))).toEqual({
 				success: true,
 				sessionId: 'agent-1',
 				steerable: true,
@@ -194,7 +226,7 @@ describe('maestro-cli steer-auto-run', () => {
 		it('shows each delivered note with its reply for a human', async () => {
 			await steerAutoRunList({ agent: 'alpha' });
 
-			const out = printed(logSpy);
+			const out = printed(spies.consoleSpy);
 			expect(out).toContain('note-aaa111');
 			expect(out).toContain('stop after this doc');
 			expect(out).toContain('reply: [steered] Halting after this document.');
@@ -204,7 +236,7 @@ describe('maestro-cli steer-auto-run', () => {
 			stubDesktop({ deliveries: [{ deliveryId: 'd1', notes: [PENDING[0]] }] });
 			await steerAutoRunList({ agent: 'alpha' });
 
-			expect(printed(logSpy)).toContain('reply: still working');
+			expect(printed(spies.consoleSpy)).toContain('reply: still working');
 		});
 
 		// With no run in flight nothing is left to answer, so "still working"
@@ -213,7 +245,7 @@ describe('maestro-cli steer-auto-run', () => {
 			stubDesktop({ steerable: false, deliveries: [{ deliveryId: 'd1', notes: [PENDING[0]] }] });
 			await steerAutoRunList({ agent: 'alpha' });
 
-			const out = printed(logSpy);
+			const out = printed(spies.consoleSpy);
 			expect(out).toContain('No steerable Auto Run');
 			expect(out).toContain('reply: the run ended before this task replied');
 		});
@@ -230,14 +262,14 @@ describe('maestro-cli steer-auto-run', () => {
 			});
 			await steerAutoRunList({ agent: 'alpha' });
 
-			expect(printed(logSpy)).toContain('reply: FAILED: context limit reached');
+			expect(printed(spies.consoleSpy)).toContain('reply: FAILED: context limit reached');
 		});
 
 		it('says so when there are no notes at all', async () => {
 			stubDesktop({ pending: [], deliveries: [] });
 			await steerAutoRunList({ agent: 'alpha' });
 
-			expect(printed(logSpy)).toContain('No steering notes.');
+			expect(printed(spies.consoleSpy)).toContain('No steering notes.');
 		});
 	});
 
@@ -263,7 +295,54 @@ describe('maestro-cli steer-auto-run', () => {
 
 			await expectExit(steerAutoRunCancel('note-old', { agent: 'alpha', json: true }));
 			expect(sent[1]).toMatchObject({ action: 'cancel', noteId: 'note-old' });
-			expect(printed(logSpy)).toContain('already delivered');
+			expect(printed(spies.consoleSpy)).toContain('already delivered');
 		});
+	});
+
+	describe('dismiss', () => {
+		const TWO: SteeringDeliverySummary[] = [
+			{ ...DELIVERIES[0], deliveryId: 'dlv-aaa111' },
+			{
+				deliveryId: 'dlv-bbb222',
+				notes: [{ id: 'note-x', text: 'watchdog correction', timestamp: 3 }],
+			},
+		];
+
+		it('resolves a unique prefix to the whole delivery id before dismissing', async () => {
+			stubDesktop({ deliveries: TWO });
+
+			await steerAutoRunDismiss('dlv-bbb', { agent: 'alpha', json: true });
+
+			expect(sent.map((m) => m.action)).toEqual(['list', 'dismiss']);
+			expect(sent[1]).toMatchObject({ sessionId: 'agent-1', deliveryId: 'dlv-bbb222' });
+			expect(printed(spies.consoleSpy)).toContain('watchdog correction');
+		});
+
+		it('refuses an ambiguous prefix rather than guessing', async () => {
+			stubDesktop({ deliveries: TWO });
+
+			await expectExit(steerAutoRunDismiss('dlv-', { agent: 'alpha', json: true }));
+			expect(sent.map((m) => m.action)).toEqual(['list']);
+		});
+
+		it('refuses an empty id without talking to the desktop', async () => {
+			await expectExit(steerAutoRunDismiss('  ', { agent: 'alpha', json: true }));
+			expect(sent).toHaveLength(0);
+		});
+
+		it('lets the desktop explain an id that is not a delivery', async () => {
+			stubDesktop({
+				fail: 'That is a pending note, not a delivery; take it back with steer-auto-run cancel',
+			});
+
+			await expectExit(steerAutoRunDismiss('note-aaa111', { agent: 'alpha', json: true }));
+			expect(sent[1]).toMatchObject({ action: 'dismiss', deliveryId: 'note-aaa111' });
+		});
+	});
+
+	it('list prints each delivery id so a human can dismiss it', async () => {
+		await steerAutoRunList({ agent: 'alpha' });
+
+		expect(printed(spies.consoleSpy)).toContain('delivery d1');
 	});
 });

@@ -41,6 +41,18 @@ interface MockEditorProps {
 	 */
 	fontFamily?: string;
 	baseFontPx?: number;
+	/**
+	 * Grammar hints. The double cannot highlight, so it exposes them as
+	 * `data-language` and `data-language-extension` (`host` when the host built
+	 * its own grammar, `loader` otherwise) for a suite to assert on.
+	 */
+	language?: string;
+	languageExtension?: unknown;
+	/**
+	 * The host-flagged problem span. The double cannot paint it, so it exposes
+	 * it as `data-problem-from`, `data-problem-to`, and `data-problem-message`.
+	 */
+	problemRange?: { from: number; to: number; message?: string } | null;
 }
 
 /**
@@ -59,6 +71,9 @@ export function markdownEditorModuleMock() {
 			className,
 			fontFamily,
 			baseFontPx,
+			language,
+			languageExtension,
+			problemRange,
 		},
 		ref
 	) {
@@ -120,11 +135,42 @@ export function markdownEditorModuleMock() {
 				onChange?.(next);
 				el?.setSelectionRange(from + text.length, from + text.length);
 			},
+			replaceRanges(changes: { from: number; to: number; insert: string }[]) {
+				const current = textareaRef.current?.value ?? value;
+				// Apply right to left so earlier offsets stay valid, the way one CM6
+				// transaction maps every change against the original document.
+				const next = [...changes]
+					.sort((a, b) => b.from - a.from)
+					.reduce((text, c) => text.slice(0, c.from) + c.insert + text.slice(c.to), current);
+				onChange?.(next);
+			},
+			getSelectionDetails() {
+				const el = textareaRef.current;
+				if (!el || el.selectionStart === el.selectionEnd) return null;
+				const from = el.selectionStart;
+				const to = el.selectionEnd;
+				const lineAt = (pos: number) => el.value.slice(0, pos).split('\n').length;
+				return {
+					text: el.value.slice(from, to),
+					from,
+					to,
+					startLine: lineAt(from),
+					endLine: lineAt(to),
+				};
+			},
 			setSearchMatches() {
 				// Painted decorations have no jsdom equivalent.
 			},
 			getContentEl() {
 				return textareaRef.current;
+			},
+			getScrollEl() {
+				return textareaRef.current;
+			},
+			getScrollFractions(positions: readonly number[]) {
+				// jsdom has no layout: place hits by their share of the text.
+				const length = (textareaRef.current?.value ?? '').length;
+				return positions.map((pos) => (length > 0 ? pos / length : 0));
 			},
 		}));
 
@@ -135,6 +181,11 @@ export function markdownEditorModuleMock() {
 				placeholder={placeholder}
 				readOnly={readOnly}
 				className={className}
+				data-language={language}
+				data-language-extension={languageExtension ? 'host' : 'loader'}
+				data-problem-from={problemRange?.from}
+				data-problem-to={problemRange?.to}
+				data-problem-message={problemRange?.message}
 				style={{
 					...(fontFamily ? { fontFamily } : {}),
 					...(baseFontPx ? { fontSize: `${baseFontPx}px` } : {}),

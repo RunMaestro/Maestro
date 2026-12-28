@@ -8,7 +8,10 @@ import {
 	type CodexTranslatedRequestMethod,
 } from '../../../main/codex-app-server/event-translator';
 import type { CodexAppServerMessage } from '../../../main/codex-app-server/protocol';
-import { CodexOutputParser } from '../../../main/parsers/codex-output-parser';
+import {
+	CodexOutputParser,
+	CODEX_CALL_USAGE_LINE_TYPE,
+} from '../../../main/parsers/codex-output-parser';
 
 const FIXTURES = join(__dirname, '..', '..', 'fixtures', 'codex-app-server');
 
@@ -30,13 +33,15 @@ const TRANSLATED_RESPONSES = new Set<string>(['thread/start', 'thread/resume', '
  * Replay a fixture the way the spawner will: notifications go to `translate()`,
  * successful responses to the requests whose result the translator needs go to
  * `translateResponse()`, and server requests are left for the spawner to answer.
+ * `lines` are the `codex exec` lines; Maestro's own live usage lines are kept
+ * apart in `callUsage`, so a sequence assertion reads as the exec stream.
  */
 function replay(name: string, edit: (fixture: FixtureLine[]) => FixtureLine[] = (f) => f) {
 	const translator = new CodexAppServerEventTranslator();
 	const userMessages: CodexAppServerUserMessage[] = [];
 	translator.onUserMessage((message) => userMessages.push(message));
 	const methodsById = new Map<number | string, string>();
-	const lines: CodexExecLine[] = [];
+	const all: CodexExecLine[] = [];
 	const fixture = edit(loadFixture(name));
 
 	for (const { dir, msg } of fixture) {
@@ -45,18 +50,48 @@ function replay(name: string, edit: (fixture: FixtureLine[]) => FixtureLine[] = 
 			continue;
 		}
 		if (msg.method && msg.id === undefined) {
-			lines.push(...translator.translate({ ...msg, method: msg.method, id: undefined }));
+			all.push(...translator.translate({ ...msg, method: msg.method, id: undefined }));
 		} else if (msg.id !== undefined && !msg.method && msg.result !== undefined) {
 			const method = methodsById.get(msg.id);
 			if (method && TRANSLATED_RESPONSES.has(method)) {
-				lines.push(
+				all.push(
 					...translator.translateResponse(method as CodexTranslatedRequestMethod, msg.result)
 				);
 			}
 		}
 	}
-	return { translator, lines, userMessages, fixture };
+	const lines = all.filter((line) => line.type !== CODEX_CALL_USAGE_LINE_TYPE);
+	const callUsage = all.filter((line) => line.type === CODEX_CALL_USAGE_LINE_TYPE);
+	return { translator, lines, callUsage, userMessages, fixture };
 }
+
+/** Field-by-field sum of the `usage` objects on a set of lines. */
+function sumUsage(lines: CodexExecLine[]): Record<string, number> {
+	const sum: Record<string, number> = {};
+	for (const line of lines) {
+		for (const [field, value] of Object.entries(line.usage as Record<string, number>)) {
+			sum[field] = (sum[field] ?? 0) + value;
+		}
+	}
+	return sum;
+}
+
+/** The turn id the fixture's `turn/started` names. */
+function activeTurnOf(fixture: FixtureLine[]): string | undefined {
+	const started = fixture.find(({ dir, msg }) => dir === 'recv' && msg.method === 'turn/started');
+	return (started?.msg.params as { turn?: { id?: string } } | undefined)?.turn?.id;
+}
+
+const FIXTURE_NAMES = [
+	'plain-turn',
+	'tool-turn',
+	'steered-turn',
+	'late-steer',
+	'resumed-turn',
+	'interrupted-turn',
+	'read-only-turn',
+	'approval-request',
+];
 
 /** `type` plus the item's type and status, the shape a fixture's sequence is asserted on. */
 function signature(line: CodexExecLine): string {
@@ -285,6 +320,146 @@ describe('CodexAppServerEventTranslator', () => {
 		});
 	});
 
+	describe('live call usage (maestro.call_usage)', () => {
+		it.each(FIXTURE_NAMES)(
+			'%s: one line per update of the active turn, summing to the turn usage',
+			(name) => {
+				const { lines, callUsage, fixture } = replay(name);
+				const turnId = activeTurnOf(fixture);
+				const turnUpdates = fixture.filter(
+					({ dir, msg }) =>
+						dir === 'recv' &&
+						msg.method === 'thread/tokenUsage/updated' &&
+						(msg.params as { turnId?: string }).turnId === turnId
+				);
+				expect(callUsage).toHaveLength(turnUpdates.length);
+				expect(sumUsage(callUsage)).toEqual(lines.at(-1)!.usage);
+			}
+		);
+
+		// The Throughput Gauge credits each call's output as it lands and nets it
+		// out of the turn's report, never clawing back an overshoot, so the parser
+		// must count output the same way for both.
+		it.each(FIXTURE_NAMES)('%s: parsed call output adds up to the parsed turn output', (name) => {
+			const { lines, callUsage } = replay(name);
+			const parser = new CodexOutputParser();
+			const parse = (line: CodexExecLine) => parser.parseJsonLine(JSON.stringify(line));
+			const callOutput = callUsage.reduce(
+				(sum, line) => sum + (parse(line)?.callUsage?.outputTokens ?? 0),
+				0
+			);
+			expect(callOutput).toBe(parse(lines.at(-1)!)?.usage?.outputTokens);
+		});
+
+		it('reports the growth since the previous update, not the thread total', () => {
+			const translator = new CodexAppServerEventTranslator();
+			translator.translateResponse('thread/start', { thread: { id: 'thread-1' } });
+			translator.translate({ method: 'turn/started', params: { turn: { id: 'turn-1' } } });
+			const update = (total: Record<string, number>, last?: Record<string, number>) =>
+				translator.translate({
+					method: 'thread/tokenUsage/updated',
+					params: {
+						threadId: 'thread-1',
+						turnId: 'turn-1',
+						tokenUsage: { total, ...(last ? { last } : {}) },
+					},
+				});
+			expect(
+				update(
+					{ inputTokens: 1100, outputTokens: 40, reasoningOutputTokens: 10 },
+					{ inputTokens: 100, outputTokens: 40, reasoningOutputTokens: 10 }
+				)
+			).toEqual([
+				{
+					type: CODEX_CALL_USAGE_LINE_TYPE,
+					usage: {
+						input_tokens: 100,
+						cached_input_tokens: 0,
+						output_tokens: 40,
+						reasoning_output_tokens: 10,
+					},
+				},
+			]);
+			expect(update({ inputTokens: 1300, cachedInputTokens: 150, outputTokens: 90 })).toEqual([
+				{
+					type: CODEX_CALL_USAGE_LINE_TYPE,
+					usage: {
+						input_tokens: 200,
+						cached_input_tokens: 150,
+						output_tokens: 50,
+						reasoning_output_tokens: 0,
+					},
+				},
+			]);
+			// A repeat of the same total spent nothing new.
+			expect(update({ inputTokens: 1300, cachedInputTokens: 150, outputTokens: 90 })).toEqual([]);
+		});
+
+		it('sends nothing for an update outside the active turn', () => {
+			const translator = new CodexAppServerEventTranslator();
+			translator.translateResponse('thread/start', { thread: { id: 'thread-1' } });
+			const update = (turnId: string, total: number, last: number) =>
+				translator.translate({
+					method: 'thread/tokenUsage/updated',
+					params: {
+						threadId: 'thread-1',
+						turnId,
+						tokenUsage: { total: { inputTokens: total }, last: { inputTokens: last } },
+					},
+				});
+			// The previous turn's total, replayed on resume, and an update ahead of the turn id.
+			expect(update('turn-0', 100, 100)).toEqual([]);
+			expect(update('turn-1', 120, 20)).toEqual([]);
+			translator.translateResponse('turn/start', { turn: { id: 'turn-1' } });
+			expect(update('turn-1', 150, 30)).toEqual([
+				expect.objectContaining({ usage: expect.objectContaining({ input_tokens: 30 }) }),
+			]);
+		});
+
+		it('sends nothing for a first update that carries no `last`', () => {
+			const translator = new CodexAppServerEventTranslator();
+			translator.translateResponse('thread/start', { thread: { id: 'thread-1' } });
+			translator.translate({ method: 'turn/started', params: { turn: { id: 'turn-1' } } });
+			const update = (inputTokens: number) =>
+				translator.translate({
+					method: 'thread/tokenUsage/updated',
+					params: {
+						threadId: 'thread-1',
+						turnId: 'turn-1',
+						tokenUsage: { total: { inputTokens } },
+					},
+				});
+			expect(update(130)).toEqual([]);
+			expect(update(175)).toEqual([
+				expect.objectContaining({ usage: expect.objectContaining({ input_tokens: 45 }) }),
+			]);
+		});
+
+		it('parses into callUsage, output counted as the turn usage counts it (reasoning is a subset)', () => {
+			const event = new CodexOutputParser().parseJsonLine(
+				JSON.stringify({
+					type: CODEX_CALL_USAGE_LINE_TYPE,
+					usage: {
+						input_tokens: 200,
+						cached_input_tokens: 150,
+						output_tokens: 50,
+						reasoning_output_tokens: 7,
+					},
+				})
+			);
+			expect(event).toMatchObject({
+				type: 'system',
+				callUsage: {
+					inputTokens: 200,
+					outputTokens: 50,
+					cacheReadInputTokens: 150,
+					cacheCreationInputTokens: 0,
+				},
+			});
+			expect(event?.usage).toBeUndefined();
+		});
+	});
+
 	describe('end to end through CodexOutputParser', () => {
 		it('tool-turn translates into the same final result text the agent message carries', () => {
 			const { lines, fixture } = replay('tool-turn');
@@ -375,6 +550,45 @@ describe('CodexAppServerEventTranslator', () => {
 				params: { error: { message: 'quota exceeded' }, willRetry: false },
 			});
 			expect(fatal).toEqual({ type: 'error', message: 'quota exceeded' });
+		});
+
+		it('turns model/rerouted into the nonfatal error item exec writes, shown as a warning', () => {
+			const translator = new CodexAppServerEventTranslator();
+			started(translator);
+			const reroute = {
+				method: 'model/rerouted',
+				params: {
+					threadId: 'thread-1',
+					turnId: 'turn-1',
+					fromModel: 'gpt-6-sol',
+					toModel: 'gpt-6-luna',
+					reason: 'highRiskCyberActivity',
+				},
+			};
+			const lines = translator.translate(reroute);
+			// Byte for byte the line `codex exec --json` writes, reason in Rust Debug form.
+			expect(lines).toEqual([
+				{
+					type: 'item.completed',
+					item: {
+						id: 'model-reroute-turn-1',
+						type: 'error',
+						message: 'model rerouted: gpt-6-sol -> gpt-6-luna (HighRiskCyberActivity)',
+					},
+				},
+			]);
+			// Visible, outside the answer, and the turn goes on.
+			const parsed = new CodexOutputParser().parseJsonLine(JSON.stringify(lines[0]));
+			expect(parsed?.type).toBe('warning');
+			expect(parsed?.text).toContain('gpt-6-sol');
+			expect(parsed?.text).toContain('gpt-6-luna');
+			expect(translator.outcome).toBeNull();
+			expect(translator.activeTurnId).toBe('turn-1');
+
+			// A sub-agent's reroute is not this turn's.
+			expect(
+				translator.translate({ ...reroute, params: { ...reroute.params, threadId: 'child' } })
+			).toEqual([]);
 		});
 
 		it('only reports user messages that complete inside the active turn', () => {

@@ -27,6 +27,11 @@ export type RegisteredTurn = Pick<TurnHandle, 'interrupt' | 'terminate' | 'termi
 export interface ProcessRegistry extends RepositoryProcesses {
 	/** Track a running turn. It drops out of the registry by itself when `done` settles. */
 	register(agentId: string, tabId: string, turn: RegisteredTurn): void;
+	/**
+	 * Track a shell command run for the agent. It is no turn, so nothing reads the agent or a tab as
+	 * busy for it and a tab's Stop leaves it running; removing the agent, a fence, and quit stop it.
+	 */
+	registerShell(agentId: string, turn: RegisteredTurn): void;
 	/** A user interrupt: the first stage a person's Stop uses. Resolves once the turn has ended. */
 	interruptTab(agentId: string, tabId: string): Promise<boolean>;
 	/** A tab close and a fence start at terminate (lib-D5). Resolves once the turns have ended. */
@@ -37,17 +42,26 @@ export interface ProcessRegistry extends RepositoryProcesses {
 	terminateAllNow(): void;
 	/** How many turns are registered. */
 	size(): number;
+	/**
+	 * The agent's tabs with a registered turn, and when the earliest of each tab's turns was
+	 * registered (epoch ms). Live state (RT14): what a host reports as busy, never the stored state.
+	 */
+	runningTabs(agentId: string): ReadonlyMap<string, number>;
 }
 
 export interface ProcessRegistryOptions {
 	/** How long `stop*` waits for a turn to end before it resolves anyway. Default 10000. */
 	waitMs?: number;
+	/** The clock `runningTabs` stamps a registration with. Default `Date.now`. */
+	now?: () => number;
 }
 
 interface Entry {
 	agentId: string;
 	tabId: string;
 	turn: RegisteredTurn;
+	registeredAt: number;
+	shell?: true;
 }
 
 /** Resolves when `promise` settles or after `ms`, whichever is first. Never rejects. */
@@ -70,12 +84,22 @@ function settledWithin(promise: Promise<unknown>, ms: number): Promise<void> {
 
 export function createProcessRegistry(options: ProcessRegistryOptions = {}): ProcessRegistry {
 	const waitMs = options.waitMs ?? 10_000;
+	const now = options.now ?? (() => Date.now());
 	const entries = new Set<Entry>();
 
 	const matching = (agentId: string, tabId?: string): Entry[] =>
 		[...entries].filter(
-			(entry) => entry.agentId === agentId && (tabId === undefined || entry.tabId === tabId)
+			(entry) =>
+				!entry.shell && entry.agentId === agentId && (tabId === undefined || entry.tabId === tabId)
 		);
+
+	const track = (entry: Entry): void => {
+		entries.add(entry);
+		const forget = (): void => {
+			entries.delete(entry);
+		};
+		entry.turn.done.then(forget, forget);
+	};
 
 	const stopEntries = async (
 		list: Entry[],
@@ -96,12 +120,10 @@ export function createProcessRegistry(options: ProcessRegistryOptions = {}): Pro
 
 	return {
 		register(agentId, tabId, turn) {
-			const entry: Entry = { agentId, tabId, turn };
-			entries.add(entry);
-			const forget = (): void => {
-				entries.delete(entry);
-			};
-			turn.done.then(forget, forget);
+			track({ agentId, tabId, turn, registeredAt: now() });
+		},
+		registerShell(agentId, turn) {
+			track({ agentId, tabId: '', turn, registeredAt: now(), shell: true });
 		},
 		isBusy: (agentId, tabId) => matching(agentId, tabId).length > 0,
 		async interruptTab(agentId, tabId) {
@@ -110,7 +132,11 @@ export function createProcessRegistry(options: ProcessRegistryOptions = {}): Pro
 			return list.length > 0;
 		},
 		stopTab: (agentId, tabId) => stopEntries(matching(agentId, tabId), (turn) => turn.terminate()),
-		stopAgent: (agentId) => stopEntries(matching(agentId), (turn) => turn.terminate()),
+		stopAgent: (agentId) =>
+			stopEntries(
+				[...entries].filter((entry) => entry.agentId === agentId),
+				(turn) => turn.terminate()
+			),
 		stopAll: () => stopEntries([...entries], (turn) => turn.terminate()),
 		terminateAllNow() {
 			for (const entry of [...entries]) {
@@ -122,5 +148,15 @@ export function createProcessRegistry(options: ProcessRegistryOptions = {}): Pro
 			}
 		},
 		size: () => entries.size,
+		runningTabs(agentId) {
+			const tabs = new Map<string, number>();
+			for (const entry of matching(agentId)) {
+				const earliest = tabs.get(entry.tabId);
+				if (earliest === undefined || entry.registeredAt < earliest) {
+					tabs.set(entry.tabId, entry.registeredAt);
+				}
+			}
+			return tabs;
+		},
 	};
 }

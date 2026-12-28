@@ -14,6 +14,7 @@
 import {
 	Session,
 	AITab,
+	FilePreviewTab,
 	LogEntry,
 	SnoozedTabEntry,
 	SnoozeContent,
@@ -358,7 +359,10 @@ export function snoozeTab(
 			const closed = closeFileTab(session, tabId);
 			if (!closed) return null;
 			closedSession = closed.session;
-			entry = { type: 'file', tab, ...common };
+			// Park it idle: any in-flight rehydration read is cancelled/discarded
+			// when the tab leaves `filePreviewTabs`, so waking must not return a
+			// permanently loading tab.
+			entry = { type: 'file', tab: clearTransientFileTabLoadState(tab), ...common };
 			break;
 		}
 		case 'browser': {
@@ -394,6 +398,23 @@ export function snoozeTab(
 		},
 		entry,
 	};
+}
+
+function clearTransientFileTabLoadState(tab: FilePreviewTab): FilePreviewTab {
+	if (
+		tab.isLoading === undefined &&
+		tab.loadRequestId === undefined &&
+		tab.loadError === undefined
+	) {
+		return tab;
+	}
+	const {
+		isLoading: _isLoading,
+		loadRequestId: _loadRequestId,
+		loadError: _loadError,
+		...cleanTab
+	} = tab;
+	return cleanTab;
 }
 
 /**
@@ -514,6 +535,9 @@ export function wakeSnoozedTab(
 			tabsPatch = {
 				aiTabs: insertAt(session.aiTabs || [], {
 					...entry.tab,
+					// Closed on another computer while it slept, a hosted agent's tab still comes back:
+					// unmarked, it is kept as this machine's own and goes on in the host at its next send.
+					hostSeenAt: undefined,
 					state: 'idle',
 					hasUnread: true,
 					logs: [...entry.tab.logs, buildSnoozeReturnLog(entry, resolution)],
@@ -521,7 +545,12 @@ export function wakeSnoozedTab(
 			};
 			break;
 		case 'file':
-			tabsPatch = { filePreviewTabs: insertAt(session.filePreviewTabs || [], entry.tab) };
+			tabsPatch = {
+				filePreviewTabs: insertAt(
+					session.filePreviewTabs || [],
+					clearTransientFileTabLoadState(entry.tab)
+				),
+			};
 			break;
 		case 'browser':
 			tabsPatch = { browserTabs: insertAt(session.browserTabs || [], entry.tab) };
@@ -726,6 +755,16 @@ function clampLabel(text: string): string {
  * last resort, not the second one.
  */
 export function getSnoozedTabLabel(entry: SnoozedTabEntry): string {
+	if (entry.type === 'group') return clampLabel(entry.group.name) || 'Tab group';
+	return getParkedTabLabel(entry);
+}
+
+/**
+ * Display label for one tab held off the strip with its kind: a snoozed tab, a
+ * snoozed group's pane, or a closed-tab entry (`ClosedTabEntry` has the same
+ * `{ type, tab }` shape). Same fallbacks as {@link getSnoozedTabLabel}.
+ */
+export function getParkedTabLabel(entry: SnoozedGroupMember): string {
 	switch (entry.type) {
 		case 'ai': {
 			if (entry.tab.name) return entry.tab.name;
@@ -739,8 +778,6 @@ export function getSnoozedTabLabel(entry: SnoozedTabEntry): string {
 			return clampLabel(entry.tab.customTitle || entry.tab.title || entry.tab.url) || 'Browser tab';
 		case 'terminal':
 			return entry.tab.name || clampLabel(entry.tab.cwd) || 'Terminal';
-		case 'group':
-			return clampLabel(entry.group.name) || 'Tab group';
 	}
 }
 
@@ -818,7 +855,7 @@ function captureGroupMember(session: Session, ref: UnifiedTabRef): SnoozedGroupM
 		}
 		case 'file': {
 			const tab = session.filePreviewTabs?.find((t) => t.id === ref.id);
-			return tab ? { type: 'file', tab } : null;
+			return tab ? { type: 'file', tab: clearTransientFileTabLoadState(tab) } : null;
 		}
 		case 'browser': {
 			const tab = session.browserTabs?.find((t) => t.id === ref.id);
@@ -992,7 +1029,8 @@ export function wakeSnoozedTabGroup(
 		terminal: [] as NonNullable<Session['terminalTabs']>,
 	};
 	for (const member of keep) {
-		restored[member.type].push(member.tab as never);
+		const tab = member.type === 'file' ? clearTransientFileTabLoadState(member.tab) : member.tab;
+		restored[member.type].push(tab as never);
 	}
 
 	const group: TabGroup = {
@@ -1008,7 +1046,11 @@ export function wakeSnoozedTabGroup(
 	return {
 		session: {
 			...session,
-			aiTabs: [...(session.aiTabs || []), ...restored.ai],
+			// Unmarked, as a single tab wakes: one closed on another computer meanwhile still comes back.
+			aiTabs: [
+				...(session.aiTabs || []),
+				...restored.ai.map((tab) => ({ ...tab, hostSeenAt: undefined })),
+			],
 			filePreviewTabs: [...(session.filePreviewTabs || []), ...restored.file],
 			browserTabs: [...(session.browserTabs || []), ...restored.browser],
 			terminalTabs: [...(session.terminalTabs || []), ...restored.terminal],

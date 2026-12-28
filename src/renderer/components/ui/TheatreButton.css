@@ -1,0 +1,47 @@
+/* ---- The house's two buttons (TheatreButton.tsx) --------------------------
+ * Colours match utils/theatrePalette.ts (velvet, velvetEdge, goldButton*).
+ */
+
+.theatre-btn {
+	height: 38px;
+	border-radius: 7px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	font-size: 14px;
+	font-weight: 700;
+	transition:
+		filter 0.15s ease-out,
+		transform 0.15s ease-out;
+}
+
+.theatre-btn:hover:not(:disabled) {
+	filter: brightness(1.12);
+}
+
+.theatre-btn:active:not(:disabled) {
+	transform: translateY(1px);
+}
+
+.theatre-btn:focus-visible {
+	outline: 2px solid #f4c430;
+	outline-offset: 2px;
+}
+
+.theatre-btn:disabled {
+	opacity: 0.7;
+	cursor: not-allowed;
+}
+
+.theatre-btn--velvet {
+	background: #4b2380;
+	border: 1px solid #7a4fb8;
+	color: #ffffff;
+}
+
+.theatre-btn--gold {
+	background: linear-gradient(#f0c057, #dca23a);
+	border: 1px solid #b8862a;
+	color: #23103a;
+}

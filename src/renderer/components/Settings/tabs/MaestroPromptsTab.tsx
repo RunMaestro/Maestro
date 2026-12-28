@@ -45,8 +45,12 @@ import { isPromptAvailable } from '../../../../shared/promptDefinitions';
 import { useActiveSession } from '../../../hooks/session/useActiveSession';
 import { useSettingsStore } from '../../../stores/settingsStore';
 import { gitService } from '../../../services/git';
+import { loadJourneyFilePath } from '../../../utils/spawnHelpers';
+import { isSessionRemote } from '../../../utils/sessionHelpers';
 import { DualPaneFileEditor, type DualPaneFileEditorItem } from '../../shared/DualPaneFileEditor';
 import { FilterInput } from '../../ui/FilterInput';
+import { SearchScrollMarkers } from '../../ui/SearchScrollMarkers';
+import { useFilterScrollMarkers } from '../../../hooks/ui/useFilterScrollMarkers';
 import { SegmentedControl } from '../../ui/SegmentedControl';
 import { Markdown } from '../../Markdown';
 import { MarkdownEditor, type MarkdownEditorHandle } from '../../FilePreview/markdownEditor';
@@ -631,6 +635,10 @@ export function MaestroPromptsTab({
 				} catch {
 					// ignore
 				}
+				const journeyFilePath = await loadJourneyFilePath(
+					activeSession.id,
+					isSessionRemote(activeSession)
+				);
 				if (cancelled) return;
 				setPreviewContent(
 					substituteTemplateVariables(content, {
@@ -638,6 +646,7 @@ export function MaestroPromptsTab({
 						gitBranch,
 						groupId: (activeSession as any).groupId,
 						historyFilePath,
+						journeyFilePath,
 						conductorProfile,
 					})
 				);
@@ -1040,7 +1049,7 @@ export function MaestroPromptsTab({
 		editorRef.current?.setSearchMatches(searchMatchRanges(editedContent, filterQueryTrimmed), -1);
 	}, [viewMode, comparisonView, editedContent, filterQueryTrimmed]);
 
-	const renderEditorBody = useCallback(() => {
+	const renderEditorContent = useCallback(() => {
 		// A plugin owns its prompt's content, so it is shown in the same editor
 		// with writing switched off - readable and copyable, never saveable.
 		if (isSelectedPluginPrompt) {
@@ -1146,15 +1155,24 @@ export function MaestroPromptsTab({
 					}}
 					data-testid="prompt-preview"
 				>
-					<Markdown
-						preset="document"
-						content={isBuildingPreview && !previewContent ? 'Building preview...' : previewContent}
-						theme={theme}
-						containerRef={previewScrollRef}
-						searchHighlight={
-							filterQueryTrimmed ? { query: filterQueryTrimmed, currentMatchIndex: -1 } : undefined
-						}
-					/>
+					{/* The document preset renders bare, and the scoped prose styles
+					    match `.prompt-preview .prose`: without this wrapper headings,
+					    lists, and paragraph spacing fall back to Tailwind's reset. */}
+					<div className="prose max-w-none">
+						<Markdown
+							preset="document"
+							content={
+								isBuildingPreview && !previewContent ? 'Building preview...' : previewContent
+							}
+							theme={theme}
+							containerRef={previewScrollRef}
+							searchHighlight={
+								filterQueryTrimmed
+									? { query: filterQueryTrimmed, currentMatchIndex: -1 }
+									: undefined
+							}
+						/>
+					</div>
 				</div>
 			);
 		}
@@ -1211,6 +1229,32 @@ export function MaestroPromptsTab({
 		autocomplete,
 		theme,
 	]);
+
+	// The filter's hits as ticks on the scrollbar of whichever surface is shown.
+	// Not over a comparison view or a plugin's prompt: neither paints the hits.
+	const filterMarkers = useFilterScrollMarkers({
+		query: filterQueryTrimmed,
+		content: viewMode === 'preview' ? previewContent : editedContent,
+		mode: viewMode,
+		editorRef,
+		previewScrollRef,
+		enabled: !comparisonView && !isSelectedPluginPrompt,
+	});
+	const renderEditorBody = useCallback(
+		() => (
+			<>
+				{renderEditorContent()}
+				{filterMarkers && (
+					<SearchScrollMarkers
+						{...filterMarkers}
+						matchColor={theme.colors.warning}
+						currentColor={theme.colors.accent}
+					/>
+				)}
+			</>
+		),
+		[renderEditorContent, filterMarkers, theme]
+	);
 
 	/**
 	 * Title block plus the toolbar that carries every control the pane offers.

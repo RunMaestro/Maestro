@@ -4,16 +4,16 @@
  * the modal's default folder name, and failure reporting.
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies, mockMaestroClientByType } from '../helpers/cliCommandHarness';
 
 vi.mock('../../../cli/services/maestro-client', async (importOriginal) => ({
 	...(await importOriginal<typeof import('../../../cli/services/maestro-client')>()),
 	withMaestroClient: vi.fn(),
 }));
-vi.mock('../../../cli/services/storage', () => ({
-	resolveAgentId: vi.fn((id: string) => id),
-	readActiveAgentId: vi.fn(),
-}));
+vi.mock('../../../cli/services/storage', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliStorage()
+);
 
 import {
 	filterPlaybooks,
@@ -43,18 +43,8 @@ const catalog = [
 	pb({ id: 'docs-pass', title: 'Docs Pass', description: 'tighten the README' }),
 ];
 
-function mockBridge(responses: Record<string, unknown>) {
-	const sent: Record<string, unknown>[] = [];
-	vi.mocked(withMaestroClient).mockImplementation(async (action) =>
-		action({
-			sendCommand: vi.fn().mockImplementation((payload: Record<string, unknown>) => {
-				sent.push(payload);
-				return Promise.resolve(responses[payload.type as string]);
-			}),
-		} as never)
-	);
-	return sent;
-}
+const mockBridge = (responses: Record<string, unknown>) =>
+	mockMaestroClientByType(withMaestroClient, responses).sent;
 
 describe('filterPlaybooks', () => {
 	it('filters by category and by a search over id, title, description, and tags', () => {
@@ -69,16 +59,7 @@ describe('filterPlaybooks', () => {
 });
 
 describe('marketplace commands', () => {
-	let exitSpy: MockInstance;
-
-	beforeEach(() => {
-		vi.clearAllMocks();
-		vi.spyOn(console, 'log').mockImplementation(() => {});
-		vi.spyOn(console, 'error').mockImplementation(() => {});
-		exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('__exit__');
-		});
-	});
+	const spies = useCliProcessSpies({ exitBehavior: '__exit__' });
 
 	it('list passes --refresh through and fails when the catalog does not load', async () => {
 		const sent = mockBridge({
@@ -119,6 +100,6 @@ describe('marketplace commands', () => {
 			'__exit__'
 		);
 		expect(sent[0]).toMatchObject({ targetFolderName: 'mine' });
-		expect(exitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 });

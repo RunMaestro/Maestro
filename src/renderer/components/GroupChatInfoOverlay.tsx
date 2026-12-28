@@ -25,6 +25,8 @@ import { buildMaestroUrl } from '../utils/buildMaestroUrl';
 import type { Theme, GroupChat, GroupChatMessage, GroupChatHistoryEntry } from '../types';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { Modal } from './ui/Modal';
+import { GhostIconButton } from './ui/GhostIconButton';
+import { StatCard } from './widgets/output/StatCard';
 import { downloadGroupChatExport } from '../utils/groupChatExport';
 import { logger } from '../utils/logger';
 import { computeGroupChatActivity } from '../../shared/groupChatActivity';
@@ -64,46 +66,17 @@ function InfoRow({ theme, label, value, onCopy }: InfoRowProps) {
 					{value}
 				</span>
 				{onCopy && (
-					<button
+					<GhostIconButton
 						onClick={onCopy}
-						className="p-1 rounded hover:bg-white/10 transition-colors shrink-0"
-						style={{ color: theme.colors.textDim }}
+						className="shrink-0"
+						color={theme.colors.textDim}
 						title="Copy to clipboard"
+						ariaLabel="Copy to clipboard"
 					>
 						<Copy className="w-3 h-3" />
-					</button>
+					</GhostIconButton>
 				)}
 			</div>
-		</div>
-	);
-}
-
-/**
- * Statistics card with icon
- */
-interface StatCardProps {
-	theme: Theme;
-	icon: React.ReactNode;
-	label: string;
-	value: string | number;
-	/** Hover text. Use it whenever the headline number needs a caveat. */
-	title?: string;
-}
-
-function StatCard({ theme, icon, label, value, title }: StatCardProps) {
-	return (
-		<div
-			className="flex flex-col items-center justify-center p-3 rounded-lg"
-			style={{ backgroundColor: `${theme.colors.accent}10` }}
-			title={title}
-		>
-			<div style={{ color: theme.colors.accent }}>{icon}</div>
-			<span className="text-xl font-bold mt-1" style={{ color: theme.colors.textMain }}>
-				{value}
-			</span>
-			<span className="text-xs" style={{ color: theme.colors.textDim }}>
-				{label}
-			</span>
 		</div>
 	);
 }
@@ -203,7 +176,7 @@ export function GroupChatInfoOverlay({
 		if (!activity.totalTurns) return `No turns recorded yet. ${span}`;
 		return activity.measuredTurns === activity.totalTurns
 			? `Time agents spent working, idle gaps excluded. ${span}`
-			: `Time agents spent working, idle gaps excluded. ${activity.totalTurns - activity.measuredTurns} of ${activity.totalTurns} turns predate per-turn timing, so their work is estimated from how close together they ran. ${span}`;
+			: `Time agents spent working, idle gaps excluded. ${activity.totalTurns - activity.measuredTurns} of ${activity.totalTurns} turns have no measured time, so their work is estimated from how close together they ran. ${span}`;
 	}, [activity, stats.spanMs]);
 
 	if (!isOpen) return null;
@@ -224,54 +197,67 @@ export function GroupChatInfoOverlay({
 				<div className="grid grid-cols-3 gap-3">
 					<StatCard
 						theme={theme}
-						icon={<Users className="w-5 h-5" />}
+						icon={Users}
 						label="Agents"
 						value={stats.participantCount}
+						displayValue={String(stats.participantCount)}
 					/>
 					<StatCard
 						theme={theme}
-						icon={<MessageSquare className="w-5 h-5" />}
+						icon={MessageSquare}
 						label="Messages"
 						value={stats.totalMessages}
+						displayValue={String(stats.totalMessages)}
 					/>
 					<StatCard
 						theme={theme}
-						icon={<Bot className="w-5 h-5" />}
+						icon={Bot}
 						label="Agent Replies"
 						value={stats.agentMessages}
+						displayValue={String(stats.agentMessages)}
 					/>
-					<StatCard
-						theme={theme}
-						icon={<Clock className="w-5 h-5" />}
-						label="Working"
-						value={formatDurationCompact(activity.workingTimeMs)}
-						title={workingTitle}
-					/>
+					<div title={workingTitle}>
+						<StatCard
+							theme={theme}
+							icon={Clock}
+							label="Working"
+							value={activity.workingTimeMs}
+							displayValue={formatDurationCompact(activity.workingTimeMs)}
+						/>
+					</div>
 					{/* Tokens and cost are omitted rather than zeroed when no turn
 					    reported usage: a chat that predates per-turn accounting is
 					    UNKNOWN, and a zero would read as free. */}
-					<StatCard
-						theme={theme}
-						icon={<Coins className="w-5 h-5" />}
-						label="Tokens"
-						value={activity.turnsWithTokens > 0 ? formatTokens(activity.tokenCount) : '-'}
+					<div
 						title={
 							activity.turnsWithTokens > 0
 								? `${activity.tokenCount.toLocaleString()} tokens across ${activity.turnsWithTokens} of ${activity.totalTurns} turns (input, output, and cache).`
 								: 'No turn in this chat reported token usage yet.'
 						}
-					/>
-					<StatCard
-						theme={theme}
-						icon={<DollarSign className="w-5 h-5" />}
-						label="Cost"
-						value={activity.turnsWithCost > 0 ? formatCost(activity.costUsd) : '-'}
+					>
+						<StatCard
+							theme={theme}
+							icon={Coins}
+							label="Tokens"
+							value={activity.tokenCount}
+							displayValue={activity.turnsWithTokens > 0 ? formatTokens(activity.tokenCount) : '-'}
+						/>
+					</div>
+					<div
 						title={
 							activity.turnsWithCost > 0
-								? `Reported by ${activity.turnsWithCost} of ${activity.totalTurns} turns. Subscription-billed agents report nothing.`
-								: 'No turn in this chat reported a cost.'
+								? `Covers ${activity.turnsWithCost} of ${activity.totalTurns} turns${activity.turnsWithEstimatedCost > 0 ? `, ${activity.turnsWithEstimatedCost} of them estimated from list prices` : ''}.`
+								: 'No turn in this chat has a cost.'
 						}
-					/>
+					>
+						<StatCard
+							theme={theme}
+							icon={DollarSign}
+							label="Cost"
+							value={activity.costUsd}
+							displayValue={activity.turnsWithCost > 0 ? formatCost(activity.costUsd) : '-'}
+						/>
+					</div>
 				</div>
 
 				<div className="border-t" style={{ borderColor: theme.colors.border }} />
@@ -332,14 +318,15 @@ export function GroupChatInfoOverlay({
 										<span className="truncate max-w-[280px]">{groupChat.moderatorSessionId}</span>
 										<ExternalLink className="w-3 h-3 shrink-0" />
 									</button>
-									<button
+									<GhostIconButton
 										onClick={() => copyToClipboard(groupChat.moderatorSessionId)}
-										className="p-1 rounded hover:bg-white/10 transition-colors shrink-0"
-										style={{ color: theme.colors.textDim }}
+										className="shrink-0"
+										color={theme.colors.textDim}
 										title="Copy to clipboard"
+										ariaLabel="Copy to clipboard"
 									>
 										<Copy className="w-3 h-3" />
-									</button>
+									</GhostIconButton>
 								</>
 							) : (
 								<span
@@ -377,7 +364,7 @@ export function GroupChatInfoOverlay({
 				)}
 
 				<div
-					className="border-t pt-4 flex justify-between"
+					className="flex-wrap border-t pt-4 flex justify-between"
 					style={{ borderColor: theme.colors.border }}
 				>
 					<button

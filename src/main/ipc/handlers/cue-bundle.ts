@@ -1,7 +1,7 @@
 /**
  * Cue Bundle IPC Handlers
  *
- * Transport for the Cue modal's Bundles tab. Each handler delegates to
+ * Transport for the Left Bar's Export Agent and Import Agent modals. Each handler delegates to
  * `cue-bundle-service.ts`, which the WebSocket bridge also calls for
  * `maestro-cli bundle export|import` while the app runs.
  *
@@ -13,22 +13,33 @@
 import { randomUUID } from 'crypto';
 import { app, dialog, ipcMain, type BrowserWindow } from 'electron';
 import type Store from 'electron-store';
-import { withIpcErrorLogging, type CreateHandlerOptions } from '../../utils/ipcHandler';
+import { withIpcErrorLogging, createHandlerOpts } from '../../utils/ipcHandler';
 import { isWebContentsAvailable } from '../../utils/safe-send';
-import { getProductionDataPath } from '../../stores/getters';
+import { getProductionDataPath, getSettingsStore } from '../../stores/getters';
+import { filterLiveAgents } from '../../../shared/agentVisibility';
 import type { SessionsData } from '../../stores/types';
 import type { SessionInfo } from '../../../shared/types';
-import {
-	exportBundleFromApp,
-	importBundleIntoApp,
-	inspectBundle,
-	type CueBundleAppContext,
-	type CueBundleExportOutcome,
-	type CueBundleExportRequest,
-	type CueBundleImportOutcome,
-	type CueBundleImportRequest,
-	type CueBundleInspectOutcome,
+import type { CueBundleAgentChange } from '../../../shared/cue-bundle-types';
+import type {
+	CueBundleAppContext,
+	CueBundleExportOutcome,
+	CueBundleExportRequest,
+	CueBundleImportOutcome,
+	CueBundleImportRequest,
+	CueBundleInspectOutcome,
 } from '../../cue-bundle-service';
+
+type CueBundleServiceModule = typeof import('../../cue-bundle-service');
+let cueBundleServicePromise: Promise<CueBundleServiceModule> | null = null;
+function loadCueBundleService(): Promise<CueBundleServiceModule> {
+	if (!cueBundleServicePromise) {
+		cueBundleServicePromise = import('../../cue-bundle-service').catch((err) => {
+			cueBundleServicePromise = null;
+			throw err;
+		});
+	}
+	return cueBundleServicePromise;
+}
 
 const LOG_CONTEXT = '[CueBundle]';
 
@@ -38,10 +49,7 @@ export const CUE_BUNDLE_APPLY_AGENTS_CHANNEL = 'cueBundle:applyAgents';
 /** How long the renderer has to add the agents before the import rolls back. */
 const APPLY_AGENTS_TIMEOUT_MS = 60_000;
 
-const handlerOpts = (operation: string): Pick<CreateHandlerOptions, 'context' | 'operation'> => ({
-	context: LOG_CONTEXT,
-	operation,
-});
+const handlerOpts = createHandlerOpts(LOG_CONTEXT);
 
 export interface CueBundleHandlerDependencies {
 	sessionsStore: Store<SessionsData>;
@@ -61,7 +69,7 @@ export function getCueBundleAppContext(): CueBundleAppContext | null {
 /** Ask the renderer to add and update agents, and wait for it to confirm. */
 function applyAgentsInRenderer(
 	getMainWindow: () => BrowserWindow | null,
-	change: { created: SessionInfo[]; updated: SessionInfo[] }
+	change: CueBundleAgentChange
 ): Promise<void> {
 	if (change.created.length === 0 && change.updated.length === 0) return Promise.resolve();
 	const mainWindow = getMainWindow();
@@ -91,7 +99,12 @@ export function registerCueBundleHandlers(deps: CueBundleHandlerDependencies): v
 		dataDir: app.getPath('userData'),
 		agentConfigsDir: getProductionDataPath(),
 		version: app.getVersion(),
-		getSessions: () => sessionsStore.get('sessions', []) as SessionInfo[],
+		// Live agents only: a dormant Pianola (flag off) is never bundled.
+		getSessions: () =>
+			filterLiveAgents(
+				sessionsStore.get('sessions', []) as SessionInfo[],
+				getSettingsStore().get('encoreFeatures')
+			),
 		applyAgents: (change) => applyAgentsInRenderer(getMainWindow, change),
 	};
 	const ctx = appContext;
@@ -101,7 +114,7 @@ export function registerCueBundleHandlers(deps: CueBundleHandlerDependencies): v
 		withIpcErrorLogging(
 			handlerOpts('export'),
 			async (request: CueBundleExportRequest): Promise<CueBundleExportOutcome> =>
-				exportBundleFromApp(ctx, request)
+				(await loadCueBundleService()).exportBundleFromApp(ctx, request)
 		)
 	);
 
@@ -124,7 +137,7 @@ export function registerCueBundleHandlers(deps: CueBundleHandlerDependencies): v
 		withIpcErrorLogging(
 			handlerOpts('inspect'),
 			async (args: { bundlePath: string }): Promise<CueBundleInspectOutcome> =>
-				inspectBundle(args.bundlePath, ctx.version)
+				(await loadCueBundleService()).inspectBundle(args.bundlePath, ctx.version)
 		)
 	);
 
@@ -133,7 +146,7 @@ export function registerCueBundleHandlers(deps: CueBundleHandlerDependencies): v
 		withIpcErrorLogging(
 			handlerOpts('import'),
 			async (request: CueBundleImportRequest): Promise<CueBundleImportOutcome> =>
-				importBundleIntoApp(ctx, request)
+				(await loadCueBundleService()).importBundleIntoApp(ctx, request)
 		)
 	);
 }

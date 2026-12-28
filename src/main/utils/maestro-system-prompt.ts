@@ -24,10 +24,12 @@ import type { StoredSession } from '../stores/types';
 import { getPrompt } from '../prompt-manager';
 import { getSessionsStore, getSettingsStore } from '../stores/getters';
 import { getHistoryManager } from '../history-manager';
+import { getJourneyFilePath } from '../user-journey-manager';
 import { getMaestroRunService } from '../maestro-run';
 import { resolveBundledCliPathSync } from '../maestro-cli-manager';
 import { execFileNoThrow } from './execFile';
 import { logger } from './logger';
+import { isPianolaEnabled } from '../../shared/agentVisibility';
 
 const LOG_CONTEXT = '[MaestroSystemPrompt]';
 
@@ -123,6 +125,15 @@ async function localHistoryFilePath(sessionId: string): Promise<string | undefin
 	}
 }
 
+/** The agent's journey file, or undefined when the data directory cannot be resolved. */
+function localJourneyFilePath(sessionId: string): string | undefined {
+	try {
+		return getJourneyFilePath(sessionId);
+	} catch {
+		return undefined;
+	}
+}
+
 /**
  * The MaestroRun launcher while it is installed, verified, and granted on this
  * Mac, else undefined. Never throws: a failed check reads as "not ready", which
@@ -143,11 +154,13 @@ async function localMaestroRunPath(): Promise<string | undefined> {
 function loadPluginSections(
 	encoreFeatures: unknown,
 	isSsh: boolean,
-	maestroRunPath: string | undefined
+	maestroRunPath: string | undefined,
+	sectionsOnly = false
 ): string[] {
 	return systemPromptSectionsFor(encoreFeatures, {
 		isSsh,
 		readyFlags: maestroRunPath ? ['maestroRun'] : [],
+		sectionsOnly,
 	})
 		.map((ref) => loadPrompt(ref.promptId))
 		.filter((text): text is string => !!text && !!text.trim());
@@ -155,8 +168,8 @@ function loadPluginSections(
 
 /**
  * The full Maestro system prompt for one persisted agent: the base template
- * with that agent's identity, git branch (local only), history file (local
- * only), conductor profile, the Pianola role section when it is the Pianola
+ * with that agent's identity, git branch (local only), history and journey
+ * files (local only), conductor profile, the Pianola role section when it is the Pianola
  * agent, and every enabled plugin section (`localOnly` ones skipped over SSH).
  *
  * Accepts the session id or the already-loaded stored record. Returns undefined
@@ -185,6 +198,7 @@ export async function buildMaestroSystemPromptForSession(
 	// neither: the values would describe the wrong host.
 	const gitBranch = !isSsh && record.isGitRepo && cwd ? await localGitBranch(cwd) : undefined;
 	const historyFilePath = isSsh ? undefined : await localHistoryFilePath(record.id);
+	const journeyFilePath = isSsh ? undefined : localJourneyFilePath(record.id);
 	// The launcher is on this Mac, so an SSH agent is never told about it.
 	const maestroRunPath = isSsh ? undefined : await localMaestroRunPath();
 
@@ -205,13 +219,19 @@ export async function buildMaestroSystemPromptForSession(
 		groupId: record.groupId,
 		activeTabId: opts.activeTabId,
 		historyFilePath,
+		journeyFilePath,
 		conductorProfile,
 		computerHistoryDir: isSsh ? undefined : localComputerHistoryDir(),
 		maestroRunPath,
 		maestroCliPath: resolvedCliPath(),
 	};
 
-	const roleSections = record.isPianola ? [loadPrompt(PROMPT_IDS.PIANOLA_SYSTEM)] : [];
+	// The Pianola role only while its Encore flag is on: a dormant Pianola gets
+	// no manager instructions even if something manages to spawn it.
+	const roleSections =
+		record.isPianola && isPianolaEnabled(encoreFeatures)
+			? [loadPrompt(PROMPT_IDS.PIANOLA_SYSTEM)]
+			: [];
 
 	return assembleMaestroSystemPrompt({
 		template,
@@ -231,7 +251,7 @@ export function buildPluginSystemPromptSections(opts: { isSsh: boolean }): strin
 	const { encoreFeatures, conductorProfile } = readSettings();
 	// Synchronous by contract, so this reads the last inspection as it stands.
 	const maestroRunPath = opts.isSsh ? undefined : getMaestroRunService()?.readyBinaryPathCached();
-	const sections = loadPluginSections(encoreFeatures, opts.isSsh, maestroRunPath);
+	const sections = loadPluginSections(encoreFeatures, opts.isSsh, maestroRunPath, true);
 	if (sections.length === 0) return undefined;
 	const [first, ...rest] = sections;
 	return assembleMaestroSystemPrompt({

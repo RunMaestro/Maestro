@@ -48,6 +48,7 @@
  */
 
 import { useState, useCallback, useEffect, useMemo } from 'react';
+import { isImeComposing } from '../../utils/ime';
 
 export interface UseListNavigationOptions {
 	/**
@@ -124,6 +125,9 @@ export interface UseListNavigationOptions {
 	 * Defaults to false.
 	 */
 	enableNumberHotkeys?: boolean;
+
+	/** Leaves an item out of the number hotkeys. Every item has one by default. */
+	isNumberable?: (index: number) => boolean;
 
 	/**
 	 * First visible item index for number hotkey calculations.
@@ -232,6 +236,7 @@ export function useListNavigation(options: UseListNavigationOptions): UseListNav
 		enablePageNavigation = false,
 		pageSize = 10,
 		enableNumberHotkeys = false,
+		isNumberable,
 		firstVisibleIndex = 0,
 		enabled = true,
 	} = options;
@@ -342,7 +347,11 @@ export function useListNavigation(options: UseListNavigationOptions): UseListNav
 					const maxFirstIndex = Math.max(0, listLength - 10);
 					const effectiveFirstIndex = Math.min(firstVisibleIndex, maxFirstIndex);
 					const targetIndex = effectiveFirstIndex + number - 1;
-					if (targetIndex >= 0 && targetIndex < listLength) {
+					if (
+						targetIndex >= 0 &&
+						targetIndex < listLength &&
+						(isNumberable?.(targetIndex) ?? true)
+					) {
 						onSelect(targetIndex);
 					}
 					return;
@@ -416,6 +425,7 @@ export function useListNavigation(options: UseListNavigationOptions): UseListNav
 
 			// Enter to select, Cmd/Ctrl+Enter for the secondary action
 			if (key === 'Enter') {
+				if (isImeComposing(e)) return;
 				e.preventDefault();
 				if (isMetaOrCtrl) {
 					selectCurrentAlternate();
@@ -429,6 +439,7 @@ export function useListNavigation(options: UseListNavigationOptions): UseListNav
 			enabled,
 			listLength,
 			enableNumberHotkeys,
+			isNumberable,
 			firstVisibleIndex,
 			onSelect,
 			navigateDown,

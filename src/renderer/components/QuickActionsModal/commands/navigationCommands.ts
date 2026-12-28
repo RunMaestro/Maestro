@@ -1,6 +1,10 @@
 import type { Session } from '../../../types';
 import type { QuickAction } from '../types';
 import { areUnreadFiltersActive, toggleAllUnreadFilters } from '../../../services/unreadFilters';
+import { getSessionSshRemoteId } from '../../../utils/sessionHelpers';
+import { sessionNoun } from '../../../utils/sessionNoun';
+import { getBasename } from '../../../../shared/formatters';
+import { openFolderInFileManager } from '../../../services/fileActions';
 
 interface BuildNavigationCommandsArgs {
 	activeSession: Session | undefined;
@@ -9,11 +13,13 @@ interface BuildNavigationCommandsArgs {
 	setLeftSidebarOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
 	setRightPanelOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
 	addNewSession: () => void;
+	/** Studio only: start a thread in the active one's project. */
+	onNewThread?: () => void;
+	newThreadFolder?: string;
 	deleteSession: (id: string) => void;
 	openWizard?: () => void;
 	getOpenInLabel: (platform: string) => string;
 	platform: string;
-	openPath?: (path: string) => void;
 	// Shared with the Alt+Cmd+Down keyboard shortcut so both invocation paths
 	// use the same sidebar-visible ordering and current-session clear semantics.
 	onGoToNextUnread?: () => void;
@@ -46,11 +52,12 @@ export function buildNavigationCommands({
 	setLeftSidebarOpen,
 	setRightPanelOpen,
 	addNewSession,
+	onNewThread,
+	newThreadFolder,
 	deleteSession,
 	openWizard,
 	getOpenInLabel,
 	platform,
-	openPath,
 	onGoToNextUnread,
 	onGoToPreviousUnread,
 	onNavBack,
@@ -65,6 +72,18 @@ export function buildNavigationCommands({
 			action: addNewSession,
 		},
 	];
+
+	if (onNewThread) {
+		commands.push({
+			id: 'newThread',
+			label: 'Start Another Thread',
+			subtext: newThreadFolder ? `In ${getBasename(newThreadFolder)}` : undefined,
+			action: () => {
+				setQuickActionOpen(false);
+				onNewThread();
+			},
+		});
+	}
 
 	if (openWizard) {
 		commands.push({
@@ -156,13 +175,21 @@ export function buildNavigationCommands({
 		});
 	}
 
-	if (activeSession && !activeSession.sshRemote) {
+	// The same command in every mode. A remote working directory has no location
+	// on this computer, so the service shows it in the Files panel and says so.
+	if (activeSession) {
 		commands.push({
 			id: 'openWorkingDirectory',
 			label: `${getOpenInLabel(platform)}: Working Directory`,
 			subtext: activeSession.projectRoot,
 			action: () => {
-				openPath?.(activeSession.fullPath || activeSession.projectRoot);
+				void openFolderInFileManager(
+					{
+						path: activeSession.fullPath || activeSession.projectRoot,
+						sshRemoteId: getSessionSshRemoteId(activeSession),
+					},
+					{ sessionId: activeSession.id }
+				);
 				setQuickActionOpen(false);
 			},
 		});
@@ -171,7 +198,7 @@ export function buildNavigationCommands({
 	if (activeSession) {
 		commands.push({
 			id: 'kill',
-			label: `Remove Agent: ${activeSession.name}`,
+			label: `Remove ${sessionNoun(activeSession)}: ${activeSession.name}`,
 			shortcut: shortcuts.killInstance,
 			action: () => deleteSession(activeSessionId),
 		});

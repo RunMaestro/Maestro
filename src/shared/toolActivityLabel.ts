@@ -12,12 +12,15 @@
  *
  * Tool names vary per provider (Claude Code `Read`/`Bash`/`Edit`, OpenCode
  * lowercase `read`/`bash`, Codex `shell`/`apply_patch`/`update_plan`, Copilot
- * `write_to_file`, MCP `mcp__server__tool`), so matching is done on a normalized
+ * `write_to_file`, Grok `run_terminal_command`/`search_replace`, Antigravity
+ * `run_command`/`view_file` with PascalCase keys, MCP `mcp__server__tool`), so
+ * matching is done on a normalized
  * name and every unknown tool still gets a usable "Used <name>" line rather than
  * being dropped.
  */
 
 import { truncateCommand, truncatePath } from './formatters';
+import { compactToolInput } from './toolOutput';
 
 /** A tool call rendered as one short, human-readable line. */
 export interface ToolActivityLabel {
@@ -127,10 +130,18 @@ export function describeToolActivity(toolName: string, input: unknown): ToolActi
 		'path',
 		'file',
 		'target_file',
+		// Antigravity spells its parameters in PascalCase (one 'Path' from agy 1.6).
+		'Path',
+		'AbsolutePath',
+		'TargetFile',
+		'DirectoryPath',
+		'SearchPath',
+		'SearchDirectory',
 	]);
-	const command = commandString(record.command ?? record.cmd ?? record.script) ?? rawInput;
-	const pattern = firstString(record, ['pattern', 'regex', 'query', 'search']);
-	const url = firstString(record, ['url', 'uri']);
+	const command =
+		commandString(record.command ?? record.cmd ?? record.script ?? record.CommandLine) ?? rawInput;
+	const pattern = firstString(record, ['pattern', 'regex', 'query', 'search', 'Query', 'Pattern']);
+	const url = firstString(record, ['url', 'uri', 'Url']);
 
 	const shorten = (value: string | undefined, isPath: boolean): string => {
 		if (!value) return '';
@@ -165,6 +176,9 @@ export function describeToolActivity(toolName: string, input: unknown): ToolActi
 		case 'applypatch':
 		case 'patch':
 		case 'editfile':
+		case 'searchreplace':
+		case 'replacefilecontent':
+		case 'multireplacefilecontent':
 			// Codex sends apply_patch as one raw diff string with no path field;
 			// fall back to the patch body so the line is not left bare.
 			return {
@@ -184,6 +198,7 @@ export function describeToolActivity(toolName: string, input: unknown): ToolActi
 		case 'runcommand':
 		case 'terminal':
 		case 'runterminalcmd':
+		case 'runterminalcommand':
 			return { verb: 'Ran', target: shorten(command, false), targetIsCode: true };
 
 		case 'bashoutput':
@@ -204,6 +219,7 @@ export function describeToolActivity(toolName: string, input: unknown): ToolActi
 		case 'find':
 		case 'fileglob':
 		case 'globfilesearch':
+		case 'findbyname':
 			return {
 				verb: 'Looked for files matching',
 				target: shorten(pattern, false),
@@ -327,4 +343,31 @@ export function describeToolActivityStatus(state: unknown): ToolActivityStatus {
 	if (COMPLETED_STATUSES.has(status)) return 'completed';
 	if (exitCode === 0) return 'completed';
 	return 'running';
+}
+
+/** The longest status word a tool state keeps (`toolActivityState()`). */
+const MAX_TOOL_STATUS_CHARS = 64;
+
+/**
+ * The part of a provider's tool state the Thought Stream reads, and nothing else: `input` (capped
+ * by `compactToolInput()`) for the line, and the outcome fields `describeToolActivityStatus()`
+ * reads for the glyph. A tool's output (a whole file read, a shell's output) is dropped, so a
+ * tool event that crosses a process or a machine carries a few hundred bytes, not the result.
+ * Undefined for a state that is not an object.
+ */
+export function toolActivityState(state: unknown): Record<string, unknown> | undefined {
+	if (!state || typeof state !== 'object' || Array.isArray(state)) return undefined;
+	const record = state as Record<string, unknown>;
+	const kept: Record<string, unknown> = {};
+	if (record.input !== undefined) kept.input = compactToolInput(record.input).input;
+	if (typeof record.status === 'string')
+		kept.status = record.status.slice(0, MAX_TOOL_STATUS_CHARS);
+	for (const key of ['exitCode', 'exit_code'] as const) {
+		const value = record[key];
+		if (typeof value === 'number' && Number.isFinite(value)) kept[key] = value;
+	}
+	for (const key of ['isError', 'is_error'] as const) {
+		if (typeof record[key] === 'boolean') kept[key] = record[key];
+	}
+	return kept;
 }

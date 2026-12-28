@@ -50,6 +50,7 @@ describe('runSnoozeWakePrompt', () => {
 			sessionId: 'session-1',
 			tabId: 'b',
 			text: 'summarize what changed',
+			automated: true,
 		});
 	});
 

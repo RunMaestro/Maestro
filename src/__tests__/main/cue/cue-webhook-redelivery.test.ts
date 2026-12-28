@@ -29,6 +29,7 @@ const { claimed, claimMock, isClaimedMock } = vi.hoisted(() => {
 vi.mock('../../../main/cue/cue-db', () => ({
 	claimWebhookDelivery: (path: string, id: string) => claimMock(path, id),
 	isWebhookDeliveryClaimed: (path: string, id: string) => isClaimedMock(path, id),
+	isCueDbReady: () => false,
 }));
 
 vi.mock('../../../main/utils/sentry', () => ({

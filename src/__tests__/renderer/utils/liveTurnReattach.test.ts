@@ -4,7 +4,11 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { resolveLiveAiTurns, applyLiveAiTurns } from '../../../renderer/utils/liveTurnReattach';
+import {
+	resolveLiveAiTurns,
+	applyLiveAiTurns,
+	settleEndedToolCalls,
+} from '../../../renderer/utils/liveTurnReattach';
 import { createMockSession } from '../../helpers/mockSession';
 import { createMockAITab } from '../../helpers/mockTab';
 
@@ -38,6 +42,33 @@ describe('resolveLiveAiTurns', () => {
 			proc({ sessionId: 'agent-1' }),
 		]);
 		expect(resolved).toEqual([]);
+	});
+});
+
+describe('settleEndedToolCalls', () => {
+	it('closes the open row of a turn the app quit under, and keeps one that still runs', () => {
+		const openRow = {
+			id: 'tool-1',
+			timestamp: 1,
+			source: 'tool' as const,
+			text: 'Bash',
+			metadata: { toolState: { status: 'running' as const } },
+		};
+		const session = createMockSession({
+			id: 'agent-1',
+			aiTabs: [
+				createMockAITab({ id: 'dead', logs: [openRow] }),
+				createMockAITab({ id: 'live', logs: [openRow] }),
+			],
+		});
+
+		const [{ aiTabs }] = settleEndedToolCalls(
+			[session],
+			[{ sessionId: 'agent-1', tabId: 'live', pid: 42 }]
+		);
+
+		expect(aiTabs[0].logs[0].metadata?.toolState).toEqual({ status: 'failed', interrupted: true });
+		expect(aiTabs[1]).toBe(session.aiTabs[1]);
 	});
 });
 
@@ -128,5 +159,21 @@ describe('applyLiveAiTurns', () => {
 
 		expect(session.thinkingStartTime).toBe(7777);
 		expect(session.aiTabs[0].thinkingStartTime).toBe(7777);
+	});
+
+	it('preserves an open input request while reattaching several running tabs', () => {
+		const waiting = createMockSession({ ...idleSession(), state: 'waiting_input' });
+		const turns = [
+			{ sessionId: waiting.id, tabId: 'tab-1', pid: 42, startTime: 1000 },
+			{ sessionId: waiting.id, tabId: 'tab-2', pid: 43, startTime: 2000 },
+		];
+		const [reattached] = applyLiveAiTurns([waiting], turns);
+
+		expect(reattached.state).toBe('waiting_input');
+		expect(reattached.aiPid).toBe(42);
+		expect(reattached.aiTabs.map((tab) => tab.state)).toEqual(['busy', 'busy']);
+
+		const [answered] = applyLiveAiTurns([{ ...reattached, state: 'busy' }], turns);
+		expect(answered.state).toBe('busy');
 	});
 });

@@ -9,24 +9,20 @@
  * snapshot store. Sessions without an explicit env var fall back to that
  * provider's implicit default account dir. Agents billing an API key, gateway,
  * or cloud provider are on no account's plan and are not counted.
- *
- * The result includes selection state (which account tab is active) clamped to
- * the first account whenever the current selection disappears.
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useSessionStore } from '../../../stores/sessionStore';
+import { useLiveSessions } from '../../../hooks/session/useLiveSessions';
 import {
 	effectiveAgentCustomEnvVars,
-	resolveAgentAccountKey,
-	resolveAgentBillingCredential,
+	resolveQuotaAccountKey,
 } from '../../../../shared/providerProfiles';
 import { getHomeDir, getHomeDirAsync } from '../../../utils/homeDir';
 
 export interface UseQuotaAccountsOptions {
 	/**
-	 * Provider session `toolType` that owns this quota surface. The env var and
-	 * default account subdir come from `PROVIDER_PROFILE_CONFIGS` keyed by this,
+	 * Provider session `toolType` that owns this quota surface. The account rule
+	 * comes from `resolveQuotaAccountKey()` in `providerProfiles.ts` keyed by this,
 	 * so a panel cannot attribute an agent to a different account than the
 	 * Agents grid's provider filter does.
 	 */
@@ -57,14 +53,12 @@ export interface UseQuotaAccountsResult {
 	 * SSH-remote agents are NOT counted - see the note on the counting loop below.
 	 */
 	agentCountsByAccount: Record<string, number>;
-	selectedKey: string | null;
-	setSelectedKey: (key: string) => void;
-	effectiveSelectedKey: string | null;
 }
 
 export function useQuotaAccounts(opts: UseQuotaAccountsOptions): UseQuotaAccountsResult {
 	const { toolType, accountKeys, snapshots, normalizeKey, deriveShortName } = opts;
-	const sessions = useSessionStore((s) => s.sessions);
+	// Live agents only: a dormant Pianola (flag off) is not counted on an account.
+	const sessions = useLiveSessions();
 
 	// Keep the latest fetchers in refs so the mount-only effects below can call
 	// them without re-firing when the parent passes fresh closures each render.
@@ -142,13 +136,10 @@ export function useQuotaAccounts(opts: UseQuotaAccountsOptions): UseQuotaAccount
 				s.customEnvVars as Record<string, string> | undefined,
 				agentLevelEnvVars
 			);
-			// An API key, gateway, or cloud provider outranks the config dir's
-			// login, so that agent draws nothing from this plan's quota.
-			if (resolveAgentBillingCredential(toolType, env)) continue;
-			// An agent with no env var runs against the implicit `~/<subdir>`
-			// account, so it belongs to that bucket - unless $HOME hasn't
-			// resolved yet, in which case there is no key to attribute it to.
-			const resolved = resolveAgentAccountKey(toolType, env, homeDir);
+			// Null for an agent that bills an API key, gateway, or cloud provider
+			// (those outrank the login, so it draws nothing from this plan), and
+			// until $HOME resolves the implicit `~/<subdir>` account.
+			const resolved = resolveQuotaAccountKey(toolType, env, homeDir);
 			if (!resolved) continue;
 			keys.add(resolved);
 			counts[resolved] = (counts[resolved] ?? 0) + 1;
@@ -203,26 +194,5 @@ export function useQuotaAccounts(opts: UseQuotaAccountsOptions): UseQuotaAccount
 		deriveShortName,
 	]);
 
-	// Sub-tab selection. Defaults to the first account; clamps back to the
-	// first whenever the selected key disappears.
-	const [selectedKey, setSelectedKey] = useState<string | null>(null);
-	useEffect(() => {
-		if (configuredAccountKeys.length === 0) {
-			if (selectedKey !== null) setSelectedKey(null);
-			return;
-		}
-		if (selectedKey === null || !configuredAccountKeys.includes(selectedKey)) {
-			setSelectedKey(configuredAccountKeys[0]);
-		}
-	}, [configuredAccountKeys, selectedKey]);
-
-	const effectiveSelectedKey = selectedKey ?? configuredAccountKeys[0] ?? null;
-
-	return {
-		configuredAccountKeys,
-		agentCountsByAccount,
-		selectedKey,
-		setSelectedKey,
-		effectiveSelectedKey,
-	};
+	return { configuredAccountKeys, agentCountsByAccount };
 }

@@ -3,6 +3,8 @@ import { createParser } from './parser';
 import { tokensToBlocks, buildLineOffsets } from './blocks';
 import { applyHeadingSlugs } from './headingSlugger';
 import { applyAlertCallouts } from './alertTagger';
+import { applyNoteEmbeds } from './noteEmbedTagger';
+import { NOTE_EMBED_LANGUAGE } from '../../../../shared/obsidian/noteEmbed';
 import { applyFileLinks } from '../../../utils/fileLinks/markdownItAdapter';
 import type { FileTreeIndices } from '../../../utils/fileLinks/matcher';
 import type { MarkdownBlock } from './types';
@@ -18,6 +20,8 @@ export interface BuildBlocksOptions {
 		projectRoot?: string;
 		homeDir?: string;
 	};
+	/** Fence languages rendered as React items (see `TokensToBlocksOptions`). */
+	reactFenceLanguages?: ReadonlySet<string>;
 }
 
 /**
@@ -30,8 +34,9 @@ export interface BuildBlocksOptions {
  *   1. Strip and render YAML frontmatter (frontmatter.ts).
  *   2. Tokenize the body with markdown-it (parser.ts).
  *   3. Tag GitHub `[!NOTE]`-style alert blockquotes (alertTagger.ts).
- *   4. Group tokens into top-level blocks (blocks.ts).
- *   5. Prepend the frontmatter block (if any) and renumber ids so the array
+ *   4. Turn Obsidian note embeds into fences, where a React item renders them (noteEmbedTagger.ts).
+ *   5. Group tokens into top-level blocks (blocks.ts).
+ *   6. Prepend the frontmatter block (if any) and renumber ids so the array
  *      is a single contiguous sequence.
  */
 export function buildBlocks(source: string, options: BuildBlocksOptions = {}): MarkdownBlock[] {
@@ -39,14 +44,23 @@ export function buildBlocks(source: string, options: BuildBlocksOptions = {}): M
 	const frontmatterByteLength = source.length - body.length;
 
 	const md = createParser();
-	const tokens = md.parse(body, {});
+	const env = {};
+	const tokens = md.parse(body, env);
 	applyHeadingSlugs(md, tokens);
 	applyAlertCallouts(md, tokens);
+	if (options.reactFenceLanguages?.has(NOTE_EMBED_LANGUAGE)) {
+		applyNoteEmbeds(md, tokens, env);
+	}
 	if (options.fileLinks) {
 		applyFileLinks(md, tokens, options.fileLinks);
 	}
 	const lineOffsets = buildLineOffsets(body);
-	const bodyBlocks = tokensToBlocks(md, tokens, { lineOffsets });
+	const bodyBlocks = tokensToBlocks(md, tokens, {
+		lineOffsets,
+		reactFenceLanguages: options.reactFenceLanguages,
+	});
+	// Fence lines are body-relative; the frontmatter's lines come first in the file.
+	const frontmatterLineCount = countNewlines(source, frontmatterByteLength);
 
 	const all: MarkdownBlock[] = [];
 	let id = 0;
@@ -67,7 +81,19 @@ export function buildBlocks(source: string, options: BuildBlocksOptions = {}): M
 			block.sourceStart !== undefined ? block.sourceStart + frontmatterByteLength : undefined;
 		const sourceEnd =
 			block.sourceEnd !== undefined ? block.sourceEnd + frontmatterByteLength : undefined;
-		all.push({ ...block, id: id++, sourceStart, sourceEnd });
+		const fence = block.fence
+			? { ...block.fence, line: block.fence.line + frontmatterLineCount }
+			: undefined;
+		all.push({ ...block, id: id++, sourceStart, sourceEnd, ...(fence ? { fence } : null) });
 	}
 	return all;
+}
+
+/** Newlines in the first `end` characters of `text`. */
+function countNewlines(text: string, end: number): number {
+	let count = 0;
+	for (let i = 0; i < end; i++) {
+		if (text.charCodeAt(i) === 10) count++;
+	}
+	return count;
 }

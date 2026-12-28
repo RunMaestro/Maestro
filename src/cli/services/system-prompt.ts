@@ -16,8 +16,14 @@ import {
 	systemPromptSectionsFor,
 } from '../../shared/maestroSystemPrompt';
 import { getCliPrompt } from './prompt-loader';
-import { getConfigDirectory, readSettingValue, resolveSessionHistoryFilePath } from './storage';
+import {
+	getConfigDirectory,
+	getJourneyFilePath,
+	readSettingValue,
+	resolveSessionHistoryFilePath,
+} from './storage';
 import { getGitBranch, isGitRepo } from './git-utils';
+import { isPianolaEnabled } from '../../shared/agentVisibility';
 
 /** True for the known "no readable prompt file" failure from `getCliPrompt`. */
 function isPromptMissingError(err: unknown): err is Error {
@@ -84,13 +90,18 @@ export async function prepareMaestroSystemPromptCli(
 	// The Computer History store is local for the same reason.
 	const isSsh = !!session.sessionSshRemoteConfig?.enabled;
 	const historyFilePath = isSsh ? undefined : resolveSessionHistoryFilePath(session.id);
+	const journeyFilePath = isSsh ? undefined : getJourneyFilePath(session.id);
 
 	const conductorProfileSetting = readSettingValue('conductorProfile');
 	const conductorProfile =
 		typeof conductorProfileSetting === 'string' ? conductorProfileSetting : undefined;
 
 	// Same role and plugin sections the desktop appends (see spawnHelpers.ts).
-	const roleSections = session.isPianola ? [await loadSection(PROMPT_IDS.PIANOLA_SYSTEM)] : [];
+	// A dormant Pianola (flag off) gets no manager role.
+	const roleSections =
+		session.isPianola && isPianolaEnabled(readSettingValue('encoreFeatures'))
+			? [await loadSection(PROMPT_IDS.PIANOLA_SYSTEM)]
+			: [];
 	// The app owns the MaestroRun check and records its answer on disk; the CLI
 	// has no service to ask. An SSH agent is never told about a local launcher.
 	const maestroRunPath = isSsh ? undefined : readMaestroRunReadyPath(getConfigDirectory());
@@ -119,6 +130,7 @@ export async function prepareMaestroSystemPromptCli(
 			gitBranch,
 			groupId: session.groupId,
 			historyFilePath,
+			journeyFilePath,
 			conductorProfile,
 			computerHistoryDir: isSsh ? undefined : computerHistoryDir(getConfigDirectory()),
 			maestroRunPath,

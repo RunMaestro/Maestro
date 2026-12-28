@@ -2,9 +2,10 @@ import * as fs from 'fs';
 import * as fsPromises from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
+import { randomUUID } from 'crypto';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
-import { parseDataUrl } from '../../../shared/maestro-lib/launch/image-refs';
+import { writeImageTempFile } from '../../../shared/maestro-lib/launch/image-delivery';
 
 // The pure half lives in maestro-lib; re-exported so existing importers keep working.
 export {
@@ -13,27 +14,18 @@ export {
 } from '../../../shared/maestro-lib/launch/image-refs';
 
 /**
- * Save a base64 data URL image to a temp file.
- * Returns the full path to the temp file, or null on failure.
+ * Save a base64 data URL image to a unique, exclusively-created temp file.
+ * Returns the full path to the temp file, or null on failure. The write itself is
+ * `writeImageTempFile()`, which the headless host's turns use too.
  */
 export function saveImageToTempFile(dataUrl: string, index: number): string | null {
-	const parsed = parseDataUrl(dataUrl);
-	if (!parsed) {
-		logger.warn('[ProcessManager] Failed to parse data URL for temp file', 'ProcessManager');
-		return null;
-	}
-
-	const ext = parsed.mediaType.split('/')[1] || 'png';
-	const filename = `maestro-image-${Date.now()}-${index}.${ext}`;
-	const tempPath = path.join(os.tmpdir(), filename);
-
 	try {
-		const buffer = Buffer.from(parsed.base64, 'base64');
-		fs.writeFileSync(tempPath, buffer);
-		logger.debug('[ProcessManager] Saved image to temp file', 'ProcessManager', {
-			tempPath,
-			size: buffer.length,
-		});
+		const tempPath = writeImageTempFile(dataUrl, index);
+		if (!tempPath) {
+			logger.warn('[ProcessManager] Failed to parse data URL for temp file', 'ProcessManager');
+			return null;
+		}
+		logger.debug('[ProcessManager] Saved image to temp file', 'ProcessManager', { tempPath });
 		return tempPath;
 	} catch (error) {
 		void captureException(error);
@@ -48,6 +40,31 @@ export function saveImageToTempFile(dataUrl: string, index: number): string | nu
  * Clean up temp image files asynchronously.
  * Fire-and-forget to avoid blocking the main thread.
  */
+/**
+ * Write a prompt to a unique, exclusively-created temp file for file-backed messages
+ * (see `promptFileArgs`). Returns null when the write fails so the caller can
+ * fall back to argv delivery. Cleaned up with the process's other temp files.
+ */
+export function savePromptToTempFile(prompt: string): string | null {
+	for (;;) {
+		const tempPath = path.join(
+			os.tmpdir(),
+			`maestro-prompt-${Date.now()}-${process.pid}-${randomUUID()}.md`
+		);
+		try {
+			fs.writeFileSync(tempPath, prompt, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+			return tempPath;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue;
+			void captureException(error);
+			logger.error('[ProcessManager] Failed to save prompt to temp file', 'ProcessManager', {
+				error: String(error),
+			});
+			return null;
+		}
+	}
+}
+
 export function cleanupTempFiles(files: string[]): void {
 	for (const file of files) {
 		fsPromises

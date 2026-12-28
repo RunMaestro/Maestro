@@ -14,19 +14,26 @@ import React from 'react';
 import type { Components } from 'react-markdown';
 import type { ExtraProps } from 'react-markdown';
 import type { Theme } from '../../types';
-import { applyReadableTextTransforms } from '../../utils/markdownConfig';
+import { applyReadableTextTransforms, hastText } from '../../utils/markdownConfig';
 import { LocalImage } from './components/LocalImage';
 import { InlineCode } from './components/InlineCode';
 import { createMarkdownLink } from './components/MarkdownLink';
 import { createShikiCodeBlock } from './components/ShikiCodeBlock';
+import type { ChatLanguageRenderers } from './components/DataviewChatBlocks';
 import { AlertCallout } from './components/AlertCallout';
 import { FollowupChip } from './components/FollowupChip';
 import { CodexFileCitation } from './components/CodexFileCitation';
+import { CodexVisualizationFrame } from './components/CodexVisualizationFrame';
 import { CodeCommentCard } from './components/CodeCommentCard';
 import { GitActionCard, isGitDirectiveName } from './components/GitActionCard';
-import { alertTypeFromClassName } from './remarkAlert';
+import { alertFoldFromClassName, alertTypeFromClassName } from './remarkAlert';
+import { tableCellWhiteSpace } from './tableCells';
 import { readCodexDirectiveProps } from './remarkCodexDirectives';
 import { requestCodexFollowup } from '../../services/codexFollowup';
+import {
+	requestCodeFenceCommand,
+	type CodeFenceCommandTarget,
+} from '../../services/codeFenceCommand';
 
 export interface ChatMarkdownComponentsOptions {
 	theme: Theme;
@@ -53,6 +60,16 @@ export interface ChatMarkdownComponentsOptions {
 	 * label, with no control to press.
 	 */
 	codexFollowup?: { sessionId: string; tabId: string };
+	/**
+	 * Which conversation a shell fence's Run button belongs to. Present only
+	 * where an agent's own reply is drawn in a live tab, for any provider. Absent
+	 * leaves shell fences with just their copy button.
+	 */
+	commandRun?: CodeFenceCommandTarget;
+	/** Fence renderers by language, in place of the highlighted code (Dataview). */
+	languageRenderers?: ChatLanguageRenderers;
+	/** As in `createMarkdownComponents()`: what an inline code span renders, or null for the span itself. */
+	renderInlineCode?: (code: string, fallback: React.ReactElement) => React.ReactNode | null;
 }
 
 export function createChatMarkdownComponents(
@@ -70,6 +87,9 @@ export function createChatMarkdownComponents(
 		onLinkContextMenu,
 		onFileContextMenu,
 		codexFollowup,
+		commandRun,
+		languageRenderers,
+		renderInlineCode,
 	} = options;
 
 	const withReadableTransforms = (children: React.ReactNode) =>
@@ -92,23 +112,33 @@ export function createChatMarkdownComponents(
 		onFileContextMenu,
 		behavior: { directExternal: true },
 	});
-	const ChatCodeBlock = createShikiCodeBlock(theme, onCopy);
+	const ChatCodeBlock = createShikiCodeBlock(
+		theme,
+		onCopy,
+		commandRun
+			? (command, mode) => requestCodeFenceCommand({ ...commandRun, command, mode })
+			: undefined,
+		languageRenderers
+	);
 
 	return {
 		a: ChatLink,
 		pre: ChatCodeBlock,
 		code: ({
-			node: _node,
+			node,
 			className,
 			children,
 			style,
 			...props
-		}: JSX.IntrinsicElements['code'] & ExtraProps) => (
+		}: JSX.IntrinsicElements['code'] & ExtraProps) => {
 			// Inline code only - block code is handled by the pre component above
-			<InlineCode className={className} style={style} passthrough={props}>
-				{children}
-			</InlineCode>
-		),
+			const span = (
+				<InlineCode className={className} style={style} passthrough={props}>
+					{children}
+				</InlineCode>
+			);
+			return renderInlineCode?.(hastText(node), span) ?? span;
+		},
 		p: ({ node: _node, children, ...props }: JSX.IntrinsicElements['p'] & ExtraProps) => (
 			<p {...props}>{withReadableTransforms(children)}</p>
 		),
@@ -126,8 +156,13 @@ export function createChatMarkdownComponents(
 			const alertType = alertTypeFromClassName(className);
 			if (alertType) {
 				return (
-					<AlertCallout type={alertType} theme={theme}>
-						{withReadableTransforms(children)}
+					<AlertCallout
+						type={alertType}
+						theme={theme}
+						fold={alertFoldFromClassName(className)}
+						transformText={withReadableTransforms}
+					>
+						{children}
 					</AlertCallout>
 				);
 			}
@@ -193,7 +228,7 @@ export function createChatMarkdownComponents(
 				{withReadableTransforms(children)}
 			</th>
 		),
-		td: ({ node: _node, style, children, ...props }: JSX.IntrinsicElements['td'] & ExtraProps) => (
+		td: ({ node, style, children, ...props }: JSX.IntrinsicElements['td'] & ExtraProps) => (
 			<td
 				{...props}
 				style={{
@@ -201,7 +236,7 @@ export function createChatMarkdownComponents(
 					borderBottom: `1px solid ${theme.colors.border}`,
 					wordWrap: 'break-word',
 					overflowWrap: 'break-word',
-					whiteSpace: 'normal',
+					whiteSpace: tableCellWhiteSpace(node),
 					verticalAlign: 'top',
 					...(style || {}),
 				}}
@@ -258,6 +293,23 @@ export function createChatMarkdownComponents(
 						pageNumber={directive.attributes.page_number}
 						theme={theme}
 						LinkComponent={ChatLink}
+					/>
+				);
+			}
+
+			// Codex's `visualize` reference names an HTML fragment the agent just
+			// wrote. It renders the way the Codex app renders it: wrapped in
+			// Codex's own visualize kit and run in an isolated sandboxed frame,
+			// with the file chip as the fallback (see CodexVisualizationFrame).
+			if (directive.name === 'visualize' && directive.attributes.path) {
+				return (
+					<CodexVisualizationFrame
+						path={directive.attributes.path}
+						title={directive.attributes.title}
+						mode={directive.attributes.mode}
+						theme={theme}
+						LinkComponent={ChatLink}
+						conversation={codexFollowup}
 					/>
 				);
 			}

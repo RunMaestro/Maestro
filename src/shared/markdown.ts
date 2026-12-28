@@ -44,7 +44,18 @@ export interface StripMarkdownOptions {
 	 * whose whole answer may be a table.
 	 */
 	tables?: 'drop' | 'flatten';
+	/**
+	 * What happens to raw HTML tags and comments outside code. `'keep'` (the
+	 * default) leaves them. `'strip'` replaces each with a space and keeps the
+	 * text between them, for a snippet of a message that embeds inline SVG or
+	 * HTML. Callers that strip should collapse whitespace afterwards.
+	 */
+	htmlTags?: 'keep' | 'strip';
 }
+
+// An HTML comment, or an opening, closing or self-closing tag. The name must
+// start with a letter, so prose like `a < b` or `<-` is left alone.
+const HTML_TAG = /<!--[\s\S]*?-->|<\/?[a-zA-Z][\w:-]*(?:\s[^<>]*)?\/?>/g;
 
 /**
  * Strip markdown formatting to plain text.
@@ -56,21 +67,43 @@ export interface StripMarkdownOptions {
  * are dropped unless `options.tables` asks for their cell text instead.
  */
 export const stripMarkdown = (text: string, options: StripMarkdownOptions = {}): string => {
-	const unwrapped = text
+	// Shield fenced code blocks and inline code spans while stripping emphasis so
+	// literal underscores/asterisks inside code (e.g. `some_value_name`) stay intact.
+	// Restore their unwrapped contents before table handling so tables inside
+	// code spans/fences are still recognized as pipe rows.
+	const protectedCode: string[] = [];
+	const stash = (inner: string): string => {
+		const idx = protectedCode.length;
+		protectedCode.push(inner);
+		return `\u0000CODE_${idx}\u0000`;
+	};
+
+	const shielded = text
 		// Remove code blocks (```...```) - keep the inner code content
 		.replace(/```[\s\S]*?```/g, (match) => {
 			const lines = match.split('\n');
-			return lines.slice(1, -1).join('\n');
+			return stash(lines.slice(1, -1).join('\n'));
 		})
 		// Remove inline code backticks
-		.replace(/`([^`]+)`/g, '$1')
-		// Remove bold/italic (***text***, **text**, *text*, ___text___, __text__, _text_)
+		.replace(/`([^`]+)`/g, (_match, inner: string) => stash(inner));
+
+	// Tags are removed while code is shielded, so `<div>` inside a code span or
+	// fence survives as the literal text the author meant.
+	const detagged = options.htmlTags === 'strip' ? shielded.replace(HTML_TAG, ' ') : shielded;
+
+	const unwrapped = detagged
+		// Remove bold/italic (___text___, __text__, _text_, ***text***, **text**, *text*).
+		// Evaluate underscore emphasis boundaries BEFORE stripping asterisks so
+		// adjacent runs like `**bold**_italic_` and `_italic_**bold**` unwrap cleanly
+		// while intraword underscores (`foo_bar_baz`) stay literal.
+		.replace(/(?<!\w)___(.+?)___(?!\w)/g, '$1')
+		.replace(/(?<!\w)__(.+?)__(?!\w)/g, '$1')
+		.replace(/(?<!\w)_(.+?)_(?!\w)/g, '$1')
 		.replace(/\*\*\*(.+?)\*\*\*/g, '$1')
 		.replace(/\*\*(.+?)\*\*/g, '$1')
 		.replace(/\*(.+?)\*/g, '$1')
-		.replace(/___(.+?)___/g, '$1')
-		.replace(/__(.+?)__/g, '$1')
-		.replace(/_(.+?)_/g, '$1')
+		// Restore unwrapped code contents before line/table normalization
+		.replace(/\u0000CODE_(\d+)\u0000/g, (_match, idx: string) => protectedCode[Number(idx)] ?? '')
 		// Remove headers (# text)
 		.replace(/^#{1,6}\s+/gm, '')
 		// Remove blockquotes (> text)

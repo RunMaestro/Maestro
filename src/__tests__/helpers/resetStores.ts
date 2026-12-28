@@ -15,6 +15,7 @@ import { useImageAnnotatorStore } from '../../renderer/components/ImageAnnotator
 import { useAgentStore } from '../../renderer/stores/agentStore';
 import { useBatchStore } from '../../renderer/stores/batchStore';
 import { useCenterFlashStore } from '../../renderer/stores/centerFlashStore';
+import { useAntigravityUsageStore } from '../../renderer/stores/antigravityUsageStore';
 import { useClaudeUsageStore } from '../../renderer/stores/claudeUsageStore';
 import { useCodexUsageStore } from '../../renderer/stores/codexUsageStore';
 import { useComposerInputStore } from '../../renderer/stores/composerInputStore';
@@ -30,6 +31,7 @@ import { useMessageGistStore } from '../../renderer/stores/messageGistStore';
 import { useModalStore } from '../../renderer/stores/modalStore';
 import { useNotificationStore } from '../../renderer/stores/notificationStore';
 import { useOperationStore } from '../../renderer/stores/operationStore';
+import { usePeerMirrorStore } from '../../renderer/stores/peerMirrorStore';
 import { useQuitWhenIdleStore } from '../../renderer/stores/quitWhenIdleStore';
 import { useRestartPendingStore } from '../../renderer/stores/restartPendingStore';
 import { useRetryStore } from '../../renderer/stores/retryStore';
@@ -127,6 +129,7 @@ export const ALL_RENDERER_STORES: ResettableStore[] = [
 	useCueDirtyStore,
 	useFeedbackDraftStore,
 	useMessageGistStore,
+	useAntigravityUsageStore,
 	useClaudeUsageStore,
 	useCodexUsageStore,
 	useCrossAgentInFlightStore,
@@ -134,6 +137,7 @@ export const ALL_RENDERER_STORES: ResettableStore[] = [
 	useCoworkingBackgroundBrowserStore,
 	useCoworkingBrowserKeepAliveStore,
 	useImageAnnotatorStore,
+	usePeerMirrorStore,
 ];
 
 /**

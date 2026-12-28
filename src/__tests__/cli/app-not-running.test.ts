@@ -23,6 +23,13 @@ const { dataDir, notRunning } = vi.hoisted(() => {
 	return { dataDir: dir, notRunning: { reason: 'no-discovery-file' as const } };
 });
 
+// An absent host must fail before any provider SDK is loaded or spawned.
+vi.mock('../../cli/services/native-sdk-agent', () => ({
+	spawnNativeSdkAgent: () => {
+		throw new Error('Unexpected SDK spawn without a host');
+	},
+}));
+
 vi.mock('../../cli/services/maestro-client', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('../../cli/services/maestro-client')>();
 	const fail = () => Promise.reject(new actual.MaestroNotRunningError(notRunning.reason));
@@ -69,6 +76,9 @@ vi.mock('../../cli/services/pianola-store', async (importOriginal) => {
 
 import { MAESTRO_NOT_RUNNING_MESSAGE } from '../../cli/services/maestro-not-running';
 import { focusAgent, switchMode } from '../../cli/commands/agent-control';
+import { interrupt } from '../../cli/commands/interrupt';
+import { leaderboardStanding } from '../../cli/commands/leaderboard';
+import { achievementCard } from '../../cli/commands/achievement-card';
 import {
 	autoRunFolder,
 	autoRunStatus,
@@ -79,15 +89,19 @@ import { autoRun } from '../../cli/commands/auto-run';
 import { setBookmark } from '../../cli/commands/bookmark';
 import { cadenzaClose } from '../../cli/commands/cadenza';
 import { createAgent } from '../../cli/commands/create-agent';
+import { duplicateAgent } from '../../cli/commands/duplicate-agent';
 import { createGroup } from '../../cli/commands/create-group';
 import { createWorktree } from '../../cli/commands/create-worktree';
 import { cueEnable } from '../../cli/commands/cue-control';
+import { cueEngineDisable, cueEngineEnable } from '../../cli/commands/cue-engine';
 import { cueList } from '../../cli/commands/cue-list';
 import {
 	cuePipelineGet,
 	cuePipelineList,
 	cuePipelineRemove,
 } from '../../cli/commands/cue-pipeline';
+import { cueRunList, cueRunStop, cueRunStopAll } from '../../cli/commands/cue-run';
+import { cueStatus } from '../../cli/commands/cue-status';
 import { cueTrigger } from '../../cli/commands/cue-trigger';
 import { directorNotesSynopsis } from '../../cli/commands/director-notes-synopsis';
 import { dispatch } from '../../cli/commands/dispatch';
@@ -122,6 +136,7 @@ import { openFile } from '../../cli/commands/open-file';
 import { openGraph } from '../../cli/commands/open-graph';
 import { openModal } from '../../cli/commands/open-modal';
 import { openTerminal } from '../../cli/commands/open-terminal';
+import { pianolaSuperviseScope } from '../../cli/commands/pianola-supervise';
 import { pianolaWatch } from '../../cli/commands/pianola';
 import { pianolaOrchestrate } from '../../cli/commands/pianola-orchestrate';
 import { profilingStart, profilingStatus, profilingStop } from '../../cli/commands/profiling';
@@ -141,10 +156,38 @@ import { snoozeList, snoozeTabCommand } from '../../cli/commands/snooze';
 import { stats, statsQuery } from '../../cli/commands/stats';
 import { status } from '../../cli/commands/status';
 import { supportPackage } from '../../cli/commands/support-package';
-import { tabClose, tabNew, tabRename, tabShow } from '../../cli/commands/tab';
+import {
+	dataviewIndexStatus,
+	dataviewQuery,
+	dataviewRefresh,
+	dataviewRendered,
+	dataviewTrust,
+	dataviewTrusted,
+	dataviewUntrust,
+} from '../../cli/commands/dataview';
+import {
+	sqliteCount,
+	sqliteInfo,
+	sqliteQuery,
+	sqliteRows,
+	sqliteSchema,
+	sqliteTables,
+} from '../../cli/commands/sqlite';
+import {
+	tabClose,
+	tabClosed,
+	tabCompact,
+	tabMerge,
+	tabNew,
+	tabRename,
+	tabReopen,
+	tabShow,
+	tabTransfer,
+} from '../../cli/commands/tab';
 import { themeSet } from '../../cli/commands/theme';
 import { updateAgent } from '../../cli/commands/update-agent';
 import { updateGroup } from '../../cli/commands/update-group';
+import { liveOff, liveOn, liveStatus } from '../../cli/commands/live';
 import { ask } from '../../cli/commands/ask';
 import { GLOSS_LEVELS } from '../../shared/themeGloss';
 
@@ -181,6 +224,9 @@ const rows: Row[] = [
 	{ name: 'remove-playbook', run: (json) => removePlaybook('agent-1', 'pb-1', j(json)) },
 	{ name: 'focus-agent', run: (json) => focusAgent('agent-1', j(json)) },
 	{ name: 'switch-mode', run: (json) => switchMode('agent-1', 'ai', j(json)) },
+	// interrupt: the agent-scope stop, and --tab, whose tab lookup is the first bridge call
+	{ name: 'interrupt', run: (json) => interrupt('agent-1', j(json)) },
+	{ name: 'interrupt --tab', run: (json) => interrupt('agent-1', { tab: 'tab-1', ...j(json) }) },
 	// failCommand family
 	{ name: 'auto-run stop', run: (json) => stopAutoRun('agent-1', j(json)) },
 	{ name: 'auto-run status', run: (json) => autoRunStatus('agent-1', j(json)) },
@@ -198,8 +244,29 @@ const rows: Row[] = [
 	{ name: 'tab close', run: (json) => tabClose('tab-1', j(json)) },
 	{ name: 'tab rename', run: (json) => tabRename('tab-1', 'New', j(json)) },
 	{ name: 'tab show', run: (json) => tabShow('tab-1', j(json)) },
+	{ name: 'tab closed', run: (json) => tabClosed({ agent: 'agent-1', json }) },
+	{ name: 'tab reopen', run: (json) => tabReopen({ agent: 'agent-1', json }) },
+	{ name: 'tab reopen --index', run: (json) => tabReopen({ index: '1', json }) },
+	{ name: 'tab compact', run: (json) => tabCompact(undefined, { agent: 'agent-1', json }) },
+	{
+		name: 'tab merge',
+		run: (json) => tabMerge('tab-1', { into: 'agent-1', targetTab: 'tab-2', json }),
+	},
+	{ name: 'tab transfer', run: (json) => tabTransfer(undefined, { to: 'agent-2', json }) },
 	{ name: 'theme set', run: (json) => themeSet(['bgMain=#000000'], j(json)) },
 	{ name: 'update-group', run: (json) => updateGroup('group-1', { name: 'New', json }) },
+	{
+		name: 'update-group --collapse',
+		run: (json) => updateGroup('group-1', { collapse: true, json }),
+	},
+	{ name: 'live status', run: (json) => liveStatus(j(json)) },
+	{ name: 'live on', run: (json) => liveOn(j(json)) },
+	{ name: 'live off', run: (json) => liveOff(j(json)) },
+	{ name: 'cue engine enable', run: (json) => cueEngineEnable(j(json)) },
+	{ name: 'cue engine disable', run: (json) => cueEngineDisable(j(json)) },
+	{ name: 'cue run list', run: (json) => cueRunList(j(json)) },
+	{ name: 'cue run stop', run: (json) => cueRunStop('run-1', j(json)) },
+	{ name: 'cue run stop-all', run: (json) => cueRunStopAll(j(json)) },
 	// local fail / emitError helpers
 	{ name: 'ask', run: (json) => ask('agent-2', 'What?', j(json)) },
 	{
@@ -241,6 +308,15 @@ const rows: Row[] = [
 	},
 	{ name: 'stats', run: (json) => stats(j(json)), jsonOnStderr: true },
 	{ name: 'stats query', run: (json) => statsQuery('select 1', j(json)), jsonOnStderr: true },
+	{
+		name: 'leaderboard-standing',
+		run: (json) => leaderboardStanding(j(json)),
+		jsonOnStderr: true,
+	},
+	{
+		name: 'achievement-card',
+		run: (json) => achievementCard({ json, output: path.join(dataDir, 'card.png') }),
+	},
 	{ name: 'cadenza close', run: (json) => cadenzaClose('view-1', j(json)) },
 	// inline output
 	{ name: 'auto-run', run: () => autoRun([docPath], { agent: 'agent-1' }), humanOnly: true },
@@ -248,7 +324,9 @@ const rows: Row[] = [
 		name: 'create-agent',
 		run: (json) => createAgent('Agent', { cwd: dataDir, type: 'claude-code', json }),
 	},
+	{ name: 'duplicate-agent', run: (json) => duplicateAgent('agent-1', j(json)) },
 	{ name: 'cue list', run: (json) => cueList(j(json)), envelope: { type: 'error' } },
+	{ name: 'cue status', run: (json) => cueStatus(j(json)), envelope: { type: 'error' } },
 	{ name: 'cue trigger', run: (json) => cueTrigger('sub', j(json)), envelope: { type: 'error' } },
 	{
 		name: 'director-notes synopsis',
@@ -298,6 +376,25 @@ const rows: Row[] = [
 	},
 	{ name: 'feedback subscribe', run: (json) => feedbackSubscribe('12', j(json)) },
 	{ name: 'support-package', run: (json) => supportPackage({ output: dataDir, json }) },
+	{ name: 'dataview query', run: (json) => dataviewQuery(docPath, { agent: 'agent-1', json }) },
+	{
+		name: 'dataview rendered',
+		run: (json) => dataviewRendered(docPath, { agent: 'agent-1', json }),
+	},
+	{
+		name: 'dataview refresh',
+		run: (json) => dataviewRefresh(docPath, { agent: 'agent-1', json }),
+	},
+	{ name: 'dataview index status', run: (json) => dataviewIndexStatus(undefined, j(json)) },
+	{ name: 'dataview trust', run: (json) => dataviewTrust('/vault', j(json)) },
+	{ name: 'dataview untrust', run: (json) => dataviewUntrust('/vault', j(json)) },
+	{ name: 'dataview trusted', run: (json) => dataviewTrusted(j(json)) },
+	{ name: 'sqlite info', run: (json) => sqliteInfo('/data/app.db', j(json)) },
+	{ name: 'sqlite tables', run: (json) => sqliteTables('/data/app.db', j(json)) },
+	{ name: 'sqlite schema', run: (json) => sqliteSchema('/data/app.db', 'users', j(json)) },
+	{ name: 'sqlite rows', run: (json) => sqliteRows('/data/app.db', 'users', j(json)) },
+	{ name: 'sqlite count', run: (json) => sqliteCount('/data/app.db', 'users', j(json)) },
+	{ name: 'sqlite query', run: (json) => sqliteQuery('/data/app.db', 'SELECT 1', j(json)) },
 	// special cases
 	{
 		name: 'goal-run --visible',
@@ -305,6 +402,12 @@ const rows: Row[] = [
 		jsonlMessage: true,
 	},
 	{ name: 'status', run: () => status(), humanOnly: true, humanOnStdout: true },
+	{
+		name: 'pianola supervise scope',
+		run: () =>
+			pianolaSuperviseScope({ manager: 'manager', label: 'Agents', agents: 'agent-1', json: true }),
+		jsonOnly: true,
+	},
 	{ name: 'pianola watch', run: () => pianolaWatch('tab-1', { once: true }), humanOnly: true },
 	{
 		name: 'pianola orchestrate',

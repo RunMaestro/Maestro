@@ -12,13 +12,26 @@ import { buildBlocks } from './pipeline';
 import { sanitizeBlock } from './sanitize';
 import { resolveLinkAction } from './linkRouter';
 import { openMaestroLink } from '../../../utils/openMaestroLink';
-import { createCodeHighlighter } from './codeHighlighter';
+import { createLazyShikiObserver } from '../shared/lazyShikiObserver';
+import { safeDecodeURIComponent } from '../../../../shared/stringUtils';
 import { createMermaidRenderer } from './mermaidRenderer';
 import { findHits } from './searchHits';
 import { buildRangeAtOffset, scrollRangeIntoView } from '../search/scrollToOffset';
+import { offsetLineFractions } from '../../../utils/searchScrollMarkers';
 import { FAST_BLOCK_CLASS, generateProseCss } from './proseStyles';
 import { ACTIVE_HEADING_FOLD_PX } from '../shared/headings';
+import { FLOATING_CONTROLS_CLEARANCE_PX } from '../shared/floatingControls';
 import type { MarkdownBlock, MarkdownPreviewFastHandle, MarkdownPreviewFastProps } from './types';
+
+/**
+ * Trailing space after the last block so it scrolls clear of the pane's
+ * floating controls. Module-level so Virtuoso gets a stable component.
+ */
+function FloatingControlsClearance() {
+	return <div aria-hidden style={{ height: FLOATING_CONTROLS_CLEARANCE_PX }} />;
+}
+
+const VIRTUOSO_COMPONENTS = { Footer: FloatingControlsClearance };
 
 /**
  * Threshold above which parsing is deferred to a microtask so the first frame
@@ -26,6 +39,9 @@ import type { MarkdownBlock, MarkdownPreviewFastHandle, MarkdownPreviewFastProps
  * the parse completes synchronously and the document appears instantly.
  */
 const SYNC_PARSE_BYTES = 64 * 1024;
+
+/** Frames a heading jump keeps correcting its landing (~160 ms). */
+const HEADING_NUDGE_FRAMES = 10;
 
 /** Pixels above/below the viewport to keep mounted as a render buffer. */
 const VIRTUOSO_OVERSCAN_PX = 600;
@@ -50,10 +66,13 @@ export const MarkdownPreviewFast = forwardRef<MarkdownPreviewFastHandle, Markdow
 			projectRoot,
 			onFileClick,
 			onExternalLinkClick,
+			fenceRenderers,
 		},
 		ref
 	) {
 		const virtuosoRef = useRef<VirtuosoHandle>(null);
+		// Virtuoso's own scroller, which carries the scrollbar the find ticks sit on.
+		const scrollerRef = useRef<HTMLElement | null>(null);
 		const containerRef = useRef<HTMLDivElement | null>(null);
 		const [blocks, setBlocks] = useState<MarkdownBlock[]>([]);
 		const blocksRef = useRef<MarkdownBlock[]>([]);
@@ -64,15 +83,34 @@ export const MarkdownPreviewFast = forwardRef<MarkdownPreviewFastHandle, Markdow
 		// thanks to the refs (blocksRef, contentRef) it closes over.
 		const contentRef = useRef(content);
 		contentRef.current = content;
+		const headingNudgeRef = useRef(0);
+		const scrollToHeading = useCallback((slug: string): boolean => {
+			const index = blocksRef.current.findIndex((b) => b.headingSlug === slug);
+			// No virtualizer yet: the parse landed but its blocks have not mounted.
+			if (index === -1 || !virtuosoRef.current) return false;
+			virtuosoRef.current.scrollToIndex({ index, align: 'start', behavior: 'auto' });
+			// Virtuoso measures blocks without their margins, so it lands short by
+			// the margins of every mounted block above. Close the gap on the real
+			// element once it mounts, for as many frames as the list needs to settle.
+			cancelAnimationFrame(headingNudgeRef.current);
+			let framesLeft = HEADING_NUDGE_FRAMES;
+			const nudge = () => {
+				const scroller = scrollerRef.current;
+				const block = scroller?.querySelector(`[data-block-index="${index}"]`);
+				if (scroller && block) {
+					scroller.scrollTop +=
+						block.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+				}
+				if (--framesLeft > 0) headingNudgeRef.current = requestAnimationFrame(nudge);
+			};
+			headingNudgeRef.current = requestAnimationFrame(nudge);
+			return true;
+		}, []);
+		useEffect(() => () => cancelAnimationFrame(headingNudgeRef.current), []);
 		useImperativeHandle(
 			ref,
 			() => ({
-				scrollToHeading: (slug: string) => {
-					const idx = blocksRef.current.findIndex((b) => b.headingSlug === slug);
-					if (idx === -1) return false;
-					virtuosoRef.current?.scrollToIndex({ index: idx, align: 'start', behavior: 'auto' });
-					return true;
-				},
+				scrollToHeading,
 				getActiveHeadingSlug: () => {
 					const root = containerRef.current;
 					if (!root) return null;
@@ -139,8 +177,17 @@ export const MarkdownPreviewFast = forwardRef<MarkdownPreviewFastHandle, Markdow
 						scrollRangeIntoView(range);
 					});
 				},
+				getScrollElement: () => scrollerRef.current,
+				// Blocks off screen are unmeasured, so a block's pixel offset is
+				// unknown until it mounts; the source line share is the steadier
+				// estimate of where a hit sits in the whole document.
+				hitScrollFractions: (hits) =>
+					offsetLineFractions(
+						contentRef.current,
+						hits.map((hit) => hit.sourceOffset)
+					),
 			}),
-			[]
+			[scrollToHeading]
 		);
 
 		// File-link config bundled once so the parse effect's dependency list
@@ -155,13 +202,21 @@ export const MarkdownPreviewFast = forwardRef<MarkdownPreviewFastHandle, Markdow
 			[fileTreeIndices, cwd, homeDir, projectRoot]
 		);
 
+		// Fence languages that render as React items (Dataview), as a set the
+		// pipeline matches against each top-level fence's first info word.
+		const reactFenceLanguages = useMemo(
+			() => (fenceRenderers ? new Set(Object.keys(fenceRenderers)) : undefined),
+			[fenceRenderers]
+		);
+
 		// Parse pipeline. Defers large parses so the first frame paints a skeleton
 		// rather than blocking input.
 		useEffect(() => {
 			let cancelled = false;
+			const buildOptions = { fileLinks: fileLinksOptions, reactFenceLanguages };
 
 			if (content.length < SYNC_PARSE_BYTES) {
-				const parsed = buildBlocks(content, { fileLinks: fileLinksOptions });
+				const parsed = buildBlocks(content, buildOptions);
 				if (!cancelled) setBlocks(parsed);
 				return () => {
 					cancelled = true;
@@ -171,7 +226,7 @@ export const MarkdownPreviewFast = forwardRef<MarkdownPreviewFastHandle, Markdow
 			setBlocks([]);
 			const handle = setTimeout(() => {
 				if (cancelled) return;
-				const parsed = buildBlocks(content, { fileLinks: fileLinksOptions });
+				const parsed = buildBlocks(content, buildOptions);
 				if (!cancelled) setBlocks(parsed);
 			}, 0);
 
@@ -179,20 +234,41 @@ export const MarkdownPreviewFast = forwardRef<MarkdownPreviewFastHandle, Markdow
 				cancelled = true;
 				clearTimeout(handle);
 			};
-		}, [content, fileLinksOptions]);
+		}, [content, fileLinksOptions, reactFenceLanguages]);
 
 		// Sanitize lazily per-block so blocks the user never scrolls to don't pay
 		// the cost. `data-block-index` lets the imperative scrollToMatch helper
 		// locate the matched block in the (sparse) Virtuoso-rendered DOM.
-		const renderBlock = useCallback((index: number, block: MarkdownBlock) => {
-			return (
-				<div
-					className={FAST_BLOCK_CLASS}
-					data-block-index={index}
-					dangerouslySetInnerHTML={{ __html: sanitizeBlock(block.html) }}
-				/>
-			);
-		}, []);
+		// A tagged fence renders through its React component instead, inside the
+		// same wrapper, so scroll-to-match and the TOC still find it. Its data
+		// (the note, the agent) arrives through context, not props, and its result
+		// is cached outside the item, so Virtuoso's unmount and remount repaints it
+		// at once.
+		const renderBlock = useCallback(
+			(index: number, block: MarkdownBlock) => {
+				const FenceRenderer =
+					block.fence &&
+					fenceRenderers &&
+					Object.prototype.hasOwnProperty.call(fenceRenderers, block.fence.language)
+						? fenceRenderers[block.fence.language]
+						: undefined;
+				if (block.fence && FenceRenderer) {
+					return (
+						<div className={FAST_BLOCK_CLASS} data-block-index={index}>
+							<FenceRenderer code={block.fence.content} theme={theme} />
+						</div>
+					);
+				}
+				return (
+					<div
+						className={FAST_BLOCK_CLASS}
+						data-block-index={index}
+						dangerouslySetInnerHTML={{ __html: sanitizeBlock(block.html) }}
+					/>
+				);
+			},
+			[fenceRenderers, theme]
+		);
 
 		// Single delegated click handler at the scroll container. React listeners
 		// do not reach into innerHTML, so all markdown links route through here.
@@ -205,6 +281,7 @@ export const MarkdownPreviewFast = forwardRef<MarkdownPreviewFastHandle, Markdow
 					{
 						href: anchor.getAttribute('href') ?? '',
 						dataMaestroFile: anchor.getAttribute('data-maestro-file'),
+						dataMaestroHeading: anchor.getAttribute('data-maestro-heading'),
 					},
 					{
 						metaKey: event.metaKey,
@@ -216,7 +293,10 @@ export const MarkdownPreviewFast = forwardRef<MarkdownPreviewFastHandle, Markdow
 				switch (action.kind) {
 					case 'maestro-file':
 						event.preventDefault();
-						onFileClick?.(action.path, { openInNewTab: action.openInNewTab });
+						onFileClick?.(action.path, {
+							openInNewTab: action.openInNewTab,
+							...(action.heading ? { heading: action.heading } : {}),
+						});
 						return;
 					case 'maestro-deep-link':
 						event.preventDefault();
@@ -227,15 +307,16 @@ export const MarkdownPreviewFast = forwardRef<MarkdownPreviewFastHandle, Markdow
 						onExternalLinkClick?.(action.href, { ctrlKey: action.openInNewTab });
 						return;
 					case 'anchor':
-						// Anchor navigation requires heading slug ids which markdown-it does
-						// not emit by default. Phase 2 will wire virtuoso.scrollToIndex
-						// against the headings extracted by extractHeadings().
+						// The target block is usually not mounted, so the browser's own
+						// hash navigation cannot find it.
+						event.preventDefault();
+						scrollToHeading(safeDecodeURIComponent(action.hash.slice(1)));
 						return;
 					case 'none':
 						return;
 				}
 			},
-			[onFileClick, onExternalLinkClick]
+			[onFileClick, onExternalLinkClick, scrollToHeading]
 		);
 
 		// Bridge our scroll container to the parent's markdownContainerRef so the
@@ -259,7 +340,10 @@ export const MarkdownPreviewFast = forwardRef<MarkdownPreviewFastHandle, Markdow
 		useEffect(() => {
 			const root = containerRef.current;
 			if (!root) return;
-			const highlighter = createCodeHighlighter({ theme });
+			const highlighter = createLazyShikiObserver({
+				theme,
+				componentName: 'markdownFast/codeHighlighter',
+			});
 			const mermaid = createMermaidRenderer({ theme });
 			highlighter.observe(root);
 			mermaid.observe(root);
@@ -294,8 +378,12 @@ export const MarkdownPreviewFast = forwardRef<MarkdownPreviewFastHandle, Markdow
 				) : (
 					<Virtuoso
 						ref={virtuosoRef}
+						scrollerRef={(el) => {
+							scrollerRef.current = el instanceof HTMLElement ? el : null;
+						}}
 						data={blocks}
 						itemContent={renderBlock}
+						components={VIRTUOSO_COMPONENTS}
 						style={{ flex: 1, padding: '0 24px' }}
 						increaseViewportBy={{ top: VIRTUOSO_OVERSCAN_PX, bottom: VIRTUOSO_OVERSCAN_PX }}
 					/>

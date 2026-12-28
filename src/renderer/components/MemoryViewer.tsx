@@ -1,9 +1,12 @@
 /**
- * MemoryViewer - full-panel overlay for browsing/editing Claude Code per-project memory.
+ * MemoryViewer - full-panel overlay for browsing/editing an agent's persistent memory.
  *
  * Mirrors the Claude Sessions browser shell (same header pattern, close button) and reuses the
  * shared DualPaneFileEditor for the list + markdown editor layout. Gated by the
- * `supportsProjectMemory` capability on the active agent; today only Claude Code qualifies.
+ * `supportsProjectMemory` capability on the active agent: Claude Code (one flat store per
+ * project), Codex (one nested store per account) and Hermes (two fixed files per Hermes
+ * profile). The provider differences arrive with the list as a `MemoryLayoutInfo`, so
+ * nothing below branches on the provider id.
  *
  * Chrome layout, top to bottom: a title header, a TOOLBAR that carries every
  * control (filter, unlinked chip, Graph, the Edit/Preview switch), the split
@@ -19,12 +22,14 @@ import type { Session, Theme } from '../types';
 import { formatSize, formatRelativeTime, formatNumber } from '../utils/formatters';
 import { estimateTokenCount } from '../../shared/formatters';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
-import { useLayerStack } from '../contexts/LayerStackContext';
+import { useModalLayer } from '../hooks/ui/useModalLayer';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { DualPaneFileEditor, type DualPaneFileEditorItem } from './shared/DualPaneFileEditor';
 import { Modal, ModalFooter } from './ui/Modal';
 import { FormInput } from './ui/FormInput';
 import { FilterInput } from './ui/FilterInput';
+import { SearchScrollMarkers } from './ui/SearchScrollMarkers';
+import { useFilterScrollMarkers } from '../hooks/ui/useFilterScrollMarkers';
 import { HeaderActionButton } from './ui/HeaderActionButton';
 import { SegmentedControl } from './ui/SegmentedControl';
 import { Markdown } from './Markdown';
@@ -40,6 +45,16 @@ import { eventMatchesShortcutKeys } from '../utils/shortcutMatch';
 import { formatMetaKey } from '../utils/shortcutFormatter';
 import { isTextInputTarget } from '../utils/messageScrollNavigation';
 import { useModalStore } from '../stores/modalStore';
+import {
+	MEMORY_INDEX_FILE,
+	memoryEntryGroup,
+	memoryEntryLabel,
+	memoryGroupDisplay,
+	type MemoryEntry,
+	type MemoryLayoutInfo,
+	type MemoryStats,
+	type MemoryTarget,
+} from '../../shared/agentMemory';
 
 /** Which half of the Edit/Preview switch is showing. */
 type MemoryViewMode = 'preview' | 'edit';
@@ -53,20 +68,6 @@ interface MemoryViewerProps {
 	theme: Theme;
 	activeSession: Session | undefined;
 	onClose: () => void;
-}
-
-interface MemoryEntry {
-	name: string;
-	size: number;
-	createdAt: string;
-	modifiedAt: string;
-}
-
-interface MemoryStats {
-	fileCount: number;
-	firstCreatedAt: string | null;
-	lastModifiedAt: string | null;
-	totalBytes: number;
 }
 
 const INDEX_STARTER_CONTENT = `# Memory index
@@ -85,8 +86,31 @@ type: user
 Write the memory body here.
 `;
 
-function starterContentFor(filename: string): string {
-	return filename === 'MEMORY.md' ? INDEX_STARTER_CONTENT : ENTRY_STARTER_CONTENT;
+/**
+ * A note dropped where the agent folds hand-written notes into its own memory
+ * (Codex's ad-hoc notes). Plain markdown: the agent reads it as information,
+ * so there is no frontmatter contract to satisfy.
+ */
+const NOTE_STARTER_CONTENT = `# Note title
+
+Write what the agent should remember here.
+`;
+
+/**
+ * Groups this large start collapsed. A nested store can hold a hundred
+ * generated summaries in one directory, which would otherwise bury the index
+ * and the user's own notes below a wall of rows.
+ */
+const COLLAPSE_GROUPS_OVER = 20;
+
+function starterContentFor(filename: string, layout: MemoryLayoutInfo | null): string {
+	if (layout?.newEntryDir) return NOTE_STARTER_CONTENT;
+	return filename === MEMORY_INDEX_FILE ? INDEX_STARTER_CONTENT : ENTRY_STARTER_CONTENT;
+}
+
+/** Where a filename typed in the New Memory dialog lands, relative to the memory root. */
+function newEntryPath(filename: string, layout: MemoryLayoutInfo | null): string {
+	return layout?.newEntryDir ? `${layout.newEntryDir}/${filename}` : filename;
 }
 
 /**
@@ -100,13 +124,18 @@ function nextSelectionAfterDelete(visibleNames: string[], deleted: string): stri
 	return visibleNames[index + 1] ?? visibleNames[index - 1] ?? null;
 }
 
-function suggestNewFilename(existing: Set<string>): string {
-	// First file should always be MEMORY.md (the index that points at every other entry).
-	if (existing.size === 0) return 'MEMORY.md';
-	const base = 'new-memory';
+function suggestNewFilename(existing: Set<string>, layout: MemoryLayoutInfo | null): string {
+	// A flat store's first file should always be MEMORY.md (the index that points
+	// at every other entry). A store with a notes directory, or one whose provider
+	// rebuilds the index itself (Qwen), has its index written by the agent, so the
+	// user only ever adds entries.
+	if (existing.size === 0 && !layout?.newEntryDir && !layout?.generatedIndex) {
+		return MEMORY_INDEX_FILE;
+	}
+	const base = layout?.newEntryDir ? 'new-note' : 'new-memory';
 	let candidate = `${base}.md`;
 	let n = 2;
-	while (existing.has(candidate)) {
+	while (existing.has(newEntryPath(candidate, layout))) {
 		candidate = `${base}-${n}.md`;
 		n += 1;
 	}
@@ -115,8 +144,14 @@ function suggestNewFilename(existing: Set<string>): string {
 
 export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProps): JSX.Element {
 	const projectPath = activeSession?.projectRoot || activeSession?.cwd || '';
-	// Main resolves this agent's actual account and managed project binding.
-	const agentId = activeSession?.id || 'claude-code';
+	const toolType = activeSession?.toolType || 'claude-code';
+	const agentId = activeSession?.id;
+	// Keyed on the primitives so a fresh session object for the same agent does
+	// not re-run every load effect.
+	const target = useMemo<MemoryTarget>(
+		() => ({ projectPath, toolType, agentId }),
+		[projectPath, toolType, agentId]
+	);
 
 	const [entries, setEntries] = useState<MemoryEntry[]>([]);
 	const [stats, setStats] = useState<MemoryStats>({
@@ -126,11 +161,19 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 		totalBytes: 0,
 	});
 	const [directoryPath, setDirectoryPath] = useState<string | null>(null);
+	const [layout, setLayout] = useState<MemoryLayoutInfo | null>(null);
+	// Collapsed list groups of a nested store; null until the first list arrives
+	// so the large-group default is decided once, from real counts.
+	const [collapsedGroups, setCollapsedGroups] = useState<Set<string> | null>(null);
 	const [loading, setLoading] = useState(true);
 	const [loadError, setLoadError] = useState<string | null>(null);
 
 	const [selectedName, setSelectedName] = useState<string | null>(null);
 	const [originalContent, setOriginalContent] = useState<string>('');
+	// The version of the open file as read from disk. A save hands it back, and
+	// main refuses one that would overwrite a write made since (the agent saves
+	// its memory itself while the viewer is open).
+	const loadedVersionRef = useRef<string | undefined>(undefined);
 	const [editedContent, setEditedContent] = useState<string>('');
 	const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
 
@@ -176,7 +219,6 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 	/** Move keyboard focus back to the file list (see `listFocusToken`). */
 	const focusList = useCallback(() => setListFocusToken((t) => t + 1), []);
 
-	const layerIdRef = useRef<string>();
 	/**
 	 * Escape is a LADDER, climbed one rung per press, never skipping to close.
 	 *
@@ -193,8 +235,7 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 	 * a registered surface - and without this ladder the whole pane would close
 	 * while the user was only trying to leave the filter box.
 	 */
-	const onEscapeRef = useRef<() => void>(() => {});
-	onEscapeRef.current = () => {
+	const handleEscape = useCallback(() => {
 		// `visibleNamesRef` guards the hand-off: a filter that matched nothing has
 		// no row to focus, so blurring would drop focus on <body> and the arrows
 		// the user just reached for would do nothing. In that case fall through
@@ -209,7 +250,7 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 			return;
 		}
 		onClose();
-	};
+	}, [filterQuery, focusList, onClose]);
 
 	/**
 	 * Jump to the filter box: Cmd/Ctrl+F, or bare `/`.
@@ -287,23 +328,12 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 		}
 	}, [viewMode, createModalOpen, focusList]);
 
-	const { registerLayer, unregisterLayer } = useLayerStack();
-
 	// Register as a modal layer so Escape closes us at the right priority.
-	useEffect(() => {
-		layerIdRef.current = registerLayer({
-			type: 'modal',
-			priority: MODAL_PRIORITIES.AGENT_SESSIONS,
-			blocksLowerLayers: true,
-			capturesFocus: false,
-			focusTrap: 'lenient',
-			ariaLabel: 'Project Memory Viewer',
-			onEscape: () => onEscapeRef.current(),
-		});
-		return () => {
-			if (layerIdRef.current) unregisterLayer(layerIdRef.current);
-		};
-	}, [registerLayer, unregisterLayer]);
+	useModalLayer(MODAL_PRIORITIES.AGENT_SESSIONS, 'Project Memory Viewer', handleEscape, {
+		blocksLowerLayers: true,
+		capturesFocus: false,
+		focusTrap: 'lenient',
+	});
 
 	// Auto-dismiss success message
 	useEffect(() => {
@@ -316,12 +346,13 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 		async (name: string) => {
 			if (!projectPath) return;
 			try {
-				const result = await window.maestro.memory.read(projectPath, name, agentId);
+				const result = await window.maestro.memory.read(target, name);
 				if (!result.success) {
 					setActionError(result.error || `Failed to read ${name}`);
 					return;
 				}
 				setSelectedName(name);
+				loadedVersionRef.current = result.version;
 				setOriginalContent(result.content ?? '');
 				setEditedContent(result.content ?? '');
 				setHasUnsavedChanges(false);
@@ -330,7 +361,7 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 				setActionError(String(err));
 			}
 		},
-		[projectPath, agentId]
+		[projectPath, target]
 	);
 
 	const reloadList = useCallback(
@@ -342,12 +373,13 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 			}
 			setLoading(true);
 			try {
-				const result = await window.maestro.memory.list(projectPath, agentId);
+				const result = await window.maestro.memory.list(target);
 				if (!result.success) {
 					setLoadError(result.error || 'Failed to load memory');
 					return;
 				}
 				setDirectoryPath(result.directoryPath || null);
+				setLayout(result.layout ?? null);
 				setEntries(result.entries || []);
 				setStats(
 					result.stats || {
@@ -361,15 +393,16 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 
 				// Pick a selection: prefer the passed name, fall back to MEMORY.md, then first entry.
 				const list = result.entries || [];
-				const target =
+				const landing =
 					(preferName && list.find((e) => e.name === preferName)) ||
-					list.find((e) => e.name === 'MEMORY.md') ||
+					list.find((e) => e.name === MEMORY_INDEX_FILE) ||
 					list[0] ||
 					null;
-				if (target) {
-					await loadEntry(target.name);
+				if (landing) {
+					await loadEntry(landing.name);
 				} else {
 					setSelectedName(null);
+					loadedVersionRef.current = undefined;
 					setOriginalContent('');
 					setEditedContent('');
 					setHasUnsavedChanges(false);
@@ -380,7 +413,7 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 				setLoading(false);
 			}
 		},
-		[projectPath, agentId, loadEntry]
+		[projectPath, target, loadEntry]
 	);
 
 	useEffect(() => {
@@ -398,7 +431,7 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 		let cancelled = false;
 		void (async () => {
 			try {
-				const result = await window.maestro.memory.search(projectPath, query, agentId);
+				const result = await window.maestro.memory.search(target, query);
 				if (cancelled) return;
 				if (!result.success) {
 					setActionError(result.error || 'Failed to search memory');
@@ -414,7 +447,7 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 		return () => {
 			cancelled = true;
 		};
-	}, [debouncedFilter, projectPath, agentId, entries]);
+	}, [debouncedFilter, projectPath, target, entries]);
 
 	const orphanSet = useMemo(() => new Set(orphans), [orphans]);
 
@@ -451,7 +484,7 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 		let cancelled = false;
 		void (async () => {
 			try {
-				const result = await window.maestro.memory.orphans(projectPath, agentId);
+				const result = await window.maestro.memory.orphans(target);
 				if (cancelled || !result.success) return;
 				setOrphans(result.orphans ?? []);
 			} catch {
@@ -464,7 +497,7 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 		return () => {
 			cancelled = true;
 		};
-	}, [projectPath, agentId, entries]);
+	}, [projectPath, target, entries]);
 
 	const handleSelect = useCallback(
 		async (name: string) => {
@@ -484,15 +517,17 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 		setActionError(null);
 		try {
 			const result = await window.maestro.memory.write(
-				projectPath,
+				target,
 				selectedName,
 				editedContent,
-				agentId
+				loadedVersionRef.current
 			);
 			if (!result.success) {
+				// A refused save (the file changed on disk) keeps the edits in the editor.
 				setActionError(result.error || 'Failed to save memory');
 				return;
 			}
+			loadedVersionRef.current = result.version;
 			setOriginalContent(editedContent);
 			setHasUnsavedChanges(false);
 			setSuccessMessage('Changes saved');
@@ -501,7 +536,7 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 		} finally {
 			setIsSaving(false);
 		}
-	}, [selectedName, hasUnsavedChanges, editedContent, projectPath, agentId, reloadList]);
+	}, [selectedName, hasUnsavedChanges, editedContent, target, reloadList]);
 
 	const performDelete = useCallback(
 		async (name: string) => {
@@ -509,7 +544,7 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 			setIsDeleting(true);
 			setActionError(null);
 			try {
-				const result = await window.maestro.memory.delete(projectPath, name, agentId);
+				const result = await window.maestro.memory.delete(target, name);
 				if (!result.success) {
 					setActionError(result.error || `Failed to delete ${name}`);
 					return;
@@ -521,7 +556,7 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 				setListFocusToken((t) => t + 1);
 			}
 		},
-		[projectPath, agentId, reloadList]
+		[target, reloadList]
 	);
 
 	/**
@@ -529,11 +564,16 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 	 * Both go through the shared destructive confirm modal so the two paths
 	 * cannot drift on what they warn about.
 	 */
+	const protectedNames = useMemo(
+		() => new Set(entries.filter((e) => e.protected).map((e) => e.name)),
+		[entries]
+	);
+
 	const requestDelete = useCallback(
 		(name: string) => {
 			if (!name) return;
-			if (name === 'MEMORY.md') {
-				setActionError('MEMORY.md is the index and cannot be deleted from the viewer');
+			if (protectedNames.has(name)) {
+				setActionError(`${name} is managed by the agent and cannot be deleted from the viewer`);
 				return;
 			}
 			useModalStore.getState().openModal('confirm', {
@@ -545,15 +585,15 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 				},
 			});
 		},
-		[performDelete]
+		[performDelete, protectedNames]
 	);
 
 	/**
 	 * Graph how the memories link to each other.
 	 *
 	 * Scoped to the memory directory and rooted there explicitly: memory lives
-	 * under `~/.claude/projects/<encoded>/memory/`, outside the project, so the
-	 * graph's usual project root would resolve every path to nothing.
+	 * under the provider's account dir, outside the project, so the graph's
+	 * usual project root would resolve every path to nothing.
 	 *
 	 * The viewer closes on the way out. Both are full-window views on the same
 	 * agent, so leaving this one mounted underneath would strand it behind a
@@ -566,7 +606,7 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 			rootPath: directoryPath,
 			// Center on MEMORY.md when it exists - it is the index every other
 			// entry hangs off, so it is the hub a reader expects in the middle.
-			focusPath: entries.some((e) => e.name === 'MEMORY.md') ? 'MEMORY.md' : undefined,
+			focusPath: entries.some((e) => e.name === MEMORY_INDEX_FILE) ? MEMORY_INDEX_FILE : undefined,
 			// Escape out of that graph comes back HERE rather than to an empty
 			// workspace. The viewer closes on the way out (both are full-window
 			// views), so without this the trip is one-way.
@@ -599,17 +639,20 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 	useCommandKeyShortcut('g', handleOpenGraph, !createModalOpen);
 	useCommandKeyShortcut('u', toggleOrphanFilter, !createModalOpen);
 
+	// Hidden until the store says, and for a provider that reads a fixed set of files.
+	const canCreate = layout?.allowsNewEntries === true;
+
 	const handleCreate = useCallback(() => {
-		if (!projectPath) return;
+		if (!projectPath || !canCreate) return;
 		if (hasUnsavedChanges) {
 			const discard = window.confirm('You have unsaved changes on the current file. Discard them?');
 			if (!discard) return;
 		}
 		const existing = new Set(entries.map((e) => e.name));
-		setCreateName(suggestNewFilename(existing));
+		setCreateName(suggestNewFilename(existing, layout));
 		setCreateError(null);
 		setCreateModalOpen(true);
-	}, [projectPath, entries, hasUnsavedChanges]);
+	}, [projectPath, canCreate, entries, hasUnsavedChanges, layout]);
 
 	const closeCreateModal = useCallback(() => {
 		setCreateModalOpen(false);
@@ -626,8 +669,9 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 			return;
 		}
 		if (!filename.toLowerCase().endsWith('.md')) filename += '.md';
+		const fullName = newEntryPath(filename, layout);
 		const existing = new Set(entries.map((e) => e.name));
-		if (existing.has(filename)) {
+		if (existing.has(fullName)) {
 			setCreateError(`A memory file named "${filename}" already exists`);
 			return;
 		}
@@ -635,10 +679,9 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 		setCreateError(null);
 		try {
 			const result = await window.maestro.memory.create(
-				projectPath,
-				filename,
-				starterContentFor(filename),
-				agentId
+				target,
+				fullName,
+				starterContentFor(filename, layout)
 			);
 			if (!result.success) {
 				setCreateError(result.error || `Failed to create ${filename}`);
@@ -646,29 +689,89 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 			}
 			setSuccessMessage(`Created ${filename}`);
 			closeCreateModal();
-			await reloadList(filename);
+			await reloadList(fullName);
 		} finally {
 			setIsCreating(false);
 		}
-	}, [projectPath, createName, entries, agentId, reloadList, closeCreateModal]);
+	}, [projectPath, createName, entries, layout, target, reloadList, closeCreateModal]);
 
 	const items = useMemo<DualPaneFileEditorItem[]>(
 		() =>
 			filteredEntries.map((e) => {
 				const isCurrent = e.name === selectedName;
 				const snippet = matches?.get(e.name);
-				const meta = `${formatSize(e.size)} • modified ${formatRelativeTime(e.modifiedAt)}`;
+				const meta = e.missing
+					? 'not created yet - saving creates it'
+					: `${formatSize(e.size)} • modified ${formatRelativeTime(e.modifiedAt)}`;
 				const orphaned = orphanSet.has(e.name);
 				const description = orphaned ? `${meta}\nunlinked - nothing points at this` : meta;
 				return {
 					id: e.name,
-					label: e.name,
+					label: layout?.nested ? memoryEntryLabel(e.name, layout.newEntryDir) : e.name,
 					description: snippet ? `${description}\nmatch: ${snippet}` : description,
+					category: layout?.nested ? memoryEntryGroup(e.name) : undefined,
 					isModified: isCurrent && hasUnsavedChanges,
 				};
 			}),
-		[filteredEntries, matches, selectedName, hasUnsavedChanges, orphanSet]
+		[filteredEntries, matches, selectedName, hasUnsavedChanges, orphanSet, layout]
 	);
+
+	// Group headers for a nested store; a flat store renders one plain list.
+	const categories = useMemo(() => {
+		if (!layout?.nested) return undefined;
+		const result: Record<string, { label: string; order?: number }> = {};
+		for (const e of entries) {
+			const group = memoryEntryGroup(e.name);
+			if (!result[group]) result[group] = memoryGroupDisplay(group, layout.newEntryDir);
+		}
+		return result;
+	}, [entries, layout]);
+
+	// Decide the large-group default once, from the first real list. The group
+	// holding the selection is never collapsed, whichever arrived first.
+	useEffect(() => {
+		if (collapsedGroups || !layout?.nested || entries.length === 0) return;
+		const selectedGroup = selectedName ? memoryEntryGroup(selectedName) : null;
+		const counts = new Map<string, number>();
+		for (const e of entries) {
+			const group = memoryEntryGroup(e.name);
+			counts.set(group, (counts.get(group) ?? 0) + 1);
+		}
+		setCollapsedGroups(
+			new Set(
+				[...counts]
+					.filter(
+						([group, count]) =>
+							group !== '' && group !== selectedGroup && count > COLLAPSE_GROUPS_OVER
+					)
+					.map(([group]) => group)
+			)
+		);
+	}, [collapsedGroups, layout, entries, selectedName]);
+
+	// Landing on an entry inside a collapsed group (a filter hit, a new note)
+	// opens that group, so the selection is never a row the user cannot see.
+	// Keyed on the selection alone: collapsing the group the selection is in
+	// afterwards is the user's call and must stick.
+	useEffect(() => {
+		if (!selectedName) return;
+		const group = memoryEntryGroup(selectedName);
+		setCollapsedGroups((prev) => {
+			if (!prev?.has(group)) return prev;
+			const next = new Set(prev);
+			next.delete(group);
+			return next;
+		});
+	}, [selectedName]);
+
+	const toggleGroup = useCallback((group: string) => {
+		setCollapsedGroups((prev) => {
+			const next = new Set(prev ?? []);
+			if (next.has(group)) next.delete(group);
+			else next.add(group);
+			return next;
+		});
+	}, []);
 
 	const editorTokenCount = useMemo(
 		() => (selectedName ? estimateTokenCount(editedContent) : undefined),
@@ -691,7 +794,7 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 		editorRef.current?.setSearchMatches(searchMatchRanges(editedContent, filterQueryTrimmed), -1);
 	}, [viewMode, editedContent, filterQueryTrimmed]);
 
-	const renderEditorBody = useCallback(() => {
+	const renderEditorContent = useCallback(() => {
 		if (viewMode === 'preview') {
 			return (
 				<div
@@ -708,15 +811,22 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 					}}
 					data-testid="memory-preview"
 				>
-					<Markdown
-						preset="document"
-						content={editedContent}
-						theme={theme}
-						containerRef={previewScrollRef}
-						searchHighlight={
-							filterQueryTrimmed ? { query: filterQueryTrimmed, currentMatchIndex: -1 } : undefined
-						}
-					/>
+					{/* The document preset renders bare, and the scoped prose styles
+					    match `.memory-preview .prose`: without this wrapper headings,
+					    lists, and paragraph spacing fall back to Tailwind's reset. */}
+					<div className="prose max-w-none">
+						<Markdown
+							preset="document"
+							content={editedContent}
+							theme={theme}
+							containerRef={previewScrollRef}
+							searchHighlight={
+								filterQueryTrimmed
+									? { query: filterQueryTrimmed, currentMatchIndex: -1 }
+									: undefined
+							}
+						/>
+					</div>
 				</div>
 			);
 		}
@@ -751,10 +861,36 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 		);
 	}, [viewMode, editedContent, originalContent, theme, filterQueryTrimmed, selectedName]);
 
+	// The filter's hits as ticks on the scrollbar of whichever surface is shown.
+	const filterMarkers = useFilterScrollMarkers({
+		query: filterQueryTrimmed,
+		content: editedContent,
+		mode: viewMode,
+		editorRef,
+		previewScrollRef,
+	});
+	const renderEditorBody = useCallback(
+		() => (
+			<>
+				{renderEditorContent()}
+				{filterMarkers && (
+					<SearchScrollMarkers
+						{...filterMarkers}
+						matchColor={theme.colors.warning}
+						currentColor={theme.colors.accent}
+					/>
+				)}
+			</>
+		),
+		[renderEditorContent, filterMarkers, theme]
+	);
+
 	// Cheap estimate: ~4 bytes/token for English text (matches estimateTokenCount from shared/formatters).
 	const estimatedTokens = useMemo(() => Math.ceil(stats.totalBytes / 4), [stats.totalBytes]);
 
-	const agentDisplayName = getAgentDisplayName(agentId);
+	const agentDisplayName = getAgentDisplayName(toolType);
+	const accountScoped = layout?.scope === 'account';
+	const selectedEntry = entries.find((e) => e.name === selectedName);
 	// Never hard-code the glyph: the same tooltip has to read "Ctrl+G" on
 	// Windows and Linux.
 	const metaKey = formatMetaKey();
@@ -772,19 +908,27 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 			>
 				<div className="flex items-center gap-3 min-w-0">
 					<Brain className="w-5 h-5 shrink-0" style={{ color: theme.colors.textDim }} />
-					<span className="text-sm font-medium truncate" style={{ color: theme.colors.textMain }}>
-						{agentDisplayName} Memories for {activeSession?.name || 'Agent'}
+					<span
+						className="text-sm font-medium truncate"
+						style={{ color: theme.colors.textMain }}
+						title={directoryPath ?? undefined}
+					>
+						{accountScoped
+							? `${agentDisplayName} Memories (shared by every project on this account)`
+							: `${agentDisplayName} Memories for ${activeSession?.name || 'Agent'}`}
 					</span>
 				</div>
 				<div className="flex items-center gap-2">
-					<HeaderActionButton
-						theme={theme}
-						onClick={handleCreate}
-						icon={<Plus />}
-						title="Create a new memory file"
-					>
-						New Memory
-					</HeaderActionButton>
+					{canCreate && (
+						<HeaderActionButton
+							theme={theme}
+							onClick={handleCreate}
+							icon={<Plus />}
+							title="Create a new memory file"
+						>
+							New Memory
+						</HeaderActionButton>
+					)}
 					<button
 						onClick={onClose}
 						className="p-2 rounded hover:bg-white/5 transition-colors"
@@ -880,10 +1024,16 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 						style={{ color: theme.colors.textDim }}
 					>
 						<Brain className="w-10 h-10 opacity-30" />
-						<div>No memory files yet for this project.</div>
-						<HeaderActionButton theme={theme} onClick={handleCreate} icon={<Plus />}>
-							Create first memory
-						</HeaderActionButton>
+						<div>
+							{accountScoped
+								? `${agentDisplayName} has not written any memories on this account yet.`
+								: 'No memory files yet for this project.'}
+						</div>
+						{canCreate && (
+							<HeaderActionButton theme={theme} onClick={handleCreate} icon={<Plus />}>
+								Create first memory
+							</HeaderActionButton>
+						)}
 					</div>
 				) : (
 					<DualPaneFileEditor
@@ -891,6 +1041,9 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 						items={items}
 						selectedId={selectedName}
 						onSelect={handleSelect}
+						categories={categories}
+						collapsedCategories={matches ? undefined : (collapsedGroups ?? undefined)}
+						onToggleCategory={toggleGroup}
 						emptyStateMessage={
 							filteredEntries.length === 0 && showOnlyOrphans
 								? 'No unlinked memories match'
@@ -916,7 +1069,7 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 							onClick: handleSave,
 						}}
 						secondaryAction={
-							selectedName && selectedName !== 'MEMORY.md'
+							selectedName && !selectedEntry?.protected
 								? {
 										label: isDeleting ? 'Deleting…' : 'Delete',
 										loading: isDeleting,
@@ -984,6 +1137,7 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 					priority={MODAL_PRIORITIES.MEMORY_CREATE}
 					onClose={closeCreateModal}
 					width={420}
+					portal
 					initialFocusRef={createInputRef as React.RefObject<HTMLElement>}
 					footer={
 						<ModalFooter
@@ -1004,9 +1158,13 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 							if (createError) setCreateError(null);
 						}}
 						onSubmit={handleConfirmCreate}
-						placeholder="memory-name.md"
+						placeholder={layout?.newEntryDir ? 'note-name.md' : 'memory-name.md'}
 						label="Filename"
-						helperText="The .md extension is added automatically if omitted."
+						helperText={
+							layout?.newEntryDir
+								? `Saved in ${layout.newEntryDir}/, which ${agentDisplayName} folds into its memories. The .md extension is added automatically if omitted.`
+								: 'The .md extension is added automatically if omitted.'
+						}
 						error={createError ?? undefined}
 						monospace
 					/>

@@ -33,7 +33,7 @@ export function PlaybookTile({
 		<button
 			ref={tileRef}
 			onClick={onSelect}
-			className={`relative p-4 rounded-lg border text-left transition-all ${
+			className={`card-button relative p-4 rounded-lg border text-left transition-all ${
 				compatible ? 'hover:scale-[1.02]' : ''
 			} ${isSelected ? 'ring-2' : ''}`}
 			style={{

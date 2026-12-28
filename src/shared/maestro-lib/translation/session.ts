@@ -1,25 +1,45 @@
 import type { ToolType } from '../../types';
+import type { NativeSessionBinding } from '../agents/providerSwap';
+import { swapProviderOverrides, type ProviderOverridesHolder } from '../agents/providerOverrides';
 import type {
+	ProjectKnowledge,
 	ProviderMigrationState,
 	TranslationTabMapping,
 	HistoryTranslationMapping,
 } from './types';
+import type { CodexCyberAccessProgram } from '../../codexCyberAccess';
 
 export interface TranslationTab {
 	id: string;
 	agentSessionId: string | null;
+	nativeSessionBinding?: NativeSessionBinding;
 	usageStats?: unknown;
 	customModel?: string;
 	customEffort?: string;
+	cyberAccessProgram?: CodexCyberAccessProgram;
+	lastReportedModel?: string;
 	awaitingSessionId?: boolean;
+	logs?: ReadonlyArray<{ id?: string; timestamp?: number }>;
+	pendingProviderHandoff?: {
+		fromProvider: ToolType;
+		toProvider: ToolType;
+		context: string;
+		previousParkedAtLogId?: string;
+		previousParkedAtTimestamp?: number;
+	};
 	providerSessions?: Partial<
 		Record<
 			ToolType,
 			{
 				agentSessionId: string | null;
+				nativeSessionBinding?: NativeSessionBinding;
 				usageStats?: any;
 				customModel?: string;
 				customEffort?: string;
+				cyberAccessProgram?: CodexCyberAccessProgram;
+				lastReportedModel?: string;
+				parkedAtLogId?: string;
+				parkedAtTimestamp?: number;
 			}
 		>
 	>;
@@ -35,19 +55,26 @@ export function switchTabProvider<T extends Omit<TranslationTab, 'id'>>(
 	const parked = { ...(tab.providerSessions ?? {}) };
 	parked[fromProvider] = {
 		agentSessionId: tab.agentSessionId,
+		nativeSessionBinding: tab.nativeSessionBinding,
 		usageStats: tab.usageStats,
 		customModel: tab.customModel,
 		customEffort: tab.customEffort,
+		cyberAccessProgram: tab.cyberAccessProgram,
+		lastReportedModel: tab.lastReportedModel,
 	};
 	const restored = parked[toProvider];
 	delete parked[toProvider];
 	return {
 		...tab,
 		agentSessionId: restored?.agentSessionId ?? null,
+		nativeSessionBinding: restored?.nativeSessionBinding,
 		usageStats: restored?.usageStats,
 		customModel: restored?.customModel,
 		customEffort: restored?.customEffort,
+		cyberAccessProgram: restored?.cyberAccessProgram,
+		lastReportedModel: restored?.lastReportedModel,
 		awaitingSessionId: false,
+		...(tab.pendingProviderHandoff ? { pendingProviderHandoff: undefined } : {}),
 		providerSessions: parked,
 	};
 }
@@ -61,6 +88,7 @@ export interface TranslatableSession {
 	snoozedTabs?: Array<{ type: string; tab?: any; members?: any[] }>;
 	providerMigration?: ProviderMigrationState;
 	providerTranslationHistoryMappings?: HistoryTranslationMapping[];
+	projectKnowledge?: ProjectKnowledge;
 	[key: string]: any;
 }
 
@@ -83,28 +111,94 @@ export function translationSessionTabs(session: TranslatableSession): Translatio
 	return [...new Map(tabs.filter(Boolean).map((t) => [t.id, t])).values()];
 }
 
+/** The places an agent keeps AI tabs: open, orphaned mid-turn, closed, and snoozed. */
+export interface AiTabContainers {
+	aiTabs?: any[];
+	orphanedThinkingTabs?: any[];
+	closedTabHistory?: Array<{ tab?: any }>;
+	unifiedClosedTabHistory?: Array<{ type: string; tab?: any }>;
+	snoozedTabs?: Array<{ type: string; tab?: any; members?: any[] }>;
+}
+
+/**
+ * Map every AI tab an agent holds, wherever it lives. Returns only the
+ * containers the agent has, so spreading the result over the agent replaces
+ * them and leaves every other field alone. An entry without a tab is kept as is.
+ */
+export function mapAgentAiTabs<S extends AiTabContainers>(
+	session: S,
+	map: (tab: any) => any
+): Partial<Pick<S, keyof AiTabContainers>> {
+	return {
+		...(session.aiTabs && { aiTabs: session.aiTabs.map(map) }),
+		...(session.orphanedThinkingTabs && {
+			orphanedThinkingTabs: session.orphanedThinkingTabs.map(map),
+		}),
+		...(session.closedTabHistory && {
+			closedTabHistory: session.closedTabHistory.map((c) =>
+				c.tab ? { ...c, tab: map(c.tab) } : c
+			),
+		}),
+		...(session.unifiedClosedTabHistory && {
+			unifiedClosedTabHistory: session.unifiedClosedTabHistory.map((c) =>
+				c.type === 'ai' && c.tab ? { ...c, tab: map(c.tab) } : c
+			),
+		}),
+		...(session.snoozedTabs && {
+			snoozedTabs: session.snoozedTabs.map((c) =>
+				c.type === 'ai' && c.tab
+					? { ...c, tab: map(c.tab) }
+					: c.type === 'group'
+						? {
+								...c,
+								members: c.members?.map((t) =>
+									t.type === 'ai' && t.tab ? { ...t, tab: map(t.tab) } : t
+								),
+							}
+						: c
+			),
+		}),
+	} as Partial<Pick<S, keyof AiTabContainers>>;
+}
+
 export function commitTranslationSession<T extends TranslatableSession>(
 	session: T,
 	destination: ToolType,
 	operationId: string,
 	mappings: TranslationTabMapping[],
-	knowledgeDirectory?: string,
+	projectKnowledge?: ProjectKnowledge,
 	sourceProvider: ToolType = session.toolType
 ): T {
 	const map = new Map(mappings.map((m) => [m.tabId, m]));
 	const translate = (tab: TranslationTab): TranslationTab => {
 		const mapping = map.get(tab.id);
 		if (!mapping) throw new Error(`Missing native translation mapping for tab ${tab.id}`);
+		// A mapping supplies no observed account/host ownership, including when
+		// its ID equals a previous destination ID. Only a committed operation's
+		// replay may retain ownership observed after that same commit.
+		const destinationBinding: NativeSessionBinding | undefined = mapping.destinationSessionId
+			? { version: 1, state: 'unknown', reason: 'unobserved' }
+			: undefined;
 		if (
 			session.toolType === destination &&
 			tab.agentSessionId === mapping.destinationSessionId &&
 			tab.providerSessions?.[sourceProvider]?.agentSessionId === mapping.sourceSessionId
-		)
-			return tab;
+		) {
+			return session.providerMigration?.operationId === operationId &&
+				session.providerMigration.destination === destination &&
+				session.providerMigration.state === 'committed'
+				? tab
+				: { ...tab, nativeSessionBinding: destinationBinding };
+		}
 		if (tab.agentSessionId !== mapping.sourceSessionId)
 			throw new Error(`Native source identity changed before translation commit for tab ${tab.id}`);
 		const switched = switchTabProvider(tab, sourceProvider, destination);
-		return { ...switched, agentSessionId: mapping.destinationSessionId };
+		return {
+			...switched,
+			agentSessionId: mapping.destinationSessionId,
+			// The source binding stays parked; the mapped destination is unobserved.
+			nativeSessionBinding: destinationBinding,
+		};
 	};
 	const historyMappings = new Map<string, HistoryTranslationMapping>();
 	for (const previous of session.providerTranslationHistoryMappings ?? []) {
@@ -145,54 +239,25 @@ export function commitTranslationSession<T extends TranslatableSession>(
 				session.providerTranslationQueuedOrigins?.[item.id] ?? sourceProvider,
 			])
 		),
-		aiTabs: session.aiTabs.map(translate),
-		...(session.orphanedThinkingTabs && {
-			orphanedThinkingTabs: session.orphanedThinkingTabs.map(translate),
-		}),
-		...(session.closedTabHistory && {
-			closedTabHistory: session.closedTabHistory.map((c) => ({ ...c, tab: translate(c.tab) })),
-		}),
-		...(session.unifiedClosedTabHistory && {
-			unifiedClosedTabHistory: session.unifiedClosedTabHistory.map((c) =>
-				c.type === 'ai' ? { ...c, tab: translate(c.tab) } : c
-			),
-		}),
-		...(session.snoozedTabs && {
-			snoozedTabs: session.snoozedTabs.map((c) =>
-				c.type === 'ai'
-					? { ...c, tab: translate(c.tab) }
-					: c.type === 'group'
-						? {
-								...c,
-								members: c.members?.map((t) =>
-									t.type === 'ai' ? { ...t, tab: translate(t.tab) } : t
-								),
-							}
-						: c
-			),
-		}),
+		...mapAgentAiTabs(session, translate),
 		providerMigration: { operationId, destination, state: 'committed', verification: 'unverified' },
-		providerTranslationKnowledgeDirectory: knowledgeDirectory,
+		projectKnowledge,
 		providerTranslationHistoryMappings: [...historyMappings.values()],
 		providerTranslationTabInventory: translationSessionTabs(session)
 			.map(translate)
 			.map((tab) => ({
 				id: tab.id,
 				agentSessionId: tab.agentSessionId,
+				nativeSessionBinding: tab.nativeSessionBinding,
 				providerSessions: tab.providerSessions,
 			})),
-		customPath: undefined,
-		customArgs: undefined,
-		customEnvVars: undefined,
-		customEnvVarsDisabled: undefined,
-		customModel: undefined,
-		customEffort: undefined,
-		customContextWindow: undefined,
-		contextWindowSource: undefined,
-		enableMaestroP: undefined,
-		maestroPPath: undefined,
-		maestroPMode: undefined,
-		codexTransport: undefined,
+		// Park the source provider's overrides and restore the ones the agent last
+		// ran the destination with, exactly as a plain switch does. A replay of a
+		// commit that already landed keeps the live fields: they are the destination's.
+		...(session.toolType !== destination && {
+			...swapProviderOverrides(session as ProviderOverridesHolder, destination),
+			codexTransport: undefined,
+		}),
 	};
 }
 

@@ -27,7 +27,7 @@
  */
 
 import { useEffect } from 'react';
-import { isCoarsePointer } from '../../utils/touch';
+import { isCoarsePointer, SWIPE_START_IGNORED_SELECTOR } from '../../utils/touch';
 import { isWebDesktop } from '../../utils/runtimeContext';
 
 export const LAYER_SWIPE_DISMISS = {
@@ -41,9 +41,8 @@ export const LAYER_SWIPE_DISMISS = {
 	maxDurationMs: 500,
 } as const;
 
-/** Elements a dismissing swipe never starts from. */
-export const LAYER_SWIPE_DISMISS_IGNORED_SELECTOR =
-	'input, textarea, select, [contenteditable="true"], [data-no-swipe-dismiss]';
+/** Elements a dismissing swipe never starts from: the list every swipe gesture shares. */
+export const LAYER_SWIPE_DISMISS_IGNORED_SELECTOR = SWIPE_START_IGNORED_SELECTOR;
 
 export interface LayerSwipeDismissApi {
 	/** Whether any layer is open right now. */

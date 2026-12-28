@@ -11,8 +11,9 @@
  *    - response_item: Structured items (message, function_call, function_call_output, reasoning, custom_tool_call)
  *    - turn_context: Turn metadata (model, context window, etc.)
  *
- * 2. Legacy stdout format (older Codex versions):
+ * 2. `codex exec --json` thread events (still current: verified on codex 0.160.0):
  *    - thread.started, turn.started, item.started, item.completed, turn.completed
+ *    - tool items: command_execution, file_change, mcp_tool_call, web_search, todo_list
  *
  * Key schema details:
  * - Session IDs are in session_meta payload.id (current) or thread_id (legacy)
@@ -23,10 +24,13 @@
  * @see https://github.com/openai/codex
  */
 
+import { describeCodexModelReroute } from '../../codexCyberAccess';
 import type { ToolType, AgentError } from '../../types';
-import type { AgentOutputParser, ParsedEvent } from './agent-output-parser';
+import type { ParsedEvent } from './agent-output-parser';
+import { BaseOutputParser, extractNestedErrorMessage } from './base-output-parser';
 import { captureException } from '../host';
-import { getErrorPatterns, matchErrorPattern, stripJsonEventLines } from './error-patterns';
+import { getErrorPatterns, matchErrorPattern } from './error-patterns';
+import { cleanToolOutputText } from '../../toolOutput';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -42,6 +46,23 @@ import * as os from 'os';
  * on their own, and a 429 has to stay retryable so a real quota outage still
  * reaches the token-exhaustion strategy.
  */
+/**
+ * A line `codex exec` never writes. The app-server translator emits it at each
+ * mid-turn `thread/tokenUsage/updated` with what the active turn spent since
+ * the previous one, in exec field names under `usage`. Parsed into `callUsage`
+ * (the Throughput Gauge's live reading), never into `usage`: `turn.completed`
+ * still reports the whole turn.
+ */
+export const CODEX_CALL_USAGE_LINE_TYPE = 'maestro.call_usage';
+
+/**
+ * A line `codex exec` never writes. The app-server translator emits it for each
+ * live reasoning-summary delta (`item/reasoning/summaryTextDelta`), text in
+ * `text`. Parsed as a partial reasoning event, so the Thinking display grows
+ * while the model reasons instead of appearing only when the item completes.
+ */
+export const CODEX_REASONING_DELTA_LINE_TYPE = 'maestro.reasoning_delta';
+
 const HARD_CLIENT_ERROR_STATUSES: ReadonlySet<number> = new Set([
 	400, 401, 403, 404, 405, 409, 413, 422,
 ]);
@@ -169,7 +190,10 @@ interface CodexRawMessage {
 		| 'item.completed'
 		| 'turn.completed'
 		| 'turn.failed'
-		| 'error';
+		| 'error'
+		// Maestro's own (see CODEX_CALL_USAGE_LINE_TYPE and CODEX_REASONING_DELTA_LINE_TYPE)
+		| typeof CODEX_CALL_USAGE_LINE_TYPE
+		| typeof CODEX_REASONING_DELTA_LINE_TYPE;
 	// Current format fields
 	timestamp?: string;
 	payload?: CodexPayload;
@@ -180,6 +204,8 @@ interface CodexRawMessage {
 	error?: string | { message?: string; type?: string };
 	/** Text of the bare exec-JSON `error` event (`{"type":"error","message":"..."}`). */
 	message?: string;
+	/** Text of a `maestro.reasoning_delta` line. */
+	text?: string;
 }
 
 /**
@@ -252,10 +278,22 @@ function tokenCount(value: unknown): number {
  */
 interface CodexItem {
 	id?: string;
-	type?: 'reasoning' | 'agent_message' | 'tool_call' | 'tool_result' | 'command_execution';
+	type?:
+		| 'reasoning'
+		| 'agent_message'
+		| 'tool_call'
+		| 'tool_result'
+		| 'command_execution'
+		| 'file_change'
+		| 'mcp_tool_call'
+		| 'web_search'
+		| 'todo_list'
+		| 'error';
 	text?: string;
+	message?: string;
 	phase?: string;
-	// Legacy tool_call/tool_result fields (Codex < v0.111.0)
+	// Legacy tool_call/tool_result fields (Codex < v0.111.0); `tool` is also the
+	// tool name on an mcp_tool_call.
 	tool?: string;
 	args?: Record<string, unknown>;
 	output?: string | number[];
@@ -264,6 +302,17 @@ interface CodexItem {
 	aggregated_output?: string;
 	exit_code?: number | null;
 	status?: 'in_progress' | 'completed' | 'failed';
+	// file_change: one entry per file the patch touched
+	changes?: Array<{ path?: string; kind?: string }>;
+	// mcp_tool_call
+	server?: string;
+	arguments?: unknown;
+	result?: { content?: Array<{ type?: string; text?: string }>; structured_content?: unknown };
+	error?: { message?: string };
+	// web_search
+	query?: string;
+	// todo_list
+	items?: Array<{ text?: string; completed?: boolean }>;
 }
 
 /**
@@ -274,16 +323,6 @@ interface CodexUsage {
 	output_tokens?: number;
 	cached_input_tokens?: number;
 	reasoning_output_tokens?: number;
-}
-
-/**
- * Extract a human-readable error message from Codex's polymorphic error field.
- * Codex sends errors as either a plain string or { message?, type? } object.
- */
-function extractErrorText(error: CodexRawMessage['error'], fallback = 'Unknown error'): string {
-	if (typeof error === 'object' && error?.message) return error.message;
-	if (typeof error === 'string') return error;
-	return fallback;
 }
 
 /**
@@ -308,6 +347,67 @@ export function isCodexRetryNotice(obj: Record<string, unknown>): boolean {
 		typeof obj.message === 'string' &&
 		/^Reconnecting\.\.\./.test(obj.message)
 	);
+}
+
+/**
+ * Badge status for a Codex tool item. A non-zero exit code is a failure even
+ * when Codex says `completed`, and `failed` is never shown as success: the
+ * badge used to draw a check mark next to `false` (exit 1, status failed).
+ */
+function codexItemStatus(
+	item: CodexItem,
+	completedLine: boolean
+): 'running' | 'completed' | 'failed' {
+	if (item.status === 'failed' || item.error?.message) return 'failed';
+	if (typeof item.exit_code === 'number' && item.exit_code !== 0) return 'failed';
+	if (item.status === 'in_progress') return 'running';
+	// web_search and todo_list carry no status word; item.completed is the signal.
+	return completedLine || item.status === 'completed' ? 'completed' : 'running';
+}
+
+/**
+ * The command a user would recognize, out of the login-shell wrapper Codex runs
+ * every command through (`/bin/zsh -lc 'cat hello.txt'` -> `cat hello.txt`).
+ * Anything that is not exactly `<sh> -c <one word>` comes back unchanged, so
+ * an unexpected shape degrades to the old full string, never to a wrong one.
+ */
+export function unwrapShellCommand(command: string): string {
+	const match = /^(?:\S*\/)?(?:ba|z|da|k)?sh\s+-l?c\s+([\s\S]+)$/.exec(command.trim());
+	if (!match) return command;
+	const word = readSingleShellWord(match[1]);
+	return word ? word : command;
+}
+
+/** POSIX-unquote `text` if it is exactly one shell word, else null. */
+function readSingleShellWord(text: string): string | null {
+	let word = '';
+	let i = 0;
+	while (i < text.length) {
+		const ch = text[i];
+		if (ch === "'") {
+			const end = text.indexOf("'", i + 1);
+			if (end < 0) return null;
+			word += text.slice(i + 1, end);
+			i = end + 1;
+		} else if (ch === '"') {
+			i++;
+			while (i < text.length && text[i] !== '"') {
+				if (text[i] === '\\' && '\\$`"\n'.includes(text[i + 1] ?? '')) i++;
+				word += text[i++];
+			}
+			if (i >= text.length) return null;
+			i++;
+		} else if (ch === '\\' && i + 1 < text.length) {
+			word += text[i + 1];
+			i += 2;
+		} else if (/\s/.test(ch)) {
+			return null; // a second word: not the single argument of -c
+		} else {
+			word += ch;
+			i++;
+		}
+	}
+	return word;
 }
 
 /**
@@ -344,21 +444,22 @@ export function extractReasoningSummaryText(summary: unknown): string {
  * Transforms Codex's JSON format into normalized ParsedEvents.
  * Verified against Codex CLI v0.111.0 output schema.
  */
-export class CodexOutputParser implements AgentOutputParser {
+export class CodexOutputParser extends BaseOutputParser {
 	readonly agentId: ToolType = 'codex';
 
-	// Cached context window - read once from config
-	private contextWindow: number;
+	// Resolve config/cache once on the first parsed object, never during registration.
+	private configLoaded = false;
+	private contextWindow = MODEL_CONTEXT_WINDOWS.default;
 	/**
 	 * Provenance of `contextWindow`: true only once Codex itself reported a
-	 * `model_context_window` (turn_context or token_count). The constructor seed
-	 * below is a config value or a static-table lookup, never provider truth, so
+	 * `model_context_window` (turn_context or token_count). The lazy seed
+	 * is a config value or a model lookup, never provider truth, so
 	 * it deliberately leaves this false. Emitted as `usage.contextWindowReported`
 	 * so `StdoutHandler.buildUsageStats` can mark the window authoritative
 	 * (finding P1) without guessing from the number alone.
 	 */
 	private contextWindowReported = false;
-	private model: string;
+	private model = 'gpt-5.2-codex-max';
 	/**
 	 * What the session had already spent before this process's first API call,
 	 * subtracted from every `total_token_usage` this parser reports.
@@ -402,50 +503,6 @@ export class CodexOutputParser implements AgentOutputParser {
 	 */
 	private readonly toolNamesByCallId = new Map<string, string>();
 
-	constructor() {
-		// Read config once at initialization
-		const config = readCodexConfig();
-		this.model = config.model || 'gpt-5.2-codex-max';
-
-		// Priority: 1) explicit model_context_window in config, 2) lookup by model name
-		this.contextWindow = config.contextWindow || getModelContextWindow(this.model);
-	}
-
-	/**
-	 * Parse a single JSON line from Codex output.
-	 * Delegates to parseJsonObject after JSON.parse.
-	 *
-	 * Current format (v0.111.0+):
-	 * - { type: 'session_meta', payload: { id, cwd, cli_version } }
-	 * - { type: 'event_msg', payload: { type: 'agent_message', message, phase } }
-	 * - { type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage } } }
-	 * - { type: 'response_item', payload: { type: 'message', role, content } }
-	 * - { type: 'response_item', payload: { type: 'function_call', name, arguments, call_id } }
-	 * - { type: 'response_item', payload: { type: 'function_call_output', call_id, output } }
-	 * - { type: 'turn_context', payload: { model, model_context_window } }
-	 *
-	 * Legacy format (older versions):
-	 * - { type: 'thread.started', thread_id }
-	 * - { type: 'item.completed', item: { type, ... } }
-	 * - { type: 'turn.completed', usage: { ... } }
-	 */
-	parseJsonLine(line: string): ParsedEvent | null {
-		if (!line.trim()) {
-			return null;
-		}
-
-		try {
-			return this.parseJsonObject(JSON.parse(line));
-		} catch {
-			// Not valid JSON - return as raw text event
-			return {
-				type: 'text',
-				text: line,
-				raw: line,
-			};
-		}
-	}
-
 	/**
 	 * Parse a pre-parsed JSON object into a normalized event.
 	 * Core logic extracted from parseJsonLine to avoid redundant JSON.parse calls.
@@ -453,6 +510,16 @@ export class CodexOutputParser implements AgentOutputParser {
 	parseJsonObject(parsed: unknown): ParsedEvent | null {
 		if (!parsed || typeof parsed !== 'object') {
 			return null;
+		}
+
+		if (!this.configLoaded) {
+			const config = readCodexConfig();
+			this.model = config.model || this.model;
+			// Priority: 1) explicit model_context_window in config, 2) lookup by model name
+			this.contextWindow = config.contextWindow || getModelContextWindow(this.model);
+			// Initialize before transforming either entry point's first event so native
+			// windows cannot later be overwritten by a deferred config/cache seed.
+			this.configLoaded = true;
 		}
 
 		return this.transformMessage(parsed as CodexRawMessage);
@@ -486,6 +553,7 @@ export class CodexOutputParser implements AgentOutputParser {
 			}
 			return {
 				type: 'system',
+				reportedModel: msg.payload.model,
 				raw: msg,
 			};
 		}
@@ -531,6 +599,29 @@ export class CodexOutputParser implements AgentOutputParser {
 			return this.transformItemCompleted(msg.item, msg);
 		}
 
+		if (msg.type === CODEX_REASONING_DELTA_LINE_TYPE) {
+			const text = typeof msg.text === 'string' ? msg.text : '';
+			if (!text) return { type: 'system', raw: msg };
+			return { type: 'text', text, isPartial: true, isReasoning: true, raw: msg };
+		}
+
+		if (msg.type === CODEX_CALL_USAGE_LINE_TYPE) {
+			const usage = msg.usage ?? {};
+			return {
+				type: 'system',
+				callUsage: {
+					inputTokens: usage.input_tokens || 0,
+					// Output counted the way extractUsageFromRaw counts it, so the
+					// turn's report nets these out exactly. `reasoning_output_tokens`
+					// is a subset of `output_tokens`, so it is never added to output.
+					outputTokens: usage.output_tokens || 0,
+					cacheReadInputTokens: usage.cached_input_tokens || 0,
+					cacheCreationInputTokens: 0,
+				},
+				raw: msg,
+			};
+		}
+
 		// Handle turn.completed (end of turn with usage stats)
 		if (msg.type === 'turn.completed') {
 			const event: ParsedEvent = {
@@ -548,7 +639,7 @@ export class CodexOutputParser implements AgentOutputParser {
 		if (msg.type === 'turn.failed') {
 			return {
 				type: 'error',
-				text: extractErrorText(msg.error, 'Turn failed'),
+				text: extractNestedErrorMessage(msg.error) ?? 'Turn failed',
 				raw: msg,
 			};
 		}
@@ -574,7 +665,7 @@ export class CodexOutputParser implements AgentOutputParser {
 		if (msg.type === 'error' || msg.error) {
 			return {
 				type: 'error',
-				text: extractErrorText(msg.error ?? msg.message),
+				text: extractNestedErrorMessage(msg.error ?? msg.message) ?? 'Unknown error',
 				raw: msg,
 			};
 		}
@@ -627,15 +718,16 @@ export class CodexOutputParser implements AgentOutputParser {
 			const inputTokens = tokenUsage.input_tokens || 0;
 			const outputTokens = tokenUsage.output_tokens || 0;
 			const cachedInputTokens = tokenUsage.cached_input_tokens || 0;
+			// A subset of `output_tokens` (Codex's `total_tokens` is input plus
+			// output), so it is reported on its own and never added to output.
 			const reasoningOutputTokens = tokenUsage.reasoning_output_tokens || 0;
-			const totalOutputTokens = outputTokens + reasoningOutputTokens;
 
 			// Cache the window the same way `turn_context` does. Without this the
 			// denominator flaps inside a single turn whenever Codex carries
 			// `model_context_window` in `token_count` but not in an earlier
 			// `turn_context`: this event reports the real window with the flag set
 			// (renderer rank 2), then `turn.completed` falls back through
-			// `extractUsageFromRaw` to the constructor's config or lookup-table seed
+			// `extractUsageFromRaw` to the config or lookup-table seed
 			// with the flag clear (rank 3, the stored override wins). The value-level
 			// flap predates the flag, but the flag makes it cross a precedence tier.
 			if (payload.info.model_context_window) {
@@ -647,7 +739,7 @@ export class CodexOutputParser implements AgentOutputParser {
 				type: 'usage',
 				usage: {
 					inputTokens,
-					outputTokens: totalOutputTokens,
+					outputTokens,
 					cacheReadTokens: cachedInputTokens,
 					cacheCreationTokens: 0,
 					contextWindow: payload.info.model_context_window || this.contextWindow,
@@ -870,28 +962,98 @@ export class CodexOutputParser implements AgentOutputParser {
 	 * Codex v0.111.0+ emits item.started for command_execution when a tool begins running
 	 */
 	private transformItemStarted(item: CodexItem, msg: CodexRawMessage): ParsedEvent {
-		if (item.type === 'command_execution') {
-			return {
-				type: 'tool_use',
-				toolName: 'shell',
-				// item.started and item.completed describe the SAME item, so its id
-				// correlates them. Every command_execution badge is named 'shell',
-				// so without an id two parallel commands are indistinguishable to
-				// the renderer's name-matching fallback (issue #1485).
-				...(item.id ? { toolCallId: item.id } : {}),
-				toolState: {
-					status: 'running',
-					input: { command: item.command },
-				},
-				raw: msg,
-			};
-		}
+		// Unknown item.started types are preserved as system events
+		return this.toolItemEvent(item, msg, false) ?? { type: 'system', raw: msg };
+	}
 
-		// Unknown item.started type - preserve as system event
+	/**
+	 * The tool badge for a Codex `exec --json` tool item, from item.started or
+	 * item.completed. Both lines describe the SAME item, so its id correlates
+	 * them. Without an id, two parallel calls of one tool are indistinguishable
+	 * to the renderer's name-matching fallback (issue #1485).
+	 *
+	 * Returns null for item types that are not tool calls.
+	 */
+	private toolItemEvent(
+		item: CodexItem,
+		msg: CodexRawMessage,
+		completedLine: boolean
+	): ParsedEvent | null {
+		const tool = this.describeToolItem(item);
+		if (!tool) return null;
+		const status = codexItemStatus(item, completedLine);
 		return {
-			type: 'system',
+			type: 'tool_use',
+			toolName: tool.name,
+			...(item.id ? { toolCallId: item.id } : {}),
+			toolState: {
+				status,
+				input: tool.input,
+				...(status !== 'running' && tool.output ? { output: tool.output } : {}),
+				...(item.exit_code !== undefined ? { exitCode: item.exit_code } : {}),
+			},
 			raw: msg,
 		};
+	}
+
+	/** Name, input, and finished output of a tool item, or null if it is not one. */
+	private describeToolItem(
+		item: CodexItem
+	): { name: string; input: unknown; output?: string } | null {
+		switch (item.type) {
+			case 'command_execution': {
+				const output = cleanToolOutputText(this.decodeToolOutput(item.aggregated_output));
+				// A silent failure (`false`, a test runner that only sets $?) would
+				// otherwise settle as a red badge with nothing under it.
+				const exitNote =
+					typeof item.exit_code === 'number' && item.exit_code !== 0 && !output
+						? `Exit code ${item.exit_code}`
+						: '';
+				return {
+					name: 'shell',
+					input: { command: unwrapShellCommand(item.command ?? '') },
+					output: output || exitNote,
+				};
+			}
+			case 'file_change': {
+				// One line per file: `<path> (<add|update|delete>)`. A raw string
+				// input, like the apply_patch body Codex sends on other paths, so the
+				// badge prints it as-is and the activity feed reads "Edited <path>".
+				const lines = (item.changes ?? [])
+					.filter((change) => change.path)
+					.map((change) => (change.kind ? `${change.path} (${change.kind})` : change.path!));
+				return { name: 'apply_patch', input: lines.join('\n') };
+			}
+			case 'mcp_tool_call': {
+				const text = (item.result?.content ?? [])
+					.map((block) => (block.type === 'text' && block.text ? block.text : ''))
+					.filter(Boolean)
+					.join('\n');
+				return {
+					// The `mcp__server__tool` shape every MCP-capable provider uses,
+					// so the activity feed reads "Called <server> <tool>".
+					name: `mcp__${item.server || 'mcp'}__${item.tool || 'tool'}`,
+					input: item.arguments ?? {},
+					output: item.error?.message || cleanToolOutputText(text),
+				};
+			}
+			case 'web_search':
+				return { name: 'web_search', input: { query: item.query ?? '' } };
+			case 'todo_list':
+				// `plan` with `step`/`status` is the shape Codex's update_plan tool
+				// uses, which the inline checklist card already renders.
+				return {
+					name: 'update_plan',
+					input: {
+						plan: (item.items ?? []).map((todo) => ({
+							step: todo.text ?? '',
+							status: todo.completed ? 'completed' : 'pending',
+						})),
+					},
+				};
+			default:
+				return null;
+		}
 	}
 
 	/**
@@ -899,6 +1061,23 @@ export class CodexOutputParser implements AgentOutputParser {
 	 */
 	private transformItemCompleted(item: CodexItem, msg: CodexRawMessage): ParsedEvent {
 		switch (item.type) {
+			case 'error':
+				// Exec JSON uses item-level errors for nonfatal notices, including
+				// ignored config keys and under-development features. Unlike a
+				// top-level error or turn.failed, these do not fail the turn.
+				// Keep them visible independently of Thinking and out of the answer.
+				// A server-side model reroute (e.g. for cyber reasons) arrives the same
+				// way on both transports (the app-server translator writes the exec
+				// line); it gets plain wording so the user knows another model answered.
+				return {
+					type: 'warning',
+					text:
+						typeof item.message === 'string' && item.message.trim()
+							? (describeCodexModelReroute(item.message) ?? `Codex warning: ${item.message}`)
+							: 'Codex warning',
+					raw: msg,
+				};
+
 			case 'reasoning':
 				// Reasoning shows model's thinking process.
 				// Format reasoning text: add line breaks before ** SECTION ** markers
@@ -946,21 +1125,12 @@ export class CodexOutputParser implements AgentOutputParser {
 				};
 
 			case 'command_execution':
-				// Codex v0.111.0+ unified command execution (replaces tool_call/tool_result)
-				// status: "completed" or "failed" means execution finished
-				return {
-					type: 'tool_use',
-					toolName: 'shell',
-					// Same id as the item.started above - see transformItemStarted.
-					...(item.id ? { toolCallId: item.id } : {}),
-					toolState: {
-						status: item.status === 'in_progress' ? 'running' : 'completed',
-						input: { command: item.command },
-						output: this.decodeToolOutput(item.aggregated_output),
-						exitCode: item.exit_code,
-					},
-					raw: msg,
-				};
+			case 'file_change':
+			case 'mcp_tool_call':
+			case 'web_search':
+			case 'todo_list':
+				// Same id as the item.started line - see toolItemEvent.
+				return this.toolItemEvent(item, msg, true) ?? { type: 'system', raw: msg };
 
 			case 'tool_call':
 				// Legacy: Agent is using a tool - store tool name for the subsequent tool_result
@@ -1097,14 +1267,13 @@ export class CodexOutputParser implements AgentOutputParser {
 		const inputTokens = usage.input_tokens || 0;
 		const outputTokens = usage.output_tokens || 0;
 		const cachedInputTokens = usage.cached_input_tokens || 0;
+		// `reasoning_output_tokens` is a SUBSET of `output_tokens` (Codex's
+		// `total_tokens` is input plus output), so it is never added to output.
 		const reasoningOutputTokens = usage.reasoning_output_tokens || 0;
-
-		// Total output tokens = output_tokens + reasoning_output_tokens
-		const totalOutputTokens = outputTokens + reasoningOutputTokens;
 
 		return {
 			inputTokens,
-			outputTokens: totalOutputTokens,
+			outputTokens,
 			// Note: For OpenAI/Codex, cached_input_tokens is a SUBSET of input_tokens (already included)
 			// Unlike Claude where cache tokens are separate and need to be added to get total context.
 			// We still report cacheReadTokens for display purposes (shows cache efficiency).
@@ -1130,53 +1299,8 @@ export class CodexOutputParser implements AgentOutputParser {
 	 * For Codex, agent_message items contain the actual response text
 	 * We check for 'result' type which agent_message events are now marked as
 	 */
-	isResultMessage(event: ParsedEvent): boolean {
+	override isResultMessage(event: ParsedEvent): boolean {
 		return event.type === 'result' && !!event.text;
-	}
-
-	/**
-	 * Extract session ID from an event
-	 * Codex uses thread_id for session continuity
-	 */
-	extractSessionId(event: ParsedEvent): string | null {
-		return event.sessionId || null;
-	}
-
-	/**
-	 * Extract usage statistics from an event
-	 */
-	extractUsage(event: ParsedEvent): ParsedEvent['usage'] | null {
-		return event.usage || null;
-	}
-
-	/**
-	 * Extract slash commands from an event
-	 * NOTE: Codex does not support slash commands
-	 */
-	extractSlashCommands(_event: ParsedEvent): string[] | null {
-		// Codex doesn't have discoverable slash commands
-		return null;
-	}
-
-	/**
-	 * Detect an error from a line of agent output.
-	 * Delegates to detectErrorFromParsed after JSON.parse.
-	 */
-	detectErrorFromLine(line: string): AgentError | null {
-		if (!line.trim()) {
-			return null;
-		}
-
-		try {
-			const error = this.detectErrorFromParsed(JSON.parse(line));
-			if (error) {
-				error.raw = { ...(error.raw as Record<string, unknown>), errorLine: line };
-			}
-			return error;
-		} catch {
-			// Not JSON - skip pattern matching entirely
-			return null;
-		}
 	}
 
 	/**
@@ -1190,7 +1314,6 @@ export class CodexOutputParser implements AgentOutputParser {
 
 		const obj = parsed as Record<string, unknown>;
 		let errorText: string | null = null;
-		let parsedJson: unknown = null;
 
 		// Current format (v0.111.0+): errors arrive wrapped in an `event_msg`
 		// envelope with the text in `payload.message`. `stream_error` is
@@ -1200,7 +1323,6 @@ export class CodexOutputParser implements AgentOutputParser {
 		if (obj.type === 'event_msg') {
 			const payload = obj.payload as CodexPayload | undefined;
 			if (payload?.type === 'error' && typeof payload.message === 'string' && payload.message) {
-				parsedJson = parsed;
 				errorText = payload.message;
 			}
 		} else if (isCodexRetryNotice(obj)) {
@@ -1208,15 +1330,15 @@ export class CodexOutputParser implements AgentOutputParser {
 			// ends on a terminal `error` / `turn.failed` line, which is caught here.
 			return null;
 		} else if (obj.type === 'error' || obj.type === 'turn.failed' || obj.error) {
-			parsedJson = parsed;
 			// Legacy shapes carry the text in `error`; the bare exec-JSON `error`
 			// event carries it in `message`. Fall back to `message` instead of
 			// discarding the event as "Unknown error".
-			errorText = extractErrorText(obj.error as CodexRawMessage['error'], '');
-			if (!errorText && typeof obj.message === 'string') {
-				errorText = obj.message;
+			errorText =
+				extractNestedErrorMessage(obj.error) ??
+				(typeof obj.message === 'string' && obj.message.trim() ? obj.message : null);
+			if (errorText === 'Unknown error') {
+				errorText = null;
 			}
-			if (!errorText || errorText === 'Unknown error') errorText = null;
 		}
 
 		if (!errorText) {
@@ -1231,88 +1353,47 @@ export class CodexOutputParser implements AgentOutputParser {
 		const permanentStatus =
 			typeof obj.status === 'number' && HARD_CLIENT_ERROR_STATUSES.has(obj.status);
 
-		const patterns = getErrorPatterns(this.agentId);
-		const match = matchErrorPattern(patterns, errorText);
-
+		const match = matchErrorPattern(getErrorPatterns(this.agentId), errorText);
 		if (match) {
-			return {
-				type: match.type,
-				message: match.message,
-				recoverable: permanentStatus ? false : match.recoverable,
-				agentId: this.agentId,
-				timestamp: Date.now(),
-				parsedJson,
-				// `match.message` is the pattern bank's curated wording, which is what
-				// the user should read - but it is also all the retry scheduler used to
-				// get, and it carries neither the phrasing that tells a plan-quota
-				// outage from a throttle nor any "resets in 4h 12m". Codex says both of
-				// those in its own text and nowhere else, so keep the line itself here.
-				raw: { errorLine: errorText },
-			};
+			// `match.message` is the pattern bank's curated wording, so preserve
+			// Codex's own text in `raw.errorLine` for reset-time parsing.
+			return this.buildAgentError(
+				match.type,
+				match.message,
+				permanentStatus ? false : match.recoverable,
+				{ parsedJson: parsed, raw: { errorLine: errorText } }
+			);
 		}
 
-		if (parsedJson) {
-			return {
-				type: 'unknown',
-				message: errorText,
-				recoverable: !permanentStatus,
-				agentId: this.agentId,
-				timestamp: Date.now(),
-				parsedJson,
-			};
-		}
-
-		return null;
+		return this.buildAgentError('unknown', errorText, !permanentStatus, { parsedJson: parsed });
 	}
 
 	/**
 	 * Detect an error from process exit information
 	 */
-	detectErrorFromExit(exitCode: number, stderr: string, stdout: string): AgentError | null {
-		// Exit code 0 is success
+	override detectErrorFromExit(
+		exitCode: number,
+		stderr: string,
+		stdout: string
+	): AgentError | null {
 		if (exitCode === 0) {
 			return null;
 		}
 
-		// Check stderr and the plain-text part of stdout. Codex's JSONL events
-		// were each classified as they streamed (detectErrorFromLine), and
-		// matching them again here as one blob false-positives on ordinary turn
-		// content.
-		const combined = `${stderr}\n${stripJsonEventLines(stdout)}`;
-		const patterns = getErrorPatterns(this.agentId);
-		const match = matchErrorPattern(patterns, combined);
-
-		if (match) {
-			return {
-				type: match.type,
-				message: match.message,
-				recoverable: match.recoverable,
-				agentId: this.agentId,
-				timestamp: Date.now(),
-				raw: {
-					exitCode,
-					stderr,
-					stdout,
-					// Same reason as the event path above: `message` is the curated bank
-					// wording, so the text that actually names the limit and its reset
-					// has to travel separately or the retry scheduler never sees it.
-					errorLine: combined,
-				},
-			};
+		const matched = this.matchExitError(exitCode, stderr, stdout, {
+			includeCombinedAsErrorLine: true,
+		});
+		if (matched) {
+			return matched;
 		}
 
-		// Non-zero exit with no recognized pattern - treat as crash
-		return {
-			type: 'agent_crashed',
-			message: `Agent exited with code ${exitCode}`,
-			recoverable: true,
-			agentId: this.agentId,
-			timestamp: Date.now(),
-			raw: {
-				exitCode,
-				stderr,
-				stdout,
-			},
-		};
+		return this.buildAgentError(
+			'agent_crashed',
+			`${this.exitAgentLabel} exited with code ${exitCode}`,
+			true,
+			{
+				raw: { exitCode, stderr, stdout },
+			}
+		);
 	}
 }

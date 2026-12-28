@@ -12,3 +12,7 @@ env-vars.md
 # navigation. They carry TypeScript wire types that are not meant for the site.
 sketch-book-spec.md
 sketch-book-wire-contract.md
+
+# The local, SSH and hosted parity record, kept for developers. Not in the navigation, and its
+# notes quote placeholders such as `<host>`.
+parity/

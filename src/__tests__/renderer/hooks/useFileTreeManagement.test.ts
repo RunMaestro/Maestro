@@ -11,9 +11,12 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
-import { useFileTreeManagement, type UseFileTreeManagementDeps } from '../../../renderer/hooks';
+import {
+	useFileTreeManagement,
+	type UseFileTreeManagementDeps,
+} from '../../../renderer/hooks/git/useFileTreeManagement';
 import type { Session } from '../../../renderer/types';
-import { createMockSession } from '../../helpers/mockSession';
+import { AGENT_MODES, agentModeFields, createMockSession } from '../../helpers/mockSession';
 import { withWorkingDirectory } from '../../../renderer/utils/agentWorkingDirectory';
 import type { FileNode } from '../../../renderer/types/fileTree';
 import type { RightPanelHandle } from '../../../renderer/components/RightPanel';
@@ -26,7 +29,9 @@ import {
 import { gitService } from '../../../renderer/services/git';
 import { useFileExplorerStore } from '../../../renderer/stores/fileExplorerStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import { logger } from '../../../renderer/utils/logger';
 import { isWebDesktop } from '../../../renderer/utils/runtimeContext';
+import { BridgeTransportError, WEB_BRIDGE_STATE_EVENT } from '../../../shared/bridgeError';
 
 vi.mock('../../../renderer/utils/fileExplorer', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('../../../renderer/utils/fileExplorer')>();
@@ -123,12 +128,489 @@ describe('useFileTreeManagement', () => {
 	});
 
 	afterEach(() => {
+		delete (window as unknown as Record<string, unknown>).__MAESTRO_BRIDGE_STATE__;
 		useSessionStore.setState({ sessionsLoaded: false, initialFileTreeReady: false });
 		if (originalHistory) {
 			window.maestro.history = originalHistory;
 		} else {
 			delete (window.maestro as { history?: unknown }).history;
 		}
+	});
+
+	it('does not scan while restoring and refreshes the retained tree after recovery', async () => {
+		const bridge = window as unknown as Record<string, unknown>;
+		bridge.__MAESTRO_BRIDGE_STATE__ = 'restoring';
+		const tree: FileNode[] = [{ name: 'retained.txt', type: 'file' }];
+		const state = createSessionsState([createMockSession({ fileTree: tree })]);
+		vi.mocked(loadFileTree).mockResolvedValue(asResult(tree));
+		vi.mocked(compareFileTrees).mockReturnValue({ totalChanges: 0 } as any);
+		const { result } = renderHook(() => useFileTreeManagement(createDeps(state)));
+		await act(async () => {
+			await result.current.refreshFileTree(state.getSessions()[0].id);
+		});
+		expect(loadFileTree).not.toHaveBeenCalled();
+		expect(state.getSessions()[0].fileTree).toBe(tree);
+		await act(async () => {
+			bridge.__MAESTRO_BRIDGE_STATE__ = 'connected';
+			window.dispatchEvent(
+				new CustomEvent('maestro:bridge-state', { detail: { state: 'connected' } })
+			);
+		});
+		expect(loadFileTree).toHaveBeenCalledOnce();
+	});
+
+	it.each([
+		{
+			label: 'Load all tree',
+			tree: [{ name: 'retained.txt', type: 'file' }] as FileNode[],
+			loadedCap: Infinity,
+		},
+		{ label: 'legacy loaded-empty tree', tree: [] as FileNode[], loadedCap: undefined },
+	])(
+		'does not queue an initial refresh for a $label during recovery',
+		async ({ tree, loadedCap }) => {
+			const bridge = window as unknown as Record<string, unknown>;
+			bridge.__MAESTRO_BRIDGE_STATE__ = 'restoring';
+			const state = createSessionsState([
+				createMockSession({
+					fileTree: tree,
+					fileTreeLoadedCap: loadedCap,
+					fileTreeStats: { fileCount: tree.length, folderCount: 0, totalSize: 0 },
+				}),
+			]);
+			vi.mocked(loadFileTree).mockResolvedValue(asResult([]));
+			vi.mocked(compareFileTrees).mockReturnValue({ totalChanges: tree.length } as any);
+			renderHook(() => useFileTreeManagement(createDeps(state)));
+			await act(async () => {
+				bridge.__MAESTRO_BRIDGE_STATE__ = 'connected';
+				window.dispatchEvent(new CustomEvent(WEB_BRIDGE_STATE_EVENT));
+			});
+			expect(loadFileTree).not.toHaveBeenCalled();
+			expect(state.getSessions()[0].fileTree).toBe(tree);
+			expect(state.getSessions()[0].fileTreeLoadedCap).toBe(loadedCap);
+		}
+	);
+
+	it('preserves a completed empty Load all tree without stats on mount and reconnect', async () => {
+		const bridge = window as unknown as Record<string, unknown>;
+		bridge.__MAESTRO_BRIDGE_STATE__ = 'connected';
+		const state = createSessionsState([
+			createMockSession({ fileTree: [], fileTreeLoadedCap: Infinity, fileTreeStats: undefined }),
+		]);
+		vi.mocked(loadFileTree).mockResolvedValue(asResult([]));
+		const { rerender } = renderHook(() => useFileTreeManagement(createDeps(state)));
+		await act(async () => {});
+		expect(loadFileTree).not.toHaveBeenCalled();
+		await act(async () => {
+			bridge.__MAESTRO_BRIDGE_STATE__ = 'restoring';
+			window.dispatchEvent(new CustomEvent(WEB_BRIDGE_STATE_EVENT));
+			rerender();
+		});
+		await act(async () => {
+			bridge.__MAESTRO_BRIDGE_STATE__ = 'connected';
+			window.dispatchEvent(new CustomEvent(WEB_BRIDGE_STATE_EVENT));
+		});
+		expect(loadFileTree).not.toHaveBeenCalled();
+		expect(state.getSessions()[0].fileTreeLoadedCap).toBe(Infinity);
+	});
+
+	it('queues an unloaded initial tree until the bridge recovers', async () => {
+		const bridge = window as unknown as Record<string, unknown>;
+		bridge.__MAESTRO_BRIDGE_STATE__ = 'restoring';
+		const tree: FileNode[] = [{ name: 'loaded.txt', type: 'file' }];
+		const state = createSessionsState([createMockSession()]);
+		vi.mocked(loadFileTree).mockResolvedValue(asResult(tree));
+		vi.mocked(compareFileTrees).mockReturnValue({ totalChanges: 1 } as any);
+		renderHook(() => useFileTreeManagement(createDeps(state)));
+		expect(loadFileTree).not.toHaveBeenCalled();
+		await act(async () => {
+			bridge.__MAESTRO_BRIDGE_STATE__ = 'connected';
+			window.dispatchEvent(new CustomEvent(WEB_BRIDGE_STATE_EVENT));
+		});
+		expect(loadFileTree).toHaveBeenCalledOnce();
+		expect(state.getSessions()[0].fileTree).toEqual(tree);
+	});
+
+	it.each([false, true])(
+		'keeps one recovery read in flight when early stats rerender the real store (explicit Load all: %s)',
+		async (explicit) => {
+			const bridge = window as unknown as Record<string, unknown>;
+			bridge.__MAESTRO_BRIDGE_STATE__ = explicit ? 'connected' : 'restoring';
+			const previous = useSessionStore.getState();
+			const session = createMockSession();
+			useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+			const sessionsRef = { current: useSessionStore.getState().sessions };
+			const unsubscribe = useSessionStore.subscribe((state) => {
+				sessionsRef.current = state.sessions;
+			});
+			const tree: FileNode[] = [{ name: 'loaded.txt', type: 'file' }];
+			let resolveTree: ((value: ReturnType<typeof asResult>) => void) | undefined;
+			vi.mocked(compareFileTrees).mockReturnValue({ totalChanges: 1 } as any);
+			if (explicit) {
+				vi.mocked(loadFileTree).mockImplementationOnce(async () => {
+					bridge.__MAESTRO_BRIDGE_STATE__ = 'restoring';
+					throw new BridgeTransportError('Disconnected', 'BRIDGE_DISCONNECTED', 'read-only');
+				});
+				vi.mocked(window.maestro.fs.directorySize).mockResolvedValueOnce({
+					fileCount: 1,
+					folderCount: 0,
+					totalSize: 1,
+				});
+			}
+			vi.mocked(window.maestro.fs.directorySize).mockResolvedValueOnce({
+				fileCount: 2,
+				folderCount: 0,
+				totalSize: 2,
+			});
+			vi.mocked(loadFileTree).mockImplementationOnce(
+				() =>
+					new Promise((resolve) => {
+						resolveTree = resolve;
+					})
+			);
+			const { result, unmount } = renderHook(() =>
+				useFileTreeManagement({
+					sessionsRef,
+					setSessions: useSessionStore.getState().setSessions,
+					activeSessionId: session.id,
+					rightPanelRef: { current: null },
+				})
+			);
+			try {
+				if (explicit) {
+					await act(async () => {});
+					await act(async () => {
+						await result.current.refreshFileTree(session.id, { maxEntriesOverride: Infinity });
+					});
+				}
+				await act(async () => {
+					bridge.__MAESTRO_BRIDGE_STATE__ = 'connected';
+					window.dispatchEvent(new CustomEvent(WEB_BRIDGE_STATE_EVENT));
+				});
+				expect(useSessionStore.getState().sessions[0].fileTreeStats).toBeDefined();
+				if (!explicit) expect(useSessionStore.getState().sessions[0].fileTreeLoading).toBe(true);
+				expect(loadFileTree).toHaveBeenCalledTimes(explicit ? 2 : 1);
+				await act(async () => resolveTree?.(asResult(tree)));
+				expect(loadFileTree).toHaveBeenCalledTimes(explicit ? 2 : 1);
+				expect(useSessionStore.getState().sessions[0].fileTree).toEqual(tree);
+				expect(useSessionStore.getState().sessions[0].fileTreeLoadedCap).toBe(
+					explicit ? Infinity : 100_000
+				);
+				expect(useSessionStore.getState().sessions[0].fileTreeLoading).toBe(false);
+			} finally {
+				unmount();
+				unsubscribe();
+				useSessionStore.setState({
+					sessions: previous.sessions,
+					activeSessionId: previous.activeSessionId,
+				});
+			}
+		}
+	);
+
+	it.each([
+		{ label: 'initial request only', explicit: false, options: undefined },
+		{ label: 'explicit default refresh', explicit: true, options: undefined },
+		{ label: 'explicit Load all', explicit: true, options: { maxEntriesOverride: Infinity } },
+	])(
+		'rechecks a queued $label after authoritative tree hydration',
+		async ({ explicit, options }) => {
+			const bridge = window as unknown as Record<string, unknown>;
+			bridge.__MAESTRO_BRIDGE_STATE__ = 'restoring';
+			const tree: FileNode[] = [{ name: 'hydrated.txt', type: 'file' }];
+			const state = createSessionsState([createMockSession()]);
+			vi.mocked(loadFileTree).mockResolvedValue(asResult(tree));
+			vi.mocked(compareFileTrees).mockReturnValue({ totalChanges: 0 } as any);
+			const { result, rerender } = renderHook(() => useFileTreeManagement(createDeps(state)));
+			await act(async () => {
+				if (explicit) await result.current.refreshFileTree(state.getSessions()[0].id, options);
+				state.setSessions((sessions) =>
+					sessions.map((session) => ({
+						...session,
+						fileTree: tree,
+						fileTreeLoadedCap: Infinity,
+						fileTreeStats: { fileCount: 1, folderCount: 0, totalSize: 1 },
+					}))
+				);
+				rerender();
+			});
+			await act(async () => {
+				bridge.__MAESTRO_BRIDGE_STATE__ = 'connected';
+				window.dispatchEvent(new CustomEvent(WEB_BRIDGE_STATE_EVENT));
+			});
+			expect(loadFileTree).toHaveBeenCalledTimes(explicit ? 1 : 0);
+			expect(state.getSessions()[0].fileTreeLoadedCap).toBe(
+				explicit ? (options?.maxEntriesOverride ?? 100_000) : Infinity
+			);
+		}
+	);
+
+	it("hands the footer the size walk's totals for a huge tree as they are", async () => {
+		const tree: FileNode[] = [{ name: 'loaded.txt', type: 'file' }];
+		const state = createSessionsState([createMockSession()]);
+		vi.mocked(loadFileTree).mockResolvedValue(asResult(tree));
+		const stats = { fileCount: 222_345, folderCount: 3, totalSize: 9 };
+		vi.mocked(window.maestro.fs.directorySize).mockResolvedValueOnce(stats);
+		const { unmount } = renderHook(() => useFileTreeManagement(createDeps(state)));
+		try {
+			await act(async () => {});
+			expect(state.getSessions()[0].fileTreeStats).toEqual(stats);
+		} finally {
+			unmount();
+		}
+	});
+
+	it.each(['before', 'after'])(
+		'does not replay a connected initial timeout after its timed retry and a later Load all (stats resolve %s the timeout)',
+		async (statsTiming) => {
+			vi.useFakeTimers();
+			const bridge = window as unknown as Record<string, unknown>;
+			bridge.__MAESTRO_BRIDGE_STATE__ = 'connected';
+			const tree: FileNode[] = [{ name: 'loaded.txt', type: 'file' }];
+			const state = createSessionsState([createMockSession()]);
+			const error = new BridgeTransportError('Read timed out', 'BRIDGE_TIMEOUT', 'read-only');
+			vi.mocked(loadFileTree).mockRejectedValueOnce(error).mockResolvedValue(asResult(tree));
+			const stats = { fileCount: 1, folderCount: 0, totalSize: 1 };
+			let resolveStats: ((value: typeof stats) => void) | undefined;
+			vi.mocked(window.maestro.fs.directorySize).mockImplementationOnce(() =>
+				statsTiming === 'before'
+					? Promise.resolve(stats)
+					: new Promise((resolve) => {
+							resolveStats = resolve;
+						})
+			);
+			vi.mocked(compareFileTrees).mockReturnValue({ totalChanges: 0 } as any);
+			const { result, rerender, unmount } = renderHook(() =>
+				useFileTreeManagement(createDeps(state))
+			);
+			try {
+				await act(async () => {});
+				await act(async () => resolveStats?.(stats));
+				expect(loadFileTree).toHaveBeenCalledOnce();
+				expect(state.getSessions()[0].fileTreeStats).toEqual(stats);
+				expect(state.getSessions()[0].fileTreeRetryAt).toBe(Date.now() + 20_000);
+				rerender();
+				await act(async () => vi.advanceTimersByTime(19_999));
+				expect(loadFileTree).toHaveBeenCalledOnce();
+				await act(async () => vi.advanceTimersByTime(1));
+				await act(async () => rerender());
+				expect(loadFileTree).toHaveBeenCalledTimes(2);
+				expect(state.getSessions()[0].fileTreeRetryAt).toBeUndefined();
+				await act(async () => {
+					await result.current.refreshFileTree(state.getSessions()[0].id, {
+						maxEntriesOverride: Infinity,
+					});
+				});
+				expect(loadFileTree).toHaveBeenCalledTimes(3);
+				expect(state.getSessions()[0].fileTreeLoadedCap).toBe(Infinity);
+				await act(async () => {
+					bridge.__MAESTRO_BRIDGE_STATE__ = 'restoring';
+					window.dispatchEvent(new CustomEvent(WEB_BRIDGE_STATE_EVENT));
+					bridge.__MAESTRO_BRIDGE_STATE__ = 'connected';
+					window.dispatchEvent(new CustomEvent(WEB_BRIDGE_STATE_EVENT));
+				});
+				expect(loadFileTree).toHaveBeenCalledTimes(3);
+				expect(state.getSessions()[0].fileTreeLoadedCap).toBe(Infinity);
+			} finally {
+				unmount();
+				vi.useRealTimers();
+			}
+		}
+	);
+
+	it('resumes the full SSH load after a partial tree and successful stats arrive before disconnection', async () => {
+		const bridge = window as unknown as Record<string, unknown>;
+		bridge.__MAESTRO_BRIDGE_STATE__ = 'connected';
+		const partialTree: FileNode[] = [{ name: 'partial.txt', type: 'file' }];
+		const fullTree: FileNode[] = [...partialTree, { name: 'completed.txt', type: 'file' }];
+		const state = createSessionsState([createMockSession({ sshRemoteId: 'ssh-1' })]);
+		let rejectFullLoad: ((error: Error) => void) | undefined;
+		vi.mocked(loadFileTree).mockResolvedValueOnce(asResult(partialTree));
+		vi.mocked(loadFileTreeRemoteBatched)
+			.mockImplementationOnce(
+				() =>
+					new Promise((_, reject) => {
+						rejectFullLoad = reject;
+					})
+			)
+			.mockResolvedValue(asResult(fullTree));
+		vi.mocked(compareFileTrees).mockReturnValue({ totalChanges: 1 } as any);
+		const { rerender } = renderHook(() => useFileTreeManagement(createDeps(state)));
+		await act(async () => {});
+		expect(state.getSessions()[0].fileTree).toEqual(partialTree);
+		expect(state.getSessions()[0].fileTreeStats).toBeDefined();
+		expect(state.getSessions()[0].fileTreeLoadedCap).toBeUndefined();
+		await act(async () => {
+			bridge.__MAESTRO_BRIDGE_STATE__ = 'restoring';
+			rejectFullLoad?.(
+				new BridgeTransportError('Disconnected', 'BRIDGE_DISCONNECTED', 'read-only')
+			);
+		});
+		rerender();
+		await act(async () => {
+			bridge.__MAESTRO_BRIDGE_STATE__ = 'connected';
+			window.dispatchEvent(new CustomEvent(WEB_BRIDGE_STATE_EVENT));
+		});
+		expect(loadFileTreeRemoteBatched).toHaveBeenCalledTimes(2);
+		expect(state.getSessions()[0].fileTree).toEqual(fullTree);
+		expect(state.getSessions()[0].fileTreeLoadedCap).toBe(100_000);
+	});
+
+	it('defers inactive initial trees until selection instead of scanning all visited agents on reconnect', async () => {
+		const bridge = window as unknown as Record<string, unknown>;
+		bridge.__MAESTRO_BRIDGE_STATE__ = 'restoring';
+		const tree: FileNode[] = [{ name: 'loaded.txt', type: 'file' }];
+		const state = createSessionsState([
+			createMockSession({ id: 'first' }),
+			createMockSession({ id: 'second' }),
+		]);
+		vi.mocked(loadFileTree).mockResolvedValue(asResult(tree));
+		vi.mocked(compareFileTrees).mockReturnValue({ totalChanges: 1 } as any);
+		const { rerender } = renderHook(
+			({ activeId }) =>
+				useFileTreeManagement(
+					createDeps(state, {
+						activeSessionId: activeId,
+						activeSession: state.getSessions().find((session) => session.id === activeId),
+					})
+				),
+			{ initialProps: { activeId: 'first' } }
+		);
+		rerender({ activeId: 'second' });
+		await act(async () => {
+			bridge.__MAESTRO_BRIDGE_STATE__ = 'connected';
+			window.dispatchEvent(new CustomEvent(WEB_BRIDGE_STATE_EVENT));
+		});
+		expect(loadFileTree).toHaveBeenCalledOnce();
+		expect(state.getSessions()[0].fileTree).toEqual([]);
+		expect(state.getSessions()[1].fileTree).toEqual(tree);
+		await act(async () => rerender({ activeId: 'first' }));
+		expect(loadFileTree).toHaveBeenCalledTimes(2);
+		expect(state.getSessions()[0].fileTree).toEqual(tree);
+	});
+
+	it.each([false, true])(
+		'cancels initial-only queued work while retaining an explicit refresh: %s',
+		async (explicit) => {
+			const bridge = window as unknown as Record<string, unknown>;
+			bridge.__MAESTRO_BRIDGE_STATE__ = 'restoring';
+			const state = createSessionsState([createMockSession()]);
+			vi.mocked(loadFileTree).mockResolvedValue(asResult([]));
+			vi.mocked(compareFileTrees).mockReturnValue({ totalChanges: 0 } as any);
+			const { result } = renderHook(() => useFileTreeManagement(createDeps(state)));
+			await act(async () => {
+				if (explicit)
+					await result.current.refreshFileTree(state.getSessions()[0].id, {
+						maxEntriesOverride: Infinity,
+					});
+				result.current.cancelFileTreeLoad(state.getSessions()[0].id);
+				bridge.__MAESTRO_BRIDGE_STATE__ = 'connected';
+				window.dispatchEvent(new CustomEvent(WEB_BRIDGE_STATE_EVENT));
+			});
+			expect(loadFileTree).toHaveBeenCalledTimes(explicit ? 1 : 0);
+			if (explicit) expect(state.getSessions()[0].fileTreeLoadedCap).toBe(Infinity);
+		}
+	);
+
+	it.each([200_000, Infinity])(
+		'keeps the requested entry cap %s when polling also queues a refresh during recovery',
+		async (maxEntriesOverride) => {
+			const bridge = window as unknown as Record<string, unknown>;
+			bridge.__MAESTRO_BRIDGE_STATE__ = 'restoring';
+			const tree: FileNode[] = [{ name: 'retained.txt', type: 'file' }];
+			const state = createSessionsState([createMockSession({ fileTree: tree })]);
+			vi.mocked(loadFileTree).mockResolvedValue(asResult(tree));
+			vi.mocked(compareFileTrees).mockReturnValue({ totalChanges: 0 } as any);
+			const { result } = renderHook(() =>
+				useFileTreeManagement(createDeps(state, { activeSession: null, activeSessionId: null }))
+			);
+			const sessionId = state.getSessions()[0].id;
+			await act(async () => {
+				await result.current.refreshFileTree(sessionId, { maxEntriesOverride, skipStats: true });
+				await result.current.refreshFileTree(sessionId);
+				await result.current.refreshFileTree(sessionId, { maxEntriesOverride: 150_000 });
+			});
+			expect(loadFileTree).not.toHaveBeenCalled();
+			await act(async () => {
+				bridge.__MAESTRO_BRIDGE_STATE__ = 'connected';
+				window.dispatchEvent(new CustomEvent('maestro:bridge-state'));
+			});
+			expect(loadFileTree).toHaveBeenCalledOnce();
+			expect(vi.mocked(loadFileTree).mock.calls[0][6]).toBe(maxEntriesOverride);
+			expect(state.getSessions()[0].fileTreeLoadedCap).toBe(maxEntriesOverride);
+			// A coalesced normal refresh still requires its directory stats.
+			expect(window.maestro.fs.directorySize).toHaveBeenCalledOnce();
+		}
+	);
+
+	it('preserves refresh options when a reconnect interrupts an in-flight load', async () => {
+		const bridge = window as unknown as Record<string, unknown>;
+		bridge.__MAESTRO_BRIDGE_STATE__ = 'connected';
+		const tree: FileNode[] = [{ name: 'retained.txt', type: 'file' }];
+		const state = createSessionsState([createMockSession({ fileTree: tree })]);
+		vi.mocked(loadFileTree)
+			.mockImplementationOnce(async () => {
+				bridge.__MAESTRO_BRIDGE_STATE__ = 'restoring';
+				throw new BridgeTransportError('Reconnecting', 'BRIDGE_RECONNECTING');
+			})
+			.mockResolvedValue(asResult(tree));
+		vi.mocked(compareFileTrees).mockReturnValue({ totalChanges: 0 } as any);
+		const { result } = renderHook(() =>
+			useFileTreeManagement(createDeps(state, { activeSession: null, activeSessionId: null }))
+		);
+		await act(async () => {
+			await result.current.refreshFileTree(state.getSessions()[0].id, {
+				maxEntriesOverride: Infinity,
+				skipStats: true,
+			});
+		});
+		await act(async () => {
+			bridge.__MAESTRO_BRIDGE_STATE__ = 'connected';
+			window.dispatchEvent(new CustomEvent('maestro:bridge-state'));
+		});
+		expect(loadFileTree).toHaveBeenCalledTimes(2);
+		expect(vi.mocked(loadFileTree).mock.calls[1][6]).toBe(Infinity);
+		expect(window.maestro.fs.directorySize).not.toHaveBeenCalled();
+	});
+
+	it('retains the working tree and avoids error logs for a reconnect racing a refresh', async () => {
+		const tree: FileNode[] = [{ name: 'retained.txt', type: 'file' }];
+		const state = createSessionsState([createMockSession({ fileTree: tree })]);
+		vi.mocked(loadFileTree).mockImplementation(async () => {
+			(window as unknown as Record<string, unknown>).__MAESTRO_BRIDGE_STATE__ = 'restoring';
+			throw new Error(
+				'Not submitted: restoring authoritative host state. Your current work is retained.'
+			);
+		});
+		const spy = vi.spyOn(logger, 'error').mockImplementation(() => {});
+		const { result } = renderHook(() => useFileTreeManagement(createDeps(state)));
+		await act(async () => {
+			await result.current.refreshFileTree(state.getSessions()[0].id);
+		});
+		expect(state.getSessions()[0].fileTree).toBe(tree);
+		expect(state.getSessions()[0].fileTreeError).toBeUndefined();
+		expect(spy).not.toHaveBeenCalled();
+		spy.mockRestore();
+	});
+
+	it('surfaces a read timeout while connected instead of waiting for a reconnect event', async () => {
+		(window as unknown as Record<string, unknown>).__MAESTRO_BRIDGE_STATE__ = 'connected';
+		const state = createSessionsState([createMockSession({ fileTree: [] })]);
+		const error = new BridgeTransportError(
+			'Bridge request timed out: fs:readDir',
+			'BRIDGE_TIMEOUT',
+			'read-only',
+			'fs:readDir'
+		);
+		vi.mocked(loadFileTree).mockRejectedValue(error);
+		const { result } = renderHook(() =>
+			useFileTreeManagement(createDeps(state, { activeSession: null, activeSessionId: null }))
+		);
+		await act(async () => {
+			await result.current.refreshFileTree(state.getSessions()[0].id);
+		});
+		expect(state.getSessions()[0].fileTreeError).toContain(error.message);
+		expect(state.getSessions()[0].fileTree).toEqual([]);
 	});
 
 	it('refreshFileTree updates tree and returns changes', async () => {
@@ -593,6 +1075,61 @@ describe('useFileTreeManagement', () => {
 		}
 	});
 
+	it('does not let a late shallow file-tree result overwrite the fuller rest phase tree', async () => {
+		let resolveShallow!: (value: ReturnType<typeof asResult>) => void;
+		const shallowPromise = new Promise<ReturnType<typeof asResult>>((resolve) => {
+			resolveShallow = resolve;
+		});
+		let resolveFull!: (value: ReturnType<typeof asResult>) => void;
+		const fullPromise = new Promise<ReturnType<typeof asResult>>((resolve) => {
+			resolveFull = resolve;
+		});
+
+		const shallowTree: FileNode[] = [{ name: 'src', type: 'folder', children: [] }];
+		const restTree: FileNode[] = [
+			{
+				name: 'src',
+				type: 'folder',
+				children: [{ name: 'deep.ts', type: 'file' }],
+			},
+		];
+
+		vi.mocked(loadFileTree).mockReturnValueOnce(shallowPromise);
+		vi.mocked(loadFileTreeRemoteBatched).mockImplementationOnce((_root, opts) => {
+			// Publish `rest` phase BEFORE the shallow load settles.
+			opts.onPhase?.('rest', { rest: restTree });
+			return fullPromise;
+		});
+
+		const sshSession = createMockSession({
+			fileTree: [],
+			sshRemoteId: 'my-ssh-remote',
+			remoteCwd: '/remote/project',
+		});
+		const state = createSessionsState([sshSession]);
+		const deps = createDeps(state);
+
+		renderHook(() => useFileTreeManagement(deps));
+
+		await waitFor(() => {
+			expect(state.getSessions()[0].fileTree).toEqual(restTree);
+		});
+
+		// Now resolve the late shallow load while full load is still finishing (e.g., deep folders).
+		await act(async () => {
+			resolveShallow(asResult(shallowTree));
+			await Promise.resolve();
+		});
+
+		// The fuller `rest` tree must NOT be overwritten by the late depth-1 shallow tree.
+		expect(state.getSessions()[0].fileTree).toEqual(restTree);
+
+		await act(async () => {
+			resolveFull(asResult(restTree));
+			await Promise.resolve();
+		});
+	});
+
 	it('does not fire shallow load for local sessions on initial mount', async () => {
 		const fullTree: FileNode[] = [{ name: 'loaded.txt', type: 'file' }];
 		vi.mocked(loadFileTree).mockResolvedValue(asResult(fullTree));
@@ -706,6 +1243,51 @@ describe('useFileTreeManagement', () => {
 		expect(moved.fileTreeLoading).toBe(false);
 	});
 
+	it('loads the browsed additional directory instead of the working directory', async () => {
+		vi.mocked(loadFileTree).mockResolvedValue(asResult([{ name: 'shared.txt', type: 'file' }]));
+		const state = createSessionsState([
+			createMockSession({
+				fileTree: [],
+				cwd: '/projects/app',
+				projectRoot: '/projects/app',
+				additionalDirectories: [{ path: '/projects/shared', read: true, write: false }],
+				fileTreeRoot: '/projects/shared',
+			}),
+		]);
+		renderHook(() => useFileTreeManagement(createDeps(state)));
+
+		await waitFor(() => {
+			expect(loadFileTree).toHaveBeenCalled();
+		});
+		expect(vi.mocked(loadFileTree).mock.calls[0][0]).toBe('/projects/shared');
+	});
+
+	it('clears the tree when the browsed additional directory is no longer granted', async () => {
+		vi.mocked(loadFileTree).mockResolvedValue(asResult([{ name: 'app.txt', type: 'file' }]));
+		const state = createSessionsState([
+			createMockSession({
+				fileTree: [{ name: 'shared.txt', type: 'file' }],
+				fileTreeStats: { fileCount: 1, folderCount: 0, totalSize: 1 },
+				cwd: '/projects/app',
+				projectRoot: '/projects/app',
+				additionalDirectories: [{ path: '/projects/shared', read: true, write: false }],
+				fileTreeRoot: '/projects/shared',
+			}),
+		]);
+		const { rerender } = renderHook(() => useFileTreeManagement(createDeps(state)));
+
+		// Remove the grant: the panel root falls back to the working directory,
+		// so the tree still holding /projects/shared must go.
+		await act(async () => {
+			state.setSessions((prev) => prev.map((s) => ({ ...s, additionalDirectories: undefined })));
+		});
+		rerender();
+
+		await waitFor(() => {
+			expect(state.getSessions()[0].fileTree).not.toEqual([{ name: 'shared.txt', type: 'file' }]);
+		});
+	});
+
 	it('does not schedule a retry on the new directory when the old scan fails after a move', async () => {
 		let rejectLoad: (reason: Error) => void = () => {};
 		const pending = new Promise<ReturnType<typeof asResult>>((_resolve, reject) => {
@@ -736,17 +1318,17 @@ describe('useFileTreeManagement', () => {
 		expect(moved.fileTreeLoading).toBe(false);
 	});
 
-	it('cancelFileTreeLoad aborts the in-flight load signal and clears loading state', async () => {
+	it('keeps a stopped initial scan cancelled across renders and ignores late rows and totals', async () => {
 		// Hold the load open so we can cancel while it's pending.
-		let resolveLoad: (value: ReturnType<typeof asResult>) => void = () => {};
-		const pending = new Promise<ReturnType<typeof asResult>>((resolve) => {
-			resolveLoad = resolve;
-		});
-		vi.mocked(loadFileTree).mockReturnValue(pending);
+		const staleTree = asResult([{ name: 'stale.txt', type: 'file' }]);
+		const load = Promise.withResolvers<typeof staleTree>();
+		vi.mocked(loadFileTree).mockReturnValue(load.promise);
+		const stats = { fileCount: 1, folderCount: 0, totalSize: 1 };
+		const totals = Promise.withResolvers<typeof stats>();
+		vi.mocked(window.maestro.fs.directorySize).mockReturnValueOnce(totals.promise);
 
 		const state = createSessionsState([createMockSession({ fileTree: [] })]);
-		const deps = createDeps(state);
-		const { result } = renderHook(() => useFileTreeManagement(deps));
+		const { result, rerender } = renderHook(() => useFileTreeManagement(createDeps(state)));
 
 		// Wait until the auto-load effect has kicked off and marked the session as loading.
 		await waitFor(() => {
@@ -769,8 +1351,48 @@ describe('useFileTreeManagement', () => {
 		expect(state.getSessions()[0].fileTreeLoading).toBe(false);
 		expect(state.getSessions()[0].fileTreeLoadingProgress).toBeUndefined();
 
-		// Resolve the pending load so the promise machinery settles cleanly.
-		resolveLoad(asResult([]));
+		rerender();
+		expect(state.getSessions()[0].fileTreeLoading).toBe(false);
+		await act(async () => {
+			load.resolve(staleTree);
+			totals.resolve(stats);
+			await Promise.all([load.promise, totals.promise]);
+		});
+		expect(state.getSessions()[0].fileTree).toEqual([]);
+		expect(state.getSessions()[0].fileTreeStats).toBeUndefined();
+	});
+
+	it('rescans a stopped partial tree on revisit even when totals arrived first', async () => {
+		const full = asResult([{ name: 'complete.txt', type: 'file' }]);
+		const pending = Promise.withResolvers<typeof full>();
+		vi.mocked(loadFileTree).mockReturnValueOnce(pending.promise).mockResolvedValueOnce(full);
+		const state = createSessionsState([createMockSession({ fileTree: [] })]);
+		const { result, rerender } = renderHook(
+			(open: boolean) =>
+				useFileTreeManagement(
+					createDeps(state, {
+						activeSession: open ? state.getSessions()[0] : null,
+						activeSessionId: open ? state.getSessions()[0].id : null,
+					})
+				),
+			{ initialProps: true }
+		);
+		await waitFor(() => expect(state.getSessions()[0].fileTreeLoading).toBe(true));
+		state.setSessions(([session]) => [
+			{
+				...session,
+				fileTree: [{ name: 'partial', type: 'folder' }],
+				fileTreeStats: { fileCount: 1, folderCount: 1, totalSize: 5 },
+			},
+		]);
+		act(() => result.current.cancelFileTreeLoad(state.getSessions()[0].id));
+		rerender(true);
+		expect(state.getSessions()[0].fileTreeLoadStopped).toBe(true);
+		rerender(false);
+		rerender(true);
+		await waitFor(() => expect(state.getSessions()[0].fileTree).toEqual(full.tree));
+		expect(state.getSessions()[0].fileTreeLoadStopped).toBeUndefined();
+		pending.resolve(asResult([]));
 	});
 
 	it('cancels an unfinished tree load when the active session changes (web-desktop)', async () => {
@@ -1077,10 +1699,129 @@ describe('useFileTreeManagement', () => {
 		}
 	});
 
+	// The footer counts what the agent's tree shows, so it is asked with the rule that
+	// tree is drawn with: the SSH remote's patterns for an agent on one, this
+	// machine's for a local agent. A hosted agent keeps its remote.
+	it.each(AGENT_MODES)(
+		"asks for a %s agent's footer with the rule its tree is drawn with",
+		async (mode) => {
+			const mockDirectorySize = vi
+				.fn()
+				.mockResolvedValue({ fileCount: 3, folderCount: 4, totalSize: 99 });
+			const originalFs = window.maestro?.fs;
+			window.maestro = {
+				...window.maestro,
+				fs: { ...originalFs, directorySize: mockDirectorySize },
+			};
+			try {
+				const session = createMockSession({
+					...agentModeFields(mode),
+					fileTree: [{ name: 'existing.txt', type: 'file' }],
+					fileTreeStats: undefined,
+					fileTreeError: undefined,
+					fileTreeLoading: false,
+				});
+				const state = createSessionsState([session]);
+				renderHook(() =>
+					useFileTreeManagement(
+						createDeps(state, {
+							localIgnorePatterns: ['.git', 'node_modules'],
+							localHonorGitignore: false,
+							sshRemoteIgnorePatterns: ['.git', '*cache*'],
+							sshRemoteHonorGitignore: true,
+						})
+					)
+				);
+				await waitFor(() => expect(mockDirectorySize).toHaveBeenCalled());
+				expect(mockDirectorySize).toHaveBeenLastCalledWith(
+					'/test/project',
+					...(mode === 'local'
+						? [undefined, ['.git', 'node_modules'], false]
+						: ['r1', ['.git', '*cache*'], true])
+				);
+			} finally {
+				if (originalFs) window.maestro.fs = originalFs;
+			}
+		}
+	);
+
+	it.each(['ssh', 'hosted'] as const)(
+		"counts a %s agent's footer with no patterns when its remote sets none, as its tree does",
+		async (mode) => {
+			const mockDirectorySize = vi
+				.fn()
+				.mockResolvedValue({ fileCount: 1, folderCount: 0, totalSize: 1 });
+			const originalFs = window.maestro?.fs;
+			window.maestro = {
+				...window.maestro,
+				fs: { ...originalFs, directorySize: mockDirectorySize },
+			};
+			try {
+				const session = createMockSession({
+					...agentModeFields(mode),
+					fileTree: [{ name: 'existing.txt', type: 'file' }],
+					fileTreeStats: undefined,
+					fileTreeError: undefined,
+					fileTreeLoading: false,
+				});
+				const state = createSessionsState([session]);
+				renderHook(() =>
+					useFileTreeManagement(createDeps(state, { sshRemoteIgnorePatterns: undefined }))
+				);
+				await waitFor(() => expect(mockDirectorySize).toHaveBeenCalled());
+				// Never undefined, which main reads as this machine's default patterns.
+				expect(mockDirectorySize.mock.calls.at(-1)?.[2]).toEqual([]);
+			} finally {
+				if (originalFs) window.maestro.fs = originalFs;
+			}
+		}
+	);
+
+	it('keeps the footer of the newest rule when an older answer lands last', async () => {
+		const answers: Array<
+			(stats: { fileCount: number; folderCount: number; totalSize: number }) => void
+		> = [];
+		const mockDirectorySize = vi.fn(
+			() => new Promise((resolve) => answers.push(resolve as (typeof answers)[number]))
+		);
+		const originalFs = window.maestro?.fs;
+		window.maestro = { ...window.maestro, fs: { ...originalFs, directorySize: mockDirectorySize } };
+		try {
+			const session = createMockSession({
+				...agentModeFields('ssh'),
+				fileTree: [{ name: 'existing.txt', type: 'file' }],
+				fileTreeStats: undefined,
+				fileTreeError: undefined,
+				fileTreeLoading: false,
+			});
+			const state = createSessionsState([session]);
+			const { rerender } = renderHook(
+				({ patterns }: { patterns: string[] }) =>
+					useFileTreeManagement(createDeps(state, { sshRemoteIgnorePatterns: patterns })),
+				{ initialProps: { patterns: ['.git'] } }
+			);
+			await waitFor(() => expect(mockDirectorySize).toHaveBeenCalledTimes(1));
+			rerender({ patterns: ['.git', 'dist'] });
+			await waitFor(() => expect(mockDirectorySize).toHaveBeenCalledTimes(2));
+
+			await act(async () => answers[1]({ fileCount: 2, folderCount: 1, totalSize: 20 }));
+			await act(async () => answers[0]({ fileCount: 9, folderCount: 9, totalSize: 99 }));
+
+			expect(state.getSessions()[0].fileTreeStats).toEqual({
+				fileCount: 2,
+				folderCount: 1,
+				totalSize: 20,
+			});
+		} finally {
+			if (originalFs) window.maestro.fs = originalFs;
+		}
+	});
+
 	it('does not fire file-tree safety timeout until sessionsLoaded is true', () => {
 		vi.useFakeTimers();
 
 		// Start with sessionsLoaded = false (simulates startup before sessions restore)
+		delete (window as unknown as Record<string, unknown>).__MAESTRO_BRIDGE_STATE__;
 		useSessionStore.setState({ sessionsLoaded: false, initialFileTreeReady: false });
 
 		const state = createSessionsState([createMockSession({ fileTree: [] })]);
@@ -1122,6 +1863,7 @@ describe('useFileTreeManagement', () => {
 		vi.useFakeTimers();
 
 		// sessionsLoaded stays false - simulates a stuck session restoration
+		delete (window as unknown as Record<string, unknown>).__MAESTRO_BRIDGE_STATE__;
 		useSessionStore.setState({ sessionsLoaded: false, initialFileTreeReady: false });
 
 		const state = createSessionsState([createMockSession({ fileTree: [] })]);
@@ -1215,5 +1957,67 @@ describe('useFileTreeManagement', () => {
 		});
 
 		expect(result.current.filteredFileTree).toEqual(nextTree);
+	});
+
+	it('lifts alwaysVisibleMaxEntries on explicit Load more / Load all and tracks fileTreeMaestroTruncatedCap', async () => {
+		const tree: FileNode[] = [{ name: '.maestro', type: 'folder', children: [] }];
+		const session = createMockSession({
+			fileTree: tree,
+			fileTreeStats: { fileCount: 1, folderCount: 1, totalSize: 10 },
+			fileTreeLoadedCap: 100_000,
+		});
+		const state = createSessionsState([session]);
+		vi.mocked(compareFileTrees).mockReturnValue({ totalChanges: 0 } as any);
+
+		vi.mocked(loadFileTree)
+			.mockResolvedValueOnce({
+				tree,
+				truncated: true,
+				alwaysVisibleTruncatedOnly: true,
+				filesFound: 20_000,
+			})
+			.mockResolvedValueOnce({
+				tree,
+				truncated: true,
+				alwaysVisibleTruncatedOnly: true,
+				filesFound: 100_000,
+			})
+			.mockResolvedValueOnce({
+				tree,
+				truncated: false,
+				filesFound: 120_000,
+			});
+
+		const { result } = renderHook(() => useFileTreeManagement(createDeps(state)));
+
+		// Normal refresh: keeps the default 20,000 .maestro ceiling (no override passed).
+		await act(async () => {
+			await result.current.refreshFileTree(session.id);
+		});
+		expect(vi.mocked(loadFileTree).mock.calls[0][5]).toBeUndefined();
+		expect(state.getSessions()[0].fileTreeTruncated).toBe(true);
+		expect(state.getSessions()[0].fileTreeMaestroTruncatedCap).toBe(20_000);
+
+		// Explicit Load more: lifts alwaysVisibleMaxEntries to the override and records it if still truncated.
+		await act(async () => {
+			await result.current.refreshFileTree(session.id, { maxEntriesOverride: 100_000 });
+		});
+		expect(vi.mocked(loadFileTree).mock.calls[1][5]).toEqual(
+			expect.objectContaining({ alwaysVisibleMaxEntries: 100_000 })
+		);
+		expect(state.getSessions()[0].fileTreeTruncated).toBe(true);
+		expect(state.getSessions()[0].fileTreeMaestroTruncatedCap).toBe(100_000);
+
+		// Explicit Load all: passes null (JSON-safe unlimited) and clears truncation state.
+		await act(async () => {
+			await result.current.refreshFileTree(session.id, {
+				maxEntriesOverride: Number.POSITIVE_INFINITY,
+			});
+		});
+		expect(vi.mocked(loadFileTree).mock.calls[2][5]).toEqual(
+			expect.objectContaining({ alwaysVisibleMaxEntries: null })
+		);
+		expect(state.getSessions()[0].fileTreeTruncated).toBe(false);
+		expect(state.getSessions()[0].fileTreeMaestroTruncatedCap).toBeUndefined();
 	});
 });

@@ -3,11 +3,10 @@ import {
 	getLanguageFromFilename,
 	isBinaryContent,
 	isBinaryExtension,
-	formatFileSize,
 	formatDateTime,
 	countMarkdownTasks,
 	extractHeadings,
-	resolveImagePath,
+	deriveProjectRoot,
 	isCodeFile,
 	LARGE_FILE_TOKEN_SKIP_THRESHOLD,
 	LARGE_FILE_PREVIEW_LIMIT,
@@ -16,16 +15,40 @@ import {
 	scanLineStats,
 	FAST_TIER_BYTES,
 	FAST_TIER_LINES,
+	CODE_FAST_TIER_BYTES,
+	CODE_FAST_TIER_LINES,
 	GIANT_TIER_BYTES,
 	GIANT_TIER_LINES,
 	LINE_LENGTH_GIANT_THRESHOLD,
 	canScaleFontForView,
 	isGistPublishableFile,
+	resolvePreviewScroller,
+	PREVIEW_SCROLLER_ATTR,
+	imageCache,
 	type FontScaleTargetView,
 } from '../../../../renderer/components/FilePreview/filePreviewUtils';
 import { buildParquetPreviewMarker } from '../../../../shared/parquet/preview';
+import { buildSqlitePreviewMarker } from '../../../../shared/sqlite/preview';
 
 describe('filePreviewUtils', () => {
+	describe('imageCache', () => {
+		it('skips storing maestro-media:// URLs while still caching base64 data URLs', () => {
+			imageCache.clear();
+			imageCache.set('/tmp/a.png', {
+				dataUrl: 'maestro-media://stream/tok3n/2f746d702f612e706e67',
+				loadedAt: Date.now(),
+			});
+			expect(imageCache.has('/tmp/a.png')).toBe(false);
+
+			imageCache.set('/tmp/b.svg', {
+				dataUrl: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+				loadedAt: Date.now(),
+			});
+			expect(imageCache.has('/tmp/b.svg')).toBe(true);
+			imageCache.clear();
+		});
+	});
+
 	describe('getLanguageFromFilename', () => {
 		it('returns typescript for .ts files', () => {
 			expect(getLanguageFromFilename('index.ts')).toBe('typescript');
@@ -153,9 +176,10 @@ describe('filePreviewUtils', () => {
 			expect(isBinaryExtension('events.pq')).toBe(false);
 		});
 
-		it('still treats database files as binary - Maestro has no SQLite viewer', () => {
-			// If a SQLite viewer ever lands, this is the assertion that will fail
-			// and point at the classifier that needs to learn about it.
+		it('still treats database extensions as binary - only a proven SQLite marker reaches the viewer', () => {
+			// A `.db` that fails the header sniff (Berkeley DB, LevelDB) keeps its
+			// raw content and must stay on the binary card. Real SQLite arrives as a
+			// marker, which FilePreview routes to the viewer ahead of this check.
 			expect(isBinaryExtension('app.db')).toBe(true);
 			expect(isBinaryExtension('app.sqlite')).toBe(true);
 			expect(isBinaryExtension('app.sqlite3')).toBe(true);
@@ -173,29 +197,6 @@ describe('filePreviewUtils', () => {
 
 		it('is case-insensitive', () => {
 			expect(isBinaryExtension('file.ZIP')).toBe(true);
-		});
-	});
-
-	describe('formatFileSize', () => {
-		it('formats 0 bytes', () => {
-			expect(formatFileSize(0)).toBe('0 B');
-		});
-
-		it('formats bytes', () => {
-			expect(formatFileSize(512)).toBe('512 B');
-		});
-
-		it('formats kilobytes', () => {
-			expect(formatFileSize(1024)).toBe('1.0 KB');
-			expect(formatFileSize(1536)).toBe('1.5 KB');
-		});
-
-		it('formats megabytes', () => {
-			expect(formatFileSize(1048576)).toBe('1.0 MB');
-		});
-
-		it('formats gigabytes', () => {
-			expect(formatFileSize(1073741824)).toBe('1.0 GB');
 		});
 	});
 
@@ -295,43 +296,21 @@ describe('filePreviewUtils', () => {
 		});
 	});
 
-	describe('resolveImagePath', () => {
-		it('returns data URLs as-is', () => {
-			expect(resolveImagePath('data:image/png;base64,abc', '/docs/readme.md')).toBe(
-				'data:image/png;base64,abc'
-			);
+	describe('deriveProjectRoot', () => {
+		it('strips the cwd and file name from the end of the path', () => {
+			expect(deriveProjectRoot('/vault/Body/note.md', 'Body')).toBe('/vault');
+			expect(deriveProjectRoot('/x/Body/vault/Body/note.md', 'Body')).toBe('/x/Body/vault');
 		});
 
-		it('returns http URLs as-is', () => {
-			expect(resolveImagePath('https://example.com/img.png', '/docs/readme.md')).toBe(
-				'https://example.com/img.png'
-			);
+		it('handles a nested cwd', () => {
+			expect(deriveProjectRoot('/vault/a/b/note.md', 'a/b')).toBe('/vault');
 		});
 
-		it('returns absolute paths as-is', () => {
-			expect(resolveImagePath('/absolute/path.png', '/docs/readme.md')).toBe('/absolute/path.png');
-		});
-
-		it('resolves relative paths from markdown directory', () => {
-			expect(resolveImagePath('images/photo.png', '/project/docs/readme.md')).toBe(
-				'/project/docs/images/photo.png'
-			);
-		});
-
-		it('handles ./ prefix', () => {
-			expect(resolveImagePath('./images/photo.png', '/project/docs/readme.md')).toBe(
-				'/project/docs/images/photo.png'
-			);
-		});
-
-		it('resolves ../ paths by normalization', () => {
-			expect(resolveImagePath('../assets/img.png', '/project/docs/readme.md')).toBe(
-				'/project/assets/img.png'
-			);
-		});
-
-		it('resolves deeply nested ../ paths', () => {
-			expect(resolveImagePath('../../img.png', '/a/b/c/readme.md')).toBe('/a/img.png');
+		it('uses the file tree to tell a root-level file from one outside the project', () => {
+			const indices = { allPaths: new Set(['note.md']), filenameIndex: new Map() };
+			expect(deriveProjectRoot('/vault/note.md', '', indices)).toBe('/vault');
+			expect(deriveProjectRoot('/elsewhere/other.md', '', indices)).toBeUndefined();
+			expect(deriveProjectRoot('/vault/note.md', undefined)).toBeUndefined();
 		});
 	});
 
@@ -474,6 +453,47 @@ describe('filePreviewUtils', () => {
 				expect(pickPreviewTier(500_000, 1, LINE_LENGTH_GIANT_THRESHOLD + 1, true)).toBe('fast');
 			});
 		});
+
+		describe('code-specific fast tier thresholds', () => {
+			it('routes a 205 KB TypeScript file to fast when isCode is true', () => {
+				expect(pickPreviewTier(205 * 1024, 5_000, 120, { isCode: true })).toBe('fast');
+				expect(pickPreviewTier(205 * 1024, 500, 120, { isCode: true })).toBe('fast');
+			});
+
+			it('keeps a 40 KB code file under 1,200 lines in rich tier', () => {
+				expect(pickPreviewTier(40 * 1024, 800, 120, { isCode: true })).toBe('rich');
+				expect(
+					pickPreviewTier(CODE_FAST_TIER_BYTES, CODE_FAST_TIER_LINES, 120, { isCode: true })
+				).toBe('rich');
+			});
+
+			it('escalates code files exceeding CODE_FAST_TIER_BYTES or CODE_FAST_TIER_LINES to fast', () => {
+				expect(pickPreviewTier(CODE_FAST_TIER_BYTES + 1, 100, 80, { isCode: true })).toBe('fast');
+				expect(pickPreviewTier(10_000, CODE_FAST_TIER_LINES + 1, 80, { isCode: true })).toBe(
+					'fast'
+				);
+			});
+
+			it('supports positional 5th argument options for backward compatibility', () => {
+				expect(pickPreviewTier(60 * 1024, 400, 80, false, { isCode: true })).toBe('fast');
+				expect(pickPreviewTier(60 * 1024, 400, 80, false, { isCode: false })).toBe('rich');
+			});
+
+			it('preserves markdown thresholds (256 KB / 5,000 lines) even when isMarkdown is true', () => {
+				expect(pickPreviewTier(205 * 1024, 2_000, 120, { isMarkdown: true })).toBe('rich');
+				expect(pickPreviewTier(205 * 1024, 2_000, 120, { isMarkdown: true, isCode: true })).toBe(
+					'rich'
+				);
+			});
+
+			it('long-line giant escalation still wins over code fast tier', () => {
+				expect(
+					pickPreviewTier(20 * 1024, 1, LINE_LENGTH_GIANT_THRESHOLD + 10_000, { isCode: true })
+				).toBe('giant');
+				expect(pickPreviewTier(GIANT_TIER_BYTES + 1, 100, 80, { isCode: true })).toBe('giant');
+				expect(pickPreviewTier(1024, GIANT_TIER_LINES + 1, 80, { isCode: true })).toBe('giant');
+			});
+		});
 	});
 
 	describe('preview tier threshold values', () => {
@@ -483,6 +503,11 @@ describe('filePreviewUtils', () => {
 
 		it('FAST_TIER_LINES is 5,000', () => {
 			expect(FAST_TIER_LINES).toBe(5_000);
+		});
+
+		it('code fast threshold is below general fast threshold', () => {
+			expect(CODE_FAST_TIER_BYTES).toBeLessThan(FAST_TIER_BYTES);
+			expect(CODE_FAST_TIER_LINES).toBeLessThan(FAST_TIER_LINES);
 		});
 
 		it('GIANT_TIER_BYTES is 8MB', () => {
@@ -519,6 +544,28 @@ describe('filePreviewUtils', () => {
 		});
 	});
 
+	describe('resolvePreviewScroller', () => {
+		it('returns null when there is no content column', () => {
+			expect(resolvePreviewScroller(null)).toBeNull();
+		});
+
+		it('falls back to the content column when no view owns a scroller', () => {
+			const content = document.createElement('div');
+			content.appendChild(document.createElement('pre'));
+			expect(resolvePreviewScroller(content)).toBe(content);
+		});
+
+		it("returns a table view's own tagged scroller", () => {
+			const content = document.createElement('div');
+			const pane = document.createElement('div');
+			const scroller = document.createElement('div');
+			scroller.setAttribute(PREVIEW_SCROLLER_ATTR, 'true');
+			pane.appendChild(scroller);
+			content.appendChild(pane);
+			expect(resolvePreviewScroller(content)).toBe(scroller);
+		});
+	});
+
 	describe('canScaleFontForView', () => {
 		const view = (overrides: Partial<FontScaleTargetView> = {}): FontScaleTargetView => ({
 			isEditing: false,
@@ -527,6 +574,7 @@ describe('filePreviewUtils', () => {
 			isBinary: false,
 			isMermaid: false,
 			isCsv: false,
+			isDataViewer: false,
 			isJsonlView: false,
 			isRenderedHtml: false,
 			...overrides,
@@ -552,6 +600,7 @@ describe('filePreviewUtils', () => {
 				'isBinary',
 				'isMermaid',
 				'isCsv',
+				'isDataViewer',
 				'isJsonlView',
 				'isRenderedHtml',
 			] as const) {
@@ -589,6 +638,13 @@ describe('filePreviewUtils', () => {
 			expect(
 				isGistPublishableFile('data.parquet', buildParquetPreviewMarker('/tmp/data.parquet'))
 			).toBe(false);
+		});
+
+		it('rejects the SQLite marker, including on extensions not listed as binary', () => {
+			expect(isGistPublishableFile('app.db', buildSqlitePreviewMarker('/tmp/app.db'))).toBe(false);
+			expect(isGistPublishableFile('app.sl3', buildSqlitePreviewMarker('/tmp/app.sl3'))).toBe(
+				false
+			);
 		});
 
 		it('rejects an empty file, which would publish a blank gist', () => {

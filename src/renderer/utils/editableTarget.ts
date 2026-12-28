@@ -1,3 +1,5 @@
+import { isMacOSKeyboard } from './platformUtils';
+
 /**
  * "Is the caret in a text field right now?"
  *
@@ -23,10 +25,49 @@ export function isEditingTextTarget(target: EventTarget | null): boolean {
 	);
 }
 
+/** The parts of a keydown the text-editing checks read (native or React). */
+type TextEditingKeyEvent = Pick<
+	KeyboardEvent,
+	'key' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'target'
+>;
+
+/** Keys that move the caret or delete text, with any modifier held. */
+const CARET_KEYS = new Set([
+	'ArrowUp',
+	'ArrowDown',
+	'ArrowLeft',
+	'ArrowRight',
+	'Home',
+	'End',
+	'PageUp',
+	'PageDown',
+	'Backspace',
+	'Delete',
+]);
+
+/** macOS binds these Ctrl chords in every text field (Ctrl+E = end of line). */
+const MAC_CTRL_KEYS = new Set('abdefhknoptvy');
+/** The subset that also extends the selection when Shift is held. */
+const MAC_CTRL_SHIFT_KEYS = new Set('abefnp');
+
 /**
- * Same question asked of whatever currently holds focus, for handlers bound to
- * `window`/`document` where the event target is the body rather than the field.
+ * Whether this is one of the Ctrl+letter chords macOS gives a focused text
+ * field. App shortcuts accept Ctrl as a stand-in for Cmd, so without this check
+ * Ctrl+K opens the command palette instead of deleting to the end of the line.
+ * Always false off macOS, where Ctrl really is the app's modifier.
  */
-export function isEditingTextFocused(doc: Document = document): boolean {
-	return isEditingTextTarget(doc.activeElement);
+export function isMacTextEditingChord(e: TextEditingKeyEvent): boolean {
+	if (!e.ctrlKey || e.metaKey || e.altKey) return false;
+	const keys = e.shiftKey ? MAC_CTRL_SHIFT_KEYS : MAC_CTRL_KEYS;
+	return keys.has(e.key.toLowerCase()) && isMacOSKeyboard() && isEditingTextTarget(e.target);
+}
+
+/**
+ * Whether a keydown edits text or moves the caret in the field that has focus.
+ * A surface that scrolls or navigates on these keys returns early on this, so
+ * the field inside it keeps every chord built on them (Cmd+Backspace,
+ * Option+Left, Shift+Up). App chords such as Cmd+S are not editing keys.
+ */
+export function isTextEditingKey(e: TextEditingKeyEvent): boolean {
+	return (CARET_KEYS.has(e.key) && isEditingTextTarget(e.target)) || isMacTextEditingChord(e);
 }

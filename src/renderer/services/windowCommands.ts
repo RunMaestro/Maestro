@@ -11,6 +11,8 @@
 
 import type { WindowContextValue, WindowMoveResult } from '../contexts/WindowContext';
 import { useSessionStore } from '../stores/sessionStore';
+import { getLiveSessionsSnapshot } from '../hooks/session/useLiveSessions';
+import { flushSessionPersistenceNow } from './sessionPersistenceFlush';
 import {
 	NEW_WINDOW_TARGET,
 	type WindowCommandRequest,
@@ -62,7 +64,8 @@ function describeDestinations(targets: WindowMoveTarget[]): string {
 
 /** Every open window with the top-level agents it surfaces. */
 export function summarizeWindows(windows: WindowContextValue['windows']): WindowSummary[] {
-	const sessions = useSessionStore.getState().sessions.filter((s) => !s.parentSessionId);
+	// Live agents only: a dormant Pianola (flag off) is not listed in any window.
+	const sessions = getLiveSessionsSnapshot().filter((s) => !s.parentSessionId);
 	return buildWindowMoveTargets(windows, '').map((target) => ({
 		windowId: target.windowId,
 		windowNumber: target.windowNumber,
@@ -88,6 +91,16 @@ export async function runRemoteWindowCommand(
 	request: WindowCommandRequest,
 	ctx: WindowCommandContext
 ): Promise<WindowCommandResult> {
+	if (request.action === 'agent-roster') {
+		// A following send reads the saved roster, so save before the live ids go
+		// back. The store's own list is handed over: an agent added a moment ago
+		// may not have reached the persistence hook through a render yet. The
+		// answer is the roster as it stood when that save began: an agent added
+		// while the save was in flight is not in it, and so is not named unsaved.
+		const agents = getLiveSessionsSnapshot().map(({ id, name }) => ({ id, name }));
+		await flushSessionPersistenceNow(useSessionStore.getState().sessions);
+		return { success: true, agents };
+	}
 	if (ctx.windows.length === 0) {
 		return { success: false, error: 'Multi-window is not available in this Maestro client' };
 	}
@@ -97,7 +110,8 @@ export async function runRemoteWindowCommand(
 
 	const targetId = request.targetId ?? '';
 	const to = request.to ?? '';
-	const { sessions, groups } = useSessionStore.getState();
+	const { groups } = useSessionStore.getState();
+	const sessions = getLiveSessionsSnapshot();
 	if (request.action === 'move-agent' && !sessions.some((s) => s.id === targetId)) {
 		return { success: false, error: `Agent not found: ${targetId}` };
 	}

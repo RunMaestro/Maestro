@@ -24,10 +24,15 @@
 
 import type { Session, UsageDashboardViewMode } from '../../types';
 import type { StatsAggregation } from '../../../shared/stats-types';
-import { formatCost, formatNumber, formatRelativeTime } from '../../../shared/formatters';
+import {
+	formatCalendarDay,
+	formatCost,
+	formatHourOfDay,
+	formatNumber,
+	formatRelativeTime,
+} from '../../../shared/formatters';
 import { countActiveAgents } from '../../../shared/statsActiveAgents';
 import { aggregateRangeUsage } from '../../../shared/usageStats';
-import { formatHour, formatShortDate } from './SummaryCards';
 
 /**
  * Tabs the footer can describe.
@@ -61,17 +66,18 @@ function agentsOf(sessions: readonly Session[]): Session[] {
 /**
  * Overview: the three numbers that frame everything else on the tab - how much
  * was asked, by how many agents, over how many days that actually saw work.
+ *
+ * "Active agents" is `totalSessions`: the distinct agents with a query in the
+ * range, the same count the Overview cards divide queries by. The live agent
+ * list would disagree with the cards whenever an agent sat idle all range or
+ * was deleted after working in it.
  */
-export function buildOverviewSummary(
-	data: StatsAggregation,
-	sessions?: readonly Session[]
-): string | null {
+export function buildOverviewSummary(data: StatsAggregation): string | null {
 	if (data.totalQueries === 0) return null;
 	const activeDays = data.byDay.filter((d) => d.count > 0).length;
-	const agentCount = sessions ? agentsOf(sessions).length : null;
 	return join([
 		count(data.totalQueries, 'query', 'queries'),
-		agentCount !== null ? count(agentCount, 'agent') : null,
+		data.totalSessions > 0 ? count(data.totalSessions, 'active agent') : null,
 		activeDays > 0 ? count(activeDays, 'active day') : null,
 	]);
 }
@@ -167,8 +173,10 @@ export function buildActivitySummary(data: StatsAggregation): string | null {
 
 	const activeDays = data.byDay.filter((d) => d.count > 0).length;
 	return join([
-		peakHour ? `Peak hour ${formatHour(peakHour.hour)}` : null,
-		bestDay ? `busiest ${formatShortDate(bestDay.date)} with ${formatNumber(bestDay.count)}` : null,
+		peakHour ? `Peak hour ${formatHourOfDay(peakHour.hour)}` : null,
+		bestDay
+			? `busiest ${formatCalendarDay(bestDay.date)} with ${count(bestDay.count, 'query', 'queries')}`
+			: null,
 		activeDays > 0 ? count(activeDays, 'active day') : null,
 	]);
 }
@@ -232,27 +240,60 @@ export function buildShortcutsSummary(input: {
 	]);
 }
 
-/**
- * Plan quota tabs (Anthropic / OpenAI): how many accounts feed this surface,
- * how many are locked out, and how close the tightest window is to its wall.
- * The peak is across accounts on purpose - one account at 96% is the fact that
- * matters, and an average would hide it behind three idle ones.
- */
-export function buildQuotaSummary(input: {
+/** What one quota source, or several added up, says in the footer. */
+export interface QuotaTotals {
 	accounts: number;
+	/** Local agents that draw on these accounts. */
+	agents: number;
 	needsLogin: number;
 	/** Highest window usage seen across accounts, 0-100. Null when unsampled. */
 	peakPercent: number | null;
 	/** Epoch ms of the most recent sample, or null when nothing has sampled. */
 	sampledAtMs: number | null;
-}): string | null {
+}
+
+/** "1 needs login" / "2 need login", or `null` when every account is signed in. */
+export function quotaNeedsLoginText({
+	needsLogin,
+}: Pick<QuotaTotals, 'needsLogin'>): string | null {
+	return needsLogin > 0 ? count(needsLogin, 'needs login', 'need login') : null;
+}
+
+/** What one source's cell in the Provider Usage strip says under its name. */
+export function quotaSourceSizeText(input: Pick<QuotaTotals, 'accounts' | 'agents'>): string {
+	return [count(input.accounts, 'account'), count(input.agents, 'agent')].join(SEP);
+}
+
+/**
+ * Provider Usage: how many accounts feed this surface, how many are locked out,
+ * and how close the tightest window is to its wall.
+ * The peak is across accounts on purpose - one account at 96% is the fact that
+ * matters, and an average would hide it behind three idle ones.
+ */
+export function buildQuotaSummary(input: QuotaTotals): string | null {
 	if (input.accounts === 0) return null;
 	return join([
 		count(input.accounts, 'account'),
-		input.needsLogin > 0 ? `${formatNumber(input.needsLogin)} needs login` : null,
+		quotaNeedsLoginText(input),
 		input.peakPercent !== null ? `peak window ${Math.round(input.peakPercent)}%` : null,
 		input.sampledAtMs !== null ? `sampled ${formatRelativeTime(input.sampledAtMs)}` : null,
 	]);
+}
+
+/** One line's worth of totals from several quota sources. */
+export function mergeQuotaTotals(all: readonly QuotaTotals[]): QuotaTotals {
+	const highest = (a: number | null, b: number | null) =>
+		a === null ? b : b === null ? a : Math.max(a, b);
+	return all.reduce<QuotaTotals>(
+		(sum, next) => ({
+			accounts: sum.accounts + next.accounts,
+			agents: sum.agents + next.agents,
+			needsLogin: sum.needsLogin + next.needsLogin,
+			peakPercent: highest(sum.peakPercent, next.peakPercent),
+			sampledAtMs: highest(sum.sampledAtMs, next.sampledAtMs),
+		}),
+		{ accounts: 0, agents: 0, needsLogin: 0, peakPercent: null, sampledAtMs: null }
+	);
 }
 
 /**
@@ -267,7 +308,7 @@ export function buildModalOwnedFooterSummary(
 	if (!ctx.data) return null;
 	switch (tab) {
 		case 'overview':
-			return buildOverviewSummary(ctx.data, ctx.sessions);
+			return buildOverviewSummary(ctx.data);
 		case 'agent-overview':
 			return buildAgentOverviewSummary(ctx.sessions, ctx.data);
 		case 'activity':
@@ -276,7 +317,7 @@ export function buildModalOwnedFooterSummary(
 			return buildTokensSummary(ctx.data);
 		default:
 			// Panel-owned: 'agents', 'groups', 'autorun', 'cue', 'shortcuts',
-			// 'anthropic-usage', 'codex-usage'.
+			// 'provider-usage'.
 			return null;
 	}
 }

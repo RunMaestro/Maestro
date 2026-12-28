@@ -7,13 +7,17 @@
  */
 
 import type {
+	CueAutoRunConfig,
 	CueCommand,
 	CueCommandMode,
 	CueEventType,
+	CueGitHubState,
 	CueNotifyConfig,
+	CuePermissionMode,
 	CueGraphSession as SharedCueGraphSession,
 } from './cue';
 export type { CueCommand, CueCommandMode, CueEventType, CueNotifyConfig } from './cue';
+import type { CueCarriedFields } from './cue/editor-carried-fields';
 import type { EffortLevel, ModelTier } from './modelTiers';
 
 /** Cue brand color - single source of truth for all Cue UI */
@@ -60,13 +64,22 @@ export interface TriggerNodeData {
 	/** User-defined label overriding the default event-type label (e.g. "Morning Check") */
 	customLabel?: string;
 	config: {
+		plugin?: import('./cue/contracts').CuePluginSource;
 		interval_minutes?: number;
 		schedule_times?: string[];
 		schedule_days?: string[];
 		watch?: string;
+		/** `autorun.completed` only: the agent(s) whose Auto Run fires the trigger,
+		 *  by name or id. See `CueSubscription.source_session`. */
+		source_session?: string | string[];
+		/** `autorun.completed` only: stable ids for `source_session`. Round-tripped;
+		 *  dropped when the name is retyped, since the ids would no longer match it. */
+		source_session_ids?: string | string[];
 		repo?: string;
 		poll_minutes?: number;
 		filter?: Record<string, string | number | boolean>;
+		/** GitHub item state. See `CueSubscription.gh_state`. Round-tripped, not editable. */
+		gh_state?: CueGitHubState;
 		/** `github.label` only: pull requests, issues, or both. See
 		 *  `CueSubscription.gh_label_target`. */
 		gh_label_target?: 'pr' | 'issue' | 'both';
@@ -102,6 +115,16 @@ export interface TriggerNodeData {
 		 *  `CueSubscription.self_destruct_on_failure`. Round-tripped, not
 		 *  editable. */
 		self_destruct_on_failure?: boolean;
+		/** `presence.*` only: minimum absence in minutes. See
+		 *  `CueSubscription.away_minutes`. */
+		away_minutes?: number;
+		/** `presence.return` only: minutes the user must stay back before it
+		 *  fires (0 = immediately). See `CueSubscription.settle_minutes`. */
+		settle_minutes?: number;
+		/** `system.wake` only. See `CueSubscription.min_sleep_minutes`. */
+		min_sleep_minutes?: number;
+		/** `agent.idle` only. See `CueSubscription.idle_minutes`. */
+		idle_minutes?: number;
 	};
 	/** Name of the underlying Cue subscription this trigger represents on disk.
 	 *  Populated on load by `yamlToPipeline`. Every trigger node in a multi-
@@ -133,6 +156,8 @@ export interface AgentNodeData {
 	model?: string;
 	/** Effort level this node runs at. Serialized as `effort`. */
 	effort?: EffortLevel;
+	/** Execution permission level (`readonly | standard | full`). Serialized as `permission_mode`. */
+	permissionMode?: CuePermissionMode;
 	/** Stable per-instance identifier (UUID), generated when the node is
 	 *  created in the editor. Persisted in YAML via `target_node_key` /
 	 *  `fan_out_node_keys` on the owning subscription so two visual nodes
@@ -162,6 +187,11 @@ export interface CommandNodeData {
 	cliMessage?: string;
 	/** Send into a fresh AI tab when using `mode === 'cli'`. */
 	cliNewTab?: boolean;
+	/** AI tab of the target to send into. Round-tripped, not editable. See
+	 *  `CueCommandCliCall.tab`. */
+	cliTab?: string;
+	/** `CueCommand.shell_arg_mode`. Round-tripped, not editable. */
+	shellArgMode?: Extract<CueCommand, { mode: 'shell' }>['shell_arg_mode'];
 	/** Owning session that provides cwd/project root + agent_id binding. */
 	owningSessionId: string;
 	/** Cached owning session name for display. */
@@ -194,7 +224,7 @@ export interface ErrorNodeData {
 	message: string;
 }
 
-export type PipelineNodeType = 'trigger' | 'agent' | 'command' | 'error';
+type PipelineNodeType = 'trigger' | 'agent' | 'command' | 'error';
 
 export interface PipelineNode {
 	id: string;
@@ -206,7 +236,12 @@ export interface PipelineNode {
 /** Convert a CommandNodeData to the wire-format CueCommand object. */
 export function commandNodeDataToCueCommand(data: CommandNodeData): CueCommand | undefined {
 	if (data.mode === 'shell') {
-		return data.shell ? { mode: 'shell', shell: data.shell } : undefined;
+		if (!data.shell) return undefined;
+		return {
+			mode: 'shell',
+			shell: data.shell,
+			...(data.shellArgMode ? { shell_arg_mode: data.shellArgMode } : {}),
+		};
 	}
 	if (data.cliTarget) {
 		return {
@@ -216,6 +251,8 @@ export function commandNodeDataToCueCommand(data: CommandNodeData): CueCommand |
 				target: data.cliTarget,
 				message: data.cliMessage || undefined,
 				...(data.cliNewTab !== undefined ? { new_tab: data.cliNewTab } : {}),
+				// The two exclude each other, and a new tab is the newer choice.
+				...(data.cliTab && !data.cliNewTab ? { tab: data.cliTab } : {}),
 			},
 		};
 	}
@@ -227,10 +264,21 @@ export function cueCommandToCommandNodeFields(
 	cmd: CueCommand
 ): Pick<
 	CommandNodeData,
-	'mode' | 'shell' | 'cliCommand' | 'cliTarget' | 'cliMessage' | 'cliNewTab'
+	| 'mode'
+	| 'shell'
+	| 'shellArgMode'
+	| 'cliCommand'
+	| 'cliTarget'
+	| 'cliMessage'
+	| 'cliNewTab'
+	| 'cliTab'
 > {
 	if (cmd.mode === 'shell') {
-		return { mode: 'shell', shell: cmd.shell };
+		return {
+			mode: 'shell',
+			shell: cmd.shell,
+			...(cmd.shell_arg_mode ? { shellArgMode: cmd.shell_arg_mode } : {}),
+		};
 	}
 	return {
 		mode: 'cli',
@@ -238,6 +286,7 @@ export function cueCommandToCommandNodeFields(
 		cliTarget: cmd.cli.target,
 		cliMessage: cmd.cli.message,
 		...(cmd.cli.new_tab !== undefined ? { cliNewTab: cmd.cli.new_tab } : {}),
+		...(cmd.cli.tab ? { cliTab: cmd.cli.tab } : {}),
 	};
 }
 
@@ -258,6 +307,13 @@ export interface PipelineEdge {
 	 *  prompt edge and a notify edge - exactly the pair that
 	 *  `maestro-cli cue schedule --prompt --notify` writes. */
 	notify?: CueNotifyConfig;
+	/** Auto Run payload when this edge represents an `action: autorun`
+	 *  subscription. Exclusive with `prompt` and `notify`, and on the edge for
+	 *  the same reason `notify` is. Round-tripped, not editable. */
+	autoRun?: CueAutoRunConfig;
+	/** What the loaded subscription says that the graph does not show, `enabled:
+	 *  false` included. Written back on save. */
+	carried?: CueCarriedFields;
 	/** YAML subscription name this edge serializes to. Preserved across saves
 	 *  for the same reason `TriggerNodeData.subscriptionName` is: sub names are
 	 *  stable identities that `source_sub`, the layout store, and the Scheduled

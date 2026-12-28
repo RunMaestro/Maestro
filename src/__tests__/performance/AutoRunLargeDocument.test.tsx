@@ -9,23 +9,15 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { screen, fireEvent, waitFor, act } from '@testing-library/react';
 import React from 'react';
 import { AutoRun, AutoRunHandle } from '../../renderer/components/AutoRun';
-import { LayerStackProvider } from '../../renderer/contexts/LayerStackContext';
 import type { BatchRunState, SessionState } from '../../renderer/types';
-
-import { createMockTheme } from '../helpers/mockTheme';
-
-// Helper to render with LayerStackProvider (required by AutoRunSearchBar)
-const renderWithProvider = (ui: React.ReactElement) => {
-	const result = render(<LayerStackProvider>{ui}</LayerStackProvider>);
-	return {
-		...result,
-		rerender: (newUi: React.ReactElement) =>
-			result.rerender(<LayerStackProvider>{newUi}</LayerStackProvider>),
-	};
-};
+import { renderWithLayerStack } from '../helpers/renderWithLayerStack';
+import {
+	configureAutoRunMaestroMock,
+	createAutoRunDefaultProps,
+} from '../helpers/autoRunTestHarness';
 
 // Mock dependencies
 // CodeMirror cannot lay itself out in jsdom, so the Auto Run source editor is
@@ -35,145 +27,35 @@ vi.mock('../../renderer/components/FilePreview/markdownEditor', async () => {
 	return markdownEditorModuleMock();
 });
 
-vi.mock('react-markdown', () => ({
-	default: ({ children }: { children: string }) => (
-		<div data-testid="react-markdown">{children}</div>
-	),
-}));
+vi.mock('react-markdown', async () =>
+	(await import('../helpers/autoRunTestHarness')).reactMarkdownModuleMock()
+);
+vi.mock('remark-gfm', () => ({ default: {} }));
+vi.mock('react-syntax-highlighter', async () =>
+	(await import('../helpers/autoRunTestHarness')).reactSyntaxHighlighterModuleMock()
+);
+vi.mock('react-syntax-highlighter/dist/esm/styles/prism', () => ({ vscDarkPlus: {}, vs: {} }));
+vi.mock('../../renderer/components/AutoRunnerHelpModal', async () =>
+	(await import('../helpers/autoRunTestHarness')).autoRunnerHelpModalModuleMock()
+);
+vi.mock('../../renderer/components/MermaidRenderer', async () =>
+	(await import('../helpers/autoRunTestHarness')).mermaidRendererModuleMock()
+);
+vi.mock('../../renderer/components/AutoRunDocumentSelector', async () =>
+	(await import('../helpers/autoRunTestHarness')).autoRunDocumentSelectorModuleMock()
+);
+vi.mock('../../renderer/hooks/useTemplateAutocomplete', async () =>
+	(await import('../helpers/autoRunTestHarness')).useTemplateAutocompleteModuleMock()
+);
+vi.mock('../../renderer/components/TemplateAutocompleteDropdown', async () =>
+	(await import('../helpers/autoRunTestHarness')).templateAutocompleteDropdownModuleMock()
+);
 
-vi.mock('remark-gfm', () => ({
-	default: {},
-}));
-
-vi.mock('react-syntax-highlighter', () => ({
-	Prism: ({ children }: { children: string }) => (
-		<code data-testid="syntax-highlighter">{children}</code>
-	),
-}));
-
-vi.mock('react-syntax-highlighter/dist/esm/styles/prism', () => ({
-	vscDarkPlus: {},
-	vs: {},
-}));
-
-vi.mock('../../renderer/components/AutoRunnerHelpModal', () => ({
-	AutoRunnerHelpModal: ({ onClose }: { onClose: () => void }) => (
-		<div data-testid="help-modal">
-			<button onClick={onClose}>Close</button>
-		</div>
-	),
-}));
-
-vi.mock('../../renderer/components/MermaidRenderer', () => ({
-	MermaidRenderer: ({ chart }: { chart: string }) => (
-		<div data-testid="mermaid-renderer">{chart}</div>
-	),
-}));
-
-vi.mock('../../renderer/components/AutoRunDocumentSelector', () => ({
-	AutoRunDocumentSelector: ({
-		theme,
-		documents,
-		selectedDocument,
-		onSelectDocument,
-		onRefresh,
-		onChangeFolder,
-		onCreateDocument,
-		isLoading,
-	}: any) => (
-		<div data-testid="document-selector">
-			<select
-				data-testid="doc-select"
-				value={selectedDocument || ''}
-				onChange={(e) => onSelectDocument(e.target.value)}
-			>
-				{documents.map((doc: string) => (
-					<option key={doc} value={doc}>
-						{doc}
-					</option>
-				))}
-			</select>
-			<button data-testid="refresh-btn" onClick={onRefresh}>
-				Refresh
-			</button>
-			<button data-testid="change-folder-btn" onClick={onChangeFolder}>
-				Change
-			</button>
-			{isLoading && <span data-testid="loading-indicator">Loading...</span>}
-		</div>
-	),
-}));
-
-vi.mock('../../renderer/hooks/useTemplateAutocomplete', () => ({
-	useTemplateAutocomplete: ({
-		value,
-		onChange,
-	}: {
-		value: string;
-		onChange: (value: string) => void;
-	}) => ({
-		autocompleteState: {
-			isOpen: false,
-			suggestions: [],
-			selectedIndex: 0,
-			position: { top: 0, left: 0 },
-		},
-		handleKeyDown: () => false,
-		handleChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-			onChange(e.target.value);
-		},
-		selectVariable: () => {},
-		closeAutocomplete: () => {},
-		autocompleteRef: { current: null },
-	}),
-}));
-
-vi.mock('../../renderer/components/TemplateAutocompleteDropdown', () => ({
-	TemplateAutocompleteDropdown: React.forwardRef(() => null),
-}));
-
-// Helper to create mock theme
-
-// Setup window.maestro mock
-const setupMaestroMock = () => {
-	const mockMaestro = {
-		fs: {
-			readFile: vi.fn().mockResolvedValue('data:image/png;base64,abc123'),
-			readDir: vi.fn().mockResolvedValue([]),
-		},
-		autorun: {
-			listImages: vi.fn().mockResolvedValue({ success: true, images: [] }),
-			saveImage: vi.fn().mockResolvedValue({ success: true, relativePath: 'images/test-123.png' }),
-			deleteImage: vi.fn().mockResolvedValue({ success: true }),
-			writeDoc: vi.fn().mockResolvedValue(undefined),
-		},
-		settings: {
-			get: vi.fn().mockResolvedValue(null),
-			set: vi.fn().mockResolvedValue(undefined),
-		},
-	};
-
-	(window as any).maestro = mockMaestro;
-	return mockMaestro;
-};
-
-// Default props factory
-const createDefaultProps = (overrides: Partial<React.ComponentProps<typeof AutoRun>> = {}) => ({
-	theme: createMockTheme(),
-	sessionId: 'test-session-1',
-	folderPath: '/test/folder',
-	selectedFile: 'test-doc',
-	documentList: ['test-doc'],
-	content: '# Test Content\n\nSome markdown content.',
-	onContentChange: vi.fn(),
-	mode: 'edit' as const,
-	onModeChange: vi.fn(),
-	onOpenSetup: vi.fn(),
-	onRefresh: vi.fn(),
-	onSelectDocument: vi.fn(),
-	onCreateDocument: vi.fn().mockResolvedValue(true),
-	...overrides,
-});
+const createDefaultProps = (overrides: Partial<React.ComponentProps<typeof AutoRun>> = {}) =>
+	createAutoRunDefaultProps({
+		documentList: ['test-doc'],
+		...overrides,
+	});
 
 /**
  * Generate a large document with the specified number of lines
@@ -232,10 +114,10 @@ function generateSearchableDocument(lineCount: number, searchTermFrequency: numb
 }
 
 describe('AutoRun Large Document Performance', () => {
-	let mockMaestro: ReturnType<typeof setupMaestroMock>;
+	let mockMaestro: ReturnType<typeof configureAutoRunMaestroMock>;
 
 	beforeEach(() => {
-		mockMaestro = setupMaestroMock();
+		mockMaestro = configureAutoRunMaestroMock();
 		vi.useFakeTimers({ shouldAdvanceTime: true });
 	});
 
@@ -249,7 +131,7 @@ describe('AutoRun Large Document Performance', () => {
 			const largeContent = generateLargeDocument(10000);
 			const props = createDefaultProps({ content: largeContent, mode: 'edit' });
 
-			const { container } = renderWithProvider(<AutoRun {...props} />);
+			const { container } = renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 			expect(textarea).toBeInTheDocument();
@@ -261,7 +143,7 @@ describe('AutoRun Large Document Performance', () => {
 			const largeContent = generateLargeDocument(5000);
 			const props = createDefaultProps({ content: largeContent, mode: 'edit' });
 
-			renderWithProvider(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 			expect(textarea).toBeInTheDocument();
@@ -273,7 +155,7 @@ describe('AutoRun Large Document Performance', () => {
 			const largeContent = generateLargeDocument(10000);
 			const props = createDefaultProps({ content: largeContent, mode: 'edit' });
 
-			renderWithProvider(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 
@@ -289,7 +171,7 @@ describe('AutoRun Large Document Performance', () => {
 			const largeContent = generateLargeDocument(10000);
 			const props = createDefaultProps({ content: largeContent, mode: 'edit' });
 
-			renderWithProvider(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
 
@@ -310,7 +192,7 @@ describe('AutoRun Large Document Performance', () => {
 			const largeContent = generateLargeDocument(10000);
 			const props = createDefaultProps({ content: largeContent, mode: 'edit' });
 
-			renderWithProvider(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 
@@ -329,7 +211,7 @@ describe('AutoRun Large Document Performance', () => {
 			const largeContent = generateLargeDocument(10000);
 			const props = createDefaultProps({ content: largeContent, mode: 'edit' });
 
-			renderWithProvider(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 
@@ -345,7 +227,7 @@ describe('AutoRun Large Document Performance', () => {
 			const veryLargeContent = 'A'.repeat(10000) + '\n' + 'B'.repeat(5000);
 			const props = createDefaultProps({ content: veryLargeContent, mode: 'edit' });
 
-			renderWithProvider(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 			expect(textarea).toHaveValue(veryLargeContent);
@@ -356,7 +238,7 @@ describe('AutoRun Large Document Performance', () => {
 			const largeContent = generateLargeDocument(10000);
 			const props = createDefaultProps({ content: largeContent, mode: 'edit' });
 
-			renderWithProvider(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			// Initially no Save/Revert buttons
 			expect(screen.queryByText('Save')).not.toBeInTheDocument();
@@ -373,7 +255,7 @@ describe('AutoRun Large Document Performance', () => {
 			const largeContent = generateLargeDocument(10000);
 			const props = createDefaultProps({ content: largeContent, mode: 'edit' });
 
-			renderWithProvider(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 			const modifiedContent = largeContent + '\n# Added Section';
@@ -395,7 +277,7 @@ describe('AutoRun Large Document Performance', () => {
 			const largeContent = generateLargeDocument(10000);
 			const props = createDefaultProps({ content: largeContent, mode: 'edit' });
 
-			renderWithProvider(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 			fireEvent.change(textarea, { target: { value: 'Completely different content' } });
@@ -413,7 +295,7 @@ describe('AutoRun Large Document Performance', () => {
 			const largeContent = generateLargeDocument(10000);
 			const props = createDefaultProps({ content: largeContent, mode: 'edit' });
 
-			renderWithProvider(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
 
@@ -435,7 +317,7 @@ describe('AutoRun Large Document Performance', () => {
 			const largeContent = generateSearchableDocument(10000, 50);
 			const props = createDefaultProps({ content: largeContent, mode: 'edit' });
 
-			renderWithProvider(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
 
@@ -461,7 +343,7 @@ describe('AutoRun Large Document Performance', () => {
 			const largeContent = generateSearchableDocument(5000, 100);
 			const props = createDefaultProps({ content: largeContent, mode: 'edit' });
 
-			renderWithProvider(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
 
@@ -499,7 +381,7 @@ describe('AutoRun Large Document Performance', () => {
 			const largeContent = generateLargeDocument(10000);
 			const props = createDefaultProps({ content: largeContent, mode: 'edit' });
 
-			renderWithProvider(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
 
@@ -521,7 +403,7 @@ describe('AutoRun Large Document Performance', () => {
 			const largeContent = generateSearchableDocument(1000, 100); // 10 matches
 			const props = createDefaultProps({ content: largeContent, mode: 'edit' });
 
-			renderWithProvider(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
 
@@ -561,7 +443,7 @@ describe('AutoRun Large Document Performance', () => {
 				generateLargeDocument(5000) + '\nSpecial chars: [test] (test) {test} $test^ .test* +test?';
 			const props = createDefaultProps({ content: contentWithSpecialChars, mode: 'edit' });
 
-			renderWithProvider(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
 
@@ -586,7 +468,7 @@ describe('AutoRun Large Document Performance', () => {
 			const content = 'XYZABC xyzabc XyzAbc xYzAbC';
 			const props = createDefaultProps({ content, mode: 'edit' });
 
-			renderWithProvider(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
 
@@ -609,7 +491,7 @@ describe('AutoRun Large Document Performance', () => {
 			const largeContent = generateLargeDocument(5000);
 			const props = createDefaultProps({ content: largeContent, mode: 'edit' });
 
-			renderWithProvider(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
 
@@ -631,7 +513,7 @@ describe('AutoRun Large Document Performance', () => {
 			const largeContent = generateSearchableDocument(5000, 100);
 			const props = createDefaultProps({ content: largeContent, mode: 'edit' });
 
-			renderWithProvider(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
 
@@ -674,7 +556,7 @@ describe('AutoRun Large Document Performance', () => {
 			const largeContent = generateLargeDocument(10000);
 			const props = createDefaultProps({ content: largeContent, mode: 'preview' });
 
-			renderWithProvider(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			expect(screen.getByTestId('react-markdown')).toBeInTheDocument();
 		});
@@ -684,7 +566,7 @@ describe('AutoRun Large Document Performance', () => {
 			const largeContent = generateLargeDocument(5000);
 			const props = createDefaultProps({ content: largeContent, mode: 'preview' });
 
-			renderWithProvider(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			expect(screen.getByTestId('react-markdown')).toBeInTheDocument();
 		});
@@ -698,7 +580,7 @@ describe('AutoRun Large Document Performance', () => {
 				onModeChange,
 			});
 
-			renderWithProvider(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			// Initially in edit mode
 			expect(screen.getByRole('textbox')).toBeInTheDocument();
@@ -718,7 +600,7 @@ describe('AutoRun Large Document Performance', () => {
 				onStateChange,
 			});
 
-			renderWithProvider(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
 
@@ -738,7 +620,7 @@ describe('AutoRun Large Document Performance', () => {
 				onModeChange,
 			});
 
-			renderWithProvider(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
 
@@ -758,7 +640,7 @@ describe('AutoRun Large Document Performance', () => {
 
 			const props = createDefaultProps({ content: taskContent, mode: 'preview' });
 
-			renderWithProvider(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			expect(screen.getByTestId('react-markdown')).toBeInTheDocument();
 		});
@@ -777,7 +659,7 @@ describe('AutoRun Large Document Performance', () => {
 
 			const props = createDefaultProps({ content: codeContent, mode: 'preview' });
 
-			renderWithProvider(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			expect(screen.getByTestId('react-markdown')).toBeInTheDocument();
 		});
@@ -797,7 +679,7 @@ describe('AutoRun Large Document Performance', () => {
 
 			const props = createDefaultProps({ content: headerContent, mode: 'preview' });
 
-			renderWithProvider(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			expect(screen.getByTestId('react-markdown')).toBeInTheDocument();
 		});
@@ -810,7 +692,7 @@ describe('AutoRun Large Document Performance', () => {
 				initialPreviewScrollPos: 500,
 			});
 
-			renderWithProvider(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			expect(screen.getByTestId('react-markdown')).toBeInTheDocument();
 		});
@@ -826,7 +708,7 @@ describe('AutoRun Large Document Performance', () => {
 				onModeChange,
 			});
 
-			const { rerender } = renderWithProvider(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Rapid mode switches
 			for (let i = 0; i < 10; i++) {
@@ -848,7 +730,7 @@ describe('AutoRun Large Document Performance', () => {
 				onModeChange,
 			});
 
-			const { rerender } = renderWithProvider(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Edit the content
 			const textarea = screen.getByRole('textbox');
@@ -872,7 +754,7 @@ describe('AutoRun Large Document Performance', () => {
 			const whitespaceContent = '\n'.repeat(2000) + ' '.repeat(1000);
 			const props = createDefaultProps({ content: whitespaceContent, mode: 'edit' });
 
-			renderWithProvider(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 			expect(textarea).toHaveValue(whitespaceContent);
@@ -884,7 +766,7 @@ describe('AutoRun Large Document Performance', () => {
 			const content = Array(100).fill(longLine).join('\n');
 			const props = createDefaultProps({ content, mode: 'edit' });
 
-			renderWithProvider(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 			expect(textarea).toBeInTheDocument();
@@ -901,7 +783,7 @@ describe('AutoRun Large Document Performance', () => {
 
 			const props = createDefaultProps({ content: unicodeContent, mode: 'edit' });
 
-			renderWithProvider(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 			expect(textarea).toHaveValue(unicodeContent);
@@ -911,7 +793,7 @@ describe('AutoRun Large Document Performance', () => {
 			const largeContent = generateLargeDocument(10000);
 			const props = createDefaultProps({ content: largeContent, mode: 'edit' });
 
-			const { rerender } = renderWithProvider(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Rerender with empty content
 			rerender(<AutoRun {...props} content="" contentVersion={1} />);
@@ -928,7 +810,7 @@ describe('AutoRun Large Document Performance', () => {
 				contentVersion: 0,
 			});
 
-			const { rerender } = renderWithProvider(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 
@@ -946,7 +828,7 @@ describe('AutoRun Large Document Performance', () => {
 			const largeContent = generateLargeDocument(5000);
 			const props = createDefaultProps({ content: largeContent, mode: 'edit' });
 
-			renderWithProvider(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
 
@@ -968,7 +850,7 @@ describe('AutoRun Large Document Performance', () => {
 				sessionId: 'session-1',
 			});
 
-			const { rerender } = renderWithProvider(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Edit the content
 			const textarea = screen.getByRole('textbox');
@@ -990,7 +872,7 @@ describe('AutoRun Large Document Performance', () => {
 				selectedFile: 'doc1',
 			});
 
-			const { rerender } = renderWithProvider(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Edit the content
 			const textarea = screen.getByRole('textbox');
@@ -1014,7 +896,7 @@ describe('AutoRun Large Document Performance', () => {
 			const veryLargeContent = generateLargeDocument(5000);
 			const props = createDefaultProps({ content: veryLargeContent, mode: 'edit' });
 
-			renderWithProvider(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 			expect(textarea).toBeInTheDocument();
@@ -1024,7 +906,7 @@ describe('AutoRun Large Document Performance', () => {
 			const veryLargeContent = generateSearchableDocument(5000, 100);
 			const props = createDefaultProps({ content: veryLargeContent, mode: 'edit' });
 
-			renderWithProvider(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
 
@@ -1047,7 +929,7 @@ describe('AutoRun Large Document Performance', () => {
 			const veryLargeContent = generateLargeDocument(5000);
 			const props = createDefaultProps({ content: veryLargeContent, mode: 'preview' });
 
-			renderWithProvider(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			expect(screen.getByTestId('react-markdown')).toBeInTheDocument();
 		});

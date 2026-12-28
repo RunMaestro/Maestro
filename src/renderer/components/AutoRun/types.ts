@@ -1,6 +1,7 @@
 import type { BatchRunState, SessionState, Theme, Shortcut } from '../../types';
 import type { DocumentTaskCount } from './AutoRunDocumentSelector';
 import type { FileNode } from '../../types/fileTree';
+import type { FileLinkClickOptions } from '../../utils/fileLinks/clickOptions';
 
 export interface AutoRunProps {
 	theme: Theme;
@@ -26,7 +27,7 @@ export interface AutoRunProps {
 	// link works in a file-preview tab.
 	projectFileTree?: FileNode[];
 	projectRoot?: string;
-	onOpenProjectFile?: (path: string, options?: { openInNewTab?: boolean }) => void;
+	onOpenProjectFile?: (path: string, options?: FileLinkClickOptions) => void;
 
 	// Content state
 	content: string;
@@ -104,7 +105,8 @@ export interface AutoRunHandle {
 	focus: () => void;
 	switchMode: (mode: 'edit' | 'preview') => void;
 	isDirty: () => boolean;
-	save: () => Promise<void>;
+	/** Resolves to whether the text is on disk. A failure has already been shown to the user. */
+	save: () => Promise<boolean>;
 	revert: () => void;
 	openResetTasksModal: () => void;
 	getCompletedTaskCount: () => number;

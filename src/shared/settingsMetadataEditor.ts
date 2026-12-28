@@ -14,6 +14,13 @@ export const EDITOR_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		default: false,
 		category: 'editor',
 	},
+	confirmQuitWhileBusy: {
+		description:
+			'Ask before quitting Maestro or closing its main window while agents are working (thinking agents, Auto Runs, terminal tasks, Cue runs, group chats).',
+		type: 'boolean',
+		default: true,
+		category: 'advanced',
+	},
 	conductorProfile: {
 		description: 'Custom persona/instructions for the conductor (system prompt context).',
 		type: 'string',
@@ -43,7 +50,7 @@ export const EDITOR_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 	},
 	sendButtonMenu: {
 		description:
-			'When true (default), clicking Send while the agent is working opens a menu to Queue, Force Send, Steer, or Queue Held. When false, a click always sends at once, the same as Enter.',
+			'When true (default), clicking Send while the agent is working opens a menu to Queue, Force Send, Steer, or Queue Held. When false, a click always sends at once, the same as Enter. A touch tap always sends; a long-press opens the menu.',
 		type: 'boolean',
 		default: true,
 		category: 'editor',
@@ -176,6 +183,13 @@ export const EDITOR_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		description: 'Automatically name tabs based on the first message or task.',
 		type: 'boolean',
 		default: true,
+		category: 'editor',
+	},
+	shortenLongTabNames: {
+		description:
+			'Cut an auto-generated tab name longer than 40 characters at a word boundary. Off keeps the full name (up to 80 characters).',
+		type: 'boolean',
+		default: false,
 		category: 'editor',
 	},
 	newTabPlacement: {

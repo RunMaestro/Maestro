@@ -13,6 +13,7 @@ import { describe, it, expect } from 'vitest';
 import {
 	hasValidQuotaWindow,
 	hasUsefulAnthropicQuotaDetails,
+	hasUsefulAntigravityQuotaDetails,
 	hasUsefulCodexQuotaDetails,
 } from '../../shared/usageQuota';
 
@@ -64,6 +65,21 @@ describe('hasUsefulAnthropicQuotaDetails', () => {
 });
 
 describe('hasUsefulCodexQuotaDetails', () => {
+	it.each([
+		{ kind: 'balance', balance: 12.5 },
+		{ kind: 'balance', balance: 0 },
+		{ kind: 'unlimited' },
+	] as const)('accepts authenticated credit-only snapshots: %j', (credits) => {
+		expect(hasUsefulCodexQuotaDetails({ authState: 'authenticated', credits })).toBe(true);
+	});
+
+	it.each(['missing_auth', 'error'])(
+		'rejects credit-only snapshots with auth state %s',
+		(authState) => {
+			expect(hasUsefulCodexQuotaDetails({ authState, credits: { kind: 'unlimited' } })).toBe(false);
+		}
+	);
+
 	it('accepts an authenticated snapshot with any one valid window', () => {
 		expect(hasUsefulCodexQuotaDetails({ authState: 'authenticated', session: WINDOW })).toBe(true);
 		expect(hasUsefulCodexQuotaDetails({ authState: 'authenticated', weekly: WINDOW })).toBe(true);
@@ -82,5 +98,19 @@ describe('hasUsefulCodexQuotaDetails', () => {
 		expect(hasUsefulCodexQuotaDetails({ authState: 'authenticated', additionalLimits: [] })).toBe(
 			false
 		);
+	});
+});
+
+describe('hasUsefulAntigravityQuotaDetails', () => {
+	it('accepts a window that has not started, which has no reset time', () => {
+		expect(
+			hasUsefulAntigravityQuotaDetails({
+				windows: [{ id: 'gemini-5h', label: 'Gemini (5h)', percent: 0 }],
+			})
+		).toBe(true);
+	});
+
+	it('rejects an account with no metered window', () => {
+		expect(hasUsefulAntigravityQuotaDetails({ windows: [] })).toBe(false);
 	});
 });

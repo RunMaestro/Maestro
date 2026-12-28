@@ -24,11 +24,16 @@
 import React from 'react';
 import type { Theme } from '../../../types';
 import { openUrl } from '../../../utils/openUrl';
+import { splitLinkFragment } from '../../../utils/fileLinks/wikiReference';
 import { fileUrlToPath, openFileUrl } from '../../../utils/openFileUrl';
 import { openMaestroLink } from '../../../utils/openMaestroLink';
 import { RenderedMentionChip } from './RenderedMentionChip';
 import { parseConcertoHref, flashConcertoTarget } from '../../../utils/concertoLinks';
 import { notifyToast } from '../../../stores/notificationStore';
+import { useSettingsStore } from '../../../stores/settingsStore';
+import { isWebUrl } from '../../../../shared/urlRoutingHint';
+import { getBasename, isAbsolutePath } from '../../../../shared/formatters';
+import type { FileLinkClickOptions } from '../../../utils/fileLinks/clickOptions';
 
 export interface MarkdownLinkBehavior {
 	/** Chat: handle http/file/git destinations inline via openUrl/openPath. */
@@ -39,7 +44,8 @@ export interface MarkdownLinkBehavior {
 	relativeAsFile?: boolean;
 	/**
 	 * Pass `{ openInNewTab }` to onFileClick for `maestro-file://` links (doc).
-	 * Chat omits options to preserve its historical single-argument call shape.
+	 * Chat omits it to preserve its historical single-argument call shape. A
+	 * link that names a heading passes `{ heading }` on every surface.
 	 */
 	fileClickOptions?: boolean;
 }
@@ -50,7 +56,7 @@ export interface MarkdownLinkConfig {
 	linkColor?: 'accent' | 'accentText';
 	/** Project root for resolving relative file paths to absolute (context menu). */
 	projectRoot?: string;
-	onFileClick?: (filePath: string, options?: { openInNewTab?: boolean }) => void;
+	onFileClick?: (filePath: string, options?: FileLinkClickOptions) => void;
 	onExternalLinkClick?: (href: string, options?: { ctrlKey?: boolean }) => void;
 	onAnchorClick?: (anchorId: string) => void;
 	/** Container for in-component anchor scrolling (falls back to document). */
@@ -116,6 +122,13 @@ export function createMarkdownLink(config: MarkdownLinkConfig) {
 		// agent's chat can point at a Movement/Cadenza instead of re-typing it.
 		const concertoTarget = parseConcertoHref(href);
 		if (concertoTarget) {
+			// With the Concerto Encore Feature off the link is plain text: no chip,
+			// no click handler, nothing that names the disabled feature. Read at
+			// render (not subscribed) because react-markdown and the tests call
+			// this positionally; the next message render picks up a flag change.
+			if (useSettingsStore.getState().encoreFeatures?.concerto !== true) {
+				return React.createElement(React.Fragment, null, children);
+			}
 			const notifyUnavailable = () =>
 				notifyToast({
 					color: 'orange',
@@ -155,6 +168,7 @@ export function createMarkdownLink(config: MarkdownLinkConfig) {
 		const filePath =
 			dataFilePath ??
 			(href?.startsWith('maestro-file://') ? href.replace('maestro-file://', '') : null);
+		const heading = props['data-maestro-heading'] as string | undefined;
 		const isAnchorLink = Boolean(href && href.startsWith('#'));
 
 		const handleClick = (e: React.MouseEvent) => {
@@ -162,7 +176,11 @@ export function createMarkdownLink(config: MarkdownLinkConfig) {
 			const openInNewTab = e.metaKey || e.ctrlKey;
 
 			if (isMaestroFile && filePath && onFileClick) {
-				if (behavior.fileClickOptions) onFileClick(filePath, { openInNewTab });
+				const options: FileLinkClickOptions = {
+					...(behavior.fileClickOptions ? { openInNewTab } : {}),
+					...(heading ? { heading } : {}),
+				};
+				if (Object.keys(options).length > 0) onFileClick(filePath, options);
 				else onFileClick(filePath);
 				return;
 			}
@@ -195,7 +213,7 @@ export function createMarkdownLink(config: MarkdownLinkConfig) {
 				// it to the same ctrlKey inversion openUrl expects (#1060).
 				if (openFileUrl(href, onFileClick)) return;
 
-				if (/^https?:\/\//.test(href)) {
+				if (isWebUrl(href)) {
 					openUrl(href, { ctrlKey: e.metaKey || e.ctrlKey });
 				} else {
 					// gitToHttps is a pure string transform (no throw); convert and open
@@ -209,7 +227,7 @@ export function createMarkdownLink(config: MarkdownLinkConfig) {
 			}
 
 			// Doc: route external links through the caller's callback.
-			if (onExternalLinkClick && /^https?:\/\/|^mailto:/.test(href)) {
+			if (onExternalLinkClick && (isWebUrl(href) || /^mailto:/.test(href))) {
 				onExternalLinkClick(href, { ctrlKey: e.metaKey || e.ctrlKey });
 				return;
 			}
@@ -219,9 +237,13 @@ export function createMarkdownLink(config: MarkdownLinkConfig) {
 				behavior.relativeAsFile &&
 				onFileClick &&
 				!href.startsWith('mailto:') &&
-				!/^https?:\/\//.test(href)
+				!isWebUrl(href)
 			) {
-				onFileClick(href, { openInNewTab });
+				const split = splitLinkFragment(href);
+				onFileClick(split?.path ?? href, {
+					openInNewTab,
+					...(split?.heading ? { heading: split.heading } : {}),
+				});
 			}
 		};
 
@@ -236,13 +258,19 @@ export function createMarkdownLink(config: MarkdownLinkConfig) {
 					if (targetPath && onFileContextMenu) {
 						e.preventDefault();
 						e.stopPropagation();
-						// Resolve to absolute path for file operations.
-						const absPath = targetPath.startsWith('/')
+						// Resolve to absolute path for file operations. A Windows drive
+						// path (`D:/a.png`, from `file:///D:/a.png`) is already absolute.
+						// Under a POSIX project root a leading `\` is part of a file name,
+						// not a root, so only `/` and a drive letter count as absolute.
+						const isAbsolute = projectRoot?.startsWith('/')
+							? targetPath.startsWith('/') || /^[a-zA-Z]:[/\\]/.test(targetPath)
+							: isAbsolutePath(targetPath);
+						const absPath = isAbsolute
 							? targetPath
 							: projectRoot
 								? `${projectRoot}/${targetPath}`
 								: targetPath;
-						const fileName = targetPath.split('/').pop() || targetPath;
+						const fileName = getBasename(targetPath) || targetPath;
 						onFileContextMenu(e, absPath, fileName);
 					} else if (href && onLinkContextMenu) {
 						e.preventDefault();

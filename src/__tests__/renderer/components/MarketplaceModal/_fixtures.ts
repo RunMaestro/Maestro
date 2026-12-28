@@ -2,30 +2,16 @@ import type {
 	MarketplaceManifest,
 	MarketplacePlaybook,
 } from '../../../../shared/marketplace-types';
-import type { Theme } from '../../../../renderer/types';
+import { createMockTheme } from '../../../helpers/mockTheme';
 
-export const mockTheme: Theme = {
+export const mockTheme = createMockTheme({
 	id: 'test-theme',
 	name: 'Test',
-	mode: 'dark',
 	colors: {
-		bgMain: '#111',
-		bgSidebar: '#222',
-		bgActivity: '#333',
-		border: '#444',
-		textMain: '#fff',
-		textDim: '#aaa',
-		accent: '#5af',
-		accentDim: '#5af880',
-		accentText: '#5af',
-		accentForeground: '#000',
-		success: '#0f0',
-		warning: '#ff0',
-		error: '#f00',
 		info: '#09f',
 		textInverse: '#000',
-	},
-};
+	} as Record<string, string>,
+});
 
 export function makePlaybook(overrides: Partial<MarketplacePlaybook> = {}): MarketplacePlaybook {
 	return {

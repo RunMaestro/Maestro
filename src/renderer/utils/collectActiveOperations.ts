@@ -9,14 +9,16 @@
  * "Quit when idle" watcher (decide when everything has finally gone quiet).
  *
  * Feedback drafts are deliberately absent. They persist to disk and are
- * resumable, and the quit handler writes the live editor out before asking this
- * question, so a draft is neither an operation to wait for nor work at risk.
+ * resumable, and every confirmed quit writes out the editor open in each window
+ * first (`saveSessionsAndConfirmQuit`), so a draft is neither an operation to
+ * wait for nor work at risk.
  */
 
 import { useSessionStore } from '../stores/sessionStore';
 import { useBatchStore, selectActiveBatchSessionIds } from '../stores/batchStore';
 import { useGroupChatStore } from '../stores/groupChatStore';
 import { getBusyGroupChatIds } from './groupChatStatus';
+import { getActiveShellCommandCount } from '../services/shellCommand';
 
 export interface ActiveOperationsSnapshot {
 	/** Number of AI agents currently thinking (busySource 'ai', non-terminal). */
@@ -29,6 +31,8 @@ export interface ActiveOperationsSnapshot {
 	activeCueRunCount: number;
 	/** Count of group chats that aren't idle (moderator thinking or agents working). */
 	activeGroupChatCount: number;
+	/** Count of in-flight command-card shell runs (`!` commands). */
+	activeShellCommandCount: number;
 	/**
 	 * True when at least one real operation is in flight. This is the gate the
 	 * idle-quit watcher waits to clear.
@@ -36,28 +40,43 @@ export interface ActiveOperationsSnapshot {
 	hasActiveOperations: boolean;
 }
 
+export interface CollectActiveOperationsOptions {
+	/**
+	 * Agents whose Auto Run should not count as an active operation: neither the
+	 * run itself nor the agent's busy state while it works a task. The
+	 * "Quit when idle" watcher passes the runs it will save and resume, so it
+	 * waits only for the rest.
+	 */
+	ignoreAutoRunSessionIds?: readonly string[];
+}
+
 /**
- * Snapshots every active-operation source. Reads stores synchronously via
- * getState() and queries the main process for terminal/Cue activity. Never
- * throws - IPC failures degrade to "nothing running" for that source.
+ * Query the main process for running child processes inside terminal tabs.
+ *
+ * When `failClosed` is false (the default, used by quit confirmation and Quit
+ * when idle), an IPC failure degrades to `[]`. When `failClosed` is true (used
+ * by unattended update/relaunch checks), the error is rethrown so the caller
+ * holds the restart instead of guessing that nothing is running.
  */
-export async function collectActiveOperations(): Promise<ActiveOperationsSnapshot> {
-	const sessions = useSessionStore.getState().sessions;
-
-	// Thinking AI agents (terminal-driven busy state doesn't count here).
-	const busyAgents = sessions.filter(
-		(s) => s.state === 'busy' && s.busySource === 'ai' && s.toolType !== 'terminal'
-	);
-
-	// Auto Run batches in progress (processor may sit between tasks with the
-	// agent momentarily idle, so this is tracked independently of busy state).
-	const activeBatchSessionIds = selectActiveBatchSessionIds(useBatchStore.getState());
-
-	// Running terminal child processes (long builds, test runs, etc.).
-	let activeTerminalTasks: string[] = [];
+export async function getActiveTerminalTasks(
+	sessions: ReturnType<typeof useSessionStore.getState>['sessions'],
+	options?: { failClosed?: boolean }
+): Promise<string[]> {
+	const failClosed = options?.failClosed === true;
 	try {
-		const activeProcesses = await window.maestro.process.getActiveProcesses();
-		activeTerminalTasks = activeProcesses
+		const activeProcesses = failClosed
+			? await window.maestro.process.getActiveProcesses({
+					bypassCache: true,
+					includeRemoteTerminalWork: true,
+				})
+			: await window.maestro.process.getActiveProcesses();
+		if (
+			failClosed &&
+			activeProcesses.some((p) => p.isTerminal && p.childProcessesUnknown === true)
+		) {
+			throw new Error('Could not inspect terminal child processes');
+		}
+		return activeProcesses
 			.filter((p) => p.isTerminal && p.childProcesses && p.childProcesses.length > 0)
 			.flatMap((p) => {
 				const session = sessions.find((s) => p.sessionId.startsWith(s.id));
@@ -67,9 +86,38 @@ export async function collectActiveOperations(): Promise<ActiveOperationsSnapsho
 					return `${agentName}: ${cmdBasename}`;
 				});
 			});
-	} catch {
+	} catch (error) {
+		if (failClosed) throw error;
 		// If we can't fetch processes, treat as no terminal tasks.
+		return [];
 	}
+}
+
+/**
+ * Snapshots every active-operation source. Reads stores synchronously via
+ * getState() and queries the main process for terminal/Cue activity. Never
+ * throws - IPC failures degrade to "nothing running" for that source.
+ */
+export async function collectActiveOperations(
+	options: CollectActiveOperationsOptions = {}
+): Promise<ActiveOperationsSnapshot> {
+	const sessions = useSessionStore.getState().sessions;
+	const ignored = new Set(options.ignoreAutoRunSessionIds ?? []);
+
+	// Thinking AI agents (terminal-driven busy state doesn't count here).
+	const busyAgents = sessions.filter(
+		(s) =>
+			s.state === 'busy' && s.busySource === 'ai' && s.toolType !== 'terminal' && !ignored.has(s.id)
+	);
+
+	// Auto Run batches in progress (processor may sit between tasks with the
+	// agent momentarily idle, so this is tracked independently of busy state).
+	const activeBatchSessionIds = selectActiveBatchSessionIds(useBatchStore.getState()).filter(
+		(id) => !ignored.has(id)
+	);
+
+	// Running terminal child processes (long builds, test runs, etc.).
+	const activeTerminalTasks = await getActiveTerminalTasks(sessions);
 
 	// In-flight Maestro Cue runs across all executors.
 	let activeCueRunCount = 0;
@@ -89,13 +137,15 @@ export async function collectActiveOperations(): Promise<ActiveOperationsSnapsho
 	// state pair for the active room versus the rest.
 	const gcStore = useGroupChatStore.getState();
 	const activeGroupChatCount = getBusyGroupChatIds(gcStore.groupChats, gcStore).length;
+	const activeShellCommandCount = getActiveShellCommandCount();
 
 	const hasActiveOperations =
 		busyAgents.length > 0 ||
 		activeBatchSessionIds.length > 0 ||
 		activeTerminalTasks.length > 0 ||
 		activeCueRunCount > 0 ||
-		activeGroupChatCount > 0;
+		activeGroupChatCount > 0 ||
+		activeShellCommandCount > 0;
 
 	return {
 		busyAgentCount: busyAgents.length,
@@ -103,6 +153,7 @@ export async function collectActiveOperations(): Promise<ActiveOperationsSnapsho
 		activeTerminalTasks,
 		activeCueRunCount,
 		activeGroupChatCount,
+		activeShellCommandCount,
 		hasActiveOperations,
 	};
 }

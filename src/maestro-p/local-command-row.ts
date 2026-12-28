@@ -24,14 +24,42 @@
 // Prompt commands (custom commands, skills) also start with `/` but expand
 // into a model turn that ends with `end_turn` as usual; they write no
 // `<local-command-stdout>` row, so they are unaffected.
+//
+// A command claude does not have writes neither: the TUI logs one
+// `{ type: 'system', subtype: 'informational', content: 'Unknown command: /x' }`
+// row and goes idle, so that row ends the turn too, as a failure.
 
 import { stripAnsiCodes } from '../shared/stringUtils';
 
 const OUTPUT_TAG = /<local-command-(stdout|stderr)>([\s\S]*?)<\/local-command-\1>/g;
+const UNKNOWN_COMMAND = /^Unknown command: \/\S+/;
 
 /** True when the TUI will run this prompt as a slash command. */
 export function isSlashCommandPrompt(prompt: string): boolean {
 	return prompt.trimStart().startsWith('/');
+}
+
+// The commands that move claude onto a new session: `/clear` and its aliases.
+const SESSION_ROTATING_COMMANDS = new Set(['/clear', '/reset', '/new']);
+
+/** True when this prompt is a command that moves claude onto a new session. */
+export function rotatesSession(prompt: string): boolean {
+	const command = prompt.trimStart().split(/\s/, 1)[0];
+	return SESSION_ROTATING_COMMANDS.has(command);
+}
+
+/**
+ * The sessions a new transcript was made from, read from its `derived-from` row
+ * (`/clear` writes `{ sessions: [{ id: <cleared session>, via: 'clear' }] }`,
+ * claude 2.1.353). Null for every other row.
+ */
+export function derivedFromSessionIds(entry: unknown): string[] | null {
+	if (!entry || typeof entry !== 'object') return null;
+	const row = entry as { type?: unknown; sessions?: unknown };
+	if (row.type !== 'derived-from' || !Array.isArray(row.sessions)) return null;
+	return row.sessions
+		.map((s) => (s && typeof s === 'object' ? (s as { id?: unknown }).id : undefined))
+		.filter((id): id is string => typeof id === 'string');
 }
 
 /**
@@ -59,6 +87,58 @@ export function localCommandOutput(entry: unknown): string | null {
 		parts.push(stripAnsiCodes(match[2]).trim());
 	}
 	return matched ? parts.filter(Boolean).join('\n') : null;
+}
+
+/**
+ * Claude's refusal of a slash command it does not have (`Unknown command:
+ * /commit`), ANSI-stripped and trimmed, when `entry` is that row. Null for
+ * every other row.
+ */
+export function unknownSlashCommandError(entry: unknown): string | null {
+	const text = informationalText(entry);
+	return text !== null && UNKNOWN_COMMAND.test(text) ? text : null;
+}
+
+// A UserPromptSubmit hook that exits 2 blocks the prompt: claude records this
+// informational row, puts the prompt back in its editor, and no turn follows
+// (claude 2.1.353). `claude -p` ends there too, with the row's text as a
+// successful result and no turns.
+const PROMPT_BLOCKED_BY_HOOK = /^UserPromptSubmit operation blocked by hook\b/;
+
+/**
+ * Claude's notice that a UserPromptSubmit hook blocked the prompt, ANSI-stripped
+ * and trimmed, when `entry` is that row. Null for every other row.
+ */
+export function promptBlockedByHookMessage(entry: unknown): string | null {
+	const text = informationalText(entry);
+	return text !== null && PROMPT_BLOCKED_BY_HOOK.test(text) ? text : null;
+}
+
+function informationalText(entry: unknown): string | null {
+	if (!entry || typeof entry !== 'object') return null;
+	const e = entry as Record<string, unknown>;
+	if (e.type !== 'system' || e.subtype !== 'informational' || typeof e.content !== 'string') {
+		return null;
+	}
+	return stripAnsiCodes(e.content).trim();
+}
+
+const COMMAND_NAME_TAG = /<command-name>(\/[^<\s]+)<\/command-name>/;
+
+/** The command a `<command-name>` row announces (`/clear`), or null for every other row. */
+export function localCommandName(entry: unknown): string | null {
+	if (!entry || typeof entry !== 'object') return null;
+	const e = entry as Record<string, unknown>;
+	if (e.type !== 'user' || !e.message || typeof e.message !== 'object') return null;
+	const text = contentText((e.message as { content?: unknown }).content);
+	return text?.match(COMMAND_NAME_TAG)?.[1] ?? null;
+}
+
+/** True for a row of a conversation: a prompt the user sent or a reply. */
+export function isConversationRow(entry: unknown): boolean {
+	if (!entry || typeof entry !== 'object') return false;
+	const e = entry as Record<string, unknown>;
+	return e.type === 'assistant' || (e.type === 'user' && e.isMeta !== true);
 }
 
 function contentText(content: unknown): string | null {

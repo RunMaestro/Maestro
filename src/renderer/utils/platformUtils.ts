@@ -14,8 +14,9 @@
 
 import { isWebDesktop } from './runtimeContext';
 
-function getPlatform(): string {
-	return (window as any).maestro?.platform ?? '';
+/** The host's `process.platform` value (`darwin`, `win32`, `linux`), or '' when unknown. */
+export function getPlatform(): string {
+	return typeof window !== 'undefined' ? ((window as any).maestro?.platform ?? '') : '';
 }
 
 /**
@@ -47,6 +48,16 @@ export function isMacOSKeyboard(): boolean {
 		return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 	}
 	return isMacOSPlatform();
+}
+
+/**
+ * Whether the page is drawn by WebKit: desktop Safari, and every browser on iOS
+ * (Chrome and Firefox there are WebKit too). This is the CLIENT's engine, not the
+ * host platform above, so it has to come from the user agent. Electron, Chrome,
+ * Edge and Android all carry a `Chrome/` token as well.
+ */
+export function isWebKitEngine(userAgent: string = navigator.userAgent): boolean {
+	return userAgent.includes('AppleWebKit/') && !userAgent.includes('Chrome/');
 }
 
 /**

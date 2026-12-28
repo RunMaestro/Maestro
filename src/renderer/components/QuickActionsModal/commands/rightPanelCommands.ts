@@ -10,11 +10,14 @@ interface BuildRightPanelCommandsArgs {
 	setQuickActionOpen: (open: boolean) => void;
 	onToggleAutoRunExpanded?: () => void;
 	onAutoRunResetTasks?: () => void;
+	/** "Show last Auto Run programme": the newest finished run, printed. */
+	onOpenAutoRunProgramme?: () => void;
 	shortcuts: {
 		goToFiles?: QuickAction['shortcut'];
 		goToHistory?: QuickAction['shortcut'];
 		goToAutoRun?: QuickAction['shortcut'];
 		toggleAutoRunExpanded?: QuickAction['shortcut'];
+		autoRunProgramme?: QuickAction['shortcut'];
 	};
 }
 
@@ -27,6 +30,7 @@ export function buildRightPanelCommands({
 	setQuickActionOpen,
 	onToggleAutoRunExpanded,
 	onAutoRunResetTasks,
+	onOpenAutoRunProgramme,
 	shortcuts,
 }: BuildRightPanelCommandsArgs): QuickAction[] {
 	const commands: QuickAction[] = [
@@ -72,6 +76,19 @@ export function buildRightPanelCommands({
 				shortcut: shortcuts.toggleAutoRunExpanded,
 				action: () => {
 					onToggleAutoRunExpanded();
+					setQuickActionOpen(false);
+				},
+			});
+		}
+
+		if (onOpenAutoRunProgramme) {
+			commands.push({
+				id: 'autoRunProgramme',
+				label: 'Show last Auto Run programme',
+				subtext: 'The newest finished Auto Run, printed as a theatre programme',
+				shortcut: shortcuts.autoRunProgramme,
+				action: () => {
+					onOpenAutoRunProgramme();
 					setQuickActionOpen(false);
 				},
 			});

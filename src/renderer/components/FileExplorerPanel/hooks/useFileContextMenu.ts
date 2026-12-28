@@ -6,7 +6,7 @@ import { isMediaFile } from '../../../../shared/mediaTypes';
 import { useClickOutside } from '../../../hooks/ui/useClickOutside';
 import { useContextMenuPosition } from '../../../hooks/ui/useContextMenuPosition';
 import { useEventListener } from '../../../hooks/utils/useEventListener';
-import { getModalActions, useModalStore } from '../../../stores/modalStore';
+import { useModalStore } from '../../../stores/modalStore';
 import { useBatchStore } from '../../../stores/batchStore';
 import { useFileExplorerStore } from '../../../stores/fileExplorerStore';
 import { notifyToast } from '../../../stores/notificationStore';
@@ -21,10 +21,19 @@ import { shouldOpenExternally } from '../../../utils/fileExplorer';
 import { joinPath } from '../../../../shared/formatters';
 import { isWebDesktop } from '../../../utils/runtimeContext';
 import { downloadHostFile } from '../../../utils/clientDownload';
+import {
+	openFileInDefaultApp,
+	openFileInMaestroBrowser,
+	openFileInObsidian,
+	openFilesInDefaultApp,
+	revealInFileManager,
+	saveCopyOfFile,
+} from '../../../services/fileActions';
 import type { ContextMenuState, MultiDeleteModalState } from '../types';
 import { PREVIEW_ALL_CONFIRM_THRESHOLD } from '../types';
 import { collectPreviewableFiles, findNodeAtPath } from '../utils/pathHelpers';
 import type { FileTreeChanges } from '../../../utils/fileExplorer';
+import { resolveFileTreeRoot } from '../../../../shared/fileTreeRoot';
 
 interface UseFileContextMenuArgs {
 	session: Session;
@@ -67,6 +76,7 @@ interface UseFileContextMenuResult {
 	handleCopyFileName: () => void;
 	handleDownloadFile: () => Promise<void>;
 	handleOpenInDefaultApp: () => void;
+	handleOpenInObsidian: () => void;
 	handleOpenInMaestroBrowser: () => void;
 	handleOpenInExplorer: () => void;
 	handleOpenNewFile: () => void;
@@ -126,6 +136,9 @@ export function useFileContextMenu({
 	refreshFileTree,
 	sshRemoteId,
 }: UseFileContextMenuArgs): UseFileContextMenuResult {
+	// Tree paths are relative to the directory the Files panel shows, which
+	// may be an additional directory rather than the working directory.
+	const treeRoot = resolveFileTreeRoot(session);
 	const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
 	const [multiDeleteModal, setMultiDeleteModal] = useState<MultiDeleteModalState | null>(null);
 	const [isMultiDeleting, setIsMultiDeleting] = useState(false);
@@ -363,7 +376,7 @@ export function useFileContextMenu({
 		if (!autoRunFolderPath) return [];
 
 		const docsForNode = (node: FileNode, path: string): string[] => {
-			const absolutePath = `${session.fullPath}/${path}`;
+			const absolutePath = `${treeRoot}/${path}`;
 			if (node.type === 'folder') {
 				const relativeFolder = relativeToAutoRunFolder(absolutePath, autoRunFolderPath);
 				return relativeFolder === null
@@ -387,19 +400,13 @@ export function useFileContextMenu({
 		const wanted = new Set(targets.flatMap(({ node, path }) => docsForNode(node, path)));
 		if (wanted.size === 0) return [];
 		return autoRunDocumentList.filter((doc) => wanted.has(doc));
-	}, [
-		contextMenu,
-		resolveSelectedNodes,
-		session.fullPath,
-		session.autoRunFolderPath,
-		autoRunDocumentList,
-	]);
+	}, [contextMenu, resolveSelectedNodes, treeRoot, session.autoRunFolderPath, autoRunDocumentList]);
 
 	const handleStageForAutoRun = useCallback(() => {
 		const docs = autoRunStagedDocs;
 		setContextMenu(null);
 		if (docs.length === 0) return;
-		getModalActions().openBatchRunnerWithPresets(docs);
+		useModalStore.getState().openModal('batchRunner', { presetDocuments: docs });
 	}, [autoRunStagedDocs]);
 
 	const handlePreviewMulti = useCallback(async () => {
@@ -502,23 +509,22 @@ export function useFileContextMenu({
 			return;
 		}
 
-		const openAll = () => {
-			for (const file of files) {
-				const absolutePath = `${session.fullPath}/${file.path}`;
-				void window.maestro?.shell?.openPath(absolutePath);
-			}
-			onShowFlash?.(`Opened ${files.length} file${files.length !== 1 ? 's' : ''}`);
+		const openAll = async () => {
+			const opened = await openFilesInDefaultApp(
+				files.map((file) => ({ path: `${treeRoot}/${file.path}`, sshRemoteId }))
+			);
+			if (opened > 0) onShowFlash?.(`Opened ${opened} file${opened !== 1 ? 's' : ''}`);
 		};
 
 		if (files.length > PREVIEW_ALL_CONFIRM_THRESHOLD) {
 			useModalStore.getState().openModal('confirm', {
 				message: `Open all ${files.length} selected files in their default apps?`,
-				onConfirm: () => openAll(),
+				onConfirm: () => void openAll(),
 			});
 			return;
 		}
-		openAll();
-	}, [resolveSelectedNodes, session.fullPath, onShowFlash]);
+		void openAll();
+	}, [resolveSelectedNodes, treeRoot, sshRemoteId, onShowFlash]);
 
 	const handleOpenDeleteMulti = useCallback(() => {
 		const nodes = resolveSelectedNodes();
@@ -551,7 +557,7 @@ export function useFileContextMenu({
 			// of every file, so the cost scaled with the slowest volume rather
 			// than with the work: 125 files took over 30 seconds (issue #1423).
 			const nodesByAbsolutePath = new Map(
-				multiDeleteModal.nodes.map((item) => [`${session.fullPath}/${item.path}`, item])
+				multiDeleteModal.nodes.map((item) => [`${treeRoot}/${item.path}`, item])
 			);
 			const { results } = await window.maestro.fs.deleteMany([...nodesByAbsolutePath.keys()], {
 				sshRemoteId,
@@ -608,7 +614,7 @@ export function useFileContextMenu({
 		}
 	}, [
 		multiDeleteModal,
-		session.fullPath,
+		treeRoot,
 		session.id,
 		sshRemoteId,
 		refreshFileTree,
@@ -618,11 +624,11 @@ export function useFileContextMenu({
 
 	const handleCopyPath = useCallback(() => {
 		if (contextMenu) {
-			const absolutePath = `${session.fullPath}/${contextMenu.path}`;
+			const absolutePath = `${treeRoot}/${contextMenu.path}`;
 			safeClipboardWrite(absolutePath);
 		}
 		setContextMenu(null);
-	}, [contextMenu, session.fullPath]);
+	}, [contextMenu, treeRoot]);
 
 	const handleCopyFileName = useCallback(() => {
 		if (contextMenu) {
@@ -634,77 +640,79 @@ export function useFileContextMenu({
 		setContextMenu(null);
 	}, [contextMenu]);
 
-	// Browser/Lite downloads transfer from the host to this client. Desktop SSH
-	// downloads keep the existing native destination dialog on the owning desktop.
+	// "Save a Copy..." on the desktop, the same action in every mode: pick a
+	// destination, then copy (local) or download (remote) the file there.
+	// Browser/Lite transfers the file from the host to this client instead.
 	const handleDownloadFile = useCallback(async () => {
 		const menu = contextMenu;
 		setContextMenu(null);
-		if (!menu || !menu.node || menu.node.type !== 'file' || (!sshRemoteId && !isWebDesktop()))
-			return;
+		if (!menu || !menu.node || menu.node.type !== 'file') return;
 
-		const remotePath = joinPath(session.fullPath, menu.path);
+		const filePath = joinPath(treeRoot, menu.path);
 		const fileName = menu.node.name;
 		try {
 			if (isWebDesktop()) {
-				await downloadHostFile(remotePath, fileName, sshRemoteId);
+				await downloadHostFile(filePath, fileName, sshRemoteId);
 				onShowFlash?.(`Downloaded "${fileName}" to this client`);
 				return;
 			}
-			const destPath = await window.maestro.dialog.saveFile({
-				defaultPath: fileName,
-				title: 'Download File',
-			});
+			const destPath = await saveCopyOfFile({ path: filePath, sshRemoteId }, fileName);
 			// User cancelled the save dialog.
 			if (!destPath) return;
-
-			await window.maestro.fs.downloadRemoteFile(remotePath, sshRemoteId!, destPath);
-			onShowFlash?.(`Downloaded "${fileName}"`);
+			onShowFlash?.(`Saved a copy of "${fileName}"`);
 		} catch (error) {
 			captureException(error, {
 				extra: {
-					action: 'download-remote-file',
+					action: 'save-file-copy',
 					path: menu.path,
-					remotePath,
+					filePath,
 					nodeName: fileName,
 					sessionId: session.id,
 					sshRemoteId,
 				},
 			});
-			onShowFlash?.(`Download failed: ${error instanceof Error ? error.message : 'Unknown error'}`);
+			onShowFlash?.(`Save failed: ${error instanceof Error ? error.message : 'Unknown error'}`);
 		}
-	}, [contextMenu, session.fullPath, session.id, sshRemoteId, onShowFlash]);
+	}, [contextMenu, treeRoot, session.id, sshRemoteId, onShowFlash]);
 
 	const handleOpenInDefaultApp = useCallback(() => {
 		if (contextMenu) {
-			const absolutePath = `${session.fullPath}/${contextMenu.path}`;
-			window.maestro?.shell?.openPath(absolutePath);
+			void openFileInDefaultApp({ path: `${treeRoot}/${contextMenu.path}`, sshRemoteId });
 		}
 		setContextMenu(null);
-	}, [contextMenu, session.fullPath]);
+	}, [contextMenu, treeRoot, sshRemoteId]);
+
+	const handleOpenInObsidian = useCallback(() => {
+		if (contextMenu) {
+			void openFileInObsidian({ path: `${treeRoot}/${contextMenu.path}`, sshRemoteId });
+		}
+		setContextMenu(null);
+	}, [contextMenu, treeRoot, sshRemoteId]);
 
 	const handleOpenInMaestroBrowser = useCallback(() => {
 		if (contextMenu && contextMenu.node && contextMenu.node.type === 'file' && onOpenBrowserTabAt) {
-			const absolutePath = `${session.fullPath}/${contextMenu.path}`;
-			const normalizedPath = absolutePath.replace(/\\/g, '/');
-			const isWindowsDrivePath = /^[A-Za-z]:/.test(normalizedPath);
-			const pathForUrl = isWindowsDrivePath ? `/${normalizedPath}` : normalizedPath;
-			const encodedPath = pathForUrl
-				.split('/')
-				.map((seg, index) => (isWindowsDrivePath && index === 1 ? seg : encodeURIComponent(seg)))
-				.join('/');
-			const url = pathForUrl.startsWith('/') ? `file://${encodedPath}` : `file:///${encodedPath}`;
-			onOpenBrowserTabAt(url, { title: contextMenu.node.name });
+			void openFileInMaestroBrowser(
+				{ path: `${treeRoot}/${contextMenu.path}`, sshRemoteId },
+				onOpenBrowserTabAt,
+				contextMenu.node.name
+			);
 		}
 		setContextMenu(null);
-	}, [contextMenu, onOpenBrowserTabAt, session.fullPath]);
+	}, [contextMenu, onOpenBrowserTabAt, treeRoot, sshRemoteId]);
 
 	const handleOpenInExplorer = useCallback(() => {
 		if (contextMenu) {
-			const absolutePath = `${session.fullPath}/${contextMenu.path}`;
-			window.maestro?.shell?.showItemInFolder(absolutePath);
+			void revealInFileManager(
+				{
+					path: `${treeRoot}/${contextMenu.path}`,
+					sshRemoteId,
+					isDirectory: contextMenu.node?.type === 'folder',
+				},
+				{ sessionId: session.id }
+			);
 		}
 		setContextMenu(null);
-	}, [contextMenu, session.fullPath]);
+	}, [contextMenu, treeRoot, session.id, sshRemoteId]);
 
 	// Open the New Agent modal pre-seeded with this folder as the working
 	// directory, giving a one-click path from browsing files to an agent scoped
@@ -714,11 +722,14 @@ export function useFileContextMenu({
 		const menu = contextMenu;
 		setContextMenu(null);
 		if (!menu || !menu.node || menu.node.type !== 'folder') return;
+		// The folder is on the agent's SSH remote for an SSH or hosted agent, so
+		// the new agent starts on that remote.
 		useModalStore.getState().openModal('newInstance', {
 			duplicatingSessionId: null,
-			presetWorkingDir: joinPath(session.fullPath, menu.path),
+			presetWorkingDir: joinPath(treeRoot, menu.path),
+			presetSshRemoteId: sshRemoteId ?? null,
 		});
-	}, [contextMenu, session.fullPath]);
+	}, [contextMenu, treeRoot, sshRemoteId]);
 
 	// Resolve the folder that a "New File"/"New Folder" action should target from
 	// the current menu context. A folder row creates inside that folder; a file
@@ -736,9 +747,9 @@ export function useFileContextMenu({
 				: path.includes('/')
 					? path.slice(0, path.lastIndexOf('/'))
 					: '';
-		const parentAbsolutePath = parentPath ? `${session.fullPath}/${parentPath}` : session.fullPath;
+		const parentAbsolutePath = parentPath ? `${treeRoot}/${parentPath}` : treeRoot;
 		return { parentPath, parentAbsolutePath };
-	}, [contextMenu, session.fullPath]);
+	}, [contextMenu, treeRoot]);
 
 	const handleOpenNewFile = useCallback(() => {
 		const target = resolveCreateParent();
@@ -765,7 +776,7 @@ export function useFileContextMenu({
 		if (!menu || !menu.node || menu.node.type !== 'folder') return;
 
 		const folderName = menu.node.name;
-		const absolutePath = `${session.fullPath}/${menu.path}`;
+		const absolutePath = `${treeRoot}/${menu.path}`;
 		try {
 			const result = await window.maestro.fs.compressFolder(absolutePath, { sshRemoteId });
 			notifyToast({
@@ -792,7 +803,7 @@ export function useFileContextMenu({
 				message: `Could not compress "${folderName}": ${error instanceof Error ? error.message : 'Unknown error'}`,
 			});
 		}
-	}, [contextMenu, session.fullPath, session.id, sshRemoteId, refreshFileTree]);
+	}, [contextMenu, treeRoot, session.id, sshRemoteId, refreshFileTree]);
 
 	const handleOpenRename = useCallback(() => {
 		if (contextMenu && contextMenu.node) {
@@ -822,6 +833,7 @@ export function useFileContextMenu({
 		handleCopyFileName,
 		handleDownloadFile,
 		handleOpenInDefaultApp,
+		handleOpenInObsidian,
 		handleOpenInMaestroBrowser,
 		handleOpenInExplorer,
 		handleOpenNewFile,

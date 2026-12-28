@@ -7,9 +7,11 @@ import type {
 	FocusArea,
 	AgentError,
 	QueuedItem,
+	ModalSaveOutcome,
 	QueuedItemEditPatch,
 } from '../../types';
 import type { FileNode } from '../../types/fileTree';
+import type { TypedMark } from '../../../shared/typedWords';
 import type Convert from 'ansi-to-html';
 
 /** Structured result from summarizeToolInput for richer rendering */
@@ -54,7 +56,7 @@ export interface LogItemProps {
 	onClearLocalFilter: (logId: string) => void;
 	// Delete state
 	deleteConfirmLogId: string | null;
-	onDeleteLog?: (logId: string) => number | null;
+	onDeleteLog?: (logId: string) => number | null | Promise<number | null>;
 	onSetDeleteConfirmLogId: (logId: string | null) => void;
 	scrollContainerRef: React.RefObject<HTMLDivElement>;
 	// Other callbacks
@@ -70,7 +72,7 @@ export interface LogItemProps {
 	markdownEditMode: boolean;
 	onToggleMarkdownEditMode: () => void;
 	// Replay message callback (AI mode only)
-	onReplayMessage?: (text: string, images?: string[]) => void;
+	onReplayMessage?: (text: string, images?: string[], typed?: TypedMark) => void;
 	// File linking support
 	fileTree?: FileNode[];
 	cwd?: string;
@@ -90,6 +92,12 @@ export interface LogItemProps {
 	publishedGistUrl?: string;
 	// Fork conversation from this message (AI mode only, user messages and AI responses - source 'user' | 'ai' | 'stdout')
 	onForkConversation?: (logId: string) => void;
+	// Message pins (AI mode only, user messages and agent replies). `isPinned`
+	// is a primitive so LogItem memo equality stays cheap.
+	isPinned?: boolean;
+	onTogglePin?: (log: LogEntry) => void;
+	/** Open the pin panel (the pinned marker in the timestamp gutter). */
+	onShowPins?: () => void;
 	bionifyReadingMode: boolean;
 	bionifyIntensity: number;
 	bionifyAlgorithm: string;
@@ -108,6 +116,10 @@ export interface LogItemProps {
 	 * down to it instead of ending at its own header.
 	 */
 	steerRunContinues?: boolean;
+	/** This tool call is held until the person allows it. */
+	awaitsApproval?: boolean;
+	/** Name the sending computer on user messages: several computers write to this conversation. */
+	showSender?: boolean;
 	/**
 	 * Draw Codex's assistant directives (`:codex-followup[...]{...}`) as chips
 	 * on this entry's markdown body. True only for a Codex agent: the syntax is
@@ -132,6 +144,12 @@ export interface LogItemProps {
 	isAdaptiveMode: boolean;
 	/** Display setting: when false the provider mode pill is suppressed entirely. */
 	showProviderModePill: boolean;
+	/** Studio: true when this thinking log is actively streaming in a busy tab. */
+	isStreamingThinking?: boolean;
+	/** Studio: elapsed reasoning duration in ms for settled thinking rows ("Thought for 14s"). */
+	thinkingDurationMs?: number;
+	/** A parent activity disclosure already controls this thought. */
+	inlineThinking?: boolean;
 	// Session recovery (session_not_found inline card). Only consumed when
 	// log.recoveryAction is set; otherwise these props are ignored.
 	sessionId: string;
@@ -145,8 +163,51 @@ export interface LogItemProps {
 	sessionRecoveryError?: string | null;
 }
 
+/**
+ * The fields of an agent the transcript view reads, and no others. An agent passes
+ * its `Session` (a hosted agent too: its Left Bar record). The optional fields only
+ * feed history backfill, the Claude mode pill, and the come-home note on queued cards.
+ */
+export type TranscriptViewSession = Pick<
+	Session,
+	| 'id'
+	| 'activeTabId'
+	| 'aiTabs'
+	| 'inputMode'
+	| 'toolType'
+	| 'cwd'
+	| 'executionQueue'
+	| 'deferredContent'
+	| 'sessionSshRemoteConfig'
+> &
+	Partial<
+		Pick<
+			Session,
+			| 'name'
+			| 'sessionKind'
+			| 'state'
+			| 'busySource'
+			| 'thinkingStartTime'
+			| 'projectRoot'
+			| 'remoteCwd'
+			| 'sshRemoteId'
+			| 'enableMaestroP'
+			| 'maestroPMode'
+			// Set while the agent is still moved onto a host: its queued cards say why they wait.
+			| 'liftedTo'
+		>
+	>;
+
 export interface TerminalOutputProps {
-	session: Session;
+	session: TranscriptViewSession;
+	/** Opens Git Diff. Given only where this device can review the agent's folder. */
+	onReviewChanges?: () => void;
+	/**
+	 * Show the transcript without any action that writes: no message pins, no
+	 * save to file, and no paging of older history from local provider files.
+	 * Set for a Federation peer's mirrored agent.
+	 */
+	readOnly?: boolean;
 	theme: Theme;
 	fontFamily: string;
 	activeFocus: FocusArea;
@@ -165,11 +226,11 @@ export interface TerminalOutputProps {
 	inputRef: React.RefObject<HTMLTextAreaElement>;
 	logsEndRef: React.RefObject<HTMLDivElement>;
 	maxOutputLines: number;
-	onDeleteLog?: (logId: string) => number | null; // Returns the index to scroll to after deletion
+	onDeleteLog?: (logId: string) => number | null | Promise<number | null>; // Returns the index to scroll to after deletion
 	onRemoveQueuedItem?: (itemId: string) => void; // Callback to remove a queued item from execution queue
 	onTogglePauseQueuedItem?: (itemId: string) => void; // Callback to toggle held/paused state of a queued item
 	onMergeQueuedItem?: (itemId: string) => void; // Fold a queued message into the one above it
-	onEditQueuedItem?: (itemId: string, patch: QueuedItemEditPatch) => void; // Edit a queued message's text, images and turn settings
+	onEditQueuedItem?: (itemId: string, patch: QueuedItemEditPatch) => Promise<ModalSaveOutcome>; // Edit a queued message's text, images and turn settings
 	onReorderQueuedItem?: (fromIndex: number, toIndex: number, tabId?: string) => void; // Reorder a queued item within the active tab's queue
 	onForceSendQueuedItem?: (itemId: string) => void; // Callback to Force Send a queued item (parallel execution)
 	forcedParallelEnabled?: boolean; // Whether forcedParallelExecution setting is on (gates Force Send button)
@@ -194,7 +255,7 @@ export interface TerminalOutputProps {
 	initialIsAtBottom?: boolean; // Whether the tab was following the bottom when it lost focus; undefined means legacy tab / treated as "was at bottom"
 	markdownEditMode: boolean; // Whether to show raw markdown or rendered markdown for AI responses
 	setMarkdownEditMode: (value: boolean) => void; // Toggle markdown mode
-	onReplayMessage?: (text: string, images?: string[]) => void; // Replay a user message
+	onReplayMessage?: (text: string, images?: string[], typed?: TypedMark) => void; // Replay a user message
 	onForkConversation?: (logId: string) => void; // Fork conversation from a specific message
 	fileTree?: FileNode[]; // File tree for linking file references
 	cwd?: string; // Current working directory for proximity-based matching

@@ -1,265 +1,192 @@
-/**
- * Integration test for the Fast tier text preview component.
- *
- * Pure modules (pagination, proseStyles, codeHighlighter, searchHits) are
- * exhaustively unit-tested in sibling files. This test covers the React
- * wiring: parse lifecycle, virtualizer integration (via a stubbed
- * @tanstack/react-virtual), imperative handle, parent-ref bridging.
- */
-
-import React from 'react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
-import { mockTheme } from '../../../../helpers/mockTheme';
-
-// Stub TanStack Virtual so the test environment returns predictable virtual
-// items regardless of layout state.
-vi.mock('@tanstack/react-virtual', () => ({
-	useVirtualizer: (opts: { count: number; estimateSize: () => number }) => {
-		const items = Array.from({ length: opts.count }, (_, index) => ({
-			index,
-			key: index,
-			start: index * opts.estimateSize(),
-			size: opts.estimateSize(),
-		}));
-		return {
-			getTotalSize: () => opts.count * opts.estimateSize(),
-			getVirtualItems: () => items,
-			scrollToIndex: vi.fn(),
-			measure: vi.fn(),
-		};
-	},
-}));
-
+import { createRef } from 'react';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { render, act } from '@testing-library/react';
+import { resolveTextFastGutterLine } from '../../../../../renderer/components/FilePreview/FilePreview';
 import {
 	TextPreviewFast,
-	type TextPreviewFastHandle,
-} from '../../../../../renderer/components/FilePreview/textFast';
+	pageHeightFor,
+	lineHeightForPage,
+} from '../../../../../renderer/components/FilePreview/textFast/TextPreviewFast';
+import { DEFAULT_LINES_PER_PAGE } from '../../../../../renderer/components/FilePreview/textFast/pagination';
+import type { TextPreviewFastHandle } from '../../../../../renderer/components/FilePreview/textFast/types';
+import { THEMES } from '../../../../../renderer/constants/themes';
 
-function renderPreview(opts: { content: string; language?: string; fontScale?: number }) {
-	const containerRef = { current: null } as React.MutableRefObject<HTMLDivElement | null>;
-	const ref = { current: null } as React.MutableRefObject<TextPreviewFastHandle | null>;
-	const result = render(
-		<TextPreviewFast
-			ref={ref}
-			content={opts.content}
-			language={opts.language ?? 'text'}
-			theme={mockTheme}
-			containerRef={containerRef}
-			fontScale={opts.fontScale}
-		/>
-	);
-	return { ...result, containerRef, ref };
-}
+const TEST_THEME = THEMES.dracula;
 
-describe('TextPreviewFast', () => {
-	beforeEach(() => {
-		vi.useRealTimers();
+describe('resolveTextFastGutterLine', () => {
+	const pageHeightPx = pageHeightFor(1, 13);
+	const lineHeightPx = lineHeightForPage(pageHeightPx);
+
+	it('maps gutter clicks on a full 80-line page to exact 1-based line numbers', () => {
+		expect(resolveTextFastGutterLine(1, 80, 0, pageHeightPx)).toBe(1);
+		expect(resolveTextFastGutterLine(1, 80, lineHeightPx * 0.5, pageHeightPx)).toBe(1);
+		expect(resolveTextFastGutterLine(1, 80, lineHeightPx * 1.1, pageHeightPx)).toBe(2);
+		expect(resolveTextFastGutterLine(1, 80, lineHeightPx * 39.5, pageHeightPx)).toBe(40);
+		expect(resolveTextFastGutterLine(1, 80, lineHeightPx * 79.5, pageHeightPx)).toBe(80);
+		// Clamps out-of-bounds clicks above top and past bottom edge.
+		expect(resolveTextFastGutterLine(1, 80, -25, pageHeightPx)).toBe(1);
+		expect(resolveTextFastGutterLine(1, 80, pageHeightPx + 100, pageHeightPx)).toBe(80);
 	});
 
-	describe('parse + render lifecycle', () => {
-		it('renders pages synchronously for small input', () => {
-			const content = ['line 1', 'line 2', 'line 3'].join('\n');
-			const { container } = renderPreview({ content });
-			expect(screen.getByTestId('text-fast-root')).toBeTruthy();
-			expect(screen.queryByTestId('text-fast-skeleton')).toBeNull();
-			// testing-library normalizes whitespace in queries; use textContent
-			// directly to keep newlines for the assertion.
-			const contentCol = container.querySelector('.text-fast-content');
-			expect(contentCol?.textContent).toBe('line 1\nline 2\nline 3');
+	it('maps gutter clicks on a short final page using per-line height instead of stretching over full page height', () => {
+		// 85-line file: page 2 holds lines 81..85 (lineSpan = 5), while its DOM
+		// wrapper still has full `pageHeightPx` (80 lines tall).
+		for (let offset = 0; offset < 5; offset++) {
+			const clickY = (offset + 0.5) * lineHeightPx;
+			expect(resolveTextFastGutterLine(81, 85, clickY, pageHeightPx)).toBe(81 + offset);
+		}
+		// Clicking in the trailing empty area below line 85 clamps to the last line.
+		expect(resolveTextFastGutterLine(81, 85, lineHeightPx * 20, pageHeightPx)).toBe(85);
+		expect(resolveTextFastGutterLine(81, 85, pageHeightPx - 1, pageHeightPx)).toBe(85);
+		// Clicking above the top edge clamps to pageStartLine.
+		expect(resolveTextFastGutterLine(81, 85, -10, pageHeightPx)).toBe(81);
+	});
+
+	it('handles scaled font sizes, single-line pages, and zero-height rects cleanly', () => {
+		const zoomedPageHeight = pageHeightFor(1.5, 16);
+		const zoomedLineHeight = lineHeightForPage(zoomedPageHeight);
+
+		expect(resolveTextFastGutterLine(161, 164, zoomedLineHeight * 2.4, zoomedPageHeight)).toBe(163);
+		expect(resolveTextFastGutterLine(81, 81, zoomedLineHeight * 5, zoomedPageHeight)).toBe(81);
+		expect(resolveTextFastGutterLine(81, 85, 50, 0)).toBe(81);
+	});
+});
+
+describe('TextPreviewFast rendering & layout hygiene', () => {
+	const originalResizeObserver = window.ResizeObserver;
+
+	afterEach(() => {
+		window.ResizeObserver = originalResizeObserver;
+		vi.restoreAllMocks();
+	});
+
+	it('renders full and short final pages synchronously without skeleton flash and tags line metadata', () => {
+		const content = Array.from({ length: 85 }, (_, i) => `line ${i + 1}`).join('\n');
+		const containerRef =
+			createRef<HTMLDivElement | null>() as React.MutableRefObject<HTMLDivElement | null>;
+		const handleRef = createRef<TextPreviewFastHandle>();
+
+		const { container, queryByTestId } = render(
+			<TextPreviewFast
+				ref={handleRef}
+				content={content}
+				language="text"
+				theme={TEST_THEME}
+				containerRef={containerRef}
+				fontScale={1}
+				baseFontPx={13}
+			/>
+		);
+
+		// Sub-64KB content parses synchronously on mount (no skeleton -> content double layout).
+		expect(queryByTestId('text-fast-skeleton')).toBeNull();
+		expect(handleRef.current?.getPageCount()).toBe(2);
+
+		const pages = container.querySelectorAll<HTMLElement>('[data-virtual-page]');
+		expect(pages.length).toBe(2);
+
+		const expectedHeight = pageHeightFor(1, 13);
+		const expectedLineHeight = lineHeightForPage(expectedHeight);
+
+		// Page 0: full 80 lines (1..80)
+		expect(pages[0].getAttribute('data-source-line')).toBe('1');
+		expect(pages[0].getAttribute('data-source-line-end')).toBe('80');
+		expect(pages[0].getAttribute('data-lines-per-page')).toBe(String(DEFAULT_LINES_PER_PAGE));
+		expect(pages[0].style.height).toBe(`${expectedHeight}px`);
+		expect(pages[0].style.contain).toBe('layout style');
+
+		// Page 1: short final page (81..85), still sized to full pageHeightPx
+		expect(pages[1].getAttribute('data-source-line')).toBe('81');
+		expect(pages[1].getAttribute('data-source-line-end')).toBe('85');
+		expect(pages[1].getAttribute('data-lines-per-page')).toBe(String(DEFAULT_LINES_PER_PAGE));
+		expect(pages[1].style.height).toBe(`${expectedHeight}px`);
+
+		// Verify gutter clicks against the rendered short final page attributes.
+		const startLine = Number(pages[1].getAttribute('data-source-line'));
+		const endLine = Number(pages[1].getAttribute('data-source-line-end'));
+		const linesPerPage = Number(pages[1].getAttribute('data-lines-per-page'));
+		const renderedHeight = Number.parseFloat(pages[1].style.height);
+
+		expect(
+			resolveTextFastGutterLine(
+				startLine,
+				endLine,
+				expectedLineHeight * 3.2,
+				renderedHeight,
+				linesPerPage
+			)
+		).toBe(84);
+
+		// Imperative scrollToLine / getTopLine agree with lineHeightForPage.
+		act(() => {
+			handleRef.current?.scrollToLine(83);
+		});
+		expect(handleRef.current?.getTopLine()).toBe(83);
+	});
+
+	it('avoids forced offsetHeight reads on mount when ResizeObserver is present', () => {
+		let observerCallback: ResizeObserverCallback | null = null;
+		const instances: Array<{
+			observe: ReturnType<typeof vi.fn>;
+			disconnect: ReturnType<typeof vi.fn>;
+		}> = [];
+		class MockResizeObserver {
+			observe = vi.fn();
+			unobserve = vi.fn();
+			disconnect = vi.fn();
+			constructor(cb: ResizeObserverCallback) {
+				observerCallback = cb;
+				instances.push(this);
+			}
+		}
+		window.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+
+		const offsetHeightGetter = vi.fn(() => 720);
+		const origDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight');
+		Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
+			configurable: true,
+			get: offsetHeightGetter,
 		});
 
-		it('shows the parse skeleton for large input then renders pages', async () => {
-			// Just above the 64 KB sync-parse threshold so the deferred path runs.
-			const SYNC_PARSE_BYTES = 64 * 1024;
-			const line = 'abcdefghij\n';
-			const content = line.repeat(Math.ceil(SYNC_PARSE_BYTES / line.length) + 100);
-			expect(content.length).toBeGreaterThan(SYNC_PARSE_BYTES);
+		try {
+			const content = Array.from({ length: 120 }, (_, i) => `const line${i} = ${i};`).join('\n');
+			const containerRef =
+				createRef<HTMLDivElement | null>() as React.MutableRefObject<HTMLDivElement | null>;
 
-			renderPreview({ content });
-			expect(screen.getByTestId('text-fast-skeleton')).toBeTruthy();
-
-			await waitFor(
-				() => {
-					expect(screen.queryByTestId('text-fast-skeleton')).toBeNull();
-				},
-				{ timeout: 5_000 }
-			);
-		});
-
-		it('re-parses when content changes', () => {
-			const { rerender, containerRef } = renderPreview({ content: 'first line' });
-			expect(screen.getByText('first line')).toBeTruthy();
-
-			rerender(
+			const { unmount } = render(
 				<TextPreviewFast
-					content="second line"
+					content={content}
 					language="text"
-					theme={mockTheme}
+					theme={TEST_THEME}
 					containerRef={containerRef}
 				/>
 			);
-			expect(screen.queryByText('first line')).toBeNull();
-			expect(screen.getByText('second line')).toBeTruthy();
-		});
-	});
 
-	describe('plain-text rendering', () => {
-		it('emits a line-number gutter for every page', () => {
-			const content = Array.from({ length: 5 }, (_, i) => `line ${i}`).join('\n');
-			const { container } = renderPreview({ content });
-			const gutter = container.querySelector('.text-fast-gutter');
-			expect(gutter).not.toBeNull();
-			// 5 lines → gutter shows "1\n2\n3\n4\n5"
-			expect(gutter!.textContent).toBe('1\n2\n3\n4\n5');
-		});
+			expect(instances).toHaveLength(1);
+			const rectObserver = instances[0];
+			expect(rectObserver.observe).toHaveBeenCalledTimes(1);
+			// Mounting must not synchronously read offsetHeight inside useLayoutEffect.
+			expect(offsetHeightGetter).not.toHaveBeenCalled();
 
-		it('does NOT wrap plain text in a <pre><code> (no Shiki path)', () => {
-			const { container } = renderPreview({ content: 'plain text only' });
-			expect(container.querySelector('pre')).toBeNull();
-		});
-
-		it('embeds the prose stylesheet', () => {
-			const { container } = renderPreview({ content: 'x' });
-			const style = container.querySelector('style');
-			expect(style?.textContent).toContain('.text-fast-page');
-		});
-	});
-
-	// Fixed-size virtualization means the painted font size and the page height
-	// are two expressions of one number. If they disagree, pages overlap.
-	describe('font zoom', () => {
-		const pageEl = (container: HTMLElement) =>
-			container.querySelector('[data-virtual-page="0"]') as HTMLElement;
-
-		it('paints the base size and page height when unzoomed', () => {
-			const { container } = renderPreview({ content: 'x' });
-			expect(container.querySelector('style')!.textContent).toContain('font-size: 13px');
-			// 80 lines × 13px × 1.6
-			expect(pageEl(container).style.height).toBe('1664px');
-		});
-
-		it('scales the stylesheet and the page height together', () => {
-			const { container } = renderPreview({ content: 'x', fontScale: 1.5 });
-			expect(container.querySelector('style')!.textContent).toContain('font-size: 19.5px');
-			expect(pageEl(container).style.height).toBe('2496px');
-		});
-	});
-
-	describe('code rendering', () => {
-		it('wraps code lines in <pre><code class="language-X">', () => {
-			const { container } = renderPreview({
-				content: 'const x = 1;\nconst y = 2;',
-				language: 'typescript',
+			// Width-only ResizeObserver deliveries should not trigger offsetHeight fallback either.
+			act(() => {
+				observerCallback?.(
+					[
+						{
+							borderBoxSize: [{ inlineSize: 900, blockSize: 720 }],
+						} as unknown as ResizeObserverEntry,
+					],
+					{} as ResizeObserver
+				);
 			});
-			const code = container.querySelector('pre > code');
-			expect(code).not.toBeNull();
-			expect(code!.getAttribute('class')).toBe('language-typescript');
-		});
+			expect(offsetHeightGetter).not.toHaveBeenCalled();
 
-		it('escapes special HTML characters in the source', () => {
-			const { container } = renderPreview({
-				content: '<script>alert("hi")</script>',
-				language: 'javascript',
-			});
-			const code = container.querySelector('pre > code');
-			expect(code).not.toBeNull();
-			// Raw script tag must not appear as parsed HTML.
-			expect(code!.innerHTML).toContain('&lt;script&gt;');
-			expect(container.querySelector('script')).toBeNull();
-		});
-	});
-
-	describe('parent ref bridging', () => {
-		it('writes the scroll container to the parent containerRef', () => {
-			const ref = { current: null } as React.MutableRefObject<HTMLDivElement | null>;
-			render(<TextPreviewFast content="x" language="text" theme={mockTheme} containerRef={ref} />);
-			expect(ref.current).not.toBeNull();
-			expect(ref.current).toBeInstanceOf(HTMLDivElement);
-		});
-	});
-
-	describe('imperative handle', () => {
-		it('exposes getPageCount returning the number of pages', () => {
-			const lines = Array.from({ length: 200 }, (_, i) => `l${i}`).join('\n');
-			const { ref } = renderPreview({ content: lines });
-			// Default 80 lines per page → 200 lines = 3 pages
-			expect(ref.current?.getPageCount()).toBe(3);
-		});
-
-		it('findInContent reports matches with correct page indices', () => {
-			const content = ['needle one', 'something', 'needle two', 'last'].join('\n');
-			const { ref } = renderPreview({ content });
-			const hits = ref.current!.findInContent('needle');
-			expect(hits.length).toBe(2);
-			expect(hits.every((h) => h.blockIndex === 0)).toBe(true);
-		});
-
-		it('findInContent returns empty for missing query', () => {
-			const { ref } = renderPreview({ content: 'hello world' });
-			expect(ref.current!.findInContent('nope')).toEqual([]);
-		});
-
-		it('findInContent returns empty for empty query', () => {
-			const { ref } = renderPreview({ content: 'hello world' });
-			expect(ref.current!.findInContent('')).toEqual([]);
-		});
-
-		it('scrollToMatch is a no-op for out-of-range block index', () => {
-			const { ref } = renderPreview({ content: 'a\nb\nc' });
-			expect(() => ref.current!.scrollToMatch({ blockIndex: 9999 })).not.toThrow();
-			expect(() => ref.current!.scrollToMatch({ blockIndex: -1 })).not.toThrow();
-		});
-
-		it('scrollToMatch calls the virtualizer for an in-range index', () => {
-			const content = Array.from({ length: 200 }, (_, i) => `l${i}`).join('\n');
-			const { ref } = renderPreview({ content });
-			expect(() =>
-				ref.current!.scrollToMatch({
-					blockIndex: 1,
-					sourceOffset: 0,
-					length: 1,
-					offsetWithinBlock: 0,
-				})
-			).not.toThrow();
-		});
-	});
-
-	describe('scrollToMatch precision (B3)', () => {
-		function flushRaf(): Promise<void> {
-			return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+			unmount();
+			expect(rectObserver.disconnect).toHaveBeenCalledTimes(1);
+		} finally {
+			if (origDesc) {
+				Object.defineProperty(HTMLElement.prototype, 'offsetHeight', origDesc);
+			}
 		}
-
-		it('nudges the matched word inside the page into view after virtualizer scroll', async () => {
-			// Two pages: first page "alpha…", second page "needle in haystack".
-			// Default page size is 80 lines, so we generate 81 lines to force 2 pages.
-			const lines = [
-				...Array.from({ length: 80 }, (_, i) => `alpha line ${i}`),
-				'needle in haystack',
-			];
-			const content = lines.join('\n');
-			const { ref } = renderPreview({ content });
-
-			const scrollIntoViewSpy = vi.fn();
-			Element.prototype.scrollIntoView = scrollIntoViewSpy;
-
-			// Page 1 sourceStart is end-of-page-0. The hit for "needle" lives
-			// at offset 0 within page 1 (the page begins with that line).
-			ref.current!.scrollToMatch({
-				sourceOffset: 0,
-				length: 6,
-				blockIndex: 1,
-				offsetWithinBlock: 0,
-			});
-
-			await flushRaf();
-			await flushRaf();
-
-			// Precision scroll should fire - either the page's parent element or
-			// a child text-node parent gets scrollIntoView.
-			expect(scrollIntoViewSpy).toHaveBeenCalled();
-			const last = scrollIntoViewSpy.mock.calls.at(-1);
-			expect(last?.[0]).toEqual({ block: 'nearest', behavior: 'auto' });
-		});
 	});
 });

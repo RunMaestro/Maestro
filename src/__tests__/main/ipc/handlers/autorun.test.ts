@@ -16,45 +16,31 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain, BrowserWindow, App } from 'electron';
-import { registerAutorunHandlers } from '../../../../main/ipc/handlers/autorun';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
+import { autoRunWatchName, registerAutorunHandlers } from '../../../../main/ipc/handlers/autorun';
 import fs from 'fs/promises';
 import path from 'path';
 import Store from 'electron-store';
 import type { SshRemoteConfig } from '../../../../shared/types';
+import { MAX_AUTO_RUN_DOCUMENTS } from '../../../../shared/autoRunDocumentLimit';
+
+vi.mock('../../../../main/utils/sentry', () => ({
+	captureException: vi.fn(),
+}));
+
+import { captureException } from '../../../../main/utils/sentry';
 
 // Mock electron's ipcMain
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-	BrowserWindow: vi.fn(),
-	App: vi.fn(),
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron({
+		App: vi.fn(),
+	})
+);
 
 // Mock fs/promises - use named exports to match how vitest handles the module
-vi.mock('fs/promises', () => ({
-	readdir: vi.fn(),
-	readFile: vi.fn(),
-	writeFile: vi.fn(),
-	stat: vi.fn(),
-	access: vi.fn(),
-	mkdir: vi.fn(),
-	unlink: vi.fn(),
-	rm: vi.fn(),
-	copyFile: vi.fn(),
-	default: {
-		readdir: vi.fn(),
-		readFile: vi.fn(),
-		writeFile: vi.fn(),
-		stat: vi.fn(),
-		access: vi.fn(),
-		mkdir: vi.fn(),
-		unlink: vi.fn(),
-		rm: vi.fn(),
-		copyFile: vi.fn(),
-	},
-}));
+vi.mock('fs/promises', async () =>
+	(await import('../../../helpers/mockFs')).createMockFsPromises()
+);
 
 // Don't mock path - use the real Node.js implementation
 
@@ -76,14 +62,23 @@ vi.mock('chokidar', () => ({
 }));
 
 // Mock electron-store
-vi.mock('electron-store', () => {
-	return {
-		default: vi.fn().mockImplementation(() => ({
-			get: vi.fn(),
-			set: vi.fn(),
-		})),
-	};
-});
+vi.mock('electron-store', async () =>
+	(await import('../../../helpers/mockElectronStore')).createElectronStoreMock()
+);
+
+// Mock store instances so the real getSshRemoteById() in stores/getters.ts
+// runs against this test's mockSettingsStore.
+const { storeInstancesState } = vi.hoisted(() => ({
+	storeInstancesState: {
+		settingsStore: null as { get: ReturnType<typeof vi.fn>; set: ReturnType<typeof vi.fn> } | null,
+	},
+}));
+
+vi.mock('../../../../main/stores/instances', () => ({
+	isInitialized: () => storeInstancesState.settingsStore !== null,
+	getStoreInstances: () => ({ settingsStore: storeInstancesState.settingsStore }),
+	getCachedPaths: () => ({ syncPath: '/mock/sync', productionDataPath: '/mock/userData' }),
+}));
 
 // Mock remote-fs for SSH operations using vi.hoisted for factory hoisting
 const {
@@ -115,23 +110,9 @@ vi.mock('../../../../main/utils/remote-fs', () => ({
 	statRemote: vi.fn(),
 }));
 
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
-// Mock Sentry so malformed-STATUS.json reporting has no real side effects
-vi.mock('../../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-}));
-
 describe('autorun IPC handlers', () => {
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	let mockMainWindow: Partial<BrowserWindow>;
 	let mockApp: Partial<App>;
 	let appEventHandlers: Map<string, Function>;
@@ -149,12 +130,7 @@ describe('autorun IPC handlers', () => {
 	beforeEach(() => {
 		// Clear mocks
 		vi.clearAllMocks();
-
-		// Capture all registered handlers
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		// Create mock BrowserWindow
 		mockMainWindow = {
@@ -175,6 +151,7 @@ describe('autorun IPC handlers', () => {
 			}),
 			set: vi.fn(),
 		};
+		storeInstancesState.settingsStore = mockSettingsStore;
 
 		// Reset remote-fs mocks
 		mockReadDirRemote.mockReset();
@@ -194,12 +171,11 @@ describe('autorun IPC handlers', () => {
 			}),
 		};
 
-		// Register handlers with settingsStore for SSH remote support
+		// Register handlers
 		registerAutorunHandlers({
 			mainWindow: mockMainWindow as BrowserWindow,
 			getMainWindow: () => mockMainWindow as BrowserWindow,
 			app: mockApp as App,
-			settingsStore: mockSettingsStore as unknown as Store,
 		});
 	});
 
@@ -617,6 +593,75 @@ describe('autorun IPC handlers', () => {
 			expect(result.success).toBe(true);
 			expect(result.files).toEqual(['visible']);
 		});
+
+		it('never descends into dependency trees', async () => {
+			// An Auto Run folder holding a project checkout used to walk every
+			// node_modules entry, and list its READMEs as playbooks.
+			vi.mocked(fs.stat).mockResolvedValue({
+				isDirectory: () => true,
+				isFile: () => false,
+			} as any);
+			vi.mocked(fs.readdir).mockResolvedValue([
+				{
+					name: 'node_modules',
+					isDirectory: () => true,
+					isFile: () => false,
+					isSymbolicLink: () => false,
+				},
+				{
+					name: '__pycache__',
+					isDirectory: () => true,
+					isFile: () => false,
+					isSymbolicLink: () => false,
+				},
+				{
+					name: 'plan.md',
+					isDirectory: () => false,
+					isFile: () => true,
+					isSymbolicLink: () => false,
+				},
+			] as any);
+
+			const handler = handlers.get('autorun:listDocs');
+			const result = await handler!({} as any, '/test/folder');
+
+			expect(result.files).toEqual(['plan']);
+			// Only the root was read: neither skipped tree was opened.
+			expect(vi.mocked(fs.readdir)).toHaveBeenCalledTimes(1);
+		});
+
+		it('stops at a folder holding a CACHEDIR.TAG, but not at the root', async () => {
+			// A playbook's scratch folder held cargo build caches (a CARGO_HOME and a
+			// target/, both tagged): over a million files walked on every load.
+			vi.mocked(fs.stat).mockResolvedValue({
+				isDirectory: () => true,
+				isFile: () => false,
+			} as any);
+			const dir = (name: string) => ({
+				name,
+				isDirectory: () => true,
+				isFile: () => false,
+				isSymbolicLink: () => false,
+			});
+			const file = (name: string) => ({
+				name,
+				isDirectory: () => false,
+				isFile: () => true,
+				isSymbolicLink: () => false,
+			});
+			const tree: Record<string, unknown[]> = {
+				'/test/folder': [file('CACHEDIR.TAG'), file('plan.md'), dir('Working')],
+				[path.join('/test/folder', 'Working')]: [file('REPORT.md'), dir('target')],
+				[path.join('/test/folder', 'Working', 'target')]: [file('CACHEDIR.TAG'), file('README.md')],
+			};
+			vi.mocked(fs.readdir).mockImplementation((async (p: string) => tree[p] ?? []) as any);
+
+			const handler = handlers.get('autorun:listDocs');
+			const result = await handler!({} as any, '/test/folder');
+
+			// The root's own tag is ignored; the tagged target/ contributes nothing.
+			expect(result.files).toEqual(['Working/REPORT', 'plan']);
+		});
 	});
 
 	describe('autorun:listDocs SSH', () => {
@@ -641,9 +686,25 @@ describe('autorun IPC handlers', () => {
 			expect(mockReadDirRemote).not.toHaveBeenCalled();
 			expect(mockListTreeRemote).toHaveBeenCalledWith(
 				'/remote/folder',
-				expect.objectContaining({ ignorePatterns: ['.*'] }),
+				expect.objectContaining({ ignorePatterns: ['.*', 'node_modules', '__pycache__'] }),
 				sampleSshRemote
 			);
+		});
+
+		it('drops documents inside a folder holding a CACHEDIR.TAG', async () => {
+			mockListTreeRemote.mockResolvedValue(
+				listTreeOk([
+					'plan.md',
+					'Working/REPORT.md',
+					'Working/cargo-home/registry/CACHEDIR.TAG',
+					'Working/cargo-home/registry/src/serde/README.md',
+				])
+			);
+
+			const handler = handlers.get('autorun:listDocs');
+			const result = await handler!({} as any, '/remote/folder', 'ssh-remote-1');
+
+			expect(result.files).toEqual(['Working/REPORT', 'plan']);
 		});
 
 		it('should build folders before files and drop the .md extension', async () => {
@@ -693,6 +754,151 @@ describe('autorun IPC handlers', () => {
 			expect(result.success).toBe(true);
 			expect(result.files).toEqual([]);
 			expect(result.tree).toEqual([]);
+		});
+	});
+
+	describe('autorun:listDocs document cap', () => {
+		const mdFile = (name: string) => ({
+			name,
+			isDirectory: () => false,
+			isFile: () => true,
+			isSymbolicLink: () => false,
+		});
+		const docNames = (count: number) =>
+			Array.from({ length: count }, (_, i) => `doc-${String(i).padStart(4, '0')}`);
+
+		it('lists the first MAX_AUTO_RUN_DOCUMENTS documents of a huge local folder and says so', async () => {
+			vi.mocked(fs.stat).mockResolvedValue({
+				isDirectory: () => true,
+				isFile: () => false,
+			} as any);
+			const names = docNames(MAX_AUTO_RUN_DOCUMENTS + 5);
+			vi.mocked(fs.readdir).mockResolvedValue(names.map((n) => mdFile(`${n}.md`)) as any);
+
+			const handler = handlers.get('autorun:listDocs');
+			const result = await handler!({} as any, '/test/huge');
+
+			expect(result.success).toBe(true);
+			expect(result.truncated).toBe(true);
+			expect(result.totalFound).toBe(MAX_AUTO_RUN_DOCUMENTS + 5);
+			expect(result.files).toHaveLength(MAX_AUTO_RUN_DOCUMENTS);
+			expect(result.files[0]).toBe('doc-0000');
+			expect(result.files[MAX_AUTO_RUN_DOCUMENTS - 1]).toBe(names[MAX_AUTO_RUN_DOCUMENTS - 1]);
+			expect(result.tree).toHaveLength(MAX_AUTO_RUN_DOCUMENTS);
+		});
+
+		it('reports a folder under the cap as complete', async () => {
+			vi.mocked(fs.stat).mockResolvedValue({
+				isDirectory: () => true,
+				isFile: () => false,
+			} as any);
+			vi.mocked(fs.readdir).mockResolvedValue([mdFile('a.md'), mdFile('b.md')] as any);
+
+			const handler = handlers.get('autorun:listDocs');
+			const result = await handler!({} as any, '/test/folder');
+
+			expect(result.truncated).toBe(false);
+			expect(result.totalFound).toBe(2);
+		});
+
+		it('caps a huge remote folder the same way', async () => {
+			const names = docNames(MAX_AUTO_RUN_DOCUMENTS + 3);
+			mockListTreeRemote.mockResolvedValue({
+				success: true,
+				data: { files: names.map((n) => `${n}.md`).reverse(), directories: [], truncated: false },
+			});
+
+			const handler = handlers.get('autorun:listDocs');
+			const result = await handler!({} as any, '/remote/huge', 'ssh-remote-1');
+
+			expect(result.truncated).toBe(true);
+			expect(result.totalFound).toBe(MAX_AUTO_RUN_DOCUMENTS + 3);
+			expect(result.files).toEqual(names.slice(0, MAX_AUTO_RUN_DOCUMENTS));
+		});
+	});
+
+	describe('autorun:countTasks', () => {
+		it('counts the tasks of every document in one call and returns no contents', async () => {
+			vi.mocked(fs.readFile).mockImplementation(async (p: any) => {
+				if (p === path.join('/test/folder', 'alpha.md')) return '- [x] one\n- [ ] two\n';
+				if (p === path.join('/test/folder', 'sub/beta.md')) return '- [ ] only\n';
+				return 'no tasks\n';
+			});
+
+			const handler = handlers.get('autorun:countTasks');
+			const result = await handler!({} as any, '/test/folder', ['alpha', 'sub/beta', 'plain']);
+
+			expect(result.success).toBe(true);
+			expect(result.counts).toEqual({
+				alpha: { completed: 1, total: 2 },
+				'sub/beta': { completed: 0, total: 1 },
+				plain: { completed: 0, total: 0 },
+			});
+			expect(result.unreadable).toEqual([]);
+			expect(result.capturedContent).toBeUndefined();
+		});
+
+		it('returns the content of the captured document only', async () => {
+			vi.mocked(fs.readFile).mockImplementation(async (p: any) =>
+				p === path.join('/test/folder', 'open.md') ? '- [ ] open doc' : '- [x] other'
+			);
+
+			const handler = handlers.get('autorun:countTasks');
+			const result = await handler!(
+				{} as any,
+				'/test/folder',
+				['open', 'other'],
+				undefined,
+				'open'
+			);
+
+			expect(result.capturedContent).toBe('- [ ] open doc');
+		});
+
+		it('reads a missing document as empty and reports one that cannot be read', async () => {
+			vi.mocked(fs.readFile).mockImplementation(async (p: any) => {
+				if (p === path.join('/test/folder', 'gone.md')) {
+					throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+				}
+				throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+			});
+
+			const handler = handlers.get('autorun:countTasks');
+			const result = await handler!({} as any, '/test/folder', ['gone', 'locked', '../escape']);
+
+			expect(result.counts).toEqual({ gone: { completed: 0, total: 0 } });
+			expect(result.unreadable.sort()).toEqual(['../escape', 'locked']);
+		});
+
+		it('reads remote documents over SSH', async () => {
+			mockReadFileRemote.mockImplementation(async (remotePath: string) =>
+				remotePath === '/remote/folder/doc.md'
+					? { success: true, data: '- [x] done\n- [ ] todo' }
+					: { success: false, error: 'No such file' }
+			);
+
+			const handler = handlers.get('autorun:countTasks');
+			const result = await handler!(
+				{} as any,
+				'/remote/folder',
+				['doc', 'missing'],
+				'ssh-remote-1',
+				'doc'
+			);
+
+			expect(result.counts).toEqual({ doc: { completed: 1, total: 2 } });
+			expect(result.unreadable).toEqual(['missing']);
+			expect(result.capturedContent).toBe('- [x] done\n- [ ] todo');
+			expect(mockReadFileRemote).toHaveBeenCalledWith('/remote/folder/doc.md', sampleSshRemote);
+			expect(fs.readFile).not.toHaveBeenCalled();
+		});
+
+		it('fails when the SSH remote is unknown', async () => {
+			const handler = handlers.get('autorun:countTasks');
+			const result = await handler!({} as any, '/remote/folder', ['doc'], 'no-such-remote');
+
+			expect(result.success).toBe(false);
+			expect(result.error).toContain('SSH remote not found');
 		});
 	});
 
@@ -815,6 +1021,42 @@ describe('autorun IPC handlers', () => {
 
 			expect(result.success).toBe(true);
 			expect(result.hasDocuments).toBe(true);
+		});
+
+		it('does not count documents inside a tagged cache folder', async () => {
+			vi.mocked(fs.stat).mockResolvedValue({
+				isDirectory: () => true,
+				isFile: () => false,
+			} as any);
+			vi.mocked(fs.readdir)
+				.mockResolvedValueOnce([
+					{
+						name: 'cargo-home',
+						isDirectory: () => true,
+						isFile: () => false,
+						isSymbolicLink: () => false,
+					},
+				] as any)
+				.mockResolvedValueOnce([
+					{
+						name: 'CACHEDIR.TAG',
+						isDirectory: () => false,
+						isFile: () => true,
+						isSymbolicLink: () => false,
+					},
+					{
+						name: 'README.md',
+						isDirectory: () => false,
+						isFile: () => true,
+						isSymbolicLink: () => false,
+					},
+				] as any);
+
+			const handler = handlers.get('autorun:hasDocuments');
+			const result = await handler!({} as any, '/test/folder');
+
+			expect(result.success).toBe(true);
+			expect(result.hasDocuments).toBe(false);
 		});
 
 		it('should skip dotfiles and dot directories', async () => {
@@ -1300,6 +1542,30 @@ describe('autorun IPC handlers', () => {
 			expect(chokidar.default.watch).toHaveBeenCalledWith('/test/folder', expect.any(Object));
 		});
 
+		it('watches only what it reports: no dependency trees, no non-markdown files', async () => {
+			vi.mocked(fs.stat).mockResolvedValue({ isDirectory: () => true } as any);
+			const chokidar = await import('chokidar');
+			vi.mocked(chokidar.default.watch).mockClear();
+
+			const handler = handlers.get('autorun:watchFolder');
+			// rc leases each watch to the requesting window, so the event needs a sender.
+			await handler!({ sender: { id: 1 } } as any, '/repo/.maestro/playbooks');
+
+			const options = vi.mocked(chokidar.default.watch).mock.calls[0][1] as {
+				ignored: Array<RegExp | ((p: string, stats?: { isFile(): boolean }) => boolean)>;
+			};
+			const matcher = options.ignored.find((m) => typeof m === 'function') as (
+				p: string,
+				stats?: { isFile(): boolean }
+			) => boolean;
+			const file = { isFile: () => true };
+			expect(matcher('/repo/.maestro/playbooks/plan.md', file)).toBe(false);
+			expect(matcher('/repo/.maestro/playbooks/app/node_modules')).toBe(true);
+			expect(matcher('/repo/.maestro/playbooks/app/src/index.ts', file)).toBe(true);
+			// A directory is still walked, so a document deeper down is still seen.
+			expect(matcher('/repo/.maestro/playbooks/app/src')).toBe(false);
+		});
+
 		it('should create folder if it does not exist', async () => {
 			vi.mocked(fs.stat)
 				.mockRejectedValueOnce(new Error('ENOENT'))
@@ -1323,6 +1589,54 @@ describe('autorun IPC handlers', () => {
 
 			expect(result.success).toBe(false);
 			expect(result.error).toContain('Path is not a directory');
+		});
+	});
+
+	// The renderer matches watcher names against `autorun:listDocs` entries,
+	// which always use forward slashes (#2346).
+	describe('autoRunWatchName', () => {
+		it('uses forward slashes for a nested Windows document', () => {
+			expect(
+				autoRunWatchName('C:\\docs\\playbook', 'C:\\docs\\playbook\\runs\\loop-03.md', path.win32)
+			).toBe('runs/loop-03.md');
+		});
+
+		it('leaves a nested POSIX document as it is', () => {
+			expect(autoRunWatchName('/docs/playbook', '/docs/playbook/runs/loop-03.md', path.posix)).toBe(
+				'runs/loop-03.md'
+			);
+		});
+
+		it('sends the listDocs form of a nested document to the renderer', async () => {
+			vi.useFakeTimers();
+			try {
+				vi.mocked(fs.stat).mockResolvedValue({ isDirectory: () => true } as any);
+				const events = new Map<string, (p: string) => void>();
+				mockChokidarWatch.mockReturnValueOnce({
+					on: vi.fn(function (this: unknown, event: string, cb: (p: string) => void) {
+						events.set(event, cb);
+						return this;
+					}),
+					close: mockWatcherClose,
+				} as any);
+
+				const folder = path.join(path.sep, 'docs', 'playbook');
+				const result = await handlers.get('autorun:watchFolder')!(
+					{ sender: { id: 1 } } as any,
+					folder
+				);
+				expect(result.success).toBe(true);
+				events.get('add')!(path.join(folder, 'runs', 'loop-03.md'));
+				await vi.advanceTimersByTimeAsync(400);
+
+				expect(mockMainWindow.webContents!.send).toHaveBeenCalledWith('autorun:fileChanged', {
+					folderPath: folder,
+					filename: 'runs/loop-03',
+					eventType: 'rename',
+				});
+			} finally {
+				vi.useRealTimers();
+			}
 		});
 	});
 
@@ -1963,28 +2277,16 @@ describe('autorun IPC handlers', () => {
 				expect(mockWriteFileRemote).toHaveBeenCalled();
 			});
 
-			it('should use local fs for all operations when settingsStore is not provided', async () => {
-				// Clear handlers and re-register without settingsStore
-				handlers.clear();
-				vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-					handlers.set(channel, handler);
+			it('should not throw when sshRemotes setting is malformed', async () => {
+				// Return a non-array value (simulating hand-edited or corrupted settings.json)
+				mockSettingsStore.get.mockImplementation((key: string, defaultValue?: unknown) => {
+					if (key === 'sshRemotes') return 'not-an-array';
+					return defaultValue;
 				});
-
-				// Re-register handlers WITHOUT settingsStore
-				registerAutorunHandlers({
-					mainWindow: mockMainWindow as BrowserWindow,
-					getMainWindow: () => mockMainWindow as BrowserWindow,
-					app: mockApp as App,
-					// Note: settingsStore is NOT provided
-				});
-
-				vi.mocked(fs.mkdir).mockResolvedValue(undefined);
-				vi.mocked(fs.writeFile).mockResolvedValue(undefined);
 
 				const base64Data = Buffer.from('fake image data').toString('base64');
 				const handler = handlers.get('autorun:saveImage');
 
-				// Passing sshRemoteId should fail when settingsStore is not available
 				const result = await handler!(
 					{} as any,
 					'/test/folder',
@@ -1994,9 +2296,83 @@ describe('autorun IPC handlers', () => {
 					'ssh-remote-1'
 				);
 
-				// Should fail because SSH remote lookup fails without settingsStore
 				expect(result.success).toBe(false);
 				expect(result.error).toContain('SSH remote not found');
+				expect(captureException).not.toHaveBeenCalled();
+			});
+
+			it('keeps local ENOENT and expected remote errors out of Sentry on autorun:listDocs', async () => {
+				const missing = Object.assign(new Error('ENOENT: no such file or directory'), {
+					code: 'ENOENT',
+				});
+				vi.mocked(fs.stat).mockRejectedValueOnce(missing);
+
+				const listDocs = handlers.get('autorun:listDocs');
+				const resMissing = await listDocs!({} as any, '/missing/folder');
+				expect(resMissing.success).toBe(false);
+				expect(captureException).not.toHaveBeenCalled();
+
+				const boom = new Error('Unexpected disk I/O fault');
+				vi.mocked(fs.stat).mockRejectedValueOnce(boom);
+				const resBoom = await listDocs!({} as any, '/broken/folder');
+				expect(resBoom.success).toBe(false);
+				expect(captureException).toHaveBeenCalledTimes(1);
+				expect(captureException).toHaveBeenCalledWith(boom, {
+					context: '[AutoRun]',
+					operation: 'listDocs',
+				});
+			});
+
+			it('still reports local EIO errors containing "not found" in the path to Sentry', async () => {
+				const ioError = Object.assign(new Error("EIO: i/o error, stat '/work/not found/tasks'"), {
+					code: 'EIO',
+				});
+				vi.mocked(fs.stat).mockRejectedValueOnce(ioError);
+
+				const listDocs = handlers.get('autorun:listDocs');
+				const res = await listDocs!({} as any, '/work/not found/tasks');
+				expect(res.success).toBe(false);
+				expect(captureException).toHaveBeenCalledTimes(1);
+				expect(captureException).toHaveBeenCalledWith(ioError, {
+					context: '[AutoRun]',
+					operation: 'listDocs',
+				});
+			});
+
+			it('keeps local EACCES and EPERM permission refusals out of Sentry', async () => {
+				const listDocs = handlers.get('autorun:listDocs');
+				for (const code of ['EACCES', 'EPERM'] as const) {
+					const permError = Object.assign(new Error(`${code}: permission denied`), { code });
+					vi.mocked(fs.stat).mockRejectedValueOnce(permError);
+
+					const res = await listDocs!({} as any, '/restricted/folder');
+					expect(res.success).toBe(false);
+				}
+				expect(captureException).not.toHaveBeenCalled();
+			});
+
+			it('classifies remote errors by label prefix, not pathname text', async () => {
+				const readDoc = handlers.get('autorun:readDoc');
+
+				mockReadFileRemote.mockResolvedValueOnce({
+					success: false,
+					error: 'File not found: /work/a.md',
+				});
+				const missing = await readDoc!({} as any, '/work', 'a.md', 'ssh-remote-1');
+				expect(missing.success).toBe(false);
+				expect(captureException).not.toHaveBeenCalled();
+
+				mockReadFileRemote.mockResolvedValueOnce({
+					success: false,
+					error: 'cat: /work/not found/a.md: Too many levels of symbolic links',
+				});
+				const rawError = await readDoc!({} as any, '/work/not found', 'a.md', 'ssh-remote-1');
+				expect(rawError.success).toBe(false);
+				expect(captureException).toHaveBeenCalledTimes(1);
+				expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
+					context: '[AutoRun]',
+					operation: 'readDoc',
+				});
 			});
 		});
 	});

@@ -1,4 +1,4 @@
-import { useCallback, useRef, useEffect } from 'react';
+import { useCallback, useRef, useEffect, useMemo } from 'react';
 import type {
 	BatchRunState,
 	BatchRunConfig,
@@ -10,8 +10,8 @@ import type {
 } from '../../types';
 // Extracted batch processing modules
 import { countUnfinishedTasks, uncheckAllTasks } from './batchUtils';
-import { useBatchStore } from '../../stores/batchStore';
-import { useSessionStore } from '../../stores/sessionStore';
+import { isAutoRunAlreadyStopping, useBatchStore } from '../../stores/batchStore';
+import { selectSessionById, useSessionStore } from '../../stores/sessionStore';
 import { useTimeTracking } from './useTimeTracking';
 import { useWorktreeManager } from './useWorktreeManager';
 import { useDocumentProcessor } from './useDocumentProcessor';
@@ -28,12 +28,40 @@ import {
 	type ErrorResolutionEntry,
 } from './internal/useBatchControlActions';
 import { useBatchKillAction } from './internal/useBatchKillAction';
+import { abortableAutoRunSpawn } from './internal/autoRunTurnAbort';
 import { useBatchRunner } from './internal/useBatchRunner';
 import { useGoalRunner, type UseGoalRunnerDeps } from './internal/useGoalRunner';
 import type { AutoRunKind } from '../../../shared/stats-types';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { notifyToast } from '../../stores/notificationStore';
 import type { AutoRunRemoteControl } from '../../../shared/autoRunRemote';
+import type { AutoRunControl } from '../../../shared/maestro-lib/client/peer-actions';
+import {
+	controlHostedAutoRun,
+	HostedAutoRunNotStartedError,
+	hostedTargetOf,
+	startHostedAutoRun,
+} from '../../services/hostedTurns';
+
+/** The record an Auto Run call names, read at call time. */
+const sessionOf = (sessionId: string) => selectSessionById(sessionId)(useSessionStore.getState());
+
+/**
+ * A hosted agent's run is the host's: route the control there (true), or let the caller act on
+ * its own run (false). One rule for the panel's buttons and the remote entry points.
+ */
+const controlOnHost = (sessionId: string, control: AutoRunControl): boolean =>
+	controlHostedAutoRun(sessionOf(sessionId), control);
+
+/** How a web client's control reads for a host. `pause` is the host's own to raise. */
+const HOST_CONTROL: Partial<Record<AutoRunRemoteControl['action'], AutoRunControl>> = {
+	stop: 'stop',
+	// The host has no force kill on its bridge: Kill stops the run after the current task.
+	kill: 'stop',
+	resume: 'resume',
+	'skip-document': 'skip',
+	abort: 'abort',
+};
 
 export interface BatchCompleteInfo {
 	sessionId: string;
@@ -41,7 +69,16 @@ export interface BatchCompleteInfo {
 	completedTasks: number;
 	totalTasks: number;
 	wasStopped: boolean;
+	/** Active time of the whole run, including any time carried across an app quit. */
 	elapsedTimeMs: number;
+	/**
+	 * Part of `elapsedTimeMs` spent before an app quit, for a run resumed after
+	 * one (`BatchRunConfig.carryOver`). The 60s achievement timer already
+	 * accrued that time to the leaderboard before the quit, and the next launch
+	 * shipped it, so the completion delta must leave it out. 0 or absent for a
+	 * run that never crossed a quit.
+	 */
+	carriedElapsedMs?: number;
 	/** Total input tokens consumed across all tasks */
 	inputTokens: number;
 	/** Total output tokens consumed across all tasks */
@@ -50,9 +87,39 @@ export interface BatchCompleteInfo {
 	totalCostUsd: number;
 	/** Number of documents processed */
 	documentsProcessed: number;
+	/** Folder-relative names of the documents the run was given. Absent or empty for a goal run. */
+	documents?: string[];
+	/**
+	 * True when the run ended on an agent error: it was ended while paused on
+	 * one (which also sets `wasStopped`), or ran out with one still standing.
+	 * Cue reports such a run as `failed`.
+	 */
+	failed?: boolean;
+	/**
+	 * True when the agent ended the run with a halt marker. The run's own
+	 * accounting still treats it as run to its end (`wasStopped` stays false);
+	 * Cue reports it as `stopped`.
+	 */
+	halted?: boolean;
 	/** Which engine ran it. Undefined is treated as spec-driven downstream. */
 	kind?: AutoRunKind;
+	/**
+	 * The Cue run whose `action: autorun` launched this run (`BatchRunConfig.cueRunId`).
+	 * Reported back to Cue so the run's `autorun.completed` event continues that chain.
+	 */
+	cueRunId?: string;
+	/** Full final batch result suitable for downstream handoffs. */
+	result?: string;
+	/** Id of the final History entry when it carries the run's programme ("View programme"). */
+	programmeEntryId?: string;
 }
+
+/**
+ * A History entry a runner hands to `onAddHistoryEntry`. The id is minted by
+ * the handler unless the runner set one: the final summary does, so the
+ * finished notice can open that entry's programme.
+ */
+export type NewAutoRunHistoryEntry = Omit<HistoryEntry, 'id'> & { id?: string };
 
 export interface PRResultInfo {
 	sessionId: string;
@@ -72,7 +139,7 @@ export interface UseBatchProcessorProps {
 	 * document runner uses for its exit synopsis.
 	 */
 	spawnBackgroundSynopsis: UseGoalRunnerDeps['spawnBackgroundSynopsis'];
-	onAddHistoryEntry: (entry: Omit<HistoryEntry, 'id'>) => void | Promise<void>;
+	onAddHistoryEntry: (entry: NewAutoRunHistoryEntry) => void | Promise<void>;
 	onComplete?: (info: BatchCompleteInfo) => void;
 	// Callback for PR creation results (success or failure)
 	onPRResult?: (info: PRResultInfo) => void;
@@ -181,6 +248,7 @@ export function useBatchProcessor({
 
 	// Error resolution promises to pause batch processing until user action (per session)
 	const errorResolutionRefs = useRef<Record<string, ErrorResolutionEntry>>({});
+	const resumedErrorRefs = useRef<Record<string, AgentError>>({});
 
 	// Per-session state for emergency stats/history flush on force-kill.
 	// Whoever deletes the entry first (the loop's normal cleanup, or killBatchRun) is
@@ -206,6 +274,7 @@ export function useBatchProcessor({
 			});
 			// Clear the refs to allow garbage collection
 			errorResolutionRefs.current = {};
+			resumedErrorRefs.current = {};
 
 			// Clear stop requested refs (though they should already be cleaned up per-session)
 			stopRequestedRefs.current = {};
@@ -258,6 +327,7 @@ export function useBatchProcessor({
 		broadcastAutoRunState,
 		dispatch,
 		errorResolutionRefs,
+		resumedErrorRefs,
 		stopRequestedRefs,
 		isMountedRef,
 		timeTracking,
@@ -266,7 +336,7 @@ export function useBatchProcessor({
 	// Force-kill action with kill-vs-natural-completion arbitration.
 	// Must follow `useTimeTracking` because it captures elapsed time from the
 	// live tracker before tearing it down.
-	const { killBatchRun } = useBatchKillAction({
+	const { killBatchRun, endFailedRun } = useBatchKillAction({
 		broadcastAutoRunState,
 		flushDebouncedUpdate,
 		dispatch,
@@ -278,6 +348,21 @@ export function useBatchProcessor({
 		onAddHistoryEntry,
 		onComplete,
 	});
+
+	// Every task turn is awaited through an abort scope, so a force-end releases a turn that
+	// never settles (see autoRunTurnAbort.ts). Both runners spawn through this one wrapper.
+	const abortableSpawn = useMemo(() => abortableAutoRunSpawn(onSpawnAgent), [onSpawnAgent]);
+
+	// A stop or an abort that reaches a run already stopping is a force-end: the first request is
+	// still waiting for the current turn, and a second one (the CLI's way to the panel's Force
+	// Kill, which shows only while a run is stopping) must end a run whose turn never settles.
+	const stopOrForceEnd = useCallback(
+		(sessionId: string, gentle: (sessionId: string) => void) => {
+			if (isAutoRunAlreadyStopping(sessionId)) void killBatchRun(sessionId);
+			else gentle(sessionId);
+		},
+		[killBatchRun]
+	);
 
 	// Use extracted worktree manager hook for git worktree operations
 	const worktreeManager = useWorktreeManager();
@@ -310,11 +395,12 @@ export function useBatchProcessor({
 		groups,
 		autoRunStats,
 		onUpdateSession,
-		onSpawnAgent,
+		onSpawnAgent: abortableSpawn,
 		onAddHistoryEntry,
 		onComplete,
 		onPRResult,
 		onProcessQueueAfterCompletion,
+		endFailedRun,
 	});
 
 	// Goal-Driven Auto Run orchestrator. Shares the same lifecycle dependency
@@ -327,17 +413,19 @@ export function useBatchProcessor({
 		stopRequestedRefs,
 		isMountedRef,
 		errorResolutionRefs,
+		resumedErrorRefs,
 		updateBatchStateAndBroadcastRef,
 		broadcastAutoRunState,
 		flushDebouncedUpdate,
 		dispatch,
 		timeTracking,
 		groups,
-		onSpawnAgent,
+		onSpawnAgent: abortableSpawn,
 		spawnBackgroundSynopsis,
 		onAddHistoryEntry,
 		onComplete,
 		onProcessQueueAfterCompletion,
+		endFailedRun,
 	});
 
 	// Single public entry point. The presence of `config.goalConfig` selects goal
@@ -348,6 +436,15 @@ export function useBatchProcessor({
 			if (isWebDesktop()) {
 				const result = await window.maestro.web.startAutoRun(sessionId, config, folderPath);
 				if (!result.success) throw new Error(result.error || 'Host rejected Auto Run start');
+				return;
+			}
+			// A hosted agent's run is driven by its host; its progress draws here as this record's run.
+			const session = sessionOf(sessionId);
+			// It resolves once the host took the run and rejects when the host refused it.
+			if (hostedTargetOf(session) && session) {
+				if (!(await startHostedAutoRun(session, config, folderPath))) {
+					throw new HostedAutoRunNotStartedError();
+				}
 				return;
 			}
 			if (config.goalConfig) {
@@ -387,11 +484,16 @@ export function useBatchProcessor({
 			(sessionId, control, responseChannel) => {
 				void (async () => {
 					const state = useBatchStore.getState().batchRunStates[sessionId];
+					const hostControl = HOST_CONTROL[control.action];
+					if (state?.isRunning && hostControl && controlOnHost(sessionId, hostControl)) {
+						window.maestro.process.sendRemoteAutoRunResponse(responseChannel, { success: true });
+						return;
+					}
 					if (!state?.isRunning || state.mirrored)
 						throw new Error('No host-owned Auto Run is active for this agent');
 					switch (control.action) {
 						case 'stop':
-							stopBatchRun(sessionId);
+							stopOrForceEnd(sessionId, stopBatchRun);
 							break;
 						case 'kill':
 							await killBatchRun(sessionId);
@@ -407,10 +509,12 @@ export function useBatchProcessor({
 						case 'resume':
 						case 'skip-document':
 						case 'abort':
-							if (!state.errorPaused) throw new Error('Auto Run is not paused');
+							// An abort on a run already stopping ends it, paused or not.
+							if (!state.errorPaused && !(control.action === 'abort' && state.isStopping))
+								throw new Error('Auto Run is not paused');
 							if (control.action === 'resume') resumeAfterError(sessionId);
 							else if (control.action === 'skip-document') skipCurrentDocument(sessionId);
-							else abortBatchOnError(sessionId);
+							else stopOrForceEnd(sessionId, abortBatchOnError);
 							break;
 						default:
 							throw new Error('Unknown Auto Run control');
@@ -426,6 +530,7 @@ export function useBatchProcessor({
 		);
 	}, [
 		stopBatchRun,
+		stopOrForceEnd,
 		killBatchRun,
 		pauseBatchOnError,
 		resumeAfterError,
@@ -434,6 +539,38 @@ export function useBatchProcessor({
 	]);
 
 	const remoteClient = isWebDesktop();
+
+	// The panel's controls for a hosted agent go to its host; every other run is this window's.
+	const stopOrHost = useCallback(
+		(sessionId: string) => {
+			if (!controlOnHost(sessionId, 'stop')) stopOrForceEnd(sessionId, stopBatchRun);
+		},
+		[stopBatchRun, stopOrForceEnd]
+	);
+	const killOrHost = useCallback(
+		async (sessionId: string) => {
+			if (!controlOnHost(sessionId, 'stop')) await killBatchRun(sessionId);
+		},
+		[killBatchRun]
+	);
+	const skipOrHost = useCallback(
+		(sessionId: string) => {
+			if (!controlOnHost(sessionId, 'skip')) skipCurrentDocument(sessionId);
+		},
+		[skipCurrentDocument]
+	);
+	const resumeOrHost = useCallback(
+		(sessionId: string) => {
+			if (!controlOnHost(sessionId, 'resume')) resumeAfterError(sessionId);
+		},
+		[resumeAfterError]
+	);
+	const abortOrHost = useCallback(
+		(sessionId: string) => {
+			if (!controlOnHost(sessionId, 'abort')) stopOrForceEnd(sessionId, abortBatchOnError);
+		},
+		[abortBatchOnError, stopOrForceEnd]
+	);
 
 	return {
 		batchRunStates,
@@ -444,10 +581,10 @@ export function useBatchProcessor({
 		startBatchRun,
 		stopBatchRun: remoteClient
 			? (sessionId) => requestRemoteControl(sessionId, { action: 'stop' })
-			: stopBatchRun,
+			: stopOrHost,
 		killBatchRun: remoteClient
 			? (sessionId) => sendRemoteControl(sessionId, { action: 'kill' })
-			: killBatchRun,
+			: killOrHost,
 		customPrompts,
 		setCustomPrompt,
 		// Error handling (Phase 5.10)
@@ -462,12 +599,12 @@ export function useBatchProcessor({
 			: pauseBatchOnError,
 		skipCurrentDocument: remoteClient
 			? (sessionId) => requestRemoteControl(sessionId, { action: 'skip-document' })
-			: skipCurrentDocument,
+			: skipOrHost,
 		resumeAfterError: remoteClient
 			? (sessionId) => requestRemoteControl(sessionId, { action: 'resume' })
-			: resumeAfterError,
+			: resumeOrHost,
 		abortBatchOnError: remoteClient
 			? (sessionId) => requestRemoteControl(sessionId, { action: 'abort' })
-			: abortBatchOnError,
+			: abortOrHost,
 	};
 }

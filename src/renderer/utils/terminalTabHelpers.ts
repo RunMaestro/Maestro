@@ -5,16 +5,16 @@
 import { Session, TerminalTab, ClosedTabEntry, UnifiedTabRef } from '../types';
 import { generateId } from './ids';
 import {
+	ensureAgentHasVisibleTab,
 	getNavigableUnifiedTabOrder,
 	insertAfterActiveInUnifiedTabOrder,
 } from './unifiedTabOrderUtils';
-import { terminalTabFocusFields } from './tabFocusFields';
+import { focusFieldsForTabRef, terminalTabFocusFields } from './tabHelpers/focusFields';
+import { groupFocusFields } from './tabHelpers/groupFocus';
+import { MAX_CLOSED_TAB_HISTORY } from '../../shared/closedTabHistory';
 
 /** Maximum number of closed terminal tab entries to expose via the public API (e.g., for UI limits). */
 export const MAX_CLOSED_TERMINAL_TABS = 10;
-
-/** Maximum entries in unifiedClosedTabHistory - matches tabHelpers MAX_CLOSED_TAB_HISTORY. */
-const MAX_CLOSED_UNIFIED_HISTORY = 25;
 
 // ─── Factory ────────────────────────────────────────────────────────────────
 
@@ -136,6 +136,32 @@ export function getTerminalSessionId(sessionId: string, tabId: string): string {
 }
 
 /**
+ * Every terminal session ID whose saved scrollback is still wanted: open
+ * terminal tabs plus snoozed ones, which come back with their history on wake.
+ * Snapshots for anything else (closed tabs, deleted agents) can be pruned.
+ */
+export function collectTerminalScrollbackKeys(sessions: readonly Session[]): string[] {
+	const keys: string[] = [];
+	for (const session of sessions) {
+		for (const tab of session.terminalTabs ?? []) {
+			keys.push(getTerminalSessionId(session.id, tab.id));
+		}
+		for (const entry of session.snoozedTabs ?? []) {
+			if (entry.type === 'terminal') {
+				keys.push(getTerminalSessionId(session.id, entry.tab.id));
+			} else if (entry.type === 'group') {
+				for (const member of entry.members) {
+					if (member.type === 'terminal') {
+						keys.push(getTerminalSessionId(session.id, member.tab.id));
+					}
+				}
+			}
+		}
+	}
+	return keys;
+}
+
+/**
  * Parse a composite terminal session ID back into its component parts.
  * Returns null if the string doesn't match the expected "-terminal-" format.
  */
@@ -239,6 +265,8 @@ export function addTerminalTab(
 /**
  * Close a terminal tab and add it to the unified closed tab history (for Cmd+Shift+T undo).
  * When closing the last terminal tab, switches inputMode back to 'ai'.
+ * Closing the agent's last visible tab lands on a fresh AI chat
+ * (see ensureAgentHasVisibleTab).
  * When closing the active terminal tab, selects the adjacent tab to the left (or right if at index 0).
  *
  * @param session - The Maestro session containing the terminal tab
@@ -294,10 +322,10 @@ export function closeTerminalTab(session: Session, tabId: string): Session {
 		}
 	}
 
-	// Prepend to unified closed history, capped at MAX_CLOSED_UNIFIED_HISTORY
+	// Prepend to unified closed history, capped at MAX_CLOSED_TAB_HISTORY
 	const updatedUnifiedHistory = [closedTabEntry, ...(session.unifiedClosedTabHistory || [])].slice(
 		0,
-		MAX_CLOSED_UNIFIED_HISTORY
+		MAX_CLOSED_TAB_HISTORY
 	);
 
 	const baseSession = {
@@ -307,49 +335,27 @@ export function closeTerminalTab(session: Session, tabId: string): Session {
 		unifiedClosedTabHistory: updatedUnifiedHistory,
 	};
 
-	// Activate the correct tab based on the fallback neighbor type
-	if (fallbackRef?.type === 'terminal') {
-		return {
-			...baseSession,
-			activeTerminalTabId: fallbackRef.id,
-			activeFileTabId: null,
-			activeBrowserTabId: null,
-			inputMode: 'terminal',
-		};
-	} else if (fallbackRef?.type === 'file') {
-		return {
-			...baseSession,
-			activeTerminalTabId: null,
-			activeFileTabId: fallbackRef.id,
-			activeBrowserTabId: null,
-			inputMode: 'ai',
-		};
-	} else if (fallbackRef?.type === 'browser') {
-		return {
-			...baseSession,
-			activeTerminalTabId: null,
-			activeFileTabId: null,
-			activeBrowserTabId: fallbackRef.id,
-			inputMode: 'ai',
-		};
-	} else if (fallbackRef?.type === 'ai') {
-		return {
-			...baseSession,
-			activeTabId: fallbackRef.id,
-			activeTerminalTabId: null,
-			activeFileTabId: null,
-			activeBrowserTabId: null,
-			inputMode: 'ai',
-		};
-	} else {
-		// No fallback ref (unifiedTabOrder out of sync or no tabs left)
-		const newInputMode = updatedTerminalTabs.length === 0 ? 'ai' : session.inputMode;
-		return {
-			...baseSession,
-			activeTerminalTabId: newActiveTerminalTabId,
-			inputMode: newInputMode,
-		};
+	if (fallbackRef) {
+		if (fallbackRef.type === 'group') {
+			const group = session.tabGroups?.find((g) => g.id === fallbackRef.id);
+			if (group) {
+				return { ...baseSession, ...groupFocusFields(group) };
+			}
+			// Stale group ref: fall through to no-fallback branch below.
+		} else {
+			return { ...baseSession, ...focusFieldsForTabRef(fallbackRef) };
+		}
 	}
+
+	// No fallback ref (unifiedTabOrder out of sync, stale group ref, or no tabs left). Every
+	// branch above names a surviving tab, so only this one can leave the
+	// strip empty.
+	const newInputMode = updatedTerminalTabs.length === 0 ? 'ai' : session.inputMode;
+	return ensureAgentHasVisibleTab({
+		...baseSession,
+		activeTerminalTabId: newActiveTerminalTabId === tabId ? null : newActiveTerminalTabId,
+		inputMode: newInputMode,
+	});
 }
 
 /**
@@ -384,17 +390,30 @@ export function selectTerminalTab(session: Session, tabId: string): Session {
  * @param name - New display name; empty string resets to null (auto-name)
  * @returns New session with the tab renamed, or original session if tab not found
  */
-export function renameTerminalTab(session: Session, tabId: string, name: string): Session {
+function patchTerminalTab(
+	session: Session,
+	tabId: string,
+	patch: Partial<TerminalTab>,
+	options?: { requireMatch?: boolean; sessionPatch?: Partial<Session> }
+): Session {
 	const terminalTabs = session.terminalTabs || [];
-	if (!terminalTabs.find((tab) => tab.id === tabId)) {
+	if (options?.requireMatch && !terminalTabs.some((tab) => tab.id === tabId)) {
 		return session;
 	}
 	return {
 		...session,
-		terminalTabs: terminalTabs.map((tab) =>
-			tab.id === tabId ? { ...tab, name: name === '' ? null : name } : tab
-		),
+		...options?.sessionPatch,
+		terminalTabs: terminalTabs.map((tab) => (tab.id === tabId ? { ...tab, ...patch } : tab)),
 	};
+}
+
+export function renameTerminalTab(session: Session, tabId: string, name: string): Session {
+	return patchTerminalTab(
+		session,
+		tabId,
+		{ name: name === '' ? null : name },
+		{ requireMatch: true }
+	);
 }
 
 /**
@@ -432,6 +451,14 @@ export function reorderTerminalTabs(session: Session, fromIndex: number, toIndex
 // ─── State Updates ───────────────────────────────────────────────────────────
 
 /**
+ * The computer a terminal tab's shell is on. Unknown until the shell has started in this run of the
+ * app: a name stored by an earlier run may be wrong, for example after its agent moved.
+ */
+export function terminalTabComputer(tab: TerminalTab | undefined): string | undefined {
+	return tab?.ptyInitialized ? tab.computer : undefined;
+}
+
+/**
  * Update the PTY lifecycle state of a terminal tab.
  * Optionally sets the exitCode when transitioning to 'exited'.
  *
@@ -447,104 +474,55 @@ export function updateTerminalTabState(
 	state: TerminalTab['state'],
 	exitCode?: number
 ): Session {
-	const terminalTabs = session.terminalTabs || [];
-	return {
-		...session,
-		terminalTabs: terminalTabs.map((tab) => (tab.id === tabId ? { ...tab, state, exitCode } : tab)),
-	};
+	return patchTerminalTab(session, tabId, { state, exitCode });
 }
 
-/**
- * Update the PTY process ID for a terminal tab.
- * Called after successful host PTY creation or attachment, including ConPTY PID 0.
- *
- * @param session - The Maestro session
- * @param tabId - The ID of the terminal tab to update
- * @param pid - The PTY process ID (0 when the backend has not published one)
- * @returns New session with the tab PID updated
- */
-export function updateTerminalTabPid(session: Session, tabId: string, pid: number): Session {
-	const terminalTabs = session.terminalTabs || [];
-	return {
-		...session,
-		terminalTabs: terminalTabs.map((tab) =>
-			tab.id === tabId ? { ...tab, pid, ptyInitialized: true } : tab
-		),
-	};
+export function updateTerminalTabPid(
+	session: Session,
+	tabId: string,
+	pid: number,
+	computer?: string
+): Session {
+	return patchTerminalTab(session, tabId, { pid, ptyInitialized: true, computer });
 }
 
-/**
- * Reset an exited terminal tab so it can be re-spawned, and select it.
- * Clears the dead PID and exit code and returns the tab to 'idle' so the spawn
- * effects in TerminalView pick it up again. Selecting the tab ensures the
- * active-tab spawn path fires even for a terminal with no startup command.
- *
- * @param session - The Maestro session
- * @param tabId - The ID of the terminal tab to restart
- * @returns New session with the tab reset and selected, or original if not found
- */
 export function restartTerminalTab(session: Session, tabId: string): Session {
-	const terminalTabs = session.terminalTabs || [];
-	if (!terminalTabs.find((tab) => tab.id === tabId)) {
-		return session;
-	}
-	return {
-		...session,
-		terminalTabs: terminalTabs.map((tab) =>
-			tab.id === tabId
-				? { ...tab, pid: 0, ptyInitialized: false, state: 'idle', exitCode: undefined }
-				: tab
-		),
-		activeTerminalTabId: tabId,
-		activeFileTabId: null,
-		activeBrowserTabId: null,
-	};
+	return patchTerminalTab(
+		session,
+		tabId,
+		{
+			pid: 0,
+			ptyInitialized: false,
+			state: 'idle',
+			exitCode: undefined,
+			keepOpenOnExit: undefined,
+		},
+		{
+			requireMatch: true,
+			sessionPatch: { activeTerminalTabId: tabId, activeFileTabId: null, activeBrowserTabId: null },
+		}
+	);
 }
 
-/**
- * Configure the startup command and (optional) cwd for a terminal tab.
- * Empty `command` clears the configuration.
- * Empty `cwd` clears the override (PTY falls back to tab.cwd / session.cwd).
- */
 export function setTerminalTabStartupCommand(
 	session: Session,
 	tabId: string,
 	command: string,
 	cwd: string
 ): Session {
-	const terminalTabs = session.terminalTabs || [];
-	if (!terminalTabs.find((tab) => tab.id === tabId)) {
-		return session;
-	}
 	const trimmedCommand = command.trim();
 	const trimmedCwd = cwd.trim();
-	return {
-		...session,
-		terminalTabs: terminalTabs.map((tab) =>
-			tab.id === tabId
-				? {
-						...tab,
-						startupCommand: trimmedCommand === '' ? undefined : trimmedCommand,
-						startupCommandCwd: trimmedCwd === '' ? undefined : trimmedCwd,
-					}
-				: tab
-		),
-	};
+	return patchTerminalTab(
+		session,
+		tabId,
+		{
+			startupCommand: trimmedCommand === '' ? undefined : trimmedCommand,
+			startupCommandCwd: trimmedCwd === '' ? undefined : trimmedCwd,
+		},
+		{ requireMatch: true }
+	);
 }
 
-/**
- * Update the current working directory for a terminal tab.
- * Called when the shell reports a directory change (e.g., via OSC sequences or shell integration).
- *
- * @param session - The Maestro session
- * @param tabId - The ID of the terminal tab to update
- * @param cwd - New working directory path
- * @returns New session with the tab CWD updated
- */
 export function updateTerminalTabCwd(session: Session, tabId: string, cwd: string): Session {
-	const terminalTabs = session.terminalTabs || [];
-	return {
-		...session,
-		terminalTabs: terminalTabs.map((tab) => (tab.id === tabId ? { ...tab, cwd } : tab)),
-	};
+	return patchTerminalTab(session, tabId, { cwd });
 }

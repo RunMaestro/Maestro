@@ -1,11 +1,10 @@
 import React, { memo, useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { collectHiddenGroupIds } from '../../utils/sidebarMembership';
 import { useShallow } from 'zustand/react/shallow';
+import { openRandomDidYouKnowTip } from '../../services/didYouKnow';
 import type { QuickAction, QuickActionsModalProps } from './types';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
-import { useModalLayer } from '../../hooks/ui/useModalLayer';
-import { useResizableModal } from '../../hooks/ui/useResizableModal';
-import { useFocusAfterRender } from '../../hooks/utils/useFocusAfterRender';
+import { useFocusOnMount } from '../../hooks/utils/useFocusAfterRender';
 import { usePluginContributions } from '../../hooks/usePluginContributions';
 import {
 	notifyToast,
@@ -13,14 +12,23 @@ import {
 	useNotificationStore,
 } from '../../stores/notificationStore';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
+import { useAppStartedAt } from '../../hooks/ui/useAppStartedAt';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
-import { captureException } from '../../utils/sentry';
-import { getModalActions, selectModalOpen, useModalStore } from '../../stores/modalStore';
+import { resetProfilingCapture } from '../../services/profilingCapture';
+import { modalOpener, selectModalOpen, useModalStore } from '../../stores/modalStore';
 import { toggleAllCadenzas, useCadenzaStore } from '../../stores/cadenzaStore';
 import { buildConcertoCommands } from './commands/concertoCommands';
+import { buildCrewCommands } from './commands/crewCommands';
+import { useCrewStore, type CrewModalTab } from '../../stores/crewStore';
 import { buildThroughputGaugeCommands } from './commands/throughputGaugeCommands';
+import { buildOmpWorkbenchCommands } from './commands/ompWorkbenchCommands';
+import { useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { useThroughputGaugeStore } from '../../stores/throughputGaugeStore';
 import { applyThroughputGaugeSettingsPatch } from '../../../shared/throughputGauge';
+import { buildPromptLinksCommands } from './commands/promptLinksCommands';
+import { refreshTabFromExternalSession } from '../../services/ompSessionImporter';
+import { getActiveTab } from '../../utils/tabHelpers';
+import { openPromptLinks, promptLinksAvailable } from '../../services/promptLinks';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { Z_LAYERS } from '../../constants/zLayers';
 import { gitService } from '../../services/git';
@@ -28,17 +36,18 @@ import { useWindowContextOptional } from '../../contexts/WindowContext';
 import { filterSessionsVisibleInSidebar } from '../../utils/sessionVisibility';
 import { revealAgentInSidebar } from '../../services/agentNavigation';
 import { buildSessionJumpSlotMap } from '../../utils/sessionJumpSlots';
+import { isImeComposing } from '../../utils/ime';
 import { useGitAgentActions } from '../../hooks/git/useGitAgentActions';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { getOpenInLabel } from '../../utils/platformUtils';
-import { visibleAiTabs } from '../../utils/tabHelpers';
-import { useListNavigation } from '../../hooks';
+import { useListNavigation } from '../../hooks/keyboard/useListNavigation';
 import { useUIStore } from '../../stores/uiStore';
 import { useSidebarNavStore } from '../../stores/sidebarNavStore';
 import {
 	useSettingsStore,
 	selectGroupsPlusEnabled,
 	selectIsLeaderboardRegistered,
+	selectStudioEnabled,
 } from '../../stores/settingsStore';
 import { canOpenComputerHistory } from '../../utils/computerHistoryAvailability';
 import { useBatchStore, selectActiveBatchSessionIds } from '../../stores/batchStore';
@@ -50,23 +59,35 @@ import { openUrl } from '../../utils/openUrl';
 import { outputSearchKeyFor } from '../../utils/outputSearch';
 import { logger } from '../../utils/logger';
 import { createDebugPackage } from '../../services/debugPackage';
+import { createQuickConversation } from '../../services/studioProviderSwitch';
+import { isUntouchedThread, projectPlacement } from '../../utils/studioThreads';
 import { getActiveTabInfo } from './utils/activeTabInfo';
 import {
 	filterAndSortQuickActions,
+	isDestructiveAction,
+	withSearchForQueryAction,
 	shouldShowAgentBucketHeaders,
 } from './utils/quickActionSorting';
 import { QuickActionsList } from './components/QuickActionsList';
 import { QuickActionsSearchBar } from './components/QuickActionsSearchBar';
-import { ResizeHandles } from '../ui/ResizeHandles';
+import { SearchPaletteModal } from '../ui/SearchPaletteModal';
 import { buildAgentPanelCommands } from './commands/agentPanelCommands';
 import { buildAgentSwitcherCommands } from './commands/agentSwitcherCommands';
 import { buildMediaPlayerCommands } from './commands/mediaPlayerCommands';
 import { buildQuickChatCommands } from './commands/quickChatCommands';
+import { buildAgentModalCommands } from './commands/agentModalCommands';
+import { buildCurtainsCommands } from './commands/curtainsCommands';
+import { closeCurtains } from '../../services/curtains';
+import { selectWaitingAgentModals, useAgentModalStore } from '../../stores/agentModalStore';
 import { isWebDesktop } from '../../utils/runtimeContext';
+import { describeLinkedStations } from '../../hooks/federation/useStationSidebar';
+import { buildStatsIndexingCommands } from './commands/statsIndexingCommands';
 import { selectCanOpenMediaPlayer, useMediaPlaybackStore } from '../../stores/mediaPlaybackStore';
+import { selectStatsIndexingActive, useStatsIndexingStore } from '../../stores/statsIndexingStore';
 import { buildActiveTabContextCommands } from './commands/contextCommands';
 import { buildDebugCommands } from './commands/debugCommands';
 import { buildFeatureCommands } from './commands/featureCommands';
+import { areToastsEnabled } from '../../../shared/toastDuration';
 import { buildGitWorktreeCommands } from './commands/gitWorktreeCommands';
 import {
 	buildGroupChatCommands,
@@ -79,25 +100,81 @@ import { buildPluginCommandPaletteCommands } from './commands/pluginCommandPalet
 import { mergePluginContributions } from '../../utils/pluginContributionMerge';
 import { buildNotificationCommands } from './commands/notificationCommands';
 import { buildRightPanelCommands } from './commands/rightPanelCommands';
+import { openLastAutoRunProgramme } from '../../services/autoRunProgramme';
 import { buildFilePreviewCommands } from './commands/filePreviewCommands';
 import { buildSearchCommands } from './commands/searchCommands';
 import {
 	buildSessionJumpCommands,
 	buildSessionManagementCommands,
 } from './commands/sessionCommands';
+import { buildStarredSessionCommands } from './commands/starredSessionCommands';
+import { buildFederationCommands } from './commands/federationCommands';
+import { requestUnlinkStation } from '../LinkStationModal';
+import { useFederationStationStore } from '../../services/federationStations';
+import { usePeerMirrorStore } from '../../stores/peerMirrorStore';
+import {
+	selectHostedConflictCount,
+	useHostedAgentSettingsStore,
+} from '../../stores/hostedAgentSettingsStore';
+import { canMoveToHost, isPeerFederated } from '../../utils/peerMirrorView';
+import { reconnectPeer } from '../../services/peerMirror';
+import { requestMoveBackFromHost, requestMoveToHost } from '../../services/agentLift';
+import {
+	useAgentFederationStatus,
+	useAddableHostedAgentCount,
+	useMoveBackTarget,
+} from '../../hooks/federation/useAgentLift';
 import { buildSupportCommands } from './commands/supportCommands';
+import { useRestartPendingStore } from '../../stores/restartPendingStore';
+import { useIsLifecycleOwner } from '../../contexts/WindowContext';
 import { buildNewTabCommands, buildTabCommands } from './commands/tabCommands';
 import { buildTabGroupCommands } from './commands/tabGroupCommands';
 import { buildTileCommands } from './commands/tileCommands';
 import { buildWindowCommands } from './commands/windowCommands';
+import { withAgentInGroup } from '../../../shared/maestro-lib/agents/rules';
 import {
 	buildGroupWindowMoveTargets,
 	buildWindowMoveTargets,
 	collectGroupAgentIds,
 } from '../../utils/windowTargets';
 
-/** Stable fallback so the selector never hands React a fresh array. */
+/** Stable fallbacks so selectors and gated memos never hand React fresh arrays. */
 const NO_QUICK_CHAT_HOTKEY: string[] = [];
+const EMPTY_ACTIONS: QuickAction[] = [];
+const EMPTY_PLUGIN_ACTIONS: Array<QuickAction & { pluginId: string }> = [];
+
+export function toggleRelaunchWhenIdle(
+	notifyToast: (toast: {
+		type: 'error';
+		title: string;
+		message: string;
+		dismissible: boolean;
+	}) => void
+): void {
+	const store = useRestartPendingStore.getState();
+	if (store.mode) {
+		if (store.committed) return;
+		store.cancel();
+		return;
+	}
+	const requestId = store.requestId;
+	void window.maestro.app.canRelaunch().then((check) => {
+		const latest = useRestartPendingStore.getState();
+		if (latest.mode || latest.requestId !== requestId) {
+			return;
+		}
+		if (!check.success) {
+			notifyToast({
+				type: 'error',
+				title: 'Restart Unavailable',
+				message: check.error ?? 'Restarting Maestro into a new build is not available.',
+				dismissible: true,
+			});
+			return;
+		}
+		latest.requestRestart('relaunch');
+	});
+}
 
 export const QuickActionsModal = memo(function QuickActionsModal(props: QuickActionsModalProps) {
 	const {
@@ -181,6 +258,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		onCloseOtherTabs,
 		onCloseTabsLeft,
 		onCloseTabsRight,
+		onCloseTabGroup,
 		onCloseCurrentTab,
 		onMoveTabToFirst,
 		onMoveTabToLast,
@@ -240,6 +318,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	const storeSetOutputSearchOpen = useUIStore((s) => s.setOutputSearchOpen);
 	const storeSetFileTreeFilterOpen = useFileExplorerStore((s) => s.setFileTreeFilterOpen);
 	const groupsPlusEnabled = useSettingsStore(selectGroupsPlusEnabled);
+	const toastsEnabled = useSettingsStore((s) => areToastsEnabled(s.toastDuration));
 	const audioFeedbackEnabled = useSettingsStore((s) => s.audioFeedbackEnabled);
 	const setAudioFeedbackEnabled = useSettingsStore((s) => s.setAudioFeedbackEnabled);
 	const idleNotificationEnabled = useSettingsStore((s) => s.idleNotificationEnabled);
@@ -268,23 +347,70 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	const setUngroupedCollapsed = useSettingsStore((s) => s.setUngroupedCollapsed);
 	const groupChatsExpanded = useSettingsStore((s) => s.groupChatsExpanded);
 	const setGroupChatsExpanded = useSettingsStore((s) => s.setGroupChatsExpanded);
+	const showHiddenGroups = useSettingsStore((s) => s.showHiddenGroups);
+	const setShowHiddenGroups = useSettingsStore((s) => s.setShowHiddenGroups);
 	const isLeaderboardRegistered = useSettingsStore(selectIsLeaderboardRegistered);
 	const activeBatchSessionIds = useBatchStore(useShallow(selectActiveBatchSessionIds));
+	const batchRunStates = useBatchStore((s) => s.batchRunStates);
 	// Concerto's two surfaces are store-owned toggles, so read their live state
 	// here: the palette entries name what the keypress will actually do.
 	const concertoEnabled = useSettingsStore((s) => s.encoreFeatures.concerto === true);
+	const crewEnabled = useSettingsStore((s) => s.encoreFeatures.crew === true);
+	const crewFloating = useCrewStore((s) => s.floating);
+	const openCrewHq = useCallback((tab?: CrewModalTab) => {
+		if (tab) {
+			useCrewStore.getState().setActiveTab(tab);
+		}
+		useModalStore.getState().openModal('crewHq');
+	}, []);
+	const openCrewStandup = useCallback(() => {
+		useModalStore.getState().openModal('crewHq');
+		useCrewStore.getState().setStandupModalOpen(true);
+	}, []);
+	const openCrewYearbook = useCallback(() => {
+		useModalStore.getState().openModal('crewHq');
+		useCrewStore.getState().setYearbookModalOpen(true);
+	}, []);
+	const toggleCrewFloating = useCallback(() => {
+		const crewState = useCrewStore.getState();
+		crewState.setFloating(!crewState.floating);
+		useModalStore.getState().openModal('crewHq');
+	}, []);
+	const runCrewChaosDrill = useCallback(() => {
+		void useCrewStore
+			.getState()
+			.runChaosDrill()
+			.then((report) => {
+				if (!report) return;
+				notifyToast({
+					color: report.passed ? 'green' : 'red',
+					title: `Crew Chaos Drill: ${report.passed ? 'BULLETPROOF' : 'FAULT'}`,
+					message: report.summary,
+				});
+			});
+	}, []);
+	const ompWorkbenchEnabled = useSettingsStore((s) => s.encoreFeatures.ompWorkbench === true);
 	// Quick Chat is on by default, and only the Electron app has its window.
 	const quickChatAvailable =
 		useSettingsStore((s) => s.encoreFeatures.quickChat !== false) && !isWebDesktop();
+	const isLifecycleOwner = useIsLifecycleOwner();
+	const restartMode = useRestartPendingStore((s) => s.mode);
+	const restartCommitted = useRestartPendingStore((s) => s.committed);
 	const quickChatHotkey =
 		useSettingsStore((s) => s.quickChatSettings?.hotkey) ?? NO_QUICK_CHAT_HOTKEY;
+	const promptLinksEnabled = useSettingsStore((s) =>
+		promptLinksAvailable(s.encoreFeatures.promptLinks)
+	);
 	const concertoStageOpen = useModalStore(selectModalOpen('concertoStage'));
 	const cadenzasHidden = useCadenzaStore((s) => s.hidden);
 	const concertoStageFloating = useSettingsStore((s) => s.concertoStageFloating);
 	const setConcertoStageFloating = useSettingsStore((s) => s.setConcertoStageFloating);
-	const toggleConcertoStage = useCallback(() => getModalActions().toggleConcertoStage(), []);
+	const toggleConcertoStage = useCallback(
+		() => useModalStore.getState().toggleModal('concertoStage'),
+		[]
+	);
 	const throughputGaugeEnabled = useSettingsStore((s) => s.encoreFeatures.throughputGauge === true);
-	const throughputGaugeVisible = useThroughputGaugeStore((s) => s.visible);
+	const throughputGaugePlacement = useThroughputGaugeStore((s) => s.placement);
 	const throughputGaugeSettings = useSettingsStore((s) => s.throughputGaugeSettings);
 	const setThroughputGaugeSettings = useSettingsStore((s) => s.setThroughputGaugeSettings);
 	const applyThroughputGaugeSettings = useCallback(
@@ -297,7 +423,9 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	const computerHistoryAvailable = useSettingsStore((s) =>
 		canOpenComputerHistory(s.encoreFeatures)
 	);
-	const openComputerHistory = useCallback(() => getModalActions().setComputerHistoryOpen(true), []);
+	const openComputerHistory = modalOpener('computerHistory');
+	const dataviewEnabled = useSettingsStore((s) => s.encoreFeatures?.dataview === true);
+	const openTaskBrowser = modalOpener('taskBrowser');
 	const toggleConcertoStageFloating = useCallback(
 		() => setConcertoStageFloating(!concertoStageFloating),
 		[concertoStageFloating, setConcertoStageFloating]
@@ -307,11 +435,16 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	// sit open while a queued file advances, and landing on a stale id would open
 	// the player on something the user already finished.
 	const openMediaPlayer = useCallback(() => useMediaPlaybackStore.getState().openPlayer(), []);
+	const statsIndexingActive = useStatsIndexingStore(selectStatsIndexingActive);
+	const waitingAgentModalCount = useAgentModalStore((s) => selectWaitingAgentModals(s).length);
+	const showStatsIndexingProgress = useStatsIndexingStore((s) => s.bringToFront);
 	const visibleToastCount = useNotificationStore((s) => s.toasts.length);
 	const clearToasts = useNotificationStore((s) => s.clearToasts);
 	const unreadNotificationCount = useNotificationStore(selectUnreadNotificationCount);
+	const notificationCenterEnabled = useSettingsStore((s) => s.notificationCenterEnabled);
 	const toastPosition = useSettingsStore((s) => s.toastPosition);
 	const setToastPosition = useSettingsStore((s) => s.setToastPosition);
+	const autoRunDisabled = useSettingsStore((s) => s.autoRunDisabled);
 	// Which group chat rooms are running. Only the chat list and the active id
 	// arrive as props; the live moderator/participant states are store-only, so
 	// read them here rather than threading four more props through the chain.
@@ -319,14 +452,24 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	const participantStates = useGroupChatStore((s) => s.participantStates);
 	const groupChatStates = useGroupChatStore((s) => s.groupChatStates);
 	const allGroupChatParticipantStates = useGroupChatStore((s) => s.allGroupChatParticipantStates);
-	// Consumed synchronously when the action list is built, so no memo needed.
-	const groupChatBusySnapshot: GroupChatBusySnapshot = {
-		activeGroupChatId,
-		groupChatState,
-		participantStates,
-		groupChatStates,
-		allGroupChatParticipantStates,
-	};
+	const groupChatBusySnapshot = useMemo<GroupChatBusySnapshot>(
+		() => ({
+			activeGroupChatId,
+			groupChatState,
+			participantStates,
+			groupChatStates,
+			allGroupChatParticipantStates,
+		}),
+		[
+			activeGroupChatId,
+			groupChatState,
+			participantStates,
+			groupChatStates,
+			allGroupChatParticipantStates,
+		]
+	);
+
+	const appStartedAt = useAppStartedAt();
 
 	const [search, setSearch] = useState('');
 	const [mode, setMode] = useState<'main' | 'move-to-group' | 'agents'>(initialMode);
@@ -393,36 +536,18 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 			cancelled = true;
 		};
 	}, [setProfilingActive, setProfilingBufferPercent]);
-	const handleStartProfiling = useCallback(async () => {
-		try {
-			const res = await window.maestro.debug.startProfiling();
-			if (res?.success && res.active) {
-				setProfilingActive(true);
-				setProfilingBufferPercent(0);
-				notifyCenterFlash({
-					message: 'Performance profiling started',
-					color: 'green',
-					// No duration advice here on purpose. The limit is trace-buffer
-					// pressure, which nobody can estimate by watching the app, so the
-					// recording now ends itself before data is lost.
-					detail: 'Reproduce the lag. Ends automatically if the trace buffer fills.',
-				});
-			} else {
-				notifyToast({
-					color: 'red',
-					title: 'Profiling',
-					message: res?.error || 'Failed to start profiling',
-				});
-			}
-		} catch (err) {
-			notifyToast({ color: 'red', title: 'Profiling', message: 'Failed to start profiling' });
-			captureException(err);
-		}
-	}, [setProfilingActive, setProfilingBufferPercent]);
+	// Starting opens a small dialog first (time cap, agent that receives the
+	// result); the dialog starts the recording through profilingCapture.
+	const handleStartProfiling = useCallback(() => {
+		openModal('profilingStart');
+	}, [openModal]);
 	// Stopping is slow (flush + zip compression can take tens of seconds), so we
 	// hand off to the profilingCapture service, which owns the stop-and-bundle
 	// flow and clears the wand indicator when it finishes. The modal only shows it.
 	const handleStopProfiling = useCallback(() => {
+		// A recording is live, so any finished run still parked in the capture
+		// store is an older one; clear it so the modal stops THIS recording.
+		resetProfilingCapture();
 		openModal('profilingCapture');
 	}, [openModal]);
 
@@ -433,15 +558,25 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	const modalRef = useRef<HTMLDivElement>(null);
 	const resetSelectionToFirstRef = useRef<() => void>(() => {});
 	const resetSelectionToFirst = useCallback(() => resetSelectionToFirstRef.current(), []);
-	const activeSession = sessions.find((s) => s.id === activeSessionId);
+	const activeSession = useMemo(
+		() => sessions.find((s) => s.id === activeSessionId),
+		[sessions, activeSessionId]
+	);
+	const activeProject = activeSession ? projectPlacement(activeSession) : undefined;
+
 	// The group a "Move Group to ..." command carries: a worktree child is filed
 	// under its parent's group, the same unit the window move relocates.
-	const activeWindowGroupId = activeSession?.parentSessionId
-		? sessions.find((s) => s.id === activeSession.parentSessionId)?.groupId
-		: activeSession?.groupId;
-	const activeWindowGroup = activeWindowGroupId
-		? groups.find((g) => g.id === activeWindowGroupId)
-		: undefined;
+	const activeWindowGroupId = useMemo(
+		() =>
+			activeSession?.parentSessionId
+				? sessions.find((s) => s.id === activeSession.parentSessionId)?.groupId
+				: activeSession?.groupId,
+		[activeSession, sessions]
+	);
+	const activeWindowGroup = useMemo(
+		() => (activeWindowGroupId ? groups.find((g) => g.id === activeWindowGroupId) : undefined),
+		[activeWindowGroupId, groups]
+	);
 	// The palette is the third surface for the git action set, after the header
 	// branch pill and the Left Bar right-click menu.
 	const gitActions = useGitAgentActions(activeSession);
@@ -459,11 +594,11 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		[storeSetOutputSearchOpen, activeSession]
 	);
 
-	const activeTabInfo = getActiveTabInfo(activeSession, isAiMode);
+	const activeTabInfo = useMemo(
+		() => getActiveTabInfo(activeSession, isAiMode),
+		[activeSession, isAiMode]
+	);
 
-	// Cross-tab search needs AI tabs to search; group chats have none, and hidden
-	// consult tabs are outside the corpus.
-	const canSearchAllTabs = !activeGroupChatId && visibleAiTabs(activeSession?.aiTabs).length > 0;
 	const activeTabType = activeTabInfo.activeTabType;
 
 	// Dismissal shared by the Escape layer handler and the ESC pill in the
@@ -481,36 +616,55 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		}
 	}, [mode, initialMode, setQuickActionOpen]);
 
-	// Register layer on mount - escape behavior depends on current mode.
-	useModalLayer(MODAL_PRIORITIES.QUICK_ACTION, 'Quick Actions', handleEscape);
-
 	// Not on a phone. Focusing the field raises the iOS keyboard, which covers
 	// roughly the bottom half of a full-screen palette - so the list the user
 	// opened the palette to browse is buried before they have seen a single row,
 	// and the only way to reach it is to dismiss a keyboard they never asked for.
 	// A phone user taps the field when they want to filter; a desktop user is
 	// already typing, and there the keyboard costs nothing.
-	useFocusAfterRender(inputRef, !phone, 0);
+	// Only re-focus on subsequent mode/rename transitions to avoid duplicating
+	// the initial mount focus already scheduled by useFocusOnMount + Modal.
+	useFocusOnMount(inputRef, 0, !phone);
+	const didMountFocusRef = useRef(false);
+	useEffect(() => {
+		if (!didMountFocusRef.current) {
+			didMountFocusRef.current = true;
+			return;
+		}
+		if (phone) return;
+		const el = inputRef.current;
+		if (el && document.activeElement !== el) {
+			el.focus({ preventScroll: true });
+		}
+	}, [mode, renamingSession, renamingWindow, phone]);
 
 	// Track scroll position to determine which items are visible.
 	// Items have variable height (subtext / runningInfo presence, plus LIVE/IDLE
 	// section headers that interleave with - but aren't part of - `filtered`),
-	// so a magic itemHeight constant drifts. Measure real button positions
-	// against the container's viewport instead.
-	const handleScroll = () => {
+	// so a magic itemHeight constant drifts. Walk direct children without
+	// allocating a NodeList via querySelectorAll, and skip setState when unchanged.
+	const firstVisibleIndexRef = useRef(0);
+	const handleScroll = useCallback(() => {
 		const container = scrollContainerRef.current;
 		if (!container) return;
 		const containerTop = container.getBoundingClientRect().top;
-		const buttons = container.querySelectorAll<HTMLButtonElement>(':scope > button');
-		let visibleIndex = Math.max(0, buttons.length - 1);
-		for (let i = 0; i < buttons.length; i++) {
-			if (buttons[i].getBoundingClientRect().bottom > containerTop) {
-				visibleIndex = i;
+		const children = container.children;
+		let buttonIndex = 0;
+		let visibleIndex = 0;
+		for (let i = 0; i < children.length; i++) {
+			const child = children[i];
+			if (child.tagName !== 'BUTTON') continue;
+			visibleIndex = buttonIndex;
+			if (child.getBoundingClientRect().bottom > containerTop) {
 				break;
 			}
+			buttonIndex++;
 		}
-		setFirstVisibleIndex(visibleIndex);
-	};
+		if (firstVisibleIndexRef.current !== visibleIndex) {
+			firstVisibleIndexRef.current = visibleIndex;
+			setFirstVisibleIndex(visibleIndex);
+		}
+	}, []);
 
 	const handleRenameSession = () => {
 		if (renameValue.trim()) {
@@ -522,22 +676,18 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		}
 	};
 
-	const handleMoveToGroup = (groupId: string) => {
-		const normalizedGroupId = groupId || undefined;
-		const updatedSessions = sessions.map((s) => {
-			if (s.id === activeSessionId) return { ...s, groupId: normalizedGroupId };
-			// Also update worktree children to keep groupId in sync
-			if (s.parentSessionId === activeSessionId) return { ...s, groupId: normalizedGroupId };
-			return s;
-		});
-		setSessions(updatedSessions);
-		setQuickActionOpen(false);
-	};
+	const handleMoveToGroup = useCallback(
+		(groupId: string) => {
+			setSessions((prev) => withAgentInGroup(prev, activeSessionId, groupId));
+			setQuickActionOpen(false);
+		},
+		[setSessions, activeSessionId, setQuickActionOpen]
+	);
 
-	const handleCreateGroup = () => {
+	const handleCreateGroup = useCallback(() => {
 		setCreateGroupModalOpen(true);
 		setQuickActionOpen(false);
-	};
+	}, [setCreateGroupModalOpen, setQuickActionOpen]);
 
 	// Reveal a jumped-to agent without unnecessarily expanding sections. Shared
 	// with the Usage Dashboard's Jump to Agent action - see agentNavigation.
@@ -553,461 +703,957 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		[visibleSessions]
 	);
 
-	const sessionActions = buildSessionJumpCommands({
-		sessions: switchableSessions,
-		setActiveSessionId,
-		revealJumpTarget,
-		getSessionWindow,
-		jumpSlots,
-	});
+	const studio = useSettingsStore(selectStudioEnabled);
+	const sessionActions = useMemo(
+		() =>
+			mode === 'main'
+				? buildSessionJumpCommands({
+						// Studio opens on somewhere else to go, so the open thread is left out.
+						sessions: studio
+							? switchableSessions.filter(
+									(s) => s.id !== activeSession?.id && !s.archivedAt && !isUntouchedThread(s)
+								)
+							: switchableSessions,
+						setActiveSessionId,
+						revealJumpTarget,
+						getSessionWindow,
+						jumpSlots,
+						studio,
+					})
+				: EMPTY_ACTIONS,
+		[
+			mode,
+			switchableSessions,
+			activeSession?.id,
+			setActiveSessionId,
+			revealJumpTarget,
+			getSessionWindow,
+			jumpSlots,
+			studio,
+		]
+	);
 
-	const groupChatActions = buildGroupChatJumpCommands({
-		groupChats,
-		onOpenGroupChat,
+	// Starred Sessions: the Left Bar's list (open tabs + closed starred sessions),
+	// published to sidebarNavStore and activated exactly like clicking the row.
+	const starredItems = useSidebarNavStore((s) => s.starredItems);
+	const activateStarredItem = useSidebarNavStore((s) => s.activateStarredItem);
+	const starredActions = useMemo(
+		() =>
+			mode === 'main'
+				? buildStarredSessionCommands({ starredItems, activateStarredItem })
+				: EMPTY_ACTIONS,
+		[mode, starredItems, activateStarredItem]
+	);
+
+	const mirrorOrder = usePeerMirrorStore((s) => s.order);
+	const mirrorPeers = usePeerMirrorStore((s) => s.peers);
+	const federationStatus = useAgentFederationStatus(activeSession);
+	const moveBackTarget = useMoveBackTarget(activeSession);
+	const hostedAgentsOn = useSettingsStore((s) => s.federationHostedAgents === true);
+	const hasHostedAgents = useMemo(() => sessions.some((session) => !!session.liftedTo), [sessions]);
+	const addableHostedAgentCount = useAddableHostedAgentCount();
+	const stationLinks = useFederationStationStore((s) => s.links);
+	const settingsConflictCount = useHostedAgentSettingsStore(selectHostedConflictCount);
+	const federationActions = useMemo(() => {
+		if (mode !== 'main') return EMPTY_ACTIONS;
+		const linkedStations = describeLinkedStations(stationLinks, Object.values(mirrorPeers));
+		return buildFederationCommands({
+			// Only remotes that run a host: every other SSH remote was probed and is plain SSH.
+			peers: mirrorOrder.flatMap((peerId) =>
+				mirrorPeers[peerId] && isPeerFederated(mirrorPeers[peerId]) ? [mirrorPeers[peerId]] : []
+			),
+			reconnectPeer,
+			moveToHost:
+				activeSession && !activeSession.liftedTo && canMoveToHost(federationStatus)
+					? {
+							sessionId: activeSession.id,
+							agentName: activeSession.name,
+							peerName: federationStatus.peer.name,
+							hostReady: federationStatus.hostReady,
+						}
+					: undefined,
+			requestMoveToHost,
+			// Offered for every moved agent, whatever the hosted-agents setting says.
+			moveBackFromHost:
+				activeSession && moveBackTarget
+					? {
+							sessionId: activeSession.id,
+							agentName: activeSession.name,
+							peerName: moveBackTarget.peerName,
+						}
+					: undefined,
+			requestMoveBackFromHost,
+			// The switch that turns hosting off (and back on), offered while any hosted agent exists.
+			hostedAgents: hasHostedAgents
+				? {
+						enabled: hostedAgentsOn,
+						setEnabled: useSettingsStore.getState().setFederationHostedAgents,
+					}
+				: undefined,
+			settingsConflictCount,
+			openSettingsConflicts: () => useHostedAgentSettingsStore.getState().setConflictsOpen(true),
+			addableHostedAgentCount,
+			openAddHostedAgent: () => openModal('addHostedAgent'),
+			openLinkStation: hostedAgentsOn ? () => openModal('linkStation') : undefined,
+			linkStationShortcut: shortcuts.linkFederationStation,
+			linkedStations: linkedStations.map(({ remoteId, label }) => ({ remoteId, name: label })),
+			requestUnlinkStation,
+			setQuickActionOpen,
+		});
+	}, [
+		mode,
+		stationLinks,
+		mirrorPeers,
+		mirrorOrder,
+		activeSession,
+		federationStatus,
+		moveBackTarget,
+		hasHostedAgents,
+		hostedAgentsOn,
+		settingsConflictCount,
+		addableHostedAgentCount,
+		openModal,
+		shortcuts.linkFederationStation,
 		setQuickActionOpen,
-	});
+	]);
 
-	const mainActions: QuickAction[] = [
-		...sessionActions,
-		...groupChatActions,
-		...buildMediaPlayerCommands({
-			canOpenMediaPlayer,
-			openMediaPlayer,
-			openMediaPlayerShortcut: shortcuts.openMediaPlayer,
-			setQuickActionOpen,
-		}),
-		...buildQuickChatCommands({
-			quickChatAvailable,
-			hotkey: quickChatHotkey,
-			openQuickChat: () => void window.maestro.quickChat.window('show'),
-			setQuickActionOpen,
-		}),
-		...buildConcertoCommands({
-			concertoEnabled,
-			stageOpen: concertoStageOpen,
-			cadenzasHidden,
-			stageFloating: concertoStageFloating,
-			toggleConcertoStage,
-			toggleStageFloating: toggleConcertoStageFloating,
-			toggleCadenzas: toggleAllCadenzas,
-			setQuickActionOpen,
-			shortcuts: {
-				toggleConcerto: shortcuts.toggleConcerto,
-				toggleCadenzas: shortcuts.toggleCadenzas,
-			},
-		}),
-		...buildThroughputGaugeCommands({
-			gaugeEnabled: throughputGaugeEnabled,
-			gaugeVisible: throughputGaugeVisible,
-			settings: throughputGaugeSettings,
-			toggleGauge: () => useThroughputGaugeStore.getState().toggle(),
-			showGauge: () => useThroughputGaugeStore.getState().show(),
-			resetPeak: () => useThroughputGaugeStore.getState().resetPeak(),
-			applySettings: applyThroughputGaugeSettings,
-			setQuickActionOpen,
-			toggleShortcut: shortcuts.toggleThroughputGauge,
-		}),
-		...buildNotificationCommands({
-			visibleToastCount,
-			clearToasts,
-			unreadNotificationCount,
-			openNotificationCenter: () => useNotificationStore.getState().setNotificationCenterOpen(true),
-			clearAllNotificationsShortcut: shortcuts.clearAllNotifications,
-			openNotificationCenterShortcut: shortcuts.openNotificationCenter,
-			toastPosition,
-			setToastPosition,
-			setQuickActionOpen,
-		}),
-		...buildNavigationCommands({
-			activeSession,
-			activeSessionId,
-			setQuickActionOpen,
-			setLeftSidebarOpen,
-			setRightPanelOpen,
-			addNewSession,
-			deleteSession,
-			openWizard,
-			getOpenInLabel,
-			platform: window.maestro?.platform || 'darwin',
-			openPath: window.maestro?.shell?.openPath,
-			onGoToNextUnread,
-			onGoToPreviousUnread,
-			onNavBack,
-			onNavForward,
-			shortcuts: {
-				newInstance: shortcuts.newInstance,
-				openWizard: shortcuts.openWizard,
-				toggleSidebar: shortcuts.toggleSidebar,
-				toggleRightPanel: shortcuts.toggleRightPanel,
-				nextUnreadTab: shortcuts.nextUnreadTab,
-				previousUnreadTab: shortcuts.previousUnreadTab,
-				focusActiveTab: shortcuts.focusActiveTab,
-				toggleUnreadFilters: shortcuts.toggleUnreadFilters,
-				killInstance: shortcuts.killInstance,
-				navBack: shortcuts.navBack,
-				navForward: shortcuts.navForward,
-			},
-		}),
-		...buildNewTabCommands({
-			activeSession,
-			onNewTab,
-			onNewFileTab,
-			onNewBrowserTab,
-			onNewTerminalTab,
-			setQuickActionOpen,
-			newTabShortcut: tabShortcuts?.newTab,
-			newFileTabShortcut: tabShortcuts?.newFileTab,
-			newBrowserTabShortcut: tabShortcuts?.newBrowserTab,
-			newTerminalTabShortcut: shortcuts.toggleMode,
-		}),
-		...buildSessionManagementCommands({
-			activeSession,
-			activeSessionId,
-			sessions,
-			setSessions,
-			setQuickActionOpen,
-			setRenameInstanceModalOpen,
-			setRenameInstanceValue,
-			onEditAgent,
-			agentSettingsShortcut: shortcuts.agentSettings,
-			toggleBookmarkShortcut: shortcuts.toggleBookmark,
-			deleteSession,
-			killShortcut: shortcuts.killInstance,
-			openClearBookmarksConfirm: (bookmarkedCount) => {
-				useModalStore.getState().openModal('confirm', {
-					title: 'Clear All Bookmarks',
-					message: `Remove bookmarks from ${bookmarkedCount} agent${
-						bookmarkedCount === 1 ? '' : 's'
-					}?`,
-					destructive: true,
-					onConfirm: () => {
-						setSessions((prev) =>
-							prev.map((session) =>
-								session.bookmarked ? { ...session, bookmarked: false } : session
+	const groupChatActions = useMemo(
+		() =>
+			mode === 'main'
+				? buildGroupChatJumpCommands({
+						groupChats,
+						onOpenGroupChat,
+						setQuickActionOpen,
+					})
+				: EMPTY_ACTIONS,
+		[mode, groupChats, onOpenGroupChat, setQuickActionOpen]
+	);
+
+	// Session-independent static command groups (settings, shortcuts, app-wide toggles).
+	const staticMainActions = useMemo<QuickAction[]>(() => {
+		if (mode !== 'main') return EMPTY_ACTIONS;
+		return [
+			...buildMediaPlayerCommands({
+				canOpenMediaPlayer,
+				openMediaPlayer,
+				openMediaPlayerShortcut: shortcuts.openMediaPlayer,
+				setQuickActionOpen,
+			}),
+			...buildQuickChatCommands({
+				quickChatAvailable,
+				hotkey: quickChatHotkey,
+				openQuickChat: () => void window.maestro.quickChat.window('show'),
+				setQuickActionOpen,
+			}),
+			...buildAgentModalCommands({
+				waitingCount: waitingAgentModalCount,
+				openAgentModals: () => useModalStore.getState().openModal('agentModals'),
+				setQuickActionOpen,
+				shortcut: shortcuts.agentModals,
+			}),
+			...buildCurtainsCommands({
+				closeCurtains: () => void closeCurtains(),
+				setQuickActionOpen,
+				shortcut: shortcuts.curtains,
+			}),
+			...buildStatsIndexingCommands({
+				scanActive: statsIndexingActive,
+				showScanProgress: showStatsIndexingProgress,
+				setQuickActionOpen,
+			}),
+			...buildConcertoCommands({
+				concertoEnabled,
+				stageOpen: concertoStageOpen,
+				cadenzasHidden,
+				stageFloating: concertoStageFloating,
+				toggleConcertoStage,
+				toggleStageFloating: toggleConcertoStageFloating,
+				toggleCadenzas: toggleAllCadenzas,
+				setQuickActionOpen,
+				shortcuts: {
+					toggleConcerto: shortcuts.toggleConcerto,
+					toggleCadenzas: shortcuts.toggleCadenzas,
+				},
+			}),
+			...buildThroughputGaugeCommands({
+				gaugeEnabled: throughputGaugeEnabled,
+				gaugePlacement: throughputGaugePlacement,
+				settings: throughputGaugeSettings,
+				toggleGauge: () => useThroughputGaugeStore.getState().toggle(),
+				showGauge: () => useThroughputGaugeStore.getState().show(),
+				hideGauge: () => useThroughputGaugeStore.getState().hide(),
+				dockGauge: () => useThroughputGaugeStore.getState().dock(),
+				resetPeak: () => useThroughputGaugeStore.getState().resetPeak(),
+				applySettings: applyThroughputGaugeSettings,
+				setQuickActionOpen,
+				toggleShortcut: shortcuts.toggleThroughputGauge,
+			}),
+			...buildCrewCommands({
+				crewEnabled,
+				crewFloating,
+				openCrewHq,
+				openCrewStandup,
+				openCrewYearbook,
+				toggleCrewFloating,
+				runCrewChaosDrill,
+				setQuickActionOpen,
+				shortcuts: {
+					openCrew: shortcuts.openCrew,
+					openCrewDossiers: shortcuts.openCrewDossiers,
+					toggleCrewFloating: shortcuts.toggleCrewFloating,
+				},
+			}),
+			...buildNotificationCommands({
+				visibleToastCount,
+				clearToasts,
+				unreadNotificationCount,
+				openNotificationCenter: notificationCenterEnabled
+					? () => useNotificationStore.getState().setNotificationCenterOpen(true)
+					: undefined,
+				clearAllNotificationsShortcut: shortcuts.clearAllNotifications,
+				openNotificationCenterShortcut: shortcuts.openNotificationCenter,
+				toastsEnabled,
+				toggleInAppToastsShortcut: shortcuts.toggleInAppToasts,
+				toastPosition,
+				setToastPosition,
+				setQuickActionOpen,
+			}),
+			...buildSupportCommands({
+				setQuickActionOpen,
+				setSettingsModalOpen,
+				setSettingsTab,
+				setShortcutsHelpOpen,
+				setAboutModalOpen,
+				onOpenDidYouKnow: openRandomDidYouKnowTip,
+				onOpenLeaderboardRegistration: () => openModal('leaderboard'),
+				isLeaderboardRegistered,
+				setFeedbackModalOpen,
+				setLogViewerOpen,
+				setProcessMonitorOpen,
+				setUpdateCheckModalOpen,
+				restartMode,
+				restartCommitted,
+				onToggleRestartWhenIdle:
+					!isWebDesktop() && isLifecycleOwner
+						? () => toggleRelaunchWhenIdle(notifyToast)
+						: undefined,
+				setDebugPackageModalOpen,
+				startTour,
+				getFeedbackDraft: () => useFeedbackDraftStore.getState(),
+				createDebugPackage: () => createDebugPackage(),
+				notifyToast,
+				notifyCenterFlash,
+				appStartedAt,
+				openUrl,
+				toggleDevtools: () => window.maestro.devtools.toggle(),
+				shortcuts: {
+					settings: shortcuts.settings,
+					help: shortcuts.help,
+					systemLogs: shortcuts.systemLogs,
+					processMonitor: shortcuts.processMonitor,
+					openThemeSettings: shortcuts.openThemeSettings,
+					openLeaderboard: shortcuts.openLeaderboard,
+					didYouKnow: shortcuts.didYouKnow,
+				},
+			}),
+			...buildRightPanelCommands({
+				autoRunDisabled,
+				autoRunSelectedDocument,
+				autoRunCompletedTaskCount,
+				setRightPanelOpen,
+				setActiveRightTab,
+				setQuickActionOpen,
+				onToggleAutoRunExpanded,
+				onAutoRunResetTasks,
+				onOpenAutoRunProgramme: () => void openLastAutoRunProgramme(),
+				shortcuts: {
+					goToFiles: shortcuts.goToFiles,
+					goToHistory: shortcuts.goToHistory,
+					goToAutoRun: shortcuts.goToAutoRun,
+					toggleAutoRunExpanded: shortcuts.toggleAutoRunExpanded,
+					autoRunProgramme: shortcuts.autoRunProgramme,
+				},
+			}),
+		];
+	}, [
+		mode,
+		canOpenMediaPlayer,
+		openMediaPlayer,
+		quickChatAvailable,
+		quickChatHotkey,
+		statsIndexingActive,
+		waitingAgentModalCount,
+		showStatsIndexingProgress,
+		concertoEnabled,
+		concertoStageOpen,
+		cadenzasHidden,
+		concertoStageFloating,
+		toggleConcertoStage,
+		toggleConcertoStageFloating,
+		crewEnabled,
+		crewFloating,
+		openCrewHq,
+		openCrewStandup,
+		openCrewYearbook,
+		toggleCrewFloating,
+		runCrewChaosDrill,
+		throughputGaugeEnabled,
+		throughputGaugePlacement,
+		throughputGaugeSettings,
+		applyThroughputGaugeSettings,
+		visibleToastCount,
+		clearToasts,
+		unreadNotificationCount,
+		notificationCenterEnabled,
+		toastsEnabled,
+		toastPosition,
+		setToastPosition,
+		setQuickActionOpen,
+		setSettingsModalOpen,
+		setSettingsTab,
+		setShortcutsHelpOpen,
+		setAboutModalOpen,
+		openModal,
+		isLeaderboardRegistered,
+		setFeedbackModalOpen,
+		setLogViewerOpen,
+		setProcessMonitorOpen,
+		setUpdateCheckModalOpen,
+		setDebugPackageModalOpen,
+		startTour,
+		autoRunDisabled,
+		autoRunSelectedDocument,
+		autoRunCompletedTaskCount,
+		setRightPanelOpen,
+		setActiveRightTab,
+		onToggleAutoRunExpanded,
+		onAutoRunResetTasks,
+		shortcuts,
+		restartMode,
+		restartCommitted,
+		isLifecycleOwner,
+		appStartedAt,
+	]);
+
+	// Session/agent/tab-dependent command groups. Memoized separately from
+	// selection (`selectedIndex`), scroll (`firstVisibleIndex`), search query, and `now`.
+	const sessionDependentMainActions = useMemo<QuickAction[]>(() => {
+		if (mode !== 'main') return EMPTY_ACTIONS;
+		const activeAiTab = activeSession ? getActiveTab(activeSession) : undefined;
+		return [
+			...buildPromptLinksCommands({
+				promptLinksEnabled,
+				activeAgent:
+					activeSession && activeSession.toolType !== 'terminal'
+						? { id: activeSession.id, name: activeSession.name }
+						: undefined,
+				activeDraft:
+					activeTabType === 'ai'
+						? activeSession?.aiTabs?.find((t) => t.id === activeSession.activeTabId)?.inputValue
+						: undefined,
+				openPromptLinks,
+				setQuickActionOpen,
+				shortcuts: { openPromptLinks: shortcuts.openPromptLinks },
+			}),
+			...buildOmpWorkbenchCommands({
+				enabled: ompWorkbenchEnabled,
+				openBgJobs: () => useOmpWorkbenchStore.getState().setBgJobsOpen(true),
+				openStackSwitcher: () => useOmpWorkbenchStore.getState().setStackPopoverOpen(true),
+				openSessionTree: () => useOmpWorkbenchStore.getState().setTreeModalOpen(true),
+				createScratchpad: () => useOmpWorkbenchStore.getState().setScratchpadLauncherOpen(true),
+				openImportSessions: () => useOmpWorkbenchStore.getState().setImportSessionsOpen(true),
+				refreshActiveSession:
+					activeSession && activeAiTab?.agentSessionId
+						? () => {
+								void refreshTabFromExternalSession(activeSession.id, activeAiTab.id);
+							}
+						: undefined,
+				compactActiveWarmSession:
+					activeSession?.toolType === 'omp' || activeSession?.toolType === 'pi'
+						? () => {
+								const tabId = activeSession.activeTabId;
+								const key = tabId ? `${activeSession.id}-ai-${tabId}` : `${activeSession.id}-ai`;
+								void useOmpWorkbenchStore.getState().compactSession(key, tabId);
+							}
+						: undefined,
+				resetActiveWarmSession:
+					activeSession?.toolType === 'omp' ||
+					activeSession?.toolType === 'pi' ||
+					activeSession?.toolType === 'antigravity' ||
+					activeSession?.toolType === 'qwen3-coder' ||
+					activeSession?.toolType === 'factory-droid'
+						? () => {
+								void useOmpWorkbenchStore
+									.getState()
+									.resetWarmSession(activeSession.activeTabId, activeSession.id);
+							}
+						: undefined,
+				setQuickActionOpen,
+				shortcuts: {
+					ompBackgroundJobs: shortcuts.ompBackgroundJobs,
+					ompStackSwitcher: shortcuts.ompStackSwitcher,
+					ompSessionTree: shortcuts.ompSessionTree,
+					newScratchpadThread: shortcuts.newScratchpadThread,
+				},
+			}),
+			...buildNavigationCommands({
+				activeSession,
+				activeSessionId,
+				setQuickActionOpen,
+				setLeftSidebarOpen,
+				setRightPanelOpen,
+				addNewSession,
+				onNewThread:
+					// A project on another host takes no quick thread, here as in the Left Bar.
+					studio && activeProject && !activeProject.hostedHostId
+						? () =>
+								void createQuickConversation({
+									workingDir: activeProject.path,
+									sshRemoteId: activeProject.sshRemoteId,
+									groupKey: activeProject.key,
+									registerNewSession: windowCtx?.registerNewSession,
+									isOwnedHere: windowCtx ? (id) => !windowCtx.getSessionWindow(id) : undefined,
+								})
+						: undefined,
+				newThreadFolder: activeProject?.path,
+				deleteSession,
+				openWizard,
+				getOpenInLabel,
+				platform: window.maestro?.platform || 'darwin',
+				onGoToNextUnread,
+				onGoToPreviousUnread,
+				onNavBack,
+				onNavForward,
+				shortcuts: {
+					newInstance: shortcuts.newInstance,
+					openWizard: shortcuts.openWizard,
+					toggleSidebar: shortcuts.toggleSidebar,
+					toggleRightPanel: shortcuts.toggleRightPanel,
+					nextUnreadTab: shortcuts.nextUnreadTab,
+					previousUnreadTab: shortcuts.previousUnreadTab,
+					focusActiveTab: shortcuts.focusActiveTab,
+					toggleUnreadFilters: shortcuts.toggleUnreadFilters,
+					killInstance: shortcuts.killInstance,
+					navBack: shortcuts.navBack,
+					navForward: shortcuts.navForward,
+				},
+			}),
+			...buildNewTabCommands({
+				activeSession,
+				onNewTab,
+				onNewFileTab,
+				onNewBrowserTab,
+				onNewTerminalTab,
+				setQuickActionOpen,
+				newTabShortcut: tabShortcuts?.newTab,
+				newFileTabShortcut: tabShortcuts?.newFileTab,
+				newBrowserTabShortcut: tabShortcuts?.newBrowserTab,
+				newTerminalTabShortcut: shortcuts.toggleMode,
+			}),
+			...buildSessionManagementCommands({
+				activeSession,
+				activeSessionId,
+				sessions,
+				setSessions,
+				setQuickActionOpen,
+				setRenameInstanceModalOpen,
+				setRenameInstanceValue,
+				onEditAgent,
+				agentSettingsShortcut: shortcuts.agentSettings,
+				toggleBookmarkShortcut: shortcuts.toggleBookmark,
+				deleteSession,
+				killShortcut: shortcuts.killInstance,
+				openClearBookmarksConfirm: (bookmarkedCount) => {
+					useModalStore.getState().openModal('confirm', {
+						title: 'Clear All Bookmarks',
+						message: `Remove bookmarks from ${bookmarkedCount} agent${
+							bookmarkedCount === 1 ? '' : 's'
+						}?`,
+						destructive: true,
+						onConfirm: () => {
+							setSessions((prev) =>
+								prev.map((session) =>
+									session.bookmarked ? { ...session, bookmarked: false } : session
+								)
+							);
+						},
+					});
+				},
+			}).filter((action) => action.id !== 'kill'),
+			...buildWindowCommands({
+				activeSession,
+				windowTargets:
+					windowCtx && activeSession
+						? buildWindowMoveTargets(windowCtx.windows, activeSession.id)
+						: [],
+				moveToNewWindow: (id) => windowCtx?.moveSessionToNewWindow(id),
+				moveToWindow: (id, targetWindowId) => windowCtx?.moveSessionToWindow(id, targetWindowId),
+				activeGroup: activeWindowGroup,
+				groupWindowTargets:
+					windowCtx && activeWindowGroup
+						? buildGroupWindowMoveTargets(
+								windowCtx.windows,
+								collectGroupAgentIds(sessions, groups, activeWindowGroup.id, groupsPlusEnabled)
 							)
-						);
-					},
-				});
-			},
-		}).filter((action) => action.id !== 'kill'),
-		...buildWindowCommands({
-			activeSession,
-			windowTargets:
-				windowCtx && activeSession
-					? buildWindowMoveTargets(windowCtx.windows, activeSession.id)
-					: [],
-			moveToNewWindow: (id) => windowCtx?.moveSessionToNewWindow(id),
-			moveToWindow: (id, targetWindowId) => windowCtx?.moveSessionToWindow(id, targetWindowId),
-			activeGroup: activeWindowGroup,
-			groupWindowTargets:
-				windowCtx && activeWindowGroup
-					? buildGroupWindowMoveTargets(
-							windowCtx.windows,
-							collectGroupAgentIds(sessions, groups, activeWindowGroup.id, groupsPlusEnabled)
-						)
-					: [],
-			moveGroupToNewWindow: (groupId) => windowCtx?.moveGroupToNewWindow(groupId),
-			moveGroupToWindow: (groupId, targetWindowId) =>
-				windowCtx?.moveGroupToWindow(groupId, targetWindowId),
-			setQuickActionOpen,
-			canRenameCurrentWindow: isSecondaryWindow,
-			beginRenameCurrentWindow,
-		}),
-		...buildAgentPanelCommands({
-			activeSession,
-			groups,
-			sessions,
-			setGroups,
-			setSessions,
-			setQuickActionOpen,
-			setRenameGroupModalOpen,
-			setRenameGroupId,
-			setRenameGroupValue,
-			setRenameGroupEmoji,
-			setRenameGroupIcon,
-			setRenameGroupColor,
-			setCreateGroupModalOpen,
-			setRightPanelOpen,
-			setActiveRightTab,
-			setMode,
-			resetSelectionToFirst,
-			moveToGroupShortcut: shortcuts.moveToGroup,
-			ungroupedCollapsed,
-			setUngroupedCollapsed,
-			bookmarksCollapsed,
-			setBookmarksCollapsed,
-			groupChatsExpanded,
-			setGroupChatsExpanded,
-		}),
-		...buildTabCommands({
-			activeSession,
-			activeGroupChatId,
-			isAiMode,
-			activeTabInfo,
-			enterToSendAI,
-			markdownEditMode,
-			onOpenTabSwitcher,
-			onRenameTab,
-			onToggleReadOnlyMode,
-			onToggleTabShowThinking,
-			onToggleTabEnterToSend,
-			onToggleMarkdownEditMode,
-			onFocusActiveTab,
-			onCloseAllTabs,
-			onCloseOtherTabs,
-			onCloseTabsLeft,
-			onCloseTabsRight,
-			onCloseCurrentTab,
-			onMoveTabToFirst,
-			onMoveTabToLast,
-			onClearActiveTerminal,
-			setQuickActionOpen,
-			shortcuts: {
-				toggleMarkdownMode: shortcuts.toggleMarkdownMode,
-				showSnoozeList: shortcuts.showSnoozeList,
-				focusActiveTab: shortcuts.focusActiveTab,
-				clearTerminal: shortcuts.clearTerminal,
-				openModelEffort: shortcuts.openModelEffort,
-			},
-			tabShortcuts,
-			toggleInputMode,
-		}),
-		...buildTabGroupCommands({
-			activeSession,
-			setQuickActionOpen,
-		}),
-		...buildTileCommands({
-			activeSession,
-			setQuickActionOpen,
-			shortcuts: {
-				tileAiBelow: shortcuts.tileAiBelow,
-				tileBrowserBelow: shortcuts.tileBrowserBelow,
-				tileFileBelow: shortcuts.tileFileBelow,
-				tileTerminalBelow: shortcuts.tileTerminalBelow,
-			},
-		}),
-		...buildFeatureCommands({
-			activeSession,
-			activeTabType,
-			canSummarizeActiveTab,
-			markdownEditMode,
-			isFilePreviewOpen,
-			ghCliAvailable,
-			lastGraphFocusFile,
-			currentGraphFile,
-			hasActiveSessionCapability,
-			setQuickActionOpen,
-			setSuccessFlashNotification,
-			setAgentSessionsOpen,
-			setActiveAgentSessionId,
-			setMemoryViewerOpen,
-			setFuzzyFileSearchOpen,
-			setUsageDashboardOpen,
-			setAgentRunDashboardOpen,
-			onSummarizeAndContinue,
-			onOpenMergeSession,
-			onOpenSendToAgent,
-			onOpenQueueBrowser,
-			onOpenPlaybookExchange,
-			onOpenSymphony,
-			onOpenDirectorNotes,
-			onOpenMaestroCue,
-			onOpenPianola,
-			onOpenComputerHistory: computerHistoryAvailable ? openComputerHistory : undefined,
-			onConfigureCue,
-			onOpenLastDocumentGraph,
-			onOpenCurrentFileInGraph,
-			onPublishGist,
-			bionifyReadingMode,
-			setBionifyReadingMode,
-			audioFeedbackEnabled,
-			setAudioFeedbackEnabled,
-			idleNotificationEnabled,
-			setIdleNotificationEnabled,
-			showStarredSessionsSection,
-			setShowStarredSessionsSection,
-			shortcuts: {
-				usageDashboard: shortcuts.usageDashboard,
-				agentSessions: shortcuts.agentSessions,
-				openMemoryViewer: shortcuts.openMemoryViewer,
-				executionQueue: shortcuts.executionQueue,
-				editLastQueuedMessage: shortcuts.editLastQueuedMessage,
-				steerSend: shortcuts.steerSend,
-				openSymphony: shortcuts.openSymphony,
-				directorNotes: shortcuts.directorNotes,
-				openCue: shortcuts.openCue,
-				computerHistory: shortcuts.computerHistory,
-				fuzzyFileSearch: shortcuts.fuzzyFileSearch,
-				editClipboardImage: shortcuts.editClipboardImage,
-			},
-		}),
-		...buildActiveTabContextCommands({
-			activeSession,
-			activeSessionId,
-			activeTabType,
-			ghCliAvailable,
-			setSessions,
-			setQuickActionOpen,
-			safeClipboardWrite,
-			flashCopiedToClipboard,
-			onCopyTabContext,
-			onExportTabHtml,
-			onPublishTabGist,
-			mainPanelRef,
-			toggleTabStarShortcut: shortcuts.toggleTabStar,
-			toggleTabUnreadShortcut: tabShortcuts?.toggleTabUnread,
-		}),
-		...buildSupportCommands({
-			setQuickActionOpen,
-			setSettingsModalOpen,
-			setSettingsTab,
-			setShortcutsHelpOpen,
-			setAboutModalOpen,
-			onOpenLeaderboardRegistration: () => openModal('leaderboard'),
-			isLeaderboardRegistered,
-			setFeedbackModalOpen,
-			setLogViewerOpen,
-			setProcessMonitorOpen,
-			setUpdateCheckModalOpen,
-			setDebugPackageModalOpen,
-			startTour,
-			getFeedbackDraft: () => useFeedbackDraftStore.getState(),
-			createDebugPackage: () => createDebugPackage(),
-			notifyToast,
-			openUrl,
-			toggleDevtools: () => window.maestro.devtools.toggle(),
-			shortcuts: {
-				settings: shortcuts.settings,
-				help: shortcuts.help,
-				systemLogs: shortcuts.systemLogs,
-				processMonitor: shortcuts.processMonitor,
-				openThemeSettings: shortcuts.openThemeSettings,
-				openLeaderboard: shortcuts.openLeaderboard,
-			},
-		}),
-		...buildGitWorktreeCommands({
-			activeSession,
-			sessions,
-			gitActions,
-			setQuickActionOpen,
-			onQuickCreateWorktree,
-			onOpenCreatePR,
-			onRefreshGitFileState,
-			shortcuts: {
-				viewGitDiff: shortcuts.viewGitDiff,
-				viewGitLog: shortcuts.viewGitLog,
-				gitPull: shortcuts.gitPull,
-				gitPush: shortcuts.gitPush,
-				gitChangeBranch: shortcuts.gitChangeBranch,
-				gitCreatePR: shortcuts.gitCreatePR,
-				refreshGitFileState: shortcuts.refreshGitFileState,
-			},
-			gitService,
-			notifyToast,
-			openUrl,
-			logger,
-		}),
-		...buildRightPanelCommands({
-			autoRunDisabled: useSettingsStore.getState().autoRunDisabled,
-			autoRunSelectedDocument,
-			autoRunCompletedTaskCount,
-			setRightPanelOpen,
-			setActiveRightTab,
-			setQuickActionOpen,
-			onToggleAutoRunExpanded,
-			onAutoRunResetTasks,
-			shortcuts: {
-				goToFiles: shortcuts.goToFiles,
-				goToHistory: shortcuts.goToHistory,
-				goToAutoRun: shortcuts.goToAutoRun,
-				toggleAutoRunExpanded: shortcuts.toggleAutoRunExpanded,
-			},
-		}),
-		...buildFilePreviewCommands({
-			activeSession,
-			setQuickActionOpen,
-		}),
-		...buildSearchCommands({
-			setQuickActionOpen,
-			setLeftSidebarOpen,
-			setRightPanelOpen,
-			setActiveRightTab,
-			setActiveFocus,
-			setSessionFilterOpen: storeSetSessionFilterOpen,
-			setOutputSearchOpen: openActiveOutputSearch,
-			setFileTreeFilterOpen: storeSetFileTreeFilterOpen,
-			setHistorySearchFilterOpen: storeSetHistorySearchFilterOpen,
-			openCrossTabSearch: canSearchAllTabs ? () => openModal('crossTabSearch') : undefined,
-			searchAllTabsShortcut: shortcuts.searchAllTabs,
-		}),
-		...buildGroupChatCommands({
-			sessions,
-			groupChats,
-			activeGroupChatId,
-			onNewGroupChat,
-			onCloseGroupChat,
-			onDeleteGroupChat,
-			setQuickActionOpen,
-			newGroupChatShortcut: shortcuts.newGroupChat,
-			killShortcut: shortcuts.killInstance,
-			moderatorOnlyShortcut: shortcuts.toggleGroupChatModeratorOnly,
-		}),
-		...buildDebugCommands({
-			activeSession,
-			activeSessionId,
-			sessions,
-			setSessions,
-			setQuickActionOpen,
-			setPlaygroundOpen,
-			setDebugApplicationStatsOpen,
-			setDebugAgentProbeOpen,
-			onDebugReleaseQueuedItem,
-			profilingActive,
-			profilingBufferPercent,
-			onStartProfiling: handleStartProfiling,
-			onStopProfiling: handleStopProfiling,
-			getInstallationId: () => window.maestro.leaderboard.getInstallationId(),
-			safeClipboardWrite,
-			flashCopiedToClipboard,
-			notifyToast,
-			logger,
-		}),
-	];
+						: [],
+				moveGroupToNewWindow: (groupId) => windowCtx?.moveGroupToNewWindow(groupId),
+				moveGroupToWindow: (groupId, targetWindowId) =>
+					windowCtx?.moveGroupToWindow(groupId, targetWindowId),
+				setQuickActionOpen,
+				canRenameCurrentWindow: isSecondaryWindow,
+				beginRenameCurrentWindow,
+			}),
+			...buildAgentPanelCommands({
+				activeSession,
+				groups,
+				sessions,
+				setGroups,
+				setSessions,
+				setQuickActionOpen,
+				setRenameGroupModalOpen,
+				setRenameGroupId,
+				setRenameGroupValue,
+				setRenameGroupEmoji,
+				setRenameGroupIcon,
+				setRenameGroupColor,
+				setCreateGroupModalOpen,
+				setRightPanelOpen,
+				setActiveRightTab,
+				setMode,
+				resetSelectionToFirst,
+				moveToGroupShortcut: shortcuts.moveToGroup,
+				ungroupedCollapsed,
+				setUngroupedCollapsed,
+				bookmarksCollapsed,
+				setBookmarksCollapsed,
+				groupChatsExpanded,
+				setGroupChatsExpanded,
+				showHiddenGroups,
+				setShowHiddenGroups,
+			}),
+			...buildTabCommands({
+				activeSession,
+				activeGroupChatId,
+				isAiMode,
+				activeTabInfo,
+				enterToSendAI,
+				markdownEditMode,
+				onOpenTabSwitcher,
+				onRenameTab,
+				onToggleReadOnlyMode,
+				onToggleTabShowThinking,
+				onToggleTabEnterToSend,
+				onToggleMarkdownEditMode,
+				onFocusActiveTab,
+				onCloseAllTabs,
+				onCloseOtherTabs,
+				onCloseTabsLeft,
+				onCloseTabsRight,
+				onCloseCurrentTab,
+				onMoveTabToFirst,
+				onMoveTabToLast,
+				onClearActiveTerminal,
+				setQuickActionOpen,
+				shortcuts: {
+					toggleMarkdownMode: shortcuts.toggleMarkdownMode,
+					toggleChatRawText: shortcuts.toggleChatRawText,
+					showSnoozeList: shortcuts.showSnoozeList,
+					focusActiveTab: shortcuts.focusActiveTab,
+					clearTerminal: shortcuts.clearTerminal,
+					openModelEffort: shortcuts.openModelEffort,
+					toggleMessagePins: shortcuts.toggleMessagePins,
+				},
+				tabShortcuts,
+				toggleInputMode,
+			}),
+			...buildTabGroupCommands({
+				activeSession,
+				setQuickActionOpen,
+				renameTabGroupShortcut: tabShortcuts?.renameTabGroup,
+				onCloseTabGroup,
+			}),
+			...buildTileCommands({
+				activeSession,
+				setQuickActionOpen,
+				shortcuts: {
+					tileAiBelow: shortcuts.tileAiBelow,
+					tileBrowserBelow: shortcuts.tileBrowserBelow,
+					tileFileBelow: shortcuts.tileFileBelow,
+					tileTerminalBelow: shortcuts.tileTerminalBelow,
+				},
+			}),
+			...buildFeatureCommands({
+				activeSession,
+				activeGroupChatId,
+				activeTabType,
+				canSummarizeActiveTab,
+				markdownEditMode,
+				isFilePreviewOpen,
+				ghCliAvailable,
+				lastGraphFocusFile,
+				currentGraphFile,
+				hasActiveSessionCapability,
+				setQuickActionOpen,
+				setSuccessFlashNotification,
+				setAgentSessionsOpen,
+				setActiveAgentSessionId,
+				setMemoryViewerOpen,
+				setFuzzyFileSearchOpen,
+				setUsageDashboardOpen,
+				setAgentRunDashboardOpen,
+				onSummarizeAndContinue,
+				onOpenMergeSession,
+				onOpenSendToAgent,
+				onOpenQueueBrowser,
+				onOpenPlaybookExchange,
+				onOpenSymphony,
+				onOpenDirectorNotes,
+				onOpenMaestroCue,
+				onOpenPianola,
+				onOpenComputerHistory: computerHistoryAvailable ? openComputerHistory : undefined,
+				onOpenTaskBrowser: dataviewEnabled ? openTaskBrowser : undefined,
+				onConfigureCue,
+				onOpenLastDocumentGraph,
+				onOpenCurrentFileInGraph,
+				onPublishGist,
+				bionifyReadingMode,
+				setBionifyReadingMode,
+				audioFeedbackEnabled,
+				setAudioFeedbackEnabled,
+				idleNotificationEnabled,
+				setIdleNotificationEnabled,
+				showStarredSessionsSection,
+				setShowStarredSessionsSection,
+				shortcuts: {
+					usageDashboard: shortcuts.usageDashboard,
+					agentSessions: shortcuts.agentSessions,
+					openMemoryViewer: shortcuts.openMemoryViewer,
+					switchAccount: shortcuts.switchAccount,
+					executionQueue: shortcuts.executionQueue,
+					sendAllDrafts: shortcuts.sendAllDrafts,
+					editLastQueuedMessage: shortcuts.editLastQueuedMessage,
+					steerSend: shortcuts.steerSend,
+					openSymphony: shortcuts.openSymphony,
+					directorNotes: shortcuts.directorNotes,
+					openCue: shortcuts.openCue,
+					computerHistory: shortcuts.computerHistory,
+					taskBrowser: shortcuts.taskBrowser,
+					fuzzyFileSearch: shortcuts.fuzzyFileSearch,
+					editClipboardImage: shortcuts.editClipboardImage,
+				},
+			}),
+			...buildActiveTabContextCommands({
+				activeSession,
+				activeSessionId,
+				activeGroupChatId,
+				activeTabType,
+				ghCliAvailable,
+				setSessions,
+				setQuickActionOpen,
+				safeClipboardWrite,
+				flashCopiedToClipboard,
+				onCopyTabContext,
+				onExportTabHtml,
+				onPublishTabGist,
+				mainPanelRef,
+				toggleTabStarShortcut: shortcuts.toggleTabStar,
+				toggleTabUnreadShortcut: tabShortcuts?.toggleTabUnread,
+				toggleDesignModeShortcut: tabShortcuts?.toggleBrowserDesignMode,
+			}),
+			...buildGitWorktreeCommands({
+				activeSession,
+				sessions,
+				gitActions,
+				setQuickActionOpen,
+				onQuickCreateWorktree,
+				onOpenCreatePR,
+				onRefreshGitFileState,
+				shortcuts: {
+					viewGitDiff: shortcuts.viewGitDiff,
+					viewGitLog: shortcuts.viewGitLog,
+					gitPull: shortcuts.gitPull,
+					gitPush: shortcuts.gitPush,
+					gitChangeBranch: shortcuts.gitChangeBranch,
+					gitCreatePR: shortcuts.gitCreatePR,
+					refreshGitFileState: shortcuts.refreshGitFileState,
+				},
+				gitService,
+				notifyToast,
+				openUrl,
+				logger,
+			}),
+			...buildFilePreviewCommands({
+				activeSession,
+				setQuickActionOpen,
+			}),
+			...buildSearchCommands({
+				setQuickActionOpen,
+				setLeftSidebarOpen,
+				setRightPanelOpen,
+				setActiveRightTab,
+				setActiveFocus,
+				setSessionFilterOpen: storeSetSessionFilterOpen,
+				setOutputSearchOpen: openActiveOutputSearch,
+				setFileTreeFilterOpen: storeSetFileTreeFilterOpen,
+				setHistorySearchFilterOpen: storeSetHistorySearchFilterOpen,
+				openRecall: () => openModal('recall'),
+				recallShortcut: shortcuts.recall,
+			}),
+			...buildGroupChatCommands({
+				// The "2+ agents" rule counts only live agents: a dormant Pianola must
+				// not make New Group Chat appear.
+				sessions: switchableSessions,
+				groupChats,
+				activeGroupChatId,
+				onNewGroupChat,
+				onCloseGroupChat,
+				onDeleteGroupChat,
+				setQuickActionOpen,
+				newGroupChatShortcut: shortcuts.newGroupChat,
+				killShortcut: shortcuts.killInstance,
+				moderatorOnlyShortcut: shortcuts.toggleGroupChatModeratorOnly,
+				toggleUnreadShortcut: tabShortcuts?.toggleTabUnread,
+			}),
+			...buildDebugCommands({
+				activeSession,
+				activeSessionId,
+				sessions,
+				setSessions,
+				setQuickActionOpen,
+				setPlaygroundOpen,
+				setDebugApplicationStatsOpen,
+				setDebugAgentProbeOpen,
+				onDebugReleaseQueuedItem,
+				profilingActive,
+				profilingBufferPercent,
+				onStartProfiling: handleStartProfiling,
+				onStopProfiling: handleStopProfiling,
+				getInstallationId: () => window.maestro.leaderboard.getInstallationId(),
+				safeClipboardWrite,
+				flashCopiedToClipboard,
+				notifyToast,
+				logger,
+			}),
+		];
+	}, [
+		mode,
+		promptLinksEnabled,
+		ompWorkbenchEnabled,
+		activeSession,
+		activeSessionId,
+		activeTabType,
+		activeTabInfo,
+		activeWindowGroup,
+		activeGroupChatId,
+		sessions,
+		switchableSessions,
+		groups,
+		groupChats,
+		groupsPlusEnabled,
+		gitActions,
+		windowCtx,
+		isSecondaryWindow,
+		beginRenameCurrentWindow,
+		isAiMode,
+		enterToSendAI,
+		markdownEditMode,
+		canSummarizeActiveTab,
+		isFilePreviewOpen,
+		ghCliAvailable,
+		lastGraphFocusFile,
+		currentGraphFile,
+		hasActiveSessionCapability,
+		computerHistoryAvailable,
+		openComputerHistory,
+		dataviewEnabled,
+		openTaskBrowser,
+		bionifyReadingMode,
+		setBionifyReadingMode,
+		audioFeedbackEnabled,
+		setAudioFeedbackEnabled,
+		idleNotificationEnabled,
+		setIdleNotificationEnabled,
+		showStarredSessionsSection,
+		setShowStarredSessionsSection,
+		ungroupedCollapsed,
+		setUngroupedCollapsed,
+		bookmarksCollapsed,
+		setBookmarksCollapsed,
+		groupChatsExpanded,
+		setGroupChatsExpanded,
+		showHiddenGroups,
+		setShowHiddenGroups,
+		profilingActive,
+		profilingBufferPercent,
+		handleStartProfiling,
+		handleStopProfiling,
+		setQuickActionOpen,
+		setLeftSidebarOpen,
+		setRightPanelOpen,
+		setActiveRightTab,
+		setActiveFocus,
+		setSessions,
+		setGroups,
+		addNewSession,
+		deleteSession,
+		openWizard,
+		onGoToNextUnread,
+		onGoToPreviousUnread,
+		onNavBack,
+		onNavForward,
+		onNewTab,
+		onNewFileTab,
+		onNewBrowserTab,
+		onNewTerminalTab,
+		setRenameInstanceModalOpen,
+		setRenameInstanceValue,
+		onEditAgent,
+		setRenameGroupModalOpen,
+		setRenameGroupId,
+		setRenameGroupValue,
+		setRenameGroupEmoji,
+		setRenameGroupIcon,
+		setRenameGroupColor,
+		setCreateGroupModalOpen,
+		resetSelectionToFirst,
+		onOpenTabSwitcher,
+		onRenameTab,
+		onToggleReadOnlyMode,
+		onToggleTabShowThinking,
+		onToggleTabEnterToSend,
+		onToggleMarkdownEditMode,
+		onFocusActiveTab,
+		onCloseAllTabs,
+		onCloseOtherTabs,
+		onCloseTabsLeft,
+		onCloseTabsRight,
+		onCloseTabGroup,
+		onCloseCurrentTab,
+		onMoveTabToFirst,
+		onMoveTabToLast,
+		onClearActiveTerminal,
+		toggleInputMode,
+		setSuccessFlashNotification,
+		setAgentSessionsOpen,
+		setActiveAgentSessionId,
+		setMemoryViewerOpen,
+		setFuzzyFileSearchOpen,
+		setUsageDashboardOpen,
+		setAgentRunDashboardOpen,
+		onSummarizeAndContinue,
+		onOpenMergeSession,
+		onOpenSendToAgent,
+		onOpenQueueBrowser,
+		onOpenPlaybookExchange,
+		onOpenSymphony,
+		onOpenDirectorNotes,
+		onOpenMaestroCue,
+		onOpenPianola,
+		onConfigureCue,
+		onOpenLastDocumentGraph,
+		onOpenCurrentFileInGraph,
+		onPublishGist,
+		onCopyTabContext,
+		onExportTabHtml,
+		onPublishTabGist,
+		mainPanelRef,
+		onQuickCreateWorktree,
+		onOpenCreatePR,
+		onRefreshGitFileState,
+		storeSetSessionFilterOpen,
+		openActiveOutputSearch,
+		storeSetFileTreeFilterOpen,
+		storeSetHistorySearchFilterOpen,
+		openModal,
+		onNewGroupChat,
+		onCloseGroupChat,
+		onDeleteGroupChat,
+		setPlaygroundOpen,
+		setDebugApplicationStatsOpen,
+		setDebugAgentProbeOpen,
+		onDebugReleaseQueuedItem,
+		shortcuts,
+		tabShortcuts,
+	]);
 
 	// Surface plugin-contributed palette entries (tier-0 macros + tier-1
 	// commands) and merge them against the built-in actions under the shared
 	// contribution contract: a built-in always wins a colliding id, and earlier
 	// plugins win a later duplicate. Provenance ("from <plugin>") rides in each
 	// entry's subtext. Empty when the plugins Encore flag is off.
-	const pluginPaletteActions = buildPluginCommandPaletteCommands({
-		commands: pluginContributions.commands,
-		macros: pluginContributions.commandMacros,
-		uiItems: pluginContributions.uiItems,
-		onRunPromptMacro,
-		invokeCommand: (commandId) => window.maestro.plugins.invokeCommand(commandId),
-		onCommandResult: ({ dispatched, title }) =>
-			notifyToast({
-				color: dispatched ? 'green' : 'orange',
-				title: 'Plugins',
-				message: dispatched ? `Ran "${title}"` : `"${title}" is not running`,
-			}),
-		onCommandError: ({ error }) =>
-			notifyToast({ color: 'red', title: 'Plugins', message: `Command failed: ${String(error)}` }),
-		setQuickActionOpen,
-	});
-	const mainActionsWithPlugins = mergePluginContributions(
-		mainActions,
-		pluginPaletteActions
-	).items.map((entry) => entry.item);
+	const pluginPaletteActions = useMemo(
+		() =>
+			mode === 'main'
+				? buildPluginCommandPaletteCommands({
+						commands: pluginContributions.commands,
+						macros: pluginContributions.commandMacros,
+						uiItems: pluginContributions.uiItems,
+						onRunPromptMacro,
+						invokeCommand: (commandId) => window.maestro.plugins.invokeCommand(commandId),
+						onCommandResult: ({ dispatched, title }) =>
+							notifyToast({
+								color: dispatched ? 'green' : 'orange',
+								title: 'Plugins',
+								message: dispatched ? `Ran "${title}"` : `"${title}" is not running`,
+							}),
+						onCommandError: ({ error }) =>
+							notifyToast({
+								color: 'red',
+								title: 'Plugins',
+								message: `Command failed: ${String(error)}`,
+							}),
+						setQuickActionOpen,
+					})
+				: EMPTY_PLUGIN_ACTIONS,
+		[
+			mode,
+			pluginContributions.commands,
+			pluginContributions.commandMacros,
+			pluginContributions.uiItems,
+			onRunPromptMacro,
+			setQuickActionOpen,
+		]
+	);
 
-	const groupActions = buildMoveToGroupCommands({
-		initialMode,
-		groups,
-		handleMoveToGroup,
-		handleCreateGroup,
-		setMode,
-		resetSelectionToFirst,
-	});
+	const mainActionsWithPlugins = useMemo<QuickAction[]>(() => {
+		if (mode !== 'main') return EMPTY_ACTIONS;
+		const mainActions: QuickAction[] = [
+			...sessionActions,
+			...starredActions,
+			...groupChatActions,
+			...federationActions,
+			...staticMainActions,
+			...sessionDependentMainActions,
+		];
+		if (pluginPaletteActions.length === 0) return mainActions;
+		return mergePluginContributions(mainActions, pluginPaletteActions).items.map(
+			(entry) => entry.item
+		);
+	}, [
+		mode,
+		sessionActions,
+		starredActions,
+		groupChatActions,
+		federationActions,
+		staticMainActions,
+		sessionDependentMainActions,
+		pluginPaletteActions,
+	]);
+
+	const groupActions = useMemo(
+		() =>
+			mode === 'move-to-group'
+				? buildMoveToGroupCommands({
+						initialMode,
+						groups,
+						handleMoveToGroup,
+						handleCreateGroup,
+						setMode,
+						resetSelectionToFirst,
+					})
+				: EMPTY_ACTIONS,
+		[mode, initialMode, groups, handleMoveToGroup, handleCreateGroup, resetSelectionToFirst]
+	);
 
 	// The RAW hidden set, not the Left Bar's resolved one: the switcher always
 	// lists a hidden agent (that is how you reach one), so what it needs to know
@@ -1015,27 +1661,57 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	// happens to be revealing it in the sidebar right now.
 	const hiddenGroupIds = useMemo(() => collectHiddenGroupIds(groups), [groups]);
 
-	const agentActions = [
-		...buildAgentSwitcherCommands({
-			sessions: switchableSessions,
+	const agentActions = useMemo(
+		() =>
+			mode === 'agents'
+				? [
+						...buildAgentSwitcherCommands({
+							sessions: switchableSessions,
+							activeBatchSessionIds,
+							batchRunStates,
+							setActiveSessionId,
+							revealJumpTarget,
+							getSessionWindow,
+							jumpSlots,
+							hiddenGroupIds,
+						}),
+						...buildGroupChatSwitcherCommands({
+							groupChats,
+							busySnapshot: groupChatBusySnapshot,
+							onOpenGroupChat,
+						}),
+					]
+				: EMPTY_ACTIONS,
+		[
+			mode,
+			switchableSessions,
 			activeBatchSessionIds,
+			batchRunStates,
 			setActiveSessionId,
 			revealJumpTarget,
 			getSessionWindow,
 			jumpSlots,
 			hiddenGroupIds,
-		}),
-		...buildGroupChatSwitcherCommands({
 			groupChats,
-			busySnapshot: groupChatBusySnapshot,
+			groupChatBusySnapshot,
 			onOpenGroupChat,
-		}),
-	];
+		]
+	);
 
 	const actions =
 		mode === 'agents' ? agentActions : mode === 'main' ? mainActionsWithPlugins : groupActions;
 
-	const filtered = filterAndSortQuickActions(actions, search, mode);
+	const filtered = useMemo(
+		() =>
+			withSearchForQueryAction(
+				filterAndSortQuickActions(actions, search, mode, studio),
+				search,
+				mode,
+				(query) => useModalStore.getState().openModal('recall', { query }),
+				studio
+			),
+		[actions, search, mode, studio]
+	);
 
 	// Use a ref for filtered actions so the onSelect callback stays stable
 	const filteredRef = useRef(filtered);
@@ -1043,7 +1719,10 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 
 	// LIVE/IDLE/HIDDEN bucket headers only earn their pixels in agents mode when
 	// more than one bucket is present - a single-bucket list needs no label.
-	const showBucketHeaders = shouldShowAgentBucketHeaders(filtered, mode);
+	const showBucketHeaders = useMemo(
+		() => shouldShowAgentBucketHeaders(filtered, mode),
+		[filtered, mode]
+	);
 
 	// Callback for when an item is selected (by Enter key or number hotkey)
 	const handleSelectByIndex = useCallback(
@@ -1065,6 +1744,12 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		[renamingSession, mode, setQuickActionOpen]
 	);
 
+	// Studio: one stray digit must not close, clear or delete anything.
+	const isNumberable = useCallback(
+		(index: number) => !studio || !isDestructiveAction(filteredRef.current[index]),
+		[studio]
+	);
+
 	// Use hook for list navigation (arrow keys, number hotkeys, Enter)
 	const {
 		selectedIndex,
@@ -1076,14 +1761,19 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		onSelect: handleSelectByIndex,
 		wrap: true,
 		enableNumberHotkeys: true,
+		isNumberable,
 		firstVisibleIndex,
 		enabled: !renamingSession && !renamingWindow, // Disable navigation while renaming
 	});
 	resetSelectionToFirstRef.current = () => setSelectedIndex(0);
 
-	// Scroll selected item into view
+	// Scroll selected item into view only when selectedIndex actually changes
+	// (avoids redundant forced layout on initial mount when index 0 is already at top).
+	const prevSelectedIndexRef = useRef(selectedIndex);
 	useEffect(() => {
-		selectedItemRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+		if (prevSelectedIndexRef.current === selectedIndex) return;
+		prevSelectedIndexRef.current = selectedIndex;
+		selectedItemRef.current?.scrollIntoView({ block: 'nearest' });
 	}, [selectedIndex]);
 
 	// Reset selection when search or mode changes.
@@ -1092,6 +1782,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	// list length fluctuation from parent re-renders (which causes infinite update loops).
 	useEffect(() => {
 		resetSelection();
+		firstVisibleIndexRef.current = 0;
 		setFirstVisibleIndex(0);
 	}, [search, mode]);
 
@@ -1105,10 +1796,10 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	const handleKeyDown = (e: React.KeyboardEvent) => {
 		// Handle rename mode separately
 		if (renamingSession) {
-			if (e.key === 'Enter') {
+			if (e.key === 'Enter' && !isImeComposing(e)) {
 				e.preventDefault();
 				handleRenameSession();
-			} else if (e.key === 'Escape') {
+			} else if (e.key === 'Escape' && !isImeComposing(e)) {
 				e.preventDefault();
 				setRenamingSession(false);
 			}
@@ -1119,10 +1810,10 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		// the command list. Handled here so neither the list nav nor the modal's
 		// Escape-to-close fires while the input is focused.
 		if (renamingWindow) {
-			if (e.key === 'Enter') {
+			if (e.key === 'Enter' && !isImeComposing(e)) {
 				e.preventDefault();
 				commitRenameCurrentWindow();
-			} else if (e.key === 'Escape') {
+			} else if (e.key === 'Escape' && !isImeComposing(e)) {
 				e.preventDefault();
 				setRenamingWindow(false);
 			}
@@ -1138,47 +1829,34 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		}
 	};
 	const resizeKey = mode === 'agents' ? 'agent-switcher' : 'quick-actions';
-	const resizableModal = useResizableModal({
-		resizeKey,
-		defaultSize: { width: 600, height: 680 },
-		minSize: { width: 420, height: 320 },
-		externalRef: modalRef,
-	});
+	const handleCloseModal = useCallback(() => setQuickActionOpen(false), [setQuickActionOpen]);
+	const handleActionClick = useCallback(
+		(action: QuickAction) => {
+			const switchesModes =
+				action.id === 'moveToGroup' ||
+				action.id === 'back' ||
+				action.id === 'rename-current-window';
+			action.action();
+			if ((mode === 'main' || mode === 'agents') && !switchesModes) setQuickActionOpen(false);
+		},
+		[mode, setQuickActionOpen]
+	);
 
 	return (
-		<div
-			className="fixed inset-0 modal-overlay flex items-center justify-center p-8 animate-in fade-in duration-100"
-			// Above the toast layer: while the palette is open it owns the screen,
-			// so a stack of notifications can't sit on top of the results list.
-			style={{ zIndex: Z_LAYERS.QUICK_ACTIONS }}
-			onMouseDown={(e) => {
-				// Dismiss when clicking outside the modal content (backdrop only).
-				if (e.target === e.currentTarget && !renamingSession && !renamingWindow) {
-					setQuickActionOpen(false);
-				}
-			}}
-		>
-			<div
-				ref={modalRef}
-				role="dialog"
-				aria-modal="true"
-				aria-label={mode === 'agents' ? 'Switch Agent' : 'Quick Actions'}
-				tabIndex={-1}
-				className="relative rounded-xl shadow-2xl border overflow-hidden flex flex-col outline-none select-none"
-				style={{
-					...resizableModal.style,
-					backgroundColor: theme.colors.bgActivity,
-					borderColor: theme.colors.border,
-				}}
-				data-modal-resize-key={resizeKey}
-			>
-				<ResizeHandles
-					onResizeStart={resizableModal.onResizeStart}
-					accentColor={theme.colors.accent}
-					onResetSize={resizableModal.onResetSize}
-					canReset={resizableModal.canReset}
-				/>
-
+		<SearchPaletteModal
+			theme={theme}
+			title={mode === 'agents' ? 'Switch Agent' : 'Quick Actions'}
+			priority={MODAL_PRIORITIES.QUICK_ACTION}
+			onClose={handleCloseModal}
+			onEscape={handleEscape}
+			closeOnBackdropClick={!renamingSession && !renamingWindow}
+			zIndex={Z_LAYERS.QUICK_ACTIONS}
+			resizeKey={resizeKey}
+			defaultSize={{ width: 600, height: 680 }}
+			minSize={{ width: 420, height: 320 }}
+			cardRef={modalRef}
+			initialFocusRef={inputRef}
+			customSearchBar={
 				<QuickActionsSearchBar
 					theme={theme}
 					mode={mode}
@@ -1192,29 +1870,23 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 					onKeyDown={handleKeyDown}
 					onClose={handleEscape}
 				/>
-				{!renamingSession && !renamingWindow && (
-					<QuickActionsList
-						filtered={filtered}
-						selectedIndex={selectedIndex}
-						firstVisibleIndex={firstVisibleIndex}
-						showBucketHeaders={showBucketHeaders}
-						now={now}
-						theme={theme}
-						scrollContainerRef={scrollContainerRef}
-						selectedItemRef={selectedItemRef}
-						onScroll={handleScroll}
-						onActionClick={(action) => {
-							const switchesModes =
-								action.id === 'moveToGroup' ||
-								action.id === 'back' ||
-								action.id === 'rename-current-window';
-							action.action();
-							if ((mode === 'main' || mode === 'agents') && !switchesModes)
-								setQuickActionOpen(false);
-						}}
-					/>
-				)}
-			</div>
-		</div>
+			}
+		>
+			{!renamingSession && !renamingWindow && (
+				<QuickActionsList
+					filtered={filtered}
+					selectedIndex={selectedIndex}
+					firstVisibleIndex={firstVisibleIndex}
+					showBucketHeaders={showBucketHeaders}
+					isNumberable={isNumberable}
+					now={now}
+					theme={theme}
+					scrollContainerRef={scrollContainerRef}
+					selectedItemRef={selectedItemRef}
+					onScroll={handleScroll}
+					onActionClick={handleActionClick}
+				/>
+			)}
+		</SearchPaletteModal>
 	);
 });

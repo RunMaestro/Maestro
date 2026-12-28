@@ -1,4 +1,13 @@
+import { tabLastLogAt } from '../../shared/parkedTranscript';
+import { withTabTranscript } from './parkedTranscripts';
 import { translatedHistorySessionId } from '../../shared/maestro-lib/translation/session';
+import {
+	updateProviderSlot,
+	type NativeSessionBinding,
+} from '../../shared/maestro-lib/agents/providerSwap';
+import { canonicalJson } from '../../shared/canonicalJson';
+import type { HistoryEntry } from '../../shared/types';
+import type { ClosedTabSummary } from '../../shared/closedTabCommands';
 /**
  * Quick Chat router - finds the conversation a Quick Chat message belongs in.
  *
@@ -9,7 +18,7 @@ import { translatedHistorySessionId } from '../../shared/maestro-lib/translation
  * reopens a closed conversation as a background tab when one wins.
  *
  * Nothing here sends the message. The engine does that once it has a tab, so
- * routing can fail in any way and the message still lands somewhere.
+ * an unavailable verified continuation can refuse without replacing its history.
  */
 
 import { PROMPT_IDS } from '../../shared/promptDefinitions';
@@ -22,20 +31,40 @@ import {
 	type RouteCandidate,
 } from '../../shared/quickChatRouting';
 import { resolveSessionProjectPath } from '../components/AgentSessionsBrowser/utils/sessionProjectPath';
-import { useSessionStore, updateSessionWith } from '../stores/sessionStore';
+import { selectSessionById, useSessionStore, updateSessionWith } from '../stores/sessionStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import type { AITab, Session } from '../types';
 import { logger } from '../utils/logger';
 import { captureException } from '../utils/sentry';
 import { buildSharedHistoryContext } from '../utils/sessionHelpers';
 import { createTab, isSessionIdLabel } from '../utils/tabHelpers';
+import {
+	focusHostTab,
+	hostTabKey,
+	hostedTargetOf,
+	reopenHostedClosedTab,
+	resumesOnHost,
+	type HostedTarget,
+} from './hostedTurns';
+import { reopenHostedClosedEntry } from './closedTabCommands';
+import { readMirrorClosedTabs } from './peerMirror';
 import { isAiTabHidden } from '../utils/unifiedTabOrderUtils';
-import { loadResumableSession } from './resumableSession';
+import {
+	liveTabBinding,
+	loadResumableSession,
+	matchesNativeSessionBinding,
+	requiresNativeOwnership,
+	resumeSelectionKey,
+	SessionResumeRefusedError,
+} from './resumableSession';
 
 /** Where a message should go. */
 export type RouteTarget =
 	| { kind: 'open'; tabId: string }
-	| { kind: 'closed'; agentSessionId: string; name: string | null }
+	| ({ kind: 'closed' } & Pick<
+			ClosedConversation,
+			'agentSessionId' | 'name' | 'ownerAgentId' | 'nativeSessionBinding' | 'hostTabId'
+	  >)
 	| { kind: 'new' };
 
 export interface RouteContext {
@@ -57,12 +86,19 @@ const CLOSED_CACHE_TTL_MS = 30_000;
 /** A past conversation of the agent, as its History entries describe it. */
 interface ClosedConversation {
 	agentSessionId: string;
+	ownerAgentId?: string;
+	nativeSessionBinding?: NativeSessionBinding;
 	name: string | null;
 	text: string;
 	lastActiveAt: number;
+	/** A hosted agent's: the tab id its host closed it as, which the host reopens. */
+	hostTabId?: string;
 }
 
-const closedCache = new Map<string, { at: number; conversations: ClosedConversation[] }>();
+const closedCache = new Map<
+	string,
+	{ at: number; selectionKey: string; conversations: ClosedConversation[] }
+>();
 
 /** Drop the cached History reads. Tests only. */
 export function resetQuickChatRouterForTests(): void {
@@ -76,10 +112,21 @@ export function resetQuickChatRouterForTests(): void {
  * rest many times over.
  */
 async function readClosedConversations(session: Session): Promise<ClosedConversation[]> {
+	// A hosted agent's conversations run on its host, which keeps their closed tabs: they are
+	// offered from there and reopen there, so the host continues them. The cache is keyed on the
+	// host too, so a move or the hosted setting changing never serves the other source's list.
+	const host = hostedTargetOf(session);
 	const cached = closedCache.get(session.id);
-	if (cached && Date.now() - cached.at < CLOSED_CACHE_TTL_MS) return cached.conversations;
+	const selectionKey = `${resumeSelectionKey(session)}\u0000${host ? `${host.peerId}\u0000${host.agentId}` : 'local'}`;
+	if (cached?.selectionKey === selectionKey && Date.now() - cached.at < CLOSED_CACHE_TTL_MS)
+		return cached.conversations;
+	if (host) {
+		const conversations = await readHostedClosedConversations(host);
+		closedCache.set(session.id, { at: Date.now(), selectionKey, conversations });
+		return conversations;
+	}
 
-	const { entries } = await window.maestro.history.getAllPaginated({
+	const { entries }: { entries: HistoryEntry[] } = await window.maestro.history.getAllPaginated({
 		sessionId: session.id,
 		projectPath: session.projectRoot || session.cwd || undefined,
 		sharedContext: buildSharedHistoryContext(session),
@@ -92,10 +139,22 @@ async function readClosedConversations(session: Session): Promise<ClosedConversa
 	for (const entry of entries) {
 		const id = entry.agentSessionId;
 		if (!id) continue;
-		let conversation = byConversation.get(id);
+		const ownerAgentId = entry.sessionId;
+		const nativeSessionBinding =
+			entry.nativeSessionBinding && structuredClone(entry.nativeSessionBinding);
+		const key = canonicalJson({ ownerAgentId, nativeSessionBinding, id });
+		let conversation = byConversation.get(key);
 		if (!conversation) {
-			conversation = { agentSessionId: id, name: null, text: '', lastActiveAt: 0, summaries: [] };
-			byConversation.set(id, conversation);
+			conversation = {
+				agentSessionId: id,
+				ownerAgentId,
+				nativeSessionBinding,
+				name: null,
+				text: '',
+				lastActiveAt: 0,
+				summaries: [],
+			};
+			byConversation.set(key, conversation);
 		}
 		conversation.lastActiveAt = Math.max(conversation.lastActiveAt, entry.timestamp);
 		// A recorded name that is only the session id's own label is no name.
@@ -110,22 +169,81 @@ async function readClosedConversations(session: Session): Promise<ClosedConversa
 		...conversation,
 		text: summaries.join('\n'),
 	}));
-	closedCache.set(session.id, { at: Date.now(), conversations });
+	closedCache.set(session.id, { at: Date.now(), selectionKey, conversations });
 	return conversations;
 }
 
-/** Tabs a message may be routed to: what the tab strip shows, plus this chat's own. */
+/**
+ * A hosted agent's closed conversations: the AI tabs in its host's closed-tab stack (bounded) that
+ * name a provider session and closed in the lookback window, described by the USER turns of its
+ * host's History, as a local agent's are by its own. A host that cannot say offers none.
+ */
+async function readHostedClosedConversations(host: HostedTarget): Promise<ClosedConversation[]> {
+	const since = Date.now() - QUICK_CHAT_ROUTE_LOOKBACK_DAYS * 24 * 60 * 60 * 1000;
+	const closed = (
+		(await readMirrorClosedTabs(host.address ?? host.peerId, host.agentId)) ?? []
+	).filter((entry) => entry.type === 'ai' && entry.agentSessionId && entry.closedAt >= since);
+	if (closed.length === 0) return [];
+	const summaries = new Map<string, { text: string[]; at: number }>();
+	try {
+		const page = await window.maestro.federation?.historyPage(
+			host.address ?? host.peerId,
+			host.agentId,
+			{
+				lookbackHours: QUICK_CHAT_ROUTE_LOOKBACK_DAYS * 24,
+				types: ['USER'],
+				pagination: { limit: HISTORY_SCAN_LIMIT, offset: 0 },
+			}
+		);
+		for (const entry of page?.entries ?? []) {
+			if (!entry.agentSessionId) continue;
+			const seen = summaries.get(entry.agentSessionId) ?? { text: [], at: 0 };
+			seen.at = Math.max(seen.at, entry.timestamp);
+			if (entry.summary?.trim() && seen.text.length < SUMMARIES_PER_CONVERSATION) {
+				seen.text.push(entry.summary);
+			}
+			summaries.set(entry.agentSessionId, seen);
+		}
+	} catch (error) {
+		// The closed tabs are still routable by their names without the host's History.
+		logger.warn('[QuickChat] Could not read the host History', undefined, error);
+	}
+	return closed.map((entry) => {
+		const agentSessionId = entry.agentSessionId as string;
+		const described = summaries.get(agentSessionId);
+		return {
+			agentSessionId,
+			name: entry.label && !isSessionIdLabel(entry.label, agentSessionId) ? entry.label : null,
+			text: described?.text.join('\n') ?? '',
+			lastActiveAt: Math.max(entry.closedAt, described?.at ?? 0),
+			hostTabId: entry.tabId,
+		};
+	});
+}
+
+/**
+ * Tabs a message may be routed to: what the tab strip shows, plus this chat's own.
+ *
+ * A tab mid-reply is left out unless it is this chat's: a message routed there
+ * would wait behind a turn the user is not following. Its conversation is still
+ * live, so it is not offered as a closed one either, and a close match starts a
+ * new tab. The chat's own busy tab stays in, because a follow-up waits for its
+ * own thread rather than losing the context.
+ */
 function routableTabs(session: Session, context: RouteContext): AITab[] {
+	const isChats = (tab: AITab) =>
+		tab.id === context.currentTabId || context.ownedTabIds.has(tab.id);
 	return session.aiTabs.filter(
 		(tab) =>
 			(!isAiTabHidden(tab) || context.ownedTabIds.has(tab.id)) &&
+			(tab.state !== 'busy' || isChats(tab)) &&
 			// An inline wizard is its own guided exchange, not a conversation to join.
 			!tab.wizardState?.isActive
 	);
 }
 
 function tabLastActiveAt(tab: AITab): number {
-	return tab.logs[tab.logs.length - 1]?.timestamp ?? tab.createdAt ?? 0;
+	return tabLastLogAt(tab) ?? tab.createdAt ?? 0;
 }
 
 /**
@@ -158,6 +276,8 @@ async function askRoutingModel(
 				readOnly: true,
 				disableTools: true,
 				timeoutMs: ROUTE_MODEL_TIMEOUT_MS,
+				ownerAgentId: session.id,
+				quickChatRoute: true,
 			}
 		);
 		return parseRouteAnswer(response, shortlist.length);
@@ -187,12 +307,14 @@ export async function routeQuickChatMessage(
 
 	for (const tab of routableTabs(session, context)) {
 		const key = `tab:${tab.id}`;
+		const whole = await withTabTranscript(session, tab.id);
+		const logs = whole?.aiTabs.find((item) => item.id === tab.id)?.logs ?? tab.logs;
 		targets.set(key, { kind: 'open', tabId: tab.id });
 		candidates.push({
 			key,
 			kind: 'open',
 			title: tab.name ?? '',
-			text: collectRouteText(tab.logs),
+			text: collectRouteText(logs),
 			lastActiveAt: tabLastActiveAt(tab),
 			current: tab.id === context.currentTabId,
 		});
@@ -200,11 +322,7 @@ export async function routeQuickChatMessage(
 
 	// A conversation that still has a tab (shown, hidden, or closed mid-reply) is
 	// reached through that tab, never reopened beside it.
-	const liveSessionIds = new Set(
-		[...session.aiTabs, ...(session.orphanedThinkingTabs ?? [])]
-			.map((tab) => tab.agentSessionId)
-			.filter(Boolean)
-	);
+	const liveTabs = [...session.aiTabs, ...(session.orphanedThinkingTabs ?? [])];
 	let closed: ClosedConversation[] = [];
 	try {
 		closed = await readClosedConversations(session);
@@ -213,12 +331,30 @@ export async function routeQuickChatMessage(
 		captureException(error, { extra: { operation: 'quick-chat-route-history' } });
 	}
 	for (const conversation of closed) {
-		if (liveSessionIds.has(conversation.agentSessionId)) continue;
-		const key = `session:${conversation.agentSessionId}`;
+		if (
+			liveTabs.some(
+				(tab) =>
+					tab.agentSessionId === conversation.agentSessionId &&
+					(conversation.nativeSessionBinding !== undefined || session.toolType === 'grok'
+						? conversation.ownerAgentId === session.id &&
+							matchesNativeSessionBinding(
+								tab.nativeSessionBinding,
+								conversation.nativeSessionBinding
+							)
+						: !liveTabBinding(session, tab) &&
+							(!conversation.ownerAgentId || conversation.ownerAgentId === session.id))
+			)
+		)
+			continue;
+		const key = `session:${canonicalJson({ ownerAgentId: conversation.ownerAgentId, nativeSessionBinding: conversation.nativeSessionBinding, id: conversation.agentSessionId, hostTabId: conversation.hostTabId })}`;
 		targets.set(key, {
 			kind: 'closed',
 			agentSessionId: conversation.agentSessionId,
 			name: conversation.name,
+			...(conversation.hostTabId ? { hostTabId: conversation.hostTabId } : {}),
+			ownerAgentId: conversation.ownerAgentId,
+			nativeSessionBinding:
+				conversation.nativeSessionBinding && structuredClone(conversation.nativeSessionBinding),
 		});
 		candidates.push({
 			key,
@@ -242,33 +378,228 @@ export async function routeQuickChatMessage(
 }
 
 /**
+ * Reopen a hosted agent's closed conversation on its host, in the background: the tab its host
+ * closed it as (`hostTabId`, else the host's closed tab of that provider session). Null when the
+ * host has no closed tab for it (the caller opens a new host tab, as a local miss opens a new
+ * tab) or refused (a red toast says so). The entry for it leaves this machine's closed stack too.
+ */
+async function reopenHostedConversation(
+	session: Session,
+	host: HostedTarget,
+	conversation: Pick<ClosedConversation, 'agentSessionId' | 'hostTabId'>,
+	isCurrent: () => boolean,
+	onCreated?: (tabId: string) => void,
+	expectedNativeSessionBinding?: NativeSessionBinding
+): Promise<string | null> {
+	const hostTabId =
+		(expectedNativeSessionBinding ? undefined : conversation.hostTabId) ??
+		(await findHostedClosedTab(
+			host,
+			conversation.agentSessionId,
+			expectedNativeSessionBinding,
+			false
+		));
+	if (!hostTabId || !isCurrent()) return null;
+	const reopened = await reopenHostedConversationTab(
+		session,
+		hostTabId,
+		expectedNativeSessionBinding
+	);
+	if (reopened && !reopened.wasDuplicate) onCreated?.(reopened.tabId);
+	return reopened?.tabId ?? null;
+}
+
+async function findHostedClosedTab(
+	host: HostedTarget,
+	agentSessionId: string,
+	expectedNativeSessionBinding: NativeSessionBinding | undefined,
+	requireUnboundMatch: boolean
+): Promise<string | undefined | null> {
+	const tabs = await readMirrorClosedTabs(host.tabPeer || host.peerId, host.agentId);
+	if (tabs === null) return null;
+	return tabs.find(
+		(entry) =>
+			entry.type === 'ai' &&
+			entry.agentSessionId === agentSessionId &&
+			(expectedNativeSessionBinding
+				? matchesNativeSessionBinding(entry.nativeSessionBinding, expectedNativeSessionBinding)
+				: !requireUnboundMatch || entry.nativeSessionBinding === undefined)
+	)?.tabId;
+}
+
+async function reopenHostedConversationTab(
+	session: Session,
+	hostTabId: string,
+	expectedNativeSessionBinding?: NativeSessionBinding,
+	onRefused?: (message: string) => void
+) {
+	const matches = (entry: Pick<ClosedTabSummary, 'nativeSessionBinding'>) =>
+		!expectedNativeSessionBinding ||
+		matchesNativeSessionBinding(entry.nativeSessionBinding, expectedNativeSessionBinding);
+	const local = session.unifiedClosedTabHistory?.find(
+		(entry) => entry.type === 'ai' && entry.tab.id === hostTabId && matches(entry.tab)
+	);
+	const target = {
+		tabId: hostTabId,
+		...(expectedNativeSessionBinding ? { expectedNativeSessionBinding } : {}),
+	};
+	return local
+		? await reopenHostedClosedEntry(session, local, {
+				background: true,
+				expectedNativeSessionBinding,
+				onRefused,
+			})
+		: await reopenHostedClosedTab(session, target, { background: true }, onRefused);
+}
+
+interface HostedHistoryTab {
+	agentSessionId?: string | null;
+	nativeSessionBinding?: NativeSessionBinding;
+}
+
+interface HostedHistoryReopen {
+	tabId?: string;
+	error?: string;
+}
+
+const pendingHistoryReopens = new Map<string, Promise<HostedHistoryReopen>>();
+
+/** Focus an open or retained History conversation on its owning host. */
+export async function openHostedHistoryConversation(
+	session: Session,
+	conversation: Pick<ClosedConversation, 'agentSessionId' | 'nativeSessionBinding'>,
+	isCurrent: () => boolean
+): Promise<boolean | { error: string }> {
+	const host = hostedTargetOf(session);
+	if (!host?.agent || !isCurrent()) return false;
+	const owner = hostTabKey(host, '');
+	const currentOwner = () => {
+		if (!isCurrent()) return undefined;
+		const currentSession = selectSessionById(session.id)(useSessionStore.getState());
+		const currentHost = hostedTargetOf(currentSession);
+		return currentHost && hostTabKey(currentHost, '') === owner ? currentSession : undefined;
+	};
+	const { agentSessionId, nativeSessionBinding } = conversation;
+	const scoped = requiresNativeOwnership(session.toolType, nativeSessionBinding);
+	if (
+		scoped &&
+		(nativeSessionBinding?.state !== 'bound' ||
+			nativeSessionBinding.provider !== session.toolType ||
+			nativeSessionBinding.provider !== host.agent.toolType ||
+			nativeSessionBinding.nativeSessionId !== agentSessionId)
+	)
+		return { error: 'The History entry has unknown or mismatched native session ownership.' };
+	const matches = (tab: HostedHistoryTab) =>
+		tab.agentSessionId === agentSessionId &&
+		(scoped
+			? matchesNativeSessionBinding(tab.nativeSessionBinding, nativeSessionBinding)
+			: tab.nativeSessionBinding === undefined);
+	let tabId = host.agent.aiTabs?.find(matches)?.id;
+	if (!tabId) {
+		const key = canonicalJson({ rowId: session.id, owner, agentSessionId, nativeSessionBinding });
+		let pending = pendingHistoryReopens.get(key);
+		if (!pending) {
+			const closedTabId = await findHostedClosedTab(
+				host,
+				agentSessionId,
+				nativeSessionBinding,
+				true
+			);
+			const currentSession = currentOwner();
+			if (!currentSession) return false;
+			pending = pendingHistoryReopens.get(key);
+			if (!pending) {
+				if (closedTabId === null)
+					return { error: 'Could not read the host’s retained tabs. Try again.' };
+				if (!closedTabId)
+					return { error: 'The host has no matching retained tab for this History entry.' };
+				let error: string | undefined;
+				pending = reopenHostedConversationTab(
+					currentSession,
+					closedTabId,
+					nativeSessionBinding,
+					(message) => {
+						error = message;
+					}
+				)
+					.then((reopened) => ({ tabId: reopened?.tabId, error }))
+					.finally(() => pendingHistoryReopens.delete(key));
+				pendingHistoryReopens.set(key, pending);
+			}
+		}
+		const reopened = await pending;
+		if (!currentOwner()) return false;
+		if (!reopened.tabId) return reopened.error ? { error: reopened.error } : false;
+		tabId = reopened.tabId;
+	}
+	if (!currentOwner()) return false;
+	focusHostTab(session.id, tabId);
+	return true;
+}
+
+/**
  * Bring a closed conversation back as a background tab, ready for a prompt. The
  * view does not move: the user is in Quick Chat, not in the main window.
  *
- * @returns The tab's id, or null when the conversation cannot be joined: its
- * transcript aged out or was removed, or it is still replying in a tab that was
- * closed. The caller starts a new tab instead.
+ * Scoped continuations throw on refusal; only legacy unscoped misses allow the
+ * caller's new-tab fallback. Cancellation returns null without creating a tab.
+ * `onCreated` distinguishes a committed new tab from a concurrently reopened one
+ * so recall cannot claim or hide another chat's tab.
  */
 export async function reopenClosedConversation(
 	sessionId: string,
-	conversation: { agentSessionId: string; name: string | null }
+	conversation: Pick<
+		ClosedConversation,
+		'agentSessionId' | 'name' | 'ownerAgentId' | 'nativeSessionBinding' | 'hostTabId'
+	>,
+	isCurrent: () => boolean = () => true,
+	onCreated?: (tabId: string) => void
 ): Promise<string | null> {
 	const find = () => useSessionStore.getState().sessions.find((s) => s.id === sessionId);
 	const session = find();
 	if (!session) return null;
+	// A hosted agent's conversation reopens on its host, which continues it there.
+	const host = hostedTargetOf(session);
+	if (host) return reopenHostedConversation(session, host, conversation, isCurrent, onCreated);
+	const selectionKey = resumeSelectionKey(session);
+	const binding =
+		conversation.nativeSessionBinding && structuredClone(conversation.nativeSessionBinding);
+	const scoped = requiresNativeOwnership(session.toolType, binding);
+	if (
+		(conversation.ownerAgentId && conversation.ownerAgentId !== sessionId) ||
+		(scoped && conversation.ownerAgentId !== sessionId)
+	) {
+		throw new SessionResumeRefusedError(
+			'The selected history does not have this agent as its recorded owner.'
+		);
+	}
 	let agentSessionId: string;
 	try {
 		agentSessionId = translatedHistorySessionId(session, conversation.agentSessionId);
 	} catch (error) {
+		if (scoped)
+			throw new SessionResumeRefusedError('The selected native conversation cannot be translated.');
 		logger.warn('[QuickChat] History native translation is unavailable', undefined, error);
 		return null;
 	}
 	const { projectPathForSessions, sshRemoteId } = resolveSessionProjectPath(session);
-	if (!projectPathForSessions) return null;
+	if (!projectPathForSessions) {
+		if (scoped)
+			throw new SessionResumeRefusedError(
+				'The selected conversation has no available project path.'
+			);
+		return null;
+	}
+	const matchesTab = (tab: AITab) =>
+		tab.agentSessionId === agentSessionId &&
+		(!scoped || matchesNativeSessionBinding(tab.nativeSessionBinding, binding));
+	const selectedTab = session.aiTabs.find(matchesTab);
 
 	let resumable;
 	try {
 		resumable = await loadResumableSession({
+			ownerAgentId: conversation.ownerAgentId,
+			nativeSessionBinding: binding,
 			toolType: session.toolType,
 			projectRoot: projectPathForSessions,
 			sshRemoteId,
@@ -276,17 +607,43 @@ export async function reopenClosedConversation(
 			sessionName: conversation.name ?? undefined,
 		});
 	} catch (error) {
+		if (error instanceof SessionResumeRefusedError) throw error;
 		logger.warn('[QuickChat] Could not read a closed conversation', undefined, error);
+		if (scoped)
+			throw new SessionResumeRefusedError(
+				'The selected native conversation could not be read. Retained history was kept.'
+			);
 		return null;
 	}
-	if (!resumable) return null;
+	if (!resumable) {
+		if (scoped)
+			throw new SessionResumeRefusedError(
+				'The selected native conversation has no displayable messages.'
+			);
+		return null;
+	}
+	if (scoped && !matchesNativeSessionBinding(binding, resumable.nativeSessionBinding)) {
+		throw new SessionResumeRefusedError(
+			'The selected conversation ownership could not be verified.'
+		);
+	}
 
 	const { defaultSaveToHistory, defaultShowThinking } = useSettingsStore.getState();
 	let tabId: string | null = null;
+	let createdTabId: string | null = null;
 	updateSessionWith(sessionId, (s) => {
+		if (!isCurrent()) return s;
+		if (
+			resumeSelectionKey(s) !== selectionKey ||
+			(selectedTab && !s.aiTabs.some((tab) => tab.id === selectedTab.id && matchesTab(tab)))
+		) {
+			throw new SessionResumeRefusedError(
+				'The agent or conversation changed while reopening history.'
+			);
+		}
 		// Re-checked on fresh state: the read above was awaited, and there must
 		// never be two tabs for one conversation.
-		const existing = s.aiTabs.find((tab) => tab.agentSessionId === agentSessionId);
+		const existing = s.aiTabs.find(matchesTab);
 		if (existing) {
 			tabId = existing.id;
 			return s;
@@ -294,7 +651,7 @@ export async function reopenClosedConversation(
 		// Reopened, used, and closed mid-reply while we were reading: it is still
 		// answering in the background, and a second tab would send a second turn
 		// into the same conversation at once. The caller starts a new tab instead.
-		if (s.orphanedThinkingTabs?.some((tab) => tab.agentSessionId === agentSessionId)) {
+		if (s.orphanedThinkingTabs?.some(matchesTab)) {
 			return s;
 		}
 		const created = createTab(s, {
@@ -304,13 +661,39 @@ export async function reopenClosedConversation(
 			name: resumable.name,
 			starred: resumable.starred,
 			usageStats: resumable.usageStats,
+			pinnedMessages: resumable.pinnedMessages,
 			saveToHistory: defaultSaveToHistory,
 			showThinking: defaultShowThinking,
 			activate: false,
 		});
 		if (!created) return s;
 		tabId = created.tab.id;
-		return created.session;
+		createdTabId = tabId;
+		return {
+			...created.session,
+			aiTabs: created.session.aiTabs.map((tab) =>
+				tab.id !== created.tab.id
+					? tab
+					: {
+							...(resumable.nativeSessionBinding
+								? updateProviderSlot(tab, s, s.toolType, {
+										nativeSessionBinding: resumable.nativeSessionBinding,
+									})
+								: tab),
+							...resumesOnHost(s),
+						}
+			),
+		};
 	});
+	if (
+		!tabId &&
+		isCurrent() &&
+		(scoped || !find() || resumeSelectionKey(find()!) !== selectionKey)
+	) {
+		throw new SessionResumeRefusedError(
+			'The selected conversation could not be reopened. Retained history was kept.'
+		);
+	}
+	if (createdTabId) onCreated?.(createdTabId);
 	return tabId;
 }

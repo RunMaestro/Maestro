@@ -34,6 +34,7 @@ describe('buildTurnArgs', () => {
 			'opus',
 			'--effort',
 			'high',
+			'--disallowedTools=Monitor',
 		]);
 	});
 
@@ -79,7 +80,7 @@ describe('buildTurnArgs', () => {
 			providerConfig: {},
 			sessionCustomArgs: '--foo "two words"',
 		});
-		expect(args.slice(-2)).toEqual(['--foo', 'two words']);
+		expect(args.slice(-3)).toEqual(['--foo', 'two words', '--disallowedTools=Monitor']);
 		expect(resolution.customArgsSource).toBe('session');
 	});
 
@@ -97,8 +98,8 @@ describe('buildTurnArgs', () => {
 		expect(resolution.modelSource).toBe('agent');
 	});
 
-	it('does not hand read-only mode to the overrides (F10)', () => {
-		// OpenCode pins `--agent plan` when read-only; a custom `--agent build` lands later and wins.
+	it('keeps a read-only turn on its pinned flags (F10)', () => {
+		// OpenCode pins `--agent plan` when read-only; a custom `--agent build` must not undo it.
 		const provider = providerFor('opencode');
 		const { args } = buildTurnArgs({
 			provider,
@@ -110,7 +111,8 @@ describe('buildTurnArgs', () => {
 			providerConfig: {},
 			sessionCustomArgs: '--agent build',
 		});
-		expect(args.lastIndexOf('build')).toBeGreaterThan(args.indexOf('plan'));
+		expect(args).toContain('plan');
+		expect(args).not.toContain('build');
 	});
 
 	it('passes the base arguments through for a tool type with no provider', () => {
@@ -130,15 +132,15 @@ describe('applySystemPromptDelivery', () => {
 		args: ['--print'],
 		prompt: 'user prompt',
 		isResume: false,
-		isWindowsHost: false,
 		sshRemote: false,
 	};
 
-	it('passes the system prompt inline to a provider with the flag', () => {
+	it('passes the system prompt inline over SSH to a provider with the flag', () => {
 		const out = applySystemPromptDelivery({
 			...base,
 			systemPrompt: 'SYS',
 			supportsAppendSystemPrompt: true,
+			sshRemote: true,
 		});
 		expect(out.delivery).toEqual({ via: 'flag' });
 		expect(out.args).toEqual(['--print', '--append-system-prompt', 'SYS']);
@@ -151,30 +153,19 @@ describe('applySystemPromptDelivery', () => {
 			systemPrompt: 'SYS',
 			supportsAppendSystemPrompt: true,
 			isResume: true,
+			sshRemote: true,
 		});
 		expect(out.args).toContain('--append-system-prompt');
 	});
 
-	it('leaves the file form to the caller on a Windows host', () => {
+	it('leaves the file form to the caller for a local turn', () => {
 		const out = applySystemPromptDelivery({
 			...base,
 			systemPrompt: 'SYS',
 			supportsAppendSystemPrompt: true,
-			isWindowsHost: true,
 		});
 		expect(out.delivery).toEqual({ via: 'file' });
 		expect(out.args).toEqual(['--print']);
-	});
-
-	it('keeps the inline flag over SSH even on a Windows host', () => {
-		const out = applySystemPromptDelivery({
-			...base,
-			systemPrompt: 'SYS',
-			supportsAppendSystemPrompt: true,
-			isWindowsHost: true,
-			sshRemote: true,
-		});
-		expect(out.delivery).toEqual({ via: 'flag' });
 	});
 
 	it('embeds the system prompt in the first turn of a provider with no flag', () => {

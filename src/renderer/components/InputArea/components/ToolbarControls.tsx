@@ -1,7 +1,8 @@
-import React, { memo, useCallback, useState } from 'react';
+import React, { memo, useCallback, useRef, useState, type ReactNode } from 'react';
 import {
 	ArrowUp,
 	Brain,
+	ChevronDown,
 	Eye,
 	History,
 	ImageIcon,
@@ -10,43 +11,94 @@ import {
 	MoreHorizontal,
 	PenLine,
 	Pin,
+	SlidersHorizontal,
 	Upload,
 	X,
 } from 'lucide-react';
-import type { Shortcut, Session, Theme, ThinkingMode } from '../../../types';
+import type { Session, Shortcut, Theme, ThinkingMode } from '../../../types';
 import { formatEnterToSend, formatEnterToSendTooltip } from '../../../utils/shortcutFormatter';
+import { studioEffortName, studioResolvedModelName } from '../../../utils/modelFamily';
+import { selectRunningWorkCount, useOmpWorkbenchStore } from '../../../stores/ompWorkbenchStore';
 import {
+	getAgentDisplayName,
 	getPermissionModeLabel,
 	getPermissionModeTooltip,
-	resolveTabPermissionMode,
 } from '../../../../shared/agentMetadata';
-import { useSettingsStore } from '../../../stores/settingsStore';
+import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
 import { shortcutSuffix } from '../../ui/ShortcutHint';
-import { updateSessionWith } from '../../../stores/sessionStore';
-import { captureException } from '../../../utils/sentry';
 import { isCoarsePointer } from '../../../utils/touch';
-import { useViewportBreakpoint } from '../../../hooks/ui';
+import { useOptionalContentFits, useViewportBreakpoint } from '../../../hooks/ui';
 import { usePhoneLayout } from '../../../hooks/ui/useViewportBreakpoint';
+import { nextPermissionMode } from '../../../utils/tabHelpers';
+import { ImageAttachInput, type ComposerCapabilities } from '../../ChatComposer';
 import {
-	nextPermissionMode,
-	permissionModeFields,
-	setShowThinkingFields,
-} from '../../../utils/tabHelpers';
-import { addStagedImageIfUnique } from '../utils/stagedImages';
-import { formatTerminalCwd } from '../utils/terminalPath';
-import { ComposerOptionsSheet } from './ComposerOptionsSheet';
+	ComposerOptionsSheet,
+	type ComposerOptionsSectionKey,
+	type PermissionMode,
+} from './ComposerOptionsSheet';
 import { ModelEffortPills } from './ModelEffortPills';
+import { StudioAccessMenu } from './StudioAccessMenu';
+import { ACCESS_ICONS } from './accessExplanations';
+import { StudioRunPicker } from './StudioRunPicker';
+import { useSessionProviderOptions } from './useSessionProviderOptions';
+import { StudioComposerMenu } from './StudioComposerMenu';
+import { OmpStudioComposerChips } from '../../OmpWorkbench/OmpStudioComposerChips';
 import { isWebDesktop } from '../../../utils/runtimeContext';
+import type { CodexDaybreakControl } from '../../../../shared/codexCyberAccess';
 
-interface ToolbarControlsProps {
-	session: Session;
+/**
+ * The composer toolbar. It knows nothing about agents, tabs or rooms: which
+ * optional controls it offers comes from `capabilities`, the values it shows
+ * come in as props, and every change goes back out through a callback, so the
+ * AI composer and the Group Chat composer can both render it.
+ */
+export interface ToolbarControlsProps {
 	theme: Theme;
+	/** Which optional controls this surface offers (see ComposerCapabilities). */
+	capabilities: ComposerCapabilities;
 	isTerminalMode: boolean;
-	canAttachImages: boolean;
+	/** The shell's working directory, shown in place of the controls in terminal mode. */
+	terminalCwd?: string;
+	/** Provider id, so the permission pill reads as the agent's own word for it. */
+	agentId?: string;
+	/** The active AI session, for Studio's workspace chip. Group chat omits it. */
+	session?: Session;
 	onUploadFiles?: (files: File[]) => void;
-	hasReadOnlyCapability: boolean;
+	/**
+	 * Surface-specific controls, drawn in the toggle group just before the
+	 * Enter-to-send toggle. Not drawn on a phone; see `sheetExtras`.
+	 */
+	toolbarExtras?: ReactNode;
+	/**
+	 * Surface-specific rows for the phone options sheet, built with the
+	 * PhoneSheetRows primitives. The phone counterpart of `toolbarExtras`.
+	 */
+	sheetExtras?: ReactNode;
+	/** Element id for the hidden image input, a stable hook for tests. Defaults to the AI composer's. */
+	imageInputId?: string;
+	/** Names this surface in image read-error reports. Defaults to the AI composer's. */
+	imageReportComponent?: string;
+	/** Refuses a picked image before it is read (see ImageAttachInput). */
+	checkImageFile?: (file: File) => string | null;
+	/** Phone Send title and accessible name. Defaults to Send message / Run command. */
+	sendTitle?: string;
+	/** Phone Send drawn muted and refusing clicks. */
+	sendDisabled?: boolean;
+	/** Phone Send tint; `warning` marks a send that will queue. */
+	sendTone?: 'accent' | 'warning';
+
+	// The per-tab agent settings below are read only when the matching
+	// capability is on (permission, thinking, saveToHistory, modelEffort), so a
+	// surface that turns those off need not supply them.
+
 	/** Whether `standard` mode is functional for this agent (has a working relay). */
-	hasStandardCapability: boolean;
+	hasStandardCapability?: boolean;
+	/** The permission mode in effect, shown by the pill and the phone sheet. */
+	permissionMode?: PermissionMode;
+	/** Set a permission mode (the pill steps to the next one; the sheet names one). */
+	onPermissionModeChange?: (mode: PermissionMode) => void;
+	/** Set a thinking mode by name (the phone sheet). */
+	onThinkingModeChange?: (mode: ThinkingMode) => void;
 	enterToSend: boolean;
 	setEnterToSend: (value: boolean) => void;
 	setStagedImages: React.Dispatch<React.SetStateAction<string[]>>;
@@ -59,23 +111,30 @@ interface ToolbarControlsProps {
 	onOpenPromptComposer?: () => void;
 	shortcuts?: Record<string, Shortcut>;
 	showFlashNotification?: (message: string) => void;
-	tabSaveToHistory: boolean;
+	tabSaveToHistory?: boolean;
 	onToggleTabSaveToHistory?: () => void;
-	tabShowThinking: ThinkingMode;
+	tabShowThinking?: ThinkingMode;
 	onToggleTabShowThinking?: () => void;
-	supportsThinking: boolean;
 	currentModel?: string;
 	currentEffort?: string;
-	availableModels: string[];
-	availableEfforts: string[];
+	lastReportedModel?: string;
+	cliDefaultModel?: string;
+	cliDefaultEffort?: string;
+	availableModels?: string[];
+	daybreak?: CodexDaybreakControl | null;
+	onDaybreakChange?: (on: boolean) => void;
+	availableEfforts?: string[];
+	loadingModelOptions?: boolean;
 	onModelChange?: (model: string) => void;
 	onEffortChange?: (effort: string) => void;
-	modelMenuOpen: boolean;
-	setModelMenuOpen: React.Dispatch<React.SetStateAction<boolean>>;
-	modelMenuRef: React.RefObject<HTMLDivElement>;
-	effortMenuOpen: boolean;
-	setEffortMenuOpen: React.Dispatch<React.SetStateAction<boolean>>;
-	effortMenuRef: React.RefObject<HTMLDivElement>;
+	onRefreshModels?: () => void;
+	refreshingModels?: boolean;
+	modelMenuOpen?: boolean;
+	setModelMenuOpen?: React.Dispatch<React.SetStateAction<boolean>>;
+	modelMenuRef?: React.RefObject<HTMLDivElement>;
+	effortMenuOpen?: boolean;
+	setEffortMenuOpen?: React.Dispatch<React.SetStateAction<boolean>>;
+	effortMenuRef?: React.RefObject<HTMLDivElement>;
 	/**
 	 * Send the composer's contents. Only used on a phone, where the send button
 	 * moves into this row (see the phone branch below); the desktop keeps it in
@@ -84,14 +143,31 @@ interface ToolbarControlsProps {
 	processInput?: () => void;
 }
 
+// Stable stand-ins for the per-tab settings a surface without them omits.
+const NO_OPTIONS: string[] = [];
+const UNUSED_MENU_REF: React.RefObject<HTMLDivElement> = { current: null };
+function noop(): void {}
+
 export const ToolbarControls = memo(function ToolbarControls({
-	session,
 	theme,
+	capabilities,
 	isTerminalMode,
-	canAttachImages,
+	terminalCwd,
+	agentId,
+	session,
 	onUploadFiles,
-	hasReadOnlyCapability,
-	hasStandardCapability,
+	hasStandardCapability = false,
+	permissionMode: rawPermissionMode = 'full',
+	onPermissionModeChange = noop,
+	onThinkingModeChange = noop,
+	toolbarExtras,
+	sheetExtras,
+	imageInputId = 'image-file-input',
+	imageReportComponent = 'InputArea.ToolbarControls',
+	checkImageFile,
+	sendTitle,
+	sendDisabled = false,
+	sendTone = 'accent',
 	enterToSend,
 	setEnterToSend,
 	setStagedImages,
@@ -101,54 +177,84 @@ export const ToolbarControls = memo(function ToolbarControls({
 	onOpenPromptComposer,
 	shortcuts,
 	showFlashNotification,
-	tabSaveToHistory,
+	tabSaveToHistory = false,
 	onToggleTabSaveToHistory,
-	tabShowThinking,
+	tabShowThinking = 'off',
 	onToggleTabShowThinking,
-	supportsThinking,
 	currentModel,
 	currentEffort,
-	availableModels,
-	availableEfforts,
+	lastReportedModel,
+	cliDefaultModel,
+	cliDefaultEffort,
+	availableModels = NO_OPTIONS,
+	daybreak,
+	onDaybreakChange,
+	availableEfforts = NO_OPTIONS,
+	loadingModelOptions,
 	onModelChange,
 	onEffortChange,
-	modelMenuOpen,
-	setModelMenuOpen,
-	modelMenuRef,
-	effortMenuOpen,
-	setEffortMenuOpen,
-	effortMenuRef,
+	onRefreshModels,
+	refreshingModels,
+	modelMenuOpen = false,
+	setModelMenuOpen = noop,
+	modelMenuRef = UNUSED_MENU_REF,
+	effortMenuOpen = false,
+	setEffortMenuOpen = noop,
+	effortMenuRef = UNUSED_MENU_REF,
 	processInput,
 }: ToolbarControlsProps) {
-	const isAiMode = session.inputMode === 'ai';
 	const { isNarrow: isNarrowViewport } = useViewportBreakpoint();
 	const phone = usePhoneLayout();
 	const [toolbarExpanded, setToolbarExpanded] = useState(false);
 	const [optionsSheetOpen, setOptionsSheetOpen] = useState(false);
+	const [accessMenuOpen, setAccessMenuOpen] = useState(false);
+	const accessButtonRef = useRef<HTMLButtonElement>(null);
+	const [optionsSheetSection, setOptionsSheetSection] = useState<ComposerOptionsSectionKey | null>(
+		null
+	);
+	const openOptionsSheet = useCallback((section: ComposerOptionsSectionKey | null = null) => {
+		setOptionsSheetSection(section);
+		setOptionsSheetOpen(true);
+	}, []);
 	// On a phone every toggle moves into the options sheet, so the inline group
-	// never renders there however the "..." was last left.
+	// never renders there however the "..." was last left. In Studio on `sm`
+	// (640-767px), secondary toggles already live in StudioComposerMenu ("+"), so
+	// keep the permission mode pill visible without an orphan "..." toggle.
+	const studio = useSettingsStore(selectStudioEnabled);
+	const runningCount = useOmpWorkbenchStore((s) =>
+		phone && studio ? selectRunningWorkCount(s) : 0
+	);
 	const showToggleGroup = !phone && (!isNarrowViewport || toolbarExpanded);
-	const fileUploadControl =
-		isAiMode && isWebDesktop() && onUploadFiles ? (
-			<label
-				className="flex items-center justify-center p-1 rounded hover:bg-white/10 cursor-pointer"
-				title="Upload local files to the host"
-				aria-label="Upload local files to the host"
-			>
-				<Upload className="w-5 h-5" />
-				<input
-					type="file"
-					multiple
-					className="hidden"
-					aria-label="Choose local files to upload to the host"
-					onChange={(event) => {
-						const files = Array.from(event.target.files ?? []);
-						event.target.value = '';
-						if (files.length > 0) onUploadFiles(files);
-					}}
-				/>
-			</label>
-		) : null;
+	const canUpload = capabilities.upload && isWebDesktop() && !!onUploadFiles;
+	const uploadInputRef = useRef<HTMLInputElement>(null);
+	const uploadInput = canUpload ? (
+		<input
+			ref={uploadInputRef}
+			type="file"
+			multiple
+			className="hidden"
+			aria-label="Choose local files to upload to the host"
+			onChange={(event) => {
+				const files = Array.from(event.target.files ?? []);
+				event.target.value = '';
+				if (files.length > 0) onUploadFiles?.(files);
+			}}
+		/>
+	) : null;
+	const openUploadPicker = canUpload ? () => uploadInputRef.current?.click() : undefined;
+	// Studio names the upload in its menus; an arrow beside "+" reads as Send.
+	const fileUploadControl = !canUpload ? null : studio ? (
+		uploadInput
+	) : (
+		<label
+			className="flex items-center justify-center p-1 rounded hover:bg-white/10 cursor-pointer"
+			title="Upload local files to the host"
+			aria-label="Upload local files to the host"
+		>
+			<Upload className="w-5 h-5" />
+			{uploadInput}
+		</label>
+	);
 
 	// Voice dictation is a primary touch affordance, so it stays in the always-
 	// visible left action group (next to attach-image) rather than the collapsing
@@ -156,15 +262,30 @@ export const ToolbarControls = memo(function ToolbarControls({
 	// targets would defeat the point. Shown only when the Web Speech API is
 	// supported AND the primary pointer is coarse (touch), so mouse/keyboard
 	// desktop users never see it.
-	const showVoiceButton = isAiMode && !!voiceSupported && !!onToggleVoiceInput && isCoarsePointer();
+	const showVoiceButton =
+		capabilities.voice && !!voiceSupported && !!onToggleVoiceInput && isCoarsePointer();
 
-	const activeTab = session.aiTabs?.find((t) => t.id === session.activeTabId);
-	const rawPermissionMode: 'full' | 'standard' | 'readonly' = resolveTabPermissionMode(activeTab);
 	// Hide `standard` for agents without a working relay: if a stale tab is
 	// somehow in `standard`, display it as `full` so we never surface a
 	// non-functional mode.
 	const currentPermissionMode: 'full' | 'standard' | 'readonly' =
 		rawPermissionMode === 'standard' && !hasStandardCapability ? 'full' : rawPermissionMode;
+
+	const AccessIcon = studio ? ACCESS_ICONS[currentPermissionMode] : Eye;
+
+	// The toggle pills drop their labels to icons when the row is too narrow for
+	// them, instead of wrapping or painting over the model and effort pills.
+	// `toggleCount` reserves the icon row so the group never clips an action.
+	const toggleGroupRef = useRef<HTMLDivElement>(null);
+	const showSaveToHistoryToggle = capabilities.saveToHistory && !!onToggleTabSaveToHistory;
+	const showPermissionToggle = capabilities.permission;
+	const showThinkingToggle = capabilities.thinking && !!onToggleTabShowThinking;
+	const toggleCount =
+		Number(showSaveToHistoryToggle) + Number(showPermissionToggle) + Number(showThinkingToggle);
+	const toggleLabelsFit = useOptionalContentFits(toggleGroupRef, {
+		contentKey: `${showToggleGroup}:${showSaveToHistoryToggle}:${showPermissionToggle}:${showThinkingToggle}:${agentId}:${currentPermissionMode}:${tabShowThinking}`,
+	});
+	const togglePillClass = `inline-flex h-7 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap text-2xs rounded-full cursor-pointer transition-all ${toggleLabelsFit ? 'px-2' : 'w-7'}`;
 
 	// Advertise the full-screen model/effort switcher from inside the dropdowns
 	// the user already opened, which is where they are thinking about the
@@ -184,92 +305,38 @@ export const ToolbarControls = memo(function ToolbarControls({
 	// from the tab shortcut map rather than spelling the default combo into the
 	// tooltip: a user who rebinds one should see their own chord, not ours.
 	const tabShortcuts = useSettingsStore((s) => s.tabShortcuts);
+	const showProviderPicker =
+		studio && !isTerminalMode && !!session && session.toolType !== 'terminal';
+	const phoneProviderOptions = useSessionProviderOptions(session, phone && showProviderPicker);
 
-	const activeTabId = activeTab?.id;
-
-	// One hidden file input, rendered by BOTH the phone row and the desktop row.
-	// The attach button reaches it by element id, so a second copy would give two
-	// elements the same id and the click would resolve to whichever mounted first.
+	// One hidden file input, rendered by whichever row (phone or desktop) is on
+	// screen. The attach buttons reach it through this ref rather than an element
+	// id, so the input stays unique however many buttons point at it.
+	const imageInputRef = useRef<HTMLInputElement>(null);
+	const openImagePicker = useCallback(() => imageInputRef.current?.click(), []);
 	const imageFileInput = (
-		<input
-			id="image-file-input"
-			type="file"
-			accept="image/*"
-			multiple
-			className="hidden"
-			onChange={(e) => {
-				const files = Array.from(e.target.files || []);
-				files.forEach((file) => {
-					const reader = new FileReader();
-					reader.onload = (event) => {
-						if (event.target?.result) {
-							const imageData = event.target.result as string;
-							setStagedImages((prev) =>
-								addStagedImageIfUnique(prev, imageData, showFlashNotification)
-							);
-						}
-					};
-					reader.onerror = (event) => {
-						captureException(reader.error ?? event, {
-							extra: {
-								component: 'InputArea.ToolbarControls',
-								action: 'attachImage.readError',
-								fileName: file.name,
-								fileType: file.type,
-								fileSize: file.size,
-							},
-						});
-						showFlashNotification?.('Failed to attach image');
-					};
-					reader.onabort = (event) => {
-						captureException(new Error('Image attachment read aborted'), {
-							extra: {
-								component: 'InputArea.ToolbarControls',
-								action: 'attachImage.readAbort',
-								fileName: file.name,
-								fileType: file.type,
-								fileSize: file.size,
-								eventType: event.type,
-							},
-						});
-						showFlashNotification?.('Image attachment canceled');
-					};
-					reader.readAsDataURL(file);
-				});
-				e.target.value = '';
-			}}
+		<ImageAttachInput
+			ref={imageInputRef}
+			id={imageInputId}
+			setStagedImages={setStagedImages}
+			showFlashNotification={showFlashNotification}
+			reportComponent={imageReportComponent}
+			checkFile={checkImageFile}
 		/>
 	);
 
-	// The sheet NAMES a mode rather than stepping to the next one, so both
-	// writes go through the shared field patches instead of a second inline copy
-	// of "keep readOnlyMode and permissionMode in lockstep" / "clear the
-	// thinking logs when the mode goes off".
-	const handlePermissionModeChange = useCallback(
-		(mode: 'full' | 'standard' | 'readonly') => {
-			if (!activeTabId) return;
-			updateSessionWith(session.id, (s) => ({
-				...s,
-				aiTabs: s.aiTabs.map((t) =>
-					t.id === activeTabId ? { ...t, ...permissionModeFields(mode) } : t
-				),
-			}));
-		},
-		[session.id, activeTabId]
-	);
-
-	const handleThinkingModeChange = useCallback(
-		(mode: ThinkingMode) => {
-			if (!activeTabId) return;
-			updateSessionWith(session.id, (s) => ({
-				...s,
-				aiTabs: s.aiTabs.map((t) =>
-					t.id === activeTabId ? { ...t, ...setShowThinkingFields(t, mode) } : t
-				),
-			}));
-		},
-		[session.id, activeTabId]
-	);
+	// The phone sheet mounts only when it has something to show: a section, judged
+	// by the same flags its sections read, or the surface's own rows.
+	const sheetHasContent =
+		showProviderPicker ||
+		capabilities.saveToHistory ||
+		capabilities.permission ||
+		capabilities.thinking ||
+		capabilities.modelEffort ||
+		!!sheetExtras;
+	// The "..." is drawn only when the sheet has something to show, in every mode.
+	const showOptionsButton = sheetHasContent;
+	const phoneSendTitle = sendTitle ?? (isTerminalMode ? 'Run command' : 'Send message');
 
 	// Phone: the row holds only what a thumb reaches for mid-sentence - attach an
 	// image, send, and the "..." that opens every other setting as a half-screen
@@ -279,20 +346,99 @@ export const ToolbarControls = memo(function ToolbarControls({
 	// here from the column beside the composer so the three controls sit on one
 	// reachable line.
 	if (phone) {
+		const activeToolType = session?.toolType ?? agentId;
+		const providerLabel = activeToolType ? getAgentDisplayName(activeToolType) : null;
+		const canPickModel = capabilities.modelEffort && !!onModelChange && availableModels.length > 0;
+		const inheritedModel = lastReportedModel || cliDefaultModel;
+		const modelLabel =
+			currentModel || inheritedModel
+				? studioResolvedModelName(currentModel, inheritedModel)
+				: canPickModel
+					? 'Model: CLI default'
+					: showProviderPicker
+						? null
+						: providerLabel;
+		const effortLabel = availableEfforts.some((effort) => effort !== '')
+			? currentEffort || cliDefaultEffort
+			: undefined;
+		const permissionLabel = capabilities.permission
+			? getPermissionModeLabel(currentPermissionMode, agentId)
+			: null;
+		const showStudioStatusRow =
+			studio &&
+			!isTerminalMode &&
+			(showProviderPicker || Boolean(modelLabel) || Boolean(permissionLabel));
+
 		return (
 			<>
+				{showStudioStatusRow && (
+					<div data-studio-mobile-status-row>
+						{permissionLabel && (
+							<button
+								type="button"
+								data-studio-access
+								data-permission-mode={currentPermissionMode}
+								onClick={() => showOptionsButton && openOptionsSheet('access')}
+								title={getPermissionModeTooltip(currentPermissionMode, agentId)}
+							>
+								{currentPermissionMode !== 'standard' && (
+									<AccessIcon size={15} aria-hidden="true" />
+								)}
+								<span>{permissionLabel}</span>
+								<ChevronDown size={14} aria-hidden="true" />
+							</button>
+						)}
+						{(providerLabel || modelLabel) && (
+							<button
+								type="button"
+								data-studio-run
+								data-testid="studio-mobile-provider-pill"
+								onClick={() =>
+									showOptionsButton && openOptionsSheet(showProviderPicker ? 'cli' : 'model')
+								}
+								title={phoneProviderOptions.switchBlocker ?? undefined}
+								aria-label={`${[
+									providerLabel,
+									modelLabel,
+									effortLabel && `${studioEffortName(effortLabel)} effort`,
+								]
+									.filter(Boolean)
+									.join(', ')}. Change`}
+							>
+								<span data-studio-run-model>{modelLabel || providerLabel}</span>
+								{effortLabel && <span>{studioEffortName(effortLabel).toLowerCase()}</span>}
+								<ChevronDown size={14} aria-hidden="true" />
+							</button>
+						)}
+					</div>
+				)}
 				<div className="flex min-w-0 items-center gap-1 px-2 pb-2 pt-1">
+					{studio && !isTerminalMode && (
+						<button
+							type="button"
+							onClick={() => useOmpWorkbenchStore.getState().setMobileToolsSheetOpen(true)}
+							className="relative flex h-9 w-9 items-center justify-center rounded active:bg-white/10"
+							title="Studio tools"
+							aria-label="Studio tools"
+							data-testid="studio-mobile-tools-expanded-trigger"
+						>
+							<SlidersHorizontal className="w-4 h-4" />
+							{runningCount > 0 && (
+								<span data-studio-work-count={runningCount}>{runningCount}</span>
+							)}
+						</button>
+					)}
 					{isTerminalMode && (
 						<div
 							className="text-xs font-mono opacity-60 px-2 truncate min-w-0 flex-1"
 							style={{ color: theme.colors.textDim }}
 						>
-							{formatTerminalCwd(session)}
+							{terminalCwd}
 						</div>
 					)}
-					{isAiMode && canAttachImages && (
+					{capabilities.imageAttach && (
 						<button
-							onClick={() => document.getElementById('image-file-input')?.click()}
+							onClick={openImagePicker}
 							className="flex h-9 w-9 items-center justify-center rounded opacity-70"
 							title={isWebDesktop() ? 'Upload Image to Host' : 'Attach Image'}
 							aria-label={isWebDesktop() ? 'Upload Image to Host' : 'Attach Image'}
@@ -321,87 +467,276 @@ export const ToolbarControls = memo(function ToolbarControls({
 						</button>
 					)}
 					{imageFileInput}
-					{/* Send sits in the MIDDLE, between the left actions and the "...", so
-					    it is the one control at the centre of the thumb's arc. */}
-					{processInput && (
-						<button
-							type="button"
-							onClick={() => processInput()}
-							className="mx-auto flex h-9 w-14 items-center justify-center rounded-lg shadow-sm transition-all"
-							style={{
-								backgroundColor: theme.colors.accent,
-								color: theme.colors.accentForeground,
-							}}
-							title={isTerminalMode ? 'Run command' : 'Send message'}
-							aria-label={isTerminalMode ? 'Run command' : 'Send message'}
-						>
-							<ArrowUp className="w-5 h-5" />
-						</button>
+					{studio ? (
+						<div className="ml-auto flex items-center gap-1.5">
+							{showOptionsButton && (
+								<button
+									type="button"
+									onClick={() => openOptionsSheet(null)}
+									className="flex h-9 w-9 items-center justify-center rounded-full transition-colors active:bg-white/10 opacity-75"
+									style={{ color: theme.colors.textDim }}
+									title="More options"
+									aria-label="More options"
+									aria-haspopup="dialog"
+									aria-expanded={optionsSheetOpen}
+									data-testid="composer-options-button"
+								>
+									<MoreHorizontal className="w-5 h-5" />
+								</button>
+							)}
+							{processInput && (
+								<button
+									type="button"
+									onClick={() => processInput()}
+									disabled={sendDisabled}
+									data-studio-mobile-send
+									className="flex h-9 w-9 items-center justify-center rounded-full transition-all"
+									style={{
+										backgroundColor: sendDisabled
+											? `${theme.colors.textMain}14`
+											: sendTone === 'warning'
+												? theme.colors.warning
+												: theme.colors.accent,
+										color: sendDisabled ? theme.colors.textDim : theme.colors.accentForeground,
+									}}
+									title={phoneSendTitle}
+									aria-label={phoneSendTitle}
+								>
+									<ArrowUp className="w-4 h-4" />
+								</button>
+							)}
+						</div>
+					) : (
+						<>
+							{/* Send sits in the MIDDLE, between the left actions and the "...", so
+							    it is the one control at the centre of the thumb's arc. */}
+							{processInput && (
+								<button
+									type="button"
+									onClick={() => processInput()}
+									disabled={sendDisabled}
+									className="mx-auto flex h-9 w-14 items-center justify-center rounded-lg shadow-sm transition-all"
+									style={{
+										backgroundColor: sendDisabled
+											? theme.colors.border
+											: sendTone === 'warning'
+												? theme.colors.warning
+												: theme.colors.accent,
+										color: sendDisabled ? theme.colors.textDim : theme.colors.accentForeground,
+									}}
+									title={phoneSendTitle}
+									aria-label={phoneSendTitle}
+								>
+									<ArrowUp className="w-5 h-5" />
+								</button>
+							)}
+							{showOptionsButton && (
+								<button
+									type="button"
+									onClick={() => openOptionsSheet(null)}
+									className="flex h-9 w-9 items-center justify-center rounded-full transition-all opacity-70"
+									style={{
+										color: theme.colors.textDim,
+										border: `1px solid ${theme.colors.border}`,
+									}}
+									title="More options"
+									aria-label="More options"
+									aria-haspopup="dialog"
+									aria-expanded={optionsSheetOpen}
+									data-testid="composer-options-button"
+								>
+									<MoreHorizontal className="w-5 h-5" />
+								</button>
+							)}
+						</>
 					)}
-					<button
-						type="button"
-						onClick={() => setOptionsSheetOpen(true)}
-						className="flex h-9 w-9 items-center justify-center rounded-full transition-all opacity-70"
-						style={{ color: theme.colors.textDim, border: `1px solid ${theme.colors.border}` }}
-						title="More options"
-						aria-label="More options"
-						aria-haspopup="dialog"
-						aria-expanded={optionsSheetOpen}
-						data-testid="composer-options-button"
-					>
-						<MoreHorizontal className="w-5 h-5" />
-					</button>
 				</div>
-				{isAiMode && (
+				{sheetHasContent && (
 					<ComposerOptionsSheet
 						open={optionsSheetOpen}
 						onClose={() => setOptionsSheetOpen(false)}
 						theme={theme}
-						agentId={session.toolType}
+						initialSection={optionsSheetSection}
+						provider={
+							showProviderPicker && session
+								? {
+										current: session.toolType,
+										choices: phoneProviderOptions.providerChoices,
+										parkedIds: phoneProviderOptions.parkedProviderIds,
+										blocker: phoneProviderOptions.switchBlocker,
+										hasPriorTurns: phoneProviderOptions.hasPriorTurns,
+										onSelect: phoneProviderOptions.selectProvider,
+									}
+								: undefined
+						}
+						agentId={agentId}
 						tabSaveToHistory={tabSaveToHistory}
-						onToggleTabSaveToHistory={onToggleTabSaveToHistory}
-						hasReadOnlyCapability={hasReadOnlyCapability}
+						onToggleTabSaveToHistory={
+							capabilities.saveToHistory ? onToggleTabSaveToHistory : undefined
+						}
+						hasReadOnlyCapability={capabilities.permission}
 						hasStandardCapability={hasStandardCapability}
 						permissionMode={currentPermissionMode}
-						onPermissionModeChange={handlePermissionModeChange}
-						supportsThinking={supportsThinking}
+						onPermissionModeChange={onPermissionModeChange}
+						supportsThinking={capabilities.thinking}
 						tabShowThinking={tabShowThinking}
-						onThinkingModeChange={onToggleTabShowThinking ? handleThinkingModeChange : undefined}
+						onThinkingModeChange={onToggleTabShowThinking ? onThinkingModeChange : undefined}
 						currentModel={currentModel}
+						inheritedModel={inheritedModel}
 						availableModels={availableModels}
-						onModelChange={onModelChange}
+						daybreak={daybreak}
+						onDaybreakChange={onDaybreakChange}
+						onModelChange={capabilities.modelEffort ? onModelChange : undefined}
 						currentEffort={currentEffort}
+						inheritedEffort={cliDefaultEffort}
+						onUploadFile={studio ? openUploadPicker : undefined}
 						availableEfforts={availableEfforts}
-						onEffortChange={onEffortChange}
+						onEffortChange={capabilities.modelEffort ? onEffortChange : undefined}
+						extraRows={sheetExtras}
 					/>
 				)}
 			</>
 		);
 	}
 
+	const voiceButton = showVoiceButton && (
+		<button
+			type="button"
+			onClick={onToggleVoiceInput}
+			className={`p-1 rounded transition-colors ${
+				isVoiceListening ? 'animate-pulse' : 'hover:bg-white/10 opacity-50 hover:opacity-100'
+			}`}
+			style={
+				isVoiceListening
+					? { color: theme.colors.accent, backgroundColor: `${theme.colors.accent}20` }
+					: undefined
+			}
+			title={isVoiceListening ? 'Stop voice input' : 'Voice input'}
+			aria-label={isVoiceListening ? 'Stop voice input' : 'Start voice input'}
+			aria-pressed={!!isVoiceListening}
+		>
+			<Mic className="w-4 h-4" />
+		</button>
+	);
+
+	// Studio: what the agent may do on the left, what answers on the right, and one
+	// "+" for the rest.
+	if (studio) {
+		return (
+			<div data-studio-composer-row data-testid="toolbar-primary-group">
+				{isTerminalMode ? (
+					<span className="truncate font-mono">{terminalCwd}</span>
+				) : (
+					<StudioComposerMenu
+						theme={theme}
+						onAttachImage={capabilities.imageAttach ? openImagePicker : undefined}
+						onUploadFile={openUploadPicker}
+						onOpenPromptComposer={onOpenPromptComposer}
+						saveToHistory={tabSaveToHistory}
+						onToggleSaveToHistory={onToggleTabSaveToHistory}
+						enterToSend={enterToSend}
+						onToggleEnterToSend={() => setEnterToSend(!enterToSend)}
+						shortcuts={{ ...shortcuts, ...tabShortcuts }}
+					/>
+				)}
+				{uploadInput}
+				{imageFileInput}
+				{voiceButton}
+				{showPermissionToggle && (
+					<button
+						ref={accessButtonRef}
+						type="button"
+						data-studio-access
+						data-permission-mode={currentPermissionMode}
+						aria-haspopup="menu"
+						aria-expanded={accessMenuOpen}
+						aria-label={getPermissionModeLabel(currentPermissionMode, agentId)}
+						title={`${getPermissionModeTooltip(currentPermissionMode, agentId)}${shortcutSuffix(
+							tabShortcuts.toggleReadOnlyMode?.keys
+						)}`}
+						onClick={() => setAccessMenuOpen((open) => !open)}
+					>
+						{currentPermissionMode !== 'standard' && <AccessIcon size={14} aria-hidden="true" />}
+						<span>{getPermissionModeLabel(currentPermissionMode, agentId)}</span>
+						<ChevronDown size={14} aria-hidden="true" />
+					</button>
+				)}
+				{accessMenuOpen && (
+					<StudioAccessMenu
+						theme={theme}
+						anchorRef={accessButtonRef}
+						agentId={agentId}
+						current={currentPermissionMode}
+						hasStandard={hasStandardCapability}
+						onSelect={onPermissionModeChange}
+						onClose={() => setAccessMenuOpen(false)}
+					/>
+				)}
+				{toolbarExtras}
+				{!isTerminalMode && session && <OmpStudioComposerChips theme={theme} session={session} />}
+				{!isTerminalMode && (
+					<StudioRunPicker
+						theme={theme}
+						session={session}
+						agentId={agentId}
+						offersModel={capabilities.modelEffort}
+						loading={loadingModelOptions}
+						currentModel={currentModel}
+						currentEffort={currentEffort}
+						lastReportedModel={lastReportedModel}
+						cliDefaultModel={cliDefaultModel}
+						cliDefaultEffort={cliDefaultEffort}
+						availableModels={availableModels}
+						availableEfforts={availableEfforts}
+						daybreak={daybreak}
+						onDaybreakChange={onDaybreakChange}
+						onModelChange={onModelChange}
+						onEffortChange={onEffortChange}
+						onRefreshModels={onRefreshModels}
+						refreshingModels={refreshingModels}
+						thinkingMode={showThinkingToggle ? tabShowThinking : undefined}
+						onThinkingModeChange={onThinkingModeChange}
+						thinkingKeys={tabShortcuts.toggleShowThinking?.keys}
+						switcherKeys={modelEffortKeys}
+					/>
+				)}
+			</div>
+		);
+	}
+
 	return (
 		<div className="flex min-w-0 flex-wrap items-center gap-1 px-2 pb-2 pt-1">
-			<div className="flex min-w-0 flex-1 gap-1 items-center">
+			{/* The pills must not shrink below their labels: with `min-w-0` here they
+			    overflowed under the toggle group, which painted "default" through
+			    "History" on a narrow main panel. The toggle group beside it takes
+			    what is left and drops its labels to icons instead. Terminal mode
+			    keeps `min-w-0 flex-1` so a long cwd truncates. */}
+			<div
+				className={`flex gap-1 items-center ${isTerminalMode ? 'min-w-0 flex-1' : 'shrink-0'}`}
+				data-testid="toolbar-primary-group"
+			>
 				{isTerminalMode && (
 					<div
 						className="text-xs font-mono opacity-60 px-2 truncate"
 						style={{ color: theme.colors.textDim }}
 					>
-						{formatTerminalCwd(session)}
+						{terminalCwd}
 					</div>
 				)}
-				{isAiMode && onOpenPromptComposer && (
+				{onOpenPromptComposer && (
 					<button
 						onClick={onOpenPromptComposer}
+						data-composer-tool="prompt-composer"
 						className="p-1 hover:bg-white/10 rounded opacity-50 hover:opacity-100"
 						title={`Open Prompt Composer${shortcutSuffix(shortcuts?.openPromptComposer?.keys)}`}
 					>
 						<PenLine className="w-4 h-4" />
 					</button>
 				)}
-				{isAiMode && canAttachImages && (
+				{capabilities.imageAttach && (
 					<button
-						onClick={() => document.getElementById('image-file-input')?.click()}
+						onClick={openImagePicker}
+						data-composer-tool="attach-image"
 						className="p-1 hover:bg-white/10 rounded opacity-50 hover:opacity-100"
 						title={isWebDesktop() ? 'Upload Image to Host' : 'Attach Image'}
 					>
@@ -409,36 +744,26 @@ export const ToolbarControls = memo(function ToolbarControls({
 					</button>
 				)}
 				{fileUploadControl}
-				{showVoiceButton && (
-					<button
-						type="button"
-						onClick={onToggleVoiceInput}
-						className={`p-1 rounded transition-colors ${
-							isVoiceListening ? 'animate-pulse' : 'hover:bg-white/10 opacity-50 hover:opacity-100'
-						}`}
-						style={
-							isVoiceListening
-								? { color: theme.colors.accent, backgroundColor: `${theme.colors.accent}20` }
-								: undefined
-						}
-						title={isVoiceListening ? 'Stop voice input' : 'Voice input'}
-						aria-label={isVoiceListening ? 'Stop voice input' : 'Start voice input'}
-						aria-pressed={!!isVoiceListening}
-					>
-						<Mic className="w-4 h-4" />
-					</button>
-				)}
+				{voiceButton}
 				{imageFileInput}
 				<ModelEffortPills
-					isVisible={isAiMode}
+					isVisible={capabilities.modelEffort}
 					theme={theme}
 					shortcutKeys={modelEffortKeys}
 					currentModel={currentModel}
 					currentEffort={currentEffort}
+					provider={session?.toolType ?? agentId}
+					lastReportedModel={lastReportedModel}
+					cliDefaultModel={cliDefaultModel}
+					cliDefaultEffort={cliDefaultEffort}
 					availableModels={availableModels}
+					daybreak={daybreak}
+					onDaybreakChange={onDaybreakChange}
 					availableEfforts={availableEfforts}
 					onModelChange={onModelChange}
 					onEffortChange={onEffortChange}
+					onRefreshModels={onRefreshModels}
+					refreshingModels={refreshingModels}
 					modelMenuOpen={modelMenuOpen}
 					setModelMenuOpen={setModelMenuOpen}
 					modelMenuRef={modelMenuRef}
@@ -469,115 +794,139 @@ export const ToolbarControls = memo(function ToolbarControls({
 			)}
 
 			<div
-				className={`flex items-center gap-2 ${isNarrowViewport ? '' : 'ml-auto'} ${showToggleGroup ? '' : 'hidden'}`}
+				ref={toggleGroupRef}
+				className={`ml-auto min-w-0 flex-1 overflow-hidden ${showToggleGroup ? '' : 'hidden'}`}
+				// Reserve the icon row so wrapping never clips an action. The rest
+				// of the available space decides whether the full labels fit.
+				style={{ minWidth: `${toggleCount * 1.75 + Math.max(0, toggleCount - 1) * 0.25}rem` }}
 				data-tour="toolbar-toggles"
+				data-testid="toolbar-toggle-group"
 			>
-				{isAiMode && onToggleTabSaveToHistory && (
-					<button
-						onClick={onToggleTabSaveToHistory}
-						className={`flex items-center gap-1.5 text-2xs px-2 py-1 rounded-full cursor-pointer transition-all whitespace-nowrap ${
-							tabSaveToHistory ? '' : 'opacity-40 hover:opacity-70'
-						}`}
-						style={{
-							backgroundColor: tabSaveToHistory ? `${theme.colors.accent}25` : 'transparent',
-							color: tabSaveToHistory ? theme.colors.accent : theme.colors.textDim,
-							border: tabSaveToHistory
-								? `1px solid ${theme.colors.accent}50`
-								: '1px solid transparent',
-						}}
-						title={`Save to History${shortcutSuffix(tabShortcuts.toggleSaveToHistory?.keys)} - Synopsis added after each completion`}
-					>
-						<History className="w-3 h-3" />
-						<span>History</span>
-					</button>
-				)}
-				{isAiMode && hasReadOnlyCapability && (
-					<button
-						onClick={() =>
-							handlePermissionModeChange(
-								nextPermissionMode(currentPermissionMode, hasStandardCapability)
-							)
-						}
-						className={`flex items-center gap-1.5 text-2xs px-2 py-1 rounded-full cursor-pointer transition-all whitespace-nowrap ${
-							currentPermissionMode === 'standard' ? 'opacity-40 hover:opacity-70' : ''
-						}`}
-						style={{
-							backgroundColor:
-								currentPermissionMode === 'readonly'
-									? `${theme.colors.warning}25`
-									: currentPermissionMode === 'full'
-										? `${theme.colors.accent}25`
-										: 'transparent',
-							color:
-								currentPermissionMode === 'readonly'
-									? theme.colors.warning
-									: currentPermissionMode === 'full'
-										? theme.colors.accent
-										: theme.colors.textDim,
-							border:
-								currentPermissionMode === 'readonly'
-									? `1px solid ${theme.colors.warning}50`
-									: currentPermissionMode === 'full'
-										? `1px solid ${theme.colors.accent}50`
-										: '1px solid transparent',
-						}}
-						title={`${getPermissionModeTooltip(
-							currentPermissionMode,
-							session.toolType
-						)}${shortcutSuffix(tabShortcuts.toggleReadOnlyMode?.keys)}`}
-					>
-						<Eye className="w-3 h-3" />
-						<span>{getPermissionModeLabel(currentPermissionMode, session.toolType)}</span>
-					</button>
-				)}
-				{isAiMode && supportsThinking && onToggleTabShowThinking && (
-					<button
-						onClick={onToggleTabShowThinking}
-						className={`flex items-center gap-1.5 text-2xs px-2 py-1 rounded-full cursor-pointer transition-all whitespace-nowrap ${
-							tabShowThinking !== 'off' ? '' : 'opacity-40 hover:opacity-70'
-						}`}
-						style={{
-							backgroundColor:
-								tabShowThinking === 'sticky'
-									? `${theme.colors.warning}30`
+				<div className="ml-auto flex w-max items-center gap-1">
+					{showSaveToHistoryToggle && (
+						<button
+							onClick={onToggleTabSaveToHistory}
+							data-composer-toggle="history"
+							aria-label={`Save to History: ${tabSaveToHistory ? 'on' : 'off'}`}
+							aria-pressed={tabSaveToHistory}
+							className={`${togglePillClass} ${tabSaveToHistory ? '' : 'opacity-40 hover:opacity-70'}`}
+							style={{
+								backgroundColor: tabSaveToHistory ? `${theme.colors.accent}25` : 'transparent',
+								color: tabSaveToHistory ? theme.colors.accent : theme.colors.textDim,
+								border: tabSaveToHistory
+									? `1px solid ${theme.colors.accent}50`
+									: '1px solid transparent',
+							}}
+							title={`Save to History${shortcutSuffix(tabShortcuts.toggleSaveToHistory?.keys)} - Synopsis added after each completion`}
+						>
+							<History className="w-3.5 h-3.5" />
+							{toggleLabelsFit && <span>History</span>}
+						</button>
+					)}
+					{showPermissionToggle && (
+						<button
+							onClick={() =>
+								onPermissionModeChange(
+									nextPermissionMode(currentPermissionMode, hasStandardCapability)
+								)
+							}
+							data-permission-mode={currentPermissionMode}
+							aria-label={getPermissionModeLabel(currentPermissionMode, agentId)}
+							className={`${togglePillClass} ${
+								currentPermissionMode === 'standard' ? 'opacity-40 hover:opacity-70' : ''
+							}`}
+							style={{
+								backgroundColor:
+									currentPermissionMode === 'readonly'
+										? `${theme.colors.warning}25`
+										: currentPermissionMode === 'full'
+											? `${theme.colors.accent}25`
+											: 'transparent',
+								color:
+									currentPermissionMode === 'readonly'
+										? theme.colors.warning
+										: currentPermissionMode === 'full'
+											? theme.colors.accent
+											: theme.colors.textDim,
+								border:
+									currentPermissionMode === 'readonly'
+										? `1px solid ${theme.colors.warning}50`
+										: currentPermissionMode === 'full'
+											? `1px solid ${theme.colors.accent}50`
+											: '1px solid transparent',
+							}}
+							title={`${getPermissionModeTooltip(
+								currentPermissionMode,
+								agentId
+							)}${shortcutSuffix(tabShortcuts.toggleReadOnlyMode?.keys)}`}
+						>
+							<AccessIcon className="w-3.5 h-3.5" />
+							{toggleLabelsFit && (
+								<span>{getPermissionModeLabel(currentPermissionMode, agentId)}</span>
+							)}
+						</button>
+					)}
+					{showThinkingToggle && (
+						<button
+							onClick={onToggleTabShowThinking}
+							data-composer-toggle="thinking"
+							aria-label={`Thinking: ${tabShowThinking === 'on' ? 'temporary' : tabShowThinking}`}
+							data-thinking-active={tabShowThinking !== 'off' ? 'true' : undefined}
+							data-thinking-mode={tabShowThinking}
+							aria-pressed={tabShowThinking !== 'off'}
+							className={`relative ${togglePillClass} ${
+								tabShowThinking !== 'off' ? '' : 'opacity-40 hover:opacity-70'
+							}`}
+							style={{
+								backgroundColor:
+									tabShowThinking === 'sticky'
+										? `${theme.colors.warning}30`
+										: tabShowThinking === 'on'
+											? `${theme.colors.accentText}25`
+											: 'transparent',
+								color:
+									tabShowThinking === 'sticky'
+										? theme.colors.warning
+										: tabShowThinking === 'on'
+											? theme.colors.accentText
+											: theme.colors.textDim,
+								border:
+									tabShowThinking === 'sticky'
+										? `1px solid ${theme.colors.warning}50`
+										: tabShowThinking === 'on'
+											? `1px solid ${theme.colors.accentText}50`
+											: '1px solid transparent',
+							}}
+							title={`${
+								tabShowThinking === 'off'
+									? 'Show Thinking - Click to stream AI reasoning'
 									: tabShowThinking === 'on'
-										? `${theme.colors.accentText}25`
-										: 'transparent',
-							color:
-								tabShowThinking === 'sticky'
-									? theme.colors.warning
-									: tabShowThinking === 'on'
-										? theme.colors.accentText
-										: theme.colors.textDim,
-							border:
-								tabShowThinking === 'sticky'
-									? `1px solid ${theme.colors.warning}50`
-									: tabShowThinking === 'on'
-										? `1px solid ${theme.colors.accentText}50`
-										: '1px solid transparent',
-						}}
-						title={`${
-							tabShowThinking === 'off'
-								? 'Show Thinking - Click to stream AI reasoning'
-								: tabShowThinking === 'on'
-									? 'Thinking (temporary) - Click for sticky mode'
-									: 'Thinking (sticky) - Click to turn off'
-						}${shortcutSuffix(tabShortcuts.toggleShowThinking?.keys)}`}
-					>
-						<Brain className="w-3 h-3" />
-						<span>Thinking</span>
-						{tabShowThinking === 'sticky' && <Pin className="w-2.5 h-2.5" />}
-					</button>
-				)}
-				<button
-					onClick={() => setEnterToSend(!enterToSend)}
-					className="flex items-center gap-1 text-2xs opacity-50 hover:opacity-100 px-2 py-1 rounded hover:bg-white/5"
-					title={formatEnterToSendTooltip(enterToSend)}
-				>
-					<Keyboard className="w-3 h-3" />
-					{formatEnterToSend(enterToSend)}
-				</button>
+										? 'Thinking (temporary) - Click for sticky mode'
+										: 'Thinking (sticky) - Click to turn off'
+							}${shortcutSuffix(tabShortcuts.toggleShowThinking?.keys)}`}
+						>
+							<Brain className="w-3.5 h-3.5" />
+							{toggleLabelsFit && <span>Thinking</span>}
+							{tabShowThinking === 'sticky' && (
+								<Pin className={`w-2.5 h-2.5 ${toggleLabelsFit ? '' : 'absolute right-0 top-0'}`} />
+							)}
+						</button>
+					)}
+				</div>
 			</div>
+
+			{/* Surface extras and the Enter toggle sit outside the collapsing pill
+			    group: they have no icon-only form, so they must never be clipped. */}
+			{showToggleGroup && toolbarExtras}
+			<button
+				onClick={() => setEnterToSend(!enterToSend)}
+				data-composer-toggle="enter"
+				className={`flex shrink-0 items-center gap-1 text-2xs opacity-50 hover:opacity-100 px-2 py-1 rounded hover:bg-white/5 whitespace-nowrap ${showToggleGroup ? '' : 'hidden'}`}
+				title={formatEnterToSendTooltip(enterToSend)}
+			>
+				<Keyboard className="w-3 h-3" />
+				{formatEnterToSend(enterToSend)}
+			</button>
 		</div>
 	);
 });

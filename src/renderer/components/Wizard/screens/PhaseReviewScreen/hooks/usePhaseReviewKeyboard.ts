@@ -1,5 +1,6 @@
 import { useCallback, type KeyboardEvent, type RefObject } from 'react';
 import { useEventListener } from '../../../../../hooks/utils/useEventListener';
+import { useBracketCycle } from '../../../../../hooks/utils/useBracketTabCycle';
 import type { GeneratedDocument } from '../../../WizardContext';
 
 export function usePhaseReviewKeyboard({
@@ -41,26 +42,13 @@ export function usePhaseReviewKeyboard({
 			e.preventDefault();
 			e.stopPropagation();
 			handleModeChange(mode === 'edit' ? 'preview' : 'edit');
-			return;
-		}
-
-		if ((e.metaKey || e.ctrlKey) && e.shiftKey && generatedDocuments.length > 1) {
-			if (e.key === '[') {
-				e.preventDefault();
-				e.stopPropagation();
-				const newIndex =
-					currentDocumentIndex === 0 ? generatedDocuments.length - 1 : currentDocumentIndex - 1;
-				handleDocumentSelect(newIndex);
-				return;
-			}
-			if (e.key === ']') {
-				e.preventDefault();
-				e.stopPropagation();
-				const newIndex = (currentDocumentIndex + 1) % generatedDocuments.length;
-				handleDocumentSelect(newIndex);
-			}
 		}
 	});
+
+	useBracketCycle((step) => {
+		const count = generatedDocuments.length;
+		handleDocumentSelect((currentDocumentIndex + step + count) % count);
+	}, generatedDocuments.length > 1);
 
 	return useCallback(
 		(e: KeyboardEvent) => {

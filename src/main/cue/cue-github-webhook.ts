@@ -20,6 +20,7 @@
  */
 
 import type { CueGitHubLabelTarget } from '../../shared/cue';
+import { isRecord } from '../../shared/typeGuards';
 import {
 	buildGitHubItemEvent,
 	buildGitHubLabelEvent,
@@ -83,10 +84,6 @@ export interface GitHubWebhookResult {
 }
 
 type Json = Record<string, unknown>;
-
-function isRecord(value: unknown): value is Json {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function str(value: unknown): string {
 	return typeof value === 'string' ? value : '';

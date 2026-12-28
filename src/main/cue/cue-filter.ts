@@ -20,13 +20,27 @@ function toComparableNumber(value: unknown): number | null {
 	return Number.isFinite(num) ? num : null;
 }
 
+const BLOCKED_PROTOTYPE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+const objectWithHasOwn = Object as unknown as {
+	hasOwn?: (target: object, key: PropertyKey) => boolean;
+};
+
+/** `Object.hasOwn` wrapper compatible with the ES2021 main/cli TypeScript lib. */
+const hasOwnProp: (target: object, key: PropertyKey) => boolean =
+	typeof objectWithHasOwn.hasOwn === 'function'
+		? objectWithHasOwn.hasOwn.bind(Object)
+		: (target, key) => Object.prototype.hasOwnProperty.call(target, key);
+
 /**
- * Resolve a dot-notation key to a value in a nested object.
- * e.g., "source.status" accesses payload.source.status
+ * Resolve a dot-notation key to an own-property value in a nested object.
+ * Rejects prototype-chain walks (`__proto__`, `constructor`, `prototype`) and
+ * non-own inherited properties (`F-14`).
  */
 function resolveKey(obj: Record<string, unknown>, key: string): unknown {
 	return key.split('.').reduce<unknown>((acc, part) => {
-		if (acc !== null && acc !== undefined && typeof acc === 'object') {
+		if (BLOCKED_PROTOTYPE_KEYS.has(part)) return undefined;
+		if (acc !== null && acc !== undefined && typeof acc === 'object' && hasOwnProp(acc, part)) {
 			return (acc as Record<string, unknown>)[part];
 		}
 		return undefined;

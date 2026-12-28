@@ -160,6 +160,11 @@ export function extensionBadge(
 	return null;
 }
 
+/** The tile key of a first-party feature (see UnifiedExtension.key). */
+export function builtinExtensionKey(flag: keyof EncoreFeatureFlags): string {
+	return `builtin:${flag}`;
+}
+
 /** Project a first-party feature flag onto a tile. */
 export function builtinExtension(
 	def: BuiltinFeatureDef,
@@ -168,7 +173,7 @@ export function builtinExtension(
 	const on = flags[def.flag] === true;
 	const backing = def.pluginBacking;
 	return {
-		key: `builtin:${def.flag}`,
+		key: builtinExtensionKey(def.flag),
 		kind: 'builtin',
 		id: def.flag,
 		name: backing.name,
@@ -248,6 +253,34 @@ export function filterExtensions(
 		}
 		return true;
 	});
+}
+
+/**
+ * The pills worth drawing: 'all' always, and every other filter only when at
+ * least one extension belongs to it. Judged on the unfiltered list so the bar
+ * does not reflow while the user types in the search box.
+ */
+export function availableCategoryFilters(all: UnifiedExtension[]): CategoryFilter[] {
+	return CATEGORY_FILTERS.filter(
+		(filter) =>
+			filter === 'all' ||
+			filterExtensions(all, { category: filter, onlyInstalled: false, query: '' }).length > 0
+	);
+}
+
+/**
+ * How many tiles each pill would show, under the other active filters (search
+ * and Only installed). The number on a pill is what clicking it puts on screen.
+ */
+export function countByCategoryFilter(
+	all: UnifiedExtension[],
+	opts: { onlyInstalled: boolean; query: string }
+): Record<CategoryFilter, number> {
+	const counts = {} as Record<CategoryFilter, number>;
+	for (const filter of CATEGORY_FILTERS) {
+		counts[filter] = filterExtensions(all, { category: filter, ...opts }).length;
+	}
+	return counts;
 }
 
 /** How the grid is ordered. */

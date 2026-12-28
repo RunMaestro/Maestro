@@ -14,16 +14,6 @@ import {
 	LiveSessionBroadcastCallbacks,
 } from '../../../../main/web-server/managers/LiveSessionManager';
 
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		debug: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
-
 describe('LiveSessionManager', () => {
 	let manager: LiveSessionManager;
 	let mockBroadcastCallbacks: LiveSessionBroadcastCallbacks;

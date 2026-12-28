@@ -92,6 +92,65 @@ attributes an agent, so the account named here and the quota bars beneath it are
 the same account. Hover the profile name for the full path. Providers with no
 per-account config directory show only the **Provider** row.
 
+### Switching an Agent's Account
+
+Once two or more accounts are signed in, you can move an agent between them
+without editing its variables by hand. Select the agent, press `Cmd+K` /
+`Ctrl+K`, and run **Switch Provider Account**. It acts on the active agent and
+has no menu entry: Command K is the way in.
+
+Two other ways reach the same dialog:
+
+- **Switch account** on the quota outage card, shown when a tab stops because
+  the account's plan window ran out.
+- A shortcut of your own. **Switch Provider Account** ships unbound; give it a
+  chord in **Settings** → **Shortcuts**.
+
+The dialog lists every account directory Maestro finds for the provider
+(Claude Code or Codex), named by the email signed into it rather than the
+directory name. Each row carries its live quota bars and a tag:
+
+| Tag               | Means                                                                         |
+| ----------------- | ----------------------------------------------------------------------------- |
+| **Current**       | The account the agent runs as now                                             |
+| **Suggested**     | The first account that is signed in, not current, and not out of quota        |
+| **Not signed in** | The directory exists but holds no login; run the provider's login there first |
+
+The refresh button samples every account's quota again. Pick an account and
+Maestro sets the account variable (`CLAUDE_CONFIG_DIR` or `CODEX_HOME`) on the
+agent. There is no login step: each directory already holds its own
+credentials.
+
+Open and snoozed conversations come along. Maestro copies each tab's transcript
+into the new account's directory (or uses it in place when the directories
+share a symlinked transcript folder), so the next message resumes where the tab
+left off. A tab whose transcript could not be carried starts a fresh
+conversation on the new account, and Maestro tells you how many did.
+
+Maestro refuses the switch when it would not change anything real, and says
+why:
+
+- **A turn is running.** Wait for it to finish, or stop it. A tab only waiting
+  on an auto-retry does not count as running.
+- **The agent authenticates with an API key, a gateway, or Bedrock / Vertex.**
+  That credential outranks the login, so a new config directory would bill the
+  same key.
+- **The agent runs over SSH.** Its accounts live on the remote host, which
+  Maestro cannot list from here.
+- **The provider keeps one credential store** (OpenCode, local models). There
+  is no second account to move to, and the command does not appear.
+
+Copilot CLI agents see the command, but every home reads **Not signed in**:
+its login is machine-wide, so there is nothing to switch to. See
+[Copilot CLI](#copilot-cli) below.
+
+From the CLI, the same switch:
+
+```bash
+maestro-cli account list --agent <agent-id>              # accounts, who is signed in, which is current
+maestro-cli account switch --agent <agent-id> --to <dir> # run the agent as that account
+```
+
 ---
 
 ## Claude Code
@@ -325,13 +384,19 @@ started on one account is intelligible to the other, and in Claude Code's case
 directly resumable.
 
 Different providers use different native formats. Maestro provides preview
-conversion between **Claude Code 2.1.296** and **Codex 0.162.1**, in both
-directions, for session history and project memory. Native resume and repeated
-round-trip continuity remain unverified; other provider/version combinations
-have no supported converter.
+conversion between **Claude Code 2.1.296/2.1.302** and **Codex 0.162.1/0.163.0**,
+in both directions, for session history and project memory. Live checks on
+2.1.302/0.163.0 verified native conversation recall and carried project resource
+reads. Both directions remain unverified overall; execution continuity and
+repeated incremental synchronization are not certified. Other provider/version
+combinations have no supported converter.
 
-In **Edit Agent**, marked provider destinations have a carry-over adapter.
-Selecting one reads a conversion plan; **Save Changes** applies it after any
-listed warnings are accepted. Blocking limitations prevent the switch. See
+Changing the provider in **Edit Agent** is a plain switch by default: tabs and
+transcripts stay, each tab starts a fresh conversation on the new provider, and
+switching back resumes the old one. Destinations with a **Carry Over** pill also
+offer **Convert memory and session history**, which is opt-in. Checking it reads
+a conversion plan and lists any warnings; **Save Changes** applies it. If the
+conversion is blocked or fails, a notice says so and saving switches providers
+without converting. See
 [memory and session carry](/provider-notes#switching-providers-with-memory-and-session-carry)
 for the steps, scope, CLI examples and activity indicator.

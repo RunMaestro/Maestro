@@ -18,7 +18,9 @@ import {
 	parseWorktreePathForBranch,
 	sanitizeGitBranchName,
 	formatGitChangeSummary,
+	gitRefArgProblem,
 } from '../../shared/gitUtils';
+import { formatCount } from '../../shared/formatters';
 
 describe('gitUtils', () => {
 	describe('parseGitStatusPorcelain', () => {
@@ -58,7 +60,16 @@ describe('gitUtils', () => {
 		it('parses renamed files', () => {
 			const output = 'R  old-name.ts -> new-name.ts\n';
 			const result = parseGitStatusPorcelain(output);
-			expect(result).toEqual([{ path: 'old-name.ts', status: 'R ' }]);
+			expect(result).toEqual([{ path: 'old-name.ts', status: 'R ', renamedTo: 'new-name.ts' }]);
+		});
+
+		it('keeps a name that contains the rename arrow whole', () => {
+			expect(
+				parseGitStatusPorcelain('R  old.ts -> "new -> name.ts"\n M "literal -> suffix.ts"\n')
+			).toEqual([
+				{ path: 'old.ts', status: 'R ', renamedTo: '"new -> name.ts"' },
+				{ path: '"literal -> suffix.ts"', status: ' M' },
+			]);
 		});
 
 		it('parses deleted files', () => {
@@ -281,6 +292,7 @@ describe('gitUtils', () => {
 			expect(isImageFile('icon.svg')).toBe(true);
 			expect(isImageFile('icon.ico')).toBe(true);
 			expect(isImageFile('image.webp')).toBe(true);
+			expect(isImageFile('image.avif')).toBe(true);
 			expect(isImageFile('image.bmp')).toBe(true);
 		});
 
@@ -401,6 +413,13 @@ describe('gitUtils', () => {
 			expect(parseWorktreePathForBranch(sample, 'main')).toBe('/home/chris/code/repo');
 		});
 
+		it('skips the main worktree when linkedOnly is set (#2189)', () => {
+			expect(parseWorktreePathForBranch(sample, 'main', { linkedOnly: true })).toBeNull();
+			expect(
+				parseWorktreePathForBranch(sample, 'fix/files-panel-polish', { linkedOnly: true })
+			).toBe('/home/chris/code/wt/fix/files-panel-polish');
+		});
+
 		it('returns null when the branch is not found', () => {
 			expect(parseWorktreePathForBranch(sample, 'nope')).toBeNull();
 		});
@@ -477,6 +496,17 @@ describe('gitUtils', () => {
 			).toBe('+206 −37 ~5 in 5 files');
 		});
 
+		it('keeps large counts exact, with digit grouping', () => {
+			expect(
+				formatGitChangeSummary({
+					fileCount: 1187,
+					additions: 661787,
+					deletions: 520035,
+					modified: 187,
+				})
+			).toBe(`+${formatCount(661787)} −${formatCount(520035)} ~187 in ${formatCount(1187)} files`);
+		});
+
 		it('omits the parts that are zero', () => {
 			expect(
 				formatGitChangeSummary({ fileCount: 1, additions: 12, deletions: 0, modified: 0 })
@@ -494,6 +524,49 @@ describe('gitUtils', () => {
 			expect(
 				formatGitChangeSummary({ fileCount: 0, additions: 0, deletions: 0, modified: 0 })
 			).toBe('No uncommitted changes');
+		});
+	});
+
+	describe('gitRefArgProblem', () => {
+		it.each([
+			'main',
+			'feature/new-feature',
+			'v1.0.0',
+			'abc1234',
+			'HEAD',
+			'HEAD~1',
+			'^main',
+			'@{-1}',
+			':/fix',
+			'origin/main...HEAD',
+			// A dash later in the name is ordinary.
+			'fix-the-bug',
+		])('accepts %s', (ref) => {
+			expect(gitRefArgProblem(ref)).toBeNull();
+		});
+
+		it.each(['--output=/tmp/x', '-f', '-c', '-', '--orphan=x', '-1'])(
+			'refuses %s, which git would read as an option',
+			(ref) => {
+				expect(gitRefArgProblem(ref)).toBe(
+					`Invalid ref: ${ref} (it starts with "-", so git would read it as an option)`
+				);
+			}
+		);
+
+		it('refuses a value that is not a non-empty string', () => {
+			for (const value of ['', undefined, null, 42, ['main'], { ref: 'main' }]) {
+				expect(gitRefArgProblem(value)).toBe('Invalid ref: expected a non-empty string');
+			}
+		});
+
+		it('names the argument with the label the caller gives', () => {
+			expect(gitRefArgProblem('--output=/tmp/x', 'revision')).toBe(
+				'Invalid revision: --output=/tmp/x (it starts with "-", so git would read it as an option)'
+			);
+			expect(gitRefArgProblem('', 'branch name')).toBe(
+				'Invalid branch name: expected a non-empty string'
+			);
 		});
 	});
 });

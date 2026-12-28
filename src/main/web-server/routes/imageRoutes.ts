@@ -53,14 +53,25 @@ export class ImageRoutes {
 					return reply.code(400).type('text/plain').send('bad request');
 				}
 				try {
-					const data = await fsPromises.readFile(filePath);
+					const stat = await fsPromises.stat(filePath);
+					const etag = `"${name}"`;
+					const ifNoneMatch = request.headers?.['if-none-match'];
+					const cacheHeaders = {
+						'content-type': getImageMimeType(path.extname(filePath)),
+						'cache-control': 'private, max-age=31536000, immutable',
+						'x-content-type-options': 'nosniff',
+						etag,
+					};
+					if (ifNoneMatch && matchesEtag(ifNoneMatch, etag)) {
+						return reply.code(304).headers(cacheHeaders).send();
+					}
+					const handle = await fsPromises.open(filePath, 'r');
 					return reply
 						.headers({
-							'content-type': getImageMimeType(path.extname(filePath)),
-							'cache-control': 'private, max-age=31536000, immutable',
-							'x-content-type-options': 'nosniff',
+							...cacheHeaders,
+							'content-length': String(stat.size),
 						})
-						.send(data);
+						.send(handle.createReadStream());
 				} catch (err) {
 					if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
 						return reply.code(404).type('text/plain').send('not found');
@@ -72,4 +83,13 @@ export class ImageRoutes {
 
 		logger.debug('Image routes registered', LOG_CONTEXT);
 	}
+}
+
+function matchesEtag(header: string | string[], etag: string): boolean {
+	const raw = Array.isArray(header) ? header.join(',') : header;
+	for (const part of raw.split(',')) {
+		const token = part.trim();
+		if (token === '*' || token === etag || token === `W/${etag}`) return true;
+	}
+	return false;
 }

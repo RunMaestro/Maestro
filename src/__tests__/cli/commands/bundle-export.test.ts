@@ -5,7 +5,8 @@
  * bundle is written. The refusal itself is covered in cue-bundle-exporter.test.ts.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -15,12 +16,9 @@ import { bundleExport } from '../../../cli/commands/bundle';
 let tmp: string;
 let dataDir: string;
 let outputPath: string;
-let logSpy: MockInstance;
-let errorSpy: MockInstance;
-let exitSpy: MockInstance;
 
-const stdout = () => logSpy.mock.calls.map((c) => String(c[0])).join('\n');
-const stderr = () => errorSpy.mock.calls.map((c) => String(c[0])).join('\n');
+const stdout = () => spies.consoleSpy.mock.calls.map((c) => String(c[0])).join('\n');
+const stderr = () => spies.consoleErrorSpy.mock.calls.map((c) => String(c[0])).join('\n');
 
 /** One agent whose cue.yaml holds the given subscriptions of pipeline "Nightly". */
 function seed(subscriptions: Array<Record<string, unknown>>): void {
@@ -49,16 +47,11 @@ const commandFanIn = {
 	command: { mode: 'shell', shell: 'echo done' },
 };
 
-beforeEach(() => {
+const spies = useCliProcessSpies({ exitBehavior: '__exit__' }, () => {
 	tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cli-bundle-export-')));
 	dataDir = path.join(tmp, 'data');
 	fs.mkdirSync(dataDir);
 	outputPath = path.join(tmp, 'out', 'nightly.zip');
-	logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-	errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
-		throw new Error('__exit__');
-	});
 });
 
 afterEach(() => {
@@ -72,7 +65,7 @@ describe('bundle export of a config bundle validate would reject', () => {
 		await expect(
 			bundleExport('0.18.6', { pipeline: 'Nightly', dataDir, output: outputPath })
 		).rejects.toThrow('__exit__');
-		expect(exitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		expect(stderr()).toContain('Refusing to export');
 		expect(stderr()).toContain(
 			'[cue-config-invalid] workspace "work": Subscription "gather": "source_sub" is required'
@@ -85,7 +78,7 @@ describe('bundle export of a config bundle validate would reject', () => {
 		await expect(
 			bundleExport('0.18.6', { pipeline: 'Nightly', dataDir, output: outputPath, json: true })
 		).rejects.toThrow('__exit__');
-		expect(exitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		const payload = JSON.parse(stdout().split('\n')[0]);
 		expect(payload).toMatchObject({
 			success: false,
@@ -115,7 +108,7 @@ describe('bundle export of a config bundle validate would reject', () => {
 			{ ...commandFanIn, source_session: 'Planner', source_sub: 'upstream' },
 		]);
 		await bundleExport('0.18.6', { pipeline: 'Nightly', dataDir, output: outputPath });
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 		expect(fs.existsSync(outputPath)).toBe(true);
 	});
 });

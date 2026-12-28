@@ -30,7 +30,7 @@ export function CampaignList({
 						key={campaign.id}
 						type="button"
 						onClick={() => onSelectCampaign(campaign.id)}
-						className="block w-full border-b p-4 text-left transition-colors hover:bg-white/5"
+						className="card-button block w-full border-b p-4 text-left transition-colors hover:bg-white/5"
 						style={{ borderColor: theme.colors.border }}
 					>
 						<div className="flex flex-wrap items-center gap-2">

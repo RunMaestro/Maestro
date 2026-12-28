@@ -31,15 +31,18 @@
 import * as path from 'path';
 import * as fsp from 'fs/promises';
 import * as crypto from 'crypto';
-import { app } from 'electron';
+import { getAppUserDataDir } from '../utils/app-user-data';
 import { logger } from '../utils/logger';
 import { captureException } from '../utils/sentry';
 import { isExpectedSessionReadError } from '../utils/session-read-errors';
 import { atomicWriteFile, createKeyedWriteQueue } from '../utils/atomic-json-store';
 import { mapWithConcurrency, LOCAL_SESSION_READ_CONCURRENCY } from '../utils/concurrency';
+import { createCacheCheckpointer } from '../utils/cache-checkpointer';
+import { withStatsIndexing } from '../stats/stats-indexing';
 import type { AgentSessionInfo } from '../agents/session-storage';
 
 const LOG_CONTEXT = '[SessionInfoCache]';
+const MAX_CACHED_SCOPES = 32;
 
 /**
  * Bump to discard every persisted entry (e.g. when `AgentSessionInfo` gains a
@@ -48,8 +51,14 @@ const LOG_CONTEXT = '[SessionInfoCache]';
  * v2: Claude usage counted once per API response, not once per JSONL line.
  * v3: Claude subagent transcripts priced into their parent session.
  * v4: Claude messages counted as prompts and responses, not transcript lines.
+ * v5: Claude sessions carry per-call token speed buckets (`speed`).
+ * v6: per-model buckets name their 1-hour cache writes (`cacheCreation1hTokens`),
+ *     so a rate-table cost can be derived again at today's prices.
+ * v7: main shipped its own v6 (1-hour cache writes billed at 2x input), with no
+ *     `cacheCreation1hTokens` in its buckets. A v6 cache may hold either, so v7
+ *     drops both and every session is derived again with the split and the price.
  */
-export const SESSION_INFO_CACHE_VERSION = 4;
+export const SESSION_INFO_CACHE_VERSION = 7;
 
 /** One source file to resolve: its identity within the scope plus its fingerprint. */
 export interface SessionFileRef {
@@ -57,6 +66,8 @@ export interface SessionFileRef {
 	key: string;
 	/** Cheap change signal from {@link fileFingerprint}. */
 	fingerprint: string;
+	/** File size, when known. Only feeds the indexing progress bar. */
+	sizeBytes?: number;
 }
 
 interface CachedSessionInfo {
@@ -101,58 +112,89 @@ export function fileFingerprint(sizeBytes: number, mtimeMs: number): string {
  */
 export class SessionInfoCache {
 	private readonly agentId: string;
-	private readonly dir: string;
+	private readonly dir: string | null;
 	private readonly scopes = new Map<string, Map<string, CachedSessionInfo>>();
 	/** In-flight scope loads, so concurrent callers share one disk read. */
 	private readonly loading = new Map<string, Promise<Map<string, CachedSessionInfo>>>();
 	/** Serializes writes per scope file so two resolves can't clobber each other. */
 	private readonly writes = createKeyedWriteQueue();
+	/**
+	 * Scopes whose file was written by an older `SESSION_INFO_CACHE_VERSION`, so
+	 * their next parse is an upgrade rather than a first index. Cleared once the
+	 * scope is saved under the current version.
+	 */
+	private readonly upgradingScopes = new Set<string>();
 
 	constructor(agentId: string, baseDir?: string) {
 		this.agentId = agentId;
-		this.dir = path.join(
-			baseDir ?? path.join(app.getPath('userData'), 'stats-cache'),
-			'session-info',
-			agentId
-		);
+		let root = baseDir;
+		if (!root) {
+			try {
+				root = path.join(getAppUserDataDir(), 'stats-cache');
+			} catch {
+				// Running outside Electron (headless worker or Node test without app.getPath):
+				// degrade cleanly to in-memory caching rather than breaking session listing.
+				root = undefined;
+			}
+		}
+		this.dir = root ? path.join(root, 'session-info', agentId) : null;
 	}
 
 	/** Hash the scope key so the file name stays bounded and filesystem-safe. */
-	private filePathFor(scopeKey: string): string {
+	private filePathFor(scopeKey: string): string | null {
+		if (!this.dir) return null;
 		const hash = crypto.createHash('sha256').update(scopeKey).digest('hex').slice(0, 32);
 		return path.join(this.dir, `${hash}.json`);
+	}
+
+	private setScopeLru(scopeKey: string, entries: Map<string, CachedSessionInfo>): void {
+		this.scopes.delete(scopeKey);
+		this.scopes.set(scopeKey, entries);
+		while (this.scopes.size > MAX_CACHED_SCOPES) {
+			const oldest = this.scopes.keys().next().value;
+			if (oldest === undefined || oldest === scopeKey) break;
+			this.scopes.delete(oldest);
+		}
 	}
 
 	/** Load (once) the entries for a scope. A missing or stale file yields an empty map. */
 	private async loadScope(scopeKey: string): Promise<Map<string, CachedSessionInfo>> {
 		const cached = this.scopes.get(scopeKey);
-		if (cached) return cached;
+		if (cached) {
+			this.setScopeLru(scopeKey, cached);
+			return cached;
+		}
 
 		const inflight = this.loading.get(scopeKey);
 		if (inflight) return inflight;
 
 		const load = (async (): Promise<Map<string, CachedSessionInfo>> => {
 			const entries = new Map<string, CachedSessionInfo>();
-			try {
-				const raw = await fsp.readFile(this.filePathFor(scopeKey), 'utf-8');
-				const parsed = JSON.parse(raw) as SessionInfoCacheFile;
-				if (parsed.version === SESSION_INFO_CACHE_VERSION && parsed.entries) {
-					for (const [key, entry] of Object.entries(parsed.entries)) {
-						entries.set(key, entry);
+			const filePath = this.filePathFor(scopeKey);
+			if (filePath) {
+				try {
+					const raw = await fsp.readFile(filePath, 'utf-8');
+					const parsed = JSON.parse(raw) as SessionInfoCacheFile;
+					if (parsed.version === SESSION_INFO_CACHE_VERSION && parsed.entries) {
+						for (const [key, entry] of Object.entries(parsed.entries)) {
+							entries.set(key, entry);
+						}
+					} else if (parsed.version < SESSION_INFO_CACHE_VERSION) {
+						this.upgradingScopes.add(scopeKey);
+					}
+				} catch (error) {
+					// A missing file is the expected cold-start case; a corrupt one just
+					// costs a reparse. Neither should break listing, so both degrade to an
+					// empty scope. The rest of the environmental set (EACCES/EPERM on a
+					// userData dir we cannot read, EISDIR, ...) is the same MAESTRO-YH
+					// boundary the transcript reads guard, so it stays local too.
+					if (!isExpectedSessionReadError(error)) {
+						logger.warn(`Failed to read cache for scope ${scopeKey}`, LOG_CONTEXT, { error });
+						void captureException(error, { operation: 'sessionInfoCache:read', scopeKey });
 					}
 				}
-			} catch (error) {
-				// A missing file is the expected cold-start case; a corrupt one just
-				// costs a reparse. Neither should break listing, so both degrade to an
-				// empty scope. The rest of the environmental set (EACCES/EPERM on a
-				// userData dir we cannot read, EISDIR, ...) is the same MAESTRO-YH
-				// boundary the transcript reads guard, so it stays local too.
-				if (!isExpectedSessionReadError(error)) {
-					logger.warn(`Failed to read cache for scope ${scopeKey}`, LOG_CONTEXT, { error });
-					void captureException(error, { operation: 'sessionInfoCache:read', scopeKey });
-				}
 			}
-			this.scopes.set(scopeKey, entries);
+			this.setScopeLru(scopeKey, entries);
 			return entries;
 		})();
 
@@ -165,9 +207,14 @@ export class SessionInfoCache {
 	}
 
 	/** Persist one scope to disk. Failures are logged, never thrown at the caller. */
-	private async persistScope(scopeKey: string): Promise<void> {
-		const entries = this.scopes.get(scopeKey);
-		if (!entries) return;
+	private async persistScope(
+		scopeKey: string,
+		entriesOverride?: Map<string, CachedSessionInfo>
+	): Promise<void> {
+		if (!this.dir) return;
+		const filePath = this.filePathFor(scopeKey);
+		const entries = entriesOverride ?? this.scopes.get(scopeKey);
+		if (!entries || !filePath) return;
 		const payload: SessionInfoCacheFile = {
 			version: SESSION_INFO_CACHE_VERSION,
 			agentId: this.agentId,
@@ -177,7 +224,8 @@ export class SessionInfoCache {
 		};
 		try {
 			await fsp.mkdir(this.dir, { recursive: true });
-			await atomicWriteFile(this.filePathFor(scopeKey), JSON.stringify(payload));
+			await atomicWriteFile(filePath, JSON.stringify(payload));
+			this.upgradingScopes.delete(scopeKey);
 		} catch (error) {
 			logger.warn(`Failed to write cache for scope ${scopeKey}`, LOG_CONTEXT, { error });
 			void captureException(error, { operation: 'sessionInfoCache:write', scopeKey });
@@ -218,18 +266,43 @@ export class SessionInfoCache {
 		let dirty = false;
 
 		if (misses.length > 0) {
-			const parsed = await mapWithConcurrency(
-				misses,
-				options?.concurrency ?? LOCAL_SESSION_READ_CONCURRENCY,
-				({ ref }) => parse(ref)
+			// Every miss is entered into the scope as soon as it parses, and the
+			// scope is checkpointed while the rest run, so a large first index (or
+			// a version upgrade) killed part way resumes instead of starting over.
+			// The final write below still runs for whatever the last checkpoint missed.
+			const checkpoint = createCacheCheckpointer(() =>
+				this.writes.enqueue(scopeKey, () => this.persistScope(scopeKey, entries))
 			);
-			parsed.forEach((info, i) => {
-				const { ref, index } = misses[i];
-				if (!info) return;
-				entries.set(ref.key, { fingerprint: ref.fingerprint, info });
-				resolved[index] = info;
-				dirty = true;
-			});
+			await withStatsIndexing(
+				{
+					id: 'session-index',
+					label: 'Session list and token usage',
+					reason: this.upgradingScopes.has(scopeKey) ? 'upgrade' : 'index',
+				},
+				async (progress) => {
+					progress.addWork(
+						misses.length,
+						misses.reduce((sum, { ref }) => sum + (ref.sizeBytes ?? 0), 0)
+					);
+					await mapWithConcurrency(
+						misses,
+						options?.concurrency ?? LOCAL_SESSION_READ_CONCURRENCY,
+						async ({ ref, index }) => {
+							try {
+								const info = await parse(ref);
+								if (!info) return;
+								entries.set(ref.key, { fingerprint: ref.fingerprint, info });
+								resolved[index] = info;
+								dirty = true;
+							} finally {
+								progress.advance(1, ref.sizeBytes ?? 0);
+								if (dirty) checkpoint.maybe();
+							}
+						}
+					);
+				}
+			);
+			await checkpoint.settle();
 		}
 
 		if (options?.prune) {
@@ -245,7 +318,7 @@ export class SessionInfoCache {
 		if (dirty) {
 			// Serialized per scope, and awaited so a caller that immediately exits
 			// (CLI, quit) doesn't drop the write.
-			await this.writes.enqueue(scopeKey, () => this.persistScope(scopeKey));
+			await this.writes.enqueue(scopeKey, () => this.persistScope(scopeKey, entries));
 		}
 
 		if (misses.length > 0) {
@@ -261,8 +334,10 @@ export class SessionInfoCache {
 	/** Forget a scope's in-memory entries and delete its file. Primarily for tests/reset. */
 	async invalidate(scopeKey: string): Promise<void> {
 		this.scopes.delete(scopeKey);
+		const filePath = this.filePathFor(scopeKey);
+		if (!filePath) return;
 		try {
-			await fsp.unlink(this.filePathFor(scopeKey));
+			await fsp.unlink(filePath);
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
 				logger.warn(`Failed to delete cache for scope ${scopeKey}`, LOG_CONTEXT, { error });

@@ -7,6 +7,7 @@
 import React, { useRef, useEffect } from 'react';
 import type { Theme } from '../../types';
 import { useClickOutside, useContextMenuPosition } from '../../hooks/ui';
+import { useEventListener } from '../../hooks/utils/useEventListener';
 
 export interface ContextMenuState {
 	x: number;
@@ -37,16 +38,17 @@ export const PipelineContextMenu = React.memo(function PipelineContextMenu({
 
 	useClickOutside(menuRef, onDismiss);
 
-	useEffect(() => {
-		const handleKeyDown = (e: KeyboardEvent) => {
+	useEventListener(
+		'keydown',
+		(event) => {
+			const e = event as KeyboardEvent;
 			if (e.key === 'Escape') {
 				e.stopPropagation();
 				onDismiss();
 			}
-		};
-		document.addEventListener('keydown', handleKeyDown);
-		return () => document.removeEventListener('keydown', handleKeyDown);
-	}, [onDismiss]);
+		},
+		{ target: document }
+	);
 
 	const { left, top, maxHeight, ready } = useContextMenuPosition(
 		menuRef,

@@ -3,8 +3,9 @@
  *
  * When a composer message starts with `!`, Maestro runs the rest as a shell
  * command instead of sending it to the agent. The command executes in the
- * agent's working directory (on the agent's SSH remote, when it has one) and
- * its output streams into the transcript as a live card.
+ * agent's working directory (on the agent's SSH remote, when it has one, or on
+ * its Federation host when it is hosted: `hostedShellCommand.ts`) and its output
+ * streams into the transcript as a live card.
  *
  * The agent is bypassed entirely: it is never spawned, never written to, and
  * never sees the command or its output.
@@ -21,29 +22,58 @@
  * session in the store, so they all no-op and this module owns the stream.
  */
 
-import type { Session, LogEntry } from '../types';
+import type { Session } from '../types';
+import { SHELL_COMMAND_OUTPUT_LIMIT } from '../../shared/chatShellCommands';
 import { generateId } from '../utils/ids';
-import { updateAiTab, updateSessionWith } from '../stores/sessionStore';
+import { updateSessionWith } from '../stores/sessionStore';
 import { SHELL_COMMAND_PREFIX } from '../utils/shellCommandInput';
+import {
+	isHostedShellCommandFollowed,
+	runHostedShellCommand,
+	stopHostedShellCommand,
+} from './hostedShellCommand';
+import { hostedTargetOf } from './hostedTurns';
+import { drawShellCard, patchShellCard } from './shellCard';
+import { announceTranscriptChanged } from './transcriptAnnounce';
 import { requestTranscriptScrollToBottom } from './transcriptScroll';
 import { logger } from '../utils/logger';
 
 /** How many entries the composer's recall history keeps. */
 const AI_COMMAND_HISTORY_LIMIT = 50;
 
-/**
- * Hard cap on captured output per command. Transcript logs are persisted to
- * the sessions file, so an unbounded producer (`!yes`, a chatty watcher) must
- * not be able to grow it without limit. Output past the cap is dropped and the
- * card is flagged `truncated`.
- */
-export const SHELL_COMMAND_OUTPUT_LIMIT = 200_000;
+export { SHELL_COMMAND_OUTPUT_LIMIT };
 
 /**
  * Live runs keyed by the output entry's log id, so the card's Stop button can
  * reach the right process without knowing about session ids.
  */
 const activeRuns = new Map<string, { runSessionId: string; markCancelled: () => void }>();
+const activeRunsListeners = new Set<() => void>();
+
+function notifyActiveRunsChanged(): void {
+	for (const listener of [...activeRunsListeners]) listener();
+}
+
+/** Subscribe to active shell command starts and completions. Returns unsubscribe. */
+export function subscribeActiveShellCommands(listener: () => void): () => void {
+	activeRunsListeners.add(listener);
+	return () => {
+		activeRunsListeners.delete(listener);
+	};
+}
+
+/**
+ * Count of in-flight command-card shell runs (`!` commands) in this renderer. One that runs on a
+ * hosted agent's host is not counted: it goes on when this app quits.
+ */
+export function getActiveShellCommandCount(): number {
+	return activeRuns.size;
+}
+
+/** Whether any command-card shell run (`!` command) is currently active. */
+export function hasActiveShellCommands(): boolean {
+	return activeRuns.size > 0;
+}
 
 /** Build the per-run process id. Exported for tests. */
 export function buildShellRunSessionId(sessionId: string, runId: string): string {
@@ -66,41 +96,20 @@ export function resolveCommandCwd(session: Session): string {
 	return session.cwd;
 }
 
-/** Append a log entry to a tab. */
-function appendEntry(sessionId: string, tabId: string, entry: LogEntry): void {
-	updateAiTab(sessionId, tabId, (tab) => ({ ...tab, logs: [...tab.logs, entry] }));
-}
-
-/** Patch the output entry in place (text append and/or shellCommand fields). */
-function patchOutputEntry(
-	sessionId: string,
-	tabId: string,
-	logId: string,
-	patch: (entry: LogEntry) => LogEntry
-): void {
-	updateAiTab(sessionId, tabId, (tab) => {
-		const index = tab.logs.findIndex((l) => l.id === logId);
-		if (index === -1) return tab;
-		const logs = [...tab.logs];
-		logs[index] = patch(logs[index]);
-		return { ...tab, logs };
-	});
-}
-
 /**
  * Stop a running bang command. No-op when the run already finished.
  * Returns true when a kill was actually dispatched.
  */
 export async function cancelShellCommand(logId: string): Promise<boolean> {
 	const run = activeRuns.get(logId);
-	if (!run) return false;
+	if (!run) return stopHostedShellCommand(logId);
 	run.markCancelled();
 	return window.maestro.process.cancelCommand(run.runSessionId);
 }
 
 /** True while the given output entry's command is still running. */
 export function isShellCommandRunning(logId: string): boolean {
-	return activeRuns.has(logId);
+	return activeRuns.has(logId) || isHostedShellCommandFollowed(logId);
 }
 
 export interface RunShellCommandOptions {
@@ -115,6 +124,19 @@ export interface RunShellCommandOptions {
 	 * already IS the intent.
 	 */
 	request?: string;
+	/**
+	 * Id for the transcript card. Pass one when the caller has to name the run
+	 * afterwards (`maestro-cli` reads it back by this id); minted here otherwise.
+	 */
+	logId?: string;
+	/**
+	 * Scroll the transcript to the new card. Default true, because the user
+	 * pressed Enter to see it. False when somebody else started the run: an
+	 * agent's command must not move a user who is reading history.
+	 */
+	reveal?: boolean;
+	/** The computer that sent the command, when it is not this one. */
+	originHost?: string;
 }
 
 /**
@@ -124,7 +146,10 @@ export interface RunShellCommandOptions {
  * forget - all user-visible reporting happens through the transcript card.
  */
 export async function runShellCommand(options: RunShellCommandOptions): Promise<void> {
-	const { session, tabId, command, request } = options;
+	const { session, tabId, command, request, reveal = true } = options;
+
+	const host = hostedTargetOf(session);
+	if (host) return runHostedShellCommand(options, host);
 
 	const runId = generateId();
 	const runSessionId = buildShellRunSessionId(session.id, runId);
@@ -133,28 +158,22 @@ export async function runShellCommand(options: RunShellCommandOptions): Promise<
 
 	// One card per run, no separate user-message echo: the card header carries
 	// the command, so echoing it first would just duplicate it in the transcript.
-	const outputLogId = generateId();
-	appendEntry(session.id, tabId, {
-		id: outputLogId,
-		timestamp: startedAt,
-		source: 'stdout',
-		text: '',
-		shellCommand: {
-			command,
-			// Only stamped when there IS one, so the field's presence is exactly
-			// "this command was generated, not typed".
-			...(request && { request }),
-			cwd,
-			remoteName: session.sshRemote?.name,
-			status: 'running',
-		},
+	const outputLogId = options.logId ?? generateId();
+	drawShellCard(session.id, tabId, {
+		logId: outputLogId,
+		startedAt,
+		command,
+		request,
+		cwd,
+		originHost: options.originHost,
 	});
+	announceTranscriptChanged({ sessionId: session.id, tabId });
 
 	// The user pressed Enter to see this output, so reveal it even if they were
 	// reading history at the time. Asked for once, at the top of the run: from
 	// here the transcript's own follow-the-tail handles the stream, and a scroll
 	// up mid-run still pauses it as usual.
-	requestTranscriptScrollToBottom(session.id, tabId);
+	if (reveal) requestTranscriptScrollToBottom(session.id, tabId);
 
 	// Buffer chunks and flush on a frame so a chatty command doesn't drive one
 	// store write (and full transcript re-render) per stdout chunk.
@@ -171,12 +190,13 @@ export async function runShellCommand(options: RunShellCommandOptions): Promise<
 			cancelled = true;
 		},
 	});
+	notifyActiveRunsChanged();
 
 	const flush = (): void => {
 		if (!pending) return;
 		const chunk = pending;
 		pending = '';
-		patchOutputEntry(session.id, tabId, outputLogId, (entry) => ({
+		patchShellCard(session.id, tabId, outputLogId, (entry) => ({
 			...entry,
 			text: entry.text + chunk,
 			...(truncated &&
@@ -223,6 +243,7 @@ export async function runShellCommand(options: RunShellCommandOptions): Promise<
 	const finish = (exitCode: number): void => {
 		if (!activeRuns.has(outputLogId)) return; // Already settled.
 		activeRuns.delete(outputLogId);
+		notifyActiveRunsChanged();
 		unsubscribeData();
 		unsubscribeStderr();
 		unsubscribeExit();
@@ -233,7 +254,7 @@ export async function runShellCommand(options: RunShellCommandOptions): Promise<
 		flushScheduled = false;
 		flush();
 
-		patchOutputEntry(session.id, tabId, outputLogId, (entry) => ({
+		patchShellCard(session.id, tabId, outputLogId, (entry) => ({
 			...entry,
 			...(entry.shellCommand && {
 				shellCommand: {
@@ -245,6 +266,7 @@ export async function runShellCommand(options: RunShellCommandOptions): Promise<
 				},
 			}),
 		}));
+		announceTranscriptChanged({ sessionId: session.id, tabId });
 		settle?.();
 	};
 
@@ -260,10 +282,11 @@ export async function runShellCommand(options: RunShellCommandOptions): Promise<
 			command,
 			cwd,
 			sessionSshRemoteConfig: session.sessionSshRemoteConfig,
+			runId: outputLogId,
 		});
 	} catch (error) {
 		logger.error('[shellCommand] Failed to run command', undefined, error);
-		patchOutputEntry(session.id, tabId, outputLogId, (entry) => ({
+		patchShellCard(session.id, tabId, outputLogId, (entry) => ({
 			...entry,
 			text: entry.text + `\nFailed to run command: ${(error as Error).message}`,
 		}));

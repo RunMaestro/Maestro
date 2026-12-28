@@ -1,6 +1,7 @@
 import type { Theme } from '../../../constants/themes';
 import type { FileTreeIndices } from '../../../utils/remarkFileLinks';
-import type { SearchHit } from '../search/types';
+import type { SearchHit, SearchScrollSource } from '../search/types';
+import type { FileLinkClickOptions } from '../../../utils/fileLinks/clickOptions';
 
 /**
  * One rendered top-level block from a markdown document. The Fast tier emits an
@@ -28,6 +29,21 @@ export interface MarkdownBlock {
 	sourceStart?: number;
 	/** Exclusive end offset in the source string. */
 	sourceEnd?: number;
+	/**
+	 * Set on a top-level fence whose language the preview renders as a React
+	 * item (`fenceRenderers`, e.g. `dataview`) instead of as `html`.
+	 */
+	fence?: MarkdownFence;
+}
+
+/** A top-level fenced code block handed to a React renderer. */
+export interface MarkdownFence {
+	/** The fence's first info word, e.g. `dataview`. */
+	language: string;
+	/** The fence body without its trailing newline (what the Rich tier passes as `code`). */
+	content: string;
+	/** 1-based line of the opening fence in the full document, frontmatter included. */
+	line: number;
 }
 
 /**
@@ -42,7 +58,7 @@ export interface MarkdownBlock {
  */
 export type MarkdownPreviewSearchMatch = SearchHit;
 
-export interface MarkdownPreviewFastHandle {
+export interface MarkdownPreviewFastHandle extends SearchScrollSource {
 	scrollToHeading: (slug: string) => boolean;
 	/**
 	 * Slug of the heading the reader is currently under, so the Table of Contents
@@ -81,8 +97,15 @@ export interface MarkdownPreviewFastProps {
 	homeDir?: string;
 	projectRoot?: string;
 	filePath?: string;
-	onFileClick?: (filePath: string, opts?: { openInNewTab?: boolean }) => void;
+	onFileClick?: (filePath: string, opts?: FileLinkClickOptions) => void;
 	onExternalLinkClick?: (href: string, opts?: { ctrlKey?: boolean }) => void;
+	/**
+	 * Fence languages rendered as React items, keyed like the Rich tier's
+	 * `customLanguageRenderers`. Only top-level fences qualify; one nested in a
+	 * list or callout stays highlighted code inside its block's HTML. Pass a
+	 * stable reference: a new map re-parses the document.
+	 */
+	fenceRenderers?: Record<string, React.ComponentType<{ code: string; theme: Theme }>>;
 }
 
 /**
@@ -102,6 +125,8 @@ export interface ClickModifiers {
 export interface LinkDescriptor {
 	href: string;
 	dataMaestroFile: string | null;
+	/** Slug of the heading the link names inside the file, when it names one. */
+	dataMaestroHeading?: string | null;
 }
 
 /**
@@ -109,7 +134,7 @@ export interface LinkDescriptor {
  * should happen; the caller wires the corresponding side effect.
  */
 export type LinkAction =
-	| { kind: 'maestro-file'; path: string; openInNewTab: boolean }
+	| { kind: 'maestro-file'; path: string; openInNewTab: boolean; heading?: string }
 	| { kind: 'maestro-deep-link'; href: string }
 	| { kind: 'external'; href: string; openInNewTab: boolean }
 	| { kind: 'anchor'; hash: string }

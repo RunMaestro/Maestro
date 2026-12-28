@@ -75,6 +75,7 @@ Note: `run-playbook.ts` is the file name, but the command is registered under th
 - `runAgentCommand(agentId, options, build)` - the one-liner path: resolves the agent (partial IDs), sends the message `build()` describes, reports the result. Used by `rename-agent`, `auto-run-control` (stop/resume/skip/abort/reset), `remove-playbook`, `agent-control` (focus/switch-mode).
 - `sendSimpleCommand(payload, responseType)` + `reportResult(result, opts)` + `failCommand(msg, json)` - the building blocks, for commands that don't key off an agent ID (e.g. `rename-group` uses `resolveGroupId`; `set-theme`/`encore` send `set_setting`).
 - `resolveAgentOrFail(agentId, json)` - resolve-or-exit helper.
+- `resolveAgentOrActive(agentHint, whose)` - `--agent` when given, else the agent the desktop has selected (`readActiveAgentId()`), never the first stored agent; throws `No active agent recorded. Pass --agent <id> to say <whose>.` when neither names one. Use it for a verb that acts on what the user is looking at (a composer, the tab on screen): `browser-pick`, `browser-picks`, `browser-viewport`, and the `active` keyword of `resolveTabEntry`.
 - `resolveTabEntry(tabId, agentHint?)` - resolve one desktop tab via `list_desktop_sessions` and return its whole `DesktopTabEntry` (`src/shared/desktopTabs.ts`). Accepts an exact ID, a unique prefix, or the literal `active` - the tab that `agentHint`'s agent has selected, or the desktop's focused agent (`readActiveAgentId()`) when no hint is given. Use it rather than matching IDs yourself: a verb that has to read before it writes (`tab show`, `tab thinking cycle`) gets the current settings from the same call that resolved the tab, instead of a second round trip or a value the caller guessed.
 - `resolveTabOwner(tabId, agentHint?)` - thin wrapper over `resolveTabEntry` for the verbs that only need `{ agentId, tabId }`.
 
@@ -154,6 +155,8 @@ Options:
 - `--skip <count>` - Pagination offset (default: 0)
 - `--search <keyword>` - Filter by name or first message content
 
+For a hosted agent the rows are its host's open tabs (`readFromHost()`), with `hostedOn`, `source`, and `hostError` in the JSON. A conversation closed on the host is not listed.
+
 ### `image list` / `image save`
 
 Reach the images a user pasted into a chat. An agent sees a pasted screenshot as pixels in its context and has no path to it, so writing one into the repo used to be a right-click only the human could perform (`ImageContextMenu` -> Save to Project).
@@ -186,6 +189,8 @@ Show detailed agent information including history and usage stats.
 ```bash
 maestro-cli show agent <id> [--json]
 ```
+
+For a hosted agent, `stats` and `recentHistory` come from its host (`historySource: "host"`), and the settings from the local record. When the host does not answer they are this computer's (`historySource: "local"`, with `hostError`).
 
 ### `show playbook <id>`
 
@@ -221,13 +226,14 @@ This command is lazy-loaded to avoid eager resolution of prompt templates.
 Launch a Goal-Driven Auto Run: instead of working through a checklist of documents (the `playbook` command), pursue a single free-text objective. Each iteration spawns a FRESH agent that makes one increment of progress, self-reports how far along it is via Maestro markers, and exits, repeating until the goal is reached, a deadlock is declared, the iteration limit is hit, or progress stalls.
 
 ```bash
-maestro-cli goal-run <agent-id> "<goal>" [--exit-criteria <text>] [--max-iterations <n>] [--no-history] [--json] [--verbose] [--model <model>] [--effort <effort>]
+maestro-cli goal-run <agent-id> "<goal>" [--exit-criteria <text>] [--max-iterations <n> | --persist <window>] [--no-history] [--json] [--verbose] [--model <model>] [--effort <effort>]
 ```
 
 Options:
 
 - `--exit-criteria <text>` - What "done" looks like and when to declare a deadlock (guides the agent; not matched automatically)
 - `--max-iterations <n>` - Cap iterations (default: infinite, bounded by `GOAL_RUN_HARD_ITERATION_CAP`)
+- `--persist <window>` - Persist for `6h`, `12h`, `18h`, or `1d`-`7d` (stored as `persistHours`, one of `GOAL_PERSIST_HOURS_STEPS`): the run does not stop on a completion, deadlock or stall until the window closes, then ends as `completed` or `persisted`. Has no iteration cap, so it cannot be combined with `--max-iterations`. Helpers in `src/shared/goalDriven/goalPersistence.ts`
 - `--no-history` - Skip writing history entries
 - `--json` - Output as JSON Lines (events: `goal_start`, `goal_iteration_start`, `goal_iteration_complete`, `goal_complete`)
 - `--verbose` - Show full prompt sent to agent on each iteration
@@ -309,15 +315,17 @@ Response format:
 Remove orphaned playbooks for deleted sessions.
 
 ```bash
-maestro-cli clean playbooks [--dry-run] [--json]
+maestro-cli clean playbooks [--dry-run] [--force] [--json]
 ```
+
+A playbook is an orphan when its agent is not in the list `readSessions()` returns, so the command refuses (exit 1, nothing removed, `--dry-run` included) when that list cannot be believed: no agents at all (`--force` overrides this one), or a custom Storage Location the bootstrap file names that `resolveSyncDir()` fell back from, which `getSyncDirFallbackReason()` in `src/cli/services/storage.ts` reports (`--force` does not override this one). A command that deletes on the agent list must make the same check.
 
 ### `create-agent <name>`
 
 Create a new agent in the running Maestro desktop app via WebSocket (`withMaestroClient`). Sends a `create_session` message with optional config fields that flow through the full IPC pipeline (messageHandlers → CallbackRegistry → web-server-factory → preload → useRemoteIntegration → useAppRemoteEventListeners).
 
 ```bash
-maestro-cli create-agent <name> -d <cwd> [-t <type>] [-g <group-id>] [--nudge <msg>] [--new-session-message <msg>] [--custom-path <path>] [--custom-args <args>] [--env KEY=VALUE]... [--model <model>] [--effort <level>] [--context-window <size>] [--provider-path <path>] [--ssh-remote <id>] [--ssh-cwd <path>] [--json]
+maestro-cli create-agent <name> -d <cwd> [-t <type>] [-g <group-id>] [--nudge <msg>] [--new-session-message <msg>] [--custom-path <path>] [--custom-args <args>] [--env KEY=VALUE]... [--model <model>] [--effort <level>] [--context-window <size>] [--provider-path <path>] [--ssh-remote <id-or-name>] [--ssh-cwd <path>] [--json]
 ```
 
 Options:
@@ -326,7 +334,7 @@ Options:
 - `--type <type>` - Agent type, validated against `AGENT_IDS` (default: `claude-code`)
 - `--env KEY=VALUE` - Repeatable environment variable; parsed into a `Record<string, string>`
 - `--context-window <size>` - Validated as positive integer
-- `--ssh-remote <id>` + `--ssh-cwd <path>` - Builds `sessionSshRemoteConfig` for remote execution
+- `--ssh-remote <id-or-name>` + `--ssh-cwd <path>` - Builds `sessionSshRemoteConfig` for remote execution; a name or an ID prefix resolves to the remote's ID, and an unknown remote is refused with exit 1
 
 ### `create-worktree`
 
@@ -472,7 +480,6 @@ readGroups(): Group[]
 readSettings(): SettingsStore
 readAgentConfigs(): Record<string, Record<string, unknown>>
 readHistory(projectPath?, sessionId?): HistoryEntry[]
-readHistoryPaginated(options?): PaginatedResult<HistoryEntry>
 addHistoryEntry(entry: HistoryEntry): void
 
 resolveAgentId(partialId: string): string   // throws on ambiguous/not found
@@ -613,16 +620,17 @@ Playbooks are stored in `<config-dir>/playbooks/<session-id>.json`:
 ### Playbook Resolution
 
 ```typescript
-import { readPlaybooks, getPlaybook, resolvePlaybookId } from './playbooks';
+import { readPlaybooks, findPlaybookById, listAllPlaybooks } from './playbooks';
 
 // Read all playbooks for a session
 const playbooks = readPlaybooks(sessionId);
 
-// Get a specific playbook (exact or prefix match)
-const playbook = getPlaybook(sessionId, 'abc123');
+// Resolve an ID across all agents, exact or unique prefix (for `maestro-cli playbook <id>`);
+// throws on an ambiguous or unknown ID
+const { playbook, agentId } = findPlaybookById('abc123');
 
-// Resolve across all sessions (for `maestro-cli playbook <id>`)
-const { playbook, sessionId } = findPlaybookAcrossAgents(playbookId);
+// Every playbook, each tagged with its sessionId
+const all = listAllPlaybooks();
 ```
 
 ---
@@ -793,3 +801,27 @@ Machine-parseable output format. Each line is a complete JSON object. Used when 
 | Agent IDs           | `src/shared/agentIds.ts`                                                                                       |
 | CLI activity        | `src/shared/cli-activity.ts`                                                                                   |
 | Prompt templates    | `src/prompts/`                                                                                                 |
+
+## Commonly-reimplemented functions: maestro-cli verbs
+
+These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.md`. They live here because `CLAUDE.md` is loaded into every session and has a size budget. The same rules apply: one line per entry, symbols and paths only, and the full entry under the same title in [CANONICAL-UTILITIES.md](CANONICAL-UTILITIES.md). `npm run docs:verify` checks these lines together with the `CLAUDE.md` index.
+
+#### Paths, files, and strings
+
+- **A path the user typed on the CLI:** `resolveCliPath(input)` in `src/cli/utils/parse.ts`
+- **An image file the user named on the CLI:** `readCliImageFile(input, maxBytes)` in `src/cli/utils/imageFiles.ts`
+
+#### Main process: stores, persistence, platform
+
+- **A CLI verb that needs the desktop app, when the app is absent:** `exitIfMaestroNotRunning(error, options)` / `failFromError()` in `src/cli/services/session-command.ts`, over `MaestroNotRunningError`
+- **An explicit data directory on a CLI verb (`--data-dir`):** `applyDataDirOption()`, `requireDataDirOrExit()` in `src/cli/services/data-dir-option.ts` (sets `MAESTRO_USER_DATA` so every reader agrees; never creates the folder)
+- **A maestro-cli verb that belongs to an Encore Feature:** `encoreCommand()`, `requireEncore()`, `requireEncoreForOptions()` in `src/cli/utils/encore-gate.ts`
+
+#### Composer, queue, and transcript
+
+- **A tab's transcript as CLI messages, and the id of its last one (`session show`, `dispatch --if-last-message`):** `toSessionHistoryMessages()`, `lastSessionMessageId()` in `src/shared/sessionHistoryMessages.ts`.
+
+#### Notifications, modals, and surfaces
+
+- **A report or form an agent puts on screen (`maestro-cli modal`):** `createAgentModalController()` in `src/main/agent-modals/controller.ts`, `respondToAgentModal()` in `src/renderer/services/agentModals.ts`, wire in `src/shared/agentModal.ts`
+- **Asking for values with JSON blocks (fields, `when`, validation):** `collectFields()`, `validateForm()`, `lintBlockSpec()` in `src/shared/blockSpec.ts`, `BlockFormContext` in `src/renderer/components/BlockView/blockForm.ts`

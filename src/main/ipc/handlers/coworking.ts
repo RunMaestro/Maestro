@@ -6,15 +6,9 @@
  */
 
 import { BrowserWindow, ipcMain } from 'electron';
-import { withIpcErrorLogging, CreateHandlerOptions } from '../../utils/ipcHandler';
+import { withIpcErrorLogging, createHandlerOpts } from '../../utils/ipcHandler';
 import { coworkingRegistry } from '../../coworking/coworking-registry';
 import { setBrowserResolver, setTerminalBufferResolver } from '../../coworking/coworking-tools';
-import {
-	getInstallStatus,
-	installFor,
-	installForAll,
-	uninstallFor,
-} from '../../coworking/coworking-installer';
 import {
 	createDefaultBrowserAuditSink,
 	setBrowserAuditSink,
@@ -30,17 +24,21 @@ import type {
 import {
 	browserOpNeedsConfirm,
 	BROWSER_INTERACT_TIMEOUT_MS,
+	BROWSER_PICK_TIMEOUT_MS,
 } from '../../../shared/coworkingBrowser';
+import {
+	requireEncoreFeature,
+	type EncoreSettingsReader,
+} from '../../../shared/encoreFeatureDefaults';
 
 const LOG_CTX = '[Coworking][IPC]';
 
-const handlerOpts = (operation: string): Pick<CreateHandlerOptions, 'context' | 'operation'> => ({
-	context: LOG_CTX,
-	operation,
-});
+const handlerOpts = createHandlerOpts(LOG_CTX);
 
 export interface CoworkingHandlerDependencies {
 	getMainWindow: () => BrowserWindow | null;
+	/** Read the Coworking feature flag and the persisted typing permission. */
+	settingsStore: EncoreSettingsReader;
 }
 
 export function registerCoworkingHandlers(deps: CoworkingHandlerDependencies): void {
@@ -48,18 +46,30 @@ export function registerCoworkingHandlers(deps: CoworkingHandlerDependencies): v
 	setBrowserAuditSink(createDefaultBrowserAuditSink());
 
 	// ---- Settings panel ----
+	//
+	// Installing writes the coworking MCP server into an agent's config, so it
+	// is refused while the feature is off (`maestro-cli coworking` reaches the
+	// same channels). Uninstalling stays open: it only removes what an earlier
+	// install wrote, and turning the feature off is exactly when a user cleans up.
+	const requireCoworking = () =>
+		requireEncoreFeature(deps.settingsStore, 'coworking', 'CoworkingDisabled');
 
 	ipcMain.handle(
 		'coworking:getInstallStatus',
 		withIpcErrorLogging(
 			handlerOpts('getInstallStatus'),
-			async (): Promise<CoworkingInstallStatus[]> => getInstallStatus()
+			async (): Promise<CoworkingInstallStatus[]> => {
+				const { getInstallStatus } = await import('../../coworking/coworking-installer');
+				return getInstallStatus();
+			}
 		)
 	);
 
 	ipcMain.handle(
 		'coworking:install',
 		withIpcErrorLogging(handlerOpts('install'), async (agentId: string): Promise<void> => {
+			requireCoworking();
+			const { installFor } = await import('../../coworking/coworking-installer');
 			await installFor(agentId);
 		})
 	);
@@ -67,13 +77,18 @@ export function registerCoworkingHandlers(deps: CoworkingHandlerDependencies): v
 	ipcMain.handle(
 		'coworking:uninstall',
 		withIpcErrorLogging(handlerOpts('uninstall'), async (agentId: string): Promise<void> => {
+			const { uninstallFor } = await import('../../coworking/coworking-installer');
 			await uninstallFor(agentId);
 		})
 	);
 
 	ipcMain.handle(
 		'coworking:installAll',
-		withIpcErrorLogging(handlerOpts('installAll'), async () => installForAll())
+		withIpcErrorLogging(handlerOpts('installAll'), async () => {
+			requireCoworking();
+			const { installForAll } = await import('../../coworking/coworking-installer');
+			return installForAll();
+		})
 	);
 
 	// ---- Registry sync (renderer → main) ----
@@ -118,6 +133,17 @@ export function registerCoworkingHandlers(deps: CoworkingHandlerDependencies): v
 					confirmPolicy
 				);
 			}
+		)
+	);
+
+	// The renderer names a browser tab by its Coworking id in a Design Mode pick,
+	// so the agent can address the same tab with read_browser / browser_screenshot.
+	ipcMain.handle(
+		'coworking:getBrowserId',
+		withIpcErrorLogging(
+			handlerOpts('getBrowserId'),
+			async (sessionId: string, tabUuid: string): Promise<string | null> =>
+				coworkingRegistry.getBrowserIdForTab(sessionId, tabUuid)
 		)
 	);
 
@@ -196,6 +222,22 @@ export function registerCoworkingHandlers(deps: CoworkingHandlerDependencies): v
 			if (!win || win.isDestroyed()) {
 				throw new Error('Coworking: main window is not available to drive browser tab');
 			}
+			// Check the persisted opt-in in main. The renderer also checks its own
+			// settings so a revocation can take effect before persistence catches up.
+			const typingProviders =
+				op.kind === 'type'
+					? deps.settingsStore.get('coworkingBrowserTypingWithoutConfirmation')
+					: undefined;
+			const provider = coworkingRegistry.getAgentType(sessionId);
+			const allowTyping =
+				provider !== undefined &&
+				Array.isArray(typingProviders) &&
+				typingProviders.includes(provider);
+			const needsConfirm = browserOpNeedsConfirm(
+				coworkingRegistry.getBrowserConfirmPolicy(sessionId),
+				op.kind,
+				allowTyping
+			);
 			const responseChannel = `coworking:browserOpResponse:${nextRequestId++}`;
 			const expectedSenderId = win.webContents.id;
 			const { promise, resolve, reject } = Promise.withResolvers<BrowserOpResult>();
@@ -217,17 +259,15 @@ export function registerCoworkingHandlers(deps: CoworkingHandlerDependencies): v
 					ipcMain.removeListener(responseChannel, handler);
 					reject(new Error('Coworking: timed out waiting for browser op from renderer'));
 				},
-				op.kind === 'read' ? BROWSER_OP_TIMEOUT_MS : BROWSER_INTERACT_TIMEOUT_MS
+				// A viewport op is a store write that never waits on a dialog or a page,
+				// so it gets the read cap, not the approval-sized one.
+				op.kind === 'read' || op.kind === 'viewport'
+					? BROWSER_OP_TIMEOUT_MS
+					: op.kind === 'pick'
+						? BROWSER_PICK_TIMEOUT_MS
+						: BROWSER_INTERACT_TIMEOUT_MS
 			);
 			ipcMain.on(responseChannel, handler);
-			// Main computes the per-call approval requirement from its own mirrored
-			// policy and sends it with the request, so the renderer's approval gate
-			// holds even if the renderer's local settings read is stale. The renderer
-			// ORs this with its own computation (defense in depth, never weakening).
-			const needsConfirm = browserOpNeedsConfirm(
-				coworkingRegistry.getBrowserConfirmPolicy(sessionId),
-				op.kind
-			);
 			try {
 				win.webContents.send(
 					'coworking:requestBrowserOp',

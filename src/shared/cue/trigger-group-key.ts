@@ -1,3 +1,4 @@
+import { canonicalJson } from '../canonicalJson';
 /**
  * Stable identity key for "subscriptions that represent one visual trigger."
  *
@@ -8,7 +9,7 @@
  *  - `yamlToPipeline.ts` collapses matching subs onto one trigger node on load.
  *  - `cue-engine.ts` fires every sibling sub when the user clicks Play, so a
  *    manual run matches what a scheduled tick would do.
- *  - `SessionsTable.tsx` picks one representative per group for Run Now.
+ *  - `agentRunNowPlan()` (CueModal/cueModalUtils.ts) picks one representative per group for an agent's Run Now.
  *
  * They previously carried three hand-mirrored copies of this function, and the
  * two runtime copies had already drifted from the editor's (missing the
@@ -32,8 +33,9 @@ export function triggerGroupKey(sub: CueSubscription): string {
 					return acc;
 				}, {})
 		: null;
-	return JSON.stringify({
+	return canonicalJson({
 		event: sub.event,
+		plugin: sub.plugin ?? null,
 		schedule_times: sub.schedule_times ?? null,
 		schedule_days: sub.schedule_days ?? null,
 		interval_minutes: sub.interval_minutes ?? null,
@@ -43,6 +45,13 @@ export function triggerGroupKey(sub: CueSubscription): string {
 		// shares one instant and correctly stays a single visual trigger.
 		fire_at: sub.fire_at ?? null,
 		watch: sub.watch ?? null,
+		// `autorun.completed` triggers differ by the agent they wait on. Scoped to
+		// that event: on `agent.completed` the source is a chain edge, not trigger
+		// config, and must not change which subs share a visual trigger.
+		autorun_source:
+			sub.event === 'autorun.completed'
+				? { names: sub.source_session ?? null, ids: sub.source_session_ids ?? null }
+				: null,
 		repo: sub.repo ?? null,
 		poll_minutes: sub.poll_minutes ?? null,
 		gh_state: sub.gh_state ?? null,
@@ -50,6 +59,12 @@ export function triggerGroupKey(sub: CueSubscription): string {
 		gh_labels: sub.gh_labels ?? null,
 		retrigger_on_comments: sub.retrigger_on_comments ?? null,
 		max_notifications: sub.max_notifications ?? null,
+		away_minutes: sub.away_minutes ?? null,
+		// 0 is the runtime default and is never written to YAML, so an explicit 0
+		// and an omitted value are the same trigger.
+		settle_minutes: sub.settle_minutes ? sub.settle_minutes : null,
+		min_sleep_minutes: sub.min_sleep_minutes ?? null,
+		idle_minutes: sub.idle_minutes ?? null,
 		// Without the webhook block, two `webhook.received` subs on different
 		// paths (or different secrets) collapse into one visual trigger, and the
 		// next save rewrites both to whichever config won - silently breaking a

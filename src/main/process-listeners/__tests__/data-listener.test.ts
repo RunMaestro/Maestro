@@ -117,11 +117,11 @@ describe('Data Listener', () => {
 		it('should broadcast to web clients for AI sessions with UUID tab IDs', () => {
 			setupListener();
 			const handler = eventHandlers.get('data');
+			const sessionId =
+				'51cee651-6629-4de8-abdd-1c1540555f2d-ai-73aaeb23-6673-45a4-8fdf-c769802f79bb';
 
-			handler?.(
-				'51cee651-6629-4de8-abdd-1c1540555f2d-ai-73aaeb23-6673-45a4-8fdf-c769802f79bb',
-				'test output'
-			);
+			handler?.(sessionId, 'test output');
+			eventHandlers.get('exit')?.(sessionId);
 
 			expect(mockWebServer.broadcastToSessionClients).toHaveBeenCalledWith(
 				'51cee651-6629-4de8-abdd-1c1540555f2d',
@@ -138,11 +138,11 @@ describe('Data Listener', () => {
 		it('should extract base session ID correctly from UUID format', () => {
 			setupListener();
 			const handler = eventHandlers.get('data');
+			const sessionId =
+				'a053b4b3-95af-46cc-aaa4-3d37785038be-ai-66fc905c-3062-4192-9a84-d239af5fc826';
 
-			handler?.(
-				'a053b4b3-95af-46cc-aaa4-3d37785038be-ai-66fc905c-3062-4192-9a84-d239af5fc826',
-				'test output'
-			);
+			handler?.(sessionId, 'test output');
+			eventHandlers.get('exit')?.(sessionId);
 
 			expect(mockWebServer.broadcastToSessionClients).toHaveBeenCalledWith(
 				'a053b4b3-95af-46cc-aaa4-3d37785038be',
@@ -309,6 +309,7 @@ describe('Data Listener', () => {
 			const handler = eventHandlers.get('data');
 
 			handler?.('session-123-batch-1234567890', 'batch output');
+			eventHandlers.get('exit')?.('session-123-batch-1234567890');
 
 			expect(mockWebServer.broadcastToSessionClients).not.toHaveBeenCalled();
 		});
@@ -318,6 +319,7 @@ describe('Data Listener', () => {
 			const handler = eventHandlers.get('data');
 
 			handler?.('session-123-synopsis-1234567890', 'synopsis output');
+			eventHandlers.get('exit')?.('session-123-synopsis-1234567890');
 
 			expect(mockWebServer.broadcastToSessionClients).not.toHaveBeenCalled();
 		});
@@ -325,12 +327,30 @@ describe('Data Listener', () => {
 		it('should NOT skip sessions with "batch" in UUID (false positive prevention)', () => {
 			setupListener();
 			const handler = eventHandlers.get('data');
+			const sessionId = 'session-batch-uuid-ai-a1b2c3d4-e5f6-7890-abcd-ef1234567890';
 
 			// Session ID with "batch" in the UUID but not matching the pattern -batch-{digits}
-			handler?.('session-batch-uuid-ai-a1b2c3d4-e5f6-7890-abcd-ef1234567890', 'output');
+			handler?.(sessionId, 'output');
+			eventHandlers.get('exit')?.(sessionId);
 
 			// Should broadcast because it doesn't match the -batch-\d+$ pattern
 			expect(mockWebServer.broadcastToSessionClients).toHaveBeenCalled();
+		});
+
+		it('should skip web broadcasts when getWebClientCount returns 0', () => {
+			mockGetWebServer = vi.fn().mockReturnValue({
+				...mockWebServer,
+				getWebClientCount: vi.fn().mockReturnValue(0),
+			});
+			setupListener();
+			const handler = eventHandlers.get('data');
+			const sessionId = 'session-123-ai-a1b2c3d4-e5f6-7890-abcd-ef1234567890';
+
+			handler?.(sessionId, 'quiet output');
+			eventHandlers.get('exit')?.(sessionId);
+
+			expect(mockSafeSend).toHaveBeenCalledWith('process:data', sessionId, 'quiet output');
+			expect(mockWebServer.broadcastToSessionClients).not.toHaveBeenCalled();
 		});
 
 		it('should broadcast when no web server is available', () => {
@@ -356,9 +376,12 @@ describe('Data Listener', () => {
 		it('should generate unique message IDs for broadcasts', () => {
 			setupListener();
 			const handler = eventHandlers.get('data');
+			const sessionId = 'session-123-ai-a1b2c3d4-e5f6-7890-abcd-ef1234567890';
 
-			handler?.('session-123-ai-a1b2c3d4-e5f6-7890-abcd-ef1234567890', 'output 1');
-			handler?.('session-123-ai-a1b2c3d4-e5f6-7890-abcd-ef1234567890', 'output 2');
+			handler?.(sessionId, 'output 1');
+			eventHandlers.get('exit')?.(sessionId);
+			handler?.(sessionId, 'output 2');
+			eventHandlers.get('exit')?.(sessionId);
 
 			const calls = mockWebServer.broadcastToSessionClients.mock.calls;
 			const msgId1 = calls[0][1].msgId;
@@ -373,8 +396,10 @@ describe('Data Listener', () => {
 			const beforeTime = Date.now();
 			setupListener();
 			const handler = eventHandlers.get('data');
+			const sessionId = 'session-123-ai-a1b2c3d4-e5f6-7890-abcd-ef1234567890';
 
-			handler?.('session-123-ai-a1b2c3d4-e5f6-7890-abcd-ef1234567890', 'test output');
+			handler?.(sessionId, 'test output');
+			eventHandlers.get('exit')?.(sessionId);
 
 			const msgId = mockWebServer.broadcastToSessionClients.mock.calls[0][1].msgId;
 			const timestamp = parseInt(msgId.split('-')[0], 10);
@@ -388,8 +413,10 @@ describe('Data Listener', () => {
 		it('should identify AI source from session ID', () => {
 			setupListener();
 			const handler = eventHandlers.get('data');
+			const sessionId = 'session-123-ai-a1b2c3d4-e5f6-7890-abcd-ef1234567890';
 
-			handler?.('session-123-ai-a1b2c3d4-e5f6-7890-abcd-ef1234567890', 'ai output');
+			handler?.(sessionId, 'ai output');
+			eventHandlers.get('exit')?.(sessionId);
 
 			expect(mockWebServer.broadcastToSessionClients).toHaveBeenCalledWith(
 				expect.anything(),
@@ -402,6 +429,7 @@ describe('Data Listener', () => {
 			const handler = eventHandlers.get('data');
 
 			handler?.('session-123', 'terminal output');
+			eventHandlers.get('exit')?.('session-123');
 
 			expect(mockWebServer.broadcastToSessionClients).toHaveBeenCalledWith(
 				expect.anything(),

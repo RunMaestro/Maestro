@@ -252,6 +252,7 @@ Continue with implementation.`);
 				customPath: '/custom/agent',
 				customArgs: '--flag',
 				customEnvVars: { MY_VAR: 'value' },
+				customModel: 'gpt-6-luna',
 			};
 
 			const logs = [createMockLog({ text: 'Test content' })];
@@ -270,10 +271,14 @@ Continue with implementation.`);
 					customPath: '/custom/agent',
 					customArgs: '--flag',
 					customEnvVars: { MY_VAR: 'value' },
+					// The model the tab chats on, for a provider with no cheap model.
+					customModel: 'gpt-6-luna',
 					// Summarization opts into the low tier / low effort turn. Asserted
 					// here so a future refactor cannot silently drop the flag and put
 					// summaries back on the agent's full model.
 					cheapTurn: true,
+					// A hosted agent's summary runs on its host.
+					ownerAgentId: 'session-123',
 				}
 			);
 		});

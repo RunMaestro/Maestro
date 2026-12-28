@@ -9,28 +9,22 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react';
 import React, { useState, useCallback, useEffect } from 'react';
 import { SessionList } from '../../renderer/components/SessionList';
 import { AutoRun, AutoRunHandle } from '../../renderer/components/AutoRun';
 import { LayerStackProvider } from '../../renderer/contexts/LayerStackContext';
+import { InlineWizardProvider } from '../../renderer/contexts/InlineWizardContext';
 import { createMockTheme } from '../helpers/mockTheme';
 import type { Session, Group, Shortcut, BatchRunState, SessionState } from '../../renderer/types';
 import { createMockSession as baseCreateMockSession } from '../helpers/mockSession';
+import { createMockGroup } from '../helpers/mockTab';
+import { resetAllStores } from '../helpers/resetStores';
 import { seedSidebarNav, resetSidebarNavStore } from '../helpers/seedSidebarNav';
 import { useSessionStore } from '../../renderer/stores/sessionStore';
 import { useUIStore } from '../../renderer/stores/uiStore';
 import { useSettingsStore } from '../../renderer/stores/settingsStore';
-
-// Helper to wrap component in LayerStackProvider with custom rerender
-const renderWithProviders = (ui: React.ReactElement) => {
-	const result = render(<LayerStackProvider>{ui}</LayerStackProvider>);
-	return {
-		...result,
-		rerender: (newUi: React.ReactElement) =>
-			result.rerender(<LayerStackProvider>{newUi}</LayerStackProvider>),
-	};
-};
+import { configureAutoRunMaestroMock } from '../helpers/autoRunTestHarness';
 
 // Mock external dependencies
 // CodeMirror cannot lay itself out in jsdom, so the Auto Run source editor is
@@ -40,103 +34,36 @@ vi.mock('../../renderer/components/FilePreview/markdownEditor', async () => {
 	return markdownEditorModuleMock();
 });
 
-vi.mock('react-markdown', () => ({
-	default: ({ children }: { children: string }) => (
-		<div data-testid="react-markdown">{children}</div>
-	),
-}));
-
-vi.mock('remark-gfm', () => ({
-	default: {},
-}));
-
-vi.mock('react-syntax-highlighter', () => ({
-	Prism: ({ children }: { children: string }) => (
-		<code data-testid="syntax-highlighter">{children}</code>
-	),
-}));
-
-vi.mock('react-syntax-highlighter/dist/esm/styles/prism', () => ({
-	vscDarkPlus: {},
-	vs: {},
-}));
-
-vi.mock('../../renderer/components/AutoRunnerHelpModal', () => ({
-	AutoRunnerHelpModal: ({ onClose }: { onClose: () => void }) => (
-		<div data-testid="help-modal">
-			<button onClick={onClose}>Close</button>
-		</div>
-	),
-}));
-
-vi.mock('../../renderer/components/MermaidRenderer', () => ({
-	MermaidRenderer: ({ chart }: { chart: string }) => (
-		<div data-testid="mermaid-renderer">{chart}</div>
-	),
-}));
-
-vi.mock('../../renderer/components/AutoRunDocumentSelector', () => ({
-	AutoRunDocumentSelector: ({
-		documents,
-		selectedDocument,
-		onSelectDocument,
-		onRefresh,
-		onChangeFolder,
-		isLoading,
-	}: any) => (
-		<div data-testid="document-selector">
-			<select
-				data-testid="doc-select"
-				value={selectedDocument || ''}
-				onChange={(e) => onSelectDocument(e.target.value)}
-			>
-				{documents.map((doc: string) => (
-					<option key={doc} value={doc}>
-						{doc}
-					</option>
-				))}
-			</select>
-			<button data-testid="refresh-btn" onClick={onRefresh}>
-				Refresh
-			</button>
-			<button data-testid="change-folder-btn" onClick={onChangeFolder}>
-				Change
-			</button>
-			{isLoading && <span data-testid="loading-indicator">Loading...</span>}
-		</div>
-	),
-}));
-
-vi.mock('../../renderer/hooks/useTemplateAutocomplete', () => ({
-	useTemplateAutocomplete: ({ onChange }: { value: string; onChange: (value: string) => void }) => {
-		return {
-			autocompleteState: {
-				isOpen: false,
-				suggestions: [],
-				selectedIndex: 0,
-				position: { top: 0, left: 0 },
-			},
-			handleKeyDown: () => false,
-			handleChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-				onChange(e.target.value);
-			},
-			selectVariable: () => {},
-			closeAutocomplete: () => {},
-			autocompleteRef: { current: null },
-		};
-	},
-}));
-
-vi.mock('../../renderer/components/TemplateAutocompleteDropdown', () => ({
-	TemplateAutocompleteDropdown: React.forwardRef(() => null),
-}));
+vi.mock('react-markdown', async () =>
+	(await import('../helpers/autoRunTestHarness')).reactMarkdownModuleMock()
+);
+vi.mock('remark-gfm', () => ({ default: {} }));
+vi.mock('react-syntax-highlighter', async () =>
+	(await import('../helpers/autoRunTestHarness')).reactSyntaxHighlighterModuleMock()
+);
+vi.mock('react-syntax-highlighter/dist/esm/styles/prism', () => ({ vscDarkPlus: {}, vs: {} }));
+vi.mock('../../renderer/components/AutoRun/AutoRunnerHelpModal', async () =>
+	(await import('../helpers/autoRunTestHarness')).autoRunnerHelpModalModuleMock()
+);
+vi.mock('../../renderer/components/MermaidRenderer', async () =>
+	(await import('../helpers/autoRunTestHarness')).mermaidRendererModuleMock()
+);
+vi.mock('../../renderer/components/AutoRun/AutoRunDocumentSelector', async () =>
+	(await import('../helpers/autoRunTestHarness')).autoRunDocumentSelectorModuleMock()
+);
+vi.mock('../../renderer/hooks/input/useTemplateAutocomplete', async () =>
+	(await import('../helpers/autoRunTestHarness')).useTemplateAutocompleteModuleMock()
+);
+vi.mock('../../renderer/components/TemplateAutocompleteDropdown', async () =>
+	(await import('../helpers/autoRunTestHarness')).templateAutocompleteDropdownModuleMock()
+);
 
 vi.mock('../../renderer/utils/shortcutFormatter', () => ({
 	formatShortcutKeys: vi.fn((keys) => keys?.join('+') || ''),
 	isMacOS: vi.fn(() => false),
 }));
 
-vi.mock('../../renderer/hooks/useGitStatusPolling', () => ({
+vi.mock('../../renderer/hooks/git/useGitStatusPolling', () => ({
 	useGitStatusPolling: () => ({
 		gitFileCounts: new Map(),
 	}),
@@ -155,9 +82,16 @@ vi.mock('../../renderer/contexts/GitStatusContext', () => ({
 		getFileCount: () => 0,
 		hasChanges: () => false,
 	}),
+	useGitBranch: () => ({
+		getBranchInfo: () => undefined,
+	}),
+	useGitDetail: () => ({
+		getFileDetails: () => undefined,
+		refreshGitStatus: vi.fn().mockResolvedValue(undefined),
+	}),
 }));
 
-vi.mock('../../renderer/hooks/useLiveOverlay', () => ({
+vi.mock('../../renderer/hooks/remote/useLiveOverlay', () => ({
 	useLiveOverlay: () => ({
 		liveOverlayOpen: false,
 		setLiveOverlayOpen: vi.fn(),
@@ -178,33 +112,6 @@ vi.mock('../../renderer/hooks/useLiveOverlay', () => ({
 vi.mock('qrcode.react', () => ({
 	QRCodeSVG: () => <div data-testid="qrcode">QR Code</div>,
 }));
-
-// Setup window.maestro mock
-const setupMaestroMock = () => {
-	const mockMaestro = {
-		fs: {
-			readFile: vi.fn().mockResolvedValue('data:image/png;base64,abc123'),
-			readDir: vi.fn().mockResolvedValue([]),
-		},
-		autorun: {
-			listDocs: vi
-				.fn()
-				.mockResolvedValue({ success: true, files: ['Phase 1', 'Phase 2'], tree: [] }),
-			readDoc: vi.fn().mockResolvedValue({ success: true, content: '# Test Content' }),
-			listImages: vi.fn().mockResolvedValue({ success: true, images: [] }),
-			saveImage: vi.fn().mockResolvedValue({ success: true, relativePath: 'images/test-123.png' }),
-			deleteImage: vi.fn().mockResolvedValue({ success: true }),
-			writeDoc: vi.fn().mockResolvedValue({ success: true }),
-		},
-		settings: {
-			get: vi.fn().mockResolvedValue(null),
-			set: vi.fn().mockResolvedValue(undefined),
-		},
-	};
-
-	(window as any).maestro = mockMaestro;
-	return mockMaestro;
-};
 
 // Thin wrapper: seeds auto run content so SessionList shows auto run
 // progress indicators.
@@ -231,15 +138,6 @@ const createMockSession = (overrides: Partial<Session> = {}): Session =>
 		autoRunPreviewScrollPos: 0,
 		...overrides,
 	});
-
-// Create mock group
-const createMockGroup = (overrides: Partial<Group> = {}): Group => ({
-	id: 'group-1',
-	name: 'Test Group',
-	emoji: '📁',
-	collapsed: false,
-	...overrides,
-});
 
 // Create mock shortcuts
 const createMockShortcuts = (): Record<string, Shortcut> => ({
@@ -440,149 +338,159 @@ const IntegrationTestWrapper = ({
 
 	return (
 		<LayerStackProvider>
-			<div style={{ display: 'flex', height: '100vh' }}>
-				{/* Session List */}
-				<SessionList
-					theme={theme}
-					isLiveMode={false}
-					webInterfaceUrl={null}
-					toggleGlobalLive={() => {}}
-					restartWebServer={async () => null}
-					toggleGroup={(groupId) => {
-						setGroups((prev) =>
-							prev.map((g) => (g.id === groupId ? { ...g, collapsed: !g.collapsed } : g))
-						);
-					}}
-					handleDragStart={(sessionId) => setDraggingSessionId(sessionId)}
-					handleDragOver={(e) => e.preventDefault()}
-					handleDropOnGroup={(groupId) => {
-						if (draggingSessionId) {
-							setSessions((prev) =>
-								prev.map((s) => (s.id === draggingSessionId ? { ...s, groupId } : s))
+			<InlineWizardProvider>
+				<div style={{ display: 'flex', height: '100vh' }}>
+					{/* Session List */}
+					<SessionList
+						theme={theme}
+						isLiveMode={false}
+						webInterfaceUrl={null}
+						toggleGlobalLive={() => {}}
+						restartWebServer={async () => null}
+						toggleGroup={(groupId) => {
+							setGroups((prev) =>
+								prev.map((g) => (g.id === groupId ? { ...g, collapsed: !g.collapsed } : g))
 							);
-							setDraggingSessionId(null);
-						}
-					}}
-					handleDropOnUngrouped={() => {
-						if (draggingSessionId) {
-							setSessions((prev) =>
-								prev.map((s) => (s.id === draggingSessionId ? { ...s, groupId: undefined } : s))
+						}}
+						handleDragStart={(sessionId) => setDraggingSessionId(sessionId)}
+						handleDragOver={(e) => e.preventDefault()}
+						handleDropOnGroup={(groupId) => {
+							if (draggingSessionId) {
+								setSessions((prev) =>
+									prev.map((s) => (s.id === draggingSessionId ? { ...s, groupId } : s))
+								);
+								setDraggingSessionId(null);
+							}
+						}}
+						handleDropOnUngrouped={() => {
+							if (draggingSessionId) {
+								setSessions((prev) =>
+									prev.map((s) => (s.id === draggingSessionId ? { ...s, groupId: undefined } : s))
+								);
+								setDraggingSessionId(null);
+							}
+						}}
+						finishRenamingGroup={(groupId, newName) => {
+							setGroups((prev) =>
+								prev.map((g) => (g.id === groupId ? { ...g, name: newName } : g))
 							);
-							setDraggingSessionId(null);
+							setEditingGroupId(null);
+						}}
+						finishRenamingSession={(sessId, newName) => {
+							setSessions((prev) =>
+								prev.map((s) => (s.id === sessId ? { ...s, name: newName } : s))
+							);
+							setEditingSessionId(null);
+						}}
+						startRenamingGroup={(groupId) => setEditingGroupId(groupId)}
+						startRenamingSession={(sessId) => setEditingSessionId(sessId)}
+						showConfirmation={handleConfirmation}
+						createNewGroup={() => {
+							const newGroup: Group = {
+								id: `group-${Date.now()}`,
+								name: 'New Group',
+								emoji: '📁',
+								collapsed: false,
+							};
+							setGroups((prev) => [...prev, newGroup]);
+						}}
+						setGroupParent={() => {}}
+						addNewSession={() => {
+							const newSession = createMockSession({
+								id: `session-${Date.now()}`,
+								name: `New Session`,
+								autoRunFolderPath: undefined,
+								autoRunSelectedFile: undefined,
+								autoRunContent: '',
+							});
+							setSessions((prev) => [...prev, newSession]);
+							setActiveSessionId(newSession.id);
+						}}
+						onDeleteSession={(sessionId) =>
+							// The app confirms the removal in its own window, not in the list
+							handleConfirmation('Remove this agent?', () => handleDeleteSession(sessionId))
 						}
-					}}
-					finishRenamingGroup={(groupId, newName) => {
-						setGroups((prev) => prev.map((g) => (g.id === groupId ? { ...g, name: newName } : g)));
-						setEditingGroupId(null);
-					}}
-					finishRenamingSession={(sessId, newName) => {
-						setSessions((prev) => prev.map((s) => (s.id === sessId ? { ...s, name: newName } : s)));
-						setEditingSessionId(null);
-					}}
-					startRenamingGroup={(groupId) => setEditingGroupId(groupId)}
-					startRenamingSession={(sessId) => setEditingSessionId(sessId)}
-					showConfirmation={handleConfirmation}
-					createNewGroup={() => {
-						const newGroup: Group = {
-							id: `group-${Date.now()}`,
-							name: 'New Group',
-							emoji: '📁',
-							collapsed: false,
-						};
-						setGroups((prev) => [...prev, newGroup]);
-					}}
-					setGroupParent={() => {}}
-					addNewSession={() => {
-						const newSession = createMockSession({
-							id: `session-${Date.now()}`,
-							name: `New Session`,
-							autoRunFolderPath: undefined,
-							autoRunSelectedFile: undefined,
-							autoRunContent: '',
-						});
-						setSessions((prev) => [...prev, newSession]);
-						setActiveSessionId(newSession.id);
-					}}
-					onDeleteSession={handleDeleteSession}
-					onEditAgent={() => {}}
-					onNewAgentSession={() => {}}
-				/>
+						onEditAgent={() => {}}
+						onNewAgentSession={() => {}}
+					/>
 
-				{/* Auto Run Panel (only render if active session exists) */}
-				{activeSession && activeSession.autoRunFolderPath && (
-					<div style={{ flex: 1 }} data-testid="autorun-container">
-						<AutoRun
-							theme={theme}
-							sessionId={activeSession.id}
-							folderPath={activeSession.autoRunFolderPath}
-							selectedFile={activeSession.autoRunSelectedFile || ''}
-							documentList={['Phase 1', 'Phase 2']}
-							content={activeSession.autoRunContent || ''}
-							contentVersion={activeSession.autoRunContentVersion || 0}
-							onContentChange={(content) => {
-								setSessions((prev) =>
-									prev.map((s) =>
-										s.id === activeSessionId ? { ...s, autoRunContent: content } : s
-									)
-								);
-							}}
-							mode={activeSession.autoRunMode || 'edit'}
-							onModeChange={(mode) => {
-								setSessions((prev) =>
-									prev.map((s) => (s.id === activeSessionId ? { ...s, autoRunMode: mode } : s))
-								);
-							}}
-							onOpenSetup={() => {}}
-							onRefresh={() => {}}
-							onSelectDocument={(filename) => {
-								setSessions((prev) =>
-									prev.map((s) =>
-										s.id === activeSessionId ? { ...s, autoRunSelectedFile: filename } : s
-									)
-								);
-							}}
-							onCreateDocument={async () => true}
-							onOpenBatchRunner={() => {}}
-							onStopBatchRun={() => {}}
-							sessionState={activeSession.state}
-						/>
-					</div>
-				)}
+					{/* Auto Run Panel (only render if active session exists) */}
+					{activeSession && activeSession.autoRunFolderPath && (
+						<div style={{ flex: 1 }} data-testid="autorun-container">
+							<AutoRun
+								theme={theme}
+								sessionId={activeSession.id}
+								folderPath={activeSession.autoRunFolderPath}
+								selectedFile={activeSession.autoRunSelectedFile || ''}
+								documentList={['Phase 1', 'Phase 2']}
+								content={activeSession.autoRunContent || ''}
+								contentVersion={activeSession.autoRunContentVersion || 0}
+								onContentChange={(content) => {
+									setSessions((prev) =>
+										prev.map((s) =>
+											s.id === activeSessionId ? { ...s, autoRunContent: content } : s
+										)
+									);
+								}}
+								mode={activeSession.autoRunMode || 'edit'}
+								onModeChange={(mode) => {
+									setSessions((prev) =>
+										prev.map((s) => (s.id === activeSessionId ? { ...s, autoRunMode: mode } : s))
+									);
+								}}
+								onOpenSetup={() => {}}
+								onRefresh={() => {}}
+								onSelectDocument={(filename) => {
+									setSessions((prev) =>
+										prev.map((s) =>
+											s.id === activeSessionId ? { ...s, autoRunSelectedFile: filename } : s
+										)
+									);
+								}}
+								onCreateDocument={async () => true}
+								onOpenBatchRunner={() => {}}
+								onStopBatchRun={() => {}}
+								sessionState={activeSession.state}
+							/>
+						</div>
+					)}
 
-				{/* Auto Run not configured message */}
-				{activeSession && !activeSession.autoRunFolderPath && (
-					<div data-testid="autorun-not-configured">Auto Run not configured for this session</div>
-				)}
+					{/* Auto Run not configured message */}
+					{activeSession && !activeSession.autoRunFolderPath && (
+						<div data-testid="autorun-not-configured">Auto Run not configured for this session</div>
+					)}
 
-				{/* Confirmation Dialog Mock */}
-				{showConfirmDialog && (
-					<div data-testid="confirm-dialog">
-						<p>{showConfirmDialog.message}</p>
-						<button
-							data-testid="confirm-yes"
-							onClick={() => {
-								showConfirmDialog.onConfirm();
-								setShowConfirmDialog(null);
-							}}
-						>
-							Yes
-						</button>
-						<button data-testid="confirm-no" onClick={() => setShowConfirmDialog(null)}>
-							No
-						</button>
-					</div>
-				)}
-			</div>
+					{/* Confirmation Dialog Mock */}
+					{showConfirmDialog && (
+						<div data-testid="confirm-dialog">
+							<p>{showConfirmDialog.message}</p>
+							<button
+								data-testid="confirm-yes"
+								onClick={() => {
+									showConfirmDialog.onConfirm();
+									setShowConfirmDialog(null);
+								}}
+							>
+								Yes
+							</button>
+							<button data-testid="confirm-no" onClick={() => setShowConfirmDialog(null)}>
+								No
+							</button>
+						</div>
+					)}
+				</div>
+			</InlineWizardProvider>
 		</LayerStackProvider>
 	);
 };
 
 describe('Auto Run + Session List Integration', () => {
-	let mockMaestro: ReturnType<typeof setupMaestroMock>;
+	let mockMaestro: ReturnType<typeof configureAutoRunMaestroMock>;
 
 	beforeEach(() => {
+		resetAllStores();
 		resetSidebarNavStore();
-		mockMaestro = setupMaestroMock();
+		mockMaestro = configureAutoRunMaestroMock();
 		vi.useFakeTimers({ shouldAdvanceTime: true });
 		vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
 			cb(0);
@@ -594,6 +502,18 @@ describe('Auto Run + Session List Integration', () => {
 		vi.clearAllMocks();
 		vi.useRealTimers();
 		vi.restoreAllMocks();
+	});
+
+	it('keeps the same status icons under the header when the Left Bar collapses', () => {
+		render(<IntegrationTestWrapper />);
+		const icons = () =>
+			within(screen.getByTestId('left-bar-status-strip'))
+				.getAllByRole('button')
+				.map((button) => button.getAttribute('aria-label'));
+		const idle = ['Achievements: no level yet', 'Web interface off', 'Agent Modals'];
+		expect(icons()).toEqual(idle);
+		act(() => useUIStore.setState({ leftSidebarOpen: false }));
+		expect(icons()).toEqual(idle);
 	});
 
 	describe('Session Selection Loads Correct Document', () => {

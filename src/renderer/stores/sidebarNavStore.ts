@@ -10,10 +10,11 @@
 import { create } from 'zustand';
 import type { Session } from '../types';
 import type { StarredItem } from '../hooks/session/useStarredItems';
+import type { SidebarNavigationSection, SidebarRow } from '../utils/sidebarRowOrder';
 import { useGroupChatStore } from './groupChatStore';
 import { useSessionStore, updateSessionWith } from './sessionStore';
 import { useUIStore } from './uiStore';
-import { notifyStarredSessionsChanged } from '../utils/starredSessions';
+import { persistSessionStarred } from '../utils/starredSessions';
 
 export type JumpToStarredSessionFn = (
 	agentId: string,
@@ -32,6 +33,14 @@ export interface SidebarNavStoreState {
 	bookmarkNavSize: number;
 	navIndexMap: Map<string, number>;
 	starredItems: StarredItem[];
+	/**
+	 * The rows the expanded Left Bar is drawing, in draw order, published by
+	 * SessionList. Cmd+[ / Cmd+] walks this list so it can never step onto a row
+	 * the user cannot see. Null while no expanded Left Bar has published one.
+	 */
+	visibleRows: SidebarRow[] | null;
+	/** Sections in draw order, including collapsed sections that arrows can open. */
+	navigationSections: SidebarNavigationSection[] | null;
 	/** Injected by App once jump/confirm handlers exist. */
 	onJumpToStarredSession: JumpToStarredSessionFn | null;
 	showConfirmation: ShowConfirmationFn | null;
@@ -46,6 +55,8 @@ export interface SidebarNavStoreActions {
 		navIndexMap: Map<string, number>;
 	}) => void;
 	setStarredItems: (items: StarredItem[]) => void;
+	setVisibleRows: (rows: SidebarRow[] | null) => void;
+	setNavigationSections: (sections: SidebarNavigationSection[] | null) => void;
 	registerStarredHandlers: (handlers: {
 		onJumpToStarredSession?: JumpToStarredSessionFn;
 		showConfirmation?: ShowConfirmationFn;
@@ -64,12 +75,22 @@ export const useSidebarNavStore = create<SidebarNavStore>()((set, get) => ({
 	bookmarkNavSize: 0,
 	navIndexMap: EMPTY_MAP,
 	starredItems: [],
+	visibleRows: null,
+	navigationSections: null,
 	onJumpToStarredSession: null,
 	showConfirmation: null,
 
 	setSortedProjection: (projection) => set(projection),
 
 	setStarredItems: (items) => set({ starredItems: items }),
+
+	setVisibleRows: (rows) => set({ visibleRows: rows }),
+
+	setNavigationSections: (sections) =>
+		set({
+			navigationSections: sections,
+			visibleRows: sections?.flatMap((section) => (section.collapsed ? [] : section.rows)) ?? null,
+		}),
 
 	registerStarredHandlers: (handlers) =>
 		set({
@@ -110,12 +131,7 @@ export const useSidebarNavStore = create<SidebarNavStore>()((set, get) => ({
 			showConfirmation?.(
 				`"${item.sessionName}" is no longer available. It has aged out and its conversation could not be loaded. Remove the star?`,
 				async () => {
-					await window.maestro.agentSessions.setSessionStarred(
-						item.agentId,
-						item.projectPath,
-						item.agentSessionId,
-						false
-					);
+					await persistSessionStarred(item, false);
 					set({
 						starredItems: get().starredItems.filter(
 							(s) =>
@@ -127,7 +143,6 @@ export const useSidebarNavStore = create<SidebarNavStore>()((set, get) => ({
 								)
 						),
 					});
-					notifyStarredSessionsChanged();
 				}
 			);
 		}

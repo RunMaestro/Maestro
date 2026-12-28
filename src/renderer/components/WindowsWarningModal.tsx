@@ -22,7 +22,7 @@ import type { Theme } from '../types';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { Modal, ModalFooter } from './ui/Modal';
 import { openUrl } from '../utils/openUrl';
-import { logger } from '../utils/logger';
+import { Checkbox } from './ui/Checkbox';
 
 interface WindowsWarningModalProps {
 	theme: Theme;
@@ -234,31 +234,7 @@ export function WindowsWarningModal({
 
 				{/* Suppress checkbox */}
 				<label className="flex items-center gap-2 pt-2 cursor-pointer group">
-					<div
-						className="w-4 h-4 rounded border flex items-center justify-center transition-colors"
-						style={{
-							borderColor: suppressChecked ? theme.colors.accent : theme.colors.border,
-							backgroundColor: suppressChecked ? theme.colors.accent : 'transparent',
-						}}
-					>
-						{suppressChecked && (
-							<svg className="w-3 h-3" viewBox="0 0 12 12" fill="none">
-								<path
-									d="M2 6L5 9L10 3"
-									stroke={theme.colors.accentForeground}
-									strokeWidth="2"
-									strokeLinecap="round"
-									strokeLinejoin="round"
-								/>
-							</svg>
-						)}
-					</div>
-					<input
-						type="checkbox"
-						checked={suppressChecked}
-						onChange={(e) => setSuppressChecked(e.target.checked)}
-						className="sr-only"
-					/>
+					<Checkbox theme={theme} checked={suppressChecked} onChange={setSuppressChecked} />
 					<span
 						className="text-xs group-hover:opacity-100 transition-opacity"
 						style={{ color: theme.colors.textDim, opacity: 0.8 }}
@@ -271,17 +247,6 @@ export function WindowsWarningModal({
 	);
 }
 
-/**
- * Debug function to show the Windows warning modal from the console.
- * Usage: window.__showWindowsWarningModal()
- */
-export function exposeWindowsWarningModalDebug(
-	setShowWindowsWarning: (show: boolean) => void
-): void {
-	(window as any).__showWindowsWarningModal = () => {
-		setShowWindowsWarning(true);
-		logger.info('[WindowsWarningModal] Modal triggered via console command');
-	};
-}
+export { exposeWindowsWarningModalDebug } from './windowsWarningDebug';
 
 export default WindowsWarningModal;

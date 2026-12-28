@@ -18,16 +18,7 @@ vi.mock('electron-store', () => {
 });
 
 // Mock fs
-vi.mock('fs', () => ({
-	default: {
-		existsSync: vi.fn(),
-		mkdirSync: vi.fn(),
-		readFileSync: vi.fn(),
-	},
-	existsSync: vi.fn(),
-	mkdirSync: vi.fn(),
-	readFileSync: vi.fn(),
-}));
+vi.mock('fs', async () => (await import('../../helpers/mockFs')).createMockFsSync());
 
 import { getCustomSyncPath, getEarlySettings } from '../../../main/stores/utils';
 import type { BootstrapSettings } from '../../../main/stores/types';
@@ -272,6 +263,30 @@ describe('stores/utils', () => {
 				useNativeTitleBar: false,
 				autoHideMenuBar: false,
 			});
+		});
+
+		it('should reuse an already-initialized settingsStore when passed', () => {
+			Object.defineProperty(process, 'platform', { value: 'darwin' });
+
+			const existingStore = {
+				store: {
+					crashReportingEnabled: false,
+					disableGpuAcceleration: true,
+					useNativeTitleBar: true,
+					autoHideMenuBar: true,
+				},
+				get: vi.fn(),
+			};
+
+			const result = getEarlySettings('/test/path', existingStore);
+
+			expect(result).toEqual({
+				crashReportingEnabled: false,
+				disableGpuAcceleration: true,
+				useNativeTitleBar: true,
+				autoHideMenuBar: true,
+			});
+			expect(existingStore.get).not.toHaveBeenCalled();
 		});
 	});
 });

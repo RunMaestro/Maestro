@@ -310,7 +310,7 @@ export function displayZoom(value: string | undefined, options: DisplayFontOptio
 	}
 }
 
-/** `display preset <default|hacker>` - the CLI form of Factory Reset Fonts. */
+/** `display preset <default|hacker|maesbro>` - the CLI form of Factory Reset Fonts. */
 export function displayPreset(id: string | undefined, options: DisplayFontOptions): void {
 	try {
 		if (id === undefined) {

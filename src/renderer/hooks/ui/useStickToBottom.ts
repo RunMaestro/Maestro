@@ -31,6 +31,10 @@
  * Pass whatever value changes when the content changes as `contentKey`. It is
  * the signal to re-pin, so it must change on every append.
  *
+ * A box that shows a "jump to the latest" pill once the reader scrolls up uses
+ * `useStickToBottomState` instead, which adds whether the box is at the
+ * bottom, what arrived below the reader, and a `scrollToBottom` action.
+ *
  * Distinct from `useScrollIntoView`, which brings ONE element into view inside
  * a list (keyboard navigation of a dropdown), and from the transcript's own
  * MutationObserver auto-scroll in `TerminalOutput`, which owns the whole
@@ -50,6 +54,126 @@ import { useEventListener } from '../utils/useEventListener';
  */
 const BOTTOM_THRESHOLD_PX = 50;
 
+/** Nothing arrived below the reader. */
+const NO_UNREAD = { hasNewContent: false, newItemCount: 0 } as const;
+
+export interface StickToBottomOptions {
+	/** Set false to leave scrolling entirely to the user. */
+	enabled?: boolean;
+	/**
+	 * How many items (messages, entries) the box holds. Optional: only a box
+	 * that wants a "N new" count needs it. Items added while the reader is
+	 * scrolled up are counted in `newItemCount`.
+	 */
+	itemCount?: number;
+}
+
+export interface StickToBottomState<T extends HTMLElement> {
+	/** The callback ref to put on the scrolling element. */
+	ref: (node: T | null) => void;
+	/** Whether the box is following its newest content (at, or near, the bottom). */
+	isAtBottom: boolean;
+	/** Whether anything grew below the reader since they scrolled up. */
+	hasNewContent: boolean;
+	/** Items added below the reader since they scrolled up (see `itemCount`). */
+	newItemCount: number;
+	/** Jump to the newest content and follow it again (a "jump to bottom" pill or shortcut). */
+	scrollToBottom: () => void;
+}
+
+/**
+ * The full form of `useStickToBottom`: the follow behavior plus what a "jump
+ * to the latest" indicator needs to draw itself. Use it when the box shows a
+ * pill once the reader scrolls up (Quick Chat's conversation); use the plain
+ * hook when the box only follows its tail (a shell command's output card).
+ *
+ * @param contentKey - changes whenever the content grows; triggers a re-pin
+ */
+export function useStickToBottomState<T extends HTMLElement>(
+	contentKey: unknown,
+	{ enabled = true, itemCount = 0 }: StickToBottomOptions = {}
+): StickToBottomState<T> {
+	// State, not a ref: `useEventListener` needs to re-subscribe when the
+	// element arrives, and a ref assignment does not re-render. The element is
+	// null until the box mounts, which the hook below already treats as "skip".
+	const [element, setElement] = useState<T | null>(null);
+
+	// The follow decision lives in a ref so the layout effect reads it without a
+	// render in between; `isAtBottom` mirrors it for the UI. Setting the same
+	// value again is a no-op render, so the scroll handler only re-renders when
+	// the reader crosses the threshold.
+	const pinnedRef = useRef(true);
+	const [isAtBottom, setIsAtBottom] = useState(true);
+	const [unread, setUnread] = useState<{ hasNewContent: boolean; newItemCount: number }>(NO_UNREAD);
+	const seenContentKeyRef = useRef(contentKey);
+	const seenItemCountRef = useRef(itemCount);
+
+	const setPinned = useCallback((pinned: boolean) => {
+		pinnedRef.current = pinned;
+		setIsAtBottom(pinned);
+		if (pinned) setUnread(NO_UNREAD);
+	}, []);
+
+	const measurePinned = useCallback((node: T): boolean => {
+		return node.scrollHeight - node.scrollTop - node.clientHeight <= BOTTOM_THRESHOLD_PX;
+	}, []);
+
+	// A box that mounts (again) starts at its newest content: a conversation
+	// hidden behind a picker comes back at the latest reply, not at the top.
+	const ref = useCallback(
+		(node: T | null) => {
+			if (node) setPinned(true);
+			setElement(node);
+		},
+		[setPinned]
+	);
+
+	useEventListener(
+		'scroll',
+		() => {
+			if (element) setPinned(measurePinned(element));
+		},
+		{ target: element, enabled }
+	);
+
+	// Layout effect, not a passive one: the scroll has to land in the same frame
+	// the new content does, or the box paints once at the old position and the
+	// output visibly jumps afterwards.
+	useLayoutEffect(() => {
+		const grewBy = itemCount - seenItemCountRef.current;
+		const changed = contentKey !== seenContentKeyRef.current;
+		seenContentKeyRef.current = contentKey;
+		seenItemCountRef.current = itemCount;
+		if (!enabled || !element) return;
+		if (pinnedRef.current) {
+			element.scrollTop = element.scrollHeight;
+			return;
+		}
+		// Content that shrank to fit fires no scroll event: re-measure, and a
+		// reader who is now at the bottom follows again. Measuring only ever
+		// re-pins here; an append that pushes the bottom away stays unpinned.
+		if (measurePinned(element)) {
+			setPinned(true);
+			element.scrollTop = element.scrollHeight;
+			return;
+		}
+		if (changed || grewBy > 0) {
+			setUnread((prev) => ({
+				hasNewContent: true,
+				newItemCount: prev.newItemCount + Math.max(0, grewBy),
+			}));
+		}
+	}, [element, contentKey, itemCount, enabled, measurePinned, setPinned]);
+
+	const scrollToBottom = useCallback(() => {
+		if (!element) return;
+		element.scrollTop = element.scrollHeight;
+		setPinned(true);
+	}, [element, setPinned]);
+
+	return { ref, isAtBottom, ...unread, scrollToBottom };
+}
+
 /**
  * @param contentKey - changes whenever the content grows; triggers a re-pin
  * @param enabled    - set false to leave scrolling entirely to the user
@@ -59,34 +183,5 @@ export function useStickToBottom<T extends HTMLElement>(
 	contentKey: unknown,
 	enabled: boolean = true
 ): (node: T | null) => void {
-	// State, not a ref: `useEventListener` needs to re-subscribe when the
-	// element arrives, and a ref assignment does not re-render. The element is
-	// null until the box mounts, which the hook below already treats as "skip".
-	const [element, setElement] = useState<T | null>(null);
-
-	// A ref so the scroll handler can update it without re-rendering the card on
-	// every scroll event - this says nothing the UI renders.
-	const pinnedRef = useRef(true);
-
-	const measurePinned = useCallback((node: T): boolean => {
-		return node.scrollHeight - node.scrollTop - node.clientHeight <= BOTTOM_THRESHOLD_PX;
-	}, []);
-
-	useEventListener(
-		'scroll',
-		() => {
-			if (element) pinnedRef.current = measurePinned(element);
-		},
-		{ target: element, enabled }
-	);
-
-	// Layout effect, not a passive one: the scroll has to land in the same frame
-	// the new content does, or the box paints once at the old position and the
-	// output visibly jumps afterwards.
-	useLayoutEffect(() => {
-		if (!enabled || !element || !pinnedRef.current) return;
-		element.scrollTop = element.scrollHeight;
-	}, [element, contentKey, enabled]);
-
-	return setElement;
+	return useStickToBottomState<T>(contentKey, { enabled }).ref;
 }

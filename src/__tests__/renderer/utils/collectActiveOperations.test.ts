@@ -20,7 +20,10 @@ vi.stubGlobal('window', {
 	},
 });
 
-import { collectActiveOperations } from '../../../renderer/utils/collectActiveOperations';
+import {
+	collectActiveOperations,
+	getActiveTerminalTasks,
+} from '../../../renderer/utils/collectActiveOperations';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useBatchStore } from '../../../renderer/stores/batchStore';
 import { useGroupChatStore } from '../../../renderer/stores/groupChatStore';
@@ -87,6 +90,29 @@ describe('collectActiveOperations', () => {
 		const ops = await collectActiveOperations();
 		expect(ops.activeBatchSessionIds).toEqual(['s1']);
 		expect(ops.hasActiveOperations).toBe(true);
+	});
+
+	it('leaves out the ignored Auto Runs and their agents, but not other work', async () => {
+		useSessionStore.setState({
+			sessions: [
+				createMockSession({ id: 's1', state: 'busy', busySource: 'ai', toolType: 'claude-code' }),
+				createMockSession({ id: 'chat', state: 'busy', busySource: 'ai', toolType: 'claude-code' }),
+			],
+		});
+		useBatchStore.setState({ batchRunStates: { s1: runningBatch() } });
+
+		const ops = await collectActiveOperations({ ignoreAutoRunSessionIds: ['s1'] });
+		expect(ops.activeBatchSessionIds).toEqual([]);
+		expect(ops.busyAgentCount).toBe(1);
+		expect(ops.hasActiveOperations).toBe(true);
+
+		useSessionStore.setState({
+			sessions: [
+				createMockSession({ id: 's1', state: 'busy', busySource: 'ai', toolType: 'claude-code' }),
+			],
+		});
+		const autoRunOnly = await collectActiveOperations({ ignoreAutoRunSessionIds: ['s1'] });
+		expect(autoRunOnly.hasActiveOperations).toBe(false);
 	});
 
 	it('formats running terminal tasks as "agent: command"', async () => {
@@ -158,6 +184,29 @@ describe('collectActiveOperations', () => {
 		expect(ops.hasActiveOperations).toBe(false);
 	});
 
+	it('bypasses process cache, asks SSH remotes, and fails closed on childProcessesUnknown when failClosed is true', async () => {
+		mockGetActiveProcesses.mockResolvedValue([
+			{ sessionId: 'sess-term', isTerminal: true, childProcessesUnknown: true },
+		]);
+
+		// Best-effort caller keeps cache (no bypassCache arg) and treats unknown as none.
+		const ops = await collectActiveOperations();
+		expect(mockGetActiveProcesses).toHaveBeenCalledWith();
+		expect(ops.activeTerminalTasks).toEqual([]);
+		expect(ops.hasActiveOperations).toBe(false);
+
+		// failClosed caller bypasses cache, asks each SSH terminal's remote, and throws
+		// when terminal children are unknown.
+		mockGetActiveProcesses.mockClear();
+		await expect(
+			getActiveTerminalTasks(useSessionStore.getState().sessions, { failClosed: true })
+		).rejects.toThrow('Could not inspect terminal child processes');
+		expect(mockGetActiveProcesses).toHaveBeenCalledWith({
+			bypassCache: true,
+			includeRemoteTerminalWork: true,
+		});
+	});
+
 	// The mirror-image bug: the old loop read only the moderator state, so a
 	// room whose moderator had finished while its agents were still working
 	// counted as idle - and Quit When Idle would quit mid-turn.
@@ -191,5 +240,56 @@ describe('collectActiveOperations', () => {
 		expect(ops.activeTerminalTasks).toEqual([]);
 		expect(ops.activeCueRunCount).toBe(0);
 		expect(ops.hasActiveOperations).toBe(false);
+	});
+
+	it('counts in-flight command-card shell runs as active operations', async () => {
+		const { runShellCommand } = await import('../../../renderer/services/shellCommand');
+		let resolveCmd!: (value: { exitCode: number }) => void;
+		let emitExit: ((sid: string, code: number) => void) | null = null;
+		const runCommand = vi.fn(
+			() =>
+				new Promise<{ exitCode: number }>((resolve) => {
+					resolveCmd = resolve;
+				})
+		);
+		vi.stubGlobal('window', {
+			setTimeout: globalThis.setTimeout,
+			clearTimeout: globalThis.clearTimeout,
+			maestro: {
+				process: {
+					getActiveProcesses: mockGetActiveProcesses,
+					runCommand,
+					onData: vi.fn(() => () => {}),
+					onStderr: vi.fn(() => () => {}),
+					onCommandExit: vi.fn((cb: (sid: string, code: number) => void) => {
+						emitExit = cb;
+						return () => {};
+					}),
+				},
+				cue: { getActiveRuns: mockGetActiveCueRuns },
+			},
+		});
+		const session = createMockSession({ id: 'sess-cmd', name: 'Shell' });
+		useSessionStore.setState({ sessions: [session] });
+
+		const cmdPromise = runShellCommand({
+			session,
+			tabId: session.aiTabs[0]?.id ?? 'tab-1',
+			command: 'sleep 300',
+			reveal: false,
+		});
+
+		const busyOps = await collectActiveOperations();
+		expect(busyOps.activeShellCommandCount).toBe(1);
+		expect(busyOps.hasActiveOperations).toBe(true);
+
+		const runSessionId = runCommand.mock.calls[0][0].sessionId as string;
+		emitExit?.(runSessionId, 0);
+		resolveCmd({ exitCode: 0 });
+		await cmdPromise;
+
+		const idleOps = await collectActiveOperations();
+		expect(idleOps.activeShellCommandCount).toBe(0);
+		expect(idleOps.hasActiveOperations).toBe(false);
 	});
 });

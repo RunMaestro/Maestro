@@ -1,8 +1,6 @@
-import * as path from 'node:path';
-import {
-	bindTranslationKnowledge,
-	TRANSLATION_KNOWLEDGE_ENV_VAR,
-} from '../translation/knowledge-binding';
+import { resolveAntigravityModelEffortArgs } from '../../antigravityModels';
+import { bindProjectKnowledge, projectKnowledgePrompt } from '../translation/knowledge-binding';
+import type { ProjectKnowledge } from '../translation/types';
 /**
  * The launch plan: one answer to "what exactly do we start for this agent?",
  * shared by desktop chat, Cue and the CLI.
@@ -28,8 +26,20 @@ import {
  */
 
 import { isWindows } from '../../platformDetection';
+import {
+	dirsWithAnyAccess,
+	dirsWithWriteAccess,
+	normalizeAdditionalDirectories,
+} from '../../additionalDirectories';
+import {
+	gatedDefaultEnvVars,
+	GrokModelEffortError,
+	inheritedSpawnEnv,
+	resolveGrokModelEffortArgs,
+	type GrokEffortMenu,
+} from './agent-args';
 import type { QuerySource } from '../../querySource';
-import type { AgentSshRemoteConfig, SshRemoteConfig } from '../../types';
+import type { AdditionalDirectory, AgentSshRemoteConfig, SshRemoteConfig } from '../../types';
 import {
 	describeSecretProblem,
 	resolveSecrets,
@@ -37,12 +47,21 @@ import {
 	type SecretProblem,
 	type SecretSource,
 } from '../../serverSecrets';
-import { buildAgentEnvironment, resolveAgentEnvVars, type AgentEnvSurface } from './env';
+import {
+	buildAgentEnvironment,
+	resolveAgentEnvVars,
+	type AgentEnvSurface,
+	type LaunchPermissionMode,
+} from './env';
 import {
 	resolvePromptDelivery,
+	selectPromptFileDestination,
 	type PromptDelivery,
 	type PromptDeliveryAgent,
+	type PromptFileDestination,
+	encodeStdinPrompt,
 } from './prompt-delivery';
+import type { AcpPromptBlock, EmbeddedImageSupport } from './image-refs';
 import {
 	resolveSshLaunchTarget,
 	type SshLaunchTarget,
@@ -55,6 +74,7 @@ export interface LaunchPlanAgent extends PromptDeliveryAgent {
 	/** Bare binary name, run on an SSH remote where local paths mean nothing. */
 	binaryName?: string;
 	defaultEnvVars?: Record<string, string>;
+	envGatedArgs?: { envVar: string; args: string[] };
 	batchModeEnvVars?: Record<string, string>;
 	readOnlyEnvOverrides?: Record<string, string>;
 }
@@ -76,10 +96,26 @@ export interface AgentLaunchInput {
 	remoteCommand?: string;
 	/** Every argument except the prompt. */
 	args: string[];
+	/** Host-scoped native wire menu; picker options are not validation evidence. */
+	grokEffortMenu?: GrokEffortMenu;
 	cwd: string;
+	/**
+	 * Explicit grants on the selected host, separate from cwd and prompt paths.
+	 * Other providers retain their existing argument builders. Grok refuses active
+	 * grants until a native mechanism is qualified; never expand remote roots here.
+	 */
+	additionalDirectories?: AdditionalDirectory[];
+	/** The agent record's `projectKnowledge`, named in the prompt of a local launch. */
+	projectKnowledge?: ProjectKnowledge;
 	/** The user prompt, already final (system prompt embedded if that applies). */
 	prompt?: string;
 	hasImages?: boolean;
+	/** Ordered, resolved content, including composed instructions, instead of prompt text. */
+	promptBlocks?: readonly AcpPromptBlock[];
+	/** Executing host's admission for embedded images on this route/model/turn. */
+	embeddedImageSupport?: EmbeddedImageSupport;
+	/** Fresh executing-host path; the launch owner materializes and cleans the planned artifact. */
+	promptFileDestination?: PromptFileDestination;
 
 	/** Settings -> Environment. Applied on desktop only. */
 	globalShellEnvVars?: Record<string, string>;
@@ -89,6 +125,14 @@ export interface AgentLaunchInput {
 	sessionCustomEnvVars?: Record<string, string>;
 	/** Applies the provider's `readOnlyEnvOverrides` on top of every user layer. */
 	readOnlyMode?: boolean;
+	/**
+	 * The permission mode this launch asks for, by the surface's own rule: the
+	 * CLI's unattended default is `full`, the desktop's is what the request
+	 * named. Absent derives `readonly` from `readOnlyMode` and `standard`
+	 * otherwise, so a surface whose default is full access must say so.
+	 * Reported back as `plan.permission`.
+	 */
+	permissionMode?: LaunchPermissionMode;
 	/** Adds the provider's `batchModeEnvVars` (CLI batch spawns only). */
 	batchMode?: boolean;
 	/** Vars Maestro states about this spawn (caller identity and the like). */
@@ -124,17 +168,40 @@ export interface AgentLaunchInput {
 	cmdShellLaunch?: boolean;
 }
 
+/** The permission mode a planned launch runs with, as the launch asked for it. */
+export interface LaunchPermissionDecision {
+	requested: LaunchPermissionMode;
+}
+
+/**
+ * The mode a launch asks for when its surface names none: `readonly` when the
+ * read-only layer is on, `standard` (the provider's own prompting) otherwise.
+ * Never `full`: a surface whose default bypasses approvals names it.
+ */
+export function defaultLaunchPermissionMode(input: {
+	permissionMode?: LaunchPermissionMode;
+	readOnlyMode?: boolean;
+}): LaunchPermissionMode {
+	if (input.permissionMode) return input.permissionMode;
+	return input.readOnlyMode ? 'readonly' : 'standard';
+}
+
 interface LaunchPlanCommon {
 	/** Command and args to hand the process launcher (or the SSH wrapper, for a remote). */
 	command: string;
 	args: string[];
 	cwd: string;
-	prompt: PromptDelivery;
+	prompt: Exclude<PromptDelivery, { via: 'refused' }>;
 	/**
 	 * Text to write to the child's stdin and then close it, for a stdin
 	 * delivery. Undefined when the prompt travels any other way.
 	 */
 	stdin: string | undefined;
+	/**
+	 * The user prompt as this machine delivers it (project knowledge bound), on a local plan.
+	 * What a caller that adds its own stdin message (images as stream-json) sends.
+	 */
+	deliveredPrompt?: string;
 	/**
 	 * The vars Maestro sets on top of the inherited environment, merged in tier
 	 * order (see `resolveAgentEnvVars`). What crosses to an SSH remote, and what
@@ -146,6 +213,8 @@ interface LaunchPlanCommon {
 	 * when the agent declares none or the surface does not deliver them.
 	 */
 	secrets?: LaunchSecretsReport;
+	/** The mode this launch runs with. */
+	permission: LaunchPermissionDecision;
 }
 
 export interface LaunchSecretsReport {
@@ -175,7 +244,11 @@ export type AgentLaunchPlanResult =
 	| { ok: true; plan: AgentLaunchPlan }
 	| {
 			ok: false;
-			reason: Extract<SshLaunchTarget, { kind: 'unresolved' }>['reason'];
+			reason:
+				| Extract<SshLaunchTarget, { kind: 'unresolved' }>['reason']
+				| 'grok-model-effort-refused'
+				| 'grok-directory-grants-refused'
+				| 'prompt-delivery-refused';
 			error: string;
 	  };
 
@@ -190,8 +263,62 @@ export function buildAgentLaunchPlan(input: AgentLaunchInput): AgentLaunchPlanRe
 	}
 
 	const agent = input.agent;
+	const requestedMode = defaultLaunchPermissionMode(input);
+	let selectionArgs = [...input.args];
+	if (agent?.id === 'antigravity') {
+		// Same resolution applyAgentConfigOverrides makes, for direct callers.
+		selectionArgs = resolveAntigravityModelEffortArgs(selectionArgs);
+	}
+	if (agent?.id === 'grok') {
+		// --add-dir belongs to other providers. Refuse both spellings even when
+		// no typed grant was supplied, rather than forward a fabricated Grok flag.
+		if (input.args.some((arg) => arg === '--add-dir' || arg.startsWith('--add-dir='))) {
+			return {
+				ok: false,
+				reason: 'grok-directory-grants-refused',
+				error: 'Grok CLI has no qualified --add-dir argument for additional-directory grants.',
+			};
+		}
+		// Reuse saved-row semantics (blank/inert rows, last duplicate wins).
+		// No local home, filesystem lookup or cwd substitution: these roots belong
+		// to the selected host, including on a resumed turn.
+		const grants = dirsWithAnyAccess(normalizeAdditionalDirectories(input.additionalDirectories));
+		if (grants.length > 0) {
+			const readOnly = input.readOnlyMode || requestedMode === 'readonly';
+			if (readOnly && dirsWithWriteAccess(grants).length > 0) {
+				return {
+					ok: false,
+					reason: 'grok-directory-grants-refused',
+					error: "Grok CLI writable directory grants exceed this launch's read-only mode.",
+				};
+			}
+			// Read grants are not writable roots. Neither has qualified native
+			// support, so refusing the request is the only safe intersection today.
+			// Plan mode, approval rules and paths in a prompt are not root grants.
+			return {
+				ok: false,
+				reason: 'grok-directory-grants-refused',
+				error:
+					'Grok CLI additional-directory read and write grants have no qualified native mechanism. Remove the grants to run with the selected working directory.',
+			};
+		}
+		try {
+			// Validate before prompts or secret reads. Direct launch-plan callers
+			// receive the same guard as config builders.
+			selectionArgs = resolveGrokModelEffortArgs(selectionArgs, input.grokEffortMenu);
+		} catch (error) {
+			if (!(error instanceof GrokModelEffortError)) throw error;
+			return { ok: false, reason: 'grok-model-effort-refused', error: error.message };
+		}
+	}
 	const layers = {
-		defaultEnvVars: agent?.defaultEnvVars,
+		defaultEnvVars: gatedDefaultEnvVars(
+			agent,
+			inheritedSpawnEnv({
+				remote: target.kind === 'remote',
+				globalShellEnvVars: input.globalShellEnvVars,
+			})
+		),
 		batchModeEnvVars: input.batchMode ? agent?.batchModeEnvVars : undefined,
 		globalShellEnvVars: input.globalShellEnvVars,
 		agentCustomEnvVars: input.agentCustomEnvVars,
@@ -212,19 +339,35 @@ export function buildAgentLaunchPlan(input: AgentLaunchInput): AgentLaunchPlanRe
 			? [...new Set(input.requiredSecrets)].sort()
 			: undefined;
 
-	const knowledgeDirectory = envVars?.[TRANSLATION_KNOWLEDGE_ENV_VAR];
-	const launchArgs =
-		target.kind === 'local' && agent?.id === 'claude-code' && knowledgeDirectory
-			? [
-					...input.args,
-					'--settings',
-					JSON.stringify({ autoMemoryDirectory: path.join(knowledgeDirectory, 'memory') }),
-				]
-			: input.args;
-	const effectivePrompt =
-		target.kind === 'local'
-			? bindTranslationKnowledge(input.prompt, envVars?.[TRANSLATION_KNOWLEDGE_ENV_VAR])
-			: input.prompt;
+	// The paths are on this machine, so a remote launch never carries them.
+	const knowledge =
+		target.kind === 'local' && projectKnowledgePrompt(input.projectKnowledge)
+			? input.projectKnowledge
+			: undefined;
+	const effectivePrompt = bindProjectKnowledge(input.prompt, knowledge);
+	let promptBlocks = input.promptBlocks;
+	if (knowledge && Array.isArray(promptBlocks)) {
+		// Keep ordered content intact, binding the knowledge index once to the
+		// first nonempty text block just as the text-only path does. Empty text
+		// retains the canonical binder's no-op behavior; never flatten images.
+		const textIndex = promptBlocks.findIndex(
+			(block) => block?.type === 'text' && typeof block.text === 'string' && block.text.length > 0
+		);
+		if (textIndex < 0 && promptBlocks.some((block) => block?.type === 'image')) {
+			return {
+				ok: false,
+				reason: 'prompt-delivery-refused',
+				error:
+					'Image-only content requires a composed text block for the shared project knowledge.',
+			};
+		}
+		promptBlocks = promptBlocks.map((block, index) =>
+			index === textIndex && block.type === 'text'
+				? { ...block, text: bindProjectKnowledge(block.text, knowledge)! }
+				: block
+		);
+	}
+	const sshRemoteId = target.kind === 'remote' ? target.remote.id : undefined;
 	const prompt = resolvePromptDelivery({
 		agent,
 		prompt: effectivePrompt,
@@ -234,9 +377,23 @@ export function buildAgentLaunchPlan(input: AgentLaunchInput): AgentLaunchPlanRe
 		isWindowsHost:
 			(input.surface === 'desktop' && (input.isWindowsHost ?? isWindows())) ||
 			input.cmdShellLaunch === true,
+		// A prompt too long for this machine's command line still moves to
+		// stdin on every surface: in argv the spawn could only fail.
+		hostIsWindows: input.isWindowsHost ?? isWindows(),
 		sshRemote: target.kind === 'remote',
+		sshRemoteId,
 		hasImages: input.hasImages,
+		promptBlocks,
+		embeddedImageSupport: input.embeddedImageSupport,
+		args: selectionArgs,
+		promptFileDestination:
+			input.prompt !== undefined || promptBlocks !== undefined || input.hasImages
+				? selectPromptFileDestination(agent, sshRemoteId, input.promptFileDestination)
+				: input.promptFileDestination,
 	});
+	if (prompt.via === 'refused') {
+		return { ok: false, reason: 'prompt-delivery-refused', error: prompt.error };
+	}
 
 	if (target.kind === 'remote') {
 		return {
@@ -244,8 +401,9 @@ export function buildAgentLaunchPlan(input: AgentLaunchInput): AgentLaunchPlanRe
 			plan: {
 				target,
 				command: input.remoteCommand || agent?.binaryName || input.command,
-				// The SSH wrapper places the prompt itself (inline or via its script).
-				args: [...input.args],
+				// A file source is final: the SSH wrapper must not append the prompt
+				// again. Other deliveries retain the wrapper's script placement.
+				args: prompt.via === 'file' ? [...selectionArgs, ...prompt.args] : selectionArgs,
 				cwd: input.cwd,
 				prompt,
 				stdin: undefined,
@@ -260,6 +418,7 @@ export function buildAgentLaunchPlan(input: AgentLaunchInput): AgentLaunchPlanRe
 							},
 						}
 					: {}),
+				permission: { requested: requestedMode },
 				env: undefined,
 			},
 		};
@@ -270,9 +429,9 @@ export function buildAgentLaunchPlan(input: AgentLaunchInput): AgentLaunchPlanRe
 		: undefined;
 
 	const args =
-		prompt.via === 'argv' || prompt.via === 'stdin'
-			? [...launchArgs, ...prompt.args]
-			: [...launchArgs];
+		prompt.via === 'argv' || prompt.via === 'stdin' || prompt.via === 'file'
+			? [...selectionArgs, ...prompt.args]
+			: [...selectionArgs];
 	return {
 		ok: true,
 		plan: {
@@ -281,7 +440,11 @@ export function buildAgentLaunchPlan(input: AgentLaunchInput): AgentLaunchPlanRe
 			args,
 			cwd: input.cwd,
 			prompt,
-			stdin: prompt.via === 'stdin' && prompt.format === 'raw' ? effectivePrompt : undefined,
+			stdin:
+				prompt.via === 'stdin' && prompt.format === 'raw' && effectivePrompt !== undefined
+					? encodeStdinPrompt(agent, effectivePrompt)
+					: undefined,
+			...(effectivePrompt !== undefined ? { deliveredPrompt: effectivePrompt } : {}),
 			envVars,
 			...(resolved
 				? {
@@ -293,6 +456,7 @@ export function buildAgentLaunchPlan(input: AgentLaunchInput): AgentLaunchPlanRe
 						},
 					}
 				: {}),
+			permission: { requested: requestedMode },
 			env: buildAgentEnvironment({
 				...layers,
 				secretEnvVars: resolved?.values,

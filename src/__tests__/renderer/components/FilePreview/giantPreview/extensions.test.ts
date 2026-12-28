@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { buildBaseExtensions } from '../../../../../renderer/components/FilePreview/giantPreview/extensions';
 import { EditorState } from '@codemirror/state';
+import { EditorView } from '@codemirror/view';
+import { FLOATING_CONTROLS_CLEARANCE_PX } from '../../../../../renderer/components/FilePreview/shared/floatingControls';
 
 describe('buildBaseExtensions', () => {
 	it('returns an extension array', () => {
@@ -34,6 +36,19 @@ describe('buildBaseExtensions', () => {
 			extensions: buildBaseExtensions(),
 		});
 		expect(state.readOnly).toBe(true);
+	});
+
+	it('pads the end of the content so the last line scrolls clear of the floating controls', () => {
+		const parent = document.createElement('div');
+		const view = new EditorView({
+			state: EditorState.create({ doc: 'last line', extensions: buildBaseExtensions() }),
+			parent,
+		});
+		const css = Array.from(document.querySelectorAll('style'))
+			.map((s) => s.textContent ?? '')
+			.join('\n');
+		expect(css).toContain(`padding-bottom: ${FLOATING_CONTROLS_CLEARANCE_PX}px`);
+		view.destroy();
 	});
 
 	it('handles an empty document', () => {

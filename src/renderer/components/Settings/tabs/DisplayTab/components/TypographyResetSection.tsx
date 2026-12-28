@@ -1,50 +1,41 @@
 import { useCallback, useState } from 'react';
 import { RotateCcw, Sparkles, Terminal } from 'lucide-react';
-import type { Theme } from '../../../../../types';
+import { useSettingsValues } from '../../../../../hooks/settings/useSettings';
 import { SettingsSectionHeading } from '../../../SettingsSectionHeading';
+import type { SettingsSectionProps } from '../../../settingsSections';
 import {
 	TYPOGRAPHY_PRESETS,
 	TYPOGRAPHY_PRESET_IDS,
 	matchTypographyPreset,
-	type TypographyPresetFonts,
 	type TypographyPresetId,
-	type TypographyPresetSizes,
 } from '../../../../../../shared/typographyPresets';
-
-interface TypographyResetSectionProps {
-	theme: Theme;
-	/** Current font settings, used to show which preset (if any) is active. */
-	fonts: TypographyPresetFonts;
-	/** Current size settings, so a size-only edit also shows as "customized". */
-	sizes: TypographyPresetSizes;
-	onReset: (id: TypographyPresetId) => void;
-}
 
 /**
  * Factory Reset Fonts - restore all six font families AND all six sizes to a
  * preset in one click.
- *
- * Leads the Display tab, with Save & Restore directly under it, so the tab reads
- * coarse to fine: set everything at once, keep a copy of what you set, then take
- * the individual pickers apart. It sat below the pickers for a while on the
- * argument that a destructive control should not open the tab; the second click
- * it already requires is what covers that, and burying the one-click way back
- * under six pickers cost more than it saved. It is also the only way back to the
- * first-run chooser's presets once that modal has been dismissed.
- *
- * Reset is destructive to deliberate work (twelve settings at once), so it asks
- * for a second click rather than firing on the first. The confirmation is
- * inline rather than a modal: this is recoverable by picking the other preset,
- * so a blocking dialog would cost more than the mistake.
  */
-export function TypographyResetSection({
-	theme,
-	fonts,
-	sizes,
-	onReset,
-}: TypographyResetSectionProps) {
+export function TypographyResetSection({ theme }: SettingsSectionProps) {
+	const settings = useSettingsValues();
+	const onReset = settings.resetTypography;
 	const [pending, setPending] = useState<TypographyPresetId | null>(null);
-	const activePreset = matchTypographyPreset(fonts, sizes);
+	const activePreset = matchTypographyPreset(
+		{
+			fontFamily: settings.fontFamily,
+			chatFontFamily: settings.chatFontFamily,
+			terminalFontFamily: settings.terminalFontFamily,
+			filePreviewFontFamily: settings.filePreviewFontFamily,
+			fileEditorFontFamily: settings.fileEditorFontFamily,
+			documentGraphFontFamily: settings.documentGraphFontFamily,
+		},
+		{
+			fontSize: settings.fontSize,
+			chatFontSize: settings.chatFontSize,
+			terminalFontSize: settings.terminalFontSize,
+			filePreviewFontSize: settings.filePreviewFontSize,
+			fileEditorFontSize: settings.fileEditorFontSize,
+			documentGraphFontSize: settings.documentGraphFontSize,
+		}
+	);
 
 	const handleClick = useCallback(
 		(id: TypographyPresetId) => {

@@ -7,6 +7,7 @@ import { execFileNoThrow } from '../../../utils/execFile';
 import { getExpandedEnv } from '../../../agents/path-prober';
 import { resolveGhPath } from '../../../utils/cliDetection';
 import { captureException } from '../../../utils/sentry';
+import { formatCount } from '../../../../shared/formatters';
 import type {
 	ActiveContribution,
 	CompletedContribution,
@@ -17,9 +18,10 @@ import {
 	LOG_CONTEXT,
 	handlerOpts,
 	readState,
-	writeState,
+	updateState,
 	broadcastSymphonyUpdate,
 	isContributionClone,
+	recordCompletedContributionStats,
 	SymphonyHandlerDependencies,
 } from './shared';
 
@@ -79,9 +81,6 @@ async function postPRComment(
 				? `${minutes}m ${seconds}s`
 				: `${seconds}s`;
 
-	// Format token counts with commas
-	const formatNumber = (n: number) => n.toLocaleString('en-US');
-
 	// Build the comment body
 	const commentBody = `## Symphony Contribution Summary
 
@@ -90,9 +89,9 @@ This pull request was created using [Maestro Symphony](https://runmaestro.ai/sym
 ### Contribution Stats
 | Metric | Value |
 |--------|-------|
-| Input Tokens | ${formatNumber(stats.inputTokens)} |
-| Output Tokens | ${formatNumber(stats.outputTokens)} |
-| Total Tokens | ${formatNumber(stats.inputTokens + stats.outputTokens)} |
+| Input Tokens | ${formatCount(stats.inputTokens)} |
+| Output Tokens | ${formatCount(stats.outputTokens)} |
+| Total Tokens | ${formatCount(stats.inputTokens + stats.outputTokens)} |
 | Estimated Cost | $${stats.estimatedCost.toFixed(2)} |
 | Time Spent | ${timeStr} |
 | Documents Processed | ${stats.documentsProcessed} |
@@ -162,15 +161,6 @@ export function registerLifecycleHandlers({
 					draftPrUrl,
 				} = params;
 
-				const state = await readState(app);
-
-				// Check if already registered
-				const existing = state.active.find((c) => c.id === contributionId);
-				if (existing) {
-					logger.debug('Contribution already registered', LOG_CONTEXT, { contributionId });
-					return { success: true };
-				}
-
 				// Create active contribution entry
 				const contribution: ActiveContribution = {
 					id: contributionId,
@@ -200,8 +190,15 @@ export function registerLifecycleHandlers({
 					agentType,
 				};
 
-				state.active.push(contribution);
-				await writeState(app, state);
+				const added = await updateState(app, (state) => {
+					const existing = state.active.some((c) => c.id === contributionId);
+					if (!existing) state.active.push(contribution);
+					return { changed: !existing, result: !existing };
+				});
+				if (!added) {
+					logger.debug('Contribution already registered', LOG_CONTEXT, { contributionId });
+					return { success: true };
+				}
 
 				logger.info('Active contribution registered', LOG_CONTEXT, {
 					contributionId,
@@ -243,24 +240,22 @@ export function registerLifecycleHandlers({
 					draftPrUrl,
 					error,
 				} = params;
-				const state = await readState(app);
-				const contribution = state.active.find((c) => c.id === contributionId);
+				const updated = await updateState(app, (state) => {
+					const contribution = state.active.find((c) => c.id === contributionId);
+					if (!contribution) return { changed: false, result: false };
 
-				if (!contribution) {
-					return { updated: false };
-				}
+					if (status) contribution.status = status;
+					if (progress) contribution.progress = { ...contribution.progress, ...progress };
+					if (tokenUsage) contribution.tokenUsage = { ...contribution.tokenUsage, ...tokenUsage };
+					if (timeSpent !== undefined) contribution.timeSpent = timeSpent;
+					if (draftPrNumber !== undefined) contribution.draftPrNumber = draftPrNumber;
+					if (draftPrUrl !== undefined) contribution.draftPrUrl = draftPrUrl;
+					if (error) contribution.error = error;
+					return { changed: true, result: true };
+				});
 
-				if (status) contribution.status = status;
-				if (progress) contribution.progress = { ...contribution.progress, ...progress };
-				if (tokenUsage) contribution.tokenUsage = { ...contribution.tokenUsage, ...tokenUsage };
-				if (timeSpent !== undefined) contribution.timeSpent = timeSpent;
-				if (draftPrNumber !== undefined) contribution.draftPrNumber = draftPrNumber;
-				if (draftPrUrl !== undefined) contribution.draftPrUrl = draftPrUrl;
-				if (error) contribution.error = error;
-
-				await writeState(app, state);
-				broadcastSymphonyUpdate(safeSend);
-				return { updated: true };
+				if (updated) broadcastSymphonyUpdate(safeSend);
+				return { updated };
 			}
 		)
 	);
@@ -286,22 +281,32 @@ export function registerLifecycleHandlers({
 				};
 			}): Promise<Omit<CompleteContributionResponse, 'success'>> => {
 				const { contributionId, stats } = params;
-				const state = await readState(app);
-				const contributionIndex = state.active.findIndex((c) => c.id === contributionId);
+				const claimed = await updateState<{
+					error?: string;
+					contribution?: ActiveContribution & { draftPrNumber: number; draftPrUrl: string };
+				}>(app, (state) => {
+					const found = state.active.find((c) => c.id === contributionId);
+					if (!found) return { changed: false, result: { error: 'Contribution not found' } };
 
-				if (contributionIndex === -1) {
-					return { error: 'Contribution not found' };
-				}
+					// Can't complete if there's no draft PR yet
+					const { draftPrNumber, draftPrUrl } = found;
+					if (!draftPrNumber || !draftPrUrl) {
+						return {
+							changed: false,
+							result: {
+								error: 'No draft PR exists yet. Make a commit to create the PR first.',
+							},
+						};
+					}
 
-				const contribution = state.active[contributionIndex];
-
-				// Can't complete if there's no draft PR yet
-				if (!contribution.draftPrNumber || !contribution.draftPrUrl) {
-					return { error: 'No draft PR exists yet. Make a commit to create the PR first.' };
-				}
-
-				contribution.status = 'completing';
-				await writeState(app, state);
+					found.status = 'completing';
+					return {
+						changed: true,
+						result: { contribution: { ...found, draftPrNumber, draftPrUrl } },
+					};
+				});
+				if (!claimed.contribution) return { error: claimed.error };
+				const { contribution } = claimed;
 
 				// Mark PR as ready (use upstreamSlug for fork contributions)
 				const upstreamSlug =
@@ -312,9 +317,14 @@ export function registerLifecycleHandlers({
 					upstreamSlug
 				);
 				if (!readyResult.success) {
-					contribution.status = 'failed';
-					contribution.error = readyResult.error;
-					await writeState(app, state);
+					await updateState(app, (state) => {
+						const failed = state.active.find((c) => c.id === contributionId);
+						if (failed) {
+							failed.status = 'failed';
+							failed.error = readyResult.error;
+						}
+						return { changed: !!failed, result: undefined };
+					});
 					return { error: readyResult.error };
 				}
 
@@ -373,62 +383,15 @@ export function registerLifecycleHandlers({
 					tasksCompleted: finalTasksCompleted,
 				};
 
-				// Update state
-				state.active.splice(contributionIndex, 1);
-				state.history.push(completed);
-
-				// Update stats
-				state.stats.totalContributions += 1;
-				state.stats.totalDocumentsProcessed += completed.documentsProcessed;
-				state.stats.totalTasksCompleted += completed.tasksCompleted;
-				state.stats.totalTokensUsed +=
-					completed.tokenUsage.inputTokens + completed.tokenUsage.outputTokens;
-				state.stats.totalTimeSpent += completed.timeSpent;
-				state.stats.estimatedCostDonated += completed.tokenUsage.totalCost;
-
-				if (!state.stats.repositoriesContributed.includes(contribution.repoSlug)) {
-					state.stats.repositoriesContributed.push(contribution.repoSlug);
-				}
-
-				state.stats.lastContributionAt = completed.completedAt;
-				if (!state.stats.firstContributionAt) {
-					state.stats.firstContributionAt = completed.completedAt;
-				}
-
-				// Update streak by week (check if last contribution was this week or last week)
-				const getWeekNumber = (date: Date): string => {
-					const d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
-					const dayNum = d.getUTCDay() || 7;
-					d.setUTCDate(d.getUTCDate() + 4 - dayNum);
-					const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
-					const weekNo = Math.ceil(((d.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
-					return `${d.getUTCFullYear()}-W${weekNo}`;
-				};
-				const currentWeek = getWeekNumber(new Date());
-				const lastWeek = state.stats.lastContributionDate;
-				if (lastWeek) {
-					// Calculate previous week
-					const oneWeekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
-					const previousWeek = getWeekNumber(oneWeekAgo);
-					if (lastWeek === previousWeek || lastWeek === currentWeek) {
-						// Only increment if this is a new week (not same week contribution)
-						if (lastWeek !== currentWeek) {
-							state.stats.currentStreak += 1;
-						}
-						// If same week, streak stays the same (already counted this week)
-					} else {
-						// Gap of more than one week, reset streak
-						state.stats.currentStreak = 1;
+				// Update state. An overlapping call may have moved it to history already;
+				// it is credited once.
+				await updateState(app, (state) => {
+					state.active = state.active.filter((c) => c.id !== contributionId);
+					if (!state.history.some((c) => c.id === contributionId)) {
+						recordCompletedContributionStats(state, completed);
 					}
-				} else {
-					state.stats.currentStreak = 1;
-				}
-				state.stats.lastContributionDate = currentWeek;
-				if (state.stats.currentStreak > state.stats.longestStreak) {
-					state.stats.longestStreak = state.stats.currentStreak;
-				}
-
-				await writeState(app, state);
+					return { changed: true, result: undefined };
+				});
 
 				logger.info('Contribution completed', LOG_CONTEXT, {
 					contributionId,
@@ -453,14 +416,10 @@ export function registerLifecycleHandlers({
 		createIpcHandler(
 			handlerOpts('cancel'),
 			async (contributionId: string, cleanup?: boolean): Promise<{ cancelled: boolean }> => {
-				const state = await readState(app);
-				const index = state.active.findIndex((c) => c.id === contributionId);
-
-				if (index === -1) {
+				const contribution = (await readState(app)).active.find((c) => c.id === contributionId);
+				if (!contribution) {
 					return { cancelled: false };
 				}
-
-				const contribution = state.active[index];
 
 				// Optionally cleanup local files. localPath is renderer-supplied and a
 				// user may legitimately choose any working directory, so confirm the
@@ -483,8 +442,10 @@ export function registerLifecycleHandlers({
 				}
 
 				// Remove from active
-				state.active.splice(index, 1);
-				await writeState(app, state);
+				await updateState(app, (state) => {
+					state.active = state.active.filter((c) => c.id !== contributionId);
+					return { changed: true, result: undefined };
+				});
 
 				logger.info('Contribution cancelled', LOG_CONTEXT, { contributionId });
 

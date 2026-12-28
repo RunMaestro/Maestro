@@ -29,6 +29,7 @@
 import { defaultSchema } from 'rehype-sanitize';
 import type { Schema } from 'hast-util-sanitize';
 import { CODEX_DIRECTIVE_DATA_ATTRIBUTES } from './remarkCodexDirectives';
+import { OPEN_FENCE_PROPERTY } from './remarkOpenDataviewFence';
 
 /** SVG container + presentation element tag names (hast tagName form). */
 const SVG_TAG_NAMES = [
@@ -84,8 +85,10 @@ const SVG_TAG_NAMES = [
 const MAESTRO_DATA_ATTRIBUTES = [
 	'dataMaestroFile',
 	'dataMaestroFromTree',
+	'dataMaestroHeading',
 	'dataMaestroImage',
 	'dataMaestroWidth',
+	OPEN_FENCE_PROPERTY,
 	...Object.values(CODEX_DIRECTIVE_DATA_ATTRIBUTES),
 ];
 
@@ -200,7 +203,19 @@ export const svgSanitizeSchema: Schema = {
 	// `fill="url(#grad)"` targets and same-document anchors working.
 	protocols: {
 		...defaultSchema.protocols,
-		href: [...(defaultSchema.protocols?.href ?? []), 'maestro', 'maestro-file', 'file', 'tel', '#'],
+		href: [
+			...(defaultSchema.protocols?.href ?? []),
+			'maestro',
+			'maestro-file',
+			'file',
+			'tel',
+			'#',
+			// Per-link browser routing hints (src/shared/urlRoutingHint.ts).
+			'maestro+http',
+			'maestro+https',
+			'system+http',
+			'system+https',
+		],
 		src: [...(defaultSchema.protocols?.src ?? []), 'maestro', 'maestro-file', 'file'],
 		xlinkHref: ['http', 'https', '#'],
 	},

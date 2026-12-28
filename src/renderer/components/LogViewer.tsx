@@ -15,7 +15,7 @@ import {
 import type { Theme } from '../types';
 import { blendColors, readableTextOn, transparentize } from '../../shared/colorContrast';
 import { formatShortcutKeys } from '../utils/shortcutFormatter';
-import { useThrottledCallback } from '../hooks';
+import { useThrottledCallback } from '../hooks/utils/useThrottle';
 import { useModalLayer } from '../hooks/ui/useModalLayer';
 import { usePhoneLayout } from '../hooks/ui/useViewportBreakpoint';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
@@ -26,6 +26,7 @@ import { useSessionStore } from '../stores/sessionStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { logger } from '../utils/logger';
 import { formatRelativeTime } from '../../shared/formatters';
+import { ShortcutKeys } from './ui/ShortcutKeys';
 
 interface SystemLogEntry {
 	timestamp: number;
@@ -115,11 +116,11 @@ export function LogViewer({
 	const phone = usePhoneLayout();
 	const [searchQuery, setSearchQuery] = useState('');
 
-	// Resolve agent name to session ID for navigation from autorun/cue pills
-	const sessions = useSessionStore((s) => s.sessions);
+	// Resolve agent name to session ID on demand without subscribing LogViewer to every session update
 	const resolveSessionByName = useCallback(
-		(name: string): string | undefined => sessions.find((s) => s.name === name)?.id,
-		[sessions]
+		(name: string): string | undefined =>
+			useSessionStore.getState().sessions.find((s) => s.name === name)?.id,
+		[]
 	);
 
 	// Determine which log levels are enabled based on current log level setting
@@ -776,7 +777,8 @@ export function LogViewer({
 											log.level !== 'cue' &&
 											log.context && (
 												<span
-													className="text-xs px-1.5 py-0.5 rounded font-mono"
+													className="truncate min-w-0 max-w-full text-xs px-1.5 py-0.5 rounded font-mono"
+													title={log.context}
 													style={{
 														backgroundColor: theme.colors.bgMain,
 														color: theme.colors.accent,
@@ -821,7 +823,7 @@ export function LogViewer({
 												const canNavigate = onSessionClick && sessionId;
 												return (
 													<span
-														className={`text-xs px-1.5 py-0.5 rounded flex items-center gap-1${canNavigate ? ' cursor-pointer hover:brightness-125' : ''}`}
+														className={`min-w-0 max-w-full text-xs px-1.5 py-0.5 rounded flex items-center gap-1${canNavigate ? ' cursor-pointer hover:brightness-125' : ''}`}
 														style={agentPillStyle(theme.colors.success)}
 														onClick={
 															canNavigate
@@ -834,7 +836,7 @@ export function LogViewer({
 														title={canNavigate ? `Jump to ${log.context}` : undefined}
 													>
 														<Pencil className="w-3 h-3" />
-														{log.context}
+														<span className="truncate">{log.context}</span>
 													</span>
 												);
 											})()}
@@ -846,7 +848,7 @@ export function LogViewer({
 												const canNavigate = onSessionClick && sessionId;
 												return (
 													<span
-														className={`text-xs px-1.5 py-0.5 rounded flex items-center gap-1${canNavigate ? ' cursor-pointer hover:brightness-125' : ''}`}
+														className={`min-w-0 max-w-full text-xs px-1.5 py-0.5 rounded flex items-center gap-1${canNavigate ? ' cursor-pointer hover:brightness-125' : ''}`}
 														style={agentPillStyle(getLevelColor('cue'))}
 														onClick={
 															canNavigate
@@ -859,7 +861,7 @@ export function LogViewer({
 														title={canNavigate ? `Jump to ${log.context}` : undefined}
 													>
 														<Pencil className="w-3 h-3" />
-														{log.context}
+														<span className="truncate">{log.context}</span>
 													</span>
 												);
 											})()}
@@ -917,14 +919,8 @@ export function LogViewer({
 						color: theme.colors.textDim,
 					}}
 				>
-					Press{' '}
-					<kbd
-						className="px-1.5 py-0.5 rounded mx-1 font-bold"
-						style={{ backgroundColor: theme.colors.bgActivity }}
-					>
-						{formatShortcutKeys(['Meta', 'f'])}
-					</kbd>{' '}
-					to search
+					Press <ShortcutKeys theme={theme} keys={['Meta', 'f']} size="sm" className="mx-1" /> to
+					search
 				</div>
 			)}
 

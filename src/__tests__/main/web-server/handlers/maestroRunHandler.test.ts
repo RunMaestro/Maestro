@@ -4,10 +4,7 @@
 // request id attached so the CLI on the far end never hangs.
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
+import { WebSocket } from 'ws';
 
 vi.mock('../../../../main/plugins/plugin-manager-singleton', () => ({
 	getPluginManager: () => null,
@@ -32,7 +29,7 @@ import type { WebClient } from '../../../../main/web-server/handlers/messageHand
 
 function createMockClient(): WebClient {
 	return {
-		socket: { send: vi.fn() } as unknown as WebClient['socket'],
+		socket: { readyState: WebSocket.OPEN, send: vi.fn() } as unknown as WebClient['socket'],
 		id: 'client-1',
 		connectedAt: 0,
 	};

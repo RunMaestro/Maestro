@@ -28,6 +28,7 @@
  * reaches the start of the file.
  */
 
+import { isTranscriptParked } from '../../../shared/parkedTranscript';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AITab, Session } from '../../types';
 import { selectSessionById, updateSessionWith, useSessionStore } from '../../stores/sessionStore';
@@ -39,7 +40,10 @@ import {
 	transcriptMessagesToLogEntries,
 	type TranscriptMessage,
 } from '../../utils/transcriptMessages';
-import { resolveSessionProjectPath } from '../../components/AgentSessionsBrowser/utils/sessionProjectPath';
+import {
+	resolveSessionProjectPath,
+	type SessionProjectPathSource,
+} from '../../components/AgentSessionsBrowser/utils/sessionProjectPath';
 
 /** Provider messages pulled in per "load earlier" step. */
 export const TRANSCRIPT_BACKFILL_PAGE = 250;
@@ -77,7 +81,7 @@ export interface TranscriptBackfill {
 }
 
 export function useTranscriptBackfill(
-	session: Session,
+	session: Pick<Session, 'id' | 'toolType'> & SessionProjectPathSource,
 	activeTab: AITab | undefined,
 	options: UseTranscriptBackfillOptions = {}
 ): TranscriptBackfill {
@@ -135,6 +139,8 @@ export function useTranscriptBackfill(
 				const tab = selectSessionById(sessionId)(useSessionStore.getState())?.aiTabs?.find(
 					(t) => t.id === tabId
 				);
+				// Its own rows are still on their way from disk: a page put before them would repeat them.
+				if (tab && isTranscriptParked(tab)) return;
 				const visible = tab?.logs ?? [];
 
 				for (let step = 0; step < MAX_WIDEN_STEPS_PER_LOAD; step++) {
@@ -149,7 +155,9 @@ export function useTranscriptBackfill(
 						toolType || 'claude-code',
 						projectRoot,
 						agentSessionId,
-						{ offset: 0, limit: nextWindow },
+						// Text and images only: each step re-reads from offset 0, so tool
+						// output would otherwise cross IPC again on every widening.
+						{ offset: 0, limit: nextWindow, omitToolUse: true },
 						sshRemoteId
 					);
 					// The tab may have changed while that read was outstanding. Anything

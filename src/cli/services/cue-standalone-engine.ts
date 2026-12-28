@@ -23,7 +23,7 @@
  *    would mean either duplicating a chunk of the desktop's Electron
  *    bootstrap or half-initializing it - both worse than the gap. Resolution
  *    instead runs the first two rungs of the desktop's own precedence
- *    (`resolveCueAgentBinary`): the agent's own custom path, then the
+ *    (`resolveAgentBinary`): the agent's own custom path, then the
  *    provider-level one (`getAgentCustomPath()`, read straight from the
  *    settings JSON file). Past those it leaves the bare command name for
  *    `spawn()`'s own PATH search, which is correct for the common case (the
@@ -63,6 +63,8 @@
 // broke a real docker-based smoke test of an UNRELATED command). Dynamic
 // imports defer that whole graph to the moment a subscription actually fires.
 import type { CueEngine, CueEngineDeps } from '../../main/cue/cue-engine';
+import type { CueEscalationGate } from '../../main/cue/policy/cue-escalation-gate';
+import type { CuePolicyService } from '../../main/cue/policy/cue-policy-service';
 import type { CueAutoRunLaunchParams } from '../../main/cue/cue-autorun-executor';
 import type { SshRemoteSettingsStore } from '../../main/utils/ssh-remote-resolver';
 // The one static VALUE import from that graph, and safe: the router takes
@@ -76,7 +78,9 @@ import {
 import type { CueRunResult } from '../../shared/cue/contracts';
 import type { CueExternalNotification } from '../../main/cue/cue-notify-webhook';
 import { formatJsonLogLine } from '../../shared/jsonLogLine';
+import { errorText } from '../../shared/serializeError';
 import {
+	readLiveSessions,
 	readSessions,
 	readSshRemotes,
 	getAgentCustomPath,
@@ -104,7 +108,7 @@ function loadExecutorsUncached() {
 		// kills through it (see CueEngineDeps.countLiveCueProcesses).
 		import('../../main/cue/cue-process-lifecycle'),
 		import('../../main/cue/cue-autorun-executor'),
-		import('../../main/cue/cue-agent-binary'),
+		import('../../shared/maestro-lib/launch/agent-binary'),
 	]).then(([, executor, shell, cli, notify, authDetector, lifecycle, autoRun, agentBinary]) => ({
 		countLiveCueProcesses: () => lifecycle.getActiveProcessMap().size,
 		killAllCueProcessesNow: lifecycle.stopAllProcesses,
@@ -112,7 +116,7 @@ function loadExecutorsUncached() {
 		stopCueRun: executor.stopCueRun,
 		getActiveProcesses: executor.getActiveProcesses,
 		executeCueAutoRun: autoRun.executeCueAutoRun,
-		resolveCueAgentBinary: agentBinary.resolveCueAgentBinary,
+		resolveAgentBinary: agentBinary.resolveAgentBinary,
 		executeCueShell: shell.executeCueShell,
 		executeCueCli: cli.executeCueCli,
 		executeCueNotify: notify.executeCueNotify,
@@ -215,10 +219,6 @@ export const AUTO_RUN_NEEDS_HOST =
 	'Auto Run actions need `maestro-cli host`: this Cue engine has no runtime to run an Auto Run in. ' +
 	'Stop it and run `maestro-cli host start`, or use the desktop app.';
 
-function errorText(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
-}
-
 type LoadedExecutors = Awaited<ReturnType<typeof loadExecutorsUncached>>;
 
 /**
@@ -312,13 +312,26 @@ function buildOnCueRun(
 	onLog: StandaloneCueLog,
 	onExternalNotification: ((notification: CueExternalNotification) => void) | undefined,
 	runAutoRun: StandaloneCueAutoRun | undefined,
-	autoRunStops: Map<string, AbortController>
+	autoRunStops: Map<string, AbortController>,
+	policyService?: CuePolicyService
 ): CueEngineDeps['onCueRun'] {
 	return async (params) => {
 		const executors = await loadExecutors();
 		const deps: CueRunActionDeps = {
-			executeCuePrompt: executors.executeCuePrompt,
-			executeCueShell: executors.executeCueShell,
+			executeCuePrompt: policyService
+				? (config) =>
+						executors.executeCuePrompt({
+							...config,
+							policyService: config.policyService ?? policyService,
+						})
+				: executors.executeCuePrompt,
+			executeCueShell: policyService
+				? (config) =>
+						executors.executeCueShell({
+							...config,
+							policyService: config.policyService ?? policyService,
+						})
+				: executors.executeCueShell,
 			executeCueCli: executors.executeCueCli,
 			stopCueRun: executors.stopCueRun,
 			findSession: (sessionId) =>
@@ -326,7 +339,7 @@ function buildOnCueRun(
 			// Point 1 (module doc): the agent's own binary first, then the
 			// provider's, else spawn()'s own PATH search.
 			resolveAgentBinary: ({ session }) =>
-				executors.resolveCueAgentBinary({
+				executors.resolveAgentBinary({
 					sessionCustomPath: session.customPath,
 					providerCustomPath: getAgentCustomPath(session.toolType),
 					sshEnabled: session.sessionSshRemoteConfig?.enabled === true,
@@ -411,14 +424,24 @@ export interface StandaloneCueEngineOptions {
 	onLockLost?: () => void;
 	/** See `CueEngineDeps.onDrainPhase`. */
 	onDrainPhase?: CueEngineDeps['onDrainPhase'];
+	/** See `CueEngineDeps.onPreventSleep`: a run (`cue:run:<id>`) or a schedule began. */
+	onPreventSleep?: CueEngineDeps['onPreventSleep'];
+	/** See `CueEngineDeps.onAllowSleep`: a run or a schedule ended. */
+	onAllowSleep?: CueEngineDeps['onAllowSleep'];
 	/**
 	 * Told every `action: notify` run and every run that failed on an expired
 	 * agent login (`--notify-webhook`). Must not throw or block; it is called
 	 * inline with the run.
 	 */
 	onExternalNotification?: (notification: CueExternalNotification) => void;
+	/** Optional pre-built CuePolicyService override (primarily for tests or custom host wiring). */
+	policyService?: CuePolicyService;
+	/** Optional pre-built CP5 escalation gate override (primarily for tests). */
+	escalationGate?: CueEscalationGate;
 	/** How an `action: autorun` subscription runs. Absent means it cannot: the run fails and says why. */
 	runAutoRun?: StandaloneCueAutoRun;
+	/** Optional Maestro data directory override for policy runtime initialization (defaults to `resolveUserDataDir()`). */
+	dataDir?: string;
 }
 
 /** Build the full `CueEngineDeps` for a standalone runner. Exported separately from the engine construction so a caller (tests, `inspect`) can build deps without booting a real engine loop. */
@@ -430,12 +453,21 @@ export function buildStandaloneCueEngineDeps(
 	// stopping it is aborting the signal its runner was handed.
 	const autoRunStops = new Map<string, AbortController>();
 	return {
-		getSessions: () => readSessions(),
+		getSessions: () => readLiveSessions(),
+		// The history prune rolls old runs up into permanent daily statistics. The
+		// stats DB and the provider transcripts the desktop reads are not loadable
+		// here, so name each run's provider from the stored agents and let the
+		// run's own recorded stream usage supply the tokens.
+		resolveRunAttribution: async () => ({
+			tokensByProvider: new Map(),
+			agentTypeBySession: new Map(readSessions().map((s) => [s.id, s.toolType])),
+		}),
 		onCueRun: buildOnCueRun(
 			onLog,
 			options.onExternalNotification,
 			options.runAutoRun,
-			autoRunStops
+			autoRunStops,
+			options.policyService
 		),
 		onStopCueRun: (runId) => {
 			const autoRunStop = autoRunStops.get(runId);
@@ -452,6 +484,9 @@ export function buildStandaloneCueEngineDeps(
 		runnerMode: 'standalone',
 		...(options.onLockLost ? { onLockLost: options.onLockLost } : {}),
 		...(options.onDrainPhase ? { onDrainPhase: options.onDrainPhase } : {}),
+		...(options.onPreventSleep ? { onPreventSleep: options.onPreventSleep } : {}),
+		...(options.onAllowSleep ? { onAllowSleep: options.onAllowSleep } : {}),
+		...(options.escalationGate ? { escalationGate: options.escalationGate } : {}),
 		// The drain's process accounting. Before the first run fires the
 		// executors are not loaded, so there is nothing alive to count or kill.
 		countLiveCueProcesses: () => settledExecutors?.countLiveCueProcesses() ?? 0,
@@ -473,8 +508,57 @@ export async function createStandaloneCueEngine(
 	// for something else entirely (`cue schedule`, `cue list`) should not pay
 	// the load cost for. Every `cue-engine` subcommand is the one place that
 	// cost is worth paying.
-	const { CueEngine: CueEngineCtor } = await import('../../main/cue/cue-engine');
-	return new CueEngineCtor(buildStandaloneCueEngineDeps(options));
+	const [
+		{ CueEngine: CueEngineCtor },
+		{ CueEscalationGate: CueEscalationGateCtor },
+		policyRuntime,
+	] = await Promise.all([
+		import('../../main/cue/cue-engine'),
+		import('../../main/cue/policy/cue-escalation-gate'),
+		import('../../main/cue/policy/cue-policy-runtime'),
+	]);
+
+	const onLog = options.onLog ?? consoleCueLog;
+	let engineRef: CueEngine | null = null;
+
+	// Eagerly initialize and install the headless policy service BEFORE creating
+	// the CueEngine or arming any trigger source so trigger guards (SusFactor
+	// fail-closed / enterprise ceiling), prompt execution (external permission
+	// defaults / managed ceiling), and the escalation gate all share one active
+	// policy authority.
+	const policyService: CuePolicyService =
+		options.policyService ??
+		(
+			await policyRuntime.createCuePolicyServiceForDataDir({
+				...(options.dataDir ? { dataDir: options.dataDir } : {}),
+				useWorker: false,
+				headless: true,
+			})
+		).service;
+	policyRuntime.setDesktopCuePolicyService(policyService);
+
+	// Standalone headless runner ALWAYS fails closed on runtime boundary hits
+	// (never parks interactive escalations) and forwards structured escalation
+	// metadata to `--notify-webhook` (PM-03 / PR-3A).
+	const escalationGate =
+		options.escalationGate ??
+		new CueEscalationGateCtor({
+			policyService: async () => policyService,
+			headless: true,
+			isDraining: () => engineRef?.isDraining() ?? false,
+			onLog: (level, message, data) => onLog(level, message, data),
+			onExternalNotification: options.onExternalNotification,
+		});
+	policyRuntime.setActiveCueEscalationGate(escalationGate);
+
+	engineRef = new CueEngineCtor(
+		buildStandaloneCueEngineDeps({
+			...options,
+			policyService,
+			escalationGate,
+		})
+	);
+	return engineRef;
 }
 
 /** A stopped child is given SIGTERM and then, after the stop ladder's grace period, SIGKILL. This outlasts both. */

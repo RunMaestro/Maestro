@@ -1,7 +1,11 @@
 import { useCallback } from 'react';
 import type { MutableRefObject } from 'react';
 import type { AgentError, BatchRunState } from '../../../types';
-import { isMirroredBatchRun, useBatchStore } from '../../../stores/batchStore';
+import {
+	isMirroredBatchRun,
+	noteAutoRunEndingOnAgentError,
+	useBatchStore,
+} from '../../../stores/batchStore';
 import { cancelPendingAutoResume, clearAutoResume } from '../../../stores/autoRunResumeStore';
 import type { BatchAction } from '../batchReducer';
 import type { UseTimeTrackingReturn } from '../useTimeTracking';
@@ -17,6 +21,8 @@ export interface UseBatchControlActionsDeps {
 	broadcastAutoRunState: (sessionId: string, state: BatchRunState | null) => void;
 	dispatch: (action: BatchAction) => void;
 	errorResolutionRefs: MutableRefObject<Record<string, ErrorResolutionEntry>>;
+	/** The error the last resume cleared, for a goal turn that settles only after it. */
+	resumedErrorRefs: MutableRefObject<Record<string, AgentError>>;
 	stopRequestedRefs: MutableRefObject<Record<string, boolean>>;
 	isMountedRef: MutableRefObject<boolean>;
 	/** A paused run is not running: its clock stops until resume or skip. */
@@ -49,6 +55,7 @@ export function useBatchControlActions({
 	broadcastAutoRunState,
 	dispatch,
 	errorResolutionRefs,
+	resumedErrorRefs,
 	stopRequestedRefs,
 	isMountedRef,
 	timeTracking,
@@ -75,6 +82,9 @@ export function useBatchControlActions({
 			// the attempt count has served its purpose.
 			clearAutoResume(sessionId);
 			stopRequestedRefs.current[sessionId] = true;
+			// Before SET_STOPPING clears the error: a task still in flight ends the
+			// run later, after the pause it was stopped from is gone.
+			noteAutoRunEndingOnAgentError(sessionId);
 			const errorResolution = errorResolutionRefs.current[sessionId];
 			if (errorResolution) {
 				errorResolution.resolve('abort');
@@ -208,6 +218,9 @@ export function useBatchControlActions({
 			// `clear` - see autoRunResumeStore.
 			cancelPendingAutoResume(sessionId);
 
+			const resumedError = useBatchStore.getState().batchRunStates[sessionId]?.error;
+			if (resumedError) resumedErrorRefs.current[sessionId] = resumedError;
+
 			resumeTracking(sessionId);
 			dispatch({ type: 'CLEAR_ERROR', sessionId });
 			const currentState = useBatchStore.getState().batchRunStates[sessionId];
@@ -227,7 +240,14 @@ export function useBatchControlActions({
 				delete errorResolutionRefs.current[sessionId];
 			}
 		},
-		[broadcastAutoRunState, dispatch, errorResolutionRefs, isMountedRef, resumeTracking]
+		[
+			broadcastAutoRunState,
+			dispatch,
+			errorResolutionRefs,
+			isMountedRef,
+			resumeTracking,
+			resumedErrorRefs,
+		]
 	);
 
 	/**
@@ -243,6 +263,7 @@ export function useBatchControlActions({
 
 			clearAutoResume(sessionId);
 			stopRequestedRefs.current[sessionId] = true;
+			noteAutoRunEndingOnAgentError(sessionId);
 			const errorResolution = errorResolutionRefs.current[sessionId];
 			if (errorResolution) {
 				errorResolution.resolve('abort');

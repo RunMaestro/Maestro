@@ -1,5 +1,7 @@
 import type React from 'react';
 import type { BrowserTab } from '../../../shared/browserPage';
+import type { TypedMark } from '../../../shared/typedWords';
+import type { BrowserViewportPreset } from '../../../shared/browserViewport';
 import type {
 	Theme,
 	BatchRunState,
@@ -7,6 +9,7 @@ import type {
 	FilePreviewTab,
 	AgentError,
 	QueuedItem,
+	ModalSaveOutcome,
 	QueuedItemEditPatch,
 } from '../../types';
 import type {
@@ -14,8 +17,10 @@ import type {
 	PublishTextAsGistOptions,
 } from '../../hooks/tabs/useTabExportHandlers';
 import type { ForceSendEligibility, SteerEligibility } from '../../utils/executionQueue';
+import type { FileLinkClickOptions } from '../../utils/fileLinks/clickOptions';
 
 export interface SlashCommand {
+	source?: string;
 	command: string;
 	description: string;
 }
@@ -38,6 +43,10 @@ export interface MainPanelHandle {
 	focusBrowserAddressBar: () => void;
 	/** Open the in-page find bar in the active browser tab */
 	openBrowserFind: () => void;
+	/** Turn Design Mode on or off in the active browser tab */
+	toggleBrowserDesignMode: () => void;
+	/** Show the active browser tab's page at a viewport preset ('fit' fills the tab) */
+	setBrowserViewportPreset: (preset: BrowserViewportPreset) => void;
 	/** Navigate back in the active browser tab's history */
 	browserBack: () => void;
 	/** Navigate forward in the active browser tab's history */
@@ -93,7 +102,10 @@ export interface MainPanelProps {
 	selectedAtMentionIndex?: number;
 
 	// Setters
-	setGitDiffPreview: (preview: string | null) => void;
+	setGitDiffPreview: (
+		preview: string | null,
+		target?: import('../../stores/modalStore').GitDiffTarget
+	) => void;
 	setLogViewerOpen: (open: boolean) => void;
 	setAgentSessionsOpen: (open: boolean) => void;
 	setMemoryViewerOpen: (open: boolean) => void;
@@ -147,11 +159,11 @@ export interface MainPanelProps {
 	onUploadFiles?: (files: File[]) => void;
 	getContextColor: (usage: number, theme: Theme) => string;
 	setActiveSessionId: (id: string) => void;
-	onDeleteLog?: (logId: string) => number | null;
+	onDeleteLog?: (logId: string) => number | null | Promise<number | null>;
 	onRemoveQueuedItem?: (itemId: string) => void;
 	onTogglePauseQueuedItem?: (itemId: string) => void;
 	onMergeQueuedItem?: (itemId: string) => void;
-	onEditQueuedItem?: (itemId: string, patch: QueuedItemEditPatch) => void;
+	onEditQueuedItem?: (itemId: string, patch: QueuedItemEditPatch) => Promise<ModalSaveOutcome>;
 	onReorderQueuedItem?: (fromIndex: number, toIndex: number, tabId?: string) => void;
 	onForceSendQueuedItem?: (itemId: string) => void;
 	forcedParallelEnabled?: boolean;
@@ -191,13 +203,13 @@ export interface MainPanelProps {
 	onOpenTabSearch?: () => void;
 	/** Handler to open output/message search (Cmd+F) */
 	onOpenOutputSearch?: () => void;
-	/** Open cross-tab message search (Opt+Cmd+F) */
-	onOpenCrossTabSearch?: () => void;
 	// Bulk tab close operations
 	onCloseAllTabs?: () => void;
 	onCloseOtherTabs?: (pivotTabId?: string) => void;
 	onCloseTabsLeft?: (pivotTabId?: string) => void;
 	onCloseTabsRight?: (pivotTabId?: string) => void;
+	/** Close every tab in a tiled group (the group chip confirms first) */
+	onCloseTabGroup?: (groupId: string) => void;
 
 	// Unified tab system (Phase 4) - file preview tabs integrated with AI tabs
 	unifiedTabs?: UnifiedTab[];
@@ -252,7 +264,7 @@ export interface MainPanelProps {
 	// Prompt composer modal
 	onOpenPromptComposer?: () => void;
 	// Replay a user message (AI mode)
-	onReplayMessage?: (text: string, images?: string[]) => void;
+	onReplayMessage?: (text: string, images?: string[], typed?: TypedMark) => void;
 	onForkConversation?: (logId: string) => void;
 	// In-place recovery from session_not_found errors. Triggered by the
 	// SessionRecoveryCard inside system log entries that carry a
@@ -269,7 +281,7 @@ export interface MainPanelProps {
 	fileTree?: import('../../types/fileTree').FileNode[];
 	// Callback when a file link is clicked in AI response
 	// options.openInNewTab: true = open in new tab adjacent to current, false = replace current tab content
-	onFileClick?: (relativePath: string, options?: { openInNewTab?: boolean }) => void;
+	onFileClick?: (relativePath: string, options?: FileLinkClickOptions) => void;
 	// File tree refresh callback (used when saving chat content to disk)
 	refreshFileTree?: (
 		sessionId: string

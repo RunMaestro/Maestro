@@ -340,9 +340,9 @@ selectModalData(id); // (state) => ModalDataFor<T> | undefined
 selectModal(id); // (state) => ModalEntry<ModalDataFor<T>> | undefined
 ```
 
-### ModalContext Compatibility
+### Opening and Closing
 
-`getModalActions()` returns a compatibility layer with the old ModalContext API shape (e.g., `setSettingsModalOpen(true)`). `useModalActions()` hook provides the same reactive API for components still using the old pattern.
+Call the store's own actions: `useModalStore.getState().openModal('settings')` from a handler, or `openModal` / `closeModal` read through `useModalStore` in a component. The old ModalContext compatibility layer (`getModalActions()`, `useModalActions()`, the `set*Open` setters) was retired in dedup-r3 wave A; do not bring it back.
 
 ---
 
@@ -654,23 +654,62 @@ The `Session` interface (defined in `src/renderer/types/index.ts`) represents an
 
 Each AI tab within a session:
 
-| Field            | Type           | Purpose                                                                            |
-| ---------------- | -------------- | ---------------------------------------------------------------------------------- |
-| `id`             | `string`       | Tab identifier                                                                     |
-| `name`           | `string?`      | Custom tab name                                                                    |
-| `logs`           | `LogEntry[]`   | Conversation log entries                                                           |
-| `agentSessionId` | `string?`      | Provider session ID for resume                                                     |
-| `state`          | Tab state      | Idle/busy per-tab                                                                  |
-| `readOnlyMode`   | `boolean?`     | Read-only/plan mode                                                                |
-| `saveToHistory`  | `boolean`      | Whether to save completions                                                        |
-| `showThinking`   | `ThinkingMode` | `'off' \| 'on' \| 'sticky'`                                                        |
-| `customModel`    | `string?`      | Per-tab model override (falls back to `Session.customModel`, then agent default)   |
-| `customEffort`   | `string?`      | Per-tab effort override (falls back to `Session.customEffort`, then agent default) |
-| `starred`        | `boolean?`     | Starred tab flag                                                                   |
-| `hasUnread`      | `boolean?`     | Unread indicator                                                                   |
-| `agentError`     | `AgentError?`  | Per-tab error state                                                                |
+| Field                | Type                       | Purpose                                                                                                                                                                   |
+| -------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                 | `string`                   | Tab identifier                                                                                                                                                            |
+| `name`               | `string?`                  | Custom tab name                                                                                                                                                           |
+| `logs`               | `LogEntry[]`               | Conversation log entries                                                                                                                                                  |
+| `agentSessionId`     | `string?`                  | Provider session ID for resume                                                                                                                                            |
+| `state`              | Tab state                  | Idle/busy per-tab                                                                                                                                                         |
+| `readOnlyMode`       | `boolean?`                 | Read-only/plan mode                                                                                                                                                       |
+| `saveToHistory`      | `boolean`                  | Whether to save completions                                                                                                                                               |
+| `showThinking`       | `ThinkingMode`             | `'off' \| 'on' \| 'sticky'`                                                                                                                                               |
+| `customModel`        | `string?`                  | Per-tab model override (falls back to `Session.customModel`, then agent default)                                                                                          |
+| `customEffort`       | `string?`                  | Per-tab effort override (falls back to `Session.customEffort`, then agent default)                                                                                        |
+| `cyberAccessProgram` | `CodexCyberAccessProgram?` | Per-tab Codex Daybreak override (falls back to `Session.cyberAccessProgram`, then config.toml). Travels with the model: a spawn that takes the tab's model takes this too |
+| `starred`            | `boolean?`                 | Starred tab flag                                                                                                                                                          |
+| `hasUnread`          | `boolean?`                 | Unread indicator                                                                                                                                                          |
+| `agentError`         | `AgentError?`              | Per-tab error state                                                                                                                                                       |
 
 **Model/effort resolution chain** (used at user-facing spawn time in `useInputProcessing` and `agentStore.processQueuedItem`): `tab.customModel ?? session.customModel ?? agentConfig.model`. The MainPanel model/effort pill writes to the active tab via `tabStore.setTabModel`/`setTabEffort` - only the Edit Agent modal mutates `session.customModel`/`customEffort`. Programmatic spawns (Auto Run batch, synopsis, Cue, group chat, fork/merge) intentionally read the session value only.
+
+### Model and Effort Discovery State
+
+Persisted selections and discovery menus have different lifetimes. Reuse
+`useAgentModelEffortOptions` and `resolveModelEffort` for live tab displays;
+empty strings inherit the next default in that resolver. Grok discovery uses an
+optional memoized `AgentDiscoveryRequest['context']`, separate from the saved
+model/effort. MainPanel and ModelEffortModal supply the selected agent's actual
+cwd, custom executable, raw optional environment, both SSH identifiers and
+tab/draft overrides. ModelEffortModal binds draft picks to the agent/tab target.
+The host resolves provider/global settings and account ownership.
+
+The queued-message editor instead uses captured `item.turnSettings` when
+present. A captured undefined value means provider default; it must not pick up
+a later live tab/session override. Only older items without captured settings
+fall back to `codifyTurnSettings`. Auto Run keeps run overrides separate and
+uses the selected open worktree's context; new/closed/unresolved worktree targets
+withhold Grok discovery until their identity is known.
+
+Memoize context across unchanged renders and replace it when the selected
+owner, cwd, executable, environment, host or model/effort changes. Preserve
+absent environment overrides, explicit empty replacements and blank unsets.
+The shared hooks debounce Grok requests by 300 ms but immediately hide stale
+menus (and, in the options hook, defaults), then ignore late responses for the
+old context. A settled `loaded` flag or a nonempty fallback list is not catalog
+validation. Consume the shared `discovered`, `configured-fallback` and
+`unavailable` statuses; preserve manual Grok selections instead of clearing or
+rewriting them because a lookup failed or omitted them. Other providers retain
+their existing discovery/control paths.
+
+Current limits: local Group Chat and Director Notes lack a selected discovery
+workspace and retain manual entry; no home cwd is inferred. The Group Chat
+editor preserves explicit empty environments, but the canonical launch resolver
+still collapses them to undefined, so end-to-end account exclusion is not yet
+qualified. Native Grok catalog/effort metadata, remote (SSH) discovery and
+consumer behavioral checks remain unqualified. See the
+[shared hook contract](SHARED-UTILS.md#model--effort-options-renderer). The typed
+request/status wiring alone does not prove these outcomes.
 
 ## Auto-Resume On Limit
 

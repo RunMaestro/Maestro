@@ -32,32 +32,75 @@ Remote worktree aliases: `resolveWorktreeAliasesRemote(paths, sshRemote)` in `sr
 | `isBetaAgent`             | `src/shared/agentMetadata.ts`       | `(agentId: AgentId \| string) => boolean`                                 | Both     | Check if an agent is in beta.                                                                                                                                                                                                                              |
 | `getAgentLoginCommand`    | `src/shared/agentMetadata.ts`       | `(agentId, customPath?) => AgentLoginCommand \| null`                     | Both     | Re-authentication command for an agent. Returns `null` for `terminal` and for unknown ids: never guess a command to run in a shell. Pass the agent's `customPath` so a non-PATH install still works.                                                       |
 | `formatAgentLoginCommand` | `src/shared/agentMetadata.ts`       | `(login, syntax?: LoginShellSyntax) => string`                            | Both     | Render a login command as the single line typed into a shell. Quotes a binary path containing spaces, and in PowerShell prefixes the call operator `&` - without it PowerShell echoes the quoted path instead of running it. `syntax` defaults to `posix`. |
-| `loginShellSyntaxFor`     | `src/shared/agentMetadata.ts`       | `(shellId: string, isWindows: boolean) => LoginShellSyntax`               | Both     | Map a Maestro shell id to its command-line dialect (`posix` \| `powershell` \| `cmd`). Everything is `posix` off Windows; Git Bash and WSL stay `posix` on it. Feed the result to `formatAgentLoginCommand`.                                               |
+| `loginShellSyntaxFor`     | `src/shared/agentMetadata.ts`       | `(shellId: string, isWindows: boolean) => LoginShellSyntax`               | Both     | Map a Maestro shell id to its command-line dialect (`posix` \| `fish` \| `powershell` \| `cmd`). Fish uses `fish`; everything else is `posix` off Windows; Git Bash and WSL stay `posix` on it. Feed the result to `formatAgentLoginCommand`.              |
 | `DEFAULT_CONTEXT_WINDOWS` | `src/shared/agentConstants.ts`      | `Partial<Record<AgentId, number>>`                                        | Both     | Default context window sizes per agent (e.g., claude-code: 200000).                                                                                                                                                                                        |
 | `FALLBACK_CONTEXT_WINDOW` | `src/shared/agentConstants.ts`      | `number` (200000)                                                         | Both     | Fallback when agent has no entry in DEFAULT_CONTEXT_WINDOWS.                                                                                                                                                                                               |
 | `COMBINED_CONTEXT_AGENTS` | `src/shared/agentConstants.ts`      | `ReadonlySet<AgentId>`                                                    | Both     | Agents with combined input+output context windows (currently: codex).                                                                                                                                                                                      |
 | `getModelFamily`          | `src/renderer/utils/modelFamily.ts` | `(modelId: string) => string`                                             | Renderer | Vendor label for a model id ('Claude', 'OpenAI', 'Gemini', ... else 'Other'). Reads the last segment of a provider-qualified id. Display aid only.                                                                                                         |
 | `groupModelsByFamily`     | `src/renderer/utils/modelFamily.ts` | `(models: string[]) => Array<{family: string \| null; models: string[]}>` | Renderer | Group a model catalog by vendor for a picker. Returns one unlabelled group when everything shares a family, so no lone header appears.                                                                                                                     |
+| `formatModelDisplayName`  | `src/renderer/utils/modelFamily.ts` | `(modelId: string) => string`                                             | Renderer | Shortens recognized Claude IDs for display; unknown IDs remain verbatim.                                                                                                                                                                                   |
 
 ---
 
 ## Model & Effort Options (Renderer)
 
-An agent's model list, effort levels, and agent-level defaults are fetched
-through one hook, and the tab > session > agent-default ladder is applied by one
-resolver. Both live in `src/renderer/hooks/agent/useAgentModelEffortOptions.ts`
-and are shared by the composer pills (`ModelEffortPills`) and the keyboard-only
-picker (`ModelEffortModal`), so the two surfaces cannot disagree about what an
-agent offers or what a tab is currently running.
+Model/effort menus and stored provider defaults use
+`src/renderer/hooks/agent/useAgentModelEffortOptions.ts`. The composer, keyboard
+picker and queued-message editor share this hook; `resolveModelEffort` applies
+the tab > session > provider-default ladder for live tab selections.
 
-| Function                     | Signature                                                                        | Purpose                                                                                                                                                                                                                                   |
-| ---------------------------- | -------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `useAgentModelEffortOptions` | `(agentId?: string) => { models, efforts, defaultModel, defaultEffort, loaded }` | Fetches all four with a stale guard. Probes BOTH `effort` and `reasoningEffort` config keys, since agents split between them. `loaded` is false until every lookup settles - an empty list means "still loading" and "not offered" alike. |
-| `resolveModelEffort`         | `(tab, session, { defaultModel, defaultEffort }) => { model, effort }`           | Applies tab override > session override > agent default > empty. Do NOT re-derive this ladder inline - it drifts.                                                                                                                         |
+| Function                     | Signature                                                                                   | Purpose                                                                                                                                                                                                                            |
+| ---------------------------- | ------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `useAgentModelEffortOptions` | `(agentId?: string, context?: AgentDiscoveryRequest['context']) => AgentModelEffortOptions` | Returns `models`, `efforts`, `defaultModel`, `defaultEffort`, `loaded`, `modelStatus` and `effortStatus`. Probes both `effort` and `reasoningEffort`, preferring discovered metadata over the alternate key's configured fallback. |
+| `resolveModelEffort`         | `(tab, session, { defaultModel, defaultEffort }) => { model, effort }`                      | Applies tab override > session override > agent default > empty. Do NOT re-derive this ladder inline - it drifts.                                                                                                                  |
 
-Effort options are agent-scoped, not model-scoped: the underlying CLIs expose a
-single list per agent, and a model with no reasoning budget just ignores the
-flag. Don't invent per-model effort lists without a data source for them.
+The optional context uses the shared `AgentDiscoveryRequest` in
+`src/shared/types.ts`. Memoize it: the hook compares object identity, and a new
+object means a new selection. Existing-agent context uses `kind: 'agent'` with
+`sessionId` and optional current model/effort overrides. Draft and
+`provider-settings` contexts carry the actual cwd, executable override, raw
+optional environment, model/effort selection and both SSH identity fields. The
+host resolves the remaining configuration/account layers; the renderer does not
+build a process environment. Preserve absent env
+versus explicit `{}` replacement and blank/unset values.
+
+Only Grok consumes this context in the hook; other providers retain the legacy
+provider-ID discovery calls. Without Grok context, model/config-option discovery
+is skipped and its statuses settle as `unavailable`; stored defaults still load
+through `getConfig`. A supplied context with no usable workspace is refused by
+the host, possibly retaining a configured fallback. Do not invent a home cwd or
+fall back to another account's catalog.
+
+Grok context changes debounce requests by 300 ms through `useDebouncedValue`,
+but hide the old menus, defaults and statuses on the changing render. Late
+responses cannot repopulate a different selection. `loaded` becomes true only
+after model, effort and default lookups settle for the current provider/context;
+it does not certify discovery. `modelStatus` and `effortStatus` use the shared
+`AgentDiscoveryResult['status']`:
+
+- `discovered`: discovery supplied options for the request.
+- `configured-fallback`: a configured value is retained without a verified catalog.
+- `unavailable`: discovery supplied no usable options; this is not proof that a
+  manually selected value is invalid.
+
+Effort metadata is not universally provider-scoped. Grok requests carry the
+selected model and account/executable/workspace/host context, so a model or
+account change invalidates the old options. Do not invent model-specific levels
+or infer support from a static list. The current Grok host path withholds effort
+metadata (`metadata-unavailable`); native model probes also remain refused until
+process containment is qualified. SSH remote discovery remains unqualified
+(`remote-unqualified`). Typed context and statuses do not establish native capability.
+
+The related `useAgentConfiguration` hook accepts optional draft/provider-settings
+`discoveryContext`, overlays current editor values, and exposes
+`modelDiscoveryStatus`/`dynamicOptionStatuses`. It debounces automatic discovery
+while expanded, invalidates stale menus immediately, and supports explicit
+refresh. Missing cwd is sent as a typed draft for host refusal. Local Group Chat
+and Director Notes have no selected discovery workspace; Group Chat supplies
+context only for an explicit SSH workspace. Keep manual Grok model/effort fields
+available and preserve stored or typed selections when options are absent or
+omit them. See [state guidance](STATE-PATTERNS.md#model-and-effort-discovery-state)
+for queued selections and remaining consumer qualification limits.
 
 ---
 
@@ -78,8 +121,16 @@ Precedence (later wins), mirroring `process:spawnTerminalTab`:
 | ------------------------- | ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `resolveAgentEnvironment` | `(layers: AgentEnvironmentLayers) => ResolvedEnvVar[]` | Merge the three layers, key-sorted. Each entry carries the winning `source` plus `shadowedBy`, the layers it overrode. Empty-string values are kept: `FOO=` is a real override, not an absent one. |
 | `isSecretEnvKey`          | `(key: string) => boolean`                             | Whether a value should be masked until revealed. Matched loosely on purpose - a false positive costs one click, a false negative puts a live key on screen during a screen share.                  |
-| `maskEnvValue`            | `(value: string) => string`                            | Mask a secret, keeping the last four characters so one credential is still tellable from another. Values of 8 characters or fewer are masked whole.                                                |
+| `maskEnvValue`            | `(value: string, key?: string) => string`              | Pass the environment key to mask Grok credential bundles and gateway values wholly. Other secrets retain their last four characters; values of 8 characters or fewer are masked whole.             |
 | `envSourceLabel`          | `(source: EnvVarSource) => string`                     | Human label for a layer: `Global`, `Provider`, `This agent`.                                                                                                                                       |
+
+`isSecretEnvKey` treats `GROK_AUTH`, `GROK_MODELS_BASE_URL`,
+`GROK_CLI_CHAT_PROXY_BASE_URL` and `GROK_XAI_API_BASE_URL` as secrets,
+case-insensitively. Pass the key to `maskEnvValue(value, key)` to replace their
+whole value with eight bullets, including malformed JSON or URLs. Gateway
+credentials can appear in userinfo, queries or arbitrary paths, so masking is
+conservative even for apparently credential-free URLs; never parse a bundle or
+URL to guess which suffix is safe. Omitting the key keeps legacy suffix masking.
 
 **Do NOT re-derive this merge inline.** The precedence has to match the spawner's
 or the UI describes a process nobody is running. Render the result with
@@ -169,10 +220,11 @@ Playbook import and Cue backup inspect/restore only need entry names and bytes. 
 
 ### Shared (`src/shared/stringUtils.ts` - Both)
 
-| Function                        | Signature            | Purpose                                                                                                                                                                                                                                    |
-| ------------------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `stripAnsiCodes(text)`          | `(string) => string` | Remove ANSI escape codes, OSC sequences, iTerm2/VSCode shell integration sequences. Handles SSH edge cases.                                                                                                                                |
-| `safeDecodeURIComponent(value)` | `(string) => string` | Percent-decode, returning the raw input on malformed escapes (`%`, `%ZZ`) instead of throwing `URIError`. Use for ANY untrusted path/href - agent output and Windows/non-ASCII paths routinely carry a bare `%`. Swallows only `URIError`. |
+| Function                        | Signature                                      | Purpose                                                                                                                                                                                                                                    |
+| ------------------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `stripAnsiCodes(text)`          | `(string) => string`                           | Remove ANSI escape codes, OSC sequences, iTerm2/VSCode shell integration sequences. Handles SSH edge cases.                                                                                                                                |
+| `safeDecodeURIComponent(value)` | `(string) => string`                           | Percent-decode, returning the raw input on malformed escapes (`%`, `%ZZ`) instead of throwing `URIError`. Use for ANY untrusted path/href - agent output and Windows/non-ASCII paths routinely carry a bare `%`. Swallows only `URIError`. |
+| `tailLines(content, tail?)`     | `(string, number?) => { content, totalLines }` | Last N lines of terminal or command output, capped at `MAX_TERMINAL_READ_LINES`, with the pre-truncation count.                                                                                                                            |
 
 ### Markdown to Plain Text (`src/shared/markdown.ts` - Both)
 
@@ -189,7 +241,6 @@ Playbook import and Cue backup inspect/restore only need entry names and bytes. 
 | `resolveSurfaceFont(surfaceFont, interfaceFont)` | `(string \| undefined \| null, string \| undefined \| null) => string` | Resolve a per-surface font setting against the interface font, then apply the fallback. The empty string means "inherit", so this is what that empty string MEANS - see the note below.                                                                              |
 | `MONO_FALLBACK_STACK`                            | `string`                                                               | The safe monospace chain appended by `withMonoFallback` (`ui-monospace` -> ... -> `monospace`). Matches the file-preview surfaces so the whole app degrades to the same faces.                                                                                       |
 | `SANS_FALLBACK_STACK`                            | `string`                                                               | The proportional counterpart, for the sans typography preset. Leads with each platform's own UI face so it looks native, and ends in `sans-serif`.                                                                                                                   |
-| `WORDMARK_FONT_STACK`                            | `string`                                                               | The MAESTRO wordmark's font. Fixed, and deliberately NOT derived from any setting - a brand mark that changes identity with the reading font is a bug. Kept in sync by hand with the two `index.html` splash rules, which paint before any JavaScript runs.          |
 
 The font picker stores a bare name (`Roboto Mono`) with no generic fallback, which resolves to serif on iOS / the web-desktop bundle. Do NOT re-derive a fallback chain inline; call `withMonoFallback(s.fontFamily)` at the render site.
 
@@ -205,7 +256,6 @@ The font picker stores a bare name (`Roboto Mono`) with no generic fallback, whi
 | `resolveSurfaceFont(surfaceFont, interfaceFont)` | `(string \| undefined \| null, string \| undefined \| null) => string` | Resolve a per-surface font setting against the interface font, then apply the fallback. The empty string means "inherit", so this is what that empty string MEANS - see the note below.                                                                              |
 | `MONO_FALLBACK_STACK`                            | `string`                                                               | The safe monospace chain appended by `withMonoFallback` (`ui-monospace` -> ... -> `monospace`). Matches the file-preview surfaces so the whole app degrades to the same faces.                                                                                       |
 | `SANS_FALLBACK_STACK`                            | `string`                                                               | The proportional counterpart, for the sans typography preset. Leads with each platform's own UI face so it looks native, and ends in `sans-serif`.                                                                                                                   |
-| `WORDMARK_FONT_STACK`                            | `string`                                                               | The MAESTRO wordmark's font. Fixed, and deliberately NOT derived from any setting - a brand mark that changes identity with the reading font is a bug. Kept in sync by hand with the two `index.html` splash rules, which paint before any JavaScript runs.          |
 
 The font picker stores a bare name (`Roboto Mono`) with no generic fallback, which resolves to serif on iOS / the web-desktop bundle. Do NOT re-derive a fallback chain inline; call `withMonoFallback(s.fontFamily)` at the render site.
 
@@ -237,11 +287,9 @@ because that cost is paid on the main thread on every store write (~40ms on the
 | `highlightMatches(text, query, accentColor)` | `(string, string, string) => ReactNode` | Wrap every case-insensitive occurrence of `query` in an accent-colored `<mark>`. Used by the CSV table and its row detail modal.                                                               |
 | `searchMatchRanges(text, query)`             | `(string, string) => { from, to }[]`    | The same hits as byte ranges, for `MarkdownEditorHandle.setSearchMatches`. Use it rather than re-deriving offsets, or a pane's rendered half and its source half disagree about what is a hit. |
 
-### Main Process (`src/main/utils/stripAnsi.ts`)
+### ANSI Stripping (`src/shared/stringUtils.ts`)
 
-| Function         | Signature            | Purpose                                                                            |
-| ---------------- | -------------------- | ---------------------------------------------------------------------------------- |
-| `stripAnsi(str)` | `(string) => string` | Similar ANSI stripping with regex constants. Used for SSH command output cleaning. |
+Use `stripAnsiCodes(str)` from `src/shared/stringUtils.ts` in both main and renderer processes.
 
 ---
 
@@ -256,6 +304,7 @@ because that cost is paid on the main thread on every store write (~40ms on the
 | `formatRelativeTime(dateOrTimestamp)`  | `(Date \| number \| string) => string` | `"just now"`, `"5m ago"`, `"2h ago"`, `"Dec 3"`.                                  |
 | `formatCacheAge(cacheAgeMs)`           | `(number \| null) => string`           | Cache age labels from elapsed milliseconds: `"just now"`, `"5m ago"`, `"2h ago"`. |
 | `formatCalendarDay(isoDay)`            | `(string) => string`                   | A `YYYY-MM-DD` day for display: `"Jul 10, 2026"`. Parsed as LOCAL, not UTC.       |
+| `formatHourOfDay(hour)`                | `(number) => string`                   | Hour 0-23 as a clock label: `"12 AM"`, `"1 PM"`.                                  |
 | `formatElapsedTimeColon(seconds)`      | `(number) => string`                   | Timer style: `"5:12"`, `"1:30:45"`.                                               |
 | `fileTimestampSlug(dateOrTimestamp?)`  | `(Date \| number?) => string`          | `"20260713-142530"` for a generated file name. Local time, sorts chronologically. |
 | `formatCost(cost)`                     | `(number) => string`                   | USD: `"$1.23"`, `"<$0.01"`, `"$0.00"`.                                            |
@@ -297,7 +346,7 @@ works. `duration.ts` is canonical and is where new duration work belongs.
 | Function                             | Signature                     | Purpose                                                                                                                                                                                            |
 | ------------------------------------ | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `humanizeDuration(ms, options?)`     | `(number, opts?) => string`   | The engine. Reach for it when no preset fits.                                                                                                                                                      |
-| `formatDurationHuman(ms)`            | `(number) => string`          | Hour-capped, zero-padded: `"45s"`, `"5m 30s"`, `"2h 15m"`, `"30h 0m"`. The default.                                                                                                                |
+| `formatDurationHuman(ms)`            | `(number) => string`          | Two rungs, zero-padded, to years: `"45s"`, `"5m 30s"`, `"1d 6h"`, `"2mo 13d"`. The default.                                                                                                        |
 | `formatDurationCompact(ms)`          | `(number) => string`          | Drops seconds past a minute: `"45s"`, `"5m"`, `"2h 15m"`.                                                                                                                                          |
 | `formatDurationVerbose(ms)`          | `(number) => string`          | Words: `"5 minutes 30 seconds"`, `"1 hour 15 minutes"`.                                                                                                                                            |
 | `formatDurationParts(ms)`            | `(number) => string`          | Up to four segments: `"500ms"`, `"2m 30s"`, `"1h 15m 20s"`, `"3d 2h 15m"`.                                                                                                                         |
@@ -311,7 +360,7 @@ works. `duration.ts` is canonical and is where new duration work belongs.
 | `formatTurnDuration(ms)`             | `(number) => string`          | Transcript turn time, day-capped and second-free: `"<1m"`, `"25m"`, `"5d 6h 25m"`.                                                                                                                 |
 
 `DURATION_MS` gives each unit's size in ms - use it instead of redeclaring
-`const DAY = 86400000`. `DURATION_LADDER_FULL` / `_DAYS` / `_HOURS` are the prebuilt
+`const DAY = 86400000`. `DURATION_LADDER_FULL` / `_CALENDAR` / `_DAYS` / `_HOURS` are the prebuilt
 ladders.
 
 ### `humanizeDuration` options
@@ -536,19 +585,21 @@ multi-GB recording never crosses IPC or lands in the renderer heap.
 | `isMediaStreamUrl(value)`                 | `(string \| null \| undefined) => boolean` | Cheap check for "is this `fs:readFile` result a stream URL".                                         |
 | `MEDIA_PLAYBACK_RATES`                    | `readonly number[]`                        | Speed ladder shown in the transport.                                                                 |
 | `normalizePlaybackRate(value)`            | `(unknown) => number`                      | Clamp a persisted/CLI-supplied rate to 0.25-4, falling back to 1.                                    |
+| `mediaItemId(sessionId, path)`            | `(string, string) => string`               | Queue identity. Same agent + path re-uses the entry, so re-opening resumes.                          |
+| `sanitizeMediaItems(value)`               | `(unknown) => MediaItem[]`                 | Coerce a persisted queue off disk, dropping anything malformed. Main reads it at launch too.         |
 
 ### Media Items (`src/renderer/utils/mediaItems.ts` - Renderer)
 
-| Function                                | Signature                                                    | Purpose                                                                     |
-| --------------------------------------- | ------------------------------------------------------------ | --------------------------------------------------------------------------- |
-| `getOpenedMediaKind(name, content)`     | `(string, string) => MediaKind \| null`                      | The one predicate for "is this opened file playable media".                 |
-| `mediaItemId(sessionId, path)`          | `(string, string) => string`                                 | Queue identity. Same agent + path re-uses the entry, so re-opening resumes. |
-| `stepMediaItem(items, activeId, steps)` | `(MediaItem[], string \| null, number) => MediaItem \| null` | Prev/next target. Open order, no wrapping; null at the ends.                |
-| `pushMediaHistory(history, item, max)`  | `(MediaItem[], MediaItem, number) => MediaItem[]`            | Recently played, newest first, deduped and capped.                          |
-| `trimMediaQueue(items, limit, keepId)`  | `(MediaItem[], number, string \| null) => MediaItem[]`       | Caps the persisted queue, oldest first, never dropping the loaded item.     |
-| `sanitizeMediaItems(value)`             | `(unknown) => MediaItem[]`                                   | Coerce a persisted queue off disk, dropping anything malformed.             |
-| `sanitizeMediaTimes(value, knownIds)`   | `(unknown, Set<string>) => Record<string, number>`           | Same for the seconds maps (positions, durations); drops unqueued IDs.       |
-| `formatMediaTime(seconds)`              | `(number \| undefined) => string`                            | Clock time for a fractional media second; `--:--` when unknown.             |
+`mediaItemId` and `sanitizeMediaItems` live in `src/shared/mediaTypes.ts` (table above); this module re-exports them.
+
+| Function                                | Signature                                                    | Purpose                                                                 |
+| --------------------------------------- | ------------------------------------------------------------ | ----------------------------------------------------------------------- |
+| `getOpenedMediaKind(name, content)`     | `(string, string) => MediaKind \| null`                      | The one predicate for "is this opened file playable media".             |
+| `stepMediaItem(items, activeId, steps)` | `(MediaItem[], string \| null, number) => MediaItem \| null` | Prev/next target. Open order, no wrapping; null at the ends.            |
+| `pushMediaHistory(history, item, max)`  | `(MediaItem[], MediaItem, number) => MediaItem[]`            | Recently played, newest first, deduped and capped.                      |
+| `trimMediaQueue(items, limit, keepId)`  | `(MediaItem[], number, string \| null) => MediaItem[]`       | Caps the persisted queue, oldest first, never dropping the loaded item. |
+| `sanitizeMediaTimes(value, knownIds)`   | `(unknown, Set<string>) => Record<string, number>`           | Same for the seconds maps (positions, durations); drops unqueued IDs.   |
+| `formatMediaTime(seconds)`              | `(number \| undefined) => string`                            | Clock time for a fractional media second; `--:--` when unknown.         |
 
 `openFileUrl(href, onFileClick)` in `src/renderer/utils/openFileUrl.ts` is the one
 handler for a `file://` link clicked in markdown. The file-link plugins emit
@@ -774,14 +825,14 @@ Rendering rule: no surface may display the raw structured output as if it were t
 
 Singleton `logger` instance (class `Logger extends EventEmitter`):
 
-| Method                    | Signature                                            | Purpose                                                                                   |
-| ------------------------- | ---------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `debug/info/warn/error`   | `(message, context?, data?) => void`                 | Standard log levels. Filtered by `minLevel`.                                              |
-| `toast`                   | `(message, context?, data?) => void`                 | User-facing notification logs. Always logged.                                             |
-| `autorun`                 | `(message, context?, data?) => void`                 | Auto Run workflow tracking. Always logged.                                                |
-| `getLogs(filter?)`        | `({ level?, context?, limit? }) => SystemLogEntry[]` | Retrieve buffered logs with optional filtering.                                           |
-| `setLogLevel/getLogLevel` | Level control                                        | Default: `'info'`.                                                                        |
-| `enableFileLogging()`     | `() => void`                                         | Write to disk. Auto-enabled on Windows. Path: `%APPDATA%/Maestro/logs/maestro-debug.log`. |
+| Method                    | Signature                                            | Purpose                                                                                                                                               |
+| ------------------------- | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `debug/info/warn/error`   | `(message, context?, data?) => void`                 | Standard log levels. Filtered by `minLevel`.                                                                                                          |
+| `toast`                   | `(message, context?, data?) => void`                 | User-facing notification logs. Always logged.                                                                                                         |
+| `autorun`                 | `(message, context?, data?) => void`                 | Auto Run workflow tracking. Always logged.                                                                                                            |
+| `getLogs(filter?)`        | `({ level?, context?, limit? }) => SystemLogEntry[]` | Retrieve buffered logs with optional filtering.                                                                                                       |
+| `setLogLevel/getLogLevel` | Level control                                        | Default: `'info'`.                                                                                                                                    |
+| `enableFileLogging()`     | `() => void`                                         | Write to disk. Auto-enabled in the desktop main process on every platform. Path: `<app data>/Maestro/logs/maestro-debug-YYYY-MM-DD.log`, kept 7 days. |
 
 ### Renderer Logger (`src/renderer/utils/logger.ts`)
 
@@ -816,8 +867,6 @@ Singleton `logger` instance (class `RendererLogger`):
 Renderer performance integration in `src/renderer/utils/logger.ts`:
 
 - `getRendererPerfMetrics(context)` - Get/create per-component metrics instance
-- `setRendererPerfEnabled(enabled)` - Enable/disable all renderer metrics
-- `getAllRendererPerfMetrics()` - Collect metrics from all renderer components
 
 ---
 
@@ -834,10 +883,9 @@ Renderer performance integration in `src/renderer/utils/logger.ts`:
 
 ### Shell Detection (`src/main/utils/shellDetector.ts`)
 
-| Function                   | Signature                    | Purpose                                                                                          |
-| -------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------ |
-| `detectShells()`           | `() => Promise<ShellInfo[]>` | Detect available shells. Platform-aware (PowerShell/cmd/bash on Windows; zsh/bash/fish on Unix). |
-| `getShellCommand(shellId)` | `(string) => string`         | Map shell ID to executable name.                                                                 |
+| Function         | Signature                    | Purpose                                                                                          |
+| ---------------- | ---------------------------- | ------------------------------------------------------------------------------------------------ |
+| `detectShells()` | `() => Promise<ShellInfo[]>` | Detect available shells. Platform-aware (PowerShell/cmd/bash on Windows; zsh/bash/fish on Unix). |
 
 ### SSH Spawn Wrapper (`src/main/utils/ssh-spawn-wrapper.ts`)
 

@@ -19,7 +19,7 @@ export function BadgeProgressToNext({
 	const clampedProgress = Math.max(0, Math.min(100, progressPercent));
 
 	return (
-		<div className="mb-4">
+		<div className="mt-2">
 			<div className="flex items-center justify-between text-xs mb-1">
 				<span style={{ color: theme.colors.textDim }}>Next: {nextBadge.shortName}</span>
 				<span style={{ color: theme.colors.accent }}>{timeRemaining}</span>

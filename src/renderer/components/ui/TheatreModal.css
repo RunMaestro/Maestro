@@ -1,0 +1,36 @@
+/* ---- The theatre modal's chrome (TheatreModal.tsx) ------------------------
+ * The velvet bar keeps its own colours in every theme, with fixed text on it.
+ * Colours match utils/theatrePalette.ts.
+ */
+
+/* Letterspaced mono, the house's small caps. */
+.theatre-mono {
+	font-family: var(--maestro-font-mono, 'JetBrains Mono', ui-monospace, monospace);
+	text-transform: uppercase;
+	letter-spacing: 0.28em;
+}
+
+/* ---- The velvet bar ---------------------------------------------------- */
+.theatre-bar {
+	position: relative;
+	height: 38px;
+	flex-shrink: 0;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 0 10px;
+	background: linear-gradient(#5b2d91, #42206e);
+	border-bottom: 1px solid #d4a017;
+	color: #f3e4c2;
+}
+
+.theatre-bar-title {
+	position: absolute;
+	left: 50%;
+	transform: translateX(-50%);
+	margin: 0;
+	font-size: 10.5px;
+	font-weight: 600;
+	white-space: nowrap;
+	pointer-events: none;
+}

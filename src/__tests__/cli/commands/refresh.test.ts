@@ -14,7 +14,8 @@
  *    turn that habit into a failed command.
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 
 vi.mock('../../../cli/services/maestro-client', () => ({
 	withMaestroClient: vi.fn(),
@@ -31,14 +32,7 @@ import { withMaestroClient, resolveTargetSessionId } from '../../../cli/services
 import { refreshFileTreeFor } from '../../../cli/services/file-tree-refresh';
 
 describe('refresh verbs', () => {
-	let consoleSpy: MockInstance;
-	let processExitSpy: MockInstance;
-
-	beforeEach(() => {
-		vi.clearAllMocks();
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		vi.spyOn(console, 'error').mockImplementation(() => {});
-		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+	const spies = useCliProcessSpies({ exitBehavior: 'noop' }, () => {
 		vi.mocked(resolveTargetSessionId).mockReturnValue('agent-1');
 	});
 
@@ -67,7 +61,7 @@ describe('refresh verbs', () => {
 				sessionId: 'agent-1',
 				background: true,
 			});
-			expect(processExitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('switches to the target agent with --focus', async () => {
@@ -99,7 +93,7 @@ describe('refresh verbs', () => {
 
 			await refreshAutoRun({ background: true, json: true });
 
-			expect(JSON.parse(consoleSpy.mock.calls[0][0])).toMatchObject({
+			expect(spies.getJsonOutput()).toMatchObject({
 				success: true,
 				sessionId: 'agent-1',
 				background: true,
@@ -115,8 +109,8 @@ describe('refresh verbs', () => {
 
 			await refreshAutoRun({ json: true });
 
-			expect(JSON.parse(consoleSpy.mock.calls[0][0])).toMatchObject({ success: false });
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.getJsonOutput()).toMatchObject({ success: false });
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 	});
 
@@ -133,7 +127,7 @@ describe('refresh verbs', () => {
 			expect(refreshFileTreeFor).toHaveBeenCalledTimes(2);
 			expect(refreshFileTreeFor).toHaveBeenNthCalledWith(1, 'agent-1');
 			expect(refreshFileTreeFor).toHaveBeenNthCalledWith(2, 'agent-1');
-			expect(processExitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('does not leak the flag into its --json output', async () => {
@@ -142,7 +136,7 @@ describe('refresh verbs', () => {
 
 			await refreshFiles({ background: true, json: true });
 
-			expect(JSON.parse(consoleSpy.mock.calls[0][0])).toEqual({
+			expect(spies.getJsonOutput()).toEqual({
 				success: true,
 				sessionId: 'agent-1',
 			});

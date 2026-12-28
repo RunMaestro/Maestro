@@ -24,22 +24,16 @@ import {
 import type { Theme } from '../../../../../types';
 import { SettingsSectionHeading } from '../../../SettingsSectionHeading';
 import { SectionCard } from '../../DisplayTab/components/SectionCard';
+import { Spinner } from '../../../../ui/Spinner';
 import { ActionButton } from './ActionButton';
 import { useMaestroRunStatus } from '../../../../../hooks/maestroRun/useMaestroRunStatus';
 import { notifyToast } from '../../../../../stores/notificationStore';
 import { fileManagerName } from '../../../../../utils/platformUtils';
+import { ipcErrorMessage } from '../../../../../../shared/serializeError';
 import type { MaestroRunStatus } from '../../../../../../shared/maestro-run/status';
 
 interface MaestroRunSectionProps {
 	theme: Theme;
-}
-
-/** The message a rejected IPC call should show, without Electron's wrapper. */
-function errorText(err: unknown): string {
-	const message = err instanceof Error ? err.message : String(err);
-	// A main-process throw arrives as
-	// "Error invoking remote method 'maestroRun:install': Error: <message>".
-	return message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 }
 
 function StepHeader({
@@ -95,7 +89,7 @@ export function MaestroRunSection({ theme }: MaestroRunSectionProps) {
 			try {
 				await action();
 			} catch (err) {
-				notifyToast({ color: 'red', title, message: errorText(err) });
+				notifyToast({ color: 'red', title, message: ipcErrorMessage(err) });
 			} finally {
 				setBusy(null);
 			}
@@ -208,7 +202,7 @@ export function MaestroRunSection({ theme }: MaestroRunSectionProps) {
 						)}
 						{status?.watchingForAccess && !ready && (
 							<p className="text-xs opacity-70 flex items-center gap-1.5">
-								<Loader2 className="w-3.5 h-3.5 animate-spin" />
+								<Spinner size={14} decorative />
 								Watching for the switch.
 							</p>
 						)}

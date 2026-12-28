@@ -8,19 +8,19 @@
 
 import { memo } from 'react';
 import {
-	X,
 	Zap,
 	HelpCircle,
 	LayoutDashboard,
 	GitFork,
 	Activity,
 	Archive,
-	Package,
 	AlarmClock,
 	ListChecks,
+	Shield,
 } from 'lucide-react';
 import type { Theme } from '../../types';
 import { ToggleSwitchTrack } from '../ui/ToggleSwitch';
+import { EscCloseButton } from '../ui/EscCloseButton';
 import { CUE_COLOR } from '../../../shared/cue-pipeline-types';
 
 /** Tab ids. Kept in sync with the `cue` entry in `shared/uiSurfaces.ts`, which
@@ -36,7 +36,7 @@ export type CueModalTab =
 	| 'pipeline-list'
 	| 'activity'
 	| 'backup'
-	| 'bundles';
+	| 'safety';
 
 const TABS: ReadonlyArray<{
 	id: CueModalTab;
@@ -49,8 +49,11 @@ const TABS: ReadonlyArray<{
 	{ id: 'pipeline-list', label: 'Pipeline List', icon: ListChecks },
 	{ id: 'activity', label: 'Activity Log', icon: Activity },
 	{ id: 'backup', label: 'Backup', icon: Archive },
-	{ id: 'bundles', label: 'Bundles', icon: Package },
+	{ id: 'safety', label: 'Safety', icon: Shield },
 ];
+
+/** Tab ids in strip order, the order Cmd/Ctrl+Shift+[ / ] walks them. */
+export const CUE_MODAL_TAB_IDS: readonly CueModalTab[] = TABS.map((tab) => tab.id);
 
 export interface CueModalHeaderProps {
 	theme: Theme;
@@ -121,15 +124,7 @@ function CueModalHeaderInner({
 					</button>
 
 					{/* Close button */}
-					<button
-						onClick={onClose}
-						className="p-1.5 rounded-md hover:bg-white/10 transition-colors"
-						style={{ color: theme.colors.textDim }}
-						aria-label="Close"
-						title="Close"
-					>
-						<X className="w-4 h-4" />
-					</button>
+					<EscCloseButton theme={theme} onClose={onClose} label="Close (Esc)" />
 				</div>
 			</div>
 

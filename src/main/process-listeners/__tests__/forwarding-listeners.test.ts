@@ -27,6 +27,8 @@ describe('Forwarding Listeners', () => {
 			patterns: {
 				REGEX_AI_SUFFIX: /-ai-.+$/,
 				REGEX_AI_TAB_ID: /-ai-(.+?)(?:-fp-\d+)?$/,
+				REGEX_BATCH_SESSION: /-batch-\d+$/,
+				REGEX_SYNOPSIS_SESSION: /-synopsis-\d+$/,
 			},
 		};
 
@@ -51,6 +53,21 @@ describe('Forwarding Listeners', () => {
 		expect(mockProcessManager.on).toHaveBeenCalledWith('query-complete', expect.any(Function));
 		expect(mockProcessManager.on).toHaveBeenCalledWith('exit', expect.any(Function));
 		expect(mockProcessManager.on).toHaveBeenCalledWith('steering-verdict', expect.any(Function));
+		expect(mockProcessManager.on).toHaveBeenCalledWith('call-usage', expect.any(Function));
+	});
+
+	it('should forward call-usage to renderer at once, without the thinking coalesce window', () => {
+		setupForwardingListeners(mockProcessManager, mockDeps);
+
+		const usage = {
+			inputTokens: 2,
+			outputTokens: 300,
+			cacheReadInputTokens: 160000,
+			cacheCreationInputTokens: 1000,
+		};
+		eventHandlers.get('call-usage')?.('sess-1-ai-tab-1', usage);
+
+		expect(mockSafeSend).toHaveBeenCalledWith('process:call-usage', 'sess-1-ai-tab-1', usage);
 	});
 
 	it('should forward steering verdicts to renderer', () => {
@@ -164,6 +181,49 @@ describe('Forwarding Listeners', () => {
 		expect(mockSafeSend).toHaveBeenCalledWith('process:thinking-chunk', testSessionId, 'final-bit');
 	});
 
+	it('broadcasts the same coalesced chunks to typed web clients, keeping answer text apart (#2461)', () => {
+		const broadcastThinkingChunk = vi.fn();
+		mockDeps.getWebServer = () => ({ hasNonBridgeClients: () => true, broadcastThinkingChunk });
+		setupForwardingListeners(mockProcessManager, mockDeps);
+
+		const handler = eventHandlers.get('thinking-chunk');
+		handler?.('sess-1-ai-tab-1', 'think');
+		handler?.('sess-1-ai-tab-1', 'ing');
+		handler?.('sess-1-ai-tab-1', 'Hello', true);
+		vi.advanceTimersByTime(50);
+
+		expect(broadcastThinkingChunk.mock.calls).toEqual([
+			['sess-1', 'tab-1', 'thinking', false],
+			['sess-1', 'tab-1', 'Hello', true],
+		]);
+	});
+
+	it('does not broadcast the thinking of Auto Run and synopsis turns (#2461)', () => {
+		const broadcastThinkingChunk = vi.fn();
+		mockDeps.getWebServer = () => ({ hasNonBridgeClients: () => true, broadcastThinkingChunk });
+		setupForwardingListeners(mockProcessManager, mockDeps);
+
+		const handler = eventHandlers.get('thinking-chunk');
+		handler?.('sess-1-batch-1700000000000', 'thinking');
+		handler?.('sess-1-synopsis-1700000000000', 'thinking');
+		vi.advanceTimersByTime(50);
+
+		expect(mockSafeSend).toHaveBeenCalledTimes(2);
+		expect(broadcastThinkingChunk).not.toHaveBeenCalled();
+	});
+
+	it('does not broadcast thinking when only bridge clients are connected (#2461)', () => {
+		const broadcastThinkingChunk = vi.fn();
+		mockDeps.getWebServer = () => ({ hasNonBridgeClients: () => false, broadcastThinkingChunk });
+		setupForwardingListeners(mockProcessManager, mockDeps);
+
+		eventHandlers.get('thinking-chunk')?.('sess-1-ai-tab-1', 'thinking');
+		vi.advanceTimersByTime(50);
+
+		expect(mockSafeSend).toHaveBeenCalledTimes(1);
+		expect(broadcastThinkingChunk).not.toHaveBeenCalled();
+	});
+
 	it('should ignore empty thinking-chunk content', () => {
 		setupForwardingListeners(mockProcessManager, mockDeps);
 
@@ -266,15 +326,56 @@ describe('Forwarding Listeners', () => {
 		expect(mockSafeSend).toHaveBeenCalledWith('process:stderr', testSessionId, testStderr);
 	});
 
-	it('does NOT forward command-exit - that moved to the data listener', () => {
-		// `process:command-exit` has to be sent AFTER the coalesced process:data
-		// buffer is flushed, or a fast command's output arrives after its own exit
-		// and gets dropped. This module is registered BEFORE the data listener, so
-		// forwarding it from here would always beat that flush. See
-		// data-listener.ts and its test for the ordering guarantee.
+	it('coalesces rapid stderr storms using leading + trailing 16ms window', () => {
 		setupForwardingListeners(mockProcessManager, mockDeps);
 
-		expect(eventHandlers.get('command-exit')).toBeUndefined();
-		expect(mockProcessManager.on).not.toHaveBeenCalledWith('command-exit', expect.any(Function));
+		const handler = eventHandlers.get('stderr');
+		const testSessionId = 'test-session-123';
+
+		// First chunk flushes immediately (leading edge)
+		handler?.(testSessionId, 'line 1\n');
+		expect(mockSafeSend).toHaveBeenCalledTimes(1);
+		expect(mockSafeSend).toHaveBeenCalledWith('process:stderr', testSessionId, 'line 1\n');
+
+		// Burst chunks within 16ms coalesce into one trailing send
+		handler?.(testSessionId, 'line 2\n');
+		handler?.(testSessionId, 'line 3\n');
+		expect(mockSafeSend).toHaveBeenCalledTimes(1);
+
+		vi.advanceTimersByTime(16);
+		expect(mockSafeSend).toHaveBeenCalledTimes(2);
+		expect(mockSafeSend).toHaveBeenLastCalledWith(
+			'process:stderr',
+			testSessionId,
+			'line 2\nline 3\n'
+		);
+
+		// Quiet period: no duplicate flush when nothing arrived in the window
+		vi.advanceTimersByTime(50);
+		expect(mockSafeSend).toHaveBeenCalledTimes(2);
+	});
+
+	it('does NOT forward command-exit - flushes pending stderr only while data listener owns exit', () => {
+		// `process:command-exit` has to be sent AFTER the coalesced process:data
+		// buffer is flushed, or a fast command's output arrives after its own exit
+		// and gets dropped. This module registers BEFORE the data listener, so its
+		// command-exit hook flushes any trailing stderr without emitting process:command-exit.
+		setupForwardingListeners(mockProcessManager, mockDeps);
+
+		const stderrHandler = eventHandlers.get('stderr');
+		const commandExitHandler = eventHandlers.get('command-exit');
+		stderrHandler?.('cmd-1', 'first\n');
+		stderrHandler?.('cmd-1', 'trailing\n');
+		expect(mockSafeSend).toHaveBeenCalledTimes(1);
+
+		commandExitHandler?.('cmd-1', 0);
+
+		expect(mockSafeSend).toHaveBeenCalledTimes(2);
+		expect(mockSafeSend).toHaveBeenLastCalledWith('process:stderr', 'cmd-1', 'trailing\n');
+		expect(mockSafeSend).not.toHaveBeenCalledWith(
+			'process:command-exit',
+			expect.anything(),
+			expect.anything()
+		);
 	});
 });

@@ -12,6 +12,7 @@
  */
 
 import { create } from 'zustand';
+import { resolve } from './utils';
 import type { FlatTreeNode } from '../utils/fileExplorer';
 import type { FileNode } from '../types/fileTree';
 import { closeOtherDestinations, registerExternalDestination } from './modalStore';
@@ -128,17 +129,6 @@ export interface FileExplorerStoreActions {
 }
 
 export type FileExplorerStore = FileExplorerStoreState & FileExplorerStoreActions;
-
-// ============================================================================
-// Helpers
-// ============================================================================
-
-/**
- * Resolve a value-or-updater argument, matching React's setState signature.
- */
-function resolve<T>(valOrFn: T | ((prev: T) => T), prev: T): T {
-	return typeof valOrFn === 'function' ? (valOrFn as (prev: T) => T)(prev) : valOrFn;
-}
 
 // ============================================================================
 // Store

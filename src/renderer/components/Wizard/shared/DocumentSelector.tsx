@@ -12,10 +12,13 @@
  * - Dynamic width based on longest filename
  */
 
-import { useState, useEffect, useRef, useMemo } from 'react';
+import { useState, useRef, useMemo } from 'react';
 import { ChevronDown } from 'lucide-react';
+import { useEventListener } from '../../../hooks/utils/useEventListener';
 import type { Theme } from '../../../types';
 import type { GeneratedDocument } from '../WizardContext';
+import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
+import { widestLabelWidth } from '../../../utils/labelWidth';
 
 export interface DocumentSelectorProps {
 	/** List of generated documents */
@@ -72,50 +75,40 @@ export function DocumentSelector({
 	const selectedDoc = documents[selectedIndex];
 
 	// Handle click outside to close
-	useEffect(() => {
-		function handleClickOutside(event: MouseEvent) {
+	useEventListener(
+		'mousedown',
+		(event) => {
 			if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
 				setIsOpen(false);
 			}
-		}
-		if (isOpen) {
-			document.addEventListener('mousedown', handleClickOutside);
-			return () => document.removeEventListener('mousedown', handleClickOutside);
-		}
-	}, [isOpen]);
+		},
+		{ target: document, enabled: isOpen }
+	);
 
 	// Handle Escape key to close
-	useEffect(() => {
-		function handleKeyDown(event: KeyboardEvent) {
-			if (event.key === 'Escape' && isOpen) {
-				event.preventDefault();
-				event.stopPropagation();
+	useEventListener(
+		'keydown',
+		(event) => {
+			const e = event as KeyboardEvent;
+			if (e.key === 'Escape') {
+				e.preventDefault();
+				e.stopPropagation();
 				setIsOpen(false);
 				buttonRef.current?.focus();
 			}
-		}
-		if (isOpen) {
-			document.addEventListener('keydown', handleKeyDown, true);
-			return () => document.removeEventListener('keydown', handleKeyDown, true);
-		}
-	}, [isOpen]);
+		},
+		{ target: document, enabled: isOpen, capture: true }
+	);
 
-	// Calculate dropdown width based on longest filename
-	const longestFilename = useMemo(() => {
-		if (documents.length === 0) return '';
-		return documents.reduce(
-			(longest, doc) => (doc.filename.length > longest.length ? doc.filename : longest),
-			''
-		);
-	}, [documents]);
-
-	// Min 280px, max 500px, scale with filename length
-	const dropdownWidth = useMemo(() => {
-		const charWidth = 7.5; // approximate px per character in the font
-		const padding = 60; // padding + chevron icon space
-		const calculatedWidth = longestFilename.length * charWidth + padding;
-		return Math.min(500, Math.max(280, calculatedWidth));
-	}, [longestFilename]);
+	// Min 280px, max 500px, scale with longest filename
+	const dropdownWidth = useMemo(
+		() =>
+			widestLabelWidth(
+				documents.map((doc) => doc.filename),
+				{ fontSizePx: 14, chromePx: 60, minPx: 280, maxPx: 500 }
+			),
+		[documents]
+	);
 
 	return (
 		<div ref={dropdownRef} className={`relative ${className}`} style={{ width: dropdownWidth }}>
@@ -143,10 +136,9 @@ export function DocumentSelector({
 
 			{isOpen && (
 				<div
-					className="absolute top-full left-0 right-0 mt-1 rounded shadow-lg overflow-hidden z-50"
+					className="absolute top-full left-0 right-0 mt-1 rounded overflow-hidden z-50"
 					style={{
-						backgroundColor: theme.colors.bgSidebar,
-						border: `1px solid ${theme.colors.border}`,
+						...elevatedSurfaceStyle(theme),
 						maxHeight: '300px',
 						overflowY: 'auto',
 					}}
@@ -163,7 +155,7 @@ export function DocumentSelector({
 									onSelect(index);
 									setIsOpen(false);
 								}}
-								className="w-full text-left px-3 py-2 text-sm transition-colors hover:bg-white/5"
+								className="card-button w-full text-left px-3 py-2 text-sm transition-colors hover:bg-white/5"
 								style={{
 									color: index === selectedIndex ? theme.colors.accent : theme.colors.textMain,
 									backgroundColor:
@@ -172,7 +164,9 @@ export function DocumentSelector({
 							>
 								{showTaskCounts ? (
 									<div className="flex items-center justify-between">
-										<span>{doc.filename}</span>
+										<span className="truncate" title={doc.filename}>
+											{doc.filename}
+										</span>
 										{doc.taskCount > 0 && (
 											<span
 												className="text-xs px-1.5 py-0.5 rounded"

@@ -12,6 +12,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { ensurePianolaEnabled } from './pianola';
+import { failBare } from '../services/session-command';
 import { getPianolaProfile, setPianolaProfile } from '../services/pianola-store';
 
 export interface PianolaProfileReadOptions {
@@ -70,11 +71,7 @@ export interface PianolaSetProfileOptions {
 export function pianolaSetProfile(options: PianolaSetProfileOptions): void {
 	ensurePianolaEnabled(options.json);
 
-	const fail = (message: string): never => {
-		if (options.json) console.log(JSON.stringify({ success: false, error: message }));
-		else console.error(message);
-		process.exit(1);
-	};
+	const fail = (message: string): never => failBare(message, options.json);
 
 	let profileText: string;
 	if (options.file) {

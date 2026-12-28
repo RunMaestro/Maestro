@@ -1,10 +1,22 @@
 import { useCallback } from 'react';
 import type { LogEntry } from '../../types';
-import { createTabAtPosition, getTabDisplayName, getActiveTab } from '../../utils/tabHelpers';
+import { isTranscriptParked } from '../../../shared/parkedTranscript';
+import { TRANSCRIPT_NOT_LOADED } from '../../services/parkedTranscripts';
+import {
+	createTabAtPosition,
+	getTabDisplayName,
+	getActiveTab,
+	permissionModeFields,
+	settleTabThinkingState,
+} from '../../utils/tabHelpers';
+import { filterYoloArgs } from '../../utils/agentArgs';
+import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
 import { notifyToast } from '../../stores/notificationStore';
-import { useSessionStore } from '../../stores/sessionStore';
+import { mapSessionTab, updateSessionWith, useSessionStore } from '../../stores/sessionStore';
 import { captureException } from '../../utils/sentry';
 import { prepareMaestroSystemPrompt } from '../../utils/spawnHelpers';
+import { resolveTurnProvider } from '../../../shared/maestro-lib/agents/providerSwap';
+import { hostedTargetOf, startHostedConversation } from '../../services/hostedTurns';
 
 /**
  * Fork conversation at a log id into a new AI tab.
@@ -14,18 +26,40 @@ import { prepareMaestroSystemPrompt } from '../../utils/spawnHelpers';
  */
 export function useForkConversation() {
 	return useCallback((logId: string) => {
-		const { sessions, activeSessionId, setSessions } = useSessionStore.getState();
+		const { sessions, activeSessionId } = useSessionStore.getState();
 		const session = sessions.find((s) => s.id === activeSessionId);
 		if (!session) return;
 
 		const sourceTab = getActiveTab(session);
 		if (!sourceTab) return;
+		if (isTranscriptParked(sourceTab)) {
+			// Only the newest rows are here. A fork would leave out the conversation before them.
+			notifyToast({ type: 'error', title: 'Cannot Fork', message: TRANSCRIPT_NOT_LOADED });
+			return;
+		}
 
 		// 1. Resolve the raw log index from the log ID.
 		//    The caller passes a log ID (not a visual index) so that search-filtering
 		//    and consecutive-entry collapsing in the UI cannot shift the fork point.
 		const rawLogIndex = sourceTab.logs.findIndex((l) => l.id === logId);
 		if (rawLogIndex === -1) return;
+
+		if (session.toolType === 'grok' || resolveTurnProvider(sourceTab, session) === 'grok') {
+			// The path below is a prompt-based context fork. Rendered log indices
+			// cannot identify Grok's native targetPromptIndex or preserve its tool
+			// ancestry. Do not substitute it for an unavailable native mutation.
+			const busy = sourceTab.state === 'busy' || sourceTab.awaitingSessionId;
+			notifyToast({
+				type: 'warning',
+				title: busy ? 'Grok conversation is busy' : 'Grok native fork unavailable',
+				message: busy
+					? 'Wait for the current turn to finish or stop it before forking. Native Grok forks are not yet supported in Maestro.'
+					: 'Maestro cannot yet fork Grok native history at this message. Use Grok CLI to create a native fork, then open that session in Maestro. Copying text into a new prompt would create a separate context conversation.',
+				sessionId: session.id,
+				tabId: sourceTab.id,
+			});
+			return;
+		}
 
 		// AI responses may span multiple raw stdout entries when chunks arrive
 		// more than 500ms apart (see useBatchedSessionUpdates). The UI's
@@ -99,6 +133,42 @@ You are continuing this conversation from the fork point above. Briefly acknowle
 			text: `Forked from tab "${sourceDisplayName}" at message ${rawLogIndex + 1} of ${sourceTab.logs.length}`,
 		};
 
+		// The fork carries the source tab's permission mode, resolved by the one rule
+		// the toolbar pill and the composer use, stamped on the new tab so its pill and
+		// this first turn agree. Never left implicit: a spawn with no mode plans
+		// `standard`, which is not what the source tab shows.
+		const forkPermissionMode = resolveTabPermissionMode(sourceTab);
+		const estimatedTokens = slicedLogs
+			.filter((log) => log.text && log.source !== 'system')
+			.reduce((sum, log) => sum + Math.round((log.text?.length || 0) / 4), 0);
+		const tokenInfo = estimatedTokens > 0 ? ` (~${estimatedTokens.toLocaleString()} tokens)` : '';
+		const forkedToast = (tabId: string) =>
+			notifyToast({
+				type: 'success',
+				title: 'Conversation Forked',
+				message: `"${sourceDisplayName}" → "${forkTabName}"${tokenInfo}`,
+				sessionId: session.id,
+				tabId,
+			});
+
+		// A hosted agent's fork is the same tab in the same place; its host opens it and runs the
+		// first turn, and records the context message as the tab's first user message.
+		if (hostedTargetOf(session)) {
+			void startHostedConversation(session, {
+				afterTabId: sourceTab.id,
+				name: forkTabName,
+				prompt: contextMessage,
+				fields: {
+					logs: [forkNotice],
+					saveToHistory: sourceTab.saveToHistory,
+					...permissionModeFields(forkPermissionMode),
+				},
+			}).then((tabId) => {
+				if (tabId) forkedToast(tabId);
+			});
+			return;
+		}
+
 		const userContextLog: LogEntry = {
 			id: `fork-context-${Date.now()}`,
 			timestamp: Date.now(),
@@ -119,67 +189,54 @@ You are continuing this conversation from the fork point above. Briefly acknowle
 
 		// 5. Commit new tab onto the live session (avoid stale snapshot spread).
 		//    Mark the tab as busy since we're about to spawn.
-		setSessions((prev) =>
-			prev.map((s) => {
-				if (s.id !== session.id) return s;
-				const hasNewTab = s.aiTabs.some((t) => t.id === newTabId);
-				let updatedTabs = s.aiTabs;
-				const currentOrder = s.unifiedTabOrder || [];
-				let updatedOrder = currentOrder;
-				if (!hasNewTab) {
-					const sourceIdx = s.aiTabs.findIndex((t) => t.id === sourceTabId);
-					const insertIdx = sourceIdx >= 0 ? sourceIdx + 1 : s.aiTabs.length;
-					const busyTab = {
-						...tabResult.tab,
-						state: 'busy' as const,
-						thinkingStartTime: Date.now(),
-						awaitingSessionId: true,
-					};
-					updatedTabs = [...s.aiTabs.slice(0, insertIdx), busyTab, ...s.aiTabs.slice(insertIdx)];
-					const newTabRef = { type: 'ai' as const, id: newTabId };
-					if (!currentOrder.some((ref) => ref.type === 'ai' && ref.id === newTabId)) {
-						const sourceOrderIdx = currentOrder.findIndex(
-							(ref) => ref.type === 'ai' && ref.id === sourceTabId
-						);
-						updatedOrder =
-							sourceOrderIdx >= 0
-								? [
-										...currentOrder.slice(0, sourceOrderIdx + 1),
-										newTabRef,
-										...currentOrder.slice(sourceOrderIdx + 1),
-									]
-								: [...currentOrder, newTabRef];
-					}
-				}
-				return {
-					...s,
-					state: 'busy',
-					busySource: 'ai',
+		updateSessionWith(session.id, (s) => {
+			const hasNewTab = s.aiTabs.some((t) => t.id === newTabId);
+			let updatedTabs = s.aiTabs;
+			const currentOrder = s.unifiedTabOrder || [];
+			let updatedOrder = currentOrder;
+			if (!hasNewTab) {
+				const sourceIdx = s.aiTabs.findIndex((t) => t.id === sourceTabId);
+				const insertIdx = sourceIdx >= 0 ? sourceIdx + 1 : s.aiTabs.length;
+				const busyTab = {
+					...tabResult.tab,
+					...permissionModeFields(forkPermissionMode),
+					state: 'busy' as const,
 					thinkingStartTime: Date.now(),
-					aiTabs: updatedTabs,
-					activeTabId: newTabId,
-					activeFileTabId: null,
-					activeBrowserTabId: null,
-					activeTerminalTabId: null,
-					inputMode: 'ai' as const,
-					unifiedTabOrder: updatedOrder,
+					awaitingSessionId: true,
 				};
-			})
-		);
+				updatedTabs = [...s.aiTabs.slice(0, insertIdx), busyTab, ...s.aiTabs.slice(insertIdx)];
+				const newTabRef = { type: 'ai' as const, id: newTabId };
+				if (!currentOrder.some((ref) => ref.type === 'ai' && ref.id === newTabId)) {
+					const sourceOrderIdx = currentOrder.findIndex(
+						(ref) => ref.type === 'ai' && ref.id === sourceTabId
+					);
+					updatedOrder =
+						sourceOrderIdx >= 0
+							? [
+									...currentOrder.slice(0, sourceOrderIdx + 1),
+									newTabRef,
+									...currentOrder.slice(sourceOrderIdx + 1),
+								]
+							: [...currentOrder, newTabRef];
+				}
+			}
+			return {
+				...s,
+				state: 'busy',
+				busySource: 'ai',
+				thinkingStartTime: Date.now(),
+				aiTabs: updatedTabs,
+				activeTabId: newTabId,
+				activeFileTabId: null,
+				activeBrowserTabId: null,
+				activeTerminalTabId: null,
+				inputMode: 'ai' as const,
+				unifiedTabOrder: updatedOrder,
+			};
+		});
 
 		// 6. Toast
-		const estimatedTokens = slicedLogs
-			.filter((log) => log.text && log.source !== 'system')
-			.reduce((sum, log) => sum + Math.round((log.text?.length || 0) / 4), 0);
-		const tokenInfo = estimatedTokens > 0 ? ` (~${estimatedTokens.toLocaleString()} tokens)` : '';
-
-		notifyToast({
-			type: 'success',
-			title: 'Conversation Forked',
-			message: `"${sourceDisplayName}" → "${forkTabName}"${tokenInfo}`,
-			sessionId: session.id,
-			tabId: newTabId,
-		});
+		forkedToast(newTabId);
 
 		// 7. Spawn agent async (follows Send-to-Agent pattern)
 		(async () => {
@@ -187,6 +244,7 @@ You are continuing this conversation from the fork point above. Briefly acknowle
 				const agent = await window.maestro.agents.get(session.toolType);
 				if (!agent) throw new Error(`${session.toolType} agent not found`);
 
+				const isReadOnly = forkPermissionMode === 'readonly';
 				const baseArgs = agent.args ?? [];
 				const commandToUse = agent.path || agent.command;
 				if (!commandToUse) {
@@ -206,15 +264,18 @@ You are continuing this conversation from the fork point above. Briefly acknowle
 					toolType: session.toolType,
 					cwd: session.cwd,
 					command: commandToUse,
-					args: [...baseArgs],
+					args: isReadOnly ? filterYoloArgs(baseArgs, agent) : [...baseArgs],
 					prompt: effectivePrompt,
 					appendSystemPrompt,
+					readOnlyMode: isReadOnly,
+					permissionMode: forkPermissionMode,
 					sessionCustomPath: session.customPath,
 					sessionCustomArgs: session.customArgs,
 					sessionAdditionalDirectories: session.additionalDirectories,
 					sessionCustomEnvVars: session.customEnvVars,
 					sessionCustomModel: session.customModel,
 					sessionCustomEffort: session.customEffort,
+					sessionCyberAccessProgram: session.cyberAccessProgram,
 					sessionCustomContextWindow: session.customContextWindow,
 					sessionSshRemoteConfig: session.sessionSshRemoteConfig,
 				});
@@ -233,27 +294,19 @@ You are continuing this conversation from the fork point above. Briefly acknowle
 					source: 'system',
 					text: `Error: Failed to spawn agent - ${(error as Error).message}`,
 				};
-				useSessionStore.getState().setSessions((prev) =>
-					prev.map((s) => {
-						if (s.id !== session.id) return s;
-						return {
+				// Settle only the fork's tab: another tab mid-turn keeps the agent busy.
+				updateSessionWith(session.id, (s) =>
+					settleTabThinkingState(
+						{
 							...s,
-							state: 'idle',
-							busySource: undefined,
-							thinkingStartTime: undefined,
-							aiTabs: s.aiTabs.map((tab) =>
-								tab.id === newTabId
-									? {
-											...tab,
-											state: 'idle' as const,
-											thinkingStartTime: undefined,
-											awaitingSessionId: false,
-											logs: [...tab.logs, errorLog],
-										}
-									: tab
-							),
-						};
-					})
+							aiTabs: mapSessionTab(s.aiTabs, newTabId, (tab) => ({
+								...tab,
+								awaitingSessionId: false,
+								logs: [...tab.logs, errorLog],
+							})),
+						},
+						newTabId
+					)
 				);
 			}
 		})();

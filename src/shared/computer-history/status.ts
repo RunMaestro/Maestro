@@ -117,6 +117,7 @@ export type ComputerHistoryCommandAction =
 	| 'rules-add'
 	| 'rules-remove'
 	| 'clear'
+	| 'redact'
 	| 'enable-accessibility'
 	| 'config-set';
 

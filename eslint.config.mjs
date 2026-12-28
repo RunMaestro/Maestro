@@ -7,6 +7,7 @@ import prettierConfig from 'eslint-config-prettier';
 import globals from 'globals';
 import maestroPlugin from './eslint-rules/no-em-dash-in-comments.mjs';
 import fontSizesPlugin from './eslint-rules/no-arbitrary-font-sizes.mjs';
+import oneLinePlugin from './eslint-rules/no-wrapping-controls.mjs';
 import sharedBoundaryPlugin from './eslint-rules/no-shared-to-main-imports.mjs';
 
 export default tseslint.config(
@@ -25,6 +26,7 @@ export default tseslint.config(
 			'src/web/public/**', // Service worker and static assets
 			'src/renderer/public/**', // Static browser scripts (splash, devtools)
 			'.cue-migration-backup-*/**', // Git-ignored migration backup snapshots
+			'src/shared/dataview/vendor/**', // Vendored Dataview source; upstream style, see docs/agent-guides/DATAVIEW.md
 		],
 	},
 
@@ -69,6 +71,7 @@ export default tseslint.config(
 			'react-hooks': reactHooksPlugin,
 			maestro: maestroPlugin,
 			'font-sizes': fontSizesPlugin,
+			'one-line': oneLinePlugin,
 		},
 		rules: {
 			// TypeScript-specific rules
@@ -115,6 +118,10 @@ export default tseslint.config(
 			// when users change root font-size. Named classes (text-3xs, text-2xs,
 			// text-xs-plus, text-xs) and .row-hover are the correct replacements.
 			'font-sizes/no-arbitrary-font-sizes': 'error',
+
+			// A button, pill, tag or key cap is one line, always. The default is in
+			// src/renderer/index.css; this stops a component from undoing it.
+			'one-line/no-wrapping-controls': 'error',
 		},
 		settings: {
 			react: {
@@ -130,6 +137,37 @@ export default tseslint.config(
 		plugins: { 'shared-boundary': sharedBoundaryPlugin },
 		rules: {
 			'shared-boundary/no-shared-to-main-imports': 'error',
+		},
+	},
+
+	// Boundary guard: src/main/** must not import src/renderer/**. The renderer
+	// build empties dist/renderer, so such an import breaks only the packaged app.
+	{
+		files: ['src/main/**/*.ts', 'src/main/**/*.tsx'],
+		plugins: { 'shared-boundary': sharedBoundaryPlugin },
+		rules: {
+			'shared-boundary/no-main-to-renderer-imports': 'error',
+		},
+	},
+
+	// Dataview boundary: src/shared/dataview/index.ts is the one import site for the
+	// vendored Dataview core. Only src/shared/dataview/** may reach into vendor/.
+	{
+		files: ['src/**/*.ts', 'src/**/*.tsx'],
+		ignores: ['src/shared/dataview/**'],
+		rules: {
+			'no-restricted-imports': [
+				'error',
+				{
+					patterns: [
+						{
+							regex: 'dataview/vendor(/|$)',
+							message:
+								"Import Dataview from 'src/shared/dataview' (index.ts), never from its vendor/ folder. See docs/agent-guides/DATAVIEW.md.",
+						},
+					],
+				},
+			],
 		},
 	}
 );

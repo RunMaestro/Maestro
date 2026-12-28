@@ -41,9 +41,16 @@ export interface AutoRunTrackedState {
 export interface AutoRunFinalPayload {
 	tasksCompleted?: number;
 	tasksTotal?: number;
+	/**
+	 * True when the run ended because the user stopped or aborted it, not because
+	 * it ran out of work. Read from the last state broadcast before the edge: the
+	 * renderer keeps `isStopping` set from the Stop press until the run clears.
+	 */
+	stopped?: boolean;
 }
 
 type FinalListener = (agentId: string, payload: AutoRunFinalPayload) => void;
+type StartListener = (agentId: string) => void;
 
 export class AutoRunStateTracker {
 	private states = new Map<string, AutoRunTrackedState>();
@@ -66,6 +73,9 @@ export class AutoRunStateTracker {
 	 */
 	private reclaimedStarts = new Map<string, AutoRunTrackedState | undefined>();
 	private listeners = new Set<FinalListener>();
+	/** agentId -> the run id its current run's task spawns carry, with that run's start. */
+	private taskRunIds = new Map<string, { autoRunId: string; since: number }>();
+	private startListeners = new Set<StartListener>();
 
 	/**
 	 * Record the latest Auto Run state for an agent. `null` means "no Auto Run"
@@ -93,7 +103,10 @@ export class AutoRunStateTracker {
 
 		this.states.set(agentId, state);
 		if (state.isRunning) {
-			if (!wasRunning) this.runningSince.set(agentId, Date.now());
+			if (!wasRunning) {
+				this.runningSince.set(agentId, Date.now());
+				this.emitStart(agentId);
+			}
 		} else {
 			this.runningSince.delete(agentId);
 			this.forgetOwnership(agentId);
@@ -135,6 +148,7 @@ export class AutoRunStateTracker {
 		this.runningSince.set(agentId, Date.now());
 		this.provisionalStarts.add(agentId);
 		if (owner) this.owners.set(agentId, owner);
+		this.emitStart(agentId);
 		return true;
 	}
 
@@ -217,6 +231,30 @@ export class AutoRunStateTracker {
 		return this.runningSince.get(agentId);
 	}
 
+	/**
+	 * Record the run id a task spawn of the agent's CURRENT run carried. Main
+	 * needs it for a dispatch from a CLI that predates sending it beside
+	 * `--notify-on-complete` (see `dispatchReportsToAutoRun`). Ignored when no run
+	 * is marked running.
+	 */
+	noteTaskRunId(agentId: string, autoRunId: string): void {
+		const since = this.runningSince.get(agentId);
+		if (since === undefined) return;
+		this.taskRunIds.set(agentId, { autoRunId, since });
+	}
+
+	/**
+	 * The run id {@link noteTaskRunId} recorded, while that same run is still the
+	 * one running. A later run, or none, reads undefined, so no clean-up is needed.
+	 */
+	getTaskRunId(agentId: string): string | undefined {
+		const noted = this.taskRunIds.get(agentId);
+		if (!noted) return undefined;
+		if (this.runningSince.get(agentId) === noted.since) return noted.autoRunId;
+		this.taskRunIds.delete(agentId);
+		return undefined;
+	}
+
 	getState(agentId: string): AutoRunTrackedState | undefined {
 		return this.states.get(agentId);
 	}
@@ -227,10 +265,21 @@ export class AutoRunStateTracker {
 		return () => this.listeners.delete(listener);
 	}
 
+	/**
+	 * Subscribe to the not-running -> running edge: a renderer claimed the agent
+	 * for a new run, or a running state arrived with no claim before it. Returns
+	 * an unsubscribe fn.
+	 */
+	onStart(listener: StartListener): () => void {
+		this.startListeners.add(listener);
+		return () => this.startListeners.delete(listener);
+	}
+
 	/** Forget an agent entirely (agent deleted). Does not emit an edge. */
 	clear(agentId: string): void {
 		this.states.delete(agentId);
 		this.runningSince.delete(agentId);
+		this.taskRunIds.delete(agentId);
 		this.provisionalStarts.delete(agentId);
 		this.reclaimedStarts.delete(agentId);
 		this.forgetOwnership(agentId);
@@ -264,6 +313,7 @@ export class AutoRunStateTracker {
 				: state?.totalTasks !== undefined
 					? { tasksTotal: state.totalTasks }
 					: {}),
+			...(state?.isStopping ? { stopped: true } : {}),
 		};
 		for (const listener of this.listeners) {
 			try {
@@ -274,6 +324,18 @@ export class AutoRunStateTracker {
 				// discarding it.
 				void captureException(error instanceof Error ? error : new Error(String(error)), {
 					extra: { area: 'autorun-state-tracker', hook: 'onFinal', agentId },
+				});
+			}
+		}
+	}
+
+	private emitStart(agentId: string): void {
+		for (const listener of this.startListeners) {
+			try {
+				listener(agentId);
+			} catch (error) {
+				void captureException(error instanceof Error ? error : new Error(String(error)), {
+					extra: { area: 'autorun-state-tracker', hook: 'onStart', agentId },
 				});
 			}
 		}

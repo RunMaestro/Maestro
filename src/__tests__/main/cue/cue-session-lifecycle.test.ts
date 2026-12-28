@@ -90,6 +90,8 @@ vi.mock('crypto', () => ({
 
 import { CueEngine, type CueEngineDeps } from '../../../main/cue/cue-engine';
 import { createCueSessionRuntimeService } from '../../../main/cue/cue-session-runtime-service';
+import { configurePluginCueHost } from '../../../main/cue/triggers/cue-plugin-trigger-source';
+import type { CueTriggerSourceContext } from '../../../main/cue/triggers/cue-trigger-source';
 import { createCueSessionRegistry } from '../../../main/cue/cue-session-registry';
 import { createMockSession, createMockConfig, createMockDeps } from './cue-test-helpers';
 
@@ -659,11 +661,11 @@ describe('CueEngine session lifecycle', () => {
 			const session = createMockSession();
 
 			// First initSession - normal registration
-			service.initSession(session, { reason: 'system-boot' });
+			await service.initSession(session, { reason: 'system-boot' });
 			expect(registry.has(session.id)).toBe(true);
 
 			// Second initSession - should trigger idempotency guard
-			service.initSession(session, { reason: 'user-toggle' });
+			await service.initSession(session, { reason: 'user-toggle' });
 
 			// Guard must have logged a warning
 			expect(onLog).toHaveBeenCalledWith(
@@ -807,7 +809,7 @@ describe('CueEngine session lifecycle', () => {
 			expect(cleared).toEqual(['session-1:watch-issues', 'session-1:watch-prs']);
 		});
 
-		it('refreshSession clears cue_github_seen rows only for subs that were removed', () => {
+		it('refreshSession clears cue_github_seen rows only for subs that were removed', async () => {
 			mockClearGitHubSeenForSubscription.mockClear();
 
 			// Initial config has two GitHub subs.
@@ -834,7 +836,7 @@ describe('CueEngine session lifecycle', () => {
 			mockLoadCueConfig.mockReturnValue(initialConfig);
 			const deps = createMockDeps();
 			const engine = new CueEngine(deps);
-			engine.start();
+			await engine.start();
 
 			// User edits YAML, removes the `drop-me` subscription.
 			const updatedConfig = createMockConfig({
@@ -854,7 +856,7 @@ describe('CueEngine session lifecycle', () => {
 			// refreshSession fires on YAML hot-reload. The `keep-me` sub is
 			// still present so its seen rows must stay; only `drop-me`'s
 			// subscription_id is cleared.
-			engine.refreshSession('session-1', '/projects/test');
+			await engine.refreshSession('session-1', '/projects/test');
 
 			const cleared = mockClearGitHubSeenForSubscription.mock.calls.map(([id]) => id);
 			expect(cleared).toEqual(['session-1:drop-me']);
@@ -934,7 +936,7 @@ describe('CueEngine session lifecycle', () => {
 			expect(mockClearGitHubSeenForSubscription).not.toHaveBeenCalled();
 		});
 
-		it('refreshSession CLEARS cue_github_seen rows when the config file is truly gone', () => {
+		it('refreshSession CLEARS cue_github_seen rows when the config file is truly gone', async () => {
 			// Positive-path counterpart to the parse-error/invalid tests above.
 			// When the config is actually missing from disk (user deleted
 			// cue.yaml, or the session moved away from its project root), we
@@ -964,12 +966,15 @@ describe('CueEngine session lifecycle', () => {
 			mockLoadCueConfig.mockReturnValue(initialConfig);
 			const deps = createMockDeps();
 			const engine = new CueEngine(deps);
-			engine.start();
+			await engine.start();
 
 			// Config is gone. Both loader paths return the 'missing' shape.
 			mockLoadCueConfig.mockReturnValue(null);
 			mockDetailedResult = { ok: false, reason: 'missing' };
-			engine.refreshSession('session-1', '/projects/test');
+			const refresh = engine.refreshSession('session-1', '/projects/test');
+			// Confirm deletion through the three delayed missing-config rechecks.
+			await vi.advanceTimersByTimeAsync(3 * 150);
+			await refresh;
 
 			const cleared = mockClearGitHubSeenForSubscription.mock.calls.map(([id]) => id).sort();
 			// BOTH GitHub subs' seen rows cleared; no heartbeat/non-github
@@ -1003,5 +1008,317 @@ describe('CueEngine session lifecycle', () => {
 
 			engine.stop();
 		});
+	});
+});
+
+describe('plugin source runtime dispatch acknowledgement', () => {
+	it('finishes initialization after dispatching every startup subscription', async () => {
+		const session = createMockSession();
+		mockDetailedResult = null;
+		mockLoadCueConfig.mockReturnValue(
+			createMockConfig({
+				subscriptions: ['first', 'second'].map((name) => ({
+					name,
+					event: 'app.startup',
+					enabled: true,
+					prompt: 'work',
+				})),
+			})
+		);
+		const dispatch = vi.fn(() => 1);
+		const service = createCueSessionRuntimeService({
+			enabled: () => true,
+			getSessions: () => [session],
+			onRefreshRequested: vi.fn(),
+			onLog: vi.fn(),
+			registry: createCueSessionRegistry(),
+			dispatchSubscription: dispatch,
+			clearQueue: vi.fn(),
+			retainQueue: vi.fn(() => 0),
+			clearFanInState: vi.fn(),
+		});
+		try {
+			expect(await service.initSession(session, { reason: 'system-boot' })).toMatchObject({
+				kind: 'loaded',
+			});
+			expect(dispatch).toHaveBeenCalledTimes(2);
+		} finally {
+			service.teardownSession(session.id);
+		}
+	});
+
+	it('continues initializing subscriptions after one plugin consumer registration fails', async () => {
+		const session = createMockSession();
+		const subscription = {
+			name: 'failed-plugin',
+			event: 'plugin.event' as const,
+			enabled: true,
+			prompt: 'work',
+			plugin: { pluginId: 'com.example.fixture', topic: 'fixture.received', config: {} },
+		};
+		mockLoadCueConfig.mockReturnValue(
+			createMockConfig({
+				subscriptions: [subscription, { ...subscription, name: 'working-plugin' }],
+			})
+		);
+		mockDetailedResult = null;
+		const unregister = vi.fn();
+		const register = vi
+			.fn()
+			.mockImplementationOnce(() => {
+				throw new Error('synthetic-private-diagnostic');
+			})
+			.mockReturnValue(unregister);
+		configurePluginCueHost({ register, authorize: () => true });
+		const onLog = vi.fn();
+		const service = createCueSessionRuntimeService({
+			enabled: () => true,
+			getSessions: () => [session],
+			onRefreshRequested: vi.fn(),
+			onLog,
+			registry: createCueSessionRegistry(),
+			dispatchSubscription: vi.fn(() => 1),
+			clearQueue: vi.fn(),
+			retainQueue: vi.fn(() => 0),
+			clearFanInState: vi.fn(),
+		});
+		try {
+			expect(await service.initSession(session, { reason: 'system-boot' })).toMatchObject({
+				kind: 'loaded',
+			});
+			expect(register).toHaveBeenCalledTimes(2);
+			expect(onLog).toHaveBeenCalledWith('warn', expect.stringContaining('not registered'));
+			expect(JSON.stringify(onLog.mock.calls)).not.toContain('synthetic-private-diagnostic');
+		} finally {
+			service.teardownSession(session.id);
+			configurePluginCueHost(undefined);
+		}
+		expect(unregister).toHaveBeenCalledTimes(1);
+	});
+
+	it('drops acknowledged plugin queue entries when the YAML is confirmed missing', async () => {
+		const session = createMockSession();
+		mockWatchCueYaml.mockReturnValue(vi.fn());
+		mockCreateCueFileWatcher.mockReturnValue(vi.fn());
+		mockLoadCueConfig.mockReturnValue(createMockConfig({ subscriptions: [] }));
+		mockDetailedResult = null;
+		const retainQueue = vi.fn<Parameters<typeof createCueSessionRuntimeService>[0]['retainQueue']>(
+			() => 0
+		);
+		const service = createCueSessionRuntimeService({
+			enabled: () => true,
+			getSessions: () => [session],
+			onRefreshRequested: vi.fn(),
+			onLog: vi.fn(),
+			registry: createCueSessionRegistry(),
+			dispatchSubscription: vi.fn(),
+			clearQueue: vi.fn(),
+			retainQueue,
+			clearFanInState: vi.fn(),
+		});
+		try {
+			await service.initSession(session, { reason: 'system-boot' });
+			mockLoadCueConfig.mockReturnValue(null);
+			expect(await service.refreshSession(session.id, session.projectRoot)).toMatchObject({
+				reloaded: false,
+				configRemoved: true,
+			});
+			const decide = retainQueue.mock.calls[0][1] as (entry: {
+				event: { type: string };
+			}) => string | null;
+			expect(decide({ event: { type: 'plugin.event' } })).toBe('subscription-missing');
+			expect(decide({ event: { type: 'app.startup' } })).toBeNull();
+			expect(decide({ event: { type: 'time.heartbeat' } })).toBe('subscription-missing');
+		} finally {
+			service.teardownSession(session.id);
+		}
+	});
+
+	it('holds acknowledged plugin queue entries when a YAML refresh loses only live owner visibility', async () => {
+		const session = createMockSession();
+		mockLoadCueConfig.mockReturnValue(createMockConfig({ subscriptions: [] }));
+		mockDetailedResult = null;
+		let visible = true;
+		const retainQueue = vi.fn<Parameters<typeof createCueSessionRuntimeService>[0]['retainQueue']>(
+			() => 0
+		);
+		const service = createCueSessionRuntimeService({
+			enabled: () => true,
+			getSessions: () => (visible ? [session] : []),
+			onRefreshRequested: vi.fn(),
+			onLog: vi.fn(),
+			registry: createCueSessionRegistry(),
+			dispatchSubscription: vi.fn(),
+			clearQueue: vi.fn(),
+			retainQueue,
+			clearFanInState: vi.fn(),
+		});
+		try {
+			await service.initSession(session, { reason: 'system-boot' });
+			visible = false;
+			expect(await service.refreshSession(session.id, session.projectRoot)).toMatchObject({
+				reloaded: false,
+				configRemoved: false,
+			});
+			expect(retainQueue).toHaveBeenCalledTimes(1);
+			const decide = retainQueue.mock.calls[0][1] as (entry: {
+				event: { type: string };
+			}) => string | null;
+			expect(decide({ event: { type: 'plugin.event' } })).toBeNull();
+			expect(decide({ event: { type: 'app.startup' } })).toBeNull();
+			expect(decide({ event: { type: 'time.heartbeat' } })).toBe('session-missing');
+		} finally {
+			service.teardownSession(session.id);
+		}
+	});
+
+	it.each([0, 1])('returns actual admission count %s to the durable publisher', (accepted) => {
+		const session = createMockSession();
+		const sub = {
+			name: 'plugin-input',
+			event: 'plugin.event' as const,
+			enabled: true,
+			prompt: 'work',
+			plugin: { pluginId: 'com.example.fixture', topic: 'fixture.received', config: {} },
+		};
+		mockLoadCueConfig.mockReturnValue(createMockConfig({ subscriptions: [sub] }));
+		mockDetailedResult = null;
+		let context: CueTriggerSourceContext | undefined;
+		configurePluginCueHost({
+			register(ctx) {
+				context = ctx;
+				return vi.fn();
+			},
+			authorize: () => true,
+		});
+		const dispatch = vi.fn(() => accepted);
+		const registry = createCueSessionRegistry();
+		const service = createCueSessionRuntimeService({
+			enabled: () => true,
+			getSessions: () => [session],
+			onRefreshRequested: vi.fn(),
+			onLog: vi.fn(),
+			registry,
+			dispatchSubscription: dispatch,
+			clearQueue: vi.fn(),
+			retainQueue: vi.fn(() => 0),
+			clearFanInState: vi.fn(),
+		});
+		try {
+			service.initSession(session, { reason: 'system-boot' });
+			expect(context).toBeDefined();
+			const event: CueEvent = {
+				id: 'plugin-event',
+				type: 'plugin.event',
+				timestamp: '2026-10-21T12:00:00.000Z',
+				triggerName: 'plugin-input',
+				payload: {},
+			};
+			expect(context!.emit(event)).toBe(accepted);
+			expect(dispatch).toHaveBeenCalledWith(session.id, sub, event, session.name);
+			expect(registry.get(session.id)?.lastTriggered).toBe('2026-10-21T12:00:00.000Z');
+		} finally {
+			service.teardownSession(session.id);
+			configurePluginCueHost(undefined);
+		}
+	});
+	it('warns about a missing plugin host, registers pending sources when configurePluginCueHost installs one, and delivers events', () => {
+		const session = createMockSession();
+		const sub = {
+			name: 'plugin-input',
+			event: 'plugin.event' as const,
+			enabled: true,
+			prompt: 'work',
+			plugin: { pluginId: 'com.example.fixture', topic: 'fixture.received', config: {} },
+		};
+		mockLoadCueConfig.mockReturnValue(createMockConfig({ subscriptions: [sub] }));
+		configurePluginCueHost(undefined);
+		const onLog = vi.fn();
+		const unregister = vi.fn();
+		let registeredCtx: CueTriggerSourceContext | undefined;
+		const register = vi.fn((ctx: CueTriggerSourceContext) => {
+			registeredCtx = ctx;
+			return unregister;
+		});
+		const dispatch = vi.fn(() => 1);
+		const service = createCueSessionRuntimeService({
+			enabled: () => true,
+			getSessions: () => [session],
+			onRefreshRequested: vi.fn(),
+			onLog,
+			registry: createCueSessionRegistry(),
+			dispatchSubscription: dispatch,
+			clearQueue: vi.fn(),
+			retainQueue: vi.fn(() => 0),
+			clearFanInState: vi.fn(),
+		});
+		try {
+			service.initSession(session, { reason: 'system-boot' });
+			expect(onLog).toHaveBeenCalledWith(
+				'warn',
+				'[CUE] Plugin source was not registered: PLUGIN_UNAVAILABLE'
+			);
+			// Plugins enabled later -> configurePluginCueHost registers pending started sources.
+			configurePluginCueHost({ register, authorize: () => true, prepare: async () => true });
+			expect(register).toHaveBeenCalledTimes(1);
+			expect(registeredCtx).toBeDefined();
+
+			const event: CueEvent = {
+				id: 'plugin-event-after-enable',
+				type: 'plugin.event',
+				timestamp: '2026-12-13T23:00:00.000Z',
+				triggerName: 'plugin-input',
+				payload: { ok: true },
+			};
+			expect(registeredCtx!.emit(event)).toBe(1);
+			expect(dispatch).toHaveBeenCalledWith(session.id, sub, event, session.name);
+
+			// Explicit refresh unregisters the previous binding and re-registers cleanly.
+			service.refreshSession(session.id, session.projectRoot);
+			expect(unregister).toHaveBeenCalledTimes(1);
+			expect(register).toHaveBeenCalledTimes(2);
+		} finally {
+			service.teardownSession(session.id);
+			configurePluginCueHost(undefined);
+		}
+		expect(unregister).toHaveBeenCalledTimes(2);
+	});
+
+	it('drops pending plugin source registrations when stop() runs before configurePluginCueHost', () => {
+		const session = createMockSession();
+		mockLoadCueConfig.mockReturnValue(
+			createMockConfig({
+				subscriptions: [
+					{
+						name: 'plugin-input',
+						event: 'plugin.event',
+						enabled: true,
+						prompt: 'work',
+						plugin: { pluginId: 'com.example.fixture', topic: 'fixture.received', config: {} },
+					},
+				],
+			})
+		);
+		configurePluginCueHost(undefined);
+		const register = vi.fn(() => vi.fn());
+		const service = createCueSessionRuntimeService({
+			enabled: () => true,
+			getSessions: () => [session],
+			onRefreshRequested: vi.fn(),
+			onLog: vi.fn(),
+			registry: createCueSessionRegistry(),
+			dispatchSubscription: vi.fn(),
+			clearQueue: vi.fn(),
+			retainQueue: vi.fn(() => 0),
+			clearFanInState: vi.fn(),
+		});
+		try {
+			service.initSession(session, { reason: 'system-boot' });
+			service.teardownSession(session.id);
+			configurePluginCueHost({ register, authorize: () => true, prepare: async () => true });
+			expect(register).not.toHaveBeenCalled();
+		} finally {
+			configurePluginCueHost(undefined);
+		}
 	});
 });

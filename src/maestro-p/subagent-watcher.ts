@@ -83,15 +83,34 @@ export function subagentsDir(sessionTranscriptPath: string): string {
 	return path.join(sessionTranscriptPath.replace(/\.jsonl$/, ''), 'subagents');
 }
 
-/** The Task call a subagent belongs to, read from its meta file, or null. */
-export function readSubagentToolUseId(metaPath: string): string | null {
+/** What a subagent's meta file says: its Task call, and its agent type. */
+export interface SubagentMeta {
+	toolUseId: string;
+	/** The type claude names in a permission box ("from the <type> agent"); '' when unknown. */
+	agentType: string;
+}
+
+/** A subagent's meta file, or null when it has no Task call yet. */
+export function readSubagentMeta(metaPath: string): SubagentMeta | null {
 	try {
-		const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as { toolUseId?: unknown };
-		return typeof meta.toolUseId === 'string' && meta.toolUseId ? meta.toolUseId : null;
+		const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as {
+			toolUseId?: unknown;
+			agentType?: unknown;
+		};
+		if (typeof meta.toolUseId !== 'string' || !meta.toolUseId) return null;
+		return {
+			toolUseId: meta.toolUseId,
+			agentType: typeof meta.agentType === 'string' ? meta.agentType : '',
+		};
 	} catch {
 		// Not written in full yet, or not JSON: try again on the next poll.
 		return null;
 	}
+}
+
+/** The Task call a subagent belongs to, read from its meta file, or null. */
+export function readSubagentToolUseId(metaPath: string): string | null {
+	return readSubagentMeta(metaPath)?.toolUseId ?? null;
 }
 
 export class SubagentWatcher extends EventEmitter {
@@ -111,10 +130,17 @@ export class SubagentWatcher extends EventEmitter {
 
 	/**
 	 * Start watching. Subagents an earlier turn of a resumed session started are
-	 * skipped: their rows were that turn's output, not this one's.
+	 * followed from their current end: their rows so far were that turn's
+	 * output, but one still running (a background agent) can make a call this
+	 * turn, and its permission prompt must find that call.
 	 */
 	start(): void {
-		for (const name of this.listMetaFiles()) this.seen.add(name);
+		for (const name of this.listMetaFiles()) {
+			const meta = readSubagentMeta(path.join(this.dir, name));
+			if (meta === null) continue;
+			this.seen.add(name);
+			this.follow(this.transcriptPathFor(name), meta, true);
+		}
 		this.schedule();
 	}
 
@@ -125,8 +151,9 @@ export class SubagentWatcher extends EventEmitter {
 		return latest;
 	}
 
-	/** Read whatever the subagent transcripts hold right now. */
+	/** Read whatever the subagent transcripts hold right now, a new subagent's too. */
 	drain(): void {
+		if (!this.stopped) this.poll();
 		for (const tailer of this.tailers) tailer.drain();
 	}
 
@@ -151,20 +178,26 @@ export class SubagentWatcher extends EventEmitter {
 	private poll(): void {
 		for (const name of this.listMetaFiles()) {
 			if (this.seen.has(name)) continue;
-			const toolUseId = readSubagentToolUseId(path.join(this.dir, name));
-			if (toolUseId === null) continue;
+			const meta = readSubagentMeta(path.join(this.dir, name));
+			if (meta === null) continue;
 			this.seen.add(name);
-			this.follow(path.join(this.dir, `${name.slice(0, -META_SUFFIX.length)}.jsonl`), toolUseId);
+			this.follow(this.transcriptPathFor(name), meta, false);
 		}
 	}
 
-	private follow(transcriptPath: string, toolUseId: string): void {
+	private transcriptPathFor(metaName: string): string {
+		return path.join(this.dir, `${metaName.slice(0, -META_SUFFIX.length)}.jsonl`);
+	}
+
+	private follow(transcriptPath: string, meta: SubagentMeta, fromEnd: boolean): void {
 		const tailer = new JsonlTailer({
 			path: transcriptPath,
-			skipExisting: false,
+			skipExisting: fromEnd,
 			existsTimeoutMs: TRANSCRIPT_WAIT_MS,
 		});
-		tailer.on('entry', (entry: unknown) => this.emit('entry', entry, toolUseId));
+		tailer.on('entry', (entry: unknown) =>
+			this.emit('entry', entry, meta.toolUseId, meta.agentType)
+		);
 		tailer.on('parse-error', (payload: ParseErrorPayload) => this.emit('parse-error', payload));
 		this.tailers.push(tailer);
 		tailer.start().catch(() => {

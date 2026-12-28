@@ -6,7 +6,9 @@
 // API call each look different), and it is gone the moment finalize() quits
 // the TUI. So every timeout path writes the last screenful to stderr before
 // finalizing, which makes the failure diagnosable from the caller's log alone.
-// All of them share this one format so a log scraper matches a single header.
+// A startup dialog that blocks the run and a TUI that exits early report the
+// same way. All of them share this one format so a log scraper matches a
+// single header, which names no cause: most of these are not timeouts.
 
 /**
  * Build a stderr report: the failure message, then the ANSI-stripped screen
@@ -14,8 +16,7 @@
  */
 export function formatScreenTailReport(message: string, screenTail: string): string {
 	return (
-		`maestro-p: ${message}\n` +
-		`maestro-p: last screen at timeout (ANSI-stripped tail):\n${screenTail}\n`
+		`maestro-p: ${message}\n` + `maestro-p: last screen (ANSI-stripped tail):\n${screenTail}\n`
 	);
 }
 
@@ -26,6 +27,19 @@ export function formatScreenTailReport(message: string, screenTail: string): str
 export function idleTimeoutMessage(idleMs: number, maxWaitSeconds: number): string {
 	const idleSeconds = Math.round(idleMs / 1000);
 	return `no transcript output for ${idleSeconds}s (--max-wait ${maxWaitSeconds}s) - claude stopped writing to its transcript, likely parked on a permission prompt, a modal, or a hung tool or API call. Failing with timeout.`;
+}
+
+/**
+ * The message for a dialog maestro-p does not know, left unanswered because an
+ * Enter would confirm whatever it has highlighted. `option` is that option when a
+ * startup dialog has one that quits or refuses; null for a dialog that took the
+ * keyboard from the input editor before the turn started.
+ */
+export function startupDialogBlockedMessage(option: string | null): string {
+	if (option === null) {
+		return `claude opened a dialog maestro-p does not know before the turn started, and pressing Enter would confirm its highlighted option, so it was left unanswered. The prompt was not submitted. Answer the dialog once by running claude in this folder with the same flags. Failing with startup_dialog_blocked.`;
+	}
+	return `claude is showing a startup prompt maestro-p does not know, and its highlighted option is "${option}", so pressing Enter would end the run. Nothing was sent to the model. Answer the prompt once by running claude in this folder with the same flags. Failing with startup_dialog_blocked.`;
 }
 
 /**

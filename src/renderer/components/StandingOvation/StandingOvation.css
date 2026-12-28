@@ -1,0 +1,132 @@
+/* ---- The Standing Ovation house -----------------------------------------
+ * The painting behind the level-up card: the audience (crowd.webp), the
+ * velvet legs, the valance and the thrown roses, all from the runmaestro.ai
+ * house art. Fixed colours: stage dressing reads the same in every theme.
+ * Every edge where a piece meets the scene is a gradient mask, so nothing
+ * shows a hard cut.
+ */
+
+.ovation-scene {
+	position: absolute;
+	inset: 0;
+	overflow: hidden;
+	background: #0c0616;
+	pointer-events: none;
+}
+
+/* The audience on its feet. A slow rise and fall of the whole house reads as
+   cheering without moving any one face. */
+.ovation-crowd {
+	position: absolute;
+	inset: -8px -8px 0;
+	background: url('../../assets/theatre/crowd.webp') 50% 100% / cover no-repeat;
+	transform-origin: 50% 100%;
+	animation: ovation-crowd-cheer 1.6s ease-in-out infinite alternate;
+}
+
+@keyframes ovation-crowd-cheer {
+	from {
+		transform: translateY(0);
+	}
+	to {
+		transform: translateY(-5px);
+	}
+}
+
+/* The house lights down around the card, so it holds the eye, and the edges
+   of the painting darken into the legs and the valance. */
+.ovation-house-light {
+	position: absolute;
+	inset: 0;
+	background:
+		radial-gradient(ellipse 38% 52% at 50% 52%, rgba(12, 6, 22, 0.62), rgba(12, 6, 22, 0) 100%),
+		radial-gradient(ellipse 80% 90% at 50% 60%, rgba(12, 6, 22, 0.1), rgba(12, 6, 22, 0.7) 100%);
+}
+
+/* The valance hangs across the top and fades into the hall under it. */
+.ovation-valance {
+	position: absolute;
+	top: 0;
+	left: 0;
+	right: 0;
+	height: clamp(150px, 26vh, 260px);
+	background: url('../../assets/theatre/valance.webp') 50% 100% / 100% 100% no-repeat;
+	-webkit-mask-image: linear-gradient(#000 62%, transparent);
+	mask-image: linear-gradient(#000 62%, transparent);
+	filter: drop-shadow(0 10px 18px rgba(0, 0, 0, 0.6));
+}
+
+/* A velvet leg either side, the full height of the window, its inner edge
+   fading into the house. */
+.ovation-leg {
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	width: clamp(110px, 13vw, 220px);
+	background: url('../../assets/theatre/leg-tall.webp') 50% 100% / cover no-repeat;
+	filter: drop-shadow(0 0 22px #000);
+}
+
+.ovation-leg--left {
+	left: 0;
+	-webkit-mask-image: linear-gradient(90deg, #000 70%, transparent);
+	mask-image: linear-gradient(90deg, #000 70%, transparent);
+}
+
+/* The same leg, mirrored: the mask is drawn before the flip, so it fades the
+   same edge, which ends up on the inside. */
+.ovation-leg--right {
+	right: 0;
+	transform: scaleX(-1);
+	-webkit-mask-image: linear-gradient(90deg, #000 70%, transparent);
+	mask-image: linear-gradient(90deg, #000 70%, transparent);
+}
+
+/* Roses: thrown once from above the window, they tumble down and come to
+   rest on the boards, and stay. `both` keeps each one out of sight before its
+   throw and where it landed after. */
+.ovation-roses {
+	position: absolute;
+	inset: 0;
+}
+
+.ovation-rose {
+	position: absolute;
+	top: 0;
+	height: auto;
+	user-select: none;
+	filter: drop-shadow(0 4px 4px rgba(0, 0, 0, 0.55));
+	animation-name: ovation-rose-fall;
+	animation-timing-function: cubic-bezier(0.45, 0, 0.75, 1);
+	animation-iteration-count: 1;
+	animation-fill-mode: both;
+}
+
+@keyframes ovation-rose-fall {
+	0% {
+		transform: translateY(-18vh) rotate(var(--rose-from));
+	}
+	82% {
+		transform: translateY(var(--rose-rest)) rotate(var(--rose-to));
+	}
+	91% {
+		transform: translateY(calc(var(--rose-rest) - 10px)) rotate(var(--rose-to));
+	}
+	100% {
+		transform: translateY(var(--rose-rest)) rotate(var(--rose-to));
+	}
+}
+
+/* The cheer is the one endless motion here; it pauses with the app's other
+   looping animations while the window is in the background (the
+   `html.motion-paused` list in index.css). */
+
+/* The static scene: no thrown roses, a still house. */
+@media (prefers-reduced-motion: reduce) {
+	.ovation-crowd {
+		animation: none;
+	}
+	.ovation-roses {
+		display: none;
+	}
+}

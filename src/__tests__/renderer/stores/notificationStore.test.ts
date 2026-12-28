@@ -22,9 +22,13 @@ import {
 	triggerCustomNotification,
 	selectUnreadNotificationCount,
 	loadNotificationHistory,
+	flushNotificationHistoryWrites,
+	startNotificationHistorySync,
 	NOTIFICATION_HISTORY_LIMIT,
 	NOTIFICATION_HISTORY_STORAGE_KEY,
+	TOAST_FALLBACK_FLASH_MS,
 } from '../../../renderer/stores/notificationStore';
+import { useCenterFlashStore, dismissCenterFlash } from '../../../renderer/stores/centerFlashStore';
 import type { Toast } from '../../../renderer/stores/notificationStore';
 import { showOsNotification } from '../../../renderer/stores/notificationStore';
 import { isWebDesktop } from '../../../renderer/utils/runtimeContext';
@@ -57,6 +61,8 @@ beforeEach(() => {
 			osNotificationsEnabled: true,
 			idleNotificationEnabled: false,
 			idleNotificationCommand: '',
+			// The Notification Center is on for these tests; the gate has its own cases.
+			historyEnabled: true,
 		},
 	});
 
@@ -316,6 +322,98 @@ describe('notificationStore', () => {
 				expect(mockLoggerToast).toHaveBeenCalled();
 				// OS notification should still fire
 				expect(mockShow).toHaveBeenCalled();
+			});
+
+			describe('flashWhenToastsOff', () => {
+				beforeEach(() => {
+					dismissCenterFlash();
+				});
+
+				it('fires a Center Flash with the title and message when toasts are off', () => {
+					useNotificationStore.getState().setDefaultDuration(-1);
+					notifyToast({
+						color: 'yellow',
+						title: 'Could not steer this round',
+						message: 'More than one agent is working.',
+						flashWhenToastsOff: true,
+					});
+
+					expect(useNotificationStore.getState().toasts).toHaveLength(0);
+					expect(useCenterFlashStore.getState().active).toMatchObject({
+						message: 'Could not steer this round',
+						detail: 'More than one agent is working.',
+						wrapDetail: true,
+						color: 'yellow',
+						duration: TOAST_FALLBACK_FLASH_MS,
+					});
+				});
+
+				it('shows only the toast when toasts are on', () => {
+					notifyToast({ title: 'Sent', message: 'Steered.', flashWhenToastsOff: true });
+
+					expect(useNotificationStore.getState().toasts).toHaveLength(1);
+					expect(useCenterFlashStore.getState().active).toBeNull();
+				});
+
+				it('never flashes without the flag, or for a history-only notification', () => {
+					useNotificationStore.getState().setDefaultDuration(-1);
+					notifyToast({ title: 'Quiet', message: 'No flag.' });
+					notifyToast({
+						title: 'Inbox',
+						message: 'History only.',
+						historyOnly: true,
+						flashWhenToastsOff: true,
+					});
+
+					expect(useCenterFlashStore.getState().active).toBeNull();
+				});
+
+				it('keeps the flag out of the stored toast', () => {
+					notifyToast({ title: 'Sent', message: 'Steered.', flashWhenToastsOff: true });
+
+					expect(useNotificationStore.getState().toasts[0]).not.toHaveProperty(
+						'flashWhenToastsOff'
+					);
+				});
+			});
+
+			describe('showWhenToastsOff', () => {
+				beforeEach(() => {
+					dismissCenterFlash();
+				});
+
+				it('shows the real, sticky popup when toasts are off', () => {
+					useNotificationStore.getState().setDefaultDuration(-1);
+					notifyToast({
+						title: 'Performance profile saved',
+						message: 'Saved to /Desktop/p.zip',
+						dismissible: true,
+						showWhenToastsOff: true,
+					});
+
+					const toasts = useNotificationStore.getState().toasts;
+					expect(toasts).toHaveLength(1);
+					expect(toasts[0].duration).toBe(0);
+					expect(toasts[0]).not.toHaveProperty('showWhenToastsOff');
+					expect(useCenterFlashStore.getState().active).toBeNull();
+				});
+
+				it('leaves every other toast off when toasts are off', () => {
+					useNotificationStore.getState().setDefaultDuration(-1);
+					notifyToast({ title: 'Ambient', message: 'Nobody asked.' });
+
+					expect(useNotificationStore.getState().toasts).toHaveLength(0);
+				});
+
+				it('keeps action buttons on the toast and in the history', () => {
+					const actions = [
+						{ label: 'Reveal', action: { kind: 'reveal-path' as const, path: '/Desktop/p.zip' } },
+					];
+					notifyToast({ title: 'Saved', message: 'p.zip', actions });
+
+					expect(useNotificationStore.getState().toasts[0].actions).toEqual(actions);
+					expect(useNotificationStore.getState().history[0].actions).toEqual(actions);
+				});
 			});
 
 			it('sets timestamp on toast', () => {
@@ -1154,6 +1252,27 @@ describe('notificationStore', () => {
 			useNotificationStore.setState({ history: [], notificationCenterOpen: false });
 		});
 
+		it('persists the web inbox locally despite private host history APIs in the preload', async () => {
+			mockIsWebDesktop.mockReturnValue(true);
+			const changeHistory = vi.fn().mockResolvedValue({ success: false });
+			const onHistoryChanged = vi.fn(() => () => {});
+			Object.assign(window.maestro.notification, { changeHistory, onHistoryChanged });
+			const dispose = startNotificationHistorySync();
+			const id = notifyToast({ title: 'Remote completion', message: 'Ready', historyOnly: true });
+			await flushNotificationHistoryWrites();
+			expect(loadNotificationHistory()).toMatchObject([
+				{ id, title: 'Remote completion', read: false },
+			]);
+			useNotificationStore.getState().markNotificationRead(id);
+			expect(loadNotificationHistory()).toMatchObject([{ id, read: true }]);
+			useNotificationStore.getState().clearNotificationHistory();
+			expect(loadNotificationHistory()).toEqual([]);
+			expect(useNotificationStore.getState().historyPersistenceFailed).toBe(false);
+			expect(changeHistory).not.toHaveBeenCalled();
+			expect(onHistoryChanged).not.toHaveBeenCalled();
+			dispose();
+		});
+
 		it('records every toast as unread, newest first', () => {
 			notifyToast({ type: 'info', title: 'First', message: 'a' });
 			notifyToast({ type: 'error', title: 'Second', message: 'b' });
@@ -1178,6 +1297,31 @@ describe('notificationStore', () => {
 
 			expect(useNotificationStore.getState().toasts).toHaveLength(0);
 			expect(history()).toHaveLength(1);
+		});
+
+		it('records nothing while the Notification Center is off, but still shows the toast', () => {
+			useNotificationStore.getState().setHistoryEnabled(false);
+			notifyToast({ type: 'info', title: 'Unrecorded', message: 'msg' });
+			notifyToast({ type: 'info', title: 'History only', message: 'msg', historyOnly: true });
+
+			expect(useNotificationStore.getState().toasts.map((t) => t.title)).toEqual(['Unrecorded']);
+			expect(history()).toHaveLength(0);
+		});
+
+		it('closes the inbox when the Notification Center turns off, keeping its history', () => {
+			notifyToast({ type: 'info', title: 'Kept', message: 'msg' });
+			useNotificationStore.setState({
+				notificationCenterOpen: true,
+				notificationCenterExpandedId: history()[0].id,
+			});
+
+			useNotificationStore.getState().setHistoryEnabled(false);
+
+			const state = useNotificationStore.getState();
+			expect(state.config.historyEnabled).toBe(false);
+			expect(state.notificationCenterOpen).toBe(false);
+			expect(state.notificationCenterExpandedId).toBeNull();
+			expect(history().map((n) => n.title)).toEqual(['Kept']);
 		});
 
 		it('leaves a skipHistory toast out', () => {

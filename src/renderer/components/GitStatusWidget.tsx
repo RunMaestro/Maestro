@@ -1,11 +1,18 @@
-import { useState, useRef, useEffect, memo } from 'react';
+import { useRef, useEffect, memo } from 'react';
+import type { MouseEvent as ReactMouseEvent, RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { GitBranch, FileDiff, History } from 'lucide-react';
 import type { Theme } from '../types';
 import { useGitFileStatus, useGitDetail, type GitFileChange } from '../contexts/GitStatusContext';
 import { useAnchoredMenuPosition } from '../hooks/ui/useAnchoredMenuPosition';
+import { useHoverPopover } from '../hooks/ui/useHoverPopover';
 import { GitChangeCounts } from './ui/GitChangeCounts';
+import { StartTruncatedText } from './ui/StartTruncatedText';
+import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
+import { formatCount, formatNumberWhole } from '../../shared/formatters';
 import { formatGitChangeSummary, type GitChangeTotals } from '../../shared/gitUtils';
+import { elevatedSurfaceStyle } from '../utils/elevatedSurface';
+import { installPointerTypeTracking, isTouchEmulatedMouseEvent } from '../utils/touch';
 
 interface GitStatusWidgetProps {
 	/** Session ID to look up git status from context */
@@ -27,6 +34,10 @@ interface GitStatusWidgetProps {
  * The context provides detailed file changes (with line additions/deletions)
  * only for the active session. Non-active sessions will show basic file counts.
  *
+ * A mouse peeks at the changed-files overlay on hover, so its click goes straight
+ * to the diff. A finger has no hover, so a tap pins the overlay instead and the
+ * diff and log are one more tap away inside it.
+ *
  * PERF: Memoized to prevent re-renders when parent re-renders with same props.
  */
 export const GitStatusWidget = memo(function GitStatusWidget({
@@ -36,45 +47,27 @@ export const GitStatusWidget = memo(function GitStatusWidget({
 	onViewDiff,
 	onViewLog,
 }: GitStatusWidgetProps) {
-	// Tooltip hover state with timeout for smooth UX
-	const [tooltipOpen, setTooltipOpen] = useState(false);
-	const tooltipTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
-	// The widget itself, used to position the portaled tooltip beneath it.
-	const anchorRef = useRef<HTMLDivElement>(null);
+	const buttonRef = useRef<HTMLButtonElement>(null);
+	const tooltipRef = useRef<HTMLDivElement>(null);
+	const popover = useHoverPopover({
+		triggerRef: buttonRef,
+		contentRef: tooltipRef,
+		openDelay: 0,
+		closeDelay: 150,
+	});
 
-	/** Cancel a pending close (pointer re-entered the widget or the tooltip). */
-	const keepOpen = () => {
-		if (tooltipTimeout.current) {
-			clearTimeout(tooltipTimeout.current);
-			tooltipTimeout.current = null;
-		}
-		setTooltipOpen(true);
-	};
-
-	/** Close after a grace period so the pointer can travel to the tooltip. */
-	const scheduleClose = () => {
-		if (tooltipTimeout.current) clearTimeout(tooltipTimeout.current);
-		tooltipTimeout.current = setTimeout(() => {
-			setTooltipOpen(false);
-			tooltipTimeout.current = null;
-		}, 150);
-	};
+	// Lets each click be judged by the pointer that produced it.
+	useEffect(() => {
+		installPointerTypeTracking();
+	}, []);
 
 	// Get git status from focused contexts
 	const { getFileCount } = useGitFileStatus();
 	const { getFileDetails } = useGitDetail();
 
+	const studio = useSettingsStore(selectStudioEnabled);
 	const fileCount = getFileCount(sessionId);
 	const fileDetails = getFileDetails(sessionId);
-
-	// Cleanup hover timeout on unmount
-	useEffect(() => {
-		return () => {
-			if (tooltipTimeout.current) {
-				clearTimeout(tooltipTimeout.current);
-			}
-		};
-	}, []);
 
 	// Don't render if not a git repo or no file count or no changes
 	if (!isGitRepo || fileCount === 0) {
@@ -86,26 +79,44 @@ export const GitStatusWidget = memo(function GitStatusWidget({
 	const additions = fileDetails?.totalAdditions ?? 0;
 	const deletions = fileDetails?.totalDeletions ?? 0;
 	const modified = fileDetails?.modifiedCount ?? 0;
-	const totalChanges = additions + deletions + modified;
 	const totals: GitChangeTotals = { fileCount, additions, deletions, modified };
 
+	const closeAndDo = (action: () => void) => {
+		popover.closeForAction();
+		action();
+	};
+
+	const handleClick = (e: ReactMouseEvent) => {
+		// `detail` is 0 for a keyboard activation, which must open the diff even
+		// when the last pointer on the page was a finger.
+		if (e.detail > 0 && isTouchEmulatedMouseEvent()) {
+			popover.toggle();
+			return;
+		}
+		// An overlay pinned by an earlier tap would sit on top of the diff.
+		if (popover.pinned) popover.closeForAction();
+		onViewDiff();
+	};
+
 	return (
-		<div
-			ref={anchorRef}
-			className="relative shrink-0"
-			onMouseEnter={keepOpen}
-			onMouseLeave={scheduleClose}
-		>
+		<div className="relative shrink-0" {...popover.triggerHandlers}>
 			<button
-				onClick={onViewDiff}
+				ref={buttonRef}
+				onClick={handleClick}
 				className="flex items-center gap-2 px-2 py-1 rounded text-xs transition-colors hover:bg-white/5"
+				// Styling hook only (studio.css): Studio joins it to the branch pill.
+				data-header-git-changes
 				style={{ color: theme.colors.textMain }}
-				title={formatGitChangeSummary(totals)}
+				title={
+					studio
+						? `${fileCount} changed ${fileCount === 1 ? 'file' : 'files'}. Open the review`
+						: formatGitChangeSummary(totals)
+				}
 			>
 				{/* Compact mode: just show file count - shown at narrow widths via CSS */}
 				<span className="header-git-status-compact flex items-center gap-1" aria-hidden="true">
 					<FileDiff className="w-3 h-3" style={{ color: theme.colors.textDim }} />
-					<span style={{ color: theme.colors.textDim }}>{fileCount}</span>
+					<span style={{ color: theme.colors.textDim }}>{formatNumberWhole(fileCount)}</span>
 				</span>
 
 				{/* Full mode: show breakdown by type - shown at wider widths via CSS.
@@ -119,18 +130,18 @@ export const GitStatusWidget = memo(function GitStatusWidget({
 			{/* Changed-files tooltip. Portaled out of the header: the Main Panel
 			    header clips its left cluster with overflow-hidden, which used to
 			    swallow this entire panel. See useAnchoredMenuPosition. */}
-			{tooltipOpen && fileChanges.length > 0 && (
+			{popover.isOpen && (
 				<GitStatusTooltip
-					anchorRef={anchorRef}
+					tooltipRef={tooltipRef}
+					anchorRef={buttonRef}
 					theme={theme}
 					fileChanges={fileChanges}
-					totalChanges={totalChanges}
-					additions={additions}
-					deletions={deletions}
-					onViewDiff={onViewDiff}
-					onViewLog={onViewLog}
-					onKeepOpen={keepOpen}
-					onScheduleClose={scheduleClose}
+					fileCount={fileCount}
+					lineTotals={fileDetails && { additions, deletions }}
+					onViewDiff={() => closeAndDo(onViewDiff)}
+					onViewLog={onViewLog && (() => closeAndDo(onViewLog))}
+					onClose={popover.close}
+					hoverHandlers={popover.contentHandlers}
 				/>
 			)}
 		</div>
@@ -138,16 +149,18 @@ export const GitStatusWidget = memo(function GitStatusWidget({
 });
 
 interface GitStatusTooltipProps {
-	anchorRef: React.RefObject<HTMLDivElement | null>;
+	tooltipRef: RefObject<HTMLDivElement>;
+	anchorRef: RefObject<HTMLElement | null>;
 	theme: Theme;
+	/** Empty until the file details load; the actions still render. */
 	fileChanges: GitFileChange[];
-	totalChanges: number;
-	additions: number;
-	deletions: number;
+	fileCount: number;
+	/** Undefined until the file details load, so the title never claims +0 -0. */
+	lineTotals?: Pick<GitChangeTotals, 'additions' | 'deletions'>;
 	onViewDiff: () => void;
 	onViewLog?: () => void;
-	onKeepOpen: () => void;
-	onScheduleClose: () => void;
+	onClose: () => void;
+	hoverHandlers: ReturnType<typeof useHoverPopover>['contentHandlers'];
 }
 
 /**
@@ -160,45 +173,55 @@ interface GitStatusTooltipProps {
  * and the bridge itself was clipped and therefore never worked.
  */
 function GitStatusTooltip({
+	tooltipRef,
 	anchorRef,
 	theme,
 	fileChanges,
-	totalChanges,
-	additions,
-	deletions,
+	fileCount,
+	lineTotals,
 	onViewDiff,
 	onViewLog,
-	onKeepOpen,
-	onScheduleClose,
+	onClose,
+	hoverHandlers,
 }: GitStatusTooltipProps) {
-	const tooltipRef = useRef<HTMLDivElement>(null);
-	const { left, top, ready } = useAnchoredMenuPosition(tooltipRef, anchorRef);
+	// Keyed on the row count: the panel grows if the details land while it is open.
+	const { left, top, maxHeight, ready } = useAnchoredMenuPosition(tooltipRef, anchorRef, {
+		contentKey: fileChanges.length,
+	});
 
 	return createPortal(
 		<div
 			ref={tooltipRef}
-			className="fixed w-max max-w-[400px] rounded shadow-xl z-[100] pointer-events-auto"
+			tabIndex={-1}
+			className="fixed flex flex-col w-max max-w-[min(560px,calc(100vw-16px))] rounded z-[100] pointer-events-auto outline-none"
 			style={{
 				left,
 				top,
+				maxHeight,
 				opacity: ready ? 1 : 0,
-				backgroundColor: theme.colors.bgSidebar,
-				border: `1px solid ${theme.colors.border}`,
+				...elevatedSurfaceStyle(theme),
 			}}
-			onMouseEnter={onKeepOpen}
-			onMouseLeave={onScheduleClose}
+			{...hoverHandlers}
+			onKeyDown={(e) => {
+				if (e.key === 'Escape') {
+					e.stopPropagation();
+					onClose();
+				}
+			}}
 			data-testid="git-status-tooltip"
 		>
 			<div
-				className="text-2xs uppercase font-bold p-3 border-b"
+				className={`shrink-0 text-2xs uppercase font-bold p-3 ${fileChanges.length > 0 ? 'border-b' : ''}`}
 				style={{
 					color: theme.colors.textDim,
 					borderColor: theme.colors.border,
 				}}
 			>
-				Changed Files ({totalChanges}) • +{additions} −{deletions}
+				Changed Files ({formatCount(fileCount)})
+				{lineTotals &&
+					` • +${formatCount(lineTotals.additions)} −${formatCount(lineTotals.deletions)}`}
 			</div>
-			<div className="max-h-96 overflow-y-auto scrollbar-thin">
+			<div className="min-h-0 max-h-96 overflow-y-auto scrollbar-thin">
 				{fileChanges.map((file: GitFileChange, idx: number) => {
 					const total = file.additions + file.deletions;
 					const maxBarWidth = 60; // Max width in pixels for the bar
@@ -215,12 +238,18 @@ function GitStatusTooltip({
 							}}
 						>
 							<div className="flex items-center justify-between gap-3 mb-1">
-								<span className="font-mono flex-1 min-w-0" title={file.path}>
-									{file.path}
-								</span>
+								<StartTruncatedText className="font-mono flex-1">{file.path}</StartTruncatedText>
 								<div className="flex items-center gap-2 shrink-0 text-2xs">
-									{file.additions > 0 && <span className="text-green-500">+{file.additions}</span>}
-									{file.deletions > 0 && <span className="text-red-500">−{file.deletions}</span>}
+									{file.additions > 0 && (
+										<span style={{ color: theme.colors.success }}>
+											+{formatCount(file.additions)}
+										</span>
+									)}
+									{file.deletions > 0 && (
+										<span style={{ color: theme.colors.error }}>
+											−{formatCount(file.deletions)}
+										</span>
+									)}
 								</div>
 							</div>
 							{/* GitHub-style diff bar */}

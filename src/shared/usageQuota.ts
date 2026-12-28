@@ -3,10 +3,10 @@
  * showing?".
  *
  * Both processes need the same answer:
- *   - The renderer's Usage Dashboard uses it to decide whether the
- *     "Anthropic Usage" / "OpenAI Usage" tabs exist at all.
+ *   - The renderer's Usage Dashboard uses it to decide which groups the
+ *     "Provider Usage" tab has, and whether that tab exists at all.
  *   - The main-process usage warm-up uses it to decide whether a provider still
- *     needs a sampling pass on boot, so the tabs are already populated the
+ *     needs a sampling pass on boot, so the tab is already populated the
  *     first time the dashboard opens.
  *
  * The parameter types are structural on purpose: `UsageSnapshot`
@@ -14,6 +14,9 @@
  * `ClaudeUsageSnapshot`, and both `CodexUsageSnapshot` copies all satisfy them
  * without either process importing the other's types.
  */
+
+import type { AntigravityUsageSnapshot } from './antigravityUsage';
+import type { CodexCreditBalance } from './codexCredits';
 
 export interface QuotaWindowLike {
 	percent: number;
@@ -29,6 +32,7 @@ export interface ClaudeQuotaSnapshotLike {
 
 export interface CodexQuotaSnapshotLike {
 	authState: string;
+	credits?: CodexCreditBalance;
 	session?: QuotaWindowLike;
 	weekly?: QuotaWindowLike;
 	additionalLimits?: QuotaWindowLike[];
@@ -64,8 +68,22 @@ export function hasUsefulAnthropicQuotaDetails(snapshot: ClaudeQuotaSnapshotLike
 export function hasUsefulCodexQuotaDetails(snapshot: CodexQuotaSnapshotLike): boolean {
 	if (snapshot.authState !== 'authenticated') return false;
 	return (
+		// Credits alone populate the tab and keep discovery/startup sampling warm.
+		snapshot.credits !== undefined ||
 		hasValidQuotaWindow(snapshot.session) ||
 		hasValidQuotaWindow(snapshot.weekly) ||
 		(snapshot.additionalLimits ?? []).some(hasValidQuotaWindow)
 	);
+}
+
+/**
+ * Any window counts, with or without a reset time: agy names no reset for a
+ * window no request has started. The auth state does not matter, because a
+ * signed-out sample keeps the windows of the last good one, and Antigravity has
+ * a single account: hiding its tab would also hide the only Log in button.
+ */
+export function hasUsefulAntigravityQuotaDetails(
+	snapshot: Pick<AntigravityUsageSnapshot, 'windows'>
+): boolean {
+	return snapshot.windows.length > 0;
 }

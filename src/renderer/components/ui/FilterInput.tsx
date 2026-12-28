@@ -33,6 +33,7 @@ import React, { forwardRef, useCallback } from 'react';
 import { Search, X } from 'lucide-react';
 import type { Theme } from '../../types';
 import { GhostIconButton } from './GhostIconButton';
+import { isImeComposing } from '../../utils/ime';
 
 export interface FilterInputProps {
 	theme: Theme;
@@ -46,10 +47,15 @@ export interface FilterInputProps {
 	/** Native tooltip / accessible label for the input. */
 	title?: string;
 	ariaLabel?: string;
-	/** Width of the whole control in px. Defaults to 200. */
-	width?: number;
+	/** Width of the whole control: px, or a CSS length such as `'100%'` to fill
+	 *  its container. Defaults to 200. */
+	width?: number | string;
 	/** Focus the input on mount. */
 	autoFocus?: boolean;
+	/** Disable keyboard and pointer interaction when there is nothing to filter. */
+	disabled?: boolean;
+	/** Optional clear handler (defaults to `onChange('')`), e.g. to restore focus after clearing. */
+	onClear?: () => void;
 	className?: string;
 	/** Extra key handling (e.g. ArrowDown to move into the list). */
 	onKeyDown?: (e: React.KeyboardEvent<HTMLInputElement>) => void;
@@ -66,29 +72,39 @@ export const FilterInput = forwardRef<HTMLInputElement, FilterInputProps>(functi
 		ariaLabel,
 		width = 200,
 		autoFocus,
+		disabled = false,
+		onClear,
 		className,
 		onKeyDown,
 	},
 	ref
 ) {
+	const handleClear = useCallback(() => {
+		if (onClear) {
+			onClear();
+		} else {
+			onChange('');
+		}
+	}, [onClear, onChange]);
+
 	const handleKeyDown = useCallback(
 		(e: React.KeyboardEvent<HTMLInputElement>) => {
 			// Escape clears the filter first; only an already-empty box lets the
 			// key through to whatever layer owns the surface.
-			if (e.key === 'Escape' && value) {
+			if (e.key === 'Escape' && value && !isImeComposing(e)) {
 				e.preventDefault();
 				e.stopPropagation();
-				onChange('');
+				handleClear();
 				return;
 			}
 			onKeyDown?.(e);
 		},
-		[value, onChange, onKeyDown]
+		[value, handleClear, onKeyDown]
 	);
 
 	return (
 		<div
-			className={`flex items-center gap-1.5 px-2 py-1 rounded${className ? ` ${className}` : ''}`}
+			className={`flex items-center gap-1.5 px-2 py-1 rounded${disabled ? ' opacity-50' : ''}${className ? ` ${className}` : ''}`}
 			style={{
 				backgroundColor: theme.colors.bgActivity,
 				border: `1px solid ${theme.colors.border}`,
@@ -105,7 +121,8 @@ export const FilterInput = forwardRef<HTMLInputElement, FilterInputProps>(functi
 				placeholder={placeholder}
 				title={title}
 				aria-label={ariaLabel ?? placeholder}
-				className="flex-1 min-w-0 bg-transparent outline-none text-xs"
+				disabled={disabled}
+				className="flex-1 min-w-0 bg-transparent outline-none text-xs disabled:cursor-not-allowed"
 				style={{ color: theme.colors.textMain }}
 				autoFocus={autoFocus}
 				spellCheck={false}
@@ -118,9 +135,9 @@ export const FilterInput = forwardRef<HTMLInputElement, FilterInputProps>(functi
 					{resultLabel}
 				</span>
 			)}
-			{value && (
+			{value && !disabled && (
 				<GhostIconButton
-					onClick={() => onChange('')}
+					onClick={handleClear}
 					title="Clear filter (Esc)"
 					ariaLabel="Clear filter"
 					padding="p-0.5"

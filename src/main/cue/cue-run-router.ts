@@ -8,7 +8,7 @@
  *
  * What genuinely differs between the two runners is injected, never branched
  * on here: where sessions come from, how a toast is delivered (a desktop
- * window, or a log line on a headless host), how an agent binary is found,
+ * window, or a log line on a headless host), how a local agent binary is found,
  * and what an auth failure does.
  *
  * Two import rules keep this file usable from both runners:
@@ -35,11 +35,15 @@ import type { SshRemoteSettingsStore } from '../utils/ssh-remote-resolver';
 import type { TemplateContext } from '../../shared/templateVariables';
 import type { CueRunResult } from '../../shared/cue/contracts';
 import type { SessionInfo, ToolType } from '../../shared/types';
+import type { CodexCyberAccessProgram } from '../../shared/codexCyberAccess';
 import type { CueAutoRunConfig, CueEvent, CueSubscription } from './cue-types';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import { isLaunchCancelled, stoppedBeforeLaunchResult } from './cue-launch-cancel';
+import { resolveAgentBinary } from '../../shared/maestro-lib/launch/agent-binary';
 import { resolveCueTurnSettings } from '../../shared/cue/turn-settings';
+import { tierNeedsOfferedModels } from '../../shared/modelTiers';
 import { describeTurnSettings } from '../../shared/autorunTurnSettings';
+import { projectCueEventPaths } from './cue-template-context-builder';
 
 /** What `CueEngine` hands its `onCueRun` dependency for one run. */
 export type OnCueRunParams = Parameters<CueEngineDeps['onCueRun']>[0];
@@ -53,7 +57,11 @@ export interface CueRunSessionRecord {
 	projectRoot?: string;
 	fullPath?: string;
 	autoRunFolderPath?: string;
-	sessionSshRemoteConfig?: { enabled: boolean; remoteId: string | null };
+	sessionSshRemoteConfig?: {
+		enabled: boolean;
+		remoteId: string | null;
+		workingDirOverride?: string;
+	};
 	customPath?: string;
 	customArgs?: string;
 	customEnvVars?: Record<string, string>;
@@ -61,6 +69,8 @@ export interface CueRunSessionRecord {
 	requiredSecrets?: string[];
 	customModel?: string;
 	customEffort?: string;
+	/** Codex Cyber Access Program; appended as `--cyber-access-program` (Codex only). */
+	cyberAccessProgram?: CodexCyberAccessProgram;
 	enableMaestroP?: boolean;
 	maestroPMode?: 'interactive' | 'dynamic';
 	maestroPPath?: string;
@@ -80,11 +90,18 @@ export interface CueRunActionDeps {
 	/** Look up the target agent's persisted record. Read per run, so an edit made while the engine runs is honored. */
 	findSession: (sessionId: string) => CueRunSessionRecord | undefined;
 	/**
-	 * Fallback binary lookup when the agent's config sets no `customPath`. The
-	 * desktop probes with its agent detector; without one, the bare command
-	 * name is left to `spawn()`'s own PATH search.
+	 * Local fallback binary lookup when the agent's config sets no `customPath`.
+	 * The desktop probes with its agent detector; without one, the bare command
+	 * name is left to `spawn()`'s own PATH search. SSH bypasses this callback.
 	 */
 	resolveAgentPath?: (toolType: string) => Promise<string | undefined> | string | undefined;
+	/**
+	 * The account's discovered models for a provider (`discoverAgentModels`), so a
+	 * tier model the account does not offer falls back with a warning instead of
+	 * failing the run by name. Absent or failing: no evidence, the tier stands.
+	 */
+	getOfferedModels?: (toolType: string, sshRemoteId?: string) => Promise<string[] | undefined>;
+	/** Local binary resolution; SSH selects explicit paths through the canonical resolver. */
 	resolveAgentBinary?: (options: {
 		session: CueRunSessionRecord;
 		agentConfigValues: Record<string, unknown>;
@@ -95,6 +112,17 @@ export interface CueRunActionDeps {
 	/** Read on EVERY run, never cached at boot, so a profile edit applies to the next run. */
 	getConductorProfile?: () => string | undefined;
 	onNotify: (params: CueNotifyParams) => Promise<CueRunResult>;
+	/**
+	 * A CLI send's `tab` was closed before the run fired, so the message went to
+	 * a new tab (`newTabId`, null when that failed too). The desktop raises a
+	 * toast so the move is not silent; a runner without a UI may omit it.
+	 */
+	onCliTabFallback?: (info: {
+		subscriptionName: string;
+		agentId: string;
+		requestedTab: string;
+		newTabId: string | null;
+	}) => void;
 	onAutoRun?: (params: {
 		runId: string;
 		session: SessionInfo;
@@ -130,6 +158,19 @@ export async function executeCueRunAction(
 		notify,
 		autoRun,
 		turnSettings,
+		outputPrompt,
+		cliOutput,
+		pipelineName,
+		chainDepth,
+		chainRootId,
+		parentEventId,
+		dispatchPolicy,
+		permissionMode,
+		webhookBodyMaxChars,
+		susfactorEnabled,
+		susfactorMaxChars,
+		sourceSessionId,
+		sourceProjectRoot,
 		signal,
 	}: OnCueRunParams
 ): Promise<CueRunResult> {
@@ -150,8 +191,17 @@ export async function executeCueRunAction(
 		});
 	if (isLaunchCancelled(signal)) return stoppedResult();
 
+	const ssh = storedSession.sessionSshRemoteConfig;
 	const projectRoot =
-		storedSession.projectRoot || storedSession.cwd || storedSession.fullPath || os.homedir();
+		(ssh?.enabled && ssh.workingDirOverride) ||
+		storedSession.projectRoot ||
+		storedSession.cwd ||
+		storedSession.fullPath ||
+		os.homedir();
+	if (ssh?.enabled && (event.type === 'task.pending' || event.type === 'file.changed')) {
+		const remote = deps.sshStore.getSshRemotes().find((candidate) => candidate.id === ssh.remoteId);
+		if (remote) event = projectCueEventPaths(event, remote);
+	}
 	const templateContext: TemplateContext = {
 		session: {
 			id: storedSession.id,
@@ -273,6 +323,17 @@ export async function executeCueRunAction(
 		});
 	}
 
+	const policySession =
+		sourceSessionId && sourceSessionId !== storedSession.id
+			? deps.findSession(sourceSessionId)
+			: undefined;
+	const policySessionId = sourceSessionId ?? storedSession.id;
+	const policyProjectRoot = sourceProjectRoot ?? policySession?.projectRoot ?? projectRoot;
+	const policyAutoRunFolderPath =
+		policySessionId === storedSession.id
+			? storedSession.autoRunFolderPath
+			: policySession?.autoRunFolderPath;
+
 	// `action: command` runs a shell command or maestro-cli call instead of an
 	// AI prompt - skip agent path resolution and SSH wrapping.
 	if (action === 'command') {
@@ -291,6 +352,11 @@ export async function executeCueRunAction(
 			prompt,
 			action,
 			command,
+			...(pipelineName ? { pipeline_name: pipelineName } : {}),
+			...(webhookBodyMaxChars !== undefined ? { webhook_body_max_chars: webhookBodyMaxChars } : {}),
+			...(command.mode === 'shell' && command.shell_arg_mode
+				? { shell_arg_mode: command.shell_arg_mode }
+				: {}),
 		};
 		// History reads Cue runs from `cue_events`, not the JSONL file -
 		// see the note on the notify path above.
@@ -310,6 +376,11 @@ export async function executeCueRunAction(
 					sshRemoteConfig: storedSession.sessionSshRemoteConfig,
 					sshStore: deps.sshStore,
 					isServerMode: deps.isServerMode,
+					...(sourceSessionId ? { policySessionId } : {}),
+					...(sourceProjectRoot || policySession?.projectRoot ? { policyProjectRoot } : {}),
+					...(policyAutoRunFolderPath !== undefined && policySessionId !== storedSession.id
+						? { policyAutoRunFolderPath }
+						: {}),
 					signal,
 				})
 			: deps.executeCueCli({
@@ -321,20 +392,33 @@ export async function executeCueRunAction(
 					templateContext,
 					timeoutMs,
 					onLog: deps.onLog,
+					onTabFallback: deps.onCliTabFallback
+						? (info) => deps.onCliTabFallback?.({ subscriptionName, ...info })
+						: undefined,
 					// CLI mode intentionally stays local: `maestro-cli send`
 					// targets the local Maestro daemon (routing messages to
 					// sessions managed by this app), so SSH wrapping would
 					// point at the wrong daemon and `maestro-cli.js` may not
 					// exist on the remote host.
+					isServerMode: deps.isServerMode,
 					signal,
 				});
 	}
 
 	const agentConfigValues = deps.getAgentConfigValues(storedSession.toolType);
 
-	// Resolve the agent's binary path.
+	// SSH paths belong to the remote host. Select only the agent's own override
+	// before either injected callback can return an executable detected on this
+	// host; the provider-level path is a local file and never goes remote.
 	let resolvedAgentPath: string | undefined;
-	if (deps.resolveAgentBinary) {
+	if (storedSession.sessionSshRemoteConfig?.enabled) {
+		resolvedAgentPath = await resolveAgentBinary({
+			sessionCustomPath: storedSession.customPath,
+			sshEnabled: true,
+			getDetectedPath: async () => undefined,
+		});
+		if (isLaunchCancelled(signal)) return stoppedResult();
+	} else if (deps.resolveAgentBinary) {
 		resolvedAgentPath = await deps.resolveAgentBinary({
 			session: storedSession,
 			agentConfigValues,
@@ -360,11 +444,26 @@ export async function executeCueRunAction(
 	// config for this run only. A tier or effort the provider cannot
 	// honor falls back to the agent's value and is logged as a warning,
 	// so a run never silently lands on a different model than asked.
+	const offeredModels =
+		deps.getOfferedModels &&
+		!turnSettings?.model?.trim() &&
+		tierNeedsOfferedModels(storedSession.toolType, turnSettings?.tier)
+			? await deps
+					.getOfferedModels(
+						storedSession.toolType,
+						storedSession.sessionSshRemoteConfig?.enabled
+							? (storedSession.sessionSshRemoteConfig.remoteId ?? undefined)
+							: undefined
+					)
+					.catch(() => undefined)
+			: undefined;
+	if (isLaunchCancelled(signal)) return stoppedResult();
 	const turn = resolveCueTurnSettings(
 		storedSession.toolType,
 		turnSettings,
 		storedSession.customModel,
-		storedSession.customEffort
+		storedSession.customEffort,
+		offeredModels
 	);
 	const turnNote = describeTurnSettings(turn);
 	if (turnNote) {
@@ -381,6 +480,11 @@ export async function executeCueRunAction(
 			event: event.type,
 			enabled: true,
 			prompt,
+			...(pipelineName ? { pipeline_name: pipelineName } : {}),
+			...(outputPrompt !== undefined ? { output_prompt: outputPrompt } : {}),
+			...(cliOutput !== undefined ? { cli_output: cliOutput } : {}),
+			...(permissionMode ? { permission_mode: permissionMode } : {}),
+			...(webhookBodyMaxChars !== undefined ? { webhook_body_max_chars: webhookBodyMaxChars } : {}),
 		},
 		event,
 		promptPath: prompt,
@@ -395,6 +499,7 @@ export async function executeCueRunAction(
 		requiredSecrets: storedSession.requiredSecrets,
 		customModel: turn.model,
 		customEffort: turn.effort,
+		cyberAccessProgram: storedSession.cyberAccessProgram,
 		// Claude token-source selection (TUI / API / dynamic), read from
 		// the same persisted session record that supplies customModel
 		// above, so Cue runs honor the triggering agent's choice.
@@ -407,6 +512,22 @@ export async function executeCueRunAction(
 		onRunTranscript: deps.getOnRunTranscript?.(storedSession.id),
 		appendSystemPrompt,
 		isServerMode: deps.isServerMode,
+		permissionMode,
+		susfactorEnabled,
+		susfactorMaxChars,
+		...(outputPrompt !== undefined ? { outputPrompt } : {}),
+		...(cliOutput !== undefined ? { cliOutput } : {}),
+		...(turnSettings !== undefined ? { turnSettings } : {}),
+		...(chainDepth !== undefined ? { chainDepth } : {}),
+		...(chainRootId !== undefined ? { chainRootId } : {}),
+		...(parentEventId !== undefined ? { parentEventId } : {}),
+		...(pipelineName !== undefined ? { pipelineName } : {}),
+		...(dispatchPolicy !== undefined ? { dispatchPolicy } : {}),
+		...(sourceSessionId ? { policySessionId } : {}),
+		...(sourceProjectRoot || policySession?.projectRoot ? { policyProjectRoot } : {}),
+		...(policyAutoRunFolderPath !== undefined && policySessionId !== storedSession.id
+			? { policyAutoRunFolderPath }
+			: {}),
 		signal,
 	});
 
@@ -415,7 +536,6 @@ export async function executeCueRunAction(
 	// the whole board goes quietly red until someone types a message. The
 	// remote id is forwarded only while SSH is enabled: a disabled config
 	// still carries its old id, and the run happened locally.
-	const ssh = storedSession.sessionSshRemoteConfig;
 	await deps.reportAuthFailure?.(
 		result,
 		storedSession.toolType,

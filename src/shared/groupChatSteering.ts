@@ -25,13 +25,14 @@
  */
 
 import {
-	startsWithTuiCommandPrefix,
+	parseQueueSteerResult,
+	readsAsTuiCommand,
 	steeringTextTooLong,
 	STEERING_TOO_LONG_DETAIL,
 	type QueueSteerResult,
 	type SteeringResultFrame,
 } from './chatSteering';
-import { extractAllMentions, mentionMatches } from './group-chat-types';
+import { extractAllMentions, mentionMatches, type GroupChatMessage } from './group-chat-types';
 
 /** The name a steer into the moderator's turn is recorded under. */
 export const GROUP_CHAT_MODERATOR_STEER_TARGET = 'Moderator';
@@ -59,7 +60,7 @@ export const GROUP_CHAT_STEER_BLOCKED_DETAILS: Record<GroupChatSteerBlockedReaso
 		'Images cannot be typed into a running turn. The message sends when the round ends.',
 	'too-long': `${STEERING_TOO_LONG_DETAIL}. It sends when the round ends.`,
 	'command-prefix':
-		'A message that starts with / or ! would run as a command in the running turn. It sends when the round ends.',
+		'A message that starts with / or !, or is only exit or quit, would run as a command in the running turn. It sends when the round ends.',
 	sending: 'This message is already on its way to the moderator.',
 	held: 'This message is held after a send or steer that may not have arrived. Resume the queue to send it.',
 	'steer-in-flight': 'A message is being handed to this room already. Try again in a moment.',
@@ -96,7 +97,7 @@ export function groupChatSteerBlockedReason(input: {
 	if (steeringTextTooLong(text)) return 'too-long';
 	// Also catches the room's own `!autorun` / `!commit` directives, which are for
 	// the moderator to read, not for a TUI to run.
-	if (startsWithTuiCommandPrefix(text)) return 'command-prefix';
+	if (readsAsTuiCommand(text)) return 'command-prefix';
 	return null;
 }
 
@@ -112,6 +113,15 @@ export interface GroupChatSteerTarget {
 export interface GroupChatRunningTurns {
 	moderator?: string;
 	participants: GroupChatSteerTarget[];
+}
+
+/**
+ * True when `message` was steered into a round that was already running, and so is
+ * drawn stitched to the message above it. The room's counterpart of
+ * `steerJoinsRunningTurn()` in src/renderer/utils/logEntries.ts.
+ */
+export function steerJoinsRunningRound(message: GroupChatMessage | undefined): boolean {
+	return message?.from === 'user' && (message.steeredTo?.length ?? 0) > 0;
 }
 
 /** Which turn `text` goes to, by the rule in this file's header. */
@@ -153,6 +163,23 @@ export interface GroupChatSteerResult extends QueueSteerResult {
 	/** The turn that took the message (delivered, absorbed or queued). */
 	targets?: string[];
 }
+
+/** Read a group chat steer result off the wire, or null when it is not one. */
+export function parseGroupChatSteerResult(raw: unknown): GroupChatSteerResult | null {
+	const base = parseQueueSteerResult(raw);
+	if (!base) return null;
+	const targets = (raw as { targets?: unknown }).targets;
+	return Array.isArray(targets) && targets.every((name) => typeof name === 'string')
+		? { ...base, targets: [...targets] }
+		: base;
+}
+
+/**
+ * Why a headless host (`maestro-cli host`) refuses a QUEUED room message: it runs one round at a
+ * time and refuses a send while one runs, so it keeps no queue a message could wait in.
+ */
+export const HEADLESS_GROUP_CHAT_NO_QUEUE_DETAIL =
+	'this host keeps no group chat queue (a send is refused while a round runs), so there is no queued message to act on. Steer the text itself instead.';
 
 /**
  * One socket answer as a steer result. `delivered`, `absorbed` and `queued` all

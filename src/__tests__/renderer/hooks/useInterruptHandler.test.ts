@@ -1,18 +1,24 @@
 /**
  * Tests for useInterruptHandler hook
  *
+ * The hook is the desktop Stop over `interruptTurn()` (services/turnInterrupt.ts),
+ * so these cases drive the agent-scope stop end to end through the hook. Tab
+ * scope and the result shape are covered in services/turnInterrupt.test.ts.
+ *
  * Tests:
  *   - No-op when no active session
  *   - AI mode interrupt: sends SIGINT, adds "Canceled by user" log, clears thinking/tool logs
+ *   - Every live turn process of the agent, forced-parallel siblings included
  *   - Cross-agent consults: Stop reaches the ephemeral `cross-agent-*` processes
- *   - Terminal mode interrupt: sends SIGINT without canceled log
+ *   - Input mode: Stop ends the AI turns whatever view is open
  *   - Execution queue processing after interrupt
  *   - Force kill fallback when interrupt fails
- *   - Kill error handling (error log in AI/terminal mode)
+ *   - Kill error handling
  *   - Synopsis cancellation before interrupt
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { resetStore } from '../../helpers/resetStores';
 import { renderHook, act, cleanup } from '@testing-library/react';
 
 // ============================================================================
@@ -36,7 +42,10 @@ vi.mock('../../../renderer/utils/tabHelpers', async () => {
 import { useInterruptHandler } from '../../../renderer/hooks/agent/useInterruptHandler';
 import type { UseInterruptHandlerDeps } from '../../../renderer/hooks/agent/useInterruptHandler';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import { useRetryStore, type RetryEntry } from '../../../renderer/stores/retryStore';
 import type { Session, AITab } from '../../../renderer/types';
+import { createMockSession } from '../../helpers/mockSession';
+import { createMockAITab } from '../../helpers/mockTab';
 
 // ============================================================================
 // Window mock
@@ -44,16 +53,15 @@ import type { Session, AITab } from '../../../renderer/types';
 
 const mockMaestro = {
 	process: {
-		interrupt: vi.fn().mockResolvedValue(undefined),
-		kill: vi.fn().mockResolvedValue(undefined),
-		getActiveProcesses: vi.fn().mockResolvedValue([]),
+		interrupt: vi.mocked(window.maestro.process.interrupt),
+		kill: vi.mocked(window.maestro.process.kill),
+		getActiveProcesses: vi.mocked(window.maestro.process.getActiveProcesses),
+		cancelCommand: vi.mocked(window.maestro.process.cancelCommand),
 	},
 	crossAgent: {
-		cancel: vi.fn().mockResolvedValue({ canceled: 0 }),
+		cancel: vi.mocked(window.maestro.crossAgent.cancel),
 	},
 };
-
-(window as any).maestro = mockMaestro;
 
 // Mock confirm for force-kill dialog
 const originalConfirm = window.confirm;
@@ -62,72 +70,30 @@ const originalConfirm = window.confirm;
 // Helpers
 // ============================================================================
 
-function createTab(overrides: Partial<AITab> = {}): AITab {
-	return {
-		id: 'tab-1',
-		agentSessionId: null,
-		name: null,
-		starred: false,
-		logs: [],
-		inputValue: '',
-		stagedImages: [],
-		createdAt: Date.now(),
-		state: 'idle',
-		saveToHistory: false,
-		showThinking: false,
-		...overrides,
-	} as AITab;
-}
+const createTab = (overrides: Partial<AITab> = {}): AITab =>
+	createMockAITab({ saveToHistory: false, showThinking: false, ...overrides });
 
 function createSession(overrides: Partial<Session> = {}): Session {
 	const tab = createTab(overrides.aiTabs?.[0] ? overrides.aiTabs[0] : {});
-	return {
+	return createMockSession({
 		id: 'sess-1',
-		name: 'Test Session',
-		toolType: 'claude-code' as any,
-		state: 'idle',
-		cwd: '/test/project',
-		fullPath: '/test/project',
-		projectRoot: '/test/project',
-		isGitRepo: false,
-		aiLogs: [],
-		shellLogs: [],
-		workLog: [],
-		contextUsage: 0,
-		inputMode: 'ai',
 		aiPid: 1234,
-		terminalPid: 0,
 		port: 3001,
-		isLive: false,
-		changedFiles: [],
-		fileTree: [],
-		fileExplorerExpanded: [],
-		fileExplorerScrollPos: 0,
 		fileTreeAutoRefreshInterval: 180,
 		shellCwd: '/test/project',
 		aiCommandHistory: [],
 		shellCommandHistory: [],
-		executionQueue: [],
-		activeTimeMs: 0,
 		aiTabs: [tab],
 		activeTabId: tab.id,
-		closedTabHistory: [],
-		filePreviewTabs: [],
-		activeFileTabId: null,
 		unifiedTabOrder: [{ type: 'ai' as const, id: tab.id }],
-		unifiedClosedTabHistory: [],
 		autoRunFolderPath: '/test/project/.maestro/playbooks',
-		terminalTabs: [],
-		activeTerminalTabId: null,
 		...overrides,
-		// Ensure aiTabs uses proper tab objects
 		...(overrides.aiTabs ? { aiTabs: overrides.aiTabs } : {}),
-	} as Session;
+	});
 }
 
 function createDeps(overrides: Partial<UseInterruptHandlerDeps> = {}): UseInterruptHandlerDeps {
 	return {
-		sessionsRef: { current: [] },
 		cancelPendingSynopsis: vi.fn().mockResolvedValue(undefined),
 		processQueuedItem: vi.fn().mockResolvedValue(undefined),
 		...overrides,
@@ -143,11 +109,7 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	window.confirm = originalConfirm;
 
-	useSessionStore.setState({
-		sessions: [],
-		groups: [],
-		activeSessionId: '',
-	});
+	resetStore(useSessionStore);
 });
 
 afterEach(() => {
@@ -195,7 +157,7 @@ describe('useInterruptHandler', () => {
 				activeSessionId: 'sess-ai',
 			});
 
-			const deps = createDeps({ sessionsRef: { current: [session] } });
+			const deps = createDeps();
 			const { result } = renderHook(() => useInterruptHandler(deps));
 
 			await act(async () => {
@@ -217,7 +179,7 @@ describe('useInterruptHandler', () => {
 				activeSessionId: 'sess-syn',
 			});
 
-			const deps = createDeps({ sessionsRef: { current: [session] } });
+			const deps = createDeps();
 			const { result } = renderHook(() => useInterruptHandler(deps));
 
 			await act(async () => {
@@ -249,7 +211,7 @@ describe('useInterruptHandler', () => {
 				activeSessionId: 'sess-cancel',
 			});
 
-			const deps = createDeps({ sessionsRef: { current: [session] } });
+			const deps = createDeps();
 			const { result } = renderHook(() => useInterruptHandler(deps));
 
 			await act(async () => {
@@ -263,7 +225,7 @@ describe('useInterruptHandler', () => {
 			expect(lastLog.text).toBe('Canceled by user');
 		});
 
-		it('clears thinking and tool logs from interrupted tab', async () => {
+		it('clears thinking logs while keeping tool logs from interrupted tab', async () => {
 			const tab = createTab({
 				id: 'tab-thinking',
 				state: 'busy',
@@ -286,7 +248,7 @@ describe('useInterruptHandler', () => {
 				activeSessionId: 'sess-think',
 			});
 
-			const deps = createDeps({ sessionsRef: { current: [session] } });
+			const deps = createDeps();
 			const { result } = renderHook(() => useInterruptHandler(deps));
 
 			await act(async () => {
@@ -296,7 +258,7 @@ describe('useInterruptHandler', () => {
 			const updatedTab = useSessionStore.getState().sessions[0].aiTabs[0];
 			const sources = updatedTab.logs.map((l: any) => l.source);
 			expect(sources).not.toContain('thinking');
-			expect(sources).not.toContain('tool');
+			expect(sources).toContain('tool');
 			expect(sources).toContain('user');
 			expect(sources).toContain('ai');
 			expect(sources).toContain('system'); // "Canceled by user"
@@ -318,7 +280,7 @@ describe('useInterruptHandler', () => {
 				activeSessionId: 'sess-idle',
 			});
 
-			const deps = createDeps({ sessionsRef: { current: [session] } });
+			const deps = createDeps();
 			const { result } = renderHook(() => useInterruptHandler(deps));
 
 			await act(async () => {
@@ -352,9 +314,7 @@ describe('useInterruptHandler', () => {
 				activeSessionId: 'active',
 			});
 
-			const deps = createDeps({
-				sessionsRef: { current: [activeSession, otherSession] },
-			});
+			const deps = createDeps();
 			const { result } = renderHook(() => useInterruptHandler(deps));
 
 			await act(async () => {
@@ -388,7 +348,7 @@ describe('useInterruptHandler', () => {
 			});
 			useSessionStore.setState({ sessions: [session], activeSessionId: 'sess-multi' });
 
-			const deps = createDeps({ sessionsRef: { current: [session] } });
+			const deps = createDeps();
 			const { result } = renderHook(() => useInterruptHandler(deps));
 
 			await act(async () => {
@@ -412,7 +372,7 @@ describe('useInterruptHandler', () => {
 			});
 			useSessionStore.setState({ sessions: [session], activeSessionId: 'sess-orphan' });
 
-			const deps = createDeps({ sessionsRef: { current: [session] } });
+			const deps = createDeps();
 			const { result } = renderHook(() => useInterruptHandler(deps));
 
 			await act(async () => {
@@ -433,7 +393,7 @@ describe('useInterruptHandler', () => {
 			});
 			useSessionStore.setState({ sessions: [session], activeSessionId: 'sess-dedupe' });
 
-			const deps = createDeps({ sessionsRef: { current: [session] } });
+			const deps = createDeps();
 			const { result } = renderHook(() => useInterruptHandler(deps));
 
 			await act(async () => {
@@ -458,7 +418,7 @@ describe('useInterruptHandler', () => {
 			});
 			useSessionStore.setState({ sessions: [session], activeSessionId: 'sess-idle-bg' });
 
-			const deps = createDeps({ sessionsRef: { current: [session] } });
+			const deps = createDeps();
 			const { result } = renderHook(() => useInterruptHandler(deps));
 
 			await act(async () => {
@@ -468,10 +428,17 @@ describe('useInterruptHandler', () => {
 			expect(mockMaestro.process.interrupt).not.toHaveBeenCalledWith('sess-idle-bg-ai-tab-idle');
 		});
 
-		it('interrupts forced-parallel processes of a busy background tab', async () => {
+		it('interrupts every live turn process of the agent, forced-parallel siblings included', async () => {
+			// Agent scope reads main's process table: a `-fp-` sibling cannot be
+			// derived from a tab id, and a turn whose tab the store already settled
+			// idle (#1448) has no other handle. Other agents and non-turn ids
+			// (synopsis, terminal) stay out.
 			mockMaestro.process.getActiveProcesses.mockResolvedValueOnce([
 				{ sessionId: 'sess-fp-ai-tab-a-fp-1700000000' },
-				{ sessionId: 'sess-fp-ai-tab-unrelated' },
+				{ sessionId: 'sess-fp-ai-tab-ghost' },
+				{ sessionId: 'sess-fp-synopsis-1' },
+				{ sessionId: 'sess-fp-ai-tab-shell', isTerminal: true },
+				{ sessionId: 'sess-fp-other-ai-tab-x' },
 			]);
 
 			const backgroundTab = createTab({ id: 'tab-a', state: 'busy' });
@@ -485,7 +452,7 @@ describe('useInterruptHandler', () => {
 			});
 			useSessionStore.setState({ sessions: [session], activeSessionId: 'sess-fp' });
 
-			const deps = createDeps({ sessionsRef: { current: [session] } });
+			const deps = createDeps();
 			const { result } = renderHook(() => useInterruptHandler(deps));
 
 			await act(async () => {
@@ -493,7 +460,10 @@ describe('useInterruptHandler', () => {
 			});
 
 			expect(mockMaestro.process.interrupt).toHaveBeenCalledWith('sess-fp-ai-tab-a-fp-1700000000');
-			expect(mockMaestro.process.interrupt).not.toHaveBeenCalledWith('sess-fp-ai-tab-unrelated');
+			expect(mockMaestro.process.interrupt).toHaveBeenCalledWith('sess-fp-ai-tab-ghost');
+			expect(mockMaestro.process.interrupt).not.toHaveBeenCalledWith('sess-fp-synopsis-1');
+			expect(mockMaestro.process.interrupt).not.toHaveBeenCalledWith('sess-fp-ai-tab-shell');
+			expect(mockMaestro.process.interrupt).not.toHaveBeenCalledWith('sess-fp-other-ai-tab-x');
 		});
 
 		it('force-kills every target when the primary interrupt fails', async () => {
@@ -511,7 +481,7 @@ describe('useInterruptHandler', () => {
 			});
 			useSessionStore.setState({ sessions: [session], activeSessionId: 'sess-kill-all' });
 
-			const deps = createDeps({ sessionsRef: { current: [session] } });
+			const deps = createDeps();
 			const { result } = renderHook(() => useInterruptHandler(deps));
 
 			await act(async () => {
@@ -541,14 +511,15 @@ describe('useInterruptHandler', () => {
 			});
 			useSessionStore.setState({ sessions: [session], activeSessionId: 'sess-xa' });
 
-			const deps = createDeps({ sessionsRef: { current: [session] } });
+			const deps = createDeps();
 			const { result } = renderHook(() => useInterruptHandler(deps));
 
 			await act(async () => {
 				await result.current.handleInterrupt();
 			});
 
-			expect(mockMaestro.crossAgent.cancel).toHaveBeenCalledWith('sess-xa');
+			// No tab: the Stop pill ends every consult the agent started.
+			expect(mockMaestro.crossAgent.cancel).toHaveBeenCalledWith('sess-xa', undefined);
 		});
 
 		it('still signals the agent processes when consult cancellation fails', async () => {
@@ -563,7 +534,7 @@ describe('useInterruptHandler', () => {
 			});
 			useSessionStore.setState({ sessions: [session], activeSessionId: 'sess-xa-fail' });
 
-			const deps = createDeps({ sessionsRef: { current: [session] } });
+			const deps = createDeps();
 			const { result } = renderHook(() => useInterruptHandler(deps));
 
 			await act(async () => {
@@ -572,85 +543,121 @@ describe('useInterruptHandler', () => {
 
 			expect(mockMaestro.process.interrupt).toHaveBeenCalledWith('sess-xa-fail-ai-tab-y');
 		});
-
-		it('leaves consults alone when Stop is pressed in terminal mode', async () => {
-			// Terminal mode does not target the AI tabs, so it must not reach into
-			// work those tabs started either.
-			const session = createSession({
-				id: 'sess-xa-term',
-				inputMode: 'terminal',
-				state: 'busy',
-			});
-			useSessionStore.setState({ sessions: [session], activeSessionId: 'sess-xa-term' });
-
-			const deps = createDeps({ sessionsRef: { current: [session] } });
-			const { result } = renderHook(() => useInterruptHandler(deps));
-
-			await act(async () => {
-				await result.current.handleInterrupt();
-			});
-
-			expect(mockMaestro.crossAgent.cancel).not.toHaveBeenCalled();
-		});
 	});
 
 	// ========================================================================
-	// Terminal mode interrupt
+	// Input mode (D5: Stop is mode-independent)
 	// ========================================================================
-	describe('terminal mode interrupt', () => {
-		it('sends SIGINT to terminal process target', async () => {
+	describe('input mode', () => {
+		it('stops the AI turns and their consults when the agent is in terminal mode', async () => {
+			// The Stop pill only renders in AI mode, but a remote stop can arrive
+			// while the user looks at the shell. It must still end the turn.
+			const tab = createTab({ id: 'tab-t', state: 'busy' });
 			const session = createSession({
 				id: 'sess-term',
 				inputMode: 'terminal',
 				state: 'busy',
+				busySource: 'ai',
+				aiTabs: [tab],
+				activeTabId: 'tab-t',
 			});
-			useSessionStore.setState({
-				sessions: [session],
-				activeSessionId: 'sess-term',
-			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'sess-term' });
 
-			const deps = createDeps({ sessionsRef: { current: [session] } });
+			const deps = createDeps();
 			const { result } = renderHook(() => useInterruptHandler(deps));
 
 			await act(async () => {
 				await result.current.handleInterrupt();
 			});
 
-			expect(mockMaestro.process.interrupt).toHaveBeenCalledWith('sess-term-terminal');
+			expect(mockMaestro.process.interrupt).toHaveBeenCalledWith('sess-term-ai-tab-t');
+			expect(mockMaestro.process.interrupt).not.toHaveBeenCalledWith('sess-term-terminal');
+			expect(mockMaestro.crossAgent.cancel).toHaveBeenCalledWith('sess-term', undefined);
+			const updated = useSessionStore.getState().sessions[0];
+			expect(updated.state).toBe('idle');
+			expect(updated.aiTabs[0].state).toBe('idle');
 		});
 
-		it('does not add "Canceled by user" log for terminal mode', async () => {
-			const tab = createTab({ id: 'tab-t', state: 'idle' });
+		it('cancels a running terminal-mode command without writing an AI log', async () => {
+			mockMaestro.process.cancelCommand.mockResolvedValueOnce(true);
+			const tab = createTab({ id: 'tab-t2', state: 'idle' });
 			const session = createSession({
 				id: 'sess-term-2',
 				inputMode: 'terminal',
 				state: 'busy',
+				busySource: 'terminal',
 				aiTabs: [tab],
-				activeTabId: 'tab-t',
+				activeTabId: 'tab-t2',
 			});
-			useSessionStore.setState({
-				sessions: [session],
-				activeSessionId: 'sess-term-2',
-			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'sess-term-2' });
 
-			const deps = createDeps({ sessionsRef: { current: [session] } });
+			const deps = createDeps();
 			const { result } = renderHook(() => useInterruptHandler(deps));
 
 			await act(async () => {
 				await result.current.handleInterrupt();
 			});
 
-			const updatedTab = useSessionStore.getState().sessions[0].aiTabs[0];
-			const cancelLogs = updatedTab.logs.filter(
-				(l: any) => l.source === 'system' && l.text === 'Canceled by user'
-			);
-			expect(cancelLogs).toHaveLength(0);
+			expect(mockMaestro.process.cancelCommand).toHaveBeenCalledWith('sess-term-2');
+			// The command's own exit listener settles the agent; no AI turn ran.
+			const updated = useSessionStore.getState().sessions[0];
+			expect(updated.aiTabs[0].logs.some((l: any) => l.text === 'Canceled by user')).toBe(false);
 		});
 	});
 
 	// ========================================================================
 	// Execution queue processing
 	// ========================================================================
+	// A pending auto-retry resent the stopped prompt when its countdown ran out,
+	// which read as Stop not working.
+	describe('a pending Agent Resilience retry', () => {
+		it('is ended by Stop, and its parked prompt is held instead of sent', async () => {
+			vi.useFakeTimers();
+			const parked = { id: 'q-held', type: 'message' as const, text: 'retry me', tabId: 'tab-1' };
+			const session = createSession({
+				id: 'sess-retry',
+				state: 'busy',
+				busySource: 'ai',
+				aiTabs: [createTab({ id: 'tab-1', state: 'busy' })],
+				executionQueue: [parked],
+			} as Partial<Session>);
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'sess-retry' });
+			useRetryStore.setState({
+				retries: {
+					'sess-retry:tab-1': {
+						sessionId: 'sess-retry',
+						tabId: 'tab-1',
+						key: 'sess-retry:tab-1',
+						outageId: 'outage-1',
+						status: 'scheduled',
+						heldItemId: 'q-held',
+					} as RetryEntry,
+				},
+				outages: {
+					'outage-1': { outageId: 'outage-1', sessionId: 'sess-retry', status: 'active' },
+				} as never,
+			});
+
+			const deps = createDeps();
+			const { result } = renderHook(() => useInterruptHandler(deps));
+			await act(async () => {
+				await result.current.handleInterrupt();
+			});
+			act(() => {
+				vi.advanceTimersByTime(10);
+			});
+
+			expect(useRetryStore.getState().retries).toEqual({});
+			expect(useRetryStore.getState().outages['outage-1'].status).toBe('stopped');
+			const after = useSessionStore.getState().sessions[0];
+			expect(after.executionQueue).toEqual([{ ...parked, paused: true }]);
+			expect(deps.processQueuedItem).not.toHaveBeenCalled();
+			// No error hand-off: the user stopped the agent, not the recovery.
+			expect(after.state).toBe('idle');
+			vi.useRealTimers();
+		});
+	});
+
 	describe('execution queue processing', () => {
 		it('processes next queued item after interrupt', async () => {
 			vi.useFakeTimers();
@@ -674,7 +681,7 @@ describe('useInterruptHandler', () => {
 				activeSessionId: 'sess-queue',
 			});
 
-			const deps = createDeps({ sessionsRef: { current: [session] } });
+			const deps = createDeps();
 			const { result } = renderHook(() => useInterruptHandler(deps));
 
 			await act(async () => {
@@ -711,7 +718,7 @@ describe('useInterruptHandler', () => {
 				activeSessionId: 'sess-q2',
 			});
 
-			const deps = createDeps({ sessionsRef: { current: [session] } });
+			const deps = createDeps();
 			const { result } = renderHook(() => useInterruptHandler(deps));
 
 			await act(async () => {
@@ -752,7 +759,7 @@ describe('useInterruptHandler', () => {
 				activeSessionId: 'sess-q3',
 			});
 
-			const deps = createDeps({ sessionsRef: { current: [session] } });
+			const deps = createDeps();
 			const { result } = renderHook(() => useInterruptHandler(deps));
 
 			await act(async () => {
@@ -785,7 +792,7 @@ describe('useInterruptHandler', () => {
 				activeSessionId: 'sess-msg',
 			});
 
-			const deps = createDeps({ sessionsRef: { current: [session] } });
+			const deps = createDeps();
 			const { result } = renderHook(() => useInterruptHandler(deps));
 
 			await act(async () => {
@@ -823,7 +830,7 @@ describe('useInterruptHandler', () => {
 			});
 
 			const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
-			const deps = createDeps({ sessionsRef: { current: [session] } });
+			const deps = createDeps();
 			const { result } = renderHook(() => useInterruptHandler(deps));
 
 			await act(async () => {
@@ -853,7 +860,7 @@ describe('useInterruptHandler', () => {
 			});
 
 			const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
-			const deps = createDeps({ sessionsRef: { current: [session] } });
+			const deps = createDeps();
 			const { result } = renderHook(() => useInterruptHandler(deps));
 
 			await act(async () => {
@@ -882,7 +889,7 @@ describe('useInterruptHandler', () => {
 			});
 
 			const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
-			const deps = createDeps({ sessionsRef: { current: [session] } });
+			const deps = createDeps();
 			const { result } = renderHook(() => useInterruptHandler(deps));
 
 			await act(async () => {
@@ -891,37 +898,6 @@ describe('useInterruptHandler', () => {
 
 			const updatedTab = useSessionStore.getState().sessions[0].aiTabs[0];
 			const killLogs = updatedTab.logs.filter(
-				(l: any) => l.text === 'Process forcefully terminated'
-			);
-			expect(killLogs).toHaveLength(1);
-			consoleError.mockRestore();
-		});
-
-		it('adds kill log to shell logs in terminal mode', async () => {
-			mockMaestro.process.interrupt.mockRejectedValueOnce(new Error('SIGINT failed'));
-			window.confirm = vi.fn().mockReturnValue(true);
-
-			const session = createSession({
-				id: 'sess-fk-term',
-				inputMode: 'terminal',
-				state: 'busy',
-				shellLogs: [{ id: 'sl-1', timestamp: 1, source: 'system', text: 'Ready.' }],
-			});
-			useSessionStore.setState({
-				sessions: [session],
-				activeSessionId: 'sess-fk-term',
-			});
-
-			const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
-			const deps = createDeps({ sessionsRef: { current: [session] } });
-			const { result } = renderHook(() => useInterruptHandler(deps));
-
-			await act(async () => {
-				await result.current.handleInterrupt();
-			});
-
-			const updated = useSessionStore.getState().sessions[0];
-			const killLogs = updated.shellLogs.filter(
 				(l: any) => l.text === 'Process forcefully terminated'
 			);
 			expect(killLogs).toHaveLength(1);
@@ -952,7 +928,7 @@ describe('useInterruptHandler', () => {
 			});
 
 			const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
-			const deps = createDeps({ sessionsRef: { current: [session] } });
+			const deps = createDeps();
 			const { result } = renderHook(() => useInterruptHandler(deps));
 
 			await act(async () => {
@@ -971,40 +947,7 @@ describe('useInterruptHandler', () => {
 			consoleError.mockRestore();
 		});
 
-		it('adds error log to shell logs when kill fails in terminal mode', async () => {
-			mockMaestro.process.interrupt.mockRejectedValueOnce(new Error('SIGINT failed'));
-			mockMaestro.process.kill.mockRejectedValueOnce(new Error('Kill failed too'));
-			window.confirm = vi.fn().mockReturnValue(true);
-
-			const session = createSession({
-				id: 'sess-err-term',
-				inputMode: 'terminal',
-				state: 'busy',
-				shellLogs: [],
-			});
-			useSessionStore.setState({
-				sessions: [session],
-				activeSessionId: 'sess-err-term',
-			});
-
-			const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
-			const deps = createDeps({ sessionsRef: { current: [session] } });
-			const { result } = renderHook(() => useInterruptHandler(deps));
-
-			await act(async () => {
-				await result.current.handleInterrupt();
-			});
-
-			const updated = useSessionStore.getState().sessions[0];
-			const errorLogs = updated.shellLogs.filter((l: any) =>
-				l.text.includes('Failed to terminate')
-			);
-			expect(errorLogs).toHaveLength(1);
-			expect(updated.state).toBe('idle');
-			consoleError.mockRestore();
-		});
-
-		it('clears thinking/tool logs even when kill fails', async () => {
+		it('clears thinking logs while keeping tool logs even when kill fails', async () => {
 			mockMaestro.process.interrupt.mockRejectedValueOnce(new Error('fail'));
 			mockMaestro.process.kill.mockRejectedValueOnce(new Error('fail'));
 			window.confirm = vi.fn().mockReturnValue(true);
@@ -1031,7 +974,7 @@ describe('useInterruptHandler', () => {
 			});
 
 			const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
-			const deps = createDeps({ sessionsRef: { current: [session] } });
+			const deps = createDeps();
 			const { result } = renderHook(() => useInterruptHandler(deps));
 
 			await act(async () => {
@@ -1041,7 +984,7 @@ describe('useInterruptHandler', () => {
 			const updatedTab = useSessionStore.getState().sessions[0].aiTabs[0];
 			const sources = updatedTab.logs.map((l: any) => l.source);
 			expect(sources).not.toContain('thinking');
-			expect(sources).not.toContain('tool');
+			expect(sources).toContain('tool');
 			consoleError.mockRestore();
 		});
 	});

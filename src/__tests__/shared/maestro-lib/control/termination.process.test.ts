@@ -9,10 +9,16 @@
  * POSIX only. Windows ends a tree with `taskkill /t /f`, which has no stages
  * to observe; its branches are covered in `termination.test.ts`.
  */
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, onTestFinished, vi } from 'vitest';
 import { spawn, type ChildProcess } from 'child_process';
+import path from 'path';
 
-import { stopProcess } from '../../../../shared/maestro-lib/control/termination';
+import {
+	markProcessGroupLeader,
+	stopProcess,
+	trackProcessTree,
+} from '../../../../shared/maestro-lib/control/termination';
+import { createScratchDir } from '../run/fakeAgent';
 
 const GRACE_MS = 200;
 const posixOnly = describe.skipIf(process.platform === 'win32');
@@ -29,8 +35,12 @@ interface FakeAgent {
 const started: ChildProcess[] = [];
 const strayPids: number[] = [];
 
-function startAgent(source: string): FakeAgent {
-	const child = spawn(process.execPath, ['-e', source], { stdio: ['pipe', 'pipe', 'pipe'] });
+function startAgent(source: string, options: { processGroup?: boolean } = {}): FakeAgent {
+	const child = spawn(process.execPath, ['-e', source], {
+		stdio: ['pipe', 'pipe', 'pipe'],
+		detached: options.processGroup === true,
+	});
+	if (options.processGroup) markProcessGroupLeader(child);
 	started.push(child);
 
 	const ready = new Promise<string>((resolve, reject) => {
@@ -155,6 +165,36 @@ posixOnly('stopProcess against real processes', () => {
 		await agent.close;
 	});
 
+	it.each(['terminate', 'interrupt'] as const)(
+		'stops a recorded tool after its parent exits with inherited pipes still open (%s)',
+		async (from) => {
+			const agent = startAgent(`process.stdin.once('data', () => process.exit(0)); ${START_TOOL}`);
+			const toolPid = Number(await agent.ready);
+			strayPids.push(toolPid);
+			// Record an owned tool before releasing the parent; no polling race.
+			const finishTracking = trackProcessTree(agent.child);
+			let closed = false;
+			void agent.close.then(() => (closed = true));
+			try {
+				expect(finishTracking).toBeTypeOf('function');
+				agent.child.stdin!.write('exit');
+				expect(await agent.exit).toEqual({ code: 0, signal: null });
+				expect(isAlive(toolPid)).toBe(true);
+				expect(closed).toBe(false);
+
+				// The parent cannot receive another signal, but its recorded tool can.
+				const handle = stopProcess({ child: agent.child }, { from, graceMs: GRACE_MS });
+				expect(handle.stage()).toBeUndefined();
+				expect(await waitUntilGone(toolPid, 2000)).toBe(true);
+				strayPids.splice(strayPids.indexOf(toolPid), 1);
+				await agent.close;
+			} finally {
+				stopProcess({ child: agent.child }, { from: 'terminate', graceMs: 0, immediate: true });
+				await finishTracking?.();
+			}
+		}
+	);
+
 	it('stops the tool along with an agent that had to be killed', async () => {
 		const agent = startAgent(
 			`process.on('SIGINT', () => {}); process.on('SIGTERM', () => {}); ${START_TOOL}`
@@ -167,6 +207,48 @@ posixOnly('stopProcess against real processes', () => {
 		expect(await agent.exit).toEqual({ code: null, signal: 'SIGKILL' });
 		expect(await waitUntilGone(toolPid, 2000)).toBe(true);
 		await agent.close;
+	});
+
+	it('stops a tool started too late to be recorded when the agent leads its own group', async () => {
+		// On SIGTERM the agent starts a tool and exits in the same tick, so the
+		// tool is never in the descendant record. Only the group still finds it.
+		const agent = startAgent(
+			`process.on('SIGTERM', () => {
+				const tool = require('child_process').spawn('sleep', ['60'], { stdio: 'ignore' });
+				process.stderr.write(String(tool.pid) + '\\n', () => process.exit(0));
+			});
+			${STAY_ALIVE}`,
+			{ processGroup: true }
+		);
+		await agent.ready;
+		const toolPid = new Promise<number>((resolve) => {
+			agent.child.stderr!.setEncoding('utf8');
+			agent.child.stderr!.once('data', (chunk: string) => resolve(Number(chunk.trim())));
+		});
+
+		stopProcess({ child: agent.child }, { from: 'terminate', graceMs: GRACE_MS });
+
+		expect(await agent.exit).toEqual({ code: 0, signal: null });
+		const pid = await toolPid;
+		strayPids.push(pid);
+		expect(await waitUntilGone(pid, 2000)).toBe(true);
+	});
+
+	it('leaves the group alone when asked to leave what the process started', async () => {
+		const agent = startAgent(`process.on('SIGTERM', () => process.exit(0)); ${START_TOOL}`, {
+			processGroup: true,
+		});
+		const toolPid = Number(await agent.ready);
+		strayPids.push(toolPid);
+
+		stopProcess(
+			{ child: agent.child },
+			{ from: 'terminate', graceMs: GRACE_MS, includeDescendants: false }
+		);
+
+		await agent.exit;
+		await new Promise((resolve) => setTimeout(resolve, 300));
+		expect(isAlive(toolPid)).toBe(true);
 	});
 
 	it('leaves what the process started alone when asked to', async () => {
@@ -197,5 +279,23 @@ posixOnly('stopProcess against real processes', () => {
 
 		expect(requested).toBe(true);
 		expect(handle.stage()).toBeUndefined();
+	});
+});
+
+posixOnly('a process that failed to start', () => {
+	it('is never signalled, since Node would signal this process group instead', async () => {
+		const scratch = createScratchDir('maestro-failed-start');
+		onTestFinished(scratch.cleanup);
+		const child = spawn(process.execPath, ['-e', '0'], {
+			cwd: path.join(scratch.dir, 'no-such-folder'),
+		});
+		const failed = new Promise<NodeJS.ErrnoException>((resolve) => child.once('error', resolve));
+		// Stubbed: a real call here would end the test run itself.
+		const kill = vi.spyOn(child, 'kill').mockReturnValue(true);
+
+		stopProcess({ child }, { from: 'interrupt', graceMs: GRACE_MS, immediate: true });
+
+		expect(kill).not.toHaveBeenCalled();
+		expect((await failed).code).toBe('ENOENT');
 	});
 });

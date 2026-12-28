@@ -3,6 +3,8 @@ import * as os from 'os';
 import * as path from 'path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
+vi.unmock('../../../main/utils/logger');
+
 const { mockIsWindows } = vi.hoisted(() => ({
 	mockIsWindows: vi.fn().mockReturnValue(false),
 }));
@@ -106,6 +108,35 @@ describe('Logger', () => {
 			const cliLogger = await getLogger();
 
 			expect(cliLogger.isFileLoggingEnabled()).toBe(false);
+		});
+
+		it('enables desktop file logging off Windows so a crash leaves a log (#2341)', async () => {
+			mockIsWindows.mockReturnValue(false);
+			Object.defineProperty(process, 'type', { value: 'browser', configurable: true });
+			try {
+				const desktopLogger = await getLogger();
+				expect(desktopLogger.isFileLoggingEnabled()).toBe(true);
+
+				desktopLogger.autorun('Task 3 of 7 started', 'AutoRun');
+				desktopLogger.disableFileLogging();
+
+				// The stream flushes asynchronously after end(); poll until the line lands.
+				const logPath = desktopLogger.getLogFilePath();
+				const deadline = Date.now() + 2000;
+				while (
+					!fs.existsSync(logPath) ||
+					!fs.readFileSync(logPath, 'utf8').includes('Task 3 of 7 started')
+				) {
+					if (Date.now() > deadline) break;
+					await new Promise((resolve) => setTimeout(resolve, 5));
+				}
+
+				const written = fs.readFileSync(logPath, 'utf8');
+				expect(path.dirname(desktopLogger.getLogFilePath())).toBe(getTestLogsDir());
+				expect(written).toContain('[AUTORUN] [AutoRun] Task 3 of 7 started');
+			} finally {
+				delete (process as { type?: string }).type;
+			}
 		});
 	});
 
@@ -491,7 +522,11 @@ describe('Logger', () => {
 
 				const logs = logger.getLogs();
 				expect(logs[0].context).toBe('ErrorContext');
-				expect(logs[0].data).toBe(errorData);
+				// Stored as a plain object: a raw Error stringifies to `{}`.
+				expect(logs[0].data).toEqual(
+					expect.objectContaining({ name: 'Error', message: 'test error' })
+				);
+				expect(JSON.stringify(logs[0].data)).toContain('test error');
 			});
 
 			it('should output to console.error for error level', async () => {
@@ -1031,13 +1066,19 @@ describe('Logger', () => {
 			}
 
 			try {
+				vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 				logger.enableFileLogging();
 
-				// Legacy file should be gone (renamed)
-				expect(fs.existsSync(legacyPath)).toBe(false);
+				// Deferred off startup: legacy file is not migrated synchronously
+				expect(fs.existsSync(legacyPath)).toBe(true);
 
-				// Target dated file should exist
-				expect(fs.existsSync(expectedTarget)).toBe(true);
+				await vi.advanceTimersByTimeAsync(5_000);
+				await vi.waitFor(() => {
+					// Legacy file should be gone (renamed)
+					expect(fs.existsSync(legacyPath)).toBe(false);
+					// Target dated file should exist
+					expect(fs.existsSync(expectedTarget)).toBe(true);
+				});
 
 				// Console should log the migration
 				expect(consoleErrorSpy).toHaveBeenCalledWith(
@@ -1048,6 +1089,7 @@ describe('Logger', () => {
 
 				logger.disableFileLogging();
 			} finally {
+				vi.useRealTimers();
 				// Cleanup
 				for (const f of [legacyPath, expectedTarget]) {
 					try {
@@ -1059,40 +1101,53 @@ describe('Logger', () => {
 			}
 		});
 
-		it('should delete legacy file if target dated file already exists', async () => {
+		it('should preserve legacy file under a separate dated filename if target dated file already exists', async () => {
 			const logsDir = getTestLogsDir();
 
 			if (!fs.existsSync(logsDir)) {
 				fs.mkdirSync(logsDir, { recursive: true });
 			}
 
-			// Create a legacy log file with a recent past mtime (3 days ago)
+			// Create a legacy log file with today's mtime (same-day upgrade collision
+			// with today's log file opened by enableFileLogging)
 			const legacyPath = path.join(logsDir, 'maestro-debug.log');
-			fs.writeFileSync(legacyPath, 'legacy log content');
-			const pastDate = new Date();
-			pastDate.setDate(pastDate.getDate() - 3);
-			fs.utimesSync(legacyPath, pastDate, pastDate);
+			fs.writeFileSync(legacyPath, 'same-day pre-upgrade legacy log content');
+			const now = new Date();
+			const year = now.getFullYear();
+			const month = String(now.getMonth() + 1).padStart(2, '0');
+			const day = String(now.getDate()).padStart(2, '0');
+			const todayStr = `${year}-${month}-${day}`;
+			const targetPath = path.join(logsDir, `maestro-debug-${todayStr}.log`);
+			const preservedPath = path.join(logsDir, `maestro-debug-${todayStr}-legacy.log`);
 
-			const year = pastDate.getFullYear();
-			const month = String(pastDate.getMonth() + 1).padStart(2, '0');
-			const day = String(pastDate.getDate()).padStart(2, '0');
-			const targetPath = path.join(logsDir, `maestro-debug-${year}-${month}-${day}.log`);
-
-			// Pre-create the target file
-			fs.writeFileSync(targetPath, 'existing dated content');
+			// Also verify an old preserved legacy file (>7 days) is cleaned up by retention.
+			const oldDate = new Date(now);
+			oldDate.setDate(oldDate.getDate() - 10);
+			const oldStr = `${oldDate.getFullYear()}-${String(oldDate.getMonth() + 1).padStart(2, '0')}-${String(oldDate.getDate()).padStart(2, '0')}`;
+			const oldLegacyPreservedPath = path.join(logsDir, `maestro-debug-${oldStr}-legacy.log`);
+			fs.writeFileSync(oldLegacyPreservedPath, 'expired legacy content');
 
 			try {
+				vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 				logger.enableFileLogging();
 
-				// Legacy file should be deleted to prevent orphans
-				expect(fs.existsSync(legacyPath)).toBe(false);
+				await vi.advanceTimersByTimeAsync(5_000);
+				await vi.waitFor(() => {
+					expect(fs.existsSync(legacyPath)).toBe(false);
+					expect(fs.existsSync(preservedPath)).toBe(true);
+					expect(fs.existsSync(oldLegacyPreservedPath)).toBe(false);
+				});
 
-				// Target file should still have original content (not overwritten)
-				expect(fs.readFileSync(targetPath, 'utf-8')).toBe('existing dated content');
+				// Both today's active log file and the preserved legacy log remain intact.
+				expect(fs.existsSync(targetPath)).toBe(true);
+				expect(fs.readFileSync(preservedPath, 'utf-8')).toBe(
+					'same-day pre-upgrade legacy log content'
+				);
 
 				logger.disableFileLogging();
 			} finally {
-				for (const f of [legacyPath, targetPath]) {
+				vi.useRealTimers();
+				for (const f of [legacyPath, targetPath, preservedPath, oldLegacyPreservedPath]) {
 					try {
 						if (fs.existsSync(f)) fs.unlinkSync(f);
 					} catch {
@@ -1129,7 +1184,7 @@ describe('Logger', () => {
 			logger.disableFileLogging();
 		});
 
-		it('should call cleanOldLogs during enableFileLogging', async () => {
+		it('should defer cleanOldLogs asynchronously during enableFileLogging', async () => {
 			const logsDir = getTestLogsDir();
 
 			if (!fs.existsSync(logsDir)) {
@@ -1142,13 +1197,21 @@ describe('Logger', () => {
 			fs.writeFileSync(oldFilePath, 'old content');
 
 			try {
+				vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 				logger.enableFileLogging();
 
-				// Old file should have been deleted by cleanOldLogs called during enable
-				expect(fs.existsSync(oldFilePath)).toBe(false);
+				// Startup stays non-blocking: old file is still present until deferred timer fires
+				expect(fs.existsSync(oldFilePath)).toBe(true);
+
+				await vi.advanceTimersByTimeAsync(5_000);
+				await vi.waitFor(() => {
+					// Old file should have been deleted asynchronously by cleanOldLogs
+					expect(fs.existsSync(oldFilePath)).toBe(false);
+				});
 
 				logger.disableFileLogging();
 			} finally {
+				vi.useRealTimers();
 				try {
 					if (fs.existsSync(oldFilePath)) fs.unlinkSync(oldFilePath);
 				} catch {
@@ -1215,11 +1278,13 @@ describe('Logger', () => {
 				globalThis.Date = mockDate;
 
 				try {
-					// Trigger rotation (which calls cleanOldLogs)
+					// Trigger rotation (which triggers async cleanOldLogs)
 					logger.info('trigger rotation');
 
-					// Old file should be deleted
-					expect(fs.existsSync(oldFilePath)).toBe(false);
+					// Old file should be deleted asynchronously
+					await vi.waitFor(() => {
+						expect(fs.existsSync(oldFilePath)).toBe(false);
+					});
 
 					// Recent file should still exist
 					expect(fs.existsSync(recentFilePath)).toBe(true);

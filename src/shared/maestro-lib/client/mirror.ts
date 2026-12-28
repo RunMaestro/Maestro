@@ -22,12 +22,20 @@ export interface ProjectedTab {
 	name?: string | null;
 	starred?: boolean;
 	state?: 'idle' | 'busy';
+	/** A headless host's live turn start (`withLiveTabState`). */
+	thinkingStartTime?: number;
+	/** The host's own retry holds the tab's failed turn (`AITabRecord.retryPending`). */
+	retryPending?: boolean;
+	/** Entry ids a delete removed from the tab (`AITabRecord.deletedEntryIds`). */
+	deletedEntryIds?: string[];
 	hasUnread?: boolean;
 	usageStats?: unknown;
 	createdAt?: number;
+	/** No chip in the strip (an unopened consult). Older hosts omit it: the record keeps its own. */
+	hidden?: boolean;
 }
 
-/** One agent as `get_sessions` projects it (`SessionData`): no `hidden`, no config fields (gap G9). */
+/** One agent as `get_sessions` projects it (`SessionData`): no config fields (gap G9). */
 export interface ProjectedAgent {
 	id: string;
 	name?: string;
@@ -36,6 +44,8 @@ export interface ProjectedAgent {
 	inputMode?: string;
 	cwd?: string;
 	groupId?: string | null;
+	parentSessionId?: string | null;
+	worktreeBranch?: string | null;
 	bookmarked?: boolean;
 	activeTabId?: string;
 	aiTabs?: ProjectedTab[];
@@ -73,9 +83,15 @@ const TAB_FIELDS: ReadonlyArray<keyof ProjectedTab> = [
 	'name',
 	'starred',
 	'state',
+	'thinkingStartTime',
+	'retryPending',
+	'deletedEntryIds',
 	'hasUnread',
 	'usageStats',
 	'createdAt',
+	// A consult the host revealed: without it the record keeps the tab hidden until a full read,
+	// and a client draws no chip for a tab the host shows (2026-12-21).
+	'hidden',
 ];
 
 export class ClientMirror {
@@ -187,7 +203,7 @@ export class ClientMirror {
 	/**
 	 * Fold a tab summary list (`tabs_changed`, or the tabs of a reconcile
 	 * projection). `unknownTab` is true when the list names a tab the mirror
-	 * lacks: a summary carries no `hidden` and no config, so it cannot become a
+	 * lacks: a summary carries no config, so it cannot become a
 	 * record, and the caller re-reads the agent instead.
 	 */
 	mergeTabs(
@@ -285,6 +301,12 @@ export class ClientMirror {
 		if (groupId !== before.groupId) {
 			if (groupId === undefined) delete next.groupId;
 			else next.groupId = groupId;
+		}
+		// Older headless hosts omit these fields. Keep their last full record unless the
+		// projection includes the current value (null means the worktree was detached).
+		for (const field of ['parentSessionId', 'worktreeBranch'] as const) {
+			if (projected[field] === null) delete next[field];
+			else if (projected[field] !== undefined) next[field] = projected[field];
 		}
 		const bookmarked = projected.bookmarked === true;
 		if (bookmarked !== (before.bookmarked === true)) next.bookmarked = bookmarked;

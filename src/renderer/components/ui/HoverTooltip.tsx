@@ -13,7 +13,8 @@
 import { useState, useRef, useLayoutEffect, type ReactNode, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import type { Theme } from '../../types';
-import { ShortcutKeys, type ShortcutChords } from './ShortcutHint';
+import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
+import { ShortcutKeys, type ShortcutChords } from './ShortcutKeys';
 
 export interface HoverTooltipProps {
 	/** Main label rendered in the tooltip. */
@@ -55,14 +56,25 @@ export interface HoverTooltipProps {
 	/** Inline style for the trigger wrapper span (e.g. dynamic text color). */
 	triggerStyle?: CSSProperties;
 	/**
-	 * Cap the tooltip's width in pixels and let the label wrap onto several
-	 * lines. Without this a tooltip is a single `nowrap` line, which is right for
-	 * a short button label but turns a sentence into a ribbon the width of the
-	 * window. The existing viewport clamping keeps the wrapped box on-screen, so
-	 * this only decides where the text breaks. The cap is also bounded by the
-	 * viewport, so it stays honest on a narrow window.
+	 * Cap the tooltip's width in pixels. Labels always wrap when they would exceed
+	 * the available viewport; this prop can impose a narrower wrapping boundary.
 	 */
 	maxWidth?: number;
+	/**
+	 * Also open while keyboard focus is inside the trigger. Off by default so a
+	 * toolbar that is tabbed through does not flash a tooltip on every stop; on
+	 * for a help icon, whose whole content IS the tooltip.
+	 */
+	openOnFocus?: boolean;
+	/**
+	 * Dismiss as soon as the trigger is clicked, the way a native `title=` does.
+	 * Set it on a button that opens or folds a surface: the pointer may never
+	 * leave the trigger (a tap never does), so the tooltip would otherwise stay
+	 * painted over what the click opened.
+	 */
+	closeOnClick?: boolean;
+	/** `id` for the tooltip element, so the trigger can point `aria-describedby` at it. */
+	tooltipId?: string;
 }
 
 const VIEWPORT_MARGIN = 8;
@@ -79,7 +91,13 @@ export function HoverTooltip({
 	triggerClassName = 'inline-flex',
 	triggerStyle,
 	maxWidth,
+	openOnFocus = false,
+	closeOnClick = false,
+	tooltipId,
 }: HoverTooltipProps) {
+	// Callers pass the chord as an array literal, so the measuring effect keys
+	// on its contents rather than on a new identity every render.
+	const shortcutId = shortcut === undefined ? '' : JSON.stringify(shortcut);
 	const triggerRef = useRef<HTMLSpanElement>(null);
 	const tooltipRef = useRef<HTMLDivElement>(null);
 	const [open, setOpen] = useState(false);
@@ -137,7 +155,7 @@ export function HoverTooltip({
 		if (left < VIEWPORT_MARGIN) left = VIEWPORT_MARGIN;
 
 		setPos({ left, top });
-	}, [open, label, shortcut, placement, maxWidth]);
+	}, [open, label, shortcutId, placement, maxWidth]);
 
 	if (disabled || !label) {
 		return <>{children}</>;
@@ -153,6 +171,9 @@ export function HoverTooltip({
 				style={triggerStyle}
 				onMouseEnter={handleEnter}
 				onMouseLeave={() => setOpen(false)}
+				onClick={closeOnClick ? () => setOpen(false) : undefined}
+				onFocus={openOnFocus ? () => setOpen(true) : undefined}
+				onBlur={openOnFocus ? () => setOpen(false) : undefined}
 			>
 				{children}
 			</span>
@@ -161,27 +182,31 @@ export function HoverTooltip({
 				createPortal(
 					<div
 						ref={tooltipRef}
+						id={tooltipId}
 						role="tooltip"
-						className={`fixed px-2 py-1 rounded text-xs-plus pointer-events-none shadow-lg flex gap-3 ${
-							maxWidth ? 'items-start leading-snug' : 'items-center whitespace-nowrap'
+						className={`fixed px-2 py-1 rounded text-xs-plus pointer-events-none shadow-lg flex gap-2 ${
+							maxWidth ? 'items-start leading-snug' : 'items-center'
 						}`}
 						style={{
 							left: pos?.left ?? -9999,
 							top: pos?.top ?? -9999,
-							// Never wider than the window minus both margins, or the clamp
-							// above would just push the overflow to the other edge.
-							maxWidth: maxWidth
-								? Math.min(maxWidth, window.innerWidth - VIEWPORT_MARGIN * 2)
-								: undefined,
+							// Every tooltip must fit between the viewport margins. maxWidth
+							// can request a narrower cap, but never a wider one.
+							maxWidth:
+								typeof window === 'undefined'
+									? maxWidth
+									: Math.min(
+											maxWidth ?? Number.POSITIVE_INFINITY,
+											Math.max(0, window.innerWidth - VIEWPORT_MARGIN * 2)
+										),
 							zIndex: 10000,
-							backgroundColor: theme.colors.bgActivity,
+							...elevatedSurfaceStyle(theme),
 							color: theme.colors.textMain,
-							border: `1px solid ${theme.colors.border}`,
 							opacity: pos ? 1 : 0,
 							transition: 'opacity 80ms ease-out',
 						}}
 					>
-						<span>{label}</span>
+						<span className="min-w-0 break-words">{label}</span>
 						{shortcut && (
 							// Never shrinks: a wrapping label column must not squeeze the
 							// chord into a vertical stack of keys.

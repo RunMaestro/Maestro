@@ -16,6 +16,21 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'events';
+import * as fs from 'fs';
+import * as path from 'path';
+import { embedSystemPromptInPrompt } from '../../../shared/embeddedSystemPrompt';
+import { signalRemoteAgent } from '../../../shared/maestro-lib/control/ssh-remote-signal';
+import { isolateAgentEnv } from '../../helpers/agentEnvIsolation';
+import { ClaudeOutputParser } from '../../../shared/maestro-lib/parsers/claude-output-parser';
+import { GrokOutputParser } from '../../../shared/maestro-lib/parsers/grok-output-parser';
+import { UNAPPROVED_PROMPT_STDERR_PREFIX } from '../../../shared/unapprovedToolCalls';
+import { capabilitySnapshots } from '../../../main/agents/capability-snapshot';
+import { reportCueAuthFailure } from '../../../main/cue/cue-auth-detector';
+import * as proofIdentity from '../../../main/plugins/plugin-tool-run-identity';
+import * as wakaTime from '../../../main/wakatime-instance';
+import { logger } from '../../../main/utils/logger';
+import { installHostedLaunchGuard } from '../../../main/utils/hosted-launch-guard';
+import type { SpawnBuildResult } from '../../../main/cue/cue-spawn-builder';
 import type { ChildProcess } from 'child_process';
 import type { CueEvent, CueSubscription } from '../../../main/cue/cue-types';
 import type { SessionInfo } from '../../../shared/types';
@@ -46,7 +61,10 @@ function sshStoreWithRemotes() {
 // transitively imports `cue-github-poller`, which calls `getExpandedEnv()` at
 // module-load time and needs `fs.existsSync` for nvm/path detection.
 const mockReadFileSync = vi.fn();
-const { injectInvalidProof } = vi.hoisted(() => ({ injectInvalidProof: { current: false } }));
+const { injectInvalidProof, buildBoundary } = vi.hoisted(() => ({
+	injectInvalidProof: { current: false },
+	buildBoundary: { afterBuild: undefined as ((result: SpawnBuildResult) => void) | undefined },
+}));
 vi.mock('fs', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('fs')>();
 	return {
@@ -65,14 +83,18 @@ vi.mock('../../../main/cue/cue-spawn-builder', async (importOriginal) => {
 				// Cleanup rejects this path after the provider has already completed.
 				result.spec.pluginRunProofFile = '/invalid/not-a-proof';
 			}
+			buildBoundary.afterBuild?.(result);
 			return result;
 		},
 	};
 });
 
-// Mock crypto
-vi.mock('crypto', () => ({
-	randomUUID: vi.fn(() => 'test-uuid-1234'),
+// Mock crypto. The real primitives stay: a plugin run proof mints its token
+// with `randomBytes`, and a stub without it denies every proof. The UUID is a
+// well-formed one: a remote prompt artifact's pid file name embeds it and is checked.
+vi.mock('crypto', async (importOriginal) => ({
+	...(await importOriginal<typeof import('crypto')>()),
+	randomUUID: vi.fn(() => '00000000-0000-4000-8000-000000000001'),
 }));
 
 // Mock substituteTemplateVariables
@@ -112,6 +134,7 @@ vi.mock('../../../main/agents', () => ({
 // Mock buildAgentArgs and applyAgentConfigOverrides.
 // buildAgentArgs returns flags only - it does NOT append the prompt as a positional arg.
 // The executor is responsible for appending the prompt after applyAgentConfigOverrides.
+// Keep Grok model/effort validation and its error class real for the launch planner.
 const mockBuildAgentArgs = vi.fn((_agent: unknown, _opts: unknown) => [
 	'--print',
 	'--verbose',
@@ -126,9 +149,11 @@ const mockApplyOverrides = vi.fn((_agent: unknown, args: string[], _overrides: u
 	customEnvSource: 'none' as const,
 	modelSource: 'default' as const,
 }));
-vi.mock('../../../shared/maestro-lib/launch/agent-args', () => ({
+vi.mock('../../../shared/maestro-lib/launch/agent-args', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../shared/maestro-lib/launch/agent-args')>()),
 	buildAgentArgs: (...args: unknown[]) => mockBuildAgentArgs(...args),
 	applyAgentConfigOverrides: (...args: unknown[]) => mockApplyOverrides(...args),
+	inheritedSpawnEnv: () => ({}),
 }));
 
 // Mock wrapSpawnWithSsh
@@ -138,6 +163,12 @@ vi.mock('../../../shared/maestro-lib/launch/ssh-spawn-wrapper', () => ({
 	// Stand-in; the real wording is covered by the ssh-spawn-wrapper suite.
 	sshUnresolvedRemoteMessage: (cfg: { remoteId: string | null }) =>
 		`remote "${cfg.remoteId}" could not be resolved`,
+}));
+vi.mock('../../../shared/maestro-lib/control/ssh-remote-signal', async (importOriginal) => ({
+	...(await importOriginal<
+		typeof import('../../../shared/maestro-lib/control/ssh-remote-signal')
+	>()),
+	signalRemoteAgent: vi.fn(),
 }));
 
 // Mock parsers - default returns null (no parser), overridden per test as needed
@@ -311,6 +342,7 @@ describe('cue-executor', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		injectInvalidProof.current = false;
+		buildBoundary.afterBuild = undefined;
 		vi.useFakeTimers();
 		getActiveProcesses().clear();
 
@@ -367,6 +399,74 @@ describe('cue-executor', () => {
 
 			mockChild.emit('close', 0);
 			await resultPromise;
+		});
+
+		describe('a hosted agent', () => {
+			const runTurn = vi.fn();
+
+			beforeEach(() => {
+				runTurn.mockReset();
+				installHostedLaunchGuard({
+					sessions: () => [
+						{ id: createMockSession().id, liftedTo: { peer: 'box', agentId: 'h1', at: 1 } },
+					],
+					hostedEnabled: () => true,
+					runTurn,
+				});
+			});
+			afterEach(() => installHostedLaunchGuard(null));
+
+			it('runs on its host and records the answer as this run', async () => {
+				runTurn.mockResolvedValue({ status: 'completed', answer: 'done', agentSessionId: 's1' });
+				const onRunTranscript = vi.fn();
+				const signal = new AbortController().signal;
+				const result = await executeCuePrompt(
+					createExecutionConfig({
+						onRunTranscript,
+						signal,
+						sshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+						customModel: 'opus',
+					})
+				);
+
+				expect(result).toMatchObject({
+					status: 'completed',
+					stdout: 'done',
+					exitCode: 0,
+					providerSessionId: 's1',
+					executionStarted: true,
+				});
+				expect(runTurn).toHaveBeenCalledExactlyOnceWith(
+					expect.objectContaining({
+						prompt: expect.stringContaining('Default test prompt body'),
+						querySource: 'cue',
+						model: 'opus',
+						timeoutMs: 30000,
+						signal,
+					})
+				);
+				expect(onRunTranscript).toHaveBeenCalledExactlyOnceWith(
+					expect.objectContaining({ rawStdout: 'done', providerSessionId: 's1' })
+				);
+				expect(mockSpawn).not.toHaveBeenCalled();
+				expect(mockWrapSpawnWithSsh).not.toHaveBeenCalled();
+			});
+
+			it.each(['failed', 'timeout'] as const)(
+				'reports a run the host did not finish (%s) with its reason, and never falls back to SSH',
+				async (status) => {
+					runTurn.mockResolvedValue({ status, error: 'box is offline', started: false });
+					const result = await executeCuePrompt(
+						createExecutionConfig({ sshRemoteConfig: { enabled: true, remoteId: 'remote-1' } })
+					);
+					expect(result).toMatchObject({
+						status,
+						stderr: expect.stringContaining('box is offline'),
+						executionStarted: false,
+					});
+					expect(mockSpawn).not.toHaveBeenCalled();
+				}
+			);
 		});
 
 		describe('New Session Message', () => {
@@ -543,7 +643,7 @@ describe('cue-executor', () => {
 		});
 
 		describe('Maestro system prompt', () => {
-			it('delivers appendSystemPrompt with the native flag for supporting agents', async () => {
+			it('delivers appendSystemPrompt in a file for supporting agents', async () => {
 				mockGetAgentCapabilities.mockReturnValueOnce({
 					...mockGetAgentCapabilities(),
 					supportsAppendSystemPrompt: true,
@@ -554,12 +654,14 @@ describe('cue-executor', () => {
 				});
 
 				const resultPromise = executeCuePrompt(config);
-				await vi.advanceTimersByTimeAsync(0);
+				// The file is written with real I/O, which fake timers do not advance.
+				await vi.waitFor(() => expect(mockSpawn).toHaveBeenCalled());
 
 				const [, spawnedArgs] = mockSpawn.mock.calls[0] as [string, string[], unknown];
-				const idx = spawnedArgs.indexOf('--append-system-prompt');
+				const idx = spawnedArgs.indexOf('--append-system-prompt-file');
 				expect(idx).toBeGreaterThan(-1);
-				expect(spawnedArgs[idx + 1]).toBe('MAESTRO SYS');
+				expect(spawnedArgs[idx + 1]).toContain('maestro-sysprompt-');
+				expect(spawnedArgs.join(' ')).not.toContain('MAESTRO SYS');
 				expect(spawnedArgs[spawnedArgs.length - 1]).toContain('Hello world');
 
 				mockChild.emit('close', 0);
@@ -1598,6 +1700,87 @@ describe('cue-executor', () => {
 		});
 	});
 
+	// The run's status and its sign-in check read the same output. A run failed
+	// only because nobody could approve a tool call still answered, so words in
+	// that answer say nothing about the agent's credentials.
+	describe('refused tool calls and the sign-in check', () => {
+		let markAuthRequired: ReturnType<typeof vi.spyOn>;
+
+		beforeEach(() => {
+			markAuthRequired = vi
+				.spyOn(capabilitySnapshots, 'markAuthRequired')
+				.mockImplementation(() => undefined);
+		});
+
+		afterEach(() => {
+			markAuthRequired.mockRestore();
+			mockGetOutputParser.mockReturnValue(null);
+		});
+
+		const line = (record: Record<string, unknown>) => JSON.stringify(record) + '\n';
+		const refusedCall = line({
+			type: 'system',
+			subtype: 'permission_denied',
+			tool_name: 'Bash',
+			decision_reason_type: 'other',
+			message: 'This command requires approval',
+		});
+		const answer = (text: string, fields: Record<string, unknown> = {}) =>
+			line({ type: 'result', subtype: 'success', is_error: false, result: text, ...fields });
+
+		async function runAndReport(output: { stdout: string[]; stderr?: string }, exitCode: number) {
+			mockGetOutputParser.mockReturnValue(new ClaudeOutputParser() as never);
+			const pending = executeCuePrompt(createExecutionConfig());
+			await vi.advanceTimersByTimeAsync(0);
+			if (output.stderr) mockChild.stderr.emit('data', output.stderr);
+			for (const chunk of output.stdout) mockChild.stdout.emit('data', chunk);
+			mockChild.emit('close', exitCode);
+			const result = await pending;
+			return { result, reported: reportCueAuthFailure(null, result, 'claude-code') };
+		}
+
+		const unauthorizedAnswer = answer(
+			'I could not inspect the unauthorized response because the command requires approval.'
+		);
+
+		it.each([
+			['a print-mode refusal', { stdout: [refusedCall, unauthorizedAnswer] }],
+			[
+				'a TUI refusal',
+				{
+					stdout: [unauthorizedAnswer],
+					stderr: `${UNAPPROVED_PROMPT_STDERR_PREFIX}Do you want to create unauthorized.ts?\n`,
+				},
+			],
+		])(
+			'does not ask for sign-in after %s whose text says "unauthorized"',
+			async (_label, output) => {
+				const { result, reported } = await runAndReport(output, 0);
+
+				expect(result.status).toBe('failed');
+				expect(result.stderr).toContain('no one to approve it');
+				expect(result.stdout).toContain('unauthorized');
+				expect(reported).toBe(false);
+				expect(markAuthRequired).not.toHaveBeenCalled();
+			}
+		);
+
+		it.each([0, 1])(
+			'still asks for sign-in when it expired in a run that also had a refusal (exit %i)',
+			async (exitCode) => {
+				const expired = answer('OAuth token has expired. Please run /login.', { is_error: true });
+				const { result, reported } = await runAndReport(
+					{ stdout: [refusedCall, expired] },
+					exitCode
+				);
+
+				expect(result.status).toBe('failed');
+				expect(reported).toBe(true);
+				expect(markAuthRequired).toHaveBeenCalledOnce();
+			}
+		);
+	});
+
 	describe('provider session id extraction', () => {
 		it('returns the provider session id parsed from stdout (last id wins)', async () => {
 			// Each run produces one provider session; the parser may surface the id
@@ -1712,6 +1895,385 @@ describe('cue-executor', () => {
 			// Process completed - should be removed
 			expect(getActiveProcesses().has('completed-run')).toBe(false);
 			expect(getCueProcessList().some((p) => p.runId === 'completed-run')).toBe(false);
+		});
+	});
+
+	describe('plugin proof ownership after build resolution', () => {
+		const proofFile = path.resolve('maestro-plugin-run-private-fixture', 'proof');
+		const privateContent = 'SYNTHETIC_PRIVATE_CUE_PROMPT';
+		let token: string | undefined;
+		const ownedFiles = new Set<string>();
+		let removeProof: ReturnType<typeof vi.spyOn>;
+		let revoke: ReturnType<typeof vi.spyOn>;
+		let warn: ReturnType<typeof vi.spyOn>;
+
+		beforeEach(() => {
+			token = undefined;
+			ownedFiles.clear();
+			mockGetOutputParser.mockReturnValue(null);
+			removeProof = vi
+				.spyOn(proofIdentity, 'removePluginRunProofFile')
+				.mockImplementation((file) => {
+					expect(ownedFiles.delete(file)).toBe(true);
+				});
+			revoke = vi.spyOn(proofIdentity.pluginToolRunIdentity, 'revoke');
+			warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+			buildBoundary.afterBuild = (result) => {
+				if (!result.ok) return;
+				token = proofIdentity.pluginToolRunIdentity.issue('session-1');
+				ownedFiles.add(proofFile);
+				result.spec.pluginRunToken = token;
+				result.spec.pluginRunProofFile = proofFile;
+			};
+		});
+
+		afterEach(() => {
+			vi.restoreAllMocks();
+			if (token) proofIdentity.pluginToolRunIdentity.revoke(token);
+			buildBoundary.afterBuild = undefined;
+		});
+
+		function expectProofReleased() {
+			expect(token).toBeDefined();
+			expect(revoke).toHaveBeenCalledExactlyOnceWith(token);
+			expect(proofIdentity.pluginToolRunIdentity.resolve(token).callerAgentId).toBeNull();
+			expect(removeProof).toHaveBeenCalledExactlyOnceWith(proofFile);
+			expect(ownedFiles.size).toBe(0);
+		}
+
+		describe('canonical prompt artifact handoff', () => {
+			isolateAgentEnv();
+			beforeEach(() => {
+				mockGetAgentDefinition.mockReturnValue({
+					...defaultAgentDef,
+					id: 'grok',
+					command: 'grok',
+					binaryName: 'grok',
+					promptFile: { format: 'acp-json', exclusivePromptFlags: ['-p', '--prompt-file'] },
+					promptFileArgs: (file: string) => ['--prompt-file', file],
+				});
+				vi.spyOn(fs, 'openSync').mockReturnValue(91);
+				vi.spyOn(fs, 'writeFileSync').mockImplementation(() => undefined);
+				vi.spyOn(fs, 'fstatSync').mockReturnValue({ dev: 1, ino: 2 } as fs.Stats);
+				vi.spyOn(fs, 'lstatSync').mockReturnValue({ dev: 1, ino: 2 } as fs.Stats);
+				vi.spyOn(fs, 'unlinkSync').mockImplementation(() => undefined);
+				vi.spyOn(fs, 'closeSync').mockImplementation(() => undefined);
+			});
+
+			// A Grok turn finishes only on its native success record, so
+			// the clean row writes one; the failed row stays silent.
+			it.each([0, 7])('retains local bytes and identity through exit %i', async (exitCode) => {
+				if (exitCode === 0) mockGetOutputParser.mockReturnValue(new GrokOutputParser());
+				const [result, runningProcesses] = await Promise.all([
+					executeCuePrompt(
+						createExecutionConfig({
+							toolType: 'grok',
+							promptPath: privateContent,
+							appendSystemPrompt: 'SYSTEM',
+							customPath: '/fixture/grok',
+							customEnvVars: { GROK_HOME: '/fixture/account' },
+							session: createMockSession({ newSessionMessage: 'FIRST' }),
+						})
+					),
+					(async () => {
+						await vi.advanceTimersByTimeAsync(0);
+						expect(mockSpawn).toHaveBeenCalledTimes(1);
+						expect(fs.unlinkSync).not.toHaveBeenCalled();
+						const runningProcesses = getCueProcessList();
+						expect(runningProcesses).toHaveLength(1);
+						if (exitCode === 0)
+							mockChild.stdout.emit(
+								'data',
+								JSON.stringify({ type: 'end', stopReason: 'end_turn', sessionId: 'grok-s1' }) + '\n'
+							);
+						mockChild.emit('close', exitCode);
+						return JSON.stringify(runningProcesses);
+					})(),
+				]);
+				expect(result).toMatchObject({
+					exitCode,
+					status: exitCode ? 'failed' : 'completed',
+				});
+				const file = vi.mocked(fs.openSync).mock.calls[0][0];
+				expect(fs.openSync).toHaveBeenCalledExactlyOnceWith(file, 'wx', 0o600);
+				expect(fs.writeFileSync).toHaveBeenCalledExactlyOnceWith(
+					91,
+					JSON.stringify({
+						type: 'acp',
+						content: [
+							{
+								type: 'text',
+								text: embedSystemPromptInPrompt(
+									'SYSTEM',
+									`FIRST\n\n---\n\nsubstituted: ${privateContent}`
+								),
+							},
+						],
+					}),
+					'utf8'
+				);
+				expect(mockSpawn).toHaveBeenCalledExactlyOnceWith(
+					'/fixture/grok',
+					expect.arrayContaining(['--prompt-file', file]),
+					expect.objectContaining({
+						env: expect.objectContaining({ GROK_HOME: '/fixture/account' }),
+						stdio: ['ignore', 'pipe', 'pipe'],
+					})
+				);
+				expect(mockChild.stdin.write).not.toHaveBeenCalled();
+				expect(runningProcesses).not.toContain(String(file));
+				expect(fs.unlinkSync).toHaveBeenCalledExactlyOnceWith(file);
+				expect(fs.closeSync).toHaveBeenCalledExactlyOnceWith(91);
+				expectProofReleased();
+			});
+
+			it('fails a silent clean Grok exit with no native terminal record', async () => {
+				const resultPromise = executeCuePrompt(
+					createExecutionConfig({ toolType: 'grok', promptPath: privateContent })
+				);
+				await vi.advanceTimersByTimeAsync(0);
+				expect(mockSpawn).toHaveBeenCalledTimes(1);
+				mockChild.emit('close', 0);
+				const result = await resultPromise;
+				expect(result).toMatchObject({ exitCode: 0, status: 'failed' });
+				expect(result.stderr).toContain('native terminal record');
+				expectProofReleased();
+			});
+
+			it.each(['partial write', 'competing stdin', 'transport mismatch'])(
+				'refuses %s and never retries text',
+				async (failure) => {
+					if (failure === 'partial write')
+						vi.mocked(fs.writeFileSync).mockImplementationOnce(() => {
+							throw new Error(`/private/artifact: ${privateContent}`);
+						});
+					else {
+						const attachProof = buildBoundary.afterBuild!;
+						buildBoundary.afterBuild = (result) => {
+							attachProof(result);
+							if (!result.ok) return;
+							if (failure === 'competing stdin') result.spec.stdinPrompt = privateContent;
+							else result.spec.promptArtifact!.owner = 'remote';
+						};
+					}
+					const config = createExecutionConfig({ toolType: 'grok', promptPath: privateContent });
+					const result = await executeCuePrompt(config);
+					expect(result).toMatchObject({
+						status: 'failed',
+						stderr:
+							failure === 'partial write'
+								? 'Spawn error: Prompt-file launch failed.'
+								: 'Prompt-file preparation unavailable.',
+					});
+					expect(mockSpawn).not.toHaveBeenCalled();
+					expect(mockBuildAgentArgs).toHaveBeenCalledTimes(1);
+					expect(fs.openSync).toHaveBeenCalledTimes(failure === 'partial write' ? 1 : 0);
+					expect(fs.unlinkSync).toHaveBeenCalledTimes(failure === 'partial write' ? 1 : 0);
+					if (failure === 'partial write') expect(fs.closeSync).toHaveBeenCalledExactlyOnceWith(91);
+					expect(JSON.stringify([result, vi.mocked(config.onLog).mock.calls])).not.toContain(
+						privateContent
+					);
+					expectProofReleased();
+				}
+			);
+
+			it.each(['cancel', 'timeout', 'transport failure'])(
+				'keeps SSH ownership on %s without local writes',
+				async (ending) => {
+					mockWrapSpawnWithSsh.mockImplementationOnce(async () => ({
+						command: 'ssh',
+						args: ['dev@r1.example.com', '/bin/bash', '--norc', '--noprofile', '-s'],
+						cwd: '/fixture-client',
+						sshStdinScript: 'fixture private launch',
+						sshRemoteUsed: { id: 'r1', name: 'Remote', host: 'r1.example.com' },
+					}));
+					const controller = new AbortController();
+					const [result] = await Promise.all([
+						executeCuePrompt(
+							createExecutionConfig({
+								toolType: 'grok',
+								signal: controller.signal,
+								timeoutMs: 100,
+								sshRemoteConfig: { enabled: true, remoteId: 'r1' },
+								sshStore: sshStoreWithRemotes(),
+							})
+						),
+						(async () => {
+							await vi.advanceTimersByTimeAsync(0);
+							expect(mockSpawn).toHaveBeenCalledTimes(1);
+							if (ending === 'cancel') controller.abort();
+							if (ending === 'timeout') await vi.advanceTimersByTimeAsync(100);
+							mockChild.emit('close', ending === 'transport failure' ? 255 : null);
+						})(),
+					]);
+					expect(result.status).toBe(
+						ending === 'cancel' ? 'stopped' : ending === 'timeout' ? 'timeout' : 'failed'
+					);
+					expect(mockWrapSpawnWithSsh).toHaveBeenCalledTimes(1);
+					const artifact = mockWrapSpawnWithSsh.mock.lastCall![0].promptArtifact;
+					expect(mockChild.stdin.write).toHaveBeenCalledOnce();
+					const script = mockChild.stdin.write.mock.calls[0][0] as string;
+					expect(script).toContain(artifact.path);
+					expect(script.match(/readonly _maestro_prompt_pid_file=/g)).toHaveLength(1);
+					expect(signalRemoteAgent).toHaveBeenCalledWith(
+						expect.objectContaining({
+							promptArtifactPath: artifact.path,
+							sessionId: 'run-1',
+							sshArgs: mockSpawn.mock.calls[0][1],
+						}),
+						'terminate'
+					);
+					expect(fs.openSync).not.toHaveBeenCalled();
+					expect(fs.unlinkSync).not.toHaveBeenCalled();
+					expect(mockSpawn).toHaveBeenCalledTimes(1);
+					expectProofReleased();
+				}
+			);
+		});
+
+		it('releases a successful build cancelled in the microtask before executor continuation', async () => {
+			const controller = new AbortController();
+			const attachProof = buildBoundary.afterBuild!;
+			buildBoundary.afterBuild = (result) => {
+				expect(result.ok).toBe(true);
+				attachProof(result);
+				void Promise.resolve().then(() => controller.abort());
+			};
+			const onRunTranscript = vi.fn();
+			const result = await executeCuePrompt(
+				createExecutionConfig({ signal: controller.signal, onRunTranscript })
+			);
+			expect(result.status).toBe('stopped');
+			expectProofReleased();
+			expect(mockSpawn).not.toHaveBeenCalled();
+			expect(mockBuildAgentArgs).toHaveBeenCalledTimes(1);
+			expect(onRunTranscript).not.toHaveBeenCalled();
+		});
+
+		it('keeps cancellation ahead of a failed build without acquiring proof ownership', async () => {
+			const controller = new AbortController();
+			mockGetAgentDefinition.mockReturnValue(null);
+			buildBoundary.afterBuild = (result) => {
+				expect(result.ok).toBe(false);
+				void Promise.resolve().then(() => controller.abort());
+			};
+			const result = await executeCuePrompt(createExecutionConfig({ signal: controller.signal }));
+			expect(result).toMatchObject({ status: 'stopped', stderr: '' });
+			expect(mockSpawn).not.toHaveBeenCalled();
+			expect(revoke).not.toHaveBeenCalled();
+			expect(removeProof).not.toHaveBeenCalled();
+		});
+
+		it.each(['logging', 'heartbeat'] as const)(
+			'releases proofs when %s setup throws before execution',
+			async (stage) => {
+				const failure = new Error(privateContent);
+				const config = createExecutionConfig();
+				if (stage === 'logging')
+					config.onLog = vi.fn(() => {
+						throw failure;
+					});
+				else
+					vi.spyOn(wakaTime, 'getWakaTimeManager').mockImplementation(() => {
+						throw failure;
+					});
+				await expect(executeCuePrompt(config)).rejects.toBe(failure);
+				expectProofReleased();
+				expect(mockSpawn).not.toHaveBeenCalled();
+			}
+		);
+
+		it('releases proofs when exclusive local prompt preparation fails without retry or private diagnostics', async () => {
+			const promptFile = path.resolve('private-cue-prompt.json');
+			const attachProof = buildBoundary.afterBuild!;
+			buildBoundary.afterBuild = (result) => {
+				attachProof(result);
+				if (!result.ok) return;
+				result.spec.args = ['--prompt-file', promptFile];
+				result.spec.promptArtifact = {
+					owner: 'local',
+					path: promptFile,
+					content: privateContent,
+					encoding: 'utf8',
+					mode: 0o600,
+					flag: 'wx',
+					cleanup: 'turn',
+				};
+			};
+			const open = vi.spyOn(fs, 'openSync').mockImplementation(() => {
+				throw new Error(`${promptFile}: ${privateContent}`);
+			});
+			const config = createExecutionConfig();
+			const result = await executeCuePrompt(config);
+			expect(open).toHaveBeenCalledExactlyOnceWith(promptFile, 'wx', 0o600);
+			expect(result).toMatchObject({
+				status: 'failed',
+				stderr: 'Spawn error: Prompt-file launch failed.',
+			});
+			expectProofReleased();
+			expect(mockSpawn).not.toHaveBeenCalled();
+			expect(mockBuildAgentArgs).toHaveBeenCalledTimes(1);
+			const diagnostics = JSON.stringify([
+				result,
+				vi.mocked(config.onLog).mock.calls,
+				warn.mock.calls,
+			]);
+			for (const privateValue of [promptFile, privateContent, proofFile, token!])
+				expect(diagnostics).not.toContain(privateValue);
+		});
+
+		it.each([0, 7])('releases proofs before the transcript after exit %i', async (exitCode) => {
+			const onRunTranscript = vi.fn();
+			const pending = executeCuePrompt(createExecutionConfig({ onRunTranscript }));
+			await vi.advanceTimersByTimeAsync(0);
+			expect(proofIdentity.pluginToolRunIdentity.resolve(token).callerAgentId).toBe('session-1');
+			expect(ownedFiles.has(proofFile)).toBe(true);
+			mockChild.emit('close', exitCode);
+			const result = await pending;
+			expect(result).toMatchObject({ exitCode, status: exitCode === 0 ? 'completed' : 'failed' });
+			expectProofReleased();
+			expect(mockSpawn).toHaveBeenCalledTimes(1);
+			expect(onRunTranscript).toHaveBeenCalledTimes(1);
+			expect(removeProof.mock.invocationCallOrder[0]).toBeLessThan(
+				onRunTranscript.mock.invocationCallOrder[0]
+			);
+		});
+
+		it('reports cleanup failure without private proof paths, tokens or prompt content', async () => {
+			removeProof.mockImplementation(() => {
+				throw new Error(`${proofFile}: ${token} ${privateContent}`);
+			});
+			const config = createExecutionConfig({ promptPath: privateContent });
+			const pending = executeCuePrompt(config);
+			await vi.advanceTimersByTimeAsync(0);
+			mockChild.emit('close', 0);
+			const result = await pending;
+			expect(result.status).toBe('completed');
+			expect(revoke).toHaveBeenCalledExactlyOnceWith(token);
+			expect(proofIdentity.pluginToolRunIdentity.resolve(token).callerAgentId).toBeNull();
+			expect(removeProof).toHaveBeenCalledExactlyOnceWith(proofFile);
+			expect(warn).toHaveBeenCalledExactlyOnceWith(
+				'Could not remove plugin run proof file',
+				'[PluginRunIdentity]'
+			);
+			const diagnostics = JSON.stringify([
+				result,
+				vi.mocked(config.onLog).mock.calls,
+				warn.mock.calls,
+			]);
+			for (const privateValue of [proofFile, token!, privateContent])
+				expect(diagnostics).not.toContain(privateValue);
+		});
+
+		it('finishes an ordinary no-proof run without attempting proof cleanup', async () => {
+			buildBoundary.afterBuild = undefined;
+			const pending = executeCuePrompt(createExecutionConfig());
+			await vi.advanceTimersByTimeAsync(0);
+			mockChild.emit('close', 0);
+			expect((await pending).status).toBe('completed');
+			expect(mockSpawn).toHaveBeenCalledTimes(1);
+			expect(revoke).not.toHaveBeenCalled();
+			expect(removeProof).not.toHaveBeenCalled();
 		});
 	});
 });

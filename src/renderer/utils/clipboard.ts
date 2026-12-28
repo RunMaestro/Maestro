@@ -16,6 +16,7 @@
  */
 
 import { isSessionImageRef } from '../../shared/sessionImageRefs';
+import { isMediaStreamUrl } from '../../shared/mediaTypes';
 import { isWebDesktop } from './runtimeContext';
 import { readBlobAsDataUrl } from './imageData';
 
@@ -142,6 +143,13 @@ export async function safeClipboardWriteImage(dataUrl: string): Promise<boolean>
 			const resolved = await window.maestro.images.resolve(dataUrl);
 			if (!resolved) return false;
 			dataUrl = resolved;
+		} else if (isMediaStreamUrl(dataUrl)) {
+			// Local desktop raster images stream over `maestro-media://`; materialize
+			// bytes into a data URL on demand only when copying to the clipboard.
+			const response = await fetch(dataUrl);
+			if (!response.ok) return false;
+			const blob = await response.blob();
+			dataUrl = await readBlobAsDataUrl(blob);
 		}
 		if (window.maestro?.shell?.copyImageToClipboard) {
 			await window.maestro.shell.copyImageToClipboard(dataUrl);

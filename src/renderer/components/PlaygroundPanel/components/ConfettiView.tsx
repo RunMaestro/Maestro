@@ -2,6 +2,7 @@ import { Check, Copy, RotateCcw, Sparkles } from 'lucide-react';
 import { CONFETTI_SHAPES, GRID_LABELS, type ConfettiShape } from '../utils/confettiSettings';
 import type { Theme } from '../../../types';
 import type { ConfettiPlaygroundState } from '../types';
+import { Checkbox } from '../../ui/Checkbox';
 
 interface ConfettiViewProps {
 	theme: Theme;
@@ -276,11 +277,11 @@ export function ConfettiView({ theme, confetti }: ConfettiViewProps) {
 							/>
 						</div>
 						<div className="flex items-center gap-2 pt-1">
-							<input
-								type="checkbox"
+							<Checkbox
+								theme={theme}
 								id="confettiFlat"
 								checked={confetti.flat}
-								onChange={(e) => confetti.setFlat(e.target.checked)}
+								onChange={(on) => confetti.setFlat(on)}
 							/>
 							<label
 								htmlFor="confettiFlat"

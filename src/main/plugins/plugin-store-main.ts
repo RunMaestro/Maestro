@@ -12,6 +12,7 @@
 import { app } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
+import { atomicWriteJsonSync } from '../utils/atomic-json-store';
 import {
 	PLUGIN_STATE_FILENAME,
 	PLUGIN_GRANTS_FILENAME,
@@ -22,6 +23,7 @@ import {
 	type PluginGrantsFile,
 } from '../../shared/plugins/storage';
 import type { PermissionGrant } from '../../shared/plugins/permissions';
+import type { SignatureCheck } from '../../shared/plugins/signing';
 
 export type { PluginStateFile, PluginGrantsFile };
 
@@ -94,10 +96,7 @@ export function writePluginState(state: unknown): PluginStateFile {
 	const validated = validatePluginStateFile(state);
 	const dir = dataDir();
 	if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-	const target = statePath();
-	const tmp = `${target}.tmp`;
-	fs.writeFileSync(tmp, JSON.stringify(validated, null, '\t'), 'utf-8');
-	fs.renameSync(tmp, target);
+	atomicWriteJsonSync(statePath(), validated);
 	return validated;
 }
 
@@ -106,9 +105,38 @@ export function setPluginEnabled(id: string, enabled: boolean): PluginStateFile 
 	const current = readPluginState();
 	const next: PluginStateFile = {
 		...current,
-		plugins: { ...current.plugins, [id]: { enabled } },
+		plugins: { ...current.plugins, [id]: { ...current.plugins[id], enabled } },
 	};
 	return writePluginState(next);
+}
+
+/** Remember only the first trusted installed publisher. Always merge fresh state:
+ * discovery awaits file scans, during which another operation can change a toggle. */
+export function rememberPluginPublisher(
+	id: string,
+	signature: SignatureCheck,
+	enabledDefault: boolean
+): PluginStateFile {
+	const current = readPluginState();
+	const entry = current.plugins[id];
+	if (
+		signature.status !== 'trusted' ||
+		!signature.signerKey ||
+		entry?.trustedPublisher !== undefined
+	) {
+		return current;
+	}
+	return writePluginState({
+		...current,
+		plugins: {
+			...current.plugins,
+			[id]: {
+				...entry,
+				enabled: entry?.enabled ?? enabledDefault,
+				trustedPublisher: signature.signerKey,
+			},
+		},
+	});
 }
 
 /** Forget a plugin's persisted state (used on uninstall). Returns new state. */
@@ -152,10 +180,7 @@ export function writeGrantsFile(file: unknown): PluginGrantsFile {
 	const validated = validatePluginGrantsFile(file);
 	const dir = dataDir();
 	if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-	const target = grantsPath();
-	const tmp = `${target}.tmp`;
-	fs.writeFileSync(tmp, JSON.stringify(validated, null, '\t'), 'utf-8');
-	fs.renameSync(tmp, target);
+	atomicWriteJsonSync(grantsPath(), validated);
 	return validated;
 }
 

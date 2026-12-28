@@ -1,3 +1,4 @@
+import { isDurableCueEvent, authorizePluginCueEvent } from './triggers/cue-plugin-trigger-source';
 import * as crypto from 'crypto';
 import type { MainLogLevel } from '../../shared/logger-types';
 import type {
@@ -5,14 +6,26 @@ import type {
 	CueCommand,
 	CueEvent,
 	CueNotifyConfig,
+	CueSettings,
 	CueSubscription,
 } from './cue-types';
 import { recordTriggerFired } from './cue-telemetry';
-import { findFanOutTarget } from '../../shared/cue/fan-out-target';
 import { cueTurnSettingsOf, type CueTurnSettings } from '../../shared/cue/turn-settings';
+import { resolveSourceOutputMaxChars } from './cue-output-filter';
+import type { CueDispatchPolicyContext } from './cue-queue-persistence';
+import { resolveFanOutTargets } from '../../shared/cue/fan-out-targets';
+
+export type { CueDispatchPolicyContext };
+
+export interface CueDispatchSession {
+	id: string;
+	name: string;
+	projectRoot?: string;
+}
 
 export interface CueDispatchServiceDeps {
-	getSessions: () => Array<{ id: string; name: string }>;
+	getSessions: () => CueDispatchSession[];
+	getSessionSettings?: (sessionId: string) => CueSettings | undefined;
 	executeRun: (
 		sessionId: string,
 		prompt: string,
@@ -28,8 +41,9 @@ export interface CueDispatchServiceDeps {
 		parentEventId?: string,
 		notify?: CueNotifyConfig,
 		autoRun?: CueAutoRunConfig,
-		turnSettings?: CueTurnSettings
-	) => void;
+		turnSettings?: CueTurnSettings,
+		dispatchPolicy?: CueDispatchPolicyContext
+	) => void | boolean;
 	onLog: (level: MainLogLevel, message: string, data?: unknown) => void;
 	/**
 	 * Optional metadata-only hook fired once per subscription dispatch, carrying
@@ -37,6 +51,10 @@ export interface CueDispatchServiceDeps {
 	 * to subscribed plugins; best-effort and must never throw into dispatch.
 	 */
 	onTriggerFired?: (eventType: string) => void;
+}
+
+function asPositiveFinite(value: unknown): number | undefined {
+	return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
 /**
@@ -88,6 +106,9 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 			chainRootId?: string,
 			parentEventId?: string
 		): number {
+			if (!authorizePluginCueEvent(event, ownerSessionId, sub.name, false)) return 0;
+			// Durable fan-out has no atomic admission contract in this API version.
+			if (isDurableCueEvent(event) && sub.fan_out?.length) return 0;
 			// Telemetry: one `trigger_fired` per subscription dispatch (not per
 			// fan-out target). Best-effort and gated on Encore flags inside the
 			// telemetry module - never throws into the dispatch path.
@@ -104,18 +125,63 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 			// One model choice per subscription: every fan-out target shares it.
 			const turnSettings = cueTurnSettingsOf(sub);
 
+			// Capture the dispatching subscription's owning session identity and
+			// explicit policy fields so fan-out targets (and restored queue rows)
+			// resolve policy against the true dispatching subscription/project root.
+			const allSessions = deps.getSessions();
+			const ownerSession = allSessions.find((s) => s.id === ownerSessionId);
+			const ownerSettings = deps.getSessionSettings?.(ownerSessionId);
+			const effectiveMaxRunsPerHour =
+				asPositiveFinite(sub.max_runs_per_hour) ??
+				asPositiveFinite(ownerSettings?.max_runs_per_hour);
+			const hasExplicitSourceOutputMaxChars =
+				sub.max_output_chars !== undefined || sub.source_output_max_chars !== undefined;
+			const baseDispatchPolicy: CueDispatchPolicyContext = {
+				sourceSessionId: ownerSessionId,
+				...(ownerSession?.projectRoot ? { sourceProjectRoot: ownerSession.projectRoot } : {}),
+				...(sub.permission_mode ? { permissionMode: sub.permission_mode } : {}),
+				...(sub.webhook_body_max_chars !== undefined
+					? { webhookBodyMaxChars: sub.webhook_body_max_chars }
+					: {}),
+				...(effectiveMaxRunsPerHour !== undefined
+					? { maxRunsPerHour: effectiveMaxRunsPerHour }
+					: {}),
+				...(hasExplicitSourceOutputMaxChars
+					? { sourceOutputMaxChars: resolveSourceOutputMaxChars(sub) }
+					: {}),
+				...(sub.cli_send_timeout_ms !== undefined
+					? { cliSendTimeoutMs: sub.cli_send_timeout_ms }
+					: {}),
+				...(ownerSettings?.susfactor_enabled !== undefined
+					? { susfactorEnabled: ownerSettings.susfactor_enabled }
+					: {}),
+				...(ownerSettings?.susfactor_max_chars !== undefined
+					? { susfactorMaxChars: ownerSettings.susfactor_max_chars }
+					: {}),
+			};
+			const hasExplicitPolicy =
+				baseDispatchPolicy.sourceProjectRoot !== undefined ||
+				baseDispatchPolicy.permissionMode !== undefined ||
+				baseDispatchPolicy.webhookBodyMaxChars !== undefined ||
+				baseDispatchPolicy.maxRunsPerHour !== undefined ||
+				baseDispatchPolicy.sourceOutputMaxChars !== undefined ||
+				baseDispatchPolicy.cliSendTimeoutMs !== undefined ||
+				baseDispatchPolicy.susfactorEnabled !== undefined ||
+				baseDispatchPolicy.susfactorMaxChars !== undefined;
+
 			if (sub.fan_out && sub.fan_out.length > 0) {
 				const targetNames = sub.fan_out.join(', ');
 				deps.onLog('cue', `[CUE] Fan-out: "${sub.name}" → ${targetNames}`);
 
-				const allSessions = deps.getSessions();
 				let dispatched = 0;
 				const skippedTargets: string[] = [];
-				for (let i = 0; i < sub.fan_out.length; i++) {
-					const targetName = sub.fan_out[i];
-					// Stable id first, then name-or-id (see findFanOutTarget).
-					const targetSession = findFanOutTarget(allSessions, targetName, sub.fan_out_ids?.[i]);
-
+				// Prefer the stable id when present so a renamed agent still
+				// resolves. Falls back to name-or-id match for legacy YAML
+				// written before `fan_out_ids` existed.
+				for (const { index: i, name: targetName, agent: targetSession } of resolveFanOutTargets(
+					sub,
+					allSessions
+				)) {
 					if (!targetSession) {
 						deps.onLog('cue', `[CUE] Fan-out target not found: "${targetName}" - skipping`);
 						skippedTargets.push(`${targetName} (not found)`);
@@ -143,7 +209,7 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 						skippedTargets.push(`${targetName} (empty prompt)`);
 						continue;
 					}
-					deps.executeRun(
+					const accepted = deps.executeRun(
 						targetSession.id,
 						prompt,
 						fanOutEvent,
@@ -158,9 +224,10 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 						parentEventId,
 						undefined, // notify: a fan-out branch is always a prompt run
 						undefined, // autoRun: same
-						turnSettings
+						turnSettings,
+						baseDispatchPolicy
 					);
-					dispatched++;
+					if (accepted !== false) dispatched++;
 				}
 				// If every fan-out target was skipped the user sees nothing happen -
 				// surface a loud error so they can fix the broken prompts. This was
@@ -207,7 +274,7 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 					return 0;
 				}
 			}
-			deps.executeRun(
+			const executeArgs: Parameters<CueDispatchServiceDeps['executeRun']> = [
 				ownerSessionId,
 				prompt,
 				event,
@@ -222,9 +289,13 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 				parentEventId,
 				resolvedNotify,
 				resolvedAutoRun,
-				turnSettings
-			);
-			return 1;
+				turnSettings,
+			];
+			if (hasExplicitPolicy) {
+				executeArgs.push(baseDispatchPolicy);
+			}
+			const accepted = deps.executeRun(...executeArgs);
+			return isDurableCueEvent(event) ? (accepted === true ? 1 : 0) : accepted === false ? 0 : 1;
 		},
 	};
 }

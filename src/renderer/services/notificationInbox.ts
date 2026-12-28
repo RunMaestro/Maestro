@@ -1,5 +1,8 @@
 /** Shared entry activation and CLI history operations over the live notification store. */
-import { NOTIFICATION_HISTORY_PERSISTENCE_ERROR } from '../../shared/notificationInbox';
+import {
+	NOTIFICATION_CENTER_DISABLED_ERROR,
+	NOTIFICATION_HISTORY_PERSISTENCE_ERROR,
+} from '../../shared/notificationInbox';
 import type {
 	NotificationInboxRequest,
 	NotificationInboxResult,
@@ -13,11 +16,13 @@ import {
 } from '../stores/notificationStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useSessionStore } from '../stores/sessionStore';
+import { useModalStore } from '../stores/modalStore';
 import { isWebDesktop } from '../utils/runtimeContext';
 import { logger } from '../utils/logger';
 import { jumpToAgent } from './agentNavigation';
-import { runToastClick } from './toastClickActions';
+import { dispatchToastClickAction, runToastClick } from './toastClickActions';
 import { openUrl } from '../utils/openUrl';
+import { areToastsEnabled } from '../../shared/toastDuration';
 
 /** Report a stale source even when the user has disabled floating toasts. */
 function jumpToNotificationSource(sessionId: string, tabId?: string): boolean {
@@ -26,9 +31,48 @@ function jumpToNotificationSource(sessionId: string, tabId?: string): boolean {
 		color: 'yellow',
 		title: 'Agent Not Found',
 		message: 'The agent this notification came from no longer exists.',
-		skipHistory: useNotificationStore.getState().config.defaultDuration !== -1,
+		skipHistory: areToastsEnabled(useNotificationStore.getState().config.defaultDuration),
 	});
 	return false;
+}
+
+const CREW_STAGE_URL_RE = /^maestro:\/\/crew\/stage(?:$|[/?#])/i;
+
+function isCrewStageActionUrl(actionUrl: string | undefined): actionUrl is string {
+	return typeof actionUrl === 'string' && CREW_STAGE_URL_RE.test(actionUrl.trim());
+}
+
+/**
+ * Open Crew HQ directly to the Stage tab when a notification links to `maestro://crew/stage`.
+ * Returns:
+ * - `'not_crew'` when `actionUrl` is not a Crew Stage deep link.
+ * - `'refused'` when `actionUrl` IS a Crew Stage deep link but Encore Crew is disabled (or malformed)
+ *   so callers refuse cleanly without mutating `crewStore`, opening `crewHq`, closing the inbox, or
+ *   falling through to `openUrl`.
+ * - `'handled'` when Crew is enabled and Crew HQ Stage was opened.
+ */
+async function tryOpenCrewStageNotification(
+	actionUrl: string | undefined
+): Promise<'handled' | 'refused' | 'not_crew'> {
+	if (!isCrewStageActionUrl(actionUrl)) return 'not_crew';
+	if (useSettingsStore.getState().encoreFeatures?.crew !== true) return 'refused';
+	try {
+		const parsed = new URL(actionUrl.trim());
+		const pushbackId = parsed.searchParams.get('pushback');
+		const { useCrewStore } = await import('../stores/crewStore');
+		// Re-check feature gate after async module resolution in case Crew was toggled off in flight.
+		if (useSettingsStore.getState().encoreFeatures?.crew !== true) return 'refused';
+		const crew = useCrewStore.getState();
+		crew.setActiveTab('stage');
+		if (pushbackId) {
+			crew.setFocusedPushbackId(pushbackId);
+		}
+		useNotificationStore.getState().setNotificationCenterOpen(false);
+		useModalStore.getState().openModal('crewHq');
+		return 'handled';
+	} catch {
+		return 'refused';
+	}
 }
 
 /**
@@ -38,6 +82,11 @@ function jumpToNotificationSource(sessionId: string, tabId?: string): boolean {
 export async function activateNotification(record: NotificationRecord): Promise<boolean> {
 	const store = useNotificationStore.getState();
 	store.markNotificationRead(record.id);
+	if (!record.onClick && !record.clickAction) {
+		const crewOutcome = await tryOpenCrewStageNotification(record.actionUrl);
+		if (crewOutcome === 'handled') return true;
+		if (crewOutcome === 'refused') return false;
+	}
 	const action = record.clickAction;
 	const sessionId =
 		action && 'sessionId' in action ? action.sessionId : !action ? record.sessionId : undefined;
@@ -79,17 +128,46 @@ export async function activateNotification(record: NotificationRecord): Promise<
 	return activated;
 }
 
+/** Whether a notification has an inline link (a URL or an in-app action). */
+export function hasNotificationLink(
+	record: Pick<NotificationRecord, 'actionUrl' | 'actionClick' | 'actionLabel'>
+): boolean {
+	return Boolean(record.actionUrl || (record.actionClick && record.actionLabel));
+}
+
 /** Inline links are independent of the notification's body action. */
-export function openNotificationLink(record: NotificationRecord): void {
-	if (!record.actionUrl) return;
+export function openNotificationLink(
+	record: Pick<NotificationRecord, 'id' | 'actionUrl' | 'actionClick' | 'actionLabel'>
+): boolean {
+	if (!hasNotificationLink(record)) return false;
 	useNotificationStore.getState().markNotificationRead(record.id);
-	openUrl(record.actionUrl);
+	if (record.actionUrl) {
+		if (isCrewStageActionUrl(record.actionUrl)) {
+			if (useSettingsStore.getState().encoreFeatures?.crew !== true) {
+				return false;
+			}
+			void tryOpenCrewStageNotification(record.actionUrl);
+			return true;
+		}
+		openUrl(record.actionUrl);
+		return true;
+	}
+	if (record.actionClick) {
+		dispatchToastClickAction(record.actionClick);
+		return true;
+	}
+	return false;
 }
 
 /** Execute against the UI's store and return the resulting state, rather than delivery acknowledgement. */
 export async function performNotificationInboxAction(
 	request: NotificationInboxRequest
 ): Promise<NotificationInboxResult> {
+	// Dismissing every visible toast is a toast operation, not an inbox one, so
+	// it still works with the inbox off. Everything else needs the inbox.
+	const toastOnly = request.action === 'dismiss' && request.id === undefined;
+	if (!toastOnly && !useSettingsStore.getState().notificationCenterEnabled)
+		return { success: false, error: NOTIFICATION_CENTER_DISABLED_ERROR };
 	const store = useNotificationStore.getState();
 	const record = request.id ? store.history.find((n) => n.id === request.id) : undefined;
 	if (
@@ -139,8 +217,14 @@ export async function performNotificationInboxAction(
 			activationSucceeded = await activateNotification(record!);
 			break;
 		case 'link':
-			if (!record!.actionUrl) return { success: false, error: 'Notification has no inline link' };
-			openNotificationLink(record!);
+			if (!hasNotificationLink(record!))
+				return { success: false, error: 'Notification has no inline link' };
+			if (record!.actionUrl && isCrewStageActionUrl(record!.actionUrl)) {
+				store.markNotificationRead(record!.id);
+				activationSucceeded = (await tryOpenCrewStageNotification(record!.actionUrl)) === 'handled';
+			} else {
+				activationSucceeded = openNotificationLink(record!);
+			}
 			break;
 		case 'list':
 			break;
@@ -176,6 +260,7 @@ export async function performNotificationInboxAction(
 					group,
 					tabName,
 					actionUrl,
+					actionClick,
 					actionLabel,
 				}) => ({
 					id,
@@ -187,6 +272,7 @@ export async function performNotificationInboxAction(
 					group,
 					tabName,
 					actionUrl,
+					actionClick,
 					actionLabel,
 				})
 			),

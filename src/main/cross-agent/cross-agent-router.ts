@@ -25,7 +25,7 @@ import {
 	buildCrossAgentPrompt,
 	serializeTranscript,
 } from '../../shared/maestro-lib/agents/consult-prompt';
-import { createDesktopConsultRunner } from './consult-runner';
+import { createDesktopConsultRunner, type NativeConsultAdmission } from './consult-runner';
 import { buildMaestroSystemPromptForSession } from '../utils/maestro-system-prompt';
 
 /**
@@ -41,11 +41,15 @@ const consultService = createConsultService();
 /**
  * Stop every consult the given source agent still has in flight. Each is killed and settles
  * stamped `canceled`, not `error`, so the source agent's bubble reports that the user stopped it.
+ * `sourceTabId` narrows it to the consults one tab's turn started.
  *
  * @returns How many consults were cancelled.
  */
-export function cancelCrossAgentRequestsForSource(sourceSessionId: string): number {
-	return consultService.cancelForSource(sourceSessionId);
+export function cancelCrossAgentRequestsForSource(
+	sourceSessionId: string,
+	sourceTabId?: string
+): number {
+	return consultService.cancelForSource(sourceSessionId, sourceTabId);
 }
 
 /**
@@ -61,6 +65,9 @@ export function getCrossAgentConsultParties(
 }
 
 export interface StartCrossAgentRequestOptions {
+	assertNativeOwner?: () => void;
+	/** Host-only, never accepted in a cross-agent wire payload. */
+	nativeAdmission?: NativeConsultAdmission;
 	/** Concrete process manager (needed for both spawn and the data/exit events). */
 	processManager: ProcessManager;
 	/** Resolves an agent id to its executable config. */
@@ -93,7 +100,7 @@ export function startCrossAgentRequest(
 	opts: StartCrossAgentRequestOptions
 ): Promise<void> {
 	return consultService.start(request, {
-		runner: createDesktopConsultRunner(opts.processManager, opts.sshStore),
+		runner: createDesktopConsultRunner(opts.processManager, opts.sshStore, opts.nativeAdmission),
 		resolveAgent: (providerId) => opts.agentDetector.getAgent(providerId),
 		sshStore: opts.sshStore,
 		getTargetSession: opts.getTargetSession,
@@ -101,6 +108,7 @@ export function startCrossAgentRequest(
 		getAgentConfig: opts.getAgentConfig,
 		writable: opts.writable,
 		getSystemPrompt: (target) => buildMaestroSystemPromptForSession(target.id),
+		onNotStarted: opts.nativeAdmission?.notStarted,
 		onChunk: opts.onChunk,
 	});
 }

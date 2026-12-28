@@ -1,11 +1,16 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import mermaid from 'mermaid';
+import type mermaidType from 'mermaid';
 import DOMPurify from 'dompurify';
 import type { Theme } from '../types';
 import { logger } from '../utils/logger';
-import { normalizeMermaidSource } from '../../shared/mermaidSource';
+import { prepareMermaidSource } from '../../shared/mermaidSource';
 import { expandSvgViewBoxToContent } from '../utils/svgViewBox';
 import { repairDiagramLabelContrast } from '../utils/diagramLabelContrast';
+import {
+	anchorRotatedXyChartLabels,
+	withXyChartLabelRotation,
+	xyChartLabelRotation,
+} from '../utils/xyChartAxisLabels';
 import { ExpandToViewerButton } from './ZoomViewer/ExpandToViewerButton';
 import {
 	adjustBrightness,
@@ -15,8 +20,76 @@ import {
 	transparentize,
 } from '../../shared/colorContrast';
 
+// Lazy-load mermaid (2.5MB+) only when a diagram actually renders.
+let mermaidModulePromise: Promise<typeof mermaidType> | null = null;
+function loadMermaid(): Promise<typeof mermaidType> {
+	if (!mermaidModulePromise) {
+		mermaidModulePromise = import('mermaid')
+			.then((m) => m.default ?? m)
+			.catch((err) => {
+				mermaidModulePromise = null;
+				throw err;
+			});
+	}
+	return mermaidModulePromise;
+}
+
 // Track theme for mermaid initialization
 let lastThemeId: string | null = null;
+
+/**
+ * Sanitized SVG by theme name and source, most recently used last.
+ *
+ * A Nov 2026 field trace caught a second window spending ~0.7s of one minute
+ * redrawing diagrams it had already drawn (mermaid layout plus the getBBox in
+ * `expandSvgViewBoxToContent`), with 1.3s of GC behind it. Nothing cached a
+ * render, so every remount ran mermaid again: a transcript row scrolled back
+ * into view, a tab revisited, the same diagram in another window, and every
+ * `theme` object that arrived with a new identity but the same name.
+ *
+ * The key is the theme NAME because that is already what decides mermaid's
+ * colours (`initMermaid` runs only when the name changes), so a hit can never
+ * differ from what a fresh render would have drawn.
+ */
+const RENDER_CACHE_LIMIT = 64;
+const renderCache = new Map<string, { svg: string; id: string }>();
+
+function newDiagramId(): string {
+	return `mermaid-${Math.random().toString(36).substring(2, 11)}`;
+}
+
+function renderCacheKey(themeName: string, chart: string): string {
+	return `${themeName}\u0000${chart}`;
+}
+
+/**
+ * A cached render under a fresh diagram id. Mermaid scopes the SVG's own styles
+ * and marker references to that id, so two copies on screen must not share it:
+ * an arrowhead `url(#id-...)` resolves to the FIRST match in the document, which
+ * draws nothing when that copy sits in a hidden subtree.
+ */
+function readCachedRender(key: string): string | null {
+	const hit = renderCache.get(key);
+	if (!hit) return null;
+	renderCache.delete(key);
+	renderCache.set(key, hit);
+	return hit.svg.split(hit.id).join(newDiagramId());
+}
+
+function writeCachedRender(key: string, svg: string, id: string): void {
+	renderCache.delete(key);
+	renderCache.set(key, { svg, id });
+	while (renderCache.size > RENDER_CACHE_LIMIT) {
+		const oldest = renderCache.keys().next().value;
+		if (oldest === undefined) break;
+		renderCache.delete(oldest);
+	}
+}
+
+/** Test seam: each test controls the SVG mermaid returns, so none may inherit another's. */
+export function clearMermaidRenderCache(): void {
+	renderCache.clear();
+}
 
 /**
  * DOMPurify config for Mermaid's rendered SVG.
@@ -66,7 +139,7 @@ interface MermaidRendererProps {
  * Initialize mermaid with theme-aware settings using the app's color scheme
  * Designed for beautiful, readable diagrams with clear visual hierarchy
  */
-const initMermaid = (theme: Theme) => {
+const initMermaid = (mermaid: typeof mermaidType, theme: Theme) => {
 	const colors = theme.colors;
 
 	// Determine if this is a dark theme by checking background luminance
@@ -395,13 +468,23 @@ const initMermaid = (theme: Theme) => {
 
 export function MermaidRenderer({ chart, theme, expandable = true }: MermaidRendererProps) {
 	const containerRef = useRef<HTMLDivElement>(null);
+	// A diagram drawn before starts with its SVG, so a remount shows it on the
+	// first paint instead of a loading state followed by a full mermaid run.
+	const [initialSvg] = useState(() => readCachedRender(renderCacheKey(theme.name, chart)));
+	const renderedKeyRef = useRef<string | null>(
+		initialSvg === null ? null : renderCacheKey(theme.name, chart)
+	);
 	const [error, setError] = useState<string | null>(null);
-	const [isLoading, setIsLoading] = useState(true);
-	const [svgContent, setSvgContent] = useState<string | null>(null);
+	const [isLoading, setIsLoading] = useState(initialSvg === null);
+	const [svgContent, setSvgContent] = useState<string | null>(initialSvg);
 
 	// Use useLayoutEffect to ensure DOM is ready before we try to render
 	useLayoutEffect(() => {
 		let cancelled = false;
+		const key = renderCacheKey(theme.name, chart);
+		// Already showing this diagram: a new `theme` object with the same name
+		// changes nothing mermaid would draw.
+		if (renderedKeyRef.current === key) return;
 
 		const renderChart = async () => {
 			if (!chart.trim()) {
@@ -409,24 +492,37 @@ export function MermaidRenderer({ chart, theme, expandable = true }: MermaidRend
 				return;
 			}
 
+			const cached = readCachedRender(key);
+			if (cached !== null) {
+				renderedKeyRef.current = key;
+				setSvgContent(cached);
+				setError(null);
+				setIsLoading(false);
+				return;
+			}
+
+			renderedKeyRef.current = null;
 			setIsLoading(true);
 			setError(null);
 			setSvgContent(null);
 
-			// Initialize mermaid with the app's theme colors (only when theme changes)
-			if (lastThemeId !== theme.name) {
-				initMermaid(theme);
-				lastThemeId = theme.name;
-			}
-
 			try {
+				const mermaid = await loadMermaid();
+				if (cancelled) return;
+
+				// Initialize mermaid with the app's theme colors (only when theme changes)
+				if (lastThemeId !== theme.name) {
+					initMermaid(mermaid, theme);
+					lastThemeId = theme.name;
+				}
+
 				// Pre-validate chart syntax before render to prevent DOM pollution.
-				// `normalizeMermaidSource` first repairs the `@`-in-a-label case
-				// mermaid's edge-id lexer rule rejects (see that module); the
-				// error branch below still shows the author's original source.
-				const trimmed = normalizeMermaidSource(chart.trim());
+				// `prepareMermaidSource` repairs the grammar traps agents fall into
+				// (see mermaidSource / mermaidDiagramRepairs); the error branch
+				// below still shows the author's original source.
+				let trimmed: string;
 				try {
-					await mermaid.parse(trimmed);
+					trimmed = await prepareMermaidSource(chart.trim(), (text) => mermaid.parse(text));
 				} catch (parseErr) {
 					if (cancelled) return;
 					const detail = parseErr instanceof Error ? parseErr.message : 'Invalid mermaid syntax';
@@ -435,16 +531,24 @@ export function MermaidRenderer({ chart, theme, expandable = true }: MermaidRend
 				}
 
 				// Generate a unique ID for this diagram
-				const id = `mermaid-${Math.random().toString(36).substring(2, 11)}`;
+				const id = newDiagramId();
 
-				// Render the diagram - mermaid.render returns { svg: string }
-				const result = await mermaid.render(id, trimmed);
+				// Render the diagram - mermaid.render returns { svg: string }. An
+				// xychart whose category labels collide is drawn again with them
+				// angled (see xyChartAxisLabels).
+				let result = await mermaid.render(id, trimmed);
+				const labelRotation = result?.svg ? xyChartLabelRotation(trimmed, result.svg) : null;
+				if (labelRotation !== null && !cancelled) {
+					result = await mermaid.render(id, withXyChartLabelRotation(trimmed, labelRotation));
+				}
 
 				if (cancelled) return;
 
 				if (result && result.svg) {
 					// Sanitize the SVG before setting it
 					const sanitizedSvg = DOMPurify.sanitize(result.svg, MERMAID_SANITIZE_CONFIG);
+					writeCachedRender(key, sanitizedSvg, id);
+					renderedKeyRef.current = key;
 					setSvgContent(sanitizedSvg);
 					setError(null);
 				} else {
@@ -500,6 +604,7 @@ export function MermaidRenderer({ chart, theme, expandable = true }: MermaidRend
 				const appended = containerRef.current.appendChild(
 					document.importNode(svgElement, true)
 				) as SVGSVGElement;
+				anchorRotatedXyChartLabels(appended);
 				expandSvgViewBoxToContent(appended);
 				repairDiagramLabelContrast(appended);
 			}

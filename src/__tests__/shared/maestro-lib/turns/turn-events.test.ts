@@ -30,10 +30,17 @@ describe('createTurnEventMapper', () => {
 			],
 			{ agentId: 'claude-code' }
 		);
+		// A Claude partial is a thinking chunk (`partialTextRoute()`), said once as thinking; the
+		// answer is the result's, as the desktop draws it.
 		expect(out).toEqual([
 			{ kind: 'session', providerSessionId: 'S1' },
+			{ kind: 'thinking', text: 'Paris', answer: true },
 			{ kind: 'text', text: 'Paris' },
 		]);
+		const partialOnly = run([{ type: 'text', text: 'Paris', isPartial: true }], {
+			agentId: 'claude-code',
+		}).out;
+		expect(partialOnly).toEqual([{ kind: 'thinking', text: 'Paris', answer: true }]);
 	});
 
 	it('reads a provider that never streams from its result', () => {
@@ -48,11 +55,52 @@ describe('createTurnEventMapper', () => {
 				{ type: 'text', text: 'done', isPartial: true },
 				{ type: 'result', text: 'done' },
 			],
-			{ agentId: 'copilot-cli' }
+			{ agentId: 'codex' }
 		);
 		expect(out).toEqual([
 			{ kind: 'thinking', text: 'hmm' },
 			{ kind: 'text', text: 'done' },
+		]);
+	});
+
+	it('says labeled Codex commentary as thinking that is also answer text, as the desktop does', () => {
+		const { out } = run(
+			[
+				{
+					type: 'text',
+					text: 'Checking the scanner.',
+					isPartial: true,
+					responsePhase: 'commentary',
+				},
+				{ type: 'result', text: 'Fixed.', responsePhase: 'final' },
+			],
+			{ agentId: 'codex' }
+		);
+		expect(out).toEqual([
+			{ kind: 'thinking', text: 'Checking the scanner.', answer: true },
+			{ kind: 'text', text: 'Fixed.' },
+		]);
+	});
+
+	it('says no thinking for Copilot, whose deltas the desktop never shows as thinking', () => {
+		const { out } = run(
+			[
+				{ type: 'text', text: 'hmm', isPartial: true, isReasoning: true },
+				{ type: 'text', text: 'done', isPartial: true },
+			],
+			{ agentId: 'copilot-cli' }
+		);
+		expect(out).toEqual([{ kind: 'text', text: 'done' }]);
+	});
+
+	it('says reasoning that rode in on another event as thinking, ahead of its text', () => {
+		const { out } = run(
+			[{ type: 'text', text: 'Answer.', isPartial: true, reasoningText: 'Thought.' }],
+			{ agentId: 'antigravity' }
+		);
+		expect(out).toEqual([
+			{ kind: 'thinking', text: 'Thought.' },
+			{ kind: 'text', text: 'Answer.' },
 		]);
 	});
 
@@ -131,6 +179,30 @@ describe('createTurnEventMapper', () => {
 				},
 			},
 		]);
+	});
+
+	it('settles the tools a failed result left running, ahead of the error', () => {
+		const { out } = run(
+			[
+				{
+					type: 'error',
+					text: 'interrupted',
+					toolResultBlocks: [
+						{
+							toolName: 'run_command',
+							toolCallId: 'conv:3',
+							toolState: { status: 'failed', output: 'interrupted' },
+						},
+					],
+				},
+			],
+			{ agentId: 'antigravity' }
+		);
+		expect(out.map((event) => event.kind)).toEqual(['tool', 'error']);
+		expect(out[0]).toEqual({
+			kind: 'tool',
+			tool: expect.objectContaining({ name: 'run_command', id: 'conv:3', status: 'error' }),
+		});
 	});
 
 	it('passes usage on as the provider reported it, in the shared stats shape', () => {

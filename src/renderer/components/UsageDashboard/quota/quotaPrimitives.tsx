@@ -1,25 +1,16 @@
 /**
- * Presentational building blocks shared by the provider quota panels
- * (`ClaudePlanUsage`, `CodexPlanUsage`). Each piece is provider-agnostic and
- * parameterized only by labels / `data-testid` prefixes, so the two panels
- * stay pixel-identical without copy-pasting markup.
+ * Presentational building blocks of the provider quota panel
+ * (`PlanUsagePanel`). Each piece is provider-agnostic and parameterized only by
+ * labels / `data-testid` prefixes.
  */
 
 import { memo, type ReactNode } from 'react';
-import {
-	ChevronDown,
-	Clock,
-	Eye,
-	EyeOff,
-	KeyRound,
-	Link2,
-	Loader2,
-	RefreshCw,
-	Users,
-} from 'lucide-react';
+import { ChevronDown, Clock, Eye, EyeOff, KeyRound, Link2, RefreshCw, Users } from 'lucide-react';
+import { Spinner } from '../../ui/Spinner';
 import type { Theme } from '../../../types';
 import { formatFutureTime, formatTimestamp } from '../../../../shared/formatters';
 import {
+	isQuotaWindowReset,
 	isSampleBehindLatest,
 	isSampleExpired,
 	QUOTA_REFRESH_OPTIONS,
@@ -38,6 +29,10 @@ interface QuotaBarRowProps {
 /**
  * One horizontal usage bar: label, fill (color-coded by threshold), inside or
  * trailing percent text, and a reset-time caption. Percent is clamped 0-100.
+ *
+ * A window whose reset time has passed draws at 0% with "reset, awaiting
+ * sample": the sampled percentage belongs to a window that has since rolled
+ * over, and showing it would report a limit the account is no longer near.
  */
 export const QuotaBarRow = memo(function QuotaBarRow({
 	label,
@@ -45,7 +40,8 @@ export const QuotaBarRow = memo(function QuotaBarRow({
 	resetsAt,
 	theme,
 }: QuotaBarRowProps) {
-	const clampedPercent = Math.min(100, Math.max(0, percent));
+	const hasReset = isQuotaWindowReset(resetsAt);
+	const clampedPercent = hasReset ? 0 : Math.min(100, Math.max(0, percent));
 	const fillColor = resolveQuotaFillColor(clampedPercent, theme);
 	const showInsideLabel = clampedPercent >= 22;
 	const displayPercent = Math.round(clampedPercent);
@@ -112,20 +108,25 @@ export const QuotaBarRow = memo(function QuotaBarRow({
 				className="text-xs text-left whitespace-nowrap flex-shrink-0 ml-auto sm:min-w-[12rem]"
 				style={{ color: theme.colors.textDim }}
 				title={
-					resetsAt
-						? `Resets at ${new Date(resetsAt).toLocaleString()}`
-						: clampedPercent === 0
-							? 'No window is running yet, so there is no reset time. The window starts with the next request.'
-							: undefined
+					hasReset && resetsAt
+						? `This window reset at ${new Date(resetsAt).toLocaleString()}, after it was last sampled at ${Math.round(percent)}%. It shows 0% until the next sample.`
+						: resetsAt
+							? `Resets at ${new Date(resetsAt).toLocaleString()}`
+							: clampedPercent === 0
+								? 'No window is running yet, so there is no reset time. The window starts with the next request.'
+								: undefined
 				}
+				data-reset={hasReset || undefined}
 			>
 				{/* A 0% window with no reset is idle, not unparsed: claude paints no
 				    "Resets" row until a request opens the window. */}
-				{resetsAt
-					? `resets ${formatFutureTime(resetsAt)}`
-					: clampedPercent === 0
-						? 'not started'
-						: 'reset unknown'}
+				{hasReset
+					? 'reset, awaiting sample'
+					: resetsAt
+						? `resets ${formatFutureTime(resetsAt)}`
+						: clampedPercent === 0
+							? 'not started'
+							: 'reset unknown'}
 			</div>
 		</div>
 	);
@@ -143,7 +144,7 @@ export const QuotaAccountPill = memo(function QuotaAccountPill({
 }) {
 	return (
 		<span
-			className="inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium"
+			className="min-w-0 max-w-full inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium"
 			style={{
 				color: theme.colors.accent,
 				backgroundColor: `${theme.colors.accent}15`,
@@ -151,7 +152,7 @@ export const QuotaAccountPill = memo(function QuotaAccountPill({
 			}}
 			title={accountKey}
 		>
-			{displayName}
+			<span className="truncate">{displayName}</span>
 		</span>
 	);
 });
@@ -402,6 +403,71 @@ export const QuotaPendingRow = memo(function QuotaPendingRow({
 	);
 });
 
+/** Manual Refresh button: spinner and sweep while a reading is in flight. */
+export const QuotaRefreshButton = memo(function QuotaRefreshButton({
+	theme,
+	label = 'Refresh',
+	onRefresh,
+	isBusy,
+	testId,
+	ariaLabel,
+	showHotkeyHint = false,
+}: {
+	theme: Theme;
+	label?: string;
+	onRefresh: () => void;
+	isBusy: boolean;
+	testId: string;
+	ariaLabel: string;
+	/**
+	 * Advertise the Cmd/Ctrl+R chord in the tooltip. Only true where the surface
+	 * actually claims the chord (`refreshHotkey`), so the hint can never promise
+	 * a key that does nothing.
+	 */
+	showHotkeyHint?: boolean;
+}) {
+	return (
+		<button
+			type="button"
+			onClick={onRefresh}
+			disabled={isBusy}
+			className="relative flex items-center justify-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium transition-colors disabled:cursor-not-allowed overflow-hidden"
+			style={{
+				color: isBusy ? theme.colors.accentForeground : theme.colors.accent,
+				backgroundColor: isBusy ? theme.colors.accent : `${theme.colors.accent}15`,
+				border: `1px solid ${theme.colors.accent}40`,
+				// Floor just wide enough for the wider "Sampling..." state so the
+				// button doesn't resize between states; justify-center keeps the
+				// narrower "Refresh" content from drifting against the right edge.
+				minWidth: '6.75rem',
+			}}
+			data-testid={testId}
+			aria-label={ariaLabel}
+			title={showHotkeyHint ? `${label} (${formatShortcutKeys(['Meta', 'r'])})` : undefined}
+			aria-busy={isBusy}
+		>
+			{isBusy ? (
+				<>
+					<span
+						className="absolute inset-0 pointer-events-none quota-refresh-sweep"
+						style={{
+							backgroundImage: `linear-gradient(90deg, transparent 0%, ${theme.colors.bgMain}66 50%, transparent 100%)`,
+						}}
+						aria-hidden="true"
+					/>
+					<Spinner size={14} className="relative" decorative />
+					<span className="relative">Sampling...</span>
+				</>
+			) : (
+				<>
+					<RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+					<span>{label}</span>
+				</>
+			)}
+		</button>
+	);
+});
+
 /** Auto-refresh interval dropdown + manual Refresh button with sampling sweep. */
 export const QuotaRefreshControls = memo(function QuotaRefreshControls({
 	theme,
@@ -410,7 +476,6 @@ export const QuotaRefreshControls = memo(function QuotaRefreshControls({
 	onRefresh,
 	isBusy,
 	testIdPrefix,
-	sweepClassName,
 	intervalAriaLabel,
 	buttonAriaLabel,
 	showHotkeyHint = false,
@@ -421,15 +486,8 @@ export const QuotaRefreshControls = memo(function QuotaRefreshControls({
 	onRefresh: () => void;
 	isBusy: boolean;
 	testIdPrefix: string;
-	/** CSS animation class for the in-flight sweep (per-provider keyframe alias). */
-	sweepClassName: string;
 	intervalAriaLabel: string;
 	buttonAriaLabel: string;
-	/**
-	 * Advertise the Cmd/Ctrl+R chord in the button tooltip. Only true where the
-	 * panel actually claims the chord (`refreshHotkey`), so the hint can never
-	 * promise a key that does nothing.
-	 */
 	showHotkeyHint?: boolean;
 }) {
 	return (
@@ -463,44 +521,14 @@ export const QuotaRefreshControls = memo(function QuotaRefreshControls({
 					aria-hidden="true"
 				/>
 			</label>
-			<button
-				type="button"
-				onClick={onRefresh}
-				disabled={isBusy}
-				className="relative flex items-center justify-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium transition-colors disabled:cursor-not-allowed overflow-hidden"
-				style={{
-					color: isBusy ? theme.colors.bgMain : theme.colors.accent,
-					backgroundColor: isBusy ? theme.colors.accent : `${theme.colors.accent}15`,
-					border: `1px solid ${theme.colors.accent}40`,
-					// Floor just wide enough for the wider "Sampling..." state so the
-					// button doesn't resize between states; justify-center keeps the
-					// narrower "Refresh" content from drifting against the right edge.
-					minWidth: '6.75rem',
-				}}
-				data-testid={`${testIdPrefix}-refresh`}
-				aria-label={buttonAriaLabel}
-				title={showHotkeyHint ? `Refresh (${formatShortcutKeys(['Meta', 'r'])})` : undefined}
-				aria-busy={isBusy}
-			>
-				{isBusy ? (
-					<>
-						<span
-							className={`absolute inset-0 pointer-events-none ${sweepClassName}`}
-							style={{
-								backgroundImage: `linear-gradient(90deg, transparent 0%, ${theme.colors.bgMain}66 50%, transparent 100%)`,
-							}}
-							aria-hidden="true"
-						/>
-						<Loader2 className="w-3.5 h-3.5 animate-spin relative" aria-hidden="true" />
-						<span className="relative">Sampling...</span>
-					</>
-				) : (
-					<>
-						<RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-						<span>Refresh</span>
-					</>
-				)}
-			</button>
+			<QuotaRefreshButton
+				theme={theme}
+				onRefresh={onRefresh}
+				isBusy={isBusy}
+				testId={`${testIdPrefix}-refresh`}
+				ariaLabel={buttonAriaLabel}
+				showHotkeyHint={showHotkeyHint}
+			/>
 		</div>
 	);
 });
@@ -572,7 +600,7 @@ export const QuotaShowAllToggle = memo(function QuotaShowAllToggle({
 			onClick={onToggle}
 			className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium transition-colors"
 			style={{
-				color: revealing ? theme.colors.bgMain : theme.colors.textDim,
+				color: revealing ? theme.colors.accentForeground : theme.colors.textDim,
 				backgroundColor: revealing ? theme.colors.accent : `${theme.colors.border}55`,
 				border: `1px solid ${revealing ? `${theme.colors.accent}40` : theme.colors.border}`,
 			}}
@@ -639,103 +667,6 @@ export const QuotaAuthNotice = memo(function QuotaAuthNotice({
 					Log in
 				</button>
 			)}
-		</div>
-	);
-});
-
-/** Per-tab status dot state. `warning` = needs attention, `pending` = unsampled. */
-export type QuotaTabStatus = 'warning' | 'pending' | 'none';
-
-/**
- * Horizontal account selector tab bar. The status dot logic is provider-specific
- * (what counts as a "warning" differs), so the panel supplies `getTabStatus`
- * and the `warningTitle` tooltip.
- */
-export const QuotaAccountTabs = memo(function QuotaAccountTabs({
-	theme,
-	accountKeys,
-	effectiveSelectedKey,
-	onSelect,
-	testIdPrefix,
-	ariaLabel,
-	warningTitle,
-	deriveShortName,
-	deriveDisplayName,
-	getTabStatus,
-	getTabTitle,
-}: {
-	theme: Theme;
-	accountKeys: string[];
-	effectiveSelectedKey: string | null;
-	onSelect: (key: string) => void;
-	testIdPrefix: string;
-	ariaLabel: string;
-	warningTitle: string;
-	deriveShortName: (key: string | undefined) => string;
-	deriveDisplayName: (key: string | undefined) => string;
-	getTabStatus: (key: string) => QuotaTabStatus;
-	/**
-	 * Hover text for a tab. Defaults to the raw account key. Providers that can
-	 * resolve the account's real identity override this so a tab named after a
-	 * config directory still reveals which login it belongs to - two tabs can
-	 * be the same account, and the tab strip has no room to say so inline.
-	 */
-	getTabTitle?: (key: string) => string;
-}) {
-	return (
-		<div
-			className="flex items-center gap-1 mb-4 border-b"
-			style={{ borderColor: theme.colors.border }}
-			role="tablist"
-			aria-label={ariaLabel}
-			data-testid={`${testIdPrefix}-account-tabs`}
-		>
-			{accountKeys.map((key) => {
-				const shortName = deriveShortName(key);
-				const isActive = effectiveSelectedKey === key;
-				const status = getTabStatus(key);
-				return (
-					<button
-						key={key}
-						type="button"
-						role="tab"
-						aria-selected={isActive}
-						onClick={() => onSelect(key)}
-						className="px-3 py-1.5 text-sm font-medium transition-colors relative -mb-px"
-						style={{
-							color: isActive ? theme.colors.accent : theme.colors.textDim,
-							borderBottom: `2px solid ${isActive ? theme.colors.accent : 'transparent'}`,
-						}}
-						title={getTabTitle ? getTabTitle(key) : key}
-						data-testid={`${testIdPrefix}-tab-${shortName}`}
-					>
-						<span className="flex items-center gap-1.5">
-							{deriveDisplayName(key)}
-							{/* Status dot:
-							    - warning = provider-specific "needs attention"
-							    - pending = no snapshot yet, hit Refresh
-							    - none    = snapshot present + healthy */}
-							{status === 'warning' ? (
-								<span
-									className="text-2xs"
-									style={{ color: theme.colors.warning ?? theme.colors.accent }}
-									title={warningTitle}
-								>
-									●
-								</span>
-							) : status === 'pending' ? (
-								<span
-									className="text-2xs"
-									style={{ color: theme.colors.textDim, opacity: 0.6 }}
-									title="No snapshot yet - hit Refresh"
-								>
-									○
-								</span>
-							) : null}
-						</span>
-					</button>
-				);
-			})}
 		</div>
 	);
 });

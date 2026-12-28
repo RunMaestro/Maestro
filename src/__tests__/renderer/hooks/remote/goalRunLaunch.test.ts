@@ -139,6 +139,18 @@ describe('goalRunLaunch', () => {
 			await expect(waitForGoalRunStart(SESSION, Promise.resolve())).resolves.toBe(true);
 		});
 
+		it("takes a hosted agent's start at its word: the host took it before the mirror shows it", async () => {
+			// The store still reads idle: the run's state reaches it later, through the mirror.
+			await expect(
+				waitForGoalRunStart(SESSION, Promise.resolve(), { settlesOnStart: true })
+			).resolves.toBe(true);
+			await expect(
+				waitForGoalRunStart(SESSION, Promise.reject(new Error('host refused')), {
+					settlesOnStart: true,
+				})
+			).resolves.toBe(false);
+		});
+
 		it('resolves false on timeout when nothing ever starts', async () => {
 			await expect(waitForGoalRunStart(SESSION, pending(), { timeoutMs: 20 })).resolves.toBe(false);
 		});

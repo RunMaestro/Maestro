@@ -11,7 +11,16 @@
 
 import { describe, it, expect } from 'vitest';
 
-import { isSlashCommandPrompt, localCommandOutput } from '../../maestro-p/local-command-row';
+import {
+	derivedFromSessionIds,
+	isConversationRow,
+	localCommandName,
+	rotatesSession,
+	isSlashCommandPrompt,
+	localCommandOutput,
+	promptBlockedByHookMessage,
+	unknownSlashCommandError,
+} from '../../maestro-p/local-command-row';
 
 // Rows copied from real claude 2.1.x transcripts.
 const caveatRow = {
@@ -146,6 +155,103 @@ describe('localCommandOutput', () => {
 		).toBeNull();
 		expect(localCommandOutput(null)).toBeNull();
 		expect(localCommandOutput('row')).toBeNull();
+	});
+});
+
+describe('unknownSlashCommandError', () => {
+	// Copied from a claude 2.1.322 transcript: the only row written for `/commit`.
+	const unknownRow = {
+		type: 'system',
+		subtype: 'informational',
+		content: 'Unknown command: /commit',
+		isMeta: false,
+		level: 'warning',
+	};
+
+	it('returns the refusal text for the unknown-command row', () => {
+		expect(unknownSlashCommandError(unknownRow)).toBe('Unknown command: /commit');
+	});
+
+	it('strips ANSI codes from the refusal', () => {
+		expect(
+			unknownSlashCommandError({
+				...unknownRow,
+				content: '\u001b[33mUnknown command: /x\u001b[39m',
+			})
+		).toBe('Unknown command: /x');
+	});
+
+	it('does not fire on other informational rows or command output rows', () => {
+		expect(
+			unknownSlashCommandError({ ...unknownRow, content: 'Model changed to opus' })
+		).toBeNull();
+		expect(unknownSlashCommandError(systemOutputRow)).toBeNull();
+		expect(unknownSlashCommandError(compactOutputRow)).toBeNull();
+		expect(unknownSlashCommandError(null)).toBeNull();
+	});
+});
+
+describe('promptBlockedByHookMessage', () => {
+	// The row claude 2.1.353 wrote when a UserPromptSubmit hook exited 2.
+	const blockedRow = {
+		type: 'system',
+		subtype: 'informational',
+		content:
+			'UserPromptSubmit operation blocked by hook:\n[exit 2]: blocked by policy\n\n\nOriginal prompt: hi',
+		level: 'warning',
+	};
+
+	it('returns the notice for the hook-block row', () => {
+		expect(promptBlockedByHookMessage(blockedRow)).toBe(blockedRow.content);
+	});
+
+	it('does not fire on other informational rows', () => {
+		expect(
+			promptBlockedByHookMessage({ ...blockedRow, content: 'Unknown command: /commit' })
+		).toBeNull();
+		expect(promptBlockedByHookMessage({ ...blockedRow, subtype: 'local_command' })).toBeNull();
+		expect(promptBlockedByHookMessage(null)).toBeNull();
+	});
+});
+
+describe('session rotation rows', () => {
+	it('names the commands that move claude onto a new session', () => {
+		expect(rotatesSession('/clear')).toBe(true);
+		expect(rotatesSession('  /new')).toBe(true);
+		expect(rotatesSession('/reset now')).toBe(true);
+		expect(rotatesSession('/export notes.md')).toBe(false);
+		expect(rotatesSession('/compact')).toBe(false);
+	});
+
+	it('reads the cleared session from a derived-from row', () => {
+		// The shape claude 2.1.353 writes at the top of a /clear's new transcript.
+		const row = {
+			type: 'derived-from',
+			v: 1,
+			sessionId: 'new',
+			sessions: [{ type: 'claude_code_session', id: 'old', via: 'clear' }],
+		};
+		expect(derivedFromSessionIds(row)).toEqual(['old']);
+		expect(derivedFromSessionIds({ type: 'mode', mode: 'normal' })).toBeNull();
+	});
+
+	it('reads the command a command-name row announces', () => {
+		const row = {
+			type: 'user',
+			message: {
+				role: 'user',
+				content: '<command-name>/clear</command-name>\n<command-message>clear</command-message>',
+			},
+		};
+		expect(localCommandName(row)).toBe('/clear');
+		expect(localCommandName({ type: 'user', message: { role: 'user', content: 'hi' } })).toBeNull();
+	});
+
+	it('tells conversation rows from meta rows', () => {
+		expect(isConversationRow({ type: 'assistant', message: {} })).toBe(true);
+		expect(isConversationRow({ type: 'user', message: {} })).toBe(true);
+		expect(isConversationRow({ type: 'user', isMeta: true, message: {} })).toBe(false);
+		expect(isConversationRow({ type: 'attachment' })).toBe(false);
 	});
 });
 

@@ -23,14 +23,9 @@ import * as childProcess from 'child_process';
 import type { SessionInfo, Playbook, UsageStats } from '../../../shared/types';
 import type { JsonlEvent } from '../../../cli/output/jsonl';
 
-// Mock child_process with hoisted mock
-vi.mock('child_process', () => {
-	const mockExecFileSync = vi.fn();
-	return {
-		execFileSync: mockExecFileSync,
-		default: { execFileSync: mockExecFileSync },
-	};
-});
+vi.mock('child_process', async () =>
+	(await import('../../helpers/mockChildProcess')).createMockChildProcessModule()
+);
 
 // Mock agent-spawner
 vi.mock('../../../cli/services/agent-spawner', () => ({
@@ -59,31 +54,15 @@ vi.mock('../../../cli/services/prompt-loader', () => ({
 	getCliTaskSelectionBlock: vi.fn().mockResolvedValue('SELECTION BLOCK'),
 }));
 
-// Mock storage
-vi.mock('../../../cli/services/storage', () => ({
-	addHistoryEntry: vi.fn(),
-	readGroups: vi.fn(),
-	readHistory: vi.fn(),
-	readSettings: vi.fn(() => ({})),
-}));
+vi.mock('../../../cli/services/storage', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliStorage()
+);
 
 // Mock cli-activity
 vi.mock('../../../shared/cli-activity', () => ({
 	registerCliActivity: vi.fn(),
 	updateCliActivity: vi.fn(),
 	unregisterCliActivity: vi.fn(),
-}));
-
-// Mock logger
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		debug: vi.fn(),
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		toast: vi.fn(),
-		autorun: vi.fn(),
-	},
 }));
 
 // Import after mocks
@@ -102,6 +81,7 @@ import { getCliTaskSelectionBlock } from '../../../cli/services/prompt-loader';
 import { logger } from '../../../main/utils/logger';
 import { aggregateAutoRunHistoryTotals } from '../../../shared/autoRunHistoryReconciliation';
 import type { HistoryEntry } from '../../../shared/types';
+import { MAX_CONSECUTIVE_NO_CHANGES } from '../../../shared/autorunStall';
 
 describe('batch-processor', () => {
 	// Helper to create mock session
@@ -132,6 +112,33 @@ describe('batch-processor', () => {
 			events.push(event);
 		}
 		return events;
+	}
+
+	function mockTaskCalls(calls = 2, content = '- [ ] Task', taskCount = 1): void {
+		let callCount = 0;
+		vi.mocked(readDocAndCountTasks).mockImplementation(() => {
+			callCount++;
+			return callCount <= calls ? { content, taskCount } : { content: '', taskCount: 0 };
+		});
+	}
+
+	function runDefault(options?: Parameters<typeof runPlaybook>[3]): Promise<JsonlEvent[]> {
+		return collectEvents(runPlaybook(mockSession(), mockPlaybook(), '/playbooks', options));
+	}
+
+	function runWith(params: {
+		session?: Partial<SessionInfo>;
+		playbook?: Partial<Playbook>;
+		options?: Parameters<typeof runPlaybook>[3];
+	}): Promise<JsonlEvent[]> {
+		return collectEvents(
+			runPlaybook(
+				mockSession(params.session),
+				mockPlaybook(params.playbook),
+				'/playbooks',
+				params.options
+			)
+		);
 	}
 
 	beforeEach(() => {
@@ -201,10 +208,7 @@ describe('batch-processor', () => {
 		it('should emit error when no unchecked tasks found', async () => {
 			vi.mocked(readDocAndCountTasks).mockReturnValue({ content: '', taskCount: 0 });
 
-			const session = mockSession();
-			const playbook = mockPlaybook();
-
-			const events = await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			const events = await runDefault();
 
 			const errorEvent = events.find((e) => e.type === 'error');
 			expect(errorEvent).toBeDefined();
@@ -297,10 +301,7 @@ describe('batch-processor', () => {
 			vi.mocked(readDocAndCountTasks).mockReturnValue({ content: '', taskCount: 1 });
 			vi.mocked(readDocAndGetTasks).mockReturnValue({ content: '', tasks: ['Task'] });
 
-			const session = mockSession();
-			const playbook = mockPlaybook();
-
-			await collectEvents(runPlaybook(session, playbook, '/playbooks', { dryRun: true }));
+			await runDefault({ dryRun: true });
 
 			expect(spawnAgent).not.toHaveBeenCalled();
 		});
@@ -341,17 +342,9 @@ describe('batch-processor', () => {
 			// Call 1: Initial scan - 1 task
 			// Call 2: Processing loop check - 1 task (to enter the loop)
 			// Call 3: After task completion - 0 tasks
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 
-			const session = mockSession();
-			const playbook = mockPlaybook();
-
-			const events = await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			const events = await runDefault();
 
 			const taskStartEvents = events.filter((e) => e.type === 'task_start');
 			const taskCompleteEvents = events.filter((e) => e.type === 'task_complete');
@@ -363,12 +356,7 @@ describe('batch-processor', () => {
 
 		it('injects the Maestro system prompt into the task spawn (parity with desktop Auto Run)', async () => {
 			vi.mocked(prepareMaestroSystemPromptCli).mockResolvedValue('the maestro context');
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 3) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls(3);
 
 			const session = mockSession();
 			const playbook = mockPlaybook();
@@ -382,17 +370,9 @@ describe('batch-processor', () => {
 		});
 
 		it('prefixes the agent New Session Message onto the task spawn prompt', async () => {
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 3) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls(3);
 
-			const session = mockSession({ newSessionMessage: 'Always check linting first.' });
-			const playbook = mockPlaybook();
-
-			await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			await runWith({ session: { newSessionMessage: 'Always check linting first.' } });
 
 			// Spawn call #0 is the task spawn - its prompt must start with the message.
 			const taskPrompt = vi.mocked(spawnAgent).mock.calls[0][2];
@@ -401,22 +381,14 @@ describe('batch-processor', () => {
 
 		it('omits the Maestro system prompt from the synopsis spawn (resume reuses the existing transcript)', async () => {
 			vi.mocked(prepareMaestroSystemPromptCli).mockResolvedValue('the maestro context');
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 3) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls(3);
 			vi.mocked(spawnAgent).mockResolvedValue({
 				success: true,
 				response: '**Summary:** ok\n**Details:** ok',
 				agentSessionId: 'claude-session-123',
 			});
 
-			const session = mockSession();
-			const playbook = mockPlaybook();
-
-			await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			await runDefault();
 
 			// Two spawns: index 0 = task spawn, index 1 = synopsis (resume).
 			// Synopsis spawn must NOT carry appendSystemPrompt - matches the
@@ -429,17 +401,9 @@ describe('batch-processor', () => {
 		it('builds the system prompt once per playbook run, not once per task', async () => {
 			vi.mocked(prepareMaestroSystemPromptCli).mockResolvedValue('the maestro context');
 			// Three tasks then completion: scan + processing call + after-task call
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 6) return { content: '- [ ] A\n- [ ] B', taskCount: 2 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls(6, '- [ ] A\n- [ ] B', 2);
 
-			const session = mockSession();
-			const playbook = mockPlaybook();
-
-			await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			await runDefault();
 
 			// Called exactly once for the playbook, not per-task - important for
 			// avoiding repeated git execFile + prompt-read overhead inside the
@@ -464,11 +428,7 @@ describe('batch-processor', () => {
 				return { content: '', taskCount: 0 };
 			});
 
-			const session = mockSession();
-			// Use a prompt without template variables to test the basic prompt + document combination
-			const playbook = mockPlaybook({ prompt: 'Custom prompt for processing' });
-
-			await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			await runWith({ playbook: { prompt: 'Custom prompt for processing' } });
 
 			expect(spawnAgent).toHaveBeenCalled();
 			const promptArg = vi.mocked(spawnAgent).mock.calls[0][2];
@@ -493,12 +453,7 @@ describe('batch-processor', () => {
 				tasks: ['My task'],
 			});
 
-			const session = mockSession();
-			const playbook = mockPlaybook({
-				prompt: 'Step 1\n\n{{TASK_SELECTION_BLOCK}}\n\nStep 3',
-			});
-
-			await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			await runWith({ playbook: { prompt: 'Step 1\n\n{{TASK_SELECTION_BLOCK}}\n\nStep 3' } });
 
 			const promptArg = vi.mocked(spawnAgent).mock.calls[0][2] as string;
 			expect(promptArg).toContain('SELECTION BLOCK');
@@ -536,12 +491,7 @@ describe('batch-processor', () => {
 		describe('per-run model/effort override', () => {
 			/** Feed the loop exactly one task, then report the document as drained. */
 			const singleTask = (): void => {
-				let callCount = 0;
-				vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-					callCount++;
-					if (callCount <= 3) return { content: '- [ ] My task', taskCount: 1 };
-					return { content: '', taskCount: 0 };
-				});
+				mockTaskCalls(3, '- [ ] My task');
 			};
 
 			it('lets the run model/effort win over the session values on the task spawn', async () => {
@@ -651,12 +601,7 @@ describe('batch-processor', () => {
 				contextWindow: 200000,
 			};
 
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 
 			vi.mocked(spawnAgent).mockResolvedValue({
 				success: true,
@@ -664,10 +609,7 @@ describe('batch-processor', () => {
 				usageStats,
 			});
 
-			const session = mockSession();
-			const playbook = mockPlaybook();
-
-			const events = await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			const events = await runDefault();
 
 			const taskCompleteEvent = events.find((e) => e.type === 'task_complete');
 			expect(taskCompleteEvent?.usageStats).toEqual(usageStats);
@@ -677,22 +619,14 @@ describe('batch-processor', () => {
 		});
 
 		it('should handle task failure', async () => {
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 
 			vi.mocked(spawnAgent).mockResolvedValue({
 				success: false,
 				error: 'Agent error occurred',
 			});
 
-			const session = mockSession();
-			const playbook = mockPlaybook();
-
-			const events = await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			const events = await runDefault();
 
 			const taskCompleteEvent = events.find((e) => e.type === 'task_complete');
 			expect(taskCompleteEvent?.success).toBe(false);
@@ -703,12 +637,7 @@ describe('batch-processor', () => {
 	describe('runPlaybook - synopsis parsing', () => {
 		it('should parse synopsis with summary and details', async () => {
 			// Mock needs proper counts: initial scan + processing scan + after task
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 
 			// First call is main task, second call is synopsis request
 			vi.mocked(spawnAgent)
@@ -724,10 +653,7 @@ describe('batch-processor', () => {
 **Details:** Updated the login handler to properly validate tokens and handle edge cases.`,
 				});
 
-			const session = mockSession();
-			const playbook = mockPlaybook();
-
-			const events = await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			const events = await runDefault();
 
 			const taskCompleteEvent = events.find((e) => e.type === 'task_complete');
 			expect(taskCompleteEvent?.summary).toBe('Fixed the authentication bug');
@@ -737,12 +663,7 @@ describe('batch-processor', () => {
 		});
 
 		it('should handle synopsis without details section', async () => {
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 
 			vi.mocked(spawnAgent)
 				.mockResolvedValueOnce({
@@ -755,22 +676,14 @@ describe('batch-processor', () => {
 					response: '**Summary:** No changes made.',
 				});
 
-			const session = mockSession();
-			const playbook = mockPlaybook();
-
-			const events = await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			const events = await runDefault();
 
 			const taskCompleteEvent = events.find((e) => e.type === 'task_complete');
 			expect(taskCompleteEvent?.summary).toBe('No changes made.');
 		});
 
 		it('should handle synopsis with ANSI codes and box drawing chars', async () => {
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 
 			vi.mocked(spawnAgent)
 				.mockResolvedValueOnce({
@@ -784,10 +697,7 @@ describe('batch-processor', () => {
 						'\x1b[32m───────────────────\x1b[0m\n│**Summary:** Test summary│\n└──────────────────┘',
 				});
 
-			const session = mockSession();
-			const playbook = mockPlaybook();
-
-			const events = await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			const events = await runDefault();
 
 			const taskCompleteEvent = events.find((e) => e.type === 'task_complete');
 			expect(taskCompleteEvent?.summary).toBe('Test summary');
@@ -795,12 +705,7 @@ describe('batch-processor', () => {
 
 		/** One task, then a synopsis turn that answers with `synopsisResponse`. */
 		const runWithSynopsisResponse = async (synopsisResponse: string): Promise<JsonlEvent[]> => {
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 			vi.mocked(spawnAgent)
 				.mockResolvedValueOnce({ success: true, response: 'Done', agentSessionId: 'session-123' })
 				.mockResolvedValueOnce({ success: true, response: synopsisResponse });
@@ -833,12 +738,7 @@ describe('batch-processor', () => {
 			// Call 1: Initial scan - 1 task
 			// Call 2: Processing scan - 1 task (enter processing loop)
 			// Call 3: After spawn agent - 0 tasks (task completed)
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 
 			const session = mockSession();
 			const playbook = mockPlaybook();
@@ -856,17 +756,9 @@ describe('batch-processor', () => {
 		});
 
 		it('should not write history when writeHistory is false', async () => {
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 
-			const session = mockSession();
-			const playbook = mockPlaybook();
-
-			await collectEvents(runPlaybook(session, playbook, '/playbooks', { writeHistory: false }));
+			await runDefault({ writeHistory: false });
 
 			expect(addHistoryEntry).not.toHaveBeenCalled();
 		});
@@ -886,31 +778,16 @@ describe('batch-processor', () => {
 				return { content: '- [x] Done', taskCount: 0 };
 			});
 
-			const session = mockSession();
-			const playbook = mockPlaybook({
-				documents: [{ filename: 'tasks', resetOnCompletion: true }],
-			});
-
-			await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			await runWith({ playbook: { documents: [{ filename: 'tasks', resetOnCompletion: true }] } });
 
 			expect(uncheckAllTasks).toHaveBeenCalled();
 			expect(writeDoc).toHaveBeenCalledWith('/playbooks', 'tasks.md', expect.any(String));
 		});
 
 		it('should not reset document when resetOnCompletion is false', async () => {
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 
-			const session = mockSession();
-			const playbook = mockPlaybook({
-				documents: [{ filename: 'tasks', resetOnCompletion: false }],
-			});
-
-			await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			await runWith({ playbook: { documents: [{ filename: 'tasks', resetOnCompletion: false }] } });
 
 			// uncheckAllTasks should not be called for reset
 			expect(uncheckAllTasks).not.toHaveBeenCalled();
@@ -954,12 +831,7 @@ describe('batch-processor', () => {
 		});
 
 		it('should include history_write debug event when history is written', async () => {
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 
 			const session = mockSession();
 			const playbook = mockPlaybook();
@@ -976,12 +848,7 @@ describe('batch-processor', () => {
 
 	describe('runPlaybook - verbose mode', () => {
 		it('should emit verbose events with full prompt when verbose is true', async () => {
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 
 			const session = mockSession();
 			const playbook = mockPlaybook({ prompt: 'Process this task' });
@@ -999,28 +866,72 @@ describe('batch-processor', () => {
 
 	describe('runPlaybook - loop mode', () => {
 		it('should not loop when loopEnabled is false', async () => {
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 
-			const session = mockSession();
-			const playbook = mockPlaybook({ loopEnabled: false });
-
-			const events = await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			const events = await runWith({ playbook: { loopEnabled: false } });
 
 			// Should only have one loop iteration - no loop_complete events
 			const loopCompleteEvents = events.filter((e) => e.type === 'loop_complete');
 			expect(loopCompleteEvents.length).toBe(0);
 		});
 
-		// NOTE: Testing maxLoops limit is skipped because the async generator
-		// requires careful mock coordination to simulate proper task completion
-		// patterns across multiple loop iterations without causing memory issues.
-		it.skip('should respect maxLoops limit', async () => {
-			// Test skipped - requires complex mock state management
+		// A loop whose agent keeps adding work never runs out of tasks, so only
+		// maxLoops ends it. The documents live in a small in-memory folder: the
+		// agent checks off the first open task of the document it was given, and
+		// each pass over the reset document adds a follow-up task to the backlog.
+		it('should stop after maxLoops iterations when the agent keeps adding work', async () => {
+			const docs: Record<string, string> = {
+				backlog: '- [ ] Seed task\n',
+				loop: '- [ ] Plan the next step\n',
+			};
+			let current = '';
+			let followUps = 0;
+			vi.mocked(readDocAndCountTasks).mockImplementation((_folder, name) => {
+				current = name;
+				const content = docs[name];
+				return { content, taskCount: (content.match(/- \[ \]/g) ?? []).length };
+			});
+			vi.mocked(writeDoc).mockImplementation((_folder, file, content) => {
+				docs[file.replace(/\.md$/, '')] = content;
+			});
+			const done = {
+				success: true,
+				response: 'Task completed',
+				agentSessionId: 'claude-session-123',
+			};
+			vi.mocked(spawnAgent).mockImplementation(async (_tool, _cwd, _prompt, resumeSessionId) => {
+				// The synopsis turn resumes the task's session and does no work.
+				if (resumeSessionId) return done;
+				docs[current] = docs[current].replace('- [ ]', '- [x]');
+				// Bounded, so a runner that ignores maxLoops still ends.
+				if (current === 'loop' && followUps < 10) {
+					followUps++;
+					docs.backlog += `- [ ] Follow-up ${followUps}\n`;
+				}
+				return done;
+			});
+
+			const playbook = mockPlaybook({
+				loopEnabled: true,
+				maxLoops: 2,
+				documents: [
+					{ filename: 'backlog', resetOnCompletion: false },
+					{ filename: 'loop', resetOnCompletion: true },
+				],
+			});
+
+			const events = await collectEvents(runPlaybook(mockSession(), playbook, '/playbooks'));
+
+			// One loop_complete per pass that goes on to another: pass 1 only.
+			expect(events.filter((e) => e.type === 'loop_complete')).toHaveLength(1);
+			expect(followUps).toBe(2);
+			expect(docs.backlog).toContain('- [ ] Follow-up 2');
+			expect(addHistoryEntry).toHaveBeenCalledWith(
+				expect.objectContaining({
+					summary: expect.stringContaining('Loop 2 (final) completed'),
+					fullResponse: expect.stringContaining('**Exit Reason:** Reached max loop limit (2)'),
+				})
+			);
 		});
 
 		it('should exit when all non-reset documents have no tasks', async () => {
@@ -1055,12 +966,7 @@ describe('batch-processor', () => {
 		});
 
 		it('should exit when all documents have resetOnCompletion', async () => {
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 
 			const session = mockSession();
 			const playbook = mockPlaybook({
@@ -1104,11 +1010,7 @@ describe('batch-processor', () => {
 			});
 			vi.mocked(readDocAndCountTasks).mockReturnValue({ content: '', taskCount: 0 });
 
-			const session = mockSession();
-			const playbook = mockPlaybook();
-
-			// Should not throw
-			const events = await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			const events = await runDefault();
 
 			// Should still emit events
 			const startEvent = events.find((e) => e.type === 'start');
@@ -1120,12 +1022,7 @@ describe('batch-processor', () => {
 		it('should include session info in prompt context', async () => {
 			// Template variable substitution is handled by substituteTemplateVariables from shared module
 			// The actual substitution happens internally; we verify the prompt includes session data
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 
 			const session = mockSession({ name: 'My Session', cwd: '/path/to/project' });
 			const playbook = mockPlaybook({
@@ -1147,17 +1044,12 @@ describe('batch-processor', () => {
 				{ id: 'my-group', name: 'Development', emoji: '🚀', collapsed: false },
 			]);
 
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
+			mockTaskCalls();
+
+			await runWith({
+				session: { groupId: 'my-group' },
+				playbook: { prompt: 'Group: ${group.name}' },
 			});
-
-			const session = mockSession({ groupId: 'my-group' });
-			const playbook = mockPlaybook({ prompt: 'Group: ${group.name}' });
-
-			await collectEvents(runPlaybook(session, playbook, '/playbooks'));
 
 			// Verify readGroups was called to get group info
 			expect(readGroups).toHaveBeenCalled();
@@ -1175,12 +1067,7 @@ describe('batch-processor', () => {
 				contextWindow: 200000,
 			};
 
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 
 			vi.mocked(spawnAgent).mockResolvedValue({
 				success: true,
@@ -1188,10 +1075,7 @@ describe('batch-processor', () => {
 				usageStats,
 			});
 
-			const session = mockSession();
-			const playbook = mockPlaybook();
-
-			const events = await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			const events = await runDefault();
 
 			const completeEvent = events.find((e) => e.type === 'complete');
 			expect(completeEvent).toBeDefined();
@@ -1202,12 +1086,7 @@ describe('batch-processor', () => {
 		});
 
 		it('should unregister CLI activity on complete', async () => {
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 
 			const session = mockSession();
 			const playbook = mockPlaybook();
@@ -1221,12 +1100,7 @@ describe('batch-processor', () => {
 	describe('runPlaybook - history reconciliation', () => {
 		// Completes exactly one checkbox in the current run, with the given usage.
 		const oneTaskRun = (taskCost = 0.01) => {
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 3) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls(3);
 			vi.mocked(spawnAgent).mockResolvedValue({
 				success: true,
 				response: 'Done',
@@ -1676,15 +1550,14 @@ describe('batch-processor', () => {
 				return { content: '', taskCount: 0 };
 			});
 
-			const session = mockSession();
-			const playbook = mockPlaybook({
-				documents: [
-					{ filename: 'doc1', resetOnCompletion: false },
-					{ filename: 'doc2', resetOnCompletion: false },
-				],
+			const events = await runWith({
+				playbook: {
+					documents: [
+						{ filename: 'doc1', resetOnCompletion: false },
+						{ filename: 'doc2', resetOnCompletion: false },
+					],
+				},
 			});
-
-			const events = await collectEvents(runPlaybook(session, playbook, '/playbooks'));
 
 			const docStartEvents = events.filter((e) => e.type === 'document_start');
 			expect(docStartEvents.length).toBeGreaterThanOrEqual(1);
@@ -1694,17 +1567,9 @@ describe('batch-processor', () => {
 	describe('internal functions - generateUUID', () => {
 		// Test UUID generation indirectly through history entries
 		it('should generate valid UUIDs for history entries', async () => {
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 
-			const session = mockSession();
-			const playbook = mockPlaybook();
-
-			await collectEvents(runPlaybook(session, playbook, '/playbooks', { writeHistory: true }));
+			await runDefault({ writeHistory: true });
 
 			expect(addHistoryEntry).toHaveBeenCalled();
 			const historyEntry = vi.mocked(addHistoryEntry).mock.calls[0][0];
@@ -1730,12 +1595,7 @@ describe('batch-processor', () => {
 		});
 
 		it('should handle spawnAgent returning no agentSessionId', async () => {
-			let callCount = 0;
-			vi.mocked(readDocAndCountTasks).mockImplementation(() => {
-				callCount++;
-				if (callCount <= 2) return { content: '- [ ] Task', taskCount: 1 };
-				return { content: '', taskCount: 0 };
-			});
+			mockTaskCalls();
 
 			vi.mocked(spawnAgent).mockResolvedValue({
 				success: true,
@@ -1743,10 +1603,7 @@ describe('batch-processor', () => {
 				// No agentSessionId - synopsis won't be requested
 			});
 
-			const session = mockSession();
-			const playbook = mockPlaybook();
-
-			const events = await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			const events = await runDefault();
 
 			// Should still complete successfully
 			const completeEvent = events.find((e) => e.type === 'complete');
@@ -1769,10 +1626,7 @@ describe('batch-processor', () => {
 				return { content: '', taskCount: 0 };
 			});
 
-			const session = mockSession({ cwd: '/path/to/project' });
-			const playbook = mockPlaybook();
-
-			const events = await collectEvents(runPlaybook(session, playbook, '/playbooks'));
+			const events = await runWith({ session: { cwd: '/path/to/project' } });
 
 			// Should complete successfully
 			const completeEvent = events.find((e) => e.type === 'complete');
@@ -2300,6 +2154,500 @@ describe('batch-processor', () => {
 			const synopsisSpawnOpts = vi.mocked(spawnAgent).mock.calls[1][4];
 			expect(synopsisSpawnOpts?.customModel).toBe('haiku');
 			expect(synopsisSpawnOpts?.customEffort).toBe('low');
+		});
+	});
+	// Grok headless runs through the shared engine. Each record is the
+	// AgentResult the CLI spawner resolves from a fake Grok process (the
+	// streaming-json lines agent-spawner.test.ts drives), so these cases pin what
+	// the engine does with each Grok outcome, not how the stream is parsed.
+	describe('runPlaybook - Grok headless records', () => {
+		const GROK_NO_TERMINAL =
+			'Grok exited without a native terminal record. Any response is incomplete.';
+		const grokAccount = { GROK_HOME: '/accounts/grok-selected' };
+		const grokSession = (overrides: Partial<SessionInfo> = {}) =>
+			mockSession({
+				toolType: 'grok',
+				customModel: 'grok-code-fast-1',
+				customEffort: 'high',
+				customEnvVars: grokAccount,
+				...overrides,
+			});
+		const ok = (sessionId: string, response = 'done') => ({
+			success: true,
+			response,
+			agentSessionId: sessionId,
+			outcome: 'completed' as const,
+		});
+		/** The document keeps one unchecked task whatever the turn did. */
+		const stuckTask = () =>
+			vi.mocked(readDocAndCountTasks).mockReturnValue({
+				content: '- [ ] Grok task',
+				taskCount: 1,
+			});
+		const taskCalls = () => vi.mocked(spawnAgent).mock.calls.filter((c) => c[3] === undefined);
+		const resumeCalls = () => vi.mocked(spawnAgent).mock.calls.filter((c) => c[3] !== undefined);
+
+		it('runs two Grok tasks with the selected model, effort and account, resuming each for its synopsis', async () => {
+			let dispatched = 0;
+			vi.mocked(spawnAgent).mockImplementation(async (_tool, _cwd, _prompt, resume) => {
+				if (resume) return ok(resume, '**Summary:** did it\n**Details:** ok');
+				dispatched++;
+				return ok(`grok-native-${dispatched}`);
+			});
+			vi.mocked(readDocAndCountTasks).mockImplementation(() =>
+				dispatched === 0
+					? { content: '- [ ] One\n- [ ] Two', taskCount: 2 }
+					: dispatched === 1
+						? { content: '- [x] One\n- [ ] Two', taskCount: 1 }
+						: { content: '- [x] One\n- [x] Two', taskCount: 0 }
+			);
+
+			const events = await collectEvents(runPlaybook(grokSession(), mockPlaybook(), '/playbooks'));
+
+			expect(taskCalls()).toHaveLength(2);
+			for (const [tool, cwd, , , options] of taskCalls()) {
+				expect(tool).toBe('grok');
+				expect(cwd).toBe('/path/to/project');
+				expect(options).toMatchObject({
+					customModel: 'grok-code-fast-1',
+					customEffort: 'high',
+					customEnvVars: grokAccount,
+					querySource: 'auto',
+				});
+			}
+			// The synopsis resumes the end-only native id each task returned.
+			expect(resumeCalls().map((c) => c[3])).toEqual(['grok-native-1', 'grok-native-2']);
+			for (const call of resumeCalls()) expect(call[4]?.customEnvVars).toEqual(grokAccount);
+			const completes = events.filter((e) => e.type === 'task_complete');
+			expect(completes.map((e) => [e.success, e.agentSessionId])).toEqual([
+				[true, 'grok-native-1'],
+				[true, 'grok-native-2'],
+			]);
+			expect(completes.map((e) => e.summary)).toEqual(['did it', 'did it']);
+			// Grok reports no usage: nothing is invented for the run totals.
+			expect(completes.every((e) => e.usageStats === undefined)).toBe(true);
+			const complete = events.find((e) => e.type === 'complete');
+			expect(complete).toMatchObject({ success: true, totalTasksCompleted: 2, totalCost: 0 });
+		});
+
+		it('lets the run model and effort win over the Grok agent settings', async () => {
+			let reads = 0;
+			vi.mocked(readDocAndCountTasks).mockImplementation(() =>
+				++reads <= 3 ? { content: '- [ ] T', taskCount: 1 } : { content: '- [x] T', taskCount: 0 }
+			);
+			await collectEvents(
+				runPlaybook(grokSession(), mockPlaybook(), '/playbooks', {
+					model: 'grok-4',
+					effort: 'low',
+					skipSynopsis: true,
+				})
+			);
+			expect(vi.mocked(spawnAgent).mock.calls[0][4]).toMatchObject({
+				customModel: 'grok-4',
+				customEffort: 'low',
+				customEnvVars: grokAccount,
+			});
+		});
+
+		it.each([
+			[
+				'a truncated stream with no end record',
+				{ error: GROK_NO_TERMINAL, response: 'partial ans' },
+			],
+			['an empty stdout on a clean exit', { error: GROK_NO_TERMINAL }],
+			[
+				'a nonzero exit after a partial answer',
+				{ error: 'Process exited with code 1', response: 'half' },
+			],
+		])('keeps the task incomplete after %s', async (_label, failure) => {
+			stuckTask();
+			vi.mocked(spawnAgent).mockResolvedValue({
+				success: false,
+				outcome: 'crashed',
+				...failure,
+			});
+
+			const events = await collectEvents(runPlaybook(grokSession(), mockPlaybook(), '/playbooks'));
+
+			const completes = events.filter((e) => e.type === 'task_complete');
+			expect(completes.length).toBeGreaterThan(0);
+			for (const e of completes) {
+				expect(e.success).toBe(false);
+				expect(e.summary).toBe('[tasks] Task failed');
+				// The failure is the record, never the partial text as a synopsis.
+				expect(e.fullResponse).toBe(failure.error);
+			}
+			// No synopsis resume is spent on a failed turn.
+			expect(resumeCalls()).toHaveLength(0);
+			expect(events.find((e) => e.type === 'document_complete')).toBeUndefined();
+			expect(events.find((e) => e.type === 'document_stalled')?.remainingTasks).toBe(1);
+			expect(events.find((e) => e.type === 'complete')?.totalTasksCompleted).toBe(0);
+			const history = vi.mocked(addHistoryEntry).mock.calls.map((c) => c[0]);
+			const taskRows = history.filter((h) => h.summary === '[tasks] Task failed');
+			expect(taskRows.length).toBe(completes.length);
+			expect(taskRows.every((h) => h.success === false)).toBe(true);
+		});
+
+		it.each([
+			[
+				'auth',
+				{
+					type: 'auth_expired',
+					message: 'Grok authentication is required.',
+					recoverable: true,
+					agentId: 'grok',
+					timestamp: 1,
+				},
+			],
+			[
+				'rate limit',
+				{
+					type: 'rate_limited',
+					message: 'Grok rate limit exceeded. Reset time is unknown unless reported separately.',
+					recoverable: true,
+					agentId: 'grok',
+					timestamp: 1,
+				},
+			],
+		] as const)(
+			'records a classified Grok %s failure without completing the task',
+			async (_label, agentError) => {
+				stuckTask();
+				vi.mocked(spawnAgent).mockResolvedValue({
+					success: false,
+					outcome: 'crashed',
+					agentError: { ...agentError },
+					error: `${agentError.message} (provider words)`,
+				});
+
+				const events = await collectEvents(
+					runPlaybook(grokSession(), mockPlaybook(), '/playbooks')
+				);
+
+				// The CLI has nobody to answer a pause: recorded, then the stall rule ends it.
+				expect(events.find((e) => e.type === 'paused')).toBeUndefined();
+				const failed = events.filter((e) => e.type === 'task_complete');
+				expect(failed.every((e) => e.success === false)).toBe(true);
+				expect(failed[0]?.fullResponse).toBe(`${agentError.message} (provider words)`);
+				expect(events.find((e) => e.type === 'complete')?.totalTasksCompleted).toBe(0);
+				expect(resumeCalls()).toHaveLength(0);
+			}
+		);
+
+		it('stops the run on a cancelled Grok turn without counting the task', async () => {
+			stuckTask();
+			const controller = new AbortController();
+			vi.mocked(spawnAgent).mockImplementation(async (_t, _c, _p, _r, options) => {
+				expect(options?.signal).toBe(controller.signal);
+				controller.abort();
+				return {
+					success: false,
+					outcome: 'interrupted',
+					error: 'Agent run timed out or was cancelled',
+				};
+			});
+
+			const events = await collectEvents(
+				runPlaybook(grokSession(), mockPlaybook(), '/playbooks', { signal: controller.signal })
+			);
+
+			expect(spawnAgent).toHaveBeenCalledTimes(1);
+			const complete = events.find((e) => e.type === 'task_complete');
+			expect(complete).toMatchObject({ success: false, summary: '[tasks] Task interrupted' });
+			expect(events.find((e) => e.type === 'complete')?.totalTasksCompleted).toBe(0);
+			expect(events.find((e) => e.type === 'document_complete')).toBeUndefined();
+		});
+
+		it('records a fake managed refusal as a failed task with no synopsis turn', async () => {
+			stuckTask();
+			vi.mocked(spawnAgent).mockResolvedValue({
+				success: false,
+				managed: { state: 'denied', code: 'policy-denied' },
+				error: '[managed-denied] grok is not allowed here',
+			});
+
+			const events = await collectEvents(runPlaybook(grokSession(), mockPlaybook(), '/playbooks'));
+
+			// Each dispatch is one refused task turn; nothing resumes a refused session.
+			expect(resumeCalls()).toHaveLength(0);
+			const completes = events.filter((e) => e.type === 'task_complete');
+			expect(completes.length).toBe(taskCalls().length);
+			for (const e of completes) {
+				expect(e.success).toBe(false);
+				expect(e.agentSessionId).toBeUndefined();
+				expect(e.fullResponse).toContain('[managed-denied]');
+			}
+			expect(events.find((e) => e.type === 'complete')?.totalTasksCompleted).toBe(0);
+		});
+	});
+	// Grok through the shared task/document engine as a workflow, beside
+	// the headless outcome records above (composed, not repeated: truncated, empty, auth,
+	// rate limit, cancel and managed refusal stay there). These cases pin what a
+	// whole run does across turns: a failed turn never counts a box, a retry never
+	// resumes the failed session, and a stopped run resumes on a fresh dispatch.
+	describe('runPlaybook - Grok workflow acceptance', () => {
+		const grokAccount = { GROK_HOME: '/accounts/grok-selected' };
+		const grokSession = () =>
+			mockSession({
+				toolType: 'grok',
+				customModel: 'grok-code-fast-1',
+				customEnvVars: grokAccount,
+			});
+		const taskCalls = () => vi.mocked(spawnAgent).mock.calls.filter((c) => c[3] === undefined);
+		const resumeCalls = () => vi.mocked(spawnAgent).mock.calls.filter((c) => c[3] !== undefined);
+		/** The document as each read sees it: unchecked until `done()` flips it. */
+		const documentState = () => {
+			let ticked = false;
+			vi.mocked(readDocAndCountTasks).mockImplementation(() =>
+				ticked
+					? { content: '- [x] Grok task', taskCount: 0 }
+					: { content: '- [ ] Grok task', taskCount: 1 }
+			);
+			return { done: () => (ticked = true) };
+		};
+
+		it('counts a task finished with an empty Grok answer, and spends one synopsis resume', async () => {
+			const doc = documentState();
+			vi.mocked(spawnAgent).mockImplementation(async (_t, _c, _p, resume) => {
+				if (resume)
+					return { success: true, response: '**Summary:** ticked it', agentSessionId: resume };
+				doc.done();
+				return { success: true, response: '', agentSessionId: 'grok-empty', outcome: 'completed' };
+			});
+
+			const events = await collectEvents(runPlaybook(grokSession(), mockPlaybook(), '/playbooks'));
+
+			expect(taskCalls()).toHaveLength(1);
+			expect(resumeCalls().map((c) => c[3])).toEqual(['grok-empty']);
+			expect(events.find((e) => e.type === 'task_complete')).toMatchObject({
+				success: true,
+				summary: 'ticked it',
+			});
+			expect(events.find((e) => e.type === 'complete')?.totalTasksCompleted).toBe(1);
+		});
+
+		it('never counts an empty Grok answer that ticked nothing, and stops on the stall bound', async () => {
+			documentState();
+			vi.mocked(spawnAgent).mockImplementation(async (_t, _c, _p, resume) =>
+				resume
+					? { success: true, response: 'nothing', agentSessionId: resume }
+					: { success: true, response: '', agentSessionId: 'grok-idle', outcome: 'completed' }
+			);
+
+			const events = await collectEvents(runPlaybook(grokSession(), mockPlaybook(), '/playbooks'));
+
+			// Bounded: the no-progress counter ends the document, never an endless redispatch.
+			expect(taskCalls().length).toBeGreaterThan(0);
+			expect(taskCalls().length).toBeLessThanOrEqual(MAX_CONSECUTIVE_NO_CHANGES);
+			expect(events.find((e) => e.type === 'document_stalled')?.remainingTasks).toBe(1);
+			expect(events.find((e) => e.type === 'complete')?.totalTasksCompleted).toBe(0);
+		});
+
+		it.each([
+			[
+				'a failed tool that cancelled the turn',
+				{
+					success: false,
+					outcome: 'crashed' as const,
+					error:
+						'Grok ended the turn without completing (stopReason: cancelled). Any streamed response is incomplete.',
+					agentSessionId: 'grok-tool-failed',
+				},
+			],
+			[
+				'a rate limit',
+				{
+					success: false,
+					outcome: 'crashed' as const,
+					agentError: {
+						type: 'rate_limited' as const,
+						message: 'Grok rate limit exceeded.',
+						recoverable: true,
+						agentId: 'grok',
+						timestamp: 1,
+					},
+					error: 'Grok rate limit exceeded.',
+					agentSessionId: 'grok-limited',
+				},
+			],
+			[
+				'missing credentials',
+				{
+					success: false,
+					outcome: 'crashed' as const,
+					agentError: {
+						type: 'auth_expired' as const,
+						message: 'Grok authentication is required.',
+						recoverable: true,
+						agentId: 'grok',
+						timestamp: 1,
+					},
+					error: 'Grok authentication is required.',
+				},
+			],
+		])(
+			'redispatches after %s on a fresh session, never resuming the failed one',
+			async (_label, failure) => {
+				documentState();
+				vi.mocked(spawnAgent).mockResolvedValue(failure);
+
+				const events = await collectEvents(
+					runPlaybook(grokSession(), mockPlaybook(), '/playbooks')
+				);
+
+				// Each attempt is one fresh task turn: the failed native session is never
+				// resumed (no synopsis, no continuation), so its side effects cannot replay
+				// inside the session that produced them.
+				expect(resumeCalls()).toHaveLength(0);
+				expect(taskCalls().length).toBeLessThanOrEqual(MAX_CONSECUTIVE_NO_CHANGES);
+				const completes = events.filter((e) => e.type === 'task_complete');
+				expect(completes).toHaveLength(taskCalls().length);
+				expect(completes.every((e) => e.success === false)).toBe(true);
+				expect(events.find((e) => e.type === 'complete')?.totalTasksCompleted).toBe(0);
+			}
+		);
+
+		it('keeps the work of a finished Grok task when only its synopsis resume fails', async () => {
+			const doc = documentState();
+			vi.mocked(spawnAgent).mockImplementation(async (_t, _c, _p, resume) => {
+				if (resume)
+					return { success: false, outcome: 'crashed', error: 'Grok authentication is required.' };
+				doc.done();
+				return {
+					success: true,
+					response: 'done',
+					agentSessionId: 'grok-done',
+					outcome: 'completed',
+				};
+			});
+
+			const events = await collectEvents(runPlaybook(grokSession(), mockPlaybook(), '/playbooks'));
+
+			// One resume, not a retry loop: a failed summary is not a failed task.
+			expect(taskCalls()).toHaveLength(1);
+			expect(resumeCalls()).toHaveLength(1);
+			expect(events.find((e) => e.type === 'task_complete')).toMatchObject({ success: true });
+			expect(events.find((e) => e.type === 'complete')?.totalTasksCompleted).toBe(1);
+		});
+
+		it('resumes a stopped run on a fresh dispatch that completes the task once', async () => {
+			const doc = documentState();
+			const controller = new AbortController();
+			vi.mocked(spawnAgent).mockImplementationOnce(async () => {
+				controller.abort();
+				return {
+					success: false,
+					outcome: 'interrupted',
+					error: 'Agent run timed out or was cancelled',
+					agentSessionId: 'grok-stopped',
+				};
+			});
+			const stopped = await collectEvents(
+				runPlaybook(grokSession(), mockPlaybook(), '/playbooks', { signal: controller.signal })
+			);
+			expect(stopped.find((e) => e.type === 'complete')?.totalTasksCompleted ?? 0).toBe(0);
+			expect(taskCalls()).toHaveLength(1);
+
+			vi.mocked(spawnAgent).mockImplementation(async (_t, _c, _p, resume) => {
+				if (resume) return { success: true, response: 'resumed', agentSessionId: resume };
+				doc.done();
+				return {
+					success: true,
+					response: 'done',
+					agentSessionId: 'grok-fresh',
+					outcome: 'completed',
+				};
+			});
+			const resumed = await collectEvents(runPlaybook(grokSession(), mockPlaybook(), '/playbooks'));
+
+			// The second run starts a fresh task turn; the interrupted session is never resumed.
+			expect(taskCalls()).toHaveLength(2);
+			expect(resumeCalls().map((c) => c[3])).toEqual(['grok-fresh']);
+			expect(resumed.find((e) => e.type === 'complete')?.totalTasksCompleted).toBe(1);
+		});
+
+		// A failed or interrupted Grok turn finished nothing,
+		// so the shared engine unticks the box it ticked (the desktop's
+		// restoreTasksCheckedByFailedTurn rule) and counts 0. Other providers keep
+		// today's behavior.
+		describe('a failed Grok turn that ticked its box', () => {
+			/** One task document whose reads follow every write and every tick. */
+			const liveDocument = () => {
+				const doc = { state: '- [ ] Grok task' };
+				vi.mocked(readDocAndCountTasks).mockImplementation(() => ({
+					content: doc.state,
+					taskCount: doc.state.includes('- [ ]') ? 1 : 0,
+				}));
+				vi.mocked(writeDoc).mockImplementation((_folder, _name, content) => {
+					doc.state = content as string;
+				});
+				return doc;
+			};
+			const failures = [
+				[
+					'failed',
+					{
+						success: false,
+						outcome: 'crashed' as const,
+						error: 'Grok rate limit exceeded.',
+						agentSessionId: 'grok-failed-ticked',
+					},
+				],
+				[
+					'interrupted',
+					{
+						success: false,
+						outcome: 'interrupted' as const,
+						error: 'Agent run timed out or was cancelled',
+						agentSessionId: 'grok-interrupted-ticked',
+					},
+				],
+			] as const;
+
+			it.each(failures)(
+				'unticks the box a Grok turn ticked when the turn %s, and counts 0',
+				async (_l, failure) => {
+					const doc = liveDocument();
+					vi.mocked(spawnAgent).mockImplementation(async (_t, _c, _p, resume) => {
+						if (resume) return { success: true, response: 'resumed', agentSessionId: resume };
+						doc.state = '- [x] Grok task';
+						return { ...failure };
+					});
+
+					const events = await collectEvents(
+						runPlaybook(grokSession(), mockPlaybook(), '/playbooks')
+					);
+
+					expect(vi.mocked(writeDoc).mock.calls.map((c) => c[2])).toContain('- [ ] Grok task');
+					expect(doc.state).toBe('- [ ] Grok task');
+					expect(resumeCalls()).toHaveLength(0);
+					const completes = events.filter((e) => e.type === 'task_complete');
+					expect(completes.length).toBeGreaterThan(0);
+					expect(completes.every((e) => e.success === false)).toBe(true);
+					expect(events.find((e) => e.type === 'complete')?.totalTasksCompleted).toBe(0);
+				}
+			);
+
+			it('leaves a failed Claude turn that ticked its box as today: kept and counted', async () => {
+				const doc = liveDocument();
+				vi.mocked(spawnAgent).mockImplementation(async () => {
+					doc.state = '- [x] Grok task';
+					return { ...failures[0][1], agentSessionId: 'claude-failed-ticked' };
+				});
+
+				const events = await collectEvents(
+					runPlaybook(mockSession({ toolType: 'claude-code' }), mockPlaybook(), '/playbooks')
+				);
+
+				expect(writeDoc).not.toHaveBeenCalledWith(
+					expect.anything(),
+					expect.anything(),
+					'- [ ] Grok task'
+				);
+				expect(doc.state).toBe('- [x] Grok task');
+				expect(events.find((e) => e.type === 'task_complete')).toMatchObject({ success: false });
+				expect(events.find((e) => e.type === 'complete')?.totalTasksCompleted).toBe(1);
+			});
 		});
 	});
 });

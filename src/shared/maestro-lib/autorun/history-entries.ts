@@ -8,7 +8,9 @@
  * the `Loop N (final) completed` and `Goal ...` wordings are control rows it skips.
  */
 
-import type { GoalExitReason } from '../../goalDriven/types';
+import type { GoalExitReason, GoalRunConfig } from '../../goalDriven/types';
+import { isSuccessfulGoalExit } from '../../goalDriven/goalExitEvaluator';
+import { describeGoalPersistence } from '../../goalDriven/goalPersistence';
 import { formatElapsedTime } from '../../formatters';
 import type { FinalSummaryTotals } from '../../autoRunHistoryReconciliation';
 import type { HistoryEntry, UsageStats } from '../../types';
@@ -264,31 +266,44 @@ export function goalExitReasonLabel(reason: GoalExitReason): string {
 			return 'Goal run hit iteration limit';
 		case 'stalled':
 			return 'Goal run stalled';
+		case 'persisted':
+			return 'Goal run persisted for its full window';
 		case 'stopped-by-user':
 			return 'Goal run stopped';
 	}
 }
 
 /** The immediate marker at the start of a goal run: the driving prompts, even if the run dies early. */
+/**
+ * The body of a goal run's start row: the driving prompts and limits. Shared by
+ * this module's `buildGoalStartEntry` (CLI and hosted runs) and the desktop
+ * runner, so both record a run's inputs the same way.
+ */
+export function formatGoalStartDetails(goal: GoalRunConfig, startedAt: number): string {
+	const trimmedExit = goal.exitCriteria.trim();
+	const persistence = describeGoalPersistence(goal);
+	return [
+		`**Goal-Driven Auto Run Started**`,
+		``,
+		`- **Goal:** ${goal.goal}`,
+		`- **Exit Criteria:** ${trimmedExit || '_(none specified)_'}`,
+		`- **Iteration Limit:** ${goal.maxIterations ?? 'Infinite'}`,
+		...(persistence ? [`- **Persistence:** ${persistence}`] : []),
+		`- **Started:** ${new Date(startedAt).toLocaleString()}`,
+	].join('\n');
+}
+
 export function buildGoalStartEntry(
 	agent: RowAgent,
 	startedAt: number,
-	goal: { goal: string; exitCriteria: string; maxIterations: number | null }
+	goal: GoalRunConfig
 ): HistoryEntry {
-	const trimmedExit = goal.exitCriteria.trim();
 	return {
 		id: generateUUID(),
 		type: 'AUTO',
 		timestamp: startedAt,
 		summary: 'Goal-Driven Auto Run started',
-		fullResponse: [
-			`**Goal-Driven Auto Run Started**`,
-			``,
-			`- **Goal:** ${goal.goal}`,
-			`- **Exit Criteria:** ${trimmedExit || '_(none specified)_'}`,
-			`- **Iteration Limit:** ${goal.maxIterations ?? 'Infinite'}`,
-			`- **Started:** ${new Date(startedAt).toLocaleString()}`,
-		].join('\n'),
+		fullResponse: formatGoalStartDetails(goal, startedAt),
 		projectPath: agent.cwd,
 		sessionId: agent.id,
 	};
@@ -354,7 +369,7 @@ export function buildGoalFinalEntry(
 		].join('\n'),
 		projectPath: agent.cwd,
 		sessionId: agent.id,
-		success: fields.exitReason === 'completed',
+		success: isSuccessfulGoalExit(fields.exitReason),
 		elapsedTimeMs: fields.totalElapsedMs,
 		usageStats: fields.usageStats,
 	};

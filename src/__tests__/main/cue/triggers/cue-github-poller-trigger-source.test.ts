@@ -27,12 +27,19 @@ import { createCueSessionRegistry } from '../../../../main/cue/cue-session-regis
 // test controls. Without this the guard would read ODIN_API_TOKEN from the
 // developer's environment and could make a real network call.
 let susFactorAllows = true;
-vi.mock('../../../../main/cue/cue-susfactor', () => ({
-	guardGitHubEvent: vi.fn(async () => susFactorAllows),
-	extractGitHubScorableText: () => 'third-party text',
-	// Scoring "would run", so every event goes through the async guard above.
-	wouldScoreText: () => true,
-}));
+// Scoring "would run" by default, so every event goes through the async guard.
+let susFactorConfigured = true;
+const mockNoteSusFactorUnconfigured = vi.fn();
+vi.mock('../../../../main/cue/cue-susfactor', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('../../../../main/cue/cue-susfactor')>();
+	return {
+		...actual,
+		guardGitHubEvent: vi.fn(async () => susFactorAllows),
+		extractGitHubScorableText: () => 'third-party text',
+		wouldScoreText: () => susFactorConfigured,
+		noteSusFactorUnconfigured: (...a: unknown[]) => mockNoteSusFactorUnconfigured(...a),
+	};
+});
 import type { CueEvent, CueEventType, CueSubscription } from '../../../../main/cue/cue-types';
 import type { SessionInfo } from '../../../../shared/types';
 
@@ -115,6 +122,28 @@ describe('cue-github-poller-trigger-source', () => {
 		expect(config.pollMinutes).toBe(10);
 		expect(config.ghState).toBe('merged');
 		expect(config.subscriptionId).toBe('session-1:gh-poll');
+
+		source.stop();
+	});
+
+	it('start() does NOT pass an isActive visibility gate (GitHub is polled while the window is hidden)', () => {
+		// A skipped poll loses any PR or issue that opens and closes while the
+		// window is hidden, and delays every other one until it is shown again.
+		// Same rule as task.pending (#1164).
+		const source = createCueGitHubPollerTriggerSource({
+			session: makeSession(),
+			subscription: makeSub('github.pull_request'),
+			registry: createCueSessionRegistry(),
+			enabled: () => true,
+			onLog: vi.fn(),
+			emit: vi.fn(),
+		})!;
+
+		source.start();
+
+		expect(mockCreateCueGitHubPoller).toHaveBeenCalledOnce();
+		const config = mockCreateCueGitHubPoller.mock.calls[0][0] as { isActive?: () => boolean };
+		expect(config.isActive).toBeUndefined();
 
 		source.stop();
 	});
@@ -227,6 +256,34 @@ describe('cue-github-poller-trigger-source', () => {
 		expect(emit).not.toHaveBeenCalled();
 
 		susFactorAllows = true;
+		source.stop();
+	});
+
+	it('emits unscored and raises the unconfigured notice when there is no token', () => {
+		susFactorConfigured = false;
+		const emit = vi.fn();
+		const source = createCueGitHubPollerTriggerSource({
+			session: makeSession(),
+			subscription: makeSub('github.pull_request'),
+			registry: createCueSessionRegistry(),
+			enabled: () => true,
+			onLog: vi.fn(),
+			emit,
+		})!;
+
+		source.start();
+		const config = mockCreateCueGitHubPoller.mock.calls[0][0] as {
+			onEvent: (event: CueEvent, onOutcome?: (outcome: string) => void) => void;
+		};
+		config.onEvent(makeEvent('github.pull_request'));
+
+		// No scoring can run, so the emit is synchronous (fail open).
+		expect(emit).toHaveBeenCalledOnce();
+		expect(mockNoteSusFactorUnconfigured).toHaveBeenCalledWith(
+			expect.objectContaining({ sessionId: 'session-1', subscriptionName: expect.any(String) })
+		);
+
+		susFactorConfigured = true;
 		source.stop();
 	});
 

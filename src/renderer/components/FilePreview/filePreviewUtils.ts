@@ -1,28 +1,80 @@
-import { formatSize } from '../../../shared/formatters';
 import { isImageFile } from '../../../shared/gitUtils';
+import { isMediaStreamUrl } from '../../../shared/mediaTypes';
 import { isParquetPreviewMarker } from '../../../shared/parquet/preview';
+import { isSqlitePreviewMarker } from '../../../shared/sqlite/preview';
 import { getOpenedMediaKind } from '../../utils/mediaItems';
+import type { FileTreeIndices } from '../../utils/fileLinks';
 
 // ─── Image Cache ──────────────────────────────────────────────────────────────
 
-/** Global cache for loaded images to prevent re-fetching and flickering */
-export const imageCache = new Map<
-	string,
-	{ dataUrl: string; width?: number; height?: number; loadedAt: number }
->();
-
 /** Cache entries older than this are evicted (10 minutes) */
 export const IMAGE_CACHE_TTL = 10 * 60 * 1000;
+const IMAGE_CACHE_MAX_ENTRIES = 64;
+const IMAGE_CACHE_MAX_BYTES = 48 * 1024 * 1024; // 48 MB cap
 
-// Clean up old cache entries periodically
-setInterval(() => {
-	const now = Date.now();
-	for (const [key, value] of imageCache.entries()) {
-		if (now - value.loadedAt > IMAGE_CACHE_TTL) {
-			imageCache.delete(key);
+type ImageCacheEntry = { dataUrl: string; width?: number; height?: number; loadedAt: number };
+
+class BoundedImageCache extends Map<string, ImageCacheEntry> {
+	private totalBytes = 0;
+
+	override get(key: string): ImageCacheEntry | undefined {
+		const entry = super.get(key);
+		if (!entry) return undefined;
+		if (Date.now() - entry.loadedAt > IMAGE_CACHE_TTL) {
+			this.delete(key);
+			return undefined;
+		}
+		// Refresh LRU position
+		super.delete(key);
+		super.set(key, entry);
+		return entry;
+	}
+
+	override set(key: string, value: ImageCacheEntry): this {
+		// Local desktop raster images stream over `maestro-media://`; let Chromium's
+		// native image cache own them instead of duplicating entries in V8 memory.
+		if (isMediaStreamUrl(value.dataUrl)) return this;
+		if (this.has(key)) {
+			this.delete(key);
+		}
+		this.pruneExpired();
+		const bytes = value.dataUrl.length;
+		if (bytes > IMAGE_CACHE_MAX_BYTES) return this;
+		super.set(key, value);
+		this.totalBytes += bytes;
+		while (this.size > IMAGE_CACHE_MAX_ENTRIES || this.totalBytes > IMAGE_CACHE_MAX_BYTES) {
+			const oldest = this.keys().next().value;
+			if (oldest === undefined) break;
+			this.delete(oldest);
+		}
+		return this;
+	}
+
+	override delete(key: string): boolean {
+		const existing = super.get(key);
+		if (existing) {
+			this.totalBytes = Math.max(0, this.totalBytes - existing.dataUrl.length);
+		}
+		return super.delete(key);
+	}
+
+	override clear(): void {
+		this.totalBytes = 0;
+		super.clear();
+	}
+
+	private pruneExpired(): void {
+		const now = Date.now();
+		for (const [k, v] of super.entries()) {
+			if (now - v.loadedAt > IMAGE_CACHE_TTL) {
+				this.delete(k);
+			}
 		}
 	}
-}, IMAGE_CACHE_TTL);
+}
+
+/** Global cache for loaded images to prevent re-fetching and flickering */
+export const imageCache: Map<string, ImageCacheEntry> = new BoundedImageCache();
 
 // ─── Large File Thresholds ────────────────────────────────────────────────────
 
@@ -47,6 +99,16 @@ export const FAST_TIER_BYTES = 256 * 1024; // 256KB
 
 /** Lines above this route to Fast tier instead of Rich (catches dense narrow content). */
 export const FAST_TIER_LINES = 5_000;
+
+/**
+ * Bytes above this route non-markdown code files to Fast tier (`TextPreviewFast`)
+ * instead of unvirtualized `CodeSyntaxPreview`. Keeps large source files (e.g.
+ * 200 KB TypeScript) off the eager full-file Shiki span tree.
+ */
+export const CODE_FAST_TIER_BYTES = 48 * 1024; // 48KB
+
+/** Lines above this route non-markdown code files to Fast tier instead of Rich. */
+export const CODE_FAST_TIER_LINES = 1_200;
 
 /**
  * Bytes above this route to Giant tier (CodeMirror 6) instead of Fast.
@@ -78,6 +140,11 @@ export const LINE_LENGTH_GIANT_THRESHOLD = 10_000;
 
 export type PreviewTier = 'rich' | 'fast' | 'giant';
 
+export interface PickPreviewTierOptions {
+	isMarkdown?: boolean;
+	isCode?: boolean;
+}
+
 /**
  * Pick a preview tier based on file size shape. Pass `bytes` (content length),
  * `lines` (newline count + 1), and `maxLineLength` (longest single line).
@@ -99,13 +166,28 @@ export type PreviewTier = 'rich' | 'fast' | 'giant';
  * transcript) would otherwise demote a perfectly renderable note to Giant's
  * raw-source view, so markdown keeps the byte/line thresholds but ignores
  * maxLineLength.
+ *
+ * `isCode` lowers the Fast-tier threshold to `CODE_FAST_TIER_BYTES` /
+ * `CODE_FAST_TIER_LINES` (48 KB / 1,200 lines) for non-markdown code files so
+ * large source files virtualize via `TextPreviewFast` instead of building a
+ * massive non-virtualized Shiki DOM tree.
  */
 export function pickPreviewTier(
 	bytes: number,
 	lines: number,
 	maxLineLength = 0,
-	isMarkdown = false
+	isMarkdownOrOptions: boolean | PickPreviewTierOptions = false,
+	options?: { isCode?: boolean }
 ): PreviewTier {
+	const isMarkdown =
+		typeof isMarkdownOrOptions === 'boolean'
+			? isMarkdownOrOptions
+			: (isMarkdownOrOptions.isMarkdown ?? false);
+	const isCode =
+		typeof isMarkdownOrOptions === 'boolean'
+			? (options?.isCode ?? false)
+			: (isMarkdownOrOptions.isCode ?? false);
+
 	if (
 		bytes > GIANT_TIER_BYTES ||
 		lines > GIANT_TIER_LINES ||
@@ -113,7 +195,9 @@ export function pickPreviewTier(
 	) {
 		return 'giant';
 	}
-	if (bytes > FAST_TIER_BYTES || lines > FAST_TIER_LINES) {
+	const fastBytes = isCode && !isMarkdown ? CODE_FAST_TIER_BYTES : FAST_TIER_BYTES;
+	const fastLines = isCode && !isMarkdown ? CODE_FAST_TIER_LINES : FAST_TIER_LINES;
+	if (bytes > fastBytes || lines > fastLines) {
 		return 'fast';
 	}
 	return 'rich';
@@ -163,8 +247,8 @@ export interface FontScaleTargetView {
 	isMermaid: boolean;
 	/** CSV / TSV table view. */
 	isCsv: boolean;
-	/** Parquet grid, which owns its own row height and column widths. */
-	isParquet: boolean;
+	/** Parquet or SQLite viewer, which owns its own row height and column widths. */
+	isDataViewer: boolean;
 	/** JSONL viewer, including JSON under a jq filter. */
 	isJsonlView: boolean;
 	/** HTML being rendered in the sandboxed iframe (not shown as source). */
@@ -176,7 +260,7 @@ export interface FontScaleTargetView {
  *
  * Only where zoom actually moves type. The views that own their own layout -
  * images, the binary card, rendered HTML inside a sandboxed iframe we cannot
- * style, Mermaid diagrams, and the CSV / JSONL / parquet table viewers - are
+ * style, Mermaid diagrams, and the CSV / JSONL / parquet / SQLite table viewers - are
  * excluded: a
  * control that changes nothing reads as broken, which is exactly why Rich Mode
  * lost its copy of these buttons in Director's Notes.
@@ -187,11 +271,31 @@ export function canScaleFontForView(view: FontScaleTargetView): boolean {
 		!view.isImage &&
 		!view.isBinary &&
 		!view.isCsv &&
-		!view.isParquet &&
+		!view.isDataViewer &&
 		!view.isJsonlView &&
 		!view.isMermaid &&
 		!view.isRenderedHtml
 	);
+}
+
+// ─── Scroll Container ─────────────────────────────────────────────────────────
+
+/**
+ * Marks the element that scrolls a view which owns its own scroller.
+ *
+ * Most views scroll inside the preview's padded content column. The CSV and
+ * JSONL tables cannot: a sticky header pins to its nearest scrolling ancestor,
+ * so the table has to sit directly in the element that scrolls it on BOTH
+ * axes. Those views fill the column and scroll themselves, and tag that
+ * scroller with this attribute so keyboard scrolling, scroll restore, and the
+ * stats-bar collapse follow it.
+ */
+export const PREVIEW_SCROLLER_ATTR = 'data-preview-scroller';
+
+/** The element that actually scrolls the preview: a view's own tagged scroller, else the content column. */
+export function resolvePreviewScroller(content: HTMLElement | null): HTMLElement | null {
+	if (!content) return null;
+	return content.querySelector<HTMLElement>(`[${PREVIEW_SCROLLER_ATTR}]`) ?? content;
 }
 
 // ─── Language Detection ───────────────────────────────────────────────────────
@@ -367,8 +471,8 @@ export const isBinaryExtension = (filename: string): boolean => {
 
 /**
  * Whether a previewed file can go up as a GitHub Gist. A gist body is plain
- * text, so images, playable media, binaries, and the parquet marker (which
- * holds a path rather than the file) are all out, and so is an empty file -
+ * text, so images, playable media, binaries, and the parquet and SQLite
+ * markers (which hold a path rather than the file) are all out, and so is an empty file -
  * publishing one produces a gist with nothing in it.
  *
  * Shared so the FilePreview toolbar button and the file tab's overlay menu
@@ -382,28 +486,15 @@ export function isGistPublishableFile(filename: string, content: string): boolea
 	// Parquet is binary on disk but never arrives as content, so it is checked
 	// off the marker before the binary tests below (which the marker passes).
 	if (isParquetPreviewMarker(content)) return false;
+	// Same for a SQLite database: the marker is ASCII, so the content test
+	// below would pass it, and `.db3` / `.s3db` / `.sl3` are not binary extensions.
+	if (isSqlitePreviewMarker(content)) return false;
 	return !isBinaryExtension(filename) && !isBinaryContent(content);
 }
 
 // ─── Formatting ───────────────────────────────────────────────────────────────
 
-/** Format file size in human-readable format */
-export const formatFileSize = (bytes: number): string => {
-	if (bytes <= 0) return '0 B';
-	return formatSize(bytes);
-};
-
-/** Format ISO date/time for display */
-export const formatDateTime = (isoString: string): string => {
-	const date = new Date(isoString);
-	return date.toLocaleString(undefined, {
-		year: 'numeric',
-		month: 'short',
-		day: 'numeric',
-		hour: '2-digit',
-		minute: '2-digit',
-	});
-};
+export { formatDateTime } from '../../../shared/formatters';
 
 // ─── Markdown Helpers ─────────────────────────────────────────────────────────
 
@@ -444,34 +535,28 @@ export { toggleTaskCheckboxAtLine } from '../../utils/markdownTasks';
 export type { TaskToggleResult } from '../../utils/markdownTasks';
 
 /**
- * Normalize a POSIX-style path by resolving `.` and `..` segments.
- * Does not use Node's path module (runs in renderer).
+ * The project root a previewed file sits under, from its absolute path and
+ * `cwd` (its folder relative to that root, as `useFilePreviewHandlers` derives
+ * it). That `cwd` is `''` both for a file at the root and for one outside the
+ * project, so for an empty `cwd` the file tree decides: when the tree lists the
+ * file's own name at its top level, the file's folder is the root.
  */
-function normalizePosixPath(p: string): string {
-	const parts = p.split('/');
-	const resolved: string[] = [];
-	for (const part of parts) {
-		if (part === '.' || part === '') continue;
-		if (part === '..') {
-			resolved.pop();
-		} else {
-			resolved.push(part);
-		}
+export const deriveProjectRoot = (
+	filePath: string,
+	cwd?: string,
+	indices?: FileTreeIndices | null
+): string | undefined => {
+	if (!filePath) return undefined;
+	const slash = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'));
+	const name = filePath.slice(slash + 1);
+	if (!cwd) {
+		return slash > 0 && indices?.allPaths.has(name) ? filePath.slice(0, slash) : undefined;
 	}
-	return (p.startsWith('/') ? '/' : '') + resolved.join('/');
-}
-
-/** Resolve image path relative to markdown file directory */
-export const resolveImagePath = (src: string, markdownFilePath: string): string => {
-	if (src.startsWith('data:') || src.startsWith('http://') || src.startsWith('https://')) {
-		return src;
-	}
-
-	if (src.startsWith('/')) {
-		return src;
-	}
-
-	const markdownDir = markdownFilePath.substring(0, markdownFilePath.lastIndexOf('/'));
-	if (!markdownDir) return normalizePosixPath(src);
-	return normalizePosixPath(`${markdownDir}/${src}`);
+	const tail = `/${cwd}/${name}`;
+	const posixPath = filePath.replace(/\\/g, '/');
+	if (posixPath.endsWith(tail)) return filePath.slice(0, -tail.length);
+	const cwdIndex = posixPath.indexOf(`/${cwd}/`);
+	if (cwdIndex !== -1) return filePath.substring(0, cwdIndex);
+	const segmentIndex = posixPath.indexOf(`/${cwd.split('/')[0]}/`);
+	return segmentIndex !== -1 ? filePath.substring(0, segmentIndex) : undefined;
 };

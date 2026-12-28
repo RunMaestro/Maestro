@@ -6,7 +6,12 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { buildCueTemplateContext } from '../../../main/cue/cue-template-context-builder';
+import {
+	buildCueEnvVars,
+	buildCueTemplateContext,
+	projectCueEventPaths,
+} from '../../../main/cue/cue-template-context-builder';
+import { substituteTemplateVariables } from '../../../shared/templateVariables';
 import type { CueEvent, CueSubscription } from '../../../main/cue/cue-types';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -33,6 +38,125 @@ function createSubscription(overrides: Partial<CueSubscription> = {}): CueSubscr
 }
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
+describe('autorun.completed templates', () => {
+	const session = { id: 'rev', name: 'Reviewer', toolType: 'claude-code' as const, cwd: '/repo' };
+
+	it('fills the Auto Run variables and the shared source variables', () => {
+		const event = createEvent({
+			type: 'autorun.completed',
+			payload: {
+				sourceSession: 'Worker',
+				sourceSessionId: 'worker-id',
+				sourceAgentId: 'worker-id',
+				status: 'stopped',
+				durationMs: 61000,
+				documents: ['phase-1', 'sub/phase-2'],
+				completedTasks: 0,
+				totalTasks: 9,
+			},
+		});
+		const cue = buildCueTemplateContext(
+			event,
+			createSubscription({ event: 'autorun.completed' }),
+			'run'
+		);
+		const template = [
+			'{{CUE_EVENT_TYPE}}',
+			'{{CUE_SOURCE_SESSION}}',
+			'{{CUE_SOURCE_AGENT_ID}}',
+			'{{CUE_FROM_AGENT}}',
+			'{{CUE_AUTORUN_STATUS}}',
+			'{{CUE_SOURCE_STATUS}}',
+			'{{CUE_AUTORUN_COMPLETED_TASKS}}/{{CUE_AUTORUN_TOTAL_TASKS}}',
+			'{{CUE_AUTORUN_DOCS}}',
+			'{{CUE_SOURCE_DURATION}}',
+		].join('|');
+
+		expect(substituteTemplateVariables(template, { session, cue })).toBe(
+			'autorun.completed|Worker|worker-id|worker-id|stopped|stopped|0/9|phase-1, sub/phase-2|61000'
+		);
+	});
+
+	it('exports the Auto Run variables to a Command action environment', () => {
+		const event = createEvent({
+			type: 'autorun.completed',
+			payload: {
+				sourceSession: 'Worker',
+				sourceAgentId: 'worker-id',
+				status: 'failed',
+				durationMs: 610_000,
+				documents: ['phase-1', 'sub/phase-2'],
+				completedTasks: 3,
+				totalTasks: 9,
+			},
+		});
+		const cue = buildCueTemplateContext(
+			event,
+			createSubscription({ event: 'autorun.completed' }),
+			'run'
+		);
+
+		// Every variable the docs list for this event, under the name they give.
+		expect(buildCueEnvVars(cue)).toMatchObject({
+			CUE_SOURCE_SESSION: 'Worker',
+			CUE_SOURCE_AGENT_ID: 'worker-id',
+			CUE_SOURCE_DURATION: '610000',
+			CUE_AUTORUN_STATUS: 'failed',
+			CUE_AUTORUN_DOCS: 'phase-1, sub/phase-2',
+			CUE_AUTORUN_COMPLETED_TASKS: '3',
+			CUE_AUTORUN_TOTAL_TASKS: '9',
+		});
+	});
+
+	it('leaves the document list empty for a goal run', () => {
+		const event = createEvent({
+			type: 'autorun.completed',
+			payload: { sourceSession: 'Worker', status: 'completed', documents: [] },
+		});
+		const cue = buildCueTemplateContext(
+			event,
+			createSubscription({ event: 'autorun.completed' }),
+			'run'
+		);
+		expect(substituteTemplateVariables('[{{CUE_AUTORUN_DOCS}}]', { session, cue })).toBe('[]');
+	});
+});
+
+describe('host-mounted file and task execution templates', () => {
+	it.each(['file.changed', 'task.pending'] as const)('projects all path fields for %s', (type) => {
+		const event = createEvent({
+			type,
+			payload: {
+				path: '/mnt/box/home/dev/app/tasks.md',
+				directory: '/mnt/box/home/dev/app',
+				filename: 'tasks.md',
+				taskList: 'L1: work',
+				taskCount: 1,
+			},
+		});
+		const projected = projectCueEventPaths(event, { id: 'box', hostMountRoot: '/mnt/box' });
+		const cue = buildCueTemplateContext(projected, createSubscription({ event: type }), 'run');
+		const template =
+			'{{CUE_FILE_PATH}} {{CUE_FILE_DIR}}' +
+			(type === 'task.pending' ? ' {{CUE_TASK_FILE}} {{CUE_TASK_FILE_DIR}}' : '');
+		expect(
+			substituteTemplateVariables(template, {
+				session: { id: 'remote', name: 'Remote', toolType: 'claude-code', cwd: '/home/dev/app' },
+				cue,
+			})
+		).toBe(
+			'/home/dev/app/tasks.md /home/dev/app' +
+				(type === 'task.pending' ? ' /home/dev/app/tasks.md /home/dev/app' : '')
+		);
+		expect(event.payload.path).toBe('/mnt/box/home/dev/app/tasks.md');
+		expect(projected.payload.taskList).toBe('L1: work');
+	});
+	it('leaves non-file events and unmounted sessions unchanged', () => {
+		const event = createEvent({ type: 'agent.completed', payload: { path: '/mnt/box/report' } });
+		expect(projectCueEventPaths(event, { id: 'box', hostMountRoot: '/mnt/box' })).toBe(event);
+		expect(projectCueEventPaths(createEvent(), { id: 'box' }).payload).toEqual({});
+	});
+});
 
 describe('cue-template-context-builder', () => {
 	describe('base enricher (all event types)', () => {
@@ -308,6 +432,48 @@ describe('cue-template-context-builder', () => {
 			const ctx = buildCueTemplateContext(event, createSubscription(), 'run-1');
 
 			expect(ctx.sourceStatus).toBe('false');
+		});
+	});
+	describe('wake and idle enrichers', () => {
+		it('surfaces how long the computer slept', () => {
+			const ctx = buildCueTemplateContext(
+				createEvent({
+					type: 'system.wake',
+					payload: { slept_at: '2026-12-27T05:00:00.000Z', sleep_minutes: 480 },
+				}),
+				createSubscription({ event: 'system.wake' }),
+				'run-1'
+			);
+			expect(ctx.sleptAt).toBe('2026-12-27T05:00:00.000Z');
+			expect(ctx.sleepMinutes).toBe('480');
+		});
+
+		it('surfaces how long the agent has been idle', () => {
+			const ctx = buildCueTemplateContext(
+				createEvent({
+					type: 'agent.idle',
+					payload: { idle_since: '2026-12-27T15:00:00.000Z', idle_minutes: 5 },
+				}),
+				createSubscription({ event: 'agent.idle' }),
+				'run-1'
+			);
+			expect(ctx.idleSince).toBe('2026-12-27T15:00:00.000Z');
+			expect(ctx.idleMinutes).toBe('5');
+		});
+	});
+
+	describe('presence enricher', () => {
+		it('surfaces the reason and the absence for presence.return and presence.leave', () => {
+			for (const type of ['presence.return', 'presence.leave'] as const) {
+				const event = createEvent({
+					type,
+					payload: { reason: 'unlock', away_since: '2026-10-07T09:00:00.000Z', away_minutes: 45 },
+				});
+				const ctx = buildCueTemplateContext(event, createSubscription({ event: type }), 'run-1');
+				expect(ctx.presenceReason).toBe('unlock');
+				expect(ctx.awaySince).toBe('2026-10-07T09:00:00.000Z');
+				expect(ctx.awayMinutes).toBe('45');
+			}
 		});
 	});
 });

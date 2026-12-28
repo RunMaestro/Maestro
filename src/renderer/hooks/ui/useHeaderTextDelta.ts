@@ -1,11 +1,10 @@
 /**
  * Correct the Left Bar header's width thresholds for the current interface font.
  *
- * Those thresholds ("show the wordmark at >= 232px", "show the OFFLINE label at
- * >= 256px") are pixel literals, measured when Maestro was always Roboto Mono at
+ * Those thresholds ("show the wordmark at >= 232px") are pixel literals, measured when Maestro was always Roboto Mono at
  * a 14px root. The interface font is a user setting now, so a proportional face
  * at a larger root renders the same strings wider and the header's own labels
- * collide - which is what put the OFFLINE pill underneath the hamburger.
+ * collide - which is what once put the LIVE pill underneath the hamburger.
  *
  * Rather than re-deriving each threshold from scratch (which would need every
  * constant split into its icon/padding share and its text share, and would rot
@@ -18,8 +17,9 @@
 import { useMemo } from 'react';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { measureTextWidth } from '../../utils/measureTextWidth';
-import { withMonoFallback, WORDMARK_FONT_STACK } from '../../../shared/fontStack';
+import { withMonoFallback } from '../../../shared/fontStack';
 import { resolveSurfaceFontSize } from '../../../shared/typography';
+import { layoutWordmark } from '../../../shared/wordmark';
 
 /**
  * The font the header's width constants were calibrated against: Maestro's
@@ -30,15 +30,12 @@ import { resolveSurfaceFontSize } from '../../../shared/typography';
 const BASELINE_FONT_FAMILY = 'Roboto Mono, Menlo, "Courier New", monospace';
 const BASELINE_ROOT_PX = 14;
 
-/** The wordmark: `text-lg font-bold tracking-widest`. */
-const WORDMARK_TEXT = 'MAESTRO';
-const WORDMARK_SIZE_EM = 1.125; // text-lg
-const WORDMARK_TRACKING_EM = 0.1; // tracking-widest
+/** The header draws `<Wordmark>` at `text-lg`, so this is its width in root ems. */
+const WORDMARK_WIDTH_REM = 1.125 * layoutWordmark().widthEm;
 
 /**
- * The LIVE toggle's label. Measured with the wider of the two strings it can
- * hold: a threshold that only fits "LIVE" would let "OFFLINE" collide, and
- * OFFLINE is the state the app spends most of its time in.
+ * The LIVE toggle's label, which only Studio's header still draws. Measured with
+ * the longest string it has held, so "Live" and "Web" always fit.
  */
 const LIVE_LABEL_TEXT = 'OFFLINE';
 const LIVE_LABEL_SIZE_PX = 10; // text-2xs
@@ -46,7 +43,7 @@ const LIVE_LABEL_SIZE_PX = 10; // text-2xs
 export interface HeaderTextDelta {
 	/** Extra px the wordmark needs versus the baseline font. >= 0. */
 	wordmark: number;
-	/** Extra px the LIVE/OFFLINE label needs versus the baseline font. >= 0. */
+	/** Extra px Studio's LIVE label needs versus the baseline font. >= 0. */
 	liveLabel: number;
 	/**
 	 * How much larger the root is than the baseline 14px, as a multiplier. >= 1.
@@ -92,23 +89,10 @@ export function useHeaderTextDelta(): HeaderTextDelta {
 		const rootPx = resolveSurfaceFontSize(fontSize, fontSize, fontZoom);
 		const family = withMonoFallback(fontFamily);
 
-		const wordmarkPx = rootPx * WORDMARK_SIZE_EM;
-		const baselineWordmarkPx = BASELINE_ROOT_PX * WORDMARK_SIZE_EM;
-
 		return {
-			// Measured in the BRAND font on both sides, not the interface font.
-			// The wordmark is pinned to WORDMARK_FONT_STACK (see Wordmark.tsx), so
-			// changing the interface font no longer changes its width - only the
-			// root size does, since `text-lg` is a rem size. Measuring it against
-			// the interface family would reserve header width for a widening that
-			// cannot happen, and would hide the wordmark earlier than necessary.
-			wordmark: widthDelta(
-				WORDMARK_TEXT,
-				`bold ${wordmarkPx}px ${WORDMARK_FONT_STACK}`,
-				`bold ${baselineWordmarkPx}px ${WORDMARK_FONT_STACK}`,
-				wordmarkPx * WORDMARK_TRACKING_EM,
-				baselineWordmarkPx * WORDMARK_TRACKING_EM
-			),
+			// Computed, not measured: the mark is outlines (see Wordmark.tsx), so
+			// only the root size changes its width, never the interface font.
+			wordmark: Math.max(0, rootPx - BASELINE_ROOT_PX) * WORDMARK_WIDTH_REM,
 			liveLabel: widthDelta(
 				LIVE_LABEL_TEXT,
 				// This label is `text-2xs`, an absolute size, so it does NOT grow

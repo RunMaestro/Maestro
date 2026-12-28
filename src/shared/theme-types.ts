@@ -26,10 +26,12 @@ export type ThemeId =
 	| 'gruvbox-dark'
 	| 'olive-nights'
 	| 'indigo-blue'
+	| 'maesbro'
 	| 'catppuccin-latte'
 	| 'ayu-light'
 	| 'pedurple'
 	| 'maestros-choice'
+	| 'maestro-hall'
 	| 'dre-synth'
 	| 'winamp'
 	| 'custom';
@@ -98,6 +100,22 @@ export interface ThemeColors {
 	warning: string;
 	/** Error state color (red tones) */
 	error: string;
+	/**
+	 * Text color for use ON success backgrounds. Optional: when unset it is
+	 * derived via `getStatusForeground` so every theme clears WCAG AA contrast.
+	 * Published as `--success-fg` by `useThemeStyles`.
+	 */
+	successForeground?: string;
+	/**
+	 * Text color for use ON warning backgrounds. Optional: derived via
+	 * `getStatusForeground` when unset. Published as `--warning-fg`.
+	 */
+	warningForeground?: string;
+	/**
+	 * Text color for use ON error backgrounds. Optional: derived via
+	 * `getStatusForeground` when unset. Published as `--error-fg`.
+	 */
+	errorForeground?: string;
 
 	/**
 	 * Background for a row or control under the pointer. Optional: when unset
@@ -113,9 +131,10 @@ export interface ThemeColors {
 	 */
 	accentHover?: string;
 	/**
-	 * Surface for something raised above `bgMain` (a popover, a card, a menu).
-	 * Optional: derived by lifting `bgMain` toward white on dark themes and
-	 * toward black on light ones. Published as `--surface-elevated`.
+	 * Fill for something floating above the app (a popover, a menu, a hover
+	 * card). Optional: derived one step past `bgActivity` toward `textMain`, so
+	 * it differs from every base surface (see `getElevatedSurfaceColors` in
+	 * `src/renderer/utils/elevatedSurface.ts`). Published as `--surface-elevated`.
 	 */
 	surfaceElevated?: string;
 
@@ -175,10 +194,12 @@ export function isValidThemeId(id: string): id is ThemeId {
 		'gruvbox-dark',
 		'olive-nights',
 		'indigo-blue',
+		'maesbro',
 		'catppuccin-latte',
 		'ayu-light',
 		'pedurple',
 		'maestros-choice',
+		'maestro-hall',
 		'dre-synth',
 		'winamp',
 		'custom',

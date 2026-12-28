@@ -16,6 +16,7 @@ const mockCloseCueDb = vi.fn();
 const mockPruneCueEvents = vi.fn();
 const mockGetLastHeartbeat = vi.fn<() => number | null>();
 const mockFailOrphanedRunningEvents = vi.fn<(message: string) => number>(() => 0);
+const mockQuarantineCorruptCueDb = vi.fn<() => string | null>();
 
 vi.mock('../../../main/cue/cue-db', () => ({
 	initCueDb: (...args: unknown[]) => mockInitCueDb(...args),
@@ -23,6 +24,7 @@ vi.mock('../../../main/cue/cue-db', () => ({
 	pruneCueEvents: (...args: unknown[]) => mockPruneCueEvents(...args),
 	failOrphanedRunningEvents: (message: string) => mockFailOrphanedRunningEvents(message),
 	getLastHeartbeat: () => mockGetLastHeartbeat(),
+	quarantineCorruptCueDb: () => mockQuarantineCorruptCueDb(),
 }));
 
 const mockCaptureException = vi.fn();
@@ -37,6 +39,8 @@ import {
 	SLEEP_THRESHOLD_MS,
 } from '../../../main/cue/cue-recovery-service';
 import type { CueConfig, CueEvent, CueSubscription } from '../../../main/cue/cue-types';
+
+const pruneOptions = expect.objectContaining({ orphanedMessage: ORPHANED_RUN_MESSAGE });
 
 function baseConfig(subscriptions: CueSubscription[]): CueConfig {
 	return {
@@ -68,7 +72,7 @@ describe('cue-recovery-service', () => {
 
 			expect(result.ok).toBe(true);
 			expect(mockInitCueDb).toHaveBeenCalledOnce();
-			expect(mockPruneCueEvents).toHaveBeenCalledWith(EVENT_PRUNE_AGE_MS);
+			expect(mockPruneCueEvents).toHaveBeenCalledWith(EVENT_PRUNE_AGE_MS, pruneOptions);
 		});
 
 		it('settles runs a killed engine left running, and says so', () => {
@@ -101,7 +105,7 @@ describe('cue-recovery-service', () => {
 
 			service.init();
 
-			expect(mockPruneCueEvents).toHaveBeenCalledWith(30 * 24 * 60 * 60 * 1000);
+			expect(mockPruneCueEvents).toHaveBeenCalledWith(30 * 24 * 60 * 60 * 1000, pruneOptions);
 		});
 
 		it('falls back to EVENT_PRUNE_AGE_MS when the setting is unusable', () => {
@@ -117,7 +121,7 @@ describe('cue-recovery-service', () => {
 
 				service.init();
 
-				expect(mockPruneCueEvents).toHaveBeenCalledWith(EVENT_PRUNE_AGE_MS);
+				expect(mockPruneCueEvents).toHaveBeenCalledWith(EVENT_PRUNE_AGE_MS, pruneOptions);
 			}
 		});
 
@@ -134,8 +138,42 @@ describe('cue-recovery-service', () => {
 			days = 21;
 			service.init();
 
-			expect(mockPruneCueEvents).toHaveBeenNthCalledWith(1, 7 * 24 * 60 * 60 * 1000);
-			expect(mockPruneCueEvents).toHaveBeenNthCalledWith(2, 21 * 24 * 60 * 60 * 1000);
+			expect(mockPruneCueEvents).toHaveBeenNthCalledWith(1, 7 * 24 * 60 * 60 * 1000, pruneOptions);
+			expect(mockPruneCueEvents).toHaveBeenNthCalledWith(2, 21 * 24 * 60 * 60 * 1000, pruneOptions);
+		});
+
+		it('hands the prune the resolver that finds tokens and providers', () => {
+			const resolveRunAttribution = vi.fn();
+			createCueRecoveryService({
+				onLog: vi.fn(),
+				getSessions: () => new Map(),
+				onDispatch: vi.fn(),
+				resolveRunAttribution,
+			}).init();
+
+			expect(mockPruneCueEvents).toHaveBeenCalledWith(
+				EVENT_PRUNE_AGE_MS,
+				expect.objectContaining({ resolveAttribution: resolveRunAttribution })
+			);
+		});
+
+		it('starts anyway and reports it when the background prune fails', async () => {
+			const pruneError = new Error('stats database is not ready');
+			mockPruneCueEvents.mockRejectedValueOnce(pruneError);
+			const onLog = vi.fn();
+			const service = createCueRecoveryService({
+				onLog,
+				getSessions: () => new Map(),
+				onDispatch: vi.fn(),
+			});
+
+			expect(service.init().ok).toBe(true);
+			await vi.waitFor(() =>
+				expect(onLog).toHaveBeenCalledWith('warn', expect.stringContaining(pruneError.message))
+			);
+			expect(mockCaptureException).toHaveBeenCalledWith(pruneError, {
+				extra: { operation: 'cue.pruneHistory' },
+			});
 		});
 
 		it('returns ok=false and logs/captures when DB init throws', () => {
@@ -185,6 +223,128 @@ describe('cue-recovery-service', () => {
 				expect(result.error).toBeInstanceOf(Error);
 				expect(result.error.message).toBe('plain string failure');
 			}
+		});
+
+		it('explains a database fenced by a newer build, without reporting it to Sentry', () => {
+			// What 1.0.5 hit after a 1.1.x-RC installed the receipt reader floor.
+			const fenced = Object.assign(new Error('no such function: maestro_cue_receipt_reader'), {
+				code: 'SQLITE_ERROR',
+			});
+			mockInitCueDb.mockImplementation(() => {
+				throw fenced;
+			});
+			const onLog = vi.fn();
+			const service = createCueRecoveryService({
+				onLog,
+				getSessions: () => new Map(),
+				onDispatch: vi.fn(),
+			});
+
+			const result = service.init();
+
+			expect(result.ok).toBe(false);
+			if (!result.ok) expect(result.error).toBe(fenced);
+			expect(onLog).toHaveBeenCalledWith(
+				'warn',
+				expect.stringContaining('upgraded by a newer Maestro build')
+			);
+			expect(mockCaptureException).not.toHaveBeenCalled();
+			// Not corruption: the newer build's data must never be moved aside.
+			expect(mockQuarantineCorruptCueDb).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('init with a corrupt database', () => {
+		function corruptError(): Error {
+			return Object.assign(new Error('database disk image is malformed'), {
+				code: 'SQLITE_CORRUPT',
+			});
+		}
+
+		function makeService(onLog = vi.fn()) {
+			return createCueRecoveryService({ onLog, getSessions: () => new Map(), onDispatch: vi.fn() });
+		}
+
+		beforeEach(() => {
+			mockInitCueDb.mockReset();
+			mockPruneCueEvents.mockReset();
+			mockQuarantineCorruptCueDb.mockReset();
+			mockQuarantineCorruptCueDb.mockReturnValue('/data/cue.corrupt-stamp.db');
+		});
+
+		it('moves the file aside and starts on a new one when init finds corruption', () => {
+			const dbError = corruptError();
+			mockInitCueDb.mockImplementationOnce(() => {
+				throw dbError;
+			});
+			const onLog = vi.fn();
+
+			const result = makeService(onLog).init();
+
+			expect(result.ok).toBe(true);
+			expect(mockQuarantineCorruptCueDb).toHaveBeenCalledOnce();
+			expect(mockInitCueDb).toHaveBeenCalledTimes(2);
+			expect(mockPruneCueEvents).toHaveBeenCalledOnce();
+			expect(onLog).toHaveBeenCalledWith('warn', expect.stringContaining('moved it aside'));
+			expect(mockCaptureException).toHaveBeenCalledWith(dbError, {
+				extra: { operation: 'cue.dbCorruptRecovered' },
+			});
+		});
+
+		it('recovers when corruption only shows on the first write (prune)', () => {
+			mockPruneCueEvents.mockImplementationOnce(() => {
+				throw corruptError();
+			});
+
+			const result = makeService().init();
+
+			expect(result.ok).toBe(true);
+			expect(mockQuarantineCorruptCueDb).toHaveBeenCalledOnce();
+			expect(mockInitCueDb).toHaveBeenCalledTimes(2);
+			expect(mockPruneCueEvents).toHaveBeenCalledTimes(2);
+		});
+
+		it('fails as before when the file cannot be moved aside', () => {
+			const dbError = corruptError();
+			mockInitCueDb.mockImplementation(() => {
+				throw dbError;
+			});
+			mockQuarantineCorruptCueDb.mockReturnValue(null);
+
+			const result = makeService().init();
+
+			expect(result.ok).toBe(false);
+			expect(mockInitCueDb).toHaveBeenCalledOnce();
+			expect(mockCaptureException).toHaveBeenCalledWith(dbError, {
+				extra: { operation: 'cue.dbInit' },
+			});
+		});
+
+		it('fails when the new database fails too, and tries only once', () => {
+			const retryError = new Error('disk I/O error');
+			mockInitCueDb
+				.mockImplementationOnce(() => {
+					throw corruptError();
+				})
+				.mockImplementationOnce(() => {
+					throw retryError;
+				});
+
+			const result = makeService().init();
+
+			expect(result.ok).toBe(false);
+			if (!result.ok) expect(result.error).toBe(retryError);
+			expect(mockQuarantineCorruptCueDb).toHaveBeenCalledOnce();
+			expect(mockInitCueDb).toHaveBeenCalledTimes(2);
+		});
+
+		it('never moves the file aside for an error that is not corruption', () => {
+			mockInitCueDb.mockImplementationOnce(() => {
+				throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+			});
+
+			expect(makeService().init().ok).toBe(false);
+			expect(mockQuarantineCorruptCueDb).not.toHaveBeenCalled();
 		});
 	});
 

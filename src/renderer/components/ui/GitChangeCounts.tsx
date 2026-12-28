@@ -9,12 +9,17 @@
  * Line-level counts only exist for the active agent (git status polling skips
  * numstat for the others), so when they're all zero but files did change this
  * degrades to a plain changed-file count rather than rendering nothing.
+ *
+ * Counts are magnitudes here (`662K`); `formatGitChangeSummary()` carries the
+ * exact figures for the tooltip.
  */
 
 import { memo } from 'react';
 import { FileDiff, FileEdit, Minus, Plus } from 'lucide-react';
+import { formatNumberWhole } from '../../../shared/formatters';
 import type { GitChangeTotals } from '../../../shared/gitUtils';
 import type { Theme } from '../../types';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 
 export interface GitChangeCountsProps {
 	theme: Theme;
@@ -33,7 +38,18 @@ export const GitChangeCounts = memo(function GitChangeCounts({
 	iconClassName = 'w-3 h-3',
 }: GitChangeCountsProps) {
 	const { fileCount, additions, deletions, modified } = totals;
+	const studio = useSettingsStore(selectStudioEnabled);
 	if (fileCount <= 0) return null;
+
+	// These line counts leave out new files, so in Studio they would disagree
+	// with the review they open. The file count is the same in both.
+	if (studio) {
+		return (
+			<span className={className} data-testid="git-change-counts">
+				{formatNumberWhole(fileCount)} {fileCount === 1 ? 'file' : 'files'}
+			</span>
+		);
+	}
 
 	// Fallback readout: files changed, but nobody counted the lines.
 	if (additions === 0 && deletions === 0 && modified === 0) {
@@ -41,7 +57,7 @@ export const GitChangeCounts = memo(function GitChangeCounts({
 			<span className={className} data-testid="git-change-counts">
 				<span className="flex items-center gap-0.5" style={{ color: theme.colors.textDim }}>
 					<FileDiff className={iconClassName} />
-					{fileCount}
+					{formatNumberWhole(fileCount)}
 				</span>
 			</span>
 		);
@@ -50,21 +66,21 @@ export const GitChangeCounts = memo(function GitChangeCounts({
 	return (
 		<span className={className} data-testid="git-change-counts">
 			{additions > 0 && (
-				<span className="flex items-center gap-0.5 text-green-500">
+				<span className="flex items-center gap-0.5" style={{ color: theme.colors.success }}>
 					<Plus className={iconClassName} />
-					{additions}
+					{formatNumberWhole(additions)}
 				</span>
 			)}
 			{deletions > 0 && (
-				<span className="flex items-center gap-0.5 text-red-500">
+				<span className="flex items-center gap-0.5" style={{ color: theme.colors.error }}>
 					<Minus className={iconClassName} />
-					{deletions}
+					{formatNumberWhole(deletions)}
 				</span>
 			)}
 			{modified > 0 && (
-				<span className="flex items-center gap-0.5 text-orange-500">
+				<span className="flex items-center gap-0.5" style={{ color: theme.colors.warning }}>
 					<FileEdit className={iconClassName} />
-					{modified}
+					{formatNumberWhole(modified)}
 				</span>
 			)}
 		</span>

@@ -6,13 +6,21 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { renderHook, act } from '@testing-library/react';
+import { renderHook, act, render, screen, fireEvent } from '@testing-library/react';
 import React, { ReactNode } from 'react';
 import {
 	InlineWizardProvider,
 	useInlineWizardContext,
 } from '../../../renderer/contexts/InlineWizardContext';
 import type { PreviousUIState } from '../../../renderer/hooks/batch/useInlineWizard';
+import { LayerStackProvider } from '../../../renderer/contexts/LayerStackContext';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import { WizardModePrompt } from '../../../renderer/components/InlineWizard/WizardModePrompt';
+import { WizardInputPanel } from '../../../renderer/components/InlineWizard/WizardInputPanel';
+import { WizardConversationView } from '../../../renderer/components/InlineWizard/WizardConversationView';
+import { PlaybookChoicePanel } from '../../../renderer/components/Wizard/screens/DirectorySelectionScreen/components/PlaybookChoicePanel';
+import { createMockTheme } from '../../helpers/mockTheme';
+import type { Session } from '../../../renderer/types';
 
 // Mock the dependencies used by useInlineWizard
 vi.mock('../../../renderer/services/wizardIntentParser', () => ({
@@ -757,6 +765,208 @@ describe('InlineWizardContext', () => {
 			// This test verifies the context value structure is consistent
 			expect(consumer1.current.isWizardActive).toBe(true);
 			// consumer2 has its own instance in this test setup
+		});
+	});
+
+	describe('crewCompatible state', () => {
+		it('defaults crewCompatible to false and isolates toggles per tab', async () => {
+			const { result } = renderHook(() => useInlineWizardContext(), {
+				wrapper: createWrapper(),
+			});
+
+			expect(result.current.crewCompatible).toBe(false);
+
+			await act(async () => {
+				await result.current.startWizard(
+					undefined,
+					undefined,
+					'/proj',
+					'claude-code',
+					'Project',
+					'tab-1'
+				);
+				await result.current.startWizard(
+					undefined,
+					undefined,
+					'/proj',
+					'claude-code',
+					'Project',
+					'tab-2'
+				);
+			});
+
+			act(() => {
+				result.current.setCrewCompatible(true, 'tab-1');
+			});
+
+			expect(result.current.getStateForTab('tab-1')?.crewCompatible).toBe(true);
+			expect(result.current.getStateForTab('tab-2')?.crewCompatible).toBeFalsy();
+		});
+	});
+
+	describe('Crew-compatible Playbook UI gating', () => {
+		const theme = createMockTheme();
+		const originalEncore = useSettingsStore.getState().encoreFeatures;
+
+		afterEach(() => {
+			act(() => {
+				useSettingsStore.setState({ encoreFeatures: originalEncore });
+			});
+		});
+
+		const createMinimalSession = (): Session =>
+			({
+				id: 'session-1',
+				name: 'Test Session',
+				toolType: 'claude-code',
+				inputMode: 'ai',
+				activeTabId: 'tab-1',
+				aiTabs: [{ id: 'tab-1', logs: [], state: 'idle' }],
+			}) as unknown as Session;
+
+		it('renders zero Crew playbook toggles when encoreFeatures.crew is false', () => {
+			useSettingsStore.setState({
+				encoreFeatures: { ...originalEncore, crew: false },
+			});
+
+			const inputRef = React.createRef<HTMLTextAreaElement>();
+
+			render(
+				<LayerStackProvider>
+					<WizardModePrompt
+						theme={theme}
+						isOpen={true}
+						onSelectMode={vi.fn()}
+						onSetGoal={vi.fn()}
+						onClose={vi.fn()}
+						crewCompatible={false}
+						onToggleCrewCompatible={vi.fn()}
+					/>
+					<WizardInputPanel
+						session={createMinimalSession()}
+						theme={theme}
+						inputValue=""
+						setInputValue={vi.fn()}
+						inputRef={inputRef}
+						handleInputKeyDown={vi.fn()}
+						handlePaste={vi.fn()}
+						processInput={vi.fn()}
+						stagedImages={[]}
+						setStagedImages={vi.fn()}
+						toggleInputMode={vi.fn()}
+						confidence={85}
+						canAttachImages={false}
+						isBusy={false}
+						onExitWizard={vi.fn()}
+						enterToSend={true}
+						setEnterToSend={vi.fn()}
+						crewCompatible={true}
+						onToggleCrewCompatible={vi.fn()}
+					/>
+					<WizardConversationView
+						theme={theme}
+						conversationHistory={[]}
+						confidence={90}
+						ready={true}
+						onLetsGo={vi.fn()}
+						crewCompatible={true}
+					/>
+					<PlaybookChoicePanel
+						theme={theme}
+						show={true}
+						isSkipping={false}
+						skipError={null}
+						onSkip={vi.fn()}
+						crewCompatible={false}
+						onToggleCrewCompatible={vi.fn()}
+					/>
+				</LayerStackProvider>
+			);
+
+			expect(screen.queryByTestId('wizard-mode-crew-playbook-toggle')).toBeNull();
+			expect(screen.queryByTestId('inline-wizard-crew-playbook-toggle')).toBeNull();
+			expect(screen.queryByTestId('inline-wizard-crew-playbook-status')).toBeNull();
+			expect(screen.queryByTestId('onboarding-wizard-crew-playbook-toggle')).toBeNull();
+		});
+
+		it('renders and toggles Crew playbook controls when encoreFeatures.crew is true', () => {
+			useSettingsStore.setState({
+				encoreFeatures: { ...originalEncore, crew: true },
+			});
+
+			const onModeToggle = vi.fn();
+			const onInputToggle = vi.fn();
+			const onOnboardingToggle = vi.fn();
+			const inputRef = React.createRef<HTMLTextAreaElement>();
+
+			render(
+				<LayerStackProvider>
+					<WizardModePrompt
+						theme={theme}
+						isOpen={true}
+						onSelectMode={vi.fn()}
+						onSetGoal={vi.fn()}
+						onClose={vi.fn()}
+						crewCompatible={false}
+						onToggleCrewCompatible={onModeToggle}
+					/>
+					<WizardInputPanel
+						session={createMinimalSession()}
+						theme={theme}
+						inputValue=""
+						setInputValue={vi.fn()}
+						inputRef={inputRef}
+						handleInputKeyDown={vi.fn()}
+						handlePaste={vi.fn()}
+						processInput={vi.fn()}
+						stagedImages={[]}
+						setStagedImages={vi.fn()}
+						toggleInputMode={vi.fn()}
+						confidence={85}
+						canAttachImages={false}
+						isBusy={false}
+						onExitWizard={vi.fn()}
+						enterToSend={true}
+						setEnterToSend={vi.fn()}
+						crewCompatible={true}
+						onToggleCrewCompatible={onInputToggle}
+					/>
+					<WizardConversationView
+						theme={theme}
+						conversationHistory={[]}
+						confidence={90}
+						ready={true}
+						onLetsGo={vi.fn()}
+						crewCompatible={true}
+					/>
+					<PlaybookChoicePanel
+						theme={theme}
+						show={true}
+						isSkipping={false}
+						skipError={null}
+						onSkip={vi.fn()}
+						crewCompatible={false}
+						onToggleCrewCompatible={onOnboardingToggle}
+					/>
+				</LayerStackProvider>
+			);
+
+			const modeToggle = screen.getByTestId('wizard-mode-crew-playbook-toggle');
+			expect(modeToggle.getAttribute('aria-checked')).toBe('false');
+			fireEvent.click(modeToggle);
+			expect(onModeToggle).toHaveBeenCalledWith(true);
+
+			const inputToggle = screen.getByTestId('inline-wizard-crew-playbook-toggle');
+			expect(inputToggle.getAttribute('aria-pressed')).toBe('true');
+			fireEvent.click(inputToggle);
+			expect(onInputToggle).toHaveBeenCalledTimes(1);
+
+			expect(screen.getByTestId('inline-wizard-crew-playbook-status')).toBeTruthy();
+
+			const onboardingToggle = screen.getByTestId('onboarding-wizard-crew-playbook-toggle');
+			expect(onboardingToggle.getAttribute('aria-pressed')).toBe('false');
+			fireEvent.click(onboardingToggle);
+			expect(onOnboardingToggle).toHaveBeenCalledWith(true);
 		});
 	});
 });

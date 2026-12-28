@@ -1,3 +1,4 @@
+import { Fragment } from 'react';
 import {
 	X,
 	Zap,
@@ -18,7 +19,6 @@ import {
 } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import type { Theme } from '../types';
-import { formatShortcutKeys } from '../utils/shortcutFormatter';
 import { DEFAULT_SHORTCUTS } from '../constants/shortcuts';
 import { openUrl } from '../utils/openUrl';
 import { buildMaestroUrl } from '../utils/buildMaestroUrl';
@@ -27,7 +27,7 @@ import { useResizableModal } from '../hooks/ui/useResizableModal';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { CUE_COLOR } from '../../shared/cue-pipeline-types';
 import { ResizeHandles } from './ui/ResizeHandles';
-import { formatMetaKey } from '../utils/shortcutFormatter';
+import { ShortcutKeys } from './ui/ShortcutKeys';
 
 interface CueHelpContentProps {
 	theme: Theme;
@@ -48,11 +48,13 @@ export interface CueHelpModalProps {
  * reads clearly. Width is sized to the text column, not the host modal.
  */
 export function CueHelpModal({ theme, onClose, cueShortcutKeys }: CueHelpModalProps) {
-	useModalLayer(MODAL_PRIORITIES.CUE_HELP, 'Maestro Cue Guide', onClose);
 	const resizableModal = useResizableModal({
 		resizeKey: 'cue-help',
 		defaultSize: { width: 820, height: 760 },
 		minSize: { width: 560, height: 420 },
+	});
+	useModalLayer(MODAL_PRIORITIES.CUE_HELP, 'Maestro Cue Guide', onClose, {
+		containerRef: resizableModal.modalRef,
 	});
 
 	return createPortal(
@@ -425,6 +427,36 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 					</div>
 					<div>
 						<p>
+							<strong style={{ color: theme.colors.textMain }}>Auto Run Completed</strong>{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								autorun.completed
+							</code>
+						</p>
+						<p className="mt-1">
+							Fires once when an agent&apos;s Auto Run ends, whether it completed, was stopped, or
+							failed. Requires{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								source_session
+							</code>{' '}
+							or{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								source_session_ids
+							</code>{' '}
+							(the agent whose Auto Run to wait for, by name or by id). Use it to have another agent
+							review a playbook&apos;s work.
+						</p>
+					</div>
+					<div>
+						<p>
 							<strong style={{ color: theme.colors.textMain }}>Task Pending</strong>{' '}
 							<code
 								className="px-1 rounded text-xs"
@@ -504,6 +536,132 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 								style={{ backgroundColor: theme.colors.bgActivity }}
 							>
 								{'{{CUE_SOURCE_AGENT_ID}}'}
+							</code>
+							.
+						</p>
+					</div>
+					<div>
+						<p>
+							<strong style={{ color: theme.colors.textMain }}>User Returns / User Leaves</strong>{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								presence.return
+							</code>{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								presence.leave
+							</code>
+						</p>
+						<p className="mt-1">
+							Fires when you come back to this machine (unlock, or your first keystroke after going
+							idle) or once you have been away from it for{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								away_minutes
+							</code>{' '}
+							(default 10). A return can wait{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								settle_minutes
+							</code>{' '}
+							before firing and is dropped if you lock or leave again first. Exposes{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								{'{{CUE_AWAY_MINUTES}}'}
+							</code>
+							,{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								{'{{CUE_AWAY_SINCE}}'}
+							</code>
+							, and{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								{'{{CUE_PRESENCE_REASON}}'}
+							</code>
+							.
+						</p>
+					</div>
+					<div>
+						<p>
+							<strong style={{ color: theme.colors.textMain }}>Computer Wakes</strong>{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								system.wake
+							</code>
+						</p>
+						<p className="mt-1">
+							Fires a few seconds after this computer wakes from a sleep of at least{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								min_sleep_minutes
+							</code>{' '}
+							(default 1). It does not wait for you to come back. Exposes{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								{'{{CUE_SLEEP_MINUTES}}'}
+							</code>{' '}
+							and{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								{'{{CUE_SLEPT_AT}}'}
+							</code>
+							.
+						</p>
+					</div>
+					<div>
+						<p>
+							<strong style={{ color: theme.colors.textMain }}>Agent Idle</strong>{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								agent.idle
+							</code>
+						</p>
+						<p className="mt-1">
+							Fires once when the agent has had no turn, Auto Run, queued message or Cue run for{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								idle_minutes
+							</code>{' '}
+							(default 1). Work it starts does not fire it again. Exposes{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								{'{{CUE_IDLE_MINUTES}}'}
+							</code>{' '}
+							and{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								{'{{CUE_IDLE_SINCE}}'}
 							</code>
 							.
 						</p>
@@ -650,6 +808,17 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 							<br />
 							{'  '}prompt: prompts/manual.md
 						</div>
+						<div>
+							# User Returns
+							<br />
+							- name: "Welcome Back"
+							<br />
+							{'  '}event: presence.return
+							<br />
+							{'  '}away_minutes: 30
+							<br />
+							{'  '}prompt: prompts/catch-up.md
+						</div>
 					</div>
 				</div>
 			</section>
@@ -770,7 +939,7 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 							<code style={{ color: theme.colors.accent }}>{'{{CUE_EVENT_TYPE}}'}</code> - Event
 							type (app.startup, time.heartbeat, time.scheduled, file.changed, agent.completed,
 							github.pull_request, github.issue, github.label, task.pending, cli.trigger,
-							webhook.received)
+							presence.return, presence.leave, system.wake, agent.idle, webhook.received)
 						</div>
 						<div>
 							<code style={{ color: theme.colors.accent }}>{'{{CUE_EVENT_TIMESTAMP}}'}</code> -
@@ -805,7 +974,7 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 						</div>
 						<div>
 							<code style={{ color: theme.colors.accent }}>{'{{CUE_SOURCE_SESSION}}'}</code> -
-							Source session name (agent.completed)
+							Source session name (agent.completed, autorun.completed)
 						</div>
 						<div>
 							<code style={{ color: theme.colors.accent }}>{'{{CUE_SOURCE_OUTPUT}}'}</code> - Source
@@ -821,7 +990,7 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 						</div>
 						<div>
 							<code style={{ color: theme.colors.accent }}>{'{{CUE_SOURCE_DURATION}}'}</code> -
-							Source run duration in ms (agent.completed)
+							Source run duration in ms (agent.completed, autorun.completed)
 						</div>
 						<div>
 							<code style={{ color: theme.colors.accent }}>{'{{CUE_SOURCE_TRIGGERED_BY}}'}</code> -
@@ -829,8 +998,24 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 						</div>
 						<div>
 							<code style={{ color: theme.colors.accent }}>{'{{CUE_FROM_AGENT}}'}</code> -
-							Triggering upstream agent ID - sourceSessionId (agent.completed) or sourceAgentId
-							(cli.trigger)
+							Triggering upstream agent ID - sourceSessionId (agent.completed, autorun.completed) or
+							sourceAgentId (cli.trigger)
+						</div>
+						<div>
+							<code style={{ color: theme.colors.accent }}>{'{{CUE_AUTORUN_STATUS}}'}</code> - How
+							the Auto Run ended: completed, stopped, or failed (autorun.completed)
+						</div>
+						<div>
+							<code style={{ color: theme.colors.accent }}>{'{{CUE_AUTORUN_DOCS}}'}</code> -
+							Documents the Auto Run was given, comma-separated (autorun.completed)
+						</div>
+						<div>
+							<code style={{ color: theme.colors.accent }}>
+								{'{{CUE_AUTORUN_COMPLETED_TASKS}}'}
+							</code>{' '}
+							/ <code style={{ color: theme.colors.accent }}>{'{{CUE_AUTORUN_TOTAL_TASKS}}'}</code>{' '}
+							- Tasks the Auto Run completed, and the tasks in its documents (those checked before
+							the run included). For a goal run: its progress out of 100 (autorun.completed)
 						</div>
 						<div>
 							<code style={{ color: theme.colors.accent }}>{'{{CUE_TASK_FILE}}'}</code> - File path
@@ -938,6 +1123,34 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 							</code>{' '}
 							(cli.trigger)
 						</div>
+						<div>
+							<code style={{ color: theme.colors.accent }}>{'{{CUE_AWAY_MINUTES}}'}</code> - How
+							long the user was away, in minutes (presence.*)
+						</div>
+						<div>
+							<code style={{ color: theme.colors.accent }}>{'{{CUE_AWAY_SINCE}}'}</code> - When the
+							absence began (presence.*)
+						</div>
+						<div>
+							<code style={{ color: theme.colors.accent }}>{'{{CUE_PRESENCE_REASON}}'}</code> - What
+							marked it: unlock, input, lock, idle, suspend (presence.*)
+						</div>
+						<div>
+							<code style={{ color: theme.colors.accent }}>{'{{CUE_SLEEP_MINUTES}}'}</code> - How
+							long the computer slept, in minutes (system.wake)
+						</div>
+						<div>
+							<code style={{ color: theme.colors.accent }}>{'{{CUE_SLEPT_AT}}'}</code> - When the
+							computer went to sleep (system.wake)
+						</div>
+						<div>
+							<code style={{ color: theme.colors.accent }}>{'{{CUE_IDLE_MINUTES}}'}</code> - How
+							long the agent has been idle, in minutes (agent.idle)
+						</div>
+						<div>
+							<code style={{ color: theme.colors.accent }}>{'{{CUE_IDLE_SINCE}}'}</code> - When the
+							agent&apos;s last work ended (agent.idle)
+						</div>
 					</div>
 					<div
 						className="flex items-center gap-2 px-3 py-2 rounded"
@@ -1044,7 +1257,21 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 							>
 								source_session
 							</code>{' '}
-							to an array of session names.
+							to an array of session names. This is for{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								agent.completed
+							</code>
+							: on an{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								autorun.completed
+							</code>{' '}
+							trigger a list fires as soon as any one of the agents ends its Auto Run.
 						</p>
 						<div
 							className="font-mono text-xs p-2 rounded border mt-1"
@@ -1268,6 +1495,11 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 						to 10) and processed as slots free.
 					</p>
 					<p>Stale queued events (older than the timeout) are automatically dropped.</p>
+					<p>
+						Command subscriptions share those slots unless you set{' '}
+						<code>max_concurrent_commands</code>. With it set, commands run in their own lane, so a
+						long agent prompt cannot delay a scheduled shell job.
+					</p>
 					<div
 						className="font-mono text-xs p-3 rounded border"
 						style={{
@@ -1278,6 +1510,8 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 						settings:
 						<br />
 						{'  '}max_concurrent: 3{'    '}# Up to 3 parallel runs
+						<br />
+						{'  '}max_concurrent_commands: 6{'  '}# Optional: separate lane for commands
 						<br />
 						{'  '}queue_size: 20{'       '}# Queue up to 20 events
 						<br />
@@ -1442,31 +1676,30 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 						<tbody>
 							{(
 								[
-									['P', 'Switch to Hand (pan) mode'],
-									['S', 'Switch to Pointer (select) mode'],
-									['L', 'Toggle canvas lock'],
-									['F', 'Fit graph to viewport'],
-									['+ / =', 'Zoom in'],
-									['-', 'Zoom out'],
-									['Delete / Backspace', 'Delete the selected node or edge'],
-									['Escape', 'Close open drawer, then clear selection'],
-									[`${formatMetaKey()} + S`, 'Save the pipeline'],
-								] as const
-							).map(([key, action], i) => (
+									[[['P']], 'Switch to Hand (pan) mode'],
+									[[['S']], 'Switch to Pointer (select) mode'],
+									[[['L']], 'Toggle canvas lock'],
+									[[['F']], 'Fit graph to viewport'],
+									[[['+'], ['=']], 'Zoom in'],
+									[[['-']], 'Zoom out'],
+									[[['Delete'], ['Backspace']], 'Delete the selected node or edge'],
+									[[['Esc']], 'Close open drawer, then clear selection'],
+									[[['Meta', 's']], 'Save the pipeline'],
+								] as [string[][], string][]
+							).map(([chords, action], i) => (
 								<tr key={i}>
 									<td
 										className="py-1 px-2 border-b"
 										style={{ borderColor: theme.colors.border + '50' }}
 									>
-										<kbd
-											className="px-1.5 py-0.5 rounded text-2xs font-mono font-bold"
-											style={{
-												backgroundColor: theme.colors.bgActivity,
-												border: `1px solid ${theme.colors.border}`,
-											}}
-										>
-											{key}
-										</kbd>
+										<span className="inline-flex items-center gap-1">
+											{chords.map((keys, k) => (
+												<Fragment key={k}>
+													{k > 0 && '/'}
+													<ShortcutKeys theme={theme} keys={keys} size="sm" />
+												</Fragment>
+											))}
+										</span>
 									</td>
 									<td
 										className="py-1 px-2 border-b"
@@ -1486,15 +1719,11 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 						<Sparkles className="w-4 h-4 flex-shrink-0" style={{ color: theme.colors.accent }} />
 						<span>
 							<strong style={{ color: theme.colors.textMain }}>Tip:</strong> Press{' '}
-							<kbd
-								className="px-1.5 py-0.5 rounded text-2xs font-mono font-bold"
-								style={{
-									backgroundColor: theme.colors.bgActivity,
-									border: `1px solid ${theme.colors.border}`,
-								}}
-							>
-								{formatShortcutKeys(cueShortcutKeys ?? DEFAULT_SHORTCUTS.openCue.keys)}
-							</kbd>{' '}
+							<ShortcutKeys
+								theme={theme}
+								keys={cueShortcutKeys ?? DEFAULT_SHORTCUTS.openCue.keys}
+								size="sm"
+							/>{' '}
 							to open the Cue dashboard. The Pipeline Graph is the default tab.
 						</span>
 					</div>

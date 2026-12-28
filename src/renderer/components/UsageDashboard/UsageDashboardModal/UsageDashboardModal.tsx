@@ -5,7 +5,7 @@
  * Displays AI usage patterns across all sessions and agents with time-based filtering.
  *
  * Features:
- * - Time range selector (Day, Week, Month, Year, All Time)
+ * - Time range selector (Today, Last 7/30/90/365 Days, All Time)
  * - View mode tabs for different visualization focuses
  * - Summary stats cards
  * - Activity heatmap, agent comparison, source distribution charts
@@ -14,7 +14,11 @@
  */
 
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { ALL_PROFILES_VALUE, providerProfileKey } from '../../../../shared/providerProfiles';
+import {
+	ALL_PROFILES_VALUE,
+	getProviderProfileConfig,
+	providerProfileKey,
+} from '../../../../shared/providerProfiles';
 import type { StatsTimeRange } from '../../../../shared/stats-types';
 import { GroupDetailModal } from '../GroupDetailModal';
 import { AgentDetailModal } from '../AgentDetailModal';
@@ -23,7 +27,7 @@ import { DashboardSkeleton } from '../ChartSkeletons';
 import { CueStats } from '../CueStats';
 import { TokenSeriesProvider } from '../TokenSeriesContext';
 import { buildModalOwnedFooterSummary } from '../footerSummary';
-import type { GroupStatRollup } from '../../../../shared/statsGroupRollup';
+import { rollUpGroupStats, type GroupStatRollup } from '../../../../shared/statsGroupRollup';
 import type { Session } from '../../../types';
 import { useModalLayer } from '../../../hooks/ui/useModalLayer';
 import { usePhoneLayout } from '../../../hooks/ui/useViewportBreakpoint';
@@ -31,17 +35,12 @@ import { useResizableModal } from '../../../hooks/ui/useResizableModal';
 import { MODAL_PRIORITIES } from '../../../constants/modalPriorities';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useSettingsStore } from '../../../stores/settingsStore';
-import { useClaudeUsageStore } from '../../../stores/claudeUsageStore';
-import { useCodexUsageStore } from '../../../stores/codexUsageStore';
 import { useGlobalAgentStats } from '../../../hooks/stats/useGlobalAgentStats';
 import type { UsageDashboardModalProps } from './types';
 import { getSectionsForViewMode, type SectionId } from './sections';
-import { TIME_RANGE_OPTIONS } from './constants';
-import { formatDatabaseSize } from './formatters';
-import {
-	hasUsefulAnthropicQuotaDetails,
-	hasUsefulCodexQuotaDetails,
-} from '../../../../shared/usageQuota';
+import { getTimeRangeLabel } from './constants';
+import { formatSize } from '../../../../shared/formatters';
+import { useAvailableQuotaSources } from '../quota/quotaSources';
 import {
 	useQuotaTabDiscovery,
 	useUsageDashboardData,
@@ -50,7 +49,12 @@ import {
 	useUsageDashboardLayout,
 	useUsageDashboardTabs,
 } from './hooks';
-import { UsageDashboardHeader, UsageDashboardTabs } from './components';
+import {
+	DashboardSection,
+	DashboardSectionNavProvider,
+	UsageDashboardHeader,
+	UsageDashboardTabs,
+} from './components';
 import { UsageDashboardFooter } from '../UsageDashboardFooter';
 import {
 	ActivityView,
@@ -60,7 +64,7 @@ import {
 	AutoRunView,
 	DashboardTabPanel,
 	OverviewView,
-	ProviderQuotaUsageView,
+	ProviderUsageView,
 	ShortcutsView,
 	TokensView,
 } from './views';
@@ -95,17 +99,25 @@ export function UsageDashboardModal({
 	const cueTabEnabled = useSettingsStore(
 		(s) => s.encoreFeatures.maestroCue && s.encoreFeatures.usageStats
 	);
-	const claudeUsageSnapshots = useClaudeUsageStore((s) => s.snapshots);
-	const codexUsageSnapshots = useCodexUsageStore((s) => s.snapshots);
-	const hasAnthropicUsageDetails =
-		usageStatsTabEnabled &&
-		Object.values(claudeUsageSnapshots).some(hasUsefulAnthropicQuotaDetails);
-	const hasCodexUsageDetails =
-		usageStatsTabEnabled && Object.values(codexUsageSnapshots).some(hasUsefulCodexQuotaDetails);
+	const hasProviderUsage = useAvailableQuotaSources().length > 0 && usageStatsTabEnabled;
 	useQuotaTabDiscovery(isOpen, usageStatsTabEnabled);
 
 	const phone = usePhoneLayout();
 	const [timeRange, setTimeRange] = useState<StatsTimeRange>(defaultTimeRange);
+	const [focusedSection, setFocusedSection] = useState<SectionId | null>(null);
+	const containerRef = useRef<HTMLDivElement>(null);
+	const contentRef = useRef<HTMLDivElement>(null);
+	const tabsRef = useRef<HTMLDivElement>(null);
+	const sectionRefs = useRef<Map<SectionId, HTMLDivElement>>(new Map());
+	const onCloseRef = useRef(onClose);
+	onCloseRef.current = onClose;
+	const handleViewModeChanged = useCallback(() => setFocusedSection(null), []);
+	const { viewMode, viewModeRef, viewModeTabs, switchViewMode } = useUsageDashboardTabs({
+		cueTabEnabled,
+		hasProviderUsage,
+		contentRef,
+		onViewModeChanged: handleViewModeChanged,
+	});
 	const {
 		data,
 		cueSourceTotals,
@@ -121,45 +133,44 @@ export function UsageDashboardModal({
 		isOpen,
 		timeRange,
 		cueTabEnabled,
+		// Only the Overview's source chart draws the Cue slice.
+		needsCueTotals: viewMode === 'overview',
 	});
-	const [focusedSection, setFocusedSection] = useState<SectionId | null>(null);
 	const [detailSession, setDetailSession] = useState<Session | null>(null);
 	// Provider-profile filter for the Agents grid. Owned here (rather than
-	// inside the grid) so the quota tabs' "N agents" chips can select an account
+	// inside the grid) so the Provider Usage "N agents" chips can select an account
 	// and send the user to the grid already narrowed to it.
 	const [agentProfileFilter, setAgentProfileFilter] = useState<string>(ALL_PROFILES_VALUE);
 	// Groups come straight from the store rather than a prop: the dashboard is
 	// the only consumer, and threading them through AppInfoModals would add a
 	// prop to a component that has no other reason to know about groups.
 	const groups = useSessionStore((s) => s.groups);
-	// The group whose detail modal is open. Holds the whole rollup rather than an
-	// id: the modal renders the same totals the clicked tile showed, and
-	// re-deriving them would let the two disagree if the aggregation refreshed
-	// underneath (the dashboard polls stats:updated) while the modal was open.
-	const [detailGroup, setDetailGroup] = useState<GroupStatRollup | null>(null);
+	// The group whose detail modal is open, by id. Its rollup is re-derived from
+	// the live aggregation every render with the same `rollUpGroupStats` the
+	// tiles use, so the header and the per-agent rows (which GroupDetailModal
+	// also computes from `data`) always describe the same refresh. A rollup
+	// captured at click time froze the header while the rows moved on.
+	const [detailGroupId, setDetailGroupId] = useState<string | null>(null);
+	const detailGroup = useMemo<GroupStatRollup | null>(() => {
+		if (!detailGroupId || !data) return null;
+		const agents = sessions.filter((session) => session.toolType !== 'terminal');
+		return (
+			rollUpGroupStats(groups, agents, data, {
+				includeEmptyGroups: true,
+				includeEmptyUngrouped: true,
+			}).find((rollup) => rollup.groupId === detailGroupId) ?? null
+		);
+	}, [detailGroupId, groups, sessions, data]);
 
-	const containerRef = useRef<HTMLDivElement>(null);
-	const contentRef = useRef<HTMLDivElement>(null);
-	const tabsRef = useRef<HTMLDivElement>(null);
-	const sectionRefs = useRef<Map<SectionId, HTMLDivElement>>(new Map());
-	const onCloseRef = useRef(onClose);
-	onCloseRef.current = onClose;
-	const handleViewModeChanged = useCallback(() => setFocusedSection(null), []);
-	const { viewMode, viewModeRef, viewModeTabs, switchViewMode } = useUsageDashboardTabs({
-		cueTabEnabled,
-		hasAnthropicUsageDetails,
-		hasCodexUsageDetails,
-		contentRef,
-		onViewModeChanged: handleViewModeChanged,
-	});
-
-	// Clicking an account's "N agents" chip on a quota tab answers the question
+	// Clicking an account's "N agents" chip on Provider Usage answers the question
 	// the chip raises - WHICH agents? - by opening the Agents grid narrowed to
 	// that account. The tab switch is the point here, unlike the group tiles
 	// below: the chip has no detail view of its own to open instead.
 	const handleShowAccountAgents = useCallback(
 		(toolType: string, accountKey: string) => {
-			setAgentProfileFilter(providerProfileKey(toolType, accountKey));
+			// A provider with one login per computer is a single entry in the grid's filter.
+			const profileAccount = getProviderProfileConfig(toolType) ? accountKey : null;
+			setAgentProfileFilter(providerProfileKey(toolType, profileAccount));
 			switchViewMode('agents');
 		},
 		[switchViewMode]
@@ -169,7 +180,10 @@ export function UsageDashboardModal({
 	// the totals on the tile. It does NOT switch tabs: the Agents tab answers a
 	// different question ("show me every agent"), and its own group dropdown
 	// covers narrowing that grid.
-	const handleSelectGroup = useCallback((rollup: GroupStatRollup) => setDetailGroup(rollup), []);
+	const handleSelectGroup = useCallback(
+		(rollup: GroupStatRollup) => setDetailGroupId(rollup.groupId),
+		[]
+	);
 
 	// An agent row inside the group modal opens the per-agent modal ON TOP,
 	// rather than replacing it - the group stays behind so Escape walks back to
@@ -217,31 +231,38 @@ export function UsageDashboardModal({
 	// The footer is presentational: it takes finished strings rather than the
 	// range enum and a byte count, so it stays the one component both the split
 	// modal and its own test can drive.
+	const earliestQueryAt = data?.earliestQueryAt ?? null;
 	const footerRangeLabel =
 		data && data.totalQueries > 0
-			? `Showing ${TIME_RANGE_OPTIONS.find((option) => option.value === timeRange)?.label.toLowerCase()} data`
-			: 'No data for selected time range';
-	const footerDatabaseSizeLabel = databaseSize !== null ? formatDatabaseSize(databaseSize) : null;
+			? `Showing ${getTimeRangeLabel(timeRange, earliestQueryAt)}`
+			: 'No queries in this range';
+	const footerDatabaseSizeLabel = databaseSize !== null ? formatSize(databaseSize) : null;
 	const footerSummary = useMemo(
 		() => buildModalOwnedFooterSummary(viewMode, { data, sessions }),
 		[viewMode, data, sessions]
 	);
 	const currentSections = useMemo(
-		() => getSectionsForViewMode(viewMode, { hasWorktreeAnalytics }),
-		[viewMode, hasWorktreeAnalytics]
+		() =>
+			getSectionsForViewMode(viewMode, {
+				hasWorktreeAnalytics,
+				// `byLocation` may be absent from a payload cached or served by an
+				// older main; it must not take the whole dashboard down.
+				hasRemoteQueries: (data?.byLocation?.remote ?? 0) > 0,
+			}),
+		[viewMode, hasWorktreeAnalytics, data]
 	);
-	const { handleTabKeyDown, handleSectionKeyDown, setSectionRef } = useUsageDashboardKeyboard({
-		isOpen,
-		viewMode,
-		viewModeRef,
-		viewModeTabs,
-		switchViewMode,
-		currentSections,
-		data,
-		tabsRef,
-		sectionRefs,
-		setFocusedSection,
-	});
+	const { handleTabKeyDown, handleSectionKeyDown, navigateToSection, setSectionRef } =
+		useUsageDashboardKeyboard({
+			isOpen,
+			viewMode,
+			viewModeRef,
+			viewModeTabs,
+			switchViewMode,
+			currentSections,
+			tabsRef,
+			sectionRefs,
+			setFocusedSection,
+		});
 	const resizableModal = useResizableModal({
 		resizeKey: 'usage-dashboard',
 		defaultSize: { width: 1200, height: 760 },
@@ -267,8 +288,7 @@ export function UsageDashboardModal({
 								  viewMode === 'agent-overview' ||
 								  viewMode === 'shortcuts' ||
 								  viewMode === 'tokens' ||
-								  viewMode === 'anthropic-usage' ||
-								  viewMode === 'codex-usage'
+								  viewMode === 'provider-usage'
 								? 'overview'
 								: viewMode
 					}
@@ -291,7 +311,7 @@ export function UsageDashboardModal({
 						className="px-4 py-2 rounded text-sm"
 						style={{
 							backgroundColor: theme.colors.accent,
-							color: theme.colors.bgMain,
+							color: theme.colors.accentForeground,
 						}}
 					>
 						Retry
@@ -318,46 +338,19 @@ export function UsageDashboardModal({
 			);
 		}
 
-		if (viewMode === 'anthropic-usage' || viewMode === 'codex-usage') {
-			return (
-				<ProviderQuotaUsageView
-					key={viewMode}
-					provider={viewMode === 'anthropic-usage' ? 'anthropic' : 'codex'}
-					theme={theme}
-					focusedSection={focusedSection}
-					setSectionRef={setSectionRef}
-					handleSectionKeyDown={handleSectionKeyDown}
-					onShowAccountAgents={handleShowAccountAgents}
-				/>
-			);
+		if (viewMode === 'provider-usage') {
+			return <ProviderUsageView theme={theme} onShowAccountAgents={handleShowAccountAgents} />;
 		}
 
-		if (
-			!data ||
-			(data.totalQueries === 0 && data.bySource.user === 0 && data.bySource.auto === 0)
-		) {
+		if (!data) {
 			return <EmptyState theme={theme} />;
 		}
 
+		// Tabs that do not read query events render even when the range has none:
+		// Agent Overview, Agents and Groups describe the live agent list, Auto Run
+		// reads the auto_run tables, and Cue reads cue.db. Only Overview and
+		// Activity, which chart queries, fall through to the empty state below.
 		switch (viewMode) {
-			case 'overview':
-				return (
-					<OverviewView
-						key={viewMode}
-						data={data}
-						timeRange={timeRange}
-						theme={theme}
-						colorBlindMode={colorBlindMode}
-						sessions={sessions}
-						layout={layout}
-						cueSourceTotals={cueSourceTotals}
-						delegationTotals={delegationTotals}
-						lifetimeDelegation={lifetimeDelegation}
-						focusedSection={focusedSection}
-						setSectionRef={setSectionRef}
-						handleSectionKeyDown={handleSectionKeyDown}
-					/>
-				);
 			case 'agents':
 				return (
 					<AgentsView
@@ -365,9 +358,6 @@ export function UsageDashboardModal({
 						data={data}
 						theme={theme}
 						sessions={sessions}
-						focusedSection={focusedSection}
-						setSectionRef={setSectionRef}
-						handleSectionKeyDown={handleSectionKeyDown}
 						onShowAgentDetails={setDetailSession}
 						groups={groups}
 						profileFilter={agentProfileFilter}
@@ -382,11 +372,8 @@ export function UsageDashboardModal({
 						theme={theme}
 						sessions={sessions}
 						groups={groups}
-						activeGroupId={detailGroup?.groupId ?? null}
+						activeGroupId={detailGroupId}
 						onSelectGroup={handleSelectGroup}
-						focusedSection={focusedSection}
-						setSectionRef={setSectionRef}
-						handleSectionKeyDown={handleSectionKeyDown}
 					/>
 				);
 			case 'agent-overview':
@@ -398,23 +385,6 @@ export function UsageDashboardModal({
 						theme={theme}
 						colorBlindMode={colorBlindMode}
 						sessions={sessions}
-						focusedSection={focusedSection}
-						setSectionRef={setSectionRef}
-						handleSectionKeyDown={handleSectionKeyDown}
-					/>
-				);
-			case 'activity':
-				return (
-					<ActivityView
-						key={viewMode}
-						data={data}
-						timeRange={timeRange}
-						theme={theme}
-						colorBlindMode={colorBlindMode}
-						delegationByDay={delegationByDay}
-						focusedSection={focusedSection}
-						setSectionRef={setSectionRef}
-						handleSectionKeyDown={handleSectionKeyDown}
 					/>
 				);
 			case 'autorun':
@@ -425,21 +395,60 @@ export function UsageDashboardModal({
 						timeRange={timeRange}
 						theme={theme}
 						layout={layout}
-						focusedSection={focusedSection}
-						setSectionRef={setSectionRef}
-						handleSectionKeyDown={handleSectionKeyDown}
 					/>
 				);
 			case 'cue':
 				return (
 					<DashboardTabPanel key={viewMode} viewMode="cue">
-						<CueStats timeRange={timeRange} theme={theme} colorBlindMode={colorBlindMode} />
+						<DashboardSection sectionId="cue-stats">
+							<CueStats timeRange={timeRange} theme={theme} colorBlindMode={colorBlindMode} />
+						</DashboardSection>
 					</DashboardTabPanel>
+				);
+			case 'activity':
+				return (
+					<ActivityView
+						key={viewMode}
+						data={data}
+						timeRange={timeRange}
+						theme={theme}
+						colorBlindMode={colorBlindMode}
+						delegationByDay={delegationByDay}
+						cueStatsSince={cueSourceTotals?.statsSince ?? null}
+					/>
+				);
+		}
+
+		if (data.totalQueries === 0 && data.bySource.user === 0 && data.bySource.auto === 0) {
+			return <EmptyState theme={theme} />;
+		}
+
+		switch (viewMode) {
+			case 'overview':
+				return (
+					<OverviewView
+						key={viewMode}
+						data={data}
+						timeRange={timeRange}
+						theme={theme}
+						colorBlindMode={colorBlindMode}
+						sessions={sessions}
+						groups={groups}
+						layout={layout}
+						cueSourceTotals={cueSourceTotals}
+						delegationTotals={delegationTotals}
+						lifetimeDelegation={lifetimeDelegation}
+					/>
 				);
 			default:
 				return null;
 		}
 	};
+
+	const sectionNav = useMemo(
+		() => ({ focusedSection, setSectionRef, handleSectionKeyDown, navigateToSection, theme }),
+		[focusedSection, setSectionRef, handleSectionKeyDown, navigateToSection, theme]
+	);
 
 	if (!isOpen) return null;
 
@@ -484,6 +493,7 @@ export function UsageDashboardModal({
 					theme={theme}
 					showNewDataIndicator={showNewDataIndicator}
 					timeRange={timeRange}
+					earliestQueryAt={earliestQueryAt}
 					onTimeRangeChange={setTimeRange}
 					onExport={handleExport}
 					isExporting={isExporting}
@@ -514,7 +524,9 @@ export function UsageDashboardModal({
 					style={{ backgroundColor: theme.colors.bgMain }}
 					data-testid="usage-dashboard-scroller"
 				>
-					<TokenSeriesProvider timeRange={timeRange}>{renderTabContent()}</TokenSeriesProvider>
+					<DashboardSectionNavProvider value={sectionNav}>
+						<TokenSeriesProvider timeRange={timeRange}>{renderTabContent()}</TokenSeriesProvider>
+					</DashboardSectionNavProvider>
 				</div>
 
 				<UsageDashboardFooter
@@ -532,7 +544,7 @@ export function UsageDashboardModal({
 					sessions={sessions}
 					data={data}
 					theme={theme}
-					onClose={() => setDetailGroup(null)}
+					onClose={() => setDetailGroupId(null)}
 					onSelectAgent={handleSelectGroupMember}
 				/>
 			)}

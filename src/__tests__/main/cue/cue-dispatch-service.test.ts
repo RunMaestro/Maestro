@@ -5,6 +5,7 @@ import {
 } from '../../../main/cue/cue-dispatch-service';
 import { createCueEvent } from '../../../main/cue/cue-types';
 import type { CueSubscription } from '../../../shared/cue';
+import { configurePluginCueHost } from '../../../main/cue/triggers/cue-plugin-trigger-source';
 
 function makeDeps(
 	sessionsByName: Array<{ id: string; name: string }> = [
@@ -126,6 +127,20 @@ describe('createCueDispatchService', () => {
 	});
 
 	describe('fan-out', () => {
+		it('refuses unsupported durable fan-out before starting any target, even with permissive source authorization', () => {
+			const { deps, executeRun } = makeDeps();
+			executeRun.mockReturnValueOnce(true).mockReturnValueOnce(false);
+			configurePluginCueHost({ register: () => () => {}, authorize: () => true });
+			try {
+				const svc = createCueDispatchService(deps);
+				const sub = makeSub({ event: 'plugin.event', fan_out: ['alpha', 'bravo'] });
+				const event = createCueEvent('plugin.event', 'my-sub');
+				expect(svc.dispatchSubscription('owner', sub, event, 'src')).toBe(0);
+				expect(executeRun).not.toHaveBeenCalled();
+			} finally {
+				configurePluginCueHost(undefined);
+			}
+		});
 		it('returns 2 when both targets have prompts', () => {
 			const { deps, executeRun } = makeDeps();
 			const svc = createCueDispatchService(deps);
@@ -239,7 +254,8 @@ describe('createCueDispatchService', () => {
 				undefined, // parentEventId
 				undefined, // notify
 				undefined, // autoRun
-				undefined // turnSettings
+				undefined, // turnSettings
+				{ sourceSessionId: 'owner' } // dispatchPolicy
 			);
 		});
 
@@ -270,7 +286,8 @@ describe('createCueDispatchService', () => {
 				undefined, // parentEventId
 				undefined, // notify
 				undefined, // autoRun
-				undefined // turnSettings
+				undefined, // turnSettings
+				{ sourceSessionId: 'owner' } // dispatchPolicy
 			);
 		});
 	});
@@ -428,6 +445,55 @@ describe('createCueDispatchService', () => {
 
 			expect(onTriggerFired).toHaveBeenCalledTimes(1);
 			expect(onTriggerFired).toHaveBeenCalledWith('time.heartbeat');
+		});
+	});
+
+	describe('dispatchPolicy.sourceOutputMaxChars precedence', () => {
+		it('prefers max_output_chars over source_output_max_chars to match resolveSourceOutputMaxChars', () => {
+			const { deps, executeRun } = makeDeps();
+			const svc = createCueDispatchService(deps);
+			const sub = makeSub({
+				prompt: 'main',
+				output_prompt: 'summarize',
+				max_output_chars: 40,
+				source_output_max_chars: 400,
+			});
+
+			svc.dispatchSubscription('owner', sub, createCueEvent('file.changed', 'my-sub'), 'src');
+
+			expect(executeRun).toHaveBeenCalledTimes(1);
+			expect(executeRun.mock.calls[0][15]).toEqual({
+				sourceSessionId: 'owner',
+				sourceOutputMaxChars: 40,
+			});
+		});
+
+		it('captures source_output_max_chars when max_output_chars is unset', () => {
+			const { deps, executeRun } = makeDeps();
+			const svc = createCueDispatchService(deps);
+			const sub = makeSub({
+				prompt: 'main',
+				source_output_max_chars: 250,
+			});
+
+			svc.dispatchSubscription('owner', sub, createCueEvent('file.changed', 'my-sub'), 'src');
+
+			expect(executeRun).toHaveBeenCalledTimes(1);
+			expect(executeRun.mock.calls[0][15]).toEqual({
+				sourceSessionId: 'owner',
+				sourceOutputMaxChars: 250,
+			});
+		});
+
+		it('does not populate dispatchPolicy when neither output cap nor other policy field is set', () => {
+			const { deps, executeRun } = makeDeps();
+			const svc = createCueDispatchService(deps);
+			const sub = makeSub({ prompt: 'main' });
+
+			svc.dispatchSubscription('owner', sub, createCueEvent('file.changed', 'my-sub'), 'src');
+
+			expect(executeRun).toHaveBeenCalledTimes(1);
+			expect(executeRun.mock.calls[0][15]).toBeUndefined();
 		});
 	});
 });

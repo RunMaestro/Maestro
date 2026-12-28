@@ -21,6 +21,7 @@ import {
 	shouldRenderBuckets,
 	type NarrativeGroupLookup,
 } from './directorNotesGrouping';
+import { isRecord as isPlainObject } from './typeGuards';
 
 /**
  * The narrative section kinds, matching the prompt contract.
@@ -110,10 +111,6 @@ const VALID_SEVERITIES: ReadonlySet<string> = new Set<NarrativeItemSeverity>([
 ]);
 
 /** Narrow an unknown value to a plain (non-array, non-null) object. */
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 /**
  * Validate a single item object. Returns the typed item on success, or an error
  * string (scoped with the section/item location) on any structural problem.

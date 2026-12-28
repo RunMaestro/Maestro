@@ -28,14 +28,17 @@ import {
 	restartTerminalTab,
 	updateTerminalTabState,
 	updateTerminalTabPid,
+	terminalTabComputer,
 	updateTerminalTabCwd,
 	renameTerminalTab,
 	setTerminalTabStartupCommand,
 	reorderTerminalTabs,
 	resolveTerminalTab,
+	collectTerminalScrollbackKeys,
 } from '../../../renderer/utils/terminalTabHelpers';
 import type { Session, TerminalTab } from '../../../renderer/types';
 import { createMockSession } from '../../helpers/mockSession';
+import { createMockTerminalTab as baseCreateMockTerminalTab } from '../../helpers/mockTab';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 
 // Mock generateId for predictable test IDs
@@ -46,16 +49,12 @@ vi.mock('../../../renderer/utils/ids', () => ({
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
 function createMockTerminalTab(overrides: Partial<TerminalTab> = {}): TerminalTab {
-	return {
+	return baseCreateMockTerminalTab({
 		id: 'tab-1',
-		name: null,
-		shellType: 'zsh',
-		pid: 0,
 		cwd: '/test',
 		createdAt: 1000,
-		state: 'idle',
 		...overrides,
-	};
+	});
 }
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
@@ -412,6 +411,40 @@ describe('closeTerminalTab', () => {
 		expect(updated.terminalTabs).toHaveLength(0);
 		expect(updated.activeTerminalTabId).toBeNull();
 		expect(updated.inputMode).toBe('ai');
+		// The agent had no other tab, so it lands on a fresh AI chat.
+		expect(updated.aiTabs.map((t) => t.id)).toEqual(['mock-id']);
+		expect(updated.activeTabId).toBe('mock-id');
+		expect(updated.unifiedTabOrder).toEqual([{ type: 'ai', id: 'mock-id' }]);
+	});
+
+	it('does not mint an AI tab when another tab survives the close', () => {
+		const tab = createMockTerminalTab({ id: 'only-tab' });
+		const session = createMockSession({
+			aiTabs: [
+				{
+					id: 'ai-1',
+					agentSessionId: null,
+					name: null,
+					starred: false,
+					logs: [],
+					inputValue: '',
+					stagedImages: [],
+					createdAt: 0,
+					state: 'idle',
+				},
+			],
+			activeTabId: 'ai-1',
+			terminalTabs: [tab],
+			activeTerminalTabId: 'only-tab',
+			inputMode: 'terminal',
+			unifiedTabOrder: [
+				{ type: 'ai' as const, id: 'ai-1' },
+				{ type: 'terminal' as const, id: 'only-tab' },
+			],
+		});
+		const updated = closeTerminalTab(session, 'only-tab');
+		expect(updated.aiTabs.map((t) => t.id)).toEqual(['ai-1']);
+		expect(updated.activeTabId).toBe('ai-1');
 	});
 
 	it('selects the adjacent tab when closing the active tab', () => {
@@ -665,6 +698,18 @@ describe('updateTerminalTabPid', () => {
 		const session = createMockSession({ terminalTabs: [tab] });
 		const updated = updateTerminalTabPid(session, 'tab-1', 12345);
 		expect(updated.terminalTabs![0].pid).toBe(12345);
+	});
+
+	it('names the computer only while a shell started in this run is behind the tab', () => {
+		const stored = createMockTerminalTab({ id: 'tab-1', pid: 0, computer: 'Old Server' });
+		expect(terminalTabComputer({ ...stored, ptyInitialized: undefined })).toBeUndefined();
+
+		const session = createMockSession({ terminalTabs: [stored] });
+		const started = updateTerminalTabPid(session, 'tab-1', 1, 'Dev Server');
+		expect(terminalTabComputer(started.terminalTabs![0])).toBe('Dev Server');
+		expect(terminalTabComputer(restartTerminalTab(started, 'tab-1').terminalTabs![0])).toBe(
+			undefined
+		);
 	});
 });
 
@@ -950,5 +995,29 @@ describe('reorderTerminalTabs', () => {
 		const tab = createMockTerminalTab({ id: 'tab-1' });
 		const session = createMockSession({ terminalTabs: [tab] });
 		expect(reorderTerminalTabs(session, 0, 0)).toBe(session);
+	});
+
+	describe('collectTerminalScrollbackKeys', () => {
+		it('keeps open, snoozed, and group-parked terminals, and nothing else', () => {
+			const open = createMockTerminalTab({ id: 'open' });
+			const snoozed = createMockTerminalTab({ id: 'snoozed' });
+			const parked = createMockTerminalTab({ id: 'parked' });
+			const session = createMockSession({
+				id: 'agent-1',
+				terminalTabs: [open],
+				snoozedTabs: [
+					{ type: 'terminal', tab: snoozed } as never,
+					{
+						type: 'group',
+						members: [{ type: 'terminal', tab: parked }],
+					} as never,
+				],
+			});
+			expect(collectTerminalScrollbackKeys([session])).toEqual([
+				'agent-1-terminal-open',
+				'agent-1-terminal-snoozed',
+				'agent-1-terminal-parked',
+			]);
+		});
 	});
 });

@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef } from 'react';
 import { Wordmark } from './ui/Wordmark';
 import {
 	Wand2,
@@ -16,11 +16,15 @@ import {
 import { GhostIconButton } from './ui/GhostIconButton';
 import { ShortcutHint } from './ui/ShortcutHint';
 import type { Theme, Shortcut } from '../types';
-import { useClickOutside } from '../hooks';
+import { useClickOutside } from '../hooks/ui/useClickOutside';
+import { useEventListener } from '../hooks/utils/useEventListener';
 import { WelcomeContent } from './WelcomeContent';
+import { StudioFirstRun } from './StudioFirstRun';
+import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
 import { buildMaestroUrl } from '../utils/buildMaestroUrl';
 import { openUrl } from '../utils/openUrl';
 import { PluginUiItemsSlot } from './plugins/PluginUiItemsSlot';
+import { elevatedSurfaceStyle } from '../utils/elevatedSurface';
 
 interface EmptyStateViewProps {
 	theme: Theme;
@@ -45,6 +49,7 @@ export function EmptyStateView({
 	onCheckForUpdates,
 	onStartTour,
 }: EmptyStateViewProps) {
+	const studio = useSettingsStore(selectStudioEnabled);
 	const [menuOpen, setMenuOpen] = useState(false);
 	const menuRef = useRef<HTMLDivElement>(null);
 
@@ -52,19 +57,18 @@ export function EmptyStateView({
 	useClickOutside(menuRef, () => setMenuOpen(false), menuOpen);
 
 	// Close menu on Escape
-	useEffect(() => {
-		const handleEscKey = (e: KeyboardEvent) => {
-			if (e.key === 'Escape' && menuOpen) {
+	useEventListener(
+		'keydown',
+		(event) => {
+			const e = event as KeyboardEvent;
+			if (e.key === 'Escape') {
 				setMenuOpen(false);
 				e.preventDefault();
 				e.stopPropagation();
 			}
-		};
-		if (menuOpen) {
-			document.addEventListener('keydown', handleEscKey);
-			return () => document.removeEventListener('keydown', handleEscKey);
-		}
-	}, [menuOpen]);
+		},
+		{ target: document, enabled: menuOpen }
+	);
 
 	return (
 		<div className="flex-1 flex flex-col" style={{ backgroundColor: theme.colors.bgMain }}>
@@ -93,10 +97,9 @@ export function EmptyStateView({
 					{/* Menu Overlay */}
 					{menuOpen && (
 						<div
-							className="absolute top-full right-0 mt-2 w-72 rounded-lg shadow-2xl z-50 overflow-hidden"
+							className="absolute top-full right-0 mt-2 w-[22rem] rounded-lg z-50 overflow-hidden"
 							style={{
-								backgroundColor: theme.colors.bgSidebar,
-								border: `1px solid ${theme.colors.border}`,
+								...elevatedSurfaceStyle(theme),
 							}}
 						>
 							<div className="p-1">
@@ -105,7 +108,7 @@ export function EmptyStateView({
 										onOpenWizard();
 										setMenuOpen(false);
 									}}
-									className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+									className="card-button w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
 								>
 									<Wand2 className="w-5 h-5" style={{ color: theme.colors.accent }} />
 									<div className="flex-1">
@@ -116,7 +119,7 @@ export function EmptyStateView({
 											Get started with AI
 										</div>
 									</div>
-									<ShortcutHint theme={theme} keys={shortcuts.openWizard?.keys ?? []} />
+									<ShortcutHint theme={theme} keys={shortcuts.openWizard?.keys ?? []} size="md" />
 								</button>
 
 								{onStartTour && (
@@ -125,7 +128,7 @@ export function EmptyStateView({
 											onStartTour();
 											setMenuOpen(false);
 										}}
-										className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+										className="card-button w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
 									>
 										<Compass className="w-5 h-5" style={{ color: theme.colors.accent }} />
 										<div className="flex-1">
@@ -146,7 +149,7 @@ export function EmptyStateView({
 										onOpenSettings();
 										setMenuOpen(false);
 									}}
-									className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+									className="card-button w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
 								>
 									<Settings className="w-5 h-5" style={{ color: theme.colors.textDim }} />
 									<div className="flex-1">
@@ -154,7 +157,7 @@ export function EmptyStateView({
 											Settings
 										</div>
 									</div>
-									<ShortcutHint theme={theme} keys={shortcuts.settings?.keys ?? []} />
+									<ShortcutHint theme={theme} keys={shortcuts.settings?.keys ?? []} size="md" />
 								</button>
 
 								<button
@@ -162,7 +165,7 @@ export function EmptyStateView({
 										onOpenShortcutsHelp();
 										setMenuOpen(false);
 									}}
-									className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+									className="card-button w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
 								>
 									<HelpCircle className="w-5 h-5" style={{ color: theme.colors.textDim }} />
 									<div className="flex-1">
@@ -170,7 +173,7 @@ export function EmptyStateView({
 											Keyboard Shortcuts
 										</div>
 									</div>
-									<ShortcutHint theme={theme} keys={shortcuts.help?.keys ?? []} />
+									<ShortcutHint theme={theme} keys={shortcuts.help?.keys ?? []} size="md" />
 								</button>
 
 								<div className="my-1 border-t" style={{ borderColor: theme.colors.border }} />
@@ -180,7 +183,7 @@ export function EmptyStateView({
 										onCheckForUpdates();
 										setMenuOpen(false);
 									}}
-									className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+									className="card-button w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
 								>
 									<RefreshCw className="w-5 h-5" style={{ color: theme.colors.textDim }} />
 									<div className="flex-1">
@@ -198,7 +201,7 @@ export function EmptyStateView({
 										openUrl(buildMaestroUrl('https://runmaestro.ai'));
 										setMenuOpen(false);
 									}}
-									className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+									className="card-button w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
 								>
 									<Globe className="w-5 h-5" style={{ color: theme.colors.textDim }} />
 									<div className="flex-1">
@@ -217,7 +220,7 @@ export function EmptyStateView({
 										openUrl(buildMaestroUrl('https://docs.runmaestro.ai'));
 										setMenuOpen(false);
 									}}
-									className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+									className="card-button w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
 								>
 									<BookOpen className="w-5 h-5" style={{ color: theme.colors.textDim }} />
 									<div className="flex-1">
@@ -236,7 +239,7 @@ export function EmptyStateView({
 										onOpenAbout();
 										setMenuOpen(false);
 									}}
-									className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+									className="card-button w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
 								>
 									<Info className="w-5 h-5" style={{ color: theme.colors.textDim }} />
 									<div className="flex-1">
@@ -254,24 +257,31 @@ export function EmptyStateView({
 				</div>
 			</div>
 
-			{/* Main Content: Centered Empty State */}
-			<div className="flex-1 flex flex-col items-center justify-center px-4">
-				<WelcomeContent theme={theme} showGetStarted />
-
-				{/* Action Button */}
-				<div className="flex items-center justify-center mt-8">
-					<button
-						onClick={onNewAgent}
-						className="flex items-center justify-center gap-3 px-8 py-4 rounded-lg text-base font-bold transition-colors hover:opacity-90 min-w-[180px]"
-						style={{ backgroundColor: theme.colors.accent, color: theme.colors.accentForeground }}
-					>
-						<Bot className="w-5 h-5" />
-						Create your first agent
-					</button>
+			{studio ? (
+				<div className="flex-1 flex flex-col justify-center px-6">
+					<StudioFirstRun theme={theme} onNewAgent={onNewAgent} />
+					<PluginUiItemsSlot surface="emptyState" className="mt-3 justify-center" />
 				</div>
+			) : (
+				/* Main Content: Centered Empty State */
+				<div className="flex-1 flex flex-col items-center justify-center px-4">
+					<WelcomeContent theme={theme} showGetStarted />
 
-				<PluginUiItemsSlot surface="emptyState" className="mt-3 justify-center" />
-			</div>
+					{/* Action Button */}
+					<div className="flex items-center justify-center mt-8">
+						<button
+							onClick={onNewAgent}
+							className="flex items-center justify-center gap-3 px-8 py-4 rounded-lg text-base font-bold transition-colors hover:opacity-90 min-w-[180px]"
+							style={{ backgroundColor: theme.colors.accent, color: theme.colors.accentForeground }}
+						>
+							<Bot className="w-5 h-5" />
+							Create your first agent
+						</button>
+					</div>
+
+					<PluginUiItemsSlot surface="emptyState" className="mt-3 justify-center" />
+				</div>
+			)}
 		</div>
 	);
 }

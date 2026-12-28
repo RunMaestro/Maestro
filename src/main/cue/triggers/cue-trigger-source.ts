@@ -129,7 +129,7 @@ export interface CueTriggerSourceContext {
 	 * Sources should call this whenever the trigger fires; they should NOT
 	 * touch session state directly.
 	 */
-	emit: (event: CueEvent) => void;
+	emit: (event: CueEvent) => void | number;
 	/**
 	 * Optional: request that the subscription self-destruct from cue.yaml.
 	 * Used by `time.once` to consume one-shot tasks after they fire (or after
@@ -154,4 +154,10 @@ export interface CueTriggerSourceContext {
 	 * firing on start.
 	 */
 	carry?: CueScheduleCarry;
+	/**
+	 * Optional self-edit suppression predicate for `file.changed` watchers:
+	 * returns true while a Cue run is active in `projectRoot` or within its
+	 * post-run cooldown window (`F-05`).
+	 */
+	isSelfEditSuppressed?: (projectRoot: string, cooldownMs?: number) => boolean;
 }

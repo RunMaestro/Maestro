@@ -2,9 +2,10 @@
  * Markdown - the single, unified react-markdown renderer for the desktop app.
  *
  * One component, selected by `preset`, replaces the previously separate chat
- * renderer, document factory wiring, wizard-bubble, and release-notes render
- * paths. It owns the shared responsibilities (preprocess -> plugins ->
- * components -> ReactMarkdown, plus chat context-menu state) while delegating
+ * renderer, document factory wiring, and release-notes render paths (the
+ * wizard conversation renders through the chat preset). It owns the shared
+ * responsibilities (preprocess -> plugins -> components -> ReactMarkdown, plus
+ * chat context-menu state) while delegating
  * element rendering to per-preset component maps that share the same leaf
  * modules (links, inline code, code fences, image loader).
  *
@@ -14,28 +15,37 @@
 
 import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
-import 'katex/dist/katex.min.css';
-import type { PluggableList } from 'unified';
+import type { Pluggable, PluggableList } from 'unified';
+
+let katexCssPromise: Promise<unknown> | null = null;
+function ensureKatexCss(): void {
+	if (katexCssPromise) return;
+	katexCssPromise = import('katex/dist/katex.min.css').catch(() => {
+		katexCssPromise = null;
+	});
+}
 import type { Theme } from '../../types';
 import type { FileNode } from '../../types/fileTree';
 import { buildFileTreeIndices } from '../../utils/remarkFileLinks';
 import { urlTransformAllowingMaestro } from '../../utils/markdownUrlTransform';
 import { getHomeDir, getHomeDirAsync } from '../../utils/homeDir';
+import { usePathExistence } from '../../hooks/utils/usePathExistence';
 import { copyTextWithFlash } from '../../utils/inlineCodeCopy';
 import {
 	createMarkdownComponents,
-	createWizardBubbleMarkdownComponents,
 	createReleaseNotesMarkdownComponents,
 	type MarkdownComponentsOptions,
 } from '../../utils/markdownConfig';
 import { LinkContextMenu, type LinkContextMenuState } from '../LinkContextMenu';
 import { FileContextMenu, type FileContextMenuState } from '../FileContextMenu';
 import { remarkStripHtmlComments } from '../../../shared/remarkStripHtmlComments';
-import { buildMarkdownPlugins } from './plugins';
+import { buildMarkdownPlugins, getLoadedRehypeKatex, loadRehypeKatex } from './plugins';
 import { preprocessMarkdown } from './preprocess';
 import { createChatMarkdownComponents } from './chatComponents';
 import { writeRenderedChatSelectionToClipboard } from './renderedCopy';
 import type { MarkdownPreset } from './config';
+import { useMarkdownDataview } from './useMarkdownDataview';
+import type { FileLinkClickOptions } from '../../utils/fileLinks/clickOptions';
 
 export interface MarkdownProps {
 	/** The markdown content to render. */
@@ -55,7 +65,7 @@ export interface MarkdownProps {
 	/** Project root absolute path - converts absolute paths to relative. */
 	projectRoot?: string;
 	/** Callback when an internal file link is clicked. */
-	onFileClick?: (path: string, options?: { openInNewTab?: boolean }) => void;
+	onFileClick?: (path: string, options?: FileLinkClickOptions) => void;
 	/** SSH remote ID for remote file/image operations. */
 	sshRemoteId?: string;
 
@@ -85,6 +95,11 @@ export interface MarkdownProps {
 	 * syntax is parsed, this decides whether there is a control to press.
 	 */
 	codexFollowup?: { sessionId: string; tabId: string };
+	/**
+	 * Which conversation a shell fence's Run button belongs to. Chat preset only.
+	 * Absent leaves shell fences without a Run button.
+	 */
+	commandRun?: { sessionId: string; tabId: string };
 
 	// --- Document preset ---
 	/** Render YAML frontmatter as a table. Defaults to true for document. */
@@ -133,6 +148,7 @@ export const Markdown = memo(function Markdown({
 	chatMath = false,
 	codexDirectives = false,
 	codexFollowup,
+	commandRun,
 	frontmatter = true,
 	imageRenderer,
 	customLanguageRenderers,
@@ -146,10 +162,59 @@ export const Markdown = memo(function Markdown({
 }: MarkdownProps) {
 	const isChat = preset === 'chat';
 
+	// Preprocess: link-space fix always; chat math normalization for chat.
+	// Raw-HTML sanitization happens downstream at the HAST level (rehype-sanitize).
+	const processedContent = useMemo(
+		() => preprocessMarkdown(content, { chatMath: isChat ? chatMath : false }),
+		[content, isChat, chatMath]
+	);
+
+	// Fast content-feature gates: skip heavy remark/rehype passes (KaTeX math,
+	// YAML frontmatter, alert callouts, mention chips) when the message text
+	// does not contain their syntax tokens. Raw HTML gating happens cleanly at
+	// the HAST level inside `rehypeRawAndSanitizeIfNeeded` so TS generics / JSX
+	// inside code fences never false-positive or churn `rehypePlugins`.
+	const hasMath = useMemo(
+		() => Boolean(isChat && chatMath && processedContent.includes('$$')),
+		[isChat, chatMath, processedContent]
+	);
+	const hasFrontmatter = frontmatter && processedContent.replace(/^\uFEFF/, '').startsWith('---');
+	const hasAlerts =
+		processedContent.includes('[!') ||
+		(processedContent.includes('&') &&
+			/(?:&#0*91;|&#x0*5b;|&lbrack;|&lsqb;|\[)(?:&#0*33;|&#x0*21;|&excl;|!)/i.test(
+				processedContent
+			));
+	const hasMentions =
+		isChat &&
+		(processedContent.includes('@') ||
+			(processedContent.includes('&') && /(?:&#0*64;|&#x0*40;|&commat;)/i.test(processedContent)));
+	const hasCodexDirectives =
+		isChat &&
+		codexDirectives &&
+		(processedContent.includes(':') || processedContent.includes('\uE200'));
+
+	const [katexPlugin, setKatexPlugin] = useState<Pluggable | null>(getLoadedRehypeKatex);
+
+	useEffect(() => {
+		if (!hasMath) return;
+		ensureKatexCss();
+		if (katexPlugin) return;
+		let cancelled = false;
+		void loadRehypeKatex().then((plugin) => {
+			if (!cancelled && plugin) {
+				setKatexPlugin(() => plugin);
+			}
+		});
+		return () => {
+			cancelled = true;
+		};
+	}, [hasMath, katexPlugin]);
+
 	// Chat surfaces render sanitized raw HTML (inline SVG, etc.) by default so
 	// agents can show diagrams and illustrations, not just a terminal's worth of
-	// text. Sanitization happens at the HAST level via rehype-sanitize. Other
-	// presets stay opt-in. An explicit prop always wins over the per-preset default.
+	// text. Sanitization happens at the HAST level via rehypeRawAndSanitizeIfNeeded.
+	// Other presets stay opt-in. An explicit prop always wins over the per-preset default.
 	const effectiveAllowRawHtml = allowRawHtml ?? isChat;
 
 	// Resolve homeDir for tilde path expansion (module-level cache, fetched once).
@@ -159,6 +224,10 @@ export const Markdown = memo(function Markdown({
 			getHomeDirAsync()?.then(setHomeDir);
 		}
 	}, [homeDir]);
+
+	// Answers "does this path exist?" for a link whose extent had to be guessed,
+	// on whichever machine the agent runs on.
+	const pathExists = usePathExistence(sshRemoteId);
 
 	// Memoize file tree indices to avoid O(n) traversal on every render.
 	const fileTreeIndices = useMemo(() => {
@@ -183,6 +252,25 @@ export const Markdown = memo(function Markdown({
 		[followupSessionId, followupTabId]
 	);
 
+	// Same identity rule as the followup context above.
+	const runSessionId = commandRun?.sessionId;
+	const runTabId = commandRun?.tabId;
+	const chatCommandRun = useMemo(
+		() => (runSessionId && runTabId ? { sessionId: runSessionId, tabId: runTabId } : undefined),
+		[runSessionId, runTabId]
+	);
+
+	// Dataview fences and inline queries, for markdown that belongs to an agent
+	// (`DataviewSourceProvider`). Null everywhere else.
+	const dataview = useMarkdownDataview({
+		content,
+		onFileClick,
+		sshRemoteId,
+		noteEmbeds: preset === 'document',
+	});
+	const dataviewSurface = dataview?.surface;
+	const noteEmbeds = preset === 'document' && Boolean(dataview?.scope.filePath);
+
 	// Right-click context menus (chat only).
 	const [linkMenu, setLinkMenu] = useState<LinkContextMenuState | null>(null);
 	const dismissLinkMenu = useCallback(() => setLinkMenu(null), []);
@@ -195,50 +283,49 @@ export const Markdown = memo(function Markdown({
 		if (preset === 'release-notes') {
 			return { remarkPlugins: RELEASE_NOTES_PLUGINS, rehypePlugins: undefined };
 		}
-		// Wizard bubbles: GFM only.
-		if (preset === 'wizard-bubble') {
-			return buildMarkdownPlugins({ frontmatter: false });
-		}
 		return buildMarkdownPlugins({
-			frontmatter,
+			frontmatter: hasFrontmatter,
+			alerts: hasAlerts,
 			chatLineBreaks: isChat ? chatLineBreaks : false,
-			chatMath: isChat ? chatMath : false,
+			chatMath: hasMath,
+			rehypeKatexPlugin: hasMath ? katexPlugin : null,
 			// Auto Run marker pills are a DOCUMENT affordance: the document directs a
 			// run, so a marker in it is live configuration worth showing. A chat
 			// message only ever describes one.
 			autorunMarkers: preset === 'document',
 			// The mirror image: a Codex directive is live only where an agent just
-			// said it. A document, a release note, or a wizard bubble renders text
-			// somebody authored, where the same string is content.
-			codexDirectives: isChat && codexDirectives,
+			// said it. A document or a release note renders text somebody
+			// authored, where the same string is content.
+			codexDirectives: hasCodexDirectives,
+			dataview: dataviewSurface !== undefined,
+			noteEmbeds,
 			allowRawHtml: effectiveAllowRawHtml,
-			fileLinks: { indices: fileTreeIndices, cwd, projectRoot, homeDir },
-			mentionChips: isChat,
+			fileLinks: { indices: fileTreeIndices, cwd, projectRoot, homeDir, pathExists },
+			mentionChips: hasMentions,
 			extraRemarkPlugins,
 			extraRehypePlugins,
 		});
 	}, [
 		preset,
-		frontmatter,
+		hasFrontmatter,
+		hasAlerts,
 		isChat,
 		chatLineBreaks,
-		chatMath,
-		codexDirectives,
+		hasMath,
+		katexPlugin,
+		hasCodexDirectives,
+		dataviewSurface,
+		noteEmbeds,
 		effectiveAllowRawHtml,
 		fileTreeIndices,
 		cwd,
 		projectRoot,
 		homeDir,
+		pathExists,
+		hasMentions,
 		extraRemarkPlugins,
 		extraRehypePlugins,
 	]);
-
-	// Preprocess: link-space fix always; chat math normalization for chat.
-	// Raw-HTML sanitization happens downstream at the HAST level (rehype-sanitize).
-	const processedContent = useMemo(
-		() => preprocessMarkdown(content, { chatMath: isChat ? chatMath : false }),
-		[content, isChat, chatMath]
-	);
 
 	// Build the component map per preset (all share the leaf modules).
 	const components = useMemo(() => {
@@ -257,9 +344,10 @@ export const Markdown = memo(function Markdown({
 					onFileContextMenu: (e, absPath, fileName) =>
 						setFileMenu({ x: e.clientX, y: e.clientY, filePath: absPath, fileName }),
 					codexFollowup: chatFollowup,
+					commandRun: chatCommandRun,
+					languageRenderers: dataviewSurface?.DATAVIEW_CHAT_LANGUAGE_RENDERERS,
+					renderInlineCode: dataviewSurface?.dataviewInlineCodeRenderer(theme, true),
 				});
-			case 'wizard-bubble':
-				return createWizardBubbleMarkdownComponents(theme);
 			case 'release-notes':
 				return createReleaseNotesMarkdownComponents(theme);
 			case 'document':
@@ -267,7 +355,10 @@ export const Markdown = memo(function Markdown({
 				return createMarkdownComponents({
 					theme,
 					imageRenderer,
-					customLanguageRenderers,
+					customLanguageRenderers: dataviewSurface
+						? dataviewSurface.withDataviewLanguageRenderers(customLanguageRenderers ?? {}, true)
+						: customLanguageRenderers,
+					renderInlineCode: dataviewSurface?.dataviewInlineCodeRenderer(theme, true),
 					onFileClick,
 					onExternalLinkClick,
 					onAnchorClick,
@@ -297,6 +388,8 @@ export const Markdown = memo(function Markdown({
 		searchHighlight,
 		codeBlockStyle,
 		chatFollowup,
+		chatCommandRun,
+		dataviewSurface,
 	]);
 
 	// Memoize the ReactMarkdown element: react-markdown re-runs the full remark+
@@ -304,7 +397,7 @@ export const Markdown = memo(function Markdown({
 	// this a re-render with referentially-stable inputs still re-parses the whole
 	// message. Keyed on the already-memoized plugin arrays, components, and
 	// content (urlTransform is a module constant). (#1180)
-	const markdown = useMemo(
+	const rendered = useMemo(
 		() => (
 			<ReactMarkdown
 				remarkPlugins={remarkPlugins}
@@ -316,6 +409,14 @@ export const Markdown = memo(function Markdown({
 			</ReactMarkdown>
 		),
 		[remarkPlugins, rehypePlugins, components, processedContent]
+	);
+
+	const markdown = dataview ? (
+		<dataview.surface.DataviewDocumentProvider value={dataview.scope}>
+			{rendered}
+		</dataview.surface.DataviewDocumentProvider>
+	) : (
+		rendered
 	);
 
 	// Chat owns its prose container + context menus. Other presets render bare so
@@ -352,7 +453,7 @@ export const Markdown = memo(function Markdown({
 					onDismiss={dismissFileMenu}
 					onPreview={onFileClick}
 					projectRoot={projectRoot}
-					sshRemote={!!sshRemoteId}
+					sshRemoteId={sshRemoteId}
 				/>
 			)}
 		</div>

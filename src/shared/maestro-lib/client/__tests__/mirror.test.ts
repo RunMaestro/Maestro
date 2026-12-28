@@ -146,6 +146,22 @@ describe('ClientMirror', () => {
 			});
 		});
 
+		it("carries a headless host's turn start time onto a known tab", () => {
+			mirror.mergeTabs('a', [{ id: 'a-t1', state: 'busy', thinkingStartTime: 1234 }], 'a-t1');
+			expect(mirror.visibleTabs('a')?.[0]).toMatchObject({
+				state: 'busy',
+				thinkingStartTime: 1234,
+			});
+		});
+
+		// Parity R56: a desktop host says whether its own retry holds the tab's failed turn.
+		it("carries a desktop host's pending retry onto a known tab, and its end (R56)", () => {
+			mirror.mergeTabs('a', [{ id: 'a-t1', retryPending: true }], 'a-t1');
+			expect(mirror.visibleTabs('a')?.[0]).toMatchObject({ retryPending: true });
+			mirror.mergeTabs('a', [{ id: 'a-t1', retryPending: false }], 'a-t1');
+			expect(mirror.visibleTabs('a')?.[0]).toMatchObject({ retryPending: false });
+		});
+
 		it('reports an unknown tab instead of inventing a record', () => {
 			const { unknownTab } = mirror.mergeTabs('a', [{ id: 'a-t1' }, { id: 'new-tab' }]);
 			expect(unknownTab).toBe(true);
@@ -159,6 +175,26 @@ describe('ClientMirror', () => {
 			const { events } = mirror.mergeTabs('a', [{ id: 'a-t1' }]);
 			expect(events).toContainEqual({ type: 'tab.removed', agentId: 'a', tabId: 'gone' });
 			expect(mirror.getAgent('a')?.aiTabs?.map((t) => t.id)).toEqual(['a-t1', 'c1']);
+		});
+
+		// 2026-12-21: a summary carried no `hidden`, so a consult the host revealed stayed hidden here
+		// until a full read, and a client drew no chip for it.
+		it('shows a hidden consult once the host lists it revealed, and keeps it on an older host', () => {
+			mirror.upsert(agent('a', { aiTabs: [{ id: 'a-t1' }, { id: 'c1', hidden: true }] }));
+			mirror.mergeTabs('a', [{ id: 'a-t1' }, { id: 'c1' }]);
+			expect(mirror.visibleTabs('a')?.map((t) => t.id)).toEqual(['a-t1']);
+			const { events } = mirror.mergeTabs('a', [
+				{ id: 'a-t1', hidden: false },
+				{ id: 'c1', hidden: false },
+			]);
+			expect(events).toContainEqual(
+				expect.objectContaining({
+					type: 'tab.added',
+					agentId: 'a',
+					tab: expect.objectContaining({ id: 'c1' }),
+				})
+			);
+			expect(mirror.visibleTabs('a')?.map((t) => t.id)).toEqual(['a-t1', 'c1']);
 		});
 	});
 
@@ -215,6 +251,21 @@ describe('ClientMirror', () => {
 			const merged = mirror.getAgent('a');
 			expect(merged).toMatchObject({ name: 'Renamed', state: 'busy', bookmarked: true });
 			expect(merged && 'groupId' in merged).toBe(false);
+		});
+
+		it('reconciles worktree placement and preserves it when an older host omits the fields', () => {
+			const placement = { parentSessionId: 'b', worktreeBranch: 'feature/tree' };
+			const result = mirror.reconcile([{ id: 'a', ...placement }, { id: 'b' }], clock);
+			expect(types(result.events)).toEqual(['agent.updated']);
+			expect(mirror.getAgent('a')).toMatchObject(placement);
+			expect(mirror.reconcile([{ id: 'a' }, { id: 'b' }], clock).events).toEqual([]);
+			expect(mirror.getAgent('a')).toMatchObject(placement);
+			mirror.reconcile(
+				[{ id: 'a', parentSessionId: null, worktreeBranch: null }, { id: 'b' }],
+				clock
+			);
+			expect(mirror.getAgent('a')).not.toHaveProperty('parentSessionId');
+			expect(mirror.getAgent('a')).not.toHaveProperty('worktreeBranch');
 		});
 
 		it('asks for a read when the projection names an agent or tab the mirror lacks', () => {

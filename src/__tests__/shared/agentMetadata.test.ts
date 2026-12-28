@@ -12,12 +12,15 @@ import {
 	getPermissionModeLabel,
 	getPermissionModeTooltip,
 	resolveTabPermissionMode,
+	hasStandardApprovalChannel,
 	formatAgentLoginCommand,
+	exitWithCommandStatus,
 	loginShellSyntaxFor,
 	AGENT_DISPLAY_NAMES,
 	BETA_AGENTS,
 } from '../../shared/agentMetadata';
 import { AGENT_IDS } from '../../shared/agentIds';
+import { AGENT_MODES, createModeSession } from '../helpers/mockSession';
 
 describe('agentMetadata', () => {
 	describe('getAgentDisplayName', () => {
@@ -276,6 +279,71 @@ describe('agentMetadata', () => {
 			});
 		});
 
+		describe('Grok login selection', () => {
+			it.each([
+				[false, 'grok login'],
+				[true, 'grok login --device-auth'],
+			] as const)('selects a complete login command for remote=%s', (remote, expected) => {
+				const login = getAgentLoginCommand('grok', undefined, { remote });
+				expect(login).not.toBeNull();
+				expect(formatAgentLoginCommand(login!)).toBe(expected);
+				expect(login?.followUp).toBeUndefined();
+			});
+
+			it.each([
+				['posix', '/opt/Grok Tools/grok', '"/opt/Grok Tools/grok"'],
+				[
+					'powershell',
+					'C:\\Program Files\\Grok\\grok.exe',
+					'& "C:\\Program Files\\Grok\\grok.exe"',
+				],
+				['cmd', 'C:\\Program Files\\Grok\\grok.exe', '"C:\\Program Files\\Grok\\grok.exe"'],
+			] as const)('quotes the selected executable using %s', (syntax, binary, quoted) => {
+				for (const remote of [false, true]) {
+					const login = getAgentLoginCommand('grok', `  ${binary}  `, { remote });
+					expect(login?.binary).toBe(binary);
+					expect(formatAgentLoginCommand(login!, syntax)).toBe(
+						`${quoted} login${remote ? ' --device-auth' : ''}`
+					);
+					expect(login?.followUp).toBeUndefined();
+				}
+			});
+
+			it.each([undefined, '', ' \t '])('keeps the remote flow with an unset path %o', (path) => {
+				const login = getAgentLoginCommand('grok', path, { remote: true });
+				expect(formatAgentLoginCommand(login!)).toBe('grok login --device-auth');
+			});
+
+			it('does not carry a remote executable or device flow into subsequent local logins', () => {
+				const local = getAgentLoginCommand('grok');
+				const remote = getAgentLoginCommand('grok', '/srv/Grok Tools/grok', { remote: true });
+				expect(formatAgentLoginCommand(remote!)).toBe('"/srv/Grok Tools/grok" login --device-auth');
+				expect(formatAgentLoginCommand(local!)).toBe('grok login');
+				expect(formatAgentLoginCommand(getAgentLoginCommand('grok')!)).toBe('grok login');
+				expect(
+					formatAgentLoginCommand(getAgentLoginCommand('grok', undefined, { remote: true })!)
+				).toBe('grok login --device-auth');
+			});
+
+			it("leaves other providers' remote login and TUI follow-up behavior unchanged", () => {
+				getAgentLoginCommand('grok', '/srv/Grok Tools/grok', { remote: true });
+				for (const [id, command] of [
+					['codex', 'codex login --device-auth'],
+					['claude-code', 'claude /login'],
+					['opencode', 'opencode auth login'],
+				] as const) {
+					expect(
+						formatAgentLoginCommand(getAgentLoginCommand(id, undefined, { remote: true })!)
+					).toBe(command);
+				}
+				expect(getAgentLoginCommand('factory-droid', undefined, { remote: true })).toMatchObject({
+					binary: 'droid',
+					args: '',
+					followUp: '/login',
+				});
+			});
+		});
+
 		it('keeps the local args on a remote for agents with no remote variant', () => {
 			expect(getAgentLoginCommand('claude-code', undefined, { remote: true })?.args).toBe('/login');
 		});
@@ -333,13 +401,48 @@ describe('agentMetadata', () => {
 			expect(formatAgentLoginCommand(login)).toBe(formatAgentLoginCommand(login, 'posix'));
 			expect(formatAgentLoginCommand(login)).toBe('"/Apps/My Tools/claude" /login');
 		});
+
+		it('quotes spaces without the PowerShell call operator for fish', () => {
+			expect(
+				formatAgentLoginCommand({ binary: '/Apps/My Tools/claude', args: '/login' }, 'fish')
+			).toBe('"/Apps/My Tools/claude" /login');
+		});
+	});
+
+	describe('exitWithCommandStatus', () => {
+		it('uses $? for posix shells and defaults to posix', () => {
+			expect(exitWithCommandStatus('gh auth login')).toBe('gh auth login; exit $?');
+			expect(exitWithCommandStatus('gh auth login', 'posix')).toBe('gh auth login; exit $?');
+		});
+
+		it('uses $status for fish because fish rejects $?', () => {
+			expect(exitWithCommandStatus('gh auth login', 'fish')).toBe('gh auth login; exit $status');
+		});
+
+		it('checks $? before $LASTEXITCODE in PowerShell so missing commands exit non-zero', () => {
+			expect(exitWithCommandStatus('gh auth login', 'powershell')).toBe(
+				'gh auth login; if ($?) { exit 0 } elseif ($LASTEXITCODE) { exit $LASTEXITCODE } else { exit 1 }'
+			);
+		});
+
+		it('uses && / || for cmd.exe because %ERRORLEVEL% expands at parse time', () => {
+			expect(exitWithCommandStatus('gh auth login', 'cmd')).toBe(
+				'gh auth login && exit 0 || exit 1'
+			);
+		});
 	});
 
 	describe('loginShellSyntaxFor', () => {
-		it('treats every shell as posix off Windows', () => {
-			for (const shell of ['zsh', 'bash', 'fish', 'powershell']) {
+		it('treats non-fish shells as posix off Windows', () => {
+			for (const shell of ['zsh', 'bash', 'sh', 'tcsh', 'powershell']) {
 				expect(loginShellSyntaxFor(shell, false)).toBe('posix');
 			}
+		});
+
+		it('maps fish to fish on and off Windows, regardless of case or whitespace', () => {
+			expect(loginShellSyntaxFor('fish', false)).toBe('fish');
+			expect(loginShellSyntaxFor('  FISH  ', false)).toBe('fish');
+			expect(loginShellSyntaxFor('fish', true)).toBe('fish');
 		});
 
 		it('maps the Windows shell ids to their dialects', () => {
@@ -349,8 +452,9 @@ describe('agentMetadata', () => {
 		});
 
 		// Git Bash and WSL run a posix shell even though the host is Windows.
-		it('treats Git Bash and WSL as posix', () => {
+		it('treats Git Bash, sh, and WSL as posix on Windows', () => {
 			expect(loginShellSyntaxFor('bash', true)).toBe('posix');
+			expect(loginShellSyntaxFor('sh', true)).toBe('posix');
 			expect(loginShellSyntaxFor('wsl', true)).toBe('posix');
 		});
 
@@ -363,5 +467,42 @@ describe('agentMetadata', () => {
 			expect(loginShellSyntaxFor('  WSL  ', true)).toBe('posix');
 			expect(loginShellSyntaxFor('CMD', true)).toBe('cmd');
 		});
+	});
+
+	describe('Standard approval channels', () => {
+		it('requires a native channel for ACP providers on their current transport', () => {
+			expect(hasStandardApprovalChannel({ toolType: 'qwen3-coder' })).toBe(false);
+			expect(
+				hasStandardApprovalChannel({ toolType: 'qwen3-coder', harnessControlMode: 'native' })
+			).toBe(true);
+		});
+
+		it('excludes image turns from Codex app-server approvals', () => {
+			const appServer = { toolType: 'codex', codexTransport: 'app-server' } as const;
+			expect(hasStandardApprovalChannel(appServer)).toBe(true);
+			expect(hasStandardApprovalChannel({ ...appServer, hasImages: true })).toBe(false);
+		});
+
+		it('matches the OpenCode server route exclusions', () => {
+			const server = { toolType: 'opencode', opencodeServer: true } as const;
+			expect(hasStandardApprovalChannel(server)).toBe(true);
+			expect(hasStandardApprovalChannel({ ...server, hasPrompt: false })).toBe(false);
+			expect(hasStandardApprovalChannel({ ...server, hasImages: true })).toBe(false);
+			expect(hasStandardApprovalChannel({ ...server, sshEnabled: true })).toBe(false);
+		});
+
+		it.each(AGENT_MODES)(
+			'judges a %s agent by its turn transport, as the composer pill does',
+			(mode) => {
+				const session = createModeSession(mode);
+				const sshEnabled = session.sessionSshRemoteConfig?.enabled === true;
+				// Claude Code approves over its own channel wherever it runs.
+				expect(hasStandardApprovalChannel({ toolType: 'claude-code', sshEnabled })).toBe(true);
+				// LOCKED (B1.13): OpenCode's approval stream is the local server's.
+				expect(
+					hasStandardApprovalChannel({ toolType: 'opencode', opencodeServer: true, sshEnabled })
+				).toBe(mode === 'local');
+			}
+		);
 	});
 });

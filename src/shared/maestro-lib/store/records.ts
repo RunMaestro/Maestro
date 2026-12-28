@@ -17,6 +17,9 @@
  *     not know is still the user's agent, and must still be listed.
  */
 
+import type { NativeSessionBinding, ProviderTabSession } from '../agents/providerSwap';
+import type { CodexCyberAccessProgram } from '../../codexCyberAccess';
+
 /** Keys a record carries that this build does not name. Kept, never dropped. */
 export interface UnknownFields {
 	[key: string]: unknown;
@@ -36,9 +39,25 @@ export interface AITabRecord extends UnknownFields {
 	id: string;
 	/** Provider session id; null for a tab that has not sent a turn yet. */
 	agentSessionId?: string | null;
+	/**
+	 * Observed native ownership. Absent legacy scope is unknown; readers must
+	 * validate persisted values before resume, never infer scope from an ID.
+	 */
+	nativeSessionBinding?: NativeSessionBinding;
+	/**
+	 * Parked provider slots. Keep unknown provider keys and fields; legacy slots
+	 * may omit fields, so this declaration does not assert validated ownership.
+	 */
+	providerSessions?: Partial<Record<string, Partial<ProviderTabSession> & UnknownFields>>;
 	/** User-assigned name; null or absent means "show the session id octet". */
 	name?: string | null;
 	starred?: boolean;
+	/**
+	 * The tab's pinned messages, unchecked (`normalizeMessagePins()`). Absent: this store never held
+	 * pins for the tab; an empty list: the last one was removed. A Federation client keeps its own
+	 * pins only in the first case.
+	 */
+	pinnedMessages?: unknown[];
 	/**
 	 * The tab's transcript. Left `unknown[]` because an entry is not validated
 	 * until it is read: use `transcriptOf` (`transcript.ts`) for typed entries.
@@ -46,6 +65,25 @@ export interface AITabRecord extends UnknownFields {
 	logs?: unknown[];
 	createdAt?: number;
 	state?: 'idle' | 'busy';
+	/**
+	 * When the running turn started, epoch ms. A headless host sets it, with `state: 'busy'`, from
+	 * its live process registry on every record it sends (`withLiveTabState`); it is never stored.
+	 */
+	thinkingStartTime?: number;
+	/**
+	 * The host's own Agent Resilience holds this tab's failed turn for a resend right now
+	 * (`isAiTabRetryPending()` on a desktop host, `RuntimeTurns.retryingTabs` on a headless one), as
+	 * it reports it on every agent list it sends; never stored. Absent: an older host, which does not
+	 * report it, so a reader falls back to the transcript's retry card
+	 * (`hostRetriesTurn()`, R56).
+	 */
+	retryPending?: boolean;
+	/**
+	 * Transcript entry ids a delete removed from this tab, oldest first, bounded
+	 * (`withDeletedEntryIds()`). A client that drew them drops them (`withoutDeletedEntries()`): a
+	 * host's transcript read is a tail, so an entry missing from it is not proof of a delete.
+	 */
+	deletedEntryIds?: string[];
 	hasUnread?: boolean;
 	/** A consult tab not drawn in the tab strip (see `isAiTabHidden`). */
 	hidden?: boolean;
@@ -53,6 +91,8 @@ export interface AITabRecord extends UnknownFields {
 	consultOrigin?: { sourceSessionId: string; sourceTabId: string };
 	customModel?: string;
 	customEffort?: string;
+	/** Codex only: the Cyber Access Program (Daybreak). A tab's own value wins over its agent's. */
+	cyberAccessProgram?: CodexCyberAccessProgram;
 	/** Composer chips: what a turn sent from this tab saves, shows, and allows. */
 	saveToHistory?: boolean;
 	showThinking?: string;
@@ -78,10 +118,20 @@ export interface ClosedTabRecord extends UnknownFields {
 	/** Where the tab sat in the agent's `aiTabs` when it closed. */
 	index: number;
 	closedAt: number;
+	/**
+	 * The provider the tab's live session fields belong to (the agent's `toolType` at the close). A
+	 * reopen after a provider switch parks them under it. Absent in archives written before it was
+	 * kept: those are read as the agent's current provider.
+	 */
+	toolType?: string;
 }
 
 /** One agent, mirroring the persisted fields of the renderer's `Session`. */
 export interface AgentRecord extends UnknownFields {
+	/** Named exclusions override the group and worktree grants. */
+	peerAgents?: import('../../types').PeerAgent[];
+	groupPeerAccess?: import('../../types').PeerAccess;
+	worktreePeerAccess?: import('../../types').PeerAccess;
 	id: string;
 	name: string;
 	/** Provider id (`claude-code`, `codex`, ...). Kept as a string on purpose. */
@@ -92,6 +142,10 @@ export interface AgentRecord extends UnknownFields {
 	projectRoot?: string;
 	createdAt?: number;
 	bookmarked?: boolean;
+	/** Studio Left Bar kind: omitted or `'agent'` = long-lasting agent; `'conversation'` = lightweight project thread. */
+	sessionKind?: 'agent' | 'conversation';
+	/** Timestamp (ms) when a lightweight Studio thread was archived (hidden from active lists, reversible). */
+	archivedAt?: number;
 	/** Set on a worktree agent: the agent it was created from. */
 	parentSessionId?: string;
 	worktreeBranch?: string;
@@ -100,6 +154,8 @@ export interface AgentRecord extends UnknownFields {
 	unifiedTabOrder?: TabRefRecord[];
 	customModel?: string;
 	customEffort?: string;
+	/** Codex only: the Cyber Access Program (Daybreak). A tab's own value wins over its agent's. */
+	cyberAccessProgram?: CodexCyberAccessProgram;
 	/** Where the agent runs; the same directory as `cwd` and `projectRoot` unless a record was hand-edited. */
 	fullPath?: string;
 	shellCwd?: string;
@@ -108,8 +164,31 @@ export interface AgentRecord extends UnknownFields {
 	customPath?: string;
 	customArgs?: string;
 	customEnvVars?: Record<string, string>;
+	/**
+	 * Federation, on a record read from a desktop host, never stored: the names of the secret env
+	 * vars it keeps to itself. Present (even empty) means `customEnvVars` is the host's report.
+	 */
+	customEnvVarsWithheld?: string[];
 	customContextWindow?: number;
 	contextWindowSource?: string;
+	/** Federation: local pointer to an agent on a host. Read it through `readLiftedTo()`. */
+	liftedTo?: import('../agents/lift-pointer').LiftedToPointer;
+	/** Federation: moved back from its host by the person; automatic moves leave it here. */
+	hostedOptOut?: boolean;
+	/** Federation: the host's copy a move back left behind. Read it through `readLeftOnHost()`. */
+	leftOnHost?: import('../agents/lift-pointer').LiftedToPointer;
+	/**
+	 * On a host: the id of the agent this record was lifted from, on the machine it came from
+	 * (`AgentImportInput.liftedFromAgentId`). A later lift of that agent may replace this record.
+	 */
+	liftedFromAgentId?: string;
+	/** Federation: home again, with a host copy still to remove. Read it through `readHostCopyLeft()`. */
+	hostCopyLeft?: import('../agents/lift-return-record').HostCopyLeft;
+	/**
+	 * Reported live by a headless host when it drives this agent with Pianola itself, never stored.
+	 * Connected desktops leave its turns alone so both never answer the same turn.
+	 */
+	hostPianolaDrives?: boolean;
 }
 
 /** One Left Bar group, mirroring `Group` in `src/shared/types.ts`. */
@@ -120,6 +199,8 @@ export interface GroupRecord extends UnknownFields {
 	kind?: 'user' | 'worktree';
 	parentGroupId?: string;
 	collapsed?: boolean;
+	/** Parked out of the Left Bar; absent on a visible group. */
+	hidden?: boolean;
 }
 
 /** `maestro-sessions.json`. */

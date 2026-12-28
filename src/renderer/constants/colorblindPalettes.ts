@@ -60,21 +60,6 @@ export const COLORBLIND_HEATMAP_SCALE = [
 ];
 
 /**
- * Get a color from the colorblind agent palette by index
- */
-export function getColorBlindAgentColor(index: number): string {
-	return COLORBLIND_AGENT_PALETTE[index % COLORBLIND_AGENT_PALETTE.length];
-}
-
-/**
- * Get the appropriate heatmap color for a given intensity level (0-4)
- */
-export function getColorBlindHeatmapColor(intensity: number): string {
-	const clampedIntensity = Math.max(0, Math.min(4, Math.round(intensity)));
-	return COLORBLIND_HEATMAP_SCALE[clampedIntensity];
-}
-
-/**
  * Line chart colors for colorblind mode
  * Uses high-contrast colors that are distinguishable in all color blindness types
  */
@@ -130,22 +115,6 @@ export const COLORBLIND_PATTERNS = {
 } as const;
 
 export type ColorBlindPattern = keyof typeof COLORBLIND_PATTERNS;
-
-/**
- * Get pattern for additional visual distinction in colorblind mode
- * Can be used as SVG pattern fill for enhanced accessibility
- */
-export function getColorBlindPattern(index: number): ColorBlindPattern {
-	const patterns: ColorBlindPattern[] = [
-		'solid',
-		'diagonal',
-		'dots',
-		'crosshatch',
-		'horizontal',
-		'vertical',
-	];
-	return patterns[index % patterns.length];
-}
 
 /**
  * Colorblind-safe palette for file extension badges.

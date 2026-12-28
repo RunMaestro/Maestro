@@ -18,9 +18,10 @@ import { resolveEncoreFeatures, type EncoreFeatureDefaults } from './encoreFeatu
  *   {{AGENT_GROUP}}       - Agent's group name (if grouped)
  *   {{AGENT_SESSION_ID}}  - Agent session ID (for conversation continuity)
  *   {{AGENT_HISTORY_PATH}} - Path to agent's history JSON file (for task recall)
+ *   {{AGENT_JOURNEY_PATH}} - Path to agent's User Journey JSONL file (what the user did in Maestro)
  *   {{TAB_ID}}            - This conversation's AI tab ID (for CLI targeting; empty on headless spawns)
  *   {{TAB_NAME}}          - Custom tab name (alias: SESSION_NAME)
- *   {{TOOL_TYPE}}         - Agent type (claude-code, codex, opencode, factory-droid)
+ *   {{TOOL_TYPE}}         - Agent type (claude-code, codex, opencode, kilo, factory-droid)
  *
  * Path Variables:
  *   {{CWD}}               - Current working directory
@@ -36,6 +37,7 @@ import { resolveEncoreFeatures, type EncoreFeatureDefaults } from './encoreFeatu
  *   {{LOOP_NUMBER}}       - Current loop iteration (5-digit padded, e.g., 00001)
  *   {{GOAL}}              - Goal-Driven Auto Run: the free-text objective the agent pursues
  *   {{GOAL_EXIT_CRITERIA}} - Goal-Driven Auto Run: free-text description of what "done" looks like
+ *   {{GOAL_PERSISTENCE}}  - Goal-Driven Auto Run: the persistence window brief (empty when persistence is off)
  *
  * Date/Time Variables:
  *   {{DATE}}              - Current date (YYYY-MM-DD)
@@ -65,7 +67,7 @@ import { resolveEncoreFeatures, type EncoreFeatureDefaults } from './encoreFeatu
  *   {{MAESTRO_CLI_PATH}}  - Platform-appropriate path to maestro-cli
  *
  * Cue Variables (Cue automation only):
- *   {{CUE_EVENT_TYPE}}      - Cue event type (app.startup, time.heartbeat, time.scheduled, file.changed, agent.completed, github.*, task.pending, cli.trigger, webhook.received)
+ *   {{CUE_EVENT_TYPE}}      - Cue event type (app.startup, time.heartbeat, time.scheduled, file.changed, agent.completed, autorun.completed, github.*, task.pending, cli.trigger, presence.*, system.wake, agent.idle, webhook.received)
  *   {{CUE_EVENT_TIMESTAMP}} - Cue event timestamp
  *   {{CUE_TRIGGER_NAME}}   - Cue trigger/subscription name
  *   {{CUE_RUN_ID}}         - Cue run UUID
@@ -74,12 +76,17 @@ import { resolveEncoreFeatures, type EncoreFeatureDefaults } from './encoreFeatu
  *   {{CUE_FILE_DIR}}       - Changed file directory
  *   {{CUE_FILE_EXT}}       - Changed file extension
  *   {{CUE_FILE_CHANGE_TYPE}} - Change type: add, change, or unlink (file.changed events)
- *   {{CUE_SOURCE_SESSION}} - Source session name (agent.completed events)
+ *   {{CUE_SOURCE_SESSION}} - Source agent name (agent.completed and autorun.completed events)
  *   {{CUE_SOURCE_OUTPUT}}  - Source session output (agent.completed events)
  *   {{CUE_SOURCE_STATUS}}  - Source run status: completed, failed, timeout (agent.completed events)
  *   {{CUE_SOURCE_EXIT_CODE}} - Source process exit code (agent.completed events)
- *   {{CUE_SOURCE_DURATION}} - Source run duration in ms (agent.completed events)
+ *   {{CUE_SOURCE_DURATION}} - Source run duration in ms (agent.completed and autorun.completed events)
  *   {{CUE_SOURCE_TRIGGERED_BY}} - Subscription that triggered the source (agent.completed events)
+ *
+ *   {{CUE_AUTORUN_STATUS}}          - How the Auto Run ended: completed, stopped, or failed (autorun.completed events)
+ *   {{CUE_AUTORUN_DOCS}}            - Comma-separated documents the Auto Run was given (autorun.completed events)
+ *   {{CUE_AUTORUN_COMPLETED_TASKS}} - Tasks the Auto Run completed, or a goal run's progress from 0 to 100 (autorun.completed events)
+ *   {{CUE_AUTORUN_TOTAL_TASKS}}     - Tasks in the Auto Run's documents, already-checked ones included; 100 for a goal run (autorun.completed events)
  *
  *   {{CUE_TASK_FILE}}        - File path with pending tasks (task.pending events)
  *   {{CUE_TASK_FILE_NAME}}   - File name with pending tasks (task.pending events)
@@ -102,11 +109,20 @@ import { resolveEncoreFeatures, type EncoreFeatureDefaults } from './encoreFeatu
  *   {{CUE_GH_ASSIGNEES}}    - Comma-separated assignees (github.issue events)
  *
  *   {{CUE_CLI_PROMPT}}      - Prompt text passed via --prompt flag (cli.trigger events)
- *   {{CUE_SOURCE_AGENT_ID}} - Source agent ID passed via --source-agent-id (cli.trigger events)
- *   {{CUE_FROM_AGENT}}      - Triggering upstream agent ID or session ID - populated from sourceSessionId (agent.completed) or sourceAgentId (cli.trigger)
+ *   {{CUE_SOURCE_AGENT_ID}} - Source agent ID: passed via --source-agent-id (cli.trigger events), or the agent whose Auto Run ended (autorun.completed events)
+ *   {{CUE_FROM_AGENT}}      - Triggering upstream agent ID or session ID - populated from sourceSessionId (agent.completed, autorun.completed) or sourceAgentId (cli.trigger)
  *
  *   {{CUE_FIRE_AT}}         - Originally-scheduled fire timestamp (ISO-8601 with timezone) for time.once events
  *
+ *   {{CUE_PRESENCE_REASON}} - What marked the transition: unlock, input, session-active (return) or lock, idle, suspend, session-inactive (leave) - presence.* events
+ *   {{CUE_AWAY_SINCE}}      - ISO timestamp of the user's last input before the absence (presence.* events)
+ *   {{CUE_AWAY_MINUTES}}    - How long the user was away, in whole minutes (presence.* events)
+ *
+ *   {{CUE_SLEPT_AT}}        - ISO timestamp of when the computer went to sleep (system.wake events)
+ *   {{CUE_SLEEP_MINUTES}}   - How long the computer slept, in whole minutes (system.wake events)
+ *   {{CUE_IDLE_SINCE}}      - ISO timestamp of when the agent's last work ended (agent.idle events)
+ *   {{CUE_IDLE_MINUTES}}    - How long the agent has been idle, in whole minutes (agent.idle events)
+
  *   {{CUE_WEBHOOK_BODY}}        - Webhook payload, pretty-printed JSON (webhook.received events)
  *   {{CUE_WEBHOOK_EVENT}}       - Vendor event name, e.g. "pull_request" (webhook.received events)
  *   {{CUE_WEBHOOK_PATH}}        - Path segment the delivery arrived on (webhook.received events)
@@ -214,8 +230,18 @@ export interface TemplateContext {
 	 * src/shared/goalDriven/goalHandoff.ts). Empty on the first iteration.
 	 */
 	predecessorHandoff?: string;
+	/**
+	 * Pre-formatted persistence window brief (see
+	 * src/shared/goalDriven/goalPersistence.ts). Empty when persistence is off.
+	 */
+	goalPersistence?: string;
 	// History file path for task recall
 	historyFilePath?: string;
+	/**
+	 * The agent's User Journey file, for {{AGENT_JOURNEY_PATH}}. Builders leave
+	 * it unset for SSH-remote agents, whose shell cannot reach that path.
+	 */
+	journeyFilePath?: string;
 	/**
 	 * `<userData>/computer-history` on the Maestro machine, for the Computer
 	 * History system-prompt section. Builders leave it unset for SSH-remote
@@ -241,6 +267,10 @@ export interface TemplateContext {
 	now?: Date;
 	// Cue event context (for Cue automation prompts)
 	cue?: {
+		pluginId?: string;
+		pluginTopic?: string;
+		pluginEventId?: string;
+		pluginMetadata?: string;
 		eventType?: string;
 		eventTimestamp?: string;
 		triggerName?: string;
@@ -256,6 +286,13 @@ export interface TemplateContext {
 		sourceExitCode?: string;
 		sourceDuration?: string;
 		sourceTriggeredBy?: string;
+		// Auto Run end fields (autorun.completed)
+		/** How the run ended: completed, stopped, or failed. */
+		autoRunStatus?: string;
+		/** Comma-separated folder-relative document names. Empty for a goal run. */
+		autoRunDocs?: string;
+		autoRunCompletedTasks?: string;
+		autoRunTotalTasks?: string;
 		// Task pending fields (task.pending)
 		taskFile?: string;
 		taskFileName?: string;
@@ -294,11 +331,22 @@ export interface TemplateContext {
 		ghIsRetrigger?: string;
 		/** Re-trigger fire count for this PR/issue (1-based; 0 on initial). */
 		ghRetriggerCount?: string;
+		// Presence fields (presence.return, presence.leave)
+		presenceReason?: string;
+		awaySince?: string;
+		awayMinutes?: string;
+		// Wake fields (system.wake)
+		sleptAt?: string;
+		sleepMinutes?: string;
+		// Idle fields (agent.idle)
+		idleSince?: string;
+		idleMinutes?: string;
 		// CLI trigger fields (cli.trigger)
 		cliPrompt?: string;
 		sourceAgentId?: string;
 		// Unified upstream-agent session ID - `sourceSessionId` for agent.completed,
-		// `sourceAgentId` for cli.trigger. Surfaced as {{CUE_FROM_AGENT}}.
+		// `sourceAgentId` for cli.trigger; autorun.completed sets both to the agent
+		// whose Auto Run ended. Surfaced as {{CUE_FROM_AGENT}}.
 		fromAgent?: string;
 		// time.once fields - originally-scheduled fire timestamp (ISO-8601 with TZ).
 		fireAt?: string;
@@ -342,6 +390,7 @@ export const TEMPLATE_VARIABLES = [
 		encoreFlag: 'maestroRun',
 	},
 	{ variable: '{{AGENT_HISTORY_PATH}}', description: 'History file path (task recall)' },
+	{ variable: '{{AGENT_JOURNEY_PATH}}', description: 'User Journey file path (user actions)' },
 	{ variable: '{{AGENT_NAME}}', description: 'Agent name' },
 	{ variable: '{{AGENT_PATH}}', description: 'Agent home directory path' },
 	{ variable: '{{AGENT_SESSION_ID}}', description: 'Agent session ID' },
@@ -354,22 +403,53 @@ export const TEMPLATE_VARIABLES = [
 	{ variable: '{{TAB_NAME}}', description: 'Custom tab name' },
 	{ variable: '{{CONTEXT_USAGE}}', description: 'Context usage %' },
 	{
+		variable: '{{CUE_AUTORUN_COMPLETED_TASKS}}',
+		description:
+			"Tasks the Auto Run completed, or a goal run's progress from 0 to 100 (autorun.completed events)",
+		cueOnly: true,
+	},
+	{
+		variable: '{{CUE_AUTORUN_DOCS}}',
+		description: 'Documents the Auto Run was given, comma-separated (autorun.completed events)',
+		cueOnly: true,
+	},
+	{
+		variable: '{{CUE_AUTORUN_STATUS}}',
+		description: 'How the Auto Run ended: completed, stopped, or failed (autorun.completed events)',
+		cueOnly: true,
+	},
+	{
+		variable: '{{CUE_AUTORUN_TOTAL_TASKS}}',
+		description:
+			"Tasks in the Auto Run's documents, already-checked ones included; 100 for a goal run (autorun.completed events)",
+		cueOnly: true,
+	},
+	{
 		variable: '{{CUE_CLI_PROMPT}}',
 		description: 'CLI prompt override (cli.trigger events)',
 		cueOnly: true,
 	},
 	{
 		variable: '{{CUE_SOURCE_AGENT_ID}}',
-		description: 'Source agent ID passed via --source-agent-id (cli.trigger events)',
+		description:
+			'Source agent ID: --source-agent-id (cli.trigger) or the agent whose Auto Run ended (autorun.completed)',
 		cueOnly: true,
 	},
 	{
 		variable: '{{CUE_FROM_AGENT}}',
 		description:
-			'Upstream agent/session ID - populated from sourceSessionId (agent.completed) or sourceAgentId (cli.trigger)',
+			'Upstream agent/session ID - populated from sourceSessionId (agent.completed, autorun.completed) or sourceAgentId (cli.trigger)',
 		cueOnly: true,
 	},
 	{ variable: '{{CUE_EVENT_TIMESTAMP}}', description: 'Cue event timestamp', cueOnly: true },
+	{ variable: '{{CUE_PLUGIN_ID}}', description: 'Authenticated plugin ID', cueOnly: true },
+	{
+		variable: '{{CUE_PLUGIN_TOPIC}}',
+		description: 'Authenticated plugin event topic',
+		cueOnly: true,
+	},
+	{ variable: '{{CUE_PLUGIN_EVENT_ID}}', description: 'Stable plugin event ID', cueOnly: true },
+	{ variable: '{{CUE_PLUGIN_METADATA}}', description: 'Opaque plugin event JSON', cueOnly: true },
 	{ variable: '{{CUE_EVENT_TYPE}}', description: 'Cue event type', cueOnly: true },
 	{
 		variable: '{{CUE_GH_ASSIGNEES}}',
@@ -447,6 +527,41 @@ export const TEMPLATE_VARIABLES = [
 		description: 'Originally-scheduled fire timestamp (time.once events)',
 		cueOnly: true,
 	},
+	{
+		variable: '{{CUE_PRESENCE_REASON}}',
+		description: 'What marked the return or leave: unlock, input, lock, idle, suspend (presence.*)',
+		cueOnly: true,
+	},
+	{
+		variable: '{{CUE_AWAY_SINCE}}',
+		description: "When the user's absence began (presence.*)",
+		cueOnly: true,
+	},
+	{
+		variable: '{{CUE_AWAY_MINUTES}}',
+		description: 'How long the user was away, in minutes (presence.*)',
+		cueOnly: true,
+	},
+	{
+		variable: '{{CUE_SLEPT_AT}}',
+		description: 'When the computer went to sleep (system.wake)',
+		cueOnly: true,
+	},
+	{
+		variable: '{{CUE_SLEEP_MINUTES}}',
+		description: 'How long the computer slept, in minutes (system.wake)',
+		cueOnly: true,
+	},
+	{
+		variable: '{{CUE_IDLE_SINCE}}',
+		description: "When the agent's last work ended (agent.idle)",
+		cueOnly: true,
+	},
+	{
+		variable: '{{CUE_IDLE_MINUTES}}',
+		description: 'How long the agent has been idle, in minutes (agent.idle)',
+		cueOnly: true,
+	},
 	{ variable: '{{CUE_RUN_ID}}', description: 'Cue run UUID', cueOnly: true },
 	{
 		variable: '{{CUE_SOURCE_DURATION}}',
@@ -462,7 +577,8 @@ export const TEMPLATE_VARIABLES = [
 	{ variable: '{{CUE_SOURCE_SESSION}}', description: 'Source session name', cueOnly: true },
 	{
 		variable: '{{CUE_SOURCE_STATUS}}',
-		description: 'Source run status (completed/failed/timeout)',
+		description:
+			'Source run status (completed/failed/timeout; for autorun.completed: completed/stopped/failed)',
 		cueOnly: true,
 	},
 	{
@@ -515,6 +631,12 @@ export const TEMPLATE_VARIABLES = [
 		autoRunOnly: true,
 	},
 	{
+		variable: '{{GOAL_PERSISTENCE}}',
+		description:
+			'Goal-Driven Auto Run: the persistence window brief (empty when persistence is off)',
+		autoRunOnly: true,
+	},
+	{
 		variable: '{{PREDECESSOR_HANDOFF}}',
 		description: "Goal-Driven Auto Run: previous iteration's handoff note (empty on the first)",
 		autoRunOnly: true,
@@ -547,6 +669,128 @@ export const TEMPLATE_VARIABLES_GENERAL = TEMPLATE_VARIABLES.filter(
 	(v) => !v.autoRunOnly && !v.cueOnly
 );
 
+/** A Cue template variable whose value a third party can write. */
+export interface CueUntrustedTemplateVariable {
+	/** The variable name, without braces. */
+	variable: string;
+	/** The `TemplateContext.cue` field the variable is substituted from. */
+	contextKey: keyof NonNullable<TemplateContext['cue']>;
+	/** The Cue event types that fill the variable. */
+	events: readonly string[];
+	/** What the text is, for a block notice. */
+	description: string;
+}
+
+const CUE_GITHUB_EVENTS = ['github.pull_request', 'github.issue', 'github.label'] as const;
+
+/**
+ * The Cue template variables that carry UNTRUSTED text: text written by
+ * someone other than the user, which Cue then substitutes into a prompt or a
+ * shell command. This is the one list the prompt-injection screen reads
+ * (`src/shared/cue/injection-screen.ts`), so adding a variable that carries
+ * outside text means adding it here.
+ *
+ * In: GitHub titles, bodies, comments and the head branch of a pull request
+ * (the author of a fork names it), the content of a watched task file, and
+ * everything a webhook sender controls, and plugin-provided event metadata.
+ *
+ * Out, on purpose: labels and the base branch (set by people with write access
+ * to the repository), authors and URLs (a fixed character set), file paths (a
+ * local file name), `{{CUE_CLI_PROMPT}}` (typed by the person who ran the
+ * trigger), and `{{CUE_SOURCE_OUTPUT}}` with its per-source forms (the output
+ * of the user's own upstream agent, which reads as instructions by nature and
+ * would be flagged constantly).
+ */
+export const CUE_UNTRUSTED_TEMPLATE_VARIABLES: readonly CueUntrustedTemplateVariable[] = [
+	{
+		variable: 'CUE_PLUGIN_METADATA',
+		contextKey: 'pluginMetadata',
+		events: ['plugin.event'],
+		description: 'plugin event metadata',
+	},
+	{
+		variable: 'CUE_GH_TITLE',
+		contextKey: 'ghTitle',
+		events: CUE_GITHUB_EVENTS,
+		description: 'pull request or issue title',
+	},
+	{
+		variable: 'CUE_GH_BODY',
+		contextKey: 'ghBody',
+		events: CUE_GITHUB_EVENTS,
+		description: 'pull request or issue body',
+	},
+	{
+		variable: 'CUE_NEW_COMMENTS',
+		contextKey: 'ghNewComments',
+		events: CUE_GITHUB_EVENTS,
+		description: 'new comments',
+	},
+	{
+		variable: 'CUE_GH_BRANCH',
+		contextKey: 'ghBranch',
+		events: CUE_GITHUB_EVENTS,
+		description: 'pull request head branch',
+	},
+	{
+		variable: 'CUE_TASK_CONTENT',
+		contextKey: 'taskContent',
+		events: ['task.pending'],
+		description: 'task file content',
+	},
+	{
+		variable: 'CUE_TASK_LIST',
+		contextKey: 'taskList',
+		events: ['task.pending'],
+		description: 'pending task list',
+	},
+	{
+		variable: 'CUE_WEBHOOK_BODY',
+		contextKey: 'webhookBody',
+		events: ['webhook.received'],
+		description: 'webhook payload',
+	},
+	{
+		variable: 'CUE_WEBHOOK_HEADERS',
+		contextKey: 'webhookHeaders',
+		events: ['webhook.received'],
+		description: 'webhook request headers',
+	},
+	{
+		variable: 'CUE_WEBHOOK_EVENT',
+		contextKey: 'webhookEvent',
+		events: ['webhook.received'],
+		description: 'webhook event name',
+	},
+	{
+		variable: 'CUE_WEBHOOK_DELIVERY_ID',
+		contextKey: 'webhookDeliveryId',
+		events: ['webhook.received'],
+		description: 'webhook delivery id',
+	},
+];
+
+/**
+ * The untrusted variables a set of templates references, in list order.
+ * Matching is case-insensitive, the same as {@link substituteTemplateVariables}:
+ * a variable this misses would still be substituted.
+ */
+export function findCueUntrustedTemplateVariables(
+	templates: readonly (string | undefined | null)[]
+): CueUntrustedTemplateVariable[] {
+	const text = templates
+		.filter((template): template is string => typeof template === 'string')
+		.join('\n')
+		.toUpperCase();
+	if (!text.includes('{{')) return [];
+	return CUE_UNTRUSTED_TEMPLATE_VARIABLES.filter((entry) => text.includes(`{{${entry.variable}}}`));
+}
+
+/** Whether an event type fills any untrusted variable. */
+export function cueEventCarriesUntrustedText(eventType: string): boolean {
+	return CUE_UNTRUSTED_TEMPLATE_VARIABLES.some((entry) => entry.events.includes(eventType));
+}
+
 /**
  * Drop the variables of every Encore Feature that is switched off, for the
  * pickers and help panels that LIST variables. Substitution is unaffected: a
@@ -563,10 +807,26 @@ export function availableTemplateVariables<T extends { encoreFlag?: string; cueO
 	});
 }
 
+/** How {@link substituteTemplateVariables} writes each value into the template. */
+export interface TemplateSubstitutionOptions {
+	/**
+	 * Returns the text that replaces one placeholder. Called once per
+	 * placeholder that resolves, left to right, with the value, the upper-case
+	 * variable name, and where the placeholder sits in the template (`end` is
+	 * exclusive). Absent: the value itself. Unknown placeholders never reach
+	 * it; they stay literal.
+	 */
+	renderValue?: (value: string, name: string, span: { start: number; end: number }) => string;
+}
+
 /**
  * Substitute template variables in a string with actual values
  */
-export function substituteTemplateVariables(template: string, context: TemplateContext): string {
+export function substituteTemplateVariables(
+	template: string,
+	context: TemplateContext,
+	options: TemplateSubstitutionOptions = {}
+): string {
 	const {
 		session,
 		gitBranch,
@@ -580,7 +840,9 @@ export function substituteTemplateVariables(template: string, context: TemplateC
 		goal,
 		goalExitCriteria,
 		predecessorHandoff,
+		goalPersistence,
 		historyFilePath,
+		journeyFilePath,
 		computerHistoryDir,
 		maestroRunPath,
 		conductorProfile,
@@ -599,6 +861,7 @@ export function substituteTemplateVariables(template: string, context: TemplateC
 		AGENT_GROUP: groupName || '',
 		AGENT_SESSION_ID: session.agentSessionId || '',
 		AGENT_HISTORY_PATH: historyFilePath || '',
+		AGENT_JOURNEY_PATH: journeyFilePath || '',
 		COMPUTER_HISTORY_DIR: computerHistoryDir || '',
 		MAESTRO_RUN_PATH: maestroRunPath || '',
 		// The AI tab this spawn belongs to. Empty for headless spawns (CLI send,
@@ -641,6 +904,8 @@ export function substituteTemplateVariables(template: string, context: TemplateC
 		GOAL_EXIT_CRITERIA: goalExitCriteria || '',
 		// Pre-formatted handoff from the prior iteration; empty when there is none.
 		PREDECESSOR_HANDOFF: predecessorHandoff || '',
+		// Pre-formatted persistence brief; empty when the run does not persist.
+		GOAL_PERSISTENCE: goalPersistence || '',
 
 		// Loop tracking (1-indexed, defaults to 1 if not in loop mode, 5-digit padded)
 		LOOP_NUMBER: String(loopNumber ?? 1).padStart(5, '0'),
@@ -678,6 +943,10 @@ export function substituteTemplateVariables(template: string, context: TemplateC
 			: getMaestroCLIPath(),
 
 		// Cue variables
+		CUE_PLUGIN_ID: context.cue?.pluginId ?? '',
+		CUE_PLUGIN_TOPIC: context.cue?.pluginTopic ?? '',
+		CUE_PLUGIN_EVENT_ID: context.cue?.pluginEventId ?? '',
+		CUE_PLUGIN_METADATA: context.cue?.pluginMetadata ?? '',
 		CUE_EVENT_TYPE: context.cue?.eventType || '',
 		CUE_EVENT_TIMESTAMP: context.cue?.eventTimestamp || '',
 		CUE_TRIGGER_NAME: context.cue?.triggerName || '',
@@ -693,6 +962,12 @@ export function substituteTemplateVariables(template: string, context: TemplateC
 		CUE_SOURCE_EXIT_CODE: context.cue?.sourceExitCode || '',
 		CUE_SOURCE_DURATION: context.cue?.sourceDuration || '',
 		CUE_SOURCE_TRIGGERED_BY: context.cue?.sourceTriggeredBy || '',
+
+		// Cue autorun.completed variables
+		CUE_AUTORUN_STATUS: context.cue?.autoRunStatus || '',
+		CUE_AUTORUN_DOCS: context.cue?.autoRunDocs || '',
+		CUE_AUTORUN_COMPLETED_TASKS: context.cue?.autoRunCompletedTasks || '',
+		CUE_AUTORUN_TOTAL_TASKS: context.cue?.autoRunTotalTasks || '',
 
 		// Cue task variables
 		CUE_TASK_FILE: context.cue?.taskFile || '',
@@ -729,6 +1004,17 @@ export function substituteTemplateVariables(template: string, context: TemplateC
 		// Cue time.once variables
 		CUE_FIRE_AT: context.cue?.fireAt || '',
 
+		// Cue presence variables
+		CUE_PRESENCE_REASON: context.cue?.presenceReason || '',
+		CUE_AWAY_SINCE: context.cue?.awaySince || '',
+		CUE_AWAY_MINUTES: context.cue?.awayMinutes || '',
+
+		// Cue wake and idle variables
+		CUE_SLEPT_AT: context.cue?.sleptAt || '',
+		CUE_SLEEP_MINUTES: context.cue?.sleepMinutes || '',
+		CUE_IDLE_SINCE: context.cue?.idleSince || '',
+		CUE_IDLE_MINUTES: context.cue?.idleMinutes || '',
+
 		// Cue webhook.received variables
 		CUE_WEBHOOK_PATH: context.cue?.webhookPath || '',
 		CUE_WEBHOOK_EVENT: context.cue?.webhookEvent || '',
@@ -751,16 +1037,17 @@ export function substituteTemplateVariables(template: string, context: TemplateC
 		}
 	}
 
-	// Perform case-insensitive replacement
-	let result = template;
-	for (const [key, value] of Object.entries(replacements)) {
-		// Match {{KEY}} with case insensitivity. The replacement goes through a
-		// function so `$&`/`$1` sequences inside a value (a directory path, a
-		// Cue output blob) are inserted literally instead of being read as
-		// replacement patterns.
-		const regex = new RegExp(`\\{\\{${key}\\}\\}`, 'gi');
-		result = result.replace(regex, () => value);
-	}
-
-	return result;
+	// Match the original template once: inserted context is literal data, even
+	// when it contains another placeholder or a replacement pattern like `$&`.
+	// Looking up the whole name also keeps dynamic Cue names literal instead
+	// of interpreting punctuation in those names as regular expressions.
+	const { renderValue } = options;
+	return template.replace(/\{\{([^{}]+)\}\}/g, (match, name: string, offset: number) => {
+		const key = name.toUpperCase();
+		if (!Object.prototype.hasOwnProperty.call(replacements, key)) return match;
+		const value = replacements[key];
+		return renderValue
+			? renderValue(value, key, { start: offset, end: offset + match.length })
+			: value;
+	});
 }

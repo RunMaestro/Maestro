@@ -16,13 +16,14 @@
  * relies on it: the live fields ALWAYS belong to the agent's current
  * `toolType`, and a parked map NEVER holds an entry for it.
  *
- *   - `AITab.providerSessions` parks a tab's `agentSessionId`, `usageStats`,
- *     `customModel`, and `customEffort`.
+ *   - `AITab.providerSessions` parks a tab's `agentSessionId`, native binding,
+ *     `usageStats`, `customModel`, `customEffort`, and `cyberAccessProgram`.
  *   - `Session.providerOverrides` parks the agent-level overrides named in
  *     {@link PROVIDER_OVERRIDE_KEYS}.
  *
- * {@link switchAgentProvider} parks provider state for the headless runtime.
- * Desktop provider changes use native translation instead. Both paths use
+ * {@link switchAgentProvider} parks provider state. The headless runtime and a
+ * plain desktop switch both use it; a desktop switch that opts into converting
+ * memory and session history uses native translation instead. Both paths use
  * `translation/session.ts` for the same per-tab parking invariant.
  *
  * The types below name only the fields a switch reads or writes. The desktop's
@@ -30,11 +31,124 @@
  * untouched.
  */
 
+import { isValidAgentId } from '../../agentIds';
 import { getAgentDisplayName } from '../../agentMetadata';
+import { canonicalJson } from '../../canonicalJson';
 import type { ToolType, UsageStats } from '../../types';
-import { switchTabProvider } from '../translation/session';
+import { mapAgentAiTabs, switchTabProvider } from '../translation/session';
+import type { AiTabContainers } from '../translation/session';
+import { swapProviderOverrides, type ProviderAgentOverrides } from './providerOverrides';
+import type { QueuedTurnSettingsWire } from '../client/types';
+import type { CodexCyberAccessProgram } from '../../codexCyberAccess';
 
 export { switchTabProvider } from '../translation/session';
+export {
+	PROVIDER_OVERRIDE_KEYS,
+	providerOverridesFor,
+	swapProviderOverrides,
+	type ProviderAgentOverrides,
+} from './providerOverrides';
+
+/**
+ * Durable native-session provenance, shared by live/parked tabs and History.
+ * A missing field on a legacy record means unknown, never the current settings.
+ * Only an observed launch/history owner may supply a bound value; matching a
+ * native ID alone proves no ownership. It records provenance, not a permission.
+ * Replace the entire value: parked and closed-tab snapshots may share it.
+ */
+export type NativeSessionBinding =
+	| {
+			readonly version: 1;
+			readonly state: 'unknown';
+			readonly reason: 'legacy' | 'unobserved';
+	  }
+	| {
+			readonly version: 1;
+			readonly state: 'bound';
+			readonly provider: ToolType;
+			readonly nativeSessionId: string;
+			/**
+			 * nativeAccountRef's opaque reference of the canonical provider
+			 * home on the executing host. No credentials or billing identity.
+			 * An unresolved remote home (including unexpanded ~) is not bound.
+			 */
+			readonly accountRef: string;
+			readonly host: {
+				readonly kind: 'local' | 'ssh';
+				/**
+				 * Stable observed machine/endpoint reference, never just an SSH
+				 * config ID/alias or the word "local". Excludes runtime/process
+				 * epochs so reloads do not invent a different owner.
+				 */
+				readonly identity: string;
+			};
+			/** Canonical cwd on that host, never expanded using another host's home. */
+			readonly cwd: string;
+	  };
+
+/** Keep only the canonical ownership fields; malformed supplied scope stays explicitly unknown. */
+export function parseNativeSessionBinding(raw: unknown): NativeSessionBinding | undefined {
+	if (raw === undefined) return undefined;
+	const unknown: NativeSessionBinding = { version: 1, state: 'unknown', reason: 'unobserved' };
+	if (!raw || typeof raw !== 'object') return unknown;
+	const r = raw as Record<string, unknown>;
+	if (r.version !== 1) return unknown;
+	if (r.state === 'unknown')
+		return { ...unknown, reason: r.reason === 'legacy' ? 'legacy' : 'unobserved' };
+	const host = r.host && typeof r.host === 'object' ? (r.host as Record<string, unknown>) : {};
+	const nativeSessionId = typeof r.nativeSessionId === 'string' ? r.nativeSessionId : undefined;
+	const accountRef = typeof r.accountRef === 'string' ? r.accountRef : undefined;
+	const cwd = typeof r.cwd === 'string' ? r.cwd : undefined;
+	const identity = typeof host.identity === 'string' ? host.identity : undefined;
+	if (
+		r.state !== 'bound' ||
+		typeof r.provider !== 'string' ||
+		!isValidAgentId(r.provider) ||
+		(host.kind !== 'local' && host.kind !== 'ssh') ||
+		!nativeSessionId ||
+		!accountRef ||
+		!cwd ||
+		!identity ||
+		[nativeSessionId, accountRef, cwd, identity].some(
+			(value) => !value.trim() || value.includes('\0')
+		)
+	)
+		return unknown;
+	return {
+		version: 1,
+		state: 'bound',
+		provider: r.provider,
+		nativeSessionId,
+		accountRef,
+		cwd,
+		host: { kind: host.kind, identity },
+	};
+}
+
+/** Compare observed ownership, including account/endpoint, rather than a native ID alone. */
+export function matchesNativeSessionBinding(
+	left: NativeSessionBinding | undefined,
+	right: NativeSessionBinding | undefined
+): boolean {
+	for (const binding of [left, right]) {
+		if (
+			binding?.state !== 'bound' ||
+			binding.version !== 1 ||
+			!['local', 'ssh'].includes(binding.host?.kind) ||
+			![
+				binding.provider,
+				binding.nativeSessionId,
+				binding.accountRef,
+				binding.host?.identity,
+				binding.cwd,
+			].every(
+				(value) => typeof value === 'string' && value.trim().length > 0 && !value.includes('\0')
+			)
+		)
+			return false;
+	}
+	return canonicalJson(left) === canonicalJson(right);
+}
 
 /**
  * A tab's parked state for one provider it is not currently using.
@@ -50,85 +164,49 @@ export { switchTabProvider } from '../translation/session';
  */
 export interface ProviderTabSession {
 	agentSessionId: string | null;
+	/** Absent is unknown legacy ownership; null agentSessionId has no resumable binding. */
+	nativeSessionBinding?: NativeSessionBinding;
 	usageStats?: UsageStats;
 	customModel?: string;
 	customEffort?: string;
+	cyberAccessProgram?: CodexCyberAccessProgram;
+	lastReportedModel?: string;
+	/** Stable id of the last tab log entry already seen by this provider session when parked. */
+	parkedAtLogId?: string;
+	/** Timestamp of that last seen log entry (fallback if log trimming drops parkedAtLogId). */
+	parkedAtTimestamp?: number;
 }
 
 /** The AI tab fields a provider switch reads and writes. */
 export interface ProviderSwitchTab {
 	agentSessionId: string | null;
+	nativeSessionBinding?: NativeSessionBinding;
 	usageStats?: UsageStats;
 	customModel?: string;
 	customEffort?: string;
+	cyberAccessProgram?: CodexCyberAccessProgram;
+	lastReportedModel?: string;
 	awaitingSessionId?: boolean;
 	providerSessions?: Partial<Record<ToolType, ProviderTabSession>>;
 	/** The provider that owns the tab's most recent turn, captured at send. */
 	turnProvider?: ToolType;
 }
 
-/**
- * The agent-level overrides that belong to one provider. They are parked under
- * `providerOverrides` while the agent runs on another provider: a Claude binary
- * path, a Codex model, or an OpenCode environment means nothing to the others.
- *
- * Settings that are not provider-specific (name, working directory, SSH remote,
- * nudge and new-session messages, Agent Resilience, the Codex auto-reset flag,
- * directory grants) are not here, and a switch never touches them.
- */
-export interface ProviderAgentOverrides {
-	customPath?: string;
-	customArgs?: string;
-	customEnvVars?: Record<string, string>;
-	/** Env vars switched off in the editor: kept, never spawned with. */
-	customEnvVarsDisabled?: Record<string, string>;
-	customModel?: string;
-	customEffort?: string;
-	customProviderPath?: string;
-	customContextWindow?: number;
-	/** Provenance of `customContextWindow` (finding AD1); travels with it. */
-	contextWindowSource?: 'user-edited';
-	/** The Claude token-source setting: `enableMaestroP`, `maestroPMode`, `maestroPPath`. */
-	enableMaestroP?: boolean;
-	maestroPMode?: 'interactive' | 'dynamic';
-	maestroPPath?: string;
-}
-
-// Keyed by every field of ProviderAgentOverrides, so a field added there fails
-// to compile until it is listed here too. A field missing from this list would
-// silently stay live across a switch and leak into the next provider's spawn.
-const OVERRIDE_KEY_SET: Record<keyof ProviderAgentOverrides, true> = {
-	customPath: true,
-	customArgs: true,
-	customEnvVars: true,
-	customEnvVarsDisabled: true,
-	customModel: true,
-	customEffort: true,
-	customProviderPath: true,
-	customContextWindow: true,
-	contextWindowSource: true,
-	enableMaestroP: true,
-	maestroPMode: true,
-	maestroPPath: true,
-};
-
-/** Every agent-level field a provider switch parks and restores. */
-export const PROVIDER_OVERRIDE_KEYS = Object.keys(OVERRIDE_KEY_SET) as ReadonlyArray<
-	keyof ProviderAgentOverrides
->;
-
 /** A queued message's settings snapshot, as a provider switch sees it. */
 export interface ProviderSwitchQueuedItem {
 	id: string;
 	tabId: string;
-	/** The model and effort the item was queued with (`QueuedItem.turnSettings`). */
-	turnSettings?: { model?: string; effort?: string };
+	/** The settings the item was queued with (`QueuedItem.turnSettings`). */
+	turnSettings?: QueuedTurnSettingsWire;
 }
 
 /** The agent fields a provider switch reads and writes. */
-export interface ProviderSwitchAgent extends ProviderAgentOverrides {
+export interface ProviderSwitchAgent
+	extends ProviderAgentOverrides, Omit<AiTabContainers, 'aiTabs'> {
 	toolType: ToolType;
 	aiTabs?: ProviderSwitchTab[];
+	/** Tabs the native translation inventory still owns; parked like the tabs themselves. */
+	providerTranslationTabInventory?: Array<Omit<ProviderSwitchTab, 'id'> & { id: string }>;
 	/**
 	 * Parked agent-level overrides for every provider this agent is NOT
 	 * currently using. Never holds an entry for `toolType`.
@@ -202,11 +280,30 @@ export function updateProviderSlot<T extends ProviderSwitchTab>(
 	owningProvider: ToolType,
 	update: Partial<ProviderTabSession>
 ): T {
+	const existing = owningProvider === agent.toolType ? tab : tab.providerSessions?.[owningProvider];
+	const nativeId =
+		update.agentSessionId !== undefined ? update.agentSessionId : existing?.agentSessionId;
+	const binding = update.nativeSessionBinding;
+	if (
+		binding?.state === 'bound' &&
+		(binding.provider !== owningProvider || binding.nativeSessionId !== nativeId || !nativeId)
+	) {
+		throw new Error('Native session binding does not match the provider slot.');
+	}
+	// An unscoped ID replacement cannot inherit the previous session's owner.
+	// Leave legacy records absent rather than manufacturing observed provenance.
+	const scopedUpdate = { ...update };
+	// Partial updates omit undefined IDs; null is the explicit session reset.
+	if (scopedUpdate.agentSessionId === undefined) delete scopedUpdate.agentSessionId;
+	if (existing?.nativeSessionBinding && !binding && nativeId !== existing.agentSessionId) {
+		scopedUpdate.nativeSessionBinding = nativeId
+			? { version: 1, state: 'unknown', reason: 'unobserved' }
+			: undefined;
+	}
 	if (owningProvider === agent.toolType) {
-		return { ...tab, ...update };
+		return { ...tab, ...scopedUpdate };
 	}
 
-	const existing = tab.providerSessions?.[owningProvider];
 	return {
 		...tab,
 		providerSessions: {
@@ -214,37 +311,10 @@ export function updateProviderSlot<T extends ProviderSwitchTab>(
 			[owningProvider]: {
 				agentSessionId: existing?.agentSessionId ?? null,
 				...existing,
-				...update,
+				...scopedUpdate,
 			},
 		},
 	};
-}
-
-/** The overrides the agent has set right now, leaving out the ones it does not. */
-function liveProviderOverrides(agent: ProviderSwitchAgent): ProviderAgentOverrides {
-	const live: Record<string, unknown> = {};
-	for (const key of PROVIDER_OVERRIDE_KEYS) {
-		if (agent[key] !== undefined) live[key] = agent[key];
-	}
-	return live as ProviderAgentOverrides;
-}
-
-/**
- * The agent-level overrides `agent` runs with on `provider`: its live fields
- * when `provider` is the current one, otherwise whatever `provider` parked
- * when the agent last switched away from it (empty if it never ran there).
- *
- * This is exactly what {@link switchAgentProvider} restores, so a surface that
- * previews or edits a switch reads it rather than the live fields. An edit form
- * that showed blanks for the incoming provider would save those blanks over the
- * restored values and clear them. Overrides that are unset are left out.
- */
-export function providerOverridesFor(
-	agent: ProviderSwitchAgent,
-	provider: ToolType
-): ProviderAgentOverrides {
-	if (provider === agent.toolType) return liveProviderOverrides(agent);
-	return { ...agent.providerOverrides?.[provider] };
 }
 
 function describeClearedQueuedSettings(
@@ -293,27 +363,6 @@ export function switchAgentProvider<A extends ProviderSwitchAgent>(
 	const fromProvider = agent.toolType;
 	if (fromProvider === newProvider) return { agent, unparked: [] };
 
-	// Park the outgoing provider's overrides and lift the incoming provider's
-	// out of the map. The live values win over any entry the map holds for the
-	// outgoing provider: by the invariant there should be none, and the live
-	// fields are what that provider actually ran with.
-	const parked: Partial<Record<ToolType, ProviderAgentOverrides>> = {
-		...(agent.providerOverrides ?? {}),
-	};
-	const outgoing = liveProviderOverrides(agent);
-	if (Object.keys(outgoing).length > 0) {
-		parked[fromProvider] = outgoing;
-	} else {
-		delete parked[fromProvider];
-	}
-	const incoming: ProviderAgentOverrides = parked[newProvider] ?? {};
-	delete parked[newProvider];
-
-	const restoredOverrides: Record<string, unknown> = {};
-	for (const key of PROVIDER_OVERRIDE_KEYS) {
-		restoredOverrides[key] = incoming[key];
-	}
-
 	const unparked: UnparkedProviderState[] = [];
 	const executionQueue = agent.executionQueue?.map((item) => {
 		if (!item.turnSettings) return item;
@@ -337,10 +386,16 @@ export function switchAgentProvider<A extends ProviderSwitchAgent>(
 	const switched = {
 		...agent,
 		toolType: newProvider,
-		...restoredOverrides,
-		providerOverrides: Object.keys(parked).length > 0 ? parked : undefined,
-		...(agent.aiTabs && {
-			aiTabs: agent.aiTabs.map((tab) => switchTabProvider(tab, fromProvider, newProvider)),
+		...swapProviderOverrides(agent, newProvider),
+		// Written by a conversion for the provider being left; the next one gets its own.
+		projectKnowledge: undefined,
+		// Closed, snoozed, and orphaned tabs too: reopening one must not resume
+		// the old provider's session ID under the new provider.
+		...mapAgentAiTabs(agent, (tab) => switchTabProvider(tab, fromProvider, newProvider)),
+		...(agent.providerTranslationTabInventory && {
+			providerTranslationTabInventory: agent.providerTranslationTabInventory.map((tab) =>
+				switchTabProvider(tab, fromProvider, newProvider)
+			),
 		}),
 		...(executionQueue && { executionQueue }),
 	};

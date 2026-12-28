@@ -6,10 +6,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { EMPTY_QUICK_CHAT_SNAPSHOT } from '../../../../shared/quickChat';
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 vi.mock('../../../../main/plugins/plugin-manager-singleton', () => ({
 	getPluginManager: () => null,
 	getActivePluginManager: () => null,
@@ -48,21 +44,7 @@ import type {
 	WebClient,
 	WebClientMessage,
 } from '../../../../main/web-server/handlers/messageHandlers';
-
-function createMockClient(): WebClient {
-	return {
-		socket: { send: vi.fn() } as unknown as WebClient['socket'],
-		id: 'client-1',
-		connectedAt: 0,
-	};
-}
-
-function lastResponse(client: WebClient): Record<string, unknown> {
-	const calls = (client.socket.send as ReturnType<typeof vi.fn>).mock.calls;
-	return JSON.parse(calls[calls.length - 1][0] as string);
-}
-
-const flush = () => new Promise((resolve) => setImmediate(resolve));
+import { createMockClient, lastResponse, flush } from './handlerTestUtils';
 
 describe('quick_chat handler', () => {
 	let handler: WebSocketMessageHandler;
@@ -93,7 +75,7 @@ describe('quick_chat handler', () => {
 		});
 	});
 
-	it.each(['show', 'hide', 'toggle'] as const)('runs the %s window action', (action) => {
+	it.each(['show', 'hide', 'toggle', 'return'] as const)('runs the %s window action', (action) => {
 		handler.handleMessage(client, { type: 'quick_chat', action, requestId: 'r2' });
 		expect(controller.windowAction).toHaveBeenCalledWith(action);
 		expect(lastResponse(client)).toMatchObject({ success: true, requestId: 'r2' });
@@ -103,6 +85,13 @@ describe('quick_chat handler', () => {
 		controller.windowAction.mockReturnValue({ ...status, enabled: false });
 		handler.handleMessage(client, { type: 'quick_chat', action: 'show', requestId: 'r3' });
 		expect(lastResponse(client)).toMatchObject({ success: false, requestId: 'r3' });
+	});
+
+	it.each(['hide', 'return'] as const)('still succeeds at %s when the feature is off', (action) => {
+		controller.windowAction.mockReturnValue({ ...status, enabled: false });
+		handler.handleMessage(client, { type: 'quick_chat', action, requestId: 'r3b' });
+		expect(controller.windowAction).toHaveBeenCalledWith(action);
+		expect(lastResponse(client)).toMatchObject({ success: true, requestId: 'r3b' });
 	});
 
 	it.each([

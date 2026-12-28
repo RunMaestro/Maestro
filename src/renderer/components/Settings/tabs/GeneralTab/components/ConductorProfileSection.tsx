@@ -1,19 +1,11 @@
 import { User } from 'lucide-react';
-import type { Theme } from '../../../../../types';
+import { useSettingsValues } from '../../../../../hooks/settings/useSettings';
 import { SettingsSectionHeading } from '../../../SettingsSectionHeading';
+import type { SettingsSectionProps } from '../../../settingsSections';
 import { useResizableTextarea } from '../../../../../hooks/ui/useResizableTextarea';
 
-interface ConductorProfileSectionProps {
-	theme: Theme;
-	conductorProfile: string;
-	setConductorProfile: (value: string) => void;
-}
-
-export function ConductorProfileSection({
-	theme,
-	conductorProfile,
-	setConductorProfile,
-}: ConductorProfileSectionProps) {
+export function ConductorProfileSection({ theme }: SettingsSectionProps) {
+	const { conductorProfile, setConductorProfile } = useSettingsValues();
 	const conductorProfileResize = useResizableTextarea({
 		sizeKey: 'settings-conductor-profile',
 		minHeight: 100,

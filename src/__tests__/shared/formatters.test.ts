@@ -5,7 +5,9 @@
 
 import {
 	formatSize,
+	formatTokensPerSecond,
 	formatNumber,
+	formatNumberWhole,
 	formatCount,
 	formatTokens,
 	formatTokensCompact,
@@ -17,9 +19,11 @@ import {
 	formatElapsedTime,
 	formatElapsedTimeColon,
 	formatCost,
+	formatCostCompact,
 	estimateTokenCount,
 	truncatePath,
 	truncateCommand,
+	truncateAtWordBoundary,
 	abbreviateGroupName,
 	isAbsolutePath,
 	getBasename,
@@ -33,6 +37,13 @@ describe('shared/formatters', () => {
 	// formatSize tests
 	// ==========================================================================
 	describe('formatSize', () => {
+		it('should return 0 B for zero and negative sizes', () => {
+			expect(formatSize(0)).toBe('0 B');
+			expect(formatSize(-1)).toBe('0 B');
+			expect(formatSize(-100)).toBe('0 B');
+			expect(formatSize(-1024 * 1024)).toBe('0 B');
+		});
+
 		it('should format bytes', () => {
 			expect(formatSize(0)).toBe('0 B');
 			expect(formatSize(1)).toBe('1 B');
@@ -60,6 +71,7 @@ describe('shared/formatters', () => {
 		it('should format terabytes', () => {
 			expect(formatSize(1024 * 1024 * 1024 * 1024)).toBe('1.0 TB');
 			expect(formatSize(1024 * 1024 * 1024 * 1024 * 5)).toBe('5.0 TB');
+			expect(formatSize(1024 ** 6)).toBe('1048576.0 TB');
 		});
 	});
 
@@ -88,6 +100,28 @@ describe('shared/formatters', () => {
 		it('should format billions with B suffix', () => {
 			expect(formatNumber(1000000000)).toBe('1.0B');
 			expect(formatNumber(2500000000)).toBe('2.5B');
+		});
+	});
+
+	// ==========================================================================
+	// formatNumberWhole tests
+	// ==========================================================================
+	describe('formatNumberWhole', () => {
+		it('leaves numbers under a thousand alone', () => {
+			expect(formatNumberWhole(0)).toBe('0');
+			expect(formatNumberWhole(187)).toBe('187');
+			expect(formatNumberWhole(999)).toBe('999');
+		});
+
+		it('rounds to a whole magnitude with no decimal', () => {
+			expect(formatNumberWhole(1000)).toBe('1K');
+			expect(formatNumberWhole(520035)).toBe('520K');
+			expect(formatNumberWhole(661787)).toBe('662K');
+			expect(formatNumberWhole(2300000)).toBe('2M');
+		});
+
+		it('rolls over to the next suffix instead of reading 1000K', () => {
+			expect(formatNumberWhole(999999)).toBe('1M');
 		});
 	});
 
@@ -144,6 +178,20 @@ describe('shared/formatters', () => {
 	// ==========================================================================
 	// formatTokensCompact tests (without ~ prefix, decimal)
 	// ==========================================================================
+	describe('formatTokensPerSecond', () => {
+		it('uses one decimal below 100, whole numbers below 1,000, then compact', () => {
+			expect(formatTokensPerSecond(42.66)).toBe('42.7');
+			expect(formatTokensPerSecond(412.4)).toBe('412');
+			expect(formatTokensPerSecond(38_400)).toBe('38.4K');
+		});
+
+		it('renders an unmeasured rate as a dash', () => {
+			expect(formatTokensPerSecond(0)).toBe('-');
+			expect(formatTokensPerSecond(-1)).toBe('-');
+			expect(formatTokensPerSecond(Number.NaN)).toBe('-');
+		});
+	});
+
 	describe('formatTokensCompact', () => {
 		it('should format small token counts', () => {
 			expect(formatTokensCompact(0)).toBe('0');
@@ -160,6 +208,12 @@ describe('shared/formatters', () => {
 		it('should format millions with M suffix and decimal', () => {
 			expect(formatTokensCompact(1000000)).toBe('1.0M');
 			expect(formatTokensCompact(2500000)).toBe('2.5M');
+		});
+
+		it('formats trillion token counts with a T suffix', () => {
+			expect(formatTokensCompact(999_000_000_000)).toBe('999.0B');
+			expect(formatTokensCompact(1_000_000_000_000)).toBe('1.0T');
+			expect(formatTokensCompact(2_162_500_000_000)).toBe('2.2T');
 		});
 	});
 
@@ -437,6 +491,26 @@ describe('shared/formatters', () => {
 		});
 	});
 
+	describe('formatCostCompact', () => {
+		it('formats a cost below $100,000 exactly as formatCost does', () => {
+			for (const cost of [0, 0.004, 12.5, 40950.6, 99_999.99]) {
+				expect(formatCostCompact(cost)).toBe(formatCost(cost));
+			}
+		});
+
+		it('shortens a cost of $100,000 or more to one decimal', () => {
+			expect(formatCostCompact(100_000)).toBe('$100.0K');
+			expect(formatCostCompact(335_612)).toBe('$335.6K');
+			expect(formatCostCompact(1_234_567)).toBe('$1.2M');
+			expect(formatCostCompact(2_500_000_000)).toBe('$2.5B');
+		});
+
+		it('carries a value that rounds up into the next unit', () => {
+			expect(formatCostCompact(999_960)).toBe('$1.0M');
+			expect(formatCostCompact(999_960_000)).toBe('$1.0B');
+		});
+	});
+
 	// ==========================================================================
 	// formatTimestamp tests
 	// ==========================================================================
@@ -601,6 +675,29 @@ describe('shared/formatters', () => {
 
 		it('should handle paths with two parts', () => {
 			expect(truncatePath('/parent/child', 50)).toBe('/parent/child');
+		});
+	});
+
+	// ==========================================================================
+	// truncateAtWordBoundary tests
+	// ==========================================================================
+	describe('truncateAtWordBoundary', () => {
+		it('returns text that already fits unchanged', () => {
+			expect(truncateAtWordBoundary('Short Title', 40)).toBe('Short Title');
+		});
+
+		it('cuts at the last space that fits, ellipsis included in the limit', () => {
+			const result = truncateAtWordBoundary(
+				'Donation Appeal Pages Japanese Translation Dates',
+				40,
+				'...'
+			);
+			expect(result).toBe('Donation Appeal Pages Japanese...');
+			expect(result.length).toBeLessThanOrEqual(40);
+		});
+
+		it('hard-cuts a string with no usable space', () => {
+			expect(truncateAtWordBoundary('a'.repeat(50), 10)).toBe('aaaaaaaaa…');
 		});
 	});
 

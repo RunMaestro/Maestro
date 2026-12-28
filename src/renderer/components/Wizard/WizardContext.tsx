@@ -8,8 +8,13 @@ import {
 	useMemo,
 } from 'react';
 import type { AdditionalDirectory, ToolType, AgentConfig } from '../../types';
+import type { WizardError } from './services/wizardErrorDetection';
 import { captureException } from '../../utils/sentry';
 import type { CodexTransport } from '../../../shared/codexTransport';
+import type { HarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
+import { getAgentPickerMeta } from '../../../shared/agentMetadata';
+import { findAgentWithName } from '../../utils/sessionValidation';
+import { useSessionStore } from '../../stores/sessionStore';
 import { STEP_INDEX, INDEX_TO_STEP, WIZARD_TOTAL_STEPS } from './WizardContext/constants';
 import { generateMessageId } from './WizardContext/messageIds';
 import {
@@ -93,13 +98,32 @@ export function WizardProvider({ children }: WizardProviderProps) {
 		dispatch({ type: 'PREVIOUS_STEP' });
 	}, []);
 
+	// Selects a string, not the session list, so the wizard re-renders only
+	// when the clash itself appears or goes away.
+	const duplicateAgentName = useSessionStore(
+		(store) => findAgentWithName(state.agentName, store.sessions)?.name ?? null
+	);
+
 	const canProceedToNext = useCallback((): boolean => {
 		switch (state.currentStep) {
 			// The name is optional: the directory step fills in the folder name
 			// when the user leaves it blank, so requiring one here would only
-			// block someone who has nothing to say yet.
+			// block someone who has nothing to say yet. A name another agent
+			// already has is refused here, not at launch: launch rejects it, and
+			// by then the user has sat through the whole planning conversation
+			// (MAESTRO-199).
 			case 'agent-selection':
-				return state.selectedAgent !== null;
+				// Opening configuration can select an unavailable provider. A custom
+				// path must pass detection before this wizard starts discovery work.
+				return (
+					state.selectedAgent !== null &&
+					duplicateAgentName === null &&
+					getAgentPickerMeta(state.selectedAgent) !== null &&
+					(!state.sessionSshRemoteConfig?.enabled || !!state.sessionSshRemoteConfig.remoteId) &&
+					state.availableAgents.some(
+						(agent) => agent.id === state.selectedAgent && agent.available && !agent.hidden
+					)
+				);
 			case 'directory-selection':
 				return state.directoryPath.trim() !== '' && state.directoryError === null;
 			case 'conversation':
@@ -112,6 +136,9 @@ export function WizardProvider({ children }: WizardProviderProps) {
 	}, [
 		state.currentStep,
 		state.selectedAgent,
+		state.availableAgents,
+		state.sessionSshRemoteConfig,
+		duplicateAgentName,
 		state.directoryPath,
 		state.directoryError,
 		state.isReadyToProceed,
@@ -160,6 +187,10 @@ export function WizardProvider({ children }: WizardProviderProps) {
 
 	const setCodexTransport = useCallback((transport: CodexTransport) => {
 		dispatch({ type: 'SET_CODEX_TRANSPORT', transport });
+	}, []);
+
+	const setHarnessControlMode = useCallback((mode: HarnessControlMode) => {
+		dispatch({ type: 'SET_HARNESS_CONTROL_MODE', mode });
 	}, []);
 
 	const setPlannerModel = useCallback((model: string | undefined) => {
@@ -230,6 +261,10 @@ export function WizardProvider({ children }: WizardProviderProps) {
 		dispatch({ type: 'SET_CONVERSATION_ERROR', error });
 	}, []);
 
+	const setConversationErrorDetails = useCallback((details: WizardError | null) => {
+		dispatch({ type: 'SET_CONVERSATION_ERROR_DETAILS', details });
+	}, []);
+
 	const setGeneratedDocuments = useCallback((documents: GeneratedDocument[]) => {
 		dispatch({ type: 'SET_GENERATED_DOCUMENTS', documents });
 	}, []);
@@ -264,6 +299,10 @@ export function WizardProvider({ children }: WizardProviderProps) {
 
 	const setWantsTour = useCallback((wantsTour: boolean) => {
 		dispatch({ type: 'SET_WANTS_TOUR', wantsTour });
+	}, []);
+
+	const setCrewCompatible = useCallback((crewCompatible: boolean) => {
+		dispatch({ type: 'SET_CREW_COMPATIBLE', crewCompatible });
 	}, []);
 
 	const completeWizard = useCallback(async (sessionId: string | null) => {
@@ -339,6 +378,7 @@ export function WizardProvider({ children }: WizardProviderProps) {
 			nextStep,
 			previousStep,
 			canProceedToNext,
+			duplicateAgentName,
 			getCurrentStepNumber,
 			setSelectedAgent,
 			setAvailableAgents,
@@ -350,6 +390,7 @@ export function WizardProvider({ children }: WizardProviderProps) {
 			setMaestroPMode,
 			setMaestroPPath,
 			setCodexTransport,
+			setHarnessControlMode,
 			setPlannerModel,
 			setSessionSshRemoteConfig,
 			setDirectoryPath,
@@ -365,6 +406,7 @@ export function WizardProvider({ children }: WizardProviderProps) {
 			setIsReadyToProceed,
 			setConversationLoading,
 			setConversationError,
+			setConversationErrorDetails,
 			setGeneratedDocuments,
 			setCurrentDocumentIndex,
 			setGeneratingDocuments,
@@ -373,6 +415,7 @@ export function WizardProvider({ children }: WizardProviderProps) {
 			getPhase1Content,
 			setAutoRunMode,
 			setWantsTour,
+			setCrewCompatible,
 			completeWizard,
 			saveStateForResume,
 			restoreState,
@@ -390,6 +433,7 @@ export function WizardProvider({ children }: WizardProviderProps) {
 			nextStep,
 			previousStep,
 			canProceedToNext,
+			duplicateAgentName,
 			getCurrentStepNumber,
 			setSelectedAgent,
 			setAvailableAgents,
@@ -416,6 +460,7 @@ export function WizardProvider({ children }: WizardProviderProps) {
 			setIsReadyToProceed,
 			setConversationLoading,
 			setConversationError,
+			setConversationErrorDetails,
 			setGeneratedDocuments,
 			setCurrentDocumentIndex,
 			setGeneratingDocuments,
@@ -424,6 +469,7 @@ export function WizardProvider({ children }: WizardProviderProps) {
 			getPhase1Content,
 			setAutoRunMode,
 			setWantsTour,
+			setCrewCompatible,
 			completeWizard,
 			saveStateForResume,
 			restoreState,

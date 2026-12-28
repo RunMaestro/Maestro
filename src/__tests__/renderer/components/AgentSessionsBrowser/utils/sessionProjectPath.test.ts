@@ -1,21 +1,15 @@
 import { describe, it, expect } from 'vitest';
 import { resolveSessionProjectPath } from '../../../../../renderer/components/AgentSessionsBrowser/utils/sessionProjectPath';
 import type { Session } from '../../../../../renderer/types';
+import { createMockSession } from '../../../../helpers/mockSession';
 
-function makeSession(overrides: Partial<Session> = {}): Session {
-	return {
+const makeSession = (overrides: Partial<Session> = {}): Session =>
+	createMockSession({
 		id: 'sess-1',
 		name: 'Test',
-		toolType: 'claude-code',
 		projectRoot: '/local/project',
-		status: 'idle',
-		tabs: [],
-		groups: [],
-		createdAt: 0,
-		updatedAt: 0,
 		...overrides,
-	} as Session;
-}
+	});
 
 describe('resolveSessionProjectPath', () => {
 	it('uses projectRoot for local sessions', () => {

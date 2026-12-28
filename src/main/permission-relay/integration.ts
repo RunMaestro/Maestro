@@ -1,3 +1,7 @@
+import { createHash } from 'crypto';
+import { canonicalJson } from '../../shared/canonicalJson';
+import { getSessionsStore } from '../stores';
+import { readRules, readSupervisorTargets } from '../pianola/pianola-store-main';
 /**
  * Main-process integration for the permission relay: connects the transport
  * (PermissionRelayServer + registry) to Electron - surfacing requests to the
@@ -8,12 +12,23 @@
  * so the server stays unit-testable.
  */
 
-import type { BrowserWindow } from 'electron';
+import { nativeCurrentTurns } from '../pianola/current-turn';
+import { decideDrivenPermission } from '../pianola/pianola-driven-turn';
+import { broadcastBridgeEvent } from '../web-server/handlers/bridgeHandlers';
+import { app, BrowserWindow } from 'electron';
 import type { EventEmitter } from 'events';
 import * as fs from 'fs';
+import * as path from 'path';
 import { logger } from '../utils/logger';
 import { permissionRelayServer } from './PermissionRelayServer';
-import { registerSpawn, resolvePending } from './registry';
+import { writeToolGuardExtension } from './tool-guard-extension';
+import {
+	registerSpawn,
+	resolvePending,
+	subscribePendingPermissions,
+	lookupBindingForHint,
+} from './registry';
+import { createSafeSend } from '../utils/safe-send';
 import { buildRelayArgs, resolveBridgeScriptPath } from './spawn-args';
 import type { PermissionDecision } from './types';
 
@@ -26,6 +41,18 @@ export const PERMISSION_REQUEST_CHANNEL = 'process:permission-request';
 const sessionCleanups = new Map<string, () => void>();
 
 let initialized = false;
+
+/** Guards belong to one run and go with it. After a crash the next start clears the rest. */
+function removeStaleToolGuards(): void {
+	try {
+		const folder = app.getPath('userData');
+		for (const name of fs.readdirSync(folder))
+			if (/^pianola-guard-[0-9a-f]+\.mjs$/.test(name))
+				fs.rmSync(path.join(folder, name), { force: true });
+	} catch (error) {
+		logger.warn('Old tool guards not removed', LOG_CONTEXT, { error: String(error) });
+	}
+}
 
 /**
  * Wire the relay into Electron. Idempotent. `getMainWindow` supplies the
@@ -40,6 +67,49 @@ export function initPermissionRelay(
 		return;
 	}
 	initialized = true;
+
+	removeStaleToolGuards();
+	const send = createSafeSend(() => BrowserWindow.getAllWindows());
+	let previousProcesses: string[] = [];
+	subscribePendingPermissions((snapshot) => {
+		// Status only: prompt bodies and per-spawn authentication tokens stay private.
+		send('process:pending-permissions', snapshot);
+		// Pending state is committed before this hint. One shared drain coalesces it;
+		// the frame carries no question content, token, or delivery authority.
+		for (const processId of new Set([...previousProcesses, ...snapshot.processIds])) {
+			const tabId = lookupBindingForHint(processId);
+			const turn = nativeCurrentTurns.readProcessTurn(processId, tabId);
+			if (turn)
+				broadcastBridgeEvent('sessions:transcriptCommitted', [
+					{ ...turn.cursor, inputRequest: true },
+				]);
+		}
+		previousProcesses = snapshot.processIds;
+	});
+
+	permissionRelayServer.setQuestionAuthority(() =>
+		createHash('sha256')
+			.update(
+				canonicalJson({
+					rules: readRules(),
+					targets: readSupervisorTargets(),
+					owners: getSessionsStore()
+						.get('sessions', [])
+						.map((s) => ({
+							id: s.id,
+							cwd: s.cwd,
+							groupId: s.groupId ?? null,
+							parentSessionId: s.parentSessionId ?? null,
+							provider: s.toolType,
+							remote:
+								!!s.sshRemoteId || !!s.sshRemote || s.sessionSshRemoteConfig?.enabled === true,
+						})),
+				})
+			)
+			.digest('hex')
+	);
+
+	permissionRelayServer.setDrivenTurnPolicy(decideDrivenPermission);
 
 	permissionRelayServer.setOnRequest((request) => {
 		const win = getMainWindow();
@@ -147,4 +217,21 @@ export async function preparePermissionRelayArgs(params: {
 	});
 
 	return args;
+}
+
+/** Extra arguments that make a turn of Oh My Pi ask Maestro before every tool call. */
+export async function prepareToolGuardArgs(params: {
+	sessionId: string;
+	tabId?: string;
+	userDataDir: string;
+}): Promise<string[]> {
+	const socketPath = await permissionRelayServer.ensureStarted(params.userDataDir);
+	cleanupSessionRelay(params.sessionId);
+	const { token, cleanup } = registerSpawn({ sessionId: params.sessionId, tabId: params.tabId });
+	const file = writeToolGuardExtension(params.userDataDir, socketPath, token);
+	sessionCleanups.set(params.sessionId, () => {
+		cleanup();
+		fs.rmSync(file, { force: true });
+	});
+	return ['--extension', file];
 }

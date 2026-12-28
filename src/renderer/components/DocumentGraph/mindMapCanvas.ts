@@ -20,6 +20,7 @@ import {
 } from './mindMapLayouts';
 import { isPreviewOff } from './previewCharLimit';
 import { clusterColor } from './clusterColors';
+import { wrapCanvasText } from '../../utils/canvasText';
 
 /** Node corner radius */
 export const NODE_BORDER_RADIUS = 12;
@@ -220,45 +221,6 @@ export function drawLink(
 
 	ctx.stroke();
 	ctx.setLineDash([]);
-}
-
-/**
- * Wrap text to fit within a maximum width, returning lines
- */
-function wrapText(
-	ctx: CanvasRenderingContext2D,
-	text: string,
-	maxWidth: number,
-	maxLines: number = 2
-): string[] {
-	const words = text.split(' ');
-	const lines: string[] = [];
-	let currentLine = '';
-
-	for (const word of words) {
-		const testLine = currentLine ? `${currentLine} ${word}` : word;
-		const metrics = ctx.measureText(testLine);
-
-		if (metrics.width > maxWidth && currentLine) {
-			lines.push(currentLine);
-			currentLine = word;
-			if (lines.length >= maxLines) break;
-		} else {
-			currentLine = testLine;
-		}
-	}
-
-	if (currentLine && lines.length < maxLines) {
-		lines.push(currentLine);
-	}
-
-	// If we hit maxLines and there's more text, add ellipsis to last line
-	if (lines.length === maxLines && currentLine && !lines.includes(currentLine)) {
-		const lastLine = lines[maxLines - 1];
-		lines[maxLines - 1] = lastLine.slice(0, Math.max(0, lastLine.length - 3)) + '...';
-	}
-
-	return lines;
 }
 
 /**
@@ -477,7 +439,7 @@ export function renderDocumentNode(
 			2,
 			Math.min(Math.ceil(previewCharLimit / CHARS_PER_LINE), 15)
 		);
-		const descLines = wrapText(ctx, truncatedPreview, maxDescWidth, estimatedMaxLines);
+		const descLines = wrapCanvasText(ctx, truncatedPreview, maxDescWidth, estimatedMaxLines);
 
 		const lineHeight = DESC_LINE_HEIGHT;
 		const descStartY = nodeTop + NODE_HEADER_HEIGHT + NODE_SUBHEADER_HEIGHT + bodyPadding;

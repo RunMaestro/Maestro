@@ -29,7 +29,7 @@
  * (`agentStore.processQueuedItem`) runs outside React.
  */
 
-import type { ConsultHoldTarget, Session } from '../types';
+import type { ConsultHoldTarget, QueuedItem, Session } from '../types';
 import { useSessionStore } from '../stores/sessionStore';
 import {
 	buildKnownMentionNameSet,
@@ -42,10 +42,13 @@ import {
 } from '../../shared/crossAgentContext';
 import { sendCrossAgentRequest } from '../hooks/agent/useCrossAgentDispatch';
 import {
+	consultPendingNoteText,
+	handoffPendingNoteText,
 	holdTurnForConsults,
 	resolveConsultTargets,
 	withConsultPendingNote,
 	withHandoffPendingNote,
+	type ConsultHoldSettings,
 } from './crossAgentConsultHold';
 import { armMentionHandoff } from './crossAgentHandoff';
 
@@ -62,6 +65,15 @@ export interface CrossAgentMentionPlan {
 	 * user's wording.
 	 */
 	routing: MentionRouting;
+	/** What the wording alone says, whether or not the user picked a routing. */
+	inferredRouting: MentionRouting;
+	/**
+	 * `explicit` when the user picked the routing in the composer's routing menu
+	 * instead of leaving it to the wording. An explicit pick has to travel with a
+	 * queued message (`QueuedItem.mentionRouting`), because the drain re-plans
+	 * from the text and the text alone would route it the other way.
+	 */
+	routingSource: 'wording' | 'explicit';
 	/**
 	 * The source agent must not be sent to when this message dispatches. True for
 	 * a leading mention (`only`: the message is addressed at the consulted agents
@@ -116,14 +128,35 @@ export function withMentionTurnNotes(
 }
 
 /**
+ * The notes {@link withMentionTurnNotes} appends, alone and joined the same way, for a turn whose
+ * prompt is built elsewhere (a hosted agent's host appends them: `TurnInput.agentNotes`).
+ * Undefined when the dispatch adds none.
+ */
+export function mentionTurnNotes(
+	dispatch: CrossAgentMentionDispatch | null | undefined
+): string | undefined {
+	if (!dispatch) return undefined;
+	const notes = [
+		consultPendingNoteText(dispatch.consultTargets),
+		handoffPendingNoteText(dispatch.handoffTargets),
+	].filter((note): note is string => !!note);
+	return notes.length > 0 ? notes.join('\n\n---\n\n') : undefined;
+}
+
+/**
  * Resolve the mentions in `message` without sending anything.
  *
  * Returns `null` when the message mentions no other agent, so callers can treat
  * "no plan" and "nothing to do" as the same thing.
+ *
+ * `routingOverride` is a routing the user picked explicitly (the composer's
+ * routing menu, or one stamped on a queued item). It replaces what the wording
+ * says; `null` or omitted leaves the wording in charge.
  */
 export function planCrossAgentMentions(
 	message: string,
-	sourceSessionId: string
+	sourceSessionId: string,
+	routingOverride?: MentionRouting | null
 ): CrossAgentMentionPlan | null {
 	const { sessions, groups } = useSessionStore.getState();
 	const targetSessionIds = resolveMentionedTargetSessionIds(
@@ -138,13 +171,32 @@ export function planCrossAgentMentions(
 	// file-shaped agent name (`@RunMaestro.ai fix this`) suppresses the local
 	// send just like a bare `@Codex` does.
 	const knownMentionNames = buildKnownMentionNameSet(sessions, groups, sourceSessionId);
-	const routing: MentionRouting = messageStartsWithAgentMention(message, knownMentionNames)
+	const inferredRouting: MentionRouting = messageStartsWithAgentMention(message, knownMentionNames)
 		? 'only'
 		: inferMentionTiming(message, knownMentionNames);
+	const routing = routingOverride ?? inferredRouting;
 	return {
 		targetSessionIds,
 		routing,
+		inferredRouting,
+		routingSource: routingOverride ? 'explicit' : 'wording',
 		suppressLocal: routing === 'only' || routing === 'consult-first',
+	};
+}
+
+/**
+ * The `@mention` fields a queued message carries for `plan`: the deferred
+ * consult flag, plus the routing when the user picked it explicitly (the drain
+ * re-plans from the text, which would otherwise undo the pick). Empty when the
+ * message mentions nobody.
+ */
+export function queuedMentionFields(
+	plan: CrossAgentMentionPlan | null | undefined
+): Pick<QueuedItem, 'crossAgentMention' | 'mentionRouting'> {
+	if (!plan) return {};
+	return {
+		crossAgentMention: true,
+		...(plan.routingSource === 'explicit' && { mentionRouting: plan.routing }),
 	};
 }
 
@@ -166,35 +218,54 @@ export function planCrossAgentMentions(
  *
  * Returns what the caller must tell the local turn: the parallel consult
  * targets (pending note) and the hand-off targets (hand-off note).
+ *
+ * `options.settings` are a queued message's own settings (codified at send):
+ * the hold, and the turn it releases into, run on them rather than on the
+ * tab's settings at dispatch time. `options.managedQueue` is the host-native
+ * queue barrier of a managed dispatch.
  */
 export function dispatchCrossAgentMentions(
 	plan: CrossAgentMentionPlan,
 	message: string,
 	sourceSession: Session,
 	sourceTabId: string,
-	images?: string[]
+	images?: string[],
+	options: {
+		managedQueue?: { dispatchId: string; generation: string; starts: Promise<void>[] };
+		settings?: ConsultHoldSettings;
+	} = {}
 ): CrossAgentMentionDispatch {
+	const { managedQueue, settings } = options;
 	const targets = resolveConsultTargets(plan.targetSessionIds);
 	if (plan.routing === 'handoff') {
-		armMentionHandoff(sourceSession.id, sourceTabId, { targets, message });
+		if (!managedQueue) armMentionHandoff(sourceSession.id, sourceTabId, { targets, message });
 		return { consultTargets: [], handoffTargets: targets };
 	}
 
 	// Hold BEFORE sending, so a consult that settles almost at once (a target
 	// that no longer exists) still finds the hold waiting to record it.
-	if (plan.routing === 'parallel') {
-		holdTurnForConsults(sourceSession.id, sourceTabId, targets);
-	} else if (plan.routing === 'consult-first') {
-		holdTurnForConsults(sourceSession.id, sourceTabId, targets, {
-			message,
-			...(images && images.length > 0 && { images: [...images] }),
-		});
+	if (!managedQueue && plan.routing === 'parallel') {
+		holdTurnForConsults(sourceSession.id, sourceTabId, targets, undefined, settings);
+	} else if (!managedQueue && plan.routing === 'consult-first') {
+		holdTurnForConsults(
+			sourceSession.id,
+			sourceTabId,
+			targets,
+			{
+				message,
+				...(images && images.length > 0 && { images: [...images] }),
+			},
+			settings
+		);
 	}
 
 	const sourceTab = sourceSession.aiTabs.find((t) => t.id === sourceTabId);
 	const sourceLogs = sourceTab?.logs ?? [];
 	for (const targetSessionId of plan.targetSessionIds) {
-		sendCrossAgentRequest({
+		const started = sendCrossAgentRequest({
+			...(managedQueue && {
+				managedQueue: { dispatchId: managedQueue.dispatchId, generation: managedQueue.generation },
+			}),
 			sourceSessionId: sourceSession.id,
 			sourceAgentName: sourceSession.name,
 			sourceTabId,
@@ -205,6 +276,7 @@ export function dispatchCrossAgentMentions(
 			// may READ files here to answer (see cross-agent-router prompt).
 			sourceCwd: sourceSession.cwd,
 		});
+		if (managedQueue) managedQueue.starts.push(started);
 	}
 	return plan.routing === 'parallel'
 		? { consultTargets: targets, handoffTargets: [] }
@@ -217,14 +289,28 @@ export function dispatchCrossAgentMentions(
  * or deleted while the message sat in the queue then resolves correctly, or
  * drops out, instead of consulting a stale id. Returns what
  * `dispatchCrossAgentMentions` does.
+ *
+ * `options.planText` is what the mentions are resolved from when the message
+ * holds text the user did not type (Design Mode chip blocks); the consult still
+ * gets the whole `message`. `options.routingOverride` is a routing the user
+ * picked when queuing it (`QueuedItem.mentionRouting`), which wins over wording.
+ * `options.settings` are the queued message's own settings, for its hold.
  */
 export function dispatchCrossAgentMentionsForMessage(
 	message: string,
 	sourceSession: Session,
 	sourceTabId: string,
-	images?: string[]
+	images?: string[],
+	options: {
+		routingOverride?: MentionRouting;
+		planText?: string;
+		settings?: ConsultHoldSettings;
+	} = {}
 ): CrossAgentMentionDispatch {
-	const plan = planCrossAgentMentions(message, sourceSession.id);
+	const { routingOverride, planText = message, settings } = options;
+	const plan = planCrossAgentMentions(planText, sourceSession.id, routingOverride);
 	if (!plan) return NO_MENTION_DISPATCH;
-	return dispatchCrossAgentMentions(plan, message, sourceSession, sourceTabId, images);
+	return dispatchCrossAgentMentions(plan, message, sourceSession, sourceTabId, images, {
+		settings,
+	});
 }

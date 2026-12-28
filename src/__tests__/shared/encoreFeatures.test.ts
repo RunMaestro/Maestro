@@ -4,7 +4,12 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { ENCORE_FEATURE_DEFAULTS, resolveEncoreFeatures } from '../../shared/encoreFeatureDefaults';
+import {
+	ENCORE_FEATURE_DEFAULTS,
+	isEncoreFeatureEnabled,
+	requireEncoreFeature,
+	resolveEncoreFeatures,
+} from '../../shared/encoreFeatureDefaults';
 
 describe('ENCORE_FEATURE_DEFAULTS', () => {
 	it('ships every graduated feature on', () => {
@@ -19,6 +24,18 @@ describe('ENCORE_FEATURE_DEFAULTS', () => {
 
 	it('ships the Throughput Gauge off', () => {
 		expect(ENCORE_FEATURE_DEFAULTS.throughputGauge).toBe(false);
+	});
+
+	it('ships Dataview off', () => {
+		expect(ENCORE_FEATURE_DEFAULTS.dataview).toBe(false);
+	});
+
+	it('has no Federation flag: Federation is built in and opportunistic', () => {
+		expect(ENCORE_FEATURE_DEFAULTS).not.toHaveProperty('federation');
+	});
+
+	it('ships Prompt Links off: a link that runs a prompt must be asked for', () => {
+		expect(ENCORE_FEATURE_DEFAULTS.promptLinks).toBe(false);
 	});
 });
 
@@ -63,9 +80,36 @@ describe('resolveEncoreFeatures', () => {
 		expect(resolved).toEqual(ENCORE_FEATURE_DEFAULTS);
 	});
 
+	it('drops the retired recall flag users still have persisted: Search is built in', () => {
+		const resolved = resolveEncoreFeatures({ recall: false }) as unknown as Record<string, unknown>;
+		expect(resolved.recall).toBeUndefined();
+		expect(resolved).toEqual(ENCORE_FEATURE_DEFAULTS);
+	});
+
 	it('does not mutate the shared default object', () => {
 		const resolved = resolveEncoreFeatures({ symphony: false });
 		expect(resolved).not.toBe(ENCORE_FEATURE_DEFAULTS);
 		expect(ENCORE_FEATURE_DEFAULTS.symphony).toBe(true);
+	});
+});
+
+describe('isEncoreFeatureEnabled / requireEncoreFeature', () => {
+	const storeWith = (encoreFeatures: unknown) => ({
+		get: (key: string) => (key === 'encoreFeatures' ? encoreFeatures : undefined),
+	});
+
+	it('reads through the defaults, so an unsaved default-on flag is on', () => {
+		expect(isEncoreFeatureEnabled(storeWith(undefined), 'maestroCue')).toBe(true);
+		expect(isEncoreFeatureEnabled(storeWith(undefined), 'coworking')).toBe(false);
+		expect(isEncoreFeatureEnabled(storeWith({ maestroCue: false }), 'maestroCue')).toBe(false);
+	});
+
+	it('throws the given code only when the flag is off', () => {
+		expect(() =>
+			requireEncoreFeature(storeWith({ symphony: true }), 'symphony', 'X')
+		).not.toThrow();
+		expect(() => requireEncoreFeature(storeWith({ symphony: false }), 'symphony', 'X')).toThrow(
+			new Error('X')
+		);
 	});
 });

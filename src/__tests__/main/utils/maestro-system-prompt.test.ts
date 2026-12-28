@@ -32,6 +32,10 @@ vi.mock('../../../main/history-manager', () => ({
 	})),
 }));
 
+vi.mock('../../../main/user-journey-manager', () => ({
+	getJourneyFilePath: vi.fn((id: string) => `/data/journey/${id}.jsonl`),
+}));
+
 vi.mock('../../../main/utils/execFile', () => ({
 	execFileNoThrow: vi.fn(async () => ({ exitCode: 0, stdout: 'feature/x\n', stderr: '' })),
 }));
@@ -55,10 +59,6 @@ vi.mock('../../../main/maestro-run', () => ({
 				}
 			: null
 	),
-}));
-
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
 import {
@@ -120,10 +120,27 @@ describe('buildMaestroSystemPromptForSession', () => {
 		expect(execFileNoThrow).not.toHaveBeenCalled();
 	});
 
+	it('fills the journey path, and leaves it empty for an SSH agent', async () => {
+		prompts['maestro-system-prompt'] = 'journey=[{{AGENT_JOURNEY_PATH}}]';
+		expect(await buildMaestroSystemPromptForSession('agent-1')).toBe(
+			'journey=[/data/journey/agent-1.jsonl]'
+		);
+		storedSessions = [agent({ sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' } })];
+		expect(await buildMaestroSystemPromptForSession('agent-1')).toBe('journey=[]');
+	});
+
 	it('appends the Pianola role section for the Pianola agent', async () => {
+		settings.encoreFeatures = { pianola: true };
 		storedSessions = [agent({ isPianola: true })];
 		const result = await buildMaestroSystemPromptForSession('agent-1');
 		expect(result?.endsWith('\n\n---\n\nPIANOLA')).toBe(true);
+	});
+
+	it('leaves the Pianola role section out while the pianola flag is off', async () => {
+		settings.encoreFeatures = { pianola: false };
+		storedSessions = [agent({ isPianola: true })];
+		const result = await buildMaestroSystemPromptForSession('agent-1');
+		expect(result).not.toContain('PIANOLA');
 	});
 
 	it('appends enabled plugin sections, but not localOnly ones over SSH', async () => {
@@ -134,6 +151,23 @@ describe('buildMaestroSystemPromptForSession', () => {
 		storedSessions = [agent({ sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' } })];
 		const remote = await buildMaestroSystemPromptForSession('agent-1');
 		expect(remote).not.toContain('HISTORY');
+	});
+
+	// Cue runs build this prompt: an SSH agent's shell reaches a maestro-cli on the
+	// remote host, which drives another Maestro install.
+	it('appends the SSH remote section for an SSH agent (sshRemoteId too), never a local one', async () => {
+		prompts['ssh-remote-system'] = 'SSH';
+		expect(await buildMaestroSystemPromptForSession('agent-1')).not.toContain('SSH');
+
+		storedSessions = [agent({ sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' } })];
+		expect((await buildMaestroSystemPromptForSession('agent-1'))?.endsWith('\n\n---\n\nSSH')).toBe(
+			true
+		);
+
+		storedSessions = [agent({ sshRemoteId: 'r1' })];
+		expect((await buildMaestroSystemPromptForSession('agent-1'))?.endsWith('\n\n---\n\nSSH')).toBe(
+			true
+		);
 	});
 
 	it('skips a section whose prompt is missing instead of failing', async () => {

@@ -9,6 +9,10 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { buildChildEnv, CLAUDE_SESSION_IDENTITY_ENV_VARS } from '../../maestro-p/child-env';
 import { STEERING_SOCKET_ENV_VAR } from '../../shared/chatSteering';
+import {
+	HARNESS_RULES_FILE_ENV,
+	HARNESS_RULES_PACK_ENV,
+} from '../../shared/harness-rules/contract';
 
 const posix = { platform: 'darwin' as const, loginName: () => 'alice' };
 
@@ -46,6 +50,23 @@ describe('buildChildEnv', () => {
 		expect(env).not.toHaveProperty(STEERING_SOCKET_ENV_VAR);
 		// The caller's own env still carries it; maestro-p reads it from there.
 		expect(parent[STEERING_SOCKET_ENV_VAR]).toBe('/tmp/maestro-steer-abc.sock');
+	});
+
+	it('removes the harness rules pack handoff, which only this maestro-p reads', () => {
+		const parent: NodeJS.ProcessEnv = {
+			USER: 'alice',
+			LOGNAME: 'alice',
+			[HARNESS_RULES_FILE_ENV]: '/data/harness-rules/claude-code.json',
+			[HARNESS_RULES_PACK_ENV]: 'eyJwYWNrIjoie30iLCJzaWciOiIifQ==',
+		};
+
+		const env = buildChildEnv(parent, posix);
+
+		expect(HARNESS_RULES_FILE_ENV).toBe('MAESTRO_HARNESS_RULES_FILE');
+		expect(HARNESS_RULES_PACK_ENV).toBe('MAESTRO_HARNESS_RULES_PACK');
+		expect(env).not.toHaveProperty(HARNESS_RULES_FILE_ENV);
+		expect(env).not.toHaveProperty(HARNESS_RULES_PACK_ENV);
+		expect(parent[HARNESS_RULES_FILE_ENV]).toBe('/data/harness-rules/claude-code.json');
 	});
 
 	// #1577: with USER unset, claude misses its keychain login and starts on API

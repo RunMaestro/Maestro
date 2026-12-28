@@ -1,202 +1,218 @@
 /**
- * WebSocket Message Handlers for Web Server
+ * WebSocket Message Handler for Web Server
  *
- * This module contains all WebSocket message handlers extracted from web-server.ts.
- * It handles incoming messages from web clients including commands, mode switching,
- * session/tab management, and health checks.
- *
- * Message Types Handled:
- * - ping: Health check, responds with pong
- * - subscribe: Subscribe to session updates
- * - send_command: Execute command in session (AI or terminal)
- * - switch_mode: Switch between AI and terminal mode
- * - select_session: Select/switch to a session in desktop
- * - get_sessions: Request updated sessions list
- * - select_tab: Select a tab within a session
- * - new_tab: Create a new tab within a session
- * - close_tab: Close a tab within a session
- * - rename_tab: Rename a tab within a session
- * - open_file_tab: Open a file in a preview tab
- * - open_document_graph: Render the Document Graph over a file set or directory
- * - refresh_file_tree: Refresh the file tree for a session
- * - get_file_tree: Read directory tree from filesystem for web file explorer
- * - get_settings: Fetch current web settings
- * - set_setting: Modify a single setting (allowlisted keys only)
- * - list_desktop_sessions: Enumerate open AI tabs across all agents (CLI: `session list`)
- * - get_session_history: Return tab conversation history with --since/--tail filters (CLI: `session show`)
- * - computer_history_command: Computer History writes, CLI clients only (CLI: `computer-history`)
- * - throughput_gauge_command: Show, hide, configure, or read the Throughput Gauge (CLI: `throughput-gauge`)
- *
- * Auto Run message types (refresh_auto_run_docs, configure_auto_run, get_auto_run_docs,
- * get_auto_run_state, get_auto_run_document, save_auto_run_document, stop_auto_run, etc.)
- * are handled by ./autoRun.
+ * Composes per-domain handler registries into a single dispatch table so
+ * incoming WebSocket frames route without an 800-line switch statement.
  */
 
-import { app } from 'electron';
+import type { ManagedQueueRoutingProgress } from '../../../../shared/crossAgentTypes';
+import { HOST_CAPABILITIES } from '../../../../shared/maestro-lib/client/types';
+import { TYPED_PROTOCOL_VERSION } from '../../../../shared/typedProtocol';
 import { logger } from '../../../utils/logger';
 import { captureException } from '../../../utils/sentry';
-import { getCommitHash } from '../../../utils/build-info';
-import { LOG_CONTEXT } from './shared';
+import { getAppDiagnostics } from '../../../utils/app-diagnostics';
+import { getAppStartedAt } from '../../../utils/app-uptime';
+import {
+	handleBridgeInvoke as dispatchBridgeInvoke,
+	handleBridgeSend as dispatchBridgeSend,
+} from '../bridgeHandlers';
+import { bridgeGuardViolation } from '../bridgePathGuard';
+import { pushFramesFor } from '../../services/broadcastService';
+import { sendBounded } from '../../services/socket-send';
+import { LOG_CONTEXT, type MessageHandlerFn } from './shared';
 import type {
 	WebClientMessage,
 	WebClient,
 	MessageHandlerCallbacks,
 	MessageHandlerContext,
 } from './types';
-import {
-	handleSendCommand,
-	handleSwitchMode,
-	handleSelectSession,
-	handleCrossAgentAsk,
-} from './commands';
-import {
-	handleGetSessions,
-	handleCreateSession,
-	handleCreateWorktreeSession,
-	handleDeleteSession,
-	handleRenameSession,
-	handleUpdateSessionCwd,
-	handleUpdateSessionSsh,
-	handleUpdateSessionConfig,
-	handleProviderTranslation,
-	handleListDesktopSessions,
-	handleGetSessionHistory,
-} from './sessions';
-import { handleRefreshFileTree, handleGetFileTree } from './fileTree';
-import {
-	handleNotifyToast,
-	handleNotifyCenterFlash,
-	handleNotificationInbox,
-} from './notifications';
+
+import { AGENT_MODAL_HANDLERS } from './agentModals';
+import { AUTO_RUN_HANDLERS } from './autoRun';
 import { handleCadenza } from './cadenza';
-import {
-	handleMovement,
-	handleGetMovementState,
-	handleGetMovementDesignerInspection,
-	handleInteractMovementDesigner,
-} from './movement';
-import { handleProfilingStart, handleProfilingStatus, handleProfilingStop } from './profiling';
-import { handleQuickChat } from './quickChat';
-import {
-	handleSupportPackageCreate,
-	handleFeedbackCheckAuth,
-	handleFeedbackGhLoginCommand,
-	handleFeedbackAccounts,
-	handleFeedbackDiagnose,
-	handleFeedbackSearch,
-	handleFeedbackSubmit,
-	handleFeedbackSubscribe,
-} from './feedback';
-import {
-	handleMarketplaceGetManifest,
-	handleMarketplaceGetDocument,
-	handleMarketplaceGetReadme,
-	handleMarketplaceImportPlaybook,
-} from './marketplace';
-import { handlePluginsListTools, handlePluginsCallTool, handlePluginsSendAgent } from './plugins';
-import {
-	handleRefreshAutoRunDocs,
-	handleConfigureAutoRun,
-	handleLaunchGoalRun,
-	handleSetAutoRunFolder,
-	handleGetAutoRunDocs,
-	handleGetAutoRunState,
-	handleGetAutoRunDocument,
-	handleSaveAutoRunDocument,
-	handleStopAutoRun,
-	handleResetAutoRunDocTasks,
-	handleResumeAutoRunError,
-	handleSkipAutoRunDocument,
-	handleAbortAutoRunError,
-} from './autoRun';
-import { handleSnoozeCommand } from './snooze';
+import { CLAUDE_CANARY_HANDLERS } from './claudeCanary';
+import { handleCodexVisualizationOpen } from './codexVisualization';
+import { COMMANDS_HANDLERS } from './commands';
 import { handleComputerHistoryCommand } from './computerHistory';
+import { CONTEXT_OPS_HANDLERS } from './contextOps';
+import { CUE_HANDLERS } from './cue';
+import { CURTAINS_HANDLERS } from './curtains';
+import { handleDataviewCommand } from './dataview';
+import { handleCrewCommand } from './crew';
+import { CREW_MIRROR_REQUEST_TYPE, CREW_MIRROR_RESULT_TYPE } from '../../../../shared/crew/types';
+import { isEncoreFeatureEnabled } from '../../../../shared/encoreFeatureDefaults';
+import { getCrewMirrorSnapshot } from '../../../../shared/maestro-lib/host';
+import { answerCrewMirrorMessage } from '../../../crew/federation-crew-mirror';
+import { getSettingsStore } from '../../../stores';
+import { DOMAIN_COMMAND_HANDLERS } from './domainCommands';
+import { handleFederationCommand } from './federation';
+import { FEEDBACK_HANDLERS } from './feedback';
+import { FILE_TREE_HANDLERS } from './fileTree';
+import { GIT_HANDLERS } from './git';
+import { GROUP_CHAT_HANDLERS } from './groupChat';
+import { GROUPS_HANDLERS } from './groups';
+import { HARNESS_RULES_HANDLERS } from './harnessRules';
+import { handleLiveCommand } from './live';
 import { handleMaestroRunCommand } from './maestroRun';
-import { handleAutoRunSteeringCommand } from './autoRunSteering';
-import { handleWindowCommand } from './windows';
-import { handleThroughputGaugeCommand } from './throughputGauge';
-import {
-	handleSelectTab,
-	handleNewTab,
-	handleCloseTab,
-	handleRenameTab,
-	handleStarTab,
-	handleReorderTab,
-	handleToggleBookmark,
-	handleOpenFileTab,
-	handleOpenDocumentGraph,
-	handleOpenBrowserTab,
-	handleOpenModal,
-	handleWriteTerminalTab,
-	handleReadTerminalTab,
-	handleListTerminalTabs,
-	handleCloseBrowserTab,
-	handleOpenTerminalTab,
-	handleNewAITabWithPrompt,
-} from './tabs';
-import { handleGetSettings, handleSetSetting } from './settings';
-import { handleTerminalWrite, handleTerminalResize } from './terminal';
-import {
-	handleGetGitStatus,
-	handleGetGitDiff,
-	handleGetGitBranches,
-	handleListWorktrees,
-} from './git';
-import {
-	handleGetGroups,
-	handleCreateGroup,
-	handleRenameGroup,
-	handleUpdateGroup,
-	handleDeleteGroup,
-	handleMoveSessionToGroup,
-} from './groups';
-import {
-	handleGetGroupChats,
-	handleStartGroupChat,
-	handleGetGroupChatState,
-	handleSendGroupChatMessage,
-	handleSteerGroupChat,
-	handleStopGroupChat,
-} from './groupChat';
-import {
-	handleMergeContext,
-	handleTransferContext,
-	handleSummarizeContext,
-	handleCreateGist,
-} from './contextOps';
-import {
-	handleGetCueSubscriptions,
-	handleToggleCueSubscription,
-	handleGetCueActivity,
-	handleTriggerCueSubscription,
-	handleCuePipelineList,
-	handleCuePipelineGet,
-	handleCuePipelineSet,
-	handleCuePipelineRemove,
-	handleCueBundleExport,
-	handleCueBundleImport,
-} from './cue';
-import {
-	handleEnqueueCommand,
-	handleListQueue,
-	handleRemoveQueueItem,
-	handleSteerQueueItem,
-	handleSetQueueItemPaused,
-	handleMergeQueueItem,
-} from './queue';
-import {
-	handleListPlaybooks,
-	handleCreatePlaybook,
-	handleUpdatePlaybook,
-	handleDeletePlaybook,
-} from './playbooks';
-import {
-	handleGetUsageDashboard,
-	handleGetStatsAggregation,
-	handleStatsQuery,
-	handleGetAchievements,
-	handleGenerateDirectorNotesSynopsis,
-} from './stats';
+import { MARKETPLACE_HANDLERS } from './marketplace';
+import { handleListAgentModels } from './models';
+import { handleListProviders } from './providers';
+import { MOVEMENT_HANDLERS } from './movement';
+import { NOTIFICATIONS_HANDLERS } from './notifications';
+import { PLAYBOOKS_HANDLERS } from './playbooks';
+import { PLUGINS_HANDLERS } from './plugins';
+import { PROFILING_HANDLERS } from './profiling';
+import { handlePromptLinkCommand } from './promptLinks';
+import { QUEUE_HANDLERS } from './queue';
+import { handleQuickChat } from './quickChat';
+import { SESSIONS_HANDLERS } from './sessions';
+import { SETTINGS_HANDLERS } from './settings';
+import { SQLITE_HANDLERS } from './sqlite';
+import { SSH_REACHABILITY_HANDLERS } from './sshReachability';
+import { STATS_HANDLERS } from './stats';
+import { SYSTEM_LOGS_HANDLERS } from './systemLogs';
+import { newTabAdmission, TABS_HANDLERS } from './tabs';
+import { TERMINAL_HANDLERS } from './terminal';
+import { UPDATES_HANDLERS } from './updates';
+import { USAGE_DASHBOARD_HANDLERS } from './usageDashboard';
+
+const handleCrewMirrorRequest: MessageHandlerFn = async (ctx, client, message) => {
+	if (!isEncoreFeatureEnabled(getSettingsStore(), 'crew')) {
+		ctx.send(client, {
+			type: CREW_MIRROR_RESULT_TYPE,
+			success: false,
+			supported: false,
+			error: 'Crew is disabled on this host.',
+			requestId: message.requestId,
+		});
+		return;
+	}
+
+	const frame = await answerCrewMirrorMessage(
+		message as unknown as Record<string, unknown>,
+		getCrewMirrorSnapshot
+	);
+	if (frame) {
+		ctx.send(client, {
+			...frame,
+			requestId: message.requestId,
+		});
+	}
+};
+
+const HANDLERS: Record<string, MessageHandlerFn> = {
+	ping: (ctx, client) => {
+		ctx.send(client, { type: 'pong' });
+	},
+	subscribe: (ctx, client, message) => {
+		if (message.sessionId) {
+			client.subscribedSessionId = message.sessionId as string;
+		}
+		ctx.send(client, {
+			type: 'subscribed',
+			sessionId: message.sessionId,
+			requestId: message.requestId,
+		});
+	},
+	get_app_info: (ctx, client, message) => {
+		ctx.send(client, {
+			type: 'app_info',
+			requestId: message.requestId,
+			...getAppDiagnostics(),
+			// When this app started, for the uptime `maestro-cli version` / `status` report.
+			startedAt: getAppStartedAt(),
+		});
+	},
+	host_capabilities: (ctx, client, message) => {
+		ctx.send(client, {
+			type: 'host_capabilities_result',
+			requestId: message.requestId,
+			success: true,
+			capabilities: [...HOST_CAPABILITIES],
+			typedProtocolVersion: TYPED_PROTOCOL_VERSION,
+			messages: Object.keys(HANDLERS).sort(),
+			frames: pushFramesFor(client),
+		});
+	},
+	'bridge.invoke': async (_ctx, client, message) => {
+		await dispatchBridgeInvoke(
+			client,
+			message as unknown as Parameters<typeof dispatchBridgeInvoke>[1],
+			(c, payload) => {
+				sendBounded(c.socket, JSON.stringify(payload), undefined, true);
+			}
+		);
+	},
+	'bridge.send': async (_ctx, client, message) => {
+		await dispatchBridgeSend(
+			client,
+			message as unknown as Parameters<typeof dispatchBridgeSend>[1]
+		);
+	},
+
+	...COMMANDS_HANDLERS,
+	...SESSIONS_HANDLERS,
+	...FILE_TREE_HANDLERS,
+	...NOTIFICATIONS_HANDLERS,
+	...MOVEMENT_HANDLERS,
+	...PROFILING_HANDLERS,
+	...SSH_REACHABILITY_HANDLERS,
+	...SYSTEM_LOGS_HANDLERS,
+	...CLAUDE_CANARY_HANDLERS,
+	...HARNESS_RULES_HANDLERS,
+	...FEEDBACK_HANDLERS,
+	...MARKETPLACE_HANDLERS,
+	...PLUGINS_HANDLERS,
+	...UPDATES_HANDLERS,
+	...AUTO_RUN_HANDLERS,
+	...DOMAIN_COMMAND_HANDLERS,
+	...SQLITE_HANDLERS,
+	...TABS_HANDLERS,
+	...SETTINGS_HANDLERS,
+	...TERMINAL_HANDLERS,
+	...GIT_HANDLERS,
+	...GROUPS_HANDLERS,
+	...GROUP_CHAT_HANDLERS,
+	...CONTEXT_OPS_HANDLERS,
+	...CUE_HANDLERS,
+	...CURTAINS_HANDLERS,
+	...AGENT_MODAL_HANDLERS,
+	...QUEUE_HANDLERS,
+	...PLAYBOOKS_HANDLERS,
+	...STATS_HANDLERS,
+	...USAGE_DASHBOARD_HANDLERS,
+
+	cadenza: handleCadenza,
+	quick_chat: handleQuickChat,
+	codex_visualization_open: handleCodexVisualizationOpen,
+	list_agent_models: handleListAgentModels,
+	list_providers: handleListProviders,
+	computer_history_command: handleComputerHistoryCommand,
+	live_command: handleLiveCommand,
+	federation_command: handleFederationCommand,
+	maestro_run_command: handleMaestroRunCommand,
+	dataview_command: handleDataviewCommand,
+	crew_command: handleCrewCommand,
+	[CREW_MIRROR_REQUEST_TYPE]: handleCrewMirrorRequest,
+	prompt_link_command: handlePromptLinkCommand,
+};
+
+/**
+ * Messages that open or write the host path they carry. A browser's are held to
+ * the guard its `bridge.invoke` calls are, since each is another way to a file.
+ * `open_file_tab` asks the guard itself, once it has resolved the path against
+ * the agent's folder.
+ */
+const HOST_PATH_MESSAGE_TYPES: ReadonlySet<string> = new Set([
+	...Object.keys(SQLITE_HANDLERS),
+	'codex_visualization_open',
+	'stats_export',
+	'support_package_create',
+	'profiling_stop',
+]);
+
+/** The fields those messages carry a path in. Checked alone, so no other content can crowd them out. */
+const HOST_PATH_FIELDS = ['path', 'destPath', 'outputPath', 'outputDir'] as const;
 
 /**
  * WebSocket Message Handler Class
@@ -207,663 +223,120 @@ import {
 export class WebSocketMessageHandler {
 	private callbacks: Partial<MessageHandlerCallbacks> = {};
 
-	/**
-	 * Set the callbacks for message handling
-	 */
+	/** Set the callbacks for message handling */
 	setCallbacks(callbacks: Partial<MessageHandlerCallbacks>): void {
 		this.callbacks = { ...this.callbacks, ...callbacks };
 	}
 
 	/**
-	 * Helper to send a JSON message to a client with timestamp
+	 * Send a JSON message to a client with timestamp. `onSent` runs once the
+	 * frame is handed to the socket (used when the next step closes the socket).
 	 */
-	private send(client: WebClient, data: Record<string, unknown>): void {
+	private send(client: WebClient, data: Record<string, unknown>, onSent?: () => void): void {
 		if (client.isAuthorized?.() === false) return;
-		client.socket.send(JSON.stringify({ ...data, timestamp: Date.now() }));
+		const frame = JSON.stringify({ ...data, timestamp: Date.now() });
+		if (!onSent) {
+			sendBounded(client.socket, frame, undefined, data.type === 'pong');
+			return;
+		}
+		client.socket.send(frame, (error?: Error) => {
+			if (error) {
+				logger.warn(`[Web] Reply to ${client.id} failed: ${error.message}`, LOG_CONTEXT);
+				return;
+			}
+			onSent();
+		});
 	}
 
-	/**
-	 * Helper to send an error message to a client
-	 */
 	private sendError(client: WebClient, message: string, extra?: Record<string, unknown>): void {
 		this.send(client, { type: 'error', message, ...extra });
 	}
 
-	/**
-	 * Report a handler exception to Sentry and send an error response. Use in
-	 * `.catch(...)` blocks where we'd otherwise silently swallow the cause -
-	 * lets us keep the user-facing message tight while preserving production
-	 * diagnostics.
-	 */
 	private reportHandlerError(
 		client: WebClient,
 		error: unknown,
 		handler: string,
 		extra: Record<string, unknown>,
-		userMessagePrefix: string
+		userMessagePrefix: string,
+		requestId?: string
 	): void {
 		const err = error instanceof Error ? error : new Error(String(error));
 		captureException(err, { extra: { area: 'web-server', handler, ...extra } });
-		this.sendError(client, `${userMessagePrefix}: ${err.message}`);
+		this.sendError(client, `${userMessagePrefix}: ${err.message}`, { requestId });
+	}
+
+	startQueueHandoffFromMain(
+		...args: Parameters<
+			import('../../../pianola/pianola-new-tab-dispatch').PianolaNewTabDispatch['startQueueHandoff']
+		>
+	) {
+		return newTabAdmission(this.contextFor()).startQueueHandoff(...args);
+	}
+
+	prepareQueueSpawnFromMain(
+		agentId: string,
+		tabId: string,
+		itemId: string,
+		assertOwner: () => void,
+		routingConsumer?: { onSettled(progress: ManagedQueueRoutingProgress): void },
+		stepId?: string
+	) {
+		return newTabAdmission(this.contextFor()).prepareQueueSpawn(
+			agentId,
+			tabId,
+			itemId,
+			assertOwner,
+			routingConsumer,
+			stepId
+		);
 	}
 
 	/**
-	 * Bundles callbacks and the response-sending helpers for domain handler
-	 * modules extracted out of this class (e.g. `./autoRun`).
+	 * Bundles callbacks and the response-sending helpers for the domain handlers.
+	 *
+	 * Built per message so every `error` reply carries the `requestId` of the
+	 * message that caused it. Without the id a client cannot match the refusal
+	 * to its request, and waits for its timeout instead. Work the main process
+	 * starts itself has no request, so it passes none.
 	 */
-	private get ctx(): MessageHandlerContext {
+	private contextFor(requestId?: string): MessageHandlerContext {
 		return {
 			callbacks: this.callbacks,
 			send: this.send.bind(this),
-			sendError: this.sendError.bind(this),
-			reportHandlerError: this.reportHandlerError.bind(this),
+			sendError: (client, text, extra) => this.sendError(client, text, { requestId, ...extra }),
+			reportHandlerError: (client, error, handler, extra, userMessagePrefix) =>
+				this.reportHandlerError(client, error, handler, extra, userMessagePrefix, requestId),
 		};
 	}
 
-	/**
-	 * Handle incoming WebSocket message from a web client
-	 *
-	 * @param client - The web client connection info
-	 * @param message - The parsed message from the client
-	 */
+	/** Handle incoming WebSocket message from a web client. */
 	handleMessage(client: WebClient, message: WebClientMessage): void {
-		// Log all incoming messages for debugging
-		logger.info(
+		logger.debug(
 			`[Web] handleWebClientMessage: type=${message.type}, clientId=${client.id}`,
 			LOG_CONTEXT
 		);
 
-		switch (message.type) {
-			case 'ping':
-				this.handlePing(client);
-				break;
-
-			case 'subscribe':
-				this.handleSubscribe(client, message);
-				break;
-
-			case 'send_command':
-				handleSendCommand(this.ctx, client, message);
-				break;
-
-			case 'cross_agent_ask':
-				handleCrossAgentAsk(this.ctx, client, message);
-				break;
-
-			case 'switch_mode':
-				handleSwitchMode(this.ctx, client, message);
-				break;
-
-			case 'select_session':
-				handleSelectSession(this.ctx, client, message);
-				break;
-
-			case 'get_sessions':
-				handleGetSessions(this.ctx, client);
-				break;
-
-			case 'get_app_info':
-				this.handleGetAppInfo(client, message);
-				break;
-
-			case 'select_tab':
-				handleSelectTab(this.ctx, client, message);
-				break;
-
-			case 'new_tab':
-				handleNewTab(this.ctx, client, message);
-				break;
-
-			case 'close_tab':
-				handleCloseTab(this.ctx, client, message);
-				break;
-
-			case 'rename_tab':
-				handleRenameTab(this.ctx, client, message);
-				break;
-
-			case 'star_tab':
-				handleStarTab(this.ctx, client, message);
-				break;
-
-			case 'snooze_command':
-				handleSnoozeCommand(this.ctx, client, message);
-				break;
-
-			case 'computer_history_command':
-				void handleComputerHistoryCommand(this.ctx, client, message);
-				break;
-
-			case 'maestro_run_command':
-				void handleMaestroRunCommand(this.ctx, client, message);
-				break;
-
-			case 'auto_run_steering_command':
-				handleAutoRunSteeringCommand(this.ctx, client, message);
-				break;
-
-			case 'window_command':
-				handleWindowCommand(this.ctx, client, message);
-				break;
-
-			case 'throughput_gauge_command':
-				handleThroughputGaugeCommand(this.ctx, client, message);
-				break;
-
-			case 'reorder_tab':
-				handleReorderTab(this.ctx, client, message);
-				break;
-
-			case 'toggle_bookmark':
-				handleToggleBookmark(this.ctx, client, message);
-				break;
-
-			case 'open_file_tab':
-				handleOpenFileTab(this.ctx, client, message);
-				break;
-
-			case 'open_document_graph':
-				handleOpenDocumentGraph(this.ctx, client, message);
-				break;
-
-			case 'write_terminal_tab':
-				void handleWriteTerminalTab(this.ctx, client, message);
-				break;
-
-			case 'list_terminal_tabs':
-				void handleListTerminalTabs(this.ctx, client, message);
-				break;
-
-			case 'read_terminal_tab':
-				void handleReadTerminalTab(this.ctx, client, message);
-				break;
-
-			case 'open_modal':
-				handleOpenModal(this.ctx, client, message);
-				break;
-
-			case 'open_browser_tab':
-				handleOpenBrowserTab(this.ctx, client, message);
-				break;
-
-			case 'close_browser_tab':
-				handleCloseBrowserTab(this.ctx, client, message);
-				break;
-
-			case 'open_terminal_tab':
-				handleOpenTerminalTab(this.ctx, client, message);
-				break;
-
-			case 'new_ai_tab_with_prompt':
-				handleNewAITabWithPrompt(this.ctx, client, message);
-				break;
-
-			case 'enqueue_command':
-				handleEnqueueCommand(this.ctx, client, message);
-				break;
-
-			case 'list_queue':
-				handleListQueue(this.ctx, client, message);
-				break;
-
-			case 'remove_queue_item':
-				handleRemoveQueueItem(this.ctx, client, message);
-				break;
-
-			case 'steer_queue_item':
-				handleSteerQueueItem(this.ctx, client, message);
-				break;
-
-			case 'set_queue_item_paused':
-				handleSetQueueItemPaused(this.ctx, client, message);
-				break;
-
-			case 'merge_queue_item':
-				handleMergeQueueItem(this.ctx, client, message);
-				break;
-
-			case 'refresh_file_tree':
-				handleRefreshFileTree(this.ctx, client, message);
-				break;
-
-			case 'get_file_tree':
-				handleGetFileTree(this.ctx, client, message);
-				break;
-
-			case 'refresh_auto_run_docs':
-				handleRefreshAutoRunDocs(this.ctx, client, message);
-				break;
-
-			case 'configure_auto_run':
-				handleConfigureAutoRun(this.ctx, client, message);
-				break;
-
-			case 'launch_goal_run':
-				handleLaunchGoalRun(this.ctx, client, message);
-				break;
-
-			case 'create_worktree_session':
-				handleCreateWorktreeSession(this.ctx, client, message);
-				break;
-
-			case 'set_auto_run_folder':
-				handleSetAutoRunFolder(this.ctx, client, message);
-				break;
-
-			case 'get_auto_run_docs':
-				handleGetAutoRunDocs(this.ctx, client, message);
-				break;
-
-			case 'get_auto_run_state':
-				handleGetAutoRunState(this.ctx, client, message);
-				break;
-
-			case 'get_auto_run_document':
-				handleGetAutoRunDocument(this.ctx, client, message);
-				break;
-
-			case 'save_auto_run_document':
-				handleSaveAutoRunDocument(this.ctx, client, message);
-				break;
-
-			case 'stop_auto_run':
-				handleStopAutoRun(this.ctx, client, message);
-				break;
-
-			case 'reset_auto_run_doc_tasks':
-				handleResetAutoRunDocTasks(this.ctx, client, message);
-				break;
-
-			case 'resume_auto_run_error':
-				handleResumeAutoRunError(this.ctx, client, message);
-				break;
-
-			case 'skip_auto_run_document':
-				handleSkipAutoRunDocument(this.ctx, client, message);
-				break;
-
-			case 'abort_auto_run_error':
-				handleAbortAutoRunError(this.ctx, client, message);
-				break;
-
-			case 'list_playbooks':
-				handleListPlaybooks(this.ctx, client, message);
-				break;
-
-			case 'create_playbook':
-				handleCreatePlaybook(this.ctx, client, message);
-				break;
-
-			case 'update_playbook':
-				handleUpdatePlaybook(this.ctx, client, message);
-				break;
-
-			case 'delete_playbook':
-				handleDeletePlaybook(this.ctx, client, message);
-				break;
-
-			case 'get_settings':
-				handleGetSettings(this.ctx, client, message);
-				break;
-
-			case 'set_setting':
-				handleSetSetting(this.ctx, client, message);
-				break;
-
-			case 'create_session':
-				handleCreateSession(this.ctx, client, message);
-				break;
-
-			case 'delete_session':
-				handleDeleteSession(this.ctx, client, message);
-				break;
-
-			case 'rename_session':
-				handleRenameSession(this.ctx, client, message);
-				break;
-
-			case 'update_session_cwd':
-				handleUpdateSessionCwd(this.ctx, client, message);
-				break;
-
-			case 'update_session_ssh':
-				handleUpdateSessionSsh(this.ctx, client, message);
-				break;
-
-			case 'update_session_config':
-				handleUpdateSessionConfig(this.ctx, client, message);
-				break;
-
-			case 'provider_translation':
-				handleProviderTranslation(this.ctx, client, message);
-				break;
-
-			case 'get_groups':
-				handleGetGroups(this.ctx, client, message);
-				break;
-
-			case 'create_group':
-				handleCreateGroup(this.ctx, client, message);
-				break;
-
-			case 'rename_group':
-				handleRenameGroup(this.ctx, client, message);
-				break;
-
-			case 'update_group':
-				handleUpdateGroup(this.ctx, client, message);
-				break;
-
-			case 'delete_group':
-				handleDeleteGroup(this.ctx, client, message);
-				break;
-
-			case 'move_session_to_group':
-				handleMoveSessionToGroup(this.ctx, client, message);
-				break;
-
-			case 'get_git_status':
-				handleGetGitStatus(this.ctx, client, message);
-				break;
-
-			case 'get_git_diff':
-				handleGetGitDiff(this.ctx, client, message);
-				break;
-
-			case 'get_git_branches':
-				handleGetGitBranches(this.ctx, client, message);
-				break;
-
-			case 'list_worktrees':
-				handleListWorktrees(this.ctx, client, message);
-				break;
-
-			case 'get_group_chats':
-				handleGetGroupChats(this.ctx, client, message);
-				break;
-
-			case 'start_group_chat':
-				handleStartGroupChat(this.ctx, client, message);
-				break;
-
-			case 'get_group_chat_state':
-				handleGetGroupChatState(this.ctx, client, message);
-				break;
-
-			case 'send_group_chat_message':
-				handleSendGroupChatMessage(this.ctx, client, message);
-				break;
-
-			case 'steer_group_chat':
-				handleSteerGroupChat(this.ctx, client, message);
-				break;
-
-			case 'stop_group_chat':
-				handleStopGroupChat(this.ctx, client, message);
-				break;
-
-			case 'merge_context':
-				handleMergeContext(this.ctx, client, message);
-				break;
-
-			case 'transfer_context':
-				handleTransferContext(this.ctx, client, message);
-				break;
-
-			case 'summarize_context':
-				handleSummarizeContext(this.ctx, client, message);
-				break;
-
-			case 'create_gist':
-				handleCreateGist(this.ctx, client, message);
-				break;
-
-			case 'get_cue_subscriptions':
-				handleGetCueSubscriptions(this.ctx, client, message);
-				break;
-
-			case 'toggle_cue_subscription':
-				handleToggleCueSubscription(this.ctx, client, message);
-				break;
-
-			case 'get_cue_activity':
-				handleGetCueActivity(this.ctx, client, message);
-				break;
-
-			case 'trigger_cue_subscription':
-				handleTriggerCueSubscription(this.ctx, client, message);
-				break;
-
-			case 'cue_pipeline_list':
-				handleCuePipelineList(this.ctx, client, message);
-				break;
-
-			case 'cue_pipeline_get':
-				handleCuePipelineGet(this.ctx, client, message);
-				break;
-
-			case 'cue_pipeline_set':
-				handleCuePipelineSet(this.ctx, client, message);
-				break;
-
-			case 'cue_pipeline_remove':
-				handleCuePipelineRemove(this.ctx, client, message);
-				break;
-
-			case 'cue_bundle_export':
-				handleCueBundleExport(this.ctx, client, message);
-				break;
-
-			case 'cue_bundle_import':
-				handleCueBundleImport(this.ctx, client, message);
-				break;
-
-			case 'get_usage_dashboard':
-				handleGetUsageDashboard(this.ctx, client, message);
-				break;
-
-			case 'get_achievements':
-				handleGetAchievements(this.ctx, client, message);
-				break;
-
-			case 'get_stats_aggregation':
-				handleGetStatsAggregation(this.ctx, client, message);
-				break;
-
-			case 'stats_query':
-				handleStatsQuery(this.ctx, client, message);
-				break;
-
-			case 'generate_director_notes_synopsis':
-				handleGenerateDirectorNotesSynopsis(this.ctx, client, message);
-				break;
-
-			case 'terminal_write':
-				handleTerminalWrite(this.ctx, client, message);
-				break;
-
-			case 'terminal_resize':
-				handleTerminalResize(this.ctx, client, message);
-				break;
-
-			case 'notification_inbox':
-				void handleNotificationInbox(this.ctx, client, message);
-				break;
-
-			case 'notify_toast':
-				handleNotifyToast(this.ctx, client, message);
-				break;
-
-			case 'movement':
-				handleMovement(this.ctx, client, message);
-				break;
-			case 'get_movement_state':
-				handleGetMovementState(this.ctx, client, message);
-				break;
-			case 'get_movement_designer_inspection':
-				handleGetMovementDesignerInspection(this.ctx, client, message);
-				break;
-			case 'interact_movement_designer':
-				handleInteractMovementDesigner(this.ctx, client, message);
-				break;
-			case 'cadenza':
-				handleCadenza(this.ctx, client, message);
-				break;
-
-			case 'notify_center_flash':
-				handleNotifyCenterFlash(this.ctx, client, message);
-				break;
-
-			case 'profiling_start':
-				void handleProfilingStart(this.ctx, client, message);
-				break;
-
-			case 'profiling_stop':
-				void handleProfilingStop(this.ctx, client, message);
-				break;
-
-			case 'profiling_status':
-				handleProfilingStatus(this.ctx, client, message);
-				break;
-
-			case 'quick_chat':
-				handleQuickChat(this.ctx, client, message);
-				break;
-
-			case 'support_package_create':
-				void handleSupportPackageCreate(this.ctx, client, message);
-				break;
-
-			case 'feedback_check_auth':
-				void handleFeedbackCheckAuth(this.ctx, client, message);
-				break;
-
-			case 'feedback_search':
-				void handleFeedbackSearch(this.ctx, client, message);
-				break;
-
-			case 'feedback_gh_login_command':
-				void handleFeedbackGhLoginCommand(this.ctx, client, message);
-				break;
-
-			case 'feedback_submit':
-				void handleFeedbackSubmit(this.ctx, client, message);
-				break;
-
-			case 'feedback_subscribe':
-				void handleFeedbackSubscribe(this.ctx, client, message);
-				break;
-
-			case 'feedback_accounts':
-				void handleFeedbackAccounts(this.ctx, client, message);
-				break;
-
-			case 'feedback_diagnose':
-				void handleFeedbackDiagnose(this.ctx, client, message);
-				break;
-
-			case 'marketplace_get_manifest':
-				handleMarketplaceGetManifest(this.ctx, client, message);
-				break;
-
-			case 'marketplace_get_document':
-				handleMarketplaceGetDocument(this.ctx, client, message);
-				break;
-
-			case 'marketplace_get_readme':
-				handleMarketplaceGetReadme(this.ctx, client, message);
-				break;
-
-			case 'marketplace_import_playbook':
-				handleMarketplaceImportPlaybook(this.ctx, client, message);
-				break;
-
-			case 'list_desktop_sessions':
-				handleListDesktopSessions(this.ctx, client, message);
-				break;
-
-			case 'plugins_list_tools':
-				handlePluginsListTools(this.ctx, client, message);
-				break;
-
-			case 'plugins_send_agent':
-				void handlePluginsSendAgent(this.ctx, client, message);
-				break;
-
-			case 'plugins_call_tool':
-				void handlePluginsCallTool(this.ctx, client, message);
-				break;
-
-			case 'get_session_history':
-				handleGetSessionHistory(this.ctx, client, message);
-				break;
-
-			case 'bridge.invoke':
-				void this.handleBridgeInvoke(client, message);
-				break;
-
-			default:
-				this.handleUnknown(client, message);
+		if (
+			typeof message.type === 'string' &&
+			Object.prototype.hasOwnProperty.call(HANDLERS, message.type)
+		) {
+			// maestro-cli runs as the local user, who already has the files.
+			const refusal =
+				client.cli !== true && HOST_PATH_MESSAGE_TYPES.has(message.type)
+					? bridgeGuardViolation(
+							message.type,
+							HOST_PATH_FIELDS.map((field) => message[field])
+						)
+					: null;
+			if (refusal) {
+				logger.warn(`Refused "${message.type}" from ${client.id}: ${refusal}`, LOG_CONTEXT);
+				this.sendError(client, refusal, { requestId: message.requestId });
+				return;
+			}
+			void HANDLERS[message.type](this.contextFor(message.requestId), client, message);
+			return;
 		}
-	}
 
-	/**
-	 * Generic IPC bridge - dispatch a bridge.invoke message to the matching
-	 * ipcMain handler and return the result/error as a bridge.response. This
-	 * backs the web-desktop bundle, the default browser interface.
-	 */
-	private async handleBridgeInvoke(client: WebClient, message: WebClientMessage): Promise<void> {
-		const { handleBridgeInvoke } = await import('../bridgeHandlers');
-		await handleBridgeInvoke(
-			client,
-			message as unknown as Parameters<typeof handleBridgeInvoke>[1],
-			(c, payload) => c.socket.send(JSON.stringify(payload))
-		);
-	}
-
-	/**
-	 * Handle ping message - respond with pong
-	 */
-	private handlePing(client: WebClient): void {
-		this.send(client, { type: 'pong' });
-	}
-
-	/**
-	 * Handle subscribe message - update client's session subscription
-	 */
-	private handleSubscribe(client: WebClient, message: WebClientMessage): void {
-		if (message.sessionId) {
-			client.subscribedSessionId = message.sessionId as string;
-		}
-		this.send(client, {
-			type: 'subscribed',
-			sessionId: message.sessionId,
-			requestId: message.requestId,
-		});
-	}
-
-	/**
-	 * Handle get_sessions message - request updated sessions list
-	 */
-	/**
-	 * Handle get_app_info message - report the running desktop app's version and the
-	 * git commit hash it was built from (for `maestro-cli version`). commitHash is ''
-	 * when the build couldn't determine it (see utils/build-info.ts).
-	 */
-	private handleGetAppInfo(client: WebClient, message: WebClientMessage): void {
-		this.send(client, {
-			type: 'app_info',
-			requestId: message.requestId,
-			version: app.getVersion(),
-			commitHash: getCommitHash(),
-			platform: process.platform,
-		});
-	}
-
-	/**
-	 * Handle unknown message types - echo back for debugging
-	 */
-	private handleUnknown(client: WebClient, message: WebClientMessage): void {
 		logger.debug(`Unknown message type: ${message.type}`, LOG_CONTEXT);
 		this.send(client, { type: 'echo', originalType: message.type, data: message });
 	}

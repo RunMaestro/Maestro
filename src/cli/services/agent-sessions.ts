@@ -6,12 +6,12 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { encodeClaudeProjectPath } from '../../shared/pathUtils';
-import { getConfigDir } from './storage';
+import { getStoreFilePath } from './storage';
 import {
 	computeClaudeUsageWithSubagents,
 	readClaudeSubagentTranscriptsSync,
 } from '../../shared/claudeSessionUsage';
-import { countClaudeTranscriptMessages } from '../../shared/claudeTranscriptMessages';
+import { scanClaudeTranscriptSummary } from '../../shared/claudeTranscriptMessages';
 
 // ============================================================================
 // Constants (inlined from main/constants.ts to avoid Electron dependencies)
@@ -78,10 +78,14 @@ interface OriginsStore {
 	origins: Record<string, Record<string, string | StoredOriginData>>;
 }
 
+/**
+ * The desktop's `maestro-claude-session-origins` store. It moves with a custom
+ * Storage Location, so its directory comes from the CLI's synced-store rule.
+ */
+const CLAUDE_SESSION_ORIGINS_FILE = 'maestro-claude-session-origins.json';
+
 function readOriginsStore(): OriginsStore {
-	// Same directory as every other CLI store read, so MAESTRO_USER_DATA (set
-	// for an agent the app spawned, and for dev data) is honored here too.
-	const filePath = path.join(getConfigDir(), 'claude-session-origins.json');
+	const filePath = getStoreFilePath(CLAUDE_SESSION_ORIGINS_FILE);
 
 	try {
 		const content = fs.readFileSync(filePath, 'utf-8');
@@ -117,18 +121,6 @@ function getSessionOriginInfo(
 // Session Parsing
 // ============================================================================
 
-function extractTextFromContent(content: unknown): string {
-	if (typeof content === 'string') return content;
-	if (Array.isArray(content)) {
-		return content
-			.filter((part: { type?: string }) => part.type === 'text')
-			.map((part: { type?: string; text?: string }) => part.text || '')
-			.filter((text: string) => text.trim())
-			.join(' ');
-	}
-	return '';
-}
-
 function parseSessionContent(
 	content: string,
 	sessionId: string,
@@ -137,37 +129,16 @@ function parseSessionContent(
 	subagentContents: readonly string[]
 ): AgentSessionInfo | null {
 	try {
-		const lines = content.split('\n').filter((l) => l.trim());
-
-		let firstAssistantMessage = '';
-		let firstUserMessage = '';
-		let timestamp = new Date(stats.mtimeMs).toISOString();
-
-		const messageCount = countClaudeTranscriptMessages(content);
-
-		for (let i = 0; i < Math.min(lines.length, PARSE_LIMITS.FIRST_MESSAGE_SCAN_LINES); i++) {
-			try {
-				const entry = JSON.parse(lines[i]);
-				if (!firstUserMessage && entry.type === 'user' && entry.message?.content) {
-					const textContent = extractTextFromContent(entry.message.content);
-					if (textContent.trim()) {
-						firstUserMessage = textContent;
-						timestamp = entry.timestamp || timestamp;
-					}
-				}
-				if (!firstAssistantMessage && entry.type === 'assistant' && entry.message?.content) {
-					const textContent = extractTextFromContent(entry.message.content);
-					if (textContent.trim()) {
-						firstAssistantMessage = textContent;
-						break;
-					}
-				}
-			} catch {
-				// Skip malformed lines
+		const { firstMessage, timestamp, durationSeconds, messageCount } = scanClaudeTranscriptSummary(
+			content,
+			stats.mtimeMs,
+			{
+				firstMessageScanLines: PARSE_LIMITS.FIRST_MESSAGE_SCAN_LINES,
+				lastTimestampScanLines: PARSE_LIMITS.LAST_TIMESTAMP_SCAN_LINES,
+				previewLength: PARSE_LIMITS.FIRST_MESSAGE_PREVIEW_LENGTH,
+				preferAssistantPreview: true,
 			}
-		}
-
-		const previewMessage = firstAssistantMessage || firstUserMessage;
+		);
 
 		// Per-model token + cost extraction (a session may mix models).
 		const {
@@ -178,34 +149,12 @@ function parseSessionContent(
 			costUsd,
 		} = computeClaudeUsageWithSubagents(content, subagentContents);
 
-		// Extract last timestamp for duration
-		let lastTimestamp = timestamp;
-		for (
-			let i = lines.length - 1;
-			i >= Math.max(0, lines.length - PARSE_LIMITS.LAST_TIMESTAMP_SCAN_LINES);
-			i--
-		) {
-			try {
-				const entry = JSON.parse(lines[i]);
-				if (entry.timestamp) {
-					lastTimestamp = entry.timestamp;
-					break;
-				}
-			} catch {
-				// Skip malformed lines
-			}
-		}
-
-		const startTime = new Date(timestamp).getTime();
-		const endTime = new Date(lastTimestamp).getTime();
-		const durationSeconds = Math.max(0, Math.floor((endTime - startTime) / 1000));
-
 		return {
 			sessionId,
 			projectPath,
 			timestamp,
 			modifiedAt: new Date(stats.mtimeMs).toISOString(),
-			firstMessage: previewMessage.slice(0, PARSE_LIMITS.FIRST_MESSAGE_PREVIEW_LENGTH),
+			firstMessage,
 			messageCount,
 			sizeBytes: stats.size,
 			costUsd,
@@ -254,47 +203,75 @@ export function listClaudeSessions(
 	// List all .jsonl files
 	const files = fs.readdirSync(projectDir).filter((f) => f.endsWith('.jsonl'));
 
-	// Read origins store for session names
-	const originsStore = readOriginsStore();
-
-	// Parse each session file
-	const sessions: AgentSessionInfo[] = [];
+	// Pass 1: stat all .jsonl files, drop empty (0-byte) files, and sort by
+	// modified date descending BEFORE reading/parsing any transcript bodies.
+	const candidates: Array<{
+		sessionId: string;
+		filePath: string;
+		size: number;
+		mtimeMs: number;
+	}> = [];
 	for (const filename of files) {
-		const sessionId = filename.replace('.jsonl', '');
+		const sessionId = filename.slice(0, -'.jsonl'.length);
 		const filePath = path.join(projectDir, filename);
 
 		try {
 			const stats = fs.statSync(filePath);
 			if (stats.size === 0) continue; // Skip empty files
-
-			const content = fs.readFileSync(filePath, 'utf-8');
-			const session = parseSessionContent(
-				content,
+			candidates.push({
 				sessionId,
-				projectPath,
-				{ size: stats.size, mtimeMs: stats.mtimeMs },
-				readClaudeSubagentTranscriptsSync(filePath)
-			);
-
-			if (session) {
-				// Attach origin info
-				const originInfo = getSessionOriginInfo(originsStore, projectPath, sessionId);
-				session.sessionName = originInfo.sessionName;
-				session.origin = originInfo.origin;
-				session.starred = originInfo.starred;
-				sessions.push(session);
-			}
+				filePath,
+				size: stats.size,
+				mtimeMs: stats.mtimeMs,
+			});
 		} catch {
-			// Skip files that can't be read
+			// Skip files that can't be stat'd
 		}
 	}
 
 	// Sort by modified date (newest first)
-	sessions.sort((a, b) => new Date(b.modifiedAt).getTime() - new Date(a.modifiedAt).getTime());
+	candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+	// Read origins store for session names
+	const originsStore = readOriginsStore();
+
+	const readCandidate = (candidate: (typeof candidates)[number]): AgentSessionInfo | null => {
+		try {
+			const content = fs.readFileSync(candidate.filePath, 'utf-8');
+			const session = parseSessionContent(
+				content,
+				candidate.sessionId,
+				projectPath,
+				{ size: candidate.size, mtimeMs: candidate.mtimeMs },
+				readClaudeSubagentTranscriptsSync(candidate.filePath)
+			);
+			if (!session) return null;
+			// Attach origin info
+			const originInfo = getSessionOriginInfo(originsStore, projectPath, candidate.sessionId);
+			session.sessionName = originInfo.sessionName;
+			session.origin = originInfo.origin;
+			session.starred = originInfo.starred;
+			return session;
+		} catch {
+			// Skip files that can't be read
+			return null;
+		}
+	};
+
+	// Read all non-empty candidates in newest-first order so `totalCount`,
+	// `filteredCount`, and `--skip`/`--limit` offsets are computed from the exact
+	// readable session set and never shift across pages when unreadable files exist.
+	const sessions: AgentSessionInfo[] = [];
+	for (const candidate of candidates) {
+		const session = readCandidate(candidate);
+		if (session) {
+			sessions.push(session);
+		}
+	}
 
 	const totalCount = sessions.length;
 
-	// Apply keyword search filter
+	// Apply keyword search filter when provided
 	let filtered = sessions;
 	if (search) {
 		const searchLower = search.toLowerCase();

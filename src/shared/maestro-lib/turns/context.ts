@@ -19,6 +19,7 @@ import { computerHistoryDir } from '../../computer-history/paths';
 import { readMaestroRunReadyPath } from '../../maestro-run/state-file';
 import { systemPromptSectionsFor } from '../../maestroSystemPrompt';
 import { PROMPT_IDS } from '../../promptDefinitions';
+import { asRecord } from '../../typeGuards';
 import { logger } from '../host';
 import { getShellPath } from '../launch/getShellPath';
 import type { BinaryDetectionResult } from '../launch/path-prober';
@@ -29,8 +30,10 @@ import { getAgentCapabilities } from '../providers/capabilities';
 import { getAgentDefinition, type AgentConfig } from '../providers/definitions';
 import { readAgentConfigsStore, readSettingsStore } from '../store/read-stores';
 import { historyFilePath } from '../store/read-history';
+import { journeyFilePath } from '../store/read-journey';
 import type { TurnAgent, TurnContext } from './assemble';
 import { locateProviderBinary } from './provider-binary';
+import { isPianolaEnabled } from '../../agentVisibility';
 import {
 	buildAgentSystemPrompt,
 	buildPluginSectionsSystemPrompt,
@@ -81,14 +84,8 @@ export type TurnContextResult =
 	| { ok: true; context: TurnContext; commands: TurnCommand[] }
 	| { ok: false; reason: 'unknown-provider' | 'not-installed'; message: string };
 
-function asRecord(value: unknown): Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value)
-		? (value as Record<string, unknown>)
-		: {};
-}
-
 function stringRecord(value: unknown): Record<string, string> | undefined {
-	const entries = Object.entries(asRecord(value)).filter(
+	const entries = Object.entries(asRecord(value) ?? {}).filter(
 		(entry): entry is [string, string] => typeof entry[1] === 'string'
 	);
 	return entries.length > 0 ? Object.fromEntries(entries) : undefined;
@@ -127,7 +124,8 @@ function readPluginSectionContext(
 	isSsh: boolean,
 	sources: SystemPromptSources,
 	settingsData: Record<string, unknown>,
-	loader: PromptLoader | undefined
+	loader: PromptLoader | undefined,
+	sectionsOnly = false
 ): SystemPromptContext & { prompts: { pluginSections: string[] }; now: Date } {
 	const maestroRunPath = isSsh
 		? undefined
@@ -137,6 +135,7 @@ function readPluginSectionContext(
 	const pluginSections = systemPromptSectionsFor(settingsData.encoreFeatures, {
 		isSsh,
 		readyFlags: maestroRunPath ? ['maestroRun'] : [],
+		sectionsOnly,
 	})
 		.map((ref) => loader?.get(ref.promptId))
 		.filter((text): text is string => !!text && !!text.trim());
@@ -179,15 +178,21 @@ async function readSystemPromptContext(
 	}
 
 	const shared = readPluginSectionContext(sshEnabled, sources, settingsData, loader);
+	const journeyFile = journeyFilePath(sources.paths.userDataDir, agent.id);
 	return {
 		...shared,
 		prompts: {
 			maestroSystem: loader?.get(PROMPT_IDS.MAESTRO_SYSTEM_PROMPT),
-			pianolaSystem: agent.isPianola ? loader?.get(PROMPT_IDS.PIANOLA_SYSTEM) : undefined,
+			// Only while the `pianola` flag is on: a dormant Pianola gets no manager role.
+			pianolaSystem:
+				agent.isPianola && isPianolaEnabled(settingsData.encoreFeatures)
+					? loader?.get(PROMPT_IDS.PIANOLA_SYSTEM)
+					: undefined,
 			pluginSections: shared.prompts.pluginSections,
 		},
 		gitBranch,
 		historyFilePath: historyPath,
+		journeyFilePath: sshEnabled ? undefined : journeyFile,
 	};
 }
 
@@ -223,7 +228,8 @@ export function loadPluginSectionsSystemPrompt(
 			opts.isSsh,
 			sources,
 			readSettingsData(sources.paths.settingsFile),
-			promptLoaderOf(sources)
+			promptLoaderOf(sources),
+			true
 		)
 	);
 }
@@ -269,9 +275,10 @@ export async function loadTurnContext(
 	if (configs.status === 'corrupt' || configs.status === 'unreadable') {
 		logger.warn(`Agent configs are ${configs.status}: ${configs.reason}`, LOG_CONTEXT);
 	}
-	const providerConfig = asRecord(
-		configs.status === 'ok' ? asRecord(configs.data.configs)[agent.toolType] : undefined
-	);
+	const providerConfig =
+		asRecord(
+			configs.status === 'ok' ? asRecord(configs.data.configs)?.[agent.toolType] : undefined
+		) ?? {};
 	const settingsData = readSettingsData(sources.paths.settingsFile);
 
 	// The binary. A turn on an SSH remote runs the remote's own binary, so nothing is probed here.
@@ -306,7 +313,7 @@ export async function loadTurnContext(
 
 	const commands: TurnCommand[] = Array.isArray(settingsData.customAICommands)
 		? (settingsData.customAICommands as unknown[]).flatMap((entry) => {
-				const record = asRecord(entry);
+				const record = asRecord(entry) ?? {};
 				return typeof record.command === 'string' && typeof record.prompt === 'string'
 					? [
 							{
@@ -332,6 +339,7 @@ export async function loadTurnContext(
 			command,
 			providerConfig,
 			globalEnvVars: stringRecord(settingsData.shellEnvVars),
+			processEnv: process.env,
 			...system,
 			prompts: {
 				...system.prompts,
@@ -339,6 +347,7 @@ export async function loadTurnContext(
 				copilotPreamble,
 			},
 			userDataDir: sources.paths.userDataDir,
+			pianolaEnabled: isPianolaEnabled(settingsData.encoreFeatures),
 			autoRunHoldsTree: false,
 			isWindowsHost: sources.isWindowsHost ?? process.platform === 'win32',
 		},

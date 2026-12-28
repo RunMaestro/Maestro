@@ -7,6 +7,13 @@
  */
 
 import { ipcRenderer } from 'electron';
+import { subscribeIpc } from './ipc-helpers';
+import type { SessionTranscriptPatch } from '../../shared/sessionTranscript';
+import type {
+	AgentSessionOrigin,
+	PaginatedSessionsResult,
+	SessionReadOptions,
+} from '../agents/session-storage';
 
 // Helper to log deprecation warnings
 const logDeprecationWarning = (method: string, replacement?: string) => {
@@ -66,21 +73,9 @@ export interface GlobalStatsUpdate {
  */
 export function createClaudeApi() {
 	return {
-		listSessions: (projectPath: string) => {
-			logDeprecationWarning('listSessions', 'list');
-			return ipcRenderer.invoke('claude:listSessions', projectPath);
-		},
-		listSessionsPaginated: (projectPath: string, options?: { cursor?: string; limit?: number }) => {
-			logDeprecationWarning('listSessionsPaginated', 'listPaginated');
-			return ipcRenderer.invoke('claude:listSessionsPaginated', projectPath, options);
-		},
 		getProjectStats: (projectPath: string, ownerAgentId?: string) => {
 			logDeprecationWarning('getProjectStats');
 			return ipcRenderer.invoke('claude:getProjectStats', projectPath, ownerAgentId);
-		},
-		getSessionTimestamps: (projectPath: string): Promise<{ timestamps: string[] }> => {
-			logDeprecationWarning('getSessionTimestamps');
-			return ipcRenderer.invoke('claude:getSessionTimestamps', projectPath);
 		},
 		onProjectStatsUpdate: (
 			callback: (stats: {
@@ -105,47 +100,7 @@ export function createClaudeApi() {
 			}) => void
 		) => {
 			logDeprecationWarning('onProjectStatsUpdate');
-			const handler = (_: any, stats: any) => callback(stats);
-			ipcRenderer.on('claude:projectStatsUpdate', handler);
-			return () => ipcRenderer.removeListener('claude:projectStatsUpdate', handler);
-		},
-		getGlobalStats: () => {
-			logDeprecationWarning('getGlobalStats');
-			return ipcRenderer.invoke('claude:getGlobalStats');
-		},
-		onGlobalStatsUpdate: (
-			callback: (stats: {
-				totalSessions: number;
-				totalMessages: number;
-				totalInputTokens: number;
-				totalOutputTokens: number;
-				totalCacheReadTokens: number;
-				totalCacheCreationTokens: number;
-				totalCostUsd: number;
-				totalSizeBytes: number;
-				isComplete: boolean;
-			}) => void
-		) => {
-			logDeprecationWarning('onGlobalStatsUpdate');
-			const handler = (_: any, stats: any) => callback(stats);
-			ipcRenderer.on('claude:globalStatsUpdate', handler);
-			return () => ipcRenderer.removeListener('claude:globalStatsUpdate', handler);
-		},
-		readSessionMessages: (
-			projectPath: string,
-			sessionId: string,
-			options?: { offset?: number; limit?: number }
-		) => {
-			logDeprecationWarning('readSessionMessages', 'read');
-			return ipcRenderer.invoke('claude:readSessionMessages', projectPath, sessionId, options);
-		},
-		searchSessions: (
-			projectPath: string,
-			query: string,
-			searchMode: 'title' | 'user' | 'assistant' | 'all'
-		) => {
-			logDeprecationWarning('searchSessions', 'search');
-			return ipcRenderer.invoke('claude:searchSessions', projectPath, query, searchMode);
+			return subscribeIpc('claude:projectStatsUpdate', callback);
 		},
 		getCommands: (projectPath: string) => {
 			logDeprecationWarning('getCommands');
@@ -200,28 +155,22 @@ export function createClaudeApi() {
 				contextUsage
 			);
 		},
-		getSessionOrigins: (projectPath: string) => {
+		getSessionOrigins: (
+			projectPath: string
+		): Promise<
+			Record<
+				string,
+				| AgentSessionOrigin
+				| {
+						origin?: AgentSessionOrigin;
+						sessionName?: string;
+						starred?: boolean;
+						contextUsage?: number;
+				  }
+			>
+		> => {
 			logDeprecationWarning('getSessionOrigins');
 			return ipcRenderer.invoke('claude:getSessionOrigins', projectPath);
-		},
-		getAllNamedSessions: (): Promise<NamedSessionEntry[]> => {
-			logDeprecationWarning('getAllNamedSessions');
-			return ipcRenderer.invoke('claude:getAllNamedSessions');
-		},
-		deleteMessagePair: (
-			projectPath: string,
-			sessionId: string,
-			userMessageUuid: string,
-			fallbackContent?: string
-		) => {
-			logDeprecationWarning('deleteMessagePair', 'deleteMessagePair');
-			return ipcRenderer.invoke(
-				'claude:deleteMessagePair',
-				projectPath,
-				sessionId,
-				userMessageUuid,
-				fallbackContent
-			);
 		},
 	};
 }
@@ -231,8 +180,14 @@ export function createClaudeApi() {
  */
 export function createAgentSessionsApi() {
 	return {
-		list: (agentId: string, projectPath: string, sshRemoteId?: string) =>
-			ipcRenderer.invoke('agentSessions:list', agentId, projectPath, sshRemoteId),
+		list: (agentId: string, projectPath: string, sshRemoteId?: string, ownerAgentId?: string) =>
+			ipcRenderer.invoke(
+				'agentSessions:list',
+				agentId,
+				projectPath,
+				sshRemoteId,
+				...(ownerAgentId === undefined ? [] : [ownerAgentId])
+			),
 
 		listPaginated: (
 			agentId: string,
@@ -240,14 +195,15 @@ export function createAgentSessionsApi() {
 			/** `ownerAgentId` is the Maestro agent browsing; its account's pool is listed. */
 			options?: { cursor?: string; limit?: number; ownerAgentId?: string },
 			sshRemoteId?: string
-		) =>
+		): Promise<PaginatedSessionsResult> =>
 			ipcRenderer.invoke('agentSessions:listPaginated', agentId, projectPath, options, sshRemoteId),
 
 		read: (
 			agentId: string,
 			projectPath: string,
 			sessionId: string,
-			options?: { offset?: number; limit?: number },
+			/** Owner selects the account and SSH host; a conflicting explicit host is rejected. */
+			options?: SessionReadOptions & { ownerAgentId?: string },
 			sshRemoteId?: string
 		) =>
 			ipcRenderer.invoke(
@@ -264,7 +220,8 @@ export function createAgentSessionsApi() {
 			projectPath: string,
 			query: string,
 			searchMode: 'title' | 'user' | 'assistant' | 'all',
-			sshRemoteId?: string
+			sshRemoteId?: string,
+			ownerAgentId?: string
 		) =>
 			ipcRenderer.invoke(
 				'agentSessions:search',
@@ -272,18 +229,34 @@ export function createAgentSessionsApi() {
 				projectPath,
 				query,
 				searchMode,
-				sshRemoteId
+				sshRemoteId,
+				...(ownerAgentId === undefined ? [] : [ownerAgentId])
 			),
 
-		getPath: (agentId: string, projectPath: string, sessionId: string, sshRemoteId?: string) =>
-			ipcRenderer.invoke('agentSessions:getPath', agentId, projectPath, sessionId, sshRemoteId),
+		getPath: (
+			agentId: string,
+			projectPath: string,
+			sessionId: string,
+			sshRemoteId?: string,
+			ownerAgentId?: string
+		) =>
+			ipcRenderer.invoke(
+				'agentSessions:getPath',
+				agentId,
+				projectPath,
+				sessionId,
+				sshRemoteId,
+				...(ownerAgentId === undefined ? [] : [ownerAgentId])
+			),
 
 		deleteMessagePair: (
 			agentId: string,
 			projectPath: string,
 			sessionId: string,
 			userMessageUuid: string,
-			fallbackContent?: string
+			fallbackContent?: string,
+			sshRemoteId?: string,
+			ownerAgentId?: string
 		) =>
 			ipcRenderer.invoke(
 				'agentSessions:deleteMessagePair',
@@ -291,7 +264,9 @@ export function createAgentSessionsApi() {
 				projectPath,
 				sessionId,
 				userMessageUuid,
-				fallbackContent
+				fallbackContent,
+				sshRemoteId,
+				...(ownerAgentId === undefined ? [] : [ownerAgentId])
 			),
 
 		hasStorage: (agentId: string) => ipcRenderer.invoke('agentSessions:hasStorage', agentId),
@@ -303,11 +278,8 @@ export function createAgentSessionsApi() {
 		getAllNamedSessions: (): Promise<NamedSessionEntryWithAgent[]> =>
 			ipcRenderer.invoke('agentSessions:getAllNamedSessions'),
 
-		onGlobalStatsUpdate: (callback: (stats: GlobalStatsUpdate) => void) => {
-			const handler = (_: unknown, stats: GlobalStatsUpdate) => callback(stats);
-			ipcRenderer.on('agentSessions:globalStatsUpdate', handler);
-			return () => ipcRenderer.removeListener('agentSessions:globalStatsUpdate', handler);
-		},
+		onGlobalStatsUpdate: (callback: (stats: GlobalStatsUpdate) => void) =>
+			subscribeIpc('agentSessions:globalStatsUpdate', callback),
 
 		registerSessionOrigin: (
 			projectPath: string,
@@ -332,9 +304,18 @@ export function createAgentSessionsApi() {
 		): Promise<
 			Record<
 				string,
-				{ origin?: 'user' | 'auto' | 'relay'; sessionName?: string; starred?: boolean }
+				{
+					origin?: 'user' | 'auto' | 'relay';
+					sessionName?: string;
+					starred?: boolean;
+					pinnedMessages?: unknown;
+				}
 			>
 		> => ipcRenderer.invoke('agentSessions:getOrigins', agentId, projectPath),
+
+		/** Mirror a tab's message pins onto its provider session's origin record. */
+		setSessionPins: (agentId: string, projectPath: string, sessionId: string, pins: unknown[]) =>
+			ipcRenderer.invoke('agentSessions:setSessionPins', agentId, projectPath, sessionId, pins),
 
 		setSessionName: (
 			agentId: string,
@@ -397,6 +378,27 @@ export function createAgentSessionsApi() {
 			sessionId: string
 		): Promise<void> =>
 			ipcRenderer.invoke('agentSessions:releaseSnoozedTranscript', agentId, projectPath, sessionId),
+
+		/**
+		 * Listen for batched bootstrap transcript snapshot requests from main.
+		 * Groups all sessions owned by this window into one IPC round-trip.
+		 */
+		onTranscriptBatchRequest: (
+			handler: (request: {
+				sessionIds: string[];
+				requestId: string;
+				metadataOnly?: boolean;
+			}) => void
+		) => subscribeIpc('sessions:transcriptBatchRequest', handler),
+
+		/**
+		 * Reply to a batched bootstrap transcript request with all owned snapshot patches.
+		 */
+		sendTranscriptBatchResponse: (
+			requestId: string,
+			patches: SessionTranscriptPatch[]
+		): Promise<boolean> =>
+			ipcRenderer.invoke('sessions:transcriptBatchResponse', requestId, patches),
 	};
 }
 

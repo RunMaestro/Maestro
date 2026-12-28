@@ -28,18 +28,21 @@
  */
 
 import {
+	CONSULT_SUMMARY_MAX_LENGTH,
 	deriveConsultSubject,
 	inferContextStrategy,
 	selectContextWindow,
 } from '../../crossAgentContext';
 import {
-	CROSS_AGENT_ASK_SESSION_ID,
 	CROSS_AGENT_ASK_TAB_ID,
+	parseWireAskerKey,
+	remoteAskerConsultKey,
 	type CrossAgentRequest,
 	type CrossAgentResponseChunk,
 	type CrossAgentTranscriptEntry,
 } from '../../crossAgentTypes';
 import { createKeyedWriteQueue } from '../../keyedWriteQueue';
+import { isTranscriptParked, PARKED_TRANSCRIPT_UNREADABLE } from '../../parkedTranscript';
 import type { ToolType } from '../../types';
 import { createConsultService, type CrossAgentTargetSession } from '../agents/consult';
 import {
@@ -49,14 +52,7 @@ import {
 } from '../agents/consult-prompt';
 import type { AgentRepository } from '../agents/repository';
 import { DEFAULT_RULE_CONTEXT, type RuleContext } from '../agents/rules';
-import type {
-	ClientError,
-	ClientErrorCode,
-	ClientMethod,
-	ClientResult,
-	ConsultAnswer,
-	ConsultAskInput,
-} from '../client/types';
+import type { ClientMethod, ClientResult, ConsultAnswer, ConsultAskInput } from '../client/types';
 import { logger } from '../host';
 import type { MaestroPaths } from '../paths/resolve';
 import { readAgentConfigsStore, readSettingsStore } from '../store/read-stores';
@@ -67,6 +63,9 @@ import { toTurnAgent } from '../turns/records';
 import { createHistoryWriter, type HistoryWriter } from '../turns/history';
 import type { BackgroundTurns } from './background-turns';
 import type { DataDirVerdict } from './data-dir-lock';
+import { fail, ok } from './result';
+import type { AgentRunLedger } from './agent-run-ledger';
+import type { RuntimeSideQuestions } from './side-questions';
 import type { RuntimeTurnOptions } from './turns';
 
 const LOG_CONTEXT = '[RuntimeConsults]';
@@ -92,6 +91,13 @@ export interface RuntimeConsultsOptions {
 	minTimeoutMs?: number;
 	/** Where the bundled prompts and the CLI are, as chat turns read them for the target's system prompt. */
 	options?: Pick<RuntimeTurnOptions, 'bundledPromptsDir' | 'moduleDirectory' | 'maestroCliPath'>;
+	/**
+	 * Answers a `/btw` side question (`sideQuestion`), which forks the target's tab instead of
+	 * consulting it (`RuntimeTurns.sideQuestions`). Absent: a side question is refused.
+	 */
+	sideQuestions?: Pick<RuntimeSideQuestions, 'ask'>;
+	/** Runs an unattended turn for another machine (`agentRun`). Absent: it is refused. */
+	agentRuns?: AgentRunLedger;
 }
 
 /**
@@ -104,8 +110,16 @@ export type RuntimeConsultInput = ConsultAskInput;
 export interface RuntimeConsults {
 	/** A `ConsultsApi`, which also takes a hand-off. */
 	readonly api: { ask(input: RuntimeConsultInput): Promise<ClientResult<ConsultAnswer>> };
-	/** Stop every consult `agentId` asked for. Answers how many were stopped. */
-	cancelForSource(agentId: string): number;
+	/** Stop every consult `agentId` (or its tab `tabId`) asked for. Answers how many were stopped. */
+	cancelForSource(agentId: string, tabId?: string): number;
+	/**
+	 * Stop on an asker on another machine (`consults.cancel`): every consult of that consult-tab key,
+	 * including one still waiting its turn or writing its question, which ends as stopped when its
+	 * turn comes. The asker cannot see that queue, so its Stop must not miss what waits in it.
+	 */
+	cancelForRemoteAsker(sourceSessionId: string): number;
+	/** Stop the agent run this asker key names (`isAgentRunAskerKey`). */
+	cancelAgentRun(askerKey: string): number;
 	/** Consults running now. With the group chat rounds, the work `host stop` refuses to cut off. */
 	inFlight(): number;
 	/**
@@ -116,17 +130,6 @@ export interface RuntimeConsults {
 	dispose(): void;
 	/** Resolves once every consult that was asked has finished writing down how it ended. */
 	settled(): Promise<void>;
-}
-
-const ok = <T>(value: T): ClientResult<T> => ({ ok: true, value });
-
-function fail<T = never>(
-	method: ClientMethod,
-	code: ClientErrorCode,
-	message: string
-): ClientResult<T> {
-	const error: ClientError = { code, message, method };
-	return { ok: false, error };
 }
 
 const str = (value: unknown): string | undefined =>
@@ -147,11 +150,31 @@ function toTargetSession(record: AgentRecord): CrossAgentTargetSession | undefin
 		customEnvVars: agent.customEnvVars,
 		customModel: agent.customModel,
 		customEffort: agent.customEffort,
+		cyberAccessProgram: agent.cyberAccessProgram,
 		customContextWindow: agent.customContextWindow,
 		enableMaestroP: record.enableMaestroP === true ? true : undefined,
 		maestroPMode: mode === 'interactive' || mode === 'dynamic' ? mode : undefined,
 		maestroPPath: str(record.maestroPPath),
 		sshRemoteConfig: agent.sessionSshRemoteConfig,
+	};
+}
+
+/** The terminal chunk of a consult Stop ended before its process started: stopped, nothing said. */
+function stoppedChunk(
+	request: CrossAgentRequest,
+	target: CrossAgentTargetSession
+): CrossAgentResponseChunk {
+	return {
+		requestId: request.requestId,
+		sourceSessionId: request.sourceSessionId,
+		sourceTabId: request.sourceTabId,
+		targetSessionId: request.targetSessionId,
+		targetTabId: request.targetTabId,
+		targetAgentName: target.name,
+		targetToolType: target.toolType,
+		chunk: '',
+		done: true,
+		canceled: true,
 	};
 }
 
@@ -164,7 +187,18 @@ export function createRuntimeConsults(options: RuntimeConsultsOptions): RuntimeC
 
 	/** Consults that share a consult tab run one at a time; different tabs and agents run at once (GD18). */
 	const order = createKeyedWriteQueue();
+	/**
+	 * Consults asked but not started yet (waiting behind another on their consult tab, or writing
+	 * the question): a remote asker's Stop finds no process for them, so it marks them here and they
+	 * end as stopped the moment their turn comes (`cancelForRemoteAsker`).
+	 */
+	const waiting = new Set<{ sourceSessionId: string; sourceTabId: string; stopped: boolean }>();
 	let inFlight = 0;
+	/**
+	 * Consult tabs a consult is running in now, by consulted agent. A consult tab is never stored
+	 * busy, so this is how the consult tab cap (`consultTabToReplace`) leaves a running one alone.
+	 */
+	const consultTabsInUse = new Map<string, Set<string>>();
 	let disposed = false;
 	/** Every ask not yet finished, so shutdown can wait for what each one writes down. */
 	const pending = new Set<Promise<unknown>>();
@@ -201,17 +235,24 @@ export function createRuntimeConsults(options: RuntimeConsultsOptions): RuntimeC
 		now: () => new Date(now()),
 	};
 
-	/** The windowed transcript of the asking tab, or none: a consult sends a self-contained question. */
+	/**
+	 * The windowed transcript of the asking tab, or none: a consult sends a self-contained question.
+	 * Null when the tab has a transcript that could not be read.
+	 */
 	function contextOf(
 		fromAgentId: string | undefined,
 		fromTabId: string | undefined,
 		question: string
-	): { transcript: CrossAgentTranscriptEntry[]; strategy: CrossAgentRequest['strategy'] } {
+	): {
+		transcript: CrossAgentTranscriptEntry[];
+		strategy: CrossAgentRequest['strategy'];
+	} | null {
 		const strategy = inferContextStrategy(question);
 		const agent = fromAgentId ? repository.getAgent(fromAgentId) : undefined;
 		// The tab the caller named, else its active one: a caller that says nothing has a conversation too.
 		const tabId = fromTabId ?? str(agent?.activeTabId);
 		const tab = agent && tabId ? repository.getTab(agent.id, tabId) : undefined;
+		if (isTranscriptParked(tab)) return null;
 		const logs: LogEntryRecord[] = tab ? transcriptOf(tab) : [];
 		return {
 			strategy,
@@ -237,6 +278,30 @@ export function createRuntimeConsults(options: RuntimeConsultsOptions): RuntimeC
 	async function askNow(input: RuntimeConsultInput): Promise<Answer> {
 		const method: ClientMethod = 'consults.ask';
 		if (disposed) return fail(method, 'host-unavailable', 'The runtime is closing.');
+		// A side question forks the target tab's provider session (`/btw`); answering it as a consult
+		// would add a turn to a consult tab instead, so it goes to the side questions or is refused.
+		if (input.sideQuestion === true) {
+			if (options.sideQuestions) return options.sideQuestions.ask(input);
+			return fail(
+				method,
+				'rejected',
+				'This host does not answer side questions (/btw). Run it on a desktop host.'
+			);
+		}
+		if (input.agentRun) {
+			const runKey = parseWireAskerKey(input.askerKey);
+			if (!runKey) return fail(method, 'invalid', 'An agent run needs an asker key.');
+			if (!options.agentRuns) {
+				return fail(method, 'unsupported', 'This host does not run turns for another machine.');
+			}
+			return options.agentRuns.ask({
+				...input.agentRun,
+				runKey,
+				agentId: input.targetAgentId,
+				prompt: input.question,
+				...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+			});
+		}
 		const question = input.question.trim();
 		if (!question) return fail(method, 'invalid', 'The question is empty.');
 		const record = repository.getAgent(input.targetAgentId);
@@ -251,20 +316,26 @@ export function createRuntimeConsults(options: RuntimeConsultsOptions): RuntimeC
 		}
 
 		const source = input.fromAgentId ? repository.getAgent(input.fromAgentId) : undefined;
-		const sourceName = source?.name ?? UNNAMED_ASKER;
+		const sourceName = source?.name ?? (input.fromAgentName?.trim() || UNNAMED_ASKER);
 		// Keyed on the CALLING AGENT and a constant tab, never the caller's active tab, so one consult
 		// tab per pairing survives the agent switching tabs and a follow-up resumes the thread (req-D2).
-		const key = {
-			sourceSessionId: source?.id ?? CROSS_AGENT_ASK_SESSION_ID,
-			sourceTabId: CROSS_AGENT_ASK_TAB_ID,
-		};
+		// An asker on another machine is keyed on its own (machine, agent, tab), under a prefix no
+		// agent here has, so it reaches its own consult tab and no other.
+		const key = source
+			? { sourceSessionId: source.id, sourceTabId: CROSS_AGENT_ASK_TAB_ID }
+			: remoteAskerConsultKey(parseWireAskerKey(input.askerKey));
 		const timeoutMs = Math.min(
 			Math.max(input.timeoutMs ?? DEFAULT_TIMEOUT_MS, options.minTimeoutMs ?? MIN_TIMEOUT_MS),
 			MAX_TIMEOUT_MS
 		);
-		const { transcript, strategy } = input.withContext
-			? contextOf(source?.id, input.fromTabId, question)
-			: { transcript: [], strategy: inferContextStrategy(question) };
+		// An asker on another machine sent its own windowed context; this host holds no tab of it.
+		const context = input.transcript
+			? { transcript: input.transcript, strategy: inferContextStrategy(question) }
+			: input.withContext
+				? contextOf(source?.id, input.fromTabId, question)
+				: { transcript: [], strategy: inferContextStrategy(question) };
+		if (!context) return fail(method, 'failed', PARKED_TRANSCRIPT_UNREADABLE);
+		const { transcript, strategy } = context;
 
 		// The caller's clock covers the wait for an earlier consult on the same tab, too.
 		const requestId = ctx.newId();
@@ -275,7 +346,10 @@ export function createRuntimeConsults(options: RuntimeConsultsOptions): RuntimeC
 		}, timeoutMs);
 		timer.handle.unref?.();
 
+		const pendingStart = { ...key, stopped: false };
+		waiting.add(pendingStart);
 		inFlight += 1;
+		let heldTabId: string | undefined;
 		try {
 			return await order.enqueue(`${target.id}\u0000${key.sourceSessionId}`, async () => {
 				// A runtime that closed while this waited its turn starts nothing it cannot record.
@@ -301,9 +375,17 @@ export function createRuntimeConsults(options: RuntimeConsultsOptions): RuntimeC
 					key,
 					name: buildConsultTabName(sourceName),
 					question: questionEntry,
+					inUseTabIds: consultTabsInUse.get(target.id),
 				});
 				if (!opened.ok) return opened;
 				const tabId = opened.value.tabId;
+				heldTabId = tabId;
+				let inUse = consultTabsInUse.get(target.id);
+				if (!inUse) {
+					inUse = new Set();
+					consultTabsInUse.set(target.id, inUse);
+				}
+				inUse.add(tabId);
 				// The wait ran out while the question was being written: nothing is started for it.
 				if (timer.expired) {
 					return fail<AnswerValue>(
@@ -331,35 +413,40 @@ export function createRuntimeConsults(options: RuntimeConsultsOptions): RuntimeC
 					createdAt: now(),
 				};
 
-				const chunk = await new Promise<CrossAgentResponseChunk>((resolve) => {
-					void service.start(request, {
-						runner: background.consultRunner(),
-						resolveAgent: (providerId) => background.resolveAgent(providerId),
-						sshStore: background.sshStore,
-						getTargetSession: (id) => {
-							const found = repository.getAgent(id);
-							return found ? (toTargetSession(found) ?? null) : null;
-						},
-						getCustomEnvVars: (toolType) =>
-							agentConfigs()[toolType]?.customEnvVars as Record<string, string> | undefined,
-						getAgentConfig: (toolType) => agentConfigs()[toolType],
-						writable: writableFor(isHandoff),
-						// The target answers as itself: the system prompt its own chat turn carries.
-						getSystemPrompt: (consulted) => {
-							const stored = repository.getAgent(consulted.id);
-							return loadStandInSystemPrompt(
-								stored ? toTurnAgent(stored) : undefined,
-								promptSources,
-								{
-									isSsh: consulted.sshRemoteConfig?.enabled === true,
-								}
-							);
-						},
-						onChunk: (piece) => {
-							if (piece.done) resolve(piece);
-						},
-					});
-				});
+				// Stopped while it waited: it ends as a stopped consult with nothing said, and from here
+				// on a Stop reaches the service, which registers the consult as `start` is called.
+				waiting.delete(pendingStart);
+				const chunk = pendingStart.stopped
+					? stoppedChunk(request, target)
+					: await new Promise<CrossAgentResponseChunk>((resolve) => {
+							void service.start(request, {
+								runner: background.consultRunner(),
+								resolveAgent: (providerId) => background.resolveAgent(providerId),
+								sshStore: background.sshStore,
+								getTargetSession: (id) => {
+									const found = repository.getAgent(id);
+									return found ? (toTargetSession(found) ?? null) : null;
+								},
+								getCustomEnvVars: (toolType) =>
+									agentConfigs()[toolType]?.customEnvVars as Record<string, string> | undefined,
+								getAgentConfig: (toolType) => agentConfigs()[toolType],
+								writable: writableFor(isHandoff),
+								// The target answers as itself: the system prompt its own chat turn carries.
+								getSystemPrompt: (consulted) => {
+									const stored = repository.getAgent(consulted.id);
+									return loadStandInSystemPrompt(
+										stored ? toTurnAgent(stored) : undefined,
+										promptSources,
+										{
+											isSsh: consulted.sshRemoteConfig?.enabled === true,
+										}
+									);
+								},
+								onChunk: (piece) => {
+									if (piece.done) resolve(piece);
+								},
+							});
+						});
 
 				// A failed or stopped consult keeps what the target managed to say, and the reason after it.
 				const note = crossAgentTerminationNote(chunk);
@@ -394,7 +481,7 @@ export function createRuntimeConsults(options: RuntimeConsultsOptions): RuntimeC
 						entryId: ctx.newId(),
 						timestamp: now(),
 						sourceAgentName: sourceName,
-						subject: deriveConsultSubject(question),
+						subject: deriveConsultSubject(question, CONSULT_SUMMARY_MAX_LENGTH),
 						accumulated: chunk.chunk,
 						error: chunk.error,
 						canceled: chunk.canceled,
@@ -426,17 +513,35 @@ export function createRuntimeConsults(options: RuntimeConsultsOptions): RuntimeC
 				return ok({ answer: chunk.chunk.trim(), agentName: target.name });
 			});
 		} finally {
+			waiting.delete(pendingStart);
 			inFlight -= 1;
 			clearTimeout(timer.handle);
+			if (heldTabId) {
+				const inUse = consultTabsInUse.get(target.id);
+				inUse?.delete(heldTabId);
+				if (inUse?.size === 0) consultTabsInUse.delete(target.id);
+			}
 		}
 	}
 
 	return {
 		api: { ask },
-		cancelForSource: (agentId) => service.cancelForSource(agentId),
-		inFlight: () => inFlight,
+		cancelForSource: (agentId, tabId) => service.cancelForSource(agentId, tabId),
+		cancelForRemoteAsker: (sourceSessionId) => {
+			let marked = 0;
+			for (const pending of waiting) {
+				if (!pending.stopped && pending.sourceSessionId === sourceSessionId) {
+					pending.stopped = true;
+					marked += 1;
+				}
+			}
+			return marked + service.cancelForSource(sourceSessionId);
+		},
+		cancelAgentRun: (askerKey) => options.agentRuns?.cancel(askerKey) ?? 0,
+		inFlight: () => inFlight + (options.agentRuns?.inFlight() ?? 0),
 		dispose() {
 			disposed = true;
+			options.agentRuns?.dispose();
 			service.cancelAll();
 		},
 		settled: async () => {

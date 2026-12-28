@@ -4,7 +4,8 @@
  * `maestro_run_command` WS message to the service the Settings tile calls.
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 
 vi.mock('../../../cli/services/maestro-client', () => ({ withMaestroClient: vi.fn() }));
 
@@ -42,19 +43,9 @@ function mockSend(result: Record<string, unknown>) {
 }
 
 describe('maestro-run commands', () => {
-	let logSpy: MockInstance;
-	let errorSpy: MockInstance;
+	const spies = useCliProcessSpies({ exitBehavior: '__exit__' });
 
-	beforeEach(() => {
-		vi.clearAllMocks();
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('__exit__');
-		});
-	});
-
-	const printed = () => logSpy.mock.calls.map((call) => call[0]).join('\n');
+	const printed = () => spies.consoleSpy.mock.calls.map((call) => call[0]).join('\n');
 
 	it('status sends one command and prints the phase with the next step', async () => {
 		const send = mockSend({ success: true, status: status() });
@@ -86,7 +77,7 @@ describe('maestro-run commands', () => {
 	it('status --json emits the whole status', async () => {
 		mockSend({ success: true, status: status({ phase: 'ready', fullDiskAccess: 'granted' }) });
 		await maestroRun('status', { json: true });
-		expect(JSON.parse(logSpy.mock.calls[0][0])).toMatchObject({
+		expect(spies.getJsonOutput()).toMatchObject({
 			success: true,
 			phase: 'ready',
 			binaryPath: `${APP}/Contents/MacOS/maestro-run`,
@@ -121,7 +112,7 @@ describe('maestro-run commands', () => {
 	it('exits 1 with the service error', async () => {
 		mockSend({ success: false, error: 'MaestroRun has not published a release for this Mac yet.' });
 		await expect(maestroRun('install', {})).rejects.toThrow('__exit__');
-		expect(errorSpy).toHaveBeenCalledWith(
+		expect(spies.consoleErrorSpy).toHaveBeenCalledWith(
 			'Error: MaestroRun has not published a release for this Mac yet.'
 		);
 	});
@@ -129,7 +120,7 @@ describe('maestro-run commands', () => {
 	it('reports a failure as JSON with the status it has', async () => {
 		mockSend({ success: false, error: 'nope', status: status({ phase: 'not-installed' }) });
 		await expect(maestroRun('install', { json: true })).rejects.toThrow('__exit__');
-		expect(JSON.parse(logSpy.mock.calls[0][0])).toMatchObject({
+		expect(spies.getJsonOutput()).toMatchObject({
 			success: false,
 			error: 'nope',
 			phase: 'not-installed',
@@ -139,6 +130,6 @@ describe('maestro-run commands', () => {
 	it('exits 1 when the app cannot be reached', async () => {
 		vi.mocked(withMaestroClient).mockRejectedValue(new Error('Maestro is not running'));
 		await expect(maestroRun('status', {})).rejects.toThrow('__exit__');
-		expect(errorSpy).toHaveBeenCalledWith('Error: Maestro is not running');
+		expect(spies.consoleErrorSpy).toHaveBeenCalledWith('Error: Maestro is not running');
 	});
 });

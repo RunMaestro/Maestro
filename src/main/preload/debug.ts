@@ -7,7 +7,18 @@
  */
 
 import { ipcRenderer } from 'electron';
-import type { DebugPackageOptions } from '../../shared/debugPackage';
+import { subscribeIpc } from './ipc-helpers';
+import {
+	AUTO_RUN_SNAPSHOT_REQUEST_CHANNEL,
+	type AutoRunSnapshotReply,
+	type DebugPackageOptions,
+} from '../../shared/debugPackage';
+import type {
+	ProfilingAutoStopReason,
+	ProfilingHandoffResult,
+	ProfilingSendTarget,
+	ProfilingStartOptions,
+} from '../../shared/profilingOptions';
 
 export type { DebugPackageOptions };
 
@@ -70,18 +81,28 @@ export interface ProfilingStatusResponse {
 	bufferPercent: number;
 	peakBufferPercent: number;
 	bufferSizeKb: number;
-	/** True once the watchdog has asked for the recording to end. */
+	/** True once the watchdog or the time cap has asked for the recording to end. */
 	autoStopRequested: boolean;
+	/** Which of the two asked; null until one does. */
+	autoStopReason?: ProfilingAutoStopReason | null;
+	/** Time cap chosen at start, in ms; null runs until the buffer fills. */
+	maxDurationMs?: number | null;
+	/** Ms left before the cap ends the recording; null with no cap. */
+	remainingMs?: number | null;
+	/** Agent that receives the saved bundle; null when none was chosen. */
+	sendTo?: ProfilingSendTarget | null;
+	/** Why no new capture can start until the app restarts; null when one can. */
+	unavailableReason?: string | null;
 	error?: string;
 }
 
 /**
- * Emitted when the buffer watchdog ends a recording (debug:profilingAutoStopped).
- * The renderer responds by opening the capture modal, which runs the ordinary
- * stop-and-save flow.
+ * Emitted when the buffer watchdog or the time cap ends a recording
+ * (debug:profilingAutoStopped). The renderer responds by running the ordinary
+ * stop-and-save flow in the background.
  */
 export interface ProfilingAutoStoppedEvent extends Omit<ProfilingStatusResponse, 'success'> {
-	reason: 'buffer-full';
+	reason: ProfilingAutoStopReason;
 }
 
 /**
@@ -96,10 +117,14 @@ export interface StopProfilingResponse {
 	durationMs: number;
 	/** Highest trace-buffer usage the recording reached, 0-1. */
 	peakBufferPercent?: number;
-	/** The buffer watchdog ended the recording rather than the user. */
+	/** The buffer watchdog or the time cap ended the recording rather than the user. */
 	autoStopped?: boolean;
+	/** Which one ended it; null for a stop the user asked for. */
+	autoStopReason?: ProfilingAutoStopReason | null;
 	/** Usage hit the stop threshold; the trace may be missing events. */
 	bufferExhausted?: boolean;
+	/** What became of handing the bundle to the agent chosen at start; null when none was. */
+	handoff?: ProfilingHandoffResult | null;
 	error?: string;
 }
 
@@ -152,8 +177,8 @@ export function createDebugApi() {
 		getProfilingStatus: (): Promise<ProfilingStatusResponse> =>
 			ipcRenderer.invoke('debug:getProfilingStatus'),
 
-		startProfiling: (): Promise<ProfilingStatusResponse> =>
-			ipcRenderer.invoke('debug:startProfiling'),
+		startProfiling: (options?: ProfilingStartOptions): Promise<ProfilingStatusResponse> =>
+			ipcRenderer.invoke('debug:startProfiling', options),
 
 		stopProfiling: (): Promise<StopProfilingResponse> => ipcRenderer.invoke('debug:stopProfiling'),
 
@@ -184,23 +209,27 @@ export function createDebugApi() {
 
 		// Subscribe to capture progress (stopping -> compressing -> done). Returns
 		// an unsubscribe function. Mirrors the documentGraph:filesChanged pattern.
-		onProfilingProgress: (handler: (event: ProfilingProgressEvent) => void) => {
-			const wrapped = (_event: Electron.IpcRendererEvent, data: ProfilingProgressEvent) =>
-				handler(data);
-			ipcRenderer.on('debug:profilingProgress', wrapped);
-			return () => ipcRenderer.removeListener('debug:profilingProgress', wrapped);
+		onProfilingProgress: (handler: (event: ProfilingProgressEvent) => void) =>
+			subscribeIpc('debug:profilingProgress', handler),
+
+		/**
+		 * Answer main's request for this window's Auto Run snapshots, made when a
+		 * package is built with no renderer in the loop (`maestro-cli
+		 * support-package`, Feedback's support package). Returns the unsubscribe.
+		 */
+		onAutoRunSnapshotRequest: (callback: (responseChannel: string) => void): (() => void) =>
+			subscribeIpc(AUTO_RUN_SNAPSHOT_REQUEST_CHANNEL, callback),
+
+		sendAutoRunSnapshotResponse: (responseChannel: string, reply: AutoRunSnapshotReply): void => {
+			ipcRenderer.send(responseChannel, reply);
 		},
 
 		/**
 		 * Subscribe to the buffer watchdog ending a recording. Returns an
 		 * unsubscribe function.
 		 */
-		onProfilingAutoStopped: (handler: (event: ProfilingAutoStoppedEvent) => void) => {
-			const wrapped = (_event: Electron.IpcRendererEvent, data: ProfilingAutoStoppedEvent) =>
-				handler(data);
-			ipcRenderer.on('debug:profilingAutoStopped', wrapped);
-			return () => ipcRenderer.removeListener('debug:profilingAutoStopped', wrapped);
-		},
+		onProfilingAutoStopped: (handler: (event: ProfilingAutoStoppedEvent) => void) =>
+			subscribeIpc('debug:profilingAutoStopped', handler),
 	};
 }
 
@@ -216,14 +245,7 @@ export function createDocumentGraphApi() {
 
 		onFilesChanged: (
 			handler: (data: { rootPath: string; changes: DocumentGraphChange[] }) => void
-		) => {
-			const wrappedHandler = (
-				_event: Electron.IpcRendererEvent,
-				data: { rootPath: string; changes: DocumentGraphChange[] }
-			) => handler(data);
-			ipcRenderer.on('documentGraph:filesChanged', wrappedHandler);
-			return () => ipcRenderer.removeListener('documentGraph:filesChanged', wrappedHandler);
-		},
+		) => subscribeIpc('documentGraph:filesChanged', handler),
 	};
 }
 

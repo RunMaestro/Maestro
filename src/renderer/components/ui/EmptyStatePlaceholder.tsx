@@ -21,6 +21,15 @@
  *   description="Try adjusting your filters."
  *   action={<button onClick={reset}>Clear filters</button>}
  * />
+ *
+ * <EmptyStatePlaceholder
+ *   theme={theme}
+ *   icon={<Zap className="w-7 h-7" />}
+ *   title="Waiting for your cue"
+ *   titleTone="heading"
+ *   description="Build event-driven automations by connecting triggers to agents"
+ *   action={<button onClick={create}>Create your first pipeline</button>}
+ * />
  * ```
  */
 
@@ -34,8 +43,10 @@ export interface EmptyStatePlaceholderProps {
 	icon?: ReactNode;
 	/** Primary message */
 	title: string;
+	/** `dim` (default) for a quiet "No X" line, `heading` for a welcoming headline. */
+	titleTone?: 'dim' | 'heading';
 	/** Secondary message / extra context */
-	description?: string;
+	description?: ReactNode;
 	/** Optional action element (e.g. a button) rendered below the description */
 	action?: ReactNode;
 	/** Vertical padding tailwind utility. Defaults to 'py-12' */
@@ -50,6 +61,7 @@ export function EmptyStatePlaceholder({
 	theme,
 	icon,
 	title,
+	titleTone = 'dim',
 	description,
 	action,
 	verticalPadding = 'py-12',
@@ -65,13 +77,22 @@ export function EmptyStatePlaceholder({
 					{icon}
 				</div>
 			)}
-			<p className="text-sm text-center" style={{ color: theme.colors.textDim }}>
-				{title}
-			</p>
-			{description && (
-				<p className="text-xs text-center mt-2 max-w-md" style={{ color: theme.colors.textDim }}>
-					{description}
+			{titleTone === 'heading' ? (
+				<h3
+					className="text-base font-semibold text-center"
+					style={{ color: theme.colors.textMain }}
+				>
+					{title}
+				</h3>
+			) : (
+				<p className="text-sm text-center" style={{ color: theme.colors.textDim }}>
+					{title}
 				</p>
+			)}
+			{description && (
+				<div className="text-xs text-center mt-2 max-w-md" style={{ color: theme.colors.textDim }}>
+					{description}
+				</div>
 			)}
 			{action && <div className="mt-4">{action}</div>}
 		</div>

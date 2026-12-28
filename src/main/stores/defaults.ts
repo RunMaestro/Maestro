@@ -12,6 +12,7 @@ import { ENCORE_FEATURE_DEFAULTS } from '../../shared/encoreFeatureDefaults';
 import { DEFAULT_CUE_HISTORY_RETENTION_DAYS } from '../../shared/cue/retention';
 import { DEFAULT_QUICK_CHAT_SETTINGS } from '../../shared/quickChat';
 import { DEFAULT_THROUGHPUT_GAUGE_SETTINGS } from '../../shared/throughputGauge';
+import { DEFAULT_OMP_WORKBENCH_SETTINGS } from '../../shared/ompWorkbench';
 
 import type {
 	MaestroSettings,
@@ -78,6 +79,7 @@ export function resolveConfiguredShell(store: ShellSettingsReader): string {
 // ============================================================================
 
 export const SETTINGS_DEFAULTS: MaestroSettings = {
+	relayArchiveHours: 24,
 	activeThemeId: 'dracula',
 	shortcuts: {},
 	fontSize: 14,
@@ -92,6 +94,9 @@ export const SETTINGS_DEFAULTS: MaestroSettings = {
 	filePreviewFontSize: 0,
 	fileEditorFontSize: 0,
 	documentGraphFontSize: 0,
+	// Per-level H1-H6 overrides. Sparse; empty means every heading keeps its
+	// stylesheet's look. See HeadingTypography in shared/typography.ts.
+	headingTypography: {},
 	fontZoom: 1,
 	// The user's own saved fonts and sizes, so the Factory Reset presets are
 	// safe to try. Null until they save one. See shared/typographySnapshot.ts.
@@ -112,6 +117,8 @@ export const SETTINGS_DEFAULTS: MaestroSettings = {
 	webAuthEnabled: false,
 	webAuthToken: null,
 	persistentWebLink: false,
+	webInterfaceWasLive: false,
+	webInterfaceLastPort: null,
 	webInterfaceAutoStart: false,
 	webInterfaceUseCustomPort: false,
 	webInterfaceCustomPort: 8080,
@@ -119,19 +126,27 @@ export const SETTINGS_DEFAULTS: MaestroSettings = {
 	defaultSshRemoteId: null,
 	sshRemoteIgnorePatterns: ['.git', '.*cache*'],
 	sshRemoteHonorGitignore: false,
+	federationAutoMove: false,
+	federationHostedAgents: false,
 	installationId: null,
 	wakatimeEnabled: false,
 	wakatimeApiKey: '',
 	wakatimeDetailedTracking: false,
 	totalActiveTimeMs: 0,
 	delegationMilestone: 0,
+	lifetimeCostAdjustmentUsd: 0,
 	lastSelectedPromptId: null,
+	profilingStartChoice: null,
 	modalSizes: {},
 	concertoStageFloating: false,
 	concertoStagePosition: null,
 	spellCheck: false,
+	userJourneyEnabled: true,
+	confirmQuitWhileBusy: true,
 	usageRefreshIntervals: {},
 	pianolaAutoWatchNewAgents: false,
+	pianolaAutoFixEnabled: false,
+	pianolaJudgeAnswers: true,
 	annotatorPenColor: '#9146FF',
 	annotatorPenSize: 10,
 	annotatorThinning: 0.5,
@@ -151,16 +166,24 @@ export const SETTINGS_DEFAULTS: MaestroSettings = {
 	},
 	// Throughput Gauge: scope, metric, layout, style, and rate window
 	throughputGaugeSettings: { ...DEFAULT_THROUGHPUT_GAUGE_SETTINGS },
+	// OMP Workbench: experimental warm RPC, lean wrapper, power status, editable todos, safety guards
+	ompWorkbenchSettings: { ...DEFAULT_OMP_WORKBENCH_SETTINGS },
 	// Utility agent for auxiliary tasks (tab naming, context grooming); null = use session agent
 	utilityAgentId: null,
 	utilityModelId: null,
+	// Primary Agent (#2050): null until the user picks one (or the seed migration does)
+	primaryAgentId: null,
 	// Coworking: agent ids allowed to use browser interaction tools (empty = all off)
 	coworkingBrowserInteraction: [],
 	// Coworking: per-agent browser-interaction per-call confirm policy (off|dangerous|all; default dangerous)
 	coworkingBrowserInteractionConfirm: {},
+	coworkingBrowserTypingWithoutConfirmation: [],
 	// Coworking: opt-in background webview host for cross-session browser access + LRU cap
 	coworkingBackgroundBrowsers: false,
 	coworkingBackgroundBrowsersLimit: 2,
+	// Dataview: DataviewJS is off until switched on, and no vault root is trusted
+	dataviewJsEnabled: false,
+	dataviewJsTrustedRoots: [],
 	// Auto-resume agents that paused on a token/API/credit limit
 	autoResumeOnLimit: true,
 	autoResumeCheckIntervalHours: 2,

@@ -5,17 +5,27 @@ import path from 'path';
 import { logger } from '../../../utils/logger';
 import { SafeSendFn } from '../../../utils/safe-send';
 import type { SessionsData, MaestroSettings } from '../../../stores/types';
-import { CreateHandlerOptions } from '../../../utils/ipcHandler';
+import { createHandlerOpts } from '../../../utils/ipcHandler';
 import { execFileNoThrow } from '../../../utils/execFile';
+import { fetchWithTimeout, isFetchUnreachableError } from '../../../utils/fetchWithTimeout';
 import { getExpandedEnv } from '../../../agents/path-prober';
 import { resolveGhPath } from '../../../utils/cliDetection';
+import { atomicWriteJson, createKeyedWriteQueue } from '../../../utils/atomic-json-store';
+import { quarantineCorruptStore } from '../../../stores/corrupt-store-recovery';
+import { parseStoreJson } from '../../../../shared/maestro-lib/store/corrupt-store';
 import {
 	SYMPHONY_STATE_PATH,
 	SYMPHONY_CACHE_PATH,
 	SYMPHONY_REPOS_DIR,
 	DEFAULT_CONTRIBUTOR_STATS,
 } from '../../../../shared/symphony-constants';
-import type { SymphonyCache, SymphonyState } from '../../../../shared/symphony-types';
+import {
+	SymphonyError,
+	type CompletedContribution,
+	type DocumentReference,
+	type SymphonyCache,
+	type SymphonyState,
+} from '../../../../shared/symphony-types';
 
 export const LOG_CONTEXT = '[Symphony]';
 
@@ -32,10 +42,44 @@ export interface SymphonyHandlerDependencies {
 	settingsStore: Store<MaestroSettings>;
 }
 
-export const handlerOpts = (operation: string, logSuccess = true): CreateHandlerOptions => ({
-	context: LOG_CONTEXT,
-	operation,
-	logSuccess,
+/**
+ * The Symphony Encore gate, bound once by `registerSymphonyHandlers` to the
+ * settings store it was handed. Every `symphony:*` channel goes through
+ * `handlerOpts`, so this is the ONE check: while Symphony is off no handler
+ * fetches a registry, clones a repo, opens a PR, or writes contribution state,
+ * whoever calls it (the modal, Auto Run's completion hook, the web bridge).
+ */
+let isSymphonyEnabled: () => boolean = () => true;
+
+export function setSymphonyEnabledCheck(check: () => boolean): void {
+	isSymphonyEnabled = check;
+}
+
+function requireSymphony(): void {
+	if (!isSymphonyEnabled()) throw new Error('SymphonyDisabled');
+}
+
+/**
+ * Symphony is off, the network is down, or GitHub answered with an error status (a rate limit, an
+ * outage). A `github_api` error with any other cause is a reply we failed to read, so it is reported.
+ */
+function isExpectedSymphonyError(error: unknown): boolean {
+	if (error instanceof SymphonyError) {
+		return (
+			error.type === 'network' ||
+			(error.type === 'github_api' &&
+				(error.cause === undefined || isFetchUnreachableError(error.cause)))
+		);
+	}
+	return (
+		isFetchUnreachableError(error) ||
+		(error instanceof Error && error.message === 'SymphonyDisabled')
+	);
+}
+
+export const handlerOpts = createHandlerOpts(LOG_CONTEXT, true, {
+	precondition: requireSymphony,
+	isExpectedError: isExpectedSymphonyError,
 });
 
 /**
@@ -207,29 +251,79 @@ export async function writeCache(app: App, cache: SymphonyCache): Promise<void> 
 	await fs.writeFile(getCachePath(app), JSON.stringify(cache, null, 2), 'utf-8');
 }
 
+function emptyState(): SymphonyState {
+	return {
+		active: [],
+		history: [],
+		stats: { ...DEFAULT_CONTRIBUTOR_STATS, repositoriesContributed: [] },
+	};
+}
+
 /**
- * Read symphony state from disk.
+ * Read symphony state from disk, to look at. The answer is a copy that is out
+ * of date as soon as something else writes: change the state with `updateState`.
  */
 export async function readState(app: App): Promise<SymphonyState> {
 	try {
 		const content = await fs.readFile(getStatePath(app), 'utf-8');
 		return JSON.parse(content) as SymphonyState;
 	} catch {
-		// Return default state
-		return {
-			active: [],
-			history: [],
-			stats: { ...DEFAULT_CONTRIBUTOR_STATS },
-		};
+		return emptyState();
 	}
 }
 
 /**
- * Write symphony state to disk.
+ * Read the state in order to write it back. Only a file that is not there
+ * starts empty. A file that is not JSON is moved aside first, and any other
+ * read failure is thrown, so a history we could not read is never replaced.
  */
-export async function writeState(app: App, state: SymphonyState): Promise<void> {
-	await ensureSymphonyDir(app);
-	await fs.writeFile(getStatePath(app), JSON.stringify(state, null, 2), 'utf-8');
+async function readStateForUpdate(statePath: string): Promise<SymphonyState> {
+	let content: string;
+	try {
+		content = await fs.readFile(statePath, 'utf-8');
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return emptyState();
+		throw error;
+	}
+	const parsed = parseStoreJson<SymphonyState>(content);
+	if (parsed.ok) return parsed.value;
+
+	const aside = quarantineCorruptStore(statePath, content);
+	if (!aside) throw new Error('The Symphony state file is damaged and could not be moved aside');
+	logger.warn('Symphony state file was not JSON; moved it aside', LOG_CONTEXT, {
+		aside,
+		error: parsed.error.message,
+	});
+	return emptyState();
+}
+
+const stateWrites = createKeyedWriteQueue();
+
+/**
+ * Change the symphony state. The only way to write it.
+ *
+ * Changes run one at a time, each on what is on disk at that moment, and the
+ * file is replaced whole. `change` edits the state it is given; it returns what
+ * the call resolves to, and `changed: false` leaves the file untouched.
+ *
+ * `change` is synchronous on purpose. A handler that must wait for git, gh or
+ * GitHub does that first and brings only its result here: a state held across
+ * such a wait would write back over every change made in the meantime.
+ */
+export function updateState<T>(
+	app: App,
+	change: (state: SymphonyState) => { changed: boolean; result: T }
+): Promise<T> {
+	const statePath = getStatePath(app);
+	return stateWrites.enqueue(statePath, async () => {
+		const state = await readStateForUpdate(statePath);
+		const { changed, result } = change(state);
+		if (changed) {
+			await ensureSymphonyDir(app);
+			await atomicWriteJson(statePath, state);
+		}
+		return result;
+	});
 }
 
 /**
@@ -383,6 +477,252 @@ export async function createDraftPR(
 	const prNumber = prNumberMatch ? parseInt(prNumberMatch[1], 10) : undefined;
 
 	return { success: true, prUrl, prNumber };
+}
+
+const SYMPHONY_ALLOWED_EXTERNAL_DOC_HOSTS = [
+	'github.com',
+	'www.github.com',
+	'raw.githubusercontent.com',
+	'objects.githubusercontent.com',
+	'user-images.githubusercontent.com',
+	'camo.githubusercontent.com',
+] as const;
+
+/**
+ * Validate external GitHub document URLs and repo-relative document paths.
+ */
+export function validateDocumentPaths(documentPaths: DocumentReference[]): {
+	valid: boolean;
+	error?: string;
+} {
+	for (const doc of documentPaths) {
+		if (doc.isExternal) {
+			try {
+				const parsed = new URL(doc.path);
+				if (parsed.protocol !== 'https:') {
+					return { valid: false, error: `External document URL must use HTTPS: ${doc.path}` };
+				}
+				if (
+					!SYMPHONY_ALLOWED_EXTERNAL_DOC_HOSTS.includes(
+						parsed.hostname as (typeof SYMPHONY_ALLOWED_EXTERNAL_DOC_HOSTS)[number]
+					)
+				) {
+					return { valid: false, error: `External document URL must be from GitHub: ${doc.path}` };
+				}
+			} catch {
+				return { valid: false, error: `Invalid external document URL: ${doc.path}` };
+			}
+		} else if (doc.path.includes('..') || doc.path.startsWith('/')) {
+			return { valid: false, error: `Invalid document path: ${doc.path}` };
+		}
+	}
+	return { valid: true };
+}
+
+/**
+ * Build the standard Symphony WIP draft PR title/body and create the draft PR
+ * (with cross-fork logging when applicable).
+ */
+export async function createSymphonyWipDraftPR(params: {
+	localPath: string;
+	baseBranch: string;
+	issueNumber: number;
+	issueTitle: string;
+	branchName: string;
+	isFork?: boolean;
+	forkSlug?: string;
+	upstreamSlug?: string;
+}): Promise<{ success: boolean; prUrl?: string; prNumber?: number; error?: string }> {
+	const prTitle = `[WIP] Symphony: ${params.issueTitle} (#${params.issueNumber})`;
+	const prBody = `## Maestro Symphony Contribution
+
+Closes #${params.issueNumber}
+
+Contributed via [Maestro Symphony](https://runmaestro.ai).
+
+**Status:** In Progress
+**Started:** ${new Date().toISOString()}
+
+---
+
+This PR will be updated automatically when the Auto Run completes.`;
+
+	const forkOwner = params.isFork ? params.forkSlug?.split('/')[0] : undefined;
+	if (params.isFork || params.upstreamSlug) {
+		logger.info('Creating cross-fork draft PR', LOG_CONTEXT, {
+			upstreamSlug: params.upstreamSlug,
+			forkSlug: params.forkSlug,
+			branchName: params.branchName,
+		});
+	}
+	return createDraftPR(
+		params.localPath,
+		params.baseBranch,
+		prTitle,
+		prBody,
+		params.upstreamSlug,
+		forkOwner
+	);
+}
+
+function getIsoWeekKey(date: Date): string {
+	const d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
+	const dayNum = d.getUTCDay() || 7;
+	d.setUTCDate(d.getUTCDate() + 4 - dayNum);
+	const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
+	const weekNo = Math.ceil(((d.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+	return `${d.getUTCFullYear()}-W${weekNo}`;
+}
+
+/**
+ * Append a completed contribution to `state.history` and update aggregate
+ * contributor stats and weekly streak counters.
+ */
+export function recordCompletedContributionStats(
+	state: SymphonyState,
+	completed: CompletedContribution
+): void {
+	state.history.push(completed);
+
+	state.stats.totalContributions += 1;
+	state.stats.totalDocumentsProcessed += completed.documentsProcessed;
+	state.stats.totalTasksCompleted += completed.tasksCompleted;
+	state.stats.totalTokensUsed +=
+		completed.tokenUsage.inputTokens + completed.tokenUsage.outputTokens;
+	state.stats.totalTimeSpent += completed.timeSpent;
+	state.stats.estimatedCostDonated += completed.tokenUsage.totalCost;
+
+	if (!state.stats.repositoriesContributed.includes(completed.repoSlug)) {
+		state.stats.repositoriesContributed.push(completed.repoSlug);
+	}
+
+	if (completed.wasMerged) {
+		state.stats.totalMerged = (state.stats.totalMerged || 0) + 1;
+		state.stats.totalIssuesResolved = (state.stats.totalIssuesResolved || 0) + 1;
+	}
+
+	state.stats.lastContributionAt = completed.completedAt;
+	if (!state.stats.firstContributionAt) {
+		state.stats.firstContributionAt = completed.completedAt;
+	}
+
+	const currentWeek = getIsoWeekKey(new Date());
+	const lastWeek = state.stats.lastContributionDate;
+	if (lastWeek) {
+		const previousWeek = getIsoWeekKey(new Date(Date.now() - 7 * 24 * 60 * 60 * 1000));
+		if (lastWeek === previousWeek || lastWeek === currentWeek) {
+			if (lastWeek !== currentWeek) {
+				state.stats.currentStreak += 1;
+			}
+		} else {
+			state.stats.currentStreak = 1;
+		}
+	} else {
+		state.stats.currentStreak = 1;
+	}
+	state.stats.lastContributionDate = currentWeek;
+	if (state.stats.currentStreak > state.stats.longestStreak) {
+		state.stats.longestStreak = state.stats.currentStreak;
+	}
+}
+
+/**
+ * Budget for resolving a cached GitHub token via `gh auth token` for Symphony
+ * API calls. Raising Symphony from unauthenticated (60 req/hr) to authenticated
+ * (5,000 req/hr) avoids rate-limit failures when browsing registries or syncing
+ * PR statuses, while silently falling back to unauthenticated headers if `gh`
+ * is missing or not logged in.
+ */
+const SYMPHONY_GH_TOKEN_TTL_MS = 5 * 60 * 1000;
+const SYMPHONY_GH_TOKEN_TIMEOUT_MS = 3_000;
+
+let cachedGhToken: { value: string | null; expiresAt: number } | null = null;
+/** The `gh` lookup now running, shared by requests that start together. */
+let ghTokenLookup: Promise<string | null> | null = null;
+/** Tokens GitHub answered 401 to, and until when they are left out of requests. */
+const rejectedGhTokens = new Map<string, number>();
+
+/** Reset cached GitHub token (for tests). */
+export function resetSymphonyGhTokenCache(): void {
+	cachedGhToken = null;
+	ghTokenLookup = null;
+	rejectedGhTokens.clear();
+}
+
+function isRejectedGhToken(token: string): boolean {
+	return (rejectedGhTokens.get(token) ?? 0) > Date.now();
+}
+
+async function resolveSymphonyGhToken(): Promise<string | null> {
+	const envToken = (process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '').trim();
+	if (envToken && !isRejectedGhToken(envToken)) return envToken;
+
+	if (cachedGhToken && cachedGhToken.expiresAt > Date.now()) {
+		return cachedGhToken.value;
+	}
+	ghTokenLookup ??= lookUpGhToken().finally(() => {
+		ghTokenLookup = null;
+	});
+	return ghTokenLookup;
+}
+
+async function lookUpGhToken(): Promise<string | null> {
+	const now = Date.now();
+	try {
+		const ghPath = await resolveGhPath();
+		// The API base is always github.com; without the flag, `GH_HOST` picks an
+		// Enterprise host and its token goes to the wrong server.
+		const result = await execFileNoThrow(
+			ghPath,
+			['auth', 'token', '--hostname', 'github.com'],
+			undefined,
+			{ env: getExpandedEnv(), timeout: SYMPHONY_GH_TOKEN_TIMEOUT_MS }
+		);
+		const token = result.exitCode === 0 ? result.stdout.trim() : '';
+		const value = token.length > 0 && !isRejectedGhToken(token) ? token : null;
+		cachedGhToken = { value, expiresAt: now + SYMPHONY_GH_TOKEN_TTL_MS };
+		return value;
+	} catch {
+		cachedGhToken = { value: null, expiresAt: now + SYMPHONY_GH_TOKEN_TTL_MS };
+		return null;
+	}
+}
+
+/**
+ * Standard GitHub REST/Search API headers for Symphony, including an
+ * Authorization header from `GH_TOKEN`/`GITHUB_TOKEN` or `gh auth token`
+ * whenever available. Never logs the token value.
+ */
+export async function getSymphonyGitHubHeaders(): Promise<Record<string, string>> {
+	const headers: Record<string, string> = {
+		Accept: 'application/vnd.github.v3+json',
+		'User-Agent': 'Maestro-Symphony',
+	};
+	const token = await resolveSymphonyGhToken();
+	if (token) {
+		headers.Authorization = `Bearer ${token}`;
+	}
+	return headers;
+}
+
+/**
+ * GET a public GitHub API resource for Symphony. Everything read this way is
+ * public, so a token GitHub rejects (expired, revoked) must not cost the read:
+ * the request is repeated once without it, and the token is left out for a while.
+ */
+export async function fetchSymphonyGitHubApi(url: string): Promise<Response> {
+	const headers = await getSymphonyGitHubHeaders();
+	const response = await fetchWithTimeout(url, { headers }, SYMPHONY_GITHUB_API_TIMEOUT_MS);
+	const { Authorization: authorization, ...publicHeaders } = headers;
+	if (response.status !== 401 || !authorization) return response;
+
+	rejectedGhTokens.set(
+		authorization.replace(/^Bearer /, ''),
+		Date.now() + SYMPHONY_GH_TOKEN_TTL_MS
+	);
+	cachedGhToken = null;
+	logger.warn('GitHub rejected the token; repeating the request without it', LOG_CONTEXT);
+	return fetchWithTimeout(url, { headers: publicHeaders }, SYMPHONY_GITHUB_API_TIMEOUT_MS);
 }
 
 /**

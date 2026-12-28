@@ -25,20 +25,17 @@ vi.mock('chokidar', () => ({
 // Mock fs
 const mockExistsSync = vi.fn();
 const mockReadFileSync = vi.fn();
-// readPromptFile in cue-config-normalizer uses fs.realpathSync.native to harden
-// its containment check. These tests use fake paths (`/projects/test/...`) that
-// don't exist on disk, so we stub realpath as an identity function - the
-// mocked paths have no symlinks, making this the correct canonical path.
 const mockRealpathSyncNative = vi.fn((p: string) => p);
-vi.mock('fs', () => {
-	const realpathSync = (p: string) => mockRealpathSyncNative(p);
-	(realpathSync as unknown as { native: (p: string) => string }).native = (p: string) =>
-		mockRealpathSyncNative(p);
-	return {
+vi.mock('fs', async () => {
+	const { createMockFsSync } = await import('../../helpers/mockFs');
+	const realpathSync = Object.assign((p: string) => mockRealpathSyncNative(p), {
+		native: (p: string) => mockRealpathSyncNative(p),
+	});
+	return createMockFsSync({
 		existsSync: (...args: unknown[]) => mockExistsSync(...args),
 		readFileSync: (...args: unknown[]) => mockReadFileSync(...args),
 		realpathSync,
-	};
+	});
 });
 
 // Must import after mocks
@@ -51,6 +48,25 @@ import {
 import * as chokidar from 'chokidar';
 
 describe('cue-yaml-loader', () => {
+	const loadYaml = (yaml: string, dir = '/projects/test') => {
+		mockExistsSync.mockReturnValue(true);
+		mockReadFileSync.mockReturnValue(yaml);
+		return loadCueConfig(dir);
+	};
+	const expectValidSub = (sub: Record<string, unknown>) => {
+		const result = validateCueConfig({ subscriptions: [sub] });
+		expect(result.valid).toBe(true);
+		expect(result.errors).toHaveLength(0);
+	};
+	const expectInvalidSub = (sub: Record<string, unknown>, ...errorSubstrings: string[]) => {
+		const result = validateCueConfig({ subscriptions: [sub] });
+		expect(result.valid).toBe(false);
+		for (const substr of errorSubstrings) {
+			expect(result.errors).toEqual(expect.arrayContaining([expect.stringContaining(substr)]));
+		}
+		return result;
+	};
+
 	beforeEach(() => {
 		vi.clearAllMocks();
 		vi.useFakeTimers();
@@ -86,8 +102,7 @@ subscriptions:
 		});
 
 		it('parses an action: command shell subscription with no prompt', () => {
-			mockExistsSync.mockReturnValue(true);
-			mockReadFileSync.mockReturnValue(`
+			const result = loadYaml(`
 subscriptions:
   - name: lint-on-save
     event: file.changed
@@ -97,8 +112,6 @@ subscriptions:
       mode: shell
       shell: npm run lint
 `);
-
-			const result = loadCueConfig('/projects/test');
 			expect(result).not.toBeNull();
 			expect(result!.subscriptions).toHaveLength(1);
 			const sub = result!.subscriptions[0];
@@ -109,8 +122,7 @@ subscriptions:
 		});
 
 		it('parses an action: command cli send subscription', () => {
-			mockExistsSync.mockReturnValue(true);
-			mockReadFileSync.mockReturnValue(`
+			const result = loadYaml(`
 subscriptions:
   - name: relay
     event: agent.completed
@@ -124,8 +136,6 @@ subscriptions:
         target: '{{CUE_FROM_AGENT}}'
         message: 'Result: {{CUE_SOURCE_OUTPUT}}'
 `);
-
-			const result = loadCueConfig('/projects/test');
 			expect(result).not.toBeNull();
 			const sub = result!.subscriptions[0];
 			expect(sub.action).toBe('command');
@@ -137,6 +147,27 @@ subscriptions:
 					target: '{{CUE_FROM_AGENT}}',
 					message: 'Result: {{CUE_SOURCE_OUTPUT}}',
 				},
+			});
+		});
+
+		it('keeps the target tab of an action: command cli send subscription', () => {
+			const result = loadYaml(`
+subscriptions:
+  - name: follow-up
+    event: time.once
+    fire_at: '2030-01-01T10:00:00.000Z'
+    action: command
+    command:
+      mode: cli
+      cli:
+        command: send
+        target: agent-1
+        tab: tab-1
+        message: find more candidates
+`);
+			expect(result!.subscriptions[0].command).toEqual({
+				mode: 'cli',
+				cli: { command: 'send', target: 'agent-1', tab: 'tab-1', message: 'find more candidates' },
 			});
 		});
 
@@ -160,8 +191,7 @@ subscriptions:
 		});
 
 		it('parses a valid YAML config with subscriptions and settings', () => {
-			mockExistsSync.mockReturnValue(true);
-			mockReadFileSync.mockReturnValue(`
+			const result = loadYaml(`
 subscriptions:
   - name: daily-check
     event: time.heartbeat
@@ -177,8 +207,6 @@ settings:
   timeout_minutes: 15
   timeout_on_fail: continue
 `);
-
-			const result = loadCueConfig('/projects/test');
 			expect(result).not.toBeNull();
 			expect(result!.subscriptions).toHaveLength(2);
 			expect(result!.subscriptions[0].name).toBe('daily-check');
@@ -191,6 +219,45 @@ settings:
 		});
 
 		it('uses default settings when settings section is missing', () => {
+			const result = loadYaml(`
+subscriptions:
+  - name: test-sub
+    event: time.heartbeat
+    prompt: Do stuff
+    interval_minutes: 5
+`);
+			expect(result).not.toBeNull();
+			expect(result!.settings.timeout_minutes).toBe(30);
+			expect(result!.settings.timeout_on_fail).toBe('break');
+			expect(result!.settings.max_concurrent).toBe(1);
+			expect(result!.settings.queue_size).toBe(512);
+			expect(result!.settings.failure_alert_threshold).toBe(3);
+			expect('max_concurrent_commands' in result!.settings).toBe(false);
+		});
+
+		it('omits max_concurrent_commands unless it is a valid opt-in', () => {
+			const load = (settingsYaml: string) => {
+				mockExistsSync.mockReturnValue(true);
+				mockReadFileSync.mockReturnValue(`
+subscriptions:
+  - name: minimal
+    event: time.heartbeat
+    prompt: Do stuff
+    interval_minutes: 5
+${settingsYaml}`);
+				return loadCueConfig('/projects/test')!.settings;
+			};
+
+			expect('max_concurrent_commands' in load('settings:\n  max_concurrent_commands: 0\n')).toBe(
+				false
+			);
+			expect('max_concurrent_commands' in load('settings:\n  max_concurrent_commands: 11\n')).toBe(
+				false
+			);
+			expect(load('settings:\n  max_concurrent_commands: 6\n').max_concurrent_commands).toBe(6);
+		});
+
+		it('keeps a valid failure_alert_threshold and falls back on an invalid one', () => {
 			mockExistsSync.mockReturnValue(true);
 			mockReadFileSync.mockReturnValue(`
 subscriptions:
@@ -198,33 +265,36 @@ subscriptions:
     event: time.heartbeat
     prompt: Do stuff
     interval_minutes: 5
+settings:
+  failure_alert_threshold: 0
 `);
+			expect(loadCueConfig('/projects/test')!.settings.failure_alert_threshold).toBe(0);
 
-			const result = loadCueConfig('/projects/test');
-			expect(result).not.toBeNull();
-			expect(result!.settings.timeout_minutes).toBe(30);
-			expect(result!.settings.timeout_on_fail).toBe('break');
-			expect(result!.settings.max_concurrent).toBe(1);
-			expect(result!.settings.queue_size).toBe(512);
+			mockReadFileSync.mockReturnValue(`
+subscriptions:
+  - name: test-sub
+    event: time.heartbeat
+    prompt: Do stuff
+    interval_minutes: 5
+settings:
+  failure_alert_threshold: -4
+`);
+			expect(loadCueConfig('/projects/test')!.settings.failure_alert_threshold).toBe(3);
 		});
 
 		it('defaults enabled to true when not specified', () => {
-			mockExistsSync.mockReturnValue(true);
-			mockReadFileSync.mockReturnValue(`
+			const result = loadYaml(`
 subscriptions:
   - name: test-sub
     event: time.heartbeat
     prompt: Do stuff
     interval_minutes: 10
 `);
-
-			const result = loadCueConfig('/projects/test');
 			expect(result!.subscriptions[0].enabled).toBe(true);
 		});
 
 		it('respects enabled: false', () => {
-			mockExistsSync.mockReturnValue(true);
-			mockReadFileSync.mockReturnValue(`
+			const result = loadYaml(`
 subscriptions:
   - name: disabled-sub
     event: time.heartbeat
@@ -232,15 +302,11 @@ subscriptions:
     prompt: Do stuff
     interval_minutes: 10
 `);
-
-			const result = loadCueConfig('/projects/test');
 			expect(result!.subscriptions[0].enabled).toBe(false);
 		});
 
 		it('returns null for empty YAML', () => {
-			mockExistsSync.mockReturnValue(true);
-			mockReadFileSync.mockReturnValue('');
-			const result = loadCueConfig('/projects/test');
+			const result = loadYaml('');
 			expect(result).toBeNull();
 		});
 
@@ -324,8 +390,7 @@ subscriptions:
 		});
 
 		it('keeps inline prompt when both prompt and prompt_file exist', () => {
-			mockExistsSync.mockReturnValue(true);
-			mockReadFileSync.mockReturnValue(`
+			const result = loadYaml(`
 subscriptions:
   - name: test-sub
     event: time.heartbeat
@@ -333,8 +398,6 @@ subscriptions:
     prompt_file: .maestro/prompts/should-be-ignored.md
     interval_minutes: 5
 `);
-
-			const result = loadCueConfig('/projects/test');
 			expect(result!.subscriptions[0].prompt).toBe('Inline prompt text');
 		});
 
@@ -362,8 +425,7 @@ subscriptions:
 		});
 
 		it('keeps inline output_prompt when both output_prompt and output_prompt_file exist', () => {
-			mockExistsSync.mockReturnValue(true);
-			mockReadFileSync.mockReturnValue(`
+			const result = loadYaml(`
 subscriptions:
   - name: test-sub
     event: time.heartbeat
@@ -372,8 +434,6 @@ subscriptions:
     output_prompt_file: .maestro/prompts/should-be-ignored.md
     interval_minutes: 5
 `);
-
-			const result = loadCueConfig('/projects/test');
 			expect(result!.subscriptions[0].output_prompt).toBe('Inline output prompt');
 		});
 
@@ -399,8 +459,7 @@ subscriptions:
 		});
 
 		it('handles agent.completed with source_session array', () => {
-			mockExistsSync.mockReturnValue(true);
-			mockReadFileSync.mockReturnValue(`
+			const result = loadYaml(`
 subscriptions:
   - name: fan-in-trigger
     event: agent.completed
@@ -409,8 +468,6 @@ subscriptions:
       - agent-1
       - agent-2
 `);
-
-			const result = loadCueConfig('/projects/test');
 			expect(result!.subscriptions[0].source_session).toEqual(['agent-1', 'agent-2']);
 		});
 
@@ -420,8 +477,7 @@ subscriptions:
 			// guards must reject them so the renderer never sees a
 			// non-string node key (which would fail strict-equality
 			// dedup checks downstream).
-			mockExistsSync.mockReturnValue(true);
-			mockReadFileSync.mockReturnValue(`
+			const result = loadYaml(`
 subscriptions:
   - name: bad-key
     event: time.scheduled
@@ -446,8 +502,6 @@ subscriptions:
       - '08:00'
     target_node_key: ''
 `);
-
-			const result = loadCueConfig('/projects/test');
 			// Numeric value rejected
 			expect(result!.subscriptions[0].target_node_key).toBeUndefined();
 			// Mixed string/non-string array rejected entirely
@@ -462,8 +516,7 @@ subscriptions:
 			// nodes by sessionName on every reload. The renderer needs the
 			// keys intact to round-trip "two visual nodes pointing at the
 			// same agent" as two separate nodes instead of one.
-			mockExistsSync.mockReturnValue(true);
-			mockReadFileSync.mockReturnValue(`
+			const result = loadYaml(`
 subscriptions:
   - name: morning
     event: time.scheduled
@@ -483,8 +536,6 @@ subscriptions:
       - key-a
       - key-b
 `);
-
-			const result = loadCueConfig('/projects/test');
 			expect(result!.subscriptions[0].target_node_key).toBe('7b1e9c84-4f3a-4d2b-8e95-6c7a2b1f3d8a');
 			expect(result!.subscriptions[1].fan_out_node_keys).toEqual(['key-a', 'key-b']);
 		});
@@ -775,72 +826,48 @@ subscriptions:
 		});
 
 		it('requires name on subscriptions', () => {
-			const result = validateCueConfig({
-				subscriptions: [{ event: 'time.heartbeat', prompt: 'Test', interval_minutes: 5 }],
-			});
-			expect(result.valid).toBe(false);
-			expect(result.errors).toEqual(expect.arrayContaining([expect.stringContaining('"name"')]));
+			expectInvalidSub({ event: 'time.heartbeat', prompt: 'Test', interval_minutes: 5 }, '"name"');
 		});
 
 		it('requires interval_minutes for time.heartbeat', () => {
-			const result = validateCueConfig({
-				subscriptions: [{ name: 'test', event: 'time.heartbeat', prompt: 'Do it' }],
-			});
-			expect(result.valid).toBe(false);
+			const result = expectInvalidSub({ name: 'test', event: 'time.heartbeat', prompt: 'Do it' });
 			expect(result.errors).toEqual(
 				expect.arrayContaining([expect.stringContaining('interval_minutes')])
 			);
 		});
 
 		it('requires watch for file.changed', () => {
-			const result = validateCueConfig({
-				subscriptions: [{ name: 'test', event: 'file.changed', prompt: 'Do it' }],
-			});
-			expect(result.valid).toBe(false);
-			expect(result.errors).toEqual(expect.arrayContaining([expect.stringContaining('watch')]));
+			expectInvalidSub({ name: 'test', event: 'file.changed', prompt: 'Do it' }, 'watch');
 		});
 
 		it('requires source_session for agent.completed', () => {
-			const result = validateCueConfig({
-				subscriptions: [{ name: 'test', event: 'agent.completed', prompt: 'Do it' }],
-			});
-			expect(result.valid).toBe(false);
+			const result = expectInvalidSub({ name: 'test', event: 'agent.completed', prompt: 'Do it' });
 			expect(result.errors).toEqual(
 				expect.arrayContaining([expect.stringContaining('source_session')])
 			);
 		});
 
 		it('requires source_sub for agent.completed command subscriptions', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'cmd-chain',
-						event: 'agent.completed',
-						source_session: 'Builder',
-						action: 'command',
-						command: { mode: 'shell', shell: 'echo ok' },
-					},
-				],
+			const result = expectInvalidSub({
+				name: 'cmd-chain',
+				event: 'agent.completed',
+				source_session: 'Builder',
+				action: 'command',
+				command: { mode: 'shell', shell: 'echo ok' },
 			});
-			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(
 				expect.arrayContaining([expect.stringContaining('source_sub')])
 			);
 		});
 
 		it('rejects source_sub/source_session array length mismatch', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'fan-in',
-						event: 'agent.completed',
-						source_session: ['A', 'B'],
-						source_sub: ['fan-in-chain-a'],
-						prompt: '{{CUE_SOURCE_OUTPUT}}',
-					},
-				],
+			const result = expectInvalidSub({
+				name: 'fan-in',
+				event: 'agent.completed',
+				source_session: ['A', 'B'],
+				source_sub: ['fan-in-chain-a'],
+				prompt: '{{CUE_SOURCE_OUTPUT}}',
 			});
-			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(
 				expect.arrayContaining([
 					expect.stringContaining('source_sub" length (1) must match "source_session" length (2)'),
@@ -849,18 +876,13 @@ subscriptions:
 		});
 
 		it('rejects source_sub array when source_session is a string', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'fan-in-invalid-shape',
-						event: 'agent.completed',
-						source_session: 'A',
-						source_sub: ['chain-a', 'chain-b'],
-						prompt: '{{CUE_SOURCE_OUTPUT}}',
-					},
-				],
+			const result = expectInvalidSub({
+				name: 'fan-in-invalid-shape',
+				event: 'agent.completed',
+				source_session: 'A',
+				source_sub: ['chain-a', 'chain-b'],
+				prompt: '{{CUE_SOURCE_OUTPUT}}',
 			});
-			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(
 				expect.arrayContaining([
 					expect.stringContaining(
@@ -874,18 +896,13 @@ subscriptions:
 			// Symmetric to the previous test - guards the opposite shape-mismatch
 			// branch (`source_session` is an array but `source_sub` is a plain
 			// string) so the error message stays specific.
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'fan-in-invalid-shape-2',
-						event: 'agent.completed',
-						source_session: ['A', 'B'],
-						source_sub: 'chain-a',
-						prompt: '{{CUE_SOURCE_OUTPUT}}',
-					},
-				],
+			const result = expectInvalidSub({
+				name: 'fan-in-invalid-shape-2',
+				event: 'agent.completed',
+				source_session: ['A', 'B'],
+				source_sub: 'chain-a',
+				prompt: '{{CUE_SOURCE_OUTPUT}}',
 			});
-			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(
 				expect.arrayContaining([
 					expect.stringContaining(
@@ -901,17 +918,12 @@ subscriptions:
 			// though source_session was undefined (the required-field check above
 			// already errored). Verify that only the required-field error is
 			// surfaced for the missing source_session, not the shape error.
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'missing-source-session',
-						event: 'agent.completed',
-						source_sub: ['chain-a'],
-						prompt: '{{CUE_SOURCE_OUTPUT}}',
-					},
-				],
+			const result = expectInvalidSub({
+				name: 'missing-source-session',
+				event: 'agent.completed',
+				source_sub: ['chain-a'],
+				prompt: '{{CUE_SOURCE_OUTPUT}}',
 			});
-			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(
 				expect.arrayContaining([expect.stringContaining('"source_session" is required')])
 			);
@@ -928,18 +940,13 @@ subscriptions:
 			// YAML `source_session: ~` parses to null. The shape-check guard
 			// must treat null the same as undefined so a `~` value doesn't
 			// produce both a required-field error AND a misleading shape error.
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'null-source-session',
-						event: 'agent.completed',
-						source_session: null,
-						source_sub: ['chain-a'],
-						prompt: '{{CUE_SOURCE_OUTPUT}}',
-					},
-				],
+			const result = expectInvalidSub({
+				name: 'null-source-session',
+				event: 'agent.completed',
+				source_session: null,
+				source_sub: ['chain-a'],
+				prompt: '{{CUE_SOURCE_OUTPUT}}',
 			});
-			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(
 				expect.arrayContaining([expect.stringContaining('"source_session" is required')])
 			);
@@ -953,24 +960,20 @@ subscriptions:
 		});
 
 		it('accepts prompt_file as alternative to prompt', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'test',
-						event: 'time.heartbeat',
-						prompt_file: '.maestro/prompts/test.md',
-						interval_minutes: 5,
-					},
-				],
+			expectValidSub({
+				name: 'test',
+				event: 'time.heartbeat',
+				prompt_file: '.maestro/prompts/test.md',
+				interval_minutes: 5,
 			});
-			expect(result.valid).toBe(true);
 		});
 
 		it('rejects subscription with neither prompt nor prompt_file', () => {
-			const result = validateCueConfig({
-				subscriptions: [{ name: 'test', event: 'time.heartbeat', interval_minutes: 5 }],
+			const result = expectInvalidSub({
+				name: 'test',
+				event: 'time.heartbeat',
+				interval_minutes: 5,
 			});
-			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(
 				expect.arrayContaining([
 					expect.stringContaining(
@@ -1023,17 +1026,12 @@ subscriptions:
 		it('rejects a fan-out subscription with empty fan_out_prompt_files array', () => {
 			// Empty array carries no prompts - don't let it slip past the
 			// "at least one prompt source" check.
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'empty-fan-out-files',
-						event: 'app.startup',
-						fan_out: ['A'],
-						fan_out_prompt_files: [],
-					},
-				],
+			const result = expectInvalidSub({
+				name: 'empty-fan-out-files',
+				event: 'app.startup',
+				fan_out: ['A'],
+				fan_out_prompt_files: [],
 			});
-			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(
 				expect.arrayContaining([
 					expect.stringContaining(
@@ -1079,10 +1077,29 @@ subscriptions:
 			);
 		});
 
-		it('rejects max_concurrent above 10', () => {
+		it.each([0, 1, 6, 10])('accepts max_concurrent_commands of %p (0 means off)', (value) => {
 			const result = validateCueConfig({
 				subscriptions: [],
-				settings: { max_concurrent: 11 },
+				settings: { max_concurrent_commands: value },
+			});
+			expect(result.valid).toBe(true);
+		});
+
+		it.each([-1, 11, 1.5, '6'])('rejects max_concurrent_commands of %p', (value) => {
+			const result = validateCueConfig({
+				subscriptions: [],
+				settings: { max_concurrent_commands: value },
+			});
+			expect(result.valid).toBe(false);
+			expect(result.errors).toEqual(
+				expect.arrayContaining([expect.stringContaining('max_concurrent_commands')])
+			);
+		});
+
+		it('rejects max_concurrent above 16', () => {
+			const result = validateCueConfig({
+				subscriptions: [],
+				settings: { max_concurrent: 17 },
 			});
 			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(
@@ -1120,10 +1137,10 @@ subscriptions:
 			);
 		});
 
-		it('rejects queue_size above 10000', () => {
+		it('rejects queue_size above the 5000 policy ceiling', () => {
 			const result = validateCueConfig({
 				subscriptions: [],
-				settings: { queue_size: 10001 },
+				settings: { queue_size: 5001 },
 			});
 			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(
@@ -1135,6 +1152,25 @@ subscriptions:
 			const result = validateCueConfig({
 				subscriptions: [],
 				settings: { queue_size: 0 },
+			});
+			expect(result.valid).toBe(true);
+		});
+
+		it.each([-1, 1.5, 1001, 'three'])('rejects failure_alert_threshold of %s', (value) => {
+			const result = validateCueConfig({
+				subscriptions: [],
+				settings: { failure_alert_threshold: value },
+			});
+			expect(result.valid).toBe(false);
+			expect(result.errors).toEqual(
+				expect.arrayContaining([expect.stringContaining('failure_alert_threshold')])
+			);
+		});
+
+		it.each([0, 3, 1000])('accepts failure_alert_threshold of %s', (value) => {
+			const result = validateCueConfig({
+				subscriptions: [],
+				settings: { failure_alert_threshold: value },
 			});
 			expect(result.valid).toBe(true);
 		});
@@ -1170,10 +1206,10 @@ subscriptions:
 			expect(result.valid).toBe(false);
 		});
 
-		it('rejects timeout_minutes above 1440 (24 hours)', () => {
+		it('rejects timeout_minutes above the 480 (8 hours) policy ceiling', () => {
 			const result = validateCueConfig({
 				subscriptions: [],
-				settings: { timeout_minutes: 1441 },
+				settings: { timeout_minutes: 481 },
 			});
 			expect(result.valid).toBe(false);
 		});
@@ -1191,158 +1227,116 @@ subscriptions:
 		// fan-in immediately on the first source's arrival, so the converging
 		// agent never fires.
 		it('rejects fan_in_timeout_minutes of 0 on a subscription', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'fanin',
-						event: 'agent.completed',
-						prompt: 'Do it',
-						source_session: ['a', 'b'],
-						fan_in_timeout_minutes: 0,
-					},
-				],
+			const result = expectInvalidSub({
+				name: 'fanin',
+				event: 'agent.completed',
+				prompt: 'Do it',
+				source_session: ['a', 'b'],
+				fan_in_timeout_minutes: 0,
 			});
-			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(
 				expect.arrayContaining([expect.stringContaining('fan_in_timeout_minutes')])
 			);
 		});
 
 		it('accepts valid fan_in_timeout_minutes values', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'fanin',
-						event: 'agent.completed',
-						prompt: 'Do it',
-						source_session: ['a', 'b'],
-						fan_in_timeout_minutes: 60,
-					},
-				],
+			expectValidSub({
+				name: 'fanin',
+				event: 'agent.completed',
+				prompt: 'Do it',
+				source_session: ['a', 'b'],
+				fan_in_timeout_minutes: 60,
 			});
-			expect(result.valid).toBe(true);
 		});
 
 		// `fan_out_ids` is the rename-stable mirror of `fan_out`. Mismatched
 		// length means the dispatcher would index out of bounds; an array
 		// containing non-strings would crash the id lookup.
 		it('rejects fan_out_ids whose length differs from fan_out', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'fanout',
-						event: 'time.heartbeat',
-						interval_minutes: 5,
-						prompt: 'Do it',
-						fan_out: ['a', 'b'],
-						fan_out_ids: ['id-a'],
-					},
-				],
+			const result = expectInvalidSub({
+				name: 'fanout',
+				event: 'time.heartbeat',
+				interval_minutes: 5,
+				prompt: 'Do it',
+				fan_out: ['a', 'b'],
+				fan_out_ids: ['id-a'],
 			});
-			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(
 				expect.arrayContaining([expect.stringContaining('fan_out_ids')])
 			);
 		});
 
 		it('accepts fan_out_ids when length matches fan_out', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'fanout',
-						event: 'time.heartbeat',
-						interval_minutes: 5,
-						prompt: 'Do it',
-						fan_out: ['a', 'b'],
-						fan_out_ids: ['id-a', 'id-b'],
-					},
-				],
+			expectValidSub({
+				name: 'fanout',
+				event: 'time.heartbeat',
+				interval_minutes: 5,
+				prompt: 'Do it',
+				fan_out: ['a', 'b'],
+				fan_out_ids: ['id-a', 'id-b'],
 			});
-			expect(result.valid).toBe(true);
 		});
 
 		it('requires prompt to be a non-empty string', () => {
-			const result = validateCueConfig({
-				subscriptions: [{ name: 'test', event: 'time.heartbeat', interval_minutes: 5 }],
-			});
-			expect(result.valid).toBe(false);
-			expect(result.errors).toEqual(expect.arrayContaining([expect.stringContaining('"prompt"')]));
+			expectInvalidSub({ name: 'test', event: 'time.heartbeat', interval_minutes: 5 }, '"prompt"');
 		});
 
 		it('accepts valid filter with string/number/boolean values', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'test',
-						event: 'file.changed',
-						prompt: 'Do it',
-						watch: 'src/**',
-						filter: { extension: '.ts', active: true, priority: 5 },
-					},
-				],
+			expectValidSub({
+				name: 'test',
+				event: 'file.changed',
+				prompt: 'Do it',
+				watch: 'src/**',
+				filter: { extension: '.ts', active: true, priority: 5 },
 			});
-			expect(result.valid).toBe(true);
 		});
 
 		it('rejects filter with nested object values', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'test',
-						event: 'file.changed',
-						prompt: 'Do it',
-						watch: 'src/**',
-						filter: { nested: { deep: 'value' } },
-					},
-				],
+			const result = expectInvalidSub({
+				name: 'test',
+				event: 'file.changed',
+				prompt: 'Do it',
+				watch: 'src/**',
+				filter: { nested: { deep: 'value' } },
 			});
-			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(
 				expect.arrayContaining([expect.stringContaining('filter key "nested"')])
 			);
 		});
 
 		it('rejects filter that is an array', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'test',
-						event: 'file.changed',
-						prompt: 'Do it',
-						watch: 'src/**',
-						filter: ['not', 'valid'],
-					},
-				],
+			const result = expectInvalidSub({
+				name: 'test',
+				event: 'file.changed',
+				prompt: 'Do it',
+				watch: 'src/**',
+				filter: ['not', 'valid'],
 			});
-			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(
 				expect.arrayContaining([expect.stringContaining('"filter" must be a plain object')])
 			);
 		});
 
 		it('rejects filter with null value', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'test',
-						event: 'file.changed',
-						prompt: 'Do it',
-						watch: 'src/**',
-						filter: null,
-					},
-				],
+			const result = expectInvalidSub({
+				name: 'test',
+				event: 'file.changed',
+				prompt: 'Do it',
+				watch: 'src/**',
+				filter: null,
 			});
-			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(
 				expect.arrayContaining([expect.stringContaining('"filter" must be a plain object')])
 			);
 		});
 
 		it('rejects unknown event types with a helpful message', () => {
-			const result = validateCueConfig({
-				subscriptions: [{ name: 'typo', event: 'file.change', prompt: 'Do it', watch: 'src/**' }],
+			const result = expectInvalidSub({
+				name: 'typo',
+				event: 'file.change',
+				prompt: 'Do it',
+				watch: 'src/**',
 			});
-			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(
 				expect.arrayContaining([expect.stringContaining('unknown event type "file.change"')])
 			);
@@ -1350,10 +1344,7 @@ subscriptions:
 		});
 
 		it('rejects completely bogus event types', () => {
-			const result = validateCueConfig({
-				subscriptions: [{ name: 'bogus', event: 'webhook.incoming', prompt: 'Run' }],
-			});
-			expect(result.valid).toBe(false);
+			const result = expectInvalidSub({ name: 'bogus', event: 'webhook.incoming', prompt: 'Run' });
 			expect(result.errors).toEqual(
 				expect.arrayContaining([expect.stringContaining('unknown event type "webhook.incoming"')])
 			);
@@ -1380,22 +1371,24 @@ subscriptions:
 		});
 
 		it('rejects invalid gh_state values for GitHub triggers', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{ name: 'test', event: 'github.pull_request', prompt: 'Run', gh_state: 'invalid' },
-				],
+			const result = expectInvalidSub({
+				name: 'test',
+				event: 'github.pull_request',
+				prompt: 'Run',
+				gh_state: 'invalid',
 			});
-			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(
 				expect.arrayContaining([expect.stringContaining('"gh_state" must be one of')])
 			);
 		});
 
 		it('rejects gh_state "merged" for github.issue events', () => {
-			const result = validateCueConfig({
-				subscriptions: [{ name: 'test', event: 'github.issue', prompt: 'Run', gh_state: 'merged' }],
+			const result = expectInvalidSub({
+				name: 'test',
+				event: 'github.issue',
+				prompt: 'Run',
+				gh_state: 'merged',
 			});
-			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(
 				expect.arrayContaining([
 					expect.stringContaining('"merged" is only valid for github.pull_request'),
@@ -1416,161 +1409,129 @@ subscriptions:
 		});
 
 		describe('action: command', () => {
-			it('accepts a shell command subscription with no prompt', () => {
-				const result = validateCueConfig({
-					subscriptions: [
-						{
-							name: 'lint',
-							event: 'time.heartbeat',
-							interval_minutes: 5,
-							action: 'command',
-							command: { mode: 'shell', shell: 'npm run lint' },
-						},
-					],
-				});
-				expect(result.valid).toBe(true);
-				expect(result.errors).toHaveLength(0);
-			});
-
-			it('accepts a cli send subscription with target', () => {
-				const result = validateCueConfig({
-					subscriptions: [
-						{
-							name: 'forward',
-							event: 'agent.completed',
-							source_session: 'researcher',
-							source_sub: 'researcher-step',
-							action: 'command',
-							command: {
-								mode: 'cli',
-								cli: { command: 'send', target: '{{CUE_FROM_AGENT}}' },
-							},
-						},
-					],
-				});
-				expect(result.valid).toBe(true);
-				expect(result.errors).toHaveLength(0);
+			it.each([
+				[
+					'accepts a shell command subscription with no prompt',
+					{
+						name: 'lint',
+						event: 'time.heartbeat',
+						interval_minutes: 5,
+						action: 'command',
+						command: { mode: 'shell', shell: 'npm run lint' },
+					},
+				],
+				[
+					'accepts a cli send subscription with target',
+					{
+						name: 'forward',
+						event: 'agent.completed',
+						source_session: 'researcher',
+						source_sub: 'researcher-step',
+						action: 'command',
+						command: { mode: 'cli', cli: { command: 'send', target: '{{CUE_FROM_AGENT}}' } },
+					},
+				],
+			] as const)('%s', (_label, sub) => {
+				expectValidSub(sub);
 			});
 
 			it('rejects a command subscription missing the command field', () => {
-				const result = validateCueConfig({
-					subscriptions: [
-						{
-							name: 'broken',
-							event: 'time.heartbeat',
-							interval_minutes: 5,
-							action: 'command',
-						},
-					],
+				const result = expectInvalidSub({
+					name: 'broken',
+					event: 'time.heartbeat',
+					interval_minutes: 5,
+					action: 'command',
 				});
-				expect(result.valid).toBe(false);
 				expect(result.errors).toEqual(
 					expect.arrayContaining([expect.stringContaining('"command" is required')])
 				);
 			});
 
 			it('rejects a shell command with empty shell string', () => {
-				const result = validateCueConfig({
-					subscriptions: [
-						{
-							name: 'broken',
-							event: 'time.heartbeat',
-							interval_minutes: 5,
-							action: 'command',
-							command: { mode: 'shell', shell: '   ' },
-						},
-					],
+				const result = expectInvalidSub({
+					name: 'broken',
+					event: 'time.heartbeat',
+					interval_minutes: 5,
+					action: 'command',
+					command: { mode: 'shell', shell: '   ' },
 				});
-				expect(result.valid).toBe(false);
 				expect(result.errors).toEqual(
 					expect.arrayContaining([expect.stringContaining('"command.shell" is required')])
 				);
 			});
 
 			it('rejects a cli command with missing target', () => {
-				const result = validateCueConfig({
-					subscriptions: [
-						{
-							name: 'broken',
-							event: 'agent.completed',
-							source_session: 'a',
-							action: 'command',
-							command: { mode: 'cli', cli: { command: 'send', target: '' } },
-						},
-					],
+				const result = expectInvalidSub({
+					name: 'broken',
+					event: 'agent.completed',
+					source_session: 'a',
+					action: 'command',
+					command: { mode: 'cli', cli: { command: 'send', target: '' } },
 				});
-				expect(result.valid).toBe(false);
 				expect(result.errors).toEqual(
 					expect.arrayContaining([expect.stringContaining('"command.cli.target" is required')])
 				);
 			});
 
-			it('rejects a cli command with unsupported sub-command', () => {
-				const result = validateCueConfig({
-					subscriptions: [
-						{
-							name: 'broken',
-							event: 'agent.completed',
-							source_session: 'a',
-							action: 'command',
-							command: { mode: 'cli', cli: { command: 'broadcast', target: 'x' } },
-						},
-					],
+			it('rejects a cli command whose tab is blank', () => {
+				const result = expectInvalidSub({
+					name: 'broken',
+					event: 'time.once',
+					fire_at: '2030-01-01T10:00:00.000Z',
+					action: 'command',
+					command: { mode: 'cli', cli: { command: 'send', target: 'x', tab: '  ' } },
 				});
-				expect(result.valid).toBe(false);
+				expect(result.errors).toEqual(
+					expect.arrayContaining([expect.stringContaining('"command.cli.tab" must be a non-empty')])
+				);
+			});
+
+			it('rejects a cli command with unsupported sub-command', () => {
+				const result = expectInvalidSub({
+					name: 'broken',
+					event: 'agent.completed',
+					source_session: 'a',
+					action: 'command',
+					command: { mode: 'cli', cli: { command: 'broadcast', target: 'x' } },
+				});
 				expect(result.errors).toEqual(
 					expect.arrayContaining([expect.stringContaining('"command.cli.command" must be "send"')])
 				);
 			});
 
 			it('rejects an unknown action value', () => {
-				const result = validateCueConfig({
-					subscriptions: [
-						{
-							name: 'bad',
-							event: 'time.heartbeat',
-							interval_minutes: 5,
-							prompt: 'x',
-							action: 'invalid',
-						},
-					],
+				const result = expectInvalidSub({
+					name: 'bad',
+					event: 'time.heartbeat',
+					interval_minutes: 5,
+					prompt: 'x',
+					action: 'invalid',
 				});
-				expect(result.valid).toBe(false);
 				expect(result.errors).toEqual(
 					expect.arrayContaining([expect.stringContaining('"action" must be')])
 				);
 			});
 
 			it('rejects an unknown command.mode', () => {
-				const result = validateCueConfig({
-					subscriptions: [
-						{
-							name: 'bad',
-							event: 'time.heartbeat',
-							interval_minutes: 5,
-							action: 'command',
-							command: { mode: 'rocket', shell: 'true' },
-						},
-					],
+				const result = expectInvalidSub({
+					name: 'bad',
+					event: 'time.heartbeat',
+					interval_minutes: 5,
+					action: 'command',
+					command: { mode: 'rocket', shell: 'true' },
 				});
-				expect(result.valid).toBe(false);
 				expect(result.errors).toEqual(
 					expect.arrayContaining([expect.stringContaining('"command.mode" must be')])
 				);
 			});
 
 			it('still requires prompt or prompt_file when action is "prompt" (or omitted)', () => {
-				const result = validateCueConfig({
-					subscriptions: [
-						{
-							name: 'no-prompt',
-							event: 'time.heartbeat',
-							interval_minutes: 5,
-							action: 'prompt',
-						},
-					],
+				const result = expectInvalidSub({
+					name: 'no-prompt',
+					event: 'time.heartbeat',
+					interval_minutes: 5,
+					action: 'prompt',
 				});
-				expect(result.valid).toBe(false);
 				expect(result.errors).toEqual(
 					expect.arrayContaining([expect.stringContaining('"prompt", "prompt_file"')])
 				);
@@ -1580,8 +1541,7 @@ subscriptions:
 
 	describe('loadCueConfig with GitHub events', () => {
 		it('parses repo and poll_minutes from YAML', () => {
-			mockExistsSync.mockReturnValue(true);
-			mockReadFileSync.mockReturnValue(`
+			const result = loadYaml(`
 subscriptions:
   - name: pr-watch
     event: github.pull_request
@@ -1589,217 +1549,160 @@ subscriptions:
     repo: owner/repo
     poll_minutes: 10
 `);
-
-			const result = loadCueConfig('/projects/test');
 			expect(result).not.toBeNull();
 			expect(result!.subscriptions[0].repo).toBe('owner/repo');
 			expect(result!.subscriptions[0].poll_minutes).toBe(10);
 		});
 
 		it('defaults poll_minutes to undefined when not specified', () => {
-			mockExistsSync.mockReturnValue(true);
-			mockReadFileSync.mockReturnValue(`
+			const result = loadYaml(`
 subscriptions:
   - name: issue-watch
     event: github.issue
     prompt: Triage issue
 `);
-
-			const result = loadCueConfig('/projects/test');
 			expect(result).not.toBeNull();
 			expect(result!.subscriptions[0].poll_minutes).toBeUndefined();
 			expect(result!.subscriptions[0].repo).toBeUndefined();
 		});
 
 		it('parses gh_state from YAML', () => {
-			mockExistsSync.mockReturnValue(true);
-			mockReadFileSync.mockReturnValue(`
+			const result = loadYaml(`
 subscriptions:
   - name: merged-prs
     event: github.pull_request
     prompt: Review merged PR
     gh_state: merged
 `);
-
-			const result = loadCueConfig('/projects/test');
 			expect(result).not.toBeNull();
 			expect(result!.subscriptions[0].gh_state).toBe('merged');
 		});
 
 		it('ignores invalid gh_state values during parsing', () => {
-			mockExistsSync.mockReturnValue(true);
-			mockReadFileSync.mockReturnValue(`
+			const result = loadYaml(`
 subscriptions:
   - name: bad-state
     event: github.pull_request
     prompt: Review
     gh_state: invalid
 `);
-
-			const result = loadCueConfig('/projects/test');
 			expect(result).not.toBeNull();
 			expect(result!.subscriptions[0].gh_state).toBeUndefined();
 		});
 
 		it('defaults gh_state to undefined when not specified', () => {
-			mockExistsSync.mockReturnValue(true);
-			mockReadFileSync.mockReturnValue(`
+			const result = loadYaml(`
 subscriptions:
   - name: pr-watch
     event: github.pull_request
     prompt: Review
 `);
-
-			const result = loadCueConfig('/projects/test');
 			expect(result).not.toBeNull();
 			expect(result!.subscriptions[0].gh_state).toBeUndefined();
 		});
 	});
 
 	describe('validateCueConfig for GitHub events', () => {
-		it('accepts valid github.pull_request subscription', () => {
-			const result = validateCueConfig({
-				subscriptions: [{ name: 'pr-watch', event: 'github.pull_request', prompt: 'Review it' }],
-			});
-			expect(result.valid).toBe(true);
-			expect(result.errors).toHaveLength(0);
-		});
-
-		it('accepts github.pull_request with repo and poll_minutes', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'pr-watch',
-						event: 'github.pull_request',
-						prompt: 'Review it',
-						repo: 'owner/repo',
-						poll_minutes: 10,
-					},
-				],
-			});
-			expect(result.valid).toBe(true);
-			expect(result.errors).toHaveLength(0);
+		it.each([
+			[
+				'accepts valid github.pull_request subscription',
+				{ name: 'pr-watch', event: 'github.pull_request', prompt: 'Review it' },
+			],
+			[
+				'accepts github.pull_request with repo and poll_minutes',
+				{
+					name: 'pr-watch',
+					event: 'github.pull_request',
+					prompt: 'Review it',
+					repo: 'owner/repo',
+					poll_minutes: 10,
+				},
+			],
+		] as const)('%s', (_label, sub) => {
+			expectValidSub(sub);
 		});
 
 		it('rejects github.pull_request with poll_minutes < 1', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'pr-watch',
-						event: 'github.pull_request',
-						prompt: 'Review',
-						poll_minutes: 0.5,
-					},
-				],
+			const result = expectInvalidSub({
+				name: 'pr-watch',
+				event: 'github.pull_request',
+				prompt: 'Review',
+				poll_minutes: 0.5,
 			});
-			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(
 				expect.arrayContaining([expect.stringContaining('poll_minutes')])
 			);
 		});
 
 		it('rejects github.pull_request with poll_minutes = 0', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'pr-watch',
-						event: 'github.pull_request',
-						prompt: 'Review',
-						poll_minutes: 0,
-					},
-				],
+			const result = expectInvalidSub({
+				name: 'pr-watch',
+				event: 'github.pull_request',
+				prompt: 'Review',
+				poll_minutes: 0,
 			});
-			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(
 				expect.arrayContaining([expect.stringContaining('poll_minutes')])
 			);
 		});
 
 		it('rejects github.issue with non-string repo', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'issue-watch',
-						event: 'github.issue',
-						prompt: 'Triage',
-						repo: 123,
-					},
-				],
+			const result = expectInvalidSub({
+				name: 'issue-watch',
+				event: 'github.issue',
+				prompt: 'Triage',
+				repo: 123,
 			});
-			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(
 				expect.arrayContaining([expect.stringContaining('"repo" must be a string')])
 			);
 		});
 
 		it('accepts github.issue with filter', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'issue-watch',
-						event: 'github.issue',
-						prompt: 'Triage',
-						filter: { author: 'octocat', labels: 'bug' },
-					},
-				],
+			expectValidSub({
+				name: 'issue-watch',
+				event: 'github.issue',
+				prompt: 'Triage',
+				filter: { author: 'octocat', labels: 'bug' },
 			});
-			expect(result.valid).toBe(true);
-			expect(result.errors).toHaveLength(0);
 		});
 	});
 
 	describe('validateCueConfig for task.pending events', () => {
 		it('accepts valid task.pending subscription', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'task-queue',
-						event: 'task.pending',
-						prompt: 'Process tasks',
-						watch: 'tasks/**/*.md',
-					},
-				],
+			expectValidSub({
+				name: 'task-queue',
+				event: 'task.pending',
+				prompt: 'Process tasks',
+				watch: 'tasks/**/*.md',
 			});
-			expect(result.valid).toBe(true);
-			expect(result.errors).toHaveLength(0);
 		});
 
 		it('requires watch for task.pending', () => {
-			const result = validateCueConfig({
-				subscriptions: [{ name: 'task-queue', event: 'task.pending', prompt: 'Process tasks' }],
-			});
-			expect(result.valid).toBe(false);
-			expect(result.errors).toEqual(expect.arrayContaining([expect.stringContaining('watch')]));
+			expectInvalidSub(
+				{ name: 'task-queue', event: 'task.pending', prompt: 'Process tasks' },
+				'watch'
+			);
 		});
 
 		it('accepts task.pending with poll_minutes', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'task-queue',
-						event: 'task.pending',
-						prompt: 'Process',
-						watch: 'tasks/**/*.md',
-						poll_minutes: 5,
-					},
-				],
+			expectValidSub({
+				name: 'task-queue',
+				event: 'task.pending',
+				prompt: 'Process',
+				watch: 'tasks/**/*.md',
+				poll_minutes: 5,
 			});
-			expect(result.valid).toBe(true);
 		});
 
 		it('rejects task.pending with poll_minutes < 1', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'task-queue',
-						event: 'task.pending',
-						prompt: 'Process',
-						watch: 'tasks/**/*.md',
-						poll_minutes: 0,
-					},
-				],
+			const result = expectInvalidSub({
+				name: 'task-queue',
+				event: 'task.pending',
+				prompt: 'Process',
+				watch: 'tasks/**/*.md',
+				poll_minutes: 0,
 			});
-			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(
 				expect.arrayContaining([expect.stringContaining('poll_minutes')])
 			);
@@ -1807,108 +1710,95 @@ subscriptions:
 	});
 
 	describe('validateCueConfig for webhook.received events', () => {
-		it('accepts a webhook subscription with secret_env', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'pr-review',
-						event: 'webhook.received',
-						prompt: 'Review',
-						webhook: { path: 'gh-pr', secret_env: 'GH_WEBHOOK_SECRET' },
-					},
-				],
-			});
-			expect(result.valid).toBe(true);
-			expect(result.errors).toHaveLength(0);
+		it.each([
+			[
+				'accepts a webhook subscription with secret_env',
+				{
+					name: 'pr-review',
+					event: 'webhook.received',
+					prompt: 'Review',
+					webhook: { path: 'gh-pr', secret_env: 'GH_WEBHOOK_SECRET' },
+				},
+			],
+			[
+				'accepts a literal secret with a signature header',
+				{
+					name: 'pr-review',
+					event: 'webhook.received',
+					prompt: 'Review',
+					webhook: { secret: 'shhh-super-secret-16', signature_header: 'X-Hub-Signature-256' },
+				},
+			],
+		] as const)('%s', (_label, sub) => {
+			expectValidSub(sub);
 		});
 
-		it('accepts a literal secret with a signature header', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'pr-review',
-						event: 'webhook.received',
-						prompt: 'Review',
-						webhook: { secret: 'shhh', signature_header: 'X-Hub-Signature-256' },
-					},
-				],
+		it('rejects a literal webhook secret shorter than 16 characters', () => {
+			const result = expectInvalidSub({
+				name: 'pr-review',
+				event: 'webhook.received',
+				prompt: 'Review',
+				webhook: { secret: 'short-secret', signature_header: 'X-Hub-Signature-256' },
 			});
-			expect(result.valid).toBe(true);
+			expect(result.errors).toEqual(
+				expect.arrayContaining([expect.stringContaining('at least 16 characters')])
+			);
 		});
 
 		it('requires a webhook block', () => {
-			const result = validateCueConfig({
-				subscriptions: [{ name: 'pr-review', event: 'webhook.received', prompt: 'Review' }],
+			const result = expectInvalidSub({
+				name: 'pr-review',
+				event: 'webhook.received',
+				prompt: 'Review',
 			});
-			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(
 				expect.arrayContaining([expect.stringContaining('"webhook" is required')])
 			);
 		});
 
 		it('rejects a webhook with no secret at all', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'pr-review',
-						event: 'webhook.received',
-						prompt: 'Review',
-						webhook: { path: 'gh-pr' },
-					},
-				],
+			const result = expectInvalidSub({
+				name: 'pr-review',
+				event: 'webhook.received',
+				prompt: 'Review',
+				webhook: { path: 'gh-pr' },
 			});
-			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(
 				expect.arrayContaining([expect.stringContaining('webhook.secret_env')])
 			);
 		});
 
 		it('rejects secret and secret_env together', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'pr-review',
-						event: 'webhook.received',
-						prompt: 'Review',
-						webhook: { secret: 'shhh', secret_env: 'GH_WEBHOOK_SECRET' },
-					},
-				],
+			const result = expectInvalidSub({
+				name: 'pr-review',
+				event: 'webhook.received',
+				prompt: 'Review',
+				webhook: { secret: 'shhh', secret_env: 'GH_WEBHOOK_SECRET' },
 			});
-			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(
 				expect.arrayContaining([expect.stringContaining('mutually exclusive')])
 			);
 		});
 
 		it('rejects a path that slugs to nothing', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'pr-review',
-						event: 'webhook.received',
-						prompt: 'Review',
-						webhook: { path: '///', secret_env: 'GH_WEBHOOK_SECRET' },
-					},
-				],
+			const result = expectInvalidSub({
+				name: 'pr-review',
+				event: 'webhook.received',
+				prompt: 'Review',
+				webhook: { path: '///', secret_env: 'GH_WEBHOOK_SECRET' },
 			});
-			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(
 				expect.arrayContaining([expect.stringContaining('webhook.path')])
 			);
 		});
 
 		it('rejects a non-string webhook field', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'pr-review',
-						event: 'webhook.received',
-						prompt: 'Review',
-						webhook: { path: 42, secret_env: 'GH_WEBHOOK_SECRET' },
-					},
-				],
+			const result = expectInvalidSub({
+				name: 'pr-review',
+				event: 'webhook.received',
+				prompt: 'Review',
+				webhook: { path: 42, secret_env: 'GH_WEBHOOK_SECRET' },
 			});
-			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(
 				expect.arrayContaining([expect.stringContaining('must be a string')])
 			);
@@ -1943,8 +1833,7 @@ subscriptions:
 
 	describe('loadCueConfig with task.pending', () => {
 		it('parses watch and poll_minutes from YAML', () => {
-			mockExistsSync.mockReturnValue(true);
-			mockReadFileSync.mockReturnValue(`
+			const result = loadYaml(`
 subscriptions:
   - name: task-queue
     event: task.pending
@@ -1952,8 +1841,6 @@ subscriptions:
     watch: "tasks/**/*.md"
     poll_minutes: 2
 `);
-
-			const result = loadCueConfig('/projects/test');
 			expect(result).not.toBeNull();
 			expect(result!.subscriptions[0].event).toBe('task.pending');
 			expect(result!.subscriptions[0].watch).toBe('tasks/**/*.md');
@@ -1963,8 +1850,7 @@ subscriptions:
 
 	describe('loadCueConfig with agent_id', () => {
 		it('parses agent_id from YAML', () => {
-			mockExistsSync.mockReturnValue(true);
-			mockReadFileSync.mockReturnValue(`
+			const result = loadYaml(`
 subscriptions:
   - name: bound-sub
     event: time.heartbeat
@@ -1972,30 +1858,24 @@ subscriptions:
     interval_minutes: 5
     agent_id: session-abc-123
 `);
-
-			const result = loadCueConfig('/projects/test');
 			expect(result).not.toBeNull();
 			expect(result!.subscriptions[0].agent_id).toBe('session-abc-123');
 		});
 
 		it('defaults agent_id to undefined when not specified', () => {
-			mockExistsSync.mockReturnValue(true);
-			mockReadFileSync.mockReturnValue(`
+			const result = loadYaml(`
 subscriptions:
   - name: unbound-sub
     event: time.heartbeat
     prompt: Do something
     interval_minutes: 5
 `);
-
-			const result = loadCueConfig('/projects/test');
 			expect(result).not.toBeNull();
 			expect(result!.subscriptions[0].agent_id).toBeUndefined();
 		});
 
 		it('ignores non-string agent_id', () => {
-			mockExistsSync.mockReturnValue(true);
-			mockReadFileSync.mockReturnValue(`
+			const result = loadYaml(`
 subscriptions:
   - name: bad-id
     event: time.heartbeat
@@ -2003,8 +1883,6 @@ subscriptions:
     interval_minutes: 5
     agent_id: 12345
 `);
-
-			const result = loadCueConfig('/projects/test');
 			expect(result).not.toBeNull();
 			expect(result!.subscriptions[0].agent_id).toBeUndefined();
 		});
@@ -2012,8 +1890,7 @@ subscriptions:
 
 	describe('loadCueConfig with label', () => {
 		it('parses label field from YAML', () => {
-			mockExistsSync.mockReturnValue(true);
-			mockReadFileSync.mockReturnValue(`
+			const result = loadYaml(`
 subscriptions:
   - name: morning-check
     event: time.heartbeat
@@ -2021,30 +1898,24 @@ subscriptions:
     interval_minutes: 60
     label: Morning Check
 `);
-
-			const result = loadCueConfig('/projects/test');
 			expect(result).not.toBeNull();
 			expect(result!.subscriptions[0].label).toBe('Morning Check');
 		});
 
 		it('defaults label to undefined when not specified', () => {
-			mockExistsSync.mockReturnValue(true);
-			mockReadFileSync.mockReturnValue(`
+			const result = loadYaml(`
 subscriptions:
   - name: no-label
     event: time.heartbeat
     prompt: Do stuff
     interval_minutes: 5
 `);
-
-			const result = loadCueConfig('/projects/test');
 			expect(result).not.toBeNull();
 			expect(result!.subscriptions[0].label).toBeUndefined();
 		});
 
 		it('ignores non-string label values', () => {
-			mockExistsSync.mockReturnValue(true);
-			mockReadFileSync.mockReturnValue(`
+			const result = loadYaml(`
 subscriptions:
   - name: bad-label
     event: time.heartbeat
@@ -2052,8 +1923,6 @@ subscriptions:
     interval_minutes: 5
     label: 12345
 `);
-
-			const result = loadCueConfig('/projects/test');
 			expect(result).not.toBeNull();
 			expect(result!.subscriptions[0].label).toBeUndefined();
 		});
@@ -2061,8 +1930,7 @@ subscriptions:
 
 	describe('loadCueConfig with filter', () => {
 		it('parses filter field from YAML', () => {
-			mockExistsSync.mockReturnValue(true);
-			mockReadFileSync.mockReturnValue(`
+			const result = loadYaml(`
 subscriptions:
   - name: ts-only
     event: file.changed
@@ -2072,8 +1940,6 @@ subscriptions:
       extension: ".ts"
       path: "!*.test.ts"
 `);
-
-			const result = loadCueConfig('/projects/test');
 			expect(result).not.toBeNull();
 			expect(result!.subscriptions[0].filter).toEqual({
 				extension: '.ts',
@@ -2082,8 +1948,7 @@ subscriptions:
 		});
 
 		it('parses filter with boolean and numeric values', () => {
-			mockExistsSync.mockReturnValue(true);
-			mockReadFileSync.mockReturnValue(`
+			const result = loadYaml(`
 subscriptions:
   - name: filtered
     event: agent.completed
@@ -2093,8 +1958,6 @@ subscriptions:
       active: true
       exitCode: 0
 `);
-
-			const result = loadCueConfig('/projects/test');
 			expect(result).not.toBeNull();
 			expect(result!.subscriptions[0].filter).toEqual({
 				active: true,
@@ -2105,12 +1968,12 @@ subscriptions:
 
 	describe('validateCueConfig - name validation', () => {
 		it('rejects empty string subscription name', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{ name: '', event: 'time.heartbeat', prompt: 'Do it', interval_minutes: 5 },
-				],
+			const result = expectInvalidSub({
+				name: '',
+				event: 'time.heartbeat',
+				prompt: 'Do it',
+				interval_minutes: 5,
 			});
-			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(
 				expect.arrayContaining([
 					expect.stringContaining('"name" is required and must be a non-empty string'),
@@ -2119,12 +1982,12 @@ subscriptions:
 		});
 
 		it('rejects whitespace-only subscription name', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{ name: '   ', event: 'time.heartbeat', prompt: 'Do it', interval_minutes: 5 },
-				],
+			const result = expectInvalidSub({
+				name: ' ',
+				event: 'time.heartbeat',
+				prompt: 'Do it',
+				interval_minutes: 5,
 			});
-			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(
 				expect.arrayContaining([
 					expect.stringContaining('"name" is required and must be a non-empty string'),
@@ -2175,51 +2038,36 @@ subscriptions:
 
 	describe('validateCueConfig - schedule_times range validation', () => {
 		it('rejects schedule_times with hour out of range (25:00)', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'test',
-						event: 'time.scheduled',
-						prompt: 'Do it',
-						schedule_times: ['25:00'],
-					},
-				],
+			const result = expectInvalidSub({
+				name: 'test',
+				event: 'time.scheduled',
+				prompt: 'Do it',
+				schedule_times: ['25:00'],
 			});
-			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(
 				expect.arrayContaining([expect.stringContaining('invalid hour (0-23) or minute (0-59)')])
 			);
 		});
 
 		it('rejects schedule_times with minute out of range (12:60)', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'test',
-						event: 'time.scheduled',
-						prompt: 'Do it',
-						schedule_times: ['12:60'],
-					},
-				],
+			const result = expectInvalidSub({
+				name: 'test',
+				event: 'time.scheduled',
+				prompt: 'Do it',
+				schedule_times: ['12:60'],
 			});
-			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(
 				expect.arrayContaining([expect.stringContaining('invalid hour (0-23) or minute (0-59)')])
 			);
 		});
 
 		it('rejects schedule_times with both hour and minute out of range (99:99)', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'test',
-						event: 'time.scheduled',
-						prompt: 'Do it',
-						schedule_times: ['99:99'],
-					},
-				],
+			const result = expectInvalidSub({
+				name: 'test',
+				event: 'time.scheduled',
+				prompt: 'Do it',
+				schedule_times: ['99:99'],
 			});
-			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(
 				expect.arrayContaining([expect.stringContaining('invalid hour (0-23) or minute (0-59)')])
 			);
@@ -2261,17 +2109,12 @@ subscriptions:
 		// pad to two digits so the trigger source's includes-check still matches
 		// the wall clock.
 		it('accepts schedule_times with single-digit hour (6:30)', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'test',
-						event: 'time.scheduled',
-						prompt: 'Do it',
-						schedule_times: ['6:30'],
-					},
-				],
+			expectValidSub({
+				name: 'test',
+				event: 'time.scheduled',
+				prompt: 'Do it',
+				schedule_times: ['6:30'],
 			});
-			expect(result.valid).toBe(true);
 		});
 
 		it('normalizes single-digit hours to HH:MM when loading the config', () => {
@@ -2295,18 +2138,10 @@ subscriptions:
 
 	describe('validateCueConfig - interval_minutes upper bound', () => {
 		it('rejects interval_minutes above 10080 (7 days)', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'test',
-						event: 'time.heartbeat',
-						prompt: 'Do it',
-						interval_minutes: 10081,
-					},
-				],
-			});
-			expect(result.valid).toBe(false);
-			expect(result.errors).toEqual(expect.arrayContaining([expect.stringContaining('10080')]));
+			expectInvalidSub(
+				{ name: 'test', event: 'time.heartbeat', prompt: 'Do it', interval_minutes: 10081 },
+				'10080'
+			);
 		});
 
 		it('accepts interval_minutes at upper bound (10080)', () => {
@@ -2325,34 +2160,24 @@ subscriptions:
 		});
 
 		it('rejects NaN interval_minutes', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'test',
-						event: 'time.heartbeat',
-						prompt: 'Do it',
-						interval_minutes: NaN,
-					},
-				],
+			const result = expectInvalidSub({
+				name: 'test',
+				event: 'time.heartbeat',
+				prompt: 'Do it',
+				interval_minutes: NaN,
 			});
-			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(
 				expect.arrayContaining([expect.stringContaining('interval_minutes')])
 			);
 		});
 
 		it('rejects Infinity interval_minutes', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'test',
-						event: 'time.heartbeat',
-						prompt: 'Do it',
-						interval_minutes: Infinity,
-					},
-				],
+			const result = expectInvalidSub({
+				name: 'test',
+				event: 'time.heartbeat',
+				prompt: 'Do it',
+				interval_minutes: Infinity,
 			});
-			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(
 				expect.arrayContaining([expect.stringContaining('interval_minutes')])
 			);
@@ -2376,78 +2201,52 @@ subscriptions:
 
 	describe('watch glob validation (Fix 6)', () => {
 		it('accepts valid glob pattern for file.changed', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'good-glob',
-						event: 'file.changed',
-						prompt: 'test',
-						watch: '**/*.ts',
-					},
-				],
+			expectValidSub({
+				name: 'good-glob',
+				event: 'file.changed',
+				prompt: 'test',
+				watch: '**/*.ts',
 			});
-			expect(result.valid).toBe(true);
 		});
 
 		it('accepts valid glob pattern for task.pending', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'good-task-glob',
-						event: 'task.pending',
-						prompt: 'test',
-						watch: 'docs/**/*.md',
-					},
-				],
+			expectValidSub({
+				name: 'good-task-glob',
+				event: 'task.pending',
+				prompt: 'test',
+				watch: 'docs/**/*.md',
 			});
-			expect(result.valid).toBe(true);
 		});
 
 		it('rejects empty watch string for file.changed', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'empty-glob',
-						event: 'file.changed',
-						prompt: 'test',
-						watch: '',
-					},
-				],
+			const result = expectInvalidSub({
+				name: 'empty-glob',
+				event: 'file.changed',
+				prompt: 'test',
+				watch: '',
 			});
-			expect(result.valid).toBe(false);
 			expect(result.errors.some((e: string) => e.includes('watch'))).toBe(true);
 		});
 
 		it('rejects empty watch string for task.pending', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'empty-task-glob',
-						event: 'task.pending',
-						prompt: 'test',
-						watch: '',
-					},
-				],
+			const result = expectInvalidSub({
+				name: 'empty-task-glob',
+				event: 'task.pending',
+				prompt: 'test',
+				watch: '',
 			});
-			expect(result.valid).toBe(false);
 			expect(result.errors.some((e: string) => e.includes('watch'))).toBe(true);
 		});
 
 		it('picomatch accepts unbalanced bracket pattern without throwing', () => {
 			// picomatch treats [*.ts as a literal - it does NOT throw
 			// so the try/catch validation passes it as valid
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'unbalanced-bracket',
-						event: 'file.changed',
-						prompt: 'test',
-						watch: '[*.ts',
-					},
-				],
+			expectValidSub({
+				name: 'unbalanced-bracket',
+				event: 'file.changed',
+				prompt: 'test',
+				watch: '[*.ts',
 			});
-			// picomatch does not throw on this pattern, so validation passes
-			expect(result.valid).toBe(true);
 		});
 
 		it('accepts complex valid glob patterns', () => {
@@ -2469,25 +2268,19 @@ subscriptions:
 		});
 
 		it('rejects non-string watch value for file.changed', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'non-string-watch',
-						event: 'file.changed',
-						prompt: 'test',
-						watch: 123 as unknown as string,
-					},
-				],
+			const result = expectInvalidSub({
+				name: 'non-string-watch',
+				event: 'file.changed',
+				prompt: 'test',
+				watch: 123 as unknown as string,
 			});
-			expect(result.valid).toBe(false);
 			expect(result.errors.some((e: string) => e.includes('watch'))).toBe(true);
 		});
 	});
 
 	describe('loadCueConfig with filter (continued)', () => {
 		it('ignores filter with invalid nested values', () => {
-			mockExistsSync.mockReturnValue(true);
-			mockReadFileSync.mockReturnValue(`
+			const result = loadYaml(`
 subscriptions:
   - name: bad-filter
     event: file.changed
@@ -2497,67 +2290,36 @@ subscriptions:
       nested:
         deep: value
 `);
-
-			const result = loadCueConfig('/projects/test');
 			expect(result).not.toBeNull();
 			expect(result!.subscriptions[0].filter).toBeUndefined();
 		});
 	});
 
 	describe('validateCueConfig - app.startup', () => {
-		it('accepts a minimal app.startup subscription', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'init',
-						event: 'app.startup',
-						prompt: 'Set up workspace',
-					},
-				],
-			});
-			expect(result.valid).toBe(true);
-			expect(result.errors).toHaveLength(0);
-		});
-
-		it('accepts app.startup with optional filter', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'init-filtered',
-						event: 'app.startup',
-						prompt: 'Set up workspace',
-						filter: { reason: 'engine_start' },
-					},
-				],
-			});
-			expect(result.valid).toBe(true);
-			expect(result.errors).toHaveLength(0);
-		});
-
-		it('accepts app.startup with prompt_file instead of prompt', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'init-file',
-						event: 'app.startup',
-						prompt_file: 'prompts/init.md',
-					},
-				],
-			});
-			expect(result.valid).toBe(true);
-			expect(result.errors).toHaveLength(0);
+		it.each([
+			[
+				'accepts a minimal app.startup subscription',
+				{ name: 'init', event: 'app.startup', prompt: 'Set up workspace' },
+			],
+			[
+				'accepts app.startup with optional filter',
+				{
+					name: 'init-filtered',
+					event: 'app.startup',
+					prompt: 'Set up workspace',
+					filter: { reason: 'engine_start' },
+				},
+			],
+			[
+				'accepts app.startup with prompt_file instead of prompt',
+				{ name: 'init-file', event: 'app.startup', prompt_file: 'prompts/init.md' },
+			],
+		] as const)('%s', (_label, sub) => {
+			expectValidSub(sub);
 		});
 
 		it('rejects app.startup without prompt or prompt_file', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						name: 'init-no-prompt',
-						event: 'app.startup',
-					},
-				],
-			});
-			expect(result.valid).toBe(false);
+			const result = expectInvalidSub({ name: 'init-no-prompt', event: 'app.startup' });
 			expect(result.errors).toEqual(
 				expect.arrayContaining([
 					expect.stringContaining(
@@ -2568,15 +2330,7 @@ subscriptions:
 		});
 
 		it('rejects app.startup without name', () => {
-			const result = validateCueConfig({
-				subscriptions: [
-					{
-						event: 'app.startup',
-						prompt: 'Init',
-					},
-				],
-			});
-			expect(result.valid).toBe(false);
+			const result = expectInvalidSub({ event: 'app.startup', prompt: 'Init' });
 			expect(result.errors).toEqual(
 				expect.arrayContaining([expect.stringContaining('"name" is required')])
 			);

@@ -1,0 +1,32 @@
+{
+	"provider": "codex",
+	"providerVersion": "0.175.0",
+	"capturedOn": "2026-12-09",
+	"platform": "darwin",
+	"command": [
+		"codex",
+		"-C",
+		"/project",
+		"exec",
+		"--dangerously-bypass-approvals-and-sandbox",
+		"--skip-git-repo-check",
+		"--json",
+		"-m",
+		"gpt-5.6-luna",
+		"--",
+		"<prompt>"
+	],
+	"prompt": "Reply with exactly this sentence and nothing else: The capital of France is Paris.",
+	"stop": null,
+	"chunks": [
+		"{\"type\":\"thread.started\",\"thread_id\":\"01a25b67-5d7f-7b63-ab2d-6015becb0124\"}\n",
+		"{\"type\":\"turn.started\"}\n",
+		"{\"type\":\"item.completed\",\"item\":{\"id\":\"item_0\",\"type\":\"agent_message\",\"text\":\"The capital of France is Paris.\"}}\n",
+		"{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":16702,\"cached_input_tokens\":5888,\"cache_write_input_tokens\":0,\"output_tokens\":11,\"reasoning_output_tokens\":0}}\n"
+	],
+	"stderr": "Reading additional input from stdin...\n",
+	"close": {
+		"code": 0,
+		"signal": null
+	}
+}

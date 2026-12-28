@@ -17,22 +17,14 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { screen, fireEvent, waitFor, act } from '@testing-library/react';
 import React from 'react';
 import { AutoRun, AutoRunHandle } from '../../../renderer/components/AutoRun';
-import { LayerStackProvider } from '../../../renderer/contexts/LayerStackContext';
-
-import { createMockTheme } from '../../helpers/mockTheme';
-
-// Helper to wrap component in LayerStackProvider with custom rerender
-const renderWithProviders = (ui: React.ReactElement) => {
-	const result = render(<LayerStackProvider>{ui}</LayerStackProvider>);
-	return {
-		...result,
-		rerender: (newUi: React.ReactElement) =>
-			result.rerender(<LayerStackProvider>{newUi}</LayerStackProvider>),
-	};
-};
+import { renderWithLayerStack } from '../../helpers/renderWithLayerStack';
+import {
+	configureAutoRunMaestroMock,
+	createAutoRunDefaultProps,
+} from '../../helpers/autoRunTestHarness';
 
 // Mock the external dependencies
 // CodeMirror cannot lay itself out in jsdom, so the Auto Run source editor is
@@ -42,149 +34,42 @@ vi.mock('../../../renderer/components/FilePreview/markdownEditor', async () => {
 	return markdownEditorModuleMock();
 });
 
-vi.mock('react-markdown', () => ({
-	default: ({ children }: { children: string }) => (
-		<div data-testid="react-markdown">{children}</div>
-	),
-}));
+vi.mock('react-markdown', async () =>
+	(await import('../../helpers/autoRunTestHarness')).reactMarkdownModuleMock()
+);
+vi.mock('remark-gfm', () => ({ default: {} }));
+vi.mock('react-syntax-highlighter', async () =>
+	(await import('../../helpers/autoRunTestHarness')).reactSyntaxHighlighterModuleMock()
+);
+vi.mock('react-syntax-highlighter/dist/esm/styles/prism', () => ({ vscDarkPlus: {}, vs: {} }));
+vi.mock('../../../renderer/components/AutoRunnerHelpModal', async () =>
+	(await import('../../helpers/autoRunTestHarness')).autoRunnerHelpModalModuleMock()
+);
+vi.mock('../../../renderer/components/MermaidRenderer', async () =>
+	(await import('../../helpers/autoRunTestHarness')).mermaidRendererModuleMock()
+);
+vi.mock('../../../renderer/components/AutoRunDocumentSelector', async () =>
+	(await import('../../helpers/autoRunTestHarness')).autoRunDocumentSelectorModuleMock()
+);
+vi.mock('../../../renderer/hooks/input/useTemplateAutocomplete', async () =>
+	(await import('../../helpers/autoRunTestHarness')).useTemplateAutocompleteModuleMock()
+);
+vi.mock('../../../renderer/components/TemplateAutocompleteDropdown', async () =>
+	(await import('../../helpers/autoRunTestHarness')).templateAutocompleteDropdownModuleMock()
+);
 
-vi.mock('remark-gfm', () => ({
-	default: {},
-}));
-
-vi.mock('react-syntax-highlighter', () => ({
-	Prism: ({ children }: { children: string }) => (
-		<code data-testid="syntax-highlighter">{children}</code>
-	),
-}));
-
-vi.mock('react-syntax-highlighter/dist/esm/styles/prism', () => ({
-	vscDarkPlus: {},
-	vs: {},
-}));
-
-vi.mock('../../../renderer/components/AutoRunnerHelpModal', () => ({
-	AutoRunnerHelpModal: ({ onClose }: { onClose: () => void }) => (
-		<div data-testid="help-modal">
-			<button onClick={onClose}>Close</button>
-		</div>
-	),
-}));
-
-vi.mock('../../../renderer/components/MermaidRenderer', () => ({
-	MermaidRenderer: ({ chart }: { chart: string }) => (
-		<div data-testid="mermaid-renderer">{chart}</div>
-	),
-}));
-
-vi.mock('../../../renderer/components/AutoRunDocumentSelector', () => ({
-	AutoRunDocumentSelector: ({
-		documents,
-		selectedDocument,
-		onSelectDocument,
-		onRefresh,
-		onChangeFolder,
-		isLoading,
-	}: any) => (
-		<div data-testid="document-selector">
-			<select
-				data-testid="doc-select"
-				value={selectedDocument || ''}
-				onChange={(e) => onSelectDocument(e.target.value)}
-			>
-				{documents.map((doc: string) => (
-					<option key={doc} value={doc}>
-						{doc}
-					</option>
-				))}
-			</select>
-			<button data-testid="refresh-btn" onClick={onRefresh}>
-				Refresh
-			</button>
-			<button data-testid="change-folder-btn" onClick={onChangeFolder}>
-				Change
-			</button>
-			{isLoading && <span data-testid="loading-indicator">Loading...</span>}
-		</div>
-	),
-}));
-
-vi.mock('../../../renderer/hooks/input/useTemplateAutocomplete', () => ({
-	useTemplateAutocomplete: ({
-		value,
-		onChange,
-	}: {
-		value: string;
-		onChange: (value: string) => void;
-	}) => {
-		return {
-			autocompleteState: {
-				isOpen: false,
-				suggestions: [],
-				selectedIndex: 0,
-				position: { top: 0, left: 0 },
-			},
-			handleKeyDown: () => false,
-			handleChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-				onChange(e.target.value);
-			},
-			selectVariable: () => {},
-			closeAutocomplete: () => {},
-			autocompleteRef: { current: null },
-		};
-	},
-}));
-
-vi.mock('../../../renderer/components/TemplateAutocompleteDropdown', () => ({
-	TemplateAutocompleteDropdown: React.forwardRef(() => null),
-}));
-
-// Setup window.maestro mock
-const setupMaestroMock = () => {
-	const mockMaestro = {
-		fs: {
-			readFile: vi.fn().mockResolvedValue('data:image/png;base64,abc123'),
-			readDir: vi.fn().mockResolvedValue([]),
-		},
-		autorun: {
-			listImages: vi.fn().mockResolvedValue({ success: true, images: [] }),
-			saveImage: vi.fn().mockResolvedValue({ success: true, relativePath: 'images/test-123.png' }),
-			deleteImage: vi.fn().mockResolvedValue({ success: true }),
-			writeDoc: vi.fn().mockResolvedValue(undefined),
-		},
-		settings: {
-			get: vi.fn().mockResolvedValue(null),
-			set: vi.fn().mockResolvedValue(undefined),
-		},
-	};
-
-	(window as any).maestro = mockMaestro;
-	return mockMaestro;
-};
-
-// Default props for AutoRun component
-const createDefaultProps = (overrides: Partial<React.ComponentProps<typeof AutoRun>> = {}) => ({
-	theme: createMockTheme(),
-	sessionId: 'session-a',
-	folderPath: '/test/folder',
-	selectedFile: 'test-doc',
-	documentList: ['test-doc', 'another-doc'],
-	content: '# Original Content',
-	onContentChange: vi.fn(),
-	mode: 'edit' as const,
-	onModeChange: vi.fn(),
-	onOpenSetup: vi.fn(),
-	onRefresh: vi.fn(),
-	onSelectDocument: vi.fn(),
-	onCreateDocument: vi.fn().mockResolvedValue(true),
-	...overrides,
-});
+const createDefaultProps = (overrides: Partial<React.ComponentProps<typeof AutoRun>> = {}) =>
+	createAutoRunDefaultProps({
+		sessionId: 'session-a',
+		content: '# Original Content',
+		...overrides,
+	});
 
 describe('AutoRun Save Path Correctness', () => {
-	let mockMaestro: ReturnType<typeof setupMaestroMock>;
+	let mockMaestro: ReturnType<typeof configureAutoRunMaestroMock>;
 
 	beforeEach(() => {
-		mockMaestro = setupMaestroMock();
+		mockMaestro = configureAutoRunMaestroMock();
 		vi.useFakeTimers({ shouldAdvanceTime: true });
 	});
 
@@ -203,7 +88,7 @@ describe('AutoRun Save Path Correctness', () => {
 				content: 'Original content',
 			});
 
-			renderWithProviders(<AutoRun {...props} ref={ref} />);
+			renderWithLayerStack(<AutoRun {...props} ref={ref} />);
 
 			const textarea = screen.getByRole('textbox');
 			fireEvent.change(textarea, { target: { value: 'Modified content for alpha' } });
@@ -231,7 +116,7 @@ describe('AutoRun Save Path Correctness', () => {
 				content: 'Initial tasks',
 			});
 
-			renderWithProviders(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 			fireEvent.change(textarea, { target: { value: 'Updated tasks list' } });
@@ -256,7 +141,7 @@ describe('AutoRun Save Path Correctness', () => {
 				content: 'Original readme',
 			});
 
-			renderWithProviders(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 			fireEvent.change(textarea, { target: { value: 'Updated readme content' } });
@@ -280,7 +165,7 @@ describe('AutoRun Save Path Correctness', () => {
 				content: 'Version 1',
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 
@@ -322,7 +207,7 @@ describe('AutoRun Save Path Correctness', () => {
 				content: 'Content A',
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...propsA} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...propsA} />);
 
 			const textarea = screen.getByRole('textbox');
 
@@ -350,7 +235,7 @@ describe('AutoRun Save Path Correctness', () => {
 				content: 'Original A',
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...propsA} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...propsA} />);
 
 			const textarea = screen.getByRole('textbox');
 
@@ -387,7 +272,7 @@ describe('AutoRun Save Path Correctness', () => {
 				content: 'Doc 1 content',
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 			fireEvent.change(textarea, { target: { value: 'Dirty doc1 content' } });
@@ -410,7 +295,7 @@ describe('AutoRun Save Path Correctness', () => {
 				content: 'Unchanged content',
 			});
 
-			renderWithProviders(<AutoRun {...props} ref={ref} />);
+			renderWithLayerStack(<AutoRun {...props} ref={ref} />);
 
 			// Initially not dirty
 			expect(ref.current?.isDirty()).toBe(false);
@@ -433,7 +318,7 @@ describe('AutoRun Save Path Correctness', () => {
 				content: originalContent,
 			});
 
-			renderWithProviders(<AutoRun {...props} ref={ref} />);
+			renderWithLayerStack(<AutoRun {...props} ref={ref} />);
 
 			const textarea = screen.getByRole('textbox');
 
@@ -456,7 +341,7 @@ describe('AutoRun Save Path Correctness', () => {
 				content: 'Original',
 			});
 
-			renderWithProviders(<AutoRun {...props} ref={ref} />);
+			renderWithLayerStack(<AutoRun {...props} ref={ref} />);
 
 			const textarea = screen.getByRole('textbox');
 			fireEvent.change(textarea, { target: { value: 'Changed' } });
@@ -486,7 +371,7 @@ describe('AutoRun Save Path Correctness', () => {
 				content: 'Original saved content',
 			});
 
-			renderWithProviders(<AutoRun {...props} ref={ref} />);
+			renderWithLayerStack(<AutoRun {...props} ref={ref} />);
 
 			const textarea = screen.getByRole('textbox');
 			fireEvent.change(textarea, { target: { value: 'Dirty changes' } });
@@ -515,7 +400,7 @@ describe('AutoRun Save Path Correctness', () => {
 				content: 'Initial',
 			});
 
-			renderWithProviders(<AutoRun {...props} ref={ref} />);
+			renderWithLayerStack(<AutoRun {...props} ref={ref} />);
 
 			const textarea = screen.getByRole('textbox');
 			fireEvent.change(textarea, { target: { value: 'New content' } });
@@ -544,7 +429,7 @@ describe('AutoRun Save Path Correctness', () => {
 				content: 'Initial',
 			});
 
-			renderWithProviders(<AutoRun {...props} ref={ref} />);
+			renderWithLayerStack(<AutoRun {...props} ref={ref} />);
 
 			const textarea = screen.getByRole('textbox');
 			fireEvent.change(textarea, { target: { value: 'New content' } });
@@ -567,7 +452,7 @@ describe('AutoRun Save Path Correctness', () => {
 				content: 'Version 1',
 			});
 
-			renderWithProviders(<AutoRun {...props} ref={ref} />);
+			renderWithLayerStack(<AutoRun {...props} ref={ref} />);
 
 			const textarea = screen.getByRole('textbox');
 
@@ -603,7 +488,7 @@ describe('AutoRun Save Path Correctness', () => {
 				content: 'Start',
 			});
 
-			renderWithProviders(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 
@@ -632,7 +517,7 @@ describe('AutoRun Save Path Correctness', () => {
 				content: 'Has content initially',
 			});
 
-			renderWithProviders(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 			fireEvent.change(textarea, { target: { value: '' } });
@@ -654,7 +539,7 @@ describe('AutoRun Save Path Correctness', () => {
 				content: 'Original text',
 			});
 
-			renderWithProviders(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 			fireEvent.change(textarea, { target: { value: '   \n\n   ' } });
@@ -676,7 +561,7 @@ describe('AutoRun Save Path Correctness', () => {
 				content: 'Plain',
 			});
 
-			renderWithProviders(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 			const specialContent = '# Hello 🌍\n```js\nconst x = "test";\n```\n<div>HTML</div>';
@@ -699,7 +584,7 @@ describe('AutoRun Save Path Correctness', () => {
 				content: 'Short',
 			});
 
-			renderWithProviders(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 			// Reduced from 100,000 to 5,000 chars - still tests "long" content without excessive slowdown
@@ -729,7 +614,7 @@ describe('AutoRun Save Path Correctness', () => {
 				},
 			});
 
-			renderWithProviders(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			// During batch run, mode switches to preview automatically
 			// Save/Revert buttons should not be visible
@@ -750,7 +635,7 @@ describe('AutoRun Save Path Correctness', () => {
 				},
 			});
 
-			renderWithProviders(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			// The textarea is read-only during batch run
 			// Even if we could send keyDown, it should not trigger save
@@ -773,7 +658,7 @@ describe('AutoRun Save Path Correctness', () => {
 				content: 'Content',
 			});
 
-			renderWithProviders(<AutoRun {...props} ref={ref} />);
+			renderWithLayerStack(<AutoRun {...props} ref={ref} />);
 
 			// With null folderPath, the main content area isn't rendered
 			// But we can still try to save via ref
@@ -792,7 +677,7 @@ describe('AutoRun Save Path Correctness', () => {
 				content: 'Content',
 			});
 
-			renderWithProviders(<AutoRun {...props} ref={ref} />);
+			renderWithLayerStack(<AutoRun {...props} ref={ref} />);
 
 			await act(async () => {
 				await ref.current?.save();
@@ -804,10 +689,10 @@ describe('AutoRun Save Path Correctness', () => {
 });
 
 describe('AutoRun savedContent state reset behavior', () => {
-	let mockMaestro: ReturnType<typeof setupMaestroMock>;
+	let mockMaestro: ReturnType<typeof configureAutoRunMaestroMock>;
 
 	beforeEach(() => {
-		mockMaestro = setupMaestroMock();
+		mockMaestro = configureAutoRunMaestroMock();
 		vi.useFakeTimers({ shouldAdvanceTime: true });
 	});
 
@@ -823,7 +708,7 @@ describe('AutoRun savedContent state reset behavior', () => {
 			content: 'Session A content',
 		});
 
-		const { rerender } = renderWithProviders(<AutoRun {...propsA} ref={ref} />);
+		const { rerender } = renderWithLayerStack(<AutoRun {...propsA} ref={ref} />);
 
 		const textarea = screen.getByRole('textbox');
 
@@ -858,7 +743,7 @@ describe('AutoRun savedContent state reset behavior', () => {
 			content: 'Doc 1 content',
 		});
 
-		const { rerender } = renderWithProviders(<AutoRun {...props} ref={ref} />);
+		const { rerender } = renderWithLayerStack(<AutoRun {...props} ref={ref} />);
 
 		const textarea = screen.getByRole('textbox');
 
@@ -890,7 +775,7 @@ describe('AutoRun savedContent state reset behavior', () => {
 			contentVersion: 1,
 		});
 
-		const { rerender } = renderWithProviders(<AutoRun {...props} ref={ref} />);
+		const { rerender } = renderWithLayerStack(<AutoRun {...props} ref={ref} />);
 
 		const textarea = screen.getByRole('textbox');
 

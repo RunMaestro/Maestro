@@ -1,5 +1,6 @@
 import type { RightPanelTab, Shortcut } from '../../../types';
 import type { QuickAction } from '../types';
+import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
 import { FIXED_SHORTCUTS } from '../../../constants/shortcuts';
 
 interface BuildSearchCommandsArgs {
@@ -12,9 +13,9 @@ interface BuildSearchCommandsArgs {
 	setOutputSearchOpen: (open: boolean) => void;
 	setFileTreeFilterOpen: (open: boolean) => void;
 	setHistorySearchFilterOpen: (open: boolean) => void;
-	/** Open cross-tab message search. Omitted when there are no AI tabs to search. */
-	openCrossTabSearch?: () => void;
-	searchAllTabsShortcut?: Shortcut;
+	/** Open Search, every agent's conversations (modal id `recall`). */
+	openRecall: () => void;
+	recallShortcut?: Shortcut;
 }
 
 export function buildSearchCommands({
@@ -27,14 +28,15 @@ export function buildSearchCommands({
 	setOutputSearchOpen,
 	setFileTreeFilterOpen,
 	setHistorySearchFilterOpen,
-	openCrossTabSearch,
-	searchAllTabsShortcut,
+	openRecall,
+	recallShortcut,
 }: BuildSearchCommandsArgs): QuickAction[] {
+	const studio = selectStudioEnabled(useSettingsStore.getState());
 	return [
 		{
 			id: 'searchAgents',
-			label: 'Search: Agents',
-			subtext: 'Filter agents in the sidebar',
+			label: studio ? 'Search: Threads and Agents' : 'Search: Agents',
+			subtext: studio ? 'Filter the sidebar by title' : 'Filter agents in the sidebar',
 			// The four in-context find bars are all Cmd+F, scoped by whatever has
 			// focus. Naming the chord here is how a user learns that; without it the
 			// palette reads as the only way in.
@@ -57,21 +59,18 @@ export function buildSearchCommands({
 				setTimeout(() => setOutputSearchOpen(true), 50);
 			},
 		},
-		...(openCrossTabSearch
-			? [
-					{
-						id: 'searchAllTabs',
-						label: 'Search: Messages (All Agent Tabs)',
-						subtext: 'Search every open tab in this agent and jump to the hit',
-						shortcut: searchAllTabsShortcut,
-						action: () => {
-							setQuickActionOpen(false);
-							setActiveFocus('main');
-							openCrossTabSearch();
-						},
-					} satisfies QuickAction,
-				]
-			: []),
+		{
+			id: 'recall',
+			label: 'Search',
+			subtext: studio
+				? 'Search every thread and agent, and jump to the message'
+				: "Search every agent's conversations and jump to the message",
+			shortcut: recallShortcut,
+			action: () => {
+				setQuickActionOpen(false);
+				openRecall();
+			},
+		},
 		{
 			id: 'searchFiles',
 			label: 'Search: Files',

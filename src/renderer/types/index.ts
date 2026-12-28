@@ -1,18 +1,63 @@
+import type { TypedMark } from '../../shared/typedWords';
+import type { IpcProcessConfig as ProcessConfig } from '../../shared/processConfigTypes';
 import type {
 	ProviderMigrationState,
 	HistoryTranslationMapping,
+	ProjectKnowledge,
 } from '../../shared/maestro-lib/translation/types';
-// Type definitions for Maestro renderer
+import type { ParkedTranscript } from '../../shared/parkedTranscript';
 import type { BrowserTab } from '../../shared/browserPage';
+import type { SymphonySessionMetadata } from '../../shared/symphony-types';
+import type { LogEntrySource } from '../../shared/maestro-lib/store/transcript';
+import type {
+	ProviderAgentOverrides,
+	ProviderTabSession,
+} from '../../shared/maestro-lib/agents/providerSwap';
+import type {
+	AdditionalDirectory,
+	AgentError,
+	HistoryEntry as BaseHistoryEntry,
+	PeerAccess,
+	PeerAgent,
+	PlaybookStatus,
+	SessionCliActivity,
+	SessionWorktreeConfig,
+	ThinkingMode,
+	ToolType,
+	UsageStats,
+} from '../../shared/types';
+import type { AgentDelegationKind } from '../../shared/agentDelegation';
+import type { MentionRouting } from '../../shared/crossAgentContext';
+import type { CodexTransport } from '../../shared/codexTransport';
+import type { CodexCyberAccessProgram } from '../../shared/codexCyberAccess';
+import type { HarnessControlMode } from '../../shared/maestro-lib/providers/native-control';
+import type { LiftedToPointer } from '../../shared/maestro-lib/agents/lift-pointer';
+import type { HostCopyLeft } from '../../shared/maestro-lib/agents/lift-return-record';
+import type { DesignPickKind } from '../../shared/designPickCommands';
+import type { QueuedTurnSettingsWire as QueuedTurnSettings } from '../../shared/maestro-lib/client/types';
+import type { AgentRecordState as SessionState } from '../../shared/maestro-lib/store/records';
+import type { EncoreFeatureDefaults } from '../../shared/encoreFeatureDefaults';
+import type { ComposerCommandMode } from '../utils/shellCommandInput';
+import type { MindMapLayoutType } from '../components/DocumentGraph/layoutTypes';
 
 // Re-export context merge types
 export * from './contextMerge';
 
-// Re-export theme types from shared location
+// Re-export canonical types from shared modules
+export type { ProcessConfig, ProviderAgentOverrides, ProviderTabSession, SymphonySessionMetadata };
+export type { QueuedTurnSettings, SessionState, SessionWorktreeConfig };
+export type {
+	LeaderboardRankingInfo,
+	LeaderboardSubmitResponse,
+} from '../../shared/ipcContractTypes';
 export type { Theme, ThemeId, ThemeMode, ThemeColors } from '../../shared/theme-types';
 export { isValidThemeId } from '../../shared/theme-types';
-
-// Re-export types from shared location
+export type { Shortcut } from '../../shared/shortcut-types';
+export type {
+	BadgeUnlock as BadgeUnlockRecord,
+	MergeableAutoRunStats as AutoRunStats,
+} from '../../shared/autoRunStatsMerge';
+export type { UsagePeaks as MaestroUsageStats } from '../../shared/usagePeaks';
 export type {
 	AdditionalDirectory,
 	AgentError,
@@ -22,6 +67,7 @@ export type {
 	AgentConfig,
 	AgentConfigOption,
 	DirectoryEntry,
+	HistoryEntryType,
 	ShellInfo,
 	UpdateStatus,
 	ToolType,
@@ -37,31 +83,6 @@ export type {
 	BatchRunConfig,
 	WorktreeConfig,
 } from '../../shared/types';
-
-// Re-export Symphony types for session metadata
-export type { SymphonySessionMetadata } from '../../shared/symphony-types';
-// Import Symphony types for use in this file
-import type { SymphonySessionMetadata } from '../../shared/symphony-types';
-import type { LogEntrySource } from '../../shared/maestro-lib/store/transcript';
-import type {
-	ProviderAgentOverrides,
-	ProviderTabSession,
-} from '../../shared/maestro-lib/agents/providerSwap';
-
-// Provider swap parking types, defined beside the swap itself in maestro-lib
-export type { ProviderAgentOverrides, ProviderTabSession };
-
-// Import for extension in this file
-import type {
-	AdditionalDirectory,
-	SessionWorktreeConfig,
-	UsageStats,
-	ToolType,
-	ThinkingMode,
-	PlaybookStatus,
-} from '../../shared/types';
-
-// Re-export group chat types from shared location
 export type {
 	GroupChat,
 	GroupChatParticipant,
@@ -71,14 +92,7 @@ export type {
 	GroupChatHistoryEntryType,
 	ModeratorConfig,
 } from '../../shared/group-chat-types';
-// Import AgentError for use within this file
-import type { AgentError, SessionCliActivity } from '../../shared/types';
-import type { AgentDelegationKind } from '../../shared/agentDelegation';
-import type { CodexTransport } from '../../shared/codexTransport';
-import type { ComposerCommandMode } from '../utils/shellCommandInput';
-import type { MindMapLayoutType } from '../components/DocumentGraph/layoutTypes';
 
-export type SessionState = 'idle' | 'busy' | 'waiting_input' | 'connecting' | 'error';
 export type FileChangeType = 'modified' | 'added' | 'deleted';
 export type RightPanelTab = 'files' | 'history' | 'autorun';
 /**
@@ -93,8 +107,7 @@ export type UsageDashboardViewMode =
 	| 'tokens'
 	| 'activity'
 	| 'autorun'
-	| 'anthropic-usage'
-	| 'codex-usage'
+	| 'provider-usage'
 	| 'cue'
 	| 'shortcuts';
 export type SettingsTab =
@@ -167,6 +180,8 @@ export interface WizardGeneratedDocument {
 export interface SessionWizardState {
 	/** Whether wizard is currently active */
 	isActive: boolean;
+	/** A web client's copy of a wizard that runs on the desktop. Set only by the receiving side. */
+	mirrored?: boolean;
 	/** Whether the wizard is performing first-load initialization (fetching docs, parsing intent) */
 	isInitializing?: boolean;
 	/** Whether waiting for AI response */
@@ -213,6 +228,8 @@ export interface SessionWizardState {
 	agentSessionId?: string;
 	/** Subfolder name where documents were saved (e.g., "Maestro-Marketing") - used for tab naming */
 	subfolderName?: string;
+	/** Whether the documents are written as a Crew-compatible playbook */
+	crewCompatible?: boolean;
 
 	// Thinking display state
 	/** Whether to show AI thinking content instead of filler phrases */
@@ -222,8 +239,6 @@ export interface SessionWizardState {
 	/** Tool execution events during conversation (shows what agent is doing) */
 	toolExecutions?: Array<{ toolName: string; state?: unknown; timestamp: number }>;
 }
-
-export type { Shortcut } from '../../shared/shortcut-types';
 
 export interface FileArtifact {
 	path: string;
@@ -235,6 +250,40 @@ export interface FileArtifact {
 export interface LogEntry {
 	id: string;
 	timestamp: number;
+	/**
+	 * A hosted agent's live entry: part of a turn still streaming on its Federation host. Display
+	 * only: every host sync drops these and rebuilds them (`projectHostedSession()`).
+	 */
+	hostLive?: boolean;
+	/**
+	 * The key the transcript draws this entry's row under, when it is not `id`: a hosted turn's
+	 * answer the host saved under its own id keeps the key of the live row that showed it while it
+	 * streamed, so the row is updated in place instead of drawn a second time (`mergeHostedLogs()`).
+	 * Display only, never an id: pins, deletes, and lookups use `id`.
+	 */
+	rowKey?: string;
+	/**
+	 * A hosted agent's message kept on this machine for its host while the link is down
+	 * (`keepTurnForHost()`), drawn here as an SSH agent's send draws its message. The host's own
+	 * entry for it replaces it once the host has it (`mergeHostedLogs()`).
+	 */
+	keptForHost?: boolean;
+	/**
+	 * When this machine handed a kept message (`keptForHost`) to its host. Only then may a host
+	 * message with the same words be taken as its copy; cleared when the host refused it again.
+	 */
+	keptSentAt?: number;
+	/**
+	 * The time a kept message's bubble was drawn: the host's entry that replaced it is drawn there,
+	 * above the retry card, as an SSH agent's kept message is, not at the host's later time.
+	 */
+	keptPlace?: number;
+	/**
+	 * A hosted agent's message drawn here the moment it was sent, before the host recorded it
+	 * (`sendHostedTurn()`). The host writes it under the same id, and that copy replaces it. It is
+	 * the message itself, never the history before it (`handoffSendBoundary()`).
+	 */
+	sentToHost?: boolean;
 	// One union shared with the on-disk record (`LogEntryRecord`) every client reads.
 	source: LogEntrySource;
 	text: string;
@@ -255,8 +304,32 @@ export interface LogEntry {
 	// applyQueuedItemDispatchFailure) instead of matching on text, which would
 	// also delete an identical message the user really did send earlier.
 	queuedItemId?: string;
+	// The turn this entry belongs to ended here: stamped on a tab's last entry when its turn's
+	// process exits (`markTurnEnded()`), so a Federation client asking whether a message ran tells
+	// a turn that ended from one its host lost mid-stream (`turnFateAfter()`).
+	turnEnded?: boolean;
+	// On a user message: when its turn's latest attempt ended with nothing of its own that stays
+	turnEndedAt?: number;
+	// On a queued steer: its own follow-up turn ended on it with nothing of its own that stays
+	// (`markTurnEnded()`); its `turnEnded` may also be the end of the turn it was steered into
+	steerTurnEnded?: boolean;
+	steerTurnEndedAt?: number;
+	// This machine's copy of the reply text a hosted turn streamed before its link was cut, drawn
+	// as an SSH turn's partial reply is (R58); dropped when the host turns out to have answered
+	cutReply?: boolean;
+	// For user messages - the hostname of the computer it was sent from (`sentFromFields()`), so a
+	// conversation several computers write to names who sent what. Absent on older entries.
+	sentFrom?: string;
+	// For user messages - Pianola sent it: the decision or dispatch id, which leads to the reason
+	byPianola?: string;
+	// For user messages - a person typed it here, and which words (`typedFields()`). Absent for
+	// every other sender, so that only a person's words can allow Pianola something.
+	typed?: TypedMark;
 	// For user messages - tracks if message was sent in read-only mode
 	readOnly?: boolean;
+	// For user messages - the sender's own save to History choice for this turn (Federation
+	// `TurnOverrides`); when set, the exit synopsis follows it instead of the tab's chip
+	saveToHistory?: boolean;
 	// For user messages - tracks if message was sent via forced parallel execution
 	forceParallel?: boolean;
 	// For user messages - tracks if message was steered into a turn that was
@@ -272,14 +345,19 @@ export interface LogEntry {
 	metadata?: {
 		toolState?: {
 			status?: 'running' | 'completed' | 'error' | 'failed';
+			/** The turn ended (Stop, a crash, a quit) before this call did; it did not fail on its own. */
+			interrupted?: boolean;
 			input?: unknown;
 			output?: unknown;
 		};
 		/**
 		 * For tool entries produced inside a subagent: the `toolCallId` of the
-		 * parent tool call that spawned it (claude-code's Task tool). The
-		 * transcript nests these badges under the matching parent entry; entries
-		 * whose parent is not in the log render flat. Only claude-code sets it.
+		 * entry to nest under, either the parent tool call that spawned it
+		 * (claude-code's Task tool) or, for a Grok child reported by session
+		 * lineage, the `Subagent` entry keyed by the child session
+		 * (`subagentToolCallId`), never a provider tool-call id. The transcript
+		 * nests these badges under the matching parent entry; entries whose parent
+		 * is not in the log render flat.
 		 */
 		parentToolUseId?: string;
 		hiddenProgress?: {
@@ -349,6 +427,9 @@ export interface LogEntry {
 	// card collapses all subsequent auto-retry attempts into a single live stat
 	// readout (attempt count, elapsed, next-retry countdown, Retry now / Stop).
 	retryOutageId?: string;
+	// The outage of that card was stopped by the user: its retry no longer holds the message,
+	// which waits paused. A Federation client reads a stopped card as no retry of the host's own.
+	retryStopped?: boolean;
 	// Command mode: anchors the live output card for a `!command` the user ran
 	// from the AI composer. The command never reaches the agent - Maestro runs
 	// it directly and streams stdout/stderr into `text`. See
@@ -367,10 +448,11 @@ export interface LogEntry {
 		 * REQUEST at least as much as the command line.
 		 */
 		request?: string;
-		/** Directory the command ran in (the agent's cwd, or the SSH remote's). */
+		/**
+		 * Directory the command ran in (the agent's cwd, or the remote's). The remote's name is not
+		 * kept: the mode pill is the one mark of where an agent runs.
+		 */
 		cwd: string;
-		/** SSH remote name when the agent runs remotely, else undefined. */
-		remoteName?: string;
 		status: 'running' | 'finished' | 'cancelled';
 		exitCode?: number;
 		/** Wall-clock duration in ms, set on finish. */
@@ -436,27 +518,7 @@ export interface LogEntry {
 // Supports both messages and slash commands, processed sequentially
 export type QueuedItemType = 'message' | 'command';
 
-/**
- * The model and effort a queued item was queued WITH.
- *
- * Settings are codified at send, and queuing is the send: a user who queues one
- * message on a cheap model, flips to a big one, and queues another expects each
- * to run - and to be labeled - with what was in force when they hit Enter. The
- * live tab/agent values at dispatch time belong to whatever the user has since
- * selected, so they cannot answer that.
- *
- * The whole object is optional but its FIELDS are meaningfully undefined:
- * `undefined` model/effort means "the agent's own default was in force". So the
- * presence of the object is the capture flag - never fall back with
- * `item.model ?? liveModel`, or an item queued on the default would inherit a
- * model the user picked afterwards.
- */
-export interface QueuedTurnSettings {
-	/** Model in force when the item was queued, or undefined for the default. */
-	model?: string;
-	/** Effort in force when the item was queued, or undefined for the default. */
-	effort?: string;
-}
+// QueuedTurnSettings is re-exported from shared/maestro-lib/client/types above
 
 /**
  * What an edit to a queued message writes back.
@@ -471,7 +533,16 @@ export interface QueuedItemEditPatch {
 	text: string;
 	images: string[];
 	turnSettings: QueuedTurnSettings;
+	/** A person typed this edit in a modal. A script's edit takes the mark off the message. */
+	byPerson?: boolean;
 }
+
+/**
+ * What a modal's save did, for a modal that sends what the person typed somewhere that can refuse
+ * it (a hosted agent's host): Edit Queued Message (`saveQueuedItemEdit()`) and Rename Tab. The
+ * modal closes only on `saved`; otherwise it keeps the person's input and shows `reason` in it.
+ */
+export type ModalSaveOutcome = { saved: true } | { saved: false; reason: string };
 
 /** One agent a held turn is waiting to hear from. */
 export interface ConsultHoldTarget {
@@ -504,13 +575,54 @@ export interface MentionHandoff {
 	targets: ConsultHoldTarget[];
 	/** The user's message, verbatim, relayed alongside the answer. */
 	message: string;
+	/**
+	 * A hosted agent's turn runs on its host, so no local exit releases the hand-off: the host's
+	 * tab state does (`followHostedHandoffs()`). `sent` once the host took the turn (`queueItemId`
+	 * when it waits in the host's queue; `afterEntryId` the tab's last entry then), `running` once
+	 * the host tab reads busy with it.
+	 */
+	hostTurn?: {
+		stage: 'sent' | 'running';
+		queueItemId?: string;
+		afterEntryId?: string;
+		/** The host's queue frame showed `queueItemId` waiting. */
+		seenQueued?: boolean;
+		/**
+		 * The start time of the turn it was queued behind (the tab's `thinkingStartTime` when it was
+		 * first seen waiting; never overwritten).
+		 */
+		turnStartedAt?: number;
+		/**
+		 * When it left the host queue with no start seen (this machine's clock, compared only with
+		 * it): past `HOST_QUEUE_START_GRACE_MS` it counts as removed.
+		 */
+		goneAt?: number;
+		/**
+		 * The mirror's count of whole host-queue reads when it was last seen waiting (or sent). A
+		 * read since then (a reconnect) may have missed its named exit: the tab's state decides.
+		 */
+		readsAtSeen?: number;
+		/** How many images the message carried (absent: none): an image-only message is matched by it. */
+		imageCount?: number;
+	};
 }
 
 export interface QueuedItem {
 	id: string; // Unique item ID
+	/** Increases only when a failed dispatch restores this ID. Older removals must not erase it. */
+	dispatchRecoveryGeneration?: number;
 	timestamp: number; // When it was queued (for ordering)
 	tabId: string; // Target tab for this item
 	type: QueuedItemType; // 'message' or 'command'
+	/** Set by known send paths; absent on legacy/programmatic items, which remain unattended. */
+	querySource?: ProcessConfig['querySource'];
+	/**
+	 * Sent by a dispatch, a scheduled prompt or a snooze wake, not typed by a person: the agent's
+	 * Nudge Message stays off it. Not `querySource`, which also decides how a turn is attended.
+	 */
+	automated?: boolean;
+	/** A person typed it here, and which words. Goes with it into the chat (`LogEntry.typed`). */
+	typed?: TypedMark;
 	// For messages
 	text?: string; // Message text
 	images?: string[]; // Attached images (base64)
@@ -518,6 +630,9 @@ export interface QueuedItem {
 	command?: string; // Slash command (e.g., '/commit')
 	commandArgs?: string; // Arguments passed after the command (e.g., 'Blah blah' from '/speckit.plan Blah blah')
 	commandDescription?: string; // Command description for display
+	// Opaque renderer receipt. Its evidence lives only in queuedPrompt's WeakMap;
+	// restored/cloned items must be requeued, never rebound to current settings.
+	commandScope?: { readonly provider: ToolType };
 	// Display metadata
 	// Last-known tab label, snapshotted when the item was queued. This is a
 	// FALLBACK only: the queue UI resolves the live tab name first (see
@@ -526,11 +641,53 @@ export interface QueuedItem {
 	tabName?: string;
 	// Read-only mode tracking (for parallel execution bypass)
 	readOnlyMode?: boolean; // True if queued from a read-only tab
+	// A sender's own chips for this one message (Federation `TurnOverrides`): when set, they
+	// replace the tab's read-only and save to History settings. See `withQueuedTurnOverrides`.
+	turnReadOnly?: boolean;
+	turnSaveToHistory?: boolean;
 	// Force parallel: dispatches immediately when this tab finishes, skipping cross-tab wait
 	forceParallel?: boolean;
 	// Held/paused: kept in the queue (preserving order) but skipped by every
 	// dispatch path until the user resumes it. See utils/executionQueue.ts.
 	paused?: boolean;
+	/**
+	 * Waits in a hosted agent's HOST queue (`projectHostedSession()`): drawn as a queued card here,
+	 * never run here. Remove and Hold / Resume act on the host.
+	 */
+	hostQueued?: boolean;
+	/** The host queue item is a failed turn its host sends again by itself: no second copy. */
+	hostHeldForRetry?: boolean;
+	/**
+	 * A host queue item whose images this window does not hold yet: an older desktop host said they
+	 * were unchanged (`imagesKept`) before this window read them (M28). Its card draws none, so an
+	 * Edit must not save it without them.
+	 */
+	hostImagesPending?: boolean;
+	/**
+	 * A hosted agent's message that is already an entry in its host's transcript (or drawn here):
+	 * the send names it (`TurnInput.entryId`), so the message is drawn once. Set on the message of a
+	 * turn a lost link cut, kept for a resend (`noteHostedTurnsCut()`).
+	 */
+	hostEntryId?: string;
+	/**
+	 * The bubble this machine drew for a hosted agent's message it kept while the host was not
+	 * connected (`LogEntry.keptForHost`). Unlike `hostEntryId`, the host never had it: the send names
+	 * it (`TurnInput.entryId`) so a host that takes the id writes the same entry, drawn once.
+	 */
+	keptEntryId?: string;
+	/**
+	 * On a desktop HOST: the id a Federation client named for this message (`TurnInput.entryId`).
+	 * Its user entry takes that id when it runs (`markTabRunningQueuedItem()`), or is the entry
+	 * the tab already holds under it, as a headless host writes it, so the client draws it once.
+	 */
+	entryId?: string;
+	/** The computer it was sent from (`TurnInput.originHost`): its entry's `sentFrom`. */
+	originHost?: string;
+	/** Dispatch ID held until host admission and its pre-start baseline are complete. */
+	pendingAdmissionId?: string;
+	/** Host-journaled release revision. Pending ID remains provenance and a
+	 * renderer safety barrier until the guarded native queue consumer claims it. */
+	admissionRelease?: { generation: string };
 	// Hold set when the process ownership probe cannot reach main. The
 	// item becomes runnable only after bridge reconciliation confirms ownership.
 	waitingForConnection?: boolean;
@@ -539,12 +696,27 @@ export interface QueuedItem {
 	// mentioned agent is pulled in at the moment the message becomes the agent's
 	// turn - not when the user typed it into a queue that was minutes deep.
 	crossAgentMention?: boolean;
+	// The page-derived text of each Design Mode chip the send expanded into
+	// `text` (each block without its note; see `expandDesignPicks`). It is page
+	// content, not the user's words, so every re-plan of this item's `@mentions`
+	// (the drain, an edit, a note-only edit too) reads `text` with it removed: a
+	// picked page that says `@Other` must not consult Other.
+	designPickPageText?: string[];
+	// Queued with `planMentions: false` (its text is not the user's words, such
+	// as a queued Design Mode pick). It can never consult another agent: an edit
+	// keeps both mention flags off instead of re-planning them from the text.
+	mentionsDisabled?: boolean;
 	// The message is addressed ONLY at the mentioned agent(s) - it leads with an
 	// `@agent` mention, so this agent does not answer it. Dispatching the item
 	// fires the consult and nothing else: no spawn, no turn. It still occupies a
 	// queue slot, because its POSITION is what the user is expressing ("finish
 	// that, then ask them"). Always paired with `crossAgentMention`.
 	crossAgentOnly?: boolean;
+	// How the `@mention` runs, when the user PICKED it in the composer's routing
+	// menu instead of leaving it to the wording. The drain re-plans from the text,
+	// so without this the pick would be lost the moment the message queued.
+	// Absent: the wording decides (`inferMentionTiming`).
+	mentionRouting?: MentionRouting;
 	// Maestro-generated continuation of a turn that @mentioned other agents
 	// mid-message. The local agent answers in parallel with the consult but must
 	// not FINISH before the reply arrives, so this item sits at the head of the
@@ -557,6 +729,15 @@ export interface QueuedItem {
 	// transcript. Carries a consult's replies verbatim without repeating them in
 	// the user bubble, where they are already shown as the consult's own reply.
 	agentContext?: string;
+	// Agent-only notes appended BEHIND the prompt at spawn and never rendered (a Federation
+	// sender's `@mention` notes: a consult is running, the answer is handed off), as the drain
+	// appends a mention's own notes (`TurnInput.agentNotes`).
+	agentNotes?: string;
+	// A `dispatch --notify-on-complete` wake that main queued because this tab was
+	// mid-turn: another agent reporting back, not the user's message. It runs as
+	// its own turn when the tab goes idle and is never steered into the running
+	// one (see getSteerEligibility).
+	dispatchCallback?: boolean;
 	// Model/effort captured when the user queued this item. Both the spawn and
 	// the transcript pills read it, so a queued turn runs under - and is labeled
 	// with - the configuration it was queued with, not whatever is selected by
@@ -572,24 +753,10 @@ export interface WorkLogItem {
 	relatedFiles?: number;
 }
 
-// History entry types for the History panel
-// Re-export from shared types for convenience
-export type { HistoryEntryType } from '../../shared/types';
-
-// Import base HistoryEntry from shared types
-import { HistoryEntry as BaseHistoryEntry } from '../../shared/types';
-
 // Renderer-specific HistoryEntry extends the shared base with UI-specific fields
 export interface HistoryEntry extends BaseHistoryEntry {
 	achievementAction?: 'openAbout'; // If set, this entry has an action button to open the About/achievements panel
 }
-
-// Per-agent worktree settings, stored on parent sessions as `worktreeConfig`.
-// Distinct from `WorktreeConfig` above, which describes a single batch run's
-// worktree. The shape lives in shared/types so the CLI (`list agents --json`,
-// `show agent`) and the system prompt ({{WORKTREE_BASE_PATH}}) read the same
-// field the desktop writes.
-export type { SessionWorktreeConfig };
 
 // Worktree path validation state (used by useWorktreeValidation hook)
 export interface WorktreeValidationState {
@@ -645,6 +812,10 @@ export interface BatchRunState {
 	// Overall progress (grows as reset docs add tasks back)
 	totalTasksAcrossAllDocs: number;
 	completedTasksAcrossAllDocs: number;
+	// Checked tasks the documents already held at START_BATCH. They count toward
+	// percent complete but took no time in this run, so the ETA subtracts them
+	// before computing pace (see `estimateAutoRunEta`).
+	initialCompletedTasks?: number;
 
 	// Loop mode
 	loopEnabled: boolean;
@@ -694,21 +865,23 @@ export interface BatchRunState {
 	// meaningful when `goalMode` is true; in document/task mode they stay at their
 	// defaults and are ignored. See src/shared/goalDriven/types.ts.
 	goalMode?: boolean; // True when this run is pursuing a free-text goal (not documents)
+	goalText?: string; // The goal being pursued, as the user wrote it. Absent on a mirror of an older host
+	goalExitCriteria?: string; // What "done" looks like, as the user wrote it
 	goalProgress?: number; // Latest self-reported progress toward the goal (0-100)
 	goalRationale?: string; // One-line rationale accompanying the latest progress report
-	goalIteration?: number; // 1-based iteration number the goal loop is on
+	goalIteration?: number; // Goal loops finished so far (0 while the first loop runs)
+	goalLoops?: import('../../shared/goalDriven/types').GoalLoopStats; // Per-loop momentum readout, refreshed after each loop
 	goalExitReason?: import('../../shared/goalDriven/types').GoalExitReason; // Why the goal run stopped
+
+	// Work this run handed to other agents that is still running. Set only while
+	// the run waits for it before its next turn (both modes); empty otherwise.
+	// See src/shared/autoRunDelegation.ts.
+	pendingDelegations?: import('../../shared/autoRunDelegation').AutoRunPendingDelegation[];
 
 	// Live playbook status parsed from .maestro/STATUS.json (feature, phase,
 	// tests, summary). Populated by the STATUS.json watcher while the run is
 	// active; cleared when the file is deleted or the run completes.
 	playbookStatus?: PlaybookStatus;
-}
-
-// Badge unlock record for history tracking
-export interface BadgeUnlockRecord {
-	level: number;
-	unlockedAt: number; // Timestamp when badge was unlocked
 }
 
 /**
@@ -718,34 +891,8 @@ export interface BadgeUnlockRecord {
  */
 export type AchievementTimeSource = 'autoRun' | 'cue';
 
-// Auto-run achievement statistics (survives app restarts)
-export interface AutoRunStats {
-	cumulativeTimeMs: number; // Total cumulative AutoRun time across all sessions
-	/**
-	 * Subset of `cumulativeTimeMs` credited by autonomous Maestro Cue runs
-	 * (the remainder came from Auto Run). Optional because it was added after
-	 * Cue credit already existed: stats persisted before this field report
-	 * `undefined`, which reads as 0 and attributes all prior time to Auto Run.
-	 */
-	cueTimeMs?: number;
-	longestRunMs: number; // Longest single AutoRun session
-	longestRunTimestamp: number; // When the longest run occurred
-	totalRuns: number; // Total number of AutoRun sessions completed
-	currentBadgeLevel: number; // Current badge level (1-11)
-	lastBadgeUnlockLevel: number; // Last badge level that triggered unlock notification
-	lastAcknowledgedBadgeLevel: number; // Last badge level user clicked "Take a Bow" on
-	badgeHistory: BadgeUnlockRecord[]; // History of badge unlocks with timestamps
-}
-
-// Maestro usage peak statistics (survives app restarts)
-// These track maximum usage peaks for achievement display
-export interface MaestroUsageStats {
-	maxAgents: number; // Maximum number of agents active at once
-	maxDefinedAgents: number; // Maximum number of defined agents (ever configured)
-	maxSimultaneousAutoRuns: number; // Maximum concurrent Auto Run sessions
-	maxSimultaneousQueries: number; // Maximum concurrent AI queries
-	maxQueueDepth: number; // Maximum number of queued queries at once
-}
+// BadgeUnlockRecord, AutoRunStats, and MaestroUsageStats are re-exported from
+// shared/autoRunStatsMerge and shared/usagePeaks above.
 
 // Onboarding analytics statistics (survives app restarts)
 // These are stored locally only - no data is sent externally
@@ -778,16 +925,47 @@ export interface OnboardingStats {
 	averageTasksPerPhase: number; // Average tasks per document
 }
 
+/**
+ * One browser Design Mode pick staged in a tab's composer as a chip.
+ *
+ * A pick no longer pastes its selector, computed styles and HTML into the
+ * draft: it waits above the textarea as a chip (thumbnail, short label, note)
+ * the user can review, annotate or remove. The full `text` block, followed by
+ * the `note`, is expanded into the outgoing message at send time, and the
+ * `screenshot` rides along after the staged images. The chip owns its
+ * screenshot; it is never copied into `stagedImages`.
+ */
+export interface StagedDesignPick {
+	id: string; // generateId()
+	kind: DesignPickKind; // 'element' | 'region'
+	label: string; // short: `button.cta "Sign up"` or `Region 640 x 220`
+	url: string;
+	note: string; // editable from the chip
+	text: string; // full block from buildDesignModePrompt (note excluded; appended at send)
+	screenshot: string | null; // data URL or maestro-image ref; owned by the chip, NOT in stagedImages
+	createdAt: number;
+}
+
 // AI Tab for multi-tab support within a Maestro session
 // Each tab represents a separate AI agent conversation (Claude Code, OpenCode, etc.)
 export interface AITab {
+	relayConversation?: import('../../shared/relayConversation').RelayConversationState;
 	/** Durable conversation provenance, independent of whether a turn is running. */
 	origin?: 'user' | 'auto' | 'relay';
 	id: string; // Unique tab ID (generated UUID)
 	agentSessionId: string | null; // Agent session UUID (null for new tabs)
+	/** Native ownership captured by the host; absent on legacy tabs means unknown. */
+	nativeSessionBinding?: ProviderTabSession['nativeSessionBinding'];
 	name: string | null; // User-defined name (null = show UUID octet)
 	starred: boolean; // Whether session is starred (for pill display)
 	logs: LogEntry[]; // Conversation history
+	/**
+	 * Messages pinned in this tab (see `src/shared/messagePins.ts`). Belongs to
+	 * this tab only: forking or sending the tab elsewhere does not copy it. The
+	 * closed-tab stack keeps it, and it is mirrored to the provider session's
+	 * origin record so a conversation reopened from History gets it back.
+	 */
+	pinnedMessages?: import('../../shared/messagePins').MessagePin[];
 	agentError?: AgentError; // Tab-specific agent error (shown in banner)
 	inputValue: string; // Pending input text for this tab
 	/**
@@ -804,6 +982,16 @@ export interface AITab {
 	 */
 	commandMode?: ComposerCommandMode | boolean;
 	stagedImages: string[]; // Staged images (base64) for this tab
+	/**
+	 * Design Mode picks staged in this tab's composer as chips, in the order they
+	 * were picked (which is the order they expand at send). Absent means none, so
+	 * a fresh tab literal needs no entry. Anything that clears `stagedImages` on
+	 * an EXISTING tab must clear this too, or a sent or discarded draft leaves
+	 * its chips behind. Persisted with the tab like `stagedImages`;
+	 * `relocateSessionImages()` moves each inline `screenshot` out of the
+	 * sessions file.
+	 */
+	stagedDesignPicks?: StagedDesignPick[];
 	usageStats?: UsageStats; // Token usage for this tab
 	createdAt: number; // Timestamp for ordering
 	state: 'idle' | 'busy'; // Tab-level state for write-mode tracking
@@ -815,12 +1003,25 @@ export interface AITab {
 	enterToSend?: boolean; // Per-tab send-key override; undefined inherits `enterToSendAI` setting. Toggling the chip or palette action stores an override here so new tabs continue using the global default.
 	customModel?: string; // Per-tab model override; falls back to session.customModel, then agent default
 	customEffort?: string; // Per-tab effort/reasoning override; falls back to session.customEffort, then agent default
+	cyberAccessProgram?: CodexCyberAccessProgram; // Codex only: per-tab Daybreak override; falls back to session.cyberAccessProgram, then config.toml
+	lastReportedModel?: string; // Provider-reported model for this tab's latest turn, not a spawn override
 	awaitingSessionId?: boolean; // True when this tab sent a message and is awaiting its session ID
 	thinkingStartTime?: number; // Timestamp when tab started thinking (for elapsed time display)
 	scrollTop?: number; // Saved scroll position for this tab's output view
 	hasUnread?: boolean; // True when tab has new messages user hasn't seen
 	isAtBottom?: boolean; // True when user is scrolled to bottom of output
 	pendingMergedContext?: string; // Context from merge that needs to be sent with next message
+	/** `logs` already show what `pendingMergedContext` says, so a merge reads it once. Whatever replaces the context clears this. */
+	pendingContextInLogs?: boolean;
+	/** Destination-bound context queued by an inline mid-thread CLI switch (separate from merge context). */
+	pendingProviderHandoff?: {
+		fromProvider: ToolType;
+		toProvider: ToolType;
+		context: string;
+		/** Carried across an empty visit (switch back then away without sending) so the parked boundary never advances falsely. */
+		previousParkedAtLogId?: string;
+		previousParkedAtTimestamp?: number;
+	};
 	autoSendOnActivate?: boolean; // When true, automatically send inputValue when tab becomes active
 	wizardState?: SessionWizardState; // Per-tab inline wizard state for /wizard command
 	isGeneratingName?: boolean; // True while automatic tab naming is in progress
@@ -853,9 +1054,46 @@ export interface AITab {
 	 */
 	hidden?: boolean;
 	/**
+	 * Set on a hidden tab main opened for work nobody is watching: a dispatch
+	 * callback with no caller tab to return to (a Cue or bot run, a closed
+	 * `--callback-tab`). While the tab stays hidden its turns end without a
+	 * completion toast; the notification still goes to the Notification Center,
+	 * the turn still writes History, and an agent error still surfaces as one.
+	 * Revealing the tab makes it an ordinary tab again (see `isQuietCompletionTab`).
+	 */
+	quietCompletion?: boolean;
+	/**
+	 * On a hosted agent's tab: the `liftedTo.at` of the hosting during which the host reported
+	 * this tab (`projectHostedSession()`). A tab the host reported and then stopped listing was
+	 * closed on the host, so the record drops it too; a tab without it (or from an earlier
+	 * hosting) is a conversation kept from before the move, and stays.
+	 */
+	hostSeenAt?: number;
+	/**
+	 * Transcript entry ids a message's Delete removed from this tab, bounded
+	 * (`withDeletedEntryIds()`). A Federation client of this desktop drops them from the copy it
+	 * drew; on a hosted agent's tab they cover the moment before the host's record names them.
+	 */
+	deletedEntryIds?: string[];
+	/**
+	 * Set while this idle hidden tab's transcript is a file on disk and not in `logs`. Rows in `logs`
+	 * beside it are new ones, never the whole conversation. Read it through
+	 * `isTranscriptParked()` / `tabHasTranscript()`, and bring the rows back with
+	 * `ensureTabTranscript()`. See `docs/agent-guides/PARKED-TRANSCRIPTS.md`.
+	 */
+	parkedTranscript?: ParkedTranscript;
+	/**
+	 * On a hosted agent's tab: opened here while its host was not connected
+	 * (`openHostedTabOrHere()`), and not yet made on the host. It is made there under this id when
+	 * the link is back or at its first send (`createPendingHostTab()`); the host's first report of
+	 * it clears the flag.
+	 */
+	pendingHostTab?: boolean;
+	/**
 	 * Set on a tab Quick Chat created (the hotkey-summoned floating chat window,
-	 * see src/shared/quickChat.ts). An ephemeral Quick Chat tab is also `hidden`
-	 * and is deleted when the next chat starts; a kept one is an ordinary tab.
+	 * see src/shared/quickChat.ts), or reopened. It is also `hidden` until the
+	 * user keeps or opens it. A hidden one is deleted when the next chat starts,
+	 * except a day's tab (src/shared/quickChatDaily.ts); a kept one is ordinary.
 	 * Replies on these tabs never raise a completion toast: the user is reading
 	 * them in the Quick Chat window.
 	 */
@@ -871,8 +1109,8 @@ export interface AITab {
 	pendingMentionHandoff?: MentionHandoff;
 	/**
 	 * Parked per-provider state for every provider this tab is NOT currently
-	 * using. The live provider's values stay in `agentSessionId` / `usageStats` /
-	 * `customModel` / `customEffort` as they always have, so this map never holds
+	 * using. The live provider's values stay in `agentSessionId` / `nativeSessionBinding` /
+	 * `usageStats` / `customModel` / `customEffort`, so this map never holds
 	 * an entry for `session.toolType`. Changing the agent's provider swaps the
 	 * live values with this map's entry rather than clearing them.
 	 */
@@ -899,12 +1137,23 @@ export interface AITab {
 	 */
 	turnModel?: string;
 	turnEffort?: string;
+	/** Codex Cyber Access Program the most recent turn was sent with; see `turnModel`. */
+	turnCyberAccessProgram?: CodexCyberAccessProgram;
 }
 
 // A single "thinking item" - one busy tab within a session.
 // Used by ThinkingStatusPill to show all active work across all agents.
-export interface ThinkingItem {
-	session: Session;
+/**
+ * The agent fields the Thinking pill reads. An agent passes its `Session`, hosted agents included
+ * (their Left Bar record, kept in step with the host).
+ */
+export type ThinkingItemAgent = Pick<
+	Session,
+	'id' | 'name' | 'state' | 'agentSessionId' | 'thinkingStartTime' | 'currentCycleTokens'
+>;
+
+export interface ThinkingItem<S extends ThinkingItemAgent = ThinkingItemAgent> {
+	session: S;
 	tab: AITab | null; // null for legacy sessions without tab-level tracking
 }
 
@@ -954,12 +1203,22 @@ export interface FilePreviewTab {
 	searchQuery: string; // Preserved search query
 	editMode: boolean; // Whether tab was in edit mode
 	editContent: string | undefined; // Unsaved edit content (undefined if no pending changes)
+	// The file `editContent` was typed for. Written with the draft by `nextEditContentPath()` and
+	// read only while a draft exists: Save refuses to write a draft anywhere else. A draft saved
+	// before this field existed has none and is taken to belong to `path`.
+	editContentPath?: string;
 	createdAt: number; // Timestamp for ordering
+	// When the tab started showing its current path (ms). Differs from createdAt
+	// once an open replaces the file in this tab. The User Journey dwell time on
+	// close counts from here; tabs that predate it fall back to createdAt.
+	openedAt?: number;
 	lastModified: number; // Timestamp (ms) when file was last modified on disk (for refresh detection)
 	// SSH remote support
 	sshRemoteId?: string; // SSH remote ID for re-fetching content if needed
 	isLoading?: boolean; // True while content is being loaded (for SSH remote files)
 	loadRequestId?: string; // While isLoading, the in-flight fs:readFile requestId - cancelled if the tab is closed mid-load
+	contentEvicted?: boolean; // True when clean inactive tab content was dehydrated LRU and must re-read from disk when shown
+	loadError?: string; // Retryable error message when reading/rehydrating file content from disk failed
 	// Navigation history for breadcrumb navigation (per-tab)
 	navigationHistory?: FilePreviewHistoryEntry[]; // Stack of visited files
 	navigationIndex?: number; // Current position in history (-1 or undefined = at end)
@@ -977,12 +1236,17 @@ export interface FilePreviewTab {
 	// FilePreview consumes it (flips to edit mode if needed, scrolls + places
 	// the caret) and then clears it.
 	pendingScrollToLine?: number;
+	// Transient request to land on a heading, by slug. Set when a link that names
+	// one (`[[Note#Heading]]`, `Note.md#heading`) or `open-file --heading` opens
+	// this tab; FilePreview scrolls to it in whatever mode it is in, then clears it.
+	pendingScrollToHeading?: string;
 }
 
 /**
  * Terminal Tab - represents a PTY shell session with full terminal emulation via xterm.js.
  * Unlike AITab (which stores logs), TerminalTab relies on xterm.js to manage its own scrollback
- * buffer. The PTY process is identified by pid (0 = not yet spawned / lazy init).
+ * buffer; XTerminal snapshots it to disk outside the sessions JSON (terminalScrollback IPC) so
+ * it survives a restart. The PTY process is identified by pid (0 = not yet spawned / lazy init).
  */
 export interface TerminalTab {
 	id: string; // Unique tab ID (UUID)
@@ -1007,6 +1271,11 @@ export interface TerminalTab {
 	// Working directory for the startup command. When set, the PTY is spawned in
 	// this directory. Falls back to tab.cwd / session.cwd when unset.
 	startupCommandCwd?: string;
+	/** Retain a completed one-shot terminal so its output can be read. */
+	keepOpenOnExit?: boolean;
+	/** The computer its shell is on, by name, as reported at the last start. Read it through
+	 *  `terminalTabComputer()`. */
+	computer?: string;
 }
 
 /**
@@ -1147,8 +1416,10 @@ export type ClosedTabEntry =
  * shape mirrors {@link ClosedTabEntry} because waking reuses the same
  * restore-at-original-position logic as reopening a closed tab.
  *
- * Unlike `unifiedClosedTabHistory` (a runtime-only undo stack), this list IS
- * persisted: a snooze has to survive quitting the app.
+ * Both lists persist, but differently: `unifiedClosedTabHistory` stores each
+ * closed tab as a pointer (no transcript when the provider can give it back, no
+ * file content; see src/shared/closedTabHistory.ts), while a snooze keeps its
+ * tab's newest logs, because a snoozed tab comes back verbatim.
  */
 /**
  * How a snooze ended. All three mean "no longer snoozed", but the distinction
@@ -1285,14 +1556,27 @@ export interface PendingSteer {
 }
 
 export interface Session {
+	/** Named exclusions override the group and worktree grants. */
+	peerAgents?: PeerAgent[];
+	groupPeerAccess?: PeerAccess;
+	worktreePeerAccess?: PeerAccess;
 	providerMigration?: ProviderMigrationState;
 	providerTranslationQueuedOrigins?: Record<string, ToolType>;
 	providerTranslationHistoryMappings?: HistoryTranslationMapping[];
-	providerTranslationKnowledgeDirectory?: string;
+	projectKnowledge?: ProjectKnowledge;
 	providerTranslationTabInventory?: Array<
-		Pick<AITab, 'id' | 'agentSessionId' | 'providerSessions'>
+		Pick<AITab, 'id' | 'agentSessionId' | 'nativeSessionBinding' | 'providerSessions'>
 	>;
 	id: string;
+	/**
+	 * Lightweight single-thread conversation (`'conversation'`) vs long-lasting configured
+	 * agent (`'agent'` or omitted). Single conversations group by project folder in Studio,
+	 * hide multi-tab chrome when only one tab is open, auto-title from the first message,
+	 * and can be promoted to a long-lasting agent at any time.
+	 */
+	sessionKind?: 'agent' | 'conversation';
+	/** Timestamp (ms) when a lightweight thread was archived (hidden from active lists, reversible). */
+	archivedAt?: number;
 	/** Browser-only marker. Main restores omitted content on every partial save. */
 	deferredContent?: import('../../shared/deferredSessionContent').DeferredSessionContent;
 	groupId?: string;
@@ -1306,6 +1590,13 @@ export interface Session {
 	// working directory. Prompt-level grants: rendered into the Maestro system
 	// prompt as {{ADDITIONAL_DIRECTORIES}}, not enforced by a sandbox.
 	additionalDirectories?: AdditionalDirectory[];
+	/**
+	 * The Additional Directory the Files panel is browsing, or undefined for the
+	 * working directory. View state only: the agent still runs in `cwd`. Honored
+	 * only while it is still one of `additionalDirectories`; resolve it with
+	 * `resolveFileTreeRoot()` (src/shared/fileTreeRoot.ts), never read it raw.
+	 */
+	fileTreeRoot?: string;
 	createdAt: number; // Timestamp when the session was created
 	aiLogs: LogEntry[];
 	// DEPRECATED: Legacy shell output logs - terminal tabs use xterm.js with direct PTY streaming
@@ -1335,6 +1626,8 @@ export interface Session {
 	// Worktree child indicator (only set on worktree child sessions)
 	parentSessionId?: string; // Links back to parent agent session
 	worktreeBranch?: string; // The git branch this worktree is checked out to
+	/** Studio: the checkout a thread's own worktree was made from, whose project it stays listed under. */
+	worktreeOf?: string;
 	// Whether worktree children are expanded in the sidebar (only on parent sessions)
 	worktreesExpanded?: boolean;
 	// Legacy: Worktree parent path for auto-discovery (will be migrated to worktreeConfig)
@@ -1356,6 +1649,14 @@ export interface Session {
 	fileTreeTruncated?: boolean;
 	/** Entry cap that was in effect when the file tree was last loaded. */
 	fileTreeLoadedCap?: number;
+	/**
+	 * When the scan stopped solely at the `.maestro` always-visible ceiling
+	 * rather than `fileTreeLoadedCap`, holds that `.maestro` cap so the banner
+	 * reports the actual limit and Load more raises past it.
+	 */
+	fileTreeMaestroTruncatedCap?: number;
+	/** The initial walk was stopped before a complete tree arrived. */
+	fileTreeLoadStopped?: boolean;
 	/** Loading progress for file tree (shown during slow SSH connections) */
 	fileTreeLoadingProgress?: {
 		directoriesScanned: number;
@@ -1399,6 +1700,8 @@ export interface Session {
 	activeTimeMs: number;
 	// Agent slash commands available for this session (fetched per session based on cwd)
 	agentCommands?: { command: string; description: string; prompt?: string }[];
+	/** Whether the full agent CLI slash-command probe has completed for this session. */
+	agentCommandsProbed?: boolean;
 	// Bookmark flag - bookmarked sessions appear in a dedicated section at the top
 	bookmarked?: boolean;
 	// Pianola flag - the single pinned autonomous-manager agent. Rendered at the
@@ -1428,11 +1731,13 @@ export interface Session {
 	aiTabs: AITab[];
 	// Currently active tab ID
 	activeTabId: string;
-	// Stack of recently closed tabs for undo (max 25, runtime-only, not persisted)
+	// Legacy AI-only stack of recently closed tabs (max 25, runtime-only, never
+	// persisted). The unified stack below is the one Cmd+Shift+T pops and stores.
 	closedTabHistory: ClosedTab[];
 	// Tabs that were closed while still thinking - kept here so the thinking pill
-	// can surface them until the underlying agent process finishes. Runtime-only,
-	// not persisted. Entries are removed by the agent exit/error listeners.
+	// can surface them until the underlying agent process finishes, or closed with
+	// messages still queued. Entries are removed by the agent exit/error listeners.
+	// Only the ones the execution queue still points at are persisted.
 	orphanedThinkingTabs?: AITab[];
 	// AI tabs the user snoozed. Held out of aiTabs until their wakeAt passes, then
 	// restored by useSnoozeScheduler with a sticky notification. Persisted.
@@ -1459,8 +1764,11 @@ export interface Session {
 
 	// Unified tab ordering - determines visual order of all tabs (AI, file, browser, and terminal)
 	unifiedTabOrder: UnifiedTabRef[];
-	// Stack of recently closed tabs (AI, file, browser, and terminal) for undo (max 25, runtime-only, not persisted)
-	// Used by Cmd+Shift+T to restore any recently closed tab
+	// Stack of recently closed tabs (AI, file, browser, and terminal) for undo, newest first
+	// (max MAX_CLOSED_TAB_HISTORY). Used by Cmd+Shift+T to restore any recently closed tab.
+	// Persisted as pointers via projectClosedTabHistory() in src/shared/closedTabHistory.ts:
+	// a restored AI entry may have no logs and a file entry no content until
+	// services/reopenedTabContent.ts reads them back. Absent on disk when empty.
 	unifiedClosedTabHistory: ClosedTabEntry[];
 
 	// Tab tiling (split panes) - each TabGroup renders several existing tabs side
@@ -1523,6 +1831,20 @@ export interface Session {
 	// SSH Remote context (session-wide, for all operations - file explorer, git, auto run, etc.)
 	sshRemoteId?: string; // ID of SSH remote config being used (flattened from sshRemote.id)
 	remoteCwd?: string; // Current working directory on remote host
+	// Federation: local pointer to an agent on a host. Station rows include the stable SSH remote ID.
+	liftedTo?: LiftedToPointer;
+	// Federation: moved back from its host by the person (Move Back from Host, `maestro-cli
+	// unlift`). Automatic Federation leaves it an SSH agent; Move to Host clears it.
+	hostedOptOut?: boolean;
+	// Federation: the host's copy a Move Back left behind (the host was down). The next Move to
+	// Host of this agent replaces it instead of being refused for its name.
+	leftOnHost?: LiftedToPointer;
+	// Federation, on a host: the id of the agent this record was lifted from. A later Move to Host
+	// of that agent may replace this record (`planAgentImport()`).
+	liftedFromAgentId?: string;
+	// Federation: home again, but the copy on its host was not removed yet (a crash, a lost link,
+	// or an offline return). The come-home job removes it at the next launch (readHostCopyLeft()).
+	hostCopyLeft?: HostCopyLeft;
 
 	// Inline wizard state for /wizard command
 	// Keeps per-session/per-tab wizard state for creating or iterating on Auto Run documents
@@ -1593,6 +1915,8 @@ export interface Session {
 	// Absent means 'exec'. Experimental. Always read it through
 	// `resolveCodexTransport` in shared/codexTransport, never directly.
 	codexTransport?: CodexTransport;
+	/** Optional native protocol control mode. Absent means the current transport. */
+	harnessControlMode?: HarnessControlMode;
 	/**
 	 * Parked agent-level overrides (the per-session fields above that belong to
 	 * one provider: path, args, env, model, effort, context window, token
@@ -1622,6 +1946,12 @@ export interface Session {
 	// narrow) conditions under which the automation actually fires.
 	codexAutoResetOnExhaustion?: boolean;
 
+	// Codex only. The Cyber access program (Daybreak) every turn of this agent
+	// requests, sent as `--cyber-access-program`. Unset is Off: the flag is
+	// omitted and the server default applies. Only some models accept a
+	// program, per account; see shared/codexCyberAccess.
+	cyberAccessProgram?: CodexCyberAccessProgram;
+
 	// Last resolved Claude headless-mode state (only meaningful for Claude Code
 	// sessions with `enableMaestroP === true`). The spawner writes this after
 	// each `selectMode()` call so the context-window popover, sticky-limit
@@ -1630,55 +1960,18 @@ export interface Session {
 		mode: 'interactive' | 'api';
 		modeReason: 'auto' | 'limit';
 		lastUsageSnapshotKey?: string;
+		/**
+		 * Why the most recent TUI turn has no steering channel when the settings say
+		 * it should (its SSH remote's maestro-p predates the steering relay). Absent
+		 * when the turn can be steered. Written by the spawner with `mode`.
+		 */
+		steeringUnavailable?: import('../../shared/chatSteering').SteeringUnavailableReason;
 	};
 }
 
 // AgentConfigOption, AgentCapabilities, and AgentConfig are re-exported from shared/types above
 
-// Process spawning configuration
-export interface ProcessConfig {
-	sessionId: string;
-	toolType: string;
-	cwd: string;
-	command: string;
-	args: string[];
-	prompt?: string; // For batch mode agents like Claude (passed as CLI argument)
-	shell?: string; // Shell to use for terminal sessions (e.g., 'zsh', 'bash', 'fish')
-	images?: string[]; // Base64 data URLs for images
-	// Agent-specific spawn options (used to build args via agent config)
-	agentSessionId?: string; // For session resume (uses agent's resumeArgs builder)
-	readOnlyMode?: boolean; // For read-only/plan mode (uses agent's readOnlyArgs)
-	modelId?: string; // For model selection (uses agent's modelArgs builder)
-	yoloMode?: boolean; // For YOLO/full-access mode (uses agent's yoloModeArgs)
-	permissionMode?: 'full' | 'standard' | 'readonly'; // Preferred over readOnlyMode + yoloMode
-	// Per-session overrides (take precedence over agent-level config)
-	sessionCustomPath?: string;
-	sessionCustomArgs?: string;
-	sessionCustomEnvVars?: Record<string, string>;
-	sessionCustomModel?: string;
-	sessionCustomEffort?: string;
-	sessionCustomContextWindow?: number;
-	// Session's Additional Directories. Providers that declare
-	// `supportsAdditionalDirectories` turn these into native grant flags
-	// (e.g. --add-dir); every agent also gets them via the system prompt.
-	sessionAdditionalDirectories?: AdditionalDirectory[];
-	// Per-session SSH remote config (takes precedence over agent-level SSH config)
-	sessionSshRemoteConfig?: {
-		enabled: boolean;
-		remoteId: string | null;
-		workingDirOverride?: string;
-		syncHistory?: boolean;
-	};
-	// System prompt delivery (separate from user message for token efficiency)
-	appendSystemPrompt?: string; // System prompt to pass via --append-system-prompt or embed in prompt
-	// NOTE: prompt delivery (argv vs stdin) is decided by the main process in
-	// handleProcessSpawn - it depends on the HOST platform and the agent's CLI,
-	// neither of which a renderer (possibly a browser on another OS) can know.
-	/** Who asked for this turn: a human ('user') or Auto Run ('auto'). Stamped into
-	 *  the spawned process env as MAESTRO_QUERY_SOURCE. Cue runs never come through
-	 *  this IPC path - they spawn in the main process and mark themselves 'cue'. */
-	querySource?: 'user' | 'auto';
-}
+// ProcessConfig is re-exported from shared/processConfigTypes above
 
 // DirectoryEntry and ShellInfo re-exported from shared/types above
 
@@ -1691,59 +1984,29 @@ export interface CustomAICommand {
 	isBuiltIn?: boolean; // If true, cannot be deleted (only edited)
 }
 
-// Spec Kit command definition (bundled from github/spec-kit)
-export interface SpecKitCommand {
-	id: string; // e.g., 'constitution'
-	command: string; // e.g., '/speckit.constitution'
+// Shared shape for bundled slash command packs (Spec Kit, OpenSpec, BMAD)
+interface BundledSlashCommand {
+	id: string;
+	command: string;
 	description: string;
 	prompt: string;
-	isCustom: boolean; // true only for 'implement' (our Maestro-specific version)
-	isModified: boolean; // true if user has edited
+	isCustom: boolean;
+	isModified: boolean;
 }
 
-// Spec Kit metadata for tracking version and refresh status
-export interface SpecKitMetadata {
+interface BundledCommandMetadata {
 	lastRefreshed: string; // ISO date
 	commitSha: string; // Git commit SHA or version tag
 	sourceVersion: string; // Semantic version (e.g., '0.0.90')
 	sourceUrl: string; // GitHub repo URL
 }
 
-// OpenSpec command definition (bundled from Fission-AI/OpenSpec)
-export interface OpenSpecCommand {
-	id: string; // e.g., 'proposal'
-	command: string; // e.g., '/openspec.proposal'
-	description: string;
-	prompt: string;
-	isCustom: boolean; // true for 'help' and 'implement' (Maestro-specific)
-	isModified: boolean; // true if user has edited
-}
-
-// OpenSpec metadata for tracking version and refresh status
-export interface OpenSpecMetadata {
-	lastRefreshed: string; // ISO date
-	commitSha: string; // Git commit SHA or version tag
-	sourceVersion: string; // Semantic version
-	sourceUrl: string; // GitHub repo URL
-}
-
-// BMAD command definition (bundled from bmad-code-org/BMAD-METHOD)
-export interface BmadCommand {
-	id: string; // e.g., 'create-prd'
-	command: string; // e.g., '/bmad-bmm-create-prd'
-	description: string;
-	prompt: string;
-	isCustom: boolean; // BMAD currently ships only upstream commands
-	isModified: boolean; // true if user has edited
-}
-
-// BMAD metadata for tracking version and refresh status
-export interface BmadMetadata {
-	lastRefreshed: string; // ISO date
-	commitSha: string; // Git commit SHA or version tag
-	sourceVersion: string; // Semantic version
-	sourceUrl: string; // GitHub repo URL
-}
+export type SpecKitCommand = BundledSlashCommand;
+export type SpecKitMetadata = BundledCommandMetadata;
+export type OpenSpecCommand = BundledSlashCommand;
+export type OpenSpecMetadata = BundledCommandMetadata;
+export type BmadCommand = BundledSlashCommand;
+export type BmadMetadata = BundledCommandMetadata;
 
 // Leaderboard registration data for runmaestro.ai integration
 export interface LeaderboardRegistration {
@@ -1769,13 +2032,7 @@ export interface LeaderboardRegistration {
 	keyboardMasteryPercentage?: number; // 0-100
 }
 
-// Ranking info for a single leaderboard category
-export interface LeaderboardRankingInfo {
-	rank: number; // User's position (1 = first place)
-	total: number; // Total entries on leaderboard
-	previousRank: number | null; // Previous position (null if new entry)
-	improved: boolean; // Did they move up?
-}
+// LeaderboardRankingInfo is re-exported from shared/ipcContractTypes above
 
 // Keyboard Mastery gamification types
 export type KeyboardMasteryLevel = 'beginner' | 'student' | 'performer' | 'virtuoso' | 'maestro';
@@ -1787,66 +2044,23 @@ export interface KeyboardMasteryStats {
 	lastAcknowledgedLevel: number; // Last level user dismissed celebration for
 }
 
-// Response from leaderboard submission API
-export interface LeaderboardSubmitResponse {
-	success: boolean;
-	message: string;
-	requiresConfirmation?: boolean;
-	confirmationUrl?: string;
-	error?: string;
-	ranking?: {
-		cumulative: LeaderboardRankingInfo;
-		longestRun: LeaderboardRankingInfo | null; // null if no longestRunMs submitted
-	};
-}
+// LeaderboardSubmitResponse is re-exported from shared/ipcContractTypes above
 
-// Encore Features - capabilities behind a single toggle. The four graduated
-// ones ship ON by default (see ENCORE_FEATURE_DEFAULTS in
-// src/shared/encoreFeatureDefaults.ts); the rest start off.
-// Each key is a feature ID, value indicates whether it's enabled
-export interface EncoreFeatureFlags {
-	directorNotes: boolean;
-	usageStats: boolean;
-	symphony: boolean;
-	maestroCue: boolean;
-	pianola: boolean;
-	plugins: boolean;
-	// Coworking - agents can read terminal scrollback via per-agent MCP server.
-	// Off by default. Optional so existing literals (older test fixtures, persisted
-	// settings without the key) continue to type-check.
-	coworking?: boolean;
-	// OpenCode Server - run local interactive OpenCode via a shared `opencode
-	// serve` process (SDK) instead of a per-prompt CLI spawn. Off by default.
-	// Optional so existing literals (older fixtures, persisted settings without
-	// the key) continue to type-check.
-	opencodeServer?: boolean;
-	// Concerto - agents compose native movement panels + cadenza HUD cards.
-	// Off by default. Optional so existing literals (older test fixtures, persisted
-	// settings without the key) continue to type-check.
-	concerto?: boolean;
-	// Groups+ - nested groups, standard folder icons, and label colors.
-	// Off by default. Optional so older fixtures and persisted settings remain valid.
-	groupsPlus?: boolean;
-	// Web Login - require a username and password on the web interface, with
-	// per-account attribution on History and stats. Off by default. Optional so
-	// older fixtures and persisted settings remain valid.
-	webLogin?: boolean;
-	// Computer History - local accessibility-based record of what the user reads
-	// and types, exposed to every agent. Off by default. Optional so older
-	// fixtures and persisted settings remain valid.
-	computerHistory?: boolean;
-	// Quick Chat - a floating chat window summoned by a system-wide hotkey. ON by
-	// default. Optional so older fixtures and persisted settings remain valid.
-	quickChat?: boolean;
-	// MaestroRun - installs the signed macOS launcher that holds Full Disk Access
-	// for scheduled scripts. macOS only, off by default. Optional so older
-	// fixtures and persisted settings remain valid.
-	maestroRun?: boolean;
-	// Throughput Gauge - a floating dial showing live tokens per second across
-	// agents. Off by default. Optional so older fixtures and persisted settings
-	// remain valid.
-	throughputGauge?: boolean;
-}
+// Encore Features - derived from ENCORE_FEATURE_DEFAULTS in shared/encoreFeatureDefaults.
+// The original six flags are required; newer flags stay optional so older fixtures and
+// persisted settings without those keys continue to type-check.
+type RequiredEncoreFeatureKey =
+	| 'directorNotes'
+	| 'usageStats'
+	| 'symphony'
+	| 'maestroCue'
+	| 'pianola'
+	| 'plugins';
+
+export interface EncoreFeatureFlags
+	extends
+		Pick<EncoreFeatureDefaults, RequiredEncoreFeatureKey>,
+		Partial<Omit<EncoreFeatureDefaults, RequiredEncoreFeatureKey>> {}
 
 // Director's Notes settings for synopsis generation
 export interface DirectorNotesSettings {

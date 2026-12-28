@@ -15,6 +15,7 @@
 import { parseServiceDeclarations, type ProvidedService, type RequiredService } from './services';
 import { isHostApiCompatible } from './host-api';
 import { parsePermissions, type PermissionRequest } from './permissions';
+import { isRecord as isPlainObject } from '../typeGuards';
 
 /**
  * Plugin trust/capability tier. Determines what the host will let a plugin do.
@@ -136,10 +137,6 @@ const RELEASE_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 function isNonEmptyString(value: unknown): value is string {
 	return typeof value === 'string' && value.trim() !== '';
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /**

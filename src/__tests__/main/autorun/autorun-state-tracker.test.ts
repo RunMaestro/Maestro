@@ -4,7 +4,7 @@
  * state, including the `null` clear path the web broadcaster misses.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 import {
 	AutoRunStateTracker,
@@ -149,6 +149,54 @@ describe('AutoRunStateTracker', () => {
 		expect(listener).not.toHaveBeenCalled();
 		expect(tracker.isRunning('a')).toBe(false);
 	});
+
+	it('marks the final edge stopped when the run ended on a Stop', () => {
+		const listener = vi.fn();
+		tracker.onFinal(listener);
+		tracker.update('a', { isRunning: true, completedTasks: 1, totalTasks: 4 });
+		tracker.update('a', { isRunning: true, isStopping: true, completedTasks: 1, totalTasks: 4 });
+		tracker.update('a', null);
+		expect(listener).toHaveBeenCalledWith('a', {
+			tasksCompleted: 1,
+			tasksTotal: 4,
+			stopped: true,
+		});
+	});
+
+	it('leaves stopped off the final edge of a run that finished on its own', () => {
+		const listener = vi.fn();
+		tracker.onFinal(listener);
+		tracker.update('a', { isRunning: true, completedTasks: 4, totalTasks: 4 });
+		tracker.update('a', null);
+		expect(listener.mock.calls[0][1]).not.toHaveProperty('stopped');
+	});
+
+	it('emits the start edge once per run, on the claim', () => {
+		const listener = vi.fn();
+		tracker.onStart(listener);
+		expect(tracker.tryClaimStart('a')).toBe(true);
+		tracker.update('a', { isRunning: true, completedTasks: 0, totalTasks: 3 });
+		tracker.update('a', { isRunning: true, completedTasks: 1, totalTasks: 3 });
+		expect(listener).toHaveBeenCalledTimes(1);
+		expect(listener).toHaveBeenCalledWith('a');
+	});
+
+	it('emits the start edge for a running state that arrives with no claim', () => {
+		const listener = vi.fn();
+		tracker.onStart(listener);
+		tracker.update('a', { isRunning: true });
+		tracker.update('a', null);
+		tracker.update('a', { isRunning: true });
+		expect(listener).toHaveBeenCalledTimes(2);
+	});
+
+	it('does not emit the start edge for a refused claim', () => {
+		const listener = vi.fn();
+		tracker.update('a', { isRunning: true });
+		tracker.onStart(listener);
+		expect(tracker.tryClaimStart('a')).toBe(false);
+		expect(listener).not.toHaveBeenCalled();
+	});
 });
 
 describe('getAutoRunStateTracker', () => {
@@ -276,5 +324,40 @@ describe('AutoRunStateTracker - reclaiming a run after its owner reloads (#1470)
 		startOwnedRun();
 		expect(tracker.abandonReclaim('a', 'tab-1')).toBe(false);
 		expect(tracker.isRunning('a')).toBe(true);
+	});
+});
+
+describe('AutoRunStateTracker - the run id a task spawn carried', () => {
+	let tracker: AutoRunStateTracker;
+
+	beforeEach(() => {
+		vi.useFakeTimers();
+		tracker = new AutoRunStateTracker();
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it('answers the noted id while that run is running', () => {
+		tracker.update('a', { isRunning: true });
+		tracker.noteTaskRunId('a', 'run-1');
+		expect(tracker.getTaskRunId('a')).toBe('run-1');
+	});
+
+	it('ignores a note when no run is running', () => {
+		tracker.noteTaskRunId('a', 'run-1');
+		tracker.update('a', { isRunning: true });
+		expect(tracker.getTaskRunId('a')).toBeUndefined();
+	});
+
+	it('forgets the id once that run ends, even when another starts', () => {
+		tracker.update('a', { isRunning: true });
+		tracker.noteTaskRunId('a', 'run-1');
+		tracker.update('a', null);
+		expect(tracker.getTaskRunId('a')).toBeUndefined();
+		vi.advanceTimersByTime(1000);
+		tracker.update('a', { isRunning: true });
+		expect(tracker.getTaskRunId('a')).toBeUndefined();
 	});
 });

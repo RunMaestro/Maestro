@@ -8,15 +8,29 @@
 
 import { useCallback, useEffect, useRef } from 'react';
 import type { GroupChatQueueState } from '../../shared/group-chat-types';
-import type { Theme, GroupChat, GroupChatMessage, GroupChatState, Group, Shortcut } from '../types';
+import type {
+	Theme,
+	GroupChat,
+	GroupChatMessage,
+	GroupChatState,
+	Group,
+	Shortcut,
+	QueuedItemEditPatch,
+	ModalSaveOutcome,
+} from '../types';
 import { GroupChatHeader } from './GroupChatHeader';
 import { GroupChatMessages, type GroupChatMessagesHandle } from './GroupChatMessages';
 import { GroupChatInput } from './GroupChatInput';
+import { WorkflowStageStrip } from './GroupChat/WorkflowStageStrip';
 import { OutputSearchBar } from './TerminalOutput/components/OutputSearchBar';
 import { groupChatOutputSearchKey, groupChatSearchContentRevision } from '../utils/outputSearch';
 import { useOutputSearchSlot } from '../hooks/ui/useOutputSearchSlot';
 import { useOutputSearchLayer } from '../hooks/ui/useOutputSearchLayer';
-import { useOutputSearchMatching } from '../hooks/ui/useOutputSearchMatching';
+import {
+	outputSearchHighlightCss,
+	useOutputSearchMatching,
+} from '../hooks/ui/useOutputSearchMatching';
+import { SearchScrollMarkers } from './ui/SearchScrollMarkers';
 import { useDebouncedValue } from '../hooks/utils/useThrottle';
 
 interface GroupChatPanelProps {
@@ -50,6 +64,8 @@ interface GroupChatPanelProps {
 	handlePaste?: (e: React.ClipboardEvent) => void;
 	// Image drop handler from App
 	handleDrop?: (e: React.DragEvent) => void;
+	/** Upload local files to the host from the composer (web-desktop). */
+	onUploadFiles?: (files: File[]) => void;
 	// Image lightbox handler
 	onOpenLightbox?: (image: string, contextImages?: string[], source?: 'staged' | 'history') => void;
 	// Execution queue props
@@ -58,6 +74,8 @@ interface GroupChatPanelProps {
 	onResumeQueue?: () => void;
 	/** Steer a queued message into the round that is running. */
 	onSteerQueuedItem?: (itemId: string) => void;
+	/** Edit a queued message's text and images. */
+	onEditQueuedItem?: (itemId: string, patch: QueuedItemEditPatch) => Promise<ModalSaveOutcome>;
 	onRemoveQueuedItem?: (itemId: string) => void;
 	onReorderQueuedItems?: (fromIndex: number, toIndex: number) => void;
 	// Markdown toggle (Cmd+E)
@@ -109,10 +127,12 @@ export function GroupChatPanel({
 	inputRef,
 	handlePaste,
 	handleDrop,
+	onUploadFiles,
 	onOpenLightbox,
 	queueState,
 	onResumeQueue,
 	onSteerQueuedItem,
+	onEditQueuedItem,
 	onRemoveQueuedItem,
 	onReorderQueuedItems,
 	markdownEditMode,
@@ -152,18 +172,26 @@ export function GroupChatPanel({
 		ariaLabel: 'Group Chat Search',
 	});
 
-	const { currentMatchIndex, totalMatches, regexError, goToNextMatch, goToPrevMatch } =
-		useOutputSearchMatching({
-			containerRef: messagesScrollRef,
-			outputSearchOpen,
-			outputSearchRegex,
+	const {
+		currentMatchIndex,
+		totalMatches,
+		regexError,
+		goToNextMatch,
+		goToPrevMatch,
+		goToMatch,
+		matchesRevision,
+		measureMatchPositions,
+	} = useOutputSearchMatching({
+		containerRef: messagesScrollRef,
+		outputSearchOpen,
+		outputSearchRegex,
+		debouncedSearchQuery,
+		contentRevision: groupChatSearchContentRevision(
+			messages,
 			debouncedSearchQuery,
-			contentRevision: groupChatSearchContentRevision(
-				messages,
-				debouncedSearchQuery,
-				outputSearchOpen
-			),
-		});
+			outputSearchOpen
+		),
+	});
 
 	// Leaving this group chat (unmount or switch to another id) must clear the
 	// slot so re-entry does not restore a stale open bar + query.
@@ -194,18 +222,7 @@ export function GroupChatPanel({
 
 			{/* Same Custom Highlight styles as TerminalOutput - ::highlight is document-global,
 			    but TerminalOutput is unmounted while a group chat is active. */}
-			{outputSearchOpen && (
-				<style>{`
-					::highlight(terminal-search-all) {
-						background-color: ${theme.colors.warning};
-						color: ${theme.mode === 'light' ? '#fff' : '#000'};
-					}
-					::highlight(terminal-search-current) {
-						background-color: ${theme.colors.accent};
-						color: #fff;
-					}
-				`}</style>
-			)}
+			{outputSearchOpen && <style>{outputSearchHighlightCss(theme)}</style>}
 
 			{outputSearchOpen && (
 				<OutputSearchBar
@@ -242,6 +259,25 @@ export function GroupChatPanel({
 				scrollContainerRef={messagesScrollRef}
 			/>
 
+			{outputSearchOpen && totalMatches > 0 && (
+				<SearchScrollMarkers
+					scrollRef={messagesScrollRef}
+					matchCount={totalMatches}
+					currentIndex={currentMatchIndex}
+					revision={matchesRevision}
+					measure={measureMatchPositions}
+					onSelect={goToMatch}
+					matchColor={theme.colors.warning}
+					currentColor={theme.colors.accent}
+				/>
+			)}
+
+			<WorkflowStageStrip
+				theme={theme}
+				groupChatId={groupChat.id}
+				participants={groupChat.participants.map((participant) => participant.name)}
+			/>
+
 			<GroupChatInput
 				theme={theme}
 				state={state}
@@ -249,6 +285,7 @@ export function GroupChatPanel({
 				participants={groupChat.participants}
 				groups={groups}
 				groupChatId={groupChat.id}
+				moderatorAgentId={groupChat.moderatorAgentId}
 				draftMessage={groupChat.draftMessage}
 				onDraftChange={onDraftChange}
 				onOpenPromptComposer={onOpenPromptComposer}
@@ -260,10 +297,12 @@ export function GroupChatPanel({
 				inputRef={inputRef}
 				handlePaste={handlePaste}
 				handleDrop={handleDrop}
+				onUploadFiles={onUploadFiles}
 				onOpenLightbox={onOpenLightbox}
 				queueState={queueState}
 				onResumeQueue={onResumeQueue}
 				onSteerQueuedItem={onSteerQueuedItem}
+				onEditQueuedItem={onEditQueuedItem}
 				onRemoveQueuedItem={onRemoveQueuedItem}
 				onReorderQueuedItems={onReorderQueuedItems}
 				enterToSendAI={enterToSendAI}

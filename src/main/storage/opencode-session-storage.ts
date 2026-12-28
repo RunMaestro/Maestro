@@ -25,44 +25,78 @@ import { createHash } from 'crypto';
 import Database from 'better-sqlite3';
 import { logger } from '../utils/logger';
 import { captureException } from '../utils/sentry';
-import { readFileRemote, readDirRemote, statRemote } from '../utils/remote-fs';
 import type {
 	AgentSessionInfo,
 	SessionMessagesResult,
 	SessionReadOptions,
 	SessionMessage,
 } from '../agents';
-import { BaseSessionStorage, type SearchableMessage } from './base-session-storage';
+import {
+	BaseSessionStorage,
+	isPathUnderProject,
+	normalizePathForProjectMatch,
+} from './base-session-storage';
+import { createStorageFs, type StorageFs } from './storage-fs';
+import { MESSAGE_NOT_IN_TRANSCRIPT, type DeleteMessagePairResult } from '../agents/session-storage';
 import type { ToolType, SshRemoteConfig } from '../../shared/types';
 import { isWindows } from '../../shared/platformDetection';
 import { ModelUsageAccumulator } from '../../shared/modelUsage';
 import type { ModelTokenUsage } from '../../shared/tokenUsage';
 
 const LOG_CONTEXT = '[OpenCodeSessionStorage]';
-
-/** Regex matching one or more trailing path separators (platform-aware) */
-const TRAILING_SEP_RE = new RegExp(`${path.sep.replace('\\', '\\\\')}+$`);
+/** SQLite bind-parameter chunk size (well under SQLITE_MAX_VARIABLE_NUMBER = 999). */
+const SQLITE_IN_CHUNK_SIZE = 500;
+/** Max preview text characters pulled per candidate text part during session listing. */
+const PREVIEW_TEXT_SQL_LIMIT = 512;
+/** Initial assistant/user messages checked per session before falling back to deeper scans. */
+const INITIAL_ASSISTANT_PREVIEW_CANDIDATES = 3;
+const INITIAL_USER_PREVIEW_CANDIDATES = 2;
 
 /**
- * Candidate OpenCode data base directories, in preference order.
+ * On-disk brand of an OpenCode-compatible CLI.
+ *
+ * OpenCode forks keep the whole storage layout and only rename the directory
+ * and the database file, so every path below is derived from this one value.
+ * Kilo (KiloCode) is such a fork - see `KiloSessionStorage`.
+ */
+export interface OpenCodeStorageBrand {
+	/** Data directory name, e.g. `opencode` in `~/.local/share/opencode`. */
+	readonly dirName: string;
+	/** SQLite file name inside the data directory, e.g. `opencode.db`. */
+	readonly dbFileName: string;
+	/**
+	 * Env var the CLI reads to override its database path, e.g. `KILO_DB`.
+	 * An absolute value is used as is; a relative one sits in the data directory.
+	 * Only the value Maestro's own process inherits is honored here.
+	 */
+	readonly dbPathEnvVar?: string;
+}
+
+export const OPENCODE_BRAND: OpenCodeStorageBrand = {
+	dirName: 'opencode',
+	dbFileName: 'opencode.db',
+};
+
+/**
+ * Candidate data base directories for a brand, in preference order.
  *
  * OpenCode (Go binary) uses XDG-style paths on all platforms - including
  * Windows, where `opencode db path` resolves to `%USERPROFILE%\.local\share\opencode`
  * rather than `%APPDATA%`. We keep `%APPDATA%\opencode` as a Windows-only
  * fallback for any legacy/alternate installs.
  */
-function getOpenCodeDataDirCandidates(): string[] {
+function getDataDirCandidates(brand: OpenCodeStorageBrand): string[] {
 	const candidates: string[] = [];
 	const home = os.homedir();
 
 	if (process.env.XDG_DATA_HOME) {
-		candidates.push(path.join(process.env.XDG_DATA_HOME, 'opencode'));
+		candidates.push(path.join(process.env.XDG_DATA_HOME, brand.dirName));
 	}
-	candidates.push(path.join(home, '.local', 'share', 'opencode'));
+	candidates.push(path.join(home, '.local', 'share', brand.dirName));
 
 	if (isWindows()) {
 		const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
-		candidates.push(path.join(appData, 'opencode'));
+		candidates.push(path.join(appData, brand.dirName));
 	}
 
 	return candidates;
@@ -72,8 +106,8 @@ function getOpenCodeDataDirCandidates(): string[] {
  * Pick the first candidate that exists on disk. If none exist, return the
  * preferred candidate so callers still get a sensible default path to log.
  */
-function getOpenCodeDataDir(): string {
-	const candidates = getOpenCodeDataDirCandidates();
+function getDataDir(brand: OpenCodeStorageBrand): string {
+	const candidates = getDataDirCandidates(brand);
 	for (const candidate of candidates) {
 		if (fsSync.existsSync(candidate)) {
 			return candidate;
@@ -83,31 +117,36 @@ function getOpenCodeDataDir(): string {
 }
 
 /**
- * Get OpenCode JSON storage directory (pre-v1.2)
+ * Get the JSON storage directory (pre-v1.2) for a brand.
+ * Resolve only during local storage operations, never at import or construction.
  */
-function getOpenCodeStorageDir(): string {
-	return path.join(getOpenCodeDataDir(), 'storage');
+function resolveStorageDir(brand: OpenCodeStorageBrand): string {
+	return path.join(getDataDir(brand), 'storage');
 }
 
 /**
- * Get OpenCode SQLite database path (v1.2+).
+ * Get the SQLite database path (v1.2+) for a brand.
+ * Resolve only during local storage operations, never at import or construction.
  *
- * Checks each candidate data dir for an existing `opencode.db` and returns
- * the first hit. Falls back to the preferred candidate's path when none exist,
- * so callers still get a deterministic value (existence is re-checked at use).
+ * Checks each candidate data dir for an existing db file and returns the first
+ * hit. Falls back to the preferred candidate's path when none exist, so callers
+ * still get a deterministic value (existence is re-checked at use).
  */
-function getOpenCodeDbPath(): string {
-	for (const candidate of getOpenCodeDataDirCandidates()) {
-		const dbPath = path.join(candidate, 'opencode.db');
+function resolveDbPath(brand: OpenCodeStorageBrand): string {
+	const override = brand.dbPathEnvVar ? process.env[brand.dbPathEnvVar]?.trim() : undefined;
+	// `:memory:` keeps no file on disk, so the default path is the only history left.
+	if (override && override !== ':memory:') {
+		return path.isAbsolute(override) ? override : path.join(getDataDir(brand), override);
+	}
+	const candidates = getDataDirCandidates(brand);
+	for (const candidate of candidates) {
+		const dbPath = path.join(candidate, brand.dbFileName);
 		if (fsSync.existsSync(dbPath)) {
 			return dbPath;
 		}
 	}
-	return path.join(getOpenCodeDataDirCandidates()[0], 'opencode.db');
+	return path.join(candidates[0], brand.dbFileName);
 }
-
-const OPENCODE_STORAGE_DIR = getOpenCodeStorageDir();
-const OPENCODE_DB_PATH = getOpenCodeDbPath();
 
 /**
  * OpenCode project metadata structure
@@ -256,18 +295,28 @@ interface SqlitePartData {
 
 // ─── SQLite helpers ──────────────────────────────────────────────────────────
 
+/** Keep short-lived readonly SQLite page caches small (1 MiB instead of default 8 MiB). */
+const READONLY_SQLITE_CACHE_SIZE_PRAGMA = 'cache_size = -1024';
+
 /**
  * Open the OpenCode SQLite database in read-only mode.
  * Returns null if the database file doesn't exist.
  */
-function openOpenCodeDb(dbPath: string = OPENCODE_DB_PATH): Database.Database | null {
+function openOpenCodeDb(dbPath: string): Database.Database | null {
 	if (!fsSync.existsSync(dbPath)) {
 		return null;
 	}
+	let db: Database.Database | null = null;
 	try {
-		const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+		db = new Database(dbPath, { readonly: true, fileMustExist: true });
+		db.pragma(READONLY_SQLITE_CACHE_SIZE_PRAGMA);
 		return db;
 	} catch (error) {
+		try {
+			db?.close();
+		} catch {
+			// Ignore close failure while unwinding open error
+		}
 		logger.warn(`${LOG_CONTEXT} Failed to open OpenCode SQLite database at ${dbPath}: ${error}`);
 		captureException(error instanceof Error ? error : new Error(String(error)), {
 			extra: { dbPath },
@@ -280,8 +329,8 @@ function openOpenCodeDb(dbPath: string = OPENCODE_DB_PATH): Database.Database | 
  * Open the DB, run a callback, close the DB.
  * Returns null if the database file doesn't exist.
  */
-function withOpenCodeDb<T>(fn: (db: Database.Database) => T): T | null {
-	const db = openOpenCodeDb();
+function withOpenCodeDb<T>(dbPath: string, fn: (db: Database.Database) => T): T | null {
+	const db = openOpenCodeDb(dbPath);
 	if (!db) return null;
 	try {
 		return fn(db);
@@ -293,9 +342,9 @@ function withOpenCodeDb<T>(fn: (db: Database.Database) => T): T | null {
 /**
  * Check if a session exists in the SQLite database (lightweight check).
  */
-function sessionExistsInSqlite(sessionId: string): boolean {
+function sessionExistsInSqlite(sessionId: string, dbPath: string): boolean {
 	return (
-		withOpenCodeDb((db) => {
+		withOpenCodeDb(dbPath, (db) => {
 			if (!tableExists(db, 'session')) return false;
 			return !!db.prepare('SELECT 1 FROM session WHERE id = ? LIMIT 1').get(sessionId);
 		}) ?? false
@@ -341,63 +390,17 @@ function hashProjectPath(projectPath: string): string {
 	return createHash('sha1').update(projectPath).digest('hex');
 }
 
-/**
- * Read a JSON file from the storage directory
- */
-async function readJsonFile<T>(filePath: string): Promise<T | null> {
-	try {
-		const content = await fs.readFile(filePath, 'utf-8');
-		return JSON.parse(content) as T;
-	} catch {
-		return null;
-	}
-}
-
-/**
- * List all JSON files in a directory
- */
-async function listJsonFiles(dirPath: string): Promise<string[]> {
-	try {
-		const files = await fs.readdir(dirPath);
-		return files.filter((f) => f.endsWith('.json'));
-	} catch {
-		return [];
-	}
-}
-
-/**
- * Read a JSON file from a remote host via SSH
- */
-async function readJsonFileRemote<T>(
-	filePath: string,
-	sshConfig: SshRemoteConfig
-): Promise<T | null> {
-	try {
-		const result = await readFileRemote(filePath, sshConfig);
-		if (!result.success || !result.data) {
-			return null;
-		}
-		return JSON.parse(result.data) as T;
-	} catch {
-		return null;
-	}
-}
-
-/**
- * List all JSON files in a remote directory via SSH
- */
-async function listJsonFilesRemote(dirPath: string, sshConfig: SshRemoteConfig): Promise<string[]> {
-	try {
-		const result = await readDirRemote(dirPath, sshConfig);
-		if (!result.success || !result.data) {
-			return [];
-		}
-		return result.data
-			.filter((entry) => !entry.isDirectory && entry.name.endsWith('.json'))
-			.map((entry) => entry.name);
-	} catch {
-		return [];
-	}
+interface LoadedOpenCodeMessages {
+	nativeCursor?: number;
+	nativeTotal?: number;
+	messages: OpenCodeMessage[];
+	parts: Map<string, OpenCodePart[]>;
+	totalInputTokens: number;
+	totalOutputTokens: number;
+	totalCacheReadTokens: number;
+	totalCacheWriteTokens: number;
+	totalCost: number;
+	byModel?: ModelTokenUsage[];
 }
 
 /**
@@ -408,102 +411,99 @@ async function listJsonFilesRemote(dirPath: string, sshConfig: SshRemoteConfig):
  */
 export class OpenCodeSessionStorage extends BaseSessionStorage {
 	readonly agentId: ToolType = 'opencode';
-
-	/**
-	 * Get the session directory for a project (local)
-	 */
-	private getSessionDir(projectId: string): string {
-		return path.join(OPENCODE_STORAGE_DIR, 'session', projectId);
+	constructor(private readonly historyRoot?: string) {
+		super();
 	}
 
 	/**
-	 * Get the message directory for a session (local)
+	 * The on-disk brand this instance reads. Subclasses for OpenCode forks
+	 * override this and inherit every path below.
 	 */
-	private getMessageDir(sessionId: string): string {
-		return path.join(OPENCODE_STORAGE_DIR, 'message', sessionId);
+	protected get brand(): OpenCodeStorageBrand {
+		return OPENCODE_BRAND;
 	}
 
 	/**
-	 * Get the part directory for a message (local)
+	 * Local JSON storage directory (pre-v1.2): the history root when one was
+	 * given, otherwise the brand's data directory.
 	 */
-	private getPartDir(messageId: string): string {
-		return path.join(OPENCODE_STORAGE_DIR, 'part', messageId);
+	protected getStorageDir(): string {
+		return this.historyRoot
+			? path.join(this.historyRoot, 'storage')
+			: resolveStorageDir(this.brand);
 	}
 
 	/**
-	 * Get the OpenCode storage base directory (remote)
+	 * Local SQLite database path (v1.2+): the history root when one was given,
+	 * otherwise the brand's data directory.
+	 */
+	protected getDbPath(): string {
+		return this.historyRoot
+			? path.join(this.historyRoot, this.brand.dbFileName)
+			: resolveDbPath(this.brand);
+	}
+
+	/**
+	 * Get the storage base directory (remote)
 	 * On remote Linux hosts, ~ expands to the user's home directory
 	 */
-	private getRemoteStorageDir(): string {
-		return '~/.local/share/opencode/storage';
+	protected getRemoteStorageDir(): string {
+		return `~/.local/share/${this.brand.dirName}/storage`;
+	}
+
+	private getStorageRoot(isRemote: boolean): string {
+		return isRemote ? this.getRemoteStorageDir() : this.getStorageDir();
+	}
+
+	private getSubDir(
+		storageFs: StorageFs,
+		kind: 'project' | 'session' | 'message' | 'part',
+		id?: string
+	): string {
+		const root = this.getStorageRoot(storageFs.isRemote);
+		return id !== undefined ? storageFs.pathJoin(root, kind, id) : storageFs.pathJoin(root, kind);
 	}
 
 	/**
-	 * Get the session directory for a project (remote)
+	 * Find the project ID for a given path by checking existing projects (local or SSH remote).
 	 */
-	private getRemoteSessionDir(projectId: string): string {
-		return `${this.getRemoteStorageDir()}/session/${projectId}`;
-	}
-
-	/**
-	 * Get the message directory for a session (remote)
-	 */
-	private getRemoteMessageDir(sessionId: string): string {
-		return `${this.getRemoteStorageDir()}/message/${sessionId}`;
-	}
-
-	/**
-	 * Get the part directory for a message (remote)
-	 */
-	private getRemotePartDir(messageId: string): string {
-		return `${this.getRemoteStorageDir()}/part/${messageId}`;
-	}
-
-	/**
-	 * Find the project ID for a given path by checking existing projects
-	 */
-	private async findProjectId(projectPath: string): Promise<string | null> {
-		const projectDir = path.join(OPENCODE_STORAGE_DIR, 'project');
-
-		try {
-			await fs.access(projectDir);
-		} catch {
-			logger.info(`OpenCode project directory not found: ${projectDir}`, LOG_CONTEXT);
+	private async findProjectId(projectPath: string, storageFs: StorageFs): Promise<string | null> {
+		const projectDir = this.getSubDir(storageFs, 'project');
+		const entries = await storageFs.listDir(projectDir);
+		if (!entries) {
+			logger.info(
+				`OpenCode project directory not found${storageFs.isRemote ? ' on remote' : ''}: ${projectDir}`,
+				LOG_CONTEXT
+			);
 			return null;
 		}
 
-		const projectFiles = await listJsonFiles(projectDir);
-
-		// Normalize project path for comparison (resolve and remove trailing separators)
-		const normalizedPath = path.resolve(projectPath).replace(TRAILING_SEP_RE, '');
-		logger.info(`Looking for OpenCode project for path: ${normalizedPath}`, LOG_CONTEXT);
+		const projectFiles = entries
+			.filter((entry) => !entry.isDirectory && entry.name.endsWith('.json'))
+			.map((entry) => entry.name);
+		const normalizedPath = normalizePathForProjectMatch(projectPath, storageFs.isRemote);
+		logger.info(
+			`Looking for OpenCode project for path${storageFs.isRemote ? ' on remote' : ''}: ${normalizedPath}`,
+			LOG_CONTEXT
+		);
 
 		for (const file of projectFiles) {
-			// Skip global.json - we'll use it as fallback
+			// Skip global.json - used as fallback below
 			if (file === 'global.json') continue;
 
-			const projectData = await readJsonFile<OpenCodeProject>(path.join(projectDir, file));
+			const projectData = await storageFs.readJson<OpenCodeProject>(
+				storageFs.pathJoin(projectDir, file)
+			);
 			if (!projectData?.worktree) continue;
 
-			// Normalize stored path the same way
-			const storedPath = path.resolve(projectData.worktree).replace(TRAILING_SEP_RE, '');
-
-			// Exact match
-			if (storedPath === normalizedPath) {
-				logger.info(
-					`Found OpenCode project: ${projectData.id} for path: ${normalizedPath}`,
-					LOG_CONTEXT
-				);
-				return projectData.id;
-			}
-
-			// Check if one is a subdirectory of the other (handles worktree subdirs)
 			if (
-				normalizedPath.startsWith(storedPath + path.sep) ||
-				storedPath.startsWith(normalizedPath + path.sep)
+				isPathUnderProject(projectData.worktree, projectPath, {
+					isRemote: storageFs.isRemote,
+					bidirectional: true,
+				})
 			) {
 				logger.info(
-					`Found OpenCode project (subdirectory match): ${projectData.id} for path: ${normalizedPath}`,
+					`Found OpenCode project: ${projectData.id} for path: ${normalizedPath}`,
 					LOG_CONTEXT
 				);
 				return projectData.id;
@@ -512,17 +512,12 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 
 		// Also check using hash-based ID (OpenCode may use SHA1 of path)
 		const hashedId = hashProjectPath(projectPath);
-		const hashedFile = path.join(projectDir, `${hashedId}.json`);
-		try {
-			await fs.access(hashedFile);
+		const hashedFile = storageFs.pathJoin(projectDir, `${hashedId}.json`);
+		if (await storageFs.exists(hashedFile)) {
 			logger.info(`Found OpenCode project by hash: ${hashedId}`, LOG_CONTEXT);
 			return hashedId;
-		} catch {
-			// Not found by hash
 		}
 
-		// Fall back to 'global' project - OpenCode stores sessions for non-project directories here
-		// Sessions in global have a 'directory' field that indicates the actual working directory
 		logger.info(
 			`No dedicated OpenCode project found for path: ${normalizedPath}, will check global project`,
 			LOG_CONTEXT
@@ -531,133 +526,56 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 	}
 
 	/**
-	 * Find the project ID for a given path by checking existing projects (remote via SSH)
+	 * The SQL form of project directory matching.
+	 *
+	 * On POSIX, uses index-friendly equality and binary-collation prefix ranges
+	 * instead of wrapping `directory` in `REPLACE(...)` so SQLite can satisfy the
+	 * predicate via an index on `directory` while treating `%` and `_` literally
+	 * and matching on separator boundaries (so `/project` never matches
+	 * `/project-other`).
+	 *
+	 * On Windows (`process.platform === 'win32'`), stored paths may vary in ASCII
+	 * drive/path casing or mix `\` and `/`, so normalize with
+	 * `LOWER(REPLACE(directory, '\\', '/'))` while keeping exact equality and
+	 * slash-boundary range matching that treats `%` and `_` literally.
 	 */
-	private async findProjectIdRemote(
-		projectPath: string,
-		sshConfig: SshRemoteConfig
-	): Promise<string | null> {
-		const projectDir = `${this.getRemoteStorageDir()}/project`;
-
-		const projectFiles = await listJsonFilesRemote(projectDir, sshConfig);
-		if (projectFiles.length === 0) {
-			logger.info(`OpenCode project directory not found on remote: ${projectDir}`, LOG_CONTEXT);
-			return null;
+	private directoryMatchClause(normalizedPath: string): { sql: string; params: string[] } {
+		const forward = normalizedPath.replace(/\\/g, '/').replace(/\/+$/, '');
+		if (process.platform === 'win32') {
+			const lowerForward = forward.toLowerCase();
+			// ASCII '/' (47) -> '0' (48): exact match or slash-boundary subtree match
+			// without LIKE wildcard interpretation for '%' or '_'.
+			const normalizedCol = "LOWER(REPLACE(directory, '\\', '/'))";
+			return {
+				sql: `${normalizedCol} = ? OR (${normalizedCol} >= ? AND ${normalizedCol} < ?)`,
+				params: [lowerForward, `${lowerForward}/`, `${lowerForward}0`],
+			};
 		}
-
-		// Normalize project path for comparison (remove trailing slashes)
-		// Note: On remote, we don't resolve paths since the remote may have different filesystem
-		const normalizedPath = projectPath.replace(/\/+$/, '');
-		logger.info(`Looking for OpenCode project for path on remote: ${normalizedPath}`, LOG_CONTEXT);
-
-		for (const file of projectFiles) {
-			// Skip global.json - we'll use it as fallback
-			if (file === 'global.json') continue;
-
-			const projectData = await readJsonFileRemote<OpenCodeProject>(
-				`${projectDir}/${file}`,
-				sshConfig
+		const backward = forward.replace(/\//g, '\\');
+		// ASCII '/' (47) -> '0' (48); ASCII '\\' (92) -> ']' (93)
+		const clauses = ['directory = ? OR (directory >= ? AND directory < ?)'];
+		const params = [forward, `${forward}/`, `${forward}0`];
+		if (backward !== forward) {
+			clauses.push(
+				'directory = ? OR (directory >= ? AND directory < ?) OR (directory >= ? AND directory < ?)'
 			);
-			if (!projectData?.worktree) continue;
-
-			// Normalize stored path (remove trailing slashes)
-			const storedPath = projectData.worktree.replace(/\/+$/, '');
-
-			// Exact match
-			if (storedPath === normalizedPath) {
-				logger.info(
-					`Found OpenCode project on remote: ${projectData.id} for path: ${normalizedPath}`,
-					LOG_CONTEXT
-				);
-				return projectData.id;
-			}
-
-			// Check if one is a subdirectory of the other (handles worktree subdirs)
-			if (
-				normalizedPath.startsWith(storedPath + '/') ||
-				storedPath.startsWith(normalizedPath + '/')
-			) {
-				logger.info(
-					`Found OpenCode project (subdirectory match) on remote: ${projectData.id} for path: ${normalizedPath}`,
-					LOG_CONTEXT
-				);
-				return projectData.id;
-			}
+			params.push(backward, `${backward}\\`, `${backward}]`, `${backward}/`, `${backward}0`);
 		}
-
-		// Also check using hash-based ID (OpenCode may use SHA1 of path)
-		const hashedId = hashProjectPath(projectPath);
-		const hashedFile = `${projectDir}/${hashedId}.json`;
-		const hashedResult = await statRemote(hashedFile, sshConfig);
-		if (hashedResult.success) {
-			logger.info(`Found OpenCode project by hash on remote: ${hashedId}`, LOG_CONTEXT);
-			return hashedId;
-		}
-
-		// Fall back to 'global' project
-		logger.info(
-			`No dedicated OpenCode project found for path on remote: ${normalizedPath}, will check global project`,
-			LOG_CONTEXT
-		);
-		return 'global';
+		return {
+			sql: clauses.join(' OR '),
+			params,
+		};
 	}
 
 	/**
-	 * Check if a session's directory matches the requested project path
-	 * Used for filtering global project sessions by their working directory
+	 * Load messages and parts for a session from JSON storage (local or SSH remote).
 	 */
-	private sessionMatchesPath(sessionDirectory: string | undefined, projectPath: string): boolean {
-		if (!sessionDirectory) return false;
-
-		const normalizedSessionDir = path.resolve(sessionDirectory).replace(TRAILING_SEP_RE, '');
-		const normalizedProjectPath = path.resolve(projectPath).replace(TRAILING_SEP_RE, '');
-
-		// Exact match
-		if (normalizedSessionDir === normalizedProjectPath) return true;
-
-		// Session is in a subdirectory of the project
-		if (normalizedSessionDir.startsWith(normalizedProjectPath + path.sep)) return true;
-
-		return false;
-	}
-
-	/**
-	 * Check if a session's directory matches the requested project path (remote version)
-	 * Used for filtering global project sessions by their working directory
-	 * Note: On remote, we don't use path.resolve since we're operating on remote paths
-	 */
-	private sessionMatchesPathRemote(
-		sessionDirectory: string | undefined,
-		projectPath: string
-	): boolean {
-		if (!sessionDirectory) return false;
-
-		const normalizedSessionDir = sessionDirectory.replace(/\/+$/, '');
-		const normalizedProjectPath = projectPath.replace(/\/+$/, '');
-
-		// Exact match
-		if (normalizedSessionDir === normalizedProjectPath) return true;
-
-		// Session is in a subdirectory of the project
-		if (normalizedSessionDir.startsWith(normalizedProjectPath + '/')) return true;
-
-		return false;
-	}
-
-	/**
-	 * Load all messages for a session
-	 */
-	private async loadSessionMessages(sessionId: string): Promise<{
-		messages: OpenCodeMessage[];
-		parts: Map<string, OpenCodePart[]>;
-		totalInputTokens: number;
-		totalOutputTokens: number;
-		totalCacheReadTokens: number;
-		totalCacheWriteTokens: number;
-		totalCost: number;
-		byModel: ModelTokenUsage[] | undefined;
-	}> {
-		const messageDir = this.getMessageDir(sessionId);
+	private async loadSessionMessages(
+		sessionId: string,
+		storageFs: StorageFs,
+		window?: SessionReadOptions
+	): Promise<LoadedOpenCodeMessages> {
+		const messageDir = this.getSubDir(storageFs, 'message', sessionId);
 		const messages: OpenCodeMessage[] = [];
 		const parts = new Map<string, OpenCodePart[]>();
 		let totalInputTokens = 0;
@@ -666,65 +584,66 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 		let totalCacheWriteTokens = 0;
 		let totalCost = 0;
 		const modelAcc = new ModelUsageAccumulator();
+		let nativeCursor = window?.offset ?? 0;
+		let nativeTotal = 0;
 
 		try {
-			const messageFiles = await listJsonFiles(messageDir);
+			const messageFiles = await storageFs.listJsonFiles(messageDir);
+			nativeTotal = messageFiles.length;
+			const selected = window
+				? messageFiles.sort().slice(nativeCursor, nativeCursor + (window.limit ?? 64))
+				: messageFiles;
+			for (const file of selected) {
+				nativeCursor++;
+				const msg = await storageFs.readJson<OpenCodeMessage>(storageFs.pathJoin(messageDir, file));
+				if (!msg) continue;
 
-			for (const file of messageFiles) {
-				const msg = await readJsonFile<OpenCodeMessage>(path.join(messageDir, file));
-				if (msg) {
-					messages.push(msg);
+				messages.push(msg);
 
-					// Aggregate token stats
-					if (msg.tokens) {
-						totalInputTokens += msg.tokens.input || 0;
-						totalOutputTokens += msg.tokens.output || 0;
-						totalCacheReadTokens += msg.tokens.cache?.read || 0;
-						totalCacheWriteTokens += msg.tokens.cache?.write || 0;
-					}
-					if (msg.cost) {
-						totalCost += msg.cost;
-					}
-					if (msg.tokens || msg.cost) {
-						modelAcc.add(
-							msg.model?.modelID,
-							{
-								inputTokens: msg.tokens?.input || 0,
-								outputTokens: msg.tokens?.output || 0,
-								cacheReadTokens: msg.tokens?.cache?.read || 0,
-								cacheCreationTokens: msg.tokens?.cache?.write || 0,
-							},
-							msg.cost
-						);
-					}
-
-					// Load parts for this message
-					const partDir = this.getPartDir(msg.id);
-					const partFiles = await listJsonFiles(partDir);
-					const messageParts: OpenCodePart[] = [];
-
-					for (const partFile of partFiles) {
-						const part = await readJsonFile<OpenCodePart>(path.join(partDir, partFile));
-						if (part) {
-							messageParts.push(part);
-						}
-					}
-
-					parts.set(msg.id, messageParts);
+				if (msg.tokens) {
+					totalInputTokens += msg.tokens.input || 0;
+					totalOutputTokens += msg.tokens.output || 0;
+					totalCacheReadTokens += msg.tokens.cache?.read || 0;
+					totalCacheWriteTokens += msg.tokens.cache?.write || 0;
 				}
+				if (msg.cost) {
+					totalCost += msg.cost;
+				}
+				if (msg.tokens || msg.cost) {
+					modelAcc.add(
+						msg.model?.modelID,
+						{
+							inputTokens: msg.tokens?.input || 0,
+							outputTokens: msg.tokens?.output || 0,
+							cacheReadTokens: msg.tokens?.cache?.read || 0,
+							cacheCreationTokens: msg.tokens?.cache?.write || 0,
+						},
+						msg.cost
+					);
+				}
+
+				const partDir = this.getSubDir(storageFs, 'part', msg.id);
+				const partFiles = await storageFs.listJsonFiles(partDir);
+				const messageParts: OpenCodePart[] = [];
+				for (const partFile of partFiles) {
+					const part = await storageFs.readJson<OpenCodePart>(
+						storageFs.pathJoin(partDir, partFile)
+					);
+					if (part) {
+						messageParts.push(part);
+					}
+				}
+				parts.set(msg.id, messageParts);
 			}
 		} catch {
 			// Directory may not exist
 		}
 
-		// Sort messages by creation time (OpenCode uses time.created as Unix timestamp in ms)
-		messages.sort((a, b) => {
-			const aTime = a.time?.created || 0;
-			const bTime = b.time?.created || 0;
-			return aTime - bTime;
-		});
+		messages.sort((a, b) => (a.time?.created || 0) - (b.time?.created || 0));
 
 		return {
+			nativeCursor,
+			nativeTotal,
 			messages,
 			parts,
 			totalInputTokens,
@@ -733,89 +652,6 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 			totalCacheWriteTokens,
 			totalCost,
 			byModel: modelAcc.isEmpty ? undefined : modelAcc.finalize(),
-		};
-	}
-
-	/**
-	 * Load all messages for a session (remote via SSH)
-	 */
-	private async loadSessionMessagesRemote(
-		sessionId: string,
-		sshConfig: SshRemoteConfig
-	): Promise<{
-		messages: OpenCodeMessage[];
-		parts: Map<string, OpenCodePart[]>;
-		totalInputTokens: number;
-		totalOutputTokens: number;
-		totalCacheReadTokens: number;
-		totalCacheWriteTokens: number;
-		totalCost: number;
-	}> {
-		const messageDir = this.getRemoteMessageDir(sessionId);
-		const messages: OpenCodeMessage[] = [];
-		const parts = new Map<string, OpenCodePart[]>();
-		let totalInputTokens = 0;
-		let totalOutputTokens = 0;
-		let totalCacheReadTokens = 0;
-		let totalCacheWriteTokens = 0;
-		let totalCost = 0;
-
-		try {
-			const messageFiles = await listJsonFilesRemote(messageDir, sshConfig);
-
-			for (const file of messageFiles) {
-				const msg = await readJsonFileRemote<OpenCodeMessage>(`${messageDir}/${file}`, sshConfig);
-				if (msg) {
-					messages.push(msg);
-
-					// Aggregate token stats
-					if (msg.tokens) {
-						totalInputTokens += msg.tokens.input || 0;
-						totalOutputTokens += msg.tokens.output || 0;
-						totalCacheReadTokens += msg.tokens.cache?.read || 0;
-						totalCacheWriteTokens += msg.tokens.cache?.write || 0;
-					}
-					if (msg.cost) {
-						totalCost += msg.cost;
-					}
-
-					// Load parts for this message
-					const partDir = this.getRemotePartDir(msg.id);
-					const partFiles = await listJsonFilesRemote(partDir, sshConfig);
-					const messageParts: OpenCodePart[] = [];
-
-					for (const partFile of partFiles) {
-						const part = await readJsonFileRemote<OpenCodePart>(
-							`${partDir}/${partFile}`,
-							sshConfig
-						);
-						if (part) {
-							messageParts.push(part);
-						}
-					}
-
-					parts.set(msg.id, messageParts);
-				}
-			}
-		} catch {
-			// Directory may not exist
-		}
-
-		// Sort messages by creation time (OpenCode uses time.created as Unix timestamp in ms)
-		messages.sort((a, b) => {
-			const aTime = a.time?.created || 0;
-			const bTime = b.time?.created || 0;
-			return aTime - bTime;
-		});
-
-		return {
-			messages,
-			parts,
-			totalInputTokens,
-			totalOutputTokens,
-			totalCacheReadTokens,
-			totalCacheWriteTokens,
-			totalCost,
 		};
 	}
 
@@ -834,7 +670,7 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 	 * Returns null if the database doesn't exist or lacks the expected schema.
 	 */
 	private listSessionsSqlite(projectPath: string): AgentSessionInfo[] | null {
-		const db = openOpenCodeDb();
+		const db = openOpenCodeDb(this.getDbPath());
 		if (!db) return null;
 
 		try {
@@ -842,7 +678,7 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 				return null;
 			}
 
-			const normalizedPath = path.resolve(projectPath).replace(TRAILING_SEP_RE, '');
+			const normalizedPath = normalizePathForProjectMatch(projectPath);
 
 			// Find matching project(s) - exact match or subdirectory match
 			const projects = db.prepare('SELECT id, worktree FROM project').all() as Array<{
@@ -859,38 +695,36 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 					hasGlobalProject = true;
 					continue;
 				}
-				const storedPath = path.resolve(proj.worktree).replace(TRAILING_SEP_RE, '');
-				if (
-					storedPath === normalizedPath ||
-					normalizedPath.startsWith(storedPath + path.sep) ||
-					storedPath.startsWith(normalizedPath + path.sep)
-				) {
+				if (isPathUnderProject(proj.worktree, projectPath, { bidirectional: true })) {
 					matchingProjectIds.push(proj.id);
 				}
 			}
 
-			// Collect sessions from matching dedicated projects
-			let sessions: SqliteSessionRow[] = [];
-			if (matchingProjectIds.length > 0) {
-				const placeholders = matchingProjectIds.map(() => '?').join(',');
-				sessions = db
+			// Collect sessions from matching dedicated projects (chunked for SQLite variable limit)
+			const sessions: SqliteSessionRow[] = [];
+			for (let i = 0; i < matchingProjectIds.length; i += SQLITE_IN_CHUNK_SIZE) {
+				const chunk = matchingProjectIds.slice(i, i + SQLITE_IN_CHUNK_SIZE);
+				const placeholders = chunk.map(() => '?').join(',');
+				const chunkRows = db
 					.prepare(
 						`SELECT id, project_id, directory, title, version, time_created, time_updated, summary_additions, summary_deletions, summary_files FROM session WHERE project_id IN (${placeholders}) ORDER BY time_updated DESC`
 					)
-					.all(...matchingProjectIds) as SqliteSessionRow[];
+					.all(...chunk) as SqliteSessionRow[];
+				for (const row of chunkRows) {
+					sessions.push(row);
+				}
 			}
 
 			// Also include global project sessions that match by directory field
 			if (hasGlobalProject) {
-				// Escape the separator too: on Windows it IS the LIKE escape
-				// character, so a raw `\` before the `%` would turn the wildcard
-				// into a literal percent and match no subdirectory at all.
-				const escapedPrefix = (normalizedPath + path.sep).replace(/[%_\\]/g, '\\$&');
+				const clause = this.directoryMatchClause(normalizedPath);
 				const globalSessions = db
 					.prepare(
-						"SELECT id, project_id, directory, title, version, time_created, time_updated, summary_additions, summary_deletions, summary_files FROM session WHERE project_id = 'global' AND (directory = ? OR directory LIKE ? ESCAPE '\\') ORDER BY time_updated DESC"
+						"SELECT id, project_id, directory, title, version, time_created, time_updated, summary_additions, summary_deletions, summary_files FROM session WHERE project_id = 'global' AND (" +
+							clause.sql +
+							') ORDER BY time_updated DESC'
 					)
-					.all(normalizedPath, escapedPrefix + '%') as SqliteSessionRow[];
+					.all(...clause.params) as SqliteSessionRow[];
 				if (globalSessions.length > 0) {
 					const existingIds = new Set(sessions.map((s) => s.id));
 					for (const gs of globalSessions) {
@@ -929,8 +763,41 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 	}
 
 	/**
+	 * Fetch only the first non-empty text preview (capped to 512 chars in SQL)
+	 * for the given candidate message IDs, skipping all tool/reasoning blobs.
+	 */
+	private fetchMessagePreviewText(
+		db: Database.Database,
+		messageIds: string[],
+		previewByMessageId: Map<string, string>
+	): void {
+		for (let i = 0; i < messageIds.length; i += SQLITE_IN_CHUNK_SIZE) {
+			const chunk = messageIds.slice(i, i + SQLITE_IN_CHUNK_SIZE);
+			const placeholders = chunk.map(() => '?').join(',');
+			const partRows = db
+				.prepare(
+					`SELECT message_id, SUBSTR(json_extract(CASE WHEN json_valid(data) THEN data END, '$.text'), 1, ${PREVIEW_TEXT_SQL_LIMIT}) AS preview_text
+					 FROM part
+					 WHERE message_id IN (${placeholders})
+					   AND json_extract(CASE WHEN json_valid(data) THEN data END, '$.type') = 'text'
+					   AND json_type(CASE WHEN json_valid(data) THEN data END, '$.text') = 'text'
+					   AND TRIM(COALESCE(json_extract(CASE WHEN json_valid(data) THEN data END, '$.text'), '')) != ''
+					 ORDER BY time_created ASC`
+				)
+				.all(...chunk) as Array<{ message_id: string; preview_text: string | null }>;
+			for (const part of partRows) {
+				if (previewByMessageId.has(part.message_id)) continue;
+				if (typeof part.preview_text === 'string' && part.preview_text.trim()) {
+					previewByMessageId.set(part.message_id, part.preview_text);
+				}
+			}
+		}
+	}
+
+	/**
 	 * Convert SQLite session rows to AgentSessionInfo array, loading message stats.
-	 * Uses batch queries (2 total) instead of per-session/per-message queries.
+	 * Chunks all `IN (...)` queries by 500 and fetches only minimal text previews
+	 * for candidate messages instead of reading every part blob in the database.
 	 */
 	private convertSqliteSessionRows(
 		rows: SqliteSessionRow[],
@@ -944,62 +811,53 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 			return rows.map((row) => this.sqliteRowToSessionInfo(row, projectPath));
 		}
 
-		const sessionIds = rows.map((r) => r.id);
-		const placeholders = sessionIds.map(() => '?').join(',');
-
-		// Batch query 1: all messages for all sessions
-		const allMessages = db
-			.prepare(
-				`SELECT id, session_id, data, time_created FROM message WHERE session_id IN (${placeholders}) ORDER BY time_created ASC`
-			)
-			.all(...sessionIds) as Array<{
-			id: string;
-			session_id: string;
-			data: string;
-			time_created: number;
-		}>;
-
-		// Group messages by session
+		// Batch query 1: all messages for all sessions, chunked to stay under SQLite's variable limit
 		const messagesBySession = new Map<
 			string,
 			Array<{ id: string; data: string; time_created: number }>
 		>();
-		const allMessageIds: string[] = [];
-		for (const msg of allMessages) {
-			let list = messagesBySession.get(msg.session_id);
-			if (!list) {
-				list = [];
-				messagesBySession.set(msg.session_id, list);
-			}
-			list.push(msg);
-			allMessageIds.push(msg.id);
-		}
-
-		// Batch query 2: all parts for all messages (for preview text extraction)
-		const partsByMessageId = new Map<string, Array<{ data: string }>>();
-		if (hasPartTable && allMessageIds.length > 0) {
-			// SQLite has a variable limit; batch in chunks of 500
-			const CHUNK_SIZE = 500;
-			for (let i = 0; i < allMessageIds.length; i += CHUNK_SIZE) {
-				const chunk = allMessageIds.slice(i, i + CHUNK_SIZE);
-				const partPlaceholders = chunk.map(() => '?').join(',');
-				const partRows = db
-					.prepare(
-						`SELECT message_id, data FROM part WHERE message_id IN (${partPlaceholders}) ORDER BY time_created ASC`
-					)
-					.all(...chunk) as Array<{ message_id: string; data: string }>;
-				for (const part of partRows) {
-					let list = partsByMessageId.get(part.message_id);
-					if (!list) {
-						list = [];
-						partsByMessageId.set(part.message_id, list);
-					}
-					list.push({ data: part.data });
+		const sessionIds = rows.map((r) => r.id);
+		for (let i = 0; i < sessionIds.length; i += SQLITE_IN_CHUNK_SIZE) {
+			const chunk = sessionIds.slice(i, i + SQLITE_IN_CHUNK_SIZE);
+			const placeholders = chunk.map(() => '?').join(',');
+			const chunkMessages = db
+				.prepare(
+					`SELECT id, session_id, data, time_created FROM message WHERE session_id IN (${placeholders}) ORDER BY time_created ASC`
+				)
+				.all(...chunk) as Array<{
+				id: string;
+				session_id: string;
+				data: string;
+				time_created: number;
+			}>;
+			for (const msg of chunkMessages) {
+				let list = messagesBySession.get(msg.session_id);
+				if (!list) {
+					list = [];
+					messagesBySession.set(msg.session_id, list);
 				}
+				list.push(msg);
 			}
 		}
 
-		const sessions: AgentSessionInfo[] = [];
+		interface SessionAggregate {
+			row: SqliteSessionRow;
+			messageCount: number;
+			totalInputTokens: number;
+			totalOutputTokens: number;
+			totalCacheReadTokens: number;
+			totalCacheWriteTokens: number;
+			totalCost: number;
+			durationSeconds: number;
+			byModel: ModelTokenUsage[] | undefined;
+			assistantMsgIds: string[];
+			userMsgIds: string[];
+		}
+
+		// Pass 1: compute message aggregates and collect ordered preview candidates per session
+		const aggregates: SessionAggregate[] = [];
+		const initialCandidateIds: string[] = [];
+
 		for (const row of rows) {
 			const messages = messagesBySession.get(row.id) || [];
 			let totalInputTokens = 0;
@@ -1007,9 +865,10 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 			let totalCacheReadTokens = 0;
 			let totalCacheWriteTokens = 0;
 			let totalCost = 0;
-			let firstMessage = row.title || '';
 			let durationSeconds = 0;
 			const modelAcc = new ModelUsageAccumulator();
+			const assistantMsgIds: string[] = [];
+			const userMsgIds: string[] = [];
 
 			if (messages.length >= 2) {
 				const first = messages[0].time_created;
@@ -1019,8 +878,6 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 				}
 			}
 
-			let foundPreview = false;
-			let candidateUserPreview: string | undefined;
 			for (const msg of messages) {
 				const data = safeJsonParse<SqliteMessageData>(msg.data);
 				if (!data) continue;
@@ -1047,54 +904,120 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 					);
 				}
 
-				if (!foundPreview && data.role === 'assistant') {
-					const parts = partsByMessageId.get(msg.id) || [];
-					for (const part of parts) {
-						const partData = safeJsonParse<SqlitePartData>(part.data);
-						if (partData?.type === 'text' && partData.text?.trim()) {
-							firstMessage = partData.text;
-							foundPreview = true;
-							break;
-						}
+				if (data.role === 'assistant') {
+					assistantMsgIds.push(msg.id);
+				} else if (data.role === 'user') {
+					userMsgIds.push(msg.id);
+				}
+			}
+
+			if (hasPartTable) {
+				for (
+					let k = 0;
+					k < Math.min(assistantMsgIds.length, INITIAL_ASSISTANT_PREVIEW_CANDIDATES);
+					k++
+				) {
+					initialCandidateIds.push(assistantMsgIds[k]);
+				}
+				for (let k = 0; k < Math.min(userMsgIds.length, INITIAL_USER_PREVIEW_CANDIDATES); k++) {
+					initialCandidateIds.push(userMsgIds[k]);
+				}
+			}
+
+			aggregates.push({
+				row,
+				messageCount: messages.length,
+				totalInputTokens,
+				totalOutputTokens,
+				totalCacheReadTokens,
+				totalCacheWriteTokens,
+				totalCost,
+				durationSeconds,
+				byModel: modelAcc.isEmpty ? undefined : modelAcc.finalize(),
+				assistantMsgIds,
+				userMsgIds,
+			});
+		}
+
+		// Pass 2: query ONLY text preview snippets for initial candidate messages
+		const previewByMessageId = new Map<string, string>();
+		if (hasPartTable && initialCandidateIds.length > 0) {
+			this.fetchMessagePreviewText(db, initialCandidateIds, previewByMessageId);
+
+			// Fallback pass only for sessions whose first few assistant/user messages had no text parts
+			const overflowCandidateIds: string[] = [];
+			for (const agg of aggregates) {
+				const foundAssistant = agg.assistantMsgIds
+					.slice(0, INITIAL_ASSISTANT_PREVIEW_CANDIDATES)
+					.some((id) => previewByMessageId.has(id));
+				if (!foundAssistant && agg.assistantMsgIds.length > INITIAL_ASSISTANT_PREVIEW_CANDIDATES) {
+					for (let k = INITIAL_ASSISTANT_PREVIEW_CANDIDATES; k < agg.assistantMsgIds.length; k++) {
+						overflowCandidateIds.push(agg.assistantMsgIds[k]);
 					}
 				}
+				const foundUser = agg.userMsgIds
+					.slice(0, INITIAL_USER_PREVIEW_CANDIDATES)
+					.some((id) => previewByMessageId.has(id));
+				if (
+					!foundAssistant &&
+					!foundUser &&
+					agg.userMsgIds.length > INITIAL_USER_PREVIEW_CANDIDATES
+				) {
+					for (let k = INITIAL_USER_PREVIEW_CANDIDATES; k < agg.userMsgIds.length; k++) {
+						overflowCandidateIds.push(agg.userMsgIds[k]);
+					}
+				}
+			}
+			if (overflowCandidateIds.length > 0) {
+				this.fetchMessagePreviewText(db, overflowCandidateIds, previewByMessageId);
+			}
+		}
 
-				if (!candidateUserPreview && data.role === 'user') {
-					const parts = partsByMessageId.get(msg.id) || [];
-					for (const part of parts) {
-						const partData = safeJsonParse<SqlitePartData>(part.data);
-						if (partData?.type === 'text' && partData.text?.trim()) {
-							candidateUserPreview = partData.text;
-							break;
-						}
+		const sessions: AgentSessionInfo[] = [];
+		for (const agg of aggregates) {
+			let firstMessage = agg.row.title || '';
+			let foundPreview = false;
+
+			for (const msgId of agg.assistantMsgIds) {
+				const text = previewByMessageId.get(msgId);
+				if (text) {
+					firstMessage = text;
+					foundPreview = true;
+					break;
+				}
+			}
+			if (!foundPreview) {
+				for (const msgId of agg.userMsgIds) {
+					const text = previewByMessageId.get(msgId);
+					if (text) {
+						firstMessage = text;
+						break;
 					}
 				}
 			}
 
-			if (!foundPreview && candidateUserPreview) {
-				firstMessage = candidateUserPreview;
-			}
-
-			const createdAt = row.time_created
-				? new Date(row.time_created).toISOString()
+			const createdAt = agg.row.time_created
+				? new Date(agg.row.time_created).toISOString()
 				: new Date().toISOString();
-			const updatedAt = row.time_updated ? new Date(row.time_updated).toISOString() : createdAt;
+			const updatedAt = agg.row.time_updated
+				? new Date(agg.row.time_updated).toISOString()
+				: createdAt;
 
 			sessions.push({
-				sessionId: row.id,
+				sessionId: agg.row.id,
 				projectPath,
 				timestamp: createdAt,
 				modifiedAt: updatedAt,
 				firstMessage: firstMessage.slice(0, 200),
-				messageCount: messages.length,
+				messageCount: agg.messageCount,
 				sizeBytes: 0,
-				costUsd: totalCost,
-				inputTokens: totalInputTokens,
-				outputTokens: totalOutputTokens,
-				cacheReadTokens: totalCacheReadTokens,
-				cacheCreationTokens: totalCacheWriteTokens,
-				durationSeconds,
-				byModel: modelAcc.isEmpty ? undefined : modelAcc.finalize(),
+				costUsd: agg.totalCost,
+				inputTokens: agg.totalInputTokens,
+				outputTokens: agg.totalOutputTokens,
+				cacheReadTokens: agg.totalCacheReadTokens,
+				cacheCreationTokens: agg.totalCacheWriteTokens,
+				durationSeconds: agg.durationSeconds,
+				byModel: agg.byModel,
 			});
 		}
 
@@ -1133,8 +1056,11 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 	 */
 	private loadSessionMessagesSqlite(
 		sessionId: string,
-		existingDb?: Database.Database
+		existingDb?: Database.Database,
+		window?: SessionReadOptions
 	): {
+		nativeCursor?: number;
+		nativeTotal?: number;
 		messages: OpenCodeMessage[];
 		parts: Map<string, OpenCodePart[]>;
 		totalInputTokens: number;
@@ -1144,7 +1070,7 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 		totalCost: number;
 	} | null {
 		const ownsDb = !existingDb;
-		const db = existingDb ?? openOpenCodeDb();
+		const db = existingDb ?? openOpenCodeDb(this.getDbPath());
 		if (!db) return null;
 
 		try {
@@ -1152,9 +1078,9 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 
 			const messageRows = db
 				.prepare(
-					'SELECT id, session_id, time_created, time_updated, data FROM message WHERE session_id = ? ORDER BY time_created ASC'
+					'SELECT id, session_id, time_created, time_updated, data FROM message WHERE session_id = ? ORDER BY time_created ASC, id ASC LIMIT ? OFFSET ?'
 				)
-				.all(sessionId) as SqliteMessageRow[];
+				.all(sessionId, window?.limit ?? -1, window?.offset ?? 0) as SqliteMessageRow[];
 
 			if (messageRows.length === 0) {
 				// Verify session actually exists in SQLite before blocking JSON fallback
@@ -1164,6 +1090,18 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 						.get(sessionId);
 					if (sessionExists) {
 						return {
+							...(window
+								? {
+										nativeCursor: window.offset ?? 0,
+										nativeTotal: Number(
+											(
+												db
+													.prepare('SELECT COUNT(*) AS count FROM message WHERE session_id=?')
+													.get(sessionId) as { count: number }
+											).count
+										),
+									}
+								: {}),
 							messages: [],
 							parts: new Map(),
 							totalInputTokens: 0,
@@ -1180,6 +1118,7 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 			const hasPartTable = tableExists(db, 'part');
 			const messages: OpenCodeMessage[] = [];
 			const parts = new Map<string, OpenCodePart[]>();
+			const messageIds: string[] = [];
 			let totalInputTokens = 0;
 			let totalOutputTokens = 0;
 			let totalCacheReadTokens = 0;
@@ -1199,6 +1138,10 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 					cost: data.cost,
 				};
 				messages.push(msg);
+				messageIds.push(row.id);
+				if (hasPartTable) {
+					parts.set(row.id, []);
+				}
 
 				if (data.tokens) {
 					totalInputTokens += data.tokens.input || 0;
@@ -1209,20 +1152,27 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 				if (data.cost) {
 					totalCost += data.cost;
 				}
+			}
 
-				// Load parts from SQLite
-				if (hasPartTable) {
+			// Batch-load parts for all selected messages in chunks of 500 (instead of N queries)
+			if (hasPartTable && messageIds.length > 0) {
+				for (let i = 0; i < messageIds.length; i += SQLITE_IN_CHUNK_SIZE) {
+					const chunk = messageIds.slice(i, i + SQLITE_IN_CHUNK_SIZE);
+					const placeholders = chunk.map(() => '?').join(',');
 					const partRows = db
-						.prepare('SELECT id, data FROM part WHERE message_id = ? ORDER BY time_created ASC')
-						.all(row.id) as Array<{ id: string; data: string }>;
+						.prepare(
+							`SELECT id, message_id, data FROM part WHERE message_id IN (${placeholders}) ORDER BY time_created ASC`
+						)
+						.all(...chunk) as Array<{ id: string; message_id: string; data: string }>;
 
-					const messageParts: OpenCodePart[] = [];
 					for (const partRow of partRows) {
 						const partData = safeJsonParse<SqlitePartData>(partRow.data);
-						if (partData) {
-							messageParts.push({
+						if (!partData) continue;
+						const list = parts.get(partRow.message_id);
+						if (list) {
+							list.push({
 								id: partRow.id,
-								messageID: row.id,
+								messageID: partRow.message_id,
 								type: partData.type || 'text',
 								text: partData.text,
 								tool: partData.tool,
@@ -1230,11 +1180,22 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 							});
 						}
 					}
-					parts.set(row.id, messageParts);
 				}
 			}
 
 			return {
+				...(window
+					? {
+							nativeCursor: (window.offset ?? 0) + messageRows.length,
+							nativeTotal: Number(
+								(
+									db
+										.prepare('SELECT COUNT(*) AS count FROM message WHERE session_id=?')
+										.get(sessionId) as { count: number }
+								).count
+							),
+						}
+					: {}),
 				messages,
 				parts,
 				totalInputTokens,
@@ -1259,18 +1220,13 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 	/**
 	 * Load messages for a local session, trying SQLite first then JSON fallback.
 	 */
-	private async loadMessagesLocal(sessionId: string): Promise<{
-		messages: OpenCodeMessage[];
-		parts: Map<string, OpenCodePart[]>;
-		totalInputTokens: number;
-		totalOutputTokens: number;
-		totalCacheReadTokens: number;
-		totalCacheWriteTokens: number;
-		totalCost: number;
-	}> {
-		const sqliteResult = this.loadSessionMessagesSqlite(sessionId);
+	private async loadMessagesLocal(
+		sessionId: string,
+		window?: SessionReadOptions
+	): Promise<LoadedOpenCodeMessages> {
+		const sqliteResult = this.loadSessionMessagesSqlite(sessionId, undefined, window);
 		if (sqliteResult) return sqliteResult;
-		return this.loadSessionMessages(sessionId);
+		return this.loadSessionMessages(sessionId, createStorageFs(), window);
 	}
 
 	// ─── Merged listing (SQLite + JSON) ─────────────────────────────────────
@@ -1281,7 +1237,7 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 	): Promise<AgentSessionInfo[]> {
 		// Use SSH remote access if config provided (JSON only for SSH - no remote SQLite)
 		if (sshConfig) {
-			return this.listSessionsRemote(projectPath, sshConfig);
+			return this.listSessionsJson(projectPath, sshConfig);
 		}
 
 		// Try SQLite first (v1.2+), then fall back to JSON, merge and dedup
@@ -1298,7 +1254,7 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 						merged.push(jsonSession);
 					}
 				}
-				merged.sort((a, b) => new Date(b.modifiedAt).getTime() - new Date(a.modifiedAt).getTime());
+				BaseSessionStorage.sortSessionsByModifiedDesc(merged);
 				logger.info(
 					`Merged ${sqliteSessions.length} SQLite + ${merged.length - sqliteSessions.length} JSON-only sessions for: ${projectPath}`,
 					LOG_CONTEXT
@@ -1313,174 +1269,35 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 	}
 
 	/**
-	 * List sessions from JSON files (pre-v1.2 format)
+	 * List sessions from JSON files (pre-v1.2 local or SSH remote).
 	 */
-	private async listSessionsJson(projectPath: string): Promise<AgentSessionInfo[]> {
-		const projectId = await this.findProjectId(projectPath);
-
-		if (!projectId) {
-			return [];
-		}
-
-		// When using the 'global' project, we need to filter sessions by their directory field
-		const isGlobalProject = projectId === 'global';
-
-		const sessionDir = this.getSessionDir(projectId);
-
-		try {
-			await fs.access(sessionDir);
-		} catch {
-			return [];
-		}
-
-		const sessionFiles = await listJsonFiles(sessionDir);
-		const sessions: AgentSessionInfo[] = [];
-
-		for (const file of sessionFiles) {
-			const sessionData = await readJsonFile<OpenCodeSession>(path.join(sessionDir, file));
-
-			if (!sessionData) continue;
-
-			// For global project, filter by the session's directory field
-			if (isGlobalProject && !this.sessionMatchesPath(sessionData.directory, projectPath)) {
-				continue;
-			}
-
-			// Load messages to get first message and stats
-			const {
-				messages,
-				parts,
-				totalInputTokens,
-				totalOutputTokens,
-				totalCacheReadTokens,
-				totalCacheWriteTokens,
-				totalCost,
-				byModel,
-			} = await this.loadSessionMessages(sessionData.id);
-
-			// Get preview message - prefer first assistant response, fall back to user message or title
-			let firstAssistantMessage = '';
-			let firstUserMessage = '';
-
-			for (const msg of messages) {
-				const msgParts = parts.get(msg.id) || [];
-				const textContent = this.extractTextFromParts(msgParts);
-
-				if (!firstUserMessage && msg.role === 'user' && textContent.trim()) {
-					firstUserMessage = textContent;
-				}
-				if (!firstAssistantMessage && msg.role === 'assistant' && textContent.trim()) {
-					firstAssistantMessage = textContent;
-					break; // Found first assistant response, stop scanning
-				}
-			}
-
-			// Priority: assistant response > user message > title
-			const previewMessage = firstAssistantMessage || firstUserMessage || sessionData.title || '';
-
-			// Calculate duration using time.created (Unix timestamp in ms)
-			let durationSeconds = 0;
-			if (messages.length >= 2) {
-				const firstMsg = messages[0];
-				const lastMsg = messages[messages.length - 1];
-				const startTime = firstMsg.time?.created || 0;
-				const endTime = lastMsg.time?.created || 0;
-				if (startTime && endTime) {
-					durationSeconds = Math.max(0, Math.floor((endTime - startTime) / 1000));
-				}
-			}
-
-			// Get file stats for size
-			let sizeBytes = 0;
-			try {
-				const stats = await fs.stat(path.join(sessionDir, file));
-				sizeBytes = stats.size;
-			} catch {
-				// Ignore stat errors
-			}
-
-			// Convert OpenCode timestamps (Unix ms) to ISO strings
-			const createdAt = sessionData.time?.created
-				? new Date(sessionData.time.created).toISOString()
-				: new Date().toISOString();
-			const updatedAt = sessionData.time?.updated
-				? new Date(sessionData.time.updated).toISOString()
-				: createdAt;
-
-			sessions.push({
-				sessionId: sessionData.id,
-				projectPath,
-				timestamp: createdAt,
-				modifiedAt: updatedAt,
-				firstMessage: previewMessage.slice(0, 200),
-				messageCount: messages.filter((m) => m.role === 'user' || m.role === 'assistant').length,
-				sizeBytes,
-				costUsd: totalCost,
-				inputTokens: totalInputTokens,
-				outputTokens: totalOutputTokens,
-				cacheReadTokens: totalCacheReadTokens,
-				cacheCreationTokens: totalCacheWriteTokens,
-				durationSeconds,
-				byModel,
-			});
-		}
-
-		// Sort by modified date (newest first)
-		sessions.sort((a, b) => new Date(b.modifiedAt).getTime() - new Date(a.modifiedAt).getTime());
-
-		if (sessions.length > 0) {
-			logger.info(
-				`Found ${sessions.length} OpenCode sessions (JSON) for: ${projectPath}`,
-				LOG_CONTEXT
-			);
-		}
-		return sessions;
-	}
-
-	/**
-	 * List sessions from remote host via SSH
-	 */
-	private async listSessionsRemote(
+	private async listSessionsJson(
 		projectPath: string,
-		sshConfig: SshRemoteConfig
+		sshConfig?: SshRemoteConfig
 	): Promise<AgentSessionInfo[]> {
-		const projectId = await this.findProjectIdRemote(projectPath, sshConfig);
+		const storageFs = createStorageFs(sshConfig);
+		const projectId = await this.findProjectId(projectPath, storageFs);
+		if (!projectId) return [];
 
-		if (!projectId) {
-			logger.info(`No OpenCode project found for path on remote: ${projectPath}`, LOG_CONTEXT);
-			return [];
-		}
-
-		// When using the 'global' project, we need to filter sessions by their directory field
 		const isGlobalProject = projectId === 'global';
-
-		const sessionDir = this.getRemoteSessionDir(projectId);
-
-		const sessionFiles = await listJsonFilesRemote(sessionDir, sshConfig);
-		if (sessionFiles.length === 0) {
-			logger.info(
-				`No OpenCode sessions directory for project on remote: ${projectPath}`,
-				LOG_CONTEXT
-			);
-			return [];
-		}
+		const sessionDir = this.getSubDir(storageFs, 'session', projectId);
+		const sessionFiles = await storageFs.listJsonFiles(sessionDir);
+		if (sessionFiles.length === 0) return [];
 
 		const sessions: AgentSessionInfo[] = [];
 
 		for (const file of sessionFiles) {
-			const sessionData = await readJsonFileRemote<OpenCodeSession>(
-				`${sessionDir}/${file}`,
-				sshConfig
-			);
-
+			const sessionFilePath = storageFs.pathJoin(sessionDir, file);
+			const sessionData = await storageFs.readJson<OpenCodeSession>(sessionFilePath);
 			if (!sessionData) continue;
 
-			// For global project, filter by the session's directory field
-			if (isGlobalProject && !this.sessionMatchesPathRemote(sessionData.directory, projectPath)) {
+			if (
+				isGlobalProject &&
+				!isPathUnderProject(sessionData.directory, projectPath, { isRemote: storageFs.isRemote })
+			) {
 				continue;
 			}
 
-			// Load messages to get first message and stats
 			const {
 				messages,
 				parts,
@@ -1489,48 +1306,36 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 				totalCacheReadTokens,
 				totalCacheWriteTokens,
 				totalCost,
-			} = await this.loadSessionMessagesRemote(sessionData.id, sshConfig);
+				byModel,
+			} = await this.loadSessionMessages(sessionData.id, storageFs);
 
-			// Get preview message - prefer first assistant response, fall back to user message or title
 			let firstAssistantMessage = '';
 			let firstUserMessage = '';
-
 			for (const msg of messages) {
-				const msgParts = parts.get(msg.id) || [];
-				const textContent = this.extractTextFromParts(msgParts);
-
+				const textContent = this.extractTextFromParts(parts.get(msg.id) || []);
 				if (!firstUserMessage && msg.role === 'user' && textContent.trim()) {
 					firstUserMessage = textContent;
 				}
 				if (!firstAssistantMessage && msg.role === 'assistant' && textContent.trim()) {
 					firstAssistantMessage = textContent;
-					break; // Found first assistant response, stop scanning
+					break;
 				}
 			}
 
-			// Priority: assistant response > user message > title
 			const previewMessage = firstAssistantMessage || firstUserMessage || sessionData.title || '';
 
-			// Calculate duration using time.created (Unix timestamp in ms)
 			let durationSeconds = 0;
 			if (messages.length >= 2) {
-				const firstMsg = messages[0];
-				const lastMsg = messages[messages.length - 1];
-				const startTime = firstMsg.time?.created || 0;
-				const endTime = lastMsg.time?.created || 0;
+				const startTime = messages[0].time?.created || 0;
+				const endTime = messages[messages.length - 1].time?.created || 0;
 				if (startTime && endTime) {
 					durationSeconds = Math.max(0, Math.floor((endTime - startTime) / 1000));
 				}
 			}
 
-			// Get file stats for size via SSH
-			let sizeBytes = 0;
-			const statResult = await statRemote(`${sessionDir}/${file}`, sshConfig);
-			if (statResult.success && statResult.data) {
-				sizeBytes = statResult.data.size;
-			}
+			const fileStat = await storageFs.stat(sessionFilePath);
+			const sizeBytes = fileStat?.size ?? 0;
 
-			// Convert OpenCode timestamps (Unix ms) to ISO strings
 			const createdAt = sessionData.time?.created
 				? new Date(sessionData.time.created).toISOString()
 				: new Date().toISOString();
@@ -1552,16 +1357,18 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 				cacheReadTokens: totalCacheReadTokens,
 				cacheCreationTokens: totalCacheWriteTokens,
 				durationSeconds,
+				byModel,
 			});
 		}
 
-		// Sort by modified date (newest first)
-		sessions.sort((a, b) => new Date(b.modifiedAt).getTime() - new Date(a.modifiedAt).getTime());
+		BaseSessionStorage.sortSessionsByModifiedDesc(sessions);
 
-		logger.info(
-			`Found ${sessions.length} OpenCode sessions for project: ${projectPath} (remote via SSH)`,
-			LOG_CONTEXT
-		);
+		if (sessions.length > 0 || storageFs.isRemote) {
+			logger.info(
+				`Found ${sessions.length} OpenCode sessions (${storageFs.isRemote ? 'remote via SSH' : 'JSON'}) for: ${projectPath}`,
+				LOG_CONTEXT
+			);
+		}
 		return sessions;
 	}
 
@@ -1571,9 +1378,10 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 		options?: SessionReadOptions,
 		sshConfig?: SshRemoteConfig
 	): Promise<SessionMessagesResult> {
-		const { messages, parts } = sshConfig
-			? await this.loadSessionMessagesRemote(sessionId, sshConfig)
-			: await this.loadMessagesLocal(sessionId);
+		const result = sshConfig
+			? await this.loadSessionMessages(sessionId, createStorageFs(sshConfig))
+			: await this.loadMessagesLocal(sessionId, options?.nativeWindow ? options : undefined);
+		const { messages, parts } = result;
 
 		const sessionMessages: SessionMessage[] = [];
 
@@ -1602,25 +1410,20 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 			}
 		}
 
+		if (
+			options?.nativeWindow &&
+			'nativeCursor' in result &&
+			typeof result.nativeCursor === 'number' &&
+			'nativeTotal' in result &&
+			typeof result.nativeTotal === 'number'
+		)
+			return {
+				messages: sessionMessages,
+				total: result.nativeTotal,
+				hasMore: result.nativeCursor < result.nativeTotal,
+				nativeCursor: result.nativeCursor,
+			};
 		return BaseSessionStorage.applyMessagePagination(sessionMessages, options);
-	}
-
-	protected async getSearchableMessages(
-		sessionId: string,
-		_projectPath: string,
-		sshConfig?: SshRemoteConfig
-	): Promise<SearchableMessage[]> {
-		const { messages, parts } = sshConfig
-			? await this.loadSessionMessagesRemote(sessionId, sshConfig)
-			: await this.loadMessagesLocal(sessionId);
-
-		return messages
-			.filter((msg) => msg.role === 'user' || msg.role === 'assistant')
-			.map((msg) => ({
-				role: msg.role as 'user' | 'assistant',
-				textContent: this.extractTextFromParts(parts.get(msg.id) || []),
-			}))
-			.filter((msg) => msg.textContent.length > 0);
 	}
 
 	getSessionPath(
@@ -1628,13 +1431,15 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 		sessionId: string,
 		sshConfig?: SshRemoteConfig
 	): string | null {
-		if (sshConfig) {
-			return this.getRemoteMessageDir(sessionId);
+		const storageFs = createStorageFs(sshConfig);
+		if (storageFs.isRemote) {
+			return this.getSubDir(storageFs, 'message', sessionId);
 		}
-		if (sessionExistsInSqlite(sessionId)) {
-			return OPENCODE_DB_PATH;
+		const dbPath = this.getDbPath();
+		if (sessionExistsInSqlite(sessionId, dbPath)) {
+			return dbPath;
 		}
-		return this.getMessageDir(sessionId);
+		return this.getSubDir(storageFs, 'message', sessionId);
 	}
 
 	async deleteMessagePair(
@@ -1643,7 +1448,7 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 		userMessageUuid: string,
 		fallbackContent?: string,
 		sshConfig?: SshRemoteConfig
-	): Promise<{ success: boolean; error?: string; linesRemoved?: number }> {
+	): Promise<DeleteMessagePairResult> {
 		// Delete operations on remote sessions are not supported
 		if (sshConfig) {
 			logger.warn('Delete message pair not supported for SSH remote sessions', LOG_CONTEXT);
@@ -1652,7 +1457,7 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 
 		try {
 			// Deletion not supported for SQLite sessions (DB opened read-only)
-			if (sessionExistsInSqlite(sessionId)) {
+			if (sessionExistsInSqlite(sessionId, this.getDbPath())) {
 				logger.warn(
 					'Delete message pair not supported for SQLite-backed OpenCode sessions',
 					LOG_CONTEXT
@@ -1664,7 +1469,8 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 			}
 
 			// Load all messages for the session (JSON files)
-			const { messages, parts } = await this.loadSessionMessages(sessionId);
+			const localFs = createStorageFs();
+			const { messages, parts } = await this.loadSessionMessages(sessionId, localFs);
 
 			if (messages.length === 0) {
 				logger.warn('No messages found in OpenCode session', LOG_CONTEXT, { sessionId });
@@ -1711,7 +1517,7 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 					userMessageUuid,
 					hasFallback: !!fallbackContent,
 				});
-				return { success: false, error: 'User message not found' };
+				return MESSAGE_NOT_IN_TRANSCRIPT;
 			}
 
 			// Find all messages to delete (user message + following assistant messages until next user)
@@ -1735,7 +1541,7 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 
 			// Delete message files and their associated parts
 			let filesDeleted = 0;
-			const messageDir = this.getMessageDir(sessionId);
+			const messageDir = this.getSubDir(localFs, 'message', sessionId);
 
 			for (const msg of messagesToDelete) {
 				// Delete message file
@@ -1748,9 +1554,9 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 				}
 
 				// Delete all part files for this message
-				const partDir = this.getPartDir(msg.id);
+				const partDir = this.getSubDir(localFs, 'part', msg.id);
 				try {
-					const partFiles = await listJsonFiles(partDir);
+					const partFiles = await localFs.listJsonFiles(partDir);
 					for (const partFile of partFiles) {
 						await fs.unlink(path.join(partDir, partFile));
 						filesDeleted++;
@@ -1777,7 +1583,7 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 					if (messagesToDelete.includes(msg)) continue;
 
 					const msgParts = parts.get(msg.id) || [];
-					const partDir = this.getPartDir(msg.id);
+					const partDir = this.getSubDir(localFs, 'part', msg.id);
 
 					for (const part of msgParts) {
 						// Check if this is a tool part that references a deleted tool

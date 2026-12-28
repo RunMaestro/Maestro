@@ -7,13 +7,9 @@
  * mapping without the real database engine.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import type Database from 'better-sqlite3';
-import {
-	recordWindowOpened,
-	getMultiWindowUsage,
-	clearMultiWindowUsageCache,
-} from '../../../main/stats/multi-window-usage';
+import { recordWindowOpened, getMultiWindowUsage } from '../../../main/stats/multi-window-usage';
 
 interface RunCall {
 	sql: string;
@@ -44,12 +40,6 @@ function makeFakeDb(getResult?: unknown) {
 }
 
 describe('multi-window-usage stats ops', () => {
-	beforeEach(() => {
-		// The module-level statement cache holds prepared statements keyed by SQL;
-		// clear it so each test gets a fresh statement bound to its own fake DB.
-		clearMultiWindowUsageCache();
-	});
-
 	describe('recordWindowOpened', () => {
 		it('buckets the timestamp into a local YYYY-MM-DD date and UPSERTs (date, count)', () => {
 			const { db, runCalls } = makeFakeDb();

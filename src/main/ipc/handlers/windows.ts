@@ -280,6 +280,62 @@ export function registerWindowsHandlers(deps: WindowsHandlerDependencies): void 
 		)
 	);
 
+	// Atomically move multiple agents to a target window in ONE IPC round-trip
+	// and ONE registry broadcast instead of N moves / N broadcasts.
+	ipcMain.handle(
+		'windows:moveSessions',
+		withIpcErrorLogging(
+			{ context: LOG_CONTEXT, operation: 'moveSessions' },
+			async (
+				moves: Array<{ sessionId: string; fromWindowId: string }>,
+				toWindowId: string
+			): Promise<{ moved: boolean; movedIds: string[]; error?: string }> => {
+				const registry = requireDependency(getWindowRegistry, 'Window registry');
+				const target = registry.get(toWindowId);
+				if (!target) {
+					return { moved: false, movedIds: [], error: 'Unknown destination window' };
+				}
+				if (!Array.isArray(moves) || moves.length === 0) {
+					return { moved: false, movedIds: [] };
+				}
+				const validSessionIds: string[] = [];
+				const seen = new Set<string>();
+				for (const move of moves) {
+					if (
+						!move ||
+						typeof move.sessionId !== 'string' ||
+						typeof move.fromWindowId !== 'string'
+					) {
+						continue;
+					}
+					if (!registry.get(move.fromWindowId)) continue;
+					if (seen.has(move.sessionId)) continue;
+					seen.add(move.sessionId);
+					validSessionIds.push(move.sessionId);
+				}
+				if (validSessionIds.length === 0) {
+					return { moved: false, movedIds: [], error: 'Unknown source or destination window' };
+				}
+				// Strip all moved sessions from every non-target window silently, then commit
+				// the target's updated list via setSessionsForWindow so wireWindowRegistryBroadcast
+				// emits ONE broadcast and wireEmptySecondaryWindowAutoClose runs ONCE.
+				const movingSet = new Set(validSessionIds);
+				for (const entry of registry.getAll()) {
+					if (entry.id === toWindowId) continue;
+					if (entry.sessionIds.some((id) => movingSet.has(id))) {
+						entry.sessionIds = entry.sessionIds.filter((id) => !movingSet.has(id));
+					}
+				}
+				const nextTargetSessionIds = [
+					...target.sessionIds.filter((id) => !movingSet.has(id)),
+					...validSessionIds,
+				];
+				registry.setSessionsForWindow(toWindowId, nextTargetSessionIds);
+				return { moved: true, movedIds: validSessionIds };
+			}
+		)
+	);
+
 	// Bring a window to the foreground (restoring it first if minimized).
 	ipcMain.handle(
 		'windows:focusWindow',

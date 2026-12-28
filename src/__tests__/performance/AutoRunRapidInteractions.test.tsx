@@ -9,24 +9,16 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { screen, fireEvent, waitFor, act } from '@testing-library/react';
 import React from 'react';
 import { AutoRun, AutoRunHandle } from '../../renderer/components/AutoRun';
 import { AutoRunDocumentSelector } from '../../renderer/components/AutoRunDocumentSelector';
-import { LayerStackProvider } from '../../renderer/contexts/LayerStackContext';
 import type { BatchRunState, SessionState } from '../../renderer/types';
-
-import { createMockTheme } from '../helpers/mockTheme';
-
-// Helper to wrap component in LayerStackProvider with custom rerender
-const renderWithProviders = (ui: React.ReactElement) => {
-	const result = render(<LayerStackProvider>{ui}</LayerStackProvider>);
-	return {
-		...result,
-		rerender: (newUi: React.ReactElement) =>
-			result.rerender(<LayerStackProvider>{newUi}</LayerStackProvider>),
-	};
-};
+import { renderWithLayerStack } from '../helpers/renderWithLayerStack';
+import {
+	configureAutoRunMaestroMock,
+	createAutoRunDefaultProps,
+} from '../helpers/autoRunTestHarness';
 
 // Mock dependencies
 // CodeMirror cannot lay itself out in jsdom, so the Auto Run source editor is
@@ -36,214 +28,32 @@ vi.mock('../../renderer/components/FilePreview/markdownEditor', async () => {
 	return markdownEditorModuleMock();
 });
 
-vi.mock('react-markdown', () => ({
-	default: ({ children }: { children: string }) => (
-		<div data-testid="react-markdown">{children}</div>
-	),
-}));
+vi.mock('react-markdown', async () =>
+	(await import('../helpers/autoRunTestHarness')).reactMarkdownModuleMock()
+);
+vi.mock('remark-gfm', () => ({ default: {} }));
+vi.mock('react-syntax-highlighter', async () =>
+	(await import('../helpers/autoRunTestHarness')).reactSyntaxHighlighterModuleMock()
+);
+vi.mock('react-syntax-highlighter/dist/esm/styles/prism', () => ({ vscDarkPlus: {}, vs: {} }));
+vi.mock('../../renderer/components/AutoRunnerHelpModal', async () =>
+	(await import('../helpers/autoRunTestHarness')).autoRunnerHelpModalModuleMock()
+);
+vi.mock('../../renderer/components/MermaidRenderer', async () =>
+	(await import('../helpers/autoRunTestHarness')).mermaidRendererModuleMock()
+);
+vi.mock('../../renderer/hooks/useTemplateAutocomplete', async () =>
+	(await import('../helpers/autoRunTestHarness')).useTemplateAutocompleteModuleMock()
+);
+vi.mock('../../renderer/components/TemplateAutocompleteDropdown', async () =>
+	(await import('../helpers/autoRunTestHarness')).templateAutocompleteDropdownModuleMock()
+);
 
-vi.mock('remark-gfm', () => ({
-	default: {},
-}));
-
-vi.mock('react-syntax-highlighter', () => ({
-	Prism: ({ children }: { children: string }) => (
-		<code data-testid="syntax-highlighter">{children}</code>
-	),
-}));
-
-vi.mock('react-syntax-highlighter/dist/esm/styles/prism', () => ({
-	vscDarkPlus: {},
-	vs: {},
-}));
-
-vi.mock('../../renderer/components/AutoRunnerHelpModal', () => ({
-	AutoRunnerHelpModal: ({ onClose }: { onClose: () => void }) => (
-		<div data-testid="help-modal">
-			<button onClick={onClose}>Close</button>
-		</div>
-	),
-}));
-
-vi.mock('../../renderer/components/MermaidRenderer', () => ({
-	MermaidRenderer: ({ chart }: { chart: string }) => (
-		<div data-testid="mermaid-renderer">{chart}</div>
-	),
-}));
-
-vi.mock('../../renderer/hooks/useTemplateAutocomplete', () => ({
-	useTemplateAutocomplete: ({
-		value,
-		onChange,
-	}: {
-		value: string;
-		onChange: (value: string) => void;
-	}) => ({
-		autocompleteState: {
-			isOpen: false,
-			suggestions: [],
-			selectedIndex: 0,
-			position: { top: 0, left: 0 },
-		},
-		handleKeyDown: () => false,
-		handleChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-			onChange(e.target.value);
-		},
-		selectVariable: () => {},
-		closeAutocomplete: () => {},
-		autocompleteRef: { current: null },
-	}),
-}));
-
-vi.mock('../../renderer/components/TemplateAutocompleteDropdown', () => ({
-	TemplateAutocompleteDropdown: React.forwardRef(() => null),
-}));
-
-// Mock lucide-react icons
-vi.mock('lucide-react', () => ({
-	ChevronDown: ({ className, style }: { className?: string; style?: React.CSSProperties }) => (
-		<span data-testid="chevron-down" className={className} style={style}>
-			▼
-		</span>
-	),
-	ChevronRight: ({ className }: { className?: string }) => (
-		<span data-testid="chevron-right" className={className}>
-			▶
-		</span>
-	),
-	ChevronUp: ({ className }: { className?: string }) => (
-		<span data-testid="chevron-up" className={className}>
-			▲
-		</span>
-	),
-	RefreshCw: ({ className }: { className?: string }) => (
-		<span data-testid="refresh-icon" className={className}>
-			↻
-		</span>
-	),
-	FolderOpen: ({ className }: { className?: string }) => (
-		<span data-testid="folder-open" className={className}>
-			📂
-		</span>
-	),
-	Plus: ({ className, style }: { className?: string; style?: React.CSSProperties }) => (
-		<span data-testid="plus-icon" className={className} style={style}>
-			+
-		</span>
-	),
-	Folder: ({ className, style }: { className?: string; style?: React.CSSProperties }) => (
-		<span data-testid="folder-icon" className={className} style={style}>
-			📁
-		</span>
-	),
-	Search: ({ className }: { className?: string }) => (
-		<span data-testid="search-icon" className={className}>
-			🔍
-		</span>
-	),
-	X: ({ className }: { className?: string }) => (
-		<span data-testid="x-icon" className={className}>
-			×
-		</span>
-	),
-	ArrowUp: () => <span data-testid="arrow-up">↑</span>,
-	ArrowDown: () => <span data-testid="arrow-down">↓</span>,
-	Save: () => <span data-testid="save-icon">💾</span>,
-	RotateCcw: () => <span data-testid="rotate-icon">↺</span>,
-	Maximize2: ({ className }: { className?: string }) => (
-		<span data-testid="maximize-icon" className={className}>
-			⛶
-		</span>
-	),
-	Image: ({ className }: { className?: string }) => (
-		<span data-testid="image-icon" className={className}>
-			🖼
-		</span>
-	),
-	HelpCircle: ({ className }: { className?: string }) => (
-		<span data-testid="help-icon" className={className}>
-			?
-		</span>
-	),
-	Play: ({ className }: { className?: string }) => (
-		<span data-testid="play-icon" className={className}>
-			▶
-		</span>
-	),
-	Square: ({ className }: { className?: string }) => (
-		<span data-testid="square-icon" className={className}>
-			■
-		</span>
-	),
-	Eye: ({ className }: { className?: string }) => (
-		<span data-testid="eye-icon" className={className}>
-			👁
-		</span>
-	),
-	Edit: ({ className }: { className?: string }) => (
-		<span data-testid="edit-icon" className={className}>
-			✎
-		</span>
-	),
-	Edit3: ({ className }: { className?: string }) => (
-		<span data-testid="edit3-icon" className={className}>
-			✎
-		</span>
-	),
-	Loader2: ({ className }: { className?: string }) => (
-		<span data-testid="loader-icon" className={className}>
-			⟳
-		</span>
-	),
-	FileText: ({ className }: { className?: string }) => (
-		<span data-testid="filetext-icon" className={className}>
-			📄
-		</span>
-	),
-}));
-
-// Helper to create mock theme
-
-// Setup window.maestro mock
-const setupMaestroMock = () => {
-	const mockMaestro = {
-		fs: {
-			readFile: vi.fn().mockResolvedValue('data:image/png;base64,abc123'),
-			readDir: vi.fn().mockResolvedValue([]),
-		},
-		autorun: {
-			listImages: vi.fn().mockResolvedValue({ success: true, images: [] }),
-			saveImage: vi.fn().mockResolvedValue({ success: true, relativePath: 'images/test-123.png' }),
-			deleteImage: vi.fn().mockResolvedValue({ success: true }),
-			writeDoc: vi.fn().mockResolvedValue(undefined),
-		},
-		settings: {
-			get: vi.fn().mockResolvedValue(null),
-			set: vi.fn().mockResolvedValue(undefined),
-		},
-	};
-
-	(window as any).maestro = mockMaestro;
-	return mockMaestro;
-};
-
-// Default props factory
-const createDefaultProps = (overrides: Partial<React.ComponentProps<typeof AutoRun>> = {}) => ({
-	theme: createMockTheme(),
-	sessionId: 'test-session-1',
-	folderPath: '/test/folder',
-	selectedFile: 'test-doc',
-	documentList: ['test-doc', 'doc-2', 'doc-3'],
-	content: '# Test Content\n\nSome markdown content.',
-	onContentChange: vi.fn(),
-	mode: 'edit' as const,
-	onModeChange: vi.fn(),
-	onOpenSetup: vi.fn(),
-	onRefresh: vi.fn(),
-	onSelectDocument: vi.fn(),
-	onCreateDocument: vi.fn().mockResolvedValue(true),
-	...overrides,
-});
+const createDefaultProps = (overrides: Partial<React.ComponentProps<typeof AutoRun>> = {}) =>
+	createAutoRunDefaultProps({
+		documentList: ['test-doc', 'doc-2', 'doc-3'],
+		...overrides,
+	});
 
 // Generate session data for testing
 function generateSessionData(
@@ -270,10 +80,10 @@ function generateDocuments(count: number): string[] {
 }
 
 describe('AutoRun Rapid User Interactions Performance', () => {
-	let mockMaestro: ReturnType<typeof setupMaestroMock>;
+	let mockMaestro: ReturnType<typeof configureAutoRunMaestroMock>;
 
 	beforeEach(() => {
-		mockMaestro = setupMaestroMock();
+		mockMaestro = configureAutoRunMaestroMock();
 		vi.useFakeTimers({ shouldAdvanceTime: true });
 	});
 
@@ -292,7 +102,7 @@ describe('AutoRun Rapid User Interactions Performance', () => {
 				folderPath: sessions[0].folderPath,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Rapid switching through sessions
 			for (let i = 1; i < 10; i++) {
@@ -320,7 +130,7 @@ describe('AutoRun Rapid User Interactions Performance', () => {
 				folderPath: sessions[0].folderPath,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Rapid switching
 			for (let i = 1; i < 50; i++) {
@@ -348,7 +158,7 @@ describe('AutoRun Rapid User Interactions Performance', () => {
 				folderPath: sessions[0].folderPath,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Switch back and forth 20 times (ends on last iteration i=19 => 19%2=1 => session 1)
 			for (let i = 0; i < 20; i++) {
@@ -376,7 +186,7 @@ describe('AutoRun Rapid User Interactions Performance', () => {
 				folderPath: sessions[0].folderPath,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Make an edit to first session
 			const textarea = screen.getByRole('textbox');
@@ -421,7 +231,7 @@ describe('AutoRun Rapid User Interactions Performance', () => {
 				contentVersion: version,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Switch sessions with version changes
 			for (let i = 1; i < 3; i++) {
@@ -450,7 +260,7 @@ describe('AutoRun Rapid User Interactions Performance', () => {
 				folderPath: sessions[0].folderPath,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Focus the textarea
 			const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
@@ -480,7 +290,7 @@ describe('AutoRun Rapid User Interactions Performance', () => {
 				folderPath: sessions[0].folderPath,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Simulate switching through sessions with occasional null folder paths
 			for (let i = 0; i < 10; i++) {
@@ -511,7 +321,7 @@ describe('AutoRun Rapid User Interactions Performance', () => {
 				folderPath: sessions[0].folderPath,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Make edits in session 1
 			const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
@@ -550,7 +360,7 @@ describe('AutoRun Rapid User Interactions Performance', () => {
 			const onModeChange = vi.fn();
 			const props = createDefaultProps({ mode: 'edit', onModeChange });
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Rapid toggles
 			for (let i = 0; i < 20; i++) {
@@ -571,7 +381,7 @@ describe('AutoRun Rapid User Interactions Performance', () => {
 			const onModeChange = vi.fn();
 			const props = createDefaultProps({ mode: 'edit', onModeChange });
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			for (let i = 0; i < 50; i++) {
 				const nextMode = i % 2 === 0 ? 'preview' : 'edit';
@@ -589,7 +399,7 @@ describe('AutoRun Rapid User Interactions Performance', () => {
 			const content = '# Test\n\n- [ ] Task 1\n- [x] Task 2\n\nSome content here.';
 			const props = createDefaultProps({ content, mode: 'edit' });
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Verify initial content
 			expect(screen.getByRole('textbox')).toHaveValue(content);
@@ -617,7 +427,7 @@ describe('AutoRun Rapid User Interactions Performance', () => {
 			const onModeChange = vi.fn();
 			const props = createDefaultProps({ mode: 'edit', onModeChange });
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
 
@@ -645,7 +455,7 @@ describe('AutoRun Rapid User Interactions Performance', () => {
 		it('dirty state persists correctly through rapid mode toggles', () => {
 			const props = createDefaultProps({ mode: 'edit' });
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Make an edit
 			const textarea = screen.getByRole('textbox');
@@ -694,7 +504,7 @@ describe('AutoRun Rapid User Interactions Performance', () => {
 				} as BatchRunState,
 			});
 
-			renderWithProviders(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			// Try to click Edit button (it should be disabled during batch run)
 			const editButton = screen.getByText('Edit');
@@ -708,7 +518,7 @@ describe('AutoRun Rapid User Interactions Performance', () => {
 			const largeContent = '# Large Doc\n\n' + 'Line of content.\n'.repeat(5000);
 			const props = createDefaultProps({ content: largeContent, mode: 'edit' });
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Rapid mode toggles with large content
 			for (let i = 0; i < 10; i++) {
@@ -731,7 +541,7 @@ describe('AutoRun Rapid User Interactions Performance', () => {
 				initialEditScrollPos: 500,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Rapid mode switches
 			for (let i = 0; i < 5; i++) {
@@ -762,7 +572,7 @@ describe('AutoRun Rapid User Interactions Performance', () => {
 				onSelectDocument,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Rapid document changes
 			for (let i = 1; i < 20; i++) {
@@ -788,7 +598,7 @@ describe('AutoRun Rapid User Interactions Performance', () => {
 				onSelectDocument,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Very rapid switching
 			for (let i = 1; i < 100; i++) {
@@ -806,7 +616,7 @@ describe('AutoRun Rapid User Interactions Performance', () => {
 				content: '# Doc 0',
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Bounce between documents
 			const pattern = [0, 4, 0, 4, 1, 3, 1, 3, 2, 2];
@@ -826,7 +636,7 @@ describe('AutoRun Rapid User Interactions Performance', () => {
 				content: '# Original Doc 0',
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Make an edit
 			const textarea = screen.getByRole('textbox');
@@ -853,7 +663,7 @@ describe('AutoRun Rapid User Interactions Performance', () => {
 				contentVersion: version,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Switch documents with version increments
 			for (let i = 1; i < 5; i++) {
@@ -879,7 +689,7 @@ describe('AutoRun Rapid User Interactions Performance', () => {
 				content: '# Doc 0',
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Make edits
 			const textarea = screen.getByRole('textbox');
@@ -905,7 +715,7 @@ describe('AutoRun Rapid User Interactions Performance', () => {
 				mode: 'edit',
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Rapid switches while in edit mode
 			for (let i = 1; i < 5; i++) {
@@ -925,7 +735,7 @@ describe('AutoRun Rapid User Interactions Performance', () => {
 				mode: 'preview',
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Rapid switches while in preview mode
 			for (let i = 1; i < 5; i++) {
@@ -953,7 +763,7 @@ describe('AutoRun Rapid User Interactions Performance', () => {
 				documentTaskCounts: taskCounts,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Rapid document switches
 			for (let i = 0; i < 10; i++) {
@@ -973,7 +783,7 @@ describe('AutoRun Rapid User Interactions Performance', () => {
 				content: '# Doc 0',
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Switch including null
 			rerender(<AutoRun {...props} selectedFile={null} content="" />);
@@ -998,7 +808,7 @@ describe('AutoRun Rapid User Interactions Performance', () => {
 				mode: 'edit',
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Simulate complex interaction pattern
 			for (let i = 0; i < 20; i++) {
@@ -1059,7 +869,7 @@ describe('AutoRun Rapid User Interactions Performance', () => {
 				mode: 'preview', // Start in preview since batch run locks editing
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Rapid state changes
 			for (let i = 0; i < 20; i++) {
@@ -1088,7 +898,7 @@ describe('AutoRun Rapid User Interactions Performance', () => {
 				mode: 'edit',
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Rapid mode toggles combined with content changes
 			for (let i = 0; i < 10; i++) {
@@ -1113,7 +923,7 @@ describe('AutoRun Rapid User Interactions Performance', () => {
 				contentVersion: 0,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Rapid version updates
 			for (let i = 1; i <= 50; i++) {
@@ -1132,7 +942,7 @@ describe('AutoRun Rapid User Interactions Performance', () => {
 				folderPath: sessions[0].folderPath,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Type and switch rapidly
 			for (let i = 0; i < 10; i++) {
@@ -1170,7 +980,7 @@ describe('AutoRun Rapid User Interactions Performance', () => {
 				contentVersion: version,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// 100 random-ish operations
 			for (let i = 0; i < 100; i++) {
@@ -1210,7 +1020,7 @@ describe('AutoRun Rapid User Interactions Performance', () => {
 				folderPath: sessions[0].folderPath,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			for (let i = 1; i < 200; i++) {
 				rerender(
@@ -1230,7 +1040,7 @@ describe('AutoRun Rapid User Interactions Performance', () => {
 			const onModeChange = vi.fn();
 			const props = createDefaultProps({ mode: 'edit', onModeChange });
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			for (let i = 0; i < 100; i++) {
 				const mode = i % 2 === 0 ? 'preview' : 'edit';
@@ -1249,7 +1059,7 @@ describe('AutoRun Rapid User Interactions Performance', () => {
 				content: '# Doc 0',
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			for (let i = 1; i < 200; i++) {
 				rerender(<AutoRun {...props} selectedFile={documents[i]} content={`# Doc ${i}`} />);
@@ -1270,7 +1080,7 @@ describe('AutoRun Rapid User Interactions Performance', () => {
 				mode: 'edit',
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Stress test
 			for (let i = 0; i < 100; i++) {

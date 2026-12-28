@@ -1,4 +1,5 @@
 import type { Theme } from '../../../../../types';
+import { getStatusForeground } from '../../../../../../shared/colorContrast';
 
 interface DirectorySelectionHeaderProps {
 	theme: Theme;
@@ -26,7 +27,10 @@ export function DirectorySelectionHeader({
 				Do note, as a matter of design I operate in{' '}
 				<code
 					className="px-1.5 py-0.5 rounded text-xs"
-					style={{ backgroundColor: theme.colors.warning, color: theme.colors.bgMain }}
+					style={{
+						backgroundColor: theme.colors.warning,
+						color: getStatusForeground(theme.colors, 'warning'),
+					}}
 				>
 					Full Access
 				</code>{' '}

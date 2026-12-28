@@ -23,14 +23,25 @@
 // paste and log that span between `<pasted_content id="..">` and
 // `</pasted_content id="..">` markers. The markers add text and lose none, so
 // they are stripped from both sides before comparing.
+//
+// The editor also drops invisible Unicode format characters (category Cf: the
+// zero-width space U+200B, joiners, bidi marks, the soft hyphen). Marketing
+// email pulled into a Pedsidian command-bus prompt carried one U+200B, and the
+// same prompt failed as "truncated" on every retry (2026-11-22). Format
+// characters carry no content, so they are ignored like whitespace.
+//
+// A prompt that itself holds a paste marker is recorded with the tag escaped
+// (`<\pasted_content id="1">`, claude 2.1.353), so the record differs from what
+// was typed by a backslash. The escape is undone before the markers go.
 
-const IGNORED_CHARS = /[\s\p{Cc}]+/gu;
-const IGNORED_CHAR = /[\s\p{Cc}]/u;
+const IGNORED_CHARS = /[\s\p{Cc}\p{Cf}]+/gu;
+const IGNORED_CHAR = /[\s\p{Cc}\p{Cf}]/u;
 const PASTE_MARKERS = /<\/?pasted_content id="[^"]*">/g;
+const ESCAPED_PASTE_MARKER = /<\\(\/?pasted_content id=")/g;
 const MISSING_SNIPPET_CHARS = 80;
 
 function stripPasteMarkers(text: string): string {
-	return text.replace(PASTE_MARKERS, '');
+	return text.replace(ESCAPED_PASTE_MARKER, '<$1').replace(PASTE_MARKERS, '');
 }
 
 export function normalizePromptForEcho(text: string): string {
@@ -46,10 +57,31 @@ export function isPromptEchoVerifiable(prompt: string): boolean {
 	return normalizePromptForEcho(trimmed).length > 0;
 }
 
+// Claude writes some `user` rows itself: a background task's notification
+// (`<task-notification>`, including the one it writes when the TUI quits and
+// stops the task) or a scheduled wakeup. Newer claude versions tag them with a
+// non-human `origin.kind` and `promptSource: 'system'`. They can land in the
+// transcript after this run started typing, so they are never this run's echo.
+// Typed and queued (steered) prompts carry `origin.kind: 'human'`; older
+// versions carry no tag at all.
+function isClaudeAuthoredRow(entry: Record<string, unknown>): boolean {
+	if (entry.promptSource === 'system') return true;
+	const origin = entry.origin;
+	if (!origin || typeof origin !== 'object') return false;
+	const kind = (origin as { kind?: unknown }).kind;
+	return typeof kind === 'string' && kind !== 'human';
+}
+
 // The typed-prompt text of a transcript entry, or null when the entry is not a
-// typed prompt (assistant rows, tool results, meta rows, compact summaries).
+// typed prompt (assistant rows, tool results, meta rows, compact summaries,
+// rows claude wrote itself).
 export function promptEchoText(entry: Record<string, unknown>): string | null {
-	if (entry.type !== 'user' || entry.isMeta === true || entry.isCompactSummary === true) {
+	if (
+		entry.type !== 'user' ||
+		entry.isMeta === true ||
+		entry.isCompactSummary === true ||
+		isClaudeAuthoredRow(entry)
+	) {
 		return null;
 	}
 	const message = entry.message;
@@ -99,6 +131,23 @@ export function checkPromptEcho(sent: string, received: string): PromptEchoMisma
 			.replace(/\s+/g, ' ')
 			.trim(),
 	};
+}
+
+// A damaged prompt only LOSES characters, so what claude recorded is still drawn
+// from what was typed, in order. A row holding characters that were never typed
+// is someone else's prompt: two runs resuming one session at once both tail the
+// same transcript, and the first one to read a prompt row checks it (measured
+// 2026-12-20: the loser failed as prompt_truncated while nothing was lost).
+export function echoHasUntypedText(sent: string, received: string): boolean {
+	const want = normalizePromptForEcho(sent);
+	const got = normalizePromptForEcho(received);
+	let w = 0;
+	for (const char of got) {
+		w = want.indexOf(char, w);
+		if (w < 0) return true;
+		w += char.length;
+	}
+	return false;
 }
 
 // Map an offset in the normalized text back to the original text.

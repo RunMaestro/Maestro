@@ -35,6 +35,7 @@ import {
 } from './paths';
 import { APP_TIME_IDLE_CAP_MS, addEventToAppStats, createAppStats } from './appStats';
 import { STORED_EVENT_KINDS } from './types';
+import { splitDigestBody } from './digestBody';
 import type {
 	ComputerHistoryConfig,
 	SegmentIndexEntry,
@@ -74,6 +75,8 @@ export interface EventFilter extends TimeRange {
 export interface QueryOptions extends EventFilter {
 	/** Return at most this many events: the MOST RECENT matches, in time order. */
 	limit?: number;
+	/** Keep drafts a later commit in the same field supersedes (see isSupersededDraft). */
+	keepDrafts?: boolean;
 }
 
 export interface QueryResult {
@@ -81,6 +84,63 @@ export interface QueryResult {
 	/** True when `limit` was reached and older matches may exist. */
 	limited: boolean;
 	segmentsScanned: number;
+	/** Superseded drafts left out (0 with `keepDrafts`). */
+	draftsCollapsed: number;
+}
+
+/**
+ * A draft and the commit that supersedes it must be this close in time.
+ * Typing pauses and dictation blurs are seconds apart; a send that never
+ * reads as `cleared`, followed by a new message that happens to start with
+ * it, is rarely this quick.
+ */
+export const DRAFT_SUPERSEDE_MS = 90_000;
+
+/**
+ * The field a text commit came from: same app, role, label, and window. The
+ * window title tells two chats with the same "Message" box apart; a commit
+ * with neither a label nor a title has no reliable identity and is never
+ * collapsed.
+ */
+function draftFieldKey(event: StoredEvent): string | null {
+	if (event.kind !== 'text.committed' || !event.app) return null;
+	const label = event.element?.label ?? '';
+	const title = event.window?.title ?? '';
+	if (!label && !title) return null;
+	return [event.app.id, event.element?.role ?? '', label, title].join('\u0000');
+}
+
+/**
+ * True when `older` is an idle or blur commit that `newer`, the next commit
+ * in the same field, starts with: a message caught mid-typing (dictation
+ * overlays steal focus and cause a blur every few seconds). A `cleared`
+ * commit is a send and never a draft.
+ */
+export function isSupersededDraft(older: StoredEvent, newer: StoredEvent): boolean {
+	if (older.reason === 'cleared') return false;
+	const key = draftFieldKey(older);
+	if (!key || key !== draftFieldKey(newer)) return false;
+	const gap = Date.parse(newer.ts) - Date.parse(older.ts);
+	if (!(gap >= 0 && gap <= DRAFT_SUPERSEDE_MS)) return false;
+	const draft = (older.text ?? '').trim();
+	return draft.length > 0 && (newer.text ?? '').trim().startsWith(draft);
+}
+
+/**
+ * Fed every commit in range newest-first (not only the search hits, so a
+ * send between two commits is never skipped over), reports each draft the
+ * next commit in its field supersedes.
+ */
+class DraftCollapser {
+	private readonly nextInField = new Map<string, StoredEvent>();
+
+	isDraft(event: StoredEvent): boolean {
+		const key = draftFieldKey(event);
+		if (!key) return false;
+		const newer = this.nextInField.get(key);
+		this.nextInField.set(key, event);
+		return !!newer && isSupersededDraft(event, newer);
+	}
 }
 
 export interface AppUsage {
@@ -261,6 +321,17 @@ export function compileGrep(grep: string | undefined): RegExp | undefined {
 	}
 }
 
+/** The text of an event that a search matches: typed text, window title and URL, element label, app name. */
+export function eventSearchFields(event: StoredEvent): string[] {
+	return [
+		event.text,
+		event.window?.title,
+		event.window?.url,
+		event.element?.label,
+		event.app?.name,
+	].filter((field): field is string => Boolean(field));
+}
+
 /** Whether `event` passes `filter`. */
 export function eventMatches(event: StoredEvent, filter: EventFilter): boolean {
 	const ms = Date.parse(event.ts);
@@ -278,16 +349,8 @@ export function eventMatches(event: StoredEvent, filter: EventFilter): boolean {
 	}
 	if (filter.grep) {
 		const re = filter.grep;
-		const fields = [
-			event.text,
-			event.window?.title,
-			event.window?.url,
-			event.element?.label,
-			event.app?.name,
-		];
 		// A /g or /y regex keeps lastIndex between calls; reset per field.
-		const hit = fields.some((f) => {
-			if (!f) return false;
+		const hit = eventSearchFields(event).some((f) => {
 			re.lastIndex = 0;
 			return re.test(f);
 		});
@@ -306,26 +369,35 @@ export async function queryEvents(
 ): Promise<QueryResult> {
 	const segments = await listSegments(storeDir, options);
 	const limit = options.limit !== undefined && options.limit > 0 ? options.limit : undefined;
+	const drafts = new DraftCollapser();
+	const range: TimeRange = { sinceMs: options.sinceMs, untilMs: options.untilMs };
+	let draftsCollapsed = 0;
+	// Every event in range passes through the collapser, so it compares a
+	// commit with the next commit in its field, not with the next search hit.
+	const isResult = (e: StoredEvent) => {
+		const draft = options.keepDrafts !== true && eventMatches(e, range) && drafts.isDraft(e);
+		if (!eventMatches(e, options)) return false;
+		if (draft) draftsCollapsed++;
+		return !draft;
+	};
 	let segmentsScanned = 0;
 	if (limit === undefined) {
 		const events: StoredEvent[] = [];
 		for (const seg of segments) {
 			segmentsScanned++;
-			for (const e of await readSegment(storeDir, seg.file)) {
-				if (eventMatches(e, options)) events.push(e);
-			}
+			events.push(...(await readSegment(storeDir, seg.file)));
 		}
 		events.sort(compareEvents);
-		return { events, limited: false, segmentsScanned };
+		const kept = events.reverse().filter(isResult).reverse();
+		return { events: kept, limited: false, segmentsScanned, draftsCollapsed };
 	}
 	const newestFirst: StoredEvent[] = [];
 	let limited = false;
 	for (let i = segments.length - 1; i >= 0; i--) {
 		segmentsScanned++;
-		const matches = (await readSegment(storeDir, segments[i].file))
-			.filter((e) => eventMatches(e, options))
-			.sort(compareEvents);
+		const matches = (await readSegment(storeDir, segments[i].file)).sort(compareEvents);
 		for (let j = matches.length - 1; j >= 0; j--) {
+			if (!isResult(matches[j])) continue;
 			if (newestFirst.length >= limit) {
 				limited = true;
 				break;
@@ -338,7 +410,12 @@ export async function queryEvents(
 			break;
 		}
 	}
-	return { events: newestFirst.reverse(), limited, segmentsScanned };
+	return {
+		events: newestFirst.reverse(),
+		limited,
+		segmentsScanned,
+		draftsCollapsed,
+	};
 }
 
 function compareEvents(a: StoredEvent, b: StoredEvent): number {
@@ -579,20 +656,30 @@ export interface DigestWithBody extends DigestInfo {
 	body: string;
 }
 
+/** Whether a digest body matches a compiled `--grep` (summary only, never the header). */
+export function digestMatches(body: string, grep: RegExp | undefined): boolean {
+	return !grep || grep.test(splitDigestBody(body).summary);
+}
+
 /**
  * The newest `limit` digests overlapping `range` with their bodies, newest
- * first. Bodies are read only for the digests returned.
+ * first. Without `grep`, bodies are read only for the digests returned. With
+ * `grep`, the walk reads newest-first across the WHOLE range and stops at
+ * `limit` matches, so a search is never confined to the newest page.
  */
 export async function readRecentDigests(
 	storeDir: string,
-	options: TimeRange & { kind?: DigestKind; limit?: number } = {}
+	options: TimeRange & { kind?: DigestKind; limit?: number; grep?: string } = {}
 ): Promise<DigestWithBody[]> {
 	const limit = options.limit && options.limit > 0 ? options.limit : 50;
-	const infos = (await listDigests(storeDir, options)).reverse().slice(0, limit);
+	const grep = compileGrep(options.grep?.trim() || undefined);
+	const infos = (await listDigests(storeDir, options)).reverse();
 	const out: DigestWithBody[] = [];
-	for (const info of infos) {
+	for (const info of grep ? infos : infos.slice(0, limit)) {
 		const body = await readDigest(storeDir, info.file);
-		if (body !== null) out.push({ ...info, body });
+		if (body === null || !digestMatches(body, grep)) continue;
+		out.push({ ...info, body });
+		if (out.length >= limit) break;
 	}
 	return out;
 }

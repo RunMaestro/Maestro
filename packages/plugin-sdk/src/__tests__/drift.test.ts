@@ -10,6 +10,10 @@ import {
 	HOST_API,
 	HOST_METHOD_CAPABILITY,
 	HOST_API_VERSION,
+	CREW_RESERVED_BUILTIN_PERSONA_SLUGS,
+	CREW_PERSONA_PACK_BANTER_KINDS,
+	CREW_PERSONA_PACK_ALLOWED_PLACEHOLDERS,
+	CREW_PERSONA_PACK_LIMITS,
 	PLUGIN_ID_PATTERN,
 	PROTECTED_UI_SURFACES,
 	UI_SURFACES,
@@ -49,6 +53,10 @@ import {
 } from '../../../../src/shared/plugins/rpc-protocol';
 import { HOST_API_VERSION as SRC_HOST_API_VERSION } from '../../../../src/shared/plugins/host-api';
 import {
+	CREW_PERSONA_PACK_ALLOWED_PLACEHOLDERS as SRC_CREW_PERSONA_PACK_ALLOWED_PLACEHOLDERS,
+	CREW_PERSONA_PACK_BANTER_KINDS as SRC_CREW_PERSONA_PACK_BANTER_KINDS,
+	CREW_PERSONA_PACK_LIMITS as SRC_CREW_PERSONA_PACK_LIMITS,
+	CREW_RESERVED_BUILTIN_PERSONA_SLUGS as SRC_CREW_RESERVED_BUILTIN_PERSONA_SLUGS,
 	HOST_VIEW_SURFACES as SRC_HOST_VIEW_SURFACES,
 	MAX_HOST_VIEW_BLOCKS_BYTES as SRC_MAX_HOST_VIEW_BLOCKS_BYTES,
 	MAX_PANEL_POST_BYTES as SRC_MAX_PANEL_POST_BYTES,
@@ -96,9 +104,19 @@ describe('@maestro/plugin-sdk vendored-contract drift guard', () => {
 		expect(HOST_METHOD_CAPABILITY).toEqual(SRC_HOST_METHOD_CAPABILITY);
 	});
 
-	it('HOST_API_VERSION matches the source and is pinned to 1.25.0', () => {
+	it('HOST_API_VERSION matches the source and is pinned to 1.32.0', () => {
 		expect(HOST_API_VERSION).toBe(SRC_HOST_API_VERSION);
-		expect(HOST_API_VERSION).toBe('1.25.0');
+		expect(HOST_API_VERSION).toBe('1.32.0');
+	});
+
+	it('crewPersonaPacks constants and Floor #8 ceilings match the source', () => {
+		expect(CREW_RESERVED_BUILTIN_PERSONA_SLUGS).toEqual(SRC_CREW_RESERVED_BUILTIN_PERSONA_SLUGS);
+		expect(CREW_RESERVED_BUILTIN_PERSONA_SLUGS).toHaveLength(15);
+		expect(CREW_PERSONA_PACK_BANTER_KINDS).toEqual(SRC_CREW_PERSONA_PACK_BANTER_KINDS);
+		expect(CREW_PERSONA_PACK_ALLOWED_PLACEHOLDERS).toEqual(
+			SRC_CREW_PERSONA_PACK_ALLOWED_PLACEHOLDERS
+		);
+		expect(CREW_PERSONA_PACK_LIMITS).toEqual(SRC_CREW_PERSONA_PACK_LIMITS);
 	});
 
 	it('capability risk and descriptions match the source', () => {
@@ -347,4 +365,56 @@ describe('vendored services contract parity', () => {
 		}
 		expect(validatePluginManifest(manifest)).toEqual(srcValidatePluginManifest(manifest));
 	});
+});
+
+import {
+	PLUGIN_PRIMITIVE_ERRORS,
+	PLUGIN_RECORD_KEY_PATTERN,
+	PLUGIN_TOPIC_PATTERN,
+	parsePluginEndpointScopes,
+} from '../index';
+import {
+	PLUGIN_PRIMITIVE_ERRORS as SOURCE_PRIMITIVE_ERRORS,
+	PLUGIN_RECORD_KEY_PATTERN as SOURCE_RECORD_KEY_PATTERN,
+	PLUGIN_TOPIC_PATTERN as SOURCE_TOPIC_PATTERN,
+	parsePluginEndpointScopes as sourceEndpointScopes,
+} from '../../../../src/shared/plugins/primitives';
+it('ships the exact generic error vocabulary and endpoint scope grammar', () => {
+	expect(PLUGIN_PRIMITIVE_ERRORS).toEqual(SOURCE_PRIMITIVE_ERRORS);
+	expect(PLUGIN_RECORD_KEY_PATTERN.source).toBe(SOURCE_RECORD_KEY_PATTERN.source);
+	expect(PLUGIN_RECORD_KEY_PATTERN.flags).toBe(SOURCE_RECORD_KEY_PATTERN.flags);
+	expect(PLUGIN_TOPIC_PATTERN.source).toBe(SOURCE_TOPIC_PATTERN.source);
+	expect(PLUGIN_TOPIC_PATTERN.flags).toBe(SOURCE_TOPIC_PATTERN.flags);
+	for (const value of [
+		'none',
+		'fixture.example:993',
+		'fixture.example:993,second.example:443',
+		'*',
+		'localhost:993',
+		undefined,
+	])
+		expect(parsePluginEndpointScopes(value)).toEqual(sourceEndpointScopes(value));
+	for (const value of [
+		'Fixture.example:993',
+		'1.2.3.4:993',
+		'fixture.example.:993',
+		'a.localhost:443',
+		'fixture.example:0',
+		'fixture.example:65536',
+		'fixture.example:0993',
+		'fixture.example:993,fixture.example:993',
+		'0x7f.1:993',
+		'127.0x1:993',
+		'example.123:993',
+		'example.0xff:993',
+		Array.from({ length: 17 }, (_, i) => `h${i}.example:443`).join(','),
+		'a'.repeat(4201),
+	]) {
+		expect(parsePluginEndpointScopes(value)).toBeNull();
+		expect(sourceEndpointScopes(value)).toBeNull();
+	}
+	for (const value of ['imap2.example:993', '0x7f.example:993', '123.example:993']) {
+		expect(parsePluginEndpointScopes(value)).toEqual([value]);
+		expect(sourceEndpointScopes(value)).toEqual([value]);
+	}
 });

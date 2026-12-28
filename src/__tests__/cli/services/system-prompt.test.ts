@@ -16,6 +16,7 @@ vi.mock('../../../cli/services/prompt-loader', () => ({
 
 vi.mock('../../../cli/services/storage', () => ({
 	getConfigDirectory: vi.fn(() => '/mock/config'),
+	getJourneyFilePath: vi.fn((id: string) => `/mock/config/journey/${id}.jsonl`),
 	readSettingValue: vi.fn(),
 	resolveSessionHistoryFilePath: vi.fn(),
 }));
@@ -44,6 +45,13 @@ const mockSession = (overrides: Partial<SessionInfo> = {}): SessionInfo => ({
 	...overrides,
 });
 
+// The base template alone: an SSH session also loads `ssh-remote-system`, which
+// these cases are not about, so every other prompt reads as blank.
+const templateOnly = (template: string) =>
+	vi
+		.mocked(getCliPrompt)
+		.mockImplementation(async (id: string) => (id === 'maestro-system-prompt' ? template : ''));
+
 describe('prepareMaestroSystemPromptCli', () => {
 	beforeEach(() => {
 		// Clear call history but keep implementations - explicit per-test
@@ -53,11 +61,28 @@ describe('prepareMaestroSystemPromptCli', () => {
 		// nuke it, and we want a stable getConfigDirectory return value.
 		vi.mocked(isGitRepo).mockReturnValue(true);
 		vi.mocked(getGitBranch).mockReturnValue('main');
-		vi.mocked(readSettingValue).mockReturnValue('');
+		// Maestro Cue ships on and carries a section: switch it off by default so
+		// each test sees only the sections it is about.
+		vi.mocked(readSettingValue).mockImplementation((key: string) =>
+			key === 'encoreFeatures' ? { maestroCue: false } : ''
+		);
 		// Default: history file does NOT exist (fresh session)
 		vi.mocked(resolveSessionHistoryFilePath).mockReturnValue(undefined);
 		// Default: the app has not recorded MaestroRun as ready.
 		vi.mocked(readMaestroRunReadyPath).mockReturnValue(undefined);
+	});
+
+	it('fills the journey path, and leaves it empty for SSH sessions', async () => {
+		templateOnly('journey=[{{AGENT_JOURNEY_PATH}}]');
+
+		expect(await prepareMaestroSystemPromptCli(mockSession({ id: 'sess-1' }))).toBe(
+			'journey=[/mock/config/journey/sess-1.jsonl]'
+		);
+		expect(
+			await prepareMaestroSystemPromptCli(
+				mockSession({ id: 'sess-1', sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' } })
+			)
+		).toBe('journey=[]');
 	});
 
 	it('substitutes agent identity, branch, and conductor profile into the template', async () => {
@@ -138,7 +163,7 @@ describe('prepareMaestroSystemPromptCli', () => {
 	});
 
 	it('skips the history file pointer for SSH sessions (path is local-only)', async () => {
-		vi.mocked(getCliPrompt).mockResolvedValue('history=[{{AGENT_HISTORY_PATH}}]');
+		templateOnly('history=[{{AGENT_HISTORY_PATH}}]');
 		vi.mocked(resolveSessionHistoryFilePath).mockReturnValue('/mock/config/history/x.jsonl');
 
 		const result = await prepareMaestroSystemPromptCli(
@@ -153,7 +178,9 @@ describe('prepareMaestroSystemPromptCli', () => {
 	it('tolerates a non-string conductor profile setting', async () => {
 		vi.mocked(getCliPrompt).mockResolvedValue('cond=[{{CONDUCTOR_PROFILE}}]');
 		// e.g. a malformed settings file with a non-string value
-		vi.mocked(readSettingValue).mockReturnValue({ accidentallyAnObject: true });
+		vi.mocked(readSettingValue).mockImplementation((key: string) =>
+			key === 'encoreFeatures' ? { maestroCue: false } : { accidentallyAnObject: true }
+		);
 
 		const result = await prepareMaestroSystemPromptCli(mockSession());
 
@@ -165,9 +192,11 @@ describe('prepareMaestroSystemPromptCli', () => {
 			'maestro-system-prompt': 'BASE {{AGENT_NAME}}',
 			'pianola-system': 'PIANOLA',
 			'computer-history-system': 'HISTORY at {{COMPUTER_HISTORY_DIR}}',
+			'cue-system': 'CUE for {{AGENT_NAME}}',
+			'ssh-remote-system': 'SSH',
 		};
-		const settings = (encoreFeatures: unknown) => (key: string) =>
-			key === 'encoreFeatures' ? encoreFeatures : '';
+		const settings = (encoreFeatures: Record<string, unknown>) => (key: string) =>
+			key === 'encoreFeatures' ? { maestroCue: false, ...encoreFeatures } : '';
 
 		beforeEach(() => {
 			vi.mocked(getCliPrompt).mockImplementation(async (id: string) => {
@@ -176,16 +205,33 @@ describe('prepareMaestroSystemPromptCli', () => {
 			});
 		});
 
-		it('appends nothing extra while every section flag is off (default)', async () => {
+		it('appends nothing extra while every section flag is off', async () => {
 			const result = await prepareMaestroSystemPromptCli(mockSession({ name: 'A' }));
 			expect(result).toBe('BASE A');
 		});
 
+		it('appends the Maestro Cue section while Cue is on (its shipped default)', async () => {
+			vi.mocked(readSettingValue).mockImplementation((key: string) =>
+				key === 'encoreFeatures' ? {} : ''
+			);
+			const result = await prepareMaestroSystemPromptCli(mockSession({ name: 'A' }));
+			expect(result).toBe('BASE A\n\n---\n\nCUE for A');
+		});
+
 		it('appends the Pianola role section for the Pianola agent', async () => {
+			vi.mocked(readSettingValue).mockImplementation(settings({ pianola: true }));
 			const result = await prepareMaestroSystemPromptCli(
 				mockSession({ name: 'A', isPianola: true })
 			);
 			expect(result).toBe('BASE A\n\n---\n\nPIANOLA');
+		});
+
+		it('leaves the Pianola role section out while the pianola flag is off', async () => {
+			vi.mocked(readSettingValue).mockImplementation(settings({ pianola: false }));
+			const result = await prepareMaestroSystemPromptCli(
+				mockSession({ name: 'A', isPianola: true })
+			);
+			expect(result).toBe('BASE A');
 		});
 
 		it('appends the Computer History section with the local store path when enabled', async () => {
@@ -227,7 +273,7 @@ describe('prepareMaestroSystemPromptCli', () => {
 				const result = await prepareMaestroSystemPromptCli(
 					mockSession({ name: 'A', sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' } })
 				);
-				expect(result).toBe('BASE A');
+				expect(result).toBe('BASE A\n\n---\n\nSSH');
 				expect(readMaestroRunReadyPath).not.toHaveBeenCalled();
 			});
 		});
@@ -239,7 +285,20 @@ describe('prepareMaestroSystemPromptCli', () => {
 				mockSession({ name: 'A', sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' } })
 			);
 
-			expect(result).toBe('BASE A');
+			expect(result).toBe('BASE A\n\n---\n\nSSH');
+		});
+
+		// Its shell is on the remote host: a maestro-cli there drives another install.
+		it('appends the SSH remote section last for an SSH agent, and never for a local one', async () => {
+			vi.mocked(readSettingValue).mockImplementation(settings({ maestroCue: true }));
+			const ssh = { sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' } };
+
+			expect(await prepareMaestroSystemPromptCli(mockSession({ name: 'A', ...ssh }))).toBe(
+				'BASE A\n\n---\n\nCUE for A\n\n---\n\nSSH'
+			);
+			expect(await prepareMaestroSystemPromptCli(mockSession({ name: 'A' }))).toBe(
+				'BASE A\n\n---\n\nCUE for A'
+			);
 		});
 
 		it('skips a section whose prompt file is missing instead of dropping the whole prompt', async () => {

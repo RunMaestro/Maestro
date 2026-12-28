@@ -8,6 +8,9 @@ import type Database from 'better-sqlite3';
 import { logger } from '../utils/logger';
 import { PerformanceMetrics } from '../../shared/performance-metrics';
 import type { StatsTimeRange } from '../../shared/stats-types';
+import { toLocalYmd } from '../../shared/localDay';
+import { getTimeRangeStart } from '../../shared/statsTimeRange';
+import { isEncoreFeatureEnabled } from '../../shared/encoreFeatureDefaults';
 
 export const LOG_CONTEXT = '[StatsDB]';
 
@@ -30,14 +33,9 @@ export { generateId, normalizePath } from '../../shared/maestro-lib/stats/utils'
  * Convert a Unix timestamp (ms) to a YYYY-MM-DD bucket using the local
  * timezone. Shared by every per-day rolled-up counter (shortcut usage,
  * multi-window usage) so the bucket boundary is identical across them.
+ * Re-exported from `src/shared/localDay.ts`, its canonical home.
  */
-export function toLocalYmd(timestamp: number): string {
-	const d = new Date(timestamp);
-	const yyyy = d.getFullYear();
-	const mm = String(d.getMonth() + 1).padStart(2, '0');
-	const dd = String(d.getDate()).padStart(2, '0');
-	return `${yyyy}-${mm}-${dd}`;
-}
+export { toLocalYmd } from '../../shared/localDay';
 
 /**
  * Convert a StatsTimeRange to its YYYY-MM-DD lower bound for the daily-bucket
@@ -60,40 +58,21 @@ export interface StatsSettingsStore {
  * Whether usage-statistics collection is enabled. This is the single
  * telemetry/analytics gate for every stats writer (IPC handlers and the
  * main-process multi-window telemetry): nothing is recorded when the user has
- * turned `statsCollectionEnabled` off. Defaults to enabled when the setting is
- * unset or no store is provided.
+ * turned the Usage & Stats Encore Feature off, or `statsCollectionEnabled` off.
+ * Defaults to enabled when the settings are unset or no store is provided.
  */
 export function isStatsCollectionEnabled(settingsStore?: StatsSettingsStore): boolean {
 	if (!settingsStore) return true; // Default to enabled if no settings store
+	if (!isEncoreFeatureEnabled(settingsStore, 'usageStats')) return false;
 	// Default to true if not explicitly set to false
 	return settingsStore.get('statsCollectionEnabled') !== false;
 }
 
 /**
- * Get timestamp for start of time range
+ * Get timestamp for start of time range.
+ * Re-exported from `src/shared/statsTimeRange.ts`, its canonical home.
  */
-export function getTimeRangeStart(range: StatsTimeRange): number {
-	const now = Date.now();
-	const day = 24 * 60 * 60 * 1000;
-
-	switch (range) {
-		case 'day':
-			return now - day;
-		case 'week':
-			return now - 7 * day;
-		case 'month':
-			return now - 30 * day;
-		case 'quarter':
-			return now - 90 * day;
-		case 'year':
-			return now - 365 * day;
-		case 'all':
-			return 0;
-		default:
-			// Exhaustive check - should never reach here
-			return 0;
-	}
-}
+export { getTimeRangeStart } from '../../shared/statsTimeRange';
 
 /**
  * Cache for prepared SQL statements.
@@ -116,4 +95,44 @@ export class StatementCache {
 	clear(): void {
 		this.cache.clear();
 	}
+}
+
+const dbStatementCaches = new WeakMap<Database.Database, StatementCache>();
+
+/**
+ * Retrieve (or prepare and cache) a SQL statement bound to a specific database
+ * connection. Keyed by `Database` via `WeakMap` so distinct connections never
+ * share stale prepared statements.
+ */
+export function getStmt(db: Database.Database, sql: string): Database.Statement {
+	let cache = dbStatementCaches.get(db);
+	if (!cache) {
+		cache = new StatementCache();
+		dbStatementCaches.set(db, cache);
+	}
+	return cache.get(db, sql);
+}
+
+/**
+ * Clear all cached prepared statements associated with a database connection.
+ */
+export function clearDatabaseStatements(db: Database.Database | null | undefined): void {
+	if (!db) return;
+	dbStatementCaches.get(db)?.clear();
+	dbStatementCaches.delete(db);
+}
+
+/**
+ * Run a time-range query (`WHERE <ts_col> >= ?`) using the per-DB statement
+ * cache and map each raw SQLite row to its domain type.
+ */
+export function queryRangeRows<TRow, TOut>(
+	db: Database.Database,
+	sql: string,
+	range: StatsTimeRange,
+	mapRow: (row: TRow) => TOut
+): TOut[] {
+	const startTime = getTimeRangeStart(range);
+	const rows = getStmt(db, sql).all(startTime) as TRow[];
+	return rows.map(mapRow);
 }

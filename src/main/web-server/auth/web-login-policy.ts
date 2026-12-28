@@ -13,6 +13,23 @@ import { getSettingsStore } from '../../stores/getters';
 import { isCliSecret } from './cli-secret';
 import { getWebUserStore } from './web-user-store';
 
+const AUTH_POLICY_VERSION_KEY = Symbol.for('maestro.authPolicyVersion');
+
+function getVersionStore(): Record<symbol, number | undefined> {
+	return globalThis as unknown as Record<symbol, number | undefined>;
+}
+
+/** Monotonic counter bumped whenever user accounts, sessions, paired hosts, or LAN interfaces change. */
+export function getAuthPolicyVersion(): number {
+	return getVersionStore()[AUTH_POLICY_VERSION_KEY] ?? 1;
+}
+
+/** Invalidate cached per-connection WebSocket auth decisions on policy or credential changes. */
+export function bumpAuthPolicyVersion(): void {
+	const store = getVersionStore();
+	store[AUTH_POLICY_VERSION_KEY] = (store[AUTH_POLICY_VERSION_KEY] ?? 1) + 1;
+}
+
 /** The `webLogin` Encore flag, read live so a toggle takes effect on the next request. */
 export function isWebLoginEnabled(): boolean {
 	try {
@@ -68,6 +85,11 @@ export function bindPairedDeviceAuth(
 	deviceAuthorizers.set(request, authorize);
 }
 
+/** True when `request` was bound to a paired-device authorizer on the dedicated device route. */
+export function hasBoundPairedDeviceAuth(request: object): boolean {
+	return deviceAuthorizers.has(request);
+}
+
 export interface WebRequestAuth {
 	/** The `webLogin` Encore flag at the time of the request. */
 	required: boolean;
@@ -80,13 +102,21 @@ export interface WebRequestAuth {
 	method?: 'device-pairing';
 }
 
+/** Shared only by one synchronous broadcast delivery, never across requests or yields. */
+export interface WebLoginPolicyContext {
+	webLoginRequired?: boolean;
+}
+
 /**
  * One answer per request. `user` is set whenever a valid session cookie is
  * present, even when login is not required, so attribution keeps working for
  * a browser that signed in before the gate was switched off. A request is
  * AUTHORIZED when `!required || cli || user`.
  */
-export function resolveWebRequestAuth(request: Pick<FastifyRequest, 'headers'>): WebRequestAuth {
+export function resolveWebRequestAuth(
+	request: Pick<FastifyRequest, 'headers'>,
+	context?: WebLoginPolicyContext
+): WebRequestAuth {
 	const device = deviceAuthorizers.get(request);
 	if (device)
 		return {
@@ -99,10 +129,39 @@ export function resolveWebRequestAuth(request: Pick<FastifyRequest, 'headers'>):
 	const sessionId = readSessionCookie(request);
 	const user = getWebUserStore().resolveSession(sessionId);
 	return {
-		required: isWebLoginEnabled(),
+		required: context ? (context.webLoginRequired ??= isWebLoginEnabled()) : isWebLoginEnabled(),
 		user,
 		sessionId: user ? sessionId : undefined,
 		cli: isCliRequest(request),
+	};
+}
+
+/**
+ * Re-evaluate auth for an already-upgraded WebSocket whose `cookie` and CLI-secret
+ * headers were parsed once at upgrade time (upgrade headers are immutable for the
+ * lifetime of the socket).
+ */
+export function resolveUpgradedWebSocketAuth(
+	request: Pick<FastifyRequest, 'headers'>,
+	parsedSessionId: string | undefined,
+	parsedCli: boolean,
+	context?: WebLoginPolicyContext
+): WebRequestAuth {
+	const device = deviceAuthorizers.get(request);
+	if (device)
+		return {
+			required: true,
+			user: device(),
+			sessionId: undefined,
+			cli: false,
+			method: 'device-pairing',
+		};
+	const user = getWebUserStore().resolveSession(parsedSessionId);
+	return {
+		required: context ? (context.webLoginRequired ??= isWebLoginEnabled()) : isWebLoginEnabled(),
+		user,
+		sessionId: user ? parsedSessionId : undefined,
+		cli: parsedCli,
 	};
 }
 

@@ -1,0 +1,347 @@
+/*
+ * The Curtains. Two leaves of velvet that come across from the wings and
+ * meet in the middle, then the word. Ported from the runmaestro.ai encore
+ * curtain (v3.css, .v3-curtain*): the same art, the same travel.
+ *
+ * Phases (CurtainsHost): is-closing (the cloth travels in), is-closed (still,
+ * no animation, also what a window opened behind closed curtains draws),
+ * is-opening (back to the wings), and is-closing.is-retreating (a raise
+ * mid-close: the close played backwards from where the cloth is, by script).
+ *
+ * Above everything in the window: Cadenza is 100000, celebrations 99999.
+ */
+
+.maestro-curtains {
+	position: fixed;
+	inset: 0;
+	z-index: 100500;
+	overflow: hidden;
+	outline: none;
+	cursor: pointer;
+	user-select: none;
+	-webkit-user-select: none;
+	-webkit-app-region: no-drag;
+}
+
+/* On the way out nothing on the curtain answers the pointer: a click lands
+   on the app as the cloth clears. */
+.maestro-curtains.is-opening,
+.maestro-curtains.is-retreating {
+	pointer-events: none;
+	cursor: default;
+}
+
+/* Velvet to its edges: the leg cutout has a transparent fringe either side,
+   so the leaf carries the velvet's own colour underneath and the picture is
+   set wider than the leaf. The leaves overlap a little in the middle so no
+   seam of the app shows through the closed curtain. */
+.maestro-curtains__leaf {
+	position: absolute;
+	top: -2%;
+	bottom: -2%;
+	width: 58%;
+	overflow: hidden;
+	background: linear-gradient(90deg, #3b1c5e, #4a2474 30%, #3a1b5c 70%, #2e1449);
+	filter: drop-shadow(0 0 40px rgba(0, 0, 0, 0.7));
+	pointer-events: none;
+}
+
+.maestro-curtains__leaf--l {
+	left: 0;
+	translate: 0 0;
+}
+
+.maestro-curtains__leaf--r {
+	right: 0;
+	translate: 0 0;
+}
+
+.maestro-curtains__leaf img {
+	display: block;
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	left: -9%;
+	width: 118%;
+	max-width: none;
+	height: 100%;
+	object-fit: cover;
+	object-position: top center;
+	transform-origin: 0 50%;
+}
+
+.maestro-curtains__leaf--r img {
+	left: auto;
+	right: -9%;
+	transform-origin: 100% 50%;
+}
+
+/* ---- The close: 2.6s, decelerating, a small overshoot and settle as heavy
+   cloth does; the picture skews against the travel and back (the fold). */
+
+.maestro-curtains.is-closing .maestro-curtains__leaf--l {
+	animation: maestro-curtains-close-l 2.6s cubic-bezier(0.22, 0.8, 0.28, 1) both;
+}
+
+.maestro-curtains.is-closing .maestro-curtains__leaf--r {
+	animation: maestro-curtains-close-r 2.6s cubic-bezier(0.22, 0.8, 0.28, 1) both;
+}
+
+.maestro-curtains.is-closing .maestro-curtains__leaf--l img {
+	animation: maestro-curtains-fold-l 2.6s cubic-bezier(0.22, 0.8, 0.28, 1) both;
+}
+
+.maestro-curtains.is-closing .maestro-curtains__leaf--r img {
+	animation: maestro-curtains-fold-r 2.6s cubic-bezier(0.22, 0.8, 0.28, 1) both;
+}
+
+@keyframes maestro-curtains-close-l {
+	0% {
+		translate: -106% 0;
+	}
+	82% {
+		translate: 1.5% 0;
+	}
+	100% {
+		translate: 0 0;
+	}
+}
+
+@keyframes maestro-curtains-close-r {
+	0% {
+		translate: 106% 0;
+	}
+	82% {
+		translate: -1.5% 0;
+	}
+	100% {
+		translate: 0 0;
+	}
+}
+
+@keyframes maestro-curtains-fold-l {
+	0% {
+		transform: skewX(0) scaleX(1);
+	}
+	35% {
+		transform: skewX(-4deg) scaleX(1.06);
+	}
+	70% {
+		transform: skewX(1.5deg) scaleX(0.99);
+	}
+	100% {
+		transform: skewX(0) scaleX(1);
+	}
+}
+
+@keyframes maestro-curtains-fold-r {
+	0% {
+		transform: skewX(0) scaleX(1);
+	}
+	35% {
+		transform: skewX(4deg) scaleX(1.06);
+	}
+	70% {
+		transform: skewX(-1.5deg) scaleX(0.99);
+	}
+	100% {
+		transform: skewX(0) scaleX(1);
+	}
+}
+
+/* ---- The open: 2.4s, its own keyframes rather than the close reversed. The
+   leaf takes up its slack first (a small tug inward), then accelerates away,
+   and the picture skews with the pull and straightens as it clears. */
+
+.maestro-curtains.is-opening .maestro-curtains__leaf--l {
+	animation: maestro-curtains-open-l 2.4s cubic-bezier(0.55, 0, 0.85, 0.35) both;
+}
+
+.maestro-curtains.is-opening .maestro-curtains__leaf--r {
+	animation: maestro-curtains-open-r 2.4s cubic-bezier(0.55, 0, 0.85, 0.35) both;
+}
+
+.maestro-curtains.is-opening .maestro-curtains__leaf--l img {
+	animation: maestro-curtains-unfold-l 2.4s cubic-bezier(0.4, 0, 0.6, 1) both;
+}
+
+.maestro-curtains.is-opening .maestro-curtains__leaf--r img {
+	animation: maestro-curtains-unfold-r 2.4s cubic-bezier(0.4, 0, 0.6, 1) both;
+}
+
+@keyframes maestro-curtains-open-l {
+	0% {
+		translate: 0 0;
+	}
+	12% {
+		translate: 1.2% 0;
+	}
+	100% {
+		translate: -106% 0;
+	}
+}
+
+@keyframes maestro-curtains-open-r {
+	0% {
+		translate: 0 0;
+	}
+	12% {
+		translate: -1.2% 0;
+	}
+	100% {
+		translate: 106% 0;
+	}
+}
+
+@keyframes maestro-curtains-unfold-l {
+	0% {
+		transform: skewX(0) scaleX(1);
+	}
+	30% {
+		transform: skewX(5deg) scaleX(1.08);
+	}
+	70% {
+		transform: skewX(-1.5deg) scaleX(1.02);
+	}
+	100% {
+		transform: skewX(0) scaleX(1);
+	}
+}
+
+@keyframes maestro-curtains-unfold-r {
+	0% {
+		transform: skewX(0) scaleX(1);
+	}
+	30% {
+		transform: skewX(-5deg) scaleX(1.08);
+	}
+	70% {
+		transform: skewX(1.5deg) scaleX(1.02);
+	}
+	100% {
+		transform: skewX(0) scaleX(1);
+	}
+}
+
+/* ---- The bill: the word and one small line. It waits for the cloth to
+   meet, comes up out of the velvet, and holds; it goes first on the open. */
+
+.maestro-curtains__bill {
+	position: absolute;
+	left: 50%;
+	top: 50%;
+	translate: -50% -50%;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 1.25rem;
+	width: max-content;
+	max-width: 92vw;
+	text-align: center;
+	pointer-events: none;
+	opacity: 1;
+}
+
+.maestro-curtains.is-closing .maestro-curtains__bill {
+	animation: maestro-curtains-bill-in 1.2s cubic-bezier(0.2, 0.8, 0.2, 1) 2.1s both;
+}
+
+.maestro-curtains.is-opening .maestro-curtains__bill {
+	animation: maestro-curtains-bill-out 0.5s ease both;
+}
+
+@keyframes maestro-curtains-bill-in {
+	0% {
+		opacity: 0;
+		translate: -50% -42%;
+		scale: 0.94;
+	}
+	100% {
+		opacity: 1;
+		translate: -50% -50%;
+		scale: 1;
+	}
+}
+
+@keyframes maestro-curtains-bill-out {
+	0% {
+		opacity: 1;
+	}
+	100% {
+		opacity: 0;
+	}
+}
+
+.maestro-curtains__title {
+	margin: 0;
+	font-family: Georgia, Gelasio, 'Times New Roman', serif;
+	font-style: italic;
+	font-weight: 400;
+	font-size: clamp(3rem, 9vw, 8rem);
+	line-height: 1;
+	letter-spacing: 0.01em;
+	color: #f0d48a;
+	text-shadow:
+		0 3px 0 rgba(0, 0, 0, 0.45),
+		0 0 40px rgba(216, 172, 74, 0.35),
+		0 0 90px rgba(216, 172, 74, 0.18);
+}
+
+.maestro-curtains__line {
+	margin: 0;
+	display: inline-flex;
+	align-items: center;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: 0.5rem;
+	padding: 0.4rem 1.1rem;
+	border-radius: 999px;
+	border: 1px solid rgba(216, 172, 74, 0.28);
+	background: rgba(21, 11, 31, 0.72);
+	box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+	font-family: Georgia, Gelasio, 'Times New Roman', serif;
+	font-size: 15px;
+	line-height: 1.4;
+	color: #f5ead6;
+}
+
+.maestro-curtains__dot {
+	color: rgba(216, 172, 74, 0.8);
+}
+
+/* ---- Reduced motion: no travel, no fold. The whole curtain fades in and
+   out in a quarter second, already closed. */
+
+@media (prefers-reduced-motion: reduce) {
+	.maestro-curtains .maestro-curtains__leaf,
+	.maestro-curtains .maestro-curtains__leaf img,
+	.maestro-curtains .maestro-curtains__bill {
+		animation: none !important;
+	}
+
+	.maestro-curtains.is-closing {
+		animation: maestro-curtains-fade-in 240ms ease both;
+	}
+
+	.maestro-curtains.is-opening {
+		animation: maestro-curtains-fade-out 240ms ease both;
+	}
+
+	@keyframes maestro-curtains-fade-in {
+		0% {
+			opacity: 0;
+		}
+		100% {
+			opacity: 1;
+		}
+	}
+
+	@keyframes maestro-curtains-fade-out {
+		0% {
+			opacity: 1;
+		}
+		100% {
+			opacity: 0;
+		}
+	}
+}

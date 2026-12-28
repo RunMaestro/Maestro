@@ -22,7 +22,8 @@ import type {
 import { graphSessionsToPipelines } from '../../components/CuePipelineEditor/utils/yamlToPipeline';
 import {
 	pipelinesToYamlByOwnerCwd,
-	readOwnerAgentIdFromYaml,
+	readRootFieldsFromYaml,
+	type CueRootFields,
 } from '../../components/CuePipelineEditor/utils/pipelineToYaml';
 import { validatePipelines } from '../../components/CuePipelineEditor/utils/pipelineValidation';
 import {
@@ -140,9 +141,18 @@ export function usePipelinePersistence({
 		// by each panel's debounced callback synchronously, so the composition
 		// hook's render-time `pipelinesRef.current = …` assignment has run by
 		// the time we read it on the next line.
+		let draftsValid = true;
 		flushSync(() => {
-			flushAllPendingEdits();
+			draftsValid = flushAllPendingEdits();
 		});
+		if (!draftsValid) {
+			notifyToast({
+				type: 'warning',
+				title: 'Fix invalid configuration before saving',
+				message: 'A configuration field contains invalid JSON. Correct it and save again.',
+			});
+			return;
+		}
 		const currentPipelines = pipelinesRef.current;
 
 		cueDebugLog('save:intent', {
@@ -328,23 +338,19 @@ export function usePipelinePersistence({
 				}
 				return id;
 			};
-			// Preserve each target root's existing per-root owner_agent_id. The
-			// editor doesn't manage ownership (it's set via Edit YAML for shared
-			// roots), and the global cueSettings intentionally no longer carries
-			// owner_agent_id - so without re-reading it here a full-overwrite save
-			// would drop a shared root's owner and revert it to fragile
-			// "first agent wins" ownership.
-			const ownerAgentIdByCwd = new Map<string, string>();
+			// Each existing file keeps what it says outside its subscriptions
+			// (settings, owner_agent_id, budgets). `cueSettings` is one project's
+			// settings and only seeds a file that does not exist yet.
+			const rootFieldsByCwd = new Map<string, CueRootFields>();
 			await Promise.all(
 				[...currentRoots].map(async (cwd) => {
 					const existing = await cueService.readYaml(cwd);
-					if (!existing) return;
-					const owner = readOwnerAgentIdFromYaml(existing);
-					if (owner) ownerAgentIdByCwd.set(cwd, owner);
+					const fields = existing ? readRootFieldsFromYaml(existing) : undefined;
+					if (fields) rootFieldsByCwd.set(cwd, fields);
 				})
 			);
 			// Defensively strip owner_agent_id from the GLOBAL settings before
-			// emit. owner_agent_id is per-root (preserved via ownerAgentIdByCwd
+			// emit. owner_agent_id is per-root (preserved via rootFieldsByCwd
 			// above); it must never ride along in the global block. An older main
 			// process whose getSettings() still leaks the first session's
 			// owner_agent_id would otherwise re-stamp it into every cwd on save -
@@ -356,7 +362,7 @@ export function usePipelinePersistence({
 				globalSettingsForEmit,
 				sessionsByIdForEmit,
 				resolveOwnerId,
-				ownerAgentIdByCwd
+				rootFieldsByCwd
 			);
 			if (unresolved.length > 0) {
 				// Defense-in-depth: validation above should have caught these.
@@ -391,6 +397,11 @@ export function usePipelinePersistence({
 					});
 					const writeResult = await cueService.writeYaml(cwd, yamlContent, promptFilesObj);
 					if (writeResult?.changed) changedRoots.add(cwd);
+					// Main carries this root's foreign subscriptions (agents on
+					// another install) into the file, so the text on disk can be
+					// a superset of what the editor emitted. Verify against what
+					// main reports it wrote.
+					const expected = writeResult?.content ?? yamlContent;
 
 					// Write-back verification: read the YAML we just wrote and
 					// confirm our content is on disk. Guards against any silent
@@ -399,16 +410,16 @@ export function usePipelinePersistence({
 					const onDisk = await cueService.readYaml(cwd);
 					cueDebugLog('save:writeYaml:verify', {
 						root: cwd,
-						match: onDisk === yamlContent,
+						match: onDisk === expected,
 						diskBytes: onDisk?.length ?? null,
-						expectedBytes: yamlContent.length,
+						expectedBytes: expected.length,
 					});
 					if (onDisk === null) {
 						throw new Error(`writeYaml to "${cwd}" did not persist: no file on disk`);
 					}
-					if (onDisk !== yamlContent) {
+					if (onDisk !== expected) {
 						throw new Error(
-							`writeYaml to "${cwd}" did not persist the expected content (${onDisk.length} bytes on disk vs ${yamlContent.length} expected)`
+							`writeYaml to "${cwd}" did not persist the expected content (${onDisk.length} bytes on disk vs ${expected.length} expected)`
 						);
 					}
 				})
@@ -430,12 +441,19 @@ export function usePipelinePersistence({
 			// still referenced by error-node pipelines are preserved: the pipeline
 			// exists in the editor and becomes writable once the user fixes the
 			// unresolved agent references.
+			//
+			// A root whose cue.yaml also holds subscriptions for an agent on
+			// another install is never deleted: main removes only this install's
+			// subscriptions (leaving the file untouched when it has none) and
+			// reports `preservedForeign`. That root is kept on purpose, so it
+			// skips the "file is gone" check.
 			const rootsToClear = [...previousRoots].filter(
 				(root) => !currentRoots.has(root) && !errorPipelineRoots.has(root)
 			);
-			await Promise.all(
-				rootsToClear.map(async (root) => {
-					await cueService.deleteYaml(root);
+			const clearOutcomes = await Promise.all(
+				rootsToClear.map(async (root): Promise<'deleted' | 'preserved'> => {
+					const deleteResult = await cueService.deleteYaml(root);
+					if (deleteResult?.preservedForeign > 0) return 'preserved';
 					// Verify the file is gone so a silent IPC failure surfaces as an
 					// error instead of a ghost pipeline reappearing on next launch.
 					const onDisk = await cueService.readYaml(root);
@@ -444,11 +462,14 @@ export function usePipelinePersistence({
 							`deleteYaml of "${root}" did not remove the file - cue.yaml still present on disk`
 						);
 					}
+					return 'deleted';
 				})
 			);
-			rootsCleared = rootsToClear.length;
+			rootsCleared = clearOutcomes.filter((outcome) => outcome === 'deleted').length;
 			// A deleted cue.yaml is unambiguously a content change for that root,
 			// so its session must refresh to tear down the removed subscriptions.
+			// A preserved root may have lost this install's subscriptions, so it
+			// refreshes too; with none left to arm, the refresh fires nothing.
 			for (const root of rootsToClear) changedRoots.add(root);
 
 			// Refresh every session whose project root was touched so the engine
@@ -581,6 +602,16 @@ export function usePipelinePersistence({
 			setValidationErrors([]);
 		} catch (err: unknown) {
 			captureException(err, { extra: { operation: 'cue.pipelineDiscard' } });
+			// The edits and the dirty flag stay as they were, so Discard can be retried.
+			const message = err instanceof Error ? err.message : String(err);
+			notifyToast({
+				type: 'error',
+				title: 'Cue discard failed',
+				message: `Could not reload the saved pipelines, so your edits are still here. ${message}`,
+				// The user pressed Discard and is waiting on it: say why nothing
+				// changed even with toasts off.
+				flashWhenToastsOff: true,
+			});
 		}
 	}, [sessions, setPipelineState, setIsDirty, savedStateRef, lastWrittenRootsRef]);
 

@@ -33,12 +33,14 @@ import {
 import { formatSize } from '../../shared/formatters';
 import { useUIStore } from '../stores/uiStore';
 import { Spinner } from './ui/Spinner';
+import { isImeComposing } from '../utils/ime';
 import { AccountPill, ghAccountLabel } from './ui/AccountPill';
 import { GitHubLoginModal } from './GitHubLoginModal';
 import { safeClipboardWrite } from '../utils/clipboard';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { generateTerminalProseStyles } from '../utils/markdownConfig';
 import type { Theme, Session } from '../types';
+import { getStatusForeground } from '../../shared/colorContrast';
 import {
 	FeedbackConversationManager,
 	getConfidenceColor,
@@ -49,7 +51,12 @@ import {
 } from '../services/feedbackConversation';
 import { openUrl } from '../utils/openUrl';
 import { captureException } from '../utils/sentry';
-import { useFeedbackDraftStore, type FeedbackDraft } from '../stores/feedbackDraftStore';
+import {
+	isRestartPaused,
+	useFeedbackDraftStore,
+	useRestartPauseInert,
+	type FeedbackDraft,
+} from '../stores/feedbackDraftStore';
 import { useAutosizeTextarea } from '../hooks/ui/useAutosizeTextarea';
 import { KEYSTROKE_TEXTAREA_MAX_HEIGHT } from '../utils/textareaSizing';
 import {
@@ -59,11 +66,13 @@ import {
 } from '../../shared/feedbackAccounts';
 import {
 	type FeedbackAuthResponse,
+	feedbackReportFingerprint,
 	MAX_FEEDBACK_ATTACHMENTS as MAX_ATTACHMENTS,
 	MAX_FEEDBACK_ATTACHMENT_BYTES as MAX_ATTACHMENT_BYTES,
 	type FeedbackIssueMatch,
 } from '../../shared/feedback';
 import { fileTimestampSlug } from '../../shared/formatters';
+import { Checkbox } from './ui/Checkbox';
 
 // ============================================================================
 // Constants
@@ -192,6 +201,8 @@ export function FeedbackChatView({
 		() => resumeDraft?.attachments ?? []
 	);
 	const [isDragging, setIsDragging] = useState(false);
+	// Image reads still running: each adds to the draft when it finishes.
+	const [attachmentReads, setAttachmentReads] = useState(0);
 	const [includeDebugPackage, setIncludeDebugPackage] = useState(
 		() => resumeDraft?.includeDebugPackage ?? false
 	);
@@ -203,6 +214,14 @@ export function FeedbackChatView({
 	const [traceError, setTraceError] = useState('');
 	const setProfilingActive = useUIStore((s) => s.setProfilingActive);
 	const [submitError, setSubmitError] = useState('');
+	// Parts of the report the main process had to drop so the issue could still
+	// be filed (a screenshot it could not upload, a support package it could not
+	// build). The issue exists; these say what is missing from it.
+	const [submitWarnings, setSubmitWarnings] = useState<string[]>([]);
+	// Identity of the report the user is looking at when they click Submit. Sent
+	// with the payload so the main process can refuse a report that changed in
+	// between, rather than filing something the user did not review.
+	const reviewedFingerprintRef = useRef<string | null>(null);
 	const [matchingIssues, setMatchingIssues] = useState<ExistingIssue[]>([]);
 	const [searchingIssues, setSearchingIssues] = useState(false);
 	const [subscribingTo, setSubscribingTo] = useState<number | null>(null);
@@ -215,6 +234,10 @@ export function FeedbackChatView({
 	// draft-save failures.
 	const activeDraftId = useFeedbackDraftStore((s) => s.activeDraftId);
 	const saveError = useFeedbackDraftStore((s) => s.saveError);
+	const restartPaused = useFeedbackDraftStore((s) => s.restartPaused);
+	// A restart started in another window pauses this editor once it has
+	// checked the draft: nothing in it may change before the restart commits.
+	const pauseRef = useRestartPauseInert<HTMLDivElement>();
 	// Diagnostics the agent ran on this machine during the current turn. Cleared
 	// at the start of each send so the list always describes the turn in flight.
 	const [diagnostics, setDiagnostics] = useState<FeedbackDiagnostic[]>([]);
@@ -362,7 +385,7 @@ export function FeedbackChatView({
 	//     saves upsert (not duplicate), and consume the one-shot resume flag.
 	useEffect(() => {
 		if (!resumeDraft) return;
-		useFeedbackDraftStore.setState({ activeDraftId: resumeDraft.id });
+		useFeedbackDraftStore.getState().markResumed(resumeDraft);
 		useFeedbackDraftStore.getState().clearResume();
 	}, [resumeDraft]);
 
@@ -418,6 +441,28 @@ export function FeedbackChatView({
 		() => resolveFeedbackSubmission(lastResponse, messages, isReady, confidence),
 		[lastResponse, messages, isReady, confidence]
 	);
+
+	// The exact payload a submit sends, built once so the fingerprint the user
+	// reviewed and the payload that is filed can never describe different reports.
+	const buildSubmitPayload = useCallback(() => {
+		if (!submission) return null;
+		return {
+			category: submission.category,
+			summary: submission.summary,
+			expectedBehavior: submission.structured.expectedBehavior,
+			actualBehavior: submission.structured.actualBehavior,
+			reproductionSteps: submission.structured.reproductionSteps || undefined,
+			additionalContext: submission.structured.additionalContext || undefined,
+			attachments: attachments.map((a) => ({ name: a.name, dataUrl: a.dataUrl })),
+			includeDebugPackage,
+			performanceTracePath: tracePath ?? undefined,
+		};
+	}, [submission, attachments, includeDebugPackage, tracePath]);
+
+	const currentFingerprint = useMemo(() => {
+		const payload = buildSubmitPayload();
+		return payload ? feedbackReportFingerprint(payload) : null;
+	}, [buildSubmitPayload]);
 
 	const usableAccounts = useMemo(() => accounts.filter(isFeedbackAccountUsable), [accounts]);
 	const activeAccount = useMemo(
@@ -591,32 +636,37 @@ export function FeedbackChatView({
 
 	// --- Create new issue (skipping or after matching) ---
 	const createNewIssue = useCallback(async () => {
-		if (!submission) return;
+		const payload = buildSubmitPayload();
+		if (!payload) return;
 		setStep('submitting');
 		setSubmitError('');
+		setSubmitWarnings([]);
 		setGhLoginRetry(null);
+
+		// The report the user reviewed when they clicked Submit. Kept across a
+		// gh-login retry so the retried report is the one they agreed to.
+		const reviewedFingerprint = reviewedFingerprintRef.current ?? currentFingerprint;
 
 		try {
 			const result = await window.maestro.feedback.submitConversation({
-				category: submission.category,
-				summary: submission.summary,
-				expectedBehavior: submission.structured.expectedBehavior,
-				actualBehavior: submission.structured.actualBehavior,
-				reproductionSteps: submission.structured.reproductionSteps || undefined,
-				additionalContext: submission.structured.additionalContext || undefined,
-				attachments: attachments.map((a) => ({ name: a.name, dataUrl: a.dataUrl })),
-				includeDebugPackage,
-				performanceTracePath: tracePath ?? undefined,
+				...payload,
+				reviewedFingerprint: reviewedFingerprint ?? undefined,
 			});
 
 			if (result.success) {
 				// The main process consumed and deleted the temp trace on success;
 				// mark it so the unmount cleanup doesn't try to discard it again.
 				if (tracePath) submittedRef.current = true;
+				setSubmitWarnings(result.warnings ?? []);
 				setCreatedIssueUrl(result.issueUrl ?? null);
 				setStep('done');
 			} else {
 				setSubmitError(result.error || 'Failed to submit feedback.');
+				setSubmitWarnings(result.warnings ?? []);
+				// The report changed since the review, or was already filed: let the
+				// next click review the report as it stands now. The main process
+				// still refuses a repeat of one it already filed.
+				reviewedFingerprintRef.current = currentFingerprint;
 				// gh refused in a way a fresh login fixes: offer it, then file again.
 				if (result.needsGhLogin) setGhLoginRetry(() => () => void createNewIssueRef.current?.());
 				setStep('chat');
@@ -625,7 +675,7 @@ export function FeedbackChatView({
 			setSubmitError(error instanceof Error ? error.message : 'Submission failed.');
 			setStep('chat');
 		}
-	}, [submission, attachments, includeDebugPackage, tracePath]);
+	}, [buildSubmitPayload, currentFingerprint, tracePath]);
 	const createNewIssueRef = useRef<typeof createNewIssue | null>(null);
 	createNewIssueRef.current = createNewIssue;
 
@@ -633,6 +683,10 @@ export function FeedbackChatView({
 	//     on the agent's understanding - "Submit now" files whatever is gathered.
 	const searchAndSubmit = useCallback(async () => {
 		if (!submission) return;
+		// Freeze what the user is looking at; if the report changes while the
+		// duplicate search runs, the main process refuses it instead of filing a
+		// report they never reviewed.
+		reviewedFingerprintRef.current = currentFingerprint;
 		setSubmitError('');
 		setStep('matching');
 
@@ -657,7 +711,14 @@ export function FeedbackChatView({
 			// No query available - create directly
 			await createNewIssue();
 		}
-	}, [submission, matchingIssues, searchingIssues, runIssueSearch, createNewIssue]);
+	}, [
+		submission,
+		matchingIssues,
+		searchingIssues,
+		runIssueSearch,
+		createNewIssue,
+		currentFingerprint,
+	]);
 
 	// --- Auto-proceed from matching step when search completes with no results ---
 	useEffect(() => {
@@ -722,11 +783,16 @@ export function FeedbackChatView({
 	// --- Attachment handling ---
 	const addFiles = useCallback(
 		async (files: File[]) => {
+			// A file picker opened before the pause can still hand over its
+			// selection; adding it now would change a draft already checked.
+			if (isRestartPaused()) return;
 			const remaining = MAX_ATTACHMENTS - attachments.length;
 			const toAdd = files
 				.filter((f) => f.type.startsWith('image/') && f.size <= MAX_ATTACHMENT_BYTES)
 				.slice(0, remaining);
 
+			if (toAdd.length === 0) return;
+			setAttachmentReads((n) => n + 1);
 			const newAttachments: FeedbackAttachment[] = [];
 			for (const file of toAdd) {
 				try {
@@ -741,9 +807,12 @@ export function FeedbackChatView({
 					// Skip failed reads
 				}
 			}
+			// In the same render as the new images, so the draft is published with
+			// them before it stops counting as busy.
 			if (newAttachments.length > 0) {
 				setAttachments((prev) => [...prev, ...newAttachments]);
 			}
+			setAttachmentReads((n) => n - 1);
 		},
 		[attachments.length]
 	);
@@ -806,7 +875,11 @@ export function FeedbackChatView({
 	const startTrace = useCallback(async () => {
 		setTraceError('');
 		try {
-			await window.maestro.debug.startProfiling();
+			const result = await window.maestro.debug.startProfiling();
+			if (!result.success) {
+				setTraceError(result.error || 'Failed to start recording.');
+				return;
+			}
 			setIsTracing(true);
 			setProfilingActive(true);
 			// Minimize so the user can reproduce the slow behavior; the recording
@@ -850,6 +923,7 @@ export function FeedbackChatView({
 	const handleKeyDown = useCallback(
 		(e: React.KeyboardEvent) => {
 			if (e.key === 'Enter' && !e.shiftKey) {
+				if (isImeComposing(e)) return;
 				e.preventDefault();
 				sendMessage();
 			}
@@ -895,15 +969,25 @@ export function FeedbackChatView({
 
 	// Keep a live snapshot in the store so FeedbackModal can persist on
 	// minimize/close without reaching into this component's local state.
+	// Whether a reply or image is still on its way is published in the same
+	// call: work clears only with the snapshot that holds its result, so a
+	// restart that sees it clear also sees the result. Such work starts only
+	// from a discrete input (send, paste, drop, file pick), whose effects React
+	// runs before the event returns, so a restart cannot miss it starting.
+	// Closing the editor clears it with the rest of the store (`reset()`).
+	const draftWorkPending = isLoading || attachmentReads > 0;
 	useEffect(() => {
 		const hasContent =
 			messages.some((m) => m.role === 'user') ||
 			attachments.length > 0 ||
 			inputValue.trim().length > 0;
-		useFeedbackDraftStore.getState().setActiveDraft(hasContent ? serializeDraft() : null);
-	}, [serializeDraft, messages, attachments, inputValue]);
+		const store = useFeedbackDraftStore.getState();
+		store.setActiveDraft(hasContent ? serializeDraft() : null);
+		store.setDraftWorkPending(draftWorkPending);
+	}, [serializeDraft, messages, attachments, inputValue, draftWorkPending]);
 
 	const handleSaveDraft = useCallback(async () => {
+		if (isRestartPaused()) return;
 		setIsSavingDraft(true);
 		try {
 			const savedId = await useFeedbackDraftStore.getState().saveDraft(serializeDraft());
@@ -926,7 +1010,9 @@ export function FeedbackChatView({
 	// is showing: the gh check, or the chat whose submit gh refused.
 	return (
 		<>
-			{renderStep()}
+			<div ref={pauseRef} className="contents">
+				{renderStep()}
+			</div>
 			{ghLogin && (
 				<GitHubLoginModal
 					theme={theme}
@@ -978,7 +1064,7 @@ export function FeedbackChatView({
 								'Inline feedback requires the GitHub CLI (gh) to be installed and authenticated locally.'}
 						</p>
 					</div>
-					<div className="flex items-center gap-2">
+					<div className="flex-wrap flex items-center gap-2">
 						{notInstalled && (
 							<button
 								type="button"
@@ -1193,6 +1279,25 @@ export function FeedbackChatView({
 						</div>
 					)}
 
+					{submitWarnings.length > 0 && (
+						<ul
+							className="text-xs text-left space-y-1 px-3 py-2 rounded-lg border w-full"
+							style={{
+								borderColor: `${theme.colors.warning}40`,
+								backgroundColor: `${theme.colors.warning}10`,
+								color: theme.colors.warning,
+							}}
+							data-testid="feedback-submit-warnings"
+						>
+							{submitWarnings.map((warning) => (
+								<li key={warning} className="flex items-start gap-1.5">
+									<AlertCircle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+									<span>{warning}</span>
+								</li>
+							))}
+						</ul>
+					)}
+
 					<button
 						type="button"
 						onClick={onCancel}
@@ -1321,7 +1426,7 @@ export function FeedbackChatView({
 							)}
 
 							<div
-								className="flex items-center gap-2 pt-1"
+								className="flex-wrap flex items-center gap-2 pt-1"
 								style={{ borderTop: `1px solid ${theme.colors.border}` }}
 							>
 								<button
@@ -1362,12 +1467,26 @@ export function FeedbackChatView({
 				{/* Prose styles for markdown rendering */}
 				<style>{proseStyles}</style>
 
+				{restartPaused && (
+					<div
+						role="status"
+						className="shrink-0 px-4 py-2 text-xs"
+						style={{
+							backgroundColor: theme.colors.bgActivity,
+							color: theme.colors.textMain,
+							borderBottom: `1px solid ${theme.colors.border}`,
+						}}
+					>
+						Maestro is getting ready to quit or restart. Editing is paused for a moment.
+					</div>
+				)}
+
 				{/* ── TOP: Fixed confidence bar ── */}
 				<div
 					className="shrink-0 px-4 pb-2 pt-3"
 					style={{ borderBottom: `1px solid ${theme.colors.border}` }}
 				>
-					<div className="flex items-center gap-2 mb-1.5">
+					<div className="flex-wrap flex items-center gap-2 mb-1.5">
 						<span className="text-xs shrink-0" style={{ color: theme.colors.textDim }}>
 							Understanding:{' '}
 							<strong style={{ color: getConfidenceColor(confidence) }}>{confidence}%</strong>
@@ -1418,7 +1537,7 @@ export function FeedbackChatView({
 										? {
 												backgroundColor: theme.colors.success,
 												borderColor: theme.colors.success,
-												color: '#000',
+												color: getStatusForeground(theme.colors, 'success'),
 											}
 										: {
 												backgroundColor: 'transparent',
@@ -1702,12 +1821,10 @@ export function FeedbackChatView({
 							className="flex items-center gap-1.5 cursor-pointer select-none shrink-0"
 							title="Attaches diagnostics to the public issue. No conversations, secrets, file paths, project names, username, or computer name are included."
 						>
-							<input
-								type="checkbox"
+							<Checkbox
+								theme={theme}
 								checked={includeDebugPackage}
-								onChange={(e) => setIncludeDebugPackage(e.target.checked)}
-								className="rounded"
-								style={{ accentColor: theme.colors.accent }}
+								onChange={setIncludeDebugPackage}
 							/>
 							<Package className="w-3 h-3" style={{ color: theme.colors.textDim }} />
 							<span className="text-2xs" style={{ color: theme.colors.textDim }}>
@@ -1781,6 +1898,20 @@ export function FeedbackChatView({
 								{traceError || submitError}
 							</p>
 						)}
+						{submitWarnings.length > 0 && (
+							<ul
+								className="text-2xs space-y-0.5"
+								style={{ color: theme.colors.warning }}
+								data-testid="feedback-submit-warnings"
+							>
+								{submitWarnings.map((warning) => (
+									<li key={warning} className="flex items-start gap-1">
+										<AlertCircle className="w-3 h-3 mt-0.5 shrink-0" />
+										<span>{warning}</span>
+									</li>
+								))}
+							</ul>
+						)}
 						{submitError && ghLoginRetry && (
 							<button
 								type="button"
@@ -1848,7 +1979,10 @@ export function FeedbackChatView({
 									onClick={searchAndSubmit}
 									disabled={step === 'submitting'}
 									className="flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-bold transition-colors hover:opacity-90 disabled:opacity-40 shrink-0"
-									style={{ backgroundColor: theme.colors.success, color: '#000' }}
+									style={{
+										backgroundColor: theme.colors.success,
+										color: getStatusForeground(theme.colors, 'success'),
+									}}
 									title="Submit feedback as GitHub issue"
 								>
 									{step === 'submitting' ? (
@@ -1874,10 +2008,15 @@ export function FeedbackChatView({
 							<select
 								value={activeAccountKey ?? ''}
 								onChange={(e) => selectAccount(e.target.value)}
-								disabled={isLoading || step === 'submitting'}
+								// Stays live while a turn runs: sendTurn snapshots the account
+								// before it spawns, so a pick here applies from the next turn.
+								// Disabling it mid-turn left a pointer cursor on a control that
+								// ignored every click.
+								disabled={step === 'submitting'}
+								title={isLoading ? 'Applies from the next message' : undefined}
 								data-testid="feedback-account-picker"
 								aria-label="Account the feedback chat runs as"
-								className="min-w-0 max-w-[60%] px-1.5 py-0.5 rounded border bg-transparent outline-none cursor-pointer disabled:opacity-60"
+								className="min-w-0 max-w-[60%] px-1.5 py-0.5 rounded border bg-transparent outline-none cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
 								style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
 							>
 								{accounts.map((account) => (

@@ -12,14 +12,16 @@
 import { ipcMain } from 'electron';
 import Store from 'electron-store';
 import type { AgentConfigsData } from '../../stores/types';
-import { v4 as uuidv4 } from 'uuid';
-import { logger } from '../../utils/logger';
+import { generateUUID as uuidv4 } from '../../../shared/uuid';
+import { isEncoreFeatureEnabled } from '../../../shared/encoreFeatureDefaults';
 import {
-	withIpcErrorLogging,
-	requireDependency,
-	CreateHandlerOptions,
-} from '../../utils/ipcHandler';
-import { buildAgentArgs, applyAgentConfigOverrides } from '../../utils/agent-args';
+	isWorkbenchNativeHarness,
+	OMP_WORKBENCH_SETTINGS_KEY,
+	resolveOmpWorkbenchSettings,
+} from '../../../shared/ompWorkbench';
+import { logger } from '../../utils/logger';
+import { withIpcErrorLogging, requireDependency, createHandlerOpts } from '../../utils/ipcHandler';
+import { buildAgentArgs, applyAgentConfigOverrides, filterYoloArgs } from '../../utils/agent-args';
 import { createOutputParser } from '../../parsers/parser-factory';
 import {
 	resolveClaudeSpawnMode,
@@ -28,33 +30,34 @@ import {
 	type ClaudeSpawnDecision,
 } from '../../agents/resolveClaudeSpawnMode';
 import { getClaudeTokenMode } from '../../../shared/claudeTokenMode';
-import { cheapTurnSettings } from '../../../shared/modelTiers';
+import { cheapTurnSettings, helperTurnChatModel } from '../../../shared/modelTiers';
 import type { AgentError, ToolType } from '../../../shared/types';
-import { parseEffortRejection, type EffortRejection } from '../../../shared/effortRejection';
+import {
+	parseAgentErrorEffortRejection,
+	parseEffortRejection,
+	type EffortRejection,
+} from '../../../shared/effortRejection';
 import { getSshRemoteConfig, createSshRemoteStoreAdapter } from '../../utils/ssh-remote-resolver';
 import { ensureRemoteMaestroPProbed } from '../../agents/probeRemoteMaestroP';
-import { buildSshCommand } from '../../utils/ssh-command-builder';
+import { buildSshCommand, newRemotePromptFileDestination } from '../../utils/ssh-command-builder';
+import { resolveAgentBinary } from '../../../shared/maestro-lib/launch/agent-binary';
+import { buildAgentLaunchPlan } from '../../../shared/maestro-lib/launch/launch-plan';
 import { getPrompt } from '../../prompt-manager';
 import { isWindows } from '../../../shared/platformDetection';
+import { truncateAtWordBoundary } from '../../../shared/formatters';
 import type { ProcessManager } from '../../process-manager';
+import type { ProcessConfig } from '../../process-manager/types';
 import type { AgentDetector } from '../../agents';
 import type { MaestroSettings } from './persistence';
 import { captureException } from '../../utils/sentry';
+import { checkHostedAgentLaunch } from '../../utils/hosted-launch-guard';
 
 const LOG_CONTEXT = '[TabNaming]';
 
 /**
  * Helper to create handler options with consistent context
  */
-const handlerOpts = (
-	operation: string,
-	extra?: Partial<CreateHandlerOptions>
-): Pick<CreateHandlerOptions, 'context' | 'operation' | 'logSuccess'> => ({
-	context: LOG_CONTEXT,
-	operation,
-	logSuccess: false,
-	...extra,
-});
+const handlerOpts = createHandlerOpts(LOG_CONTEXT, false);
 
 // AgentConfigsData imported from stores/types
 
@@ -102,6 +105,8 @@ const EARLY_EXTRACT_INTERVAL_MS = 2 * 1000;
 /** Input for the shared tab and plugin title generator. */
 export interface TabNamingConfig {
 	userMessage: string;
+	/** The Maestro agent asking, for the hosted-launch check (`checkHostedAgentLaunch`). */
+	ownerAgentId?: string;
 	agentType: string;
 	cwd: string;
 	sessionSshRemoteConfig?: {
@@ -111,6 +116,24 @@ export interface TabNamingConfig {
 	};
 	/** Active per-session auth overrides from the agent that owns this request. */
 	sessionCustomEnvVars?: Record<string, string>;
+	/**
+	 * The agent's own binary (`Session.customPath`). Outranks the provider's, as on
+	 * the agent's chat spawn; see `resolveAgentBinary`.
+	 */
+	sessionCustomPath?: string;
+	/**
+	 * The model the agent's chat turns run on (the tab's, then the agent's; see
+	 * `codifyTurnSettings`). Used only on a provider with no cheap tier, where the
+	 * naming turn would otherwise run on the provider's own default model.
+	 */
+	sessionCustomModel?: string;
+	/**
+	 * The agent's own custom arguments (`Session.customArgs`). They travel with
+	 * `sessionCustomModel`: when the naming turn runs on the chat's model it also
+	 * takes the chat's arguments, so a model flag in the provider's arguments
+	 * cannot contradict the agent's model (Grok refuses two selections).
+	 */
+	sessionCustomArgs?: string;
 	enableMaestroP?: boolean;
 	maestroPMode?: 'interactive' | 'dynamic';
 	maestroPPath?: string;
@@ -132,12 +155,38 @@ export async function generateTabName(
 	skipCheapEffort = false
 ): Promise<string | null> {
 	if (signal?.aborted) return null;
+	if (!skipCheapEffort) checkHostedAgentLaunch(config.ownerAgentId, 'tab-naming');
+	// Keep the request's account and host stable across preparation.
+	config = structuredClone(config);
 	const { getProcessManager, getAgentDetector, agentConfigsStore, settingsStore } = deps;
+	// Workbench lean wrapper: derive a crisp 2-4 word title locally in <1ms
+	// for Workbench native RPC/ACP harnesses instead of booting a full model turn.
+	if (
+		isEncoreFeatureEnabled(settingsStore, 'ompWorkbench') &&
+		resolveOmpWorkbenchSettings(settingsStore.get(OMP_WORKBENCH_SETTINGS_KEY))
+			.leanInteractiveWrapper &&
+		isWorkbenchNativeHarness(config.agentType)
+	) {
+		const cleaned = config.userMessage
+			.replace(/```[\s\S]*?```/g, ' ')
+			.replace(/`[^`]*`/g, ' ')
+			.replace(/https?:\/\/\S+/g, ' ')
+			.replace(/[^a-zA-Z0-9\s/_-]/g, ' ')
+			.trim();
+		const words = cleaned
+			.split(/\s+/)
+			.filter((w) => w.length > 0)
+			.slice(0, 4);
+		if (words.length > 0) {
+			return words.join(' ').slice(0, 42);
+		}
+	}
 	const processManager = requireDependency(getProcessManager, 'Process manager');
 	const agentDetector = requireDependency(getAgentDetector, 'Agent detector');
 
 	// Generate a unique session ID for this ephemeral request
 	const sessionId = `tab-naming-${uuidv4()}`;
+	let privatePrompt = config.agentType === 'grok';
 
 	logger.info('Starting tab naming request', LOG_CONTEXT, {
 		sessionId,
@@ -146,15 +195,16 @@ export async function generateTabName(
 	});
 
 	try {
-		const sshRemote = config.sessionSshRemoteConfig?.enabled
+		const selectedRemote = config.sessionSshRemoteConfig?.enabled
 			? getSshRemoteConfig(createSshRemoteStoreAdapter(settingsStore), {
 					sessionSshConfig: config.sessionSshRemoteConfig,
 				}).config
 			: null;
-		if (config.sessionSshRemoteConfig?.enabled && !sshRemote) {
+		if (config.sessionSshRemoteConfig?.enabled && !selectedRemote) {
 			logger.warn('Configured SSH remote unavailable for tab naming', LOG_CONTEXT);
 			return null;
 		}
+		const sshRemote = selectedRemote ? structuredClone(selectedRemote) : null;
 		// Resolve the agent: use the utility agent if configured, otherwise the
 		// session agent. Null/empty leaves behavior unchanged (session agent).
 		const utilityAgentId =
@@ -165,9 +215,19 @@ export async function generateTabName(
 			? (settingsStore.get('utilityModelId', null) as string | null)
 			: null;
 		const effectiveAgentType = utilityAgentId || config.agentType;
+		privatePrompt = effectiveAgentType === 'grok';
+		const agentConfigValues = structuredClone(
+			agentConfigsStore.get('configs', {})[effectiveAgentType] || {}
+		);
+		const globalShellEnvVars = {
+			...(settingsStore.get('shellEnvVars', {}) as Record<string, string>),
+		};
+		const customPaths = agentDetector.getCustomPaths?.();
+		const configuredPath = customPaths?.[effectiveAgentType];
 
 		// Get the agent configuration
 		const agent = await agentDetector.getAgent(effectiveAgentType);
+		if (signal?.aborted) return null;
 		if (!agent) {
 			logger.warn('Agent not found for tab naming', LOG_CONTEXT, {
 				agentType: effectiveAgentType,
@@ -175,6 +235,29 @@ export async function generateTabName(
 			});
 			return null;
 		}
+		privatePrompt = !!agent.promptFile || privatePrompt;
+		const effectiveCwd =
+			agent.promptFile && sshRemote
+				? config.sessionSshRemoteConfig?.workingDirOverride || config.cwd
+				: config.cwd;
+		const customPath = configuredPath || (!customPaths ? agent.customPath : undefined);
+		// The agent's own binary, only when this turn runs on that agent's provider:
+		// a utility agent of another provider has a binary of its own. Without it a
+		// stub- or wrapper-pinned agent named its tabs with the provider's binary.
+		const sessionCustomPath =
+			effectiveAgentType === config.agentType
+				? config.sessionCustomPath?.trim() || undefined
+				: undefined;
+		// Over SSH the agent's own path names a file on the remote, used as given.
+		const ownRemoteBinary = sshRemote ? sessionCustomPath : undefined;
+		// The model the agent's chat turns use, by the same rule as its binary, and
+		// never over a utility model the user chose for these turns.
+		const sessionCustomModel = helperTurnChatModel({
+			chatModel: config.sessionCustomModel,
+			agentType: config.agentType,
+			effectiveAgentType,
+			utilityModelId,
+		});
 
 		// Build the prompt: combine the tab naming prompt with the user's message.
 		// The message is fenced as data and the instruction is restated AFTER it:
@@ -202,13 +285,20 @@ export async function generateTabName(
 		// `--tools <list>` that contradicts their own `--no-tools`. Agents with no
 		// way to disable tools stay read-only.
 		const readOnlyMode = !agent.noToolsArgs?.length;
+		if (agent.promptFile && readOnlyMode && agent.readOnlyCliEnforced !== true) {
+			logger.warn('Prompt-file tab naming requires enforced read-only mode', LOG_CONTEXT, {
+				sessionId,
+			});
+			return null;
+		}
 		let finalArgs = buildAgentArgs(agent, {
 			baseArgs,
 			prompt: fullPrompt,
-			cwd: config.cwd,
+			cwd: effectiveCwd,
 			readOnlyMode,
-			// Only apply the model override when a utility agent is actually in use.
-			modelId: utilityAgentId ? (utilityModelId ?? undefined) : undefined,
+			// No `modelId`: a chosen utility model goes in once, as
+			// `sessionCustomModel` below. Both paths append a model flag, and Codex
+			// refuses `-m` given twice.
 		});
 
 		// Apply config overrides from store.
@@ -217,25 +307,45 @@ export async function generateTabName(
 		// synopsis is (see cheapTurnSettings). The whole job is turning one
 		// sentence into 2-4 words, and running it on whatever the agent is
 		// configured with means paying opus rates for a tab title on every
-		// first message. `undefined` from either resolver means the provider
-		// isn't mapped, and applyAgentConfigOverrides then falls through to
-		// the agent's own configured value - so an unmapped provider keeps
-		// exactly the behaviour it had before.
-		const cheapSettings = cheapTurnSettings(config.agentType as ToolType);
+		// first message. A provider with no cheap model (Codex among them) runs
+		// on the model its chat turns use instead. Without it the turn fell to
+		// the provider's own default (for Codex, the model in config.toml),
+		// which the account may refuse, and every tab name failed. An unmapped
+		// effort still falls through to the agent's configured value.
+		// The ladder is the provider's that runs the turn (a utility agent's when
+		// one is set), never a model or effort from the provider of the agent
+		// being named.
+		const cheapSettings = cheapTurnSettings(effectiveAgentType as ToolType);
 		// The cheap effort is a value MAESTRO picked off a static ladder, and
 		// a provider can retire a rung without notice. When it has refused
 		// this one, the retry below runs again with the effort left to the
 		// agent - a tab named at the wrong effort beats a tab with no name.
 		const cheapNaming = skipCheapEffort ? { ...cheapSettings, effort: undefined } : cheapSettings;
-		const allConfigs = agentConfigsStore.get('configs', {});
-		const agentConfigValues = allConfigs[effectiveAgentType] || {};
+		// On the chat's model, the turn takes the chat's arguments with it, as the
+		// chat turn and a side question do.
+		const chatModel = cheapNaming.model === undefined ? sessionCustomModel : undefined;
 		const configResolution = applyAgentConfigOverrides(agent, finalArgs, {
 			agentConfigValues,
 			readOnlyMode,
-			sessionCustomModel: cheapNaming.model,
+			// A utility model the user chose always decides, for every provider: a
+			// cheap tier never replaces it, and this is the one model flag the turn
+			// gets, so the agent's configured model cannot follow and replace it.
+			sessionCustomModel: utilityModelId || (cheapNaming.model ?? chatModel),
+			...(chatModel !== undefined && config.sessionCustomArgs !== undefined
+				? { sessionCustomArgs: config.sessionCustomArgs }
+				: {}),
 			sessionCustomEffort: cheapNaming.effort,
 		});
 		finalArgs = configResolution.args;
+		// A naming turn reads an untrusted message, so a read-only one keeps no permission bypass
+		// from the chat's arguments or the provider's (Codex's would undo `--sandbox read-only`).
+		// The agent's own read-only flags stay: Gemini CLI's is `-y`, which the bypass list names too.
+		if (readOnlyMode) {
+			const readOnlyFlags = new Set(agent.readOnlyArgs ?? []);
+			finalArgs = finalArgs.filter(
+				(arg) => readOnlyFlags.has(arg) || filterYoloArgs([arg], agent).length > 0
+			);
+		}
 
 		// Disable all tools for tab naming. A tab name is a pure text transform
 		// of the user's first message - the agent must NOT investigate the
@@ -250,15 +360,23 @@ export async function generateTabName(
 		}
 
 		// Determine command and working directory
-		let command = agent.path || agent.command;
-		let cwd = config.cwd;
-		// Match the chat spawn's env layering so naming uses the SAME provider
-		// auth. The chat merges global shell env (Settings) -> agent-level ->
-		// session-level (see process.ts). globalShellEnvVars is threaded
-		// separately as `shellEnvVars` into processManager.spawn (the lowest
-		// layer, applied by buildChildProcessEnv); customEnvVars carries the
-		// agent-level overrides merged with the session-level overrides.
-		const globalShellEnvVars = settingsStore.get('shellEnvVars', {}) as Record<string, string>;
+		const ownLocalBinary =
+			sessionCustomPath && !sshRemote
+				? await resolveAgentBinary({
+						sessionCustomPath,
+						sshEnabled: false,
+						// Undefined falls through to the provider rungs below.
+						getDetectedPath: async () => undefined,
+						onWarn: (message) => logger.warn(message, LOG_CONTEXT, { sessionId }),
+					})
+				: undefined;
+		if (signal?.aborted) return null;
+		let command = ownLocalBinary || (agent.promptFile && customPath) || agent.path || agent.command;
+		let cwd = effectiveCwd;
+		// Preserve legacy naming's environment merge. Explicit file turns below
+		// use the canonical planner's selected account layers, including an empty
+		// session record replacing provider vars and blank values unsetting them.
+		// Global shell vars remain the lowest layer at the local or remote owner.
 		// The session's env overrides belong to the SESSION's agent (its
 		// API keys, its base URL). Layering them onto a different utility
 		// agent points that agent at the wrong provider, so they are only
@@ -326,16 +444,66 @@ export async function generateTabName(
 			});
 		}
 
-		// Handle SSH remote execution if configured
-		// IMPORTANT: For SSH, we must send the prompt via stdin to avoid shell escaping issues.
-		// The prompt contains special characters that break when passed through multiple layers
-		// of shell escaping (local spawn -> SSH -> remote zsh -> bash -c).
+		// Explicit file turns use one host-owned artifact. Legacy SSH delivery
+		// keeps the provider's existing stdin or quoted-argument route.
 		let shouldSendPromptViaStdin = false;
 		let promptAlreadyInArgs = false;
-		if (sshRemote) {
+		let promptArtifact: ProcessConfig['promptArtifact'];
+		let sshStdinScript: string | undefined;
+		let sshRemoteCommand: string | undefined;
+		if (agent.promptFile) {
+			const planned = buildAgentLaunchPlan({
+				surface: 'desktop',
+				agent,
+				command,
+				remoteCommand: ownRemoteBinary || customPath || agent.binaryName || agent.command,
+				args: finalArgs,
+				cwd: effectiveCwd,
+				prompt: fullPrompt,
+				readOnlyMode,
+				globalShellEnvVars,
+				agentCustomEnvVars: agentConfigValues.customEnvVars,
+				sessionCustomEnvVars:
+					effectiveAgentType === config.agentType ? config.sessionCustomEnvVars : undefined,
+				sshRemoteConfig: config.sessionSshRemoteConfig,
+				sshStore: { getSshRemotes: () => (sshRemote ? [sshRemote] : []) },
+				promptFileDestination: sshRemote
+					? newRemotePromptFileDestination(sshRemote.id, agent.promptFile.format)
+					: undefined,
+			});
+			if (!planned.ok || planned.plan.prompt.via !== 'file') {
+				logger.warn('Prompt-file tab naming launch refused', LOG_CONTEXT, { sessionId });
+				return null;
+			}
+			const plan = planned.plan;
+			promptArtifact = planned.plan.prompt.artifact;
+			command = plan.command;
+			finalArgs = plan.args;
+			customEnvVars = plan.envVars;
+			if (plan.target.kind === 'remote') {
+				// Preparation only: the shared sink binds the remote stop owner and
+				// materializes the private file after admission, on this captured host.
+				const wrapped = await buildSshCommand(plan.target.remote, {
+					command: plan.command,
+					args: plan.args,
+					cwd: plan.cwd,
+					env: { ...globalShellEnvVars, ...plan.envVars },
+					promptArtifact,
+				});
+				if (signal?.aborted) return null;
+				if (!wrapped.stdinScript) {
+					throw new Error('Prompt-file tab naming remote preparation unavailable.');
+				}
+				command = wrapped.command;
+				finalArgs = wrapped.args;
+				cwd = process.cwd();
+				sshStdinScript = wrapped.stdinScript;
+				sshRemoteCommand = wrapped.remoteCommandLine;
+			}
+		} else if (sshRemote) {
 			// Use the agent's command (not path) for remote execution
 			// since the path is local and remote host has its own binary location
-			let remoteCommand = agent.command;
+			let remoteCommand = ownRemoteBinary || agent.command;
 			const remoteCwd = config.sessionSshRemoteConfig?.workingDirOverride || config.cwd;
 
 			// For agents that support stream-json input, use stdin for the prompt
@@ -444,10 +612,14 @@ export async function generateTabName(
 		// Requiring raw JSON here (as #1110 once did) rejected every name a
 		// TUI-mode agent generated, so its tabs were never auto-named.
 
+		// Read once per request so early and final extraction cap alike.
+		const shortenLongNames = settingsStore.get('shortenLongTabNames', false) === true;
+
 		// Create a promise that resolves when we get the tab name
 		if (signal?.aborted) return null;
 		return new Promise<string | null>((resolve) => {
 			let output = '';
+			let rawOutput = '';
 			let resolved = false;
 			let effortRejection: EffortRejection | null = null;
 
@@ -455,6 +627,7 @@ export async function generateTabName(
 				clearTimeout(timeoutId);
 				clearInterval(earlyExtractIntervalId);
 				processManager.off('data', onData);
+				processManager.off('raw-stdout', onRawStdout);
 				processManager.off('exit', onExit);
 				processManager.off('agent-error', onAgentError);
 				signal?.removeEventListener('abort', onAbort);
@@ -467,13 +640,15 @@ export async function generateTabName(
 				logger.info(`Tab naming ${reason}`, LOG_CONTEXT, {
 					sessionId,
 					outputLength: output.length,
-					tabName,
+					...(privatePrompt ? {} : { tabName }),
 				});
 				// Kill the process if it's still running (fire-and-forget)
 				try {
 					processManager.kill(sessionId);
 				} catch {
-					// Process may have already exited
+					if (privatePrompt) {
+						logger.warn('Prompt-file tab naming stop unavailable', LOG_CONTEXT, { sessionId });
+					}
 				}
 				resolve(tabName);
 			};
@@ -483,7 +658,9 @@ export async function generateTabName(
 				logger.warn('Tab naming request timed out', LOG_CONTEXT, {
 					sessionId,
 					outputLength: output.length,
-					outputSnippet: output.substring(0, 500) || '(no output received)',
+					...(privatePrompt
+						? {}
+						: { outputSnippet: output.substring(0, 500) || '(no output received)' }),
 				});
 				resolveWith(null, 'timed out');
 			}, TAB_NAMING_TIMEOUT_MS);
@@ -493,7 +670,10 @@ export async function generateTabName(
 			// without waiting for the full process to exit.
 			const earlyExtractIntervalId = setInterval(() => {
 				if (resolved || !output.trim()) return;
-				const earlyResult = extractTabNameFromOutput(effectiveAgentType, output);
+				const earlyResult = extractTabNameFromOutput(effectiveAgentType, output, {
+					rawOutput,
+					shortenLongNames,
+				});
 				if (earlyResult.name) {
 					resolveWith(earlyResult.name, 'resolved early from partial output');
 				}
@@ -504,13 +684,19 @@ export async function generateTabName(
 				if (dataSessionId !== sessionId) return;
 				output += data;
 			};
+			// The data event contains parsed text. Keep stdout so a final JSON
+			// response can be distinguished from an unstructured terminal line.
+			const onRawStdout = (dataSessionId: string, data: string) => {
+				if (dataSessionId !== sessionId) return;
+				rawOutput += data;
+			};
 
 			// A provider's refusal of the effort arrives as an agent error, not
 			// as output: the turn never ran, so `output` stays empty and the
 			// exit below would otherwise read as an anonymous failure.
 			const onAgentError = (errorSessionId: string, agentError: AgentError) => {
 				if (errorSessionId !== sessionId) return;
-				effortRejection = parseEffortRejection(agentError?.message) ?? effortRejection;
+				effortRejection = parseAgentErrorEffortRejection(agentError) ?? effortRejection;
 			};
 
 			// Listen for process exit
@@ -520,6 +706,7 @@ export async function generateTabName(
 				if (resolved) {
 					// Already resolved by early extraction, just clean up listeners
 					processManager.off('data', onData);
+					processManager.off('raw-stdout', onRawStdout);
 					processManager.off('exit', onExit);
 					processManager.off('agent-error', onAgentError);
 					return;
@@ -530,13 +717,23 @@ export async function generateTabName(
 				// the tab unnamed. Only when THIS attempt sent the cheap effort,
 				// so a refusal of the agent's own configured value cannot loop.
 				const rejection = effortRejection ?? parseEffortRejection(output);
-				if (rejection && cheapNaming.effort !== undefined) {
+				// Grok is keyed on the provider that actually ran, not the one the
+				// request named. This turn carries no automatic-hint provenance and
+				// clearing the effort validates no distinct fallback for the selected
+				// model/account/host/version: the agent's own value may be the refused
+				// one, or an explicit choice. So the first failure stands (as in
+				// spawnAgent and the context groomer); the error listener records it.
+				if (rejection && effectiveAgentType === 'grok') {
+					logger.warn('Tab naming effort rejected by Grok; keeping the failure', LOG_CONTEXT, {
+						sessionId,
+					});
+				} else if (rejection && cheapNaming.effort !== undefined) {
 					resolved = true;
 					cleanup();
 					logger.warn(
 						'Tab naming effort rejected by the provider; retrying at the agent default',
 						LOG_CONTEXT,
-						{ sessionId, effort: cheapNaming.effort, ...rejection }
+						{ sessionId, ...(privatePrompt ? {} : { effort: cheapNaming.effort, ...rejection }) }
 					);
 					resolve(generateTabName(deps, config, signal, true));
 					return;
@@ -553,20 +750,23 @@ export async function generateTabName(
 						sessionId,
 						exitCode: code,
 						outputLength: output.length,
-						outputSnippet: output.substring(0, 200),
+						...(privatePrompt ? {} : { outputSnippet: output.substring(0, 200) }),
 					});
 					resolveWith(null, `failed (exit code ${code})`);
 					return;
 				}
 
-				const extraction = extractTabNameFromOutput(effectiveAgentType, output);
+				const extraction = extractTabNameFromOutput(effectiveAgentType, output, {
+					rawOutput,
+					shortenLongNames,
+				});
 				if (!extraction.name) {
 					logger.warn('Tab naming extraction failed', LOG_CONTEXT, {
 						sessionId,
-						reason: extraction.reason,
+						reason: privatePrompt ? 'unavailable' : extraction.reason,
 						exitCode: code,
 						outputLength: output.length,
-						outputSnippet: output.substring(0, 500),
+						...(privatePrompt ? {} : { outputSnippet: output.substring(0, 500) }),
 					});
 				}
 				resolveWith(extraction.name, `completed (exit code ${code})`);
@@ -574,6 +774,7 @@ export async function generateTabName(
 			const onAbort = () => resolveWith(null, 'cancelled');
 
 			processManager.on('data', onData);
+			processManager.on('raw-stdout', onRawStdout);
 			processManager.on('exit', onExit);
 			processManager.on('agent-error', onAgentError);
 			signal?.addEventListener('abort', onAbort, { once: true });
@@ -590,6 +791,7 @@ export async function generateTabName(
 			// prompt positionally (omp) would run with no prompt and name
 			// nothing.
 			const sendPromptViaStdinRaw =
+				!promptArtifact &&
 				isWindows() &&
 				!config.sessionSshRemoteConfig?.enabled &&
 				(agent.capabilities?.supportsPromptViaStdin ?? false);
@@ -605,43 +807,63 @@ export async function generateTabName(
 			// returned rather than awaited. Bail to null like every other
 			// failure path here so a cosmetic feature can't break the send.
 			try {
-				processManager.spawn({
+				const result = processManager.spawn({
 					sessionId,
 					toolType: effectiveAgentType,
 					cwd,
 					command,
 					args: finalArgs,
-					prompt: fullPrompt,
+					prompt: promptArtifact ? undefined : fullPrompt,
+					...(promptArtifact
+						? {
+								promptArtifact,
+								sshStdinScript,
+								sshRemoteCommand,
+								sshRemoteId: sshRemote?.id,
+								sshRemoteHost: sshRemote?.host,
+							}
+						: {}),
 					// Global shell env vars (Settings -> Shell Configuration) are the
 					// lowest env layer the chat applies; without them a subscription
 					// auth carried via CLAUDE_CONFIG_DIR / ANTHROPIC_API_KEY never
 					// reaches the naming spawn and claude exits "Not logged in".
 					shellEnvVars: globalShellEnvVars,
 					customEnvVars,
-					promptArgs: agent.promptArgs,
+					promptArgs: promptArtifact ? undefined : agent.promptArgs,
 					noPromptSeparator: agent.noPromptSeparator,
 					sendPromptViaStdin: shouldSendPromptViaStdin,
 					sendPromptViaStdinRaw,
 					promptAlreadyInArgs,
 				});
+				if (promptArtifact && resolved && result?.success && result.pid > 0) {
+					processManager.kill(sessionId);
+				}
+				// A synchronous prompt-file refusal has no process and no later exit.
+				if (promptArtifact && (!result?.success || result.pid <= 0)) {
+					resolveWith(null, 'spawn refused');
+				}
 			} catch (error) {
 				if (!isExpectedSpawnFailure(error)) {
-					void captureException(error);
+					void captureException(
+						privatePrompt ? new Error('Prompt-file tab naming spawn failed.') : error
+					);
 				}
 				logger.warn('Tab naming spawn failed', LOG_CONTEXT, {
 					sessionId,
-					command,
-					code: (error as NodeJS.ErrnoException).code,
-					error: String(error),
+					...(privatePrompt
+						? {}
+						: { command, code: (error as NodeJS.ErrnoException).code, error: String(error) }),
 				});
 				resolveWith(null, 'spawn failed');
 			}
 		});
 	} catch (error) {
-		void captureException(error);
+		void captureException(
+			privatePrompt ? new Error('Prompt-file tab naming request failed.') : error
+		);
 		logger.error('Tab naming request failed', LOG_CONTEXT, {
 			sessionId,
-			error: String(error),
+			error: privatePrompt ? 'Prompt-file tab naming request failed.' : String(error),
 		});
 		// Clean up the process if it was started
 		try {
@@ -672,7 +894,7 @@ export function registerTabNamingHandlers(deps: TabNamingHandlerDependencies): v
  *      along with the other headless-only flags, so the model runs a real
  *      agentic turn and its raw terminal transcript leaks function-call markup
  *      like `<invoke name="...">` / `</parameter>` / `</invoke>`. That output
- *      isn't stream-json, so extractAgentResponseText() can't lift a clean
+ *      isn't stream-json, so extractAgentResponse() can't lift a clean
  *      result and we fall back to scraping the raw TUI buffer.
  *   2. Empty-turn placeholders. The TUI renders `(no content)` / `(no output)`
  *      for a turn with no text block.
@@ -724,11 +946,15 @@ interface TabNameExtractionResult {
  * maestro-p TUI emits plain terminal text), so the caller falls back to
  * running extractTabName over the raw output exactly as before.
  */
-function extractAgentResponseText(agentType: string, output: string): string | null {
+function extractAgentResponse(
+	agentType: string,
+	output: string
+): { text: string; isFinal: boolean } | null {
 	const parser = createOutputParser(agentType);
 	if (!parser) return null;
 
 	let sawJson = false;
+	let isFinal = false;
 	let resultText = '';
 	let assistantText = '';
 	for (const line of output.split('\n')) {
@@ -744,11 +970,12 @@ function extractAgentResponseText(agentType: string, output: string): string | n
 		if (!parsed || typeof parsed !== 'object') continue;
 		sawJson = true;
 		const event = parser.parseJsonObject(parsed);
-		if (!event?.text) continue;
-		if (event.type === 'result') {
-			// The final result carries the complete response; last one wins.
-			resultText = event.text;
-		} else if (event.type === 'text' && !event.isReasoning) {
+		if (!event) continue;
+		if (parser.isResultMessage(event)) {
+			// Completion can be a textless marker after streamed answer chunks.
+			isFinal = true;
+			if (event.text) resultText = event.text;
+		} else if (event.type === 'text' && !event.isReasoning && event.text) {
 			// Streaming assistant chunks - accumulate so early extraction can
 			// resolve before the terminating result event arrives. Reasoning
 			// deltas (grok `thought`, codex/copilot reasoning) are excluded:
@@ -761,7 +988,7 @@ function extractAgentResponseText(agentType: string, output: string): string | n
 
 	if (!sawJson) return null;
 	const text = (resultText || assistantText).trim();
-	return text.length > 0 ? text : null;
+	return text.length > 0 ? { text, isFinal } : null;
 }
 
 /**
@@ -769,17 +996,53 @@ function extractAgentResponseText(agentType: string, output: string): string | n
  * (stream-json) output via the agent's parser first and falling back to
  * plain-text extraction over the raw output.
  */
-function extractTabNameFromOutput(agentType: string, output: string): TabNameExtractionResult {
-	const responseText = extractAgentResponseText(agentType, output);
-	return extractTabName(responseText ?? output);
+function extractTabNameFromOutput(
+	agentType: string,
+	output: string,
+	{
+		rawOutput = '',
+		shortenLongNames = false,
+	}: { rawOutput?: string; shortenLongNames?: boolean } = {}
+): TabNameExtractionResult {
+	const response = extractAgentResponse(agentType, rawOutput || output);
+	return extractTabName(response?.text ?? output, {
+		isFinal: response?.isFinal ?? false,
+		shortenLongNames,
+	});
 }
+
+/**
+ * Longest line accepted as a name from output that is NOT a parser-confirmed
+ * final response (raw terminal text, unfinished streams). Anything longer is
+ * treated as prose, not a title.
+ */
+const TAB_NAME_RAW_MAX_LENGTH = 40;
+
+/**
+ * Length a final title is cut to when "Shorten long tab names" is on. The
+ * same value as the raw ceiling, so a shortened name looks like any other.
+ */
+const TAB_NAME_SHORT_MAX_LENGTH = 40;
+
+/**
+ * Length a final title is cut to when the setting is off. The tab strip shows
+ * the full name, so this is only a guard against a model answering with a
+ * sentence instead of a title.
+ */
+const TAB_NAME_FULL_MAX_LENGTH = 80;
 
 /**
  * Extract a clean tab name from agent output.
  * The output may contain ANSI codes, extra whitespace, or markdown formatting.
  * Returns a structured result with diagnostic reason for logging.
  */
-function extractTabName(output: string): TabNameExtractionResult {
+function extractTabName(
+	output: string,
+	{
+		isFinal = false,
+		shortenLongNames = false,
+	}: { isFinal?: boolean; shortenLongNames?: boolean } = {}
+): TabNameExtractionResult {
 	if (!output || !output.trim()) {
 		return { name: null, reason: 'empty_output' };
 	}
@@ -811,7 +1074,7 @@ function extractTabName(output: string): TabNameExtractionResult {
 		// Filter out empty lines and lines that look like instructions/examples
 		return (
 			trimmed.length > 0 &&
-			trimmed.length <= 40 && // Tab names should be short
+			(isFinal || trimmed.length <= TAB_NAME_RAW_MAX_LENGTH) && // Only final responses may run long
 			!trimmed.toLowerCase().includes('example') &&
 			!trimmed.toLowerCase().includes('message:') &&
 			!trimmed.toLowerCase().includes('rules:') &&
@@ -836,10 +1099,12 @@ function extractTabName(output: string): TabNameExtractionResult {
 	// Remove trailing punctuation (periods, colons, etc.)
 	tabName = tabName.replace(/[.:;,!?]+$/, '');
 
-	// Ensure reasonable length (max 40 chars for tab names)
-	if (tabName.length > 40) {
-		tabName = tabName.substring(0, 37) + '...';
-	}
+	// A long final title is kept whole unless the user asked for short names.
+	tabName = truncateAtWordBoundary(
+		tabName,
+		shortenLongNames ? TAB_NAME_SHORT_MAX_LENGTH : TAB_NAME_FULL_MAX_LENGTH,
+		'...'
+	);
 
 	// If the result is empty or too short, return null
 	if (tabName.length < 2) {

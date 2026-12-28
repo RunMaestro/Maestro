@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { ClaudeOutputParser } from '../../../main/parsers/claude-output-parser';
+import { ClaudeOutputParser } from '../../../shared/maestro-lib/parsers/claude-output-parser';
 import { clearRememberedClaudeSessionCosts } from '../../../shared/claudeCostTracker';
+import { classifyRetryableError } from '../../../shared/retryClassification';
 
 describe('ClaudeOutputParser', () => {
 	const parser = new ClaudeOutputParser();
@@ -148,6 +149,38 @@ describe('ClaudeOutputParser', () => {
 
 			const event = parser.parseJsonLine(line);
 			expect(event?.raw).toEqual(original);
+		});
+	});
+
+	describe('extractNotice (cyber refusals)', () => {
+		const refusal = (id: string) => ({
+			type: 'assistant',
+			message: {
+				id,
+				model: 'claude-opus-5-5',
+				content: [{ type: 'thinking', thinking: '' }],
+				stop_reason: 'refusal',
+				stop_details: {
+					type: 'refusal',
+					category: 'cyber',
+					explanation: 'Cyber safeguards flagged this message.',
+					cyber_verification: { type: 'inactive' },
+				},
+			},
+		});
+
+		it('words a cyber refusal once per API message', () => {
+			const p = new ClaudeOutputParser();
+			expect(p.extractNotice(refusal('msg_a'))).toMatch(/cyber safeguards refused the request/);
+			expect(p.extractNotice(refusal('msg_a'))).toBeNull();
+			expect(p.extractNotice(refusal('msg_b'))).not.toBeNull();
+		});
+
+		it('has no notice for an ordinary assistant message', () => {
+			const p = new ClaudeOutputParser();
+			expect(
+				p.extractNotice({ type: 'assistant', message: { id: 'm', stop_reason: 'end_turn' } })
+			).toBeNull();
 		});
 	});
 
@@ -455,6 +488,113 @@ describe('ClaudeOutputParser', () => {
 
 			const event = p.parseJsonLine(resultMessage({ 'claude-opus-5': { inputTokens: 7 } }));
 			expect(event?.usage?.absoluteUsage).toBeUndefined();
+		});
+	});
+
+	describe('callUsage (per-call spend for the Throughput Gauge)', () => {
+		const row = (
+			id: string | undefined,
+			usage: Record<string, number>,
+			extra: Record<string, unknown> = {}
+		) =>
+			JSON.stringify({
+				type: 'assistant',
+				session_id: 'sess-calls',
+				message: {
+					...(id ? { id } : {}),
+					role: 'assistant',
+					content: [{ type: 'text', text: 'working' }],
+					usage,
+				},
+				...extra,
+			});
+		const callUsage = {
+			input_tokens: 2,
+			output_tokens: 1305,
+			cache_read_input_tokens: 164251,
+			cache_creation_input_tokens: 1072,
+		};
+
+		it('reports a call once, on its first row, however many rows repeat its usage', () => {
+			const p = new ClaudeOutputParser();
+
+			expect(p.parseJsonLine(row('msg-1', callUsage))?.callUsage).toEqual({
+				inputTokens: 2,
+				outputTokens: 1305,
+				cacheReadInputTokens: 164251,
+				cacheCreationInputTokens: 1072,
+			});
+			expect(p.parseJsonLine(row('msg-1', callUsage))?.callUsage).toBeUndefined();
+			expect(p.parseJsonLine(row('msg-1', callUsage))?.callUsage).toBeUndefined();
+		});
+
+		it('reports only the growth when a later row of the same call carries more', () => {
+			const p = new ClaudeOutputParser();
+
+			p.parseJsonLine(row('msg-1', { ...callUsage, output_tokens: 100 }));
+			expect(p.parseJsonLine(row('msg-1', callUsage))?.callUsage).toEqual({
+				inputTokens: 0,
+				outputTokens: 1205,
+				cacheReadInputTokens: 0,
+				cacheCreationInputTokens: 0,
+			});
+			// A smaller repeat neither goes negative nor lowers the mark.
+			expect(
+				p.parseJsonLine(row('msg-1', { ...callUsage, output_tokens: 50 }))?.callUsage
+			).toBeUndefined();
+			expect(p.parseJsonLine(row('msg-1', callUsage))?.callUsage).toBeUndefined();
+		});
+
+		it('reports each new call, subagent calls included', () => {
+			const p = new ClaudeOutputParser();
+
+			p.parseJsonLine(row('msg-1', callUsage));
+			expect(
+				p.parseJsonLine(row('msg-2', { input_tokens: 5, output_tokens: 40 }))?.callUsage
+			).toMatchObject({ inputTokens: 5, outputTokens: 40 });
+			expect(
+				p.parseJsonLine(
+					row(
+						'msg-sub',
+						{ input_tokens: 9, output_tokens: 70 },
+						{ parent_tool_use_id: 'toolu_task' }
+					)
+				)?.callUsage
+			).toMatchObject({ inputTokens: 9, outputTokens: 70 });
+		});
+
+		it('counts every row of a message with no id, which cannot be matched to its repeats', () => {
+			const p = new ClaudeOutputParser();
+
+			expect(p.parseJsonLine(row(undefined, callUsage))?.callUsage?.outputTokens).toBe(1305);
+			expect(p.parseJsonLine(row(undefined, callUsage))?.callUsage?.outputTokens).toBe(1305);
+		});
+
+		it('forgets the turn at the result, and leaves usage-less and all-zero rows unset', () => {
+			const p = new ClaudeOutputParser();
+
+			p.parseJsonLine(row('msg-1', callUsage));
+			p.parseJsonLine(
+				JSON.stringify({
+					type: 'result',
+					result: 'done',
+					session_id: 'sess-calls',
+					total_cost_usd: 0,
+				})
+			);
+			// A new turn starts from nothing, even for a reused id.
+			expect(p.parseJsonLine(row('msg-1', callUsage))?.callUsage?.outputTokens).toBe(1305);
+			expect(
+				p.parseJsonLine(
+					JSON.stringify({
+						type: 'assistant',
+						message: { id: 'msg-x', role: 'assistant', content: [{ type: 'text', text: 'hi' }] },
+					})
+				)?.callUsage
+			).toBeUndefined();
+			expect(
+				p.parseJsonLine(row('msg-z', { input_tokens: 0, output_tokens: 0 }))?.callUsage
+			).toBeUndefined();
 		});
 	});
 
@@ -1643,6 +1783,133 @@ describe('ClaudeOutputParser failed results (is_error: true)', () => {
 			message: 'Claude Code stopped after reaching its maximum number of turns.',
 			recoverable: true,
 		});
+	});
+
+	it.each([
+		['tui_exited', /quit before the turn finished/, 'unknown'],
+		['timeout', /stopped producing output for too long/, 'network_error'],
+		['ready_timeout', /did not finish starting up in time/, 'network_error'],
+		['first_byte_timeout', /never began the turn/, 'network_error'],
+		['prompt_truncated', /dropped part of the prompt/, 'unknown'],
+		['prompt_replaced', /another turn was running in the same conversation/, 'network_error'],
+		['workspace_untrusted', /not been trusted to work in this folder/, 'unknown'],
+		['add_dir_untrusted', /asked to add a directory and stopped/, 'unknown'],
+		['startup_dialog_blocked', /startup prompt Maestro does not know how to answer/, 'unknown'],
+	])(
+		'names the maestro-p failure %s instead of the generic subtype text (#1860)',
+		(code, text, type) => {
+			const error = parser.detectErrorFromParsed({
+				type: 'result',
+				subtype: 'error_during_execution',
+				session_id: 'sess-1',
+				duration_ms: 40_000,
+				is_error: true,
+				error: code,
+			});
+
+			expect(error).toMatchObject({ type, recoverable: true });
+			expect(error?.message).toMatch(text);
+		}
+	);
+
+	it.each([
+		['timeout', 'availability'],
+		['ready_timeout', 'availability'],
+		['first_byte_timeout', 'availability'],
+		['prompt_replaced', 'availability'],
+		['prompt_truncated', null],
+		['tui_exited', null],
+	])('hands maestro-p failure %s to Agent Resilience as %s', (code, strategy) => {
+		const error = parser.detectErrorFromParsed({
+			type: 'result',
+			subtype: 'error_during_execution',
+			session_id: 'sess-1',
+			is_error: true,
+			error: code,
+		});
+
+		expect(error).not.toBeNull();
+		expect(classifyRetryableError(error!)).toBe(strategy);
+	});
+
+	it('carries the screen maestro-p attached on its own field, not in the message', () => {
+		const error = parser.detectErrorFromParsed({
+			type: 'result',
+			subtype: 'error_during_execution',
+			session_id: 'sess-1',
+			is_error: true,
+			error: 'tui_exited',
+			last_screen:
+				'Adding a new directory:\n\n/work/shared\n\n❯ No, exit\n  Yes, add it\n\\033[1;30m$\\033[0m',
+		});
+
+		expect(error?.message).toMatch(/^Claude Code quit before the turn finished\./);
+		expect(error?.message).not.toContain('❯ No, exit');
+		expect(error?.failureScreen).toContain('❯ No, exit');
+		expect(error?.failureScreen).not.toContain('\\033');
+	});
+
+	it('leaves failureScreen off when maestro-p attached no screen', () => {
+		const error = parser.detectErrorFromParsed({
+			type: 'result',
+			subtype: 'error_during_execution',
+			session_id: 'sess-1',
+			is_error: true,
+			error: 'timeout',
+		});
+
+		expect(error).not.toHaveProperty('failureScreen');
+	});
+
+	it('never lets the attached screen pick the error type or a retry', () => {
+		// A screen can show any text an agent printed, including retry words.
+		const error = parser.detectErrorFromParsed({
+			type: 'result',
+			subtype: 'error_during_execution',
+			session_id: 'sess-1',
+			is_error: true,
+			error: 'tui_exited',
+			last_screen: 'API Error: 529 Overloaded. Rate limit reached, try again later.',
+		});
+
+		expect(error?.type).toBe('unknown');
+		expect(classifyRetryableError(error!)).toBeNull();
+	});
+
+	it("classifies maestro-p's missing-transcript failure as session_not_found", () => {
+		const error = parser.detectErrorFromParsed({
+			type: 'result',
+			subtype: 'error_during_execution',
+			session_id: 'sess-1',
+			is_error: true,
+			error: 'No conversation found with session ID: sess-1',
+		});
+
+		expect(error?.type).toBe('session_not_found');
+	});
+
+	it('shows an unlisted error code beside the subtype text', () => {
+		const error = parser.detectErrorFromParsed({
+			type: 'result',
+			subtype: 'error_during_execution',
+			is_error: true,
+			error: 'brand_new_code',
+		});
+
+		expect(error?.message).toBe(
+			'Claude Code stopped with an error before finishing the turn. (brand_new_code)'
+		);
+	});
+
+	it('says a turn cut off by an outside signal was killed, not that it broke', () => {
+		const error = parser.detectErrorFromParsed({
+			type: 'result',
+			subtype: 'error_during_execution',
+			is_error: true,
+			error: 'interrupted',
+		});
+
+		expect(error?.message).toContain('ended by an outside signal');
 	});
 
 	it('does not show the internal diagnostics array as the message', () => {

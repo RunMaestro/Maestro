@@ -23,16 +23,24 @@
  * {@link QuickChatRoute} saying where it went. See src/shared/quickChatRouting.ts
  * for how the first message's tab is chosen.
  *
- * Two modes, switchable per chat. They apply to the tabs the chat CREATES; a tab
- * the agent already had, or one reopened for a message, is the user's own and is
- * never hidden or deleted:
- * - Ephemeral: a created tab is hidden (no chip in the tab strip). Starting a
- *   new chat deletes it. Whether its turns reach History is a setting.
- * - Persistent: a created tab is visible on the agent and stays when a new chat
- *   starts, like any other tab.
+ * A chat never adds a chip to the tab strip on its own. Two modes, switchable per
+ * chat, for the tabs it puts on the agent (created, or reopened for a message). A
+ * tab the agent already had open is the user's own, never hidden or deleted:
+ * - Ephemeral: the tab is hidden (no chip in the tab strip). Starting a new chat
+ *   deletes it once its reply in progress, if any, has finished. Whether its
+ *   turns reach History is a setting.
+ * - Persistent: the tab is visible on the agent and stays when a new chat starts,
+ *   like any other tab. Only the user picks this: the setting, Keep, or opening
+ *   the tab from the window.
+ * A day's tab is hidden or shown by the same modes, and is never deleted.
  */
 
 import { asThinkingMode, type ThinkingMode } from './types';
+import { parseQuickChatDailyTabDay, quickChatYesterday } from './quickChatDaily';
+import {
+	parseNativeSessionBinding,
+	type NativeSessionBinding,
+} from './maestro-lib/agents/providerSwap';
 
 /** Encore Feature flag key. */
 export const QUICK_CHAT_ENCORE_FLAG = 'quickChat' as const;
@@ -45,9 +53,17 @@ export const QUICK_CHAT_SETTINGS_KEY = 'quickChatSettings' as const;
  * message, or the next one after the chat's tab was closed.
  * - `auto` ("Choose tab"): Maestro finds the tab (see src/shared/quickChatRouting.ts).
  * - `new`: always a new tab; nothing is searched.
+ * - `daily` ("Daily tab"): the day's tab, named `Quick Chat YYYY-MM-DD`, made or
+ *   reopened as needed, hidden until kept, and never deleted. See src/shared/quickChatDaily.ts for when
+ *   a chat moves on to the next day's tab.
  * The user can still pick a tab, a new tab, or `auto` for any one message.
  */
-export type QuickChatDefaultTab = 'auto' | 'new';
+export type QuickChatDefaultTab = 'auto' | 'new' | 'daily';
+
+/** Whether a stored value is a {@link QuickChatDefaultTab}. */
+export function isQuickChatDefaultTab(value: unknown): value is QuickChatDefaultTab {
+	return value === 'auto' || value === 'new' || value === 'daily';
+}
 
 export interface QuickChatSettings {
 	/** System-wide hotkey as a key array (same format as in-app shortcuts). Empty disables it. */
@@ -95,10 +111,9 @@ export function resolveQuickChatSettings(raw: unknown): QuickChatSettings {
 			typeof stored.persistent === 'boolean'
 				? stored.persistent
 				: DEFAULT_QUICK_CHAT_SETTINGS.persistent,
-		defaultTab:
-			stored.defaultTab === 'auto' || stored.defaultTab === 'new'
-				? stored.defaultTab
-				: DEFAULT_QUICK_CHAT_SETTINGS.defaultTab,
+		defaultTab: isQuickChatDefaultTab(stored.defaultTab)
+			? stored.defaultTab
+			: DEFAULT_QUICK_CHAT_SETTINGS.defaultTab,
 		ephemeralHistory:
 			typeof stored.ephemeralHistory === 'boolean'
 				? stored.ephemeralHistory
@@ -140,6 +155,11 @@ export interface QuickChatRoute {
 	tabOpen: boolean;
 	/** When the running reply started (ms epoch), for the elapsed counter. */
 	since: number | null;
+	/**
+	 * On a queued message: whether it can be steered into the reply already
+	 * running in its tab (see getSteerEligibility), rather than wait for it.
+	 */
+	canSteer?: boolean;
 }
 
 /** One line saying where a message went, for `maestro-cli quick-chat status`. */
@@ -150,7 +170,7 @@ export function describeQuickChatRoute(route: QuickChatRoute): string {
 	const tab = `${how} "${route.tabName ?? route.tabId}"`;
 	switch (route.status) {
 		case 'queued':
-			return `queued for ${tab}`;
+			return `queued for ${tab}${route.canSteer ? ', can steer' : ''}`;
 		case 'running':
 			return `running in ${tab}`;
 		case 'cancelled':
@@ -200,28 +220,47 @@ export interface QuickChatTabOption {
  * - `tab`: that tab, which becomes the chat's tab from then on.
  * - `new`: a new tab, which becomes the chat's tab.
  * - `auto`: let Maestro find the tab, as for a chat's first message.
+ * - `daily`: a daily tab (`Quick Chat YYYY-MM-DD`). With no `day`, today's, made or
+ *   reopened as needed. With a `day` (a local `YYYY-MM-DD`, such as yesterday's),
+ *   that day's tab, open or reopened; an earlier day's tab is never made.
  */
 export type QuickChatTabChoice =
 	| { kind: 'auto' }
 	| { kind: 'new' }
+	| { kind: 'daily'; day?: string }
 	| { kind: 'tab'; tabId: string };
 
 /** Where the next message will go, as the window shows it. */
 export type QuickChatNextTarget =
 	| { kind: 'auto' }
 	| { kind: 'new' }
+	/** A daily tab (today's, or the earlier day the user chose), by the name it has or will have. */
+	| { kind: 'daily'; name: string }
 	/** `chosen`: the user picked it; otherwise it is the tab the chat is in. */
 	| { kind: 'tab'; tabId: string; name: string; chosen: boolean };
 
+/** Whether the next message goes to a day's tab, which is hidden or shown but never deleted. */
+export function isQuickChatDailyTarget(next: QuickChatNextTarget): boolean {
+	return (
+		next.kind === 'daily' || (next.kind === 'tab' && parseQuickChatDailyTabDay(next.name) !== null)
+	);
+}
+
 /**
- * `new`, `auto`, or a tab id, as `maestro-cli quick-chat tab` and the
- * WebSocket take it. Null for an empty value.
+ * `new`, `auto`, `daily` (or `today`), `yesterday`, or a tab id, as `maestro-cli quick-chat tab`
+ * and the WebSocket take it. `yesterday` is the local day before `now`. Null for an empty value.
  */
-export function parseQuickChatTabChoice(raw: unknown): QuickChatTabChoice | null {
+export function parseQuickChatTabChoice(
+	raw: unknown,
+	now: number = Date.now()
+): QuickChatTabChoice | null {
 	if (typeof raw !== 'string' || !raw.trim()) return null;
 	const value = raw.trim();
-	if (value.toLowerCase() === 'new') return { kind: 'new' };
-	if (value.toLowerCase() === 'auto') return { kind: 'auto' };
+	const word = value.toLowerCase();
+	if (word === 'new') return { kind: 'new' };
+	if (word === 'auto') return { kind: 'auto' };
+	if (word === 'daily' || word === 'today') return { kind: 'daily' };
+	if (word === 'yesterday') return { kind: 'daily', day: quickChatYesterday(now) };
 	return { kind: 'tab', tabId: value };
 }
 
@@ -250,6 +289,33 @@ export interface QuickChatSnapshot {
 	agents: QuickChatAgentOption[];
 	/** Last failure to act on a command, shown inline in the window. */
 	error: string | null;
+	/**
+	 * Daily tab mode only: the day changed while the chat's conversation in an
+	 * earlier day's tab may still be going. The window offers to start today's
+	 * tab or keep going; a message sent without choosing keeps going.
+	 */
+	dailyRollover: QuickChatDailyRollover | null;
+	/**
+	 * Yesterday's daily tab on the chat's agent, open or closed, so the window can
+	 * offer to go back to it; null when the agent has none.
+	 */
+	yesterdayTab: QuickChatDailyTabRef | null;
+}
+
+/** A daily tab by its day (`YYYY-MM-DD`) and name (`Quick Chat YYYY-MM-DD`). */
+export interface QuickChatDailyTabRef {
+	day: string;
+	name: string;
+}
+
+/** The new-day question the window shows (see {@link QuickChatSnapshot.dailyRollover}). */
+export interface QuickChatDailyRollover {
+	/** The earlier day's tab the chat is in, and its day (`YYYY-MM-DD`). */
+	fromTabId: string;
+	fromDay: string;
+	/** Today (`YYYY-MM-DD`) and the name its tab has or will have. */
+	toDay: string;
+	toName: string;
 }
 
 export const EMPTY_QUICK_CHAT_SNAPSHOT: Readonly<QuickChatSnapshot> = {
@@ -266,12 +332,17 @@ export const EMPTY_QUICK_CHAT_SNAPSHOT: Readonly<QuickChatSnapshot> = {
 	messages: [],
 	agents: [],
 	error: null,
+	dailyRollover: null,
+	yesterdayTab: null,
 };
 
 /** Actions the quick window (and `maestro-cli quick-chat`) can ask the engine for. */
 export type QuickChatCommand =
-	/** `images`: data URLs sent with the text, like images pasted in the main composer. */
-	| { type: 'send'; text: string; images?: string[] }
+	/**
+	 * `images`: data URLs sent with the text, like images pasted in the main composer. `typed`:
+	 * a person wrote it in the window. The command line leaves it out.
+	 */
+	| { type: 'send'; text: string; images?: string[]; typed?: true }
 	| { type: 'new' }
 	| { type: 'setPersistent'; persistent: boolean }
 	/** Send the next message to another tab, a new tab, or wherever Maestro finds. */
@@ -290,6 +361,13 @@ export type QuickChatCommand =
 	 * latest queued message.
 	 */
 	| { type: 'moveToNewTab'; messageId?: string }
+	/**
+	 * Hand a QUEUED message to the reply already running in its tab, so the
+	 * agent can change course now instead of answering it afterwards. Same steer
+	 * as the queue card's Steer button. `messageId` defaults to the latest
+	 * steerable message.
+	 */
+	| { type: 'steer'; messageId?: string }
 	/**
 	 * Bring back a chat from the recent chats list: its agent, its tab (reopened
 	 * when it was closed), and its thread. The chat in progress ends as `new` ends it.
@@ -333,6 +411,8 @@ export interface QuickChatRecentTurn {
 	tabId: string | null;
 	/** That tab's provider conversation, so the tab can be reopened once closed. */
 	agentSessionId: string | null;
+	/** Observed with this turn's native identity; absent legacy ownership stays unknown. */
+	nativeSessionBinding?: NativeSessionBinding;
 	tabName: string | null;
 	origin: QuickChatRouteOrigin | null;
 	queuedItemId: string | null;
@@ -356,6 +436,7 @@ export interface QuickChatRecent {
 	/** The tab the conversation lives in, and its provider conversation. */
 	homeTabId: string | null;
 	homeAgentSessionId: string | null;
+	homeNativeSessionBinding?: NativeSessionBinding;
 	homeTabName: string | null;
 	/** Tabs the chat created (see the file header on which tabs a chat owns). */
 	ownedTabIds: string[];
@@ -429,6 +510,9 @@ function parseRecentTurn(raw: unknown): QuickChatRecentTurn | null {
 		error: str(r.error),
 		tabId: str(r.tabId),
 		agentSessionId: str(r.agentSessionId),
+		...(r.nativeSessionBinding === undefined
+			? {}
+			: { nativeSessionBinding: parseNativeSessionBinding(r.nativeSessionBinding) }),
 		tabName: str(r.tabName),
 		origin,
 		queuedItemId: str(r.queuedItemId),
@@ -465,6 +549,9 @@ export function parseQuickChatRecent(raw: unknown): QuickChatRecent | null {
 		updatedAt,
 		homeTabId: str(r.homeTabId),
 		homeAgentSessionId: str(r.homeAgentSessionId),
+		...(r.homeNativeSessionBinding === undefined
+			? {}
+			: { homeNativeSessionBinding: parseNativeSessionBinding(r.homeNativeSessionBinding) }),
 		homeTabName: str(r.homeTabName),
 		ownedTabIds: Array.isArray(r.ownedTabIds)
 			? r.ownedTabIds.filter((t): t is string => typeof t === 'string')
@@ -632,8 +719,11 @@ export interface QuickChatStatus {
 	snapshot: QuickChatSnapshot;
 }
 
-/** Window actions that stay in the main process. */
-export type QuickChatWindowAction = 'show' | 'hide' | 'toggle';
+/**
+ * Window actions that stay in the main process. `return` hides the window and
+ * brings the Maestro window forward (what the show-Maestro hotkey does).
+ */
+export type QuickChatWindowAction = 'show' | 'hide' | 'toggle' | 'return';
 
 /** The window's two heights: composer only, or composer plus conversation. */
 export type QuickChatLayout = 'compact' | 'expanded';

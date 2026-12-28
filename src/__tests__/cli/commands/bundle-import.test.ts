@@ -5,7 +5,8 @@
  * a script branches on (2 for a usage problem, 1 for any other refusal).
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -21,16 +22,13 @@ let tmp: string;
 let dataDir: string;
 let projRoot: string;
 let bundle: string;
-let logSpy: MockInstance;
-let errorSpy: MockInstance;
-let exitSpy: MockInstance;
 
 function stdout(): string {
-	return logSpy.mock.calls.map((c) => String(c[0])).join('\n');
+	return spies.consoleSpy.mock.calls.map((c) => String(c[0])).join('\n');
 }
 
 function stderr(): string {
-	return errorSpy.mock.calls.map((c) => String(c[0])).join('\n');
+	return spies.consoleErrorSpy.mock.calls.map((c) => String(c[0])).join('\n');
 }
 
 function snapshot(dir: string): string[] {
@@ -62,20 +60,15 @@ function shellBundle(): string {
 /** Run an import expected to exit, returning the exit code. */
 async function runExit(options: BundleImportOptions, file = bundle): Promise<number> {
 	await expect(run(options, file)).rejects.toThrow('__exit__');
-	return exitSpy.mock.calls[0][0] as number;
+	return spies.processExitSpy.mock.calls[0][0] as number;
 }
 
-beforeEach(() => {
+const spies = useCliProcessSpies({ exitBehavior: '__exit__' }, () => {
 	tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cli-bundle-import-')));
 	dataDir = path.join(tmp, 'data');
 	projRoot = path.join(tmp, 'proj');
 	fs.mkdirSync(projRoot);
 	bundle = writeCueBundle(path.join(tmp, 'b.zip'));
-	logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-	errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
-		throw new Error('__exit__');
-	});
 });
 
 afterEach(() => {
@@ -86,7 +79,7 @@ afterEach(() => {
 describe('bundle import', () => {
 	it('imports and summarizes agents, files, cue.yaml, and the secrets still to set', async () => {
 		await run({});
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 		const out = stdout();
 		expect(out).toContain(`Imported pipeline "Fixture" into ${dataDir} (created)`);
 		expect(out).toContain(`Alpha (claude-code) new, works in ${projRoot}`);
@@ -107,7 +100,7 @@ describe('bundle import', () => {
 		process.env.MAESTRO_USER_DATA = fresh;
 		try {
 			await bundleImport(VERSION, bundle, { workspace: [`proj=${projRoot}`] });
-			expect(exitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 			expect(readSessionsStoreFile(fresh).sessions.map((s) => s.id)).toEqual(['agent-a']);
 		} finally {
 			if (saved === undefined) delete process.env.MAESTRO_USER_DATA;
@@ -137,12 +130,23 @@ describe('bundle import', () => {
 	});
 
 	describe('shell commands', () => {
-		it('prints them, with the rest of the plan, before the first write', async () => {
+		it('refuses shell commands by default unless --allow-shell is passed', async () => {
+			const file = shellBundle();
+			expect(await runExit({ json: true }, file)).toBe(ExitCode.GeneralError);
+			const payload = JSON.parse(stdout());
+			expect(payload.code).toBe('SHELL_COMMANDS_REFUSED');
+			expect(payload.details.shellCommands).toEqual([
+				{ workspace: 'proj', subscription: 'cleanup', command: 'rm -rf build' },
+			]);
+			expect(fs.existsSync(dataDir)).toBe(false);
+		});
+
+		it('prints them, with the rest of the plan, before the first write when --allow-shell is passed', async () => {
 			const file = shellBundle();
 			const cueYaml = path.join(projRoot, '.maestro/cue.yaml');
 			// What was on disk at the moment each line went out.
 			const seen: Array<{ text: string; dataDir: boolean; proj: string[] }> = [];
-			logSpy.mockImplementation((text: unknown) => {
+			spies.consoleSpy.mockImplementation((text: unknown) => {
 				seen.push({
 					text: String(text),
 					dataDir: fs.existsSync(dataDir),
@@ -150,9 +154,9 @@ describe('bundle import', () => {
 				});
 			});
 
-			await run({}, file);
+			await run({ allowShell: true }, file);
 
-			expect(exitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 			const planLine = seen.findIndex((s) => s.text.includes('Shell commands (1):'));
 			expect(planLine).toBe(0);
 			expect(seen[0].text).toContain('Importing pipeline "Fixture"');
@@ -166,8 +170,8 @@ describe('bundle import', () => {
 		});
 
 		it('prints nothing early with --json: one document, after the import', async () => {
-			await run({ json: true }, shellBundle());
-			expect(logSpy).toHaveBeenCalledTimes(1);
+			await run({ json: true, allowShell: true }, shellBundle());
+			expect(spies.consoleSpy).toHaveBeenCalledTimes(1);
 			expect(JSON.parse(stdout()).plan.shellCommands).toEqual([
 				{ workspace: 'proj', subscription: 'cleanup', command: 'rm -rf build' },
 			]);
@@ -175,12 +179,35 @@ describe('bundle import', () => {
 
 		it('lists them in a dry run and writes nothing', async () => {
 			await run({ dryRun: true }, shellBundle());
-			expect(logSpy).toHaveBeenCalledTimes(1);
+			expect(spies.consoleSpy).toHaveBeenCalledTimes(1);
 			expect(stdout()).toContain('Would import pipeline "Fixture"');
 			expect(stdout()).toContain('proj / cleanup: rm -rf build');
 			expect(stdout()).not.toContain('Importing');
 			expect(fs.existsSync(dataDir)).toBe(false);
 			expect(snapshot(projRoot)).toEqual([]);
+		});
+
+		it('refuses .mcp.json servers by default and permits them with --allow-mcp', async () => {
+			const mcpBundle = writeCueBundle(path.join(tmp, 'mcp.zip'), {
+				files: (files) => {
+					files.set(
+						'workspaces/proj/.mcp.json',
+						JSON.stringify({ mcpServers: { gh: { command: 'gh-mcp', args: ['--stdio'] } } })
+					);
+				},
+			});
+			expect(await runExit({ json: true }, mcpBundle)).toBe(ExitCode.GeneralError);
+			const payload = JSON.parse(stdout());
+			expect(payload.code).toBe('MCP_COMMANDS_REFUSED');
+			expect(payload.details.mcpServers).toEqual([
+				{ workspace: 'proj', name: 'gh', command: 'gh-mcp', args: ['--stdio'] },
+			]);
+
+			spies.processExitSpy.mockClear();
+			spies.consoleSpy.mockClear();
+			await run({ allowMcp: true }, mcpBundle);
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
+			expect(fs.existsSync(path.join(projRoot, '.mcp.json'))).toBe(true);
 		});
 	});
 
@@ -189,11 +216,11 @@ describe('bundle import', () => {
 			await run({});
 			fs.writeFileSync(path.join(projRoot, '.maestro/prompts/tick.md'), 'changed');
 			const before = { data: snapshot(dataDir), proj: snapshot(projRoot) };
-			logSpy.mockClear();
+			spies.consoleSpy.mockClear();
 
 			await run({ dryRun: true });
 
-			expect(exitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 			expect({ data: snapshot(dataDir), proj: snapshot(projRoot) }).toEqual(before);
 			const out = stdout();
 			expect(out).toContain('Would import pipeline "Fixture"');
@@ -206,7 +233,7 @@ describe('bundle import', () => {
 	describe('conflicts', () => {
 		beforeEach(async () => {
 			await run({});
-			logSpy.mockClear();
+			spies.consoleSpy.mockClear();
 		});
 
 		it('refuses with exit 1, lists them, and says how to proceed', async () => {
@@ -227,7 +254,7 @@ describe('bundle import', () => {
 
 		it('overwrites them with --force', async () => {
 			await run({ force: true });
-			expect(exitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 			// Listed before the write, then confirmed.
 			expect(stdout()).toContain('Conflicts (overwriting):');
 			expect(stdout()).toContain('Imported pipeline "Fixture"');
@@ -247,8 +274,8 @@ describe('bundle import', () => {
 			]);
 			expect(fs.existsSync(dataDir)).toBe(false);
 
-			exitSpy.mockClear();
-			logSpy.mockClear();
+			spies.processExitSpy.mockClear();
+			spies.consoleSpy.mockClear();
 			expect(await runExit({ rejectShellCommands: true }, file)).toBe(ExitCode.GeneralError);
 			expect(stderr()).toContain('proj / cleanup: rm -rf build');
 			// Refused before the plan is printed for writing, and before any write.

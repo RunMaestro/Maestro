@@ -13,6 +13,7 @@ import {
 	resolveUiSurface,
 	resolveUiSurfaceTab,
 	surfaceTabIds,
+	uiSurfaceRefusal,
 } from '../../shared/uiSurfaces';
 import { formatShortcutKeysFor } from '../../shared/shortcutKeys';
 import { DEFAULT_SHORTCUTS, FIXED_SHORTCUTS } from '../../renderer/constants/shortcuts';
@@ -59,6 +60,33 @@ describe('resolveUiSurface', () => {
 		expect(resolveUiSurface('gauge')?.encore).toBe('throughputGauge');
 	});
 
+	it('points the Notification Center at the Left Bar bell, with no Encore gate', () => {
+		const surface = resolveUiSurface('inbox');
+		expect(surface?.id).toBe('notification-center');
+		expect(surface?.encore).toBeUndefined();
+		expect(surface?.click).toContain('the bell in the Left Bar header');
+	});
+
+	it('resolves Search by its name and its former name recall, with no Encore gate', () => {
+		for (const name of ['search', 'recall', 'Search']) {
+			const surface = resolveUiSurface(name);
+			expect(surface?.id, name).toBe('search');
+			expect(surface?.modal).toBe('recall');
+			expect(surface?.encore).toBeUndefined();
+			expect(uiSurfaceRefusal(surface!, null, {})).toBeNull();
+		}
+	});
+
+	it('resolves Tasks by name and alias, gated on the Dataview Encore Feature', () => {
+		for (const name of ['tasks', 'task-browser', 'Tasks']) {
+			const surface = resolveUiSurface(name);
+			expect(surface?.id, name).toBe('tasks');
+			expect(surface?.modal).toBe('taskBrowser');
+			expect(uiSurfaceRefusal(surface!, null, { dataview: false })).toContain('turned off');
+			expect(uiSurfaceRefusal(surface!, null, { dataview: true })).toBeNull();
+		}
+	});
+
 	it('returns null for an unknown or empty name', () => {
 		expect(resolveUiSurface('nope')).toBeNull();
 		expect(resolveUiSurface('')).toBeNull();
@@ -73,10 +101,60 @@ describe('resolveUiSurfaceTab', () => {
 		expect(resolveUiSurfaceTab(cue, 'Scheduled Tasks')?.id).toBe('scheduled');
 	});
 
+	it('no longer has the Bundles or Readiness tabs', () => {
+		expect(resolveUiSurfaceTab(cue, 'bundles')).toBeNull();
+		expect(resolveUiSurfaceTab(cue, 'readiness')).toBeNull();
+	});
+
 	it('returns null for a tab the surface does not have', () => {
 		expect(resolveUiSurfaceTab(cue, 'nope')).toBeNull();
 		const about = resolveUiSurface('about')!;
 		expect(resolveUiSurfaceTab(about, 'anything')).toBeNull();
+	});
+
+	it('includes the models tab on the crew surface for `maestro-cli open crew --tab models`', () => {
+		const crew = resolveUiSurface('crew')!;
+		expect(surfaceTabIds(crew)).toContain('models');
+		expect(resolveUiSurfaceTab(crew, 'models')?.id).toBe('models');
+		expect(resolveUiSurfaceTab(crew, 'Model Efficacy')?.id).toBe('models');
+	});
+
+	it('resolves every Settings tab including Plugins, SSH Hosts, Environment, and About', () => {
+		const settings = resolveUiSurface('settings')!;
+		expect(resolveUiSurfaceTab(settings, 'plugins')?.id).toBe('encore');
+		expect(resolveUiSurfaceTab(settings, 'encore')?.id).toBe('encore');
+		expect(resolveUiSurfaceTab(settings, 'ssh')?.id).toBe('ssh');
+		expect(resolveUiSurfaceTab(settings, 'SSH Hosts')?.id).toBe('ssh');
+		expect(resolveUiSurfaceTab(settings, 'environment')?.id).toBe('environment');
+		expect(resolveUiSurfaceTab(settings, 'about')?.id).toBe('about');
+	});
+});
+
+describe('uiSurfaceRefusal', () => {
+	it('refuses a surface whose Encore Feature is off, and allows it when on', () => {
+		const notes = resolveUiSurface('director-notes')!;
+		expect(uiSurfaceRefusal(notes, null, { directorNotes: false })).toContain('Settings → Plugins');
+		expect(uiSurfaceRefusal(notes, null, { directorNotes: true })).toBeNull();
+	});
+
+	it("refuses the Usage Dashboard's Cue tab while Cue is off, but not the dashboard", () => {
+		const dashboard = resolveUiSurface('usage-dashboard')!;
+		const cueTab = resolveUiSurfaceTab(dashboard, 'cue');
+		const flags = { usageStats: true, maestroCue: false };
+		expect(uiSurfaceRefusal(dashboard, null, flags)).toBeNull();
+		expect(uiSurfaceRefusal(dashboard, cueTab, flags)).toContain('Cue');
+		expect(uiSurfaceRefusal(dashboard, cueTab, { ...flags, maestroCue: true })).toBeNull();
+	});
+
+	it('opens Provider Usage for the per-provider tab ids it replaced', () => {
+		const dashboard = resolveUiSurface('usage-dashboard')!;
+		for (const old of ['anthropic-usage', 'codex-usage', 'antigravity-usage']) {
+			expect(resolveUiSurfaceTab(dashboard, old)?.id).toBe('provider-usage');
+		}
+	});
+
+	it('never refuses an ungated surface', () => {
+		expect(uiSurfaceRefusal(resolveUiSurface('about')!, null, {})).toBeNull();
 	});
 });
 

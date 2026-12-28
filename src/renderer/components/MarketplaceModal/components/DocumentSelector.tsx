@@ -3,6 +3,7 @@ import { ChevronDown } from 'lucide-react';
 import type { MarketplacePlaybook } from '../../../../shared/marketplace-types';
 import type { Theme } from '../../../types';
 import { useEventListener } from '../../../hooks/utils/useEventListener';
+import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
 
 export interface DocumentSelectorProps {
 	theme: Theme;
@@ -54,7 +55,9 @@ export function DocumentSelector({
 						border: `1px solid ${theme.colors.border}`,
 					}}
 				>
-					<span>{selectedDocFilename ? `${selectedDocFilename}.md` : 'README.md'}</span>
+					<span className="truncate">
+						{selectedDocFilename ? `${selectedDocFilename}.md` : 'README.md'}
+					</span>
 					<ChevronDown
 						className={`w-4 h-4 transition-transform ${showDocDropdown ? 'rotate-180' : ''}`}
 					/>
@@ -62,10 +65,9 @@ export function DocumentSelector({
 
 				{showDocDropdown && (
 					<div
-						className="absolute top-full left-0 right-0 mt-1 rounded shadow-lg z-10 overflow-hidden max-h-64 overflow-y-auto"
+						className="absolute top-full left-0 right-0 mt-1 rounded z-10 overflow-hidden max-h-64 overflow-y-auto"
 						style={{
-							backgroundColor: theme.colors.bgSidebar,
-							border: `1px solid ${theme.colors.border}`,
+							...elevatedSurfaceStyle(theme),
 						}}
 					>
 						<button
@@ -85,7 +87,8 @@ export function DocumentSelector({
 							<button
 								key={doc.filename}
 								onClick={() => handleDocumentSelect(doc.filename)}
-								className="w-full px-3 py-2 text-sm text-left hover:bg-white/5 transition-colors"
+								className="truncate w-full px-3 py-2 text-sm text-left hover:bg-white/5 transition-colors"
+								title={doc.filename}
 								style={{
 									color:
 										selectedDocFilename === doc.filename

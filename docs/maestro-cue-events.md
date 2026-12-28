@@ -1,10 +1,10 @@
 ---
 title: Cue Event Types
-description: Detailed reference for all eleven Maestro Cue event types with configuration, payloads, and examples.
+description: Detailed reference for all seventeen Maestro Cue event types with configuration, payloads, and examples.
 icon: calendar-check
 ---
 
-Cue supports eleven event types. Each type watches for a different kind of activity and produces a payload that can be injected into prompts via [template variables](./maestro-cue-advanced#template-variables).
+Cue supports seventeen event types. Each type watches for a different kind of activity and produces a payload that can be injected into prompts via [template variables](./maestro-cue-advanced#template-variables).
 
 ## app.startup
 
@@ -252,6 +252,8 @@ Fires when files matching a glob pattern are created, modified, or deleted.
 - Debounces by 5 seconds per file - rapid saves to the same file produce a single event
 - The glob is evaluated relative to the project root
 - Standard glob syntax: `*` matches within a directory, `**` matches across directories
+- `node_modules`, `__pycache__`, `.git`, `.next` and any folder holding a `CACHEDIR.TAG` (a Cargo `target/` or registry, pip, pytest and mypy caches) are not watched, unless the glob names the folder, as in `node_modules/my-dep/**/*.js` or `target/doc/**/*.html`
+- If the OS file-watch limit is used up (`EMFILE` or `ENOSPC`, common on busy Linux and Docker hosts), the subscription switches to polling every second and logs a warning. To restore native watching, raise `fs.inotify.max_user_instances` (`EMFILE`) or `fs.inotify.max_user_watches` (`ENOSPC`) on the host
 
 **Example:**
 
@@ -295,8 +297,15 @@ Fires when another Maestro agent finishes a task. This is the foundation for age
 
 - **Single source** (string): Fires immediately when the named agent completes
 - **Multiple sources** (list): Waits for **all** named agents to complete before firing (fan-in). See [Fan-In](./maestro-cue-advanced#fan-in)
-- The source agent's output is captured and available via `{{CUE_SOURCE_OUTPUT}}` (truncated to 5,000 characters)
-- Matches agent names as shown in the Left Bar
+- Cue-owned runs provide the source agent's output via `{{CUE_SOURCE_OUTPUT}}` (truncated to 5,000 characters). External desktop turns, including `dispatch --new-tab`, report the process outcome without stdout or Cue subscription provenance.
+- Matches agent IDs or names as shown in the Left Bar. A desktop AI-tab process is matched to its base agent; a single-source event also carries `sourceProcessId` and `sourceTabId` for correlation and filters. Legacy desktop processes without an explicit tab do not invent a tab ID.
+- A chat turn of a [hosted (Federation) agent](./federation) fires it too, as an external desktop turn, when the host reports the turn's end. With several computers on one host, it fires on the computer the message was sent from, so the same subscription on two of them runs once. A turn sent on the host itself fires on no other computer. When the host is too old to name the sender, it fires on every connected computer that has the subscription. A turn whose end this computer missed (the link dropped and the host could not replay it) fires nothing.
+
+A `source_sub` condition requires a completion from that Cue subscription. External Dispatch completions have no `triggeredBy`, so they do not satisfy `source_sub`. Cue's own run-completion path retains the subscription name, output and run lineage. The plugin bus event also named `agent.completed` is a separate channel.
+
+For a single-source subscription, `filter: { sourceTabId: '<worker-tab-id>' }` limits it to one explicit worker tab. Fan-in tracks one arrival per source agent; two tabs belonging to the same agent do not satisfy two sources. Complete and partial fan-in events retain known desktop identities in `perSourceCompletions`, keyed by base agent ID, with each entry carrying `sourceProcessId` and the explicit `sourceTabId` when available. If another tab of the same agent completes before the join fires, that agent's latest arrival replaces the earlier one.
+
+Desktop fan-in progress is held in memory and is lost on desktop restart. Only the standalone engine persists partial fan-in progress; its existing storage schema has no desktop process/tab fields, so restored sources have no invented desktop identities. This is a technical execution outcome, not acceptance of the worker's deliverable. Use an acceptance check before releasing dependent work. A Dispatch `--notify-on-complete` callback is a separate explicit return channel and currently does not survive a desktop restart.
 
 **Example - single source:**
 
@@ -344,6 +353,79 @@ The `triggeredBy` field is particularly useful when a source agent has multiple 
 
 ---
 
+## autorun.completed
+
+Fires once when an agent's Auto Run ends: after the last task of the last document, or when the run is stopped or fails. Use it to have another agent check a playbook's work.
+
+`agent.completed` does not cover this. Auto Run tasks are batch processes that `agent.completed` never matches, and it would fire once per task if it did. `autorun.completed` is one event per run.
+
+**Required fields (at least one of the two):**
+
+| Field                | Type           | Description                                                           |
+| -------------------- | -------------- | --------------------------------------------------------------------- |
+| `source_session`     | string or list | Name(s) or id(s) of the agent(s) whose Auto Run to wait for (any one) |
+| `source_session_ids` | string or list | Stable agent id(s) of the same agents                                 |
+
+Either field alone identifies the source. Give both and an agent that matches either one fires the subscription, so a rename does not break it.
+
+**Optional fields:**
+
+| Field    | Type   | Description                                                                                          |
+| -------- | ------ | ---------------------------------------------------------------------------------------------------- |
+| `filter` | object | Narrow by `status`, `completedTasks`, `totalTasks` (see [filters](./maestro-cue-advanced#filtering)) |
+
+**Behavior:**
+
+- Fires once per Auto Run, for spec-driven (document) runs and goal-driven runs alike
+- Fires however the run ended. Read `{{CUE_AUTORUN_STATUS}}`, or add `filter: { status: completed }`, to ignore stopped and failed runs
+- `completed` means the run reached its natural end. It does not mean every task is checked: a document can stall, and a goal can run out of iterations. The two task counts do not settle that either (see the payload fields), so have the subscriber read the documents when it matters
+- `stopped` means the run was ended early on purpose: Stop, Kill, or the agent's own halt marker
+- `failed` means the run ended on an agent error: it was stopped or killed while paused on one, or it ran out with one still unresolved
+- With several agents in `source_session`, any one of them fires the subscription. There is no fan-in wait: unlike `agent.completed`, a list here never waits for all of them
+- A Killed run fires the event once its agent processes have exited, so the subscriber does not start while the worker can still write files. Maestro waits up to 10 seconds for the exits; after that it logs the processes it could not confirm and fires the event anyway
+- An Auto Run that Cue itself started (`action: autorun`) continues that chain: its `autorun.completed` event is one hop deeper than the run that started it, so `max_chain_depth` stops a pipeline whose trigger starts the next run. A run the user started is a new chain
+- That link is held in memory while the run is going, so it does not survive Maestro restarting or Cue being switched off in the meantime: such a run ends as a new chain. A launch that starts no run (every task already checked, the agent busy with another Auto Run) fires no event at all
+- A run on a hosted (Federation) agent fires it too, from the desktop that shows the run end. Such a run reports `completed` or `stopped` only: a run that failed, or that its agent halted, reads as `completed` there. It always starts a new chain, and after a Kill on the host it can fire before the host's processes have exited
+- The Auto Run must be driven by the Maestro desktop app (or a browser connected to it). A headless `maestro-cli cue engine` has no Auto Run to observe
+- A run started with `maestro-cli playbook`, or with `maestro-cli goal-run` without `--visible`, fires no event: those commands run the Auto Run in the CLI process, outside the desktop app, so Cue never sees it end. `maestro-cli auto-run --launch` and `maestro-cli goal-run --visible` start the run in the desktop app, and that run does fire it
+
+**Example:**
+
+```yaml
+subscriptions:
+  - name: review-after-run
+    event: autorun.completed
+    source_session: Worker
+    source_session_ids: [3f6c1f0e-worker-agent-id]
+    agent_id: 9b2d7a41-reviewer-agent-id
+    prompt: |
+      {{CUE_SOURCE_SESSION}} finished an Auto Run ({{CUE_AUTORUN_STATUS}}, {{CUE_AUTORUN_COMPLETED_TASKS}}/{{CUE_AUTORUN_TOTAL_TASKS}} tasks, docs: {{CUE_AUTORUN_DOCS}}).
+
+      Review the changes it made. If you find issues, send them back with:
+      maestro-cli dispatch {{CUE_SOURCE_AGENT_ID}} "<the issues>"
+      Stop after 2 review rounds.
+```
+
+The reviewer's `dispatch` is an ordinary turn on the worker, not an Auto Run, so it does not fire the subscription again.
+
+**Payload fields:**
+
+| Variable                          | Description                                                                                       | Example            |
+| --------------------------------- | ------------------------------------------------------------------------------------------------- | ------------------ |
+| `{{CUE_SOURCE_SESSION}}`          | Name of the agent that ran the Auto Run                                                           | `Worker`           |
+| `{{CUE_SOURCE_AGENT_ID}}`         | Id of that agent (also `{{CUE_FROM_AGENT}}`)                                                      | `3f6c1f0e-...`     |
+| `{{CUE_AUTORUN_STATUS}}`          | How the run ended (`completed`, `stopped`, `failed`)                                              | `completed`        |
+| `{{CUE_AUTORUN_COMPLETED_TASKS}}` | Tasks this run completed. For a goal run: the progress it reported, 0 to 100                      | `7`                |
+| `{{CUE_AUTORUN_TOTAL_TASKS}}`     | Tasks in the documents, counting those already checked before the run. For a goal run: always 100 | `9`                |
+| `{{CUE_AUTORUN_DOCS}}`            | Comma-separated document names (empty for a goal run)                                             | `phase-1, phase-2` |
+| `{{CUE_SOURCE_DURATION}}`         | Run duration in milliseconds                                                                      | `610000`           |
+
+`{{CUE_SOURCE_STATUS}}` carries the same value as `{{CUE_AUTORUN_STATUS}}`. There is no `{{CUE_SOURCE_OUTPUT}}` for this event: it reports what the run did, not what its tasks printed.
+
+The two counts measure different things, so their difference is not the number of unchecked tasks. A document with two tasks, one checked before the run, reports `1/2` once the run checks the other. For a goal run they are not task counts at all: `40/100` is 40 percent progress. A Command action reads each variable above from the environment variable of the same name: `$CUE_SOURCE_SESSION`, `$CUE_SOURCE_AGENT_ID`, `$CUE_SOURCE_DURATION`, `$CUE_AUTORUN_STATUS`, `$CUE_AUTORUN_DOCS`, `$CUE_AUTORUN_COMPLETED_TASKS` and `$CUE_AUTORUN_TOTAL_TASKS`. A variable with no value is left unset, so `$CUE_AUTORUN_DOCS` is not defined for a goal run.
+
+---
+
 ## task.pending
 
 Watches markdown files for unchecked task items (`- [ ]`) and fires when pending tasks are found.
@@ -362,9 +444,10 @@ Watches markdown files for unchecked task items (`- [ ]`) and fires when pending
 
 **Behavior:**
 
-- Scans files matching the glob pattern at the configured interval
-- Fires when unchecked tasks (`- [ ]`) are found
-- Only fires when the task list changes (new tasks appear or existing ones are modified)
+- Scans files matching the glob pattern at the configured interval, starting from the glob's fixed folder (`docs/` for `docs/**/*.md`). Negated patterns start at the project root
+- Skips the same folders as `file.changed`, including `.next`, unless the glob explicitly names them
+- Seeds existing files without firing during the first successful scan
+- After startup, new or returning files with unchecked tasks (`- [ ]`) trigger. Existing files trigger when their contents change and still contain unchecked tasks
 - The full task list is formatted and available via `{{CUE_TASK_LIST}}`
 - File content (truncated to 10K characters) is available via `{{CUE_TASK_CONTENT}}`
 
@@ -712,6 +795,138 @@ maestro-cli cue list
 | `{{CUE_TRIGGER_NAME}}` | Name of the subscription that was triggered | `deploy`            |
 | `{{CUE_EVENT_TYPE}}`   | Always `cli.trigger`                        | `cli.trigger`       |
 
+## presence.return and presence.leave
+
+Fire on **you**: `presence.return` when you come back to the machine Maestro runs on, `presence.leave` once you have stepped away from it. Use them for "catch me up when I sit down" routines, an away status when you leave your desk, or resuming work the moment you are back, instead of guessing a fixed clock time.
+
+**Fields:**
+
+| Field            | Type   | Required | Description                                                                                                                                                             |
+| ---------------- | ------ | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `away_minutes`   | number | No       | Minimum absence, in minutes (>= 1, default 10). A return from a shorter break does not fire; a leave fires once you have been gone this long.                           |
+| `settle_minutes` | number | No       | `presence.return` only. `0` (the default) fires on the very first sign of use. A positive value waits that long after you return and fires only if you are still there. |
+
+**How presence is detected:**
+
+- **Instantly, from the OS:** locking and unlocking the screen, putting the machine to sleep, and switching users. On macOS and Windows these arrive as system notifications, so a return by unlock fires the moment you are back.
+- **From idle time:** if you walk away without locking, a minute with no keyboard or mouse input counts as the start of an absence, and your first keystroke afterwards is the return (noticed within a couple of seconds).
+- An absence is measured from your **last input**, not from when it was noticed: locking the screen five minutes after you last typed is an absence that began five minutes earlier.
+- Waking the machine is not a return on its own: a locked screen still has to be unlocked, and an unlocked one needs a keystroke or mouse move.
+- Linux reports no lock or session events, so there presence rests on idle time alone (which some Wayland sessions do not expose).
+
+**Behavior:**
+
+- `presence.leave` is cancelled by a sleep that covers the `away_minutes` mark: the leave is not replayed on wake (you are back by then). A short sleep that starts and ends before the mark does not cancel it, and the leave still fires on time. Two sleeps do not change this: once any sleep has covered the mark, the leave stays cancelled.
+- Each absence fires a `presence.leave` at most once per subscription, including across a YAML reload while you are still away.
+- With `settle_minutes`, a return that is followed by a lock, sleep, or a minute of idleness inside the window is dropped. The absence carries over: two hours away broken by a ten-second glance still counts as two hours when you come back for real.
+- Presence is always measured on the machine running Maestro, even for agents that run on an SSH remote.
+
+**Example:**
+
+```yaml
+subscriptions:
+  - name: welcome-back
+    event: presence.return
+    away_minutes: 30
+    settle_minutes: 2
+    prompt: |
+      I was away for {{CUE_AWAY_MINUTES}} minutes (since {{CUE_AWAY_SINCE}}).
+      Summarize what changed in this project while I was gone.
+  - name: stepped-away
+    event: presence.leave
+    away_minutes: 15
+    prompt: I stepped away. Leave a status note on anything waiting for my review.
+```
+
+---
+
+## system.wake
+
+Fires when the computer that runs Maestro wakes from sleep. Use it to pull repositories, refresh credentials, or catch up on what arrived while the lid was closed.
+
+**Fields:**
+
+| Field               | Type   | Required | Description                                                                              |
+| ------------------- | ------ | -------- | ---------------------------------------------------------------------------------------- |
+| `min_sleep_minutes` | number | No       | The shortest sleep that fires, in minutes (>= 1, default 1). A shorter one does nothing. |
+
+**Behavior:**
+
+- Fires once per wake, about five seconds after it, so the network has time to come back
+- Is about the machine, not about you. A computer can wake with nobody there. To wait for yourself, use [`presence.return`](#presence-return-and-presence-leave)
+- Is separate from the catch-up Cue already does on wake: missed timers are replayed and GitHub is polled with or without this trigger
+- Measures the machine that runs Maestro, even for agents on an SSH remote
+
+**Example:**
+
+```yaml
+subscriptions:
+  - name: sync-after-sleep
+    event: system.wake
+    min_sleep_minutes: 60
+    prompt: |
+      This computer slept for {{CUE_SLEEP_MINUTES}} minutes (since {{CUE_SLEPT_AT}}).
+      Fetch the remote and tell me what changed on main.
+```
+
+**Payload fields:**
+
+| Variable                | Description                                | Example                    |
+| ----------------------- | ------------------------------------------ | -------------------------- |
+| `{{CUE_SLEEP_MINUTES}}` | Whole minutes the computer slept           | `480`                      |
+| `{{CUE_SLEPT_AT}}`      | When the computer went to sleep (ISO-8601) | `2026-12-27T05:00:00.000Z` |
+
+The raw payload also carries `woke_at` and `sleep_duration_ms`.
+
+---
+
+## agent.idle
+
+Fires when the agent that owns the subscription runs out of work. Use it to start the next item of a backlog, tidy up, or tell you the agent is free.
+
+**Fields:**
+
+| Field          | Type   | Required | Description                                                      |
+| -------------- | ------ | -------- | ---------------------------------------------------------------- |
+| `idle_minutes` | number | No       | How long the agent must stay idle, in minutes (>= 1, default 1). |
+
+**What counts as idle:** none of these for the whole of `idle_minutes`:
+
+- a turn in any of the agent's AI tabs
+- an Auto Run, including one paused on an error, or a playbook the CLI runs on the agent
+- a queued message
+- a running or queued Cue run
+
+**Behavior:**
+
+- Fires once each time the agent goes from working to idle, not again while it stays idle
+- **Does not start itself again.** Work that an `agent.idle` trigger starts, and any chain that follows from it, does not count as work. The trigger is ready again after the agent does something else: a message from you, a scheduled run, an Auto Run you start
+- A chat turn or an Auto Run does not record what started it, so one that begins on the agent while an `agent.idle` run is active, or within 15 seconds after, is treated as part of that run. If you send a message in that window, the trigger waits for your next one
+- Does not fire for an agent that was already idle when Maestro started or when the subscription was added
+- Activity is checked every five seconds, so a turn shorter than that can be missed
+- To act on another agent when this one goes idle, add [`fan_out`](./maestro-cue-advanced#fan-out)
+
+**Example:**
+
+```yaml
+subscriptions:
+  - name: next-backlog-item
+    event: agent.idle
+    idle_minutes: 5
+    prompt: |
+      You have had no work since {{CUE_IDLE_SINCE}}.
+      Take the next open item from BACKLOG.md and finish it.
+```
+
+**Payload fields:**
+
+| Variable               | Description                                 | Example                    |
+| ---------------------- | ------------------------------------------- | -------------------------- |
+| `{{CUE_IDLE_MINUTES}}` | Whole minutes the agent has been idle       | `5`                        |
+| `{{CUE_IDLE_SINCE}}`   | When the agent's last work ended (ISO-8601) | `2026-12-27T15:00:00.000Z` |
+
+The raw payload also carries `idle_duration_ms`.
+
 ---
 
 ## webhook.received
@@ -792,6 +1007,16 @@ filter:
 ```
 
 **Payload fields:**
+
+| Variable                  | Description                                                                                                                       | Example                    |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
+| `{{CUE_AWAY_MINUTES}}`    | Whole minutes you were away                                                                                                       | `45`                       |
+| `{{CUE_AWAY_SINCE}}`      | When the absence began (your last input), ISO-8601                                                                                | `2026-10-07T09:00:00.000Z` |
+| `{{CUE_PRESENCE_REASON}}` | What marked the transition: `unlock`, `input`, `session-active` (return) or `lock`, `idle`, `suspend`, `session-inactive` (leave) | `unlock`                   |
+
+The raw payload also carries `away_duration_ms` and, on a return, `returned_at`, so a `filter` can narrow a subscription further (for example `filter: { reason: unlock }` to fire only on an unlock, never on a keystroke).
+
+**Webhook payload fields:**
 
 | Field           | Type   | Description                                                     |
 | --------------- | ------ | --------------------------------------------------------------- |

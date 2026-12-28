@@ -3,8 +3,10 @@
  */
 
 import { useCallback, useRef } from 'react';
+import type { CuePolicyViolation } from '../../../shared/cue/policy-contracts';
 import type { Theme } from '../../types';
 import { TextareaLineNumbers, lineNumberGutterMetrics } from '../ui/TextareaLineNumbers';
+import { YamlPolicyPanel } from './YamlPolicyPanel';
 
 interface YamlTextEditorProps {
 	theme: Theme;
@@ -13,6 +15,13 @@ interface YamlTextEditorProps {
 	readOnly?: boolean;
 	isValid: boolean;
 	validationErrors: string[];
+	policyViolations?: CuePolicyViolation[];
+	policyChecking?: boolean;
+	policyError?: string | null;
+	onRetryPolicyCheck?: () => void;
+	onApplySafeFix?: (violation: CuePolicyViolation) => void;
+	onFlexTier1?: (violation: CuePolicyViolation) => void;
+	onReviewViolation?: (violation: CuePolicyViolation) => void;
 }
 
 export function YamlTextEditor({
@@ -22,8 +31,34 @@ export function YamlTextEditor({
 	readOnly,
 	isValid,
 	validationErrors,
+	policyViolations = [],
+	policyChecking = false,
+	policyError = null,
+	onRetryPolicyCheck,
+	onApplySafeFix,
+	onFlexTier1,
+	onReviewViolation,
 }: YamlTextEditorProps) {
 	const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+	const handleJumpToLine = useCallback(
+		(lineNumber: number) => {
+			const textarea = textareaRef.current;
+			if (!textarea) return;
+			const lines = yamlContent.split('\n');
+			const clamped = Math.max(1, Math.min(lineNumber, lines.length));
+			let startOffset = 0;
+			for (let i = 0; i < clamped - 1; i++) {
+				startOffset += lines[i].length + 1;
+			}
+			const endOffset = startOffset + (lines[clamped - 1]?.length ?? 0);
+			textarea.focus();
+			textarea.setSelectionRange(startOffset, endOffset);
+			const approxLineHeightPx = 21.6;
+			textarea.scrollTop = Math.max(0, (clamped - 3) * approxLineHeightPx);
+		},
+		[yamlContent]
+	);
 
 	// Handle Tab key in textarea for indentation
 	const handleYamlKeyDown = useCallback(
@@ -94,6 +129,19 @@ export function YamlTextEditor({
 					))}
 				</div>
 			)}
+
+			{/* Policy diagnostics */}
+			<YamlPolicyPanel
+				theme={theme}
+				violations={policyViolations}
+				checking={policyChecking}
+				error={policyError}
+				onRetry={onRetryPolicyCheck}
+				onJumpToLine={handleJumpToLine}
+				onApplySafeFix={onApplySafeFix}
+				onFlexTier1={onFlexTier1}
+				onReviewViolation={onReviewViolation}
+			/>
 		</div>
 	);
 }

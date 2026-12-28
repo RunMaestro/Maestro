@@ -9,18 +9,75 @@
 // and `withMaestroClient` as aliases, so maestro-cli does not change.
 
 import WebSocket from 'ws';
+import { readFileSync } from 'fs';
+import { isIP } from 'net';
+import { CALLER_RUN_PROOF_FILE_ENV_VAR, CALLER_RUN_PROOF_HEADER } from '../../agentDelegation';
 import {
 	readCliServerInfo,
 	readCliServerInfoFrom,
 	isCliServerRunning,
 	isPidAlive,
+	isDialableEndpoint,
 	type CliServerInfo,
+	type ExplicitHostEndpoint,
+	type PairedHostEndpoint,
 } from './discovery';
 import { CLI_SECRET_HEADER } from '../../webLogin';
 import { MaestroNotRunningError } from './not-running';
+import {
+	CALLER_RUN_UNAVAILABLE_CLOSE_CODE,
+	CALLER_RUN_UNAVAILABLE_CODE,
+	CALLER_RUN_UNAVAILABLE_HINT,
+	CALLER_RUN_UNAVAILABLE_MESSAGE,
+	CallerRunUnavailableError,
+	isCallerRunUnavailableClose,
+} from './caller-run-unavailable';
+export {
+	CALLER_RUN_UNAVAILABLE_CLOSE_CODE,
+	CALLER_RUN_UNAVAILABLE_CODE,
+	CALLER_RUN_UNAVAILABLE_HINT,
+	CALLER_RUN_UNAVAILABLE_MESSAGE,
+	CallerRunUnavailableError,
+	isCallerRunUnavailableClose,
+};
 
 const CONNECT_TIMEOUT_MS = 5000;
 const DEFAULT_COMMAND_TIMEOUT_MS = 10000;
+
+/** Paired-device admission header (`ADMISSION_HEADER` in `src/main/lite/pairing/protocol.ts`). */
+export const PAIRED_DEVICE_CREDENTIAL_HEADER = 'x-maestro-device-credential';
+/** WebSocket close code sent by a paired host when the device credential is revoked mid-session. */
+export const PAIRING_REVOKED_CLOSE_CODE = 4403;
+
+function isPairedEndpoint(endpoint: ExplicitHostEndpoint): endpoint is PairedHostEndpoint {
+	return endpoint.kind === 'paired';
+}
+
+function redactCredential(text: string, credential: string | undefined): string {
+	return credential ? text.split(credential).join('***') : text;
+}
+
+/** Thrown when a paired host rejects or closes the connection because access was revoked. */
+export class PairingRevokedError extends Error {
+	readonly statusCode?: number;
+	readonly closeCode?: number;
+	constructor(message: string, options: { statusCode?: number; closeCode?: number } = {}) {
+		super(message);
+		this.name = 'PairingRevokedError';
+		this.statusCode = options.statusCode;
+		this.closeCode = options.closeCode;
+	}
+}
+
+/** Thrown when an HTTP upgrade fails with a transient status (such as 503 while refreshing). */
+export class TransientUpgradeError extends Error {
+	readonly statusCode?: number;
+	constructor(message: string, statusCode?: number) {
+		super(message);
+		this.name = 'TransientUpgradeError';
+		this.statusCode = statusCode;
+	}
+}
 
 /**
  * Thrown when the running app echoes a command back unhandled - i.e. it does
@@ -37,6 +94,12 @@ const DEFAULT_COMMAND_TIMEOUT_MS = 10000;
  */
 export class UnsupportedCommandError extends Error {
 	readonly commandType: string;
+	/**
+	 * The peer that echoed. A caller that can answer from disk falls back only
+	 * for `'headless'`: an old desktop build is a different problem and keeps
+	 * its "rebuild and restart" hint.
+	 */
+	readonly hostKind: CliServerInfo['hostKind'];
 	constructor(commandType: string, hostKind?: CliServerInfo['hostKind']) {
 		super(
 			hostKind === 'headless'
@@ -47,6 +110,7 @@ export class UnsupportedCommandError extends Error {
 		);
 		this.name = 'UnsupportedCommandError';
 		this.commandType = commandType;
+		this.hostKind = hostKind;
 	}
 }
 
@@ -60,6 +124,17 @@ export class CommandTimeoutError extends Error {
 		);
 		this.name = 'CommandTimeoutError';
 		this.responseType = responseType;
+	}
+}
+
+/**
+ * Thrown when the app answered a command with a generic `{ type: 'error',
+ * message }` frame instead of its typed result. The message is the app's own.
+ */
+export class CommandRefusedError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'CommandRefusedError';
 	}
 }
 
@@ -95,6 +170,12 @@ export class ConnectionClosedError extends Error {
 export interface BridgeConnectionOptions {
 	/** Read discovery from this data dir instead of the CLI's own derivation. */
 	userDataDir?: string;
+	/**
+	 * Dial this bridge on 127.0.0.1 instead of reading any discovery file. Wins over
+	 * `userDataDir` and `MAESTRO_CLI_HOST`. Its pid is not checked (it may name a process on
+	 * another machine), and no caller-run proof is sent: that proof is for the local desktop.
+	 */
+	endpoint?: ExplicitHostEndpoint;
 	/** Extra query parameters on the upgrade URL (`since`, `epoch` for resume). */
 	query?: Record<string, string | number>;
 	/**
@@ -130,6 +211,8 @@ interface PendingRequest {
 
 export class BridgeConnection {
 	private ws: WebSocket | null = null;
+	private callerRunUnavailable = false;
+	private pairingRevoked = false;
 	private pendingRequests: Map<string, PendingRequest> = new Map();
 	/** What kind of peer the discovery file named, so an error can say who refused. */
 	private hostKind: CliServerInfo['hostKind'];
@@ -141,55 +224,169 @@ export class BridgeConnection {
 	 * Throws `MaestroNotRunningError` when no host is running or reachable.
 	 */
 	async connect(): Promise<void> {
-		const info: CliServerInfo | null = this.options.userDataDir
-			? readCliServerInfoFrom(this.options.userDataDir)
-			: readCliServerInfo();
-		if (!info) {
-			throw new MaestroNotRunningError('no-discovery-file');
-		}
-		this.hostKind = info.hostKind;
-
-		// The authenticated WebSocket connection remains the authoritative
-		// reachability check; this only says the recorded process still exists.
-		const alive = this.options.userDataDir ? isPidAlive(info.pid) : isCliServerRunning();
-		if (!alive) {
-			throw new MaestroNotRunningError(
-				'stale-discovery-file',
-				`pid ${info.pid} is gone (app may have crashed)`
+		this.callerRunUnavailable = false;
+		this.pairingRevoked = false;
+		const explicit = this.options.endpoint;
+		const paired = explicit && isPairedEndpoint(explicit) ? explicit : undefined;
+		if (explicit && !isDialableEndpoint(explicit)) {
+			// Never echo the endpoint: it holds the token or credential.
+			throw new Error(
+				paired
+					? 'Invalid paired host endpoint: expected a valid WebSocket URL and device credential'
+					: 'Invalid host endpoint: expected a TCP port and a URL-safe path token'
 			);
 		}
 
-		// Use 127.0.0.1 instead of `localhost` - Node 18's default DNS resolution
-		// resolves `localhost` to IPv6 (::1) first, but the desktop app binds to
-		// 0.0.0.0 (IPv4 only), so `localhost` yields ECONNREFUSED on ::1.
-		const query = this.options.query
-			? `?${new URLSearchParams(
-					Object.entries(this.options.query).map(([key, value]): [string, string] => [
-						key,
-						String(value),
-					])
-				).toString()}`
-			: '';
-		const url = `ws://127.0.0.1:${info.port}/${info.token}/ws${query}`;
+		let url: string;
+		const headers: Record<string, string> = {};
+		const secretToRedact = paired?.credential;
+		let proofUnavailable = false;
+
+		if (paired) {
+			this.hostKind = paired.hostKind;
+			const parsed = new URL(paired.wsUrl);
+			parsed.searchParams.set('federationPeer', '1');
+			if (this.options.query) {
+				for (const [key, value] of Object.entries(this.options.query)) {
+					parsed.searchParams.set(key, String(value));
+				}
+			}
+			url = parsed.toString();
+			headers[PAIRED_DEVICE_CREDENTIAL_HEADER] = paired.credential;
+			if (paired.hostHeader) headers.Host = paired.hostHeader;
+		} else {
+			const forwarded = explicit && !isPairedEndpoint(explicit) ? explicit : undefined;
+			const info: Pick<CliServerInfo, 'port' | 'token' | 'pid' | 'cliSecret' | 'hostKind'> | null =
+				forwarded
+					? { ...forwarded, pid: forwarded.pid ?? 0 }
+					: this.options.userDataDir
+						? readCliServerInfoFrom(this.options.userDataDir)
+						: readCliServerInfo();
+			if (!info) {
+				throw new MaestroNotRunningError('no-discovery-file');
+			}
+			this.hostKind = info.hostKind;
+
+			// An explicit endpoint is already a loopback port: the env override does not move it.
+			const remoteHost = forwarded ? undefined : process.env.MAESTRO_CLI_HOST?.trim();
+			// The discovery PID belongs to the desktop host, not an SSH remote.
+			if (!remoteHost && !forwarded) {
+				const alive = this.options.userDataDir ? isPidAlive(info.pid) : isCliServerRunning();
+				if (!alive) {
+					throw new MaestroNotRunningError(
+						'stale-discovery-file',
+						`pid ${info.pid} is gone (app may have crashed)`
+					);
+				}
+			}
+
+			// Validate before adding the token: ws includes invalid URLs in its errors.
+			let host = remoteHost || '127.0.0.1';
+			if (remoteHost) {
+				try {
+					if (/[\s/@?#\\%]/.test(host)) throw new Error('Not a bare host');
+					if (isIP(host) === 6) host = `[${host}]`;
+					const parsed = new URL(`ws://${host}`);
+					const hostname = parsed.hostname;
+					const isIpv6 = hostname.startsWith('[') && isIP(hostname.slice(1, -1)) === 6;
+					const isHostname =
+						/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.?$/i.test(
+							hostname
+						);
+					if ((!isIpv6 && !isHostname) || parsed.pathname !== '/' || host.endsWith(':')) {
+						throw new Error('Not a bare host');
+					}
+				} catch {
+					throw new Error(
+						'Invalid MAESTRO_CLI_HOST: expected a hostname or IP address, optionally with a port'
+					);
+				}
+			}
+			const query = this.options.query
+				? `?${new URLSearchParams(
+						Object.entries(this.options.query).map(([key, value]): [string, string] => [
+							key,
+							String(value),
+						])
+					).toString()}`
+				: '';
+			// Keep the original IPv4 loopback URL when no override is configured.
+			const hasPort = host.startsWith('[') ? host.includes(']:') : host.includes(':');
+			const authority = hasPort ? host : `${host}:${info.port}`;
+			const proofFile = process.env[CALLER_RUN_PROOF_FILE_ENV_VAR];
+			if (proofFile && info.cliSecret && !remoteHost && !forwarded) {
+				try {
+					const proof = readFileSync(proofFile, 'utf8');
+					if (!/^[0-9a-f]{64}$/.test(proof)) throw new Error('Invalid proof');
+					headers[CALLER_RUN_PROOF_HEADER] = proof;
+				} catch {
+					// Refused once the app answers, below: a crashed app leaves its discovery file, and
+					// the pid in it can belong to another process by now.
+					proofUnavailable = true;
+				}
+			}
+			if (proofUnavailable) {
+				// This dial only tells whether the port is open. It carries no credentials, because
+				// the listener may not be Maestro.
+				url = `ws://${authority}`;
+			} else {
+				url = `ws://${authority}/${info.token}/ws${query}`;
+				if (info.cliSecret) headers[CLI_SECRET_HEADER] = info.cliSecret;
+			}
+		}
+
 		const WebSocketCtor = this.options.WebSocketImpl ?? WebSocket;
 
 		return new Promise<void>((resolve, reject) => {
 			let settled = false;
+			// Without the proof an app that answers is refused, whatever it answers. The error never
+			// exposes the proof's path, contents or OS error.
+			const rejectAnswered = (error: Error) =>
+				reject(proofUnavailable ? new CallerRunUnavailableError() : error);
 
 			// The per-boot secret is what admits the CLI when Web Login is on; the
 			// server never exempts a caller by address (the tunnel is loopback too).
-			const ws = new WebSocketCtor(
-				url,
-				info.cliSecret ? { headers: { [CLI_SECRET_HEADER]: info.cliSecret } } : undefined
-			);
+			const ws = new WebSocketCtor(url, Object.keys(headers).length ? { headers } : undefined);
 
 			const timeout = setTimeout(() => {
 				if (!settled) {
 					settled = true;
 					ws.close();
-					reject(new MaestroNotRunningError('connect-timeout'));
+					rejectAnswered(new MaestroNotRunningError('connect-timeout'));
 				}
 			}, CONNECT_TIMEOUT_MS);
+
+			ws.on('unexpected-response', (_req, res) => {
+				const statusCode = res?.statusCode;
+				res?.destroy?.();
+				if (settled) return;
+				settled = true;
+				clearTimeout(timeout);
+				if (paired) {
+					if (statusCode === 403) {
+						reject(
+							new PairingRevokedError(
+								'Paired access was revoked or not authorized for Federation',
+								{ statusCode: 403 }
+							)
+						);
+						return;
+					}
+					if (statusCode === 503) {
+						reject(new TransientUpgradeError('Host transport is temporarily refreshing', 503));
+						return;
+					}
+					if (statusCode === 404) {
+						reject(new TransientUpgradeError('Host pairing endpoint returned HTTP 404', 404));
+						return;
+					}
+				}
+				rejectAnswered(
+					new Error(
+						`Failed to connect to Maestro: unexpected server response: ${statusCode ?? 'unknown'}`
+					)
+				);
+			});
 
 			ws.on('open', () => {
 				if (settled) {
@@ -198,6 +395,11 @@ export class BridgeConnection {
 				}
 				settled = true;
 				clearTimeout(timeout);
+				if (proofUnavailable) {
+					ws.close();
+					reject(new CallerRunUnavailableError());
+					return;
+				}
 				this.ws = ws;
 				this.setupMessageHandler();
 				resolve();
@@ -207,13 +409,17 @@ export class BridgeConnection {
 				if (settled) return;
 				settled = true;
 				clearTimeout(timeout);
+				const safeMessage = redactCredential(err.message, secretToRedact);
 				// A socket-level failure carries an errno (ECONNREFUSED, ...): nothing
 				// is listening. An HTTP rejection of the upgrade has none - the app
 				// answered and said no, so it is running and keeps its own error.
-				if ((err as NodeJS.ErrnoException).code) {
-					reject(new MaestroNotRunningError('connect-failed', err.message));
+				// Without the proof only a refused connection counts: any other code can
+				// come from a listener that accepted the socket.
+				const { code } = err as NodeJS.ErrnoException;
+				if (proofUnavailable ? code === 'ECONNREFUSED' : code) {
+					reject(new MaestroNotRunningError('connect-failed', safeMessage));
 				} else {
-					reject(new Error(`Failed to connect to Maestro: ${err.message}`));
+					rejectAnswered(new Error(`Failed to connect to Maestro: ${safeMessage}`));
 				}
 			});
 		});
@@ -229,6 +435,14 @@ export class BridgeConnection {
 		commandOptions: SendCommandOptions = {}
 	): Promise<T> {
 		if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+			if (this.callerRunUnavailable) {
+				throw new CallerRunUnavailableError({ closeCode: CALLER_RUN_UNAVAILABLE_CLOSE_CODE });
+			}
+			if (this.pairingRevoked) {
+				throw new PairingRevokedError('Paired access was revoked', {
+					closeCode: PAIRING_REVOKED_CLOSE_CODE,
+				});
+			}
 			throw new Error('Not connected to Maestro');
 		}
 
@@ -289,11 +503,18 @@ export class BridgeConnection {
 
 		this.ws.on('close', (code?: number, reason?: Buffer) => {
 			const reasonStr = reason?.toString();
+			const isCallerUnavailable = isCallerRunUnavailableClose(code, reasonStr);
+			const isPairingRevoked = code === PAIRING_REVOKED_CLOSE_CODE;
+			if (isCallerUnavailable) this.callerRunUnavailable = true;
+			if (isPairingRevoked) this.pairingRevoked = true;
+			const error = isCallerUnavailable
+				? new CallerRunUnavailableError({ closeCode: code })
+				: isPairingRevoked
+					? new PairingRevokedError(reasonStr || 'Paired access was revoked', { closeCode: code })
+					: new ConnectionClosedError({ closedByCaller: false, code, reason: reasonStr });
 			for (const [, pending] of this.pendingRequests) {
 				clearTimeout(pending.timeout);
-				pending.reject(
-					new ConnectionClosedError({ closedByCaller: false, code, reason: reasonStr })
-				);
+				pending.reject(error);
 			}
 			this.pendingRequests.clear();
 			this.ws = null;
@@ -356,6 +577,13 @@ export class BridgeConnection {
 			const pending = this.pendingRequests.get(msgRequestId)!;
 			clearTimeout(pending.timeout);
 			this.pendingRequests.delete(msgRequestId);
+			// Reject here, once, so no caller can read a refusal as a typed reply
+			// with its fields missing.
+			if (msgType === 'error') {
+				const text = typeof msg.message === 'string' && msg.message ? msg.message : null;
+				pending.reject(new CommandRefusedError(text ?? 'Command failed'));
+				return true;
+			}
 			pending.resolve(msg);
 			return true;
 		}

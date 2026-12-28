@@ -1,15 +1,15 @@
 /**
  * Tests for StaticRoutes
  *
- * Static Routes serve the web-desktop interface (the default browser UI),
- * PWA files, and security redirects. Routes are protected by a security token
- * prefix.
+ * Static Routes serve the web-desktop interface (the default browser UI)
+ * and PWA files. Routes are protected by a security token prefix.
  *
  * Routes tested:
- * - / - Redirect to website (no access without token)
- * - /health - Health check endpoint
- * - /:token - Invalid token catch-all, redirect to website
+ * - TUNNEL_PROBE_PATH - Answers the tunnel monitor
  * - /$TOKEN - Web-desktop interface served from the web-desktop bundle
+ *
+ * What a request WITHOUT the token gets is tested in ../tokenless.test.ts,
+ * against the real server.
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -17,19 +17,38 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import Fastify, { type FastifyInstance } from 'fastify';
-import { StaticRoutes } from '../../../../main/web-server/routes/staticRoutes';
+import {
+	clearStaticRouteCaches,
+	getStaticRouteCacheStats,
+	StaticRoutes,
+} from '../../../../main/web-server/routes/staticRoutes';
+import { registerResponseCompression } from '../../../../main/web-server/asset-compression';
+import { TUNNEL_PROBE_PATH } from '../../../../main/tunnel-health';
+import { OG_IMAGE_URL } from '../../../../main/web-server/social-preview';
 import { WEB_LOGIN_PATHS } from '../../../../shared/webLogin';
 
 // Web Login. The policy itself is exercised in its own suite; here it is a
 // switch, so every pre-existing test keeps running with the gate off and the
 // gate tests below can turn it on without a users store or an Encore flag.
-const { webLogin } = vi.hoisted(() => ({
+const { webLogin, fsHooks } = vi.hoisted(() => ({
 	webLogin: {
 		required: false,
 		cli: false,
 		user: undefined as { id: string; username: string; displayName: string } | undefined,
 	},
+	fsHooks: {
+		readFile: null as ((targetPath: unknown, ...rest: unknown[]) => unknown) | null,
+	},
 }));
+
+vi.mock('fs/promises', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('fs/promises')>();
+	return {
+		...actual,
+		readFile: (...args: Parameters<typeof actual.readFile>) =>
+			fsHooks.readFile ? fsHooks.readFile(...args) : actual.readFile(...args),
+	};
+});
 
 vi.mock('../../../../main/web-server/auth/web-login-policy', () => ({
 	resolveWebRequestAuth: () => ({
@@ -40,16 +59,6 @@ vi.mock('../../../../main/web-server/auth/web-login-policy', () => ({
 	}),
 	isWebRequestAuthorized: (auth: { required: boolean; cli: boolean; user?: unknown }) =>
 		!auth.required || auth.cli || auth.user !== undefined,
-}));
-
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		debug: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
 }));
 
 /**
@@ -102,17 +111,13 @@ describe('StaticRoutes', () => {
 
 	describe('Route Registration', () => {
 		it('should register all static routes', () => {
-			// 11 routes: /, /health, /og.png, manifest.json, sw.js, token root,
-			// token root/, /desktop, /desktop/, session/:id, /:token
-			expect(mockFastify.get).toHaveBeenCalledTimes(11);
+			// 8 routes: tunnel probe, manifest.json, sw.js, token root, token root/,
+			// /desktop, /desktop/, session/:id
+			expect(mockFastify.get).toHaveBeenCalledTimes(8);
 		});
 
 		it('should register routes with correct paths', () => {
-			expect(mockFastify.routes.has('GET:/')).toBe(true);
-			expect(mockFastify.routes.has('GET:/health')).toBe(true);
-			// The social card is deliberately NOT under the token prefix, so that
-			// the security token stays out of an image URL chat clients cache.
-			expect(mockFastify.routes.has('GET:/og.png')).toBe(true);
+			expect(mockFastify.routes.has(`GET:${TUNNEL_PROBE_PATH}`)).toBe(true);
 			expect(mockFastify.routes.has(`GET:/${securityToken}/manifest.json`)).toBe(true);
 			expect(mockFastify.routes.has(`GET:/${securityToken}/sw.js`)).toBe(true);
 			expect(mockFastify.routes.has(`GET:/${securityToken}`)).toBe(true);
@@ -120,27 +125,25 @@ describe('StaticRoutes', () => {
 			expect(mockFastify.routes.has(`GET:/${securityToken}/desktop`)).toBe(true);
 			expect(mockFastify.routes.has(`GET:/${securityToken}/desktop/`)).toBe(true);
 			expect(mockFastify.routes.has(`GET:/${securityToken}/session/:sessionId`)).toBe(true);
-			expect(mockFastify.routes.has('GET:/:token')).toBe(true);
+		});
+
+		it('registers nothing outside the token prefix except the tunnel probe', () => {
+			// tokenlessPathHook redirects every other path before it reaches a
+			// route, so one registered here would never answer.
+			const outside = [...mockFastify.routes.keys()].filter(
+				(route) => !route.startsWith(`GET:/${securityToken}`)
+			);
+			expect(outside).toEqual([`GET:${TUNNEL_PROBE_PATH}`]);
 		});
 	});
 
-	describe('GET / (Root Redirect)', () => {
-		it('should redirect to website', async () => {
-			const route = mockFastify.getRoute('GET', '/');
+	describe('GET TUNNEL_PROBE_PATH', () => {
+		it('answers 204 with no body', async () => {
 			const reply = createMockReply();
-			await route!.handler({}, reply);
+			await mockFastify.getRoute('GET', TUNNEL_PROBE_PATH)!.handler({}, reply);
 
-			expect(reply.redirect).toHaveBeenCalledWith('https://runmaestro.ai', 302);
-		});
-	});
-
-	describe('GET /health', () => {
-		it('should return health status', async () => {
-			const route = mockFastify.getRoute('GET', '/health');
-			const result = await route!.handler();
-
-			expect(result.status).toBe('ok');
-			expect(result.timestamp).toBeDefined();
+			expect(reply.code).toHaveBeenCalledWith(204);
+			expect(reply.send).toHaveBeenCalledWith();
 		});
 	});
 
@@ -182,16 +185,6 @@ describe('StaticRoutes', () => {
 			expect(reply.send).toHaveBeenCalledWith(
 				expect.objectContaining({ error: 'Service Unavailable' })
 			);
-		});
-	});
-
-	describe('GET /:token (Invalid Token Catch-all)', () => {
-		it('should redirect to website for invalid token', async () => {
-			const route = mockFastify.getRoute('GET', '/:token');
-			const reply = createMockReply();
-			await route!.handler({ params: { token: 'invalid-token' } }, reply);
-
-			expect(reply.redirect).toHaveBeenCalledWith('https://runmaestro.ai', 302);
 		});
 	});
 
@@ -327,10 +320,7 @@ describe('StaticRoutes', () => {
 
 	describe('Social preview card', () => {
 		/** Serve the desktop index from a throwaway bundle and return the HTML. */
-		async function serveIndexWith(
-			request: unknown,
-			assetsPath: string | null = webAssetsPath
-		): Promise<string> {
+		async function serveIndexWith(request: unknown): Promise<string> {
 			const tempRoot = mkdtempSync(path.join(tmpdir(), 'maestro-og-'));
 			const tempDesktopPath = path.join(tempRoot, 'web-desktop');
 			mkdirSync(tempDesktopPath, { recursive: true });
@@ -340,7 +330,12 @@ describe('StaticRoutes', () => {
 					'<!doctype html><html><head><title>Maestro</title></head><body></body></html>',
 					'utf8'
 				);
-				const routes = new StaticRoutes(securityToken, assetsPath, tempDesktopPath, concertoToken);
+				const routes = new StaticRoutes(
+					securityToken,
+					webAssetsPath,
+					tempDesktopPath,
+					concertoToken
+				);
 				const fastify = createMockFastify();
 				routes.registerRoutes(fastify as any);
 
@@ -352,16 +347,16 @@ describe('StaticRoutes', () => {
 			}
 		}
 
-		it('injects an absolute og:image built from the request host', async () => {
-			// A crawler resolves og:image against nothing, so the URL has to name
-			// the host the link was actually shared as - which only the request
-			// knows, since one server answers on a LAN IP, on localhost, and
-			// through a tunnel.
-			const html = await serveIndexWith({ headers: { host: '192.168.1.39:8420' } });
+		it.each([
+			['a LAN host', { headers: { host: '192.168.1.39:8420' } }],
+			['no Host header', {}],
+		])('injects the same website-hosted card for %s', async (_label, request) => {
+			const html = await serveIndexWith(request);
 
-			expect(html).toContain('<meta property="og:image" content="http://192.168.1.39:8420/og.png"');
+			expect(html).toContain(`<meta property="og:image" content="${OG_IMAGE_URL}" />`);
 			expect(html).toContain('<meta property="og:title" content="Maestro" />');
 			expect(html).toContain('<meta name="twitter:card" content="summary_large_image" />');
+			expect(html).toContain('__MAESTRO_CONFIG__');
 		});
 
 		it('keeps the security token out of the card', async () => {
@@ -373,88 +368,8 @@ describe('StaticRoutes', () => {
 			expect(metaTags.length).toBeGreaterThan(0);
 			expect(metaTags.join('')).not.toContain(securityToken);
 		});
-
-		it('serves the page without a card when the request names no host', async () => {
-			// Degrades to the plain title rather than emitting a card pointing at
-			// a guessed origin. The page itself must still load.
-			const html = await serveIndexWith({});
-
-			expect(html).not.toContain('og:image');
-			expect(html).toContain('__MAESTRO_CONFIG__');
-			expect(html).toContain('<title>Maestro</title>');
-		});
-
-		it('returns 404 for /og.png when the web assets are not built', async () => {
-			const routes = new StaticRoutes(securityToken, null, webDesktopPath, concertoToken);
-			const fastify = createMockFastify();
-			routes.registerRoutes(fastify as any);
-
-			const reply = createMockReply();
-			await fastify.getRoute('GET', '/og.png')!.handler({}, reply);
-
-			expect(reply.code).toHaveBeenCalledWith(404);
-		});
-
-		it('answers /og.png rather than the invalid-token redirect', async () => {
-			// The one property the mock Fastify above cannot express. `/og.png`
-			// and `/:token` both match a single-segment path, and if the
-			// parametric route ever won, every crawler asking for the card would
-			// be redirected to the marketing site and the preview would render
-			// with a hole in it. Fastify resolves static ahead of parametric, so
-			// this asserts that ordering against the real router.
-			const tempRoot = mkdtempSync(path.join(tmpdir(), 'maestro-og-priority-'));
-			let server: FastifyInstance | null = null;
-			try {
-				writeFileSync(path.join(tempRoot, 'og-image.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
-
-				server = Fastify();
-				new StaticRoutes(securityToken, tempRoot, webDesktopPath, concertoToken).registerRoutes(
-					server
-				);
-				await server.ready();
-
-				const card = await server.inject({ method: 'GET', url: '/og.png' });
-				expect(card.statusCode).toBe(200);
-				expect(card.headers['content-type']).toContain('image/png');
-
-				// The catch-all still owns everything else that looks like a token.
-				const bogus = await server.inject({ method: 'GET', url: '/not-the-token' });
-				expect(bogus.statusCode).toBe(302);
-			} finally {
-				await server?.close();
-				rmSync(tempRoot, { recursive: true, force: true });
-			}
-		});
-
-		it('serves the card as a cacheable PNG', async () => {
-			const tempRoot = mkdtempSync(path.join(tmpdir(), 'maestro-og-asset-'));
-			mkdirSync(tempRoot, { recursive: true });
-			try {
-				const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-				writeFileSync(path.join(tempRoot, 'og-image.png'), bytes);
-
-				const routes = new StaticRoutes(securityToken, tempRoot, webDesktopPath, concertoToken);
-				const fastify = createMockFastify();
-				routes.registerRoutes(fastify as any);
-
-				const reply = createMockReply();
-				await fastify.getRoute('GET', '/og.png')!.handler({}, reply);
-
-				expect(reply.type).toHaveBeenCalledWith('image/png');
-				expect(reply.header).toHaveBeenCalledWith(
-					'Cache-Control',
-					expect.stringContaining('max-age')
-				);
-				// Sent as bytes, not through the utf-8 string cache - decoding a PNG
-				// as text corrupts it.
-				const sent = reply.send.mock.calls[0][0];
-				expect(Buffer.isBuffer(sent)).toBe(true);
-				expect(sent.equals(bytes)).toBe(true);
-			} finally {
-				rmSync(tempRoot, { recursive: true, force: true });
-			}
-		});
 	});
+
 	/**
 	 * The Web Login gate on the HTML surface.
 	 *
@@ -465,7 +380,7 @@ describe('StaticRoutes', () => {
 	 */
 	describe('Web Login gate', () => {
 		/** Serve the index from a throwaway bundle and return the mock reply. */
-		function serveIndex(request: unknown = { headers: {} }) {
+		async function serveIndex(request: unknown = { headers: {} }) {
 			const tempRoot = mkdtempSync(path.join(tmpdir(), 'maestro-login-gate-'));
 			const tempDesktopPath = path.join(tempRoot, 'web-desktop');
 			mkdirSync(tempDesktopPath, { recursive: true });
@@ -484,7 +399,7 @@ describe('StaticRoutes', () => {
 				const fastify = createMockFastify();
 				routes.registerRoutes(fastify as any);
 				const reply = createMockReply();
-				void fastify
+				await fastify
 					.getRoute('GET', `/${securityToken}/session/:sessionId`)!
 					.handler(request, reply);
 				return reply;
@@ -493,11 +408,11 @@ describe('StaticRoutes', () => {
 			}
 		}
 
-		it('redirects an unauthorized document request to the login page, carrying the URL it asked for', () => {
+		it('redirects an unauthorized document request to the login page, carrying the URL it asked for', async () => {
 			webLogin.required = true;
 			const asked = `/${securityToken}/session/abc`;
 
-			const reply = serveIndex({ headers: {}, url: asked });
+			const reply = await serveIndex({ headers: {}, url: asked });
 
 			expect(reply.redirect).toHaveBeenCalledWith(
 				`/${securityToken}/${WEB_LOGIN_PATHS.page}?next=${encodeURIComponent(asked)}`,
@@ -507,45 +422,265 @@ describe('StaticRoutes', () => {
 			expect(reply.send).not.toHaveBeenCalled();
 		});
 
-		it('serves the bundle to maestro-cli with no session', () => {
+		it('serves the bundle to maestro-cli with no session', async () => {
 			webLogin.required = true;
 			webLogin.cli = true;
 
-			const reply = serveIndex();
+			const reply = await serveIndex();
 
 			expect(reply.redirect).not.toHaveBeenCalled();
 			expect(reply.send).toHaveBeenCalled();
 		});
 
-		it('injects who the page was served to so the renderer can draw it', () => {
+		it('injects who the page was served to so the renderer can draw it', async () => {
 			webLogin.required = true;
 			webLogin.user = { id: 'u1', username: 'ada', displayName: 'Ada L' };
 
-			const html = serveIndex().send.mock.calls[0][0] as string;
+			const html = (await serveIndex()).send.mock.calls[0][0] as string;
 
 			expect(html).toContain('webLoginRequired: true');
 			expect(html).toContain('"username":"ada"');
 			expect(html).toContain('"displayName":"Ada L"');
 		});
 
-		it('reports a null user and a false flag when Web Login is off', () => {
-			const html = serveIndex().send.mock.calls[0][0] as string;
+		it('reports a null user and a false flag when Web Login is off', async () => {
+			const html = (await serveIndex()).send.mock.calls[0][0] as string;
 
 			expect(html).toContain('webLoginRequired: false');
 			expect(html).toContain('webLoginUser: null');
 		});
 
-		it('escapes a display name that would close the config script element', () => {
+		it('escapes a display name that would close the config script element', async () => {
 			// The only value in the injected config a person types. JSON.stringify
 			// does not escape `<`, so without the guard this ends the <script> and
 			// the rest lands in the document as markup.
 			webLogin.required = true;
 			webLogin.user = { id: 'u1', username: 'ada', displayName: '</script><img src=x>' };
 
-			const html = serveIndex().send.mock.calls[0][0] as string;
+			const html = (await serveIndex()).send.mock.calls[0][0] as string;
 
 			expect(html).not.toContain('</script><img src=x>');
 			expect(html).toContain('\\u003c/script>');
+		});
+
+		it("does not expand String.prototype.replace $' patterns from displayName", async () => {
+			webLogin.required = true;
+			webLogin.user = { id: 'u1', username: 'ada', displayName: "Ada $' $` $& $$" };
+
+			const html = (await serveIndex()).send.mock.calls[0][0] as string;
+
+			expect(html).toContain('"displayName":"Ada $\' $` $& $$"');
+			expect(html.match(/<\/body>/g)).toHaveLength(1);
+		});
+	});
+
+	describe('BREACH-safe compression and ETag on PWA static assets only', () => {
+		it('serves br/gzip + Vary + ETag/304 for sw.js and manifest.json while leaving token-injected index HTML uncompressed', async () => {
+			const { brotliDecompressSync, gunzipSync } = await import('node:zlib');
+			const tempRoot = mkdtempSync(path.join(tmpdir(), 'maestro-pwa-compress-'));
+			const swContent = `// service worker\n${'self.addEventListener("fetch", () => {});\n'.repeat(60)}`;
+			const manifestContent = JSON.stringify({
+				name: 'Maestro',
+				description: 'x'.repeat(1500),
+			});
+			const indexContent = `<!doctype html><html><head><title>Maestro</title></head><body>${'x'.repeat(2000)}</body></html>`;
+			let server: FastifyInstance | null = null;
+			try {
+				writeFileSync(path.join(tempRoot, 'sw.js'), swContent, 'utf8');
+				writeFileSync(path.join(tempRoot, 'manifest.json'), manifestContent, 'utf8');
+				writeFileSync(path.join(tempRoot, 'index.html'), indexContent, 'utf8');
+
+				server = Fastify();
+				new StaticRoutes(securityToken, tempRoot, tempRoot, concertoToken).registerRoutes(server);
+				await server.ready();
+
+				const swBr = await server.inject({
+					method: 'GET',
+					url: `/${securityToken}/sw.js`,
+					headers: { 'accept-encoding': 'br, gzip' },
+				});
+				expect(swBr.statusCode).toBe(200);
+				expect(swBr.headers['content-encoding']).toBe('br');
+				expect(swBr.headers.vary).toBe('Accept-Encoding');
+				expect(swBr.headers.etag).toMatch(/^W\/"/);
+				expect(brotliDecompressSync(swBr.rawPayload).toString('utf8')).toBe(swContent);
+
+				const sw304 = await server.inject({
+					method: 'GET',
+					url: `/${securityToken}/sw.js`,
+					headers: { 'if-none-match': String(swBr.headers.etag) },
+				});
+				expect(sw304.statusCode).toBe(304);
+
+				const manifestGzip = await server.inject({
+					method: 'GET',
+					url: `/${securityToken}/manifest.json`,
+					headers: { 'accept-encoding': 'gzip' },
+				});
+				expect(manifestGzip.statusCode).toBe(200);
+				expect(manifestGzip.headers['content-encoding']).toBe('gzip');
+				expect(manifestGzip.headers.vary).toBe('Accept-Encoding');
+				expect(gunzipSync(manifestGzip.rawPayload).toString('utf8')).toBe(manifestContent);
+
+				// BREACH guard: bare StaticRoutes without response compression leaves HTML uncompressed
+				// while still embedding a random 16-32 byte hex HTML comment mask.
+				const indexRes = await server.inject({
+					method: 'GET',
+					url: `/${securityToken}/`,
+					headers: { 'accept-encoding': 'br, gzip' },
+				});
+				expect(indexRes.statusCode).toBe(200);
+				expect(indexRes.headers['content-encoding']).toBeUndefined();
+				expect(indexRes.body).toContain(securityToken);
+				expect(indexRes.body).toMatch(/<!--[0-9a-f]{16,32}--><\/head>/);
+
+				// With registerResponseCompression wired (as in WebServer / Lite), /desktop/ HTML
+				// compresses with br/gzip + Vary while preserving the BREACH mask comment.
+				const compressedServer = Fastify();
+				registerResponseCompression(compressedServer);
+				new StaticRoutes(securityToken, tempRoot, tempRoot, concertoToken).registerRoutes(
+					compressedServer
+				);
+				await compressedServer.ready();
+				try {
+					const desktopBr = await compressedServer.inject({
+						method: 'GET',
+						url: `/${securityToken}/desktop/`,
+						headers: { 'accept-encoding': 'br, gzip' },
+					});
+					expect(desktopBr.statusCode).toBe(200);
+					expect(desktopBr.headers['content-encoding']).toBe('br');
+					expect(desktopBr.headers.vary).toContain('Accept-Encoding');
+					const decodedHtml = brotliDecompressSync(desktopBr.rawPayload).toString('utf8');
+					expect(decodedHtml).toContain(securityToken);
+					expect(decodedHtml).toMatch(/<!--[0-9a-f]{16,32}--><\/head>/);
+				} finally {
+					await compressedServer.close();
+				}
+
+				// clearStaticRouteCaches drops all cached static buffers cleanly (UF-8).
+				expect(getStaticRouteCacheStats().fileEntries).toBeGreaterThan(0);
+				clearStaticRouteCaches();
+				expect(getStaticRouteCacheStats()).toEqual({
+					fileEntries: 0,
+					fileBytes: 0,
+					indexTemplateEntries: 0,
+					indexTemplateBytes: 0,
+				});
+			} finally {
+				await server?.close();
+				rmSync(tempRoot, { recursive: true, force: true });
+			}
+		});
+
+		it('does not repopulate static route caches when in-flight async reads settle after clearStaticRouteCaches', async () => {
+			clearStaticRouteCaches();
+			const tempRoot = mkdtempSync(path.join(tmpdir(), 'maestro-static-inflight-'));
+			const indexPath = path.join(tempRoot, 'index.html');
+			const htmlBody =
+				'<!doctype html><html><head><title>Maestro</title></head><body>ok</body></html>';
+			writeFileSync(indexPath, htmlBody, 'utf8');
+
+			let releaseIndexRead!: () => void;
+			let indexReadStarted!: () => void;
+			const indexReadStartedPromise = new Promise<void>((resolve) => {
+				indexReadStarted = resolve;
+			});
+
+			fsHooks.readFile = (targetPath: unknown) => {
+				if (targetPath === indexPath) {
+					indexReadStarted();
+					return new Promise<string>((resolve) => {
+						releaseIndexRead = () => resolve(htmlBody);
+					});
+				}
+				throw new Error(`Unexpected readFile path: ${String(targetPath)}`);
+			};
+
+			try {
+				const routes = new StaticRoutes(securityToken, tempRoot, tempRoot, concertoToken);
+				const fastify = createMockFastify();
+				routes.registerRoutes(fastify as any);
+
+				const indexReply = createMockReply();
+				const pendingIndex = fastify.getRoute('GET', `/${securityToken}`)!.handler({}, indexReply);
+
+				await indexReadStartedPromise;
+
+				// Clear caches while the async read is still in flight (simulating WebServer.stop()).
+				clearStaticRouteCaches();
+
+				releaseIndexRead();
+				await pendingIndex;
+
+				// The in-flight request still completes normally, without repopulating the cleared cache.
+				expect(indexReply.type).toHaveBeenCalledWith('text/html');
+				expect(getStaticRouteCacheStats()).toEqual({
+					fileEntries: 0,
+					fileBytes: 0,
+					indexTemplateEntries: 0,
+					indexTemplateBytes: 0,
+				});
+
+				// Subsequent requests after clear repopulate caches normally.
+				fsHooks.readFile = null;
+				const freshReply = createMockReply();
+				await fastify.getRoute('GET', `/${securityToken}`)!.handler({}, freshReply);
+				expect(getStaticRouteCacheStats().indexTemplateEntries).toBe(1);
+			} finally {
+				fsHooks.readFile = null;
+				clearStaticRouteCaches();
+				rmSync(tempRoot, { recursive: true, force: true });
+			}
+		});
+
+		it('does not inflate fileCacheBytes when compressing an oversized (> 2 MiB) uncached PWA asset', async () => {
+			const { brotliDecompressSync, gunzipSync } = await import('node:zlib');
+			clearStaticRouteCaches();
+			const tempRoot = mkdtempSync(path.join(tmpdir(), 'maestro-pwa-oversized-'));
+			// Highly compressible > 2 MiB file: rejected by putFileCache, while its compressed
+			// variant is small enough to pass MAX_STATIC_CACHE_BYTES on its own.
+			const oversizedSw = `// oversized\n${'a'.repeat(2 * 1024 * 1024 + 1024)}`;
+			let server: FastifyInstance | null = null;
+			try {
+				writeFileSync(path.join(tempRoot, 'sw.js'), oversizedSw, 'utf8');
+				server = Fastify();
+				new StaticRoutes(securityToken, tempRoot, tempRoot, concertoToken).registerRoutes(server);
+				await server.ready();
+
+				const br1 = await server.inject({
+					method: 'GET',
+					url: `/${securityToken}/sw.js`,
+					headers: { 'accept-encoding': 'br' },
+				});
+				expect(br1.statusCode).toBe(200);
+				expect(br1.headers['content-encoding']).toBe('br');
+				expect(brotliDecompressSync(br1.rawPayload).toString('utf8')).toBe(oversizedSw);
+				expect(getStaticRouteCacheStats()).toMatchObject({ fileEntries: 0, fileBytes: 0 });
+
+				const gz1 = await server.inject({
+					method: 'GET',
+					url: `/${securityToken}/sw.js`,
+					headers: { 'accept-encoding': 'gzip' },
+				});
+				expect(gz1.statusCode).toBe(200);
+				expect(gz1.headers['content-encoding']).toBe('gzip');
+				expect(gunzipSync(gz1.rawPayload).toString('utf8')).toBe(oversizedSw);
+				expect(getStaticRouteCacheStats()).toMatchObject({ fileEntries: 0, fileBytes: 0 });
+
+				const br2 = await server.inject({
+					method: 'GET',
+					url: `/${securityToken}/sw.js`,
+					headers: { 'accept-encoding': 'br' },
+				});
+				expect(br2.statusCode).toBe(200);
+				expect(br2.headers['content-encoding']).toBe('br');
+				expect(getStaticRouteCacheStats()).toMatchObject({ fileEntries: 0, fileBytes: 0 });
+			} finally {
+				await server?.close();
+				clearStaticRouteCaches();
+				rmSync(tempRoot, { recursive: true, force: true });
+			}
 		});
 	});
 });

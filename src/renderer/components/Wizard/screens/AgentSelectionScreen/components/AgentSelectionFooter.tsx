@@ -1,4 +1,6 @@
 import type { Theme } from '../../../../../types';
+import { ShortcutKeys } from '../../../../ui/ShortcutKeys';
+import { Keycap } from '../../../../ui/Keycap';
 
 interface AgentSelectionFooterProps {
 	theme: Theme;
@@ -33,30 +35,19 @@ export function AgentSelectionFooter({
 			    retires anything carrying data-shortcut-hint. */}
 			<div className="flex justify-center gap-6" data-shortcut-hint="">
 				<span className="text-xs flex items-center gap-1" style={{ color: theme.colors.textDim }}>
-					<kbd
-						className="px-1.5 py-0.5 rounded text-xs"
-						style={{ backgroundColor: theme.colors.border }}
-					>
-						← → ↑ ↓
-					</kbd>
+					<ShortcutKeys theme={theme} keys={['←', '→', '↑', '↓']} size="sm" />
 					Navigate
 				</span>
 				<span className="text-xs flex items-center gap-1" style={{ color: theme.colors.textDim }}>
-					<kbd
-						className="px-1.5 py-0.5 rounded text-xs"
-						style={{ backgroundColor: theme.colors.border }}
-					>
+					<Keycap theme={theme} size="sm">
 						Tab
-					</kbd>
+					</Keycap>
 					Fields
 				</span>
 				<span className="text-xs flex items-center gap-1" style={{ color: theme.colors.textDim }}>
-					<kbd
-						className="px-1.5 py-0.5 rounded text-xs"
-						style={{ backgroundColor: theme.colors.border }}
-					>
+					<Keycap theme={theme} size="sm">
 						Enter
-					</kbd>
+					</Keycap>
 					Continue
 				</span>
 			</div>

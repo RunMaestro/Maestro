@@ -69,7 +69,7 @@ Every tab reads two sources, and so does the AI synopsis:
 - **This machine's agents**, including any whose process runs over SSH. A remote agent you drive from here is recorded here, so its runs are always covered.
 - **Peer Maestro instances** that worked on the same project from a different machine, via [Cross-Host Shared History](/history#cross-host-shared-history). Their entries carry the originating hostname, and their agents appear in the list named `Agent (hostname)`.
 
-The second source needs the sharing toggles turned on: **Sync history to remote** on the SSH agent here, and **This agent is remote-controlled** on the agent over there. Without them, Director's Notes sees only what this machine did.
+The second source needs the **Share history in the project folder** toggle turned on, both on the SSH agent here and on the agent over there. Without them, Director's Notes sees only what this machine did.
 
 ### AI Overview
 
@@ -111,6 +111,8 @@ The AI Overview renders the same synopsis two ways, switchable with the **Rich /
 
 You can set which mode opens by default in **Settings > Plugins > Director's Notes**; the in-tab toggle overrides it for the current session.
 
+When [Maestro Crew](./crew) is enabled, Rich Mode also renders a `$0` deterministic **Crew Shift Handoff (Standup)** card summarizing recent Crew efforts, audited VV delta, watchdog flags, and open `[CREW-PUSHBACK]` items with one-click **Open in Crew HQ** navigation.
+
 #### Jumping between sections
 
 Both reading modes carry the same table of contents as the Markdown file preview, in the same place (the round button at the bottom right) with the same behavior:
@@ -119,6 +121,7 @@ Both reading modes carry the same table of contents as the Markdown file preview
 - The first entry is focused when it opens, so <kbd>↑</kbd> / <kbd>↓</kbd> (plus <kbd>Home</kbd> / <kbd>End</kbd>) move through sections and scroll as you go.
 - Clicking an entry scrolls to that section and leaves the panel open, so you can jump a few times in a row.
 - **Top** and **Bottom** jump to the ends of the report.
+- Clicking the heading count in the panel header lists fewer heading levels.
 - <kbd>Esc</kbd> or a click outside dismisses it, leaving Director's Notes open.
 
 Rich mode lists the dashboard widgets followed by the narrative sections; Plain mode lists the narrative headings.

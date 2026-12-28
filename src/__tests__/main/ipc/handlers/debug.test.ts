@@ -6,6 +6,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain, dialog, BrowserWindow } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import Store from 'electron-store';
 import path from 'path';
 import {
@@ -14,25 +15,18 @@ import {
 } from '../../../../main/ipc/handlers/debug';
 import * as debugPackage from '../../../../main/debug-package';
 import * as profiling from '../../../../main/profiling';
+import { requestNewAITabWithPrompt } from '../../../../main/utils/new-ai-tab-request';
 import fs from 'fs';
 import { AgentDetector } from '../../../../main/agents';
 import { ProcessManager } from '../../../../main/process-manager';
 import { WebServer } from '../../../../main/web-server';
 
 // Mock electron's ipcMain and dialog
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-	dialog: {
-		showSaveDialog: vi.fn(),
-	},
-	app: {
-		getPath: vi.fn().mockReturnValue('/Users/test/Desktop'),
-	},
-	BrowserWindow: vi.fn(),
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron({
+		app: { getPath: vi.fn().mockReturnValue('/Users/test/Desktop') },
+	})
+);
 
 // Mock path module
 vi.mock('path', () => ({
@@ -48,13 +42,26 @@ vi.mock('../../../../main/debug-package', () => ({
 	previewDebugPackage: vi.fn(),
 }));
 
-// Mock the profiling module (Chromium contentTracing state machine)
+// Mock the profiling module (Chromium contentTracing state machine). The trace
+// bundle check runs against the real file system in profiling/feedback-trace.test.ts.
 vi.mock('../../../../main/profiling', () => ({
 	startProfiling: vi.fn(),
 	stopProfiling: vi.fn(),
 	getProfilingStatus: vi.fn(),
 	setProfilingAutoStopHandler: vi.fn(),
 	finalizeCapture: vi.fn(),
+	checkFeedbackTraceBundle: vi.fn(),
+	recordFeedbackTraceBundle: vi.fn(),
+	forgetFeedbackTraceBundle: vi.fn(),
+	feedbackTraceBundlePath: vi.fn(
+		(timestamp: string) => `/Users/test/Desktop/maestro-profile-${timestamp}.zip`
+	),
+	handOffProfileToAgent: vi.fn(),
+}));
+
+// The one main-process "new AI tab with prompt" path a profile hand-off rides.
+vi.mock('../../../../main/utils/new-ai-tab-request', () => ({
+	requestNewAITabWithPrompt: vi.fn(),
 }));
 
 // Mock fs so temp-file cleanup (fs.promises.unlink) is observable
@@ -63,18 +70,9 @@ vi.mock('fs', () => {
 	return { default: { promises: { unlink } }, promises: { unlink } };
 });
 
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 describe('debug IPC handlers', () => {
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	let mockMainWindow: BrowserWindow;
 	let mockAgentDetector: AgentDetector;
 	let mockProcessManager: ProcessManager;
@@ -88,11 +86,7 @@ describe('debug IPC handlers', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 
-		// Capture all registered handlers
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		// Setup mock main window
 		mockMainWindow = {} as BrowserWindow;
@@ -384,6 +378,134 @@ describe('debug IPC handlers', () => {
 		});
 	});
 
+	describe('profiling start options and hand-off', () => {
+		const target = { agentId: 'agent-1', agentName: 'Maestro' };
+
+		beforeEach(() => {
+			mockMainWindow = {
+				isDestroyed: () => false,
+				webContents: { send: vi.fn(), isDestroyed: () => false },
+			} as unknown as BrowserWindow;
+			vi.mocked(profiling.getProfilingStatus).mockReturnValue({
+				active: true,
+				startedAt: 1,
+				elapsedMs: 0,
+				categories: [],
+				bufferPercent: 0,
+				peakBufferPercent: 0,
+				bufferSizeKb: 1,
+				autoStopRequested: false,
+				autoStopReason: null,
+				maxDurationMs: 60_000,
+				remainingMs: 60_000,
+				sendTo: target,
+				unavailableReason: null,
+			});
+		});
+
+		it('starts a desktop recording with the cap and target from the dialog', async () => {
+			const result = await handlers.get('debug:startProfiling')!({} as any, {
+				maxDurationMs: 60_000,
+				sendTo: target,
+			});
+
+			expect(profiling.startProfiling).toHaveBeenCalledWith(undefined, 'desktop', {
+				maxDurationMs: 60_000,
+				sendTo: target,
+			});
+			expect(result).toMatchObject({ success: true, maxDurationMs: 60_000, sendTo: target });
+		});
+
+		it('returns the reason when a start is refused', async () => {
+			vi.mocked(profiling.startProfiling).mockRejectedValueOnce(new Error('helper stopped'));
+			const result = await handlers.get('debug:startProfiling')!({} as any);
+			expect(result).toMatchObject({
+				success: false,
+				error: expect.stringContaining('helper stopped'),
+			});
+		});
+
+		it('drops a malformed start payload to no cap and no target', async () => {
+			await handlers.get('debug:startProfiling')!({} as any, { maxDurationMs: -5, sendTo: 'x' });
+
+			expect(profiling.startProfiling).toHaveBeenCalledWith(undefined, 'desktop', {
+				maxDurationMs: null,
+				sendTo: null,
+			});
+		});
+
+		it('hands the saved bundle to the target in a new background tab', async () => {
+			vi.mocked(profiling.stopProfiling).mockResolvedValue({
+				durationMs: 60_000,
+				categories: [],
+				peakBufferPercent: 0.4,
+				autoStopped: true,
+				autoStopReason: 'time-limit',
+				bufferExhausted: false,
+				sendTo: target,
+			});
+			vi.mocked(profiling.finalizeCapture).mockResolvedValue({
+				path: '/Users/test/Desktop/maestro-profile-x.zip',
+				bundleSizeBytes: 5000,
+				traceSizeBytes: 9000,
+			});
+			const handoff = { ...target, delivered: true };
+			vi.mocked(profiling.handOffProfileToAgent).mockResolvedValue(handoff);
+			vi.mocked(requestNewAITabWithPrompt).mockResolvedValue({ success: true, tabId: 't1' });
+
+			// A backgrounded run skips the save dialog, as an auto-stop does.
+			const stop = handlers.get('debug:stopProfiling')!({} as any);
+			await handlers.get('debug:profilingRunInBackground')!({} as any);
+			const result = await stop;
+
+			expect(profiling.handOffProfileToAgent).toHaveBeenCalledWith(
+				'/Users/test/Desktop/maestro-profile-x.zip',
+				target,
+				expect.any(Function)
+			);
+			expect(result).toMatchObject({
+				success: true,
+				path: '/Users/test/Desktop/maestro-profile-x.zip',
+				autoStopReason: 'time-limit',
+				handoff,
+			});
+
+			// The sender is the canonical new-tab path, in the background.
+			const send = vi.mocked(profiling.handOffProfileToAgent).mock.calls[0][2];
+			await send('agent-1', 'Analyze this', true);
+			expect(requestNewAITabWithPrompt).toHaveBeenCalledWith(
+				expect.any(Function),
+				'agent-1',
+				'Analyze this',
+				true
+			);
+		});
+
+		it('hands nothing off when no target was chosen', async () => {
+			vi.mocked(profiling.stopProfiling).mockResolvedValue({
+				durationMs: 1000,
+				categories: [],
+				peakBufferPercent: 0.1,
+				autoStopped: false,
+				autoStopReason: null,
+				bufferExhausted: false,
+				sendTo: null,
+			});
+			vi.mocked(profiling.finalizeCapture).mockResolvedValue({
+				path: '/Users/test/Desktop/maestro-profile-y.zip',
+				bundleSizeBytes: 1,
+				traceSizeBytes: 1,
+			});
+
+			const stop = handlers.get('debug:stopProfiling')!({} as any);
+			await handlers.get('debug:profilingRunInBackground')!({} as any);
+			const result = await stop;
+
+			expect(profiling.handOffProfileToAgent).not.toHaveBeenCalled();
+			expect(result).toMatchObject({ success: true, handoff: null });
+		});
+	});
+
 	describe('debug:stopProfilingToFile', () => {
 		it('bundles the trace to a temp zip without a save dialog', async () => {
 			vi.mocked(profiling.stopProfiling).mockResolvedValue({
@@ -402,15 +524,24 @@ describe('debug IPC handlers', () => {
 
 			expect(dialog.showSaveDialog).not.toHaveBeenCalled();
 			expect(profiling.stopProfiling).toHaveBeenCalled();
+			// The bundle is named by the profiling module, from the capture timestamp,
+			// so it is a name the feedback trace check accepts.
+			expect(profiling.feedbackTraceBundlePath).toHaveBeenCalledWith(
+				expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}$/)
+			);
+			const bundlePath = vi.mocked(profiling.feedbackTraceBundlePath).mock.results[0].value;
 			// finalizeCapture now takes the whole stop outcome, so the bundle's
 			// metadata can record buffer pressure and whether the watchdog ended it.
 			expect(profiling.finalizeCapture).toHaveBeenCalledWith(
 				expect.stringContaining('maestro-trace-'),
-				expect.stringContaining('maestro-profile-'),
+				bundlePath,
 				expect.objectContaining({ durationMs: 1500, categories: ['devtools.timeline'] })
 			);
-			// Raw trace temp file is cleaned up after bundling.
+			// Raw trace temp file is cleaned up after bundling, and the bundle is registered.
 			expect(fs.promises.unlink).toHaveBeenCalledWith(expect.stringContaining('maestro-trace-'));
+			expect(profiling.recordFeedbackTraceBundle).toHaveBeenCalledWith(
+				'/Users/test/Desktop/maestro-profile-x.zip'
+			);
 			expect(result).toMatchObject({
 				success: true,
 				path: '/Users/test/Desktop/maestro-profile-x.zip',
@@ -422,24 +553,52 @@ describe('debug IPC handlers', () => {
 	});
 
 	describe('debug:discardTrace', () => {
-		it('deletes a temp maestro trace zip', async () => {
+		it('deletes the real path of a trace bundle that passes the check', async () => {
 			const handler = handlers.get('debug:discardTrace');
 			expect(handler).toBeDefined();
-			const target = '/Users/test/Desktop/maestro-profile-abc.zip';
+			const target = '/Users/test/Desktop/maestro-profile-2026-11-24T12-34-56.zip';
+			const realPath = '/private/Users/test/Desktop/maestro-profile-2026-11-24T12-34-56.zip';
+			vi.mocked(profiling.checkFeedbackTraceBundle).mockResolvedValue({ ok: true, realPath });
+
 			const result = await handler!({} as any, target);
 
-			expect(fs.promises.unlink).toHaveBeenCalledWith(target);
+			expect(profiling.checkFeedbackTraceBundle).toHaveBeenCalledWith(target);
+			expect(fs.promises.unlink).toHaveBeenCalledWith(realPath);
+			expect(fs.promises.unlink).toHaveBeenCalledTimes(1);
+			expect(profiling.forgetFeedbackTraceBundle).toHaveBeenCalledWith(realPath);
 			expect(result.success).toBe(true);
 		});
 
-		it('refuses paths outside the temp dir or with the wrong name', async () => {
+		it('deletes nothing when the path fails the check', async () => {
 			const handler = handlers.get('debug:discardTrace');
-			const bad = await handler!({} as any, '/etc/passwd');
-			const wrongName = await handler!({} as any, '/Users/test/Desktop/other.zip');
+			vi.mocked(profiling.checkFeedbackTraceBundle).mockResolvedValue({
+				ok: false,
+				reason: 'not in the folder Maestro writes traces to',
+			});
+			// A `..` path that a prefix check on the temp folder would have let through.
+			const climbing = '/Users/test/Desktop/../Documents/maestro-profile-2026-11-24T12-34-56.zip';
 
+			const bad = await handler!({} as any, '/etc/passwd');
+			const escaped = await handler!({} as any, climbing);
+
+			expect(profiling.checkFeedbackTraceBundle).toHaveBeenCalledWith(climbing);
 			expect(fs.promises.unlink).not.toHaveBeenCalled();
 			expect(bad.success).toBe(false);
-			expect(wrongName.success).toBe(false);
+			expect(escaped.success).toBe(false);
+		});
+
+		it('retains registration and reports failure when unlink fails with a non-ENOENT error', async () => {
+			const handler = handlers.get('debug:discardTrace');
+			const target = '/Users/test/Desktop/maestro-profile-2026-11-24T12-34-56.zip';
+			const realPath = '/private/Users/test/Desktop/maestro-profile-2026-11-24T12-34-56.zip';
+			vi.mocked(profiling.checkFeedbackTraceBundle).mockResolvedValue({ ok: true, realPath });
+			const eacces = Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+			vi.mocked(fs.promises.unlink).mockRejectedValueOnce(eacces);
+
+			const result = await handler!({} as any, target);
+
+			expect(result.success).toBe(false);
+			expect(profiling.forgetFeedbackTraceBundle).not.toHaveBeenCalled();
 		});
 	});
 

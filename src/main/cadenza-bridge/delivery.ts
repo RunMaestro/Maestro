@@ -1,4 +1,4 @@
-import { deliverCadenzaToHud } from '../app-lifecycle';
+import { deliverCadenzaToHud } from '../app-lifecycle/cadenza-hud-window';
 import type { CadenzaBridgeDependencies } from './types';
 
 /**

@@ -27,6 +27,16 @@
  *     wheel and a horizontal scale), and a caption naming the keys was the only
  *     thing on screen that had to be read rather than seen.
  *
+ * Cmd/Ctrl+R (or the icon beside MODEL) re-reads the model list past the
+ * cache, for a model installed since the list loaded. It is a chord rather
+ * than a bare R because every bare letter is already a type-to-jump, and the
+ * app's own Cmd+R (read-only toggle) is blocked while a modal is open.
+ *
+ * On a Codex account with Daybreak, a switch above the wheel (Space) turns it on
+ * or off for this tab, and each model says whether it supports it. Like the two
+ * axes it is a draft until Enter. A model without Daybreak turns it off on
+ * commit; the switch refuses to go on while such a model is selected.
+ *
  * Typing a letter jumps the wheel to the matching model, which is what makes a
  * thirty-model catalog usable without arrowing through it. Repeating the same
  * letter walks every model that starts with it.
@@ -40,29 +50,42 @@
  *
  * Options and the tab > session > agent-default ladder come from the same hook
  * and resolver the composer pills use, so the two surfaces can't disagree about
- * what this agent offers or what the tab is currently running. Effort is
- * agent-scoped rather than model-scoped, which matches the underlying CLIs: a
- * model that ignores reasoning effort simply drops the flag.
+ * what this agent offers or what the tab is currently running. Grok discovery
+ * follows the selected account and model; unqualified options remain editable
+ * as manual values.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Gauge, Sparkles } from 'lucide-react';
+import { Gauge, RefreshCw, Sparkles } from 'lucide-react';
 import { isCoarsePointer } from '../utils/touch';
 import type { Theme } from '../types';
+import type { AgentDiscoveryRequest } from '../../shared/types';
+import { FormInput } from './ui/FormInput';
+import { isEditingTextTarget } from '../utils/editableTarget';
+import { isImeComposing } from '../utils/ime';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { useModalLayer } from '../hooks/ui/useModalLayer';
 import { useFocusOnMount } from '../hooks/utils/useFocusAfterRender';
 import {
 	useAgentModelEffortOptions,
+	modelPickerRows,
 	resolveModelEffort,
+	shownModelEffort,
 } from '../hooks/agent/useAgentModelEffortOptions';
 import { getModelFamily } from '../utils/modelFamily';
+import { formatShortcutKeys } from '../utils/shortcutFormatter';
 import { readableTextOn } from '../../shared/colorContrast';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import { getTabDisplayName } from '../utils/tabHelpers';
 import { selectActiveSession, useSessionStore } from '../stores/sessionStore';
 import { useTabStore } from '../stores/tabStore';
+import { useCodexDaybreak, useDaybreakSwitch } from '../hooks/agent/useCodexDaybreak';
+import { pickTabModel } from '../services/codexDaybreak';
+import { DaybreakModelMark, DaybreakSwitchRow } from './shared/CodexDaybreak';
+import { Keycap } from './ui/Keycap';
+import { ShortcutKeys } from './ui/ShortcutKeys';
+import { EscCloseButton } from './ui/EscCloseButton';
 
 export interface ModelEffortModalProps {
 	theme: Theme;
@@ -113,6 +136,12 @@ const TYPEAHEAD_RESET_MS = 900;
  * to keep closing the window, and swallowing it here would trap the user
  * inside the console.
  */
+/** Cmd/Ctrl+R: re-read the model list. Shift or Alt makes it some other chord. */
+const REFRESH_KEYS = ['Meta', 'r'];
+function isRefreshKey(e: React.KeyboardEvent): boolean {
+	return (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'r';
+}
+
 function isTypeaheadKey(e: React.KeyboardEvent): boolean {
 	return e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey && e.key !== ' ';
 }
@@ -157,16 +186,104 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 	const tab = activeSession?.aiTabs.find((t) => t.id === tabId);
 	const agentId = activeSession?.toolType;
 
-	const { models, efforts, defaultModel, defaultEffort, loaded } =
-		useAgentModelEffortOptions(agentId);
-	const { model: currentModel, effort: currentEffort } = resolveModelEffort(tab, activeSession, {
+	const sessionId = activeSession?.id;
+	const [picked, setPicked] = useState<{
+		sessionId?: string;
+		agentId?: string;
+		tabId: string;
+		model: string | null;
+		effort: string | null;
+		daybreak: boolean | null;
+	}>({ sessionId, agentId, tabId, model: null, effort: null, daybreak: null });
+	const sameTarget =
+		picked.sessionId === sessionId && picked.agentId === agentId && picked.tabId === tabId;
+	const pickedModel = sameTarget ? picked.model : null;
+	const pickedEffort = sameTarget ? picked.effort : null;
+	const pickedDaybreak = sameTarget ? picked.daybreak : null;
+	const updatePicked = useCallback(
+		(patch: Partial<Pick<typeof picked, 'model' | 'effort' | 'daybreak'>>) =>
+			setPicked({
+				sessionId,
+				agentId,
+				tabId,
+				model: pickedModel,
+				effort: pickedEffort,
+				daybreak: pickedDaybreak,
+				...patch,
+			}),
+		[sessionId, agentId, tabId, pickedModel, pickedEffort, pickedDaybreak]
+	);
+	const setPickedModel = useCallback((model: string) => updatePicked({ model }), [updatePicked]);
+	const setPickedEffort = useCallback((effort: string) => updatePicked({ effort }), [updatePicked]);
+	const setPickedDaybreak = useCallback(
+		(daybreak: boolean) => updatePicked({ daybreak }),
+		[updatePicked]
+	);
+	const discoveryContext = useMemo<AgentDiscoveryRequest['context'] | undefined>(() => {
+		if (!activeSession?.cwd?.trim() || !tab) return undefined;
+		const selection = resolveModelEffort(
+			{
+				customModel: pickedModel ?? tab.customModel,
+				customEffort: pickedEffort ?? tab.customEffort,
+			},
+			activeSession,
+			{ defaultModel: '', defaultEffort: '' }
+		);
+		return {
+			kind: 'draft',
+			cwd: activeSession.cwd,
+			customPath: activeSession.customPath,
+			customEnvVars: activeSession.customEnvVars,
+			model: selection.model || undefined,
+			effort: selection.effort || undefined,
+			sessionSshRemoteConfig: activeSession.sessionSshRemoteConfig,
+			sshRemoteId: activeSession.sshRemoteId,
+		};
+	}, [
+		activeSession?.id,
+		activeSession?.toolType,
+		activeSession?.cwd,
+		activeSession?.customPath,
+		activeSession?.customEnvVars,
+		activeSession?.customModel,
+		activeSession?.customEffort,
+		activeSession?.sessionSshRemoteConfig,
+		activeSession?.sshRemoteId,
+		tab?.id,
+		tab?.customModel,
+		tab?.customEffort,
+		pickedModel,
+		pickedEffort,
+	]);
+	const {
+		models: offeredModels,
+		codexAccess,
+		efforts,
 		defaultModel,
 		defaultEffort,
-	});
+		loaded,
+		modelStatus,
+		effortStatus,
+		refreshModels,
+		refreshingModels,
+	} = useAgentModelEffortOptions(agentId, discoveryContext, activeSession);
+	const manualGrokOptions = agentId === 'grok';
+	const { model: currentModel, effort: currentEffort } = shownModelEffort(
+		agentId,
+		resolveModelEffort(tab, activeSession, { defaultModel, defaultEffort })
+	);
+
+	const daybreak = useCodexDaybreak(
+		codexAccess,
+		tab?.cyberAccessProgram ?? activeSession?.cyberAccessProgram,
+		activeSession?.cyberAccessProgram,
+		activeSession?.customModel || defaultModel
+	);
+	const models = daybreak?.models ?? offeredModels;
 
 	// '' (inherit the agent default) is always offered as the first choice, the
 	// same way the composer pills offer it.
-	const modelOptions = useMemo(() => (models.includes('') ? models : ['', ...models]), [models]);
+	const modelOptions = useMemo(() => modelPickerRows(models, currentModel), [models, currentModel]);
 	const effortOptions = useMemo(() => {
 		if (efforts.length === 0) return [];
 		return efforts.includes('') ? efforts : ['', ...efforts];
@@ -177,11 +294,13 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 	// leave a window right after open where the highlight sits on '(default)'
 	// because the option lists hadn't landed yet - and an Enter inside that
 	// window would clear the override the user came here to nudge.
-	const [pickedModel, setPickedModel] = useState<string | null>(null);
-	const [pickedEffort, setPickedEffort] = useState<string | null>(null);
-
 	const selectedModel = pickedModel ?? currentModel;
 	const selectedEffort = pickedEffort ?? currentEffort;
+	const draftDaybreak = useMemo(
+		() => daybreak && { ...daybreak, on: pickedDaybreak ?? daybreak.on },
+		[daybreak, pickedDaybreak]
+	);
+	const daybreakSwitch = useDaybreakSwitch(draftDaybreak, selectedModel, setPickedDaybreak);
 
 	// Where the selection sits in each list. -1 (a value the agent no longer
 	// offers, or a list that hasn't loaded) falls back to the first row so the
@@ -191,7 +310,9 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 
 	const containerRef = useRef<HTMLDivElement>(null);
 	useFocusOnMount(containerRef, 0);
-	useModalLayer(MODAL_PRIORITIES.MODEL_EFFORT, 'Change model and effort', onClose);
+	useModalLayer(MODAL_PRIORITIES.MODEL_EFFORT, 'Change model and effort', onClose, {
+		containerRef,
+	});
 
 	// Type-to-jump. Letters accumulate into a short-lived prefix so 'son' lands
 	// on sonnet, while the same letter pressed repeatedly cycles through every
@@ -220,7 +341,7 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 			const match = findTypeaheadMatch(modelOptions, typedRef.current, from);
 			if (match >= 0) setPickedModel(modelOptions[match]);
 		},
-		[modelOptions, modelIndex]
+		[modelOptions, modelIndex, setPickedModel]
 	);
 
 	const stepModel = useCallback(
@@ -230,7 +351,7 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 				modelOptions[(modelIndex + delta + modelOptions.length) % modelOptions.length]
 			);
 		},
-		[modelOptions, modelIndex]
+		[modelOptions, modelIndex, setPickedModel]
 	);
 
 	const stepEffort = useCallback(
@@ -240,7 +361,7 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 				effortOptions[(effortIndex + delta + effortOptions.length) % effortOptions.length]
 			);
 		},
-		[effortOptions, effortIndex]
+		[effortOptions, effortIndex, setPickedEffort]
 	);
 
 	/**
@@ -255,18 +376,35 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 	 */
 	const handleConfirm = useCallback(
 		(overrides?: { model?: string; effort?: string }) => {
-			const { setTabModel, setTabEffort } = useTabStore.getState();
-			setTabModel(tabId, (overrides?.model ?? selectedModel) || undefined);
-			if (effortOptions.length > 0) {
+			if (!tab) return;
+			pickTabModel(tabId, overrides?.model ?? selectedModel, daybreak, draftDaybreak?.on);
+			if (manualGrokOptions || effortOptions.length > 0) {
+				const { setTabEffort } = useTabStore.getState();
 				setTabEffort(tabId, (overrides?.effort ?? selectedEffort) || undefined);
 			}
 			onClose();
 		},
-		[tabId, selectedModel, selectedEffort, effortOptions.length, onClose]
+		[
+			tab,
+			tabId,
+			selectedModel,
+			selectedEffort,
+			manualGrokOptions,
+			effortOptions.length,
+			daybreak,
+			draftDaybreak,
+			onClose,
+		]
 	);
 
 	const handleKeyDown = useCallback(
 		(e: React.KeyboardEvent) => {
+			if (
+				isEditingTextTarget(e.target) ||
+				e.target instanceof HTMLSelectElement ||
+				(manualGrokOptions && e.key !== 'Enter')
+			)
+				return;
 			// Arrows wrap at both ends: on a short effort scale, running off the end
 			// and coming back around is faster than reversing direction.
 			if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -278,9 +416,20 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 				e.preventDefault();
 				stepEffort(e.key === 'ArrowRight' ? 1 : -1);
 			} else if (e.key === 'Enter') {
+				if (isImeComposing(e)) {
+					e.stopPropagation();
+					return;
+				}
 				e.preventDefault();
 				e.stopPropagation();
 				handleConfirm();
+			} else if (e.key === ' ' && daybreak) {
+				e.preventDefault();
+				daybreakSwitch.toggle();
+			} else if (isRefreshKey(e)) {
+				e.preventDefault();
+				e.stopPropagation();
+				if (!refreshingModels) void refreshModels();
 			} else if (isTypeaheadKey(e)) {
 				// A printable key with no command modifier is a jump, not a
 				// shortcut. Checking the modifiers matters: Cmd+W must still reach
@@ -289,7 +438,19 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 				jumpToTyped(e.key);
 			}
 		},
-		[modelOptions.length, effortOptions.length, stepModel, stepEffort, handleConfirm, jumpToTyped]
+		[
+			manualGrokOptions,
+			modelOptions.length,
+			effortOptions.length,
+			stepModel,
+			stepEffort,
+			handleConfirm,
+			jumpToTyped,
+			refreshModels,
+			refreshingModels,
+			daybreak,
+			daybreakSwitch,
+		]
 	);
 
 	// Trackpad scrolling over the wheel. Deltas are accumulated so a light
@@ -391,6 +552,7 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 				}}
 			>
 				<span className="truncate">{model || DEFAULT_LABEL}</span>
+				<DaybreakModelMark theme={theme} control={draftDaybreak} model={model} />
 				{isCurrent && !isSelected && (
 					<span
 						className="w-1 h-1 rounded-full shrink-0"
@@ -491,7 +653,7 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 
 				{/* What's being retuned */}
 				<div
-					className="relative flex items-center gap-2 text-2xs uppercase tracking-[0.18em] min-w-0"
+					className="relative w-full flex items-center justify-center gap-2 text-2xs uppercase tracking-[0.18em] min-w-0 px-12"
 					style={{ color: theme.colors.textDim }}
 				>
 					<span className="truncate">
@@ -499,13 +661,92 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 					</span>
 					{agentId && (
 						<>
-							<span className="opacity-40">&middot;</span>
-							<span className="shrink-0 opacity-70">{getAgentDisplayName(agentId)}</span>
+							<span className="opacity-60">&middot;</span>
+							<span className="shrink-0">{getAgentDisplayName(agentId)}</span>
 						</>
 					)}
+					<div
+						className="absolute right-0 top-1/2 -translate-y-1/2"
+						onMouseDown={(e) => e.preventDefault()}
+						// Enter and Space on Close press Close. The console's own keys would
+						// apply the selection instead.
+						onKeyDown={(e) => {
+							if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
+						}}
+					>
+						<EscCloseButton theme={theme} onClose={onClose} label="Close (Esc)" />
+					</div>
 				</div>
 
-				{hasNothingToTune ? (
+				{manualGrokOptions ? (
+					<div className="relative w-full flex flex-col gap-4">
+						{(['model', 'effort'] as const).map((key) => {
+							const status = key === 'model' ? modelStatus : effortStatus;
+							const options = key === 'model' ? models : efforts;
+							const label = key === 'model' ? 'Model' : 'Effort';
+							const setValue = key === 'model' ? setPickedModel : setPickedEffort;
+							return (
+								<FormInput
+									key={key}
+									theme={theme}
+									label={label}
+									value={key === 'model' ? selectedModel : selectedEffort}
+									onChange={setValue}
+									onSubmit={handleConfirm}
+									onKeyDown={(e) => {
+										if (e.key === 'Enter' && isImeComposing(e)) {
+											e.stopPropagation();
+										}
+									}}
+									placeholder={DEFAULT_LABEL}
+									helperText={
+										status === 'discovered'
+											? undefined
+											: status === 'configured-fallback'
+												? `Only the configured ${key} is known. Keep or enter ${key === 'model' ? 'a model' : 'an effort'} manually.`
+												: `${label} discovery unavailable. Keep or enter ${key === 'model' ? 'a model' : 'an effort'} manually.`
+									}
+									addon={
+										status === 'discovered' && options.length > 0 ? (
+											<select
+												aria-label={`Suggested ${key} values`}
+												value=""
+												onChange={(e) => setValue(e.target.value)}
+												style={{
+													backgroundColor: theme.colors.bgMain,
+													color: theme.colors.textMain,
+												}}
+											>
+												<option value="" disabled>
+													Suggestions
+												</option>
+												{options.filter(Boolean).map((value) => (
+													<option key={value} value={value}>
+														{value}
+													</option>
+												))}
+											</select>
+										) : undefined
+									}
+								/>
+							);
+						})}
+						<button
+							type="button"
+							onClick={() => handleConfirm()}
+							className="self-end px-3 py-1 rounded text-xs"
+							style={{
+								backgroundColor: theme.colors.accent,
+								color: readableTextOn(theme.colors.accent, [
+									theme.colors.textMain,
+									theme.colors.bgMain,
+								]),
+							}}
+						>
+							Apply
+						</button>
+					</div>
+				) : hasNothingToTune ? (
 					<div className="relative text-xs py-10" style={{ color: theme.colors.textDim }}>
 						This agent exposes no model or effort options.
 					</div>
@@ -524,7 +765,52 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 								>
 									<Sparkles className="w-3 h-3" style={{ color: theme.colors.accent }} />
 									<span>Model</span>
+									<button
+										type="button"
+										onClick={() => void refreshModels()}
+										// Keep focus on the console: it owns the arrow keys, and
+										// a focused button would put a ring on screen and take
+										// Space for itself.
+										onMouseDown={(e) => e.preventDefault()}
+										tabIndex={-1}
+										disabled={refreshingModels}
+										className="ml-1 flex items-center gap-1 rounded px-1 py-0.5 normal-case tracking-normal transition-opacity opacity-70 hover:opacity-100 disabled:cursor-default"
+										style={{
+											color: theme.colors.accent,
+											backgroundColor: `${theme.colors.accent}14`,
+											border: `1px solid ${theme.colors.accent}40`,
+										}}
+										title={`Re-read the model list (${formatShortcutKeys(REFRESH_KEYS)})`}
+										aria-label="Refresh model list"
+										aria-busy={refreshingModels}
+										data-testid="model-effort-refresh"
+									>
+										<RefreshCw className={`w-3 h-3 ${refreshingModels ? 'animate-spin' : ''}`} />
+										<span>Refresh</span>
+										<span data-shortcut-hint="">
+											<ShortcutKeys theme={theme} keys={REFRESH_KEYS} size="sm" />
+										</span>
+									</button>
 								</div>
+
+								{draftDaybreak && (
+									// Keep focus on the console, as Refresh does.
+									<div className="w-64" onMouseDown={(e) => e.preventDefault()}>
+										<DaybreakSwitchRow
+											theme={theme}
+											on={draftDaybreak.on}
+											onToggle={daybreakSwitch.toggle}
+											refusal={daybreakSwitch.refusal}
+											hint={
+												<span data-shortcut-hint="">
+													<Keycap theme={theme} size="sm">
+														Space
+													</Keycap>
+												</span>
+											}
+										/>
+									</div>
+								)}
 
 								<div
 									className="relative w-full"

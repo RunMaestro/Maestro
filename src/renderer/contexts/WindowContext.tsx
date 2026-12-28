@@ -38,12 +38,17 @@ import {
 } from 'react';
 import { formatWindowTitle, type WindowInfo } from '../../shared/window-types';
 import type { WindowCommandResult } from '../../shared/windowCommands';
-import { useSessionStore } from '../stores/sessionStore';
+import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
+import { selectNeedsInputCount, useSessionStore } from '../stores/sessionStore';
 import { notifyToast } from '../stores/notificationStore';
 import { selectGroupsPlusEnabled, useSettingsStore } from '../stores/settingsStore';
 import { collectGroupAgentIds } from '../utils/windowTargets';
 import { runRemoteWindowCommand } from '../services/windowCommands';
 import { isWebDesktop } from '../utils/runtimeContext';
+import { projectStationSidebar, stationRemoteOfGroup } from '../hooks/federation/useStationSidebar';
+import { useFederationStationStore } from '../services/federationStations';
+import { usePeerMirrorStore } from '../stores/peerMirrorStore';
+import type { Session } from '../types';
 
 /**
  * Reads the `windowId` query param from the renderer URL. Returns `null` for
@@ -196,6 +201,70 @@ export interface WindowMoveResult {
 	error?: string;
 }
 
+/** Read each window's visible station relationships, retaining raw local worktree units. */
+function agentMoveSessions(resolveOwner: (sessionId: string) => string | null): Session[] {
+	const { sessions, groups } = useSessionStore.getState();
+	const { links } = useFederationStationStore.getState();
+	if (!links.some((link) => link.linked)) return sessions;
+	const peers = Object.values(usePeerMirrorStore.getState().peers);
+	const hosting = useSettingsStore.getState().federationHostedAgents === true;
+	const project = (rows: Session[]) =>
+		projectStationSidebar(rows, groups, links, peers, hosting, false).sessions;
+
+	// A station's pointers are deduplicated separately in each window. Prefer the
+	// parent row actually shown beside a worktree over the global canonical pointer.
+	const sessionsByOwner = new Map<string | null, Session[]>();
+	for (const session of sessions) {
+		const owner = resolveOwner(session.id);
+		const owned = sessionsByOwner.get(owner) ?? [];
+		owned.push(session);
+		sessionsByOwner.set(owner, owned);
+	}
+	const localRows = new Map(
+		[...sessionsByOwner.values()].flatMap(project).map((session) => [session.id, session])
+	);
+
+	// Only when the parent lives elsewhere, consult the all-session projection.
+	// Use the host identity rather than a local row ID, since a duplicate child
+	// can be visible in its window without surviving global deduplication.
+	const globalRows = new Map<string, Map<string, Session>>();
+	for (const row of project(sessions)) {
+		const remoteId = stationRemoteOfGroup(row.groupId);
+		const pointer = readLiftedTo(row.liftedTo);
+		if (!remoteId || !pointer) continue;
+		const hostRows = globalRows.get(remoteId) ?? new Map<string, Session>();
+		hostRows.set(pointer.agentId, row);
+		globalRows.set(remoteId, hostRows);
+	}
+	const knownAgents = new Map(
+		peers.map((peer) => [peer.remoteId, new Set(peer.agents.map((agent) => agent.id))])
+	);
+	// Registry moves and the primary-empty guard still account for every stored
+	// row, including pointers omitted by a window's sidebar projection.
+	return sessions.map((session) => {
+		const row = localRows.get(session.id);
+		const remoteId = stationRemoteOfGroup(row?.groupId);
+		const pointer = readLiftedTo(row?.liftedTo);
+		if (!row || !remoteId || !pointer || !knownAgents.get(remoteId)?.has(pointer.agentId))
+			return session;
+		const parentSessionId =
+			row.parentSessionId ?? globalRows.get(remoteId)?.get(pointer.agentId)?.parentSessionId;
+		return { ...row, parentSessionId };
+	});
+}
+
+/** Worktrees move with their top-level agent, including when a child is the target. */
+function resolveAgentUnit(sessions: Session[], sessionId: string): string[] {
+	const target = sessions.find((session) => session.id === sessionId);
+	const rootId = target?.parentSessionId ?? sessionId;
+	return [
+		rootId,
+		...sessions
+			.filter((session) => session.parentSessionId === rootId)
+			.map((session) => session.id),
+	];
+}
+
 const WindowContext = createContext<WindowContextValue | null>(null);
 
 /**
@@ -236,6 +305,12 @@ export function WindowProvider({ children }: { children: ReactNode }) {
 	// This makes the web build's permissiveness explicit by design rather than
 	// an accident of `windows:getState` failing over the bridge.
 	const windowScoped = useMemo(() => !isWebDesktop(), []);
+	// Session.state is the agent-level input-request signal. AI tabs only track
+	// idle/busy; unread output and idle conversations do not imply a request.
+	// Select a number so transcript updates do not re-render this root provider.
+	const waitingInputCount = useSessionStore((state) =>
+		windowScoped ? 0 : selectNeedsInputCount(state)
+	);
 	// isMainWindow and the initial windowId are known synchronously from the URL,
 	// so the very first render already reflects the correct window identity.
 	const paramWindowId = useMemo(() => readWindowIdParam(), []);
@@ -251,28 +326,57 @@ export function WindowProvider({ children }: { children: ReactNode }) {
 	// drag-feedback state; cleared by the source window on drag end.
 	const [isDropTarget, setIsDropTarget] = useState(false);
 
+	const hydrateInFlightRef = useRef<Promise<void> | null>(null);
+	const hydratePendingRef = useRef(false);
+	const mountedRef = useRef(true);
+
+	useEffect(() => {
+		mountedRef.current = true;
+		return () => {
+			mountedRef.current = false;
+		};
+	}, []);
+
 	/**
 	 * Pull this window's owned agents + active agent from the main-process
 	 * registry, plus the full window list (for cross-window ownership). Reused on
-	 * mount and (later Phase 2 task) when a `windows:sessionMoved` broadcast says
-	 * ownership changed.
+	 * mount and when a `windows:sessionMoved` broadcast says ownership changed.
+	 * Coalesces concurrent triggers into a single in-flight read plus at most one
+	 * trailing re-run if another broadcast arrived mid-flight.
 	 */
 	const hydrate = useCallback(async () => {
 		// Never hydrate on web-desktop: the registry describes Electron windows,
 		// and adopting its ownership map would scope (i.e. drop) agents here.
 		if (!windowScoped) return;
-		// Each call degrades to null independently so one failed invoke (e.g. a
-		// transient IPC error) can't kill the whole hydrate with an unhandled
-		// rejection - this runs behind `void hydrate()`.
-		const [state, allWindows] = await Promise.all([
-			window.maestro.windows.getState().catch(() => null),
-			window.maestro.windows.list().catch(() => null),
-		]);
-		if (!state) return;
-		// The primary window has no URL param, so adopt the registry's id for it.
-		setWindowId((prev) => prev ?? state.id);
-		setScope({ sessionIds: state.sessionIds, activeSessionId: state.activeSessionId });
-		setWindows(allWindows ?? []);
+		if (hydrateInFlightRef.current) {
+			hydratePendingRef.current = true;
+			return hydrateInFlightRef.current;
+		}
+		const run = (async () => {
+			try {
+				do {
+					hydratePendingRef.current = false;
+					// Each call degrades to null independently so one failed invoke (e.g. a
+					// transient IPC error) can't kill the whole hydrate with an unhandled
+					// rejection - this runs behind `void hydrate()`.
+					const [state, allWindows] = await Promise.all([
+						window.maestro.windows.getState().catch(() => null),
+						window.maestro.windows.list().catch(() => null),
+					]);
+					if (!mountedRef.current) return;
+					if (!state) continue;
+					// The primary window has no URL param, so adopt the registry's id for it.
+					setWindowId((prev) => prev ?? state.id);
+					setScope({ sessionIds: state.sessionIds, activeSessionId: state.activeSessionId });
+					setWindows(allWindows ?? []);
+				} while (hydratePendingRef.current && mountedRef.current);
+			} finally {
+				hydrateInFlightRef.current = null;
+				hydratePendingRef.current = false;
+			}
+		})();
+		hydrateInFlightRef.current = run;
+		return run;
 	}, [windowScoped]);
 
 	useEffect(() => {
@@ -355,21 +459,6 @@ export function WindowProvider({ children }: { children: ReactNode }) {
 		[windows, windowId]
 	);
 
-	// The whole "agent unit" that moves together: a top-level agent plus all of its
-	// worktree children. Worktrees are sub-items of one agent, so "Move to Window"
-	// on ANY worktree child relocates the entire parent unit (single-window-per-
-	// agent applies to the unit, not each worktree). Read from the session store at
-	// gesture time (a snapshot is correct on a user move). Falls back to `[sessionId]`
-	// when the store doesn't track it (isolation tests) or it is standalone, so the
-	// common no-worktree case is unchanged. `[0]` is always the top-level parent id.
-	const resolveAgentUnit = useCallback((sessionId: string): string[] => {
-		const all = useSessionStore.getState().sessions;
-		const target = all.find((s) => s.id === sessionId);
-		const rootId = target?.parentSessionId ?? sessionId;
-		const childIds = all.filter((s) => s.parentSessionId === rootId).map((s) => s.id);
-		return [rootId, ...childIds];
-	}, []);
-
 	// This window's own 1-based number, derived from its position in the registry
 	// order (primary first) so it always matches the Left Bar's cross-window
 	// badge. Before the first hydrate the window list is empty: the primary is
@@ -389,16 +478,21 @@ export function WindowProvider({ children }: { children: ReactNode }) {
 		[windows, windowId]
 	);
 
-	// Reflect a secondary window's name (or number, "Maestro [2]") in its OS title
+	// Browser clients show the number of agents awaiting input across all windows.
+	// Reflect a secondary native window's name (or number, "Maestro [2]") in its OS title
 	// so users can tell windows apart in Cmd+Tab / Mission Control. A custom name
 	// wins over the number badge. Only secondary windows get a badge; the primary
 	// keeps its descriptive HTML title untouched. Re-runs whenever a hydrate shifts
 	// this window's number or its name changes.
 	useEffect(() => {
 		if (typeof document === 'undefined') return;
+		if (!windowScoped) {
+			document.title = waitingInputCount > 0 ? `(${waitingInputCount}) Maestro` : 'Maestro';
+			return;
+		}
 		if (isMainWindow || windowNumber === null) return;
 		document.title = ownName && ownName.length > 0 ? ownName : formatWindowTitle(windowNumber);
-	}, [isMainWindow, windowNumber, ownName]);
+	}, [windowScoped, waitingInputCount, isMainWindow, windowNumber, ownName]);
 
 	const ownsSession = useCallback(
 		(sessionId: string): boolean => {
@@ -496,23 +590,22 @@ export function WindowProvider({ children }: { children: ReactNode }) {
 	 * catch-all agent (not claimed by a secondary), never off which window is
 	 * initiating. A secondary-owned agent moving out never touches the primary.
 	 *
-	 * Counts TOP-LEVEL agents (worktree children excluded), keyed on unit root
-	 * ids, because a unit move relocates top-level agents and their worktrees
-	 * ride along. Read live from the session store at gesture time. An agent the
-	 * store doesn't track (e.g. isolation tests) fails open so a legitimate move
-	 * is never wrongly blocked.
+	 * Counts top-level agents and split worktrees whose parent is owned by a
+	 * secondary window. A split worktree may be the primary's only agent. An
+	 * agent the store doesn't track (e.g. isolation tests) fails open so a
+	 * legitimate move is never wrongly blocked.
 	 *
 	 * Returns the reason when the move was blocked (and the toast fired) so
 	 * callers can bail before mutating any window state, else `null`.
 	 */
 	const blocksEmptyingPrimary = useCallback(
-		(rootSessionIds: string[]): string | null => {
-			const moving = new Set(rootSessionIds);
-			const topLevelPrimaryAgents = useSessionStore
-				.getState()
-				.sessions.filter(
-					(session) => !session.parentSessionId && !secondaryClaimedSessionIds.has(session.id)
-				);
+		(sessions: Session[], movingSessionIds: string[]): string | null => {
+			const moving = new Set(movingSessionIds);
+			const topLevelPrimaryAgents = sessions.filter(
+				(session) =>
+					!secondaryClaimedSessionIds.has(session.id) &&
+					(!session.parentSessionId || secondaryClaimedSessionIds.has(session.parentSessionId))
+			);
 			const movingFromPrimary = topLevelPrimaryAgents.filter((session) => moving.has(session.id));
 			if (movingFromPrimary.length === 0) return null;
 			if (topLevelPrimaryAgents.length > movingFromPrimary.length) return null;
@@ -533,24 +626,25 @@ export function WindowProvider({ children }: { children: ReactNode }) {
 	 */
 	const moveUnitsToNewWindow = useCallback(
 		async (rootIds: string[], bounds?: { x: number; y: number }): Promise<WindowMoveResult> => {
-			const units = [...new Set(rootIds)].map((id) => resolveAgentUnit(id));
-			if (units.length === 0) return { moved: false, error: 'No agents to move' };
-			const blocked = blocksEmptyingPrimary(units.map((unit) => unit[0]));
+			const sessions = agentMoveSessions(resolveOwnerWindowId);
+			const allIds = [...new Set(rootIds.flatMap((id) => resolveAgentUnit(sessions, id)))];
+			if (allIds.length === 0) return { moved: false, error: 'No agents to move' };
+			const blocked = blocksEmptyingPrimary(sessions, allIds);
 			if (blocked) return { moved: false, error: blocked };
-			const sources = units.map((unit) => resolveOwnerWindowId(unit[0]) ?? windowId);
-			if (sources.some((source) => !source)) {
-				return { moved: false, error: 'Window registry is not ready' };
+			const moves: Array<{ sessionId: string; fromWindowId: string }> = [];
+			for (const id of allIds) {
+				const source = resolveOwnerWindowId(id) ?? windowId;
+				if (!source) return { moved: false, error: 'Window registry is not ready' };
+				moves.push({ sessionId: id, fromWindowId: source });
 			}
-			const allIds = units.flat();
 			const created = await window.maestro.windows.create(allIds, bounds);
 			if (!created) return { moved: false, error: 'Could not create a new window' };
-			// The new window already owns every member; these transfers strip each
-			// one from its previous owner (enforcing single-window-per-agent) and emit
-			// the moves so every window refreshes. Serialized in the registry's move
-			// queue.
-			for (let i = 0; i < units.length; i++) {
-				for (const id of units[i]) {
-					await window.maestro.windows.moveSession(id, sources[i] as string, created.id);
+			// Transfer each member from its own source; batch the broadcasts when possible.
+			if (moves.length > 1 && typeof window.maestro.windows.moveSessions === 'function') {
+				await window.maestro.windows.moveSessions(moves, created.id);
+			} else {
+				for (const move of moves) {
+					await window.maestro.windows.moveSession(move.sessionId, move.fromWindowId, created.id);
 				}
 			}
 			// No-op unless this window happened to own a member; the broadcast handles
@@ -558,32 +652,44 @@ export function WindowProvider({ children }: { children: ReactNode }) {
 			setScope((prev) => allIds.reduce((acc, id) => removeFromScope(acc, id), prev));
 			return { moved: true, windowId: created.id, movedAgentIds: allIds };
 		},
-		[windowId, resolveAgentUnit, resolveOwnerWindowId, blocksEmptyingPrimary]
+		[windowId, resolveOwnerWindowId, blocksEmptyingPrimary]
 	);
 
 	/**
-	 * Move a set of agent units into an EXISTING window. Units the target already
-	 * surfaces are skipped, so this is also how a split group is gathered.
+	 * Move a set of agent units into an EXISTING window. Members already there
+	 * are skipped, so even a split worktree unit can be gathered.
 	 */
 	const moveUnitsToWindow = useCallback(
 		async (rootIds: string[], targetWindowId: string): Promise<WindowMoveResult> => {
-			const units = [...new Set(rootIds)]
-				.map((id) => resolveAgentUnit(id))
-				.map((unit) => ({ unit, source: resolveOwnerWindowId(unit[0]) ?? windowId }))
-				// No owner yet, or already in the target: nothing to do for that unit.
-				.filter(({ source }) => source && source !== targetWindowId);
-			if (units.length === 0) return { moved: false, windowId: targetWindowId, movedAgentIds: [] };
-			const blocked = blocksEmptyingPrimary(units.map(({ unit }) => unit[0]));
+			const sessions = agentMoveSessions(resolveOwnerWindowId);
+			const allIds = [...new Set(rootIds.flatMap((id) => resolveAgentUnit(sessions, id)))];
+			const moves: Array<{ sessionId: string; fromWindowId: string }> = [];
+			for (const id of allIds) {
+				const source = resolveOwnerWindowId(id) ?? windowId;
+				if (source && source !== targetWindowId) {
+					moves.push({ sessionId: id, fromWindowId: source });
+				}
+			}
+			if (moves.length === 0) return { moved: false, windowId: targetWindowId, movedAgentIds: [] };
+			const blocked = blocksEmptyingPrimary(
+				sessions,
+				moves.map((move) => move.sessionId)
+			);
 			if (blocked) return { moved: false, error: blocked };
 			const movedIds: string[] = [];
-			for (const { unit, source } of units) {
-				for (const id of unit) {
+			if (moves.length > 1 && typeof window.maestro.windows.moveSessions === 'function') {
+				const result = await window.maestro.windows.moveSessions(moves, targetWindowId);
+				if (result?.moved && Array.isArray(result.movedIds)) {
+					movedIds.push(...result.movedIds);
+				}
+			} else {
+				for (const move of moves) {
 					const result = await window.maestro.windows.moveSession(
-						id,
-						source as string,
+						move.sessionId,
+						move.fromWindowId,
 						targetWindowId
 					);
-					if (result?.moved) movedIds.push(id);
+					if (result?.moved) movedIds.push(move.sessionId);
 				}
 			}
 			// Only drop members from this window once the registry confirms a move,
@@ -591,24 +697,25 @@ export function WindowProvider({ children }: { children: ReactNode }) {
 			if (movedIds.length === 0) {
 				return { moved: false, error: 'The window registry refused the move' };
 			}
-			setScope((prev) => movedIds.reduce((acc, id) => removeFromScope(acc, id), prev));
+			if (targetWindowId !== windowId) {
+				setScope((prev) => movedIds.reduce((acc, id) => removeFromScope(acc, id), prev));
+			}
 			return { moved: true, windowId: targetWindowId, movedAgentIds: movedIds };
 		},
-		[windowId, resolveAgentUnit, resolveOwnerWindowId, blocksEmptyingPrimary]
+		[windowId, resolveOwnerWindowId, blocksEmptyingPrimary]
 	);
 
 	// Move the whole unit (top-level parent + its worktree children) so the
 	// worktrees follow their agent (option A).
 	const moveSessionToNewWindow = useCallback(
 		(sessionId: string, bounds?: { x: number; y: number }) =>
-			moveUnitsToNewWindow([resolveAgentUnit(sessionId)[0]], bounds),
-		[moveUnitsToNewWindow, resolveAgentUnit]
+			moveUnitsToNewWindow([sessionId], bounds),
+		[moveUnitsToNewWindow]
 	);
 
 	const moveSessionToWindow = useCallback(
-		(sessionId: string, targetWindowId: string) =>
-			moveUnitsToWindow([resolveAgentUnit(sessionId)[0]], targetWindowId),
-		[moveUnitsToWindow, resolveAgentUnit]
+		(sessionId: string, targetWindowId: string) => moveUnitsToWindow([sessionId], targetWindowId),
+		[moveUnitsToWindow]
 	);
 
 	// A group's members, read from the store at gesture time. Subgroups ride along
@@ -733,6 +840,22 @@ export function useWindowContext(): WindowContextValue {
  */
 export function useWindowContextOptional(): WindowContextValue | null {
 	return useContext(WindowContext);
+}
+
+/**
+ * Whether this renderer is the ONE that owns app-wide side effects: the
+ * desktop app's primary window. Secondary windows and every web-desktop browser
+ * client run the same App and the same hooks, and a web-desktop page loads with
+ * no `?windowId=` param, so it reads as `isMainWindow` too - `isMainWindow`
+ * alone is not enough.
+ *
+ * Gate anything that must happen exactly once per event on this: a scan that
+ * writes shared state, a leaderboard flush, a Cue time credit. Run in every
+ * renderer, such work is done once per window and per browser tab.
+ */
+export function useIsLifecycleOwner(): boolean {
+	const isMainWindow = useWindowContextOptional()?.isMainWindow ?? true;
+	return isMainWindow && !isWebDesktop();
 }
 
 /**

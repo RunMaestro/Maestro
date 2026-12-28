@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
 import remarkStringify from 'remark-stringify';
@@ -11,11 +11,12 @@ async function processMarkdown(
 	fileTree: FileNode[],
 	cwd: string,
 	projectRoot?: string,
-	homeDir?: string
+	homeDir?: string,
+	pathExists?: (absolutePath: string) => boolean | undefined
 ): Promise<string> {
 	const result = await unified()
 		.use(remarkParse)
-		.use(remarkFileLinks, { fileTree, cwd, projectRoot, homeDir })
+		.use(remarkFileLinks, { fileTree, cwd, projectRoot, homeDir, pathExists })
 		.use(remarkStringify)
 		.process(content);
 	return String(result);
@@ -423,6 +424,213 @@ describe('remarkFileLinks', () => {
 			expect(result).toContain(
 				'[/Users/pedram/Project/SomeOther/NonExistent File.md](<maestro-file://SomeOther/NonExistent File.md>)'
 			);
+		});
+
+		// MAESTRO-176 / MAESTRO-175: an agent brief written as prose, with a bare
+		// alias `P=` for a project folder and `P/...` references. The old pattern
+		// matched from the first `/` to the last `name.md` in the paragraph, and
+		// clicking the link sent the whole paragraph to fs:stat (ENAMETOOLONG).
+		it('does not turn a paragraph of prose into one absolute path', async () => {
+			const brief =
+				'Status /handoff checked; no output found. You are the worker, do not delegate. ' +
+				'P=/Users/someone/Documents/Drafts (long form notes)/.collab. ' +
+				'Read P/drafts/one/abc-PREP.md and manifest P/requests/abc-rewrite.md. ' +
+				'Read /Users/someone/.tools/skills/voice/SKILL.md INCLUDING references/style.md. ' +
+				'Write the report to P/drafts/two/task-PROPOSAL.md';
+			const result = await processMarkdown(brief, sampleFileTree, '', '/Users/pedram/Project');
+			expect(result).not.toContain('handoff checked](');
+			expect(result).not.toMatch(/\]\(<?file:\/\/\/handoff/);
+			expect(result).not.toMatch(/\]\(<?file:\/\/\/(drafts|requests|one|two)\//);
+			// The one genuine absolute path in the paragraph still links.
+			expect(result).toContain(
+				'[/Users/someone/.tools/skills/voice/SKILL.md](file:///Users/someone/.tools/skills/voice/SKILL.md)'
+			);
+		});
+
+		// MAESTRO-16F / MAESTRO-16G: a run report in a non-Latin script, where `/`
+		// is used as "or" between words. Nothing in it is an absolute path.
+		it('does not link slash-separated prose that ends in a file name', async () => {
+			for (const lead of ['Итог: ok', 'Итог: ok ']) {
+				const report =
+					`${lead}/[INF]/пустых/повторов), pass 2 (100% новых, 0 совпадений; 5/6 частей - ` +
+					'часть 3 rc=143@600s; s3=995/st=148). Список: docs/analysis/issues.md - ' +
+					'11 пунктов (3 high / 4 medium / 4 low). Разница: compare-v1/run-notes.md';
+				const result = await processMarkdown(report, sampleFileTree, '', '/Users/pedram/Project');
+				expect(result).not.toContain('file://');
+			}
+		});
+
+		it('does not start an absolute path inside a word', async () => {
+			const result = await processMarkdown(
+				'Read C/bozze/codex/notes.md and and/or/other.md next.',
+				sampleFileTree,
+				'',
+				'/Users/pedram/Project'
+			);
+			expect(result).not.toContain('file://');
+		});
+
+		it('still links an absolute path right after an opening bracket or quote', async () => {
+			const result = await processMarkdown(
+				'Saved ("/other/place/report.md") and [/other/place/two.md].',
+				sampleFileTree,
+				'',
+				'/Users/pedram/Project'
+			);
+			expect(result).toContain('(file:///other/place/report.md)');
+			expect(result).toContain('(file:///other/place/two.md)');
+		});
+
+		it('keeps a multi-dot file name whole', async () => {
+			const result = await processMarkdown(
+				'Backup at /other/place/archive.tar.gz is ready.',
+				sampleFileTree,
+				'',
+				'/Users/pedram/Project'
+			);
+			expect(result).toContain('[/other/place/archive.tar.gz](file:///other/place/archive.tar.gz)');
+		});
+
+		it.each([
+			['Open /other/place/first.md and second.md now.', 'first.md and second'],
+			['See /other/place/first.md, then second.md.', 'first.md, then second'],
+		])(
+			'stops the file name at the first extension that ends a path: %j',
+			async (text, swallowed) => {
+				const result = await processMarkdown(text, sampleFileTree, '', '/Users/pedram/Project');
+				expect(result).toContain('[/other/place/first.md](file:///other/place/first.md)');
+				expect(result).not.toContain(swallowed);
+			}
+		);
+
+		it('keeps prose that runs into a later absolute path out of the link', async () => {
+			const result = await processMarkdown(
+				'Read /handoff notes in /other/place/report.md first.',
+				sampleFileTree,
+				'',
+				'/Users/pedram/Project'
+			);
+			expect(result).toContain('[/other/place/report.md](file:///other/place/report.md)');
+			expect(result).not.toContain('file:///handoff');
+		});
+
+		// A slash command in prose followed, much later, by a URL ending in a
+		// file name read as one path whose root directory was the whole sentence.
+		it('does not link a slash command that runs into a URL ending in a file name', async () => {
+			const result = await processMarkdown(
+				"let's modify the /maestro-build command so that we upload it to example.com/dropbox/maestro.zip then offer it",
+				sampleFileTree,
+				'',
+				'/Users/pedram/Project'
+			);
+			expect(result).not.toContain('file://');
+			expect(result).not.toContain('maestro-build command](');
+		});
+
+		it('still links spaces below the root directory', async () => {
+			const result = await processMarkdown(
+				'Synced to /Volumes/My Drive/notes/plan.md today.',
+				sampleFileTree,
+				'',
+				'/Users/pedram/Project'
+			);
+			expect(result).toContain('(<file:///Volumes/My Drive/notes/plan.md>)');
+		});
+
+		describe('with a pathExists check', () => {
+			const spaced = 'Synced to /Volumes/My Drive/notes/plan.md today.';
+
+			it('links a path with whitespace once it is known to exist', async () => {
+				const pathExists = vi.fn(() => true);
+				const result = await processMarkdown(
+					spaced,
+					sampleFileTree,
+					'',
+					'/Users/pedram/Project',
+					undefined,
+					pathExists
+				);
+				expect(pathExists).toHaveBeenCalledWith('/Volumes/My Drive/notes/plan.md');
+				expect(result).toContain('(<file:///Volumes/My Drive/notes/plan.md>)');
+			});
+
+			it.each([
+				['missing', false],
+				['still being checked', undefined],
+			])('leaves a path with whitespace as text while it is %s', async (_label, answer) => {
+				const result = await processMarkdown(
+					spaced,
+					sampleFileTree,
+					'',
+					'/Users/pedram/Project',
+					undefined,
+					() => answer
+				);
+				expect(result).not.toContain('file://');
+			});
+
+			it('trusts the file tree for a path with whitespace inside the project', async () => {
+				const pathExists = vi.fn(() => false);
+				const result = await processMarkdown(
+					'See /Users/pedram/Project/Notes/Meeting Notes.md for details.',
+					sampleFileTree,
+					'',
+					'/Users/pedram/Project',
+					undefined,
+					pathExists
+				);
+				expect(pathExists).not.toHaveBeenCalled();
+				expect(result).toContain('(<maestro-file://Notes/Meeting Notes.md>)');
+			});
+
+			it('does not check a path without whitespace', async () => {
+				const pathExists = vi.fn(() => false);
+				const result = await processMarkdown(
+					'Backup at /other/place/archive.tar.gz is ready.',
+					sampleFileTree,
+					'',
+					'/Users/pedram/Project',
+					undefined,
+					pathExists
+				);
+				expect(pathExists).not.toHaveBeenCalled();
+				expect(result).toContain('(file:///other/place/archive.tar.gz)');
+			});
+		});
+
+		// Chinese and Japanese put no space between words, so a path written
+		// straight after one is still a path, not the middle of a word.
+		it('links an absolute path written straight after CJK text', async () => {
+			const result = await processMarkdown(
+				'ファイルは/other/place/report.md',
+				sampleFileTree,
+				'',
+				'/Users/pedram/Project'
+			);
+			expect(result).toContain('[/other/place/report.md](file:///other/place/report.md)');
+		});
+
+		it('does not link CJK prose that uses slashes and full stops', async () => {
+			const result = await processMarkdown(
+				'読む/書く。完了しました。結果は docs/notes.md',
+				sampleFileTree,
+				'',
+				'/Users/pedram/Project'
+			);
+			expect(result).not.toContain('file://');
+		});
+
+		// Deliberate: a folder whose name holds a file name and a space reads the
+		// same as prose after a path (`/a/SKILL.md and refs/b.md`), and the match
+		// stops at the first file name rather than risk swallowing a sentence.
+		it('stops at the first file name even when a folder name contains one', async () => {
+			const result = await processMarkdown(
+				'Open /other/node.js backup/report.md now.',
+				sampleFileTree,
+				'',
+				'/Users/pedram/Project'
+			);
+			expect(result).toContain('[/other/node.js](file:///other/node.js)');
 		});
 	});
 
@@ -923,5 +1131,131 @@ describe('remarkFileLinks', () => {
 			const result = await processMarkdown('[notes](My%20Notes.md)', tree, '');
 			expect(result).toContain('maestro-file://My Notes.md');
 		});
+	});
+});
+
+describe('remarkFileLinks - links into a note (#heading, #^block)', () => {
+	const readiness = 'NorseStar Golden Path - Run Readiness and Gaps';
+	const heading = 'Fixes landed (2026-10-27, the answer key is sealed at rest)';
+	const tree: FileNode[] = [
+		{
+			name: 'Labs',
+			type: 'folder',
+			children: [{ name: `${readiness}.md`, type: 'file' }],
+		},
+		{ name: 'Notes.md', type: 'file' },
+		{ name: 'C#.md', type: 'file' },
+	];
+	const target = `maestro-file://Labs/${readiness}.md`;
+
+	it('links a heading reference to its note (the reported case)', async () => {
+		const result = await processMarkdown(
+			`The correction supersedes it. Source: [[${readiness}#${heading}]].`,
+			tree,
+			''
+		);
+		expect(result).toContain(target);
+		expect(result).toContain(`[${readiness} > ${heading}]`);
+		expect(result).not.toContain('\\[\\[');
+	});
+
+	it('uses the alias as the label', async () => {
+		const result = await processMarkdown(`See [[${readiness}#${heading}|the fix]].`, tree, '');
+		expect(result).toContain(`[the fix](<${target}>)`);
+	});
+
+	it('links nested headings and block references to the note', async () => {
+		const result = await processMarkdown('A [[Notes#H1#H2]] and B [[Notes#^abc]].', tree, '');
+		expect(result).toContain('[Notes > H1 > H2](maestro-file://Notes.md)');
+		expect(result).toContain('[Notes > ^abc](maestro-file://Notes.md)');
+	});
+
+	it('links a heading reference inside a table cell', async () => {
+		const { default: remarkGfm } = await import('remark-gfm');
+		const result = await unified()
+			.use(remarkParse)
+			.use(remarkGfm)
+			.use(remarkFileLinks, { fileTree: tree, cwd: '' })
+			.use(remarkStringify)
+			.process(`| Source |\n| --- |\n| [[Notes#Today\\|today]] |\n`);
+		expect(String(result)).toContain('maestro-file://Notes.md');
+	});
+
+	it('turns a same-note heading into an in-page anchor', async () => {
+		const result = await processMarkdown(`Jump to [[#${heading}]].`, tree, '');
+		expect(result).toContain(
+			`[${heading}](#fixes-landed-2026-10-27-the-answer-key-is-sealed-at-rest)`
+		);
+		expect(result).not.toContain('maestro-file://');
+	});
+
+	it('leaves a same-note block reference as text', async () => {
+		const result = await processMarkdown('See [[#^abc]].', tree, '');
+		expect(result).not.toContain('](');
+	});
+
+	it('leaves a heading reference to a missing note as text', async () => {
+		const result = await processMarkdown('See [[Missing#Heading]].', tree, '');
+		expect(result).not.toContain('maestro-file://');
+	});
+
+	it('still prefers a file whose name contains #', async () => {
+		const result = await processMarkdown('See [[C#]].', tree, '');
+		expect(result).toContain('[C#](maestro-file://C#.md)');
+	});
+
+	it('links a heading reference in inline code', async () => {
+		const result = await processMarkdown('See `[[Notes#Today]]`.', tree, '');
+		expect(result).toContain('[Notes > Today](maestro-file://Notes.md)');
+	});
+
+	it('turns a same-note heading in inline code into an anchor', async () => {
+		const result = await processMarkdown('See `[[#Today]]`.', tree, '');
+		expect(result).toContain('[Today](#today)');
+	});
+
+	it('resolves a markdown link with a #fragment to its file', async () => {
+		const result = await processMarkdown(
+			`[fix](Labs/${encodeURI(readiness)}.md#fixes-landed) and [n](Notes.md#today)`,
+			tree,
+			''
+		);
+		expect(result).toContain(`[fix](<${target}>)`);
+		expect(result).toContain('[n](maestro-file://Notes.md)');
+	});
+
+	it('leaves a markdown link to a missing file with a #fragment untouched', async () => {
+		const result = await processMarkdown('[x](Missing.md#today)', tree, '');
+		expect(result).toContain('[x](Missing.md#today)');
+	});
+
+	describe('heading carried on the link', () => {
+		/** The hProperties react-markdown turns into attributes; stringify drops them. */
+		async function linkProperties(markdown: string) {
+			const processor = unified()
+				.use(remarkParse)
+				.use(remarkFileLinks, { fileTree: tree, cwd: '' });
+			const ast = (await processor.run(processor.parse(markdown))) as any;
+			return ast.children[0].children.find((n: any) => n.type === 'link').data.hProperties;
+		}
+
+		it.each([
+			['a wiki link', '[[Notes#Install Steps]]'],
+			['a wiki link in inline code', '`[[Notes#Install Steps]]`'],
+			['a markdown link', '[n](Notes.md#install-steps)'],
+			["a markdown link in Obsidian's form", '[n](Notes.md#Install%20Steps)'],
+		])('names the heading slug for %s', async (_label, markdown) => {
+			expect(await linkProperties(markdown)).toEqual({
+				'data-maestro-file': 'Notes.md',
+				'data-maestro-heading': 'install-steps',
+			});
+		});
+
+		it.each(['[[Notes]]', '[[Notes#^abc]]', '[n](Notes.md)'])(
+			'adds no heading for %s',
+			async (markdown) => {
+				expect(await linkProperties(markdown)).toEqual({ 'data-maestro-file': 'Notes.md' });
+			}
+		);
 	});
 });

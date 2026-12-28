@@ -16,17 +16,30 @@ import { useCallback } from 'react';
 import type { Session, TaskSelectionMode, UsageStats } from '../../types';
 import { substituteTemplateVariables, TemplateContext } from '../../utils/templateVariables';
 import { prependNewSessionMessage } from '../../../shared/newSessionMessage';
-import { countMarkdownTasks, getTaskSelectionBlock } from './batchUtils';
+import { countMarkdownTasks, prepareDesktopAutoRunPrompt } from './batchUtils';
 import type { AgentSpawnErrorKind, SpawnAgentRunOverrides } from '../agent/useAgentExecution';
 import { logger } from '../../utils/logger';
 import { beginSleepAwareSpan, sleepAwareElapsedMs } from '../../services/systemSleep';
 import { extractTaskSynopsis } from '../../../shared/maestro-lib/autorun/synopsis';
 import { findActiveModelHint, countTasksUnderActiveHint } from '../../../shared/autorunModelHints';
 import { resolveTurnSettings } from '../../../shared/autorunTurnSettings';
+import { tierNeedsOfferedModels } from '../../../shared/modelTiers';
+import { getSessionSshRemoteId } from '../../utils/sessionHelpers';
+import {
+	isPairedStationRemoteId,
+	isPairedStationSession,
+	PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+} from '../../../shared/executionTarget';
+import { restoreTasksCheckedByFailedTurn } from '../../../shared/markdownTaskScan';
 import {
 	formatSteeringNotesBlock,
+	joinAutoRunPromptBlocks,
 	type AutoRunSteeringNote,
 } from '../../../shared/autorunSteering';
+import {
+	formatDelegationResultsBlock,
+	type AutoRunDelegation,
+} from '../../../shared/autoRunDelegation';
 
 /**
  * Configuration for document processing
@@ -91,6 +104,13 @@ export interface DocumentProcessorConfig {
 	 * Already consumed by the caller - this hook only formats them.
 	 */
 	steeringNotes?: readonly AutoRunSteeringNote[];
+	/** The run this task belongs to; stamped on the spawn so its dispatches report back. */
+	autoRunId?: string;
+	/**
+	 * Results of work earlier tasks delegated to other agents, settled since the
+	 * last task. Prepended to this task's prompt. Already consumed by the caller.
+	 */
+	delegationResults?: readonly AutoRunDelegation[];
 }
 
 /**
@@ -207,6 +227,13 @@ export interface DocumentReadResult {
 export interface AutoRunTurnOverrides {
 	modelOverride?: string;
 	effortOverride?: string;
+	/** The run the task belongs to, so a dispatch it makes reports back to it. */
+	autoRunId?: string;
+	/**
+	 * Aborted when the run is force-ended while this turn is awaited (`abortAutoRunTurns`), so
+	 * the spawn releases its listeners and waits. Set by `abortableAutoRunSpawn`, never by a runner.
+	 */
+	abortSignal?: AbortSignal;
 }
 
 /**
@@ -319,6 +346,9 @@ export function useDocumentProcessor(): UseDocumentProcessorReturn {
 			filename: string,
 			sshRemoteId?: string
 		): Promise<DocumentReadResult> => {
+			if (isPairedStationRemoteId(sshRemoteId)) {
+				return { content: '', taskCount: 0, checkedCount: 0 };
+			}
 			const result = await window.maestro.autorun.readDoc(
 				folderPath,
 				filename + '.md',
@@ -363,9 +393,28 @@ export function useDocumentProcessor(): UseDocumentProcessorReturn {
 				sshRemoteId,
 				runOverrides,
 				steeringNotes,
+				autoRunId,
+				delegationResults,
 			} = config;
 
 			const docFilePath = `${folderPath}/${filename}.md`;
+
+			if (isPairedStationSession(session) || isPairedStationRemoteId(sshRemoteId)) {
+				return {
+					success: false,
+					elapsedTimeMs: 0,
+					tasksCompletedThisRun: 0,
+					newRemainingTasks: previousRemainingTasks,
+					shortSummary: `[${filename}] Task failed`,
+					fullSynopsis: PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+					documentChanged: false,
+					contentAfterTask: contentBeforeTask,
+					newCheckedCount: previousCheckedCount,
+					addedUncheckedTasks: 0,
+					totalTasksChange: 0,
+					errorMessage: PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+				};
+			}
 
 			// Read document content (passes sshRemoteId for remote file operations)
 			const docReadResult = await window.maestro.autorun.readDoc(
@@ -423,11 +472,28 @@ export function useDocumentProcessor(): UseDocumentProcessorReturn {
 			const ignoreModelHints = runOverrides?.ignoreModelHints === true;
 			const baselineModel = runOverrides?.modelOverride ?? session.customModel;
 			const baselineEffort = runOverrides?.effortOverride ?? session.customEffort;
+			const modelHint = ignoreModelHints ? null : findActiveModelHint(documentContent);
+			// A tier model the account does not offer fails the task by name, so a
+			// provider whose discovery is the account's catalogue is checked first
+			// (cached in main; a failed read is no evidence and keeps the mapping).
+			const offeredModels = tierNeedsOfferedModels(session.toolType, modelHint?.tier)
+				? await Promise.resolve()
+						.then(() =>
+							window.maestro.agents.getModels(
+								session.toolType,
+								false,
+								getSessionSshRemoteId(session)
+							)
+						)
+						.catch(() => undefined)
+				: undefined;
 			const turnSettings = resolveTurnSettings(
 				session.toolType,
-				ignoreModelHints ? null : findActiveModelHint(documentContent),
+				modelHint,
 				baselineModel,
-				baselineEffort
+				baselineEffort,
+				undefined,
+				offeredModels
 			);
 			for (const warning of turnSettings.warnings) {
 				logger.warn(`[DocumentProcessor] ${warning}`, undefined, { document: filename });
@@ -435,7 +501,7 @@ export function useDocumentProcessor(): UseDocumentProcessorReturn {
 
 			// Resolve the task-selection block placeholder before the generic template
 			// substitution pass so any variables inside the swapped-in block are also
-			// expanded. No-op if the user has removed the placeholder from their prompt.
+			// expanded.
 			// In document mode, tell the agent to stop at the point where the
 			// document asks for DIFFERENT settings: it is already running under
 			// the settings resolved above, so it cannot honour a change it reads
@@ -454,9 +520,13 @@ export function useDocumentProcessor(): UseDocumentProcessorReturn {
 						baselineModel,
 						baselineEffort
 					);
-			const promptWithSelectionBlock = customPrompt.replace(
-				/\{\{TASK_SELECTION_BLOCK\}\}/gi,
-				getTaskSelectionBlock(taskSelectionMode, hintSegment)
+			// A playbook prompt that does not name {{DOCUMENT_PATH}} gets the default's
+			// selection and document blocks appended. Throws, before anything is
+			// spawned, when the Auto Run prompts cannot be loaded.
+			const promptWithSelectionBlock = await prepareDesktopAutoRunPrompt(
+				customPrompt,
+				taskSelectionMode,
+				hintSegment
 			);
 
 			// Substitute template variables in the prompt
@@ -469,9 +539,14 @@ export function useDocumentProcessor(): UseDocumentProcessorReturn {
 			// substitution on purpose: a `{{...}}` the operator typed into a note is
 			// their literal text, not a variable for Maestro to expand.
 			const steeringBlock = formatSteeringNotesBlock(steeringNotes ?? []);
-			const steeredPrompt = steeringBlock
-				? `${steeringBlock}\n\n---\n\n${substitutedPrompt}`
-				: substitutedPrompt;
+			// Delegated results ride in front too, for the same reason: another
+			// agent's report is data, and a `{{...}}` inside it stays literal.
+			const delegationBlock = formatDelegationResultsBlock(delegationResults ?? []);
+			const steeredPrompt = joinAutoRunPromptBlocks([
+				steeringBlock,
+				delegationBlock,
+				substitutedPrompt,
+			]);
 			if (steeringBlock) {
 				logger.info(
 					`[DocumentProcessor] Delivering ${steeringNotes?.length ?? 0} steering note(s)`,
@@ -496,7 +571,11 @@ export function useDocumentProcessor(): UseDocumentProcessorReturn {
 				session.id,
 				finalPrompt,
 				effectiveCwd !== session.cwd ? effectiveCwd : undefined,
-				{ modelOverride: turnSettings.model, effortOverride: turnSettings.effort }
+				{
+					modelOverride: turnSettings.model,
+					effortOverride: turnSettings.effort,
+					...(autoRunId ? { autoRunId } : {}),
+				}
 			);
 
 			// Capture elapsed time (machine sleep excluded)
@@ -513,7 +592,33 @@ export function useDocumentProcessor(): UseDocumentProcessorReturn {
 			}
 
 			// Re-read document to get updated task count and content
-			const afterResult = await readDocAndCountTasks(folderPath, filename, sshRemoteId);
+			let afterResult = await readDocAndCountTasks(folderPath, filename, sshRemoteId);
+
+			// A failed or cancelled Grok turn finished nothing, whatever it ticked on
+			// its way to the failure. Put those boxes back so the next pass runs the
+			// task again; the rest of the document is left exactly as the turn left it.
+			const isFailedGrokTurn = session.toolType === 'grok' && !result.success;
+			if (isFailedGrokTurn && afterResult.content) {
+				const contentAtDispatch = documentContent || contentBeforeTask;
+				const restore = restoreTasksCheckedByFailedTurn(contentAtDispatch, afterResult.content);
+				if (restore.restored > 0) {
+					await window.maestro.autorun.writeDoc(
+						folderPath,
+						filename + '.md',
+						restore.content,
+						sshRemoteId
+					);
+					afterResult = await readDocAndCountTasks(folderPath, filename, sshRemoteId);
+				}
+				if (restore.restored > 0 || restore.unmatched > 0) {
+					logger.warn(
+						`[DocumentProcessor] Failed Grok turn: restored ${restore.restored} task checkbox(es), ${restore.unmatched} could not be matched to a task at dispatch`,
+						undefined,
+						{ document: filename, errorKind: result.errorKind }
+					);
+				}
+			}
+
 			const {
 				content: contentAfterTask,
 				taskCount: newRemainingTasks,
@@ -521,8 +626,11 @@ export function useDocumentProcessor(): UseDocumentProcessorReturn {
 			} = afterResult;
 
 			// Calculate tasks completed based on newly checked tasks
-			// This remains accurate even if new unchecked tasks are added
-			const tasksCompletedThisRun = Math.max(0, newCheckedCount - previousCheckedCount);
+			// This remains accurate even if new unchecked tasks are added.
+			// A failed Grok turn completes nothing, even a tick that could not be undone.
+			const tasksCompletedThisRun = isFailedGrokTurn
+				? 0
+				: Math.max(0, newCheckedCount - previousCheckedCount);
 
 			// Calculate the actual change in total tasks (checked + unchecked)
 			// This correctly handles cases where tasks are both completed and added
@@ -547,7 +655,11 @@ export function useDocumentProcessor(): UseDocumentProcessorReturn {
 				({ shortSummary, fullSynopsis } = extractTaskSynopsis(result.response, filename));
 			} else if (!result.success) {
 				shortSummary = `[${filename}] Task failed`;
-				fullSynopsis = result.error || result.response || shortSummary;
+				// A failed Grok turn's streamed text is a preamble, not a report of
+				// work done: name the failure, never the partial answer.
+				fullSynopsis = isFailedGrokTurn
+					? result.error || shortSummary
+					: result.error || result.response || shortSummary;
 			}
 
 			return {

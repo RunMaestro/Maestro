@@ -4,6 +4,7 @@ import {
 	runExitSynopsis,
 	shouldRunSynopsisOnExit,
 	turnDidMeaningfulWork,
+	turnSenderHost,
 	type SynopsisData,
 	type RunExitSynopsisDeps,
 } from '../../../../../../renderer/hooks/agent/internal/helpers/exitSynopsis';
@@ -15,16 +16,13 @@ vi.mock('../../../../../../renderer/stores/notificationStore', () => ({
 	notifyToast: vi.fn(),
 }));
 
-vi.mock('../../../../../../shared/synopsis', () => ({
-	parseSynopsis: vi.fn(),
+vi.mock('../../../../../../renderer/services/thisComputer', () => ({
+	thisComputerName: () => 'desk',
 }));
 
-vi.mock('../../../../../../renderer/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
+vi.mock('../../../../../../shared/synopsis', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../../../../shared/synopsis')>()),
+	parseSynopsis: vi.fn(),
 }));
 
 function makeDeps(): RunExitSynopsisDeps & {
@@ -75,6 +73,37 @@ beforeEach(() => {
 });
 
 describe('shouldRunSynopsisOnExit', () => {
+	it("follows the sender's own save to History choice on the turn's user entry", () => {
+		const session = { executionQueue: [], agentSessionId: 'a' };
+		const userEntry = (saveToHistory?: boolean) => ({
+			source: 'user' as const,
+			...(saveToHistory !== undefined && { saveToHistory }),
+		});
+		// A conductor turned History off for this message on a tab that saves.
+		expect(
+			shouldRunSynopsisOnExit(session, {
+				agentSessionId: 'a',
+				saveToHistory: true,
+				logs: [userEntry(), { source: 'ai' as const }, userEntry(false), { source: 'ai' as const }],
+			})
+		).toBe(false);
+		// And on for a tab that does not.
+		expect(
+			shouldRunSynopsisOnExit(session, {
+				agentSessionId: 'a',
+				saveToHistory: false,
+				logs: [userEntry(true), { source: 'ai' as const }],
+			})
+		).toBe(true);
+		// Only the latest user entry counts: an earlier choice does not leak into a plain send.
+		expect(
+			shouldRunSynopsisOnExit(session, {
+				agentSessionId: 'a',
+				saveToHistory: true,
+				logs: [userEntry(false), { source: 'ai' as const }, userEntry()],
+			})
+		).toBe(true);
+	});
 	it('returns false when execution queue is non-empty', () => {
 		expect(
 			shouldRunSynopsisOnExit(
@@ -153,13 +182,28 @@ describe('shouldRunSynopsisOnExit', () => {
 		).toBe(true);
 	});
 
-	it('returns true when session has pendingAICommandForSynopsis and agentSessionId', () => {
+	it('returns true when session has pendingAICommandForSynopsis and the tab has a conversation', () => {
 		expect(
 			shouldRunSynopsisOnExit(
 				{ executionQueue: [], agentSessionId: 'a', pendingAICommandForSynopsis: '/c' },
-				{ agentSessionId: null, saveToHistory: false }
+				{ agentSessionId: 'a', saveToHistory: false }
 			)
 		).toBe(true);
+	});
+
+	// The agent-level id is the last conversation ANY tab reported. A tab whose first turn failed
+	// has none, and its synopsis used to resume that other tab's conversation.
+	it('never runs on the agent-level conversation when the completed tab has none', () => {
+		const session = {
+			executionQueue: [],
+			agentSessionId: 'other-tab',
+			pendingAICommandForSynopsis: '/c',
+		};
+		expect(
+			shouldRunSynopsisOnExit(session, { id: 'tab-b', agentSessionId: null, saveToHistory: true })
+		).toBe(false);
+		// With no tab known, the agent-level id is all there is.
+		expect(shouldRunSynopsisOnExit(session, undefined)).toBe(true);
 	});
 
 	it('returns false when neither saveToHistory nor pendingAICommandForSynopsis is set', () => {
@@ -432,5 +476,21 @@ describe('runExitSynopsis', () => {
 		const deps = makeDeps();
 		deps.spawn.mockRejectedValue(new Error('boom'));
 		await expect(runExitSynopsis(makeSynopsisData(), deps)).resolves.toBeUndefined();
+	});
+});
+
+describe('turnSenderHost', () => {
+	const logs = (...sentFrom: (string | undefined)[]) => ({
+		logs: [
+			...sentFrom.map((host) => ({ source: 'user' as const, sentFrom: host })),
+			{ source: 'ai' as const },
+		],
+	});
+
+	it('names the computer the last message came from, unless it is this one', () => {
+		expect(turnSenderHost(logs('desk', 'laptop'))).toBe('laptop');
+		expect(turnSenderHost(logs('laptop', 'desk'))).toBeUndefined();
+		expect(turnSenderHost(logs('laptop', undefined))).toBeUndefined();
+		expect(turnSenderHost(undefined)).toBeUndefined();
 	});
 });

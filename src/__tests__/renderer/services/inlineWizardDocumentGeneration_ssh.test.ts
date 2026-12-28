@@ -18,40 +18,24 @@ let capturedFileChangedCallback:
 	| ((data: { filename: string; eventType: string; folderPath: string }) => void)
 	| null = null;
 
-// Mock window.maestro
-const mockMaestro = {
-	agents: {
-		get: vi.fn(),
-	},
-	process: {
-		spawn: vi.fn(),
-		kill: vi.fn().mockResolvedValue(undefined),
-		onData: vi.fn((cb) => {
-			capturedDataCallback = cb;
-			return vi.fn(); // cleanup function
-		}),
-		onExit: vi.fn((cb) => {
-			capturedExitCallback = cb;
-			return vi.fn(); // cleanup function
-		}),
-	},
-	autorun: {
-		watchFolder: vi.fn().mockResolvedValue({ success: true }),
-		unwatchFolder: vi.fn().mockResolvedValue({ success: true }),
-		onFileChanged: vi.fn((cb) => {
-			capturedFileChangedCallback = cb;
-			return vi.fn(); // cleanup function
-		}),
-		listDocs: vi.fn().mockResolvedValue({ success: true, tree: [] }),
-		writeDoc: vi.fn().mockResolvedValue({ success: true }),
-		readDoc: vi.fn().mockResolvedValue({ success: false }),
-	},
-	fs: {
-		readFile: vi.fn().mockResolvedValue(''),
-	},
-};
-
-vi.stubGlobal('window', { maestro: mockMaestro });
+// Wire callback-capturing overrides onto global window.maestro
+const mockMaestro = window.maestro as any;
+mockMaestro.process.onData = vi.fn((cb) => {
+	capturedDataCallback = cb;
+	return vi.fn();
+});
+mockMaestro.process.onExit = vi.fn((cb) => {
+	capturedExitCallback = cb;
+	return vi.fn();
+});
+mockMaestro.autorun.watchFolder.mockResolvedValue({ success: true });
+mockMaestro.autorun.unwatchFolder.mockResolvedValue({ success: true });
+mockMaestro.autorun.onFileChanged = vi.fn((cb) => {
+	capturedFileChangedCallback = cb;
+	return vi.fn();
+});
+mockMaestro.autorun.listDocs.mockResolvedValue({ success: true, tree: [] });
+mockMaestro.autorun.readDoc.mockResolvedValue({ success: false });
 
 // Import after mocking
 import { generateInlineDocuments } from '../../../renderer/services/inlineWizardDocumentGeneration';

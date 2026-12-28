@@ -82,6 +82,18 @@ describe('process registry', () => {
 		expect(other.terminate).not.toHaveBeenCalled();
 	});
 
+	it('stops a shell command with its agent, and never reads the agent as busy for it', async () => {
+		const registry = createProcessRegistry();
+		const command = fakeTurn();
+		registry.registerShell('a1', command);
+		expect(registry.isBusy('a1')).toBe(false);
+		expect(registry.size()).toBe(1);
+		const stopping = registry.stopAgent('a1');
+		command.finish();
+		await stopping;
+		expect(command.terminate).toHaveBeenCalledTimes(1);
+	});
+
 	it('stopAll reaches every agent', async () => {
 		const registry = createProcessRegistry();
 		const turns = [fakeTurn(), fakeTurn()];
@@ -123,5 +135,27 @@ describe('process registry', () => {
 		registry.register('a1', 't2', fine);
 		expect(() => registry.terminateAllNow()).not.toThrow();
 		expect(fine.terminateNow).toHaveBeenCalled();
+	});
+
+	it('runningTabs reports each tab of one agent with its earliest registration', async () => {
+		let clock = 100;
+		const registry = createProcessRegistry({ now: () => clock });
+		const first = fakeTurn();
+		registry.register('a1', 't1', first);
+		clock = 200;
+		registry.register('a1', 't1', fakeTurn());
+		registry.register('a1', 't2', fakeTurn());
+		registry.register('a2', 't1', fakeTurn());
+
+		expect([...registry.runningTabs('a1')]).toEqual([
+			['t1', 100],
+			['t2', 200],
+		]);
+		expect(registry.runningTabs('none').size).toBe(0);
+
+		// The earliest turn ends: the tab still runs, from the next one's start.
+		first.finish();
+		await flush();
+		expect(registry.runningTabs('a1').get('t1')).toBe(200);
 	});
 });

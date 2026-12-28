@@ -19,6 +19,8 @@ export {
 	type FileTreeIndices,
 } from './matcher';
 
+export type { FileLinkClickOptions } from './clickOptions';
+
 export {
 	ABSOLUTE_PATH_PATTERN,
 	IMAGE_EMBED_PATTERN,
@@ -30,3 +32,11 @@ export {
 } from './patterns';
 
 export { applyFileLinks, type MarkdownItFileLinksOptions } from './markdownItAdapter';
+
+export {
+	findFirstExistingPath,
+	parseEmbedAltSize,
+	resolveEmbedCandidates,
+	resolveNoteRelativePath,
+	type EmbedResolutionContext,
+} from './embedResolution';

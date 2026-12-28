@@ -10,6 +10,8 @@ import {
 	DispatchCallbackRegistry,
 	buildProcessSessionId,
 	MAX_ARMED_CALLBACKS,
+	CAPTURED_OUTPUT_MAX_CHARS,
+	CLOSE_SPAWN_GRACE_MS,
 } from '../../../main/dispatch-callbacks/dispatch-callback-registry';
 import type {
 	DispatchCallbackFire,
@@ -29,13 +31,15 @@ interface Harness {
 	/** Mark Auto Run as having started at an explicit timestamp. */
 	setAutoRunSince: (since: number | undefined) => void;
 	runTimers: () => void;
+	/** Delays (ms) of the timers queued and not yet run, in queue order. */
+	pendingDelays: () => number[];
 }
 
 function makeHarness(opts: { graceMs?: number } = {}): Harness {
 	let now = 1_000_000;
 	let autoRunSince: number | undefined;
 	const fires: DispatchCallbackFire[] = [];
-	const pending: Array<{ id: number; fn: () => void }> = [];
+	const pending: Array<{ id: number; fn: () => void; delayMs: number }> = [];
 	let timerId = 0;
 
 	const registry = new DispatchCallbackRegistry({
@@ -47,9 +51,9 @@ function makeHarness(opts: { graceMs?: number } = {}): Harness {
 		autoRunRunningSince: () => autoRunSince,
 		onFire: (fire) => fires.push(fire),
 		graceMs: opts.graceMs ?? 3000,
-		setTimeoutFn: ((fn: () => void) => {
+		setTimeoutFn: ((fn: () => void, delayMs: number) => {
 			const id = ++timerId;
-			pending.push({ id, fn });
+			pending.push({ id, fn, delayMs });
 			return id as unknown as ReturnType<typeof setTimeout>;
 		}) as never,
 		clearTimeoutFn: ((handle: number) => {
@@ -74,6 +78,7 @@ function makeHarness(opts: { graceMs?: number } = {}): Harness {
 			const queued = pending.splice(0, pending.length);
 			for (const p of queued) p.fn();
 		},
+		pendingDelays: () => pending.map((p) => p.delayMs),
 	};
 }
 
@@ -96,6 +101,27 @@ describe('DispatchCallbackRegistry', () => {
 
 	beforeEach(() => {
 		h = makeHarness();
+	});
+
+	it('never adopts predecessor or unrelated spawns while a queue admission is held', () => {
+		h.registry.noteSpawn(KEY);
+		const entry = register(h.registry, {
+			pendingAdmissionId: 'dispatch',
+			armFromRecentSpawn: true,
+		});
+		h.registry.noteSpawn(KEY);
+		h.registry.noteExit(KEY, 0);
+		h.runTimers();
+		expect(entry.state).toBe('pending');
+		expect(h.fires).toHaveLength(0);
+		expect(() => h.registry.releaseQueueAdmission(entry.callbackId, 'other')).toThrow(
+			'DispatchCallbackAdmissionMismatch'
+		);
+		h.registry.releaseQueueAdmission(entry.callbackId, 'dispatch');
+		h.registry.noteSpawn(KEY);
+		h.registry.noteExit(KEY, 0);
+		h.runTimers();
+		expect(h.fires).toHaveLength(1);
 	});
 
 	it('does not fire for an exit that happened before the dispatched process started', () => {
@@ -145,6 +171,174 @@ describe('DispatchCallbackRegistry', () => {
 		expect(h.fires).toHaveLength(0);
 	});
 
+	// Agent Resilience holds a turn the provider refused for quota or availability
+	// and resends it later. Before this the caller heard `failed` two seconds into
+	// the outage, and nothing when the resend finished the work.
+	describe('Agent Resilience retry', () => {
+		it('parks a failed exit when the retry is scheduled during the grace window', () => {
+			register(h.registry);
+			h.registry.noteSpawn(KEY);
+			h.registry.noteExit(KEY, 1);
+			h.registry.noteRetryState(TARGET, TAB, true);
+			h.runTimers();
+			expect(h.fires).toHaveLength(0);
+		});
+
+		it('parks a failed exit when the retry was reported before the exit', () => {
+			register(h.registry);
+			h.registry.noteSpawn(KEY);
+			h.registry.noteRetryState(TARGET, TAB, true);
+			h.registry.noteExit(KEY, 1);
+			h.runTimers();
+			expect(h.fires).toHaveLength(0);
+		});
+
+		it('fires completed once the resend finishes, with the duration of the whole outage', () => {
+			register(h.registry);
+			h.registry.noteSpawn(KEY);
+			h.registry.noteExit(KEY, 1);
+			h.registry.noteRetryState(TARGET, TAB, true);
+			h.runTimers();
+
+			h.setNow(1_000_000 + 30 * 60_000);
+			h.registry.noteSpawn(KEY);
+			h.registry.noteExit(KEY, 0);
+			h.registry.noteRetryState(TARGET, TAB, false);
+			h.runTimers();
+
+			expect(h.fires).toHaveLength(1);
+			expect(h.fires[0].status).toBe('completed');
+			expect(h.fires[0].durationMs).toBe(30 * 60_000);
+		});
+
+		it('keeps waiting through a resend that is refused again', () => {
+			register(h.registry);
+			h.registry.noteSpawn(KEY);
+			h.registry.noteExit(KEY, 1);
+			h.registry.noteRetryState(TARGET, TAB, true);
+			// The resend spawns while the retry entry is still in flight, then fails.
+			h.registry.noteSpawn(KEY);
+			h.registry.noteRetryState(TARGET, TAB, true);
+			h.registry.noteExit(KEY, 1);
+			h.runTimers();
+			expect(h.fires).toHaveLength(0);
+		});
+
+		it('fires failed when the retry is dropped without a resend', () => {
+			register(h.registry);
+			h.registry.noteSpawn(KEY);
+			h.registry.noteExit(KEY, 1);
+			h.registry.noteRetryState(TARGET, TAB, true);
+			h.runTimers();
+			h.registry.noteRetryState(TARGET, TAB, false);
+			expect(h.fires).toHaveLength(1);
+			expect(h.fires[0].status).toBe('failed');
+			expect(h.fires[0].exitCode).toBe(1);
+		});
+
+		it('never parks a clean exit', () => {
+			register(h.registry);
+			h.registry.noteSpawn(KEY);
+			h.registry.noteRetryState(TARGET, TAB, true);
+			h.registry.noteExit(KEY, 0);
+			h.runTimers();
+			expect(h.fires).toHaveLength(1);
+			expect(h.fires[0].status).toBe('completed');
+		});
+
+		it('ignores retry state for another tab', () => {
+			register(h.registry);
+			h.registry.noteSpawn(KEY);
+			h.registry.noteExit(KEY, 1);
+			h.registry.noteRetryState(TARGET, 'tab-2', true);
+			h.runTimers();
+			expect(h.fires[0].status).toBe('failed');
+		});
+
+		it('still times out while parked on a retry', () => {
+			register(h.registry, { timeoutMs: 60_000 });
+			h.registry.noteSpawn(KEY);
+			h.registry.noteExit(KEY, 1);
+			h.registry.noteRetryState(TARGET, TAB, true);
+			h.setNow(1_000_000 + 61_000);
+			h.registry.sweepExpired();
+			expect(h.fires).toHaveLength(1);
+			expect(h.fires[0].status).toBe('timeout');
+		});
+	});
+
+	describe('output capture (#2066)', () => {
+		it("hands the dispatched turn's output to the fire", () => {
+			register(h.registry);
+			h.registry.noteSpawn(KEY);
+			h.registry.noteData(KEY, 'Working on it. ');
+			h.registry.noteData(KEY, 'Final answer: 42');
+			h.registry.noteExit(KEY, 0);
+			h.runTimers();
+			expect(h.fires[0].output).toBe('Working on it. Final answer: 42');
+		});
+
+		it('ignores output a predecessor turn emits while the entry is pending', () => {
+			register(h.registry);
+			h.registry.noteData(KEY, 'predecessor reply');
+			h.registry.noteSpawn(KEY);
+			h.registry.noteData(KEY, 'our reply');
+			h.registry.noteExit(KEY, 0);
+			h.runTimers();
+			expect(h.fires[0].output).toBe('our reply');
+		});
+
+		it('ignores output from another tab of the same agent', () => {
+			register(h.registry);
+			h.registry.noteSpawn(KEY);
+			h.registry.noteData(buildProcessSessionId(TARGET, 'tab-2'), 'not ours');
+			h.registry.noteExit(KEY, 0);
+			h.runTimers();
+			expect(h.fires[0].output).toBeUndefined();
+		});
+
+		it('keeps only the tail of a long reply, enough to report truncation', () => {
+			register(h.registry);
+			h.registry.noteSpawn(KEY);
+			h.registry.noteData(KEY, 'x'.repeat(CAPTURED_OUTPUT_MAX_CHARS));
+			h.registry.noteData(KEY, 'the end');
+			h.registry.noteExit(KEY, 0);
+			h.runTimers();
+			const output = h.fires[0].output ?? '';
+			expect(output).toHaveLength(CAPTURED_OUTPUT_MAX_CHARS);
+			expect(output.endsWith('the end')).toBe(true);
+		});
+
+		it('adopts output a --new-tab process emitted before registration', () => {
+			h.registry.noteSpawn(KEY);
+			h.registry.noteData(KEY, 'early ');
+			register(h.registry, { armFromRecentSpawn: true });
+			h.registry.noteData(KEY, 'late');
+			h.registry.noteExit(KEY, 0);
+			h.runTimers();
+			expect(h.fires[0].output).toBe('early late');
+		});
+
+		it('adopts output of a --new-tab turn that finished before registration', () => {
+			h.registry.noteSpawn(KEY);
+			h.registry.noteData(KEY, 'quick reply');
+			h.registry.noteExit(KEY, 0);
+			register(h.registry, { armFromRecentSpawn: true });
+			h.runTimers();
+			expect(h.fires[0].output).toBe('quick reply');
+		});
+
+		it("does not carry a previous turn's output into a new spawn", () => {
+			h.registry.noteSpawn(KEY);
+			h.registry.noteData(KEY, 'old turn');
+			h.registry.noteSpawn(KEY);
+			register(h.registry, { armFromRecentSpawn: true });
+			h.registry.noteExit(KEY, 0);
+			h.runTimers();
+			expect(h.fires[0].output).toBeUndefined();
+		});
+	});
+
 	describe('Auto Run finality', () => {
 		it('parks instead of firing while an Auto Run is running, then fires once at the end', () => {
 			register(h.registry);
@@ -163,6 +357,16 @@ describe('DispatchCallbackRegistry', () => {
 			expect(h.fires).toHaveLength(1);
 			expect(h.fires[0].tasksCompleted).toBe(3);
 			expect(h.fires[0].tasksTotal).toBe(3);
+			expect(h.fires[0].awaitedAutoRun).toBe(true);
+		});
+
+		it('does not mark a plain exit as having awaited Auto Run', () => {
+			register(h.registry);
+			h.registry.noteSpawn(KEY);
+			h.registry.noteExit(KEY, 0);
+			h.runTimers();
+			expect(h.fires).toHaveLength(1);
+			expect(h.fires[0].awaitedAutoRun).toBeUndefined();
 		});
 
 		it('parks when an Auto Run starts during the grace window', () => {
@@ -280,12 +484,14 @@ describe('DispatchCallbackRegistry', () => {
 		it('cancelForTab() drops every callback bound to a closed tab', () => {
 			register(h.registry);
 			expect(h.registry.cancelForTab(TARGET, TAB)).toBe(1);
+			h.runTimers();
 			expect(h.registry.list()).toHaveLength(0);
 		});
 
 		it('cancelForTab() wakes the caller with a cancelled status', () => {
 			register(h.registry);
 			expect(h.registry.cancelForTab(TARGET, TAB)).toBe(1);
+			h.runTimers();
 			expect(h.fires).toHaveLength(1);
 			expect(h.fires[0].status).toBe('cancelled');
 
@@ -301,8 +507,58 @@ describe('DispatchCallbackRegistry', () => {
 			register(h.registry);
 			register(h.registry, { targetTabId: 'tab-2' });
 			expect(h.registry.cancelForTab(TARGET, 'tab-2')).toBe(1);
+			h.runTimers();
 			expect(h.fires).toHaveLength(1);
 			expect(h.registry.hasArmedFor(TARGET, TAB)).toBe(true);
+		});
+
+		// #2377: a close notice for a tab whose turn is running (or about to run)
+		// woke the caller with a false `cancelled (0s)` while the turn went on.
+		it('cancelForTab() ignores a close notice while the turn is running', () => {
+			register(h.registry);
+			h.registry.noteSpawn(KEY);
+			h.setNow(1_040_000);
+			expect(h.registry.cancelForTab(TARGET, TAB)).toBe(0);
+			h.runTimers();
+			expect(h.fires).toHaveLength(0);
+
+			h.setNow(1_100_000);
+			h.registry.noteExit(KEY, 0);
+			h.runTimers();
+			expect(h.fires).toHaveLength(1);
+			expect(h.fires[0].status).toBe('completed');
+			expect(h.fires[0].durationMs).toBe(100_000);
+		});
+
+		it('cancelForTab() keeps a --new-tab callback whose spawn lands after the close notice', () => {
+			register(h.registry, { armFromRecentSpawn: true });
+			expect(h.registry.cancelForTab(TARGET, TAB)).toBe(1);
+			expect(h.pendingDelays()).toEqual([CLOSE_SPAWN_GRACE_MS]);
+			h.registry.noteSpawn(KEY);
+			// The spawn clears the close timer before it can fire.
+			expect(h.pendingDelays()).not.toContain(CLOSE_SPAWN_GRACE_MS);
+			h.runTimers();
+			expect(h.fires).toHaveLength(0);
+			expect(h.registry.hasArmedFor(TARGET, TAB)).toBe(true);
+
+			h.registry.noteExit(KEY, 1);
+			h.runTimers();
+			expect(h.fires).toHaveLength(1);
+			expect(h.fires[0].status).toBe('failed');
+		});
+
+		it('cancelForTab() fires cancelled once when the closed tab never spawns', () => {
+			register(h.registry);
+			expect(h.registry.cancelForTab(TARGET, TAB)).toBe(1);
+			// A repeated notice does not schedule a second cancel.
+			expect(h.registry.cancelForTab(TARGET, TAB)).toBe(0);
+			expect(h.fires).toHaveLength(0);
+			// The cancel waits the full spawn grace window, not the next tick.
+			expect(h.pendingDelays()).toEqual([CLOSE_SPAWN_GRACE_MS]);
+			expect(CLOSE_SPAWN_GRACE_MS).toBe(10_000);
+			h.runTimers();
+			expect(h.fires).toHaveLength(1);
+			expect(h.fires[0].status).toBe('cancelled');
 		});
 
 		it('cancel() stays silent while cancelForTab() notifies', () => {
@@ -355,5 +611,130 @@ describe('dispose', () => {
 		h.registry.dispose();
 		expect(h.registry.list()).toHaveLength(0);
 		vi.clearAllMocks();
+	});
+});
+
+describe('lifecycle hooks', () => {
+	const registration: DispatchCallbackRegistration = {
+		targetAgentId: TARGET,
+		targetTabId: TAB,
+		callerAgentId: 'caller',
+		timeoutMs: 60_000,
+		prompt: 'go',
+		autoRunId: 'autorun-1',
+	};
+
+	it('reports an armed entry to onRegister before a replayed exit can fire it', () => {
+		const order: string[] = [];
+		let now = 1_000;
+		const registry = new DispatchCallbackRegistry({
+			now: () => now,
+			onRegister: (entry) => order.push(`register:${entry.state}`),
+			onFire: () => order.push('fire'),
+			graceMs: 0,
+			setTimeoutFn: ((fn: () => void) => {
+				fn();
+				return 0 as unknown as ReturnType<typeof setTimeout>;
+			}) as never,
+		});
+		// A --new-tab turn that spawned and exited before the registration landed.
+		registry.noteSpawn(KEY);
+		now += 10;
+		registry.noteExit(KEY, 0);
+		registry.register({ ...registration, armFromRecentSpawn: true });
+		expect(order).toEqual(['register:armed', 'fire']);
+	});
+
+	it('reports a silent cancel() to onCancel, but not cancelForTab', () => {
+		const cancelled: string[] = [];
+		const registry = new DispatchCallbackRegistry({
+			onFire: () => {},
+			onCancel: (entry) => cancelled.push(entry.callbackId),
+		});
+		const first = registry.register(registration);
+		expect(registry.cancel(first.callbackId)).toBe(true);
+		expect(cancelled).toEqual([first.callbackId]);
+
+		registry.register({ ...registration, targetTabId: 'tab-2' });
+		registry.cancelForTab(TARGET, 'tab-2');
+		expect(cancelled).toEqual([first.callbackId]);
+	});
+
+	it('keeps autoRunId on the entry it fires', () => {
+		const fires: DispatchCallbackFire[] = [];
+		const timers: Array<() => void> = [];
+		const registry = new DispatchCallbackRegistry({
+			onFire: (fire) => fires.push(fire),
+			setTimeoutFn: ((fn: () => void) => {
+				timers.push(fn);
+				return 0 as unknown as ReturnType<typeof setTimeout>;
+			}) as never,
+		});
+		registry.register(registration);
+		registry.cancelForTab(TARGET, TAB);
+		// A pending entry is cancelled once the tab-close spawn grace runs out.
+		timers.splice(0).forEach((fn) => fn());
+		expect(fires[0].entry.autoRunId).toBe('autorun-1');
+		expect(fires[0].status).toBe('cancelled');
+	});
+});
+
+describe('why a dispatch failed', () => {
+	const armed = () => {
+		const h = makeHarness();
+		h.registry.register({
+			targetAgentId: TARGET,
+			targetTabId: TAB,
+			callerAgentId: 'agent-caller',
+			timeoutMs: 60_000,
+			prompt: 'do the thing',
+		});
+		h.registry.noteSpawn(KEY);
+		return h;
+	};
+
+	it('fails a turn stopped in Maestro even though the agent exited 0', () => {
+		const h = armed();
+		h.registry.noteExit(KEY, 0, { stopped: true });
+		h.runTimers();
+		expect(h.fires).toHaveLength(1);
+		expect(h.fires[0]).toMatchObject({
+			status: 'failed',
+			exitCode: 0,
+			failureReason: 'The turn was stopped in Maestro before it finished.',
+		});
+	});
+
+	it('carries the error the turn raised before it exited', () => {
+		const h = armed();
+		h.registry.noteError(KEY, 'Rate limit reached');
+		h.registry.noteExit(KEY, 1);
+		h.runTimers();
+		expect(h.fires[0]).toMatchObject({ status: 'failed', failureReason: 'Rate limit reached' });
+	});
+
+	it('does not carry an error over from an earlier turn of the tab', () => {
+		const h = makeHarness();
+		h.registry.noteError(KEY, 'old trouble');
+		h.registry.register({
+			targetAgentId: TARGET,
+			targetTabId: TAB,
+			callerAgentId: 'agent-caller',
+			timeoutMs: 60_000,
+			prompt: 'do the thing',
+		});
+		h.registry.noteSpawn(KEY);
+		h.registry.noteExit(KEY, 1);
+		h.runTimers();
+		expect(h.fires[0].failureReason).not.toContain('old trouble');
+	});
+
+	it('gives no reason for a turn that completed after an error it recovered from', () => {
+		const h = armed();
+		h.registry.noteError(KEY, 'Connection lost, retrying');
+		h.registry.noteExit(KEY, 0);
+		h.runTimers();
+		expect(h.fires[0].status).toBe('completed');
+		expect(h.fires[0].failureReason).toBeUndefined();
 	});
 });

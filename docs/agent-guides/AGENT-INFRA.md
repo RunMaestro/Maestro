@@ -60,7 +60,7 @@ isBetaAgent(agentId): boolean                      // Check beta status
 getAgentPickerMeta(agentId): Meta | null           // Description + brand color, or null
 getAgentLoginCommand(agentId, customPath?)         // Re-auth command, or null
 formatAgentLoginCommand(login, syntax?)            // Render it as a shell line
-loginShellSyntaxFor(shellId, isWindows)            // 'posix' | 'powershell' | 'cmd'
+loginShellSyntaxFor(shellId, isWindows)            // 'posix' | 'fish' | 'powershell' | 'cmd'
 ```
 
 **Provider pickers** all read `AGENT_PICKER_META`. The New Agent modal's
@@ -224,7 +224,7 @@ The `argBuilder` function converts the setting value to CLI arguments.
 
 - No `batchModePrefix` - `--print` is part of base `args`
 - resumeArgs: `(id) => ['--resume', id]`
-- readOnlyArgs: `['--permission-mode', 'plan']`
+- readOnlyArgs: `['--permission-mode', 'plan']` plus one `--disallowedTools=` each for `Bash`, `PowerShell` and `Monitor`
 - modelArgs: `(id) => ['--model', id]`
 
 **Codex** args: `[]` (interactive mode has no base args)
@@ -244,7 +244,7 @@ The `argBuilder` function converts the setting value to CLI arguments.
 - batchModePrefix: `['run']`
 - jsonOutputArgs: `['--format', 'json']`
 - resumeArgs: `(id) => ['--session', id]`
-- readOnlyArgs: `['--agent', 'plan']`
+- readOnlyArgs: `['--agent', 'plan']`, with `readOnlyEnvOverrides` denying that agent the shell, edits and subagents
 - modelArgs: `(id) => ['--model', id]`
 - imageArgs: `(path) => ['-f', path]`
 - Note: No `promptArgs` - prompt is positional. `noPromptSeparator` is NOT set on OpenCode (it uses the default `--` separator; see comment in definitions.ts)
@@ -255,7 +255,7 @@ The `argBuilder` function converts the setting value to CLI arguments.
 - batchModeArgs: `['--skip-permissions-unsafe']`
 - jsonOutputArgs: `['-o', 'stream-json']`
 - resumeArgs: `(id) => ['-s', id]`
-- readOnlyArgs: `[]` (exec is read-only by default)
+- readOnlyArgs: `['--disabled-tools=Execute']` (exec has no file-writing tools by default; this turns the shell off)
 - modelArgs: `(id) => ['-m', id]`
 - imageArgs: `(path) => ['-f', path]`
 - workingDirArgs: `(dir) => ['--cwd', dir]`
@@ -393,7 +393,7 @@ interface AgentOutputParser {
 
 ```typescript
 interface ParsedEvent {
-	type: 'init' | 'text' | 'tool_use' | 'result' | 'error' | 'usage' | 'system';
+	type: 'init' | 'text' | 'tool_use' | 'result' | 'error' | 'warning' | 'usage' | 'system';
 	sessionId?: string;
 	text?: string;
 	toolName?: string;
@@ -419,6 +419,13 @@ interface ParsedEvent {
 
 ### Thinking / Tool Log Contract (REQUIRED for new parsers)
 
+Nonfatal provider diagnostics use `type: 'warning'` with `text`, not reasoning
+or errors. `StdoutHandler` forwards them through the existing `stderr` channel,
+so they remain visible with Thinking off and do not enter the final-answer
+buffer or trigger error recovery. The CLI prints them to stderr without failing
+the run. Codex `item.completed` items whose nested type is `error` use this path;
+top-level errors and `turn.failed` remain failures.
+
 Maestro renders reasoning and tool-execution activity as ephemeral cells whose
 lifecycle is governed by the tab's `ThinkingMode` (`'off' | 'on' | 'sticky'`,
 defined in `src/shared/types.ts`). **Every parser that surfaces reasoning or
@@ -434,17 +441,18 @@ Concretely:
 2. **Tool execution**: Emit tool-use events normally. The renderer appends
    them as `LogEntry { source: 'tool' }`.
 3. **Final answer text**: Emit non-reasoning text events. The renderer
-   appends them as `LogEntry { source: 'stdout' | 'stderr' }`.
+   appends them as `LogEntry { source: 'stdout' }`. Nonfatal diagnostics
+   use `source: 'stderr'` and remain separate from the answer.
 
 The renderer enforces the lifecycle in three coordinated places - parser
 authors do **not** need to implement clearing logic, only the correct
 `source` tagging:
 
-| Clear point | Where                                               | Trigger                             | Effect (when `showThinking !== 'sticky'`) |
-| ----------- | --------------------------------------------------- | ----------------------------------- | ----------------------------------------- |
-| Inline      | `useBatchedSessionUpdates.ts`                       | New `stdout`/`stderr` chunk arrives | Drops prior `thinking`/`tool` entries     |
-| On exit     | `useAgentListeners.ts` → `cleanupExitedTabLogs`     | Process `exit` event                | Drops remaining `thinking`/`tool` entries |
-| Manual      | `useTabHandlers.ts` → `handleToggleTabShowThinking` | User cycles mode to `'off'`         | Wipes `thinking`/`tool` entries           |
+| Clear point | Where                                               | Trigger                     | Effect (when `showThinking !== 'sticky'`) |
+| ----------- | --------------------------------------------------- | --------------------------- | ----------------------------------------- |
+| Inline      | `useBatchedSessionUpdates.ts`                       | New `stdout` chunk arrives  | Drops prior `thinking`/`tool` entries     |
+| On exit     | `useAgentListeners.ts` → `cleanupExitedTabLogs`     | Process `exit` event        | Drops remaining `thinking`/`tool` entries |
+| Manual      | `useTabHandlers.ts` → `handleToggleTabShowThinking` | User cycles mode to `'off'` | Wipes `thinking`/`tool` entries           |
 
 Sticky mode (`'sticky'`) opts out of all three clear points. Off mode
 suppresses appending in the first place at the renderer's `onThinkingChunk`
@@ -552,7 +560,7 @@ stream?):
 | `pi`            | Yes              | Emits `tool_use`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `omp`           | Yes              | Emits `tool_use`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `antigravity`   | Yes              | `step_update` steps of type `tool`, keyed by `step_index`; lifecycle word (`ACTIVE`/`DONE`) is mapped onto the `{status,input,output}` badge shape                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `grok`          | Yes (1.x)        | grok 1.x emits `tool_call` / `tool_call_update` keyed by `toolCallId`; 0.2.93 emitted none, and those turns still render as thinking + text only                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `grok`          | Yes (1.x)        | Headless `streaming-json`: grok 1.x emits `tool_call` / `tool_call_update` keyed by `toolCallId` (0.2.93 emitted none). The ACP route (`src/shared/maestro-lib/grok/acp-events.ts`) feeds the same badges through `StdoutHandler.handleNormalizedEvent`. No Grok version is qualified                                                                                                                                                                                                                                                                                                              |
 | `factory-droid` | No               | The `-o stream-json` stream Maestro consumes carries only `system`/`message`/`completion`/`error` objects; tool activity is folded into the assistant `message.text` rather than emitted as distinct events. Structured tool events exist only in droid's separate `debug` (SSE) and `jsonrpc` formats, which are a different transport than the JSONL parser reads. To wire this up: capture real `-o stream-json` lines from a `droid` build that forces a tool call and, if a `tool_call`/`tool_result` object appears, extend `factory-droid-output-parser.ts` to emit `tool_use` ParsedEvents |
 
 **AskUserQuestion (Phase 3).** claude-code's `AskUserQuestion` tool is not
@@ -878,7 +886,7 @@ Shared native extraction blocks duplicate calls/results, results preceding their
 
 The host `src/main/provider-translation-service.ts` resolves actual accounts, versions, local project ownership and live source processes. `window.maestro.agents.translateProvider` carries `TranslationRequest` actions `plan/apply/status/recover/rollback`; Edit Agent and CLI remote updates both use `src/renderer/services/providerTranslation.ts`. Persist only migration references, minimal native mappings and queue provenance on Session; private raw archives/checkpoints stay in app-local `provider-translations`. Preserve `providerSessions`, all tabs/histories, drafts and queue, and hold new turns through staging/commit recovery. `commitTranslationSession` rejects changed native source IDs in open/closed tabs and the saved inventory before returning the new agent state; already applied destination mappings remain idempotent.
 
-Knowledge projection is project scope plus exact selected user resources. Use the shared launch binding and existing Memory Viewer; exclude global generated memory, credentials and account databases. Skills/subagents retain original bytes and unsupported execution metadata with limitations, and incompatible definitions are not installed natively. Both Claude Code 2.1.296 ↔ Codex 0.162.1 declarations remain unverified until native reload, repeated round-trip and resource discovery evidence is recorded. See [the full contract and adapter example](../../PROVIDER-SUPPORT.md#provider-translation-contract).
+Knowledge projection is project scope plus exact selected user resources. Use the shared launch binding and existing Memory Viewer; exclude global generated memory, credentials and account databases. Skills/subagents retain original bytes and unsupported execution metadata with limitations, and incompatible definitions are not installed natively. Claude Code 2.1.296/2.1.302 ↔ Codex 0.162.1/0.163.0 declarations remain unverified overall. Live checks on 2.1.302/0.163.0 verified native conversation recall and carried resource reads; execution continuity and repeated incremental synchronization remain uncertified. See [the full contract and adapter example](../../PROVIDER-SUPPORT.md#provider-translation-contract).
 
 Native writes/injection reuse `assertTranslationTarget` to reject parent symlink escapes. Resource collection archives links to unselected bodies without importing them. The journal's staged `destinationObserved` hashes survive commit recovery; later native edits/turns must not become the imported baseline. The host requires recovery/rollback of unfinished operations before a new plan/apply and resolves status from the persisted operation ID.
 
@@ -962,3 +970,26 @@ interface ProcessConfig {
 	rows?: number;
 }
 ```
+
+## Commonly-reimplemented functions: Codex and Antigravity
+
+These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.md`. They live here because `CLAUDE.md` is loaded into every session and has a size budget. The same rules apply: one line per entry, symbols and paths only, and the full entry under the same title in [CANONICAL-UTILITIES.md](CANONICAL-UTILITIES.md). `npm run docs:verify` checks these lines together with the `CLAUDE.md` index.
+
+#### Spawning and stopping agents (process, SSH, env, prompts)
+
+- **Project memory and files a switched agent's provider must be told about:** `buildProjectKnowledge()`, `bindProjectKnowledge()`, `projectKnowledgePrompt()` in `src/shared/maestro-lib/translation/knowledge-binding.ts`; `resolveProjectMemory()` in `src/shared/maestro-lib/translation/resources.ts`
+- **Args an env var switches on or off (Claude's `Monitor` denial), and the env a spawn inherits:** `envGatedArgs` on the agent definition, `applyAgentConfigOverrides()`, `gatedDefaultEnvVars()`, `inheritedSpawnEnv()` in `src/shared/maestro-lib/launch/agent-args.ts`
+- **Spawning an agent turn that keeps the computer awake until it exits:** `spawnTurn()`, `holdAwakeForTurn()` in `src/main/ipc/handlers/process/spawn-turn.ts`
+- **Saving an agent's resolved Claude mode (`claudeInteractive`) from a process id:** `writeClaudeInteractiveState()` in `src/main/ipc/handlers/process/persist-claude-interactive-mode.ts`; `agentIdFromProcessSessionId()` in `src/renderer/hooks/agent/internal/useOwnedSessionGate.ts`
+
+#### Providers, accounts, and auth
+
+- **Sending waiting startup retries once an account signs in:** `retryStartupOutagesNow()` in `src/renderer/stores/retryStore.ts`; `sharesProviderAccount()` in `src/renderer/stores/authOutageStore.ts`
+- **Discovering installed Codex skills:** `discoverCodexSkills()` in `src/main/agents/codex-skills.ts`
+- **Reading a Codex account's credentials off disk:** `readCodexAuth()`, `codexAuthHeaders()`, `extractEmailFromJwt()` in `src/main/agents/codex-auth.ts`
+- **Parsing a Codex assistant directive:** `parseCodexDirective()`, `findCodexDirectives()`, `KNOWN_CODEX_DIRECTIVES` in `src/shared/codexDirectives.ts`; U+E200 content references via `findCodexContentReferences()`, `KNOWN_CODEX_CONTENT_REFERENCES`
+- **Rendering a Codex `visualize` reference inline:** `loadCodexVisualization()`, `parseRenderPySources()`, `exportCodexVisualization()` in `src/main/codex-visualization.ts`, drawn by `CodexVisualizationFrame` in `src/renderer/components/Markdown/components/CodexVisualizationFrame.tsx`
+- **Acting on a clicked Codex followup chip:** `requestCodexFollowup()`, `resolveCodexFollowup()`, `codexDirectivesLiveForSource()` in `src/renderer/services/codexFollowup.ts`, drawn by `FollowupChip`
+- **Codex Cyber Access Program (Daybreak) and model compatibility:** `codexModelStatus()`, `filterModelsForCyberProgram()`, `describeHiddenCodexModels()`, `describeCodexModelIssue()`, `describeCodexModelReroute()` in `src/shared/codexCyberAccess.ts`, `readCodexAccountAccess()` in `src/main/agents/codex-model-access.ts`
+- **The Daybreak switch and per-model Daybreak support (every Codex model picker):** `describeCodexDaybreak()` in `src/shared/codexCyberAccess.ts`, `useCodexDaybreak()` in `src/renderer/hooks/agent/useCodexDaybreak.ts`, `pickTabModel()`, `setTabDaybreak()` in `src/renderer/services/codexDaybreak.ts`
+- **Antigravity models and per-model efforts:** `parseAntigravityModelList()`, `resolveAntigravitySelection()`, `resolveAntigravityModelEffortArgs()`, `readAntigravityModelEffortArgs()`, `antigravitySdkSelection()`, `parseAntigravityUnknownModel()` in `src/shared/antigravityModels.ts`

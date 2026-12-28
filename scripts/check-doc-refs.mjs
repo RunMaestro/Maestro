@@ -130,7 +130,7 @@ function allowedPaths() {
 			encoding: 'utf8',
 			maxBuffer: 64 * 1024 * 1024,
 		});
-		const set = new Set(out.split('\n').filter(Boolean));
+		const set = new Set(out.split(/\r?\n/).filter(Boolean));
 		// A ref that resolved to almost nothing is a shallow clone, not an
 		// empty branch. Treating it as authoritative would silently turn the
 		// allow-list off and bury every branch-divergence finding in PATH.
@@ -147,7 +147,7 @@ const ALLOWED = allowedPaths();
 function proseLines(text) {
 	const out = [];
 	let fence = null;
-	text.split('\n').forEach((line, i) => {
+	text.split(/\r?\n/).forEach((line, i) => {
 		const open = line.match(/^\s*(`{3,}|~{3,})/);
 		if (fence) {
 			if (open && open[1][0] === fence[0] && open[1].length >= fence.length) fence = null;

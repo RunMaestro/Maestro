@@ -123,6 +123,19 @@ describe('typography presets', () => {
 			'File editor': 'mono',
 		});
 		expect(TYPOGRAPHY_PRESETS.hacker.surfaces.every((s) => s.kind === 'mono')).toBe(true);
+		const maesbroKinds = Object.fromEntries(
+			TYPOGRAPHY_PRESETS.maesbro.surfaces.map((s) => [s.label, s.kind])
+		);
+		expect(maesbroKinds).toEqual(defaultKinds);
+	});
+
+	it('gives every Maesbro font a generic fallback, so non-macOS systems never fall through', () => {
+		const { fonts } = TYPOGRAPHY_PRESETS.maesbro;
+		expect(fonts.fontFamily).toMatch(/sans-serif$/);
+		expect(fonts.filePreviewFontFamily).toMatch(/serif$/);
+		expect(fonts.documentGraphFontFamily).toMatch(/serif$/);
+		expect(fonts.terminalFontFamily).toMatch(/monospace$/);
+		expect(fonts.fileEditorFontFamily).toMatch(/monospace$/);
 	});
 
 	it('names only real settings keys, so a preset can be written straight onto a settings file', () => {

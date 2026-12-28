@@ -22,6 +22,7 @@
  * `cue-db.test.ts` is still the lighter tool.
  */
 
+import { existsSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 
 /**
@@ -46,8 +47,36 @@ export function canLoadNodeSqlite(): boolean {
 class NodeSqliteDatabaseShim {
 	private readonly db: DatabaseSync;
 
-	constructor(filename: string) {
-		this.db = new DatabaseSync(filename);
+	/**
+	 * Honors the better-sqlite3 options whose behavior a caller can depend on:
+	 * `readonly` (a read-only open of a WAL store is observably different, it
+	 * can create sidecar files it cannot remove), `fileMustExist`, and
+	 * `timeout` as the busy timeout.
+	 */
+	constructor(
+		filename: string,
+		options: { readonly?: boolean; fileMustExist?: boolean; timeout?: number } = {}
+	) {
+		const inMemory = filename === '' || filename === ':memory:';
+		if (options.fileMustExist && !inMemory && !existsSync(filename)) {
+			throw Object.assign(new Error('unable to open database file'), { code: 'SQLITE_CANTOPEN' });
+		}
+		this.db = new DatabaseSync(filename, { readOnly: options.readonly === true });
+		try {
+			if (options.timeout !== undefined) this.db.exec(`PRAGMA busy_timeout = ${options.timeout}`);
+			if (!options.readonly && !inMemory) {
+				// Avoid per-commit NTFS FlushFileBuffers stalls in unit tests; production uses real better-sqlite3.
+				// Ignore errors here (e.g. corrupt/non-SQLite files) so the caller's own query + finally/close runs cleanly.
+				try {
+					this.db.exec('PRAGMA synchronous = OFF');
+				} catch {
+					// Handled by caller's query
+				}
+			}
+		} catch (err) {
+			this.db.close();
+			throw err;
+		}
 	}
 
 	/**
@@ -56,12 +85,21 @@ class NodeSqliteDatabaseShim {
 	 * (`table_info(cue_events)`) returns one row per column, which is what the
 	 * additive-column migration reads.
 	 */
-	pragma(source: string): unknown {
+	pragma(source: string, options: { simple?: boolean } = {}): unknown {
 		if (source.includes('=')) {
+			// Test-only durability override: constructor sets `PRAGMA synchronous = OFF`
+			// so Windows NTFS test suites avoid per-commit FlushFileBuffers stalls without
+			// weakening production SQLite durability settings.
+			if (/^\s*synchronous\s*=/i.test(source)) return [];
 			this.db.exec(`PRAGMA ${source}`);
 			return [];
 		}
-		return this.db.prepare(`PRAGMA ${source}`).all();
+		const rows = this.db.prepare(`PRAGMA ${source}`).all();
+		return options.simple ? Object.values(rows[0] ?? {})[0] : rows;
+	}
+
+	exec(sql: string): void {
+		this.db.exec(sql);
 	}
 
 	prepare(sql: string): ReturnType<DatabaseSync['prepare']> {
@@ -88,6 +126,11 @@ class NodeSqliteDatabaseShim {
 		};
 	}
 
+	function(name: string, fn: () => number): this {
+		this.db.function(name, fn);
+		return this;
+	}
+
 	close(): void {
 		this.db.close();
 	}
@@ -98,4 +141,12 @@ class NodeSqliteDatabaseShim {
  */
 export function nodeSqliteBetterSqlite3Mock(): { default: typeof NodeSqliteDatabaseShim } {
 	return { default: NodeSqliteDatabaseShim };
+}
+
+/**
+ * An in-memory database for code that takes a better-sqlite3 handle as an
+ * argument (the stats modules), e.g. `runMigrations(openNodeSqliteDb())`.
+ */
+export function openNodeSqliteDb<T = unknown>(filename = ':memory:'): T {
+	return new NodeSqliteDatabaseShim(filename) as unknown as T;
 }

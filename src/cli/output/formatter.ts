@@ -2,6 +2,12 @@
 // Provides beautiful, colored terminal output
 
 import { formatDurationDecimal } from '../../shared/formatters';
+import type { DetectedProviderRow, ProviderRefreshDebugInfo } from '../../shared/detectedProviders';
+import { agentInstallPlatform } from '../../shared/agentInstall';
+import {
+	codexCyberAccessLabel,
+	type CodexModelDaybreakSupport,
+} from '../../shared/codexCyberAccess';
 
 // ANSI color codes
 const colors = {
@@ -98,19 +104,39 @@ export interface AgentDisplay {
 	toolType: string;
 	cwd: string;
 	groupId?: string;
+	/** The agent's group name; printed on the row unless the whole list is one group. */
+	groupName?: string;
+	/** The agent's group (or its parent) is hidden from the Left Bar. */
+	groupHidden?: boolean;
 	autoRunFolderPath?: string;
 	bookmarked?: boolean;
+	/** The Primary Agent (Settings > General > Primary Agent). */
+	primary?: boolean;
+	/** Set on an agent a Federation peer's host owns: the peer it lives on. */
+	peer?: string;
+	/** Set on a local agent that was lifted onto its host: `peer:agentId`, where it runs now. */
+	liftedTo?: string;
 }
 
-export function formatAgents(agents: AgentDisplay[], groupName?: string): string {
+/**
+ * The agent list. `scope.peer` titles a list read from one Federation peer. A row with `peer`
+ * set is tagged with it, and its id line reads `peer:id`, the target the other verbs take. A
+ * lifted local agent gets one more line naming the `peer:agentId` it was moved to. A row names its
+ * group (unless `groupName` titles the whole list) and is tagged `[hidden group]` when that group
+ * is hidden from the Left Bar.
+ */
+export function formatAgents(
+	agents: AgentDisplay[],
+	groupName?: string,
+	scope: { peer?: string } = {}
+): string {
 	if (agents.length === 0) {
-		return dim('No agents found.');
+		return dim(scope.peer ? `No agents found on peer ${scope.peer}.` : 'No agents found.');
 	}
 
 	const lines: string[] = [];
-	const title = groupName
-		? bold(c('cyan', 'AGENTS')) + dim(` in ${groupName} (${agents.length})`)
-		: bold(c('cyan', 'AGENTS')) + dim(` (${agents.length})`);
+	const where = groupName ? ` in ${groupName}` : scope.peer ? ` on peer ${scope.peer}` : '';
+	const title = bold(c('cyan', 'AGENTS')) + dim(`${where} (${agents.length})`);
 	lines.push(title);
 	lines.push('');
 
@@ -118,13 +144,18 @@ export function formatAgents(agents: AgentDisplay[], groupName?: string): string
 		const name = c('white', agent.name);
 		const toolType = c('green', agent.toolType);
 		const cwd = dim(truncate(agent.cwd, 60));
-		const id = dim(agent.id);
+		const id = dim(agent.peer ? `${agent.peer}:${agent.id}` : agent.id);
 		const autoRun = agent.autoRunFolderPath ? c('yellow', ' [Auto Run]') : '';
 		const bookmark = agent.bookmarked ? c('yellow', ' \u2605') : '';
+		const primary = agent.primary ? c('cyan', ' [Primary]') : '';
+		const peer = agent.peer ? c('magenta', ` @${agent.peer}`) : '';
+		const group = agent.groupName && !groupName ? dim(` in ${agent.groupName}`) : '';
+		const hiddenGroup = agent.groupHidden ? c('yellow', ' [hidden group]') : '';
 
-		lines.push(`  ${name}${bookmark} ${toolType}${autoRun}`);
+		lines.push(`  ${name}${bookmark} ${toolType}${primary}${autoRun}${peer}${group}${hiddenGroup}`);
 		lines.push(`      ${cwd}`);
 		lines.push(`      ${id}`);
+		if (agent.liftedTo) lines.push(`      ${c('magenta', `moved to ${agent.liftedTo}`)}`);
 	}
 
 	return lines.join('\n');
@@ -508,9 +539,13 @@ export interface AgentDetailDisplay {
 	cwd: string;
 	projectRoot: string;
 	groupId?: string;
-	groupName?: string;
+	/** Null when a peer could not list its groups; omitted for an ungrouped agent. */
+	groupName?: string | null;
+	/** The group (or its parent) is hidden from the Left Bar; null when a peer could not say. */
+	groupHidden?: boolean | null;
 	autoRunFolderPath?: string;
 	bookmarked?: boolean;
+	primary?: boolean;
 	// Editable per-agent settings (the Edit Agent modal fields). `null` = unset.
 	nudgeMessage?: string | null;
 	newSessionMessage?: string | null;
@@ -519,9 +554,21 @@ export interface AgentDetailDisplay {
 	customEnvVars?: Record<string, string> | null;
 	customModel?: string | null;
 	customEffort?: string | null;
+	cyberAccessProgram?: string | null;
+	codexModelWarning?: string | null;
+	codexModels?: CodexModelDaybreakSupport[] | null;
 	customContextWindow?: number | null;
 	tokenSource?: string | null;
 	codexTransport?: string | null;
+	/** Control Mode (current | native); null for a provider without native control. */
+	harnessControlMode?: string | null;
+	/** Federation: the peer whose host owns the agent. Absent for a local agent. */
+	peer?: string;
+	/** Federation: the host's tabs, so a turn started from here can be found again. */
+	tabs?: { id: string; name: string | null; state: 'idle' | 'busy' }[];
+	/** The peer that runs this agent, for a local agent that moved to a host. */
+	hostedOn?: string;
+	/** Null for a peer's agent: its History lives on the host, and the bridge does not carry it. */
 	stats: {
 		historyEntries: number;
 		successCount: number;
@@ -532,7 +579,7 @@ export interface AgentDetailDisplay {
 		totalCacheCreationTokens: number;
 		totalCost: number;
 		totalElapsedMs: number;
-	};
+	} | null;
 	recentHistory: {
 		id: string;
 		type: string;
@@ -572,9 +619,16 @@ export function formatAgentDetail(agent: AgentDetailDisplay): string {
 	lines.push(`  ${c('white', 'ID:')}         ${agent.id}`);
 	lines.push(`  ${c('white', 'Type:')}       ${c('green', agent.toolType)}`);
 	lines.push(`  ${c('white', 'Directory:')}  ${dim(agent.cwd)}`);
+	if (agent.peer) {
+		lines.push(`  ${c('white', 'Peer:')}       ${c('magenta', agent.peer)}`);
+	}
+	if (agent.hostedOn) {
+		lines.push(`  ${c('white', 'Hosted on:')}  ${c('magenta', agent.hostedOn)}`);
+	}
 
 	if (agent.groupName) {
-		lines.push(`  ${c('white', 'Group:')}      ${agent.groupName}`);
+		const hiddenGroup = agent.groupHidden ? c('yellow', ' [hidden group]') : '';
+		lines.push(`  ${c('white', 'Group:')}      ${agent.groupName}${hiddenGroup}`);
 	}
 
 	if (agent.autoRunFolderPath) {
@@ -583,6 +637,10 @@ export function formatAgentDetail(agent: AgentDetailDisplay): string {
 
 	if (agent.bookmarked) {
 		lines.push(`  ${c('white', 'Bookmarked:')} ${c('yellow', '\u2605 yes')}`);
+	}
+
+	if (agent.primary) {
+		lines.push(`  ${c('white', 'Primary:')}    ${c('cyan', 'yes')}`);
 	}
 
 	// Configuration (the Edit Agent modal settings). Only render the rows that
@@ -601,6 +659,22 @@ export function formatAgentDetail(agent: AgentDetailDisplay): string {
 	);
 	addConfig('Model', agent.customModel);
 	addConfig('Effort', agent.customEffort);
+	if (agent.toolType === 'codex') {
+		addConfig('Cyber access', codexCyberAccessLabel(agent.cyberAccessProgram));
+	}
+	addConfig(
+		'Model warning',
+		agent.codexModelWarning ? c('yellow', agent.codexModelWarning) : undefined
+	);
+	if (agent.codexModels?.some((m) => m.daybreak)) {
+		const named = (daybreak: boolean) =>
+			agent.codexModels
+				?.filter((m) => m.daybreak === daybreak)
+				.map((m) => m.model)
+				.join(', ');
+		addConfig('Daybreak models', named(true));
+		addConfig('No Daybreak', named(false) || undefined);
+	}
 	addConfig(
 		'Context window',
 		typeof agent.customContextWindow === 'number' ? String(agent.customContextWindow) : undefined
@@ -616,11 +690,25 @@ export function formatAgentDetail(agent: AgentDetailDisplay): string {
 	if (agent.toolType === 'codex' && agent.codexTransport) {
 		addConfig('Codex transport', agent.codexTransport);
 	}
+	// Only the opt-in is shown, like the other settings: current is the default.
+	if (agent.harnessControlMode === 'native') {
+		addConfig('Control mode', 'native');
+	}
 	if (configRows.length > 0) {
 		lines.push('');
 		lines.push(bold(c('cyan', 'CONFIGURATION')));
 		lines.push('');
 		lines.push(...configRows);
+	}
+
+	if (agent.tabs && agent.tabs.length > 0) {
+		lines.push('');
+		lines.push(bold(c('cyan', 'TABS')));
+		lines.push('');
+		for (const tab of agent.tabs) {
+			const state = tab.state === 'busy' ? c('yellow', 'busy') : c('green', 'idle');
+			lines.push(`  ${state}  ${tab.id}${tab.name ? `  ${tab.name}` : ''}`);
+		}
 	}
 
 	lines.push('');
@@ -630,6 +718,12 @@ export function formatAgentDetail(agent: AgentDetailDisplay): string {
 	lines.push('');
 
 	const { stats } = agent;
+	if (!stats) {
+		lines.push(
+			`  ${dim(`Kept on peer ${agent.peer ?? 'host'}: its History is not read from here.`)}`
+		);
+		return lines.join('\n');
+	}
 	const successRate =
 		stats.historyEntries > 0 ? ((stats.successCount / stats.historyEntries) * 100).toFixed(0) : '0';
 
@@ -878,6 +972,59 @@ export function formatSshRemotes(remotes: SshRemoteDisplay[]): string {
 	return lines.join('\n');
 }
 
+// Detected provider CLIs (`list providers`)
+export function formatDetectedProviders(
+	providers: DetectedProviderRow[],
+	debugInfo?: ProviderRefreshDebugInfo | null,
+	options: { onSshRemote?: boolean } = {}
+): string {
+	if (providers.length === 0) {
+		return dim('No providers.');
+	}
+
+	const found = providers.filter((provider) => provider.available).length;
+	const lines: string[] = [];
+	lines.push(bold(c('cyan', 'PROVIDERS')) + dim(` (${found} of ${providers.length} found)`));
+	lines.push('');
+
+	for (const provider of providers) {
+		const state = provider.available ? c('green', 'found') : c('red', 'not found');
+		const version = provider.version ? dim(` ${provider.version}`) : '';
+		// `ok` and `not_installed` repeat what found / not found already say.
+		const status =
+			provider.status && provider.status !== 'ok' && provider.status !== 'not_installed'
+				? c('yellow', ` [${provider.status.replace(/_/g, ' ')}]`)
+				: '';
+		lines.push(
+			`  ${c('white', provider.name)} ${dim(`(${provider.id})`)} ${state}${version}${status}`
+		);
+		const where = provider.available
+			? (provider.path ?? '')
+			: `looks for ${provider.binaryName ?? provider.id}`;
+		if (where) lines.push(`      ${dim(where)}`);
+		if (provider.error) lines.push(`      ${c('red', provider.error)}`);
+	}
+
+	if (debugInfo && !debugInfo.available) {
+		lines.push('');
+		lines.push(bold(`Why ${debugInfo.agentId} was not found`));
+		lines.push(
+			`  ${dim('Looked for:')} ${debugInfo.binaryName} with ${debugInfo.whichCommand} (${debugInfo.platform})`
+		);
+		// The lookup's own error text ends in a newline; drop it so no blank line follows.
+		const result = debugInfo.error?.trim();
+		if (result) lines.push(`  ${dim('Result:')} ${result}`);
+		if (debugInfo.envPath) lines.push(`  ${dim('PATH:')} ${debugInfo.envPath}`);
+		// On an SSH remote the install runs in the remote's shell, not for this machine.
+		const platform = options.onSshRemote ? agentInstallPlatform(true, process.platform) : null;
+		lines.push(
+			`  ${dim('Install command:')} maestro-cli install-command ${debugInfo.agentId}${platform ? ` --platform ${platform}` : ''}`
+		);
+	}
+
+	return lines.join('\n');
+}
+
 // Director's Notes History formatting
 export interface DirectorNotesHistoryDisplay {
 	stats: {
@@ -966,6 +1113,65 @@ export function formatDirectorNotesHistory(
 	}
 
 	return lines.join('\n');
+}
+
+// Plain-text tables
+
+/** The narrowest a column shrinks to when a table is capped to the terminal width. */
+const MIN_TABLE_COLUMN_WIDTH = 5;
+
+export interface TextTableOptions {
+	/**
+	 * Cap each line at this many characters (usually `process.stdout.columns`). The widest columns
+	 * shrink first and their cells are truncated with an ellipsis; no column goes below
+	 * {@link MIN_TABLE_COLUMN_WIDTH}, so a very narrow terminal can still wrap. Uncapped when omitted.
+	 */
+	maxWidth?: number;
+}
+
+/** The largest per-column cap at which every column fits `budget`, never below the minimum. */
+function capColumnWidths(widths: number[], budget: number): number[] {
+	const total = (cap: number) => widths.reduce((sum, width) => sum + Math.min(width, cap), 0);
+	if (total(Infinity) <= budget) return widths;
+	let low = MIN_TABLE_COLUMN_WIDTH;
+	let high = Math.max(low, ...widths);
+	while (low < high) {
+		const mid = Math.ceil((low + high) / 2);
+		if (total(mid) <= budget) low = mid;
+		else high = mid - 1;
+	}
+	return widths.map((width) => Math.min(width, low));
+}
+
+/**
+ * Lay `rows` out under `headers` as plain-text columns: each column as wide as its widest cell, two
+ * spaces between columns, the last column unpadded and trailing spaces trimmed. Newlines and tabs in a
+ * cell become spaces so a row stays on one line.
+ */
+export function formatTextTable(
+	headers: string[],
+	rows: string[][],
+	options: TextTableOptions = {}
+): string {
+	const clean = (cell: string) => cell.replace(/[\r\n\t]+/g, ' ');
+	const lines = [headers, ...rows].map((row) => headers.map((_, i) => clean(row[i] ?? '')));
+	const natural = headers.map((_, i) => Math.max(...lines.map((line) => line[i].length)));
+	const gaps = 2 * Math.max(0, headers.length - 1);
+	const widths =
+		options.maxWidth === undefined
+			? natural
+			: capColumnWidths(natural, Math.max(0, options.maxWidth - gaps));
+	return lines
+		.map((line) =>
+			line
+				.map((cell, i) => {
+					const text = truncate(cell, widths[i]);
+					return i === line.length - 1 ? text : text.padEnd(widths[i]);
+				})
+				.join('  ')
+				.trimEnd()
+		)
+		.join('\n');
 }
 
 // Error formatting

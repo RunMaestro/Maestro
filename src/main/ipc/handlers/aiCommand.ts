@@ -18,11 +18,7 @@ import { ipcMain } from 'electron';
 import * as os from 'os';
 import type Store from 'electron-store';
 import { logger } from '../../utils/logger';
-import {
-	withIpcErrorLogging,
-	requireDependency,
-	CreateHandlerOptions,
-} from '../../utils/ipcHandler';
+import { withIpcErrorLogging, requireDependency, createHandlerOpts } from '../../utils/ipcHandler';
 import { getPrompt } from '../../prompt-manager';
 import { groomContext } from '../../utils/context-groomer';
 import { createSshRemoteStoreAdapter } from '../../utils/ssh-remote-resolver';
@@ -42,15 +38,7 @@ import type { ClaudeTokenSourceFields } from '../../../shared/claudeTokenMode';
 
 const LOG_CONTEXT = '[AICommand]';
 
-const handlerOpts = (
-	operation: string,
-	extra?: Partial<CreateHandlerOptions>
-): Pick<CreateHandlerOptions, 'context' | 'operation' | 'logSuccess'> => ({
-	context: LOG_CONTEXT,
-	operation,
-	logSuccess: false,
-	...extra,
-});
+const handlerOpts = createHandlerOpts(LOG_CONTEXT, false);
 
 export interface AiCommandHandlerDependencies {
 	getProcessManager: () => ProcessManager | null;
@@ -63,6 +51,8 @@ export interface AiCommandHandlerDependencies {
 export interface AiCommandSuggestRequest {
 	/** The user's plain-English description. */
 	request: string;
+	/** The Maestro agent asking, for the hosted-launch check (`checkHostedAgentLaunch`). */
+	ownerAgentId?: string;
 	/** Provider that owns the tab (never hard-coded - the user picks it). */
 	agentType: string;
 	/** Directory the accepted command will run in. */
@@ -81,6 +71,8 @@ export interface AiCommandSuggestRequest {
 	/** The tab's current model and effort, resolved by the caller. */
 	customModel?: string;
 	customEffort?: string;
+	/** The agent's Codex Cyber access program (Daybreak); unset is Off. */
+	cyberAccessProgram?: string;
 	/** The agent's Claude token source, so a TUI agent suggests through maestro-p. */
 	claudeTokenSource?: ClaudeTokenSourceFields;
 	/**
@@ -184,8 +176,11 @@ export function registerAiCommandHandlers(deps: AiCommandHandlerDependencies): v
 							sessionCustomEnvVars: config.customEnvVars,
 							sessionCustomModel: config.customModel,
 							sessionCustomEffort: config.customEffort,
+							sessionCyberAccessProgram: config.cyberAccessProgram,
 							claudeTokenSource: config.claudeTokenSource,
 							agentConfigValues,
+							ownerAgentId: config.ownerAgentId,
+							launchFeature: 'ai-command',
 						},
 						processManager,
 						agentDetector

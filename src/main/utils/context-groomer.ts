@@ -11,13 +11,16 @@
  * - Collecting response data with idle timeout detection
  * - Overall timeout for long-running operations
  * - Proper cleanup on completion or error
+ *
+ * A turn that belongs to a hosted agent (`ownerAgentId`) spawns nothing here: it
+ * runs on the agent's host (`groomOnHost`), unless it is a stateless helper.
  */
 
-import { v4 as uuidv4 } from 'uuid';
+import { generateUUID as uuidv4 } from '../../shared/uuid';
 import { logger } from './logger';
-import { buildAgentArgs, applyAgentConfigOverrides } from './agent-args';
+import { buildAgentArgs, applyAgentConfigOverrides, inheritedSpawnEnv } from './agent-args';
 import { wrapSpawnWithSsh, sshUnresolvedRemoteMessage } from './ssh-spawn-wrapper';
-import type { SshRemoteConfig } from '../../shared/types';
+import type { AgentErrorType, SshRemoteConfig } from '../../shared/types';
 import { isWindows } from '../../shared/platformDetection';
 import { parseEffortRejection } from '../../shared/effortRejection';
 import type { AgentDetector } from '../agents';
@@ -30,37 +33,79 @@ import {
 import { ensureRemoteMaestroPProbed } from '../agents/probeRemoteMaestroP';
 import { getSshRemoteConfig, type SshRemoteSettingsStore } from './ssh-remote-resolver';
 import { getClaudeTokenMode, type ClaudeTokenSourceFields } from '../../shared/claudeTokenMode';
+import type { ProcessConfig } from '../process-manager/types';
+import {
+	resolvePromptDelivery,
+	selectPromptFileDestination,
+	type PromptDelivery,
+} from '../../shared/maestro-lib/launch/prompt-delivery';
+import { newRemotePromptFileDestination } from '../../shared/maestro-lib/launch/ssh-command-builder';
+import { argsResumeSession, resumeIdFromArgs } from '../../shared/maestro-lib/run/pipe-spawn';
+import {
+	isHostedStatelessHelper,
+	type HostedLaunchFeature,
+} from '../../shared/maestro-lib/agents/hosted-launch';
+import {
+	checkHostedAgentLaunch,
+	hostedTurnRunner,
+	type HostedTurnRunner,
+} from './hosted-launch-guard';
 
 const LOG_CONTEXT = '[ContextGroomer]';
+
+/**
+ * A grooming run the agent itself reported as failed (an `agent-error` event).
+ * Carries the error category the provider's parser already assigned, so a
+ * caller can tell an expired login or a rate limit apart from a real fault
+ * without re-matching the provider-specific wording of the message.
+ */
+export class GroomingAgentError extends Error {
+	constructor(
+		message: string,
+		readonly agentErrorType: AgentErrorType | undefined
+	) {
+		// `name` stays 'Error' on purpose: it is the exception type Sentry groups
+		// by, and renaming it would split every existing grooming issue in two.
+		super(message);
+	}
+}
+
+/** The spawn config a grooming turn hands the process manager. */
+export interface GroomingSpawnConfig extends Pick<
+	ProcessConfig,
+	'promptArtifact' | 'agentSessionId'
+> {
+	sessionId: string;
+	toolType: string;
+	cwd: string;
+	command: string;
+	args: string[];
+	prompt?: string;
+	promptArgs?: (prompt: string) => string[];
+	noPromptSeparator?: boolean;
+	// Send prompt as stream-json via stdin (for agents supporting it, e.g. with images)
+	sendPromptViaStdin?: boolean;
+	// Send prompt as raw text via stdin (used on Windows to avoid command-line length limits)
+	sendPromptViaStdinRaw?: boolean;
+	// Script piped to the remote shell's stdin for SSH execution (built by wrapSpawnWithSsh)
+	sshStdinScript?: string;
+	// Human-readable remote agent invocation (shown in Process Details)
+	sshRemoteCommand?: string;
+	// Resolved SSH remote identity, for Process Details / logging
+	sshRemoteId?: string;
+	sshRemoteHost?: string;
+	// Custom environment variables (resolved via applyAgentConfigOverrides)
+	customEnvVars?: Record<string, string>;
+	// Global Shell Configuration vars, the lowest env layer
+	shellEnvVars?: Record<string, string>;
+}
 
 /**
  * Minimal process manager interface required for context grooming.
  * This is compatible with both ProcessManager and GenericProcessManager.
  */
 export interface GroomingProcessManager {
-	spawn(config: {
-		sessionId: string;
-		toolType: string;
-		cwd: string;
-		command: string;
-		args: string[];
-		prompt?: string;
-		promptArgs?: (prompt: string) => string[];
-		noPromptSeparator?: boolean;
-		// Send prompt as stream-json via stdin (for agents supporting it, e.g. with images)
-		sendPromptViaStdin?: boolean;
-		// Send prompt as raw text via stdin (used on Windows to avoid command-line length limits)
-		sendPromptViaStdinRaw?: boolean;
-		// Script piped to the remote shell's stdin for SSH execution (built by wrapSpawnWithSsh)
-		sshStdinScript?: string;
-		// Human-readable remote agent invocation (shown in Process Details)
-		sshRemoteCommand?: string;
-		// Resolved SSH remote identity, for Process Details / logging
-		sshRemoteId?: string;
-		sshRemoteHost?: string;
-		// Custom environment variables (resolved via applyAgentConfigOverrides)
-		customEnvVars?: Record<string, string>;
-	}): { pid: number; success?: boolean } | null;
+	spawn(config: GroomingSpawnConfig): { pid: number; success?: boolean } | null;
 	on(event: string, handler: (...args: unknown[]) => void): void;
 	off(event: string, handler: (...args: unknown[]) => void): void;
 	kill(sessionId: string): void;
@@ -146,6 +191,12 @@ export interface GroomContextOptions {
 	prompt: string;
 	/** Optional session ID to resume (for context access) */
 	agentSessionId?: string;
+	/**
+	 * Resume `agentSessionId` as a throwaway fork (see `ephemeralForkArgs`): the
+	 * turn reads the conversation but never writes to it. Throws when the agent
+	 * cannot fork, rather than resume, and append to, the real session.
+	 */
+	ephemeralFork?: boolean;
 	/** Use read-only mode (default: false) */
 	readOnlyMode?: boolean;
 	/** Optional model ID override (e.g., when using a utility agent) */
@@ -167,6 +218,12 @@ export interface GroomContextOptions {
 	/** Custom environment variables for the agent */
 	sessionCustomEnvVars?: Record<string, string>;
 	/**
+	 * Global Shell Configuration vars (`settingsStore.get('shellEnvVars')`), the
+	 * lowest env layer, the same one a chat spawn applies. Left undefined the
+	 * turn gets only the agent and session vars.
+	 */
+	globalShellEnvVars?: Record<string, string>;
+	/**
 	 * Model the caller wants this one-shot turn to run under, resolved the same
 	 * way a chat spawn resolves it (tab override, then agent override). Left
 	 * undefined the agent's own default applies, which is what every caller did
@@ -175,15 +232,30 @@ export interface GroomContextOptions {
 	sessionCustomModel?: string;
 	/** Effort / reasoning level for this turn. Same resolution as the model. */
 	sessionCustomEffort?: string;
+	/** Codex Cyber access program (Daybreak); unset is Off. */
+	sessionCyberAccessProgram?: string;
 	/**
 	 * Strip the agent's tool access for this turn (claude: `--tools ""`).
 	 *
 	 * Set it for pure text transforms. Without it, a task-shaped prompt makes the
 	 * model run a full agentic session - reading files, grepping - instead of
-	 * answering, which blows the timeout and returns nothing. Agents that define
-	 * no `noToolsArgs` are left untouched.
+	 * answering, which blows the timeout and returns nothing.
+	 *
+	 * Best effort: an agent with `noToolsArgs` gets them. An agent that defines
+	 * none is left untouched on a legacy route; on a prompt-file route (Grok) the
+	 * turn falls back to the provider's CLI-enforced read-only arguments, and
+	 * refuses when those are not enforced. Tools stay available on that fallback
+	 * (Grok has no verified all-tools-off flag; `--tools ""` is ignored and a
+	 * `--disallowed-tools` list is never invented). A caller that cannot accept
+	 * tools at all sets `requireDisabledTools` instead.
 	 */
 	disableTools?: boolean;
+	/**
+	 * The turn MUST run with every tool disabled. Refused before any spawn for an
+	 * agent with no verified `noToolsArgs`, on every route; never downgraded to
+	 * the read-only fallback `disableTools` takes.
+	 */
+	requireDisabledTools?: boolean;
 	/** Agent-level config values (from agent config store) for override resolution */
 	agentConfigValues?: Record<string, any>;
 	/**
@@ -196,6 +268,13 @@ export interface GroomContextOptions {
 	claudeTokenSource?: ClaudeTokenSourceFields;
 	/** Optional callback for progress updates during grooming */
 	onProgress?: (update: GroomProgressUpdate) => void;
+	/**
+	 * The Maestro agent record this turn runs for, and the feature asking. Set whenever the turn
+	 * belongs to one agent: a hosted agent's turn runs on its host, and only a feature
+	 * `HOSTED_STATELESS_HELPERS` names still launches from here (see `checkHostedAgentLaunch`).
+	 */
+	ownerAgentId?: string;
+	launchFeature?: HostedLaunchFeature;
 }
 
 /**
@@ -226,9 +305,35 @@ export async function groomContext(
 	processManager: GroomingProcessManager,
 	agentDetector: AgentDetector
 ): Promise<GroomContextResult> {
+	const { ownerAgentId, launchFeature = 'groom-context' } = options;
+	const runOnHost =
+		ownerAgentId && !isHostedStatelessHelper(launchFeature)
+			? hostedTurnRunner(ownerAgentId)
+			: undefined;
+	if (ownerAgentId && !runOnHost) checkHostedAgentLaunch(ownerAgentId, launchFeature);
+	let groomerSessionId = `groomer-${uuidv4()}`;
+	const controller = new AbortController();
+	activeGroomingSessions.set(groomerSessionId, {
+		groomerSessionId,
+		startTime: Date.now(),
+		cancel: () => controller.abort(new Error('Grooming cancelled by user')),
+	});
 	try {
-		return await groomContextOnce(options, processManager, agentDetector);
+		if (runOnHost) return await groomOnHost(options, runOnHost, controller.signal);
+		return await groomContextOnce(
+			options,
+			processManager,
+			agentDetector,
+			groomerSessionId,
+			controller.signal
+		);
 	} catch (error) {
+		// Grok callers provide no automatic-hint provenance or validated distinct
+		// fallback. Clearing this value can inherit the same refusal or silently
+		// change an explicit selection. The process error listener still records it.
+		// A host retries a refused effort itself, so its failure is final here.
+		if (runOnHost || options.agentType === 'grok' || controller.signal.aborted) throw error;
+
 		// The provider refused the effort level this turn asked for (see
 		// `shared/effortRejection.ts`). Callers pass an effort Maestro picked off
 		// a static ladder for a throwaway turn, and a provider can retire a rung
@@ -246,25 +351,108 @@ export async function groomContext(
 			LOG_CONTEXT,
 			{ agentType: options.agentType, effort: options.sessionCustomEffort, ...rejection }
 		);
-		return groomContextOnce(
+		activeGroomingSessions.delete(groomerSessionId);
+		groomerSessionId = `groomer-${uuidv4()}`;
+		activeGroomingSessions.set(groomerSessionId, {
+			groomerSessionId,
+			startTime: Date.now(),
+			cancel: () => controller.abort(new Error('Grooming cancelled by user')),
+		});
+		return await groomContextOnce(
 			{ ...options, sessionCustomEffort: undefined },
 			processManager,
-			agentDetector
+			agentDetector,
+			groomerSessionId,
+			controller.signal
+		);
+	} finally {
+		activeGroomingSessions.delete(groomerSessionId);
+	}
+}
+
+/**
+ * Run a hosted agent's grooming turn on the agent's host, with the agent's own provider, account and
+ * binary there. The caller's `agentType`, SSH config, path, arguments and environment describe a
+ * launch from this machine and are not sent.
+ *
+ * Always read-only: a groomed turn only answers. What the host cannot be told is refused, never
+ * dropped.
+ */
+async function groomOnHost(
+	options: GroomContextOptions,
+	runOnHost: HostedTurnRunner,
+	signal: AbortSignal
+): Promise<GroomContextResult> {
+	if (options.disableTools || options.requireDisabledTools || options.ephemeralFork) {
+		throw new Error(
+			'This turn must run without tools or as a fork, which a Federation host cannot do. Nothing was run.'
 		);
 	}
+	const startTime = Date.now();
+	const model = options.sessionCustomModel || options.modelId;
+	logger.info('Grooming on the host of a hosted agent', LOG_CONTEXT, {
+		ownerAgentId: options.ownerAgentId,
+		promptLength: options.prompt.length,
+	});
+	const turn = await runOnHost({
+		prompt: options.prompt,
+		permissionMode: 'readonly',
+		timeoutMs: options.timeoutMs ?? DEFAULT_GROOMING_TIMEOUT_MS,
+		signal,
+		...(options.agentSessionId ? { resumeSessionId: options.agentSessionId } : {}),
+		...(model ? { model } : {}),
+		...(options.sessionCustomEffort ? { effort: options.sessionCustomEffort } : {}),
+	});
+	signal.throwIfAborted();
+	if (turn.status === 'stopped') throw new Error('Grooming cancelled by user');
+	if (turn.status !== 'completed') throw new Error(turn.error);
+	return {
+		response: turn.answer,
+		durationMs: Date.now() - startTime,
+		completionReason: 'completed on the host',
+	};
 }
 
 async function groomContextOnce(
 	options: GroomContextOptions,
 	processManager: GroomingProcessManager,
-	agentDetector: AgentDetector
+	agentDetector: AgentDetector,
+	groomerSessionId: string,
+	signal: AbortSignal
 ): Promise<GroomContextResult> {
+	// Hold the selected account and host across detector/probe/SSH awaits.
+	const remotes = options.sessionSshRemoteConfig?.enabled
+		? options.sshStore?.getSshRemotes().map((remote) => ({
+				...remote,
+				remoteEnv: remote.remoteEnv ? { ...remote.remoteEnv } : undefined,
+				sshOptions: remote.sshOptions ? { ...remote.sshOptions } : undefined,
+			}))
+		: undefined;
+	options = {
+		...options,
+		sessionSshRemoteConfig: options.sessionSshRemoteConfig
+			? { ...options.sessionSshRemoteConfig }
+			: undefined,
+		sessionCustomEnvVars: options.sessionCustomEnvVars
+			? { ...options.sessionCustomEnvVars }
+			: undefined,
+		agentConfigValues: options.agentConfigValues
+			? {
+					...options.agentConfigValues,
+					customEnvVars: options.agentConfigValues.customEnvVars
+						? { ...options.agentConfigValues.customEnvVars }
+						: undefined,
+				}
+			: undefined,
+		sshStore: remotes ? { getSshRemotes: () => remotes } : options.sshStore,
+	};
 	const {
 		projectRoot,
 		agentType,
 		prompt,
 		agentSessionId,
-		readOnlyMode = false,
+		ephemeralFork = false,
+		readOnlyMode: requestedReadOnly = false,
 		modelId,
 		timeoutMs = DEFAULT_GROOMING_TIMEOUT_MS,
 		sessionSshRemoteConfig,
@@ -272,15 +460,17 @@ async function groomContextOnce(
 		sessionCustomPath,
 		sessionCustomArgs,
 		sessionCustomEnvVars,
+		globalShellEnvVars,
 		sessionCustomModel,
 		sessionCustomEffort,
+		sessionCyberAccessProgram,
 		disableTools = false,
+		requireDisabledTools = false,
 		agentConfigValues,
 		claudeTokenSource,
 		onProgress,
 	} = options;
 
-	const groomerSessionId = `groomer-${uuidv4()}`;
 	const startTime = Date.now();
 
 	logger.info('Starting context grooming', LOG_CONTEXT, {
@@ -294,21 +484,66 @@ async function groomContextOnce(
 	});
 
 	// Get agent configuration
+	// Local detection says nothing about an SSH remote: an agent installed only
+	// on the remote host reads as unavailable here but runs fine there.
 	const agent = await agentDetector.getAgent(agentType);
-	if (!agent || !agent.available) {
+	signal.throwIfAborted();
+	if (!agent || (!agent.available && !sessionSshRemoteConfig?.enabled)) {
 		throw new Error(`Agent ${agentType} is not available`);
+	}
+	const canDisableTools = !!agent.noToolsArgs?.length;
+	if (requireDisabledTools && !canDisableTools) {
+		throw new Error(
+			`${agent.name} cannot run this turn with tools disabled: it has no verified all-tools-off flag. Nothing was run.`
+		);
+	}
+	// Best-effort `disableTools` on a prompt-file route with no all-off flag
+	// falls back to enforced read-only (checked just below) instead of
+	// refusing; a legacy route is left as it always was.
+	const readOnlyFallback =
+		disableTools && !requireDisabledTools && !canDisableTools && !!agent.promptFile;
+	const readOnlyMode = requestedReadOnly || readOnlyFallback;
+	if (readOnlyFallback && !requestedReadOnly) {
+		logger.info('Tools cannot be disabled; grooming falls back to read-only', LOG_CONTEXT, {
+			groomerSessionId,
+			agentType,
+		});
+	}
+	if (
+		agent.promptFile &&
+		readOnlyMode &&
+		(!agent.readOnlyArgs?.length || agent.readOnlyCliEnforced === false)
+	) {
+		throw new Error('Prompt-file grooming cannot enforce read-only mode.');
+	}
+
+	// Keep provider cwd flags and the SSH shell on the same captured directory.
+	// Remote paths belong to the remote host; preserve them without local resolution.
+	const effectiveCwd = sessionSshRemoteConfig?.enabled
+		? sessionSshRemoteConfig.workingDirOverride || projectRoot
+		: projectRoot;
+
+	if (ephemeralFork && agentSessionId && !agent.ephemeralForkArgs?.length) {
+		throw new Error(`${agentType} cannot fork a session, so it cannot answer a side question`);
+	}
+	if (ephemeralFork && !agentSessionId && !agent.noPersistenceArgs?.length) {
+		throw new Error(
+			`${agentType} cannot run a turn without saving a session, so it cannot answer a side question`
+		);
 	}
 
 	// Build args using the unified buildAgentArgs utility
 	const baseArgs = buildAgentArgs(agent, {
 		baseArgs: agent.args || [],
 		prompt: prompt,
-		cwd: projectRoot,
+		cwd: effectiveCwd,
 		readOnlyMode,
 		modelId,
 		yoloMode: false,
-		permissionMode: 'standard' as const,
+		permissionMode: readOnlyMode ? 'readonly' : 'standard',
+		forceBatchMode: !!agent.promptFile,
 		agentSessionId,
+		ephemeralFork,
 	});
 
 	// Apply agent config overrides (model, custom args, custom env vars)
@@ -319,10 +554,15 @@ async function groomContextOnce(
 		sessionCustomEnvVars,
 		sessionCustomModel,
 		sessionCustomEffort,
+		sessionCyberAccessProgram,
 		readOnlyMode,
+		inheritedEnv: inheritedSpawnEnv({
+			remote: !!sessionSshRemoteConfig?.enabled,
+			globalShellEnvVars,
+		}),
 	});
 	const resolvedArgs =
-		disableTools && agent.noToolsArgs?.length
+		(disableTools || requireDisabledTools) && agent.noToolsArgs?.length
 			? [...configResolution.args, ...agent.noToolsArgs]
 			: configResolution.args;
 	const resolvedEnvVars = configResolution.effectiveCustomEnvVars;
@@ -334,11 +574,8 @@ async function groomContextOnce(
 	// `agent.path || agent.command`; the fallback keeps working on platforms
 	// where the bare command is already on PATH and `path` is unset.
 	//
-	// `agent.path` is a LOCAL path. Grooming only ever spawns locally today (see
-	// the note on the spawn call below), so that is correct as written - but
-	// whoever routes grooming through SSH must not send this to a remote host,
-	// which has its own filesystem. Remote execution uses the agent's
-	// `binaryName`; `wrapSpawnWithSsh` handles that.
+	// `agent.path` is local. Remote execution uses the explicit session custom
+	// path or the agent's binaryName through wrapSpawnWithSsh below.
 	const resolvedCommand = sessionCustomPath || agent.path || agent.command;
 
 	// Apply SSH wrapping when the session runs on a remote host. ProcessManager
@@ -349,12 +586,53 @@ async function groomContextOnce(
 	// on the local machine even though the user explicitly opted into SSH.
 	let spawnCommand = resolvedCommand;
 	let spawnArgs = resolvedArgs;
-	let spawnCwd = projectRoot;
+	let spawnCwd = effectiveCwd;
 	let spawnPrompt: string | undefined = prompt;
 	let spawnEnvVars = resolvedEnvVars;
 	let sshStdinScript: string | undefined;
 	let sshRemoteCommand: string | undefined;
 	let sshRemoteUsed: SshRemoteConfig | null = null;
+	let fileDelivery: Extract<PromptDelivery, { via: 'file' }> | undefined;
+	let spawnAgentSessionId = agentSessionId;
+	if (agent.promptFile) {
+		const argumentSessionId = resumeIdFromArgs(resolvedArgs);
+		if (
+			(agentSessionId !== undefined && agentSessionId !== argumentSessionId) ||
+			(argsResumeSession(resolvedArgs) && !argumentSessionId)
+		) {
+			throw new Error('Prompt-file resume identity does not match its launch arguments.');
+		}
+		spawnAgentSessionId = argumentSessionId;
+		const remote = sessionSshRemoteConfig?.enabled
+			? sshStore &&
+				getSshRemoteConfig(sshStore, { sessionSshConfig: sessionSshRemoteConfig }).config
+			: undefined;
+		if (sessionSshRemoteConfig?.enabled && !remote) {
+			throw new Error(sshUnresolvedRemoteMessage(sessionSshRemoteConfig));
+		}
+		let delivery: PromptDelivery;
+		try {
+			delivery = resolvePromptDelivery({
+				agent,
+				prompt,
+				args: resolvedArgs,
+				isWindowsHost: isWindows(),
+				sshRemote: !!remote,
+				sshRemoteId: remote?.id,
+				promptFileDestination: remote
+					? newRemotePromptFileDestination(remote.id, agent.promptFile.format)
+					: selectPromptFileDestination(agent, undefined),
+			});
+		} catch {
+			throw new Error('Prompt-file grooming preparation unavailable.');
+		}
+		if (delivery.via === 'refused') throw new Error(delivery.error);
+		if (delivery.via !== 'file') throw new Error('Prompt-file grooming preparation unavailable.');
+		fileDelivery = delivery;
+		spawnArgs = [...resolvedArgs, ...delivery.args];
+		spawnPrompt = undefined;
+	}
+	const deliveryArgs = spawnArgs;
 
 	// Claude token source: an agent set to TUI runs this turn through maestro-p,
 	// the same as its chat turns. Same resolve-then-apply sequence as
@@ -368,6 +646,7 @@ async function groomContextOnce(
 				sessionSshConfig: sessionSshRemoteConfig,
 			}).config;
 			if (sshRemote) sshMaestroPAvailable = await ensureRemoteMaestroPProbed(sshRemote);
+			signal.throwIfAborted();
 		}
 		claudeDecision = resolveClaudeSpawnMode({
 			agent,
@@ -385,7 +664,7 @@ async function groomContextOnce(
 				decision: claudeDecision,
 				interactiveModeArgs: agent.interactiveModeArgs,
 				command: resolvedCommand,
-				args: resolvedArgs,
+				args: deliveryArgs,
 				customEnvVars: resolvedEnvVars,
 				maxWaitSeconds: Math.ceil(timeoutMs / 1000),
 			});
@@ -407,11 +686,6 @@ async function groomContextOnce(
 			);
 		}
 
-		// `projectRoot` is the LOCAL path for an SSH agent, and the remote shell
-		// does `cd <cwd> || exit 1`. Prefer the configured remote working dir so
-		// grooming lands in the same directory the agent's own turns run in.
-		const remoteCwd = sessionSshRemoteConfig.workingDirOverride || projectRoot;
-
 		// Remote TUI: maestro-p on the remote host drives the remote claude.
 		// Null for the API path, which leaves the plain claude spawn untouched.
 		const remoteInteractive = claudeDecision
@@ -427,13 +701,18 @@ async function groomContextOnce(
 			{
 				command: resolvedCommand,
 				args: remoteInteractive
-					? [...remoteInteractive.prependArgs, ...resolvedArgs]
-					: resolvedArgs,
-				cwd: remoteCwd,
-				prompt,
-				customEnvVars: remoteInteractive
-					? { ...(resolvedEnvVars ?? {}), ...remoteInteractive.env }
-					: resolvedEnvVars,
+					? [...remoteInteractive.prependArgs, ...deliveryArgs]
+					: deliveryArgs,
+				cwd: effectiveCwd,
+				prompt: spawnPrompt,
+				...(fileDelivery ? { promptArtifact: fileDelivery.artifact } : {}),
+				// The remote shell has no global layer of its own, so it rides in
+				// underneath the agent and session vars (as wrap-spawn-for-ssh does).
+				customEnvVars: {
+					...(globalShellEnvVars ?? {}),
+					...(resolvedEnvVars ?? {}),
+					...(remoteInteractive?.env ?? {}),
+				},
 				promptArgs: agent.promptArgs,
 				noPromptSeparator: agent.noPromptSeparator,
 				// Never send a locally-detected absolute path to the remote host -
@@ -447,13 +726,26 @@ async function groomContextOnce(
 			},
 			sessionSshRemoteConfig,
 			sshStore
-		);
+		).catch((error: unknown) => {
+			if (fileDelivery) throw new Error('Remote prompt preparation unavailable.');
+			throw error;
+		});
+		signal.throwIfAborted();
 
 		// wrapSpawnWithSsh falls back to the unmodified local config when the
 		// remote can't be resolved. Fail loudly instead - the user opted into SSH,
 		// so a local run is the wrong answer, not a graceful degradation.
 		if (!wrapped.sshRemoteUsed) {
 			throw new Error(sshUnresolvedRemoteMessage(sessionSshRemoteConfig));
+		}
+		if (
+			fileDelivery &&
+			(fileDelivery.artifact.owner !== 'remote' ||
+				wrapped.sshRemoteUsed.id !== fileDelivery.artifact.sshRemoteId ||
+				wrapped.promptArtifactPath !== fileDelivery.artifact.path ||
+				!wrapped.sshStdinScript)
+		) {
+			throw new Error('Prompt-file delivery does not match its host plan.');
 		}
 
 		spawnCommand = wrapped.command;
@@ -473,17 +765,21 @@ async function groomContextOnce(
 			viaStdinScript: !!sshStdinScript,
 		});
 	}
+	signal.throwIfAborted();
 
 	// Create a promise that collects the response
 	return new Promise<GroomContextResult>((resolve, reject) => {
 		let responseBuffer = '';
 		let lastDataTime = Date.now();
 		let idleCheckInterval: NodeJS.Timeout | null = null;
+		let overallTimeout: NodeJS.Timeout | null = null;
 		let resolved = false;
 		let chunkCount = 0;
 		let cancelled = false;
 
 		const cleanup = () => {
+			signal.removeEventListener('abort', cancelOperation);
+			if (overallTimeout) clearTimeout(overallTimeout);
 			if (idleCheckInterval) {
 				clearInterval(idleCheckInterval);
 				idleCheckInterval = null;
@@ -512,16 +808,25 @@ async function groomContextOnce(
 			reject(new Error('Grooming cancelled by user'));
 		};
 
-		// Track this grooming session with cancel function
-		activeGroomingSessions.set(groomerSessionId, {
-			groomerSessionId,
-			startTime,
-			cancel: cancelOperation,
-		});
+		// Keep the controller-backed callback registered by groomContext: Stop
+		// must abort pending admission as well as stop an already-started reader.
+		const activeSession = activeGroomingSessions.get(groomerSessionId);
+		if (activeSession) activeSession.startTime = startTime;
 
 		const finishWithResponse = (reason: string) => {
 			if (resolved || cancelled) return;
 			resolved = true;
+			// The existing sink owns file cleanup until its reader closes. Stop a
+			// file-backed reader when an idle/deadline result abandons the turn.
+			if (fileDelivery && !reason.startsWith('process exited')) {
+				try {
+					processManager.kill(groomerSessionId);
+				} catch {
+					cleanup();
+					reject(new Error('Prompt-file grooming stop unavailable.'));
+					return;
+				}
+			}
 			cleanup();
 
 			const durationMs = Date.now() - startTime;
@@ -596,8 +901,12 @@ async function groomContextOnce(
 						: typeof error === 'object' && error !== null && 'message' in error
 							? String((error as { message: unknown }).message)
 							: String(error);
+				const errorType =
+					typeof error === 'object' && error !== null && 'type' in error
+						? ((error as { type: unknown }).type as AgentErrorType)
+						: undefined;
 				logger.error('Grooming error', LOG_CONTEXT, { groomerSessionId, error: errorMsg });
-				reject(new Error(`Grooming error: ${errorMsg}`));
+				reject(new GroomingAgentError(`Grooming error: ${errorMsg}`, errorType));
 			}
 		};
 
@@ -605,37 +914,61 @@ async function groomContextOnce(
 		processManager.on('data', onData);
 		processManager.on('exit', onExit);
 		processManager.on('agent-error', onError);
+		signal.addEventListener('abort', cancelOperation, { once: true });
+		if (signal.aborted) {
+			cancelOperation();
+			return;
+		}
 
 		// On Windows, grooming prompts often exceed cmd.exe's ~8KB command-line
 		// limit (ENAMETOOLONG on spawn). Route the prompt via stdin instead.
 		// SSH spawns already carry the prompt in the wrapped command (or in
 		// `sshStdinScript`, which owns the child's stdin), so skip it there.
-		const useStdinForPrompt = isWindows() && !sshRemoteUsed;
+		const useStdinForPrompt = !fileDelivery && isWindows() && !sshRemoteUsed;
 
 		// Spawn the process in batch mode
-		const spawnResult = processManager.spawn({
-			sessionId: groomerSessionId,
-			toolType: agentType,
-			cwd: spawnCwd,
-			command: spawnCommand,
-			args: spawnArgs,
-			prompt: spawnPrompt, // Triggers batch mode (no PTY); undefined for SSH
-			// For agents using flag-based prompt (e.g., OpenCode -p). Harmless for
-			// SSH: the wrapper already applied them and `spawnPrompt` is undefined.
-			promptArgs: agent.promptArgs,
-			noPromptSeparator: agent.noPromptSeparator,
-			sendPromptViaStdinRaw: useStdinForPrompt,
-			// SSH remote execution (undefined for local spawns)
-			sshStdinScript,
-			sshRemoteCommand,
-			sshRemoteId: sshRemoteUsed?.id,
-			sshRemoteHost: sshRemoteUsed?.host,
-			// Pass resolved env vars (merged from agent defaults + agent config + session overrides)
-			customEnvVars: spawnEnvVars,
-		});
-
-		if (!spawnResult || spawnResult.pid <= 0) {
+		let spawnResult: { pid: number; success?: boolean } | null;
+		try {
+			spawnResult = processManager.spawn({
+				sessionId: groomerSessionId,
+				toolType: agentType,
+				cwd: spawnCwd,
+				command: spawnCommand,
+				args: spawnArgs,
+				prompt: spawnPrompt, // Triggers batch mode (no PTY); undefined for SSH
+				...(fileDelivery ? { promptArtifact: fileDelivery.artifact } : {}),
+				...(spawnAgentSessionId ? { agentSessionId: spawnAgentSessionId } : {}),
+				// For agents using flag-based prompt (e.g., OpenCode -p). Harmless for
+				// SSH: the wrapper already applied them and `spawnPrompt` is undefined.
+				promptArgs: agent.promptArgs,
+				noPromptSeparator: agent.noPromptSeparator,
+				sendPromptViaStdinRaw: useStdinForPrompt,
+				// SSH remote execution (undefined for local spawns)
+				sshStdinScript,
+				sshRemoteCommand,
+				sshRemoteId: sshRemoteUsed?.id,
+				sshRemoteHost: sshRemoteUsed?.host,
+				// Pass resolved env vars (merged from agent defaults + agent config + session overrides)
+				customEnvVars: spawnEnvVars,
+				// Global Shell Configuration vars. Local only: an SSH spawn already
+				// carries them in the wrapped remote env above.
+				shellEnvVars: sshRemoteUsed ? undefined : globalShellEnvVars,
+			});
+		} catch (error) {
 			cleanup();
+			resolved = true;
+			// A prompt-file spawn that throws may have left its artifact half-made;
+			// report it as unavailable rather than leaking the spawner's wording.
+			reject(fileDelivery ? new Error('Prompt-file grooming spawn unavailable.') : error);
+			return;
+		}
+
+		// A failure the spawner already reported as an `agent-error` for this
+		// session settled the promise through `onError`; nothing to add.
+		if (resolved) return;
+		if (!spawnResult || spawnResult.pid <= 0 || spawnResult.success === false) {
+			cleanup();
+			resolved = true;
 			reject(new Error(`Failed to spawn grooming process for ${agentType}`));
 			return;
 		}
@@ -654,7 +987,7 @@ async function groomContextOnce(
 		}, 1000);
 
 		// Overall timeout
-		setTimeout(() => {
+		overallTimeout = setTimeout(() => {
 			if (!resolved) {
 				logger.warn('Grooming timeout', LOG_CONTEXT, {
 					groomerSessionId,

@@ -35,9 +35,119 @@ export const CONCERTO_HTML_CSP = [
 	'sandbox allow-scripts',
 ].join('; ');
 
+/**
+ * The origins a Codex `visualize` fragment may load from, as the installed
+ * skill's own `render.py` declares them: `resources` is its
+ * `_RESOURCE_SOURCES` (CDNs for scripts, styles, fonts, images) and
+ * `component` its `_COMPONENT_SOURCE` (the skill's chart engine and widgets).
+ * The skill tells the model these are the only hosts it may use, so a narrower
+ * list breaks real charts and a wider one grants more than Codex itself does.
+ * `readVisualizeFrameSources()` reads them from the user's install, so the
+ * policy moves with the plugin version the model was prompted against.
+ */
+export interface CodexVisualizationSources {
+	resources: readonly string[];
+	/** An https URL ending in `/`; its `charts/` subtree is also allowed for styles. */
+	component: string;
+}
+
+/**
+ * `render.py` as of visualize 1.0.97: the fallback when the installed copy
+ * cannot be read or parsed. Without `component`, every `mountChart` import
+ * fails, the fragment's module script never runs, and its controls stay
+ * disabled over an empty chart.
+ */
+export const DEFAULT_CODEX_VISUALIZATION_SOURCES: CodexVisualizationSources = {
+	resources: [
+		'blob:',
+		'data:',
+		'https://cdnjs.cloudflare.com',
+		'https://cdn.jsdelivr.net',
+		'https://esm.sh',
+		'https://fonts.bunny.net',
+		'https://fonts.googleapis.com',
+		'https://fonts.gstatic.com',
+		'https://unpkg.com',
+	],
+	component: 'https://persistent.oaistatic.com/plugins/visualize/',
+};
+
+/**
+ * `render.py`'s `_FRAME_CSP` for `sources`. `frameSrc` is the only directive
+ * its frame and shell policies differ on. `connect-src` stays closed to the
+ * network, so a fragment can pull a charting library but cannot send anything
+ * anywhere.
+ */
+function codexVisualizationDirectives(
+	sources: CodexVisualizationSources,
+	frameSrc: string
+): string[] {
+	const resources = sources.resources.join(' ');
+	return [
+		"default-src 'none'",
+		`script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' ${resources} ${sources.component}`,
+		`style-src 'unsafe-inline' ${resources} ${sources.component}charts/`,
+		`img-src ${resources}`,
+		`font-src ${resources}`,
+		`media-src ${resources}`,
+		'worker-src blob:',
+		'connect-src blob: data:',
+		`frame-src ${frameSrc}`,
+		"object-src 'none'",
+		"base-uri 'none'",
+		"form-action 'none'",
+	];
+}
+
+/**
+ * The `visualization` surface's response policy: Codex's frame CSP plus the
+ * lines every served Concerto document carries (`webrtc 'block'`,
+ * `child-src 'none'`, `sandbox allow-scripts`).
+ */
+export function buildCodexVisualizationCsp(
+	sources: CodexVisualizationSources = DEFAULT_CODEX_VISUALIZATION_SOURCES
+): string {
+	return [
+		...codexVisualizationDirectives(sources, "'none'"),
+		"webrtc 'block'",
+		"child-src 'none'",
+		'sandbox allow-scripts',
+	].join('; ');
+}
+
+/**
+ * The pair of `<meta>` policies `render.py` writes into a standalone page: one
+ * for the inner frame document and one for the shell around it. A srcdoc
+ * frame inherits the shell's policy, so the shell must allow what the frame
+ * loads, plus the frame itself. A `<meta>` policy cannot carry `sandbox`; the
+ * frame's `sandbox` attribute does that job there.
+ */
+export function buildCodexVisualizationStandaloneCsp(sources: CodexVisualizationSources): {
+	frame: string;
+	shell: string;
+} {
+	return {
+		frame: codexVisualizationDirectives(sources, "'none'").join('; '),
+		shell: codexVisualizationDirectives(sources, "'self'").join('; '),
+	};
+}
+
+/** The policy for a visualization registered without its own (the built-in sources). */
+export const CODEX_VISUALIZATION_CSP = buildCodexVisualizationCsp();
+
+/**
+ * Visualizations are registered as transcripts render, not opened and closed
+ * like a Movement panel, so nothing ever releases them. They get their own
+ * slice of the registry and the oldest one is evicted to make room, which only
+ * costs a reload if that message is scrolled back into view.
+ */
+export const MAX_CODEX_VISUALIZATION_DOCUMENTS = 24;
+
 interface ConcertoHtmlDocument {
 	html: string;
 	revision: number;
+	/** Overrides the surface's policy; set only for visualizations. */
+	csp?: string;
 }
 
 const documents = new Map<string, ConcertoHtmlDocument>();
@@ -164,25 +274,22 @@ const CONCERTO_DESIGNER_BOOTSTRAP = `<script>
 })();
 </script>`;
 
+/** Put `snippet` first in the document's head, or as early as a fragment allows. */
+export function insertIntoHtmlHead(html: string, snippet: string): string {
+	const anchor = /<head(?:\s[^>]*)?>/i.exec(html) ?? /<!doctype[^>]*>/i.exec(html);
+	const at = anchor ? anchor.index + anchor[0].length : 0;
+	return `${html.slice(0, at)}${snippet}${html.slice(at)}`;
+}
+
 export function injectConcertoDesignerBootstrap(html: string): string {
-	const head = /<head(?:\s[^>]*)?>/i.exec(html);
-	if (head?.index !== undefined) {
-		const insertionPoint = head.index + head[0].length;
-		return `${html.slice(0, insertionPoint)}${CONCERTO_DESIGNER_BOOTSTRAP}${html.slice(insertionPoint)}`;
-	}
-	const doctype = /<!doctype[^>]*>/i.exec(html);
-	if (doctype?.index !== undefined) {
-		const insertionPoint = doctype.index + doctype[0].length;
-		return `${html.slice(0, insertionPoint)}${CONCERTO_DESIGNER_BOOTSTRAP}${html.slice(insertionPoint)}`;
-	}
-	return `${CONCERTO_DESIGNER_BOOTSTRAP}${html}`;
+	return insertIntoHtmlHead(html, CONCERTO_DESIGNER_BOOTSTRAP);
 }
 
 function documentKey(surface: ConcertoHtmlSurface, id: string): string {
 	return `${surface}\0${id}`;
 }
 
-function setDocument(surface: ConcertoHtmlSurface, id: string, html: string): number {
+function setDocument(surface: ConcertoHtmlSurface, id: string, html: string, csp?: string): number {
 	const bytes = Buffer.byteLength(html, 'utf8');
 	if (bytes > MAX_CONCERTO_HTML_BYTES) {
 		throw new Error(`Concerto HTML exceeds the ${MAX_CONCERTO_HTML_BYTES}-byte size limit`);
@@ -194,8 +301,36 @@ function setDocument(surface: ConcertoHtmlSurface, id: string, html: string): nu
 		);
 	}
 	const revision = nextDocumentRevision++;
-	documents.set(key, { html, revision });
+	documents.set(key, csp === undefined ? { html, revision } : { html, revision, csp });
 	return revision;
+}
+
+/**
+ * Register a Codex visualization document, served under `csp`, and return its
+ * revision.
+ *
+ * Re-registering identical HTML under the same policy keeps the existing
+ * revision, so a transcript re-rendering (streaming, scrolling, a tab switch)
+ * hands the frame the same URL and it does not reload. Changed HTML (the agent
+ * rewrote the file) or a changed policy (the plugin updated) gets a new
+ * revision, which is what makes the frame pick it up.
+ */
+export function registerCodexVisualizationDocument(
+	id: string,
+	html: string,
+	csp: string = CODEX_VISUALIZATION_CSP
+): number {
+	const key = documentKey('visualization', id);
+	const existing = documents.get(key);
+	if (existing && existing.html === html && existing.csp === csp) return existing.revision;
+	if (!existing) {
+		const held = [...documents.keys()].filter((k) => k.startsWith('visualization\0'));
+		const excess = Math.max(0, held.length + 1 - MAX_CODEX_VISUALIZATION_DOCUMENTS);
+		for (const stale of held.slice(0, excess)) {
+			documents.delete(stale);
+		}
+	}
+	return setDocument('visualization', id, html, csp);
 }
 
 function deleteDocument(surface: ConcertoHtmlSurface, id: string): void {
@@ -291,6 +426,22 @@ export const CONCERTO_HTML_RESPONSE_HEADERS: Readonly<Record<string, string>> = 
 };
 
 /**
+ * The response headers for one document. Only the CSP differs: a visualization
+ * carries the policy built from its own plugin's sources, falling back to the
+ * built-in one.
+ */
+export function concertoHtmlResponseHeaders(
+	surface: ConcertoHtmlSurface,
+	id?: string
+): Record<string, string> {
+	if (surface !== 'visualization') return { ...CONCERTO_HTML_RESPONSE_HEADERS };
+	const csp =
+		(id === undefined ? undefined : documents.get(documentKey(surface, id))?.csp) ??
+		CODEX_VISUALIZATION_CSP;
+	return { ...CONCERTO_HTML_RESPONSE_HEADERS, 'content-security-policy': csp };
+}
+
+/**
  * The registered document for a surface/id, with the designer harness injected,
  * or null when nothing is registered under that key. Shared by the Electron
  * protocol handler and the web server's HTTP route so both serve one body.
@@ -311,7 +462,7 @@ export function createConcertoHtmlResponse(requestUrl: string): Response {
 	if (body === null) return new Response('not found', { status: 404 });
 	return new Response(body, {
 		status: 200,
-		headers: { ...CONCERTO_HTML_RESPONSE_HEADERS },
+		headers: concertoHtmlResponseHeaders(target.surface, target.id),
 	});
 }
 

@@ -15,9 +15,13 @@ import type { CueTriggerSourceContext } from '../../../../main/cue/triggers/cue-
 // Mock the underlying provider modules so the factory tests don't actually
 // touch chokidar / gh / fs. We only care that the factory selects the right
 // shape - the providers themselves are tested elsewhere.
-vi.mock('../../../../main/cue/cue-file-watcher', () => ({
-	createCueFileWatcher: vi.fn(() => vi.fn()),
-}));
+vi.mock('../../../../main/cue/cue-file-watcher', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('../../../../main/cue/cue-file-watcher')>();
+	return {
+		...actual,
+		createCueFileWatcher: vi.fn(() => vi.fn()),
+	};
+});
 vi.mock('../../../../main/cue/cue-task-scanner', () => ({
 	createCueTaskScanner: vi.fn(() => vi.fn()),
 }));

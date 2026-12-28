@@ -122,6 +122,11 @@ describe('stores/defaults', () => {
 	});
 
 	describe('SETTINGS_DEFAULTS', () => {
+		it('should keep Federation hosting and automatic moves off by default (opt-in)', () => {
+			expect(SETTINGS_DEFAULTS.federationHostedAgents).toBe(false);
+			expect(SETTINGS_DEFAULTS.federationAutoMove).toBe(false);
+		});
+
 		it('should have correct default theme', () => {
 			expect(SETTINGS_DEFAULTS.activeThemeId).toBe('dracula');
 		});
@@ -144,6 +149,10 @@ describe('stores/defaults', () => {
 
 		it('should have empty customFonts by default', () => {
 			expect(SETTINGS_DEFAULTS.customFonts).toEqual([]);
+		});
+
+		it('should confirm quitting while agents are working by default', () => {
+			expect(SETTINGS_DEFAULTS.confirmQuitWhileBusy).toBe(true);
 		});
 
 		it('should have info as default logLevel', () => {

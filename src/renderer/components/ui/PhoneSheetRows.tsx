@@ -2,7 +2,7 @@
  * PhoneSheetRows - the row vocabulary every `PhoneBottomSheet` is built from.
  *
  * `PhoneBottomSheet` owns the chrome (scrim, grip, swipe, safe area). These are
- * what goes INSIDE it, and there are only three shapes:
+ * what goes INSIDE it, and there are only four shapes:
  *
  *   - `PhoneSheetSection` - an expandable header with its options beneath. The
  *     desktop equivalent is a pill that advances one step per click, which is a
@@ -15,11 +15,12 @@
  *   - `PhoneSheetActionRow` - a row that DOES something rather than selecting a
  *     value (copy, reveal, delete). A peer of a section header, so it carries
  *     the same height.
+ *   - `PhoneSheetSwitchRow` - a plain on/off setting. A boolean has nothing to
+ *     list, so it stays a switch rather than becoming a section.
  *
- * All three are sized for a thumb rather than a cursor: 52px for a top-level row
+ * All of them are sized for a thumb rather than a cursor: 52px for a top-level row
  * and 44px for a nested option, Apple's 44pt minimum. The sizes are set HERE
- * because no stylesheet sets a floor: `src/web/index.css` declares one, but
- * nothing imports that file, so the web-desktop bundle never loads it.
+ * because no stylesheet sets a tap-target floor.
  */
 
 import React from 'react';
@@ -68,7 +69,9 @@ export function PhoneSheetSection({
 				data-testid={testId}
 			>
 				<Icon className="w-4 h-4 shrink-0" style={{ color: accent }} />
-				<span className="text-sm flex-1 min-w-0">{label}</span>
+				<span className="truncate text-sm flex-1 min-w-0" title={label}>
+					{label}
+				</span>
 				<span className="text-xs font-mono truncate max-w-[45%]" style={{ color: accent }}>
 					{value}
 				</span>
@@ -91,6 +94,10 @@ export interface PhoneSheetOptionRowProps {
 	accent: string;
 	onSelect: () => void;
 	theme: Theme;
+	/** Drawn right of the label, before the check mark (a badge, a consequence). */
+	trailing?: React.ReactNode;
+	/** Dims the label of an option that stays pickable but has a cost. */
+	labelOpacity?: number;
 	testId?: string;
 }
 
@@ -101,13 +108,15 @@ export function PhoneSheetOptionRow({
 	accent,
 	onSelect,
 	theme,
+	trailing,
+	labelOpacity,
 	testId,
 }: PhoneSheetOptionRowProps) {
 	return (
 		<button
 			type="button"
 			onClick={onSelect}
-			className="flex w-full items-center gap-3 pl-11 pr-4 text-left"
+			className="card-button flex w-full items-center gap-3 pl-11 pr-4 text-left"
 			style={{
 				minHeight: PHONE_SHEET_OPTION_HEIGHT,
 				color: selected ? accent : theme.colors.textMain,
@@ -117,13 +126,16 @@ export function PhoneSheetOptionRow({
 			data-testid={testId}
 		>
 			<span className="flex-1 min-w-0">
-				<span className="text-sm block truncate">{label}</span>
+				<span className="text-sm block truncate" style={{ opacity: labelOpacity }}>
+					{label}
+				</span>
 				{description && (
 					<span className="text-2xs block" style={{ color: theme.colors.textDim }}>
 						{description}
 					</span>
 				)}
 			</span>
+			{trailing}
 			{selected && <Check className="w-4 h-4 shrink-0" aria-hidden="true" />}
 		</button>
 	);
@@ -160,7 +172,55 @@ export function PhoneSheetActionRow({
 			data-testid={testId}
 		>
 			<Icon className="w-4 h-4 shrink-0" style={{ color: iconColor ?? theme.colors.textDim }} />
-			<span className="text-sm flex-1 min-w-0">{label}</span>
+			<span className="truncate text-sm flex-1 min-w-0" title={label}>
+				{label}
+			</span>
+		</button>
+	);
+}
+
+export interface PhoneSheetSwitchRowProps {
+	icon: LucideIcon;
+	label: string;
+	checked: boolean;
+	onToggle: () => void;
+	/** Tint for the icon and the On label while checked. */
+	accent: string;
+	theme: Theme;
+	testId?: string;
+}
+
+export function PhoneSheetSwitchRow({
+	icon: Icon,
+	label,
+	checked,
+	onToggle,
+	accent,
+	theme,
+	testId,
+}: PhoneSheetSwitchRowProps) {
+	const tint = checked ? accent : theme.colors.textDim;
+	return (
+		<button
+			type="button"
+			onClick={onToggle}
+			className="flex w-full items-center gap-3 px-4 text-left border-b"
+			style={{
+				minHeight: PHONE_SHEET_ROW_HEIGHT,
+				borderColor: theme.colors.border,
+				color: theme.colors.textMain,
+			}}
+			role="switch"
+			aria-checked={checked}
+			data-testid={testId}
+		>
+			<Icon className="w-4 h-4 shrink-0" style={{ color: tint }} />
+			<span className="truncate text-sm flex-1 min-w-0" title={label}>
+				{label}
+			</span>
+			<span className="text-xs font-mono" style={{ color: tint }}>
+				{checked ? 'On' : 'Off'}
+			</span>
 		</button>
 	);
 }

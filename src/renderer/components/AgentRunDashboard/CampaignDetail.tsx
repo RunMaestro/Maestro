@@ -71,7 +71,7 @@ export function CampaignDetail({
 							type="button"
 							key={task.id}
 							onClick={() => onSelectTaskRun(task)}
-							className="block w-full p-3 text-left transition-colors hover:bg-white/5 disabled:cursor-not-allowed disabled:opacity-60"
+							className="card-button block w-full p-3 text-left transition-colors hover:bg-white/5 disabled:cursor-not-allowed disabled:opacity-60"
 							disabled={!task.runId}
 						>
 							<div className="flex flex-wrap items-center gap-2">

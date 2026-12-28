@@ -22,7 +22,7 @@
  * engine built here, so none of their callers change.
  */
 
-import { v4 as uuidv4 } from 'uuid';
+import { generateUUID as uuidv4 } from '../../shared/uuid';
 import type { AgentDetector } from '../agents';
 import { powerManager } from '../power-manager';
 import { getPrompt } from '../prompt-manager';
@@ -38,6 +38,7 @@ import type {
 import { groupChatEmitters } from './emitters';
 import * as storage from './group-chat-storage';
 import { desktopTurnMetrics } from './group-chat-turn-metrics';
+import { startHostedParticipantTurn, stopHostedParticipantTurn } from './hosted-participant-turns';
 import { spawnGroupChatAgent } from './spawnGroupChatAgent';
 import { toSpawnGroupChatAgentConfig } from './spawn-config';
 import type { IProcessManager } from './group-chat-moderator';
@@ -117,11 +118,12 @@ const desktopEvents: GroupChatEventSink = {
 	participantState: (id, name, state) => groupChatEmitters.emitParticipantState?.(id, name, state),
 	moderatorSessionIdChanged: (id, sessionId) =>
 		groupChatEmitters.emitModeratorSessionIdChanged?.(id, sessionId),
-	autoRunTriggered: (id, name, filename) =>
-		groupChatEmitters.emitAutoRunTriggered?.(id, name, filename),
+	autoRunTriggered: (id, name, filename, agentId) =>
+		groupChatEmitters.emitAutoRunTriggered?.(id, name, filename, agentId),
 	autoRunBatchComplete: (id, name) => groupChatEmitters.emitAutoRunBatchComplete?.(id, name),
 	participantLiveOutput: (id, name, chunk) =>
 		groupChatEmitters.emitParticipantLiveOutput?.(id, name, chunk),
+	workflowRun: (id, run) => groupChatEmitters.emitWorkflowRunChanged?.(id, run),
 };
 
 // ---------------------------------------------------------------------------
@@ -143,6 +145,10 @@ export const desktopGroupChatEngine = createGroupChatEngine({
 		getParticipant: (id, name) => storage.getParticipant(id, name),
 		addGroupChatHistoryEntry: (id, entry) => storage.addGroupChatHistoryEntry(id, entry),
 		getGroupChatDir: (id) => storage.getGroupChatDir(id),
+		loadWorkflowRun: (id) => storage.loadWorkflowRun(id),
+		saveWorkflowRun: (id, run) => storage.saveWorkflowRun(id, run),
+		writeWorkflowArtifact: (input) => storage.writeWorkflowArtifact(input),
+		clearWorkflowArtifacts: (id, options) => storage.clearWorkflowArtifacts(id, options),
 	},
 	events: desktopEvents,
 	agents: desktopAgentDirectory,
@@ -177,7 +183,7 @@ export function createDesktopTurnStopper(
 ): Pick<GroupChatTurnRunner, 'stop'> {
 	return {
 		stop: (processId) => {
-			processManager.kill(processId);
+			if (!stopHostedParticipantTurn(processId)) processManager.kill(processId);
 		},
 	};
 }
@@ -186,16 +192,21 @@ export function createDesktopTurnStopper(
  * How the desktop starts a group chat turn: `spawnGroupChatAgent` (SSH wrap, Claude
  * spawn mode, Windows shell) over the process manager, with agents resolved by the
  * detector. Both are required: with either missing there is no launcher, and the
- * engine logs the message and starts nothing.
+ * engine logs the message and starts nothing. A hosted participant's turn starts on its host.
  */
 export function createDesktopGroupChatLauncher(
 	processManager: IProcessManager,
 	agentDetector: Pick<AgentDetector, 'getAgent'>
 ): GroupChatLauncher {
-	return {
+	const launcher: GroupChatLauncher = {
 		runner: {
 			...createDesktopTurnStopper(processManager),
 			start: async (spawn) =>
+				startHostedParticipantTurn(
+					spawn,
+					() => desktopGroupChatEngine,
+					() => launcher
+				) ??
 				spawnGroupChatAgent(
 					toSpawnGroupChatAgentConfig(spawn, {
 						processManager,
@@ -205,6 +216,7 @@ export function createDesktopGroupChatLauncher(
 		},
 		resolveAgent: (providerId) => agentDetector.getAgent(providerId),
 	};
+	return launcher;
 }
 
 /** The launcher for a call that holds both halves, or undefined when either is missing. */

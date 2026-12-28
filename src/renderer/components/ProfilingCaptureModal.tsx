@@ -18,6 +18,7 @@ import type { Theme } from '../types';
 import { Modal } from './ui/Modal';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import {
+	describeProfilingHandoff,
 	resetProfilingCapture,
 	runProfilingCaptureInBackground,
 	startProfilingCapture,
@@ -56,7 +57,9 @@ export function ProfilingCaptureModal({ theme, onClose }: ProfilingCaptureModalP
 		bufferExhausted,
 		peakBufferPercent,
 		errorMessage,
+		handoff,
 	} = capture;
+	const handoffLine = describeProfilingHandoff(handoff);
 
 	const isTerminal = phase === 'done' || phase === 'cancelled' || phase === 'error';
 	const isIndeterminate = phase === 'stopping' || phase === 'awaiting-save';
@@ -218,6 +221,15 @@ export function ProfilingCaptureModal({ theme, onClose }: ProfilingCaptureModalP
 										peakBufferPercent * 100
 									)}%, so no events were dropped.`}
 						</span>
+						{handoffLine && (
+							<span
+								style={{
+									color: handoff?.delivered ? theme.colors.textDim : theme.colors.warning,
+								}}
+							>
+								{handoffLine}
+							</span>
+						)}
 					</div>
 				)}
 				{phase === 'cancelled' && (

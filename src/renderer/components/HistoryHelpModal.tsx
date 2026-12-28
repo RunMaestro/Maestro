@@ -18,7 +18,7 @@ import type { Theme } from '../types';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { Modal } from './ui/Modal';
 import { useSettingsStore } from '../stores/settingsStore';
-import { getModalActions } from '../stores/modalStore';
+import { useModalStore } from '../stores/modalStore';
 import { formatCount } from '../../shared/formatters';
 import { openUrl } from '../utils/openUrl';
 import { buildMaestroUrl } from '../utils/buildMaestroUrl';
@@ -43,7 +43,9 @@ export const HistoryHelpModal = memo(function HistoryHelpModal({
 	// hidden behind it. Close first, then deep-link to the exact control.
 	const openLimitSetting = useCallback(() => {
 		onClose();
-		getModalActions().openSettings('display', MAX_LOG_BUFFER_SETTING_ID);
+		useModalStore
+			.getState()
+			.openModal('settings', { tab: 'display', settingId: MAX_LOG_BUFFER_SETTING_ID });
 	}, [onClose]);
 
 	return (
@@ -56,14 +58,14 @@ export const HistoryHelpModal = memo(function HistoryHelpModal({
 			defaultSize={{ width: 880, height: 720 }}
 			minSize={{ width: 520, height: 400 }}
 			closeOnBackdropClick
-			zIndex={50}
+			portal
 			footer={
 				<button
 					onClick={onClose}
 					className="px-4 py-2 rounded text-sm font-medium transition-colors hover:opacity-90"
 					style={{
 						backgroundColor: theme.colors.accent,
-						color: 'white',
+						color: theme.colors.accentForeground,
 					}}
 				>
 					Got it
@@ -180,9 +182,15 @@ export const HistoryHelpModal = memo(function HistoryHelpModal({
 					</div>
 					<div className="text-sm space-y-3 pl-7" style={{ color: theme.colors.textDim }}>
 						<p>
-							<span style={{ color: theme.colors.warning }}>AUTO</span>,{' '}
-							<span style={{ color: AGENT_COLOR }}>AGENT</span>, and{' '}
-							<span style={{ color: CUE_COLOR }}>CUE</span> entries show a status indicator:
+							<span style={{ color: theme.colors.warning }}>AUTO</span>
+							{maestroCueEnabled ? ', ' : ' and '}
+							<span style={{ color: AGENT_COLOR }}>AGENT</span>
+							{maestroCueEnabled && (
+								<>
+									, and <span style={{ color: CUE_COLOR }}>CUE</span>
+								</>
+							)}{' '}
+							entries show a status indicator:
 						</p>
 						<div className="flex items-center gap-4">
 							<div className="flex items-center gap-2">
@@ -198,39 +206,6 @@ export const HistoryHelpModal = memo(function HistoryHelpModal({
 								<span>Task completed successfully</span>
 							</div>
 						</div>
-						<div className="flex items-center gap-4">
-							<div className="flex items-center gap-2">
-								<span
-									className="flex items-center justify-center w-5 h-5 rounded-full"
-									style={{
-										backgroundColor: theme.colors.success + '40',
-										border: `1px solid ${theme.colors.success}60`,
-									}}
-								>
-									<svg
-										className="w-3 h-3"
-										style={{ color: theme.colors.success }}
-										viewBox="0 0 24 24"
-										fill="none"
-										stroke="currentColor"
-										strokeWidth="3"
-										strokeLinecap="round"
-										strokeLinejoin="round"
-									>
-										<polyline points="15 6 6 17 1 12" />
-										<polyline points="23 6 14 17 11 14" />
-									</svg>
-								</span>
-								<span>
-									Task completed successfully{' '}
-									<strong style={{ color: theme.colors.textMain }}>and human-validated</strong>
-								</span>
-							</div>
-						</div>
-						<p className="mt-2">
-							You can validate auto tasks from the detail view by toggling the{' '}
-							<strong style={{ color: theme.colors.textMain }}>Validated</strong> option.
-						</p>
 					</div>
 				</section>
 

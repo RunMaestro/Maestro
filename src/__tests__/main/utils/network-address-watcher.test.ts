@@ -168,6 +168,10 @@ describe('main/utils/network-address-watcher', () => {
 		expect(readFingerprint).toHaveBeenCalledTimes(3);
 	});
 
+	it('should use a 30s default poll interval', () => {
+		expect(NETWORK_ADDRESS_POLL_INTERVAL_MS).toBe(30_000);
+	});
+
 	it('should not stack timers when started twice', async () => {
 		const { watcher, readFingerprint } = setup({
 			fingerprint: 'en0=192.168.1.10',

@@ -1,3 +1,5 @@
+import { useOwnedSideEffectGate } from './internal/useOwnedSessionGate';
+import { subscribeRelayConversations } from '../../services/relayConversations';
 /**
  * useAgentListeners - coordinator for the 11 IPC process event listeners that
  * route agent lifecycle events (data, exit, error, usage, etc.) into the
@@ -36,12 +38,14 @@ import { useAgentErrorListener } from './internal/useAgentErrorListener';
 import { useAgentExitListener } from './internal/useAgentExitListener';
 import { registerContextCompactionSpawner } from '../../services/contextCompaction';
 
+import { getPrompt } from '../../services/promptCache';
+
 export type { BatchedUpdater, UseAgentListenersDeps } from './internal/types';
 export { getErrorTitleForType } from './internal/helpers/errorTitles';
-export {
-	loadAgentListenersPrompts,
-	getAutorunSynopsisPrompt,
-} from './internal/helpers/autorunSynopsisPrompt';
+
+export function getAutorunSynopsisPrompt(): string {
+	return getPrompt('autorun-synopsis');
+}
 
 // ============================================================================
 // Hook
@@ -99,6 +103,11 @@ export function useAgentListeners(deps: UseAgentListenersDeps): void {
 		activeHiddenToolRef,
 	});
 	useEffect(subscribeHeadlessActivity, []);
+	const relayOwner = useOwnedSideEffectGate();
+	useEffect(
+		() => subscribeRelayConversations((id) => relayOwner.current?.(id) === true),
+		[relayOwner]
+	);
 	useAgentThinkingListener();
 	useThoughtStreamCaptureListener();
 	useAgentSshRemoteListener();

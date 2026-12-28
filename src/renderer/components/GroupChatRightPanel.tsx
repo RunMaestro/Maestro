@@ -8,10 +8,14 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { PanelRightClose } from 'lucide-react';
 import type { Theme, GroupChatParticipant, SessionState, Shortcut } from '../types';
-import type { GroupChatHistoryEntry } from '../../shared/group-chat-types';
+import {
+	MODERATOR_LIVE_OUTPUT_NAME,
+	type GroupChatHistoryEntry,
+} from '../../shared/group-chat-types';
 import { ParticipantCard } from './ParticipantCard';
 import { GroupChatHistoryPanel } from './GroupChatHistoryPanel';
-import { formatShortcutKeys } from '../utils/shortcutFormatter';
+import { HoverTooltip } from './ui/HoverTooltip';
+import { describeGroupChatCost, type GroupChatCosts } from '../../shared/groupChatActivity';
 import { filterGroupChatHistory } from '../../shared/groupChatModeratorView';
 import {
 	buildParticipantColorMapWithPreferences,
@@ -19,7 +23,7 @@ import {
 	saveColorPreferences,
 	type ParticipantColorInfo,
 } from '../utils/participantColors';
-import { useResizablePanel } from '../hooks';
+import { useResizablePanel } from '../hooks/ui/useResizablePanel';
 import { useGroupChatStore } from '../stores/groupChatStore';
 import { usePhoneLayout } from '../hooks/ui/useViewportBreakpoint';
 import { logger } from '../utils/logger';
@@ -51,6 +55,11 @@ interface GroupChatRightPanelProps {
 	moderatorState: SessionState;
 	/** Moderator usage stats (context, cost, tokens) */
 	moderatorUsage?: { contextUsage: number; totalCost: number; tokenCount: number } | null;
+	/** The chat's full history log, newest first */
+	historyEntries: GroupChatHistoryEntry[];
+	isLoadingHistory: boolean;
+	/** Lifetime cost per participant, moderator included */
+	costs: GroupChatCosts;
 	/** Active tab state */
 	activeTab: GroupChatRightTab;
 	/** Callback when tab changes */
@@ -84,6 +93,9 @@ export function GroupChatRightPanel({
 	moderatorAgentSessionId,
 	moderatorState,
 	moderatorUsage,
+	historyEntries,
+	isLoadingHistory,
+	costs,
 	activeTab,
 	onTabChange,
 	onJumpToMessage,
@@ -98,7 +110,6 @@ export function GroupChatRightPanel({
 		width,
 		minWidth: 200,
 		maxWidth: 600,
-		settingsKey: 'rightPanelWidth',
 		setWidth: setWidthState,
 		side: 'right',
 	});
@@ -173,9 +184,9 @@ export function GroupChatRightPanel({
 			addedAt: Date.now(),
 			contextUsage: moderatorUsage?.contextUsage,
 			tokenCount: moderatorUsage?.tokenCount,
-			totalCost: moderatorUsage?.totalCost,
+			totalCost: costs.byParticipant.Moderator,
 		}),
-		[moderatorAgentId, moderatorSessionId, moderatorAgentSessionId, moderatorUsage]
+		[moderatorAgentId, moderatorSessionId, moderatorAgentSessionId, moderatorUsage, costs]
 	);
 
 	// Sort participants alphabetically by name and enrich with SSH remote names from sessions
@@ -183,11 +194,12 @@ export function GroupChatRightPanel({
 		return [...participants]
 			.map((p) => ({
 				...p,
+				totalCost: costs.byParticipant[p.name],
 				// If participant doesn't have sshRemoteName stored, look it up from sessions by name
 				sshRemoteName: p.sshRemoteName || sessionSshRemoteNames?.get(p.name),
 			}))
 			.sort((a, b) => a.name.localeCompare(b.name));
-	}, [participants, sessionSshRemoteNames]);
+	}, [participants, sessionSshRemoteNames, costs]);
 
 	// Handle context reset for a participant
 	const handleContextReset = useCallback(
@@ -263,57 +275,6 @@ export function GroupChatRightPanel({
 		[groupChatId]
 	);
 
-	// History entries state
-	const [historyEntries, setHistoryEntries] = useState<GroupChatHistoryEntry[]>([]);
-	const [isLoadingHistory, setIsLoadingHistory] = useState(true);
-
-	// Load history entries when panel opens or group chat changes
-	useEffect(() => {
-		if (!isOpen || !groupChatId) return;
-
-		// Safety check in case preload hasn't been updated yet
-		if (typeof window.maestro.groupChat.getHistory !== 'function') {
-			logger.warn('groupChat.getHistory not available - restart dev server to update preload');
-			setHistoryEntries([]);
-			setIsLoadingHistory(false);
-			return;
-		}
-
-		const loadHistory = async () => {
-			setIsLoadingHistory(true);
-			try {
-				const entries = await window.maestro.groupChat.getHistory(groupChatId);
-				setHistoryEntries(entries);
-			} catch (error) {
-				logger.error('Failed to load group chat history:', undefined, error);
-				setHistoryEntries([]);
-			} finally {
-				setIsLoadingHistory(false);
-			}
-		};
-
-		loadHistory();
-	}, [isOpen, groupChatId]);
-
-	// Listen for new history entries
-	useEffect(() => {
-		if (!groupChatId) return;
-
-		// Safety check in case preload hasn't been updated yet
-		if (typeof window.maestro.groupChat.onHistoryEntry !== 'function') {
-			logger.warn('groupChat.onHistoryEntry not available - restart dev server to update preload');
-			return;
-		}
-
-		const unsubscribe = window.maestro.groupChat.onHistoryEntry((chatId, entry) => {
-			if (chatId === groupChatId) {
-				setHistoryEntries((prev) => [entry, ...prev]);
-			}
-		});
-
-		return unsubscribe;
-	}, [groupChatId]);
-
 	// Filtered for display only: `historyEntries` keeps the full activity log, so
 	// flipping back to the team view restores it without re-reading the file.
 	const visibleHistoryEntries = useMemo(
@@ -372,13 +333,21 @@ export function GroupChatRightPanel({
 					</button>
 				))}
 
-				<button
-					onClick={onToggle}
-					className="flex items-center justify-center p-2 rounded hover:bg-white/5 transition-colors w-12 shrink-0"
-					title={`Collapse Panel (${formatShortcutKeys(shortcuts.toggleRightPanel.keys)})`}
+				<HoverTooltip
+					theme={theme}
+					label="Collapse Panel"
+					shortcut={shortcuts.toggleRightPanel.keys}
+					triggerClassName="flex shrink-0"
+					closeOnClick
 				>
-					<PanelRightClose className="w-4 h-4 opacity-50" />
-				</button>
+					<button
+						onClick={onToggle}
+						className="flex items-center justify-center p-2 rounded hover:bg-white/5 transition-colors w-12 shrink-0"
+						aria-label="Collapse Panel"
+					>
+						<PanelRightClose className="w-4 h-4 opacity-50" />
+					</button>
+				</HoverTooltip>
 			</div>
 
 			{/* Tab Content */}
@@ -391,6 +360,8 @@ export function GroupChatRightPanel({
 						participant={moderatorParticipant}
 						state={moderatorState}
 						color={participantColors['Moderator']}
+						costTitle={describeGroupChatCost(costs, 'Moderator')}
+						liveOutput={participantLiveOutput.get(`${groupChatId}:${MODERATOR_LIVE_OUTPUT_NAME}`)}
 					/>
 
 					{/* Separator between moderator and participants */}
@@ -417,6 +388,7 @@ export function GroupChatRightPanel({
 									participant={participant}
 									state={sessionState}
 									color={participantColors[participant.name]}
+									costTitle={describeGroupChatCost(costs, participant.name)}
 									groupChatId={groupChatId}
 									onContextReset={handleContextReset}
 									onRemove={handleRemoveParticipant}

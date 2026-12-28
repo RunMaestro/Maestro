@@ -98,6 +98,54 @@ Key responsibilities:
 - Handles stdin writing: SSH script, raw prompt, stream-json message, or close for batch
 - Windows-specific: auto-enables shell for `.exe` basenames and shell scripts, escapes args for cmd.exe or PowerShell
 
+### Shared turn cleanup and provider probes
+
+Use `startTurn()` in `src/shared/maestro-lib/run/start-turn.ts` for agent turns
+and `runProviderProbe()` in `src/main/agents/grok-probe.ts` for exec-style
+provider discovery. `startTurn` and bounded probe runs use the canonical
+`stopProcess()` ladder. Do not add a second probe runner.
+
+`startTurn` supports opt-in `trackDescendants: true`. The canonical
+`trackProcessTree(child)` observes owned POSIX descendants from spawn through
+pipe close, preserving recorded children after their parent exits. It verifies
+the root PID/start time before following new children and each recorded
+survivor before signaling. A reused PID must not become a new root; a legacy
+snapshot without root identity can follow only recorded descendants. Missing
+ownership and Windows provide no tracker. The tracker merges pending reads with
+the stop snapshot, avoids duplicate timers and joins the last observation/sweep
+before the turn settles. Normal trailing output still drains on `close`. A
+post-spawn signal error requests stopping while retaining ownership; it is not
+treated as a failed spawn.
+
+A probe that passes `limits` or `signal` runs through `startTurn` with that
+tracking: an absolute time budget, a combined UTF-8 stdout/stderr cap, and
+cancellation through the shared stop ladder. Failures discard partial output
+and use fixed diagnostics (`ETIMEDOUT`, `ENOBUFS`, `ECANCELED`). Invalid
+limits throw a `RangeError` and a pre-aborted request returns cancellation
+without starting anything. A probe without controls runs through
+`execFileNoThrow` exactly as discovery always did and does not opt into
+continuous tracking.
+
+Observation does **not** prove finite lifetime containment. A rapid fork/exit
+can occur between snapshots, tools can leave process groups, and Windows
+`taskkill /t` cannot recover an exited parent's orphan. The 5,000 ms taskkill
+and 2,000 ms asynchronous process-table helper timeouts bound those helpers,
+not every descendant's lifetime. Do not race completion against a timeout,
+destroy inherited pipes, claim group ownership, or add another runner.
+
+Grok exec discovery requires a guaranteed deadline. No proven host containment
+mechanism is available on this route, so `runProviderProbe` throws
+`ProviderProbeRefusedError` (state `unavailable`, code `runtime-unavailable`)
+for a Grok probe before anything starts. This also applies when a caller omits
+limits; invalid limits are rejected first and pre-aborted requests still
+return cancellation. No unbounded retry runs. Callers keep their fallback
+instead of treating the refusal as an empty catalog: `grok-inspect-probe.ts`
+reports `probe-refused`, and the detector's Grok discovery never probes at
+all (it reads an owned ACP observation or the account's `models_cache.json`,
+else returns `configured-fallback` with the selected model). Native
+containment and end-to-end deadline qualification remain open; the
+observation option is no substitute.
+
 ### Handler Classes
 
 **DataBufferManager** (`handlers/DataBufferManager.ts`):
@@ -234,7 +282,7 @@ All listeners receive a `ProcessListenerDependencies` object containing:
 - Group chat moderator exit: loads chat, parses buffered output via `extractTextFromStreamJson()`, routes response (checks for @mentions), sets state to idle. Includes retry logic for transient chat load failures.
 - Group chat participant exit: parses buffered output, handles session recovery (detects `session_not_found`, respawns with recovery context), routes agent response, triggers synthesis when all participants have responded
 - Regular sessions: forwards via `safeSend('process:exit', ...)`
-- Web broadcast: extracts base session ID, broadcasts `session_exit`
+- Web broadcast: extracts base session ID, broadcasts `session_exit` with the exit code. A chat tab's turn adds `tabId`; a settled turn adds `outcome` (`completed`, `completed-with-warning`, `interrupted`, `crashed`) and `answerCaptured`. A batch or synopsis run has no `tabId`, and a terminal has no `outcome`
 
 **wakatime-listener.ts** - WakaTime integration:
 
@@ -277,8 +325,6 @@ The web server provides HTTP and WebSocket access to Maestro for mobile devices 
 **URL structure:**
 
 ```text
-http://IP:PORT/                          -> Redirect to runmaestro.ai
-http://IP:PORT/health                    -> Health check (no auth)
 http://IP:PORT/$TOKEN/                   -> Dashboard (SPA)
 http://IP:PORT/$TOKEN/session/$UUID      -> Session view (SPA)
 http://IP:PORT/$TOKEN/api/*              -> REST API
@@ -286,13 +332,14 @@ http://IP:PORT/$TOKEN/ws                 -> WebSocket
 http://IP:PORT/$TOKEN/assets/*           -> Static assets
 http://IP:PORT/$TOKEN/manifest.json      -> PWA manifest
 http://IP:PORT/$TOKEN/sw.js              -> Service worker
+http://IP:PORT/<anything else>           -> 302 to https://runmaestro.ai (no body)
 ```
 
 ### Security
 
-- UUID security token required in all URLs (except `/health`)
+- UUID security token required in all URLs. The two exceptions are unguessable too: the Concerto token prefix and the tunnel monitor's `TUNNEL_PROBE_PATH` (`src/main/tunnel-health.ts`), both random per launch
 - Token regenerated per app restart (ephemeral mode) or persisted in settings (persistent web link mode)
-- Invalid/missing tokens redirect to `runmaestro.ai`
+- Without a valid prefix every request gets the same 302 to `https://runmaestro.ai`, with `Referrer-Policy: no-referrer` and `Cache-Control: no-store`. The target is a constant, never built from the request. One `onRequest` hook does this (`tokenlessPathHook` in `src/main/web-server/tokenless.ts`), ahead of the origin policy and body parsing. A new route outside the token prefix cannot be reached until its prefix is added to that hook
 - Token validated as UUID v4 format when loading from storage
 - Session IDs and tab IDs sanitized to alphanumeric+hyphens to prevent XSS injection in HTML responses
 
@@ -312,12 +359,10 @@ Lifecycle: `constructor()` initializes all components, `start()` registers middl
 
 **Static Routes** (`routes/staticRoutes.ts`):
 
-- `/` - Redirect to runmaestro.ai
-- `/health` - Health check
+- `TUNNEL_PROBE_PATH` - Answers the tunnel monitor (204)
 - `/$TOKEN/manifest.json`, `/$TOKEN/sw.js` - PWA files (cached after first read)
 - `/$TOKEN`, `/$TOKEN/` - Dashboard SPA
 - `/$TOKEN/session/:sessionId` - Session view SPA (injects config script with token, session ID, tab ID)
-- `/:token` - Invalid token catch-all redirect
 
 **API Routes** (`routes/apiRoutes.ts`):
 
@@ -367,7 +412,9 @@ Sends messages to connected WebSocket clients:
 - `broadcastToAll(message)` - sends to every connected client
 - `broadcastToSession(sessionId, message)` - sends to clients subscribed to that session (or unsubscribed clients watching everything)
 
-Broadcast message types: `session_live`, `session_offline`, `session_state_change`, `session_added`, `session_removed`, `sessions_list`, `active_session_changed`, `tabs_changed`, `theme`, `custom_commands`, `autorun_state`, `user_input`, `session_output`
+Broadcast message types: `session_live`, `session_offline`, `session_state_change`, `session_added`, `session_removed`, `sessions_list`, `active_session_changed`, `tabs_changed`, `theme`, `custom_commands`, `autorun_state`, `user_input`, `session_output`, `tool_event`, `thinking_chunk`
+
+`tool_event` and `thinking_chunk` go only to clients subscribed to that agent. `thinking_chunk` carries `{ sessionId, tabId, data, answer? }`, batched like the `process:thinking-chunk` IPC event; `answer: true` marks partial answer text, which arrives again in full as `session_output`.
 
 ### Live Session Manager (`managers/LiveSessionManager.ts`)
 
@@ -389,7 +436,7 @@ The actual callback implementations live one directory down, in `web-server/call
 
 Two cross-domain details worth knowing before touching this code:
 
-- `createRemoteRequest(getMainWindow)` (`callbacks/remoteRequest.ts`) is a shared IPC round-trip helper used by both `autoRunControlCallbacks.ts` and `playbookCallbacks.ts`.
+- `callbacks/remoteRequest.ts` holds the shared main-to-renderer round trip: `requestFromRenderer()` for one request, and `createRendererBridge()` / `createBridgeCallbacks()`, which most callback modules (`autoRunControlCallbacks.ts`, `playbookCallbacks.ts`, `tabCallbacks.ts`, ...) build their requests on.
 - `cadenzaMovementCallbacks.ts` owns the only genuine cross-callback mutable state in the module: a `pendingMovementRendererOperation` promise chain that serializes movement updates against designer inspections so a renderer HTML update can't land mid-inspection. It's declared inside `registerCadenzaMovementCallbacks`'s function scope (one instance per `createWebServer()` call), not at module top level.
 
 All callback bodies still forward to the renderer via `mainWindow.webContents.send()` (or the request/reply variant, `requestFromRenderer()`) guarded by `isWebContentsAvailable()`, so forwarding stays safe even while the renderer window is closing.

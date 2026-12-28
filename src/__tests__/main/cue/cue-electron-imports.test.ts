@@ -14,7 +14,6 @@ const CUE_DIR = path.join(__dirname, '../../../main/cue');
 
 /** Files that still reach for Electron, and why. Shrink this, never grow it. */
 const KNOWN_ELECTRON_IMPORTERS = [
-	'backup/cue-backup-manager.ts', // app.getPath for the backup directory
 	'cue-auth-detector.ts', // type-only: BrowserWindow for the re-auth prompt
 	'cue-notify-bridge.ts', // BrowserWindow for toast delivery
 	'cue-notify-executor.ts', // BrowserWindow for toast delivery
@@ -48,7 +47,7 @@ describe('Cue engine Electron coupling', () => {
 	});
 
 	it('resolves its data directory without Electron', () => {
-		for (const file of ['cue-db.ts', 'pipeline-layout-store.ts']) {
+		for (const file of ['cue-db.ts', 'pipeline-layout-store.ts', 'backup/cue-backup-manager.ts']) {
 			const source = fs.readFileSync(path.join(CUE_DIR, file), 'utf-8');
 			expect(source).not.toMatch(/app\.getPath\(/);
 			expect(source).toMatch(/resolveUserDataDir/);

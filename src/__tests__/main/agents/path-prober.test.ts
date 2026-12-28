@@ -14,23 +14,17 @@ vi.mock('../../../shared/maestro-lib/launch/exec-file', () => ({
 	execFileNoThrow: vi.fn(),
 }));
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 vi.mock('../../../shared/pathUtils', () => ({
 	expandTilde: vi.fn((p: string) => p.replace(/^~/, '/Users/testuser')),
 	detectNodeVersionManagerBinPaths: vi.fn(() => []),
 }));
 
-vi.mock('../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-}));
+// Real login-shell PATH by default; a test can substitute one with mockResolvedValueOnce.
+vi.mock('../../../shared/maestro-lib/launch/getShellPath', async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import('../../../shared/maestro-lib/launch/getShellPath')>();
+	return { ...actual, getShellPath: vi.fn(actual.getShellPath) };
+});
 
 // Import after mocking
 import {
@@ -47,6 +41,7 @@ import { execFileNoThrow } from '../../../main/utils/execFile';
 import { logger } from '../../../main/utils/logger';
 import { captureException } from '../../../main/utils/sentry';
 import { detectNodeVersionManagerBinPaths } from '../../../shared/pathUtils';
+import { getShellPath } from '../../../shared/maestro-lib/launch/getShellPath';
 import { setMaestroLibLogger, setMaestroLibErrorReporter } from '../../../shared/maestro-lib/host';
 
 // The library logs and reports through its host (shared/maestro-lib/host.ts),
@@ -457,6 +452,37 @@ describe('path-prober', () => {
 			expect(await probeWindowsPaths('copilot')).toBe(wingetLink);
 		});
 
+		// Pinned: only the npm global .cmd wrappers are known on Windows.
+		it('finds the npm global grok.cmd wrapper', async () => {
+			const home = os.homedir();
+			const npmShim = path.join(
+				process.env.APPDATA || path.join(home, 'AppData', 'Roaming'),
+				'npm',
+				'grok.cmd'
+			);
+			accessMock.mockImplementation(async (probePath) => {
+				if (String(probePath) === npmShim) return undefined;
+				throw new Error('ENOENT');
+			});
+
+			expect(await probeWindowsPaths('grok')).toBe(npmShim);
+		});
+
+		it('lists no undocumented Windows install location for grok', async () => {
+			const home = os.homedir();
+			const localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+			const guessed = [
+				path.join(home, '.local', 'bin', 'grok.exe'),
+				path.join(localAppData, 'grok', 'bin', 'grok.exe'),
+			];
+			accessMock.mockImplementation(async (probePath) => {
+				if (guessed.includes(String(probePath))) return undefined;
+				throw new Error('ENOENT');
+			});
+
+			expect(await probeWindowsPaths('grok')).toBeNull();
+		});
+
 		it('should probe the current Codex Desktop executable', async () => {
 			const originalLocalAppData = process.env.LOCALAPPDATA;
 			const readdirMock = vi.spyOn(fs.promises, 'readdir');
@@ -648,6 +674,41 @@ describe('path-prober', () => {
 			);
 		});
 
+		// Pinned: a Grok binary off PATH is found from the known table.
+		describe('grok known install paths', () => {
+			let originalPath: string | undefined;
+			beforeEach(() => {
+				originalPath = process.env.PATH;
+				process.env.PATH = '';
+			});
+			afterEach(() => {
+				process.env.PATH = originalPath;
+			});
+
+			it("finds the vendor installer's ~/.grok/bin/grok with PATH empty", async () => {
+				onlyExecutable(path.join(home, '.grok', 'bin', 'grok'), '/opt/homebrew/bin/grok');
+
+				expect(await probeUnixPaths('grok')).toBe(path.join(home, '.grok', 'bin', 'grok'));
+			});
+
+			it('prefers the npm global prefix over a Node version manager copy', async () => {
+				vi.mocked(detectNodeVersionManagerBinPaths).mockReturnValueOnce(['/old/nvm/bin']);
+				const npmPrefix = path.join(home, '.npm-global', 'bin', 'grok');
+				onlyExecutable(npmPrefix, '/old/nvm/bin/grok');
+
+				expect(await probeUnixPaths('grok')).toBe(npmPrefix);
+			});
+
+			it('does not guess locations Grok is not documented to install to', async () => {
+				onlyExecutable(
+					path.join(home, '.local', 'bin', 'grok'),
+					path.join(home, 'go', 'bin', 'grok')
+				);
+
+				expect(await probeUnixPaths('grok')).toBeNull();
+			});
+		});
+
 		it('lists /usr/local/bin/copilot once, not twice', async () => {
 			// `homebrew()` already emits the Intel root, so the hand-written
 			// `/usr/local/bin/copilot` that sat beside it was a second copy at a
@@ -766,6 +827,80 @@ describe('path-prober', () => {
 			}
 		});
 
+		it('should report the login-shell PATH and result of the lookup it ran', async () => {
+			const originalPlatform = process.platform;
+			Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+			const loginShellDir = '/Users/testuser/.login-shell-only/bin';
+
+			try {
+				accessMock.mockRejectedValue(new Error('ENOENT'));
+				vi.mocked(getShellPath).mockResolvedValueOnce(loginShellDir);
+				execMock.mockResolvedValue({ exitCode: 1, stdout: '', stderr: 'non-existent not found' });
+
+				const result = await checkBinaryExists('non-existent');
+
+				expect(process.env.PATH ?? '').not.toContain(loginShellDir);
+				const searchedPath = result.lookup?.searchedPath ?? '';
+				expect(searchedPath.split(path.delimiter)[0]).toBe(loginShellDir);
+				// The reported PATH is the one handed to the lookup, not a second one.
+				expect(execMock).toHaveBeenCalledTimes(1);
+				expect(execMock.mock.calls[0][3]).toMatchObject({ PATH: searchedPath });
+				expect(result.lookup).toEqual({
+					command: 'which',
+					searchedPath,
+					exitCode: 1,
+					stderr: 'non-existent not found',
+				});
+			} finally {
+				Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+			}
+		});
+
+		it('should report the lookup on a successful which, including the PATH it searched', async () => {
+			const originalPlatform = process.platform;
+			Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+			const loginShellDir = '/Users/testuser/.login-shell-only/bin';
+
+			try {
+				accessMock.mockRejectedValue(new Error('ENOENT'));
+				vi.mocked(getShellPath).mockResolvedValueOnce(loginShellDir);
+				execMock.mockResolvedValue({
+					exitCode: 0,
+					stdout: `${loginShellDir}/non-existent\n`,
+					stderr: '',
+				});
+
+				const result = await checkBinaryExists('non-existent');
+
+				expect(result.exists).toBe(true);
+				expect(result.path).toBe(`${loginShellDir}/non-existent`);
+				const searchedPath = result.lookup?.searchedPath ?? '';
+				expect(searchedPath.split(path.delimiter)[0]).toBe(loginShellDir);
+				expect(result.lookup).toEqual({
+					command: 'which',
+					searchedPath,
+					exitCode: 0,
+					stderr: '',
+				});
+			} finally {
+				Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+			}
+		});
+
+		it('should report no lookup when a direct probe finds the binary', async () => {
+			const originalPlatform = process.platform;
+			Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+
+			try {
+				accessMock.mockResolvedValueOnce(undefined);
+				const result = await checkBinaryExists('claude');
+				expect(result.exists).toBe(true);
+				expect(result.lookup).toBeUndefined();
+			} finally {
+				Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+			}
+		});
+
 		it('should prefer .exe over .cmd on Windows', async () => {
 			const originalPlatform = process.platform;
 			Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
@@ -810,7 +945,8 @@ describe('path-prober', () => {
 				});
 
 				const result = await checkBinaryExists('opencode');
-				expect(result).toEqual({ exists: true, path: cmdShim });
+				expect(result).toMatchObject({ exists: true, path: cmdShim });
+				expect(result.lookup?.command).toBe('where');
 			} finally {
 				Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
 			}

@@ -23,11 +23,11 @@ These are two distinct actions and the user's phrasing tells you which (or both)
   {{MAESTRO_CLI_PATH}} auto-run <doc-path...> --launch --agent {{AGENT_ID}}
   ```
 
-  Useful flags: `--save-as "<name>"` to register it as a reusable playbook, `--loop` / `--max-loops <n>` for iterative runs, `--prompt "<extra instructions>"` to prepend per-task guidance, `--reset-on-completion` to uncheck boxes when finished.
+  Useful flags: `--save-as "<name>"` to register it as a reusable playbook, `--loop` / `--max-loops <n>` for iterative runs, `--prompt "<extra instructions>"` to prepend per-task guidance, `--reset-on-completion` to uncheck boxes when finished. Use `--queue` in place of `--launch` when the agent may already be running an Auto Run or the user wants several runs in a row: it starts now if the agent is idle and otherwise waits behind the current run (`auto-run-queue -a <agent>` lists what is waiting).
 
 **Critical:** When the user asks you to _run_ an auto-run, do NOT execute the tasks yourself by reading the document and doing the work in this chat. That bypasses the Auto Run engine, leaves nothing in the UI, produces no playbook record, and loses the per-task fresh-context isolation that makes auto-runs reliable. Launching via `maestro-cli auto-run --launch` is the only correct path. Always pass `--agent {{AGENT_ID}}` so the run targets you (without it the CLI picks the first available agent).
 
-The same rule applies to a **saved playbook**: read its documents and loop settings with `maestro-cli show playbook <id>`, then launch them with `auto-run --launch`. `maestro-cli playbook <id>` and `maestro-cli run-doc` are headless, in-process runners that the desktop never sees; use them only when the user asks for a headless run or the desktop app is not running. For recurring work, use `--loop` / `--max-loops <n>` or a Cue schedule (`maestro-cli cue schedule`), **never a scheduler of your own** (shell loop, cron, launchd, or a background script that re-runs the CLI on a timer).
+The same rule applies to a **saved playbook**: read its documents and loop settings with `maestro-cli show playbook <id>`, then launch them with `auto-run --launch`. `maestro-cli playbook <id>` and `maestro-cli run-doc` are headless, in-process runners that the desktop never sees; use them only when the user asks for a headless run or the desktop app is not running. For recurring work, use `--loop` / `--max-loops <n>` (or a scheduler your system prompt's feature sections offer), **never a scheduler of your own** (shell loop, cron, launchd, or a background script that re-runs the CLI on a timer).
 
 ### Playbook Type: Task-Based vs Document-Based
 
@@ -90,21 +90,11 @@ Before you write any `- [ ]`, ask: _can an AI agent with shell, file, and networ
 - Credentials or accounts only a person can obtain: "sign up for an API key", "create a Stripe account", "request production access"
 - Physical or out-of-band work: "plug in the device", "call the vendor", "deploy from the admin console"
 
-**Two correct encodings** - pick by whether the run must stop:
+**Auto Runs are unattended.** The user starts a playbook so they can walk away. Every pause you add is a run that sits idle until they come back. Work down this ladder and stop at the first rung that fits:
 
-1. **The run must pause here** - emit a HITL gate marker on its own line, immediately above the tasks that depend on the human:
+1. **Make it agent work.** Most "human" steps are not. Verification becomes a test, a Playwright or CDP check, or a screenshot the agent captures and compares. A precondition ("confirm the branch is merged", "check the file exists", "make sure the dev server is up") is a command the agent runs, and if it fails the agent fixes it (rebase, start the server, create the worktree). A missing credential becomes a mocked client or a stub (code against an environment variable, add the name to `.env.example`, or use a sandbox or test-mode key the agent can create), so the code and its tests still land. A risky change goes behind a flag.
 
-   ```markdown
-   - [ ] Build the checkout flow and deploy it to the staging environment.
-
-   <!-- MAESTRO:HITL reason="Click through checkout on staging and confirm the payment step renders" artifact="https://staging.example.com/checkout" -->
-
-   - [ ] Apply the fixes from the staging review, then run the checkout test suite.
-   ```
-
-   The engine pauses the run at that marker, surfaces the `reason` (and optional `artifact` to look at) in the Auto Run panel and a toast, and waits. The user does the step and clicks **Done, Resume**, which writes a ticked `Human step done` box under the marker. Do not add an approval checkbox of your own. This is a **deliberate, visible pause** - the opposite of a stall.
-
-2. **The work just isn't the engine's job** - put it as plain `-` bullets under a trailing section. The engine never reads these, so they cannot stall anything:
+2. **The default for real human work: Manual Follow-Up.** Visual polish, testing on a physical device, sign-off, review of finished work, anything only a person can judge. Put it as plain `-` bullets under a trailing section. The engine never reads these, so the run finishes and the user does them afterwards:
 
    ```markdown
    ## Manual Follow-Up (not executed by Auto Run)
@@ -112,6 +102,18 @@ Before you write any `- [ ]`, ask: _can an AI agent with shell, file, and networ
    - Verify the dark mode toggle looks correct on a physical iPhone.
    - Get design sign-off on the new empty state.
    ```
+
+3. **A HITL gate - rare.** Emit one only when (a) the user explicitly asked the run to stop at that point, or (b) the very next tasks cannot execute at all without something only a person can supply, and rungs 1 and 2 cannot absorb it. Never gate to have a person review, approve, or eyeball work the run already did; that is Manual Follow-Up. The default is zero gates per playbook. When one is unavoidable, push it late: order the playbook so every task that does not depend on the person runs first, and collect every human step into ONE gate near the end. A gate at 20% stalls the run for hours while the person is away; the same gate at 80% costs nothing. Write the marker on its own line, immediately above the dependent tasks:
+
+   ```markdown
+   - [ ] Write the schema migration in `db/migrations/0042_split_accounts.sql` and run it against the local database.
+
+   <!-- MAESTRO:HITL reason="You asked to review the migration before the backfill runs" artifact="db/migrations/0042_split_accounts.sql" -->
+
+   - [ ] Backfill `accounts` from `legacy_users` with `scripts/backfill-accounts.ts` and verify the row counts match.
+   ```
+
+   The engine pauses at the marker, shows the `reason` (and optional `artifact`) in the Auto Run panel and a toast, and waits until the user clicks **Done, Resume**. Do not add an approval checkbox of your own.
 
 **Wrong:**
 
@@ -125,17 +127,15 @@ Before you write any `- [ ]`, ask: _can an AI agent with shell, file, and networ
 
 ```markdown
 - [ ] Add Playwright coverage for the login flow in `e2e/login.spec.ts` (happy path, wrong password, locked account) and run `npm run e2e` until green.
-
-<!-- MAESTRO:HITL reason="Add SENDGRID_API_KEY to .env before the mailer tasks run" -->
-
-- [ ] Wire the SendGrid transport in `src/mail/transport.ts` using `process.env.SENDGRID_API_KEY` and add a unit test that mocks the client.
+- [ ] Wire the SendGrid transport in `src/mail/transport.ts` using `process.env.SENDGRID_API_KEY`, add the name to `.env.example`, fail with a clear message when it is unset, and add a unit test that mocks the client.
 
 ## Manual Follow-Up (not executed by Auto Run)
 
+- Add `SENDGRID_API_KEY` to `.env` to send real mail.
 - Get design sign-off on the new login screen.
 ```
 
-A stale HITL marker left above an unchecked task will pause every re-run until a person passes it, so use gates only where a person genuinely must act.
+The SendGrid task needs no gate: the code and a mocked test land without the key, so the key is follow-up, not a blocker. A stale HITL marker left above an unchecked task pauses every re-run until a person passes it, which is one more reason gates are the exception.
 
 ### Token Efficiency
 
@@ -223,10 +223,10 @@ Everything above describes **Spec-Driven** runs (checklist documents). **Goal-Dr
 Choose Goal-Driven when the user describes an open-ended objective ("keep improving X until Y", "research Z thoroughly", "get test coverage above 90%") rather than a concrete list of steps. There is nothing to author - launch it directly via the CLI:
 
 ```bash
-{{MAESTRO_CLI_PATH}} goal-run {{AGENT_ID}} "<the goal in plain language>" [--exit-criteria "<what done looks like; when to declare a deadlock>"] [--max-iterations <n>]
+{{MAESTRO_CLI_PATH}} goal-run {{AGENT_ID}} "<the goal in plain language>" [--exit-criteria "<what done looks like; when to declare a deadlock>"] [--max-iterations <n> | --persist <window>]
 ```
 
-Omit `--max-iterations` to run until the goal is reached or a deadlock is detected (infinite). Useful flags: `--json` for machine-parseable event output, `--verbose` to echo each iteration's prompt, `--no-history` to skip history entries. As with Spec-Driven runs, always pass the agent id so the run targets you, and **never** pursue the goal yourself in chat - launching via `goal-run` is the only correct path so the engine drives it, the UI shows progress, and each iteration gets fresh-context isolation.
+Omit `--max-iterations` to run until the goal is reached or a deadlock is detected (infinite). Pass `--persist <6h|12h|18h|1d..7d>` only when the user asks the run to keep going for a period of time whatever the agent reports: it ignores completions, deadlocks and stalls until the window closes. Useful flags: `--json` for machine-parseable event output, `--verbose` to echo each iteration's prompt, `--no-history` to skip history entries. As with Spec-Driven runs, always pass the agent id so the run targets you, and **never** pursue the goal yourself in chat - launching via `goal-run` is the only correct path so the engine drives it, the UI shows progress, and each iteration gets fresh-context isolation.
 
 The agent reports progress with markers in its output each iteration: `<!-- maestro:progress 45 | short rationale -->` (0-100), `<!-- maestro:goal-complete -->` when done, or `<!-- maestro:deadlock: reason -->` when truly blocked. The engine reads these to drive the progress bar and decide when to stop; you do not need to mention them when launching.
 

@@ -29,20 +29,18 @@ import { renderHook, act } from '@testing-library/react';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { EventEmitter } from 'node:events';
 
 const mocks = vi.hoisted(() => ({
 	isWindows: vi.fn(() => false),
 	userData: '',
 }));
 
-vi.mock('electron', () => ({
-	app: {
-		isPackaged: false,
-		getPath: () => mocks.userData,
-	},
-	BrowserWindow: class {},
-	ipcMain: { handle: vi.fn(), on: vi.fn(), removeHandler: vi.fn() },
-}));
+vi.mock('electron', async () =>
+	(await import('../../helpers/mockElectron')).createMockElectron({
+		app: { getPath: () => mocks.userData },
+	})
+);
 vi.mock('../../../main/utils/logger', () => ({
 	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
@@ -114,6 +112,7 @@ import type { AITab, BatchRunState, Session } from '../../../renderer/types';
 import { assembleTurn } from '../../../shared/maestro-lib/turns/assemble';
 import { loadTurnContext } from '../../../shared/maestro-lib/turns/context';
 import { historyFilePath } from '../../../shared/maestro-lib/store/read-history';
+import { journeyFilePath } from '../../../shared/maestro-lib/store/read-journey';
 import { computerHistoryDir } from '../../../shared/computer-history/paths';
 import { prepareMaestroSystemPrompt } from '../../../renderer/utils/spawnHelpers';
 import { createPromptLoader } from '../../../shared/maestro-lib/prompts/load';
@@ -183,7 +182,7 @@ const FIXTURES: Fixture[] = [
 			nudgeMessage: 'Keep it short.',
 			newSessionMessage: 'House rules apply.',
 			customArgs: '--add-dir-note "two words"',
-			additionalDirectories: [{ path: '/extra/dir', read: true, write: true }],
+			additionalDirectories: [{ path: os.tmpdir(), read: true, write: true }],
 			isGitRepo: true,
 		},
 		tab: { customModel: 'opus' },
@@ -333,21 +332,29 @@ describe('assembleTurn parity with the desktop', () => {
 
 	/** Run the desktop's main half on that config and return what the process manager was handed. */
 	async function runMain(fixture: Fixture, config: SpawnProcessConfig) {
-		const processManager = {
+		const processManager = Object.assign(new EventEmitter(), {
 			spawn: vi.fn((_config: unknown) => ({ success: true, pid: 4242 })),
 			get: vi.fn(),
-		};
-		const configs = fixture.providerConfig ? { [fixture.toolType]: fixture.providerConfig } : {};
-		await handleProcessSpawn(config, {
-			getProcessManager: () => processManager as never,
-			getAgentDetector: () => ({ getAgent: async () => detectedAgent(fixture.toolType) }) as never,
-			agentConfigsStore: {
-				get: (_key: string, fallback: unknown) => (_key === 'configs' ? configs : fallback),
-			} as never,
-			settingsStore: { get: (_key: string, fallback: unknown) => fallback } as never,
-			getMainWindow: () => null,
-			sessionsStore: { get: (_key: string, fallback: unknown) => fallback } as never,
+			// The synopsis-writer gate scans running processes before every spawn.
+			getAll: vi.fn(() => []),
 		});
+		const configs = fixture.providerConfig ? { [fixture.toolType]: fixture.providerConfig } : {};
+		try {
+			await handleProcessSpawn(config, {
+				getProcessManager: () => processManager as never,
+				getAgentDetector: () =>
+					({ getAgent: async () => detectedAgent(fixture.toolType) }) as never,
+				agentConfigsStore: {
+					get: (_key: string, fallback: unknown) => (_key === 'configs' ? configs : fallback),
+				} as never,
+				settingsStore: { get: (_key: string, fallback: unknown) => fallback } as never,
+				getMainWindow: () => null,
+				sessionsStore: { get: (_key: string, fallback: unknown) => fallback } as never,
+			});
+		} finally {
+			// Model process close so the shared provider writer is released between fixtures.
+			processManager.emit('exit', config.sessionId, 0);
+		}
 		expect(processManager.spawn).toHaveBeenCalledTimes(1);
 		return processManager.spawn.mock.calls[0][0] as unknown as {
 			args: string[];
@@ -397,6 +404,8 @@ describe('assembleTurn parity with the desktop', () => {
 						maestroSystem: loader.get('maestro-system-prompt'),
 						imageOnlyDefault: loader.get('image-only-default') ?? '',
 						copilotPreamble: loader.get('copilot-preamble'),
+						// Maestro Cue ships on, so the desktop appends its section.
+						pluginSections: [loader.get('cue-system') ?? ''],
 					},
 					gitBranch: session.isGitRepo ? 'feature/parity' : undefined,
 					historyFilePath: HISTORY_FILE,
@@ -415,12 +424,11 @@ describe('assembleTurn parity with the desktop', () => {
 			expect(turn.userPrompt).toBe(config.prompt);
 			expect(turn.prompt).toBe(recorded.prompt);
 
-			// The argument list. On a Windows host the file form is the caller's to add.
-			if (fixture.windows) {
+			// The argument list. A system prompt file is the caller's to write and add.
+			if (turn.systemPromptDelivery.via === 'file') {
 				const fileFlag = recorded.args.indexOf('--append-system-prompt-file');
 				expect(fileFlag).toBeGreaterThan(-1);
 				expect(recorded.args.slice(0, fileFlag)).toEqual(turn.launch.args);
-				expect(turn.systemPromptDelivery).toEqual({ via: 'file' });
 				expect(recorded.args).not.toContain('--append-system-prompt');
 			} else {
 				expect(turn.launch.args).toEqual(recorded.args);
@@ -433,17 +441,23 @@ describe('assembleTurn parity with the desktop', () => {
 			expect(turn.settings.model).toBe(config.sessionCustomModel);
 			expect(turn.settings.effort).toBe(config.sessionCustomEffort);
 
-			// The environment the desktop hands the process, less the two vars the TUI states
-			// on purpose: the tab id (F8) and the data dir (PA8). A Windows host is skipped: its
+			// The environment the desktop hands the process, less the data dir the TUI states on
+			// purpose (PA8). The tab id (F8) is compared: the desktop now stamps it from the
+			// `{agentId}-ai-{tabId}` process id, as the library does. A Windows host is skipped: its
 			// spawn path folds the whole host environment into `customEnvVars`, which is the
 			// process manager's doing and not part of assembly.
 			if (!fixture.windows) {
 				const plan = buildAgentLaunchPlan({ ...turn.launch, isWindowsHost: false });
 				if (!plan.ok) throw new Error(plan.error);
 				const stated = { ...plan.plan.envVars };
-				delete stated.MAESTRO_CALLER_TAB_ID;
 				delete stated.MAESTRO_USER_DATA;
-				expect(stated).toEqual(recorded.customEnvVars ?? {});
+				// The desktop host explicitly clears inherited caller proof when this
+				// fixture has no native run. Assembly cannot mint that authority.
+				expect(recorded.customEnvVars?.MAESTRO_CALLER_RUN_PROOF_FILE).toBe('');
+				expect(stated).not.toHaveProperty('MAESTRO_CALLER_RUN_PROOF_FILE');
+				const desktopEnv = { ...recorded.customEnvVars };
+				delete desktopEnv.MAESTRO_CALLER_RUN_PROOF_FILE;
+				expect(stated).toEqual(desktopEnv);
 			}
 		});
 	}
@@ -465,12 +479,16 @@ describe('the system prompt: library reads against prepareMaestroSystemPrompt', 
 		lacks?: string[];
 	}
 
+	// The section's own opening, not the bare `computer-history` slug: the reference
+	// index and the docs list name that slug in every agent's prompt.
+	const COMPUTER_HISTORY_SECTION = 'The user turned on Computer History';
+
 	const FIXTURES: SystemPromptFixture[] = [
 		{
 			name: 'a local agent with Concerto and Computer History on',
 			encoreFeatures: { concerto: true, computerHistory: true },
 			session: { isGitRepo: true },
-			contains: ['concerto', 'computer-history'],
+			contains: ['concerto', COMPUTER_HISTORY_SECTION],
 		},
 		{
 			name: 'an SSH agent: the localOnly sections are dropped',
@@ -478,11 +496,11 @@ describe('the system prompt: library reads against prepareMaestroSystemPrompt', 
 			session: { sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' } as never },
 			maestroRunReady: true,
 			contains: ['concerto'],
-			lacks: ['computer-history', RUN_BINARY],
+			lacks: [COMPUTER_HISTORY_SECTION, RUN_BINARY],
 		},
 		{
 			name: 'the Pianola manager with MaestroRun ready',
-			encoreFeatures: { maestroRun: true },
+			encoreFeatures: { maestroRun: true, pianola: true },
 			session: { isPianola: true },
 			maestroRunReady: true,
 			contains: [RUN_BINARY, 'Pianola'],
@@ -528,6 +546,10 @@ describe('the system prompt: library reads against prepareMaestroSystemPrompt', 
 					})),
 				},
 				history: { getFilePath: vi.fn().mockResolvedValue(historyFile) },
+				journey: {
+					...win.maestro?.journey,
+					getPath: vi.fn(async () => journeyFilePath(tmp, session.id)),
+				},
 				maestroRun: {
 					...win.maestro?.maestroRun,
 					readyPath: vi.fn(async () => (fixture.maestroRunReady ? RUN_BINARY : null)),

@@ -1,8 +1,9 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import { RotateCcw, Save } from 'lucide-react';
-import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { formatTokenCount } from '../../utils/tokenCounter';
 import type { Theme } from '../../types';
+import { ShortcutKeys } from '../ui/ShortcutKeys';
+import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 
 export interface AutoRunBottomPanelProps {
 	theme: Theme;
@@ -136,7 +137,7 @@ export const AutoRunBottomPanel = memo(function AutoRunBottomPanel({
 								border: `1px solid ${theme.colors.border}`,
 							}}
 						>
-							{formatShortcutKeys(['Meta', 's'])}
+							<ShortcutKeys theme={theme} keys={['Meta', 's']} size="sm" />
 						</span>
 					)}
 				</button>

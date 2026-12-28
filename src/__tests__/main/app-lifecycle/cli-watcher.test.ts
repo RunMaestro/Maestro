@@ -34,16 +34,13 @@ const mockWatch = vi.fn(
 	}
 );
 
-vi.mock('fs', () => ({
-	default: {
+vi.mock('fs', async () =>
+	(await import('../../helpers/mockFs')).createMockFsSync({
 		existsSync: (...args: unknown[]) => mockExistsSync(...args),
 		mkdirSync: (...args: unknown[]) => mockMkdirSync(...args),
 		watch: (...args: unknown[]) => mockWatch(...args),
-	},
-	existsSync: (...args: unknown[]) => mockExistsSync(...args),
-	mkdirSync: (...args: unknown[]) => mockMkdirSync(...args),
-	watch: (...args: unknown[]) => mockWatch(...args),
-}));
+	})
+);
 
 // Mock path
 vi.mock('path', () => ({

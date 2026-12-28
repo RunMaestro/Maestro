@@ -10,11 +10,13 @@ import {
 	isEphemeralBrowserTab,
 	isHttpBrowserTabUrl,
 	normalizeBrowserTabUrl,
+	rehydrateBrowserTab,
 	sanitizeBrowserTabForPersistence,
 	resolveBrowserTabNavigationTarget,
 	toWebviewSrc,
 } from '../../../renderer/utils/browserTabPersistence';
 import type { BrowserTab } from '../../../shared/browserPage';
+import { createMockBrowserTab } from '../../helpers/mockTab';
 
 describe('browserTabPersistence', () => {
 	describe('resolveBrowserTabNavigationTarget', () => {
@@ -130,18 +132,14 @@ describe('browserTabPersistence', () => {
 		});
 
 		describe('getBrowserTabLabel', () => {
-			// Build a BrowserTab with sensible defaults so each case only sets the
-			// fields under test (customTitle / title / url).
-			const makeTab = (overrides: Partial<BrowserTab>): BrowserTab => ({
-				id: 'browser-1',
-				url: 'https://example.com/docs',
-				title: '',
-				createdAt: 1,
-				canGoBack: false,
-				canGoForward: false,
-				isLoading: false,
-				...overrides,
-			});
+			const makeTab = (overrides: Partial<BrowserTab>): BrowserTab =>
+				createMockBrowserTab({
+					id: 'browser-1',
+					url: 'https://example.com/docs',
+					title: '',
+					createdAt: 1,
+					...overrides,
+				});
 
 			it('prefers a user-assigned customTitle over the page title and URL', () => {
 				expect(getBrowserTabLabel(makeTab({ customTitle: 'My Tab', title: 'Page Title' }))).toBe(
@@ -205,6 +203,7 @@ describe('browserTabPersistence', () => {
 						isLoading: true,
 						favicon: undefined,
 						webContentsId: 99,
+						requestedUrl: 'https://example.com/pending',
 					},
 					'session-1'
 				)
@@ -213,6 +212,7 @@ describe('browserTabPersistence', () => {
 				url: 'http://localhost:3000/docs',
 				title: 'localhost:3000',
 				partition: 'persist:maestro-browser-session-session-1',
+				requestedUrl: undefined,
 				canGoBack: false,
 				canGoForward: false,
 				isLoading: false,
@@ -241,6 +241,74 @@ describe('browserTabPersistence', () => {
 				partition: 'persist:maestro-browser-session-session-2',
 				favicon: null,
 			});
+		});
+
+		it('keeps Design Mode across a restart, and only as a literal true', () => {
+			const tab: BrowserTab = {
+				id: 'browser-3',
+				url: 'https://example.com',
+				title: 'Example',
+				createdAt: 1,
+				canGoBack: false,
+				canGoForward: false,
+				isLoading: false,
+			};
+			// Sticky per tab: the user's choice, not guest runtime state.
+			expect(
+				rehydrateBrowserTab(
+					sanitizeBrowserTabForPersistence({ ...tab, designMode: true }, 's1'),
+					's1'
+				).designMode
+			).toBe(true);
+			expect(sanitizeBrowserTabForPersistence(tab, 's1')).not.toHaveProperty('designMode');
+			expect(
+				sanitizeBrowserTabForPersistence({ ...tab, designMode: false }, 's1')
+			).not.toHaveProperty('designMode');
+			// A damaged store value is dropped, not read as truthy.
+			const damaged = { ...tab, designMode: 'false' } as unknown as BrowserTab;
+			expect(sanitizeBrowserTabForPersistence(damaged, 's1')).not.toHaveProperty('designMode');
+		});
+
+		it('keeps a viewport preset across a restart, and only a real one', () => {
+			const tab: BrowserTab = {
+				id: 'browser-4',
+				url: 'https://example.com',
+				title: 'Example',
+				createdAt: 1,
+				canGoBack: false,
+				canGoForward: false,
+				isLoading: false,
+			};
+			// The user's choice for this tab, not guest runtime state.
+			for (const preset of ['desktop', 'laptop', 'tablet', 'phone'] as const) {
+				expect(
+					rehydrateBrowserTab(
+						sanitizeBrowserTabForPersistence({ ...tab, viewportPreset: preset }, 's1'),
+						's1'
+					).viewportPreset
+				).toBe(preset);
+			}
+			// Fit is what an unset preset means, so it is not stored.
+			expect(sanitizeBrowserTabForPersistence(tab, 's1')).not.toHaveProperty('viewportPreset');
+			expect(
+				sanitizeBrowserTabForPersistence({ ...tab, viewportPreset: 'fit' }, 's1')
+			).not.toHaveProperty('viewportPreset');
+			// A damaged store value is dropped rather than shown at a width nobody chose.
+			for (const damaged of ['wide', '390', 390, null, {}, true]) {
+				expect(
+					sanitizeBrowserTabForPersistence(
+						{ ...tab, viewportPreset: damaged } as unknown as BrowserTab,
+						's1'
+					)
+				).not.toHaveProperty('viewportPreset');
+			}
+			// A hand-edited store with the right name in the wrong case is repaired.
+			expect(
+				sanitizeBrowserTabForPersistence(
+					{ ...tab, viewportPreset: 'Tablet' } as unknown as BrowserTab,
+					's1'
+				).viewportPreset
+			).toBe('tablet');
 		});
 
 		describe('ephemeral (incognito) partitions', () => {

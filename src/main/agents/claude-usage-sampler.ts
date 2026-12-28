@@ -1,9 +1,10 @@
 /**
  * Claude Usage Sampler
  *
- * Wraps a `maestro-p --status` spawn into a swallow-everything async function
- * that returns a `UsageSnapshot` (the camelCase store shape) or `null` on any
- * failure. The mode selector consults the snapshot whenever the per-agent
+ * Reads Anthropic's OAuth usage endpoint first (`claude-oauth-usage.ts`), and
+ * falls back to a `maestro-p --status` spawn when that read is unavailable.
+ * Either way it is a swallow-everything async function that returns a
+ * `UsageSnapshot` (the camelCase store shape) or `null` on any failure. The mode selector consults the snapshot whenever the per-agent
  * Batch Mode toggle is on; the snapshot store caches it per canonical
  * `CLAUDE_CONFIG_DIR` key.
  *
@@ -69,6 +70,15 @@ import { isWindows } from '../../shared/platformDetection';
 import { captureMessage } from '../utils/sentry';
 import { getSnapshot, resolveConfigDirKey, type UsageSnapshot } from '../stores/claudeUsageStore';
 import { readClaudeAccountIdentity } from './claude-account-identity';
+import { MAESTRO_P_ACCEPT_WORKSPACE_TRUST_ENV } from './claudeSpawnCore';
+import { harnessRulesSpawnEnv } from '../../shared/harness-rules/handoff';
+import {
+	CLAUDE_OAUTH_USAGE_DEFAULT_TIMEOUT_MS,
+	fetchClaudeOAuthUsage,
+	type ClaudeOAuthUsage,
+} from './claude-oauth-usage';
+import { countClaudeResetGrants } from '../../shared/claudeResetGrants';
+import { isBlankEnvValue } from '../../shared/agentEnvironment';
 
 const execFileAsync = promisify(execFile);
 
@@ -86,6 +96,18 @@ export interface SampleUsageOptions {
 	 * `customEnvVars.CLAUDE_CONFIG_DIR` smuggled in via the env block.
 	 */
 	configDir?: string;
+	/**
+	 * Canonical config-dir key to sample without injecting `CLAUDE_CONFIG_DIR`
+	 * into the child env (used for remembered default `~/.claude` accounts and
+	 * default-login replays).
+	 */
+	configDirKey?: string;
+	/**
+	 * Whether `CLAUDE_CONFIG_DIR` was explicitly set by the agent. Preserved
+	 * separately from the resolved directory so default-login accounts never
+	 * flip to `true` or fall back to hashed-only Keychain lookup.
+	 */
+	explicitConfigDir?: boolean;
 	/**
 	 * Per-spawn env overrides layered onto `process.env`. The caller is
 	 * responsible for setting `MAESTRO_CLAUDE_BIN` here when the real claude
@@ -106,11 +128,12 @@ export interface SampleUsageOptions {
 // `resets_at` is optional per window - claude paints no "Resets ..." row for a
 // window with nothing running in it, and rejecting the envelope over that
 // discarded the panel's real percentages (see the parser's module docblock).
+// `session` is optional too: claude 2.1.317 stopped painting the 5-hour window.
 interface StatusWireEnvelope {
 	type: 'status';
 	auth_state?: 'authenticated' | 'unauthenticated';
 	config_dir: string;
-	session: { percent: number; resets_at?: string };
+	session?: { percent: number; resets_at?: string };
 	week_all_models: { percent: number; resets_at?: string };
 	/** `unread` marks the parser's 0% placeholder for a section it could not read. */
 	week_sonnet_only: { percent: number; resets_at?: string; label?: string; unread?: true };
@@ -126,8 +149,8 @@ export const USAGE_PROBE_DIR_NAME = 'maestro-claude-usage-probe';
  * folder-trust prompt on "No, exit", so the probe quits before /usage renders.
  * An agent's project folder loads that project's hooks, MCP servers, and
  * CLAUDE.md on every refresh tick. So the probe gets a folder of its own, and
- * maestro-p answers the trust prompt for it (MAESTRO_P_ACCEPT_WORKSPACE_TRUST).
- * claude records that trust per account on the first probe and skips the
+ * maestro-p answers the trust prompt for it (it answers every directory-trust
+ * prompt "Yes"). claude records that trust per account on the first probe and skips the
  * prompt from then on.
  *
  * Trust grants claude read, edit, and execute rights in the folder, so it must
@@ -140,7 +163,20 @@ export const USAGE_PROBE_DIR_NAME = 'maestro-claude-usage-probe';
  * Resolves to null when the folder cannot be created or fails a check.
  */
 export async function ensureUsageProbeDir(baseDir = os.tmpdir()): Promise<string | null> {
-	const dir = path.join(baseDir, USAGE_PROBE_DIR_NAME);
+	return ensurePrivateProbeDir(USAGE_PROBE_DIR_NAME, baseDir);
+}
+
+/**
+ * A folder named `name` under `baseDir` (the OS temp dir by default), created
+ * on demand and held to the checks ensureUsageProbeDir explains: a real
+ * directory owned by this user and writable by no one else. Null when it cannot
+ * be created or fails a check.
+ */
+export async function ensurePrivateProbeDir(
+	name: string,
+	baseDir = os.tmpdir()
+): Promise<string | null> {
+	const dir = path.join(baseDir, name);
 	try {
 		await fs.promises.mkdir(dir, { mode: 0o700 });
 	} catch (err) {
@@ -167,9 +203,101 @@ export async function ensureUsageProbeDir(baseDir = os.tmpdir()): Promise<string
  */
 export async function sampleUsage(opts: SampleUsageOptions): Promise<UsageSnapshot | null> {
 	const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-	const childEnv: NodeJS.ProcessEnv = { ...process.env, ...(opts.customEnvVars ?? {}) };
-	if (opts.configDir !== undefined) {
-		childEnv.CLAUDE_CONFIG_DIR = opts.configDir;
+	const deadlineMs = Date.now() + timeoutMs;
+	const childEnv = buildMaestroPProbeEnv(opts.customEnvVars, opts.configDir);
+	// A remembered default `~/.claude` account or a default-login replay is
+	// sampled WITHOUT `CLAUDE_CONFIG_DIR`, even when Maestro's own env has one:
+	// on macOS Claude Code files the Keychain login under a different service
+	// name when the variable is set, so inheriting it would read the wrong login.
+	if (
+		opts.configDir === undefined &&
+		(opts.explicitConfigDir === false ||
+			(opts.configDirKey !== undefined && opts.explicitConfigDir !== true)) &&
+		opts.customEnvVars?.CLAUDE_CONFIG_DIR === undefined
+	) {
+		delete childEnv.CLAUDE_CONFIG_DIR;
+	}
+
+	// The canonical key for WHICH account this sample is about. Resolved before
+	// the spawn because the failure paths below need it too: `CLAUDE_CONFIG_DIR`
+	// can arrive via `customEnvVars` rather than `opts.configDir`, and keying off
+	// `opts.configDir` alone collapses two such accounts onto the same
+	// home-directory key - one broken account would then mute the other's reports
+	// and name the wrong directory in the breadcrumb.
+	const hasExplicitEnv =
+		opts.configDir !== undefined ||
+		(childEnv.CLAUDE_CONFIG_DIR !== undefined && !isBlankEnvValue(childEnv.CLAUDE_CONFIG_DIR));
+	const explicitConfigDir: boolean | undefined =
+		'explicitConfigDir' in opts ? opts.explicitConfigDir : hasExplicitEnv;
+	const configDirKey =
+		opts.configDirKey && opts.configDir === undefined && !hasExplicitEnv
+			? opts.configDirKey
+			: resolveConfigDirKey(childEnv);
+
+	// First choice: Anthropic's OAuth usage endpoint, using the sign-in Claude
+	// Code stored for this dir. Sub-second, no TUI, and it carries the reset
+	// grants. Any failure (no stored sign-in, expired token, older store
+	// format, endpoint change) falls through to the probe below, which works
+	// on every Claude Code version and renews an expired token as it runs.
+	// Skipped when the agent's env supplies its own credential: the stored
+	// sign-in could then be a different account than the one the agent uses.
+	if (!hasEnvCredential(childEnv)) {
+		const apiRemainingMs = deadlineMs - Date.now();
+		if (apiRemainingMs <= 0) {
+			void reportFailure('spawn', opts, configDirKey, 'timeout');
+			return null;
+		}
+		const apiBudgetMs = Math.min(apiRemainingMs, CLAUDE_OAUTH_USAGE_DEFAULT_TIMEOUT_MS);
+		const api = await fetchClaudeOAuthUsage(configDirKey, apiBudgetMs, explicitConfigDir);
+		if (api.ok) return toApiSnapshot(configDirKey, api.usage, explicitConfigDir);
+	}
+
+	// Start claude in the private probe folder, where maestro-p answers the
+	// folder-trust prompt (see buildMaestroPProbeEnv). See ensureUsageProbeDir
+	// for why neither the caller's working directory nor the home dir will do.
+	const probeDir = await ensureUsageProbeDir();
+	if (!probeDir) {
+		void reportFailure('spawn', opts, configDirKey, 'usage probe folder is missing or not private');
+		return null;
+	}
+
+	const probeRemainingMs = deadlineMs - Date.now();
+	if (probeRemainingMs <= 0) {
+		void reportFailure('spawn', opts, configDirKey, 'timeout');
+		return null;
+	}
+
+	let stdout: string;
+	try {
+		const result = await execFileAsync(process.execPath, [opts.binPath, '--status'], {
+			cwd: probeDir,
+			env: childEnv,
+			encoding: 'utf8',
+			maxBuffer: MAX_BUFFER_BYTES,
+			timeout: probeRemainingMs,
+		});
+		stdout = result.stdout;
+	} catch (err) {
+		void reportFailure('spawn', opts, configDirKey, classifySpawnError(err));
+		return null;
+	}
+
+	return parseStatusOutput(stdout, opts, configDirKey, explicitConfigDir);
+}
+
+/**
+ * The environment for running the bundled maestro-p from the main process in a
+ * probe folder Maestro owns (the usage sampler, the TUI canary): `process.env`
+ * plus `customEnvVars`, `CLAUDE_CONFIG_DIR` set to `configDir` when given, and
+ * the four settings every such spawn needs, each explained below.
+ */
+export function buildMaestroPProbeEnv(
+	customEnvVars?: Record<string, string>,
+	configDir?: string
+): NodeJS.ProcessEnv {
+	const childEnv: NodeJS.ProcessEnv = { ...process.env, ...(customEnvVars ?? {}) };
+	if (configDir !== undefined) {
+		childEnv.CLAUDE_CONFIG_DIR = configDir;
 	}
 
 	// `process.execPath` is the Electron binary in a packaged app. Running it
@@ -193,23 +321,13 @@ export async function sampleUsage(opts: SampleUsageOptions): Promise<UsageSnapsh
 	// sessions - those spawn through the process manager, not this sampler.
 	childEnv.BROWSER = '/usr/bin/true';
 
-	// The canonical key for WHICH account this sample is about. Resolved before
-	// the spawn because the failure paths below need it too: `CLAUDE_CONFIG_DIR`
-	// can arrive via `customEnvVars` rather than `opts.configDir`, and keying off
-	// `opts.configDir` alone collapses two such accounts onto the same
-	// home-directory key - one broken account would then mute the other's reports
-	// and name the wrong directory in the breadcrumb.
-	const configDirKey = resolveConfigDirKey(childEnv);
+	// Current maestro-p always answers claude's folder-trust prompt "Yes". Every
+	// maestro-p spawn still sets this for an older maestro-p that reads it.
+	childEnv[MAESTRO_P_ACCEPT_WORKSPACE_TRUST_ENV] = '1';
 
-	// Start claude in the private probe folder, and let maestro-p answer the
-	// folder-trust prompt there. See ensureUsageProbeDir for why neither the
-	// caller's working directory nor the home dir will do.
-	const probeDir = await ensureUsageProbeDir();
-	if (!probeDir) {
-		void reportFailure('spawn', opts, configDirKey, 'usage probe folder is missing or not private');
-		return null;
-	}
-	childEnv.MAESTRO_P_ACCEPT_WORKSPACE_TRUST = '1';
+	// The verified harness rules pack, when one is stored, so a probe (and the TUI
+	// canary, which shares this env) answers the dialogs a real turn would.
+	Object.assign(childEnv, harnessRulesSpawnEnv('local'));
 
 	// `maestro-p.js` is shipped via `extraResources` at the resources root and
 	// `require('node-pty')` (left external by its esbuild bundle). From outside
@@ -233,21 +351,16 @@ export async function sampleUsage(opts: SampleUsageOptions): Promise<UsageSnapsh
 			: asarModules;
 	}
 
-	let stdout: string;
-	try {
-		const result = await execFileAsync(process.execPath, [opts.binPath, '--status'], {
-			cwd: probeDir,
-			env: childEnv,
-			encoding: 'utf8',
-			maxBuffer: MAX_BUFFER_BYTES,
-			timeout: timeoutMs,
-		});
-		stdout = result.stdout;
-	} catch (err) {
-		void reportFailure('spawn', opts, configDirKey, classifySpawnError(err));
-		return null;
-	}
+	return childEnv;
+}
 
+/** Parse `maestro-p --status` stdout into a snapshot; null (reported) when it does not parse. */
+async function parseStatusOutput(
+	stdout: string,
+	opts: SampleUsageOptions,
+	configDirKey: string,
+	explicitConfigDir: boolean | undefined
+): Promise<UsageSnapshot | null> {
 	if (!stdout || stdout.trim().length === 0) {
 		void reportFailure('parse', opts, configDirKey, 'empty stdout');
 		return null;
@@ -286,23 +399,57 @@ export async function sampleUsage(opts: SampleUsageOptions): Promise<UsageSnapsh
 	// Best-effort - null just falls back to the directory name downstream.
 	const identity = await readClaudeAccountIdentity(configDirKey);
 
-	// The sample worked, so forget whatever was last wrong with this config dir.
-	// Without this a dir that breaks, recovers, then breaks again the same way
-	// would stay silent until the re-report interval elapsed.
-	clearFailureHistory(configDirKey);
-
 	return {
 		sampledAt: new Date().toISOString(),
 		configDirKey,
+		source: 'probe',
+		...(explicitConfigDir !== undefined ? { explicitConfigDir } : {}),
 		authState: parsed.auth_state ?? 'authenticated',
 		...(identity?.email ? { accountEmail: identity.email } : {}),
 		...(identity?.accountUuid ? { accountUuid: identity.accountUuid } : {}),
 		...(identity?.organizationName ? { organizationName: identity.organizationName } : {}),
-		session: toStoreWindow(parsed.session),
+		...(parsed.session ? { session: toStoreWindow(parsed.session) } : {}),
 		weekAllModels: toStoreWindow(parsed.week_all_models),
 		weekSonnetOnly: parsed.week_sonnet_only.unread
 			? keepLastSecondaryWeekReading(configDirKey, parsed.week_sonnet_only)
 			: toStoreSecondaryWeek(parsed.week_sonnet_only),
+	};
+}
+
+/** Env vars that make Claude Code use a credential other than its stored sign-in. */
+const ENV_CREDENTIAL_KEYS = [
+	'CLAUDE_CODE_OAUTH_TOKEN',
+	'ANTHROPIC_API_KEY',
+	'ANTHROPIC_AUTH_TOKEN',
+];
+
+function hasEnvCredential(env: NodeJS.ProcessEnv): boolean {
+	return ENV_CREDENTIAL_KEYS.some((key) => {
+		const value = env[key];
+		return value !== undefined && !isBlankEnvValue(value);
+	});
+}
+
+/** An OAuth usage reading as a store snapshot, stamped with the dir's identity. */
+async function toApiSnapshot(
+	configDirKey: string,
+	usage: ClaudeOAuthUsage,
+	explicitConfigDir: boolean | undefined
+): Promise<UsageSnapshot> {
+	const identity = await readClaudeAccountIdentity(configDirKey);
+	return {
+		sampledAt: new Date().toISOString(),
+		configDirKey,
+		source: 'api',
+		...(explicitConfigDir !== undefined ? { explicitConfigDir } : {}),
+		authState: 'authenticated',
+		...(identity?.email ? { accountEmail: identity.email } : {}),
+		...(identity?.accountUuid ? { accountUuid: identity.accountUuid } : {}),
+		...(identity?.organizationName ? { organizationName: identity.organizationName } : {}),
+		...(usage.session ? { session: usage.session } : {}),
+		weekAllModels: usage.weekAllModels,
+		weekSonnetOnly: usage.weekSonnetOnly,
+		...(usage.resetGrants ? { resetGrants: countClaudeResetGrants(usage.resetGrants) } : {}),
 	};
 }
 
@@ -394,8 +541,12 @@ function isStatusWireEnvelope(obj: unknown): obj is StatusWireEnvelope {
 	) {
 		return false;
 	}
+	// The session window may be absent (no 5-hour bar on the panel), but when
+	// present it must be well-formed like the other two.
 	return (
-		isWireWindow(e.session) && isWireWindow(e.week_all_models) && isWireWindow(e.week_sonnet_only)
+		(e.session === undefined || isWireWindow(e.session)) &&
+		isWireWindow(e.week_all_models) &&
+		isWireWindow(e.week_sonnet_only)
 	);
 }
 
@@ -431,11 +582,14 @@ function classifySpawnError(err: unknown): string {
 }
 
 /**
- * Last reported failure signature per config dir, plus when it was reported.
+ * When each failure signature was last reported, per config dir. Every
+ * signature keeps its own clock: a dir that alternates between two failures
+ * (seen in the field as `exit: 1` and `exit: 143` on the same account) would
+ * otherwise look "new" on every flip and report on every tick.
  * Module-level because the sampler is a set of free functions sharing one
  * process; `resetFailureReportingForTests` clears it between cases.
  */
-const lastReportedFailure = new Map<string, { signature: string; reportedAt: number }>();
+const lastReportedFailure = new Map<string, Map<string, number>>();
 
 /**
  * Re-report a failure that has not changed only this often. Long enough that a
@@ -454,29 +608,28 @@ export const FAILURE_REREPORT_INTERVAL_MS = 6 * 60 * 60 * 1000;
  * distinct (stage, reason) signature per config dir, re-report an unchanged one
  * every `FAILURE_REREPORT_INTERVAL_MS`, and suppress the rest.
  *
+ * A successful sample does NOT reset the clock. It used to, and an account that
+ * flaps (fail, succeed, fail) then reported on every failing tick. The interval
+ * already bounds how long a recurring failure stays quiet, so nothing is hidden
+ * for longer than `FAILURE_REREPORT_INTERVAL_MS`.
+ *
  * Note what this deliberately does NOT do: it makes no claim that any exit code
  * is expected. Every distinct failure a user hits still reaches Sentry, and a
  * regression that hits many installs still shows up as many events, one per
  * install, instead of being buried under one install's repeats.
  */
 function shouldReportFailure(configDirKey: string, signature: string, now: number): boolean {
-	const previous = lastReportedFailure.get(configDirKey);
-	if (previous && previous.signature === signature) {
-		if (now - previous.reportedAt < FAILURE_REREPORT_INTERVAL_MS) {
-			return false;
-		}
+	let reported = lastReportedFailure.get(configDirKey);
+	if (!reported) {
+		reported = new Map();
+		lastReportedFailure.set(configDirKey, reported);
 	}
-	lastReportedFailure.set(configDirKey, { signature, reportedAt: now });
+	const reportedAt = reported.get(signature);
+	if (reportedAt !== undefined && now - reportedAt < FAILURE_REREPORT_INTERVAL_MS) {
+		return false;
+	}
+	reported.set(signature, now);
 	return true;
-}
-
-/**
- * Forget a config dir's failure history after a successful sample, so a
- * flapping account reports again the next time it breaks rather than staying
- * silent for the rest of the process's life.
- */
-function clearFailureHistory(configDirKey: string): void {
-	lastReportedFailure.delete(configDirKey);
 }
 
 /** Test-only: drop all remembered failure signatures. */

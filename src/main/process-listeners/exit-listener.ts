@@ -10,12 +10,16 @@ import { cueStatusForTurn } from '../cue/cue-turn-status';
 import { captureException } from '../utils/sentry';
 import { GROUP_CHAT_PREFIX, type ProcessListenerDependencies } from './types';
 import { extractCopilotUsageFromDisk } from '../group-chat/copilot-usage-extractor';
+import { parseProcessId } from '../../shared/maestro-lib/client/bridge-frames';
 
 type ExitEventArgs = Parameters<ProcessManagerEvents['exit']>;
 
-// The predicate moved into the library with the progression that uses it; re-exported
+// The predicates moved into the library with the progression that uses them; re-exported
 // so this module keeps its public surface.
-export { isDeletedGroupChatFailure } from '../../shared/maestro-lib/groupchat/router';
+export {
+	isDeletedGroupChatFailure,
+	isRemovedParticipantFailure,
+} from '../../shared/maestro-lib/groupchat/router';
 
 /**
  * Sets up the exit listener for process termination.
@@ -71,7 +75,7 @@ export function setupExitListener(
 		getSshRemoteByName,
 		getAgentContextWindow,
 	} = deps;
-	const { REGEX_MODERATOR_SESSION } = patterns;
+	const { REGEX_MODERATOR_SESSION, REGEX_AI_TAB_ID } = patterns;
 
 	async function refreshCopilotUsageAfterExit(
 		groupChatId: string,
@@ -153,7 +157,8 @@ export function setupExitListener(
 			});
 	}
 
-	processManager.on('exit', (...[sessionId, code, signal, settlement]: ExitEventArgs) => {
+	processManager.on('exit', (...exitArgs: ExitEventArgs) => {
+		const [sessionId, code, signal, settlement, neverStarted] = exitArgs;
 		// Remove power block reason for this session
 		// This allows system sleep when no AI sessions are active
 		powerManager.removeBlockReason(`session:${sessionId}`);
@@ -242,17 +247,29 @@ export function setupExitListener(
 			});
 		}
 
-		safeSend('process:exit', sessionId, code, signal);
+		if (neverStarted) safeSend('process:exit', sessionId, code, signal, true);
+		else if (settlement?.outcome === 'interrupted')
+			safeSend('process:exit', sessionId, code, signal, false, true);
+		else safeSend('process:exit', sessionId, code, signal);
 
 		// Broadcast exit to web clients
 		const webServer = getWebServer();
 		if (webServer) {
 			// Extract base session ID from formats: {id}-ai-{tabId}, {id}-terminal, {id}-batch-{timestamp}, {id}-synopsis-{timestamp}
 			const baseSessionId = sessionId.replace(/-ai-.+$|-terminal$|-batch-\d+$|-synopsis-\d+$/, '');
+			// Only a chat tab's turn names a tab: a batch or synopsis run ends under the same
+			// agent id, and a client must not read its outcome as the chat turn's. An exit
+			// with no settlement (a terminal) claims no outcome. Send these two fields only,
+			// never the settlement itself, which can carry answer text.
+			const tabId = sessionId.match(REGEX_AI_TAB_ID)?.[1];
 			webServer.broadcastToSessionClients(baseSessionId, {
 				type: 'session_exit',
 				sessionId: baseSessionId,
+				...(tabId ? { tabId } : {}),
 				exitCode: code,
+				...(settlement
+					? { outcome: settlement.outcome, answerCaptured: settlement.answerCaptured }
+					: {}),
 				timestamp: Date.now(),
 			});
 		}
@@ -263,8 +280,15 @@ export function setupExitListener(
 		// exit-code test is only a fallback for exits that carry no settlement.
 		if (isCueEnabled?.() && getCueEngine) {
 			const cueEngine = getCueEngine();
-			if (cueEngine?.hasCompletionSubscribers(sessionId)) {
-				cueEngine.notifyAgentCompleted(sessionId, {
+			// Process exits identify the physical AI tab, while subscriptions
+			// identify its agent. Keep both: matching on the process id drops
+			// Dispatch completions; dropping it loses which worker tab ended.
+			const target = parseProcessId(sessionId);
+			const agentId = target?.agentId ?? sessionId;
+			if (cueEngine?.hasCompletionSubscribers(agentId)) {
+				cueEngine.notifyAgentCompleted(agentId, {
+					sourceProcessId: sessionId,
+					...(target?.kind === 'tab' ? { sourceTabId: target.tabId } : {}),
 					status: settlement
 						? cueStatusForTurn({
 								outcome: settlement.outcome,

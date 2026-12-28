@@ -71,6 +71,7 @@ export interface InlineWizardSessionOverrides {
 	customArgs?: string;
 	customEnvVars?: Record<string, string>;
 	customModel?: string;
+	customEffort?: string;
 	claudeTokenSource?: ClaudeTokenSourceFields;
 }
 
@@ -149,12 +150,16 @@ export interface InlineWizardState {
 	sessionCustomEnvVars?: Record<string, string>;
 	/** Custom model ID */
 	sessionCustomModel?: string;
+	/** Explicit tab/agent effort; undefined inherits the provider default */
+	sessionCustomEffort?: string;
 	/** The agent's Claude token source, so a TUI agent's wizard runs through maestro-p */
 	sessionClaudeTokenSource?: ClaudeTokenSourceFields;
 	/** Conductor profile (user's About Me from settings) */
 	conductorProfile?: string;
 	/** History file path for task recall (fetched once during startWizard) */
 	historyFilePath?: string;
+	/** Whether to generate a Crew-compatible Auto Run Playbook */
+	crewCompatible?: boolean;
 }
 
 export type SetInlineWizardTabState = (
@@ -200,6 +205,8 @@ export interface UseInlineWizardReturn {
 	wizardTabId: string | null;
 	/** The Claude agent session ID (from session_id in output) - used to switch tab after wizard completes */
 	agentSessionId: string | null;
+	/** Whether Crew-compatible Auto Run Playbook mode is enabled for the active wizard tab */
+	crewCompatible: boolean;
 	/** Full wizard state (for the current active tab) */
 	state: InlineWizardState;
 	/** Get wizard state for a specific tab (returns undefined if no wizard on that tab) */
@@ -210,8 +217,8 @@ export interface UseInlineWizardReturn {
 	 * Every tab currently running the inline wizard, keyed by tab id, carrying the
 	 * agent that owns it and whether it's in the Auto Run doc generation phase.
 	 *
-	 * This is the authoritative record of wizard activity - `AITab.wizardState` is a
-	 * render mirror kept only for the active tab. Consumers that show an indicator
+	 * This is the authoritative record of the wizards THIS renderer runs - `AITab.wizardState`
+	 * is the drawn copy of it, and on the web interface also of the desktop's. Consumers that show an indicator
 	 * against an AGENT must roll this up through `rollUpWizardActivityToSessions()`
 	 * so the indicator can only light for a tab that's actually open.
 	 */
@@ -265,6 +272,8 @@ export interface UseInlineWizardReturn {
 	setMode: (mode: InlineWizardMode) => void;
 	/** Set the goal for iterate mode */
 	setGoal: (goal: string | null) => void;
+	/** Toggle Crew-compatible Auto Run Playbook mode for the specified (or active) tab */
+	setCrewCompatible: (enabled: boolean, explicitTabId?: string) => void;
 	/** Set whether documents are being generated */
 	setGeneratingDocs: (generating: boolean) => void;
 	/** Set generated documents */
@@ -273,12 +282,12 @@ export interface UseInlineWizardReturn {
 	setExistingDocuments: (docs: ExistingDocument[]) => void;
 	/** Set error message */
 	setError: (error: string | null) => void;
-	/** Clear the current error */
-	clearError: () => void;
+	/** Clear the error of the specified (or active) tab */
+	clearError: (explicitTabId?: string) => void;
 	/**
 	 * Retry sending the last user message that failed.
 	 */
-	retryLastMessage: (callbacks?: ConversationCallbacks) => Promise<void>;
+	retryLastMessage: (callbacks?: ConversationCallbacks, explicitTabId?: string) => Promise<void>;
 	/** Add an assistant response to the conversation */
 	addAssistantMessage: (content: string, confidence?: number, ready?: boolean) => void;
 	/** Clear conversation history */

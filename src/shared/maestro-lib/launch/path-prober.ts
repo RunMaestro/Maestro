@@ -31,9 +31,26 @@ const WHICH_LOOKUP_TIMEOUT_MS = 5000;
 
 // ============ Types ============
 
+/**
+ * The `which` / `where` lookup one detection attempt ran, as it ran. Kept so a
+ * diagnostic can report what detection searched instead of re-running a
+ * second lookup against a different PATH.
+ */
+export interface BinaryLookupAttempt {
+	/** `which` on Unix-like systems, `where` on Windows. */
+	command: string;
+	/** The PATH handed to the lookup: expanded PATH plus login-shell additions. */
+	searchedPath: string;
+	/** Exit code, or a spawn error code ('ENOENT', ...) when the lookup could not run. */
+	exitCode: number | string;
+	stderr: string;
+}
+
 export interface BinaryDetectionResult {
 	exists: boolean;
 	path?: string;
+	/** Present when detection fell through to a `which` / `where` lookup. */
+	lookup?: BinaryLookupAttempt;
 }
 
 function getCodexDesktopBinRoot(): string {
@@ -152,6 +169,7 @@ export function getExpandedEnv(): NodeJS.ProcessEnv {
 			// Scoop package manager (OpenCode, other tools)
 			path.join(home, 'scoop', 'shims'),
 			path.join(home, 'scoop', 'apps', 'opencode', 'current'),
+			path.join(home, 'scoop', 'apps', 'kilo', 'current'),
 			// Chocolatey (OpenCode, other tools)
 			path.join(process.env.ChocolateyInstall || 'C:\\ProgramData\\chocolatey', 'bin'),
 			// Go binaries (some tools installed via 'go install')
@@ -175,6 +193,7 @@ export function getExpandedEnv(): NodeJS.ProcessEnv {
 			`${home}/bin`, // User bin directory
 			`${home}/.claude/local`, // Claude local install location
 			`${home}/.opencode/bin`, // OpenCode installer default location
+			`${home}/.kilo/bin`, // Kilo installer default location
 			'/usr/bin',
 			'/bin',
 			'/usr/sbin',
@@ -388,6 +407,18 @@ function getWindowsKnownPaths(binaryName: string): string[] {
 			// npm (has known issues on Windows, but check anyway)
 			...npmGlobal('opencode'),
 		],
+		kilo: [
+			// npm global installation (@kilocode/cli)
+			...npmGlobal('kilo'),
+			// Scoop installation
+			path.join(home, 'scoop', 'shims', 'kilo.exe'),
+			path.join(home, 'scoop', 'apps', 'kilo', 'current', 'kilo.exe'),
+			// Volta - Node version manager
+			path.join(home, '.volta', 'bin', 'kilo'),
+			path.join(home, '.volta', 'bin', 'kilo.cmd'),
+			// Go install
+			...goBin('kilo'),
+		],
 		// Keyed by binary name, like every other entry: this table is looked up
 		// with `agentDef.binaryName`, and copilot-cli's is `copilot`.
 		copilot: [
@@ -431,6 +462,11 @@ function getWindowsKnownPaths(binaryName: string): string[] {
 			// npm global installation
 			...npmGlobal('omp'),
 			...localBin('omp'),
+		],
+		grok: [
+			// npm global installation of @xai-official/grok (binary `grok`). The
+			// vendor installer's Windows location is not documented, so it is not listed.
+			...npmGlobal('grok'),
 		],
 		agy: [
 			// Official install.ps1 / install.cmd target
@@ -560,6 +596,18 @@ function getUnixKnownPaths(binaryName: string): string[] {
 			// Node version managers (nvm, fnm, volta, etc.)
 			...nodeVersionManagers('opencode'),
 		],
+		kilo: [
+			// Kilo installer default location
+			path.join(home, '.kilo', 'bin', 'kilo'),
+			// Go install location
+			path.join(home, 'go', 'bin', 'kilo'),
+			// User local bin
+			...localBin('kilo'),
+			// Homebrew paths
+			...homebrew('kilo'),
+			// Node version managers (nvm, fnm, volta, etc.)
+			...nodeVersionManagers('kilo'),
+		],
 		// Keyed by binary name - see the Windows table above.
 		copilot: [
 			// Homebrew (primary method on macOS): Apple Silicon, then Intel.
@@ -602,6 +650,16 @@ function getUnixKnownPaths(binaryName: string): string[] {
 			...npmGlobal('omp'),
 			path.join(home, 'bin', 'omp'),
 			...nodeVersionManagers('omp'),
+		],
+		grok: [
+			// Vendor installer target (the launcher it links into ~/.grok/bin)
+			path.join(home, '.grok', 'bin', 'grok'),
+			// npm global installation of @xai-official/grok: Homebrew Node and
+			// /usr/local prefixes, then a custom prefix
+			...homebrew('grok'),
+			...npmGlobal('grok'),
+			// Node version managers (nvm, fnm, volta, etc.)
+			...nodeVersionManagers('grok'),
 		],
 		agy: [
 			// Official install.sh target on macOS/Linux
@@ -699,15 +757,17 @@ export async function checkBinaryExists(binaryName: string): Promise<BinaryDetec
 		logger.debug(`Direct probe failed for ${binaryName}, falling back to which`, LOG_CONTEXT);
 	}
 
+	// Use 'which' on Unix-like systems, 'where' on Windows
+	const command = getWhichCommand();
+	let lookup: BinaryLookupAttempt | undefined;
 	try {
-		// Use 'which' on Unix-like systems, 'where' on Windows
-		const command = getWhichCommand();
-
 		// Use expanded PATH to find binaries in common installation locations.
 		// Prefer shell-provided PATH entries when available (they should be
 		// prioritized). This helps packaged apps locate user-installed tools.
 		const env = await getExpandedEnvWithShell();
+		const searchedPath = env.PATH || '';
 		const result = await execFileNoThrow(command, [binaryName], undefined, env);
+		lookup = { command, searchedPath, exitCode: result.exitCode, stderr: result.stderr };
 
 		if (result.exitCode === 0 && result.stdout.trim()) {
 			// Get all matches (Windows 'where' can return multiple)
@@ -769,18 +829,21 @@ export async function checkBinaryExists(binaryName: string): Promise<BinaryDetec
 				return {
 					exists: true,
 					path: bestMatch,
+					lookup,
 				};
 			}
 
 			return {
 				exists: true,
 				path: matches[0], // First match for Unix
+				lookup,
 			};
 		}
 
-		return { exists: false };
+		return { exists: false, lookup };
 	} catch {
-		return { exists: false };
+		// `lookup` stays undefined when the failure came before the lookup ran.
+		return { exists: false, lookup };
 	}
 }
 

@@ -8,6 +8,7 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { Session } from '../../../renderer/types';
+import { createMockSession } from '../../helpers/mockSession';
 
 const notifyToast = vi.fn();
 vi.mock('../../../renderer/stores/notificationStore', () => ({
@@ -23,14 +24,15 @@ import { runWorktreeSetupScript } from '../../../renderer/utils/worktreeSetupScr
 
 const worktreeRunSetup = vi.fn();
 
-function makeSession(overrides: Partial<Session>): Session {
-	return {
+const makeSession = (overrides: Partial<Session>): Session =>
+	createMockSession({
 		id: 'parent-1',
 		cwd: '/repos/app',
+		fullPath: '/repos/app',
+		projectRoot: '/repos/app',
 		worktreeConfig: { basePath: '/repos/worktrees', watchEnabled: true },
 		...overrides,
-	} as Session;
-}
+	});
 
 const ARGS = {
 	mainRepoPath: '/repos/app',
@@ -95,6 +97,23 @@ describe('runWorktreeSetupScript', () => {
 		expect(notifyToast).toHaveBeenCalledWith(
 			expect.objectContaining({ type: 'success', title: 'Worktree Setup Complete' })
 		);
+	});
+
+	it('says nothing about a success when asked to be quiet, and still reports a failure', async () => {
+		const parentSession = makeSession({
+			worktreeConfig: {
+				basePath: '/repos/worktrees',
+				watchEnabled: true,
+				setupScript: './setup.sh',
+			},
+		});
+
+		expect(await runWorktreeSetupScript({ ...ARGS, parentSession, quiet: true })).toBe(true);
+		expect(notifyToast).not.toHaveBeenCalled();
+
+		worktreeRunSetup.mockResolvedValue({ ran: true, success: false, error: 'exit 1' });
+		expect(await runWorktreeSetupScript({ ...ARGS, parentSession, quiet: true })).toBe(false);
+		expect(notifyToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
 	});
 
 	it('resolves the owning agent from the repo path when no session is passed', async () => {

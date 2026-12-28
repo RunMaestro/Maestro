@@ -23,6 +23,10 @@ import type {
 	CuePipeline,
 } from '../../../../shared/cue-pipeline-types';
 import { getPipelineKey } from './yamlToPipeline';
+import {
+	resolvePipelineOwners,
+	type PipelineOwner,
+} from '../../../../shared/cue/pipeline-suspension';
 
 /** True when the agent is drawn somewhere in the pipeline. */
 export function pipelineInvolvesSession(pipeline: CuePipeline, sessionId: string): boolean {
@@ -62,4 +66,94 @@ export function pipelinesForSession(
 ): CuePipeline[] {
 	const declared = pipelineNamesDeclaredBySession(sessionId, graphSessions);
 	return pipelines.filter((p) => declared.has(p.name) || pipelineInvolvesSession(p, sessionId));
+}
+
+/**
+ * The one agent a pipeline is filed under on the canvas. A pipeline can belong
+ * to several agents (see above), but it can only be DRAWN in one place, so the
+ * All Pipelines view clusters each pipeline under a single home and an agent
+ * filter pulls the rest in from wherever they live.
+ */
+export type PipelineHome = PipelineOwner;
+
+/**
+ * Resolve every pipeline's home agent in one pass.
+ *
+ * The home is the agent whose cue.yaml declares the pipeline. A pipeline can
+ * be declared in several files (each leg of a chain lives in the cue.yaml of
+ * the agent it runs on), so the agent declaring the MOST of its subscriptions
+ * wins, ties going to the agent that also appears in the pipeline and then to
+ * the alphabetically first name - deterministic, so the canvas does not
+ * reshuffle between renders. A pipeline nobody declares (unsaved, or written
+ * by hand) falls back to its first agent or command node. Pipelines with none
+ * of those are absent from the map: they have no home to be filed under.
+ */
+export function resolvePipelineHomes(
+	pipelines: CuePipeline[],
+	graphSessions: CueGraphSession[] = []
+): Map<string, PipelineHome> {
+	// The declared-count rule is shared with the Pipeline List and
+	// `maestro-cli cue suspend --agent`; the canvas only swaps in its own
+	// node-based involvement test for the tie-break.
+	const byName = new Map(pipelines.map((pipeline) => [pipeline.name, pipeline]));
+	const owners = resolvePipelineOwners(graphSessions, (pipelineName, sessionId) => {
+		const pipeline = byName.get(pipelineName);
+		return pipeline ? pipelineInvolvesSession(pipeline, sessionId) : false;
+	});
+
+	const homes = new Map<string, PipelineHome>();
+	for (const pipeline of pipelines) {
+		const owner = owners.get(pipeline.name);
+		if (owner) {
+			homes.set(pipeline.id, owner);
+			continue;
+		}
+		for (const node of pipeline.nodes) {
+			if (node.type === 'agent') {
+				const data = node.data as AgentNodeData;
+				homes.set(pipeline.id, { sessionId: data.sessionId, sessionName: data.sessionName });
+				break;
+			}
+			if (node.type === 'command') {
+				const data = node.data as CommandNodeData;
+				if (!data.owningSessionId) continue;
+				homes.set(pipeline.id, {
+					sessionId: data.owningSessionId,
+					sessionName: data.owningSessionName || data.owningSessionId,
+				});
+				break;
+			}
+		}
+	}
+	return homes;
+}
+
+/** An agent the graph can be narrowed to, with every pipeline it belongs to. */
+export interface PipelineAgentScope {
+	sessionId: string;
+	sessionName: string;
+	pipelineIds: string[];
+}
+
+/**
+ * Every agent that owns at least one pipeline, alphabetical. Feeds the graph's
+ * Agents picker, so membership is `pipelinesForSession` - the same answer the
+ * dashboard's "View in Graph" gives for the same agent.
+ */
+export function pipelineAgentScopes(
+	sessions: { id: string; name: string }[],
+	pipelines: CuePipeline[],
+	graphSessions: CueGraphSession[] = []
+): PipelineAgentScope[] {
+	const scopes: PipelineAgentScope[] = [];
+	for (const session of sessions) {
+		const owned = pipelinesForSession(session.id, pipelines, graphSessions);
+		if (owned.length === 0) continue;
+		scopes.push({
+			sessionId: session.id,
+			sessionName: session.name,
+			pipelineIds: owned.map((p) => p.id),
+		});
+	}
+	return scopes.sort((a, b) => a.sessionName.localeCompare(b.sessionName));
 }

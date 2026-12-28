@@ -1,4 +1,5 @@
 import type { FileNode } from '../../types/fileTree';
+import type { FileLinkClickOptions } from '../../utils/fileLinks/clickOptions';
 
 export interface FileStats {
 	size: number;
@@ -23,7 +24,7 @@ export interface FilePreviewProps {
 	 * @param options - Options for how to open the file
 	 * @param options.openInNewTab - If true, open in a new tab adjacent to current; if false, replace current tab content
 	 */
-	onFileClick?: (path: string, options?: { openInNewTab?: boolean }) => void;
+	onFileClick?: (path: string, options?: FileLinkClickOptions) => void;
 	/** Whether back navigation is available */
 	canGoBack?: boolean;
 	/** Whether forward navigation is available */
@@ -58,8 +59,27 @@ export interface FilePreviewProps {
 	 * dashboards, but the full webview can.
 	 */
 	onOpenInBrowser?: () => void;
+	/**
+	 * "Send to Agent" on an editor selection: opens the Send-to-Agent modal with
+	 * the passage (path, line range, and the text in a code fence).
+	 * `sourceName` labels it there, e.g. `app.ts:12-30`.
+	 */
+	onSendSelectionToAgent?: (text: string, sourceName: string) => void;
+	/** "Quote in Message" on an editor selection: quotes it into the agent's composer. */
+	onQuoteSelection?: (text: string) => void;
+	/**
+	 * The agent this file tab belongs to. Turns on line review comments
+	 * ("Comment on line" on the right-click menu, the Review tray): the review
+	 * is sent to this agent. Omit to leave the preview without them.
+	 */
+	reviewSessionId?: string;
 	/** SSH remote ID for remote file operations */
 	sshRemoteId?: string;
+	/**
+	 * The agent that owns the file. Dataview blocks need it to pick the vault
+	 * root and host (D7); without it the preview renders them as plain code.
+	 */
+	sessionId?: string;
 	/** Current edit content (used for file tab persistence) - if provided, overrides internal state */
 	externalEditContent?: string;
 	/** Callback when edit content changes (used for file tab persistence) */
@@ -101,6 +121,19 @@ export interface FilePreviewProps {
 	/** Called after FilePreview has scrolled to pendingScrollToLine so the
 	 *  caller can clear it (otherwise we'd re-jump every render). */
 	onPendingScrollToLineConsumed?: () => void;
+	/**
+	 * Whether the floating controls over the content (font zoom, Table of
+	 * Contents) are drawn. Defaults to true. A tiled pane passes its focus state
+	 * so only the focused document shows them and the background tiles stay
+	 * clean; the controls come back the moment the pane takes focus.
+	 */
+	showFloatingControls?: boolean;
+	/** Slug of the heading to land on once the document renders. Set by links
+	 *  that name one (`[[Note#Heading]]`) and consumed exactly once. */
+	pendingScrollToHeading?: string;
+	/** Called once the heading jump is spent, landed or not, so the caller can
+	 *  clear it. */
+	onPendingScrollToHeadingConsumed?: () => void;
 }
 
 export interface FilePreviewHandle {

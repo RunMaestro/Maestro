@@ -1,0 +1,75 @@
+/* ---- The Opening Night playbill (CelebrationPlaybill.tsx) -----------------
+ * The velvet curtain band over the celebration card: the house valance across
+ * the top, velvet under it, a gilt rule at the foot, the marquee in the middle.
+ * Fixed colours in every theme; they match utils/theatrePalette.ts.
+ */
+
+.playbill-header {
+	position: relative;
+	padding: 10px 16px 14px;
+	text-align: center;
+	color: #f3e4c2;
+	background:
+		linear-gradient(rgba(20, 8, 36, 0) 50%, rgba(20, 8, 36, 0.6)),
+		url('../../assets/theatre/valance.webp') 50% 0 / 100% auto no-repeat,
+		linear-gradient(#5b2d91, #42206e);
+	border-bottom: 1px solid #d4a017;
+	overflow: hidden;
+}
+
+/* The sign is sized in em (MarqueeSign.css); this sets its scale. */
+.playbill-header-sign {
+	display: flex;
+	justify-content: center;
+	font-size: 10px;
+}
+
+/* The house face (Maestro Marquee) holds only the letters of MAESTRO, so the
+   bill takes the serif, as the update marquee does. */
+.playbill-header .playbill-sign-title {
+	font-family: 'Cinzel Decorative', Georgia, serif;
+	font-weight: 700;
+	font-size: 2.5em;
+	white-space: nowrap;
+}
+
+.playbill-subtitle {
+	margin: 8px 0 0;
+	font-size: 10px;
+	font-weight: 600;
+	text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7);
+}
+
+.playbill-note {
+	margin: 4px 0 0;
+	font-size: 12px;
+	font-style: italic;
+	color: #f4c430;
+	text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7);
+}
+
+/* A painting on the bill (the playbill prop, a patron), drawn whole. */
+.playbill-art {
+	display: block;
+	height: auto;
+	object-fit: contain;
+	user-select: none;
+	-webkit-user-drag: none;
+}
+
+/* The italic line printed across a ticket's foot. */
+.playbill-ticket-line {
+	justify-content: center;
+	font-style: italic;
+	text-align: center;
+	color: #6b3fa0;
+}
+
+/* A large figure on a ticket's stub (the Keyboard Mastery level). */
+.playbill-stub-figure {
+	font-family: Georgia, 'Times New Roman', serif;
+	font-size: 30px;
+	font-weight: 700;
+	line-height: 1;
+	color: #6b3fa0;
+}

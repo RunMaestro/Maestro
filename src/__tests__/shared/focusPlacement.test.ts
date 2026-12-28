@@ -27,7 +27,11 @@ const FOCUSING_TODAY: BackgroundCapableVerb[] = [
 	'open-file',
 	'open-terminal',
 	'open-browser',
+	// A Design Mode click switches to the AI tab it lands in; so does the verb.
+	'browser-pick',
 	'tab-new',
+	// Reopening a closed tab focuses it, as Cmd+Shift+T does.
+	'tab-reopen',
 	'dispatch',
 	'create-agent',
 	'create-worktree',
@@ -38,6 +42,11 @@ const FOCUSING_TODAY: BackgroundCapableVerb[] = [
 	'snooze-dismiss',
 	// Sending a steering note flashes "Steering note queued", as the click does.
 	'steer-auto-run',
+	// The overlay menu's Context items: Compact selects the compacted tab, Merge
+	// Into and Send to Agent jump to the tab that receives the context.
+	'tab-compact',
+	'tab-merge',
+	'tab-transfer',
 ];
 
 describe('no verb changes its default', () => {

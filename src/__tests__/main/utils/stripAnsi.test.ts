@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { stripAnsi } from '../../../main/utils/stripAnsi';
+import { stripAnsiCodes as stripAnsi } from '../../../shared/stringUtils';
 
 describe('stripAnsi', () => {
 	it('returns plain text unchanged', () => {

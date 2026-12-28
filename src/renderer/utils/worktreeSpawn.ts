@@ -13,7 +13,7 @@ import { useSessionStore } from '../stores/sessionStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { gitService } from '../services/git';
 import { notifyToast } from '../stores/notificationStore';
-import { buildWorktreeSession } from './worktreeSession';
+import { buildWorktreeSession, recordWorktreeAgentsCreated } from './worktreeSession';
 import {
 	markWorktreePathAsRecentlyCreated,
 	clearRecentlyCreatedWorktreePath,
@@ -22,6 +22,11 @@ import {
 	sessionOwnedByParent,
 } from './worktreeDedup';
 import { sanitizeGitBranchName } from '../../shared/gitUtils';
+import {
+	getSessionSshRemoteId,
+	isPairedStationSession,
+	PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+} from './sessionHelpers';
 import { runWorktreeSetupScript } from './worktreeSetupScript';
 
 /**
@@ -35,17 +40,6 @@ import { runWorktreeSetupScript } from './worktreeSetupScript';
 const WORKTREE_SETUP_MARK_TTL_MS = 60000;
 
 /**
- * Get the SSH remote ID for a session, checking both runtime and config values.
- *
- * Note: sshRemoteId is only set after AI agent spawns. For terminal-only SSH
- * sessions, fall back to sessionSshRemoteConfig.remoteId. See CLAUDE.md "SSH
- * Remote Sessions".
- */
-function getSshRemoteId(session: Session): string | undefined {
-	return session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
-}
-
-/**
  * Spawn a worktree agent session and prepare config for dispatch.
  * Handles both 'create-new' (creates worktree on disk first) and
  * 'existing-closed' (worktree already on disk, just needs a session).
@@ -56,7 +50,17 @@ export async function spawnWorktreeAgentAndDispatch(
 	parentSession: Session,
 	config: BatchRunConfig
 ): Promise<string | null> {
-	const sshRemoteId = getSshRemoteId(parentSession);
+	if (isPairedStationSession(parentSession)) {
+		notifyToast({
+			color: 'orange',
+			title: 'Unavailable for paired station',
+			message: PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+			project: parentSession.name,
+			sessionId: parentSession.id,
+		});
+		return null;
+	}
+	const sshRemoteId = getSessionSshRemoteId(parentSession);
 	const target = config.worktreeTarget!;
 	let worktreePath: string;
 	let branchName: string;
@@ -123,11 +127,13 @@ export async function spawnWorktreeAgentAndDispatch(
 		if (result.alreadyExisted && result.existingPath) {
 			clearRecentlyCreatedWorktreePath(worktreePath);
 			worktreePath = result.existingPath;
-			notifyToast({
-				type: 'info',
-				title: 'Worktree Already Existed',
-				message: `Opened existing worktree at ${worktreePath}`,
-			});
+			if (!target.quiet) {
+				notifyToast({
+					type: 'info',
+					title: 'Worktree Already Existed',
+					message: `Opened existing worktree at ${worktreePath}`,
+				});
+			}
 		} else if (result.created) {
 			// Fresh worktree on disk - run the parent agent's setup script before the
 			// agent spawns so .env files and generated config are already in place.
@@ -138,6 +144,7 @@ export async function spawnWorktreeAgentAndDispatch(
 				branchName,
 				baseBranch: target.baseBranch || undefined,
 				sshRemoteId,
+				quiet: target.quiet,
 			});
 		}
 
@@ -256,6 +263,7 @@ export async function spawnWorktreeAgentAndDispatch(
 				...prev.map((s) => (s.id === parentSession.id ? { ...s, worktreesExpanded: true } : s)),
 				newSession,
 			]);
+		recordWorktreeAgentsCreated([newSession]);
 		dispatchSessionId = newSession.id;
 	}
 

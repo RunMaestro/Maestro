@@ -2,7 +2,7 @@ import { useRef } from 'react';
 import { Hammer } from 'lucide-react';
 import type { Theme } from '../types';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
-import { getModalActions } from '../stores/modalStore';
+import { useModalStore } from '../stores/modalStore';
 import { Modal, ModalFooter } from './ui/Modal';
 
 /** `data-setting-id` of the Forced Parallel Execution toggle in Settings > General. */
@@ -35,7 +35,9 @@ export function ForcedParallelRequiredModal({
 	const openSetting = () => {
 		onClose();
 		onBeforeOpenSetting?.();
-		getModalActions().openSettings('general', FORCED_PARALLEL_SETTING_ID);
+		useModalStore
+			.getState()
+			.openModal('settings', { tab: 'general', settingId: FORCED_PARALLEL_SETTING_ID });
 	};
 
 	return (
@@ -44,6 +46,7 @@ export function ForcedParallelRequiredModal({
 			title="Force Send Is Off"
 			headerIcon={<Hammer className="w-5 h-5" style={{ color: theme.colors.warning }} />}
 			priority={MODAL_PRIORITIES.CONFIRM}
+			portal
 			onClose={onClose}
 			width={448}
 			initialFocusRef={confirmButtonRef}

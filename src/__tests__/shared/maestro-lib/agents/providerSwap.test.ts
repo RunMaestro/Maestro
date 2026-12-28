@@ -14,11 +14,13 @@
 import { describe, it, expect } from 'vitest';
 import {
 	PROVIDER_OVERRIDE_KEYS,
+	matchesNativeSessionBinding,
 	providerOverridesFor,
 	resolveTurnProvider,
 	switchAgentProvider,
 	switchTabProvider,
 	updateProviderSlot,
+	type NativeSessionBinding,
 	type ProviderAgentOverrides,
 	type ProviderSwitchAgent,
 	type ProviderSwitchQueuedItem,
@@ -50,7 +52,7 @@ interface TestAgent extends ProviderSwitchAgent {
 	executionQueue: TestQueuedItem[];
 	activeTabId: string;
 	unifiedTabOrder: Array<{ type: string; id: string }>;
-	closedTabHistory: Array<{ id: string }>;
+	closedTabHistory: Array<{ id: string; tab?: TestTab }>;
 	nudgeMessage?: string;
 	newSessionMessage?: string;
 	retryOnAvailabilityErrors?: boolean;
@@ -261,6 +263,241 @@ describe('updateProviderSlot', () => {
 	});
 });
 
+describe('native session ownership', () => {
+	const bound: Extract<NativeSessionBinding, { state: 'bound' }> = {
+		version: 1,
+		state: 'bound',
+		provider: 'grok',
+		nativeSessionId: 'shared-native-id',
+		accountRef: 'fixture-account-a',
+		host: { kind: 'ssh', identity: 'fixture-endpoint-a' },
+		cwd: '/work/project',
+	};
+
+	describe('matchesNativeSessionBinding', () => {
+		it.each(['local', 'ssh'] as const)(
+			'matches complete %s ownership regardless of key order',
+			(kind) => {
+				const retained = { ...bound, host: { kind, identity: 'fixture-machine-a' } };
+				const observed = {
+					cwd: retained.cwd,
+					host: { identity: retained.host.identity, kind },
+					accountRef: retained.accountRef,
+					nativeSessionId: retained.nativeSessionId,
+					provider: retained.provider,
+					state: retained.state,
+					version: retained.version,
+				};
+				expect(matchesNativeSessionBinding(retained, observed)).toBe(true);
+				expect(matchesNativeSessionBinding(observed, retained)).toBe(true);
+			}
+		);
+
+		it.each([
+			{ ...bound, accountRef: 'fixture-account-b' },
+			{ ...bound, host: { ...bound.host, identity: 'fixture-endpoint-b' } },
+			{ ...bound, host: { ...bound.host, kind: 'local' as const } },
+			{ ...bound, cwd: '/work/other-project' },
+			{ ...bound, cwd: `${bound.cwd}/` },
+			{ ...bound, provider: 'codex' as const },
+			{ ...bound, nativeSessionId: 'different-native-id' },
+			{ ...bound, extraReceipt: 'different-evidence' },
+		])('rejects a different complete binding: %j', (observed) => {
+			expect(matchesNativeSessionBinding(observed, observed)).toBe(true);
+			expect(matchesNativeSessionBinding(bound, observed)).toBe(false);
+			expect(matchesNativeSessionBinding(observed, bound)).toBe(false);
+		});
+
+		it.each([
+			undefined,
+			null,
+			{},
+			{ version: 1, state: 'unknown', reason: 'legacy' },
+			{ version: 1, state: 'unknown', reason: 'unobserved' },
+			{ ...bound, version: 2 },
+			{ ...bound, state: 'pending' },
+			{ ...bound, host: undefined },
+			{ ...bound, host: null },
+			{ ...bound, host: { ...bound.host, kind: 'alias' } },
+		])('rejects malformed or unknown persisted ownership even against itself: %j', (raw) => {
+			const malformed = raw as NativeSessionBinding | undefined;
+			expect(matchesNativeSessionBinding(malformed, malformed)).toBe(false);
+			expect(matchesNativeSessionBinding(malformed, bound)).toBe(false);
+			expect(matchesNativeSessionBinding(bound, malformed)).toBe(false);
+		});
+
+		it.each(['provider', 'nativeSessionId', 'accountRef', 'cwd', 'identity'] as const)(
+			'rejects absent, blank, non-string and NUL-containing %s without repairing it',
+			(field) => {
+				for (const value of [undefined, null, '', ' \t', 7, 'observed\0scope']) {
+					const malformed = (
+						field === 'identity'
+							? { ...bound, host: { ...bound.host, identity: value } }
+							: { ...bound, [field]: value }
+					) as NativeSessionBinding;
+					expect(matchesNativeSessionBinding(malformed, malformed)).toBe(false);
+					expect(matchesNativeSessionBinding(bound, malformed)).toBe(false);
+					expect(matchesNativeSessionBinding(malformed, bound)).toBe(false);
+				}
+			}
+		);
+	});
+
+	it.each([
+		undefined,
+		{ version: 1, state: 'unknown', reason: 'legacy' } as const,
+		{ version: 1, state: 'unknown', reason: 'unobserved' } as const,
+		bound,
+	])('round-trips recorded ownership without inferring legacy scope: %j', (binding) => {
+		const original = makeTab({
+			agentSessionId: bound.nativeSessionId,
+			nativeSessionBinding: binding,
+		});
+		const parked = switchTabProvider(original, 'grok', 'codex');
+		expect(parked.nativeSessionBinding).toBeUndefined();
+		expect(parked.providerSessions?.grok?.nativeSessionBinding).toEqual(binding);
+		const restored = switchTabProvider(JSON.parse(JSON.stringify(parked)), 'codex', 'grok');
+		expect(restored.agentSessionId).toBe(bound.nativeSessionId);
+		expect(restored.nativeSessionBinding).toEqual(binding);
+		expect(restored.providerSessions?.grok).toBeUndefined();
+		expect(original.nativeSessionBinding).toBe(binding);
+	});
+
+	describe.each(['grok', 'codex'] as const)(
+		'updates when the current provider is %s',
+		(current) => {
+			it.each([undefined, { version: 1, state: 'unknown', reason: 'legacy' } as const, bound])(
+				'preserves ownership for usage-only and undefined-ID updates: %j',
+				(binding) => {
+					const original = makeTab({
+						agentSessionId: bound.nativeSessionId,
+						nativeSessionBinding: binding,
+					});
+					const tab = switchTabProvider(original, 'grok', current);
+					for (const update of [
+						{ usageStats: usage(7) },
+						{ usageStats: usage(7), agentSessionId: undefined },
+						{ usageStats: usage(7), agentSessionId: bound.nativeSessionId },
+					]) {
+						const result = updateProviderSlot(tab, makeAgent(current), 'grok', update);
+						const slot = current === 'grok' ? result : result.providerSessions!.grok!;
+						expect(slot.nativeSessionBinding).toBe(binding);
+						expect(slot.agentSessionId).toBe(bound.nativeSessionId);
+						expect(slot.usageStats).toEqual(usage(7));
+						if (current === 'codex') {
+							expect(result.agentSessionId).toBeNull();
+							expect(result.nativeSessionBinding).toBeUndefined();
+						}
+					}
+					expect(original.usageStats).toBeUndefined();
+				}
+			);
+
+			it.each(['replacement-id', null])(
+				'invalidates prior ownership on an unscoped ID change: %s',
+				(id) => {
+					const original = makeTab({
+						agentSessionId: bound.nativeSessionId,
+						nativeSessionBinding: bound,
+					});
+					const tab = switchTabProvider(original, 'grok', current);
+					const result = updateProviderSlot(tab, makeAgent(current), 'grok', {
+						agentSessionId: id,
+					});
+					const slot = current === 'grok' ? result : result.providerSessions!.grok!;
+					expect(slot.agentSessionId).toBe(id);
+					expect(slot.nativeSessionBinding).toEqual(
+						id ? { version: 1, state: 'unknown', reason: 'unobserved' } : undefined
+					);
+					expect(original.nativeSessionBinding).toBe(bound);
+					expect(original.agentSessionId).toBe(bound.nativeSessionId);
+				}
+			);
+
+			it('clears explicitly undefined scope without clearing the native ID', () => {
+				const tab = switchTabProvider(
+					makeTab({ agentSessionId: bound.nativeSessionId, nativeSessionBinding: bound }),
+					'grok',
+					current
+				);
+				const result = updateProviderSlot(tab, makeAgent(current), 'grok', {
+					nativeSessionBinding: undefined,
+				});
+				const slot = current === 'grok' ? result : result.providerSessions!.grok!;
+				expect(slot.agentSessionId).toBe(bound.nativeSessionId);
+				expect(slot.nativeSessionBinding).toBeUndefined();
+			});
+
+			it.each([
+				{ ...bound, provider: 'codex' as const },
+				{ ...bound, nativeSessionId: 'other-native-id' },
+			])('rejects a mismatched supplied binding before changing a slot: %j', (binding) => {
+				const tab = switchTabProvider(
+					makeTab({ agentSessionId: bound.nativeSessionId, nativeSessionBinding: bound }),
+					'grok',
+					current
+				);
+				const before = structuredClone(tab);
+				expect(() =>
+					updateProviderSlot(tab, makeAgent(current), 'grok', {
+						nativeSessionBinding: binding,
+						usageStats: usage(9),
+					})
+				).toThrow('Native session binding does not match the provider slot.');
+				expect(tab).toStrictEqual(before);
+				expect(() =>
+					updateProviderSlot(tab, makeAgent(current), 'grok', {
+						agentSessionId: null,
+						nativeSessionBinding: bound,
+					})
+				).toThrow('Native session binding does not match the provider slot.');
+				expect(tab).toStrictEqual(before);
+			});
+
+			it('replaces observed scope atomically and leaves earlier snapshots intact', () => {
+				const original = makeTab({
+					agentSessionId: bound.nativeSessionId,
+					nativeSessionBinding: bound,
+				});
+				const tab = switchTabProvider(original, 'grok', current);
+				const replacement: NativeSessionBinding = {
+					...bound,
+					nativeSessionId: 'next-id',
+					accountRef: 'fixture-account-b',
+					host: { kind: 'local', identity: 'fixture-machine-b' },
+					cwd: '/other/project',
+				};
+				const result = updateProviderSlot(tab, makeAgent(current), 'grok', {
+					agentSessionId: 'next-id',
+					nativeSessionBinding: replacement,
+				});
+				const restored = switchTabProvider(result, current, 'grok');
+				expect(restored.nativeSessionBinding).toEqual(replacement);
+				expect(restored.agentSessionId).toBe('next-id');
+				expect(original.nativeSessionBinding).toStrictEqual(bound);
+				expect(original.agentSessionId).toBe(bound.nativeSessionId);
+			});
+		}
+	);
+
+	it('accepts a late observed Grok allocation without changing a colliding live provider ID', () => {
+		const incoming: NativeSessionBinding = {
+			...bound,
+			provider: 'codex',
+			accountRef: 'fixture-codex',
+		};
+		const tab = makeTab({ agentSessionId: bound.nativeSessionId, nativeSessionBinding: incoming });
+		const result = updateProviderSlot(tab, makeAgent('codex'), 'grok', {
+			agentSessionId: bound.nativeSessionId,
+			nativeSessionBinding: bound,
+		});
+		expect(result.nativeSessionBinding).toBe(incoming);
+		expect(result.agentSessionId).toBe(bound.nativeSessionId);
+		expect(result.providerSessions?.grok?.nativeSessionBinding).toBe(bound);
+		expect(tab.providerSessions).toBeUndefined();
+	});
+});
+
 describe('PROVIDER_OVERRIDE_KEYS', () => {
 	it('names the overrides a switch parks, and nothing that is not provider-specific', () => {
 		expect([...PROVIDER_OVERRIDE_KEYS].sort()).toEqual(
@@ -275,6 +512,7 @@ describe('PROVIDER_OVERRIDE_KEYS', () => {
 				'customPath',
 				'customProviderPath',
 				'enableMaestroP',
+				'harnessControlMode',
 				'maestroPMode',
 				'maestroPPath',
 			].sort()
@@ -283,6 +521,16 @@ describe('PROVIDER_OVERRIDE_KEYS', () => {
 });
 
 describe('switchAgentProvider', () => {
+	it('parks a tab Cyber Access Program with its Codex session and restores it', () => {
+		const codex = makeAgent('codex', {
+			aiTabs: [makeTab({ agentSessionId: 'codex-1', cyberAccessProgram: 'standard' })],
+		});
+		const { agent: claude } = switchAgentProvider(codex, 'claude-code');
+		expect(claude.aiTabs[0].cyberAccessProgram).toBeUndefined();
+		const { agent: back } = switchAgentProvider(claude, 'codex');
+		expect(back.aiTabs[0].cyberAccessProgram).toBe('standard');
+	});
+
 	function claudeAgent(): TestAgent {
 		return makeAgent('claude-code', {
 			...CLAUDE_OVERRIDES,
@@ -322,6 +570,37 @@ describe('switchAgentProvider', () => {
 			closedTabHistory: [{ id: 'closed-1' }],
 		});
 	}
+
+	it('parks closed, snoozed, and inventoried tabs too, so reopening one never resumes the old provider', () => {
+		const agent = makeAgent('claude-code', {
+			closedTabHistory: [
+				{ id: 'closed-1', tab: makeTab({ id: 'closed', agentSessionId: 'claude-closed' }) },
+			],
+			snoozedTabs: [
+				{ type: 'ai', tab: makeTab({ id: 'snoozed', agentSessionId: 'claude-snoozed' }) },
+			],
+			providerTranslationTabInventory: [{ id: 'gone', agentSessionId: 'claude-gone' }],
+		});
+
+		const { agent: switched } = switchAgentProvider(agent, 'codex');
+
+		const closed = switched.closedTabHistory[0].tab!;
+		const snoozed = switched.snoozedTabs![0].tab;
+		const inventoried = switched.providerTranslationTabInventory![0];
+		for (const [tab, id] of [
+			[closed, 'claude-closed'],
+			[snoozed, 'claude-snoozed'],
+			[inventoried, 'claude-gone'],
+		] as const) {
+			expect(tab.agentSessionId).toBeNull();
+			expect(tab.providerSessions?.['claude-code']?.agentSessionId).toBe(id);
+		}
+		// And back again restores them.
+		const { agent: back } = switchAgentProvider(switched, 'claude-code');
+		expect(back.closedTabHistory[0].tab!.agentSessionId).toBe('claude-closed');
+		expect(back.snoozedTabs![0].tab.agentSessionId).toBe('claude-snoozed');
+		expect(back.providerTranslationTabInventory![0].agentSessionId).toBe('claude-gone');
+	});
 
 	it('switch A to B to A restores every tab provider session and every override byte for byte', () => {
 		const original = claudeAgent();
@@ -490,7 +769,8 @@ describe('switchAgentProvider', () => {
 		// Tab structure, order, focus, and closed-tab history all survive.
 		expect(switched.activeTabId).toBe('tab-2');
 		expect(switched.unifiedTabOrder).toBe(original.unifiedTabOrder);
-		expect(switched.closedTabHistory).toBe(original.closedTabHistory);
+		// A new array (closed tabs are parked too), with the same entries.
+		expect(switched.closedTabHistory).toStrictEqual(original.closedTabHistory);
 		expect(switched.aiTabs).toHaveLength(3);
 	});
 
@@ -639,5 +919,17 @@ describe('providerOverridesFor', () => {
 		preview.customModel = 'edited';
 
 		expect(onCodex.providerOverrides?.['claude-code']?.customModel).toBe('opus');
+	});
+
+	it('parks harnessControlMode when switching from omp/antigravity to claude-code so native never leaks into Claude SDK', () => {
+		const ompAgent = makeAgent('omp', { harnessControlMode: 'native' });
+		const onClaude = switchAgentProvider(ompAgent, 'claude-code').agent;
+
+		expect(onClaude.harnessControlMode).toBeUndefined();
+		expect(onClaude.providerOverrides?.['omp']?.harnessControlMode).toBe('native');
+
+		const backOnOmp = switchAgentProvider(onClaude, 'omp').agent;
+		expect(backOnOmp.harnessControlMode).toBe('native');
+		expect(backOnOmp.providerOverrides?.['omp']).toBeUndefined();
 	});
 });

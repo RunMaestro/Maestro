@@ -3,7 +3,7 @@
  * @description Tests for the TunnelManager class
  *
  * TunnelManager manages cloudflared tunnels for exposing local servers:
- * - start(port) - starts a tunnel on the specified port
+ * - start(port, named?) - starts a quick tunnel, or the user's named tunnel, on the port
  * - stop() - stops the running tunnel
  * - getStatus() - returns the current tunnel status
  *
@@ -23,20 +23,15 @@ const mocks = vi.hoisted(() => ({
 	mockGetExpandedEnv: vi.fn(),
 	mockLoggerInfo: vi.fn(),
 	mockLoggerError: vi.fn(),
+	mockProbeTunnelHealth: vi.fn(),
 }));
 
 // Mock child_process using dynamic import for the original
-vi.mock('child_process', async (importOriginal) => {
-	const actual = await importOriginal<typeof import('child_process')>();
-	return {
-		...actual,
-		default: {
-			...actual,
-			spawn: mocks.mockSpawn,
-		},
+vi.mock('child_process', async (importOriginal) =>
+	(await import('../helpers/mockChildProcess')).createPartialChildProcessMock(importOriginal, {
 		spawn: mocks.mockSpawn,
-	};
-});
+	})
+);
 
 // Mock logger
 vi.mock('../../main/utils/logger', () => ({
@@ -52,6 +47,12 @@ vi.mock('../../main/utils/cliDetection', () => ({
 	getCloudflaredPath: mocks.mockGetCloudflaredPath,
 	getExpandedEnv: mocks.mockGetExpandedEnv,
 }));
+
+// Probe the tunnel without touching the network; the probes have their own tests.
+vi.mock('../../main/tunnel-health', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('../../main/tunnel-health')>();
+	return { ...actual, probeTunnelHealth: mocks.mockProbeTunnelHealth };
+});
 
 // Helper to create a mock ChildProcess
 const createMockProcess = () => {
@@ -89,6 +90,11 @@ describe('TunnelManager', () => {
 		mocks.mockIsCloudflaredInstalled.mockResolvedValue(true);
 		mocks.mockGetCloudflaredPath.mockReturnValue('/usr/local/bin/cloudflared');
 		mocks.mockGetExpandedEnv.mockReturnValue({ PATH: '/usr/bin' });
+		mocks.mockProbeTunnelHealth.mockResolvedValue({
+			verdict: 'up',
+			connections: 4,
+			detail: 'public URL answered',
+		});
 
 		// Import fresh module
 		const module = await import('../../main/tunnel-manager');
@@ -115,6 +121,7 @@ describe('TunnelManager', () => {
 				isRunning: false,
 				url: null,
 				error: null,
+				health: null,
 			});
 		});
 
@@ -441,6 +448,434 @@ describe('TunnelManager', () => {
 			expect(status.isRunning).toBe(false);
 			expect(status.url).toBeNull();
 			expect(status.error).toBeNull();
+		});
+	});
+
+	describe('stop during start', () => {
+		it('a stop during the cloudflared check cancels the pending start before it spawns', async () => {
+			let resolveInstalled!: (installed: boolean) => void;
+			mocks.mockIsCloudflaredInstalled.mockReturnValueOnce(
+				new Promise<boolean>((resolve) => {
+					resolveInstalled = resolve;
+				})
+			);
+
+			const startPromise = tunnelManager.start(3000);
+			await new Promise((resolve) => setImmediate(resolve));
+			await tunnelManager.stop();
+			resolveInstalled(true);
+
+			await expect(startPromise).resolves.toEqual({
+				success: false,
+				error: 'Tunnel start was cancelled',
+			});
+			expect(mocks.mockSpawn).not.toHaveBeenCalled();
+			expect(tunnelManager.getStatus().isRunning).toBe(false);
+		});
+
+		it('a URL printed while stop waits for cloudflared to exit is not a connection', async () => {
+			const listener = vi.fn();
+			tunnelManager.onEstablished(listener);
+
+			const startPromise = tunnelManager.start(3000);
+			await new Promise((resolve) => setImmediate(resolve));
+			expect(mocks.mockSpawn).toHaveBeenCalledOnce();
+
+			// stop() sends SIGTERM and waits; cloudflared prints its URL before it dies.
+			const stopPromise = tunnelManager.stop();
+			expect(mockProcess.kill).toHaveBeenCalledWith('SIGTERM');
+			mockProcess.stderr.emit('data', Buffer.from('https://late.trycloudflare.com'));
+			mockProcess.emit('exit', 0);
+			await stopPromise;
+
+			await expect(startPromise).resolves.toMatchObject({ success: false });
+			expect(listener).not.toHaveBeenCalled();
+			expect(tunnelManager.getStatus().url).toBeNull();
+		});
+	});
+
+	describe('health supervision', () => {
+		// The field failure: cloudflared stayed alive with 0 edge connections and
+		// its hostname went NXDOMAIN, so the process supervisor never fired.
+		it('restarts a live but unreachable tunnel and reconnects on a new URL', async () => {
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+			const established = vi.fn();
+			const changed = vi.fn();
+			tunnelManager.onEstablished(established);
+			tunnelManager.onStateChanged(changed);
+			mocks.mockProbeTunnelHealth.mockResolvedValue({
+				verdict: 'down',
+				connections: 0,
+				detail: 'abc.trycloudflare.com does not resolve (NXDOMAIN)',
+			});
+
+			const startPromise = tunnelManager.start(3000);
+			await new Promise((resolve) => setImmediate(resolve));
+			expect(mocks.mockSpawn.mock.calls[0][1]).toEqual(
+				expect.arrayContaining(['--metrics', '127.0.0.1:0'])
+			);
+			mockProcess.stderr.emit('data', Buffer.from('https://abc.trycloudflare.com\n'));
+			await expect(startPromise).resolves.toMatchObject({ success: true });
+			// cloudflared prints its metrics address after the URL.
+			mockProcess.stderr.emit(
+				'data',
+				Buffer.from('INF Starting metrics server on 127.0.0.1:20241/metrics\n')
+			);
+
+			await vi.advanceTimersByTimeAsync(20000);
+			expect(mocks.mockProbeTunnelHealth).toHaveBeenCalledWith({
+				url: 'https://abc.trycloudflare.com',
+				metricsAddress: '127.0.0.1:20241',
+				named: false,
+			});
+			expect(tunnelManager.getStatus().health).toMatchObject({ state: 'down', connections: 0 });
+			expect(mockProcess.kill).not.toHaveBeenCalled();
+
+			// Down for the full grace period: the dead process is killed.
+			await vi.advanceTimersByTimeAsync(60000);
+			expect(mockProcess.kill).toHaveBeenCalledWith('SIGTERM');
+
+			const retry = createMockProcess();
+			mocks.mockSpawn.mockReturnValue(retry);
+			mockProcess.emit('exit', null);
+			expect(tunnelManager.getStatus()).toMatchObject({ isRunning: false, url: null });
+			expect(tunnelManager.getStatus().error).toContain('NXDOMAIN');
+			expect(changed).toHaveBeenCalled();
+
+			// The supervisor respawns; the new URL reaches the stable-link listener.
+			mocks.mockProbeTunnelHealth.mockResolvedValue({
+				verdict: 'up',
+				connections: 4,
+				detail: 'public URL answered',
+			});
+			await vi.advanceTimersByTimeAsync(1000);
+			expect(mocks.mockSpawn).toHaveBeenCalledTimes(2);
+			retry.stderr.emit('data', Buffer.from('https://fresh.trycloudflare.com\n'));
+			expect(established).toHaveBeenLastCalledWith('https://fresh.trycloudflare.com');
+			expect(tunnelManager.getStatus()).toMatchObject({
+				isRunning: true,
+				url: 'https://fresh.trycloudflare.com',
+				error: null,
+				health: expect.objectContaining({
+					restarts: 1,
+					lastRestartReason: expect.stringContaining('NXDOMAIN'),
+				}),
+			});
+		});
+
+		it('stops probing once the user stops the tunnel', async () => {
+			const startPromise = tunnelManager.start(3000);
+			await new Promise((resolve) => setImmediate(resolve));
+			mockProcess.stderr.emit('data', Buffer.from('https://abc.trycloudflare.com'));
+			await startPromise;
+
+			const stopPromise = tunnelManager.stop();
+			mockProcess.emit('exit', 0);
+			await stopPromise;
+			await vi.advanceTimersByTimeAsync(60000);
+			expect(mocks.mockProbeTunnelHealth).not.toHaveBeenCalled();
+			expect(tunnelManager.getStatus().health).toBeNull();
+		});
+
+		it('SIGKILLs a cloudflared that ignores the health restart SIGTERM', async () => {
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+			mocks.mockProbeTunnelHealth.mockResolvedValue({
+				verdict: 'down',
+				connections: 0,
+				detail: 'abc.trycloudflare.com does not resolve (NXDOMAIN)',
+			});
+			const startPromise = tunnelManager.start(3000);
+			await new Promise((resolve) => setImmediate(resolve));
+			mockProcess.stderr.emit('data', Buffer.from('https://abc.trycloudflare.com\n'));
+			await startPromise;
+
+			// The restart fires at 80s; the process ignores SIGTERM and never exits.
+			await vi.advanceTimersByTimeAsync(80000);
+			expect(mockProcess.kill).toHaveBeenCalledWith('SIGTERM');
+			expect(mockProcess.kill).not.toHaveBeenCalledWith('SIGKILL');
+
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(mockProcess.kill).toHaveBeenCalledWith('SIGKILL');
+		});
+
+		it('does not SIGKILL a cloudflared that exits on the SIGTERM', async () => {
+			const startPromise = tunnelManager.start(3000);
+			await new Promise((resolve) => setImmediate(resolve));
+			// No URL within 30s: the startup timeout kills the attempt.
+			await vi.advanceTimersByTimeAsync(30000);
+			await startPromise;
+			expect(mockProcess.kill).toHaveBeenCalledWith('SIGTERM');
+			mockProcess.emit('exit', null);
+
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(mockProcess.kill).not.toHaveBeenCalledWith('SIGKILL');
+		});
+
+		it('finds the metrics address in a chunk longer than the retained tail', async () => {
+			const startPromise = tunnelManager.start(3000);
+			await new Promise((resolve) => setImmediate(resolve));
+			mockProcess.stderr.emit(
+				'data',
+				Buffer.from(`INF Starting metrics server on 127.0.0.1:53552/metrics\n${'x'.repeat(5000)}\n`)
+			);
+			mockProcess.stderr.emit('data', Buffer.from('https://long-chunk.trycloudflare.com\n'));
+			await startPromise;
+
+			await vi.advanceTimersByTimeAsync(20000);
+			expect(mocks.mockProbeTunnelHealth).toHaveBeenCalledWith(
+				expect.objectContaining({ metricsAddress: '127.0.0.1:53552' })
+			);
+		});
+
+		describe('a predecessor that outlives stop()', () => {
+			/** Start, stop with a cloudflared that ignores SIGTERM, then start a replacement. */
+			async function replaceStuckPredecessor() {
+				const first = tunnelManager.start(3000);
+				await new Promise((resolve) => setImmediate(resolve));
+				// stop() gives up after its SIGKILL and returns; the process has not exited.
+				const stopPromise = tunnelManager.stop();
+				await vi.advanceTimersByTimeAsync(3000);
+				await stopPromise;
+
+				const replacement = createMockProcess();
+				mocks.mockSpawn.mockReturnValueOnce(replacement);
+				const second = tunnelManager.start(3000);
+				await new Promise((resolve) => setImmediate(resolve));
+				replacement.stderr.emit('data', Buffer.from('https://replacement.trycloudflare.com\n'));
+				await expect(second).resolves.toMatchObject({ success: true });
+				return { first, replacement };
+			}
+
+			it('its late exit leaves the replacement running', async () => {
+				const { first, replacement } = await replaceStuckPredecessor();
+
+				mockProcess.emit('exit', null);
+				await expect(first).resolves.toMatchObject({ success: false });
+				expect(tunnelManager.getStatus()).toMatchObject({
+					isRunning: true,
+					url: 'https://replacement.trycloudflare.com',
+					error: null,
+				});
+
+				// Nothing may restart or kill the replacement.
+				await vi.advanceTimersByTimeAsync(35000);
+				expect(mocks.mockSpawn).toHaveBeenCalledTimes(2);
+				expect(replacement.kill).not.toHaveBeenCalled();
+				expect(tunnelManager.getStatus().isRunning).toBe(true);
+			});
+
+			it('its startup timeout does not kill the replacement', async () => {
+				const { first, replacement } = await replaceStuckPredecessor();
+
+				// The predecessor never exits; its own 30s startup timeout fires.
+				await vi.advanceTimersByTimeAsync(30000);
+				await expect(first).resolves.toMatchObject({ success: false });
+				expect(replacement.kill).not.toHaveBeenCalled();
+				expect(tunnelManager.getStatus().isRunning).toBe(true);
+			});
+		});
+	});
+
+	describe('onEstablished', () => {
+		it('notifies listeners when a supervised reconnect connects after a failed first attempt', async () => {
+			const listener = vi.fn();
+			tunnelManager.onEstablished(listener);
+
+			const startPromise = tunnelManager.start(3000);
+			await new Promise((resolve) => setImmediate(resolve));
+			// First attempt dies before it prints a URL.
+			mockProcess.emit('exit', 1);
+			await expect(startPromise).resolves.toMatchObject({ success: false });
+			expect(listener).not.toHaveBeenCalled();
+
+			// The supervisor respawns and this attempt connects. startTunnel never sees it.
+			const retry = createMockProcess();
+			mocks.mockSpawn.mockReturnValueOnce(retry);
+			await vi.advanceTimersByTimeAsync(1000);
+			retry.stderr.emit('data', Buffer.from('https://abc.trycloudflare.com'));
+
+			expect(listener).toHaveBeenCalledWith('https://abc.trycloudflare.com');
+		});
+	});
+
+	describe('named tunnel', () => {
+		const TOKEN = Buffer.from(
+			JSON.stringify({
+				a: '0123456789abcdef0123456789abcdef',
+				t: '11111111-2222-3333-4444-555555555555',
+				s: 'c2VjcmV0LXNlY3JldC1zZWNyZXQ=',
+			})
+		).toString('base64');
+
+		it('runs a token tunnel with the token in TUNNEL_TOKEN, never on the command line', async () => {
+			void tunnelManager.start(3000, { hostname: 'maestro.example.com', tunnel: TOKEN });
+			await new Promise((resolve) => setImmediate(resolve));
+
+			const [, args, options] = mocks.mockSpawn.mock.calls[0];
+			expect(args).toEqual([
+				'tunnel',
+				'--protocol',
+				'http2',
+				'--metrics',
+				'127.0.0.1:0',
+				'run',
+				'--url',
+				'http://127.0.0.1:3000',
+			]);
+			expect(args.join(' ')).not.toContain(TOKEN);
+			expect(options.env).toEqual({ PATH: '/usr/bin', TUNNEL_TOKEN: TOKEN });
+		});
+
+		it('runs a locally managed tunnel by name', async () => {
+			void tunnelManager.start(3000, { hostname: 'maestro.example.com', tunnel: 'maestro' });
+			await new Promise((resolve) => setImmediate(resolve));
+
+			const [, args, options] = mocks.mockSpawn.mock.calls[0];
+			expect(args).toEqual([
+				'tunnel',
+				'--protocol',
+				'http2',
+				'--metrics',
+				'127.0.0.1:0',
+				'run',
+				'--url',
+				'http://127.0.0.1:3000',
+				'maestro',
+			]);
+			expect(options.env).not.toHaveProperty('TUNNEL_TOKEN');
+		});
+
+		it('connects on the first registered connection and reports the fixed hostname', async () => {
+			const listener = vi.fn();
+			tunnelManager.onEstablished(listener);
+
+			const startPromise = tunnelManager.start(3000, {
+				hostname: 'maestro.example.com',
+				tunnel: TOKEN,
+			});
+			await new Promise((resolve) => setImmediate(resolve));
+			mockProcess.stderr.emit(
+				'data',
+				Buffer.from(
+					'2026-12-16T04:14:22Z INF Registered tunnel connection connIndex=0 protocol=http2\n'
+				)
+			);
+
+			await expect(startPromise).resolves.toEqual({
+				success: true,
+				url: 'https://maestro.example.com',
+			});
+			expect(listener).toHaveBeenCalledWith('https://maestro.example.com');
+			expect(tunnelManager.getStatus()).toEqual({
+				isRunning: true,
+				url: 'https://maestro.example.com',
+				error: null,
+				health: expect.objectContaining({ state: 'unknown', restarts: 0 }),
+			});
+
+			// The probe knows it is a named tunnel: a restart cannot fix its DNS route.
+			await vi.advanceTimersByTimeAsync(20000);
+			expect(mocks.mockProbeTunnelHealth).toHaveBeenCalledWith(
+				expect.objectContaining({ url: 'https://maestro.example.com', named: true })
+			);
+		});
+
+		it('ignores a trycloudflare.com address in a named tunnel log', async () => {
+			const startPromise = tunnelManager.start(3000, {
+				hostname: 'maestro.example.com',
+				tunnel: TOKEN,
+			});
+			await new Promise((resolve) => setImmediate(resolve));
+			mockProcess.stderr.emit('data', Buffer.from('https://abc.trycloudflare.com'));
+			mockProcess.emit('exit', 1);
+
+			await expect(startPromise).resolves.toMatchObject({ success: false });
+		});
+
+		it('fails at once and stops retrying when Cloudflare refuses the tunnel', async () => {
+			const startPromise = tunnelManager.start(3000, {
+				hostname: 'maestro.example.com',
+				tunnel: TOKEN,
+			});
+			await new Promise((resolve) => setImmediate(resolve));
+			// A token that parses but names no live tunnel: cloudflared retries
+			// forever on its own, so Maestro must end it.
+			mockProcess.stderr.emit(
+				'data',
+				Buffer.from(
+					'ERR Register tunnel error from server side error="Failed to get tunnel" connIndex=0\n'
+				)
+			);
+
+			const result = await startPromise;
+			expect(result.success).toBe(false);
+			expect(result.error).toMatch(/Cloudflare refused this tunnel/);
+			expect(mockProcess.kill).toHaveBeenCalledWith('SIGTERM');
+
+			mockProcess.emit('exit', 0);
+			await vi.advanceTimersByTimeAsync(60000);
+			expect(mocks.mockSpawn).toHaveBeenCalledTimes(1);
+			expect(tunnelManager.getStatus().error).toMatch(/Cloudflare refused this tunnel/);
+		});
+
+		it('reports a malformed token without retrying', async () => {
+			const startPromise = tunnelManager.start(3000, {
+				hostname: 'maestro.example.com',
+				tunnel: TOKEN,
+			});
+			await new Promise((resolve) => setImmediate(resolve));
+			mockProcess.stderr.emit('data', Buffer.from('Provided Tunnel token is not valid.\n'));
+			mockProcess.emit('exit', 255);
+
+			await expect(startPromise).resolves.toMatchObject({
+				success: false,
+				error: expect.stringMatching(/rejected the tunnel token/),
+			});
+			await vi.advanceTimersByTimeAsync(60000);
+			expect(mocks.mockSpawn).toHaveBeenCalledTimes(1);
+		});
+
+		it('a supervised restart keeps running the named tunnel', async () => {
+			const startPromise = tunnelManager.start(3000, {
+				hostname: 'maestro.example.com',
+				tunnel: 'maestro',
+			});
+			await new Promise((resolve) => setImmediate(resolve));
+			mockProcess.stderr.emit(
+				'data',
+				Buffer.from('INF Registered tunnel connection connIndex=0\n')
+			);
+			await startPromise;
+
+			const retry = createMockProcess();
+			mocks.mockSpawn.mockReturnValueOnce(retry);
+			mockProcess.emit('exit', 1);
+			await vi.advanceTimersByTimeAsync(1000);
+
+			expect(mocks.mockSpawn).toHaveBeenCalledTimes(2);
+			expect(mocks.mockSpawn.mock.calls[1][1]).toContain('maestro');
+		});
+
+		it('stop() forgets the named tunnel, so the next plain start is a quick tunnel', async () => {
+			void tunnelManager.start(3000, { hostname: 'maestro.example.com', tunnel: 'maestro' });
+			await new Promise((resolve) => setImmediate(resolve));
+			const stopPromise = tunnelManager.stop();
+			mockProcess.emit('exit', 0);
+			await stopPromise;
+
+			const quick = createMockProcess();
+			mocks.mockSpawn.mockReturnValueOnce(quick);
+			void tunnelManager.start(3000);
+			await new Promise((resolve) => setImmediate(resolve));
+			expect(mocks.mockSpawn.mock.calls[1][1]).toEqual([
+				'tunnel',
+				'--metrics',
+				'127.0.0.1:0',
+				'--url',
+				'http://127.0.0.1:3000',
+				'--protocol',
+				'http2',
+			]);
 		});
 	});
 });

@@ -2,31 +2,38 @@
 // Launches a Goal-Driven Auto Run for an agent and streams events to stdout.
 
 import { getSessionById } from '../services/storage';
-import { detectAgent } from '../services/agent-spawner';
-import { getAgentDefinition } from '../../shared/maestro-lib/providers/definitions';
 import { emitError, emitJsonl } from '../output/jsonl';
-import {
-	formatRunEvent,
-	formatError,
-	formatInfo,
-	formatSuccess,
-	RunEvent,
-} from '../output/formatter';
+import { formatError, formatInfo, formatSuccess } from '../output/formatter';
 import { checkAgentBusy, waitForAgentAvailable } from '../services/agent-busy';
 import { runGoal } from '../services/goal-runner';
-import { installInterruptHandler } from '../utils/interrupt';
+import {
+	failJsonl,
+	printRunOverrideInfo,
+	requireRunnableAgent,
+	streamHeadlessRun,
+} from '../services/headless-run';
 import {
 	withMaestroClient,
 	UnsupportedCommandError,
 	CommandTimeoutError,
+	CommandRefusedError,
 } from '../services/maestro-client';
 import { ExitCode } from '../exit-codes';
+import { shellEscape } from '../../shared/maestro-lib/launch/shell-escape';
 import { MaestroNotRunningError } from '../services/maestro-not-running';
+import { CallerRunUnavailableError } from '../services/caller-run-unavailable';
 import type { GoalRunConfig } from '../../shared/goalDriven/types';
+import {
+	formatGoalPersistHours,
+	goalPersistHoursProblem,
+	parseGoalPersistWindow,
+} from '../../shared/goalDriven/goalPersistence';
 
 interface GoalRunOptions {
 	exitCriteria?: string;
 	maxIterations?: string; // commander passes option values as strings
+	/** How long the run persists whatever the agent reports (`--persist 6h|12h|18h|1d..7d`). */
+	persist?: string;
 	json?: boolean;
 	verbose?: boolean;
 	history?: boolean; // --no-history -> history: false
@@ -56,15 +63,47 @@ function parseMaxIterations(raw: string | undefined, useJson: boolean): number |
 	if (raw === undefined) return null;
 	const parsed = parseInt(raw, 10);
 	if (!Number.isFinite(parsed) || parsed < 1) {
-		const message = `--max-iterations must be a positive integer (got "${raw}")`;
-		if (useJson) {
-			emitError(message, 'INVALID_MAX_ITERATIONS');
-		} else {
-			console.error(formatError(message));
-		}
-		process.exit(1);
+		failJsonl(
+			`--max-iterations must be a positive integer (got "${raw}")`,
+			'INVALID_MAX_ITERATIONS',
+			useJson
+		);
 	}
 	return parsed;
+}
+
+/**
+ * Parse --persist (`6h`, `12h`, `18h`, `1d` ... `7d`) into one of the
+ * persistence hour steps, or null when the flag is omitted. Persistence runs
+ * with no iteration cap, so asking for both is refused rather than one
+ * silently winning.
+ */
+function parsePersistHours(options: GoalRunOptions, useJson: boolean): number | null {
+	const raw = options.persist;
+	if (raw === undefined) return null;
+	const parsed = parseGoalPersistWindow(raw);
+	const problem = goalPersistHoursProblem(parsed ?? Number.NaN);
+	if (problem || parsed === null) {
+		failJsonl(`--persist: ${problem} (got "${raw}")`, 'INVALID_PERSIST_WINDOW', useJson);
+	}
+	if (options.maxIterations !== undefined) {
+		failJsonl(
+			'--persist runs until its window closes, with no iteration cap. Drop --max-iterations.',
+			'PERSIST_WITH_MAX_ITERATIONS',
+			useJson
+		);
+	}
+	return parsed;
+}
+
+/**
+ * The banner line for the run's limits: the persistence window, or the cap.
+ */
+function describeRunLimit(goalConfig: GoalRunConfig): string {
+	if (typeof goalConfig.persistHours === 'number') {
+		return `Persistence: ${formatGoalPersistHours(goalConfig.persistHours)} (no iteration cap)`;
+	}
+	return `Iterations: ${goalConfig.maxIterations === null ? '∞ (infinite)' : `max ${goalConfig.maxIterations}`}`;
 }
 
 /**
@@ -77,10 +116,12 @@ function buildGoalConfig(
 	options: GoalRunOptions,
 	useJson: boolean
 ): GoalRunConfig {
+	const persistHours = parsePersistHours(options, useJson);
 	return {
 		goal: trimmedGoal,
 		exitCriteria: options.exitCriteria?.trim() ?? '',
 		maxIterations: parseMaxIterations(options.maxIterations, useJson),
+		...(persistHours !== null && { persistHours }),
 	};
 }
 
@@ -101,26 +142,6 @@ interface LaunchGoalRunResult {
  */
 function goalRunDeepLink(agentId: string, tabId?: string): string {
 	return tabId ? `maestro://session/${agentId}/tab/${tabId}` : `maestro://session/${agentId}`;
-}
-
-/**
- * Emit a launch failure in whichever format the caller asked for and exit 1.
- * Every `--visible` failure path routes through here so the JSON contract stays
- * one shape and no path can silently fall back to a headless run - the whole
- * point of `--visible` is that the user can watch it.
- */
-function failVisibleLaunch(
-	message: string,
-	code: string,
-	useJson: boolean,
-	exitCode: ExitCode = ExitCode.GeneralError
-): never {
-	if (useJson) {
-		emitError(message, code);
-	} else {
-		console.error(formatError(message));
-	}
-	process.exit(exitCode);
 }
 
 /**
@@ -146,11 +167,7 @@ async function runVisibleGoalRun(
 	const busyCheck = checkAgentBusy(agent.id);
 	if (busyCheck.busy) {
 		if (!options.wait) {
-			failVisibleLaunch(
-				`Agent "${agent.name}" is busy: ${busyCheck.reason}.`,
-				'AGENT_BUSY',
-				useJson
-			);
+			failJsonl(`Agent "${agent.name}" is busy: ${busyCheck.reason}.`, 'AGENT_BUSY', useJson);
 		}
 		await waitForAgentAvailable(agent, busyCheck, { useJson });
 	}
@@ -162,11 +179,7 @@ async function runVisibleGoalRun(
 		if (goalConfig.exitCriteria) {
 			console.log(formatInfo(`Exit criteria: ${goalConfig.exitCriteria}`));
 		}
-		console.log(
-			formatInfo(
-				`Iterations: ${goalConfig.maxIterations === null ? '∞ (infinite)' : `max ${goalConfig.maxIterations}`}`
-			)
-		);
+		console.log(formatInfo(describeRunLimit(goalConfig)));
 		console.log('');
 	}
 
@@ -180,6 +193,9 @@ async function runVisibleGoalRun(
 					goal: goalConfig.goal,
 					exitCriteria: goalConfig.exitCriteria || undefined,
 					maxIterations: goalConfig.maxIterations,
+					...(typeof goalConfig.persistHours === 'number' && {
+						persistHours: goalConfig.persistHours,
+					}),
 					...(options.model?.trim() && { model: options.model.trim() }),
 					...(options.effort?.trim() && { effort: options.effort.trim() }),
 				},
@@ -191,11 +207,20 @@ async function runVisibleGoalRun(
 			)
 		);
 	} catch (error) {
+		if (error instanceof CallerRunUnavailableError) {
+			if (useJson) {
+				emitError(error.message, error.code);
+			} else {
+				console.error(formatError(error.message));
+			}
+			console.error(error.hint);
+			return process.exit(ExitCode.GeneralError);
+		}
 		// Fail closed. Never fall back to a headless run: the caller asked for a
 		// run they could watch, and a silent headless substitute is invisible in
 		// exactly the surface they were pointing at.
 		if (error instanceof MaestroNotRunningError) {
-			failVisibleLaunch(
+			failJsonl(
 				`${error.message}. Start Maestro and retry, or drop --visible to run headlessly.`,
 				error.code,
 				useJson,
@@ -203,13 +228,16 @@ async function runVisibleGoalRun(
 			);
 		}
 		if (error instanceof UnsupportedCommandError) {
-			failVisibleLaunch(error.message, 'UNSUPPORTED_COMMAND', useJson);
+			failJsonl(error.message, 'UNSUPPORTED_COMMAND', useJson);
 		}
 		if (error instanceof CommandTimeoutError) {
-			failVisibleLaunch(error.message, 'LAUNCH_TIMEOUT', useJson);
+			failJsonl(error.message, 'LAUNCH_TIMEOUT', useJson);
+		}
+		if (error instanceof CommandRefusedError) {
+			failJsonl(error.message, 'VISIBLE_LAUNCH_REJECTED', useJson);
 		}
 		const message = error instanceof Error ? error.message : String(error);
-		failVisibleLaunch(
+		failJsonl(
 			`Maestro desktop app is not reachable: ${message}. ` +
 				'Start Maestro and retry, or drop --visible to run headlessly.',
 			'MAESTRO_NOT_RUNNING',
@@ -218,7 +246,7 @@ async function runVisibleGoalRun(
 	}
 
 	if (!result.success) {
-		failVisibleLaunch(
+		failJsonl(
 			result.error || 'The desktop app rejected the goal run',
 			result.code || 'VISIBLE_LAUNCH_REJECTED',
 			useJson
@@ -260,24 +288,12 @@ export async function goalRun(
 	try {
 		const trimmedGoal = goal.trim();
 		if (!trimmedGoal) {
-			const message = 'A non-empty goal is required.';
-			if (useJson) {
-				emitError(message, 'EMPTY_GOAL');
-			} else {
-				console.error(formatError(message));
-			}
-			process.exit(1);
+			failJsonl('A non-empty goal is required.', 'EMPTY_GOAL', useJson);
 		}
 
 		const agent = getSessionById(agentId);
 		if (!agent) {
-			const message = `Agent "${agentId}" not found.`;
-			if (useJson) {
-				emitError(message, 'AGENT_NOT_FOUND');
-			} else {
-				console.error(formatError(message));
-			}
-			process.exit(1);
+			failJsonl(`Agent "${agentId}" not found.`, 'AGENT_NOT_FOUND', useJson);
 		}
 
 		// `--wait` polls for the agent to free up, which only the desktop handoff
@@ -285,13 +301,7 @@ export async function goalRun(
 		// passes `--wait` expecting a queue would otherwise just fail on a busy
 		// agent and look flaky. The headless path is deliberately left alone.
 		if (options.wait && !options.visible) {
-			const message = '--wait requires --visible.';
-			if (useJson) {
-				emitError(message, 'WAIT_REQUIRES_VISIBLE');
-			} else {
-				console.error(formatError(message));
-			}
-			process.exit(1);
+			failJsonl('--wait requires --visible.', 'WAIT_REQUIRES_VISIBLE', useJson);
 		}
 
 		// `--visible` hands the run to the desktop, which spawns the agent itself.
@@ -304,44 +314,14 @@ export async function goalRun(
 			return;
 		}
 
-		// Agent CLI must be supported and installed.
-		const def = getAgentDefinition(agent.toolType);
-		if (!def) {
-			const message = `Agent type "${agent.toolType}" is not supported in CLI batch mode yet.`;
-			if (useJson) {
-				emitError(message, 'AGENT_UNSUPPORTED');
-			} else {
-				console.error(formatError(message));
-			}
-			process.exit(1);
-		}
-
-		const detection = await detectAgent(agent.toolType);
-		if (!detection.available) {
-			const errorCode = `${agent.toolType.toUpperCase().replace(/-/g, '_')}_NOT_FOUND`;
-			const message = `${def.name} CLI not found. Please install ${def.name}.`;
-			if (useJson) {
-				emitError(message, errorCode);
-			} else {
-				console.error(formatError(message));
-			}
-			process.exit(1);
-		}
-
-		// One run per agent: refuse if busy in desktop or another CLI instance.
-		const busyCheck = checkAgentBusy(agent.id);
-		if (busyCheck.busy) {
-			const message = `Agent "${agent.name}" is busy: ${busyCheck.reason}.`;
-			if (useJson) {
-				emitError(message, 'AGENT_BUSY');
-			} else {
-				console.error(formatError(message));
-			}
-			process.exit(1);
-		}
+		await requireRunnableAgent(agent, {
+			wait: false,
+			useJson,
+			busyWaitHint: false,
+			hostCommand: `maestro-cli goal-run ${agent.id} ${shellEscape(trimmedGoal)} --visible`,
+		});
 
 		const goalConfig = buildGoalConfig(trimmedGoal, options, useJson);
-		const maxIterations = goalConfig.maxIterations;
 
 		if (!useJson) {
 			console.log(formatInfo(`Goal-Driven Auto Run`));
@@ -350,55 +330,24 @@ export async function goalRun(
 			if (goalConfig.exitCriteria) {
 				console.log(formatInfo(`Exit criteria: ${goalConfig.exitCriteria}`));
 			}
-			console.log(
-				formatInfo(
-					`Iterations: ${maxIterations === null ? '∞ (infinite)' : `max ${maxIterations}`}`
-				)
-			);
-			const runModel = options.model?.trim();
-			const runEffort = options.effort?.trim();
-			if (runModel) console.log(formatInfo(`Model: ${runModel} (this run only)`));
-			if (runEffort) console.log(formatInfo(`Effort: ${runEffort} (this run only)`));
+			console.log(formatInfo(describeRunLimit(goalConfig)));
+			printRunOverrideInfo({ model: options.model, effort: options.effort });
 			console.log('');
 		}
 
-		// First Ctrl+C stops the run gracefully (the iteration in flight is aborted
-		// and the run ends `stopped-by-user`); a second one exits immediately.
-		const interrupt = installInterruptHandler({
-			onFirst: () => {
-				if (!useJson) {
-					console.log(formatInfo('Stopping... press Ctrl+C again to quit immediately.'));
-				}
-			},
-		});
-
-		const generator = runGoal(agent, goalConfig, {
-			writeHistory: options.history !== false, // --no-history sets history to false
-			verbose: options.verbose,
-			model: options.model?.trim() || undefined,
-			effort: options.effort?.trim() || undefined,
-			signal: interrupt.signal,
-		});
-
-		try {
-			for await (const event of generator) {
-				if (useJson) {
-					console.log(JSON.stringify(event));
-				} else {
-					console.log(formatRunEvent(event as RunEvent, { debug: false }));
-				}
-			}
-			if (interrupt.signal.aborted) process.exitCode = 130;
-		} finally {
-			interrupt.dispose();
-		}
+		await streamHeadlessRun(
+			(signal) =>
+				runGoal(agent, goalConfig, {
+					writeHistory: options.history !== false, // --no-history sets history to false
+					verbose: options.verbose,
+					model: options.model?.trim() || undefined,
+					effort: options.effort?.trim() || undefined,
+					signal,
+				}),
+			{ useJson, debug: false, exitOnAbort: true }
+		);
 	} catch (error) {
 		const message = error instanceof Error ? error.message : 'Unknown error';
-		if (useJson) {
-			emitError(`Failed to run goal: ${message}`, 'EXECUTION_ERROR');
-		} else {
-			console.error(formatError(`Failed to run goal: ${message}`));
-		}
-		process.exit(1);
+		failJsonl(`Failed to run goal: ${message}`, 'EXECUTION_ERROR', useJson);
 	}
 }

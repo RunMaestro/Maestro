@@ -17,6 +17,7 @@ import type { Theme, AITab, LogEntry } from '../types';
 import { formatTokensCompact } from '../utils/formatters';
 import { estimateTokensFromLogs } from '../../shared/formatters';
 import { useSessionStore } from '../stores/sessionStore';
+import { Checkbox } from './ui/Checkbox';
 
 export interface SessionRecoveryCardProps {
 	theme: Theme;
@@ -113,12 +114,11 @@ export function SessionRecoveryCard({
 				className="flex items-center gap-2 cursor-pointer select-none"
 				style={{ color: theme.colors.textMain }}
 			>
-				<input
-					type="checkbox"
+				<Checkbox
+					theme={theme}
 					checked={groomContext}
-					onChange={(e) => setGroomContext(e.target.checked)}
+					onChange={setGroomContext}
 					disabled={isRecovering}
-					className="rounded"
 				/>
 				<span className="text-xs">Clean context (remove duplicates, reduce size)</span>
 			</label>

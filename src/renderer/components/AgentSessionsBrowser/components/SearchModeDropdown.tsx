@@ -2,6 +2,7 @@ import React, { RefObject } from 'react';
 import { Search, User, Bot, MessageSquare, ChevronDown } from 'lucide-react';
 import type { Theme } from '../../../types';
 import type { SearchMode } from '../types';
+import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
 
 interface SearchModeDropdownProps {
 	searchMode: SearchMode;
@@ -56,14 +57,14 @@ export const SearchModeDropdown = React.memo(function SearchModeDropdown({
 			</button>
 			{isOpen && (
 				<div
-					className="absolute right-0 top-full mt-1 w-48 rounded-lg shadow-lg border overflow-hidden z-50"
-					style={{ backgroundColor: theme.colors.bgSidebar, borderColor: theme.colors.border }}
+					className="absolute right-0 top-full mt-1 w-48 rounded-lg overflow-hidden z-50"
+					style={elevatedSurfaceStyle(theme)}
 				>
 					{MODES.map(({ mode, icon: Icon, label, desc }) => (
 						<button
 							key={mode}
 							onClick={() => onSelect(mode)}
-							className={`w-full flex items-start gap-3 px-3 py-2.5 text-left hover:bg-white/5 transition-colors ${searchMode === mode ? 'bg-white/10' : ''}`}
+							className={`card-button w-full flex items-start gap-3 px-3 py-2.5 text-left hover:bg-white/5 transition-colors ${searchMode === mode ? 'bg-white/10' : ''}`}
 						>
 							<Icon
 								className="w-4 h-4 mt-0.5"

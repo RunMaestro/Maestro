@@ -7,12 +7,9 @@
 
 import type Database from 'better-sqlite3';
 import type { SessionLifecycleEvent, StatsTimeRange } from '../../shared/stats-types';
-import { generateId, getTimeRangeStart, normalizePath, LOG_CONTEXT } from './utils';
+import { generateId, normalizePath, LOG_CONTEXT, getStmt, queryRangeRows } from './utils';
 import { mapSessionLifecycleRow, type SessionLifecycleRow } from './row-mappers';
-import { StatementCache } from './utils';
 import { logger } from '../utils/logger';
-
-const stmtCache = new StatementCache();
 
 const INSERT_SQL = `
   INSERT INTO session_lifecycle (id, session_id, agent_type, project_path, created_at, is_remote, is_worktree)
@@ -27,7 +24,7 @@ export function recordSessionCreated(
 	event: Omit<SessionLifecycleEvent, 'id' | 'closedAt' | 'duration'>
 ): string {
 	const id = generateId();
-	const stmt = stmtCache.get(db, INSERT_SQL);
+	const stmt = getStmt(db, INSERT_SQL);
 
 	stmt.run(
 		id,
@@ -63,7 +60,7 @@ export function recordSessionClosed(
 
 	const duration = closedAt - session.created_at;
 
-	const stmt = stmtCache.get(
+	const stmt = getStmt(
 		db,
 		`
       UPDATE session_lifecycle
@@ -84,23 +81,14 @@ export function getSessionLifecycleEvents(
 	db: Database.Database,
 	range: StatsTimeRange
 ): SessionLifecycleEvent[] {
-	const startTime = getTimeRangeStart(range);
-	const stmt = stmtCache.get(
+	return queryRangeRows<SessionLifecycleRow, SessionLifecycleEvent>(
 		db,
 		`
       SELECT * FROM session_lifecycle
       WHERE created_at >= ?
       ORDER BY created_at DESC
-    `
+    `,
+		range,
+		mapSessionLifecycleRow
 	);
-
-	const rows = stmt.all(startTime) as SessionLifecycleRow[];
-	return rows.map(mapSessionLifecycleRow);
-}
-
-/**
- * Clear the statement cache (call when database is closed)
- */
-export function clearSessionLifecycleCache(): void {
-	stmtCache.clear();
 }

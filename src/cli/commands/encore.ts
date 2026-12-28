@@ -1,15 +1,16 @@
-// Encore Features commands - list and toggle Maestro's Encore Features in the
+// Encore Features commands - list and toggle Maestro's optional features in the
 // running desktop app. Toggling routes through the set_setting
 // WS message (key: encoreFeatures), so changes apply live and persist. Mirrors
-// the Settings -> Encore Features toggles.
+// the Settings > Plugins toggles.
 
-import { resolveEncoreFeatures } from '../../shared/encoreFeatureDefaults';
+import { ENCORE_FEATURE_DEFAULTS, resolveEncoreFeatures } from '../../shared/encoreFeatureDefaults';
 import {
 	FIRST_PARTY_PLUGINS,
 	isFirstPartyPluginAvailableOn,
 	type FirstPartyEncoreFlag,
 } from '../../shared/plugins/first-party';
 import { readSettingValue } from '../services/storage';
+import { encoreFeatureName, type EncoreFlag } from '../utils/encore-gate';
 import {
 	sendSimpleCommand,
 	reportResult,
@@ -17,23 +18,17 @@ import {
 	exitIfMaestroNotRunning,
 } from '../services/session-command';
 
-// Feature ID -> display name. Keys mirror EncoreFeatureFlags in
-// src/shared/encoreFeatures.ts. Aliases let an agent say "symphony" or "cue".
-// Group Chat is a core feature with no Encore flag, so it has no alias here:
-// mapping it to Symphony once made `encore disable group-chat` turn off the
-// wrong feature.
-const FEATURES: Record<string, string> = {
-	directorNotes: "Director's Notes",
-	usageStats: 'Usage Dashboard',
-	symphony: 'Maestro Symphony',
-	maestroCue: 'Maestro Cue',
-	pianola: 'Pianola (Manager Agent)',
-	computerHistory: 'Computer History',
-	quickChat: 'Quick Chat',
-	maestroRun: 'MaestroRun (macOS)',
-	throughputGauge: 'Throughput Gauge',
-};
+// Feature ID -> display name. Keys come from ENCORE_FEATURE_DEFAULTS, so every
+// flag the app knows is listed and accepted; names are the Plugins tab's. A
+// hand-kept list here once knew 9 of the 15 flags.
+const FEATURES: Record<string, string> = Object.fromEntries(
+	(Object.keys(ENCORE_FEATURE_DEFAULTS) as EncoreFlag[]).map((key) => [key, encoreFeatureName(key)])
+);
 
+// Aliases let an agent say "symphony" or "cue". Any key also matches with its
+// hyphens dropped (`groups-plus`, `web-login`). Group Chat is a core feature
+// with no Encore flag, so it has no alias here: mapping it to Symphony once
+// made `encore disable group-chat` turn off the wrong feature.
 const ALIASES: Record<string, string> = {
 	'director-notes': 'directorNotes',
 	directornotes: 'directorNotes',
@@ -63,6 +58,9 @@ const ALIASES: Record<string, string> = {
 	throughput: 'throughputGauge',
 	gauge: 'throughputGauge',
 	tps: 'throughputGauge',
+	'prompt-links': 'promptLinks',
+	promptlinks: 'promptLinks',
+	'prompt-link': 'promptLinks',
 };
 
 interface EncoreOptions {
@@ -97,15 +95,22 @@ function resolveFeature(input: string): string | null {
 	if (FEATURES[q]) return q;
 	const lower = q.toLowerCase();
 	if (ALIASES[lower]) return ALIASES[lower];
-	// Case-insensitive direct match on canonical keys
-	const direct = Object.keys(FEATURES).find((k) => k.toLowerCase() === lower);
+	// Case-insensitive match on canonical keys, hyphens ignored (`groups-plus`).
+	const bare = lower.replace(/-/g, '');
+	const direct = Object.keys(FEATURES).find((k) => k.toLowerCase() === bare);
 	return direct ?? null;
 }
 
 export function encoreList(options: EncoreOptions): void {
 	const flags = readFlags();
+	const autoFixEnabled = readSettingValue('pianolaAutoFixEnabled') === true;
+	const pianola = {
+		mode: !flags.pianola ? 'disabled' : autoFixEnabled ? 'automatic_repairs' : 'supervision',
+		autoFixEnabled,
+		automaticMergeAvailable: false,
+	};
 	if (options.json) {
-		console.log(JSON.stringify({ features: flags }));
+		console.log(JSON.stringify({ features: flags, pianola }));
 		return;
 	}
 	console.log('Encore Features:');
@@ -115,6 +120,7 @@ export function encoreList(options: EncoreOptions): void {
 			`  ${flags[key] ? 'on ' : 'off'}  ${key}${' '.repeat(Math.max(1, 16 - key.length))}${label}`
 		);
 	}
+	console.log(`  Pianola mode: ${pianola.mode}. Automatic merge is unavailable.`);
 }
 
 /** Toggle one supported Encore feature while preserving the desktop's other saved flags. */
@@ -148,6 +154,10 @@ export async function encoreSet(
 	};
 	flags[key] = enabled;
 
+	const note =
+		key === 'pianola' && ['autopilot', 'auto-pilot', 'pilot'].includes(feature.trim().toLowerCase())
+			? 'Autopilot is an alias for Pianola. Automatic repairs require the separate pianolaAutoFixEnabled setting; automatic merge is unavailable.'
+			: undefined;
 	try {
 		const result = await sendSimpleCommand(
 			{ type: 'set_setting', key: 'encoreFeatures', value: flags },
@@ -155,8 +165,8 @@ export async function encoreSet(
 		);
 		reportResult(result, {
 			json: options.json,
-			successMessage: `${enabled ? 'Enabled' : 'Disabled'} Encore feature: ${FEATURES[key]}`,
-			jsonExtra: { feature: key, enabled },
+			successMessage: `${enabled ? 'Enabled' : 'Disabled'} Encore feature: ${FEATURES[key]}${note ? `. ${note}` : ''}`,
+			jsonExtra: { feature: key, enabled, ...(note ? { note } : {}) },
 		});
 	} catch (error) {
 		exitIfMaestroNotRunning(error, { json: options.json });

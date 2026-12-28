@@ -76,10 +76,14 @@ export async function requestCliSynopsis(
 					customModel: turn.model,
 					customEffort: turn.effort,
 					customArgs: session.customArgs,
+					sessionCustomPath: session.customPath,
 					additionalDirectories: session.additionalDirectories,
 					customEnvVars: session.customEnvVars,
 					requiredSecrets: session.requiredSecrets,
+					projectKnowledge: session.projectKnowledge,
 					sshRemoteConfig: session.sessionSshRemoteConfig,
+					harnessControlMode: session.harnessControlMode,
+					nativeSessionId: session.id,
 					// A synopsis is never someone typing, whatever turn it summarizes.
 					querySource: 'auto',
 					// Honor the agent's Claude token source for the synopsis turn too.

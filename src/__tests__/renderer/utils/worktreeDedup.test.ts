@@ -8,6 +8,7 @@
 
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import type { Session } from '../../../renderer/types';
+import { createMockSession } from '../../helpers/mockSession';
 import {
 	markWorktreePathAsRecentlyCreated,
 	clearRecentlyCreatedWorktreePath,
@@ -173,13 +174,13 @@ describe('normalizePath', () => {
 describe('sessionMatchesWorktreeRoot', () => {
 	const root = '/projects/worktrees/feature-x';
 
-	function makeSession(overrides: Partial<Session>): Session {
-		return {
+	const makeSession = (overrides: Partial<Session>): Session =>
+		createMockSession({
 			id: 'sess-1',
 			cwd: '',
+			projectRoot: undefined as unknown as string,
 			...overrides,
-		} as Session;
-	}
+		});
 
 	it('matches on projectRoot exact equality', () => {
 		const s = makeSession({ projectRoot: root, cwd: '/elsewhere' });

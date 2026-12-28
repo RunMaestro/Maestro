@@ -98,6 +98,13 @@ export interface FeedbackSubmitResponse {
 	error?: string;
 	issueUrl?: string;
 	/**
+	 * Parts of the report that were dropped so the rest could be filed: a
+	 * screenshot that could not be uploaded, or a support package or performance
+	 * trace that could not be built. The issue exists; these say what is missing
+	 * from it.
+	 */
+	warnings?: string[];
+	/**
 	 * gh refused the request in a way signing in again can fix (expired or
 	 * revoked token, org OAuth restriction, missing scope).
 	 */
@@ -140,9 +147,59 @@ export interface FeedbackConversationSubmitPayload {
 	/**
 	 * Absolute path to a temp performance-trace .zip captured via
 	 * debug:stopProfilingToFile. When present, it is uploaded and linked in the
-	 * issue body, then deleted.
+	 * issue body, then deleted. Any path that fails `checkFeedbackTraceBundle()`
+	 * (src/main/profiling/feedback-trace.ts) refuses the whole submit.
 	 */
 	performanceTracePath?: string;
+	/**
+	 * Identity of this report as the user last reviewed it, from
+	 * `feedbackReportFingerprint()`. The service refuses to file when the
+	 * payload no longer matches, so a report cannot change between review and
+	 * submit. Omit it when there is no separate review step (the CLI).
+	 */
+	reviewedFingerprint?: string;
+}
+
+/** The part of an attachment that identifies it in a report fingerprint. */
+export interface FeedbackAttachmentIdentity {
+	name: string;
+}
+
+/** What identifies one structured report, as the renderer and main agree on it. */
+export interface FeedbackReportFingerprintInput {
+	category: FeedbackCategory;
+	summary: string;
+	expectedBehavior: string;
+	actualBehavior: string;
+	reproductionSteps?: string;
+	additionalContext?: string;
+	includeDebugPackage?: boolean;
+	attachments?: ReadonlyArray<FeedbackAttachmentIdentity>;
+}
+
+/**
+ * Canonical identity of a structured report.
+ *
+ * Used to refuse a report that changed after the user reviewed it, and to
+ * refuse filing the same report twice. Normalizes line endings and surrounding
+ * whitespace per field so the renderer and the main process agree on the same
+ * report, and scopes the identity to what the user wrote: text, attachment
+ * names, and the support-package choice. Temp paths (the performance trace) are
+ * deliberately excluded because they change on every capture.
+ */
+export function feedbackReportFingerprint(input: FeedbackReportFingerprintInput): string {
+	const field = (value: string | undefined) =>
+		(value ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+	return [
+		input.category,
+		field(input.summary),
+		field(input.expectedBehavior),
+		field(input.actualBehavior),
+		field(input.reproductionSteps),
+		field(input.additionalContext),
+		input.includeDebugPackage ? 'debug-package' : '',
+		(input.attachments ?? []).map((attachment) => field(attachment.name)).join('\u0000'),
+	].join('\u0001');
 }
 
 /** One possible duplicate returned by the issue search. */
@@ -225,3 +282,94 @@ export interface SubmittedIssue {
 	state: 'open' | 'closed';
 	lastCheckedAt: number;
 }
+
+/**
+ * Main asks an app window about its Feedback draft while a restart started in
+ * another window (always the primary) prepares. `save` saves the window's open
+ * draft now; `check` reports the draft's revision, so main can tell whether it
+ * changed after that save, the stored draft the editor holds, so main can
+ * confirm it is still stored, and whether a reply or image is still on its
+ * way into the draft. It also pauses the window's Feedback editor so it cannot
+ * change before the restart commits; `release` lifts that pause when the
+ * restart does not happen. See `src/main/feedback/restart-drafts.ts`.
+ */
+export const FEEDBACK_RESTART_DRAFT_REQUEST_CHANNEL = 'feedback:restartDraftRequest';
+
+export type FeedbackRestartDraftRequest = 'save' | 'check' | 'release';
+
+/**
+ * How long a `check` pauses a window's Feedback editor when no `release`
+ * comes. The restarting window commits only while every pause it asked for is
+ * still in place, so it gives up a few seconds before this runs out.
+ */
+export const FEEDBACK_RESTART_DRAFT_PAUSE_MS = 30_000;
+
+/** How many Feedback drafts are stored. A save past it drops the oldest one. */
+export const MAX_FEEDBACK_DRAFTS = 30;
+
+/** Options for saving a Feedback draft. */
+export interface FeedbackDraftSaveOptions {
+	/**
+	 * The `updatedAt` of the stored copy the editor started from. When the
+	 * stored draft has changed since (another window saved over it), the save
+	 * is kept beside it as a new draft instead of replacing the newer text.
+	 */
+	baseUpdatedAt?: number;
+	/**
+	 * Write only when no stored draft has this id. For an editor that holds
+	 * nothing it has not saved: its stored copy (or newer text another window
+	 * saved over it) is kept as it is, and the editor's copy goes back only if
+	 * the stored one was dropped by the draft limit.
+	 */
+	ifMissing?: boolean;
+}
+
+/** What saving a Feedback draft returns. */
+export interface FeedbackDraftSaveResult<Draft> {
+	/** The stored draft. */
+	draft: Draft;
+	/**
+	 * True when an `ifMissing` save found the draft still stored and wrote
+	 * nothing; `draft` is then the stored copy, which may hold another
+	 * window's text.
+	 */
+	kept?: boolean;
+}
+
+/**
+ * A window's answer to {@link FEEDBACK_RESTART_DRAFT_REQUEST_CHANNEL}.
+ * `revision` is the draft revision read before the save (for `save`) or now
+ * (for `check` and `release`); `hasDraft` says whether the editor holds
+ * anything. A `check` answer also carries `draftId`, the id of the stored
+ * draft the editor holds (null when it holds none), and `busy`, whether a
+ * reply or image is still on its way into the draft. `ok: false` is a save
+ * that failed.
+ */
+export type FeedbackRestartDraftReply =
+	| { ok: true; revision: number; hasDraft: boolean; draftId?: string | null; busy?: boolean }
+	| { ok: false; error: string };
+
+/**
+ * Why the other windows' drafts hold a restart: one reported a failed save, or
+ * one did not answer in time.
+ */
+export type FeedbackRestartDraftHoldReason = 'save-failed' | 'no-answer';
+
+/** What a restart learns from asking every other app window to save its draft. */
+export type FeedbackRestartDraftSaveResult =
+	| { ok: true; revisions: Record<string, number> }
+	| { ok: false; reason: FeedbackRestartDraftHoldReason };
+
+/**
+ * What a restart learns from asking those windows again right before it
+ * commits. Anything but `unchanged` holds the restart: `busy`, a reply or
+ * image is still on its way into a draft; `changed`, a draft changed since
+ * its save; `missing`, a draft an editor holds is no longer stored (the draft
+ * limit dropped it); `no-answer`, a window did not answer.
+ */
+export type FeedbackRestartDraftCheckResult =
+	| 'unchanged'
+	| 'busy'
+	| 'changed'
+	| 'missing'
+	| 'no-answer';

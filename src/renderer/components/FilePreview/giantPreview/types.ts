@@ -1,5 +1,5 @@
 import type { Theme } from '../../../constants/themes';
-import type { SearchHit, SearchHitOptions } from '../search/types';
+import type { SearchHit, SearchHitOptions, SearchScrollSource } from '../search/types';
 
 /**
  * Imperative handle exposed by `GiantPreview`. The parent FilePreview wires
@@ -12,7 +12,7 @@ import type { SearchHit, SearchHitOptions } from '../search/types';
  * `scrollToMatch` selects the matched range and scrolls the CM6 viewport -
  * CM6's selection rendering paints the active match indicator for free.
  */
-export interface GiantPreviewHandle {
+export interface GiantPreviewHandle extends SearchScrollSource {
 	/** Find every occurrence of `query` in the loaded source. Empty query → []. */
 	findInContent(query: string, options?: SearchHitOptions): SearchHit[];
 	/** Select + scroll the matched range into view. No-op on out-of-range offsets. */

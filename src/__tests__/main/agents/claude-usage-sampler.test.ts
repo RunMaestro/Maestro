@@ -24,23 +24,25 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 // vi.hoisted(), the factory closes over a `mockExecFile` that hasn't been
 // initialized yet, and the first `import` from the source module crashes
 // with "Cannot access 'mockExecFile' before initialization".
-const { mockExecFile, captureMessageMock, readAccountIdentityMock, getSnapshotMock } = vi.hoisted(
-	() => ({
-		mockExecFile: vi.fn(),
-		captureMessageMock: vi.fn(),
-		readAccountIdentityMock: vi.fn(),
-		getSnapshotMock: vi.fn(),
+const {
+	mockExecFile,
+	captureMessageMock,
+	readAccountIdentityMock,
+	getSnapshotMock,
+	fetchOAuthUsageMock,
+} = vi.hoisted(() => ({
+	mockExecFile: vi.fn(),
+	captureMessageMock: vi.fn(),
+	readAccountIdentityMock: vi.fn(),
+	getSnapshotMock: vi.fn(),
+	fetchOAuthUsageMock: vi.fn(),
+}));
+
+vi.mock('child_process', async (importOriginal) =>
+	(await import('../../helpers/mockChildProcess')).createPartialChildProcessMock(importOriginal, {
+		execFile: mockExecFile,
 	})
 );
-
-vi.mock('child_process', async (importOriginal) => {
-	const actual = await importOriginal<typeof import('child_process')>();
-	return {
-		...actual,
-		default: { ...actual, execFile: mockExecFile },
-		execFile: mockExecFile,
-	};
-});
 
 vi.mock('util', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('util')>();
@@ -81,6 +83,13 @@ vi.mock('../../../main/utils/sentry', () => ({
 // the account identity has its own test file.
 vi.mock('../../../main/agents/claude-account-identity', () => ({
 	readClaudeAccountIdentity: readAccountIdentityMock,
+}));
+
+// The OAuth usage read is the sampler's first choice; it has its own test file.
+// Unavailable by default so every probe-path assertion below still holds.
+vi.mock('../../../main/agents/claude-oauth-usage', () => ({
+	CLAUDE_OAUTH_USAGE_DEFAULT_TIMEOUT_MS: 10_000,
+	fetchClaudeOAuthUsage: fetchOAuthUsageMock,
 }));
 
 // Only `getSnapshot` is stubbed: the sampler consults the cache to keep the last
@@ -168,6 +177,8 @@ describe('claude-usage-sampler', () => {
 		readAccountIdentityMock.mockResolvedValue(null);
 		getSnapshotMock.mockReset();
 		getSnapshotMock.mockReturnValue(null);
+		fetchOAuthUsageMock.mockReset();
+		fetchOAuthUsageMock.mockResolvedValue({ ok: false, reason: 'missing' });
 		// Restore env to a known baseline; some tests intentionally drop
 		// CLAUDE_CONFIG_DIR from `process.env` to verify the ~/.claude fallback.
 		for (const key of Object.keys(process.env)) {
@@ -318,6 +329,166 @@ describe('claude-usage-sampler', () => {
 		});
 	});
 
+	describe('OAuth usage endpoint first', () => {
+		const apiUsage = {
+			session: { percent: 12, resetsAt: '2026-05-15T17:00:00.000Z' },
+			weekAllModels: { percent: 19, resetsAt: '2026-05-22T12:00:00.000Z' },
+			weekSonnetOnly: { percent: 3, resetsAt: '2026-05-22T12:00:00.000Z', label: 'Fable' },
+			resetGrants: {
+				eligible: true,
+				atLimit: false,
+				grants: [
+					{
+						id: 'full-reset-2611',
+						label: 'One full limit reset',
+						resetsTotal: 1,
+						resetsLeft: 1,
+						clears: ['seven_day'],
+						paused: false,
+						usableNow: true,
+						useRequiresLimit: false,
+						percentUsed: { seven_day: 19 },
+						givesBackWeekly: false,
+					},
+				],
+			},
+		};
+
+		it('uses the API reading and never spawns the probe when it succeeds', async () => {
+			fetchOAuthUsageMock.mockResolvedValue({ ok: true, usage: apiUsage });
+			readAccountIdentityMock.mockResolvedValue({ email: 'a@b.com', accountUuid: 'u-1' });
+
+			const snap = await sampleUsage({ binPath: '/bin/maestro-p.js' });
+
+			expect(mockExecFile).not.toHaveBeenCalled();
+			expect(snap).toEqual({
+				sampledAt: new Date(FROZEN_NOW).toISOString(),
+				configDirKey: canonKey(path.join(os.homedir(), '.claude')),
+				source: 'api',
+				explicitConfigDir: false,
+				authState: 'authenticated',
+				accountEmail: 'a@b.com',
+				accountUuid: 'u-1',
+				session: apiUsage.session,
+				weekAllModels: apiUsage.weekAllModels,
+				weekSonnetOnly: apiUsage.weekSonnetOnly,
+				resetGrants: { available: 1, usableNow: 1 },
+			});
+		});
+
+		it('falls back to the probe when the API read is unavailable', async () => {
+			fetchOAuthUsageMock.mockResolvedValue({ ok: false, reason: 'expired' });
+			primeSuccess(wireEnvelope());
+
+			const snap = await sampleUsage({ binPath: '/bin/maestro-p.js' });
+
+			expect(mockExecFile).toHaveBeenCalledTimes(1);
+			expect(snap?.source).toBe('probe');
+			expect(snap?.weekAllModels.percent).toBe(73);
+		});
+
+		it.each(['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'])(
+			'skips the API read when the env supplies %s',
+			async (key) => {
+				// The stored sign-in may be a different account than the one the
+				// agent's own credential uses, so only the probe can be trusted.
+				fetchOAuthUsageMock.mockResolvedValue({ ok: true, usage: apiUsage });
+				primeSuccess(wireEnvelope());
+
+				const snap = await sampleUsage({
+					binPath: '/bin/maestro-p.js',
+					customEnvVars: { [key]: 'secret' },
+				});
+
+				expect(fetchOAuthUsageMock).not.toHaveBeenCalled();
+				expect(snap?.source).toBe('probe');
+			}
+		);
+
+		it('reads the API for the explicit config dir', async () => {
+			fetchOAuthUsageMock.mockResolvedValue({ ok: true, usage: apiUsage });
+
+			await sampleUsage({ binPath: '/bin/maestro-p.js', configDir: '/Users/test/.claude-work' });
+
+			expect(fetchOAuthUsageMock).toHaveBeenCalledWith(
+				canonKey('/Users/test/.claude-work'),
+				expect.any(Number),
+				true
+			);
+		});
+
+		it('gives the probe only the remaining budget after the OAuth read fails', async () => {
+			fetchOAuthUsageMock.mockImplementation(async () => {
+				vi.advanceTimersByTime(400);
+				return { ok: false, reason: 'network' };
+			});
+			primeSuccess(wireEnvelope());
+
+			const snap = await sampleUsage({ binPath: '/bin/maestro-p.js', timeoutMs: 1_000 });
+
+			expect(fetchOAuthUsageMock).toHaveBeenCalledWith(expect.any(String), 1_000, false);
+			expect(snap?.source).toBe('probe');
+			expect(mockExecFile.mock.calls[0][2]).toMatchObject({ timeout: 600 });
+		});
+
+		it('caps the OAuth read at its own default and skips the probe when the budget is exhausted', async () => {
+			fetchOAuthUsageMock.mockImplementation(async () => {
+				vi.advanceTimersByTime(10_000);
+				return { ok: false, reason: 'network' };
+			});
+
+			const snap = await sampleUsage({ binPath: '/bin/maestro-p.js', timeoutMs: 10_000 });
+
+			expect(fetchOAuthUsageMock).toHaveBeenCalledWith(expect.any(String), 10_000, false);
+			expect(mockExecFile).not.toHaveBeenCalled();
+			expect(snap).toBeNull();
+		});
+
+		it('keeps explicitConfigDir: false and omits CLAUDE_CONFIG_DIR when sampling default dir by configDirKey', async () => {
+			const defaultDir = canonKey(path.join(os.homedir(), '.claude'));
+			fetchOAuthUsageMock.mockResolvedValue({ ok: false, reason: 'missing' });
+			primeSuccess(wireEnvelope());
+
+			const snap = await sampleUsage({
+				binPath: '/bin/maestro-p.js',
+				configDirKey: defaultDir,
+				explicitConfigDir: false,
+			});
+
+			expect(fetchOAuthUsageMock).toHaveBeenCalledWith(defaultDir, expect.any(Number), false);
+			expect(mockExecFile.mock.calls[0][2]?.env?.CLAUDE_CONFIG_DIR).toBeUndefined();
+			expect(snap?.explicitConfigDir).toBe(false);
+		});
+
+		it('keeps explicitConfigDir unset and omits CLAUDE_CONFIG_DIR when mode is unknown', async () => {
+			const defaultDir = canonKey(path.join(os.homedir(), '.claude'));
+			fetchOAuthUsageMock.mockResolvedValue({ ok: true, usage: apiUsage });
+
+			const snap = await sampleUsage({
+				binPath: '/bin/maestro-p.js',
+				configDirKey: defaultDir,
+				explicitConfigDir: undefined,
+			});
+
+			expect(fetchOAuthUsageMock).toHaveBeenCalledWith(defaultDir, expect.any(Number), undefined);
+			expect(snap).not.toHaveProperty('explicitConfigDir');
+		});
+
+		it('passes explicitConfigDir: true for an explicit CLAUDE_CONFIG_DIR=~/.claude agent', async () => {
+			const defaultDir = canonKey(path.join(os.homedir(), '.claude'));
+			fetchOAuthUsageMock.mockResolvedValue({ ok: true, usage: apiUsage });
+
+			const snap = await sampleUsage({
+				binPath: '/bin/maestro-p.js',
+				configDir: defaultDir,
+				explicitConfigDir: true,
+			});
+
+			expect(fetchOAuthUsageMock).toHaveBeenCalledWith(defaultDir, expect.any(Number), true);
+			expect(snap?.explicitConfigDir).toBe(true);
+		});
+	});
+
 	describe('happy path', () => {
 		it('returns a snapshot with the wire fields mapped to camelCase', async () => {
 			primeSuccess(wireEnvelope());
@@ -327,6 +498,8 @@ describe('claude-usage-sampler', () => {
 			expect(snap).toEqual({
 				sampledAt: new Date(FROZEN_NOW).toISOString(),
 				configDirKey: canonKey(path.join(os.homedir(), '.claude')),
+				source: 'probe',
+				explicitConfigDir: false,
 				authState: 'authenticated',
 				session: { percent: 42, resetsAt: '2026-05-15T17:00:00.000Z' },
 				weekAllModels: { percent: 73, resetsAt: '2026-05-22T12:00:00.000Z' },
@@ -522,7 +695,7 @@ describe('claude-usage-sampler', () => {
 				wireEnvelope();
 			primeSuccess(noisy);
 			const snap = await sampleUsage({ binPath: '/bin/maestro-p.js' });
-			expect(snap?.session.percent).toBe(42);
+			expect(snap?.session?.percent).toBe(42);
 		});
 
 		it('tolerates whitespace before the JSON line', async () => {
@@ -626,8 +799,19 @@ describe('claude-usage-sampler', () => {
 			expect(snap).toBeNull();
 		});
 
-		it('returns null when session window is missing', async () => {
+		// claude 2.1.317 stopped painting the 5-hour window on /usage, so an
+		// envelope with no `session` is a complete reading, not a malformed one.
+		// Rejecting it froze every account's dashboard row at its last sample.
+		it('keeps the snapshot when the session window is absent, omitting `session`', async () => {
 			primeSuccess(wireEnvelope({ session: undefined }));
+			const snap = await sampleUsage({ binPath: '/bin/maestro-p.js' });
+			expect(snap).not.toBeNull();
+			expect(snap).not.toHaveProperty('session');
+			expect(snap?.weekAllModels.percent).toEqual(expect.any(Number));
+		});
+
+		it('returns null when a present session window is malformed', async () => {
+			primeSuccess(wireEnvelope({ session: { resets_at: '2026-05-15T17:00:00.000Z' } }));
 			const snap = await sampleUsage({ binPath: '/bin/maestro-p.js' });
 			expect(snap).toBeNull();
 		});
@@ -651,7 +835,7 @@ describe('claude-usage-sampler', () => {
 			primeSuccess(wireEnvelope({ week_all_models: { percent: 50 } }));
 			const snap = await sampleUsage({ binPath: '/bin/maestro-p.js' });
 			expect(snap?.weekAllModels).toEqual({ percent: 50 });
-			expect(snap?.session.resetsAt).toBeTruthy();
+			expect(snap?.session?.resetsAt).toBeTruthy();
 		});
 
 		it('returns null when a resets_at field is present but not a string', async () => {
@@ -760,14 +944,32 @@ describe('claude-usage-sampler', () => {
 			expect(captureMessageMock).toHaveBeenCalledTimes(2);
 		});
 
-		it('forgets the history after a success so a flapping account reports again', async () => {
-			primeFailure(Object.assign(new Error('boom'), { code: 1 }));
-			await sampleUsage(OPTS);
+		it('does not re-report a failure that alternates with another on the same dir', async () => {
+			// Field shape behind the post-fix MAESTRO-Q2 volume: one account flipping
+			// between two exit codes reported on every flip.
+			for (let i = 0; i < 6; i++) {
+				const code = i % 2 === 0 ? 1 : 143;
+				primeFailure(Object.assign(new Error('boom'), { code }));
+				await sampleUsage(OPTS);
+			}
+
+			expect(captureMessageMock).toHaveBeenCalledTimes(2);
+			expect(captureMessageMock.mock.calls.map((c) => (c[2] as { reason: string }).reason)).toEqual(
+				['exit: 1', 'exit: 143']
+			);
+		});
+
+		it('does not let a success between failures reset the re-report interval', async () => {
+			for (let i = 0; i < 3; i++) {
+				primeFailure(Object.assign(new Error('boom'), { code: 1 }));
+				await sampleUsage(OPTS);
+				primeSuccess(wireEnvelope());
+				expect(await sampleUsage(OPTS)).not.toBeNull();
+			}
 			expect(captureMessageMock).toHaveBeenCalledTimes(1);
 
-			primeSuccess(wireEnvelope());
-			expect(await sampleUsage(OPTS)).not.toBeNull();
-
+			// The interval still bounds the silence for a flapping account.
+			vi.setSystemTime(new Date(FROZEN_NOW + FAILURE_REREPORT_INTERVAL_MS));
 			primeFailure(Object.assign(new Error('boom'), { code: 1 }));
 			await sampleUsage(OPTS);
 			expect(captureMessageMock).toHaveBeenCalledTimes(2);

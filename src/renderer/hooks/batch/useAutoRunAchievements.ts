@@ -16,7 +16,8 @@
 import { useEffect, useRef } from 'react';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { getModalActions } from '../../stores/modalStore';
+import { useModalStore } from '../../stores/modalStore';
+import { isMirroredBatchRun } from '../../stores/batchStore';
 import { CONDUCTOR_BADGES } from '../../constants/conductorBadges';
 import type { AchievementTimeSource } from '../../types';
 import { cueService } from '../../services/cue';
@@ -29,8 +30,15 @@ import type { SleepAwareSpan } from '../../services/systemSleep';
 // ============================================================================
 
 export interface UseAutoRunAchievementsDeps {
-	/** IDs of sessions with active batch runs */
+	/** IDs of sessions with active batch runs, including display-only mirrors */
 	activeBatchSessionIds: string[];
+	/**
+	 * Whether this renderer owns app-wide side effects (`useIsLifecycleOwner`).
+	 * Cue credit is broadcast to every window and every web-desktop client, so
+	 * only the owner may credit it, or each one adds the same minutes and ships
+	 * the same delta to the leaderboard. Defaults to true (single-window app).
+	 */
+	isLifecycleOwner?: boolean;
 }
 
 // ============================================================================
@@ -38,7 +46,12 @@ export interface UseAutoRunAchievementsDeps {
 // ============================================================================
 
 export function useAutoRunAchievements(deps: UseAutoRunAchievementsDeps): void {
-	const { activeBatchSessionIds } = deps;
+	const { activeBatchSessionIds, isLifecycleOwner = true } = deps;
+	// Mirrors belong to another renderer (web-desktop <-> desktop). Their owner
+	// records achievement time; observing their progress must not credit it twice.
+	const ownedBatchSessionCount = activeBatchSessionIds.filter(
+		(sessionId) => !isMirroredBatchRun(sessionId)
+	).length;
 
 	// PERF: Peak-stats signature only - do not subscribe to full sessions[]. Streaming
 	// log/token flushes must not wake App; re-run when agent/busy/queue counts shift.
@@ -57,10 +70,11 @@ export function useAutoRunAchievements(deps: UseAutoRunAchievementsDeps): void {
 	// would otherwise max against zeroed defaults). Subscribing here re-runs it
 	// on the render after hydration, so the sample taken during load is not lost.
 	const settingsLoaded = useSettingsStore((s) => s.settingsLoaded);
+	const maestroCueEnabled = useSettingsStore((s) => s.encoreFeatures?.maestroCue === true);
+	const cueCreditListening = maestroCueEnabled || !settingsLoaded;
 
 	// --- Store actions (stable via getState) ---
 	const { updateAutoRunProgress, updateUsageStats } = useSettingsStore.getState();
-	const { setStandingOvationData } = getModalActions();
 
 	// --- Refs ---
 	// `lastUpdateSpan` is sleep-aware: the interval below is frozen while the
@@ -70,6 +84,11 @@ export function useAutoRunAchievements(deps: UseAutoRunAchievementsDeps): void {
 	const autoRunProgressRef = useRef<{ lastUpdateSpan: SleepAwareSpan | null }>({
 		lastUpdateSpan: null,
 	});
+	// Cue credit that arrived before settings hydrated. The store still holds
+	// the zeroed default then, so crediting would persist a few minutes as the
+	// lifetime total, and the leaderboard submit would drop the delta for want
+	// of a registration. Held here and applied once settings are loaded.
+	const pendingCueCreditMsRef = useRef(0);
 
 	// Credit a block of achievement time and raise the standing ovation if it
 	// crosses a badge threshold. Shared by the Auto Run timer below and the Cue
@@ -83,7 +102,7 @@ export function useAutoRunAchievements(deps: UseAutoRunAchievementsDeps): void {
 		if (newBadgeLevel !== null) {
 			const badge = CONDUCTOR_BADGES.find((b) => b.level === newBadgeLevel);
 			if (badge) {
-				setStandingOvationData({
+				useModalStore.getState().openModal('standingOvation', {
 					badge,
 					isNewRecord: false, // Record is determined at completion
 					recordTimeMs: autoRunStats.longestRunMs,
@@ -95,8 +114,8 @@ export function useAutoRunAchievements(deps: UseAutoRunAchievementsDeps): void {
 	// Track elapsed time for active auto-runs and update achievement stats every minute
 	// This allows badges to be unlocked during an auto-run, not just when it completes
 	useEffect(() => {
-		// Only set up timer if there are active batch runs
-		if (activeBatchSessionIds.length === 0) {
+		// Only the renderer that owns a run may credit its achievement time.
+		if (ownedBatchSessionCount === 0) {
 			autoRunProgressRef.current.lastUpdateSpan = null;
 			return;
 		}
@@ -115,7 +134,7 @@ export function useAutoRunAchievements(deps: UseAutoRunAchievementsDeps): void {
 
 			// Multiply by number of concurrent sessions so each active Auto Run contributes its time
 			// e.g., 2 sessions running for 1 minute = 2 minutes toward cumulative achievement time
-			const deltaMs = elapsedMs * activeBatchSessionIds.length;
+			const deltaMs = elapsedMs * ownedBatchSessionCount;
 
 			// Update achievement stats with the delta (raises ovation on badge unlock)
 			creditAchievementTime(deltaMs, 'autoRun');
@@ -130,31 +149,51 @@ export function useAutoRunAchievements(deps: UseAutoRunAchievementsDeps): void {
 		return () => {
 			clearInterval(intervalId);
 		};
-	}, [activeBatchSessionIds.length]);
+	}, [ownedBatchSessionCount]);
 
 	// Credit autonomous Cue AI time toward the Conductor level. The main-process
 	// Cue engine emits `conductorTimeCredit` once per naturally-completed agent
 	// run, already gated (no command nodes) and floored to whole minutes, so the
-	// renderer simply accrues it through the same path as Auto Run. This effect
-	// is always mounted; Cue runs regardless of whether any Auto Run is active.
+	// renderer simply accrues it through the same path as Auto Run. Subscribed
+	// whenever the Cue Encore Feature is on, regardless of whether any Auto Run
+	// is active; with Cue off there is no engine to credit, so no listener.
+	// Before settings hydrate the flag is not known yet, so the listener stays
+	// up then and holds any credit until the load settles it.
+	const creditCueTime = (creditMs: number): void => {
+		if (!(creditMs > 0)) return;
+		creditAchievementTime(creditMs, 'cue');
+		// Ship the same delta to the leaderboard. The server accumulates from
+		// deltaMs, so time credited only locally would drift below the server
+		// total forever. deltaRuns is 0 because a Cue run is not an Auto Run and
+		// must not inflate totalRuns.
+		//
+		// This lives here rather than in creditAchievementTime because the Auto
+		// Run timer above shares that helper, and Auto Run already submits its
+		// full elapsed time once on completion (useBatchHandlers) - submitting
+		// per tick too would double-count.
+		void submitLeaderboardTimeDelta({ deltaMs: creditMs, source: 'cue' });
+	};
+
 	useEffect(() => {
+		if (!isLifecycleOwner || !cueCreditListening) return;
 		const unsubscribe = cueService.onActivityUpdate((payload) => {
-			if (payload?.type === 'conductorTimeCredit') {
-				creditAchievementTime(payload.creditMs, 'cue');
-				// Ship the same delta to the leaderboard. The server accumulates
-				// from deltaMs, so time credited only locally would drift below
-				// the server total forever. deltaRuns is 0 because a Cue run is
-				// not an Auto Run and must not inflate totalRuns.
-				//
-				// This lives here rather than in creditAchievementTime because
-				// the Auto Run timer above shares that helper, and Auto Run
-				// already submits its full elapsed time once on completion
-				// (useBatchHandlers) - submitting per tick too would double-count.
-				void submitLeaderboardTimeDelta({ deltaMs: payload.creditMs, source: 'cue' });
+			if (payload?.type !== 'conductorTimeCredit') return;
+			if (!useSettingsStore.getState().settingsLoaded) {
+				pendingCueCreditMsRef.current += payload.creditMs > 0 ? payload.creditMs : 0;
+				return;
 			}
+			creditCueTime(payload.creditMs);
 		});
 		return unsubscribe;
-	}, []);
+	}, [isLifecycleOwner, cueCreditListening]);
+
+	useEffect(() => {
+		if (!settingsLoaded || !isLifecycleOwner) return;
+		const pending = pendingCueCreditMsRef.current;
+		if (pending <= 0) return;
+		pendingCueCreditMsRef.current = 0;
+		creditCueTime(pending);
+	}, [settingsLoaded, isLifecycleOwner]);
 
 	// Track peak usage stats for achievements image
 	useEffect(() => {

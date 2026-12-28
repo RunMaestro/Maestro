@@ -14,6 +14,7 @@ const mockGit = {
 	branch: vi.fn(),
 	diff: vi.fn(),
 	numstat: vi.fn(),
+	info: vi.fn(),
 	remote: vi.fn(),
 	branches: vi.fn(),
 	tags: vi.fn(),
@@ -21,6 +22,7 @@ const mockGit = {
 	cancelCommand: vi.fn(),
 	onCommandOutput: vi.fn(),
 	checkoutBranch: vi.fn(),
+	getRepoRoot: vi.fn(),
 };
 
 // Setup mock before each test
@@ -38,6 +40,18 @@ beforeEach(() => {
 });
 
 describe('gitService', () => {
+	test('asks again for the place of a folder it could not get, and once for one it has', async () => {
+		mockGit.getRepoRoot
+			.mockRejectedValueOnce(new Error('connection lost'))
+			.mockResolvedValueOnce({ success: false, error: 'timed out' })
+			.mockResolvedValue({ success: true, root: '/repo', prefix: '' });
+		expect(await gitService.getFolderPlace('/repo')).toEqual({});
+		expect((await gitService.getFolderPlace('/repo')).prefix).toBeUndefined();
+		expect(await gitService.getFolderPlace('/repo')).toEqual({ root: '/repo', prefix: '' });
+		expect(await gitService.getFolderPlace('/repo')).toEqual({ root: '/repo', prefix: '' });
+		expect(mockGit.getRepoRoot).toHaveBeenCalledTimes(3);
+	});
+
 	describe('isRepo', () => {
 		test('returns true when directory is a git repository', async () => {
 			mockGit.isRepo.mockResolvedValue(true);
@@ -143,7 +157,7 @@ D  deleted.ts
 
 			const result = await gitService.getStatus('/path/to/repo');
 
-			expect(result.files).toEqual([{ path: 'old.ts', status: 'R ' }]);
+			expect(result.files).toEqual([{ path: 'old.ts', renamedTo: 'new.ts', status: 'R ' }]);
 		});
 
 		test('extracts branch name from branch output', async () => {
@@ -610,6 +624,72 @@ invalid_line`;
 			const result = await gitService.checkoutBranch('/path/to/repo', 'x');
 
 			expect(result).toEqual({ success: false, error: 'git checkout failed' });
+		});
+	});
+
+	describe('getInfo', () => {
+		test('parses batched statusStdout and numstatStdout when includeNumstat is requested', async () => {
+			mockGit.info.mockResolvedValue({
+				branch: 'main',
+				remote: 'git@github.com:org/repo.git',
+				ahead: 1,
+				behind: 0,
+				uncommittedChanges: 1,
+				statusStdout: ' M src/a.ts\n',
+				numstatStdout: '8\t2\tsrc/a.ts\n',
+			});
+
+			const result = await gitService.getInfo('/remote/repo', 'ssh-1', { includeNumstat: true });
+
+			expect(mockGit.info).toHaveBeenCalledWith('/remote/repo', 'ssh-1', undefined, {
+				includeNumstat: true,
+			});
+			expect(result.files).toEqual([{ path: 'src/a.ts', status: ' M' }]);
+			expect(result.numstatFiles).toEqual([{ path: 'src/a.ts', additions: 8, deletions: 2 }]);
+		});
+
+		test('calls window.maestro.git.info with two arguments when options are omitted', async () => {
+			mockGit.info.mockResolvedValue({
+				branch: 'main',
+				remote: '',
+				ahead: 0,
+				behind: 0,
+				uncommittedChanges: 0,
+			});
+
+			await gitService.getInfo('/local/repo');
+
+			expect(mockGit.info).toHaveBeenCalledWith('/local/repo', undefined);
+		});
+	});
+
+	describe('getStatusSummaryBatch', () => {
+		test('marks items as timedOut on transport rejection instead of synthesizing 0-file clean repos', async () => {
+			(window as any).maestro.git.statusSummaryBatch = vi
+				.fn()
+				.mockRejectedValueOnce(new Error('bridge timeout'));
+			try {
+				const result = await gitService.getStatusSummaryBatch([
+					{ cwd: '/repo-1' },
+					{ cwd: '/repo-2' },
+				]);
+				expect(result).toEqual([
+					{ fileCount: 0, timedOut: true },
+					{ fileCount: 0, timedOut: true },
+				]);
+			} finally {
+				delete (window as any).maestro.git.statusSummaryBatch;
+			}
+		});
+
+		test('marks items as timedOut when batch response length does not match request count', async () => {
+			(window as any).maestro.git.statusSummaryBatch = vi.fn().mockResolvedValueOnce([]);
+			try {
+				const result = await gitService.getStatusSummaryBatch([{ cwd: '/repo-1' }]);
+				expect(result).toEqual([{ fileCount: 0, timedOut: true }]);
+			} finally {
+				delete (window as any).maestro.git.statusSummaryBatch;
+			}
 		});
 	});
 });

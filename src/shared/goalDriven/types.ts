@@ -23,6 +23,20 @@ export interface GoalRunConfig {
 	exitCriteria: string;
 	/** Maximum iterations before forcing a stop. `null` = run indefinitely. */
 	maxIterations: number | null;
+	/**
+	 * Persistence: keep the run going for this many hours (6h to 7d), whatever the agent
+	 * reports. Inside the window a completion, a deadlock, a stall and the
+	 * iteration cap do not end the run; only Stop and the window's end do.
+	 * Absent or `null` = off. Bounds in `goalPersistence.ts`.
+	 */
+	persistHours?: number | null;
+	/**
+	 * The wall-clock instant (epoch ms) the persistence window closes. Resolved
+	 * once from `persistHours` when the run starts (`resolveGoalPersistence`) and
+	 * carried from then on, so a run resumed after a restart keeps its original
+	 * deadline instead of starting a fresh window.
+	 */
+	persistUntil?: number | null;
 }
 
 /**
@@ -35,6 +49,13 @@ export interface GoalRunConfig {
 export interface GoalMarkers {
 	/** Reported progress, clamped to 0-100 and rounded; `null` if not reported. */
 	progress: number | null;
+	/**
+	 * The same report clamped to 0-100 but NOT rounded; `null` if not reported.
+	 * Stall detection reads this one: on a long goal a real iteration can move
+	 * the needle by a fraction of a percent (48.27 -> 48.33), which `progress`
+	 * rounds flat and would misread as a stall.
+	 */
+	exactProgress: number | null;
 	/** Optional short rationale accompanying the progress marker; `null` if absent or empty. */
 	rationale: string | null;
 	/** True if the agent declared the goal complete (bare marker or progress === 100). */
@@ -49,7 +70,10 @@ export interface GoalMarkers {
 export interface GoalIterationRecord {
 	/** 1-based iteration number. */
 	iteration: number;
-	/** Normalized progress for this iteration (0-100, never null in history). */
+	/**
+	 * Raw progress for this iteration at full reported precision (0-100, never
+	 * null in history). Not rounded, so sub-1% movement resets a stall window.
+	 */
 	progress: number;
 	/** Optional rationale captured from the iteration's progress marker. */
 	rationale: string | null;
@@ -67,12 +91,33 @@ export type GoalExitReason =
 	| 'deadlock'
 	| 'max-iterations'
 	| 'stalled'
+	| 'persisted'
 	| 'stopped-by-user';
 
 /** The evaluator's decision after an iteration: keep going or stop (and why). */
 export type GoalExitDecision =
 	| { action: 'continue' }
 	| { action: 'stop'; reason: GoalExitReason; detail: string };
+
+/**
+ * Per-loop readout for a running goal run, published on the batch state so the
+ * Auto Run card can show momentum instead of an ETA (a goal run has no task
+ * count to project from). Built by `summarizeGoalLoops()` after each loop.
+ */
+export interface GoalLoopStats {
+	/** The run's iteration cap; `null` for an unlimited run. */
+	maxIterations: number | null;
+	/** Raw progress gained by the last finished loop (can be negative); `null` before the first one finishes. */
+	lastDelta: number | null;
+	/** Finished loops in a row that did not raise progress. */
+	flatStreak: number;
+	/** Flat loops in a row that stop the run as stalled. */
+	flatLimit: number;
+	/** Active run time (sleep and paused spans excluded) when the last loop finished. */
+	completedActiveMs: number;
+	/** When the run's persistence window closes (epoch ms); `null` when persistence is off. */
+	persistUntil: number | null;
+}
 
 /**
  * Number of consecutive non-progressing iterations that trips stall detection.

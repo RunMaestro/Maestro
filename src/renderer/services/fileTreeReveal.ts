@@ -17,6 +17,7 @@
  */
 
 import { normalizeWorktreePath } from '../../shared/worktreePaths';
+import { resolveFileTreeRoot } from '../../shared/fileTreeRoot';
 import { captureException } from '../utils/sentry';
 import { selectSessionById, updateSessionWith, useSessionStore } from '../stores/sessionStore';
 import { useUIStore } from '../stores/uiStore';
@@ -67,7 +68,7 @@ export async function readPathForOpen(
 export function fileTreeRelativePath(session: Session, absolutePath: string): string | null {
 	// SSH paths are POSIX on the remote host; only local paths may carry `\`.
 	const posix = Boolean(session.sshRemoteId || session.sessionSshRemoteConfig?.enabled);
-	const root = normalizeWorktreePath(session.projectRoot || session.cwd, posix);
+	const root = normalizeWorktreePath(resolveFileTreeRoot(session), posix);
 	const path = normalizeWorktreePath(absolutePath, posix);
 	if (path === root) return '';
 	const prefix = root.endsWith('/') ? root : `${root}/`;

@@ -15,28 +15,13 @@ vi.mock('node-pty', () => ({
 	spawn: mockPtySpawn,
 }));
 
-vi.mock('child_process', async (importOriginal) => {
-	const actual = await importOriginal<typeof import('child_process')>();
-	const overrides = {
+vi.mock('child_process', async (importOriginal) =>
+	(await import('../../helpers/mockChildProcess')).createPartialChildProcessMock(importOriginal, {
 		spawn: mockChildSpawn,
 		execFile: mockExecFile,
 		execFileSync: mockExecFileSync,
-	};
-	return {
-		...actual,
-		...overrides,
-		default: { ...actual, ...overrides },
-	};
-});
-
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		debug: vi.fn(),
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
+	})
+);
 
 vi.mock('../../../shared/platformDetection', () => ({
 	isWindows: () => mockIsWindows(),
@@ -172,6 +157,8 @@ describe('ProcessManager PTY kill on Windows (MAESTRO-XZ)', () => {
 		expect(mockExecFile).toHaveBeenCalledWith(
 			'taskkill',
 			['/pid', '4242', '/t', '/f'],
+			// taskkill is bounded so a hung tree walk cannot hold the stop ladder.
+			{ timeout: expect.any(Number) },
 			expect.any(Function)
 		);
 		expect(fakePty.kill).not.toHaveBeenCalled();

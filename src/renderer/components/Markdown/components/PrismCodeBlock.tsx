@@ -7,13 +7,18 @@
  * the shared CodeCopyButton.
  */
 
-import React from 'react';
+import React, { lazy, Suspense } from 'react';
 import type { ExtraProps } from 'react-markdown';
-import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import type { Theme } from '../../../types';
-import { getSyntaxStyle } from '../../../utils/syntaxTheme';
 import { SyntaxHighlightBoundary } from '../../SyntaxHighlightBoundary';
 import { CodeCopyButton } from '../../CodeFence/CodeCopyButton';
+import { isOpenFence } from '../remarkOpenDataviewFence';
+
+// Lazy-load react-syntax-highlighter + refractor/all (~600 KB) so initial app
+// startup never parses Prism grammars unless a document code fence is rendered.
+const LazyPrismHighlightedCode = lazy(() =>
+	import('./PrismHighlightedCodeImpl').then((m) => ({ default: m.PrismHighlightedCodeImpl }))
+);
 
 export interface PrismCodeBlockOptions {
 	theme: Theme;
@@ -29,10 +34,74 @@ export interface PrismCodeBlockOptions {
 	};
 }
 
+export interface PrismHighlightedCodeProps {
+	code: string;
+	language: string;
+	theme: Theme;
+	codeBlockStyle?: PrismCodeBlockOptions['codeBlockStyle'];
+	/**
+	 * The fence's `data-source-line` (stamped on its `pre` by `rehypeSourceLine`),
+	 * carried on the block's outer element so preview/edit line sync can anchor
+	 * on code blocks too.
+	 */
+	sourceLine?: string | number;
+}
+
+/**
+ * The standard highlighted block (Prism, theme colors, copy button). Exported so
+ * a custom language renderer that declines to render (Dataview outside its
+ * surfaces) can show the fence exactly as an ordinary code block.
+ */
+export function PrismHighlightedCode(props: PrismHighlightedCodeProps) {
+	const { code, theme, codeBlockStyle, sourceLine } = props;
+	const fallback = React.createElement(
+		'div',
+		{
+			className: 'relative',
+			style: { margin: codeBlockStyle?.margin ?? '0.5em 0' },
+			...(sourceLine !== undefined ? { 'data-source-line': sourceLine } : null),
+		},
+		React.createElement(
+			'pre',
+			{
+				translate: 'no',
+				style: {
+					margin: 0,
+					padding: codeBlockStyle?.padding ?? '1em',
+					background: codeBlockStyle?.backgroundColor ?? theme.colors.bgActivity,
+					color: theme.colors.textMain,
+					fontFamily: 'var(--maestro-font-mono, ui-monospace, SFMono-Regular, monospace)',
+					fontSize: codeBlockStyle?.fontSize ?? '0.9em',
+					lineHeight: 1.5,
+					borderRadius: codeBlockStyle?.borderRadius ?? '6px',
+					overflowX: 'auto',
+				},
+			},
+			React.createElement('code', null, code)
+		),
+		React.createElement(CodeCopyButton, { code, theme })
+	);
+
+	// Keep SyntaxHighlightBoundary OUTSIDE Suspense so chunk load failures fall
+	// back to plain code instead of crashing the app to the root ErrorBoundary.
+	return React.createElement(SyntaxHighlightBoundary, {
+		code,
+		theme,
+		children: React.createElement(
+			Suspense,
+			{ fallback },
+			React.createElement(LazyPrismHighlightedCode, props)
+		),
+	});
+}
+
 export function createPrismCodeBlock(options: PrismCodeBlockOptions) {
 	const { theme, customLanguageRenderers = {}, codeBlockStyle } = options;
 
-	return function PrismCodeBlock({ children }: JSX.IntrinsicElements['pre'] & ExtraProps) {
+	return function PrismCodeBlock({
+		children,
+		'data-source-line': sourceLine,
+	}: JSX.IntrinsicElements['pre'] & ExtraProps & { 'data-source-line'?: string | number }) {
 		const codeElement = React.Children.toArray(children).find(
 			(child: any) => child?.type === 'code' || child?.props?.node?.tagName === 'code'
 		) as React.ReactElement<any> | undefined;
@@ -47,57 +116,41 @@ export function createPrismCodeBlock(options: PrismCodeBlockOptions) {
 			const language = match ? match[1] : 'text';
 			const codeContent = String(codeChildren).replace(/\n$/, '');
 
-			// Check for custom language renderer (e.g., mermaid)
-			if (customLanguageRenderers[language]) {
+			// Check for custom language renderer (e.g., mermaid). Own keys only: a
+			// `constructor` or `toString` fence must not reach Object.prototype.
+			// A fence still being written stays code until it closes.
+			if (
+				Object.prototype.hasOwnProperty.call(customLanguageRenderers, language) &&
+				!isOpenFence(codeElement.props)
+			) {
 				const CustomRenderer = customLanguageRenderers[language];
-				return React.createElement(CustomRenderer, { code: codeContent, theme });
+				const rendered = React.createElement(CustomRenderer, { code: codeContent, theme });
+				// The custom element replaces the `pre`, so its line tag would be lost.
+				// A plain block wrapper keeps it for line sync; the renderer's own
+				// output never carries one (rows from other files would break the
+				// ascending line walk).
+				return sourceLine === undefined
+					? rendered
+					: React.createElement('div', { 'data-source-line': sourceLine }, rendered);
 			}
 
-			// Standard syntax-highlighted code block. Use light/dark base style
-			// depending on theme mode, then override text color & background so
-			// plain-text / unknown-language code blocks match inline code across all
-			// themes.
-			const baseStyle = getSyntaxStyle(theme.mode);
-			const themedStyle = {
-				...baseStyle,
-				'pre[class*="language-"]': {
-					...(baseStyle as any)['pre[class*="language-"]'],
-					color: theme.colors.textMain,
-					background: theme.colors.bgActivity,
-				},
-				'code[class*="language-"]': {
-					...(baseStyle as any)['code[class*="language-"]'],
-					color: theme.colors.textMain,
-				},
-			};
-			// The margin lives on the wrapper so the copy button's top-right anchor
-			// is the block's visible corner, not the margin box.
-			return React.createElement(
-				'div',
-				{ className: 'relative', style: { margin: codeBlockStyle?.margin ?? '0.5em 0' } },
-				React.createElement(SyntaxHighlightBoundary, {
-					code: codeContent,
-					theme,
-					children: React.createElement(SyntaxHighlighter, {
-						language,
-						style: themedStyle,
-						customStyle: {
-							margin: 0,
-							padding: codeBlockStyle?.padding ?? '1em',
-							background: codeBlockStyle?.backgroundColor ?? theme.colors.bgActivity,
-							fontSize: codeBlockStyle?.fontSize ?? '0.9em',
-							borderRadius: codeBlockStyle?.borderRadius ?? '6px',
-						},
-						PreTag: 'div',
-						translate: 'no',
-						children: codeContent,
-					}),
-				}),
-				React.createElement(CodeCopyButton, { code: codeContent, theme })
-			);
+			return React.createElement(PrismHighlightedCode, {
+				code: codeContent,
+				language,
+				theme,
+				codeBlockStyle,
+				sourceLine,
+			});
 		}
 
 		// Fallback: render as-is
-		return React.createElement('pre', { translate: 'no' }, children);
+		return React.createElement(
+			'pre',
+			{
+				translate: 'no',
+				...(sourceLine !== undefined ? { 'data-source-line': sourceLine } : null),
+			},
+			children
+		);
 	};
 }

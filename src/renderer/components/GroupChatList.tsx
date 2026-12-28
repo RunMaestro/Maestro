@@ -7,6 +7,9 @@
 import { memo, useState, useRef, useMemo, useCallback } from 'react';
 import { useEventListener } from '../hooks/utils/useEventListener';
 import { useUIStore } from '../stores/uiStore';
+import { useSettingsStore } from '../stores/settingsStore';
+import { useGroupChatStore } from '../stores/groupChatStore';
+import { ShortcutHint } from './ui/ShortcutHint';
 import {
 	MessageSquare,
 	ChevronDown,
@@ -18,13 +21,19 @@ import {
 	ArchiveRestore,
 	Clock,
 	ArrowDownAZ,
+	Mail,
+	MailOpen,
 } from 'lucide-react';
 import type { Theme, GroupChat, GroupChatState } from '../types';
-import { useClickOutside, useContextMenuPosition } from '../hooks';
+import { useClickOutside } from '../hooks/ui/useClickOutside';
+import { useContextMenuPosition } from '../hooks/ui/useContextMenuPosition';
 import { useOptionalLabelFits } from '../hooks/ui/useOptionalLabelFits';
 import { getStatusColor } from '../utils/theme';
 import { isGroupChatBusy, type GroupChatBusySnapshot } from '../utils/groupChatStatus';
+import { selectVisibleGroupChats } from '../utils/groupChatOrdering';
 import { CornerDot } from './ui/CornerDot';
+import { EmptyStatePlaceholder } from './ui/EmptyStatePlaceholder';
+import { elevatedSurfaceStyle } from '../utils/elevatedSurface';
 
 // ============================================================================
 // GroupChatContextMenu - Right-click context menu for group chat items
@@ -35,7 +44,9 @@ interface GroupChatContextMenuProps {
 	y: number;
 	theme: Theme;
 	isArchived: boolean;
+	isUnread: boolean;
 	onEdit: () => void;
+	onToggleUnread: () => void;
 	onRename: () => void;
 	onArchive?: () => void;
 	onDelete: () => void;
@@ -47,13 +58,17 @@ function GroupChatContextMenu({
 	y,
 	theme,
 	isArchived,
+	isUnread,
 	onEdit,
+	onToggleUnread,
 	onRename,
 	onArchive,
 	onDelete,
 	onClose,
 }: GroupChatContextMenuProps) {
 	const menuRef = useRef<HTMLDivElement>(null);
+	// Same chord as Toggle Tab Unread: inside a room it flips the room's dot.
+	const toggleUnreadKeys = useSettingsStore((s) => s.tabShortcuts.toggleTabUnread?.keys);
 
 	// Close on click outside
 	useClickOutside(menuRef, onClose);
@@ -73,7 +88,7 @@ function GroupChatContextMenu({
 	return (
 		<div
 			ref={menuRef}
-			className="fixed z-50 py-1 rounded-md shadow-xl border"
+			className="fixed z-50 py-1 rounded-md"
 			style={{
 				left,
 				top,
@@ -83,8 +98,7 @@ function GroupChatContextMenu({
 				maxHeight,
 				overflowY: 'auto',
 				opacity: ready ? 1 : 0,
-				backgroundColor: theme.colors.bgSidebar,
-				borderColor: theme.colors.border,
+				...elevatedSurfaceStyle(theme),
 				minWidth: '120px',
 			}}
 		>
@@ -109,6 +123,18 @@ function GroupChatContextMenu({
 			>
 				<Edit3 className="w-3.5 h-3.5" />
 				Rename
+			</button>
+			<button
+				onClick={() => {
+					onToggleUnread();
+					onClose();
+				}}
+				className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
+				style={{ color: theme.colors.textMain }}
+			>
+				{isUnread ? <MailOpen className="w-3.5 h-3.5" /> : <Mail className="w-3.5 h-3.5" />}
+				{isUnread ? 'Mark as Read' : 'Mark as Unread'}
+				{toggleUnreadKeys && <ShortcutHint keys={toggleUnreadKeys} theme={theme} />}
 			</button>
 			{onArchive && (
 				<button
@@ -295,34 +321,28 @@ function GroupChatListInner({
 
 	// Filter and sort group chats: show active chats, plus archived if toggled.
 	// When the unread-agents filter is on, also drop idle chats (keeping the
-	// active one so the user doesn't lose their place).
-	const sortedGroupChats = useMemo(() => {
-		return [...groupChats]
-			.filter((c) => (showArchived ? true : !c.archived))
-			.filter((c) => {
-				if (!showUnreadAgentsOnly) return true;
-				if (c.id === activeGroupChatId) return true;
-				return isChatBusy(c.id) || isChatUnread(c.id);
-			})
-			.sort((a, b) => {
-				// When showing archived, group active chats first
-				if (showArchived && a.archived !== b.archived) {
-					return a.archived ? 1 : -1;
-				}
-				if (sortAlphabetical) {
-					return a.name.localeCompare(b.name);
-				}
-				return (b.updatedAt ?? b.createdAt) - (a.updatedAt ?? a.createdAt);
-			});
-	}, [
-		groupChats,
-		showArchived,
-		showUnreadAgentsOnly,
-		activeGroupChatId,
-		isChatBusy,
-		isChatUnread,
-		sortAlphabetical,
-	]);
+	// active one so the user doesn't lose their place). Shared with the Left Bar's published row order so Cmd+[ / Cmd+] walks the
+	// same rooms this list draws.
+	const sortedGroupChats = useMemo(
+		() =>
+			selectVisibleGroupChats(groupChats, {
+				sortAlphabetical,
+				showArchived,
+				showUnreadAgentsOnly,
+				activeGroupChatId,
+				isChatBusy,
+				isChatUnread,
+			}),
+		[
+			groupChats,
+			showArchived,
+			showUnreadAgentsOnly,
+			activeGroupChatId,
+			isChatBusy,
+			isChatUnread,
+			sortAlphabetical,
+		]
+	);
 
 	// When the unread-agents filter hides everything, drop the section entirely
 	// rather than leaving an empty header dangling at the bottom of the sidebar.
@@ -462,6 +482,7 @@ function GroupChatListInner({
 							border: `1px solid ${theme.colors.accent}40`,
 						}}
 						title="New Group Chat"
+						data-section-action
 					>
 						<span aria-hidden="true">+</span>
 						<span className="gc-newchat-label">New Chat</span>
@@ -472,13 +493,21 @@ function GroupChatListInner({
 			{/* List of Group Chats */}
 			{isExpanded && (
 				<div className="px-2 pb-2">
-					{sortedGroupChats.length === 0 ? (
+					{groupChats.length === 0 ? (
+						<EmptyStatePlaceholder
+							theme={theme}
+							title="No group chats yet"
+							verticalPadding="py-3"
+							horizontalPadding="px-3"
+						/>
+					) : sortedGroupChats.length === 0 ? (
 						<div className="text-xs px-3 py-2 italic" style={{ color: theme.colors.textDim }}>
-							{groupChats.length === 0 ? 'No group chats yet' : 'All group chats are archived'}
+							All group chats are archived
 						</div>
 					) : (
 						<div
 							className="flex flex-col border-l ml-4"
+							data-group-body
 							style={{ borderColor: theme.colors.border }}
 						>
 							{sortedGroupChats.map((chat) => {
@@ -586,7 +615,11 @@ function GroupChatListInner({
 					y={contextMenu.y}
 					theme={theme}
 					isArchived={!!groupChats.find((c) => c.id === contextMenu.chatId)?.archived}
+					isUnread={isChatUnread(contextMenu.chatId)}
 					onEdit={() => onEditGroupChat(contextMenu.chatId)}
+					onToggleUnread={() =>
+						useGroupChatStore.getState().toggleGroupChatUnread(contextMenu.chatId)
+					}
 					onRename={() => onRenameGroupChat(contextMenu.chatId)}
 					onArchive={
 						onArchiveGroupChat

@@ -17,26 +17,21 @@
  */
 
 import React, { useRef, useMemo, useState } from 'react';
-import {
-	AlertCircle,
-	RefreshCw,
-	KeyRound,
-	MessageSquarePlus,
-	Wifi,
-	XCircle,
-	Clock,
-	ShieldAlert,
-	ChevronDown,
-	ChevronRight,
-	Code2,
-	ArrowRight,
-} from 'lucide-react';
-import type { Theme, AgentError, AgentErrorType } from '../types';
+import { RefreshCw, ChevronDown, ChevronRight, Code2, ArrowRight, Terminal } from 'lucide-react';
+import type { Theme, AgentError } from '../types';
+import { getErrorIcon } from './agentErrorIcons';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { Modal } from './ui/Modal';
 import { CollapsibleJsonViewer } from './CollapsibleJsonViewer';
 import { QuotaLimitEvidence } from './ui/QuotaLimitEvidence';
 import { parseQuotaLimitDetail } from '../../shared/quotaLimitDetail';
+import { withoutFailureScreen } from '../../shared/failureScreen';
+import { CopyIconButton } from './ui/CopyIconButton';
+import { getErrorTitleForType } from '../hooks/agent/internal/helpers/errorTitles';
+import { formatAgentErrorReport } from '../utils/agentErrorReport';
+import { getAgentDisplayName } from '../../shared/agentMetadata';
+import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
+import { StudioFailureDetails } from './StudioFailureDetails';
 
 /**
  * Props for recovery action buttons
@@ -66,50 +61,8 @@ interface AgentErrorModalProps {
 	 * the error is historical (the user already navigated to view it).
 	 */
 	onJumpToAgent?: () => void;
-}
-
-/**
- * Get the icon for an error type
- */
-function getErrorIcon(type: AgentErrorType): React.ReactNode {
-	switch (type) {
-		case 'auth_expired':
-			return <KeyRound className="w-6 h-6" />;
-		case 'token_exhaustion':
-			return <MessageSquarePlus className="w-6 h-6" />;
-		case 'rate_limited':
-			return <Clock className="w-6 h-6" />;
-		case 'network_error':
-			return <Wifi className="w-6 h-6" />;
-		case 'agent_crashed':
-			return <XCircle className="w-6 h-6" />;
-		case 'permission_denied':
-			return <ShieldAlert className="w-6 h-6" />;
-		default:
-			return <AlertCircle className="w-6 h-6" />;
-	}
-}
-
-/**
- * Get a human-readable title for an error type
- */
-function getErrorTitle(type: AgentErrorType): string {
-	switch (type) {
-		case 'auth_expired':
-			return 'Authentication Required';
-		case 'token_exhaustion':
-			return 'Context Limit Reached';
-		case 'rate_limited':
-			return 'Rate Limit Exceeded';
-		case 'network_error':
-			return 'Connection Error';
-		case 'agent_crashed':
-			return 'Agent Error';
-		case 'permission_denied':
-			return 'Permission Denied';
-		default:
-			return 'Error';
-	}
+	/** The last command the failed turn ran. */
+	lastCommand?: string;
 }
 
 /**
@@ -132,9 +85,11 @@ export function AgentErrorModal({
 	onDismiss,
 	dismissible = true,
 	onJumpToAgent,
+	lastCommand,
 }: AgentErrorModalProps) {
 	const primaryButtonRef = useRef<HTMLButtonElement>(null);
 	const [showJsonDetails, setShowJsonDetails] = useState(false);
+	const [showScreen, setShowScreen] = useState(true);
 
 	// Find the primary recovery action for initial focus
 	const primaryAction = useMemo(
@@ -145,12 +100,25 @@ export function AgentErrorModal({
 	// Check if we have JSON details to show
 	const hasJsonDetails = error.parsedJson !== undefined;
 
+	// The agent's last terminal screen: evidence too big for any inline surface,
+	// so this modal is the one place it is shown.
+	const failureScreen = error.failureScreen;
+
 	// Readable form of the provider's quota payload, when it sent one.
 	const quotaDetail = useMemo(() => parseQuotaLimitDetail(error.parsedJson), [error.parsedJson]);
 
 	const errorColor = getErrorColor(error, theme);
 	const errorIcon = getErrorIcon(error.type);
-	const errorTitle = getErrorTitle(error.type);
+	const studio = useSettingsStore(selectStudioEnabled);
+	const errorTitle =
+		studio && error.type === 'agent_crashed'
+			? `${getAgentDisplayName(error.agentId)} stopped`
+			: studio && error.type === 'auth_expired'
+				? `Sign in to ${getAgentDisplayName(error.agentId)}`
+				: getErrorTitleForType(error.type);
+	// Studio puts the main action last, where its dialogs have it.
+	const studioActions = [...recoveryActions].reverse();
+	const copyReport = () => formatAgentErrorReport(error, { agentName, sessionName });
 
 	return (
 		<Modal
@@ -158,11 +126,42 @@ export function AgentErrorModal({
 			title={errorTitle}
 			priority={MODAL_PRIORITIES.AGENT_ERROR}
 			onClose={onDismiss}
-			width={hasJsonDetails && showJsonDetails ? 600 : 480}
+			width={(hasJsonDetails && showJsonDetails) || (failureScreen && showScreen) ? 640 : 480}
 			zIndex={10001}
 			showCloseButton={dismissible}
 			headerIcon={<span style={{ color: errorColor }}>{errorIcon}</span>}
 			initialFocusRef={primaryButtonRef}
+			footer={
+				studio ? (
+					<div data-studio-failure-actions>
+						{dismissible && (
+							<button type="button" onClick={onDismiss} style={{ color: theme.colors.textMain }}>
+								Dismiss
+							</button>
+						)}
+						{studioActions.map((action) => (
+							<button
+								key={action.id}
+								ref={action.primary ? primaryButtonRef : undefined}
+								type="button"
+								data-dialog-action={action.primary ? 'primary' : undefined}
+								title={action.description}
+								onClick={action.onClick}
+								style={
+									action.primary
+										? {
+												backgroundColor: theme.colors.accent,
+												color: theme.colors.accentForeground,
+											}
+										: { color: theme.colors.textMain }
+								}
+							>
+								{action.label}
+							</button>
+						))}
+					</div>
+				) : undefined
+			}
 		>
 			{/* Error Details */}
 			<div className="space-y-4">
@@ -194,10 +193,33 @@ export function AgentErrorModal({
 					</div>
 				)}
 
-				{/* Error message */}
-				<p className="text-sm leading-relaxed" style={{ color: theme.colors.textMain }}>
-					{error.message}
-				</p>
+				{/* Error message, with one button that copies the whole error
+				    (message, context, untruncated JSON, raw output) */}
+				{studio ? (
+					<StudioFailureDetails
+						theme={theme}
+						error={error}
+						lastCommand={lastCommand}
+						report={copyReport}
+					/>
+				) : (
+					<div className="flex items-start gap-2">
+						<p
+							className="flex-1 min-w-0 text-sm leading-relaxed whitespace-pre-wrap break-words"
+							style={{ color: theme.colors.textMain }}
+						>
+							{withoutFailureScreen(error.message)}
+						</p>
+						<CopyIconButton
+							value={copyReport}
+							theme={theme}
+							title="Copy full error to clipboard"
+							flash
+							className="shrink-0 -mt-0.5"
+							testId="agent-error-copy"
+						/>
+					</div>
+				)}
 
 				{/* Plan-limit evidence: a provider's limit notice collapses to one
 				    sentence that can't say which window was exhausted or whether
@@ -206,10 +228,42 @@ export function AgentErrorModal({
 				    in the raw JSON below. */}
 				<QuotaLimitEvidence detail={quotaDetail} theme={theme} />
 
-				{/* Timestamp */}
-				<div className="text-xs" style={{ color: theme.colors.textDim }}>
-					{new Date(error.timestamp).toLocaleTimeString()}
-				</div>
+				{!studio && (
+					<div className="text-xs" style={{ color: theme.colors.textDim }}>
+						{new Date(error.timestamp).toLocaleTimeString()}
+					</div>
+				)}
+
+				{/* What the agent's terminal last showed */}
+				{failureScreen && (
+					<div className="border rounded" style={{ borderColor: theme.colors.border }}>
+						<button
+							type="button"
+							onClick={() => setShowScreen(!showScreen)}
+							className="w-full flex items-center gap-2 px-3 py-2 text-xs hover:bg-white/5 transition-colors rounded"
+							style={{ color: theme.colors.textDim }}
+						>
+							{showScreen ? (
+								<ChevronDown className="w-3 h-3" />
+							) : (
+								<ChevronRight className="w-3 h-3" />
+							)}
+							<Terminal className="w-3 h-3" />
+							<span>Last screen</span>
+						</button>
+						{showScreen && (
+							<pre
+								className="mx-2 mb-2 p-2 rounded text-xs font-mono leading-snug whitespace-pre overflow-auto max-h-72 select-text"
+								style={{
+									backgroundColor: theme.colors.bgActivity,
+									color: theme.colors.textMain,
+								}}
+							>
+								{failureScreen}
+							</pre>
+						)}
+					</div>
+				)}
 
 				{/* Collapsible JSON Details */}
 				{hasJsonDetails && (
@@ -243,13 +297,14 @@ export function AgentErrorModal({
 			</div>
 
 			{/* Recovery Actions - only show if there are actions */}
-			{recoveryActions.length > 0 && (
+			{!studio && recoveryActions.length > 0 && (
 				<div className="mt-6 space-y-2">
 					{recoveryActions.map((action, index) => (
 						<button
 							key={action.id}
 							ref={action.primary || (!primaryAction && index === 0) ? primaryButtonRef : undefined}
 							type="button"
+							data-dialog-action={action.primary ? 'primary' : undefined}
 							onClick={action.onClick}
 							className={`w-full flex items-center gap-3 px-4 py-3 rounded border transition-colors text-left ${
 								action.primary ? 'hover:brightness-110' : 'hover:bg-white/5'
@@ -282,7 +337,7 @@ export function AgentErrorModal({
 			)}
 
 			{/* Dismiss option */}
-			{dismissible && (
+			{!studio && dismissible && (
 				<div
 					className={recoveryActions.length > 0 ? 'mt-4 pt-4 border-t' : 'mt-6'}
 					style={{ borderColor: recoveryActions.length > 0 ? theme.colors.border : undefined }}

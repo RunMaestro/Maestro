@@ -30,6 +30,11 @@ expectTypeOf<TranscriptionInvocation>().toEqualTypeOf<SrcInvocation>();
 expectTypeOf<TranscriptionResult>().toEqualTypeOf<SrcResult>();
 expectTypeOf<PluginServiceStatus>().toEqualTypeOf<SrcStatus>();
 import type {
+	CrewPersonaPackAlterEgoContribution,
+	CrewPersonaPackBanterKind,
+	CrewPersonaPackContribution,
+	CrewPersonaPackIconContribution,
+	CrewPersonaPackPersonaContribution,
 	UiItemContribution,
 	HostViewContribution,
 	HostViewBlocks,
@@ -46,6 +51,11 @@ import type {
 	UiSurface,
 } from '../index';
 import type {
+	CrewPersonaPackAlterEgoContribution as SrcCrewPersonaPackAlterEgoContribution,
+	CrewPersonaPackBanterKind as SrcCrewPersonaPackBanterKind,
+	CrewPersonaPackContribution as SrcCrewPersonaPackContribution,
+	CrewPersonaPackIconContribution as SrcCrewPersonaPackIconContribution,
+	CrewPersonaPackPersonaContribution as SrcCrewPersonaPackPersonaContribution,
 	UiItemContribution as SrcUiItemContribution,
 	HostViewContribution as SrcHostViewContribution,
 	HostViewBlocks as SrcHostViewBlocks,
@@ -63,6 +73,11 @@ import type {
 	PluginManifest as SrcPluginManifest,
 	ManifestValidationResult as SrcManifestValidationResult,
 } from '../../../../src/shared/plugins/plugin-manifest';
+expectTypeOf<CrewPersonaPackContribution>().toEqualTypeOf<SrcCrewPersonaPackContribution>();
+expectTypeOf<CrewPersonaPackPersonaContribution>().toEqualTypeOf<SrcCrewPersonaPackPersonaContribution>();
+expectTypeOf<CrewPersonaPackIconContribution>().toEqualTypeOf<SrcCrewPersonaPackIconContribution>();
+expectTypeOf<CrewPersonaPackAlterEgoContribution>().toEqualTypeOf<SrcCrewPersonaPackAlterEgoContribution>();
+expectTypeOf<CrewPersonaPackBanterKind>().toEqualTypeOf<SrcCrewPersonaPackBanterKind>();
 expectTypeOf<UiItemContribution>().toEqualTypeOf<SrcUiItemContribution>();
 expectTypeOf<HostViewContribution>().toEqualTypeOf<SrcHostViewContribution>();
 expectTypeOf<HostViewBlocks>().toEqualTypeOf<SrcHostViewBlocks>();
@@ -97,3 +112,36 @@ expectTypeOf<MediaProbe>().toEqualTypeOf<SrcMediaProbe>();
 expectTypeOf<MediaRunOptions>().toEqualTypeOf<SrcMediaOptions>();
 expectTypeOf<MediaToolStatus>().toEqualTypeOf<SrcMediaStatus>();
 expectTypeOf<MediaFailure>().toEqualTypeOf<SrcMediaFailure>();
+
+import type {
+	PluginEndpoint,
+	PluginTlsPart,
+	PluginRecordValue,
+	PluginConsumer,
+	PluginReceipt,
+	PluginJson,
+	PluginPrimitiveErrorCode,
+} from '../index';
+import type {
+	PluginEndpoint as SourceEndpoint,
+	PluginTlsPart as SourceTlsPart,
+	PluginRecordValue as SourceRecord,
+	PluginConsumer as SourceConsumer,
+	PluginReceipt as SourceReceipt,
+	PluginJson as SourceJson,
+	PluginPrimitiveErrorCode as SourceErrorCode,
+} from '../../../../src/shared/plugins/primitives';
+expectTypeOf<PluginEndpoint>().toEqualTypeOf<SourceEndpoint>();
+expectTypeOf<PluginTlsPart>().toEqualTypeOf<SourceTlsPart>();
+expectTypeOf<PluginRecordValue>().toEqualTypeOf<SourceRecord>();
+expectTypeOf<PluginConsumer>().toEqualTypeOf<SourceConsumer>();
+expectTypeOf<PluginReceipt>().toEqualTypeOf<SourceReceipt>();
+expectTypeOf<PluginJson>().toEqualTypeOf<SourceJson>();
+expectTypeOf<PluginPrimitiveErrorCode>().toEqualTypeOf<SourceErrorCode>();
+import type { OriginalAttachmentRef, OriginalAttachmentReceipt } from '../index';
+import type {
+	OriginalAttachmentRef as SrcOriginalAttachmentRef,
+	OriginalAttachmentReceipt as SrcOriginalAttachmentReceipt,
+} from '../../../../src/shared/plugins/media-tools';
+expectTypeOf<OriginalAttachmentRef>().toEqualTypeOf<SrcOriginalAttachmentRef>();
+expectTypeOf<OriginalAttachmentReceipt>().toEqualTypeOf<SrcOriginalAttachmentReceipt>();

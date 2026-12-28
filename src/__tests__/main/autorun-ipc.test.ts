@@ -18,24 +18,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import path from 'path';
 
 // Mock electron modules
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-	},
-	BrowserWindow: vi.fn(),
-	app: {
-		on: vi.fn(),
-	},
-}));
-
-// Mock logger
-vi.mock('../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
+vi.mock('electron', async () => (await import('../helpers/mockElectron')).createMockElectron());
 
 // Mock fs modules
 const mockReaddir = vi.fn();
@@ -48,8 +31,8 @@ const mockUnlink = vi.fn();
 const mockRm = vi.fn();
 const mockCopyFile = vi.fn();
 
-vi.mock('fs/promises', () => ({
-	default: {
+vi.mock('fs/promises', async () =>
+	(await import('../helpers/mockFs')).createMockFsPromises({
 		readdir: mockReaddir,
 		stat: mockStat,
 		readFile: mockReadFile,
@@ -59,24 +42,10 @@ vi.mock('fs/promises', () => ({
 		unlink: mockUnlink,
 		rm: mockRm,
 		copyFile: mockCopyFile,
-	},
-	readdir: mockReaddir,
-	stat: mockStat,
-	readFile: mockReadFile,
-	writeFile: mockWriteFile,
-	access: mockAccess,
-	mkdir: mockMkdir,
-	unlink: mockUnlink,
-	rm: mockRm,
-	copyFile: mockCopyFile,
-}));
+	})
+);
 
-vi.mock('fs', () => ({
-	default: {
-		watch: vi.fn(),
-	},
-	watch: vi.fn(),
-}));
+vi.mock('fs', async () => (await import('../helpers/mockFs')).createMockFsSync());
 
 // Helper to create mock directory entries
 function createDirent(name: string, isDir: boolean) {

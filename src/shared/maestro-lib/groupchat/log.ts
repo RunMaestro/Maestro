@@ -17,20 +17,9 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
 import { formatSteeredLogField, parseSteeredLogField } from '../../groupChatSteering';
+import type { GroupChatMessage } from '../../group-chat-types';
 
-/**
- * Message structure for parsed log entries.
- */
-export interface GroupChatMessage {
-	timestamp: string;
-	from: string;
-	content: string;
-	readOnly?: boolean;
-	/** Base64 data URLs of images attached to this message */
-	images?: string[];
-	/** Set on a user message that was steered into a running round: the turns that took it. */
-	steeredTo?: string[];
-}
+export type { GroupChatMessage };
 
 /**
  * Escapes content for storage in the pipe-delimited log format.

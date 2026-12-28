@@ -43,6 +43,7 @@ import {
 	type FilterNode,
 } from '../../shared/parquet/filterExpression';
 import { compileFilterPushdown } from '../../shared/parquet/pushdown';
+import { createTabularRowEncoder, type TabularRowEncoder } from '../../shared/tabularExport';
 import type {
 	ParquetCellValue,
 	ParquetColumnInfo,
@@ -55,6 +56,7 @@ import type {
 } from '../../shared/parquet/types';
 import { getParquetFile, loadParquetReader, type OpenParquetFile } from './parquet-file';
 import { withHeapGuard } from '../utils/heap-guard';
+import { yieldToEventLoop } from '../utils/concurrency';
 
 /**
  * Most matching row indexes the engine will retain.
@@ -227,11 +229,6 @@ function runExclusive<T>(handle: string, task: () => Promise<T>): Promise<T> {
 		next.catch(() => undefined)
 	);
 	return next;
-}
-
-/** Yield to the event loop so a long scan cannot starve IPC. */
-function breathe(): Promise<void> {
-	return new Promise((resolve) => setImmediate(resolve));
 }
 
 // ─── Value normalization ──────────────────────────────────────────────────────
@@ -448,7 +445,7 @@ async function extendMatches(
 			session.nextRowInRange = windowEnd;
 		}
 
-		await breathe();
+		await yieldToEventLoop();
 	}
 
 	if (session.nextRange >= session.ranges.length) session.complete = true;
@@ -734,15 +731,9 @@ async function runQuery(request: ParquetQueryRequest): Promise<ParquetQueryResul
 	}
 }
 
-/** Escape one CSV field, quoting only when the content forces it. */
-function toCsvField(value: ParquetCellValue): string {
-	if (value === null) return '';
-	const text = String(value);
-	return /[",\n\r]/.test(text) ? `"${text.split('"').join('""')}"` : text;
-}
-
 /**
- * Write the current match set to disk as CSV or JSON Lines.
+ * Write the current match set to disk as CSV or JSON Lines, encoded by the
+ * shared `createTabularRowEncoder()` (src/shared/tabularExport.ts).
  *
  * Streams in pages so an export larger than memory still completes, and stops
  * at the engine's match cap with the same honesty the grid shows.
@@ -763,7 +754,7 @@ export async function exportParquetMatches(options: {
 
 	try {
 		let written = 0;
-		let header: string[] | null = null;
+		let encoder: TabularRowEncoder | null = null;
 		let truncated = false;
 		let emptyPages = 0;
 
@@ -777,22 +768,12 @@ export async function exportParquetMatches(options: {
 				limit: Math.min(pageSize, maxRows - written),
 			});
 
-			if (!header) {
-				header = page.columns;
-				if (options.format === 'csv') await output.write(`${header.map(toCsvField).join(',')}\n`);
+			if (!encoder) {
+				encoder = createTabularRowEncoder(options.format, page.columns);
+				if (encoder.header) await output.write(encoder.header);
 			}
 
-			for (const row of page.rows) {
-				if (options.format === 'csv') {
-					await output.write(`${row.map(toCsvField).join(',')}\n`);
-				} else {
-					const record: Record<string, ParquetCellValue> = {};
-					page.columns.forEach((column, index) => {
-						record[column] = row[index];
-					});
-					await output.write(`${JSON.stringify(record)}\n`);
-				}
-			}
+			for (const row of page.rows) await output.write(encoder.row(row));
 
 			written += page.rows.length;
 			truncated = page.truncated;

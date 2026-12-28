@@ -14,27 +14,50 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import { formatDurationHuman } from '../../shared/duration';
+import { isWindows } from '../../shared/platformDetection';
+import { errorText } from '../../shared/serializeError';
+import { pluralize } from '../../shared/stringUtils';
+import { resolveMaestroPaths, type MaestroPaths } from '../../shared/maestro-lib/paths/resolve';
+import { createProcessLock } from '../../shared/maestro-lib/runtime/lock';
 import {
 	RUNTIME_LOCK_SPEC,
-	createFileLogger,
-	createProcessLock,
-	hostHasWork,
+	type RuntimeLockInfo,
+	type RuntimeLockMode,
+} from '../../shared/maestro-lib/runtime/data-dir-lock';
+import { createFileLogger } from '../../shared/maestro-lib/runtime/file-logger';
+import {
 	isPidAlive,
 	readCliServerInfoFrom,
+	type HostEndpoint,
+} from '../../shared/maestro-lib/client/discovery';
+import { UnsupportedCommandError } from '../../shared/maestro-lib/client/bridge-connection';
+import {
+	hostHasWork,
 	requestHostStatus,
 	requestHostStop,
-	resolveMaestroPaths,
-	setMaestroLibLogger,
 	type HostCueState,
 	type HostStatusReport,
 	type HostStopReply,
 	type HostWork,
-	type MaestroPaths,
-	type RuntimeLockInfo,
-	type RuntimeLockMode,
-} from '../../shared/maestro-lib';
+} from '../../shared/maestro-lib/client/host-control';
 import { ExitCode } from '../exit-codes';
+import {
+	checkUserLinger,
+	formatLingerWarning,
+	type LingerOff,
+	type LingerState,
+} from '../services/host-linger';
 import { startRuntimeHost, type RunningHost } from '../services/runtime-host';
+import { writeSettingValueIn } from '../services/storage';
+import {
+	HOST_PIANOLA_SETTING_KEY,
+	readHostPianola,
+} from '../../shared/maestro-lib/runtime/pianola';
+import {
+	setMaestroLibLogger,
+	setMaestroLibOpenCodeEnvAdjuster,
+} from '../../shared/maestro-lib/host';
+import { withOpenCodeUserDenyRules } from '../../main/agents/opencode-config';
 
 export interface HostCommandOptions {
 	dataDir?: string;
@@ -44,6 +67,11 @@ export interface HostCommandOptions {
 	foreground?: boolean;
 	/** `start` only: a port to listen on. Default: any free one. */
 	port?: string | number;
+	/**
+	 * `start` only: hold the Mac awake while work is in flight (`caffeinate -i`). Commander sets it
+	 * `false` for `--no-prevent-sleep`; absent means on. No effect on other platforms.
+	 */
+	preventSleep?: boolean;
 	/** `stop` only: stop even with a turn, an Auto Run, or a Cue run in flight. */
 	force?: boolean;
 	/**
@@ -100,6 +128,8 @@ export interface HostCommandDeps {
 	now(): number;
 	/** The bundle to re-run as the detached child. */
 	cliScript: string;
+	/** Linux: is lingering off for this user, so the host may stop at logout? */
+	checkLinger(): Promise<LingerState>;
 }
 
 export interface DetachedChild {
@@ -143,6 +173,7 @@ const defaultDeps: HostCommandDeps = {
 	sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 	now: () => Date.now(),
 	cliScript: process.argv[1] ?? '',
+	checkLinger: () => checkUserLinger(),
 };
 
 function say(options: HostCommandOptions, payload: unknown, human: string): void {
@@ -155,8 +186,13 @@ function fail(options: HostCommandOptions, message: string, code = ExitCode.Gene
 	process.exitCode = code;
 }
 
-function plural(count: number, noun: string): string {
-	return `${count} ${noun}${count === 1 ? '' : 's'}`;
+/**
+ * Say that lingering is off, for a human. `--json` carries it as `linger: false` and `lingerFix`
+ * instead (spread `linger ?? {}` into the payload), so a script, or `remote-host status` on the
+ * laptop, can pass it on.
+ */
+function warnLinger(options: HostCommandOptions, linger: LingerState): void {
+	if (linger && !options.json) console.error(formatLingerWarning(linger.lingerFix));
 }
 
 /** A flag's seconds: a finite number of 0 or more, or undefined for anything else. */
@@ -180,6 +216,19 @@ function liveHost(userDataDir: string, deps: Pick<HostCommandDeps, 'isPidAlive'>
 	return info && deps.isPidAlive(info.pid) ? info : undefined;
 }
 
+/**
+ * Whether `error` is the desktop app echoing `host_status` or `host_stop` back. Only a headless host
+ * serves those two, in any build, so here the echo does not mean what `UnsupportedCommandError` says
+ * of a desktop, that it is an older build (#2407).
+ */
+function isDesktopEcho(error: unknown): boolean {
+	return error instanceof UnsupportedCommandError && error.hostKind !== 'headless';
+}
+
+function describeDesktopHost(info: { pid: number; version?: string }): string {
+	return `The Maestro desktop app is the host on this data directory (pid ${info.pid}${info.version ? `, version ${info.version}` : ''}).`;
+}
+
 // ---------------------------------------------------------------------------
 // start
 // ---------------------------------------------------------------------------
@@ -197,15 +246,17 @@ export async function hostStart(
 		return;
 	}
 	const paths = resolveHostPaths(options);
+	const linger = await deps.checkLinger();
 	return options.foreground
-		? runForeground(options, paths, graceSeconds, cliVersion)
-		: startDetached(options, paths, deps);
+		? runForeground(options, paths, graceSeconds, linger, cliVersion)
+		: startDetached(options, paths, deps, linger);
 }
 
 async function startDetached(
 	options: HostCommandOptions,
 	paths: HostPaths,
-	deps: HostCommandDeps
+	deps: HostCommandDeps,
+	linger: LingerState
 ): Promise<void> {
 	const running = liveHost(paths.userDataDir, deps);
 	if (running && running.hostKind !== 'headless') {
@@ -231,9 +282,16 @@ async function startDetached(
 	if (running) {
 		say(
 			options,
-			{ started: false, alreadyRunning: true, pid: running.pid, port: running.port },
+			{
+				started: false,
+				alreadyRunning: true,
+				pid: running.pid,
+				port: running.port,
+				...(linger ?? {}),
+			},
 			`A host is already running (pid ${running.pid}, port ${running.port}).`
 		);
+		warnLinger(options, linger);
 		return;
 	}
 
@@ -248,6 +306,7 @@ async function startDetached(
 		paths.userDataDir,
 		...(options.dev ? ['--dev'] : []),
 		...(options.port !== undefined ? ['--port', String(options.port)] : []),
+		...(options.preventSleep === false ? ['--no-prevent-sleep'] : []),
 		...(options.stopGrace !== undefined ? ['--stop-grace', String(options.stopGrace)] : []),
 	];
 	const child = deps.spawnDetached(
@@ -270,13 +329,21 @@ async function startDetached(
 				cue = (await deps.requestStatus(paths.userDataDir)).cue;
 				cueLine = describeCueAtStart(cue);
 			} catch (error) {
-				cueLine = `Cue: unknown (the host did not answer a status request: ${error instanceof Error ? error.message : String(error)})`;
+				cueLine = `Cue: unknown (the host did not answer a status request: ${errorText(error)})`;
 			}
 			say(
 				options,
-				{ started: true, pid: info.pid, port: info.port, log: logFile, ...(cue ? { cue } : {}) },
+				{
+					started: true,
+					pid: info.pid,
+					port: info.port,
+					log: logFile,
+					...(cue ? { cue } : {}),
+					...(linger ?? {}),
+				},
 				`Host started (pid ${info.pid}, port ${info.port}). Log: ${logFile}\n${cueLine}`
 			);
+			warnLinger(options, linger);
 			return;
 		}
 		if (child.exited()) {
@@ -293,7 +360,9 @@ async function startDetached(
 }
 
 /** What a signal drain needs from the running host. */
-export type DrainableHost = Pick<RunningHost, 'work' | 'stop' | 'stopped'>;
+export type DrainableHost = Pick<RunningHost, 'work' | 'stop' | 'stopped'> & {
+	cue: Pick<RunningHost['cue'], 'drain' | 'forceStop'>;
+};
 
 export interface SignalDrainDeps {
 	sleep(ms: number): Promise<void>;
@@ -308,6 +377,10 @@ export interface SignalDrainDeps {
  * signal stops at once. Nothing new is turned away while it waits: the runtime has no switch that
  * refuses new work, so a turn that starts during the grace period is waited for too, up to the
  * same deadline.
+ *
+ * Cue is the exception, because its triggers start work on their own: the first signal starts its
+ * drain at once, with the same grace, so no trigger fires while the host waits, and what is queued
+ * is persisted for the next start. The second signal force-stops it before the host stops.
  */
 export function createSignalDrain(
 	host: DrainableHost,
@@ -323,6 +396,10 @@ export function createSignalDrain(
 
 	const drain = async (signal: string): Promise<void> => {
 		const deadline = deps.now() + graceMs;
+		// Its runs count in `work()` below until the drain has let them finish or stopped them.
+		host.cue.drain(graceMs).catch((error: unknown) => {
+			deps.log(`Draining Cue failed: ${errorText(error)}`);
+		});
 		let current = host.work();
 		if (hostHasWork(current) && graceMs > 0) {
 			deps.log(
@@ -346,14 +423,13 @@ export function createSignalDrain(
 	return (signal) => {
 		if (draining) {
 			deps.log(`Received ${signal} again: stopping now.`);
+			host.cue.forceStop();
 			stopNow();
 			return;
 		}
 		draining = true;
 		drain(signal).catch((error: unknown) => {
-			deps.log(
-				`Waiting for the work in flight failed (${error instanceof Error ? error.message : String(error)}); stopping now.`
-			);
+			deps.log(`Waiting for the work in flight failed (${errorText(error)}); stopping now.`);
 			stopNow();
 		});
 	};
@@ -363,12 +439,15 @@ async function runForeground(
 	options: HostCommandOptions,
 	paths: HostPaths,
 	graceSeconds: number,
+	linger: LingerState,
 	cliVersion?: string
 ): Promise<void> {
 	// Everything the runtime and the Cue engine read by environment lands on this directory too.
 	process.env.MAESTRO_USER_DATA = paths.userDataDir;
 	const logFile = hostLogFilePath(paths.userDataDir);
 	setMaestroLibLogger(createFileLogger(logFile));
+	// A hosted OpenCode agent keeps the user's own deny rules over Maestro's auto-approve (#2265).
+	setMaestroLibOpenCodeEnvAdjuster(withOpenCodeUserDenyRules);
 
 	let host;
 	try {
@@ -377,10 +456,11 @@ async function runForeground(
 			moduleDirectory: __dirname,
 			...(cliVersion ? { version: cliVersion } : {}),
 			...(options.port !== undefined ? { port: Number(options.port) } : {}),
+			preventSleep: options.preventSleep !== false,
 			log: (line) => console.log(line),
 		});
 	} catch (error) {
-		fail(options, error instanceof Error ? error.message : String(error));
+		fail(options, errorText(error));
 		return;
 	}
 
@@ -394,9 +474,11 @@ async function runForeground(
 	const cue = host.cue.state();
 	say(
 		options,
-		{ started: true, pid: process.pid, port: host.server.port, cue },
+		{ started: true, pid: process.pid, port: host.server.port, cue, ...(linger ?? {}) },
 		`Host started (pid ${process.pid}, port ${host.server.port}).\n${describeCueAtStart(cue)}`
 	);
+	// A systemd user unit needs lingering too, or it stops at logout like any other process.
+	warnLinger(options, linger);
 	await host.stopped;
 	process.exit(ExitCode.Success);
 }
@@ -414,7 +496,7 @@ function describeCue(cue: HostCueState): string {
 		case 'held':
 			return `not running here: ${cue.mode} pid ${cue.pid} holds the Cue lock`;
 		case 'failed':
-			return `failed to start: ${cue.reason}`;
+			return `not running: ${cue.reason}`;
 	}
 }
 
@@ -432,10 +514,10 @@ function describeCueAtStart(cue: HostCueState): string {
 
 function describeWork(work: HostWork): string {
 	if (!hostHasWork(work)) return 'idle';
-	const parts = [plural(work.turns, 'turn')];
-	if (work.rounds) parts.push(plural(work.rounds, 'group chat round'));
-	if (work.consults) parts.push(plural(work.consults, 'consult'));
-	if (work.cueRuns) parts.push(plural(work.cueRuns, 'Cue run'));
+	const parts = [pluralize(work.turns, 'turn')];
+	if (work.rounds) parts.push(pluralize(work.rounds, 'group chat round'));
+	if (work.consults) parts.push(pluralize(work.consults, 'consult'));
+	if (work.cueRuns) parts.push(pluralize(work.cueRuns, 'Cue run'));
 	for (const run of work.runs) {
 		parts.push(`${run.kind} run on ${run.agentId}${run.paused ? ' (paused)' : ''}`);
 	}
@@ -449,6 +531,7 @@ export function formatHostStatus(report: HostStatusReport): string {
 		`Clients: ${report.clients}`,
 		`Work: ${describeWork(report.work)}`,
 		`Cue: ${describeCue(report.cue)}`,
+		...(report.preventingSleep ? ['Sleep: prevented while work is in flight (caffeinate)'] : []),
 	].join('\n');
 }
 
@@ -463,24 +546,156 @@ export async function hostStatus(
 ): Promise<void> {
 	const deps = { ...defaultDeps, ...overrides };
 	const { userDataDir } = resolveHostPaths(options);
+	const linger = await deps.checkLinger();
 	try {
 		const report = await deps.requestStatus(userDataDir);
-		say(options, { running: true, ...report }, formatHostStatus(report));
+		say(options, { running: true, ...report, ...(linger ?? {}) }, formatHostStatus(report));
+		warnLinger(options, linger);
 	} catch (error) {
 		const holder = lockHolder(userDataDir);
 		const reachable = liveHost(userDataDir, deps);
-		const reason = reachable
-			? `Pid ${reachable.pid} is alive but did not answer: ${error instanceof Error ? error.message : String(error)}`
-			: 'No host is running.';
+		const desktop = reachable && isDesktopEcho(error) ? reachable : undefined;
+		const reason = desktop
+			? `${describeDesktopHost(desktop)} \`host status\` reports on a headless host only.`
+			: reachable
+				? `Pid ${reachable.pid} is alive but did not answer: ${errorText(error)}`
+				: 'No host is running.';
 		say(
 			options,
-			{ running: false, reason, lockHolder: holder },
+			{
+				running: false,
+				reason,
+				...(desktop
+					? {
+							desktop: {
+								pid: desktop.pid,
+								...(desktop.version ? { version: desktop.version } : {}),
+							},
+						}
+					: {}),
+				lockHolder: holder,
+				...(linger ?? {}),
+			},
 			holder
 				? `${reason}\nLock: ${holder.mode} pid ${holder.pid}, since ${holder.startedAt}`
 				: reason
 		);
+		warnLinger(options, linger);
 		process.exitCode = ExitCode.NotRunning;
 	}
+}
+
+// ---------------------------------------------------------------------------
+// pianola
+// ---------------------------------------------------------------------------
+
+/**
+ * Turn headless host Pianola on or off, or report its state. A running host follows the setting
+ * change immediately; a stopped host reads it on start.
+ */
+export async function hostPianola(
+	state: string | undefined,
+	options: HostCommandOptions
+): Promise<void> {
+	if (state !== undefined && state !== 'on' && state !== 'off' && state !== 'status') {
+		fail(options, `"${state}" is not a state. Use on, off, or status.`, ExitCode.InvalidUsage);
+		return;
+	}
+	const { settingsFile } = resolveHostPaths(options);
+	if (state === 'on' || state === 'off') {
+		try {
+			writeSettingValueIn(path.dirname(settingsFile), HOST_PIANOLA_SETTING_KEY, state === 'on');
+		} catch (error) {
+			fail(options, `The setting was not written: ${errorText(error)}`);
+			return;
+		}
+	}
+	const enabled = readHostPianola(settingsFile);
+	say(
+		options,
+		{ enabled },
+		enabled
+			? 'Pianola on this host is on: it decides finished turns of agents covered by a driving Pianola scope, and answers only where the provider holds the chat to read-only.'
+			: 'Pianola on this host is off: finished turns wait for a connected desktop, or for you.'
+	);
+}
+
+// ---------------------------------------------------------------------------
+// endpoint
+// ---------------------------------------------------------------------------
+
+/**
+ * What `host endpoint --json` prints: the live bridge of this data directory, or that there is none.
+ * Either form carries `linger: false` and `lingerFix` when lingering is off on a Linux host, so
+ * `remote-host status` on the laptop can pass the warning on (discovery reads them).
+ */
+export type HostEndpointReport = ({ running: false } | ({ running: true } & HostEndpoint)) &
+	Partial<LingerOff>;
+
+/**
+ * Whether only the owner can read the discovery file. The token and the CLI secret in it grant
+ * full control of the host, so `endpoint` hands them out only while the file is as private as the
+ * writer made it (`0600`). Windows has no mode bits; the per-user AppData ACL does that job there.
+ */
+function discoveryFileIsOwnerOnly(file: string): boolean {
+	if (isWindows()) return true;
+	return (fs.statSync(file).mode & 0o077) === 0;
+}
+
+/**
+ * Print the endpoint of the host serving this data directory: its port, path token, CLI secret,
+ * version and pid. Pairing P1 of Federation (#1716): a laptop runs this over SSH on every connect
+ * and keeps the answer in memory, so SSH is the authentication and nothing is stored on the laptop.
+ * The token and the secret go to stdout under `--json` only, never to a log or an error message.
+ */
+export async function hostEndpoint(
+	options: HostCommandOptions,
+	overrides: Partial<HostCommandDeps> = {}
+): Promise<void> {
+	const deps = { ...defaultDeps, ...overrides };
+	const paths = resolveHostPaths(options);
+	const info = liveHost(paths.userDataDir, deps);
+	const linger = await deps.checkLinger();
+	if (!info) {
+		const report: HostEndpointReport = { running: false, ...(linger ?? {}) };
+		say(options, report, 'No host is running.');
+		warnLinger(options, linger);
+		process.exitCode = ExitCode.NotRunning;
+		return;
+	}
+	let ownerOnly: boolean;
+	try {
+		ownerOnly = discoveryFileIsOwnerOnly(paths.cliServerFile);
+	} catch (error) {
+		fail(options, `Could not read the permissions of ${paths.cliServerFile}: ${errorText(error)}`);
+		return;
+	}
+	if (!ownerOnly) {
+		fail(
+			options,
+			`${paths.cliServerFile} can be read by other users, so its token is not handed out. ` +
+				`Make it owner-only (chmod 600 "${paths.cliServerFile}"), or restart the host, which rewrites it owner-only.`
+		);
+		return;
+	}
+	const report: HostEndpointReport = {
+		running: true,
+		port: info.port,
+		token: info.token,
+		...(info.cliSecret !== undefined ? { cliSecret: info.cliSecret } : {}),
+		...(info.version !== undefined ? { version: info.version } : {}),
+		...(info.hostKind !== undefined ? { hostKind: info.hostKind } : {}),
+		pid: info.pid,
+		...(linger ?? {}),
+	};
+	// The human form leaves the token and the secret out: a terminal scrollback is a log.
+	say(
+		options,
+		report,
+		`Host endpoint: pid ${info.pid}, port ${info.port}${info.version ? `, version ${info.version}` : ''}. ` +
+			'Run with --json for the token and the CLI secret.'
+	);
+	warnLinger(options, linger);
 }
 
 // ---------------------------------------------------------------------------
@@ -520,7 +735,12 @@ export async function hostStop(
 		try {
 			reply = await deps.requestStop(userDataDir, { force: options.force });
 		} catch (error) {
-			fail(options, error instanceof Error ? error.message : String(error));
+			fail(
+				options,
+				isDesktopEcho(error)
+					? `${describeDesktopHost(info)} \`host stop\` stops a headless host only: quit the app to stop it.`
+					: errorText(error)
+			);
 			return;
 		}
 		if (reply.stopping || waitSeconds === undefined) break;

@@ -8,8 +8,12 @@
 // they publish whatever unrelated conversation the agent has open.
 
 import { resolveAgentId } from '../services/storage';
-import { withMaestroClient } from '../services/maestro-client';
-import { exitIfMaestroNotRunning } from '../services/session-command';
+import {
+	emitCodedError,
+	exitIfMaestroNotRunning,
+	sendSimpleCommand,
+} from '../services/session-command';
+import { errorText } from '../../shared/serializeError';
 
 interface GistCreateOptions {
 	description?: string;
@@ -26,19 +30,15 @@ interface GistCreateResponse {
 	code?: string;
 }
 
-function emitErrorJson(error: string, code: string): void {
-	const payload: GistCreateResponse = { success: false, error, code };
-	console.log(JSON.stringify(payload, null, 2));
-}
-
 export async function gistCreate(agentIdArg: string, options: GistCreateOptions): Promise<void> {
 	let agentId: string;
 	try {
 		agentId = resolveAgentId(agentIdArg);
 	} catch (error) {
-		const msg = error instanceof Error ? error.message : 'Unknown error';
-		emitErrorJson(msg, 'AGENT_NOT_FOUND');
-		process.exit(1);
+		return emitCodedError(
+			error instanceof Error ? error.message : 'Unknown error',
+			'AGENT_NOT_FOUND'
+		);
 	}
 
 	const description = options.description ?? '';
@@ -49,32 +49,28 @@ export async function gistCreate(agentIdArg: string, options: GistCreateOptions)
 	// caller named, and a gist is readable by anyone with the URL.
 	const agentSessionId = options.session?.trim();
 	if (options.session !== undefined && !agentSessionId) {
-		emitErrorJson('--session requires a non-empty session id', 'INVALID_SESSION');
-		process.exit(1);
+		return emitCodedError('--session requires a non-empty session id', 'INVALID_SESSION');
 	}
 
 	try {
-		const result = await withMaestroClient((client) =>
-			client.sendCommand<{
-				success: boolean;
-				gistUrl?: string;
-				error?: string;
-			}>(
-				{
-					type: 'create_gist',
-					sessionId: agentId,
-					description,
-					isPublic,
-					...(agentSessionId ? { agentSessionId } : {}),
-				},
-				'create_gist_result',
-				60000
-			)
+		const result = await sendSimpleCommand<{
+			success: boolean;
+			gistUrl?: string;
+			error?: string;
+		}>(
+			{
+				type: 'create_gist',
+				sessionId: agentId,
+				description,
+				isPublic,
+				...(agentSessionId ? { agentSessionId } : {}),
+			},
+			'create_gist_result',
+			60000
 		);
 
 		if (!result.success || !result.gistUrl) {
-			emitErrorJson(result.error ?? 'Failed to create gist', 'GIST_CREATE_FAILED');
-			process.exit(1);
+			return emitCodedError(result.error ?? 'Failed to create gist', 'GIST_CREATE_FAILED');
 		}
 
 		const response: GistCreateResponse = {
@@ -86,8 +82,6 @@ export async function gistCreate(agentIdArg: string, options: GistCreateOptions)
 		console.log(JSON.stringify(response, null, 2));
 	} catch (error) {
 		exitIfMaestroNotRunning(error, { json: true, indent: 2 });
-		const msg = error instanceof Error ? error.message : String(error);
-		emitErrorJson(`Gist creation failed: ${msg}`, 'GIST_CREATE_FAILED');
-		process.exit(1);
+		return emitCodedError(`Gist creation failed: ${errorText(error)}`, 'GIST_CREATE_FAILED');
 	}
 }

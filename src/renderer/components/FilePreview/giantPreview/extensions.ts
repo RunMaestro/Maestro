@@ -16,6 +16,7 @@ import {
 	foldGutter,
 	foldKeymap,
 } from '@codemirror/language';
+import { FLOATING_CONTROLS_CLEARANCE_PX } from '../shared/floatingControls';
 
 /**
  * Compose the base CodeMirror 6 extension set used by the Giant tier.
@@ -70,6 +71,10 @@ export function buildBaseExtensions(): Extension {
 			'.cm-content, .cm-line': {
 				overflowWrap: 'anywhere',
 				wordBreak: 'break-word',
+			},
+			// Lets the last line scroll clear of the pane's floating controls.
+			'.cm-content': {
+				paddingBottom: `${FLOATING_CONTROLS_CLEARANCE_PX}px`,
 			},
 		}),
 	];

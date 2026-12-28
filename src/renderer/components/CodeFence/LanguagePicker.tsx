@@ -6,6 +6,9 @@ import {
 	type BundledLanguageEntry as LanguageEntry,
 	getBundledLanguageEntries,
 } from '../../utils/shiki/highlighterManager';
+import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
+import { isImeComposing } from '../../utils/ime';
+import { useEventListener } from '../../hooks/utils/useEventListener';
 
 let cachedEntries: LanguageEntry[] | null = null;
 let cachedEntriesPromise: Promise<LanguageEntry[]> | null = null;
@@ -71,16 +74,15 @@ export const LanguagePicker = memo(function LanguagePicker({
 		};
 	}, [open]);
 
-	useEffect(() => {
-		if (!open) return;
-		const onMouseDown = (e: MouseEvent) => {
+	useEventListener(
+		'mousedown',
+		(e) => {
 			if (buttonRef.current?.contains(e.target as Node)) return;
 			if (popoverRef.current?.contains(e.target as Node)) return;
 			setOpen(false);
-		};
-		document.addEventListener('mousedown', onMouseDown);
-		return () => document.removeEventListener('mousedown', onMouseDown);
-	}, [open]);
+		},
+		{ target: document, enabled: open }
+	);
 
 	useEffect(() => {
 		if (open) {
@@ -143,7 +145,7 @@ export const LanguagePicker = memo(function LanguagePicker({
 				setSelectedIndex((i) => Math.max(i - 1, 0));
 				return;
 			}
-			if (e.key === 'Enter') {
+			if (e.key === 'Enter' && !isImeComposing(e)) {
 				e.preventDefault();
 				const choice = filtered[selectedIndex];
 				if (choice) handleSelect(choice.id);
@@ -181,14 +183,13 @@ export const LanguagePicker = memo(function LanguagePicker({
 						ref={popoverRef}
 						tabIndex={-1}
 						onKeyDown={handleKeyDown}
-						className="fixed z-[1000] rounded-lg shadow-xl overflow-hidden outline-none flex flex-col"
+						className="fixed z-[1000] rounded-lg overflow-hidden outline-none flex flex-col"
 						style={{
 							top: position.top,
 							left: position.left,
 							width: 280,
 							maxHeight: 320,
-							backgroundColor: theme.colors.bgSidebar,
-							border: `1px solid ${theme.colors.border}`,
+							...elevatedSurfaceStyle(theme),
 						}}
 					>
 						<div

@@ -118,6 +118,33 @@ export function dropZoneToSplit(
 	}
 }
 
+/** Half-region of a pane rect for an edge zone; the whole rect for center (swap). */
+export function highlightForZone(rect: DropRect, zone: DropZone): DropRect {
+	const half = 0.5;
+	switch (zone) {
+		case 'left':
+			return { left: rect.left, top: rect.top, width: rect.width * half, height: rect.height };
+		case 'right':
+			return {
+				left: rect.left + rect.width * half,
+				top: rect.top,
+				width: rect.width * half,
+				height: rect.height,
+			};
+		case 'top':
+			return { left: rect.left, top: rect.top, width: rect.width, height: rect.height * half };
+		case 'bottom':
+			return {
+				left: rect.left,
+				top: rect.top + rect.height * half,
+				width: rect.width,
+				height: rect.height * half,
+			};
+		default:
+			return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+	}
+}
+
 /** Compare two tab refs by type + id (leaves reference tabs by value, not identity). */
 export function sameTabRef(a: UnifiedTabRef, b: UnifiedTabRef): boolean {
 	return a.type === b.type && a.id === b.id;
@@ -270,6 +297,22 @@ export function findLeafByTabRef(
 		if (found) return found;
 	}
 	return null;
+}
+
+/**
+ * `layout` with every leaf that shows `from` showing `to` instead (a tab whose id changed). The
+ * same reference back when no leaf shows `from`.
+ */
+export function retargetLeafTab(
+	layout: PanelLayoutNode,
+	from: UnifiedTabRef,
+	to: UnifiedTabRef
+): PanelLayoutNode {
+	if (layout.kind === 'leaf') return sameTabRef(layout.tab, from) ? { ...layout, tab: to } : layout;
+	const children = layout.children.map((child) => retargetLeafTab(child, from, to));
+	return children.every((child, i) => child === layout.children[i])
+		? layout
+		: { ...layout, children };
 }
 
 /** Find the leaf whose node id is `leafId`, or null if none matches. */
@@ -883,12 +926,18 @@ function activateRestoredPane(session: Session, groupId: string, ref: UnifiedTab
  * rather than restoring one, so pulling it into a rebuilt group would yank a live
  * tab out of wherever the user currently has it.
  *
+ * `index` reopens a deeper entry of the stack (`maestro-cli tab reopen`); the
+ * default 0 is the Cmd+Shift+T head.
+ *
  * Lives here rather than beside `reopenUnifiedClosedTab` because tabHelpers
  * must not import this module (it would close an import cycle).
  */
-export function reopenClosedTabWithTiling(session: Session): ReopenUnifiedClosedTabResult | null {
-	const placement = session.unifiedClosedTabHistory?.[0]?.tilePlacement;
-	const result = reopenUnifiedClosedTab(session);
+export function reopenClosedTabWithTiling(
+	session: Session,
+	index = 0
+): ReopenUnifiedClosedTabResult | null {
+	const placement = session.unifiedClosedTabHistory?.[index]?.tilePlacement;
+	const result = reopenUnifiedClosedTab(session, index);
 	if (!result || !placement || result.wasDuplicate) return result;
 
 	const tiled = restoreTilePlacement(result.session, placement, {
@@ -1403,7 +1452,7 @@ function pruneLayoutToLiveTabs(
  * pointer. Does NOT touch activeGroupId (callers clear it as part of the dissolve).
  * A `group` ref (never a leaf) yields an empty patch.
  */
-function standaloneFocusPatch(ref: UnifiedTabRef): Partial<Session> {
+export function standaloneFocusPatch(ref: UnifiedTabRef): Partial<Session> {
 	switch (ref.type) {
 		case 'ai':
 			return {

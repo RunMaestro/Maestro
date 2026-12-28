@@ -1,15 +1,17 @@
 import { useSessionStore, updateSessionWith } from '../stores/sessionStore';
+import { isWebDesktop } from '../utils/runtimeContext';
 import { canonicalJson } from '../../shared/canonicalJson';
 import {
 	commitTranslationSession,
 	translationSessionTabs,
 	migrationHoldsTurns,
 } from '../../shared/maestro-lib/translation/session';
+import { switchAgentProvider } from '../../shared/maestro-lib/agents/providerSwap';
 import type {
 	TranslationReport,
 	TranslationRequest,
 } from '../../shared/maestro-lib/translation/types';
-import type { Session } from '../types';
+import type { Session, ToolType } from '../types';
 
 const pending = new Map<string, Promise<TranslationReport>>();
 
@@ -57,7 +59,11 @@ async function applyReport(agentId: string, report: TranslationReport): Promise<
 	if (!report.success || report.result?.state !== 'committed' || !report.plan) return;
 	const result = report.result;
 	// The host resolves the destination account, config and binding. Never infer them in the renderer.
-	const stored = (await window.maestro.sessions.getAll()).find((s: any) => s.id === agentId) as any;
+	// On web-desktop/Lite, use getBootstrap() so we don't download full multi-MB transcripts just to read metadata.
+	const allStored = isWebDesktop()
+		? await window.maestro.sessions.getBootstrap()
+		: await window.maestro.sessions.getAll();
+	const stored = allStored.find((s: any) => s.id === agentId) as any;
 	updateSessionWith(agentId, (s) => {
 		// The lifecycle push can reach this renderer before the IPC reply.
 		const updated = commitTranslationSession(
@@ -65,7 +71,7 @@ async function applyReport(agentId: string, report: TranslationReport): Promise<
 			report.plan!.destination.provider,
 			report.plan!.id,
 			result.mappings,
-			stored?.providerTranslationKnowledgeDirectory,
+			stored?.projectKnowledge,
 			report.plan!.source.provider
 		);
 		return {
@@ -171,6 +177,33 @@ export async function requestProviderTranslation(
 	} catch (error) {
 		return { success: false, error: error instanceof Error ? error.message : String(error) };
 	}
+}
+
+/**
+ * Switch an agent's provider WITHOUT converting memory or session history.
+ *
+ * Every tab keeps its transcript. Each tab's provider session is parked under
+ * the old provider (switching back resumes it) and its next turn starts a fresh
+ * conversation on the new one. Agent-level overrides are parked the same way.
+ * Refused while a conversion is in flight for the agent, since that operation
+ * owns the provider fields until it settles.
+ *
+ * Returns one line per piece of state that could not be parked.
+ */
+export function switchProviderWithoutConversion(agentId: string, destination: ToolType): string[] {
+	const session = useSessionStore.getState().sessions.find((s) => s.id === agentId);
+	if (!session) throw new Error('Agent not found');
+	if (pending.has(agentId) || migrationHoldsTurns(session.providerMigration))
+		throw new Error('A provider conversion is in progress for this agent. Wait for it to finish.');
+	if (session.toolType === destination) return [];
+	let notices: string[] = [];
+	updateSessionWith(agentId, (s) => {
+		const { agent, unparked } = switchAgentProvider(s, destination);
+		notices = unparked.map((item) => item.message);
+		// A settled conversion record describes a provider move this switch replaces.
+		return { ...agent, providerMigration: undefined };
+	});
+	return notices;
 }
 
 /** Persisted deferrals survive reload; newly discovered warnings still require review. */

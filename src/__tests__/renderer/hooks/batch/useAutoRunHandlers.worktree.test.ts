@@ -14,9 +14,16 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
-import { useAutoRunHandlers } from '../../../../renderer/hooks';
+import { useAutoRunHandlers } from '../../../../renderer/hooks/batch/useAutoRunHandlers';
 import type { Session, BatchRunConfig } from '../../../../renderer/types';
 import { createMockSession as baseCreateMockSession } from '../../../helpers/mockSession';
+import {
+	createAutoRunDeps,
+	createWorktreeAutoRunSession as createMockSession,
+	mountAutoRunHandlers,
+	runWorktreeStartBatch,
+	seedActiveSession,
+} from './autoRunTestHelpers';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 
@@ -56,58 +63,7 @@ import {
 	clearRecentlyCreatedWorktreePath,
 } from '../../../../renderer/utils/worktreeDedup';
 
-// ============================================================================
-// Helpers
-// ============================================================================
-
-// Thin wrapper: seeds a worktree parent with auto run content so batch
-// handlers can exercise worktree creation.
-const createMockSession = (overrides: Partial<Session> = {}): Session =>
-	baseCreateMockSession({
-		id: 'parent-session-1',
-		name: 'Parent Agent',
-		cwd: '/projects/my-repo',
-		fullPath: '/projects/my-repo',
-		projectRoot: '/projects/my-repo',
-		isGitRepo: true,
-		autoRunFolderPath: '/projects/autorun-docs',
-		autoRunSelectedFile: 'Phase 1',
-		autoRunContent: '# Phase 1',
-		autoRunContentVersion: 1,
-		autoRunMode: 'edit',
-		worktreeConfig: { basePath: '/projects/worktrees', watchEnabled: false },
-		...overrides,
-	});
-
-/** Seed useSessionStore so handlers resolve Session via selectActiveSession(getState()). */
-function seedActiveSession(session: Session | null, extraSessions: Session[] = []) {
-	if (!session) {
-		useSessionStore.setState({ sessions: [], activeSessionId: null } as any);
-		return;
-	}
-	const byId = new Map<string, Session>();
-	for (const s of extraSessions) byId.set(s.id, s);
-	byId.set(session.id, session);
-	useSessionStore.setState({
-		sessions: Array.from(byId.values()),
-		activeSessionId: session.id,
-	} as any);
-}
-
-const createMockDeps = () => ({
-	setSessions: vi.fn(),
-	setAutoRunDocumentList: vi.fn(),
-	setAutoRunDocumentTree: vi.fn(),
-	setAutoRunIsLoadingDocuments: vi.fn(),
-	setAutoRunSetupModalOpen: vi.fn(),
-	setBatchRunnerModalOpen: vi.fn(),
-	setActiveRightTab: vi.fn(),
-	setRightPanelOpen: vi.fn(),
-	setActiveFocus: vi.fn(),
-	setSuccessFlashNotification: vi.fn(),
-	autoRunDocumentList: ['Phase 1', 'Phase 2'],
-	startBatchRun: vi.fn(),
-});
+const createMockDeps = () => createAutoRunDeps({ autoRunDocumentList: ['Phase 1', 'Phase 2'] });
 
 const baseDocuments = [
 	{ id: '1', filename: 'Phase 1', resetOnCompletion: false, isDuplicate: false },
@@ -139,7 +95,6 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 	describe('no worktreeTarget (regression)', () => {
 		it('dispatches to activeSession.id when worktreeTarget is undefined', async () => {
 			const session = createMockSession();
-			const deps = createMockDeps();
 
 			const config: BatchRunConfig = {
 				documents: baseDocuments,
@@ -147,12 +102,7 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 				loopEnabled: false,
 			};
 
-			seedActiveSession(session);
-			const { result } = renderHook(() => useAutoRunHandlers(deps));
-
-			await act(async () => {
-				await result.current.handleStartBatchRun(config);
-			});
+			const { deps: deps } = await runWorktreeStartBatch(session, config);
 
 			expect(deps.startBatchRun).toHaveBeenCalledOnce();
 			expect(deps.startBatchRun).toHaveBeenCalledWith(
@@ -164,10 +114,7 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 		});
 
 		it('uses activeSession.autoRunFolderPath regardless of worktree presence', async () => {
-			const session = createMockSession({
-				autoRunFolderPath: '/shared/docs',
-			});
-			const deps = createMockDeps();
+			const session = createMockSession({ autoRunFolderPath: '/shared/docs' });
 
 			const config: BatchRunConfig = {
 				documents: baseDocuments,
@@ -175,12 +122,7 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 				loopEnabled: false,
 			};
 
-			seedActiveSession(session);
-			const { result } = renderHook(() => useAutoRunHandlers(deps));
-
-			await act(async () => {
-				await result.current.handleStartBatchRun(config);
-			});
+			const { deps: deps } = await runWorktreeStartBatch(session, config);
 
 			expect(deps.startBatchRun).toHaveBeenCalledWith('parent-session-1', config, '/shared/docs');
 		});
@@ -233,9 +175,7 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 		});
 
 		it('still uses activeSession.autoRunFolderPath for document source', async () => {
-			const session = createMockSession({
-				autoRunFolderPath: '/my/autorun/folder',
-			});
+			const session = createMockSession({ autoRunFolderPath: '/my/autorun/folder' });
 			const deps = createMockDeps();
 
 			// Populate store with target session
@@ -308,7 +248,6 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 
 		it('falls back to active session with warning toast when target session is removed', async () => {
 			const session = createMockSession();
-			const deps = createMockDeps();
 
 			// Store has NO sessions matching the target ID (session was removed)
 			useSessionStore.setState({
@@ -327,12 +266,7 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 				},
 			};
 
-			seedActiveSession(session);
-			const { result } = renderHook(() => useAutoRunHandlers(deps));
-
-			await act(async () => {
-				await result.current.handleStartBatchRun(config);
-			});
+			const { deps: deps } = await runWorktreeStartBatch(session, config);
 
 			// Should fall back to active session
 			expect(deps.startBatchRun).toHaveBeenCalledWith(
@@ -557,7 +491,6 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 	describe('create-new mode', () => {
 		it('calls worktreeSetup with correct arguments', async () => {
 			const session = createMockSession();
-			const deps = createMockDeps();
 
 			vi.mocked(window.maestro.git.worktreeSetup).mockResolvedValue({
 				success: true,
@@ -576,12 +509,7 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 				},
 			};
 
-			seedActiveSession(session);
-			const { result } = renderHook(() => useAutoRunHandlers(deps));
-
-			await act(async () => {
-				await result.current.handleStartBatchRun(config);
-			});
+			const { deps: deps } = await runWorktreeStartBatch(session, config);
 
 			expect(window.maestro.git.worktreeSetup).toHaveBeenCalledWith(
 				'/projects/my-repo',
@@ -596,7 +524,6 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 			// Regression: typing "Cue Dashboard" used to flow straight to git, which
 			// rejected it with "fatal: 'Cue Dashboard' is not a valid branch name".
 			const session = createMockSession();
-			const deps = createMockDeps();
 
 			vi.mocked(window.maestro.git.worktreeSetup).mockResolvedValue({
 				success: true,
@@ -615,12 +542,7 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 				},
 			};
 
-			seedActiveSession(session);
-			const { result } = renderHook(() => useAutoRunHandlers(deps));
-
-			await act(async () => {
-				await result.current.handleStartBatchRun(config);
-			});
+			const { deps: deps } = await runWorktreeStartBatch(session, config);
 
 			expect(window.maestro.git.worktreeSetup).toHaveBeenCalledWith(
 				'/projects/my-repo',
@@ -633,7 +555,6 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 
 		it('adds a new session to the store with correct parentSessionId', async () => {
 			const session = createMockSession();
-			const deps = createMockDeps();
 
 			vi.mocked(window.maestro.git.worktreeSetup).mockResolvedValue({
 				success: true,
@@ -652,12 +573,7 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 				},
 			};
 
-			seedActiveSession(session);
-			const { result } = renderHook(() => useAutoRunHandlers(deps));
-
-			await act(async () => {
-				await result.current.handleStartBatchRun(config);
-			});
+			const { deps: deps } = await runWorktreeStartBatch(session, config);
 
 			// Session should be added to the store
 			const sessions = useSessionStore.getState().sessions;
@@ -670,7 +586,6 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 
 		it('dispatches startBatchRun with the new session ID', async () => {
 			const session = createMockSession();
-			const deps = createMockDeps();
 
 			vi.mocked(window.maestro.git.worktreeSetup).mockResolvedValue({
 				success: true,
@@ -689,12 +604,7 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 				},
 			};
 
-			seedActiveSession(session);
-			const { result } = renderHook(() => useAutoRunHandlers(deps));
-
-			await act(async () => {
-				await result.current.handleStartBatchRun(config);
-			});
+			const { deps: deps } = await runWorktreeStartBatch(session, config);
 
 			expect(deps.startBatchRun).toHaveBeenCalledOnce();
 			const [targetId, , folderPath] = deps.startBatchRun.mock.calls[0];
@@ -706,7 +616,6 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 
 		it('expands parent worktrees when new session is added', async () => {
 			const session = createMockSession();
-			const deps = createMockDeps();
 
 			// Pre-populate store with the parent session
 			useSessionStore.setState({
@@ -731,12 +640,7 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 				},
 			};
 
-			seedActiveSession(session);
-			const { result } = renderHook(() => useAutoRunHandlers(deps));
-
-			await act(async () => {
-				await result.current.handleStartBatchRun(config);
-			});
+			const { deps: deps } = await runWorktreeStartBatch(session, config);
 
 			// Parent session should have worktreesExpanded set
 			const sessions = useSessionStore.getState().sessions;
@@ -746,7 +650,6 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 
 		it('uses existingPath and dispatches when branch is already attached to a worktree', async () => {
 			const session = createMockSession();
-			const deps = createMockDeps();
 
 			vi.mocked(window.maestro.git.worktreeSetup).mockResolvedValue({
 				success: true,
@@ -771,12 +674,7 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 				},
 			};
 
-			seedActiveSession(session);
-			const { result } = renderHook(() => useAutoRunHandlers(deps));
-
-			await act(async () => {
-				await result.current.handleStartBatchRun(config);
-			});
+			const { deps: deps } = await runWorktreeStartBatch(session, config);
 
 			// Session was added against the resolved existing path, not the requested one
 			const sessions = useSessionStore.getState().sessions;
@@ -1021,7 +919,6 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 	describe('create-new with PR creation', () => {
 		it('populates config.worktree when createPROnCompletion is true', async () => {
 			const session = createMockSession();
-			const deps = createMockDeps();
 
 			vi.mocked(window.maestro.git.worktreeSetup).mockResolvedValue({
 				success: true,
@@ -1040,12 +937,7 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 				},
 			};
 
-			seedActiveSession(session);
-			const { result } = renderHook(() => useAutoRunHandlers(deps));
-
-			await act(async () => {
-				await result.current.handleStartBatchRun(config);
-			});
+			const { deps: deps } = await runWorktreeStartBatch(session, config);
 
 			expect(config.worktree).toEqual({
 				enabled: true,
@@ -1058,7 +950,6 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 
 		it('does not populate config.worktree when createPROnCompletion is false', async () => {
 			const session = createMockSession();
-			const deps = createMockDeps();
 
 			vi.mocked(window.maestro.git.worktreeSetup).mockResolvedValue({
 				success: true,
@@ -1077,19 +968,13 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 				},
 			};
 
-			seedActiveSession(session);
-			const { result } = renderHook(() => useAutoRunHandlers(deps));
-
-			await act(async () => {
-				await result.current.handleStartBatchRun(config);
-			});
+			const { deps: deps } = await runWorktreeStartBatch(session, config);
 
 			expect(config.worktree).toBeUndefined();
 		});
 
 		it('defaults prTargetBranch to "main" when baseBranch is not specified', async () => {
 			const session = createMockSession();
-			const deps = createMockDeps();
 
 			vi.mocked(window.maestro.git.worktreeSetup).mockResolvedValue({
 				success: true,
@@ -1108,12 +993,7 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 				},
 			};
 
-			seedActiveSession(session);
-			const { result } = renderHook(() => useAutoRunHandlers(deps));
-
-			await act(async () => {
-				await result.current.handleStartBatchRun(config);
-			});
+			const { deps: deps } = await runWorktreeStartBatch(session, config);
 
 			expect(config.worktree?.prTargetBranch).toBe('main');
 		});
@@ -1126,7 +1006,6 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 	describe('create-new failure', () => {
 		it('does not call startBatchRun when worktreeSetup fails', async () => {
 			const session = createMockSession();
-			const deps = createMockDeps();
 
 			vi.mocked(window.maestro.git.worktreeSetup).mockResolvedValue({
 				success: false,
@@ -1145,19 +1024,13 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 				},
 			};
 
-			seedActiveSession(session);
-			const { result } = renderHook(() => useAutoRunHandlers(deps));
-
-			await act(async () => {
-				await result.current.handleStartBatchRun(config);
-			});
+			const { deps: deps } = await runWorktreeStartBatch(session, config);
 
 			expect(deps.startBatchRun).not.toHaveBeenCalled();
 		});
 
 		it('shows error toast when worktreeSetup fails', async () => {
 			const session = createMockSession();
-			const deps = createMockDeps();
 
 			vi.mocked(window.maestro.git.worktreeSetup).mockResolvedValue({
 				success: false,
@@ -1175,12 +1048,7 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 				},
 			};
 
-			seedActiveSession(session);
-			const { result } = renderHook(() => useAutoRunHandlers(deps));
-
-			await act(async () => {
-				await result.current.handleStartBatchRun(config);
-			});
+			const { deps: deps } = await runWorktreeStartBatch(session, config);
 
 			expect(notifyToast).toHaveBeenCalledWith(
 				expect.objectContaining({
@@ -1193,7 +1061,6 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 
 		it('does not add a session to the store when worktreeSetup fails', async () => {
 			const session = createMockSession();
-			const deps = createMockDeps();
 
 			vi.mocked(window.maestro.git.worktreeSetup).mockResolvedValue({
 				success: false,
@@ -1211,12 +1078,7 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 				},
 			};
 
-			seedActiveSession(session);
-			const { result } = renderHook(() => useAutoRunHandlers(deps));
-
-			await act(async () => {
-				await result.current.handleStartBatchRun(config);
-			});
+			const { deps: deps } = await runWorktreeStartBatch(session, config);
 
 			const sessions = useSessionStore.getState().sessions;
 			// Parent must be seeded for the handler; failure must not spawn a worktree child.
@@ -1227,7 +1089,6 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 
 		it('handles unexpected exception from worktreeSetup gracefully', async () => {
 			const session = createMockSession();
-			const deps = createMockDeps();
 
 			vi.mocked(window.maestro.git.worktreeSetup).mockRejectedValue(
 				new Error('IPC channel closed')
@@ -1244,12 +1105,7 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 				},
 			};
 
-			seedActiveSession(session);
-			const { result } = renderHook(() => useAutoRunHandlers(deps));
-
-			await act(async () => {
-				await result.current.handleStartBatchRun(config);
-			});
+			const { deps: deps } = await runWorktreeStartBatch(session, config);
 
 			expect(deps.startBatchRun).not.toHaveBeenCalled();
 			expect(notifyToast).toHaveBeenCalledWith(
@@ -1269,7 +1125,6 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 	describe('existing-closed mode', () => {
 		it('creates a session from the worktree path and dispatches to it', async () => {
 			const session = createMockSession();
-			const deps = createMockDeps();
 
 			vi.mocked(gitService.getBranches).mockResolvedValue(['main', 'feature-old']);
 
@@ -1284,12 +1139,7 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 				},
 			};
 
-			seedActiveSession(session);
-			const { result } = renderHook(() => useAutoRunHandlers(deps));
-
-			await act(async () => {
-				await result.current.handleStartBatchRun(config);
-			});
+			const { deps: deps } = await runWorktreeStartBatch(session, config);
 
 			// Should NOT call worktreeSetup - worktree already exists on disk
 			expect(window.maestro.git.worktreeSetup).not.toHaveBeenCalled();
@@ -1308,7 +1158,6 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 
 		it('derives branch name from the worktree path', async () => {
 			const session = createMockSession();
-			const deps = createMockDeps();
 
 			vi.mocked(gitService.getBranches).mockResolvedValue([]);
 
@@ -1323,12 +1172,7 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 				},
 			};
 
-			seedActiveSession(session);
-			const { result } = renderHook(() => useAutoRunHandlers(deps));
-
-			await act(async () => {
-				await result.current.handleStartBatchRun(config);
-			});
+			const { deps: deps } = await runWorktreeStartBatch(session, config);
 
 			const sessions = useSessionStore.getState().sessions;
 			const newSession = sessions.find((s) => s.cwd === '/deep/nested/path/my-feature');
@@ -1339,7 +1183,6 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 
 		it('populates config.worktree for PR creation when requested', async () => {
 			const session = createMockSession();
-			const deps = createMockDeps();
 
 			vi.mocked(gitService.getBranches).mockResolvedValue(['main', 'pr-feature']);
 
@@ -1355,12 +1198,7 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 				},
 			};
 
-			seedActiveSession(session);
-			const { result } = renderHook(() => useAutoRunHandlers(deps));
-
-			await act(async () => {
-				await result.current.handleStartBatchRun(config);
-			});
+			const { deps: deps } = await runWorktreeStartBatch(session, config);
 
 			expect(config.worktree).toEqual({
 				enabled: true,
@@ -1373,7 +1211,6 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 
 		it('handles getBranches failure gracefully (non-fatal)', async () => {
 			const session = createMockSession();
-			const deps = createMockDeps();
 
 			vi.mocked(gitService.getBranches).mockRejectedValue(new Error('git not found'));
 
@@ -1388,12 +1225,7 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 				},
 			};
 
-			seedActiveSession(session);
-			const { result } = renderHook(() => useAutoRunHandlers(deps));
-
-			await act(async () => {
-				await result.current.handleStartBatchRun(config);
-			});
+			const { deps: deps } = await runWorktreeStartBatch(session, config);
 
 			// Should still dispatch - git info is nice-to-have
 			expect(deps.startBatchRun).toHaveBeenCalledOnce();
@@ -1412,10 +1244,7 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 				host: 'dev.example.com',
 				user: 'deploy',
 			};
-			const session = createMockSession({
-				sessionSshRemoteConfig: sshConfig,
-			});
-			const deps = createMockDeps();
+			const session = createMockSession({ sessionSshRemoteConfig: sshConfig });
 
 			vi.mocked(gitService.getBranches).mockResolvedValue(['main']);
 
@@ -1430,12 +1259,7 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 				},
 			};
 
-			seedActiveSession(session);
-			const { result } = renderHook(() => useAutoRunHandlers(deps));
-
-			await act(async () => {
-				await result.current.handleStartBatchRun(config);
-			});
+			const { deps: deps } = await runWorktreeStartBatch(session, config);
 
 			const sessions = useSessionStore.getState().sessions;
 			const newSession = sessions.find((s) => s.cwd === '/remote/worktrees/ssh-feature');
@@ -1455,7 +1279,6 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 	describe('worktree dedup (prevents duplicate sessions)', () => {
 		it('marks the path before AND after worktreeSetup for create-new (re-mark covers the slow getBranches window)', async () => {
 			const session = createMockSession();
-			const deps = createMockDeps();
 
 			const callOrder: string[] = [];
 			vi.mocked(markWorktreePathAsRecentlyCreated).mockImplementation(() => {
@@ -1479,12 +1302,7 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 				},
 			};
 
-			seedActiveSession(session);
-			const { result } = renderHook(() => useAutoRunHandlers(deps));
-
-			await act(async () => {
-				await result.current.handleStartBatchRun(config);
-			});
+			const { deps: deps } = await runWorktreeStartBatch(session, config);
 
 			// First mark guards against an immediate addDir; the second restarts the
 			// TTL from after the (potentially slow) `git worktree add` so the mark is
@@ -1501,7 +1319,6 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 
 		it('clears recently created path when worktreeSetup fails', async () => {
 			const session = createMockSession();
-			const deps = createMockDeps();
 
 			vi.mocked(window.maestro.git.worktreeSetup).mockResolvedValue({
 				success: false,
@@ -1519,12 +1336,7 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 				},
 			};
 
-			seedActiveSession(session);
-			const { result } = renderHook(() => useAutoRunHandlers(deps));
-
-			await act(async () => {
-				await result.current.handleStartBatchRun(config);
-			});
+			const { deps: deps } = await runWorktreeStartBatch(session, config);
 
 			expect(clearRecentlyCreatedWorktreePath).toHaveBeenCalledWith(
 				'/projects/worktrees/fail-dedup'
@@ -1533,7 +1345,6 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 
 		it('does NOT mark path for existing-closed mode (no disk creation)', async () => {
 			const session = createMockSession();
-			const deps = createMockDeps();
 
 			vi.mocked(gitService.getBranches).mockResolvedValue(['main']);
 
@@ -1548,12 +1359,7 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 				},
 			};
 
-			seedActiveSession(session);
-			const { result } = renderHook(() => useAutoRunHandlers(deps));
-
-			await act(async () => {
-				await result.current.handleStartBatchRun(config);
-			});
+			const { deps: deps } = await runWorktreeStartBatch(session, config);
 
 			expect(markWorktreePathAsRecentlyCreated).not.toHaveBeenCalled();
 		});
@@ -1565,10 +1371,7 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 
 	describe('SSH remote integration', () => {
 		it('passes sshRemoteId to worktreeSetup for create-new mode', async () => {
-			const session = createMockSession({
-				sshRemoteId: 'remote-host-1',
-			});
-			const deps = createMockDeps();
+			const session = createMockSession({ sshRemoteId: 'remote-host-1' });
 
 			vi.mocked(window.maestro.git.worktreeSetup).mockResolvedValue({
 				success: true,
@@ -1587,12 +1390,7 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 				},
 			};
 
-			seedActiveSession(session);
-			const { result } = renderHook(() => useAutoRunHandlers(deps));
-
-			await act(async () => {
-				await result.current.handleStartBatchRun(config);
-			});
+			const { deps: deps } = await runWorktreeStartBatch(session, config);
 
 			expect(window.maestro.git.worktreeSetup).toHaveBeenCalledWith(
 				'/projects/my-repo',
@@ -1613,7 +1411,6 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 					user: 'user',
 				},
 			});
-			const deps = createMockDeps();
 
 			vi.mocked(window.maestro.git.worktreeSetup).mockResolvedValue({
 				success: true,
@@ -1632,12 +1429,7 @@ describe('handleStartBatchRun - worktree dispatch integration', () => {
 				},
 			};
 
-			seedActiveSession(session);
-			const { result } = renderHook(() => useAutoRunHandlers(deps));
-
-			await act(async () => {
-				await result.current.handleStartBatchRun(config);
-			});
+			const { deps: deps } = await runWorktreeStartBatch(session, config);
 
 			expect(window.maestro.git.worktreeSetup).toHaveBeenCalledWith(
 				'/projects/my-repo',

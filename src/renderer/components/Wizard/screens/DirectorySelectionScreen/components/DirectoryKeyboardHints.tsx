@@ -1,33 +1,25 @@
 import type { Theme } from '../../../../../types';
+import { Keycap } from '../../../../ui/Keycap';
 
 export function DirectoryKeyboardHints({ theme }: { theme: Theme }): JSX.Element {
 	return (
 		<div className="flex justify-center gap-6">
 			<span className="text-xs flex items-center gap-1" style={{ color: theme.colors.textDim }}>
-				<kbd
-					className="px-1.5 py-0.5 rounded text-xs"
-					style={{ backgroundColor: theme.colors.border }}
-				>
+				<Keycap theme={theme} size="sm">
 					Tab
-				</kbd>
+				</Keycap>
 				Navigate
 			</span>
 			<span className="text-xs flex items-center gap-1" style={{ color: theme.colors.textDim }}>
-				<kbd
-					className="px-1.5 py-0.5 rounded text-xs"
-					style={{ backgroundColor: theme.colors.border }}
-				>
+				<Keycap theme={theme} size="sm">
 					Enter
-				</kbd>
+				</Keycap>
 				Continue
 			</span>
 			<span className="text-xs flex items-center gap-1" style={{ color: theme.colors.textDim }}>
-				<kbd
-					className="px-1.5 py-0.5 rounded text-xs"
-					style={{ backgroundColor: theme.colors.border }}
-				>
+				<Keycap theme={theme} size="sm">
 					Esc
-				</kbd>
+				</Keycap>
 				Exit Wizard
 			</span>
 		</div>

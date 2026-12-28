@@ -43,7 +43,7 @@ function toEngineCommand(message: WebClientMessage): QuickChatCommand | { error:
 			return { type: 'setPersistent', persistent: message.persistent !== false };
 		case 'tab': {
 			const choice = parseQuickChatTabChoice(message.tab);
-			if (!choice) return { error: 'Give a tab id, new, or auto' };
+			if (!choice) return { error: 'Give a tab id, new, auto, daily, or yesterday' };
 			return { type: 'setTab', choice };
 		}
 		case 'thinking': {
@@ -64,6 +64,8 @@ function toEngineCommand(message: WebClientMessage): QuickChatCommand | { error:
 			return { type: 'stop' };
 		case 'new-tab':
 			return { type: 'moveToNewTab', ...messageIdOf(message) };
+		case 'steer':
+			return { type: 'steer', ...messageIdOf(message) };
 		default:
 			return null;
 	}
@@ -91,9 +93,9 @@ export function handleQuickChat(
 		reply({ success: true, status: controller.getStatus() });
 		return;
 	}
-	if (action === 'show' || action === 'hide' || action === 'toggle') {
+	if (action === 'show' || action === 'hide' || action === 'toggle' || action === 'return') {
 		const status = controller.windowAction(action);
-		if (!status.enabled && action !== 'hide') {
+		if (!status.enabled && action !== 'hide' && action !== 'return') {
 			reply({ success: false, error: 'Quick Chat is turned off in Encore Features', status });
 			return;
 		}

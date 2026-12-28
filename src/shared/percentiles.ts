@@ -52,6 +52,42 @@ export function computePercentiles(values: number[]): DurationPercentiles {
 }
 
 /**
+ * {@link computePercentiles} over values that carry a run count (`value` to
+ * `count`), for data stored as a histogram. Gives the same answer as repeating
+ * each value `count` times, without building that array.
+ */
+export function computeWeightedPercentiles(
+	counts: ReadonlyMap<number, number>
+): DurationPercentiles {
+	const entries = Array.from(counts)
+		.filter(([, count]) => count > 0)
+		.sort(([a], [b]) => a - b);
+	if (entries.length === 0) return emptyPercentiles();
+	const total = entries.reduce((sum, [, count]) => sum + count, 0);
+	const max = entries[entries.length - 1][0];
+	const at = (p: number): number => {
+		// The rank `percentileOfSorted` picks, found by walking the counts.
+		const rank = Math.min(total - 1, Math.max(0, Math.floor((p / 100) * total)));
+		let seen = 0;
+		for (const [value, count] of entries) {
+			seen += count;
+			if (rank < seen) return value;
+		}
+		return max;
+	};
+	return {
+		count: total,
+		min: entries[0][0],
+		p50: at(50),
+		p75: at(75),
+		p90: at(90),
+		p95: at(95),
+		p99: at(99),
+		max,
+	};
+}
+
+/**
  * Same as {@link computePercentiles} but for an array already sorted ascending.
  * Lets callers that group large datasets sort once and slice, instead of
  * re-sorting per group.

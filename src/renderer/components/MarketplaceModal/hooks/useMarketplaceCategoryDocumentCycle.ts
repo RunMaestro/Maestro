@@ -1,5 +1,5 @@
 import type { MarketplacePlaybook } from '../../../../shared/marketplace-types';
-import { useEventListener } from '../../../hooks/utils/useEventListener';
+import { useBracketCycle } from '../../../hooks/utils/useBracketTabCycle';
 import { getCycledDocumentFilename } from '../helpers';
 
 export interface UseMarketplaceCategoryDocumentCycleParams {
@@ -23,35 +23,20 @@ export function useMarketplaceCategoryDocumentCycle({
 	onCategoryChange,
 	onSelectDocument,
 }: UseMarketplaceCategoryDocumentCycleParams): void {
-	useEventListener(
-		'keydown',
-		(event) => {
-			const e = event as KeyboardEvent;
-			if (!(e.metaKey || e.ctrlKey) || !e.shiftKey || (e.key !== '[' && e.key !== ']')) {
-				return;
-			}
+	useBracketCycle((step) => {
+		if (showDetailView && selectedPlaybook) {
+			const newDoc = getCycledDocumentFilename(
+				selectedPlaybook,
+				selectedDocFilename,
+				step === -1 ? 'previous' : 'next'
+			);
+			onSelectDocument(newDoc);
+			return;
+		}
 
-			e.preventDefault();
-
-			if (showDetailView && selectedPlaybook) {
-				const newDoc = getCycledDocumentFilename(
-					selectedPlaybook,
-					selectedDocFilename,
-					e.key === '[' ? 'previous' : 'next'
-				);
-				onSelectDocument(newDoc);
-				return;
-			}
-
-			const currentIndex = categories.indexOf(selectedCategory);
-			if (e.key === '[') {
-				const newIndex = Math.max(0, currentIndex - 1);
-				onCategoryChange(categories[newIndex]);
-			} else {
-				const newIndex = Math.min(categories.length - 1, currentIndex + 1);
-				onCategoryChange(categories[newIndex]);
-			}
-		},
-		{ enabled: isOpen }
-	);
+		// Categories stop at the ends rather than wrapping.
+		const currentIndex = categories.indexOf(selectedCategory);
+		const newIndex = Math.max(0, Math.min(categories.length - 1, currentIndex + step));
+		onCategoryChange(categories[newIndex]);
+	}, isOpen);
 }

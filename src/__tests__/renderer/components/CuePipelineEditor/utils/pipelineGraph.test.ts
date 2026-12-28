@@ -81,142 +81,94 @@ function makePipeline(id: string, overrides: Partial<Omit<CuePipeline, 'id'>> = 
 // ─── getTriggerConfigSummary ──────────────────────────────────────────────────
 
 describe('getTriggerConfigSummary', () => {
-	it('heartbeat: returns interval when set', () => {
-		const data: TriggerNodeData = {
-			eventType: 'time.heartbeat',
-			label: 'Heartbeat',
-			config: { interval_minutes: 15 },
-		};
-		expect(getTriggerConfigSummary(data)).toBe('every 15min');
-	});
-
-	it('heartbeat: returns fallback when no interval', () => {
-		const data: TriggerNodeData = {
-			eventType: 'time.heartbeat',
-			label: 'Heartbeat',
-			config: {},
-		};
-		expect(getTriggerConfigSummary(data)).toBe('heartbeat');
-	});
-
-	it('scheduled: returns "scheduled" when no times set', () => {
-		const data: TriggerNodeData = {
-			eventType: 'time.scheduled',
-			label: 'Scheduled',
-			config: {},
-		};
-		expect(getTriggerConfigSummary(data)).toBe('scheduled');
-	});
-
-	it('scheduled: shows up to 2 times inline', () => {
-		const data: TriggerNodeData = {
-			eventType: 'time.scheduled',
-			label: 'Scheduled',
-			config: { schedule_times: ['09:00', '17:00'] },
-		};
-		expect(getTriggerConfigSummary(data)).toBe('09:00, 17:00');
-	});
-
-	it('scheduled: collapses 3+ times to count', () => {
-		const data: TriggerNodeData = {
-			eventType: 'time.scheduled',
-			label: 'Scheduled',
-			config: { schedule_times: ['09:00', '12:00', '17:00'] },
-		};
-		expect(getTriggerConfigSummary(data)).toBe('3 times');
-	});
-
-	it('scheduled: appends day filter when days are a subset of 7', () => {
-		const data: TriggerNodeData = {
-			eventType: 'time.scheduled',
-			label: 'Scheduled',
-			config: { schedule_times: ['09:00'], schedule_days: ['Mon', 'Fri'] },
-		};
-		expect(getTriggerConfigSummary(data)).toBe('09:00 (Mon, Fri)');
-	});
-
-	it('scheduled: omits day filter when all 7 days selected', () => {
-		const data: TriggerNodeData = {
-			eventType: 'time.scheduled',
-			label: 'Scheduled',
-			config: {
+	it.each([
+		[
+			'heartbeat: returns interval when set',
+			'time.heartbeat',
+			'Heartbeat',
+			{ interval_minutes: 15 },
+			'every 15min',
+		],
+		[
+			'heartbeat: returns fallback when no interval',
+			'time.heartbeat',
+			'Heartbeat',
+			{},
+			'heartbeat',
+		],
+		[
+			'scheduled: returns "scheduled" when no times set',
+			'time.scheduled',
+			'Scheduled',
+			{},
+			'scheduled',
+		],
+		[
+			'scheduled: shows up to 2 times inline',
+			'time.scheduled',
+			'Scheduled',
+			{ schedule_times: ['09:00', '17:00'] },
+			'09:00, 17:00',
+		],
+		[
+			'scheduled: collapses 3+ times to count',
+			'time.scheduled',
+			'Scheduled',
+			{ schedule_times: ['09:00', '12:00', '17:00'] },
+			'3 times',
+		],
+		[
+			'scheduled: appends day filter when days are a subset of 7',
+			'time.scheduled',
+			'Scheduled',
+			{ schedule_times: ['09:00'], schedule_days: ['Mon', 'Fri'] },
+			'09:00 (Mon, Fri)',
+		],
+		[
+			'scheduled: omits day filter when all 7 days selected',
+			'time.scheduled',
+			'Scheduled',
+			{
 				schedule_times: ['09:00'],
 				schedule_days: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
 			},
-		};
-		expect(getTriggerConfigSummary(data)).toBe('09:00');
-	});
-
-	it('file.changed: returns watch pattern when set', () => {
-		const data: TriggerNodeData = {
-			eventType: 'file.changed',
-			label: 'File',
-			config: { watch: 'src/**/*.ts' },
-		};
-		expect(getTriggerConfigSummary(data)).toBe('src/**/*.ts');
-	});
-
-	it('file.changed: returns default glob when no watch', () => {
-		const data: TriggerNodeData = {
-			eventType: 'file.changed',
-			label: 'File',
-			config: {},
-		};
-		expect(getTriggerConfigSummary(data)).toBe('**/*');
-	});
-
-	it('github.pull_request: returns repo name', () => {
-		const data: TriggerNodeData = {
-			eventType: 'github.pull_request',
-			label: 'PR',
-			config: { repo: 'org/repo' },
-		};
-		expect(getTriggerConfigSummary(data)).toBe('org/repo');
-	});
-
-	it('github.issue: returns repo name', () => {
-		const data: TriggerNodeData = {
-			eventType: 'github.issue',
-			label: 'Issue',
-			config: { repo: 'org/repo' },
-		};
-		expect(getTriggerConfigSummary(data)).toBe('org/repo');
-	});
-
-	it('github.pull_request: returns fallback when no repo', () => {
-		const data: TriggerNodeData = {
-			eventType: 'github.pull_request',
-			label: 'PR',
-			config: {},
-		};
-		expect(getTriggerConfigSummary(data)).toBe('repo');
-	});
-
-	it('task.pending: returns watch pattern', () => {
-		const data: TriggerNodeData = {
-			eventType: 'task.pending',
-			label: 'Task',
-			config: { watch: 'TODO.md' },
-		};
-		expect(getTriggerConfigSummary(data)).toBe('TODO.md');
-	});
-
-	it('task.pending: returns fallback when no watch', () => {
-		const data: TriggerNodeData = {
-			eventType: 'task.pending',
-			label: 'Task',
-			config: {},
-		};
-		expect(getTriggerConfigSummary(data)).toBe('tasks');
-	});
-
-	it('agent.completed: always returns fixed string', () => {
-		const data: TriggerNodeData = {
-			eventType: 'agent.completed',
-			label: 'Agent Done',
-			config: {},
-		};
-		expect(getTriggerConfigSummary(data)).toBe('agent done');
+			'09:00',
+		],
+		[
+			'file.changed: returns watch pattern when set',
+			'file.changed',
+			'File',
+			{ watch: 'src/**/*.ts' },
+			'src/**/*.ts',
+		],
+		['file.changed: returns default glob when no watch', 'file.changed', 'File', {}, '**/*'],
+		[
+			'github.pull_request: returns repo name',
+			'github.pull_request',
+			'PR',
+			{ repo: 'org/repo' },
+			'org/repo',
+		],
+		['github.issue: returns repo name', 'github.issue', 'Issue', { repo: 'org/repo' }, 'org/repo'],
+		['github.pull_request: returns fallback when no repo', 'github.pull_request', 'PR', {}, 'repo'],
+		[
+			'task.pending: returns watch pattern',
+			'task.pending',
+			'Task',
+			{ watch: 'TODO.md' },
+			'TODO.md',
+		],
+		['task.pending: returns fallback when no watch', 'task.pending', 'Task', {}, 'tasks'],
+		[
+			'agent.completed: always returns fixed string',
+			'agent.completed',
+			'Agent Done',
+			{},
+			'agent done',
+		],
+	] as const)('%s', (_name, eventType, label, config, expected) => {
+		const data: TriggerNodeData = { eventType, label, config: config as TriggerNodeData['config'] };
+		expect(getTriggerConfigSummary(data)).toBe(expected);
 	});
 });
 
@@ -681,6 +633,94 @@ describe('convertToReactFlowNodes', () => {
 		expect((group.data as { pipelineName: string }).pipelineName).toBe('Pipeline p1');
 		expect((group.data as { width: number }).width).toBeGreaterThan(0);
 		expect((group.data as { height: number }).height).toBeGreaterThan(0);
+	});
+
+	describe('agent cluster boxes', () => {
+		const homeOf = (sessionId: string) => ({ sessionId, sessionName: `Agent ${sessionId}` });
+		const at = (id: string, y: number) =>
+			makePipeline(id, {
+				nodes: [makeTrigger(`${id}-t`, 'time.heartbeat', {}, { x: 0, y: 0 })],
+				viewOffset: { x: 0, y },
+			});
+		const convert = (
+			pipelines: CuePipeline[],
+			homes: Map<string, { sessionId: string; sessionName: string }> | undefined,
+			selectedPipelineId: string | null = null
+		) =>
+			convertToReactFlowNodes(
+				pipelines,
+				selectedPipelineId,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				false,
+				homes
+			);
+
+		it('draws no cluster without home agents', () => {
+			const nodes = convert([at('p1', 0), at('p2', 300)], undefined);
+			expect(nodes.some((n) => n.type === 'agent-cluster')).toBe(false);
+		});
+
+		it("draws one labeled box around an agent's cards, behind them", () => {
+			const pipelines = [at('p1', 0), at('p2', 300)];
+			const homes = new Map([
+				['p1', homeOf('a')],
+				['p2', homeOf('a')],
+			]);
+			const nodes = convert(pipelines, homes);
+			const clusters = nodes.filter((n) => n.type === 'agent-cluster');
+			expect(clusters).toHaveLength(1);
+			const cluster = clusters[0];
+			const data = cluster.data as {
+				agentName: string;
+				pipelineCount: number;
+				width: number;
+				height: number;
+			};
+			expect(cluster.id).toBe('agent-cluster:a');
+			expect(data.agentName).toBe('Agent a');
+			expect(data.pipelineCount).toBe(2);
+			// A pure backdrop: below the cards and never interactive.
+			expect(cluster.zIndex).toBe(-2);
+			expect(cluster.draggable).toBe(false);
+			expect(cluster.selectable).toBe(false);
+			expect(cluster.style).toEqual({ pointerEvents: 'none' });
+			// It encloses every card it groups.
+			for (const p of pipelines) {
+				const card = pipelineCardBounds(p.nodes, { offset: p.viewOffset })!;
+				expect(card.x).toBeGreaterThan(cluster.position.x);
+				expect(card.y).toBeGreaterThan(cluster.position.y);
+				expect(card.x + card.width).toBeLessThan(cluster.position.x + data.width);
+				expect(card.y + card.height).toBeLessThan(cluster.position.y + data.height);
+			}
+			// Emitted before the cards, so it paints underneath at equal z.
+			const clusterIndex = nodes.indexOf(cluster);
+			const firstGroup = nodes.findIndex((n) => n.type === 'pipeline-group');
+			expect(clusterIndex).toBeLessThan(firstGroup);
+		});
+
+		it("skips a cluster whose box would cover another agent's card", () => {
+			// Agent a's cards sit above and below agent b's, so a's box would
+			// swallow b's card; b's own box stays clear and is drawn.
+			const pipelines = [at('a1', 0), at('b1', 400), at('a2', 800)];
+			const homes = new Map([
+				['a1', homeOf('a')],
+				['a2', homeOf('a')],
+				['b1', homeOf('b')],
+			]);
+			const ids = convert(pipelines, homes)
+				.filter((n) => n.type === 'agent-cluster')
+				.map((n) => n.id);
+			expect(ids).toEqual(['agent-cluster:b']);
+		});
+
+		it('draws no clusters in single-pipeline view', () => {
+			const homes = new Map([['p1', homeOf('a')]]);
+			const nodes = convert([at('p1', 0)], homes, 'p1');
+			expect(nodes.some((n) => n.type === 'agent-cluster')).toBe(false);
+		});
 	});
 
 	// A node renders at `width: max-content`, so a long name makes it far wider
