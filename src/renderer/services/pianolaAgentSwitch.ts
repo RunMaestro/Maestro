@@ -53,7 +53,8 @@ export async function readAgentPianola(agent: Session): Promise<AgentPianola> {
 async function startPianola(agent: Session): Promise<void> {
 	await ensurePianolaAgent(agent);
 	// The host only takes a manager it knows.
-	await flushSessionPersistenceNow();
+	if (!(await flushSessionPersistenceNow()))
+		throw new Error("Pianola's own agent could not be saved. Please try again.");
 	if (isPianolaOn()) return;
 	await window.maestro.pianola.holdSavedWork();
 	// As the switch in Settings does: the host grants what Pianola declares, then starts it.
@@ -72,10 +73,14 @@ export async function saveAgentPianola(
 ): Promise<void> {
 	const { keepAgent, leaveOut, setInstructions } = window.maestro.pianola;
 	const words = next.words.trim();
+	// Off everywhere: the field hides the words, so an edit to them is not kept.
+	const wasRunning = isPianolaOn();
+	if (!next.on && !wasRunning) return;
 	if (next.on) await startPianola(agent);
 	// The words come first: nothing may be decided by an older text.
 	if (words !== was.words.trim()) await setInstructions({ agentId: agent.id }, words);
-	if (next.on === was.on) return;
+	// Switched off elsewhere while the form was open, everything is on hold by now.
+	if (next.on === was.on && wasRunning) return;
 	if (!next.on) {
 		await leaveOut({ agentId: agent.id }, true);
 		return;

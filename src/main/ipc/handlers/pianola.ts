@@ -75,7 +75,7 @@ import {
 	withLeftOut,
 } from '../../../shared/pianola/pianola-everything';
 import { runsOverSsh } from '../../../shared/executionTarget';
-import { takeHeldWork } from './pianola-off';
+import { endHold, isWorkHeld } from './pianola-off';
 import {
 	MAX_INSTRUCTION_CHARS,
 	type PianolaInstructions,
@@ -1323,7 +1323,6 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 			const sessions = getLiveSessions();
 			const lists = watchLists(mods.store.readSupervisorTargets());
 			const driving = lists.find((list) => list.enabled && list.drive);
-			const fresh = takeHeldWork();
 			const place = sessions.find((session) => session.id === subject.agentId);
 			if (driving?.selection.mode !== 'everything' && place) {
 				const { sessionSshRemoteConfig, sshRemoteId, liftedTo } = place;
@@ -1332,7 +1331,14 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 						'Pianola reaches an agent on another machine only while it covers all of Maestro. Start that on its page.'
 					);
 			}
-			if (!driving && lists.length > 0 && !fresh)
+			const { selection } = driving ?? {};
+			if (
+				selection?.mode === 'everything' &&
+				place?.groupId &&
+				selection.excludedGroupIds.includes(place.groupId)
+			)
+				throw new Error(`The group of ${name} is left out of Pianola. Take the group back first.`);
+			if (!driving && lists.length > 0 && !isWorkHeld())
 				throw new Error(
 					'Pianola is paused or only watches right now. Let it keep your agents moving on its page first.'
 				);
@@ -1344,6 +1350,7 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 			};
 			if (driving) {
 				await save({ ...driving, selection: withLeftOut(driving.selection, subject, false) });
+				endHold();
 				return forCaller(event, wrappedSupervisorList(event));
 			}
 			const [held] = lists;
@@ -1358,6 +1365,7 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 			});
 			// A list that was there before keeps its hold until it covers this agent alone.
 			if (held) await wrappedSupervisorSetEnabled(event, id, true);
+			endHold();
 			return forCaller(event, wrappedSupervisorList(event));
 		}
 	);

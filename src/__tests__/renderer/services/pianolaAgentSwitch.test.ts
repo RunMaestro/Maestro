@@ -134,6 +134,21 @@ describe('Pianola for one agent', () => {
 		expect((await readAgentPianola(calc)).on).toBe(true);
 	});
 
+	it('covers the agent again when Pianola was switched off while the form was open', async () => {
+		setPianola(true);
+		targets = [list({})];
+		const was = await readAgentPianola(shop);
+		setPianola(false);
+		await saveAgentPianola(shop, was, was);
+		expect((await readAgentPianola(shop)).on).toBe(true);
+	});
+
+	it('saves nothing when it is switched on, edited and switched off again in the form', async () => {
+		const was = await readAgentPianola(shop);
+		await saveAgentPianola(shop, was, { on: false, words: 'Never mind.' });
+		expect(await readAgentPianola(shop)).toEqual(was);
+	});
+
 	it('leaves Pianola off when nothing was switched on', async () => {
 		const was = await readAgentPianola(shop);
 		await saveAgentPianola(shop, was, was);

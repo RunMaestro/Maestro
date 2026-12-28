@@ -7,14 +7,15 @@
 import { ipcMain } from 'electron';
 import type { PianolaInstructions } from '../../../shared/pianola/turn/instructions';
 
-/** Saved work was put on hold for a start with one agent, and nothing has replaced it yet. */
+/**
+ * Saved work was put on hold for a start with one agent, and nothing has replaced it yet.
+ * It stays so until that start succeeds, so a start that failed can be tried again.
+ */
 let held = false;
 
-/** True once after such a hold. */
-export function takeHeldWork(): boolean {
-	const was = held;
+export const isWorkHeld = (): boolean => held;
+export function endHold(): void {
 	held = false;
-	return was;
 }
 
 export function registerPianolaOffHandlers(isEnabled: () => boolean): void {

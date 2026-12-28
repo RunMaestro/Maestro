@@ -193,6 +193,22 @@ describe('keeping one agent moving', () => {
 		expect(driven()).toEqual([]);
 	});
 
+	it('can be tried again after a start that failed', async () => {
+		await seed(list(1, everythingSelection()));
+		const manager = live.shift()!;
+		await expect(startFor('shop')).rejects.toThrow();
+		live.unshift(manager);
+		await call('pianola:keep-agent', { agentId: 'shop' });
+		expect(driven()).toEqual(['shop']);
+	});
+
+	it('says so when the group of the agent is left out, and changes nothing', async () => {
+		await seed(list(1, everythingSelection({ groupIds: ['g1'] })));
+		on = true;
+		await expect(call('pianola:keep-agent', { agentId: 'docs' })).rejects.toThrow(/group of Docs/);
+		expect(driven()).toEqual(['shop', 'calc']);
+	});
+
 	it('cannot pause anything while Pianola runs', async () => {
 		await seed(list(1, everythingSelection()));
 		on = true;
