@@ -140,6 +140,7 @@ import { isSshRemoteSession } from './agents/quota-startup-shared';
 import { hostedTurnRunner } from './utils/hosted-launch-guard';
 import { createReadOnlyStoreView } from './stores/cached-reads';
 import { runSettingsMigrations } from './stores/migrations';
+import { watchStoreValue } from './stores/store-watch';
 import {
 	captureException,
 	attachSentryScopeTags,
@@ -200,6 +201,7 @@ import {
 	HARNESS_RULE_UPDATES_DEFAULT,
 	HARNESS_RULE_UPDATES_SETTING,
 	HARNESS_RULES_FAILURE_CUE_SETTING,
+	anyClaudeAgentUsesTui,
 	type HarnessRulesAgentFields,
 } from '../shared/harness-rules/status';
 import type { ProcessConfig as ProcessSpawnConfig } from './process-manager/types';
@@ -1985,7 +1987,12 @@ app
 		store.onDidChange(HARNESS_RULE_UPDATES_SETTING, () =>
 			ensureHarnessRulesService().applySetting()
 		);
-		sessionsStore.onDidChange('sessions', () => harnessRulesService?.noteAgentsChanged());
+		watchStoreValue({
+			store: sessionsStore,
+			key: 'sessions',
+			read: () => anyClaudeAgentUsesTui(getLiveSessions() as HarnessRulesAgentFields[]),
+			onChange: () => harnessRulesService?.noteAgentsChanged(),
+		});
 
 		const startDeferredProviderProbes = () => {
 			deferredProbeTimer = null;

@@ -50,7 +50,7 @@ A reader in the renderer picks one of these:
 
 Parking frees memory in the main process only when nothing keeps the old agent objects. One old tab is enough to do harm: its byte memo is a view into the buffer of a whole agent, so an old tab per sweep kept a buffer per sweep. Two holders of the document loaded at launch did that until a run on real data found them:
 
-- **`onDidChange` on the sessions store.** conf keeps the value it read when you subscribed, until a `change` event that a deferred store never emits. `deferStoreWrites()` replaces it with one that keeps nothing and never calls back. To hear about writes, use `onDeferredStoreWrite()`.
+- **`onDidChange` on the sessions store.** conf keeps the value it read when you subscribed, until a `change` event that a deferred store never emits. `deferStoreWrites()` replaces it with one that keeps nothing and never calls back. To hear about writes, use `onStoreKeyWrite()` or `watchStoreValue()` in `src/main/stores/store-watch.ts`.
 - **The document captured at boot.** `captureParsedDocument()` hands it to `deferStoreWrites()` once and lets go.
 
 The renderer still holds the rows it loaded at launch until it reloads: closures of the Left Bar and of `App` keep the first `sessions` array. That does not grow, and a launch after parking never loads those rows.

@@ -42,6 +42,7 @@ import { federationPeersOf } from '../../shared/maestro-lib/client/peer-connecti
 import type { MirrorPeerSummary } from '../../shared/maestro-lib/client/peer-mirror';
 import { describeRemoteService } from '../../shared/maestro-lib/client/remote-service';
 import type { ProviderInfo } from '../../shared/maestro-lib/client/types';
+import { visibleAiTabsOf } from '../../shared/maestro-lib/store/read-stores';
 import type { AgentRecord } from '../../shared/maestro-lib/store/records';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import type { SshRemoteConfig } from '../../shared/types';
@@ -88,17 +89,41 @@ export interface AutoFederationDeps {
 	onError?(error: unknown, operation: string): void;
 }
 
-/** The fields of an agent record a blocked check depends on: any change earns a retry. */
-function agentFingerprint(agent: AgentRecord): string {
-	return canonicalJson({
+/** The settings of an agent that decide whether its host can take it. */
+function movableFields(agent: AgentRecord) {
+	return {
 		toolType: agent.toolType,
 		cwd: agent.cwd,
 		ssh: agent.sessionSshRemoteConfig ?? null,
 		env: (agent as { customEnvVars?: unknown }).customEnvVars ?? null,
 		path: (agent as { customPath?: unknown }).customPath ?? null,
+	};
+}
+
+/** The fields of an agent record a blocked check depends on: any change earns a retry. */
+function agentFingerprint(agent: AgentRecord): string {
+	return canonicalJson({
+		...movableFields(agent),
 		// Lift eligibility reads the tabs (an agent with none cannot move).
 		tabs: (agent.aiTabs ?? []).map((tab) => [tab.id, tab.agentSessionId ?? null]),
 	});
+}
+
+/**
+ * What a pass reads about the stored agents: the ones it could move, and what decides whether they
+ * move. An edit to any of it is worth a pass now. A tab's rows, name, or provider session are not:
+ * those change with every turn, and the interval picks up what they unblock.
+ */
+export function autoFederationAgentInputs(agents: readonly AgentRecord[]): unknown {
+	return agents
+		.filter((agent) => liftSshRemoteId(agent) && !readLiftedTo(agent.liftedTo))
+		.map((agent) => ({
+			id: agent.id,
+			name: agent.name,
+			...movableFields(agent),
+			optedOut: agent.hostedOptOut === true,
+			hasTabs: visibleAiTabsOf(agent).length > 0,
+		}));
 }
 
 /** Every connection field a person can change to fix a failed setup. */

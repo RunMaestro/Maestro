@@ -84,6 +84,8 @@ export interface TranslationLimitation {
 	severity: 'info' | 'warning' | 'block';
 	artifactId?: string;
 	tabId?: string;
+	/** On an entry that stands for many: a hash of them all, so consent to it covers exactly those. */
+	digest?: string;
 }
 
 export interface PortableConversation {

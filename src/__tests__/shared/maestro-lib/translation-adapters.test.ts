@@ -1157,6 +1157,34 @@ describe('Grok native reader, projection and staging', () => {
 		expect(unknown.limitations).toContainEqual(
 			expect.objectContaining({ code: 'unsupported-direction', severity: 'block' })
 		);
+		// Extractors report per record: a long transcript must not make the plan's list as long.
+		const repeated = (count: number, lastMessage: string, tabId?: string) => {
+			const limitations = Array.from({ length: count }, (_, i) => ({
+				code: 'repeated',
+				severity: 'warning' as const,
+				...(tabId && { tabId }),
+				message: i === count - 1 ? lastMessage : `Opaque content at line:${i}.`,
+			}));
+			return plan(grok, [{ ...claude, limitations }]).limitations.filter(
+				(l) => l.code === 'repeated'
+			);
+		};
+		expect(repeated(5, 'last', 'tab')).toHaveLength(5);
+		const folded = repeated(5000, 'last', 'tab');
+		expect(folded).toEqual([
+			{
+				code: 'repeated',
+				severity: 'warning',
+				tabId: 'tab',
+				message: '5,000 like this, the first: Opaque content at line:0.',
+				digest: expect.any(String),
+			},
+		]);
+		// Consent compares whole entries, so a change to a member that is not shown must alter it.
+		expect(repeated(5000, 'last', 'tab')).toEqual(folded);
+		expect(repeated(5000, 'changed', 'tab')).not.toEqual(folded);
+		// A limitation tied to no tab names a resource the user consents to: always listed.
+		expect(repeated(50, 'last')).toHaveLength(50);
 		// Grok to Grok on another account has no declared contract.
 		const sameProvider = plan({ ...grok, accountRoot: '/isolated/grok-b' }, [claude], grok);
 		expect(sameProvider.limitations).toContainEqual(

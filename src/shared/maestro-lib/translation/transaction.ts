@@ -5,6 +5,7 @@ import { localTranslationFs } from './local-fs';
 import * as path from 'node:path';
 import { createKeyedWriteQueue } from '../../keyedWriteQueue';
 import { canonicalJson } from '../../canonicalJson';
+import { truncateAtWordBoundary } from '../../formatters';
 import {
 	translationHash,
 	nativeRecordKey,
@@ -54,6 +55,9 @@ export interface TranslationTransactionHost {
 }
 
 const operations = createKeyedWriteQueue();
+
+/** The most text a refusal carries: it is shown inline and stored. The plan beside it holds the full list. */
+const REFUSAL_ERROR_MAX_CHARS = 2000;
 
 /** A journal never gets to choose an arbitrary root for its writes or rollback. */
 async function translationWriteRoot(
@@ -212,7 +216,10 @@ export async function applyTranslation(
 				state: 'refused',
 				plan,
 				mappings: [],
-				error: plan.limitations.map((l) => l.message).join('\n'),
+				error: truncateAtWordBoundary(
+					plan.limitations.map((l) => l.message).join('\n'),
+					REFUSAL_ERROR_MAX_CHARS
+				),
 			};
 			await archive.write(journal);
 			await archive.markLatest(plan.agentId, plan.id);

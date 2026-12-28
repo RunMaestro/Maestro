@@ -1,5 +1,6 @@
 import { generateUUID } from '../../uuid';
 import { canonicalJson } from '../../canonicalJson';
+import { formatCount } from '../../formatters';
 import { translationHash } from './identity';
 import { translationVersionLimitation } from './support';
 import { activeContextRecords } from './context-window';
@@ -15,6 +16,43 @@ import type {
 	TranslationArtifact,
 	PortableRecord,
 } from './types';
+
+/** How many transcript limitations of one kind a plan lists one by one before it folds them. */
+const MAX_LISTED_PER_LIMITATION = 5;
+
+/**
+ * The limitations a plan carries: each distinct one once, and a transcript limitation (one with a
+ * `tabId`) that repeats past the cap as one entry with its count and first example. Extractors
+ * report per native record, so a long transcript yields thousands, and a plan's list is drawn on
+ * cards, printed by the CLI and stored with the agent. Resource limitations name what the user is
+ * consenting to, so they are never folded. Consent compares whole entries: the digest makes a
+ * folded one change whenever any member does.
+ */
+function boundedLimitations(
+	limitations: readonly TranslationLimitation[]
+): TranslationLimitation[] {
+	const kinds = new Map<string, Map<string, TranslationLimitation>>();
+	for (const limitation of limitations) {
+		const identity = canonicalJson(limitation);
+		const { severity, code, tabId } = limitation;
+		const key = tabId === undefined ? identity : canonicalJson([severity, code, tabId]);
+		const kind = kinds.get(key) ?? new Map<string, TranslationLimitation>();
+		kinds.set(key, kind.set(identity, limitation));
+	}
+	return [...kinds.values()].flatMap((kind) => {
+		const [first] = kind.values();
+		if (kind.size <= MAX_LISTED_PER_LIMITATION) return [...kind.values()];
+		return [
+			{
+				code: first.code,
+				severity: first.severity,
+				tabId: first.tabId,
+				message: `${formatCount(kind.size)} like this, the first: ${first.message}`,
+				digest: translationHash(canonicalJson([...kind.keys()].sort())),
+			},
+		];
+	});
+}
 
 /** Records a native stage writes: user and assistant rows, never sidechains. */
 function isProjectedRecord(record: PortableRecord): boolean {
@@ -297,7 +335,7 @@ export function planTranslation(options: {
 				message: `${source.provider} -> ${destination.provider} native resume and repeated round-trip continuity have not been verified.`,
 			});
 	}
-	const unique = [...new Map(limitations.map((l) => [canonicalJson(l), l])).values()];
+	const unique = boundedLimitations(limitations);
 	const artifacts = [...conversations.flatMap((c) => c.artifacts), ...(options.resources ?? [])];
 	return {
 		schemaVersion: 1,
