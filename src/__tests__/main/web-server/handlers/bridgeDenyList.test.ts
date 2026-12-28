@@ -148,6 +148,7 @@ describe('remote method inventory', () => {
 	it('keeps who reads finished turns, and whether a host answers them, out of generic web writes', () => {
 		expect(isRemoteSettingWritable('pianolaReader')).toBe(false);
 		expect(isRemoteSettingWritable('hostPianolaEnabled')).toBe(false);
+		expect(isRemoteSettingWritable('hostAutoDriveEnabled')).toBe(false);
 	});
 
 	it('blocks remote settings:set writes to crewSettings so desktop-only path overrides cannot be bypassed', () => {

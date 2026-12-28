@@ -239,7 +239,7 @@ export function isRemoteSettingReadable(key: unknown): key is string {
 export function isRemoteSettingWritable(key: unknown): key is string {
 	return (
 		isRemoteSettingReadable(key) &&
-		!/^(?:pianolaLearningIdentity|pianolaJudgeAnswers|pianolaReader|hostPianolaEnabled|webAuth|webInterface|persistentWebLink|encoreFeatures|dataviewJs|installationId|globalShowHotkey|customSyncPath|iCloudSyncEnabled|sshRemotes|leaderboardRegistration|cueBoundaryPreset|crewSettings|federationHostedAgents|federationAutoMove)/.test(
+		!/^(?:pianolaLearningIdentity|pianolaJudgeAnswers|pianolaReader|hostPianolaEnabled|hostAutoDriveEnabled|webAuth|webInterface|persistentWebLink|encoreFeatures|dataviewJs|installationId|globalShowHotkey|customSyncPath|iCloudSyncEnabled|sshRemotes|leaderboardRegistration|cueBoundaryPreset|crewSettings|federationHostedAgents|federationAutoMove)/.test(
 			key
 		)
 	);

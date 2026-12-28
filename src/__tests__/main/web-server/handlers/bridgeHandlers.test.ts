@@ -1414,8 +1414,8 @@ describe('Dataview over the bridge', () => {
 	});
 });
 
-describe('Pianola settings over the bridge', () => {
-	it.each(['pianolaReader', 'hostPianolaEnabled'])(
+describe('Settings that let something answer for the owner, over the bridge', () => {
+	it.each(['pianolaReader', 'hostPianolaEnabled', 'hostAutoDriveEnabled'])(
 		'refuses a generic write of %s, from a browser and from the CLI',
 		async (key) => {
 			const handler = vi.fn(async () => true);
