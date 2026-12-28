@@ -25,6 +25,7 @@ import type { CueGraphTarget } from '../CuePipelineEditor/CuePipelineEditor';
 import { pipelinesForSession } from '../CuePipelineEditor/utils/pipelineMembership';
 import { generateId } from '../../utils/ids';
 import { useSessionStore } from '../../stores/sessionStore';
+import { useSettingsStore } from '../../stores/settingsStore';
 import { getModalActions, useModalStore, selectModalData } from '../../stores/modalStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { captureException } from '../../utils/sentry';
@@ -119,6 +120,12 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 	// lease so one click routes to disable() and cancels the pending retry.
 	const isEnabled = sessions.some((s) => s.enabled) || leaseBlockedReason !== null;
 	const { toggling, handleToggle } = useCueToggle({ isEnabled, enable, disable });
+
+	const cueAutoGrantPrivileges = useSettingsStore((state) => state.cueAutoGrantPrivileges);
+	const setCueAutoGrantPrivileges = useSettingsStore((state) => state.setCueAutoGrantPrivileges);
+	const handleToggleAutoGrantPrivileges = useCallback(() => {
+		setCueAutoGrantPrivileges(!cueAutoGrantPrivileges);
+	}, [cueAutoGrantPrivileges, setCueAutoGrantPrivileges]);
 
 	// Help modal state
 	const [showHelp, setShowHelp] = useState(false);
@@ -445,6 +452,8 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 							isEnabled={isEnabled}
 							toggling={toggling}
 							handleToggle={handleToggle}
+							autoGrantPrivileges={cueAutoGrantPrivileges}
+							onToggleAutoGrantPrivileges={handleToggleAutoGrantPrivileges}
 							onOpenHelp={handleOpenHelp}
 							onClose={handleCloseWithConfirm}
 						/>

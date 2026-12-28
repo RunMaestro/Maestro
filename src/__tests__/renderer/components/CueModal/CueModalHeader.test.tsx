@@ -121,4 +121,22 @@ describe('CueModalHeader', () => {
 		fireEvent.click(screen.getByTitle('Close'));
 		expect(props.onClose).toHaveBeenCalled();
 	});
+
+	it('auto-grant privileges switch reflects state and fires onToggleAutoGrantPrivileges', () => {
+		const onToggleAutoGrantPrivileges = vi.fn();
+		const props = makeProps({
+			autoGrantPrivileges: true,
+			onToggleAutoGrantPrivileges,
+		});
+		const { rerender } = render(<CueModalHeader {...props} />);
+
+		const toggle = screen.getByRole('switch', { name: 'Disable automatic privilege cues' });
+		expect(toggle).toHaveAttribute('aria-checked', 'true');
+		fireEvent.click(toggle);
+		expect(onToggleAutoGrantPrivileges).toHaveBeenCalledTimes(1);
+
+		rerender(<CueModalHeader {...props} autoGrantPrivileges={false} />);
+		const offToggle = screen.getByRole('switch', { name: 'Enable automatic privilege cues' });
+		expect(offToggle).toHaveAttribute('aria-checked', 'false');
+	});
 });

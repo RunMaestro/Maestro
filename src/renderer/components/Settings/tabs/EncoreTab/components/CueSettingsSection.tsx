@@ -1,19 +1,44 @@
 import { ChevronDown } from 'lucide-react';
 import type { Theme } from '../../../../../types';
+import { SectionCard } from '../../DisplayTab/components/SectionCard';
+import { ToggleSettingRow } from '../../DisplayTab/components/ToggleSettingRow';
 import type { CueSettingsState } from '../types';
 
 interface CueSettingsSectionProps {
 	theme: Theme;
 	cueState: CueSettingsState;
+	cueAutoGrantPrivileges?: boolean;
+	setCueAutoGrantPrivileges?: (enabled: boolean) => void;
 }
 
 /**
  * Maestro Cue config BODY (extension detail pane, Settings tab). Chromeless:
  * the detail-pane header carries the title/beta badge/state/enable toggle.
  */
-export function CueSettingsSection({ theme, cueState }: CueSettingsSectionProps) {
+export function CueSettingsSection({
+	theme,
+	cueState,
+	cueAutoGrantPrivileges = true,
+	setCueAutoGrantPrivileges,
+}: CueSettingsSectionProps) {
 	return (
 		<div data-setting-id="encore-cue" className="space-y-4">
+			{setCueAutoGrantPrivileges && (
+				<div className="pt-3">
+					<SectionCard theme={theme}>
+						<ToggleSettingRow
+							theme={theme}
+							title="Automatic privilege cues"
+							description="Automatically approve tool permission prompts and cue agents with full privileges when they stop to ask for approval. Turn off to require manual approval. Read-only tabs are always respected."
+							checked={cueAutoGrantPrivileges}
+							onChange={setCueAutoGrantPrivileges}
+							ariaLabel="Automatic privilege cues"
+							clickableRow
+						/>
+					</SectionCard>
+				</div>
+			)}
+
 			<div className="flex items-center justify-between pt-3">
 				<div
 					className="text-xs font-bold uppercase opacity-70"

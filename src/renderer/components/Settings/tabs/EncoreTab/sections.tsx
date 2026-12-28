@@ -67,7 +67,14 @@ function CueSettings({ theme, isOpen }: SettingsSectionProps) {
 		isOpen,
 		maestroCueEnabled: settings.encoreFeatures.maestroCue,
 	});
-	return <CueSettingsSection theme={theme} cueState={cueState} />;
+	return (
+		<CueSettingsSection
+			theme={theme}
+			cueState={cueState}
+			cueAutoGrantPrivileges={settings.cueAutoGrantPrivileges}
+			setCueAutoGrantPrivileges={settings.setCueAutoGrantPrivileges}
+		/>
+	);
 }
 
 function DirectorNotes({ theme, isOpen }: SettingsSectionProps) {

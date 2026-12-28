@@ -14,6 +14,7 @@ import {
 } from '../../../main/stores/defaults';
 import { MAESTRO_FONT_STACK } from '../../../shared/fontStack';
 import { DEFAULT_CUE_HISTORY_RETENTION_DAYS } from '../../../shared/cue/retention';
+import { DEFAULT_CUE_AUTO_GRANT_PRIVILEGES } from '../../../shared/cue/auto-privilege';
 
 describe('stores/defaults', () => {
 	describe('resolveConfiguredShell', () => {
@@ -207,6 +208,10 @@ describe('stores/defaults', () => {
 		// prunes against `undefined`.
 		it('should default cueHistoryRetentionDays to the shared retention constant', () => {
 			expect(SETTINGS_DEFAULTS.cueHistoryRetentionDays).toBe(DEFAULT_CUE_HISTORY_RETENTION_DAYS);
+		});
+
+		it('should default cueAutoGrantPrivileges to the shared auto-privilege constant', () => {
+			expect(SETTINGS_DEFAULTS.cueAutoGrantPrivileges).toBe(DEFAULT_CUE_AUTO_GRANT_PRIVILEGES);
 		});
 	});
 

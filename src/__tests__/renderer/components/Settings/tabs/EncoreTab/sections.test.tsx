@@ -300,6 +300,23 @@ describe('EncoreTab section components', () => {
 		expect(screen.getByText(/Loading settings/)).toBeInTheDocument();
 	});
 
+	it('wires the automatic privilege cues toggle in CueSettingsSection', () => {
+		const setCueAutoGrantPrivileges = vi.fn();
+		render(
+			<CueSettingsSection
+				theme={mockTheme}
+				cueState={cueState()}
+				cueAutoGrantPrivileges={true}
+				setCueAutoGrantPrivileges={setCueAutoGrantPrivileges}
+			/>
+		);
+
+		const toggle = screen.getByRole('switch', { name: 'Automatic privilege cues' });
+		expect(toggle).toHaveAttribute('aria-checked', 'true');
+		fireEvent.click(toggle);
+		expect(setCueAutoGrantPrivileges).toHaveBeenCalledWith(false);
+	});
+
 	it('renders Director Notes provider options and lookback controls', () => {
 		const setDirectorNotesSettings = vi.fn();
 		const state = directorState();

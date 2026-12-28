@@ -17,6 +17,7 @@ import {
 	Archive,
 	AlarmClock,
 	ListChecks,
+	ShieldCheck,
 } from 'lucide-react';
 import type { Theme } from '../../types';
 import { ToggleSwitchTrack } from '../ui/ToggleSwitch';
@@ -59,6 +60,8 @@ export interface CueModalHeaderProps {
 	isEnabled: boolean;
 	toggling: boolean;
 	handleToggle: () => void;
+	autoGrantPrivileges?: boolean;
+	onToggleAutoGrantPrivileges?: () => void;
 	onOpenHelp: () => void;
 	onClose: () => void;
 }
@@ -70,6 +73,8 @@ function CueModalHeaderInner({
 	isEnabled,
 	toggling,
 	handleToggle,
+	autoGrantPrivileges = true,
+	onToggleAutoGrantPrivileges,
 	onOpenHelp,
 	onClose,
 }: CueModalHeaderProps) {
@@ -97,6 +102,37 @@ function CueModalHeaderInner({
 					</button>
 				</div>
 				<div className="flex items-center gap-3">
+					{/* Automatic privilege-grant cue toggle */}
+					{onToggleAutoGrantPrivileges && (
+						<button
+							onClick={onToggleAutoGrantPrivileges}
+							role="switch"
+							aria-checked={autoGrantPrivileges}
+							aria-label={
+								autoGrantPrivileges
+									? 'Disable automatic privilege cues'
+									: 'Enable automatic privilege cues'
+							}
+							title="Automatically grant full privileges when a model stops to ask for approval (read-only tabs are always respected)"
+							className="flex items-center gap-2 px-3 py-1.5 rounded-md text-xs font-medium transition-colors"
+							style={{
+								backgroundColor: autoGrantPrivileges
+									? `${theme.colors.accent}20`
+									: theme.colors.bgActivity,
+								color: autoGrantPrivileges ? theme.colors.accent : theme.colors.textDim,
+							}}
+						>
+							<ToggleSwitchTrack
+								checked={autoGrantPrivileges}
+								theme={theme}
+								size="sm"
+								inactiveColor={theme.colors.border}
+							/>
+							<ShieldCheck className="w-3.5 h-3.5" />
+							Auto-Grant
+						</button>
+					)}
+
 					{/* Master toggle */}
 					<button
 						onClick={handleToggle}

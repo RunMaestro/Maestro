@@ -157,6 +157,10 @@ export interface MaestroSettings {
 	// Collapse repeated Cue runs in the History panel into one row per trigger.
 	// Declared explicitly for the same reason as the retention days above.
 	groupCueEntries: boolean;
+	// Automatically approve tool permissions and dispatch full-privilege continuation
+	// cues when a model stops to ask for approval. Defaults to true; read-only tabs
+	// are always respected.
+	cueAutoGrantPrivileges: boolean;
 	// Allow dynamic settings keys (electron-store is a key-value store
 	// with many settings not explicitly declared above)
 	[key: string]: any;

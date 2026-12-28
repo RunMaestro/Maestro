@@ -149,6 +149,7 @@ function resetStore() {
 		onboardingStats: DEFAULT_ONBOARDING_STATS,
 		leaderboardRegistration: null,
 		webInterfaceAutoStart: false,
+		cueAutoGrantPrivileges: true,
 		webInterfaceUseCustomPort: false,
 		webInterfaceCustomPort: 8080,
 		contextManagementSettings: DEFAULT_CONTEXT_MANAGEMENT_SETTINGS,
@@ -201,6 +202,21 @@ describe('settingsStore', () => {
 		vi.mocked(window.maestro.settings.getAll).mockResolvedValue({ [key]: false });
 		await loadAllSettings();
 		expect(useSettingsStore.getState()[key]).toBe(false);
+	});
+
+	it('defaults cueAutoGrantPrivileges to true and allows turning it off and persisting', async () => {
+		expect(SETTINGS_METADATA.cueAutoGrantPrivileges.default).toBe(true);
+		expect(useSettingsStore.getInitialState().cueAutoGrantPrivileges).toBe(true);
+		useSettingsStore.getState().setCueAutoGrantPrivileges(false);
+		expect(useSettingsStore.getState().cueAutoGrantPrivileges).toBe(false);
+		expect(window.maestro.settings.set).toHaveBeenCalledWith('cueAutoGrantPrivileges', false);
+		useSettingsStore.setState({ cueAutoGrantPrivileges: true });
+		vi.mocked(window.maestro.settings.getAll).mockResolvedValue({ cueAutoGrantPrivileges: false });
+		await loadAllSettings();
+		expect(useSettingsStore.getState().cueAutoGrantPrivileges).toBe(false);
+		vi.mocked(window.maestro.settings.getAll).mockResolvedValue({ cueAutoGrantPrivileges: true });
+		await loadAllSettings();
+		expect(useSettingsStore.getState().cueAutoGrantPrivileges).toBe(true);
 	});
 
 	beforeEach(() => {

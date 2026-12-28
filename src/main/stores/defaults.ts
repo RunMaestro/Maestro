@@ -10,6 +10,7 @@ import { isWindows } from '../../shared/platformDetection';
 import { MAESTRO_FONT_STACK } from '../../shared/fontStack';
 import { ENCORE_FEATURE_DEFAULTS } from '../../shared/encoreFeatureDefaults';
 import { DEFAULT_CUE_HISTORY_RETENTION_DAYS } from '../../shared/cue/retention';
+import { DEFAULT_CUE_AUTO_GRANT_PRIVILEGES } from '../../shared/cue/auto-privilege';
 
 import type {
 	MaestroSettings,
@@ -166,6 +167,7 @@ export const SETTINGS_DEFAULTS: MaestroSettings = {
 	encoreFeatures: { ...ENCORE_FEATURE_DEFAULTS },
 	cueHistoryRetentionDays: DEFAULT_CUE_HISTORY_RETENTION_DAYS,
 	groupCueEntries: true,
+	cueAutoGrantPrivileges: DEFAULT_CUE_AUTO_GRANT_PRIVILEGES,
 };
 
 export const SESSIONS_DEFAULTS: SessionsData = {
