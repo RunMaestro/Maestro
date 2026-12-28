@@ -19,6 +19,7 @@ import { FormInput } from '../ui/FormInput';
 import { AdditionalDirectoriesSection } from '../shared/AdditionalDirectoriesSection';
 import { AgentResilienceSection } from './AgentResilienceSection';
 import { Modal, ModalFooter } from '../ui/Modal';
+import { FuturisticWarpBackdrop } from './FuturisticWarpBackdrop';
 import { SshRemoteSelector } from '../shared/SshRemoteSelector';
 import { ThemedSelect } from '../shared/ThemedSelect';
 import { useSessionStore } from '../../stores/sessionStore';
@@ -1208,6 +1209,12 @@ export function NewInstanceModal({
 			onClose={onClose}
 			width={showAdvanced ? 600 : 540}
 			initialFocusRef={showAdvanced ? nameInputRef : promptInputRef}
+			backdropContent={
+				<FuturisticWarpBackdrop
+					accentColor={theme.colors.accent}
+					boostSignal={initialPrompt.length}
+				/>
+			}
 			footer={
 				<ModalFooter
 					theme={theme}

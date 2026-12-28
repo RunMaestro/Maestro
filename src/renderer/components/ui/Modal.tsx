@@ -201,6 +201,8 @@ export interface ModalProps {
 	 * See ModalFloatingConfig. Pass `null`/omit for the normal docked dialog.
 	 */
 	floating?: ModalFloatingConfig | null;
+	/** Optional visual layer rendered behind the centered modal card inside the backdrop. */
+	backdropContent?: ReactNode;
 }
 
 /**
@@ -266,6 +268,7 @@ export function Modal({
 	minSize,
 	maxSize,
 	floating = null,
+	backdropContent,
 }: ModalProps) {
 	const isFloating = floating !== null;
 	const containerRef = useRef<HTMLDivElement>(null);
@@ -368,9 +371,10 @@ export function Modal({
 			onKeyDown={(e) => e.stopPropagation()}
 			data-testid={testId}
 		>
+			{!isFloating && backdropContent}
 			<div
 				ref={setCardRef}
-				className={`relative border rounded-lg shadow-2xl flex flex-col ${allowOverflow ? 'overflow-visible' : 'overflow-hidden'} ${
+				className={`relative z-10 border rounded-lg shadow-2xl flex flex-col ${allowOverflow ? 'overflow-visible' : 'overflow-hidden'} ${
 					isFloating ? 'pointer-events-auto absolute' : ''
 				}`}
 				style={{
@@ -385,6 +389,11 @@ export function Modal({
 					...(floating ? { left: floating.position.x, top: floating.position.y } : null),
 					backgroundColor: theme.colors.bgSidebar,
 					borderColor: theme.colors.border,
+					...(backdropContent
+						? {
+								boxShadow: `0 0 0 1px ${theme.colors.accent}40, 0 0 42px rgba(0, 240, 255, 0.22), 0 0 90px rgba(192, 64, 255, 0.18), 0 24px 60px rgba(0, 0, 0, 0.72)`,
+							}
+						: null),
 				}}
 				onClick={(e) => e.stopPropagation()}
 				data-modal-resize-key={resizingEnabled ? effectiveResizeKey : undefined}
