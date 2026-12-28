@@ -22,6 +22,8 @@ For native steering, approval propagation, and interaction ownership, see [Nativ
 
 ### Adding a New Agent
 
+First decide whether the agent needs its own provider: see [Protocol Providers](#protocol-providers).
+
 To add support for a new agent, follow this checklist. The agent completeness test (`agent-completeness.test.ts`) will fail CI if any required step is missed.
 
 #### Required Steps
@@ -274,6 +276,7 @@ See detailed instructions below.
 - [Vernacular](#vernacular)
 - [Architecture Overview](#architecture-overview)
 - [Agent Capability Model](#agent-capability-model)
+- [Protocol Providers](#protocol-providers)
 - [Step-by-Step: Adding a New Agent](#step-by-step-adding-a-new-agent)
 - [Provider Translation Contract](#provider-translation-contract)
 - [Implementation Details](#implementation-details)
@@ -433,6 +436,75 @@ Start a new agent from the defaults, which turn everything off:
 ```
 
 Turn a capability on only after you implement and verify it. Before you ship, replace the spread with one explicit line per field, as every other provider does, and give each value a comment with the evidence and the CLI version you checked. A field you leave to the spread is a decision nobody made.
+
+---
+
+## Protocol Providers
+
+A protocol provider is one id that runs many agents through one shared protocol. The protocol here is the Agent Client Protocol (ACP), v1 over stdio.
+
+> [!NOTE]
+> **Planned, not built.** The generic provider (id `acp`, display name "ACP Agent"), its presets, its settings and its negotiated capabilities do not exist yet. What exists today is the shared ACP transport under [ACP today](#acp-today). Everything marked "planned" below describes the design.
+
+### Own Provider or ACP Preset?
+
+A preset (planned) is data only: an id, a label, a command, its arguments, install and login hints, and a docs link. Add one only when the vendor's own documentation confirms the ACP command. A preset costs one entry. A provider costs every row of the [Feature Coverage Audit](#feature-coverage-audit-what-ci-does-not-check).
+
+| The agent                                                                                                       | Use                     |
+| --------------------------------------------------------------------------------------------------------------- | ----------------------- |
+| Speaks ACP v1, and that covers what users need                                                                  | An ACP preset (planned) |
+| Has a richer native protocol of its own (an SDK, an app server, JSON-RPC)                                       | Its own provider        |
+| Keeps transcripts in a format worth reading: History, cost and token totals for past sessions                   | Its own provider        |
+| Needs something ACP v1 cannot carry: a message added to a running turn, an enforced read-only mode, plan quotas | Its own provider        |
+| Has no ACP server, only a CLI                                                                                   | Its own provider        |
+
+Start with the preset when you are not sure. You can add an own provider later. You cannot easily remove one, because saved agents keep its id (`gemini-cli` is still in the list for that reason). Providers that exist today keep their own ids and transports: the planned `acp` provider replaces none of them.
+
+### ACP Today
+
+ACP is an opt-in transport for providers that have their own CLI. The user selects Native in Control Mode.
+
+| Part                             | Where                                                                                                                                                           |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Which providers have it          | `ACP_PROVIDERS` in `src/shared/maestro-lib/providers/native-control.ts`. Antigravity uses ACP only while the OMP Workbench is on                                |
+| Desktop turns                    | `src/main/process-manager/spawners/AcpServerSpawner.ts`: one process per turn, or a warm process per tab from `WarmAcpSessionManager.ts` with the OMP Workbench |
+| CLI turns                        | `src/cli/services/native-sdk-agent.ts`                                                                                                                          |
+| Updates, permissions, parsing    | `src/shared/maestro-lib/harness/acp/`                                                                                                                           |
+| Grok's Standard permission turns | A separate client in `src/shared/maestro-lib/grok/` and `GrokAcpSpawner.ts`. It never falls back                                                                |
+
+Its limits matter to anyone who builds on it:
+
+- **It falls back to the CLI.** When setup fails before the prompt is sent, the turn runs on the provider's CLI, except in Standard permission. That is wrong for an agent with no CLI turn.
+- **It is local only.** Native over SSH is refused.
+- **It passes no MCP servers**, and a one-shot turn refuses Additional Directories.
+- **It drops detail.** `plan`, `current_mode_update`, `config_option_update` and `session_info_update` become one opaque system event on a one-shot turn, and content that is not text is dropped.
+- **Only renderer turns and `maestro-cli` use it.** Every other site in [Where a Provider Process Starts](#where-a-provider-process-starts) runs the CLI.
+
+### ACP to Maestro Capabilities (planned)
+
+A CLI provider declares its capabilities once, by id. Two agents of the planned `acp` provider can differ, so their capabilities have two layers: a static floor for the id, and what each agent reports in `initialize` and in session updates. A capability nobody reported counts as not supported.
+
+| Capability                                                                                                                         | Planned source for `acp`                                                                                                       |
+| ---------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `supportsResume`                                                                                                                   | `loadSession`, or `sessionCapabilities.resume`                                                                                 |
+| `supportsSessionId`, `supportsStreaming`, `supportsResultMessages`, `supportsJsonOutput`, `usesJsonLineOutput`                     | Always true: Maestro writes the JSONL itself from ACP updates                                                                  |
+| `supportsImageInput`, `supportsImageInputOnResume`                                                                                 | `promptCapabilities.image`                                                                                                     |
+| `supportsModelSelection`                                                                                                           | A session config option for the model, or an advertised model list                                                             |
+| `supportsSlashCommands`                                                                                                            | `available_commands_update` was received                                                                                       |
+| `supportsThinkingDisplay`                                                                                                          | Always true (`agent_thought_chunk`)                                                                                            |
+| `supportsUsageStats`                                                                                                               | A `usage_update`, or usage on the prompt response, was seen                                                                    |
+| `supportsCostTracking`                                                                                                             | `usage_update.cost` was seen                                                                                                   |
+| `supportsAdditionalDirectories`                                                                                                    | `sessionCapabilities.additionalDirectories`. ACP cannot enforce a read-only grant, so one is refused by name                   |
+| `supportsSessionStorage`                                                                                                           | `sessionCapabilities.list` together with `loadSession`                                                                         |
+| `supportsReadOnlyMode`                                                                                                             | Only when the preset names a read-only mode id and the agent advertises that mode. ACP v1 has no enforceable read-only setting |
+| `supportsStandardPermissionMode`                                                                                                   | Always true (`session/request_permission`)                                                                                     |
+| `supportsBatchMode`, `supportsGroupChatModeration`, `supportsWizard`, `supportsContextMerge`, `supportsContextExport`              | True once background turns run over ACP, and not before                                                                        |
+| `supportsAppendSystemPrompt`                                                                                                       | False. The system prompt is embedded in the first message with `embedSystemPromptInPrompt()`                                   |
+| `supportsProjectMemory`, `supportsPromptViaStdin`, `supportsStreamJsonInput`, `requiresPromptToStart`, `usesCombinedContextWindow` | False                                                                                                                          |
+| `tokenSpeedMeasurement`                                                                                                            | `'stream'` only if real events can time each model call, else `'none'`                                                         |
+| `imageResumeMode`                                                                                                                  | Not set. ACP sends images as content blocks                                                                                    |
+
+Steering has no row because it is not a field of `AgentCapabilities`, and ACP v1 does not define it.
 
 ---
 

@@ -23,7 +23,9 @@ Agent support documentation for the Maestro codebase. For the main guide, see [[
 
 ## Native control transports
 
-The current CLI/PTY transport remains the default. Qualified providers can opt into native ACP, SDK, HTTP/SSE, or JSON-RPC control per agent; capabilities and steering semantics differ by transport. See [Native Harness Control](docs/agent-guides/NATIVE-HARNESS-CONTROL.md) for the support matrix, ownership rules, runtime requirements, and live-verification status.
+The CLI/PTY transport is the default for every provider except Codex, whose interactive turns run on `codex app-server` unless the agent sets `codexTransport: exec`. Claude Code, Copilot-CLI, Hermes and Antigravity (SDK or gateway), Grok, Qwen3 Coder and Factory Droid (ACP), and Pi and Oh My Pi (JSON-RPC) can opt into native control per agent, on this machine only. OpenCode has a server transport behind an Encore Feature. Steering and approvals differ by transport. See [Native Harness Control](docs/agent-guides/NATIVE-HARNESS-CONTROL.md) for the support matrix, ownership rules, runtime requirements, and live-verification status.
+
+A generic provider for any ACP agent (id `acp`) is planned and not built. For when a new agent needs its own provider and when an ACP preset will be enough, see [Protocol Providers](PROVIDER-SUPPORT.md#protocol-providers).
 
 ## Agent Capabilities
 
@@ -125,7 +127,8 @@ group chat storage and `maestro-cli group-chat` refuse it.
 ### Codex
 
 - **Binary:** `codex`
-- **JSON Output:** `--json`
+- **Transport:** `codex app-server` for interactive turns by default (steering, approvals, streamed reasoning); `codex exec --json` for turns with images, turns no user is watching, and agents set to `codexTransport: exec`
+- **JSON Output:** `--json` (exec)
 - **Batch Mode:** `exec` subcommand
 - **Resume:** `resume <thread_id>` (v0.30.0+)
 - **Read-only:** `--sandbox read-only`
@@ -244,7 +247,7 @@ Beta, tier-1 qualification pending: no Grok binary is qualified (`GROK_CAPABILIT
 
 ## Adding New Agents
 
-To add support for a new agent:
+First decide whether the agent needs its own provider: see [Protocol Providers](PROVIDER-SUPPORT.md#protocol-providers). To add support for a new agent:
 
 1. Add agent ID to `src/shared/agentIds.ts` → `AGENT_IDS` tuple
 2. Add agent definition to `src/shared/maestro-lib/providers/definitions.ts` → `AGENT_DEFINITIONS`
@@ -256,7 +259,7 @@ To add support for a new agent:
 8. Draw the tile logo: a `case` in `AgentSelectionScreen/components/AgentLogo.tsx`, plus a glyph in `src/renderer/constants/agentIcons.ts`
 9. Add install locations to `src/shared/maestro-lib/launch/path-prober.ts` if the binary does not always land on `$PATH`
 10. New capability flags go in `AgentCapabilities` and `DEFAULT_CAPABILITIES` in `src/shared/types.ts`; the renderer imports that shared type, so there is nothing to sync by hand. Add a row to the [Capability Reference](PROVIDER-SUPPORT.md#capability-reference)
-11. (If `supportsJsonOutput`) Create output parser in `src/shared/maestro-lib/parsers/{agent}-output-parser.ts`, register it in `src/shared/maestro-lib/parsers/index.ts`
+11. (If `supportsJsonOutput`) Create output parser in `src/shared/maestro-lib/parsers/{agent}-output-parser.ts`, register it in both `src/shared/maestro-lib/parsers/index.ts` and `src/shared/maestro-lib/parsers/parser-factory.ts` (CI checks only the first; turns run on the second)
 12. (If `supportsSessionStorage`) Create session storage extending `BaseSessionStorage` in `src/main/storage/`
 13. (If the agent has an output parser) Add error patterns to `src/shared/agentErrorPatterns.ts` - required, not optional: `agent-completeness.test.ts` fails CI when a registered parser has no patterns. The bank is shared so the renderer wizard classifies through the same patterns; `src/main/parsers/error-patterns.ts` is the main-process face of it
 14. **Declare provider translation support or its explicit limits**: follow [Provider Translation Contract](PROVIDER-SUPPORT.md#provider-translation-contract) for native session import/export, memory discovery, skill/subagent projection, incremental sync, and directional/versioned validation. A History reader or resume flag alone does not qualify a provider for warning-free switching.
