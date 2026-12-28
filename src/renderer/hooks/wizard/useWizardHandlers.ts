@@ -31,6 +31,7 @@ import {
 	readGrokCommandDiscovery,
 } from '../../slashCommands';
 import { useEventListener } from '../utils/useEventListener';
+import { acpPresetIdFor } from '../../../shared/acp/presets';
 import { resolveModelEffort } from '../agent/useAgentModelEffortOptions';
 import type {
 	ToolType,
@@ -1523,6 +1524,7 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 				maestroPPath,
 				codexTransport,
 				harnessControlMode,
+				acpPresetId,
 				sessionSshRemoteConfig,
 				autoRunMode,
 			} = wizardState;
@@ -1621,6 +1623,7 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 					supportsNativeControl(selectedAgent) && harnessControlMode === 'native'
 						? 'native'
 						: undefined,
+				acpPresetId: acpPresetIdFor(selectedAgent, acpPresetId),
 				claudeInteractive: newAgentClaudeInteractive(selectedAgent),
 			};
 
@@ -1706,6 +1709,10 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 					...wizardResumeState,
 					currentStep: 'agent-selection' as const,
 					selectedAgent: null,
+					// The command of the agent that is gone, which must not reach the next one picked.
+					customPath: undefined,
+					customArgs: undefined,
+					acpPresetId: undefined,
 				};
 				wizardContext.restoreState(modifiedState);
 			} else if (directoryInvalid) {

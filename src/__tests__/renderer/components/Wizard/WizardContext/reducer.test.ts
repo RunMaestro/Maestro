@@ -44,6 +44,34 @@ describe('WizardContext reducer internals', () => {
 		expect(wizardReducer(restored, { type: 'RESET_WIZARD' })).toEqual(initialState);
 	});
 
+	it('never hands the command of an ACP agent to another provider, nor the other way round', () => {
+		const command = {
+			customPath: 'gemini',
+			customArgs: '--acp',
+			customEnvVars: { A: '1' },
+			acpPresetId: 'gemini-cli' as const,
+		};
+		const cleared = {
+			customPath: undefined,
+			customArgs: undefined,
+			customEnvVars: undefined,
+			acpPresetId: undefined,
+		};
+		const acp = { ...initialState, selectedAgent: 'acp' as const, ...command };
+		expect(wizardReducer(acp, { type: 'SET_SELECTED_AGENT', agent: 'codex' })).toMatchObject(
+			cleared
+		);
+		expect(wizardReducer(acp, { type: 'SET_SELECTED_AGENT', agent: 'acp' })).toMatchObject(command);
+
+		const codex = { ...initialState, selectedAgent: 'codex' as const, customPath: '/bin/codex' };
+		expect(wizardReducer(codex, { type: 'SET_SELECTED_AGENT', agent: 'acp' })).toMatchObject(
+			cleared
+		);
+		expect(
+			wizardReducer(codex, { type: 'SET_SELECTED_AGENT', agent: 'claude-code' }).customPath
+		).toBe('/bin/codex');
+	});
+
 	it('toggles crewCompatible via SET_CREW_COMPATIBLE and resets to false', () => {
 		expect(initialState.crewCompatible).toBe(false);
 

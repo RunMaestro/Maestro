@@ -30,7 +30,8 @@ import { AGENT_GRID_FALLBACK_COLUMNS } from './utils/agentGridLayout';
 import {
 	buildConfiguringAgent,
 	countSelectableAgentTiles,
-	findDetectedAgent,
+	isAgentAvailable,
+	needsAgentCommand,
 	selectVisibleAgentTiles,
 } from './utils/agentAvailability';
 
@@ -48,6 +49,7 @@ export function AgentSelectionScreen({ theme }: AgentSelectionScreenProps): JSX.
 		setMaestroPPath,
 		setCodexTransport,
 		setHarnessControlMode,
+		setAcpPresetId,
 		setSessionSshRemoteConfig: setWizardSessionSshRemoteConfig,
 		nextStep,
 		canProceedToNext,
@@ -208,6 +210,12 @@ export function AgentSelectionScreen({ theme }: AgentSelectionScreenProps): JSX.
 		announce,
 	});
 
+	const needsCommand = useCallback(
+		(agentId: string) => needsAgentCommand(agentId, state.selectedAgent, customPath),
+		[state.selectedAgent, customPath]
+	);
+	const { handleOpenConfig } = configPanel;
+
 	const handleKeyDown = useAgentSelectionKeyboard({
 		tiles: visibleTiles,
 		tileColumns,
@@ -219,6 +227,8 @@ export function AgentSelectionScreen({ theme }: AgentSelectionScreenProps): JSX.
 		setIsNameFieldFocused,
 		setFocusedTileIndex,
 		setSelectedAgent: selectAgent,
+		needsCommand,
+		onOpenConfig: handleOpenConfig,
 		canProceedToNext,
 		nextStep,
 	});
@@ -253,14 +263,17 @@ export function AgentSelectionScreen({ theme }: AgentSelectionScreenProps): JSX.
 
 	const handleTileClick = useCallback(
 		(tile: (typeof AGENT_TILES)[number], index: number) => {
-			const detected = findDetectedAgent(detectedAgents, tile.id);
-			if (tile.supported && detected?.available) {
-				selectAgent(tile.id);
-				setFocusedTileIndex(index);
-				announce(`${tile.name} selected`);
+			if (!tile.supported || !isAgentAvailable(detectedAgents, tile.id)) return;
+			setFocusedTileIndex(index);
+			// Opening the settings selects the provider too, once they have loaded.
+			if (needsCommand(tile.id)) {
+				void handleOpenConfig(tile.id);
+				return;
 			}
+			selectAgent(tile.id);
+			announce(`${tile.name} selected`);
 		},
-		[announce, detectedAgents, selectAgent]
+		[announce, detectedAgents, handleOpenConfig, needsCommand, selectAgent]
 	);
 
 	const handleContinue = useCallback(() => {
@@ -331,6 +344,8 @@ export function AgentSelectionScreen({ theme }: AgentSelectionScreenProps): JSX.
 					onCodexTransportChange={setCodexTransport}
 					harnessControlMode={state.harnessControlMode}
 					onHarnessControlModeChange={setHarnessControlMode}
+					acpPresetId={state.acpPresetId}
+					onAcpPresetChange={setAcpPresetId}
 				/>
 			</>
 		);
@@ -380,8 +395,9 @@ export function AgentSelectionScreen({ theme }: AgentSelectionScreenProps): JSX.
 					providerLocationLabel={locationLabel}
 					showAllProviders={showAllProviders}
 					tileRefs={tileRefs}
+					needsCommand={needsCommand}
 					onTileClick={handleTileClick}
-					onOpenConfig={configPanel.handleOpenConfig}
+					onOpenConfig={handleOpenConfig}
 					onShowAllProvidersChange={handleShowAllProvidersChange}
 					onColumnsChange={setTileColumns}
 					setFocusedTileIndex={setFocusedTileIndex}

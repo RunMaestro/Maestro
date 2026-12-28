@@ -30,6 +30,7 @@ import { gitService } from '../../services/git';
 import { buildNewAgentRecord, newAgentClaudeInteractive } from '../../../shared/newAgentRecord';
 import { isCodexTransport, type CodexTransport } from '../../../shared/codexTransport';
 import type { HarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
+import { acpPresetIdFor, type AcpPresetId } from '../../../shared/acp/presets';
 import { logger } from '../../utils/logger';
 import { killAgentAiProcesses } from '../../services/process';
 import { removeGroupAndPromoteChildren } from '../../../shared/groupHierarchy';
@@ -101,7 +102,9 @@ export interface UseSessionCrudReturn {
 		/** Permission mode for the fresh initial tab; omitted for ordinary new agents. */
 		permissionMode?: AITab['permissionMode'],
 		/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
-		cyberAccessProgram?: CodexCyberAccessProgram
+		cyberAccessProgram?: CodexCyberAccessProgram,
+		/** ACP only: the known agent this one was set up from. */
+		acpPresetId?: AcpPresetId
 	) => Promise<void>;
 	/** Opens the delete agent confirmation modal */
 	deleteSession: (id: string) => void;
@@ -202,7 +205,9 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 			harnessControlMode?: HarnessControlMode,
 			permissionMode?: AITab['permissionMode'],
 			/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
-			cyberAccessProgram?: CodexCyberAccessProgram
+			cyberAccessProgram?: CodexCyberAccessProgram,
+			/** ACP only: the known agent this one was set up from. */
+			acpPresetId?: AcpPresetId
 		) => {
 			try {
 				// Get agent definition to get correct command
@@ -314,6 +319,7 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 						agentId === 'codex' && isCodexCyberAccessProgram(cyberAccessProgram)
 							? cyberAccessProgram
 							: undefined,
+					acpPresetId: acpPresetIdFor(agentId, acpPresetId),
 					claudeInteractive: newAgentClaudeInteractive(agentId),
 				};
 				if (permissionMode !== undefined) {

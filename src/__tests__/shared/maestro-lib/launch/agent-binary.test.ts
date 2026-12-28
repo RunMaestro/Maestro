@@ -6,6 +6,7 @@
 
 import { describe, it, expect, vi } from 'vitest';
 import {
+	findAgentOwnCommand,
 	resolveAgentBinary,
 	resolveAgentOwnCommand,
 } from '../../../../shared/maestro-lib/launch/agent-binary';
@@ -38,6 +39,11 @@ describe('resolveAgentOwnCommand', () => {
 		expect(await resolveAgentOwnCommand('gemini')).toBe('gemini');
 		expect(await resolveAgentOwnCommand('/gone/gemini')).toBe('/gone/gemini');
 		expect(await resolveAgentOwnCommand('  ')).toBe('');
+	});
+
+	it('can also say that a command is missing, for a check before the first turn', async () => {
+		expect(await findAgentOwnCommand('gemini')).toBeUndefined();
+		expect(await findAgentOwnCommand('/gone/gemini')).toBeUndefined();
 	});
 });
 

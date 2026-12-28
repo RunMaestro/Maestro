@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AgentConfig } from '../../../../../types';
 import type { AgentDiscoveryRequest, AgentSshRemoteConfig } from '../../../../../../shared/types';
+import { isNativeOnlyProvider } from '../../../../../../shared/maestro-lib/providers/native-control';
 import { useAgentModelEffortOptions } from '../../../../../hooks/agent/useAgentModelEffortOptions';
 import { readEffortFromConfig } from '../../../../../utils/agentEffort';
 import { logger } from '../../../../../utils/logger';
@@ -351,6 +352,9 @@ export function useAgentConfigurationPanel({
 	// this closure would still see the path from before that update landed.
 	const handleCustomPathBlur = useCallback(
 		async (value?: string) => {
+			// This command belongs to the one agent being created. Saved for the provider, it
+			// would start every other ACP agent too, and there is nothing to detect again.
+			if (configuringAgentId && isNativeOnlyProvider(configuringAgentId)) return;
 			if (configuringAgentId) {
 				const requestId = configRequestRef.current;
 				setCustomPathEditedFor(configuringAgentId);

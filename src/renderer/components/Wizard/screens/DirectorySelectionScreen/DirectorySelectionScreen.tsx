@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useWizard } from '../../WizardContext';
 import { ScreenReaderAnnouncement } from '../../ScreenReaderAnnouncement';
 import { ExistingDocsModal } from '../../ExistingDocsModal';
+import { isNativeOnlyProvider } from '../../../../../shared/maestro-lib/providers/native-control';
 import { AdditionalDirectoriesSection } from '../../../shared/AdditionalDirectoriesSection';
 import {
 	DirectoryContinueButton,
@@ -193,6 +194,9 @@ export function DirectorySelectionScreen({
 							onChange={setAdditionalDirectories}
 							sshRemoteId={pickerRemoteId}
 							nativelyEnforced={!!agentConfig?.capabilities?.supportsAdditionalDirectories}
+							wholeDirectoryOnly={
+								!!state.selectedAgent && isNativeOnlyProvider(state.selectedAgent)
+							}
 						/>
 					</div>
 				</div>

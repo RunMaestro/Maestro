@@ -148,6 +148,24 @@ describe('useSessionLifecycle', () => {
 	// ======================================================================
 
 	describe('handleSaveEditAgent', () => {
+		it('stores the chosen ACP preset, and forgets it for a custom command', () => {
+			const session = createMockSession({ id: 'session-1', toolType: 'acp' });
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+			const { result } = renderHook(() => useSessionLifecycle(createDeps()));
+			const save = (preset?: string) => {
+				const args: unknown[] = ['session-1', 'Agent'];
+				args[29] = preset;
+				act(() => {
+					void result.current.handleSaveEditAgent(
+						...(args as Parameters<typeof result.current.handleSaveEditAgent>)
+					);
+				});
+				return useSessionStore.getState().sessions[0].acpPresetId;
+			};
+			expect(save('goose')).toBe('goose');
+			expect(save()).toBeUndefined();
+		});
+
 		it('updates session with all agent configuration fields', () => {
 			const session = createMockSession({ id: 'session-1', name: 'Old Name' });
 			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });

@@ -323,6 +323,7 @@ describe('agents IPC handlers', () => {
 				'agents:reprobe',
 				'agents:getMaestroPDetectedPath',
 				'agents:getRemoteMaestroPAvailable',
+				'agents:checkCommand',
 				'agents:getClaudeUsageSnapshots',
 				'agents:getClaudeUsageAccountKeys',
 				'agents:getKnownAuthDirs',
@@ -2352,6 +2353,35 @@ describe('agents IPC handlers', () => {
 				expect(mockAgentDetector.discoverModels).not.toHaveBeenCalled();
 			}
 		);
+	});
+
+	describe('agents:checkCommand', () => {
+		beforeEach(() => {
+			vi.mocked(getSshRemoteById).mockImplementation((id) =>
+				id === 'remote-1' ? (makeSshRemote() as any) : undefined
+			);
+		});
+
+		it.each([
+			[0, true],
+			[1, false],
+		])('asks the remote the agent runs on (exit %s)', async (exitCode, expected) => {
+			vi.mocked(execFileNoThrow).mockResolvedValue({ exitCode, stdout: '', stderr: '' });
+			expect(await invoke('agents:checkCommand', 'goose', 'remote-1')).toBe(expected);
+			expect(buildSshCommand).toHaveBeenCalledWith(expect.objectContaining({ id: 'remote-1' }), {
+				command: expect.stringContaining('goose'),
+				args: [],
+			});
+		});
+
+		it('has no answer for an unknown remote, and never looks on this machine instead', async () => {
+			expect(await invoke('agents:checkCommand', 'node', 'gone')).toBeNull();
+			expect(buildSshCommand).not.toHaveBeenCalled();
+		});
+
+		it('has no answer for a value that is not a command', async () => {
+			expect(await invoke('agents:checkCommand', { command: 'node' })).toBeNull();
+		});
 	});
 
 	describe('agents:getModels', () => {

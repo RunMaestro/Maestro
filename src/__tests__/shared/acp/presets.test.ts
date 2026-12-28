@@ -4,6 +4,7 @@ import {
 	ACP_PRESETS,
 	acpPresetDescription,
 	acpPresetIdFor,
+	acpPresetLaunchFields,
 	acpPresetProblem,
 	getAcpPreset,
 } from '../../../shared/acp/presets';
@@ -19,6 +20,15 @@ describe('ACP presets', () => {
 			expect(command, id).toMatch(/^[\w.-]+$/);
 			for (const arg of args) expect(arg, id).toMatch(/^\S+$/);
 		}
+	});
+
+	it('fills the executable and the arguments apart, and blanks the arguments it has none of', () => {
+		expect(acpPresetLaunchFields(getAcpPreset('gemini-cli')!)).toEqual({
+			customPath: 'gemini',
+			customArgs: '--acp',
+		});
+		const bare = ACP_PRESETS.find((preset) => preset.args.length === 0)!;
+		expect(acpPresetLaunchFields(bare)).toEqual({ customPath: bare.command, customArgs: '' });
 	});
 
 	it('names an https page as the source of every command', () => {

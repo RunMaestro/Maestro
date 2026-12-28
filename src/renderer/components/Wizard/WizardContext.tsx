@@ -11,7 +11,12 @@ import type { AdditionalDirectory, ToolType, AgentConfig } from '../../types';
 import type { WizardError } from './services/wizardErrorDetection';
 import { captureException } from '../../utils/sentry';
 import type { CodexTransport } from '../../../shared/codexTransport';
-import type { HarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
+import type { AcpPresetId } from '../../../shared/acp/presets';
+import {
+	canStartProvider,
+	isNativeOnlyProvider,
+	type HarnessControlMode,
+} from '../../../shared/maestro-lib/providers/native-control';
 import { getAgentPickerMeta } from '../../../shared/agentMetadata';
 import { findAgentWithName } from '../../utils/sessionValidation';
 import { useSessionStore } from '../../stores/sessionStore';
@@ -114,15 +119,17 @@ export function WizardProvider({ children }: WizardProviderProps) {
 			// (MAESTRO-199).
 			case 'agent-selection':
 				// Opening configuration can select an unavailable provider. A custom
-				// path must pass detection before this wizard starts discovery work.
+				// path must pass detection before this wizard starts discovery work. An ACP
+				// agent has nothing to detect, so it needs only the command it runs.
 				return (
 					state.selectedAgent !== null &&
 					duplicateAgentName === null &&
 					getAgentPickerMeta(state.selectedAgent) !== null &&
 					(!state.sessionSshRemoteConfig?.enabled || !!state.sessionSshRemoteConfig.remoteId) &&
 					state.availableAgents.some(
-						(agent) => agent.id === state.selectedAgent && agent.available && !agent.hidden
-					)
+						(agent) => agent.id === state.selectedAgent && canStartProvider(agent) && !agent.hidden
+					) &&
+					(!isNativeOnlyProvider(state.selectedAgent) || !!state.customPath?.trim())
 				);
 			case 'directory-selection':
 				return state.directoryPath.trim() !== '' && state.directoryError === null;
@@ -136,6 +143,7 @@ export function WizardProvider({ children }: WizardProviderProps) {
 	}, [
 		state.currentStep,
 		state.selectedAgent,
+		state.customPath,
 		state.availableAgents,
 		state.sessionSshRemoteConfig,
 		duplicateAgentName,
@@ -191,6 +199,10 @@ export function WizardProvider({ children }: WizardProviderProps) {
 
 	const setHarnessControlMode = useCallback((mode: HarnessControlMode) => {
 		dispatch({ type: 'SET_HARNESS_CONTROL_MODE', mode });
+	}, []);
+
+	const setAcpPresetId = useCallback((presetId: AcpPresetId | undefined) => {
+		dispatch({ type: 'SET_ACP_PRESET_ID', presetId });
 	}, []);
 
 	const setPlannerModel = useCallback((model: string | undefined) => {
@@ -391,6 +403,7 @@ export function WizardProvider({ children }: WizardProviderProps) {
 			setMaestroPPath,
 			setCodexTransport,
 			setHarnessControlMode,
+			setAcpPresetId,
 			setPlannerModel,
 			setSessionSshRemoteConfig,
 			setDirectoryPath,
@@ -445,6 +458,8 @@ export function WizardProvider({ children }: WizardProviderProps) {
 			setMaestroPMode,
 			setMaestroPPath,
 			setCodexTransport,
+			setHarnessControlMode,
+			setAcpPresetId,
 			setPlannerModel,
 			setSessionSshRemoteConfig,
 			setDirectoryPath,

@@ -967,7 +967,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 #### Providers, accounts, and auth
 
 - **A provider that belongs to an Encore Feature (`acp`):** `enabledProviderIds()`, `enabledProviders()`, `isProviderEnabled()`, `providerDisabledReason()` in `src/shared/providerEncoreGate.ts`; `usePickableProviderIds()` in `src/renderer/hooks/agent/usePickableProviderIds.ts`
-- **Known ACP agents, and the `acpPresetId` an agent may store:** `ACP_PRESETS`, `getAcpPreset()`, `acpPresetDescription()`, `acpPresetIdFor()`, `acpPresetProblem()` in `src/shared/acp/presets.ts`
+- **Known ACP agents, and the `acpPresetId` an agent may store:** `ACP_PRESETS`, `getAcpPreset()`, `acpPresetDescription()`, `acpPresetLaunchFields()`, `acpPresetIdFor()`, `acpPresetProblem()` in `src/shared/acp/presets.ts`
 - **The protocol steps of an ACP turn:** `connectAcpClient()`, `initializeAcpAgent()`, `openAcpSession()`, `submitAcpPrompt()`, `cancelAcpPrompt()` in `src/shared/maestro-lib/harness/acp/client.ts`; `askAcpPermission()` in `src/shared/maestro-lib/harness/acp/interactions.ts`
 - **The permission mode of an `acp` turn (answers, Read-Only mode):** `decideAcpPermission()` in `src/shared/maestro-lib/harness/acp/interactions.ts`; `applyAcpTurnMode()`, `AcpSessionMode` in `src/shared/maestro-lib/harness/acp/session-mode.ts`
 - **The images of an ACP prompt:** `acpImageBlocks()` in `src/shared/maestro-lib/harness/acp/prompt.ts`
@@ -978,6 +978,8 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **The mode of an `acp` tab (picker, CLI):** `readAcpTabMode()`, `changeAcpTabMode()` in `src/main/agents/acp-tab-mode.ts`; `useAcpTabMode()` in `src/renderer/hooks/agent/useAcpTabMode.ts`
 - **Which provider's login fits an agent (an `acp` preset of a known provider):** `agentLoginProvider()` in `src/shared/acp/presets.ts`
 - **The command of a provider with no program of its own (`acp`):** `resolveAgentOwnCommand()` in `src/shared/maestro-lib/launch/agent-binary.ts`
+- **Whether the command an `acp` agent names can be found (this computer or its SSH remote):** `checkAgentCommand()` in `src/main/agents/provider-detection.ts`, `findAgentOwnCommand()` in `src/shared/maestro-lib/launch/agent-binary.ts`, `useAgentCommandCheck()` in `src/renderer/hooks/agent/useAgentCommandCheck.ts`
+- **The preset picker and the missing-command notice of an `acp` agent:** `<AcpPresetPicker>`, `<AcpCommandStatus>` in `src/renderer/components/shared/AcpCommandSettings.tsx`
 - **The process an `acp` chat tab keeps between turns:** `warmAcpSessionManager` (`closeTab()`, `closeAgent()`, `closeIdleOfAgent()`, `closePool()`) in `src/main/process-manager/spawners/WarmAcpSessionManager.ts`; `acpLaunchChanged()` in `src/shared/acp/capabilities.ts`
 - **Starting an `acp` turn outside a chat (grooming, tab names, group chat, consults):** `planAcpBackgroundTurn()`, `acpTurnFields()`, `acpSpawnAudience()` in `src/main/agents/acp-background-turn.ts`
 - **Running an `acp` turn from the main process and waiting for its end (Cue):** `runAcpBackgroundTurn()` in `src/main/agents/acp-background-run.ts`

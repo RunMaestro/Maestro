@@ -73,7 +73,11 @@ import {
 	resolveCodexTransport,
 	type CodexTransport,
 } from '../../../shared/codexTransport';
-import type { HarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
+import type { AcpPresetId } from '../../../shared/acp/presets';
+import {
+	isNativeOnlyProvider,
+	type HarnessControlMode,
+} from '../../../shared/maestro-lib/providers/native-control';
 import {
 	extractCodexCyberAccessFromArgs,
 	type CodexCyberAccessProgram,
@@ -167,6 +171,7 @@ export function EditAgentModal({
 	const [harnessControlMode, setHarnessControlMode] = useState<HarnessControlMode>('current');
 	// Codex Daybreak program. '' is Off.
 	const [cyberAccessProgram, setCyberAccessProgram] = useState<CodexCyberAccessProgram | ''>('');
+	const [acpPresetId, setAcpPresetId] = useState<AcpPresetId | undefined>(undefined);
 	const [editDynamicOptions, setEditDynamicOptions] = useState<Record<string, string[]>>({});
 	const [editLoadingDynamicOptions, setEditLoadingDynamicOptions] = useState(false);
 	const [refreshingAgent, setRefreshingAgent] = useState(false);
@@ -519,6 +524,7 @@ export function EditAgentModal({
 					: undefined
 		);
 		setHarnessControlMode(session.harnessControlMode === 'native' ? 'native' : 'current');
+		setAcpPresetId(overrides.acpPresetId);
 
 		return () => {
 			stale = true;
@@ -931,6 +937,7 @@ export function EditAgentModal({
 				saveArguments[27] = true;
 			}
 			if (cyberAccessProgram) saveArguments[28] = cyberAccessProgram;
+			if (acpPresetId) saveArguments[29] = acpPresetId;
 			const saved = onSave(...saveArguments);
 			if (saved) await saved;
 			onClose();
@@ -973,6 +980,7 @@ export function EditAgentModal({
 		codexTransport,
 		harnessControlMode,
 		cyberAccessProgram,
+		acpPresetId,
 		agent,
 		agentConfig,
 		sshRemoteConfig,
@@ -1356,6 +1364,7 @@ export function EditAgentModal({
 					onChange={setAdditionalDirectories}
 					sshRemoteId={pickerRemoteId}
 					nativelyEnforced={nativeDirectoryGrants}
+					wholeDirectoryOnly={isNativeOnlyProvider(selectedToolType)}
 				/>
 
 				{/* New Session Message */}
@@ -1528,6 +1537,8 @@ export function EditAgentModal({
 							cyberAccessProgram={cyberAccessProgram}
 							onCyberAccessProgramChange={setCyberAccessProgram}
 							codexModelAccess={codexModelAccess}
+							acpPresetId={acpPresetId}
+							onAcpPresetChange={setAcpPresetId}
 						/>
 					</div>
 				)}

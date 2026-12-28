@@ -374,6 +374,13 @@ export function createAgentsApi() {
 			ipcRenderer.invoke('agents:getRemoteMaestroPAvailable', sshRemoteId, force),
 
 		/**
+		 * Whether a command (a name on PATH, or a path) can be found on this machine, or on an
+		 * SSH remote when one is given. `null` when it can't be determined.
+		 */
+		checkCommand: (command: string, sshRemoteId?: string): Promise<boolean | null> =>
+			ipcRenderer.invoke('agents:checkCommand', command, sshRemoteId),
+
+		/**
 		 * Fetch the live Claude plan usage snapshot map keyed by canonical
 		 * `CLAUDE_CONFIG_DIR`. Used by the renderer-side claudeUsageStore to
 		 * mirror main-process state for the mode badge and Usage Dashboard.

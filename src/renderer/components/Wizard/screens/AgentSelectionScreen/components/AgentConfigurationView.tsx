@@ -2,6 +2,7 @@ import { ArrowLeft } from 'lucide-react';
 import type { RefObject } from 'react';
 import type { AgentSshRemoteConfig, SshRemoteConfig } from '../../../../../../shared/types';
 import type { CodexTransport } from '../../../../../../shared/codexTransport';
+import type { AcpPresetId } from '../../../../../../shared/acp/presets';
 import type { HarnessControlMode } from '../../../../../../shared/maestro-lib/providers/native-control';
 import type { AgentConfig, Theme } from '../../../../../types';
 import { AgentConfigPanel } from '../../../../shared/AgentConfigPanel';
@@ -54,6 +55,8 @@ interface AgentConfigurationViewProps {
 	onCodexTransportChange: (transport: CodexTransport) => void;
 	harnessControlMode?: HarnessControlMode;
 	onHarnessControlModeChange: (mode: HarnessControlMode) => void;
+	acpPresetId?: AcpPresetId;
+	onAcpPresetChange: (presetId: AcpPresetId | undefined) => void;
 }
 
 export function AgentConfigurationView({
@@ -100,6 +103,8 @@ export function AgentConfigurationView({
 	onCodexTransportChange,
 	harnessControlMode,
 	onHarnessControlModeChange,
+	acpPresetId,
+	onAcpPresetChange,
 }: AgentConfigurationViewProps): JSX.Element {
 	const isSshEnabled = !!(sshRemoteConfig?.enabled && sshRemoteConfig?.remoteId);
 	const sshRemoteId = sshRemoteConfig?.remoteId ?? undefined;
@@ -196,6 +201,8 @@ export function AgentConfigurationView({
 						onCodexTransportChange={onCodexTransportChange}
 						harnessControlMode={harnessControlMode}
 						onHarnessControlModeChange={onHarnessControlModeChange}
+						acpPresetId={acpPresetId}
+						onAcpPresetChange={onAcpPresetChange}
 					/>
 				</div>
 			</div>

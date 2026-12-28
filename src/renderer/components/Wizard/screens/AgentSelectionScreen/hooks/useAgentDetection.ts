@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AgentConfig } from '../../../../../types';
 import type { AgentSshRemoteConfig } from '../../../../../../shared/types';
+import { canStartProvider } from '../../../../../../shared/maestro-lib/providers/native-control';
 import { logger } from '../../../../../utils/logger';
 import { captureException } from '../../../../../utils/sentry';
 import {
@@ -83,7 +84,7 @@ export function useAgentDetection({
 				setDetectedAgents(visibleAgents);
 				setAvailableAgents(visibleAgents);
 
-				const availableCount = visibleAgents.filter((agent) => agent.available).length;
+				const availableCount = visibleAgents.filter(canStartProvider).length;
 				const totalCount = visibleAgents.length;
 				let autoSelectedClaude = false;
 

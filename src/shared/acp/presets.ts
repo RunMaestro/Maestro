@@ -146,6 +146,17 @@ export function acpPresetDescription(preset: AcpPreset): string {
 	return `${runs} Maestro has its own ${provider} provider, which supports more. Use that one unless you need ACP.`;
 }
 
+/**
+ * The settings a preset fills in. A preset id carries no command, so choosing one must
+ * write these too. Both stay the user's to edit afterwards.
+ */
+export function acpPresetLaunchFields(preset: AcpPreset): {
+	customPath: string;
+	customArgs: string;
+} {
+	return { customPath: preset.command, customArgs: preset.args.join(' ') };
+}
+
 /** The preset an agent of this provider may store: a known id on an `acp` agent, else undefined. */
 export function acpPresetIdFor(toolType: string, value: unknown): AcpPresetId | undefined {
 	return toolType === 'acp' && isAcpPresetId(value) ? value : undefined;

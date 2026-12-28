@@ -1,3 +1,4 @@
+import { isNativeOnlyProvider } from '../../../../shared/maestro-lib/providers/native-control';
 import type { WizardAction, WizardState } from './types';
 import { getNextStep, getPreviousStep } from './navigation';
 
@@ -15,6 +16,7 @@ export const initialState: WizardState = {
 	maestroPPath: undefined,
 	codexTransport: undefined,
 	harnessControlMode: undefined,
+	acpPresetId: undefined,
 	plannerModel: undefined,
 	sessionSshRemoteConfig: undefined,
 	directoryPath: '',
@@ -43,6 +45,10 @@ export const initialState: WizardState = {
 	createdSessionId: null,
 };
 
+function runsOwnCommand(agent: WizardState['selectedAgent']): boolean {
+	return agent !== null && isNativeOnlyProvider(agent);
+}
+
 export function wizardReducer(state: WizardState, action: WizardAction): WizardState {
 	switch (action.type) {
 		case 'OPEN_WIZARD':
@@ -62,7 +68,20 @@ export function wizardReducer(state: WizardState, action: WizardAction): WizardS
 			return prevStep ? { ...state, currentStep: prevStep } : state;
 		}
 		case 'SET_SELECTED_AGENT':
-			return { ...state, selectedAgent: action.agent };
+			return {
+				...state,
+				selectedAgent: action.agent,
+				// The wizard keeps one command for every provider. One that names an ACP agent must
+				// not replace another provider's program, nor the other way round.
+				...(runsOwnCommand(state.selectedAgent) !== runsOwnCommand(action.agent)
+					? {
+							customPath: undefined,
+							customArgs: undefined,
+							customEnvVars: undefined,
+							acpPresetId: undefined,
+						}
+					: null),
+			};
 		case 'SET_AVAILABLE_AGENTS':
 			return { ...state, availableAgents: action.agents };
 		case 'SET_AGENT_NAME':
@@ -83,6 +102,8 @@ export function wizardReducer(state: WizardState, action: WizardAction): WizardS
 			return { ...state, codexTransport: action.transport };
 		case 'SET_HARNESS_CONTROL_MODE':
 			return { ...state, harnessControlMode: action.mode };
+		case 'SET_ACP_PRESET_ID':
+			return { ...state, acpPresetId: action.presetId };
 		case 'SET_PLANNER_MODEL':
 			return { ...state, plannerModel: action.model };
 		case 'SET_SESSION_SSH_REMOTE_CONFIG':

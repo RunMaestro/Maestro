@@ -31,7 +31,9 @@ import {
 	type CodexTransport,
 } from '../../../shared/codexTransport';
 import { readOpenCodeAgentArg, writeOpenCodeAgentArg } from '../../../shared/opencodeAgentArg';
+import type { AcpPresetId } from '../../../shared/acp/presets';
 import {
+	isNativeOnlyProvider,
 	supportsNativeControl,
 	type HarnessControlMode,
 } from '../../../shared/maestro-lib/providers/native-control';
@@ -40,6 +42,7 @@ import { useRemoteAgentDetection } from '../../hooks/agent/useRemoteAgentDetecti
 import { openUrl } from '../../utils/openUrl';
 import { logger } from '../../utils/logger';
 import { useKnownAuthDirs } from '../../hooks/agent/useKnownAuthDirs';
+import { AcpCommandStatus, AcpPresetPicker } from './AcpCommandSettings';
 import { AuthPathValueInput } from './AuthPathValueInput';
 import { EnvVarKeyInput } from './EnvVarKeyInput';
 import {
@@ -505,6 +508,11 @@ export interface AgentConfigPanelProps {
 	/** Optional native protocol mode for providers with a qualified native adapter. */
 	harnessControlMode?: HarnessControlMode;
 	onHarnessControlModeChange?: (mode: HarnessControlMode) => void;
+	// === ACP preset (acp agent only) ===
+	/** The known agent this one was set up from. It names no command: the fields below hold that. */
+	acpPresetId?: AcpPresetId;
+	/** Pass it to get the preset picker, which also writes the executable and the arguments. */
+	onAcpPresetChange?: (presetId: AcpPresetId | undefined) => void;
 	// === Codex Cyber access program (codex agent only) ===
 	/**
 	 * Daybreak program every turn of this agent requests. `''` / undefined is
@@ -575,6 +583,8 @@ export function AgentConfigPanel({
 	onCodexTransportChange,
 	harnessControlMode = 'current',
 	onHarnessControlModeChange,
+	acpPresetId,
+	onAcpPresetChange,
 	cyberAccessProgram = '',
 	onCyberAccessProgramChange,
 	codexModelAccess = null,
@@ -629,7 +639,12 @@ export function AgentConfigPanel({
 	// Detection runs where the agent runs: this computer for a local agent, the
 	// SSH remote (over SSH) for a remote or hosted one. The Path field and the
 	// Detect button read and act on that one answer in every mode.
-	const remoteDetection = useRemoteAgentDetection(agent.id, isSshEnabled ? sshRemoteId : undefined);
+	// A provider with no program of its own has nothing to detect: the user names the command.
+	const ownCommand = isNativeOnlyProvider(agent.id);
+	const remoteDetection = useRemoteAgentDetection(
+		agent.id,
+		isSshEnabled && !ownCommand ? sshRemoteId : undefined
+	);
 	const detectedPath = isSshEnabled ? remoteDetection.path : agent.path;
 	const redetectAgent = isSshEnabled
 		? () => {
@@ -806,6 +821,16 @@ export function AgentConfigPanel({
 					environment variables below; model and effort discovery follows that selection.
 				</p>
 			)}
+			{ownCommand && onAcpPresetChange && (
+				<AcpPresetPicker
+					theme={theme}
+					className={padding}
+					presetId={acpPresetId}
+					onPresetChange={onAcpPresetChange}
+					onCommandChange={onCustomPathChange}
+					onArgsChange={onCustomArgsChange}
+				/>
+			)}
 			{/* Path input - pre-filled with the path detected where the agent runs, editable to override */}
 			<div
 				className={`${padding} rounded border`}
@@ -815,8 +840,8 @@ export function AgentConfigPanel({
 					className="block text-xs font-medium mb-2 flex items-center justify-between"
 					style={{ color: theme.colors.textDim }}
 				>
-					<span>Path</span>
-					{onRefreshAgent && redetectAgent && (
+					<span>{ownCommand ? 'Executable' : 'Path'}</span>
+					{!ownCommand && onRefreshAgent && redetectAgent && (
 						<button
 							onClick={redetectAgent}
 							className="p-1 rounded hover:bg-white/10 transition-colors flex items-center gap-1"
@@ -833,12 +858,12 @@ export function AgentConfigPanel({
 						type="text"
 						// Pre-fills with the path detected where the agent runs, so it can be
 						// overridden (an empty customPath means "use the detected binary").
-						aria-label="Path"
+						aria-label={ownCommand ? 'Executable' : 'Path'}
 						value={customPath || detectedPath || ''}
 						onChange={(e) => onCustomPathChange(e.target.value)}
 						onBlur={() => onCustomPathBlur()}
 						onClick={(e) => e.stopPropagation()}
-						placeholder={`/path/to/${agent.binaryName}`}
+						placeholder={ownCommand ? 'agent or /path/to/agent' : `/path/to/${agent.binaryName}`}
 						className="flex-1 p-2 rounded border bg-transparent outline-none text-xs font-mono"
 						style={{
 							borderColor: theme.colors.border,
@@ -898,8 +923,19 @@ export function AgentConfigPanel({
 					</div>
 				)}
 				<p className="text-xs opacity-50 mt-2">
-					{`Path to the ${agent.binaryName} binary. Edit to override the auto-detected path.`}
+					{ownCommand
+						? 'The program Maestro starts for this agent: a name on your PATH, or a full path.'
+						: `Path to the ${agent.binaryName} binary. Edit to override the auto-detected path.`}
 				</p>
+				{ownCommand && (
+					<AcpCommandStatus
+						theme={theme}
+						command={customPath}
+						presetId={acpPresetId}
+						isSshEnabled={isSshEnabled}
+						sshRemoteId={sshRemoteId}
+					/>
+				)}
 			</div>
 
 			{/* Claude Token Source selector - Claude Code only. Picks how this agent
@@ -1019,7 +1055,7 @@ export function AgentConfigPanel({
 				</div>
 			)}
 
-			{supportsNativeControl(agent.id) && onHarnessControlModeChange && (
+			{supportsNativeControl(agent.id) && !ownCommand && onHarnessControlModeChange && (
 				<div
 					className={`${padding} rounded border`}
 					style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgMain }}
@@ -1087,12 +1123,12 @@ export function AgentConfigPanel({
 				style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgMain }}
 			>
 				<label className="block text-xs font-medium mb-2" style={{ color: theme.colors.textDim }}>
-					Custom Arguments (optional)
+					{ownCommand ? 'Arguments (optional)' : 'Custom Arguments (optional)'}
 				</label>
 				<div className="flex gap-2">
 					<input
 						type="text"
-						aria-label="Custom Arguments"
+						aria-label={ownCommand ? 'Arguments' : 'Custom Arguments'}
 						value={customArgs}
 						onChange={(e) => onCustomArgsChange(e.target.value)}
 						// Called with no arguments, never handed the FocusEvent: a parent that
@@ -1106,7 +1142,9 @@ export function AgentConfigPanel({
 					/>
 				</div>
 				<p className="text-xs opacity-50 mt-2">
-					Additional CLI arguments appended to all calls to this agent
+					{ownCommand
+						? 'Passed to the program when it starts. Most agents need one to turn ACP on.'
+						: 'Additional CLI arguments appended to all calls to this agent'}
 				</p>
 			</div>
 

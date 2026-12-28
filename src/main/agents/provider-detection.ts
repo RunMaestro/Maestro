@@ -27,6 +27,8 @@ import type { ProviderRefreshDebugInfo } from '../../shared/detectedProviders';
 import type { SshRemoteConfig } from '../../shared/types';
 import { describeSshUnreachable, isSshConnectionFailure } from '../../shared/sshConnection';
 import { enabledProviders } from '../../shared/providerEncoreGate';
+import { findAgentOwnCommand } from '../../shared/maestro-lib/launch/agent-binary';
+import { shellEscapeRemotePath } from '../utils/shell-escape';
 
 const LOG_CONTEXT = '[AgentDetector]';
 
@@ -149,6 +151,40 @@ function classifyRemoteBinaryProbe(
 		completed: false,
 		error: `Provider probe on "${label}" failed (exit code ${result.exitCode}).`,
 	};
+}
+
+/**
+ * Whether the command an agent names itself (`acp`) can be found where the agent runs: this
+ * machine, or its SSH remote. Null means nobody knows: no command, or a remote that did not
+ * answer. A caller must not report null as missing.
+ */
+export async function checkAgentCommand(
+	command: string,
+	sshRemote?: SshRemoteConfig
+): Promise<boolean | null> {
+	const wanted = command.trim();
+	if (!wanted) return null;
+	if (!sshRemote) return (await findAgentOwnCommand(wanted)) !== undefined;
+
+	const TIMEOUT_MS = 10000;
+	try {
+		// `command` reaches the remote shell as written, so the name is escaped here. `args`
+		// would quote a leading `~`, which the turn's own launch expands.
+		const sshCommand = await buildSshCommand(sshRemote, {
+			command: `command -v ${shellEscapeRemotePath(wanted)}`,
+			args: [],
+		});
+		const result = await execSshWithTimeout(sshRemote, sshCommand, TIMEOUT_MS, 'timed out', {
+			timeout: TIMEOUT_MS,
+		});
+		if (!classifyRemoteBinaryProbe(sshRemote, result).completed) return null;
+		return result.exitCode === 0;
+	} catch (error) {
+		// The timeout above, which says nothing about the command.
+		const message = error instanceof Error ? error.message : String(error);
+		logger.warn(`Command check on "${sshRemote.host}" failed: ${message}`, LOG_CONTEXT);
+		return null;
+	}
 }
 
 interface SingleAgentRemoteDetectionResult {

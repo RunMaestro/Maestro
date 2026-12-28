@@ -8,6 +8,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { RefreshCw, RotateCcw, FolderOpen, AlertTriangle, Bot } from 'lucide-react';
 import type { Theme, AgentConfig } from '../../types';
+import { canStartProvider } from '../../../shared/maestro-lib/providers/native-control';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import type { SerializableWizardState, WizardStep } from './WizardContext';
 import { STEP_INDEX, WIZARD_TOTAL_STEPS } from './WizardContext';
@@ -101,7 +102,7 @@ export function WizardResumeModal({
 					const visibleAgents = agents.filter((a: AgentConfig) => !a.hidden);
 					// Check if the selected agent is available
 					const selectedAgentConfig = visibleAgents.find(
-						(a: AgentConfig) => a.id === resumeState.selectedAgent && a.available
+						(a: AgentConfig) => a.id === resumeState.selectedAgent && canStartProvider(a)
 					);
 					agentAvailable = !!selectedAgentConfig;
 				} catch {

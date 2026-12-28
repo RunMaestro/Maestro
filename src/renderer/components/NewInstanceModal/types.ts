@@ -7,6 +7,7 @@ import type {
 	ToolType,
 	Theme,
 } from '../../types';
+import type { AcpPresetId } from '../../../shared/acp/presets';
 import type { CodexAccountAccess, CodexCyberAccessProgram } from '../../../shared/codexCyberAccess';
 import { PICKABLE_AGENT_IDS } from '../../../shared/agentMetadata';
 import type { CodexTransport } from '../../../shared/codexTransport';
@@ -69,7 +70,9 @@ export interface NewInstanceModalProps {
 		/** Permission mode for the fresh initial tab; omitted for ordinary new agents. */
 		permissionMode?: AITab['permissionMode'],
 		/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
-		cyberAccessProgram?: CodexCyberAccessProgram
+		cyberAccessProgram?: CodexCyberAccessProgram,
+		/** ACP only: the known agent this one was set up from. */
+		acpPresetId?: AcpPresetId
 	) => void;
 	theme: Theme;
 	existingSessions: Session[];
@@ -119,7 +122,9 @@ export interface EditAgentModalProps {
 		/** On a provider change: convert memory and session history (opt-in) or switch plainly. */
 		convertProviderHistory?: boolean,
 		/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
-		cyberAccessProgram?: CodexCyberAccessProgram
+		cyberAccessProgram?: CodexCyberAccessProgram,
+		/** ACP only: the known agent this one was set up from. */
+		acpPresetId?: AcpPresetId
 	) => void | Promise<void>;
 	theme: Theme;
 	session: Session | null;
@@ -216,4 +221,12 @@ export interface AgentPickerGridProps {
 	onCyberAccessProgramChange?: (agentId: string, value: CodexCyberAccessProgram | '') => void;
 	/** The Codex account's model access list (Daybreak compatibility), for the codex row. */
 	codexModelAccess?: CodexAccountAccess | null;
+	/** The known agent the ACP row is set up from, if any. */
+	acpPresetId?: AcpPresetId;
+	onAcpPresetChange?: (presetId: AcpPresetId | undefined) => void;
+	/**
+	 * Where the ACP row's command runs: an SSH remote's id, null for a remote that is not
+	 * chosen yet, undefined for this machine.
+	 */
+	commandRemoteId?: string | null;
 }

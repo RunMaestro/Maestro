@@ -187,6 +187,9 @@ export const MODAL_PRIORITIES = {
 	/** Onboarding wizard's planner model dropdown - Escape closes it, not the wizard */
 	WIZARD_PLANNER_MODEL_MENU: 761,
 
+	/** ACP preset dropdown in New Agent, Edit Agent and the wizard - Escape closes it, not its host */
+	ACP_PRESET_MENU: 763,
+
 	/** Inline wizard mode prompt - appears when user runs /wizard with existing docs */
 	WIZARD_MODE_PROMPT: 762,
 

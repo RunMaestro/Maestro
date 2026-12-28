@@ -81,6 +81,7 @@ import {
 } from '../../../shared/maestro-lib/launch/ssh-remote-resolver';
 import { MaestroSettings } from './persistence';
 import {
+	checkAgentCommand,
 	detectAgentsRemote,
 	detectProviders,
 	detectSingleAgentRemote,
@@ -2059,6 +2060,21 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 					return (await probeRemoteMaestroP(sshConfig)) ?? null;
 				}
 				return (await ensureRemoteMaestroPProbed(sshConfig)) ?? null;
+			}
+		)
+	);
+
+	// Whether the command an ACP agent names can be found where the agent runs. `null` means
+	// it could not be determined (no command, no such remote, or a remote that did not answer).
+	ipcMain.handle(
+		'agents:checkCommand',
+		withIpcErrorLogging(
+			handlerOpts('checkCommand'),
+			async (command: string, sshRemoteId?: string): Promise<boolean | null> => {
+				if (typeof command !== 'string') return null;
+				if (!sshRemoteId) return checkAgentCommand(command);
+				const sshConfig = getSshRemoteById(sshRemoteId);
+				return sshConfig ? checkAgentCommand(command, sshConfig) : null;
 			}
 		)
 	);

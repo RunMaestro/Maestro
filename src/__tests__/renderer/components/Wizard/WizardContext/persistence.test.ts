@@ -53,6 +53,23 @@ describe('WizardContext persistence helpers', () => {
 		expect(isResumeStateLoadable({})).toBe(false);
 	});
 
+	it('keeps the command of an ACP agent, which a resumed wizard no longer asks for', () => {
+		const command = {
+			customPath: 'gemini',
+			customArgs: '--acp',
+			acpPresetId: 'gemini-cli' as const,
+		};
+		const acp = buildSerializableWizardState({ ...initialState, selectedAgent: 'acp', ...command });
+		expect(acp).toMatchObject(command);
+
+		const codex = buildSerializableWizardState({
+			...initialState,
+			selectedAgent: 'codex',
+			customPath: '/bin/codex',
+		});
+		expect(codex).not.toHaveProperty('customPath');
+	});
+
 	it('serializes crewCompatible flag when enabled', () => {
 		const serializable = buildSerializableWizardState({
 			...initialState,
