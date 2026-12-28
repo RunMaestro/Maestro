@@ -1,4 +1,8 @@
 import { ipcRenderer } from 'electron';
+import type {
+	SubagentsCommandRequest,
+	SubagentsCommandResult,
+} from '../../../shared/subagentCommands';
 import { subscribeIpc } from '../ipc-helpers';
 import type { AITabData } from '../../web-server/types';
 import type { MediaOpenMode } from '../../../shared/mediaTypes';
@@ -208,6 +212,18 @@ export function createTabRemoteApi() {
 		sendRemoteRecallCommandResponse: (
 			responseChannel: string,
 			result: RecallCommandResult
+		): void => {
+			ipcRenderer.send(responseChannel, result);
+		},
+
+		/** Subscribe to a remote subagents read (`maestro-cli subagents list|show`). A round trip. */
+		onRemoteSubagentsCommand: (
+			callback: (request: SubagentsCommandRequest, responseChannel: string) => void
+		): (() => void) => subscribeIpc('remote:subagentsCommand', callback),
+
+		sendRemoteSubagentsCommandResponse: (
+			responseChannel: string,
+			result: SubagentsCommandResult
 		): void => {
 			ipcRenderer.send(responseChannel, result);
 		},

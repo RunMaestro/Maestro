@@ -284,6 +284,7 @@ const focusAgent = lazyFn('core', 'focusAgent');
 const switchMode = lazyFn('core', 'switchMode');
 const interrupt = lazyFn('peer', 'interrupt');
 const tabCmd = lazyNs('peer', 'tabCmd');
+const subagentsCmd = lazyNs('peer', 'subagentsCmd');
 const setBookmark = lazyFn('extra', 'setBookmark');
 const setTheme = lazyFn('extra', 'setTheme');
 const gloss = lazyFn('extra', 'gloss');
@@ -922,6 +923,35 @@ registerSubcommands(
 		],
 	},
 	{ json: 'Output the gauge status as JSON' }
+);
+
+// Subagents (Encore-gated): what the Subagents tab of the Right Bar shows
+registerSubcommands(
+	encoreCommand(program, 'subagents', 'subagents', encoreFlags).description(
+		'Read the subagents an AI tab started: status, prompt, steps, and answer'
+	),
+	{
+		list: [
+			"List the subagents of a tab's conversation, each under the one that started it",
+			(options) => subagentsCmd.subagentsList(options),
+		],
+		'show <subagent-id>': [
+			'Read one subagent: its prompt, its steps, and its answer (id: exact or unique prefix)',
+			(subagentId, options) => subagentsCmd.subagentsShow(subagentId, options),
+		],
+	},
+	{
+		beforeOptions: (cmd) =>
+			withJson(
+				withAgentOption(
+					cmd.option(
+						'-t, --tab <tab-id>',
+						'The AI tab (exact, unique prefix, or "active"; default: active)'
+					),
+					'Whose active tab, when the tab is "active"'
+				)
+			),
+	}
 );
 
 // Curtains: a visual screen over every window, not a lock

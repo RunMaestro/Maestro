@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Session, AITab } from '../../types';
 import { moveActiveUnifiedTabToEdge, toggleReadOnlyModeFields } from '../../utils/tabHelpers';
+import { goToSubagents, subagentsEnabled } from '../../services/subagents';
 import { toggleWizardThinking } from '../../services/wizardControl';
 import { cycleTabThinkingMode } from '../../services/tabThinkingMode';
 import {
@@ -947,6 +948,11 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				ctx.rightPanelRef?.current?.focusView('autorun');
 				ctx.setActiveFocus('right');
 				trackShortcut('goToAutoRun');
+			} else if (ctx.isShortcut(e, 'goToSubagents') && subagentsEnabled()) {
+				e.preventDefault();
+				// The tab may be the active one already, with the focus elsewhere.
+				if (goToSubagents()) ctx.rightPanelRef?.current?.focusView('subagents');
+				trackShortcut('goToSubagents');
 			} else if (ctx.isShortcut(e, 'fuzzyFileSearch')) {
 				e.preventDefault();
 				if (activeSession) {

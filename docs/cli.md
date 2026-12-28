@@ -1081,6 +1081,10 @@ maestro-cli tab pins rename <pin-id> Key decision     # no label restores the ti
 maestro-cli tab pins remove <pin-id>
 maestro-cli tab pins show                             # open the pin panel (moves the view)
 
+# Subagents an AI tab started (needs the Subagents plugin; default: the active tab)
+maestro-cli subagents list -a <agent-id>              # status, name, type, model, time
+maestro-cli subagents show <subagent-id> --tab <tab-id>   # its prompt, steps, and answer
+
 # The tab menu's Context items. Each acts on the active tab unless you name one,
 # and prints the tab it produced. Merge and transfer move the transcript verbatim.
 maestro-cli tab compact -a <agent-id>                         # summarize into a new tab

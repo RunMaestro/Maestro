@@ -30,6 +30,7 @@ import type {
 	ClosedTabCommandCallback,
 	RecallCommandCallback,
 	MessagePinCommandCallback,
+	SubagentsCommandCallback,
 	MessageDeleteCallback,
 	SessionRefreshCallback,
 	DraftCommandCallback,
@@ -201,6 +202,7 @@ export interface WebServerCallbacks {
 	closedTabCommand: ClosedTabCommandCallback | null;
 	recallCommand: RecallCommandCallback | null;
 	messagePinCommand: MessagePinCommandCallback | null;
+	subagentsCommand: SubagentsCommandCallback | null;
 	deleteMessage: MessageDeleteCallback | null;
 	refreshSession: SessionRefreshCallback | null;
 	draftCommand: DraftCommandCallback | null;
@@ -448,6 +450,7 @@ const ASYNC_CALLBACK_FALLBACKS: {
 	closedTabCommand: () => notConfigured('Reopening closed tabs is not configured'),
 	recallCommand: () => notConfigured('Recall is not configured'),
 	messagePinCommand: () => notConfigured('Message pins are not configured'),
+	subagentsCommand: () => notConfigured('Subagents are not configured'),
 	draftCommand: () => notConfigured('Drafts are not configured'),
 	chatShellCommand: () => notConfigured('Chat shell commands are not configured'),
 	deleteMessage: () => notConfigured('Deleting messages is not configured'),

@@ -15,6 +15,7 @@ import { parseClosedTabCommandRequest } from '../../../../shared/closedTabComman
 import { parseDiffReviewCommandRequest } from '../../../../shared/diffReviewCommands';
 import { parseDraftCommandRequest } from '../../../../shared/draftCommands';
 import { parseChatShellCommandRequest } from '../../../../shared/chatShellCommands';
+import { parseSubagentsCommandRequest } from '../../../../shared/subagentCommands';
 import { parseMessagePinCommandRequest } from '../../../../shared/messagePinCommands';
 import {
 	MESSAGE_DELETE_COMMAND,
@@ -68,6 +69,17 @@ export const DOMAIN_COMMAND_HANDLERS: Record<string, MessageHandlerFn> = {
 				: request.action === 'recent'
 					? `[Web] Received recall_command: action=recent, clear=${request.clear === true}`
 					: `[Web] Received recall_command: action=${request.action}, session=${request.agentId}, tab=${request.action === 'open' ? request.tabId : request.tab}`,
+	}),
+
+	subagents_command: createDomainCommandHandler({
+		resultType: 'subagents_command_result',
+		parse: parseSubagentsCommandRequest,
+		callbackKey: 'subagentsCommand',
+		notConfiguredError: 'Subagents are not configured',
+		errorLabel: 'Subagents',
+		getSessionId: (request) => request.sessionId,
+		logLine: (request) =>
+			`[Web] Received subagents_command: action=${request.action}, session=${request.sessionId}, tab=${request.tabId}`,
 	}),
 
 	message_pin_command: createDomainCommandHandler({

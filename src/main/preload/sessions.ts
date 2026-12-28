@@ -9,6 +9,7 @@
 import { ipcRenderer } from 'electron';
 import { subscribeIpc } from './ipc-helpers';
 import type { SessionTranscriptPatch } from '../../shared/sessionTranscript';
+import type { SubagentDetail, SubagentRecord } from '../../shared/subagents/types';
 import type {
 	AgentSessionOrigin,
 	PaginatedSessionsResult,
@@ -213,6 +214,38 @@ export function createAgentSessionsApi() {
 				sessionId,
 				options,
 				sshRemoteId
+			),
+
+		/** The subagents a session started, from the provider's files. The owner selects account and host. */
+		listSubagents: (
+			agentId: string,
+			projectPath: string,
+			sessionId: string,
+			ownerAgentId: string
+		): Promise<SubagentRecord[]> =>
+			ipcRenderer.invoke(
+				'agentSessions:listSubagents',
+				agentId,
+				projectPath,
+				sessionId,
+				ownerAgentId
+			),
+
+		/** One subagent's prompt, steps and answer, by the tool call that started it. */
+		readSubagent: (
+			agentId: string,
+			projectPath: string,
+			sessionId: string,
+			toolCallId: string,
+			ownerAgentId: string
+		): Promise<SubagentDetail | null> =>
+			ipcRenderer.invoke(
+				'agentSessions:readSubagent',
+				agentId,
+				projectPath,
+				sessionId,
+				toolCallId,
+				ownerAgentId
 			),
 
 		search: (

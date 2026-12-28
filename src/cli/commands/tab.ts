@@ -1142,7 +1142,7 @@ function failTabContextTimeout(op: TabContextOp, json?: boolean): never {
  * Resolve a tab argument (`active` by default) to its entry, and refuse a tab
  * that belongs to a different agent than `--agent` names.
  */
-async function resolveContextTab(
+export async function resolveContextTab(
 	tabId: string | undefined,
 	agent: string | undefined,
 	json?: boolean

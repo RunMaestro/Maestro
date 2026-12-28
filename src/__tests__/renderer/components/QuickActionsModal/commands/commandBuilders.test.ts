@@ -463,6 +463,25 @@ describe('QuickActions command builders', () => {
 		expect(close).toHaveBeenCalledWith(false);
 	});
 
+	it('offers Go to Subagents Tab only while its plugin gives it a handler', () => {
+		const close = vi.fn();
+		const onGoToSubagents = vi.fn();
+		const base = {
+			autoRunDisabled: false,
+			setRightPanelOpen: vi.fn(),
+			setActiveRightTab: vi.fn(),
+			setQuickActionOpen: close,
+			shortcuts: {},
+		};
+		expect(buildRightPanelCommands(base).map((a) => a.id)).not.toContain('goToSubagents');
+
+		buildRightPanelCommands({ ...base, onGoToSubagents })
+			.find((a) => a.id === 'goToSubagents')!
+			.action();
+		expect(onGoToSubagents).toHaveBeenCalledTimes(1);
+		expect(close).toHaveBeenCalledWith(false);
+	});
+
 	it('offers Reopen Closed Tab only while closed-tab history exists', () => {
 		const close = vi.fn();
 		const activeTabInfo = {

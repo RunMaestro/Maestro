@@ -10,9 +10,10 @@ import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useUIStore } from '../../../renderer/stores/uiStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { createMockSession } from '../../helpers/mockSession';
+import { createMockAITab } from '../../helpers/mockTab';
 import { createMockTheme } from '../../helpers/mockTheme';
 import { LayerStackProvider } from '../../../renderer/contexts/LayerStackContext';
-import type { BatchRunState } from '../../../renderer/types';
+import type { BatchRunState, RightPanelTab } from '../../../renderer/types';
 
 let fileExplorerRenderCount = 0;
 
@@ -96,8 +97,7 @@ describe('RightPanel performance isolation', () => {
 
 	it('keeps focus on the tab strip while arrows walk it, and gives it to the view on a click', async () => {
 		const props = buildRightPanelProps({
-			setActiveRightTab: (tab: 'files' | 'history' | 'autorun') =>
-				useUIStore.setState({ activeRightTab: tab }),
+			setActiveRightTab: (tab: RightPanelTab) => useUIStore.setState({ activeRightTab: tab }),
 		});
 		const panel = React.createRef<RightPanelHandle>();
 		render(
@@ -151,8 +151,7 @@ describe('RightPanel performance isolation', () => {
 	it('drops a focus request for a view the user walked away from', async () => {
 		const panel = React.createRef<RightPanelHandle>();
 		const props = buildRightPanelProps({
-			setActiveRightTab: (tab: 'files' | 'history' | 'autorun') =>
-				useUIStore.setState({ activeRightTab: tab }),
+			setActiveRightTab: (tab: RightPanelTab) => useUIStore.setState({ activeRightTab: tab }),
 		});
 		render(
 			<LayerStackProvider>
@@ -170,6 +169,67 @@ describe('RightPanel performance isolation', () => {
 		await settle();
 		expect(screen.getByTestId('history-panel')).toBeInTheDocument();
 		expect(history).toHaveFocus();
+	});
+
+	it('shows the Subagents tab only while the active AI tab has one, and falls back to Files', async () => {
+		const withSubagent = createMockAITab({
+			id: 'tab-a',
+			agentSessionId: 'prov-a',
+			state: 'busy',
+			logs: [
+				{
+					id: 'tool-1',
+					source: 'tool',
+					text: 'Agent',
+					timestamp: 1,
+					metadata: { toolState: { status: 'running', input: { description: 'find it' } } },
+				},
+			],
+		});
+		const plain = createMockAITab({ id: 'tab-b', agentSessionId: 'prov-b' });
+		const show = (activeTabId: string) =>
+			useSessionStore.setState({
+				sessions: [
+					createMockSession({
+						id: 'sess-1',
+						toolType: 'claude-code',
+						aiTabs: [withSubagent, plain],
+						activeTabId,
+					}),
+				],
+			});
+		const setPlugin = (subagents: boolean) =>
+			useSettingsStore.setState((state) => ({
+				encoreFeatures: { ...state.encoreFeatures, subagents },
+			}));
+		const names = () => screen.getAllByRole('tab').map((tab) => tab.textContent);
+		const always = ['Files', 'History', 'Auto Run'];
+
+		show('tab-a');
+		setPlugin(false);
+		const props = buildRightPanelProps({
+			setActiveRightTab: (tab: RightPanelTab) => useUIStore.setState({ activeRightTab: tab }),
+		});
+		render(
+			<LayerStackProvider>
+				<RightPanel {...props} />
+			</LayerStackProvider>
+		);
+		expect(names()).toEqual(always);
+
+		act(() => setPlugin(true));
+		expect(names()).toEqual([...always, 'Subagents']);
+		act(() => useUIStore.setState({ activeRightTab: 'subagents' }));
+		await act(async () => void (await vi.dynamicImportSettled()));
+		const row = screen.getByText('find it').closest('button')!;
+		act(() => row.focus());
+
+		act(() => show('tab-b'));
+		expect(names()).toEqual(always);
+		expect(useUIStore.getState().activeRightTab).toBe('files');
+		// The focused row is gone: the focus stays in the Right Bar.
+		expect(props.fileTreeContainerRef.current).toHaveFocus();
+		act(() => setPlugin(false));
 	});
 
 	it('does not re-render RightPanel on streaming log/usage updates', () => {

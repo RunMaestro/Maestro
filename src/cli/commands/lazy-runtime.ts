@@ -17,6 +17,7 @@ export {
 	ask,
 	queueCmd,
 	tabCmd,
+	subagentsCmd,
 	interrupt,
 	showAgent,
 	updateAgent,

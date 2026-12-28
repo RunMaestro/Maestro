@@ -25,6 +25,7 @@ import {
 	Gauge,
 	PanelsTopLeft,
 	Cpu,
+	Network,
 	ShieldCheck,
 	ShieldAlert,
 	ShieldX,
@@ -71,6 +72,7 @@ const BUILTIN_ICONS: Record<string, LucideIcon> = {
 	throughputGauge: Gauge,
 	studio: PanelsTopLeft,
 	ompWorkbench: Cpu,
+	subagents: Network,
 };
 
 const TRUST_META: Record<

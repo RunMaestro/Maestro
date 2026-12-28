@@ -12,6 +12,7 @@ import { activeStatusHalo, getConnectingColor } from '../../utils/theme';
 import { AITabOverlayMenu } from './AITabOverlayMenu';
 import { TabChipShell } from './TabChipShell';
 import { WizardIndicator } from '../SessionList/WizardIndicator';
+import { RunningSubagentsBadge } from '../SubagentsPanel/RunningSubagentsBadge';
 import { useTabRetrying } from '../../hooks/agent/useTabRetrying';
 import { useComposerInputStore } from '../../stores/composerInputStore';
 import { useSessionStore } from '../../stores/sessionStore';
@@ -379,6 +380,8 @@ export const AITab = memo(function AITab({
 			>
 				{displayName}
 			</span>
+
+			{sessionId && <RunningSubagentsBadge theme={theme} sessionId={sessionId} tabId={tabId} />}
 
 			{tab.origin === 'relay' && (
 				<span

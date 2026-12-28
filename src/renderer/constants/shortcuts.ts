@@ -87,6 +87,11 @@ export const DEFAULT_SHORTCUTS = {
 	goToFiles: { id: 'goToFiles', label: 'Go to Files Tab', keys: ['Meta', 'Shift', 'f'] },
 	goToHistory: { id: 'goToHistory', label: 'Go to History Tab', keys: ['Meta', 'Shift', 'h'] },
 	goToAutoRun: { id: 'goToAutoRun', label: 'Go to Auto Run Tab', keys: ['Meta', 'Shift', '1'] },
+	goToSubagents: {
+		id: 'goToSubagents',
+		label: 'Go to Subagents Tab',
+		keys: ['Alt', 'Meta', 'Shift', 's'],
+	},
 	copyFilePath: { id: 'copyFilePath', label: 'Copy File Path (in Preview)', keys: ['Meta', 'p'] },
 	toggleFilePreviewToc: {
 		id: 'toggleFilePreviewToc',

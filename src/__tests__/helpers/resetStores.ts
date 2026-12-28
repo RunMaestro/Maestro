@@ -38,6 +38,7 @@ import { useRetryStore } from '../../renderer/stores/retryStore';
 import { useSessionStore } from '../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../renderer/stores/settingsStore';
 import { useSidebarNavStore } from '../../renderer/stores/sidebarNavStore';
+import { useSubagentStore } from '../../renderer/stores/subagentStore';
 import { useTabStore } from '../../renderer/stores/tabStore';
 import { useThoughtStreamStore } from '../../renderer/stores/thoughtStreamStore';
 import { useUIStore } from '../../renderer/stores/uiStore';
@@ -138,6 +139,7 @@ export const ALL_RENDERER_STORES: ResettableStore[] = [
 	useCoworkingBrowserKeepAliveStore,
 	useImageAnnotatorStore,
 	usePeerMirrorStore,
+	useSubagentStore,
 ];
 
 /**

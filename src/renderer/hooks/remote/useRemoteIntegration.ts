@@ -79,6 +79,7 @@ import {
 import { runRemoteRecallCommand } from '../../services/recall';
 import { isTranscriptParked, tabHasTranscript } from '../../../shared/parkedTranscript';
 import { readTabTranscript } from '../../services/parkedTranscripts';
+import { runRemoteSubagentsCommand } from '../../services/subagentCommands';
 import { runRemoteMessagePinCommand } from '../../services/messagePins';
 import { runRemoteDeleteMessage } from '../../services/messageDeletion';
 import { runRemoteSessionRefresh } from '../../services/ompSessionImporter';
@@ -1823,6 +1824,12 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				proc.sendRemoteRecallCommandResponse,
 				(request) => runRemoteRecallCommand(request),
 				logRpcFailure('Recall command failed')
+			),
+			bindRemoteRpc(
+				proc.onRemoteSubagentsCommand,
+				proc.sendRemoteSubagentsCommandResponse,
+				(request) => runRemoteSubagentsCommand(request),
+				logRpcFailure('Subagents command failed')
 			),
 			bindRemoteRpc(
 				proc.onRemoteMessagePinCommand,

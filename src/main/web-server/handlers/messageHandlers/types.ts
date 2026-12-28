@@ -67,6 +67,7 @@ import type {
 	DeleteSessionCallback,
 	RecallCommandCallback,
 	MessagePinCommandCallback,
+	SubagentsCommandCallback,
 	MessageDeleteCallback,
 	SessionRefreshCallback,
 	TabContextOpCallback,
@@ -204,6 +205,7 @@ export interface MessageHandlerCallbacks {
 	recallCommand: RecallCommandCallback;
 	/** `maestro-cli tab pins` - list, add, remove, rename, and show a tab's message pins. */
 	messagePinCommand: MessagePinCommandCallback;
+	subagentsCommand: SubagentsCommandCallback;
 	/** A message's Delete: `maestro-cli tab delete-message`, and a Federation client's Delete. */
 	deleteMessage: MessageDeleteCallback;
 	/** `maestro-cli tab refresh` - reload a tab from its provider session on disk. */

@@ -73,6 +73,7 @@ export const ENCORE_FEATURE_LABELS: Record<EncoreFlag, string> = {
 	crew: 'Maestro Crew',
 	studio: 'Studio',
 	ompWorkbench: 'Native Workbench',
+	subagents: 'Subagents',
 };
 
 /** One `key: value` line of a provider's config, ready to print. A secret is already masked. */

@@ -225,6 +225,7 @@ interface AgentCapabilities {
 
 	// Optional non-boolean
 	imageResumeMode?: 'prompt-embed'; // How to handle images on resume when -i unavailable
+	subagentLineage?: 'transcript' | 'stream'; // Whether its subagents can be shown, and from what
 }
 ```
 

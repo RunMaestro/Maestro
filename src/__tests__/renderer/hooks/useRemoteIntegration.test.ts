@@ -346,6 +346,7 @@ describe('useRemoteIntegration', () => {
 		'sendRemoteChatShellCommandResponse',
 		'sendRemoteClosedTabCommandResponse',
 		'sendRemoteRecallCommandResponse',
+		'sendRemoteSubagentsCommandResponse',
 		'sendRemoteMessagePinCommandResponse',
 		'sendRemoteDeleteMessageResponse',
 		'sendRemoteRefreshSessionResponse',
@@ -434,6 +435,7 @@ describe('useRemoteIntegration', () => {
 		onRemoteSnoozeCommand: captureSub((h) => (onRemoteSnoozeCommandHandler = h)),
 		onRemoteClosedTabCommand: captureSub((h) => (onRemoteClosedTabCommandHandler = h)),
 		onRemoteRecallCommand: captureSub((h) => (onRemoteRecallCommandHandler = h)),
+		onRemoteSubagentsCommand: captureSub(() => {}),
 		onRemoteMessagePinCommand: captureSub((h) => (onRemoteMessagePinCommandHandler = h)),
 		onRemoteDeleteMessage: captureSub<NonNullable<typeof onRemoteDeleteMessageHandler>>(
 			(h) => (onRemoteDeleteMessageHandler = h)

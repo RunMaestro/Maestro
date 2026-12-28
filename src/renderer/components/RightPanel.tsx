@@ -19,6 +19,8 @@ import type { FileTreeChanges } from '../utils/fileExplorer';
 import { FileExplorerPanel } from './FileExplorerPanel';
 import type { HistoryPanelHandle } from './HistoryPanel';
 import type { AutoRunHandle } from './AutoRun';
+import type { SubagentsPanelHandle } from './SubagentsPanel';
+import { useActiveTabHasSubagents } from '../hooks/subagents/useSubagents';
 
 // Lazy-loaded RightPanel tabs & expanded modal: default tab is 'files', so
 // HistoryPanel, AutoRun, and AutoRunExpandedModal stay off the cold-start bundle.
@@ -26,6 +28,9 @@ const HistoryPanel = lazy(() =>
 	import('./HistoryPanel').then((m) => ({ default: m.HistoryPanel }))
 );
 const AutoRun = lazy(() => import('./AutoRun').then((m) => ({ default: m.AutoRun })));
+const SubagentsPanel = lazy(() =>
+	import('./SubagentsPanel').then((m) => ({ default: m.SubagentsPanel }))
+);
 const AutoRunExpandedModal = lazy(() =>
 	import('./AutoRun/AutoRunExpandedModal').then((m) => ({ default: m.AutoRunExpandedModal }))
 );
@@ -68,8 +73,21 @@ import {
 import type { FileLinkClickOptions } from '../utils/fileLinks/clickOptions';
 import { getSessionSshRemoteId } from '../utils/sessionHelpers';
 
+const RIGHT_TAB_LABELS: Record<RightPanelTab, string> = {
+	files: 'Files',
+	history: 'History',
+	autorun: 'Auto Run',
+	subagents: 'Subagents',
+};
+const RIGHT_TAB_SHORTCUTS: Record<RightPanelTab, string> = {
+	files: 'goToFiles',
+	history: 'goToHistory',
+	autorun: 'goToAutoRun',
+	subagents: 'goToSubagents',
+};
+
 /** The Right Bar views that take the focus when their tab is activated. */
-type FocusableView = 'history' | 'autorun';
+type FocusableView = Exclude<RightPanelTab, 'files'>;
 
 export interface RightPanelHandle {
 	refreshHistoryPanel: () => void;
@@ -82,7 +100,7 @@ export interface RightPanelHandle {
 	 */
 	focusFileTree: () => void;
 	/**
-	 * Put real DOM focus on the History or Auto Run view. Needed when its tab is already
+	 * Put real DOM focus on a view other than the file tree. Needed when its tab is already
 	 * the active one: nothing changes then, so the switch effect does not run.
 	 */
 	focusView: (view: FocusableView) => void;
@@ -285,7 +303,21 @@ export const RightPanel = memo(
 		const autoRunContent = session?.autoRunContent ?? '';
 		const autoRunContentVersion = session?.autoRunContentVersion ?? 0;
 
+		// The Subagents tab is there only while the active AI tab has a subagent. When it
+		// goes away under the user, the Right Bar shows a view that always exists.
+		const hasSubagents = useActiveTabHasSubagents();
+		useEffect(() => {
+			if (activeRightTab !== 'subagents' || hasSubagents) return;
+			setActiveRightTab('files');
+			// The row that had the focus went with the panel. Files does not take the focus on
+			// its own, so without this the Right Bar's keys stop working.
+			if (activeFocus === 'right' && document.activeElement === document.body) {
+				fileTreeContainerRef.current?.focus();
+			}
+		}, [activeRightTab, activeFocus, hasSubagents, setActiveRightTab, fileTreeContainerRef]);
+
 		const historyPanelRef = useRef<HistoryPanelHandle | null>(null);
+		const subagentsPanelRef = useRef<SubagentsPanelHandle | null>(null);
 		const autoRunRef = useRef<AutoRunHandle | null>(null);
 		const {
 			panelRef,
@@ -474,17 +506,21 @@ export const RightPanel = memo(
 		// chunk has not finished mounting by the time the focus animation frame runs.
 		const pendingHistoryFocusRef = useRef(false);
 		const pendingAutoRunFocusRef = useRef(false);
+		const pendingSubagentsFocusRef = useRef(false);
 		// True while arrow keys walk the tab strip: the panel a tab opens must not take the
 		// focus, or the next arrow never reaches the strip.
 		const walkingTabStripRef = useRef(false);
 
-		// Give the History or Auto Run view the focus once it is rendered. One request at a
+		// Give a view the focus once it is rendered. One request at a
 		// time: a new one, or leaving the view, cancels the last. Returns the cancel.
 		const cancelViewFocusRef = useRef<() => void>(() => {});
 		const requestViewFocus = useCallback((view: FocusableView) => {
 			cancelViewFocusRef.current();
-			const panelRef = view === 'history' ? historyPanelRef : autoRunRef;
-			const pendingRef = view === 'history' ? pendingHistoryFocusRef : pendingAutoRunFocusRef;
+			const [panelRef, pendingRef] = {
+				history: [historyPanelRef, pendingHistoryFocusRef] as const,
+				autorun: [autoRunRef, pendingAutoRunFocusRef] as const,
+				subagents: [subagentsPanelRef, pendingSubagentsFocusRef] as const,
+			}[view];
 			pendingRef.current = true;
 			const rafId = requestAnimationFrame(() => {
 				if (panelRef.current) {
@@ -505,9 +541,7 @@ export const RightPanel = memo(
 				cancelViewFocusRef.current();
 				return;
 			}
-			if (activeRightTab === 'history' || activeRightTab === 'autorun') {
-				return requestViewFocus(activeRightTab);
-			}
+			if (activeRightTab !== 'files') return requestViewFocus(activeRightTab);
 		}, [activeRightTab, rightPanelOpen, activeFocus, requestViewFocus]);
 
 		useImperativeHandle(
@@ -649,6 +683,10 @@ export const RightPanel = memo(
 
 		if (!session || !ownsActiveSession || !autoRunSharedProps) return null;
 
+		const rightTabs: RightPanelTab[] = ['files', 'history'];
+		if (!autoRunDisabled) rightTabs.push('autorun');
+		if (hasSubagents) rightTabs.push('subagents');
+
 		const toggleLabel = isPhone
 			? 'Close panel'
 			: `${rightPanelOpen ? 'Collapse' : 'Expand'} Right Panel`;
@@ -728,18 +766,12 @@ export const RightPanel = memo(
 							if (!e.currentTarget.contains(e.relatedTarget)) walkingTabStripRef.current = false;
 						}}
 					>
-						{(['files', 'history', ...(autoRunDisabled ? [] : ['autorun'])] as const).map((tab) => {
-							const label =
-								tab === 'autorun' ? 'Auto Run' : tab.charAt(0).toUpperCase() + tab.slice(1);
-							// Each of these three tabs has its own chord. Surfacing it on the
+						{rightTabs.map((tab) => {
+							const label = RIGHT_TAB_LABELS[tab];
+							// Each of these tabs has its own chord. Surfacing it on the
 							// header the user is already clicking is the cheapest place to
 							// teach it.
-							const jumpShortcut =
-								tab === 'files'
-									? shortcuts.goToFiles
-									: tab === 'history'
-										? shortcuts.goToHistory
-										: shortcuts.goToAutoRun;
+							const jumpShortcut = shortcuts[RIGHT_TAB_SHORTCUTS[tab]];
 							return (
 								<HoverTooltip
 									key={tab}
@@ -755,7 +787,7 @@ export const RightPanel = memo(
 										aria-selected={activeRightTab === tab}
 										tabIndex={activeRightTab === tab ? 0 : -1}
 										onClick={() => {
-											setActiveRightTab(tab as RightPanelTab);
+											setActiveRightTab(tab);
 											if (
 												tab === activeRightTab &&
 												tab !== 'files' &&
@@ -764,7 +796,7 @@ export const RightPanel = memo(
 												requestViewFocus(tab);
 											}
 										}}
-										// This is the panel's HEADING - it names which of three views
+										// This is the panel's HEADING - it names which of the views
 										// you are looking at - so it is the largest thing in the Right
 										// Bar header, not the smallest. Deliberately a different
 										// constant from the filter pills below it: a heading sits above
@@ -938,6 +970,22 @@ export const RightPanel = memo(
 								/>
 							</Suspense>
 						</div>
+					)}
+
+					{activeRightTab === 'subagents' && hasSubagents && (
+						<Suspense fallback={null}>
+							<SubagentsPanel
+								ref={(handle) => {
+									subagentsPanelRef.current = handle;
+									if (handle && pendingSubagentsFocusRef.current && !walkingTabStripRef.current) {
+										pendingSubagentsFocusRef.current = false;
+										requestAnimationFrame(() => subagentsPanelRef.current?.focus());
+									}
+								}}
+								theme={theme}
+								onFileClick={onFileClick}
+							/>
+						</Suspense>
 					)}
 				</div>
 
