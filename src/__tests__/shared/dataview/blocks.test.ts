@@ -128,4 +128,10 @@ describe('extractDataviewBlocks', () => {
 			{ language: 'dataview', source: 'LIST', line: 3 },
 		]);
 	});
+
+	it('skips a fence inside an Obsidian comment, and keeps the lines of the rest', () => {
+		expect(
+			extractDataviewBlocks('%%\n```dataviewjs\nrun()\n```\n%%\n```dataview\nLIST\n```')
+		).toEqual([{ language: 'dataview', source: 'LIST', line: 6 }]);
+	});
 });

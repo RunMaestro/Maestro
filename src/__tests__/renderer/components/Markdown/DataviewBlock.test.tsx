@@ -273,7 +273,7 @@ describe('DataviewBlock', () => {
 		expect(screen.getByText('2 results')).toBeTruthy();
 
 		fireEvent.click(boxes[0]);
-		expect(toggleOwnTask).toHaveBeenCalledWith(4);
+		expect(toggleOwnTask).toHaveBeenCalledWith(4, 'write the plan');
 	});
 
 	it('toggles a task of another file in that file, after checking the line still holds it', async () => {

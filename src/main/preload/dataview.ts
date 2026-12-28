@@ -18,6 +18,8 @@ import type {
 	DataviewJsRoot,
 	DataviewJsRootRequest,
 	DataviewJsSnapshotRequest,
+	DataviewNoteEmbed,
+	DataviewNoteEmbedRequest,
 	DataviewQueryRequest,
 	DataviewQueryResponse,
 	DataviewReadInRootRequest,
@@ -27,6 +29,8 @@ import type {
 	DataviewStatusRequest,
 	DataviewTrustRequest,
 	DataviewTrustResponse,
+	OpenInObsidianRequest,
+	OpenInObsidianResponse,
 } from '../../shared/dataview/types';
 import type { SandboxSnapshotPayload } from '../../shared/dataview/sandboxProtocol';
 import type {
@@ -50,6 +54,15 @@ export function createDataviewApi() {
 			[request: DataviewInlineQueryRequest],
 			DataviewQueryResponse<DataviewInlineResult>
 		>('queryInline'),
+		/** What an `![[embed]]` in the note at `request.filePath` shows. */
+		noteEmbed: invoke<
+			[request: DataviewNoteEmbedRequest],
+			DataviewQueryResponse<DataviewNoteEmbed>
+		>('noteEmbed'),
+		/** Open a file of this computer in the Obsidian app (desktop only). */
+		openInObsidian: invoke<[request: OpenInObsidianRequest], OpenInObsidianResponse>(
+			'openInObsidian'
+		),
 		/** The named open root, or every open root. Never opens one. */
 		status: (request?: DataviewStatusRequest): Promise<DataviewIndexStatus[]> =>
 			ipcRenderer.invoke('dataview:status', request ?? {}),

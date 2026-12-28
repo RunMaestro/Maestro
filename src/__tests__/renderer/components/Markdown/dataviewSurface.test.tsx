@@ -25,6 +25,7 @@ import {
 	TasksBlock,
 } from '../../../../renderer/components/Markdown/components/DataviewBlock';
 import { DataviewJsBlock } from '../../../../renderer/components/Markdown/components/DataviewJsBlock';
+import { NoteEmbed } from '../../../../renderer/components/Markdown/components/NoteEmbed';
 import {
 	DataviewDocumentContext,
 	type DataviewDocumentScope,
@@ -137,6 +138,7 @@ describe('dataviewSurface', () => {
 				dataview: DataviewBlock,
 				dataviewjs: DataviewJsBlock,
 				tasks: TasksBlock,
+				noteembed: NoteEmbed,
 			});
 		});
 

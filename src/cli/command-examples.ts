@@ -141,6 +141,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'dataview eval': ['maestro-cli dataview eval <file> "LIST FROM #meeting" --json'],
 	'dataview rendered': ['maestro-cli dataview rendered <file> --json'],
 	'dataview refresh': ['maestro-cli dataview refresh <file> --json'],
+	'dataview open': ['maestro-cli dataview open <file> --json'],
 	'dataview tasks': [
 		'maestro-cli dataview tasks --due overdue --sort priority',
 		"maestro-cli dataview tasks --status all --tag '#work' --json",

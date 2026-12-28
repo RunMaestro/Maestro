@@ -1488,10 +1488,11 @@ export const THROUGHPUT_GAUGE_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 
 /**
  * Obsidian Compatibility: Dataview, DataviewJS, and Obsidian Tasks in an agent's
- * notes, and the Tasks window. It shipped as "Dataview", so its id, flag, settings
- * namespace, and CLI verb keep that name: saved settings and scripts use them. The index of each vault root lives in the main process
- * (`src/main/dataview/`), next to the query engine, and exists only while the
- * flag is on: turning it off disposes every index, watcher, and poller.
+ * notes, note embeds, hidden comments, Open in Obsidian, and the Tasks window. It
+ * shipped as "Dataview", so its id, flag, settings namespace, and CLI verb keep that
+ * name: saved settings and scripts use them. The index of each vault root lives in
+ * the main process (`src/main/dataview/`), next to the query engine, and exists only
+ * while the flag is on: turning it off disposes every index, watcher, and poller.
  */
 export const DATAVIEW_FIRST_PARTY_PLUGIN_ID = 'com.maestro.dataview';
 
@@ -1499,7 +1500,7 @@ export const DATAVIEW_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 	id: DATAVIEW_FIRST_PARTY_PLUGIN_ID,
 	name: 'Obsidian Compatibility',
 	description:
-		'Use your Obsidian vault in Maestro: Dataview, DataviewJS, and Tasks blocks render live in notes and messages, and the Tasks window lists every task in the vault.',
+		'Use your Obsidian vault in Maestro: Dataview, DataviewJS, and Tasks blocks render live, embedded notes show in place, comments stay hidden, and the Tasks window lists every task in the vault.',
 	firstParty: true,
 	category: 'data',
 	permissions: [
@@ -1539,6 +1540,7 @@ export const DATAVIEW_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 			'Dataview: write a `dataview` code block in a note, as you would in Obsidian, and Maestro renders its result as a table, a list, or a task list instead of code. Inline `= expr` code spans render their value.',
 			'DataviewJS: `dataviewjs` blocks and inline `$= expr` spans run in an isolated sandbox, with the documented `dv` API.',
 			'Tasks: `tasks` blocks from the Obsidian Tasks plugin render their matching tasks, and the Tasks window lists every task in the vault, with filters for status, due date, path, and tag.',
+			'Notes read as they do in Obsidian: `![[Note]]`, `![[Note#Heading]]`, and `![[Note#^block]]` show the embedded text in place, `%%comments%%` stay hidden, and Open in Obsidian on a file menu hands the note to the app.',
 			'Queries run against the vault the note sits in: the nearest folder above it that holds `.obsidian/`, or the agent folder when there is none. Results refresh as notes change, links open the note they name, and task checkboxes tick the task in its own file.',
 		],
 		access: [
@@ -1559,6 +1561,7 @@ export const DATAVIEW_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 				label: 'Run an ad-hoc query against a note',
 				command: 'maestro-cli dataview eval <file> "LIST FROM #meeting"',
 			},
+			{ label: 'Open a note in Obsidian', command: 'maestro-cli dataview open <file>' },
 			{ label: 'Check the index of a vault', command: 'maestro-cli dataview index status' },
 		],
 		notes: [

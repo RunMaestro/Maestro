@@ -658,6 +658,60 @@ describe('DataviewService requests', () => {
 		});
 	});
 
+	describe('noteEmbed', () => {
+		const embedFiles: MemoryVault = {
+			'Notes/Host.md': '![[Target]]',
+			'Deep/Target.md':
+				'---\nk: v\n---\n# One\nseen %%hidden%%\n![[pic.png|300]] ![[gone.png]]\n# Two\ntwo',
+			'Notes/C#.md': 'sharp',
+			'assets/pic.png': '',
+			'files/report.pdf': '',
+		};
+		let embedService: DataviewService;
+		const embed = async (reference: string) =>
+			(
+				await embedService.noteEmbed({
+					filePath: `${remoteRoot}/Notes/Host.md`,
+					agentId: 'remote',
+					reference,
+				})
+			).result;
+
+		beforeEach(() => {
+			embedService = new DataviewService({
+				resolveRoot,
+				resolveAgent,
+				watch: false,
+				cacheDir: () => null,
+				createVaultFs: (root, sshRemoteId) => memoryFs(root, embedFiles, sshRemoteId),
+			});
+		});
+
+		afterEach(async () => {
+			await embedService.disposeAll();
+		});
+
+		it('answers the section without comments, and the vault path of each image it names', async () => {
+			expect(await embed('Target#One')).toEqual({
+				kind: 'note',
+				path: 'Deep/Target.md',
+				markdown: '# One\nseen\n![[pic.png|300]] ![[gone.png]]',
+				images: { 'pic.png': 'assets/pic.png' },
+			});
+		});
+
+		it('resolves a fragment alone to the note it sits in, and a file name that holds a #', async () => {
+			expect(await embed('#Nope')).toEqual({ kind: 'missing-section', path: 'Notes/Host.md' });
+			expect(await embed('C#')).toMatchObject({ path: 'Notes/C#.md', markdown: 'sharp' });
+		});
+
+		it('names a file that is no note, and says when nothing is there', async () => {
+			expect(await embed('report.pdf')).toEqual({ kind: 'file', path: 'files/report.pdf' });
+			expect(await embed('Missing')).toEqual({ kind: 'missing-note' });
+			expect(await embed('../../etc/passwd')).toEqual({ kind: 'missing-note' });
+		});
+	});
+
 	describe('Obsidian Tasks blocks and the render cache', () => {
 		const taskFiles: MemoryVault = {
 			...files,

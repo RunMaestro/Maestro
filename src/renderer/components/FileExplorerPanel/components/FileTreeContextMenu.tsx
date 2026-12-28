@@ -22,7 +22,9 @@ import {
 	FileArchive,
 	File,
 	Folder,
+	BookText,
 } from 'lucide-react';
+import { useCanOpenInObsidian } from '../../../hooks/file/useCanOpenInObsidian';
 import { getRevealLabel } from '../../../utils/platformUtils';
 import { usePhoneLayout } from '../../../hooks/ui/useViewportBreakpoint';
 import { isMediaFile } from '../../../../shared/mediaTypes';
@@ -74,6 +76,7 @@ interface FileTreeContextMenuProps {
 	onCopyFileName: () => void;
 	onDownloadFile: () => void;
 	onOpenInDefaultApp: () => void;
+	onOpenInObsidian: () => void;
 	onOpenInMaestroBrowser: () => void;
 	onOpenInExplorer: () => void;
 	onOpenNewFile: () => void;
@@ -113,6 +116,7 @@ export function FileTreeContextMenu({
 	onCopyFileName,
 	onDownloadFile,
 	onOpenInDefaultApp,
+	onOpenInObsidian,
 	onOpenInMaestroBrowser,
 	onOpenInExplorer,
 	onOpenNewFile,
@@ -160,6 +164,7 @@ export function FileTreeContextMenu({
 	// palette and chord still reach it here for anyone who wants it anyway.
 	const showDocumentGraph = !usePhoneLayout();
 	const isHtml = isFile && (nodeName.endsWith('.html') || nodeName.endsWith('.htm'));
+	const canOpenInObsidian = useCanOpenInObsidian(isFile ? nodeName : '');
 	const isMarkdown = isFile && (nodeName.endsWith('.md') || nodeName.endsWith('.markdown'));
 	// Media plays in the floating player. A file on the agent's remote is fetched
 	// to this machine first (services/fileActions), so the actions are the same
@@ -471,6 +476,16 @@ export function FileTreeContextMenu({
 							>
 								<ExternalLink className="w-3.5 h-3.5" style={iconStyle} />
 								<span>Open in Default App</span>
+							</button>
+						)}
+						{canOpenInObsidian && (
+							<button
+								onClick={onOpenInObsidian}
+								className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
+								style={{ color: theme.colors.textMain }}
+							>
+								<BookText className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
+								<span>Open in Obsidian</span>
 							</button>
 						)}
 

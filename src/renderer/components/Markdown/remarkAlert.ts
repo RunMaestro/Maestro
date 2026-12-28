@@ -14,9 +14,11 @@
  *
  * Text after the marker (`> [!WARNING] Revised on Friday`) is the callout's title
  * and replaces the label. GitHub leaves that form as a plain blockquote,
- * but Obsidian renders it, and users preview Obsidian vaults here. Obsidian's fold
- * marker (`[!NOTE]-` / `[!NOTE]+`) is accepted and dropped: callouts are always
- * shown expanded.
+ * but Obsidian renders it, and users preview Obsidian vaults here.
+ *
+ * Obsidian's fold marker makes a callout the reader can open and close: `[!NOTE]-`
+ * starts closed, `[!NOTE]+` starts open. It travels as a second class,
+ * `markdown-alert-fold-closed` / `markdown-alert-fold-open`.
  *
  * Class (not a data-attribute) is the carrier because it survives rehype-sanitize
  * on the chat surface (className is allow-listed in svgSanitizeSchema) and
@@ -34,10 +36,15 @@ import { visit } from 'unist-util-visit';
  * jammed against the marker. That keeps an image link (`[![badge](a)](b)`) and a
  * link whose text starts with `!` from reading as a callout.
  */
-const ALERT_MARKER_RE = /^\[!([^[\]\r\n]+)\][+-]?(?:[ \t]+|(?=\r?\n)|$)/;
+const ALERT_MARKER_RE = /^\[!([^[\]\r\n]+)\]([+-]?)(?:[ \t]+|(?=\r?\n)|$)/;
 
 /** Class on the title element. */
 export const ALERT_TITLE_CLASS = 'markdown-alert-title';
+
+/** How a foldable callout starts out. A callout without a fold marker cannot be folded. */
+export type AlertFold = 'open' | 'closed';
+
+const ALERT_FOLD_CLASS_PREFIX = 'markdown-alert-fold-';
 
 /** The styles we draw. Every label resolves to one of these. */
 export const ALERT_TYPES = [
@@ -102,6 +109,8 @@ export interface AlertMarker {
 	type: AlertType;
 	/** Header text when the author wrote no title. */
 	label: string;
+	/** Set when the author wrote a fold marker. */
+	fold?: AlertFold;
 	/** Characters to strip from the start of the text. */
 	length: number;
 }
@@ -120,8 +129,18 @@ export function parseAlertMarker(text: string): AlertMarker | null {
 	return {
 		type: ALERT_TYPE_BY_LABEL.get(identifier.toLowerCase()) ?? 'note',
 		label,
+		...(match[2] ? { fold: match[2] === '-' ? 'closed' : 'open' } : {}),
 		length: match[0].length,
 	};
+}
+
+/** The blockquote's classes for a marker. Both File Preview tiers and chat carry the callout this way. */
+export function alertClassNames({ type, fold }: Pick<AlertMarker, 'type' | 'fold'>): string[] {
+	return [
+		'markdown-alert',
+		`markdown-alert-${type}`,
+		...(fold ? [`${ALERT_FOLD_CLASS_PREFIX}${fold}`] : []),
+	];
 }
 
 interface MdastNode {
@@ -195,18 +214,28 @@ export function remarkAlert() {
 				...(node.data ?? {}),
 				hProperties: {
 					...(node.data?.hProperties ?? {}),
-					className: ['markdown-alert', `markdown-alert-${marker.type}`],
+					className: alertClassNames(marker),
 				},
 			};
 		});
 	};
 }
 
+function classList(className: unknown): string[] {
+	if (!className) return [];
+	return (Array.isArray(className) ? className.join(' ') : String(className)).split(/\s+/);
+}
+
 /** Extract the alert type from a blockquote's className (string or array). */
 export function alertTypeFromClassName(className: unknown): AlertType | null {
-	if (!className) return null;
-	const classes = Array.isArray(className) ? className.join(' ') : String(className);
-	return (
-		ALERT_TYPES.find((type) => classes.split(/\s+/).includes(`markdown-alert-${type}`)) ?? null
+	const classes = classList(className);
+	return ALERT_TYPES.find((type) => classes.includes(`markdown-alert-${type}`)) ?? null;
+}
+
+/** Whether a tagged blockquote folds, and how it starts out. */
+export function alertFoldFromClassName(className: unknown): AlertFold | undefined {
+	const classes = classList(className);
+	return (['open', 'closed'] as const).find((fold) =>
+		classes.includes(`${ALERT_FOLD_CLASS_PREFIX}${fold}`)
 	);
 }

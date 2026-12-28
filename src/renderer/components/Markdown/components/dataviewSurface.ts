@@ -21,6 +21,8 @@ import { DataviewBlock, TasksBlock } from './DataviewBlock';
 import { createDataviewInlineCodeRenderer } from './DataviewInlineQuery';
 import { DataviewJsBlock } from './DataviewJsBlock';
 import { createDataviewJsInlineCodeRenderer } from './DataviewJsInlineQuery';
+import { NoteEmbed } from './NoteEmbed';
+import { NOTE_EMBED_LANGUAGE } from '../../../../shared/obsidian/noteEmbed';
 
 export { DataviewDocumentProvider } from './DataviewDocumentProvider';
 export { useDataviewEnabled } from './DataviewDocumentContext';
@@ -29,11 +31,15 @@ export { DATAVIEW_CHAT_LANGUAGE_RENDERERS } from './DataviewChatBlocks';
 /** The shape of a `customLanguageRenderers` map (`createMarkdownComponents()`). */
 export type LanguageRenderers = Record<string, React.ComponentType<{ code: string; theme: Theme }>>;
 
-/** The fence languages Dataview renders, each to its block component. */
+/**
+ * The fence languages the plugin renders in a note, each to its block component. `NOTE_EMBED_LANGUAGE` is the
+ * fence `remarkNoteEmbed` and the Fast tier make of an `![[embed]]` line; chat makes none.
+ */
 export const DATAVIEW_LANGUAGE_RENDERERS: LanguageRenderers = Object.freeze({
 	dataview: DataviewBlock,
 	dataviewjs: DataviewJsBlock,
 	tasks: TasksBlock,
+	[NOTE_EMBED_LANGUAGE]: NoteEmbed,
 });
 
 /** The surface's renderers plus Dataview's while the feature is on; the surface's own otherwise. */

@@ -1028,6 +1028,15 @@ DataviewJS in the document surfaces (D7, DV-11, DV-12, DV-14) and inline `$=` (D
 - **Render time and refresh.** Each entry has `renderedAt`. `useDataviewNoteRender()` gives File Preview the oldest time of the note's blocks, the busy state, and `refresh()`; the header draws it as the **Dataview** stat after **Created**. `refreshDataviewBlocks()` (`src/renderer/services/dataviewNoteRefresh.ts`) runs every block again past the cache. `maestro-cli dataview refresh` reaches the same code: `refreshDataviewNote()` in `src/main/ipc/handlers/dataview.ts` asks the main window through `dataview:refreshNote`. `dataview rendered` reads the cache in main (`DataviewService.noteRenderStatus()`).
 - **Version.** Bump `DATAVIEW_RENDER_CACHE_VERSION` in `src/main/dataview/render-cache.ts` when a cached output changes shape or the guest draws the same source differently; otherwise unchanged notes keep the old HTML.
 
+#### Note embeds, comments, and Open in Obsidian (as built)
+
+- **Comments.** `isVaultNote` in `FilePreview.tsx` (plugin on, a note with a path) gates `stripObsidianComments()`. It blanks text and never removes a line, so source lines, task toggles, and scroll anchors keep working. `extractDataviewBlocks()` strips first as well, so a query or script inside a comment never runs, whether the preview, the render cache, or the CLI asks. The Auto Run preview keeps comments visible on purpose: the runner counts a task inside one.
+- **Embeds become fences.** `remarkNoteEmbed` (Rich tier, Auto Run) and `applyNoteEmbeds()` (Fast tier) turn an embed line into a fence with the language `noteembed` (`NOTE_EMBED_LANGUAGE`), so both tiers reach `<NoteEmbed>` through the renderer map that already carries Dataview. Both ask `matchNoteEmbedLine()`. The Fast tier hosts components at the top level only, so an embed in a list item or a quote stays a link there.
+- **Main resolves, the renderer draws.** `DataviewService.noteEmbed()` resolves the reference with the vault index, reads through `readTextInRoot()` (a link that leaves the vault is refused), cuts the section, strips comments, and answers the vault path of each image. The nested markdown renders in a `DataviewDocumentProvider` scoped to the embedded note, so its links and `this` are its own.
+- **Guards.** `EmbedTrailContext` carries the notes already on screen: a note never draws inside itself, and `MAX_EMBED_DEPTH` is 3. `NOTE_EMBED_MAX_BYTES` is 512 KB.
+- **Not in chat.** `noteembed` is absent from the chat renderer map: a message can quote text from anywhere, and an embed would read vault files on its behalf.
+- **Open in Obsidian** starts an app, so `dataview:openInObsidian` is off the web bridge and `dataview open` answers the CLI only.
+
 ### D8. CLI
 
 #### How an existing command reaches main (picked: `open-file`, plus `maestro-run` for the service half)
@@ -1203,3 +1212,6 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Keeping a Dataview block's output across opens (the render cache):** `ensureDataviewBlock()` in `src/renderer/services/dataviewBlockRenders.ts`; `useDataviewBlockRender()` in `src/renderer/hooks/file/useDataviewBlockRender.ts`; `createDataviewRenderCache()` in `src/main/dataview/render-cache.ts`
 - **Running a DataviewJS block with nothing on screen:** `runDataviewJsInBackground()` in `src/renderer/services/dataviewJsBackgroundRuns.ts`, over `<DataviewBackgroundHost>` in `src/renderer/components/Markdown/components/DataviewBackgroundHost.tsx`
 - **When a note's Dataview output was rendered, and rendering it again:** `useDataviewNoteRender()` in `src/renderer/hooks/file/useDataviewNoteRender.ts`; `refreshDataviewBlocks()`, `refreshDataviewNoteFile()` in `src/renderer/services/dataviewNoteRefresh.ts`
+- **Obsidian note syntax (comments, note embeds, sections):** `stripObsidianComments()` in `src/shared/obsidian/comments.ts`; `matchNoteEmbedLine()`, `parseNoteEmbed()` in `src/shared/obsidian/noteEmbed.ts`; `extractNoteSection()` in `src/shared/obsidian/noteSection.ts`
+- **Drawing a note inside another note:** `<NoteEmbed>` in `src/renderer/components/Markdown/components/NoteEmbed.tsx`, over `DataviewService.noteEmbed()`
+- **Handing a note to the Obsidian app:** `openFileInObsidian()` in `src/renderer/services/fileActions.ts`, `useCanOpenInObsidian()` in `src/renderer/hooks/file/useCanOpenInObsidian.ts`, `openInObsidian()` in `src/main/dataview/open-in-obsidian.ts`

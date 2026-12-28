@@ -1398,6 +1398,8 @@ export function createMockMaestro() {
 		dataview: {
 			query: vi.fn(() => new Promise(() => {})),
 			queryInline: vi.fn(() => new Promise(() => {})),
+			noteEmbed: vi.fn(() => new Promise(() => {})),
+			openInObsidian: vi.fn(() => new Promise(() => {})),
 			status: vi.fn().mockResolvedValue([]),
 			rebuild: vi.fn().mockResolvedValue(null),
 			// The render cache misses by default, so a block runs its query as before.

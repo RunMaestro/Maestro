@@ -58,6 +58,19 @@ describe('Fast tier alert callouts', () => {
 		expect(out).toContain('<p>After.</p>');
 	});
 
+	it('renders a fold marker as a disclosure that starts closed or open', () => {
+		const closed = html('> [!NOTE]- Folded\n> Body.\n>\n> > quoted\n');
+		expect(closed).toMatch(/^<details class="[^"]*markdown-alert-note[^"]*"(?![^>]* open)/);
+		expect(closed).toMatch(/<summary class="markdown-alert-title">.*<span>Folded<\/span>/s);
+		expect(closed).toMatch(/<blockquote>\s*<p>quoted<\/p>\s*<\/blockquote>\s*<\/details>\s*$/);
+
+		const open = html('> [!TIP]+ Unfolded\n> Body.\n');
+		expect(open).toMatch(/^<details [^>]*open=""/);
+		expect(sanitizeBlock(open)).toMatch(/^<details [^>]*open/);
+
+		expect(html('> [!NOTE] Plain\n> Body.\n')).not.toContain('<details');
+	});
+
 	it('does not split a title inside an inline mark that spans two lines', () => {
 		const out = html('> [!NOTE] A **bold\n> run** here\n> Body.\n');
 

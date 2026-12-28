@@ -15,6 +15,7 @@ import {
 	remarkMaestroMarkers,
 	type MaestroMarkersOptions,
 } from '../../components/Markdown/remarkMaestroMarkers';
+import { remarkNoteEmbed } from '../../components/Markdown/remarkNoteEmbed';
 import { remarkStripHtmlComments } from '../../../shared/remarkStripHtmlComments';
 import {
 	remarkFileLinks,
@@ -244,46 +245,6 @@ export function useAutoRunMarkdown({
 		}
 	}, [homeDir]);
 
-	// 8. Memoize remarkPlugins - include remarkFileLinks when we have file tree
-	const remarkPlugins = useMemo(() => {
-		const plugins: any[] = [
-			...REMARK_GFM_PLUGINS,
-			remarkAlert,
-			remarkFrontmatter,
-			remarkFrontmatterTable,
-			// Marker pills matter most here: this is the panel with the Run button,
-			// so a gate or halt that will block the run has to be visible from it.
-			[remarkMaestroMarkers, { describeTier }],
-			// This surface has no rehype-raw, so react-markdown would render every
-			// HTML comment as visible body text. Runs after remarkMaestroMarkers so
-			// the markers above still become pills.
-			remarkStripHtmlComments,
-		];
-		if (fileTreeIndices || homeDir || projectRoot) {
-			// cwd is empty since we're at the root of the Auto Run folder. Keeping it
-			// empty is also what makes a bare `[[Note]]` prefer the playbook over a
-			// deeper project path with the same basename.
-			plugins.push([
-				remarkFileLinks,
-				{ indices: fileTreeIndices || undefined, cwd: '', projectRoot, homeDir },
-			]);
-		}
-		return plugins;
-	}, [fileTreeIndices, projectRoot, homeDir, describeTier]);
-
-	// 9. Task toggling, pinned to one identity. A toggle handler naturally closes
-	// over the document content, so it is reborn on every edit - and rebuilding
-	// the component map below remounts the whole rendered document, throwing away
-	// the reader's scroll position. Stabilizing here means no caller can cause
-	// that by writing an ordinary useCallback.
-	const stableTaskToggle = useStableCallback(
-		(sourceLine: number): Promise<boolean> =>
-			onTaskToggle ? onTaskToggle(sourceLine) : Promise.resolve(false)
-	);
-	// Presence still has to reach the factory: passing nothing keeps checkboxes
-	// read-only, which is how a locked document stays locked.
-	const taskToggle = onTaskToggle ? stableTaskToggle : undefined;
-
 	// Dataview (D7): `dataview` fences and `= expr` spans render only while the
 	// Encore Feature is on; AutoRun supplies the document scope through context.
 	// Load dataviewSurface on demand (matching FilePreview and useMarkdownDataview)
@@ -305,6 +266,50 @@ export function useAutoRunMarkdown({
 			live = false;
 		};
 	}, [dataviewEnabled, dataviewSurface]);
+
+	const noteEmbeds = dataviewEnabled && dataviewSurface !== null;
+
+	// 8. Memoize remarkPlugins - include remarkFileLinks when we have file tree
+	const remarkPlugins = useMemo(() => {
+		const plugins: any[] = [
+			...REMARK_GFM_PLUGINS,
+			remarkAlert,
+			// Obsidian `%%comments%%` stay visible here on purpose: a task inside one still runs.
+			...(noteEmbeds ? [remarkNoteEmbed] : []),
+			remarkFrontmatter,
+			remarkFrontmatterTable,
+			// Marker pills matter most here: this is the panel with the Run button,
+			// so a gate or halt that will block the run has to be visible from it.
+			[remarkMaestroMarkers, { describeTier }],
+			// This surface has no rehype-raw, so react-markdown would render every
+			// HTML comment as visible body text. Runs after remarkMaestroMarkers so
+			// the markers above still become pills.
+			remarkStripHtmlComments,
+		];
+		if (fileTreeIndices || homeDir || projectRoot) {
+			// cwd is empty since we're at the root of the Auto Run folder. Keeping it
+			// empty is also what makes a bare `[[Note]]` prefer the playbook over a
+			// deeper project path with the same basename.
+			plugins.push([
+				remarkFileLinks,
+				{ indices: fileTreeIndices || undefined, cwd: '', projectRoot, homeDir },
+			]);
+		}
+		return plugins;
+	}, [noteEmbeds, fileTreeIndices, projectRoot, homeDir, describeTier]);
+
+	// 9. Task toggling, pinned to one identity. A toggle handler naturally closes
+	// over the document content, so it is reborn on every edit - and rebuilding
+	// the component map below remounts the whole rendered document, throwing away
+	// the reader's scroll position. Stabilizing here means no caller can cause
+	// that by writing an ordinary useCallback.
+	const stableTaskToggle = useStableCallback(
+		(sourceLine: number): Promise<boolean> =>
+			onTaskToggle ? onTaskToggle(sourceLine) : Promise.resolve(false)
+	);
+	// Presence still has to reach the factory: passing nothing keeps checkboxes
+	// read-only, which is how a locked document stays locked.
+	const taskToggle = onTaskToggle ? stableTaskToggle : undefined;
 
 	const languageRenderers = useMemo(
 		() =>

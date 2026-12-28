@@ -27,7 +27,7 @@ import { CodexFileCitation } from './components/CodexFileCitation';
 import { CodexVisualizationFrame } from './components/CodexVisualizationFrame';
 import { CodeCommentCard } from './components/CodeCommentCard';
 import { GitActionCard, isGitDirectiveName } from './components/GitActionCard';
-import { alertTypeFromClassName } from './remarkAlert';
+import { alertFoldFromClassName, alertTypeFromClassName } from './remarkAlert';
 import { tableCellWhiteSpace } from './tableCells';
 import { readCodexDirectiveProps } from './remarkCodexDirectives';
 import { requestCodexFollowup } from '../../services/codexFollowup';
@@ -164,7 +164,12 @@ export function createChatMarkdownComponents(
 			const alertType = alertTypeFromClassName(className);
 			if (alertType) {
 				return (
-					<AlertCallout type={alertType} theme={theme} transformText={withReadableTransforms}>
+					<AlertCallout
+						type={alertType}
+						theme={theme}
+						fold={alertFoldFromClassName(className)}
+						transformText={withReadableTransforms}
+					>
 						{children}
 					</AlertCallout>
 				);

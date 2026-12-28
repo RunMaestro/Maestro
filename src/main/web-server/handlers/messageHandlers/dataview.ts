@@ -8,9 +8,9 @@
  * reply carries the error). `refresh` goes through `refreshDataviewNote()`, which asks the main window. While
  * the `dataview` Encore Feature is off the service refuses every action, and the reply carries that refusal.
  *
- * The trust actions (`trust`, `untrust`, `trusted`, D3, D8) edit which vaults run scripts, and `refresh` runs
- * them, so they answer the CLI's secret-authenticated connection only, never a browser client (DataviewJS is
- * desktop only).
+ * The trust actions (`trust`, `untrust`, `trusted`, D3, D8) edit which vaults run scripts, `refresh` runs
+ * them, and `open` starts an app on this computer. They answer the CLI's secret-authenticated connection
+ * only, never a browser client (DataviewJS is desktop only).
  */
 
 import { logger } from '../../../utils/logger';
@@ -27,6 +27,7 @@ const ACTIONS: ReadonlySet<string> = new Set<DataviewCommandAction>([
 	'rebuild',
 	'rendered',
 	'refresh',
+	'open',
 	'trust',
 	'untrust',
 	'trusted',
@@ -35,6 +36,7 @@ const ACTIONS: ReadonlySet<string> = new Set<DataviewCommandAction>([
 /** Actions that answer `maestro-cli` connections only. */
 const CLI_ONLY_ACTIONS: ReadonlySet<string> = new Set<DataviewCommandAction>([
 	'refresh',
+	'open',
 	'trust',
 	'untrust',
 	'trusted',
@@ -72,6 +74,8 @@ async function run(action: DataviewCommandAction, message: WebClientMessage): Pr
 			return service.noteRenderStatus({ filePath, agentId });
 		case 'refresh':
 			return refreshDataviewNote({ filePath, agentId });
+		case 'open':
+			return service.openInObsidian({ filePath });
 		case 'trust':
 			return service.trustRoot({ root: field(message, 'root') });
 		case 'untrust':

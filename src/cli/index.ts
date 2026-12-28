@@ -6182,6 +6182,10 @@ registerSubcommands(
 			{ '--agent <id>': 'Agent the note belongs to (default: the agent whose folder holds it)' },
 			(file, options) => dataviewCmdMod.dataviewRefresh(file, options),
 		],
+		'open <file>': [
+			'Open a file of an Obsidian vault in the Obsidian app on this computer',
+			(file, options) => dataviewCmdMod.dataviewOpen(file, options),
+		],
 		tasks: [
 			"List the tasks in an agent's vault, filtered as in the Tasks modal (Opt+Cmd+X)",
 			{

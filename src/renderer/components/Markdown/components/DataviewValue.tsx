@@ -52,7 +52,7 @@ interface DataviewValueScope {
 
 const DataviewValueContext = createContext<DataviewValueScope | null>(null);
 
-function openExternal(href: string, options?: { ctrlKey?: boolean }): void {
+export function openExternal(href: string, options?: { ctrlKey?: boolean }): void {
 	openUrl(href, { ctrlKey: options?.ctrlKey });
 }
 
@@ -67,8 +67,8 @@ function dqlString(value: string): string {
  * the root when the resolver has no answer, which fails as quietly as a stale
  * `[[link]]` does in the preview.
  */
-async function resolveAndOpen(
-	doc: DataviewDocumentScope,
+export async function openVaultReference(
+	doc: Pick<DataviewDocumentScope, 'filePath' | 'agentId' | 'openLink'>,
 	root: string,
 	target: string,
 	options?: LinkOptions
@@ -107,7 +107,7 @@ export function DataviewValueProvider({
 		const openReference = (target: string, options?: LinkOptions) => {
 			if (!doc) return;
 			if (isAbsolutePath(target)) doc.openLink(target, options);
-			else void resolveAndOpen(doc, root, target, options);
+			else void openVaultReference(doc, root, target, options);
 		};
 		return {
 			theme,

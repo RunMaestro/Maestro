@@ -62,8 +62,9 @@ const METHODS: Record<string, string> = {
 		'abortEscalation evaluateConfig getPreset grantTier1Waiver listAudit listEscalations listRules listWaivers queryAudit revokeWaiver',
 	// Read-only quarantine visibility; allowBlock and dismissBlock stay Desktop + CLI only.
 	cueSusFactor: 'listBlocks',
-	// DQL only (DV-14). DataviewJS reads and the trust list stay desktop and CLI only.
-	dataview: 'query queryInline rebuild status',
+	// DQL and note embeds (DV-14). DataviewJS reads, the trust list, and opening Obsidian stay desktop and
+	// CLI only.
+	dataview: 'noteEmbed query queryInline rebuild status',
 	'director-notes':
 		'generateSynopsis getGraphData getOffsetForTimestamp getRichOverviewStats getUnifiedHistory',
 	documentGraph: 'unwatchFolder watchFolder',

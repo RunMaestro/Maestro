@@ -744,6 +744,8 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 			// Locked documents belong to the running Auto Run, as above.
 			toggleOwnTask: isLocked ? undefined : handleToggleTask,
 			contentHash: dataviewContentHash,
+			// As this preview loads the document's own images from the web.
+			showRemoteImages: true,
 		};
 	}, [
 		dataviewEnabled,

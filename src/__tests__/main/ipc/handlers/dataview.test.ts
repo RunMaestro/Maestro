@@ -82,6 +82,8 @@ beforeEach(() => {
 		})),
 		query: vi.fn(async () => queryResponse),
 		queryInline: vi.fn(async () => ({ ...queryResponse, result: { kind: 'value', value: 'A' } })),
+		noteEmbed: vi.fn(async () => ({ ...queryResponse, result: { kind: 'missing-note' } })),
+		openInObsidian: vi.fn(async () => ({ root: '/vault', path: 'People/A.md' })),
 		indexStatus: vi.fn(() => [status]),
 		rebuildIndex: vi.fn(async () => status),
 		jsSnapshot: vi.fn(async () => ({ ...queryResponse, result: { revision: 3, pages: [] } })),
@@ -112,11 +114,13 @@ beforeEach(() => {
 });
 
 describe('dataview IPC', () => {
-	it('registers the four DQL channels, the DataviewJS channels, the render cache, and the trust channels', () => {
+	it('registers the DQL and note embed channels, Open in Obsidian, the DataviewJS channels, the render cache, and the trust channels', () => {
 		expect([...ipc.handlers.keys()].sort()).toEqual([
 			'dataview:jsRoot',
 			'dataview:jsRunOnce',
 			'dataview:jsSnapshot',
+			'dataview:noteEmbed',
+			'dataview:openInObsidian',
 			'dataview:query',
 			'dataview:queryInline',
 			'dataview:readInRoot',
@@ -129,6 +133,14 @@ describe('dataview IPC', () => {
 			'dataview:trustedRoots',
 			'dataview:untrust',
 		]);
+	});
+
+	it('answers a note embed and Open in Obsidian through the service', async () => {
+		const embed = { filePath: '/vault/People/A.md', agentId: 'agent-1', reference: 'B#H' };
+		await invoke('dataview:noteEmbed', embed);
+		expect(h.service!.noteEmbed).toHaveBeenCalledWith(embed);
+		await invoke('dataview:openInObsidian', { filePath: '/vault/People/A.md' });
+		expect(h.service!.openInObsidian).toHaveBeenCalledWith({ filePath: '/vault/People/A.md' });
 	});
 
 	it('answers the trust gate through the service', async () => {
