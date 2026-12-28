@@ -369,6 +369,20 @@ These rules keep the clients in sync:
   transcript data. Its history entry is consumed only on success; an inventory
   snapshot arriving before the reply must not create a duplicate. Close and
   reopen requests share a per-agent queue in `desktopTabClose.ts`.
+- **A name, star or unread mark made in the browser goes through the desktop
+  too.** `renameTabThroughDesktop()`, `starTabThroughDesktop()` and
+  `markTabUnreadThroughDesktop()` (`src/renderer/services/desktopTabEdit.ts`)
+  show the edit at once, send it through `web.requestRenameTab` /
+  `web.requestStarTab` / `web.requestMarkTabUnread`, and put the old value back
+  if the desktop refuses. Automatic tab names use the same path. A dot cleared
+  by looking at the tab stays local. A snooze does NOT reach the desktop, so its
+  tab comes back with the next frame.
+- **A `tabs_changed` frame is the whole inventory, not a list of changes.** It is
+  sent when any tab of the agent changes, so `reconcileTabInventory()`
+  (`src/renderer/utils/tabHelpers/inventorySync.ts`) compares it with the last
+  frame, and keeps this client's names, stars and cleared dots when the desktop
+  only repeated its old values. The desktop can always clear a dot, except while
+  an unread mark made here is on its way (`holdUnreadMarks()`).
 - **Focus the composer INSIDE the tap, never when the round trip answers.** iOS
   raises the on-screen keyboard only for a `focus()` that runs in the user
   gesture's own call stack. Deferred into a `.then()`, the caret moves and the
@@ -813,6 +827,8 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **A desktop wizard on the web interface (whose it is, and acting on it):** `isMirroredWizard()`, `ownWizardState()` in `src/renderer/utils/wizardMirror.ts`; `controlMirroredWizard()`, `toggleWizardThinking()` in `src/renderer/services/wizardControl.ts`; `WizardRemoteAction` in `src/shared/wizardRemote.ts`
 - **The typed WebSocket protocol's version and push frames (`host_capabilities`):** `TYPED_PROTOCOL_VERSION`, `PUSH_FRAME_TYPES`, `PushFrame` in `src/shared/typedProtocol.ts`; `pushFramesFor(client)` in `src/main/web-server/services/broadcastService.ts`
 - **Answering a web request that holds no token (one redirect to the website for every path):** `tokenlessPathHook()`, `redirectToWebsite()`, `TOKENLESS_REDIRECT_URL`, `pathOfUrl()`, `isUnderPathPrefix()` in `src/main/web-server/tokenless.ts`.
+- **Settling a desktop tab frame (`tabs_changed`) against what a browser user changed:** `reconcileTabInventory(session, frame, { lastFrame, isActiveAgent, heldUnreadTabIds })` in `src/renderer/utils/tabHelpers/inventorySync.ts`.
+- **Renaming, starring, or marking an AI tab read / unread from the browser:** `renameTabThroughDesktop()`, `starTabThroughDesktop()`, `markTabUnreadThroughDesktop()` in `src/renderer/services/desktopTabEdit.ts`, only behind `isWebDesktop()`.
 - **Whether a surface is on a phone:** `usePhoneLayout()` / `isPhoneLayout()` in `src/renderer/hooks/ui/useViewportBreakpoint.ts` (never `window.innerWidth < 640`)
 - **Touch primitives:** `isCoarsePointer()`, `triggerHaptic()`, `supportsHaptics()`, `HAPTIC_PATTERNS`, `GESTURE_THRESHOLDS`, `MIN_TOUCH_TARGET` in `src/renderer/utils/touch.ts`
 - **Long-press gesture:** `useLongPress()` in `src/renderer/hooks/utils/useLongPress.ts` (never `setTimeout` + `touchmove`)

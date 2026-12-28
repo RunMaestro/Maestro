@@ -95,6 +95,21 @@ export function createWebApi() {
 		/** Wait for the owning renderer to close this conversation. */
 		requestCloseTab: (sessionId: string, tabId: string) =>
 			ipcRenderer.invoke('web:requestCloseTab', sessionId, tabId) as Promise<boolean>,
+		requestRenameTab: (sessionId: string, tabId: string, newName: string) =>
+			ipcRenderer.invoke('web:requestRenameTab', sessionId, tabId, newName) as Promise<{
+				success: boolean;
+				error?: string;
+			}>,
+		requestStarTab: (sessionId: string, tabId: string, starred: boolean) =>
+			ipcRenderer.invoke('web:requestStarTab', sessionId, tabId, starred) as Promise<{
+				success: boolean;
+				error?: string;
+			}>,
+		requestMarkTabUnread: (sessionId: string, tabId: string, unread: boolean) =>
+			ipcRenderer.invoke('web:requestMarkTabUnread', sessionId, tabId, unread) as Promise<{
+				success: boolean;
+				error?: string;
+			}>,
 
 		/** Restore the requested closed conversation on its owning desktop. */
 		requestReopenTab: (sessionId: string, tabId: string) =>

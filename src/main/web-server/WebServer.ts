@@ -104,6 +104,8 @@ import {
 	tokenlessPathHook,
 } from './tokenless';
 import { TUNNEL_PROBE_PATH } from '../tunnel-health';
+import { normalizeRenameTabResult, type RenameTabResult } from './types';
+import type { StarTabResult } from '../../shared/starTab';
 
 // Import shared types from canonical location
 import type {
@@ -1296,6 +1298,31 @@ export class WebServer {
 	/** Steer a browser's queued message through the desktop, which owns the running turn. */
 	requestSteerQueueItem(sessionId: string, itemId: string): Promise<SteerQueueItemResult> {
 		return this.callbackRegistry.call('steerQueueItem', sessionId, itemId);
+	}
+
+	async requestRenameTab(
+		sessionId: string,
+		tabId: string,
+		newName: string
+	): Promise<RenameTabResult> {
+		return normalizeRenameTabResult(
+			await this.callbackRegistry.call('renameTab', sessionId, tabId, newName)
+		);
+	}
+
+	requestStarTab(sessionId: string, tabId: string, starred: boolean): Promise<StarTabResult> {
+		return this.callbackRegistry.call('starTab', sessionId, tabId, starred);
+	}
+
+	requestMarkTabUnread(
+		sessionId: string,
+		tabId: string,
+		unread: boolean
+	): Promise<{ success: boolean; error?: string }> {
+		return this.callbackRegistry.call('updateSessionConfig', sessionId, {
+			tabId,
+			hasUnread: unread,
+		});
 	}
 
 	broadcastThemeChange(theme: Theme): void {

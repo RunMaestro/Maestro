@@ -35,7 +35,9 @@ import {
 	isDefaultConversationName,
 	makeUniqueConversationName,
 } from '../utils/studioThreads';
+import { isWebDesktop } from '../utils/runtimeContext';
 import { captureException } from '../utils/sentry';
+import { renameTabThroughDesktop } from './desktopTabEdit';
 import { isMirroredWizard } from '../utils/wizardMirror';
 import type { AITab, QueuedItem, Session } from '../types';
 
@@ -174,7 +176,11 @@ export function requestTabAutoName(options: RequestTabAutoNameOptions): void {
 			return;
 		}
 		const name = `${prefix}${generatedName}`;
-		updateAiTab(sessionId, tabId, (t) => ({ ...t, name, isGeneratingName: false }));
+		if (isWebDesktop()) {
+			void renameTabThroughDesktop(sessionId, tabId, name, { automatic: !force });
+		} else {
+			updateAiTab(sessionId, tabId, (t) => ({ ...t, name, isGeneratingName: false }));
+		}
 		// For Studio single-conversation threads (which hide the tab bar and show
 		// `session.name` in the header & sidebar), upgrade `session.name` when it
 		// still carries the default placeholder or auto-derived prompt prefix.
@@ -191,8 +197,9 @@ export function requestTabAutoName(options: RequestTabAutoNameOptions): void {
 				updateSessionWith(sessionId, (s) => ({ ...s, name: uniqueName }));
 			}
 		}
-		// A hosted tab's name lives on its host (a wizard that runs here names it here).
-		renameHostedTab(getSessionById(sessionId), tabId, name);
+		// A hosted tab's name lives on its host (a wizard that runs here names it here). From a
+		// browser the desktop's rename above already reaches the host.
+		if (!isWebDesktop()) renameHostedTab(getSessionById(sessionId), tabId, name);
 		window.maestro.logger.log('info', `Tab named (${how}): "${name}"`, 'TabNaming', {
 			tabId,
 			sessionId,

@@ -26,6 +26,7 @@ import {
 	handleConcertoDesignerMessage,
 	registerConcertoDesignerFrame,
 } from '../../../renderer/components/Concerto/concertoDesignerBridge';
+import { markTabUnreadThroughDesktop } from '../../../renderer/services/desktopTabEdit';
 import { planCrossAgentMentions } from '../../../renderer/services/crossAgentMentions';
 import { runCrossAgentAsk } from '../../../renderer/services/crossAgentAsk';
 import { steerQueuedItem } from '../../../renderer/services/chatSteering';
@@ -1298,6 +1299,7 @@ describe('useRemoteIntegration', () => {
 			renderHook(() => useRemoteIntegration(deps));
 
 			act(() => {
+				onRemoteSelectTabHandler?.('session-1', 'tab-1', [tab]);
 				onRemoteSelectTabHandler?.('session-1', 'tab-1', [
 					{
 						...tab,
@@ -1562,6 +1564,103 @@ describe('useRemoteIntegration', () => {
 			});
 
 			expect(useSessionStore.getState().sessions[0].activeTabId).toBe('visible-tab');
+		});
+
+		it('keeps the terminal in front when the remembered AI tab was closed', () => {
+			const tabs = ['tab-1', 'tab-2'].map((id) => createMockTab({ id }));
+			const session = createMockSession({
+				id: 'session-1',
+				aiTabs: tabs,
+				activeTabId: 'tab-2',
+				terminalTabs: [{ id: 'term-1' }] as any,
+				activeTerminalTabId: 'term-1',
+				inputMode: 'terminal',
+			});
+			const deps = createDeps({ sessions: [session], activeSessionId: 'session-1' });
+			renderHook(() => useRemoteIntegration(deps));
+
+			act(() => {
+				onRemoteSelectTabHandler?.('session-1', 'tab-1', [tabs[0]]);
+			});
+
+			expect(useSessionStore.getState().sessions[0]).toMatchObject({
+				activeTabId: 'tab-1',
+				activeTerminalTabId: 'term-1',
+				inputMode: 'terminal',
+			});
+		});
+
+		it('keeps what the browser user changed when a frame repeats the old values', () => {
+			const tabs = ['tab-1', 'tab-2'].map((id) =>
+				createMockTab({ id, name: `Name ${id}`, hasUnread: id === 'tab-2' })
+			);
+			const session = createMockSession({
+				id: 'session-1',
+				aiTabs: tabs,
+				activeTabId: 'tab-1',
+				unifiedTabOrder: tabs.map((tab) => ({ type: 'ai' as const, id: tab.id })),
+			});
+			const deps = createDeps({ sessions: [session], activeSessionId: 'session-1' });
+			renderHook(() => useRemoteIntegration(deps));
+
+			act(() => {
+				onRemoteSelectTabHandler?.('session-1', 'tab-1', tabs);
+			});
+			// The browser user reads, renames and stars tab-2.
+			act(() => {
+				useSessionStore.setState((state) => ({
+					sessions: state.sessions.map((s) => ({
+						...s,
+						aiTabs: s.aiTabs.map((tab) =>
+							tab.id === 'tab-2'
+								? { ...tab, name: 'Renamed here', starred: true, hasUnread: false }
+								: tab
+						),
+					})),
+				}));
+			});
+			// Another tab starts a turn on the desktop, which sends every tab again.
+			act(() => {
+				onRemoteSelectTabHandler?.('session-1', 'tab-1', [{ ...tabs[0], state: 'busy' }, tabs[1]]);
+			});
+
+			const updated = useSessionStore.getState().sessions[0];
+			expect(updated.aiTabs.map((tab) => tab.id)).toEqual(['tab-1', 'tab-2']);
+			expect(updated.aiTabs[0].state).toBe('busy');
+			expect(updated.aiTabs[1]).toMatchObject({
+				name: 'Renamed here',
+				starred: true,
+				hasUnread: false,
+			});
+		});
+
+		it('keeps an unread mark on the front tab when an older frame follows the answer', async () => {
+			const tabs = [createMockTab({ id: 'tab-1', hasUnread: false })];
+			const session = createMockSession({ id: 'session-1', aiTabs: tabs, activeTabId: 'tab-1' });
+			const deps = createDeps({ sessions: [session], activeSessionId: 'session-1' });
+			(window.maestro as any).web = {
+				...window.maestro.web,
+				requestMarkTabUnread: vi.fn().mockResolvedValue({ success: true }),
+			};
+			renderHook(() => useRemoteIntegration(deps));
+			const frame = (hasUnread: boolean) =>
+				act(() => {
+					onRemoteSelectTabHandler?.('session-1', 'tab-1', [{ ...tabs[0], hasUnread }]);
+				});
+			const isUnread = () => useSessionStore.getState().sessions[0].aiTabs[0].hasUnread;
+
+			frame(false);
+			await act(async () => {
+				await markTabUnreadThroughDesktop('session-1', 'tab-1', true);
+			});
+			frame(false);
+			expect(isUnread()).toBe(true);
+			frame(true);
+			expect(isUnread()).toBe(true);
+
+			// Read on the desktop after that: the dot goes away here too.
+			frame(false);
+			expect(isUnread()).toBe(false);
 		});
 	});
 

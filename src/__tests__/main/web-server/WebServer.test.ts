@@ -366,6 +366,20 @@ describe('WebServer listening socket errors', () => {
 		vi.restoreAllMocks();
 	});
 
+	it('marks a tab unread through the session config callback', async () => {
+		const server = new WebServer(0);
+		const updateSessionConfig = vi.fn().mockResolvedValue({ success: true });
+		server.registerCallbacks({ updateSessionConfig });
+
+		expect(await server.requestMarkTabUnread('session-1', 'tab-1', false)).toEqual({
+			success: true,
+		});
+		expect(updateSessionConfig).toHaveBeenCalledWith('session-1', {
+			tabId: 'tab-1',
+			hasUnread: false,
+		});
+	});
+
 	// A failed accept() (MAESTRO-19C: `accept UNKNOWN` on Windows) is emitted as
 	// 'error' on the http server. Fastify removes its own listener once listen()
 	// resolves, so without one of ours the emit throws into uncaughtException.
