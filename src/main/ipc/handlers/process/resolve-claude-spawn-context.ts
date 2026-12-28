@@ -25,12 +25,6 @@ export interface ClaudeSpawnContext {
 	isClaudeCode: boolean;
 	isSshEnabled: boolean;
 	baseSessionId: string;
-	/**
-	 * Id of the persisted agent whose token source this spawn resolved from
-	 * (falls back to `baseSessionId` when no record owns the process id). The
-	 * `claudeInteractive` write-back targets this record.
-	 */
-	tokenSourceSessionId: string;
 	claudeResolvedMode: 'interactive' | 'api';
 	claudeResolvedReason: 'auto' | 'limit';
 	resolvedMaestroPBinPath: string | null;
@@ -114,13 +108,6 @@ export async function resolveClaudeSpawnContext(
 	// renderer mirror (`process:claude-mode-resolved`) already strips this suffix on
 	// its side, so it still receives `config.sessionId` unchanged.
 	const baseSessionId = config.sessionId.replace(REGEX_AI_SUFFIX, '');
-	// The persisted agent this spawn runs on behalf of. Stripping `-ai-` is not
-	// enough: Auto Run and goal iterations spawn as `{agentId}-batch-{ts}`, the Cue
-	// assistant as `{agentId}-cue-assist-{ts}`, and none of those send the token
-	// fields inline, so they all missed the record and ran `claude --print` on an
-	// agent set to TUI. Matching the record whose id prefixes the process id
-	// covers every `{agentId}-*` shape, including ones added later.
-	let tokenSourceSessionId = baseSessionId;
 
 	let claudeResolvedMode: 'interactive' | 'api' = 'api';
 	let claudeResolvedReason: 'auto' | 'limit' = 'auto';
@@ -143,12 +130,17 @@ export async function resolveClaudeSpawnContext(
 	// dynamic/interactive selection, the direct-maestro-p-Path power-user
 	// case, and stale `claudeInteractive` cleanup.
 	if (isClaudeCode) {
+		// The persisted agent this spawn runs on behalf of. Stripping `-ai-` is not
+		// enough: Auto Run and goal iterations spawn as `{agentId}-batch-{ts}`, the Cue
+		// assistant as `{agentId}-cue-assist-{ts}`, and none of those send the token
+		// fields inline, so they all missed the record and ran `claude --print` on an
+		// agent set to TUI. Matching the record whose id prefixes the process id
+		// covers every `{agentId}-*` shape, including ones added later.
 		const persistedSession = findOwningSessionRecord(
 			deps.sessionsStore.get('sessions', []) as PersistedSessionRecord[],
 			config.sessionId,
 			baseSessionId
 		);
-		if (persistedSession?.id) tokenSourceSessionId = persistedSession.id;
 		// The renderer persists agents on a debounce, so a just-created agent's
 		// first turn can spawn before its record lands. Token mode already falls
 		// back to the spawn payload in that window, so trust has to as well, or
@@ -237,7 +229,6 @@ export async function resolveClaudeSpawnContext(
 		isClaudeCode,
 		isSshEnabled,
 		baseSessionId,
-		tokenSourceSessionId,
 		claudeResolvedMode,
 		claudeResolvedReason,
 		resolvedMaestroPBinPath,

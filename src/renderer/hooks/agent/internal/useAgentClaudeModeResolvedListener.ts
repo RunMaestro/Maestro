@@ -23,10 +23,9 @@ import { useEffect } from 'react';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useClaudeUsageStore } from '../../../stores/claudeUsageStore';
 import { notifyToast } from '../../../stores/notificationStore';
-import { REGEX_AI_TAB } from '../../../utils/sessionIdParser';
 import { generateId } from '../../../utils/ids';
 import { getClaudeTokenMode } from '../../../../shared/claudeTokenMode';
-import { useOwnedSessionGate } from './useOwnedSessionGate';
+import { agentIdFromProcessSessionId, useOwnedSessionGate } from './useOwnedSessionGate';
 import type { LogEntry } from '../../../types';
 
 /**
@@ -97,17 +96,11 @@ export function useAgentClaudeModeResolvedListener(): void {
 			) => {
 				// Window scoping: ignore agents this window doesn't own (broadcast events).
 				if (!ownedGate.current?.(sessionId)) return;
-				// Strip the tab/role suffix the spawner uses for AI tabs so we land
-				// on the parent session that actually owns `claudeInteractive`.
-				let actualSessionId: string;
-				const aiTabMatch = sessionId.match(REGEX_AI_TAB);
-				if (aiTabMatch) {
-					actualSessionId = aiTabMatch[1];
-				} else if (sessionId.endsWith('-ai') || sessionId.endsWith('-terminal')) {
-					actualSessionId = sessionId.replace(/-ai$|-terminal$/, '');
-				} else {
-					actualSessionId = sessionId;
-				}
+				// Events carry the PROCESS id; `claudeInteractive` lives on the agent.
+				// This has to cover Auto Run ids too: main saves the state under the
+				// agent, and a store here that missed it would write the old state back
+				// with its next whole-agent save.
+				const actualSessionId = agentIdFromProcessSessionId(sessionId);
 
 				// Is the agent that just resolved actually running Dynamic mode? Only
 				// Dynamic auto-switches; pure TUI / pure API never do, so they must

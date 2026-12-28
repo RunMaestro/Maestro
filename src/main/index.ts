@@ -224,6 +224,7 @@ import {
 	createInteractiveReplayController,
 	type InteractiveReplayController,
 } from './agents/claude-interactive-replay';
+import { writeClaudeInteractiveState } from './ipc/handlers/process/persist-claude-interactive-mode';
 import { sampleUsage as sampleClaudeUsage } from './agents/claude-usage-sampler';
 import {
 	getStoredExplicitConfigDir,
@@ -1137,25 +1138,8 @@ app
 					rememberQuotaAccounts('claude-code', [snapshot.configDirKey]);
 				}
 			},
-			updateSessionInteractive: (sessionId, update) => {
-				const sessions = sessionsStore.get('sessions', []) as Array<Record<string, unknown>>;
-				let mutated = false;
-				const next = sessions.map((s) => {
-					if (s?.id !== sessionId) return s;
-					mutated = true;
-					return {
-						...s,
-						claudeInteractive: {
-							mode: update.mode,
-							modeReason: update.modeReason,
-							lastUsageSnapshotKey: update.lastUsageSnapshotKey,
-						},
-					};
-				});
-				if (mutated) {
-					sessionsStore.set('sessions', next);
-				}
-			},
+			updateSessionInteractive: (sessionId, update) =>
+				writeClaudeInteractiveState(sessionsStore, sessionId, update),
 			emitModeResolved: (sessionId, resolution) => {
 				safeSend('process:claude-mode-resolved', sessionId, resolution);
 			},

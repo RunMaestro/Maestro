@@ -2,10 +2,58 @@ import type { BrowserWindow } from 'electron';
 import Store from 'electron-store';
 import { logger } from '../../../utils/logger';
 import { isWebContentsAvailable } from '../../../utils/safe-send';
-import type { ClaudeSpawnContext } from './resolve-claude-spawn-context';
+import { REGEX_AI_SUFFIX } from '../../../constants';
+import type { SessionInteractiveUpdate } from '../../../agents/claude-interactive-replay';
+import { findOwningSessionRecord, type ClaudeSpawnContext } from './resolve-claude-spawn-context';
 import type { SpawnProcessConfig } from './spawn-types';
 
 const LOG_CONTEXT = '[ProcessManager]';
+
+type PersistedAgentRecord = Record<string, unknown> & {
+	id?: string;
+	claudeInteractive?: Partial<SessionInteractiveUpdate>;
+};
+
+/** The part of the sessions store this writes through, whatever else it holds. */
+interface AgentRecordStore {
+	get(key: 'sessions', defaultValue: never[]): unknown[];
+	set(key: 'sessions', value: unknown[]): void;
+}
+
+/**
+ * Write `claudeInteractive` onto the persisted agent that owns a process.
+ *
+ * Takes the PROCESS id (`{agentId}-ai-{tabId}`, `{agentId}-batch-{ts}`), never
+ * matched as is: agent records are keyed by the bare agent id. Shared by the
+ * spawn's own write-back and the quota replay's limit fallback. A no-op when no
+ * agent owns the process or the state is already current.
+ */
+export function writeClaudeInteractiveState(
+	sessionsStore: AgentRecordStore,
+	processSessionId: string,
+	state: SessionInteractiveUpdate
+): void {
+	const sessions = sessionsStore.get('sessions', []) as PersistedAgentRecord[];
+	const owner = findOwningSessionRecord(
+		sessions,
+		processSessionId,
+		processSessionId.replace(REGEX_AI_SUFFIX, '')
+	);
+	if (!owner) return;
+
+	const current = owner.claudeInteractive;
+	if (
+		current?.mode === state.mode &&
+		current?.modeReason === state.modeReason &&
+		current?.lastUsageSnapshotKey === state.lastUsageSnapshotKey
+	) {
+		return;
+	}
+	sessionsStore.set(
+		'sessions',
+		sessions.map((s) => (s === owner ? { ...s, claudeInteractive: state } : s))
+	);
+}
 
 /**
  * Persist the resolved Claude headless-mode state back to the session record
@@ -20,13 +68,8 @@ export function persistClaudeInteractiveMode(
 		getMainWindow: () => BrowserWindow | null;
 	}
 ): void {
-	const {
-		isClaudeCode,
-		tokenSourceSessionId,
-		claudeResolvedMode,
-		claudeResolvedReason,
-		resolvedConfigDirKey,
-	} = claudeContext;
+	const { isClaudeCode, claudeResolvedMode, claudeResolvedReason, resolvedConfigDirKey } =
+		claudeContext;
 
 	// Persist the resolved Claude headless-mode state back to the session
 	// record and notify the renderer. Fires when:
@@ -41,37 +84,11 @@ export function persistClaudeInteractiveMode(
 	if (!isClaudeCode || !resolvedConfigDirKey) return;
 
 	try {
-		const allSessions = deps.sessionsStore.get('sessions', []) as Array<Record<string, unknown>>;
-		let mutated = false;
-		const nextSessions = allSessions.map((s) => {
-			if (s?.id !== tokenSourceSessionId) return s;
-			const current = s.claudeInteractive as
-				| {
-						mode?: string;
-						modeReason?: string;
-						lastUsageSnapshotKey?: string;
-				  }
-				| undefined;
-			if (
-				current?.mode === claudeResolvedMode &&
-				current?.modeReason === claudeResolvedReason &&
-				current?.lastUsageSnapshotKey === resolvedConfigDirKey
-			) {
-				return s;
-			}
-			mutated = true;
-			return {
-				...s,
-				claudeInteractive: {
-					mode: claudeResolvedMode,
-					modeReason: claudeResolvedReason,
-					lastUsageSnapshotKey: resolvedConfigDirKey,
-				},
-			};
+		writeClaudeInteractiveState(deps.sessionsStore, config.sessionId, {
+			mode: claudeResolvedMode,
+			modeReason: claudeResolvedReason,
+			lastUsageSnapshotKey: resolvedConfigDirKey,
 		});
-		if (mutated) {
-			deps.sessionsStore.set('sessions', nextSessions);
-		}
 	} catch (err) {
 		logger.warn('Failed to persist resolved Claude mode', LOG_CONTEXT, {
 			sessionId: config.sessionId,
