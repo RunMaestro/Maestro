@@ -323,6 +323,8 @@ export interface UseSettingsReturn {
 	// Web Interface settings
 	webInterfaceAutoStart: boolean;
 	setWebInterfaceAutoStart: (value: boolean) => void;
+	cueAutoGrantPrivileges: boolean;
+	setCueAutoGrantPrivileges: (value: boolean) => void;
 	webInterfaceUseCustomPort: boolean;
 	setWebInterfaceUseCustomPort: (value: boolean) => void;
 	webInterfaceCustomPort: number;

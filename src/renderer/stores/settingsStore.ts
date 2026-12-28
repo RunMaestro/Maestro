@@ -435,6 +435,7 @@ export interface SettingsStoreState
 	leaderboardRegistration: LeaderboardRegistration | null;
 	persistentWebLink: boolean;
 	webInterfaceAutoStart: boolean;
+	cueAutoGrantPrivileges: boolean;
 	webInterfaceUseCustomPort: boolean;
 	webInterfaceCustomPort: number;
 	contextManagementSettings: ContextManagementSettings;
@@ -559,6 +560,7 @@ export interface SettingsStoreActions
 	setLeaderboardRegistration: (value: LeaderboardRegistration | null) => void;
 	setPersistentWebLink: (value: boolean) => Promise<void>;
 	setWebInterfaceAutoStart: (value: boolean) => void;
+	setCueAutoGrantPrivileges: (value: boolean) => void;
 	setWebInterfaceUseCustomPort: (value: boolean) => void;
 	setWebInterfaceCustomPort: (value: number) => void;
 	setShowStarredInUnreadFilter: (value: boolean) => void;
@@ -807,6 +809,7 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 		leaderboardRegistration: null,
 		persistentWebLink: false,
 		webInterfaceAutoStart: false,
+		cueAutoGrantPrivileges: true,
 		webInterfaceUseCustomPort: false,
 		webInterfaceCustomPort: 8080,
 		contextManagementSettings: DEFAULT_CONTEXT_MANAGEMENT_SETTINGS,
@@ -1248,6 +1251,11 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 		setWebInterfaceAutoStart: (value) => {
 			set({ webInterfaceAutoStart: value });
 			window.maestro.settings.set('webInterfaceAutoStart', value);
+		},
+
+		setCueAutoGrantPrivileges: (value) => {
+			set({ cueAutoGrantPrivileges: value });
+			window.maestro.settings.set('cueAutoGrantPrivileges', value);
 		},
 
 		setWebInterfaceUseCustomPort: (value) => {
@@ -2458,6 +2466,9 @@ export async function loadAllSettings(): Promise<void> {
 		if (typeof allSettings['webInterfaceAutoStart'] === 'boolean')
 			patch.webInterfaceAutoStart = allSettings['webInterfaceAutoStart'];
 
+		if (typeof allSettings['cueAutoGrantPrivileges'] === 'boolean')
+			patch.cueAutoGrantPrivileges = allSettings['cueAutoGrantPrivileges'];
+
 		if (allSettings['webInterfaceUseCustomPort'] !== undefined)
 			patch.webInterfaceUseCustomPort = allSettings['webInterfaceUseCustomPort'] as boolean;
 
@@ -2900,6 +2911,7 @@ export function getSettingsActions() {
 		setLeaderboardRegistration: state.setLeaderboardRegistration,
 		setPersistentWebLink: state.setPersistentWebLink,
 		setWebInterfaceAutoStart: state.setWebInterfaceAutoStart,
+		setCueAutoGrantPrivileges: state.setCueAutoGrantPrivileges,
 		setWebInterfaceUseCustomPort: state.setWebInterfaceUseCustomPort,
 		setWebInterfaceCustomPort: state.setWebInterfaceCustomPort,
 		setContextManagementSettings: state.setContextManagementSettings,

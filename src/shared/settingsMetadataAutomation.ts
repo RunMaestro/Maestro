@@ -30,6 +30,13 @@ export const AUTOMATION_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 	},
 
 	// --- Auto Run ---
+	cueAutoGrantPrivileges: {
+		description:
+			'Automatically grant full privileges when a model stops to ask for tool permissions or approval to proceed. Enabled by default; read-only tabs are always respected.',
+		type: 'boolean',
+		default: true,
+		category: 'advanced',
+	},
 	autoRunDisabled: {
 		description:
 			'Globally disable Auto Run. When true, prevents all Auto Run operations from starting.',

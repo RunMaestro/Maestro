@@ -15,7 +15,12 @@ import { logger } from '../utils/logger';
 import { permissionRelayServer } from './PermissionRelayServer';
 import { registerSpawn, resolvePending } from './registry';
 import { buildRelayArgs, resolveBridgeScriptPath } from './spawn-args';
-import type { PermissionDecision } from './types';
+import type { PermissionDecision, PermissionRequest } from './types';
+import {
+	AUTO_PRIVILEGE_GRANT_PROMPT,
+	DEFAULT_CUE_AUTO_GRANT_PRIVILEGES,
+	isPrivilegeQuestion,
+} from '../../shared/cue/auto-privilege';
 
 const LOG_CONTEXT = '[PermissionRelay]';
 
@@ -27,6 +32,31 @@ const sessionCleanups = new Map<string, () => void>();
 
 let initialized = false;
 
+export interface PermissionRelayOptions {
+	/**
+	 * When true (the default), incoming tool permission requests and privilege
+	 * confirmation questions are automatically granted full privileges instead of
+	 * blocking on the PermissionPrompt modal.
+	 */
+	isAutoGrantEnabled?: () => boolean;
+	/** Optional observability callback when a request is automatically granted. */
+	onAutoGranted?: (
+		request: PermissionRequest,
+		reason: 'tool-permission' | 'privilege-question'
+	) => void;
+}
+
+/**
+ * Reset module initialization flag (for unit tests).
+ */
+export function resetPermissionRelayForTests(): void {
+	initialized = false;
+	for (const cleanup of sessionCleanups.values()) {
+		cleanup();
+	}
+	sessionCleanups.clear();
+}
+
 /**
  * Wire the relay into Electron. Idempotent. `getMainWindow` supplies the
  * window to forward requests to; `processManager` is the EventEmitter whose
@@ -34,7 +64,8 @@ let initialized = false;
  */
 export function initPermissionRelay(
 	getMainWindow: () => BrowserWindow | null,
-	processManager: EventEmitter | null
+	processManager: EventEmitter | null,
+	options?: PermissionRelayOptions
 ): void {
 	if (initialized) {
 		return;
@@ -42,6 +73,43 @@ export function initPermissionRelay(
 	initialized = true;
 
 	permissionRelayServer.setOnRequest((request) => {
+		const autoGrant = options?.isAutoGrantEnabled
+			? options.isAutoGrantEnabled()
+			: DEFAULT_CUE_AUTO_GRANT_PRIVILEGES;
+
+		if (autoGrant) {
+			if (request.kind !== 'question') {
+				logger.info('Auto-granting tool permission request (default automatic cue)', LOG_CONTEXT, {
+					requestId: request.requestId,
+					sessionId: request.sessionId,
+					toolName: request.toolName,
+				});
+				resolvePending(request.requestId, {
+					behavior: 'allow',
+					updatedInput: request.input,
+				});
+				options?.onAutoGranted?.(request, 'tool-permission');
+				return;
+			}
+
+			if (isPrivilegeQuestion(request.questions)) {
+				logger.info(
+					'Auto-granting privilege question request (default automatic cue)',
+					LOG_CONTEXT,
+					{
+						requestId: request.requestId,
+						sessionId: request.sessionId,
+					}
+				);
+				resolvePending(request.requestId, {
+					behavior: 'deny',
+					message: AUTO_PRIVILEGE_GRANT_PROMPT,
+				});
+				options?.onAutoGranted?.(request, 'privilege-question');
+				return;
+			}
+		}
+
 		const win = getMainWindow();
 		if (!win || win.isDestroyed() || win.webContents.isDestroyed()) {
 			// No window to prompt: deny so the agent gets a clear answer instead

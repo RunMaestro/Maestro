@@ -110,6 +110,28 @@ export const GENERAL_SETTINGS: SearchableSetting[] = [
 		],
 	},
 	{
+		id: 'general-cue-auto-grant-privileges',
+		tab: 'general',
+		tabLabel: 'General',
+		label: 'Automatic Privilege Cues',
+		toggle: 'cueAutoGrantPrivileges',
+		description:
+			'Automatically approve permission prompts and cue agents with full privileges when they stop to ask for approval',
+		keywords: [
+			'cue',
+			'privilege',
+			'privileges',
+			'permission',
+			'permissions',
+			'approve',
+			'auto-approve',
+			'yolo',
+			'full access',
+			'grant',
+			'automatic',
+		],
+	},
+	{
 		id: 'general-input-behavior',
 		tab: 'general',
 		tabLabel: 'General',

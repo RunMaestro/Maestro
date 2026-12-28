@@ -37,6 +37,8 @@ import { substituteTemplateVariables, type TemplateContext } from '../../shared/
 import { buildCueTemplateContext } from './cue-template-context-builder';
 import { runMaestroCliSend } from './cue-cli-executor';
 import type { CueTurnSettings } from '../../shared/cue/turn-settings';
+import { cueAutoPrivilegeService } from './cue-auto-privilege';
+import { AUTO_PRIVILEGE_GRANT_PROMPT } from '../../shared/cue/auto-privilege';
 
 /** Cap on persisted error_message length - enough to carry an agent error
  *  envelope / stderr tail without bloating the journal DB. */
@@ -653,6 +655,46 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			// The output-prompt phase (below) overwrites stdout but NOT this -
 			// it records its own session id on its own event row (outputRunId).
 			result.providerSessionId = runResult.providerSessionId;
+
+			// Automatic privilege-grant continuation for unattended Cue prompt runs:
+			// if the model stopped and asked for privileges or approval, automatically
+			// re-run with full-privilege approval (capped by MAX_CONSECUTIVE_AUTO_PRIVILEGE_GRANTS).
+			if (result.status === 'completed' && action !== 'command' && action !== 'notify') {
+				const privilegeKey = `cue:${sessionId}:${subscriptionName}`;
+				let contCheck = cueAutoPrivilegeService.shouldContinueCueRun(privilegeKey, result.stdout);
+				while (contCheck.shouldContinue && activeRuns.has(runId)) {
+					deps.onLog(
+						'cue',
+						`[CUE] "${subscriptionName}" stopped asking for privileges (${contCheck.match?.reason ?? 'approval'}); auto-granting full privileges (attempt ${contCheck.attempt ?? 1})`
+					);
+					const prevSlice = sliceHeadByChars(result.stdout, SOURCE_OUTPUT_MAX_CHARS);
+					const continuationPrompt = `${AUTO_PRIVILEGE_GRANT_PROMPT}\n\n---\n\nPrevious response that asked for permission:\n${prevSlice}`;
+					const contRunId = crypto.randomUUID();
+					const active = activeRuns.get(runId);
+					if (active) active.processRunId = contRunId;
+
+					const contResult = await deps.onCueRun({
+						runId: contRunId,
+						sessionId,
+						prompt: continuationPrompt,
+						subscriptionName,
+						event,
+						timeoutMs,
+						action,
+						turnSettings,
+					});
+					if (!activeRuns.has(runId)) break;
+					result.status = contResult.status;
+					result.stdout = contResult.stdout;
+					result.stderr = contResult.stderr;
+					result.exitCode = contResult.exitCode;
+					if (contResult.providerSessionId) {
+						result.providerSessionId = contResult.providerSessionId;
+					}
+					if (result.status !== 'completed') break;
+					contCheck = cueAutoPrivilegeService.shouldContinueCueRun(privilegeKey, result.stdout);
+				}
+			}
 
 			// Execute output prompt if the main task succeeded and an output prompt is configured.
 			// Skipped for `action: command` runs - output_prompt is an AI follow-up, not a

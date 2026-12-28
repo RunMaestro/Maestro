@@ -377,6 +377,15 @@ Cue supports sophisticated automation patterns beyond simple trigger-prompt pair
 
 See [Advanced Patterns](./maestro-cue-advanced) for full documentation.
 
+## Automatic Privilege Cues (Default On)
+
+By default (`cueAutoGrantPrivileges: true`), Maestro automatically grants full privileges when a model stops to ask for tool permissions or approval to proceed:
+
+- **Permission Relay tool requests** — Incoming tool permission prompts (and privilege confirmation questions) are immediately approved instead of pausing on a modal. Genuine non-privilege clarifying questions are still shown to the user.
+- **Stop-and-ask turn continuations** — When an interactive agent or unattended Cue run finishes a turn asking for permissions, elevation, or approval to proceed, Maestro automatically dispatches a continuation cue granting all privileges (capped at 3 consecutive auto-grants per tab without human input to prevent loops, and always respecting read-only tabs).
+
+To switch back to manual approval prompts, toggle **Auto-grant privileges when a model stops and asks** off under **Settings → General → Automatic Privilege Cues**.
+
 ## Keyboard Shortcuts
 
 | Shortcut             | Action         |

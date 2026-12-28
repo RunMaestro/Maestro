@@ -7,6 +7,7 @@
 import type { ProcessManager } from '../process-manager';
 import { captureException } from '../utils/sentry';
 import { GROUP_CHAT_PREFIX, type ProcessListenerDependencies } from './types';
+import { cueAutoPrivilegeService } from '../cue/cue-auto-privilege';
 import { extractCopilotUsageFromDisk } from '../group-chat/copilot-usage-extractor';
 
 /**
@@ -614,6 +615,20 @@ export function setupExitListener(
 				sessionId: baseSessionId,
 				exitCode: code,
 				timestamp: Date.now(),
+			});
+		}
+
+		// Automatic privilege-grant cue (enabled by default): when an AI turn exits
+		// cleanly after stopping to ask for privileges or approval, automatically
+		// cue it to proceed with full privileges.
+		if (
+			sessionId.includes('-ai-') &&
+			!sessionId.startsWith(GROUP_CHAT_PREFIX) &&
+			!/-batch-\d+$|-synopsis-\d+$/.test(sessionId)
+		) {
+			cueAutoPrivilegeService.handleInteractiveTurnExit({
+				compoundSessionId: sessionId,
+				exitCode: code,
 			});
 		}
 

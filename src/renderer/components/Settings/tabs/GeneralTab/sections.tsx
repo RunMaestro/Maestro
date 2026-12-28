@@ -7,6 +7,7 @@
 import { useSettingsValues } from '../../../../hooks';
 import type { SettingsSectionDef, SettingsSectionProps } from '../../settingsSections';
 import {
+	AutoPrivilegeCueSection,
 	AutoRunInactivitySection,
 	AutoResumeSection,
 	BrowserSection,
@@ -105,6 +106,17 @@ function WebInterface({ theme }: SettingsSectionProps) {
 			theme={theme}
 			webInterfaceAutoStart={settings.webInterfaceAutoStart}
 			setWebInterfaceAutoStart={settings.setWebInterfaceAutoStart}
+		/>
+	);
+}
+
+function AutoPrivilegeCue({ theme }: SettingsSectionProps) {
+	const settings = useSettingsValues();
+	return (
+		<AutoPrivilegeCueSection
+			theme={theme}
+			cueAutoGrantPrivileges={settings.cueAutoGrantPrivileges}
+			setCueAutoGrantPrivileges={settings.setCueAutoGrantPrivileges}
 		/>
 	);
 }
@@ -354,6 +366,11 @@ export const GENERAL_SECTIONS: readonly SettingsSectionDef[] = [
 		key: 'webInterface',
 		settingIds: ['general-web-interface-auto-start'],
 		Component: WebInterface,
+	},
+	{
+		key: 'autoPrivilegeCue',
+		settingIds: ['general-cue-auto-grant-privileges'],
+		Component: AutoPrivilegeCue,
 	},
 	{
 		key: 'inputBehavior',

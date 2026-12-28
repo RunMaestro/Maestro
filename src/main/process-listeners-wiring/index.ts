@@ -17,7 +17,11 @@ import type { CueEngine } from '../cue/cue-engine';
 import type { PluginEventBusImpl } from '../plugins/plugin-event-bus';
 import type { SafeSendFn } from '../utils/safe-send';
 import type { WakaTimeManager } from '../wakatime-manager';
-import type { getSettingsStore } from '../stores';
+import type { getSettingsStore, getSessionsStore } from '../stores';
+import { isWebContentsAvailable } from '../utils/safe-send';
+import { cueAutoPrivilegeService } from '../cue/cue-auto-privilege';
+import { DEFAULT_CUE_AUTO_GRANT_PRIVILEGES } from '../../shared/cue/auto-privilege';
+import type { BrowserWindow } from 'electron';
 import { setupProcessListeners } from '../process-listeners';
 import { setupWakaTimeListener } from '../process-listeners/wakatime-listener';
 import { setupTokenSpeedListener } from '../process-listeners/token-speed-listener';
@@ -71,6 +75,8 @@ export interface ProcessListenersWiringDependencies {
 	getPluginEventBus: () => PluginEventBusImpl | null;
 	safeSend: SafeSendFn;
 	settingsStore: ReturnType<typeof getSettingsStore>;
+	sessionsStore?: ReturnType<typeof getSessionsStore>;
+	getWindowForSession?: (sessionId: string) => BrowserWindow | null;
 	wakatimeManager: WakaTimeManager;
 }
 
@@ -156,4 +162,42 @@ export function wireProcessListeners(deps: ProcessListenersWiringDependencies): 
 	// WakaTime heartbeat listener (query-complete -> heartbeat, exit -> cleanup)
 	setupWakaTimeListener(processManager, deps.wakatimeManager, deps.settingsStore);
 	setupTokenSpeedListener(processManager, deps.settingsStore);
+
+	// Automatic privilege-grant cue: enabled by default; dispatches a
+	// full-privilege continuation whenever an AI turn stops to ask for
+	// permissions or approval (respecting read-only tabs and the loop cap).
+	cueAutoPrivilegeService.configure({
+		isEnabled: () =>
+			deps.settingsStore.get('cueAutoGrantPrivileges', DEFAULT_CUE_AUTO_GRANT_PRIVILEGES) !== false,
+		isTabReadOnly: (sessionId, tabId) => {
+			if (!deps.sessionsStore) return false;
+			const sessions = deps.sessionsStore.get('sessions', []) as Array<{
+				id?: string;
+				readOnlyMode?: boolean;
+				aiTabs?: Array<{ id?: string; readOnlyMode?: boolean; permissionMode?: string }>;
+			}>;
+			const session = sessions.find((s) => s.id === sessionId);
+			if (!session) return false;
+			if (tabId && Array.isArray(session.aiTabs)) {
+				const tab = session.aiTabs.find((t) => t.id === tabId);
+				if (tab) {
+					return tab.readOnlyMode === true || tab.permissionMode === 'readonly';
+				}
+			}
+			return session.readOnlyMode === true;
+		},
+		dispatchContinuation: ({ sessionId, tabId, prompt }) => {
+			const targetWindow = deps.getWindowForSession?.(sessionId) ?? null;
+			if (!targetWindow || !isWebContentsAvailable(targetWindow)) {
+				return false;
+			}
+			// Yield briefly so the renderer finishes processing `process:exit` and
+			// transitions the tab to idle before the continuation command arrives.
+			setTimeout(() => {
+				if (!isWebContentsAvailable(targetWindow)) return;
+				targetWindow.webContents.send('remote:executeCommand', sessionId, prompt, 'ai', tabId);
+			}, 75);
+			return true;
+		},
+	});
 }

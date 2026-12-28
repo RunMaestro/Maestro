@@ -8,6 +8,7 @@ import { AgentDetector } from '../../../agents';
 import { checkBinaryExists, checkCustomPath } from '../../../agents/path-prober';
 import { withOpenCodeUserDenyRules } from '../../../agents/opencode-config';
 import { resolveMaestroCliScriptPath } from '../../../cue/cue-cli-executor';
+import { cueAutoPrivilegeService } from '../../../cue/cue-auto-privilege';
 import {
 	getActivePluginManager,
 	isPluginsFeatureEnabled,
@@ -726,6 +727,10 @@ export async function handleProcessSpawn(
 			effectivePromptLength: effectivePrompt?.length ?? 0,
 		}),
 	});
+
+	// Reset the per-tab consecutive auto-privilege counter whenever a human
+	// sends a fresh prompt (ignored for our own continuation prompt).
+	cueAutoPrivilegeService.notePromptDispatched(config.sessionId, config.prompt);
 
 	// Add breadcrumb for crash diagnostics (MAESTRO-5A/4Y)
 	await addBreadcrumb('agent', `Spawn: ${config.toolType}`, {

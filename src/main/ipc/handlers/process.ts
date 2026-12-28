@@ -32,6 +32,7 @@ import {
 	resolvePermissionResponse,
 	type PermissionDecision,
 } from '../../permission-relay';
+import { DEFAULT_CUE_AUTO_GRANT_PRIVILEGES } from '../../../shared/cue/auto-privilege';
 import { releaseConcertoHtmlDocument, restoreConcertoHtmlDocument } from '../../concerto-html';
 
 const LOG_CONTEXT = '[ProcessManager]';
@@ -171,9 +172,13 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 		safeSend,
 	} = deps;
 
-	// Wire the Claude Code permission relay: surface requests to the renderer
-	// and clean up per-spawn bindings when a process exits.
-	initPermissionRelay(getMainWindow, getProcessManager());
+	// Wire the Claude Code permission relay: auto-grant tool permissions by
+	// default (controlled by `cueAutoGrantPrivileges`), or surface to the
+	// PermissionPrompt modal when disabled; clean up per-spawn bindings on exit.
+	initPermissionRelay(getMainWindow, getProcessManager(), {
+		isAutoGrantEnabled: () =>
+			settingsStore.get('cueAutoGrantPrivileges', DEFAULT_CUE_AUTO_GRANT_PRIVILEGES) !== false,
+	});
 
 	// Manual renderer closes are ownership events, not remote Movement/Cadenza
 	// mutations. Release their isolated documents explicitly so closed mockups do

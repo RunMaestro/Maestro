@@ -8,6 +8,7 @@ import { GROUP_CHAT_PREFIX, type ProcessListenerDependencies } from './types';
 import { groupChatEmitters } from '../ipc/handlers/groupChat';
 import { MODERATOR_LIVE_OUTPUT_NAME } from '../../shared/group-chat-types';
 import { devServerManager } from '../dev-server';
+import { cueAutoPrivilegeService } from '../cue/cue-auto-privilege';
 
 /**
  * Maximum buffer size per session (10MB).
@@ -249,6 +250,12 @@ export function setupDataListener(
 				? sessionId.replace(/-terminal$/, '')
 				: sessionId.replace(REGEX_AI_SUFFIX, '');
 			devServerManager.observeProcessOutput(observedBaseSessionId, data);
+
+			// Retain the ending tail of AI turns so the automatic privilege cue can
+			// detect when the model stops and asks for privileges or approval.
+			if (sessionId.includes('-ai-')) {
+				cueAutoPrivilegeService.appendTurnOutput(sessionId, data);
+			}
 		}
 
 		// Broadcast to web clients - extract base session ID (remove -ai or -terminal suffix)
