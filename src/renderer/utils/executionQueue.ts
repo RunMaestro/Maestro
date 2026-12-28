@@ -899,7 +899,8 @@ export interface SteerEligibility {
 	blockedReason?: SteerBlockedReason;
 }
 
-function findQueueTargetTab(session: Session, tabId: string): AITab | undefined {
+/** The tab a queued or steered message belongs to: open, or closed with its work still running. */
+export function findQueueTargetTab(session: Session, tabId: string): AITab | undefined {
 	return (
 		session.aiTabs?.find((tab) => tab.id === tabId) ??
 		session.orphanedThinkingTabs?.find((tab) => tab.id === tabId)
