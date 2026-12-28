@@ -1353,9 +1353,7 @@ describe('process IPC handlers', () => {
 						sampleUsage: vi.fn().mockResolvedValue(undefined),
 						updateSessionInteractive: vi.fn(),
 						emitModeResolved: vi.fn(),
-						spawnReplay: (_sessionId, config) => {
-							spawnTurn(mockProcessManager as any, config);
-						},
+						spawnReplay: (_sessionId, config) => spawnTurn(mockProcessManager as any, config),
 					});
 					registerProcessHandlers(deps);
 				});
@@ -1376,12 +1374,9 @@ describe('process IPC handlers', () => {
 					}));
 				});
 
-				/** Send a TUI turn, run `beforeExit`, exit 2, and return both spawns. */
-				async function runTurnIntoQuota(
-					overrides: Record<string, unknown> = {},
-					beforeExit: () => void = () => {}
-				) {
-					await handlers.get('process:spawn')!({} as any, {
+				/** Send a TUI turn, without ending it. */
+				const sendTurn = (overrides: Record<string, unknown> = {}) =>
+					handlers.get('process:spawn')!({} as any, {
 						sessionId: spawnId,
 						tabId: 'tab-1',
 						toolType: 'claude-code',
@@ -1394,6 +1389,13 @@ describe('process IPC handlers', () => {
 						querySource: 'user',
 						...overrides,
 					});
+
+				/** Send a TUI turn, run `beforeExit`, exit 2, and return both spawns. */
+				async function runTurnIntoQuota(
+					overrides: Record<string, unknown> = {},
+					beforeExit: () => void = () => {}
+				) {
+					await sendTurn(overrides);
 					expect(mockProcessManager.spawn).toHaveBeenCalledTimes(1);
 					beforeExit();
 					emitter.emit('exit', spawnId, 2);
@@ -1534,10 +1536,9 @@ describe('process IPC handlers', () => {
 
 					it('leaves no block when the first spawn is refused', async () => {
 						mockProcessManager.spawn.mockReturnValue({ pid: -1, success: false });
-						await runTurnIntoQuota({}, () => {
-							// A refused spawn emits no exit, so nothing else would release it.
-							expect(held()).toBe(false);
-						});
+						await sendTurn();
+						// A refused spawn emits no exit, so nothing else would release it.
+						expect(held()).toBe(false);
 					});
 
 					it('keeps the block of a live turn when a second spawn for it is refused', () => {
@@ -1555,6 +1556,25 @@ describe('process IPC handlers', () => {
 						);
 						expect(held()).toBe(false);
 					});
+				});
+
+				// A refused spawn emits no exit, so a replay armed for it would wait for
+				// some later turn's exit and rerun a prompt that never ran.
+				it('does not arm the replay when the first spawn is refused', async () => {
+					mockProcessManager.spawn.mockReturnValue({ pid: -1, success: false });
+					await sendTurn();
+					expect(mockProcessManager.spawn).toHaveBeenCalledTimes(1);
+					expect(deps.interactiveReplayController!.hasInteractiveReplay(spawnId)).toBe(false);
+				});
+
+				it('keeps the live turn replayable when a second send is refused', async () => {
+					await sendTurn({ prompt: 'the live turn' });
+					mockProcessManager.spawn.mockReturnValueOnce({ pid: -1, success: false });
+					await sendTurn({ prompt: 'the refused turn' });
+
+					emitter.emit('exit', spawnId, 2);
+					await vi.waitFor(() => expect(mockProcessManager.spawn).toHaveBeenCalledTimes(3));
+					expect(mockProcessManager.spawn.mock.calls[2][0].prompt).toBe('the live turn');
 				});
 
 				it('resumes the session id the turn ended on, once', async () => {

@@ -908,8 +908,10 @@ export async function handleProcessSpawn(
 	// through maestro-p. If the wrapper exits with code 2 (Max-plan
 	// quota hit mid-turn), the controller re-spawns the same prompt
 	// under `claude --print` so the user sees one continuous response
-	// after a single visible mode switch.
+	// after a single visible mode switch. A refused spawn emits no exit, so
+	// arming it would leave this prompt waiting on some other turn's exit.
 	if (
+		result.success &&
 		claudeResolvedMode === 'interactive' &&
 		resolvedMaestroPBinPath &&
 		resolvedConfigDirKey &&

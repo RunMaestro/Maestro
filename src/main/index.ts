@@ -1144,9 +1144,8 @@ app
 			emitModeResolved: (sessionId, resolution) => {
 				safeSend('process:claude-mode-resolved', sessionId, resolution);
 			},
-			spawnReplay: (_sessionId, replayConfig) => {
-				if (processManager) spawnTurn(processManager, replayConfig);
-			},
+			spawnReplay: (_sessionId, replayConfig) =>
+				processManager ? spawnTurn(processManager, replayConfig) : { success: false },
 			logger: {
 				debug: (message, ...args) =>
 					logger.debug(message, 'ClaudeInteractiveReplay', ...(args as [])),
