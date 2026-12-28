@@ -73,6 +73,8 @@ export interface ComposerTextareaProps {
 	 * tab's draft rather than the textarea's typing rules.
 	 */
 	aiComposer?: boolean;
+	/** The agent waits for an answer above, so Studio keeps the send buttons neutral. */
+	awaitingAnswer?: boolean;
 	onChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => void;
 	onKeyDown: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void;
 	onPaste: (e: React.ClipboardEvent<HTMLTextAreaElement>) => void;
@@ -94,6 +96,7 @@ export const ComposerTextarea = memo(function ComposerTextarea({
 	fontFamily,
 	readOnly,
 	aiComposer,
+	awaitingAnswer,
 	onChange,
 	onKeyDown,
 	onPaste,
@@ -121,6 +124,7 @@ export const ComposerTextarea = memo(function ComposerTextarea({
 			<textarea
 				ref={inputRef}
 				{...(aiComposer ? { [AI_COMPOSER_ATTRIBUTE]: '' } : {})}
+				data-studio-waiting={awaitingAnswer || undefined}
 				className={`relative flex-1 bg-transparent text-sm outline-none ${prefix ? 'pl-1.5' : 'pl-3'} ${geometry.className} resize-none scrollbar-thin`}
 				style={{
 					...MENTION_OVERLAY_TYPOGRAPHY,

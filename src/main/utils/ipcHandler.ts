@@ -13,7 +13,21 @@
 
 import { ProcessManager } from '../process-manager';
 import { logger } from './logger';
+import { captureException } from './sentry';
 import { serializeError } from '../../shared/serializeError';
+import { isSshUnreachableMessage } from '../../shared/sshConnection';
+
+/**
+ * Error subclass for expected, user-facing IPC failures (validation errors,
+ * missing user-supplied paths, disabled features, etc.) that should still be
+ * logged and returned as `{ success: false, error }` without reporting to Sentry.
+ */
+export class ExpectedIpcError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'ExpectedIpcError';
+	}
+}
 
 /**
  * Standard IPC response format for operations that return data
@@ -56,6 +70,14 @@ export interface CreateHandlerOptions {
 	 * by every `create*Handler` wrapper in this file.
 	 */
 	precondition?: () => void;
+	/**
+	 * Optional predicate to classify expected, user-facing failures (e.g.
+	 * `isExpectedRemoteError` or domain conflict errors) so they stay out of
+	 * Sentry while still being logged and returned as `{ success: false, error }`.
+	 * Errors that are instances of {@link ExpectedIpcError}, and an SSH host that
+	 * could not be reached, are always treated as expected.
+	 */
+	isExpectedError?: (error: unknown) => boolean;
 }
 
 /**
@@ -99,7 +121,14 @@ export function createHandler<TArgs extends unknown[], TResult extends Record<st
 	options: CreateHandlerOptions,
 	handler: (...args: TArgs) => Promise<TResult>
 ): (...args: TArgs) => Promise<IpcCustomResponse<TResult>> {
-	const { context, operation, logSuccess = true, successLogData, precondition } = options;
+	const {
+		context,
+		operation,
+		logSuccess = true,
+		successLogData,
+		precondition,
+		isExpectedError,
+	} = options;
 
 	return async (...args: TArgs): Promise<IpcCustomResponse<TResult>> => {
 		try {
@@ -113,6 +142,23 @@ export function createHandler<TArgs extends unknown[], TResult extends Record<st
 			return { success: true, ...result };
 		} catch (error) {
 			logger.error(`${operation} error`, context, serializeError(error));
+			let expected =
+				error instanceof ExpectedIpcError ||
+				(error instanceof Error && isSshUnreachableMessage(error.message));
+			if (!expected && isExpectedError) {
+				try {
+					expected = isExpectedError(error);
+				} catch (classifierError) {
+					logger.error(
+						`${operation} isExpectedError error`,
+						context,
+						serializeError(classifierError)
+					);
+				}
+			}
+			if (!expected) {
+				void captureException(error, { context, operation });
+			}
 			return { success: false, error: String(error) };
 		}
 	};

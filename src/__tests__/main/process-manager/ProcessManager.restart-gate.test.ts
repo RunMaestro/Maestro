@@ -10,6 +10,7 @@ vi.mock('../../../main/utils/cliDetection', async (importOriginal) => {
 });
 
 import { ProcessManager } from '../../../main/process-manager/ProcessManager';
+import { isWindows } from '../../../shared/platformDetection';
 
 describe('ProcessManager restart commitment gate', () => {
 	it('refuses spawn and spawnTerminalTab while restart is committed', () => {
@@ -82,9 +83,17 @@ describe('ProcessManager restart commitment gate', () => {
 
 	it('tracks overlapping commands on the same sessionId independently', async () => {
 		const pm = new ProcessManager();
-		// First command exits quickly; second stays running on the same sessionId.
-		const first = pm.runCommand('same-sess', 'true', process.cwd());
-		const second = pm.runCommand('same-sess', 'sleep 2', process.cwd());
+		// First command exits quickly; second runs until it is cancelled, on the same sessionId.
+		// On Windows through cmd: the default PowerShell takes seconds to start on a CI runner.
+		const windows = isWindows();
+		const shell = windows ? 'cmd' : undefined;
+		const first = pm.runCommand('same-sess', windows ? 'exit 0' : 'true', process.cwd(), shell);
+		const second = pm.runCommand(
+			'same-sess',
+			windows ? 'ping -n 60 127.0.0.1' : 'sleep 60',
+			process.cwd(),
+			shell
+		);
 		expect(pm.hasActiveCommands()).toBe(true);
 
 		await first;

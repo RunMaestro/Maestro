@@ -65,6 +65,7 @@ import {
 	type TranscriptMessage,
 } from '../../../shared/transcriptMessages';
 import type { SessionTranscriptPatch } from '../../../shared/sessionTranscript';
+import { isTranscriptParked } from '../../../shared/parkedTranscript';
 
 const LOG_CONTEXT = '[IPC:OmpWorkbench]';
 
@@ -767,6 +768,9 @@ export function registerOmpWorkbenchHandlers(deps: OmpWorkbenchHandlerDependenci
 				!latestTab ||
 				latestTab.agentSessionId !== expectedAgentSessionId ||
 				latestTab.state === 'busy' ||
+				// Its rows are in a file of their own until the tab is opened again. Merging into
+				// an empty list here would replace the conversation with the provider's tail.
+				isTranscriptParked(latestTab) ||
 				(expectedBindingKey !== null &&
 					canonicalJson(latestTab.nativeSessionBinding ?? null) !== expectedBindingKey)
 			) {

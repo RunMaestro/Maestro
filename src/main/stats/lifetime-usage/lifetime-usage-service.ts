@@ -41,6 +41,7 @@ import { isInitialized as storesInitialized } from '../../stores/instances';
 import { getHistoryManager } from '../../history-manager';
 import { getStatsDB } from '../singleton';
 import { withStatsIndexing } from '../stats-indexing';
+import type { ProviderTokenTotals } from '../../../shared/leaderboardActivity';
 import {
 	getRemoteCountStatus,
 	onTokenUsageObserved,
@@ -96,6 +97,7 @@ import type { GlobalAgentStats, LifetimeUncounted } from '../../../shared/types'
 import {
 	isLegacyCodexEntry,
 	mergeObservedSessions,
+	sumConversationTokens,
 	summarizeLifetimeUsage,
 	upgradeLegacyCodexEntry,
 } from './lifetime-summary';
@@ -782,16 +784,37 @@ export interface LifetimeUsageReadOptions {
 export async function getLifetimeUsage(
 	options: LifetimeUsageReadOptions = {}
 ): Promise<GlobalAgentStats> {
-	const remote = requestTokenUsageRefresh(options.waitForRemote === true);
+	if (options.waitForRemote) return summarize(await loadRefreshedLedger(), true);
+	void requestTokenUsageRefresh();
+	return runScan();
+}
+
+/**
+ * The tokens and cost of the Claude Code and Codex conversations named in
+ * `sessionIds` (lowercase), per provider, after a scan of what changed and a
+ * count of the agents on other computers.
+ */
+export async function getConversationTokens(
+	sessionIds: ReadonlySet<string>
+): Promise<ProviderTokenTotals[]> {
+	return sumConversationTokens(await loadRefreshedLedger(), sessionIds);
+}
+
+/** Scan what changed since the last time; a second caller joins the scan in flight. */
+function runScan(): Promise<GlobalAgentStats> {
 	scanInFlight ??= scanLifetimeUsage().finally(() => {
 		scanInFlight = null;
 	});
-	const scanned = await scanInFlight;
-	if (!options.waitForRemote) return scanned;
+	return scanInFlight;
+}
+
+/** The ledger once a scan is done and the agents on other computers were counted. */
+async function loadRefreshedLedger(): Promise<GlobalStatsCache> {
+	const remote = requestTokenUsageRefresh(true);
+	await runScan();
 	await remote;
 	await settleWrites();
-	const cache = (await loadGlobalStatsCache()) ?? emptyCache();
-	return summarize(cache, true);
+	return (await loadGlobalStatsCache()) ?? emptyCache();
 }
 
 async function scanLifetimeUsage(): Promise<GlobalAgentStats> {

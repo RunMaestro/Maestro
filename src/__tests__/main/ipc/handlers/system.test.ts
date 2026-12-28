@@ -80,6 +80,7 @@ vi.mock('../../../../main/web-server/live-mode', () => ({
 vi.mock('fs', async () =>
 	(await import('../../../helpers/mockFs')).createMockFsSync({
 		existsSync: vi.fn(),
+		cpSync: vi.fn(),
 		readFileSync: vi.fn(),
 		realpathSync: vi.fn((target: string) => target),
 		statSync: vi.fn(() => ({ isFile: () => true, mode: 0o100644 })),
@@ -1941,6 +1942,30 @@ describe('system IPC handlers', () => {
 			expect(result.migrated).toBeGreaterThan(0);
 			expect(result.requiresRestart).toBe(true);
 			expect(mockBootstrapStore.set).toHaveBeenCalledWith('customSyncPath', '/new/path');
+		});
+
+		it('copies parked transcripts, and does not move without them', async () => {
+			mockBootstrapStore.get.mockReturnValue(null);
+			mockApp.getPath.mockReturnValue('/default/path');
+			vi.mocked(fsSync.existsSync).mockReturnValue(true);
+			const cpSync = vi.mocked(fsSync.cpSync);
+			const handler = handlers.get('sync:setCustomPath')!;
+			try {
+				await handler({} as any, '/new/path');
+				expect(cpSync).toHaveBeenCalledWith(
+					path.join('/default/path', 'parked-transcripts'),
+					path.join('/new/path', 'parked-transcripts'),
+					{ recursive: true }
+				);
+				mockBootstrapStore.set.mockClear();
+				cpSync.mockImplementation(() => {
+					throw new Error('ENOSPC');
+				});
+				expect(await handler({} as any, '/new/path')).toMatchObject({ success: false });
+				expect(mockBootstrapStore.set).not.toHaveBeenCalled();
+			} finally {
+				cpSync.mockReset();
+			}
 		});
 
 		it('should backup existing destination files', async () => {

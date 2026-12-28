@@ -563,15 +563,38 @@ export function composeCuePolicyCeiling(
 			scopeMaxDurationMs = narrowed;
 		}
 	}
+	// A Tier 3 approval for one job has no end by default, so a managed TTL limit
+	// has to put one on it.
+	if (
+		overridable &&
+		effectiveTier === 3 &&
+		allowedScopes.includes('subscription') &&
+		override.maxWaiverDurationMs !== undefined &&
+		scopeMaxDurationMs?.subscription === undefined
+	) {
+		if (override.maxWaiverDurationMs <= 0) {
+			allowedScopes = allowedScopes.filter((scope) => scope !== 'subscription');
+			reasons.push('subscription waivers disabled by managed policy');
+		} else {
+			scopeMaxDurationMs = {
+				...scopeMaxDurationMs,
+				subscription: override.maxWaiverDurationMs,
+			};
+			reasons.push(`subscription waiver TTL capped at ${override.maxWaiverDurationMs}ms`);
+		}
+	}
 
-	const requireConfirmPhrase = rule.requireConfirmPhrase || effectiveTier === 3;
-	const requireReason = rule.requireReason || effectiveTier === 3;
+	// A rule that managed policy lifts to Tier 3 takes the strict approval form.
+	// A rule registered at Tier 3 states its own.
+	const elevatedToTier3 = effectiveTier === 3 && rule.tier < 3;
+	const requireConfirmPhrase = rule.requireConfirmPhrase || elevatedToTier3;
+	const requireReason = rule.requireReason || elevatedToTier3;
 	const minReasonLength = requireReason
 		? Math.max(rule.minReasonLength ?? CUE_TIER3_MIN_REASON_LENGTH, CUE_TIER3_MIN_REASON_LENGTH)
 		: rule.minReasonLength;
 	const allowRemoteGrant = overridable && effectiveTier <= 1 && rule.allowRemoteGrant;
 	const confirmPhraseTemplate =
-		rule.confirmPhraseTemplate ?? (effectiveTier === 3 ? 'ALLOW POLICY {target}' : undefined);
+		rule.confirmPhraseTemplate ?? (elevatedToTier3 ? 'ALLOW POLICY {target}' : undefined);
 
 	const enterpriseLocked = reasons.length > 0;
 

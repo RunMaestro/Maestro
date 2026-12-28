@@ -193,6 +193,30 @@ describe('crossProcessLock', () => {
 			expect(withFileLockSync(lockPath, fn, { timeoutMs: 500 })).toBe('ran');
 		});
 
+		it('leaves a live lock alone when the holder it read released and exited meanwhile', () => {
+			const lockPath = path.join(dir, 'x.lock');
+			const exited = holder({ pid: process.pid + 1, startToken: undefined });
+			const live = holder();
+			fs.writeFileSync(lockPath, JSON.stringify(exited));
+			vi.spyOn(process, 'kill').mockImplementation((pid) => {
+				if (pid !== exited.pid) return true;
+				// By the time we ask, it has released the lock and gone, and a peer has acquired.
+				fs.writeFileSync(lockPath, JSON.stringify(live));
+				throw Object.assign(new Error('No such process'), { code: 'ESRCH' });
+			});
+			// Were the live lock moved aside, even briefly, a third process would get in.
+			const realRenameSync = fs.renameSync;
+			vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+				realRenameSync(from, to);
+				if (from === lockPath) fs.writeFileSync(lockPath, JSON.stringify(holder()));
+			});
+
+			expect(() => withFileLockSync(lockPath, vi.fn(), { timeoutMs: 50 })).toThrow(
+				FileLockTimeoutError
+			);
+			expect(readLockHolder(lockPath)?.instanceId).toBe(live.instanceId);
+		});
+
 		it.runIf(tokensSupported)('reclaims a lock whose pid was recycled by another process', () => {
 			const lockPath = path.join(dir, 'x.lock');
 			const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], {

@@ -35,10 +35,11 @@
  * the rest of the main process.
  */
 
-import { fork, type ChildProcess } from 'child_process';
+import type { ChildProcess } from 'child_process';
 import { existsSync } from 'fs';
 import path from 'path';
 
+import { forkNodeChild } from '../utils/worker-isolation';
 import type { OpenSqliteDatabase } from './sqlite-database';
 import {
 	answerSqliteWorkerSession,
@@ -58,16 +59,6 @@ import {
 } from './sqlite-worker-task';
 
 const WORKER_SCRIPT = path.join(__dirname, 'sqlite-worker.js');
-
-/** Fork the child: this app's own binary run as Node, talking over advanced-serialization IPC. */
-function forkWorker(): ChildProcess {
-	return fork(WORKER_SCRIPT, [], {
-		execPath: process.execPath,
-		env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-		serialization: 'advanced',
-		stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
-	});
-}
 
 export interface SqliteWorkerRunOptions {
 	/** The error a caller sees when the database is released mid-run. */
@@ -128,7 +119,7 @@ export function startSqliteWorkerTask<K extends SqliteWorkerKind>(
 	}
 
 	if (existsSync(WORKER_SCRIPT)) {
-		const started = forkWorker();
+		const started = forkNodeChild(WORKER_SCRIPT);
 		child = started;
 		started.once('message', (reply: SqliteWorkerReply<Result>) =>
 			settle(() => {
@@ -249,7 +240,7 @@ export function startSqliteWorkerSession<K extends SqliteWorkerSessionKind>(
 
 	let opened: Promise<Sessions['opened']>;
 	if (existsSync(WORKER_SCRIPT)) {
-		const started = forkWorker();
+		const started = forkNodeChild(WORKER_SCRIPT);
 		child = started;
 		started.on('message', (reply: SqliteWorkerSessionReply) => deliver(reply));
 		started.once('error', (error) => end(error, null));

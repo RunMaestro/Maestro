@@ -20,6 +20,7 @@
  */
 
 import { useCallback, useEffect, useRef, useMemo } from 'react';
+import type { TypedMark } from '../../../shared/typedWords';
 import type { Session, Group, BatchRunState, QueuedItem, CustomAICommand } from '../../types';
 import {
 	useSessionStore,
@@ -62,6 +63,7 @@ import {
 	dispatchCrossAgentMentions,
 	type CrossAgentMentionPlan,
 } from '../../services/crossAgentMentions';
+import { registerMessageResend } from '../../services/failedMessageRetry';
 import { formatFileMention, stripMentionQuotes } from '../../../shared/mentionPatterns';
 import { IMAGE_EXTENSIONS } from '../../utils/fileExplorerIcons/shared';
 import { screenshotReferenceLabel } from '../../utils/stagedImageOrder';
@@ -192,7 +194,7 @@ export interface UseInputHandlersReturn {
 	/** Handler for input blur (persists input to session state) */
 	handleMainPanelInputBlur: () => void;
 	/** Replay a message (optionally with images) */
-	handleReplayMessage: (text: string, images?: string[]) => void;
+	handleReplayMessage: (text: string, images?: string[], typed?: TypedMark) => void;
 	/** Clipboard paste handler (trims text, stages images) */
 	handlePaste: (e: React.ClipboardEvent) => void;
 	/** Drag-and-drop handler (stages image files) */
@@ -770,7 +772,7 @@ export function useInputHandlers(deps: UseInputHandlersDeps): UseInputHandlersRe
 		}
 	}, [syncAiInputToSession, syncTerminalInputToSession]);
 
-	const handleReplayMessage = useCallback((text: string, images?: string[]) => {
+	const handleReplayMessage = useCallback((text: string, images?: string[], typed?: TypedMark) => {
 		// The replayed text and images go straight to processInput, which leaves
 		// the composer alone for a send it did not read from it. The user's draft
 		// (text, staged images, command mode) survives the replay untouched.
@@ -780,7 +782,15 @@ export function useInputHandlers(deps: UseInputHandlersDeps): UseInputHandlersRe
 			// Pin the agent/tab from click time so the send cannot be retargeted.
 			...(activeSession && { sessionId: activeSession.id, tabId: activeTab?.id }),
 			images: images ?? [],
+			typed,
 		});
+	}, []);
+
+	useEffect(() => {
+		registerMessageResend((text, images, target) => {
+			void processInputRef.current(text, { ...target, images: images ?? [], resend: true });
+		});
+		return () => registerMessageResend(null);
 	}, []);
 
 	const handlePaste = useCallback(

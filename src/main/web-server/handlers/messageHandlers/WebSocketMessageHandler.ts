@@ -7,6 +7,7 @@
 
 import type { ManagedQueueRoutingProgress } from '../../../../shared/crossAgentTypes';
 import { HOST_CAPABILITIES } from '../../../../shared/maestro-lib/client/types';
+import { TYPED_PROTOCOL_VERSION } from '../../../../shared/typedProtocol';
 import { logger } from '../../../utils/logger';
 import { captureException } from '../../../utils/sentry';
 import { getAppDiagnostics } from '../../../utils/app-diagnostics';
@@ -16,6 +17,7 @@ import {
 	handleBridgeSend as dispatchBridgeSend,
 } from '../bridgeHandlers';
 import { bridgeGuardViolation } from '../bridgePathGuard';
+import { pushFramesFor } from '../../services/broadcastService';
 import { sendBounded } from '../../services/socket-send';
 import { LOG_CONTEXT, type MessageHandlerFn } from './shared';
 import type {
@@ -185,6 +187,9 @@ const HANDLERS: Record<string, MessageHandlerFn> = {
 			requestId: message.requestId,
 			success: true,
 			capabilities: [...HOST_CAPABILITIES],
+			typedProtocolVersion: TYPED_PROTOCOL_VERSION,
+			messages: Object.keys(HANDLERS).sort(),
+			frames: pushFramesFor(client),
 		});
 	},
 	'bridge.invoke': async (_ctx, client, message) => {

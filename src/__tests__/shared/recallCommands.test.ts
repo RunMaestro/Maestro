@@ -238,4 +238,27 @@ describe('normalizeRecallCommandResult', () => {
 				.openedTab
 		).toBeUndefined();
 	});
+
+	it('reads a recent request and its answer, dropping rows it cannot open', () => {
+		expect(parseRecallCommandRequest({ action: 'recent' })).toEqual({
+			ok: true,
+			request: { action: 'recent' },
+		});
+		expect(parseRecallCommandRequest({ action: 'recent', clear: true })).toEqual({
+			ok: true,
+			request: { action: 'recent', clear: true },
+		});
+		const result = normalizeRecallCommandResult({
+			success: true,
+			recentSearches: ['deploy', 7],
+			recentTabs: [
+				{ agentId: 'a', tabName: 'Deploy', tabId: 't', state: 'open' },
+				{ tabName: 'x' },
+			],
+		});
+		expect(result.recentSearches).toEqual(['deploy']);
+		expect(result.recentTabs).toEqual([
+			expect.objectContaining({ agentId: 'a', tabId: 't', state: 'open', lastActivity: 0 }),
+		]);
+	});
 });

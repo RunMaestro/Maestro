@@ -12,7 +12,7 @@ interface CueDecisionIndicatorProps {
 
 /**
  * The shield in the Left Bar header while Cue holds something for the user: an
- * event the prompt-injection screen stopped, or a paused run. It stays until
+ * event the prompt-injection screen stopped, or a held run. It stays until
  * each item is allowed, dismissed, or resolved, whatever the notification
  * settings are, and a click opens the list they wait in.
  */
@@ -26,10 +26,10 @@ export const CueDecisionIndicator = memo(function CueDecisionIndicator({
 		<button
 			type="button"
 			data-testid="cue-decision-indicator"
-			onClick={() => openUiSurface({ surface: 'cue', tab: 'safety' })}
+			onClick={() => openUiSurface({ surface: 'cue', tab: 'dashboard' })}
 			className="flex items-center gap-1 px-1.5 py-0.5 rounded text-2xs font-bold shrink-0 hover:bg-white/10 transition-colors"
 			style={{ color: theme.colors.warning }}
-			title={`${label}. Click to open Safety.`}
+			title={`${label}. Click to open the Cue Dashboard.`}
 			aria-label={label}
 		>
 			<ShieldAlert className="w-3.5 h-3.5 shrink-0" />

@@ -3,11 +3,9 @@ import {
 	agentRetryWallTabId,
 	queueItemHold,
 	queueItemHeld,
-	retryWallWaitText,
 	type QueueRetryHolds,
 } from '../../../renderer/utils/queueHolds';
 import type { QueuedItem } from '../../../renderer/types';
-import { createMockAITab } from '../../helpers/mockTab';
 
 function item(id: string, tabId: string): QueuedItem {
 	return { id, timestamp: 0, tabId, type: 'message', text: id };
@@ -52,32 +50,5 @@ describe('queueItemHold', () => {
 		});
 		expect(queueItemHold(item('x', 'tab-busy'), ctx)).toEqual({ kind: 'busy', tabId: 'tab-busy' });
 		expect(queueItemHeld(ctx)(item('free', 'tab-a'))).toBe(false);
-	});
-});
-
-describe('retryWallWaitText', () => {
-	const session = {
-		aiTabs: [
-			createMockAITab({ id: 'tab-wall', name: 'Pop Up Orchestra Coordination' }),
-			createMockAITab({ id: 'tab-user', name: 'Health Issues Support' }),
-		],
-		orphanedThinkingTabs: undefined,
-	};
-
-	it("names the tab whose retry holds another tab's queued cards", () => {
-		expect(retryWallWaitText(session, 'tab-user', 'tab-wall')).toBe(
-			'Waiting: auto-retry on Pop Up Orchestra Coordination'
-		);
-	});
-
-	it('says nothing on the wall tab itself, or with no wall', () => {
-		expect(retryWallWaitText(session, 'tab-wall', 'tab-wall')).toBeUndefined();
-		expect(retryWallWaitText(session, 'tab-user', undefined)).toBeUndefined();
-	});
-
-	it('falls back to "another tab" when the wall tab is gone', () => {
-		expect(retryWallWaitText(session, 'tab-user', 'tab-closed')).toBe(
-			'Waiting: auto-retry on another tab'
-		);
 	});
 });

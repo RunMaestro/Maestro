@@ -21,6 +21,7 @@ import {
 import { resolveSessionProjectPath } from '../components/AgentSessionsBrowser/utils/sessionProjectPath';
 import { deleteShellCommandLog } from '../hooks/tabs/internal/deleteShellCommandLog';
 import {
+	getSessionAiTab,
 	mapSessionTab,
 	selectSessionById,
 	updateSessionWith,
@@ -35,6 +36,7 @@ import {
 } from '../utils/providerTabSessions';
 import { hostedTargetOf, isHostTab } from './hostedTurns';
 import { actOnMirroredAgentQuietly, callMirroredAgentAction } from './peerMirror';
+import { ensureTabTranscript, TRANSCRIPT_NOT_LOADED } from './parkedTranscripts';
 import { flushSessionPersistenceNow } from './sessionPersistenceFlush';
 import { isShellCommandRunning } from './shellCommand';
 import { announceTranscriptChanged } from './transcriptAnnounce';
@@ -159,6 +161,9 @@ export async function deleteTabMessage(
 	messageId: string,
 	options: DeleteTabMessageOptions = {}
 ): Promise<TabMessageDeleteOutcome> {
+	if (!(await ensureTabTranscript(sessionId, tabId)) && getSessionAiTab(sessionId, tabId)) {
+		return { ok: false, title: NOT_DELETED, color: 'red', message: TRANSCRIPT_NOT_LOADED };
+	}
 	const session = selectSessionById(sessionId)(useSessionStore.getState());
 	if (!session)
 		return { ok: false, title: NOT_DELETED, color: 'red', message: `No agent ${sessionId}.` };

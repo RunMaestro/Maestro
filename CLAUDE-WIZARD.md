@@ -298,13 +298,18 @@ user their progress is lost when the in-place path keeps it.
 ### Which wizard is running: one source of truth
 
 `useInlineWizard`'s internal `tabStates` map is the authority on what is running.
-`AITab.wizardState` is a **render mirror** of it, and the sync effect in
-`useWizardHandlers` only writes the ACTIVE tab, so the mirror drifts both ways: a
-wizard started on a background tab has none, and a wizard that ends while its tab
-is in the background keeps a stale one. Read activity from
+`AITab.wizardState` is the **drawn copy** of it. The sync effects in
+`useWizardHandlers` write every live wizard, but a wizard that ends while its tab
+is in the background can keep a stale copy. Read activity from
 `useInlineWizardContext().wizardActiveTabs` (or `useWizardActiveTabs()`, the
 non-throwing variant for leaf surfaces rendered outside the provider); read
-`wizardState` only for the conversation content the mirror exists to render.
+`wizardState` only for the conversation content the copy exists to render.
+
+On the web interface a tab can also show a wizard that runs on the DESKTOP. Its
+`wizardState.mirrored` is true and `tabStates` has no entry for it. Use
+`ownWizardState(tab)` before you end or flatten a wizard, and give every new wizard
+control an action in `src/shared/wizardRemote.ts`. See
+[WEB-MOBILE.md](docs/agent-guides/WEB-MOBILE.md), "A desktop wizard is mirrored".
 
 Two rules follow:
 

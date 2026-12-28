@@ -10,6 +10,7 @@ import { THEMES } from '../../../renderer/constants/themes';
 import { AA_CONTRAST, contrastRatio, cssColorToHex } from '../../../shared/colorContrast';
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
 import type { Toast } from '../../../renderer/stores/notificationStore';
+import { LayerStackProvider } from '../../../renderer/contexts/LayerStackContext';
 import { mockTheme } from '../../helpers/mockTheme';
 
 vi.mock('../../../renderer/hooks/ui/useViewportBreakpoint', async (importOriginal) => ({
@@ -104,7 +105,7 @@ describe('Toast action buttons', () => {
 			}),
 		]);
 
-		render(<ToastContainer theme={mockTheme} />);
+		render(<ToastContainer theme={mockTheme} />, { wrapper: LayerStackProvider });
 		expect(screen.getAllByTestId('toast-action').map((b) => b.textContent)).toEqual([
 			'Copy path',
 			'Reveal',

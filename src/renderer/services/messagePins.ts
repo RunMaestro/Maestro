@@ -8,6 +8,8 @@
  * from History). The pin model itself is in `src/shared/messagePins.ts`.
  */
 
+import { PARKED_TRANSCRIPT_UNREADABLE } from '../../shared/parkedTranscript';
+import { ensureTabTranscript } from './parkedTranscripts';
 import type { AITab, LogEntry, Session } from '../types';
 import {
 	addMessagePin,
@@ -230,13 +232,16 @@ export interface MessagePinCommandDeps {
  * Run one `message_pin_command`. Answers rather than throws for every expected
  * outcome (unknown tab, bad id): the caller is a CLI process reporting to a human.
  */
-export function runRemoteMessagePinCommand(
+export async function runRemoteMessagePinCommand(
 	request: MessagePinCommandRequest,
 	deps: MessagePinCommandDeps = {}
-): MessagePinCommandResult {
+): Promise<MessagePinCommandResult> {
 	const { sessionId, tabId } = request;
+	// Every action matches pins against the rows, so a hidden tab's have to be here first.
+	const loaded = await ensureTabTranscript(sessionId, tabId);
 	const tab = getSessionAiTab(sessionId, tabId);
 	if (!tab) return { success: false, error: `AI tab not found: ${tabId}` };
+	if (!loaded) return { success: false, error: PARKED_TRANSCRIPT_UNREADABLE };
 	const summaries = () => {
 		const latest = getSessionAiTab(sessionId, tabId);
 		return latest ? summarizeTabPins(latest) : [];

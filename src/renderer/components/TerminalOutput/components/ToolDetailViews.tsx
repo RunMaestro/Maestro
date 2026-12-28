@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { Theme } from '../../../types';
 import { safeClipboardWrite } from '../../../utils/clipboard';
+import { studioCodeColor } from '../../../utils/studioTheme';
 import { splitOnMatches } from '../../../utils/highlightMatches';
 import { useAnsiConverter } from '../../../hooks/ui/useAnsiConverter';
 import { getCachedAnsiHtml } from '../../../utils/textProcessing';
@@ -28,6 +29,8 @@ import {
 	languageFromFilePath,
 	parseBashResult,
 	parseEditDiff,
+	replacementStartLine,
+	type ParsedEditDiff,
 	parseReadOutput,
 	parseSearchResult,
 	parseTodoResult,
@@ -121,14 +124,10 @@ const ClampableLines = React.memo(
 ClampableLines.displayName = 'ClampableLines';
 
 /** Tokenize an array of source lines with Maestro's shared Shiki highlighter. */
-function useShikiLines(
-	lines: string[],
-	language: string,
-	themeMode: Theme['mode']
-): string[] | null {
+function useShikiLines(lines: string[], language: string, theme: Theme): string[] | null {
 	const [highlightedLines, setHighlightedLines] = useState<string[] | null>(null);
 	const codeStr = useMemo(() => lines.join('\n'), [lines]);
-	const shikiTheme = themeNameForMode(themeMode);
+	const shikiTheme = themeNameForMode(theme.mode);
 
 	useEffect(() => {
 		if (!language || language === 'text' || !codeStr) {
@@ -159,7 +158,9 @@ function useShikiLines(
 								.replace(/&/g, '&amp;')
 								.replace(/</g, '&lt;')
 								.replace(/>/g, '&gt;');
-							return tok.color ? `<span style="color:${tok.color}">${escaped}</span>` : escaped;
+							return tok.color
+								? `<span style="color:${studioCodeColor(tok.color, theme)}">${escaped}</span>`
+								: escaped;
 						})
 						.join('')
 				);
@@ -171,7 +172,7 @@ function useShikiLines(
 		return () => {
 			cancelled = true;
 		};
-	}, [codeStr, language, shikiTheme]);
+	}, [codeStr, language, shikiTheme, theme]);
 
 	return highlightedLines;
 }
@@ -238,7 +239,7 @@ export const ToolCodeView = React.memo(
 			[lineNumbers, showAll, clampLines]
 		);
 
-		const highlightedLines = useShikiLines(visibleLines, language, theme.mode);
+		const highlightedLines = useShikiLines(visibleLines, language, theme);
 
 		const hasGutter = !!visibleNumbers && visibleNumbers.some((n) => n !== null);
 
@@ -297,6 +298,8 @@ export interface ToolDetailSurfaceProps {
 	theme: Theme;
 	ansiConverter?: Convert;
 	onFileClick?: (path: string) => void;
+	/** The remote the agent's files are on, when it works over SSH. */
+	sshRemoteId?: string;
 }
 
 /** Shiki syntax-highlighted diff table for a single file section of an Edit/Patch card. */
@@ -320,7 +323,7 @@ const EditDiffTable = React.memo(
 	}) => {
 		const codeLines = useMemo(() => rows.map((r) => (r.kind === 'hunk' ? '' : r.text)), [rows]);
 		const lang = useMemo(() => languageFromFilePath(filePath), [filePath]);
-		const highlightedLines = useShikiLines(codeLines, lang, theme.mode);
+		const highlightedLines = useShikiLines(codeLines, lang, theme);
 		const hasOldGutter = rows.some((r) => r.oldLine !== undefined);
 		const hasNewGutter = rows.some((r) => r.newLine !== undefined);
 		const colCount = (hasOldGutter ? 1 : 0) + (hasNewGutter ? 1 : 0) + 1;
@@ -341,7 +344,7 @@ const EditDiffTable = React.memo(
 								style={{ color: theme.colors.textMain }}
 								title={`Open ${filePath}`}
 							>
-								<span className="truncate">{filePath}</span>
+								<span className="truncate">{compactDisplayPath(filePath)}</span>
 								<ExternalLink
 									className="w-3 h-3 shrink-0"
 									style={{ color: theme.colors.textDim }}
@@ -349,7 +352,7 @@ const EditDiffTable = React.memo(
 							</button>
 						) : (
 							<span className="font-mono text-xs truncate" style={{ color: theme.colors.textMain }}>
-								{filePath || 'Patch'}
+								{filePath ? compactDisplayPath(filePath) : 'Patch'}
 							</span>
 						)}
 						{((added ?? 0) > 0 || (removed ?? 0) > 0) && (
@@ -429,6 +432,57 @@ const EditDiffTable = React.memo(
 EditDiffTable.displayName = 'EditDiffTable';
 
 /**
+ * An edit as diff rows numbered by the lines of its file. An edit that only names its text is
+ * placed by `replacementStartLine()`; until it is, and when it cannot be, it shows no numbers.
+ */
+function useNumberedEdit(
+	isEdit: boolean,
+	input: unknown,
+	output: unknown,
+	sshRemoteId: string | undefined
+): ParsedEditDiff | null {
+	const parsed = useMemo(
+		() => (isEdit ? parseEditDiff(input, output) : null),
+		[isEdit, input, output]
+	);
+	const [fileText, setFileText] = useState<string | null>(null);
+	const replacement = parsed?.replacement;
+	const inOutput = useMemo(
+		() => (replacement === undefined ? null : replacementStartLine(replacement, output, null)),
+		[replacement, output]
+	);
+	const filePath = parsed?.filePath;
+	const readsFile = replacement !== undefined && inOutput === null && !!filePath;
+	useEffect(() => {
+		if (!readsFile || !filePath) return;
+		let cancelled = false;
+		window.maestro.fs
+			.readFile(filePath, sshRemoteId)
+			.then((text) => {
+				if (!cancelled) setFileText(text);
+			})
+			// The file is gone or out of reach: the diff stands without line numbers.
+			.catch(() => {});
+		return () => {
+			cancelled = true;
+		};
+	}, [readsFile, filePath, sshRemoteId]);
+
+	return useMemo(() => {
+		if (!parsed || replacement === undefined) return parsed;
+		const start = inOutput ?? replacementStartLine(replacement, undefined, fileText);
+		const place = (line: number | undefined) =>
+			start === null || line === undefined ? undefined : line + start - 1;
+		const rows = parsed.rows.map((row) => ({
+			...row,
+			oldLine: place(row.oldLine),
+			newLine: place(row.newLine),
+		}));
+		return { ...parsed, rows, files: [{ ...parsed.files[0], rows }] };
+	}, [parsed, replacement, inOutput, fileText]);
+}
+
+/**
  * Purpose-built Studio detail view for each tool archetype:
  * - Bash: unified terminal surface ($ command + ANSI output + exit badge, calm 2px error rail)
  * - Read: clickable path + syntax-highlighted source with real line-number gutter
@@ -446,6 +500,7 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 	theme,
 	ansiConverter,
 	onFileClick,
+	sshRemoteId,
 }: ToolDetailSurfaceProps) {
 	const isFailed = status === 'failed' || status === 'error';
 	const isRunning = status === 'running';
@@ -458,10 +513,7 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 		() => (archetype === 'bash' ? parseBashResult(input, output) : null),
 		[archetype, input, output]
 	);
-	const editParsed = useMemo(
-		() => (archetype === 'edit' ? parseEditDiff(input, output) : null),
-		[archetype, input, output]
-	);
+	const editParsed = useNumberedEdit(archetype === 'edit', input, output, sshRemoteId);
 	const bashOutputLines = useMemo(
 		() => (bashParsed?.cleanOutput ? bashParsed.cleanOutput.split(/\r?\n/) : []),
 		[bashParsed]
@@ -613,7 +665,7 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 								style={{ color: theme.colors.textMain }}
 								title={`Open ${filePath}`}
 							>
-								<span className="truncate">{filePath}</span>
+								<span className="truncate">{compactDisplayPath(filePath)}</span>
 								<ExternalLink
 									className="w-3 h-3 shrink-0"
 									style={{ color: theme.colors.textDim }}
@@ -621,7 +673,7 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 							</button>
 						) : (
 							<span className="font-mono text-xs truncate" style={{ color: theme.colors.textMain }}>
-								{filePath || 'File'}
+								{filePath ? compactDisplayPath(filePath) : 'File'}
 							</span>
 						)}
 						{parsed.rangeLabel && (
@@ -713,7 +765,7 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 								style={{ color: theme.colors.textMain }}
 								title={`Open ${diff.filePath}`}
 							>
-								<span className="truncate">{diff.filePath}</span>
+								<span className="truncate">{compactDisplayPath(diff.filePath)}</span>
 								<ExternalLink
 									className="w-3 h-3 shrink-0"
 									style={{ color: theme.colors.textDim }}
@@ -721,7 +773,7 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 							</button>
 						) : (
 							<span className="font-mono text-xs truncate" style={{ color: theme.colors.textMain }}>
-								{diff.filePath || 'Patch'}
+								{diff.filePath ? compactDisplayPath(diff.filePath) : 'Patch'}
 							</span>
 						)}
 						{(diff.added > 0 || diff.removed > 0) && (
@@ -825,8 +877,9 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 								onClick={() => onFileClick(filePath)}
 								className="flex items-center gap-1 font-mono text-xs truncate hover:underline cursor-pointer"
 								style={{ color: theme.colors.textMain }}
+								title={`Open ${filePath}`}
 							>
-								<span className="truncate">{filePath}</span>
+								<span className="truncate">{compactDisplayPath(filePath)}</span>
 								<ExternalLink
 									className="w-3 h-3 shrink-0"
 									style={{ color: theme.colors.textDim }}
@@ -834,7 +887,7 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 							</button>
 						) : (
 							<span className="font-mono text-xs truncate" style={{ color: theme.colors.textMain }}>
-								{filePath || 'New file'}
+								{filePath ? compactDisplayPath(filePath) : 'New file'}
 							</span>
 						)}
 						{lines.length > 0 && (

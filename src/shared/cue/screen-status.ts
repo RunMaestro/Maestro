@@ -46,14 +46,6 @@ export function isSusFactorInForce(status: CueScreenStatus | null | undefined): 
 }
 
 /**
- * Whether to warn that SusFactor lets an event through with no verdict. Never
- * true while SusFactor is off, and never before the status has loaded.
- */
-export function isSusFactorFailOpen(status: CueScreenStatus | null | undefined): boolean {
-	return isSusFactorInForce(status) && status?.susFactor.failMode === 'open';
-}
-
-/**
  * What happens to one subscription's events until its screen can run: the
  * policy of `resolveCueInjectionDecision`, in one sentence. `outside` says
  * whether they come from GitHub or a webhook.
@@ -64,7 +56,7 @@ export function describeCueScreenGap(
 	outside: boolean
 ): string {
 	if (mode === 'auto' && state === 'off') return 'Until then, nothing is screened.';
-	if (outside) return 'Until then, events are held for you in Cue > Safety.';
+	if (outside) return 'Until then, events are held for you on the Cue Dashboard.';
 	return mode === 'on'
 		? 'Until then, a command is held for you and a prompt starts unscreened with a warning.'
 		: 'Until then, a command that uses this text is held for you.';

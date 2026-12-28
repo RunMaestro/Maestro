@@ -985,9 +985,8 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 				toolType?: string;
 				// Session-level custom env vars (override agent-level)
 				sessionCustomEnvVars?: Record<string, string>;
-				// Leave out this machine's global and agent-level env: a login on the host
-				// of a hosted agent, whose turns never get them
-				ownEnvOnly?: boolean;
+				// Skip the env configured on this computer: the login of an agent only a host knows
+				omitLocalEnv?: boolean;
 				// Per-session SSH remote config
 				sessionSshRemoteConfig?: {
 					enabled: boolean;
@@ -1031,9 +1030,7 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 				const processManager = requireProcessManager(getProcessManager);
 
 				// Resolve shell: prefer config.shell, then settings default
-				const globalShellEnvVars = config.ownEnvOnly
-					? {}
-					: (settingsStore.get('shellEnvVars', {}) as Record<string, string>);
+				const globalShellEnvVars = settingsStore.get('shellEnvVars', {}) as Record<string, string>;
 				let shellToUse = config.shell || settingsStore.get('defaultShell', getDefaultShell());
 				const customShellPath = settingsStore.get('customShellPath', '');
 				if (customShellPath && (customShellPath as string).trim()) {
@@ -1042,7 +1039,7 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 
 				// Resolve agent-level custom env vars from agent config store
 				let agentCustomEnvVars: Record<string, string> = {};
-				if (config.toolType && !config.ownEnvOnly) {
+				if (config.toolType) {
 					const allConfigs = agentConfigsStore.get('configs', {});
 					const agentConfig = allConfigs[config.toolType];
 					if (agentConfig?.customEnvVars) {
@@ -1053,8 +1050,7 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 				// Merge env vars: global → agent-level → session-level → per-invocation
 				// Each layer takes precedence over the previous
 				const mergedEnvVars = {
-					...globalShellEnvVars,
-					...agentCustomEnvVars,
+					...(config.omitLocalEnv === true ? {} : { ...globalShellEnvVars, ...agentCustomEnvVars }),
 					...(config.sessionCustomEnvVars || {}),
 					...(config.shellEnvVars || {}),
 				};

@@ -254,17 +254,18 @@ export function UsageDashboardModal({
 			}),
 		[viewMode, hasWorktreeAnalytics, data]
 	);
-	const { handleTabKeyDown, handleSectionKeyDown, setSectionRef } = useUsageDashboardKeyboard({
-		isOpen,
-		viewMode,
-		viewModeRef,
-		viewModeTabs,
-		switchViewMode,
-		currentSections,
-		tabsRef,
-		sectionRefs,
-		setFocusedSection,
-	});
+	const { handleTabKeyDown, handleSectionKeyDown, navigateToSection, setSectionRef } =
+		useUsageDashboardKeyboard({
+			isOpen,
+			viewMode,
+			viewModeRef,
+			viewModeTabs,
+			switchViewMode,
+			currentSections,
+			tabsRef,
+			sectionRefs,
+			setFocusedSection,
+		});
 	const resizableModal = useResizableModal({
 		resizeKey: 'usage-dashboard',
 		defaultSize: { width: 1200, height: 760 },
@@ -459,8 +460,8 @@ export function UsageDashboardModal({
 	};
 
 	const sectionNav = useMemo(
-		() => ({ focusedSection, setSectionRef, handleSectionKeyDown, theme }),
-		[focusedSection, setSectionRef, handleSectionKeyDown, theme]
+		() => ({ focusedSection, setSectionRef, handleSectionKeyDown, navigateToSection, theme }),
+		[focusedSection, setSectionRef, handleSectionKeyDown, navigateToSection, theme]
 	);
 
 	if (!isOpen) return null;

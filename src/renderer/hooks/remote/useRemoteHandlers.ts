@@ -26,6 +26,11 @@ import {
 	restorePendingMergedContext,
 	restorePendingProviderHandoff,
 } from '../../stores/sessionStore';
+import { useSettingsStore } from '../../stores/settingsStore';
+import {
+	flushSessionPersistenceNow,
+	flushSessionTranscriptNow,
+} from '../../services/sessionPersistenceFlush';
 import { takeTurnPrompt } from '../../services/turnPrompt';
 import { useUIStore } from '../../stores/uiStore';
 import {
@@ -34,6 +39,8 @@ import {
 	settleAgentStateFromTabs,
 	settleTabThinkingState,
 } from '../../utils/tabHelpers';
+import { isTranscriptParked, PARKED_TRANSCRIPT_UNREADABLE } from '../../../shared/parkedTranscript';
+import { ensureTabTranscript } from '../../services/parkedTranscripts';
 import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
 import { generateId } from '../../utils/ids';
 import {
@@ -65,6 +72,7 @@ import {
 import {
 	LAST_MESSAGE_CHANGED_REASON,
 	lastSessionMessageId,
+	PERSON_WRITING_REASON,
 } from '../../../shared/sessionHistoryMessages';
 import { noteDirectDispatch } from '../../stores/retryStore';
 import {
@@ -82,6 +90,8 @@ import { parseMaestroBuiltinCommand } from '../../../shared/maestroBuiltinComman
 import { logger } from '../../utils/logger';
 import type { ConsultChain } from '../../../shared/consultBudget';
 import { sentFromFields } from '../../services/thisComputer';
+import { useComposerInputStore } from '../../stores/composerInputStore';
+import { userInputHold } from '../../utils/userInputActivity';
 
 // ============================================================================
 // Dependencies interface
@@ -121,6 +131,19 @@ function managedDispatchTargetAvailable(
 		!session.agentErrorPaused &&
 		!isAwaitingComeHome(session) &&
 		!!session.aiTabs?.some((tab) => tab.id === tabId && tab.state !== 'busy' && !tab.agentError)
+	);
+}
+
+/** A draft that was touched this recently is a message about to be sent. */
+const WRITING_WITHIN_MS = 10 * 60_000;
+
+/** Whether the person has a draft in this chat's message box and is still at it. */
+function isPersonWritingIn(tabId: string | undefined): boolean {
+	const { aiValue, aiValueTabId } = useComposerInputStore.getState();
+	return (
+		aiValueTabId === tabId &&
+		aiValue.trim().length > 0 &&
+		userInputHold({ quietMs: WRITING_WITHIN_MS, activeElement: null }) !== null
 	);
 }
 
@@ -479,6 +502,13 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				// guard: it would queue the prompt behind a newer turn. Refuse, never guess.
 				reportDelivery(false, HOST_CANNOT_GUARD_REASON);
 				return;
+			}
+			if (ifLastMessageId !== undefined && targetTab && isTranscriptParked(targetTab)) {
+				// The last message is in the tab's file. Unread, it can prove nothing.
+				if (!(await ensureTabTranscript(sessionId, targetTab.id))) {
+					reportDelivery(false, PARKED_TRANSCRIPT_UNREADABLE);
+					return;
+				}
 			}
 			if (hasMovedOn()) {
 				reportDelivery(false, LAST_MESSAGE_CHANGED_REASON);
@@ -921,6 +951,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					source: 'user',
 					text: promptToSend,
 					...sentFromFields(),
+					...(pianolaDispatchId && { byPianola: pianolaDispatchId }),
 					...(remoteImages && { images: remoteImages }),
 				};
 
@@ -933,6 +964,11 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 							!managedDispatchTargetAvailable(s, requestedTabId, webInputMode || s.inputMode))
 					) {
 						refusal = 'DispatchTargetUnavailable';
+						return s;
+					}
+					// The person always comes first, also in the middle of a sentence.
+					if (pianolaDispatchId && isPersonWritingIn(requestedTabId)) {
+						refusal = PERSON_WRITING_REASON;
 						return s;
 					}
 
@@ -1018,6 +1054,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					newSessionMessage: session.newSessionMessage,
 					agentSessionId: tabAgentSessionId,
 					readOnly: isReadOnly,
+					keepMergedContext: !!pianolaDispatchId,
 				});
 				const agentPrompt = turnPrompt.prompt;
 				claimedProviderHandoff = turnPrompt.claimed;
@@ -1074,6 +1111,18 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 						...(consultChain ? { consultChain } : {}),
 						automated: true,
 					});
+				}
+
+				// The host learns of a chat made a moment ago with the next save. Pianola can only
+				// follow a turn of a chat that the host knew when it started.
+				if (!tabAgentSessionId && useSettingsStore.getState().encoreFeatures.pianola) {
+					try {
+						await flushSessionPersistenceNow(useSessionStore.getState().sessions);
+						await flushSessionTranscriptNow(sessionId, dispatchTabId, userLogEntry.id);
+					} catch (error) {
+						// The message still goes out. Only Pianola does not follow this first turn.
+						logger.warn('[Remote] Chat not saved before its first turn', undefined, error);
+					}
 				}
 
 				// A command that lands on an agent set to the Auto model took the tab

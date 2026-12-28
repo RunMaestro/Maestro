@@ -1,14 +1,16 @@
-import type { Session } from '../types';
+import type { AITab, Session } from '../types';
+import { isMirroredWizard } from './wizardMirror';
 
 /**
  * Live wizard activity for one AI tab, keyed by tab id.
  *
- * `useInlineWizard` owns the only copy of this that is authoritative: it holds
- * the conversation session and the streaming state for each wizard. `AITab.wizardState`
- * is a RENDER MIRROR of it, and only for the tab that is currently active (the sync
- * effect in `useWizardHandlers` writes one tab), so it drifts both ways - a wizard
- * started on a background tab has no mirror, and a wizard that ends while its tab is
- * in the background keeps a stale one. Read activity from here, not from the mirror.
+ * `useInlineWizard` owns the only copy of this that is authoritative for wizards run by
+ * this renderer: it holds the conversation session and the streaming state for each one.
+ * `AITab.wizardState` is the drawn copy of it (the sync effect in `useWizardHandlers`), and
+ * a wizard that ends while its tab is in the background can leave a stale one. Read activity
+ * from here, not from that copy. The one exception is a wizard the DESKTOP runs, seen on the
+ * web interface: this renderer has no record of it, so its mirror is the source
+ * (`isMirroredWizard()`), and both readers below include it.
  */
 export interface WizardTabActivity {
 	/** Agent (`Session.id`) that owns the wizard tab. */
@@ -20,12 +22,17 @@ export interface WizardTabActivity {
 /** Shared empty map so provider-less consumers don't allocate one per render. */
 export const NO_WIZARD_TABS: ReadonlyMap<string, WizardTabActivity> = new Map();
 
-/** True when the inline wizard is running on `tabId` right now. */
-export function isWizardTab(
+/** The wizard running on `tab` right now, here or on the desktop this client mirrors. */
+export function wizardActivityOf(
 	activity: ReadonlyMap<string, WizardTabActivity>,
-	tabId: string | null | undefined
-): boolean {
-	return !!tabId && activity.has(tabId);
+	tab: Pick<AITab, 'id' | 'wizardState'>
+): Pick<WizardTabActivity, 'isGeneratingDocs'> | undefined {
+	return (
+		activity.get(tab.id) ??
+		(isMirroredWizard(tab)
+			? { isGeneratingDocs: tab.wizardState?.isGeneratingDocs ?? false }
+			: undefined)
+	);
 }
 
 /**
@@ -47,16 +54,21 @@ export function rollUpWizardActivityToSessions(
 	sessions: Session[]
 ): Map<string, { isGeneratingDocs: boolean }> {
 	const bySession = new Map<string, { isGeneratingDocs: boolean }>();
-	if (activity.size === 0) return bySession;
+	const add = (sessionId: string, isGeneratingDocs: boolean) =>
+		bySession.set(sessionId, {
+			isGeneratingDocs: (bySession.get(sessionId)?.isGeneratingDocs ?? false) || isGeneratingDocs,
+		});
 
 	for (const [tabId, info] of activity) {
 		if (!info.sessionId) continue;
 		const session = sessions.find((s) => s.id === info.sessionId);
 		if (!session?.aiTabs?.some((tab) => tab.id === tabId)) continue;
-		const existing = bySession.get(info.sessionId);
-		bySession.set(info.sessionId, {
-			isGeneratingDocs: (existing?.isGeneratingDocs ?? false) || info.isGeneratingDocs,
-		});
+		add(info.sessionId, info.isGeneratingDocs);
+	}
+	for (const session of sessions) {
+		for (const tab of session.aiTabs ?? []) {
+			if (isMirroredWizard(tab)) add(session.id, tab.wizardState?.isGeneratingDocs ?? false);
+		}
 	}
 
 	return bySession;

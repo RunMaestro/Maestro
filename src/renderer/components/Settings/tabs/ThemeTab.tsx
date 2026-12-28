@@ -19,6 +19,7 @@ import {
 	glossLevelAtIndex,
 	glossLevelIndex,
 } from '../../../../shared/themeGloss';
+import { inferThemeMode } from '../../../../shared/colorContrast';
 import type { Theme, ThemeId } from '../../../types';
 
 /** Stop names for the gloss slider, in ladder order. Derived so a new level cannot be added without a name. */
@@ -64,25 +65,36 @@ export function ThemeTab({
 	// undefined is a state that really occurs rather than a theoretical one.
 	const glossLevel = asGlossLevel(themeGloss);
 
-	// Auto-focus theme picker on mount so Tab cycles themes immediately.
-	// `preventScroll` is required: this container is taller than the scroll port
-	// (three theme groups plus the custom builder), so a focus scroll lands the
-	// panel somewhere in its middle, past the theme grid the user came to see.
+	// Auto-focus the currently active theme tile on mount so arrow keys cycle
+	// themes immediately while Tab stays free to reach CustomThemeBuilder.
+	// `preventScroll` keeps the scroll port at the top of the Themes tab.
 	useEffect(() => {
-		const timer = setTimeout(() => themePickerRef.current?.focus({ preventScroll: true }), 50);
+		const timer = setTimeout(() => {
+			const currentId = themeFollowSystem ? theme.id : activeThemeId;
+			const target =
+				themePickerRef.current?.querySelector<HTMLButtonElement>(
+					`button[data-theme-id="${currentId}"]`
+				) ?? themePickerRef.current?.querySelector<HTMLButtonElement>('button[data-theme-id]');
+			target?.focus({ preventScroll: true });
+		}, 50);
 		return () => clearTimeout(timer);
+		// Focus once on tab mount; do not steal focus on subsequent theme clicks.
 	}, []);
 
 	// While following the system, a pick fills the slot matching the theme's
-	// own mode: a light theme becomes the light-appearance theme, a dark or vibe
-	// theme (and Custom, which is dark) becomes the dark-appearance theme.
+	// own mode: light themes (including a light Custom palette) fill the light
+	// slot; dark and vibe themes fill the dark slot.
 	const pickTheme = (id: ThemeId) => {
 		if (!themeFollowSystem) {
 			setActiveThemeId(id);
-		} else if (themes[id]?.mode === 'light') {
-			setLightThemeId(id);
 		} else {
-			setDarkThemeId(id);
+			const resolvedMode =
+				id === 'custom' ? inferThemeMode(customThemeColors.bgMain) : themes[id]?.mode;
+			if (resolvedMode === 'light') {
+				setLightThemeId(id);
+			} else {
+				setDarkThemeId(id);
+			}
 		}
 	};
 	const isPicked = (id: string) =>
@@ -100,40 +112,39 @@ export function ThemeTab({
 	);
 
 	const handleThemePickerKeyDown = (e: React.KeyboardEvent) => {
-		if (e.key === 'Tab') {
+		// Only intercept arrow navigation on theme tiles; leave Tab for normal
+		// focus traversal into CustomThemeBuilder and never hijack text inputs.
+		const target = e.target as HTMLElement | null;
+		const focusedThemeId =
+			target?.closest?.<HTMLButtonElement>('button[data-theme-id]')?.dataset.themeId;
+		if (!focusedThemeId) return;
+
+		if (
+			e.key === 'ArrowRight' ||
+			e.key === 'ArrowDown' ||
+			e.key === 'ArrowLeft' ||
+			e.key === 'ArrowUp'
+		) {
 			e.preventDefault();
 			e.stopPropagation();
-			// Create ordered array: dark themes first, then light, then vibe, then custom (cycling back to dark)
 			const allThemes = [
 				...(groupedThemes['dark'] || []),
 				...(groupedThemes['light'] || []),
 				...(groupedThemes['vibe'] || []),
 			];
-			// Add 'custom' as the last item in the cycle
-			const allThemeIds = [...allThemes.map((t) => t.id), 'custom'];
-			// While following the system, start from the theme on screen: the
-			// slot the device's appearance picked, not activeThemeId.
-			const currentId = themeFollowSystem ? theme.id : activeThemeId;
-			let currentIndex = allThemeIds.findIndex((id: string) => id === currentId);
-			if (currentIndex === -1) currentIndex = 0;
+			const allThemeIds: ThemeId[] = [...allThemes.map((t) => t.id), 'custom'];
 
-			let newThemeId: string;
-			if (e.shiftKey) {
-				// Shift+Tab: go backwards
-				const prevIndex = currentIndex === 0 ? allThemeIds.length - 1 : currentIndex - 1;
-				newThemeId = allThemeIds[prevIndex];
-			} else {
-				// Tab: go forward
-				const nextIndex = (currentIndex + 1) % allThemeIds.length;
-				newThemeId = allThemeIds[nextIndex];
-			}
-			pickTheme(newThemeId as ThemeId);
+			const currentIndex = Math.max(0, allThemeIds.indexOf(focusedThemeId as ThemeId));
+			const step = e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 1;
+			const nextIndex = (currentIndex + step + allThemeIds.length) % allThemeIds.length;
+			const newThemeId = allThemeIds[nextIndex];
+			pickTheme(newThemeId);
 
-			// Scroll the newly selected theme button into view
 			setTimeout(() => {
-				const themeButton = themePickerRef.current?.querySelector(
-					`[data-theme-id="${newThemeId}"]`
+				const themeButton = themePickerRef.current?.querySelector<HTMLButtonElement>(
+					`button[data-theme-id="${newThemeId}"]`
 				);
+				themeButton?.focus({ preventScroll: true });
 				themeButton?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 			}, 0);
 		}
@@ -190,7 +201,6 @@ export function ThemeTab({
 				data-setting-id="theme-picker"
 				ref={themePickerRef}
 				className="space-y-5 outline-none"
-				tabIndex={0}
 				onKeyDown={handleThemePickerKeyDown}
 				role="group"
 				aria-label="Theme picker"
@@ -206,9 +216,11 @@ export function ThemeTab({
 							{groupedThemes[mode]?.map((t: Theme) => (
 								<button
 									key={t.id}
+									type="button"
 									data-theme-id={t.id}
+									aria-pressed={isPicked(t.id)}
 									onClick={() => pickTheme(t.id)}
-									className={`p-3 rounded-lg border text-left transition-all ${isPicked(t.id) ? 'ring-2' : ''}`}
+									className={`card-button p-3 rounded-lg border text-left transition-all focus-visible:outline-none focus-visible:ring-2 ${isPicked(t.id) ? 'ring-2' : ''}`}
 									style={
 										{
 											borderColor: theme.colors.border,
@@ -216,7 +228,6 @@ export function ThemeTab({
 											'--tw-ring-color': t.colors.accent,
 										} as React.CSSProperties
 									}
-									tabIndex={-1}
 								>
 									<div className="flex justify-between items-center mb-2">
 										<span className="text-sm font-bold" style={{ color: t.colors.textMain }}>
@@ -238,7 +249,7 @@ export function ThemeTab({
 				))}
 
 				{/* Custom Theme Builder */}
-				<div data-theme-id="custom">
+				<div>
 					<CustomThemeBuilder
 						theme={theme}
 						customThemeColors={customThemeColors}

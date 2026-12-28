@@ -31,6 +31,8 @@ import { AGENT_IDS } from '../../agentIds';
 import { canonicalJson } from '../../canonicalJson';
 import { isPathAtOrUnderRoot } from '../../worktreePaths';
 import { createKeyedWriteQueue } from '../../keyedWriteQueue';
+import { isTranscriptParked, type ParkableRow, type ParkableTab } from '../../parkedTranscript';
+import { readTranscriptBytes } from '../storage/jsonl-stream';
 import {
 	createTranslationRegistry,
 	projectConversation,
@@ -96,6 +98,11 @@ export interface TranslationServiceHost {
 	): ReturnType<typeof openCodexTranslationConnection>;
 	userDataDir: string;
 	getSession(agentId: string): TranslationServiceSession;
+	/**
+	 * A stored tab with its whole transcript, for a host that keeps the rows of idle tabs in files.
+	 * A tab that comes back still parked could not be read, and counts as a conversation.
+	 */
+	wholeTab?(tab: ParkableTab): ParkableTab;
 	persist(
 		agentId: string,
 		update: (session: TranslationServiceSession) => TranslationServiceSession
@@ -160,6 +167,10 @@ export class NativeTranslationService {
 	}
 	private session(agentId: string): TranslationServiceSession {
 		return this.deps.getSession(agentId);
+	}
+	/** Codex compresses a rollout it is done with (`.jsonl.zst`): read its records, not zstd frames. */
+	private readTranscript(file: string): Promise<Buffer> {
+		return readTranscriptBytes(file, (target) => this.nativeFs.readFile(target));
 	}
 	private persist(
 		agentId: string,
@@ -373,7 +384,7 @@ export class NativeTranslationService {
 				return missing();
 			}
 		}
-		const bytes = await this.nativeFs.readFile(file);
+		const bytes = await this.readTranscript(file);
 		const after = await this.nativeFs.stat(file);
 		if (stat.size !== after.size || stat.mtimeMs !== after.mtimeMs)
 			throw new Error('Native source changed during snapshot');
@@ -493,9 +504,14 @@ export class NativeTranslationService {
 						? tab.agentSessionId
 						: (tab.providerSessions?.[sourceProvider]?.agentSessionId ?? null);
 				const native = await this.conversation(source, tab.id, sourceId);
+				const stored = tab as ParkableTab;
+				const whole = sourceId ? undefined : (this.deps.wholeTab?.(stored) ?? stored);
 				if (
-					!sourceId &&
-					(tab as any).logs?.some((l: any) => l.source === 'user' || l.source === 'ai')
+					whole &&
+					(isTranscriptParked(whole) ||
+						(whole.logs as ParkableRow[] | undefined)?.some(
+							(row) => row.source === 'user' || row.source === 'ai'
+						))
 				)
 					native.limitations.push({
 						code: 'missing-native-session',
@@ -1051,8 +1067,7 @@ export class NativeTranslationService {
 								this.nativeFs
 							);
 							if (
-								translationHash(await this.nativeFs.readFile(artifact.sourcePath)) !==
-								artifact.sha256
+								translationHash(await this.readTranscript(artifact.sourcePath)) !== artifact.sha256
 							)
 								throw new Error('Native source changed since preflight');
 						}

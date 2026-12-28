@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { CueSusFactorBlock } from '../../../main/cue/cue-db';
 import { extractGitHubScorableText } from '../../../shared/cue/outside-text';
+import { CUE_HELD_ITEM_TTL_MS } from '../../../shared/cue/policy-registry';
 import {
 	groupOpenQuarantines,
 	leadQuarantineBlock,
@@ -39,18 +40,27 @@ function block(overrides: Partial<CueSusFactorBlock> = {}): CueSusFactorBlock {
 
 describe('groupOpenQuarantines', () => {
 	it('groups the same text across automations and drops resolved blocks', () => {
-		const groups = groupOpenQuarantines([
-			block({ subscriptionId: 'a' }),
-			block({ subscriptionId: 'b' }),
-			block({ subscriptionId: 'c', dismissed: true }),
-			block({ subscriptionId: 'a', contentHash: 'hash-2' }),
-			block({ subscriptionId: 'a', itemRef: 'acme/repo#8' }),
-		]);
+		const groups = groupOpenQuarantines(
+			[
+				block({ subscriptionId: 'a' }),
+				block({ subscriptionId: 'b' }),
+				block({ subscriptionId: 'c', dismissed: true }),
+				block({ subscriptionId: 'a', contentHash: 'hash-2' }),
+				block({ subscriptionId: 'a', itemRef: 'acme/repo#8' }),
+			],
+			1
+		);
 		expect(groups.map((g) => g.blocks.map((b) => b.subscriptionId))).toEqual([
 			['a', 'b'],
 			['a'],
 			['a'],
 		]);
+	});
+
+	it('drops a text nobody answered within the held-item limit', () => {
+		const held = [block({ blockedAt: 1_000 })];
+		expect(groupOpenQuarantines(held, 1_000 + CUE_HELD_ITEM_TTL_MS - 1)).toHaveLength(1);
+		expect(groupOpenQuarantines(held, 1_000 + CUE_HELD_ITEM_TTL_MS)).toEqual([]);
 	});
 });
 

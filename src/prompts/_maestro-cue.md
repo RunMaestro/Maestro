@@ -432,7 +432,7 @@ Any subscription may carry a `gate`: one sentence in plain language that the eve
 
 ### Injection screen (`screen_injection`)
 
-GitHub issues, pull requests, comments, and webhook deliveries carry text other people wrote. Classifiers on this computer score that text before a run starts. A score at or above `injection_threshold` (default 0.8) starts nothing, and the event waits for the user under Cue > Safety > Needs a decision.
+GitHub issues, pull requests, comments, and webhook deliveries carry text other people wrote. Classifiers on this computer score that text before a run starts. A score at or above `injection_threshold` (default 0.8) starts nothing, and the event waits for the user on the Cue Dashboard, under Waiting for you.
 
 - Leave `screen_injection` out: every `github.*` and `webhook.received` event is then screened, and so is an `action: command` subscription that uses an untrusted variable (`{{CUE_GH_TITLE}}`, `{{CUE_GH_BODY}}`, `{{CUE_GH_BRANCH}}`, `{{CUE_NEW_COMMENTS}}`, `{{CUE_TASK_CONTENT}}`, `{{CUE_TASK_LIST}}`, and every `{{CUE_WEBHOOK_*}}` variable except the path). `true` always screens; `false` never does. Write `false` only when the user asks for it.
 - If the screen cannot score an outside event, the event is HELD for the user, not run. With no classifier installed and the key not set, there is no screen, and events run. `cue quarantine status` says which applies. `models install prompt-guard-2-22m` and `models install deberta-v3-base-prompt-injection-v2` install the classifiers.

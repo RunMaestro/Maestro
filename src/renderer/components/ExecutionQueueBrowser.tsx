@@ -715,7 +715,8 @@ function QueueItemRow({
 	const isCommand = item.type === 'command';
 	const isWaitingForConnection = !!item.waitingForConnection;
 	const isAwaitingConsult = !!item.awaitingConsult;
-	const isHeldForRetry = useIsHeldRetryItem(item.id);
+	const isHeldLocally = useIsHeldRetryItem(item.id);
+	const isHeldForRetry = isHeldLocally || !!item.hostHeldForRetry;
 	// Read up to the first 4k characters and let CSS line-clamp cap the card at
 	// three lines. The native ellipsis fills the space without wrapping past the
 	// card, so longer messages show as much as fits rather than a hard 100-char cut.

@@ -97,13 +97,15 @@ export function useInlineWizardSimpleActions({
 		[getEffectiveTabId, setTabState]
 	);
 
-	const clearError = useCallback(() => {
-		const tabId = getEffectiveTabId();
-		setTabState(tabId, (prev) => ({
-			...prev,
-			error: null,
-		}));
-	}, [getEffectiveTabId, setTabState]);
+	const clearError = useCallback(
+		(explicitTabId?: string) => {
+			setTabState(explicitTabId || getEffectiveTabId(), (prev) => ({
+				...prev,
+				error: null,
+			}));
+		},
+		[getEffectiveTabId, setTabState]
+	);
 
 	return {
 		setConfidence,

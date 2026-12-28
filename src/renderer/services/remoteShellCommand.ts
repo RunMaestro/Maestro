@@ -13,6 +13,7 @@ import type {
 	ChatShellCommandResult,
 	ChatShellRun,
 } from '../../shared/chatShellCommands';
+import { isTranscriptParked, PARKED_TRANSCRIPT_UNREADABLE } from '../../shared/parkedTranscript';
 import { DEFAULT_CHAT_SHELL_TAIL_LINES } from '../../shared/chatShellCommands';
 import { processCarriageReturns, stripAnsiCodes, tailLines } from '../../shared/stringUtils';
 import { selectSessionById, useSessionStore } from '../stores/sessionStore';
@@ -22,9 +23,12 @@ import { getActiveTab, hasActiveWizard } from '../utils/tabHelpers';
 import { jumpToAgent } from './agentNavigation';
 import { followHostedShellCommand } from './hostedShellCommand';
 import { hostTabForInput, hostedTargetOf } from './hostedTurns';
+import { withTabTranscript } from './parkedTranscripts';
 import { cancelShellCommand, dispatchShellCommand, isShellCommandRunning } from './shellCommand';
 
 type ShellEntry = LogEntry & { shellCommand: NonNullable<LogEntry['shellCommand']> };
+
+type FoundRun = { tab: AITab; entry: ShellEntry } | { error: ChatShellCommandResult };
 
 function isShellEntry(entry: LogEntry): entry is ShellEntry {
 	return entry.shellCommand !== undefined;
@@ -76,10 +80,7 @@ function resolveTab(session: Session, tabId: string | undefined): AITab | undefi
  * Find the run a request means. An id is looked up across every tab of the
  * agent (or only the named one); with no id it is the newest run in the tab.
  */
-function findRun(
-	session: Session,
-	request: ChatShellCommandRequest
-): { tab: AITab; entry: ShellEntry } | { error: ChatShellCommandResult } {
+function findRun(session: Session, request: ChatShellCommandRequest): FoundRun {
 	const named = resolveTab(session, request.tabId);
 	if (!named) return { error: tabNotFound(request.tabId) };
 
@@ -100,6 +101,25 @@ function findRun(
 			code: 'RUN_NOT_FOUND',
 		},
 	};
+}
+
+/**
+ * The same search in the transcripts the agent keeps on disk, one file at a time and without loading
+ * any tab. Null when no parked tab has the run; an unreadable file is an error, never "no such run".
+ */
+async function findParkedRun(
+	session: Session,
+	request: ChatShellCommandRequest
+): Promise<FoundRun | null> {
+	const named = resolveTab(session, request.tabId);
+	const tabs = request.runId && !request.tabId ? session.aiTabs : named ? [named] : [];
+	for (const tab of tabs.filter(isTranscriptParked)) {
+		const whole = await withTabTranscript(session, tab.id);
+		if (!whole) return { error: { success: false, error: PARKED_TRANSCRIPT_UNREADABLE } };
+		const found = findRun(whole, { ...request, tabId: tab.id });
+		if (!('error' in found)) return found;
+	}
+	return null;
 }
 
 function tabNotFound(tabId: string | undefined): ChatShellCommandResult {
@@ -207,7 +227,9 @@ export async function runRemoteChatShellCommand(
 
 	if (request.action === 'run') return startRunOnce(session, request);
 
-	const found = findRun(session, request);
+	const inMemory = findRun(session, request);
+	const found = 'error' in inMemory ? await findParkedRun(session, request) : inMemory;
+	if (!found) return ('error' in inMemory && inMemory.error) || tabNotFound(request.tabId);
 	if ('error' in found) return found.error;
 	const { tab, entry } = found;
 
@@ -215,7 +237,8 @@ export async function runRemoteChatShellCommand(
 		// The card of a command on the agent's host says what was last read of it: read on.
 		if (entry.shellCommand.status === 'running') await followHostedShellCommand(entry.id);
 		const current = findRun(currentSession(session.id) ?? session, { ...request, runId: entry.id });
-		if ('error' in current) return current.error;
+		// A card read from a parked transcript ended long ago: what was read is what there is.
+		if ('error' in current) return readRun(tab, entry, request);
 		return readRun(current.tab, current.entry, request);
 	}
 

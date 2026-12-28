@@ -270,8 +270,8 @@ export function createProcessCoreApi() {
 			shellEnvVars?: Record<string, string>;
 			toolType?: string;
 			sessionCustomEnvVars?: Record<string, string>;
-			/** Leave out this machine's global and agent-level env (a login on a hosted agent's host). */
-			ownEnvOnly?: boolean;
+			/** Leave out the env configured on this computer (global and per provider). */
+			omitLocalEnv?: boolean;
 			cols?: number;
 			rows?: number;
 			sessionSshRemoteConfig?: {
@@ -391,9 +391,16 @@ export function createProcessCoreApi() {
 		 * Subscribe to process exit events.
 		 * `signal` is present only when the process was killed by a signal.
 		 * `neverStarted` is true only for an SSH terminal whose remote shell never started.
+		 * `canceled` is true when a person stopped the turn.
 		 */
 		onExit: (
-			callback: (sessionId: string, code: number, signal?: number, neverStarted?: boolean) => void
+			callback: (
+				sessionId: string,
+				code: number,
+				signal?: number,
+				neverStarted?: boolean,
+				canceled?: boolean
+			) => void
 		): (() => void) => subscribeIpc('process:exit', callback),
 
 		/**

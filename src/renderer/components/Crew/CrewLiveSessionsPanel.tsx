@@ -46,6 +46,7 @@ import type {
 	CrewPersonaProfile,
 	CrewTaskSession,
 } from '../../../shared/crew/types';
+import { tabLastLogAt } from '../../../shared/parkedTranscript';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import {
 	formatRelativeTime,
@@ -211,10 +212,7 @@ export function summarizeLiveSession(
 		lastActivityAt = thinkingStartTime;
 	}
 	for (const tab of tabs) {
-		const lastLog = tab.logs?.[tab.logs.length - 1];
-		if (lastLog && lastLog.timestamp > lastActivityAt) {
-			lastActivityAt = lastLog.timestamp;
-		}
+		lastActivityAt = Math.max(lastActivityAt, tabLastLogAt(tab) ?? 0);
 	}
 
 	// Find the most recent meaningful tool invocation across busy tabs (or active tab)

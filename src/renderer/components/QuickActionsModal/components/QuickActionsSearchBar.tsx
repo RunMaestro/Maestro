@@ -3,6 +3,7 @@ import { Search } from 'lucide-react';
 import type { Session, Theme } from '../../../types';
 import type { QuickActionMode } from '../types';
 import { EscCloseButton } from '../../ui/EscCloseButton';
+import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
 
 interface QuickActionsSearchBarProps {
 	theme: Theme;
@@ -33,6 +34,7 @@ export function QuickActionsSearchBar({
 	onKeyDown,
 	onClose,
 }: QuickActionsSearchBarProps) {
+	const studio = useSettingsStore(selectStudioEnabled);
 	return (
 		<div
 			className="p-4 border-b flex items-center gap-3"
@@ -59,7 +61,9 @@ export function QuickActionsSearchBar({
 							? `Move ${activeSession?.name || 'session'} to...`
 							: mode === 'agents'
 								? 'Jump to agent...'
-								: 'Type a command or jump to agent...'
+								: studio
+									? 'Find a thread or a command'
+									: 'Type a command or jump to agent...'
 					}
 					style={{ color: theme.colors.textMain }}
 					value={search}

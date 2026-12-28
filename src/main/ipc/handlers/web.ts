@@ -6,6 +6,7 @@
  * - web:broadcastAutoRunState: Broadcast AutoRun state to web clients
  * - web:claimAutoRunStart / web:releaseAutoRunStartClaim: Serialize Auto Run starts across clients
  * - web:takeOrphanedAutoRuns / web:abandonAutoRunReclaim: Hand a reloaded client back its runs
+ * - web:controlWizard: Act on an inline wizard that runs in a desktop window
  * - web:broadcastTabsChange: Broadcast tab changes to web clients
  * - web:broadcastSessionState: Broadcast session state changes to web clients
  * - live:broadcastActiveSession: Broadcast active session change
@@ -30,6 +31,7 @@ import { getAutoRunStateTracker, type AutoRunOwner } from '../../autorun/autorun
 import type { AutoRunBroadcastState } from '../../../shared/autoRunBroadcast';
 import type { BatchRunConfig } from '../../../shared/types';
 import type { AutoRunRemoteControl } from '../../../shared/autoRunRemote';
+import { parseWizardRemoteAction } from '../../../shared/wizardRemote';
 import type { SettingsStoreInterface } from '../../stores/types';
 import {
 	writeCliServerInfo,
@@ -357,6 +359,18 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 			const server = getWebServer();
 			if (!server) return { success: false, error: 'Host Auto Run owner is unavailable' };
 			return server.requestControlAutoRun(sessionId, control);
+		}
+	);
+	ipcMain.handle(
+		'web:controlWizard',
+		async (_, sessionId: unknown, tabId: unknown, request: unknown) => {
+			const action = parseWizardRemoteAction(request);
+			if (typeof sessionId !== 'string' || !sessionId || typeof tabId !== 'string' || !tabId)
+				return { success: false, error: 'The wizard action names no tab' };
+			if (!action) return { success: false, error: 'Unknown wizard action' };
+			const server = getWebServer();
+			if (!server) return { success: false, error: 'The desktop wizard is unavailable' };
+			return server.requestControlWizard(sessionId, tabId, action);
 		}
 	);
 

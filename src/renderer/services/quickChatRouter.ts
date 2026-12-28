@@ -1,3 +1,5 @@
+import { tabLastLogAt } from '../../shared/parkedTranscript';
+import { withTabTranscript } from './parkedTranscripts';
 import {
 	resolveHistorySession,
 	translationSessionTabs,
@@ -303,7 +305,7 @@ function routableTabs(session: Session, context: RouteContext): AITab[] {
 }
 
 function tabLastActiveAt(tab: AITab): number {
-	return tab.logs[tab.logs.length - 1]?.timestamp ?? tab.createdAt ?? 0;
+	return tabLastLogAt(tab) ?? tab.createdAt ?? 0;
 }
 
 /**
@@ -367,12 +369,14 @@ export async function routeQuickChatMessage(
 
 	for (const tab of routableTabs(session, context)) {
 		const key = `tab:${tab.id}`;
+		const whole = await withTabTranscript(session, tab.id);
+		const logs = whole?.aiTabs.find((item) => item.id === tab.id)?.logs ?? tab.logs;
 		targets.set(key, { kind: 'open', tabId: tab.id });
 		candidates.push({
 			key,
 			kind: 'open',
 			title: tab.name ?? '',
-			text: collectRouteText(tab.logs),
+			text: collectRouteText(logs),
 			lastActiveAt: tabLastActiveAt(tab),
 			current: tab.id === context.currentTabId,
 		});

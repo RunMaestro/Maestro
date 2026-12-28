@@ -1,5 +1,6 @@
 import { randomBytes, createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { DiscoverySource, ConnectionDescriptor } from '../../../shared/lite-discovery';
+import { DISCOVERY_PATH } from '../discovery/types';
 export const PROTOCOL = 'maestro-device-pairing/1';
 export type PairedDevicePurpose = 'lite' | 'federation';
 /** Explicit host approval grants full operator access to a revocable paired device. */
@@ -18,6 +19,8 @@ export const CONNECTION: ConnectionDescriptor = {
 	capabilities: CONNECTION_CAPABILITIES,
 };
 export const PAIR_PATH = '/.well-known/maestro/pairing';
+/** Every path the host serves to Lite outside the security token. */
+export const REMOTE_DESKTOP_PATHS: readonly string[] = [DISCOVERY_PATH, PAIR_PATH, CONNECT_PATH];
 export const DEVICE_CREDENTIAL_RE = /^[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43}$/;
 export const isValidDeviceCredential = (value: unknown): value is string =>
 	typeof value === 'string' && DEVICE_CREDENTIAL_RE.test(value);

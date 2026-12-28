@@ -22,12 +22,12 @@
 import path from 'path';
 import fs from 'fs/promises';
 import type { Dirent } from 'fs';
-import { Worker } from 'worker_threads';
 
 import { atomicWriteJson } from './atomic-json-store';
 import { getAppUserDataDir } from './app-user-data';
 import { captureException } from './sentry';
 import { ConcurrencyLimiter } from './concurrency';
+import { startWorkerThread } from './worker-isolation';
 import type { DirectorySizeLimits, DirectorySizeResult } from './directory-size-walk';
 
 /**
@@ -115,7 +115,9 @@ function walkOnWorkerThread(
 	limits: DirectorySizeLimits
 ): Promise<DirectorySizeResult> {
 	return new Promise((resolve, reject) => {
-		const worker = new Worker(WORKER_SCRIPT, { workerData: { dirPath, ignorePatterns, limits } });
+		const worker = startWorkerThread(WORKER_SCRIPT, {
+			workerData: { dirPath, ignorePatterns, limits },
+		});
 		// A count still running must not keep the app alive at quit.
 		worker.unref();
 		worker.once('message', resolve);

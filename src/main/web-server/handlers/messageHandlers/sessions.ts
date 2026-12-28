@@ -28,6 +28,7 @@ import {
 	type MessageHandlerFn,
 } from './shared';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
+import { resumeHandedTurns } from '../../../pianola/pianola-driver-host';
 
 /**
  * Known agent types for validation - derived from the canonical AGENT_IDS list.
@@ -606,6 +607,8 @@ export function handleListDesktopSessions(
 	// A missing callback is distinct from a valid snapshot with no open tabs.
 	// Treating both as an empty list could retire a scoped watch's baselines.
 	const capturedAt = Date.now();
+	// A worker of Pianola asks this every few seconds, so it also finds what a restart left.
+	if (client.cli) resumeHandedTurns(ctx.callbacks);
 	const awaitTabId = typeof message.awaitTabId === 'string' ? message.awaitTabId : undefined;
 	const snapshot = ctx.callbacks.listDesktopSessions?.(awaitTabId ? { awaitTabId } : undefined);
 	if (!snapshot) {

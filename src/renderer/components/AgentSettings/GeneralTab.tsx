@@ -28,6 +28,8 @@ import { FederatedSetting } from '../HostedAgentSettings/FederationFieldBadge';
 /** The name field of a form that names an agent. */
 interface GeneralTabNameProps {
 	name: string;
+	/** What the field is called. A Studio thread is not an agent. */
+	nameLabel?: string;
 	onNameChange: (value: string) => void;
 	nameError?: string;
 	nameInputRef?: Ref<HTMLInputElement>;
@@ -69,6 +71,7 @@ export function GeneralTab({
 	idPrefix,
 	lead,
 	name,
+	nameLabel = 'Agent Name',
 	onNameChange,
 	nameError,
 	nameInputRef,
@@ -96,7 +99,7 @@ export function GeneralTab({
 						ref={nameInputRef}
 						id={nameInputId}
 						theme={theme}
-						label="Agent Name"
+						label={nameLabel}
 						value={name ?? ''}
 						onChange={onNameChange}
 						placeholder=""

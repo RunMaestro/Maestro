@@ -19,6 +19,25 @@
 import { useMemo } from 'react';
 import Convert from 'ansi-to-html';
 import type { Theme } from '../../types';
+import { keepAnsiTextReadable, terminalMinimumContrast } from '../../utils/ansiContrast';
+
+/** `ansi-to-html` with the contrast correction the terminal pane gets from xterm. */
+class ReadableConvert extends Convert {
+	constructor(
+		private readonly theme: Theme,
+		options: ConstructorParameters<typeof Convert>[0]
+	) {
+		super(options);
+	}
+
+	override toHtml(data: string | readonly string[]): string {
+		return keepAnsiTextReadable(
+			super.toHtml(data as string),
+			this.theme.colors.textMain,
+			terminalMinimumContrast(this.theme)
+		);
+	}
+}
 
 /**
  * Build a converter bound to a theme's palette.
@@ -30,7 +49,7 @@ import type { Theme } from '../../types';
  */
 export function createAnsiConverter(theme: Theme): Convert {
 	const c = theme.colors;
-	return new Convert({
+	return new ReadableConvert(theme, {
 		fg: c.textMain,
 		bg: c.bgMain,
 		newline: false,

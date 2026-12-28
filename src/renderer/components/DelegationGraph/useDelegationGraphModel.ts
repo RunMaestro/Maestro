@@ -33,6 +33,7 @@ import {
 	type DelegationGraphScope,
 	type DelegationOffGraphAgent,
 } from '../../../shared/delegationGraph';
+import { readParkedTranscript } from '../../../shared/parkedTranscript';
 import { delegationRosterEquality } from '../../stores/sessionEquality';
 import { useSessionStore } from '../../stores/sessionStore';
 import type { Session } from '../../types';
@@ -106,13 +107,15 @@ function cachedTrafficEventsOfTab(
 	ownerId: string,
 	tab: DelegationTrafficTab
 ): readonly DelegationTrafficEvent[] {
-	const logs = tab.logs;
-	if (!Array.isArray(logs) || logs.length === 0) return NO_EVENTS;
+	// A parked tab holds no rows: its marker, replaced on every parking, stands in for them.
+	const source =
+		Array.isArray(tab.logs) && tab.logs.length > 0 ? tab.logs : readParkedTranscript(tab);
+	if (!source) return NO_EVENTS;
 	const askerId = tab.consultOrigin?.sourceSessionId;
-	const hit = trafficEventsCache.get(logs);
+	const hit = trafficEventsCache.get(source);
 	if (hit && hit.ownerId === ownerId && hit.askerId === askerId) return hit.events;
 	const events = delegationTrafficEventsOfTab(ownerId, tab);
-	trafficEventsCache.set(logs, { ownerId, askerId, events });
+	trafficEventsCache.set(source, { ownerId, askerId, events });
 	return events;
 }
 

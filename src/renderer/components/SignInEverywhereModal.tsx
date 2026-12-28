@@ -468,7 +468,7 @@ export function SignInEverywhereModal({
 						spawn={{
 							sshConfig: { enabled: true, remoteId: current.remoteId },
 							// This computer's account variables must not follow the login there.
-							ownEnvOnly: true,
+							omitLocalEnv: true,
 						}}
 						onStatusChange={handleTerminalStatus}
 						onExit={(exitCode) => dispatch({ type: 'login-ended', exitCode })}

@@ -1,7 +1,8 @@
 import React from 'react';
-import { render as rtlRender, screen, act } from '@testing-library/react';
+import { render as rtlRender, screen, act, fireEvent } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ReauthModal } from '../../../renderer/components/ReauthModal';
+import type { Session } from '../../../renderer/types';
 import type { AuthOutage } from '../../../renderer/stores/authOutageStore';
 import { providerAuthKey } from '../../../shared/providerAuthIdentity';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
@@ -84,11 +85,57 @@ beforeEach(() => {
 });
 
 describe('ReauthModal PTY lifecycle and SSH routing safety', () => {
+	const openLogin = (session: Session, startLogin = true) =>
+		render(
+			<ReauthModal
+				theme={mockTheme}
+				outage={createOutage()}
+				session={session}
+				startLogin={startLogin}
+				onClose={vi.fn()}
+			/>
+		);
+
+	// `claude /login` rewrites the credentials every agent shares, so a failed turn opening the
+	// dialog must not run it.
+	it('starts no login for a failed turn until Sign in is pressed', async () => {
+		openLogin(createMockSession({ id: 'sess-1', toolType: 'claude-code' }), false);
+		await flushSpawn();
+		expect(mockSpawnTerminalTab).not.toHaveBeenCalled();
+
+		fireEvent.click(screen.getByTestId('reauth-sign-in'));
+		await flushSpawn();
+		expect(mockSpawnTerminalTab).toHaveBeenCalledTimes(1);
+	});
+
+	it('asks again when the open dialog turns to another agent', async () => {
+		const dialog = (session: Session) => (
+			<LayerStackProvider>
+				<ReauthModal
+					theme={mockTheme}
+					outage={createOutage()}
+					session={session}
+					onClose={vi.fn()}
+				/>
+			</LayerStackProvider>
+		);
+		const { rerender } = rtlRender(
+			dialog(createMockSession({ id: 'sess-1', toolType: 'claude-code' }))
+		);
+		await flushSpawn();
+		fireEvent.click(screen.getByTestId('reauth-sign-in'));
+		await flushSpawn();
+		expect(mockSpawnTerminalTab).toHaveBeenCalledTimes(1);
+
+		rerender(dialog(createMockSession({ id: 'sess-2', toolType: 'claude-code' })));
+		await flushSpawn();
+		expect(screen.getByTestId('reauth-sign-in')).toBeTruthy();
+		expect(mockSpawnTerminalTab).toHaveBeenCalledTimes(1);
+	});
+
 	it('kills the login shell when the modal unmounts so no orphan PTY leaks', async () => {
 		const session = createMockSession({ id: 'sess-1' });
-		const { unmount } = render(
-			<ReauthModal theme={mockTheme} outage={createOutage()} session={session} onClose={vi.fn()} />
-		);
+		const { unmount } = openLogin(session);
 		await flushSpawn();
 		const ptySessionId: string = mockSpawnTerminalTab.mock.calls[0][0].sessionId;
 
@@ -99,9 +146,7 @@ describe('ReauthModal PTY lifecycle and SSH routing safety', () => {
 
 	it('uses an isolated reauth PTY key and holds the login command until the shell speaks', async () => {
 		const session = createMockSession({ id: 'sess-1', toolType: 'claude-code' });
-		render(
-			<ReauthModal theme={mockTheme} outage={createOutage()} session={session} onClose={vi.fn()} />
-		);
+		openLogin(session);
 		await flushSpawn();
 
 		const ptySessionId: string = mockSpawnTerminalTab.mock.calls[0][0].sessionId;
@@ -126,9 +171,7 @@ describe('ReauthModal PTY lifecycle and SSH routing safety', () => {
 			sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
 			remoteCwd: '/srv/project',
 		} as any);
-		render(
-			<ReauthModal theme={mockTheme} outage={createOutage()} session={session} onClose={vi.fn()} />
-		);
+		openLogin(session);
 		await flushSpawn();
 
 		expect(mockSpawnTerminalTab.mock.calls[0][0].sessionSshRemoteConfig).toMatchObject({
@@ -157,7 +200,7 @@ describe('ReauthModal PTY lifecycle and SSH routing safety', () => {
 
 		expect(screen.queryByTestId('reauth-profile-pill')).toBeNull();
 		expect(screen.getByTestId('reauth-host-env-note').textContent).toContain('Runs on box');
-		expect(mockSpawnTerminalTab.mock.calls[0][0]).toMatchObject({ ownEnvOnly: true });
+		expect(mockSpawnTerminalTab.mock.calls[0][0]).toMatchObject({ omitLocalEnv: true });
 		expect(mockSpawnTerminalTab.mock.calls[0][0].shellEnvVars).toBeUndefined();
 	});
 });
@@ -218,5 +261,55 @@ describe('ReauthModal for an agent on a paired station', () => {
 		await flushSpawn();
 		expect(screen.queryByTestId('reauth-login-blocked')).toBeNull();
 		expect(screen.getByTestId('reauth-host-command')).toBeTruthy();
+	});
+});
+
+// The host's own dialog opens on a screen nobody may be looking at, so the login runs from here.
+describe('ReauthModal for an agent only a Federation host knows', () => {
+	const hostAgent = {
+		...createMockSession({
+			id: 'h1',
+			name: 'Mail Watch',
+			toolType: 'claude-code',
+			customEnvVars: { CLAUDE_CONFIG_DIR: '/srv/.claude' },
+			sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' },
+		}),
+		onHost: 'Box',
+	};
+	const show = (session: typeof hostAgent & { hostEnv?: Record<string, string> } = hostAgent) =>
+		render(
+			<ReauthModal
+				theme={mockTheme}
+				outage={createOutage({ blocked: [{ sessionId: 'h1', tabIds: [], hostAgent: session }] })}
+				session={session}
+				onClose={vi.fn()}
+				startLogin
+			/>
+		);
+
+	it('runs the login on the host without the env configured on this computer', async () => {
+		useSettingsStore.setState({ shellEnvVars: { MY_TOKEN: 'local' } } as never);
+		mockGetCustomEnvVars.mockResolvedValue({ CLAUDE_CONFIG_DIR: '/Users/me/.claude-work' });
+		show();
+		await flushSpawn();
+		const spawn = mockSpawnTerminalTab.mock.calls[0][0];
+		expect(spawn.sessionSshRemoteConfig).toMatchObject({ enabled: true, remoteId: 'r1' });
+		expect(spawn.omitLocalEnv).toBe(true);
+		expect(spawn.shellEnvVars).toBeUndefined();
+		expect(mockGetCustomEnvVars).not.toHaveBeenCalled();
+	});
+
+	it('offers no resume, since the lost turn is on the host', async () => {
+		show();
+		await flushSpawn();
+		expect(screen.getByTestId('reauth-resume').textContent).toBe('Done');
+		expect(screen.getByTestId('reauth-modal').textContent).toContain('signed out on Box');
+	});
+
+	it('starts no login when the host says the agent uses an API key', async () => {
+		show({ ...hostAgent, hostEnv: { ANTHROPIC_API_KEY: 'withheld' } });
+		await flushSpawn();
+		expect(screen.getByTestId('reauth-login-blocked')).toBeTruthy();
+		expect(mockSpawnTerminalTab).not.toHaveBeenCalled();
 	});
 });

@@ -3,9 +3,9 @@
  *
  * Two states, one look, shared by `DataviewBlock` and `DataviewJsFrame`:
  * - First run (no result yet): `DataviewSkeleton`, ghost table rows that hold the block's space, with a
- *   "Calculating" pill pinned to the top right.
+ *   "Calculating" pill in the center.
  * - Refresh (a result is on screen and the index re-runs it): the result stays, dimmed, under a
- *   "Recalculating" pill in the same corner (`DataviewRefreshing`, or `useDataviewRefreshIndicator()` where
+ *   "Recalculating" pill in the same place (`DataviewRefreshing`, or `useDataviewRefreshIndicator()` where
  *   the content cannot be wrapped). The old result is never blanked. An inline value dims the same way
  *   without a pill (`DataviewInlineRefreshing`).
  *
@@ -53,37 +53,50 @@ export function useDataviewRefreshIndicator(refreshing: boolean): boolean {
 	return useDelayedFlag(refreshing, DATAVIEW_LOADING_PILL_DELAY_MS);
 }
 
-/** The spinner pill pinned to a block's top-right corner. Its parent must be positioned. */
+/**
+ * The spinner pill at the center of a block. Its parent must be positioned. The pill is sticky inside an
+ * overlay the size of the block, so a result taller than the pane keeps it on screen.
+ */
 export function DataviewCalculatingPill({ theme, label }: { theme: Theme; label: string }) {
 	return (
-		<span
-			data-dataview-pill=""
-			role="status"
-			aria-live="polite"
+		<div
 			style={{
 				position: 'absolute',
-				top: 4,
-				right: 4,
+				inset: 0,
 				zIndex: 1,
-				display: 'inline-flex',
+				display: 'flex',
 				alignItems: 'center',
-				gap: 6,
-				padding: '2px 10px',
-				borderRadius: 999,
-				border: `1px solid ${theme.colors.accent}`,
-				background: theme.colors.bgMain,
-				color: theme.colors.textMain,
-				fontSize: 11,
-				lineHeight: 1.6,
-				whiteSpace: 'nowrap',
-				boxShadow: '0 2px 10px rgba(0, 0, 0, 0.3)',
+				justifyContent: 'center',
 				pointerEvents: 'none',
 			}}
 		>
-			<Spinner size={11} color={theme.colors.accent} decorative />
-			{/* A static label: animated dots changed the pill's width; the spinner is the only motion. */}
-			<span>{label}</span>
-		</span>
+			<span
+				data-dataview-pill=""
+				role="status"
+				aria-live="polite"
+				style={{
+					position: 'sticky',
+					top: 8,
+					bottom: 8,
+					display: 'inline-flex',
+					alignItems: 'center',
+					gap: 6,
+					padding: '2px 10px',
+					borderRadius: 999,
+					border: `1px solid ${theme.colors.accent}`,
+					background: theme.colors.bgMain,
+					color: theme.colors.textMain,
+					fontSize: 11,
+					lineHeight: 1.6,
+					whiteSpace: 'nowrap',
+					boxShadow: '0 2px 10px rgba(0, 0, 0, 0.3)',
+				}}
+			>
+				<Spinner size={11} color={theme.colors.accent} decorative />
+				{/* A static label: animated dots changed the pill's width; the spinner is the only motion. */}
+				<span>{label}</span>
+			</span>
+		</div>
 	);
 }
 

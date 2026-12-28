@@ -6,6 +6,8 @@ export interface DeferredSessionContent {
 	commands?: true;
 	/** Cached metadata must not be treated as authoritative deletion evidence. */
 	ownerUnavailable?: true;
+	/** Time of the last omitted log row, so the browser can date and sort the agent. */
+	lastActivityAt?: number;
 }
 
 export const MAX_PERSISTED_SESSION_LOGS = 100;

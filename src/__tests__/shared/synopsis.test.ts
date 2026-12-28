@@ -458,6 +458,14 @@ describe('isFailedSynopsisResponse', () => {
 		expect(isFailedSynopsisResponse(synopsis)).toBe(false);
 	});
 
+	it('tells an agy quota notice from a short synopsis that names it after a colon', () => {
+		const failed = (text: string) => isFailedSynopsisResponse(text, 'antigravity');
+
+		expect(failed('Individual quota reached. Resets in 2h51m1s.')).toBe(true);
+		expect(failed('failed to generate: individual quota reached')).toBe(true);
+		expect(failed('Fixed: Model quota reached error in billing')).toBe(false);
+	});
+
 	it('accepts an ordinary short synopsis', () => {
 		expect(isFailedSynopsisResponse('**Summary:** Rebased rc onto main.')).toBe(false);
 	});

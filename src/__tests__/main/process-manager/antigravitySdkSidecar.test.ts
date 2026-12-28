@@ -9,6 +9,8 @@ const PYTHON =
 			!!candidate && spawnSync(candidate, ['--version'], { stdio: 'ignore' }).status === 0
 	) ?? '';
 const PYTHON_AVAILABLE = PYTHON !== '';
+/** Each test starts a real Python: 6 s on average on a Windows CI runner, and over 15 s at times. */
+const PYTHON_TEST_MS = 60_000;
 
 const STUB = String.raw`
 import sys, types
@@ -153,39 +155,58 @@ describe.skipIf(!PYTHON_AVAILABLE)('Antigravity SDK sidecar', () => {
 		return { code: completed.promise, texts };
 	}
 
-	it('emits a policy approval request and uses its single response', async () => {
-		const run = runSidecar(STUB, { permission_mode: 'standard' });
-		await expect(run.code).resolves.toBe(0);
-		expect(run.texts).toEqual(['APPROVED']);
-		child!.stdin.end();
-	}, 15_000);
+	it(
+		'emits a policy approval request and uses its single response',
+		async () => {
+			const run = runSidecar(STUB, { permission_mode: 'standard' });
+			await expect(run.code).resolves.toBe(0);
+			expect(run.texts).toEqual(['APPROVED']);
+			child!.stdin.end();
+		},
+		PYTHON_TEST_MS
+	);
 
-	it('carries the effort as the thinking level of a Gemini API model target', async () => {
-		const run = runSidecar(STUB + EFFORT_STUB, {
-			permission_mode: 'full',
-			model: 'gemini-4-neon',
-			effort: 'xhigh',
-		});
-		await expect(run.code).resolves.toBe(0);
-		expect(run.texts).toEqual(['gemini-4-neon GeminiAPIEndpoint EXTRA_HIGH TEXT']);
-		child!.stdin.end();
-	}, 15_000);
+	it(
+		'carries the effort as the thinking level of a Gemini API model target',
+		async () => {
+			const run = runSidecar(STUB + EFFORT_STUB, {
+				permission_mode: 'full',
+				model: 'gemini-4-neon',
+				effort: 'xhigh',
+			});
+			await expect(run.code).resolves.toBe(0);
+			expect(run.texts).toEqual(['gemini-4-neon GeminiAPIEndpoint EXTRA_HIGH TEXT']);
+			child!.stdin.end();
+		},
+		PYTHON_TEST_MS
+	);
 
-	it('carries the effort on a Vertex model target when Vertex is selected', async () => {
-		const run = runSidecar(
-			STUB + EFFORT_STUB,
-			{ permission_mode: 'full', model: 'gemini-4-hydrogen', effort: 'low' },
-			{ GOOGLE_GENAI_USE_VERTEXAI: 'true', GOOGLE_GENAI_USE_ENTERPRISE: 'false' }
-		);
-		await expect(run.code).resolves.toBe(0);
-		expect(run.texts).toEqual(['gemini-4-hydrogen VertexEndpoint LOW TEXT']);
-		child!.stdin.end();
-	}, 15_000);
+	it(
+		'carries the effort on a Vertex model target when Vertex is selected',
+		async () => {
+			const run = runSidecar(
+				STUB + EFFORT_STUB,
+				{ permission_mode: 'full', model: 'gemini-4-hydrogen', effort: 'low' },
+				{ GOOGLE_GENAI_USE_VERTEXAI: 'true', GOOGLE_GENAI_USE_ENTERPRISE: 'false' }
+			);
+			await expect(run.code).resolves.toBe(0);
+			expect(run.texts).toEqual(['gemini-4-hydrogen VertexEndpoint LOW TEXT']);
+			child!.stdin.end();
+		},
+		PYTHON_TEST_MS
+	);
 
-	it('passes a model with no effort through by name', async () => {
-		const run = runSidecar(STUB + EFFORT_STUB, { permission_mode: 'full', model: 'gemini-4-neon' });
-		await expect(run.code).resolves.toBe(0);
-		expect(run.texts).toEqual(['gemini-4-neon']);
-		child!.stdin.end();
-	}, 15_000);
+	it(
+		'passes a model with no effort through by name',
+		async () => {
+			const run = runSidecar(STUB + EFFORT_STUB, {
+				permission_mode: 'full',
+				model: 'gemini-4-neon',
+			});
+			await expect(run.code).resolves.toBe(0);
+			expect(run.texts).toEqual(['gemini-4-neon']);
+			child!.stdin.end();
+		},
+		PYTHON_TEST_MS
+	);
 });

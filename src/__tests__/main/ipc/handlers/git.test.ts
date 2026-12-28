@@ -2182,6 +2182,35 @@ describe('Git IPC handlers', () => {
 			expect(result).toEqual(expected);
 		});
 
+		it('reads text on the remote when sshRemoteId is provided', async () => {
+			mockSettingsStore.get.mockReturnValue([SSH_REMOTE]);
+			vi.mocked(remoteGit.execGitRemote).mockResolvedValue(ok('remote text'));
+
+			const result = await invoke(
+				'git:showFile',
+				'/test/repo',
+				'HEAD',
+				'src/a.ts',
+				'ssh-remote-123'
+			);
+
+			expect(remoteGit.execGitRemote).toHaveBeenCalledWith(['show', 'HEAD:src/a.ts'], {
+				sshRemote: SSH_REMOTE,
+				remoteCwd: '/test/repo',
+			});
+			expect(result).toEqual({ content: 'remote text' });
+		});
+
+		it('never reads this machine for a remote that is gone', async () => {
+			mockSettingsStore.get.mockReturnValue([]);
+			mockGit(ok('text of the local folder with the same path'));
+
+			expect(
+				await invoke('git:showFile', '/test/repo', 'HEAD', 'src/a.ts', 'missing-remote')
+			).toEqual({ error: 'SSH remote not found: missing-remote' });
+			expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
+		});
+
 		it.each([
 			{
 				label: 'should recognize image files and read them via the async buffer exec',
@@ -2387,7 +2416,35 @@ describe('Git IPC handlers', () => {
 				['rev-parse', '--show-toplevel'],
 				cwd
 			);
-			expect(result).toEqual(expected);
+			expect(result).toMatchObject(expected);
+		});
+
+		it('says where below the top the folder is', async () => {
+			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_command, args) =>
+				ok(args?.includes('--show-prefix') ? 'packages/api/\n' : '/work/repo\n')
+			);
+			expect(await invoke('git:getRepoRoot', '/work/repo/packages/api')).toEqual({
+				success: true,
+				root: '/work/repo',
+				prefix: 'packages/api/',
+			});
+		});
+
+		it('keeps the folder name exactly as it is', async () => {
+			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_command, args) =>
+				ok(args?.includes('--show-prefix') ? ' api/\n' : '/work/repo\n')
+			);
+			expect(await invoke('git:getRepoRoot', '/work/repo/ api')).toMatchObject({ prefix: ' api/' });
+		});
+
+		it('fails when the place in the repository cannot be read', async () => {
+			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_command, args) =>
+				args?.includes('--show-prefix') ? fail('fatal: timed out') : ok('/work/repo\n')
+			);
+			expect(await invoke('git:getRepoRoot', '/work/repo/api')).toMatchObject({
+				success: false,
+				error: 'Error: fatal: timed out',
+			});
 		});
 	});
 

@@ -15,6 +15,7 @@ import {
 	evaluateCustomKeyEvent,
 	buildTerminalSearchDecorations,
 } from '../../../renderer/components/XTerminal';
+import { terminalMinimumContrast } from '../../../renderer/utils/ansiContrast';
 import type { Theme } from '../../../shared/theme-types';
 import { createMockTheme } from '../../helpers/mockTheme';
 
@@ -411,5 +412,13 @@ describe('evaluateCustomKeyEvent', () => {
 			altKey: true,
 		});
 		expect(evaluateCustomKeyEvent(e)).toBe('passthrough');
+	});
+});
+
+describe('terminalMinimumContrast', () => {
+	it('keeps white-on-black output readable on a light theme, and leaves dark themes alone', () => {
+		expect(terminalMinimumContrast({ ...makeTheme(), mode: 'light' })).toBe(3);
+		expect(terminalMinimumContrast({ ...makeTheme(), mode: 'dark' })).toBe(1);
+		expect(terminalMinimumContrast({ ...makeTheme(), mode: 'vibe' })).toBe(1);
 	});
 });

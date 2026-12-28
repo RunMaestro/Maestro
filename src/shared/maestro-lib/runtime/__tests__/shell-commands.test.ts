@@ -37,6 +37,7 @@ function setup(agent: Partial<AgentRecord> = {}) {
 		listAgents: () => [record as AgentRecord],
 		getAgent: (id) => (id === 'a1' ? (record as AgentRecord) : undefined),
 		getTab: (_agentId, tabId) => (tabId === 't1' ? tab : undefined),
+		isTabParked: () => false,
 		appendTranscript: async (_agentId, _tabId, entries) => {
 			tab.logs.push(...entries);
 			return { ok: true, value: undefined } as never;

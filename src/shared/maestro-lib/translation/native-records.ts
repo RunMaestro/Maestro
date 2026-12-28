@@ -39,6 +39,26 @@ export function parseNativeLines(content: string): NativeLine[] {
 	});
 }
 
+/** One limitation for all the rows that do not parse, however many: a damaged file has thousands. */
+function malformedRecordLimitations(
+	rows: readonly NativeLine[],
+	tabId: string
+): PortableConversation['limitations'] {
+	const malformed = rows.filter((row) => row.malformed);
+	if (!malformed.length) return [];
+	return [
+		{
+			code: 'malformed-native-record',
+			severity: 'block',
+			tabId,
+			message:
+				malformed.length === 1
+					? `Native record ${malformed[0].index} cannot be parsed; original bytes are preserved.`
+					: `${malformed.length} of ${rows.length} native records cannot be parsed, the first at record ${malformed[0].index}; original bytes are preserved.`,
+		},
+	];
+}
+
 export function extractNativeConversation(
 	identity: TranslationIdentity,
 	tabId: string,
@@ -61,6 +81,7 @@ export function extractNativeConversation(
 		limitations: [],
 	};
 	const rows = parseNativeLines(bytes.toString('utf8'));
+	conversation.limitations.push(...malformedRecordLimitations(rows, tabId));
 	const lastBoundaryIndex = rows.reduce(
 		(last, row) =>
 			(
@@ -135,13 +156,6 @@ export function extractNativeConversation(
 	let hasCwdDrift = false;
 	for (const row of extractionRows) {
 		const entry = row.entry ?? { type: 'malformed', raw: row.line };
-		if (row.malformed)
-			conversation.limitations.push({
-				code: 'malformed-native-record',
-				severity: 'block',
-				tabId,
-				message: `Native record ${row.index} cannot be parsed; original bytes are preserved.`,
-			});
 		const payload =
 			identity.provider === 'codex' && entry.type === 'response_item'
 				? (entry.payload ?? {})
@@ -819,14 +833,9 @@ export function extractGrokConversation(
 			? (summary!.inherited_prefix_len as number)
 			: undefined;
 	const account = translationHash(identity.accountRoot);
+	conversation.limitations.push(...malformedRecordLimitations(rows, tabId));
 	for (const [position, row] of rows.entries()) {
 		const entry: Record<string, any> = row.entry ?? { type: 'malformed', raw: row.line };
-		if (row.malformed)
-			warn(
-				'malformed-native-record',
-				`Native record ${row.index} cannot be parsed; original bytes are preserved.`,
-				'block'
-			);
 		// ConversationItem rows carry no IDs. Position is the identity; checkpoints
 		// compare semantic hashes to detect a compaction or rewind rewriting the prefix.
 		const nativeId = `line:${row.index}`;

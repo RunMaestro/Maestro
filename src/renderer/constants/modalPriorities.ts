@@ -531,10 +531,10 @@ export const MODAL_PRIORITIES = {
 	/** Maestro Cue dashboard modal */
 	CUE_MODAL: 460,
 
-	/** Pianola dashboard modal (autonomous manager: rules + decision log) */
-	PIANOLA_MODAL: 459,
+	/** Pianola's "Choose agents to watch" dialog, opened from its workspace. */
+	PIANOLA_WATCH_PICKER: 459,
 
-	/** Pianola rule editor (above the Pianola dashboard so Escape closes it first) */
+	/** Pianola rule editor, opened from its workspace. */
 	PIANOLA_RULE_EDITOR: 461,
 
 	/** SSH Remote configuration modal (above settings) */
@@ -580,6 +580,9 @@ export const MODAL_PRIORITIES = {
 	/** Header git pill dropdown - above the modals it launches so Escape closes
 	 * the menu first. */
 	GIT_PILL_MENU: 220,
+
+	/** A "..." menu in Studio's review: Escape closes it, not the review under it. */
+	STUDIO_DIFF_MENU: 223,
 
 	/** Header voice pill dropdown. Above the HUD, so Escape closes the menu the
 	 * user just opened rather than ending the conversation underneath it - the

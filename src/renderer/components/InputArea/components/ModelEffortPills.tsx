@@ -2,7 +2,6 @@ import {
 	memo,
 	useEffect,
 	useLayoutEffect,
-	useMemo,
 	useRef,
 	useState,
 	type CSSProperties,
@@ -11,41 +10,30 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import type React from 'react';
-import { Check, Gauge, RefreshCw, Search, Sparkles } from 'lucide-react';
+import { Check, Gauge, RefreshCw, Sparkles } from 'lucide-react';
 import type { Theme } from '../../../types';
 import { ShortcutHint, shortcutSuffix } from '../../ui/ShortcutHint';
-import { StartTruncatedText } from '../../ui/StartTruncatedText';
 import { turnPillStyles } from '../../ui/TurnSettingPills';
 import { composerPillClass } from '../../ChatComposer/composerToggle';
 import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
-import {
-	DaybreakModelMark,
-	DaybreakSwitchRow,
-	daybreakNameOpacity,
-} from '../../shared/CodexDaybreak';
+import { DaybreakSwitchRow } from '../../shared/CodexDaybreak';
 import { useDaybreakSwitch } from '../../../hooks/agent/useCodexDaybreak';
 import type { CodexDaybreakControl } from '../../../../shared/codexCyberAccess';
-import { isImeComposing } from '../../../utils/ime';
 import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
 import { getAgentDisplayName } from '../../../../shared/agentMetadata';
-import { formatModelDisplayName } from '../../../utils/modelFamily';
+import {
+	studioEffortName,
+	studioModelName,
+	studioResolvedModelName,
+} from '../../../utils/modelFamily';
+import { COMPOSER_CARD } from '../../../utils/composerCard';
 import { useAnchoredMenuPosition } from '../../../hooks/ui/useAnchoredMenuPosition';
 import { useResizableModal } from '../../../hooks/ui/useResizableModal';
 import { ResizeHandles } from '../../ui/ResizeHandles';
 import { isAutoModel } from '../../../../shared/autoModel';
 import { modelChoiceLabel } from '../../../../shared/autoTurn';
-import {
-	buildModelWheelEntries,
-	parseModelWheelEntryId,
-	providerWheelEntryId,
-	sourceWheelEntryId,
-	typedModelTarget,
-} from '../../../utils/modelWheelEntries';
-import {
-	useModelSourceMenu,
-	type ModelSourceMenu,
-	type ModelSourceMenuBinding,
-} from '../../shared/ModelSourceDetails';
+import type { ModelSourceMenuBinding } from '../../shared/ModelSourceDetails';
+import { ModelChoices } from './ModelChoices';
 
 /** Remembered size of the composer's model menu (Settings > modal sizes). */
 const MODEL_MENU_RESIZE_KEY = 'composer-model-picker';
@@ -69,6 +57,7 @@ function AnchoredDropdownPortal({
 	ariaLabel,
 	portalAttr,
 	placement = 'above',
+	clearOf,
 	className,
 	alignOverride,
 	resizableDefaultSize,
@@ -81,6 +70,8 @@ function AnchoredDropdownPortal({
 	portalAttr: 'model' | 'effort';
 	/** Which side of the pill the menu opens on (see `menuPlacement`). */
 	placement?: 'above' | 'below';
+	/** A container of the pill the menu opens clear of (see `useAnchoredMenuPosition`). */
+	clearOf?: string;
 	className?: string;
 	/** Fixed edge to line the menu up with; omit to pick the side with more room. */
 	alignOverride?: 'start' | 'end';
@@ -101,11 +92,15 @@ function AnchoredDropdownPortal({
 		align,
 		gap: MENU_GAP,
 		contentKey,
+		clearOf,
 	});
 	const resizable = resizableDefaultSize !== undefined;
 	// The menu opens above its pill, so a drag grows it up, and right (`start`)
 	// or left (`end`), from the corner beside the pill. Its size is capped at the
 	// room there so a drag never pushes it off screen.
+	const clearTop =
+		(clearOf && anchorRef.current?.closest(clearOf)?.getBoundingClientRect().top) || undefined;
+	const topEdge = clearTop ?? anchorRect?.top ?? 0;
 	const resize = useResizableModal({
 		resizeKey: MODEL_MENU_RESIZE_KEY,
 		defaultSize: resizableDefaultSize ?? MODEL_MENU_MIN_SIZE,
@@ -118,10 +113,7 @@ function AnchoredDropdownPortal({
 							? anchorRect.right - MENU_VIEWPORT_PADDING
 							: viewportW - anchorRect.left - MENU_VIEWPORT_PADDING
 					),
-					height: Math.max(
-						MODEL_MENU_MIN_SIZE.height,
-						anchorRect.top - MENU_GAP - MENU_VIEWPORT_PADDING
-					),
+					height: Math.max(MODEL_MENU_MIN_SIZE.height, topEdge - MENU_GAP - MENU_VIEWPORT_PADDING),
 				}
 			: undefined,
 		anchor: align === 'end' ? 'bottom-right' : 'bottom-left',
@@ -148,10 +140,13 @@ function AnchoredDropdownPortal({
 		);
 	}, [resizable, ready, left, top, align]);
 
+	// The filter can shorten a menu and let it grow again. Above the pill it grows upwards, so
+	// where a short one stands says nothing about its room.
+	const cap = placement === 'above' && !clearOf ? window.innerHeight - 16 : maxHeight;
 	const position: CSSProperties =
 		resizable && pinned
 			? { ...resize.style, ...pinned }
-			: { left, top, maxHeight: Number.isFinite(maxHeight) ? maxHeight : undefined };
+			: { left, top, maxHeight: Number.isFinite(cap) ? cap : undefined };
 	return createPortal(
 		<div
 			ref={menuRef}
@@ -214,9 +209,10 @@ interface ModelEffortPillsProps {
 	modelSources?: ModelSourceMenuBinding;
 	currentEffort?: string;
 	provider?: string;
-	/** True when an inline CLI pill sits right beside this picker, so "Default model" avoids repeating the CLI name. */
-	providerShownBeside?: boolean;
 	lastReportedModel?: string;
+	/** What the CLI's own settings file picks when nothing here does, where Maestro reads it. */
+	cliDefaultModel?: string;
+	cliDefaultEffort?: string;
 	availableModels: string[];
 	/** Codex: the Daybreak switch and per-model support, or null to draw neither. */
 	daybreak?: CodexDaybreakControl | null;
@@ -281,8 +277,9 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	modelSources,
 	currentEffort,
 	provider,
-	providerShownBeside = false,
 	lastReportedModel,
+	cliDefaultModel,
+	cliDefaultEffort,
 	availableModels,
 	hiddenModelsNote,
 	daybreak,
@@ -304,17 +301,13 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	effortMenuRef,
 	menuAlign,
 }: ModelEffortPillsProps) {
-	const [typedModel, setTypedModel] = useState('');
 	const daybreakSwitch = useDaybreakSwitch(daybreak, currentModel ?? '', onDaybreakChange);
 	const modelTriggerRef = useRef<HTMLButtonElement>(null);
 	const effortTriggerRef = useRef<HTMLButtonElement>(null);
 	const effortListRef = useRef<HTMLDivElement>(null);
+	const [listedModels, setListedModels] = useState(availableModels.length);
 	// Reported models describe past execution, never the selection sent to the provider.
 	const studio = useSettingsStore(selectStudioEnabled);
-
-	useEffect(() => {
-		if (!modelMenuOpen) setTypedModel('');
-	}, [modelMenuOpen]);
 
 	useEffect(() => {
 		if (!effortMenuOpen) return;
@@ -328,52 +321,30 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 		});
 	}, [effortMenuOpen]);
 
-	const allModelOptions = useMemo(() => {
-		return availableModels.includes('') ? availableModels : ['', ...availableModels];
-	}, [availableModels]);
-	const filteredModels = useMemo(() => {
-		const q = typedModel.trim().toLowerCase();
-		// A saved custom ID belongs in the initial list, not in discovery's
-		// implicit substring matches when the user enters a different ID.
-		if (!q)
-			return currentModel && !allModelOptions.includes(currentModel)
-				? [currentModel, ...allModelOptions]
-				: allModelOptions;
-		return allModelOptions.filter((m) =>
-			(m ? `${m} ${modelChoiceLabel(m)}` : '(default)').toLowerCase().includes(q)
-		);
-	}, [allModelOptions, currentModel, typedModel]);
-	const MODEL_ROW_CAP = 60;
-	const displayedModels = useMemo(() => {
-		if (filteredModels.length <= MODEL_ROW_CAP) return filteredModels;
-		const head = filteredModels.slice(0, MODEL_ROW_CAP);
-		if (currentModel && filteredModels.includes(currentModel) && !head.includes(currentModel)) {
-			return [currentModel, ...head.slice(0, MODEL_ROW_CAP - 1)];
-		}
-		return head;
-	}, [filteredModels, currentModel]);
-
 	if (!isVisible) {
 		return null;
 	}
 
 	const styles = turnPillStyles(theme.colors);
-	const displayedModel = currentModel || (studio ? lastReportedModel : undefined);
+	const clearOf = studio ? COMPOSER_CARD : undefined;
+	const cliName = provider ? getAgentDisplayName(provider) : 'the CLI';
+	const inheritedModel = lastReportedModel || cliDefaultModel;
+	const displayedModel = currentModel || (studio ? inheritedModel : undefined);
+	const displayedEffort = currentEffort || cliDefaultEffort;
 	const modelLabel =
 		runOn ??
 		(studio
 			? displayedModel
-				? isAutoModel(displayedModel)
-					? modelChoiceLabel(displayedModel)
-					: formatModelDisplayName(displayedModel)
-				: providerShownBeside
-					? 'Default model'
-					: provider
-						? `${getAgentDisplayName(provider)} default`
-						: 'Provider default'
+				? studioResolvedModelName(currentModel, inheritedModel)
+				: provider
+					? `${cliName} default`
+					: 'Provider default'
 			: currentModel
 				? modelChoiceLabel(currentModel)
 				: 'default');
+	// What the "Default" row stands for, and who decides it when Maestro cannot know.
+	const inheritedNote = (name: string | undefined, what: string) =>
+		name ? `${name}, the last default seen from ${cliName}` : `${cliName} picks the ${what}`;
 	// Keep short version or variant suffixes intact at split-screen widths.
 	const suffixLength =
 		studio && modelLabel.length > 15
@@ -381,46 +352,38 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 			: 0;
 
 	const closeModelMenu = () => {
-		setTypedModel('');
 		setModelMenuOpen(false);
 		modelTriggerRef.current?.focus();
-	};
-	// A provider model (listed, typed or the default) runs the tab on its
-	// provider again: picking it must not leave a source in force that hides it.
-	const chooseProviderModel = (model: string) => {
-		onModelChange?.(model);
-		if (modelSources?.value.type === 'source') modelSources.onChange({ type: 'provider' });
-		closeModelMenu();
 	};
 	// Source pills say where the model runs; with no way to change it here, the
 	// tooltip and the menu point at Edit Agent.
 	const sourceFixedHere = runOn && !modelSources;
-	const menuProps: ModelMenuProps = {
-		theme,
-		models: displayedModels,
-		filteredCount: filteredModels.length,
-		totalCount: allModelOptions.length,
-		typedModel,
-		onType: setTypedModel,
-		onClose: closeModelMenu,
-		currentModel,
-		autoModelTitle,
-		daybreak,
-		onProviderModel: chooseProviderModel,
-	};
+	// Studio names a model by its family, so the tooltip holds the full ID and who chose it.
+	const modelOrigin = !studio
+		? undefined
+		: currentModel
+			? `This chat runs ${currentModel}`
+			: inheritedModel
+				? `${cliName} chose ${inheritedModel}`
+				: `${cliName} picks the model from its own settings`;
 	const modelTitle = sourceFixedHere
 		? `Model source: ${runOn}. This source overrides named provider models. Change the model source in Edit Agent > Models.`
 		: runOn
 			? `Model source: ${runOn}. Click to change${shortcutSuffix(shortcutKeys)}`
 			: isAutoModel(currentModel) && autoModelTitle
 				? `${autoModelTitle} Click to change${shortcutSuffix(shortcutKeys)}`
-				: `${modelPillTitle}${displayedModel ? `: ${displayedModel}` : ''}${shortcutSuffix(shortcutKeys)}`;
+				: modelOrigin
+					? `${modelOrigin}. ${modelPillTitle}${shortcutSuffix(shortcutKeys)}`
+					: `${modelPillTitle}${currentModel ? `: ${currentModel}` : ''}${shortcutSuffix(shortcutKeys)}`;
 
 	return (
 		<>
 			{(runOn ||
 				(onModelChange &&
-					(availableModels.length > 0 || modelSources || showModelPillWhenEmpty))) && (
+					(availableModels.length > 0 ||
+						modelSources ||
+						showModelPillWhenEmpty ||
+						(studio && !!displayedModel)))) && (
 				<div className="relative min-w-0 max-w-full" ref={modelMenuRef} data-tour="model-selector">
 					<button
 						ref={modelTriggerRef}
@@ -451,10 +414,11 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 							theme={theme}
 							anchorRef={modelTriggerRef}
 							alignOverride={menuAlign}
-							contentKey={displayedModels.length}
+							contentKey={listedModels}
 							ariaLabel="Choose model"
 							portalAttr="model"
 							placement={menuPlacement}
+							clearOf={clearOf}
 							// A resize grows the menu away from its pill and pins the edge
 							// beside it, which only works for a menu that opens above.
 							resizableDefaultSize={
@@ -471,7 +435,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 							<ShortcutHint
 								theme={theme}
 								keys={shortcutKeys ?? []}
-								label={studio ? 'Model & effort' : 'Model:'}
+								label={studio ? 'Model' : 'Model:'}
 								variant="row"
 								trailing={
 									onRefreshModels && (
@@ -508,11 +472,24 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 									className="border-b px-3 py-2"
 								/>
 							)}
-							{modelSources ? (
-								<ModelMenuWithSources {...menuProps} binding={modelSources} />
-							) : (
-								<ModelMenu {...menuProps} />
-							)}
+							<ModelChoices
+								theme={theme}
+								studio={studio}
+								availableModels={availableModels}
+								currentModel={currentModel}
+								defaultNote={inheritedNote(
+									inheritedModel && studioModelName(inheritedModel),
+									'model'
+								)}
+								autoModelTitle={autoModelTitle}
+								daybreak={daybreak}
+								modelSources={modelSources}
+								fill={menuPlacement === 'above'}
+								onListedChange={setListedModels}
+								onPick={onModelChange}
+								onPicked={closeModelMenu}
+								onKeyboardClose={closeModelMenu}
+							/>
 							{hiddenModelsNote && (
 								<p
 									className="border-t px-3 py-1.5 text-2xs"
@@ -539,10 +516,27 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 						aria-expanded={effortMenuOpen}
 						className={pickerClass}
 						style={styles.warning}
-						title={`Change effort level${shortcutSuffix(shortcutKeys)}`}
+						title={`${
+							studio && !displayedEffort
+								? `${cliName} picks the effort from its own settings. `
+								: ''
+						}Change effort level${shortcutSuffix(shortcutKeys)}`}
 					>
 						<Gauge className="w-3 h-3 shrink-0" />
-						<span>{currentEffort || (studio ? 'Effort' : 'default')}</span>
+						<span>
+							{!studio ? (
+								currentEffort || 'default'
+							) : displayedEffort ? (
+								<>
+									{studioEffortName(displayedEffort)}
+									<span data-studio-pill-tail> effort</span>
+								</>
+							) : (
+								<>
+									Effort: CLI<span data-studio-pill-tail> default</span>
+								</>
+							)}
+						</span>
 					</button>
 					{effortMenuOpen && (
 						<AnchoredDropdownPortal
@@ -553,18 +547,19 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 							portalAttr="effort"
 							alignOverride={menuAlign}
 							placement={menuPlacement}
-							className={studio ? 'w-[244px]' : 'w-[196px]'}
+							clearOf={clearOf}
+							className={studio ? 'w-[272px]' : 'w-[196px]'}
 						>
 							<ShortcutHint
 								theme={theme}
 								keys={shortcutKeys ?? []}
-								label={studio ? 'Model & effort' : 'Effort:'}
+								label={studio ? 'Effort' : 'Effort:'}
 								variant="row"
 							/>
 							<div
 								ref={effortListRef}
 								data-effort-list
-								className="max-h-64 overflow-y-auto scrollbar-thin flex flex-col"
+								className={`${studio ? 'max-h-[26rem]' : 'max-h-64'} overflow-y-auto scrollbar-thin flex flex-col`}
 								onKeyDown={(e) => {
 									const buttons = Array.from(
 										effortListRef.current?.querySelectorAll<HTMLButtonElement>(
@@ -622,7 +617,17 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 											<span className="w-3.5 shrink-0 flex items-center justify-center">
 												{isSelected && <Check className="w-3 h-3" aria-hidden="true" />}
 											</span>
-											<span className="truncate flex-1">{effort || '(default)'}</span>
+											<span className="truncate flex-1">
+												{studio ? studioEffortName(effort) : effort || '(default)'}
+											</span>
+											{studio && !effort && (
+												<span data-studio-default-note>
+													{inheritedNote(
+														cliDefaultEffort && studioEffortName(cliDefaultEffort),
+														'effort'
+													)}
+												</span>
+											)}
 										</button>
 									);
 								})}
@@ -634,256 +639,3 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 		</>
 	);
 });
-
-interface ModelMenuProps {
-	theme: Theme;
-	/** The provider's models left after the filter and the row cap, `''` for the agent default. */
-	models: readonly string[];
-	/** How many provider models the filter matched before the row cap. */
-	filteredCount: number;
-	/** How many provider models there are to filter. */
-	totalCount: number;
-	typedModel: string;
-	onType: (text: string) => void;
-	/** Close the menu and give the focus back to its pill. */
-	onClose: () => void;
-	currentModel?: string;
-	autoModelTitle?: string;
-	/** Codex: which provider rows carry a Daybreak mark. */
-	daybreak?: CodexDaybreakControl | null;
-	onProviderModel: (model: string) => void;
-	/** The source models under the provider's, when the menu lists them. */
-	sourceMenu?: ModelSourceMenu & { providerLabel: string };
-}
-
-/**
- * The open model menu: the filter, the provider's models, then each source's
- * under its name. The provider's are headed by the provider's name only while a
- * source group follows them, the way the Model field in Edit Agent draws them.
- * The arrow keys and Enter in the filter reach every row, whichever kind it is.
- */
-function ModelMenu({
-	theme,
-	models,
-	filteredCount,
-	totalCount,
-	typedModel,
-	onType,
-	onClose,
-	currentModel,
-	autoModelTitle,
-	daybreak,
-	onProviderModel,
-	sourceMenu,
-}: ModelMenuProps) {
-	const filterRef = useRef<HTMLInputElement>(null);
-	const listRef = useRef<HTMLDivElement>(null);
-	const selectedSpec = sourceMenu?.selectedSpec ?? null;
-	const { accent } = turnPillStyles(theme.colors);
-	const groups = sourceMenu?.groups ?? [];
-	const entries = buildModelWheelEntries(models, groups, (model) =>
-		model ? modelChoiceLabel(model) : '(default)'
-	);
-	// Held by id, so a source that answers late never moves the highlight.
-	const [highlightedId, setHighlightedId] = useState<string | null>(null);
-
-	useEffect(() => {
-		const frame = requestAnimationFrame(() => {
-			filterRef.current?.focus();
-			listRef.current?.querySelector('[aria-checked="true"]')?.scrollIntoView({ block: 'nearest' });
-		});
-		return () => cancelAnimationFrame(frame);
-	}, []);
-
-	useEffect(() => {
-		setHighlightedId(null);
-	}, [typedModel]);
-
-	const pick = (id: string) => {
-		const target = parseModelWheelEntryId(id);
-		if (target.kind === 'model') {
-			onProviderModel(target.model);
-			return;
-		}
-		sourceMenu?.onSelect(target.spec);
-		onClose();
-	};
-
-	const highlightedIdx = entries.findIndex((entry) => entry.id === highlightedId);
-	const moveHighlight = (step: 1 | -1) => {
-		if (entries.length === 0) return;
-		const from = highlightedIdx === -1 && step === -1 ? 0 : highlightedIdx;
-		const next = (from + step + entries.length) % entries.length;
-		setHighlightedId(entries[next].id);
-		listRef.current
-			?.querySelectorAll('[data-model-option]')
-			[next]?.scrollIntoView({ block: 'nearest' });
-	};
-
-	const onFilterKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-		e.stopPropagation();
-		if (e.key === 'Escape') {
-			onClose();
-			return;
-		}
-		if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-			e.preventDefault();
-			moveHighlight(e.key === 'ArrowDown' ? 1 : -1);
-			return;
-		}
-		if (e.key !== 'Enter' || isImeComposing(e)) return;
-		if (highlightedIdx !== -1) {
-			e.preventDefault();
-			pick(entries[highlightedIdx].id);
-			return;
-		}
-		const typed = typedModel.trim();
-		if (!typed) return;
-		// A source has not listed its models yet, so what was typed may be one of them.
-		if (entries.length === 0 && sourceMenu?.loading) return;
-		pick(typedModelTarget(typed, entries));
-	};
-
-	const header = (label: string) => (
-		<div
-			className="px-3 pt-2 pb-1 text-2xs font-bold uppercase tracking-wide"
-			style={{ color: theme.colors.textDim }}
-		>
-			{label}
-		</div>
-	);
-	const row = (
-		id: string,
-		label: string,
-		chosen: boolean,
-		extra?: {
-			title?: string;
-			testId?: string;
-			value?: string;
-			opacity?: number;
-			trailing?: ReactNode;
-		}
-	) => (
-		<button
-			key={id}
-			type="button"
-			role="menuitemradio"
-			aria-checked={chosen}
-			data-model-option=""
-			data-highlighted={id === highlightedId || undefined}
-			data-testid={extra?.testId}
-			data-value={extra?.value}
-			onMouseEnter={() => setHighlightedId(id)}
-			onClick={() => pick(id)}
-			className="w-full flex items-center gap-2 text-left px-3 py-1.5 text-xs font-mono whitespace-nowrap hover:bg-[var(--bg-hover-wash)] transition-colors"
-			style={
-				chosen
-					? accent
-					: {
-							color: theme.colors.textMain,
-							backgroundColor:
-								id === highlightedId ? 'var(--studio-active, var(--bg-hover-wash))' : undefined,
-						}
-			}
-			title={extra?.title ?? label}
-		>
-			<span className="w-3.5 shrink-0 flex items-center justify-center">
-				{chosen && <Check className="w-3 h-3" aria-hidden="true" />}
-			</span>
-			<span className="truncate flex-1" style={{ opacity: extra?.opacity }}>
-				{label}
-			</span>
-			{extra?.trailing}
-		</button>
-	);
-	return (
-		<>
-			<div
-				className="border-b px-2.5 py-1.5 flex items-center gap-1.5"
-				style={{ borderColor: theme.colors.border }}
-			>
-				<Search className="w-3 h-3 shrink-0 opacity-50" style={{ color: theme.colors.textDim }} />
-				<input
-					ref={filterRef}
-					type="text"
-					value={typedModel}
-					onChange={(e) => onType(e.target.value)}
-					onKeyDown={onFilterKeyDown}
-					placeholder={
-						totalCount > 15
-							? `Filter ${totalCount} models or type ID...`
-							: 'Filter or type a model ID...'
-					}
-					aria-label="Filter models or enter a custom model ID"
-					className="w-full bg-transparent text-xs font-mono outline-none placeholder:opacity-70"
-					style={{ color: theme.colors.textMain }}
-				/>
-			</div>
-			<div ref={listRef} className="flex-1 min-h-0 overflow-y-auto scrollbar-thin flex flex-col">
-				{sourceMenu && groups.length > 0 && models.length > 0 && header(sourceMenu.providerLabel)}
-				{models.map((model) => {
-					const chosen = model === (currentModel || '') && !selectedSpec;
-					return row(
-						providerWheelEntryId(model),
-						model ? modelChoiceLabel(model) : '(default)',
-						chosen,
-						{
-							title: isAutoModel(model) ? autoModelTitle : model || '(default)',
-							opacity: daybreakNameOpacity(daybreak, model),
-							trailing: <DaybreakModelMark theme={theme} control={daybreak} model={model} />,
-						}
-					);
-				})}
-				{filteredCount > models.length && (
-					<div className="px-3 py-1.5 text-2xs" style={{ color: theme.colors.textDim }}>
-						Showing {models.length} of {filteredCount} models. Type to filter.
-					</div>
-				)}
-				{groups.map((group) => (
-					<div key={group.label} data-testid="model-source-group">
-						{header(group.label)}
-						{group.options.map((option) =>
-							row(sourceWheelEntryId(option.value), option.label, option.value === selectedSpec, {
-								testId: 'model-source-option',
-								value: option.value,
-							})
-						)}
-					</div>
-				))}
-				{sourceMenu?.loading && (
-					<div className="px-3 py-2 text-xs" style={{ color: theme.colors.textDim }}>
-						Listing model sources...
-					</div>
-				)}
-				{filteredCount === 0 && groups.length === 0 && typedModel.trim() && (
-					<button
-						type="button"
-						onClick={() => onProviderModel(typedModel.trim())}
-						className="flex w-full items-center gap-1 whitespace-nowrap text-left px-3 py-2 text-xs font-mono focus-ring-inset hover:shadow-[inset_0_0_0_1px_currentColor]"
-						style={accent}
-						title={typedModel.trim()}
-					>
-						Use custom ID: <StartTruncatedText title={null}>{typedModel.trim()}</StartTruncatedText>
-					</button>
-				)}
-			</div>
-		</>
-	);
-}
-
-/**
- * {@link ModelMenu} with the agent's source models. Its own component so the
- * sources are asked for their models only while the menu is open.
- */
-function ModelMenuWithSources({
-	binding,
-	...props
-}: Omit<ModelMenuProps, 'sourceMenu'> & { binding: ModelSourceMenuBinding }) {
-	const menu = useModelSourceMenu(binding, props.typedModel);
-	return (
-		<ModelMenu
-			{...props}
-			sourceMenu={{ ...menu, providerLabel: getAgentDisplayName(binding.toolType) }}
-		/>
-	);
-}

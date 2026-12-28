@@ -32,6 +32,10 @@ const mockReadTokenHourPeaks = vi.fn();
 vi.mock('../../../../main/stats/token-hour-peaks', () => ({
 	readTokenHourPeaks: (...args: unknown[]) => mockReadTokenHourPeaks(...args),
 }));
+const mockReadTranscriptTokenTotals = vi.fn();
+vi.mock('../../../../main/stats/transcript-token-totals', () => ({
+	readTranscriptTokenTotals: (...args: unknown[]) => mockReadTranscriptTokenTotals(...args),
+}));
 
 // Mock global fetch
 const mockFetch = vi.fn();
@@ -320,12 +324,19 @@ describe('Leaderboard IPC Handlers', () => {
 				{ week: '2026-W51', busyMs: 1_800_000, agentBusyMs: 1_800_000, peakConcurrentAgents: 1 },
 			];
 			const counts = { consults: 4, dispatches: 2, groupChatRounds: 7, cueRuns: 31 };
+			const delegationDay = {
+				date: '2026-12-16',
+				interactive: { count: 9, durationMs: 9_000 },
+				autoRun: { count: 2, durationMs: 50_000 },
+				cue: { count: 3, durationMs: 10_000 },
+			};
 
 			afterEach(() => {
 				mockStatsDb.getTokenTotalsByAgentType.mockReset();
 				mockStatsDb.getActivityCounts.mockReset();
 				mockGetAgentActivityWeeks.mockReset();
 				mockReadTokenHourPeaks.mockReset();
+				mockReadTranscriptTokenTotals.mockReset();
 				mockGetDelegationByDay.mockReset();
 				mockSettingsStore.get.mockReset();
 			});
@@ -342,13 +353,14 @@ describe('Leaderboard IPC Handlers', () => {
 
 			it('sends lifetime tokens, the last eight ISO weeks and the delegation counts', async () => {
 				mockStatsDb.getTokenTotalsByAgentType.mockReturnValue(tokenRows);
+				mockReadTranscriptTokenTotals.mockReturnValue(tokenRows);
 				mockGetAgentActivityWeeks.mockReturnValue(weeks);
 				mockStatsDb.getActivityCounts.mockReturnValue(counts);
 
 				const { body } = await submitAndReadBody();
 
 				expect(body.tokenUsage).toEqual({
-					accountingVersion: 2,
+					accountingVersion: 3,
 					inputTokens: 1_400,
 					outputTokens: 600,
 					cacheReadTokens: 20_000,
@@ -379,19 +391,23 @@ describe('Leaderboard IPC Handlers', () => {
 				expect(body.delegationCounts).toEqual(counts);
 			});
 
+			it('sends no tokens before the first transcript count, and the rest still goes', async () => {
+				mockStatsDb.getTokenTotalsByAgentType.mockReturnValue(tokenRows);
+				mockReadTranscriptTokenTotals.mockReturnValue(null);
+				mockStatsDb.getActivityCounts.mockReturnValue(counts);
+
+				const { body } = await submitAndReadBody();
+
+				expect(body).not.toHaveProperty('tokenUsage');
+				expect(body.delegationCounts).toEqual(counts);
+			});
+
 			it('sends the all-time peaks from the stats DB and the stored high-water marks', async () => {
 				mockReadTokenHourPeaks.mockReturnValue({
 					maxOutputTokensPerHour: 400,
 					maxTokensPerHour: 2_500,
 				});
-				mockGetDelegationByDay.mockReturnValue([
-					{
-						date: '2026-12-16',
-						interactive: { count: 9, durationMs: 9_000 },
-						autoRun: { count: 2, durationMs: 50_000 },
-						cue: { count: 3, durationMs: 10_000 },
-					},
-				]);
+				mockGetDelegationByDay.mockReturnValue([delegationDay]);
 				mockSettingsStore.get.mockImplementation((key: string) =>
 					key === 'usageStats' ? { maxSimultaneousAutoRuns: 4, maxQueueDepth: 12 } : undefined
 				);
@@ -447,6 +463,7 @@ describe('Leaderboard IPC Handlers', () => {
 
 			it('omits a group that holds nothing and keeps the rest', async () => {
 				mockStatsDb.getTokenTotalsByAgentType.mockReturnValue([]);
+				mockReadTranscriptTokenTotals.mockReturnValue([]);
 				mockGetAgentActivityWeeks.mockReturnValue([]);
 				mockStatsDb.getActivityCounts.mockReturnValue(counts);
 				mockReadTokenHourPeaks.mockReturnValue({ maxOutputTokensPerHour: 0, maxTokensPerHour: 0 });
@@ -488,9 +505,11 @@ describe('Leaderboard IPC Handlers', () => {
 					throw new Error('stats DB not initialized');
 				};
 				mockStatsDb.getTokenTotalsByAgentType.mockImplementation(fail);
+				mockReadTranscriptTokenTotals.mockImplementation(fail);
 				mockGetAgentActivityWeeks.mockImplementation(fail);
 				mockStatsDb.getActivityCounts.mockImplementation(fail);
 				mockReadTokenHourPeaks.mockImplementation(fail);
+				mockGetDelegationByDay.mockImplementation(fail);
 
 				const { result, body } = await submitAndReadBody();
 
@@ -521,6 +540,52 @@ describe('Leaderboard IPC Handlers', () => {
 				expect(body).not.toHaveProperty('activityWeeks');
 				expect(body).not.toHaveProperty('delegationCounts');
 				expect(body).not.toHaveProperty('peaks');
+			});
+
+			it('reads the per-day delegation peaks once for an hour of submissions', async () => {
+				vi.useFakeTimers({ toFake: ['Date'] });
+				try {
+					mockReadTokenHourPeaks.mockReturnValue({
+						maxOutputTokensPerHour: 1,
+						maxTokensPerHour: 2,
+					});
+					mockGetDelegationByDay.mockReturnValue([delegationDay]);
+
+					await submitAndReadBody();
+					mockReadTokenHourPeaks.mockReturnValue({
+						maxOutputTokensPerHour: 3,
+						maxTokensPerHour: 4,
+					});
+					await submitAndReadBody();
+					expect(mockGetDelegationByDay).toHaveBeenCalledTimes(1);
+					// Only the day peaks are held; the other peaks stay current.
+					expect(JSON.parse(mockFetch.mock.calls[1][1].body).peaks).toMatchObject({
+						maxTokensPerHour: 4,
+						maxDelegatedMsPerDay: 60_000,
+						maxDelegationsPerDay: 5,
+					});
+
+					vi.setSystemTime(Date.now() + 61 * 60_000);
+					await submitAndReadBody();
+					expect(mockGetDelegationByDay).toHaveBeenCalledTimes(2);
+				} finally {
+					vi.useRealTimers();
+				}
+			});
+
+			it('reads the per-day delegation peaks again after a failed read', async () => {
+				mockReadTokenHourPeaks.mockReturnValue({ maxOutputTokensPerHour: 1, maxTokensPerHour: 2 });
+				mockGetDelegationByDay.mockImplementationOnce(() => {
+					throw new Error('stats DB not initialized');
+				});
+				mockGetDelegationByDay.mockReturnValue([delegationDay]);
+
+				const { result, body } = await submitAndReadBody();
+				expect(result.success).toBe(true);
+				expect(body).not.toHaveProperty('peaks');
+
+				await submitAndReadBody();
+				expect(JSON.parse(mockFetch.mock.calls[1][1].body).peaks.maxDelegationsPerDay).toBe(5);
 			});
 		});
 	});

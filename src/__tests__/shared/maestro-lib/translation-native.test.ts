@@ -883,6 +883,20 @@ describe('native-preserving extraction', () => {
 		);
 		expect(parseNativeLines(' {broken\n\n')).toMatchObject([{ malformed: true, entry: null }]);
 	});
+
+	it('reports thousands of malformed records as one limitation that counts them', () => {
+		const lines = [JSON.stringify({ uuid: 'a', type: 'unknown' }), ...Array(5000).fill('{broken')];
+		const bundle = extractNativeConversation(identity, 't', 's', Buffer.from(lines.join('\n')));
+		const malformed = bundle.limitations.filter((l) => l.code === 'malformed-native-record');
+		expect(malformed).toEqual([
+			expect.objectContaining({
+				severity: 'block',
+				tabId: 't',
+				message: expect.stringContaining('5000 of 5001 native records'),
+			}),
+		]);
+		expect(malformed[0].message).toContain('record 1;');
+	});
 });
 
 // Sanitized, synthetic Grok `ConversationItem` rows. No real session, account
@@ -1138,7 +1152,12 @@ describe('Grok native extraction', () => {
 			'sess',
 			grokSnapshot([{ type: 'user', content: 'ok' }, '{"type":"assistant",', '[1,2]'])
 		);
-		expect(blocking(malformed).filter((c) => c === 'malformed-native-record')).toHaveLength(2);
+		expect(malformed.limitations.filter((l) => l.code === 'malformed-native-record')).toEqual([
+			expect.objectContaining({
+				severity: 'block',
+				message: expect.stringContaining('2 of 3 native records'),
+			}),
+		]);
 		expect(malformed.records[1].native).toEqual({ type: 'malformed', raw: '{"type":"assistant",' });
 		const summaryCodes = (summary: Record<string, unknown> | null | string) =>
 			blocking(

@@ -9,6 +9,7 @@ import {
 	collectLifetimeConversations,
 	mergeObservedSessions,
 	scannedConversationId,
+	sumConversationTokens,
 	summarizeLifetimeUsage,
 	upgradeLegacyCodexEntry,
 } from '../../../../main/stats/lifetime-usage/lifetime-summary';
@@ -92,6 +93,44 @@ describe('scannedConversationId', () => {
 		expect(scannedConversationId('claude-code', '-Users-a/s0')).not.toBe(
 			scannedConversationId('claude-code', '-Users-b/s0')
 		);
+	});
+});
+
+describe('sumConversationTokens', () => {
+	it('totals only the named conversations, each once at its larger reading, per provider', () => {
+		const totals = sumConversationTokens(
+			cache({
+				providers: {
+					'claude-code': {
+						sessions: {
+							[`-Users-a/${ID}`]: entry({ costUsd: 2 }),
+							[`-Users-a/${OTHER}`]: entry({ inputTokens: 9_000 }),
+						},
+					},
+					codex: {
+						sessions: {
+							[`2026/10/11/rollout-2026-10-11T10-00-00-${THIRD}`]: entry({
+								cacheReadTokens: 40,
+								derivedVersion: 9,
+							}),
+						},
+					},
+				},
+				// The same conversation, seen further along by the dashboard.
+				observed: { seen: observed({ outputTokens: 25, costUsd: 3 }) },
+			}),
+			new Set([ID, THIRD])
+		);
+
+		expect(totals).toEqual([
+			expect.objectContaining({
+				agentType: 'claude-code',
+				inputTokens: 100,
+				outputTokens: 25,
+				costUsd: 3,
+			}),
+			expect.objectContaining({ agentType: 'codex', inputTokens: 100, cacheReadTokens: 40 }),
+		]);
 	});
 });
 

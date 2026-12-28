@@ -349,7 +349,7 @@ Route those launchers through `launchFromSettings()` in
 `src/renderer/utils/launchFromSettings.ts`:
 
 ```tsx
-onClick={() => launchFromSettings(() => useModalStore.getState().openModal('pianolaModal'))}
+onClick={() => launchFromSettings(() => useModalStore.getState().openModal('cueModal'))}
 ```
 
 It closes Settings and then runs the launcher, in that order. Keeping the order
@@ -2993,6 +2993,8 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **How much of the keyboard the user has mastered:** `collectBoundShortcuts()`, `countUsedBoundShortcuts()` in `src/renderer/constants/keyboardMastery.ts`
 - **Arrow-key navigation over a list or grid:** `useListNavigation()` in `src/renderer/hooks/keyboard/useListNavigation.ts`; `useGridColumnCount()` in `src/renderer/hooks/ui/useGridColumnCount.ts`; `handleTablistKeyDown()` in `src/renderer/utils/tablistKeys.ts`
 - **Cmd/Ctrl+Shift+[ / ] on a surface with its own tabs:** `useBracketTabCycle()` (a list of tabs) or `useBracketCycle()` (any other step) in `src/renderer/hooks/utils/useBracketTabCycle.ts`; never a hand-rolled keydown listener (a source-scan test fails on one).
+- **A collapsed panel's reopen rail:** `<CollapsedPanelRail>` in `src/renderer/components/ui/CollapsedPanelRail.tsx`
+- **A heading over a run of rows:** `<SectionHeader>` in `src/renderer/components/ui/SectionHeader.tsx`
 - **Bare `+` / `-` / `0` zoom on a surface:** `useScaleShortcuts(control, { enabled })` in `src/renderer/hooks/ui/useScaleShortcuts.ts`
 - **Keyboard navigation in a `<DualPaneFileEditor>` list:** built in: Up/Down walk the visible rows, Backspace/Delete raise `onDeleteItem`; pass `autoFocusList`, bump `listFocusToken` after a delete
 

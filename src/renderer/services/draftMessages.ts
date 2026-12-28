@@ -165,12 +165,13 @@ function clearDraft(sessionId: string, tab: AITab): void {
  * are expanded around the typed text (their screenshots after the staged
  * images, their page text kept out of `@mention` planning).
  */
-function buildDraftQueueItem(session: Session, tab: AITab): QueuedItem {
+function buildDraftQueueItem(session: Session, tab: AITab, byPerson: boolean): QueuedItem {
 	const typedText = draftMessageText(tab);
+	const typed = byPerson ? typedText : undefined;
 	const slashCommand = matchQueuedSlashCommand(session, typedText);
 	if (slashCommand) {
 		return {
-			...buildQueuedMessageItem({ session, tab, text: typedText, slashCommand: true }),
+			...buildQueuedMessageItem({ session, tab, text: typedText, typed, slashCommand: true }),
 			commandDescription: slashCommand.description,
 		};
 	}
@@ -182,11 +183,12 @@ function buildDraftQueueItem(session: Session, tab: AITab): QueuedItem {
 			session,
 			tab,
 			text: expanded.text,
+			typed,
 			images: [...stagedImages, ...expanded.images],
 			designPickPageText: expanded.pageText,
 		});
 	}
-	return buildQueuedMessageItem({ session, tab, text: typedText, images: stagedImages });
+	return buildQueuedMessageItem({ session, tab, text: typedText, typed, images: stagedImages });
 }
 
 /** Up-arrow recall with `texts` added, by the composer's rules: trimmed, no blanks, no immediate repeat. */
@@ -223,7 +225,9 @@ function resolveDrafts(
  */
 export function sendDraftMessages(
 	tabIds: readonly string[],
-	sessionId?: string
+	sessionId?: string,
+	/** The person sends them. A script sending an unsent draft says nothing in their name. */
+	byPerson = false
 ): DraftActionOutcome {
 	const { found, missing } = resolveDrafts(tabIds, sessionId);
 	const itemsBySession = new Map<string, QueuedItem[]>();
@@ -231,7 +235,7 @@ export function sendDraftMessages(
 	const commandTabIds = new Set<string>();
 	for (const { session, tab } of found) {
 		const items = itemsBySession.get(session.id) ?? [];
-		const item = buildDraftQueueItem(session, tab);
+		const item = buildDraftQueueItem(session, tab, byPerson);
 		if (item.type === 'command') commandTabIds.add(tab.id);
 		items.push(item);
 		itemsBySession.set(session.id, items);

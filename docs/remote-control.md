@@ -219,6 +219,7 @@ step. Choose **Tailscale** for its encrypted private network, **Local network
 (LAN)** when both computers share a trusted private network, or **Cloudflare Tunnel (HTTPS)**
 to connect from anywhere over `cloudflared` using an expiring invitation and QR code.
 Maestro's paired-device credential supplies application authorization across all three modes.
+To write your own client, see the [Device Pairing Protocol](/device-pairing-protocol).
 
 The normal control server stays loopback-only unless LAN access is enabled separately.
 Lite opens its consented private listener on the selected LAN or assigned Tailscale interface; sharing
@@ -274,7 +275,7 @@ the current access mode in **Manage access**, then choose the other type.
 **Requested access is full operator access:** chats, agents, terminals and
 read/write files. Approve only devices trusted with that access. A discovery result
 or Tailscale membership is not permission to control Maestro. The code expires
-after two minutes and has bounded attempts; final host confirmation remains required.
+after ten minutes and has bounded attempts; final host confirmation remains required.
 The requesting computer's OS hostname is supplied by its Lite main process; it is
 an identification hint, not proof of identity. Only one incoming prompt appears at
 a time. Cancelled, expired, replaced or shutdown requests dismiss their prompt, and
@@ -294,6 +295,10 @@ desktop/assets, API, files/media, Concerto and WebSockets. Direct requests requi
 both the selected destination socket and an eligible source: a current Tailscale
 peer for Tailscale, or a private address on the selected interface's subnet for LAN.
 Forwarded headers or a forged Host header cannot substitute for those checks.
+
+These paths answer only while Remote Desktop Access is on, and only over the connection
+type you turned on. At any other time they redirect to https://runmaestro.ai, like every
+request without the security token.
 Application access additionally requires a valid, non-revoked device credential.
 
 Lite checks up to 32 eligible online peers from its existing Tailscale network map,
@@ -563,7 +568,7 @@ By default, anyone who has the URL is in: the token in the URL is the whole cred
 What login changes:
 
 - **Attribution.** Every message sent from a signed-in browser is credited to that person: a pill on the History entry, a **sender** filter in the History panel, and a `user_name` column in the usage database. Turns typed at the desktop show no pill.
-- **Sign out** is in the Left Bar hamburger menu on the web interface.
+- **Sign out** is at the foot of the Left Bar hamburger menu on the web interface.
 - **Focus stays yours.** With several people connected, each browser keeps its own active agent and tab. Switching agents at the desktop or on another phone never moves your view. Streams, thinking indicators and History updates still arrive everywhere.
 
 What login does not change:

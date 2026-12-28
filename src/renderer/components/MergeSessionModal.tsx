@@ -26,6 +26,7 @@ import { useBracketTabCycle } from '../hooks/utils/useBracketTabCycle';
 import { useListNavigation } from '../hooks/keyboard/useListNavigation';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { formatTokensCompact } from '../utils/formatters';
+import { tabLastLogAt } from '../../shared/parkedTranscript';
 import { estimateTokensFromLogs } from '../../shared/formatters';
 import { ScreenReaderAnnouncement, useAnnouncement } from './Wizard/ScreenReaderAnnouncement';
 import { getTabDisplayName, visibleAiTabs } from '../utils/tabHelpers';
@@ -223,7 +224,9 @@ export function MergeSessionModal({
 						agentSessionId: tab.agentSessionId || undefined,
 						estimatedTokens: estimateTokensFromLogs(tab.logs),
 						lastActivity:
-							tab.logs.length > 0 ? Math.max(...tab.logs.map((l) => l.timestamp)) : tab.createdAt,
+							tab.logs.length > 0
+								? Math.max(...tab.logs.map((l) => l.timestamp))
+								: (tabLastLogAt(tab) ?? tab.createdAt),
 					});
 				}
 			}

@@ -23,8 +23,10 @@ import { useUIStore } from '../stores/uiStore';
 import { useFileExplorerStore } from '../stores/fileExplorerStore';
 import { useGroupChatStore } from '../stores/groupChatStore';
 import { useModalStore } from '../stores/modalStore';
+import { usePermissionRequestStore } from '../stores/permissionRequestStore';
 import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
 import { isPinnedSectionCollapsed } from '../utils/pinnedGroup';
+import { parseSessionId } from '../utils/sessionIdParser';
 import { aiTabFocusFields } from '../utils/tabFocusFields';
 import { requestSidebarReveal } from '../utils/sidebarReveal';
 import { findLeafByTabRef, focusPaneInSession } from '../utils/panelLayout';
@@ -149,6 +151,22 @@ export interface OpenAgentSettingsOptions {
 	 * Delegation Graph. Absent, the form opens on the tab it was last on.
 	 */
 	tab?: AgentSettingsTabId;
+}
+
+/**
+ * Studio: opening an agent that asks lands on the question, in the chat that asks it, with the
+ * keyboard there. Does nothing for one that does not ask.
+ */
+export function jumpToOpenRequest(sessionId: string): void {
+	const request = usePermissionRequestStore
+		.getState()
+		.queue.find((r) => parseSessionId(r.sessionId).baseSessionId === sessionId);
+	if (!request) return;
+	usePermissionRequestStore.setState({ focusRequestId: request.requestId });
+	jumpToAgent(sessionId, {
+		tabId: parseSessionId(request.sessionId).tabId ?? undefined,
+		stayInTiledGroup: true,
+	});
 }
 
 /** Open the Edit Agent modal for an agent (the per-agent settings pane). */

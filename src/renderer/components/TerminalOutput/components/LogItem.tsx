@@ -1,4 +1,4 @@
-import React, { useRef, useCallback, useLayoutEffect, useState, memo } from 'react';
+import React, { lazy, Suspense, useRef, useCallback, useLayoutEffect, useState, memo } from 'react';
 import {
 	ChevronDown,
 	ChevronUp,
@@ -25,7 +25,8 @@ import {
 } from '../../../utils/textProcessing';
 import { JumpToMessageTopButton } from '../../JumpToMessageTopButton';
 import { shortcutSuffix } from '../../ui/ShortcutHint';
-import { useSettingsStore } from '../../../stores/settingsStore';
+import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
+import { agentErrorCause } from '../../../utils/agentErrorReport';
 import { MarkdownRenderer } from '../../MarkdownRenderer';
 import { LogFilterControls } from '../../LogFilterControls';
 import { linkifyNode } from '../../../utils/linkify';
@@ -81,6 +82,11 @@ export const offscreenRowStyle = (estimatedHeight: number): React.CSSProperties 
 const OFFSCREEN_ROW_120 = offscreenRowStyle(120);
 const OFFSCREEN_ROW_80 = offscreenRowStyle(80);
 const OFFSCREEN_ROW_36 = offscreenRowStyle(36);
+
+/** Only a chat that Pianola writes in ever needs it. */
+const PianolaMark = lazy(() =>
+	import('../../PianolaDashboard/PianolaMark').then((m) => ({ default: m.PianolaMark }))
+);
 
 /**
  * Shallow content comparison for the nested subagent tool entries. Identity is
@@ -270,6 +276,7 @@ const LogItemInner = memo(
 		showTurnProvider,
 		steerRunContinues,
 		refusalSideStepRow,
+		awaitsApproval,
 		showSender,
 		codexDirectives,
 		codexFollowupTabId,
@@ -293,6 +300,7 @@ const LogItemInner = memo(
 		// Hover-only action controls are deferred until first pointer enter / focus
 		// so long transcripts do not keep ~35 hidden button/SVG DOM nodes per row.
 		const [actionsMounted, setActionsMounted] = useState(false);
+		const studio = useSettingsStore(selectStudioEnabled);
 		const showHoverActions = actionsMounted || deleteConfirmLogId === log.id;
 		const turnPillsRef = useRef<HTMLDivElement>(null);
 		const measureTurnPillsCollision = useCallback(() => {
@@ -474,9 +482,11 @@ const LogItemInner = memo(
 		const heldQuestion = isAIMode && isAnswerEntry(log) ? findHeldQuestion(log.text) : null;
 
 		const isUserMessage = log.source === 'user';
-		const isReversed = isUserMessage
-			? userMessageAlignment === 'left'
-			: userMessageAlignment === 'right';
+		// Which way a row on the agent's side runs. The delegation cards use this
+		// directly: a dispatch callback is stored as a user message, but it is the
+		// agent's own hand-off coming back.
+		const isAgentSideReversed = userMessageAlignment === 'right';
+		const isReversed = isUserMessage ? userMessageAlignment === 'left' : isAgentSideReversed;
 		// A message steered into a turn that was already running wears a header
 		// saying so. One the turn took (or may yet take) is also stitched to the
 		// entry above it; one taken as a follow-up stands alone.
@@ -606,6 +616,7 @@ const LogItemInner = memo(
 					index={index}
 					logId={log.id}
 					compact
+					reversed={isAgentSideReversed}
 					contentVisibility={OFFSCREEN_ROW_36}
 					timestamp={log.timestamp}
 					timestampTestId="agent-delegation-timestamp"
@@ -650,6 +661,7 @@ const LogItemInner = memo(
 					index={index}
 					logId={log.id}
 					compact
+					reversed={isAgentSideReversed}
 					contentVisibility={OFFSCREEN_ROW_36}
 					timestamp={log.timestamp}
 					fontFamily={fontFamily}
@@ -716,7 +728,12 @@ const LogItemInner = memo(
 					logId={log.id}
 					contentVisibility={OFFSCREEN_ROW_120}
 				>
-					<RetryStatusCard outageId={log.retryOutageId} theme={theme} fallbackText={log.text} />
+					<RetryStatusCard
+						outageId={log.retryOutageId}
+						theme={theme}
+						fallbackText={log.text}
+						sessionId={sessionId}
+					/>
 				</LogCardRow>
 			);
 		}
@@ -747,6 +764,56 @@ const LogItemInner = memo(
 				? `color-mix(in srgb, ${sideStepColor} 20%, ${theme.colors.bgSidebar})`
 				: `color-mix(in srgb, ${sideStepColor} 10%, ${theme.colors.bgActivity})`
 			: undefined;
+
+		const jumpToTop = showHoverActions && (
+			<JumpToMessageTopButton
+				scrollContainerRef={scrollContainerRef}
+				messageRef={logItemRef}
+				evaluateOnMount
+				theme={theme}
+			/>
+		);
+		// What the turn ran under. Studio adds it to the row that says when and how long.
+		const showsTurnPills =
+			!crossAgent &&
+			log.source !== 'user' &&
+			Boolean(
+				(isClaudeCode && showProviderModePill) ||
+				showTurnProvider ||
+				log.turnModel ||
+				log.turnEffort ||
+				log.turnRunOn ||
+				log.turnAuto
+			);
+		const turnPills = showsTurnPills && (
+			<>
+				{isClaudeCode &&
+					showProviderModePill &&
+					(() => {
+						const { label, title } = getTokenSourcePill({
+							mode: log.renderStyle === 'text-stream' ? 'interactive' : 'api',
+							adaptive: isAdaptiveMode,
+						});
+						return (
+							<span
+								className="text-2xs px-1.5 py-0.5 rounded shrink-0 whitespace-nowrap"
+								style={turnPillStyles(theme.colors).accent}
+								title={title}
+							>
+								{label}
+							</span>
+						);
+					})()}
+				<TurnSettingPills
+					theme={theme}
+					provider={showTurnProvider ? log.turnProvider : undefined}
+					model={log.turnModel}
+					effort={log.turnEffort}
+					runOn={log.turnRunOn}
+					auto={log.turnAuto}
+				/>
+			</>
+		);
 
 		return (
 			<div
@@ -814,6 +881,7 @@ const LogItemInner = memo(
 							{formatTurnDuration(responseDurationMs)}
 						</div>
 					)}
+					{studio && turnPills && <div data-studio-turn-pills>{turnPills}</div>}
 				</div>
 				{isStitchedSteer && (
 					<SteerTurnConnector
@@ -874,6 +942,11 @@ const LogItemInner = memo(
 						<div className="flex mb-1.5">
 							<OriginHostPill hostname={log.sentFrom} theme={theme} titlePrefix="Sent from" />
 						</div>
+					)}
+					{log.byPianola && isUserMessage && (
+						<Suspense fallback={null}>
+							<PianolaMark decisionId={log.byPianola} theme={theme} />
+						</Suspense>
 					)}
 					{isSteered && <SteeredMessageHeader state={log.steerState} theme={theme} />}
 					{isUserMessage && isAIMode && log.autoDrive && (
@@ -972,7 +1045,11 @@ const LogItemInner = memo(
 							</div>
 							<div className="text-sm" style={{ color: theme.colors.textMain }}>
 								<MarkdownRenderer
-									content={withoutFailureScreen(log.text)}
+									content={
+										studio && log.agentError
+											? agentErrorCause(log.agentError)
+											: withoutFailureScreen(log.text)
+									}
 									theme={theme}
 									onCopy={copyToClipboard}
 									fileTree={fileTree}
@@ -984,7 +1061,11 @@ const LogItemInner = memo(
 									chatMath
 								/>
 							</div>
-							{!!(log.agentError?.parsedJson || log.agentError?.failureScreen) &&
+							{!!(
+								log.agentError?.parsedJson ||
+								log.agentError?.failureScreen ||
+								(studio && log.agentError?.raw?.exitCode !== undefined)
+							) &&
 								onShowErrorDetails && (
 									<button
 										onClick={() => onShowErrorDetails(log.agentError!)}
@@ -1119,6 +1200,8 @@ const LogItemInner = memo(
 								theme={theme}
 								ansiConverter={ansiConverter}
 								onFileClick={onFileClick}
+								sshRemoteId={sshRemoteId}
+								awaitsApproval={awaitsApproval}
 							/>
 							{/* Subagent tool calls (claude-code Task): collapsed behind a
 							    count, expanded in place under the parent badge. */}
@@ -1148,6 +1231,7 @@ const LogItemInner = memo(
 													theme={theme}
 													ansiConverter={ansiConverter}
 													onFileClick={onFileClick}
+													sshRemoteId={sshRemoteId}
 												/>
 											))}
 										</div>
@@ -1387,61 +1471,24 @@ const LogItemInner = memo(
 					    replaces it. On hover the row fades out only when it overlaps the
 					    hover-revealed footer controls (narrow bubbles): handleRowMouseEnter
 					    measures and sets `data-collides`. On a wide bubble it stays put. */}
-					{!crossAgent &&
-						log.source !== 'user' &&
-						((isClaudeCode && showProviderModePill) ||
-							showTurnProvider ||
-							log.turnModel ||
-							log.turnEffort ||
-							log.turnRunOn ||
-							log.turnAuto) && (
-							<div
-								ref={turnPillsRef}
-								className="absolute bottom-2 left-1/2 -translate-x-1/2 flex items-center gap-1 max-w-[60%] pointer-events-none select-none transition-opacity duration-150 group-hover:data-[collides]:opacity-0"
-								data-testid="turn-attribution-pills"
-							>
-								{isClaudeCode &&
-									showProviderModePill &&
-									(() => {
-										const { label, title } = getTokenSourcePill({
-											mode: log.renderStyle === 'text-stream' ? 'interactive' : 'api',
-											adaptive: isAdaptiveMode,
-										});
-										return (
-											<span
-												className="text-2xs px-1.5 py-0.5 rounded shrink-0 whitespace-nowrap"
-												style={turnPillStyles(theme.colors).accent}
-												title={title}
-											>
-												{label}
-											</span>
-										);
-									})()}
-								<TurnSettingPills
-									theme={theme}
-									provider={showTurnProvider ? log.turnProvider : undefined}
-									model={log.turnModel}
-									effort={log.turnEffort}
-									runOn={log.turnRunOn}
-									auto={log.turnAuto}
-								/>
-							</div>
-						)}
-					{/* Jump to top of this message - bottom left corner */}
-					{showHoverActions && (
-						<JumpToMessageTopButton
-							scrollContainerRef={scrollContainerRef}
-							messageRef={logItemRef}
-							evaluateOnMount
-							theme={theme}
-						/>
+					{!studio && turnPills && (
+						<div
+							ref={turnPillsRef}
+							className="absolute bottom-2 left-1/2 -translate-x-1/2 flex items-center gap-1 max-w-[60%] pointer-events-none select-none transition-opacity duration-150 group-hover:data-[collides]:opacity-0"
+							data-testid="turn-attribution-pills"
+						>
+							{turnPills}
+						</div>
 					)}
+					{/* Jump to top of this message - bottom left corner */}
+					{!studio && jumpToTop}
 					{/* Action buttons - bottom right corner */}
 					<div
 						className="absolute bottom-2 right-2 flex items-center gap-1"
 						style={{ transition: 'opacity 0.15s ease-in-out' }}
 						data-message-footer-control
 					>
+						{studio && jumpToTop}
 						{/* Markdown toggle button - available on both user and assistant
 						    messages in AI mode for consistent UX (#622). */}
 						{showHoverActions && isAIMode && (
@@ -1461,7 +1508,7 @@ const LogItemInner = memo(
 						{/* Replay button for user messages in AI mode */}
 						{showHoverActions && isUserMessage && isAIMode && onReplayMessage && (
 							<LogHoverActionButton
-								onClick={() => onReplayMessage(log.text, log.images)}
+								onClick={() => onReplayMessage(log.text, log.images, log.typed)}
 								color={theme.colors.textDim}
 								title="Replay message"
 							>
@@ -1648,8 +1695,10 @@ const LogItemInner = memo(
 			prevProps.log.steerState === nextProps.log.steerState &&
 			prevProps.steerRunContinues === nextProps.steerRunContinues &&
 			prevProps.refusalSideStepRow === nextProps.refusalSideStepRow &&
+			prevProps.awaitsApproval === nextProps.awaitsApproval &&
 			prevProps.showSender === nextProps.showSender &&
 			prevProps.log.sentFrom === nextProps.log.sentFrom &&
+			prevProps.log.byPianola === nextProps.log.byPianola &&
 			prevProps.log.renderStyle === nextProps.log.renderStyle &&
 			prevProps.log.turnProvider === nextProps.log.turnProvider &&
 			prevProps.log.contextTranslation === nextProps.log.contextTranslation &&

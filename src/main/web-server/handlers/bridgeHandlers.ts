@@ -278,7 +278,7 @@ export function installWebContentsBridgeHook(broadcastService: BroadcastService)
 	notifyConnectedClientsListeners(broadcastService.hasConnectedClients?.() ?? false);
 	broadcastSink = (channel, args, sparseArgs, audience) => {
 		const frame = {
-			type: 'bridge.event',
+			type: 'bridge.event' as const,
 			channel,
 			args,
 			timestamp: Date.now(),
@@ -391,6 +391,12 @@ const CLI_DENIED_PIANOLA_CHANNELS: readonly string[] = [
 	'pianola:resolve-decision',
 	'pianola:review-suggestion',
 	'pianola:apply-suggestion',
+	'pianola:approve-plan-task',
+	'pianola:set-aside-file',
+	'pianola:set-judge-answers',
+	'pianola:note-attention',
+	'pianola:change-decided',
+	'pianola:set-reader',
 ];
 
 /** Whether a `crew:settings-set` call would move Crew's folders or, from a browser, its model server. */

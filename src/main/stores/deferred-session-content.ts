@@ -21,6 +21,12 @@ import { unloadedFileTreeState } from '../../shared/fileTreeCache';
 import { canonicalJson } from '../../shared/canonicalJson';
 import { isSparseRow } from '../../shared/sessionPersistenceMerge';
 import {
+	PARKED_TRANSCRIPT_UNREADABLE,
+	isTranscriptParked,
+	readParkedTranscript,
+	tabLastLogAt,
+} from '../../shared/parkedTranscript';
+import {
 	MAX_PERSISTED_AI_COMMAND_HISTORY,
 	mergeDeferredItems,
 	mergeDeferredLogs,
@@ -32,6 +38,8 @@ type StoredAiTab = {
 	id: string;
 	logs: { id?: string; timestamp?: number; source?: string; shellCommand?: unknown }[];
 	documentOrigin?: { path: string };
+	/** Where the rows are while the tab is idle and hidden (`src/shared/parkedTranscript.ts`). */
+	parkedTranscript?: unknown;
 };
 
 type StoredFileTab = {
@@ -321,6 +329,27 @@ function mapStoredAiTabs(
 	};
 }
 
+/**
+ * `session` with one stored tab's parked transcript loaded into it. The same record when the tab is
+ * not parked. A load that fails rejects, so nobody reads the tab as an empty conversation.
+ */
+export async function withStoredTabTranscript(
+	session: StoredSession | undefined,
+	tabId: string | null,
+	unpark: (tab: StoredAiTab) => Promise<StoredAiTab>
+): Promise<StoredSession | undefined> {
+	const tab = session && tabId ? findStoredAiTab(session, tabId) : undefined;
+	if (!session || !tab || !isTranscriptParked(tab)) return session;
+	const whole = await unpark(tab);
+	return mapStoredAiTabs(session, (held) => (held === tab ? whole : held));
+}
+
+/** A client's tab with the host's parked marker put back: clients never see it, so never send it. */
+function keepHostParkedMarker<T extends StoredAiTab>(tab: T, hostTab: StoredAiTab | undefined): T {
+	if (!hostTab || !isTranscriptParked(hostTab) || isTranscriptParked(tab)) return tab;
+	return { ...tab, parkedTranscript: hostTab.parkedTranscript };
+}
+
 /** Find an AI tab by id: open, closed with messages still queued, or snoozed. */
 export function findStoredAiTab(session: StoredSession, tabId: string): StoredAiTab | undefined {
 	const held: StoredAiTab[] = [...(session.aiTabs ?? []), ...(session.orphanedThinkingTabs ?? [])];
@@ -343,10 +372,15 @@ function projectWebSessionCore(
 	shouldIncludeFileContentHash: (tab: StoredFileTab) => boolean
 ): StoredSession {
 	const tabIds: string[] = [];
+	let lastActivityAt = 0;
 	const projected = mapStoredFileTabs(
 		mapStoredAiTabs(session, (tab) => {
 			tabIds.push(tab.id);
-			return { ...tab, logs: [] };
+			lastActivityAt = Math.max(lastActivityAt, tabLastLogAt(tab) ?? 0);
+			// Where the host keeps the rows is the host's business: a client loads them from its
+			// owning window either way, and must not write a marker back.
+			const { parkedTranscript: _parkedTranscript, ...clientTab } = tab;
+			return { ...clientTab, logs: [] };
 		}),
 		(tab) => projectFileTabForTransport(tab, shouldIncludeFileContentHash(tab))
 	);
@@ -357,6 +391,8 @@ function projectWebSessionCore(
 		let earliest = Infinity;
 		for (const tab of session.aiTabs ?? []) {
 			if (tab.createdAt) earliest = Math.min(earliest, tab.createdAt);
+			const parkedFrom = readParkedTranscript(tab)?.firstAt;
+			if (parkedFrom) earliest = Math.min(earliest, parkedFrom);
 			for (const log of tab.logs ?? []) {
 				if (log.timestamp) earliest = Math.min(earliest, log.timestamp);
 			}
@@ -396,7 +432,11 @@ function projectWebSessionCore(
 		shellLogs: [],
 		agentCommands: undefined,
 		aiCommandHistory: undefined,
-		deferredContent: { tabIds, commands: true } satisfies DeferredSessionContent,
+		deferredContent: {
+			tabIds,
+			commands: true,
+			...(lastActivityAt ? { lastActivityAt } : {}),
+		} satisfies DeferredSessionContent,
 	};
 }
 
@@ -429,7 +469,8 @@ export function projectWebSessionForBroadcast(
  * The deferred pieces of one stored agent: a tab's transcript, the
  * session-level command content, or both. Throws when the agent or the tab is
  * gone, so the browser keeps its marker and can retry instead of treating
- * "no longer exists" as "empty".
+ * "no longer exists" as "empty". Throws for the same reason when the tab's rows
+ * are still parked: the caller loads them first (`withStoredTabTranscript()`).
  */
 export function readDeferredContent(
 	session: StoredSession | undefined,
@@ -440,6 +481,7 @@ export function readDeferredContent(
 	if (!session) throw new Error(`Agent ${sessionId} no longer exists`);
 	const tab = tabId ? findStoredAiTab(session, tabId) : undefined;
 	if (tabId && !tab) throw new Error(`Tab ${tabId} no longer exists`);
+	if (isTranscriptParked(tab)) throw new Error(PARKED_TRANSCRIPT_UNREADABLE);
 	return {
 		...(tab ? { logs: tab.logs ?? [] } : {}),
 		...(includeCommands
@@ -627,6 +669,7 @@ export function keepHostTabLogs(
 		// history hydration or refreshed on mobile).
 		if (
 			hostLogs.length === 0 &&
+			!isTranscriptParked(hostTab) &&
 			seen.size === 0 &&
 			Boolean(effectiveAgentSessionId) &&
 			(tab.logs?.length ?? 0) > 0
@@ -645,7 +688,7 @@ export function keepHostTabLogs(
 			return !!before && canonicalJson(before) !== canonicalJson(log);
 		});
 		return {
-			...tab,
+			...keepHostParkedMarker(tab, hostTab),
 			logs: mergeDeferredLogs(
 				hostLogs.filter((log) => sent.has(log.id) || !seen.has(log.id)),
 				commands
@@ -688,7 +731,7 @@ export function mergeDeferredSessionContent(
 			return undefined;
 		}
 		return {
-			...tab,
+			...keepHostParkedMarker(tab, previousTab),
 			logs: trimPersistedTabLogs(tab, mergeDeferredLogs(previousTab.logs, tab.logs)),
 		};
 	});

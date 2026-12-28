@@ -9,7 +9,8 @@
  * other two), so an old-shape sender still works. Every new field is optional:
  * `tabId` names the source tab (default: the agent's active AI tab, which is
  * what the menu acts on), `targetTabId` the merge target's tab (default: the
- * target agent's active AI tab), and `background` asks for no view change.
+ * target agent's active AI tab), `newAgent` puts a merge in a new agent instead
+ * of the target tab, and `background` asks for no view change.
  *
  * The preview is its OWN message, not a flag on `summarize_context`: a desktop
  * that predates it ignores a field it does not know, so a preview asked for with
@@ -68,6 +69,11 @@ export interface TabContextOpRequest {
 	targetSessionId?: string;
 	/** merge only: the tab the context goes into. Absent means the target's active AI tab. */
 	targetTabId?: string;
+	/**
+	 * merge only: combine the source and target tabs into a new agent and leave
+	 * both as they were (`--new-agent`). Opt-in only: a literal `true`.
+	 */
+	newAgent?: boolean;
 	/**
 	 * Leave the selected agent and every agent's active tab alone
 	 * (`--background`). Opt-in only: a literal `true`.
@@ -137,8 +143,10 @@ export interface TabContextOpResult {
 	sessionId?: string;
 	/** The source tab the operation read. */
 	tabId?: string;
-	/** compact / transfer: the tab the operation created. */
+	/** compact / transfer / merge into a new agent: the tab the operation created. */
 	newTabId?: string;
+	/** merge into a new agent: the agent the operation created. */
+	newAgentId?: string;
 	/** merge / transfer: the agent the context went to. */
 	targetSessionId?: string;
 	/** merge: the tab the context went into. */
@@ -158,6 +166,7 @@ const STRING_FIELDS = [
 	'sessionId',
 	'tabId',
 	'newTabId',
+	'newAgentId',
 	'targetSessionId',
 	'targetTabId',
 ] as const;
@@ -316,7 +325,7 @@ export function normalizeTabContextOpResult(raw: unknown): TabContextOpResult {
 
 /** Build the protocol message for a request, in the fields each message has always used. */
 export function buildTabContextOpMessage(request: TabContextOpRequest): Record<string, unknown> {
-	const { op, sessionId, tabId, targetSessionId, targetTabId, background } = request;
+	const { op, sessionId, tabId, targetSessionId, targetTabId, newAgent, background } = request;
 	const message: Record<string, unknown> = { type: TAB_CONTEXT_OP_MESSAGES[op].type };
 	if (namesSessionId(op)) {
 		message.sessionId = sessionId;
@@ -326,6 +335,7 @@ export function buildTabContextOpMessage(request: TabContextOpRequest): Record<s
 	}
 	if (tabId) message.tabId = tabId;
 	if (op === 'merge' && targetTabId) message.targetTabId = targetTabId;
+	if (op === 'merge' && newAgent === true) message.newAgent = true;
 	if (background === true) message.background = true;
 	return message;
 }
@@ -386,6 +396,7 @@ export function parseTabContextOpMessage(
 			...(!namesSessionId(op) ? { targetSessionId } : {}),
 			...(tabId.value ? { tabId: tabId.value } : {}),
 			...(targetTabId.value ? { targetTabId: targetTabId.value } : {}),
+			...(op === 'merge' && message.newAgent === true ? { newAgent: true } : {}),
 			...(message.background === true ? { background: true } : {}),
 		},
 	};

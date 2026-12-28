@@ -152,6 +152,7 @@ import {
 	configureImageStore,
 	parseThumbnailRequest,
 } from './storage/session-image-store';
+import { configureParkedTranscripts } from './storage/parked-transcript-store';
 import { CONCERTO_HTML_SCHEME } from '../shared/concerto-html';
 import { MEDIA_SCHEME } from '../shared/mediaTypes';
 import { DEMO_MODE, DEMO_DATA_PATH, DEMO_SHOW_INACTIVE, resolveSharedDataPath } from './constants';
@@ -440,6 +441,8 @@ const { syncPath, bootstrapStore } = initializeStores({ productionDataPath });
 // live alongside the sessions file (in <syncPath>/session-images/) rather than
 // inline as base64 inside maestro-sessions.json.
 configureImageStore(syncPath);
+// The logs of idle hidden tabs live beside it, one file each (<syncPath>/parked-transcripts/).
+configureParkedTranscripts(syncPath);
 
 // Get early settings before Sentry init (for crash reporting and GPU acceleration),
 // reusing the already-initialized settingsStore instead of opening a duplicate Store.
@@ -667,6 +670,8 @@ let pianolaSupervisor: PianolaSupervisor | null = null;
 let pianolaRelearnScheduler: PianolaRelearnScheduler | null = null;
 let pianolaMemoryHost: PianolaMemoryHost | null = null;
 let ensurePianolaLifecycle: (() => void) | null = null;
+/** Set once startup has registered its handlers: Pianola's are missing when it was off then. */
+let registerLatePianolaIpc: (() => void) | null = null;
 let pluginRuntime: BootstrappedPluginsRuntime | null = null;
 let pluginBootstrapPromise: Promise<BootstrappedPluginsRuntime> | null = null;
 let pluginsShuttingDown = false;
@@ -2382,10 +2387,10 @@ app
 								agentId: payload.sessionId,
 								sourceAgent: payload.sessionName,
 								title: payload.held ? 'Cue is holding an event' : 'Cue blocked a run',
-								message: `"${payload.subscriptionName}" was NOT started. ${payload.reason} Allow it once or dismiss it under Cue > Safety.`,
+								message: `"${payload.subscriptionName}" was NOT started. ${payload.reason} Allow it once or dismiss it on the Cue Dashboard.`,
 								sticky: true,
 								color: payload.held ? 'orange' : 'red',
-								clickAction: { kind: 'open-surface', surface: 'cue', tab: 'safety' },
+								clickAction: { kind: 'open-surface', surface: 'cue', tab: 'dashboard' },
 							});
 							if (delivered) cueBlockToastAt.set(key, Date.now());
 						}
@@ -2466,6 +2471,7 @@ app
 			pianolaSupervisor = pianolaLifecycle.supervisor;
 			pianolaRelearnScheduler = pianolaLifecycle.relearnScheduler;
 			pianolaMemoryHost = pianolaLifecycle.memoryHost;
+			registerLatePianolaIpc?.();
 		};
 		// Resume a configured durable queue at boot without waiting for the Memory UI.
 		if (isEncoreFeatureEnabled(store, 'pianola')) {
@@ -3403,9 +3409,10 @@ app
 			getAgentConfigForAgent,
 			getCustomEnvVarsForAgent,
 		};
-		const { setupCriticalIpcHandlers, setupDeferredIpcHandlers } =
+		const { registerPianolaIpc, setupCriticalIpcHandlers, setupDeferredIpcHandlers } =
 			require('./ipc/bootstrap') as typeof import('./ipc/bootstrap');
 		setupCriticalIpcHandlers(ipcBootstrapDeps);
+		registerLatePianolaIpc = () => registerPianolaIpc(ipcBootstrapDeps);
 
 		// Register lightweight lazy plugin IPC handlers before loading windows:
 		// when `encoreFeatures.plugins` is off, community channels throw
@@ -3573,6 +3580,11 @@ app
 				const { recordCommandLineRuns } =
 					require('./cot-export/runtime') as typeof import('./cot-export/runtime');
 				setupAgentRunCapture(processManager);
+				const { watchDrivenTurns } =
+					require('./pianola/pianola-driven-turn') as typeof import('./pianola/pianola-driven-turn');
+				const { tellStoppedTurn } =
+					require('./pianola/pianola-driver-host') as typeof import('./pianola/pianola-driver-host');
+				watchDrivenTurns(processManager, tellStoppedTurn);
 				// F3 live push: forward every ledger write to the renderer + web clients.
 				setAgentRunSink({
 					runUpdated: (run) => {

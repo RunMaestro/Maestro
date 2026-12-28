@@ -252,11 +252,11 @@ The **Prompt-injection screen** task in Settings > Models > System One decides w
 
 **What happens to an event.**
 
-| Result  | When                                              | What happens                                                                                  |
-| ------- | ------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| Clean   | The score is below the threshold                  | The run starts                                                                                |
-| Blocked | The score is at or above the threshold            | Nothing starts. The event waits under [Cue > Safety](./maestro-cue-safety#stopped-events)     |
-| Held    | A screen applies, and it could not score the text | Nothing starts. The event waits under Cue > Safety, and is screened again if it arrives again |
+| Result  | When                                              | What happens                                                                                    |
+| ------- | ------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| Clean   | The score is below the threshold                  | The run starts                                                                                  |
+| Blocked | The score is at or above the threshold            | Nothing starts. The event waits on the [Cue Dashboard](./maestro-cue-safety#stopped-events)     |
+| Held    | A screen applies, and it could not score the text | Nothing starts. The event waits on the Cue Dashboard, and is screened again if it arrives again |
 
 A stopped event shows in the Activity Log with the reason, and you get a red notice that stays until you dismiss it. It counts as a failure for the pipeline, appears in History, and does not fire downstream chain steps.
 

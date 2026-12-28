@@ -18,7 +18,12 @@ describe('thinking-chunk forwarding', () => {
 			{
 				safeSend,
 				getWebServer: () => null,
-				patterns: { REGEX_AI_SUFFIX: /-ai$/, REGEX_AI_TAB_ID: /-ai-(.+)$/ },
+				patterns: {
+					REGEX_AI_SUFFIX: /-ai$/,
+					REGEX_AI_TAB_ID: /-ai-(.+)$/,
+					REGEX_BATCH_SESSION: /-batch-\d+$/,
+					REGEX_SYNOPSIS_SESSION: /-synopsis-\d+$/,
+				},
 			} as never
 		);
 	});
@@ -105,7 +110,12 @@ describe('stderr coalescing', () => {
 			{
 				safeSend,
 				getWebServer: () => null,
-				patterns: { REGEX_AI_SUFFIX: /-ai$/, REGEX_AI_TAB_ID: /-ai-(.+)$/ },
+				patterns: {
+					REGEX_AI_SUFFIX: /-ai$/,
+					REGEX_AI_TAB_ID: /-ai-(.+)$/,
+					REGEX_BATCH_SESSION: /-batch-\d+$/,
+					REGEX_SYNOPSIS_SESSION: /-synopsis-\d+$/,
+				},
 			} as never
 		);
 	});

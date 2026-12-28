@@ -24,6 +24,7 @@ import type { Session } from '../../../renderer/types';
 
 const clearAgentError = vi.fn();
 const replayAfterAuth = vi.fn();
+const retryStartupOutagesNow = vi.fn();
 
 vi.mock('../../../renderer/stores/agentStore', () => ({
 	useAgentStore: {
@@ -33,6 +34,7 @@ vi.mock('../../../renderer/stores/agentStore', () => ({
 
 vi.mock('../../../renderer/stores/retryStore', () => ({
 	replayAfterAuth: (...args: unknown[]) => replayAfterAuth(...args),
+	retryStartupOutagesNow: (...args: unknown[]) => retryStartupOutagesNow(...args),
 }));
 
 function seed(sessions: Session[]): void {
@@ -89,6 +91,32 @@ describe('providerKeyForSession', () => {
 			sessionSshRemoteConfig: { enabled: false, remoteId: 'remote-1' },
 		});
 		expect(providerKeyForSession(disabled)).toBe(providerKeyForSession(agent({ id: 'l' })));
+	});
+});
+
+describe('an agent only a Federation host knows', () => {
+	it('is on the roster, but resume replays nothing for it here', () => {
+		seed([
+			agent({ id: 'row', sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' } as never }),
+		]);
+		const hostAgent = {
+			...agent({ id: 'h1', sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' } as never }),
+			onHost: 'Box',
+		};
+		const { opened, providerKey } = reportAuthFailure({
+			sessionId: 'h1',
+			message: 'expired',
+			tabId: 't1',
+			hostAgent,
+		});
+		expect(opened).toBe(true);
+		expect(reportAuthFailure({ sessionId: 'row', message: 'expired', tabId: 't2' }).opened).toBe(
+			false
+		);
+
+		resolveAuthOutage(providerKey!, true);
+		vi.runAllTimers();
+		expect(replayAfterAuth.mock.calls).toEqual([['row', ['t2']]]);
 	});
 });
 
@@ -259,6 +287,22 @@ describe('resolveAuthOutage', () => {
 		expect(replayAfterAuth).toHaveBeenCalledTimes(1);
 		vi.runAllTimers();
 		expect(replayAfterAuth).toHaveBeenCalledTimes(5);
+	});
+
+	// An ended login can fail as a startup timeout, which waits on a backoff of up to
+	// 30 minutes and is on no roster: the sign-in has to reach it too.
+	it('sends waiting startup retries of the other agents on the same login', () => {
+		seed([
+			agent({ id: 'blocked' }),
+			agent({ id: 'waiting' }),
+			agent({ id: 'other-provider', toolType: 'codex' }),
+			agent({ id: 'remote', sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' } }),
+		]);
+		reportAuthFailure({ sessionId: 'blocked', message: 'x', tabId: 't1' });
+
+		resolveAuthOutage('claude-code');
+
+		expect(retryStartupOutagesNow).toHaveBeenCalledWith(new Set(['waiting']));
 	});
 
 	// Dismissing is not the same as finishing the login: we must not restart

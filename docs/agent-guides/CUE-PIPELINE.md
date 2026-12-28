@@ -311,7 +311,7 @@ applied in `cue-dispatch-service.ts`, after the gate and before the run manager:
   stored records, so it shows whatever the settings are and after a restart. An allow or a dismiss
   (app or CLI) emits `quarantineChanged`, which clears it.
 - A stopped event is quarantined by content hash (`src/main/cue/cue-injection-quarantine.ts`) and
-  shown under Safety > Needs a decision. `cue quarantine allow --dispatch` and the Allow Once button
+  shown on the Dashboard under Waiting for you. `cue quarantine allow --dispatch` and the Allow Once button
   reach the same function.
 - Both fields are in `triggerGroupKey()` and round-trip through the editor on the trigger node
   (`TriggerNodeData.config`).
@@ -407,7 +407,7 @@ SQLite persistence using `better-sqlite3` with WAL mode.
 - `cue_webhook_deliveries` - Per-subscriber webhook delivery deduplication (24-hour retention).
 - `cue_webhook_pending_scores` - Durable async webhook SusFactor scoring queue written before `202 Accepted` when scoring exceeds 4s.
 - `cue_policy_waivers` - Query mirror of active policy waivers (guarded view over `cuePhysicalTable(db, 'cue_policy_waivers')`; authoritative records live in `policy-receipts.sqlite`).
-- `cue_pending_escalations` - Non-blocking parked CP5 runtime escalations (`pending` -> `approving` -> `approved` | `aborted` | `expired`) with single-use `correlation_token` and 15m TTL.
+- `cue_pending_escalations` - Non-blocking parked CP5 runtime escalations (`pending` -> `approving` -> `approved` | `aborted` | `expired`) with single-use `correlation_token` and a 7-day TTL (`CUE_HELD_ITEM_TTL_MS`).
 
 ### 4-Tier Cue Boundary Policy & `CueEscalationGate` (`src/main/cue/policy/`)
 
@@ -416,12 +416,12 @@ All entry surfaces (Desktop IPC, `maestro-cli`, WebSocket bridge, standalone eng
 - **Tier 0 (Hard Floors, unwaivable):** Path containment (`realpath` + symlink refusal + bounded zip limits), secret redaction, webhook auth/timeouts/rate limits, receipt integrity (`policy-receipts.sqlite` + `cuePhysicalTable` + shared `withCueYamlLock`), IPC/managed fence, split env loader blocklist, subscription name identity (no `:`), bounded live ring buffers, and shell argument safety (`env-only` default; `posix-quoted` banned on Windows `cmd.exe`).
 - **Tier 1 (Guardrails):** Configurable bounds for heartbeat/poll intervals, per-session & global concurrency, queue size, chain depth/runs, timeouts, payload/debounce limits. Waivable with optional reason (including from remote web-desktop).
 - **Tier 2 (Risky Actions):** Shell commands on external triggers, outbound webhook SSRF targets (DNS IP pinned), non-loopback webhook bind, unverified bundle imports (safe defaults: `refuseShellCommands: true`, `useLocal: false`, all triggers paused), SusFactor allow/dismiss, high fan-out, cost/rate cap overrides, external Auto Run docs, broad file-watcher globs. Desktop + local CLI only.
-- **Tier 3 (Critical Actions):** Unattended `permission_mode: 'full'` on external triggers, destructive actions, raw env passthrough, combined rate-limit disable. Requires typed confirmation phrase (`expectedConfirmPhrase`) + mandatory reason (`>= 8` chars); Desktop + local CLI only.
+- **Tier 3 (Critical Actions):** Unattended `permission_mode: 'full'` on external triggers, destructive actions, raw env passthrough, combined rate-limit disable. Requires typed confirmation phrase (`expectedConfirmPhrase`) + mandatory reason (`>= 8` chars), except full access, which is approved once per subscription with no TTL and pinned to its trigger, access and `susfactor_*` fields only (`pinsAccessOnly`, `computeSubscriptionAccessHash`); Desktop + local CLI only.
 - **Host Presets & Enterprise Ceilings:** `strict` | `balanced` (default) | `power-user` | `custom`, monotonically bounded by `src/main/enterprise/cue-policy.ts` (`policyRevision` invalidates older waivers).
 - **Tamper-Evident Policy Ledger:** Dedicated `CuePolicyReceiptLedger` (`src/main/cue/policy/cue-policy-receipt-ledger.ts` + `cue-policy-receipt-worker.ts` + `cue-policy-receipt-store.ts`) backed by `<dataDir>/policy-receipts/policy-receipts.sqlite` with immutable `anchor.meta.json` anti-downgrade sentinel.
 - **First-open retries:** `anchor.intent.json` reserves the selected anchor kind before the initial checkpoint write. Other openers must honor that kind even if readback fails. This intent carries no key fingerprint and does not authorize receipts; `anchor.meta.json` is published only after checkpoint readback succeeds.
-- **CP5 `CueEscalationGate` (`src/main/cue/policy/cue-escalation-gate.ts`):** Parks runtime Tier 1/2/3 boundary hits in `cue_pending_escalations` without holding HTTP sockets, concurrency slots, `activeRootKeys`, or drain barriers. Approval runs a crash-safe 2-phase commit (`pending -> approving` CAS with deterministic `waiverId` -> idempotent `policy-receipts.sqlite` write -> atomic `cue.db` tx mirroring waiver, marking `approved`, and inserting into `cue_event_queue`), with startup `reconcileInFlight()` recovery and immediate fail-closed behavior on standalone headless hosts.
-- **Runtime Runaway Guards (`src/main/cue/policy/cue-runtime-guards.ts`):** Enforces global concurrency semaphore, per-`chainRootId` `max_chain_runs`, sliding-window `max_runs_per_hour`, consecutive-failure circuit breaker, rolling 24h USD spend + `max_tokens_per_day` fallback, and file-watcher self-edit cooldown.
+- **CP5 `CueEscalationGate` (`src/main/cue/policy/cue-escalation-gate.ts`):** Parks a run without its full-access approval, and a webhook delivery with no SusFactor verdict, in `cue_pending_escalations` without holding HTTP sockets, concurrency slots, `activeRootKeys`, or drain barriers. Approval runs a crash-safe 2-phase commit (`pending -> approving` CAS with deterministic `waiverId` -> idempotent `policy-receipts.sqlite` write -> atomic `cue.db` tx mirroring waiver, marking `approved`, and inserting into `cue_event_queue`), with startup `reconcileInFlight()` recovery and immediate fail-closed behavior on standalone headless hosts.
+- **Runtime Runaway Guards (`src/main/cue/policy/cue-runtime-guards.ts`):** Enforces global concurrency semaphore, per-`chainRootId` `max_chain_runs`, sliding-window `max_runs_per_hour`, consecutive-failure circuit breaker, rolling 24h USD spend + `max_tokens_per_day` fallback, and file-watcher self-edit cooldown. A limit never parks: the run waits in the queue (`guardHeldUntil`), a heartbeat tick is skipped, and the chain cap refuses.
 
 ---
 
@@ -852,7 +852,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Which text of an outside event (GitHub, webhook) is scored or shown:** `isCueOutsideEventType()`, `isCueGitHubEventType()`, `collectGitHubOutsideTexts()`, `cueOutsideScoredText()`, `extractGitHubScorableText()`, `extractWebhookScorableText()` in `src/shared/cue/outside-text.ts`
 - **Unwrapping HTML layout markup before a classifier reads a text:** `unwrapLayoutMarkup()` in `src/shared/cue/layout-markup.ts`
 - **Events a prompt-injection screen stopped (allow once, dismiss):** `createCueInjectionQuarantine()`, `hashInjectionTargets()` in `src/main/cue/cue-injection-quarantine.ts`
-- **Saying which prompt-injection screen is in force:** `readCueScreenStatus()` in `src/main/cue/cue-screen-status.ts`; `summarizeCueScreen()`, `describeCueScreenGap()`, `isSusFactorFailOpen()` in `src/shared/cue/screen-status.ts`; `useCueScreenStatus()` in `src/renderer/hooks/cue/useCueScreenStatus.ts`
+- **Saying which prompt-injection screen is in force:** `readCueScreenStatus()` in `src/main/cue/cue-screen-status.ts`; `summarizeCueScreen()`, `describeCueScreenGap()` in `src/shared/cue/screen-status.ts`; `useCueScreenStatus()` in `src/renderer/hooks/cue/useCueScreenStatus.ts`
 - **Screening Cue text for prompt injection (`screen_injection`):** `CUE_UNTRUSTED_TEMPLATE_VARIABLES`, `findCueUntrustedTemplateVariables()`, `cueEventCarriesUntrustedText()` in `src/shared/templateVariables.ts`; `resolveCueInjectionScreen()`, `resolveCueInjectionDecision()`, `writeCueInjectionScreenFields()`
 - **Whether Cue work waits for power on battery (`on_battery`, Save battery):** `cueWaitsForPower()`, `cueEventCanHoldOnBattery()`, `cueBatteryHoldItemKey()`, `writeCueOnBatteryField()` in `src/shared/cue/battery-hold.ts`; `createCueBatteryHold()` in `src/main/cue/cue-battery-hold.ts`
 - **When Cue counts a change between battery and mains (the 2-minute settle):** `watchCuePower()`, `countsAsOnBattery()`, `CUE_BATTERY_SETTLE_MS` in `src/main/cue/cue-power-monitor.ts`

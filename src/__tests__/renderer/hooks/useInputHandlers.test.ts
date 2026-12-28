@@ -28,6 +28,7 @@ import {
 	assembleSlashCommandCompletions,
 	grokCommandCompletions,
 } from '../../../renderer/slashCommands';
+import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import { useInputKeyDown } from '../../../renderer/hooks/input/useInputKeyDown';
 import { tokenizeMentions } from '../../../shared/mentionPatterns';
 import {
@@ -1864,6 +1865,8 @@ describe('Grok completion assembly and real keyboard acceptance', () => {
 							command: '/provider:review',
 							description: 'Review the selected project',
 							aiOnly: true,
+							// The menu groups by where a command comes from.
+							source: getAgentDisplayName(toolType),
 						});
 					}
 					expect(commands.every((command) => !command.nativeCommand && !command.prompt)).toBe(true);

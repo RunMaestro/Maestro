@@ -58,7 +58,7 @@ export * as steerAutoRunCmd from '../steer-auto-run';
 export * as autoDriveCmd from '../auto-drive';
 export * as reviewCmd from '../diff-review';
 export * as promptLinkCmd from '../prompt-link';
-export { recallOpen, recallSearch } from '../recall';
+export { recallOpen, recallRecent, recallSearch } from '../recall';
 export { setBookmark } from '../bookmark';
 export { setTheme } from '../set-theme';
 export { gloss } from '../gloss';

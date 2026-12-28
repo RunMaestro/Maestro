@@ -28,6 +28,8 @@ import {
 	CUT_REPLY_TEXT,
 	CUT_REPLY_STOPPED_TEXT,
 } from '../stores/retryStore';
+import { useHostRetriesTab } from '../hooks/agent/useTabRetrying';
+import { retryingErrorText } from '../../shared/failureScreen';
 import { useModalStore } from '../stores/modalStore';
 import { useSessionStore } from '../stores/sessionStore';
 import { getProviderProfileConfig } from '../../shared/providerProfiles';
@@ -48,6 +50,47 @@ interface RetryStatusCardProps {
 	 * doesn't collapse to an empty row.
 	 */
 	fallbackText?: string;
+	/** The agent whose transcript holds the marker: a hosted one's outage lives on its host. */
+	sessionId?: string;
+}
+
+/** The note for a marker with no outage record here: an old outage, or one its host is retrying. */
+function RetryNote({
+	outageId,
+	text,
+	sessionId,
+	theme,
+}: {
+	outageId: string;
+	text: string;
+	sessionId?: string;
+	theme: Theme;
+}): React.ReactElement {
+	// Only the newest card of a tab is the one its host still retries.
+	const tabId = useSessionStore(
+		(s) =>
+			s.sessions
+				.find((session) => session.id === sessionId)
+				?.aiTabs.find(
+					(tab) =>
+						tab.logs.filter((entry) => entry.retryOutageId).at(-1)?.retryOutageId === outageId
+				)?.id
+	);
+	const hostRetries = useHostRetriesTab(sessionId ?? '', tabId ?? '');
+	return (
+		<div
+			className="flex items-center gap-2 px-3 py-2 rounded-lg border text-sm select-none"
+			style={{
+				borderColor: theme.colors.border,
+				backgroundColor: theme.colors.bgSidebar,
+				color: theme.colors.textDim,
+			}}
+			role="status"
+		>
+			<AlertTriangle className="w-4 h-4 flex-shrink-0" style={{ color: theme.colors.textDim }} />
+			<span>{hostRetries ? retryingErrorText(text) : text}</span>
+		</div>
+	);
 }
 
 function StatBlock({
@@ -75,6 +118,7 @@ export function RetryStatusCard({
 	outageId,
 	theme,
 	fallbackText,
+	sessionId,
 }: RetryStatusCardProps): React.ReactElement | null {
 	const outage = useRetryStore((s) => s.outages[outageId]);
 
@@ -109,18 +153,7 @@ export function RetryStatusCard({
 	if (!outage) {
 		if (!fallbackText) return null;
 		return (
-			<div
-				className="flex items-center gap-2 px-3 py-2 rounded-lg border text-sm select-none"
-				style={{
-					borderColor: theme.colors.border,
-					backgroundColor: theme.colors.bgSidebar,
-					color: theme.colors.textDim,
-				}}
-				role="status"
-			>
-				<AlertTriangle className="w-4 h-4 flex-shrink-0" style={{ color: theme.colors.textDim }} />
-				<span>{fallbackText}</span>
-			</div>
+			<RetryNote outageId={outageId} text={fallbackText} sessionId={sessionId} theme={theme} />
 		);
 	}
 

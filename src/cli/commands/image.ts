@@ -23,6 +23,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { readLiveSessions, resolveAgentId, getSyncDir } from '../services/storage';
+import { withStoredTranscript } from '../services/parked-transcripts';
 import {
 	configureImageStore,
 	extFromMediaType,
@@ -126,7 +127,7 @@ function collectImages(opts: { agentId?: string; tabId?: string }): CollectedIma
 				staged.push({ ...base, ref, staged: true });
 			}
 
-			for (const log of tab.logs ?? []) {
+			for (const log of withStoredTranscript(tab).logs ?? []) {
 				if (!log.images?.length) continue;
 				for (const ref of [...log.images].reverse()) {
 					sent.push({

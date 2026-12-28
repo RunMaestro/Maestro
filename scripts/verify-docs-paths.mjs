@@ -60,6 +60,7 @@ export const SPILL_DOCS = [
 	'docs/agent-guides/MAIN-LIFECYCLE.md',
 	'docs/agent-guides/STATE-PATTERNS.md',
 	'docs/agent-guides/RENDERER-SERVICES.md',
+	'docs/agent-guides/PARKED-TRANSCRIPTS.md',
 ];
 /** A spill guide's index section: `## Commonly-reimplemented functions: <domain>`. */
 export const SPILL_HEADING = '## Commonly-reimplemented functions';

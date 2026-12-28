@@ -294,6 +294,17 @@ describe('useAppRemoteEventListeners - Auto Run launch', () => {
 			});
 		});
 
+		it('sets the worktree up quietly for a launch in the background', async () => {
+			setup(vi.fn(() => Promise.resolve()));
+
+			launch({ background: true, worktree: { enabled: true, branchName: 'nightly' } });
+			await flush();
+
+			expect(vi.mocked(resolveAutoRunDispatchTarget).mock.calls[0][1].worktreeTarget).toMatchObject(
+				{ quiet: true }
+			);
+		});
+
 		it('falls back to the PR target, then to main, for the older block base branch', async () => {
 			setup(vi.fn(() => Promise.resolve()));
 
@@ -1692,6 +1703,26 @@ describe('useAppRemoteEventListeners - Session config allowlist', () => {
 			expect(updated.aiTabs[0].starred).toBe(true);
 			expect(updated.aiTabs[0].name).toBe(sessions[0].aiTabs[0].name);
 			expect(updated.aiTabs[0].logs).toBe(sessions[0].aiTabs[0].logs);
+		});
+
+		it.each([
+			['new', undefined],
+			['old', true],
+		])('a merged context patched to "%s" leaves its in-logs mark %s', async (context, mark) => {
+			const sessions = [twoTabSession()];
+			sessions[0].aiTabs[1] = {
+				...sessions[0].aiTabs[1],
+				pendingMergedContext: 'old',
+				pendingContextInLogs: true,
+			};
+			const { setSessions } = setup(sessions);
+
+			dispatchPatch('session-1', { tabId: 'tab-2', pendingMergedContext: context });
+			await flush();
+
+			const [updated] = applyUpdate(setSessions, sessions);
+			expect(updated.aiTabs[1].pendingMergedContext).toBe(context);
+			expect(updated.aiTabs[1].pendingContextInLogs).toBe(mark);
 		});
 
 		it("adopts the provider session a wizard that ran elsewhere hands the tab, dropping the old one's binding", async () => {

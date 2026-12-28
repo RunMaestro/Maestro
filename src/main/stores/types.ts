@@ -173,6 +173,8 @@ export interface MaestroSettings {
 	 */
 	maxConsultationsPerTurn: number;
 	pianolaAutoFixEnabled: boolean;
+	/** The judge may answer questions no rule fits, from a saved decision profile. */
+	pianolaJudgeAnswers: boolean;
 	/** Minimum independent matching human samples for a proposal; default three. */
 	pianolaLearningMinSamples?: number;
 	/** Owner binding for learning; absent defaults to verified native desktop ownership. */

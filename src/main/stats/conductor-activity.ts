@@ -16,7 +16,7 @@ import {
 	type ActivityCounts,
 } from '../../shared/activityCounters';
 import type { AgentBusyInterval } from '../../shared/agentActivityWeeks';
-import type { AgentTypeTokenTotals } from '../../shared/leaderboardActivity';
+import type { AgentTypeTokenTotals, ProviderTokenTotals } from '../../shared/leaderboardActivity';
 import { StatementCache, perfMetrics } from './utils';
 
 const stmtCache = new StatementCache();
@@ -47,7 +47,9 @@ const TOKEN_TOTALS_BY_AGENT_TYPE_SQL = `
 
 /**
  * Lifetime token totals per provider over every recorded turn (typed and Auto
- * Run). `query_events` is never pruned, so this is the whole install.
+ * Run). `query_events` is never pruned, so this is the whole install. Not a
+ * usage figure for Claude Code or Codex: older builds stored a resumed
+ * conversation's running total as one turn (see `transcript-token-totals.ts`).
  */
 export function getTokenTotalsByAgentType(db: Database.Database): AgentTypeTokenTotals[] {
 	const perfStart = perfMetrics.start();
@@ -70,6 +72,34 @@ export function getTokenTotalsByAgentType(db: Database.Database): AgentTypeToken
 		costUsd: row.cost_usd,
 		pricedTurns: row.priced_turns,
 	}));
+}
+
+const TRANSCRIPT_TOKEN_TOTALS_KEY = 'transcript_token_totals';
+
+/** Totals counted from transcripts, and when they were counted. */
+export interface StoredTranscriptTokenTotals {
+	countedAt: number;
+	providers: ProviderTokenTotals[];
+}
+
+/** The last totals counted from transcripts (one `_meta` row), or null before the first count. */
+export function getTranscriptTokenTotals(
+	db: Database.Database
+): StoredTranscriptTokenTotals | null {
+	const row = stmtCache
+		.get(db, 'SELECT value FROM _meta WHERE key = ?')
+		.get(TRANSCRIPT_TOKEN_TOTALS_KEY) as { value: string } | undefined;
+	return row ? (JSON.parse(row.value) as StoredTranscriptTokenTotals) : null;
+}
+
+/** Replace the stored totals with a fresh count. */
+export function setTranscriptTokenTotals(
+	db: Database.Database,
+	totals: StoredTranscriptTokenTotals
+): void {
+	stmtCache
+		.get(db, 'INSERT OR REPLACE INTO _meta (key, value) VALUES (?, ?)')
+		.run(TRANSCRIPT_TOKEN_TOTALS_KEY, JSON.stringify(totals));
 }
 
 /**

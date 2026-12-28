@@ -4,6 +4,7 @@ import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
 import type { App } from 'electron';
+import { canCreateFileSymlink } from '../../../helpers/symlink';
 
 const handlers = vi.hoisted(
 	() =>
@@ -117,17 +118,20 @@ describe('explicit host file transfer', () => {
 		expect(await fs.readFile(path.join(outside, 'file.bin'), 'utf8')).toBe('original');
 	});
 
-	it('does not overwrite a preexisting attachment file symlink', async () => {
-		const session = path.join(directory, 'attachments', 'host-session');
-		await fs.mkdir(session, { recursive: true });
-		const outside = path.join(directory, 'private.bin');
-		await fs.writeFile(outside, 'original');
-		await fs.symlink(outside, path.join(session, 'file.bin'), 'file');
-		const saved = await handlers.get('attachments:save')!({}, 'host-session', 'AA==', 'file.bin');
-		expect(saved.success).toBe(false);
-		expect(saved.error).toContain('symlink');
-		expect(await fs.readFile(outside, 'utf8')).toBe('original');
-	});
+	it.skipIf(!canCreateFileSymlink)(
+		'does not overwrite a preexisting attachment file symlink',
+		async () => {
+			const session = path.join(directory, 'attachments', 'host-session');
+			await fs.mkdir(session, { recursive: true });
+			const outside = path.join(directory, 'private.bin');
+			await fs.writeFile(outside, 'original');
+			await fs.symlink(outside, path.join(session, 'file.bin'), 'file');
+			const saved = await handlers.get('attachments:save')!({}, 'host-session', 'AA==', 'file.bin');
+			expect(saved.success).toBe(false);
+			expect(saved.error).toContain('symlink');
+			expect(await fs.readFile(outside, 'utf8')).toBe('original');
+		}
+	);
 
 	it.each(['../secret', 'http://127.0.0.1:9999/private', 'file:///private', '\0'])(
 		'does not interpret %j as a download target',
@@ -221,11 +225,15 @@ describe('host directory navigation', () => {
 			expect(await response.text()).not.toContain('private');
 		});
 
-		it('refuses a link to one, and still serves an ordinary file beside it', async () => {
+		it.skipIf(!canCreateFileSymlink)('refuses a link to one', async () => {
 			await fs.writeFile(path.join(directory, 'cli-server.json'), 'private');
-			await fs.writeFile(path.join(directory, 'notes.txt'), 'notes');
 			await fs.symlink(path.join(directory, 'cli-server.json'), path.join(directory, 'link.txt'));
 			expect((await download(path.join(directory, 'link.txt'))).status).toBe(403);
+		});
+
+		it('still serves an ordinary file beside one', async () => {
+			await fs.writeFile(path.join(directory, 'cli-server.json'), 'private');
+			await fs.writeFile(path.join(directory, 'notes.txt'), 'notes');
 			const ordinary = await download(path.join(directory, 'notes.txt'));
 			expect(ordinary.status).toBe(200);
 			expect(await ordinary.text()).toBe('notes');

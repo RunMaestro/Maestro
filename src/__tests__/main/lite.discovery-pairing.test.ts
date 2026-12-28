@@ -755,6 +755,7 @@ describe('executable adapters with mocked operating-system I/O', () => {
 	it('refuses redirects and enforces HTTPS verification without sending credentials', async () => {
 		let captured: Record<string, unknown> = {};
 		let calls = 0;
+		let location = 'https://access.example.test/login';
 		const send = ((_url: string, options: object, callback: (response: EventEmitter) => void) => {
 			calls++;
 			captured = options as Record<string, unknown>;
@@ -764,7 +765,10 @@ describe('executable adapters with mocked operating-system I/O', () => {
 				req.emit('close');
 			};
 			req.end = () => {
-				const response = Object.assign(new EventEmitter(), { statusCode: 302 });
+				const response = Object.assign(new EventEmitter(), {
+					statusCode: 302,
+					headers: { location },
+				});
 				callback(response);
 				response.emit('data', Buffer.from('{}'));
 				response.emit('end');
@@ -776,6 +780,11 @@ describe('executable adapters with mocked operating-system I/O', () => {
 			'authentication-required-use-manual'
 		);
 		expect(calls).toBe(1);
+		// Maestro's own redirect means remote desktop access is off on that host.
+		location = 'https://runmaestro.ai';
+		await expect(pairingTransport(route, send).call('describe', {})).rejects.toThrow(
+			'pairing-disabled'
+		);
 		expect(captured.rejectUnauthorized).toBe(true);
 		expect(captured.headers).not.toHaveProperty('cookie');
 		expect(captured.headers).not.toHaveProperty('authorization');

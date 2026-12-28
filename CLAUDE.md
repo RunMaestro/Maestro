@@ -83,7 +83,7 @@ For more than a one-line change in a domain, read the index section of its guide
 - Composer, queue, transcript: [RENDERER-SERVICES.md](docs/agent-guides/RENDERER-SERVICES.md)
 - Auto Run, Director's Notes, CLI verbs: [CLI-PLAYBOOKS.md](docs/agent-guides/CLI-PLAYBOOKS.md)
 - UI components, notifications, modals, markdown, layout, shortcuts, settings forms: [UI-PATTERNS.md](docs/agent-guides/UI-PATTERNS.md)
-- Others: Cue ([CUE-PIPELINE.md](docs/agent-guides/CUE-PIPELINE.md)), group chat ([GROUP-CHAT.md](docs/agent-guides/GROUP-CHAT.md)), stats and the Usage Dashboard ([STATS-ANALYTICS.md](docs/agent-guides/STATS-ANALYTICS.md)), Local Models and voice ([LOCAL-MODELS.md](docs/agent-guides/LOCAL-MODELS.md)), Federation ([FEDERATION.md](docs/agent-guides/FEDERATION.md)), peers ([PEER-AGENTS.md](docs/agent-guides/PEER-AGENTS.md)), Dataview ([DATAVIEW.md](docs/agent-guides/DATAVIEW.md)), the SQLite viewer ([SQLITE-VIEWER.md](docs/agent-guides/SQLITE-VIEWER.md)), phone and touch ([WEB-MOBILE.md](docs/agent-guides/WEB-MOBILE.md))
+- Others: Cue ([CUE-PIPELINE.md](docs/agent-guides/CUE-PIPELINE.md)), group chat ([GROUP-CHAT.md](docs/agent-guides/GROUP-CHAT.md)), stats and the Usage Dashboard ([STATS-ANALYTICS.md](docs/agent-guides/STATS-ANALYTICS.md)), Local Models and voice ([LOCAL-MODELS.md](docs/agent-guides/LOCAL-MODELS.md)), Federation ([FEDERATION.md](docs/agent-guides/FEDERATION.md)), peers ([PEER-AGENTS.md](docs/agent-guides/PEER-AGENTS.md)), Dataview ([DATAVIEW.md](docs/agent-guides/DATAVIEW.md)), the SQLite viewer ([SQLITE-VIEWER.md](docs/agent-guides/SQLITE-VIEWER.md)), transcripts not in memory ([PARKED-TRANSCRIPTS.md](docs/agent-guides/PARKED-TRANSCRIPTS.md)), phone and touch ([WEB-MOBILE.md](docs/agent-guides/WEB-MOBILE.md))
 
 **The ones rewritten most often:**
 
@@ -98,7 +98,7 @@ For more than a one-line change in a domain, read the index section of its guide
 - **Strip ANSI / collapse progress overwrites:** `stripAnsiCodes()`, `processCarriageReturns()` in `src/shared/stringUtils.ts`
 - **An Error in a log entry or JSON payload:** `serializeError()`, `toLoggableData()` in `src/shared/serializeError.ts`
 - **Platform detection:** `isWindows()`, `isMacOS()`, `isLinux()` in `src/shared/platformDetection.ts`; renderer-only `isWindowsPlatform()` and siblings in `src/renderer/utils/platformUtils.ts` (never `process.platform` in the renderer)
-- **HTTP request from the main process:** `fetchWithTimeout()`, `fetchWithBodyTimeout()`, `isFetchTimeoutError()` in `src/main/utils/fetchWithTimeout.ts` (never a bare `fetch()`)
+- **HTTP request from the main process:** `fetchWithTimeout()`, `fetchWithBodyTimeout()`, `isFetchTimeoutError()`, `isFetchUnreachableError()` in `src/main/utils/fetchWithTimeout.ts` (never a bare `fetch()`)
 - **Shell escape:** `shellEscape()`, `shellEscapeArgs()`, `shellEscapeForDoubleQuotes()` in `src/main/utils/shell-escape.ts`
 - **Launching an agent (env layers, prompt delivery, SSH target):** `buildAgentLaunchPlan()` in `src/shared/maestro-lib/launch/launch-plan.ts` (env in `launch/env.ts`, prompt in `launch/prompt-delivery.ts`, SSH target in `launch/ssh-remote-resolver.ts`)
 - **Stopping a process (interrupt, terminate, kill the tree):** `stopProcess(target, options)` in `src/shared/maestro-lib/control/termination.ts` (never a bare `kill('SIGTERM')` + `setTimeout`)

@@ -49,6 +49,10 @@ const { mockCycleTabThinkingMode } = vi.hoisted(() => ({ mockCycleTabThinkingMod
 vi.mock('../../../renderer/services/tabThinkingMode', () => ({
 	cycleTabThinkingMode: (...args: unknown[]) => mockCycleTabThinkingMode(...args),
 }));
+const { mockToggleWizardThinking } = vi.hoisted(() => ({ mockToggleWizardThinking: vi.fn() }));
+vi.mock('../../../renderer/services/wizardControl', () => ({
+	toggleWizardThinking: (...args: unknown[]) => mockToggleWizardThinking(...args),
+}));
 import { eventMatchesShortcutKeys } from '../../../renderer/utils/shortcutMatch';
 import { publishGitShortcutActions } from '../../../renderer/services/gitShortcutActions';
 import { getSidebarRevealToken } from '../../../renderer/utils/sidebarReveal';
@@ -1685,6 +1689,7 @@ describe('useMainKeyboardHandler', () => {
 
 			it('Cmd+Shift+K in a wizard tab flips the wizard thinking and leaves the tab mode alone', () => {
 				mockCycleTabThinkingMode.mockClear();
+				mockToggleWizardThinking.mockClear();
 				const setSessions = vi.fn();
 				const tab = createMockAITab({
 					id: 'ai-tab-1',
@@ -1705,9 +1710,8 @@ describe('useMainKeyboardHandler', () => {
 					})
 				);
 				expect(mockCycleTabThinkingMode).not.toHaveBeenCalled();
-				const next = setSessions.mock.calls[0][0]([session])[0].aiTabs[0];
-				expect(next.showThinking).toBe('off');
-				expect(next.wizardState).toMatchObject({ showWizardThinking: true, thinkingContent: '' });
+				expect(setSessions).not.toHaveBeenCalled();
+				expect(mockToggleWizardThinking.mock.calls).toEqual([['session-1', 'ai-tab-1']]);
 			});
 
 			it.each<[string, string | null, boolean]>([

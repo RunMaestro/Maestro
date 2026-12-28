@@ -96,6 +96,7 @@ import {
 import { SCREEN_REDACTION_OPTIONS, redactSecrets } from '../../shared/redactSecrets';
 import type { DigestStatus } from '../../shared/computer-history/status';
 import type { HistoryDigestRequest, HistoryDigestWriter } from '../local-models/history-digests';
+import { atomicWriteFile } from '../utils/atomic-json-store';
 import { STORE_DIR_MODE, STORE_FILE_MODE } from './segment-writer';
 
 /** Mirrors ConsultAgentParams / ConsultAgentResult from the web-server types. */
@@ -112,6 +113,8 @@ export interface DigestSchedulerDeps {
 	getConsult: () => DigestConsult | null;
 	/** The `local` source's writer. Null where Local Models is not wired (tests). */
 	getLocalWriter: () => HistoryDigestWriter | null;
+	/** Run while no history is being deleted: a deletion holds the same turn. */
+	exclusive: <T>(fn: () => Promise<T>) => Promise<T>;
 	now?: () => number;
 	log?: (level: 'info' | 'warn', message: string) => void;
 }
@@ -496,19 +499,29 @@ export class DigestScheduler {
 		return { answer: result.answer, writtenBy: `agent \`${digests.agentId}\`` };
 	}
 
-	private async writeDigest(
+	/**
+	 * Publish a digest, or nothing when `wanted` says no. Both run in one turn with the deletions of
+	 * a clear, so a digest is either there to be deleted or sees that its history is gone.
+	 */
+	private writeDigest(
 		rel: string,
+		wanted: () => Promise<boolean>,
 		header: string[],
 		answer: string,
 		footer = ''
-	): Promise<void> {
+	): Promise<boolean> {
 		const abs = resolveStorePath(this.deps.storeDir, rel);
-		await fs.mkdir(path.dirname(abs), { recursive: true, mode: STORE_DIR_MODE });
 		// The writer read untrusted, possibly secret-bearing text: scrub its answer.
 		const parts = [...header, '', redactSecrets(answer.trim(), SCREEN_REDACTION_OPTIONS).text];
 		if (footer) parts.push('', footer);
 		const body = [...parts, ''].join('\n');
-		await fs.writeFile(abs, body, { encoding: 'utf-8', mode: STORE_FILE_MODE });
+		return this.deps.exclusive(async () => {
+			if (!(await wanted())) return false;
+			await fs.mkdir(path.dirname(abs), { recursive: true, mode: STORE_DIR_MODE });
+			// Whole or not at all: agents and the app read digests, and a file that exists counts as written.
+			await atomicWriteFile(abs, body, { mode: STORE_FILE_MODE });
+			return true;
+		});
 	}
 
 	/** One 15-minute digest for one closed segment. */
@@ -576,11 +589,14 @@ export class DigestScheduler {
 		// The writer can take minutes. Re-check right before writing: the user
 		// may have stopped the feature, cleared this window, or the segment may
 		// be gone (retention, clear --all). A digest must never outlive it.
-		if (this.stopped || this.cancelledSince(startedAtSeq, startMs, SEGMENT_MS)) return;
-		if (!(await exists(segmentPath))) return;
+		const wanted = async () =>
+			!this.stopped &&
+			!this.cancelledSince(startedAtSeq, startMs, SEGMENT_MS) &&
+			(await exists(segmentPath));
 		const rel = digestRelativePath(startMs);
-		await this.writeDigest(
+		const saved = await this.writeDigest(
 			rel,
+			wanted,
 			[
 				`# ${SEGMENT_MINUTES}-minute digest ${windowStartIso} - ${windowEndIso}`,
 				'',
@@ -588,6 +604,7 @@ export class DigestScheduler {
 			],
 			answer
 		);
+		if (!saved) return;
 		this.last15mFile = rel;
 		this.last15mAt = new Date(this.now()).toISOString();
 		this.lastError = null;
@@ -609,10 +626,14 @@ export class DigestScheduler {
 			local: { kind: '6h', digestPaths: inputs, blockStartIso, blockEndIso },
 		});
 		if (written === null) return;
-		if (this.stopped || this.cancelledSince(startedAtSeq, blockStartMs, ROLLUP_MS)) return;
-		for (const input of inputs) if (!(await exists(input))) return;
-		await this.writeDigest(
+		const wanted = async () => {
+			if (this.stopped || this.cancelledSince(startedAtSeq, blockStartMs, ROLLUP_MS)) return false;
+			for (const input of inputs) if (!(await exists(input))) return false;
+			return true;
+		};
+		const saved = await this.writeDigest(
 			rel,
+			wanted,
 			[
 				`# ${ROLLUP_HOURS}-hour roll-up ${blockStartIso} - ${blockEndIso}`,
 				'',
@@ -623,6 +644,7 @@ export class DigestScheduler {
 				inputs.map((abs) => path.relative(this.deps.storeDir, abs).split(path.sep).join('/'))
 			)
 		);
+		if (!saved) return;
 		this.lastRollupFile = rel;
 		this.lastRollupAt = new Date(this.now()).toISOString();
 		this.lastError = null;

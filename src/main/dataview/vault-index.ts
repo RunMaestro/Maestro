@@ -11,7 +11,8 @@
  * - `metadataCache`, `vault`, `csv`, `starred`: the Obsidian services the engine reaches for.
  *
  * This class adds what only main has: file access through a `VaultFs` (so a local root and an SSH root index
- * the same way), the disk cache, and the watcher or poller.
+ * the same way), the page store on disk, and the watcher or poller. It holds each page's fields, tags, and
+ * links. List items stay in the store (`StoredPageIndex`), so the index of a vault costs a fraction of it.
  *
  * Freshness (DV-5, M4, M5): `open()` serves the disk cache at once and reconciles in the background,
  * re-parsing only pages whose `mtime` or `size` changed. A local root is then watched with chokidar (one
@@ -22,12 +23,9 @@
 
 import * as crypto from 'crypto';
 import {
-	PageIndex,
 	VaultPaths,
-	Transferable,
 	createLinkResolver,
-	encodeSandboxSnapshot,
-	finishPage,
+	encodeSandboxSnapshotPages,
 	isMarkdownPagePath,
 	linkPathKey,
 	linkTargetKeys,
@@ -37,7 +35,6 @@ import {
 	type LinkResolver,
 	type PageMetadata,
 	type PageParseWarning,
-	type SandboxIndexSnapshot,
 	type SandboxSnapshotPayload,
 } from '../../shared/dataview';
 import {
@@ -46,13 +43,16 @@ import {
 	yieldToEventLoop,
 } from '../utils/concurrency';
 import { logger } from '../utils/logger';
+import { captureException } from '../utils/sentry';
+import { StoredPageIndex } from './stored-page-index';
 import {
+	VaultPageStore,
 	dataviewCachePath,
-	dataviewCacheShardOf,
-	readVaultCache,
-	writeVaultCache,
-	type CachedPage,
-	type VaultCacheFile,
+	encodeStoredPage,
+	type StoredPage,
+	type StoredPageHead,
+	type StoredPageInfo,
+	type VaultManifest,
 } from './vault-cache';
 import {
 	VAULT_BOOKMARKS_PATH,
@@ -86,7 +86,7 @@ export const DATAVIEW_FINISH_BATCH_SIZE = 256;
 /** How often a remote root is reconciled by `mtime` and `size`, since chokidar cannot watch over SSH. */
 export const DATAVIEW_REMOTE_POLL_MS = 30 * 1000;
 
-/** Changes within this window share one cache write (of the shards they touched). */
+/** Changes to the file set or the stars within this window share one manifest write. */
 export const DATAVIEW_CACHE_WRITE_DEBOUNCE_MS = 1000;
 
 /** How the index learns about changes after `open()`. */
@@ -110,7 +110,9 @@ export interface VaultIndexCommit {
 	revision: number;
 	/** The new file set, when it changed (always for {@link VaultIndex.mirrorState}). */
 	paths?: QueryMirrorPaths;
-	/** Pages set or finished again, each with its cached raw parse. */
+	/** The store file the mirror reads pages from; null when every page comes with the commit. */
+	store: string | null;
+	/** Pages set or finished again. */
 	set: QueryMirrorPage[];
 	removed: string[];
 	stars: string[];
@@ -140,9 +142,9 @@ export interface VaultIndexOptions {
 	watch?: boolean;
 }
 
-/** One page read and parsed: what the cache keeps, and the page with its links resolved. */
+/** One page read and parsed, or loaded: what the index remembers of it, and the page with its links resolved. */
 interface ParsedPage {
-	entry: CachedPage;
+	entry: StoredPageInfo;
 	page: PageMetadata;
 }
 
@@ -157,23 +159,20 @@ interface IndexUpdate {
 	persist: boolean;
 }
 
-export class VaultIndex extends PageIndex {
+export class VaultIndex extends StoredPageIndex {
 	/** Stats of the last finished full scan, or null before the first one. */
 	lastScan: VaultScanStats | null = null;
 	/** Whether `open()` served the disk cache instead of waiting for a scan. */
 	cacheHit = false;
-	/** The cache folder of this root, or null when the index keeps nothing on disk. */
+	/** The cache file of this root, or null when the index keeps nothing on disk. */
 	readonly cachePath: string | null;
 
-	/** Path to its cached raw parse, the source of truth the pages are finished from. */
-	private readonly entries = new Map<string, CachedPage>();
-	/** The last {@link jsSnapshot}: every `dataviewjs` block of a note asks for one, at the same revision. */
-	private snapshotMemo: SandboxIndexSnapshot | null = null;
-	/** The encoding of {@link snapshotMemo} (`jsSnapshotPayload`), shared by every block that asks for it. */
-	private payloadMemo: {
-		snapshot: SandboxIndexSnapshot;
-		payload: Promise<SandboxSnapshotPayload>;
-	} | null = null;
+	/** Every page's fingerprint and list counts. The pages themselves are in the store. */
+	private readonly entries = new Map<string, StoredPageInfo>();
+	/** Opened with the index, since opening it reads the disk. */
+	private storeInstance: VaultPageStore | null = null;
+	/** The last {@link jsSnapshotPayload}: every `dataviewjs` block of a note asks for one, at one revision. */
+	private payloadMemo: Promise<SandboxSnapshotPayload> | null = null;
 	/** {@link fingerprint} of the state after commit `seq`. */
 	private fingerprintMemo: { seq: number; value: string } | null = null;
 	private readonly listeners = new Set<VaultIndexListener>();
@@ -189,12 +188,8 @@ export class VaultIndex extends PageIndex {
 	private watcher: VaultWatcher | null = null;
 	private pollTimer: ReturnType<typeof setInterval> | null = null;
 	private cacheWriteTimer: ReturnType<typeof setTimeout> | null = null;
-	/** Cache shards whose pages changed since the last write. */
-	private readonly dirtyShards = new Set<number>();
-	/** Whether the file set or the stars changed since the last write (the manifest). */
+	/** Whether the file set or the stars changed since the manifest was last written. */
 	private manifestDirty = false;
-	/** Whether the cache on disk is this index's: loaded at open, or written whole once. */
-	private cacheOwned = false;
 	private disposed = false;
 
 	constructor(
@@ -213,6 +208,25 @@ export class VaultIndex extends PageIndex {
 					`Dataview parse warning in ${warning.path}:${warning.line + 1}: ${warning.message}`,
 					LOG_CONTEXT
 				));
+	}
+
+	protected get store(): VaultPageStore {
+		this.storeInstance ??= VaultPageStore.open(
+			this.cachePath,
+			this.root,
+			this.fs.sshRemoteId,
+			(error, what) => {
+				logger.warn(
+					`Dataview index cache of ${this.root}: ${what} failed: ${String(error)}`,
+					LOG_CONTEXT
+				);
+				// A file that does not read is replaced by a scan; one that cannot be written is a real problem.
+				if (what !== 'read') {
+					void captureException(error, { operation: 'dataview:pageStore', what, root: this.root });
+				}
+			}
+		);
+		return this.storeInstance;
 	}
 
 	/** The vault root as the platform spells it. */
@@ -252,15 +266,16 @@ export class VaultIndex extends PageIndex {
 	}
 
 	/**
-	 * The whole index as one commit, for a mirror starting from nothing. Taken synchronously, so it is one
-	 * state. The pages are references to the cached raw parse, not copies.
+	 * The whole index as one commit, for a mirror starting from nothing. It names the pages; the mirror reads
+	 * them from the store.
 	 */
 	mirrorState(): VaultIndexCommit {
 		return {
 			seq: this.commitSeq,
 			revision: this.revision,
 			paths: { files: this.prefix.allFiles(), folders: this.prefix.allFolders() },
-			set: Array.from(this.entries, ([path, entry]) => ({ path, data: entry.data })),
+			store: this.store.sharedFile,
+			set: this.mirrorPages(this.entries.keys()),
 			removed: [],
 			stars: [...this.stars],
 		};
@@ -284,15 +299,11 @@ export class VaultIndex extends PageIndex {
 	}
 
 	private async runOpen(): Promise<void> {
-		const cached = this.cachePath
-			? await readVaultCache(this.cachePath, this.root, this.fs.sshRemoteId)
-			: null;
+		const manifest = this.store.manifest();
 		// Watch before the first scan, so a change made during it is applied right after it.
 		this.startWatching();
-		if (cached) {
-			await this.exclusive(() => this.installCache(cached));
+		if (manifest && (await this.exclusive(() => this.installCache(manifest)))) {
 			this.cacheHit = true;
-			this.cacheOwned = true;
 			this.scan().catch((error) =>
 				logger.warn(
 					`Dataview could not reconcile ${this.root} after loading its cache: ${String(error)}`,
@@ -341,7 +352,8 @@ export class VaultIndex extends PageIndex {
 		await this.updates;
 		if (this.cacheWriteTimer) clearTimeout(this.cacheWriteTimer);
 		this.cacheWriteTimer = null;
-		await this.flushCache();
+		this.flushCache();
+		this.storeInstance?.close();
 		this.listeners.clear();
 		this.commitListeners.clear();
 	}
@@ -373,23 +385,24 @@ export class VaultIndex extends PageIndex {
 	}
 
 	/**
-	 * The index as a DataviewJS run sees it (D4): every file, folder, and star, and each page's cached raw
-	 * parse, from which the guest rebuilds the index the way {@link installCache} does. Taken synchronously,
-	 * so it is one revision, never half of an update.
+	 * The index as a DataviewJS run sees it (D4), as the payload a guest receives (`dataview:jsSnapshot`): every
+	 * file, folder, and star, and each page's raw parse, from which the guest rebuilds the index the way
+	 * {@link installCache} does. Encoded once per index state, straight from the stored text, in batches that
+	 * yield to the event loop, so a large vault neither stalls main nor fills its heap. A page an update
+	 * changes meanwhile goes out in its newer form; that update's change event runs the block again.
 	 */
-	jsSnapshot(): SandboxIndexSnapshot {
-		if (this.snapshotMemo) return this.snapshotMemo;
+	jsSnapshotPayload(): Promise<SandboxSnapshotPayload> {
+		return (this.payloadMemo ??= this.encodeJsSnapshot());
+	}
+
+	private encodeJsSnapshot(): Promise<SandboxSnapshotPayload> {
 		// Admit pages smallest first, so one huge page cannot crowd out a thousand ordinary ones.
-		const itemCount = (entry: CachedPage): number => {
-			const lists = (entry.data as { lists?: unknown } | null)?.lists;
-			return Array.isArray(lists) ? lists.length : 0;
-		};
-		const bySize = [...this.entries].sort((a, b) => itemCount(a[1]) - itemCount(b[1]));
+		const bySize = [...this.entries].sort((a, b) => a[1].listCount - b[1].listCount);
 		const kept = new Set<string>();
 		let spent = 0;
 		let omittedPages = 0;
-		for (const [path, entry] of bySize) {
-			const cost = itemCount(entry) * DATAVIEW_JS_LIST_ITEM_BYTES;
+		for (const [path, { listCount }] of bySize) {
+			const cost = listCount * DATAVIEW_JS_LIST_ITEM_BYTES;
 			if (cost > 0 && spent + cost > DATAVIEW_JS_SNAPSHOT_LIST_BUDGET_BYTES) {
 				omittedPages++;
 				continue;
@@ -403,71 +416,38 @@ export class VaultIndex extends PageIndex {
 				LOG_CONTEXT
 			);
 		}
-		const snapshot: SandboxIndexSnapshot = {
-			revision: this.revision,
-			files: this.prefix.allFiles(),
-			folders: this.prefix.allFolders(),
-			stars: [...this.stars],
-			pages: Array.from(this.entries, ([path, entry]) => ({
-				path,
-				data: (kept.has(path)
-					? entry.data
-					: { ...(entry.data as Record<string, unknown>), lists: [] }) as Record<string, unknown>,
-			})),
-			...(omittedPages > 0 ? { omittedListPages: omittedPages } : {}),
-		};
-		this.snapshotMemo = snapshot;
-		return snapshot;
+		const paths = [...this.entries.keys()];
+		return encodeSandboxSnapshotPages(
+			{
+				revision: this.revision,
+				files: this.prefix.allFiles(),
+				folders: this.prefix.allFolders(),
+				stars: [...this.stars],
+				...(omittedPages > 0 ? { omittedListPages: omittedPages } : {}),
+			},
+			paths.length,
+			(i) => this.store.pageText(paths[i], kept.has(paths[i])),
+			yieldToEventLoop
+		);
 	}
 
-	/**
-	 * {@link jsSnapshot} as the payload a guest receives (`dataview:jsSnapshot`): encoded once per index state,
-	 * in batches that yield to the event loop, so a large vault never stalls main for the whole encode.
-	 */
-	jsSnapshotPayload(): Promise<SandboxSnapshotPayload> {
-		const snapshot = this.jsSnapshot();
-		if (this.payloadMemo?.snapshot !== snapshot) {
-			this.payloadMemo = { snapshot, payload: encodeSandboxSnapshot(snapshot, yieldToEventLoop) };
-		}
-		return this.payloadMemo.payload;
-	}
-
-	/**
-	 * Write the cache now if anything changed since the last write: the manifest, and the shards of the pages
-	 * that changed. The first write of an index that did not load the cache replaces every shard.
-	 */
-	async flushCache(): Promise<void> {
-		if (!this.cachePath || (!this.manifestDirty && this.dirtyShards.size === 0)) return;
-		const replace = !this.cacheOwned;
-		const shards = new Map<number, Record<string, CachedPage>>();
-		for (const shard of this.dirtyShards) shards.set(shard, {});
-		for (const [path, entry] of this.entries) {
-			const pages = replace
-				? this.shardPages(shards, dataviewCacheShardOf(path))
-				: shards.get(dataviewCacheShardOf(path));
-			if (pages) pages[path] = entry;
-		}
-		this.dirtyShards.clear();
+	/** Write the file set and stars now if they changed since the last write. Pages are written as they are parsed. */
+	flushCache(): void {
+		if (!this.manifestDirty) return;
 		this.manifestDirty = false;
-		this.cacheOwned = true;
-		await writeVaultCache(this.cachePath, {
-			root: this.root,
-			sshRemoteId: this.fs.sshRemoteId,
+		this.store.putManifest({
 			files: this.prefix.allFiles(),
 			folders: this.prefix.allFolders(),
 			stars: [...this.stars],
-			shards,
-			replace,
 		});
 	}
 
-	private shardPages(
-		shards: Map<number, Record<string, CachedPage>>,
-		shard: number
-	): Record<string, CachedPage> {
-		let pages = shards.get(shard);
-		if (!pages) shards.set(shard, (pages = {}));
-		return pages;
+	/** What a mirror needs of each page: its path, and the page itself when the store file does not have it. */
+	private mirrorPages(paths: Iterable<string>): QueryMirrorPage[] {
+		return Array.from(paths, (path) => {
+			const page = this.store.heldPage(path);
+			return page ? { path, page } : { path };
+		});
 	}
 
 	private exclusive<T>(fn: () => Promise<T>): Promise<T> {
@@ -513,26 +493,44 @@ export class VaultIndex extends PageIndex {
 		await watcher?.close();
 	}
 
-	/** Serve a loaded cache: every page finished against the cached file set. */
-	private async installCache(cache: VaultCacheFile): Promise<void> {
-		const paths = new VaultPaths(cache.files, cache.folders);
+	/**
+	 * Serve the stored pages, finished against the stored file set. False when they do not load (a damaged
+	 * file): the store is emptied, and the caller scans the vault instead.
+	 */
+	private async installCache(manifest: VaultManifest): Promise<boolean> {
+		const paths = new VaultPaths(manifest.files, manifest.folders);
 		const resolver = createLinkResolver(paths.allFiles());
 		const parsed = new Map<string, ParsedPage>();
-		await this.forEachBatch(
-			Object.entries(cache.pages),
-			DATAVIEW_FINISH_BATCH_SIZE,
-			([path, entry]) => {
-				parsed.set(path, { entry, page: finishPage(Transferable.value(entry.data), resolver) });
-			}
-		);
+		try {
+			await this.forEachBatch(this.store.paths(), DATAVIEW_FINISH_BATCH_SIZE, (path) => {
+				const stored = this.store.head(path);
+				if (stored) parsed.set(path, this.loadPage(path, stored, resolver));
+			});
+		} catch (error) {
+			logger.warn(
+				`Dataview discarded an unreadable cache for ${this.root}: ${String(error)}`,
+				LOG_CONTEXT
+			);
+			this.store.clear();
+			return false;
+		}
 		this.commit({
 			paths,
 			resolver,
 			parsed,
 			removed: new Set(),
-			stars: new Set(cache.stars),
+			stars: new Set(manifest.stars),
 			persist: false,
 		});
+		return true;
+	}
+
+	private loadPage(path: string, stored: StoredPageHead, resolver: LinkResolver): ParsedPage {
+		const { size, mtime, ctime, oversized, listCount, taskCount } = stored;
+		return {
+			entry: { size, mtime, ctime, oversized, listCount, taskCount },
+			page: this.finishStoredPage(path, stored, resolver),
+		};
 	}
 
 	private async runScan(): Promise<VaultScanStats> {
@@ -625,7 +623,10 @@ export class VaultIndex extends PageIndex {
 		return !!entry && entry.mtime === stat.mtime && entry.size === stat.size;
 	}
 
-	/** Read and parse pages in bounded batches, yielding between them so IPC keeps flowing. */
+	/**
+	 * Read, parse, and store pages in bounded batches, yielding between them so IPC keeps flowing. A page goes
+	 * to the store before the commit that announces it, so whoever hears of it can read it.
+	 */
 	private async parseAll(
 		pages: [string, VaultFileStat][],
 		resolver: LinkResolver
@@ -634,12 +635,13 @@ export class VaultIndex extends PageIndex {
 		let failedCount = 0;
 		for (let start = 0; start < pages.length; start += DATAVIEW_PARSE_BATCH_SIZE) {
 			const batch = pages.slice(start, start + DATAVIEW_PARSE_BATCH_SIZE);
-			const results = await Promise.all(
-				batch.map(([path, stat]) => this.readAndParse(path, stat, resolver))
+			const results = await Promise.all(batch.map(([path, stat]) => this.readAndParse(path, stat)));
+			this.store.put(
+				results.flatMap((page, i): [string, StoredPage][] => (page ? [[batch[i][0], page]] : []))
 			);
-			results.forEach((result, i) => {
-				if (result === null) failedCount++;
-				else parsed.set(batch[i][0], result);
+			results.forEach((page, i) => {
+				if (page === null) failedCount++;
+				else parsed.set(batch[i][0], this.loadPage(batch[i][0], page, resolver));
 			});
 			await yieldToEventLoop();
 		}
@@ -647,11 +649,7 @@ export class VaultIndex extends PageIndex {
 	}
 
 	/** Read one page and parse it; oversized pages skip the read. Null when the read fails. */
-	private async readAndParse(
-		path: string,
-		stat: VaultFileStat,
-		resolver: LinkResolver
-	): Promise<ParsedPage | null> {
+	private async readAndParse(path: string, stat: VaultFileStat): Promise<StoredPage | null> {
 		const oversized = stat.size > DATAVIEW_MAX_INDEXED_FILE_BYTES;
 		let content = '';
 		if (!oversized) {
@@ -666,21 +664,14 @@ export class VaultIndex extends PageIndex {
 			{ path, content, ctime: stat.ctime, mtime: stat.mtime, size: stat.size },
 			{ onWarning: this.onWarning }
 		);
-		// Encode before finishing: `finishPage` mutates the raw page in place.
-		const entry: CachedPage = {
-			size: stat.size,
-			mtime: stat.mtime,
-			ctime: stat.ctime,
-			oversized,
-			data: Transferable.transferable(raw),
-		};
-		return { entry, page: finishPage(raw, resolver) };
+		// Only the encoded form leaves here: the raw page's strings are slices that keep the whole text alive.
+		return encodeStoredPage(raw, { ...stat, oversized });
 	}
 
 	/**
 	 * Re-resolve the unchanged pages a file-set change can affect, then commit. A link can only start or
 	 * stop resolving to a file that shares its last path segment (`linkTargetKeys`), so only pages holding
-	 * such a link are finished again, from their cached raw parse.
+	 * such a link are finished again, from the store.
 	 */
 	private async finishAndCommit(update: IndexUpdate): Promise<void> {
 		const keys = new Set<string>();
@@ -690,17 +681,14 @@ export class VaultIndex extends PageIndex {
 			if (!update.paths.hasFile(path)) for (const key of linkTargetKeys(path)) keys.add(key);
 
 		if (keys.size > 0) {
-			const affected: [string, CachedPage][] = [];
+			const affected: string[] = [];
 			for (const [path, page] of this.pages) {
 				if (update.parsed.has(path) || update.removed.has(path)) continue;
-				if (page.links.some((link) => keys.has(linkPathKey(link.path))))
-					affected.push([path, this.entries.get(path)!]);
+				if (page.links.some((link) => keys.has(linkPathKey(link.path)))) affected.push(path);
 			}
-			await this.forEachBatch(affected, DATAVIEW_FINISH_BATCH_SIZE, ([path, entry]) => {
-				update.parsed.set(path, {
-					entry,
-					page: finishPage(Transferable.value(entry.data), update.resolver),
-				});
+			await this.forEachBatch(affected, DATAVIEW_FINISH_BATCH_SIZE, (path) => {
+				const stored = this.store.head(path);
+				if (stored) update.parsed.set(path, this.loadPage(path, stored, update.resolver));
 			});
 		}
 		this.commit(update, keys.size > 0);
@@ -711,7 +699,6 @@ export class VaultIndex extends PageIndex {
 	 * or removed, every page whose inlinks moved with them, and every page whose star flipped.
 	 */
 	private commit(update: IndexUpdate, filesChanged = true): void {
-		this.snapshotMemo = null;
 		this.payloadMemo = null;
 		const changed = new Set<string>();
 		const noteLinkTargets = (path: string) => {
@@ -723,13 +710,10 @@ export class VaultIndex extends PageIndex {
 			this.unindexPage(path);
 			this.entries.delete(path);
 			changed.add(path);
-			if (update.persist) this.dirtyShards.add(dataviewCacheShardOf(path));
 		}
+		if (update.persist) this.store.remove(update.removed);
 		for (const [path, { entry, page }] of update.parsed) {
 			noteLinkTargets(path);
-			// A page only finished again (its links) keeps its entry, and its shard stays as written.
-			if (update.persist && this.entries.get(path) !== entry)
-				this.dirtyShards.add(dataviewCacheShardOf(path));
 			this.entries.set(path, entry);
 			this.indexPage(path, page);
 			noteLinkTargets(path);
@@ -756,15 +740,15 @@ export class VaultIndex extends PageIndex {
 				...(filesChanged
 					? { paths: { files: update.paths.allFiles(), folders: update.paths.allFolders() } }
 					: {}),
-				set: Array.from(update.parsed, ([path, { entry }]) => ({ path, data: entry.data })),
+				store: this.store.sharedFile,
+				set: this.mirrorPages(update.parsed.keys()),
 				removed: [...update.removed],
 				stars: [...update.stars],
 			});
 		}
 		if (changedPages.length > 0) this.touch(changedPages);
 		if (update.persist && (filesChanged || flippedStars.length > 0)) this.manifestDirty = true;
-		if (update.persist && (this.manifestDirty || this.dirtyShards.size > 0))
-			this.scheduleCacheWrite();
+		if (this.manifestDirty) this.scheduleCacheWrite();
 	}
 
 	/** Run `fn` over `items` in batches, yielding to the event loop between them. */
@@ -779,7 +763,7 @@ export class VaultIndex extends PageIndex {
 		if (!this.cachePath || this.cacheWriteTimer || this.disposed) return;
 		this.cacheWriteTimer = setTimeout(() => {
 			this.cacheWriteTimer = null;
-			void this.flushCache();
+			this.flushCache();
 		}, DATAVIEW_CACHE_WRITE_DEBOUNCE_MS);
 		this.cacheWriteTimer.unref?.();
 	}

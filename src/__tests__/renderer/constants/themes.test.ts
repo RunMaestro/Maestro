@@ -5,6 +5,7 @@ import { isValidThemeId } from '../../../shared/theme-types';
 import { isStrictCssColor } from '../../../shared/cssColor';
 import {
 	AA_CONTRAST,
+	AA_LARGE_CONTRAST,
 	contrastForegroundOn,
 	contrastRatio,
 	getStatusForeground,
@@ -73,6 +74,91 @@ describe('THEMES constant', () => {
 					.filter(({ ratio }) => ratio === null || ratio < 1.1)
 			);
 			expect(tooFaint).toEqual([]);
+		});
+
+		it('clears WCAG AA (4.5:1) for textMain, textDim, accentText, and status tokens on bgMain', () => {
+			const tooFaint = themes.flatMap((theme) =>
+				(['textMain', 'textDim', 'accentText', 'success', 'warning', 'error'] as const)
+					.map((role) => ({
+						id: theme.id,
+						role,
+						ratio: contrastRatio(theme.colors[role], theme.colors.bgMain),
+					}))
+					.filter(({ ratio }) => ratio < AA_CONTRAST)
+			);
+			expect(tooFaint).toEqual([]);
+		});
+
+		it('keeps textDim legible on bgActivity and accent legible on bgMain and bgSidebar (3:1+)', () => {
+			const tooFaint = themes.flatMap((theme) => {
+				const checks = [
+					{
+						id: theme.id,
+						pair: 'textDim/bgActivity',
+						ratio: contrastRatio(theme.colors.textDim, theme.colors.bgActivity),
+					},
+					{
+						id: theme.id,
+						pair: 'accent/bgMain',
+						ratio: contrastRatio(theme.colors.accent, theme.colors.bgMain),
+					},
+					{
+						id: theme.id,
+						pair: 'accent/bgSidebar',
+						ratio: contrastRatio(theme.colors.accent, theme.colors.bgSidebar),
+					},
+				];
+				return checks.filter(({ ratio }) => ratio < AA_LARGE_CONTRAST);
+			});
+			expect(tooFaint).toEqual([]);
+		});
+
+		it('gives every built-in theme a complete, legible ANSI terminal palette', () => {
+			const visibleAnsiKeys = [
+				'ansiRed',
+				'ansiGreen',
+				'ansiYellow',
+				'ansiBlue',
+				'ansiMagenta',
+				'ansiCyan',
+				'ansiWhite',
+				'ansiBrightBlack',
+				'ansiBrightRed',
+				'ansiBrightGreen',
+				'ansiBrightYellow',
+				'ansiBrightBlue',
+				'ansiBrightMagenta',
+				'ansiBrightCyan',
+				'ansiBrightWhite',
+			] as const;
+
+			const issues = themes.flatMap((theme) => {
+				if (!theme.colors.ansiBlack) return [{ id: theme.id, key: 'ansiBlack', ratio: 0 }];
+				return visibleAnsiKeys
+					.map((key) => {
+						const value = theme.colors[key];
+						return {
+							id: theme.id,
+							key,
+							ratio: value ? contrastRatio(value, theme.colors.bgMain) : 0,
+						};
+					})
+					.filter(({ ratio }) => ratio < AA_LARGE_CONTRAST);
+			});
+			expect(issues).toEqual([]);
+		});
+
+		it('keeps semantic status colors distinct from each other and from accent/textMain', () => {
+			const collisions = themes.flatMap((theme) => {
+				const c = theme.colors;
+				const found: string[] = [];
+				if (c.warning === c.error) found.push(`${theme.id}: warning===error`);
+				if (c.accent === c.success) found.push(`${theme.id}: accent===success`);
+				if (c.accent === c.warning) found.push(`${theme.id}: accent===warning`);
+				if (c.textMain === c.success) found.push(`${theme.id}: textMain===success`);
+				return found;
+			});
+			expect(collisions).toEqual([]);
 		});
 	});
 

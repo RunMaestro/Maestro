@@ -1,6 +1,6 @@
 // Vendored from blacksmithgu/obsidian-dataview@0.5.68 (29b1ad87e1f2b964b4fa0c209f11d0622469bdb0).
 // Upstream path: src/data-model/markdown.ts. License: MIT, see ../LICENSE.
-// Modified for Maestro: E1, E2, E-init; indentation converted to tabs. Search for "MAESTRO" for the non-mechanical ones.
+// Modified for Maestro: E1, E2, E-init, E-lazy; indentation converted to tabs. Search for "MAESTRO" for the non-mechanical ones.
 import { extractSubtags, getExtension, getFileTitle, getParentFolder, stripTime } from "../util/normalize";
 import { DateTime } from "luxon";
 import type { FullIndex } from "../data-index/index";
@@ -8,6 +8,7 @@ import { Literal, Link, Values } from "./value";
 import { DataObject } from "./value";
 import { SListItem, SMarkdownPage } from "./serialized/markdown";
 import { Pos } from "../obsidian-shim";
+import { defineLazyProperty } from "../../lazy"; // MAESTRO: E-lazy
 
 /** All extracted markdown file metadata obtained from a file. */
 export class PageMetadata {
@@ -33,6 +34,8 @@ export class PageMetadata {
 	public links: Link[];
 	/** All list items contained within this page. Filter for tasks to get just tasks. */
 	public lists!: ListItem[]; // MAESTRO: E-init
+	/** How many of `lists` are tasks, when known without loading them. */
+	public taskCount?: number; // MAESTRO: E-lazy
 	/** The raw frontmatter for this document. */
 	public frontmatter: Record<string, Literal>;
 
@@ -124,7 +127,15 @@ export class PageMetadata {
 	/** Map this metadata to a full object; uses the index for additional data lookups.  */
 	public serialize(index: FullIndex, cache?: ListSerializationCache): SMarkdownPage {
 		// Convert list items via the canonicalization cache.
-		let realCache = cache ?? new ListSerializationCache(this.lists);
+		// MAESTRO: E-lazy. `lists` may load from disk, so read it once, and only when a query asks.
+		let loaded: { items: ListItem[]; cache: ListSerializationCache } | undefined;
+		let load = () => {
+			if (!loaded) {
+				let items = this.lists;
+				loaded = { items, cache: cache ?? new ListSerializationCache(items) };
+			}
+			return loaded;
+		};
 
 		let result: any = {
 			file: {
@@ -137,8 +148,8 @@ export class PageMetadata {
 				etags: Array.from(this.tags),
 				tags: Array.from(this.fullTags()),
 				aliases: Array.from(this.aliases),
-				lists: this.lists.map(l => realCache.get(l.line)),
-				tasks: this.lists.filter(l => !!l.task).map(l => realCache.get(l.line)),
+				lists: undefined, // MAESTRO: E-lazy, defined below; named here to keep the key order.
+				tasks: undefined,
 				ctime: this.ctime,
 				cday: stripTime(this.ctime),
 				mtime: this.mtime,
@@ -149,6 +160,17 @@ export class PageMetadata {
 				ext: this.extension(),
 			},
 		};
+
+		// MAESTRO: E-lazy
+		defineLazyProperty(result.file, "lists", () => {
+			let { items, cache } = load();
+			return items.map(l => cache.get(l.line));
+		});
+		defineLazyProperty(result.file, "tasks", () => {
+			if (this.taskCount === 0) return [];
+			let { items, cache } = load();
+			return items.filter(l => !!l.task).map(l => cache.get(l.line));
+		});
 
 		// Add the current day if present.
 		if (this.day) result.file.day = this.day;

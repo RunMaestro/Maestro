@@ -7,12 +7,14 @@
  */
 import { memo, useState } from 'react';
 import type { Theme } from '../../types';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import { Markdown } from '../Markdown';
 import { DataviewSourceProvider } from '../Markdown/components/DataviewSourceContext';
 import { HighlightSnippet } from '../ui/HighlightSnippet';
 import { MiniBadge } from '../ui/MiniBadge';
 import { truncateAtWordBoundary } from '../../../shared/formatters';
 import {
+	RECALL_SPEAKER_LABELS,
 	RECALL_TAB_STATE_LABELS,
 	type RecallTabHit,
 	type RecallTabTurn,
@@ -28,6 +30,7 @@ export const RECALL_TAB_STATE_TITLES: Record<RecallTabHit['tabState'], string> =
 };
 
 const Turn = memo(function Turn({ turn, theme }: { turn: RecallTabTurn; theme: Theme }) {
+	const studio = useSettingsStore(selectStudioEnabled);
 	return (
 		<div
 			className="py-2 border-b"
@@ -35,7 +38,7 @@ const Turn = memo(function Turn({ turn, theme }: { turn: RecallTabTurn; theme: T
 			data-testid="recall-tab-turn"
 		>
 			<div className="text-2xs pb-1" style={{ color: theme.colors.textDim }}>
-				{turn.label}
+				{studio && turn.label === RECALL_SPEAKER_LABELS.agent ? 'Reply' : turn.label}
 				{turn.timestamp > 0 ? ` · ${new Date(turn.timestamp).toLocaleString()}` : ''}
 			</div>
 			<Markdown

@@ -1317,6 +1317,8 @@ export type RemoteAutoRunConfig = ConfigureAutoRunConfig & {
 	autoResumeOnError?: boolean;
 	autoResumeAfterMin?: number;
 	maxAutoResumes?: number;
+	/** Skip the notices a worktree launch raises while it sets up (`--background`). */
+	background?: boolean;
 };
 
 export type ConfigureAutoRunCallback = (

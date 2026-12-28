@@ -108,7 +108,8 @@ describe('a participant’s !autorun in a headless chat', () => {
 		);
 
 		const paths = resolveMaestroPaths({ env: { MAESTRO_USER_DATA: dir } });
-		registry = createProcessRegistry({ waitMs: 2_000 });
+		// The default wait: cleanup deletes the folder the processes run in, so it must see them end.
+		registry = createProcessRegistry();
 		const tracker = createSleepTracker();
 		const metrics = createGroupChatTurnMetrics({
 			spans: { begin: tracker.beginSpan, elapsedMs: tracker.elapsedMs },

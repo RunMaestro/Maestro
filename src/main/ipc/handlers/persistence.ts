@@ -34,6 +34,7 @@ import { screenWebSettingWrite } from '../../../shared/webLogin';
 import { getThemeById } from '../../themes';
 import { WebServer } from '../../web-server';
 import { broadcastDesktopQueueChanges } from '../../web-server/queue-change-broadcast';
+import { broadcastStoredTabChanges } from '../../web-server/stored-tab-broadcast';
 import {
 	WEB_SETTINGS_BROADCAST_KEYS,
 	buildWebSettingsSnapshot,
@@ -46,6 +47,17 @@ import type { Group, SessionCliActivity } from '../../../shared/types';
 import type { PluginEvent } from '../../../shared/plugins/events';
 import { buildSessionLifecycleEvents } from './plugin-session-events';
 import { relocateSessionImages, resolveToDataUrl } from '../../storage/session-image-store';
+import {
+	parkTabTranscript,
+	parkedTranscripts,
+	readParkedRows,
+	withParkedTabsForOldClient,
+	type ParkTranscriptResult,
+	type ParkedTranscriptReadResult,
+} from '../../storage/parked-transcript-store';
+import type { ParkableRow, ParkableTab } from '../../../shared/parkedTranscript';
+import { isAiTabProcessActive, type ProcessLivenessProbe } from '../../utils/agent-busy';
+import { isAiTabRetryPending } from '../../utils/ai-tab-retry-state';
 import { backupGroupsBeforeWipe } from '../../stores/groups-backup';
 import { backupSessionsBeforeWipe } from '../../stores/sessions-backup';
 import { createKeyedWriteQueue } from '../../utils/atomic-json-store';
@@ -69,6 +81,7 @@ import {
 	projectWebSessionForBroadcast,
 	readDeferredContent,
 	readDeferredFileTabContent,
+	withStoredTabTranscript,
 } from '../../stores/deferred-session-content';
 import { hydrateRemoteSessionLogs } from '../../../shared/deferredSessionContent';
 import { nativeCurrentTurns } from '../../pianola/current-turn';
@@ -81,6 +94,15 @@ import {
 } from '../../../shared/sessionPersistenceMerge';
 import { isEncoreFeatureEnabled } from '../../../shared/encoreFeatureDefaults';
 import { canonicalJson } from '../../../shared/canonicalJson';
+import {
+	applyAgentEnvVarChanges,
+	carryEnvVarsAcrossProviderSwitch,
+	listAgentEnvVars,
+	parseAgentEnvVarChanges,
+	type AgentEnvVarEntry,
+	type AgentEnvVarRecords,
+} from '../../../shared/agentEnvVarEdit';
+import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import type {
 	ConfirmQueueItem,
 	ReleaseQueueItem,
@@ -445,6 +467,8 @@ function senderWebContentsIdOf(event: unknown): number | undefined {
  */
 export interface PersistenceHandlerDependencies {
 	getWindowForSession?: (sessionId: string) => BrowserWindow | null;
+	/** Asked before a tab's transcript is parked: a tab with a running turn keeps its rows. */
+	getProcessManager?: () => ProcessLivenessProbe | null | undefined;
 	cancelQueueItem?: (agentId: string, tabId: string, itemId: string) => void;
 	settingsStore: Store<MaestroSettings>;
 	sessionsStore: Store<SessionsData>;
@@ -1448,7 +1472,13 @@ export function registerPersistenceHandlers(
 		const isFederationPeer =
 			isBridgeInvokeEvent(event) && (event as { federationPeer?: unknown }).federationPeer === true;
 		const visible = isFederationPeer ? sessions.filter((s) => !readLiftedTo(s.liftedTo)) : sessions;
-		return visible.map(projectDesktopSession);
+		const projected = visible.map(projectDesktopSession);
+		if (!isBridgeInvokeEvent(event)) return projected;
+		// Only a client from before parked transcripts asks for whole agents over the bridge (a newer
+		// one asks for `sessions:getBootstrap`). It would draw a marker as an empty chat.
+		const whole: StoredSession[] = [];
+		for (const session of projected) whole.push(await withParkedTabsForOldClient(session));
+		return whole;
 	});
 	const TRANSCRIPT_REQUEST_TIMEOUT_MS = 5000;
 	const transcriptRequests = new Map<
@@ -1710,6 +1740,7 @@ export function registerPersistenceHandlers(
 			const isFederationPeer =
 				isBridgeInvokeEvent(event) &&
 				(event as { federationPeer?: unknown }).federationPeer === true;
+			const drawsWizards = !isFederationPeer && !isCliBridgeInvokeEvent(event);
 			const visible = isFederationPeer
 				? stored.filter((s) => !readLiftedTo(s.liftedTo))
 				: isCliBridgeInvokeEvent(event)
@@ -1782,7 +1813,10 @@ export function registerPersistenceHandlers(
 				for (const tab of session.aiTabs ?? []) storedTabs.set(tab.id, tab);
 				const inventory: Array<
 					Record<string, unknown> & { id: string; clearRuntimeFields?: string[] }
-				> = live.tabInventory ?? session.aiTabs ?? [];
+				> = (live.tabInventory ?? session.aiTabs ?? []).filter(
+					// Only the web interface draws an unfinished wizard; a peer or the CLI cannot act on one.
+					(tab: { wizardState?: unknown }) => drawsWizards || !tab.wizardState
+				);
 				const aiTabs = inventory.map(({ clearRuntimeFields, ...tab }) => {
 					const current: Record<string, unknown> = {
 						...storedTabs.get(tab.id),
@@ -1841,7 +1875,56 @@ export function registerPersistenceHandlers(
 						})),
 				};
 			}
-			return readDeferredContent(stored, sessionId, tabId, includeCommands);
+			const whole = await withStoredTabTranscript(stored, tabId, (tab) =>
+				parkedTranscripts.unpark(tab as ParkableTab & typeof tab)
+			);
+			return readDeferredContent(whole, sessionId, tabId, includeCommands);
+		}
+	);
+	// Both parked-transcript channels are for the app's own windows. A bridge client has no marker
+	// to send, and one that could write or name these files could change a transcript behind its owner.
+	ipcMain.handle(
+		'sessions:parkTranscript',
+		async (
+			event,
+			sessionId: string,
+			tabId: string,
+			rows: ParkableRow[]
+		): Promise<ParkTranscriptResult> => {
+			if (isBridgeInvokeEvent(event)) {
+				throw new Error('Only the owning host renderer can park a transcript');
+			}
+			if (!sessionId || !tabId || !Array.isArray(rows) || rows.length === 0) {
+				throw new Error('Refusing to park a transcript with no tab or no rows');
+			}
+			// Asked before and after the write: a turn or a callback can start while it runs.
+			const held = (): string | null => {
+				if (isAiTabProcessActive(deps.getProcessManager?.(), sessionId, tabId, false)) {
+					return 'a turn is running';
+				}
+				if (isAiTabRetryPending(sessionId, tabId)) return 'a retry is pending';
+				const callbacks = getDispatchCallbackRegistry()?.list() ?? [];
+				const processSessionId = `${sessionId}-ai-${tabId}`;
+				return callbacks.some(
+					(entry) => entry.processSessionId === processSessionId || entry.callerTabId === tabId
+				)
+					? 'a dispatch callback is pending'
+					: null;
+			};
+			const before = held();
+			if (before) return { ok: false, held: before };
+			const marker = await parkTabTranscript(sessionId, tabId, rows);
+			const after = held();
+			return after ? { ok: false, held: after } : { ok: true, marker };
+		}
+	);
+	ipcMain.handle(
+		'sessions:readParkedTranscript',
+		async (event, parkedTranscript: unknown): Promise<ParkedTranscriptReadResult> => {
+			if (isBridgeInvokeEvent(event)) {
+				throw new Error('Only a host renderer can read a parked transcript file');
+			}
+			return readParkedRows({ parkedTranscript });
 		}
 	);
 	ipcMain.handle('sessions:getFileTabContent', async (_event, sessionId: string, tabId: string) => {
@@ -1882,6 +1965,88 @@ export function registerPersistenceHandlers(
 			sessionActivatedTimer = setTimeout(flushSessionActivated, SESSION_ACTIVATED_DEBOUNCE_MS);
 		}
 	});
+
+	/**
+	 * The stored agent whose env vars a client lists or edits. Refused when it runs
+	 * on another provider than the client shows: another client switched it, or this
+	 * client's own switch is not saved yet. The rows would be the wrong provider's.
+	 */
+	const requireEnvVarOwner = (sessionId: string, toolType: string): StoredSession => {
+		const session = sessionsStore.get('sessions', []).find((s) => s.id === sessionId);
+		if (!session) throw new Error('Agent not found');
+		if (session.toolType !== toolType)
+			throw new Error(
+				`The host has this agent on ${getAgentDisplayName(session.toolType)}, not ${getAgentDisplayName(toolType)}. Close this window and open it again`
+			);
+		return session;
+	};
+
+	/** Names (and account directories) of an agent's env vars, for a client that may not read values. */
+	ipcMain.handle(
+		'sessions:getEnvVars',
+		async (_event, sessionId: string, toolType: string): Promise<AgentEnvVarEntry[]> =>
+			listAgentEnvVars(requireEnvVarOwner(sessionId, toolType) as AgentEnvVarRecords)
+	);
+
+	/**
+	 * Change an agent's env vars one by one. A browser cannot save them through
+	 * `sessions:setMany`: it never sees the record, so its edit always reads as a
+	 * conflict there and the stored value wins (#2432).
+	 */
+	ipcMain.handle(
+		'sessions:editEnvVars',
+		queueWrite(
+			async (
+				event,
+				sessionId: string,
+				toolType: string,
+				rawChanges: unknown
+			): Promise<AgentEnvVarEntry[]> => {
+				const changes = parseAgentEnvVarChanges(rawChanges);
+				const previousSessions = sessionsStore.get('sessions', []);
+				const previous = requireEnvVarOwner(sessionId, toolType);
+				const { enabled, disabled } = applyAgentEnvVarChanges(
+					previous as AgentEnvVarRecords,
+					changes
+				);
+				const next: StoredSession = { ...previous };
+				// Grok keeps an explicit empty record: it replaces the provider-level set,
+				// where no record inherits it. Edit Agent on the desktop does the same.
+				const keepsEmpty = previous.toolType === 'grok' && previous.customEnvVars !== undefined;
+				if (Object.keys(enabled).length > 0 || keepsEmpty) next.customEnvVars = enabled;
+				else delete next.customEnvVars;
+				if (Object.keys(disabled).length > 0) next.customEnvVarsDisabled = disabled;
+				else delete next.customEnvVarsDisabled;
+				if (samePersistedValue(previous, next))
+					return listAgentEnvVars(previous as AgentEnvVarRecords);
+
+				const nextSessions = previousSessions.map((s) => (s === previous ? next : s));
+				writeSessionsToStore(nextSessions);
+				try {
+					await flushSessionWrites();
+				} catch (err) {
+					writeSessionsToStore(
+						undoRefusedSessionsSave(
+							sessionsStore.get('sessions', []),
+							previousSessions,
+							nextSessions,
+							new Set([sessionId])
+						)
+					);
+					throw err;
+				}
+				await onSessionsPersisted?.([], nextSessions, []);
+				// The desktop renderer spawns from its own copy, so it has to hear of this.
+				broadcastSessionLifecycle(senderWebContentsIdOf(event), {
+					added: [],
+					removedIds: [],
+					updated: [next],
+					baselines: [previous],
+				});
+				return listAgentEnvVars(next as AgentEnvVarRecords);
+			}
+		)
+	);
 
 	/**
 	 * Incremental session persistence: merge a subset of dirty sessions into
@@ -1950,20 +2115,28 @@ export function registerPersistenceHandlers(
 						const hydratedBaseline = baseBaseline
 							? keepHostFileTabBaseline(baseBaseline, prev, baseUpdate)
 							: baseBaseline;
-						merged.push(
-							mergeSessionPersistenceChanges(
-								mergeDeferredSessionContent(
-									remote
-										? keepHostTabLogsForDelta(hydratedUpdate, prev, hydratedBaseline)
-										: hydratedUpdate,
-									prev
-								),
-								prev,
-								hydratedBaseline,
-								remote,
-								false,
+						const mergedSession = mergeSessionPersistenceChanges(
+							mergeDeferredSessionContent(
 								remote
-							)
+									? keepHostTabLogsForDelta(hydratedUpdate, prev, hydratedBaseline)
+									: hydratedUpdate,
+								prev
+							),
+							prev,
+							hydratedBaseline,
+							remote,
+							false,
+							remote
+						);
+						merged.push(
+							remote
+								? carryEnvVarsAcrossProviderSwitch(
+										mergedSession,
+										prev,
+										update,
+										baselineMap.get(prev.id)
+									)
+								: mergedSession
 						);
 						updateMap.delete(prev.id);
 					} else {
@@ -2081,6 +2254,7 @@ export function registerPersistenceHandlers(
 					writeSessionsToStore(sessionsToPersist);
 					storeChanged = true;
 					broadcastDesktopQueueChanges(getWebServer(), persistedBefore, sessionsToPersist);
+					broadcastStoredTabChanges(getWebServer(), persistedBefore, sessionsToPersist);
 					// Preserve the renderer acknowledgement contract: true means this
 					// revision reached disk, not merely the in-memory cache.
 					await flushSessionWrites();
@@ -2111,8 +2285,9 @@ export function registerPersistenceHandlers(
 								: session
 						);
 						writeSessionsToStore(restored);
-						// The queue frames this save sent are taken back too.
+						// The queue and tab frames this save sent are taken back too.
 						broadcastDesktopQueueChanges(getWebServer(), refused, restored);
+						broadcastStoredTabChanges(getWebServer(), refused, restored);
 					}
 					const code = (err as NodeJS.ErrnoException).code;
 					// Recoverable filesystem errors - the renderer still holds its
@@ -2241,22 +2416,28 @@ export function registerPersistenceHandlers(
 				const hydratedBaseline = baseBaseline
 					? keepHostFileTabBaseline(baseBaseline, prev, baseSession)
 					: baseBaseline;
+				const mergedSession = mergeSessionPersistenceChanges(
+					mergeDeferredSessionContent(
+						remote ? keepHostTabLogs(hydratedSession, prev, hydratedBaseline) : hydratedSession,
+						prev
+					),
+					prev,
+					hydratedBaseline,
+					remote,
+					false,
+					remote
+				);
 				return withoutFileTreeCache(
 					compactSessionToolOutputs(
 						normalizeStoredClosedTabs(
-							mergeSessionPersistenceChanges(
-								mergeDeferredSessionContent(
-									remote
-										? keepHostTabLogs(hydratedSession, prev, hydratedBaseline)
-										: hydratedSession,
-									prev
-								),
-								prev,
-								hydratedBaseline,
-								remote,
-								false,
-								remote
-							)
+							remote
+								? carryEnvVarsAcrossProviderSwitch(
+										mergedSession,
+										prev,
+										session,
+										baselineMap.get(session.id)
+									)
+								: mergedSession
 						)
 					).session
 				);
@@ -2324,6 +2505,7 @@ export function registerPersistenceHandlers(
 				noteQueueRemovals(persistedBefore, sessionsToPersist);
 				writeSessionsToStore(sessionsToPersist);
 				broadcastDesktopQueueChanges(getWebServer(), persistedBefore, sessionsToPersist);
+				broadcastStoredTabChanges(getWebServer(), persistedBefore, sessionsToPersist);
 				await flushSessionWrites();
 			} catch (err) {
 				// ENOSPC, ENFILE, or JSON serialization failures are recoverable -

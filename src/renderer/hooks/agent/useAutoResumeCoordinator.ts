@@ -27,6 +27,7 @@
 
 import { useEffect, useRef } from 'react';
 import type { AgentError, BatchRunState, Session, QueuedItem } from '../../types';
+import { typedMarkOf, type TypedMark } from '../../../shared/typedWords';
 import { isLimitError } from '../../../shared/types';
 import { classifyRetryableError } from '../../../shared/retryClassification';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
@@ -273,14 +274,14 @@ function patchAgentError(
 	});
 }
 
+type CapturedPrompt = { tabId: string; text: string; logId: string; typed?: TypedMark };
+
 /**
  * Find a captured in-flight direct send (a prompt that hit the limit but was
  * never queued, so the queue drainer won't replay it). Phase 2 stashes it as
  * `recoveryAction.lastUserPrompt` on the error log entry of the paused tab.
  */
-function findCapturedPrompt(
-	session: Session
-): { tabId: string; text: string; logId: string } | null {
+function findCapturedPrompt(session: Session): CapturedPrompt | null {
 	const tab =
 		session.aiTabs.find((t) => t.id === session.agentErrorTabId) ??
 		session.aiTabs.find((t) => t.agentError?.timestamp === session.agentError?.timestamp);
@@ -302,7 +303,13 @@ function findCapturedPrompt(
 		) {
 			continue;
 		}
-		if (prompt) return { tabId: tab.id, text: prompt, logId: log.id };
+		if (prompt)
+			return {
+				tabId: tab.id,
+				text: prompt,
+				logId: log.id,
+				...typedMarkOf(tab.logs.slice(0, i), prompt),
+			};
 	}
 	return null;
 }
@@ -314,16 +321,12 @@ function findCapturedPrompt(
  * subsequent `clearAgentError` flips it to idle and the runtime-recovery effect
  * dispatches the queue front-to-back, preserving order.
  */
-function enqueueCapturedPrompt(
-	sessionId: string,
-	captured: { tabId: string; text: string; logId: string }
-): void {
+function enqueueCapturedPrompt(sessionId: string, { logId, ...captured }: CapturedPrompt): void {
 	const item: QueuedItem = {
 		id: generateId(),
 		timestamp: Date.now(),
-		tabId: captured.tabId,
 		type: 'message',
-		text: captured.text,
+		...captured,
 	};
 	updateSessionWith(sessionId, (s) => {
 		const tab = s.aiTabs.find((t) => t.id === captured.tabId);
@@ -345,7 +348,7 @@ function enqueueCapturedPrompt(
 			aiTabs: mapSessionTab(s.aiTabs, captured.tabId, (tab) => ({
 				...tab,
 				logs: tab.logs.map((log) =>
-					log.id === captured.logId ? { ...log, recoveryAction: undefined } : log
+					log.id === logId ? { ...log, recoveryAction: undefined } : log
 				),
 			})),
 		};

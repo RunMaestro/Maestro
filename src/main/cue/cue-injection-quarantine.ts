@@ -4,7 +4,7 @@
  * The dispatch service (`cue-dispatch-service.ts`) decides that an event does
  * not run; this module keeps the event and answers, for the same text later,
  * what the user decided about it. The rows live beside SusFactor's in
- * `cue_susfactor_blocks`, so Safety > Needs a decision and
+ * `cue_susfactor_blocks`, so Dashboard > Waiting for you and
  * `maestro-cli cue quarantine` list, allow and dismiss both the same way, with
  * the same waiver receipts and audit entries.
  *
@@ -85,7 +85,7 @@ export function createCueInjectionQuarantine(): CueInjectionQuarantine {
 					outcome: prior.outcome,
 					reason: prior.dismissed
 						? `You dismissed an event with this exact text, so it did not run.${scored}`
-						: `An event with this exact text already waits for your decision under Cue > Safety.${scored}`,
+						: `An event with this exact text already waits for your decision on the Cue Dashboard.${scored}`,
 					...(prior.score === null ? {} : { score: prior.score }),
 					threshold: prior.threshold,
 				},

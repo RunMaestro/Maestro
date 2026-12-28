@@ -11,6 +11,8 @@
  * unrecognized id simply lands under "Other" rather than being rejected.
  */
 
+import { AUTO_MODEL_LABEL, isAutoModel } from '../../shared/autoModel';
+
 /** Families in the order they should be listed, with the id prefixes that select them. */
 const MODEL_FAMILIES: Array<{ label: string; matches: (id: string) => boolean }> = [
 	{
@@ -86,4 +88,35 @@ export function formatModelDisplayName(modelId: string): string {
 	if (!match) return bare || modelId;
 	const name = match[1][0].toUpperCase() + match[1].slice(1);
 	return `${name} ${match[2]}${match[3] ? `.${match[3]}` : ''}`;
+}
+
+const MODEL_ALIAS = /^(opus|sonnet|haiku|fable|opusplan)(\[1m\])?$/;
+
+/** A model id as Studio's menus name it: aliases capitalized, no ids or parentheses. */
+export function studioModelName(modelId: string): string {
+	if (!modelId) return 'Default';
+	if (isAutoModel(modelId)) return AUTO_MODEL_LABEL;
+	const alias = MODEL_ALIAS.exec(modelId);
+	if (!alias) return formatModelDisplayName(modelId);
+	const name =
+		alias[1] === 'opusplan' ? 'Opus Plan' : alias[1][0].toUpperCase() + alias[1].slice(1);
+	return alias[2] ? `${name} (1M context)` : name;
+}
+
+/**
+ * The model a turn runs, by its full name where Maestro knows it. An alias like
+ * "opus" names a family; the last turn's report says which version it stands for.
+ */
+export function studioResolvedModelName(selected: string | undefined, reported?: string): string {
+	if (!selected) return studioModelName(reported ?? '');
+	const alias = MODEL_ALIAS.exec(selected);
+	if (!alias || !reported?.includes(alias[1])) return studioModelName(selected);
+	return `${formatModelDisplayName(reported)}${alias[2] ? ' (1M context)' : ''}`;
+}
+
+/** An effort level as Studio's menus name it. */
+export function studioEffortName(effort: string): string {
+	if (!effort) return 'Default';
+	if (effort === 'xhigh') return 'Extra high';
+	return effort[0].toUpperCase() + effort.slice(1);
 }

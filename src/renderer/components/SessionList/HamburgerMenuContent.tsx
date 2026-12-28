@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import {
 	Bell,
 	Lightbulb,
@@ -10,9 +10,7 @@ import {
 	ScanEye,
 	ScrollText,
 	Cpu,
-	ExternalLink,
 	Info,
-	Download,
 	Compass,
 	Globe,
 	BookOpen,
@@ -24,6 +22,7 @@ import {
 	Music2,
 	LogOut,
 	MessageCircle,
+	MessageSquarePlus,
 	Gauge,
 	Link2,
 	Network,
@@ -33,6 +32,7 @@ import {
 	Layers,
 	PencilLine,
 	PenTool,
+	Puzzle,
 	ListChecks,
 	type LucideIcon,
 } from 'lucide-react';
@@ -40,7 +40,12 @@ import type { Theme } from '../../types';
 import { CornerCountBadge } from '../ui/CornerCountBadge';
 import { AA_LARGE_CONTRAST, readableTextOn } from '../../../shared/colorContrast';
 import { getElevatedSurfaceColors } from '../../utils/elevatedSurface';
+import { GhostIconButton } from '../ui/GhostIconButton';
+import { HeaderActionButton } from '../ui/HeaderActionButton';
+import { HoverTooltip } from '../ui/HoverTooltip';
+import { SectionHeader } from '../ui/SectionHeader';
 import { ShortcutHint } from '../ui/ShortcutHint';
+import { useFeedbackDraftStore } from '../../stores/feedbackDraftStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useModalStore } from '../../stores/modalStore';
 import { useThroughputGaugeStore } from '../../stores/throughputGaugeStore';
@@ -59,11 +64,17 @@ import { scopeSessionsToOwningWindow } from '../../utils/windowTargets';
 import { canOpenComputerHistory } from '../../utils/computerHistoryAvailability';
 import { currentWebLoginUser, signOutWebLogin } from '../../services/webLoginSession';
 import { collectDraftMessages } from '../../services/draftMessages';
+import { openPianola } from '../../services/pianolaNavigation';
 import { openPromptLinks, promptLinksAvailable } from '../../services/promptLinks';
+import { useAppStartedAt } from '../../hooks/ui/useAppStartedAt';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
+import { describeAppUptime } from '../../../shared/appUptime';
 
 /** Stable fallback so the selector never hands React a fresh array. */
 const NO_QUICK_CHAT_HOTKEY: string[] = [];
+
+/** Lines the headings up with the rows, which sit inside the menu's own padding. */
+const HEADER_PADDING = 'px-3 pt-2.5 pb-0.5';
 
 interface HamburgerMenuContentProps {
 	theme: Theme;
@@ -71,23 +82,39 @@ interface HamburgerMenuContentProps {
 	openWizard?: () => void;
 	startTour?: () => void;
 	setMenuOpen: (open: boolean) => void;
+	/** Studio keeps Feedback here; Classic has a button for it under the list. */
+	openFeedback?: () => void;
 }
-/** One clickable row of the menu: icon, label, description, and a trailing hint. */
-interface MenuRowProps {
-	theme: Theme;
+
+/** A row's colors, readable on the surface under it and on its hover fill. */
+interface RowColors {
 	labelColor: string;
 	descriptionColor: string;
 	iconColor: string;
+}
+
+function rowColorsOn(theme: Theme, surface: string): RowColors {
+	// A hovered row takes the sidebar fill, which also backs the phone sheet.
+	const surfaces = [surface, theme.colors.bgSidebar];
+	return {
+		labelColor: readableTextOn(theme.colors.textMain, surfaces),
+		descriptionColor: readableTextOn(theme.colors.textDim, surfaces),
+		iconColor: readableTextOn(theme.colors.accent, surfaces, AA_LARGE_CONTRAST),
+	};
+}
+
+/**
+ * One clickable row of the menu: icon, label and chord. The description is a
+ * tooltip, except on a phone, which has no hover and prints it under the label.
+ */
+interface MenuRowProps extends RowColors {
+	theme: Theme;
 	icon: LucideIcon;
 	label: string;
-	description: ReactNode;
+	description: string;
 	onSelect: () => void;
 	/** Chord shown at the right edge. Empty or absent renders nothing. */
 	shortcut?: string[];
-	/** Replaces the shortcut hint (an external-link glyph, for instance). */
-	trailing?: ReactNode;
-	/** Small marker drawn right after the label (a pending-work dot). */
-	badge?: ReactNode;
 	/** Count drawn on the icon's corner (`<CornerCountBadge>`). */
 	iconBadge?: ReactNode;
 	testId?: string;
@@ -103,51 +130,87 @@ function MenuRow({
 	description,
 	onSelect,
 	shortcut,
-	trailing,
-	badge,
 	iconBadge,
 	testId,
 }: MenuRowProps) {
-	const labelText = (
-		<div className="text-sm font-medium truncate" title={label} style={{ color: labelColor }}>
-			{label}
-		</div>
-	);
+	const phone = usePhoneLayout();
 	return (
-		<button
-			data-testid={testId}
-			onClick={onSelect}
-			className="card-button w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-[var(--bg-sidebar)] transition-colors text-left focus-ring-inset"
+		<HoverTooltip
+			theme={theme}
+			label={description}
+			disabled={phone}
+			// Beside the menu: a tooltip below a row would cover the next one.
+			placement="left"
+			triggerClassName="block"
+			openOnFocus
+			closeOnClick
 		>
-			<span className="relative shrink-0">
-				<Icon className="w-5 h-5" style={{ color: iconColor }} />
-				{iconBadge}
-			</span>
-			<div className="flex-1 min-w-0">
-				{badge ? (
-					<div className="flex items-center gap-1.5">
-						{labelText}
-						{badge}
-					</div>
-				) : (
-					labelText
-				)}
-				<div className="text-xs" style={{ color: descriptionColor }}>
-					{description}
-				</div>
-			</div>
-			{trailing ??
-				(shortcut && shortcut.length > 0 && (
-					<ShortcutHint theme={theme} keys={shortcut} size="md" />
-				))}
-		</button>
+			<button
+				data-testid={testId}
+				onClick={onSelect}
+				className={`card-button w-full flex items-center gap-3 px-3 rounded-md hover:bg-[var(--bg-sidebar)] transition-colors text-left focus-ring-inset ${
+					phone ? 'py-2.5' : 'py-1.5'
+				}`}
+			>
+				<span className="relative shrink-0">
+					<Icon className="w-4 h-4" style={{ color: iconColor }} />
+					{iconBadge}
+				</span>
+				<span className="flex-1 min-w-0">
+					<span className="block truncate text-sm font-medium" style={{ color: labelColor }}>
+						{label}
+					</span>
+					{phone && (
+						<span className="block text-xs" style={{ color: descriptionColor }}>
+							{description}
+						</span>
+					)}
+				</span>
+				{shortcut && <ShortcutHint theme={theme} keys={shortcut} />}
+			</button>
+		</HoverTooltip>
 	);
 }
 
-type FeatureEntry = Omit<MenuRowProps, 'theme' | 'labelColor' | 'descriptionColor' | 'iconColor'>;
+/** One icon-over-label link in the menu's footer. */
+function FooterLink({
+	theme,
+	labelColor,
+	iconColor,
+	icon: Icon,
+	label,
+	description,
+	onSelect,
+	shortcut,
+}: Omit<MenuRowProps, 'iconBadge' | 'testId'>) {
+	const phone = usePhoneLayout();
+	return (
+		<HoverTooltip
+			theme={theme}
+			label={description}
+			shortcut={shortcut?.length ? shortcut : undefined}
+			disabled={phone}
+			triggerClassName="flex-1 min-w-0"
+			openOnFocus
+			closeOnClick
+		>
+			<button
+				onClick={onSelect}
+				className="w-full flex flex-col items-center gap-1 px-1 py-1.5 rounded-md hover:bg-[var(--bg-sidebar)] transition-colors focus-ring-inset"
+			>
+				<Icon className="w-4 h-4" style={{ color: iconColor }} />
+				<span className="max-w-full truncate text-2xs" style={{ color: labelColor }}>
+					{label}
+				</span>
+			</button>
+		</HoverTooltip>
+	);
+}
+
+type FeatureEntry = Omit<MenuRowProps, 'theme' | keyof RowColors>;
 
 /**
- * The feature section fills in from whichever Encore Features (plugins) are
+ * The Plugins section fills in from whichever Encore Features (plugins) are
  * on, so its order is not hand-kept: entries sort by label at render.
  */
 export function sortFeatureEntries<T extends { label: string }>(entries: T[]): T[] {
@@ -162,7 +225,9 @@ export function HamburgerMenuContent({
 	openWizard,
 	startTour,
 	setMenuOpen,
+	openFeedback,
 }: HamburgerMenuContentProps) {
+	const feedbackDraft = useFeedbackDraftStore((s) => s.isMinimized);
 	const shortcuts = useSettingsStore((s) => s.shortcuts);
 	const encoreFeatures = useSettingsStore((s) => s.encoreFeatures);
 	const notificationCenterEnabled = useSettingsStore((s) => s.notificationCenterEnabled);
@@ -190,47 +255,19 @@ export function HamburgerMenuContent({
 	const webLoginUser = isWebDesktop() && webLoginEnabled ? currentWebLoginUser() : null;
 	const openModal = useModalStore.getState().openModal;
 
-	const [pendingCueEscalations, setPendingCueEscalations] = useState(0);
-	useEffect(() => {
-		if (!encoreFeatures.maestroCue) {
-			setPendingCueEscalations(0);
-			return;
-		}
-		const cuePolicyApi = typeof window !== 'undefined' ? window.maestro?.cuePolicy : undefined;
-		if (!cuePolicyApi?.listEscalations) return;
-		let cancelled = false;
-		void cuePolicyApi
-			.listEscalations()
-			.then((items) => {
-				if (!cancelled && Array.isArray(items)) {
-					setPendingCueEscalations(items.filter((e) => e.status === 'pending').length);
-				}
-			})
-			.catch(() => {
-				// Best-effort badge only; HamburgerMenu never blocks on policy fetch.
-			});
-		return () => {
-			cancelled = true;
-		};
-	}, [encoreFeatures.maestroCue]);
-
 	/** Run a menu action, then close the menu. */
 	const select = (action: () => void) => () => {
 		action();
 		setMenuOpen(false);
 	};
-	// Resolve once per menu. The dropdown floats above the sidebar and each
-	// hovered row uses the sidebar fill, which also backs the phone sheet.
-	const surfaces = [getElevatedSurfaceColors(theme.colors).background, theme.colors.bgSidebar];
-	const rowProps = {
-		theme,
-		labelColor: readableTextOn(theme.colors.textMain, surfaces),
-		descriptionColor: readableTextOn(theme.colors.textDim, surfaces),
-		iconColor: readableTextOn(theme.colors.accent, surfaces, AA_LARGE_CONTRAST),
-	};
-	const externalLink = (
-		<ExternalLink className="w-4 h-4 shrink-0" style={{ color: rowProps.descriptionColor }} />
-	);
+	// Resolve once per menu. The dropdown floats above the sidebar.
+	const menuSurface = getElevatedSurfaceColors(theme.colors).background;
+	const rowProps = { theme, ...rowColorsOn(theme, menuSurface) };
+	const footerProps = { theme, ...rowColorsOn(theme, theme.colors.bgActivity) };
+	const headingColor = readableTextOn(theme.colors.accent, [menuSurface, theme.colors.bgSidebar]);
+	const openPluginSettings = select(() => openModal('settings', { tab: 'encore' }));
+	const appStartedAt = useAppStartedAt();
+	const uptime = appStartedAt === undefined ? null : describeAppUptime(appStartedAt);
 
 	const features: FeatureEntry[] = [];
 	if (canOpenComputerHistory(encoreFeatures)) {
@@ -261,6 +298,13 @@ export function HamburgerMenuContent({
 					: 'Live FlashMob stage, UML & dossiers',
 			onSelect: select(() => openModal('crewHq')),
 			shortcut: shortcuts.openCrew?.keys,
+			iconBadge: crewActiveTaskCount > 0 && (
+				<CornerCountBadge
+					count={crewEngagedCount}
+					theme={theme}
+					ariaLabel={`${crewEngagedCount} engaged`}
+				/>
+			),
 			testId: 'hamburger-crew-hq',
 		});
 	}
@@ -280,15 +324,6 @@ export function HamburgerMenuContent({
 			description: 'Event-driven automation',
 			onSelect: select(() => openModal('cueModal')),
 			shortcut: shortcuts.openCue?.keys,
-			badge:
-				pendingCueEscalations > 0 ? (
-					<span
-						className="w-2 h-2 rounded-full shrink-0"
-						style={{ backgroundColor: theme.colors.warning }}
-						aria-label={`${pendingCueEscalations} pending Cue escalations`}
-						data-testid="hamburger-cue-escalation-dot"
-					/>
-				) : undefined,
 		});
 	}
 	if (encoreFeatures.symphony) {
@@ -304,8 +339,8 @@ export function HamburgerMenuContent({
 		features.push({
 			icon: Music,
 			label: 'Pianola',
-			description: 'Autonomous manager',
-			onSelect: select(() => openModal('pianolaModal')),
+			description: 'Watches your agents and brings you their questions',
+			onSelect: select(() => void openPianola()),
 		});
 	}
 	if (promptLinksAvailable(encoreFeatures.promptLinks)) {
@@ -406,10 +441,14 @@ export function HamburgerMenuContent({
 		});
 	}
 
-	const divider = <div className="my-1 border-t" style={{ borderColor: theme.colors.border }} />;
+	const hasAgentRows =
+		!!onNewAgentSession || !!openWizard || waitingAgentModalCount > 0 || draftCount > 0;
 
 	return (
 		<div className="p-1">
+			{hasAgentRows && (
+				<SectionHeader label="AGENTS" color={headingColor} padding={HEADER_PADDING} />
+			)}
 			{onNewAgentSession && (
 				<MenuRow
 					{...rowProps}
@@ -428,24 +467,6 @@ export function HamburgerMenuContent({
 					description="Get started with AI"
 					onSelect={select(openWizard)}
 					shortcut={shortcuts.openWizard?.keys}
-				/>
-			)}
-			<MenuRow
-				{...rowProps}
-				icon={Command}
-				label="Command Palette"
-				description="Quick actions and navigation"
-				onSelect={select(() => openModal('quickAction', { initialMode: 'main' }))}
-				shortcut={shortcuts.quickAction?.keys}
-			/>
-			{notificationCenterEnabled && (
-				<MenuRow
-					{...rowProps}
-					icon={Bell}
-					label="Notification Center"
-					description="Unread notifications and history"
-					onSelect={select(() => openUiSurface({ surface: 'notification-center' }))}
-					shortcut={shortcuts.openNotificationCenter?.keys}
 				/>
 			)}
 			{waitingAgentModalCount > 0 && (
@@ -484,6 +505,33 @@ export function HamburgerMenuContent({
 					}
 				/>
 			)}
+			<SectionHeader label="NAVIGATE" color={headingColor} padding={HEADER_PADDING} />
+			<MenuRow
+				{...rowProps}
+				icon={Command}
+				label="Command Palette"
+				description="Quick actions and navigation"
+				onSelect={select(() => openModal('quickAction', { initialMode: 'main' }))}
+				shortcut={shortcuts.quickAction?.keys}
+			/>
+			<MenuRow
+				{...rowProps}
+				icon={ScanSearch}
+				label="Search"
+				description="Search every agent's conversations"
+				onSelect={select(() => openModal('recall'))}
+				shortcut={shortcuts.recall?.keys}
+			/>
+			{notificationCenterEnabled && (
+				<MenuRow
+					{...rowProps}
+					icon={Bell}
+					label="Notification Center"
+					description="Unread notifications and history"
+					onSelect={select(() => openUiSurface({ surface: 'notification-center' }))}
+					shortcut={shortcuts.openNotificationCenter?.keys}
+				/>
+			)}
 			{!phone && (
 				<MenuRow
 					{...rowProps}
@@ -494,22 +542,7 @@ export function HamburgerMenuContent({
 					shortcut={shortcuts.help?.keys}
 				/>
 			)}
-			<MenuRow
-				{...rowProps}
-				icon={Cpu}
-				label="Process Monitor"
-				description="View running processes"
-				onSelect={select(() => openModal('processMonitor'))}
-				shortcut={shortcuts.processMonitor?.keys}
-			/>
-			<MenuRow
-				{...rowProps}
-				icon={ScanSearch}
-				label="Search"
-				description="Search every agent's conversations"
-				onSelect={select(() => openModal('recall'))}
-				shortcut={shortcuts.recall?.keys}
-			/>
+			<SectionHeader label="SYSTEM" color={headingColor} padding={HEADER_PADDING} />
 			<MenuRow
 				{...rowProps}
 				icon={Settings}
@@ -530,82 +563,151 @@ export function HamburgerMenuContent({
 			)}
 			<MenuRow
 				{...rowProps}
+				icon={Cpu}
+				label="Process Monitor"
+				description="View running processes"
+				onSelect={select(() => openModal('processMonitor'))}
+				shortcut={shortcuts.processMonitor?.keys}
+			/>
+			<MenuRow
+				{...rowProps}
 				icon={ScrollText}
 				label="System Logs"
 				description="View application logs"
 				onSelect={select(() => openModal('logViewer'))}
 				shortcut={shortcuts.systemLogs?.keys}
 			/>
-			{features.length > 0 && divider}
+			<SectionHeader
+				label="PLUGINS"
+				color={headingColor}
+				padding={HEADER_PADDING}
+				trailing={
+					<HoverTooltip theme={theme} label="Plugin settings" closeOnClick>
+						<GhostIconButton
+							onClick={openPluginSettings}
+							ariaLabel="Plugin settings"
+							color={rowProps.descriptionColor}
+							testId="hamburger-plugin-settings"
+						>
+							<Settings className="w-3.5 h-3.5" />
+						</GhostIconButton>
+					</HoverTooltip>
+				}
+			/>
+			{features.length === 0 && (
+				<MenuRow
+					{...rowProps}
+					icon={Puzzle}
+					label="Browse Plugins"
+					description="Turn on Maestro's optional features"
+					onSelect={openPluginSettings}
+				/>
+			)}
 			{sortFeatureEntries(features).map((entry) => (
 				<MenuRow key={entry.label} {...rowProps} {...entry} />
 			))}
-			{divider}
-			<MenuRow
-				{...rowProps}
-				icon={Globe}
-				label="Maestro Website"
-				description="Visit runmaestro.ai"
-				onSelect={select(() => openUrl(buildMaestroUrl('https://runmaestro.ai')))}
-				trailing={externalLink}
-			/>
-			<MenuRow
-				{...rowProps}
-				icon={BookOpen}
-				label="Documentation"
-				description="See usage docs on docs.runmaestro.ai"
-				onSelect={select(() => openUrl(buildMaestroUrl('https://docs.runmaestro.ai')))}
-				trailing={externalLink}
-			/>
-			{/* Check for Updates assumes the user is running the Electron binary
-			    directly - it would dump a misleading dialog when the renderer is
-			    served through the web-desktop bridge. Hide it in that context. */}
-			{!isWebDesktop() && (
-				<MenuRow
-					{...rowProps}
-					icon={Download}
-					label="Check for Updates or Rollback"
-					description="Get the latest version, or go back to an earlier one"
-					onSelect={select(() => openModal('updateCheck'))}
-				/>
-			)}
-			<MenuRow
-				{...rowProps}
-				icon={Lightbulb}
-				label="Did You Know?"
-				description="Discover a Maestro feature"
-				onSelect={select(() => openUiSurface({ surface: 'did-you-know' }))}
-				shortcut={shortcuts.didYouKnow?.keys}
-			/>
-			{startTour && !phone && (
-				<MenuRow
-					{...rowProps}
-					icon={Compass}
-					label="Introductory Tour"
-					description="Learn how to use Maestro"
-					onSelect={select(startTour)}
-				/>
-			)}
-			<MenuRow
-				{...rowProps}
-				icon={Info}
-				label="About Maestro"
-				description="Version, Credits, Stats"
-				onSelect={select(() => openModal('about'))}
-			/>
-			{webLoginUser && (
-				<MenuRow
-					{...rowProps}
-					icon={LogOut}
-					label={`Sign out (${webLoginUser.displayName})`}
-					description="End this browser's Web Login session"
-					onSelect={() => {
-						setMenuOpen(false);
-						void signOutWebLogin();
-					}}
-					testId="hamburger-sign-out"
-				/>
-			)}
+			<div
+				className="mt-2 px-3 pt-2.5 pb-1.5 rounded-md"
+				style={{ backgroundColor: theme.colors.bgActivity }}
+				data-testid="hamburger-footer"
+			>
+				<div className="flex items-center gap-3">
+					<div className="flex-1 min-w-0">
+						<div className="truncate text-sm font-medium" style={{ color: footerProps.labelColor }}>
+							Maestro
+						</div>
+						<div className="truncate text-xs" style={{ color: footerProps.descriptionColor }}>
+							v{__APP_VERSION__}
+							{uptime && ` · up ${uptime.duration}`}
+						</div>
+					</div>
+					{/* Check for Updates assumes the user is running the Electron binary
+					    directly - it would dump a misleading dialog when the renderer is
+					    served through the web-desktop bridge. Hide it in that context. */}
+					{!isWebDesktop() && (
+						<HoverTooltip
+							theme={theme}
+							label="Get the latest version, or go back to an earlier one"
+							openOnFocus
+							closeOnClick
+						>
+							<HeaderActionButton theme={theme} onClick={select(() => openModal('updateCheck'))}>
+								Check for Updates
+							</HeaderActionButton>
+						</HoverTooltip>
+					)}
+					{webLoginUser && (
+						<HoverTooltip
+							theme={theme}
+							label={`End the Web Login session of ${webLoginUser.displayName} in this browser`}
+							openOnFocus
+							closeOnClick
+						>
+							<HeaderActionButton
+								theme={theme}
+								icon={<LogOut />}
+								onClick={select(() => void signOutWebLogin())}
+								testId="hamburger-sign-out"
+							>
+								Sign out
+							</HeaderActionButton>
+						</HoverTooltip>
+					)}
+				</div>
+				<div className="mt-1.5 -mx-1 flex">
+					<FooterLink
+						{...footerProps}
+						icon={Globe}
+						label="Website"
+						description="Visit runmaestro.ai"
+						onSelect={select(() => openUrl(buildMaestroUrl('https://runmaestro.ai')))}
+					/>
+					<FooterLink
+						{...footerProps}
+						icon={BookOpen}
+						label="Docs"
+						description="See usage docs on docs.runmaestro.ai"
+						onSelect={select(() => openUrl(buildMaestroUrl('https://docs.runmaestro.ai')))}
+					/>
+					<FooterLink
+						{...footerProps}
+						icon={Lightbulb}
+						label="Tips"
+						description="Did You Know? Discover a Maestro feature"
+						onSelect={select(() => openUiSurface({ surface: 'did-you-know' }))}
+						shortcut={shortcuts.didYouKnow?.keys}
+					/>
+					{startTour && !phone && (
+						<FooterLink
+							{...footerProps}
+							icon={Compass}
+							label="Tour"
+							description="Learn how to use Maestro"
+							onSelect={select(startTour)}
+						/>
+					)}
+					{openFeedback && (
+						<FooterLink
+							{...footerProps}
+							icon={MessageSquarePlus}
+							label="Feedback"
+							description={
+								feedbackDraft
+									? 'Resume your feedback draft'
+									: 'Tell us what works and what does not'
+							}
+							onSelect={select(openFeedback)}
+						/>
+					)}
+					<FooterLink
+						{...footerProps}
+						icon={Info}
+						label="About"
+						description="Version, credits, stats"
+						onSelect={select(() => openModal('about'))}
+					/>
+				</div>
+			</div>
 		</div>
 	);
 }

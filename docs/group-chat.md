@@ -188,6 +188,7 @@ without waiting for the round to end. A steer goes to exactly one turn:
 
 A steered message is recorded in the chat as yours, headed **Steered to** with
 the turn that took it, so the moderator's summary and every later turn see it.
+A line joins it to the message above it, as in an agent's own chat.
 If the turn ends before it takes the message, the message goes back to the
 front of the queue. Every round turn runs on a transport that takes a steer when
 its provider has one, without changing the token source: a Claude Code turn on

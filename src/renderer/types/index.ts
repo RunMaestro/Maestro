@@ -1,10 +1,12 @@
 import type { RefusalSideStepPill } from '../../shared/maestro-lib/refusal/side-step';
+import type { TypedMark } from '../../shared/typedWords';
 import type { IpcProcessConfig as ProcessConfig } from '../../shared/processConfigTypes';
 import type {
 	ProviderMigrationState,
 	HistoryTranslationMapping,
 	ContextTranslationRecord,
 } from '../../shared/maestro-lib/translation/types';
+import type { ParkedTranscript } from '../../shared/parkedTranscript';
 import type { BrowserTab } from '../../shared/browserPage';
 import type { SketchTab } from '../../shared/sketch/types';
 import type { SymphonySessionMetadata } from '../../shared/symphony-types';
@@ -201,6 +203,8 @@ export interface WizardGeneratedDocument {
 export interface SessionWizardState {
 	/** Whether wizard is currently active */
 	isActive: boolean;
+	/** A web client's copy of a wizard that runs on the desktop. Set only by the receiving side. */
+	mirrored?: boolean;
 	/** Whether the wizard is performing first-load initialization (fetching docs, parsing intent) */
 	isInitializing?: boolean;
 	/** Whether waiting for AI response */
@@ -247,6 +251,8 @@ export interface SessionWizardState {
 	agentSessionId?: string;
 	/** Subfolder name where documents were saved (e.g., "Maestro-Marketing") - used for tab naming */
 	subfolderName?: string;
+	/** Whether the documents are written as a Crew-compatible playbook */
+	crewCompatible?: boolean;
 
 	// Thinking display state
 	/** Whether to show AI thinking content instead of filler phrases */
@@ -337,6 +343,11 @@ export interface LogEntry {
 	// For user messages - the hostname of the computer it was sent from (`sentFromFields()`), so a
 	// conversation several computers write to names who sent what. Absent on older entries.
 	sentFrom?: string;
+	// For user messages - Pianola sent it: the decision or dispatch id, which leads to the reason
+	byPianola?: string;
+	// For user messages - a person typed it here, and which words (`typedFields()`). Absent for
+	// every other sender, so that only a person's words can allow Pianola something.
+	typed?: TypedMark;
 	// For user messages - tracks if message was sent in read-only mode
 	readOnly?: boolean;
 	// For user messages - the sender's own save to History choice for this turn (Federation
@@ -359,6 +370,8 @@ export interface LogEntry {
 	metadata?: {
 		toolState?: {
 			status?: 'running' | 'completed' | 'error' | 'failed';
+			/** The turn ended (Stop, a crash, a quit) before this call did; it did not fail on its own. */
+			interrupted?: boolean;
 			input?: unknown;
 			output?: unknown;
 		};
@@ -605,6 +618,8 @@ export interface QueuedItemEditPatch {
 	text: string;
 	images: string[];
 	turnSettings: QueuedTurnSettings;
+	/** A person typed this edit in a modal. A script's edit takes the mark off the message. */
+	byPerson?: boolean;
 }
 
 /**
@@ -708,6 +723,8 @@ export interface QueuedItem {
 	 * Nudge Message stays off it. Not `querySource`, which also decides how a turn is attended.
 	 */
 	automated?: boolean;
+	/** A person typed it here, and which words. Goes with it into the chat (`LogEntry.typed`). */
+	typed?: TypedMark;
 	// For messages
 	text?: string; // Message text
 	images?: string[]; // Attached images (base64)
@@ -753,6 +770,8 @@ export interface QueuedItem {
 	 * never run here. Remove and Hold / Resume act on the host.
 	 */
 	hostQueued?: boolean;
+	/** The host queue item is a failed turn its host sends again by itself: no second copy. */
+	hostHeldForRetry?: boolean;
 	/**
 	 * A host queue item whose images this window does not hold yet: an older desktop host said they
 	 * were unchanged (`imagesKept`) before this window read them (M28). Its card draws none, so an
@@ -1127,6 +1146,8 @@ export interface AITab {
 	hasUnread?: boolean; // True when tab has new messages user hasn't seen
 	isAtBottom?: boolean; // True when user is scrolled to bottom of output
 	pendingMergedContext?: string; // Context from merge that needs to be sent with next message
+	/** `logs` already show what `pendingMergedContext` says, so a merge reads it once. Whatever replaces the context clears this. */
+	pendingContextInLogs?: boolean;
 	/** Destination-bound context queued by an inline mid-thread CLI switch (separate from merge context). */
 	pendingProviderHandoff?: {
 		fromProvider: ToolType;
@@ -1220,6 +1241,13 @@ export interface AITab {
 	 * drew; on a hosted agent's tab they cover the moment before the host's record names them.
 	 */
 	deletedEntryIds?: string[];
+	/**
+	 * Set while this idle hidden tab's transcript is a file on disk and not in `logs`. Rows in `logs`
+	 * beside it are new ones, never the whole conversation. Read it through
+	 * `isTranscriptParked()` / `tabHasTranscript()`, and bring the rows back with
+	 * `ensureTabTranscript()`. See `docs/agent-guides/PARKED-TRANSCRIPTS.md`.
+	 */
+	parkedTranscript?: ParkedTranscript;
 	/**
 	 * On a hosted agent's tab: opened here while its host was not connected
 	 * (`openHostedTabOrHere()`), and not yet made on the host. It is made there under this id when
@@ -1851,6 +1879,8 @@ export interface Session {
 	// Worktree child indicator (only set on worktree child sessions)
 	parentSessionId?: string; // Links back to parent agent session
 	worktreeBranch?: string; // The git branch this worktree is checked out to
+	/** Studio: the checkout a thread's own worktree was made from, whose project it stays listed under. */
+	worktreeOf?: string;
 	// Whether worktree children are expanded in the sidebar (only on parent sessions)
 	worktreesExpanded?: boolean;
 	// Legacy: Worktree parent path for auto-discovery (will be migrated to worktreeConfig)

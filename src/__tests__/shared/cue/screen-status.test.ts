@@ -8,7 +8,6 @@
 import { describe, it, expect } from 'vitest';
 import {
 	describeCueScreenGap,
-	isSusFactorFailOpen,
 	summarizeCueScreen,
 	type CueScreenStatus,
 } from '../../../shared/cue/screen-status';
@@ -22,21 +21,6 @@ function status(
 		susFactor: { enabledAgents: 0, required: false, failMode: 'open', ...susFactor },
 	};
 }
-
-describe('isSusFactorFailOpen', () => {
-	it('is silent while SusFactor is off, whatever its fail mode is', () => {
-		expect(isSusFactorFailOpen(status('ready'))).toBe(false);
-		expect(isSusFactorFailOpen(null)).toBe(false);
-	});
-
-	it('warns when SusFactor is on for an agent, or required, and fails open', () => {
-		expect(isSusFactorFailOpen(status('ready', { enabledAgents: 1 }))).toBe(true);
-		expect(isSusFactorFailOpen(status('ready', { required: true }))).toBe(true);
-		expect(isSusFactorFailOpen(status('ready', { enabledAgents: 1, failMode: 'closed' }))).toBe(
-			false
-		);
-	});
-});
 
 describe('describeCueScreenGap', () => {
 	it('says an outside event is held, unless nobody asked and nothing is installed', () => {

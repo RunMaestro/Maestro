@@ -25,6 +25,7 @@ import {
 	describeRecallHit,
 	describeRecallTabHit,
 	recallOpen,
+	recallRecent,
 	recallSearch,
 } from '../../../cli/commands/recall';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
@@ -56,6 +57,9 @@ function hit(over: Partial<RecallWireHit> = {}): RecallWireHit {
 	};
 }
 
+// One clock reading, so a millisecond tick between two hits cannot reorder them.
+const NOW = Date.now();
+
 function tabHit(over: Partial<RecallWireTabHit> = {}): RecallWireTabHit {
 	return {
 		agentId: 'agent-1',
@@ -64,8 +68,8 @@ function tabHit(over: Partial<RecallWireTabHit> = {}): RecallWireTabHit {
 		tabName: 'Deploy plan',
 		state: 'history',
 		agentSessionId: 'sess-1',
-		firstActivity: Date.now() - 7_200_000,
-		lastActivity: Date.now() - 3_600_000,
+		firstActivity: NOW - 7_200_000,
+		lastActivity: NOW - 3_600_000,
 		turnCount: 4,
 		group: '',
 		provider: 'claude-code',
@@ -324,5 +328,26 @@ describe('recall commands', () => {
 		const line = describeRecallHit(hit({ agentName: '', tabName: '', speaker: '' }));
 		expect(line).not.toContain('\n');
 		expect(line).toContain('agent-1 / Untitled tab  Other: the deploy finished');
+	});
+
+	describe('search recent', () => {
+		it('prints the recent searches and tabs with the ids `search open` takes', async () => {
+			const send = mockBridge({
+				success: true,
+				recentSearches: ['deploy'],
+				recentTabs: [tabHit()],
+			});
+			await recallRecent({});
+			expect(send.mock.calls[0][0]).toEqual({ type: 'recall_command', action: 'recent' });
+			expect(printed()).toContain('deploy');
+			expect(printed()).toContain('tab "Deploy plan" (history)  [agent-1 sess-1]');
+		});
+
+		it('--clear asks the window to forget the searches', async () => {
+			const send = mockBridge({ success: true, recentSearches: [], recentTabs: [] });
+			await recallRecent({ clear: true });
+			expect(send.mock.calls[0][0]).toMatchObject({ action: 'recent', clear: true });
+			expect(printed()).toContain('No recent searches');
+		});
 	});
 });

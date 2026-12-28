@@ -157,6 +157,7 @@ export const SETTINGS_DEFAULTS: MaestroSettings = {
 	// chain. Main and the CLI enforce it. See shared/consultBudget.ts.
 	maxConsultationsPerTurn: DEFAULT_MAX_CONSULTATIONS_PER_TURN,
 	pianolaAutoFixEnabled: false,
+	pianolaJudgeAnswers: true,
 	annotatorPenColor: '#9146FF',
 	annotatorPenSize: 10,
 	annotatorThinning: 0.5,

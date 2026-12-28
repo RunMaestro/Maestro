@@ -80,10 +80,35 @@ describe('useSessionRecovery', () => {
 				tabId: 'tab-1',
 				turnSettings: expect.objectContaining({ provider: 'claude-code' }),
 			});
-			const context = useSessionStore.getState().sessions[0].aiTabs[0].pendingMergedContext;
+			const [tab] = useSessionStore.getState().sessions[0].aiTabs;
+			const context = tab.pendingMergedContext;
+			expect(tab.pendingContextInLogs).toBe(true);
 			expect(context).toContain('# Prior Conversation (Session Recovered)');
 			expect(context).toContain('User: earlier question');
 			expect(mockNotifyToast).not.toHaveBeenCalled();
+		}
+	);
+
+	it.each([true, undefined] as const)(
+		'sends the prompt with the mark it had: %s',
+		async (typed) => {
+			const session = seed();
+			const [tab] = session.aiTabs;
+			const logs = [{ ...tab.logs[0], text: 'retry this', typed }];
+			useSessionStore.setState({ sessions: [{ ...session, aiTabs: [{ ...tab, logs }] }] });
+			const processInput = vi.fn();
+			const { result } = renderHook(() =>
+				useSessionRecovery({ processInputRef: { current: processInput } })
+			);
+			await act(() =>
+				result.current.startRecovery({
+					sessionId: 'agent-1',
+					tabId: 'tab-1',
+					lastUserPrompt: 'retry this',
+					groomContext: false,
+				})
+			);
+			expect(processInput.mock.calls[0][1].typed).toBe(typed);
 		}
 	);
 });

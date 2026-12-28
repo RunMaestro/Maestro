@@ -107,14 +107,18 @@ export function useGitAgentActions(session: Session | null | undefined): GitAgen
 	const fileDetails = session ? getFileDetails(session.id) : undefined;
 	const fileCount = session ? getFileCount(session.id) : 0;
 
+	// The polled line counts leave out new files, which Studio's review counts.
+	// Without them every readout says how many files changed, and agrees.
+	const studio = useSettingsStore(selectStudioEnabled);
 	const changes = useMemo<GitChangeTotals>(
 		() => ({
 			fileCount,
-			additions: fileDetails?.totalAdditions ?? 0,
-			deletions: fileDetails?.totalDeletions ?? 0,
-			modified: fileDetails?.modifiedCount ?? 0,
+			additions: studio ? 0 : (fileDetails?.totalAdditions ?? 0),
+			deletions: studio ? 0 : (fileDetails?.totalDeletions ?? 0),
+			modified: studio ? 0 : (fileDetails?.modifiedCount ?? 0),
 		}),
 		[
+			studio,
 			fileCount,
 			fileDetails?.totalAdditions,
 			fileDetails?.totalDeletions,

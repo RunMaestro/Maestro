@@ -22,9 +22,10 @@ import {
  *      session in place - tab id, tab name, and sidebar entry are preserved.
  */
 
-import type { ProcessInputOptions } from '../input/useInputProcessing';
 import { useCallback, useState } from 'react';
 import type { LogEntry } from '../../types';
+import { typedMarkOf } from '../../../shared/typedWords';
+import type { ProcessInputOptions } from '../input/useInputProcessing';
 import { getSessionById, updateAiTab } from '../../stores/sessionStore';
 import { getSessionDisplayName } from '../../utils/sessionHelpers';
 import { contextGroomingService, buildContextTransferPrompt } from '../../services/contextGroomer';
@@ -140,7 +141,11 @@ ${conversationText}
 					throw new Error('Recovery tab was closed');
 
 				if (pendingMergedContext) {
-					updateAiTab(sessionId, tabId, (t) => ({ ...t, pendingMergedContext }));
+					updateAiTab(sessionId, tabId, (t) => ({
+						...t,
+						pendingMergedContext,
+						pendingContextInLogs: true,
+					}));
 				}
 
 				// Defer one tick so the store update flushes before processInput reads it.
@@ -150,7 +155,12 @@ ${conversationText}
 				// during grooming.
 				if (!getSessionById(sessionId)?.aiTabs.some((t) => t.id === tabId))
 					throw new Error('Recovery tab was closed');
-				deps.processInputRef.current(lastUserPrompt, { sessionId, tabId, turnSettings });
+				deps.processInputRef.current(lastUserPrompt, {
+					sessionId,
+					tabId,
+					turnSettings,
+					...typedMarkOf(tab.logs, lastUserPrompt),
+				});
 			} catch (err) {
 				const message = err instanceof Error ? err.message : 'Unknown recovery error';
 				setRecoveryError(message);

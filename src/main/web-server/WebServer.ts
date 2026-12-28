@@ -25,7 +25,7 @@ import type {
  *
  * Security:
  * - Token regenerated on each app restart (unless Persistent Web Link is enabled)
- * - Invalid/missing token redirects to website
+ * - Invalid/missing token redirects to the website, the same for every path (see tokenless.ts)
  * - No access without knowing the token
  * - Bound to 127.0.0.1 unless created with `lanAccess` (Live Mode), so the
  *   always-on CLI channel is never reachable from the network
@@ -50,6 +50,7 @@ import { HostPairingWindow } from '../lite/pairing/host-window';
 import { listenLan, listenTailnet } from '../lite/tailnet-listener';
 import { TAILNET_DEV_PORT, TAILNET_PORT } from '../lite/tailnet-origin';
 import { registerPairingRoutes } from '../lite/pairing/routes';
+import { REMOTE_DESKTOP_PATHS } from '../lite/pairing/protocol';
 
 import { registerLiteConnectionRoutes } from './routes/liteConnectionRoutes';
 import { logger } from '../utils/logger';
@@ -90,11 +91,20 @@ import { registerLiteRoutes, type RemoteHostStatus } from './routes/liteRoutes';
 import { FileRoutes } from './routes/fileRoutes';
 import { closeBrowserRelayClient } from '../browser/browser-relay';
 import type { AutoRunRemoteControl, AutoRunRemoteResult } from '../../shared/autoRunRemote';
+import type { WizardRemoteAction, WizardRemoteResult } from '../../shared/wizardRemote';
 import type { BatchRunConfig } from '../../shared/types';
 import { getWebUserStore } from './auth/web-user-store';
 import { WEB_LOGIN_WS_CLOSE_CODE } from '../../shared/webLogin';
+import type { PushFrame } from '../../shared/typedProtocol';
 import { LiveSessionManager, CallbackRegistry, type WebServerCallbacks } from './managers';
 import { isAllowedRequestOrigin } from './originPolicy';
+import {
+	isUnderPathPrefix,
+	plainClientError,
+	tokenlessFrameworkErrors,
+	tokenlessPathHook,
+} from './tokenless';
+import { TUNNEL_PROBE_PATH } from '../tunnel-health';
 
 // Import shared types from canonical location
 import type {
@@ -305,6 +315,10 @@ export class WebServer {
 			routerOptions: {
 				maxParamLength: MEDIA_PATH_PARAM_MAX_LENGTH,
 			},
+			// Fastify answers these two before any hook runs, so the hook in
+			// setupMiddleware cannot cover them (see tokenless.ts).
+			frameworkErrors: tokenlessFrameworkErrors,
+			clientErrorHandler: plainClientError,
 		});
 
 		// Use provided token (persistent mode) or generate a new one (ephemeral mode)
@@ -623,6 +637,14 @@ export class WebServer {
 		return this.callbackRegistry.call('controlAutoRun', sessionId, control);
 	}
 
+	requestControlWizard(
+		sessionId: string,
+		tabId: string,
+		action: WizardRemoteAction
+	): Promise<WizardRemoteResult> {
+		return this.callbackRegistry.call('controlWizard', sessionId, tabId, action);
+	}
+
 	// ============ Rate Limiting ============
 
 	setRateLimitConfig(config: Partial<RateLimitConfig>): void {
@@ -645,6 +667,25 @@ export class WebServer {
 	}
 
 	private async setupMiddleware(): Promise<void> {
+		// First, ahead of every hook that can answer: a request outside these
+		// prefixes is redirected to the website whatever it asked for, WebSocket
+		// upgrades included. A route outside them is unreachable until its prefix
+		// is added. The remote desktop paths are readable, so they exist only while
+		// the user has that access on.
+		this.server.addHook(
+			'onRequest',
+			tokenlessPathHook(
+				[`/${this.securityToken}`, `/${this.concertoToken}`, TUNNEL_PROBE_PATH],
+				(path, request) =>
+					REMOTE_DESKTOP_PATHS.some((prefix) => isUnderPathPrefix(path, prefix)) &&
+					this.litePairing.servesConnection(
+						request.headers.host,
+						request.ip,
+						request.raw.socket.localAddress
+					)
+			)
+		);
+
 		// No CORS plugin on purpose: every legitimate client is same-origin (the
 		// web interface this server serves) or not a browser (maestro-cli), so a
 		// cross-origin page gets no Access-Control-Allow-Origin and cannot read
@@ -701,11 +742,7 @@ export class WebServer {
 					retryAfter: context.after,
 				};
 			},
-			allowList: (request: FastifyRequest) => {
-				if (!this.rateLimitConfig.enabled) return true;
-				if (request.url === '/health') return true;
-				return false;
-			},
+			allowList: () => !this.rateLimitConfig.enabled,
 			keyGenerator: (request: FastifyRequest) => {
 				return request.ip;
 			},
@@ -798,7 +835,7 @@ export class WebServer {
 			() => true,
 			app.getVersion()
 		);
-		// Setup static routes (web-desktop SPA, PWA files, health check). The
+		// Setup static routes (web-desktop SPA, PWA files, tunnel probe). The
 		// desktop bundle is served at the token root and at /<token>/desktop -
 		// see StaticRoutes.registerRoutes.
 		this.staticRoutes.registerRoutes(this.server);
@@ -1162,21 +1199,26 @@ export class WebServer {
 
 	// ============ Broadcast Methods (Delegated to BroadcastService) ============
 
-	broadcastToWebClients(message: object): void {
+	broadcastToWebClients(message: PushFrame): void {
 		this.broadcastService.broadcastToAll(message);
 	}
 
-	broadcastToSessionClients(sessionId: string, message: object): void {
+	broadcastToSessionClients(sessionId: string, message: PushFrame): void {
 		this.broadcastService.broadcastToSession(sessionId, message);
 	}
 
-	broadcastToAll(message: object): void {
+	broadcastToAll(message: PushFrame): void {
 		this.broadcastService.broadcastToAll(message);
 	}
 
 	/** To the clients admitted by the CLI secret only (`BroadcastService.broadcastToCliClients`). */
-	broadcastToCliClients(message: object, audience?: CliAudience): void {
+	broadcastToCliClients(message: PushFrame, audience?: CliAudience): void {
 		this.broadcastService.broadcastToCliClients(message, audience);
+	}
+
+	/** To the session's subscribers that have no CLI or Federation admission (a phone client). */
+	broadcastToTypedSubscribers(sessionId: string, message: PushFrame): void {
+		this.broadcastService.broadcastToTypedSubscribers(sessionId, message);
 	}
 
 	/** How many open clients the CLI secret admitted read queue changes, and how many do not. */
@@ -1234,6 +1276,14 @@ export class WebServer {
 	): void {
 		this.liveStateRevision++;
 		this.broadcastService.broadcastTabsChange(sessionId, aiTabs, activeTabId, activeTabChanged);
+	}
+
+	/** Broadcast these agents' tabs as `get_sessions` reports them (`broadcastStoredTabChanges()`). */
+	broadcastStoredTabs(sessionIds: ReadonlySet<string>): void {
+		this.liveStateRevision++;
+		this.broadcastService.broadcastStoredTabs(() =>
+			this.callbackRegistry.call('getSessions').filter((session) => sessionIds.has(session.id))
+		);
 	}
 
 	requestNewTab(sessionId: string, background?: boolean): Promise<{ tabId: string } | null> {
@@ -1298,6 +1348,10 @@ export class WebServer {
 		}
 	): void {
 		this.broadcastService.broadcastToolEvent(sessionId, tabId, toolLog);
+	}
+
+	broadcastThinkingChunk(sessionId: string, tabId: string, data: string, answer?: boolean): void {
+		this.broadcastService.broadcastThinkingChunk(sessionId, tabId, data, answer);
 	}
 
 	// ============ Server Lifecycle ============

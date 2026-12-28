@@ -55,6 +55,7 @@ import {
 	CUE_TIER3_MIN_REASON_LENGTH,
 	DEFAULT_CUE_BOUNDARY_PRESET,
 	cueDailyCapRaisesPreset,
+	cuePolicyPinsAccessOnly,
 	formatCueConfirmPhrase,
 	getCueBoundaryPresetConfig,
 	getCuePolicyRule,
@@ -86,6 +87,7 @@ import {
 } from '../cue-db';
 import { CUE_POLICY_AUDIT_KEY_PREFIX, CuePolicyError } from './cue-policy-receipt-ledger';
 import type { CuePolicyReceiptBackend } from './cue-policy-receipt-store';
+import { buildPastedCommand } from './cue-pasted-arg';
 import { CueWaiverStore, type CueWaiverListFilter } from './cue-waiver-store';
 import { DEFAULT_SELF_EDIT_COOLDOWN_MS } from './cue-runtime-guards';
 
@@ -114,6 +116,8 @@ export interface CueHashOptions {
 	autoRunFolderPath?: string;
 	platform?: NodeJS.Platform;
 	fileReader?: (resolvedPath: string) => Buffer | null;
+	/** The config's `settings` block. The access digest covers its injection screening. */
+	settings?: CueConfigPolicyInput['settings'];
 }
 
 export interface CueEvaluateConfigInput {
@@ -164,13 +168,13 @@ export interface CueGrantWaiverRequest {
 	scope: CueWaiverScope;
 	actorSurface: CueActorSurface;
 	actorId?: string;
-	/** Optional for Tier 1/2 (defaults to transport label); required (`>= 8` chars) for Tier 3. */
+	/** Required (`>= 8` chars) when the rule sets `requireReason`; otherwise defaults to the transport label. */
 	reason?: string;
-	/** Exact confirmation phrase required for Tier 3 rules. */
+	/** Exact confirmation phrase, for rules that set `requireConfirmPhrase`. */
 	confirmPhrase?: string;
 	/** Target identifier used to compute `expectedConfirmPhrase` (falls back to `subscriptionName`, `pipelineName`, `projectRoot`, or `'cue'`). */
 	targetLabel?: string;
-	/** TTL in milliseconds for `'duration'` scope (and mandatory for Tier 3 `'subscription'` scope). */
+	/** TTL in milliseconds for `'duration'` scope (and for a Tier 3 `'subscription'` scope with a managed cap). */
 	durationMs?: number;
 	overrideValue?: unknown;
 	/** Optional bounds selector for multi-metric rules (e.g. `max_chain_runs` up to 250 on `cue.guard.chain-depth`). */
@@ -472,6 +476,60 @@ export function computeSubscriptionHash(
 	return `sha256:${sha256Hex(payload)}`;
 }
 
+/**
+ * Digest of what starts a subscription and what it may touch: the trigger, its
+ * filters, the target agents, the command, the permission fields, and how the
+ * config screens outside text. It leaves out prompts and Auto Run documents, so
+ * an approval pinned to it survives a wording change.
+ */
+export function computeSubscriptionAccessHash(
+	sub: CueSubscriptionPolicyInput,
+	settings: CueConfigPolicyInput['settings'] = {}
+): string {
+	const command = sub.command as { mode?: string; shell_arg_mode?: string } | undefined;
+	const payload = canonicalJson([
+		'cue-subscription-access-v1',
+		{
+			name: sub.name,
+			event: sub.event,
+			filter: sub.filter ?? null,
+			repo: sub.repo ?? null,
+			gh_state: sub.gh_state ?? null,
+			gh_label_target: sub.gh_label_target ?? null,
+			gh_labels: sub.gh_labels ?? null,
+			retrigger_on_comments: sub.retrigger_on_comments ?? null,
+			webhook: sub.webhook ?? null,
+			plugin: sub.plugin ?? null,
+			agent_id: sub.agent_id ?? null,
+			fan_out: sub.fan_out ?? null,
+			fan_out_ids: sub.fan_out_ids ?? null,
+			action: sub.action ?? 'prompt',
+			command: sub.command ?? null,
+			shell_arg_mode: sub.shell_arg_mode ?? command?.shell_arg_mode ?? null,
+			permission_mode: sub.permission_mode ?? null,
+			worktree: sub.auto_run?.worktree ?? null,
+		},
+		{
+			susfactor_enabled: settings.susfactor_enabled ?? null,
+			susfactor_threshold: settings.susfactor_threshold ?? null,
+			susfactor_fail_mode: settings.susfactor_fail_mode ?? null,
+			susfactor_max_chars: settings.susfactor_max_chars ?? null,
+		},
+	]);
+	return `sha256:${sha256Hex(payload)}`;
+}
+
+/** The subscription digest an approval for `policyId` is pinned to. */
+export function computePolicySubscriptionHash(
+	policyId: string,
+	sub: CueSubscriptionPolicyInput,
+	options: CueHashOptions = {}
+): string {
+	return cuePolicyPinsAccessOnly(policyId)
+		? computeSubscriptionAccessHash(sub, options.settings)
+		: computeSubscriptionHash(sub, options);
+}
+
 /** Build canonical SHA-256 `configHash` from precomputed subscription hashes (single snapshot). */
 export function computeConfigHashFromSubscriptionHashes(
 	settings: Record<string, unknown>,
@@ -732,17 +790,19 @@ function formatDurationFlag(ms: number): string {
 	return `${Math.max(1, Math.ceil(ms / minute))}m`;
 }
 
-function quoteCliArg(value: string): string {
-	if (/^[A-Za-z0-9._:/@-]+$/.test(value)) return value;
-	return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
-}
-
 function pickDefaultScope(
 	composed: ComposedCuePolicyRule,
 	context: { subscriptionName?: string; projectRoot?: string }
 ): CueWaiverScope | null {
 	if (!composed.overridable || composed.allowedScopes.length === 0) return null;
 	if (composed.tier === 3) {
+		if (
+			context.subscriptionName &&
+			composed.allowedScopes.includes('subscription') &&
+			getMaxDurationForScope(composed, 'subscription') === null
+		) {
+			return 'subscription';
+		}
 		if (composed.allowedScopes.includes('duration')) return 'duration';
 		if (composed.allowedScopes.includes('once')) return 'once';
 		return composed.allowedScopes[0];
@@ -761,29 +821,39 @@ function buildRemediationCliCommand(
 		subscriptionName?: string;
 		projectRoot?: string;
 		expectedConfirmPhrase?: string;
+		platform: NodeJS.Platform;
 	}
 ): string | undefined {
 	if (!composed.overridable || composed.tier === 0) return undefined;
 	const scope = pickDefaultScope(composed, context);
 	if (!scope) return undefined;
 
-	const parts = ['maestro-cli cue policy waive', composed.policyId, '--scope', scope];
+	const parts: Array<string | { value: string }> = [
+		'maestro-cli cue policy waive',
+		composed.policyId,
+		'--scope',
+		scope,
+	];
 	const maxDur = getMaxDurationForScope(composed, scope);
 	if (maxDur !== null) {
 		parts.push('--ttl', formatDurationFlag(maxDur));
 	}
 	if (context.subscriptionName) {
-		parts.push('--subscription', quoteCliArg(context.subscriptionName));
-	} else if (context.projectRoot && scope === 'project') {
-		parts.push('--project', quoteCliArg(context.projectRoot));
+		parts.push('--subscription', { value: context.subscriptionName });
+	}
+	const needsProject = context.subscriptionName
+		? cuePolicyPinsAccessOnly(composed.policyId)
+		: scope === 'project';
+	if (context.projectRoot && needsProject) {
+		parts.push('--project', { value: context.projectRoot });
 	}
 	if (composed.requireReason) {
 		parts.push('--reason', '"Explain why this override is safe"');
 	}
 	if (composed.requireConfirmPhrase && context.expectedConfirmPhrase) {
-		parts.push('--confirm-phrase', quoteCliArg(context.expectedConfirmPhrase));
+		parts.push('--confirm-phrase', { value: context.expectedConfirmPhrase });
 	}
-	return parts.join(' ');
+	return buildPastedCommand(parts, context.platform);
 }
 
 // ============================================================================
@@ -894,6 +964,13 @@ function checkWaiverAgainstContext(
 		case 'subscription':
 			if (!isNonEmptyTarget(waiver.subscriptionName)) return { matched: false };
 			if (waiver.subscriptionName !== ctx.subscriptionName) return { matched: false };
+			if (
+				waiver.expiresAt === null &&
+				cuePolicyPinsAccessOnly(waiver.policyId) &&
+				!(isNonEmptyTarget(waiver.subscriptionHash) && isNonEmptyTarget(waiver.projectRoot))
+			) {
+				return { matched: false };
+			}
 			if (waiver.projectRoot && ctx.projectRoot && waiver.projectRoot !== ctx.projectRoot) {
 				return { matched: false };
 			}
@@ -1014,6 +1091,14 @@ export class CuePolicyService {
 
 	computeSubscriptionHash(sub: CueSubscriptionPolicyInput, options?: CueHashOptions): string {
 		return computeSubscriptionHash(sub, options);
+	}
+
+	computePolicySubscriptionHash(
+		policyId: string,
+		sub: CueSubscriptionPolicyInput,
+		options?: CueHashOptions
+	): string {
+		return computePolicySubscriptionHash(policyId, sub, options);
 	}
 
 	computeConfigHash(config: CueConfigPolicyInput, options?: CueHashOptions): string {
@@ -1175,6 +1260,7 @@ export class CuePolicyService {
 					subscriptionName: params.subscriptionName,
 					projectRoot: params.projectRoot,
 					expectedConfirmPhrase,
+					platform: this.platform,
 				})
 			: undefined;
 
@@ -1288,6 +1374,7 @@ export class CuePolicyService {
 		};
 
 		const subHashes = new Map<string, string>();
+		const subAccessHashes = new Map<string, string>();
 		const subSessionIds = new Map<string, string>();
 		const configSubHashes: Array<{ name: string; hash: string }> = [];
 		for (const sub of parsedConfig.subscriptions) {
@@ -1295,12 +1382,13 @@ export class CuePolicyService {
 			configSubHashes.push({ name: sub.name, hash });
 			if (sub.name) {
 				subHashes.set(sub.name, hash);
+				subAccessHashes.set(sub.name, computeSubscriptionAccessHash(sub, parsedConfig.settings));
 				if (isNonEmptyTarget(sub.agent_id)) {
 					subSessionIds.set(sub.name, sub.agent_id);
 				}
 			}
 		}
-		const configHash = computeConfigHashFromSubscriptionHashes(
+		const wholeConfigHash = computeConfigHashFromSubscriptionHashes(
 			(parsedConfig.settings ?? {}) as Record<string, unknown>,
 			configSubHashes
 		);
@@ -1339,8 +1427,10 @@ export class CuePolicyService {
 			forceUnoverridable?: boolean;
 		}) => {
 			const composed = composeRule(candidate.policyId);
+			const pinsAccessOnly = cuePolicyPinsAccessOnly(candidate.policyId);
+			const configHash = pinsAccessOnly ? undefined : wholeConfigHash;
 			const subHash = candidate.subscriptionName
-				? subHashes.get(candidate.subscriptionName)
+				? (pinsAccessOnly ? subAccessHashes : subHashes).get(candidate.subscriptionName)
 				: undefined;
 			const candidateSessionId = isNonEmptyTarget(candidate.sessionId)
 				? candidate.sessionId
@@ -2448,7 +2538,7 @@ export class CuePolicyService {
 							triggerSource: sub.event,
 							permissionMode: 'full',
 						},
-						remediationSummary: `Grant a scoped Tier 3 waiver with typed confirmation or switch permission_mode to '${presetConfig.external_trigger_permission_mode}'.`,
+						remediationSummary: `Approve full access for this job, or switch permission_mode to '${presetConfig.external_trigger_permission_mode}'.`,
 					});
 				}
 			}
@@ -2471,7 +2561,7 @@ export class CuePolicyService {
 						triggerSource: sub.event,
 					},
 					remediationSummary:
-						'Disable auto_run.worktree.create_pr or grant a scoped Tier 3 waiver with typed confirmation.',
+						'Approve full access for this job, or disable auto_run.worktree.create_pr.',
 				});
 			}
 		}
@@ -2837,39 +2927,55 @@ export class CuePolicyService {
 			request.scope === 'duration' ||
 			(composed.tier === 3 && request.scope === 'subscription' && maxDuration !== null);
 
+		// A managed limit on an approval for one job ends it at that limit when
+		// the request does not name a shorter time.
+		const durationMs =
+			request.durationMs ??
+			(requiresTtl && request.scope === 'subscription' ? (maxDuration ?? undefined) : undefined);
+
 		let expiresAt: number | null = null;
 		if (requiresTtl) {
-			if (
-				typeof request.durationMs !== 'number' ||
-				!Number.isFinite(request.durationMs) ||
-				request.durationMs <= 0
-			) {
+			if (typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs <= 0) {
 				throw new CuePolicyError(
 					'CUE_WAIVER_INVALID',
 					`Scope '${request.scope}' for ${composed.policyId} requires a positive durationMs TTL.`
 				);
 			}
-			if (maxDuration !== null && request.durationMs > maxDuration) {
+			if (maxDuration !== null && durationMs > maxDuration) {
 				throw new CuePolicyError(
 					composed.enterpriseLocked ? 'CUE_MANAGED_CEILING_EXCEEDED' : 'CUE_WAIVER_INVALID',
-					`Requested TTL (${request.durationMs}ms) exceeds maximum allowed (${maxDuration}ms) for ${composed.policyId} (${request.scope}).`
+					`Requested TTL (${durationMs}ms) exceeds maximum allowed (${maxDuration}ms) for ${composed.policyId} (${request.scope}).`
 				);
 			}
-			expiresAt = now + request.durationMs;
-		} else if (request.durationMs !== undefined) {
-			if (!Number.isFinite(request.durationMs) || request.durationMs <= 0) {
+			expiresAt = now + durationMs;
+		} else if (durationMs !== undefined) {
+			if (!Number.isFinite(durationMs) || durationMs <= 0) {
 				throw new CuePolicyError('CUE_WAIVER_INVALID', 'durationMs must be a positive number.');
 			}
-			if (maxDuration !== null && request.durationMs > maxDuration) {
+			if (maxDuration !== null && durationMs > maxDuration) {
 				throw new CuePolicyError(
 					composed.enterpriseLocked ? 'CUE_MANAGED_CEILING_EXCEEDED' : 'CUE_WAIVER_INVALID',
-					`Requested TTL (${request.durationMs}ms) exceeds maximum allowed (${maxDuration}ms).`
+					`Requested TTL (${durationMs}ms) exceeds maximum allowed (${maxDuration}ms).`
 				);
 			}
-			expiresAt = now + request.durationMs;
+			expiresAt = now + durationMs;
 		}
 
-		// Reason validation: optional for Tier 1/2 (defaults to transport label), required (>= 8 chars) for Tier 3.
+		// An approval with no end date must name one exact job, or it would cover
+		// every job of that name, whatever its trigger and access become.
+		if (
+			expiresAt === null &&
+			request.scope === 'subscription' &&
+			cuePolicyPinsAccessOnly(composed.policyId) &&
+			!(isNonEmptyTarget(request.subscriptionHash) && isNonEmptyTarget(request.projectRoot))
+		) {
+			throw new CuePolicyError(
+				'CUE_WAIVER_INVALID',
+				`An approval of ${composed.policyId} with no end date must be pinned to a saved subscription. Name the project folder and a subscription that is in its cue.yaml, or set a time limit.`
+			);
+		}
+
+		// Reason validation: optional (defaults to transport label) unless the rule requires one.
 		const trimmedReason = typeof request.reason === 'string' ? request.reason.trim() : '';
 		const minReason = composed.minReasonLength ?? CUE_TIER3_MIN_REASON_LENGTH;
 		if (composed.requireReason) {
@@ -2882,7 +2988,7 @@ export class CuePolicyService {
 		}
 		const effectiveReason = trimmedReason || `Granted via ${request.actorSurface}`;
 
-		// Tier 3 confirmation phrase verification.
+		// Typed confirmation phrase verification, for rules that require it.
 		let confirmPhraseVerified = false;
 		if (composed.requireConfirmPhrase) {
 			const target =

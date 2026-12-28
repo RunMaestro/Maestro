@@ -43,6 +43,7 @@ import {
 	visibleAiTabs,
 } from '../../utils/tabHelpers';
 import { focusAiTabWithSnooze, type FocusAiTabOutcome } from '../../utils/snoozeHelpers';
+import { ownWizardState } from '../../utils/wizardMirror';
 import { logger } from '../../utils/logger';
 import {
 	buildQueuedMessageItem,
@@ -83,6 +84,8 @@ import {
 import { runRemoteRecallCommand } from '../../services/recall';
 import { runRemoteDeclinedStepCommand } from '../../services/declinedStep';
 import { runRemoteAutoDriveFilterCommand } from '../../services/autoDriveFilter';
+import { isTranscriptParked, tabHasTranscript } from '../../../shared/parkedTranscript';
+import { readTabTranscript } from '../../services/parkedTranscripts';
 import { runRemoteMessagePinCommand } from '../../services/messagePins';
 import { runRemoteDeleteMessage } from '../../services/messageDeletion';
 import { runRemoteSketchCommand } from '../../services/sketchRemoteCommands';
@@ -386,8 +389,9 @@ type GistBody = { body: string } | { error: string };
  * which is where a purely headless session lives.
  */
 async function buildSessionGistBody(session: Session, agentSessionId: string): Promise<GistBody> {
-	const liveTab = session.aiTabs.find((tab) => tab.agentSessionId === agentSessionId);
-	if (liveTab) {
+	const heldTab = session.aiTabs.find((tab) => tab.agentSessionId === agentSessionId);
+	if (heldTab) {
+		const liveTab = await readTabTranscript(heldTab);
 		const body = formatLogsForClipboard(liveTab.logs);
 		return body ? { body } : { error: `Session has no conversation history: ${agentSessionId}` };
 	}
@@ -1135,7 +1139,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 						});
 						const hostTabIds = new Set(remoteTabs.map((tab) => tab.id));
 						aiTabs.push(
-							...s.aiTabs.filter((tab) => tab.wizardState?.isActive && !hostTabIds.has(tab.id))
+							...s.aiTabs.filter((tab) => ownWizardState(tab)?.isActive && !hostTabIds.has(tab.id))
 						);
 						const pendingTabIds = aiTabs
 							.filter((tab) => deferredTabIds.has(tab.id))
@@ -1408,7 +1412,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 							targetSession.agentErrorPaused ||
 							tab.agentError ||
 							targetSession.state === 'busy' ||
-							tab.logs.length ||
+							tabHasTranscript(tab) ||
 							tab.state === 'busy' ||
 							tab.wizardState?.isActive
 						) {
@@ -2384,6 +2388,8 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				for (const session of getLiveSessionsSnapshot()) {
 					const tab = session.aiTabs?.find((t) => t.id === tabId);
 					if (!tab) continue;
+					// Main reads a parked tab from its file, or says why it cannot.
+					if (isTranscriptParked(tab)) return null;
 					return {
 						agentId: session.id,
 						agentSessionId: tab.agentSessionId ?? null,
@@ -2439,6 +2445,14 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					removed: await removeQueuedItemSettled(sessionId, itemId),
 				}),
 				logRpcFailure('onRemoteRemoveQueueItem failed:', { removed: false })
+			),
+			// `maestro-cli pianola briefing`. Loaded on demand: nobody asks while Pianola is off.
+			bindRemoteRpc(
+				window.maestro.pianola?.onBriefingRequest,
+				window.maestro.pianola?.sendBriefing,
+				async () =>
+					(await import('../../components/PianolaDashboard/usePianolaFeed')).readPianolaBriefing(),
+				() => null
 			),
 			bindRemoteRpc(
 				proc.onRemoteSetQueueItemPaused,
@@ -3216,8 +3230,9 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 						content = `# ${session.name}\n\n_Session \`${agentSessionId}\`_\n\n${result.body}\n`;
 					} else {
 						const sections: string[] = [];
+						// A tab that cannot be read fails the gist: a partial one would look complete.
 						for (const tab of session.aiTabs) {
-							const body = formatLogsForClipboard(tab.logs);
+							const body = formatLogsForClipboard((await readTabTranscript(tab)).logs);
 							if (!body) continue;
 							const header = tab.name || tab.id.slice(0, 8);
 							sections.push(`## Tab: ${header}\n\n${body}`);
