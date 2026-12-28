@@ -17,6 +17,12 @@ import { DEFAULT_BATCH_STATE } from '../../../../../renderer/hooks/batch/batchRe
 import type { BatchRunState } from '../../../../../renderer/types';
 import { createMockSession } from '../../../../helpers/mockSession';
 import { createMockAITab } from '../../../../helpers/mockTab';
+import {
+	addAiTabToUnifiedHistory,
+	closeTab,
+	reopenUnifiedClosedTab,
+} from '../../../../../renderer/utils/tabHelpers';
+import { needsReopenedTabContent } from '../../../../../renderer/services/reopenedTabContent';
 
 let mockIsWebDesktop = false;
 vi.mock('../../../../../renderer/utils/runtimeContext', () => ({
@@ -449,6 +455,81 @@ describe('useAgentExitListener', () => {
 		expect(updated.orphanedThinkingTabs).toBeUndefined();
 		expect(updated.state).toBe('idle');
 		expect(processQueuedItem).not.toHaveBeenCalled();
+	});
+
+	describe('a tab closed mid-turn, reopened after the turn ended', () => {
+		const question = { id: 'q', timestamp: 1, source: 'user' as const, text: 'when?' };
+
+		async function closeExitReopen(tab: Record<string, unknown>, agent = {}, exitCode = 0) {
+			const running = createMockAITab({
+				id: 'tab-A',
+				state: 'busy',
+				thinkingStartTime: 5,
+				agentSessionId: 'conv-1',
+				logs: [question],
+				...tab,
+			});
+			const open = createMockSession({
+				id: 'sess-1',
+				toolType: 'claude-code',
+				aiTabs: [running, createMockAITab({ id: 'tab-B', state: 'idle' })],
+				activeTabId: 'tab-A',
+				unifiedTabOrder: [
+					{ type: 'ai', id: 'tab-A' },
+					{ type: 'ai', id: 'tab-B' },
+				],
+				state: 'busy',
+				busySource: 'ai',
+				executionQueue: [],
+				...agent,
+			});
+			const closed = addAiTabToUnifiedHistory(closeTab(open, 'tab-A')!.session, running, 0);
+			useSessionStore.setState({ sessions: [closed] } as any);
+
+			renderHook(() => useAgentExitListener(makeDeps()));
+			await act(async () => {
+				await handler!('sess-1-ai-tab-A', exitCode);
+				await new Promise((r) => setTimeout(r, 0));
+			});
+
+			const result = reopenUnifiedClosedTab(useSessionStore.getState().sessions[0])!;
+			return {
+				session: result.session,
+				tab: result.session.aiTabs.find((entry) => entry.id === result.tabId)!,
+			};
+		}
+
+		it('comes back idle and reads the reply it missed from the provider', async () => {
+			const { session, tab } = await closeExitReopen({});
+
+			expect(session.state).toBe('idle');
+			expect(tab).toMatchObject({ state: 'idle', agentSessionId: 'conv-1', logs: [] });
+			expect(needsReopenedTabContent(session, { type: 'ai', id: tab.id })).toBe(true);
+		});
+
+		it('keeps its messages when the provider cannot give the conversation back', async () => {
+			const { tab } = await closeExitReopen({ agentSessionId: null });
+
+			expect(tab.state).toBe('idle');
+			expect(tab.logs).toEqual([question]);
+		});
+
+		it('keeps its messages when the turn failed, as the provider may not have them', async () => {
+			const { tab } = await closeExitReopen({}, {}, 1);
+
+			expect(tab.state).toBe('idle');
+			expect(tab.logs).toEqual([question]);
+		});
+
+		it('keeps its messages on an SSH agent, whose transcript is not read back', async () => {
+			const { tab } = await closeExitReopen(
+				{},
+				{ sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' } }
+			);
+
+			expect(tab.state).toBe('idle');
+			expect(tab.logs).toEqual([question]);
+		});
 	});
 
 	// Desktop document/spec-mode Auto Run synopsizes each task from this exit path,

@@ -26,7 +26,11 @@ import {
 import { generateId } from '../ids';
 import { readLiftedTo } from '../../../shared/maestro-lib/agents/lift-pointer';
 import { matchesNativeSessionBinding } from '../../../shared/maestro-lib/agents/providerSwap';
-import { MAX_CLOSED_TAB_HISTORY } from '../../../shared/closedTabHistory';
+import {
+	closedTabHistoryContext,
+	isClosedAiTabReloadable,
+	MAX_CLOSED_TAB_HISTORY,
+} from '../../../shared/closedTabHistory';
 import { DEFAULT_TAB_DEFAULTS, turnEntryIdFor } from '../../../shared/maestro-lib/agents/rules';
 import type { MessagePin } from '../../../shared/messagePins';
 import { collectGroupMemberTabKeys } from '../../../shared/tabStripMembership';
@@ -1811,6 +1815,41 @@ export function restoreOrphanedTab(
  */
 function restoreTabAs(tab: AITab, id: string): AITab {
 	return id === tab.id ? tab : { ...tab, id, state: 'idle', thinkingStartTime: undefined };
+}
+
+/**
+ * Bring the closed-tab history up to date once a turn on a closed tab has finished.
+ *
+ * The history entry is a copy made at the close, so it is still busy and lacks everything the
+ * turn wrote after it. It becomes idle, and when the provider can give the conversation back it
+ * drops its logs: reopening then reads the whole conversation, reply included (see
+ * `reopenedTabContent.ts`). Otherwise the logs it has are the only copy, and they stay.
+ */
+export function settleClosedTabCopy(session: Session, closedTab: AITab): Session {
+	const context = closedTabHistoryContext(session);
+	const settle = (tab: AITab): AITab => {
+		const settled: AITab = {
+			...tab,
+			// The provider can name the conversation after the close.
+			agentSessionId: tab.agentSessionId ?? closedTab.agentSessionId,
+			state: 'idle',
+			thinkingStartTime: undefined,
+		};
+		// A hosted agent's conversation is on its host, so nothing here can read it back.
+		const reloadable = !readLiftedTo(session.liftedTo) && isClosedAiTabReloadable(settled, context);
+		return reloadable ? { ...settled, logs: [] } : settled;
+	};
+	return {
+		...session,
+		closedTabHistory: session.closedTabHistory?.map((entry) =>
+			entry.tab.id === closedTab.id ? { ...entry, tab: settle(entry.tab) } : entry
+		),
+		unifiedClosedTabHistory: session.unifiedClosedTabHistory?.map((entry) =>
+			entry.type === 'ai' && entry.tab.id === closedTab.id
+				? { ...entry, tab: settle(entry.tab) }
+				: entry
+		),
+	};
 }
 
 /**

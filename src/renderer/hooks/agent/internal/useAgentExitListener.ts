@@ -43,6 +43,7 @@ import {
 	getActiveTab,
 	markTabRunningQueuedItem,
 	resolveQueuedItemTarget,
+	settleClosedTabCopy,
 } from '../../../utils/tabHelpers';
 import { summarizeAnswer } from '../../../../shared/maestro-lib/turns/summary';
 import { historyEntryTabName } from '../../../../shared/maestro-lib/store/tab-display';
@@ -477,7 +478,14 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 				const turnSucceeded = code === 0 && !turnRaisedError(exitingTab);
 
 				// Update state (pure function - no side effects)
-				updateSessionWith(actualSessionId, (s) => {
+				updateSessionWith(actualSessionId, (current) => {
+					// A failed turn may have left the provider nothing to read back, so only a
+					// finished one settles the closed tab's history entry.
+					const closedTab =
+						isFromAi && tabIdFromSession && turnSucceeded
+							? current.orphanedThinkingTabs?.find((tab) => tab.id === tabIdFromSession)
+							: undefined;
+					const s = closedTab ? settleClosedTabCopy(current, closedTab) : current;
 					// If this exit belongs to a tab the user already closed while it was
 					// still thinking, the tab is no longer in s.aiTabs - it lives in
 					// s.orphanedThinkingTabs purely so the thinking pill can keep
