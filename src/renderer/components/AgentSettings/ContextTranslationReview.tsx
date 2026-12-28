@@ -24,6 +24,7 @@ import { RadioGroup, type RadioOption } from '../ui/RadioGroup';
 import { Spinner } from '../ui/Spinner';
 import { StatCardGrid } from '../widgets';
 import { TranslationLimitationList } from '../TranslationLimitationList';
+import { Checkbox } from '../ui/Checkbox';
 
 export interface TranslationPlanSummaryProps {
 	theme: Theme;
@@ -53,11 +54,11 @@ export function TranslationPlanSummary({
 	return (
 		<>
 			<label className="flex items-center gap-2">
-				<input
-					type="checkbox"
+				<Checkbox
+					theme={theme}
 					checked={projectResourcesIntoRepo}
 					disabled={saving}
-					onChange={(event) => onProjectResourcesIntoRepoChange(event.target.checked)}
+					onChange={onProjectResourcesIntoRepoChange}
 				/>
 				Also install skills and subagents into the project (git-excluded)
 			</label>

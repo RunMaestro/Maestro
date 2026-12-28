@@ -42,6 +42,7 @@ import {
 } from '../../shared/tabCleanup';
 import { taskAssignmentPanel } from '../../shared/local-models/settings-location';
 import { SNOOZE_PRESETS, formatSnoozeTarget, parseSnoozeInput } from '../../shared/snooze';
+import { Checkbox } from './ui/Checkbox';
 
 export interface TabCleanupModalProps {
 	theme: Theme;
@@ -328,9 +329,8 @@ export function TabCleanupModal({ theme, onClose }: TabCleanupModalProps) {
 							className="flex items-center gap-2 px-3 pb-2 text-xs cursor-pointer"
 							style={{ color: theme.colors.textDim }}
 						>
-							<input
-								type="checkbox"
-								className="rounded"
+							<Checkbox
+								theme={theme}
 								checked={allSelected}
 								disabled={selectableKeys.length === 0}
 								onChange={toggleAll}
@@ -353,9 +353,9 @@ export function TabCleanupModal({ theme, onClose }: TabCleanupModalProps) {
 										}}
 										data-testid="tab-cleanup-row"
 									>
-										<input
-											type="checkbox"
-											className="rounded mt-0.5"
+										<Checkbox
+											theme={theme}
+											className="mt-0.5"
 											checked={!protection && checked.has(key)}
 											disabled={protection !== null}
 											onChange={() => toggle(key)}

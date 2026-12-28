@@ -30,6 +30,7 @@ import { useTemplateAutocomplete } from '../../hooks/input/useTemplateAutocomple
 import { runGroupLifecycleNow } from '../../services/groupLifecycle';
 import { TemplateAutocompleteDropdown } from '../TemplateAutocompleteDropdown';
 import { SegmentedControl, ToggleSwitch } from '../ui';
+import { Checkbox } from '../ui/Checkbox';
 
 /** An agent a picker offers. */
 export interface LifecycleAgentOption {
@@ -195,8 +196,8 @@ function LifecycleCard({
 									color: theme.colors.textMain,
 								}}
 							>
-								<input
-									type="checkbox"
+								<Checkbox
+									theme={theme}
 									checked={checked}
 									onChange={() => toggleTrigger(trigger)}
 									data-testid={`${idPrefix}-trigger-${trigger}`}

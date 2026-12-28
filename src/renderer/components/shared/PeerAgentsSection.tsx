@@ -68,6 +68,7 @@ import { ThemedSelect, type ThemedSelectOption } from './ThemedSelect';
 import { FederationFieldBadge } from '../HostedAgentSettings/FederationFieldBadge';
 import type { FederationFieldId } from '../../../shared/maestro-lib/agents/lift-settings-sync';
 import type { PeerAccess, PeerAgent, Theme } from '../../types';
+import { Checkbox } from '../ui/Checkbox';
 
 /** What the section needs to know about one agent of the fleet. */
 export interface PeerAgentOption {
@@ -149,12 +150,10 @@ function PeerGrantRow({
 					}`}
 					style={{ backgroundColor: theme.colors.bgActivity }}
 				>
-					<input
-						type="checkbox"
+					<Checkbox
+						theme={theme}
 						checked={checked}
-						onChange={(e) => onChange(e.target.checked ? { ...DEFAULT_PEER_ACCESS } : undefined)}
-						className="accent-current"
-						style={{ accentColor: theme.colors.accent }}
+						onChange={(on) => onChange(on ? { ...DEFAULT_PEER_ACCESS } : undefined)}
 					/>
 					<span className="flex-shrink-0" style={{ color: theme.colors.textDim }}>
 						{icon}
