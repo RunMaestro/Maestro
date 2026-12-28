@@ -190,7 +190,7 @@ export const FEATURES_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 	},
 	dataviewJsEnabled: {
 		description:
-			'Run `dataviewjs` blocks and inline `$=` spans in File Preview (Dataview Encore Feature). DataviewJS runs code from your notes, in an isolated sandbox, and only in vault roots you trust.',
+			'Run `dataviewjs` blocks and inline `$=` spans in File Preview (Obsidian Compatibility Encore Feature). DataviewJS runs code from your notes, in an isolated sandbox, and only in vault roots you trust.',
 		type: 'boolean',
 		default: false,
 		category: 'advanced',

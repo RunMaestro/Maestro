@@ -2,6 +2,8 @@
 
 # Dataview and DataviewJS
 
+Users see this feature as the **Obsidian Compatibility** plugin (renamed from "Dataview" on 2026-12-27, when it already covered Dataview, DataviewJS, and Tasks). Only the name changed: the plugin id `com.maestro.dataview`, the Encore flag and settings namespace `dataview`, and `maestro-cli dataview` stay, because saved settings and scripts use them.
+
 Maintainer guide for rendering Obsidian Dataview blocks in Maestro's document surfaces. Every DATAVIEW phase reads this before writing code. The spec (requirement IDs DV-n, decisions Dn) and the phase documents live outside the repository, in the Auto Run folder: `/Users/pedram/Projects/Maestro/.maestro/playbooks/2026-10-02-Dataview/` (`DATAVIEW-SPEC.md`, `DATAVIEW-01.md` to `DATAVIEW-08.md`).
 
 How to read this guide:
