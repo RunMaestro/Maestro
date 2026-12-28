@@ -220,10 +220,10 @@ export async function applyAcpTurnMode(
 
 	const modeId = getAcpPreset(turn.presetId)?.readOnlyModeId;
 	if (!modeId) {
-		throw new AcpSetupError('read-only-unavailable', 'Maestro knows no read-only mode for it');
+		throw new AcpSetupError('read-only-unknown', 'Maestro knows no read-only mode for it');
 	}
 	if (!mode.offers(modeId)) {
-		throw new AcpSetupError('read-only-unavailable', `it does not offer its "${modeId}" mode`);
+		throw new AcpSetupError('read-only-unknown', `it does not offer its "${modeId}" mode`);
 	}
 	const entered = await orRefuse(
 		'read-only-unavailable',

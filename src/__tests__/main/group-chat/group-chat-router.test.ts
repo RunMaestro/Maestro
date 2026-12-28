@@ -2456,11 +2456,16 @@ describe('group-chat-router', () => {
 
 	describe('canSpawnGroupChatAgent / moderatorCwd', () => {
 		it('lets an SSH spawn through when the provider is missing locally', () => {
-			expect(canSpawnGroupChatAgent({ available: false }, { enabled: true })).toBe(true);
-			expect(canSpawnGroupChatAgent({ available: false }, { enabled: false })).toBe(false);
-			expect(canSpawnGroupChatAgent({ available: false }, undefined)).toBe(false);
-			expect(canSpawnGroupChatAgent({ available: true }, undefined)).toBe(true);
+			const missing = { id: 'claude-code', available: false };
+			expect(canSpawnGroupChatAgent(missing, { enabled: true })).toBe(true);
+			expect(canSpawnGroupChatAgent(missing, { enabled: false })).toBe(false);
+			expect(canSpawnGroupChatAgent(missing, undefined)).toBe(false);
+			expect(canSpawnGroupChatAgent({ ...missing, available: true }, undefined)).toBe(true);
 			expect(canSpawnGroupChatAgent(null, { enabled: true })).toBe(false);
+		});
+
+		it('lets an ACP Agent through, whose command detection never finds', () => {
+			expect(canSpawnGroupChatAgent({ id: 'acp', available: false }, undefined)).toBe(true);
 		});
 
 		it('keeps a local moderator in the local home', () => {

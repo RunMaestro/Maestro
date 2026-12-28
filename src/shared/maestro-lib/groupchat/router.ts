@@ -88,6 +88,7 @@ import type {
 	GroupChatTurnEnd,
 	GroupChatTurnRunner,
 } from './types';
+import { canStartProvider } from '../providers/native-control';
 
 export type { GroupChatSessionInfo } from './types';
 
@@ -123,11 +124,11 @@ type SshRemoteRef = { enabled?: boolean; workingDirOverride?: string } | null | 
  * this machine: an agent that runs over SSH executes the remote's binary, so a
  * provider that is not installed locally must not block it (#1895).
  */
-export function canSpawnGroupChatAgent<T extends { available: boolean }>(
+export function canSpawnGroupChatAgent<T extends { id: string; available: boolean }>(
 	agent: T | null | undefined,
 	sshRemoteConfig: SshRemoteRef
 ): agent is T {
-	return !!agent && (agent.available || !!sshRemoteConfig?.enabled);
+	return !!agent && (canStartProvider(agent) || !!sshRemoteConfig?.enabled);
 }
 
 /**

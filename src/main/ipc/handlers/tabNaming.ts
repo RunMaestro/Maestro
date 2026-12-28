@@ -39,6 +39,8 @@ import {
 } from '../../../shared/effortRejection';
 import { getSshRemoteConfig, createSshRemoteStoreAdapter } from '../../utils/ssh-remote-resolver';
 import { ensureRemoteMaestroPProbed } from '../../agents/probeRemoteMaestroP';
+import { planAcpBackgroundTurn } from '../../agents/acp-background-turn';
+import { isNativeOnlyProvider } from '../../../shared/maestro-lib/providers/native-control';
 import { buildSshCommand, newRemotePromptFileDestination } from '../../utils/ssh-command-builder';
 import { resolveAgentBinary } from '../../../shared/maestro-lib/launch/agent-binary';
 import { buildAgentLaunchPlan } from '../../../shared/maestro-lib/launch/launch-plan';
@@ -322,7 +324,9 @@ export async function generateTabName(
 		// agent - a tab named at the wrong effort beats a tab with no name.
 		const cheapNaming = skipCheapEffort ? { ...cheapSettings, effort: undefined } : cheapSettings;
 		// On the chat's model, the turn takes the chat's arguments with it, as the
-		// chat turn and a side question do.
+		// chat turn and a side question do. The arguments of an ACP agent are part of
+		// the command that starts it, so they always come along.
+		const nativeOnly = isNativeOnlyProvider(effectiveAgentType);
 		const chatModel = cheapNaming.model === undefined ? sessionCustomModel : undefined;
 		const configResolution = applyAgentConfigOverrides(agent, finalArgs, {
 			agentConfigValues,
@@ -331,7 +335,7 @@ export async function generateTabName(
 			// cheap tier never replaces it, and this is the one model flag the turn
 			// gets, so the agent's configured model cannot follow and replace it.
 			sessionCustomModel: utilityModelId || (cheapNaming.model ?? chatModel),
-			...(chatModel !== undefined && config.sessionCustomArgs !== undefined
+			...((chatModel !== undefined || nativeOnly) && config.sessionCustomArgs !== undefined
 				? { sessionCustomArgs: config.sessionCustomArgs }
 				: {}),
 			sessionCustomEffort: cheapNaming.effort,
@@ -442,6 +446,33 @@ export async function generateTabName(
 				maestroPPath: config.maestroPPath,
 				now: new Date(),
 			});
+		}
+
+		let acpTurn: ProcessConfig | undefined;
+		if (nativeOnly) {
+			const planned = await planAcpBackgroundTurn({
+				sessionId,
+				cwd,
+				prompt: fullPrompt,
+				ownerAgentId: config.ownerAgentId,
+				command: sessionCustomPath,
+				args: finalArgs,
+				customEnvVars,
+				modelId: configResolution.modelId,
+				effort: configResolution.effort,
+				permissionMode: 'readonly',
+				audience: 'maestro',
+				sshRemoteConfig: config.sessionSshRemoteConfig,
+			});
+			if (signal?.aborted) return null;
+			if (!planned.ok) {
+				logger.warn('ACP tab naming launch refused', LOG_CONTEXT, {
+					sessionId,
+					reason: planned.error,
+				});
+				return null;
+			}
+			acpTurn = planned.config;
 		}
 
 		// Explicit file turns use one host-owned artifact. Legacy SSH delivery
@@ -807,39 +838,41 @@ export async function generateTabName(
 			// returned rather than awaited. Bail to null like every other
 			// failure path here so a cosmetic feature can't break the send.
 			try {
-				const result = processManager.spawn({
-					sessionId,
-					toolType: effectiveAgentType,
-					cwd,
-					command,
-					args: finalArgs,
-					prompt: promptArtifact ? undefined : fullPrompt,
-					...(promptArtifact
-						? {
-								promptArtifact,
-								sshStdinScript,
-								sshRemoteCommand,
-								sshRemoteId: sshRemote?.id,
-								sshRemoteHost: sshRemote?.host,
-							}
-						: {}),
-					// Global shell env vars (Settings -> Shell Configuration) are the
-					// lowest env layer the chat applies; without them a subscription
-					// auth carried via CLAUDE_CONFIG_DIR / ANTHROPIC_API_KEY never
-					// reaches the naming spawn and claude exits "Not logged in".
-					shellEnvVars: globalShellEnvVars,
-					customEnvVars,
-					promptArgs: promptArtifact ? undefined : agent.promptArgs,
-					noPromptSeparator: agent.noPromptSeparator,
-					sendPromptViaStdin: shouldSendPromptViaStdin,
-					sendPromptViaStdinRaw,
-					promptAlreadyInArgs,
-				});
+				const result = processManager.spawn(
+					acpTurn ?? {
+						sessionId,
+						toolType: effectiveAgentType,
+						cwd,
+						command,
+						args: finalArgs,
+						prompt: promptArtifact ? undefined : fullPrompt,
+						...(promptArtifact
+							? {
+									promptArtifact,
+									sshStdinScript,
+									sshRemoteCommand,
+									sshRemoteId: sshRemote?.id,
+									sshRemoteHost: sshRemote?.host,
+								}
+							: {}),
+						// Global shell env vars (Settings -> Shell Configuration) are the
+						// lowest env layer the chat applies; without them a subscription
+						// auth carried via CLAUDE_CONFIG_DIR / ANTHROPIC_API_KEY never
+						// reaches the naming spawn and claude exits "Not logged in".
+						shellEnvVars: globalShellEnvVars,
+						customEnvVars,
+						promptArgs: promptArtifact ? undefined : agent.promptArgs,
+						noPromptSeparator: agent.noPromptSeparator,
+						sendPromptViaStdin: shouldSendPromptViaStdin,
+						sendPromptViaStdinRaw,
+						promptAlreadyInArgs,
+					}
+				);
 				if (promptArtifact && resolved && result?.success && result.pid > 0) {
 					processManager.kill(sessionId);
 				}
-				// A synchronous prompt-file refusal has no process and no later exit.
-				if (promptArtifact && (!result?.success || result.pid <= 0)) {
+				// A synchronous refusal has no process and no later exit.
+				if ((promptArtifact || acpTurn) && (!result?.success || result.pid <= 0)) {
 					resolveWith(null, 'spawn refused');
 				}
 			} catch (error) {

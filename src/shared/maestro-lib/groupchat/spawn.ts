@@ -30,6 +30,7 @@ import {
 } from '../launch/agent-args';
 import {
 	buildNativeRpcBaseArgs,
+	cliTransportRefusal,
 	nativeRpcProtocol,
 	supportsNativeSteering,
 	type NativeRpcProtocol,
@@ -215,6 +216,8 @@ export async function prepareGroupChatSpawn(
 		>,
 	deps: GroupChatSpawnDeps
 ): Promise<PreparedGroupChatSpawn> {
+	const refusal = cliTransportRefusal(spawn.providerId);
+	if (refusal) throw new Error(refusal);
 	// Hold the caller's selected account, executable and SSH selection across
 	// probe/wrapper awaits. The remote's own mutable records are captured below.
 	spawn = {

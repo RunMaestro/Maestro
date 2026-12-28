@@ -18,6 +18,12 @@ import type { ExistingDocument } from '../utils/existingDocsDetector';
 import { logger } from '../utils/logger';
 import { substituteTemplateVariables, type TemplateContext } from '../utils/templateVariables';
 import { readGrokWizardOutput, GROK_WIZARD_GENERATION_ARGS } from '../utils/grokWizard';
+import {
+	wizardHasOwnCommand,
+	wizardProviderLabel,
+	wizardTurnAccess,
+	wizardTurnNamesAccess,
+} from '../utils/wizardTurn';
 
 import {
 	runHostedUnattendedTurn,
@@ -551,7 +557,12 @@ export async function generateInlineDocuments(
 		const agent = await window.maestro.agents.get(agentType);
 		// For SSH remote sessions, skip local availability checks since agent may be remote
 		const isRemoteSession = config.sessionSshRemoteConfig?.enabled;
-		if (!onHost && !agent && !isRemoteSession && !(isGrok && config.sessionCustomPath)) {
+		if (
+			!onHost &&
+			!agent &&
+			!isRemoteSession &&
+			!wizardHasOwnCommand(agentType, config.sessionCustomPath)
+		) {
 			throw new Error(`Agent ${agentType} is not available`);
 		}
 		if (
@@ -559,7 +570,7 @@ export async function generateInlineDocuments(
 			agent &&
 			!agent.available &&
 			!isRemoteSession &&
-			!(isGrok && config.sessionCustomPath)
+			!wizardHasOwnCommand(agentType, config.sessionCustomPath)
 		) {
 			throw new Error(`Agent ${agentType} is not available`);
 		}
@@ -705,10 +716,11 @@ export async function generateInlineDocuments(
 					onAbort();
 					return;
 				}
-				if (isGrok) {
+				if (wizardTurnNamesAccess(agentType)) {
 					errorListenerCleanup = window.maestro.process.onAgentError((id, error) => {
 						if (id === sessionId)
-							providerError ??= error.message || 'Grok document generation failed.';
+							providerError ??=
+								error.message || `${wizardProviderLabel(agentType)} document generation failed.`;
 					});
 				}
 
@@ -854,7 +866,7 @@ export async function generateInlineDocuments(
 						command: commandToUse,
 						args: argsForSpawn,
 						prompt,
-						...(isGrok ? { permissionMode: 'full' as const } : {}),
+						...wizardTurnAccess(agentType, 'generation'),
 						// Pass SSH config for remote execution
 						sessionSshRemoteConfig: config.sessionSshRemoteConfig,
 						// Pass session-level overrides
@@ -870,13 +882,15 @@ export async function generateInlineDocuments(
 							onAbort();
 							return;
 						}
-						if (isGrok && !spawnResult.success) {
+						if (wizardTurnNamesAccess(agentType) && !spawnResult.success) {
 							cleanupAll();
 							clearTimeout(timeoutId);
 							resolve({
 								success: false,
 								rawOutput: outputBuffer,
-								error: providerError || 'Grok generation launch was refused.',
+								error:
+									providerError ||
+									`${wizardProviderLabel(agentType)} generation launch was refused.`,
 							});
 							return;
 						}

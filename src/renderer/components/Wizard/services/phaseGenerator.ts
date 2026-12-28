@@ -9,6 +9,12 @@
 import type { ToolType, ProcessConfig } from '../../../types';
 import type { WizardMessage, GeneratedDocument } from '../WizardContext';
 import { readGrokWizardOutput } from '../../../utils/grokWizard';
+import {
+	wizardHasOwnCommand,
+	wizardProviderLabel,
+	wizardTurnAccess,
+	wizardTurnNamesAccess,
+} from '../../../utils/wizardTurn';
 import { messageWithAttachments } from '../../../utils/promptAttachments';
 import {
 	substituteTemplateVariables,
@@ -528,7 +534,11 @@ class PhaseGenerator {
 			}
 
 			// Only check availability for local sessions
-			if (!isRemoteSession && !agent.available && !(isGrok && config.sessionCustomPath?.trim())) {
+			if (
+				!isRemoteSession &&
+				!agent.available &&
+				!wizardHasOwnCommand(config.agentType, config.sessionCustomPath)
+			) {
 				wizardDebugLogger.log('error', 'Agent not available locally', {
 					agentType: config.agentType,
 					agent,
@@ -995,10 +1005,11 @@ class PhaseGenerator {
 					}
 				}
 			);
-			if (isGrok) {
+			if (wizardTurnNamesAccess(config.agentType)) {
 				errorListenerCleanup = window.maestro.process.onAgentError((id, error) => {
 					if (id !== sessionId || settled) return;
-					providerError ??= error.message || 'Grok document generation failed.';
+					providerError ??=
+						error.message || `${wizardProviderLabel(config.agentType)} document generation failed.`;
 					finish({ success: false, error: providerError });
 					stopProcess();
 				});
@@ -1147,7 +1158,7 @@ class PhaseGenerator {
 					sessionCustomArgs: config.sessionCustomArgs,
 					sessionCustomEnvVars: config.sessionCustomEnvVars,
 					sessionCustomEffort: config.sessionCustomEffort,
-					...(isGrok ? { permissionMode: 'full' as const } : {}),
+					...wizardTurnAccess(config.agentType, 'generation'),
 					// Pass SSH configuration for remote execution
 					sessionSshRemoteConfig: config.sshRemoteConfig,
 					// Native read grants for the Directory screen's extra folders,
@@ -1162,10 +1173,12 @@ class PhaseGenerator {
 						return;
 					}
 					if (settled) return;
-					if (isGrok && !spawnResult.success) {
+					if (wizardTurnNamesAccess(config.agentType) && !spawnResult.success) {
 						finish({
 							success: false,
-							error: providerError || 'Grok generation launch was refused.',
+							error:
+								providerError ||
+								`${wizardProviderLabel(config.agentType)} generation launch was refused.`,
 						});
 						return;
 					}

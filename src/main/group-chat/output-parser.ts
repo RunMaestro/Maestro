@@ -7,6 +7,7 @@ import { getOutputParser } from '../parsers';
 import { createOutputParser } from '../parsers/parser-factory';
 import { logger } from '../utils/logger';
 import { streamsTokenDeltaText } from '../../shared/agentConstants';
+import { isNativeOnlyProvider } from '../../shared/maestro-lib/providers/native-control';
 
 /**
  * Generic text extraction fallback for unknown agent types.
@@ -67,6 +68,8 @@ export function extractTextFromAgentOutput(rawOutput: string, agentType: string)
 	if (agentType === 'grok') {
 		return extractGrokText(rawOutput);
 	}
+	// Never its protocol lines, only the answer: one that starts with `{` is JSON to keep.
+	if (isNativeOnlyProvider(agentType)) return rawOutput;
 
 	const parser = getOutputParser(agentType);
 

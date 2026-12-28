@@ -234,6 +234,7 @@ export function describeAcpFailure(
 				return failure(
 					`${name} cannot reopen an earlier conversation, so this message was not sent. Open a new tab to start a new one.`
 				);
+			case 'read-only-unknown':
 			case 'read-only-unavailable':
 				return failure(
 					`${name} cannot run in Read-Only: ${modeReason(error)}. This message was not sent. To send it, switch to Standard or Full Access.`

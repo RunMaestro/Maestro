@@ -11,6 +11,7 @@ import {
 	resolveAntigravitySelection,
 } from '../../antigravityModels';
 import { logger } from '../host';
+import { isNativeOnlyProvider } from '../providers/native-control';
 
 /** Fields applyAgentConfigOverrides actually reads. Accepting this narrower
  * shape lets CLI callers pass AgentDefinition (no capabilities/available). */
@@ -656,6 +657,13 @@ export function applyAgentConfigOverrides(
 
 			finalArgs = [...finalArgs, ...optionArgs];
 		}
+	}
+
+	// Such a provider has no option for either: the protocol carries them.
+	if (agent?.id && isNativeOnlyProvider(agent.id)) {
+		modelId = overrides.sessionCustomModel || undefined;
+		effort = overrides.sessionCustomEffort || undefined;
+		if (modelId) modelSource = 'session';
 	}
 
 	const effectiveCustomArgs = overrides.sessionCustomArgs ?? agentConfigValues.customArgs;

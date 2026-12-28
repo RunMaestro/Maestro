@@ -108,6 +108,13 @@ vi.mock('fs', async (importOriginal) => {
 	};
 });
 
+// Only an ACP turn reads the stores here.
+const savedAgents = vi.hoisted(() => [] as Array<Record<string, unknown>>);
+vi.mock('../../../../main/stores', () => ({
+	getSettingsStore: () => ({ get: (_key: string, fallback: unknown) => fallback }),
+	getSessionsStore: () => ({ get: () => savedAgents }),
+}));
+
 const ipc = createIpcMainHarness(ipcMain);
 const registeredHandlers = ipc.handlers;
 
@@ -2335,5 +2342,62 @@ describe('extractTabName utility', () => {
 		])('$label', async ({ output, expected }) => {
 			expect(await h.runWithOutput(output, { userMessage: 'Test', cwd: '/test' })).toBe(expected);
 		});
+	});
+});
+
+describe('tab naming on an ACP Agent', () => {
+	let h: ReturnType<typeof createHarness>;
+	const COMMAND = path.join(path.sep, 'no-such-dir', 'agent');
+	const TURN = { agentType: 'acp', sessionCustomPath: COMMAND, ownerAgentId: 'agent-1' };
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		ipc.clear();
+		vi.mocked(isWindows).mockReturnValue(false);
+		h = createHarness();
+		savedAgents.splice(0, Infinity, { id: 'agent-1', toolType: 'acp', acpPresetId: 'codex-acp' });
+		// Never detected: the command belongs to each agent.
+		h.mockAgentDetector.getAgent.mockResolvedValue({
+			...getAgentDefinition('acp')!,
+			capabilities: getAgentCapabilities('acp'),
+			available: false,
+		});
+		h.mockProcessManager.spawn.mockReturnValue({ pid: 4242, success: true });
+	});
+
+	it('names the tab in a read-only session of its own', async () => {
+		await expect(h.runWithOutput('Login Form', TURN, 0)).resolves.toBe('Login Form');
+		const config = h.mockProcessManager.spawn.mock.calls[0][0] as ProcessConfig;
+		expect(config).toMatchObject({
+			sessionId: NAMING_SESSION,
+			toolType: 'acp',
+			command: COMMAND,
+			args: [],
+			harnessControlMode: 'native',
+			acpPresetId: 'codex-acp',
+			permissionMode: 'readonly',
+			acpTurnAudience: 'maestro',
+		});
+		expect(config.prompt).toContain(DEFAULT_REQUEST.userMessage);
+		expect(config.agentSessionId).toBeUndefined();
+	});
+
+	it.each([
+		['the agent has no command', { sessionCustomPath: undefined }],
+		[
+			'the agent runs on an SSH remote',
+			{ sessionSshRemoteConfig: { enabled: true, remoteId: 'test-remote' } },
+		],
+	])('keeps the tab name and starts nothing when %s', async (_label, overrides) => {
+		await expect(
+			invokeHandler('tabNaming:generateTabName', { ...DEFAULT_REQUEST, ...TURN, ...overrides })
+		).resolves.toBeNull();
+		expect(h.mockProcessManager.spawn).not.toHaveBeenCalled();
+	});
+
+	it('gives up at once when the process does not start', async () => {
+		h.mockProcessManager.spawn.mockReturnValue({ pid: -1, success: false });
+		const { resultPromise } = await h.startTurn(TURN);
+		await expect(resultPromise).resolves.toBeNull();
 	});
 });

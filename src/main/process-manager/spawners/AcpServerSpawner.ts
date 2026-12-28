@@ -17,6 +17,7 @@ import {
 import { AcpSessionRecord } from '../../../shared/maestro-lib/harness/acp/session-record';
 import {
 	acpAgentSupport,
+	AcpSetupError,
 	ACP_INITIALIZE_TIMEOUT_MS,
 	ACP_SESSION_TIMEOUT_MS,
 	assertAcpProtocolVersion,
@@ -228,7 +229,9 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 				? {
 						policy: {
 							mode: config.permissionMode ?? 'standard',
-							attended: (config.querySource ?? DEFAULT_QUERY_SOURCE) === 'user',
+							attended:
+								(config.acpTurnAudience ?? 'user') === 'user' &&
+								(config.querySource ?? DEFAULT_QUERY_SOURCE) === 'user',
 						},
 					}
 				: {}),
@@ -258,13 +261,22 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 		record: AcpSessionRecord | undefined
 	): Promise<AcpTurnGuard | undefined> {
 		if (!record) return undefined;
-		return applyAcpTurnMode(sdk, connection, {
-			sessionId,
-			record,
-			readOnly: this.config.permissionMode === 'readonly',
-			presetId: this.config.acpPresetId,
-			limitMs: ACP_SESSION_TIMEOUT_MS,
-		});
+		try {
+			return await applyAcpTurnMode(sdk, connection, {
+				sessionId,
+				record,
+				readOnly: this.config.permissionMode === 'readonly',
+				presetId: this.config.acpPresetId,
+				limitMs: ACP_SESSION_TIMEOUT_MS,
+			});
+		} catch (error) {
+			// Few agents have a read-only mode. A turn of Maestro's own then goes on without
+			// it, and `permissionOwner()` still denies each thing the agent asks to do. An agent
+			// that offers the mode and does not enter it is refused, as in every other turn.
+			const noMode = error instanceof AcpSetupError && error.problem === 'read-only-unknown';
+			if (noMode && this.config.acpTurnAudience === 'maestro') return undefined;
+			throw error;
+		}
 	}
 
 	/** Set the model and effort this turn asks for. What it cannot have is told in the transcript. */

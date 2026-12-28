@@ -262,6 +262,35 @@ describe('host caller identity spawn wiring with plugins off', () => {
 		expect(config).toMatchObject({ modelId: 'smart', effort: 'high' });
 	});
 
+	it.each([
+		['a chat turn', {}, 'user'],
+		['an automated turn', { querySource: 'auto' }, 'background'],
+		['a batch turn', { sessionId: 'agent-1-batch-1700000000000', tabId: undefined }, 'background'],
+		['a synopsis', { sessionId: 'agent-1-synopsis-1700000000000', tabId: undefined }, 'background'],
+	] as const)('runs %s with the preset of its agent', async (_label, turn, audience) => {
+		const { config } = await spawnNativeWithResult(
+			'acp',
+			{ ...ACP_COMMAND, ...turn },
+			{},
+			{ storedAgent: true, storedFields: { acpPresetId: ACP_PRESETS[0].id } }
+		);
+		expect(config).toMatchObject({
+			acpPresetId: ACP_PRESETS[0].id,
+			acpTurnAudience: audience,
+		});
+	});
+
+	it("runs a wizard turn, which no agent owns, as Maestro's own", async () => {
+		const { config } = await spawnNativeWithResult('acp', {
+			...ACP_COMMAND,
+			sessionId: 'inline-wizard-1700000000000-abc123',
+			tabId: undefined,
+			permissionMode: 'readonly',
+		});
+		expect(config).toMatchObject({ acpTurnAudience: 'maestro', permissionMode: 'readonly' });
+		expect(config?.onAcpSession).toBeUndefined();
+	});
+
 	it('offers Read-Only once a session has the mode its preset names', async () => {
 		capabilitySnapshots.__resetForTests();
 		const preset = ACP_PRESETS.find((candidate) => candidate.readOnlyModeId)!;

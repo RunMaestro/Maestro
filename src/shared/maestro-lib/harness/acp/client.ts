@@ -72,7 +72,9 @@ export type AcpSetupProblem =
 	| 'timeout'
 	| 'unsupported-version'
 	| 'resume-unsupported'
-	/** A Read-Only turn was refused, because its mode could not be set. */
+	/** A Read-Only turn was refused, because no read-only mode of the agent is known. */
+	| 'read-only-unknown'
+	/** A Read-Only turn was refused, because the agent did not enter the mode it offers. */
 	| 'read-only-unavailable'
 	/** A turn was refused, because the session stayed in the mode of a Read-Only turn. */
 	| 'read-only-stuck'
@@ -106,6 +108,7 @@ export class AcpSetupError extends Error {
 export function isAcpTurnRefusal(error: unknown): boolean {
 	if (!(error instanceof AcpSetupError)) return false;
 	switch (error.problem) {
+		case 'read-only-unknown':
 		case 'read-only-unavailable':
 		case 'read-only-stuck':
 		case 'images-unsupported':

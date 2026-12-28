@@ -104,11 +104,28 @@ An `acp` agent is started without knowing the permission mode, so Maestro applie
 | Stopped, closed or ended   | A cancel, at once, also for a request that the user already sees                            |
 | Taken back by the agent    | Nothing. The prompt disappears                                                              |
 
-On the desktop a turn is watched unless its `querySource` is `auto`. In `maestro-cli` it is watched when the caller passed `onHarnessInteraction`.
+On the desktop a turn is watched unless its `querySource` is `auto` or it runs outside a chat (see below). In `maestro-cli` it is watched when the caller passed `onHarnessInteraction`.
 
 **Read-Only** needs a mode that the preset names (`readOnlyModeId`) and the session offers. Maestro sets it before every Read-Only prompt with `session/set_mode`. An agent can offer its modes only as a config option of category `mode`, as OpenCode does, and then Maestro sets that option (`requestAcpMode()`). The answer confirms it, unless the agent reports another mode with it. When the mode cannot be set, the turn ends with the reason and the prompt is not sent. When the agent leaves the mode during the turn, Maestro stops the process. ACP has no stronger fence: the mode is the agent's own promise.
 
 The next turn of the same process that is not Read-Only goes back to the earlier mode first, and does not run when the agent refuses. Maestro never changes a mode that it did not set. A conversation that is reopened in a new process keeps the mode that the agent reports.
+
+## Background turns of an `acp` agent
+
+`planAcpBackgroundTurn()` in `src/main/agents/acp-background-turn.ts` plans every `acp` turn outside a chat: context grooming, tab names, AI commands, Director's Notes, group chat and consults. `process:spawn` uses `acpTurnFields()` from the same file for its own turns (chat, Auto Run, synopsis, wizards). Each background turn starts a new process and a new ACP session, and the process stops when the turn ends, times out or is cancelled. It never opens the session of a chat, and it gets no MCP servers.
+
+`ProcessConfig.acpTurnAudience` says who the turn runs for:
+
+| Audience     | Turns                                                                             | Permission requests  | Read-Only with no known mode                    |
+| ------------ | --------------------------------------------------------------------------------- | -------------------- | ----------------------------------------------- |
+| `user`       | A chat turn                                                                       | See the table above  | The turn ends, and the prompt is not sent       |
+| `background` | Auto Run, synopsis, group chat participants, consults                             | As if nobody watches | The turn ends, and the prompt is not sent       |
+| `maestro`    | Grooming, tab names, AI commands, Director's Notes, group chat moderator, wizards | As if nobody watches | The turn goes on. Every request is still denied |
+
+- **The exception for `maestro` is narrow.** It holds only when no read-only mode is known (`read-only-unknown`). An agent that offers the mode and does not enter it ends the turn (`read-only-unavailable`). An agent that acts without asking is not stopped, so read the exception as best effort.
+- **A synopsis** does not resume the session of a tab, because a prompt would then land in the user's conversation. It reads the transcript of the tab in its prompt (`synopsisConversation()`).
+- **Grooming** refuses an `agentSessionId`. A group chat participant and a consult start a new session for each turn, so they get what they must know in the prompt.
+- **An SSH remote** is refused with a message, and nothing starts.
 
 ## Persistent `acp` processes
 

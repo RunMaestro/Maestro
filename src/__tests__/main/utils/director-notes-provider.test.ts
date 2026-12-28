@@ -74,6 +74,15 @@ describe('resolveSynopsisProvider', () => {
 		expect(result).toEqual({ provider: 'opencode', auto: false });
 	});
 
+	it('runs an ACP Agent only when it is picked', async () => {
+		const detector = detectorWith([{ id: 'acp', available: false }]);
+		await expect(resolveSynopsisProvider('acp', detector)).resolves.toEqual({
+			provider: 'acp',
+			auto: false,
+		});
+		await expect(resolveSynopsisProvider('auto', detector)).resolves.toHaveProperty('error');
+	});
+
 	it('does not silently fall back when the explicit provider is unavailable', async () => {
 		const detector = detectorWith([
 			{ id: 'claude-code', available: true },

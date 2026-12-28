@@ -62,11 +62,20 @@ vi.mock('../../../shared/maestro-lib/launch/ssh-path', () => ({
 	resolveSshPath: vi.fn().mockResolvedValue('ssh'),
 }));
 
+// Only an ACP turn reads the stores here: its saved agent and the Settings shell variables.
+const savedAgents = vi.hoisted(() => [] as Array<Record<string, unknown>>);
+vi.mock('../../../main/stores', () => ({
+	getSettingsStore: () => ({ get: (_key: string, fallback: unknown) => fallback }),
+	getSessionsStore: () => ({ get: () => savedAgents }),
+}));
+
 import {
 	buildAgentArgs,
 	applyAgentConfigOverrides,
 } from '../../../shared/maestro-lib/launch/agent-args';
 import { isWindows } from '../../../shared/platformDetection';
+import { ACP_BACKGROUND_SSH_MESSAGE } from '../../../main/agents/acp-background-turn';
+import { ACP_NO_COMMAND_MESSAGE } from '../../../shared/maestro-lib/harness/acp/failure';
 
 function makeAgent(overrides: Partial<AgentConfig> = {}): AgentConfig {
 	return {
@@ -1769,5 +1778,96 @@ describe('groomContext', () => {
 			for (const handlers of mockPM._handlers.values()) expect(handlers).toHaveLength(0);
 			expect(getActiveGroomingSessionCount()).toBe(0);
 		});
+	});
+});
+
+describe('groomContext for an ACP Agent', () => {
+	const COMMAND = path.join(path.sep, 'no-such-dir', 'agent');
+	// Never detected: the command belongs to each agent.
+	const acp = { ...getAgentDefinition('acp')!, available: false } as AgentConfig;
+	const options = (overrides: Partial<GroomContextOptions> = {}): GroomContextOptions => ({
+		projectRoot: '/project',
+		agentType: 'acp',
+		prompt: 'summarize',
+		readOnlyMode: true,
+		sessionCustomPath: COMMAND,
+		sessionCustomEnvVars: { OWN: 'agent' },
+		...overrides,
+	});
+	let mockPM: ReturnType<typeof createMockProcessManager>;
+	const groom = (overrides?: Partial<GroomContextOptions>) =>
+		groomContext(options(overrides), mockPM, createMockAgentDetector(acp));
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		savedAgents.length = 0;
+		mockPM = createMockProcessManager();
+	});
+	afterEach(() => vi.useRealTimers());
+
+	it('runs a native turn of its own with the settings of the agent', async () => {
+		await expect(groom()).resolves.toMatchObject({ response: 'groomed response' });
+		expect(mockPM._lastSpawnConfig).toMatchObject({
+			toolType: 'acp',
+			cwd: '/project',
+			command: COMMAND,
+			args: [],
+			nativeAcpArgs: ['--resolved'],
+			prompt: 'summarize',
+			customEnvVars: { OWN: 'agent' },
+			harnessControlMode: 'native',
+			permissionMode: 'readonly',
+			acpTurnAudience: 'maestro',
+		});
+	});
+
+	it('finds the command of the saved agent that owns the turn', async () => {
+		savedAgents.push({ id: 'agent-1', toolType: 'acp', customPath: COMMAND });
+		await groom({ sessionCustomPath: undefined, ownerAgentId: 'agent-1' });
+		expect(mockPM._lastSpawnConfig).toMatchObject({ command: COMMAND });
+	});
+
+	it.each([
+		['the conversation of the user', { agentSessionId: 'chat-1' }, 'session of its own'],
+		['no command', { sessionCustomPath: undefined }, ACP_NO_COMMAND_MESSAGE],
+		[
+			'an SSH remote',
+			{
+				sessionSshRemoteConfig: { enabled: true, remoteId: 'my-remote' },
+				sshStore: createSshStore(),
+			},
+			ACP_BACKGROUND_SSH_MESSAGE,
+		],
+	] as const)('refuses %s and starts nothing', async (_label, overrides, message) => {
+		const spawn = vi.spyOn(mockPM, 'spawn');
+		await expect(groom(overrides)).rejects.toThrow(message);
+		expect(spawn).not.toHaveBeenCalled();
+		expect(getActiveGroomingSessionCount()).toBe(0);
+	});
+
+	it('shows why the process did not start', async () => {
+		vi.spyOn(mockPM, 'spawn').mockReturnValue({ pid: -1, success: false, error: 'bad command' });
+		await expect(groom()).rejects.toThrow('bad command');
+	});
+
+	it('stops the process at the deadline', async () => {
+		vi.useFakeTimers();
+		const spawn = vi.spyOn(mockPM, 'spawn').mockReturnValue({ pid: 4242, success: true });
+		const settled = expect(groom({ timeoutMs: 100 })).rejects.toThrow('timed out');
+		await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce(), { interval: 5 });
+		await vi.advanceTimersByTimeAsync(150);
+		await settled;
+		const { sessionId } = spawn.mock.calls[0][0] as { sessionId: string };
+		expect(mockPM.kill).toHaveBeenCalledExactlyOnceWith(sessionId);
+	});
+
+	it('stops the process when the user cancels', async () => {
+		const spawn = vi.spyOn(mockPM, 'spawn').mockReturnValue({ pid: 4242, success: true });
+		const settled = expect(groom()).rejects.toThrow('cancelled');
+		await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce(), { interval: 5 });
+		cancelAllGroomingSessions();
+		await settled;
+		const { sessionId } = spawn.mock.calls[0][0] as { sessionId: string };
+		expect(mockPM.kill).toHaveBeenCalledWith(sessionId);
 	});
 });

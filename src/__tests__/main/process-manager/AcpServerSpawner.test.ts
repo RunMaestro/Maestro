@@ -1374,6 +1374,40 @@ describe.each([
 		]);
 	});
 
+	it('denies at once in a turn that runs in the background', async () => {
+		const agent = new FakeAcpAgent();
+		const requests = answerWindow();
+		await start(agent, { acpTurnAudience: 'background' }).exited;
+		expect(agent.responseTo('permission-1')?.result).toEqual({
+			outcome: { outcome: 'selected', optionId: 'deny' },
+		});
+		expect(requests).toHaveLength(0);
+	});
+
+	it.each<[string, Partial<FakeAcpAgent>, Partial<ProcessConfig>]>([
+		['the preset names no mode', {}, { acpPresetId: 'gemini-cli' }],
+		['the agent has no such mode', { sessionFields: {} }, {}],
+	])("runs Maestro's own turn when %s, and denies it everything", async (_name, fields, more) => {
+		const agent = Object.assign(new FakeAcpAgent(), { sessionFields: MODES }, fields);
+		const requests = answerWindow();
+		const h = start(agent, { permissionMode: 'readonly', acpTurnAudience: 'maestro', ...more });
+		await expect(h.exited).resolves.toBe(0);
+		expect(agent.responseTo('permission-1')?.result).toEqual({
+			outcome: { outcome: 'selected', optionId: 'deny' },
+		});
+		expect(requests).toHaveLength(0);
+	});
+
+	it.each<[string, Partial<FakeAcpAgent>]>([
+		['refuses', { modeAnswer: { code: -32603, message: 'Managed by your admin' } }],
+		['does not confirm', { modeAnswer: { staysIn: 'auto' } }],
+	])("ends Maestro's own turn when the agent %s the mode it offers", async (_name, fields) => {
+		const agent = Object.assign(new FakeAcpAgent(false), { sessionFields: MODES }, fields);
+		const h = start(agent, { permissionMode: 'readonly', acpTurnAudience: 'maestro' });
+		await expect(h.exited).resolves.toBe(1);
+		expect(modeCalls(agent)).not.toContain('prompt');
+	});
+
 	it('ends a Read-Only turn whose agent leaves the mode', async () => {
 		const agent = new FakeAcpAgent();
 		agent.sessionFields = MODES;

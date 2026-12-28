@@ -871,6 +871,27 @@ describe('Grok onboarding discovery ownership', () => {
 		expect(mockMaestro.agents.get).toHaveBeenCalledExactlyOnceWith('grok');
 	});
 
+	it('discovers read-only with the command of an ACP Agent, and shows why it failed', async () => {
+		mockMaestro.agents.get.mockResolvedValue({ ...agent, id: 'acp', available: false });
+		const sessionCustomPath = resolve('bin', 'agent');
+		const id = await conversationManager.startConversation({
+			...config,
+			agentType: 'acp',
+			sessionCustomPath,
+		});
+		const pending = conversationManager.sendMessage('Hello', []);
+		await vi.waitFor(() => expect(mockMaestro.process.spawn).toHaveBeenCalledOnce());
+		expect(mockMaestro.process.spawn.mock.calls[0][0]).toMatchObject({
+			toolType: 'acp',
+			sessionCustomPath,
+			permissionMode: 'readonly',
+			readOnlyMode: true,
+		});
+		mockMaestro.process.onAgentError.mock.calls[0][0](id, { message: 'Not signed in.' });
+		mockMaestro.process.onExit.mock.calls[0][0](id, 1);
+		expect(await pending).toMatchObject({ success: false, error: 'Not signed in.' });
+	});
+
 	it('forwards the selected SSH host without requiring a local Grok executable', async () => {
 		mockMaestro.agents.get.mockResolvedValue({ ...agent, available: false });
 		const sshRemoteConfig = {

@@ -915,6 +915,25 @@ CONTENT:
 			};
 		}
 
+		it('lets an ACP Agent write the plan with the command of its agent', async () => {
+			window.maestro.agents.get = vi
+				.fn()
+				.mockResolvedValue({ id: 'acp', available: false, command: '', args: [] });
+			config = { ...config, agentType: 'acp', sessionCustomPath: '/bin/agent' };
+			const { pending, id, data, exit } = await start();
+			expect(window.maestro.process.spawn).toHaveBeenCalledWith(
+				expect.objectContaining({
+					toolType: 'acp',
+					permissionMode: 'full',
+					sessionCustomPath: '/bin/agent',
+				})
+			);
+			data(id, document);
+			exit(id, 0);
+			await expect(pending).resolves.toMatchObject({ success: true });
+			expect(onDocumentComplete).toHaveBeenCalledOnce();
+		});
+
 		it.each(['normalized', 'native'])(
 			'saves the entire %s answer and only then completes',
 			async (transport) => {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
 	buildNativeAcpBaseArgs,
+	canStartProvider,
 	cliTransportRefusal,
 	isHarnessControlMode,
 	resolveHarnessControlMode,
@@ -22,6 +23,12 @@ describe('native control selection', () => {
 		expect(supportsAcpNativeControl('factory-droid')).toBe(true);
 		expect(isHarnessControlMode('native')).toBe(true);
 		expect(isHarnessControlMode('app-server')).toBe(false);
+	});
+
+	it('can start a provider that was detected, or one whose command belongs to each agent', () => {
+		expect(canStartProvider({ id: 'codex', available: true })).toBe(true);
+		expect(canStartProvider({ id: 'codex', available: false })).toBe(false);
+		expect(canStartProvider({ id: 'acp', available: false })).toBe(true);
 	});
 
 	it('builds provider-specific native launches without headless prompt flags', () => {

@@ -979,6 +979,9 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Which provider's login fits an agent (an `acp` preset of a known provider):** `agentLoginProvider()` in `src/shared/acp/presets.ts`
 - **The command of a provider with no program of its own (`acp`):** `resolveAgentOwnCommand()` in `src/shared/maestro-lib/launch/agent-binary.ts`
 - **The process an `acp` chat tab keeps between turns:** `warmAcpSessionManager` (`closeTab()`, `closeAgent()`, `closeIdleOfAgent()`, `closePool()`) in `src/main/process-manager/spawners/WarmAcpSessionManager.ts`; `acpLaunchChanged()` in `src/shared/acp/capabilities.ts`
+- **Starting an `acp` turn outside a chat (grooming, tab names, group chat, consults):** `planAcpBackgroundTurn()`, `acpTurnFields()`, `acpSpawnAudience()` in `src/main/agents/acp-background-turn.ts`
+- **The conversation an ACP Agent's synopsis reads:** `synopsisConversation()` in `src/renderer/utils/synopsisConversation.ts`
+- **The access and the command of a wizard turn (Grok, `acp`):** `wizardTurnAccess()`, `wizardTurnNamesAccess()`, `wizardHasOwnCommand()` in `src/renderer/utils/wizardTurn.ts`
 - **The earlier conversations of an ACP agent (list, read, search):** `getSessionStorage(agent)` in `src/main/agents/session-storage.ts`; `listAcpSessions()`, `readAcpConversation()` in `src/shared/maestro-lib/harness/acp/history.ts`; `forgetAcpHistory()` in `src/main/storage/acp-history-cache.ts`
 - **Asking an `acp` agent a question that is not a turn (a short-lived process):** `withAcpAgent()`, `localAcpLaunch()` in `src/main/agents/acp-connection.ts`
 - **Why an `acp` agent has no session list, and who to name in a history read:** `acpHistoryGap()`, `acpHistoryOwner()`, `opensAgentSessions()` in `src/shared/acp/history.ts`; `useAcpHistoryGap()` in `src/renderer/hooks/agent/useAcpHistoryGap.ts`
@@ -986,6 +989,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Checking a capability of an agent (pass the agent, not its provider id):** `getAgentCapabilities()`, `hasCapability()` in `src/shared/maestro-lib/providers/capabilities.ts`; `useAgentCapabilities()`, `hasCapabilityCached()` in `src/renderer/hooks/agent/useAgentCapabilities.ts`
 - **A short synchronous key from a text, in any process:** `textFingerprint()` in `src/shared/dataview/textFingerprint.ts`
 - **Whether a provider has a CLI turn, or a program of its own:** `cliTransportRefusal()`, `isNativeOnlyProvider()` in `src/shared/maestro-lib/providers/native-control.ts`; `hasOwnBinary()` in `src/shared/maestro-lib/providers/definitions.ts`
+- **Whether a provider can be started on this machine:** `canStartProvider()` in `src/shared/maestro-lib/providers/native-control.ts`
 - **Sending waiting startup retries once an account signs in:** `retryStartupOutagesNow()` in `src/renderer/stores/retryStore.ts`; `sharesProviderAccount()` in `src/renderer/stores/authOutageStore.ts`
 - **Discovering installed Codex skills:** `discoverCodexSkills()` in `src/main/agents/codex-skills.ts`
 - **Reading a Codex account's credentials off disk:** `readCodexAuth()`, `codexAuthHeaders()`, `extractEmailFromJwt()` in `src/main/agents/codex-auth.ts`

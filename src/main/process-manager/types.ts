@@ -80,6 +80,17 @@ export interface SdkProcessController {
 	kill: (options?: { sync?: boolean; shutdown?: boolean }) => void;
 }
 
+/**
+ * Who an `acp` turn runs for, which decides what happens when the agent asks for permission or
+ * has no read-only mode.
+ *
+ * - `user`: the user reads the turn and can answer.
+ * - `background`: the turn is the user's, but nobody can answer, so its mode answers.
+ * - `maestro`: as `background`, and Maestro picked Read-Only for a turn of its own. An agent with
+ *   no read-only mode then runs with every request denied. A Read-Only turn of the user is refused.
+ */
+export type AcpTurnAudience = 'user' | 'background' | 'maestro';
+
 /** Observed launch ownership before a provider has allocated its native ID. */
 export type NativeSessionLaunchScope =
 	| Extract<NativeSessionBinding, { state: 'unknown' }>
@@ -185,6 +196,8 @@ export interface ProcessConfig extends BaseProcessConfig {
 	nativeAcpArgs?: string[];
 	/** The preset an `acp` agent was set up from. It supplies the hints in a failure message. */
 	acpPresetId?: string;
+	/** Who an `acp` turn runs for. Absent means the user, as in a chat. */
+	acpTurnAudience?: AcpTurnAudience;
 	nativeRpcProtocol?: 'pi-rpc' | 'omp-rpc';
 	nativeRpcArgs?: string[];
 	/** Keep a warm persistent `omp --mode rpc-ui` process per tab across turns (OMP Workbench plugin). */

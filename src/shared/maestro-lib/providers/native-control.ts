@@ -70,6 +70,14 @@ export function isNativeOnlyProvider(toolType: string): boolean {
 }
 
 /**
+ * Whether this machine can start the provider. One with no program of its own runs the
+ * command its agent names, so looking for the provider's program says nothing about it.
+ */
+export function canStartProvider(agent: { id: string; available: boolean }): boolean {
+	return agent.available || isNativeOnlyProvider(agent.id);
+}
+
+/**
  * Why this provider may not start on a CLI transport, or undefined when it may.
  * A path that builds a CLI turn asks before it spawns: a native-only provider's
  * command would otherwise run as an ordinary program with the prompt as an argument.

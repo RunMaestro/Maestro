@@ -41,9 +41,11 @@ import {
 } from '../../../../shared/plugins/mcp-agent-config';
 import { parse as parseToml } from 'smol-toml';
 import { resolveAgentOwnCommand } from '../../../../shared/maestro-lib/launch/agent-binary';
-import type { AcpLaunchSettings } from '../../../../shared/acp/capabilities';
-import { acpPresetIdFor } from '../../../../shared/acp/presets';
-import { recordAcpCapabilities } from '../../../agents/acp-capabilities';
+import {
+	acpSpawnAudience,
+	acpTurnFields,
+	type SavedAcpAgent,
+} from '../../../agents/acp-background-turn';
 import { openAcpMcpServers } from '../../../agents/acp-mcp-servers';
 import { presentDirectories } from '../../../../shared/maestro-lib/launch/cwd';
 import type { InteractiveReplayController } from '../../../agents/claude-interactive-replay';
@@ -464,8 +466,7 @@ async function handleProcessSpawnImpl(
 	const agentDetector = requireDependency(getAgentDetector, 'Agent detector');
 	const getStoredSessions = () =>
 		deps.sessionsStore.get('sessions', []) as Array<
-			AcpLaunchSettings & {
-				id?: string;
+			SavedAcpAgent & {
 				isPianola?: boolean;
 				providerMigration?: import('../../../../shared/maestro-lib/translation/types').ProviderMigrationState;
 				aiTabs?: Array<{ id?: string; agentSessionId?: string | null }>;
@@ -1723,6 +1724,8 @@ async function handleProcessSpawnImpl(
 	const { expectedGrokSpawnSelection: _checkedGrokSelection, ...spawnConfig } = config;
 	if (signal.aborted) throw new Error('Agent run cancelled');
 	if (promptArtifact) delete spawnConfig.appendSystemPrompt;
+	// By prefix too: Auto Run, a synopsis and the Cue assistant run under ids of their own.
+	const acpAgent = findOwningSessionRecord(getStoredSessions(), config.sessionId, baseSessionId);
 	const finalSpawnConfig: ProcessSpawnConfig = {
 		...spawnConfig,
 		// The launch plan's permission decision, host-authoritative:
@@ -1757,7 +1760,6 @@ async function handleProcessSpawnImpl(
 		imagePromptBuilder: promptArtifact ? undefined : agent?.imagePromptBuilder, // Function to embed image refs into prompts (for Copilot)
 		harnessControlMode,
 		nativeAcpArgs,
-		acpPresetId: acpPresetIdFor(config.toolType, migrationAgent?.acpPresetId),
 		nativeRpcProtocol: nativeRpcProtocolId,
 		nativeRpcArgs,
 		ompWorkbenchWarmRpc,
@@ -1782,26 +1784,25 @@ async function handleProcessSpawnImpl(
 									: undefined,
 						})
 				: undefined,
-		// Under the agent's saved settings, because every reader looks its capabilities up by
-		// those. An agent that is not saved yet is recorded on its next turn.
-		onAcpSession:
-			config.toolType === 'acp' && migrationAgent
-				? (initializeResult, observed) =>
-						recordAcpCapabilities(migrationAgent, initializeResult, observed, sshRemoteUsed?.id)
-				: undefined,
 		effort: config.sessionCustomEffort,
 		...(harnessControlMode === 'native'
 			? {
-					// An `acp` agent has no config option for it: the protocol carries its model.
-					modelId:
-						configResolution.modelId ??
-						(config.toolType === 'acp' ? config.sessionCustomModel : undefined) ??
-						config.modelId,
+					modelId: configResolution.modelId ?? config.modelId,
 					effort: configResolution.effort ?? config.sessionCustomEffort,
-					// An `acp` agent was not started in its mode, so a turn must always name one.
-					permissionMode:
-						config.toolType === 'acp' ? requestedPermissionMode(config) : effectivePermissionMode,
+					permissionMode: effectivePermissionMode,
 				}
+			: {}),
+		...(config.toolType === 'acp'
+			? acpTurnFields({
+					savedAgent: acpAgent,
+					permissionMode: requestedPermissionMode(config),
+					audience: acpSpawnAudience({
+						tabId: callerTabId,
+						querySource: config.querySource,
+						savedAgent: acpAgent,
+					}),
+					sshRemoteId: sshRemoteUsed?.id,
+				})
 			: {}),
 		promptArgs: promptArtifact ? undefined : agent?.promptArgs, // Function to build prompt args (e.g., ['-p', prompt] for OpenCode)
 		promptFileArgs: promptArtifact ? undefined : agent?.promptFileArgs, // Prompt-in-a-file delivery for CLIs that accept it (omp @path)

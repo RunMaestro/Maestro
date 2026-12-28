@@ -491,6 +491,66 @@ describe('inlineWizardConversation', () => {
 			expect(mockMaestro.process.onAgentError.mock.results[0].value).toHaveBeenCalled();
 		});
 
+		describe('an ACP Agent', () => {
+			const ACP_AGENT = { id: 'acp', available: false, command: '', args: [] };
+			const startAcp = () =>
+				startInlineWizardConversation({
+					agentType: 'acp',
+					directoryPath: '/test/project',
+					projectName: 'Test',
+					mode: 'new',
+					sessionCustomPath: '/bin/agent',
+				});
+
+			it('discovers read-only with the command of its agent', async () => {
+				mockMaestro.agents.get.mockResolvedValue(ACP_AGENT);
+				mockMaestro.process.spawn.mockResolvedValue({ pid: 123, success: true });
+				const session = await startAcp();
+				const pending = sendWizardMessage(session, 'Hello', []);
+				await vi.waitFor(() => expect(mockMaestro.process.spawn).toHaveBeenCalledOnce());
+				expect(mockMaestro.process.spawn.mock.calls[0][0]).toMatchObject({
+					toolType: 'acp',
+					sessionCustomPath: '/bin/agent',
+					permissionMode: 'readonly',
+					readOnlyMode: true,
+				});
+				mockMaestro.process.onData.mock.calls[0][0](
+					session.sessionId,
+					'{"confidence":90,"ready":true,"message":"Plan"}'
+				);
+				mockMaestro.process.onExit.mock.calls[0][0](session.sessionId, 0);
+				await expect(pending).resolves.toMatchObject({
+					success: true,
+					response: { message: 'Plan' },
+				});
+			});
+
+			it('shows why the agent failed', async () => {
+				mockMaestro.agents.get.mockResolvedValue(ACP_AGENT);
+				mockMaestro.process.spawn.mockResolvedValue({ pid: 123, success: true });
+				const session = await startAcp();
+				const pending = sendWizardMessage(session, 'Hello', []);
+				await vi.waitFor(() => expect(mockMaestro.process.spawn).toHaveBeenCalledOnce());
+				mockMaestro.process.onAgentError.mock.calls[0][0](session.sessionId, {
+					message: 'The ACP agent is not signed in.',
+				});
+				mockMaestro.process.onExit.mock.calls[0][0](session.sessionId, 1);
+				await expect(pending).resolves.toMatchObject({
+					success: false,
+					error: 'The ACP agent is not signed in.',
+				});
+			});
+
+			it('does not wait for a turn that was refused', async () => {
+				mockMaestro.agents.get.mockResolvedValue(ACP_AGENT);
+				mockMaestro.process.spawn.mockResolvedValue({ pid: -1, success: false });
+				await expect(sendWizardMessage(await startAcp(), 'Hello', [])).resolves.toMatchObject({
+					success: false,
+					error: expect.stringContaining('launch was refused'),
+				});
+			});
+		});
+
 		it.each([
 			'',
 			'99% confident, ready to proceed',

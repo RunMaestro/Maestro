@@ -38,6 +38,7 @@ import {
 	selectContextWindow,
 } from '../../../shared/crossAgentContext';
 import { parseSynopsis } from '../../../shared/synopsis';
+import { isNativeOnlyProvider } from '../../../shared/maestro-lib/providers/native-control';
 import { settleConsultHold, settleManagedQueue } from '../../services/crossAgentConsultHold';
 import { hostedTargetOf, type HostedTarget } from '../../services/hostedTurns';
 import { askMirrorConsult, cancelMirrorConsult } from '../../services/peerMirror';
@@ -508,6 +509,8 @@ async function enrichConsultDetail(opts: {
 			CONSULT_SUMMARY_PROMPT,
 			target.toolType,
 			{
+				// An ACP agent has no other command. The rest run the provider's program here.
+				...(isNativeOnlyProvider(target.toolType) ? { customPath: target.customPath } : {}),
 				customArgs: target.customArgs,
 				customEnvVars: target.customEnvVars,
 				customModel: target.customModel,
