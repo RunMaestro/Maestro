@@ -185,11 +185,9 @@ export const RecallTimeline = memo(function RecallTimeline({
 					</div>
 				) : (
 					<div
-						className="absolute inset-0 flex items-center justify-center text-xs"
-						style={{ color: dim, borderBottom: `1px dashed ${theme.colors.border}` }}
-					>
-						When the matches happened shows here
-					</div>
+						className="absolute inset-0"
+						style={{ borderBottom: `1px dashed ${theme.colors.border}` }}
+					/>
 				)}
 				{shown && (
 					<>

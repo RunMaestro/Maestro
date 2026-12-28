@@ -34,6 +34,7 @@ import {
 } from '../../../renderer/services/sessionResumer';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useUIStore } from '../../../renderer/stores/uiStore';
+import { rememberSearch } from '../../../renderer/utils/recentSearches';
 import { outputSearchKeyFor } from '../../../renderer/utils/outputSearch';
 import { createMockAITab, createMockSession, resetAllStores } from '../../helpers';
 import type { LogEntry } from '../../../renderer/types';
@@ -272,5 +273,17 @@ describe('recall service', () => {
 		} finally {
 			window.maestro.sessions.getDeferredContent = prevGetDeferredContent;
 		}
+	});
+
+	it('answers `search recent` with the recent searches and tabs, and clears the searches on request', async () => {
+		seed();
+		rememberSearch('deploy');
+		const listed = await runRemoteRecallCommand({ action: 'recent' });
+		expect(listed.recentSearches).toEqual(['deploy']);
+		expect(listed.recentTabs?.map((t) => [t.tabId, t.state])).toEqual(
+			expect.arrayContaining([['gone-tab', 'closed']])
+		);
+		const cleared = await runRemoteRecallCommand({ action: 'recent', clear: true });
+		expect(cleared.recentSearches).toEqual([]);
 	});
 });

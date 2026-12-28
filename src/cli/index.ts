@@ -277,6 +277,7 @@ const achievementCard = lazyFn('extra', 'achievementCard');
 const reviewCmd = lazyNs('extra', 'reviewCmd');
 const promptLinkCmd = lazyNs('extra', 'promptLinkCmd');
 const recallOpen = lazyFn('extra', 'recallOpen');
+const recallRecent = lazyFn('extra', 'recallRecent');
 const recallSearch = lazyFn('extra', 'recallSearch');
 const removePlaybook = lazyFn('extra', 'removePlaybook');
 const focusAgent = lazyFn('core', 'focusAgent');
@@ -1679,6 +1680,11 @@ registerSubcommands(
 			(query: string[], options) => recallSearch(query, options),
 			// `maestro-cli search "<text>"` runs this without repeating the word.
 			{ commandOptions: { isDefault: true } },
+		],
+		recent: [
+			'List what the Search window shows before you type: recent searches, and the tabs with the newest activity',
+			{ '--clear': 'Forget the recent searches first' },
+			(options) => recallRecent(options),
 		],
 		'open <agentId> <tab> [logId]': [
 			'Jump the desktop to one message, or (no logId) to one tab: TAB is a tab id, or the session id of a tab only History remembers. A closed tab is reopened, a History tab resumed',

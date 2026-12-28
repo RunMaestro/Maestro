@@ -1756,6 +1756,15 @@ Search every agent's messages and tab names (open, closed, and History's), newes
 | `--limit <n>`                 | Most message hits, and most tab hits, to return (default 50, at most 500)                                                                                                      | -       |
 | `--json`                      | Output as JSON (for scripting)                                                                                                                                                 | -       |
 
+## `maestro-cli search recent`
+
+List what the Search window shows before you type: recent searches, and the tabs with the newest activity
+
+| Option    | Description                      | Default |
+| --------- | -------------------------------- | ------- |
+| `--clear` | Forget the recent searches first | -       |
+| `--json`  | Output as JSON (for scripting)   | -       |
+
 ## `maestro-cli search open <agentId> <tab> [logId]`
 
 Jump the desktop to one message, or (no logId) to one tab: TAB is a tab id, or the session id of a tab only History remembers. A closed tab is reopened, a History tab resumed

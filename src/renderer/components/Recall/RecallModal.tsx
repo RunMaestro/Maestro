@@ -2,14 +2,16 @@
  * Search (modal id `recall`): one search over every agent's conversations and
  * every tab name, built in (Opt+Cmd+F).
  *
- * A time strip spans the top: when the matches happened, with a brush that
- * narrows everything below to a window. Under it, the O3 Facet rail layout:
+ * The search box spans the top. Until something is typed, one centered column
+ * under it offers recent searches and recent tabs (`RecallHome`). Results bring
+ * the rest: a time strip (when the matches happened, with a brush that narrows
+ * everything below to a window) and under it the O3 Facet rail layout:
  * filters on the left (each row cycles include, exclude, clear), results in the
  * middle (scope chips All / Messages / Tabs, cycled with Tab from the search box
  * or Cmd+Shift+[ / ]; in All the tab hits are capped at three above the
  * messages), and the selection on the right. How to match (case, regex) is
  * remembered between searches; what to show (scope, filters, time window)
- * starts fresh each time. A message renders as the chat renders it, every hit marked and ticked
+ * starts fresh each time, and again when the box is emptied. A message renders as the chat renders it, every hit marked and ticked
  * on its scrollbar the way the chat's Find bar marks them; a tab shows its
  * first and last turns. Enter opens the selection; Cmd+Enter or a right-click
  * opens the actions menu. The facet rail and the preview are resized by their
@@ -52,6 +54,11 @@ import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { cycleValue, useBracketTabCycle } from '../../hooks/utils/useBracketTabCycle';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
+import {
+	clearRecentSearches,
+	readRecentSearches,
+	rememberSearch,
+} from '../../utils/recentSearches';
 import { viewportModalSize } from '../../utils/modalSizing';
 import { generateTerminalProseStyles } from '../../utils/markdownConfig';
 import {
@@ -70,11 +77,13 @@ import {
 	type RecallSpeaker,
 	type RecallHit,
 	type RecallItem,
+	type RecallRecentTab,
 	type RecallScope,
 	type RecallTabHit,
 } from '../../utils/recallSearch';
 import {
 	gatherRecallCorpus,
+	gatherRecentRecallTabs,
 	jumpToRecallHit,
 	loadDeferredRecallSessions,
 	loadRecallHistoryTabs,
@@ -84,6 +93,7 @@ import {
 	type DeferredRecallTabLogs,
 	type RecallHistoryTabs,
 } from '../../services/recall';
+import { RecallHome, type RecallHomeRow } from './RecallHome';
 import { RecallTimeline } from './RecallTimeline';
 import { RECALL_TAB_STATE_TITLES, RecallTabPreview } from './RecallTabPreview';
 import { buildRecallTimeline, type RecallTimeWindow } from './recallTimelineBins';
@@ -361,9 +371,10 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 	const [deferredRecallSessions, setDeferredRecallSessions] =
 		useState<DeferredRecallTabLogs | null>(null);
 	const [menu, setMenu] = useState<ActionsMenuState | null>(null);
+	const [recentSearches, setRecentSearches] = useState(readRecentSearches);
 	const inputRef = useRef<HTMLInputElement>(null);
 	const selectedRowRef = useRef<HTMLButtonElement>(null);
-	const bodyRef = useRef<HTMLDivElement>(null);
+	const searchBarRef = useRef<HTMLDivElement>(null);
 	const previewScrollRef = useRef<HTMLDivElement>(null);
 
 	useFocusOnMount(inputRef);
@@ -376,8 +387,9 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 	// First open fills most of the window; a resize is remembered under `resizeKey`.
 	const defaultModalSize = useMemo(() => viewportModalSize({ width: 0.9, height: 0.9 }), []);
 	// Column widths: stored per user (else a share of the modal), then fitted to
-	// the modal's width right now.
-	const bodyWidth = useElementWidth(bodyRef);
+	// the modal's width right now, read off the search box row: it spans the modal
+	// and is there before the columns are.
+	const bodyWidth = useElementWidth(searchBarRef);
 	const facetStore = usePersistedPanelWidth(RECALL_FACET_WIDTH_KEY, RECALL_FACET_BOUNDS);
 	const previewStore = usePersistedPanelWidth(RECALL_PREVIEW_WIDTH_KEY, RECALL_PREVIEW_BOUNDS);
 	const columns = layoutRecallColumns(
@@ -444,6 +456,20 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 			}),
 		[corpus, debouncedQuery, regexMode, caseSensitive, filters, scope, timeWindow]
 	);
+	const filtersOn = hasFacetFilters(filters);
+
+	// Three views under the search box. Home until a search has run; it stays up
+	// for the debounce, so the first keystroke does not flash an empty layout. A
+	// query that matches nothing at all gets one line; one that matches nothing
+	// because it was narrowed keeps the controls that narrowed it.
+	const showHome = !query.trim() || !trimmedQuery;
+	const matchesNothing =
+		!showHome &&
+		result.scopeCounts.all === 0 &&
+		!filtersOn &&
+		scope === 'all' &&
+		timeWindow === null;
+	const showResults = !showHome && !matchesNothing;
 	const timeline = useMemo(() => buildRecallTimeline(result.timeline), [result.timeline]);
 
 	// One list: in All, up to three tab hits (and a row that shows the rest) above
@@ -470,26 +496,77 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 		return list;
 	}, [result, scope, studio]);
 
+	// Taken when the home view shows and once more as History and deferred tabs
+	// land, not on every corpus rebuild: working agents would otherwise reorder
+	// the rows under the pointer.
+	const recentTabs = useMemo(
+		() => (showHome ? gatherRecentRecallTabs(corpus) : []),
+		[showHome, historyTabs, deferredRecallSessions]
+	);
+	const homeRows = useMemo<RecallHomeRow[]>(
+		() => [
+			...recentSearches.map((q) => ({ kind: 'search' as const, key: `search:${q}`, query: q })),
+			...recentTabs.map((tab) => ({ kind: 'recent-tab' as const, key: tab.key, tab })),
+		],
+		[recentSearches, recentTabs]
+	);
+	// Typed text is on its way to a search: Enter must not open a recent tab.
+	const homeIsLive = showHome && !query.trim();
+	const listKeys = useMemo(() => {
+		if (showHome) return homeIsLive ? homeRows.map((row) => row.key) : [];
+		return rows.map((row) => row.key);
+	}, [showHome, homeIsLive, homeRows, rows]);
+
+	/** An emptied box is a new search, so what narrowed the last one goes with it. */
+	const changeQuery = useCallback((next: string) => {
+		setQuery(next);
+		if (next.trim()) return;
+		setScope('all');
+		setFilters({});
+		setTimeWindow(null);
+		setExpanded({});
+	}, []);
+
+	/** Keep a query that found something, once the user acts on it or leaves it. */
+	const keepSearch = useCallback(() => {
+		if (rows.length > 0 && trimmedQuery && query.trim() === trimmedQuery) {
+			setRecentSearches(rememberSearch(trimmedQuery));
+		}
+	}, [rows.length, trimmedQuery, query]);
+
+	const close = useCallback(() => {
+		keepSearch();
+		onClose();
+	}, [keepSearch, onClose]);
+
+	const openTab = useCallback(
+		(tab: RecallRecentTab) => {
+			close();
+			void openRecallTab({
+				agentId: tab.agentId,
+				tab: tab.tabId ?? tab.agentSessionId ?? '',
+				tabName: tab.tabName,
+			}).then((outcome) => {
+				if (!outcome.ok) {
+					notifyToast({
+						color: 'red',
+						title: 'Search could not open that tab',
+						message: outcome.error,
+					});
+				}
+			});
+		},
+		[close]
+	);
+
 	const openItem = useCallback(
 		(item: RecallItem) => {
 			setMenu(null);
-			onClose();
 			if (item.kind === 'tab') {
-				void openRecallTab({
-					agentId: item.agentId,
-					tab: item.tabId ?? item.agentSessionId ?? '',
-					tabName: item.tabName,
-				}).then((outcome) => {
-					if (!outcome.ok) {
-						notifyToast({
-							color: 'red',
-							title: 'Search could not open that tab',
-							message: outcome.error,
-						});
-					}
-				});
+				openTab(item);
 				return;
 			}
+			close();
 			void jumpToRecallHit({
 				agentId: item.agentId,
 				tabId: item.tabId,
@@ -506,7 +583,7 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 				}
 			});
 		},
-		[onClose, trimmedQuery, regexMode]
+		[close, openTab, trimmedQuery, regexMode]
 	);
 
 	const activateRow = useCallback(
@@ -518,19 +595,28 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 		[openItem]
 	);
 
+	const activateHomeRow = useCallback(
+		(row: RecallHomeRow | undefined) => {
+			if (!row) return;
+			if (row.kind === 'search') changeQuery(row.query);
+			else openTab(row.tab);
+		},
+		[changeQuery, openTab]
+	);
+
 	const openMenuForIndex = useCallback(
 		(index: number) => {
-			const row = rows[index];
+			const row = showResults ? rows[index] : undefined;
 			if (!row || row.kind === 'more') return;
 			const rect = selectedRowRef.current?.getBoundingClientRect();
 			setMenu({ hit: row.hit, x: rect ? rect.left + 24 : 200, y: rect ? rect.bottom : 200 });
 		},
-		[rows]
+		[rows, showResults]
 	);
 
 	const { selectedIndex, setSelectedIndex, handleKeyDown } = useListNavigation({
-		listLength: rows.length,
-		onSelect: (index) => activateRow(rows[index]),
+		listLength: listKeys.length,
+		onSelect: (index) => (showHome ? activateHomeRow(homeRows[index]) : activateRow(rows[index])),
 		onSelectAlternate: openMenuForIndex,
 		enablePageNavigation: true,
 		wrap: true,
@@ -540,31 +626,41 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 	// selected row stays selected (by key) so arrowing through results works
 	// while agents stream, and only falls back to the top once it is gone.
 	const searchInputs = useMemo(
-		() => ({ debouncedQuery, regexMode, caseSensitive, filters, scope, timeWindow }),
-		[debouncedQuery, regexMode, caseSensitive, filters, scope, timeWindow]
+		() => ({ showHome, debouncedQuery, regexMode, caseSensitive, filters, scope, timeWindow }),
+		[showHome, debouncedQuery, regexMode, caseSensitive, filters, scope, timeWindow]
 	);
 	const lastSearchInputsRef = useRef(searchInputs);
 	const selectedKeyRef = useRef<string | undefined>(undefined);
 	useEffect(() => {
 		const newSearch = lastSearchInputsRef.current !== searchInputs;
 		lastSearchInputsRef.current = searchInputs;
-		const kept = newSearch ? -1 : rows.findIndex((row) => row.key === selectedKeyRef.current);
+		const kept = newSearch ? -1 : listKeys.findIndex((key) => key === selectedKeyRef.current);
 		setSelectedIndex(kept >= 0 ? kept : 0);
-	}, [rows, searchInputs, setSelectedIndex]);
+	}, [listKeys, searchInputs, setSelectedIndex]);
 	useEffect(() => {
-		selectedKeyRef.current = rows[selectedIndex]?.key;
-	}, [rows, selectedIndex]);
+		selectedKeyRef.current = listKeys[selectedIndex];
+	}, [listKeys, selectedIndex]);
 
 	useEffect(() => {
 		selectedRowRef.current?.scrollIntoView({ block: 'nearest' });
 	}, [selectedIndex]);
 
 	const clearQuery = useCallback(() => {
-		if (query) setQuery('');
-		else onClose();
-	}, [query, onClose]);
+		if (!query) return onClose();
+		keepSearch();
+		changeQuery('');
+	}, [query, onClose, keepSearch, changeQuery]);
 
-	useBracketTabCycle({ enabled: true, values: RECALL_SCOPES, active: scope, onChange: setScope });
+	// Always claimed, so the chord never reaches the tabs under the modal; it only
+	// steps while the scope chips are on screen.
+	useBracketTabCycle({
+		enabled: true,
+		values: RECALL_SCOPES,
+		active: scope,
+		onChange: (next) => {
+			if (showResults) setScope(next);
+		},
+	});
 
 	const onInputKeyDown = useCallback(
 		(e: React.KeyboardEvent) => {
@@ -581,9 +677,9 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 				toggleCaseSensitive();
 				return;
 			}
-			// Tab steps to the next scope chip. Shift+Tab keeps moving focus, back to
-			// the filters, so the keyboard can still leave the search box.
-			if (e.key === 'Tab' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+			// Tab steps to the next scope chip while the chips show. Shift+Tab keeps
+			// moving focus, so the keyboard can still leave the search box.
+			if (showResults && e.key === 'Tab' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
 				e.preventDefault();
 				setScope((prev) => cycleValue(RECALL_SCOPES, prev, 1) ?? prev);
 				return;
@@ -591,17 +687,16 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 			if (e.key === 'Enter') e.stopPropagation();
 			handleKeyDown(e);
 		},
-		[handleKeyDown, toggleRegexMode, toggleCaseSensitive]
+		[handleKeyDown, showResults, toggleRegexMode, toggleCaseSensitive]
 	);
 
 	const toggleFacet = useCallback((dimension: RecallFacetDimension, value: string) => {
 		setFilters((prev) => cycleFacetFilter(prev, dimension, value));
 	}, []);
 
-	const selectedRow = rows[selectedIndex];
+	const selectedRow = showResults ? rows[selectedIndex] : undefined;
 	const selected = selectedRow?.kind === 'message' ? selectedRow.hit : undefined;
 	const selectedTab = selectedRow?.kind === 'tab' ? selectedRow.hit : undefined;
-	const filtersOn = hasFacetFilters(filters);
 
 	// The preview marks every hit with the chat Find bar's matcher, ticks them on
 	// its scrollbar, and opens each message on its first hit.
@@ -644,11 +739,6 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 	})();
 	const status = (() => {
 		if (result.error) return result.error;
-		if (!trimmedQuery) {
-			return studio
-				? 'Type to search every thread and agent, by title and by message.'
-				: `Searching ${plural(result.agentCount, 'agent')}. Type to search every conversation and tab name.`;
-		}
 		if (rows.length === 0) {
 			return timeWindow ? 'Nothing matches in this time window.' : 'Nothing matches.';
 		}
@@ -663,7 +753,7 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 			headerIcon={<ScanSearch className="w-5 h-5" style={{ color: theme.colors.accent }} />}
 			headerVariant="surface"
 			priority={MODAL_PRIORITIES.RECALL}
-			onClose={onClose}
+			onClose={close}
 			onEscape={clearQuery}
 			resizeKey="recall"
 			width={defaultModalSize.width}
@@ -672,430 +762,455 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 			testId="recall-modal"
 			contentClassName="flex-1 min-h-0 flex flex-col"
 		>
-			{!studio && (
+			<div
+				ref={searchBarRef}
+				className="flex items-center gap-3 px-4 py-3 border-b shrink-0"
+				style={{ borderColor: theme.colors.border }}
+			>
+				<ScanSearch className="w-5 h-5 shrink-0" style={{ color: theme.colors.textDim }} />
+				<input
+					ref={inputRef}
+					value={query}
+					onChange={(e) => changeQuery(e.target.value)}
+					onKeyDown={onInputKeyDown}
+					placeholder={searchPrompt}
+					aria-label={searchPrompt}
+					data-testid="recall-input"
+					className="flex-1 min-w-0 bg-transparent outline-none text-base select-text"
+					style={{ color: theme.colors.textMain }}
+				/>
+				<button
+					type="button"
+					onMouseDown={keepCaretInSearchBox}
+					onClick={toggleCaseSensitive}
+					title="Match case (Opt+Cmd+C)"
+					aria-pressed={caseSensitive}
+					className="p-1 rounded hover:bg-white/10"
+					style={{
+						color: caseSensitive ? theme.colors.accent : theme.colors.textDim,
+						backgroundColor: caseSensitive ? theme.colors.accentDim : undefined,
+					}}
+				>
+					<CaseSensitive className="w-4 h-4" />
+				</button>
+				<button
+					type="button"
+					onMouseDown={keepCaretInSearchBox}
+					onClick={toggleRegexMode}
+					title="Regular expression (Opt+Cmd+R)"
+					aria-pressed={regexMode}
+					className="p-1 rounded hover:bg-white/10"
+					style={{
+						color: regexMode ? theme.colors.accent : theme.colors.textDim,
+						backgroundColor: regexMode ? theme.colors.accentDim : undefined,
+					}}
+				>
+					<Regex className="w-4 h-4" />
+				</button>
+			</div>
+			{showHome && (
+				<RecallHome
+					theme={theme}
+					rows={homeRows}
+					selectedIndex={homeIsLive ? selectedIndex : -1}
+					selectedRowRef={selectedRowRef}
+					onActivate={activateHomeRow}
+					onClearSearches={() => {
+						clearRecentSearches();
+						setRecentSearches([]);
+					}}
+					onControlMouseDown={keepCaretInSearchBox}
+				/>
+			)}
+			{matchesNothing && (
+				<div
+					className="flex-1 flex items-center justify-center p-6 text-sm"
+					style={{ color: result.error ? theme.colors.error : theme.colors.textDim }}
+					data-testid="recall-status"
+				>
+					{status}
+				</div>
+			)}
+			{showResults && !studio && (
 				<RecallTimeline
-					model={trimmedQuery ? timeline : null}
+					model={timeline}
 					window={timeWindow}
 					onChange={setTimeWindow}
-					readout={trimmedQuery ? countText : ''}
+					readout={countText}
 					theme={theme}
 				/>
 			)}
-			<div ref={bodyRef} className="flex flex-1 min-h-0 select-none" data-testid="recall-body">
-				{/* Facet rail */}
-				<aside
-					ref={facetResize.panelRef}
-					className="relative shrink-0 border-r"
-					style={{ borderColor: theme.colors.border, width: columns.facetWidth }}
-					aria-label="Filters"
-					data-testid="recall-facets"
-				>
-					<PanelResizeHandle
-						theme={theme}
-						edge="right"
-						isResizing={facetResize.isResizing}
-						onResizeStart={facetResize.onResizeStart}
-						onReset={facetStore.reset}
-						label="Resize filters"
-						testId="recall-facets-resize"
-					/>
-					<div className="h-full overflow-y-auto p-2 space-y-3">
-						{filtersOn && (
-							<button
-								type="button"
-								onClick={() => setFilters({})}
-								className="w-full text-xs px-2 py-1 rounded hover:bg-white/10 text-left"
-								style={{ color: theme.colors.accent }}
-							>
-								Clear all filters
-							</button>
-						)}
-						{RECALL_FACET_DIMENSIONS.map((dimension) => {
-							const values = result.facets[dimension];
-							if (!values.length) return null;
-							const showAll = expanded[dimension] === true;
-							const visible = showAll ? values : values.slice(0, FACET_PREVIEW_COUNT);
-							return (
-								<section key={dimension} data-testid={`recall-facet-${dimension}`}>
-									<div
-										className="px-2 pb-1 text-2xs font-semibold uppercase tracking-wide"
-										style={{ color: theme.colors.textDim }}
-									>
-										{studio && dimension === 'agent'
-											? 'Threads and agents'
-											: studio && dimension === 'tab'
-												? 'State'
-												: RECALL_FACET_LABELS[dimension]}
-									</div>
-									{visible.map((value) => (
-										<FacetRow
-											key={value.value}
-											value={
-												studio && dimension === 'speaker' && value.value === 'agent'
-													? { ...value, label: 'Reply' }
-													: value
-											}
-											theme={theme}
-											onToggle={() => toggleFacet(dimension, value.value)}
-										/>
-									))}
-									{values.length > FACET_PREVIEW_COUNT && (
-										<button
-											type="button"
-											onClick={() => setExpanded((prev) => ({ ...prev, [dimension]: !showAll }))}
-											className="px-2 py-0.5 text-xs-plus hover:underline"
+			{showResults && (
+				<div className="flex flex-1 min-h-0 select-none animate-in" data-testid="recall-body">
+					{/* Facet rail */}
+					<aside
+						ref={facetResize.panelRef}
+						className="relative shrink-0 border-r"
+						style={{ borderColor: theme.colors.border, width: columns.facetWidth }}
+						aria-label="Filters"
+						data-testid="recall-facets"
+					>
+						<PanelResizeHandle
+							theme={theme}
+							edge="right"
+							isResizing={facetResize.isResizing}
+							onResizeStart={facetResize.onResizeStart}
+							onReset={facetStore.reset}
+							label="Resize filters"
+							testId="recall-facets-resize"
+						/>
+						<div className="h-full overflow-y-auto p-2 space-y-3">
+							{filtersOn && (
+								<button
+									type="button"
+									onClick={() => setFilters({})}
+									className="w-full text-xs px-2 py-1 rounded hover:bg-white/10 text-left"
+									style={{ color: theme.colors.accent }}
+								>
+									Clear all filters
+								</button>
+							)}
+							{RECALL_FACET_DIMENSIONS.map((dimension) => {
+								const values = result.facets[dimension];
+								if (!values.length) return null;
+								const showAll = expanded[dimension] === true;
+								const visible = showAll ? values : values.slice(0, FACET_PREVIEW_COUNT);
+								return (
+									<section key={dimension} data-testid={`recall-facet-${dimension}`}>
+										<div
+											className="px-2 pb-1 text-2xs font-semibold uppercase tracking-wide"
 											style={{ color: theme.colors.textDim }}
 										>
-											{showAll ? 'Show fewer' : `Show all ${values.length}`}
-										</button>
-									)}
-								</section>
-							);
-						})}
-					</div>
-				</aside>
-
-				{/* Search and results */}
-				<div className="flex-1 min-w-0 flex flex-col">
-					<div
-						className="flex items-center gap-2 px-3 py-2 border-b"
-						style={{ borderColor: theme.colors.border }}
-					>
-						<ScanSearch className="w-4 h-4 shrink-0" style={{ color: theme.colors.textDim }} />
-						<input
-							ref={inputRef}
-							value={query}
-							onChange={(e) => setQuery(e.target.value)}
-							onKeyDown={onInputKeyDown}
-							placeholder={searchPrompt}
-							aria-label={searchPrompt}
-							data-testid="recall-input"
-							className="flex-1 min-w-0 bg-transparent outline-none text-sm select-text"
-							style={{ color: theme.colors.textMain }}
-						/>
-						<button
-							type="button"
-							onMouseDown={keepCaretInSearchBox}
-							onClick={toggleCaseSensitive}
-							title="Match case (Opt+Cmd+C)"
-							aria-pressed={caseSensitive}
-							className="p-1 rounded hover:bg-white/10"
-							style={{
-								color: caseSensitive ? theme.colors.accent : theme.colors.textDim,
-								backgroundColor: caseSensitive ? theme.colors.accentDim : undefined,
-							}}
-						>
-							<CaseSensitive className="w-4 h-4" />
-						</button>
-						<button
-							type="button"
-							onMouseDown={keepCaretInSearchBox}
-							onClick={toggleRegexMode}
-							title="Regular expression (Opt+Cmd+R)"
-							aria-pressed={regexMode}
-							className="p-1 rounded hover:bg-white/10"
-							style={{
-								color: regexMode ? theme.colors.accent : theme.colors.textDim,
-								backgroundColor: regexMode ? theme.colors.accentDim : undefined,
-							}}
-						>
-							<Regex className="w-4 h-4" />
-						</button>
-					</div>
-					<div
-						className="px-3 py-1 flex items-center gap-2 text-xs-plus border-b"
-						style={{ borderColor: theme.colors.border }}
-					>
-						<div className="flex items-center gap-1 shrink-0" role="tablist" aria-label="Show">
-							{RECALL_SCOPES.map((value) => {
-								const active = value === scope;
-								return (
-									<button
-										key={value}
-										type="button"
-										role="tab"
-										aria-selected={active}
-										onMouseDown={keepCaretInSearchBox}
-										onClick={() => setScope(value)}
-										title={`Tab, or ${formatShortcutKeys(['Meta', 'Shift', '['])} / ${formatShortcutKeys(['Meta', 'Shift', ']'])}`}
-										className="px-2 py-0.5 rounded-full border"
-										style={{
-											borderColor: active ? theme.colors.accent : theme.colors.border,
-											backgroundColor: active ? theme.colors.accentDim : undefined,
-											color: active ? theme.colors.textMain : theme.colors.textDim,
-										}}
-										data-testid={`recall-scope-${value}`}
-									>
-										{studio && value === 'tabs' ? 'Titles' : RECALL_SCOPE_LABELS[value]}
-										{trimmedQuery ? ` ${counts[value]}` : ''}
-									</button>
+											{studio && dimension === 'agent'
+												? 'Threads and agents'
+												: studio && dimension === 'tab'
+													? 'State'
+													: RECALL_FACET_LABELS[dimension]}
+										</div>
+										{visible.map((value) => (
+											<FacetRow
+												key={value.value}
+												value={
+													studio && dimension === 'speaker' && value.value === 'agent'
+														? { ...value, label: 'Reply' }
+														: value
+												}
+												theme={theme}
+												onToggle={() => toggleFacet(dimension, value.value)}
+											/>
+										))}
+										{values.length > FACET_PREVIEW_COUNT && (
+											<button
+												type="button"
+												onClick={() => setExpanded((prev) => ({ ...prev, [dimension]: !showAll }))}
+												className="px-2 py-0.5 text-xs-plus hover:underline"
+												style={{ color: theme.colors.textDim }}
+											>
+												{showAll ? 'Show fewer' : `Show all ${values.length}`}
+											</button>
+										)}
+									</section>
 								);
 							})}
 						</div>
-						<span
-							className="truncate"
-							style={{ color: result.error ? theme.colors.error : theme.colors.textDim }}
-							data-testid="recall-status"
+					</aside>
+
+					{/* Results */}
+					<div className="flex-1 min-w-0 flex flex-col">
+						<div
+							className="px-3 py-1 flex items-center gap-2 text-xs-plus border-b"
+							style={{ borderColor: theme.colors.border }}
 						>
-							{status}
-						</span>
-					</div>
-					<div className="flex-1 overflow-y-auto" role="listbox" aria-label="Results">
-						{rows.map((row, index) => {
-							const isSelected = index === selectedIndex;
-							const previous = rows[index - 1];
-							// A section label where the list turns from tabs to messages (All only).
-							const heading =
-								scope === 'all' && row.kind !== 'more' && previous?.kind !== row.kind
-									? previous === undefined && row.kind === 'message'
-										? null
-										: row.kind === 'tab'
-											? studio
-												? 'Titles'
-												: 'Tabs'
-											: 'Messages'
-									: null;
-							const rowProps = {
-								ref: isSelected ? selectedRowRef : undefined,
-								type: 'button' as const,
-								role: 'option',
-								'aria-selected': isSelected,
-								tabIndex: -1,
-								onMouseDown: keepCaretInSearchBox,
-								onClick: () => {
-									setSelectedIndex(index);
-									// A phone has no room for the preview, so a tap goes straight there.
-									if (!studioPhone) return;
-									if (row.kind === 'more') setScope('tabs');
-									else openItem(row.hit);
-								},
-								style: {
-									borderColor: theme.colors.border,
-									backgroundColor: isSelected ? theme.colors.accentDim : undefined,
-								},
-							};
-							const sectionLabel = heading && (
-								<div
-									className="px-3 pt-2 pb-1 text-2xs font-semibold uppercase tracking-wide"
-									style={{ color: theme.colors.textDim }}
-								>
-									{heading}
-								</div>
-							);
-							if (row.kind === 'more') {
-								return (
-									<button
-										key={row.key}
-										{...rowProps}
-										data-testid="recall-more-tabs"
-										onDoubleClick={() => setScope('tabs')}
-										className="w-full text-left px-3 py-1.5 border-b text-xs"
-										style={{ ...rowProps.style, color: theme.colors.accent }}
+							<div className="flex items-center gap-1 shrink-0" role="tablist" aria-label="Show">
+								{RECALL_SCOPES.map((value) => {
+									const active = value === scope;
+									return (
+										<button
+											key={value}
+											type="button"
+											role="tab"
+											aria-selected={active}
+											onMouseDown={keepCaretInSearchBox}
+											onClick={() => setScope(value)}
+											title={`Tab, or ${formatShortcutKeys(['Meta', 'Shift', '['])} / ${formatShortcutKeys(['Meta', 'Shift', ']'])}`}
+											className="px-2 py-0.5 rounded-full border"
+											style={{
+												borderColor: active ? theme.colors.accent : theme.colors.border,
+												backgroundColor: active ? theme.colors.accentDim : undefined,
+												color: active ? theme.colors.textMain : theme.colors.textDim,
+											}}
+											data-testid={`recall-scope-${value}`}
+										>
+											{studio && value === 'tabs' ? 'Titles' : RECALL_SCOPE_LABELS[value]}
+											{` ${counts[value]}`}
+										</button>
+									);
+								})}
+							</div>
+							<span
+								className="truncate"
+								style={{ color: result.error ? theme.colors.error : theme.colors.textDim }}
+								data-testid="recall-status"
+							>
+								{status}
+							</span>
+						</div>
+						<div className="flex-1 overflow-y-auto" role="listbox" aria-label="Results">
+							{rows.map((row, index) => {
+								const isSelected = index === selectedIndex;
+								const previous = rows[index - 1];
+								// A section label where the list turns from tabs to messages (All only).
+								const heading =
+									scope === 'all' && row.kind !== 'more' && previous?.kind !== row.kind
+										? previous === undefined && row.kind === 'message'
+											? null
+											: row.kind === 'tab'
+												? studio
+													? 'Titles'
+													: 'Tabs'
+												: 'Messages'
+										: null;
+								const rowProps = {
+									ref: isSelected ? selectedRowRef : undefined,
+									type: 'button' as const,
+									role: 'option',
+									'aria-selected': isSelected,
+									tabIndex: -1,
+									onMouseDown: keepCaretInSearchBox,
+									onClick: () => {
+										setSelectedIndex(index);
+										// A phone has no room for the preview, so a tap goes straight there.
+										if (!studioPhone) return;
+										if (row.kind === 'more') setScope('tabs');
+										else openItem(row.hit);
+									},
+									style: {
+										borderColor: theme.colors.border,
+										backgroundColor: isSelected ? theme.colors.accentDim : undefined,
+									},
+								};
+								const sectionLabel = heading && (
+									<div
+										className="px-3 pt-2 pb-1 text-2xs font-semibold uppercase tracking-wide"
+										style={{ color: theme.colors.textDim }}
 									>
-										Show all {row.count} {studio ? 'titles' : 'tabs'}
-									</button>
+										{heading}
+									</div>
 								);
-							}
-							const hit = row.hit;
-							const onContextMenu = (e: React.MouseEvent) => {
-								e.preventDefault();
-								setSelectedIndex(index);
-								setMenu({ hit, x: e.clientX, y: e.clientY });
-							};
-							if (row.kind === 'tab') {
-								const tab = row.hit;
+								if (row.kind === 'more') {
+									return (
+										<button
+											key={row.key}
+											{...rowProps}
+											data-testid="recall-more-tabs"
+											onDoubleClick={() => setScope('tabs')}
+											className="w-full text-left px-3 py-1.5 border-b text-xs"
+											style={{ ...rowProps.style, color: theme.colors.accent }}
+										>
+											Show all {row.count} {studio ? 'titles' : 'tabs'}
+										</button>
+									);
+								}
+								const hit = row.hit;
+								const onContextMenu = (e: React.MouseEvent) => {
+									e.preventDefault();
+									setSelectedIndex(index);
+									setMenu({ hit, x: e.clientX, y: e.clientY });
+								};
+								if (row.kind === 'tab') {
+									const tab = row.hit;
+									return (
+										<div key={row.key}>
+											{sectionLabel}
+											<button
+												{...rowProps}
+												data-testid="recall-tab-hit"
+												onDoubleClick={() => openItem(tab)}
+												onContextMenu={onContextMenu}
+												className="w-full text-left px-3 py-1.5 border-b flex items-center gap-2 text-xs min-w-0"
+											>
+												<HighlightSnippet
+													snippet={tab.tabName}
+													range={tab.range}
+													theme={theme}
+													className="truncate text-xs"
+												/>
+												{(!studio || tab.tabState !== 'open') && (
+													<MiniBadge
+														theme={theme}
+														label={RECALL_TAB_STATE_LABELS[tab.tabState]}
+														title={RECALL_TAB_STATE_TITLES[tab.tabState]}
+													/>
+												)}
+												{(!studio || tab.agentName !== tab.tabName) && (
+													<span className="truncate" style={{ color: theme.colors.textDim }}>
+														{tab.agentName}
+													</span>
+												)}
+												<span className="ml-auto shrink-0" style={{ color: theme.colors.textDim }}>
+													{tab.timestamp > 0 ? formatRelativeTime(tab.timestamp) : ''}
+												</span>
+											</button>
+										</div>
+									);
+								}
+								const message = row.hit;
 								return (
 									<div key={row.key}>
-										{sectionLabel}
+										{!studio
+											? sectionLabel
+											: (previous?.kind !== 'message' ||
+													threadOf(previous.hit) !== threadOf(message)) && (
+													<div data-studio-search-thread style={{ color: theme.colors.textMain }}>
+														{message.agentName}
+														{message.tabName !== message.agentName && (
+															<span style={{ color: theme.colors.textDim }}>{message.tabName}</span>
+														)}
+													</div>
+												)}
 										<button
 											{...rowProps}
-											data-testid="recall-tab-hit"
-											onDoubleClick={() => openItem(tab)}
+											data-testid="recall-hit"
+											onDoubleClick={() => openItem(message)}
 											onContextMenu={onContextMenu}
-											className="w-full text-left px-3 py-1.5 border-b flex items-center gap-2 text-xs min-w-0"
+											className="w-full text-left px-3 py-2 border-b flex flex-col gap-0.5"
 										>
-											<HighlightSnippet
-												snippet={tab.tabName}
-												range={tab.range}
-												theme={theme}
-												className="truncate text-xs"
-											/>
-											{(!studio || tab.tabState !== 'open') && (
-												<MiniBadge
-													theme={theme}
-													label={RECALL_TAB_STATE_LABELS[tab.tabState]}
-													title={RECALL_TAB_STATE_TITLES[tab.tabState]}
-												/>
-											)}
-											{(!studio || tab.agentName !== tab.tabName) && (
-												<span className="truncate" style={{ color: theme.colors.textDim }}>
-													{tab.agentName}
+											<div className="flex items-center gap-2 text-xs min-w-0">
+												{studio ? (
+													// The heading above names the thread for the eye; an option is read alone.
+													<span className="sr-only">
+														{message.agentName}
+														{message.tabName !== message.agentName && `, ${message.tabName}`}
+													</span>
+												) : (
+													<>
+														<span
+															className="font-medium truncate"
+															style={{ color: theme.colors.textMain }}
+														>
+															{message.agentName}
+														</span>
+														<span className="truncate" style={{ color: theme.colors.textDim }}>
+															{message.tabName}
+														</span>
+													</>
+												)}
+												{message.closed && (
+													<MiniBadge
+														theme={theme}
+														label="Closed"
+														title="This tab is closed. Opening the result reopens it."
+													/>
+												)}
+												<span className="ml-auto shrink-0" style={{ color: theme.colors.textDim }}>
+													{speakerName(message.speaker)} · {formatRelativeTime(message.timestamp)}
 												</span>
-											)}
-											<span className="ml-auto shrink-0" style={{ color: theme.colors.textDim }}>
-												{tab.timestamp > 0 ? formatRelativeTime(tab.timestamp) : ''}
-											</span>
+											</div>
+											<HighlightSnippet
+												snippet={message.snippet}
+												range={message.range}
+												truncatedStart={message.truncatedStart}
+												truncatedEnd={message.truncatedEnd}
+												theme={theme}
+											/>
 										</button>
 									</div>
 								);
-							}
-							const message = row.hit;
-							return (
-								<div key={row.key}>
-									{!studio
-										? sectionLabel
-										: (previous?.kind !== 'message' ||
-												threadOf(previous.hit) !== threadOf(message)) && (
-												<div data-studio-search-thread style={{ color: theme.colors.textMain }}>
-													{message.agentName}
-													{message.tabName !== message.agentName && (
-														<span style={{ color: theme.colors.textDim }}>{message.tabName}</span>
-													)}
-												</div>
-											)}
-									<button
-										{...rowProps}
-										data-testid="recall-hit"
-										onDoubleClick={() => openItem(message)}
-										onContextMenu={onContextMenu}
-										className="w-full text-left px-3 py-2 border-b flex flex-col gap-0.5"
-									>
-										<div className="flex items-center gap-2 text-xs min-w-0">
-											{studio ? (
-												// The heading above names the thread for the eye; an option is read alone.
-												<span className="sr-only">
-													{message.agentName}
-													{message.tabName !== message.agentName && `, ${message.tabName}`}
-												</span>
-											) : (
-												<>
-													<span
-														className="font-medium truncate"
-														style={{ color: theme.colors.textMain }}
-													>
-														{message.agentName}
-													</span>
-													<span className="truncate" style={{ color: theme.colors.textDim }}>
-														{message.tabName}
-													</span>
-												</>
-											)}
-											{message.closed && (
-												<MiniBadge
-													theme={theme}
-													label="Closed"
-													title="This tab is closed. Opening the result reopens it."
-												/>
-											)}
-											<span className="ml-auto shrink-0" style={{ color: theme.colors.textDim }}>
-												{speakerName(message.speaker)} · {formatRelativeTime(message.timestamp)}
-											</span>
-										</div>
-										<HighlightSnippet
-											snippet={message.snippet}
-											range={message.range}
-											truncatedStart={message.truncatedStart}
-											truncatedEnd={message.truncatedEnd}
-											theme={theme}
-										/>
-									</button>
-								</div>
-							);
-						})}
-					</div>
-				</div>
-
-				{/* Preview */}
-				<section
-					ref={previewResize.panelRef}
-					className="relative shrink-0 border-l flex flex-col min-h-0"
-					style={{ borderColor: theme.colors.border, width: columns.previewWidth }}
-					aria-label="Preview"
-					data-testid="recall-preview"
-				>
-					<PanelResizeHandle
-						theme={theme}
-						edge="left"
-						isResizing={previewResize.isResizing}
-						onResizeStart={previewResize.onResizeStart}
-						onReset={previewStore.reset}
-						label="Resize preview"
-						testId="recall-preview-resize"
-					/>
-					{selected ? (
-						<>
-							{/* Outside the scroller, so the hit scan never reads its own CSS. */}
-							<style>{proseStyles}</style>
-							<div
-								className="px-3 py-2 border-b text-xs"
-								style={{ borderColor: theme.colors.border }}
-							>
-								<div className="font-medium truncate" style={{ color: theme.colors.textMain }}>
-									{selected.agentName} / {selected.tabName}
-								</div>
-								<div style={{ color: theme.colors.textDim }}>
-									{speakerName(selected.speaker)} · {new Date(selected.timestamp).toLocaleString()}
-									{' · '}
-									{selected.hostLabel}
-								</div>
-							</div>
-							<div
-								ref={previewScrollRef}
-								className={`flex-1 overflow-y-auto p-3 select-text ${PREVIEW_PROSE_SCOPE}`}
-								data-testid="recall-preview-scroll"
-							>
-								<DataviewSourceProvider agentId={selected.agentId}>
-									<PreviewMessage text={selected.text} theme={theme} />
-								</DataviewSourceProvider>
-							</div>
-							<SearchScrollMarkers
-								scrollRef={previewScrollRef}
-								matchCount={previewSearch.totalMatches}
-								currentIndex={previewSearch.currentMatchIndex}
-								revision={previewSearch.matchesRevision}
-								measure={previewSearch.measureMatchPositions}
-								onSelect={goToPreviewMatch}
-								matchColor={theme.colors.warning}
-								currentColor={theme.colors.accent}
-							/>
-							<div
-								className="px-3 py-1.5 border-t text-xs-plus flex items-center gap-1"
-								style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
-							>
-								<CornerDownLeft className="w-3 h-3" /> jump
-								<span className="mx-1">·</span>
-								{formatShortcutKeys(['Meta', 'Enter'])} or right-click for actions
-							</div>
-						</>
-					) : selectedTab ? (
-						<>
-							<style>{proseStyles}</style>
-							<RecallTabPreview
-								key={selectedTab.key}
-								hit={selectedTab}
-								theme={theme}
-								proseScope={PREVIEW_PROSE_SCOPE}
-							/>
-							<div
-								className="px-3 py-1.5 border-t text-xs-plus flex items-center gap-1"
-								style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
-							>
-								<CornerDownLeft className="w-3 h-3" /> {studio ? 'open' : 'open tab'}
-								<span className="mx-1">·</span>
-								{formatShortcutKeys(['Meta', 'Enter'])} or right-click for actions
-							</div>
-						</>
-					) : (
-						<div className="p-3 text-xs" style={{ color: theme.colors.textDim }}>
-							{selectedRow?.kind === 'more'
-								? 'Enter shows every matching tab.'
-								: trimmedQuery
-									? 'Select a result to preview it.'
-									: 'Results show here.'}
+							})}
 						</div>
-					)}
-				</section>
-			</div>
+					</div>
+
+					{/* Preview */}
+					<section
+						ref={previewResize.panelRef}
+						className="relative shrink-0 border-l flex flex-col min-h-0"
+						style={{ borderColor: theme.colors.border, width: columns.previewWidth }}
+						aria-label="Preview"
+						data-testid="recall-preview"
+					>
+						<PanelResizeHandle
+							theme={theme}
+							edge="left"
+							isResizing={previewResize.isResizing}
+							onResizeStart={previewResize.onResizeStart}
+							onReset={previewStore.reset}
+							label="Resize preview"
+							testId="recall-preview-resize"
+						/>
+						{selected ? (
+							<>
+								{/* Outside the scroller, so the hit scan never reads its own CSS. */}
+								<style>{proseStyles}</style>
+								<div
+									className="px-3 py-2 border-b text-xs"
+									style={{ borderColor: theme.colors.border }}
+								>
+									<div className="font-medium truncate" style={{ color: theme.colors.textMain }}>
+										{selected.agentName} / {selected.tabName}
+									</div>
+									<div style={{ color: theme.colors.textDim }}>
+										{speakerName(selected.speaker)} ·{' '}
+										{new Date(selected.timestamp).toLocaleString()}
+										{' · '}
+										{selected.hostLabel}
+									</div>
+								</div>
+								<div
+									ref={previewScrollRef}
+									className={`flex-1 overflow-y-auto p-3 select-text ${PREVIEW_PROSE_SCOPE}`}
+									data-testid="recall-preview-scroll"
+								>
+									<DataviewSourceProvider agentId={selected.agentId}>
+										<PreviewMessage text={selected.text} theme={theme} />
+									</DataviewSourceProvider>
+								</div>
+								<SearchScrollMarkers
+									scrollRef={previewScrollRef}
+									matchCount={previewSearch.totalMatches}
+									currentIndex={previewSearch.currentMatchIndex}
+									revision={previewSearch.matchesRevision}
+									measure={previewSearch.measureMatchPositions}
+									onSelect={goToPreviewMatch}
+									matchColor={theme.colors.warning}
+									currentColor={theme.colors.accent}
+								/>
+								<div
+									className="px-3 py-1.5 border-t text-xs-plus flex items-center gap-1"
+									style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
+								>
+									<CornerDownLeft className="w-3 h-3" /> jump
+									<span className="mx-1">·</span>
+									{formatShortcutKeys(['Meta', 'Enter'])} or right-click for actions
+								</div>
+							</>
+						) : selectedTab ? (
+							<>
+								<style>{proseStyles}</style>
+								<RecallTabPreview
+									key={selectedTab.key}
+									hit={selectedTab}
+									theme={theme}
+									proseScope={PREVIEW_PROSE_SCOPE}
+								/>
+								<div
+									className="px-3 py-1.5 border-t text-xs-plus flex items-center gap-1"
+									style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
+								>
+									<CornerDownLeft className="w-3 h-3" /> {studio ? 'open' : 'open tab'}
+									<span className="mx-1">·</span>
+									{formatShortcutKeys(['Meta', 'Enter'])} or right-click for actions
+								</div>
+							</>
+						) : (
+							<div className="p-3 text-xs" style={{ color: theme.colors.textDim }}>
+								{selectedRow?.kind === 'more'
+									? 'Enter shows every matching tab.'
+									: 'Select a result to preview it.'}
+							</div>
+						)}
+					</section>
+				</div>
+			)}
 			{menu && (
 				<ActionsMenu state={menu} theme={theme} onJump={openItem} onClose={() => setMenu(null)} />
 			)}
