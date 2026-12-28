@@ -20,7 +20,12 @@ export const DEFAULT_INJECTION_THRESHOLD = 0.8;
  * a model, `unavailable` means someone did and it could not run.
  */
 export type InjectionScore =
-	| { status: 'scored'; score: number }
+	| {
+			status: 'scored';
+			score: number;
+			/** A classifier on the user's own machines gave it, not a System One engine. */
+			local?: true;
+	  }
 	| { status: 'off'; reason: string }
 	| InjectionUnavailable;
 
@@ -51,7 +56,7 @@ export interface InjectionModelScore {
  * the highest score, and each model's own. `off` means none is installed.
  */
 export type LocalInjectionScore =
-	| { status: 'scored'; score: number; models: InjectionModelScore[] }
+	| { status: 'scored'; score: number; local: true; models: InjectionModelScore[] }
 	| Exclude<InjectionScore, { status: 'scored' }>;
 
 /**

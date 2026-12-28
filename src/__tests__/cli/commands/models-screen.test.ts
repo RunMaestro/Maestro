@@ -33,7 +33,12 @@ function mockReply(reply: Record<string, unknown>) {
 
 const scored = (score: number) => ({
 	success: true,
-	result: { status: 'scored', score, models: [{ modelId: GUARD, label: 'Prompt Guard 2', score }] },
+	result: {
+		status: 'scored',
+		score,
+		local: true,
+		models: [{ modelId: GUARD, label: 'Prompt Guard 2', score }],
+	},
 });
 
 describe('models screen command', () => {

@@ -2655,6 +2655,8 @@ registerGroup(
 				'--susfactor-max-chars <n>': 'Max characters scored and injected for external bodies',
 				'--save-battery <boolean>':
 					'On battery, heartbeat, scheduled and GitHub agent work, and agent work another Cue run triggers, waits until power returns. Agents on another computer keep running. Saved for this computer, not in cue.yaml; pass it alone',
+				'--injection-second-opinion <boolean>':
+					'Ask System One about a text the local prompt-injection screen flagged before the run is stopped. A cloud engine is sent only text of a public GitHub repository. Saved for this computer, not in cue.yaml',
 			},
 			cueSettingsSet,
 			{ wrap: addInlinePolicyOptions },

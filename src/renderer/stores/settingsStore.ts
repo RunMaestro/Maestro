@@ -92,6 +92,7 @@ import {
 	type OmpWorkbenchSettings,
 } from '../../shared/ompWorkbench';
 import { DEFAULT_CUE_SAVE_BATTERY } from '../../shared/cue/battery-hold';
+import { DEFAULT_CUE_INJECTION_SECOND_OPINION } from '../../shared/cue/injection-second-opinion';
 import {
 	DEFAULT_CUE_HISTORY_RETENTION_DAYS,
 	resolveCueHistoryRetentionDays,
@@ -752,6 +753,9 @@ const corePersistedSettings = createPersistedSettings({
 	cueSaveBattery: persistedSetting(DEFAULT_CUE_SAVE_BATTERY, { hydrate: asBoolean }),
 	groupCueEntries: true,
 	useNativeTitleBar: isWindowsPlatform(),
+	cueInjectionSecondOpinion: persistedSetting(DEFAULT_CUE_INJECTION_SECOND_OPINION, {
+		hydrate: asBoolean,
+	}),
 	autoHideMenuBar: false,
 	showAgentTaskListBar: false,
 	autoExpandAgentTaskListBar: false,

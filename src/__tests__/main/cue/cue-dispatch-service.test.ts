@@ -1354,6 +1354,50 @@ describe('createCueDispatchService', () => {
 		const ownIssue = (payload: Record<string, unknown> = {}) =>
 			issue({ author: 'octocat', url: 'https://github.com/acme/widgets/issues/7', ...payload });
 
+		describe('the second opinion on a local hit', () => {
+			const localHit = { status: 'scored', score: 0.97, local: true } as const;
+
+			it('is asked about the flagged text, and a clear answer starts the run', async () => {
+				const secondOpinion = vi.fn(async () => ({
+					verdict: 'clear' as const,
+					score: 0.1,
+					engineLabel: 'Jev',
+				}));
+				const { svc, executeRun, logs } = makeScreened(localHit, { secondOpinion });
+
+				svc.dispatchSubscription('owner', promptSub(), issue(), 'src');
+				await settle();
+
+				expect(secondOpinion).toHaveBeenCalledWith({
+					text: expect.stringContaining('It crashes every time.'),
+					event: expect.objectContaining({ type: 'github.issue' }),
+					stopsRun: true,
+					agentId: 'owner',
+				});
+				expect(executeRun).toHaveBeenCalledTimes(1);
+				const record = readCueInjectionRecord(executeRun.mock.calls[0][2].payload);
+				expect(record).toMatchObject({ outcome: 'cleared', score: 0.97 });
+				expect(logs.some(([, message]) => message.includes('cleared it at 0.10'))).toBe(true);
+			});
+
+			it('clears nothing when it throws', async () => {
+				const { svc, executeRun, onInjectionBlocked } = makeScreened(localHit, {
+					secondOpinion: async () => {
+						throw new Error('no network');
+					},
+				});
+
+				svc.dispatchSubscription('owner', promptSub(), issue(), 'src');
+				await settle();
+
+				expect(executeRun).not.toHaveBeenCalled();
+				expect(onInjectionBlocked.mock.calls[0][0].record).toMatchObject({
+					outcome: 'blocked',
+					reason: expect.stringContaining('no network'),
+				});
+			});
+		});
+
 		describe('text the signed-in GitHub account wrote', () => {
 			const asOctocat = () => ({ lookupGitHubLogin: vi.fn(async () => 'octocat') });
 

@@ -9,6 +9,7 @@
 import type { SettingMetadata } from './settingsMetadata';
 import { ENCORE_FEATURE_DEFAULTS } from './encoreFeatureDefaults';
 import { DEFAULT_CUE_SAVE_BATTERY } from './cue/battery-hold';
+import { DEFAULT_CUE_INJECTION_SECOND_OPINION } from './cue/injection-second-opinion';
 import { DEFAULT_CUE_HISTORY_RETENTION_DAYS } from './cue/retention';
 import { DEFAULT_DOWNLOAD_BASE } from './local-models/download-base';
 import { DEFAULT_QUICK_CHAT_SETTINGS } from './quickChat';
@@ -230,6 +231,13 @@ export const FEATURES_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 			'Collapse repeated Maestro Cue runs in the History panel into one row per trigger, showing the run count, the most recent run time, and a failure count. Expand a row to reach the individual runs. Turn this off to list every Cue run separately.',
 		type: 'boolean',
 		default: true,
+		category: 'advanced',
+	},
+	cueInjectionSecondOpinion: {
+		description:
+			"Before Maestro Cue's prompt-injection screen stops a run on a local classifier's score, ask the System One engine about the same text. Only a definite answer that nothing is wrong clears it. Off by default, because the flagged text then goes to that engine. A cloud engine is sent only text of a public GitHub repository, never webhook or workspace text.",
+		type: 'boolean',
+		default: DEFAULT_CUE_INJECTION_SECOND_OPINION,
 		category: 'advanced',
 	},
 	coworkingBrowserInteraction: {

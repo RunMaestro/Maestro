@@ -91,7 +91,13 @@ export const ENCORE_SECTIONS: readonly EncoreSettingsSectionDef[] = [
 	encoreSection('symphony', ['encore-symphony'], SymphonyRegistrySection),
 	encoreSection(
 		'maestroCue',
-		['encore-cue', 'encore-cue-safety', 'encore-cue-command-lane', 'encore-cue-save-battery'],
+		[
+			'encore-cue',
+			'encore-cue-safety',
+			'encore-cue-command-lane',
+			'encore-cue-second-opinion',
+			'encore-cue-save-battery',
+		],
 		CueSettingsSection
 	),
 	encoreSection(

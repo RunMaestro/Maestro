@@ -1234,7 +1234,8 @@ flowchart TD
 	targets -- some --> score["scoreCueInjectionText()<br/>one call per value"]
 	score --> decide{"resolveCueInjectionDecision()"}
 	decide -- "all below threshold" --> run
-	decide -- "one at or above" --> block["blocked-injection event<br/>red toast"]
+	decide -- "one at or above, not cleared" --> block["blocked-injection event<br/>red toast"]
+	decide -- "every hit cleared or squelched" --> run
 	decide -- "cannot score, command asked" --> block
 	decide -- "cannot score, otherwise" --> warn["run, stamped ran-unscreened"]
 	warn --> run
@@ -1245,6 +1246,8 @@ flowchart TD
 | `src/shared/templateVariables.ts`               | `CUE_UNTRUSTED_TEMPLATE_VARIABLES`: the one list of variables that carry outside text, each with the `TemplateContext.cue` key it is substituted from        |
 | `src/shared/cue/injection-screen.ts`            | Pure contract: the default, what is scored, the scoring loop, the failure policy, the stored shape, the record on the event payload                          |
 | `src/main/local-models/cue-injection-screen.ts` | `scoreCueInjectionText()`: one value through `runClassifierTask('injection-screen')` with a 60 second timeout, reported as `scored`, `off`, or `unavailable` |
+| `src/shared/cue/injection-second-opinion.ts`    | The second opinion on a local hit: the two questions, the 0.35 limit, how an answer is read                                                                  |
+| `src/main/local-models/cue-second-opinion.ts`   | `askCueSecondOpinion()`: the setting, which text may go to a cloud engine, the budget, and the request through `askSystemOneBesideTask()`                    |
 | `src/main/cue/cue-dispatch-service.ts`          | The one place the screen is applied (`planInjectionScreen`, `applyInjectionScreen`), after the gate, on the same per-subscription chain                      |
 
 **What is scored.** Only the untrusted variables the subscription's templates reference

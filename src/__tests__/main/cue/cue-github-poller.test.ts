@@ -1677,6 +1677,92 @@ describe('cue-github-poller', () => {
 			cleanup();
 		});
 
+		describe('who wrote a comment', () => {
+			const commentUrl = 'https://github.com/owner/repo/pull/42#issuecomment-1';
+			const view = (login: string) =>
+				JSON.stringify({
+					comments: [
+						{
+							author: { login },
+							body: 'Fix this.',
+							createdAt: '2026-03-04T00:00:00Z',
+							url: commentUrl,
+						},
+					],
+				});
+
+			async function pollComment(gh: Record<string, string>) {
+				mockIsGitHubItemSeen.mockReturnValue(true);
+				mockGetGitHubItemState.mockReturnValue({
+					lastRevision: '2026-03-02T00:00:00Z',
+					fireCount: 0,
+				});
+				const config = makeConfig({ retriggerOnComments: true });
+				setupExecFile({ '--version': '2.0.0', 'pr list': JSON.stringify([updatedPR]), ...gh });
+				const cleanup = createCueGitHubPoller(config);
+				await vi.advanceTimersByTimeAsync(2100);
+				cleanup();
+				const event = (config.onEvent as ReturnType<typeof vi.fn>).mock.calls[0][0];
+				const asked = mockExecFile.mock.calls.filter(([, args]) =>
+					(args as string[]).some((arg) => arg.includes('issues/42/comments'))
+				);
+				return { comment: event.payload.new_comments[0], asked: asked.length };
+			}
+
+			it('is the account id and type GitHub gives for a login a review bot has', async () => {
+				const author = JSON.stringify({ url: commentUrl, id: 136622811, type: 'Bot' });
+				const { comment } = await pollComment({
+					'pr view': view('coderabbitai'),
+					'issues/42/comments': `${author}\n`,
+				});
+				expect(comment).toMatchObject({
+					author: 'coderabbitai',
+					authorId: 136622811,
+					authorType: 'Bot',
+				});
+			});
+
+			it('stays unverified when GitHub gives no answer that can be read', async () => {
+				const { comment, asked } = await pollComment({
+					'pr view': view('coderabbitai'),
+					'issues/42/comments': 'not json',
+				});
+				expect(asked).toBe(1);
+				expect(comment.body).toBe('Fix this.');
+				expect(comment).not.toHaveProperty('authorId');
+			});
+
+			it('leaves a rate limit to the poll, which backs off and fires nothing', async () => {
+				mockIsGitHubItemSeen.mockReturnValue(true);
+				mockGetGitHubItemState.mockReturnValue({
+					lastRevision: '2026-03-02T00:00:00Z',
+					fireCount: 0,
+				});
+				const config = makeConfig({ retriggerOnComments: true });
+				setupExecFile({
+					'--version': '2.0.0',
+					'pr list': JSON.stringify([updatedPR]),
+					'pr view': view('coderabbitai'),
+				});
+				const answer = mockExecFile.getMockImplementation()!;
+				mockExecFile.mockImplementation((cmd, args, opts, cb) =>
+					args.some((arg: string) => arg.includes('issues/42/comments'))
+						? cb(new Error('API rate limit exceeded'), '', '')
+						: answer(cmd, args, opts, cb)
+				);
+				const cleanup = createCueGitHubPoller(config);
+				await vi.advanceTimersByTimeAsync(2100);
+				cleanup();
+				expect(config.onEvent).not.toHaveBeenCalled();
+			});
+
+			it('is not asked for any other login', async () => {
+				const { comment, asked } = await pollComment({ 'pr view': view('bob') });
+				expect(asked).toBe(0);
+				expect(comment).not.toHaveProperty('authorId');
+			});
+		});
+
 		it('skips re-fire when updatedAt is unchanged from last_revision', async () => {
 			mockIsGitHubItemSeen.mockReturnValue(true);
 			mockGetGitHubItemState.mockReturnValue({

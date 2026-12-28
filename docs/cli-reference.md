@@ -3602,6 +3602,7 @@ Update global Cue settings (policy-gated via CuePolicyService)
 | `--susfactor-fail-mode <mode>`           | SusFactor fail mode: open, closed, or escalate                                                                                                                                                                               | -       |
 | `--susfactor-max-chars <n>`              | Max characters scored and injected for external bodies                                                                                                                                                                       | -       |
 | `--save-battery <boolean>`               | On battery, heartbeat, scheduled and GitHub agent work, and agent work another Cue run triggers, waits until power returns. Agents on another computer keep running. Saved for this computer, not in cue.yaml; pass it alone | -       |
+| `--injection-second-opinion <boolean>`   | Ask System One about a text the local prompt-injection screen flagged before the run is stopped. A cloud engine is sent only text of a public GitHub repository. Saved for this computer, not in cue.yaml                    | -       |
 | `--data-dir <path>`                      | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)                                                                                                                                              | -       |
 | `--json`                                 | Output as JSON (for scripting)                                                                                                                                                                                               | -       |
 | `--override <policy-id=value>`           | Explicitly override a Tier 1/2 Cue guardrail (repeatable, e.g. cue.guard.max-concurrent=8)                                                                                                                                   | `[]`    |
@@ -3615,6 +3616,7 @@ Update global Cue settings (policy-gated via CuePolicyService)
 ```bash
 maestro-cli cue settings set --max-concurrent 2 --timeout-minutes 15
 maestro-cli cue settings set --save-battery true
+maestro-cli cue settings set --injection-second-opinion true
 ```
 
 ## `maestro-cli cue run`

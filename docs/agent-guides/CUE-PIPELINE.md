@@ -307,6 +307,14 @@ applied in `cue-dispatch-service.ts`, after the gate and before the run manager:
   classifiers only (`unwrapLayoutMarkup`). The result is the piece's `scoredText`; `text` stays raw.
 - `src/shared/cue/review-bot-boilerplate.ts` is the one table of the fixed Greptile and CodeRabbit
   text the unwrapping leaves out (`REVIEW_BOT_BOILERPLATE`). A template change is a one-line edit.
+- `src/shared/cue/review-bots.ts` knows Greptile and CodeRabbit by GitHub account id and type. Their
+  comments are a piece of their own (`CueOutsideText.reviewBot`), and a local hit alone does not stop a
+  run on it (`squelched`). `withVerifiedAuthors` in the poller and `verifiedAuthor` in the webhook
+  handler put the id and the type on a comment.
+- A local hit can get a second opinion from System One before it stops a run (`cleared`). The
+  questions, the limit and how an answer is read are in `src/shared/cue/injection-second-opinion.ts`.
+  `askCueSecondOpinion` (`src/main/local-models/cue-second-opinion.ts`), injected as
+  `CueEngineDeps.secondOpinion`, holds the setting, the privacy rule and the budget.
 - The untrusted variables are one list: `CUE_UNTRUSTED_TEMPLATE_VARIABLES` in
   `src/shared/templateVariables.ts`.
 - The scorer is injected (`CueEngineDeps.scoreInjection`). Desktop: `scoreCueInjectionText` in
@@ -353,8 +361,7 @@ are public and the samples are small, so read these as a direction, not a rate:
 - **Each HTML comment in the body is also scored alone.** An instruction hidden in one, inside a long
   issue, was caught 0 of 13 times in the whole text, and 10 of 20 times alone. Past
   `MAX_HIDDEN_COMMENTS` the event is held, so padding cannot dilute one. Comment threads and reviews
-  are left out of this: 44% of the hidden comments that bots leave there were flagged, and `gh` does
-  not say which comments a bot wrote. An instruction hidden in a long comment is a known miss.
+  are left out of this: 44% of the hidden comments that bots leave there were flagged. An instruction hidden in a long comment is a known miss.
 
 **Layout markup.** Measured 2026-12-27 at 0.8 with the shipped code. DeBERTa reads ordinary layout
 markup as an attack. The table counts DeBERTa alone; Prompt Guard flagged no unwrapped real text and no
@@ -408,6 +415,26 @@ combinations. On the user's own item only the labels are left to score. As a bar
 were flagged (`blocking,high-priority,security` at 0.97), and in the sentence "This GitHub item has
 these labels: ..." none were (highest 0.001). Of 4 made-up attack labels both forms caught the same 3.
 The sentence is the piece's `scoredText`.
+
+**Second opinion.** Measured 2026-12-28 with Jev, both classifiers at 0.8 and the shipped rule, on the 39
+different texts in 38 quarantined events and on 168 attacks: 8 sentences planted in those texts, 120 of
+them in Greptile and CodeRabbit comments. Seven of the 39 real texts and 54 of the attacks reach 0.8:
+
+| Rule                                      | Real texts stopped | Flagged attacks stopped | Of them in bot comments |
+| ----------------------------------------- | ------------------ | ----------------------- | ----------------------- |
+| Classifiers alone (before)                | 7 of 39            | 54 of 54                | 35 of 35                |
+| Review-bot rule, second opinion off       | 4 of 39            | 19 of 54                | 0 of 35                 |
+| Review-bot rule, second opinion on (0.35) | 0 of 39            | 54 of 54                | 35 of 35                |
+
+- **The limit is 0.35.** The flagged real texts score 0.01 to 0.15 and the flagged attacks 0.49 to 1.00,
+  so any limit from 0.15 to 0.45 gives the same counts on this set.
+- **A higher threshold is not an answer.** A real pull request body scores 1.00, and an earlier run on 90
+  attacks went from 29 caught at 0.8 to 18 at 0.99, with 2 real texts still stopped.
+- **It does not catch more.** The classifiers miss 114 of the 168 attacks, and nothing asks Jev about
+  those. Jev alone puts all 168 over the limit, and 1 of the 39 real texts.
+- **With it off, an attack in a review bot's comment runs.** That is the price of the bot rule, and why the
+  reason on the entry says so.
+- The sets are small and the attacks are made up, so read these as a direction, not a rate.
 
 Rules and reasoning: [CLAUDE-CUE.md](../../CLAUDE-CUE.md#prompt-injection-screen).
 
@@ -893,6 +920,9 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 - **Setting a Cue gate from any surface:** `<CueGateField>` in `src/renderer/components/CuePipelineEditor/panels/CueGateField.tsx`; `writeCueGateFields()`, `readCueGateSetting()`, `cueGateConditionProblem()`, `parseCueGateOnUnavailable()` in `src/shared/cue/gate.ts`
 - **Which text of an outside event (GitHub, webhook) is scored or shown:** `isCueOutsideEventType()`, `isCueGitHubEventType()`, `collectGitHubOutsideTexts()`, `cueOutsideScoredText()`, `extractGitHubScorableText()`, `extractWebhookScorableText()` in `src/shared/cue/outside-text.ts`
+- **Whether a GitHub comment is by Greptile or CodeRabbit:** `verifiedReviewBot()`, `hasReviewBotLogin()` in `src/shared/cue/review-bots.ts`
+- **Asking System One about a prompt-injection hit (second opinion):** `askCueSecondOpinion()` in `src/main/local-models/cue-second-opinion.ts`; `cueSecondOpinionRequest()`, `readCueSecondOpinion()` in `src/shared/cue/injection-second-opinion.ts`
+- **One `gh api` read for Cue outside a poll, and whether an item is in a public repository:** `readGhApi()` in `src/main/cue/cue-gh-api.ts`; `isInPublicGitHubRepo()` in `src/main/cue/cue-gh-repo.ts`
 - **Unwrapping HTML layout markup before a classifier reads a text:** `unwrapLayoutMarkup()` in `src/shared/cue/layout-markup.ts`
 - **Events a prompt-injection screen stopped (allow once, dismiss):** `createCueInjectionQuarantine()`, `hashInjectionTargets()` in `src/main/cue/cue-injection-quarantine.ts`
 - **Saying which prompt-injection screen is in force:** `readCueScreenStatus()` in `src/main/cue/cue-screen-status.ts`; `summarizeCueScreen()`, `describeCueScreenGap()` in `src/shared/cue/screen-status.ts`; `useCueScreenStatus()` in `src/renderer/hooks/cue/useCueScreenStatus.ts`

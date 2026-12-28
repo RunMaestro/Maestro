@@ -22,6 +22,7 @@ import {
 import {
 	allowedCueInjectionRecord,
 	collectCueInjectionTargets,
+	isCueInjectionSettled,
 	ownTextCueInjectionRecord,
 	resolveCueInjectionDecision,
 	resolveCueInjectionScreen,
@@ -35,6 +36,7 @@ import {
 	type CueInjectionScreenPlan,
 	type CueInjectionTarget,
 } from '../../shared/cue/injection-screen';
+import type { CueSecondOpinion } from '../../shared/cue/injection-second-opinion';
 import { isStartedByCue } from '../../shared/cue/battery-hold';
 import {
 	cueOutsideScoredText,
@@ -163,6 +165,16 @@ export interface CueDispatchServiceDeps {
 	 * command, and one that only got the default keeps running.
 	 */
 	scoreInjection?: CueInjectionScorer;
+	/**
+	 * Reviews a local classifier's hit before it stops a run. Injected like
+	 * `scoreInjection`. Absent is the same as switched off: the hit stands.
+	 */
+	secondOpinion?: (request: {
+		text: string;
+		event: CueEvent;
+		stopsRun: boolean;
+		agentId?: string;
+	}) => Promise<CueSecondOpinion>;
 	/**
 	 * The login `gh` is signed in as on a GitHub host, or null when it cannot be
 	 * told. The screen leaves out what that account wrote. Absent or null means
@@ -412,12 +424,43 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 	}
 
 	/**
+	 * Ask for the second opinion on one flagged value. Never rejects: a throw is
+	 * no answer, so it clears nothing.
+	 */
+	async function reviewHit(
+		ownerSessionId: string,
+		sub: CueSubscription,
+		event: CueEvent,
+		target: CueInjectionTarget
+	): Promise<CueSecondOpinion> {
+		if (!deps.secondOpinion) return { verdict: 'off' };
+		try {
+			return await deps.secondOpinion({
+				text: cueOutsideScoredText(target),
+				event,
+				stopsRun: !target.reviewBot,
+				agentId: ownerSessionId,
+			});
+		} catch (error) {
+			void captureException(error, {
+				operation: 'cue:secondOpinion',
+				subscriptionName: sub.name,
+			});
+			return {
+				verdict: 'none',
+				reason: `The second opinion failed: ${error instanceof Error ? error.message : String(error)}`,
+			};
+		}
+	}
+
+	/**
 	 * Score the event's untrusted values. Never rejects: a scorer that throws
 	 * is `unavailable`, so the policy decides and no event is stranded.
 	 */
 	async function checkInjection(
 		ownerSessionId: string,
 		sub: CueSubscription,
+		event: CueEvent,
 		work: CueInjectionScreenWork
 	): Promise<CueInjectionCheck> {
 		const scorer = deps.scoreInjection;
@@ -428,13 +471,17 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 			};
 		}
 		try {
-			return await screenCueInjectionTargets(work.targets, work.plan.threshold, (target) =>
-				scorer({
-					text: cueOutsideScoredText(target),
-					variable: target.variable,
-					subscriptionName: sub.name,
-					agentId: ownerSessionId,
-				})
+			return await screenCueInjectionTargets(
+				work.targets,
+				work.plan.threshold,
+				(target) =>
+					scorer({
+						text: cueOutsideScoredText(target),
+						variable: target.variable,
+						subscriptionName: sub.name,
+						agentId: ownerSessionId,
+					}),
+				(target) => reviewHit(ownerSessionId, sub, event, target)
 			);
 		} catch (error) {
 			void captureException(error, {
@@ -496,7 +543,7 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 			run = true;
 			record = ownTextCueInjectionRecord(own);
 		} else {
-			const check = await checkInjection(ownerSessionId, sub, work);
+			const check = await checkInjection(ownerSessionId, sub, event, work);
 			({ run, warn, record } = resolveCueInjectionDecision(check, {
 				action: sub.action,
 				explicit: work.plan.explicit,
@@ -542,8 +589,11 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 			return null;
 		}
 
-		if (record.outcome === 'clean' || record.outcome === 'own-text') {
+		if (isCueInjectionSettled(record.outcome)) {
 			for (const contentHash of hashes) quarantine?.settle(refFor(contentHash));
+		}
+		if (record.outcome === 'cleared' || record.outcome === 'squelched') {
+			deps.onLog('cue', `[CUE] "${sub.name}" ${record.outcome}: ${record.reason}`);
 		}
 		if (record.outcome === 'ran-unscreened') {
 			// Always logged. The payload, which is what raises the notice, is

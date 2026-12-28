@@ -138,6 +138,28 @@ export const ENCORE_SETTINGS: SearchableSetting[] = [
 		],
 	},
 	{
+		id: 'encore-cue-second-opinion',
+		requiresEncore: 'maestroCue',
+		tab: 'encore',
+		tabLabel: 'Plugins',
+		label: 'Prompt-injection second opinion',
+		description:
+			'Ask System One about a text the local prompt-injection screen flagged before Maestro Cue stops the run',
+		keywords: [
+			'cue',
+			'prompt injection',
+			'injection screen',
+			'second opinion',
+			'false positive',
+			'system one',
+			'jev',
+			'quarantine',
+			'blocked',
+			'coderabbit',
+			'greptile',
+		],
+	},
+	{
 		id: 'encore-cue-save-battery',
 		requiresEncore: 'maestroCue',
 		tab: 'encore',

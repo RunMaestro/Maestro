@@ -217,6 +217,9 @@ export interface MaestroSettings {
 	cueHistoryRetentionDays: number;
 	// Hold Cue agent work on battery. Read by the engine on every event.
 	cueSaveBattery: boolean;
+	// Ask System One about a local prompt-injection hit before Cue stops the run.
+	// Read on every hit: the flagged text goes to that engine.
+	cueInjectionSecondOpinion: boolean;
 	// Collapse repeated Cue runs in the History panel into one row per trigger.
 	// Declared explicitly for the same reason as the retention days above.
 	groupCueEntries: boolean;

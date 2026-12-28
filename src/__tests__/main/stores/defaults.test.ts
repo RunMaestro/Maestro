@@ -218,6 +218,11 @@ describe('stores/defaults', () => {
 			expect(SETTINGS_DEFAULTS.cueSaveBattery).toBe(false);
 		});
 
+		// On, it sends flagged text to the System One engine, so nobody gets it unasked.
+		it('should leave the Cue injection second opinion off', () => {
+			expect(SETTINGS_DEFAULTS.cueInjectionSecondOpinion).toBe(false);
+		});
+
 		it('should default cueHistoryRetentionDays to the shared retention constant', () => {
 			expect(SETTINGS_DEFAULTS.cueHistoryRetentionDays).toBe(DEFAULT_CUE_HISTORY_RETENTION_DAYS);
 		});

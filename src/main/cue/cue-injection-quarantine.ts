@@ -75,17 +75,19 @@ export function createCueInjectionQuarantine(): CueInjectionQuarantine {
 				return waiver.allowed ? { verdict: 'allowed' } : null;
 			}
 			if (!prior.dismissed && prior.outcome === 'held') return null;
-			const scored =
-				prior.score === null
+			// The first decision's own words: they hold the score and any second opinion.
+			const why =
+				prior.reason ??
+				(prior.score === null
 					? ''
-					: ` It scored ${formatCueInjectionScore(prior.score)} (threshold ${formatCueInjectionScore(prior.threshold)}).`;
+					: `It scored ${formatCueInjectionScore(prior.score)} (threshold ${formatCueInjectionScore(prior.threshold)}).`);
 			return {
 				verdict: 'stopped',
 				record: {
 					outcome: prior.outcome,
 					reason: prior.dismissed
-						? `You dismissed an event with this exact text, so it did not run.${scored}`
-						: `An event with this exact text already waits for your decision on the Cue Dashboard.${scored}`,
+						? `You dismissed an event with this exact text, so it did not run. ${why}`.trim()
+						: `An event with this exact text already waits for your decision on the Cue Dashboard. ${why}`.trim(),
 					...(prior.score === null ? {} : { score: prior.score }),
 					threshold: prior.threshold,
 				},

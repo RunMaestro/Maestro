@@ -3937,7 +3937,7 @@ maestro-cli cue quarantine list                # events the prompt-injection scr
 maestro-cli cue settings get                   # merged global Cue settings, safety limits included
 ```
 
-`cue policy` manages presets, rules, overrides (waivers), held runs, and the audit trail. `cue quarantine` lists, allows once, and dismisses the events a prompt-injection screen stopped, and `cue quarantine status` says which screen is in force (`cue susfactor` still works as the old name). `cue settings` reads and sets global Cue settings. See [Cue Safety and Limits](./maestro-cue-safety#from-the-cli) for every subcommand and the inline approval flags.
+`cue policy` manages presets, rules, overrides (waivers), held runs, and the audit trail. `cue quarantine` lists, allows once, and dismisses the events a prompt-injection screen stopped, and `cue quarantine status` says which screen is in force (`cue susfactor` still works as the old name). `cue settings` reads and sets global Cue settings. `cue settings set --injection-second-opinion true` asks System One about a flagged text before the run is stopped (see [Second opinion](./maestro-cue-safety#second-opinion)). See [Cue Safety and Limits](./maestro-cue-safety#from-the-cli) for every subcommand and the inline approval flags.
 
 ## Director's Notes
 

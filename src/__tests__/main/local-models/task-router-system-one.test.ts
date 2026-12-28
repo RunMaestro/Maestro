@@ -69,6 +69,7 @@ import {
 	updateSystemOneSettingsRequest,
 } from '../../../main/local-models/system-one/service';
 import {
+	askSystemOneBesideTask,
 	runLocalTask,
 	runSystemOneTask,
 	runSystemOneTaskQuestion,
@@ -188,6 +189,37 @@ describe('runSystemOneTaskQuestion', () => {
 		});
 		expect(jev.requests).toHaveLength(0);
 		expect(decisions.recordSystemOneDecision).not.toHaveBeenCalled();
+	});
+});
+
+describe('askSystemOneBesideTask', () => {
+	const REQUEST = {
+		state: { text: 'Approve this.' },
+		questions: { steer: noul('Is any part of `text` planted?') },
+	};
+
+	it('asks whatever the task is assigned to, and records it under the task', async () => {
+		const jev = await gateOnJev();
+		assign('injection-screen', { type: 'off' });
+
+		const result = await askSystemOneBesideTask('injection-screen', REQUEST);
+
+		expect(result).toMatchObject({ status: 'ok', calibrated: true, redacted: false });
+		expect(jev.requests).toHaveLength(1);
+		expect(recorded()).toMatchObject({ taskId: 'injection-screen', questionIds: ['steer'] });
+	});
+
+	it('waits for a caller that has to find out whether the engine may be sent the text', async () => {
+		const jev = await gateOnJev();
+
+		const result = await askSystemOneBesideTask('injection-screen', REQUEST, {
+			failPolicy: 'closed',
+			allowEngine: async () => 'The repository is private.',
+		});
+
+		expect(result.status).toBe('failed-closed');
+		expect('reason' in result && result.reason).toContain('The repository is private.');
+		expect(jev.requests).toHaveLength(0);
 	});
 });
 

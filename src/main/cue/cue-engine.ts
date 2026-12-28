@@ -103,7 +103,7 @@ import type {
 } from './cue-run-manager';
 import { createCueDispatchService } from './cue-dispatch-service';
 import { createCueInjectionQuarantine } from './cue-injection-quarantine';
-import type { CueDispatchService } from './cue-dispatch-service';
+import type { CueDispatchService, CueDispatchServiceDeps } from './cue-dispatch-service';
 import {
 	createCueBatteryHold,
 	type CueBatteryHold,
@@ -342,6 +342,12 @@ export interface CueEngineDeps {
 	 * `resolveCueInjectionDecision`).
 	 */
 	scoreInjection?: CueInjectionScorer;
+	/**
+	 * Reviews a local classifier's hit before it stops a run (the user's
+	 * `cueInjectionSecondOpinion` setting). The desktop passes
+	 * `askCueSecondOpinion`. Omitted means every hit stands.
+	 */
+	secondOpinion?: CueDispatchServiceDeps['secondOpinion'];
 	/**
 	 * The login `gh` is signed in as on a GitHub host, so the injection screen
 	 * does not score what the user wrote. The desktop passes `lookupGhLogin`.
@@ -1033,6 +1039,7 @@ export class CueEngine {
 				this.maybeSelfDestructOnce(gated.ownerSessionId, result, gated.subscription.name);
 			},
 			scoreInjection: deps.scoreInjection,
+			secondOpinion: deps.secondOpinion,
 			lookupGitHubLogin: deps.lookupGitHubLogin,
 			injectionQuarantine: createCueInjectionQuarantine(),
 			onInjectionBlocked: (blocked) => {

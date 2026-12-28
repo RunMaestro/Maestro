@@ -2074,6 +2074,8 @@ app
 				require('./local-models/cue-gate') as typeof import('./local-models/cue-gate');
 			const { scoreCueInjectionText } =
 				require('./local-models/cue-injection-screen') as typeof import('./local-models/cue-injection-screen');
+			const { askCueSecondOpinion } =
+				require('./local-models/cue-second-opinion') as typeof import('./local-models/cue-second-opinion');
 			const { lookupGhLogin } =
 				require('./cue/cue-gh-account') as typeof import('./cue/cue-gh-account');
 			const { hostVisibleProjectRoot } =
@@ -2458,6 +2460,9 @@ app
 				scoreInjection: scoreCueInjectionText,
 				// What the user wrote on GitHub is not outside text, so it is not scored.
 				lookupGitHubLogin: lookupGhLogin,
+				// A local hit is reviewed by System One before it stops a run, when the
+				// user turned that on (`cueInjectionSecondOpinion`).
+				secondOpinion: askCueSecondOpinion,
 				// An SSH agent, or one hosted by another Maestro, works on that computer.
 				isAgentElsewhere: (id) => {
 					const agent = getLiveSessions().find((session) => session.id === id);

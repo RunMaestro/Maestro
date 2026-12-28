@@ -571,6 +571,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'cue settings set': [
 		'maestro-cli cue settings set --max-concurrent 2 --timeout-minutes 15',
 		'maestro-cli cue settings set --save-battery true',
+		'maestro-cli cue settings set --injection-second-opinion true',
 	],
 	'cue run list': ['maestro-cli cue run list --json'],
 	'cue run stop': ['maestro-cli cue run stop <run-id> --json'],

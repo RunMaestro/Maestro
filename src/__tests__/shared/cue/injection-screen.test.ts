@@ -34,6 +34,7 @@ import {
 	substituteTemplateVariables,
 	type TemplateContext,
 } from '../../../shared/templateVariables';
+import type { CueSecondOpinion } from '../../../shared/cue/injection-second-opinion';
 import type { CueEvent, CueSubscription } from '../../../shared/cue';
 import {
 	systemOneQuestionsProblem,
@@ -438,6 +439,102 @@ describe('screenCueInjectionTargets', () => {
 	});
 });
 
+describe('a local hit and its second opinion', () => {
+	const item: CueInjectionTarget = { variable: 'CUE_GH_BODY', description: 'body', text: 'a' };
+	const botComments: CueInjectionTarget = {
+		variable: 'CUE_NEW_COMMENTS',
+		description: 'new CodeRabbit comments',
+		text: 'b',
+		reviewBot: 'CodeRabbit',
+	};
+	const attack: CueSecondOpinion = { verdict: 'attack', score: 0.7, engineLabel: 'Jev' };
+	const clear: CueSecondOpinion = { verdict: 'clear', score: 0.1, engineLabel: 'Jev' };
+	const none: CueSecondOpinion = { verdict: 'none', reason: 'Jev timed out.' };
+	const off: CueSecondOpinion = { verdict: 'off' };
+
+	/** What becomes of targets that all score 0.95 locally, each with its own opinion. */
+	async function decide(cases: Array<[CueInjectionTarget, CueSecondOpinion]>, local = true) {
+		const opinions = new Map(cases);
+		const secondOpinion = vi.fn(async (target: CueInjectionTarget) => opinions.get(target)!);
+		const check = await screenCueInjectionTargets(
+			cases.map(([target]) => target),
+			0.8,
+			async () => ({ status: 'scored', score: 0.95, ...(local ? { local: true as const } : {}) }),
+			secondOpinion
+		);
+		const decision = resolveCueInjectionDecision(check, {
+			action: undefined,
+			explicit: false,
+			outside: true,
+			threshold: 0.8,
+		});
+		return { ...decision, secondOpinion };
+	}
+
+	it('stops the run unless the opinion clears it', async () => {
+		for (const opinion of [attack, none, off]) {
+			const { run, record } = await decide([[item, opinion]]);
+			expect(run, opinion.verdict).toBe(false);
+			expect(record.outcome).toBe('blocked');
+		}
+		const { run, record } = await decide([[item, clear]]);
+		expect(run).toBe(true);
+		expect(record).toMatchObject({ outcome: 'cleared', score: 0.95, secondOpinionScore: 0.1 });
+	});
+
+	it('stops a review bot comment only when the opinion confirms the hit', async () => {
+		expect((await decide([[botComments, attack]])).record.outcome).toBe('blocked');
+		expect((await decide([[botComments, clear]])).record.outcome).toBe('cleared');
+		for (const opinion of [none, off]) {
+			const { run, record } = await decide([[botComments, opinion]]);
+			expect(run, opinion.verdict).toBe(true);
+			expect(record.outcome).toBe('squelched');
+			expect(record.reason).toContain("review bot's comments");
+		}
+	});
+
+	it('keeps the full rule for a text beside a squelched one', async () => {
+		const { run, record } = await decide([
+			[botComments, off],
+			[item, off],
+		]);
+		expect(run).toBe(false);
+		expect(record).toMatchObject({ outcome: 'blocked', variable: 'CUE_GH_BODY' });
+	});
+
+	it('names both scores, or why there is only one', async () => {
+		expect((await decide([[item, attack]])).record.reason).toMatch(
+			/0\.95.*Jev, confirmed it at 0\.70/
+		);
+		expect((await decide([[item, clear]])).record.reason).toMatch(
+			/0\.95.*Jev, cleared it at 0\.10/
+		);
+		expect((await decide([[item, none]])).record.reason).toContain('Jev timed out.');
+		const both = await decide([
+			[item, clear],
+			[botComments, off],
+		]);
+		expect(both.record.outcome).toBe('squelched');
+		expect(both.record.reason).toMatch(/cleared it.*second opinion is off/);
+	});
+
+	it("does not ask System One to review System One's own score", async () => {
+		for (const target of [item, botComments]) {
+			const { run, secondOpinion } = await decide([[target, clear]], false);
+			expect(run).toBe(false);
+			expect(secondOpinion).not.toHaveBeenCalled();
+		}
+	});
+
+	it('does not let an opinion vouch for a text the screen cannot', async () => {
+		const { run, secondOpinion } = await decide([
+			[{ ...botComments, unscorable: 'Too many hidden comments.' }, clear],
+		]);
+		expect(run).toBe(false);
+		expect(secondOpinion).not.toHaveBeenCalled();
+	});
+});
+
 describe('resolveCueInjectionDecision', () => {
 	const body = { variable: 'CUE_GH_BODY', description: 'pull request or issue body' };
 	const flagged: CueInjectionCheck = { status: 'flagged', ...body, score: 0.934 };
@@ -628,7 +725,12 @@ describe('injection record', () => {
 	it('keeps only the fields that have the right type', () => {
 		expect(
 			readCueInjectionRecord({
-				[CUE_INJECTION_PAYLOAD_KEY]: { outcome: 'ran-unscreened', reason: 5, score: 'high' },
+				[CUE_INJECTION_PAYLOAD_KEY]: {
+					outcome: 'ran-unscreened',
+					reason: 5,
+					score: 'high',
+					secondOpinionScore: '0.1',
+				},
 			})
 		).toEqual({ outcome: 'ran-unscreened', reason: '' });
 	});

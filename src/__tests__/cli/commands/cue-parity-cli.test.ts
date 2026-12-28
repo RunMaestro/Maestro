@@ -232,6 +232,25 @@ describe('maestro-cli cue settings get|set', () => {
 		);
 	});
 
+	it('saves --injection-second-opinion for this computer, off until it is set', async () => {
+		await seedTwoProjectSessions();
+		type Output = { saveBattery: boolean; injectionSecondOpinion: boolean };
+
+		await cueSettingsGet({ dataDir, json: true });
+		expect(stdoutJson<Output>().injectionSecondOpinion).toBe(false);
+
+		clearOutput();
+		await cueSettingsSet({ dataDir, injectionSecondOpinion: 'true', json: true });
+		expect(stdoutJson()).toEqual({ ok: true, injectionSecondOpinion: true });
+
+		clearOutput();
+		await cueSettingsGet({ dataDir, json: true });
+		expect(stdoutJson<Output>()).toMatchObject({
+			saveBattery: false,
+			injectionSecondOpinion: true,
+		});
+	});
+
 	it('exits with InvalidUsage when no setting flags are passed', async () => {
 		await expectExitCode(() => cueSettingsSet({ dataDir, json: true }), ExitCode.InvalidUsage);
 		expect(stdoutJson<{ code: string }>().code).toBe('INVALID_USAGE');
