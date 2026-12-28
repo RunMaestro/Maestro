@@ -140,4 +140,42 @@ describe('Reader', () => {
 		);
 		expect(screen.queryByRole('status')).toBeNull();
 	});
+
+	it('ignores late test results when saved reader settings change mid-probe', async () => {
+		let resolveProbe!: (result: PianolaReaderTestResult) => void;
+		const testReader = vi.fn<() => Promise<PianolaReaderTestResult>>(
+			() =>
+				new Promise((resolve) => {
+					resolveProbe = resolve;
+				})
+		);
+
+		const { rerender } = render(
+			<Reader
+				supervisor={makeSupervisor(
+					{ mode: 'custom', provider: 'codex', model: 'gpt-5.4' },
+					vi.fn(),
+					testReader
+				)}
+				decisions={[]}
+			/>
+		);
+
+		fireEvent.click(screen.getByRole('button', { name: 'Test reader' }));
+		expect(screen.getByRole('button', { name: 'Testing...' })).toBeDisabled();
+
+		// User switches saved reader before the first probe resolves
+		rerender(
+			<Reader
+				supervisor={makeSupervisor({ mode: 'local', model: 'qwen3:8b' }, vi.fn(), testReader)}
+				decisions={[]}
+			/>
+		);
+		expect(screen.getByRole('button', { name: 'Test reader' })).toBeEnabled();
+
+		// Late result from reader A must not appear beneath reader B
+		resolveProbe({ ok: true, readerName: 'Codex (gpt-5.4)', latencyMs: 1500 });
+		await new Promise((r) => setTimeout(r, 20));
+		expect(screen.queryByRole('status')).toBeNull();
+	});
 });

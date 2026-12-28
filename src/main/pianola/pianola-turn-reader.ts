@@ -22,6 +22,7 @@ import {
 	hasInvalidLocalEndpoint,
 	normalizeLocalEndpoint,
 	PIANOLA_READER_SETTING,
+	READER_PROBE_TIMEOUT_MS,
 	readReaderSetting,
 	resolveReaderChoice,
 	type PianolaReaderChoice,
@@ -52,6 +53,7 @@ export {
 	hasInvalidLocalEndpoint,
 	normalizeLocalEndpoint,
 	PIANOLA_READER_SETTING,
+	READER_PROBE_TIMEOUT_MS,
 	readReaderSetting,
 	resolveReaderChoice,
 	type PianolaReaderChoice,
@@ -75,7 +77,8 @@ const isSilence = (error: unknown): boolean =>
 async function askCli(
 	choice: Extract<PianolaReaderChoice, { mode: 'cli' }>,
 	input: MemoryCliInput,
-	deps: TurnReaderDeps
+	deps: TurnReaderDeps,
+	timeoutMs = READ_TIMEOUT_MS
 ): Promise<{ content: string; cost?: number }> {
 	const found = choice.path
 		? { path: choice.path, model: '' }
@@ -99,9 +102,9 @@ async function askCli(
 				env: { ...deps.environment(choice.provider), ...invocation.env },
 			},
 			workspace,
-			READ_TIMEOUT_MS
+			timeoutMs
 		);
-		if (result.exitCode !== 0 && Date.now() - startedAt >= READ_TIMEOUT_MS)
+		if (result.exitCode !== 0 && Date.now() - startedAt >= timeoutMs)
 			throw new SilentReader(`${getAgentDisplayName(choice.provider)} did not answer in time`);
 		if (result.exitCode !== 0)
 			throw new Error(`${getAgentDisplayName(choice.provider)} stopped with ${result.exitCode}`);
@@ -114,9 +117,10 @@ async function askCli(
 
 async function askLocal(
 	choice: Extract<PianolaReaderChoice, { mode: 'local' }>,
-	input: MemoryCliInput
+	input: MemoryCliInput,
+	timeoutMs = READ_TIMEOUT_MS
 ): Promise<{ content: string; cost: number }> {
-	return askLocalEndpoint(choice.endpoint, choice.model, input, READ_TIMEOUT_MS);
+	return askLocalEndpoint(choice.endpoint, choice.model, input, timeoutMs);
 }
 
 let lastProblem: string | undefined;
@@ -135,10 +139,13 @@ export async function askReader(
 	deps: TurnReaderDeps,
 	system: string,
 	user: string,
-	schema: Record<string, unknown>
+	schema: Record<string, unknown>,
+	options?: { timeoutMs?: number; retryOnSilence?: boolean }
 ): Promise<{ content: string; cost?: number } | null> {
 	const choice = deps.choice();
 	if (!choice) return null;
+	const timeoutMs = options?.timeoutMs ?? READ_TIMEOUT_MS;
+	const retryOnSilence = options?.retryOnSilence ?? true;
 	const input: MemoryCliInput = {
 		system,
 		user,
@@ -148,15 +155,15 @@ export async function askReader(
 	};
 	const ask = (): Promise<{ content: string; cost?: number }> =>
 		choice.mode === 'local'
-			? askLocal(choice, input)
-			: askCli(choice, input, deps).catch((error: unknown) => {
+			? askLocal(choice, input, timeoutMs)
+			: askCli(choice, input, deps, timeoutMs).catch((error: unknown) => {
 					if (choice.fallback === undefined || isSilence(error)) throw error;
-					return askCli({ ...choice, model: choice.fallback }, input, deps);
+					return askCli({ ...choice, model: choice.fallback }, input, deps, timeoutMs);
 				});
 	const startedAt = Date.now();
 	try {
 		const answer = await ask().catch((error: unknown) => {
-			if (!isSilence(error)) throw error;
+			if (!retryOnSilence || !isSilence(error)) throw error;
 			return ask();
 		});
 		lastProblem = undefined;
@@ -210,7 +217,13 @@ export async function testTurnReader(deps: TurnReaderDeps): Promise<PianolaReade
 		};
 	}
 	const startedAt = Date.now();
-	const answer = await askReader(deps, READER_PROBE_SYSTEM, READER_PROBE_USER, TURN_READING_SCHEMA);
+	const answer = await askReader(
+		deps,
+		READER_PROBE_SYSTEM,
+		READER_PROBE_USER,
+		TURN_READING_SCHEMA,
+		{ timeoutMs: READER_PROBE_TIMEOUT_MS, retryOnSilence: false }
+	);
 	const latencyMs = Date.now() - startedAt;
 	if (!answer) {
 		return {

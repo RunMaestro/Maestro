@@ -15,6 +15,7 @@ import { MEMORY_CLI_PROVIDER_IDS } from '../../shared/pianola/memory';
 import {
 	hasInvalidLocalEndpoint,
 	isMemoryCliProvider,
+	READER_PROBE_TIMEOUT_MS,
 	type PianolaReaderSetting,
 	type PianolaReaderState,
 	type PianolaReaderTestResult,
@@ -36,14 +37,25 @@ import { ensurePianolaEnabled } from './pianola';
 
 /** Longer than the minute the owner has to answer the dialog. */
 const OWNER_WAIT_MS = 70_000;
+/** Covers the bounded reader probe timeout plus CLI/IPC overhead so the CLI never times out early. */
+const READER_TEST_WAIT_MS = READER_PROBE_TIMEOUT_MS + 15_000;
 
 async function invoke<T>(options: CliJsonOption, channel: string, ...args: unknown[]): Promise<T> {
+	return invokeWithTimeout<T>(options, OWNER_WAIT_MS, channel, ...args);
+}
+
+async function invokeWithTimeout<T>(
+	options: CliJsonOption,
+	timeoutMs: number,
+	channel: string,
+	...args: unknown[]
+): Promise<T> {
 	try {
 		const response = await withMaestroClient((client) =>
 			client.sendCommand<{ ok: boolean; error?: string; result: T }>(
 				{ type: 'bridge.invoke', channel, args },
 				'bridge.response',
-				OWNER_WAIT_MS
+				timeoutMs
 			)
 		);
 		if (response.ok) return response.result;
@@ -206,7 +218,11 @@ export async function pianolaWatchAll(
 export async function pianolaReader(options: CliJsonOption & { test?: boolean }): Promise<void> {
 	ensurePianolaEnabled(options.json);
 	if (options.test) {
-		const result = await invoke<PianolaReaderTestResult>(options, 'pianola:test-reader');
+		const result = await invokeWithTimeout<PianolaReaderTestResult>(
+			options,
+			READER_TEST_WAIT_MS,
+			'pianola:test-reader'
+		);
 		if (!result.ok) {
 			if (options.json) {
 				console.log(JSON.stringify({ success: false, ...result }));

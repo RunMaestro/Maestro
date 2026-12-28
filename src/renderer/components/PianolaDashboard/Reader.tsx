@@ -1,6 +1,6 @@
 /** Which model reads finished turns, what that cost today, and what Pianola learned from it. */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
 import { formatCost } from '../../../shared/formatters';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
@@ -64,10 +64,19 @@ export function Reader({
 	const [localEndpoint, setLocalEndpoint] = useState(savedEndpoint);
 	const [testing, setTesting] = useState(false);
 	const [testResult, setTestResult] = useState<PianolaReaderTestResult | null>(null);
+	const testSeqRef = useRef(0);
+	useEffect(
+		() => () => {
+			testSeqRef.current += 1;
+		},
+		[]
+	);
 	// Depend on primitive saved values rather than the polled `setting` object reference
 	// so 4-second supervisor polls never wipe unsaved edits in progress.
 	useEffect(() => {
+		testSeqRef.current += 1;
 		setMode(savedMode);
+		setTesting(false);
 		setTestResult(null);
 		if (savedMode === 'custom') {
 			setCustomProvider(savedProvider);
@@ -86,12 +95,14 @@ export function Reader({
 	};
 	const runTest = async (): Promise<void> => {
 		if (!testReader || testing) return;
+		const seq = ++testSeqRef.current;
 		setTesting(true);
 		setTestResult(null);
 		try {
-			setTestResult(await testReader());
+			const result = await testReader();
+			if (testSeqRef.current === seq) setTestResult(result);
 		} finally {
-			setTesting(false);
+			if (testSeqRef.current === seq) setTesting(false);
 		}
 	};
 	return (
