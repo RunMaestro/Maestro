@@ -2277,7 +2277,7 @@ On phones the on-screen keyboard covers the bottom of the layout viewport, hidin
 
 - Compares the `#root` height (100dvh) to `visualViewport.height`; a shrink past a 50px threshold reads as a keyboard and reports the eaten pixel height as `keyboardOffset`. Never use `window.innerHeight` for this: iOS WebKit shrinks it when it pans the page to a focused field.
 - Recomputes on the viewport's `resize` and `scroll` events; cleans up its listeners on unmount.
-- While the keyboard is up it scrolls the page back to 0. The shell padding already lifts the input, so the iOS focus pan would move it a second time, off the top of the screen. A pinch-zoomed page is left alone.
+- While the keyboard is up it scrolls the page back to 0. The shell padding already lifts the input, so the iOS focus pan would move it a second time, off the top of the screen. A pinch-zoomed page is left alone, and so is a focused field inside a `position: fixed` layer (dialog, sheet, drawer): the padding does not lift those, so the pan is what reveals the field.
 
 The app shell in `App.tsx` publishes the offset as a CSS custom property, and `.maestro-app-shell` consumes it as bottom padding (scoped to `html[data-runtime='web-desktop']`, so the native app is untouched):
 

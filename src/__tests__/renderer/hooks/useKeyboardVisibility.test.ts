@@ -212,6 +212,36 @@ describe('useKeyboardVisibility', () => {
 		expect(result.current.keyboardOffset).toBe(300);
 	});
 
+	it('keeps the pan for a field in a dialog, and undoes it once focus leaves', () => {
+		const dialog = document.createElement('div');
+		dialog.style.position = 'fixed';
+		const dialogField = document.createElement('input');
+		dialog.appendChild(dialogField);
+		const composer = document.createElement('textarea');
+		document.body.append(dialog, composer);
+		setInnerHeight(800);
+		const vp = createFakeViewport(800);
+		setVisualViewport(vp);
+		const { unmount } = renderHook(() => useKeyboardVisibility());
+
+		dialogField.focus();
+		act(() => {
+			vp.height = 500;
+			vp.offsetTop = 300;
+			vp.dispatch('resize');
+			vp.dispatch('scroll');
+		});
+		expect(window.scrollTo).not.toHaveBeenCalled();
+
+		// The keyboard stays up, so no viewport event follows.
+		composer.focus();
+		expect(window.scrollTo).toHaveBeenCalledWith(0, 0);
+
+		unmount();
+		dialog.remove();
+		composer.remove();
+	});
+
 	it('leaves a pinch-zoomed page alone', () => {
 		setInnerHeight(800);
 		const vp = createFakeViewport(800);
