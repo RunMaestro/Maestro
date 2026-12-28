@@ -9,12 +9,11 @@
 /**
  * CLI flags for Grok wizard discovery spawns.
  *
- * Do NOT add `--permission-mode plan` here: discovery needs read/fetch
- * (package.json, GitHub URLs). Plan mode blocks those paths. Caps turns and
- * bans subagents so silent tool loops cannot freeze the UI (Grok emits no
- * tool events on streaming-json). `--always-approve` avoids headless
- * permission hangs. Residual: model can still write under cwd within the turn
- * budget (no verified tool allowlist on Grok CLI yet).
+ * Caps turns and bans subagents so silent tool loops cannot freeze the UI (Grok
+ * emits no tool events on streaming-json). `--always-approve` avoids headless
+ * permission hangs; it does not lift the plan mode that a read-only interview
+ * adds (see wizardInterview.ts). Verified on grok 0.2.93 and 1.0.116: with both,
+ * file reads, grep and list_dir run, and writes and shell commands are refused.
  */
 export const GROK_WIZARD_DISCOVERY_ARGS: readonly string[] = [
 	'--always-approve',

@@ -14,6 +14,7 @@ import type { InlineWizardMessage } from '../hooks/batch/inlineWizard/types';
 import type { ExistingDocument as BaseExistingDocument } from '../utils/existingDocsDetector';
 import { logger } from '../utils/logger';
 import { CLAUDE_WIZARD_INTERVIEW_ARGS } from '../utils/claudeWizard';
+import { wizardInterviewSpawnFields } from '../utils/wizardInterview';
 import { extractGrokTextFromJsonl, GROK_WIZARD_DISCOVERY_ARGS } from '../utils/grokWizard';
 import {
 	parseStructuredOutput,
@@ -582,28 +583,6 @@ function buildArgsForAgent(agent: any): string[] {
 			return [...(agent.args || [])];
 		}
 
-		case 'opencode': {
-			// Return base args plus read-only restriction for wizard conversations.
-			// The IPC handler's buildAgentArgs() adds batchModePrefix, jsonOutputArgs,
-			// and workingDirArgs automatically when a prompt is present.
-			const args = [...(agent.args || [])];
-
-			// Add read-only mode: '--agent plan'
-			if (agent.readOnlyArgs) {
-				args.push(...agent.readOnlyArgs);
-			}
-
-			return args;
-		}
-
-		case 'copilot-cli': {
-			const args = [...(agent.args || [])];
-			if (agent.readOnlyArgs) {
-				args.push(...agent.readOnlyArgs);
-			}
-			return args;
-		}
-
 		case 'grok': {
 			// Shared discovery caps (always-approve, max-turns, no-subagents).
 			// Leave batch/json/cwd/prompt out - IPC buildAgentArgs adds those.
@@ -876,6 +855,7 @@ export async function sendWizardMessage(
 					command: commandToUse,
 					args: argsForSpawn,
 					prompt: fullPrompt,
+					...wizardInterviewSpawnFields(agent),
 					// Images the user attached to this message. The composer staged them
 					// and the history shows them; without this they never reached the
 					// provider. The main process delivers them locally and over SSH.

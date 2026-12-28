@@ -30,6 +30,7 @@ import { wizardDebugLogger } from './phaseGenerator';
 import { agentNotInstalledMessage } from '../../../../shared/agentInstall';
 import { getPlatform } from '../../../utils/platformUtils';
 import { CLAUDE_WIZARD_INTERVIEW_ARGS } from '../../../utils/claudeWizard';
+import { wizardInterviewSpawnFields } from '../../../utils/wizardInterview';
 import { extractGrokTextFromJsonl, GROK_WIZARD_DISCOVERY_ARGS } from '../../../utils/grokWizard';
 import {
 	getClaudeTokenSourceFields,
@@ -723,6 +724,7 @@ class ConversationManager {
 					command: commandToUse,
 					args: argsForSpawn,
 					prompt: prompt,
+					...wizardInterviewSpawnFields(agent),
 					// Images attached to this message. The main process delivers them
 					// per provider (stream-json, -i temp files) locally and over SSH.
 					...(images && images.length > 0 ? { images } : {}),
@@ -829,11 +831,6 @@ class ConversationManager {
 				// Add base args (if any) - batchModePrefix will be added by buildAgentArgs
 				args.push(...(agent.args || []));
 
-				// Add batch mode args: '--dangerously-bypass-approvals-and-sandbox', '--skip-git-repo-check'
-				if (agent.batchModeArgs) {
-					args.push(...agent.batchModeArgs);
-				}
-
 				// Add JSON output: '--json'
 				if (agent.jsonOutputArgs) {
 					args.push(...agent.jsonOutputArgs);
@@ -858,15 +855,11 @@ class ConversationManager {
 			}
 
 			case 'copilot-cli': {
-				// Copilot: base args + JSON output format + read-only enforcement
+				// Copilot: base args + JSON output format
 				const args = [...(agent.args || [])];
 
 				if (agent.jsonOutputArgs) {
 					args.push(...agent.jsonOutputArgs);
-				}
-
-				if (agent.readOnlyArgs) {
-					args.push(...agent.readOnlyArgs);
 				}
 
 				return args;
