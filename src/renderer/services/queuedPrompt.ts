@@ -237,6 +237,8 @@ export interface QueuedPromptOptions {
 	 * a page that said `@Backend` cannot consult that agent.
 	 */
 	designPickPageText?: string[];
+	/** Agent-only text ahead of the message, never shown in a transcript (`QueuedItem.agentContext`). */
+	agentContext?: string;
 }
 
 /**
@@ -266,6 +268,7 @@ export function buildQueuedMessageItem({
 	designPickPageText,
 	automated,
 	typed,
+	agentContext,
 }: QueuedPromptOptions): QueuedItem {
 	const commandText = slashCommand ? text.trim() : undefined;
 	const firstWhitespace = commandText?.search(/\s/) ?? -1;
@@ -300,6 +303,7 @@ export function buildQueuedMessageItem({
 		// Kept on the item so an edit cannot re-plan what this opted out of.
 		...(!planMentions && { mentionsDisabled: true }),
 		...(automated && { automated: true }),
+		...(agentContext && { agentContext }),
 		...typedFields(typed, slashCommand ? undefined : text),
 	};
 	if (item.type === 'command' && session.toolType === 'grok') {
@@ -360,7 +364,14 @@ function matchSlashCommand(
 export function enqueuePromptForTab(
 	options: Pick<
 		QueuedPromptOptions,
-		'text' | 'images' | 'slashCommand' | 'mentionRouting' | 'planMentions' | 'automated' | 'typed'
+		| 'text'
+		| 'images'
+		| 'slashCommand'
+		| 'mentionRouting'
+		| 'planMentions'
+		| 'automated'
+		| 'typed'
+		| 'agentContext'
 	> & {
 		sessionId: string;
 		tabId: string;
@@ -378,6 +389,7 @@ export function enqueuePromptForTab(
 		planMentions,
 		automated,
 		typed,
+		agentContext,
 	} = options;
 	const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
 	if (!session) return null;
@@ -398,6 +410,7 @@ export function enqueuePromptForTab(
 		planMentions,
 		automated,
 		typed,
+		agentContext,
 	});
 	const item: QueuedItem = command
 		? { ...message, commandDescription: command.description }
