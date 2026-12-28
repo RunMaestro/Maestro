@@ -89,6 +89,9 @@ import type { ThroughputRecord } from '../../shared/throughputLevels';
 import type { TokenHourPeaks, TokenSpeedSample, TokenSpeedSource } from '../../shared/tokenSpeed';
 import {
 	getTokenTotalsByAgentType,
+	getTranscriptTokenTotals,
+	setTranscriptTokenTotals,
+	type StoredTranscriptTokenTotals,
 	getQueryBusyIntervals,
 	incrementActivityCounter,
 	getActivityCounts,
@@ -1253,6 +1256,16 @@ export class StatsDB {
 	/** Lifetime token and cost totals per provider, over every recorded turn. */
 	getTokenTotalsByAgentType(): AgentTypeTokenTotals[] {
 		return getTokenTotalsByAgentType(this.database);
+	}
+
+	/** The last token totals counted from transcripts, or null before the first count. */
+	getTranscriptTokenTotals(): StoredTranscriptTokenTotals | null {
+		return getTranscriptTokenTotals(this.database);
+	}
+
+	/** Replace the token totals counted from transcripts. */
+	setTranscriptTokenTotals(totals: StoredTranscriptTokenTotals): void {
+		setTranscriptTokenTotals(this.database, totals);
 	}
 
 	/** Recorded turns overlapping `[sinceMs, now)`, as busy intervals per agent. */

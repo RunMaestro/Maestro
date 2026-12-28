@@ -34,10 +34,20 @@ export const LEADERBOARD_MAX_PROVIDERS = 20;
  * - 1 (sent without the field): raw provider counts. Codex and Grok report
  *   cache reads inside input, so input + cache read counted each hit twice.
  * - 2: `inputTokens` never includes cache reads, for every provider.
+ * - 3: Claude Code and Codex are counted from the transcripts of the
+ *   conversations Maestro ran. Their `query_events` rows, summed before, hold a
+ *   resumed conversation's running total as one turn in older builds, so a
+ *   conversation could count many times over.
  */
-export const LEADERBOARD_TOKEN_ACCOUNTING_VERSION = 2;
+export const LEADERBOARD_TOKEN_ACCOUNTING_VERSION = 3;
 
-/** Token and cost totals, as summed from `query_events`. */
+/**
+ * Providers whose tokens come from transcripts (version 3 above). Every other
+ * provider is summed from its recorded turns, which always held one turn each.
+ */
+const TRANSCRIPT_COUNTED_PROVIDERS: ReadonlySet<string> = new Set(['claude-code', 'codex']);
+
+/** Token and cost totals. */
 export interface TokenTotals {
 	inputTokens: number;
 	outputTokens: number;
@@ -47,9 +57,13 @@ export interface TokenTotals {
 	costUsd: number;
 }
 
-/** Lifetime totals for one provider (`query_events.agent_type`). */
-export interface AgentTypeTokenTotals extends TokenTotals {
+/** Lifetime totals for one provider. */
+export interface ProviderTokenTotals extends TokenTotals {
 	agentType: string;
+}
+
+/** Lifetime totals for one provider, as summed from its `query_events` rows. */
+export interface AgentTypeTokenTotals extends ProviderTokenTotals {
 	/** Turns that reported any usage. */
 	pricedTurns: number;
 }
@@ -60,7 +74,7 @@ export interface LeaderboardTokenUsage extends TokenTotals {
 	accountingVersion: number;
 	pricedTurns: number;
 	/** Per provider, most tokens first. */
-	byProvider?: Array<TokenTotals & { agentType: string }>;
+	byProvider?: ProviderTokenTotals[];
 }
 
 /**
@@ -124,12 +138,36 @@ function roundUsd(usd: number): number {
 }
 
 /**
- * Lifetime token usage for a submission, from per-provider totals, or null when
- * nothing was recorded. A provider row with a non-finite or negative figure is
- * dropped whole rather than sent half-wrong.
+ * One row per provider: `transcripts` for the providers counted from them (their
+ * input is already free of cache reads), `recorded` for the rest. The turn count
+ * is always the recorded one.
  */
-export function leaderboardTokenUsage(rows: AgentTypeTokenTotals[]): LeaderboardTokenUsage | null {
-	const valid = rows
+function mergeTokenSources(
+	recorded: AgentTypeTokenTotals[],
+	transcripts: ProviderTokenTotals[]
+): AgentTypeTokenTotals[] {
+	const turns = new Map(recorded.map((row) => [row.agentType, row.pricedTurns]));
+	return [
+		...recorded
+			.filter((row) => !TRANSCRIPT_COUNTED_PROVIDERS.has(row.agentType))
+			.map(separateCacheReads),
+		...transcripts
+			.filter((row) => TRANSCRIPT_COUNTED_PROVIDERS.has(row.agentType))
+			.map((row) => ({ ...row, pricedTurns: turns.get(row.agentType) ?? 0 })),
+	];
+}
+
+/**
+ * Lifetime token usage for a submission, or null when nothing was recorded.
+ * `recorded` is the per-provider sum of recorded turns, `transcripts` the totals
+ * read from transcripts (see `mergeTokenSources`). A provider row with a
+ * non-finite or negative figure is dropped whole rather than sent half-wrong.
+ */
+export function leaderboardTokenUsage(
+	recorded: AgentTypeTokenTotals[],
+	transcripts: ProviderTokenTotals[]
+): LeaderboardTokenUsage | null {
+	const valid = mergeTokenSources(recorded, transcripts)
 		.filter(
 			(row) =>
 				AGENT_TYPE_PATTERN.test(row.agentType) &&
@@ -142,7 +180,6 @@ export function leaderboardTokenUsage(rows: AgentTypeTokenTotals[]): Leaderboard
 					row.pricedTurns,
 				].every(isCount)
 		)
-		.map(separateCacheReads)
 		.map(roundCounts);
 
 	const usage: LeaderboardTokenUsage = {
