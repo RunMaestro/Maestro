@@ -28,6 +28,12 @@ vi.mock('child_process', async (importOriginal) =>
 		spawn: (...args: unknown[]) => mockSpawn(...args),
 	})
 );
+// A lost model waits this long for a list that is still growing.
+vi.mock('../../../shared/maestro-lib/harness/acp/client', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../shared/maestro-lib/harness/acp/client')>()),
+	ACP_LATE_MODELS_MS: 100,
+}));
+
 const mockStopProcess = vi.fn(() => ({ stage: () => undefined, dispose: () => {} }));
 vi.mock('../../../shared/maestro-lib/control/termination', async (importOriginal) => {
 	const actual =
@@ -1155,6 +1161,14 @@ describe.each([
 		expect(notices).toEqual([expect.stringMatching(said)]);
 	});
 
+	it('waits for a model that the agent adds just after the session opened', async () => {
+		const agent = withOptions();
+		agent.lateConfigOptions = [select('llm', 'model', ['fast', 'smart', 'late'])];
+		const { notices } = await run(agent, { modelId: 'late' });
+		expect(settings(agent)).toEqual(['late', 'prompt']);
+		expect(notices).toEqual([]);
+	});
+
 	if (!warm) return;
 
 	it('tells a lost model once, and again for another one', async () => {
@@ -1309,6 +1323,25 @@ describe.each([
 		}
 		await h.exited;
 		expect(harnessInteractionBroker.pendingRequests()).toEqual([]);
+	});
+
+	it('enters a read-only mode that the agent has only as a config option, and guards it', async () => {
+		const agent = new FakeAcpAgent(false);
+		agent.sessionFields = { configOptions: [select('agent', 'mode', ['auto', 'read-only'])] };
+		agent.promptUpdates = [
+			{
+				sessionUpdate: 'config_option_update',
+				configOptions: [select('agent', 'mode', ['auto', 'read-only'])],
+			} as never,
+		];
+		const h = start(agent, { permissionMode: 'readonly' });
+		await expect(h.exited).resolves.toBe(1);
+		expect(h.errors).toEqual([
+			expect.objectContaining({ message: expect.stringContaining('left its read-only mode') }),
+		]);
+		const sent = agent.sentCalls().map(({ method, params }) => [method, params?.value]);
+		expect(sent).toContainEqual(['session/set_config_option', 'read-only']);
+		expect(sent.map(([method]) => method)).not.toContain('session/set_mode');
 	});
 
 	it('sets the read-only mode before the prompt', async () => {

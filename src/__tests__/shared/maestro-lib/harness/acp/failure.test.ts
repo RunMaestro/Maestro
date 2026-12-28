@@ -59,6 +59,17 @@ describe('describeAcpFailure', () => {
 		expect(message).not.toContain('-rf');
 	});
 
+	it('keeps the words of an agent that refuses the account, which a sign-in may not fix', () => {
+		const { type, message } = describeAcpFailure(
+			{ code: -32603, message: '403 "unauthorized: not authorized to use this feature"' },
+			launchWith({ initialized: initialized() }),
+			{ command: 'copilot', presetId: 'github-copilot' }
+		);
+		expect(type).toBe('auth_expired');
+		expect(message).toContain('not authorized to use this feature');
+		expect(message).toContain('or the account may not use it');
+	});
+
 	it('survives auth methods that are not a list', () => {
 		const failure = describeAcpFailure(
 			{ code: -32000, message: 'Authentication required' },

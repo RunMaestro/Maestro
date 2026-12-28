@@ -43,6 +43,11 @@ export const ACP_PROTOCOL_VERSION = 1;
 export const ACP_INITIALIZE_TIMEOUT_MS = 60_000;
 /** How long opening a session may take. A load can read a long conversation from disk. */
 export const ACP_SESSION_TIMEOUT_MS = 120_000;
+/**
+ * How long a session that just opened can still be adding models. OpenCode 2.5.1 answered a
+ * cold `session/new` with 32 models, and sent the other 8 within 4 seconds.
+ */
+export const ACP_LATE_MODELS_MS = 4_000;
 
 /** ACP's JSON-RPC error code for "authentication required". */
 export const ACP_AUTH_REQUIRED_CODE = -32000;

@@ -204,7 +204,10 @@ export function describeAcpFailure(
 	const stated = code !== undefined ? rpcErrorText(error) : stoppedEarly ? stderr : '';
 	const known = matchErrorPattern(getErrorPatterns('acp'), stated, { minLength: 0 });
 	if (known ? known.type === 'auth_expired' : code === ACP_AUTH_REQUIRED_CODE) {
-		return failure(signInMessage(name, preset, launch.initialized, purpose), 'auth_expired');
+		// An account without access is refused in much the same words as one that is signed out,
+		// so the agent's own words stay. The protocol's own code leaves no doubt.
+		const said = code === ACP_AUTH_REQUIRED_CODE ? '' : plainText(stated);
+		return failure(signInMessage(name, preset, launch.initialized, purpose, said), 'auth_expired');
 	}
 	if (code !== undefined) {
 		const detail = plainText(stated) || `error ${code}`;
@@ -286,7 +289,8 @@ function signInMessage(
 	name: string,
 	preset: AcpPreset | undefined,
 	initialized: InitializeResponse | undefined,
-	purpose: AcpPurpose
+	purpose: AcpPurpose,
+	said: string
 ): string {
 	const offered: unknown = initialized?.authMethods;
 	const methods = (Array.isArray(offered) ? offered : [])
@@ -294,7 +298,9 @@ function signInMessage(
 		.filter(Boolean)
 		.slice(0, MAX_AUTH_METHODS);
 	return [
-		`${name} is not signed in.`,
+		said
+			? `${name} refused access: "${said}". It is not signed in, or the account may not use it.`
+			: `${name} is not signed in.`,
 		methods.length > 0 ? `Sign-in methods it offers: ${methods.join(', ')}.` : '',
 		preset?.loginHint ?? "Sign in with the agent's own command in a terminal.",
 		purpose === 'turn' ? 'Then send the message again.' : 'Then open its sessions again.',

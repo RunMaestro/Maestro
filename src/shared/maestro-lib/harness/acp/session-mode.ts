@@ -10,14 +10,18 @@
 import type { ClientConnection } from '@agentclientprotocol/sdk';
 import type { AcpModeChoice } from '../../../acp/capabilities';
 import { getAcpPreset } from '../../../acp/presets';
+import type { OmpLiveConfigOption } from '../../../ompWorkbench';
 import { asRecord, nonEmptyString } from '../../../typeGuards';
 import {
 	AcpSetupError,
 	isAcpRefusal,
+	setAcpConfigOption,
 	setAcpSessionMode,
 	type AcpSdk,
 	type AcpSetupProblem,
 } from './client';
+import { findAcpModeOption, parseAcpConfigOptions } from './session-config';
+import type { AcpSessionRecord } from './session-record';
 
 /** Runs a turn's prompt, and fails it when the session stops being what the turn needs. */
 export type AcpTurnGuard = <T>(work: () => Promise<T>) => Promise<T>;
@@ -27,25 +31,82 @@ export class AcpSessionMode {
 	current?: string;
 	/** The modes the session offers. */
 	offered: readonly AcpModeChoice[] = [];
+	/** The config option that holds the mode, in a session that has no `modes`. */
+	configId?: string;
 	/** Hears of every mode the session says it is in. */
 	onReport?: (modeId: string) => void;
 	/** What a Read-Only turn changed, until the session is in another mode again. */
 	private changed?: { readOnly: string; before: string };
-	private reports = 0;
+	/** Counts what the agent said about its mode, so a caller can see that it said more. */
+	reports = 0;
+	private hasModeList = false;
+	private optionValue?: string;
+	/** The mode that Read-Only turns of this session use, once one asked for it. */
+	private readOnlyId?: string;
 	private held?: { modeId: string; fail: (error: AcpSetupError) => void };
 
-	/** Read `modes` of the answer that opened the session. */
-	open(modes: unknown): void {
-		const state = asRecord(modes);
+	/** Read the answer that opened the session. */
+	open(response: unknown): void {
+		const answer = asRecord(response);
+		const state = asRecord(answer?.modes);
 		const current = nonEmptyString(state?.currentModeId);
+		const options = parseAcpConfigOptions(answer?.configOptions);
 		// Without the current mode there is nothing to go back to, so none can be offered.
-		if (!current || !Array.isArray(state?.availableModes)) return;
+		if (!current || !Array.isArray(state?.availableModes)) {
+			this.reportOptions(options);
+			return;
+		}
+		this.hasModeList = true;
+		this.optionValue = findAcpModeOption(options)?.currentValue;
 		this.offered = state.availableModes.flatMap((mode) => {
 			const { id, name } = asRecord(mode) ?? {};
 			const modeId = nonEmptyString(id);
 			return modeId ? { id: modeId, name: nonEmptyString(name) ?? modeId } : [];
 		});
 		this.report(current);
+	}
+
+	/** The agent sent its config options, all of them. Often another option is what changed. */
+	reportOptions(options: readonly OmpLiveConfigOption[]): void {
+		const option = findAcpModeOption(options);
+		if (this.hasModeList) {
+			this.watchOption(option?.currentValue);
+			return;
+		}
+		if (option) {
+			this.configId = option.id;
+			this.reports += 1;
+			this.offered = option.options.map(({ value, name }) => ({ id: value, name }));
+			if (option.currentValue !== this.current) this.report(option.currentValue);
+		} else if (this.configId) {
+			// The mode is gone, so nobody can say that the session is still read-only.
+			this.configId = undefined;
+			this.reports += 1;
+			this.offered = [];
+			this.current = undefined;
+			this.held?.fail(leftReadOnly(undefined));
+		}
+	}
+
+	/**
+	 * Read an answer when an update about the mode came during its request. Nothing tells which
+	 * is newer, so where they differ, the one that is not read-only counts.
+	 */
+	reportContested(options: readonly OmpLiveConfigOption[]): void {
+		const inReadOnly = this.current !== undefined && this.current === this.readOnlyId;
+		if (inReadOnly) this.reportOptions(options);
+	}
+
+	/**
+	 * An agent with a mode list can have the option as well, and tell a change there only. An
+	 * option that did not move says nothing, because the agent may not keep it up to date.
+	 */
+	private watchOption(value: string | undefined): void {
+		const moved = value !== this.optionValue;
+		this.optionValue = value;
+		if (!value || !moved || value === this.current) return;
+		// Any move away from read-only counts, also to a mode that the list does not have.
+		if (this.current === this.readOnlyId || this.offers(value)) this.report(value);
 	}
 
 	offers(modeId: string): boolean {
@@ -70,6 +131,7 @@ export class AcpSessionMode {
 	/** Enter the read-only mode, and remember the mode it replaces. */
 	async enterReadOnly(modeId: string, request: () => Promise<unknown>): Promise<boolean> {
 		const before = this.current;
+		this.readOnlyId = modeId;
 		const entered = await this.change(modeId, request);
 		if (entered && before && before !== modeId) this.changed = { readOnly: modeId, before };
 		return entered;
@@ -82,15 +144,17 @@ export class AcpSessionMode {
 
 	/** Change the mode. False when the agent accepted the request and then said otherwise. */
 	async change(modeId: string, request: () => Promise<unknown>): Promise<boolean> {
-		const { reports } = this;
-		await request();
+		const { reports, configId } = this;
+		const answer = asRecord(await request());
 		// The answer confirms the mode, unless the agent itself just named the mode it is in.
-		if (this.reports === reports) this.report(modeId);
+		const named = configId !== undefined && Array.isArray(answer?.configOptions);
+		if (!named && this.reports === reports) this.report(modeId);
 		return this.current === modeId;
 	}
 
 	/** Run `work`, and fail as soon as the session is in another mode. */
 	async during<T>(modeId: string, work: () => Promise<T>): Promise<T> {
+		this.readOnlyId = modeId;
 		if (this.current !== modeId) throw leftReadOnly(this.current);
 		const left = Promise.withResolvers<never>();
 		this.held = { modeId, fail: left.reject };
@@ -106,6 +170,25 @@ function leftReadOnly(modeId: string | undefined): AcpSetupError {
 	return new AcpSetupError('read-only-left', `the agent changed to mode ${modeId ?? 'unknown'}`);
 }
 
+/** Ask for another mode in the way the session offers them. For {@link AcpSessionMode.change}. */
+export async function requestAcpMode(
+	sdk: AcpSdk,
+	connection: ClientConnection,
+	session: {
+		sessionId: string;
+		record: Pick<AcpSessionRecord, 'mode' | 'changeOption'>;
+		limitMs?: number;
+	},
+	modeId: string
+): Promise<unknown> {
+	const { sessionId, record, limitMs } = session;
+	const { configId } = record.mode;
+	if (!configId) return setAcpSessionMode(sdk, connection, sessionId, modeId, limitMs);
+	return record.changeOption(() =>
+		setAcpConfigOption(sdk, connection, sessionId, configId, modeId, limitMs)
+	);
+}
+
 /**
  * Put the session in the mode a turn needs, after it opened and before the prompt.
  *
@@ -118,15 +201,14 @@ export async function applyAcpTurnMode(
 	connection: ClientConnection,
 	turn: {
 		sessionId: string;
-		mode: AcpSessionMode;
+		record: Pick<AcpSessionRecord, 'mode' | 'changeOption'>;
 		readOnly: boolean;
 		presetId?: unknown;
 		limitMs?: number;
 	}
 ): Promise<AcpTurnGuard | undefined> {
-	const { mode } = turn;
-	const request = (modeId: string) => () =>
-		setAcpSessionMode(sdk, connection, turn.sessionId, modeId, turn.limitMs);
+	const { mode } = turn.record;
+	const request = (modeId: string) => () => requestAcpMode(sdk, connection, turn, modeId);
 
 	if (!turn.readOnly) {
 		const before = mode.modeBeforeReadOnly;

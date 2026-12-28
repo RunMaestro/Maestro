@@ -907,7 +907,7 @@ async function spawnAcpNative(
 			record &&
 			(await applyAcpTurnMode(sdk, connection, {
 				sessionId: opened.sessionId,
-				mode: record.mode,
+				record,
 				readOnly: mode === 'readonly',
 				presetId: options.acpPresetId,
 				limitMs: ACP_SESSION_TIMEOUT_MS,

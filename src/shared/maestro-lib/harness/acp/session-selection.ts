@@ -13,7 +13,13 @@ import type { ClientConnection } from '@agentclientprotocol/sdk';
 import { getAcpPreset } from '../../../acp/presets';
 import type { OmpLiveConfigOption } from '../../../ompWorkbench';
 import { asRecord } from '../../../typeGuards';
-import { isAcpRefusal, setAcpConfigOption, setAcpModel, type AcpSdk } from './client';
+import {
+	ACP_LATE_MODELS_MS,
+	isAcpRefusal,
+	setAcpConfigOption,
+	setAcpModel,
+	type AcpSdk,
+} from './client';
 import { plainText, rpcErrorText } from './failure';
 import type { AcpSessionRecord } from './session-record';
 import {
@@ -42,9 +48,12 @@ export class AcpSessionSelection {
 	/** What Maestro set, and what it replaced. */
 	private changed: Partial<Record<Setting, { value: string; before: string }>> = {};
 	private readonly told = new Set<string>();
+	private openedAt = 0;
+	private onReport?: () => void;
 
 	/** Read the answer that opened the session. */
 	open(response: unknown): void {
+		this.openedAt = performance.now();
 		const { availableModels, modelId, configOptions } = parseAcpSessionBootstrap(
 			response,
 			'acp',
@@ -58,7 +67,29 @@ export class AcpSessionSelection {
 
 	/** The agent sent its config options again. It always sends all of them. */
 	report(configOptions: unknown): void {
-		if (Array.isArray(configOptions)) this.options = parseAcpConfigOptions(configOptions);
+		if (!Array.isArray(configOptions)) return;
+		this.options = parseAcpConfigOptions(configOptions);
+		this.onReport?.();
+	}
+
+	/**
+	 * Whether the session offers this model. A session that just opened gets the time to
+	 * complete its list, so a saved model is not called lost because it came a moment later.
+	 */
+	async offersModel(modelId: string): Promise<boolean> {
+		const offers = () => this.offer('model').values.includes(modelId);
+		const left = this.openedAt + ACP_LATE_MODELS_MS - performance.now();
+		// Only a list in the config options can still grow.
+		if (offers() || left <= 0 || !this.offer('model').configId) return offers();
+		const settled = Promise.withResolvers<void>();
+		const timer = setTimeout(settled.resolve, left);
+		this.onReport = () => {
+			if (offers()) settled.resolve();
+		};
+		await settled.promise;
+		clearTimeout(timer);
+		this.onReport = undefined;
+		return offers();
 	}
 
 	offer(setting: Setting): Offer {
@@ -122,7 +153,7 @@ export async function applyAcpTurnSelection(
 	connection: ClientConnection,
 	turn: {
 		sessionId: string;
-		record: Pick<AcpSessionRecord, 'selection' | 'seeSelection'>;
+		record: Pick<AcpSessionRecord, 'selection' | 'seeSelection' | 'changeOption'>;
 		/** What the tab or agent is set to. Empty means the agent's own choice. */
 		modelId?: string;
 		effort?: string;
@@ -140,13 +171,19 @@ export async function applyAcpTurnSelection(
 		if (!wanted || wanted === selection.offer(setting).current) continue;
 
 		let problem: string | undefined;
-		if (!selection.offer(setting).values.includes(wanted)) {
+		const offered =
+			setting === 'model'
+				? await selection.offersModel(wanted)
+				: selection.offer(setting).values.includes(wanted);
+		if (!offered) {
 			problem = 'does not offer';
 		} else {
 			try {
 				const done = await selection.change(setting, wanted, (configId) =>
 					configId
-						? setAcpConfigOption(sdk, connection, sessionId, configId, wanted, limitMs)
+						? record.changeOption(() =>
+								setAcpConfigOption(sdk, connection, sessionId, configId, wanted, limitMs)
+							)
 						: setAcpModel(connection, sessionId, wanted, limitMs)
 				);
 				if (!done) problem = 'did not change to';

@@ -25,7 +25,6 @@ import {
 	initializeAcpAgent,
 	isAcpRefusal,
 	openAcpSession,
-	setAcpSessionMode,
 } from '../../../shared/maestro-lib/harness/acp/client';
 import {
 	acpPermissionResponse,
@@ -46,6 +45,7 @@ import {
 	parseAcpSessionBootstrap,
 } from '../../../shared/maestro-lib/harness/acp/session-config';
 import type { AcpModeChoice, AcpTabModeChange } from '../../../shared/acp/capabilities';
+import { requestAcpMode } from '../../../shared/maestro-lib/harness/acp/session-mode';
 import { AcpSessionRecord } from '../../../shared/maestro-lib/harness/acp/session-record';
 import { isNativeOnlyProvider } from '../../../shared/maestro-lib/providers/native-control';
 import { harnessInteractionBroker } from '../../harness-control/integration';
@@ -570,12 +570,15 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 		modeId: string
 	): Promise<boolean> {
 		return record.mode.change(modeId, () =>
-			setAcpSessionMode(
+			requestAcpMode(
 				acp,
 				lease.connection,
-				lease.providerSessionId!,
-				modeId,
-				ACP_SESSION_TIMEOUT_MS
+				{
+					sessionId: lease.providerSessionId!,
+					record,
+					limitMs: ACP_SESSION_TIMEOUT_MS,
+				},
+				modeId
 			)
 		);
 	}

@@ -106,7 +106,7 @@ An `acp` agent is started without knowing the permission mode, so Maestro applie
 
 On the desktop a turn is watched unless its `querySource` is `auto`. In `maestro-cli` it is watched when the caller passed `onHarnessInteraction`.
 
-**Read-Only** needs a mode that the preset names (`readOnlyModeId`) and the session offers. Maestro sets it before every Read-Only prompt with `session/set_mode`. The answer confirms it, unless the agent reports another mode with it. When the mode cannot be set, the turn ends with the reason and the prompt is not sent. When the agent leaves the mode during the turn, Maestro stops the process. ACP has no stronger fence: the mode is the agent's own promise.
+**Read-Only** needs a mode that the preset names (`readOnlyModeId`) and the session offers. Maestro sets it before every Read-Only prompt with `session/set_mode`. An agent can offer its modes only as a config option of category `mode`, as OpenCode does, and then Maestro sets that option (`requestAcpMode()`). The answer confirms it, unless the agent reports another mode with it. When the mode cannot be set, the turn ends with the reason and the prompt is not sent. When the agent leaves the mode during the turn, Maestro stops the process. ACP has no stronger fence: the mode is the agent's own promise.
 
 The next turn of the same process that is not Read-Only goes back to the earlier mode first, and does not run when the agent refuses. Maestro never changes a mode that it did not set. A conversation that is reopened in a new process keeps the mode that the agent reports.
 

@@ -260,7 +260,7 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 		if (!record) return undefined;
 		return applyAcpTurnMode(sdk, connection, {
 			sessionId,
-			mode: record.mode,
+			record,
 			readOnly: this.config.permissionMode === 'readonly',
 			presetId: this.config.acpPresetId,
 			limitMs: ACP_SESSION_TIMEOUT_MS,

@@ -11,6 +11,7 @@ import type { SessionNotification, SessionUpdate, UsageUpdate } from '@agentclie
 import type { AcpObservedSession } from '../../../acp/capabilities';
 import { canonicalJson } from '../../../canonicalJson';
 import { asRecord, isFiniteNumber, nonEmptyString } from '../../../typeGuards';
+import { parseAcpConfigOptions } from './session-config';
 import { AcpSessionMode } from './session-mode';
 import { AcpSessionSelection } from './session-selection';
 
@@ -52,10 +53,9 @@ export class AcpSessionRecord {
 	open(sessionId: string, response: unknown): void {
 		this.sessionId = sessionId;
 		this.opened = true;
-		this.mode.open(asRecord(response)?.modes);
+		this.mode.open(response);
 		this.selection.open(response);
-		const { offered: modes } = this.mode;
-		if (modes.length > 0) this.see({ modes: modes.slice(0, MAX_CHOICES) });
+		this.seeModes();
 		this.seeSelection();
 	}
 
@@ -69,6 +69,34 @@ export class AcpSessionRecord {
 		const efforts = this.selection.offer('effort').values;
 		if (this.resumeSessionId && models.length === 0 && efforts.length === 0) return;
 		this.see({ models: models.slice(0, MAX_CHOICES), efforts: efforts.slice(0, MAX_CHOICES) });
+	}
+
+	private seeModes(): void {
+		const { offered: modes } = this.mode;
+		if (modes.length > 0) this.see({ modes: modes.slice(0, MAX_CHOICES) });
+	}
+
+	/**
+	 * Change a config option, and read the answer, which holds all of them: a mode can bring
+	 * its own model, and a model its own mode. An update is read when it arrives and an answer
+	 * a moment later, so an update that came meanwhile can be older or newer than the answer.
+	 */
+	async changeOption(request: () => Promise<unknown>): Promise<unknown> {
+		const { reports } = this.mode;
+		const answer = await request();
+		this.hearOptions(asRecord(answer)?.configOptions, this.mode.reports !== reports);
+		return answer;
+	}
+
+	/** The agent sent its config options. It always sends all of them. */
+	hearOptions(configOptions: unknown, contested = false): void {
+		if (!Array.isArray(configOptions)) return;
+		this.selection.report(configOptions);
+		const options = parseAcpConfigOptions(configOptions);
+		if (contested) this.mode.reportContested(options);
+		else this.mode.reportOptions(options);
+		this.seeModes();
+		this.seeSelection();
 	}
 
 	observe({ sessionId, update }: SessionNotification): void {
@@ -90,8 +118,7 @@ export class AcpSessionRecord {
 				this.mode.report(update.currentModeId);
 				return;
 			case 'config_option_update':
-				this.selection.report(update.configOptions);
-				this.seeSelection();
+				this.hearOptions(update.configOptions);
 				return;
 			case 'session_info_update':
 				// Left out means unchanged. Null means the agent removed it.

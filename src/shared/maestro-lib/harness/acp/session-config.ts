@@ -28,6 +28,13 @@ export function findAcpEffortOption(
 	);
 }
 
+/** The option that holds the session mode. Newer agents send it in place of `modes`. */
+export function findAcpModeOption(
+	options: readonly OmpLiveConfigOption[] | undefined
+): OmpLiveConfigOption | undefined {
+	return options?.find((option) => option.category === 'mode' || option.id === 'mode');
+}
+
 export function parseAcpSessionBootstrap(
 	raw: unknown,
 	provider: string,

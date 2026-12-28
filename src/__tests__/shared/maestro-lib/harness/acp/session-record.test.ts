@@ -115,4 +115,99 @@ describe('AcpSessionRecord', () => {
 		observe(record, spent(2));
 		expect(record.observed).toBe(seen);
 	});
+
+	it('reads the modes of an agent that has them only as a config option', () => {
+		const mode = (currentValue: string) => ({
+			id: 'agent',
+			name: 'Agent',
+			category: 'mode',
+			type: 'select',
+			currentValue,
+			options: [
+				{ value: 'build', name: 'Build' },
+				{ value: 'plan', name: 'Plan' },
+			],
+		});
+		const record = new AcpSessionRecord();
+		const reported: string[] = [];
+		record.mode.onReport = (modeId) => reported.push(modeId);
+		record.open(SESSION, { configOptions: [mode('build')] });
+		expect(record.observed.modes).toEqual([
+			{ id: 'build', name: 'Build' },
+			{ id: 'plan', name: 'Plan' },
+		]);
+
+		// The agent sends every option again when only another one changed.
+		record.hearOptions([mode('build')]);
+		record.hearOptions([mode('plan')]);
+		expect(reported).toEqual(['build', 'plan']);
+		expect(record.mode.current).toBe('plan');
+	});
+
+	describe('a Read-Only session', () => {
+		const mode = (currentValue: string) => ({
+			id: 'mode',
+			name: 'Mode',
+			category: 'mode',
+			type: 'select',
+			currentValue,
+			options: ['auto', 'read-only'].map((value) => ({ value, name: value })),
+		});
+		const modes = {
+			currentModeId: 'read-only',
+			availableModes: [{ id: 'auto' }, { id: 'read-only' }],
+		};
+		const forever = () => new Promise<never>(() => {});
+
+		it.each([
+			['the option moves beside a mode list', { modes }, [mode('auto')]],
+			['the option moves', {}, [mode('auto')]],
+			['the option is gone', {}, []],
+		])('ends its turn when %s', async (_name, fields, update) => {
+			const record = new AcpSessionRecord();
+			record.open(SESSION, { ...fields, configOptions: [mode('read-only')] });
+			const turn = record.mode.during('read-only', forever);
+			record.hearOptions(update);
+			await expect(turn).rejects.toMatchObject({ problem: 'read-only-left' });
+		});
+
+		it('ignores an option that a mode list left behind', () => {
+			const record = new AcpSessionRecord();
+			record.open(SESSION, { modes, configOptions: [mode('auto')] });
+			record.hearOptions([mode('auto')]);
+			expect(record.mode.current).toBe('read-only');
+		});
+
+		it.each([
+			['an answer moves the mode after an update repeated it', {}, 'auto', true],
+			['the option moves to a mode that the list does not have', { modes }, 'other', false],
+		])('does not start its prompt when %s', async (_name, fields, next, update) => {
+			const record = new AcpSessionRecord();
+			record.open(SESSION, { ...fields, configOptions: [mode('read-only')] });
+			await record.mode.enterReadOnly('read-only', async () => ({
+				configOptions: [mode('read-only')],
+			}));
+			// A change of the model, whose answer holds the mode too.
+			await record.changeOption(async () => {
+				if (update) record.hearOptions([mode('read-only')]);
+				return { configOptions: [mode(next)] };
+			});
+			await expect(record.mode.during('read-only', forever)).rejects.toMatchObject({
+				problem: 'read-only-left',
+			});
+		});
+
+		it('is not entered when an update after the request names another mode', async () => {
+			const record = new AcpSessionRecord();
+			record.open(SESSION, { configOptions: [mode('auto')] });
+			const entered = await record.mode.enterReadOnly('read-only', () =>
+				record.changeOption(async () => {
+					record.hearOptions([mode('auto')]);
+					return { configOptions: [mode('read-only')] };
+				})
+			);
+			expect(entered).toBe(false);
+			expect(record.mode.current).toBe('auto');
+		});
+	});
 });

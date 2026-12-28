@@ -63,6 +63,8 @@ export class FakeAcpAgent extends EventEmitter {
 	modeAnswer: 'accept' | { code: number; message: string } | { staysIn: string } = 'accept';
 	/** How it answers a new model or config option: does it, or refuses. */
 	settingAnswer: 'accept' | { code: number; message: string } = 'accept';
+	/** Config options it sends by itself, a moment after it opened a session. */
+	lateConfigOptions?: unknown[];
 	private heldSession?: ClientMessage;
 
 	releaseSession(): void {
@@ -198,6 +200,13 @@ export class FakeAcpAgent extends EventEmitter {
 					...this.sessionFields,
 				},
 			});
+			const configOptions = this.lateConfigOptions;
+			if (configOptions) {
+				setTimeout(() => {
+					this.sessionFields = { ...this.sessionFields, configOptions };
+					this.update({ sessionUpdate: 'config_option_update', configOptions } as never);
+				}, 10);
+			}
 			return;
 		}
 		if (msg.method === 'session/set_mode') {
