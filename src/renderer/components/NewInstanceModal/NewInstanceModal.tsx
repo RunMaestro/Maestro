@@ -139,6 +139,9 @@ export function NewInstanceModal({
 
 	const nameInputRef = useRef<HTMLInputElement>(null);
 	const promptInputRef = useRef<HTMLTextAreaElement>(null);
+	const agentsRef = useRef<AgentConfig[]>(agents);
+	agentsRef.current = agents;
+	const attemptedModelLoadsRef = useRef<Set<string>>(new Set());
 
 	// Fetch home directory on mount for tilde expansion
 	useEffect(() => {
@@ -534,6 +537,7 @@ export function NewInstanceModal({
 	const handleRefreshAgent = React.useCallback(async (agentId: string) => {
 		setRefreshingAgent(agentId);
 		setDebugInfo(null);
+		attemptedModelLoadsRef.current.delete(agentId);
 		try {
 			const result = await window.maestro.agents.refresh(agentId);
 			setAgents(result.agents);
@@ -557,6 +561,7 @@ export function NewInstanceModal({
 				setAgents(result.agents);
 			}
 			if (result.success) {
+				attemptedModelLoadsRef.current.delete(agentId);
 				setSelectedAgent((prev) => prev || agentId);
 				return true;
 			}
@@ -572,27 +577,27 @@ export function NewInstanceModal({
 	}, []);
 
 	// Load available models for an agent that supports model selection
-	const loadModelsForAgent = React.useCallback(
-		async (agentId: string, forceRefresh = false) => {
-			// Check if agent supports model selection
-			const agent = agents.find((a) => a.id === agentId);
-			if (!agent?.capabilities?.supportsModelSelection) return;
+	const loadModelsForAgent = React.useCallback(async (agentId: string, forceRefresh = false) => {
+		// Check if agent supports model selection
+		const agent = agentsRef.current.find((a) => a.id === agentId);
+		if (!agent?.capabilities?.supportsModelSelection) return;
 
-			// Skip if already loaded and not forcing refresh
-			if (!forceRefresh && availableModels[agentId]?.length > 0) return;
+		// Skip if already attempted in this modal session and not forcing refresh.
+		// Track by attempt (not `models.length > 0`) so a provider returning `[]`
+		// never retriggers discovery in an infinite loop.
+		if (!forceRefresh && attemptedModelLoadsRef.current.has(agentId)) return;
+		attemptedModelLoadsRef.current.add(agentId);
 
-			setLoadingModels((prev) => ({ ...prev, [agentId]: true }));
-			try {
-				const models = await window.maestro.agents.getModels(agentId, forceRefresh);
-				setAvailableModels((prev) => ({ ...prev, [agentId]: models }));
-			} catch (error) {
-				logger.error(`Failed to load models for ${agentId}:`, undefined, error);
-			} finally {
-				setLoadingModels((prev) => ({ ...prev, [agentId]: false }));
-			}
-		},
-		[agents, availableModels]
-	);
+		setLoadingModels((prev) => ({ ...prev, [agentId]: true }));
+		try {
+			const models = await window.maestro.agents.getModels(agentId, forceRefresh);
+			setAvailableModels((prev) => ({ ...prev, [agentId]: models }));
+		} catch (error) {
+			logger.error(`Failed to load models for ${agentId}:`, undefined, error);
+		} finally {
+			setLoadingModels((prev) => ({ ...prev, [agentId]: false }));
+		}
+	}, []);
 
 	// Load dynamic config options for an agent (e.g., effort levels, reasoning levels)
 	const loadDynamicOptionsForAgent = React.useCallback(
@@ -961,6 +966,7 @@ export function NewInstanceModal({
 	// user has typed (issue #827).
 	useEffect(() => {
 		if (isOpen) {
+			attemptedModelLoadsRef.current.clear();
 			setInitialPrompt('');
 			setShowAdvanced(Boolean(sourceSession || defaultShowAdvanced));
 			// Pass sourceSession to loadAgents to handle pre-fill AFTER agents are loaded

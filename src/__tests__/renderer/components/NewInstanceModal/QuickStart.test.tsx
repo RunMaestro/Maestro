@@ -241,4 +241,26 @@ describe('NewInstanceModal Quick Start mode', () => {
 			expect(screen.queryByTestId('companion-cli-install-banner')).not.toBeInTheDocument();
 		});
 	});
+
+	it('stops loading and shows Default model when a provider returns an empty model list', async () => {
+		vi.mocked(window.maestro.agents.detect).mockResolvedValue([
+			makeAgent({ id: 'antigravity', name: 'Antigravity CLI', binaryName: 'agy' }),
+		]);
+		vi.mocked(window.maestro.agents.getModels).mockResolvedValue([]);
+
+		render(
+			<NewInstanceModal
+				isOpen={true}
+				onClose={onClose}
+				onCreate={onCreate}
+				theme={theme}
+				existingSessions={[]}
+			/>
+		);
+
+		await waitFor(() => {
+			expect(screen.getByLabelText('Model')).toHaveTextContent('Default model');
+		});
+		expect(window.maestro.agents.getModels).toHaveBeenCalledTimes(1);
+	});
 });
