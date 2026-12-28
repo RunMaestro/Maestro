@@ -54,4 +54,8 @@ it('names a reason to load a parked tab once it is shown or gets a row', () => {
 	expect(transcriptHold(agent(parked), parked)).toBeNull();
 	expect(transcriptHold(agent(parked), { ...parked, hidden: false })).toBe('visible');
 	expect(transcriptHold(agent(parked), { ...parked, logs: [row()] })).toBe('new rows');
+	// Parked by a build that did not know the feature reads it in place.
+	expect(transcriptHold(agent(parked), { ...parked, quickChat: true as never })).toBe(
+		'read in place'
+	);
 });

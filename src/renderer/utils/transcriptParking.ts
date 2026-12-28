@@ -22,6 +22,15 @@ export function agentKeepsTranscripts(session: Session): boolean {
 	return Boolean(session.liftedTo) || session.isPianola === true;
 }
 
+/**
+ * Hidden tabs a feature reads and writes in place, by the marker the feature sets: a consult tab its
+ * asker reuses, a Quick Chat tab its window draws. Such a tab always keeps its rows in memory. A new
+ * feature that works with a hidden tab this way adds its marker here, and nowhere else.
+ */
+export function isTranscriptReadInPlace(tab: AITab): boolean {
+	return Boolean(tab.consultOrigin || tab.quickChat);
+}
+
 /** A row something may still write to, or that is only a copy of a host's row. */
 function isOpenRow(row: LogEntry): boolean {
 	return (
@@ -40,6 +49,7 @@ function isOpenRow(row: LogEntry): boolean {
  */
 export function transcriptHold(session: Session, tab: AITab): string | null {
 	if (!isAiTabHidden(tab)) return 'visible';
+	if (isTranscriptReadInPlace(tab)) return 'read in place';
 	if (tab.id === session.activeTabId) return 'active';
 	if (
 		session.tabGroups?.some((group) =>
@@ -68,8 +78,6 @@ export function canParkTranscript(session: Session, tab: AITab, now: number): bo
 	if (agentKeepsTranscripts(session) || isTranscriptParked(tab) || tab.logs.length === 0) {
 		return false;
 	}
-	// A consult tab is reused by its asker, and a Quick Chat tab by its window. Both are small.
-	if (tab.consultOrigin || tab.quickChat) return false;
 	// Rows are found again by id. One without an id could not be merged back.
 	if (tab.logs.some((row) => typeof row.id !== 'string' || !row.id)) return false;
 	if (now - (tabLastLogAt(tab) ?? now) < PARK_AFTER_IDLE_MS) return false;
