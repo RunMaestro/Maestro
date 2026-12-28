@@ -146,6 +146,8 @@ export const SessionListItem = React.memo(function SessionListItem({
 }: SessionListItemProps) {
 	const isActive = activeAgentSessionId === session.sessionId;
 
+	// An ACP agent tells neither, and zeros would read as facts.
+	const sizesKnown = session.messageCount > 0 || session.sizeBytes > 0;
 	return (
 		<div
 			ref={isSelected ? (selectedItemRef as React.RefObject<HTMLDivElement>) : null}
@@ -307,18 +309,24 @@ export const SessionListItem = React.memo(function SessionListItem({
 					</span>
 
 					{/* Stats */}
-					<span className="flex items-center gap-1 whitespace-nowrap">
-						<Clock className="w-3 h-3" />
-						{formatRelativeTime(session.modifiedAt)}
-					</span>
-					<span className="flex items-center gap-1 whitespace-nowrap">
-						<MessageSquare className="w-3 h-3" />
-						{session.messageCount}
-					</span>
-					<span className="flex items-center gap-1 whitespace-nowrap">
-						<HardDrive className="w-3 h-3" />
-						{formatSize(session.sizeBytes)}
-					</span>
+					{session.modifiedAt && (
+						<span className="flex items-center gap-1 whitespace-nowrap">
+							<Clock className="w-3 h-3" />
+							{formatRelativeTime(session.modifiedAt)}
+						</span>
+					)}
+					{sizesKnown && (
+						<>
+							<span className="flex items-center gap-1 whitespace-nowrap">
+								<MessageSquare className="w-3 h-3" />
+								{session.messageCount}
+							</span>
+							<span className="flex items-center gap-1 whitespace-nowrap">
+								<HardDrive className="w-3 h-3" />
+								{formatSize(session.sizeBytes)}
+							</span>
+						</>
+					)}
 
 					{/* Cost per session */}
 					{(session.costUsd ?? 0) > 0 && (

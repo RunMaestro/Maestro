@@ -1216,7 +1216,7 @@ export async function bootstrapPlugins(
 				(candidate) => candidate.id === agentId
 			);
 			if (!agent) throw new Error('Relay agent not found');
-			const storage = getSessionStorage(agent.toolType);
+			const storage = getSessionStorage(agent);
 			if (!storage) throw new Error('Relay provider transcript unavailable');
 			const remoteId = agent.sessionSshRemoteConfig?.enabled
 				? agent.sessionSshRemoteConfig.remoteId

@@ -312,7 +312,8 @@ function toLines(events: AcpEvent[]): AcpTranslationResult {
 	return { lines: events.map((event) => JSON.stringify(event)) };
 }
 
-function paragraphBreak(before: string, after: string): string {
+/** What to put between two pieces of text so that the second starts a new paragraph. */
+export function paragraphBreak(before: string, after: string): string {
 	if (/\n\s*\n$/.test(before) || /^\s*\n\s*\n/.test(after)) return '';
 	return before.endsWith('\n') ? '\n' : '\n\n';
 }

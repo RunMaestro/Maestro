@@ -100,6 +100,7 @@ import type { PaneFileActions, PaneTabActions } from './TiledLayout';
 import type { Theme, UnifiedTabRef } from '../../types';
 import type { MainPanelHandle, MainPanelProps } from './types';
 import type { AgentDiscoveryRequest } from '../../../shared/types';
+import { opensAgentSessions } from '../../../shared/acp/history';
 
 /**
  * Empty placeholder shown when this window has no agent to display - either no
@@ -1261,7 +1262,10 @@ export const MainPanel = React.memo(
 			}
 
 			// Show agent sessions browser (only if agent supports session storage)
-			if (agentSessionsOpen && hasCapability('supportsSessionStorage')) {
+			if (
+				agentSessionsOpen &&
+				opensAgentSessions(activeSession?.toolType, hasCapability('supportsSessionStorage'))
+			) {
 				return (
 					<div
 						className="flex-1 flex flex-col min-w-0 relative"

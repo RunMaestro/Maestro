@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { logger } from '../../../utils/logger';
 import { captureException } from '../../../utils/sentry';
 import type { SearchMode, SearchResult } from '../types';
+import { ipcErrorMessage } from '../../../../shared/serializeError';
 
 interface UseAgentSessionsSearchArgs {
 	search: string;
@@ -9,6 +10,8 @@ interface UseAgentSessionsSearchArgs {
 	projectPathForSessions: string | undefined;
 	agentId: string;
 	sshRemoteId: string | undefined;
+	/** Named only for a provider whose sessions are found through one agent (`acp`). */
+	ownerAgentId?: string;
 }
 
 export function useAgentSessionsSearch({
@@ -17,18 +20,23 @@ export function useAgentSessionsSearch({
 	projectPathForSessions,
 	agentId,
 	sshRemoteId,
+	ownerAgentId,
 }: UseAgentSessionsSearchArgs): {
 	searchResults: SearchResult[];
 	isSearching: boolean;
+	searchError: string | null;
 } {
 	const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
 	const [isSearching, setIsSearching] = useState(false);
+	const [searchError, setSearchError] = useState<string | null>(null);
 	const searchTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
 	useEffect(() => {
 		if (searchTimeoutRef.current) {
 			clearTimeout(searchTimeoutRef.current);
 		}
+
+		setSearchError(null);
 
 		// Title search filters in-memory - no IPC needed
 		if (searchMode === 'title' || !search.trim()) {
@@ -51,14 +59,21 @@ export function useAgentSessionsSearch({
 					projectPathForSessions,
 					search,
 					searchMode,
-					sshRemoteId
+					sshRemoteId,
+					ownerAgentId
 				);
 				setSearchResults(results);
 			} catch (error) {
 				logger.error('Search failed:', undefined, error);
-				captureException(error, {
-					extra: { fn: 'useAgentSessionsSearch', agentId, projectPathForSessions },
-				});
+				if (ownerAgentId !== undefined) {
+					// The agent itself answers this search, so it can fail for a reason the user
+					// must see. The main process reports the failures that are Maestro's own.
+					setSearchError(ipcErrorMessage(error));
+				} else {
+					captureException(error, {
+						extra: { fn: 'useAgentSessionsSearch', agentId, projectPathForSessions },
+					});
+				}
 				setSearchResults([]);
 			} finally {
 				setIsSearching(false);
@@ -70,7 +85,7 @@ export function useAgentSessionsSearch({
 				clearTimeout(searchTimeoutRef.current);
 			}
 		};
-	}, [search, searchMode, projectPathForSessions, agentId, sshRemoteId]);
+	}, [search, searchMode, projectPathForSessions, agentId, sshRemoteId, ownerAgentId]);
 
-	return { searchResults, isSearching };
+	return { searchResults, isSearching, searchError };
 }

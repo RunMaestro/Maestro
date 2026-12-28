@@ -21,6 +21,7 @@ import {
 	resumeSelectionKey,
 	SessionResumeRefusedError,
 } from '../../services/resumableSession';
+import { acpHistoryOwner } from '../../../shared/acp/history';
 
 // Re-exported from its shared home so existing importers keep working; the
 // scroll-to-top history backfill needs the same filter.
@@ -380,7 +381,9 @@ export function useAgentSessionManagement(
 				// context lookup are shared with every other way a conversation is
 				// reopened (see loadResumableSession).
 				const resumable = await loadResumableSession({
-					...(targetSession.toolType === 'grok' ? { ownerAgentId: targetSession.id } : {}),
+					...(targetSession.toolType === 'grok'
+						? { ownerAgentId: targetSession.id }
+						: acpHistoryOwner(targetSession)),
 					nativeSessionBinding: opts?.nativeSessionBinding,
 					toolType: targetSession.toolType,
 					projectRoot: resolvedProjectRoot,

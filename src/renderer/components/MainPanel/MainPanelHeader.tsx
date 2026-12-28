@@ -65,6 +65,7 @@ import { unarchiveConversation } from '../../services/studioProviderSwitch';
 import { useSessionStore } from '../../stores/sessionStore';
 import { OmpStudioHeaderIndicators } from '../OmpWorkbench/OmpStudioHeaderIndicators';
 import { STOP_BUTTON_TEXT_COLOR } from '../ui/StopTurnButton';
+import { opensAgentSessions } from '../../../shared/acp/history';
 
 /** Snapshot an element's viewport rect as plain numbers for the timeline anchor. */
 function rectOf(el: HTMLElement): TimelineAnchorRect {
@@ -447,7 +448,10 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 	// button, Studio lists them by name in the "..." menu. Both read the same
 	// capability gates and shortcut hints from here so the two cannot drift.
 	const showMemoryViewer = hasCapability('supportsProjectMemory');
-	const showAgentSessions = hasCapability('supportsSessionStorage');
+	const showAgentSessions = opensAgentSessions(
+		activeSession.toolType,
+		hasCapability('supportsSessionStorage')
+	);
 	const memoryViewerKeys = shortcuts.openMemoryViewer?.keys ?? ['Meta', 'Shift', 'm'];
 	const agentSessionsKeys = shortcuts.agentSessions?.keys ?? ['Meta', 'Shift', 'l'];
 	const openAgentSessions = () => {

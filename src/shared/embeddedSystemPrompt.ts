@@ -54,6 +54,14 @@ export function stripEmbeddedSystemPrompt(text: string): string {
 	return text.slice(index + EMBEDDED_SYSTEM_PROMPT_SEPARATOR.length);
 }
 
+/**
+ * True when `text` begins as the Maestro system prompt does. For a text cut too short to
+ * hold the separator, such as a session title a provider made from its first message.
+ */
+export function startsWithSystemPrompt(text: string): boolean {
+	return /^\W*Maestro System Context\b/i.test(text);
+}
+
 /** True when `text` carries the envelope (and so hides a user request inside). */
 export function hasEmbeddedSystemPrompt(text: string): boolean {
 	return !!text && text.indexOf(EMBEDDED_SYSTEM_PROMPT_SEPARATOR) > 0;

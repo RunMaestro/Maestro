@@ -821,10 +821,15 @@ The OpenCode, Kilo and Grok storages do not use it.
 
 ```typescript
 registerSessionStorage(storage: AgentSessionStorage): void
-getSessionStorage(agentId: ToolType | string): AgentSessionStorage | null
+registerAgentSessionStorage(toolType: ToolType, storageOf: (agent) => AgentSessionStorage): void
+getSessionStorage(subject: ToolType | string | SessionStorageAgent): AgentSessionStorage | null
 hasSessionStorage(agentId: ToolType | string): boolean
 getAllSessionStorages(): AgentSessionStorage[]
 ```
+
+A provider whose conversations can be found only through one agent (`acp`) registers a
+factory with `registerAgentSessionStorage()`. Pass the agent to `getSessionStorage()`. The
+bare id `acp` answers null, so a scan over all providers never starts an agent's process.
 
 ### Initialization
 
@@ -974,6 +979,9 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Which provider's login fits an agent (an `acp` preset of a known provider):** `agentLoginProvider()` in `src/shared/acp/presets.ts`
 - **The command of a provider with no program of its own (`acp`):** `resolveAgentOwnCommand()` in `src/shared/maestro-lib/launch/agent-binary.ts`
 - **The process an `acp` chat tab keeps between turns:** `warmAcpSessionManager` (`closeTab()`, `closeAgent()`, `closeIdleOfAgent()`, `closePool()`) in `src/main/process-manager/spawners/WarmAcpSessionManager.ts`; `acpLaunchChanged()` in `src/shared/acp/capabilities.ts`
+- **The earlier conversations of an ACP agent (list, read, search):** `getSessionStorage(agent)` in `src/main/agents/session-storage.ts`; `listAcpSessions()`, `readAcpConversation()` in `src/shared/maestro-lib/harness/acp/history.ts`; `forgetAcpHistory()` in `src/main/storage/acp-history-cache.ts`
+- **Asking an `acp` agent a question that is not a turn (a short-lived process):** `withAcpAgent()`, `localAcpLaunch()` in `src/main/agents/acp-connection.ts`
+- **Why an `acp` agent has no session list, and who to name in a history read:** `acpHistoryGap()`, `acpHistoryOwner()`, `opensAgentSessions()` in `src/shared/acp/history.ts`; `useAcpHistoryGap()` in `src/renderer/hooks/agent/useAcpHistoryGap.ts`
 - **What one ACP agent can do (negotiated capabilities):** `deriveAcpCapabilities()`, `mergeAgentCapabilities()`, `acpLaunchId()` in `src/shared/acp/capabilities.ts`; `recordAcpCapabilities()`, `getAcpCapabilityRecord()` in `src/main/agents/acp-capabilities.ts`
 - **Checking a capability of an agent (pass the agent, not its provider id):** `getAgentCapabilities()`, `hasCapability()` in `src/shared/maestro-lib/providers/capabilities.ts`; `useAgentCapabilities()`, `hasCapabilityCached()` in `src/renderer/hooks/agent/useAgentCapabilities.ts`
 - **A short synchronous key from a text, in any process:** `textFingerprint()` in `src/shared/dataview/textFingerprint.ts`

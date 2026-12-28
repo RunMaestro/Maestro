@@ -631,7 +631,7 @@ describe('the persistent process of an acp chat tab', () => {
 
 	it.each([
 		['session/load', true, false],
-		['session/resume', false, true],
+		['session/resume', true, true],
 	])('reopens the conversation with %s after the process dies', async (method, load, resume) => {
 		const [first, second] = [new FakeAcpAgent(false, load), new FakeAcpAgent(false, load)];
 		first.resumeSession = second.resumeSession = resume;

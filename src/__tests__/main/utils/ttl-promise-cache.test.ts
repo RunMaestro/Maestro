@@ -64,4 +64,24 @@ describe('createTtlPromiseCache', () => {
 		expect(await cache.get('b', async () => 'B')).toBe('B');
 		expect(await cache.get('a', async () => 'other')).toBe('A');
 	});
+
+	it('peeks without loading, and only until the entry is too old', async () => {
+		vi.useFakeTimers();
+		const cache = createTtlPromiseCache<string>(1000);
+		expect(cache.peek('k')).toBeUndefined();
+		await cache.get('k', async () => 'A');
+		await expect(cache.peek('k')).resolves.toBe('A');
+		vi.advanceTimersByTime(1000);
+		expect(cache.peek('k')).toBeUndefined();
+	});
+
+	it('drops the oldest entry past maxEntries', async () => {
+		const cache = createTtlPromiseCache<string>(60_000, undefined, { maxEntries: 2 });
+		for (const key of ['a', 'b', 'c']) await cache.get(key, async () => key);
+		expect(['a', 'b', 'c'].map((key) => cache.peek(key) !== undefined)).toEqual([
+			false,
+			true,
+			true,
+		]);
+	});
 });

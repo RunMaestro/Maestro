@@ -825,6 +825,13 @@ pipeline` reaches the graph but cannot name what it shows. Pure view state
     `autoFollowEnabled`). Lives in `src/renderer/components/RightPanel.tsx`
     (`handleOpenRunBook`) and `src/renderer/components/AutoRun/AutoRunExpandedModal.tsx`
     (`runBook`).
+15. **List and search the closed sessions of an agent that is not Claude Code.**
+    `list sessions` reads the transcripts of Claude Code only and lists the open
+    tabs of every other agent, while the Agent Sessions browser reads every
+    provider with a session storage. For an `acp` agent the storage must also
+    start the agent's process, and its cache lives in the desktop. Closing it
+    means a WS route over the `agentSessions:listPaginated` and `search`
+    handlers, which take the agent as `ownerAgentId`.
 
 ### Interactive shell code blocks
 

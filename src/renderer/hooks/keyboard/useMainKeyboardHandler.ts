@@ -53,6 +53,7 @@ import { canOpenComputerHistory } from '../../utils/computerHistoryAvailability'
 import { noteDesktopAiTabSelection } from '../../utils/desktopTabSelectionSync';
 import { toggleChatRawTextMode } from '../../services/chatRawTextMode';
 import { eventMatchesShortcutKeys } from '../../utils/shortcutMatch';
+import { opensAgentSessions } from '../../../shared/acp/history';
 
 type CrewShortcutActionId = 'openCrew' | 'openCrewDossiers' | 'toggleCrewFloating';
 
@@ -1142,7 +1143,12 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 			} else if (ctx.isShortcut(e, 'agentSessions')) {
 				e.preventDefault();
 				// Use capability check instead of hardcoded toolType
-				if (ctx.hasActiveSessionCapability('supportsSessionStorage')) {
+				if (
+					opensAgentSessions(
+						ctx.activeSession?.toolType,
+						ctx.hasActiveSessionCapability('supportsSessionStorage')
+					)
+				) {
 					ctx.setActiveAgentSessionId(null);
 					ctx.setAgentSessionsOpen(true);
 					trackShortcut('agentSessions');

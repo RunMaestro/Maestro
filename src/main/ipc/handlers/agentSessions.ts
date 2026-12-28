@@ -154,6 +154,19 @@ async function readLocalTranscriptFallback(
 	return local;
 }
 
+/**
+ * The storage that holds a provider's sessions. Some conversations can be found only through
+ * the agent that had them (`acp`): those need the owner, and without one there is no storage.
+ */
+function historyStorageOf(agentId: string, ownerAgentId?: string): AgentSessionStorage | null {
+	const storage = getSessionStorage(agentId);
+	if (storage || ownerAgentId === undefined) return storage;
+	const owner = getLiveSessions().find(
+		(session) => session.id === ownerAgentId && session.toolType === agentId
+	);
+	return owner ? getSessionStorage(owner) : null;
+}
+
 /** Resolve the selected owner before any native read or transcript restoration. */
 function resolveHistoryScope(
 	agentId: string,
@@ -426,7 +439,7 @@ export async function readOwnedAgentSessionMessages(
 		throw new Error('History ownership is unknown, mismatched or unsupported.');
 	}
 	const retainedKey = retained === undefined ? undefined : canonicalJson(retained);
-	const storage = getSessionStorage(agentId);
+	const storage = historyStorageOf(agentId, options?.ownerAgentId);
 	if (!storage) {
 		logger.warn(`No session storage available for agent: ${agentId}`, LOG_CONTEXT);
 		return { messages: [], total: 0, hasMore: false };
@@ -599,7 +612,7 @@ export function registerAgentSessionsHandlers(deps?: AgentSessionsHandlerDepende
 				sshRemoteId?: string,
 				ownerAgentId?: string
 			): Promise<AgentSessionInfo[]> => {
-				const storage = getSessionStorage(agentId);
+				const storage = historyStorageOf(agentId, ownerAgentId);
 				if (!storage) {
 					logger.warn(`No session storage available for agent: ${agentId}`, LOG_CONTEXT);
 					return [];
@@ -632,7 +645,7 @@ export function registerAgentSessionsHandlers(deps?: AgentSessionsHandlerDepende
 				options?: { cursor?: string; limit?: number; ownerAgentId?: string },
 				sshRemoteId?: string
 			): Promise<PaginatedSessionsResult> => {
-				const storage = getSessionStorage(agentId);
+				const storage = historyStorageOf(agentId, options?.ownerAgentId);
 				if (!storage) {
 					logger.warn(`No session storage available for agent: ${agentId}`, LOG_CONTEXT);
 					return { sessions: [], hasMore: false, totalCount: 0, nextCursor: null };
@@ -692,7 +705,7 @@ export function registerAgentSessionsHandlers(deps?: AgentSessionsHandlerDepende
 				sshRemoteId?: string,
 				ownerAgentId?: string
 			): Promise<SessionSearchResult[]> => {
-				const storage = getSessionStorage(agentId);
+				const storage = historyStorageOf(agentId, ownerAgentId);
 				if (!storage) {
 					logger.warn(`No session storage available for agent: ${agentId}`, LOG_CONTEXT);
 					return [];

@@ -97,6 +97,24 @@ describe('describeAcpFailure', () => {
 		);
 		expect(failure.expected).toBe(false);
 	});
+
+	it('does not talk about a message when no message was sent', () => {
+		const unsupported = new AcpSetupError('history-unsupported', 'not supported');
+		const history = (error: unknown) =>
+			describeAcpFailure(
+				error,
+				launchWith({ initialized: initialized() }),
+				{ command: 'my-agent' },
+				'history'
+			);
+		expect(history(unsupported)).toMatchObject({
+			message: expect.stringContaining('session/list'),
+			expected: true,
+		});
+		const signIn = history({ code: -32000, message: 'Authentication required' });
+		expect(signIn.type).toBe('auth_expired');
+		expect(signIn.message).not.toMatch(/send|message/i);
+	});
 });
 
 describe('AcpLaunchRecord', () => {

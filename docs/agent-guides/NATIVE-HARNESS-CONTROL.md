@@ -84,7 +84,7 @@ A prompt is one text block, then one image block for each image. New and resumed
 - **Images:** only when the live agent advertises `promptCapabilities.image`. Otherwise, or when an image cannot be read, the turn ends with the reason before a session opens. Nothing is sent, so the next message is still a first turn and gets the system prompt.
 - **Files the user mentions with `@`:** the path stays in the text as the user typed it, as for every provider. The agent reads the file with its own tools.
 
-A session is opened with its directories and MCP servers, on `session/new` and on `session/load` (`workspace.ts` in the same folder):
+A session is opened with its directories and MCP servers, on `session/new`, `session/load` and `session/resume` (`workspace.ts` in the same folder):
 
 - **Additional directories:** in `additionalDirectories`, only when the live agent advertises that capability. ACP cannot hold an agent to read-only access, so a read-only grant stops the turn and names the directory. Without the capability, any grant stops the turn and names the setting. Both stop it before a session opens. When the grants change while a persistent process runs, Maestro reopens the conversation in a new process. An agent that cannot reopen one gets no prompt, and the user is told to open a new tab.
 - **MCP servers:** the plugin tool bridge, and Coworking when the user installed it for ACP agents (`openAcpMcpServers()` in `src/main/agents/acp-mcp-servers.ts`; `maestro-cli` passes the bridge only). Nothing is written to the agent's own configuration. An HTTP or SSE server goes only to an agent that advertises that transport. When the agent refuses the list, Maestro asks once more with an empty list and shows a notice with the names of the servers. The notice never repeats the agent's error, which can contain what Maestro sent. Access to plugin tools ends with the process.
@@ -118,8 +118,19 @@ Some ACP agents can reach a conversation only while the process that holds it ru
 - **Idle limit:** 30 minutes, or 24 hours when the agent cannot reopen the conversation, because closing that process ends it.
 - **Maximum:** 10 processes. The idle ones that can be reopened close first, then the longest idle. A running turn is never closed to make room, so more can run while that many turns run.
 - **Closed on:** tab close, agent deletion, a change of launch settings (`acpLaunchChanged()`; a running turn finishes first), a sign-in failure, switching off ACP Agents, and app quit.
-- **After the process is gone:** the next turn reopens the conversation with `session/load` or `session/resume`. When the agent has neither, the turn starts a new session, sends the system prompt again, and the transcript says that the earlier context is gone. The renderer says so when the session id changes, and an `acp.notice` event says so when the agent gave the new session the old id.
+- **After the process is gone:** the next turn reopens the conversation with `session/resume`, or with `session/load` when the agent does not advertise a resume. A load sends the whole conversation again. When the agent has neither, the turn starts a new session, sends the system prompt again, and the transcript says that the earlier context is gone. The renderer says so when the session id changes, and an `acp.notice` event says so when the agent gave the new session the old id.
 - **Caller run proof:** issued as the process starts and revoked when it ends, not per turn (`issueProcessCallerProof`). With it the host knows that a `maestro-cli` call from the agent's shell comes from an agent. When no proof can be issued, the caller is unverified, as for every provider. The next turn asks again and replaces the process, unless the agent cannot reopen the conversation.
+
+## Earlier sessions of an `acp` agent
+
+Only the agent knows its earlier conversations. The Agent Sessions browser asks a short-lived process of it (`AcpSessionStorage` in `src/main/storage/acp-session-storage.ts`): `session/list` for the list, `session/load` for one conversation.
+
+- **Needs both methods.** Without them, before the first turn, for an agent on an SSH remote and for one that runs on another machine, the browser says why the list is empty (`acpHistoryGap()`). A running tab does not need either method.
+- **Scope:** the agent's own command, arguments, variables and directory. A session of another directory is dropped, also when the agent sends it. At most 1,000 sessions are listed.
+- **Cache:** in memory, for five minutes. The end of a turn in the directory drops it.
+- **Search:** titles in the whole list, message text in the newest 30 sessions, all read by one process.
+- **Not told by ACP:** the time of a message, the message count and the size. Messages get the time of the last change of the session. The browser hides the rest.
+- **The process** gets no MCP servers and no caller proof, its permission requests are cancelled, and it is stopped after the answer.
 
 ## Persistent Copilot connections
 

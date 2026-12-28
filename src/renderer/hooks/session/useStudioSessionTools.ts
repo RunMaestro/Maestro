@@ -20,6 +20,7 @@ import { useModalStore } from '../../stores/modalStore';
 import { selectOmpRuntimeForTab, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { refreshTabFromExternalSession } from '../../services/ompSessionImporter';
+import { opensAgentSessions } from '../../../shared/acp/history';
 
 export interface StudioSessionTool {
 	id: string;
@@ -61,7 +62,7 @@ export function useStudioSessionTools(session: Session): {
 			onSelect: () => useModalStore.getState().openModal('memoryViewer'),
 		});
 	}
-	if (hasCapability('supportsSessionStorage')) {
+	if (opensAgentSessions(session.toolType, hasCapability('supportsSessionStorage'))) {
 		viewers.push({
 			id: 'sessions',
 			label: 'Agent Sessions',

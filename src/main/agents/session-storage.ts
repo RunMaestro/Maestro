@@ -18,6 +18,7 @@ import type { ToolType, SshRemoteConfig, UsageAccounting } from '../../shared/ty
 import type { ModelTokenUsage } from '../../shared/tokenUsage';
 import type { TokenSpeedBucket } from '../../shared/tokenSpeed';
 import type { NativeSessionBinding } from '../../shared/maestro-lib/agents/providerSwap';
+import type { CapabilityAgent } from '../../shared/acp/capabilities';
 import { isValidAgentId } from '../../shared/agentIds';
 import { logger } from '../utils/logger';
 
@@ -414,6 +415,12 @@ export const MESSAGE_NOT_IN_TRANSCRIPT: DeleteMessagePairResult = Object.freeze(
  */
 const storageRegistry = new Map<ToolType, AgentSessionStorage>();
 
+/** An agent, as far as a storage that belongs to one agent needs it. */
+export type SessionStorageAgent = CapabilityAgent & { cwd?: string };
+type AgentStorageFactory = (agent: SessionStorageAgent) => AgentSessionStorage;
+/** Providers whose conversations can be found only through one agent (`acp`). */
+const agentStorageFactories = new Map<ToolType, AgentStorageFactory>();
+
 /**
  * Register a session storage implementation
  * @param storage - The storage implementation to register
@@ -423,11 +430,29 @@ export function registerSessionStorage(storage: AgentSessionStorage): void {
 }
 
 /**
+ * Register a provider that needs one agent's launch settings to reach its conversations.
+ * The factory throws, with a message for the user, when that agent cannot be asked.
+ */
+export function registerAgentSessionStorage(
+	toolType: ToolType,
+	storageOf: AgentStorageFactory
+): void {
+	agentStorageFactories.set(toolType, storageOf);
+}
+
+/**
  * Get the session storage implementation for an agent
- * @param agentId - The agent ID
+ * @param subject - The provider ID, or the agent itself. A provider whose storage belongs to
+ *   one agent (`acp`) has none under its bare ID, so a scan over providers never starts one.
  * @returns The storage implementation or null if not available
  */
-export function getSessionStorage(agentId: ToolType | string): AgentSessionStorage | null {
+export function getSessionStorage(
+	subject: ToolType | string | SessionStorageAgent
+): AgentSessionStorage | null {
+	const agentId = typeof subject === 'string' ? subject : subject.toolType;
+	const storageOf = agentStorageFactories.get(agentId as ToolType);
+	if (storageOf) return typeof subject === 'string' ? null : storageOf(subject);
+
 	const storage = storageRegistry.get(agentId as ToolType);
 
 	if (!storage) {
@@ -462,4 +487,5 @@ export function getAllSessionStorages(): AgentSessionStorage[] {
  */
 export function clearStorageRegistry(): void {
 	storageRegistry.clear();
+	agentStorageFactories.clear();
 }

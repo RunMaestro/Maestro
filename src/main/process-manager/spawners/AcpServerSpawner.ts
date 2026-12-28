@@ -52,6 +52,7 @@ import {
 	type AcpPermissionOwner,
 } from '../../../shared/maestro-lib/harness/acp/interactions';
 import { harnessInteractionBroker } from '../../harness-control/integration';
+import { forgetAcpHistory } from '../../storage/acp-history-cache';
 import type {
 	HarnessControlCapabilities,
 	HarnessInteractionCancelReason,
@@ -246,6 +247,7 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 
 	protected override onBeforeFinish(): void {
 		this.withdrawPermissions();
+		if (this.nativeOnly) forgetAcpHistory(this.config.cwd);
 	}
 
 	/** Set the mode this turn needs. The other providers were started in theirs. */

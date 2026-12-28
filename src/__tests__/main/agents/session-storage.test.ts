@@ -10,6 +10,7 @@ import {
 	SessionMessagesResult,
 	SessionSearchResult,
 	SessionSearchMode,
+	registerAgentSessionStorage,
 	registerSessionStorage,
 	getSessionStorage,
 	hasSessionStorage,
@@ -204,6 +205,27 @@ describe('agent-session-storage', () => {
 		it('should return null for unregistered agent', () => {
 			const result = getSessionStorage('unknown-agent' as ToolType);
 			expect(result).toBeNull();
+		});
+
+		it('gives a storage that belongs to one agent only to that agent', () => {
+			const storageOf = vi.fn(() => new MockSessionStorage('acp'));
+			registerAgentSessionStorage('acp', storageOf);
+
+			// A scan over provider ids must never start an ACP process.
+			expect(getSessionStorage('acp')).toBeNull();
+			expect(hasSessionStorage('acp')).toBe(false);
+			expect(getAllSessionStorages()).toEqual([]);
+			expect(storageOf).not.toHaveBeenCalled();
+
+			const agent = { toolType: 'acp' as const, cwd: '/repo', customPath: 'my-agent' };
+			expect(getSessionStorage(agent)?.agentId).toBe('acp');
+			expect(storageOf).toHaveBeenCalledWith(agent);
+		});
+
+		it('gives an agent the storage of its provider', () => {
+			const storage = new MockSessionStorage('claude-code');
+			registerSessionStorage(storage);
+			expect(getSessionStorage({ toolType: 'claude-code', cwd: '/repo' })).toBe(storage);
 		});
 
 		it('should return false for hasSessionStorage on unregistered agent', () => {

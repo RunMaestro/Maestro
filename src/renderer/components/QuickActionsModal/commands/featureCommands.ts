@@ -8,6 +8,7 @@ import { openConfirmModal, useModalStore } from '../../../stores/modalStore';
 import { notifyToast } from '../../../stores/notificationStore';
 import { isWebDesktop } from '../../../utils/runtimeContext';
 import { getProviderProfileConfig } from '../../../../shared/providerProfiles';
+import { opensAgentSessions } from '../../../../shared/acp/history';
 
 interface BuildFeatureCommandsArgs {
 	activeSession: Session | undefined;
@@ -311,7 +312,13 @@ export function buildFeatureCommands({
 		});
 	}
 
-	if (activeSession && hasActiveSessionCapability?.('supportsSessionStorage')) {
+	if (
+		activeSession &&
+		opensAgentSessions(
+			activeSession.toolType,
+			hasActiveSessionCapability?.('supportsSessionStorage') ?? false
+		)
+	) {
 		commands.push({
 			id: 'agentSessions',
 			label: `View Agent Sessions for ${activeSession.name}`,

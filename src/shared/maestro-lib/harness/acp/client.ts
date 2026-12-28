@@ -1,7 +1,7 @@
 /**
  * The steps of an ACP v1 turn that every Maestro client runs the same way: connect,
- * `initialize`, version check, `session/new` or `session/load`, prompt, cancel, and what
- * a stop reason means. The desktop's one-shot and warm turns and `maestro-cli` call these.
+ * `initialize`, version check, a new or reopened session, prompt, cancel, and what a stop
+ * reason means. The desktop's one-shot and warm turns and `maestro-cli` call these.
  *
  * Only the protocol lives here. The caller owns the child process, its lease, its
  * emitters, and when a cancelled turn stops between two steps.
@@ -21,6 +21,7 @@ import type {
 	ClientConnection,
 	ContentBlock,
 	InitializeResponse,
+	ListSessionsResponse,
 	McpServer,
 	RequestPermissionRequest,
 	RequestPermissionResponse,
@@ -80,7 +81,9 @@ export type AcpSetupProblem =
 	/** A directory is granted for reading only, which ACP cannot enforce. Names the directories. */
 	| 'directory-read-only'
 	/** The directories changed, and the agent cannot reopen its conversation with the new ones. */
-	| 'directories-changed';
+	| 'directories-changed'
+	/** The agent cannot list its conversations, or cannot send one again. */
+	| 'history-unsupported';
 
 /** Keeps the name `Error`: other providers show `String(error)` to the user. */
 export class AcpSetupError extends Error {
@@ -200,6 +203,8 @@ export interface AcpAgentSupport {
 	loadSession: boolean;
 	/** `session/resume`: like a load, but the agent does not send the old messages again. */
 	resumeSession: boolean;
+	/** `session/list`: the agent tells which conversations it has. */
+	listSessions: boolean;
 	imagePrompts: boolean;
 	additionalDirectories: boolean;
 	/** MCP servers over these transports. Every agent takes stdio ones. */
@@ -212,6 +217,7 @@ export function acpAgentSupport(initialized: InitializeResponse): AcpAgentSuppor
 	return {
 		loadSession: capabilities?.loadSession === true,
 		resumeSession: isRecord(capabilities?.sessionCapabilities?.resume),
+		listSessions: isRecord(capabilities?.sessionCapabilities?.list),
 		imagePrompts: capabilities?.promptCapabilities?.image === true,
 		additionalDirectories: isRecord(capabilities?.sessionCapabilities?.additionalDirectories),
 		mcpHttp: capabilities?.mcpCapabilities?.http === true,
@@ -239,7 +245,8 @@ export interface OpenedAcpSession {
 
 /**
  * Reopen `resumeSessionId` when given, else start a new session. Only `acp` passes
- * `resumeSession`: the other providers reopen a conversation with a load or not at all.
+ * `resumeSession`, and then a resume goes before a load: the tab already shows the old
+ * messages, so the agent need not send them again. The other providers load.
  *
  * MCP servers are an extra. An agent that refuses the request is asked once more without
  * them, because a session with fewer tools is better than none.
@@ -260,7 +267,7 @@ export async function openAcpSession(
 ): Promise<OpenedAcpSession> {
 	const { cwd, resumeSessionId, additionalDirectories, mcpServers = [], limitMs } = options;
 	const { load, resume } = sdk.methods.agent.session;
-	const reopen = options.loadSession ? load : resume;
+	const reopen = options.resumeSession ? resume : load;
 	if (resumeSessionId) {
 		assertAcpResumeSupported(options.loadSession || options.resumeSession === true);
 	}
@@ -295,6 +302,18 @@ export async function openAcpSession(
 	const sessionId = nonEmptyString(asRecord(response)?.sessionId) ?? resumeSessionId;
 	if (!sessionId) throw new Error('ACP session did not return a session id');
 	return { sessionId, response, mcpServersRefused };
+}
+
+/** One page of the conversations the agent has for `cwd`, from `cursor` on. */
+export function listAcpSessionPage(
+	sdk: AcpSdk,
+	connection: ClientConnection,
+	page: { cwd: string; cursor?: string },
+	limitMs?: number
+): Promise<ListSessionsResponse> {
+	const { list } = sdk.methods.agent.session;
+	const answer: Promise<ListSessionsResponse> = connection.agent.request(list, page);
+	return withinHandshakeLimit(list, answer, limitMs);
 }
 
 /** Ask the agent to change the session's mode. Its answer means that it did. */

@@ -80,7 +80,8 @@ export function useFilteredAndSortedSessions(
 	const sessionModifiedTimestamps = useMemo(() => {
 		const timestamps = new Map<string, number>();
 		for (const session of sessions) {
-			timestamps.set(session.sessionId, new Date(session.modifiedAt).getTime());
+			// An ACP agent may tell no time. Those sessions go last.
+			timestamps.set(session.sessionId, new Date(session.modifiedAt).getTime() || 0);
 		}
 		return timestamps;
 	}, [sessions]);

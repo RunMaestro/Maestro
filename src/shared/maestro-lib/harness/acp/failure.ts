@@ -1,5 +1,5 @@
 /**
- * What to tell the user when an `acp` turn fails.
+ * What to tell the user when an `acp` turn fails, or the history of an agent cannot be read.
  *
  * The provider runs a program the user chose and has no other transport, so the message
  * must name what went wrong with that program. The desktop turns and `maestro-cli` both
@@ -33,8 +33,13 @@ const MAX_AUTH_METHODS = 5;
 /** A dead process closes its pipes first. Its exit follows within this time. */
 const EXIT_GRACE_MS = 1_000;
 
-export const ACP_NO_COMMAND_MESSAGE =
-	'This ACP agent has no command. Edit the agent, set the command that starts it, then send the message again.';
+const NO_COMMAND =
+	'This ACP agent has no command. Edit the agent, set the command that starts it, then';
+export const ACP_NO_COMMAND_MESSAGE = `${NO_COMMAND} send the message again.`;
+export const ACP_NO_COMMAND_HISTORY_MESSAGE = `${NO_COMMAND} open its sessions again.`;
+
+/** What the process was started for: a message, or only to read old conversations. */
+export type AcpPurpose = 'turn' | 'history';
 
 /** Told in the transcript when a conversation could not go on and its session id does not show it. */
 export function acpContextLostNotice(presetId?: unknown): string {
@@ -147,7 +152,8 @@ export type AcpFailure = Pick<AgentError, 'type' | 'message' | 'recoverable' | '
 export function describeAcpFailure(
 	error: unknown,
 	launch: AcpLaunchRecord,
-	agent: { command: string; presetId?: unknown }
+	agent: { command: string; presetId?: unknown },
+	purpose: AcpPurpose = 'turn'
 ): AcpFailure {
 	const { exit, stderr } = launch;
 	const stoppedEarly = exit !== undefined && !launch.initialized;
@@ -198,7 +204,7 @@ export function describeAcpFailure(
 	const stated = code !== undefined ? rpcErrorText(error) : stoppedEarly ? stderr : '';
 	const known = matchErrorPattern(getErrorPatterns('acp'), stated, { minLength: 0 });
 	if (known ? known.type === 'auth_expired' : code === ACP_AUTH_REQUIRED_CODE) {
-		return failure(signInMessage(name, preset, launch.initialized), 'auth_expired');
+		return failure(signInMessage(name, preset, launch.initialized, purpose), 'auth_expired');
 	}
 	if (code !== undefined) {
 		const detail = plainText(stated) || `error ${code}`;
@@ -257,10 +263,13 @@ export function describeAcpFailure(
 				return failure(
 					`The Additional Directories of this agent changed, and ${preset?.label ?? 'the ACP agent'} can use the new ones only in a new conversation. This message was not sent. Open a new tab, or undo the change.`
 				);
+			case 'history-unsupported':
+				return failure(`${name} does not offer its earlier conversations to Maestro.`);
 		}
 	}
 	if (exit) {
-		const point = launch.initialized ? 'finished the turn' : 'answered the first request';
+		const finished = purpose === 'turn' ? 'finished the turn' : 'told its earlier conversations';
+		const point = launch.initialized ? finished : 'answered the first request';
 		const how = exit.exitCode === null ? '' : ` (exit code ${exit.exitCode})`;
 		const logged = plainText(stderr.trimEnd().split('\n').pop() ?? '');
 		return failure(
@@ -269,13 +278,15 @@ export function describeAcpFailure(
 		);
 	}
 	const reason = error instanceof Error ? error.message : String(error);
-	return failure(`${name} could not run this turn: ${plainText(reason)}`, 'agent_crashed', false);
+	const task = purpose === 'turn' ? 'run this turn' : 'read its earlier conversations';
+	return failure(`${name} could not ${task}: ${plainText(reason)}`, 'agent_crashed', false);
 }
 
 function signInMessage(
 	name: string,
 	preset: AcpPreset | undefined,
-	initialized: InitializeResponse | undefined
+	initialized: InitializeResponse | undefined,
+	purpose: AcpPurpose
 ): string {
 	const offered: unknown = initialized?.authMethods;
 	const methods = (Array.isArray(offered) ? offered : [])
@@ -286,7 +297,7 @@ function signInMessage(
 		`${name} is not signed in.`,
 		methods.length > 0 ? `Sign-in methods it offers: ${methods.join(', ')}.` : '',
 		preset?.loginHint ?? "Sign in with the agent's own command in a terminal.",
-		'Then send the message again.',
+		purpose === 'turn' ? 'Then send the message again.' : 'Then open its sessions again.',
 	]
 		.filter(Boolean)
 		.join(' ');

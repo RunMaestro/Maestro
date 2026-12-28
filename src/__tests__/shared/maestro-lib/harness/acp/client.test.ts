@@ -109,11 +109,12 @@ describe('shared ACP client steps', () => {
 	});
 
 	it.each([
-		['load', true, 'session/load'],
-		['resume', false, 'session/resume'],
-	])('reopens a conversation with %s when that is offered', async (_label, load, method) => {
-		const agent = new FakeAcpAgent(false, load);
-		agent.resumeSession = true;
+		['load', { load: true, resume: false }, 'session/load'],
+		['resume', { load: false, resume: true }, 'session/resume'],
+		['resume, which repeats nothing, when both', { load: true, resume: true }, 'session/resume'],
+	])('reopens a conversation with %s is offered', async (_label, offers, method) => {
+		const agent = new FakeAcpAgent(false, offers.load);
+		agent.resumeSession = offers.resume;
 		const { connection } = connect(agent);
 		const { loadSession, resumeSession } = acpAgentSupport(
 			await initializeAcpAgent(sdk, connection, CLIENT)

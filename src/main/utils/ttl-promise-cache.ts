@@ -14,6 +14,8 @@
 export interface TtlPromiseCache<T> {
 	/** The cached result for `key`, or a new one from `load()`. */
 	get(key: string, load: () => Promise<T>): Promise<T>;
+	/** The cached result for `key`, or undefined. Starts nothing. */
+	peek(key: string): Promise<T> | undefined;
 	/** Forget every entry (tests). */
 	clear(): void;
 }
@@ -21,19 +23,25 @@ export interface TtlPromiseCache<T> {
 export interface TtlPromiseCacheOptions {
 	/** How long a failure (a result `keep()` rejects, or a rejection) is kept; 0 drops it at once. */
 	failureTtlMs?: number;
+	/** The most entries to hold, for large results. The oldest goes first. No limit when omitted. */
+	maxEntries?: number;
 }
 
 export function createTtlPromiseCache<T>(
 	ttlMs: number,
 	keep: (value: T) => boolean = () => true,
-	{ failureTtlMs = 0 }: TtlPromiseCacheOptions = {}
+	{ failureTtlMs = 0, maxEntries = Infinity }: TtlPromiseCacheOptions = {}
 ): TtlPromiseCache<T> {
 	const entries = new Map<string, { at: number; ttl: number; value: Promise<T> }>();
+	const peek = (key: string) => {
+		const hit = entries.get(key);
+		return hit && Date.now() - hit.at < hit.ttl ? hit.value : undefined;
+	};
 	return {
+		peek,
 		get(key, load) {
-			const now = Date.now();
-			const hit = entries.get(key);
-			if (hit && now - hit.at < hit.ttl) return hit.value;
+			const hit = peek(key);
+			if (hit) return hit;
 			const failed = () => {
 				const entry = entries.get(key);
 				if (entry?.value !== value) return;
@@ -50,7 +58,12 @@ export function createTtlPromiseCache<T>(
 					throw error;
 				}
 			);
-			entries.set(key, { at: now, ttl: ttlMs, value });
+			entries.delete(key);
+			entries.set(key, { at: Date.now(), ttl: ttlMs, value });
+			for (const oldest of entries.keys()) {
+				if (entries.size <= maxEntries) break;
+				entries.delete(oldest);
+			}
 			return value;
 		},
 		clear() {

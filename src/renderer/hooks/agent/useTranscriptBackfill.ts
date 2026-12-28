@@ -43,6 +43,7 @@ import {
 	resolveSessionProjectPath,
 	type SessionProjectPathSource,
 } from '../../components/AgentSessionsBrowser/utils/sessionProjectPath';
+import { acpHistoryOwner } from '../../../shared/acp/history';
 
 /** Provider messages pulled in per "load earlier" step. */
 export const TRANSCRIPT_BACKFILL_PAGE = 250;
@@ -135,9 +136,8 @@ export function useTranscriptBackfill(
 
 		void (async () => {
 			try {
-				const tab = selectSessionById(sessionId)(useSessionStore.getState())?.aiTabs?.find(
-					(t) => t.id === tabId
-				);
+				const agent = selectSessionById(sessionId)(useSessionStore.getState());
+				const tab = agent?.aiTabs?.find((t) => t.id === tabId);
 				const visible = tab?.logs ?? [];
 
 				for (let step = 0; step < MAX_WIDEN_STEPS_PER_LOAD; step++) {
@@ -154,7 +154,7 @@ export function useTranscriptBackfill(
 						agentSessionId,
 						// Text and images only: each step re-reads from offset 0, so tool
 						// output would otherwise cross IPC again on every widening.
-						{ offset: 0, limit: nextWindow, omitToolUse: true },
+						{ offset: 0, limit: nextWindow, omitToolUse: true, ...acpHistoryOwner(agent) },
 						sshRemoteId
 					);
 					// The tab may have changed while that read was outstanding. Anything

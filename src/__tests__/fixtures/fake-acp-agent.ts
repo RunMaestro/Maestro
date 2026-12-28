@@ -1,6 +1,11 @@
 import { EventEmitter } from 'events';
 import { PassThrough, Writable } from 'stream';
-import type { PermissionOption, SessionUpdate, StopReason } from '@agentclientprotocol/sdk';
+import type {
+	ListSessionsResponse,
+	PermissionOption,
+	SessionUpdate,
+	StopReason,
+} from '@agentclientprotocol/sdk';
 
 export type ClientMessage = {
 	id?: number | string;
@@ -27,6 +32,10 @@ export class FakeAcpAgent extends EventEmitter {
 	sessionId = 'acp-session';
 	/** Advertise `session/resume`, and answer it. */
 	resumeSession = false;
+	/** Advertise `session/list`, and answer with these pages. A cursor is the index of a page. */
+	sessionPages?: ListSessionsResponse[];
+	/** What `session/load` sends again, by session id. Without an entry, `openingUpdates`. */
+	conversations: Record<string, SessionUpdate[]> = {};
 	/** Advertise that a prompt can hold images. */
 	imagePrompts = true;
 	/** Advertise that a session can have additional directories. */
@@ -92,8 +101,8 @@ export class FakeAcpAgent extends EventEmitter {
 		this.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n');
 	}
 
-	update(update: SessionUpdate): void {
-		this.send({ method: 'session/update', params: { sessionId: this.sessionId, update } });
+	update(update: SessionUpdate, sessionId = this.sessionId): void {
+		this.send({ method: 'session/update', params: { sessionId, update } });
 	}
 
 	private answerPrompt(id: ClientMessage['id']): void {
@@ -140,6 +149,7 @@ export class FakeAcpAgent extends EventEmitter {
 						promptCapabilities: { image: this.imagePrompts },
 						sessionCapabilities: {
 							...(this.resumeSession ? { resume: {} } : {}),
+							...(this.sessionPages ? { list: {} } : {}),
 							...(this.additionalDirectories ? { additionalDirectories: {} } : {}),
 						},
 					},
@@ -147,6 +157,10 @@ export class FakeAcpAgent extends EventEmitter {
 					authMethods: this.authMethods,
 				},
 			});
+			return;
+		}
+		if (msg.method === 'session/list' && this.sessionPages) {
+			this.send({ id: msg.id, result: this.sessionPages[Number(msg.params?.cursor ?? 0)] });
 			return;
 		}
 		if (
@@ -171,7 +185,11 @@ export class FakeAcpAgent extends EventEmitter {
 				this.send({ id: msg.id, error: this.sessionError });
 				return;
 			}
-			for (const update of this.openingUpdates) this.update(update);
+			const loaded = msg.method === 'session/load' ? String(msg.params.sessionId) : undefined;
+			const replayed = loaded === undefined ? undefined : this.conversations[loaded];
+			for (const update of replayed ?? this.openingUpdates) {
+				this.update(update, replayed ? loaded : undefined);
+			}
 			// ACP answers a load or a resume without a session id.
 			this.send({
 				id: msg.id,
