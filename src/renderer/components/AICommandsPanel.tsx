@@ -9,7 +9,6 @@ import {
 	ChevronDown,
 	ChevronRight,
 	Variable,
-	Gauge,
 } from 'lucide-react';
 import type { Theme, CustomAICommand } from '../types';
 import { getStatusForeground } from '../../shared/colorContrast';
@@ -19,8 +18,8 @@ import { useSaveShortcut } from '../hooks/keyboard/useSaveShortcut';
 import { FilterInput } from './ui/FilterInput';
 import { TemplatePromptTextarea } from './shared/TemplatePromptTextarea';
 import { CommandAccordionCard } from './shared/CommandAccordionCard';
-import { CommandLevelFields, commandLevelLabel } from './shared/CommandLevelFields';
-import { hasCommandLevels, type CommandLevels } from '../../shared/customCommandLevels';
+import { CommandLevelFields, CommandLevelPills } from './shared/CommandLevelFields';
+import { effectiveCommandLevels, type CommandLevels } from '../../shared/customCommandLevels';
 import {
 	fuzzyMatchWithIndices,
 	fuzzyMatchWithScore,
@@ -398,6 +397,8 @@ export function AICommandsPanel({
 					// when nothing is being edited AND the persisted command has no `id`, which
 					// entered the editing branch and dereferenced the null `editingCommand`.
 					const isEditing = editingCommand !== null && editingCommand.id === cmd.id;
+					// Only a built-in has a Maestro level to fall back on for an unset axis.
+					const levels = effectiveCommandLevels(cmd.isBuiltIn ? cmd.id : undefined, cmd);
 					return (
 						<CommandAccordionCard
 							key={cmd.id}
@@ -414,36 +415,25 @@ export function AICommandsPanel({
 							}
 							prompt={cmd.prompt}
 							badges={
-								cmd.isBuiltIn || hasCommandLevels(cmd) ? (
-									<>
-										{hasCommandLevels(cmd) && (
-											<span
-												className="flex items-center gap-1 px-1.5 py-0.5 rounded text-2xs font-medium"
-												style={{
-													backgroundColor: theme.colors.bgActivity,
-													color: theme.colors.textDim,
-												}}
-												title="Model tier and effort this command runs at"
-												data-testid={`ai-command-levels-${cmd.id}`}
-											>
-												<Gauge className="w-2.5 h-2.5" />
-												Tier {commandLevelLabel(cmd.tier)} · Effort {commandLevelLabel(cmd.effort)}
-											</span>
-										)}
-										{cmd.isBuiltIn && (
-											<span
-												className="flex items-center gap-1 px-1.5 py-0.5 rounded text-2xs font-medium"
-												style={{
-													backgroundColor: theme.colors.bgActivity,
-													color: theme.colors.textDim,
-												}}
-											>
-												<Lock className="w-2.5 h-2.5" />
-												Built-in
-											</span>
-										)}
-									</>
-								) : undefined
+								<>
+									<CommandLevelPills
+										theme={theme}
+										levels={levels}
+										testIdPrefix={`ai-command-levels-${cmd.id}`}
+									/>
+									{cmd.isBuiltIn && (
+										<span
+											className="flex items-center gap-1 px-1.5 py-0.5 rounded text-2xs font-medium shrink-0 whitespace-nowrap"
+											style={{
+												backgroundColor: theme.colors.bgActivity,
+												color: theme.colors.textDim,
+											}}
+										>
+											<Lock className="w-2.5 h-2.5" />
+											Built-in
+										</span>
+									)}
+								</>
 							}
 							isExpanded={expandedCommands.has(cmd.id)}
 							onToggleExpand={() => toggleExpanded(cmd.id)}
@@ -499,7 +489,7 @@ export function AICommandsPanel({
 									command: cmd.command,
 									description: cmd.description,
 									prompt: cmd.prompt,
-									...explicitLevels(cmd),
+									...explicitLevels(levels),
 								})
 							}
 							onSaveEdit={handleSaveEdit}
