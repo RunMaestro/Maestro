@@ -261,6 +261,55 @@ describe('native-preserving extraction', () => {
 		expect(parseNativeLines(' {broken\n\n')).toMatchObject([{ malformed: true, entry: null }]);
 	});
 
+	it.each([
+		{
+			label: 'archives a named Codex output that answers no call',
+			output: { name: 'goal_objective', namespace: 'agent' },
+			blocked: [],
+		},
+		{
+			label: 'blocks an unnamed Codex output with no call ID',
+			output: {},
+			blocked: ['broken-tool-link'],
+		},
+		{
+			label: 'blocks a Codex output whose call ID matches no call',
+			output: { name: 'goal_objective', call_id: 'absent' },
+			blocked: ['broken-tool-link'],
+		},
+	])('$label', ({ output, blocked }) => {
+		const rows = [
+			{
+				type: 'response_item',
+				payload: {
+					type: 'message',
+					id: 'a',
+					role: 'user',
+					content: [{ type: 'input_text', text: 'synthetic request' }],
+				},
+			},
+			{
+				type: 'response_item',
+				payload: {
+					type: 'function_call_output',
+					id: 'fco_synthetic',
+					output: 'synthetic goal',
+					...output,
+				},
+			},
+		];
+		const bundle = extractNativeConversation(
+			{ ...identity, provider: 'codex' },
+			't',
+			's',
+			Buffer.from(rows.map((row) => JSON.stringify(row)).join('\n'))
+		);
+		expect(bundle.limitations.filter((l) => l.severity === 'block').map((l) => l.code)).toEqual(
+			blocked
+		);
+		expect(bundle.records[1].native).toEqual(rows[1]);
+	});
+
 	it('reports thousands of malformed records as one limitation that counts them', () => {
 		const lines = [JSON.stringify({ uuid: 'a', type: 'unknown' }), ...Array(5000).fill('{broken')];
 		const bundle = extractNativeConversation(identity, 't', 's', Buffer.from(lines.join('\n')));

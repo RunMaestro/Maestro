@@ -31,7 +31,7 @@ A modal you set aside, or whose notice you dismissed, raises no more notices. It
 **Agent Modals** lists every modal that is waiting or set aside, then the ones that ended in the last day: dismissed, answered, read, or closed by the agent. Pick one with the arrow keys and `Enter`, or click it. Open the list from:
 
 - Quick Actions (`Cmd+K` / `Ctrl+K`): **Agent Modals**
-- The robot icon with a count at the top of the Left Bar, shown while a modal waits, also when the Left Bar is collapsed
+- The robot icon at the top of the Left Bar, open or collapsed. It shows a count while a modal waits.
 - The hamburger menu: **Agent Modals**, with the same count
 - A shortcut: **Agent Modals** is unassigned by default. Bind it in **Settings** -> **Shortcuts**.
 - `maestro-cli open agent-modals`
