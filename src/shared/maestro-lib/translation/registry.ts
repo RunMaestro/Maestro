@@ -15,31 +15,39 @@ import type {
 	PortableRecord,
 } from './types';
 
-/** How many limitations of one kind a plan lists one by one before it states their number instead. */
+/** How many transcript limitations of one kind a plan lists one by one before it folds them. */
 const MAX_LISTED_PER_LIMITATION = 5;
 
 /**
- * The limitations a plan carries: each distinct one once, and a kind that repeats past the cap as
- * one entry with its count and first example. Extractors report per native record, so a long
- * transcript yields thousands, and a plan's list is drawn on cards, printed by the CLI and stored
- * with the agent. Every plan passes here, so no reader has to bound the list itself.
+ * The limitations a plan carries: each distinct one once, and a transcript limitation (one with a
+ * `tabId`) that repeats past the cap as one entry with its count and first example. Extractors
+ * report per native record, so a long transcript yields thousands, and a plan's list is drawn on
+ * cards, printed by the CLI and stored with the agent. Resource limitations name what the user is
+ * consenting to, so they are never folded. Consent compares whole entries: the digest makes a
+ * folded one change whenever any member does.
  */
 function boundedLimitations(
 	limitations: readonly TranslationLimitation[]
 ): TranslationLimitation[] {
-	const distinct = new Map(limitations.map((l) => [canonicalJson(l), l])).values();
-	const kinds = new Map<string, TranslationLimitation[]>();
-	for (const limitation of distinct) {
-		const key = canonicalJson([limitation.severity, limitation.code, limitation.tabId ?? null]);
-		const kind = kinds.get(key);
-		if (kind) kind.push(limitation);
-		else kinds.set(key, [limitation]);
+	const kinds = new Map<string, Map<string, TranslationLimitation>>();
+	for (const limitation of limitations) {
+		const identity = canonicalJson(limitation);
+		const { severity, code, tabId } = limitation;
+		const key = tabId === undefined ? identity : canonicalJson([severity, code, tabId]);
+		const kind = kinds.get(key) ?? new Map<string, TranslationLimitation>();
+		kinds.set(key, kind.set(identity, limitation));
 	}
 	return [...kinds.values()].flatMap((kind) => {
-		if (kind.length <= MAX_LISTED_PER_LIMITATION) return kind;
-		const { artifactId: _first, ...shared } = kind[0];
+		const [first] = kind.values();
+		if (kind.size <= MAX_LISTED_PER_LIMITATION) return [...kind.values()];
 		return [
-			{ ...shared, message: `${formatCount(kind.length)} like this, the first: ${shared.message}` },
+			{
+				code: first.code,
+				severity: first.severity,
+				tabId: first.tabId,
+				message: `${formatCount(kind.size)} like this, the first: ${first.message}`,
+				digest: translationHash(canonicalJson([...kind.keys()].sort())),
+			},
 		];
 	});
 }
