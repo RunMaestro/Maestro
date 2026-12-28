@@ -981,66 +981,47 @@ export const RightPanel = memo(
 							borderColor: errorPaused ? theme.colors.error : theme.colors.warning,
 						}}
 					>
-						{/* Header with status and elapsed time */}
-						<div className="flex flex-wrap items-center justify-between gap-y-1 mb-2">
-							<div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-								{errorPaused ? (
-									<AlertTriangle className="w-4 h-4" style={{ color: theme.colors.error }} />
-								) : (
-									<Spinner size={16} color={theme.colors.warning} />
-								)}
-								{errorPaused ? (
-									<button
-										onClick={() => setActiveRightTab('autorun')}
-										className="text-xs font-bold uppercase cursor-pointer hover:underline"
-										style={{ color: theme.colors.error }}
-										title="View error details in Auto Run tab"
-									>
-										Auto Run Paused
-									</button>
-								) : (
-									<span
-										className="text-xs font-bold uppercase"
-										style={{ color: theme.colors.textMain }}
-									>
-										{currentSessionBatchState.isStopping ? 'Stopping' : 'Auto Run Active'}
-									</span>
-								)}
-								{currentSessionBatchState.worktreeActive && (
-									<span title={`Worktree: ${currentSessionBatchState.worktreeBranch || 'active'}`}>
-										<GitBranch className="w-4 h-4" style={{ color: theme.colors.warning }} />
-									</span>
-								)}
-								{currentSessionBatchState.isStopping && !isMirroredRun && (
-									<button
-										onClick={() => setShowKillConfirm(true)}
-										className="flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-bold uppercase transition-colors hover:opacity-90"
-										style={{
-											backgroundColor: theme.colors.error,
-											color: getStatusForeground(theme.colors, 'error'),
-										}}
-										title="Force kill the running process"
-									>
-										<Skull className="w-3 h-3" />
-										Kill
-									</button>
-								)}
-							</div>
-							{/* Run Book: the expanded Auto Run view scoped to this run's
-							    documents. This card is its only way in. */}
-							{!autoRunDisabled && (
+						{/* Header with the run status */}
+						<div className="flex flex-wrap items-center gap-x-2 gap-y-1 mb-2">
+							{errorPaused ? (
+								<AlertTriangle className="w-4 h-4" style={{ color: theme.colors.error }} />
+							) : (
+								<Spinner size={16} color={theme.colors.warning} />
+							)}
+							{errorPaused ? (
 								<button
-									onClick={handleOpenRunBook}
-									className="flex items-center gap-1 px-2 py-0.5 rounded text-2xs font-medium whitespace-nowrap transition-colors hover:opacity-80"
-									style={{
-										color: theme.colors.accent,
-										border: `1px solid ${theme.colors.accent}40`,
-										backgroundColor: `${theme.colors.accent}15`,
-									}}
-									title="Open the Run Book: this run's documents, progress, and active task"
+									onClick={() => setActiveRightTab('autorun')}
+									className="text-xs font-bold uppercase cursor-pointer hover:underline"
+									style={{ color: theme.colors.error }}
+									title="View error details in Auto Run tab"
 								>
-									<BookOpen className="w-3 h-3" />
-									Run Book
+									Auto Run Paused
+								</button>
+							) : (
+								<span
+									className="text-xs font-bold uppercase"
+									style={{ color: theme.colors.textMain }}
+								>
+									{currentSessionBatchState.isStopping ? 'Stopping' : 'Auto Run Active'}
+								</span>
+							)}
+							{currentSessionBatchState.worktreeActive && (
+								<span title={`Worktree: ${currentSessionBatchState.worktreeBranch || 'active'}`}>
+									<GitBranch className="w-4 h-4" style={{ color: theme.colors.warning }} />
+								</span>
+							)}
+							{currentSessionBatchState.isStopping && !isMirroredRun && (
+								<button
+									onClick={() => setShowKillConfirm(true)}
+									className="flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-bold uppercase transition-colors hover:opacity-90"
+									style={{
+										backgroundColor: theme.colors.error,
+										color: getStatusForeground(theme.colors, 'error'),
+									}}
+									title="Force kill the running process"
+								>
+									<Skull className="w-3 h-3" />
+									Kill
 								</button>
 							)}
 						</div>
@@ -1159,26 +1140,45 @@ export const RightPanel = memo(
 							</div>
 						)}
 
-						{/* Action row - left: the (spec-only) follow-task toggle; right: the
-						    action links + Stop, all on one plane to keep the card compact.
+						{/* Action row - left: Run Book and the (spec-only) follow-task toggle;
+						    right: the action links + Stop, all on one plane to keep the card
+						    compact.
 						    Kept off the status-line row so a long rationale can't clip it.
 						    Every control here is whitespace-nowrap and must stay legible, so
 						    the row wraps instead of overflowing when the Right Panel is
-						    narrow: `justify-end` + `mr-auto` on the toggle keeps the controls
+						    narrow: `justify-end` + `mr-auto` on the left group keeps the controls
 						    hard against the right edge on one line, and drops them onto their
-						    own right-aligned line once they no longer fit beside the toggle. */}
+						    own right-aligned line once they no longer fit beside it. */}
 						<div className="mt-1.5 flex flex-wrap items-center justify-end gap-x-2 gap-y-1.5">
-							{/* "Follow active task" only applies to task-based runs that step
-							    through a document. Goal mode iterates a single goal with no
-							    discrete task list to follow, so hide the checkbox there. */}
-							{!currentSessionBatchState.goalMode && (
-								<AutoFollowToggle
-									theme={theme}
-									checked={autoFollowEnabled}
-									onChange={setAutoFollowEnabled}
-									className="mr-auto"
-								/>
-							)}
+							<div className="mr-auto flex flex-wrap items-center gap-x-2 gap-y-1.5 min-w-0">
+								{/* Run Book: the expanded Auto Run view scoped to this run's
+								    documents. This card is its only way in. */}
+								{!autoRunDisabled && (
+									<button
+										onClick={handleOpenRunBook}
+										className="flex items-center gap-1 px-2 py-0.5 rounded text-2xs font-medium whitespace-nowrap transition-colors hover:opacity-80"
+										style={{
+											color: theme.colors.accent,
+											border: `1px solid ${theme.colors.accent}40`,
+											backgroundColor: `${theme.colors.accent}15`,
+										}}
+										title="Open the Run Book: this run's documents, progress, and active task"
+									>
+										<BookOpen className="w-3 h-3" />
+										Run Book
+									</button>
+								)}
+								{/* "Follow active task" only applies to task-based runs that step
+								    through a document. Goal mode iterates a single goal with no
+								    discrete task list to follow, so hide the checkbox there. */}
+								{!currentSessionBatchState.goalMode && (
+									<AutoFollowToggle
+										theme={theme}
+										checked={autoFollowEnabled}
+										onChange={setAutoFollowEnabled}
+									/>
+								)}
+							</div>
 							{/* Wraps internally too, so the links/Stop stay inside the card even
 							    at the narrowest panel width where they alone can't fit a line. */}
 							<div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1.5 min-w-0">
