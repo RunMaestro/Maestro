@@ -46,24 +46,27 @@ export async function buildCueAcpTurn(
 		readOnlyMode: permission.mode === 'readonly',
 	});
 	const sessionId = `cue-run-${config.runId}`;
+	const onRemote = !!config.sshRemoteConfig?.enabled;
 	const delivered = await applySystemPromptDelivery({
 		args: resolved.args,
 		prompt,
 		systemPrompt: config.appendSystemPrompt,
 		supportsAppendSystemPrompt: capabilities.supportsAppendSystemPrompt,
 		isResume: false,
-		isSshSession: false,
+		isSshSession: onRemote,
 		sessionId,
 		agentId: toolType,
 		logContext: '[CueAcpTurn]',
 	});
 
-	const secrets = resolveSecrets(config.requiredSecrets ?? []);
+	const declaredSecrets = config.requiredSecrets ?? [];
+	const secrets = resolveSecrets(onRemote ? [] : declaredSecrets);
+	// A secret this computer holds never leaves it, as with every other provider.
 	const undelivered = describeUndeliveredSecrets(session.name, {
-		injected: secrets.found,
+		injected: onRemote ? [] : secrets.found,
 		missing: secrets.missing,
 		unusable: secrets.unusable,
-		notDeliveredToRemote: [],
+		notDeliveredToRemote: onRemote ? declaredSecrets : [],
 	});
 	if (undelivered) onLog('warn', `[CUE] ${undelivered}`);
 
@@ -86,7 +89,10 @@ export async function buildCueAcpTurn(
 			audience: 'background',
 			sshRemoteConfig: config.sshRemoteConfig,
 			isCueRun: true,
-			additionalDirectories: presentDirectories(session.additionalDirectories),
+			// Only the remote can tell which of its directories are there.
+			additionalDirectories: onRemote
+				? session.additionalDirectories
+				: presentDirectories(session.additionalDirectories),
 			timeoutMs: config.timeoutMs,
 			signal: config.signal,
 		},

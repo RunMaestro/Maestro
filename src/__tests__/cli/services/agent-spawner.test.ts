@@ -198,7 +198,6 @@ import {
 import { getEffortRejection, resetEffortRejections } from '../../../shared/effortRejection';
 import { resolveEffortLevel } from '../../../shared/modelTiers';
 import { embedSystemPromptInPrompt } from '../../../shared/embeddedSystemPrompt';
-import { ACP_SSH_MESSAGE } from '../../../shared/maestro-lib/harness/acp/failure';
 import * as remoteSignal from '../../../shared/maestro-lib/control/ssh-remote-signal';
 
 vi.mock('../../../shared/maestro-lib/control/ssh-remote-signal', async (importOriginal) => ({
@@ -3179,11 +3178,30 @@ describe('agent-spawner', () => {
 				);
 
 				mockSpawnNativeSdkAgent.mockClear();
-				const remote = await spawnAgent('acp', '/p', 'hi', undefined, {
+				// Only the remote knows where its own command is, so the typed one goes there.
+				const sshRemoteConfig = { enabled: true, remoteId: 'r1' };
+				await spawnAgent('acp', '/p', 'hi', undefined, {
 					sessionCustomPath: 'opencode',
-					sshRemoteConfig: { enabled: true, remoteId: 'r1' },
+					sshRemoteConfig,
 				});
-				expect(remote).toMatchObject({ success: false, error: ACP_SSH_MESSAGE });
+				expect(mockSpawnNativeSdkAgent).toHaveBeenCalledExactlyOnceWith(
+					'acp',
+					'/p',
+					'hi',
+					undefined,
+					expect.objectContaining({ sshRemoteConfig }),
+					'opencode'
+				);
+
+				mockSpawnNativeSdkAgent.mockClear();
+				const other = await spawnAgent('qwen3-coder', '/p', 'hi', undefined, {
+					harnessControlMode: 'native',
+					sshRemoteConfig,
+				});
+				expect(other).toMatchObject({
+					success: false,
+					error: expect.stringContaining('Native CLI control is local-only'),
+				});
 				expect(mockSpawnNativeSdkAgent).not.toHaveBeenCalled();
 				expect(mockSpawn).not.toHaveBeenCalled();
 			} finally {

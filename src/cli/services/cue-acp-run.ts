@@ -6,14 +6,11 @@ import type {
 	AcpBackgroundRun,
 	AcpBackgroundRunResult,
 } from '../../main/agents/acp-background-run';
-import { ACP_SSH_MESSAGE, acpTimeoutMessage } from '../../shared/maestro-lib/harness/acp/failure';
+import { acpTimeoutMessage } from '../../shared/maestro-lib/harness/acp/failure';
 import { spawnAgent } from './agent-spawner';
 import { readAgentConfig, readSessions } from './storage';
 
 export async function runCueAcpTurn(run: AcpBackgroundRun): Promise<AcpBackgroundRunResult> {
-	if (run.sshRemoteConfig?.enabled) {
-		return { status: 'failed', error: ACP_SSH_MESSAGE, started: false };
-	}
 	const agent = readSessions().find(({ id }) => id === run.ownerAgentId);
 
 	const deadline = new AbortController();
@@ -32,6 +29,7 @@ export async function runCueAcpTurn(run: AcpBackgroundRun): Promise<AcpBackgroun
 			customEffort: run.effort,
 			permissionMode: run.permissionMode,
 			additionalDirectories: run.additionalDirectories,
+			sshRemoteConfig: run.sshRemoteConfig ?? undefined,
 			nativeSessionId: run.sessionId,
 			querySource: 'cue',
 			signal,

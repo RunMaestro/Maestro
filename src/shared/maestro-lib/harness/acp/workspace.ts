@@ -46,6 +46,8 @@ export function sameAcpDirectoryRoots(a: readonly string[], b: readonly string[]
 /** The MCP servers the host gives one session, and how to end the access they were given. */
 export interface AcpMcpGrant {
 	servers: McpServer[];
+	/** Names of servers the agent would get on this computer, and cannot reach where it runs. */
+	unreachable?: readonly string[];
 	/** Safe to call more than once. */
 	dispose(): void;
 }
@@ -71,7 +73,19 @@ export function reachableAcpMcpServers(
  * nothing else: the agent's own error can repeat the tokens and environment it was sent.
  */
 export function acpMcpRefusedNotice(servers: readonly McpServer[], presetId?: unknown): string {
-	const name = getAcpPreset(presetId)?.label ?? 'The ACP agent';
-	const refused = servers.map((server) => `"${server.name}"`).join(', ');
-	return `${name} refused the MCP servers Maestro gave it (${refused}), so it runs without their tools.`;
+	const refused = quotedNames(servers.map((server) => server.name));
+	return `${agentName(presetId)} refused the MCP servers Maestro gave it (${refused}), so it runs without their tools.`;
+}
+
+/** Told when an agent runs on a remote. The servers start a command that is only here. */
+export function acpMcpLocalOnlyNotice(names: readonly string[], presetId?: unknown): string {
+	return `${agentName(presetId)} runs on an SSH remote, so it does not get the MCP servers that run on this computer (${quotedNames(names)}).`;
+}
+
+function agentName(presetId: unknown): string {
+	return getAcpPreset(presetId)?.label ?? 'The ACP agent';
+}
+
+function quotedNames(names: readonly string[]): string {
+	return names.map((name) => `"${name}"`).join(', ');
 }

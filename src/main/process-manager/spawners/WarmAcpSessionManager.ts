@@ -12,7 +12,7 @@ import {
 } from '../../../shared/agentDelegation';
 import { canonicalJson } from '../../../shared/canonicalJson';
 import { stripAnsiCodes } from '../../../shared/stringUtils';
-import type { TurnHandle } from '../../../shared/maestro-lib/run/start-turn';
+import type { TurnExit, TurnHandle } from '../../../shared/maestro-lib/run/start-turn';
 import type { ProcessConfig } from '../types';
 import {
 	ACP_INITIALIZE_TIMEOUT_MS,
@@ -33,11 +33,13 @@ import {
 } from '../../../shared/maestro-lib/harness/acp/interactions';
 import {
 	acpDirectoryRoots,
+	acpMcpLocalOnlyNotice,
 	acpMcpRefusedNotice,
 	reachableAcpMcpServers,
 	sameAcpDirectoryRoots,
 } from '../../../shared/maestro-lib/harness/acp/workspace';
 import { AcpLaunchRecord } from '../../../shared/maestro-lib/harness/acp/failure';
+import { stopAcpRemote } from '../../../shared/maestro-lib/harness/acp/ssh-launch';
 import {
 	findAcpEffortOption,
 	findAcpModelOption,
@@ -49,6 +51,7 @@ import { requestAcpMode } from '../../../shared/maestro-lib/harness/acp/session-
 import { AcpSessionRecord } from '../../../shared/maestro-lib/harness/acp/session-record';
 import { isNativeOnlyProvider } from '../../../shared/maestro-lib/providers/native-control';
 import { harnessInteractionBroker } from '../../harness-control/integration';
+import { noteSshExit } from '../../ssh-reachability';
 import { ompWorkbenchRuntime } from '../../omp-workbench/OmpWorkbenchRuntime';
 import { ANTIGRAVITY_READ_ONLY_SETTINGS } from '../../../shared/maestro-lib/providers/definitions';
 import type {
@@ -120,6 +123,7 @@ function canReopen(lease: WarmAcpLease): boolean {
 }
 
 function leaseIdentity(config: ProcessConfig): string {
+	if (config.acpSsh) return config.acpSsh.identity;
 	if (isNativeOnlyProvider(config.toolType)) {
 		// Only what the process was started with. Permission mode is answered over the
 		// protocol, and which turn is calling is no reason to end a conversation.
@@ -345,30 +349,36 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 			callerProof?.dispose();
 			throw error;
 		}
-		const launch = handlers.launch ?? new AcpLaunchRecord();
+		const launch = handlers.launch ?? new AcpLaunchRecord(config.acpSsh);
 		launch.observe(turn);
 
-		const connection = connectAcpClient(acp, turn.child, 'maestro', {
-			onPermission: (request, signal) => {
-				const current = leaseHolder.current;
-				const owner =
-					current && !current.closed ? current.activeHandlers?.permissionOwner() : undefined;
-				return askAcpPermission(
-					harnessInteractionBroker,
-					request,
-					owner,
-					current?.providerSessionId,
-					signal
-				);
+		const connection = connectAcpClient(
+			acp,
+			turn.child,
+			'maestro',
+			{
+				onPermission: (request, signal) => {
+					const current = leaseHolder.current;
+					const owner =
+						current && !current.closed ? current.activeHandlers?.permissionOwner() : undefined;
+					return askAcpPermission(
+						harnessInteractionBroker,
+						request,
+						owner,
+						current?.providerSessionId,
+						signal
+					);
+				},
+				onSessionUpdate: (notification) => {
+					const current = leaseHolder.current;
+					if (!current || current.closed) return;
+					current.record?.observe(notification);
+					this.observeNotification(current, notification);
+					current.activeHandlers?.onNotification(notification);
+				},
 			},
-			onSessionUpdate: (notification) => {
-				const current = leaseHolder.current;
-				if (!current || current.closed) return;
-				current.record?.observe(notification);
-				this.observeNotification(current, notification);
-				current.activeHandlers?.onNotification(notification);
-			},
-		});
+			config.acpSsh
+		);
 
 		const lease: WarmAcpLease = {
 			ownerKey,
@@ -462,11 +472,10 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 		if (lease.pooled) lease.record = new AcpSessionRecord(config.agentSessionId);
 		const mcpServers = lease.pooled ? await this.openMcpServers(lease, config) : [];
 		const { sessionId, response, mcpServersRefused } = await openAcpSession(acp, lease.connection, {
-			cwd: config.cwd,
+			...lease.launch.workspace(config.cwd, additionalDirectories),
 			resumeSessionId: config.agentSessionId,
 			loadSession: lease.supportsLoadSession,
 			resumeSession: lease.supportsResumeSession,
-			additionalDirectories,
 			mcpServers,
 			limitMs: lease.pooled ? ACP_SESSION_TIMEOUT_MS : undefined,
 		});
@@ -518,6 +527,9 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 		const grant = await config.openAcpMcpServers?.();
 		if (!grant) return [];
 		lease.revokeMcpServers = () => grant.dispose();
+		if (grant.unreachable?.length) {
+			lease.notices.push(acpMcpLocalOnlyNotice(grant.unreachable, config.acpPresetId));
+		}
 		// The process ended while the servers were made ready, so nothing else would end them.
 		if (lease.closed) this.revokeAccess(lease);
 		return lease.initialized
@@ -1181,7 +1193,18 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 		}
 	}
 
+	/** The turn reports the end of a process it uses. Nobody else sees an idle one lose its remote. */
+	protected override handleChildExit(lease: WarmAcpLease, exit: TurnExit): void {
+		const { ssh, remoteLost } = lease.launch;
+		if (ssh && remoteLost && !lease.closed) {
+			if (!lease.activeHandlers) noteSshExit(ssh.remote.id, exit.exitCode);
+			stopAcpRemote(lease.launch, lease.lastSessionId);
+		}
+		super.handleChildExit(lease, exit);
+	}
+
 	protected override onLeaseClosing(lease: WarmAcpLease): void {
+		stopAcpRemote(lease.launch, lease.lastSessionId);
 		clearTimeout(lease.idleTimer);
 		this.keepTabMode(lease);
 		this.revokeAccess(lease);

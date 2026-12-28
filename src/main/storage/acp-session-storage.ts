@@ -24,7 +24,7 @@ import { realpathThroughAncestor } from '../../shared/pathUtils';
 import { isSameDirectory } from '../../shared/sameDirectory';
 import type { ToolType } from '../../shared/types';
 import {
-	localAcpLaunch,
+	acpHistoryLaunch,
 	withAcpAgent,
 	type AcpAgentRecord,
 	type AcpLaunch,
@@ -73,7 +73,7 @@ export class AcpSessionStorage extends BaseSessionStorage {
 	/** Throws, with a message for the user, when Maestro cannot ask this agent. */
 	constructor(agent: AcpAgentRecord) {
 		super();
-		this.launch = localAcpLaunch(agent);
+		this.launch = acpHistoryLaunch(agent);
 		this.key = canonicalJson({
 			...this.launch,
 			generation: acpHistoryGeneration(this.launch.cwd),
@@ -170,7 +170,7 @@ export class AcpSessionStorage extends BaseSessionStorage {
 					list: () => this.list(agent),
 					read: (sessionId) =>
 						readAcpConversation(agent.sdk, agent.connection, {
-							cwd: this.launch.cwd,
+							cwd: agent.cwd,
 							sessionId,
 							follow: (replay) => {
 								current = replay;
@@ -182,9 +182,9 @@ export class AcpSessionStorage extends BaseSessionStorage {
 		);
 	}
 
-	private async list({ sdk, connection }: ConnectedAcpAgent): Promise<AgentSessionInfo[]> {
-		const { cwd } = this.launch;
-		const realCwd = realpathThroughAncestor(cwd);
+	private async list({ sdk, connection, cwd }: ConnectedAcpAgent): Promise<AgentSessionInfo[]> {
+		// A remote names its real directory itself.
+		const realCwd = this.launch.sshRemoteConfig ? cwd : realpathThroughAncestor(cwd);
 		const { sessions, complete } = await listAcpSessions(sdk, connection, {
 			cwd,
 			isWanted: (candidate) =>
@@ -199,7 +199,7 @@ export class AcpSessionStorage extends BaseSessionStorage {
 		}
 		// Newest first. The ones without a time keep the agent's order, at the end.
 		return sessions
-			.map((session) => toSessionInfo(session, cwd))
+			.map((session) => toSessionInfo(session, this.launch.cwd))
 			.sort((a, b) => (Date.parse(b.modifiedAt) || 0) - (Date.parse(a.modifiedAt) || 0));
 	}
 }

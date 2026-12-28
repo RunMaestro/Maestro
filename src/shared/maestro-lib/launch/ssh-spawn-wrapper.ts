@@ -13,7 +13,12 @@
 import * as os from 'os';
 import type { SshRemoteConfig, AgentSshRemoteConfig } from '../../types';
 import { getSshRemoteConfig, SshRemoteSettingsStore } from './ssh-remote-resolver';
-import { buildSshCommand, buildSshCommandWithStdin } from './ssh-command-builder';
+import {
+	buildSshCommand,
+	buildSshCommandWithStdin,
+	buildSshProtocolCommand,
+	type SshProtocolCommand,
+} from './ssh-command-builder';
 import {
 	buildPromptArgv,
 	promptExceedsArgvLimit,
@@ -121,6 +126,11 @@ export interface SshSpawnWrapConfig {
 	 * as an argument, exactly as on the inline path.
 	 */
 	launchViaStdinScript?: boolean;
+	/**
+	 * The agent speaks a protocol on stdin and stdout (ACP), so both must stay clean. The
+	 * prompt goes over that protocol: do not pass one here. See `buildSshProtocolCommand()`.
+	 */
+	stdioProtocol?: boolean;
 	/** Whether the machine that spawns ssh is Windows, for its command-line limit. Defaults to `isWindows()`. */
 	isWindowsHost?: boolean;
 }
@@ -147,6 +157,8 @@ export interface SshSpawnWrapResult {
 	sshStdinScript?: string;
 	/** Human-readable remote agent invocation (shown in Process Details above the SSH command) */
 	sshRemoteCommand?: string;
+	/** Set for a `stdioProtocol` launch: what its caller writes first, and how to stop the agent. */
+	sshProtocol?: Pick<SshProtocolCommand, 'connectionArgs' | 'stdinPrelude' | 'pidFile'>;
 	/** Whether SSH remote was used */
 	sshRemoteUsed: SshRemoteConfig | null;
 }
@@ -159,6 +171,7 @@ export interface SshSpawnWrapResult {
  * 2. Building the SSH command wrapper for remote execution
  * 3. Handling prompt embedding (small prompts in command line, large via stdin)
  * 4. Adjusting cwd and env vars for SSH execution
+ * 5. Keeping stdin and stdout clean for an agent that speaks a protocol there
  *
  * @param config The original spawn configuration
  * @param sshConfig Session-level SSH configuration (if any)
@@ -232,6 +245,26 @@ export async function wrapSpawnWithSsh(
 	// Use agentBinaryName if provided (e.g., 'codex', 'claude'), otherwise use the command
 	// This avoids using local paths like '/opt/homebrew/bin/codex' on the remote
 	const remoteCommand = config.agentBinaryName || config.command;
+
+	if (config.stdioProtocol) {
+		const { command, args, remoteCommandLine, ...sshProtocol } = await buildSshProtocolCommand(
+			sshResult.config,
+			{
+				command: remoteCommand,
+				args: config.args,
+				cwd: config.cwd,
+				env: withQuerySource(config.customEnvVars, config.querySource),
+			}
+		);
+		return {
+			command,
+			args,
+			cwd: os.homedir(),
+			sshProtocol,
+			sshRemoteCommand: remoteCommandLine,
+			sshRemoteUsed: sshResult.config,
+		};
+	}
 
 	// For SSH execution, we need to include the prompt in the args or send via stdin.
 	// Small prompts (<= 4000 chars) are embedded in the command line via buildSshCommand.

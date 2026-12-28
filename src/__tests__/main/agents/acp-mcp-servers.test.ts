@@ -55,6 +55,17 @@ describe('openAcpMcpServers', () => {
 		expect(fs.existsSync(file)).toBe(false);
 	});
 
+	it('gives an agent on a remote no server, and only the names of what it would get here', async () => {
+		h.installedServerSpec.mockResolvedValue({ command: '/node', args: ['s.js'], env: {} });
+		expect(await openAcpMcpServers({ ...RUN, onRemote: true })).toMatchObject({
+			servers: [],
+			unreachable: ['maestro', 'maestro-coworking'],
+		});
+		h.tools = [];
+		const grant = await openAcpMcpServers({ ...RUN, onRemote: true, coworkingEnabled: false });
+		expect(grant.unreachable).toEqual([]);
+	});
+
 	it('gives a process that stays open a proof with no time limit', async () => {
 		const now = vi.spyOn(performance, 'now');
 		const binding = { agentId: 'agent-1', tabId: 'tab-1', spawnGeneration: 'g1' };

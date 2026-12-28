@@ -227,7 +227,8 @@ export async function spawnGroupChatAgent(
 			cwd: config.cwd,
 			prompt: delivered.prompt,
 			ownerAgentId: config.ownerAgentId,
-			command: config.command,
+			// The file a local agent resolves to is not on the remote.
+			command: config.sshRemoteConfig?.enabled ? config.remoteCommand : config.command,
 			args: delivered.args,
 			customEnvVars: config.customEnvVars,
 			modelId: config.nativeTurn?.modelId,

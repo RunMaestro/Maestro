@@ -1,4 +1,5 @@
 import type { ChildProcess } from 'child_process';
+import { createRemoteStartFilter } from '../../launch/ssh-protocol-start';
 
 export interface AcpByteStream {
 	readable: ReadableStream<Uint8Array>;
@@ -9,15 +10,21 @@ export interface AcpByteStream {
  * Bridge startTurn's UTF-8 Node streams to ACP's byte-oriented web streams.
  * `startTurn` calls setEncoding('utf8'), so Readable.toWeb alone would feed
  * strings into ACP's Uint8Array line buffer and fail on the first frame.
+ *
+ * `overSsh` is for a child that is an ssh process: what the remote's login shell printed
+ * before the agent began is left out.
  */
-export function acpStdioStream(child: ChildProcess): AcpByteStream {
+export function acpStdioStream(child: ChildProcess, overSsh = false): AcpByteStream {
 	const stdout = child.stdout;
 	const stdin = child.stdin;
 	if (!stdout || !stdin) throw new Error('ACP child requires piped stdin and stdout');
 	const encoder = new TextEncoder();
+	const agentOutput = overSsh ? createRemoteStartFilter() : undefined;
 	const readable = new ReadableStream<Uint8Array>({
 		start(controller) {
-			const onData = (chunk: unknown) => {
+			const onData = (received: unknown) => {
+				const chunk = agentOutput ? agentOutput(String(received)) : received;
+				if (chunk === '') return;
 				try {
 					controller.enqueue(
 						typeof chunk === 'string' ? encoder.encode(chunk) : (chunk as Uint8Array)

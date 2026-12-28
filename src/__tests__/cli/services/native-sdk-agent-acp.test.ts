@@ -17,6 +17,30 @@ vi.mock('../../../shared/maestro-lib/control/termination', async (importOriginal
 	...(await importOriginal<typeof import('../../../shared/maestro-lib/control/termination')>()),
 	stopProcess: stopProcessMock,
 }));
+const reapMock = vi.hoisted(() => vi.fn());
+vi.mock('../../../shared/maestro-lib/control/ssh-remote-signal', async (importOriginal) => ({
+	...(await importOriginal<
+		typeof import('../../../shared/maestro-lib/control/ssh-remote-signal')
+	>()),
+	reapRemoteAgent: reapMock,
+}));
+vi.mock('../../../shared/maestro-lib/launch/ssh-path', () => ({
+	resolveSshPath: async () => 'ssh',
+}));
+vi.mock('../../../cli/services/storage', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../cli/services/storage')>()),
+	readSshRemotes: () => [
+		{
+			id: 'r1',
+			name: 'Big Box',
+			host: 'box.example',
+			port: 22,
+			username: 'me',
+			privateKeyPath: '',
+			enabled: true,
+		},
+	],
+}));
 
 function run(
 	agent: FakeAcpAgent,
@@ -316,5 +340,63 @@ describe('the prompt of an acp turn in the CLI', () => {
 			error: expect.stringContaining('cannot read images'),
 		});
 		expect(agent.sentCalls().map((call) => call.method)).toEqual(['initialize']);
+	});
+});
+
+describe('an acp turn of the CLI on an SSH remote', () => {
+	beforeAll(() => initializeOutputParsers());
+	beforeEach(() => vi.clearAllMocks());
+
+	const sshRemoteConfig = { enabled: true, remoteId: 'r1' };
+	const remote = (agent: FakeAcpAgent, options: Partial<SpawnAgentOptions> = {}) =>
+		run(agent, 'gemini', 'gemini-cli', { sshRemoteConfig, ...options });
+
+	it('runs there, with no MCP server of this computer and no secret in its arguments', async () => {
+		const said = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const agent = new FakeAcpAgent(false);
+		agent.additionalDirectories = true;
+		agent.remote = { home: '/home/me', cwd: '/home/me/project' };
+		await expect(
+			remote(agent, {
+				customEnvVars: { TOKEN: 'hush' },
+				additionalDirectories: [{ path: '~/only-there', read: true, write: true }],
+				pluginRunProofFile: '/proof',
+				mcpCliScriptPath: '/cli.js',
+			})
+		).resolves.toMatchObject({ success: true, response: 'NATIVE_OK' });
+
+		const start = startTurnMock.mock.calls[0][0];
+		expect(start.command).toBe('ssh');
+		expect(start.args.at(-1)).toContain('gemini');
+		expect(JSON.stringify(start)).not.toContain('hush');
+		expect(agent.prelude).toContain("TOKEN='hush'");
+		expect(agent.sentCalls().find((call) => call.method === 'session/new')?.params).toMatchObject({
+			cwd: '/home/me/project',
+			additionalDirectories: ['/home/me/only-there'],
+			mcpServers: [],
+		});
+		expect(said).toHaveBeenCalledWith(expect.stringContaining('run on this computer ("maestro")'));
+		said.mockRestore();
+	});
+
+	it('starts nothing when the remote is gone', async () => {
+		await expect(
+			remote(new FakeAcpAgent(false), { sshRemoteConfig: { enabled: true, remoteId: 'gone' } })
+		).resolves.toMatchObject({ success: false, error: expect.stringContaining('"gone"') });
+		expect(startTurnMock).not.toHaveBeenCalled();
+	});
+
+	it('says that the host cannot be reached', async () => {
+		const agent = new FakeAcpAgent(false);
+		agent.stdin.write = () => true;
+		const running = remote(agent);
+		await vi.waitFor(() => expect(startTurnMock).toHaveBeenCalled(), { interval: 5 });
+		agent.exit(255);
+		await expect(running).resolves.toMatchObject({
+			success: false,
+			error: expect.stringContaining('Unable to connect to "Big Box"'),
+			agentError: { type: 'network_error', sshRemoteId: 'r1' },
+		});
+		expect(reapMock).not.toHaveBeenCalled();
 	});
 });

@@ -667,7 +667,7 @@ export const AGENT_CAPABILITIES: Record<string, AgentCapabilities> = {
 		supportsSessionStorage: false, // Negotiated: `sessionCapabilities.list` with `loadSession`
 		supportsCostTracking: false, // Observed: `usage_update.cost`
 		supportsUsageStats: false, // Observed: `usage_update`, or usage on the prompt response
-		supportsBatchMode: true, // One prompt, one process: `planAcpBackgroundTurn()`. Desktop only, see `cliTransportRefusal()`
+		supportsBatchMode: true, // One prompt, one process: `planAcpBackgroundTurn()`, or `spawnNativeSdkAgent()` in the CLI
 		requiresPromptToStart: false, // Nothing reads this flag, and the process starts without a prompt
 		supportsStreaming: true, // `agent_message_chunk`
 		supportsResultMessages: true, // `session/prompt` answers with a stop reason

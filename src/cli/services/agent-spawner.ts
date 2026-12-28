@@ -113,7 +113,6 @@ import {
 	createStandaloneClaudeSpawnCoreDeps,
 	type ClaudeSpawnCoreDeps,
 } from '../../shared/maestro-lib/launch/interactive-mode';
-import { ACP_SSH_MESSAGE } from '../../shared/maestro-lib/harness/acp/failure';
 import {
 	isNativeOnlyProvider,
 	resolveHarnessControlMode,
@@ -2102,18 +2101,17 @@ async function spawnAgentOnce(
 		resolveHarnessControlMode({ toolType, harnessControlMode: options.harnessControlMode }) ===
 			'native'
 	) {
-		if (options.sshRemoteConfig?.enabled) {
-			return spawnFailureResult(
-				isNativeOnlyProvider(toolType)
-					? ACP_SSH_MESSAGE
-					: 'Native CLI control is local-only; use the current SSH transport'
-			);
+		const onRemote = !!options.sshRemoteConfig?.enabled;
+		if (onRemote && !isNativeOnlyProvider(toolType)) {
+			return spawnFailureResult('Native CLI control is local-only; use the current SSH transport');
 		}
 		// An `acp` agent takes them as content blocks, and says itself when it cannot.
 		if (options.images?.length && !isNativeOnlyProvider(toolType)) {
 			return spawnFailureResult('Native CLI control takes no images. Nothing was started.');
 		}
-		const command = agentCommand ?? (await resolveLocalAgentCommand(toolType));
+		const command = onRemote
+			? (options.agentCommand ?? options.sessionCustomPath ?? '').trim()
+			: (agentCommand ?? (await resolveLocalAgentCommand(toolType)));
 		const { spawnNativeSdkAgent } = await import('./native-sdk-agent');
 		return spawnNativeSdkAgent(toolType, cwd, prompt, agentSessionId, options, command);
 	}

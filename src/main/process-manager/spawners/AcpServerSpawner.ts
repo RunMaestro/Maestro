@@ -10,6 +10,7 @@ import {
 } from '../../../shared/maestro-lib/harness/acp/events';
 import { acpImageBlocks } from '../../../shared/maestro-lib/harness/acp/prompt';
 import {
+	acpMcpLocalOnlyNotice,
 	acpMcpRefusedNotice,
 	assertAcpDirectoryRoots,
 	reachableAcpMcpServers,
@@ -35,6 +36,7 @@ import {
 	type AcpTurnGuard,
 } from '../../../shared/maestro-lib/harness/acp/session-mode';
 import { applyAcpTurnSelection } from '../../../shared/maestro-lib/harness/acp/session-selection';
+import { stopAcpRemote } from '../../../shared/maestro-lib/harness/acp/ssh-launch';
 import {
 	ACP_NO_COMMAND_MESSAGE,
 	acpContextLostNotice,
@@ -45,6 +47,7 @@ import {
 	cliTransportRefusal,
 	isNativeOnlyProvider,
 } from '../../../shared/maestro-lib/providers/native-control';
+import { SSH_CONNECTION_FAILED_EXIT_CODE } from '../../../shared/sshConnection';
 import type { AgentError } from '../../../shared/types';
 import { embedSystemPromptInPrompt } from '../../../shared/embeddedSystemPrompt';
 import { appendToBuffer } from '../utils/bufferUtils';
@@ -65,6 +68,7 @@ import {
 	createManagedStreamProcess,
 	createNativeTurnContext,
 	spawnWithStandardFallback,
+	type HandleRunErrorOptions,
 	type NativeTurnContext,
 	type RunErrorReport,
 } from './NativeTurnBase';
@@ -133,7 +137,7 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 	/** True for `acp`: a failure ends the turn, because there is no other transport. */
 	protected readonly nativeOnly: boolean;
 	/** What the agent's process showed. Explains a failure. */
-	protected launch = new AcpLaunchRecord();
+	protected launch = new AcpLaunchRecord(this.config.acpSsh);
 
 	constructor(
 		ctx: AcpTurnContext,
@@ -173,6 +177,11 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 				interrupt: async () => this.interrupt(),
 				close: async (options) => this.kill(options),
 			},
+			extra: config.acpSsh && {
+				sshRemoteId: config.acpSsh.remote.id,
+				sshRemoteHost: config.acpSsh.remote.host,
+				sshRemoteCommand: config.acpSsh.remoteCommandLine,
+			},
 		});
 	}
 
@@ -190,6 +199,18 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 	protected async failRun(error: unknown): Promise<void> {
 		if (this.nativeOnly) await this.launch.awaitExit(error);
 		this.onRunError(error);
+	}
+
+	/**
+	 * Report a failure. When ssh is what failed, end with its exit code: Maestro then checks
+	 * whether the remote is down. Any other code would say that it answered.
+	 */
+	protected override handleRunError(error: unknown, options: HandleRunErrorOptions): void {
+		super.handleRunError(error, {
+			...options,
+			onFinish: (code) =>
+				this.finish(code !== 0 && this.launch.remoteLost ? SSH_CONNECTION_FAILED_EXIT_CODE : code),
+		});
 	}
 
 	/**
@@ -250,7 +271,7 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 
 	protected override onBeforeFinish(): void {
 		this.withdrawPermissions();
-		if (this.nativeOnly) forgetAcpHistory(this.config.cwd);
+		if (this.nativeOnly) forgetAcpHistory(this.config.acpSsh?.cwd ?? this.config.cwd);
 	}
 
 	/** Set the mode this turn needs. The other providers were started in theirs. */
@@ -441,20 +462,26 @@ class AcpTurn extends AcpTurnBase {
 		const { config } = this;
 		const { child } = this.turn;
 		const record = this.nativeOnly ? new AcpSessionRecord(config.agentSessionId) : undefined;
-		this.connection = connectAcpClient(sdk, child, 'maestro', {
-			onPermission: (request, signal) =>
-				askAcpPermission(
-					harnessInteractionBroker,
-					request,
-					this.permissionOwner(),
-					this.providerSessionId,
-					signal
-				),
-			onSessionUpdate: (notification) => {
-				record?.observe(notification);
-				this.handleSessionUpdate(notification);
+		this.connection = connectAcpClient(
+			sdk,
+			child,
+			'maestro',
+			{
+				onPermission: (request, signal) =>
+					askAcpPermission(
+						harnessInteractionBroker,
+						request,
+						this.permissionOwner(),
+						this.providerSessionId,
+						signal
+					),
+				onSessionUpdate: (notification) => {
+					record?.observe(notification);
+					this.handleSessionUpdate(notification);
+				},
 			},
-		});
+			config.acpSsh
+		);
 		const initialized = await initializeAcpAgent(
 			sdk,
 			this.connection,
@@ -479,12 +506,14 @@ class AcpTurn extends AcpTurnBase {
 		if (mcp) void this.turn.done.then(() => mcp.dispose());
 		if (this.finishIfCancelled()) return;
 		const mcpServers = reachableAcpMcpServers(mcp?.servers ?? [], support);
+		if (mcp?.unreachable?.length) {
+			this.notices.push(acpMcpLocalOnlyNotice(mcp.unreachable, config.acpPresetId));
+		}
 		const { sessionId, response, mcpServersRefused } = await openAcpSession(sdk, this.connection, {
-			cwd: config.cwd,
+			...this.launch.workspace(config.cwd, additionalDirectories),
 			resumeSessionId: config.agentSessionId,
 			loadSession,
 			resumeSession: canResume,
-			additionalDirectories,
 			mcpServers,
 			limitMs: this.nativeOnly ? ACP_SESSION_TIMEOUT_MS : undefined,
 		});
@@ -507,6 +536,7 @@ class AcpTurn extends AcpTurnBase {
 		void this.cancelNative();
 		this.withdrawPermissions('cancelled');
 		this.stopChildForInterrupt();
+		this.stopRemote();
 	}
 
 	protected override async kill(options?: { sync?: boolean; shutdown?: boolean }): Promise<void> {
@@ -514,6 +544,11 @@ class AcpTurn extends AcpTurnBase {
 		void this.cancelNative();
 		this.withdrawPermissions('cancelled');
 		this.stopChildForKill(options);
+		this.stopRemote();
+	}
+
+	private stopRemote(): void {
+		stopAcpRemote(this.launch, this.config.sessionId);
 	}
 
 	private async cancelNative(): Promise<void> {
@@ -530,7 +565,10 @@ class AcpTurn extends AcpTurnBase {
 		this.handleRunError(error, {
 			errorPrefix: 'ACP transport error',
 			onBeforeFallback: () => this.stopChildForTerminate('fallback'),
-			onBeforeError: () => this.stopChildForTerminate('error'),
+			onBeforeError: () => {
+				this.stopChildForTerminate('error');
+				this.stopRemote();
+			},
 		});
 	}
 }

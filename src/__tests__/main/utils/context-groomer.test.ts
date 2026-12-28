@@ -74,7 +74,6 @@ import {
 	applyAgentConfigOverrides,
 } from '../../../shared/maestro-lib/launch/agent-args';
 import { isWindows } from '../../../shared/platformDetection';
-import { ACP_SSH_MESSAGE } from '../../../shared/maestro-lib/harness/acp/failure';
 import { ACP_NO_COMMAND_MESSAGE } from '../../../shared/maestro-lib/harness/acp/failure';
 
 function makeAgent(overrides: Partial<AgentConfig> = {}): AgentConfig {
@@ -1831,12 +1830,12 @@ describe('groomContext for an ACP Agent', () => {
 		['the conversation of the user', { agentSessionId: 'chat-1' }, 'session of its own'],
 		['no command', { sessionCustomPath: undefined }, ACP_NO_COMMAND_MESSAGE],
 		[
-			'an SSH remote',
+			'an SSH remote that is gone',
 			{
-				sessionSshRemoteConfig: { enabled: true, remoteId: 'my-remote' },
+				sessionSshRemoteConfig: { enabled: true, remoteId: 'gone' },
 				sshStore: createSshStore(),
 			},
-			ACP_SSH_MESSAGE,
+			'could not be resolved',
 		],
 	] as const)('refuses %s and starts nothing', async (_label, overrides, message) => {
 		const spawn = vi.spyOn(mockPM, 'spawn');

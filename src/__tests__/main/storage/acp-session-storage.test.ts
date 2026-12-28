@@ -21,6 +21,18 @@ vi.mock('../../../shared/maestro-lib/control/termination', async (importOriginal
 		await importOriginal<typeof import('../../../shared/maestro-lib/control/termination')>();
 	return { ...actual, stopProcess: (...args: unknown[]) => mockStopProcess(...(args as [])) };
 });
+const mockNoteSshExit = vi.hoisted(() => vi.fn());
+vi.mock('../../../main/ssh-reachability', () => ({ noteSshExit: mockNoteSshExit }));
+const mockReap = vi.hoisted(() => vi.fn());
+vi.mock('../../../shared/maestro-lib/control/ssh-remote-signal', async (importOriginal) => ({
+	...(await importOriginal<
+		typeof import('../../../shared/maestro-lib/control/ssh-remote-signal')
+	>()),
+	reapRemoteAgent: mockReap,
+}));
+vi.mock('../../../shared/maestro-lib/launch/ssh-path', () => ({
+	resolveSshPath: async () => 'ssh',
+}));
 vi.mock('electron', () => ({ app: { getVersion: () => 'test' } }));
 vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 
@@ -258,10 +270,74 @@ describe('AcpSessionStorage', () => {
 		it.each<[string, Partial<AcpAgentRecord>, RegExp]>([
 			['has no command', { customPath: ' ' }, /command/],
 			['runs elsewhere', { liftedTo: 'station' }, /another machine/],
-			['runs over SSH', { sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' } }, /SSH/],
 		])('starts nothing for an agent that %s', (_label, overrides, message) => {
 			expect(() => new AcpSessionStorage(record(overrides))).toThrow(message);
 			expect(mockSpawn).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('of an agent on an SSH remote', () => {
+		const HOME = '/home/me';
+		const remote = (remoteId = 'r1') =>
+			record({
+				cwd: '~/project',
+				customEnvVars: { ACCOUNT: 'work' },
+				sessionSshRemoteConfig: { enabled: true, remoteId },
+			});
+		beforeEach(() => {
+			mockNoteSshExit.mockClear();
+			mockReap.mockClear();
+			stored.settings.sshRemotes = [
+				{
+					id: 'r1',
+					name: 'Big Box',
+					host: 'box.example',
+					port: 22,
+					username: 'me',
+					privateKeyPath: '',
+					enabled: true,
+				},
+			];
+		});
+
+		it('is asked for in the directory as the remote names it, by a process that is stopped', async () => {
+			const agent = agentWith({ a: [], b: [] });
+			agent.remote = { home: HOME, cwd: `${HOME}/project` };
+			agent.sessionPages![0].sessions[0].cwd = `${HOME}/project`;
+			starts(agent);
+			const sessions = await new AcpSessionStorage(remote()).listSessions('');
+
+			// `b` is of another directory.
+			expect(sessions).toEqual([
+				expect.objectContaining({ sessionId: 'a', projectPath: '~/project' }),
+			]);
+			expect(agent.sentCalls().find((call) => call.method === 'session/list')?.params).toEqual({
+				cwd: `${HOME}/project`,
+			});
+			expect(mockSpawn.mock.calls[0][0]).toBe('ssh');
+			expect(agent.prelude).toContain("ACCOUNT='work'");
+			expect(mockReap).toHaveBeenCalledOnce();
+		});
+
+		it('starts nothing when the remote is gone', async () => {
+			await expect(new AcpSessionStorage(remote('gone')).listSessions('')).rejects.toThrow(
+				'could not be resolved'
+			);
+			expect(mockSpawn).not.toHaveBeenCalled();
+		});
+
+		it('says that the host cannot be reached, and has it checked', async () => {
+			const agent = new FakeAcpAgent();
+			agent.stdin.write = () => true;
+			starts(agent);
+			const listing = expect(new AcpSessionStorage(remote()).listSessions('')).rejects.toThrow(
+				'Unable to connect to "Big Box"'
+			);
+			await vi.waitFor(() => expect(mockSpawn).toHaveBeenCalled(), { interval: 5 });
+			agent.exit(255);
+			await listing;
+			expect(mockNoteSshExit).toHaveBeenCalledWith('r1', 255);
+			expect(captureException).not.toHaveBeenCalled();
 		});
 	});
 });

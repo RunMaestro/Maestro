@@ -6,6 +6,8 @@ import {
 	AcpLaunchRecord,
 	describeAcpFailure,
 } from '../../../../../shared/maestro-lib/harness/acp/failure';
+import type { AcpSshLaunch } from '../../../../../shared/maestro-lib/harness/acp/ssh-launch';
+import { SSH_PROTOCOL_NO_CWD } from '../../../../../shared/maestro-lib/launch/ssh-protocol-start';
 import type { TurnExit } from '../../../../../shared/maestro-lib/run/start-turn';
 
 const CLOSED = new Error('ACP connection closed');
@@ -142,5 +144,67 @@ describe('AcpLaunchRecord', () => {
 		end(exitOf(7));
 		await waiting;
 		expect(launch.exit?.exitCode).toBe(7);
+	});
+});
+
+describe('describeAcpFailure for an agent on an SSH remote', () => {
+	const ssh = {
+		remote: { id: 'r1', name: 'Big Box', host: 'box.example' },
+		agentCommand: 'my-agent',
+		cwd: '~/project',
+	} as AcpSshLaunch;
+	const started = { home: '/home/me', cwd: '/home/me/project' };
+	const describeRemote = (error: unknown, fields: Partial<AcpLaunchRecord>) =>
+		describeAcpFailure(error, Object.assign(new AcpLaunchRecord(ssh), fields), { command: 'ssh' });
+
+	it.each<[string, Partial<AcpLaunchRecord>, string, string]>([
+		['the host is down', { exit: exitOf(255) }, 'network_error', 'Unable to connect to "Big Box"'],
+		[
+			'the connection is lost',
+			{ exit: exitOf(255), remote: started, initialized: initialized() },
+			'network_error',
+			'The SSH connection to "Big Box" ended',
+		],
+		[
+			'ssh is not here',
+			{ exit: exitOf(null, new Error('spawn ssh ENOENT')) },
+			'network_error',
+			'SSH could not start on this computer',
+		],
+		[
+			'the directory is not there',
+			{ exit: exitOf(1), stderr: SSH_PROTOCOL_NO_CWD },
+			'agent_crashed',
+			'The working directory "~/project" is not on "Big Box"',
+		],
+		[
+			'the login refuses commands',
+			{ exit: exitOf(1), stderr: 'This account is locked.' },
+			'agent_crashed',
+			'did not start the ACP agent. It said: "This account is locked."',
+		],
+		[
+			'the command is not there',
+			{
+				exit: exitOf(127),
+				remote: started,
+				stderr: '/bin/bash: line 1: exec: my-agent: not found',
+			},
+			'agent_not_installed',
+			'could not find "my-agent" on "Big Box"',
+		],
+	])('says that %s', (_label, fields, type, words) => {
+		const failure = describeRemote(CLOSED, fields);
+		expect(failure).toMatchObject({ type, sshRemoteId: 'r1', expected: true });
+		expect(failure.message).toContain(words);
+	});
+
+	it('tells the user to sign in on the remote', () => {
+		const { type, message } = describeRemote(
+			{ code: -32000, message: 'Authentication required' },
+			{ remote: started, initialized: initialized() }
+		);
+		expect(type).toBe('auth_expired');
+		expect(message).toContain('Sign in on "Big Box".');
 	});
 });

@@ -7,6 +7,11 @@ import type {
 	StopReason,
 } from '@agentclientprotocol/sdk';
 
+import {
+	SSH_PROTOCOL_START_MARKER,
+	type RemoteAgentStart,
+} from '../../shared/maestro-lib/launch/ssh-protocol-start';
+
 export type ClientMessage = {
 	id?: number | string;
 	method?: string;
@@ -24,6 +29,10 @@ export class FakeAcpAgent extends EventEmitter {
 	stderr = new PassThrough();
 	stdin: Writable;
 	written: ClientMessage[] = [];
+	/** Be an ssh process: take the environment line first, print a greeting, then start here. */
+	remote?: RemoteAgentStart;
+	/** The environment line a remote was sent. */
+	prelude?: string;
 	holdSession = false;
 	protocolVersion = 1;
 	stopReason: StopReason = 'end_turn';
@@ -87,7 +96,8 @@ export class FakeAcpAgent extends EventEmitter {
 				while (index !== -1) {
 					const line = pending.slice(0, index);
 					pending = pending.slice(index + 1);
-					if (line.trim()) this.handle(JSON.parse(line));
+					if (this.remote && this.prelude === undefined) this.startOnRemote(line, this.remote);
+					else if (line.trim()) this.handle(JSON.parse(line));
 					index = pending.indexOf('\n');
 				}
 				callback();
@@ -97,6 +107,12 @@ export class FakeAcpAgent extends EventEmitter {
 				this.exit(0);
 			},
 		});
+	}
+
+	private startOnRemote(prelude: string, { home, cwd }: RemoteAgentStart): void {
+		this.prelude = prelude;
+		this.stdout.write('Welcome to the remote\n{"not":"acp"}\n');
+		this.stdout.write(`\n${SSH_PROTOCOL_START_MARKER}\n${home}\n${cwd}\n`);
 	}
 
 	send(msg: ClientMessage): void {

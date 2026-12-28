@@ -114,7 +114,7 @@ The next turn of the same process that is not Read-Only goes back to the earlier
 
 `planAcpBackgroundTurn()` in `src/main/agents/acp-background-turn.ts` plans every `acp` turn outside a chat: context grooming, tab names, AI commands, Director's Notes, group chat and consults. `process:spawn` uses `acpTurnFields()` from the same file for its own turns (chat, Auto Run, synopsis, wizards). Each background turn starts a new process and a new ACP session, and the process stops when the turn ends, times out or is cancelled. It never opens the session of a chat, and it gets no MCP servers.
 
-A turn whose audience is not `user` fails (exit code 1 and an `agent-error`) when the agent ends it early: a token or request limit, a refusal, or a stop reason that Maestro does not know. In a chat the same end is a notice. A Cue run uses `runAcpBackgroundTurn()` in `src/main/agents/acp-background-run.ts`, which starts the process through the `ProcessManager` and waits for its end. The headless Cue engine and `maestro-cli` have no `ProcessManager`, so they refuse an `acp` agent.
+A turn whose audience is not `user` fails (exit code 1 and an `agent-error`) when the agent ends it early: a token or request limit, a refusal, or a stop reason that Maestro does not know. In a chat the same end is a notice. A Cue run uses `runAcpBackgroundTurn()` in `src/main/agents/acp-background-run.ts`, which starts the process through the `ProcessManager` and waits for its end. The Cue engine of `maestro-cli` has no `ProcessManager`, so it uses `runCueAcpTurn()` in `src/cli/services/cue-acp-run.ts`.
 
 `ProcessConfig.acpTurnAudience` says who the turn runs for:
 
@@ -127,11 +127,11 @@ A turn whose audience is not `user` fails (exit code 1 and an `agent-error`) whe
 - **The exception for `maestro` is narrow.** It holds only when no read-only mode is known (`read-only-unknown`). An agent that offers the mode and does not enter it ends the turn (`read-only-unavailable`). An agent that acts without asking is not stopped, so read the exception as best effort.
 - **A synopsis** does not resume the session of a tab, because a prompt would then land in the user's conversation. It reads the transcript of the tab in its prompt (`synopsisConversation()`).
 - **Grooming** refuses an `agentSessionId`. A group chat participant and a consult start a new session for each turn, so they get what they must know in the prompt.
-- **An SSH remote** is refused with a message, and nothing starts.
+- **On an SSH remote** a background turn runs there, by the rules of [An `acp` agent on an SSH remote](#an-acp-agent-on-an-ssh-remote).
 
 ## Persistent `acp` processes
 
-Some ACP agents can reach a conversation only while the process that holds it runs. So each local `acp` chat tab keeps its process between turns, whether the OMP Workbench is on or off (`persistentNativeProcess` in `handle-spawn.ts`, `WarmAcpSessionManager.ts`). Auto Run, synopsis and forced-parallel turns get a process of their own. An `acp` process never feeds the Workbench, and switching the Workbench off does not close it.
+Some ACP agents can reach a conversation only while the process that holds it runs. So each `acp` chat tab keeps its process, here or on an SSH remote, between turns, whether the OMP Workbench is on or off (`persistentNativeProcess` in `handle-spawn.ts`, `WarmAcpSessionManager.ts`). Auto Run, synopsis and forced-parallel turns get a process of their own. An `acp` process never feeds the Workbench, and switching the Workbench off does not close it.
 
 - **Reuse:** the next turn uses the process while its command, arguments, folder and environment are the same. The permission mode does not count. It is not a launch setting: the client answers permission requests.
 - **Idle limit:** 30 minutes, or 24 hours when the agent cannot reopen the conversation, because closing that process ends it.
@@ -144,12 +144,30 @@ Some ACP agents can reach a conversation only while the process that holds it ru
 
 Only the agent knows its earlier conversations. The Agent Sessions browser asks a short-lived process of it (`AcpSessionStorage` in `src/main/storage/acp-session-storage.ts`): `session/list` for the list, `session/load` for one conversation.
 
-- **Needs both methods.** Without them, before the first turn, for an agent on an SSH remote and for one that runs on another machine, the browser says why the list is empty (`acpHistoryGap()`). A running tab does not need either method.
+- **Needs both methods.** Without them, before the first turn, and for an agent that runs on another machine, the browser says why the list is empty (`acpHistoryGap()`). A running tab does not need either method.
+- **On an SSH remote** the short-lived process runs there, and the remote names its own real directory.
 - **Scope:** the agent's own command, arguments, variables and directory. A session of another directory is dropped, also when the agent sends it. At most 1,000 sessions are listed.
 - **Cache:** in memory, for five minutes. The end of a turn in the directory drops it.
 - **Search:** titles in the whole list, message text in the newest 30 sessions, all read by one process.
 - **Not told by ACP:** the time of a message, the message count and the size. Messages get the time of the last change of the session. The browser hides the rest.
 - **The process** gets no MCP servers and no caller proof, its permission requests are cancelled, and it is stopped after the answer.
+
+## An `acp` agent on an SSH remote
+
+`acp` is the only native provider that runs over SSH. The others are refused before anything starts. Every start goes through `planAcpSshLaunch()` in `src/shared/maestro-lib/harness/acp/ssh-launch.ts`, on the desktop and in `maestro-cli`.
+
+`buildSshProtocolCommand()` keeps stdin and stdout for the protocol:
+
+1. The remote command is an argument of ssh. There is no TTY and no script on stdin.
+2. The remote shell records its process id, enters the working directory, then reads one line from stdin. That line holds the environment, so no value is in a process argument on either machine.
+3. It prints a marker, its home and its real directory, then becomes the agent (`exec`). `createRemoteStartFilter()` drops what a login shell printed before the marker.
+
+- **Command and directory** are the remote's, as the user typed them. Maestro does not look for the command on this computer. The session gets the real directory that the remote reported, and `~` in an additional directory means the remote's home.
+- **An unknown remote** ends the turn with `sshUnresolvedRemoteMessage()`. Nothing runs here.
+- **A host that cannot be reached, or a lost connection,** is a `network_error`. The desktop reports it with `noteSshExit()`. Other causes have their own text: no such directory, command not found on the remote, sign-in needed on the remote.
+- **Capabilities** are recorded for each remote. What the agent can do here says nothing about the agent there.
+- **Left out, by name:** the plugin tool bridge and Coworking, because both are commands of this computer. A notice names them. A Cue secret of this computer is not sent, and the run names it. An image that is only a path here, and cannot be read, ends the turn before the prompt.
+- **Stop:** the end of ssh does not end the agent. `stopAcpRemote()` ends it on the remote by the recorded process id.
 
 ## Persistent Copilot connections
 

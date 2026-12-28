@@ -15,9 +15,11 @@ vi.mock('../../../shared/maestro-lib/launch/ssh-remote-resolver', () => ({
 
 const mockBuildSshCommand = vi.fn();
 const mockBuildSshCommandWithStdin = vi.fn();
+const mockBuildSshProtocolCommand = vi.fn();
 vi.mock('../../../shared/maestro-lib/launch/ssh-command-builder', () => ({
 	buildSshCommand: (...args: unknown[]) => mockBuildSshCommand(...args),
 	buildSshCommandWithStdin: (...args: unknown[]) => mockBuildSshCommandWithStdin(...args),
+	buildSshProtocolCommand: (...args: unknown[]) => mockBuildSshProtocolCommand(...args),
 }));
 
 import {
@@ -418,6 +420,42 @@ describe('wrapSpawnWithSsh', () => {
 				'could not be resolved'
 			);
 		});
+	});
+
+	it('keeps stdin and stdout for an agent that speaks a protocol on them', async () => {
+		mockBuildSshProtocolCommand.mockResolvedValue({
+			command: 'ssh',
+			args: ['jennifer.local', 'my-agent'],
+			connectionArgs: ['jennifer.local'],
+			stdinPrelude: "export KEPT='value'\n",
+			pidFile: '/tmp/p.pid',
+			remoteCommandLine: 'my-agent',
+		});
+		const result = await wrapSpawnWithSsh(
+			{
+				command: 'my-agent',
+				args: ['--acp'],
+				cwd: '~/project',
+				customEnvVars: { KEPT: 'value', BLANK: '' },
+				querySource: 'cue',
+				stdioProtocol: true,
+			},
+			{ enabled: true, remoteId: 'jennifer-box' },
+			sshStore
+		);
+		expect(result).toMatchObject({
+			command: 'ssh',
+			cwd: os.homedir(),
+			sshProtocol: { connectionArgs: ['jennifer.local'], pidFile: '/tmp/p.pid' },
+			sshRemoteUsed: remote,
+		});
+		// A script would take the pipe the agent reads its messages from.
+		expect(result.sshStdinScript).toBeUndefined();
+		expect(mockBuildSshCommand).not.toHaveBeenCalled();
+		expect(mockBuildSshCommandWithStdin).not.toHaveBeenCalled();
+		const env = envPassedToBuilder(mockBuildSshProtocolCommand);
+		expect(env).toMatchObject({ KEPT: 'value', MAESTRO_QUERY_SOURCE: 'cue' });
+		expect('BLANK' in env).toBe(false);
 	});
 
 	it('leaves the config untouched when SSH is switched off', async () => {

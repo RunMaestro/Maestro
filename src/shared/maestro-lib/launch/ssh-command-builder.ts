@@ -23,6 +23,8 @@ import { parseDataUrl, buildImagePromptPrefix } from './image-refs';
 import { stripBlankEnvVars } from '../../agentEnvironment';
 import type { PromptDelivery, PromptFileDestination } from './prompt-delivery';
 import { buildRemoteFolderTrustLine, folderTrustEnv } from './folder-trust';
+import { newRemotePidFilePath, remotePidRecordLines } from '../control/ssh-remote-signal';
+import { SSH_PROTOCOL_NO_CWD, SSH_PROTOCOL_START_MARKER } from './ssh-protocol-start';
 
 /** Select in the supported remote Linux namespace, never the local temp/home directory. */
 export function newRemotePromptFileDestination(
@@ -187,6 +189,26 @@ export function wrapRemoteCommandWithPath(
 			? `${pathSetup}; ${MAESTRO_INSTALL_PATH_LINE}; ${remoteCommand}`
 			: `${pathSetup}; ${buildNodeVersionManagerPathSnippet()}; ${MAESTRO_INSTALL_PATH_LINE}; ${remoteCommand}`;
 	return `/bin/bash --norc --noprofile -c ${shellEscape(fullBashCommand)}`;
+}
+
+/** The ssh arguments that name a remote: identity file, `-o` options, port, destination. */
+function sshDestinationArgs(
+	config: SshRemoteConfig,
+	options?: Parameters<typeof buildSshOptionArgs>[1]
+): string[] {
+	const args: string[] = [];
+	// SSH uses ~/.ssh/config or ssh-agent when no key is given.
+	if (config.privateKeyPath && config.privateKeyPath.trim()) {
+		args.push('-i', expandTilde(config.privateKeyPath));
+	}
+	args.push(...buildSshOptionArgs(config.sshOptions, options));
+	// With "use SSH config" the port comes from that file, unless one was set here.
+	if (!config.useSshConfig || config.port !== 22) {
+		args.push('-p', config.port.toString());
+	}
+	// Without a username, SSH uses ~/.ssh/config or the current user.
+	args.push(config.username?.trim() ? `${config.username}@${config.host}` : config.host);
+	return args;
 }
 
 /**
@@ -406,27 +428,10 @@ export async function buildSshCommandWithStdin(
 	// For stdin-based execution, we never need TTY (stdin is the script, not user input)
 	// TTY would interfere with piping the script
 
-	// Private key - only add if explicitly provided
-	if (config.privateKeyPath && config.privateKeyPath.trim()) {
-		args.push('-i', expandTilde(config.privateKeyPath));
-	}
-
 	// Default SSH options plus this remote's overrides. RequestTTY stays 'no'
 	// for stdin mode (a TTY would interfere with piping the script), which the
 	// reserved-key rule in sshOptions.ts guarantees no override can change.
-	args.push(...buildSshOptionArgs(config.sshOptions));
-
-	// Port specification
-	if (!config.useSshConfig || config.port !== 22) {
-		args.push('-p', config.port.toString());
-	}
-
-	// Build destination
-	if (config.username && config.username.trim()) {
-		args.push(`${config.username}@${config.host}`);
-	} else {
-		args.push(config.host);
-	}
+	args.push(...sshDestinationArgs(config));
 
 	// Run bash without rc/profile files so remote shell init can't inject control
 	// sequences into the agent stream before the script executes.
@@ -761,36 +766,16 @@ export async function buildSshCommand(
 		args.push('-tt');
 	}
 
-	// Private key - only add if explicitly provided
-	// SSH will use ~/.ssh/config or ssh-agent if no key is specified
-	if (config.privateKeyPath && config.privateKeyPath.trim()) {
-		args.push('-i', expandTilde(config.privateKeyPath));
-	}
-
 	// Default SSH options for non-interactive operation, plus this remote's
 	// overrides. These are always needed to ensure BatchMode behavior. When
 	// `forceTty` is true RequestTTY becomes `force` so SSH allocates a TTY even
 	// in non-interactive contexts.
 	args.push(
-		...buildSshOptionArgs(config.sshOptions, {
+		...sshDestinationArgs(config, {
 			forceTty,
 			...(remoteOptions.controlPath ? { controlPath: remoteOptions.controlPath } : {}),
 		})
 	);
-
-	// Port specification - only add if not default and not using SSH config
-	// (when using SSH config, let SSH config handle the port)
-	if (!config.useSshConfig || config.port !== 22) {
-		args.push('-p', config.port.toString());
-	}
-
-	// Build destination - use user@host if username provided, otherwise just host
-	// SSH will use current user or ~/.ssh/config User directive if no username specified
-	if (config.username && config.username.trim()) {
-		args.push(`${config.username}@${config.host}`);
-	} else {
-		args.push(config.host);
-	}
 
 	// Merge remote config's environment with the command-specific environment
 	// Command-specific env takes precedence over remote config env
@@ -898,5 +883,78 @@ export async function buildSshCommand(
 		// Bare agent invocation (command + args) for display in Process Details,
 		// without the cd/env prefix or the bash PATH bootstrap wrapper.
 		remoteCommandLine: buildShellCommand(remoteOptions.command, remoteOptions.args),
+	};
+}
+
+export interface SshProtocolCommand {
+	command: string;
+	args: string[];
+	/** `args` without the remote command, for a second ssh that reaches the same host. */
+	connectionArgs: string[];
+	/** Write this to stdin first. It holds the environment, so never log it. */
+	stdinPrelude: string;
+	/** Where the remote records the agent's pid, for a later stop. */
+	pidFile: string;
+	remoteCommandLine: string;
+}
+
+/**
+ * Build an ssh command for an agent that speaks a protocol on stdin and stdout.
+ *
+ * The other two builders each spoil one of the pipes: a script on stdin is where the agent's
+ * messages belong, and an inline environment shows its secrets in the local process list. Here
+ * the remote command is an argument, and the environment is the first line of stdin. Bash's
+ * `read` takes a pipe one byte at a time, so everything after that line is left for the agent.
+ *
+ * A login shell can print to stdout before our command runs, so the reader of stdout must go
+ * through `createRemoteStartFilter()`.
+ */
+export async function buildSshProtocolCommand(
+	config: SshRemoteConfig,
+	remote: Pick<RemoteCommandOptions, 'command' | 'args' | 'env'> & { cwd: string }
+): Promise<SshProtocolCommand> {
+	const sshPath = await resolveSshPath();
+	const connectionArgs = sshDestinationArgs(config);
+	const pidFile = newRemotePidFilePath();
+	const agentCommand = [remote.command, ...remote.args].map(shellEscapeRemoteArg).join(' ');
+	const env = {
+		...config.remoteEnv,
+		...remote.env,
+		...folderTrustEnv([], remote.command, remote.args),
+	};
+	const exports = Object.entries(env)
+		.filter(([key]) => /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(key))
+		// One line, whatever the value: a newline leaves the quotes for `$'\n'`. A function
+		// gives it, because `$'` in a replacement text has a meaning of its own.
+		.map(([key, value]) => `${key}=${shellEscape(value).replace(/\n/g, () => `'$'\\n''`)}`);
+	const folderTrustLine = buildRemoteFolderTrustLine(remote.command, remote.args);
+	const script = [
+		...remotePidRecordLines(pidFile),
+		// No directory is the remote user's home, where ssh starts.
+		...(remote.cwd
+			? [
+					`cd ${shellEscapeRemotePath(remote.cwd)} 2>/dev/null || { echo ${SSH_PROTOCOL_NO_CWD} >&2; exit 1; }`,
+				]
+			: []),
+		'IFS= read -r _maestro_env || exit 1',
+		'eval "$_maestro_env"',
+		'unset _maestro_env',
+		...(folderTrustLine ? [folderTrustLine] : []),
+		`printf '\\n%s\\n%s\\n%s\\n' ${SSH_PROTOCOL_START_MARKER} "$HOME" "$(pwd -P)"`,
+		`exec ${agentCommand}`,
+	].join('; ');
+	logger.info('SSH command built for a protocol agent', '[ssh-command-builder]', {
+		host: config.host,
+		port: config.port,
+		sshPath,
+		remoteCwd: remote.cwd,
+	});
+	return {
+		command: sshPath,
+		args: [...connectionArgs, wrapRemoteCommandWithPath(script)],
+		connectionArgs,
+		stdinPrelude: `${exports.length > 0 ? `export ${exports.join(' ')}` : ':'}\n`,
+		pidFile,
+		remoteCommandLine: agentCommand,
 	};
 }

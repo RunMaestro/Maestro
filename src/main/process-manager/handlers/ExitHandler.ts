@@ -30,6 +30,7 @@ import {
 } from '../CopilotShutdownWaiter';
 import { FALLBACK_CONTEXT_WINDOW } from '../../../shared/agentConstants';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
+import { isNativeOnlyProvider } from '../../../shared/maestro-lib/providers/native-control';
 import { isSupersededGeneration } from '../generation';
 import { redactAnswerTail, redactSecrets } from '../../../shared/agent-run/redact';
 import {
@@ -380,7 +381,9 @@ export class ExitHandler {
 				isSshConnectionFailure(code);
 			const providerError = isSshTransportCrash ? null : parserError;
 
-			if (providerError === null && managedProcess.sshRemoteId) {
+			// An ACP turn reports how its own ssh process ended, and its agent logs to stderr.
+			const readsStderr = !isNativeOnlyProvider(toolType);
+			if (providerError === null && managedProcess.sshRemoteId && readsStderr) {
 				const stderrToCheck = managedProcess.stderrBuffer || '';
 				if (code !== 0 || stderrToCheck) {
 					logger.info('[ProcessManager] Checking for SSH errors at exit', 'ProcessManager', {

@@ -28,7 +28,10 @@ export async function runAcpBackgroundTurn(
 	run: AcpBackgroundRun
 ): Promise<AcpBackgroundRunResult> {
 	const { sessionId, signal, timeoutMs } = run;
-	const planned = await planAcpBackgroundTurn(run);
+	const planned = await planAcpBackgroundTurn({
+		querySource: run.isCueRun ? 'cue' : 'auto',
+		...run,
+	});
 	if (signal?.aborted) return { status: 'stopped', started: false };
 	if (!planned.ok) return { status: 'failed', error: planned.error, started: false };
 

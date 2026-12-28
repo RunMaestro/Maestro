@@ -30,12 +30,6 @@ export function acpHistoryGap(
 			description: 'This agent runs on another machine, which keeps its earlier sessions.',
 		};
 	}
-	if (agent.sessionSshRemoteConfig?.enabled) {
-		return {
-			title: 'No session list over SSH',
-			description: 'Maestro cannot read the sessions of an ACP agent on an SSH remote yet.',
-		};
-	}
 	if (!negotiated) {
 		return {
 			title: 'No sessions to show yet',

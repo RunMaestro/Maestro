@@ -15,9 +15,20 @@ import { getErrorPatterns, matchErrorPattern } from '../../../agentErrorPatterns
 import { agentNotInstalledMessage, classifyMissingBinary } from '../../../agentInstall';
 import { truncateAtWordBoundary } from '../../../formatters';
 import { redactSecrets } from '../../../redactSecrets';
+import { expandTilde } from '../../../pathUtils';
+import {
+	describeSshUnreachable,
+	isSshConnectionFailure,
+	sshRemoteLabel,
+} from '../../../sshConnection';
 import { collapseWhitespace, stripAnsiCodes } from '../../../stringUtils';
 import { asRecord, nonEmptyString } from '../../../typeGuards';
 import type { AgentError } from '../../../types';
+import {
+	createRemoteStartFilter,
+	SSH_PROTOCOL_NO_CWD,
+	type RemoteAgentStart,
+} from '../../launch/ssh-protocol-start';
 import type { TurnExit, TurnHandle } from '../../run/start-turn';
 import type { TurnTerminal } from '../../streaming/turn-outcome';
 import {
@@ -26,6 +37,7 @@ import {
 	AcpSetupError,
 	rpcErrorCode,
 } from './client';
+import type { AcpSshLaunch } from './ssh-launch';
 
 const OUTPUT_LIMIT = 4_096;
 const QUOTE_LIMIT = 300;
@@ -37,8 +49,6 @@ const NO_COMMAND =
 	'This ACP agent has no command. Edit the agent, set the command that starts it, then';
 export const ACP_NO_COMMAND_MESSAGE = `${NO_COMMAND} send the message again.`;
 export const ACP_NO_COMMAND_HISTORY_MESSAGE = `${NO_COMMAND} open its sessions again.`;
-export const ACP_SSH_MESSAGE =
-	'ACP agents run only on this computer for now, and this one is set to run on an SSH remote. Nothing was started.';
 
 /** For a turn that its caller gave a time limit. */
 export function acpTimeoutMessage(timeoutMs: number): string {
@@ -110,14 +120,30 @@ export class AcpLaunchRecord {
 	exit?: TurnExit;
 	/** The end of what the agent logged. */
 	stderr = '';
+	/** Set once an SSH remote started the agent. */
+	remote?: RemoteAgentStart;
 	private stdout = '';
 	private ended?: Promise<unknown>;
 
+	/** `ssh` is set for an agent on a remote: the process to watch is then an ssh one. */
+	constructor(readonly ssh?: AcpSshLaunch) {}
+
 	/** Watch a process from the moment it starts. Reads its output and changes nothing. */
 	observe(turn: Pick<TurnHandle, 'child' | 'done'>): void {
+		const agentOutput =
+			this.ssh &&
+			createRemoteStartFilter((start) => {
+				this.remote = start;
+				// Until now it was the login shell that printed.
+				this.stdout = '';
+			});
 		turn.child.stdout?.on('data', (chunk: unknown) => {
-			if (this.initialized || this.stdout.length >= OUTPUT_LIMIT) return;
-			this.stdout = (this.stdout + String(chunk)).slice(0, OUTPUT_LIMIT);
+			if (this.initialized) return;
+			const all = String(chunk);
+			const fromAgent = agentOutput ? agentOutput(all) : all;
+			// What a remote says before it starts the agent can explain why it never did.
+			const text = agentOutput && !this.remote ? all : fromAgent;
+			this.stdout = (this.stdout + text).slice(0, OUTPUT_LIMIT);
 		});
 		turn.child.stderr?.on('data', (chunk: unknown) => {
 			this.stderr = (this.stderr + String(chunk)).slice(-OUTPUT_LIMIT);
@@ -125,6 +151,27 @@ export class AcpLaunchRecord {
 		this.ended = turn.done.then((exit) => {
 			this.exit = exit;
 		});
+	}
+
+	/** True when ssh never reached the remote, or lost it. Says so in ssh's own exit code. */
+	get remoteLost(): boolean {
+		if (!this.ssh) return false;
+		const { exit } = this;
+		if (!exit) return !this.remote;
+		return exit.exitCode !== null && isSshConnectionFailure(exit.exitCode);
+	}
+
+	/** The directories of a session, as the machine that runs the agent names them. */
+	workspace(
+		cwd: string,
+		additionalDirectories: string[]
+	): { cwd: string; additionalDirectories: string[] } {
+		const { remote } = this;
+		if (!remote) return { cwd, additionalDirectories };
+		return {
+			cwd: remote.cwd,
+			additionalDirectories: additionalDirectories.map((path) => expandTilde(path, remote.home)),
+		};
 	}
 
 	/** Text the agent printed where only protocol messages belong. */
@@ -151,7 +198,10 @@ export class AcpLaunchRecord {
 	}
 }
 
-export type AcpFailure = Pick<AgentError, 'type' | 'message' | 'recoverable' | 'raw'> & {
+export type AcpFailure = Pick<
+	AgentError,
+	'type' | 'message' | 'recoverable' | 'raw' | 'sshRemoteId'
+> & {
 	/** False for a fault of Maestro's own, which is worth a crash report. */
 	expected: boolean;
 };
@@ -162,9 +212,10 @@ export function describeAcpFailure(
 	agent: { command: string; presetId?: unknown },
 	purpose: AcpPurpose = 'turn'
 ): AcpFailure {
-	const { exit, stderr } = launch;
+	const { exit, stderr, ssh } = launch;
+	const place = ssh ? `on "${sshRemoteLabel(ssh.remote)}"` : 'on this machine';
 	const stoppedEarly = exit !== undefined && !launch.initialized;
-	const command = agent.command.trim();
+	const command = (ssh?.agentCommand ?? agent.command).trim();
 	const preset = getAcpPreset(agent.presetId);
 	const name = preset?.label ?? 'The ACP agent';
 	const failure = (
@@ -176,8 +227,13 @@ export function describeAcpFailure(
 		message,
 		recoverable: true,
 		raw: { command, exitCode: exit?.exitCode ?? undefined, stderr: stderr || undefined },
+		...(ssh ? { sshRemoteId: ssh.remote.id } : {}),
 		expected,
 	});
+
+	const notReached =
+		ssh && describeSshFailure(error, launch, ssh, preset?.label ?? 'the ACP agent');
+	if (notReached) return failure(notReached.message, notReached.type);
 
 	const missing = stoppedEarly
 		? classifyMissingBinary({
@@ -195,7 +251,7 @@ export function describeAcpFailure(
 	}
 	if (missing) {
 		return failure(
-			`Maestro could not find "${plainText(command)}" on this machine. ${
+			`Maestro could not find "${plainText(command)}" ${place}. ${
 				preset?.installHint ?? "Install it, or correct the command in this agent's settings."
 			}`,
 			'agent_not_installed'
@@ -214,7 +270,8 @@ export function describeAcpFailure(
 		// An account without access is refused in much the same words as one that is signed out,
 		// so the agent's own words stay. The protocol's own code leaves no doubt.
 		const said = code === ACP_AUTH_REQUIRED_CODE ? '' : plainText(stated);
-		return failure(signInMessage(name, preset, launch.initialized, purpose, said), 'auth_expired');
+		const signIn = signInMessage(name, preset, launch.initialized, purpose, said);
+		return failure(ssh ? `${signIn} Sign in ${place}.` : signIn, 'auth_expired');
 	}
 	if (code !== undefined) {
 		const detail = plainText(stated) || `error ${code}`;
@@ -260,7 +317,9 @@ export function describeAcpFailure(
 				);
 			case 'image-unreadable':
 				return failure(
-					'An attached image could not be read. This message was not sent. Remove the image, then send it again.'
+					`An attached image could not be read. ${
+						ssh ? `${name} runs ${place}, and cannot open an image path of this computer. ` : ''
+					}This message was not sent. Remove the image, then send it again.`
 				);
 			case 'directories-unsupported':
 				return failure(
@@ -291,6 +350,49 @@ export function describeAcpFailure(
 	const reason = error instanceof Error ? error.message : String(error);
 	const task = purpose === 'turn' ? 'run this turn' : 'read its earlier conversations';
 	return failure(`${name} could not ${task}: ${plainText(reason)}`, 'agent_crashed', false);
+}
+
+/** Why an agent on a remote is not running, when the cause is the way to it. */
+function describeSshFailure(
+	error: unknown,
+	{ exit, stderr, remote: started, initialized, strayOutput }: AcpLaunchRecord,
+	{ remote, cwd }: AcpSshLaunch,
+	name: string
+): Pick<AcpFailure, 'type' | 'message'> | undefined {
+	const label = `"${sshRemoteLabel(remote)}"`;
+	if (exit?.spawnError) {
+		const reason = plainText(exit.spawnError.message);
+		return { type: 'network_error', message: `SSH could not start on this computer: ${reason}` };
+	}
+	if (exit && exit.exitCode !== null && isSshConnectionFailure(exit.exitCode)) {
+		if (!started) {
+			return { type: 'network_error', message: describeSshUnreachable(remote, stderr) };
+		}
+		if (isStatedError(error)) return undefined;
+		return {
+			type: 'network_error',
+			message: `The SSH connection to ${label} ended while ${name} ran there, so its work can be incomplete.`,
+		};
+	}
+	if (started || initialized) return undefined;
+	if (stderr.includes(SSH_PROTOCOL_NO_CWD)) {
+		return {
+			type: 'agent_crashed',
+			message: `The working directory "${plainText(cwd)}" is not on ${label}, or it cannot be opened there. Correct it in this agent's settings.`,
+		};
+	}
+	if (error instanceof AcpSetupError && error.problem === 'timeout') {
+		return {
+			type: 'network_error',
+			message: `${label} did not start ${name}: ${error.message}.`,
+		};
+	}
+	if (!exit) return undefined;
+	const said = plainText(stderr) || strayOutput;
+	return {
+		type: 'agent_crashed',
+		message: `${label} accepted the SSH connection and did not start ${name}.${said ? ` It said: "${said}"` : ''}`,
+	};
 }
 
 function signInMessage(

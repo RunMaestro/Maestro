@@ -9,6 +9,7 @@ import type { AcpMcpGrant } from '../../shared/maestro-lib/harness/acp/workspace
 import type { UsageAccumulator } from '../../shared/maestro-lib/streaming/usage-accumulator';
 import type { TurnOutcome } from '../../shared/maestro-lib/streaming/turn-outcome';
 import type { CodexAppServerSshLaunch } from '../codex-app-server/ssh-launch';
+import type { AcpSshLaunch } from '../../shared/maestro-lib/harness/acp/ssh-launch';
 import type { RemoteSteeringChannel } from './steering-client';
 import type { CodexAppServerProcessHandle } from '../codex-app-server/protocol';
 import type { HarnessControlHandle } from '../../shared/harness-control/types';
@@ -221,6 +222,8 @@ export interface ProcessConfig extends BaseProcessConfig {
 	 *  beside the exec wrapper, set only when the turn wants app-server. The
 	 *  app-server spawner runs it; exec ignores it. */
 	codexAppServerSsh?: CodexAppServerSshLaunch;
+	/** An `acp` turn on an SSH remote. `command` and `nativeAcpArgs` are then its ssh command. */
+	acpSsh?: AcpSshLaunch;
 	/** Steering channel of a Claude TUI turn on an SSH remote; see RemoteSteeringChannel. */
 	remoteSteering?: RemoteSteeringChannel;
 	/**

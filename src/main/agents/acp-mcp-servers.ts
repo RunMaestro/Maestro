@@ -4,7 +4,7 @@
  * servers other providers find in a configuration file or a flag. An `acp` agent gets them
  * in the request that opens its session.
  *
- * Both reach the app over a local socket, so a remote agent cannot use them.
+ * Both reach the app over a local socket, so an agent on an SSH remote gets their names only.
  */
 
 import type { CallerRunIdentity } from '../../shared/agentDelegation';
@@ -37,6 +37,8 @@ const LOG_CONTEXT = 'AcpMcpServers';
 
 export interface AcpMcpRun {
 	agentId: string;
+	/** The agent runs on an SSH remote, where a command of this computer means nothing. */
+	onRemote?: boolean;
 	/** False for an agent that is not saved yet. The plugin host knows no such caller. */
 	agentExists: boolean;
 	coworkingEnabled: boolean;
@@ -49,6 +51,13 @@ export interface AcpMcpRun {
 }
 
 export async function openAcpMcpServers(run: AcpMcpRun): Promise<AcpMcpGrant> {
+	if (run.onRemote) {
+		const unreachable = [
+			run.agentExists && hasPluginTools() && MCP_SERVER_NAME,
+			run.coworkingEnabled && (await coworkingServer(run.agentId)) && COWORKING_MCP_SERVER_NAME,
+		].filter((name) => typeof name === 'string');
+		return { servers: [], unreachable, dispose: () => {} };
+	}
 	const coworking = run.coworkingEnabled ? await coworkingServer(run.agentId) : undefined;
 	const plugins = run.agentExists ? openPluginBridge(run) : undefined;
 	return {
@@ -76,9 +85,15 @@ async function coworkingServer(agentId: string) {
 	}
 }
 
+function hasPluginTools(): boolean {
+	return (
+		isPluginsFeatureEnabled() &&
+		(getActivePluginManager()?.getContributions().tools.length ?? 0) > 0
+	);
+}
+
 function openPluginBridge(run: AcpMcpRun) {
-	if (!isPluginsFeatureEnabled()) return undefined;
-	if (!getActivePluginManager()?.getContributions().tools.length) return undefined;
+	if (!hasPluginTools()) return undefined;
 
 	const { agentId, unattended, processBinding } = run;
 	const token = processBinding

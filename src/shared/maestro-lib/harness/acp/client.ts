@@ -32,6 +32,7 @@ import { createAwakeClock } from '../../../awakeClock';
 import { asRecord, isRecord, nonEmptyString } from '../../../typeGuards';
 import type { AcpEventTranslator, AcpTurnEnd } from './events';
 import type { AcpTurnGuard } from './session-mode';
+import type { AcpSshLaunch } from './ssh-launch';
 import { acpStdioStream } from './stdio';
 
 export type AcpSdk = typeof import('@agentclientprotocol/sdk');
@@ -154,14 +155,21 @@ export interface AcpClientHandlers {
 	onSessionUpdate: (notification: SessionNotification) => void;
 }
 
-/** Speak ACP over a child's stdio. Throws when the child has no piped stdin and stdout. */
+/**
+ * Speak ACP over a child's stdio. Throws when the child has no piped stdin and stdout.
+ *
+ * With `ssh` the child is that launch. Its remote shell waits for the environment before it
+ * starts the agent, so that goes first.
+ */
 export function connectAcpClient(
 	sdk: AcpSdk,
 	child: ChildProcess,
 	clientName: string,
-	handlers: AcpClientHandlers
+	handlers: AcpClientHandlers,
+	ssh?: Pick<AcpSshLaunch, 'stdinPrelude'>
 ): ClientConnection {
-	const stream = acpStdioStream(child);
+	const stream = acpStdioStream(child, ssh !== undefined);
+	if (ssh) child.stdin?.write(ssh.stdinPrelude);
 	return sdk
 		.client({ name: clientName })
 		.onRequest(sdk.methods.client.session.requestPermission, ({ params, signal }) =>

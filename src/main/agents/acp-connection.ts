@@ -4,6 +4,7 @@
  * answers, and is stopped.
  */
 
+import os from 'os';
 import { app } from 'electron';
 import type { ClientConnection, SessionNotification } from '@agentclientprotocol/sdk';
 import {
@@ -20,17 +21,27 @@ import {
 	AcpLaunchRecord,
 	describeAcpFailure,
 } from '../../shared/maestro-lib/harness/acp/failure';
+import {
+	planAcpSshLaunch,
+	stopAcpRemote,
+	type AcpSshLaunch,
+} from '../../shared/maestro-lib/harness/acp/ssh-launch';
 import { resolveAgentOwnCommand } from '../../shared/maestro-lib/launch/agent-binary';
 import { parseCustomArgs } from '../../shared/maestro-lib/launch/agent-args';
 import { buildAgentEnvironment } from '../../shared/maestro-lib/launch/env';
 import { startTurn, type TurnHandle } from '../../shared/maestro-lib/run/start-turn';
 import type { CapabilityAgent } from '../../shared/acp/capabilities';
+import type { AgentSshRemoteConfig } from '../../shared/types';
 import { providerDisabledReason } from '../../shared/providerEncoreGate';
+import { SSH_CONNECTION_FAILED_EXIT_CODE } from '../../shared/sshConnection';
 import { planSpawnShell } from '../process-manager/utils/windowsSpawnShell';
+import { noteSshExit } from '../ssh-reachability';
 import { getAgentConfigsStore, getSettingsStore } from '../stores';
 import { captureException } from '../utils/sentry';
+import { createSshRemoteStoreAdapter } from '../utils/ssh-remote-resolver';
 
 const STOP_GRACE_MS = 1_500;
+const HISTORY_LABEL = 'acp-history';
 
 /** The agent fields that decide which process answers, and for which directory. */
 export type AcpAgentRecord = CapabilityAgent & { cwd?: string };
@@ -43,25 +54,25 @@ export interface AcpLaunch {
 	presetId?: string;
 	/** The user's variables: Settings, then this agent's own (or its provider's). */
 	envVars: { global: Record<string, string>; custom: Record<string, string> };
+	/** Set when the agent runs on an SSH remote. `command` and `cwd` are then the remote's. */
+	sshRemoteConfig?: AgentSshRemoteConfig;
 }
 
 /**
  * How the turns of this agent start, by the same rules as `process:spawn`. Throws, with a
- * message for the user, when Maestro cannot start the agent on this machine.
+ * message for the user, when Maestro cannot start the agent.
  */
-export function localAcpLaunch(agent: AcpAgentRecord): AcpLaunch {
+export function acpHistoryLaunch(agent: AcpAgentRecord): AcpLaunch {
 	const settings = getSettingsStore();
 	const disabled = providerDisabledReason('acp', () => settings.get('encoreFeatures'));
 	if (disabled) throw new Error(disabled);
 	if (agent.liftedTo) {
 		throw new Error('This agent runs on another machine, which keeps its earlier sessions.');
 	}
-	if (agent.sessionSshRemoteConfig?.enabled) {
-		throw new Error('Maestro cannot read the sessions of an ACP agent on an SSH remote yet.');
-	}
 	const command = agent.customPath?.trim();
 	if (!command) throw new Error(ACP_NO_COMMAND_HISTORY_MESSAGE);
 	if (!agent.cwd) throw new Error('This ACP agent has no working directory.');
+	const ssh = agent.sessionSshRemoteConfig;
 	const provider = getAgentConfigsStore().get('configs', {}).acp;
 	return {
 		command,
@@ -72,6 +83,9 @@ export function localAcpLaunch(agent: AcpAgentRecord): AcpLaunch {
 			global: settings.get('shellEnvVars', {}) ?? {},
 			custom: agent.customEnvVars ?? provider?.customEnvVars ?? {},
 		},
+		...(ssh?.enabled
+			? { sshRemoteConfig: { ...ssh, enabled: true, remoteId: ssh.remoteId ?? null } }
+			: {}),
 	};
 }
 
@@ -79,6 +93,8 @@ export interface ConnectedAcpAgent {
 	sdk: AcpSdk;
 	connection: ClientConnection;
 	support: AcpAgentSupport;
+	/** The agent's directory, as the machine it runs on names it. */
+	cwd: string;
 }
 
 /**
@@ -91,36 +107,35 @@ export async function withAcpAgent<T>(
 	onSessionUpdate: (notification: SessionNotification) => void,
 	ask: (agent: ConnectedAcpAgent) => Promise<T>
 ): Promise<T> {
-	const command = await resolveAgentOwnCommand(launch.command);
-	const record = new AcpLaunchRecord();
+	const ssh = launch.sshRemoteConfig && (await planRemote(launch, launch.sshRemoteConfig));
+	const start = ssh ? remoteStart(ssh) : await localStart(launch);
+	const record = new AcpLaunchRecord(ssh);
 	let turn: TurnHandle | undefined;
 	let connection: ClientConnection | undefined;
 	try {
 		const sdk = await import('@agentclientprotocol/sdk');
 		turn = startTurn(
-			{
-				...planSpawnShell(command, launch.args, {}),
-				cwd: launch.cwd,
-				env: buildAgentEnvironment({
-					surface: 'desktop',
-					globalShellEnvVars: launch.envVars.global,
-					sessionCustomEnvVars: launch.envVars.custom,
-				}),
-			},
+			start,
 			{ onStdinError: () => undefined },
 			{
 				stopGraceMs: STOP_GRACE_MS,
 				keepStdinOpen: true,
 				stdoutTailLimit: 0,
 				stderrTailLimit: 0,
-				label: 'acp-history',
+				label: HISTORY_LABEL,
 			}
 		);
 		record.observe(turn);
-		connection = connectAcpClient(sdk, turn.child, 'maestro', {
-			onPermission: async () => ({ outcome: { outcome: 'cancelled' } }),
-			onSessionUpdate,
-		});
+		connection = connectAcpClient(
+			sdk,
+			turn.child,
+			'maestro',
+			{
+				onPermission: async () => ({ outcome: { outcome: 'cancelled' } }),
+				onSessionUpdate,
+			},
+			ssh
+		);
 		record.initialized = await initializeAcpAgent(
 			sdk,
 			connection,
@@ -128,7 +143,12 @@ export async function withAcpAgent<T>(
 			ACP_INITIALIZE_TIMEOUT_MS
 		);
 		assertAcpProtocolVersion(record.initialized);
-		return await ask({ sdk, connection, support: acpAgentSupport(record.initialized) });
+		return await ask({
+			sdk,
+			connection,
+			support: acpAgentSupport(record.initialized),
+			cwd: record.workspace(launch.cwd, []).cwd,
+		});
 	} catch (error) {
 		await record.awaitExit(error);
 		const failure = describeAcpFailure(
@@ -137,11 +157,50 @@ export async function withAcpAgent<T>(
 			{ command: launch.command, presetId: launch.presetId },
 			'history'
 		);
+		if (record.remoteLost) noteSshExit(failure.sshRemoteId, SSH_CONNECTION_FAILED_EXIT_CODE);
 		if (!failure.expected) void captureException(error, { operation: 'acp:history' });
 		throw new Error(failure.message);
 	} finally {
 		connection?.close();
 		turn?.child.stdin?.end();
 		turn?.terminate();
+		if (turn) stopAcpRemote(record, HISTORY_LABEL);
 	}
+}
+
+async function localStart(launch: AcpLaunch) {
+	const command = await resolveAgentOwnCommand(launch.command);
+	return {
+		...planSpawnShell(command, launch.args, {}),
+		cwd: launch.cwd,
+		env: buildAgentEnvironment({
+			surface: 'desktop',
+			globalShellEnvVars: launch.envVars.global,
+			sessionCustomEnvVars: launch.envVars.custom,
+		}),
+	};
+}
+
+/** The environment of ssh itself. The agent's own goes over the connection. */
+function remoteStart({ command, args }: AcpSshLaunch) {
+	return {
+		command,
+		args,
+		cwd: os.homedir(),
+		env: buildAgentEnvironment({ surface: 'desktop' }),
+	};
+}
+
+/** Throws when the remote is not configured any more: the agent must not run here instead. */
+async function planRemote(
+	{ command, args, cwd, envVars }: AcpLaunch,
+	sshRemoteConfig: AgentSshRemoteConfig
+): Promise<AcpSshLaunch> {
+	const planned = await planAcpSshLaunch(
+		{ command, args, cwd, envVars: { ...envVars.global, ...envVars.custom } },
+		sshRemoteConfig,
+		createSshRemoteStoreAdapter(getSettingsStore())
+	);
+	if (!planned.ok) throw new Error(planned.error);
+	return planned.launch;
 }

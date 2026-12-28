@@ -129,7 +129,10 @@ export function createManagedStreamProcess(
 }
 
 /** How a failed turn is reported. `expected` failures are not Maestro's fault. */
-export type RunErrorReport = Pick<AgentError, 'type' | 'message' | 'recoverable' | 'raw'> & {
+export type RunErrorReport = Pick<
+	AgentError,
+	'type' | 'message' | 'recoverable' | 'raw' | 'sshRemoteId'
+> & {
 	expected: boolean;
 };
 

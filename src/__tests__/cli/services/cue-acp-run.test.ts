@@ -12,10 +12,7 @@ vi.mock('../../../cli/services/storage', () => ({
 import { runCueAcpTurn } from '../../../cli/services/cue-acp-run';
 import type { SpawnAgentOptions } from '../../../cli/services/agent-spawner';
 import type { AcpBackgroundRun } from '../../../main/agents/acp-background-run';
-import {
-	ACP_SSH_MESSAGE,
-	acpTimeoutMessage,
-} from '../../../shared/maestro-lib/harness/acp/failure';
+import { acpTimeoutMessage } from '../../../shared/maestro-lib/harness/acp/failure';
 
 const run = (overrides: Partial<AcpBackgroundRun> = {}): AcpBackgroundRun => ({
 	sessionId: 'cue-run-r1',
@@ -109,12 +106,17 @@ describe('runCueAcpTurn', () => {
 		}
 	});
 
-	it('never runs an SSH agent on this machine', async () => {
-		await expect(runCueAcpTurn(run({ sshRemoteConfig: { enabled: true } }))).resolves.toEqual({
+	it('passes the remote of the agent on, so the turn cannot run on this machine', async () => {
+		spawnAgent.mockResolvedValue({ success: false, error: 'No such remote.' });
+		const sshRemoteConfig = { enabled: true, remoteId: 'r1' };
+		await expect(runCueAcpTurn(run({ sshRemoteConfig }))).resolves.toEqual({
 			status: 'failed',
-			error: ACP_SSH_MESSAGE,
+			error: 'No such remote.',
 			started: false,
 		});
-		expect(spawnAgent).not.toHaveBeenCalled();
+		expect(spawnAgent.mock.calls[0][4]).toMatchObject({
+			sshRemoteConfig,
+			sessionCustomPath: 'codex-acp',
+		});
 	});
 });

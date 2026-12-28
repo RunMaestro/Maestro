@@ -16,6 +16,9 @@ vi.mock('../../../main/stores', () => ({
 		get: (key: string, fallback: unknown) => (key === 'sessions' ? stores.sessions : fallback),
 	}),
 }));
+vi.mock('../../../shared/maestro-lib/launch/ssh-path', () => ({
+	resolveSshPath: async () => 'ssh',
+}));
 const mockRecord = vi.hoisted(() => vi.fn());
 vi.mock('../../../main/agents/acp-capabilities', () => ({ recordAcpCapabilities: mockRecord }));
 
@@ -25,10 +28,8 @@ import {
 	type AcpBackgroundTurnInput,
 } from '../../../main/agents/acp-background-turn';
 import { ACP_PRESETS } from '../../../shared/acp/presets';
-import {
-	ACP_NO_COMMAND_MESSAGE,
-	ACP_SSH_MESSAGE,
-} from '../../../shared/maestro-lib/harness/acp/failure';
+import { ACP_NO_COMMAND_MESSAGE } from '../../../shared/maestro-lib/harness/acp/failure';
+import { sshUnresolvedRemoteMessage } from '../../../shared/maestro-lib/launch/ssh-spawn-wrapper';
 
 // Absent on purpose: a command that is not found is passed on as typed.
 const COMMAND = path.join(path.sep, 'no-such-dir', 'agent');
@@ -40,6 +41,17 @@ const SAVED = {
 	customModel: 'saved-model',
 	customEffort: 'high',
 	acpPresetId: preset.id,
+};
+
+const GONE = { enabled: true, remoteId: 'gone' };
+const REMOTE = {
+	id: 'r1',
+	name: 'Big Box',
+	host: 'box.example',
+	port: 22,
+	username: 'me',
+	privateKeyPath: '',
+	enabled: true,
 };
 
 const input = (overrides: Partial<AcpBackgroundTurnInput> = {}): AcpBackgroundTurnInput => ({
@@ -120,6 +132,37 @@ describe('planAcpBackgroundTurn', () => {
 		expect((await configOf()).onAcpSession).toBeUndefined();
 	});
 
+	it('runs on the remote of the agent with the command as typed, and records what it can do there', async () => {
+		stores.settings = { sshRemotes: [REMOTE], shellEnvVars: { SHARED: 'settings', OWN: 'x' } };
+		stores.sessions = [{ ...SAVED, customPath: 'remote-agent' }];
+		const config = await configOf({
+			ownerAgentId: 'agent-1',
+			command: undefined,
+			cwd: '~/project',
+			customEnvVars: { OWN: 'agent' },
+			sshRemoteConfig: { enabled: true, remoteId: 'r1' },
+			querySource: 'cue',
+		});
+		expect(config).toMatchObject({
+			command: 'ssh',
+			nativeAcpArgs: config.acpSsh!.args,
+			prompt: 'Summarize this',
+			sshRemoteId: 'r1',
+			sshRemoteHost: 'box.example',
+			acpSsh: { agentCommand: 'remote-agent', cwd: '~/project' },
+		});
+		// They are in the line that goes to the remote, and nowhere the local spawn can use them.
+		expect(config.shellEnvVars).toBeUndefined();
+		expect(config.customEnvVars).toBeUndefined();
+		const { stdinPrelude } = config.acpSsh!;
+		expect(stdinPrelude).toContain("SHARED='settings'");
+		expect(stdinPrelude).toContain("OWN='agent'");
+		expect(stdinPrelude).toContain("MAESTRO_QUERY_SOURCE='cue'");
+
+		config.onAcpSession?.({ agentCapabilities: {} }, {});
+		expect(mockRecord.mock.calls[0][3]).toBe('r1');
+	});
+
 	it('takes nothing from an owner that runs another provider', async () => {
 		stores.sessions = [{ ...SAVED, toolType: 'claude-code' }];
 		const config = await configOf({ ownerAgentId: 'agent-1' });
@@ -128,7 +171,7 @@ describe('planAcpBackgroundTurn', () => {
 	});
 
 	it.each([
-		['an SSH remote', { sshRemoteConfig: { enabled: true } }, ACP_SSH_MESSAGE],
+		['a remote that is gone', { sshRemoteConfig: GONE }, sshUnresolvedRemoteMessage(GONE)],
 		['no command', { command: '  ' }, ACP_NO_COMMAND_MESSAGE],
 	] as const)('refuses a turn with %s', async (_label, overrides, error) => {
 		await expect(planAcpBackgroundTurn(input(overrides))).resolves.toEqual({ ok: false, error });

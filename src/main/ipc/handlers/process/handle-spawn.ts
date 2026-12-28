@@ -883,8 +883,7 @@ async function handleProcessSpawnImpl(
 	const isChatTabTurn = !!callerTabId && config.sessionId === `${baseSessionId}-ai-${callerTabId}`;
 	// An `acp` agent may hold a conversation only while its process lives, so a chat tab
 	// keeps one. Auto Run, synopsis and forced-parallel turns get a process of their own.
-	const persistentNativeProcess =
-		isNativeOnlyProvider(config.toolType) && isChatTabTurn && !isSshEnabled;
+	const persistentNativeProcess = isNativeOnlyProvider(config.toolType) && isChatTabTurn;
 	if (config.toolType !== 'terminal') {
 		// Kept for a dispatch from a CLI too old to send the run id beside
 		// `--notify-on-complete`: main still hands that result to the run.
@@ -1202,7 +1201,8 @@ async function handleProcessSpawnImpl(
 		);
 	}
 
-	if (harnessControlMode === 'native' && isSshEnabled) {
+	// An ACP agent has no other transport, and its launch below runs it on the remote.
+	if (harnessControlMode === 'native' && isSshEnabled && !isNativeOnlyProvider(config.toolType)) {
 		return refuseSpawn(
 			'Native ACP control is currently local-only. Disable SSH or select the current transport.',
 			{ cleanup: true }
@@ -1487,8 +1487,11 @@ async function handleProcessSpawnImpl(
 		shellToUse,
 		settingsStore,
 		codexTransport,
+		acpArgs: isNativeOnlyProvider(config.toolType) ? nativeAcpArgs : undefined,
 	});
 	signal.throwIfAborted();
+	if (sshWrap.refusal) return refuseSpawn(sshWrap.refusal, { cleanup: true });
+	const { acpSsh } = sshWrap;
 	const sshStdinScript = sshWrap.sshStdinScript;
 	const sshRemoteCommand = sshWrap.sshRemoteCommand;
 	commandToSpawn = sshWrap.commandToSpawn;
@@ -1742,7 +1745,8 @@ async function handleProcessSpawnImpl(
 		requiresPty: sshRemoteUsed ? false : agent?.requiresPty,
 		// For SSH, prompt is included in the stdin script, not passed separately
 		// For local execution, pass prompt (with system prompt embedded for non-append-system-prompt agents)
-		prompt: sshRemoteUsed || promptArtifact ? undefined : effectivePrompt,
+		// An ACP agent takes its prompt over the protocol, on a remote as well.
+		prompt: (sshRemoteUsed && !acpSsh) || promptArtifact ? undefined : effectivePrompt,
 		promptArtifact,
 		images: promptArtifact ? undefined : config.images,
 		// Host-authoritative (see above): overrides whatever the caller sent.
@@ -1759,16 +1763,18 @@ async function handleProcessSpawnImpl(
 		imageArgs: promptArtifact ? undefined : agent?.imageArgs, // Function to build image CLI args (for Codex, OpenCode)
 		imagePromptBuilder: promptArtifact ? undefined : agent?.imagePromptBuilder, // Function to embed image refs into prompts (for Copilot)
 		harnessControlMode,
-		nativeAcpArgs,
+		nativeAcpArgs: acpSsh?.args ?? nativeAcpArgs,
+		acpSsh,
 		nativeRpcProtocol: nativeRpcProtocolId,
 		nativeRpcArgs,
 		ompWorkbenchWarmRpc,
 		persistentNativeProcess,
 		issueProcessCallerProof,
 		openAcpMcpServers:
-			config.toolType === 'acp' && !sshRemoteUsed
+			config.toolType === 'acp'
 				? () =>
 						openAcpMcpServers({
+							onRemote: acpSsh !== undefined,
 							agentId: baseSessionId,
 							agentExists: callerAgentExists(),
 							coworkingEnabled: isEncoreFeatureEnabled(settingsStore, 'coworking'),

@@ -24,6 +24,11 @@ describe('acpHistoryGap', () => {
 		expect(acpHistoryGap(null)).toBeUndefined();
 	});
 
+	it('is nothing on an SSH remote, where the same agent has its own report', () => {
+		const remote = { ...agent, sessionSshRemoteConfig: { enabled: true, remoteId: 'r' } };
+		expect(acpHistoryGap(remote, reports({ load: true, list: true }))).toBeUndefined();
+	});
+
 	it.each([{ load: true }, { list: true }, {}])(
 		'names both methods when the agent reported only %o',
 		(methods) => {
@@ -39,10 +44,9 @@ describe('acpHistoryGap', () => {
 			acpHistoryGap(agent, undefined),
 			acpHistoryGap(agent, reports({})),
 			acpHistoryGap({ ...agent, liftedTo: 'station' }, both),
-			acpHistoryGap({ ...agent, sessionSshRemoteConfig: { enabled: true, remoteId: 'r' } }, both),
 		].map((gap) => gap?.title);
 		expect(titles).not.toContain(undefined);
-		expect(new Set(titles).size).toBe(4);
+		expect(new Set(titles).size).toBe(3);
 	});
 });
 

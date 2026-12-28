@@ -77,6 +77,25 @@ describe('buildCueAcpTurn', () => {
 		expect(onLog).toHaveBeenCalledWith('warn', expect.stringContaining('CUE_ACP_TEST_MISSING'));
 	});
 
+	it('keeps the secrets of this computer from a remote, and names them', async () => {
+		vi.stubEnv('CUE_ACP_TEST_SECRET', 'value');
+		const sshRemoteConfig = { enabled: true, remoteId: 'r1' };
+		const additionalDirectories = [{ path: '/only/on/the/remote', read: true, write: true }];
+		const { session } = config();
+		const run = await runOf({
+			sshRemoteConfig,
+			requiredSecrets: ['CUE_ACP_TEST_SECRET'],
+			customEnvVars: { OWN: 'mine' },
+			session: { ...session, additionalDirectories },
+		});
+		expect(run).toMatchObject({ sshRemoteConfig, additionalDirectories });
+		expect(run.customEnvVars).toEqual({ OWN: 'mine' });
+		expect(onLog).toHaveBeenCalledWith(
+			'warn',
+			expect.stringContaining('not sent to the SSH remote: CUE_ACP_TEST_SECRET')
+		);
+	});
+
 	it('refuses a run while the feature is off', async () => {
 		await expect(
 			buildCueAcpTurn(config({ getEncoreFeatures: () => ({}) }), 'Do it')
