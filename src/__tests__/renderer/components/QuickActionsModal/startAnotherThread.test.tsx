@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { QuickActionsModal } from '../../../../renderer/components/QuickActionsModal/QuickActionsModal';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
@@ -66,5 +66,20 @@ describe('Start Another Thread', () => {
 
 	it('is not offered on a host that takes no quick thread', () => {
 		expect(openPalette({ liftedTo: { peer: 'station' } } as Partial<Session>)).toBeNull();
+	});
+});
+
+describe('Go to Subagents Tab', () => {
+	it('comes and goes with its plugin while the palette is open', () => {
+		const setPlugin = (subagents: boolean) =>
+			useSettingsStore.setState((s) => ({ encoreFeatures: { ...s.encoreFeatures, subagents } }));
+		setPlugin(false);
+		openPalette({});
+		fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Go to Subagents Tab' } });
+		expect(screen.queryByText('Go to Subagents Tab')).toBeNull();
+		act(() => setPlugin(true));
+		expect(screen.getByText('Go to Subagents Tab')).toBeInTheDocument();
+		act(() => setPlugin(false));
+		expect(screen.queryByText('Go to Subagents Tab')).toBeNull();
 	});
 });

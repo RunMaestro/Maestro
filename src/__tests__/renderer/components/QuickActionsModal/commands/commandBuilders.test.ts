@@ -458,6 +458,7 @@ describe('QuickActions command builders', () => {
 	});
 
 	it('offers Go to Subagents Tab only while its plugin gives it a handler', () => {
+		const close = vi.fn();
 		const onGoToSubagents = vi.fn();
 		const base = {
 			autoRunDisabled: false,
