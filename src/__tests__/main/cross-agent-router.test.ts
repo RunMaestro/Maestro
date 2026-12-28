@@ -584,6 +584,19 @@ describe('startCrossAgentRequest dispatch lifecycle', () => {
 			expect(chunks[0].error).toContain('transcript no longer exists');
 		});
 
+		it('keeps naming the lost session when the fresh retry also fails', async () => {
+			const { chunks, dispatch, emitExit, failResume } = resumed();
+			await dispatch();
+
+			failResume();
+			emitExit(1);
+
+			expect(spawnGroupChatAgent).toHaveBeenCalledTimes(2);
+			expect(chunks).toHaveLength(1);
+			expect(chunks[0].error).toContain('transcript no longer exists');
+			expect(chunks[0].error).toContain('exit code 1');
+		});
+
 		it('does not retry a resume that failed for another reason', async () => {
 			const { chunks, dispatch, emit, emitExit } = resumed();
 			await dispatch();

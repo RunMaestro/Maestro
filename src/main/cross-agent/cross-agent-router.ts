@@ -543,6 +543,8 @@ export async function startCrossAgentRequest(
 	// whether the target ran a tool, after which the consult must not be repeated.
 	let resumedSessionId = request.resumeAgentSessionId;
 	let sessionLost = false;
+	// Sticky once a lost session was seen, so a failed fresh retry still names it.
+	let recoveredFromLostSession = false;
 	let ranTool = false;
 
 	const onAgentError = (sid: string, error: AgentError): void => {
@@ -585,6 +587,7 @@ export async function startCrossAgentRequest(
 			resumedSessionId = undefined;
 			capturedAgentSessionId = undefined;
 			sessionLost = false;
+			recoveredFromLostSession = true;
 			watch.dog?.touch();
 			void launch();
 			return;
@@ -610,7 +613,7 @@ export async function startCrossAgentRequest(
 					baseChunk({
 						chunk: text,
 						done: true,
-						error: consultExitError(target, code, text, sessionLost),
+						error: consultExitError(target, code, text, sessionLost || recoveredFromLostSession),
 					})
 				);
 			} else if (text) {
