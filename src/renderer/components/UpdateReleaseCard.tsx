@@ -46,26 +46,29 @@ export function UpdateReleaseCard({
 	return (
 		<div className="border rounded overflow-hidden" style={{ borderColor: theme.colors.border }}>
 			<div
-				className="flex items-center gap-2 pr-3"
+				className="flex items-center gap-1.5 pr-2"
 				style={{ backgroundColor: theme.colors.bgActivity }}
 			>
 				<button
 					onClick={onToggle}
 					aria-expanded={expanded}
-					className="flex-1 min-w-0 flex items-center justify-between gap-2 p-3 hover:bg-white/5 transition-colors text-left"
+					className="flex-1 min-w-0 flex items-center justify-between gap-1.5 px-2 py-1.5 hover:bg-white/5 transition-colors text-left"
 				>
-					<div className="flex items-center gap-2 min-w-0">
-						<Chevron className="w-4 h-4 shrink-0" style={{ color: theme.colors.textDim }} />
-						<span className="font-mono font-bold text-sm" style={{ color: theme.colors.accent }}>
+					<div className="flex items-center gap-1.5 min-w-0">
+						<Chevron className="w-3 h-3 shrink-0" style={{ color: theme.colors.textDim }} />
+						<span
+							className="font-mono font-bold text-xs shrink-0"
+							style={{ color: theme.colors.accent }}
+						>
 							{release.tag_name}
 						</span>
 						{displayName && (
-							<span className="text-xs truncate" style={{ color: theme.colors.textDim }}>
+							<span className="text-2xs truncate" style={{ color: theme.colors.textDim }}>
 								- {displayName}
 							</span>
 						)}
 					</div>
-					<span className="text-xs shrink-0" style={{ color: theme.colors.textDim }}>
+					<span className="text-2xs shrink-0" style={{ color: theme.colors.textDim }}>
 						{formatReleaseDate(release.published_at)}
 					</span>
 				</button>
@@ -73,7 +76,7 @@ export function UpdateReleaseCard({
 			</div>
 			{expanded && (
 				<div
-					className="py-3 px-5 border-t text-xs prose prose-sm prose-invert max-w-none"
+					className="py-2 px-3 border-t text-2xs prose prose-sm prose-invert max-w-none"
 					style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
 				>
 					<Markdown

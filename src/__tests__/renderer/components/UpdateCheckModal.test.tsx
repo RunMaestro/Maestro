@@ -633,10 +633,11 @@ describe('UpdateCheckModal', () => {
 
 			expect(mockRegisterLayer).toHaveBeenCalledWith(
 				expect.objectContaining({
-					type: 'modal',
-					blocksLowerLayers: true,
-					capturesFocus: true,
-					focusTrap: 'strict',
+					type: 'overlay',
+					blocksLowerLayers: false,
+					capturesFocus: false,
+					focusTrap: 'none',
+					allowClickOutside: true,
 					ariaLabel: 'Check for Updates or Rollback',
 				})
 			);
@@ -677,10 +678,13 @@ describe('UpdateCheckModal', () => {
 			expect(screen.getByRole('dialog')).toBeInTheDocument();
 		});
 
-		it('has aria-modal attribute', async () => {
+		it('renders as a non-blocking bottom-left dialog (aria-modal false)', async () => {
 			render(<UpdateCheckModal theme={createMockTheme()} onClose={vi.fn()} />);
 
-			expect(screen.getByRole('dialog')).toHaveAttribute('aria-modal', 'true');
+			const dialog = screen.getByRole('dialog');
+			expect(dialog).toHaveAttribute('aria-modal', 'false');
+			expect(dialog.className).toContain('bottom-3');
+			expect(dialog.className).toContain('left-3');
 		});
 
 		it('has aria-label', async () => {
