@@ -1429,12 +1429,13 @@ describe('SessionList', () => {
 			});
 			render(<SessionList {...props} />);
 
-			fireEvent.click(screen.getByText('New Group'));
+			fireEvent.click(screen.getByTestId('sidebar-new-group-btn'));
 			expect(createNewGroup).toHaveBeenCalled();
 		});
 
-		it('shows New Group button when no groups exist (flat list mode)', () => {
+		it('shows New Agent button under flat list and New Group button in footer when no groups exist', () => {
 			const createNewGroup = vi.fn();
+			const addNewSession = vi.fn();
 			const sessions = [createMockSession({ id: 's1', name: 'Test Session' })];
 			useSessionStore.setState({
 				sessions: sessions,
@@ -1444,11 +1445,16 @@ describe('SessionList', () => {
 			const props = createDefaultProps({
 				sortedSessions: sessions,
 				createNewGroup,
+				addNewSession,
 			});
 			render(<SessionList {...props} />);
 
-			// New Group button should be visible even with no groups
-			expect(screen.getByText('New Group')).toBeInTheDocument();
+			// Flat list shows New Agent directly under the agents, while New Group lives in the footer
+			const flatNewAgentBtn = screen.getByTestId('flat-list-new-agent-btn');
+			expect(flatNewAgentBtn).toBeInTheDocument();
+			fireEvent.click(flatNewAgentBtn);
+			expect(addNewSession).toHaveBeenCalled();
+			expect(screen.getByTestId('sidebar-new-group-btn')).toBeInTheDocument();
 		});
 
 		it('shows New Group button inline with Ungrouped Agents header when ungrouped sessions exist', () => {
@@ -1495,11 +1501,9 @@ describe('SessionList', () => {
 			render(<SessionList {...props} />);
 
 			// With every session in a group, the empty "Ungrouped Agents" folder
-			// header is replaced by a compact drop-zone container + New Group
-			// button - no orphan folder header.
+			// header is omitted and New Group remains accessible from the footer.
 			expect(screen.queryByText('Ungrouped Agents')).not.toBeInTheDocument();
-			// The New Group button still renders so the user can keep organizing.
-			expect(screen.getByText('New Group')).toBeInTheDocument();
+			expect(screen.getByTestId('sidebar-new-group-btn')).toBeInTheDocument();
 		});
 
 		it('renders plugin virtual groups without persisted group controls and falls back to Manual', async () => {

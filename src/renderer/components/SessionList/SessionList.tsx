@@ -1731,6 +1731,9 @@ function SessionListInner(props: SessionListProps) {
 										<HamburgerMenuContent
 											theme={theme}
 											onNewAgentSession={onNewAgentSession}
+											onCreateNewGroup={
+												!activeVirtualGrouping && !isSecondaryWindow ? createNewGroup : undefined
+											}
 											openWizard={openWizard}
 											startTour={startTour}
 											setMenuOpen={setMenuOpen}
@@ -1759,6 +1762,9 @@ function SessionListInner(props: SessionListProps) {
 								<HamburgerMenuContent
 									theme={theme}
 									onNewAgentSession={onNewAgentSession}
+									onCreateNewGroup={
+										!activeVirtualGrouping && !isSecondaryWindow ? createNewGroup : undefined
+									}
 									openWizard={openWizard}
 									startTour={startTour}
 									setMenuOpen={setMenuOpen}
@@ -2297,7 +2303,7 @@ function SessionListInner(props: SessionListProps) {
 					{/* SESSIONS - Flat list when no groups are drawn (a secondary window with
 					    no owned grouped agents counts), otherwise the Ungrouped folder. */}
 					{ungroupedLayout === 'flat' ? (
-						/* FLAT LIST - No groups exist yet, show sessions directly with New Group button */
+						/* FLAT LIST - No groups exist yet, show sessions directly with New Agent button */
 						<>
 							<div className="flex flex-col">
 								{sortedFilteredSessions.map((session) =>
@@ -2307,17 +2313,18 @@ function SessionListInner(props: SessionListProps) {
 							{!showUnreadAgentsOnly && !isSecondaryWindow && (
 								<div className="mt-4 px-3">
 									<button
-										onClick={() => createNewGroup()}
+										onClick={() => addNewSession()}
 										className="w-full px-2 py-1.5 rounded-full text-2xs font-medium hover:opacity-80 transition-opacity flex items-center justify-center gap-1"
 										style={{
 											backgroundColor: theme.colors.accent + '20',
 											color: theme.colors.accent,
 											border: `1px solid ${theme.colors.accent}40`,
 										}}
-										title="Create new group"
+										title="Create new agent"
+										data-testid="flat-list-new-agent-btn"
 									>
 										<Plus className="w-3 h-3" />
-										<span>New Group</span>
+										<span>New Agent</span>
 									</button>
 								</div>
 							)}
@@ -2452,17 +2459,17 @@ function SessionListInner(props: SessionListProps) {
 								</div>
 							)}
 							<button
-								onClick={() => createNewGroup()}
+								onClick={() => addNewSession()}
 								className="w-full px-2 py-1.5 rounded-full text-2xs font-medium hover:opacity-80 transition-opacity flex items-center justify-center gap-1"
 								style={{
 									backgroundColor: theme.colors.accent + '20',
 									color: theme.colors.accent,
 									border: `1px solid ${theme.colors.accent}40`,
 								}}
-								title="Create new group"
+								title="Create new agent"
 							>
 								<Plus className="w-3 h-3" />
-								<span>New Group</span>
+								<span>New Agent</span>
 							</button>
 						</div>
 					) : null}
@@ -2536,6 +2543,7 @@ function SessionListInner(props: SessionListProps) {
 				hasUnreadAgents={hasUnreadAgents}
 				sidebarWidth={leftSidebarWidthState}
 				addNewSession={addNewSession}
+				createNewGroup={!activeVirtualGrouping && !isSecondaryWindow ? createNewGroup : undefined}
 				openFeedback={props.openFeedback}
 				toggleShowUnreadAgentsOnly={toggleShowUnreadAgentsOnly}
 			/>

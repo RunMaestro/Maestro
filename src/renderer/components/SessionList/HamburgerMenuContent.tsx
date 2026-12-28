@@ -2,6 +2,7 @@ import {
 	Bell,
 	Wand2,
 	Plus,
+	FolderPlus,
 	Settings,
 	Keyboard,
 	ScrollText,
@@ -36,6 +37,7 @@ import { ShortcutHint } from '../ui/ShortcutHint';
 interface HamburgerMenuContentProps {
 	theme: Theme;
 	onNewAgentSession?: () => void;
+	onCreateNewGroup?: () => void;
 	openWizard?: () => void;
 	startTour?: () => void;
 	setMenuOpen: (open: boolean) => void;
@@ -44,6 +46,7 @@ interface HamburgerMenuContentProps {
 export function HamburgerMenuContent({
 	theme,
 	onNewAgentSession,
+	onCreateNewGroup,
 	openWizard,
 	startTour,
 	setMenuOpen,
@@ -95,6 +98,25 @@ export function HamburgerMenuContent({
 						</div>
 					</div>
 					<ShortcutHint theme={theme} keys={shortcuts.newInstance?.keys ?? []} size="md" />
+				</button>
+			)}
+			{onCreateNewGroup && (
+				<button
+					onClick={() => {
+						onCreateNewGroup();
+						setMenuOpen(false);
+					}}
+					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+				>
+					<FolderPlus className="w-5 h-5" style={{ color: theme.colors.accent }} />
+					<div className="flex-1">
+						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+							New Group
+						</div>
+						<div className="text-xs" style={{ color: theme.colors.textDim }}>
+							Organize agents into a group
+						</div>
+					</div>
 				</button>
 			)}
 			{openWizard && (

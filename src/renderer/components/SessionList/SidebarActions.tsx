@@ -1,5 +1,12 @@
 import { memo } from 'react';
-import { PanelLeftClose, PanelLeftOpen, Bell, Bot, MessageSquarePlus } from 'lucide-react';
+import {
+	PanelLeftClose,
+	PanelLeftOpen,
+	Bell,
+	Bot,
+	FolderPlus,
+	MessageSquarePlus,
+} from 'lucide-react';
 import type { Theme, Shortcut } from '../../types';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { useFeedbackDraftStore } from '../../stores/feedbackDraftStore';
@@ -16,6 +23,7 @@ interface SidebarActionsProps {
 	hasUnreadAgents: boolean;
 	sidebarWidth: number;
 	addNewSession: () => void;
+	createNewGroup?: () => void;
 	openFeedback?: () => void;
 	toggleShowUnreadAgentsOnly: () => void;
 }
@@ -29,6 +37,7 @@ export const SidebarActions = memo(function SidebarActions({
 	hasUnreadAgents,
 	sidebarWidth,
 	addNewSession,
+	createNewGroup,
 	openFeedback,
 	toggleShowUnreadAgentsOnly,
 }: SidebarActionsProps) {
@@ -108,6 +117,20 @@ export const SidebarActions = memo(function SidebarActions({
 						)}
 					</div>
 				</div>
+			)}
+
+			{/* New Group subtle icon button */}
+			{leftSidebarOpen && createNewGroup && (
+				<button
+					type="button"
+					onClick={createNewGroup}
+					className="flex items-center justify-center p-2 rounded transition-colors w-8 h-8 shrink-0 hover:bg-white/5"
+					title="Create new group"
+					aria-label="Create new group"
+					data-testid="sidebar-new-group-btn"
+				>
+					<FolderPlus className="w-4 h-4 opacity-60" />
+				</button>
 			)}
 
 			{/* Unread agents filter toggle */}
