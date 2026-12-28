@@ -780,7 +780,7 @@ export function registerAgentSessionsHandlers(deps?: AgentSessionsHandlerDepende
 							'Grok history deletion and editing are not supported in Maestro: this request has no account/host ownership, and native mutations have no verified transport. History is unchanged.',
 					};
 				}
-				const storage = getSessionStorage(agentId);
+				const storage = historyStorageOf(agentId, ownerAgentId);
 				if (!storage) {
 					logger.warn(`No session storage available for agent: ${agentId}`, LOG_CONTEXT);
 					return { success: false, error: `No session storage available for agent: ${agentId}` };

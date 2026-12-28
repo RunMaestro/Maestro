@@ -8,7 +8,7 @@
  */
 
 import type { AgentError, AgentErrorType, ToolType } from '../../types';
-import type { AgentOutputParser, ParsedEvent } from './agent-output-parser';
+import type { AgentOutputParser, AnnouncedSlashCommand, ParsedEvent } from './agent-output-parser';
 import {
 	getErrorPatterns,
 	matchErrorPattern,
@@ -171,7 +171,7 @@ export abstract class BaseOutputParser implements AgentOutputParser {
 		return event.usage || null;
 	}
 
-	extractSlashCommands(event: ParsedEvent): string[] | null {
+	extractSlashCommands(event: ParsedEvent): AnnouncedSlashCommand[] | null {
 		return event.slashCommands || null;
 	}
 

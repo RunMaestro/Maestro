@@ -587,6 +587,26 @@ describe('useAgentListeners', () => {
 			expect(updated!.agentCommands![1].command).toBe('/status');
 			expect(updated!.agentCommands![2].command).toBe('/clear');
 		});
+
+		it("shows an ACP agent's own description, and never another vendor's", () => {
+			const deps = createMockDeps();
+			useSessionStore.setState({
+				sessions: [createMockSession({ id: 'sess-1', toolType: 'acp' })],
+				activeSessionId: 'sess-1',
+			});
+			renderHook(() => useAgentListeners(deps));
+
+			onSlashCommandsHandler?.('sess-1-ai', [
+				{ name: '/review', description: 'Look for bugs' },
+				'/undo',
+			]);
+
+			const updated = useSessionStore.getState().sessions.find((s) => s.id === 'sess-1');
+			expect(updated?.agentCommands).toEqual([
+				{ command: '/review', description: 'Look for bugs' },
+				{ command: '/undo', description: 'Agent command' },
+			]);
+		});
 	});
 
 	// ========================================================================

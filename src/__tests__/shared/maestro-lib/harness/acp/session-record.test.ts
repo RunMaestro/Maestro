@@ -27,10 +27,27 @@ describe('AcpSessionRecord', () => {
 		);
 		record.open(SESSION, {});
 
-		expect(record.takeCommands()).toEqual(['/review']);
+		expect(record.takeCommands()).toEqual([{ name: '/review', description: 'Review' }]);
 		expect(record.takeCommands()).toBeUndefined();
 		expect(record.takeUsage()).toEqual({ contextUsed: 10, contextWindow: 100, costUsd: 0.1 });
 		expect(record.takeUsage()).toBeUndefined();
+	});
+
+	it("keeps the agent's description of a command to one short line", () => {
+		const record = new AcpSessionRecord();
+		observe(record, {
+			sessionUpdate: 'available_commands_update',
+			availableCommands: [
+				{ name: 'plan', description: ' Plan\n  the work ' },
+				{ name: 'long', description: 'word '.repeat(100) },
+				{ name: 'bare', description: ' ' },
+			],
+		});
+
+		const [plan, long, bare] = record.takeCommands() ?? [];
+		expect(plan).toEqual({ name: '/plan', description: 'Plan the work' });
+		expect((long as { description: string }).description.length).toBeLessThanOrEqual(200);
+		expect(bare).toBe('/bare');
 	});
 
 	it('does not count what a reopened session spent before', () => {

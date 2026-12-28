@@ -62,6 +62,7 @@ export interface ProviderProfileConfig {
  *   - `antigravity` (agy 1.5.16, 2026-11-24) keeps its state in a fixed
  *     `~/.gemini/antigravity-cli` and its credentials in the OS keyring; no
  *     documented var relocates either, so two agents cannot hold two accounts.
+ *   - `acp` runs the command of any vendor, so no one var selects its account.
  * If any of them ships one, the single-line entry here is the whole change.
  */
 export const PROVIDER_PROFILE_CONFIGS: Readonly<Record<string, ProviderProfileConfig>> = {

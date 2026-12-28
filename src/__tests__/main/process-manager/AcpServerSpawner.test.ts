@@ -968,7 +968,9 @@ describe('the persistent process of an acp chat tab', () => {
 		expect(d.data.join('')).not.toContain('OLD_');
 		expect(tools).not.toHaveBeenCalled();
 		// Its state is news, though: nobody told it yet. What it cost before is not.
-		expect(commands).toHaveBeenCalledWith('agent-1-ai-tab-1', ['/review']);
+		expect(commands).toHaveBeenCalledWith('agent-1-ai-tab-1', [
+			{ name: '/review', description: 'Review' },
+		]);
 		expect(usage).toHaveBeenCalledOnce();
 		expect(usage.mock.calls[0][1]).toMatchObject({
 			totalCostUsd: 0,

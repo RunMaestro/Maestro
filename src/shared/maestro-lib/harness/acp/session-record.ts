@@ -7,16 +7,37 @@
  * takes what nobody told the user yet, so nothing is lost and nothing is told twice.
  */
 
-import type { SessionNotification, SessionUpdate, UsageUpdate } from '@agentclientprotocol/sdk';
+import type {
+	AvailableCommand,
+	SessionNotification,
+	SessionUpdate,
+	UsageUpdate,
+} from '@agentclientprotocol/sdk';
 import type { AcpObservedSession } from '../../../acp/capabilities';
 import { canonicalJson } from '../../../canonicalJson';
+import { truncateAtWordBoundary } from '../../../formatters';
+import { collapseWhitespace } from '../../../stringUtils';
 import { asRecord, isFiniteNumber, nonEmptyString } from '../../../typeGuards';
+import type { AnnouncedSlashCommand } from '../../parsers/agent-output-parser';
 import { parseAcpConfigOptions } from './session-config';
 import { AcpSessionMode } from './session-mode';
 import { AcpSessionSelection } from './session-selection';
 
 /** How many models, levels or modes are kept to show. The list is saved and sent to every client. */
 const MAX_CHOICES = 1_000;
+
+/** One row of the slash command menu. */
+const MAX_COMMAND_DESCRIPTION_CHARS = 200;
+
+/** A command with the agent's own words for it: Maestro has none for an agent it does not know. */
+function announcedCommand({ name, description }: AvailableCommand): AnnouncedSlashCommand {
+	const text = collapseWhitespace(nonEmptyString(description) ?? '');
+	if (!text) return `/${name}`;
+	return {
+		name: `/${name}`,
+		description: truncateAtWordBoundary(text, MAX_COMMAND_DESCRIPTION_CHARS),
+	};
+}
 
 /** The usage part of an `acp.usage` event. Tokens and cost are only what is new. */
 export interface AcpUsageNews {
@@ -33,7 +54,7 @@ export class AcpSessionRecord {
 	readonly selection = new AcpSessionSelection();
 	private sessionId?: string;
 	private opened = false;
-	private commands?: string[];
+	private commands?: AnnouncedSlashCommand[];
 	private context?: Pick<AcpUsageNews, 'contextUsed' | 'contextWindow'>;
 	private usageNews = false;
 	/**
@@ -108,7 +129,7 @@ export class AcpSessionRecord {
 	private observeUpdate(update: SessionUpdate): void {
 		switch (update.sessionUpdate) {
 			case 'available_commands_update':
-				this.commands = update.availableCommands.map((command) => `/${command.name}`);
+				this.commands = update.availableCommands.map(announcedCommand);
 				this.see({ commands: true });
 				return;
 			case 'usage_update':
@@ -162,7 +183,7 @@ export class AcpSessionRecord {
 	}
 
 	/** The agent's slash commands, when they changed since the last call. */
-	takeCommands(): string[] | undefined {
+	takeCommands(): AnnouncedSlashCommand[] | undefined {
 		const { commands } = this;
 		this.commands = undefined;
 		return commands;

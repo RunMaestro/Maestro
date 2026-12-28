@@ -106,7 +106,7 @@ describe('every ACP v1 session update', () => {
 				sessionUpdate: 'available_commands_update',
 				availableCommands: [{ name: 'review', description: 'Review' }],
 			},
-			shows: [{ type: 'init', slashCommands: ['/review'] }],
+			shows: [{ type: 'init', slashCommands: [{ name: '/review', description: 'Review' }] }],
 		},
 		usage_update: {
 			update: { sessionUpdate: 'usage_update', used: 10, size: 100 },

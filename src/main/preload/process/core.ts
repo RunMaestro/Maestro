@@ -11,6 +11,7 @@ import type {
 	HarnessInteractionResponse,
 	HarnessInteractionSettledEvent,
 } from '../../../shared/harness-control/types';
+import type { AnnouncedSlashCommand } from '../../../shared/maestro-lib/parsers/agent-output-parser';
 import type { NativeSessionLaunch } from '../../process-manager/types';
 import type {
 	IpcProcessConfig as ProcessConfig,
@@ -479,7 +480,7 @@ export function createProcessCoreApi() {
 		 * Subscribe to slash commands discovered from agent
 		 */
 		onSlashCommands: (
-			callback: (sessionId: string, slashCommands: string[]) => void
+			callback: (sessionId: string, slashCommands: AnnouncedSlashCommand[]) => void
 		): (() => void) => subscribeIpc('process:slash-commands', callback),
 
 		/**

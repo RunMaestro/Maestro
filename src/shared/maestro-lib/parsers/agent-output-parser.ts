@@ -28,6 +28,12 @@
 
 import type { ToolType, AgentError, CallUsage, UsageStats } from '../../types';
 import { isValidAgentId } from '../../agentIds';
+
+/**
+ * A slash command as an agent announces it: its name, or its name with the agent's own
+ * description. The menu finds words for a bare name (`getSlashCommandDescription()`).
+ */
+export type AnnouncedSlashCommand = string | { name: string; description?: string };
 import type { ClaudeCostState } from '../../claudeCostTracker';
 import type { CallTimingSignal } from '../../tokenSpeed';
 import type { TurnTerminal } from '../streaming/turn-outcome';
@@ -272,9 +278,9 @@ export interface ParsedEvent {
 
 	/**
 	 * Available slash commands (for 'init' type)
-	 * Array of command strings (e.g., ['/help', '/compact', '/clear'])
+	 * (e.g., ['/help', { name: '/review', description: 'Review the changes' }])
 	 */
-	slashCommands?: string[];
+	slashCommands?: AnnouncedSlashCommand[];
 
 	/**
 	 * Is this a streaming/partial event?
@@ -424,9 +430,9 @@ export interface AgentOutputParser {
 	 * Slash commands are typically sent in init messages
 	 *
 	 * @param event - The parsed event
-	 * @returns Array of slash command strings or null if not present
+	 * @returns Array of slash commands or null if not present
 	 */
-	extractSlashCommands(event: ParsedEvent): string[] | null;
+	extractSlashCommands(event: ParsedEvent): AnnouncedSlashCommand[] | null;
 
 	/**
 	 * Parse a pre-parsed JSON object into a normalized event.

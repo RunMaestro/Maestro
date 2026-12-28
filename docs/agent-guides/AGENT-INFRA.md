@@ -324,7 +324,7 @@ interface AgentOutputParser {
 	isResultMessage(event: ParsedEvent): boolean;
 	extractSessionId(event: ParsedEvent): string | null;
 	extractUsage(event: ParsedEvent): ParsedEvent['usage'] | null;
-	extractSlashCommands(event: ParsedEvent): string[] | null;
+	extractSlashCommands(event: ParsedEvent): AnnouncedSlashCommand[] | null;
 	detectErrorFromLine(line: string): AgentError | null;
 	detectErrorFromParsed(parsed: unknown): AgentError | null;
 	detectErrorFromExit(exitCode: number, stderr: string, stdout: string): AgentError | null;
@@ -361,7 +361,7 @@ interface ParsedEvent {
 		costUsd?: number;
 		reasoningTokens?: number;
 	};
-	slashCommands?: string[];
+	slashCommands?: AnnouncedSlashCommand[];
 	isPartial?: boolean;
 	isReasoning?: boolean;
 	toolUseBlocks?: Array<{ name: string; id?; input? }>; // Tool calls inside a text event

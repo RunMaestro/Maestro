@@ -107,6 +107,18 @@ describe('getSteerSupport', () => {
 		});
 	});
 
+	it('gives an ACP Agent the reason its steer gives, on the menu row too', () => {
+		const session = workingSession({ toolType: 'acp' });
+		expect(getSteerSupport(session)).toMatchObject({
+			kind: 'unsupported',
+			reason: 'acp-no-input-op',
+		});
+		expect(rowFor(session, 'steer')).toMatchObject({
+			enabled: false,
+			reason: describeSteerBlocked('acp-no-input-op'),
+		});
+	});
+
 	it('supports an SSH Claude TUI agent as it supports a local one', () => {
 		expect(getSteerSupport(workingSession({ sshRemoteId: 'remote-1' }))).toEqual({
 			kind: 'supported',

@@ -1161,6 +1161,13 @@ describe('getSteerEligibility', () => {
 		expect(getSteerEligibility(session, item).blockedReason).toBe('not-claude');
 	});
 
+	it('names the protocol, not the CLI, for an ACP Agent on any control mode', () => {
+		for (const harnessControlMode of [undefined, 'native'] as const) {
+			const session = steerableSession({ toolType: 'acp', harnessControlMode });
+			expect(getSteerEligibility(session, item).blockedReason).toBe('acp-no-input-op');
+		}
+	});
+
 	it('offers steering only for native adapters with an in-turn channel', () => {
 		for (const toolType of ['claude-code', 'copilot-cli', 'hermes', 'pi', 'omp'] as const) {
 			const session = steerableSession({
@@ -1510,6 +1517,7 @@ describe('shouldOfferSteer', () => {
 			'no-target-tab',
 			'tab-not-working',
 			'not-claude',
+			'acp-no-input-op',
 			'codex-exec',
 			'api-token-source',
 			'nothing-to-type',
@@ -1561,6 +1569,7 @@ describe('describeSteerBlocked', () => {
 			'no-target-tab',
 			'tab-not-working',
 			'not-claude',
+			'acp-no-input-op',
 			'codex-exec',
 			'api-token-source',
 			'nothing-to-type',

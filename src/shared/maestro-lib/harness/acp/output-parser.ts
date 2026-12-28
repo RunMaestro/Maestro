@@ -1,7 +1,16 @@
+import { asRecord } from '../../../typeGuards';
 import type { ToolType, AgentError } from '../../../types';
-import type { AgentOutputParser, ParsedEvent } from '../../parsers/agent-output-parser';
+import type {
+	AgentOutputParser,
+	AnnouncedSlashCommand,
+	ParsedEvent,
+} from '../../parsers/agent-output-parser';
 import { BaseOutputParser } from '../../parsers/base-output-parser';
 import type { TurnTerminal } from '../../streaming/turn-outcome';
+
+function isAnnouncedCommand(command: unknown): command is AnnouncedSlashCommand {
+	return typeof command === 'string' || typeof asRecord(command)?.name === 'string';
+}
 
 /** Normalized parser for ACP's translated JSONL, independent of the underlying harness. */
 export class AcpOutputParser implements AgentOutputParser {
@@ -52,7 +61,7 @@ export class AcpOutputParser implements AgentOutputParser {
 					type: 'init',
 					sessionId,
 					slashCommands: Array.isArray(event.commands)
-						? event.commands.filter((command): command is string => typeof command === 'string')
+						? event.commands.filter(isAnnouncedCommand)
 						: [],
 					raw,
 				};
@@ -144,7 +153,7 @@ export class AcpOutputParser implements AgentOutputParser {
 	}
 
 	/** Extract dynamically discovered slash commands from an ACP init event. */
-	extractSlashCommands(event: ParsedEvent): string[] | null {
+	extractSlashCommands(event: ParsedEvent): AnnouncedSlashCommand[] | null {
 		return event.slashCommands ?? null;
 	}
 

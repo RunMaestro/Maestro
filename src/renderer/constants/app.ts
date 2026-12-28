@@ -134,6 +134,7 @@ const AGENT_BUILTIN_COMMANDS: Record<string, Record<string, string>> = {
 /**
  * Get description for agent slash commands.
  * Checks agent-specific built-in command maps first, then falls back to generic description.
+ * An ACP Agent (`acp`) can be any vendor's, so no vendor's text is borrowed for its commands.
  */
 export function getSlashCommandDescription(cmd: string, agentId?: string): string {
 	// Remove leading slash if present
@@ -145,7 +146,8 @@ export function getSlashCommandDescription(cmd: string, agentId?: string): strin
 	}
 
 	// Check all agent command maps (for backwards compatibility when agentId is not provided)
-	for (const commands of Object.values(AGENT_BUILTIN_COMMANDS)) {
+	const borrowed = agentId === 'acp' ? [] : Object.values(AGENT_BUILTIN_COMMANDS);
+	for (const commands of borrowed) {
 		if (commands[cmdName]) {
 			return commands[cmdName];
 		}
