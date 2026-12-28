@@ -32,6 +32,12 @@ const EXIT_GRACE_MS = 1_000;
 export const ACP_NO_COMMAND_MESSAGE =
 	'This ACP agent has no command. Edit the agent, set the command that starts it, then send the message again.';
 
+/** Told in the transcript when a conversation could not go on and its session id does not show it. */
+export function acpContextLostNotice(presetId?: unknown): string {
+	const name = getAcpPreset(presetId)?.label ?? 'This ACP agent';
+	return `${name} cannot reopen an earlier conversation, and the process that held this one has closed. This message started a new conversation: the agent does not remember anything above.`;
+}
+
 /** What one agent process showed, kept to explain a failure. */
 export class AcpLaunchRecord {
 	/** The `initialize` answer. Until it is set, stdout is kept as a possible explanation. */

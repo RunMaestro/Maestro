@@ -967,6 +967,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **What to tell the user when an `acp` turn fails:** `describeAcpFailure()`, `AcpLaunchRecord`, `ACP_NO_COMMAND_MESSAGE` in `src/shared/maestro-lib/harness/acp/failure.ts`
 - **Which provider's login fits an agent (an `acp` preset of a known provider):** `agentLoginProvider()` in `src/shared/acp/presets.ts`
 - **The command of a provider with no program of its own (`acp`):** `resolveAgentOwnCommand()` in `src/shared/maestro-lib/launch/agent-binary.ts`
+- **The process an `acp` chat tab keeps between turns:** `warmAcpSessionManager` (`closeTab()`, `closeAgent()`, `closeIdleOfAgent()`, `closePool()`) in `src/main/process-manager/spawners/WarmAcpSessionManager.ts`; `acpLaunchChanged()` in `src/shared/acp/capabilities.ts`
 - **What one ACP agent can do (negotiated capabilities):** `deriveAcpCapabilities()`, `mergeAgentCapabilities()`, `acpLaunchId()` in `src/shared/acp/capabilities.ts`; `recordAcpCapabilities()`, `getAcpCapabilityRecord()` in `src/main/agents/acp-capabilities.ts`
 - **Checking a capability of an agent (pass the agent, not its provider id):** `getAgentCapabilities()`, `hasCapability()` in `src/shared/maestro-lib/providers/capabilities.ts`; `useAgentCapabilities()`, `hasCapabilityCached()` in `src/renderer/hooks/agent/useAgentCapabilities.ts`
 - **A short synchronous key from a text, in any process:** `textFingerprint()` in `src/shared/dataview/textFingerprint.ts`

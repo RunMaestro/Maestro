@@ -111,7 +111,9 @@ async function spawnNativeWithResult(
 		} as never,
 		settingsStore: {
 			get: (key: string, fallback: unknown) => {
-				if (key === 'encoreFeatures') return { opencodeServer: options.opencodeServer === true };
+				if (key === 'encoreFeatures') {
+					return { opencodeServer: options.opencodeServer === true, acpAgents: true };
+				}
 				if (key === 'shellEnvVars') return options.shellEnvVars ?? fallback;
 				return fallback;
 			},
@@ -135,6 +137,8 @@ async function spawnNativeWithResult(
 }
 
 afterEach(() => vi.restoreAllMocks());
+
+const ACP_COMMAND = { command: '', sessionCustomPath: '/usr/local/bin/gemini' };
 
 describe('host caller identity spawn wiring with plugins off', () => {
 	it('issues before spawn, pins the actual process and disposes only at its own exit', async () => {
@@ -195,6 +199,49 @@ describe('host caller identity spawn wiring with plugins off', () => {
 		);
 		expect(issue).not.toHaveBeenCalled();
 		expect(attempt.config?.customEnvVars?.[CALLER_RUN_PROOF_FILE_ENV_VAR]).toBe('');
+	});
+
+	it('keeps the process of an acp chat tab and gives it a proof that outlives the turn', async () => {
+		const dispose = vi.fn();
+		const issue = vi.spyOn(hostCallerRuns, 'issue').mockImplementation((_binding, authority) => ({
+			runTokenFile: '/private/process-proof',
+			signal: authority.signal,
+			assertActive: authority.assertActive,
+			dispose,
+		}));
+		const { config, events } = await spawnNativeWithResult(
+			'acp',
+			ACP_COMMAND,
+			{},
+			{ storedAgent: true }
+		);
+		expect(config?.persistentNativeProcess).toBe(true);
+		expect(config?.ompWorkbenchWarmRpc).not.toBe(true);
+		expect(issue).not.toHaveBeenCalled();
+
+		expect(config?.issueProcessCallerProof?.()).toMatchObject({
+			runTokenFile: '/private/process-proof',
+		});
+		const [binding, authority] = issue.mock.calls[0];
+		expect(binding).toMatchObject({ agentId: 'agent-1', tabId: 'tab-1' });
+		expect(authority.unattended).toBe(true);
+		events.emit('exit', 'agent-1-ai-tab-1');
+		expect(dispose).not.toHaveBeenCalled();
+		expect(() => authority.assertActive()).not.toThrow();
+	});
+
+	it.each([
+		['an Auto Run turn', 'acp', 'agent-1-batch-1700000000000'],
+		['a forced-parallel turn', 'acp', 'agent-1-ai-tab-1-fp-1700000000000'],
+		['another provider', 'qwen3-coder', 'agent-1-ai-tab-1'],
+	] as const)('gives %s a process of its own', async (_label, toolType, sessionId) => {
+		const { config } = await spawnNativeWithResult(toolType, {
+			...(toolType === 'acp' ? ACP_COMMAND : {}),
+			sessionId,
+		});
+		expect(config).toBeDefined();
+		expect(config?.persistentNativeProcess).not.toBe(true);
+		expect(config?.issueProcessCallerProof).toBeUndefined();
 	});
 });
 

@@ -187,6 +187,11 @@ export interface ProcessConfig extends BaseProcessConfig {
 	nativeRpcArgs?: string[];
 	/** Keep a warm persistent `omp --mode rpc-ui` process per tab across turns (OMP Workbench plugin). */
 	ompWorkbenchWarmRpc?: boolean;
+	/** Keep the native process of this chat tab open between turns. Every `acp` chat turn sets it. */
+	persistentNativeProcess?: boolean;
+	/** Prove to the host which agent such a process runs for. Called once as the process
+	 *  starts; its owner disposes the proof when the process ends. */
+	issueProcessCallerProof?: () => { runTokenFile: string; dispose(): void } | undefined;
 	effort?: string;
 	/** An app-server turn on an SSH remote: the launch the spawn handler built
 	 *  beside the exec wrapper, set only when the turn wants app-server. The

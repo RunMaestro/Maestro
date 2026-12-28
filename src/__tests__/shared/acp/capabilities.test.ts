@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+	acpLaunchChanged,
 	acpLaunchId,
 	acpSnapshotKey,
 	deriveAcpCapabilities,
@@ -229,4 +230,42 @@ describe('capabilities of one agent', () => {
 	function remote(remoteId: string | null) {
 		return { sessionSshRemoteConfig: { enabled: true, remoteId } };
 	}
+});
+
+describe('acpLaunchChanged', () => {
+	const agent = {
+		toolType: 'acp',
+		cwd: '/repo',
+		customPath: 'gemini',
+		customArgs: '--acp',
+		customEnvVars: { API_BASE: 'a' },
+		sessionSshRemoteConfig: { enabled: false, remoteId: 'r-1' },
+	};
+
+	it.each([
+		['the provider', { toolType: 'codex' }],
+		['the folder', { cwd: '/other' }],
+		['the command', { customPath: 'opencode' }],
+		['the arguments', { customArgs: 'acp' }],
+		['an env var', { customEnvVars: { API_BASE: 'b' } }],
+		['the host', { sessionSshRemoteConfig: { enabled: true, remoteId: 'r-1' } }],
+	])('is true when %s changes', (_label, change) => {
+		expect(acpLaunchChanged(agent, { ...agent, ...change })).toBe(true);
+	});
+
+	it('is false for edits that start the same process', () => {
+		const same = {
+			...agent,
+			name: 'Renamed',
+			customPath: ' gemini ',
+			customEnvVars: { API_BASE: 'a', UNUSED: '' },
+			sessionSshRemoteConfig: { enabled: false, remoteId: 'r-2' },
+		};
+		expect(acpLaunchChanged(agent, same)).toBe(false);
+	});
+
+	it('says nothing about another provider', () => {
+		const codex = { ...agent, toolType: 'codex' };
+		expect(acpLaunchChanged(codex, { ...codex, cwd: '/other' })).toBe(false);
+	});
 });

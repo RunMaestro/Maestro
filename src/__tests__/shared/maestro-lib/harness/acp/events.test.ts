@@ -48,6 +48,14 @@ describe('ACP event translation', () => {
 			text: 'NATIVE_OK',
 		});
 	});
+
+	it('shows a notice from Maestro as a warning', () => {
+		expect(
+			new AcpOutputParser('acp').parseJsonLine(
+				'{"type":"acp.notice","sessionId":"acp-a","text":"Started over."}'
+			)
+		).toMatchObject({ type: 'warning', text: 'Started over.' });
+	});
 });
 
 describe('ACP permission mapping', () => {

@@ -874,6 +874,11 @@ async function handleProcessSpawnImpl(
 	}
 
 	const callerTabId = config.tabId ?? config.sessionId.match(REGEX_AI_TAB_ID)?.[1];
+	const isChatTabTurn = !!callerTabId && config.sessionId === `${baseSessionId}-ai-${callerTabId}`;
+	// An `acp` agent may hold a conversation only while its process lives, so a chat tab
+	// keeps one. Auto Run, synopsis and forced-parallel turns get a process of their own.
+	const persistentNativeProcess =
+		isNativeOnlyProvider(config.toolType) && isChatTabTurn && !isSshEnabled;
 	if (config.toolType !== 'terminal') {
 		// Kept for a dispatch from a CLI too old to send the run id beside
 		// `--notify-on-complete`: main still hands that result to the run.
@@ -943,37 +948,54 @@ async function handleProcessSpawnImpl(
 	// Clear inherited/configured delivery paths. Only this host may issue one,
 	// and an SSH process cannot use a local private file or localhost bridge.
 	effectiveCustomEnvVars = { ...effectiveCustomEnvVars, [CALLER_RUN_PROOF_FILE_ENV_VAR]: '' };
-	if (
-		config.toolType !== 'terminal' &&
-		!isSshEnabled &&
-		callerTabId &&
-		config.sessionId === `${baseSessionId}-ai-${callerTabId}` &&
-		callerAgentExists()
-	) {
+	const issueCallerRunProof = (
+		authority: Parameters<typeof hostCallerRuns.issue>[1]
+	): PluginToolRunProofFile | undefined => {
+		if (!isChatTabTurn || isSshEnabled || !callerAgentExists()) return undefined;
 		try {
-			callerRunProof = hostCallerRuns.issue(
+			return hostCallerRuns.issue(
 				{ agentId: baseSessionId, tabId: callerTabId, spawnGeneration: callerSpawnGeneration },
-				{
-					signal,
-					unattended: config.querySource !== 'user',
-					assertActive: () => {
-						if (
-							!callerAgentExists() ||
-							(spawnReturned &&
-								(!callerProcess || processManager.get(config.sessionId) !== callerProcess))
-						)
-							throw new Error('CallerRunUnavailable');
-					},
-				},
+				authority,
 				app.getPath('userData')
 			);
-			effectiveCustomEnvVars[CALLER_RUN_PROOF_FILE_ENV_VAR] = callerRunProof.runTokenFile;
-			signal.addEventListener('abort', cleanupRunProofs, { once: true });
 		} catch (error) {
 			if (!(error instanceof PluginAuthorityError)) throw error;
 			// Unsupported private storage leaves a normal human turn unverified
 			// for admission. Never substitute env IDs or expose a raw path/error.
 			logger.warn('Caller run identity unavailable', LOG_CONTEXT);
+			return undefined;
+		}
+	};
+	// A process that outlives the turn needs a proof that does too. Without one the host
+	// would take its `maestro-cli` calls for a person's. The process owner asks for it at
+	// launch and revokes it when the process ends. Turns of any source share the process,
+	// so none of them counts as attended.
+	const issueProcessCallerProof = persistentNativeProcess
+		? () =>
+				issueCallerRunProof({
+					signal: new AbortController().signal,
+					unattended: true,
+					assertActive: () => {
+						if (!callerAgentExists()) throw new Error('CallerRunUnavailable');
+					},
+				})
+		: undefined;
+	if (config.toolType !== 'terminal' && !persistentNativeProcess) {
+		callerRunProof = issueCallerRunProof({
+			signal,
+			unattended: config.querySource !== 'user',
+			assertActive: () => {
+				if (
+					!callerAgentExists() ||
+					(spawnReturned &&
+						(!callerProcess || processManager.get(config.sessionId) !== callerProcess))
+				)
+					throw new Error('CallerRunUnavailable');
+			},
+		});
+		if (callerRunProof) {
+			effectiveCustomEnvVars[CALLER_RUN_PROOF_FILE_ENV_VAR] = callerRunProof.runTokenFile;
+			signal.addEventListener('abort', cleanupRunProofs, { once: true });
 		}
 	}
 	// MCP plugin tools remain gated separately. Only verified local provider
@@ -1744,6 +1766,8 @@ async function handleProcessSpawnImpl(
 		nativeRpcProtocol: nativeRpcProtocolId,
 		nativeRpcArgs,
 		ompWorkbenchWarmRpc,
+		persistentNativeProcess,
+		issueProcessCallerProof,
 		effort: config.sessionCustomEffort,
 		...(harnessControlMode === 'native'
 			? {

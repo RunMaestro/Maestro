@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'events';
 import { AcpServerSpawner } from '../../../main/process-manager/spawners/AcpServerSpawner';
-import { warmAcpSessionManager } from '../../../main/process-manager/spawners/WarmAcpSessionManager';
+import {
+	ACP_IDLE_LIMIT_MS,
+	ACP_IDLE_LIMIT_NO_REOPEN_MS,
+	ACP_MAX_PROCESSES,
+	warmAcpSessionManager,
+} from '../../../main/process-manager/spawners/WarmAcpSessionManager';
 import { DataBufferManager } from '../../../main/process-manager/handlers/DataBufferManager';
 import type { ManagedProcess, ProcessConfig } from '../../../main/process-manager/types';
 import {
@@ -11,6 +16,9 @@ import {
 } from '../../../main/harness-control/integration';
 import type { HarnessInteractionRequest } from '../../../shared/harness-control/types';
 import { ACP_INITIALIZE_TIMEOUT_MS } from '../../../shared/maestro-lib/harness/acp/client';
+import { ompWorkbenchRuntime } from '../../../main/omp-workbench/OmpWorkbenchRuntime';
+import { CALLER_RUN_PROOF_FILE_ENV_VAR } from '../../../shared/agentDelegation';
+import { hasEmbeddedSystemPrompt } from '../../../shared/embeddedSystemPrompt';
 import { FakeAcpAgent, type ClientMessage } from '../../fixtures/fake-acp-agent';
 
 const mockSpawn = vi.fn();
@@ -331,7 +339,7 @@ describe.each([
 				command: 'gemini',
 				acpPresetId: 'gemini-cli',
 				permissionMode: 'full',
-				ompWorkbenchWarmRpc: warm,
+				persistentNativeProcess: warm,
 				tabId: 'tab-acp-failure',
 				...overrides,
 			})
@@ -463,7 +471,7 @@ describe.each([
 	it('starts nothing for an agent with no command', () => {
 		const h = harness(new FakeAcpAgent(false));
 		const result = h.spawner.spawn(
-			h.config({ toolType: 'acp', command: ' ', ompWorkbenchWarmRpc: warm })
+			h.config({ toolType: 'acp', command: ' ', persistentNativeProcess: warm })
 		);
 
 		expect(result.success).toBe(false);
@@ -472,5 +480,289 @@ describe.each([
 		]);
 		expect(mockSpawn).not.toHaveBeenCalled();
 		expect(h.fallbackToCli).not.toHaveBeenCalled();
+	});
+});
+
+describe('the persistent process of an acp chat tab', () => {
+	beforeEach(() => {
+		mockSpawn.mockReset();
+		mockStopProcess.mockClear();
+		harnessInteractionBroker.closeAll();
+	});
+	afterEach(async () => {
+		vi.useRealTimers();
+		vi.restoreAllMocks();
+		await warmAcpSessionManager.closeAll();
+	});
+
+	/** A desktop whose `acp` agent runs these processes, in the order they start. */
+	function desktop(...agents: FakeAcpAgent[]) {
+		const h = harness(agents[0]);
+		mockSpawn.mockReset();
+		for (const agent of agents) mockSpawn.mockReturnValueOnce(agent);
+		const exits: Array<[string, number]> = [];
+		const notices: string[] = [];
+		h.emitter.on('exit', (sessionId: string, code: number) => exits.push([sessionId, code]));
+		h.emitter.on('stderr', (_sessionId, text: string) => notices.push(text));
+
+		function start(tabId: string, overrides: Partial<ProcessConfig> = {}) {
+			h.spawner.spawn(
+				h.config({
+					sessionId: `agent-1-ai-${tabId}`,
+					tabId,
+					toolType: 'acp',
+					command: 'gemini',
+					acpPresetId: 'gemini-cli',
+					permissionMode: 'full',
+					persistentNativeProcess: true,
+					...overrides,
+				})
+			);
+		}
+		/** One whole turn. */
+		async function turn(tabId: string, overrides: Partial<ProcessConfig> = {}) {
+			const before = exits.length;
+			start(tabId, overrides);
+			await vi.waitFor(() => expect(exits).toHaveLength(before + 1), { interval: 5 });
+			expect(exits[before][1]).toBe(0);
+		}
+		return { ...h, start, turn, notices };
+	}
+
+	const methods = (agent: FakeAcpAgent) => agent.sentCalls().map((call) => call.method);
+	const lastPrompt = (agent: FakeAcpAgent) =>
+		JSON.stringify(
+			agent
+				.sentCalls()
+				.filter((call) => call.method === 'session/prompt')
+				.at(-1)?.params?.prompt
+		);
+	const isOpen = (tabId: string) =>
+		warmAcpSessionManager.getLeaseBySessionOrTab(`agent-1-ai-${tabId}`, tabId) !== undefined;
+
+	async function dieBetweenTurns(agent: FakeAcpAgent, tabId: string) {
+		agent.exit(1);
+		await vi.waitFor(() => expect(isOpen(tabId)).toBe(false), { interval: 5 });
+	}
+
+	it('runs every turn of a tab on one process and tells the Workbench nothing', async () => {
+		const workbench = vi.spyOn(ompWorkbenchRuntime, 'emit');
+		const agent = new FakeAcpAgent(false, false);
+		const d = desktop(agent);
+
+		await d.turn('tab-1', { customEnvVars: { [CALLER_RUN_PROOF_FILE_ENV_VAR]: '/proof/1' } });
+		await d.turn('tab-1', {
+			agentSessionId: 'acp-session',
+			permissionMode: 'readonly',
+			customEnvVars: { [CALLER_RUN_PROOF_FILE_ENV_VAR]: '/proof/2' },
+		});
+
+		expect(mockSpawn).toHaveBeenCalledOnce();
+		expect(methods(agent)).toEqual([
+			'initialize',
+			'session/new',
+			'session/prompt',
+			'session/prompt',
+		]);
+		expect(workbench).not.toHaveBeenCalled();
+	});
+
+	// Without a proof the host takes a `maestro-cli` call for a person's.
+	it.each([
+		['closes', async () => warmAcpSessionManager.closeTab('tab-1')],
+		['dies', async (agent: FakeAcpAgent) => dieBetweenTurns(agent, 'tab-1')],
+	])('proves its agent to the host until the process %s', async (_label, end) => {
+		const agent = new FakeAcpAgent(false);
+		const d = desktop(agent);
+		const dispose = vi.fn();
+		const issueProcessCallerProof = vi.fn(() => ({ runTokenFile: '/proof/process', dispose }));
+		await d.turn('tab-1', { issueProcessCallerProof });
+		await d.turn('tab-1', { issueProcessCallerProof, agentSessionId: 'acp-session' });
+
+		expect(issueProcessCallerProof).toHaveBeenCalledOnce();
+		expect(mockSpawn.mock.calls[0][2].env[CALLER_RUN_PROOF_FILE_ENV_VAR]).toBe('/proof/process');
+		expect(dispose).not.toHaveBeenCalled();
+		await end(agent);
+		expect(dispose).toHaveBeenCalled();
+	});
+
+	it.each([
+		['replaces it when the agent can reopen the conversation', true, 2],
+		['keeps it when that would end the conversation', false, 1],
+	])('asks again for a proof a process started without, and %s', async (_label, load, spawns) => {
+		const agents = [new FakeAcpAgent(false, load), new FakeAcpAgent(false, load)];
+		const d = desktop(...agents);
+		const issued = vi.fn(() => ({ runTokenFile: '/proof/process', dispose: vi.fn() }));
+		await d.turn('tab-1', { issueProcessCallerProof: () => undefined });
+		await d.turn('tab-1', {
+			issueProcessCallerProof: () => undefined,
+			agentSessionId: 'acp-session',
+		});
+		expect(mockSpawn).toHaveBeenCalledOnce();
+		await d.turn('tab-1', { issueProcessCallerProof: issued, agentSessionId: 'acp-session' });
+
+		expect(mockSpawn).toHaveBeenCalledTimes(spawns);
+		expect(issued).toHaveBeenCalledTimes(spawns - 1);
+	});
+
+	it('starts another process when what it is launched with changes', async () => {
+		const [first, second] = [new FakeAcpAgent(false), new FakeAcpAgent(false)];
+		const d = desktop(first, second);
+		await d.turn('tab-1', { customEnvVars: { API_BASE: 'a' } });
+		await d.turn('tab-1', { customEnvVars: { API_BASE: 'b' }, agentSessionId: 'acp-session' });
+
+		expect(isOpen('tab-1')).toBe(true);
+		expect(methods(second)).toEqual(['initialize', 'session/load', 'session/prompt']);
+		expect(mockStopProcess).toHaveBeenCalledWith(
+			expect.objectContaining({ child: first }),
+			expect.anything()
+		);
+	});
+
+	it('does not carry the old conversation into a tab that has none', async () => {
+		const [first, second] = [new FakeAcpAgent(false), new FakeAcpAgent(false)];
+		const d = desktop(first, second);
+		await d.turn('tab-1');
+		await d.turn('tab-1');
+
+		expect(methods(second)).toEqual(['initialize', 'session/new', 'session/prompt']);
+	});
+
+	it.each([
+		['session/load', true, false],
+		['session/resume', false, true],
+	])('reopens the conversation with %s after the process dies', async (method, load, resume) => {
+		const [first, second] = [new FakeAcpAgent(false, load), new FakeAcpAgent(false, load)];
+		first.resumeSession = second.resumeSession = resume;
+		const d = desktop(first, second);
+		await d.turn('tab-1');
+		await dieBetweenTurns(first, 'tab-1');
+		await d.turn('tab-1', { agentSessionId: 'acp-session' });
+
+		expect(second.sentCalls()).toContainEqual({
+			method,
+			params: { sessionId: 'acp-session', cwd: '/tmp/project', mcpServers: [] },
+		});
+		expect(methods(second)).not.toContain('session/new');
+		expect(d.notices).toEqual([]);
+		expect(d.errors).toEqual([]);
+	});
+
+	// The renderer reports a changed session id itself. Both notices at once would say it twice.
+	it.each([
+		['the same id', 'acp-session', 1],
+		['another id', 'acp-session-2', 0],
+	])(
+		'starts over with the system prompt when nothing can reopen it: %s',
+		async (_label, sessionId, noticeCount) => {
+			const [first, second] = [new FakeAcpAgent(false, false), new FakeAcpAgent(false, false)];
+			second.sessionId = sessionId;
+			const d = desktop(first, second);
+			const sessionIds: string[] = [];
+			d.emitter.on('session-id', (_sessionId, id: string) => sessionIds.push(id));
+			await d.turn('tab-1');
+			await dieBetweenTurns(first, 'tab-1');
+			await d.turn('tab-1', {
+				agentSessionId: 'acp-session',
+				prompt: 'Go on',
+				appendSystemPrompt: 'You run in Maestro.',
+			});
+
+			expect(methods(second)).toEqual(['initialize', 'session/new', 'session/prompt']);
+			const [block] = JSON.parse(lastPrompt(second)) as Array<{ text: string }>;
+			expect(hasEmbeddedSystemPrompt(block.text)).toBe(true);
+			expect(block.text).toContain('You run in Maestro.');
+			expect(block.text).toContain('Go on');
+			expect(d.notices).toHaveLength(noticeCount);
+			if (noticeCount) expect(d.notices[0]).toContain('does not remember anything above');
+			expect(sessionIds.at(-1)).toBe(sessionId);
+			expect(d.errors).toEqual([]);
+		}
+	);
+
+	it.each([
+		['can reopen', true, ACP_IDLE_LIMIT_MS],
+		['cannot reopen', false, ACP_IDLE_LIMIT_NO_REOPEN_MS],
+	])('closes an idle process whose agent %s the conversation', async (_label, load, limit) => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+		const agent = new FakeAcpAgent(false, load);
+		const d = desktop(agent);
+		await d.turn('tab-1');
+		await vi.advanceTimersByTimeAsync(limit - 60_000);
+		expect(isOpen('tab-1')).toBe(true);
+
+		// A turn starts the wait again.
+		await d.turn('tab-1', { agentSessionId: 'acp-session' });
+		await vi.advanceTimersByTimeAsync(limit - 60_000);
+		expect(isOpen('tab-1')).toBe(true);
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(isOpen('tab-1')).toBe(false);
+		expect(mockStopProcess).toHaveBeenCalledWith(
+			expect.objectContaining({ child: agent }),
+			expect.anything()
+		);
+	});
+
+	it('never closes a running turn for being old', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+		const agent = new FakeAcpAgent(false);
+		const d = desktop(agent);
+		await d.turn('tab-1');
+		agent.ignores = ['session/prompt'];
+		d.start('tab-1', { agentSessionId: 'acp-session' });
+		await vi.advanceTimersByTimeAsync(ACP_IDLE_LIMIT_MS * 2);
+
+		expect(isOpen('tab-1')).toBe(true);
+	});
+
+	it('makes room by closing first what it can reopen, and never a running turn', async () => {
+		const agents = Array.from(
+			{ length: ACP_MAX_PROCESSES + 1 },
+			(_value, index) => new FakeAcpAgent(false, index !== 1)
+		);
+		agents[0].ignores = ['session/prompt'];
+		const d = desktop(...agents);
+		d.start('tab-0');
+		await vi.waitFor(() => expect(methods(agents[0])).toContain('session/prompt'), {
+			interval: 5,
+		});
+		for (let index = 1; index <= ACP_MAX_PROCESSES; index++) await d.turn(`tab-${index}`);
+
+		// tab-0 is busy and tab-1 cannot be reopened, so the oldest of the rest went.
+		const open = agents.map((_agent, index) => isOpen(`tab-${index}`));
+		expect(open.filter(Boolean)).toHaveLength(ACP_MAX_PROCESSES);
+		expect(open.indexOf(false)).toBe(2);
+	});
+
+	it('closes only the idle processes of the agent whose settings changed', async () => {
+		const [idle, busy, other] = [1, 2, 3].map(() => new FakeAcpAgent(false));
+		busy.ignores = ['session/prompt'];
+		const d = desktop(idle, busy, other);
+		await d.turn('tab-idle');
+		d.start('tab-busy');
+		await vi.waitFor(() => expect(methods(busy)).toContain('session/prompt'), { interval: 5 });
+		await d.turn('tab-other', { sessionId: 'agent-2-ai-tab-other' });
+
+		await warmAcpSessionManager.closeIdleOfAgent('agent-1');
+		expect(['tab-idle', 'tab-busy', 'tab-other'].map(isOpen)).toEqual([false, true, true]);
+
+		await warmAcpSessionManager.closeAgent('agent-1');
+		expect(['tab-busy', 'tab-other'].map(isOpen)).toEqual([false, true]);
+	});
+
+	it('keeps the acp processes and the Workbench processes apart', async () => {
+		const agents = [1, 2].map(() => new FakeAcpAgent(false));
+		const d = desktop(...agents);
+		await d.turn('tab-acp');
+		await d.turn('tab-qwen', {
+			toolType: 'qwen3-coder',
+			persistentNativeProcess: undefined,
+			ompWorkbenchWarmRpc: true,
+		});
+
+		await warmAcpSessionManager.closeWorkbenchSessions();
+		expect(['tab-acp', 'tab-qwen'].map(isOpen)).toEqual([true, false]);
+		await warmAcpSessionManager.closePool();
+		expect(isOpen('tab-acp')).toBe(false);
 	});
 });

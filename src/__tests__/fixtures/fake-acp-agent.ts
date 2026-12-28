@@ -23,9 +23,13 @@ export class FakeAcpAgent extends EventEmitter {
 	protocolVersion = 1;
 	stopReason: StopReason = 'end_turn';
 	authMethods: unknown[] = [];
+	/** The id `session/new` answers with, and every update names. */
+	sessionId = 'acp-session';
+	/** Advertise `session/resume`, and answer it. */
+	resumeSession = false;
 	/** The requests this agent never answers. */
 	ignores: string[] = [];
-	/** Answer `session/new` and `session/load` with this error. */
+	/** Answer every request that opens a session with this error. */
 	sessionError?: { code: number; message: string; data?: unknown };
 	private heldSession?: ClientMessage;
 
@@ -33,7 +37,7 @@ export class FakeAcpAgent extends EventEmitter {
 		if (!this.heldSession) return;
 		const request = this.heldSession;
 		this.heldSession = undefined;
-		this.send({ id: request.id, result: { sessionId: 'acp-session' } });
+		this.send({ id: request.id, result: { sessionId: this.sessionId } });
 	}
 
 	constructor(
@@ -99,14 +103,22 @@ export class FakeAcpAgent extends EventEmitter {
 				id: msg.id,
 				result: {
 					protocolVersion: this.protocolVersion,
-					agentCapabilities: { loadSession: this.loadSession, promptCapabilities: { image: true } },
+					agentCapabilities: {
+						loadSession: this.loadSession,
+						promptCapabilities: { image: true },
+						...(this.resumeSession ? { sessionCapabilities: { resume: {} } } : {}),
+					},
 					agentInfo: { name: 'fixture-acp', version: '1.0.0' },
 					authMethods: this.authMethods,
 				},
 			});
 			return;
 		}
-		if (msg.method === 'session/new' || msg.method === 'session/load') {
+		if (
+			msg.method === 'session/new' ||
+			msg.method === 'session/load' ||
+			(msg.method === 'session/resume' && this.resumeSession)
+		) {
 			if (!Array.isArray(msg.params?.mcpServers)) {
 				throw new Error('mcpServers is required');
 			}
@@ -118,10 +130,10 @@ export class FakeAcpAgent extends EventEmitter {
 				this.send({ id: msg.id, error: this.sessionError });
 				return;
 			}
-			// ACP answers a load without a session id.
+			// ACP answers a load or a resume without a session id.
 			this.send({
 				id: msg.id,
-				result: msg.method === 'session/new' ? { sessionId: 'acp-session' } : {},
+				result: msg.method === 'session/new' ? { sessionId: this.sessionId } : {},
 			});
 			return;
 		}
@@ -129,7 +141,7 @@ export class FakeAcpAgent extends EventEmitter {
 			this.send({
 				method: 'session/update',
 				params: {
-					sessionId: 'acp-session',
+					sessionId: this.sessionId,
 					update: {
 						sessionUpdate: 'agent_message_chunk',
 						content: { type: 'text', text: 'NATIVE_OK' },
@@ -141,7 +153,7 @@ export class FakeAcpAgent extends EventEmitter {
 					id: 'permission-1',
 					method: 'session/request_permission',
 					params: {
-						sessionId: 'acp-session',
+						sessionId: this.sessionId,
 						toolCall: {
 							toolCallId: 'call-1',
 							title: 'Run tests?',
@@ -163,7 +175,7 @@ export class FakeAcpAgent extends EventEmitter {
 			this.send({
 				method: 'session/update',
 				params: {
-					sessionId: 'acp-session',
+					sessionId: this.sessionId,
 					update: { sessionUpdate: 'tool_call_update', toolCallId: 'call-1', status: 'completed' },
 				},
 			});

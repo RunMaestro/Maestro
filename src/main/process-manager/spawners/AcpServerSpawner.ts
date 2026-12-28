@@ -20,6 +20,7 @@ import {
 } from '../../../shared/maestro-lib/harness/acp/client';
 import {
 	ACP_NO_COMMAND_MESSAGE,
+	acpContextLostNotice,
 	AcpLaunchRecord,
 	describeAcpFailure,
 } from '../../../shared/maestro-lib/harness/acp/failure';
@@ -28,6 +29,7 @@ import {
 	isNativeOnlyProvider,
 } from '../../../shared/maestro-lib/providers/native-control';
 import type { AgentError } from '../../../shared/types';
+import { embedSystemPromptInPrompt } from '../../../shared/embeddedSystemPrompt';
 import { appendToBuffer } from '../utils/bufferUtils';
 import { askAcpPermission } from '../../../shared/maestro-lib/harness/acp/interactions';
 import { harnessInteractionBroker } from '../../harness-control/integration';
@@ -73,7 +75,7 @@ export class AcpServerSpawner {
 			return this.refuseWithoutCommand(config);
 		}
 		return spawnWithStandardFallback(config, 'ACP Standard mode', this.fallbackToCli, () => {
-			if (config.ompWorkbenchWarmRpc === true) {
+			if (config.ompWorkbenchWarmRpc === true || config.persistentNativeProcess === true) {
 				return new WarmAcpTurn(this.context, config).start();
 			}
 			return new AcpTurn(this.context, config).start();
@@ -183,8 +185,12 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 	protected abstract interrupt(): Promise<void>;
 	protected abstract kill(options?: { sync?: boolean; shutdown?: boolean }): Promise<void>;
 
+	protected promptText(): string {
+		return this.config.prompt ?? '';
+	}
+
 	protected promptContent(): acp.ContentBlock[] {
-		const content: acp.ContentBlock[] = [{ type: 'text', text: this.config.prompt ?? '' }];
+		const content: acp.ContentBlock[] = [{ type: 'text', text: this.promptText() }];
 		if ((this.config.images?.length ?? 0) > 0) {
 			if (!this.capabilities.imagePrompts) {
 				throw new Error('ACP agent does not advertise image prompt support');
@@ -295,11 +301,12 @@ class AcpTurn extends AcpTurnBase {
 		this.launch.initialized = initialized;
 		if (this.finishIfCancelled()) return;
 		assertAcpProtocolVersion(initialized);
-		const { loadSession, imagePrompts } = acpAgentSupport(initialized);
+		const { loadSession, resumeSession, imagePrompts } = acpAgentSupport(initialized);
+		const canResume = this.nativeOnly && resumeSession;
 		this.capabilities = {
 			...this.capabilities,
 			agentVersion: initialized.agentInfo?.version,
-			resume: loadSession,
+			resume: loadSession || canResume,
 			imagePrompts,
 		};
 		if ((config.sessionAdditionalDirectories?.length ?? 0) > 0) {
@@ -309,6 +316,7 @@ class AcpTurn extends AcpTurnBase {
 			cwd: config.cwd,
 			resumeSessionId: config.agentSessionId,
 			loadSession,
+			resumeSession: canResume,
 			limitMs: this.nativeOnly ? ACP_SESSION_TIMEOUT_MS : undefined,
 		});
 		if (this.finishIfCancelled()) return;
@@ -353,8 +361,8 @@ class AcpTurn extends AcpTurnBase {
 /**
  * Persistent warm-process ACP v1 turn backed by {@link warmAcpSessionManager}.
  *
- * Used by Antigravity (`agy acp --stdio`), Grok, Qwen3-Coder, and Factory Droid
- * when Workbench warm sessions are active: keeps one ACP process alive per tab
+ * Used by every `acp` chat tab, and by Antigravity (`agy acp --stdio`), Grok, Qwen3-Coder,
+ * and Factory Droid when Workbench warm sessions are active: keeps one ACP process alive per tab
  * across turns, preserves pre-prompt `available_commands_update`, live `plan`,
  * modes, models, and config options, and treats Stop as non-destructive
  * `session/cancel`.
@@ -363,6 +371,8 @@ class WarmAcpTurn extends AcpTurnBase {
 	protected readonly logTag = '[WarmAcpTurn]';
 	private lease?: WarmAcpLease;
 	private killRequested = false;
+	/** The tab's conversation could not be reopened, so this turn begins a new one. */
+	private startedOver = false;
 	private killOptions?: { sync?: boolean; shutdown?: boolean };
 
 	constructor(ctx: AcpTurnContext, config: ProcessConfig) {
@@ -397,7 +407,7 @@ class WarmAcpTurn extends AcpTurnBase {
 		this.capabilities = {
 			...this.capabilities,
 			agentVersion: lease.initialized?.agentInfo?.version,
-			resume: lease.supportsLoadSession,
+			resume: lease.supportsLoadSession || lease.supportsResumeSession,
 			imagePrompts: lease.supportsImagePrompts,
 		};
 		if (await this.cleanupIfCancelled()) return;
@@ -410,9 +420,16 @@ class WarmAcpTurn extends AcpTurnBase {
 		}
 		const needsLoadSession =
 			Boolean(config.agentSessionId) && lease.providerSessionId !== config.agentSessionId;
-		if (needsLoadSession) assertAcpResumeSupported(lease.supportsLoadSession);
+		if (needsLoadSession && !lease.supportsLoadSession && !lease.supportsResumeSession) {
+			// `acp` has no other transport that could still hold the conversation.
+			if (this.nativeOnly) this.startedOver = true;
+			else assertAcpResumeSupported(false);
+		}
 
-		const providerSessionId = await warmAcpSessionManager.ensureSession(lease, config);
+		const providerSessionId = await warmAcpSessionManager.ensureSession(
+			lease,
+			this.startedOver ? { ...config, agentSessionId: undefined } : config
+		);
 		if (await this.cleanupIfCancelled()) return;
 		this.providerSessionId = providerSessionId;
 
@@ -420,9 +437,29 @@ class WarmAcpTurn extends AcpTurnBase {
 		if (await this.cleanupIfCancelled()) return;
 
 		this.emitAcpInit(providerSessionId, lease.initialized?.agentInfo);
+		// The renderer says so itself when the session id changes. An agent that counts its
+		// sessions per process can give the new one the old id, which looks like a resume.
+		if (this.startedOver && providerSessionId === config.agentSessionId) {
+			this.forwardLine(
+				JSON.stringify({
+					type: 'acp.notice',
+					sessionId: providerSessionId,
+					text: acpContextLostNotice(config.acpPresetId),
+				})
+			);
+		}
 
 		const sdk = await import('@agentclientprotocol/sdk');
 		await this.runPrompt(sdk, lease.connection, providerSessionId);
+	}
+
+	/** A resumed turn carries no system prompt, because its conversation already has it. */
+	protected override promptText(): string {
+		const { appendSystemPrompt } = this.config;
+		const prompt = super.promptText();
+		return this.startedOver && appendSystemPrompt
+			? embedSystemPromptInPrompt(appendSystemPrompt, prompt)
+			: prompt;
 	}
 
 	private async cleanupIfCancelled(): Promise<boolean> {

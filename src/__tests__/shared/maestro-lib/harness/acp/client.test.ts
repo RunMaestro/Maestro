@@ -107,6 +107,30 @@ describe('shared ACP client steps', () => {
 		]);
 	});
 
+	it.each([
+		['load', true, 'session/load'],
+		['resume', false, 'session/resume'],
+	])('reopens a conversation with %s when that is offered', async (_label, load, method) => {
+		const agent = new FakeAcpAgent(false, load);
+		agent.resumeSession = true;
+		const { connection } = connect(agent);
+		const { loadSession, resumeSession } = acpAgentSupport(
+			await initializeAcpAgent(sdk, connection, CLIENT)
+		);
+		const opened = await openAcpSession(sdk, connection, {
+			cwd: '/repo',
+			resumeSessionId: 'earlier',
+			loadSession,
+			resumeSession,
+		});
+
+		expect(opened.sessionId).toBe('earlier');
+		expect(agent.sentCalls().at(-1)).toEqual({
+			method,
+			params: { sessionId: 'earlier', cwd: '/repo', mcpServers: [] },
+		});
+	});
+
 	it('refuses a resume the agent cannot do instead of starting a new conversation', async () => {
 		const agent = new FakeAcpAgent(false, false);
 		const { connection } = connect(agent);

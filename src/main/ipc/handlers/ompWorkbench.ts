@@ -281,7 +281,7 @@ export function registerOmpWorkbenchHandlers(deps: OmpWorkbenchHandlerDependenci
 	setUniversalWorkbenchObserver({
 		isEnabled: isWorkbenchEnabled,
 		isWarmAcpSession: (sessionId, tabId) =>
-			Boolean(warmAcpSessionManager.getLeaseBySessionOrTab(sessionId, tabId)),
+			warmAcpSessionManager.getLeaseBySessionOrTab(sessionId, tabId)?.feedsWorkbench === true,
 		emit: (event) => {
 			if (!isWorkbenchEnabled()) return;
 			ompWorkbenchRuntime.emit(event);
@@ -546,7 +546,10 @@ export function registerOmpWorkbenchHandlers(deps: OmpWorkbenchHandlerDependenci
 				]);
 				return true;
 			}
-			await Promise.all([ompRpcSessionManager.closeAll(), warmAcpSessionManager.closeAll()]);
+			await Promise.all([
+				ompRpcSessionManager.closeAll(),
+				warmAcpSessionManager.closeWorkbenchSessions(),
+			]);
 			return true;
 		}
 	);

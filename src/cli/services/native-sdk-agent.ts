@@ -852,10 +852,12 @@ async function spawnAcpNative(
 		launch.initialized = initialized;
 		if (options.signal?.aborted) throw new Error('Native turn interrupted');
 		assertAcpProtocolVersion(initialized);
+		const { loadSession, resumeSession } = acpAgentSupport(initialized);
 		({ sessionId: providerSessionId } = await openAcpSession(sdk, connection, {
 			cwd,
 			resumeSessionId: agentSessionId,
-			loadSession: acpAgentSupport(initialized).loadSession,
+			loadSession,
+			resumeSession: nativeOnly && resumeSession,
 			limitMs: nativeOnly ? ACP_SESSION_TIMEOUT_MS : undefined,
 		}));
 		captureEvent(capture, parser, { type: 'acp.init', sessionId: providerSessionId });

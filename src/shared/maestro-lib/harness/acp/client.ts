@@ -27,7 +27,7 @@ import type {
 	StopReason,
 } from '@agentclientprotocol/sdk';
 import { createAwakeClock } from '../../../awakeClock';
-import { asRecord, nonEmptyString } from '../../../typeGuards';
+import { asRecord, isRecord, nonEmptyString } from '../../../typeGuards';
 import type { AcpEventTranslator } from './events';
 import { acpStdioStream } from './stdio';
 
@@ -137,18 +137,21 @@ export function assertAcpProtocolVersion(initialized: InitializeResponse): void 
 /** What a turn needs to know from `initialize` before it opens a session. */
 export function acpAgentSupport(initialized: InitializeResponse): {
 	loadSession: boolean;
+	/** `session/resume`: like a load, but the agent does not send the old messages again. */
+	resumeSession: boolean;
 	imagePrompts: boolean;
 } {
 	const capabilities = initialized.agentCapabilities;
 	return {
 		loadSession: capabilities?.loadSession === true,
+		resumeSession: isRecord(capabilities?.sessionCapabilities?.resume),
 		imagePrompts: capabilities?.promptCapabilities?.image === true,
 	};
 }
 
 /** Refuse a resume the agent cannot do. A new session would silently lose the conversation. */
-export function assertAcpResumeSupported(loadSession: boolean): void {
-	if (!loadSession) {
+export function assertAcpResumeSupported(supported: boolean): void {
+	if (!supported) {
 		throw new AcpSetupError(
 			'resume-unsupported',
 			'ACP agent does not support resume; use the current transport'
@@ -162,22 +165,31 @@ export interface OpenedAcpSession {
 	response: unknown;
 }
 
-/** Load `resumeSessionId` when given, else start a new session. */
+/**
+ * Reopen `resumeSessionId` when given, else start a new session. Only `acp` passes
+ * `resumeSession`: the other providers reopen a conversation with a load or not at all.
+ */
 export async function openAcpSession(
 	sdk: AcpSdk,
 	connection: ClientConnection,
-	options: { cwd: string; resumeSessionId?: string; loadSession: boolean; limitMs?: number }
+	options: {
+		cwd: string;
+		resumeSessionId?: string;
+		loadSession: boolean;
+		resumeSession?: boolean;
+		limitMs?: number;
+	}
 ): Promise<OpenedAcpSession> {
 	const { cwd, resumeSessionId, limitMs } = options;
-	if (resumeSessionId) assertAcpResumeSupported(options.loadSession);
+	const { load, resume } = sdk.methods.agent.session;
+	const reopen = options.loadSession ? load : resume;
+	if (resumeSessionId) {
+		assertAcpResumeSupported(options.loadSession || options.resumeSession === true);
+	}
 	const response: unknown = resumeSessionId
 		? await withinHandshakeLimit(
-				'session/load',
-				connection.agent.request(sdk.methods.agent.session.load, {
-					sessionId: resumeSessionId,
-					cwd,
-					mcpServers: [],
-				}),
+				reopen,
+				connection.agent.request(reopen, { sessionId: resumeSessionId, cwd, mcpServers: [] }),
 				limitMs
 			)
 		: await withinHandshakeLimit(
@@ -185,7 +197,7 @@ export async function openAcpSession(
 				connection.agent.request(sdk.methods.agent.session.new, { cwd, mcpServers: [] }),
 				limitMs
 			);
-	// A load answer carries no session id: success confirms the one we asked for.
+	// A load or resume answer carries no session id: success confirms the one we asked for.
 	const sessionId = nonEmptyString(asRecord(response)?.sessionId) ?? resumeSessionId;
 	if (!sessionId) throw new Error('ACP session did not return a session id');
 	return { sessionId, response };

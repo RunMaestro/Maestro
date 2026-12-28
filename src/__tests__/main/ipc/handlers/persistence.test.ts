@@ -5749,6 +5749,32 @@ describe('persistence IPC handlers', () => {
 			await expect(invoke('sessions:getFileTabContent', 'agent-1', 'missing')).resolves.toBeNull();
 		});
 
+		it('closes the kept processes of an acp agent that is removed or launched differently', async () => {
+			const { warmAcpSessionManager } =
+				await import('../../../../main/process-manager/spawners/WarmAcpSessionManager');
+			const closeAgent = vi.spyOn(warmAcpSessionManager, 'closeAgent').mockResolvedValue();
+			const closeIdle = vi.spyOn(warmAcpSessionManager, 'closeIdleOfAgent').mockResolvedValue();
+			const acp = (id: string, extra = {}) =>
+				makeSession({ id, toolType: 'acp', customPath: 'gemini', ...extra });
+			const stored = [acp('gone'), acp('edited'), acp('renamed'), makeSession({ id: 'claude' })];
+			backSessionsStore(stored);
+			try {
+				await invoke(
+					'sessions:setMany',
+					[acp('edited', { customPath: 'opencode' }), acp('renamed', { name: 'New name' })],
+					['gone', 'claude'],
+					stored
+				);
+				await vi.waitFor(() => expect(closeIdle).toHaveBeenCalled(), { interval: 5 });
+
+				expect(closeAgent.mock.calls).toEqual([['gone']]);
+				expect(closeIdle.mock.calls).toEqual([['edited']]);
+			} finally {
+				closeAgent.mockRestore();
+				closeIdle.mockRestore();
+			}
+		});
+
 		it('saves a browser env var edit that sessions:setMany would drop as a conflict (#2432)', async () => {
 			const bridgeEvent = { type: 'bridge', senderFrame: null };
 			const store = backSessionsStore([

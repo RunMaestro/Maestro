@@ -102,6 +102,14 @@ export class AcpOutputParser implements AgentOutputParser {
 					text: typeof event.message === 'string' ? event.message : 'ACP transport failed',
 					raw,
 				};
+			// Maestro's own word to the user, such as a conversation that had to start over.
+			case 'acp.notice':
+				return {
+					type: 'warning',
+					sessionId,
+					text: typeof event.text === 'string' ? event.text : '',
+					raw,
+				};
 			case 'acp.system':
 				return { type: 'system', sessionId, raw };
 			default:

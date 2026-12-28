@@ -2800,6 +2800,15 @@ app
 					)?.opencodeServerManager.shutdown();
 				},
 			},
+			// ACP Agents: the processes its chat tabs keep open between turns.
+			acpAgents: {
+				reconcile: () => {},
+				stopAll: () => {
+					void getLoadedMainModule<
+						typeof import('./process-manager/spawners/WarmAcpSessionManager')
+					>('./process-manager/spawners/WarmAcpSessionManager')?.warmAcpSessionManager.closePool();
+				},
+			},
 			// Community plugins: dynamically loads `./plugins/bootstrap-plugins` on
 			// first enable; off, neither loads modules nor tears down uninitialized state.
 			plugins: {
@@ -2991,7 +3000,10 @@ app
 							import('./process-manager/spawners/OmpRpcSessionManager'),
 							import('./process-manager/spawners/WarmAcpSessionManager'),
 						]);
-						await Promise.all([ompRpcSessionManager.closeAll(), warmAcpSessionManager.closeAll()]);
+						await Promise.all([
+							ompRpcSessionManager.closeAll(),
+							warmAcpSessionManager.closeWorkbenchSessions(),
+						]);
 					}
 					return wrappedFirstPartySetEnabled(event, flag, enabled);
 				}

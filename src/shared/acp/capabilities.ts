@@ -139,6 +139,24 @@ export interface CapabilityAgent extends AcpLaunchSettings {
 	liftedTo?: unknown;
 }
 
+/** True when an `acp` agent's saved settings no longer start the process they started before. */
+export function acpLaunchChanged(
+	before: CapabilityAgent & { cwd?: string },
+	after: CapabilityAgent & { cwd?: string }
+): boolean {
+	if (before.toolType !== 'acp') return false;
+	const launch = (agent: CapabilityAgent & { cwd?: string }) =>
+		canonicalJson({
+			toolType: agent.toolType,
+			cwd: agent.cwd ?? '',
+			command: agent.customPath?.trim() ?? '',
+			args: agent.customArgs?.trim() ?? '',
+			env: stripBlankEnvVars(agent.customEnvVars) ?? {},
+			remote: agent.sessionSshRemoteConfig?.enabled ? agent.sessionSshRemoteConfig.remoteId : null,
+		});
+	return launch(before) !== launch(after);
+}
+
 /** An agent, or only its provider id. An id alone can never answer more than the floor. */
 export type CapabilitySubject = string | CapabilityAgent;
 

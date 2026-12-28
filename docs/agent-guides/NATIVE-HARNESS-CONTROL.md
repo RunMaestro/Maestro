@@ -29,7 +29,7 @@ A native turn that fails before its prompt is sent runs on the current transport
 The `acp` provider never falls back: it has no other transport (`isNativeOnlyProvider()`). Every failure ends the turn, stops the agent's process, and shows one message from `describeAcpFailure()` in `src/shared/maestro-lib/harness/acp/failure.ts`. The CLI uses the same function.
 
 - It names these causes: no command set, executable not found, ordinary text instead of protocol messages, an unsupported protocol version, no answer in time, sign-in required, and an agent that stopped early.
-- `initialize` may take 60 seconds and `session/new` or `session/load` 120 seconds of awake time. Only `acp` has these limits.
+- `initialize` may take 60 seconds and `session/new`, `session/load` or `session/resume` 120 seconds of awake time. Only `acp` has these limits.
 - Text from the agent is cleaned, redacted, shortened and quoted. Maestro never runs a command the agent sent. Install and login hints come from the preset.
 - A sign-in failure is an `auth_expired` error, so it opens the usual login dialog. The dialog runs a login only when the preset names a provider Maestro can sign in to (`agentLoginProvider()`). One signed-out `acp` agent does not mark other `acp` agents, unless they share its launch settings.
 
@@ -51,11 +51,22 @@ The `acp` provider never falls back: it has no other transport (`isNativeOnlyPro
 
 ACP v1 does not define portable mid-turn steering. No provider gains that capability merely by appearing in the ACP catalog.
 
-ACP turns share one client: `src/shared/maestro-lib/harness/acp/client.ts` holds the protocol steps (connect, `initialize`, version check, new or load, prompt, cancel, stop reason). `AcpServerSpawner.ts`, `WarmAcpSessionManager.ts` and `src/cli/services/native-sdk-agent.ts` call it, and each keeps its own process ownership. Grok's own client (`src/shared/maestro-lib/grok/acp-*.ts`) stays separate. The shared client advertises no client file system and no client terminal, passes no MCP servers, needs `loadSession` to resume, and sends images only when the agent advertises them. With the OMP Workbench on, a warm process per tab (`WarmAcpSessionManager.ts`) replaces the process per turn.
+ACP turns share one client: `src/shared/maestro-lib/harness/acp/client.ts` holds the protocol steps (connect, `initialize`, version check, new or load, prompt, cancel, stop reason). `AcpServerSpawner.ts`, `WarmAcpSessionManager.ts` and `src/cli/services/native-sdk-agent.ts` call it, and each keeps its own process ownership. Grok's own client (`src/shared/maestro-lib/grok/acp-*.ts`) stays separate. The shared client advertises no client file system and no client terminal, passes no MCP servers, needs `loadSession` to resume (`acp` also accepts `session/resume`), and sends images only when the agent advertises them. With the OMP Workbench on, a warm process per tab (`WarmAcpSessionManager.ts`) replaces the process per turn. An `acp` chat tab always has one: see [Persistent `acp` processes](#persistent-acp-processes).
 
 **In progress:** a generic `acp` provider that runs any ACP agent from a command or a preset, with no CLI fallback. See [Protocol Providers](../../PROVIDER-SUPPORT.md#protocol-providers).
 
 Hermes, Copilot, and Antigravity native transports currently accept text-only prompts; image-bearing turns fail explicitly or use the current transport before submission. No attachment is silently dropped.
+
+## Persistent `acp` processes
+
+Some ACP agents can reach a conversation only while the process that holds it runs. So each local `acp` chat tab keeps its process between turns, whether the OMP Workbench is on or off (`persistentNativeProcess` in `handle-spawn.ts`, `WarmAcpSessionManager.ts`). Auto Run, synopsis and forced-parallel turns get a process of their own. An `acp` process never feeds the Workbench, and switching the Workbench off does not close it.
+
+- **Reuse:** the next turn uses the process while its command, arguments, folder and environment are the same. The permission mode does not count. It is not a launch setting: the client answers permission requests.
+- **Idle limit:** 30 minutes, or 24 hours when the agent cannot reopen the conversation, because closing that process ends it.
+- **Maximum:** 10 processes. The idle ones that can be reopened close first, then the longest idle. A running turn is never closed to make room, so more can run while that many turns run.
+- **Closed on:** tab close, agent deletion, a change of launch settings (`acpLaunchChanged()`; a running turn finishes first), a sign-in failure, switching off ACP Agents, and app quit.
+- **After the process is gone:** the next turn reopens the conversation with `session/load` or `session/resume`. When the agent has neither, the turn starts a new session, sends the system prompt again, and the transcript says that the earlier context is gone. The renderer says so when the session id changes, and an `acp.notice` event says so when the agent gave the new session the old id.
+- **Caller run proof:** issued as the process starts and revoked when it ends, not per turn (`issueProcessCallerProof`). With it the host knows that a `maestro-cli` call from the agent's shell comes from an agent. When no proof can be issued, the caller is unverified, as for every provider. The next turn asks again and replaces the process, unless the agent cannot reopen the conversation.
 
 ## Persistent Copilot connections
 
