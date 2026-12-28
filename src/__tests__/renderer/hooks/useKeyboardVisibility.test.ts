@@ -7,7 +7,7 @@
  * closing, and the API being unavailable entirely.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useKeyboardVisibility } from '../../../renderer/hooks/utils/useKeyboardVisibility';
 
@@ -15,6 +15,7 @@ import { useKeyboardVisibility } from '../../../renderer/hooks/utils/useKeyboard
 interface FakeViewport {
 	height: number;
 	offsetTop: number;
+	scale: number;
 	addEventListener: (type: string, cb: () => void) => void;
 	removeEventListener: (type: string, cb: () => void) => void;
 	/** Fire every listener registered for `type`. */
@@ -28,6 +29,7 @@ function createFakeViewport(height: number, offsetTop = 0): FakeViewport {
 	return {
 		height,
 		offsetTop,
+		scale: 1,
 		addEventListener(type, cb) {
 			const list = listeners.get(type) ?? [];
 			list.push(cb);
@@ -72,9 +74,12 @@ describe('useKeyboardVisibility', () => {
 	beforeEach(() => {
 		originalInnerHeight = window.innerHeight;
 		originalVisualViewport = Object.getOwnPropertyDescriptor(window, 'visualViewport');
+		vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
 	});
 
 	afterEach(() => {
+		vi.restoreAllMocks();
+		document.getElementById('root')?.remove();
 		setInnerHeight(originalInnerHeight);
 		if (originalVisualViewport) {
 			Object.defineProperty(window, 'visualViewport', originalVisualViewport);
@@ -148,45 +153,81 @@ describe('useKeyboardVisibility', () => {
 		expect(result.current.keyboardOffset).toBe(0);
 	});
 
-	it('accounts for the viewport offsetTop (pinch-zoom / scrolled viewport)', () => {
-		setInnerHeight(800);
-		// offsetTop=100 means the visible viewport starts 100px down; keyboard
-		// offset = 800 - 600 - 100 = 100.
-		const vp = createFakeViewport(600, 100);
+	it('keeps the full offset and undoes the pan when iOS slides the page up', () => {
+		setInnerHeight(678);
+		const vp = createFakeViewport(678);
 		setVisualViewport(vp);
-
 		const { result } = renderHook(() => useKeyboardVisibility());
 
-		expect(result.current.keyboardOffset).toBe(100);
-		expect(result.current.isKeyboardVisible).toBe(true);
+		act(() => {
+			vp.height = 366;
+			vp.dispatch('resize');
+		});
+		expect(result.current.keyboardOffset).toBe(312);
+		expect(window.scrollTo).not.toHaveBeenCalled();
+
+		// The input is already lifted by 312; the pan would move it a second time.
+		act(() => {
+			vp.offsetTop = 312;
+			vp.dispatch('scroll');
+		});
+		expect(result.current.keyboardOffset).toBe(312);
+		expect(window.scrollTo).toHaveBeenCalledWith(0, 0);
 	});
 
-	it('re-adjusts on viewport scroll only while the keyboard is visible', () => {
+	it('measures against the shell when iOS shrinks innerHeight with the keyboard', () => {
+		const root = document.createElement('div');
+		root.id = 'root';
+		Object.defineProperty(root, 'offsetHeight', { value: 678 });
+		document.body.appendChild(root);
+		setInnerHeight(678);
+		const vp = createFakeViewport(678);
+		setVisualViewport(vp);
+		const { result } = renderHook(() => useKeyboardVisibility());
+
+		// Geometry recorded on iOS 26.5 and 27: one event, already panned.
+		act(() => {
+			setInnerHeight(366);
+			vp.height = 366;
+			vp.offsetTop = 312;
+			vp.dispatch('resize');
+		});
+
+		expect(result.current.keyboardOffset).toBe(312);
+		expect(result.current.isKeyboardVisible).toBe(true);
+		expect(window.scrollTo).toHaveBeenCalledWith(0, 0);
+	});
+
+	it('picks up the keyboard from a scroll event alone', () => {
 		setInnerHeight(800);
 		const vp = createFakeViewport(800);
 		setVisualViewport(vp);
-
 		const { result } = renderHook(() => useKeyboardVisibility());
 
-		// Scroll with no keyboard up should not manufacture an offset even if the
-		// viewport height changed without a resize event firing.
 		act(() => {
 			vp.height = 500;
 			vp.dispatch('scroll');
 		});
-		expect(result.current.isKeyboardVisible).toBe(false);
 
-		// Once the keyboard is visible (via resize), scroll recomputes the offset.
+		expect(result.current.keyboardOffset).toBe(300);
+	});
+
+	it('leaves a pinch-zoomed page alone', () => {
+		setInnerHeight(800);
+		const vp = createFakeViewport(800);
+		setVisualViewport(vp);
+		const { result } = renderHook(() => useKeyboardVisibility());
+
 		act(() => {
+			vp.scale = 2;
+			vp.height = 400;
+			vp.offsetTop = 100;
 			vp.dispatch('resize');
-		});
-		expect(result.current.isKeyboardVisible).toBe(true);
-		act(() => {
-			vp.offsetTop = 20;
 			vp.dispatch('scroll');
 		});
-		// offset = 800 - 500 - 20 = 280
-		expect(result.current.keyboardOffset).toBe(280);
+
+		expect(result.current.isKeyboardVisible).toBe(false);
+		expect(window.scrollTo).not.toHaveBeenCalled();
 	});
 
 	it('is a safe no-op when the Visual Viewport API is unavailable', () => {
