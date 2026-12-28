@@ -120,4 +120,45 @@ describe('DevServerManager', () => {
 			`https://demo.trycloudflare.com/prevtok/p/${resolved.serverId}/settings?tab=ui`
 		);
 	});
+
+	it('auto-starts a detected dev server on clean AI turn exit after web preview output', async () => {
+		fs.writeFileSync(path.join(tempDir, 'index.html'), '<!doctype html><h1>Auto Started</h1>');
+
+		manager.observeProcessOutput(
+			'sess-auto',
+			'Created index.html. Open in your browser to preview the page.',
+			'Web App',
+			tempDir
+		);
+
+		const started = await manager.handleSessionTurnExit('sess-auto', 0);
+		expect(started).toBe(true);
+		const servers = manager.list();
+		expect(servers).toHaveLength(1);
+		expect(servers[0].framework).toBe('static');
+		expect(servers[0].status).toBe('running');
+		expect(servers[0].tunnelUrl).toBe(`https://demo.trycloudflare.com/prevtok/p/${servers[0].id}/`);
+
+		// Respect explicit user stop: subsequent turns do not auto-restart it.
+		await manager.stop(servers[0].id);
+		manager.observeProcessOutput('sess-auto', 'Updated index.html preview.', 'Web App', tempDir);
+		const restarted = await manager.handleSessionTurnExit('sess-auto', 0);
+		expect(restarted).toBe(false);
+		expect(manager.list()).toHaveLength(0);
+	});
+
+	it('does not auto-start a dev server when AI turn has no web/dev-server signal', async () => {
+		fs.writeFileSync(path.join(tempDir, 'index.html'), '<!doctype html><h1>Quiet</h1>');
+
+		manager.observeProcessOutput(
+			'sess-quiet',
+			'Created a test PR with the auto-ship release label.',
+			'PR Agent',
+			tempDir
+		);
+
+		const started = await manager.handleSessionTurnExit('sess-quiet', 0);
+		expect(started).toBe(false);
+		expect(manager.list()).toHaveLength(0);
+	});
 });

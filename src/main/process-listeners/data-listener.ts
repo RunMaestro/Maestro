@@ -249,7 +249,12 @@ export function setupDataListener(
 			const observedBaseSessionId = sessionId.endsWith('-terminal')
 				? sessionId.replace(/-terminal$/, '')
 				: sessionId.replace(REGEX_AI_SUFFIX, '');
-			devServerManager.observeProcessOutput(observedBaseSessionId, data);
+			const managedProcess = processManager.get?.(sessionId);
+			const processCwd =
+				managedProcess && !managedProcess.sshRemoteId && !managedProcess.sshRemoteHost
+					? managedProcess.projectPath || managedProcess.cwd
+					: undefined;
+			devServerManager.observeProcessOutput(observedBaseSessionId, data, undefined, processCwd);
 
 			// Retain the ending tail of AI turns so the automatic privilege cue can
 			// detect when the model stops and asks for privileges or approval.

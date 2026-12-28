@@ -8,6 +8,7 @@ import type { ProcessManager } from '../process-manager';
 import { captureException } from '../utils/sentry';
 import { GROUP_CHAT_PREFIX, type ProcessListenerDependencies } from './types';
 import { cueAutoPrivilegeService } from '../cue/cue-auto-privilege';
+import { devServerManager } from '../dev-server';
 import { extractCopilotUsageFromDisk } from '../group-chat/copilot-usage-extractor';
 
 /**
@@ -629,6 +630,13 @@ export function setupExitListener(
 			cueAutoPrivilegeService.handleInteractiveTurnExit({
 				compoundSessionId: sessionId,
 				exitCode: code,
+			});
+			const baseSessionId = sessionId.replace(/-ai-.+$/, '');
+			void devServerManager.handleSessionTurnExit(baseSessionId, code).catch((err: unknown) => {
+				logger.warn('Auto-start dev server check failed after AI turn exit', 'ProcessListener', {
+					error: String(err),
+					sessionId: baseSessionId,
+				});
 			});
 		}
 

@@ -605,17 +605,19 @@ describe('Live Mode service', () => {
 			return tunnel;
 		}
 
-		it('turns Remote Control back on with Live after a quit and relaunch (#2342)', async () => {
+		it('turns Remote Control and Stable Link on by default at launch and restores after a quit (#2342)', async () => {
 			const store = memoryStore(AUTO_START);
 			const local = memoryStore({});
 
 			const first = launch(store, undefined, local);
 			const firstTunnel = connectingTunnel();
 			await startLiveServer(first.deps, firstTunnel, LAUNCH);
-			expect(firstTunnel.start).not.toHaveBeenCalled();
-			const started = await startTunnel(first.server(), firstTunnel, local as never);
-			expect(started.success).toBe(true);
+			expect(firstTunnel.start).toHaveBeenCalledOnce();
+			await vi.waitFor(() => expect(firstTunnel.getStatus().isRunning).toBe(true), {
+				interval: 5,
+			});
 			expect(local.values.get(REMOTE_CONTROL_WAS_ON_KEY)).toBe(true);
+			expect(local.values.get(REMOTE_CONTROL_STABLE_LINK_KEY)).toBeTruthy();
 			await quit(first);
 
 			// Auto-start path: the renderer starts Live through startLiveServer.
@@ -658,7 +660,10 @@ describe('Live Mode service', () => {
 			// Two machines share one synced settings file; each has its own userData.
 			const synced = memoryStore(AUTO_START);
 			const localA = memoryStore({});
-			const localB = memoryStore({});
+			const localB = memoryStore({
+				[REMOTE_CONTROL_WAS_ON_KEY]: false,
+				[REMOTE_CONTROL_STABLE_LINK_KEY]: null,
+			});
 
 			// Machine A turns Remote Control on.
 			const a = launch(synced, undefined, localA);
@@ -668,12 +673,14 @@ describe('Live Mode service', () => {
 			expect(synced.values.has(REMOTE_CONTROL_WAS_ON_KEY)).toBe(false);
 			expect(synced.get).not.toHaveBeenCalledWith(REMOTE_CONTROL_WAS_ON_KEY, expect.anything());
 
-			// Machine B launches over the same synced settings: no tunnel there.
+			// Machine B explicitly turned Remote Control and Stable Link off locally:
+			// Machine A turning them on does not re-enable them on Machine B.
 			const b = launch(synced, undefined, localB);
 			const tunnelB = connectingTunnel();
 			await startLiveServer(b.deps, tunnelB, LAUNCH);
 			expect(tunnelB.start).not.toHaveBeenCalled();
-			expect(localB.values.has(REMOTE_CONTROL_WAS_ON_KEY)).toBe(false);
+			expect(localB.values.get(REMOTE_CONTROL_WAS_ON_KEY)).toBe(false);
+			expect(localB.values.get(REMOTE_CONTROL_STABLE_LINK_KEY)).toBeNull();
 		});
 
 		it('does not restore Remote Control when the first Live start is not a launch path', async () => {

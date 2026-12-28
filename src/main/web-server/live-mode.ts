@@ -16,6 +16,7 @@
 
 import { app, BrowserWindow } from 'electron';
 import { logger } from '../utils/logger';
+import { isCloudflaredInstalled } from '../utils/cliDetection';
 import { createSafeSend, isWebContentsAvailable } from '../utils/safe-send';
 import { tunnelManager as defaultTunnelManager } from '../tunnel-manager';
 import type { TunnelResult, TunnelStatus } from '../tunnel-manager';
@@ -46,6 +47,7 @@ import {
 	type StableLinkSummary,
 } from '../../shared/stableLink';
 import {
+	REMOTE_CONTROL_STABLE_LINK_KEY,
 	cancelStableLinkPublish,
 	clearStableLink,
 	createStableLink,
@@ -506,14 +508,37 @@ setStableLinkChangeListener(() => {
 });
 
 /**
+ * Enable the Stable Link by default on a fresh machine (when never configured
+ * before and no named tunnel is saved). Explicit opt-off writes `null`, so
+ * `undefined` is the only state that gets auto-enabled.
+ */
+function ensureDefaultStableLink(
+	webServer: WebServer,
+	deps: LiveModeDependencies,
+	tunnel: TunnelManagerLike
+): void {
+	const store = deps.machineLocalStore;
+	if (!store) return;
+	if (store.get(REMOTE_CONTROL_STABLE_LINK_KEY) !== undefined) return;
+	if (readNamedTunnel(store)) return;
+
+	const persistError = ensurePersistentWebLink(webServer, deps.settingsStore);
+	if (persistError) return;
+	createStableLink(store);
+	logger.info('Stable link enabled by default at launch', 'Live');
+	notifyLiveModeChanged(webServer, tunnel);
+}
+
+/**
  * Settle the one restore decision of this process. Every Live start calls this,
  * so the first start of a run decides: when a launch path asked
  * (`restoreRemoteControl`; for `auto-start`, only when auto-start was on when
- * this process started) and Remote Control was on when Maestro last ran on
- * this machine, the tunnel starts again. Any other first start (the LIVE
- * toggle, `maestro-cli live on`) spends the decision without a tunnel. Not
- * awaited: cloudflared can take up to 30s, and the Live start must not wait
- * for it. The LIVE panel follows the result through live:stateChanged.
+ * this process started) and Remote Control was not explicitly turned off on
+ * this machine, the tunnel starts automatically (with Stable Link enabled by
+ * default on a fresh install). Any other first start (the LIVE toggle,
+ * `maestro-cli live on`) spends the decision without a tunnel. Not awaited:
+ * cloudflared can take up to 30s, and the Live start must not wait for it.
+ * The LIVE panel follows the result through live:stateChanged.
  */
 function restoreRemoteControlOnce(
 	webServer: WebServer,
@@ -527,20 +552,46 @@ function restoreRemoteControlOnce(
 	// The renderer sends `auto-start` whenever its auto-start effect runs. That
 	// includes the user turning the setting on mid-run, which is not a launch.
 	if (options.restoreRemoteControl === 'auto-start' && autoStartOnAtLaunch !== true) return;
-	if (deps.machineLocalStore?.get(REMOTE_CONTROL_WAS_ON_KEY) !== true) return;
+	const savedRemoteControl = deps.machineLocalStore?.get(REMOTE_CONTROL_WAS_ON_KEY);
+	if (savedRemoteControl === false) return;
 	if (tunnel.getStatus().isRunning) return;
 
-	logger.info('Restoring Remote Control (Cloudflare tunnel) at launch', 'Live');
-	void startTunnel(webServer, tunnel, deps.machineLocalStore).then(
-		(result) => {
-			if (!result.success) {
-				logger.error(`Failed to restore Remote Control at launch: ${result.error}`, 'Live');
+	const launchTunnel = () => {
+		if (!isLiveModeOn(webServer) || tunnel.getStatus().isRunning) return;
+		ensureDefaultStableLink(webServer, deps, tunnel);
+		logger.info(
+			savedRemoteControl === true
+				? 'Restoring Remote Control (Cloudflare tunnel) at launch'
+				: 'Starting Remote Control (Cloudflare tunnel) by default at launch',
+			'Live'
+		);
+		void startTunnel(webServer, tunnel, deps.machineLocalStore).then(
+			(result) => {
+				if (!result.success) {
+					logger.error(`Failed to restore Remote Control at launch: ${result.error}`, 'Live');
+				}
+			},
+			(error) => {
+				logger.error(`Failed to restore Remote Control at launch: ${String(error)}`, 'Live');
 			}
-		},
-		(error) => {
-			logger.error(`Failed to restore Remote Control at launch: ${String(error)}`, 'Live');
-		}
-	);
+		);
+	};
+
+	// On a fresh machine with no saved preference yet, only auto-start the real
+	// tunnel if cloudflared is installed so installs without it stay error-free.
+	if (savedRemoteControl === undefined && tunnel === defaultTunnelManager) {
+		void isCloudflaredInstalled()
+			.then((installed) => {
+				if (!installed) return;
+				launchTunnel();
+			})
+			.catch(() => {
+				// Best-effort detection; skip default auto-start if lookup fails.
+			});
+		return;
+	}
+
+	launchTunnel();
 }
 
 /**

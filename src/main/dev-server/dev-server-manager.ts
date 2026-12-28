@@ -47,6 +47,19 @@ const PORT_PROBE_TIMEOUT_MS = 350;
 const PORT_POLL_INTERVAL_MS = 250;
 const SIGTERM_GRACE_MS = 3_000;
 
+/**
+ * Matches agent output cues indicating the agent built or referenced a local
+ * web app / dev server that should be auto-started if not already listening.
+ */
+const DEV_SERVER_TURN_SIGNAL_PATTERN =
+	/\b(?:npm\s+run\s+dev|pnpm\s+(?:run\s+)?dev|yarn\s+dev|bun\s+(?:run\s+)?dev|vite\b|next\s+dev|nuxt\s+dev|astro\s+dev|uvicorn\b|flask\s+run|manage\.py\s+runserver|dev\s+server|development\s+server|live\s+preview|open\s+in\s+(?:a\s+|your\s+)?browser|index\.html)\b/i;
+
+interface ObservedSessionContext {
+	cwd: string;
+	sessionName: string | null;
+	sawDevServerSignal: boolean;
+}
+
 export interface DevServerUrlContext {
 	previewToken: string | null;
 	lanBaseUrl: string | null;
@@ -185,6 +198,8 @@ export class DevServerManager {
 		excludedPorts: new Set<number>(),
 	});
 	private pendingProbes = new Set<number>();
+	private observedSessions = new Map<string, ObservedSessionContext>();
+	private userStoppedCwds = new Set<string>();
 	private portProbeFn: (port: number, timeoutMs?: number) => Promise<boolean> = probeLoopbackPort;
 
 	/** Wire the live WebServer/TunnelManager URL resolver. */
@@ -344,6 +359,9 @@ export class DevServerManager {
 				break;
 			}
 		}
+
+		// An explicit start (or restart) clears any prior user-stop suppression for this folder.
+		this.userStoppedCwds.delete(resolvedCwd);
 
 		let detected: DetectedDevCommand | null = null;
 		let command: string | null = request.command?.trim() || null;
@@ -684,11 +702,32 @@ export class DevServerManager {
 	/**
 	 * Observe raw process/terminal output for loopback dev server URLs.
 	 * Fast-path exits immediately when the chunk contains no loopback marker.
-	 * Verifies the port is actually accepting connections before registering.
+	 * Verifies the port is actually accepting connections before registering,
+	 * and records web/dev-server cues so finished AI turns can auto-start
+	 * detected project dev servers when none is left listening.
 	 */
-	observeProcessOutput(sessionId: string, chunk: string, sessionName?: string | null): void {
+	observeProcessOutput(
+		sessionId: string,
+		chunk: string,
+		sessionName?: string | null,
+		cwd?: string | null
+	): void {
 		const { excludedPorts } = this.urlContextProvider();
 		const candidates = extractLoopbackUrls(chunk, excludedPorts);
+
+		if (cwd) {
+			const existing = this.observedSessions.get(sessionId);
+			const sawSignal =
+				existing?.sawDevServerSignal ||
+				candidates.length > 0 ||
+				DEV_SERVER_TURN_SIGNAL_PATTERN.test(chunk);
+			this.observedSessions.set(sessionId, {
+				cwd,
+				sessionName: sessionName ?? existing?.sessionName ?? null,
+				sawDevServerSignal: sawSignal,
+			});
+		}
+
 		if (candidates.length === 0) return;
 
 		for (const candidate of candidates) {
@@ -712,6 +751,7 @@ export class DevServerManager {
 						port,
 						sessionId,
 						sessionName: sessionName ?? undefined,
+						cwd: cwd ?? undefined,
 						label,
 					});
 				})
@@ -719,6 +759,51 @@ export class DevServerManager {
 					this.pendingProbes.delete(port);
 				});
 		}
+	}
+
+	/**
+	 * Called when an interactive AI turn finishes. If the turn referenced or built
+	 * a runnable web app and left no dev server running for that workspace,
+	 * automatically start the detected project dev server so it is immediately
+	 * reachable through Maestro's tunnel without manual clicks.
+	 */
+	async handleSessionTurnExit(sessionId: string, exitCode: number): Promise<boolean> {
+		const ctx = this.observedSessions.get(sessionId);
+		this.observedSessions.delete(sessionId);
+		if (exitCode !== 0 || !ctx || !ctx.cwd || !ctx.sawDevServerSignal) {
+			return false;
+		}
+
+		const resolvedCwd = path.resolve(ctx.cwd);
+		if (this.userStoppedCwds.has(resolvedCwd)) {
+			return false;
+		}
+
+		const alreadyActive = [...this.servers.values()].some(
+			(s) =>
+				s.status !== 'stopped' &&
+				s.status !== 'error' &&
+				(s.cwd === resolvedCwd || s.sessionId === sessionId)
+		);
+		if (alreadyActive) {
+			return false;
+		}
+
+		const detected = detectProjectDevServer(resolvedCwd);
+		if (!detected) {
+			return false;
+		}
+
+		logger.info(
+			`Auto-starting ${detected.label} dev server for session ${sessionId} in ${resolvedCwd}`,
+			LOG_CONTEXT
+		);
+		const result = await this.start({
+			sessionId,
+			sessionName: ctx.sessionName ?? undefined,
+			cwd: resolvedCwd,
+		});
+		return result.success;
 	}
 
 	/** Stop a managed server (killing its process tree) or unregister a detected port. */
@@ -732,6 +817,10 @@ export class DevServerManager {
 		}
 		if (!entry) {
 			return { success: false, error: `Dev server "${idOrPort}" not found` };
+		}
+
+		if (entry.cwd) {
+			this.userStoppedCwds.add(path.resolve(entry.cwd));
 		}
 
 		entry.stopping = true;

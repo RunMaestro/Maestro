@@ -279,6 +279,9 @@ export function useLiveOverlay(isLiveMode: boolean): UseLiveOverlayReturn {
 			// Live going off is handled by the isLiveMode reset above.
 			if (!live) return;
 			if (tunnel.isRunning && tunnel.url) {
+				if (tunnelStatusRef.current !== 'connected') {
+					setActiveUrlTab('remote');
+				}
 				setTunnelStatus('connected');
 				setTunnelUrl(tunnel.url);
 				setTunnelError(null);
@@ -318,6 +321,7 @@ export function useLiveOverlay(isLiveMode: boolean): UseLiveOverlayReturn {
 				setTunnelStatus('connected');
 				setTunnelUrl(status.url);
 				setTunnelError(null);
+				setActiveUrlTab('remote');
 			})
 			.catch((error: unknown) => {
 				logger.error('[useLiveOverlay] Failed to read tunnel status:', undefined, error);

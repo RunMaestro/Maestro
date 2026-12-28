@@ -148,7 +148,7 @@ function resetStore() {
 		firstAutoRunCompleted: false,
 		onboardingStats: DEFAULT_ONBOARDING_STATS,
 		leaderboardRegistration: null,
-		webInterfaceAutoStart: false,
+		webInterfaceAutoStart: true,
 		cueAutoGrantPrivileges: true,
 		defaultWorkingFolder: '~/Maestro',
 		lastUsedAgentId: null,
@@ -322,7 +322,7 @@ describe('settingsStore', () => {
 			expect(state.firstAutoRunCompleted).toBe(false);
 			expect(state.onboardingStats).toEqual(DEFAULT_ONBOARDING_STATS);
 			expect(state.leaderboardRegistration).toBeNull();
-			expect(state.webInterfaceAutoStart).toBe(false);
+			expect(state.webInterfaceAutoStart).toBe(true);
 			expect(state.webInterfaceUseCustomPort).toBe(false);
 			expect(state.webInterfaceCustomPort).toBe(8080);
 			expect(state.contextManagementSettings).toEqual(DEFAULT_CONTEXT_MANAGEMENT_SETTINGS);
@@ -2253,7 +2253,7 @@ describe('settingsStore', () => {
 
 			await loadAllSettings();
 
-			expect(useSettingsStore.getState().webInterfaceAutoStart).toBe(false);
+			expect(useSettingsStore.getState().webInterfaceAutoStart).toBe(true);
 		});
 
 		it('migrates the pre-rename "default" icon theme id to flat', async () => {

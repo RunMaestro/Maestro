@@ -162,7 +162,7 @@ export const CONNECTIVITY_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		description:
 			'Keep the same web link across app restarts and updates: same token, same port, and Live Mode back on if it was on.',
 		type: 'boolean',
-		default: false,
+		default: true,
 		category: 'web',
 	},
 	webInterfaceWasLive: {
@@ -182,7 +182,7 @@ export const CONNECTIVITY_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 	webInterfaceAutoStart: {
 		description: 'Turn on the full web interface automatically when Maestro starts.',
 		type: 'boolean',
-		default: false,
+		default: true,
 		category: 'web',
 	},
 	webInterfaceUseCustomPort: {

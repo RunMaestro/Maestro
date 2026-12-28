@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useState } from 'react';
 import { Copy, ExternalLink, Play, Plus, Server, Square } from 'lucide-react';
 import type { Theme } from '../../types';
-import type { DevServerEntry } from '../../../shared/devServer';
+import type { DetectedDevCommand, DevServerEntry } from '../../../shared/devServer';
 import { useSessionStore, selectActiveSession } from '../../stores/sessionStore';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { openUrl } from '../../utils/openUrl';
@@ -26,6 +26,7 @@ export const DevServersSection = memo(function DevServersSection({
 }: DevServersSectionProps) {
 	const activeSession = useSessionStore(selectActiveSession);
 	const [servers, setServers] = useState<DevServerEntry[]>([]);
+	const [detectedProject, setDetectedProject] = useState<DetectedDevCommand | null>(null);
 	const [starting, setStarting] = useState(false);
 	const [showExposeInput, setShowExposeInput] = useState(false);
 	const [exposePortValue, setExposePortValue] = useState('');
@@ -120,6 +121,29 @@ export const DevServersSection = memo(function DevServersSection({
 		activeSession?.cwd && servers.some((s) => s.cwd === activeSession.cwd && s.status !== 'stopped')
 	);
 
+	// Only offer a manual Start button when the active workspace actually has a
+	// detected runnable project and isn't already running (otherwise servers are
+	// auto-detected / auto-started when agents run web code).
+	useEffect(() => {
+		const cwd = activeSession?.cwd;
+		const detect = window.maestro?.devServer?.detect;
+		if (!cwd || !detect || activeCwdHasServer) {
+			setDetectedProject(null);
+			return;
+		}
+		let cancelled = false;
+		void detect(cwd)
+			.then((detected) => {
+				if (!cancelled) setDetectedProject(detected ?? null);
+			})
+			.catch(() => {
+				if (!cancelled) setDetectedProject(null);
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [activeSession?.cwd, activeCwdHasServer]);
+
 	return (
 		<div
 			className="p-3 border-b"
@@ -135,12 +159,12 @@ export const DevServersSection = memo(function DevServersSection({
 						</span>
 					</div>
 					<div className="text-3xs mt-0.5" style={{ color: theme.colors.textDim, opacity: 0.7 }}>
-						Proxied automatically through this server &amp; tunnel
+						Auto-started &amp; proxied through this tunnel when agents run web apps
 					</div>
 				</div>
 
 				<div className="flex items-center gap-1 shrink-0">
-					{activeSession?.cwd && !activeCwdHasServer && (
+					{activeSession?.cwd && detectedProject && !activeCwdHasServer && (
 						<button
 							type="button"
 							onClick={() => void handleAutoStart()}
@@ -150,7 +174,7 @@ export const DevServersSection = memo(function DevServersSection({
 								color: theme.colors.accent,
 								borderColor: theme.colors.border,
 							}}
-							title={`Auto-detect and start dev server in ${activeSession.cwd}`}
+							title={`Start ${detectedProject.label} dev server in ${activeSession.cwd}`}
 							data-testid="dev-server-auto-start-btn"
 						>
 							<Play className="w-2.5 h-2.5" />
