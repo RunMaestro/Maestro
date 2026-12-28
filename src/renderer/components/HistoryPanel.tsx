@@ -62,7 +62,7 @@ import { readableTextOn } from '../../shared/colorContrast';
 import { createHistorySearchMatcher, visibleHistoryEntryTypes } from '../../shared/history';
 import { EmptyStatePlaceholder } from './ui/EmptyStatePlaceholder';
 import { EscCloseButton } from './ui/EscCloseButton';
-import { SemanticMatchLine, SemanticSearchToggle } from './SemanticSearch';
+import { SemanticMatchLine, SemanticSearchRow } from './SemanticSearch';
 import { useSemanticSearch, useSemanticSearchReady } from '../hooks/localModels';
 import type { EmbeddingSourceType } from '../../shared/local-models/embedding-index';
 import type { WorkSearchHit } from '../../shared/local-models/work-search';
@@ -903,69 +903,64 @@ export const HistoryPanel = React.memo(
 					{/* Search Filter - above buttons when open */}
 					{searchFilterOpen && (
 						<div>
-							<div className="flex items-center gap-2">
-								<div className="relative flex-1 min-w-0">
-									<input
-										ref={searchInputRef}
-										autoFocus
-										type="text"
-										placeholder={
-											semanticActive ? 'Search history by meaning...' : 'Filter history...'
-										}
-										value={searchFilter}
-										onChange={(e) => setSearchFilter(e.target.value)}
-										onKeyDown={(e) => {
-											if (e.key === 'Escape' && !isImeComposing(e)) {
-												setSearchFilterOpen(false);
-												setSearchFilter('');
-												// Return focus to the list
-												listRef.current?.focus();
-											} else if (e.key === 'ArrowDown') {
-												e.preventDefault();
-												// Move focus to list and select first item
-												listRef.current?.focus();
-												if (filteredEntries.length > 0) {
-													setSelectedIndex(0);
-												}
-											} else if (
-												e.key === 'Enter' &&
-												semanticActive &&
-												!semantic.loading &&
-												filteredEntries.length > 0
-											) {
-												// A semantic list is ranked, so Enter from the box opens
-												// the best match without a trip through the list.
-												e.preventDefault();
-												openDetailModal(filteredEntries[0], 0);
-											}
-										}}
-										className="w-full pl-3 pr-14 py-2 rounded border bg-transparent outline-none text-sm"
-										style={{ borderColor: theme.colors.accent, color: theme.colors.textMain }}
-									/>
-									<EscCloseButton
-										theme={theme}
-										variant="adornment"
-										label="Close filter (Esc)"
-										onClose={() => {
+							<SemanticSearchRow
+								theme={theme}
+								ready={semanticReady}
+								active={semanticMode}
+								onToggle={() => {
+									setSemanticMode((prev) => !prev);
+									searchInputRef.current?.focus();
+								}}
+								testId="history-semantic-toggle"
+							>
+								<input
+									ref={searchInputRef}
+									autoFocus
+									type="text"
+									placeholder={
+										semanticActive ? 'Search history by meaning...' : 'Filter history...'
+									}
+									value={searchFilter}
+									onChange={(e) => setSearchFilter(e.target.value)}
+									onKeyDown={(e) => {
+										if (e.key === 'Escape' && !isImeComposing(e)) {
 											setSearchFilterOpen(false);
 											setSearchFilter('');
+											// Return focus to the list
 											listRef.current?.focus();
-										}}
-									/>
-								</div>
-								{semanticReady && (
-									<SemanticSearchToggle
-										theme={theme}
-										variant="icon"
-										active={semanticMode}
-										onToggle={() => {
-											setSemanticMode((prev) => !prev);
-											searchInputRef.current?.focus();
-										}}
-										testId="history-semantic-toggle"
-									/>
-								)}
-							</div>
+										} else if (e.key === 'ArrowDown') {
+											e.preventDefault();
+											// Move focus to list and select first item
+											listRef.current?.focus();
+											if (filteredEntries.length > 0) {
+												setSelectedIndex(0);
+											}
+										} else if (
+											e.key === 'Enter' &&
+											semanticActive &&
+											!semantic.loading &&
+											filteredEntries.length > 0
+										) {
+											// A semantic list is ranked, so Enter from the box opens
+											// the best match without a trip through the list.
+											e.preventDefault();
+											openDetailModal(filteredEntries[0], 0);
+										}
+									}}
+									className="block w-full pl-3 pr-14 py-2 rounded border bg-transparent outline-none text-sm"
+									style={{ borderColor: theme.colors.accent, color: theme.colors.textMain }}
+								/>
+								<EscCloseButton
+									theme={theme}
+									variant="adornment"
+									label="Close filter (Esc)"
+									onClose={() => {
+										setSearchFilterOpen(false);
+										setSearchFilter('');
+										listRef.current?.focus();
+									}}
+								/>
+							</SemanticSearchRow>
 							{searchFilter && (
 								<div className="text-2xs mt-1 text-right" style={{ color: theme.colors.textDim }}>
 									{semanticActive && semantic.loading

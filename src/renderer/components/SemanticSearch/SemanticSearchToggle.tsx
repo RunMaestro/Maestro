@@ -18,8 +18,8 @@ export interface SemanticSearchToggleProps {
 	active: boolean;
 	onToggle: () => void;
 	/**
-	 * `chip` draws the label beside the icon (a modal header with room for it);
-	 * `icon` is the icon alone (the History panel's narrow filter row).
+	 * `chip` draws the label beside the icon; `icon` is the icon alone, for a
+	 * row with no space for the label (`SemanticSearchRow` picks by measuring).
 	 */
 	variant?: 'chip' | 'icon';
 	className?: string;
@@ -45,9 +45,7 @@ export function SemanticSearchToggle({
 			aria-label="Semantic search"
 			title={title}
 			data-testid={testId}
-			className={`flex items-center justify-center gap-1.5 rounded border text-xs font-medium whitespace-nowrap transition-colors shrink-0 ${
-				variant === 'chip' ? 'px-2 py-1' : 'w-8 h-8'
-			} ${className}`.trim()}
+			className={`flex items-center justify-center gap-1.5 rounded border px-2 py-1 text-xs font-medium whitespace-nowrap transition-colors shrink-0 ${className}`.trim()}
 			style={{
 				borderColor: active ? theme.colors.accent : theme.colors.border,
 				backgroundColor: active ? `${theme.colors.accent}20` : 'transparent',
