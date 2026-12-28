@@ -459,7 +459,9 @@ export function ContextTimelinePanel({ theme }: ContextTimelinePanelProps) {
 				{ordered.length === 0 ? (
 					<p className="text-xs italic mt-2" style={{ color: theme.colors.textDim }}>
 						{hydrated
-							? 'No usage recorded yet for this agent. The timeline fills as the agent takes turns, and it does not survive an app restart.'
+							? session?.toolType === 'acp'
+								? 'This agent has not reported the token counts of a turn, and the timeline is made of them.'
+								: 'No usage recorded yet for this agent. The timeline fills as the agent takes turns, and it does not survive an app restart.'
 							: 'Loading recorded history...'}
 					</p>
 				) : view === 'graph' ? (

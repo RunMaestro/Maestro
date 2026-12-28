@@ -33,6 +33,7 @@ export {
 	deriveAiComposerCapabilities,
 	deriveGroupChatComposerCapabilities,
 	flashModeratorCannotReadImages,
+	refuseAcpAgentImage,
 	type AiComposerCapabilitiesInput,
 	type AiImageAttachInput,
 	type ComposerCapabilities,

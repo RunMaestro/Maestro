@@ -7,6 +7,8 @@
 
 import type { AgentRecord } from '../../shared/maestro-lib/store/records';
 import type { HistoryEntry, SessionInfo } from '../../shared/types';
+import type { CapabilitySubject } from '../../shared/acp/capabilities';
+import { reportedUsage } from '../../shared/acp/usage-display';
 import { withLocalHistoryOfHosted } from '../../shared/history';
 import { agentGroupLookup } from '../../shared/groupHierarchy';
 import { getSessionById, readHistory, readGroups, readPrimaryAgentId } from '../services/storage';
@@ -37,8 +39,11 @@ type StatsEntry = Pick<
 	'id' | 'type' | 'timestamp' | 'summary' | 'success' | 'elapsedTimeMs' | 'usageStats' | 'hostname'
 >;
 
-/** Totals over an agent's History: the same for a local agent and a peer's. */
-function historyStats(history: readonly StatsEntry[]) {
+/**
+ * Totals over an agent's History: the same for a local agent and a peer's. A total is null
+ * when an ACP agent never sent the figure.
+ */
+function historyStats(history: readonly StatsEntry[], agent: CapabilitySubject) {
 	let totalInputTokens = 0;
 	let totalOutputTokens = 0;
 	let totalCacheReadTokens = 0;
@@ -59,21 +64,29 @@ function historyStats(history: readonly StatsEntry[]) {
 		if (entry.success === true) successCount++;
 		else if (entry.success === false) failureCount++;
 	}
+	const reported = reportedUsage(agent, {
+		inputTokens: totalInputTokens,
+		outputTokens: totalOutputTokens,
+		cacheReadInputTokens: totalCacheReadTokens,
+		cacheCreationInputTokens: totalCacheCreationTokens,
+		totalCostUsd: totalCost,
+		contextWindow: 0,
+	});
 	return {
 		historyEntries: history.length,
 		successCount,
 		failureCount,
-		totalInputTokens,
-		totalOutputTokens,
-		totalCacheReadTokens,
-		totalCacheCreationTokens,
-		totalCost,
+		totalInputTokens: reported.tokens ? totalInputTokens : null,
+		totalOutputTokens: reported.tokens ? totalOutputTokens : null,
+		totalCacheReadTokens: reported.tokens ? totalCacheReadTokens : null,
+		totalCacheCreationTokens: reported.tokens ? totalCacheCreationTokens : null,
+		totalCost: reported.cost ? totalCost : null,
 		totalElapsedMs,
 	};
 }
 
 /** The newest 10 entries as `show agent` lists them; `hostname` names another machine's work. */
-function recentHistoryRows(history: readonly StatsEntry[]) {
+function recentHistoryRows(history: readonly StatsEntry[], agent: CapabilitySubject) {
 	return [...history]
 		.sort((a, b) => b.timestamp - a.timestamp)
 		.slice(0, 10)
@@ -84,7 +97,9 @@ function recentHistoryRows(history: readonly StatsEntry[]) {
 			summary: entry.summary,
 			success: entry.success,
 			elapsedTimeMs: entry.elapsedTimeMs,
-			cost: entry.usageStats?.totalCostUsd,
+			cost: reportedUsage(agent, entry.usageStats).cost
+				? entry.usageStats?.totalCostUsd
+				: undefined,
 			...(entry.hostname ? { hostname: entry.hostname } : {}),
 		}));
 }
@@ -173,8 +188,8 @@ function showLocalAgent(
 						...('error' in host ? { hostError: host.error } : {}),
 					}
 				: {}),
-			stats: historyStats(history),
-			recentHistory: recentHistoryRows(history),
+			stats: historyStats(history, agent),
+			recentHistory: recentHistoryRows(history, agent),
 		};
 
 		if (options.json) {
@@ -246,8 +261,9 @@ function peerAgentOutput(
 		peer,
 		activeTabId: agent.activeTabId ?? null,
 		tabs,
-		stats: history ? historyStats(history) : null,
-		recentHistory: history ? recentHistoryRows(history) : [],
+		// By provider only: what the agent reported before is recorded on its host.
+		stats: history ? historyStats(history, agent.toolType) : null,
+		recentHistory: history ? recentHistoryRows(history, agent.toolType) : [],
 	};
 }
 

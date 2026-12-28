@@ -314,7 +314,8 @@ export async function loadResumableSession(
 	// If we have stored contextUsage, set token values to reproduce that percentage
 	// The context calculation is: (inputTokens + cacheRead + cacheCreation) / contextWindow * 100
 	// So we set inputTokens = contextUsage * contextWindow / 100 to get the correct percentage
-	if (storedContextUsage !== undefined && storedContextUsage > 0) {
+	// The window of an ACP agent has no default to reproduce it with: its next turn tells.
+	if (storedContextUsage !== undefined && storedContextUsage > 0 && toolType !== 'acp') {
 		const contextWindow = usageStats?.contextWindow || FALLBACK_CONTEXT_WINDOW;
 		usageStats = {
 			inputTokens: Math.round((storedContextUsage * contextWindow) / 100),

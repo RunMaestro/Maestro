@@ -172,6 +172,8 @@ The response is always JSON:
 }
 ```
 
+For an ACP Agent, a `usage` figure that the agent did not send is `null`, not `0`.
+
 `outcome` says how the turn ended:
 
 | `outcome`                | `success` | Meaning                                                                                                 |
@@ -463,6 +465,8 @@ JSON output includes full session metadata:
 	]
 }
 ```
+
+`costUsd` is `null` for an ACP Agent that never sent a cost.
 
 Currently supported for `claude-code` agents.
 

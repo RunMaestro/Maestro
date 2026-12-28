@@ -1527,11 +1527,21 @@ export class StdoutHandler {
 			costUsd?: number;
 			contextWindow?: number;
 			contextWindowReported?: boolean;
+			tokensReported?: false;
 			reasoningTokens?: number;
 			model?: string;
 			absoluteUsage?: UsageStats['absoluteUsage'];
 		}
 	): UsageStats {
+		// An ACP agent can report any part of this, or none. Its stats say which part is
+		// missing, and a window it did not report stays unknown instead of becoming a guess.
+		if (managedProcess.toolType === 'acp') {
+			const reported = parsedUsageToStats(usage);
+			return {
+				...reported,
+				contextWindow: reported.contextWindow || managedProcess.contextWindow || 0,
+			};
+		}
 		const stats: UsageStats = {
 			inputTokens: usage.inputTokens,
 			outputTokens: usage.outputTokens,

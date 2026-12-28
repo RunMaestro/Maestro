@@ -43,6 +43,8 @@ export interface TurnUsage {
 	 * the drained row leaves cost empty. An exact zero keeps this false.
 	 */
 	costUnknown?: boolean;
+	/** No event brought token counts, so the zeros above are not a reading. */
+	tokensUnknown?: boolean;
 	/** Number of usage events folded in. Zero-token events still count. */
 	events: number;
 }
@@ -50,6 +52,10 @@ export interface TurnUsage {
 /** Whether this event settles the turn's cost as unknown; undefined when it says nothing. */
 function reportsUnknownCost(usage: UsageStats): boolean | undefined {
 	return usage.accounting ? usageCostUsd(usage.accounting.cost) === undefined : undefined;
+}
+
+function reportsNoTokens(usage: UsageStats): boolean {
+	return usage.accounting?.tokensReported === false;
 }
 
 /**
@@ -81,6 +87,7 @@ export function recordTurnUsage(rawSessionId: string, usage: UsageStats): void {
 		existing.cacheCreationTokens += usage.cacheCreationInputTokens || 0;
 		existing.costUsd += usage.totalCostUsd || 0;
 		existing.costUnknown = reportsUnknownCost(usage) ?? existing.costUnknown;
+		if (!reportsNoTokens(usage)) delete existing.tokensUnknown;
 		existing.events += 1;
 		return;
 	}
@@ -97,6 +104,7 @@ export function recordTurnUsage(rawSessionId: string, usage: UsageStats): void {
 		cacheCreationTokens: usage.cacheCreationInputTokens || 0,
 		costUsd: usage.totalCostUsd || 0,
 		...(reportsUnknownCost(usage) ? { costUnknown: true } : {}),
+		...(reportsNoTokens(usage) ? { tokensUnknown: true } : {}),
 		events: 1,
 	});
 }
@@ -130,10 +138,14 @@ export function turnUsageStatsFields(usage: TurnUsage | null): {
 } {
 	if (!usage) return {};
 	return {
-		inputTokens: usage.inputTokens,
-		outputTokens: usage.outputTokens,
-		cacheReadTokens: usage.cacheReadTokens,
-		cacheCreationTokens: usage.cacheCreationTokens,
+		...(usage.tokensUnknown
+			? {}
+			: {
+					inputTokens: usage.inputTokens,
+					outputTokens: usage.outputTokens,
+					cacheReadTokens: usage.cacheReadTokens,
+					cacheCreationTokens: usage.cacheCreationTokens,
+				}),
 		...(usage.costUnknown ? {} : { costUsd: usage.costUsd }),
 	};
 }
@@ -145,7 +157,8 @@ export function turnUsageStatsFields(usage: TurnUsage | null): {
  * `onUsage` locally and resets between tasks), so it has the delta in hand and
  * does not need the ledger. This converts that value to the same field names
  * without a second accumulation path. A value whose accounting says the cost is
- * not known omits `costUsd`, so the row stores NULL rather than a fabricated $0.
+ * not known omits `costUsd`, so the row stores NULL rather than a fabricated $0. The
+ * token counts are omitted by the same rule.
  */
 export function usageStatsToTurnFields(usage: UsageStats | undefined): {
 	inputTokens?: number;
@@ -156,10 +169,14 @@ export function usageStatsToTurnFields(usage: UsageStats | undefined): {
 } {
 	if (!usage) return {};
 	return {
-		inputTokens: usage.inputTokens || 0,
-		outputTokens: usage.outputTokens || 0,
-		cacheReadTokens: usage.cacheReadInputTokens || 0,
-		cacheCreationTokens: usage.cacheCreationInputTokens || 0,
+		...(reportsNoTokens(usage)
+			? {}
+			: {
+					inputTokens: usage.inputTokens || 0,
+					outputTokens: usage.outputTokens || 0,
+					cacheReadTokens: usage.cacheReadInputTokens || 0,
+					cacheCreationTokens: usage.cacheCreationInputTokens || 0,
+				}),
 		// An unknown (or partial-without-figure) charge leaves the column NULL, the same
 		// rule the ledger applies at drain; `totalCostUsd` is then only a display 0.
 		...(reportsUnknownCost(usage) ? {} : { costUsd: usage.totalCostUsd || 0 }),

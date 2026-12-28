@@ -34,6 +34,7 @@ import { interruptedResult } from '../services/turn-result';
 import { HEADLESS_RUN_COMPLETION_TIMEOUT_MS } from '../../shared/plugins/headless-agent-timeouts';
 import type { PluginToolReceipt } from '../../main/plugins/plugin-tool-run-identity';
 import { MCP_CONFIG_BY_AGENT } from '../../shared/plugins/mcp-agent-config';
+import { reportedUsage } from '../../shared/acp/usage-display';
 import { getClaudeTokenMode } from '../../shared/claudeTokenMode';
 import { readCallerIdentity } from '../../shared/agentDelegation';
 import { QUERY_SOURCE_ENV_VAR } from '../../shared/querySource';
@@ -236,12 +237,13 @@ interface SendResponse {
 	/** How the turn ended: `completed`, `completed-with-warning`, `interrupted` or `crashed`. */
 	outcome?: TurnOutcome;
 	usage: {
-		inputTokens: number;
-		outputTokens: number;
-		cacheReadInputTokens: number;
-		cacheCreationInputTokens: number;
-		totalCostUsd: number;
-		contextWindow: number;
+		// Null when an ACP agent did not send the figure.
+		inputTokens: number | null;
+		outputTokens: number | null;
+		cacheReadInputTokens: number | null;
+		cacheCreationInputTokens: number | null;
+		totalCostUsd: number | null;
+		contextWindow: number | null;
 		contextUsagePercent: number | null;
 	} | null;
 }
@@ -269,14 +271,15 @@ function buildResponse(
 	if (result.usageStats) {
 		const stats = result.usageStats;
 		const contextUsagePercent = estimateContextUsage(stats, agentType);
+		const reported = reportedUsage(agentType, stats);
 
 		usage = {
-			inputTokens: stats.inputTokens,
-			outputTokens: stats.outputTokens,
-			cacheReadInputTokens: stats.cacheReadInputTokens,
-			cacheCreationInputTokens: stats.cacheCreationInputTokens,
-			totalCostUsd: stats.totalCostUsd,
-			contextWindow: stats.contextWindow,
+			inputTokens: reported.tokens ? stats.inputTokens : null,
+			outputTokens: reported.tokens ? stats.outputTokens : null,
+			cacheReadInputTokens: reported.tokens ? stats.cacheReadInputTokens : null,
+			cacheCreationInputTokens: reported.tokens ? stats.cacheCreationInputTokens : null,
+			totalCostUsd: reported.cost ? stats.totalCostUsd : null,
+			contextWindow: reported.context ? stats.contextWindow : null,
 			contextUsagePercent,
 		};
 	}

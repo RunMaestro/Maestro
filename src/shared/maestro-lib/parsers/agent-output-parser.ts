@@ -227,6 +227,8 @@ export interface ParsedEvent {
 		 * stored `customContextWindow` (finding P1).
 		 */
 		contextWindowReported?: boolean;
+		/** False when the event holds no token counts (`acp`: context use or cost alone). */
+		tokensReported?: false;
 		/**
 		 * Model identifier the provider reported for this turn (e.g.
 		 * `claude-opus-4-8`). Enables downstream resolution of the model's real

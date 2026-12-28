@@ -572,6 +572,36 @@ describe('send command', () => {
 		expect(processExitSpy).not.toHaveBeenCalled();
 	});
 
+	it('answers null for the usage figures an ACP agent did not send', async () => {
+		vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+		vi.mocked(getSessionById).mockReturnValue(mockAgent({ toolType: 'acp' }));
+		vi.mocked(detectAgent).mockResolvedValue({ available: true, path: '/usr/bin/my-agent' });
+		vi.mocked(spawnAgent).mockResolvedValue({
+			success: true,
+			response: 'Hello',
+			agentSessionId: 'acp-1',
+			usageStats: {
+				inputTokens: 10,
+				outputTokens: 5,
+				cacheReadInputTokens: 0,
+				cacheCreationInputTokens: 0,
+				totalCostUsd: 0,
+				contextWindow: 0,
+			},
+		});
+		vi.mocked(estimateContextUsage).mockReturnValue(null);
+
+		await send('agent-abc', 'Hello', {});
+
+		expect(spies.getJsonOutput().usage).toMatchObject({
+			inputTokens: 10,
+			outputTokens: 5,
+			totalCostUsd: null,
+			contextWindow: null,
+			contextUsagePercent: null,
+		});
+	});
+
 	it('should resume an existing session when --session is provided', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
 		vi.mocked(getSessionById).mockReturnValue(mockAgent());

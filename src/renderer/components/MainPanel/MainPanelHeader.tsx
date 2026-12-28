@@ -47,6 +47,7 @@ import {
 	useResolvedClaudeConfigDirKey,
 } from '../../stores/claudeUsageStore';
 import { formatCost, formatFutureTime } from '../../../shared/formatters';
+import { NOT_REPORTED, orNotReported, reportedUsage } from '../../../shared/acp/usage-display';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import { autoRunTaskCounts } from '../../../shared/autorunProgress';
 import {
@@ -218,6 +219,8 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 				? 'warn'
 				: 'ok';
 	const { isNarrow } = useViewportBreakpoint();
+	/** Which figures the agent gave. Every provider but `acp` answers yes to all. */
+	const reported = reportedUsage(activeSession, activeTabUsageStats);
 	const isPhone = usePhoneLayout();
 	const [mobileContextSheetOpen, setMobileContextSheetOpen] = useState(false);
 	// On web-desktop phones the collapsed 64px strip is hidden entirely (see
@@ -729,6 +732,28 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 						</span>
 					)}
 
+				{/* An ACP agent need not report its context use. After its first turn, say so
+				    where the percentage would be, instead of leaving the user to look for it. */}
+				{!isPhone &&
+					activeSession.inputMode === 'ai' &&
+					!activeFileTabId &&
+					activeTab?.agentSessionId &&
+					activeTab.state !== 'busy' &&
+					!reported.context &&
+					// An agent that does report usage has only not taken a turn in this tab yet.
+					(activeTabUsageStats || !hasCapability('supportsUsageStats')) &&
+					!(activeTabContextWindow > 0) && (
+						<div
+							className="header-context-widget items-center mr-2"
+							data-testid="header-context-not-reported"
+							title="This agent did not tell Maestro how much of its context is in use."
+						>
+							<span className="text-xs whitespace-nowrap" style={{ color: theme.colors.textDim }}>
+								Context not reported
+							</span>
+						</div>
+					)}
+
 				{/* Context Window Widget with Tooltip - only show on non-phone viewports
 				    when context window is configured and agent supports usage stats. Phone
 				    portrait & landscape render the dedicated mobile pill + sheet below. */}
@@ -883,10 +908,13 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 														className="text-xs font-mono"
 														style={{ color: theme.colors.textMain }}
 													>
-														{calculateDisplayInputTokens(
-															activeTabUsageStats ?? {},
-															activeSession.toolType
-														).toLocaleString('en-US')}
+														{orNotReported(
+															reported.tokens,
+															calculateDisplayInputTokens(
+																activeTabUsageStats ?? {},
+																activeSession.toolType
+															).toLocaleString('en-US')
+														)}
 													</span>
 												</div>
 												<div className="flex justify-between items-center">
@@ -897,7 +925,10 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 														className="text-xs font-mono"
 														style={{ color: theme.colors.textMain }}
 													>
-														{(activeTabUsageStats?.outputTokens ?? 0).toLocaleString('en-US')}
+														{orNotReported(
+															reported.tokens,
+															(activeTabUsageStats?.outputTokens ?? 0).toLocaleString('en-US')
+														)}
 													</span>
 												</div>
 												{/* Reasoning tokens - only shown for agents that report them (e.g., Codex o3/o4-mini) */}
@@ -923,8 +954,11 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 														className="text-xs font-mono"
 														style={{ color: theme.colors.textMain }}
 													>
-														{(activeTabUsageStats?.cacheReadInputTokens ?? 0).toLocaleString(
-															'en-US'
+														{orNotReported(
+															reported.tokens,
+															(activeTabUsageStats?.cacheReadInputTokens ?? 0).toLocaleString(
+																'en-US'
+															)
 														)}
 													</span>
 												</div>
@@ -936,11 +970,28 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 														className="text-xs font-mono"
 														style={{ color: theme.colors.textMain }}
 													>
-														{(activeTabUsageStats?.cacheCreationInputTokens ?? 0).toLocaleString(
-															'en-US'
+														{orNotReported(
+															reported.tokens,
+															(activeTabUsageStats?.cacheCreationInputTokens ?? 0).toLocaleString(
+																'en-US'
+															)
 														)}
 													</span>
 												</div>
+
+												{!reported.cost && (
+													<div className="flex justify-between items-center">
+														<span className="text-xs" style={{ color: theme.colors.textDim }}>
+															Cost
+														</span>
+														<span
+															className="text-xs font-mono"
+															style={{ color: theme.colors.textMain }}
+														>
+															{NOT_REPORTED}
+														</span>
+													</div>
+												)}
 
 												{/* Context usage section - only shown when contextWindow is configured */}
 												{activeTabContextWindow > 0 && (
@@ -1215,7 +1266,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 										</div>
 									</div>
 
-									{(activeTabUsageStats?.totalCostUsd ?? 0) > 0 && (
+									{((activeTabUsageStats?.totalCostUsd ?? 0) > 0 || !reported.cost) && (
 										<div
 											className="flex items-center justify-between pt-2 border-t"
 											style={{ borderColor: theme.colors.border }}
@@ -1225,7 +1276,10 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 												className="font-mono font-medium tabular-nums"
 												style={{ color: theme.colors.textMain }}
 											>
-												{formatCost(activeTabUsageStats?.totalCostUsd ?? 0)}
+												{orNotReported(
+													reported.cost,
+													formatCost(activeTabUsageStats?.totalCostUsd ?? 0)
+												)}
 											</span>
 										</div>
 									)}
@@ -1241,7 +1295,10 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 													className="font-mono tabular-nums"
 													style={{ color: theme.colors.textMain }}
 												>
-													{(activeTabUsageStats.inputTokens ?? 0).toLocaleString()}
+													{orNotReported(
+														reported.tokens,
+														(activeTabUsageStats.inputTokens ?? 0).toLocaleString()
+													)}
 												</div>
 											</div>
 											<div>
@@ -1250,7 +1307,10 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 													className="font-mono tabular-nums"
 													style={{ color: theme.colors.textMain }}
 												>
-													{(activeTabUsageStats.outputTokens ?? 0).toLocaleString()}
+													{orNotReported(
+														reported.tokens,
+														(activeTabUsageStats.outputTokens ?? 0).toLocaleString()
+													)}
 												</div>
 											</div>
 										</div>

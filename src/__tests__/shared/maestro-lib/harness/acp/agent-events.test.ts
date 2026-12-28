@@ -400,6 +400,27 @@ describe('usage', () => {
 		expect(cost([...during, ...events])).toBeCloseTo(0.5);
 	});
 
+	it('says when a report holds no token counts', () => {
+		const { send, end } = turn();
+		const [during] = send(spent(300));
+		const [after] = end({
+			stopReason: 'end_turn',
+			usage: { inputTokens: 0, outputTokens: 2 },
+		}).events;
+		expect(during.usage?.tokensReported).toBe(false);
+		expect(after.usage).not.toHaveProperty('tokensReported');
+	});
+
+	it('keeps the cost known in the last report, and unknown when there never was one', () => {
+		const answer = { stopReason: 'end_turn', usage: { inputTokens: 9, outputTokens: 2 } };
+		const priced = turn();
+		priced.send(spent(300, 0.2));
+		expect(priced.end(answer).events[0].usage?.costUsd).toBe(0);
+		const unpriced = turn();
+		unpriced.send(spent(300));
+		expect(unpriced.end(answer).events[0].usage?.costUsd).toBeUndefined();
+	});
+
 	it('counts a session total once over its turns', () => {
 		const record = openRecord();
 		const first = turn(record).send(spent(10, 0.2));

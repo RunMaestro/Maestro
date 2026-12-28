@@ -3402,9 +3402,12 @@ Review the agent responses above. Either:
 					if (!providerId) return;
 				}
 				if (!windowReported) {
-					// Preserve other providers' existing group-chat fallback, without inventing a Grok window.
+					// Preserve other providers' existing group-chat fallback, without inventing a
+					// window for Grok or an ACP agent.
 					effectiveWindow =
-						providerId === 'grok' ? getContextWindowForAgent(providerId) : FALLBACK_CONTEXT_WINDOW;
+						providerId === 'grok' || providerId === 'acp'
+							? getContextWindowForAgent(providerId)
+							: FALLBACK_CONTEXT_WINDOW;
 				}
 				const occupancy = resolveGaugeTokenStats(usage, providerId);
 				const totalContextTokens = calculateContextTokens({

@@ -69,6 +69,17 @@ export function mergeContextWindow(
 	};
 }
 
+/** The token counts of one report, which a report without counts must not replace. */
+function tokenCounts(usage: UsageStats | undefined) {
+	return {
+		inputTokens: usage?.inputTokens ?? 0,
+		outputTokens: usage?.outputTokens ?? 0,
+		cacheReadInputTokens: usage?.cacheReadInputTokens ?? 0,
+		cacheCreationInputTokens: usage?.cacheCreationInputTokens ?? 0,
+		reasoningTokens: usage?.reasoningTokens,
+	};
+}
+
 /**
  * Accumulated log data for efficient string concatenation
  */
@@ -467,6 +478,20 @@ export function useBatchedSessionUpdates(
 										},
 									};
 								}
+								// An ACP agent can report its context use or cost with no token
+								// counts. Those zeros are not a reading, so the last counts stay.
+								if (tabUsageDelta.accounting?.tokensReported === false) {
+									const absoluteUsage = tabUsageDelta.absoluteUsage ?? existing?.absoluteUsage;
+									return {
+										...tab,
+										usageStats: {
+											...tokenCounts(existing),
+											...mergeContextWindow(tabUsageDelta, existing),
+											totalCostUsd: (existing?.totalCostUsd || 0) + tabUsageDelta.totalCostUsd,
+											...(absoluteUsage ? { absoluteUsage } : {}),
+										},
+									};
+								}
 								// An "output-only" delta carries new output tokens but zero
 								// input/cache. Copilot CLI streams these per-turn (each
 								// assistant.message reports only outputTokens; the real
@@ -714,15 +739,16 @@ export function useBatchedSessionUpdates(
 			if (existing) {
 				// For tab-level: inputTokens etc. are current (not accumulated), but outputTokens and cost are accumulated
 				if (tabId !== null) {
+					// The newest report that holds token counts gives them, and says that there are any.
+					const counted = usage.accounting?.tokensReported === false ? existing : usage;
 					acc.usageDeltas.set(tabId, {
-						inputTokens: usage.inputTokens,
-						cacheReadInputTokens: usage.cacheReadInputTokens,
-						cacheCreationInputTokens: usage.cacheCreationInputTokens,
+						...tokenCounts(counted),
 						...mergeContextWindow(usage, existing),
-						outputTokens: usage.outputTokens,
 						totalCostUsd: existing.totalCostUsd + usage.totalCostUsd,
-						reasoningTokens: usage.reasoningTokens,
 						...(usage.absoluteUsage ? { absoluteUsage: usage.absoluteUsage } : {}),
+						...(counted.accounting?.tokensReported === false
+							? { accounting: counted.accounting }
+							: {}),
 					});
 				} else {
 					// Session-level: all values are accumulated

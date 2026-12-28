@@ -33,7 +33,12 @@ import { stripMaestroMarkers } from '../../shared/goalDriven/goalMarkers';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { DataviewSourceProvider } from './Markdown/components/DataviewSourceContext';
 import { generateTerminalProseStyles } from '../utils/markdownConfig';
-import { calculateContextDisplay, calculateDisplayInputTokens } from '../utils/contextUsage';
+import {
+	calculateContextDisplay,
+	calculateDisplayInputTokens,
+	resolveGaugeTokenStats,
+} from '../utils/contextUsage';
+import { orNotReported, reportedUsage } from '../../shared/acp/usage-display';
 import { getContextColor } from '../utils/theme';
 import { DoubleCheck, getPillColor, getEntryIcon, hasRunOutcome } from './History';
 import { HoverTooltip } from './ui/HoverTooltip';
@@ -130,6 +135,8 @@ export function HistoryDetailModal({
 		() => generateTerminalProseStyles(theme, '.history-detail-content'),
 		[theme]
 	);
+
+	const tokensReported = reportedUsage(agentId, entry.usageStats).tokens;
 
 	// Navigation state
 	const canNavigate = filteredEntries && currentIndex !== undefined && onNavigate;
@@ -554,12 +561,15 @@ export function HistoryDetailModal({
 									{(() => {
 										const { tokens: contextTokens, percentage: contextUsage } =
 											calculateContextDisplay(
-												{
-													inputTokens: entry.usageStats!.inputTokens,
-													outputTokens: entry.usageStats!.outputTokens,
-													cacheCreationInputTokens: entry.usageStats!.cacheCreationInputTokens ?? 0,
-													cacheReadInputTokens: entry.usageStats!.cacheReadInputTokens ?? 0,
-												},
+												agentId === 'acp'
+													? resolveGaugeTokenStats(entry.usageStats!, agentId)
+													: {
+															inputTokens: entry.usageStats!.inputTokens,
+															outputTokens: entry.usageStats!.outputTokens,
+															cacheCreationInputTokens:
+																entry.usageStats!.cacheCreationInputTokens ?? 0,
+															cacheReadInputTokens: entry.usageStats!.cacheReadInputTokens ?? 0,
+														},
 												entry.usageStats!.contextWindow,
 												undefined,
 												entry.contextUsage
@@ -614,13 +624,19 @@ export function HistoryDetailModal({
 									<div className="flex items-center gap-3 text-xs font-mono">
 										<span style={{ color: theme.colors.accent }}>
 											<span style={{ color: theme.colors.textDim }}>In:</span>{' '}
-											{calculateDisplayInputTokens(entry.usageStats, agentId).toLocaleString(
-												'en-US'
+											{orNotReported(
+												tokensReported,
+												calculateDisplayInputTokens(entry.usageStats, agentId).toLocaleString(
+													'en-US'
+												)
 											)}
 										</span>
 										<span style={{ color: theme.colors.success }}>
 											<span style={{ color: theme.colors.textDim }}>Out:</span>{' '}
-											{(entry.usageStats.outputTokens ?? 0).toLocaleString('en-US')}
+											{orNotReported(
+												tokensReported,
+												(entry.usageStats.outputTokens ?? 0).toLocaleString('en-US')
+											)}
 										</span>
 									</div>
 								</div>

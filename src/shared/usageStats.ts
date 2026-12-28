@@ -19,8 +19,8 @@ import type { SessionTokenTotals } from './stats-types';
 import type { AgentTypeTokenTotals } from './leaderboardActivity';
 import {
 	billableInputTokens,
-	calculateModelCost,
 	calculateWithPricing,
+	canEstimateCost,
 	resolveAgentPricing,
 } from './modelPricing';
 
@@ -43,24 +43,27 @@ export function hasUsage(usage?: UsageStats | null): boolean {
 /**
  * Resolve a usage record's cost: the provider-reported `totalCostUsd` when it's
  * present and non-zero, otherwise a rate-table estimate for `model`. Returns
- * `{ costUsd, estimated }` so callers can flag estimates in the UI.
+ * `{ costUsd, estimated }` so callers can flag estimates in the UI. `agentType` keeps an
+ * agent whose model has no known price from getting an invented one.
  */
 export function resolveUsageCost(
 	usage?: UsageStats | null,
-	model?: string | null
+	model?: string | null,
+	agentType?: string | null
 ): { costUsd: number; estimated: boolean } {
 	if (!usage) return { costUsd: 0, estimated: false };
 	if (typeof usage.totalCostUsd === 'number' && usage.totalCostUsd > 0) {
 		return { costUsd: usage.totalCostUsd, estimated: false };
 	}
-	const costUsd = calculateModelCost(
+	if (!canEstimateCost(model, agentType)) return { costUsd: 0, estimated: false };
+	const costUsd = calculateWithPricing(
 		{
 			inputTokens: usage.inputTokens || 0,
 			outputTokens: usage.outputTokens || 0,
 			cacheReadTokens: usage.cacheReadInputTokens || 0,
 			cacheCreationTokens: usage.cacheCreationInputTokens || 0,
 		},
-		model
+		resolveAgentPricing(model, agentType === 'acp' ? agentType : undefined)
 	);
 	return { costUsd, estimated: costUsd > 0 };
 }
@@ -125,6 +128,10 @@ export function aggregateUsage(
 export interface RangeUsageAggregate extends UsageAggregate {
 	/** Turns inside the range that actually carried usage data. */
 	pricedQueries: number;
+	/** False when no session had a cost figure, so `costUsd` is not a reading. */
+	costReported: boolean;
+	/** False when no session had token counts, so the token totals are not a reading. */
+	tokensReported: boolean;
 }
 
 /** One session's range totals, normalized for display and priced. */
@@ -147,6 +154,10 @@ export interface ResolvedSessionUsage {
 	costUsd: number;
 	/** True when `costUsd` came from the rate table rather than the provider. */
 	estimated: boolean;
+	/** False when `costUsd` is 0 because nobody gave a figure and none could be estimated. */
+	costReported: boolean;
+	/** False when an ACP agent sent no token counts, so the zeros above are not a reading. */
+	tokensReported: boolean;
 }
 
 /**
@@ -203,6 +214,8 @@ export function resolveSessionRangeUsage(
 			totalTokens: 0,
 			costUsd: 0,
 			estimated: false,
+			costReported: false,
+			tokensReported: false,
 		};
 		for (const part of totals.parts) {
 			const r = resolveSessionRangeUsage({ ...part, parts: undefined }, agent, options);
@@ -213,11 +226,14 @@ export function resolveSessionRangeUsage(
 			sum.totalTokens += r.totalTokens;
 			sum.costUsd += r.costUsd;
 			if (r.estimated) sum.estimated = true;
+			if (r.costReported) sum.costReported = true;
+			if (r.tokensReported) sum.tokensReported = true;
 		}
 		return sum;
 	}
-	const { estimate = true } = options;
-	const pricing = resolveAgentPricing(modelForRows(agent, totals.agentType), totals.agentType);
+	const model = modelForRows(agent, totals.agentType);
+	const estimate = options.estimate !== false && canEstimateCost(model, totals.agentType);
+	const pricing = resolveAgentPricing(model, totals.agentType);
 	const raw = {
 		inputTokens: totals.inputTokens,
 		outputTokens: totals.outputTokens,
@@ -230,15 +246,18 @@ export function resolveSessionRangeUsage(
 	const reportedCost = totals.costUsd ?? 0;
 	const reported = reportedCost > 0;
 	const costUsd = reported ? reportedCost : estimate ? calculateWithPricing(raw, pricing) : 0;
+	const totalTokens =
+		inputTokens + totals.outputTokens + totals.cacheReadTokens + totals.cacheCreationTokens;
 	return {
 		inputTokens,
 		outputTokens: totals.outputTokens,
 		cacheReadTokens: totals.cacheReadTokens,
 		cacheCreationTokens: totals.cacheCreationTokens,
-		totalTokens:
-			inputTokens + totals.outputTokens + totals.cacheReadTokens + totals.cacheCreationTokens,
+		totalTokens,
 		costUsd,
 		estimated: !reported && costUsd > 0,
+		costReported: totals.costUsd !== null || costUsd > 0,
+		tokensReported: totalTokens > 0 || totals.agentType !== 'acp',
 	};
 }
 
@@ -263,7 +282,12 @@ export function aggregateRangeUsage(
 	bySessionTokens: Readonly<Record<string, SessionTokenTotals>> | undefined,
 	agentForSession?: (sessionId: string) => AgentModelRef | null | undefined
 ): RangeUsageAggregate {
-	const agg: RangeUsageAggregate = { ...emptyAggregate(), pricedQueries: 0 };
+	const agg: RangeUsageAggregate = {
+		...emptyAggregate(),
+		pricedQueries: 0,
+		costReported: false,
+		tokensReported: false,
+	};
 	for (const [sessionId, totals] of Object.entries(bySessionTokens ?? {})) {
 		const usage = resolveSessionRangeUsage(totals, agentForSession?.(sessionId), {
 			estimate: !!agentForSession,
@@ -275,6 +299,8 @@ export function aggregateRangeUsage(
 		agg.pricedQueries += totals.pricedQueries;
 		agg.costUsd += usage.costUsd;
 		if (usage.estimated) agg.costEstimated = true;
+		if (usage.costReported) agg.costReported = true;
+		if (usage.tokensReported) agg.tokensReported = true;
 		agg.count++;
 	}
 	agg.totalTokens =

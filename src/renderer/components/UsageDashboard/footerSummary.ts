@@ -151,7 +151,11 @@ export function buildTokensSummary(data: StatsAggregation): string | null {
 		data.totalQueries > 0 && usage.pricedQueries < data.totalQueries
 			? `${formatNumber(usage.pricedQueries)} of ${formatNumber(data.totalQueries)} turns priced`
 			: null;
-	return join([count(usage.totalTokens, 'token'), `~${formatCost(usage.costUsd)}`, coverage]);
+	return join([
+		usage.tokensReported ? count(usage.totalTokens, 'token') : 'tokens not reported',
+		usage.costReported ? `~${formatCost(usage.costUsd)}` : 'cost not reported',
+		coverage,
+	]);
 }
 
 /**

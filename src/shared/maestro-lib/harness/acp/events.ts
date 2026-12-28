@@ -284,7 +284,7 @@ export class AcpAgentEventTranslator extends AcpEventTranslator {
 		const tokens = acpTurnTokens(response);
 		if (tokens) this.record.sawTokens();
 		const news = this.record.takeUsage();
-		const usage = { ...this.record.lastContext, ...tokens, ...news };
+		const usage = { ...this.record.lastUsage, ...tokens, ...news };
 		return {
 			events: [
 				...(tokens || news ? [{ type: 'acp.usage', sessionId, usage } as const] : []),

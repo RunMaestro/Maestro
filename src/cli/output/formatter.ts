@@ -5,6 +5,7 @@ import { formatDurationDecimal } from '../../shared/formatters';
 import type { DetectedProviderRow, ProviderRefreshDebugInfo } from '../../shared/detectedProviders';
 import { agentInstallPlatform } from '../../shared/agentInstall';
 import { acpCapabilityLabels } from '../../shared/acp/connection-check';
+import { NOT_REPORTED } from '../../shared/acp/usage-display';
 import type { AcpAgentReport } from '../services/acp-capabilities';
 import {
 	codexCyberAccessLabel,
@@ -573,16 +574,17 @@ export interface AgentDetailDisplay {
 	tabs?: { id: string; name: string | null; state: 'idle' | 'busy' }[];
 	/** The peer that runs this agent, for a local agent that moved to a host. */
 	hostedOn?: string;
+	/** A total is null when an ACP agent never sent it. */
 	/** Null for a peer's agent: its History lives on the host, and the bridge does not carry it. */
 	stats: {
 		historyEntries: number;
 		successCount: number;
 		failureCount: number;
-		totalInputTokens: number;
-		totalOutputTokens: number;
-		totalCacheReadTokens: number;
-		totalCacheCreationTokens: number;
-		totalCost: number;
+		totalInputTokens: number | null;
+		totalOutputTokens: number | null;
+		totalCacheReadTokens: number | null;
+		totalCacheCreationTokens: number | null;
+		totalCost: number | null;
 		totalElapsedMs: number;
 	} | null;
 	recentHistory: {
@@ -745,14 +747,17 @@ export function formatAgentDetail(agent: AgentDetailDisplay): string {
 	lines.push(
 		`  ${c('white', 'Sessions:')}      ${stats.historyEntries} total ${dim(`(${stats.successCount} success, ${stats.failureCount} failed, ${successRate}% success rate)`)}`
 	);
-	lines.push(`  ${c('white', 'Total Cost:')}    ${c('yellow', `$${stats.totalCost.toFixed(4)}`)}`);
+	const totalCost =
+		stats.totalCost === null ? dim(NOT_REPORTED) : c('yellow', `$${stats.totalCost.toFixed(4)}`);
+	const tokens = (count: number | null) => (count === null ? NOT_REPORTED : formatTokens(count));
+	lines.push(`  ${c('white', 'Total Cost:')}    ${totalCost}`);
 	lines.push(`  ${c('white', 'Total Time:')}    ${formatDuration(stats.totalElapsedMs)}`);
 	lines.push('');
 	lines.push(
-		`  ${c('white', 'Tokens:')}        ${dim('Input:')} ${formatTokens(stats.totalInputTokens)}  ${dim('Output:')} ${formatTokens(stats.totalOutputTokens)}`
+		`  ${c('white', 'Tokens:')}        ${dim('Input:')} ${tokens(stats.totalInputTokens)}  ${dim('Output:')} ${tokens(stats.totalOutputTokens)}`
 	);
 	lines.push(
-		`  ${c('white', 'Cache:')}         ${dim('Read:')} ${formatTokens(stats.totalCacheReadTokens)}  ${dim('Created:')} ${formatTokens(stats.totalCacheCreationTokens)}`
+		`  ${c('white', 'Cache:')}         ${dim('Read:')} ${tokens(stats.totalCacheReadTokens)}  ${dim('Created:')} ${tokens(stats.totalCacheCreationTokens)}`
 	);
 
 	// Recent history
@@ -792,7 +797,8 @@ export interface SessionDisplay {
 	modifiedAt: string;
 	firstMessage: string;
 	messageCount: number;
-	costUsd: number;
+	/** Null when an ACP agent never sent a cost. */
+	costUsd: number | null;
 	durationSeconds: number;
 	starred?: boolean;
 }
@@ -824,7 +830,12 @@ export function formatSessions(
 		const timeStr = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 		const star = session.starred ? c('yellow', '★ ') : '  ';
 		const name = session.sessionName ? c('white', session.sessionName) : dim('(unnamed)');
-		const cost = session.costUsd > 0 ? c('yellow', `$${session.costUsd.toFixed(4)}`) : dim('$0');
+		const cost =
+			session.costUsd === null
+				? dim('cost not reported')
+				: session.costUsd > 0
+					? c('yellow', `$${session.costUsd.toFixed(4)}`)
+					: dim('$0');
 		const msgs = dim(`${session.messageCount} msgs`);
 		const dur =
 			session.durationSeconds > 0 ? dim(formatDurationSeconds(session.durationSeconds)) : '';

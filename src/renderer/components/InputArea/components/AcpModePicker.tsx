@@ -7,6 +7,8 @@
 import { memo, useState } from 'react';
 import { Compass } from 'lucide-react';
 import { useAcpTabMode } from '../../../hooks/agent/useAcpTabMode';
+import { isProviderEnabled } from '../../../../shared/providerEncoreGate';
+import { useSettingsStore } from '../../../stores/settingsStore';
 import type { Session, Theme } from '../../../types';
 import { FilterableSelect } from '../../ui/FilterableSelect';
 import { PhoneSheetOptionRow, PhoneSheetSection } from '../../ui/PhoneSheetRows';
@@ -27,7 +29,9 @@ export const AcpModePicker = memo(function AcpModePicker({
 }: AcpModePickerProps) {
 	const { modes, current, setMode } = useAcpTabMode(session, session.activeTabId);
 	const [expanded, setExpanded] = useState(false);
-	if (modes.length < 2) return null;
+	// With the ACP feature off the agent cannot run, so there is nothing to choose for it.
+	const enabled = useSettingsStore((s) => isProviderEnabled('acp', s.encoreFeatures));
+	if (!enabled || modes.length < 2) return null;
 
 	if (surface === 'toolbar') {
 		return (

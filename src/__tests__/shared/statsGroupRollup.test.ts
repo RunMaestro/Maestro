@@ -224,6 +224,30 @@ describe('rollUpGroup', () => {
 	});
 });
 
+describe('usage that was not reported', () => {
+	const totals = (costUsd: number | null, inputTokens: number) => ({
+		inputTokens,
+		outputTokens: 0,
+		cacheReadTokens: 0,
+		cacheCreationTokens: 0,
+		costUsd,
+		pricedQueries: 1,
+		agentType: 'acp',
+	});
+
+	it('is marked until one member gives the figure', () => {
+		const data = makeData({ bySessionTokens: { s1: totals(null, 10), s2: totals(0.5, 0) } });
+		const flags = (...members: GroupMemberSession[]) => {
+			const { costReported, tokensReported } = rollUpGroup(members, data).tokens;
+			return { costReported, tokensReported };
+		};
+		expect(flags(SESSIONS[0])).toEqual({ costReported: false, tokensReported: true });
+		expect(flags(SESSIONS[1])).toEqual({ costReported: true, tokensReported: false });
+		expect(flags(SESSIONS[0], SESSIONS[1])).toEqual({ costReported: true, tokensReported: true });
+		expect(flags(SESSIONS[2])).toEqual({ costReported: false, tokensReported: false });
+	});
+});
+
 describe('rollUpGroupStats', () => {
 	const data = makeData({
 		bySessionByDay: {

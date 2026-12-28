@@ -68,6 +68,10 @@ export class AcpOutputParser implements AgentOutputParser {
 						cacheCreationTokens:
 							typeof usage.cacheCreationTokens === 'number' ? usage.cacheCreationTokens : 0,
 						reasoningTokens: typeof usage.reasoningTokens === 'number' ? usage.reasoningTokens : 0,
+						// Only the `acp` provider can speak for an agent whose reports are unknown.
+						...(this.agentId === 'acp' && typeof usage.inputTokens !== 'number'
+							? { tokensReported: false as const }
+							: {}),
 						contextWindow:
 							typeof usage.contextWindow === 'number' ? usage.contextWindow : undefined,
 						contextWindowReported: typeof usage.contextWindow === 'number',

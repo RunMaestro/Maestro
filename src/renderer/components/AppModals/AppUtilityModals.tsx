@@ -1094,6 +1094,7 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 						activeBrowserTabId={activeSession.activeBrowserTabId}
 						projectRoot={activeSession.projectRoot}
 						agentId={activeSession.toolType}
+						agent={activeSession}
 						shortcut={tabShortcuts.tabSwitcher}
 						onTabSelect={onTabSelect}
 						onFileTabSelect={onFileTabSelect}

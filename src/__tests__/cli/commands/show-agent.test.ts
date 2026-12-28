@@ -551,6 +551,29 @@ describe('show-agent command', () => {
 		});
 	});
 
+	it('reports null totals, not zeros, for an ACP agent that sent no usage', () => {
+		vi.mocked(getSessionById).mockReturnValue(mockSession({ toolType: 'acp' }));
+		vi.mocked(readGroups).mockReturnValue([]);
+		const usageStats = {
+			inputTokens: 0,
+			outputTokens: 0,
+			cacheReadInputTokens: 0,
+			cacheCreationInputTokens: 0,
+			totalCostUsd: 0,
+			contextWindow: 0,
+		};
+		vi.mocked(readHistory).mockReturnValue([mockHistoryEntry({ usageStats })]);
+		showAgent('agent-123', { json: true });
+		const { stats, recentHistory } = JSON.parse(consoleSpy.mock.calls[0][0]);
+		expect(stats).toMatchObject({
+			historyEntries: 1,
+			totalInputTokens: null,
+			totalOutputTokens: null,
+			totalCost: null,
+		});
+		expect(recentHistory[0]).not.toHaveProperty('cost');
+	});
+
 	describe('what an ACP agent can do', () => {
 		const shown = (overrides: Partial<SessionInfo>) => {
 			vi.mocked(getSessionById).mockReturnValue(mockSession(overrides));

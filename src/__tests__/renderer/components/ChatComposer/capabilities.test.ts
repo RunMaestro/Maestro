@@ -8,9 +8,11 @@ import {
 	deriveAiComposerCapabilities,
 	deriveGroupChatComposerCapabilities,
 	flashModeratorCannotReadImages,
+	refuseAcpAgentImage,
 	type AiComposerCapabilitiesInput,
 } from '../../../../renderer/components/ChatComposer';
 import type { AgentCapabilities } from '../../../../shared/types';
+import { deriveAcpCapabilities, setAcpRecordSource } from '../../../../shared/acp/capabilities';
 import {
 	setCapabilitiesCache,
 	clearCapabilitiesCache,
@@ -274,5 +276,39 @@ describe('flashModeratorCannotReadImages', () => {
 			color: 'yellow',
 			detail: REMOVE_ATTACHED_IMAGES_TO_SEND_DETAIL,
 		});
+	});
+});
+
+describe('refuseAcpAgentImage', () => {
+	const agent = { toolType: 'acp', customPath: 'my-agent' };
+	const reports = (image: boolean) =>
+		setAcpRecordSource(() => ({
+			negotiated: deriveAcpCapabilities({ agentCapabilities: { promptCapabilities: { image } } }),
+			observed: {},
+		}));
+
+	beforeEach(() => {
+		vi.mocked(notifyCenterFlash).mockClear();
+		setCapabilitiesCache('acp', { ...DEFAULT_CAPABILITIES, supportsImageInput: false });
+		return () => {
+			setAcpRecordSource(undefined);
+			clearCapabilitiesCache();
+		};
+	});
+
+	it('gives a different reason before the first turn and after it', () => {
+		expect(refuseAcpAgentImage(agent)).toBe(true);
+		reports(false);
+		expect(refuseAcpAgentImage(agent)).toBe(true);
+		const [first, second] = vi.mocked(notifyCenterFlash).mock.calls.map(([flash]) => flash.message);
+		expect(first).not.toBe(second);
+	});
+
+	it('takes the image for an agent that reads images, and for every other provider', () => {
+		reports(true);
+		expect(refuseAcpAgentImage(agent)).toBe(false);
+		expect(refuseAcpAgentImage({ toolType: 'codex' })).toBe(false);
+		expect(refuseAcpAgentImage(null)).toBe(false);
+		expect(notifyCenterFlash).not.toHaveBeenCalled();
 	});
 });

@@ -63,6 +63,7 @@ import { CodexOutputParser } from '../../../../main/parsers/codex-output-parser'
 import { CopilotOutputParser } from '../../../../shared/maestro-lib/parsers/copilot-output-parser';
 import { OmpOutputParser } from '../../../../shared/maestro-lib/parsers/omp-output-parser';
 import { PiOutputParser } from '../../../../shared/maestro-lib/parsers/pi-output-parser';
+import { AcpAgentOutputParser } from '../../../../shared/maestro-lib/harness/acp/output-parser';
 import type { ManagedProcess } from '../../../../main/process-manager/types';
 import { logger } from '../../../../main/utils/logger';
 import type { AgentOutputParser } from '../../../../main/parsers/agent-output-parser';
@@ -3385,5 +3386,41 @@ describe('StdoutHandler.handleParsedJsonEvent and RingStringBuffer', () => {
 		};
 		expect(overflow.jsonBufferOverflow).toBe(true);
 		expect(overflow.jsonBufferOverflowLimit).toBe(32 * 1024 * 1024);
+	});
+
+	describe('the usage of an ACP agent', () => {
+		const emitted = (usage: Record<string, unknown>) => {
+			const { handler, emitter, sessionId } = createTestContext({
+				toolType: 'acp',
+				isStreamJsonMode: true,
+				contextWindow: 0,
+				outputParser: new AcpAgentOutputParser(),
+			} as Partial<ManagedProcess>);
+			const usageSpy = vi.fn();
+			emitter.on('usage', usageSpy);
+			sendJsonLine(handler, sessionId, { type: 'acp.usage', sessionId: 'acp-1', usage });
+			return usageSpy.mock.calls[0][1];
+		};
+
+		it('says what was not sent, and assumes no context window', () => {
+			expect(emitted({ inputTokens: 10, outputTokens: 5 })).toMatchObject({
+				inputTokens: 10,
+				contextWindow: 0,
+				accounting: { cost: { status: 'unknown' } },
+			});
+			expect(emitted({ contextUsed: 300, contextWindow: 1000 })).toMatchObject({
+				contextWindow: 1000,
+				contextWindowResolved: true,
+				absoluteUsage: { inputTokens: 300 },
+				accounting: { tokensReported: false },
+			});
+		});
+
+		it('keeps a cost of zero that the agent sent', () => {
+			expect(emitted({ inputTokens: 10, outputTokens: 5, costUsd: 0 }).accounting.cost).toEqual({
+				status: 'partial',
+				costUsd: 0,
+			});
+		});
 	});
 });

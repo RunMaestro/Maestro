@@ -554,6 +554,8 @@ export interface UsageAccounting {
 	cacheReadCounting: CacheReadCounting;
 	cacheCreationCounting: CacheReadCounting;
 	completeness: 'complete' | 'partial' | 'unknown';
+	/** False when the provider sent no token counts, so the zeros beside this are not a reading. */
+	tokensReported?: false;
 	cost: UsageCost;
 	/** An optional estimate must not overwrite a known partial reported ledger. */
 	estimatedCost?: Extract<UsageCost, { status: 'estimated' }>;

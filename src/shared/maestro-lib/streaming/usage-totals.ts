@@ -33,6 +33,7 @@ export function parsedUsageToStats(usage: NonNullable<ParsedEvent['usage']>): Us
 			completeness: 'unknown',
 			childInclusion: 'unknown',
 			childCompleteness: 'unknown',
+			...(usage.tokensReported === false ? { tokensReported: false as const } : {}),
 			cost: Number.isFinite(usage.costUsd)
 				? { status: 'partial', costUsd: usage.costUsd! }
 				: { status: 'unknown' },
@@ -553,6 +554,8 @@ function mergeUsageAccounting(
 			? 'complete'
 			: 'unknown';
 	result.final = left?.final === true && right?.final === true;
+	if (left?.tokensReported !== false || right?.tokensReported !== false)
+		delete result.tokensReported;
 	if (left?.source !== right?.source) result.source = 'runtime-stream';
 	for (const key of [
 		'scopeId',

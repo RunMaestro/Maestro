@@ -177,8 +177,11 @@ export class AcpSessionRecord {
 		return { ...this.context, ...(this.observed.cost ? { costUsd } : {}) };
 	}
 
-	/** The last known context use, for an event that carries tokens only. */
-	get lastContext(): Pick<AcpUsageNews, 'contextUsed' | 'contextWindow'> {
-		return this.context ?? {};
+	/**
+	 * What is known when no update came, for an event that carries tokens only: the last
+	 * context use, and no new cost if the agent reports its cost.
+	 */
+	get lastUsage(): Partial<AcpUsageNews> {
+		return { ...this.context, ...(this.observed.cost ? { costUsd: 0 } : {}) };
 	}
 }

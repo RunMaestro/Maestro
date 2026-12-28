@@ -24,6 +24,8 @@ import { resolveAgentAccountDir } from '../../shared/agentAccountDir';
 import { listClaudeSessions } from '../services/agent-sessions';
 import { formatSessions, formatError, formatWarning, SessionDisplay } from '../output/formatter';
 import { computeTabConversationStats } from '../../shared/tabConversationStats';
+import type { CapabilityAgent } from '../../shared/acp/capabilities';
+import { reportedUsage } from '../../shared/acp/usage-display';
 import type { SessionInfo, ToolType } from '../../shared/types';
 import { mapWithConcurrency } from '../../main/utils/concurrency';
 import type { HostedRead } from '../services/peer-resolver';
@@ -143,6 +145,7 @@ function overlayTabConversationStats(
  */
 function listTabSessions(
 	tabs: StoredAiTab[],
+	agent: CapabilityAgent,
 	options: { limit: number; skip: number; search?: string }
 ): { sessions: SessionDisplay[]; totalCount: number; filteredCount: number } {
 	let tabSessions: SessionDisplay[] = tabs
@@ -153,6 +156,8 @@ function listTabSessions(
 			const firstStdout = logs.find((l) => l.source === 'stdout');
 			const firstMessage = firstStdout?.text?.slice(0, 200) || '';
 			const costUsd = tab.usageStats?.totalCostUsd || 0;
+			// Null when an ACP agent never sent a cost.
+			const costReported = costUsd > 0 || reportedUsage(agent, null).cost;
 
 			const modifiedAt =
 				logs.length > 0 && logs[logs.length - 1]?.timestamp
@@ -167,7 +172,7 @@ function listTabSessions(
 				modifiedAt,
 				firstMessage,
 				messageCount,
-				costUsd,
+				costUsd: costReported ? costUsd : null,
 				durationSeconds,
 				starred: tab.starred,
 			};
@@ -282,7 +287,7 @@ function printSessions(
 		const tabs = readStoredAiTabs<StoredAiTab>(agentId);
 
 		if (host && 'value' in host) {
-			result = listTabSessions(host.value, { limit, skip, search: options.search });
+			result = listTabSessions(host.value, agent, { limit, skip, search: options.search });
 		} else if (DISK_SESSION_TYPES.includes(agent.toolType)) {
 			// List the account the agent runs under, as the desktop browser does:
 			// claude resumes only from the config dir it was started with.
@@ -324,7 +329,7 @@ function printSessions(
 				),
 			};
 		} else {
-			result = listTabSessions(tabs, { limit, skip, search: options.search });
+			result = listTabSessions(tabs, agent, { limit, skip, search: options.search });
 		}
 
 		if (options.json) {

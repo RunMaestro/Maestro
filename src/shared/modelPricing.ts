@@ -340,12 +340,25 @@ export function resolveAgentPricing(
 	modelId?: string | null,
 	agentType?: string | null
 ): PricingConfig {
+	if (agentType === 'acp') {
+		// Its input is stored without the cached part, whoever made the model.
+		return { ...resolveModelPricing(modelId), CACHE_READ_SUBSET_OF_INPUT: false };
+	}
 	const providerDefault = agentType ? PROVIDER_DEFAULT_MODEL[agentType] : undefined;
 	return (
 		matchModelPricing(modelId) ??
 		(providerDefault ? MODEL_PRICING[providerDefault] : undefined) ??
 		DEFAULT_MODEL_PRICING
 	);
+}
+
+/**
+ * Whether a turn's price can be estimated. An ACP agent can run any model of any vendor,
+ * so without a known model the default tier would be an invented price. For every other
+ * provider the fallback is at least a guess about the right vendor.
+ */
+export function canEstimateCost(modelId?: string | null, agentType?: string | null): boolean {
+	return agentType !== 'acp' || matchModelPricing(modelId) !== null;
 }
 
 /**

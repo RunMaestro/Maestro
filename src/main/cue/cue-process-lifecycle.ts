@@ -173,8 +173,15 @@ function toCueUsageStats(
 	providerId: string,
 	usage?: NonNullable<ReturnType<AgentOutputParser['extractUsage']>>
 ): UsageStats {
-	const stats = parsedUsageToStats(usage ?? { inputTokens: 0, outputTokens: 0 });
-	stats.contextWindow ||= FALLBACK_CONTEXT_WINDOW;
+	const stats = parsedUsageToStats(
+		usage ?? {
+			inputTokens: 0,
+			outputTokens: 0,
+			...(providerId === 'acp' ? { tokensReported: false as const } : {}),
+		}
+	);
+	// An ACP agent that did not report its window has none to assume.
+	if (providerId !== 'acp') stats.contextWindow ||= FALLBACK_CONTEXT_WINDOW;
 	stats.accounting = {
 		...stats.accounting!,
 		providerId,

@@ -2,6 +2,7 @@ import { useHasHeadlessActivity } from '../../stores/headlessActivityStore';
 import { memo } from 'react';
 import { Folder, GitBranch, Bot, Clock } from 'lucide-react';
 import type { Session, Theme } from '../../types';
+import { orNotReported, reportedUsage } from '../../../shared/acp/usage-display';
 import { getContextColor, formatActiveTime } from '../../utils/theme';
 import { AgentModePill } from './AgentModePill';
 
@@ -28,7 +29,10 @@ export const SessionTooltipContent = memo(function SessionTooltipContent({
 	contextWarningRedThreshold = 80,
 }: SessionTooltipContentProps) {
 	const hasHeadlessActivity = useHasHeadlessActivity(session.id);
-	const clampedContextUsage = Math.max(0, Math.min(100, session.contextUsage));
+	const contextReported = reportedUsage(session, session.usageStats).context;
+	const clampedContextUsage = contextReported
+		? Math.max(0, Math.min(100, session.contextUsage))
+		: 0;
 
 	return (
 		<>
@@ -84,7 +88,9 @@ export const SessionTooltipContent = memo(function SessionTooltipContent({
 			>
 				<div className="flex items-center justify-between text-2xs">
 					<span style={{ color: theme.colors.textDim }}>Context Window</span>
-					<span style={{ color: theme.colors.textMain }}>{clampedContextUsage}%</span>
+					<span style={{ color: theme.colors.textMain }}>
+						{orNotReported(contextReported, `${clampedContextUsage}%`)}
+					</span>
 				</div>
 				<div
 					className="w-full h-1 rounded-full overflow-hidden"

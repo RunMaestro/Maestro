@@ -396,4 +396,31 @@ describe('useBatchedSessionUpdates carries the occupancy snapshot on a tab', () 
 		});
 		expect(tabStats()?.absoluteUsage).toEqual(snapshot(3));
 	});
+
+	it.each(['one flush', 'two flushes'])(
+		'keeps the token counts through a report that holds none, in %s',
+		(flushes) => {
+			const { result } = renderHook(() => useBatchedSessionUpdates(10_000));
+			const contextOnly = turn({
+				inputTokens: 0,
+				outputTokens: 0,
+				cacheReadInputTokens: 0,
+				cacheCreationInputTokens: 0,
+				totalCostUsd: 0,
+				absoluteUsage: snapshot(9),
+				accounting: { tokensReported: false } as UsageStats['accounting'],
+			});
+			act(() => {
+				result.current.updateUsage('s1', 't1', turn({ inputTokens: 42, outputTokens: 7 }));
+				if (flushes === 'two flushes') result.current.flushNow();
+				result.current.updateUsage('s1', 't1', contextOnly);
+				result.current.flushNow();
+			});
+			expect(tabStats()).toMatchObject({
+				inputTokens: 42,
+				outputTokens: 7,
+				absoluteUsage: snapshot(9),
+			});
+		}
+	);
 });

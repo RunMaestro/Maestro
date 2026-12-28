@@ -50,7 +50,7 @@ import {
 	TILE_SCALE_RANGE,
 	tileGridColumns,
 } from './tileScale';
-import { usageCoverageNote } from './usageCoverage';
+import { usageFigureNote } from './usageCoverage';
 import { buildCalendarSparkline } from './agentOverviewUtils';
 
 /** Days behind a group tile's sparkline. */
@@ -89,8 +89,9 @@ const GroupCard = memo(function GroupCard({
 	onSelect,
 }: GroupCardProps) {
 	const tokens = totalTokens(rollup.tokens);
-	const hasUsage = rollup.tokens.pricedQueries > 0;
-	const coverageNote = usageCoverageNote(rollup.tokens.pricedQueries, rollup.queries);
+	const { tokensReported, costReported } = rollup.tokens;
+	const figureNote = (reported: boolean) =>
+		usageFigureNote(reported, rollup.tokens.pricedQueries, rollup.queries);
 	const sparkline = useMemo(
 		() => buildCalendarSparkline(rollup.byDay, dayWindow, GROUP_SPARKLINE_DAYS),
 		[rollup.byDay, dayWindow]
@@ -120,23 +121,23 @@ const GroupCard = memo(function GroupCard({
 		},
 		{
 			label: 'Tokens',
-			value: hasUsage ? formatTokensCompact(tokens) : NO_VALUE,
-			muted: !hasUsage,
-			title: hasUsage
+			value: tokensReported ? formatTokensCompact(tokens) : NO_VALUE,
+			muted: !tokensReported,
+			title: tokensReported
 				? `${formatNumber(rollup.tokens.inputTokens)} in / ${formatNumber(
 						rollup.tokens.outputTokens
 					)} out / ${formatNumber(
 						rollup.tokens.cacheReadTokens + rollup.tokens.cacheCreationTokens
-					)} cache. ${coverageNote}`
-				: coverageNote,
+					)} cache. ${figureNote(true)}`
+				: figureNote(false),
 			testId: 'group-card-tokens',
 		},
 		{
 			label: 'Cost',
-			value: hasUsage ? formatCost(rollup.tokens.costUsd) : NO_VALUE,
-			muted: !hasUsage,
+			value: costReported ? formatCost(rollup.tokens.costUsd) : NO_VALUE,
+			muted: !costReported,
 			highlighted: highlightedStat === 'cost',
-			title: coverageNote,
+			title: figureNote(costReported),
 			testId: 'group-card-cost',
 		},
 	];
@@ -184,7 +185,7 @@ const GroupCard = memo(function GroupCard({
 			onClick={onSelect && !rollup.isDeleted ? () => onSelect(rollup) : undefined}
 			ariaLabel={`${rollup.name}, ${agentsLabel}, ${formatNumber(rollup.queries)} ${
 				rollup.queries === 1 ? 'query' : 'queries'
-			}, ${autoLabel}${hasUsage ? `, ${formatCost(rollup.tokens.costUsd)}` : ''}`}
+			}, ${autoLabel}${costReported ? `, ${formatCost(rollup.tokens.costUsd)}` : ''}`}
 		/>
 	);
 });
