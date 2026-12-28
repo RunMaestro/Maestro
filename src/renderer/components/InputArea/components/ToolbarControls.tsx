@@ -36,6 +36,7 @@ import {
 	type ComposerOptionsSectionKey,
 	type PermissionMode,
 } from './ComposerOptionsSheet';
+import { AcpModePicker } from './AcpModePicker';
 import { ModelEffortPills } from './ModelEffortPills';
 import { StudioAccessMenu } from './StudioAccessMenu';
 import { ACCESS_ICONS } from './accessExplanations';
@@ -221,6 +222,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 	// (640-767px), secondary toggles already live in StudioComposerMenu ("+"), so
 	// keep the permission mode pill visible without an orphan "..." toggle.
 	const studio = useSettingsStore(selectStudioEnabled);
+	const acpSession = !isTerminalMode && session?.toolType === 'acp' ? session : undefined;
 	const runningCount = useOmpWorkbenchStore((s) =>
 		phone && studio ? selectRunningWorkCount(s) : 0
 	);
@@ -592,7 +594,12 @@ export const ToolbarControls = memo(function ToolbarControls({
 						onUploadFile={studio ? openUploadPicker : undefined}
 						availableEfforts={availableEfforts}
 						onEffortChange={capabilities.modelEffort ? onEffortChange : undefined}
-						extraRows={sheetExtras}
+						extraRows={
+							<>
+								{acpSession && <AcpModePicker theme={theme} session={acpSession} surface="sheet" />}
+								{sheetExtras}
+							</>
+						}
 					/>
 				)}
 			</>
@@ -700,6 +707,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 						switcherKeys={modelEffortKeys}
 					/>
 				)}
+				{acpSession && <AcpModePicker theme={theme} session={acpSession} surface="toolbar" />}
 			</div>
 		);
 	}
@@ -771,6 +779,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 					setEffortMenuOpen={setEffortMenuOpen}
 					effortMenuRef={effortMenuRef}
 				/>
+				{acpSession && <AcpModePicker theme={theme} session={acpSession} surface="toolbar" />}
 			</div>
 
 			{isNarrowViewport && (

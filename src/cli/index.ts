@@ -477,6 +477,8 @@ registerGroup(
 			{
 				'--refresh': 'Re-run discovery past the cache and update every open model picker',
 				'--ssh-remote <id>': 'Discover on this SSH remote instead of this machine',
+				'-a, --agent <id>':
+					'List the models this agent offers, for a provider whose agents each have their own',
 			},
 			listModels,
 		],
@@ -3110,6 +3112,10 @@ registerSubcommands(
 			'Override the effort/reasoning level for this tab ("inherit" clears it)',
 			(tabId, level, options) =>
 				tabCmd.tabEffort(tabId, isInheritValue(level) ? null : level, options),
+		],
+		'mode <tab-id> [mode]': [
+			'List the modes the agent offers for this tab (a mode is live state of its session), or put the tab in one',
+			(tabId, mode, options) => tabCmd.tabMode(tabId, mode, options),
 		],
 		'cyber-access <tab-id> <program>': [
 			'Override the Codex Cyber Access Program for this tab: standard (Daybreak off) | daybreak_blue | daybreak_red ("inherit" clears it)',

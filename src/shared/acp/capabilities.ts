@@ -41,10 +41,33 @@ export interface AcpObservedSession {
 	usage?: boolean;
 	/** A `usage_update` carried `cost`. */
 	cost?: boolean;
-	/** The session offers a model config option, or a list of models. */
-	modelSelection?: boolean;
-	/** Ids of the session modes the agent offers. */
-	modes?: readonly string[];
+	/** Ids of the models the session offers. Empty when it has no choice of model. */
+	models?: readonly string[];
+	/** The effort levels it offers for its current model. */
+	efforts?: readonly string[];
+	/** The session modes it offers. */
+	modes?: readonly AcpModeChoice[];
+}
+
+export interface AcpModeChoice {
+	id: string;
+	name: string;
+}
+
+/** The mode of one tab of an ACP agent, and the modes it can be put in. */
+export interface AcpTabMode {
+	modes: AcpModeChoice[];
+	/** Null until the tab's session said which mode it is in. */
+	current: string | null;
+}
+
+export const ACP_MODE_CHANGED_CHANNEL = 'tabs:acpModeChanged';
+
+/** What {@link ACP_MODE_CHANGED_CHANNEL} carries. */
+export interface AcpTabModeChange {
+	agentId: string;
+	tabId: string;
+	modeId: string;
 }
 
 /** The negotiated layer as a capability snapshot stores it. */
@@ -80,8 +103,9 @@ export function deriveAcpCapabilities(
 		supportsSlashCommands: observed.commands === true,
 		supportsUsageStats: observed.usage === true,
 		supportsCostTracking: observed.cost === true,
-		supportsModelSelection: observed.modelSelection === true,
-		supportsReadOnlyMode: !!readOnlyModeId && !!observed.modes?.includes(readOnlyModeId),
+		supportsModelSelection: (observed.models?.length ?? 0) > 0,
+		supportsReadOnlyMode:
+			!!readOnlyModeId && !!observed.modes?.some(({ id }) => id === readOnlyModeId),
 	};
 }
 
@@ -196,6 +220,19 @@ export function setAcpRecordSource(source: AcpRecordSource | undefined): void {
 export function negotiatedCapabilitiesOf(
 	subject: CapabilitySubject
 ): NegotiatedAcpCapabilities | undefined {
+	return acpRecordOf(subject)?.negotiated;
+}
+
+/** What this agent's last session offered to choose from, or undefined before its first one. */
+export function observedSessionOf(
+	subject: CapabilitySubject | null | undefined
+): AcpObservedSession | undefined {
+	return acpRecordOf(subject)?.observed;
+}
+
+function acpRecordOf(
+	subject: CapabilitySubject | null | undefined
+): AcpCapabilityRecord | undefined {
 	const key = acpSnapshotKey(subject);
-	return key ? recordSource?.(key)?.negotiated : undefined;
+	return key ? recordSource?.(key) : undefined;
 }

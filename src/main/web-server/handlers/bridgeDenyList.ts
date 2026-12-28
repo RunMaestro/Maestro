@@ -118,7 +118,7 @@ const METHODS: Record<string, string> = {
 	symphony:
 		'cancel checkPRStatuses clearCache cloneRepo complete createDraftPR fetchDocumentContent getActive getCompleted getIssueCounts getIssues getRegistry getState getStats manualCredit registerActive start startContribution syncContribution updateStatus',
 	tabNaming: 'generateTabName',
-	tabs: 'aiTabClosed',
+	tabs: 'aiTabClosed getAcpMode setAcpMode',
 	tempfile: 'delete read write',
 	// claimAutoRunStart / releaseAutoRunStartClaim serialize Auto Run starts across every
 	// client, so a browser must reach them to start a run (#1862). Reclaiming orphaned
@@ -170,6 +170,7 @@ const EVENTS: Record<string, string> = {
 	'ssh-remote': 'reachability',
 	stats: 'updated',
 	symphony: 'contributionStarted prCreated updated',
+	tabs: 'acpModeChanged',
 	worktree: 'discovered removed',
 };
 

@@ -51,6 +51,15 @@ export function rpcErrorCode(error: unknown): number | undefined {
 	return typeof code === 'number' ? code : undefined;
 }
 
+/**
+ * True when the agent answered a request with "no". A lost process, a timeout or a missing
+ * sign-in is not an answer to the request, and explains itself.
+ */
+export function isAcpRefusal(error: unknown): boolean {
+	const code = rpcErrorCode(error);
+	return code !== undefined && code !== ACP_AUTH_REQUIRED_CODE;
+}
+
 /** Why a turn could not run, or go on, when Maestro is the one that ended the attempt. */
 export type AcpSetupProblem =
 	| 'timeout'
@@ -250,6 +259,37 @@ export function setAcpSessionMode(
 		connection.agent.request(setMode, { sessionId, modeId }),
 		limitMs
 	);
+}
+
+/** Ask the agent to change one of the session's config options. It answers with all of them. */
+export function setAcpConfigOption(
+	sdk: AcpSdk,
+	connection: ClientConnection,
+	sessionId: string,
+	configId: string,
+	value: string,
+	limitMs?: number
+): Promise<unknown> {
+	const { setConfigOption } = sdk.methods.agent.session;
+	return withinHandshakeLimit(
+		setConfigOption,
+		connection.agent.request(setConfigOption, { sessionId, configId, value }),
+		limitMs
+	);
+}
+
+/** The same for a model, in agents older than config options. The SDK does not know this one. */
+export function setAcpModel(
+	connection: ClientConnection,
+	sessionId: string,
+	modelId: string,
+	limitMs?: number
+): Promise<unknown> {
+	const method = 'session/set_model';
+	const answer = (
+		connection.agent.request as (method: string, params: unknown) => Promise<unknown>
+	)(method, { sessionId, modelId });
+	return withinHandshakeLimit(method, answer, limitMs);
 }
 
 /** Exit code of a turn that ended with this stop reason. A cancelled turn is not a failure. */

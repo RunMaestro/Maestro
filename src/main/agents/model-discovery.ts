@@ -28,7 +28,9 @@ import { stripAnsiCodes as stripAnsi } from '../../shared/stringUtils';
 import type { SshRemoteConfig } from '../../shared/types';
 import { parseJsonWithBom } from '../../shared/jsonUtils';
 import { parseAntigravityModelList } from '../../shared/antigravityModels';
+import { observedSessionOf, type CapabilityAgent } from '../../shared/acp/capabilities';
 import {
+	ACP_MODELS_REFRESH_MESSAGE,
 	MODELS_REFRESHED_CHANNEL,
 	type ModelsRefreshedPayload,
 } from '../../shared/agentModelsRefresh';
@@ -358,6 +360,20 @@ export interface DiscoverAgentModelsOptions {
 	forceRefresh?: boolean;
 	/** Discover on this SSH remote instead of this machine. */
 	sshRemoteId?: string;
+	/** The agent itself. `acp` needs it: each ACP agent runs a program with its own models. */
+	agent?: CapabilityAgent;
+}
+
+/**
+ * The models an ACP agent offered in its last session, kept per launch identity. Only an
+ * open session shows them, so there is nothing to run here and nothing to refresh.
+ */
+function acpAgentModels(agent: CapabilityAgent | undefined, forceRefresh: boolean): string[] {
+	if (agent?.toolType !== 'acp') {
+		throw new Error('Each ACP agent has its own models. Name the agent whose models you want.');
+	}
+	if (forceRefresh) throw new Error(ACP_MODELS_REFRESH_MESSAGE);
+	return [...(observedSessionOf(agent)?.models ?? [])];
 }
 
 /**
@@ -367,8 +383,9 @@ export interface DiscoverAgentModelsOptions {
  */
 export async function discoverAgentModels(
 	deps: DiscoverAgentModelsDeps,
-	{ agentId, forceRefresh = false, sshRemoteId }: DiscoverAgentModelsOptions
+	{ agentId, forceRefresh = false, sshRemoteId, agent }: DiscoverAgentModelsOptions
 ): Promise<string[]> {
+	if (agentId === 'acp') return acpAgentModels(agent, forceRefresh);
 	logger.info(`Discovering models for agent: ${agentId}`, LOG_CONTEXT, {
 		forceRefresh,
 		sshRemoteId,

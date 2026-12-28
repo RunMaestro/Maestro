@@ -243,7 +243,12 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 		loaded: discoveryLoaded,
 		modelStatus,
 		effortStatus,
-	} = useAgentModelEffortOptions(discoveryProvider, discoveryContext);
+	} = useAgentModelEffortOptions(
+		discoveryProvider,
+		discoveryContext,
+		// Only an ACP agent's lists need the agent itself. This modal does not narrow Codex's.
+		discoveryProvider === 'acp' ? (discoverySession ?? worktreeParentSession) : undefined
+	);
 	const manualGrokOptions =
 		(discoverySession?.toolType ?? worktreeParentSession?.toolType ?? activeSession?.toolType) ===
 		'grok';

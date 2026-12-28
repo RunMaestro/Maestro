@@ -351,11 +351,12 @@ List all configured SSH remotes
 
 List the models a provider offers (e.g. opencode, claude-code), as the model pickers see them
 
-| Option              | Description                                                        | Default |
-| ------------------- | ------------------------------------------------------------------ | ------- |
-| `--refresh`         | Re-run discovery past the cache and update every open model picker | -       |
-| `--ssh-remote <id>` | Discover on this SSH remote instead of this machine                | -       |
-| `--json`            | Output as JSON (for scripting)                                     | -       |
+| Option              | Description                                                                        | Default |
+| ------------------- | ---------------------------------------------------------------------------------- | ------- |
+| `--refresh`         | Re-run discovery past the cache and update every open model picker                 | -       |
+| `--ssh-remote <id>` | Discover on this SSH remote instead of this machine                                | -       |
+| `-a, --agent <id>`  | List the models this agent offers, for a provider whose agents each have their own | -       |
+| `--json`            | Output as JSON (for scripting)                                                     | -       |
 
 ## `maestro-cli list providers [provider]`
 
@@ -3329,6 +3330,15 @@ Override the model for this tab ("inherit" clears the override)
 ## `maestro-cli tab effort <tab-id> <level>`
 
 Override the effort/reasoning level for this tab ("inherit" clears it)
+
+| Option             | Description                                    | Default |
+| ------------------ | ---------------------------------------------- | ------- |
+| `-a, --agent <id>` | Whose active tab, when &lt;tab-id> is "active" | -       |
+| `--json`           | Output as JSON (for scripting)                 | -       |
+
+## `maestro-cli tab mode <tab-id> [mode]`
+
+List the modes the agent offers for this tab (a mode is live state of its session), or put the tab in one
 
 | Option             | Description                                    | Default |
 | ------------------ | ---------------------------------------------- | ------- |

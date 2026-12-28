@@ -46,6 +46,8 @@ export class FakeAcpAgent extends EventEmitter {
 	];
 	/** How it answers `session/set_mode`: does it, refuses, or accepts and stays in this mode. */
 	modeAnswer: 'accept' | { code: number; message: string } | { staysIn: string } = 'accept';
+	/** How it answers a new model or config option: does it, or refuses. */
+	settingAnswer: 'accept' | { code: number; message: string } = 'accept';
 	private heldSession?: ClientMessage;
 
 	releaseSession(): void {
@@ -175,6 +177,25 @@ export class FakeAcpAgent extends EventEmitter {
 				this.update({ sessionUpdate: 'current_mode_update', currentModeId: answer.staysIn });
 			}
 			this.send({ id: msg.id, result: {} });
+			return;
+		}
+		if (msg.method === 'session/set_config_option' || msg.method === 'session/set_model') {
+			if (this.settingAnswer !== 'accept') {
+				this.send({ id: msg.id, error: this.settingAnswer });
+				return;
+			}
+			if (msg.method === 'session/set_model') {
+				this.send({ id: msg.id, result: {} });
+				return;
+			}
+			// ACP answers with every option of the session, as it is now.
+			const { configId, value } = msg.params ?? {};
+			const options = (this.sessionFields.configOptions ?? []) as Array<Record<string, unknown>>;
+			const configOptions = options.map((option) =>
+				option.id === configId ? { ...option, currentValue: value } : option
+			);
+			this.sessionFields = { ...this.sessionFields, configOptions };
+			this.send({ id: msg.id, result: { configOptions } });
 			return;
 		}
 		if (msg.method === 'session/prompt') {

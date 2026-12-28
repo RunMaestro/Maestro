@@ -253,6 +253,15 @@ describe('host caller identity spawn wiring with plugins off', () => {
 		});
 	});
 
+	it('hands the model and effort of the tab to an acp turn', async () => {
+		const config = await spawnNative('acp', {
+			...ACP_COMMAND,
+			sessionCustomModel: 'smart',
+			sessionCustomEffort: 'high',
+		});
+		expect(config).toMatchObject({ modelId: 'smart', effort: 'high' });
+	});
+
 	it('offers Read-Only once a session has the mode its preset names', async () => {
 		capabilitySnapshots.__resetForTests();
 		const preset = ACP_PRESETS.find((candidate) => candidate.readOnlyModeId)!;
@@ -263,7 +272,10 @@ describe('host caller identity spawn wiring with plugins off', () => {
 			{},
 			{ storedAgent: true, storedFields: saved }
 		);
-		config?.onAcpSession?.({}, { usage: true, modes: [preset.readOnlyModeId!] });
+		config?.onAcpSession?.(
+			{},
+			{ usage: true, modes: [{ id: preset.readOnlyModeId!, name: 'Read Only' }] }
+		);
 
 		expect(getAcpCapabilityRecord(saved)?.negotiated).toMatchObject({
 			supportsUsageStats: true,

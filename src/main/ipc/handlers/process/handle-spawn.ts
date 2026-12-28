@@ -1781,7 +1781,11 @@ async function handleProcessSpawnImpl(
 		effort: config.sessionCustomEffort,
 		...(harnessControlMode === 'native'
 			? {
-					modelId: configResolution.modelId ?? config.modelId,
+					// An `acp` agent has no config option for it: the protocol carries its model.
+					modelId:
+						configResolution.modelId ??
+						(config.toolType === 'acp' ? config.sessionCustomModel : undefined) ??
+						config.modelId,
 					effort: configResolution.effort ?? config.sessionCustomEffort,
 					// An `acp` agent was not started in its mode, so a turn must always name one.
 					permissionMode:

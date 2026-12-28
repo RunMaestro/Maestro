@@ -13,6 +13,9 @@
  * a callback waits for the resend instead of reporting the first refusal, and a
  * Federation client's resend of a message that retry holds is refused
  * (`isAiTabRetryPending()`).
+ *
+ * The mode of an ACP Agent tab is here too. Main holds it, because it is state of the
+ * tab's live session.
  */
 
 import { ipcMain } from 'electron';
@@ -21,11 +24,16 @@ import { forgetAiTabRetryState, noteAiTabRetryPending } from '../../utils/ai-tab
 import { ompRpcSessionManager } from '../../process-manager/spawners/OmpRpcSessionManager';
 import { warmAcpSessionManager } from '../../process-manager/spawners/WarmAcpSessionManager';
 import { ompWorkbenchRuntime } from '../../omp-workbench/OmpWorkbenchRuntime';
+import { changeAcpTabMode, readAcpTabMode } from '../../agents/acp-tab-mode';
+import { createHandlerOpts, withIpcErrorLogging } from '../../utils/ipcHandler';
+import { ACP_MODE_CHANGED_CHANNEL } from '../../../shared/acp/capabilities';
 import { logger } from '../../utils/logger';
+import type { SafeSendFn } from '../../utils/safe-send';
 
 const LOG_CONTEXT = '[IPC:Tabs]';
+const handlerOpts = createHandlerOpts(LOG_CONTEXT);
 
-export function registerTabsHandlers(): void {
+export function registerTabsHandlers({ safeSend }: { safeSend: SafeSendFn }): void {
 	// Fire-and-forget: the renderer has already removed the tab, and nothing it
 	// does next depends on the answer.
 	ipcMain.on('tabs:aiTabClosed', (_event, agentId: unknown, tabId: unknown) => {
@@ -66,6 +74,23 @@ export function registerTabsHandlers(): void {
 			getDispatchCallbackRegistry()?.noteRetryState(agentId, tabId, pending);
 		}
 	);
+
+	ipcMain.handle(
+		'tabs:getAcpMode',
+		withIpcErrorLogging(handlerOpts('getAcpMode'), async (agentId: string, tabId: string) =>
+			readAcpTabMode(agentId, tabId)
+		)
+	);
+	ipcMain.handle(
+		'tabs:setAcpMode',
+		withIpcErrorLogging(
+			handlerOpts('setAcpMode'),
+			async (agentId: string, tabId: string, modeId: string) =>
+				changeAcpTabMode(agentId, tabId, modeId)
+		)
+	);
+	// The picker, the CLI and the agent itself can all change it, so every client is told.
+	warmAcpSessionManager.onTabMode = (change) => safeSend(ACP_MODE_CHANGED_CHANNEL, change);
 
 	logger.info('Tabs IPC handlers registered', LOG_CONTEXT);
 }

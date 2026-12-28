@@ -279,7 +279,7 @@ function launchHint(preset: AcpPreset | undefined): string {
 }
 
 /** An agent often sends "Internal error" and puts the reason in `data`. */
-function rpcErrorText(error: unknown): string {
+export function rpcErrorText(error: unknown): string {
 	const { message, data } = asRecord(error) ?? {};
 	const detail = nonEmptyString(data) ?? nonEmptyString(asRecord(data)?.details);
 	return [nonEmptyString(message), detail].filter(Boolean).join(': ');

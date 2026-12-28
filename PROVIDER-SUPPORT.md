@@ -253,6 +253,7 @@ These files name enough providers to match the scan below, and a new provider ow
 - `src/shared/maestro-lib/turns/run-agent-turn.ts`: one-off branches for Claude, Codex, OpenCode and Grok.
 - `src/renderer/components/shared/AgentConfigPanel.tsx`: settings that belong to one provider. Shared settings come from `configOptions`.
 - `src/main/process-manager/spawners/WarmAcpSessionManager.ts`: a comment only. Any provider with `nativeAcpArgs` can use it.
+- `src/renderer/hooks/agent/useAgentModelEffortOptions.ts`: one-off branches for Codex, Grok, Antigravity and `acp`. Any other provider lists its models through `discoverAgentModels()`.
 - `src/main/crew/analytics-engine.ts`: names of model families, not providers.
 - `src/shared/agentMemory.ts`: a comment only.
 - `src/renderer/components/Settings/searchableSettingsEncore.ts`: search keywords.

@@ -85,7 +85,7 @@ describe('deriveAcpCapabilities', () => {
 
 	it('takes commands, usage, cost and models from the live session only', () => {
 		expect(
-			deriveAcpCapabilities({}, { commands: true, usage: true, cost: true, modelSelection: true })
+			deriveAcpCapabilities({}, { commands: true, usage: true, cost: true, models: ['fast'] })
 		).toEqual({
 			...NOTHING,
 			supportsSlashCommands: true,
@@ -93,11 +93,13 @@ describe('deriveAcpCapabilities', () => {
 			supportsCostTracking: true,
 			supportsModelSelection: true,
 		});
+		expect(deriveAcpCapabilities({}, { models: [] }).supportsModelSelection).toBe(false);
 	});
 
 	it('offers Read-Only only when the preset names a mode the agent also offers', () => {
 		const readOnly = (modes: string[] | undefined, id?: string) =>
-			deriveAcpCapabilities({}, { modes }, id).supportsReadOnlyMode;
+			deriveAcpCapabilities({}, { modes: modes?.map((id) => ({ id, name: id })) }, id)
+				.supportsReadOnlyMode;
 		expect(readOnly(['auto', 'read-only'], 'read-only')).toBe(true);
 		expect(readOnly(['auto'], 'read-only')).toBe(false);
 		expect(readOnly(undefined, 'read-only')).toBe(false);

@@ -9,8 +9,13 @@
 
 import type { SessionNotification, SessionUpdate, UsageUpdate } from '@agentclientprotocol/sdk';
 import type { AcpObservedSession } from '../../../acp/capabilities';
+import { canonicalJson } from '../../../canonicalJson';
 import { asRecord, isFiniteNumber, nonEmptyString } from '../../../typeGuards';
 import { AcpSessionMode } from './session-mode';
+import { AcpSessionSelection } from './session-selection';
+
+/** How many models, levels or modes are kept to show. The list is saved and sent to every client. */
+const MAX_CHOICES = 1_000;
 
 /** The usage part of an `acp.usage` event. Tokens and cost are only what is new. */
 export interface AcpUsageNews {
@@ -24,6 +29,7 @@ export class AcpSessionRecord {
 	observed: AcpObservedSession = {};
 	title?: string;
 	readonly mode = new AcpSessionMode();
+	readonly selection = new AcpSessionSelection();
 	private sessionId?: string;
 	private opened = false;
 	private commands?: string[];
@@ -46,16 +52,23 @@ export class AcpSessionRecord {
 	open(sessionId: string, response: unknown): void {
 		this.sessionId = sessionId;
 		this.opened = true;
-		const answer = asRecord(response);
-		const models = asRecord(answer?.models)?.availableModels;
-		this.mode.open(answer?.modes);
+		this.mode.open(asRecord(response)?.modes);
+		this.selection.open(response);
 		const { offered: modes } = this.mode;
-		this.see({
-			...(modes.length > 0 ? { modes } : {}),
-			...((Array.isArray(models) && models.length > 0) || offersModels(answer?.configOptions)
-				? { modelSelection: true }
-				: {}),
-		});
+		if (modes.length > 0) this.see({ modes: modes.slice(0, MAX_CHOICES) });
+		this.seeSelection();
+	}
+
+	/**
+	 * Note what the session lets the user choose. Call it after a change of the selection,
+	 * because the effort levels can depend on the model. An agent can leave its lists out
+	 * when it reopens a session, so only a new session can say that there is nothing to choose.
+	 */
+	seeSelection(): void {
+		const models = this.selection.offer('model').values;
+		const efforts = this.selection.offer('effort').values;
+		if (this.resumeSessionId && models.length === 0 && efforts.length === 0) return;
+		this.see({ models: models.slice(0, MAX_CHOICES), efforts: efforts.slice(0, MAX_CHOICES) });
 	}
 
 	observe({ sessionId, update }: SessionNotification): void {
@@ -77,7 +90,8 @@ export class AcpSessionRecord {
 				this.mode.report(update.currentModeId);
 				return;
 			case 'config_option_update':
-				if (offersModels(update.configOptions)) this.see({ modelSelection: true });
+				this.selection.report(update.configOptions);
+				this.seeSelection();
 				return;
 			case 'session_info_update':
 				// Left out means unchanged. Null means the agent removed it.
@@ -111,10 +125,13 @@ export class AcpSessionRecord {
 	}
 
 	private see(seen: AcpObservedSession): void {
-		if (
-			Object.entries(seen).some(([key, value]) => this.observed[key as keyof typeof seen] !== value)
-		)
-			this.observed = { ...this.observed, ...seen };
+		// Wrapped, because what was not seen yet is undefined, and that has no JSON of its own.
+		const isNews = Object.entries(seen).some(
+			([key, value]) =>
+				canonicalJson({ value }) !==
+				canonicalJson({ value: this.observed[key as keyof typeof seen] })
+		);
+		if (isNews) this.observed = { ...this.observed, ...seen };
 	}
 
 	/** The agent's slash commands, when they changed since the last call. */
@@ -137,12 +154,4 @@ export class AcpSessionRecord {
 	get lastContext(): Pick<AcpUsageNews, 'contextUsed' | 'contextWindow'> {
 		return this.context ?? {};
 	}
-}
-
-function offersModels(configOptions: unknown): boolean {
-	if (!Array.isArray(configOptions)) return false;
-	return configOptions.some((option) => {
-		const { id, category } = asRecord(option) ?? {};
-		return category === 'model' || id === 'model';
-	});
 }

@@ -12,6 +12,10 @@ vi.mock('../../../cli/output/formatter', async () =>
 	(await import('../helpers/cliCommandHarness')).createMockCliFormatter()
 );
 
+vi.mock('../../../cli/services/storage', () => ({
+	resolveAgentId: (id: string) => `${id}-full`,
+}));
+
 import { listModels } from '../../../cli/commands/list-models';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
 
@@ -77,6 +81,12 @@ describe('list models command', () => {
 			refreshed: true,
 			models: ['ollama/new'],
 		});
+	});
+
+	it('names the agent for a provider whose agents each have their own models', async () => {
+		const sent = mockSend({ success: true, agentId: 'acp', sshRemoteId: null, models: ['fast'] });
+		await listModels('acp', { agent: 'agent-1' });
+		expect(sent().payload).toMatchObject({ agentId: 'acp', agentSessionId: 'agent-1-full' });
 	});
 
 	it('says so when a provider has no models', async () => {

@@ -242,6 +242,9 @@ export function createMockMaestro() {
 		// Tab lifecycle notifications (renderer -> main); fire-and-forget
 		tabs: {
 			notifyAiTabClosed: vi.fn(),
+			getAcpMode: vi.fn().mockResolvedValue({ modes: [], current: null }),
+			setAcpMode: vi.fn().mockResolvedValue({ modes: [], current: null }),
+			onAcpModeChanged: vi.fn(() => () => {}),
 		},
 		agents: {
 			detect: vi.fn().mockResolvedValue([]),

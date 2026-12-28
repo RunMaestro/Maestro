@@ -21,7 +21,9 @@ import {
 	cancelAcpPrompt,
 	connectAcpClient,
 	initializeAcpAgent,
+	isAcpRefusal,
 	openAcpSession,
+	setAcpSessionMode,
 } from '../../../shared/maestro-lib/harness/acp/client';
 import {
 	acpPermissionResponse,
@@ -29,6 +31,13 @@ import {
 	type AcpPermissionOwner,
 } from '../../../shared/maestro-lib/harness/acp/interactions';
 import { AcpLaunchRecord } from '../../../shared/maestro-lib/harness/acp/failure';
+import {
+	findAcpEffortOption,
+	findAcpModelOption,
+	parseAcpConfigOptions,
+	parseAcpSessionBootstrap,
+} from '../../../shared/maestro-lib/harness/acp/session-config';
+import type { AcpModeChoice, AcpTabModeChange } from '../../../shared/acp/capabilities';
 import { AcpSessionRecord } from '../../../shared/maestro-lib/harness/acp/session-record';
 import { isNativeOnlyProvider } from '../../../shared/maestro-lib/providers/native-control';
 import { harnessInteractionBroker } from '../../harness-control/integration';
@@ -36,9 +45,6 @@ import { ompWorkbenchRuntime } from '../../omp-workbench/OmpWorkbenchRuntime';
 import { ANTIGRAVITY_READ_ONLY_SETTINGS } from '../../../shared/maestro-lib/providers/definitions';
 import type {
 	OmpBackgroundJob,
-	OmpLiveConfigOption,
-	OmpLiveModeOption,
-	OmpLiveModelOption,
 	OmpLiveSessionState,
 	OmpSlashCommand,
 	OmpSubagentPreview,
@@ -90,6 +96,8 @@ export interface WarmAcpLease extends WarmLeaseBase<WarmAcpLeaseHandlers> {
 	pooled: boolean;
 	idleSince: number;
 	idleTimer?: ReturnType<typeof setTimeout>;
+	/** What the next turn must tell the user, because it happened as the session opened. */
+	notices: string[];
 	/** End the proof that tells the host which agent this process runs for. */
 	revokeCallerProof?: () => void;
 }
@@ -124,113 +132,6 @@ function leaseIdentity(config: ProcessConfig): string {
 
 export function parseAcpAvailableCommands(raw: unknown): OmpSlashCommand[] {
 	return parseSlashCommands(raw, { fixedSource: 'acp' });
-}
-
-export function parseAcpSessionBootstrap(
-	raw: unknown,
-	provider: string,
-	supportsFork: boolean
-): OmpLiveSessionState {
-	const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-	const state: OmpLiveSessionState = { provider, supportsFork };
-
-	if (obj.models && typeof obj.models === 'object') {
-		const modelsObj = obj.models as Record<string, unknown>;
-		const currentModelId = asNonEmptyString(modelsObj.currentModelId);
-		if (currentModelId) state.modelId = currentModelId;
-		if (Array.isArray(modelsObj.availableModels)) {
-			const availableModels: OmpLiveModelOption[] = [];
-			for (const entry of modelsObj.availableModels) {
-				if (!entry || typeof entry !== 'object') continue;
-				const m = entry as Record<string, unknown>;
-				const id = asNonEmptyString(m.modelId) ?? asNonEmptyString(m.id);
-				if (!id) continue;
-				availableModels.push({ id, name: asNonEmptyString(m.name) ?? id });
-			}
-			if (availableModels.length > 0) state.availableModels = availableModels;
-		}
-	}
-
-	if (obj.modes && typeof obj.modes === 'object') {
-		const modesObj = obj.modes as Record<string, unknown>;
-		const currentModeId = asNonEmptyString(modesObj.currentModeId);
-		if (currentModeId) state.currentModeId = currentModeId;
-		if (Array.isArray(modesObj.availableModes)) {
-			const availableModes: OmpLiveModeOption[] = [];
-			for (const entry of modesObj.availableModes) {
-				if (!entry || typeof entry !== 'object') continue;
-				const m = entry as Record<string, unknown>;
-				const id = asNonEmptyString(m.id);
-				if (!id) continue;
-				availableModes.push({
-					id,
-					name: asNonEmptyString(m.name) ?? id,
-					description: asNonEmptyString(m.description),
-				});
-			}
-			if (availableModes.length > 0) state.availableModes = availableModes;
-		}
-	}
-
-	if (Array.isArray(obj.configOptions)) {
-		const configOptions = parseAcpConfigOptions(obj.configOptions);
-		if (configOptions.length > 0) {
-			state.configOptions = configOptions;
-			const thoughtOpt = configOptions.find(
-				(o) =>
-					o.category === 'thought_level' ||
-					o.id.includes('effort') ||
-					o.id.includes('thinking') ||
-					o.id.includes('reasoning')
-			);
-			if (thoughtOpt) {
-				state.thinkingLevel = thoughtOpt.currentValue;
-				state.thinkingLevels = thoughtOpt.options.map((o) => o.value);
-			}
-		}
-	}
-
-	return state;
-}
-
-export function parseAcpConfigOptions(raw: unknown): OmpLiveConfigOption[] {
-	if (!Array.isArray(raw)) return [];
-	const out: OmpLiveConfigOption[] = [];
-	for (const entry of raw) {
-		if (!entry || typeof entry !== 'object') continue;
-		const c = entry as Record<string, unknown>;
-		const id = asNonEmptyString(c.id);
-		const currentValue = asNonEmptyString(c.currentValue);
-		if (!id || !currentValue) continue;
-		const optionsRaw = Array.isArray(c.options) ? c.options : [];
-		const options: Array<{ value: string; name: string }> = [];
-		for (const opt of optionsRaw) {
-			if (!opt || typeof opt !== 'object') continue;
-			const o = opt as Record<string, unknown>;
-			if (typeof o.value === 'string') {
-				options.push({ value: o.value, name: asNonEmptyString(o.name) ?? o.value });
-			} else if (Array.isArray(o.options)) {
-				// Grouped ACP config options
-				for (const nested of o.options) {
-					if (!nested || typeof nested !== 'object') continue;
-					const n = nested as Record<string, unknown>;
-					if (typeof n.value === 'string') {
-						options.push({ value: n.value, name: asNonEmptyString(n.name) ?? n.value });
-					}
-				}
-			}
-		}
-		if (options.length > 0) {
-			out.push({
-				id,
-				name: asNonEmptyString(c.name) ?? id,
-				category: asNonEmptyString(c.category),
-				currentValue,
-				options,
-			});
-		}
-	}
-	return out;
 }
 
 export function buildAntigravityAcpArgs(
@@ -385,11 +286,11 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 			return callerProof !== undefined;
 		};
 		const reused = await this.tryReuseLease(ownerKey, identity, config, handlers, (existing) =>
-			shouldRecycleWarmAcpLeaseForSelection(existing, config)
-				? 'selection-reset-default'
-				: pooled
-					? (pooledRecycleReason(existing, config) ??
-						(canNowProveCaller(existing) ? 'caller-unproven' : undefined))
+			pooled
+				? (pooledRecycleReason(existing, config) ??
+					(canNowProveCaller(existing) ? 'caller-unproven' : undefined))
+				: shouldRecycleWarmAcpLeaseForSelection(existing, config)
+					? 'selection-reset-default'
 					: undefined
 		);
 		if (reused) {
@@ -469,6 +370,7 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 			feedsWorkbench: config.ompWorkbenchWarmRpc === true,
 			pooled,
 			idleSince: Date.now(),
+			notices: [],
 			revokeCallerProof: callerProof && (() => callerProof?.dispose()),
 			closedPromise: closedResolvers.promise,
 			resolveClosed: closedResolvers.resolve,
@@ -534,7 +436,11 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 			limitMs: lease.pooled ? ACP_SESSION_TIMEOUT_MS : undefined,
 		});
 		lease.providerSessionId = sessionId;
-		lease.record?.open(sessionId, response);
+		if (lease.record) {
+			lease.record.mode.onReport = (modeId) => this.reportTabMode(lease, modeId);
+			lease.record.open(sessionId, response);
+			await this.restoreTabMode(lease, lease.record);
+		}
 
 		const bootstrapped = parseAcpSessionBootstrap(response, lease.provider, lease.supportsFork);
 		lease.liveState = { ...lease.liveState, ...bootstrapped };
@@ -569,6 +475,106 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 		return sessionId;
 	}
 
+	/** Hears of the mode of every `acp` tab. Installed once, by the host. */
+	onTabMode?: (change: AcpTabModeChange) => void;
+	/**
+	 * The mode each `acp` tab is to be in when its next process opens the conversation: what
+	 * the user picked while none was running, or what the last process was in. A process that
+	 * closed for being idle must not put a tab that plans back to one that writes.
+	 */
+	private readonly tabModes = new Map<string, string>();
+
+	/**
+	 * The mode of an `acp` tab: what its open session says, or what the next one will be put
+	 * in. `offered` is there only while a session is open.
+	 */
+	getTabMode(tabId: string): { current?: string; offered?: readonly AcpModeChoice[] } {
+		const lease = this.leases.get(tabId);
+		const mode = lease?.providerSessionId ? lease.record?.mode : undefined;
+		return { current: mode?.current ?? this.tabModes.get(tabId), offered: mode?.offered };
+	}
+
+	/** Put an `acp` tab in a mode: now when its session is open, else when it opens. */
+	async setTabMode(agentId: string, tabId: string, modeId: string): Promise<void> {
+		const lease = this.leases.get(tabId);
+		const { record, providerSessionId } = lease ?? {};
+		if (!lease || !record || !providerSessionId) {
+			this.tabModes.set(tabId, modeId);
+			this.onTabMode?.({ agentId, tabId, modeId });
+			return;
+		}
+		if (record.mode.isHeld) {
+			throw new Error('A Read-Only message is running. Change the mode when it ends.');
+		}
+		if (!record.mode.offers(modeId)) {
+			throw new Error(`The agent does not offer the mode "${modeId}".`);
+		}
+		if (!(await this.changeMode(lease, record, modeId))) {
+			throw new Error('The agent did not change its mode.');
+		}
+	}
+
+	private changeMode(
+		lease: WarmAcpLease,
+		record: AcpSessionRecord,
+		modeId: string
+	): Promise<boolean> {
+		return record.mode.change(modeId, () =>
+			setAcpSessionMode(
+				acp,
+				lease.connection,
+				lease.providerSessionId!,
+				modeId,
+				ACP_SESSION_TIMEOUT_MS
+			)
+		);
+	}
+
+	private async restoreTabMode(lease: WarmAcpLease, record: AcpSessionRecord): Promise<void> {
+		const wanted = this.tabModes.get(lease.ownerKey);
+		if (!wanted) return;
+		let done = wanted === record.mode.current;
+		if (!done && record.mode.offers(wanted)) {
+			try {
+				done = await this.changeMode(lease, record, wanted);
+			} catch (error) {
+				if (!isAcpRefusal(error)) throw error;
+			}
+		}
+		this.tabModes.delete(lease.ownerKey);
+		if (!done) {
+			const { current } = record.mode;
+			lease.notices.push(
+				`The agent could not go to the mode "${wanted}" of this tab${current ? `, so it is in "${current}"` : ''}.`
+			);
+		}
+	}
+
+	private reportTabMode({ agentId, ownerKey: tabId }: WarmAcpLease, modeId: string): void {
+		this.onTabMode?.({ agentId, tabId, modeId });
+	}
+
+	/** Remember the mode of a conversation whose process ends, unless Read-Only set it. */
+	private keepTabMode({ ownerKey, record }: WarmAcpLease): void {
+		// Still there when the process ended before it could be put in that mode.
+		if (this.tabModes.has(ownerKey)) return;
+		const modeId = record?.mode.modeBeforeReadOnly ?? record?.mode.current;
+		if (modeId) this.tabModes.set(ownerKey, modeId);
+	}
+
+	override async closeTab(tabId: string): Promise<void> {
+		await super.closeTab(tabId);
+		this.tabModes.delete(tabId);
+	}
+
+	override async closeAgent(agentId: string): Promise<void> {
+		const tabIds = [...this.leases.values()]
+			.filter((lease) => lease.agentId === agentId)
+			.map((lease) => lease.ownerKey);
+		await super.closeAgent(agentId);
+		for (const tabId of tabIds) this.tabModes.delete(tabId);
+	}
+
 	async applyTurnSelection(lease: WarmAcpLease, config: ProcessConfig): Promise<void> {
 		if (!lease.providerSessionId || lease.closed) return;
 		const desiredModelId = config.modelId || lease.defaultModelId;
@@ -591,13 +597,7 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 		}
 		const desiredEffort = config.effort || lease.defaultEffort;
 		if (desiredEffort && desiredEffort !== lease.lastEffort) {
-			const effortOpt = lease.liveState.configOptions?.find(
-				(o) =>
-					o.category === 'thought_level' ||
-					o.id.includes('effort') ||
-					o.id.includes('thinking') ||
-					o.id.includes('reasoning')
-			);
+			const effortOpt = findAcpEffortOption(lease.liveState.configOptions);
 			if (effortOpt) {
 				try {
 					await this.setConfigOption(lease, effortOpt.id, desiredEffort);
@@ -677,11 +677,8 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 		if (kind === 'config_option_update') {
 			const configOptions = parseAcpConfigOptions(update.configOptions);
 			if (configOptions.length > 0) {
-				const modelOpt = configOptions.find((o) => o.category === 'model' || o.id === 'model');
-				const thoughtOpt = configOptions.find(
-					(o) =>
-						o.category === 'thought_level' || o.id.includes('effort') || o.id.includes('thinking')
-				);
+				const modelOpt = findAcpModelOption(configOptions);
+				const thoughtOpt = findAcpEffortOption(configOptions);
 				const patch: OmpLiveSessionState = {
 					configOptions,
 					...(modelOpt ? { modelId: modelOpt.currentValue } : {}),
@@ -1009,13 +1006,7 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 			case 'set_thinking_level': {
 				const level = asNonEmptyString(params?.level);
 				if (!level) throw new Error('level is required');
-				const thoughtOpt = lease.liveState.configOptions?.find(
-					(o) =>
-						o.category === 'thought_level' ||
-						o.id.includes('effort') ||
-						o.id.includes('thinking') ||
-						o.id.includes('reasoning')
-				);
+				const thoughtOpt = findAcpEffortOption(lease.liveState.configOptions);
 				if (!thoughtOpt)
 					throw new Error('This ACP agent does not advertise a thinking level option.');
 				return this.setConfigOption(lease, thoughtOpt.id, level);
@@ -1120,6 +1111,7 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 
 	protected override onChildExited(lease: WarmAcpLease): void {
 		clearTimeout(lease.idleTimer);
+		this.keepTabMode(lease);
 		this.revokeCallerProof(lease);
 	}
 
@@ -1136,6 +1128,7 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 
 	protected override onLeaseClosing(lease: WarmAcpLease): void {
 		clearTimeout(lease.idleTimer);
+		this.keepTabMode(lease);
 		this.revokeCallerProof(lease);
 		if (lease.providerSessionId) {
 			void (lease.connection.agent.request as (m: string, p: unknown) => Promise<unknown>)(

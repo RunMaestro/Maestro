@@ -8,12 +8,12 @@
  */
 
 import type { ClientConnection } from '@agentclientprotocol/sdk';
+import type { AcpModeChoice } from '../../../acp/capabilities';
 import { getAcpPreset } from '../../../acp/presets';
 import { asRecord, nonEmptyString } from '../../../typeGuards';
 import {
-	ACP_AUTH_REQUIRED_CODE,
 	AcpSetupError,
-	rpcErrorCode,
+	isAcpRefusal,
 	setAcpSessionMode,
 	type AcpSdk,
 	type AcpSetupProblem,
@@ -25,8 +25,10 @@ export type AcpTurnGuard = <T>(work: () => Promise<T>) => Promise<T>;
 export class AcpSessionMode {
 	/** The mode the session is in, as the agent last said. */
 	current?: string;
-	/** Ids of the modes the session offers. */
-	offered: readonly string[] = [];
+	/** The modes the session offers. */
+	offered: readonly AcpModeChoice[] = [];
+	/** Hears of every mode the session says it is in. */
+	onReport?: (modeId: string) => void;
 	/** What a Read-Only turn changed, until the session is in another mode again. */
 	private changed?: { readOnly: string; before: string };
 	private reports = 0;
@@ -38,8 +40,21 @@ export class AcpSessionMode {
 		const current = nonEmptyString(state?.currentModeId);
 		// Without the current mode there is nothing to go back to, so none can be offered.
 		if (!current || !Array.isArray(state?.availableModes)) return;
-		this.offered = state.availableModes.flatMap((mode) => nonEmptyString(asRecord(mode)?.id) ?? []);
+		this.offered = state.availableModes.flatMap((mode) => {
+			const { id, name } = asRecord(mode) ?? {};
+			const modeId = nonEmptyString(id);
+			return modeId ? { id: modeId, name: nonEmptyString(name) ?? modeId } : [];
+		});
 		this.report(current);
+	}
+
+	offers(modeId: string): boolean {
+		return this.offered.some(({ id }) => id === modeId);
+	}
+
+	/** A Read-Only turn is running, and ends if the mode changes. */
+	get isHeld(): boolean {
+		return this.held !== undefined;
 	}
 
 	/** The session is in this mode now. */
@@ -49,6 +64,7 @@ export class AcpSessionMode {
 		// Whoever left the read-only mode chose the new one, so nothing is left to undo.
 		if (this.changed && this.changed.readOnly !== modeId) this.changed = undefined;
 		if (this.held && this.held.modeId !== modeId) this.held.fail(leftReadOnly(modeId));
+		this.onReport?.(modeId);
 	}
 
 	/** Enter the read-only mode, and remember the mode it replaces. */
@@ -124,7 +140,7 @@ export async function applyAcpTurnMode(
 	if (!modeId) {
 		throw new AcpSetupError('read-only-unavailable', 'Maestro knows no read-only mode for it');
 	}
-	if (!mode.offered.includes(modeId)) {
+	if (!mode.offers(modeId)) {
 		throw new AcpSetupError('read-only-unavailable', `it does not offer its "${modeId}" mode`);
 	}
 	const entered = await orRefuse(
@@ -142,8 +158,7 @@ async function orRefuse<T>(problem: AcpSetupProblem, change: Promise<T>): Promis
 	try {
 		return await change;
 	} catch (error) {
-		const code = rpcErrorCode(error);
-		if (code === undefined || code === ACP_AUTH_REQUIRED_CODE) throw error;
+		if (!isAcpRefusal(error)) throw error;
 		throw new AcpSetupError(problem, 'it refused the change of mode', error);
 	}
 }

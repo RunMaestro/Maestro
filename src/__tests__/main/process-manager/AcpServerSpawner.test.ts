@@ -877,11 +877,153 @@ describe('the persistent process of an acp chat tab', () => {
 		agent.promptUpdates = [{ sessionUpdate: 'usage_update', used: 1, size: 100 }];
 		const onAcpSession = vi.fn();
 		await desktop(agent).turn('tab-1', { onAcpSession });
+		const opened = { modes: [{ id: 'ask', name: 'Ask' }], models: [], efforts: [] };
 
 		expect(onAcpSession.mock.calls).toEqual([
-			[expect.objectContaining({ protocolVersion: 1 }), { modes: ['ask'] }],
-			[expect.objectContaining({ protocolVersion: 1 }), { modes: ['ask'], usage: true }],
+			[expect.objectContaining({ protocolVersion: 1 }), { ...opened }],
+			[expect.objectContaining({ protocolVersion: 1 }), { ...opened, usage: true }],
 		]);
+		await warmAcpSessionManager.closeTab('tab-1');
+	});
+});
+
+const select = (id: string, category: string, values: string[]) => ({
+	id,
+	name: id,
+	category,
+	type: 'select',
+	currentValue: values[0],
+	options: values.map((value) => ({ value, name: value })),
+});
+
+describe.each([
+	['a process per turn', false],
+	['a warm process', true],
+])('the model and effort of an acp turn on %s', (_label, warm) => {
+	beforeEach(() => {
+		mockSpawn.mockReset();
+		harnessInteractionBroker.closeAll();
+	});
+	afterEach(async () => {
+		await warmAcpSessionManager.closeAll();
+	});
+
+	/** Run these turns one after another, on an agent that never needs a second process. */
+	async function run(agent: FakeAcpAgent, ...turns: Partial<ProcessConfig>[]) {
+		const h = harness(agent);
+		const exits: number[] = [];
+		const notices: string[] = [];
+		h.emitter.on('exit', (_sessionId, code: number) => exits.push(code));
+		h.emitter.on('stderr', (_sessionId, text: string) => notices.push(text));
+		for (const [index, turn] of turns.entries()) {
+			h.spawner.spawn(
+				h.config({
+					toolType: 'acp',
+					command: 'gemini',
+					acpPresetId: 'gemini-cli',
+					permissionMode: 'full',
+					persistentNativeProcess: warm,
+					...(index ? { agentSessionId: 'acp-session' } : {}),
+					...turn,
+				})
+			);
+			await vi.waitFor(() => expect(exits).toHaveLength(index + 1), { interval: 5 });
+		}
+		expect(exits.every((code) => code === 0)).toBe(true);
+		return { notices };
+	}
+	/** Each setting the client sent, and where the prompts were. */
+	const settings = (agent: FakeAcpAgent) =>
+		agent
+			.sentCalls()
+			.filter((call) => /set_config_option|set_model|prompt/.test(call.method ?? ''))
+			.map(({ params }) => params?.value ?? params?.modelId ?? 'prompt');
+	const withOptions = () => {
+		const agent = new FakeAcpAgent(false);
+		agent.sessionFields = {
+			configOptions: [
+				select('llm', 'model', ['fast', 'smart']),
+				select('reasoning', 'thought_level', ['low', 'high']),
+			],
+		};
+		return agent;
+	};
+
+	it('sets both before the prompt', async () => {
+		const agent = withOptions();
+		const { notices } = await run(agent, { modelId: 'smart', effort: 'high' });
+		expect(settings(agent)).toEqual(['smart', 'high', 'prompt']);
+		expect(notices).toEqual([]);
+	});
+
+	it('sends nothing for what the session already has', async () => {
+		const agent = withOptions();
+		await run(agent, { modelId: 'fast' });
+		expect(settings(agent)).toEqual(['prompt']);
+	});
+
+	it('uses the older model request for an agent without a model option', async () => {
+		const agent = new FakeAcpAgent(false);
+		agent.sessionFields = {
+			models: {
+				currentModelId: 'fast',
+				availableModels: [
+					{ modelId: 'fast', name: 'Fast' },
+					{ modelId: 'smart', name: 'Smart' },
+				],
+			},
+		};
+		await run(agent, { modelId: 'smart' });
+		expect(settings(agent)).toEqual(['smart', 'prompt']);
+	});
+
+	it.each([
+		['no longer offers', {}, 'retired', /does not offer the model "retired".* the model "fast"/],
+		[
+			'refuses',
+			{ settingAnswer: { code: -32603, message: 'Not in your plan' } },
+			'smart',
+			/refused \("Not in your plan"\) the model "smart".* the model "fast"/,
+		],
+	])('runs and says so when the agent %s the saved model', async (_name, fields, modelId, said) => {
+		const agent = Object.assign(withOptions(), fields);
+		const { notices } = await run(agent, { modelId });
+		expect(settings(agent).at(-1)).toBe('prompt');
+		expect(notices).toEqual([expect.stringMatching(said)]);
+	});
+
+	if (!warm) return;
+
+	it('tells a lost model once, and again for another one', async () => {
+		const agent = withOptions();
+		const { notices } = await run(
+			agent,
+			{ modelId: 'retired' },
+			{ modelId: 'retired' },
+			{ modelId: 'gone' }
+		);
+		expect(notices).toEqual([
+			expect.stringContaining('"retired"'),
+			expect.stringContaining('"gone"'),
+		]);
+	});
+
+	it('goes back to the own model of the agent when the tab names none', async () => {
+		const agent = withOptions();
+		await run(agent, { modelId: 'smart' }, {}, {});
+		expect(settings(agent)).toEqual(['smart', 'prompt', 'fast', 'prompt', 'prompt']);
+	});
+
+	it('keeps a model that the agent chose after Maestro set one', async () => {
+		const agent = withOptions();
+		agent.promptUpdates = [
+			{
+				sessionUpdate: 'config_option_update',
+				configOptions: [select('llm', 'model', ['third', 'fast', 'smart'])],
+			} as never,
+		];
+		await run(agent, { modelId: 'smart' }, {});
+		expect(settings(agent)).toEqual(['smart', 'prompt', 'prompt']);
 	});
 });
 
@@ -910,6 +1052,8 @@ describe.each([
 	});
 	afterEach(async () => {
 		await warmAcpSessionManager.closeAll();
+		// The mode of a tab outlives its process, so only closing the tab forgets it.
+		await warmAcpSessionManager.closeTab('tab-acp-permission');
 	});
 
 	const CANCELLED = { outcome: { outcome: 'cancelled' } };
@@ -1069,6 +1213,56 @@ describe.each([
 			'prompt',
 			'prompt',
 		]);
+	});
+
+	describe('the mode the user picks for the tab', () => {
+		const TAB = 'tab-acp-permission';
+		const pick = (modeId: string) => warmAcpSessionManager.setTabMode('agent-1', TAB, modeId);
+		const inMode = () => warmAcpSessionManager.getTabMode(TAB).current;
+
+		it('changes at once while the process is up, and only to a mode it offers', async () => {
+			const agent = new FakeAcpAgent(false);
+			agent.sessionFields = MODES;
+			await start(agent, { permissionMode: 'full' }).exited;
+			expect(inMode()).toBe('auto');
+
+			await pick('read-only');
+			expect(modeCalls(agent)).toEqual(['prompt', 'read-only']);
+			expect(inMode()).toBe('read-only');
+			await expect(pick('nonsense')).rejects.toThrow('does not offer');
+		});
+
+		it('keeps the old mode when the agent stays in it', async () => {
+			const agent = Object.assign(new FakeAcpAgent(false), {
+				sessionFields: MODES,
+				modeAnswer: { staysIn: 'auto' },
+			});
+			await start(agent, { permissionMode: 'full' }).exited;
+			await expect(pick('read-only')).rejects.toThrow('did not change');
+			expect(inMode()).toBe('auto');
+		});
+
+		it('waits for the process to start, and outlives it', async () => {
+			const [first, second] = [new FakeAcpAgent(false), new FakeAcpAgent(false)];
+			first.sessionFields = second.sessionFields = MODES;
+			await pick('read-only');
+			const h = start(first, { permissionMode: 'full' });
+			await h.exited;
+			expect(modeCalls(first)).toEqual(['read-only', 'prompt']);
+
+			first.exit(1);
+			await vi.waitFor(
+				() => expect(warmAcpSessionManager.getLeaseBySessionOrTab(TAB, TAB)).toBeUndefined(),
+				{ interval: 5 }
+			);
+			mockSpawn.mockReturnValue(second);
+			h.spawn({ permissionMode: 'full', agentSessionId: 'acp-session' });
+			await vi.waitFor(() => expect(modeCalls(second)).toEqual(['read-only', 'prompt']), {
+				interval: 5,
+			});
+			await warmAcpSessionManager.closeTab(TAB);
+			expect(inMode()).toBeUndefined();
+		});
 	});
 
 	it('keeps the conversation of a turn it refused', async () => {

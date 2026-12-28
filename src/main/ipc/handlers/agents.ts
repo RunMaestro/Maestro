@@ -23,7 +23,12 @@ import { resolveLiveAgentAccountDir } from '../../agents/provider-account-dirs';
 import { readCodexAccountAccess } from '../../agents/codex-model-access';
 import type { CodexAccountAccess } from '../../../shared/codexCyberAccess';
 import type { AgentCapabilitiesSnapshotMap } from '../../../shared/agentCapabilities';
-import { capabilityProviderId, type CapabilitySubject } from '../../../shared/acp/capabilities';
+import {
+	capabilityProviderId,
+	observedSessionOf,
+	type CapabilityAgent,
+	type CapabilitySubject,
+} from '../../../shared/acp/capabilities';
 import { probeRemoteMaestroP, ensureRemoteMaestroPProbed } from '../../agents/probeRemoteMaestroP';
 import { discoverCodexSkills, type CodexSkillsRemote } from '../../agents/codex-skills';
 import {
@@ -1396,11 +1401,13 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 			}
 			const provider = agentConfigsStore.get('configs', {})[request.providerId] ?? {};
 			let selection: AgentDiscoverySelection;
+			let agent: CapabilityAgent | undefined;
 			if (source.kind === 'agent') {
 				const session = sessionsStore?.get('sessions', []).find((s) => s.id === source.sessionId);
 				if (!session || session.toolType !== request.providerId) {
 					return unavailable('missing-context');
 				}
+				agent = session;
 				selection = {
 					cwd: session.cwd,
 					customPath: session.customPath,
@@ -1454,6 +1461,14 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 						? effort
 						: undefined
 				)?.trim() || undefined;
+			// An ACP agent's lists come from its last session, on any host. Never run its program.
+			if (request.providerId === 'acp') {
+				const offered = observedSessionOf(agent);
+				const options = [...((optionKey === 'model' ? offered?.models : offered?.efforts) ?? [])];
+				return options.length
+					? { status: 'discovered', options, configuredValue }
+					: unavailable('discovery-unavailable');
+			}
 			const ssh = selection.sessionSshRemoteConfig;
 			if (
 				ssh !== undefined &&

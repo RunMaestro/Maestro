@@ -4,6 +4,8 @@ import {
 	installAcpRecordSource,
 	recordAcpCapabilities,
 } from '../../../main/agents/acp-capabilities';
+import { discoverAgentModels } from '../../../main/agents/model-discovery';
+import { ACP_MODELS_REFRESH_MESSAGE } from '../../../shared/agentModelsRefresh';
 import { capabilitySnapshots } from '../../../main/agents/capability-snapshot';
 import { getAgentCapabilities } from '../../../main/agents/capabilities';
 import { acpLaunchId, setAcpRecordSource } from '../../../shared/acp/capabilities';
@@ -61,6 +63,27 @@ describe('recordAcpCapabilities', () => {
 		}
 	});
 
+	it('lists the models each agent offered, and never probes for them', async () => {
+		installAcpRecordSource();
+		try {
+			const getAgentDetector = vi.fn(() => null);
+			const list = (agent?: object, forceRefresh = false) =>
+				discoverAgentModels(
+					{ getAgentDetector, getSshRemote: () => undefined },
+					{ agentId: 'acp', forceRefresh, agent: agent && { toolType: 'acp', ...agent } }
+				);
+			recordAcpCapabilities(OPENCODE, OPENCODE_INITIALIZE, { models: ['fast', 'smart'] });
+
+			await expect(list(OPENCODE)).resolves.toEqual(['fast', 'smart']);
+			await expect(list(COPILOT)).resolves.toEqual([]);
+			await expect(list()).rejects.toThrow(/Name the agent/);
+			await expect(list(OPENCODE, true)).rejects.toThrow(ACP_MODELS_REFRESH_MESSAGE);
+			expect(getAgentDetector).not.toHaveBeenCalled();
+		} finally {
+			setAcpRecordSource(undefined);
+		}
+	});
+
 	it('survives a restart, and saves no argument or environment value', () => {
 		const settings = {
 			customPath: 'agent',
@@ -88,7 +111,7 @@ describe('recordAcpCapabilities', () => {
 
 	it('withdraws Read-Only when a later session does not report the mode', () => {
 		const settings = { customPath: 'codex-acp', acpPresetId: 'codex-acp' };
-		recordAcpCapabilities(settings, {}, { modes: ['read-only'] });
+		recordAcpCapabilities(settings, {}, { modes: [{ id: 'read-only', name: 'Read Only' }] });
 		const next = recordAcpCapabilities(settings, {}, { usage: true });
 		expect(next.negotiated.supportsReadOnlyMode).toBe(false);
 		expect(next.observed.modes).toBeUndefined();
@@ -113,7 +136,10 @@ describe('recordAcpCapabilities', () => {
 
 	it('reads the read-only mode from the preset', () => {
 		const settings = { customPath: 'codex-acp', acpPresetId: 'codex-acp' };
-		const modes = ['read-only', 'auto'];
+		const modes = [
+			{ id: 'read-only', name: 'Read Only' },
+			{ id: 'auto', name: 'Auto' },
+		];
 		expect(recordAcpCapabilities(settings, {}, { modes }).negotiated.supportsReadOnlyMode).toBe(
 			true
 		);

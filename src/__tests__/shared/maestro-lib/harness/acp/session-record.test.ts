@@ -62,7 +62,7 @@ describe('AcpSessionRecord', () => {
 		record.open(SESSION, {});
 		observe(record, spent(5, 'EUR'));
 		expect(record.takeUsage()).toEqual({ contextUsed: 10, contextWindow: 100 });
-		expect(record.observed).toEqual({ usage: true });
+		expect(record.observed).toEqual({ usage: true, models: [], efforts: [] });
 	});
 
 	it('ignores the updates of another session', () => {
@@ -85,10 +85,29 @@ describe('AcpSessionRecord', () => {
 		const record = new AcpSessionRecord();
 		record.open(SESSION, {
 			modes: { currentModeId: 'ask', availableModes: [{ id: 'ask' }, { id: 'plan' }, {}] },
-			configOptions: [{ id: 'llm', category: 'model' }],
+			configOptions: [
+				{
+					id: 'llm',
+					name: 'Model',
+					category: 'model',
+					type: 'select',
+					currentValue: 'fast',
+					options: [
+						{ value: 'fast', name: 'Fast' },
+						{ value: 'smart', name: 'Smart' },
+					],
+				},
+			],
 		});
 		const opened = record.observed;
-		expect(opened).toEqual({ modes: ['ask', 'plan'], modelSelection: true });
+		expect(opened).toEqual({
+			modes: [
+				{ id: 'ask', name: 'ask' },
+				{ id: 'plan', name: 'plan' },
+			],
+			models: ['fast', 'smart'],
+			efforts: [],
+		});
 
 		observe(record, spent(1));
 		expect(record.observed).toEqual({ ...opened, usage: true, cost: true });

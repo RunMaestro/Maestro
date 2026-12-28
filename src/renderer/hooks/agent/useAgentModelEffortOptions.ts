@@ -25,9 +25,15 @@ import {
 	isCodexCyberAccessProgram,
 	type CodexAccountAccess,
 } from '../../../shared/codexCyberAccess';
+import { acpSnapshotKey, type CapabilityAgent } from '../../../shared/acp/capabilities';
 import { useCodexModelAccess } from './useCodexModelAccess';
+import { useCapabilitySnapshotStore } from '../../stores/capabilitySnapshotStore';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
-import { describeModelsRefresh, summarizeModelsRefresh } from '../../../shared/agentModelsRefresh';
+import {
+	ACP_MODELS_REFRESH_MESSAGE,
+	describeModelsRefresh,
+	summarizeModelsRefresh,
+} from '../../../shared/agentModelsRefresh';
 import { useDebouncedValue } from '../utils/useThrottle';
 import { antigravitySdkSelection } from '../../../shared/antigravityModels';
 
@@ -67,6 +73,26 @@ export interface AgentModelEffortOptions {
 	effortStatus: AgentDiscoveryResult['status'];
 }
 
+const NOTHING_OFFERED: readonly string[] = [];
+
+/**
+ * What one ACP agent offered in its last session. It comes from the capability snapshot, so
+ * the lists change in the picker as soon as the agent reports others.
+ */
+function useAcpSessionOptions(agent: Partial<CapabilityAgent> | null | undefined) {
+	const key = agent?.toolType === 'acp' ? acpSnapshotKey(agent as CapabilityAgent) : undefined;
+	const observed = useCapabilitySnapshotStore((s) =>
+		key ? s.capabilitySnapshots[key]?.acp?.observed : undefined
+	);
+	const loaded = useCapabilitySnapshotStore((s) => s.capabilitySnapshotsLoaded);
+	const models = observed?.models ?? NOTHING_OFFERED;
+	const efforts = observed?.efforts ?? NOTHING_OFFERED;
+	return useMemo(
+		() => ({ models: [...models], efforts: [...efforts], loaded }),
+		[models, efforts, loaded]
+	);
+}
+
 /**
  * Fetch available models, effort levels, and agent-level defaults for an agent.
  *
@@ -78,19 +104,18 @@ export interface AgentModelEffortOptions {
  * @param agent - The agent's own fields that narrow the model list. A Codex
  *   agent with a Daybreak program is offered only the models its account's
  *   `models_cache.json` says accept that program: any other model fails every
- *   turn ("Daybreak is unavailable for model ...").
+ *   turn ("Daybreak is unavailable for model ..."). An ACP agent needs it for any list
+ *   at all, because its models belong to the program it runs.
  */
 export function useAgentModelEffortOptions(
 	agentId?: string,
 	/** Memoized selected context. Grok never discovers from a provider ID alone. */
 	context?: AgentDiscoveryRequest['context'],
-	/** The agent whose Codex Cyber Access setting narrows the model list. */
-	agent?: {
-		cyberAccessProgram?: string;
-		customEnvVars?: Record<string, string>;
-		sessionSshRemoteConfig?: { enabled?: boolean } | null;
-	} | null
+	/** The agent whose Codex Cyber Access setting, or whose ACP session, decides the list. */
+	agent?: (Partial<CapabilityAgent> & { cyberAccessProgram?: string }) | null
 ): AgentModelEffortOptions {
+	const isAcp = agentId === 'acp';
+	const acp = useAcpSessionOptions(isAcp ? agent : null);
 	const scopedContext = agentId === 'grok' ? context : undefined;
 	const debouncedContext = useDebouncedValue(scopedContext, 300);
 	// Legacy requests have no context, even while a prior Grok context is debouncing.
@@ -131,7 +156,7 @@ export function useAgentModelEffortOptions(
 		setDefaultEffort('');
 		setModelStatus('unavailable');
 		setEffortStatus('unavailable');
-		if (!agentId || (agentId === 'grok' && discoveryContext !== scopedContext)) return;
+		if (!agentId || isAcp || (agentId === 'grok' && discoveryContext !== scopedContext)) return;
 		const generation = forcedModelsGenerationRef.current;
 		const superseded = () => stale || forcedModelsGenerationRef.current !== generation;
 
@@ -207,7 +232,7 @@ export function useAgentModelEffortOptions(
 		return () => {
 			stale = true;
 		};
-	}, [agentId, discoveryContext, scopedContext]);
+	}, [agentId, isAcp, discoveryContext, scopedContext]);
 
 	// A forced discovery anywhere (Settings, another picker, the CLI) carries
 	// the fresh list. Without this a picker that stays mounted - the composer
@@ -227,6 +252,14 @@ export function useAgentModelEffortOptions(
 	const refreshModels = useCallback(async () => {
 		const target = agentId;
 		if (!target) return;
+		if (target === 'acp') {
+			notifyCenterFlash({
+				message: 'The agent reports its own models',
+				detail: ACP_MODELS_REFRESH_MESSAGE,
+				color: 'theme',
+			});
+			return;
+		}
 		const targetContext = scopedContext;
 		// Grok never discovers from a provider ID alone.
 		if (target === 'grok' && !targetContext) return;
@@ -289,6 +322,23 @@ export function useAgentModelEffortOptions(
 			hiddenModelsNote: describeHiddenCodexModels(...args)?.note ?? null,
 		};
 	}, [models, codexAccess, program]);
+
+	if (isAcp) {
+		return {
+			models: acp.models,
+			hiddenModelsNote: null,
+			codexAccess: null,
+			efforts: acp.efforts,
+			// The provider has no settings of its own: without a choice the agent decides.
+			defaultModel: '',
+			defaultEffort: '',
+			loaded: acp.loaded,
+			refreshModels,
+			refreshingModels: false,
+			modelStatus: acp.models.length ? 'discovered' : 'unavailable',
+			effortStatus: acp.efforts.length ? 'discovered' : 'unavailable',
+		};
+	}
 
 	// Hide the previous account's lists on the render that changes context,
 	// before the effect has a chance to clear them or a consumer validates a pick.

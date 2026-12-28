@@ -27,6 +27,7 @@ import {
 	applyAcpTurnMode,
 	type AcpTurnGuard,
 } from '../../../shared/maestro-lib/harness/acp/session-mode';
+import { applyAcpTurnSelection } from '../../../shared/maestro-lib/harness/acp/session-selection';
 import {
 	ACP_NO_COMMAND_MESSAGE,
 	acpContextLostNotice,
@@ -117,6 +118,8 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 	/** What the open session told outside its answers. Only `acp` keeps one. */
 	private record?: AcpSessionRecord;
 	private reported?: AcpSessionRecord['observed'];
+	/** What to tell the user before the answer, once the transcript of this turn has begun. */
+	protected readonly notices: string[] = [];
 	protected providerSessionId?: string;
 	protected capabilities: HarnessControlCapabilities;
 	/** True for `acp`: a failure ends the turn, because there is no other transport. */
@@ -256,6 +259,25 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 		});
 	}
 
+	/** Set the model and effort this turn asks for. What it cannot have is told in the transcript. */
+	protected async applySelection(
+		sdk: AcpSdk,
+		connection: ClientConnection,
+		sessionId: string,
+		record: AcpSessionRecord
+	): Promise<void> {
+		const { modelId, effort, acpPresetId: presetId } = this.config;
+		const notices = await applyAcpTurnSelection(sdk, connection, {
+			sessionId,
+			record,
+			modelId,
+			effort,
+			presetId,
+			limitMs: ACP_SESSION_TIMEOUT_MS,
+		});
+		this.notices.push(...notices);
+	}
+
 	protected abstract interrupt(): Promise<void>;
 	protected abstract kill(options?: { sync?: boolean; shutdown?: boolean }): Promise<void>;
 
@@ -307,6 +329,9 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 				agentInfo,
 			})
 		);
+		for (const text of this.notices.splice(0)) {
+			this.forwardLine(JSON.stringify({ type: 'acp.notice', sessionId, text }));
+		}
 	}
 
 	protected async runPrompt(
@@ -420,6 +445,8 @@ class AcpTurn extends AcpTurnBase {
 		if (this.finishIfCancelled()) return;
 		this.providerSessionId = sessionId;
 		const guard = await this.applyMode(sdk, this.connection, sessionId, record);
+		if (this.finishIfCancelled()) return;
+		if (record) await this.applySelection(sdk, this.connection, sessionId, record);
 		if (this.finishIfCancelled()) return;
 		this.emitAcpInit(sessionId, initialized.agentInfo);
 		if (this.finishIfCancelled()) return;
@@ -536,28 +563,28 @@ class WarmAcpTurn extends AcpTurnBase {
 		if (await this.cleanupIfCancelled()) return;
 		this.providerSessionId = providerSessionId;
 
-		await warmAcpSessionManager.applyTurnSelection(lease, config);
-		if (await this.cleanupIfCancelled()) return;
-
 		const sdk = await import('@agentclientprotocol/sdk');
+		if (!lease.record) {
+			await warmAcpSessionManager.applyTurnSelection(lease, config);
+			if (await this.cleanupIfCancelled()) return;
+		}
 		const guard = await this.applyMode(sdk, lease.connection, providerSessionId, lease.record);
 		if (lease.record?.mode.current) {
 			lease.liveState = { ...lease.liveState, currentModeId: lease.record.mode.current };
 		}
 		if (await this.cleanupIfCancelled()) return;
-
-		this.emitAcpInit(providerSessionId, lease.initialized?.agentInfo);
 		// The renderer says so itself when the session id changes. An agent that counts its
 		// sessions per process can give the new one the old id, which looks like a resume.
 		if (this.startedOver && providerSessionId === config.agentSessionId) {
-			this.forwardLine(
-				JSON.stringify({
-					type: 'acp.notice',
-					sessionId: providerSessionId,
-					text: acpContextLostNotice(config.acpPresetId),
-				})
-			);
+			this.notices.push(acpContextLostNotice(config.acpPresetId));
 		}
+		this.notices.push(...lease.notices.splice(0));
+		if (lease.record) {
+			await this.applySelection(sdk, lease.connection, providerSessionId, lease.record);
+			if (await this.cleanupIfCancelled()) return;
+		}
+
+		this.emitAcpInit(providerSessionId, lease.initialized?.agentInfo);
 
 		await this.runPrompt(sdk, lease.connection, providerSessionId, lease.record, guard);
 	}
