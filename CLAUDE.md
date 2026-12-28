@@ -529,7 +529,7 @@ Some domains keep their index lines in their own guide, under `## Commonly-reimp
 - **Hiding a switched-off Encore Feature's prompts and template variables:** `isPromptAvailable()` in `src/shared/promptDefinitions.ts`; `availableTemplateVariables()` in `src/shared/templateVariables.ts`, read through `useAvailableTemplateVariables()` in `src/renderer/hooks/input/useAvailableTemplateVariables.ts`
 - **How much of the keyboard the user has mastered:** `collectBoundShortcuts()`, `countUsedBoundShortcuts()` in `src/renderer/constants/keyboardMastery.ts`
 - **Arrow-key navigation over a list or grid:** `useListNavigation()` in `src/renderer/hooks/keyboard/useListNavigation.ts`; `useGridColumnCount()` in `src/renderer/hooks/ui/useGridColumnCount.ts`; `handleTablistKeyDown()` in `src/renderer/utils/tablistKeys.ts`
-- **Cmd/Ctrl+Shift+[ / ] on a surface with its own tabs:** `useBracketTabCycle()` (a list of tabs) or `useBracketCycle()` (any other step) in `src/renderer/hooks/utils/useBracketTabCycle.ts`; never a hand-rolled keydown listener (a source-scan test fails on one).
+- **Cmd/Ctrl+Shift+[ / ] on a surface with its own tabs:** `useBracketTabCycle()` (a list of tabs) or `useBracketCycle()` (any other step) in `src/renderer/hooks/utils/useBracketTabCycle.ts`; never a hand-rolled listener (a source-scan test fails on one).
 - **Bare `+` / `-` / `0` zoom on a surface:** `useScaleShortcuts(control, { enabled })` in `src/renderer/hooks/ui/useScaleShortcuts.ts`
 - **Keyboard navigation in a `<DualPaneFileEditor>` list:** built in: Up/Down walk the visible rows, Backspace/Delete raise `onDeleteItem`; pass `autoFocusList`, bump `listFocusToken` after a delete
 
@@ -542,6 +542,7 @@ Some domains keep their index lines in their own guide, under `## Commonly-reimp
 - **"How this works" text for a surface:** `<HelpHoverIcon>` in `src/renderer/components/ui/HelpHoverIcon.tsx`
 - **The computer a terminal's shell is on:** `<TerminalComputerBadge>` in `src/renderer/components/ui/TerminalComputerBadge.tsx`, `terminalTabComputer()` in `src/renderer/utils/terminalTabHelpers.ts`
 - **A round count on an icon's corner:** `<CornerCountBadge>` in `src/renderer/components/ui/CornerCountBadge.tsx`
+- **A collapsed panel's reopen rail:** `<CollapsedPanelRail>` in `src/renderer/components/ui/CollapsedPanelRail.tsx`
 - **A heading over a run of rows:** `<SectionHeader>` in `src/renderer/components/ui/SectionHeader.tsx`
 - **Tiny uppercase state chip:** `<MiniBadge>` in `src/renderer/components/ui/MiniBadge.tsx`
 - **Maestro's outward links (website, Discord, docs, swag shop, privacy):** `MAESTRO_LINKS`, `DiscordIcon` in `src/renderer/components/ui/MaestroLinks.tsx`
@@ -645,7 +646,7 @@ Some domains keep their index lines in their own guide, under `## Commonly-reimp
 
 If your use case does NOT match an existing utility, prefer extending the canonical file over creating a new one. If you genuinely need something new, add the full entry to [CANONICAL-UTILITIES.md](docs/agent-guides/CANONICAL-UTILITIES.md) and a one-line index entry above so the next person can find it.
 
-The tracker at [DEDUP-TRACKER.md](docs/agent-guides/DEDUP-TRACKER.md) lists all known duplication findings.
+Known duplication: [DEDUP-TRACKER.md](docs/agent-guides/DEDUP-TRACKER.md).
 
 ---
 

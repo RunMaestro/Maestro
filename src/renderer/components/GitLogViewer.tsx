@@ -1,6 +1,8 @@
 import { useState, useMemo, useEffect, useRef, useCallback, memo } from 'react';
-import { GitCommit, GitBranch, Tag, List, Network } from 'lucide-react';
+import { GitCommit, GitBranch, Tag, List, Network, PanelRightClose } from 'lucide-react';
+import { CollapsedPanelRail, COLLAPSED_PANEL_RAIL_WIDTH } from './ui/CollapsedPanelRail';
 import { FilterInput } from './ui/FilterInput';
+import { GhostIconButton } from './ui/GhostIconButton';
 import { ShortcutKeys } from './ui/ShortcutKeys';
 import { Keycap } from './ui/Keycap';
 import { GitViewerShell } from './shared/GitViewerShell';
@@ -13,6 +15,7 @@ import { getBasename } from '../../shared/formatters';
 import { GitFilePathHeader } from './GitFilePathHeader';
 import { useListNavigation } from '../hooks/keyboard/useListNavigation';
 import { useEventListener } from '../hooks/utils/useEventListener';
+import { usePersistedToggle } from '../hooks/ui/usePersistedToggle';
 import { formatShortcutKeys } from '../utils/shortcutFormatter';
 import { safeStorageGet, safeStorageSet } from '../utils/safeLocalStorage';
 import { generateDiffViewStyles } from '../utils/markdownConfig';
@@ -35,6 +38,7 @@ import {
 import 'react-diff-view/style/index.css';
 
 const VIEW_MODE_STORAGE_KEY = 'maestro:gitLogViewer:viewMode';
+const DETAILS_COLLAPSED_STORAGE_KEY = 'maestro:gitLogViewer:detailsCollapsed';
 const COMMIT_FETCH_LIMIT = 200;
 type ViewMode = 'list' | 'graph';
 
@@ -108,6 +112,11 @@ export const GitLogViewer = memo(function GitLogViewer({
 			return VIEW_MODES[Math.min(Math.max(next, 0), VIEW_MODES.length - 1)];
 		});
 	}, true);
+	// One preference for both views: a user who folds the details away to read the
+	// graph wants the room in the list too.
+	const { value: detailsCollapsed, setValue: setDetailsCollapsed } = usePersistedToggle(
+		DETAILS_COLLAPSED_STORAGE_KEY
+	);
 	const [graphNodes, setGraphNodes] = useState<GitGraphNode[]>([]);
 	// Initialised to true so the first frame after toggling to graph view shows
 	// the spinner instead of flashing "No commits found" before the effect fires.
@@ -274,8 +283,11 @@ export const GitLogViewer = memo(function GitLogViewer({
 		[visibleEntries, graphNodes, setSelectedIndex]
 	);
 
-	// Auto-load diff for selected commit (priority: graph-only selection, else list selection)
+	// Auto-load diff for selected commit (priority: graph-only selection, else list selection).
+	// Nothing shows the diff while the details are collapsed, so stepping through
+	// commits runs no git; expanding re-runs this for the commit then selected.
 	useEffect(() => {
+		if (detailsCollapsed) return;
 		if (graphSelected) {
 			loadCommitDiff(graphSelected.hash);
 			return;
@@ -283,7 +295,7 @@ export const GitLogViewer = memo(function GitLogViewer({
 		if (visibleEntries.length > 0 && visibleEntries[selectedIndex]) {
 			loadCommitDiff(visibleEntries[selectedIndex].hash);
 		}
-	}, [selectedIndex, visibleEntries, loadCommitDiff, graphSelected]);
+	}, [selectedIndex, visibleEntries, loadCommitDiff, graphSelected, detailsCollapsed]);
 
 	// Effective commit displayed on the right side: graph-clicked commit overrides list selection.
 	const displayedCommit: {
@@ -690,10 +702,13 @@ export const GitLogViewer = memo(function GitLogViewer({
 		>
 			{/* Content */}
 			<div className="flex-1 flex overflow-hidden">
-				{/* Left side: Commit list OR graph (graph gets more room for lanes) */}
+				{/* Left side: Commit list OR graph (graph gets more room for lanes).
+				    Takes the whole width while the details are collapsed. */}
 				<div
 					ref={listRef}
-					className={`${viewMode === 'graph' ? 'w-3/5' : 'w-2/5'} border-r overflow-y-auto overflow-x-auto`}
+					className={`${
+						detailsCollapsed ? 'flex-1 min-w-0' : viewMode === 'graph' ? 'w-3/5' : 'w-2/5'
+					} border-r overflow-y-auto overflow-x-auto`}
 					style={{ borderColor: theme.colors.border }}
 				>
 					{viewMode === 'graph' ? (
@@ -831,114 +846,153 @@ export const GitLogViewer = memo(function GitLogViewer({
 					)}
 				</div>
 
-				{/* Right side: Commit details & diff */}
-				<div className="flex-1 overflow-y-auto">
-					{displayedCommit && (
-						<div className="p-6">
-							{/* Commit header */}
-							<div className="mb-6">
-								<h3 className="text-lg font-semibold mb-2" style={{ color: theme.colors.textMain }}>
-									{displayedCommit.subject}
-								</h3>
-								<div
-									className="flex items-center gap-4 text-sm"
-									style={{ color: theme.colors.textDim }}
-								>
-									<span
-										className="font-mono px-2 py-1 rounded"
-										style={{ backgroundColor: theme.colors.bgActivity }}
-									>
-										{displayedCommit.hash}
-									</span>
-									<span>{displayedCommit.author}</span>
-									<span>{new Date(displayedCommit.date).toLocaleString('en-US')}</span>
-								</div>
-							</div>
-
-							{/* Full commit message body */}
-							{commitBody && (
-								<div
-									className="mb-6 p-3 rounded"
-									style={{ backgroundColor: theme.colors.bgActivity }}
-								>
-									<div
-										className="text-xs font-mono space-y-1 whitespace-pre-wrap"
-										style={{ color: theme.colors.textDim }}
-									>
-										{commitBody}
-									</div>
-								</div>
-							)}
-
-							{/* File stats */}
-							{commitStats && (
-								<div
-									className="mb-6 p-3 rounded"
-									style={{ backgroundColor: theme.colors.bgActivity }}
-								>
-									<div
-										className="text-xs font-mono space-y-1"
-										style={{ color: theme.colors.textDim }}
-									>
-										{commitStats.map((stat, i) => (
-											<div key={i}>{stat}</div>
-										))}
-									</div>
-								</div>
-							)}
-
-							{/* Diff content */}
-							{loadingDiff ? (
-								<div className="flex items-center justify-center py-12">
-									<p className="text-sm" style={{ color: theme.colors.textDim }}>
-										Loading diff...
-									</p>
-								</div>
-							) : parsedDiff && parsedDiff.length > 0 ? (
-								<div className="font-mono text-sm">
-									<style>{generateDiffViewStyles(theme, colorBlindMode)}</style>
-									{parsedDiff.map((file, fileIndex) => (
-										<div key={fileIndex} className="mb-6">
-											{/* File header (click to open the file as a preview tab) */}
-											<GitFilePathHeader
-												theme={theme}
-												className="mb-2"
-												onOpen={
-													onOpenFile && !file.isDeletedFile
-														? () => openFileInPreview(file.newPath)
-														: undefined
-												}
-												title={
-													file.isDeletedFile ? undefined : `Open ${file.newPath} in a preview tab`
-												}
+				{/* Right side: Commit details & diff, or the rail that brings them back */}
+				{detailsCollapsed ? (
+					<div
+						className={`${COLLAPSED_PANEL_RAIL_WIDTH} shrink-0`}
+						style={{ backgroundColor: theme.colors.bgActivity }}
+					>
+						<CollapsedPanelRail
+							theme={theme}
+							label="Commit Details"
+							onExpand={() => setDetailsCollapsed(false)}
+							fill
+						/>
+					</div>
+				) : (
+					<div className="flex-1 min-w-0 flex flex-col">
+						<div
+							className="flex items-center justify-between gap-2 px-3 py-1 shrink-0 select-none border-b"
+							style={{ borderColor: theme.colors.border }}
+						>
+							<span className="text-xs truncate" style={{ color: theme.colors.textDim }}>
+								Commit Details
+							</span>
+							<GhostIconButton
+								onClick={() => setDetailsCollapsed(true)}
+								title="Hide Commit Details"
+								color={theme.colors.textDim}
+								className="shrink-0"
+							>
+								<PanelRightClose className="w-4 h-4" />
+							</GhostIconButton>
+						</div>
+						<div className="flex-1 min-h-0 overflow-y-auto">
+							{displayedCommit && (
+								<div className="p-6">
+									{/* Commit header */}
+									<div className="mb-6">
+										<h3
+											className="text-lg font-semibold mb-2"
+											style={{ color: theme.colors.textMain }}
+										>
+											{displayedCommit.subject}
+										</h3>
+										<div
+											className="flex items-center gap-4 text-sm"
+											style={{ color: theme.colors.textDim }}
+										>
+											<span
+												className="font-mono px-2 py-1 rounded"
+												style={{ backgroundColor: theme.colors.bgActivity }}
 											>
-												{file.newPath}
-											</GitFilePathHeader>
+												{displayedCommit.hash}
+											</span>
+											<span>{displayedCommit.author}</span>
+											<span>{new Date(displayedCommit.date).toLocaleString('en-US')}</span>
+										</div>
+									</div>
 
-											{/* Render hunks */}
-											{file.parsedDiff.map((parsedFile, pIndex) => (
-												<Diff
-													key={pIndex}
-													viewType="unified"
-													diffType={parsedFile.type}
-													hunks={parsedFile.hunks}
-												>
-													{(hunks) => hunks.map((hunk) => <Hunk key={hunk.content} hunk={hunk} />)}
-												</Diff>
+									{/* Full commit message body */}
+									{commitBody && (
+										<div
+											className="mb-6 p-3 rounded"
+											style={{ backgroundColor: theme.colors.bgActivity }}
+										>
+											<div
+												className="text-xs font-mono space-y-1 whitespace-pre-wrap"
+												style={{ color: theme.colors.textDim }}
+											>
+												{commitBody}
+											</div>
+										</div>
+									)}
+
+									{/* File stats */}
+									{commitStats && (
+										<div
+											className="mb-6 p-3 rounded"
+											style={{ backgroundColor: theme.colors.bgActivity }}
+										>
+											<div
+												className="text-xs font-mono space-y-1"
+												style={{ color: theme.colors.textDim }}
+											>
+												{commitStats.map((stat, i) => (
+													<div key={i}>{stat}</div>
+												))}
+											</div>
+										</div>
+									)}
+
+									{/* Diff content */}
+									{loadingDiff ? (
+										<div className="flex items-center justify-center py-12">
+											<p className="text-sm" style={{ color: theme.colors.textDim }}>
+												Loading diff...
+											</p>
+										</div>
+									) : parsedDiff && parsedDiff.length > 0 ? (
+										<div className="font-mono text-sm">
+											<style>{generateDiffViewStyles(theme, colorBlindMode)}</style>
+											{parsedDiff.map((file, fileIndex) => (
+												<div key={fileIndex} className="mb-6">
+													{/* File header (click to open the file as a preview tab) */}
+													<GitFilePathHeader
+														theme={theme}
+														className="mb-2"
+														onOpen={
+															onOpenFile && !file.isDeletedFile
+																? () => openFileInPreview(file.newPath)
+																: undefined
+														}
+														title={
+															file.isDeletedFile
+																? undefined
+																: `Open ${file.newPath} in a preview tab`
+														}
+													>
+														{file.newPath}
+													</GitFilePathHeader>
+
+													{/* Render hunks */}
+													{file.parsedDiff.map((parsedFile, pIndex) => (
+														<Diff
+															key={pIndex}
+															viewType="unified"
+															diffType={parsedFile.type}
+															hunks={parsedFile.hunks}
+														>
+															{(hunks) =>
+																hunks.map((hunk) => <Hunk key={hunk.content} hunk={hunk} />)
+															}
+														</Diff>
+													))}
+												</div>
 											))}
 										</div>
-									))}
-								</div>
-							) : (
-								<div className="flex items-center justify-center py-12">
-									<p className="text-sm" style={{ color: theme.colors.textDim }}>
-										No diff available for this commit
-									</p>
+									) : (
+										<div className="flex items-center justify-center py-12">
+											<p className="text-sm" style={{ color: theme.colors.textDim }}>
+												No diff available for this commit
+											</p>
+										</div>
+									)}
 								</div>
 							)}
 						</div>
-					)}
-				</div>
+					</div>
+				)}
 			</div>
 		</GitViewerShell>
 	);

@@ -961,6 +961,9 @@ entry needs a stated reason, the same way a Covered row needs a verb.
   widths stay reachable: `maestro-cli settings set leftSidebarWidth|rightPanelWidth`.
   The Table of Contents depth (`toc.maxDepth`, `components/Toc/tocDepth.ts`)
   is the same kind of value: it changes only which headings the panel lists.
+  So is the Git Log's collapsed Commit Details panel
+  (`maestro:gitLogViewer:detailsCollapsed`, `GitLogViewer`): `git show` gives an
+  agent the same details.
 - **Quit When Idle** (the `QuitConfirmModal` checkbox when the user quits while
   operations are running, and the read-only `QuitWhenIdleIndicator` pill with
   its Cancel button above the AI and Group Chat composers). Armed from the
