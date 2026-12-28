@@ -1392,8 +1392,9 @@ export const THROUGHPUT_GAUGE_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 };
 
 /**
- * Dataview renders Obsidian Dataview queries wherever Maestro shows an agent's
- * notes or messages. The index of each vault root lives in the main process
+ * Obsidian Compatibility: Dataview, DataviewJS, and Obsidian Tasks in an agent's
+ * notes, and the Tasks window. It shipped as "Dataview", so its id, flag, settings
+ * namespace, and CLI verb keep that name: saved settings and scripts use them. The index of each vault root lives in the main process
  * (`src/main/dataview/`), next to the query engine, and exists only while the
  * flag is on: turning it off disposes every index, watcher, and poller.
  */
@@ -1401,15 +1402,15 @@ export const DATAVIEW_FIRST_PARTY_PLUGIN_ID = 'com.maestro.dataview';
 
 export const DATAVIEW_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 	id: DATAVIEW_FIRST_PARTY_PLUGIN_ID,
-	name: 'Dataview',
+	name: 'Obsidian Compatibility',
 	description:
-		'Render Obsidian Dataview queries as live tables, lists, and task lists in notes, the Document Graph, and chat.',
+		'Use your Obsidian vault in Maestro: Dataview, DataviewJS, and Tasks blocks render live in notes and messages, and the Tasks window lists every task in the vault.',
 	firstParty: true,
 	category: 'data',
 	permissions: [
 		{
 			capability: 'settings:read',
-			reason: 'Re-read the Dataview Encore flag and the DataviewJS trust settings.',
+			reason: 'Re-read this Encore flag and the DataviewJS trust settings.',
 		},
 		{
 			// Unscoped by necessity: a vault root is whatever folder holds the
@@ -1440,11 +1441,25 @@ export const DATAVIEW_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 	],
 	usage: {
 		overview: [
-			'Write a `dataview` code block in a note, as you would in Obsidian, and File Preview and the Auto Run preview render its result as a table, a list, or a task list instead of code. Inline `= expr` code spans render their value.',
+			'Dataview: write a `dataview` code block in a note, as you would in Obsidian, and Maestro renders its result as a table, a list, or a task list instead of code. Inline `= expr` code spans render their value.',
+			'DataviewJS: `dataviewjs` blocks and inline `$= expr` spans run in an isolated sandbox, with the documented `dv` API.',
+			'Tasks: `tasks` blocks from the Obsidian Tasks plugin render their matching tasks, and the Tasks window lists every task in the vault, with filters for status, due date, path, and tag.',
 			'Queries run against the vault the note sits in: the nearest folder above it that holds `.obsidian/`, or the agent folder when there is none. Results refresh as notes change, links open the note they name, and task checkboxes tick the task in its own file.',
+		],
+		access: [
+			{
+				label: 'Open the Tasks window',
+				shortcutId: 'taskBrowser',
+				commandPalette: 'Tasks',
+				menu: 'Tasks in the Left Bar hamburger menu',
+			},
 		],
 		agentCommands: [
 			{ label: 'Run every query in a note', command: 'maestro-cli dataview query <file>' },
+			{
+				label: "List the vault's overdue tasks",
+				command: 'maestro-cli dataview tasks --due overdue',
+			},
 			{
 				label: 'Run an ad-hoc query against a note',
 				command: 'maestro-cli dataview eval <file> "LIST FROM #meeting"',
@@ -1452,9 +1467,9 @@ export const DATAVIEW_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 			{ label: 'Check the index of a vault', command: 'maestro-cli dataview index status' },
 		],
 		notes: [
-			'Agent chat messages never run queries. A query an agent shows you stays code.',
+			'Queries in agent messages render too, in a frame with a Result and a Source view. A DataviewJS script in a message always waits for Run once, even in a trusted vault.',
 			'DataviewJS runs code from your notes, so it is off until you turn it on below, and a vault has to be trusted before any script in it runs.',
-			'Turning this off stops every index and watcher. Dataview blocks render as plain code again.',
+			'Turning this off stops every index and watcher and removes the Tasks window. Dataview, DataviewJS, and Tasks blocks render as plain code again.',
 		],
 		docsSlug: 'dataview',
 	},

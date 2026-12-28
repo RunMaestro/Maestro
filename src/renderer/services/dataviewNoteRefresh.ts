@@ -100,7 +100,7 @@ export async function refreshDataviewNoteFile(
 			const message = problemOf(entry.block);
 			if (message !== null) report(entry, message);
 		} else if (policy === 'disabled') {
-			report(entry, 'DataviewJS is turned off in the Dataview settings.');
+			report(entry, 'DataviewJS is turned off in the Obsidian Compatibility settings.');
 		} else {
 			report(entry, 'The vault is not trusted, so its scripts do not run (dataview trust).');
 		}

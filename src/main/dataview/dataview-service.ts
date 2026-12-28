@@ -136,7 +136,7 @@ export const DATAVIEW_JS_MAX_READ_BYTES = 16 * 1024 * 1024;
 
 /** Why a DataviewJS request was refused while the DataviewJS setting is off. */
 export const DATAVIEW_JS_DISABLED_MESSAGE =
-	'Dataview: DataviewJS is turned off. Turn on Run DataviewJS in the Dataview settings.';
+	'Dataview: DataviewJS is turned off. Turn on Run DataviewJS in the Obsidian Compatibility settings.';
 
 /** Why a DataviewJS request was refused in a vault that is not trusted. */
 export function dataviewJsUntrustedMessage(root: string): string {

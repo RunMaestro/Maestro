@@ -646,12 +646,14 @@ export const ENCORE_SETTINGS: SearchableSetting[] = [
 		encoreTile: 'dataview',
 		tab: 'encore',
 		tabLabel: 'Plugins',
-		label: 'Dataview',
+		label: 'Obsidian Compatibility',
 		description:
-			'Render Obsidian Dataview queries as live tables, lists, and task lists in notes, the Document Graph, and chat',
+			'Render Dataview, DataviewJS, and Tasks blocks live in notes and messages, and list every task of a vault in the Tasks window',
 		keywords: [
 			'dataview',
 			'obsidian',
+			'obsidian tasks',
+			'tasks window',
 			'dql',
 			'query',
 			'vault',

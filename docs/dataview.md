@@ -1,12 +1,12 @@
 ---
-title: Dataview
-description: Render Obsidian Dataview queries as live tables, lists, and task lists in File Preview and the Auto Run preview, with DataviewJS in an isolated sandbox.
+title: Obsidian Compatibility
+description: Render Obsidian Dataview, DataviewJS, and Tasks blocks live in your notes and your agents' messages, and list every task of a vault in the Tasks window.
 icon: database
 ---
 
-Write a `dataview` code block in a note, as you would in Obsidian, and Maestro renders its result instead of the code. A People note that lists every meeting linking to it shows that list as a table in File Preview, and it stays current as you add meetings.
+Open an Obsidian vault in Maestro and its **Dataview**, **DataviewJS**, and **Tasks** blocks work. Write a `dataview` code block in a note, as you would in Obsidian, and Maestro renders its result instead of the code. A People note that lists every meeting linking to it shows that list as a table in File Preview, and it stays current as you add meetings.
 
-Dataview is an [Encore Feature](./encore-features), off by default. Maestro carries the query engine of the Obsidian Dataview plugin (version 0.5.68) itself, so queries mean the same thing they mean in Obsidian. You do not need Obsidian installed.
+Obsidian Compatibility is an [Encore Feature](./encore-features), off by default. (It was named Dataview before; its CLI verb is still `maestro-cli dataview`.) Maestro carries the query engine of the Obsidian Dataview plugin (version 0.5.68) itself, so queries mean the same thing they mean in Obsidian. You do not need Obsidian installed.
 
 ## What renders
 
@@ -59,8 +59,8 @@ Markdown with no agent behind it stays code: release notes, Marketplace and Symp
 
 ## Turning it on
 
-1. Open **Settings > Plugins**, select **Dataview**, and turn it on (or run `maestro-cli encore enable dataview`). `dataview` blocks and inline `=` spans render from now on.
-2. To run DataviewJS too, turn on **Run DataviewJS** in the Dataview tile's settings. It is off by default.
+1. Open **Settings > Plugins**, select **Obsidian Compatibility**, and turn it on (or run `maestro-cli encore enable dataview`). `dataview` blocks and inline `=` spans render from now on.
+2. To run DataviewJS too, turn on **Run DataviewJS** in the same tile's settings. It is off by default.
 3. Trust a vault before its scripts run. Open a note with a `dataviewjs` block: it shows the script and two buttons.
    - **Run once** runs that block for this app session. Editing the script asks again.
    - **Always trust this vault** adds the vault to **Trusted Vaults**, and every DataviewJS block in it runs from then on.
@@ -92,7 +92,7 @@ Agents on an [SSH remote](./ssh-remote-execution) work too. Their vault is index
 
 ## Tasks browser
 
-The **Tasks** window lists every task in the active agent's vault, so you can review and tick off work without writing a query. Open it with <kbd>Opt</kbd>+<kbd>Cmd</kbd>+<kbd>K</kbd>, from the command palette (**Tasks**), or from the hamburger menu (**Tasks**). It is part of the Dataview feature and appears only while Dataview is on.
+The **Tasks** window lists every task in the active agent's vault, so you can review and tick off work without writing a query. Open it with <kbd>Opt</kbd>+<kbd>Cmd</kbd>+<kbd>X</kbd>, from the command palette (**Tasks**), or from the hamburger menu (**Tasks**). It appears only while Obsidian Compatibility is on.
 
 - **Status** chips: **Open** (the default), **Done**, or **All**.
 - **Due**: any time, overdue, due today, due this week, due later, or no due date.

@@ -925,7 +925,7 @@ describe('the Dataview Encore gate (D3)', () => {
 	it('refuses every request with the turned-off message while the flag is off, and opens nothing', async () => {
 		const off = encoreDisabledMessage('dataview');
 		expect(off).toBe(
-			'Dataview is turned off. Turn it on in Settings > Plugins, or run: maestro-cli encore enable dataview'
+			'Obsidian Compatibility is turned off. Turn it on in Settings > Plugins, or run: maestro-cli encore enable dataview'
 		);
 		const agentId = 'agent-1';
 
