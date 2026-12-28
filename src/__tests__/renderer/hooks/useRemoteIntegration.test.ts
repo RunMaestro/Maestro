@@ -1248,6 +1248,28 @@ describe('useRemoteIntegration', () => {
 			expect(useSessionStore.getState().sessions[0].activeTabId).toBe('tab-1');
 		});
 
+		it('moves to the neighbor of a closed tab, not to the desktop selection or the first tab', () => {
+			const tabs = ['tab-1', 'tab-2', 'tab-3', 'tab-4'].map((id) => createMockTab({ id }));
+			const session = createMockSession({
+				id: 'session-1',
+				aiTabs: tabs,
+				activeTabId: 'tab-3',
+				unifiedTabOrder: tabs.map((tab) => ({ type: 'ai' as const, id: tab.id })),
+			});
+			const deps = createDeps({ sessions: [session], activeSessionId: 'session-1' });
+			renderHook(() => useRemoteIntegration(deps));
+
+			act(() => {
+				onRemoteSelectTabHandler?.(
+					'session-1',
+					'tab-4',
+					tabs.filter((tab) => tab.id !== 'tab-3')
+				);
+			});
+
+			expect(useSessionStore.getState().sessions[0].activeTabId).toBe('tab-2');
+		});
+
 		it('repairs a removed active tab with a visible tab instead of a hidden consult', () => {
 			const hiddenTab = createMockTab({ id: 'hidden-tab', hidden: true });
 			const removedTab = createMockTab({ id: 'removed-tab' });
@@ -1266,6 +1288,30 @@ describe('useRemoteIntegration', () => {
 			});
 
 			expect(useSessionStore.getState().sessions[0].activeTabId).toBe('visible-tab');
+		});
+
+		it('keeps the terminal in front when the remembered AI tab was closed', () => {
+			const tabs = ['tab-1', 'tab-2'].map((id) => createMockTab({ id }));
+			const session = createMockSession({
+				id: 'session-1',
+				aiTabs: tabs,
+				activeTabId: 'tab-2',
+				terminalTabs: [{ id: 'term-1' }] as any,
+				activeTerminalTabId: 'term-1',
+				inputMode: 'terminal',
+			});
+			const deps = createDeps({ sessions: [session], activeSessionId: 'session-1' });
+			renderHook(() => useRemoteIntegration(deps));
+
+			act(() => {
+				onRemoteSelectTabHandler?.('session-1', 'tab-1', [tabs[0]]);
+			});
+
+			expect(useSessionStore.getState().sessions[0]).toMatchObject({
+				activeTabId: 'tab-1',
+				activeTerminalTabId: 'term-1',
+				inputMode: 'terminal',
+			});
 		});
 	});
 

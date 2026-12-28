@@ -45,6 +45,7 @@ import {
 	fileTabFocusFields,
 	browserTabFocusFields,
 	terminalTabFocusFields,
+	focusFieldsForTabRef,
 	toggleReadOnlyModeFields,
 	permissionModeFields,
 	nextPermissionMode,
@@ -75,6 +76,7 @@ export {
 	fileTabFocusFields,
 	browserTabFocusFields,
 	terminalTabFocusFields,
+	focusFieldsForTabRef,
 	toggleReadOnlyModeFields,
 	permissionModeFields,
 	nextPermissionMode,
@@ -885,6 +887,89 @@ export function getActiveTab(session: Session): AITab | undefined {
 }
 
 /**
+ * Whether the AI tab `previous` had in front is gone from `next`. A file, browser
+ * or terminal tab in front does not count, nor does a tiled group that does not
+ * hold it: the AI tab is only remembered then, so losing it must not move the view.
+ */
+function wasFrontAiTabClosed(previous: Session, next: Session): boolean {
+	const isActive = (tab: { id: string }) => tab.id === previous.activeTabId;
+	const group = previous.tabGroups?.find((g) => g.id === previous.activeGroupId);
+	return (
+		(!group || collectGroupLeafRefs(group).some(isActive)) &&
+		previous.inputMode !== 'terminal' &&
+		!previous.activeFileTabId &&
+		!previous.activeBrowserTabId &&
+		previous.aiTabs.some(isActive) &&
+		!next.aiTabs.some(isActive)
+	);
+}
+
+/**
+ * Keep this client's selection valid after replacing or merging its tab
+ * inventory. A selection whose tab is gone is dropped, in the precedence the
+ * `*FocusFields` helpers write (terminal, file, browser, AI). When that leaves
+ * nothing in front and there is no visible AI tab to fall back to, it lands on
+ * a tab that is still there, as closing a tab does.
+ *
+ * Pass `previous`, this client's session before the change, whenever there is
+ * one. If the AI tab in front is the one that went away, focus then moves to its
+ * neighbor, exactly as `closeTab()` does. Without it the closed tab's position is
+ * unknown and the first visible AI tab wins.
+ */
+export function getValidTabSelection(session: Session, previous?: Session) {
+	const neighborPatch =
+		previous && wasFrontAiTabClosed(previous, session)
+			? closedAiTabFocusPatch(previous, session, previous.activeTabId, resolveUnreadFilterState())
+			: null;
+	if (neighborPatch) session = { ...session, ...neighborPatch };
+
+	const terminalMode = session.inputMode === 'terminal';
+	let activeFileTabId =
+		!terminalMode && session.filePreviewTabs?.some((tab) => tab.id === session.activeFileTabId)
+			? session.activeFileTabId
+			: null;
+	let activeBrowserTabId =
+		!terminalMode &&
+		!activeFileTabId &&
+		session.browserTabs?.some((tab) => tab.id === session.activeBrowserTabId)
+			? session.activeBrowserTabId
+			: null;
+	let activeTerminalTabId = session.terminalTabs?.some(
+		(tab) => tab.id === session.activeTerminalTabId
+	)
+		? session.activeTerminalTabId
+		: null;
+	let inputMode = terminalMode && !activeTerminalTabId ? ('ai' as const) : session.inputMode;
+
+	const aiTab = getActiveTab(session);
+	const nothingInFront =
+		inputMode !== 'terminal' &&
+		!activeFileTabId &&
+		!activeBrowserTabId &&
+		(!aiTab || isAiTabHidden(aiTab));
+	if (nothingInFront) {
+		if (session.filePreviewTabs?.[0]) {
+			activeFileTabId = session.filePreviewTabs[0].id;
+		} else if (session.browserTabs?.[0]) {
+			activeBrowserTabId = session.browserTabs[0].id;
+		} else if (session.terminalTabs?.[0]) {
+			activeTerminalTabId = session.terminalTabs[0].id;
+			inputMode = 'terminal';
+		}
+	}
+
+	return {
+		activeTabId: aiTab?.id ?? '',
+		activeFileTabId,
+		activeBrowserTabId,
+		activeTerminalTabId,
+		inputMode,
+		// Set only when the neighbor is a tiled group, which then takes the panel.
+		...(neighborPatch?.activeGroupId ? { activeGroupId: neighborPatch.activeGroupId } : {}),
+	};
+}
+
+/**
  * Where a dequeued execution-queue item should run.
  *
  * - `'aiTab'`  - the tab it was queued against is still open (normal foreground send).
@@ -1178,27 +1263,58 @@ function resolveUnreadFilterState(explicit?: boolean): boolean {
 }
 
 /**
- * Pick the tab to activate when the active AI tab is closed while the unread
- * filter narrows the strip.
+ * Focus patch for the tab next to an AI tab that just closed: the nearest
+ * surviving tab to its left, else the nearest to its right.
  *
- * The neighbor math runs over the exact filtered list TabBar renders, computed
- * against the PRE-close session so the tab being closed still occupies its
- * slot; that slot is then dropped and the left neighbor wins (or the new first
- * tab when the closed tab led the strip). Non-AI tabs that survive the filter
- * are legitimate targets, which is why this returns a UnifiedTabRef rather than
- * an AI tab id.
+ * The one neighbor rule for a closed AI tab. `closeTab()` uses it for a close
+ * made here, and `getValidTabSelection()` for a close another client made (every
+ * close on Web-Desktop, which the desktop performs).
  *
- * Returns null when the closed tab was not in the visible list, or when nothing
- * visible survives it - the caller then falls back to unfiltered order math.
+ * Neighbors are read from `previous`, where the closed tab still holds its slot,
+ * and must still exist in `next`. The order is the one the strip draws: under the
+ * unread filter the filtered list is tried first, so a close never lands on a tab
+ * the user cannot see, and hidden consult tabs are never candidates.
+ *
+ * Returns null when no neighbor survives.
  */
-function resolveUnreadFilterFallbackRef(session: Session, tabId: string): UnifiedTabRef | null {
-	const visibleOrder = filterUnifiedTabOrderForUnread(session, getRepairedUnifiedTabOrder(session));
-	const closedIndex = visibleOrder.findIndex((ref) => ref.type === 'ai' && ref.id === tabId);
-	if (closedIndex === -1) return null;
-	const remaining = visibleOrder.filter((_, i) => i !== closedIndex);
-	if (remaining.length === 0) return null;
-	const fallbackIndex = Math.min(Math.max(0, closedIndex - 1), remaining.length - 1);
-	return remaining[fallbackIndex];
+function closedAiTabFocusPatch(
+	previous: Session,
+	next: Session,
+	tabId: string,
+	unreadFilterActive: boolean
+): Partial<Session> | null {
+	const openAiIds = new Set(visibleAiTabs(next.aiTabs).map((tab) => tab.id));
+	const openKeys = new Set(getRepairedUnifiedTabOrder(next).map((ref) => `${ref.type}:${ref.id}`));
+	const survives = (ref: UnifiedTabRef) =>
+		ref.type === 'ai' ? openAiIds.has(ref.id) : openKeys.has(`${ref.type}:${ref.id}`);
+	const nearest = (order: UnifiedTabRef[]): UnifiedTabRef | undefined => {
+		const closedIndex = order.findIndex((ref) => ref.type === 'ai' && ref.id === tabId);
+		if (closedIndex === -1) return undefined;
+		return (
+			order.slice(0, closedIndex).filter(survives).pop() ??
+			order.slice(closedIndex + 1).find(survives)
+		);
+	};
+
+	const order = getRepairedUnifiedTabOrder(previous);
+	const neighbor =
+		(unreadFilterActive ? nearest(filterUnifiedTabOrderForUnread(previous, order)) : undefined) ??
+		nearest(getNavigableUnifiedTabOrder(previous, order));
+	if (neighbor?.type === 'group') {
+		const group = next.tabGroups?.find((g) => g.id === neighbor.id);
+		if (group) return groupFocusFields(group);
+	} else if (neighbor) {
+		return focusFieldsForTabRef(neighbor);
+	}
+
+	// A pane of a tiled group has no slot of its own in the strip. Use its place
+	// among the AI tabs, and leave the group in front.
+	const aiNeighbor = nearest(
+		previous.aiTabs
+			.filter((tab) => !isAiTabHidden(tab) || tab.id === tabId)
+			.map((tab) => ({ type: 'ai', id: tab.id }))
+	);
+	return aiNeighbor ? { activeTabId: aiNeighbor.id } : null;
 }
 
 /**
@@ -1285,12 +1401,6 @@ export function closeTab(
 	// switched to: counting one as a survivor leaves an empty strip with some
 	// unrelated conversation rendered under it and no way back.
 	const visibleUpdatedTabs = updatedTabs.filter((tab) => !isAiTabHidden(tab));
-	// Where the closed tab sat among the tabs the user could see, so "the tab to
-	// the left" means the chip to its left rather than an array slot that counts
-	// hidden tabs nobody was looking at.
-	const visibleTabIndex = session.aiTabs
-		.filter((tab) => !isAiTabHidden(tab) || tab.id === tabId)
-		.findIndex((tab) => tab.id === tabId);
 
 	// Tabs of other kinds that survive this close. Closing the last AI tab only
 	// forces a fresh replacement when the agent would otherwise be left with no
@@ -1304,8 +1414,8 @@ export function closeTab(
 		(session.browserTabs?.length ?? 0);
 
 	let newActiveTabId = session.activeTabId;
-	// Fallback unified tab ref when the closed tab was active - may be terminal or file
-	let fallbackRef: UnifiedTabRef | null = null;
+	// Focus for the neighbor when the closed tab was active - a tab of any kind.
+	let neighborPatch: Partial<Session> | null = null;
 	let createdFreshTab = false;
 	let freshTabId = '';
 	if (visibleUpdatedTabs.length === 0 && otherTabCount === 0) {
@@ -1317,44 +1427,12 @@ export function closeTab(
 		newActiveTabId = freshTab.id;
 		createdFreshTab = true;
 	} else if (session.activeTabId === tabId) {
-		// If we closed the active tab, select the tab to the left (previous tab)
-		// If closing the first tab, select the new first tab (was previously to the right)
-
-		// Filter mode first: the replacement has to be a tab the user can SEE.
-		// Returns null when nothing visible survives, and the normal math below
-		// takes over.
-		if (unreadFilterActive) {
-			fallbackRef = resolveUnreadFilterFallbackRef(session, tabId);
-		}
-
-		if (!fallbackRef) {
-			// Normal mode: use repaired unifiedTabOrder to find the correct left neighbor.
-			// This respects the visual tab order which includes terminal and file tabs -
-			// without this, closing an AI tab that sits to the right of a terminal tab
-			// would fall back to a random AI tab instead of the adjacent terminal tab.
-			// We use the navigable order to skip stale/duplicate refs and refs the strip
-			// doesn't render (same as rendering) - landing on a hidden neighbor would
-			// swap the panel to a conversation with no chip to click back from.
-			const unifiedOrder = getNavigableUnifiedTabOrder(
-				session,
-				getRepairedUnifiedTabOrder(session)
-			);
-			const closedUnifiedIndex = unifiedOrder.findIndex(
-				(ref) => ref.type === 'ai' && ref.id === tabId
-			);
-			const remainingUnified = unifiedOrder.filter(
-				(ref) => !(ref.type === 'ai' && ref.id === tabId)
-			);
-			if (closedUnifiedIndex !== -1 && remainingUnified.length > 0) {
-				const fallbackIndex = Math.max(0, closedUnifiedIndex - 1);
-				fallbackRef = remainingUnified[Math.min(fallbackIndex, remainingUnified.length - 1)];
-			} else if (visibleUpdatedTabs.length > 0) {
-				// unifiedTabOrder out of sync - fall back to aiTabs position, counted
-				// over the tabs that actually have a chip.
-				const newIndex = Math.max(0, visibleTabIndex - 1);
-				newActiveTabId = visibleUpdatedTabs[Math.min(newIndex, visibleUpdatedTabs.length - 1)].id;
-			}
-		}
+		neighborPatch = closedAiTabFocusPatch(
+			session,
+			{ ...session, aiTabs: updatedTabs },
+			tabId,
+			unreadFilterActive
+		);
 	}
 
 	// No AI tab the user can see survives, so there is nothing for activeTabId to
@@ -1391,65 +1469,14 @@ export function closeTab(
 	// same tab as before.
 	const survivingActiveTabId = visibleUpdatedTabs.length === 0 ? '' : session.activeTabId;
 
-	// Create updated session.
-	// When the fallback is a non-AI tab (terminal or file), we must update the corresponding
-	// active ID and inputMode so the UI switches to the correct view.
-	const updatedSession: Session =
-		fallbackRef?.type === 'terminal'
-			? {
-					...session,
-					aiTabs: updatedTabs,
-					// Keep activeTabId unless no AI tab survives; the terminal tab is now active
-					activeTabId: survivingActiveTabId,
-					activeTerminalTabId: fallbackRef.id,
-					activeFileTabId: null,
-					inputMode: 'terminal',
-					closedTabHistory: updatedHistory,
-					unifiedTabOrder: finalUnifiedTabOrder,
-				}
-			: fallbackRef?.type === 'file'
-				? {
-						...session,
-						aiTabs: updatedTabs,
-						activeTabId: survivingActiveTabId,
-						activeFileTabId: fallbackRef.id,
-						activeBrowserTabId: null,
-						activeTerminalTabId: null,
-						inputMode: 'ai',
-						closedTabHistory: updatedHistory,
-						unifiedTabOrder: finalUnifiedTabOrder,
-					}
-				: fallbackRef?.type === 'browser'
-					? {
-							...session,
-							aiTabs: updatedTabs,
-							activeTabId: survivingActiveTabId,
-							activeFileTabId: null,
-							activeBrowserTabId: fallbackRef.id,
-							activeTerminalTabId: null,
-							inputMode: 'ai',
-							closedTabHistory: updatedHistory,
-							unifiedTabOrder: finalUnifiedTabOrder,
-						}
-					: fallbackRef?.type === 'ai'
-						? {
-								...session,
-								aiTabs: updatedTabs,
-								activeTabId: fallbackRef.id,
-								activeFileTabId: null,
-								activeBrowserTabId: null,
-								activeTerminalTabId: null,
-								inputMode: 'ai',
-								closedTabHistory: updatedHistory,
-								unifiedTabOrder: finalUnifiedTabOrder,
-							}
-						: {
-								...session,
-								aiTabs: updatedTabs,
-								activeTabId: newActiveTabId,
-								closedTabHistory: updatedHistory,
-								unifiedTabOrder: finalUnifiedTabOrder,
-							};
+	const baseSession: Session = {
+		...session,
+		aiTabs: updatedTabs,
+		activeTabId: neighborPatch ? survivingActiveTabId : newActiveTabId,
+		closedTabHistory: updatedHistory,
+		unifiedTabOrder: finalUnifiedTabOrder,
+	};
+	const updatedSession: Session = { ...baseSession, ...neighborPatch };
 
 	// Keep tracking the closed tab in orphanedThinkingTabs when it still has work
 	// in flight, so the thinking pill stays visible and the tab survives as a
