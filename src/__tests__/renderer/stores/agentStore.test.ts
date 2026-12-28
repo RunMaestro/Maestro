@@ -1223,7 +1223,7 @@ describe('agentStore', () => {
 					translationHold: {
 						provider: 'codex',
 						reason:
-							'Review context translation before sending this message. new-warning: Review this change',
+							'Review context translation before sending this message.\nnew-warning: Review this change',
 					},
 				},
 			]);
