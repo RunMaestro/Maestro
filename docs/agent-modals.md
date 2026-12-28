@@ -22,14 +22,16 @@ An agent modal is not a Maestro screen. Do not enter passwords or keys in one.
 
 ## When it comes up
 
-A modal never covers another modal, and it never comes up while you type or dictate. If one has to wait, or you set it aside, a notice stays on screen until you open it.
+A modal never covers another modal, and it never comes up while you type or dictate. If one has to wait, a notice says so. Open the modal from the notice, or dismiss the notice.
+
+A modal you set aside, or whose notice you dismissed, raises no more notices. It stays in the count beside the robot icon in the Left Bar.
 
 ## Bring one back
 
 **Agent Modals** lists every modal that is waiting or set aside, then the ones that ended in the last day: dismissed, answered, read, or closed by the agent. Pick one with the arrow keys and `Enter`, or click it. Open the list from:
 
 - Quick Actions (`Cmd+K` / `Ctrl+K`): **Agent Modals**
-- The robot icon with a count at the top of the Left Bar, shown while a modal waits
+- The robot icon with a count at the top of the Left Bar, shown while a modal waits, also when the Left Bar is collapsed
 - The hamburger menu: **Agent Modals**, with the same count
 - A shortcut: **Agent Modals** is unassigned by default. Bind it in **Settings** -> **Shortcuts**.
 - `maestro-cli open agent-modals`

@@ -10,7 +10,9 @@ import type { AgentModalRecord } from '../../../shared/agentModal';
 const modal = (id: string, background = false) => ({ id, background }) as AgentModalRecord;
 const store = () => useAgentModalStore.getState();
 
-beforeEach(() => useAgentModalStore.setState({ modals: [], activeId: null, shownIds: [] }));
+beforeEach(() =>
+	useAgentModalStore.setState({ modals: [], activeId: null, shownIds: [], noticeDismissedIds: [] })
+);
 
 describe('agentModalStore', () => {
 	it('brings up the oldest one, never a background one, and one at a time', () => {
