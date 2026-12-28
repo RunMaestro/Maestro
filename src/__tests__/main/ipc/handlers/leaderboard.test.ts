@@ -320,6 +320,12 @@ describe('Leaderboard IPC Handlers', () => {
 				{ week: '2026-W51', busyMs: 1_800_000, agentBusyMs: 1_800_000, peakConcurrentAgents: 1 },
 			];
 			const counts = { consults: 4, dispatches: 2, groupChatRounds: 7, cueRuns: 31 };
+			const delegationDay = {
+				date: '2026-12-16',
+				interactive: { count: 9, durationMs: 9_000 },
+				autoRun: { count: 2, durationMs: 50_000 },
+				cue: { count: 3, durationMs: 10_000 },
+			};
 
 			afterEach(() => {
 				mockStatsDb.getTokenTotalsByAgentType.mockReset();
@@ -384,14 +390,7 @@ describe('Leaderboard IPC Handlers', () => {
 					maxOutputTokensPerHour: 400,
 					maxTokensPerHour: 2_500,
 				});
-				mockGetDelegationByDay.mockReturnValue([
-					{
-						date: '2026-12-16',
-						interactive: { count: 9, durationMs: 9_000 },
-						autoRun: { count: 2, durationMs: 50_000 },
-						cue: { count: 3, durationMs: 10_000 },
-					},
-				]);
+				mockGetDelegationByDay.mockReturnValue([delegationDay]);
 				mockSettingsStore.get.mockImplementation((key: string) =>
 					key === 'usageStats' ? { maxSimultaneousAutoRuns: 4, maxQueueDepth: 12 } : undefined
 				);
@@ -458,6 +457,7 @@ describe('Leaderboard IPC Handlers', () => {
 				mockGetAgentActivityWeeks.mockImplementation(fail);
 				mockStatsDb.getActivityCounts.mockImplementation(fail);
 				mockReadTokenHourPeaks.mockImplementation(fail);
+				mockGetDelegationByDay.mockImplementation(fail);
 
 				const { result, body } = await submitAndReadBody();
 
@@ -488,6 +488,52 @@ describe('Leaderboard IPC Handlers', () => {
 				expect(body).not.toHaveProperty('activityWeeks');
 				expect(body).not.toHaveProperty('delegationCounts');
 				expect(body).not.toHaveProperty('peaks');
+			});
+
+			it('reads the per-day delegation peaks once for an hour of submissions', async () => {
+				vi.useFakeTimers({ toFake: ['Date'] });
+				try {
+					mockReadTokenHourPeaks.mockReturnValue({
+						maxOutputTokensPerHour: 1,
+						maxTokensPerHour: 2,
+					});
+					mockGetDelegationByDay.mockReturnValue([delegationDay]);
+
+					await submitAndReadBody();
+					mockReadTokenHourPeaks.mockReturnValue({
+						maxOutputTokensPerHour: 3,
+						maxTokensPerHour: 4,
+					});
+					await submitAndReadBody();
+					expect(mockGetDelegationByDay).toHaveBeenCalledTimes(1);
+					// Only the day peaks are held; the other peaks stay current.
+					expect(JSON.parse(mockFetch.mock.calls[1][1].body).peaks).toMatchObject({
+						maxTokensPerHour: 4,
+						maxDelegatedMsPerDay: 60_000,
+						maxDelegationsPerDay: 5,
+					});
+
+					vi.setSystemTime(Date.now() + 61 * 60_000);
+					await submitAndReadBody();
+					expect(mockGetDelegationByDay).toHaveBeenCalledTimes(2);
+				} finally {
+					vi.useRealTimers();
+				}
+			});
+
+			it('reads the per-day delegation peaks again after a failed read', async () => {
+				mockReadTokenHourPeaks.mockReturnValue({ maxOutputTokensPerHour: 1, maxTokensPerHour: 2 });
+				mockGetDelegationByDay.mockImplementationOnce(() => {
+					throw new Error('stats DB not initialized');
+				});
+				mockGetDelegationByDay.mockReturnValue([delegationDay]);
+
+				const { result, body } = await submitAndReadBody();
+				expect(result.success).toBe(true);
+				expect(body).not.toHaveProperty('peaks');
+
+				await submitAndReadBody();
+				expect(JSON.parse(mockFetch.mock.calls[1][1].body).peaks.maxDelegationsPerDay).toBe(5);
 			});
 		});
 	});

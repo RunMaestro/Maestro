@@ -15,6 +15,7 @@ import { ipcMain, App } from 'electron';
 import Store from 'electron-store';
 import { logger } from '../../utils/logger';
 import { fetchWithTimeout } from '../../utils/fetchWithTimeout';
+import { createTtlPromiseCache, type TtlPromiseCache } from '../../utils/ttl-promise-cache';
 import {
 	LEADERBOARD_API_BASE,
 	M4ESTR0_API_BASE,
@@ -45,6 +46,7 @@ import { readTokenHourPeaks } from '../../stats/token-hour-peaks';
 import {
 	delegationDayPeaks,
 	leaderboardDelegationFields,
+	type DelegationDayPeaks,
 	type LeaderboardDelegationFields,
 } from '../../../shared/delegation';
 import {
@@ -53,6 +55,7 @@ import {
 	leaderboardPeaks,
 	leaderboardTokenUsage,
 	type LeaderboardActivityFields,
+	type LeaderboardPeaks,
 } from '../../../shared/leaderboardActivity';
 import type { UsagePeaks } from '../../../shared/usagePeaks';
 
@@ -138,16 +141,13 @@ function readActivityGroup<T>(group: string, read: () => T): T | undefined {
 /**
  * This install's conductor activity for a submission: lifetime tokens per
  * provider, busy time and concurrency for the last
- * `LEADERBOARD_ACTIVITY_WEEKS` ISO weeks, lifetime delegation counts, and
- * all-time peaks.
+ * `LEADERBOARD_ACTIVITY_WEEKS` ISO weeks, and lifetime delegation counts
+ * (the all-time peaks come from `readLeaderboardPeaks`).
  * Read here, beside `readLeaderboardDelegationFields`, so every path that
  * POSTs a submission carries the same figures. Each group is read on its own:
  * one that fails or holds nothing is omitted and the rest still go.
  */
-export function readLeaderboardActivityFields(
-	settingsStore: Store<MaestroSettings>,
-	now: number = Date.now()
-): LeaderboardActivityFields {
+export function readLeaderboardActivityFields(now: number = Date.now()): LeaderboardActivityFields {
 	const fields: LeaderboardActivityFields = {};
 	const tokenUsage = readActivityGroup('token usage', () =>
 		leaderboardTokenUsage(getStatsDB().getTokenTotalsByAgentType())
@@ -161,15 +161,37 @@ export function readLeaderboardActivityFields(
 		getStatsDB().getActivityCounts()
 	);
 	if (delegationCounts) fields.delegationCounts = delegationCounts;
-	const peaks = readActivityGroup('peaks', () =>
+	return fields;
+}
+
+/** How long one read of the per-day delegation peaks serves every submission. */
+const DAY_PEAKS_TTL_MS = 60 * 60 * 1000;
+
+/**
+ * This install's all-time peaks for a submission, or undefined when they are
+ * unavailable or none was ever set.
+ *
+ * The per-day delegation peaks come through `dayPeaksCache`: reading them
+ * aggregates the full stats and Cue history on the main thread (107 ms on a
+ * busy install, which submits every couple of minutes). The site keeps the
+ * highest value it saw, so a late peak corrects itself.
+ */
+async function readLeaderboardPeaks(
+	settingsStore: Store<MaestroSettings>,
+	dayPeaksCache: TtlPromiseCache<DelegationDayPeaks | undefined>
+): Promise<LeaderboardPeaks | undefined> {
+	const dayPeaks = await dayPeaksCache.get('all', async () =>
+		readActivityGroup('delegation day peaks', () => delegationDayPeaks(getDelegationByDay('all')))
+	);
+	if (!dayPeaks) return undefined;
+	const peaks = await readActivityGroup('peaks', () =>
 		leaderboardPeaks(
-			readTokenHourPeaks(settingsStore, now),
-			delegationDayPeaks(getDelegationByDay('all')),
+			readTokenHourPeaks(settingsStore, Date.now()),
+			dayPeaks,
 			settingsStore.get('usageStats') as Partial<UsagePeaks> | undefined
 		)
 	);
-	if (peaks) fields.peaks = peaks;
-	return fields;
+	return peaks ?? undefined;
 }
 
 // ==========================================================================
@@ -181,6 +203,12 @@ export function readLeaderboardActivityFields(
  */
 export function registerLeaderboardHandlers(deps: LeaderboardHandlerDependencies): void {
 	const { app, settingsStore } = deps;
+
+	// A failed read, or a history with no delegation yet, is read again next time.
+	const dayPeaksCache = createTtlPromiseCache<DelegationDayPeaks | undefined>(
+		DAY_PEAKS_TTL_MS,
+		(peaks) => !!peaks && peaks.maxDelegationsPerDay > 0
+	);
 
 	// Get the unique installation ID for this Maestro installation
 	ipcMain.handle('leaderboard:getInstallationId', async () => {
@@ -218,9 +246,9 @@ export function registerLeaderboardHandlers(deps: LeaderboardHandlerDependencies
 					tokenUsage: undefined,
 					activityWeeks: undefined,
 					delegationCounts: undefined,
-					peaks: undefined,
+					peaks: await readLeaderboardPeaks(settingsStore, dayPeaksCache),
 					...readLeaderboardDelegationFields(settingsStore),
-					...readLeaderboardActivityFields(settingsStore),
+					...readLeaderboardActivityFields(),
 					installId: installationId,
 				};
 
