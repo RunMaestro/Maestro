@@ -15,6 +15,7 @@ export { autoRunProgramme } from '../autorun-programme';
 export { achievementCard } from '../achievement-card';
 export * as marketplaceCmd from '../marketplace';
 export * as liveCmd from '../live';
+export * as acpCmd from '../acp';
 export { createAgent } from '../create-agent';
 export { duplicateAgent } from '../duplicate-agent';
 export { createGroup } from '../create-group';

@@ -463,7 +463,11 @@ describe('create-agent command', () => {
 				sessionId: 'acp-1',
 			});
 			await createAgent('My ACP', { cwd: '/tmp', type: 'acp', json: true });
-			expect(spies.getJsonOutput()).toMatchObject({ success: true, agentId: 'acp-1' });
+			expect(spies.getJsonOutput()).toMatchObject({
+				success: true,
+				agentId: 'acp-1',
+				notices: [expect.stringContaining('no command yet')],
+			});
 		});
 
 		it('should reject invalid context window', async () => {
@@ -914,5 +918,51 @@ describe('create-agent --control-mode', () => {
 		expect(lastJson().success).toBe(false);
 		expect(lastJson().error).toContain('--station');
 		expect(lastJson().error).toContain(flag);
+	});
+});
+
+describe('create-agent --acp-preset', () => {
+	let spies: CliProcessSpies;
+	let sent: Record<string, unknown> | undefined;
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		spies = installCliProcessSpies({ exitBehavior: 'noop' });
+		vi.mocked(readSettingValue).mockReturnValue({ acpAgents: true });
+		sent = undefined;
+		mockMaestroClientWith(
+			withMaestroClient,
+			vi.fn(async (payload: Record<string, unknown>) => {
+				sent = payload;
+				return { type: 'create_session_result', success: true, sessionId: 'acp-1' };
+			})
+		);
+	});
+
+	const create = (options: Partial<Parameters<typeof createAgent>[1]>) =>
+		createAgent('My ACP', { cwd: '/tmp', type: 'acp', json: true, ...options });
+
+	it('fills in the command and the arguments of the preset', async () => {
+		await create({ acpPreset: 'goose' });
+		expect(sent).toMatchObject({ acpPresetId: 'goose', customPath: 'goose', customArgs: 'acp' });
+		expect(spies.getJsonOutput()).not.toHaveProperty('notices');
+	});
+
+	it('lets an explicit path and explicit arguments win', async () => {
+		await create({ acpPreset: 'goose', customPath: '/opt/goose', customArgs: 'acp --debug' });
+		expect(sent).toMatchObject({
+			acpPresetId: 'goose',
+			customPath: '/opt/goose',
+			customArgs: 'acp --debug',
+		});
+	});
+
+	it.each([
+		['an unknown id', { acpPreset: 'nope' }, "Unknown ACP preset 'nope'. Known presets: "],
+		['another provider', { acpPreset: 'goose', type: 'codex' }, 'only applies to ACP agents'],
+	])('refuses %s and creates nothing', async (_label, options, message) => {
+		await create(options);
+		expect(sent).toBeUndefined();
+		expect(spies.getJsonOutput().error).toContain(message);
 	});
 });

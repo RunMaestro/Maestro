@@ -72,6 +72,15 @@ export type AcpConnectionResult =
 			handshake?: AcpHandshakeInfo;
 	  };
 
+/** Who answered: the program's name and version, and the protocol version. */
+export function acpAgentTitle({ name, version, protocolVersion }: AcpHandshakeInfo): string {
+	const program = [name ?? 'an agent that gives no name', version].filter(Boolean).join(' ');
+	return protocolVersion === undefined ? program : `${program} (ACP version ${protocolVersion})`;
+}
+
+export const acpCapabilityLabels = (capabilities: readonly AcpReportedCapability[]): string =>
+	capabilities.map((capability) => ACP_CAPABILITY_LABELS[capability]).join(', ');
+
 const SHOWN_BY_A_SESSION: Partial<Record<AcpReportedCapability, 'commands' | 'usage' | 'cost'>> = {
 	supportsSlashCommands: 'commands',
 	supportsUsageStats: 'usage',

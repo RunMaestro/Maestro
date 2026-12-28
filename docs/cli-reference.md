@@ -2949,6 +2949,7 @@ Create a new agent in the Maestro desktop app
 | `--new-session-message <message>`  | Message prefixed to first message in new sessions                                                                                                                                               | -               |
 | `--custom-path <path>`             | Custom binary path for the agent                                                                                                                                                                | -               |
 | `--custom-args <args>`             | Custom CLI arguments for the agent                                                                                                                                                              | -               |
+| `--acp-preset <id>`                | Set up an ACP agent (--type acp) from a preset, see `acp presets`. --custom-path and --custom-args win over its command                                                                         | -               |
 | `--env <KEY=VALUE>`                | Environment variable (repeatable)                                                                                                                                                               | `[]`            |
 | `--model <model>`                  | Model override (e.g., sonnet, opus)                                                                                                                                                             | -               |
 | `--effort <level>`                 | Effort/reasoning level override                                                                                                                                                                 | -               |
@@ -3067,6 +3068,7 @@ Update an existing agent's group, working directory, and per-agent settings
 | `--new-session-message <message>`  | Message prefixed to the first message of new sessions (empty string clears)                                                                                                                             | -       |
 | `--custom-path <path>`             | Override the agent binary path (empty string clears)                                                                                                                                                    | -       |
 | `--custom-args <args>`             | Custom CLI arguments for the agent (empty string clears)                                                                                                                                                | -       |
+| `--acp-preset <id>`                | Set the command of an ACP agent from a preset, see `acp presets` ("none" forgets the preset and keeps the command). --custom-path and --custom-args win over its command                                | -       |
 | `--env <KEY=VALUE>`                | Set an environment variable (repeatable; replaces the env map)                                                                                                                                          | `[]`    |
 | `--clear-env`                      | Clear all per-agent environment variables                                                                                                                                                               | -       |
 | `--model <model>`                  | Model override (e.g. sonnet, opus; empty string clears)                                                                                                                                                 | -       |
@@ -3142,6 +3144,31 @@ Stop an agent's running turn (every busy tab, like the Stop pill), or one tab's 
 | ---------------- | --------------------------------------------------------- | ------- |
 | `--tab <tab-id>` | Stop only this tab (exact id, unique prefix, or "active") | -       |
 | `--json`         | Output as JSON (for scripting)                            | -       |
+
+## `maestro-cli acp`
+
+List the presets of ACP agents, and test the connection of one
+
+## `maestro-cli acp presets`
+
+List the known ACP agents: id, command, and how to install and sign in to each
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+## `maestro-cli acp check [agent]`
+
+Start an ACP agent once, list what it can do, and stop it, as Test Connection does. No message is sent. Name a saved agent, or give a command line
+
+| Option                      | Description                                              | Default |
+| --------------------------- | -------------------------------------------------------- | ------- |
+| `--acp-preset <id>`         | Test the command of this preset                          | -       |
+| `--custom-path <path>`      | Executable to test                                       | -       |
+| `--custom-args <args>`      | Arguments that make it speak ACP (e.g. "acp" or "--acp") | -       |
+| `--env <KEY=VALUE>`         | Environment variable (repeatable)                        | `[]`    |
+| `--ssh-remote <id-or-name>` | Test it on this SSH remote                               | -       |
+| `--json`                    | Output as JSON (for scripting)                           | -       |
 
 ## `maestro-cli live`
 

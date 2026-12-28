@@ -9,10 +9,10 @@ import { AlertTriangle, Check, CheckCircle2, Minus, PlugZap } from 'lucide-react
 import type { Theme } from '../../types';
 import {
 	ACP_CAPABILITY_LABELS,
+	acpAgentTitle,
+	acpCapabilityLabels,
 	type AcpConnectionRequest,
 	type AcpConnectionResult,
-	type AcpHandshakeInfo,
-	type AcpReportedCapability,
 } from '../../../shared/acp/connection-check';
 import { useAcpConnectionCheck } from '../../hooks/agent/useAcpConnectionCheck';
 import { Spinner } from '../ui/Spinner';
@@ -85,10 +85,12 @@ function TestResult({ theme, result }: { theme: Theme; result: AcpConnectionResu
 		>
 			<Icon className="w-3.5 h-3.5 shrink-0 mt-0.5" style={{ color }} />
 			<div className="flex-1 min-w-0 space-y-2 break-words">
-				<p>{result.ok ? `Connected to ${agentTitle(result.handshake)}.` : result.error.message}</p>
+				<p>
+					{result.ok ? `Connected to ${acpAgentTitle(result.handshake)}.` : result.error.message}
+				</p>
 				{!result.ok && handshake && (
 					<p style={{ color: theme.colors.textDim }}>
-						The program started and answered as {agentTitle(handshake)}.
+						The program started and answered as {acpAgentTitle(handshake)}.
 					</p>
 				)}
 				{result.ok && <Capabilities theme={theme} result={result} />}
@@ -135,7 +137,7 @@ function Capabilities({
 			</ul>
 			{capabilities.unknown.length > 0 && (
 				<p style={{ color: theme.colors.textDim }}>
-					Not known before its first message: {labels(capabilities.unknown)}
+					Not known before its first message: {acpCapabilityLabels(capabilities.unknown)}
 				</p>
 			)}
 			<p style={{ color: theme.colors.textDim }}>
@@ -143,12 +145,4 @@ function Capabilities({
 			</p>
 		</>
 	);
-}
-
-const labels = (capabilities: AcpReportedCapability[]) =>
-	capabilities.map((capability) => ACP_CAPABILITY_LABELS[capability]).join(', ');
-
-function agentTitle({ name, version, protocolVersion }: AcpHandshakeInfo): string {
-	const program = [name ?? 'an agent that gives no name', version].filter(Boolean).join(' ');
-	return protocolVersion === undefined ? program : `${program} (ACP version ${protocolVersion})`;
 }

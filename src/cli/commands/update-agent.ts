@@ -33,6 +33,7 @@ import { enabledProviderIds, providerDisabledReason } from '../../shared/provide
 import { readEncoreFlags } from '../utils/encore-gate';
 import { CODEX_TRANSPORTS, isCodexTransport } from '../../shared/codexTransport';
 import { parseCliBool, parseCliEnvVars, resolveAgentCwdArg, resolveCliPath } from '../utils/parse';
+import { acpPresetRefusal, parseAcpPreset } from '../utils/acpPreset';
 import { NATIVE_OVER_SSH_NOTICE, controlModeRefusal, parseControlMode } from '../utils/controlMode';
 import { resolveHarnessControlMode } from '../../shared/maestro-lib/providers/native-control';
 import { sshRecordOf } from '../../shared/maestro-lib/agents/rules';
@@ -84,6 +85,7 @@ interface UpdateAgentOptions {
 	newSessionMessage?: string;
 	customPath?: string;
 	customArgs?: string;
+	acpPreset?: string;
 	env?: string[];
 	clearEnv?: boolean;
 	model?: string;
@@ -116,6 +118,14 @@ function buildConfigPatch(options: UpdateAgentOptions): Record<string, unknown> 
 
 	strField(options.nudge, 'nudgeMessage');
 	strField(options.newSessionMessage, 'newSessionMessage');
+	// First, so that a path or arguments given here win over the preset's. The arguments of the
+	// command before it go even when the preset has none.
+	if (options.acpPreset !== undefined) {
+		const preset = parseAcpPreset(options.acpPreset);
+		patch.acpPresetId = preset.acpPresetId;
+		strField(preset.customPath, 'customPath');
+		strField(preset.customArgs, 'customArgs');
+	}
 	strField(options.customPath, 'customPath');
 	strField(options.customArgs, 'customArgs');
 	strField(options.model, 'customModel');
@@ -378,6 +388,10 @@ async function updatePeerAgent(target: PeerTarget, options: UpdateAgentOptions):
 			if (controlModeRefused) {
 				throw new PeerResolveError('host-failed', controlModeRefused, ExitCode.GeneralError, peer);
 			}
+			const presetRefused = acpPresetRefusal(configPatch ?? {}, agent.toolType);
+			if (presetRefused) {
+				throw new PeerResolveError('host-failed', presetRefused, ExitCode.GeneralError, peer);
+			}
 			const ran = await runPeerAgentAction(client, agent, { kind: 'update-agent', patch });
 			if (!ran.ok) throw hostCallError(peer, ran.error);
 			const result = ran.value as Extract<PeerAgentActionResult, { kind: 'update-agent' }>;
@@ -554,6 +568,10 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 	// Edit Agent shows Control Mode for.
 	if (options.controlMode !== undefined && currentToolType !== undefined) {
 		const refused = controlModeRefusal(currentToolType, `"${sessionId}"`);
+		if (refused) return failCommand(refused, options.json);
+	}
+	if (configPatch && currentToolType !== undefined) {
+		const refused = acpPresetRefusal(configPatch, currentToolType);
 		if (refused) return failCommand(refused, options.json);
 	}
 	// Guard: Daybreak is a Codex flag. Clearing it (default) is harmless anywhere.

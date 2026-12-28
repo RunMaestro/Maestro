@@ -154,7 +154,7 @@ Only the agent knows its earlier conversations. The Agent Sessions browser asks 
 
 ## Testing the connection of an `acp` agent
 
-"Test Connection" in the agent's settings starts the agent once with the settings on screen (`checkAcpConnection()` in `src/main/agents/acp-connection-check.ts`).
+"Test Connection" in the agent's settings starts the agent once with the settings on screen (`checkAcpConnection()` in `src/main/agents/acp-connection-check.ts`). `maestro-cli acp check` runs the same service, and `show agent <id> --json` shows what was saved, under `acp`.
 
 - **Sends** `initialize` and `session/new`, never a prompt. The session opens in an empty temporary directory, which is removed afterwards. On an SSH remote, the remote makes the directory and removes it.
 - **Limits:** the same as for a turn, 60 seconds for `initialize` and 120 seconds for `session/new`. Then it listens for 4 seconds, because agents send their commands and some of their models late.

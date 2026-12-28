@@ -16,6 +16,9 @@ import { getAcpPreset } from '../../shared/acp/presets';
 import { canonicalJson } from '../../shared/canonicalJson';
 import { capabilitySnapshots } from './capability-snapshot';
 
+/** How far the time of a record may lag behind the last handshake that repeated it. */
+const READ_TIME_PRECISION_MS = 60 * 60 * 1000;
+
 /** Let every capability check in this process see what each ACP agent negotiated. */
 export function installAcpRecordSource(): void {
 	setAcpRecordSource((snapshotKey) => capabilitySnapshots.get(snapshotKey)?.acp);
@@ -33,7 +36,8 @@ export function getAcpCapabilityRecord(
  * Record a handshake, and what its session has shown so far. Call it again as the
  * session shows more, each time with everything THIS session showed. A field left out
  * keeps what an earlier session showed, except `modes`: without them Read-Only is off.
- * A call that changes nothing writes nothing.
+ * A call that changes nothing writes nothing, except once an hour, so that `lastProbedAt`
+ * tells when the agent last said this.
  *
  * The record says what to offer. It does not enforce anything: a read-only turn must
  * still set the mode on its live session, and refuse to run when that fails.
@@ -64,6 +68,7 @@ export function recordAcpCapabilities(
 	if (
 		previous?.status === 'ok' &&
 		previous.acp &&
+		Date.now() - previous.lastProbedAt < READ_TIME_PRECISION_MS &&
 		canonicalJson(previous.acp) === canonicalJson(record)
 	) {
 		return previous.acp;

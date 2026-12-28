@@ -55,6 +55,7 @@ import { HARNESS_RULES_HANDLERS } from './harnessRules';
 import { handleLiveCommand } from './live';
 import { handleMaestroRunCommand } from './maestroRun';
 import { MARKETPLACE_HANDLERS } from './marketplace';
+import { handleAcpConnectionCheck } from './acpConnectionCheck';
 import { handleAcpTabMode } from './acpTabMode';
 import { handleListAgentModels } from './models';
 import { handleListProviders } from './providers';
@@ -186,6 +187,7 @@ const HANDLERS: Record<string, MessageHandlerFn> = {
 	cadenza: handleCadenza,
 	quick_chat: handleQuickChat,
 	codex_visualization_open: handleCodexVisualizationOpen,
+	acp_connection_check: handleAcpConnectionCheck,
 	acp_tab_mode: handleAcpTabMode,
 	list_agent_models: handleListAgentModels,
 	list_providers: handleListProviders,

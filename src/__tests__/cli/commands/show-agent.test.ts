@@ -41,6 +41,9 @@ vi.mock('../../../cli/output/formatter', () => ({
 	formatWarning: vi.fn((msg) => `Warning: ${msg}`),
 }));
 
+const readAcpAgentReport = vi.hoisted(() => vi.fn((): unknown => null));
+vi.mock('../../../cli/services/acp-capabilities', () => ({ readAcpAgentReport }));
+
 // The host of an agent that moved: what it answers, or a throw for one that cannot be reached.
 const hostClient = vi.hoisted(() => ({ read: vi.fn() }));
 vi.mock('../../../cli/services/peer-resolver', async (importOriginal) => ({
@@ -545,6 +548,33 @@ describe('show-agent command', () => {
 
 			const parsed = spies.getJsonOutput();
 			expect(parsed.worktreeBasePath).toBeNull();
+		});
+	});
+
+	describe('what an ACP agent can do', () => {
+		const shown = (overrides: Partial<SessionInfo>) => {
+			vi.mocked(getSessionById).mockReturnValue(mockSession(overrides));
+			vi.mocked(readGroups).mockReturnValue([]);
+			vi.mocked(readHistory).mockReturnValue([]);
+			showAgent('agent-123', { json: true });
+			return JSON.parse(consoleSpy.mock.calls[0][0]);
+		};
+
+		it('shows what was read, and when', () => {
+			const report = {
+				capabilities: { supported: ['supportsResume'], unsupported: [], unknown: [] },
+				models: ['m1'],
+				modes: [],
+				readAt: 1_700_000_000_000,
+			};
+			readAcpAgentReport.mockReturnValueOnce(report);
+			expect(shown({ toolType: 'acp', customPath: 'goose' }).acp).toEqual(report);
+		});
+
+		it('is null before the first connection, and absent for every other provider', () => {
+			expect(shown({ toolType: 'acp' }).acp).toBeNull();
+			consoleSpy.mockClear();
+			expect(shown({ toolType: 'codex' })).not.toHaveProperty('acp');
 		});
 	});
 

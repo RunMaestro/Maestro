@@ -123,6 +123,23 @@ describe('recordAcpCapabilities', () => {
 		expect(next.negotiated.supportsResume).toBe(false);
 	});
 
+	it('renews the time of a record that a handshake repeats, once an hour', () => {
+		const readAt = () => capabilitySnapshots.get(acpLaunchId(OPENCODE))?.lastProbedAt;
+		vi.useFakeTimers({ now: 1_000 });
+		try {
+			recordAcpCapabilities(OPENCODE, OPENCODE_INITIALIZE);
+			vi.advanceTimersByTime(59 * 60_000);
+			recordAcpCapabilities(OPENCODE, OPENCODE_INITIALIZE);
+			expect(readAt()).toBe(1_000);
+
+			vi.advanceTimersByTime(60_000);
+			recordAcpCapabilities(OPENCODE, OPENCODE_INITIALIZE);
+			expect(readAt()).toBe(1_000 + 60 * 60_000);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('broadcasts a change once, and nothing for a repeat', () => {
 		recordAcpCapabilities(OPENCODE, OPENCODE_INITIALIZE, { usage: true });
 		recordAcpCapabilities(OPENCODE, OPENCODE_INITIALIZE, { usage: true });

@@ -222,6 +222,7 @@ const fedCmd = lazyNs('host', 'fedCmd');
 const createAgent = lazyFn('extra', 'createAgent');
 const duplicateAgent = lazyFn('extra', 'duplicateAgent');
 const liveCmd = lazyNs('extra', 'liveCmd');
+const acpCmd = lazyNs('extra', 'acpCmd');
 const createGroup = lazyFn('extra', 'createGroup');
 const removeGroup = lazyFn('extra', 'removeGroup');
 const createWorktree = lazyFn('extra', 'createWorktree');
@@ -2722,6 +2723,15 @@ const withGroupsPlusGuard = (cmd: Command): void => {
 	);
 };
 
+// `--acp-preset`, hidden and refused while ACP Agents is off
+const acpPresetOption = (description: string): Option =>
+	new Option('--acp-preset <id>', description).hideHelp(!encoreFlags.acpAgents);
+const withAcpPresetGuard = (cmd: Command): void => {
+	cmd.hook('preAction', (_command, action) =>
+		requireEncoreForOptions('acpAgents', action.opts(), ['acpPreset'])
+	);
+};
+
 // Utility, agent CRUD, group CRUD, worktree, bookmark, focus, mode, and interrupt commands
 registerSubcommands(
 	program,
@@ -2770,6 +2780,9 @@ registerSubcommands(
 				'--new-session-message <message>': 'Message prefixed to first message in new sessions',
 				'--custom-path <path>': 'Custom binary path for the agent',
 				'--custom-args <args>': 'Custom CLI arguments for the agent',
+				'@acpPreset': acpPresetOption(
+					'Set up an ACP agent (--type acp) from a preset, see `acp presets`. --custom-path and --custom-args win over its command'
+				),
 				'+--env <KEY=VALUE>': 'Environment variable (repeatable)',
 				'--model <model>': 'Model override (e.g., sonnet, opus)',
 				'--effort <level>': 'Effort/reasoning level override',
@@ -2796,6 +2809,7 @@ registerSubcommands(
 				),
 			},
 			createAgent,
+			{ configure: withAcpPresetGuard },
 		],
 		'duplicate-agent <agent>': [
 			'Duplicate an agent with the same settings the Left Bar "Duplicate..." copies (read back with show agent <id>)',
@@ -2903,6 +2917,9 @@ registerSubcommands(
 					'Message prefixed to the first message of new sessions (empty string clears)',
 				'--custom-path <path>': 'Override the agent binary path (empty string clears)',
 				'--custom-args <args>': 'Custom CLI arguments for the agent (empty string clears)',
+				'@acpPreset': acpPresetOption(
+					'Set the command of an ACP agent from a preset, see `acp presets` ("none" forgets the preset and keeps the command). --custom-path and --custom-args win over its command'
+				),
 				'+--env <KEY=VALUE>': 'Set an environment variable (repeatable; replaces the env map)',
 				'--clear-env': 'Clear all per-agent environment variables',
 				'--model <model>': 'Model override (e.g. sonnet, opus; empty string clears)',
@@ -2936,6 +2953,7 @@ registerSubcommands(
 					'Select one user-level resource (repeatable; no account-global import)',
 			},
 			updateAgent,
+			{ configure: withAcpPresetGuard },
 		],
 		'rename-agent <agent-id> <new-name>': [
 			'Rename an agent in the Maestro desktop app',
@@ -2969,6 +2987,31 @@ registerSubcommands(
 			"Stop an agent's running turn (every busy tab, like the Stop pill), or one tab's with --tab",
 			{ '--tab <tab-id>': 'Stop only this tab (exact id, unique prefix, or "active")' },
 			(agentId, options) => interrupt(agentId, options),
+		],
+	},
+	{ json: true }
+);
+
+// ACP Agents: the preset picker and Test Connection of the agent settings
+registerSubcommands(
+	encoreCommand(program, 'acp', 'acpAgents', encoreFlags).description(
+		'List the presets of ACP agents, and test the connection of one'
+	),
+	{
+		presets: [
+			'List the known ACP agents: id, command, and how to install and sign in to each',
+			(options) => acpCmd.acpPresets(options),
+		],
+		'check [agent]': [
+			'Start an ACP agent once, list what it can do, and stop it, as Test Connection does. No message is sent. Name a saved agent, or give a command line',
+			{
+				'--acp-preset <id>': 'Test the command of this preset',
+				'--custom-path <path>': 'Executable to test',
+				'--custom-args <args>': 'Arguments that make it speak ACP (e.g. "acp" or "--acp")',
+				'+--env <KEY=VALUE>': 'Environment variable (repeatable)',
+				'--ssh-remote <id-or-name>': 'Test it on this SSH remote',
+			},
+			(agent, options) => acpCmd.acpCheck(agent, options),
 		],
 	},
 	{ json: true }

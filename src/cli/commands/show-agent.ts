@@ -11,6 +11,7 @@ import { withLocalHistoryOfHosted } from '../../shared/history';
 import { agentGroupLookup } from '../../shared/groupHierarchy';
 import { getSessionById, readHistory, readGroups, readPrimaryAgentId } from '../services/storage';
 import { formatAgentDetail, formatError, formatWarning } from '../output/formatter';
+import { readAcpAgentReport } from '../services/acp-capabilities';
 import { readAgentSessionSettings } from '../services/agent-settings';
 import {
 	PeerResolveError,
@@ -153,6 +154,10 @@ function showLocalAgent(
 			// Editable per-agent settings (the Edit Agent modal fields) so callers
 			// can read the full config without parsing raw store files.
 			...readAgentSessionSettings(agent),
+			// What an ACP agent said it can do under these settings, and when. Null until a
+			// turn or `acp check` connected to it. A peer's agent has no such field: the
+			// record is on its host.
+			...(agent.toolType === 'acp' ? { acp: readAcpAgentReport(agent) } : {}),
 			// The warning for a Codex model that is retired or does not accept the
 			// agent's Daybreak program on this account (read from the local cache).
 			codexModelWarning: describeAgentCodexModelIssue(agent, codexAccess),

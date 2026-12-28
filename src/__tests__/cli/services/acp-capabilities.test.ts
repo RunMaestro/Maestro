@@ -2,7 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { installAcpRecordSource } from '../../../cli/services/acp-capabilities';
+import { installAcpRecordSource, readAcpAgentReport } from '../../../cli/services/acp-capabilities';
 import {
 	acpLaunchId,
 	deriveAcpCapabilities,
@@ -57,5 +57,28 @@ describe('installAcpRecordSource (CLI)', () => {
 	])('grants nothing when the file is %s', (_label, content) => {
 		write(content);
 		expect(hasCapability(OPENCODE, 'supportsResume')).toBe(false);
+	});
+
+	it('reports what the agent can do, what it offered, and when it said so', () => {
+		const snapshot = (acp: unknown) =>
+			JSON.stringify({ snapshots: { [acpLaunchId(OPENCODE)]: { lastProbedAt: 5, acp } } });
+		expect(readAcpAgentReport(OPENCODE)).toBeNull();
+
+		const observed = { models: ['m1'], modes: [{ id: 'plan', name: 'Plan' }] };
+		write(snapshot({ negotiated: deriveAcpCapabilities(OPENCODE_INITIALIZE, observed), observed }));
+		const report = readAcpAgentReport(OPENCODE);
+		expect(report).toMatchObject({ ...observed, readAt: 5 });
+		expect(report?.capabilities.supported).toEqual(
+			expect.arrayContaining(['supportsResume', 'supportsModelSelection'])
+		);
+		// Only a conversation shows these, so their absence is not a "no".
+		expect(report?.capabilities.unknown).toContain('supportsUsageStats');
+
+		// Another command, or an agent that another machine runs, has no record here.
+		expect(readAcpAgentReport({ ...OPENCODE, customArgs: 'other' })).toBeNull();
+		expect(readAcpAgentReport({ ...OPENCODE, liftedTo: { peer: 'box' } })).toBeNull();
+
+		write(snapshot({ negotiated: 1 }));
+		expect(readAcpAgentReport(OPENCODE)).toBeNull();
 	});
 });

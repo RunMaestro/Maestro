@@ -4,6 +4,8 @@
 import { formatDurationDecimal } from '../../shared/formatters';
 import type { DetectedProviderRow, ProviderRefreshDebugInfo } from '../../shared/detectedProviders';
 import { agentInstallPlatform } from '../../shared/agentInstall';
+import { acpCapabilityLabels } from '../../shared/acp/connection-check';
+import type { AcpAgentReport } from '../services/acp-capabilities';
 import {
 	codexCyberAccessLabel,
 	type CodexModelDaybreakSupport,
@@ -563,6 +565,8 @@ export interface AgentDetailDisplay {
 	/** Control Mode (current | native); null for a provider without native control. */
 	harnessControlMode?: string | null;
 	acpPresetId?: string | null;
+	/** What an ACP agent said it can do; null when it was never connected. */
+	acp?: AcpAgentReport | null;
 	/** Federation: the peer whose host owns the agent. Absent for a local agent. */
 	peer?: string;
 	/** Federation: the host's tabs, so a turn started from here can be found again. */
@@ -696,6 +700,15 @@ export function formatAgentDetail(agent: AgentDetailDisplay): string {
 		addConfig('Control mode', 'native');
 	}
 	addConfig('ACP preset', agent.acpPresetId);
+	if (agent.acp) {
+		const { capabilities, readAt } = agent.acp;
+		addConfig('Supported', acpCapabilityLabels(capabilities.supported));
+		addConfig('Not supported', acpCapabilityLabels(capabilities.unsupported));
+		addConfig('Not known yet', acpCapabilityLabels(capabilities.unknown));
+		addConfig('Capabilities read', readAt === null ? undefined : new Date(readAt).toLocaleString());
+	} else if (agent.acp === null) {
+		addConfig('Capabilities', 'not known (test it with `acp check`)');
+	}
 	if (configRows.length > 0) {
 		lines.push('');
 		lines.push(bold(c('cyan', 'CONFIGURATION')));

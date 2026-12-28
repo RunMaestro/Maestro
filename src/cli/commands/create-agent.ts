@@ -14,6 +14,7 @@ import {
 	type CodexTransport,
 } from '../../shared/codexTransport';
 import { parseCliBool, parseCliEnvVars, resolveAgentCwdArg } from '../utils/parse';
+import { acpPresetRefusal, parseAcpPreset, type AcpPresetFields } from '../utils/acpPreset';
 import { NATIVE_OVER_SSH_NOTICE, controlModeRefusal, parseControlMode } from '../utils/controlMode';
 import type { HarnessControlMode } from '../../shared/maestro-lib/providers/native-control';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
@@ -33,6 +34,7 @@ import { resolveSshRemoteId } from '../services/storage';
 import { readEncoreFlags } from '../utils/encore-gate';
 import { errorText } from '../../shared/serializeError';
 import { parseCodexCyberAccessInput } from '../../shared/codexCyberAccess';
+import { isAcpPresetId } from '../../shared/acp/presets';
 
 /**
  * Every provider ID `create-agent --type` accepts, in registry order. The
@@ -53,6 +55,7 @@ interface CreateAgentOptions {
 	newSessionMessage?: string;
 	customPath?: string;
 	customArgs?: string;
+	acpPreset?: string;
 	env?: string[];
 	model?: string;
 	effort?: string;
@@ -70,6 +73,9 @@ interface CreateAgentOptions {
 	focus?: boolean;
 	json?: boolean;
 }
+
+const ACP_NEEDS_COMMAND_NOTICE =
+	'This agent has no command yet, so it cannot run. Set one with `update-agent --acp-preset <id>` or `--custom-path`.';
 
 const STATION_HEADLESS_MESSAGE =
 	'The Federation peer mirror lives in the desktop app; the headless host (`maestro-cli host`) mirrors no peers. Run this while the desktop app is open.';
@@ -117,6 +123,22 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 	// remote. --ssh-cwd names the remote directory; without it, --cwd does.
 	const remoteCwd = options.sshRemote ? options.sshCwd?.trim() || undefined : undefined;
 	const cwd = remoteCwd ?? resolveAgentCwdArg(options.cwd);
+
+	// Validate --acp-preset. It fills in the path and the arguments, as the preset picker of
+	// the New Agent dialog does; a path or arguments given here win.
+	let preset: AcpPresetFields | undefined;
+	if (options.acpPreset !== undefined) {
+		try {
+			preset = parseAcpPreset(options.acpPreset);
+		} catch (error) {
+			return failCommand(errorText(error), options.json);
+		}
+		const refused = acpPresetRefusal(preset, options.type);
+		if (refused) return failCommand(`${refused} Pass --type acp.`, options.json);
+	}
+	const acpPresetId = isAcpPresetId(preset?.acpPresetId) ? preset.acpPresetId : undefined;
+	const customPath = options.customPath ?? preset?.customPath;
+	const customArgs = options.customArgs ?? preset?.customArgs;
 
 	// Parse --env KEY=VALUE pairs into a Record
 	let customEnvVars: Record<string, string> | undefined;
@@ -246,8 +268,9 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 			...(options.model ? { model: options.model } : {}),
 			...(options.effort ? { effort: options.effort } : {}),
 			...(customContextWindow !== undefined ? { contextWindow: customContextWindow } : {}),
-			...(options.customPath ? { customPath: options.customPath } : {}),
-			...(options.customArgs ? { customArgs: options.customArgs } : {}),
+			...(customPath ? { customPath } : {}),
+			...(customArgs ? { customArgs } : {}),
+			...(acpPresetId ? { acpPresetId } : {}),
 			...(customEnvVars ? { env: customEnvVars } : {}),
 			...(options.autoRunFolder ? { autoRunFolderPath: options.autoRunFolder.trim() } : {}),
 			...(options.nudge ? { nudgeMessage: options.nudge } : {}),
@@ -351,8 +374,9 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 	// Add optional config fields
 	if (options.nudge) payload.nudgeMessage = options.nudge;
 	if (options.newSessionMessage) payload.newSessionMessage = options.newSessionMessage;
-	if (options.customPath) payload.customPath = options.customPath;
-	if (options.customArgs) payload.customArgs = options.customArgs;
+	if (customPath) payload.customPath = customPath;
+	if (customArgs) payload.customArgs = customArgs;
+	if (acpPresetId) payload.acpPresetId = acpPresetId;
 	if (customEnvVars) payload.customEnvVars = customEnvVars;
 	if (options.model) payload.customModel = options.model;
 	if (options.effort) payload.customEffort = options.effort;
@@ -377,6 +401,7 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 	// said: every turn over SSH would be refused at spawn.
 	const notices =
 		controlMode === 'native' && sessionSshRemoteConfig ? [NATIVE_OVER_SSH_NOTICE] : [];
+	if (options.type === 'acp' && !customPath?.trim()) notices.push(ACP_NEEDS_COMMAND_NOTICE);
 
 	try {
 		const result = await sendCreateSession(payload);
