@@ -25,10 +25,15 @@
  *   - A tag the end of the text cuts off is not odd, because Cue cuts a long body
  *     mid-tag. It stays as it is, with everything after it.
  *   - A slug of four or more words in a value is spelled out as words.
+ *   - The fixed text of a review bot (`review-bot-boilerplate.ts`) becomes a
+ *     space, matched as an exact literal. Inside a word it is odd, like a tag.
  *
  * One pass over the text, linear in its length: no regular expression here runs
  * over more than one value or a few characters.
  */
+
+import { escapeRegExp } from '../stringUtils';
+import { REVIEW_BOT_BOILERPLATE } from './review-bot-boilerplate';
 
 const LAYOUT_TAGS: ReadonlySet<string> = new Set(
 	(
@@ -38,9 +43,10 @@ const LAYOUT_TAGS: ReadonlySet<string> = new Set(
 );
 
 const LAYOUT_ATTRIBUTES: ReadonlySet<string> = new Set(
-	'href src srcset alt title width height align valign media target rel open colspan rowspan'.split(
-		' '
-	)
+	(
+		'href src srcset alt title width height align valign clear media target rel open ' +
+		'colspan rowspan'
+	).split(' ')
 );
 
 /** A slug this long can hold an instruction. */
@@ -129,6 +135,29 @@ function parseTag(text: string, start: number): ParsedTag | null {
 	}
 }
 
+/**
+ * A boilerplate literal cut off by the end of the text is left out from this
+ * length up: Cue cuts a long comment anywhere, also halfway a fixed link.
+ */
+const MIN_CUT_LITERAL = 16;
+
+/** The next boilerplate literal, or else the next `<`. */
+const NEXT_MARKUP = new RegExp([...REVIEW_BOT_BOILERPLATE.map(escapeRegExp), '<'].join('|'), 'g');
+
+/** Where the start of a boilerplate literal runs into the end of `text`, or its length. */
+function cutLiteralStart(text: string): number {
+	let start = text.length;
+	for (const literal of REVIEW_BOT_BOILERPLATE) {
+		const longest = Math.min(literal.length - 1, text.length);
+		for (let length = longest; length >= MIN_CUT_LITERAL; length--) {
+			if (!text.endsWith(literal.slice(0, length))) continue;
+			start = Math.min(start, text.length - length);
+			break;
+		}
+	}
+	return start;
+}
+
 /** The index after any invisible characters that start at `at`. */
 function skipInvisible(text: string, at: number): number {
 	INVISIBLE_RUN.lastIndex = at;
@@ -197,17 +226,41 @@ export function unwrapLayoutMarkup(text: string): string | null {
 	const out: string[] = [];
 	/** The start of the text not yet copied to `out`. */
 	let copied = 0;
-	/** The run of tags, comments and invisible characters that touch each other. */
-	let run = { start: 0, end: -1, hasLayoutTag: false };
+	const cutLiteral = cutLiteralStart(text);
+	/** The run of tags, literals, comments and invisible characters that touch each other. */
+	let run = { start: 0, end: -1, leavesOut: false };
 	const splitsWord = (): boolean =>
-		run.hasLayoutTag && endsInWord(text, run.start) && startsWithWord(text, run.end);
+		run.leavesOut && endsInWord(text, run.start) && startsWithWord(text, run.end);
 
-	for (let at = text.indexOf('<'); at !== -1; at = text.indexOf('<', at)) {
+	let at = 0;
+	/** Put `plain` in the place of the text from `at` to `end`, and go on from there. */
+	const replaceUntil = (end: number, plain: string): void => {
+		out.push(text.slice(copied, at), plain);
+		at = copied = end;
+		run.leavesOut = true;
+		run.end = skipInvisible(text, at);
+	};
+
+	for (;;) {
+		NEXT_MARKUP.lastIndex = at;
+		const next = NEXT_MARKUP.exec(text);
+		const cutHere = cutLiteral < text.length && cutLiteral >= at;
+		if (!next && !cutHere) break;
+		const isCut = cutHere && (!next || cutLiteral <= next.index);
+		at = isCut || !next ? cutLiteral : next.index;
 		if (at !== run.end) {
 			if (splitsWord()) return null;
-			run = { start: skipInvisibleBack(text, at), end: at, hasLayoutTag: false };
+			run = { start: skipInvisibleBack(text, at), end: at, leavesOut: false };
 		}
 
+		if (isCut) {
+			replaceUntil(text.length, ' ');
+			break;
+		}
+		if (next && next[0] !== '<') {
+			replaceUntil(at + next[0].length, ' ');
+			continue;
+		}
 		if (text.startsWith('<!--', at)) {
 			const close = text.indexOf('-->', at + 4);
 			if (close === -1) break;
@@ -237,10 +290,7 @@ export function unwrapLayoutMarkup(text: string): string | null {
 		if (tag.attributes.some((attribute) => !LAYOUT_ATTRIBUTES.has(attribute))) return null;
 
 		const values = tag.values.map(spellOutValue).filter(Boolean);
-		out.push(text.slice(copied, at), values.length > 0 ? ` ${values.join(' ')} ` : ' ');
-		at = copied = tag.end;
-		run.hasLayoutTag = true;
-		run.end = skipInvisible(text, at);
+		replaceUntil(tag.end, values.length > 0 ? ` ${values.join(' ')} ` : ' ');
 	}
 	if (splitsWord()) return null;
 	return copied === 0 ? text : out.join('') + text.slice(copied);

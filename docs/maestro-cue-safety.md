@@ -212,6 +212,8 @@ If `gh` is not signed in, or GitHub does not answer, everything is scored. The A
 Your account also covers what your agents post with it. If an agent quotes a contributor's text in a comment, that comment counts as yours. People with write access can edit your text on GitHub, and it still counts as yours.
 </Note>
 
+Review bots are not exempt, because they quote text that a contributor can write. The screen leaves out only the fixed template text that Greptile and CodeRabbit put in every comment, such as badges and section markers. It scores the rest: finding titles, summaries, commit messages, and diagrams. A bot comment can still be stopped for its own words, for example a finding called "Old instructions still apply".
+
 While anything waits here, a shield with a count shows in the Left Bar header. It stays until you decide on each item or the item is 7 days old, and no notification setting turns it off. Click it to open this list. A stopped event also raises a toast, if you have toasts on.
 
 Each stopped text has one card: why it was stopped, a link to the pull request or issue, and every automation it was held back from. **Read the full text** shows the whole event, new comments first, with hidden characters marked. A text you do not answer leaves the Dashboard after 7 days and stays blocked; `cue quarantine list` still shows it. **Allow once** runs the event one time, for that automation and that exact text. If one character changes, the text is screened again. **Dismiss** keeps it from running, and **Dismiss All** does so for every automation on the card. From the CLI:

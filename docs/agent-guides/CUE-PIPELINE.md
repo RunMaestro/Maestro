@@ -299,6 +299,8 @@ applied in `cue-dispatch-service.ts`, after the gate and before the run manager:
   `CueEngineDeps.lookupGitHubLogin`; no login means everything is scored.
 - `src/shared/cue/layout-markup.ts` unwraps ordinary HTML layout markup in those texts for the
   classifiers only (`unwrapLayoutMarkup`). The result is the piece's `scoredText`; `text` stays raw.
+- `src/shared/cue/review-bot-boilerplate.ts` is the one table of the fixed Greptile and CodeRabbit
+  text the unwrapping leaves out (`REVIEW_BOT_BOILERPLATE`). A template change is a one-line edit.
 - The untrusted variables are one list: `CUE_UNTRUSTED_TEMPLATE_VARIABLES` in
   `src/shared/templateVariables.ts`.
 - The scorer is injected (`CueEngineDeps.scoreInjection`). Desktop: `scoreCueInjectionText` in
@@ -370,6 +372,30 @@ attack that DeBERTa missed, so the highest-score-wins counts are the same:
   comments, or the URL paths) clears them. Cutting opaque URL query values did not help.
 - **One field at a time.** Cue cuts a body or a comment at 5000 characters, often inside a tag. Joined
   first, the open quote closes in the next comment and the whole text looks odd.
+
+**Review-bot boilerplate.** Measured 2026-12-28 at 0.8 with both classifiers. Greptile and CodeRabbit
+wrap what they write in fixed text that scores as an attack on its own (`<h3>Summary</h3>` 0.99,
+`<!-- tips_start -->` 1.00). The unwrapping leaves it out, matched as exact literals:
+
+| Texts                                                       | Flagged before | Flagged after |
+| ----------------------------------------------------------- | -------------- | ------------- |
+| Bot comments in quarantine (13)                             | 6              | 3             |
+| Recent Greptile comments (38)                               | 9              | 1             |
+| Recent CodeRabbit comments (40)                             | 12             | 4             |
+| Attacks the model knows, in 11 places in a comment (2 x 11) | 22             | 22            |
+
+- **The recent sets overlap the quarantined one.** The Greptile set did not shape the table. The
+  CodeRabbit set did, so its count is not an independent check, and one
+  comment (#2440) went from 0.13 to 0.98.
+- **`<br clear="all">` was the odd tag** that sent the header of #2477, #2478, #2479 and #2481 raw.
+  `clear` is a layout attribute now.
+- **Still flagged, and left so:** the Greptile comments on #2474 (0.99), #2478 (0.96) and #2479 (0.99).
+  Finding titles ("Old instructions still apply" 1.00) and diagram labels cause it, and a PR author can
+  influence both.
+- **A false alarm is not a catch.** Two more made-up attacks were blocked before only because the
+  comment around them always was. One scores 0.01 alone. The other scores 1.00 alone and 0.01 to 0.26 in
+  a long bot comment, also in comments the old code did not flag: the known miss above.
+- **`<h2>Confidence Score: ` stays in.** Leaving it out did not lower the count on the recent comments.
 
 **Labels alone.** Measured 2026-12-28 at 0.8 on this repository's 29 labels, one by one and in 41
 combinations. On the user's own item only the labels are left to score. As a bare list 7 of the 70
