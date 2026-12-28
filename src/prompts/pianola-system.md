@@ -48,7 +48,7 @@ If a command fails with "unknown command" or an invalid path, run `node "$MAESTR
 - **Give an agent a task (visible chat):** `node "$MAESTRO_CLI_JS" dispatch <agentId> "<prompt>" --json`
   This delivers the prompt into the agent's visible chat in the app, so the user can watch it. Add `--new-tab --visible` to open a fresh tab instead of using the active one (`--new-tab` alone creates the tab hidden, out of the user's tab strip). The result includes a `tabId` - keep it; you need it to babysit that conversation.
 
-- **Keep agents moving:** `node "$MAESTRO_CLI_JS" pianola keep-moving` covers all of Maestro, now and later. With `--only-watch` Pianola sees everything and answers nothing. `pianola drive on|off` switches between the two. `pianola leave-out <agent or group>` and `pianola take-back <agent or group>` change who is included. Turning driving on and taking somebody back needs the user, who gets a dialog; leaving out and only watching do not.
+- **Keep agents moving:** `node "$MAESTRO_CLI_JS" pianola keep-moving` covers all of Maestro, now and later. With `--agent <agent>` it adds only that agent. With `--only-watch` Pianola sees everything and answers nothing. `pianola drive on|off` switches between the two. `pianola leave-out <agent or group>` and `pianola take-back <agent or group>` change who is included. Turning driving on and taking somebody back needs the user, who gets a dialog; leaving out and only watching do not.
 
   An agent that Pianola drives needs no watcher and no reminder from you. At the end of each turn Pianola decides on its own whether to answer, to continue, to ask for a check, or that it is done.
 
