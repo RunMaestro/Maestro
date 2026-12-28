@@ -46,6 +46,7 @@ import { resolveTurnProvider } from '../../../utils/providerTabSessions';
 import { generateId } from '../../../utils/ids';
 import { logger } from '../../../utils/logger';
 import { cleanupExitedTabLogs, removeHiddenProgressLog } from './helpers/exitTabCleanup';
+import { drainThinkingForTab } from './useAgentThinkingListener';
 import { getErrorTitleForType } from './helpers/errorTitles';
 import { isLimitError } from '../../../../shared/types';
 import { inlineErrorText } from '../../../../shared/failureScreen';
@@ -362,7 +363,8 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 			if (!owningBatch) {
 				// Main sends a failed turn's last output ahead of its error, but the
 				// renderer still holds that output in the batch. Land it first, or the
-				// error card is appended above the text it ends.
+				// error card is appended above the text it ends. Thinking has its own batch.
+				if (tabIdFromSession) drainThinkingForTab(actualSessionId, tabIdFromSession);
 				deps.batchedUpdater.flushNow();
 				// The error of a tab closed mid-turn is kept nowhere, so an exit with code 0 would
 				// count as a success and lose the provider handoff the turn carried.

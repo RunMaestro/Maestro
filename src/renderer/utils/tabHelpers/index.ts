@@ -1782,6 +1782,9 @@ export interface RestoreOrphanedTabResult {
  * while its agent was still running - restoring brings it back into the tab bar
  * so streaming output resumes routing to the visible tab. The tab keeps its
  * original ID, so the still-running process re-attaches automatically.
+ *
+ * Its closed-tab entries go: the tab is open again, and the copy from the close would
+ * later reopen as a second tab without the reply.
  */
 export function restoreOrphanedTab(
 	session: Session,
@@ -1802,6 +1805,10 @@ export function restoreOrphanedTab(
 			inputMode: 'ai',
 			unifiedTabOrder: ensureInUnifiedTabOrder(session.unifiedTabOrder || [], 'ai', orphan.id),
 			orphanedThinkingTabs: remainingOrphans.length > 0 ? remainingOrphans : undefined,
+			closedTabHistory: session.closedTabHistory?.filter((entry) => entry.tab.id !== tabId),
+			unifiedClosedTabHistory: session.unifiedClosedTabHistory?.filter(
+				(entry) => entry.type !== 'ai' || entry.tab.id !== tabId
+			),
 		},
 	};
 }

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { resetStore } from '../../../../helpers/resetStores';
 import { renderHook, waitFor } from '@testing-library/react';
 import { useAgentErrorListener } from '../../../../../renderer/hooks/agent/internal/useAgentErrorListener';
+import { useAgentThinkingListener } from '../../../../../renderer/hooks/agent/internal/useAgentThinkingListener';
 import { useSessionStore } from '../../../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../../../renderer/stores/settingsStore';
 import { useModalStore } from '../../../../../renderer/stores/modalStore';
@@ -294,6 +295,34 @@ describe('useAgentErrorListener', () => {
 			state: 'idle',
 			logs: [{ id: 'before' }, { id: 'after' }],
 		});
+	});
+
+	it('keeps thinking still in the batch when the turn of a closed tab fails', () => {
+		let onThinking: any;
+		(window as any).maestro.process = {
+			...mockProcess,
+			onThinkingChunk: (h: any) => ((onThinking = h), vi.fn()),
+		};
+		const closed = createMockAITab({ id: 'closed', state: 'busy', showThinking: 'sticky' });
+		const session = addAiTabToUnifiedHistory(
+			createMockSession({
+				id: 'sess-1',
+				aiTabs: [createMockAITab({ id: 'tab-1' })],
+				activeTabId: 'tab-1',
+				orphanedThinkingTabs: [closed],
+			}),
+			closed,
+			0
+		);
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id } as any);
+
+		renderHook(() => useAgentThinkingListener());
+		renderHook(() => useAgentErrorListener(makeDeps()));
+		onThinking('sess-1-ai-closed', 'It is lunch.');
+		handler!('sess-1-ai-closed', { ...baseError, type: 'agent_crashed' });
+
+		const entry = useSessionStore.getState().sessions[0].unifiedClosedTabHistory[0];
+		expect(entry.tab).toMatchObject({ logs: [{ source: 'thinking', text: 'It is lunch.' }] });
 	});
 
 	it('routes auth_expired to the reauth modal instead of the agentError modal', () => {
