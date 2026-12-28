@@ -28,6 +28,7 @@ describe('collapseSidePanels', () => {
 
 	beforeEach(() => {
 		resetStore(useUIStore);
+		useUIStore.setState({ leftSidebarOpen: true, rightPanelOpen: true });
 		setWindowWidth(WIDE_WINDOW);
 	});
 

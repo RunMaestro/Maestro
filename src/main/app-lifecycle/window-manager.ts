@@ -436,7 +436,7 @@ export function createWindowManager(deps: WindowManagerDependencies): WindowMana
 					isMain: true,
 					name: options?.bounds?.name,
 					// Restore the saved per-window panel-collapse state (undefined on a
-					// fresh launch -> registry defaults to expanded).
+					// fresh launch -> registry defaults apply).
 					leftPanelCollapsed: options?.bounds?.leftPanelCollapsed,
 					rightPanelCollapsed: options?.bounds?.rightPanelCollapsed,
 				});

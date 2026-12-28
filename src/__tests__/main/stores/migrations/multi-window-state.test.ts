@@ -56,7 +56,7 @@ describe('migrateWindowStateToMultiWindow', () => {
 			sessionIds: [],
 			activeSessionId: null,
 			leftPanelCollapsed: false,
-			rightPanelCollapsed: false,
+			rightPanelCollapsed: true,
 		});
 		expect(typeof primary.id).toBe('string');
 		expect(primary.id.length).toBeGreaterThan(0);

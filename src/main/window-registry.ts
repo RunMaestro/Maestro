@@ -22,7 +22,8 @@ export type WindowKind = 'app' | 'cadenza-hud';
  * state (its side-panel collapse). The registry is the per-session source of
  * truth for window state this phase, so it holds these alongside ownership; the
  * renderer reads them via `windows:getState` and writes them via
- * `windows:setPanelState`. They default to expanded (`false`).
+ * `windows:setPanelState`. Left defaults to expanded (`false`) and right
+ * defaults to collapsed (`true`).
  */
 export interface RegisteredWindow {
 	id: string;
@@ -114,10 +115,10 @@ export class WindowRegistry extends EventEmitter {
 			sessionIds: [...(options.sessionIds ?? [])],
 			isMain: options.isMain ?? false,
 			kind: options.kind ?? 'app',
-			// Default to expanded for a fresh window; a restore passes the saved
-			// per-window collapse state so panels come back as the user left them.
+			// Default left expanded and right collapsed for a fresh window; a restore
+			// passes the saved per-window collapse state so panels come back as left.
 			leftPanelCollapsed: options.leftPanelCollapsed ?? false,
-			rightPanelCollapsed: options.rightPanelCollapsed ?? false,
+			rightPanelCollapsed: options.rightPanelCollapsed ?? true,
 			name: options.name,
 		});
 		this.emitChange({ type: 'created', windowId: id });

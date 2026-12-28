@@ -78,7 +78,7 @@ function multiWindowStateFromLegacy(
 		sessionIds: [...existingAgentIds],
 		activeSessionId: null,
 		leftPanelCollapsed: false,
-		rightPanelCollapsed: false,
+		rightPanelCollapsed: true,
 	};
 	return { windows: [primary], primaryWindowId };
 }

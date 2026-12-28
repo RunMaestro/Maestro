@@ -22,6 +22,7 @@ function bars() {
 describe('useDesignModePanelCollapse', () => {
 	beforeEach(() => {
 		resetStore(useUIStore);
+		useUIStore.setState({ leftSidebarOpen: true, rightPanelOpen: true });
 		useSettingsStore.setState({ designModeCollapsePanels: true });
 	});
 
