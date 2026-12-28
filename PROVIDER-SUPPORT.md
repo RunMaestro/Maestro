@@ -4,19 +4,19 @@ This guide explains how to add support for a new AI coding agent (provider) in M
 
 ## Multi-Provider Architecture Status
 
-**Status:** ✅ Foundation Complete (2025-12-16)
+Every provider plugs into the same parts. For the providers and their status, see the [Supported Agents table](CLAUDE-AGENTS.md#supported-agents).
 
-The multi-provider refactoring has established the pluggable architecture for supporting multiple AI agents:
+| Component           | Source of truth                                                                                            | What it does                                                  |
+| ------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| Provider ids        | `AGENT_IDS` in `src/shared/agentIds.ts`                                                                    | The closed list of ids every other table is keyed by          |
+| Definitions         | `AGENT_DEFINITIONS` in `src/shared/maestro-lib/providers/definitions.ts`                                   | Binary, arguments, and argument builders                      |
+| Capabilities        | `AgentCapabilities` in `src/shared/types.ts`; values in `src/shared/maestro-lib/providers/capabilities.ts` | What the UI offers and which delivery paths a turn may use    |
+| Output parsers      | `src/shared/maestro-lib/parsers/`                                                                          | Provider output to `ParsedEvent`                              |
+| Session storage     | `src/main/storage/`                                                                                        | Reading past conversations (`window.maestro.agentSessions.*`) |
+| Error patterns      | `src/shared/agentErrorPatterns.ts`                                                                         | Provider errors to `AgentError` types and recovery            |
+| Generic identifiers | `agentSessionId` on a tab                                                                                  | The provider's own session id, whatever the provider calls it |
 
-| Component           | Status      | Description                                                        |
-| ------------------- | ----------- | ------------------------------------------------------------------ |
-| Capability System   | ✅ Complete | `AgentCapabilities` interface, capability gating in UI             |
-| Generic Identifiers | ✅ Complete | `claudeSessionId` → `agentSessionId` across 47+ files              |
-| Session Storage     | ✅ Complete | `AgentSessionStorage` interface, Claude + OpenCode implementations |
-| Output Parsers      | ✅ Complete | `AgentOutputParser` interface, Claude + OpenCode parsers           |
-| Error Handling      | ✅ Complete | `AgentError` types, detection patterns, recovery UI                |
-| IPC API             | ✅ Complete | `window.maestro.agentSessions.*` replaces `claude.*`               |
-| UI Capability Gates | ✅ Complete | Features hidden/shown based on agent capabilities                  |
+Several files under `src/main/agents/` and `src/main/parsers/` only re-export the shared module of the same name. Import from either; edit the shared one.
 
 For native steering, approval propagation, and interaction ownership, see [Native Harness Control](docs/agent-guides/NATIVE-HARNESS-CONTROL.md). ACP catalog membership alone is not a support or steering claim.
 
@@ -27,22 +27,22 @@ To add support for a new agent, follow this checklist. The agent completeness te
 #### Required Steps
 
 1. **Add agent ID** to `src/shared/agentIds.ts` → `AGENT_IDS` tuple
-2. **Add agent definition** to `src/main/agents/definitions.ts` → `AGENT_DEFINITIONS` array
-3. **Define capabilities** in `src/main/agents/capabilities.ts` → `AGENT_CAPABILITIES` record (24 boolean fields)
+2. **Add agent definition** to `src/shared/maestro-lib/providers/definitions.ts` → `AGENT_DEFINITIONS` array
+3. **Define capabilities** in `src/shared/maestro-lib/providers/capabilities.ts` → `AGENT_CAPABILITIES` record. Decide every field in the [Capability Reference](#capability-reference)
 4. **Add display name & beta status** to `src/shared/agentMetadata.ts` - add entry to the internal `AGENT_DISPLAY_NAMES` record and optionally to `BETA_AGENTS` set (both are module-private; use `getAgentDisplayName()` and `isBetaAgent()` to read them)
 5. **Add context window default** (if applicable) to `src/shared/agentConstants.ts` → `DEFAULT_CONTEXT_WINDOWS`
 6. **Register it in the provider pickers** - add an entry to `AGENT_PICKER_META` in `src/shared/agentMetadata.ts` (description + brand color), or `null` if the agent must never be offered. This is what puts the provider in the New Agent modal, the New Agent Wizard's tile strip, and the Group Chat moderator dropdown, all at once. See [Step 2.6](#step-26-register-the-provider-in-the-pickers)
 7. **Add a re-auth command** to `AGENT_LOGIN_COMMANDS` in `src/shared/agentMetadata.ts` (`null` only when the agent carries no credentials of its own)
 8. **Draw the tile logo** - add a `case` to `AgentLogo` in `src/renderer/components/Wizard/screens/AgentSelectionScreen/components/AgentLogo.tsx`, and a glyph to `AGENT_ICONS` in `src/renderer/constants/agentIcons.ts`
-9. **Sync renderer interfaces** - add any new capability flags to `AgentCapabilities` in `src/renderer/hooks/agent/useAgentCapabilities.ts`, `src/renderer/types/index.ts`, and `src/renderer/global.d.ts`
+9. **If you add a capability flag**, add it to `AgentCapabilities` and `DEFAULT_CAPABILITIES` in `src/shared/types.ts`, then add its row to the [Capability Reference](#capability-reference). The renderer imports that type, so there is no copy to sync
 
 #### Conditional Steps (based on capabilities)
 
-10. **If `supportsJsonOutput: true`**: Create output parser at `src/main/parsers/{agent}-output-parser.ts`, register in `src/main/parsers/index.ts`
-11. **If output parser exists**: Add error patterns to `src/main/parsers/error-patterns.ts`
+10. **If `supportsJsonOutput: true`**: Create output parser at `src/shared/maestro-lib/parsers/{agent}-output-parser.ts`, register it in `initializeOutputParsers()` in `src/shared/maestro-lib/parsers/index.ts`
+11. **If output parser exists**: Add error patterns to `src/shared/agentErrorPatterns.ts`
 12. **If `supportsSessionStorage: true`**: Create session storage extending `BaseSessionStorage` at `src/main/storage/{agent}-session-storage.ts`, register in `src/main/storage/index.ts`
-13. **If `supportsAdditionalDirectories: true`**: Add `additionalDirArgs` to the agent's definition in `src/main/agents/definitions.ts` - see [Step 3.5](#step-35-additional-directories)
-14. **If the agent needs binary probing beyond `$PATH`**: Add install locations to `src/main/agents/path-prober.ts` (both the Windows and the POSIX tables)
+13. **If `supportsAdditionalDirectories: true`**: Add `additionalDirArgs` to the agent's definition in `src/shared/maestro-lib/providers/definitions.ts` - see [Step 3.5](#step-35-additional-directories)
+14. **If the agent needs binary probing beyond `$PATH`**: Add install locations to `src/shared/maestro-lib/launch/path-prober.ts` (both the Windows and the POSIX tables)
 15. **Declare translation support or explicit limitations**: follow the [Provider Translation Contract](#provider-translation-contract). Native History browsing, native resume, and cross-provider context translation are separate capabilities; do not infer one from another. This contract is an onboarding requirement, not an additional completeness-test check today.
 16. **If adding native protocol control**: register the provider in `src/shared/maestro-lib/providers/native-control.ts`, implement the adapter behind `HarnessControlHandle`, route interactions through `InteractionBroker`, and add protocol conformance plus owner/lifecycle coverage. Keep the current transport available per agent until live qualification passes.
 
@@ -123,7 +123,7 @@ Use these terms consistently throughout the codebase:
 | Term                 | Definition                                                                   |
 | -------------------- | ---------------------------------------------------------------------------- |
 | **Maestro Agent**    | A configured AI assistant in Maestro (e.g., "My Claude Assistant")           |
-| **Provider**         | The underlying AI service (Claude Code, OpenCode, Codex, Gemini CLI)         |
+| **Provider**         | The underlying AI service (Claude Code, OpenCode, Codex, Grok CLI)           |
 | **Provider Session** | A conversation session managed by the provider (e.g., Claude's `session_id`) |
 | **Tab**              | A Maestro UI tab that maps 1:1 to a Provider Session                         |
 
@@ -135,11 +135,11 @@ Use these terms consistently throughout the codebase:
 
 Maestro uses a pluggable architecture for AI agents. Each agent integrates through:
 
-1. **Agent Definition** (`src/main/agents/definitions.ts`) - CLI binary, arguments, detection
-2. **Capabilities** (`src/main/agents/capabilities.ts`) - Feature flags controlling UI
-3. **Output Parser** (`src/main/parsers/`) - Translates agent JSON to Maestro events
+1. **Agent Definition** (`src/shared/maestro-lib/providers/definitions.ts`) - CLI binary, arguments, detection
+2. **Capabilities** (`src/shared/maestro-lib/providers/capabilities.ts`) - What the UI offers and which delivery paths a turn may use
+3. **Output Parser** (`src/shared/maestro-lib/parsers/`) - Translates agent JSON to Maestro events
 4. **Session Storage** (`src/main/storage/`) - Optional browsing of past sessions
-5. **Error Patterns** (`src/main/parsers/error-patterns.ts`) - Error detection and recovery
+5. **Error Patterns** (`src/shared/agentErrorPatterns.ts`) - Error detection and recovery
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
@@ -173,95 +173,44 @@ Maestro uses a pluggable architecture for AI agents. Each agent integrates throu
 
 Each agent declares capabilities that determine which UI features are available.
 
-### Capability Interface
+### Capability Reference
 
-```typescript
-// src/main/agents/capabilities.ts (24 boolean fields + 1 optional)
+The type and its safe defaults are `AgentCapabilities` and `DEFAULT_CAPABILITIES` in [`src/shared/types.ts`](src/shared/types.ts). Read the field comments there; this document does not copy the interface. The value for each provider is in `AGENT_CAPABILITIES` in [`src/shared/maestro-lib/providers/capabilities.ts`](src/shared/maestro-lib/providers/capabilities.ts), and `src/main/agents/capabilities.ts` only re-exports that file.
 
-interface AgentCapabilities {
-	// Core features
-	supportsResume: boolean; // Can resume previous conversations
-	supportsReadOnlyMode: boolean; // Has a plan/read-only mode
-	supportsJsonOutput: boolean; // Emits structured JSON for parsing
-	supportsSessionId: boolean; // Emits session ID for tracking
+"Read by" names the production files that act on the field. A field marked **Nothing today** is declared and tested but no feature reads it: record the truth, and do not rely on it to turn anything on or off.
 
-	// Input capabilities
-	supportsImageInput: boolean; // Can receive images in prompts
-	supportsImageInputOnResume: boolean; // Can receive images when resuming a session
-	supportsSlashCommands: boolean; // Has discoverable slash commands
-	supportsStreamJsonInput: boolean; // Accepts --input-format stream-json for image stdin
-	supportsPromptViaStdin: boolean; // CLI reads the prompt from stdin when it is not an argument
-
-	// Storage & tracking
-	supportsSessionStorage: boolean; // Persists provider sessions we can browse
-	supportsCostTracking: boolean; // Reports token costs
-	supportsUsageStats: boolean; // Reports token counts
-
-	// Execution behavior
-	supportsBatchMode: boolean; // Runs per-message (vs persistent process)
-	requiresPromptToStart: boolean; // No eager spawn - needs prompt to start
-	supportsStreaming: boolean; // Streams output incrementally
-	supportsModelSelection: boolean; // Supports --model flag for model selection
-
-	// Display & classification
-	supportsResultMessages: boolean; // Distinguishes final result from intermediary
-	supportsThinkingDisplay: boolean; // Emits streaming thinking/reasoning content
-
-	// Context transfer
-	supportsContextMerge: boolean; // Can receive merged context from other sessions
-	supportsContextExport: boolean; // Can export context for transfer to other agents
-
-	// Feature gating (used instead of hardcoded agent ID lists)
-	supportsWizard: boolean; // Supports inline wizard structured output
-	supportsGroupChatModeration: boolean; // Can serve as group chat moderator
-	usesJsonLineOutput: boolean; // Uses JSONL (not JSON) in batch mode
-	usesCombinedContextWindow: boolean; // Combined input+output context display
-
-	// Filesystem scope
-	supportsAdditionalDirectories: boolean; // CLI can grant dirs outside the cwd (e.g. --add-dir)
-
-	// Token speed (required, non-boolean)
-	tokenSpeedMeasurement: 'transcript' | 'stream' | 'none'; // Where per-call tokens/sec comes from
-
-	// Optional non-boolean
-	imageResumeMode?: 'prompt-embed'; // How to handle images on resume when -i unavailable
-}
-```
-
-> **Note:** The interface and `DEFAULT_CAPABILITIES` are defined once, in
-> `src/shared/types.ts`; `src/shared/maestro-lib/providers/capabilities.ts`
-> holds the per-agent values, and `src/main/agents/capabilities.ts` re-exports it.
-
-### Capability-to-UI Feature Mapping
-
-| Capability                      | UI Feature                                        | Hidden When False                                                          |
-| ------------------------------- | ------------------------------------------------- | -------------------------------------------------------------------------- |
-| `supportsResume`                | Resume button                                     | Button disabled                                                            |
-| `supportsReadOnlyMode`          | Read-only toggle                                  | Toggle hidden                                                              |
-| `supportsJsonOutput`            | Output parsing                                    | Raw text fallback                                                          |
-| `supportsSessionId`             | Session ID pill                                   | Pill hidden                                                                |
-| `supportsImageInput`            | Image attachment button                           | Button hidden                                                              |
-| `supportsImageInputOnResume`    | Image attach on resume                            | Button hidden on resume                                                    |
-| `supportsSlashCommands`         | Slash command autocomplete                        | Autocomplete disabled                                                      |
-| `supportsStreamJsonInput`       | Image via stdin (stream-json)                     | Uses file path fallback                                                    |
-| `supportsPromptViaStdin`        | Windows sends long prompts over stdin             | Uses provider `promptFileArgs` when available; otherwise argv limits apply |
-| `supportsSessionStorage`        | Sessions browser tab                              | Tab hidden                                                                 |
-| `supportsCostTracking`          | Cost widget                                       | Widget hidden                                                              |
-| `supportsUsageStats`            | Token usage display                               | Display hidden                                                             |
-| `supportsBatchMode`             | Batch processing                                  | Persistent process mode                                                    |
-| `requiresPromptToStart`         | Eager spawn on create                             | Agent spawns immediately                                                   |
-| `supportsStreaming`             | Real-time display                                 | Waits for full response                                                    |
-| `supportsModelSelection`        | Model dropdown                                    | Dropdown hidden                                                            |
-| `supportsResultMessages`        | Show only final result                            | Shows all messages                                                         |
-| `supportsThinkingDisplay`       | Thinking/reasoning panel                          | Panel hidden                                                               |
-| `supportsContextMerge`          | Receive merged context                            | Merge option hidden                                                        |
-| `supportsAdditionalDirectories` | Additional Directories: native `--add-dir` grants | Section still shown; grants are prompt-only and the copy says so           |
-| `supportsContextExport`         | Export context                                    | Export option hidden                                                       |
-| `supportsWizard`                | Wizard agent selection                            | Agent excluded                                                             |
-| `supportsGroupChatModeration`   | Moderator dropdown                                | Agent excluded                                                             |
-| `usesJsonLineOutput`            | CLI batch parsing strategy                        | Uses JSON fallback                                                         |
-| `usesCombinedContextWindow`     | Context bar display                               | Separate bars                                                              |
-| `tokenSpeedMeasurement`         | Tokens tab: Token Speed (and Overview speed row)  | `'none'`: the provider is absent from speed charts                         |
+| Field                            | Type                                   | What it turns on                                                                                                                                                                                                          | Read by                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | When it is wrong                                                                                                                                                                                                                                                      |
+| -------------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `supportsResume`                 | boolean                                | The handoff note a goal-driven Auto Run writes by resuming each iteration, and resumed turns through `planSessionTurn()`. An ordinary tab does not ask: it resumes whenever the definition has `resumeArgs`               | `src/renderer/hooks/batch/internal/useGoalRunner.ts`, `src/shared/maestro-lib/autorun/run-goal.ts`, `src/shared/maestro-lib/run/session.ts`                                                                                                                                                                                                                                                                                                                                                     | True without a working resume: the note is written by a session with no context. False: goal iterations hand nothing forward, and maestro-lib refuses the turn with `no-resume`                                                                                       |
+| `supportsReadOnlyMode`           | boolean                                | The whole permission control in the composer, Read-Only on a duplicated or merged agent, and the feedback interview                                                                                                       | `src/renderer/components/ChatComposer/capabilities.ts`, `src/renderer/hooks/session/useSessionCrud.ts`, `src/renderer/hooks/agent/useMergeSession.ts`, `src/shared/feedbackAccounts.ts`                                                                                                                                                                                                                                                                                                         | True without enforcement: the user picks Read-Only and the agent can still write. This flag only offers the mode; `readOnlyArgs` and `readOnlyCliEnforced` in the definition enforce it. False: the permission control disappears, Standard included                  |
+| `supportsStandardPermissionMode` | boolean, optional                      | Standard (ask first) in the composer, the Studio first run, and duplicated or merged agents. Every surface but duplication also asks `hasStandardApprovalChannel()` whether this agent's transport can carry the question | `src/renderer/components/InputArea/InputArea.tsx`, `src/renderer/components/StudioFirstRun.tsx`, `src/renderer/hooks/session/useSessionCrud.ts`, `src/renderer/hooks/agent/useMergeSession.ts`                                                                                                                                                                                                                                                                                                  | True without a live approval relay: a tool call waits for an answer nobody can give, or is denied. False or unset: only Full Access and Read-Only are offered                                                                                                         |
+| `supportsJsonOutput`             | boolean                                | The feedback interview. The completeness test also requires a registered parser when it is true. Parsing itself does not ask: any provider with a registered parser is parsed                                             | `src/shared/feedbackAccounts.ts`                                                                                                                                                                                                                                                                                                                                                                                                                                                                | True with no parser: CI fails. False on a JSON provider: CI stops requiring the parser and error patterns, and raw JSON can reach the chat unnoticed                                                                                                                  |
+| `supportsSessionId`              | boolean                                | The session id pill in the header                                                                                                                                                                                         | `src/renderer/components/MainPanel/MainPanelHeader.tsx`                                                                                                                                                                                                                                                                                                                                                                                                                                         | False: no pill, although resume still works. True with no id: nothing, because the pill also needs an id on the tab                                                                                                                                                   |
+| `supportsImageInput`             | boolean                                | Attaching images in a new conversation (composer, prompt composer, wizard), images to a group chat moderator, and images in runtime and CLI turns                                                                         | `src/renderer/components/ChatComposer/capabilities.ts`, `src/renderer/App.tsx`, `src/renderer/components/Wizard/screens/ConversationScreen/hooks/useConversationAttachments.ts`, `src/shared/maestro-lib/providers/capabilities.ts`, `src/shared/maestro-lib/turns/run-agent-turn.ts`, `src/shared/maestro-lib/runtime/turns.ts`, `src/shared/maestro-lib/groupchat/image-gate.ts`, `src/cli/services/agent-spawner.ts`                                                                         | True without `imageArgs`, `imagePromptBuilder` or `supportsStreamJsonInput`: the images are accepted and never reach the provider. False: attach is hidden and sends with images are refused. An unknown provider id is allowed, not refused (`agentCanReadImages()`) |
+| `supportsImageInputOnResume`     | boolean                                | Attaching images once the tab has a provider session                                                                                                                                                                      | `src/renderer/components/ChatComposer/capabilities.ts`, `src/renderer/App.tsx`                                                                                                                                                                                                                                                                                                                                                                                                                  | True when resume rejects images: the first message works and every later image is lost or fails the turn. False: attach disappears after the first turn                                                                                                               |
+| `supportsSlashCommands`          | boolean                                | The provider's own commands in slash autocomplete. Maestro and custom commands always show. Grok is exempt and uses its own discovery                                                                                     | `src/renderer/App.tsx`, `src/renderer/slashCommands.ts`                                                                                                                                                                                                                                                                                                                                                                                                                                         | True when the mode Maestro runs does not expand commands: the text goes to the model as prose. False: discovered commands never show                                                                                                                                  |
+| `supportsSessionStorage`         | boolean                                | The Agent Sessions browser (header, palette, shortcut, Studio menu), and dropping the logs of a closed tab from the closed-tab store                                                                                      | `src/renderer/components/MainPanel/MainPanelHeader.tsx`, `src/renderer/components/MainPanel/MainPanel.tsx`, `src/renderer/components/QuickActionsModal/commands/featureCommands.ts`, `src/renderer/hooks/keyboard/useMainKeyboardHandler.ts`, `src/renderer/hooks/session/useStudioSessionTools.ts`, `src/shared/closedTabHistory.ts`                                                                                                                                                           | **Loses data when wrongly true:** a closed tab drops its logs because the transcript is expected to be readable, so it reopens empty. CI requires a registered storage when it is true. False: the browser is unreachable                                             |
+| `supportsCostTracking`           | boolean                                | The cost pill in the header                                                                                                                                                                                               | `src/renderer/components/MainPanel/MainPanelHeader.tsx`                                                                                                                                                                                                                                                                                                                                                                                                                                         | False: a reported cost is not shown in the header. True with no cost: nothing, because the pill also needs a cost above zero                                                                                                                                          |
+| `supportsUsageStats`             | boolean                                | The context window widget, desktop and phone                                                                                                                                                                              | `src/renderer/components/MainPanel/MainPanelHeader.tsx`                                                                                                                                                                                                                                                                                                                                                                                                                                         | False: no context gauge. True with no usage: a gauge that stays empty                                                                                                                                                                                                 |
+| `supportsBatchMode`              | boolean                                | Whether Maestro may run a turn at all: composer sends, remote and dispatched prompts, runtime and CLI turns, the Symphony agent picker, and the feedback interview                                                        | `src/renderer/hooks/input/useInputProcessing.ts`, `src/renderer/hooks/remote/useRemoteHandlers.ts`, `src/shared/maestro-lib/turns/assemble.ts`, `src/shared/maestro-lib/run/session.ts`, `src/renderer/components/AgentCreationDialog.tsx`, `src/shared/feedbackAccounts.ts`                                                                                                                                                                                                                    | False on a real provider: messages are not spawned as turns, and a dispatched prompt is refused with `not-a-batch-mode-agent`                                                                                                                                         |
+| `requiresPromptToStart`          | boolean                                | **Nothing today.** Records that the CLI cannot start without a prompt                                                                                                                                                     | No production code                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | No effect in the app. Set it truthfully; do not expect it to gate a spawn                                                                                                                                                                                             |
+| `supportsStreaming`              | boolean                                | **Nothing today.** Records that output arrives while the turn runs. What streams is decided by the parser and `partialTextRoute()`                                                                                        | No production code                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | No effect in the app                                                                                                                                                                                                                                                  |
+| `supportsResultMessages`         | boolean                                | **Nothing today.** Records that the provider marks its final message. The `result` event the parser emits is what the app acts on                                                                                         | No production code                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | No effect in the app                                                                                                                                                                                                                                                  |
+| `supportsModelSelection`         | boolean                                | Model discovery, and the model field in every agent settings panel                                                                                                                                                        | `src/main/agents/detector.ts`, `src/renderer/components/shared/AgentConfigPanel.tsx`, `src/renderer/components/NewInstanceModal/NewInstanceModal.tsx`, `src/renderer/components/NewInstanceModal/EditAgentModal.tsx`, `src/renderer/components/NewInstanceModal/AgentPickerGrid.tsx`, `src/renderer/components/AgentCreationDialog.tsx`, `src/renderer/components/Wizard/screens/AgentSelectionScreen/hooks/useAgentConfigurationPanel.ts`, `src/renderer/hooks/agent/useAgentConfiguration.ts` | True without `modelArgs`: the user picks a model and the CLI runs its default. False: the field is disabled and discovery returns an empty list                                                                                                                       |
+| `supportsStreamJsonInput`        | boolean                                | Images as one stream-json message on stdin (`--input-format stream-json`), local and SSH. Also the stdin format of SSH tab naming and of group chat turns on Windows                                                      | `src/shared/maestro-lib/launch/image-delivery.ts`, `src/shared/maestro-lib/launch/prompt-delivery.ts`, `src/shared/maestro-lib/run/pipe-spawn.ts`, `src/shared/maestro-lib/groupchat/windows-spawn.ts`, `src/main/process-manager/spawners/ChildProcessSpawner.ts`, `src/main/ipc/handlers/process/wrap-spawn-for-ssh.ts`, `src/main/ipc/handlers/tabNaming.ts`                                                                                                                                 | True on a CLI without the flag: the turn fails on an unknown argument, or the model reads raw JSON as its prompt. False: images go through temp files, which needs `imageArgs` or `imagePromptBuilder`                                                                |
+| `supportsPromptViaStdin`         | boolean                                | Sending the prompt on stdin: every prompt on a Windows host, prompts too long for the command line on any host, and every prompt of a provider with `keepPromptOffArgv`                                                   | `src/shared/maestro-lib/launch/prompt-delivery.ts`, `src/shared/maestro-lib/groupchat/windows-spawn.ts`, `src/main/ipc/handlers/tabNaming.ts`                                                                                                                                                                                                                                                                                                                                                   | True on a CLI that ignores stdin: it starts with no prompt and can exit 0 without calling the model. False: long prompts meet the argv limit unless the definition has `promptFileArgs`                                                                               |
+| `supportsThinkingDisplay`        | boolean                                | The Thinking toggle in the composer and prompt composer, and the reasoning option of chain of thought export                                                                                                              | `src/renderer/components/MainPanel/MainPanelContent.tsx`, `src/renderer/App.tsx`, `src/renderer/components/NewInstanceModal/EditAgentModal.tsx`                                                                                                                                                                                                                                                                                                                                                 | True with no reasoning events: a toggle that shows nothing. False: reasoning the parser emits cannot be turned on                                                                                                                                                     |
+| `supportsContextMerge`           | boolean                                | "Context: Merge Into" and "Context: Send to Agent" in the command palette, for the active agent. The tab menu shows both without asking                                                                                   | `src/renderer/components/QuickActionsModal/commands/featureCommands.ts`                                                                                                                                                                                                                                                                                                                                                                                                                         | False: the two palette commands are missing while the tab menu still offers them. It does not filter the list of target agents                                                                                                                                        |
+| `supportsContextExport`          | boolean                                | **Nothing today.** Records that a conversation can be taken out of this provider                                                                                                                                          | No production code                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | No effect in the app                                                                                                                                                                                                                                                  |
+| `supportsWizard`                 | boolean                                | The inline wizard. The New Agent Wizard does not ask: its tiles come from `AGENT_PICKER_META`                                                                                                                             | `src/renderer/hooks/batch/inlineWizard/conversationActions.ts`                                                                                                                                                                                                                                                                                                                                                                                                                                  | True without reliable structured replies: the wizard stalls on answers it cannot parse. False: `/wizard` reports that this agent type is not supported                                                                                                                |
+| `supportsGroupChatModeration`    | boolean                                | Choosing the provider as a group chat moderator, in the modal, in storage and in the CLI                                                                                                                                  | `src/renderer/components/GroupChatModal.tsx`, `src/shared/maestro-lib/groupchat/storage.ts`, `src/cli/commands/group-chat.ts`                                                                                                                                                                                                                                                                                                                                                                   | True without a working moderator turn: the room is created and no reply is routed. False: the provider is listed as "cannot moderate" and creation is refused. It can still take part                                                                                 |
+| `usesJsonLineOutput`             | boolean                                | The CLI spawner (`maestro-cli send`, playbooks, goal runs) when it runs the provider's own CLI. Claude Code has its own path, and an agent on native control branches off before this check                               | `src/cli/services/agent-spawner.ts`                                                                                                                                                                                                                                                                                                                                                                                                                                                             | False: the CLI refuses the provider with "Unsupported agent type for batch mode", although the desktop runs it                                                                                                                                                        |
+| `usesCombinedContextWindow`      | boolean                                | **Nothing directly.** The gauge and usage totals read `COMBINED_CONTEXT_AGENTS` in `src/shared/agentConstants.ts`. The completeness test fails when the two disagree, so change both                                      | No production code                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | With the set also wrong: cached input is counted twice (missing) or left out (added by mistake), and the context gauge is wrong                                                                                                                                       |
+| `supportsAppendSystemPrompt`     | boolean                                | How Maestro's system prompt is delivered: `--append-system-prompt-file` (inline over SSH) on every turn, or embedded in the first prompt only. Chain of thought export also uses it to find an embedded prompt            | `src/shared/maestro-lib/launch/prompt-delivery.ts`, `src/shared/maestro-lib/turns/assemble.ts`, `src/shared/maestro-lib/runtime/background-turns.ts`, `src/main/ipc/handlers/process/handle-spawn.ts`, `src/main/group-chat/spawnGroupChatAgent.ts`, `src/main/cue/cue-spawn-builder.ts`, `src/cli/services/agent-spawner.ts`, `src/main/cot-export/turn-assembler.ts`                                                                                                                          | True on a CLI without the flag: every turn with a system prompt fails on an unknown argument. False on a CLI that has it: the prompt lands in the user's transcript, and changes to it never reach a resumed session                                                  |
+| `supportsProjectMemory`          | boolean                                | The Memory Viewer (header, palette, shortcut, Studio menu). In the main panel, an agent with a project knowledge directory gets it whatever this says                                                                     | `src/renderer/components/MainPanel/MainPanelHeader.tsx`, `src/renderer/components/MainPanel/MainPanel.tsx`, `src/renderer/components/QuickActionsModal/commands/featureCommands.ts`, `src/renderer/hooks/keyboard/useMainKeyboardHandler.ts`, `src/renderer/hooks/session/useStudioSessionTools.ts`, `src/renderer/hooks/agent/useAgentCapabilities.ts`                                                                                                                                         | True without a layout in `src/main/memory-manager.ts`: a viewer with nothing to read. False: the store exists on disk and the user cannot reach it                                                                                                                    |
+| `supportsAdditionalDirectories`  | boolean                                | The copy that says grants are enforced by the provider. The flags themselves come from `additionalDirArgs`; the completeness test requires the two to agree. See [Step 3.5](#step-35-additional-directories)              | `src/renderer/components/NewInstanceModal/NewInstanceModal.tsx`, `src/renderer/components/NewInstanceModal/EditAgentModal.tsx`, `src/renderer/components/Wizard/screens/DirectorySelectionScreen/DirectorySelectionScreen.tsx`                                                                                                                                                                                                                                                                  | True without a real grant flag: the UI promises enforcement that does not exist. False: grants are instructions in the prompt only, and the copy says so                                                                                                              |
+| `tokenSpeedMeasurement`          | `'transcript'`, `'stream'` or `'none'` | Timing of model calls from the live stream, and which providers the Token Speed charts say they can measure. See [Step 3.6](#step-36-token-speed)                                                                         | `src/main/process-manager/handlers/StdoutHandler.ts`, `src/main/stats/token-usage/token-usage-accessor.ts`                                                                                                                                                                                                                                                                                                                                                                                      | `'stream'` without `extractCallTiming()`, or `'transcript'` without session storage: CI fails. `'stream'` for a provider whose transcript is also timed: every call is counted twice. `'none'`: no speed data                                                         |
+| `imageResumeMode`                | `'prompt-embed'`, optional             | On a resumed turn, naming the image files in the prompt instead of passing `imageArgs`, local and SSH                                                                                                                     | `src/shared/maestro-lib/launch/image-delivery.ts`, `src/main/process-manager/spawners/ChildProcessSpawner.ts`, `src/main/ipc/handlers/process/wrap-spawn-for-ssh.ts`, `src/shared/maestro-lib/launch/ssh-command-builder.ts`                                                                                                                                                                                                                                                                    | Unset when resume rejects the image flag: the resumed turn fails. The local path looks for a literal `resume` argument, so it does nothing for a CLI that resumes with a flag                                                                                         |
 
 On Windows, OMP uses its provider-defined `promptFileArgs` to receive the complete
 effective UTF-8 prompt as an `@file` attachment instead of exceeding command-line
@@ -292,7 +241,7 @@ For agents where context window size varies by model (like OpenCode or Codex), M
 **Adding Context Window Config to an Agent:**
 
 ```typescript
-// In agents/definitions.ts, add to configOptions:
+// In src/shared/maestro-lib/providers/definitions.ts, add to configOptions:
 configOptions: [
   {
     key: 'contextWindow',
@@ -308,38 +257,15 @@ The value is passed to `ProcessManager.spawn()` and used when emitting usage sta
 
 ### Starting Point: All False
 
-When adding a new agent, start with all capabilities set to `false`:
+Start a new agent from the defaults, which turn everything off:
 
 ```typescript
 'your-agent': {
-  supportsResume: false,
-  supportsReadOnlyMode: false,
-  supportsJsonOutput: false,
-  supportsSessionId: false,
-  supportsImageInput: false,
-  supportsImageInputOnResume: false,
-  supportsSlashCommands: false,
-  supportsStreamJsonInput: false,
-  supportsPromptViaStdin: false,
-  supportsSessionStorage: false,
-  supportsCostTracking: false,
-  supportsUsageStats: false,
-  supportsBatchMode: false,
-  requiresPromptToStart: false,
-  supportsStreaming: false,
-  supportsModelSelection: false,
-  supportsResultMessages: false,
-  supportsThinkingDisplay: false,
-  supportsContextMerge: false,
-  supportsContextExport: false,
-  supportsWizard: false,
-  supportsGroupChatModeration: false,
-  usesJsonLineOutput: false,
-  usesCombinedContextWindow: false,
+	...DEFAULT_CAPABILITIES,
 },
 ```
 
-Then enable capabilities as you implement and verify each feature.
+Turn a capability on only after you implement and verify it. Before you ship, replace the spread with one explicit line per field, as every other provider does, and give each value a comment with the evidence and the CLI version you checked. A field you leave to the spread is a decision nobody made.
 
 ---
 
@@ -379,11 +305,11 @@ Document:
 - [ ] How to enable read-only mode
 - [ ] Token/usage reporting format
 - [ ] Whether directories outside the cwd can be granted, and **what a grant means**
-      (read? write? both?) - see [Additional Directories](#additional-directories) below
+      (read? write? both?) - see [Additional Directories](#step-35-additional-directories) below
 
 ### Step 2: Add Agent Definition
 
-Edit `src/main/agents/definitions.ts`:
+Edit `src/shared/maestro-lib/providers/definitions.ts`:
 
 ```typescript
 const AGENT_DEFINITIONS: AgentConfig[] = [
@@ -486,40 +412,16 @@ Use the real brand color and let the helper do the rest.
 
 ### Step 3: Define Capabilities
 
-Edit `src/main/agents/capabilities.ts`:
+Edit `src/shared/maestro-lib/providers/capabilities.ts` and add an entry to `AGENT_CAPABILITIES`. Start from [all false](#starting-point-all-false), then go through the [Capability Reference](#capability-reference) one row at a time:
 
 ```typescript
-const AGENT_CAPABILITIES: Record<string, AgentCapabilities> = {
-	// ... existing agents
-	'your-agent': {
-		supportsResume: true, // If --session works
-		supportsReadOnlyMode: true, // If readonly mode exists
-		supportsJsonOutput: true, // If JSON output works
-		supportsSessionId: true, // If session ID in output
-		supportsImageInput: false, // Start false, enable if supported
-		supportsImageInputOnResume: false, // true if images work on resume
-		supportsSlashCommands: false,
-		supportsStreamJsonInput: false, // true if --input-format stream-json
-		supportsPromptViaStdin: false, // true ONLY if the CLI reads the prompt from stdin - verify it; a CLI that needs a flag or a line format there declares stdinPromptArgs / stdinPromptMessage
-		supportsSessionStorage: false, // Enable if you implement storage
-		supportsCostTracking: false, // Enable if API-based with costs
-		supportsUsageStats: true, // If token counts in output
-		supportsBatchMode: true,
-		requiresPromptToStart: true, // true if no eager spawn
-		supportsStreaming: true,
-		supportsModelSelection: false, // true if --model flag exists
-		supportsResultMessages: false, // Enable if result vs intermediary distinction
-		supportsThinkingDisplay: false, // true if thinking/reasoning output
-		supportsContextMerge: false, // true if can receive merged context
-		supportsContextExport: false, // true if context is exportable
-		supportsWizard: false, // Enable if structured wizard output works
-		supportsGroupChatModeration: false, // Enable if agent can moderate group chats
-		usesJsonLineOutput: false, // true if batch output is JSONL (not JSON)
-		usesCombinedContextWindow: false, // true if context = input + output combined
-		supportsAdditionalDirectories: false, // true if the CLI can grant dirs outside the cwd
-		tokenSpeedMeasurement: 'none', // 'stream' once the parser implements extractCallTiming
-	},
-};
+'your-agent': {
+	...DEFAULT_CAPABILITIES,
+	supportsBatchMode: true, // your-agent 1.2.3: `run` exits after one turn
+	usesJsonLineOutput: true, // your-agent 1.2.3: `--format json` prints JSONL
+	supportsJsonOutput: true, // parser registered, see Step 4
+	// ... one line per field, each with its evidence
+},
 ```
 
 ### Step 3.5: Additional Directories
@@ -537,7 +439,7 @@ Wiring that up is two lines, and the two must agree:
 2. `additionalDirArgs` in `definitions.ts` - maps the grants to your CLI's flags
 
 ```typescript
-// src/main/agents/definitions.ts
+// src/shared/maestro-lib/providers/definitions.ts
 import { dirsWithAnyAccess, dirsWithWriteAccess, repeatDirFlag } from '../../shared/additionalDirectories';
 
 // A CLI whose flag means "allow tool access to this dir" (Claude Code, Copilot-CLI):
@@ -566,10 +468,14 @@ Current support:
 | `claude-code`   | `--add-dir <dir>` (repeatable)    | Tool access (read+write)  |
 | `codex`         | `--add-dir <dir>` (repeatable)    | Writable sandbox root     |
 | `copilot-cli`   | `--add-dir <dir>` (repeatable)    | Allowed list (read+write) |
+| `antigravity`   | `--add-dir <path>` (repeatable)   | Tool access (read+write)  |
 | `opencode`      | none (`--dir` only moves the cwd) | Prompt-only               |
 | `kilo`          | none (`--dir` only moves the cwd) | Prompt-only               |
 | `factory-droid` | unverified                        | Prompt-only               |
-| `gemini-cli`    | unverified                        | Prompt-only               |
+| `qwen3-coder`   | unverified                        | Prompt-only               |
+| `hermes`        | unverified                        | Prompt-only               |
+| `pi`, `omp`     | unverified                        | Prompt-only               |
+| `grok`          | none qualified                    | Refused at launch         |
 
 Emit the flag **once per directory** (`repeatDirFlag`) rather than as a single
 variadic list. A variadic option swallows the positional that follows it, and the
@@ -885,12 +791,7 @@ npm run dev
 
 ### Message Display Classification
 
-Agents may emit **intermediary messages** (streaming, tool calls) and **result messages** (final response). Configure display behavior via `supportsResultMessages`:
-
-| supportsResultMessages | Behavior                                                     |
-| ---------------------- | ------------------------------------------------------------ |
-| `true`                 | Only show result messages prominently; collapse intermediary |
-| `false`                | Show all messages as they stream                             |
+Agents may emit **intermediary messages** (streaming, tool calls) and **result messages** (final response). The parser decides which is which through the event `type` it returns: see [ParsedEvent Types](#parsedevent-types). Record whether the provider marks its final message in `supportsResultMessages`, but no display code reads that flag.
 
 ### CLI Argument Builders
 
@@ -1310,7 +1211,7 @@ version.
 **Status:** Not shipping. Hidden from the UI, kept only for type/back-compat.
 
 Google's terminal agent story moved to Antigravity CLI (`agy`). See
-[Antigravity CLI](#antigravity-cli--implemented-unverified-against-a-live-binary) below for
+[Antigravity CLI](#antigravity-cli--implemented-verified-against-agy-1516) below for
 the shipping integration.
 
 ---

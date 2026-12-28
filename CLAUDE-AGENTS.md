@@ -27,40 +27,40 @@ The current CLI/PTY transport remains the default. Qualified providers can opt i
 
 ## Agent Capabilities
 
-Each agent declares capabilities that control UI feature availability. The `AgentCapabilities` interface lives in `src/shared/types.ts` (27 required booleans, the required `tokenSpeedMeasurement`, and 2 optional: `supportsStandardPermissionMode?`, `imageResumeMode?`); `src/main/agents/capabilities.ts` re-exports it alongside the per-agent `AGENT_CAPABILITIES` record. The table below shows key capabilities; see [PROVIDER-SUPPORT.md](PROVIDER-SUPPORT.md) for the complete list.
+Each agent declares capabilities that control what the UI offers and how a turn is delivered. `AgentCapabilities` and `DEFAULT_CAPABILITIES` live in `src/shared/types.ts`; the values per agent are in `src/shared/maestro-lib/providers/capabilities.ts` (`src/main/agents/capabilities.ts` only re-exports it). For the files that read each field and what breaks when a value is wrong, see the [Capability Reference](PROVIDER-SUPPORT.md#capability-reference).
 
-| Capability                        | Description                                          | UI Feature Controlled                                |
-| --------------------------------- | ---------------------------------------------------- | ---------------------------------------------------- |
-| `supportsResume`                  | Can resume previous conversations                    | Resume button                                        |
-| `supportsReadOnlyMode`            | Has plan/read-only mode                              | Read-only toggle                                     |
-| `supportsStandardPermissionMode?` | Live permission relay works (Claude only)            | `standard` in permission toggle                      |
-| `supportsJsonOutput`              | Emits structured JSON                                | Output parsing                                       |
-| `supportsSessionId`               | Emits provider session ID                            | Session ID pill                                      |
-| `supportsImageInput`              | Accepts image attachments                            | Attach image button                                  |
-| `supportsImageInputOnResume`      | Accepts images when resuming                         | Attach button on resume                              |
-| `supportsSlashCommands`           | Has discoverable commands                            | Slash autocomplete                                   |
-| `supportsSessionStorage`          | Persists browsable provider sessions                 | Sessions browser                                     |
-| `supportsCostTracking`            | Reports token costs                                  | Cost widget                                          |
-| `supportsUsageStats`              | Reports token counts                                 | Context window widget                                |
-| `supportsBatchMode`               | Runs per-message                                     | Batch processing                                     |
-| `requiresPromptToStart`           | No eager spawn - needs prompt                        | Deferred spawn                                       |
-| `supportsStreaming`               | Streams output                                       | Real-time display                                    |
-| `supportsModelSelection`          | Supports --model flag                                | Model dropdown                                       |
-| `supportsResultMessages`          | Distinguishes final result                           | Message classification                               |
-| `supportsThinkingDisplay`         | Emits thinking/reasoning content                     | Thinking panel                                       |
-| `supportsContextMerge`            | Can receive merged context                           | Merge option                                         |
-| `supportsContextExport`           | Can export context                                   | Export option                                        |
-| `supportsWizard`                  | Supports inline wizard structured output             | Wizard agent selection                               |
-| `supportsGroupChatModeration`     | Can serve as group chat moderator                    | Moderator dropdown                                   |
-| `usesJsonLineOutput`              | Uses JSONL output in batch mode                      | CLI batch parsing strategy                           |
-| `usesCombinedContextWindow`       | Uses combined input+output context                   | Context bar display mode                             |
-| `supportsStreamJsonInput`         | Accepts stream-json input via stdin                  | Image input method                                   |
-| `supportsPromptViaStdin`          | CLI reads the prompt from stdin                      | Windows prompt delivery                              |
-| `supportsAppendSystemPrompt`      | Has `--append-system-prompt`                         | System prompt delivery (else embedded in first turn) |
-| `supportsProjectMemory`           | Keeps a browsable memory store on disk               | Memory Viewer                                        |
-| `supportsAdditionalDirectories`   | CLI can grant extra dirs (needs `additionalDirArgs`) | Enforced vs advisory Additional Directories          |
-| `tokenSpeedMeasurement`           | `'transcript'`, `'stream'` or `'none'` (required)    | Token Speed on the Usage Dashboard                   |
-| `imageResumeMode?`                | Image handling on resume (optional)                  | Resume image strategy                                |
+| Capability                       | Description                                                      | What reads it                                                             |
+| -------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `supportsResume`                 | Can resume previous conversations                                | Goal-run handoff notes, maestro-lib resumed turns (tabs use `resumeArgs`) |
+| `supportsReadOnlyMode`           | Has a plan or read-only mode                                     | Composer permission control                                               |
+| `supportsStandardPermissionMode` | A live approval relay works on at least one transport (optional) | Standard in the permission control                                        |
+| `supportsJsonOutput`             | Emits structured JSON                                            | Feedback interview; CI requires a parser                                  |
+| `supportsSessionId`              | Emits a provider session id                                      | Session id pill                                                           |
+| `supportsImageInput`             | Accepts images                                                   | Attach image, moderator images, runtime and CLI image turns               |
+| `supportsImageInputOnResume`     | Accepts images when resuming                                     | Attach image after the first turn                                         |
+| `supportsSlashCommands`          | Expands its own slash commands in the mode Maestro runs          | Provider commands in autocomplete                                         |
+| `supportsSessionStorage`         | Maestro can read its past sessions                               | Agent Sessions browser, closed-tab log trimming                           |
+| `supportsCostTracking`           | Reports cost                                                     | Cost pill                                                                 |
+| `supportsUsageStats`             | Reports token counts                                             | Context window widget                                                     |
+| `supportsBatchMode`              | Runs one turn per process                                        | Whether a turn can run at all                                             |
+| `requiresPromptToStart`          | Cannot start without a prompt                                    | None (no reader)                                                          |
+| `supportsStreaming`              | Streams output                                                   | None (no reader)                                                          |
+| `supportsResultMessages`         | Marks its final message                                          | None (no reader)                                                          |
+| `supportsModelSelection`         | Has a model flag                                                 | Model field and model discovery                                           |
+| `supportsStreamJsonInput`        | Reads stream-json on stdin                                       | Image delivery over stdin                                                 |
+| `supportsPromptViaStdin`         | Reads the prompt from stdin                                      | Windows and long prompt delivery                                          |
+| `supportsThinkingDisplay`        | Emits reasoning                                                  | Thinking toggle, chain of thought export                                  |
+| `supportsContextMerge`           | Can receive merged context                                       | Merge and Send to Agent in the command palette                            |
+| `supportsContextExport`          | Its context can be exported                                      | None (no reader)                                                          |
+| `supportsWizard`                 | Gives reliable structured wizard replies                         | Inline wizard                                                             |
+| `supportsGroupChatModeration`    | Can moderate a group chat                                        | Moderator choice in the modal, storage and CLI                            |
+| `usesJsonLineOutput`             | Prints JSONL in batch mode                                       | CLI spawner; without it `maestro-cli` refuses the provider                |
+| `usesCombinedContextWindow`      | One window for input and output                                  | None directly; must match `COMBINED_CONTEXT_AGENTS`                       |
+| `supportsAppendSystemPrompt`     | Has `--append-system-prompt`                                     | System prompt by flag (else embedded in the first turn)                   |
+| `supportsProjectMemory`          | Keeps a memory store Maestro can browse                          | Memory Viewer                                                             |
+| `supportsAdditionalDirectories`  | CLI can grant extra directories (needs `additionalDirArgs`)      | Enforced or advisory copy for Additional Directories                      |
+| `tokenSpeedMeasurement`          | `'transcript'`, `'stream'` or `'none'`                           | Token Speed on the Usage Dashboard                                        |
+| `imageResumeMode`                | `'prompt-embed'` when resume rejects the image flag (optional)   | Image delivery on resume                                                  |
 
 ### Accessing Capabilities
 
@@ -106,8 +106,9 @@ auto-selects comes from `AGENT_AUTOSELECT_ORDER` instead: a preference list whos
 first installed entry wins. Defaulting to the head of the alphabetical list would
 hand a fresh Group Chat to Antigravity CLI.
 
-Note that the `supportsGroupChatModeration` capability flag is advisory - the
-moderator dropdown does not filter on it, and offers any installed provider.
+The moderator dropdown also reads `supportsGroupChatModeration`: a provider that
+declares `false` is listed as "cannot moderate" and cannot be selected, and both
+group chat storage and `maestro-cli group-chat` refuse it.
 
 ## Agent-Specific Details
 
@@ -246,16 +247,16 @@ Beta, tier-1 qualification pending: no Grok binary is qualified (`GROK_CAPABILIT
 To add support for a new agent:
 
 1. Add agent ID to `src/shared/agentIds.ts` → `AGENT_IDS` tuple
-2. Add agent definition to `src/main/agents/definitions.ts` → `AGENT_DEFINITIONS`
-3. Define capabilities in `src/main/agents/capabilities.ts` → `AGENT_CAPABILITIES` (27 required booleans + 2 optional)
+2. Add agent definition to `src/shared/maestro-lib/providers/definitions.ts` → `AGENT_DEFINITIONS`
+3. Define capabilities in `src/shared/maestro-lib/providers/capabilities.ts` → `AGENT_CAPABILITIES`, one decision per row of the [Capability Reference](PROVIDER-SUPPORT.md#capability-reference)
 4. Add display name and beta status to `src/shared/agentMetadata.ts` (internal maps, accessed via `getAgentDisplayName()` / `isBetaAgent()`)
 5. Add context window default to `src/shared/agentConstants.ts` → `DEFAULT_CONTEXT_WINDOWS`
 6. **Register it in the pickers**: add an entry to `AGENT_PICKER_META` in `src/shared/agentMetadata.ts`, or `null` to withhold it. This is what makes the provider appear in the New Agent modal, the wizard tile strip, and the Group Chat moderator dropdown
 7. Add a re-auth command to `AGENT_LOGIN_COMMANDS` in `src/shared/agentMetadata.ts`
 8. Draw the tile logo: a `case` in `AgentSelectionScreen/components/AgentLogo.tsx`, plus a glyph in `src/renderer/constants/agentIcons.ts`
-9. Add install locations to `src/main/agents/path-prober.ts` if the binary does not always land on `$PATH`
-10. New capability flags go in `AgentCapabilities` and `DEFAULT_CAPABILITIES` in `src/shared/types.ts`; the renderer (`useAgentCapabilities.ts`, `types/index.ts`, `global.d.ts`) imports that shared type, so there is nothing to sync by hand
-11. (If `supportsJsonOutput`) Create output parser in `src/main/parsers/{agent}-output-parser.ts`, register in `src/main/parsers/index.ts`
+9. Add install locations to `src/shared/maestro-lib/launch/path-prober.ts` if the binary does not always land on `$PATH`
+10. New capability flags go in `AgentCapabilities` and `DEFAULT_CAPABILITIES` in `src/shared/types.ts`; the renderer imports that shared type, so there is nothing to sync by hand. Add a row to the [Capability Reference](PROVIDER-SUPPORT.md#capability-reference)
+11. (If `supportsJsonOutput`) Create output parser in `src/shared/maestro-lib/parsers/{agent}-output-parser.ts`, register it in `src/shared/maestro-lib/parsers/index.ts`
 12. (If `supportsSessionStorage`) Create session storage extending `BaseSessionStorage` in `src/main/storage/`
 13. (If the agent has an output parser) Add error patterns to `src/shared/agentErrorPatterns.ts` - required, not optional: `agent-completeness.test.ts` fails CI when a registered parser has no patterns. The bank is shared so the renderer wizard classifies through the same patterns; `src/main/parsers/error-patterns.ts` is the main-process face of it
 14. **Declare provider translation support or its explicit limits**: follow [Provider Translation Contract](PROVIDER-SUPPORT.md#provider-translation-contract) for native session import/export, memory discovery, skill/subagent projection, incremental sync, and directional/versioned validation. A History reader or resume flag alone does not qualify a provider for warning-free switching.
