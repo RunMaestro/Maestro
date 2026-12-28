@@ -24,7 +24,12 @@
  */
 
 import { useEffect } from 'react';
-import { updateAiTab, updateSessionWith, useSessionStore } from '../../../stores/sessionStore';
+import {
+	settleInFlightProviderHandoff,
+	updateAiTab,
+	updateSessionWith,
+	useSessionStore,
+} from '../../../stores/sessionStore';
 import { useModalStore } from '../../../stores/modalStore';
 import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
 import { useGroupChatStore } from '../../../stores/groupChatStore';
@@ -359,6 +364,14 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 				// renderer still holds that output in the batch. Land it first, or the
 				// error card is appended above the text it ends.
 				deps.batchedUpdater.flushNow();
+				// The error of a tab closed mid-turn is kept nowhere, so an exit with code 0 would
+				// count as a success and lose the provider handoff the turn carried.
+				if (
+					tabIdFromSession &&
+					errorSession?.orphanedThinkingTabs?.some((tab) => tab.id === tabIdFromSession)
+				) {
+					settleInFlightProviderHandoff(actualSessionId, tabIdFromSession, false);
+				}
 				updateSessionWith(actualSessionId, (s) => {
 					// If the error is for a tab the user closed mid-thinking, drop the
 					// orphan entry - there's no tab UI to surface the error on, and the

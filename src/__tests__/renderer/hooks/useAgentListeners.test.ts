@@ -14,7 +14,12 @@ import {
 	type BatchedUpdater,
 	type UseAgentListenersDeps,
 } from '../../../renderer/hooks/agent/useAgentListeners';
-import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import {
+	takePendingProviderHandoff,
+	updateSessionWith,
+	useSessionStore,
+} from '../../../renderer/stores/sessionStore';
+import { closeTab, reopenClosedTab } from '../../../renderer/utils/tabHelpers';
 import { useModalStore } from '../../../renderer/stores/modalStore';
 import { useAuthOutageStore } from '../../../renderer/stores/authOutageStore';
 import { useGroupChatStore } from '../../../renderer/stores/groupChatStore';
@@ -2524,6 +2529,59 @@ describe('useAgentListeners', () => {
 			expect(updated?.orphanedThinkingTabs ?? []).toHaveLength(0);
 			expect(updated?.state).toBe('idle');
 		});
+
+		// Switch provider, send, close the tab: the first turn on the new provider carried the earlier
+		// conversation, so a failed one has to give it back to the tab that is reopened.
+		it.each([
+			{ turn: 'exits with an error', reportsError: false, code: 1, context: 'earlier thread' },
+			{
+				turn: 'reports one and exits with 0',
+				reportsError: true,
+				code: 0,
+				context: 'earlier thread',
+			},
+			{ turn: 'succeeds', reportsError: false, code: 0, context: undefined },
+		])(
+			'settles the provider handoff of a closed tab whose turn $turn',
+			async ({ reportsError, code, context }) => {
+				const session = createMockSession({
+					id: 'sess-1',
+					toolType: 'codex',
+					state: 'busy',
+					busySource: 'ai',
+					aiTabs: [
+						createMockTab({
+							id: 'tab-a',
+							state: 'busy',
+							pendingProviderHandoff: {
+								fromProvider: 'claude-code',
+								toProvider: 'codex',
+								context: 'earlier thread',
+							},
+						}),
+						createMockTab({ id: 'tab-b' }),
+					],
+					activeTabId: 'tab-a',
+				});
+				useSessionStore.setState({ sessions: [session], activeSessionId: 'sess-1' });
+				renderHook(() => useAgentListeners(createMockDeps()));
+				takePendingProviderHandoff('sess-1', 'tab-a', 'codex', 'hello');
+				updateSessionWith('sess-1', (s) => closeTab(s, 'tab-a')!.session);
+
+				if (reportsError) {
+					await onAgentErrorHandler?.('sess-1-ai-tab-a', {
+						type: 'unknown',
+						message: 'Turn failed',
+						timestamp: Date.now(),
+						agentId: 'codex',
+					});
+				}
+				await onExitHandler?.('sess-1-ai-tab-a', code);
+
+				const reopened = reopenClosedTab(useSessionStore.getState().sessions[0]);
+				expect(reopened?.tab.pendingProviderHandoff?.context).toBe(context);
+			}
+		);
 	});
 
 	// ========================================================================

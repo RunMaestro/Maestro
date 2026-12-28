@@ -6,6 +6,8 @@ import {
 	selectActiveSession,
 	selectSessionById,
 	restorePendingMergedContext,
+	restorePendingProviderHandoff,
+	settleInFlightProviderHandoff,
 	takePendingMergedContext,
 	takePendingProviderHandoff,
 	updateSessionWith,
@@ -1590,9 +1592,51 @@ describe('sessionStore', () => {
 		});
 	});
 
-	describe('restorePendingMergedContext', () => {
+	const handoff = (context: string) => ({
+		pendingProviderHandoff: {
+			fromProvider: 'claude-code' as const,
+			toProvider: 'codex' as const,
+			context,
+		},
+	});
+
+	// Each goes out once, with the tab's next message, and comes back when that turn fails.
+	describe.each<{
+		name: string;
+		waiting: (context: string) => Partial<AITab>;
+		contextIn: (tab: AITab | undefined) => string | undefined;
+		send: () => { prompt: string; fail: () => void };
+	}>([
+		{
+			name: 'a merged context whose turn did not start',
+			waiting: (context) => ({ pendingMergedContext: context }),
+			contextIn: (tab) => tab?.pendingMergedContext,
+			send: () => {
+				const { prompt, mergedContext } = takePendingMergedContext('s1', 't1', 'hello');
+				return { prompt, fail: () => restorePendingMergedContext('s1', 't1', mergedContext) };
+			},
+		},
+		{
+			name: 'a provider handoff whose turn did not start',
+			waiting: handoff,
+			contextIn: (tab) => tab?.pendingProviderHandoff?.context,
+			send: () => {
+				const { prompt, claimed } = takePendingProviderHandoff('s1', 't1', 'codex', 'hello');
+				return { prompt, fail: () => restorePendingProviderHandoff('s1', 't1', claimed) };
+			},
+		},
+		{
+			name: 'a provider handoff whose turn failed',
+			waiting: handoff,
+			contextIn: (tab) => tab?.pendingProviderHandoff?.context,
+			send: () => {
+				const { prompt } = takePendingProviderHandoff('s1', 't1', 'codex', 'hello');
+				return { prompt, fail: () => settleInFlightProviderHandoff('s1', 't1', false) };
+			},
+		},
+	])('$name', ({ waiting, contextIn, send }) => {
 		const tabs = () => [
-			createMockAITab({ id: 't1', state: 'busy', pendingMergedContext: 'both conversations' }),
+			createMockAITab({ id: 't1', state: 'busy', ...waiting('both conversations') }),
 			createMockAITab({ id: 't2' }),
 		];
 		const order = [
@@ -1614,38 +1658,39 @@ describe('sessionStore', () => {
 		};
 		const stored = () => useSessionStore.getState().sessions[0];
 		const contextOf = (session: Session, tabId: string) =>
-			session.aiTabs.find((tab) => tab.id === tabId)?.pendingMergedContext;
+			contextIn(session.aiTabs.find((tab) => tab.id === tabId));
 
-		/** Take the context for a spawn, move the tab while it is pending, then fail the spawn. */
-		const failSpawn = (whilePending: (session: Session) => Session, session = {}) => {
+		/** Send the context with a turn, move the tab while that turn is pending, then fail it. */
+		const failTurn = (whilePending: (session: Session) => Session, session = {}) => {
 			useSessionStore.getState().setSessions([
 				createMockSession({
 					id: 's1',
+					toolType: 'codex',
 					aiTabs: tabs(),
 					activeTabId: 't1',
 					unifiedTabOrder: order,
 					...session,
 				}),
 			]);
-			const { prompt, mergedContext } = takePendingMergedContext('s1', 't1', 'hello');
+			const { prompt, fail } = send();
 			expect(prompt).toContain('both conversations');
 			expect(contextOf(stored(), 't1')).toBeUndefined();
 			updateSessionWith('s1', whilePending);
-			restorePendingMergedContext('s1', 't1', mergedContext);
+			fail();
 		};
 
 		it('puts it back on an open tab, and on no other', () => {
-			failSpawn((session) => session);
+			failTurn((session) => session);
 
 			expect(contextOf(stored(), 't1')).toBe('both conversations');
 			expect(contextOf(stored(), 't2')).toBeUndefined();
 		});
 
 		it('keeps a newer context that is already waiting', () => {
-			failSpawn((session) => ({
+			failTurn((session) => ({
 				...session,
 				aiTabs: session.aiTabs.map((tab) =>
-					tab.id === 't1' ? { ...tab, pendingMergedContext: 'newer' } : tab
+					tab.id === 't1' ? { ...tab, ...waiting('newer') } : tab
 				),
 			}));
 
@@ -1657,7 +1702,7 @@ describe('sessionStore', () => {
 			['the older AI-only history', (session: Session) => reopenClosedTab(session)!],
 			['the thinking pill', (session: Session) => restoreOrphanedTab(session, 't1')!],
 		])('is there when a tab closed meanwhile comes back from %s', (name, reopen) => {
-			failSpawn((session) => {
+			failTurn((session) => {
 				const { closedTab, session: closed } = closeTab(session, 't1')!;
 				return addAiTabToUnifiedHistory(closed, closedTab.tab, 0);
 			});
@@ -1669,6 +1714,23 @@ describe('sessionStore', () => {
 
 			const reopened = reopen(stored()).session;
 			expect(contextOf(reopened, reopened.activeTabId!)).toBe('both conversations');
+		});
+
+		it('goes out with a message queued on a tab closed since, and with no later one', () => {
+			const session = createMockSession({
+				id: 's1',
+				toolType: 'codex',
+				aiTabs: tabs(),
+				activeTabId: 't1',
+				unifiedTabOrder: order,
+			});
+			const { closedTab, session: closed } = closeTab(session, 't1')!;
+			useSessionStore.getState().setSessions([addAiTabToUnifiedHistory(closed, closedTab.tab, 0)]);
+
+			expect(send().prompt).toContain('both conversations');
+			expect(send().prompt).toBe('hello');
+			const reopened = reopenUnifiedClosedTab(stored())!.session;
+			expect(contextOf(reopened, reopened.activeTabId!)).toBeUndefined();
 		});
 
 		it.each([
@@ -1685,7 +1747,7 @@ describe('sessionStore', () => {
 				{ tabGroups: [group], unifiedTabOrder: [{ type: 'group' as const, id: 'g1' }] },
 			],
 		])('is there when a tab snoozed meanwhile %s wakes', (_name, snooze, wake, session) => {
-			failSpawn(snooze, session);
+			failTurn(snooze, session);
 			expect(stored().aiTabs.some((tab) => tab.id === 't1')).toBe(false);
 
 			const woken = wake(stored(), stored().snoozedTabs![0].id)!.session;
