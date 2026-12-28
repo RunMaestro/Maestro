@@ -196,12 +196,84 @@ describe('buildSubagentTree', () => {
 
 		it('does not guess how a background subagent ended when nothing says so', () => {
 			expect(statusOf([background()], { turnActive: false })).toEqual(['unknown']);
+			// Read while it worked: it may have finished between the read and the turn's end.
+			const rows = [background(), said({ turnEnded: true, turnEndedAt: 9_000 })];
+			const records = [record('bg', { background: true })];
+			for (const recordsRead of [undefined, { at: 8_999, duringTurn: true }]) {
+				expect(statusOf(rows, { turnActive: false, records, recordsRead })).toEqual(['unknown']);
+			}
+		});
+
+		it('says a background subagent stopped when its files, read after its turn, show no end', () => {
+			const rows = [background(), said({ turnEnded: true, turnEndedAt: 9_000 })];
+			const records = [record('bg', { background: true })];
+			for (const turnActive of [true, false]) {
+				const recordsRead = { at: 9_000, duringTurn: turnActive };
+				expect(statusOf(rows, { turnActive, records, recordsRead })).toEqual(['stopped']);
+			}
+			// The app quit in the turn, so no row marks its end.
 			expect(
 				statusOf([background()], {
 					turnActive: false,
-					records: [record('bg', { background: true })],
+					records,
+					recordsRead: { at: 9_000, duringTurn: false },
 				})
 			).toEqual(['stopped']);
+		});
+
+		it('says a background launch that failed has failed', () => {
+			for (const turnActive of [true, false]) {
+				const tree = buildSubagentTree([background('failed')], { turnActive });
+				expect(tree.nodes[0]).toMatchObject({ status: 'failed', background: true });
+				expect(hasOpenBackgroundSubagent(tree)).toBe(false);
+			}
+		});
+
+		it('does not bring an interrupted nested subagent back to life in a later turn', () => {
+			const rows = [
+				spawn('a', { status: 'running', interrupted: true }),
+				said({ turnEnded: true, turnEndedAt: 6_000 }),
+				said({ id: 'next', source: 'user', timestamp: 7_000 }),
+			];
+			const records = [
+				record('a'),
+				record('deep', { parentAgentId: 'agent-of-a' }),
+				record('deeper', { parentAgentId: 'agent-of-deep', background: true }),
+			];
+			const recordsRead = { at: 8_000, duringTurn: true };
+			expect(statusOf(rows, { turnActive: true, records, recordsRead })).toEqual([
+				'stopped',
+				'stopped',
+				'stopped',
+			]);
+		});
+
+		it('dates a subagent only the files know by the turn it started in', () => {
+			// A tab that hides tool calls drops their rows when the turn ends.
+			const next = said({ id: 'next', source: 'user', timestamp: 7_000 });
+			const records = [record('old', { startedAt: 3_000 }), record('new', { startedAt: 7_500 })];
+			const options = { turnActive: true, records, recordsRead: { at: 8_000, duringTurn: true } };
+			expect(statusOf([said({ turnEnded: true, turnEndedAt: 6_000 }), next], options)).toEqual([
+				'stopped',
+				'running',
+			]);
+			// A conversation opened again has no marked ends.
+			expect(statusOf([said(), next], options)).toEqual(['stopped', 'running']);
+		});
+
+		it('runs a nested subagent only while the one that waits for it runs', () => {
+			const records = [
+				record('a', { ended: 'completed' }),
+				record('waits', { parentAgentId: 'agent-of-a' }),
+				record('alone', { parentAgentId: 'agent-of-a', background: true }),
+			];
+			expect(
+				statusOf([spawn('a', { status: 'completed' })], {
+					turnActive: true,
+					records,
+					recordsRead: { at: 8_000, duringTurn: true },
+				})
+			).toEqual(['completed', 'stopped', 'running']);
 		});
 
 		it('says a background subagent stopped when a later call stopped its task', () => {

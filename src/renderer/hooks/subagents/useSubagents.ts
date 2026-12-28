@@ -4,17 +4,16 @@ import { useEffect } from 'react';
 import type { AITab, Session } from '../../types';
 import type { SubagentTree } from '../../../shared/subagents/types';
 import {
-	activeSubagentTab,
 	currentRead,
+	readActiveSubagentTab,
 	readDueSubagentTabs,
-	readsSubagentFiles,
-	refreshSubagentRecords,
 	runningSubagentCount,
 	tabSubagentTree,
 } from '../../services/subagents';
 import { selectActiveSession, selectSessionById, useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useSubagentStore, type SubagentRead } from '../../stores/subagentStore';
+import { useUIStore } from '../../stores/uiStore';
 import { getActiveTab } from '../../utils/tabHelpers';
 
 const TICK_MS = 1_000;
@@ -63,25 +62,13 @@ export function useRunningSubagentCount(sessionId: string, tabId?: string): numb
  * while the plugin is on.
  */
 export function useSubagentRecordsSync(): void {
-	// The active tab is read when it comes up and when its turn starts or ends.
 	const activeKey = useSessionStore((state) => {
 		const session = selectActiveSession(state);
 		const tab = session ? getActiveTab(session) : undefined;
 		return tab ? `${tab.id}:${tab.agentSessionId}:${tab.state === 'busy'}` : '';
 	});
-	useEffect(() => {
-		const active = activeSubagentTab();
-		if (!active || !readsSubagentFiles(active.session, active.tab)) return;
-		const { reads, setRead } = useSubagentStore.getState();
-		const read = currentRead(active.tab, reads);
-		if (read && active.tab.state === 'busy') {
-			// Nothing new to read as a turn starts; its end is what the files must tell.
-			setRead(active.tab.id, { ...read, settled: false });
-			return;
-		}
-		if (read?.settled) return;
-		void refreshSubagentRecords(active.session.id, active.tab.id);
-	}, [activeKey]);
+	const shown = useUIStore((s) => s.rightPanelOpen && s.activeRightTab === 'subagents');
+	useEffect(() => readActiveSubagentTab(), [activeKey, shown]);
 
 	useEffect(() => {
 		const timer = setInterval(() => readDueSubagentTabs(), TICK_MS);

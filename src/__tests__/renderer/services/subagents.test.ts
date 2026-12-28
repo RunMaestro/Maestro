@@ -3,7 +3,7 @@
  * badges count, and that the shortcut always answers.
  */
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {} from '../../../renderer/global';
 import type { SubagentRecord } from '../../../shared/subagents/types';
 import type { AITab, LogEntry, Session } from '../../../renderer/types';
@@ -14,6 +14,7 @@ import { useSubagentStore } from '../../../renderer/stores/subagentStore';
 import { useUIStore } from '../../../renderer/stores/uiStore';
 import {
 	goToSubagents,
+	readActiveSubagentTab,
 	readDueSubagentTabs,
 	refreshSubagentRecords,
 	runningSubagentCount,
@@ -101,9 +102,9 @@ describe('subagents service', () => {
 			useSubagentStore.getState().setRead('tab-1', {
 				providerSessionId: 'prov-0',
 				records: [record('old')],
+				recordsRead: { at: 0, duringTurn: false },
+				lastRead: { at: 0, duringTurn: false },
 				error: null,
-				readAt: 0,
-				settled: true,
 			});
 			expect(tabSubagentTree(session, tab).nodes.map((node) => node.id)).toEqual(['a']);
 		});
@@ -136,17 +137,35 @@ describe('subagents service', () => {
 			expect(read()).toMatchObject({
 				records: [{ toolCallId: 'a' }],
 				error: 'Unable to connect over SSH',
-				settled: false,
 			});
 		});
 
 		it('keeps the identity of an answer that did not change', async () => {
 			seed({ logs: [spawnRow('a')] });
-			listSubagents.mockImplementation(async () => [record('a')]);
+			listSubagents.mockResolvedValueOnce([record('a', { model: 'opus' })]);
 			await refreshSubagentRecords('agent-1', 'tab-1');
 			const first = read().records;
+			// The same facts, with the keys in another order.
+			listSubagents.mockResolvedValueOnce([{ model: 'opus', ...record('a') }]);
 			await refreshSubagentRecords('agent-1', 'tab-1');
 			expect(read().records).toBe(first);
+		});
+
+		it('reads the new conversation while the read of the one before it is under way', async () => {
+			let answerOld = (_: SubagentRecord[]) => {};
+			seed({ state: 'idle' });
+			listSubagents.mockReturnValueOnce(new Promise((resolve) => (answerOld = resolve)));
+			const old = refreshSubagentRecords('agent-1', 'tab-1');
+
+			seed({ state: 'idle', agentSessionId: 'prov-2' });
+			listSubagents.mockResolvedValueOnce([record('new')]);
+			await refreshSubagentRecords('agent-1', 'tab-1');
+			answerOld([record('old')]);
+			await old;
+			expect(read()).toMatchObject({
+				providerSessionId: 'prov-2',
+				records: [{ toolCallId: 'new' }],
+			});
 		});
 
 		it('reads nothing for a hosted agent: its host keeps the transcripts', async () => {
@@ -184,9 +203,9 @@ describe('subagents service', () => {
 				seed({ logs: [backgroundRow('bg')] }, {}, mode);
 				await refreshSubagentRecords('agent-1', 'tab-1');
 				listSubagents.mockClear();
-				readDueSubagentTabs(read().readAt + due - 1);
+				readDueSubagentTabs(read().lastRead.at + due - 1);
 				expect(listSubagents, mode).not.toHaveBeenCalled();
-				readDueSubagentTabs(read().readAt + due);
+				readDueSubagentTabs(read().lastRead.at + due);
 				expect(listSubagents, mode).toHaveBeenCalledTimes(1);
 				// Joins the read in flight, so it cannot land in the next round.
 				await refreshSubagentRecords('agent-1', 'tab-1');
@@ -198,17 +217,48 @@ describe('subagents service', () => {
 			const working = record('bg', { background: true, lastActivityAt: Date.now() });
 			listSubagents.mockResolvedValueOnce([working]);
 			await refreshSubagentRecords('agent-1', 'tab-1');
-			expect(read().settled).toBe(false);
 
 			listSubagents.mockResolvedValueOnce([{ ...working, ended: 'completed' }]);
-			readDueSubagentTabs(read().readAt + 60_000);
-			await vi.waitFor(() => expect(read().settled).toBe(true), { interval: 5 });
+			readDueSubagentTabs(read().lastRead.at + 60_000);
+			await vi.waitFor(() => expect(read().records[0].ended).toBe('completed'), { interval: 5 });
 			const { session, tab } = seed({ logs: [backgroundRow('bg')], state: 'idle' });
 			expect(tabSubagentTree(session, tab).nodes[0].status).toBe('completed');
 
 			listSubagents.mockClear();
-			readDueSubagentTabs(read().readAt + 600_000);
+			readDueSubagentTabs(read().lastRead.at + 600_000);
 			expect(listSubagents).not.toHaveBeenCalled();
+		});
+
+		it('follows a quiet unfinished subagent for as long as the user looks at it', async () => {
+			seed({ logs: [backgroundRow('bg')], state: 'idle' });
+			listSubagents.mockResolvedValue([record('bg', { background: true, lastActivityAt: 1 })]);
+			await refreshSubagentRecords('agent-1', 'tab-1');
+			listSubagents.mockClear();
+			const later = read().lastRead.at + 600_000;
+			readDueSubagentTabs(later);
+			expect(listSubagents).not.toHaveBeenCalled();
+
+			useUIStore.setState({ rightPanelOpen: true, activeRightTab: 'subagents' });
+			readDueSubagentTabs(later);
+			expect(listSubagents).toHaveBeenCalledTimes(1);
+		});
+
+		it('reads a tab once more when a turn ended since its last read, seen or not', async () => {
+			seed({ state: 'idle' });
+			await refreshSubagentRecords('agent-1', 'tab-1');
+			listSubagents.mockClear();
+			const later = () => read().lastRead.at + 600_000;
+			readDueSubagentTabs(later());
+			expect(listSubagents).not.toHaveBeenCalled();
+
+			const answered = { id: 'r', source: 'stdout', text: 'done', timestamp: 1, turnEnded: true };
+			seed({
+				state: 'idle',
+				logs: [{ ...answered, turnEndedAt: read().lastRead.at + 1 } as LogEntry],
+			});
+			readDueSubagentTabs(later());
+			expect(listSubagents).toHaveBeenCalledTimes(1);
+			await refreshSubagentRecords('agent-1', 'tab-1');
 		});
 
 		it('forgets the reads of closed tabs', async () => {
@@ -217,6 +267,58 @@ describe('subagents service', () => {
 			useSessionStore.setState({ sessions: [] });
 			readDueSubagentTabs();
 			expect(read()).toBeUndefined();
+		});
+	});
+
+	describe('readActiveSubagentTab', () => {
+		const answer = (turnEndedAt: number): LogEntry => ({
+			id: 'reply',
+			source: 'stdout',
+			text: 'done',
+			timestamp: 1,
+			turnEnded: true,
+			turnEndedAt,
+		});
+
+		beforeEach(() => void vi.useFakeTimers({ now: 10_000 }));
+		afterEach(() => void vi.useRealTimers());
+
+		it('reads a tab again that worked while the user was in another one', async () => {
+			seed({ state: 'idle', logs: [answer(9_000)] });
+			await refreshSubagentRecords('agent-1', 'tab-1');
+			readActiveSubagentTab();
+			expect(listSubagents).toHaveBeenCalledTimes(1);
+
+			seed({ state: 'idle', logs: [answer(12_000)] });
+			vi.setSystemTime(13_000);
+			readActiveSubagentTab();
+			expect(listSubagents).toHaveBeenCalledTimes(2);
+			await refreshSubagentRecords('agent-1', 'tab-1');
+		});
+
+		it('does not take a slow read from before a turn for a read of that turn', async () => {
+			let answerSlow = (_: SubagentRecord[]) => {};
+			seed({ state: 'idle' });
+			listSubagents.mockReturnValueOnce(new Promise((resolve) => (answerSlow = resolve)));
+			const slow = refreshSubagentRecords('agent-1', 'tab-1');
+
+			// A turn starts and ends before that read answers.
+			vi.setSystemTime(12_000);
+			seed({ state: 'idle', logs: [answer(12_000)] });
+			answerSlow([]);
+			await slow;
+			readActiveSubagentTab();
+			expect(listSubagents).toHaveBeenCalledTimes(2);
+			await refreshSubagentRecords('agent-1', 'tab-1');
+		});
+
+		it('looks again at a subagent with no ending each time the tab comes up', async () => {
+			seed({ state: 'idle', logs: [answer(9_000)] });
+			listSubagents.mockResolvedValue([record('bg', { background: true, lastActivityAt: 1 })]);
+			await refreshSubagentRecords('agent-1', 'tab-1');
+			readActiveSubagentTab();
+			expect(listSubagents).toHaveBeenCalledTimes(2);
+			await refreshSubagentRecords('agent-1', 'tab-1');
 		});
 	});
 

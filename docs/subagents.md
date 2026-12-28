@@ -20,15 +20,18 @@ Each row is one subagent: its status, its name, its type and model, and how long
 
 `Up` and `Down` move between the rows. Several rows can be open at once.
 
-| Status   | Meaning                                                                               |
-| -------- | ------------------------------------------------------------------------------------- |
-| Running  | It is working now.                                                                    |
-| Finished | It gave its answer.                                                                   |
-| Failed   | It ended in an error.                                                                 |
-| Stopped  | Its process ended before it did: you stopped the turn, or the agent stopped the task. |
-| Unknown  | It ran in the background, and the tab does not say how it ended.                      |
+| Status   | Meaning                                                                              |
+| -------- | ------------------------------------------------------------------------------------ |
+| Running  | It is working now.                                                                   |
+| Finished | It gave its answer.                                                                  |
+| Failed   | It ended in an error.                                                                |
+| Stopped  | It was cut off: you stopped the turn, the agent stopped the task, or the turn ended. |
+| Unknown  | Its turn is over, and Maestro could not read how it ended.                           |
 
-A subagent that runs in the background can finish after the agent's own turn. Its status still settles, a few seconds later.
+A subagent that runs in the background works in the same process as the agent's turn, so it cannot outlive that turn. By default Maestro turns background work off in Claude Code. If you turn it on (`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=0`), what happens to a subagent that is still at work when the agent has given its reply depends on how the turn runs:
+
+- With `claude --print`, the turn stays busy until the subagent finishes.
+- In the Claude TUI, the turn ends a few seconds after the reply, and the subagent is cut off. It shows as **Stopped**.
 
 ### Opening it
 
@@ -64,4 +67,4 @@ maestro-cli subagents list --tab <tab-id> --json
 maestro-cli subagents show <subagent-id>         # its prompt, steps, and answer
 ```
 
-A unique prefix of an id is enough. While the plugin is off, the commands say so and exit with an error.
+A unique prefix of an id is enough. While the plugin is off, the commands say how to turn it on and exit with an error.

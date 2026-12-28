@@ -5,17 +5,18 @@
  */
 
 import { create } from 'zustand';
-import type { SubagentRecord } from '../../shared/subagents/types';
+import type { SubagentReadMoment, SubagentRecord } from '../../shared/subagents/types';
 
 export interface SubagentRead {
 	/** The provider session the records belong to. */
 	providerSessionId: string;
 	records: SubagentRecord[];
-	/** Why the last read failed. The records are then the ones read before it. */
+	/** The read that brought `records`, or null before one succeeded. */
+	recordsRead: SubagentReadMoment | null;
+	/** The latest read, failed or not. */
+	lastRead: SubagentReadMoment;
+	/** Why the latest read failed. The records are then the ones read before it. */
 	error: string | null;
-	readAt: number;
-	/** The tab was idle when it was read, so its records change no more. */
-	settled: boolean;
 }
 
 interface SubagentStore {

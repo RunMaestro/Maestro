@@ -4,10 +4,12 @@
  * Pure: rows and records in, tree out.
  */
 
+import { runningTurnMessageIndex } from '../maestro-lib/agents/rules';
 import { SUBAGENT_TOOL_NAME } from '../maestro-lib/turns/turn-events';
 import type {
 	SubagentDetail,
 	SubagentNode,
+	SubagentReadMoment,
 	SubagentRecord,
 	SubagentStatus,
 	SubagentStep,
@@ -22,6 +24,8 @@ export interface SubagentLogRow {
 	timestamp: number;
 	/** The turn's process exited here. */
 	turnEnded?: boolean;
+	turnEndedAt?: number;
+	steerTurnEndedAt?: number;
 	/** A prompt kept to be sent again: after a lost provider session, or after a limit. */
 	recoveryAction?: unknown;
 	agentError?: { type?: string };
@@ -45,6 +49,8 @@ export interface SubagentTreeOptions {
 	turnActive: boolean;
 	/** What the provider's files on disk say, when they were read. */
 	records?: readonly SubagentRecord[];
+	/** When the read that brought `records` began. */
+	recordsRead?: SubagentReadMoment;
 }
 
 /** Tool calls that start a subagent: Claude Code's two names, and the entry Grok lineage draws. */
@@ -110,12 +116,76 @@ function currentSessionRows(logs: readonly SubagentLogRow[]): readonly SubagentL
 	return logs;
 }
 
+const turnEndTime = (row: SubagentLogRow): number =>
+	Math.max(row.turnEndedAt ?? row.timestamp, row.steerTurnEndedAt ?? 0);
+
+/**
+ * Whether a read of the files saw everything a turn's subagents left there: it began
+ * after the turn's process exited. That process runs the subagents, the background
+ * ones too, so nothing of theirs is written later. A turn with no end stamp (the app
+ * quit in it) is over for any read made while the tab was idle.
+ */
+function readCoversTurn(read: SubagentReadMoment | undefined, endedAt?: number): boolean {
+	if (!read) return false;
+	return endedAt === undefined ? !read.duringTurn : read.at >= endedAt;
+}
+
+/** Whether a read still tells all there is to know of an idle tab's subagents. */
+export function readCoversTab(
+	read: SubagentReadMoment | undefined,
+	logs: readonly SubagentLogRow[]
+): boolean {
+	if (!read || read.duringTurn) return false;
+	for (let i = logs.length - 1; i >= 0; i--) {
+		if (logs[i].turnEnded) return readCoversTurn(read, turnEndTime(logs[i]));
+	}
+	return true;
+}
+
+/** The turn a subagent belongs to: the one running now, or one that is over. */
+interface OwningTurn {
+	running: boolean;
+	/** When it ended, if the tab recorded that. */
+	endedAt?: number;
+}
+
+/** Tells the turn of a log row, or of a subagent that only the files know. */
+function turnFinder(rows: readonly SubagentLogRow[], turnActive: boolean) {
+	const ends = rows.flatMap((row, index) =>
+		row.turnEnded ? [{ index, at: turnEndTime(row) }] : []
+	);
+	const running: OwningTurn = { running: true };
+	const open = turnActive ? running : { running: false };
+	const message = turnActive ? rows[runningTurnMessageIndex(rows)] : undefined;
+	return {
+		ofRow(index: number): OwningTurn {
+			const end = ends.find((candidate) => candidate.index >= index);
+			return end ? { running: false, endedAt: end.at } : open;
+		},
+		ofTime(startedAt: number | undefined): OwningTurn {
+			if (startedAt === undefined) return { running: false };
+			const end = ends.find((candidate) => candidate.at >= startedAt);
+			if (end) return { running: false, endedAt: end.at };
+			// A conversation opened again has no end stamps, but its last message dates the turn.
+			return message && startedAt < message.timestamp
+				? { running: false, endedAt: message.timestamp }
+				: open;
+		},
+	};
+}
+
+/** The status of a subagent whose files show no ending, from the turn that ran it. */
+function unfinishedStatus(turn: OwningTurn, read: SubagentReadMoment | undefined): SubagentStatus {
+	if (turn.running) return 'running';
+	return readCoversTurn(read, turn.endedAt) ? 'stopped' : 'unknown';
+}
+
 interface SpawnFacts {
 	background: boolean;
-	/** Whether the process that ran it can still be alive. */
-	mayRun: boolean;
+	turn: OwningTurn;
 	/** Its background task was stopped by a later call. */
 	killed: boolean;
+	read?: SubagentReadMoment;
 }
 
 function logStatus(
@@ -126,19 +196,19 @@ function logStatus(
 	const state = row.metadata?.toolState;
 	if (facts.background) {
 		if (record?.ended) return record.ended;
+		// A launch that worked says nothing of the end. One that failed is the end.
+		if (stepStatus(state?.status) === 'failed') return 'failed';
 		if (facts.killed) return 'stopped';
-		if (facts.mayRun) return 'running';
-		return record ? 'stopped' : 'unknown';
+		return unfinishedStatus(facts.turn, record && facts.read);
 	}
 	if (state?.outcome === 'cancelled') return 'stopped';
 	if (state?.outcome === 'unknown') return 'unknown';
 	if (state?.interrupted) return record?.ended ?? 'stopped';
 	const status = stepStatus(state?.status);
-	return status === 'running' && !facts.mayRun ? (record?.ended ?? 'stopped') : status;
+	return status === 'running' && !facts.turn.running ? (record?.ended ?? 'stopped') : status;
 }
 
-function nodeFromRecord(record: SubagentRecord, turnActive: boolean): SubagentNode {
-	const status: SubagentStatus = record.ended ?? (turnActive ? 'running' : 'stopped');
+function nodeFromRecord(record: SubagentRecord, status: SubagentStatus): SubagentNode {
 	return {
 		id: record.toolCallId,
 		name: record.description || record.agentType || 'Subagent',
@@ -157,16 +227,14 @@ function nodeFromRecord(record: SubagentRecord, turnActive: boolean): SubagentNo
 /** The subagents of one tab, nested as they were started. */
 export function buildSubagentTree(
 	logs: readonly SubagentLogRow[],
-	{ turnActive, records = [] }: SubagentTreeOptions
+	{ turnActive, records = [], recordsRead }: SubagentTreeOptions
 ): SubagentTree {
 	const rows = currentSessionRows(logs);
 	const recordsById = new Map(records.map((record) => [record.toolCallId, record]));
 
 	const parentIds = new Set<string>();
 	const stoppedTasks = new Set<string>();
-	let lastTurnEnd = -1;
-	rows.forEach((row, index) => {
-		if (row.turnEnded) lastTurnEnd = index;
+	rows.forEach((row) => {
 		if (row.source !== 'tool') return;
 		if (row.metadata?.parentToolUseId) parentIds.add(row.metadata.parentToolUseId);
 		if (STOP_TOOL_NAMES.has(row.text) && row.metadata?.toolState?.status === 'completed') {
@@ -176,6 +244,8 @@ export function buildSubagentTree(
 		}
 	});
 
+	const turns = turnFinder(rows, turnActive);
+	const turnById = new Map<string, OwningTurn>();
 	const byId = new Map<string, SubagentNode>();
 	rows.forEach((row, index) => {
 		if (row.source !== 'tool') return;
@@ -191,12 +261,15 @@ export function buildSubagentTree(
 			input.run_in_background === true ||
 			output?.startsWith(BACKGROUND_RECEIPT) === true;
 		const agentId = record?.agentId ?? output?.match(/agentId:\s*([\w-]+)/)?.[1];
+		const turn = turns.ofRow(index);
+		turnById.set(id, turn);
 		const status = logStatus(
 			row,
 			{
 				background,
-				mayRun: turnActive && index > lastTurnEnd,
+				turn,
 				killed: agentId !== undefined && stoppedTasks.has(agentId),
+				read: recordsRead,
 			},
 			record
 		);
@@ -222,17 +295,36 @@ export function buildSubagentTree(
 
 	// What only the disk knows: a subagent started deep inside another, or one
 	// whose rows the log no longer holds.
-	const idByAgentId = new Map(records.map((record) => [record.agentId, record.toolCallId]));
-	for (const record of records) {
-		let node = byId.get(record.toolCallId);
+	const recordByAgentId = new Map(records.map((record) => [record.agentId, record]));
+	const placing = new Set<string>();
+	const place = (record: SubagentRecord): SubagentNode => {
+		const id = record.toolCallId;
+		const parentRecord = record.parentAgentId
+			? recordByAgentId.get(record.parentAgentId)
+			: undefined;
+		let node = byId.get(id);
 		if (!node) {
-			node = nodeFromRecord(record, turnActive);
-			byId.set(record.toolCallId, node);
+			// It ran in its parent's turn, so the parent is placed first. Files that name
+			// each other as parents are placed by time.
+			placing.add(id);
+			const parent =
+				parentRecord && !placing.has(parentRecord.toolCallId) ? place(parentRecord) : undefined;
+			placing.delete(id);
+			const turn = (parent && turnById.get(parent.id)) ?? turns.ofTime(record.startedAt);
+			let status = record.ended ?? unfinishedStatus(turn, recordsRead);
+			if (status === 'running' && !record.background && parent && parent.status !== 'running') {
+				// A parent waits for a foreground child, so one that is over has none at work. Its
+				// end in this same read, or its being stopped, says the child's was cut off.
+				status = parentRecord?.ended || parent.status === 'stopped' ? 'stopped' : 'unknown';
+			}
+			node = nodeFromRecord(record, status);
+			turnById.set(id, turn);
+			byId.set(id, node);
 		}
-		if (!node.parentId && record.parentAgentId) {
-			node.parentId = idByAgentId.get(record.parentAgentId);
-		}
-	}
+		node.parentId ??= parentRecord?.toolCallId;
+		return node;
+	};
+	records.forEach(place);
 	if (byId.size === 0) return EMPTY_TREE;
 
 	for (const row of rows) {
