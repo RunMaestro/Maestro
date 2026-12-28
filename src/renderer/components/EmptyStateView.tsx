@@ -16,8 +16,11 @@ import {
 import { GhostIconButton } from './ui/GhostIconButton';
 import type { Theme, Shortcut } from '../types';
 import { useClickOutside } from '../hooks';
-import maestroWandIcon from '../assets/icon-wand.png';
-import { FuturisticWarpBackdrop } from './NewInstanceModal/FuturisticWarpBackdrop';
+import {
+	FuturisticWarpBackdrop,
+	type WandTipState,
+} from './NewInstanceModal/FuturisticWarpBackdrop';
+import { InteractiveConductorWand } from './InteractiveConductorWand';
 import { buildMaestroUrl } from '../utils/buildMaestroUrl';
 import { openUrl } from '../utils/openUrl';
 import { PluginUiItemsSlot } from './plugins/PluginUiItemsSlot';
@@ -49,6 +52,7 @@ export function EmptyStateView({
 }: EmptyStateViewProps) {
 	const [menuOpen, setMenuOpen] = useState(false);
 	const menuRef = useRef<HTMLDivElement>(null);
+	const wandTipRef = useRef<WandTipState | null>(null);
 
 	// Close menu when clicking outside
 	useClickOutside(menuRef, () => setMenuOpen(false), menuOpen);
@@ -257,17 +261,15 @@ export function EmptyStateView({
 
 			{/* Main Content: Futuristic Centered Empty State */}
 			<div className="relative flex-1 flex flex-col items-center justify-center px-4 overflow-hidden">
-				<FuturisticWarpBackdrop accentColor={theme.colors.accent} contained />
+				<FuturisticWarpBackdrop
+					accentColor={theme.colors.accent}
+					contained
+					wandTipRef={wandTipRef}
+					interactiveMouse
+				/>
 
 				<div className="relative z-10 flex flex-col items-center text-center max-w-xl">
-					<img
-						src={maestroWandIcon}
-						alt="Maestro"
-						className="w-20 h-20 mb-6 rounded-2xl"
-						style={{
-							boxShadow: `0 0 36px rgba(0, 240, 255, 0.35), 0 0 70px rgba(192, 64, 255, 0.35)`,
-						}}
-					/>
+					<InteractiveConductorWand wandTipRef={wandTipRef} />
 
 					<h1
 						className="text-3xl font-bold tracking-tight mb-3"
@@ -283,22 +285,23 @@ export function EmptyStateView({
 						className="text-base font-medium tracking-wide"
 						style={{
 							color: theme.colors.textMain,
-							opacity: 0.85,
+							opacity: 0.88,
 							textShadow: '0 1px 16px rgba(0, 0, 0, 0.85)',
 						}}
 					>
 						Home of the Recursive Self Improvement Loop
 					</p>
 
-					{/* Action Button */}
+					{/* Action Button - matching futuristic purple/cyan palette */}
 					<div className="flex items-center justify-center mt-8">
 						<button
 							onClick={onNewAgent}
-							className="flex items-center justify-center gap-3 px-8 py-4 rounded-lg text-base font-bold transition-transform hover:scale-[1.02] hover:opacity-95 min-w-[200px]"
+							className="flex items-center justify-center gap-3 px-8 py-4 rounded-xl text-base font-bold text-white transition-all hover:scale-[1.03] hover:brightness-110 active:scale-[0.99] min-w-[220px] border"
 							style={{
-								backgroundColor: theme.colors.accent,
-								color: theme.colors.accentForeground,
-								boxShadow: `0 0 28px ${theme.colors.accent}55, 0 8px 32px rgba(0, 0, 0, 0.5)`,
+								background: 'linear-gradient(135deg, #7c3aed 0%, #9333ea 52%, #c026d3 100%)',
+								borderColor: 'rgba(196, 181, 253, 0.45)',
+								boxShadow:
+									'0 0 28px rgba(147, 51, 234, 0.55), 0 0 56px rgba(0, 240, 255, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.28)',
 							}}
 						>
 							<Bot className="w-5 h-5" />
