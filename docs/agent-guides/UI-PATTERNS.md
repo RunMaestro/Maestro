@@ -1976,6 +1976,10 @@ Two things to know before touching it:
   list rather than going through the shell. Miss it on a new direct consumer and
   the markers silently go back to rendering as nothing on that surface only.
 
+A standalone gate, halt, or marker with a detail sentence is a full-width banner,
+including the chat's "Only you can answer". A marker inside a task line and a
+valid model hint stay compact pills.
+
 The pill shows STATUS (`live` / `spent` / `invalid`), not presence: a gate above
 an unchecked task and one above a checked task differ by a character in the
 source, and only the first stops the run. Status resolution lives in

@@ -82,12 +82,13 @@ export function MarkerPill({
 	// between the two - real, but not what the run is about to do.
 	const opacity = spent ? 0.65 : upcoming ? 0.8 : 1;
 
-	// A detail at block scope is a whole sentence and wraps, so the chip becomes
-	// several lines tall. A 999px radius then resolves to half that height, and
-	// the two semicircular ends cut straight across the first and last lines -
-	// text sitting outside its own highlight. A multi-line chip gets a rounded
-	// rectangle and room to breathe instead.
-	const multiline = Boolean(detail) && scope !== 'task';
+	// A standalone marker that stops the run, or that carries a sentence of
+	// detail, is a banner: it fills its row so a stack of them shares one right
+	// edge instead of each ending where its text does. It gets a rounded
+	// rectangle because the detail can wrap, and a 999px radius on a tall chip
+	// cuts across the first and last lines. A valid model hint is a setting, not
+	// a notice, so it stays a compact pill.
+	const banner = scope !== 'task' && (kind !== 'model' || Boolean(detail));
 
 	const title = [
 		detail,
@@ -111,13 +112,13 @@ export function MarkerPill({
 			aria-label={`${label}${detail ? `: ${detail}` : ''}${reason ? `. ${reason}` : ''}`}
 			title={title || undefined}
 			style={{
-				display: 'inline-flex',
+				display: banner ? 'flex' : 'inline-flex',
 				alignItems: 'baseline',
 				gap: '0.375em',
 				// `em` throughout so the pill tracks the reading pane's font scale
 				// rather than staying fixed while the prose around it grows.
-				padding: multiline ? '0.35em 0.7em' : '0.1em 0.5em',
-				borderRadius: multiline ? '0.6em' : '999px',
+				padding: banner ? '0.35em 0.7em' : '0.1em 0.5em',
+				borderRadius: banner ? '0.6em' : '999px',
 				border: `1px solid ${borderColor}`,
 				backgroundColor: background,
 				color: textColor,
@@ -128,6 +129,9 @@ export function MarkerPill({
 				// A standalone marker owns its line; an inline one trails the task
 				// text and needs to be pushed off the last word.
 				marginLeft: scope === 'task' ? '0.5em' : undefined,
+				// Block-level banners stack, so adjacent ones need air between them.
+				marginTop: banner ? '0.4em' : undefined,
+				marginBottom: banner ? '0.4em' : undefined,
 				verticalAlign: 'baseline',
 				whiteSpace: 'nowrap',
 			}}
