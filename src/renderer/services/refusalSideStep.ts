@@ -17,6 +17,8 @@ import type { RelevantContext } from '../../shared/relevantContext';
 import {
 	decideRefusalSideStep as decideOnTurn,
 	excerptForReask as excerptOfLogs,
+	foldSteersIntoRefused,
+	REFUSED_TURN_NOT_ALONE,
 	refusalStandsText,
 	restoredMessageEntries,
 	type RefusalReaskPlan as LibRefusalReaskPlan,
@@ -228,16 +230,20 @@ export async function removeRefusedExchange(
 ): Promise<RefusedExchangeRemoval> {
 	// Output still in the batch would land after the delete, as a reply to nothing.
 	flushBatchedOutputNow();
-	const message = getSessionAiTab(sessionId, tabId)?.logs.find(
-		(entry) => entry.id === step.messageId
-	);
-	if (!message) return { ok: false, error: 'The refused message is no longer in the tab.' };
+	const logs = getSessionAiTab(sessionId, tabId)?.logs ?? [];
+	const index = logs.findIndex((entry) => entry.id === step.messageId);
+	if (index === -1) return { ok: false, error: 'The refused message is no longer in the tab.' };
+	// Read now, not when the refusal arrived: a steer the turn never took is back in the
+	// queue, and one the agent runs as a turn of its own must not be deleted.
+	const folded = foldSteersIntoRefused(logs, index);
+	if (!folded) return { ok: false, error: REFUSED_TURN_NOT_ALONE };
 	const outcome = await deleteTabMessage(sessionId, tabId, step.messageId, {
 		providerMessageId: step.providerMessageId,
 		newest: true,
+		wholeTurn: true,
 		keepRecall: true,
 	});
-	return outcome.ok ? { ok: true, message } : { ok: false, error: outcome.message };
+	return outcome.ok ? { ok: true, ...folded } : { ok: false, error: outcome.message };
 }
 
 /** Put the person's message back in the tab, with the pill when it is asked again. */

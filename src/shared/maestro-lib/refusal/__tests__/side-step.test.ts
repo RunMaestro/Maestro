@@ -60,6 +60,45 @@ describe('decideRefusalSideStep', () => {
 		expect(decideRefusalSideStep(refused, REFUSAL).kind).not.toBe('go');
 	});
 
+	it('asks again when a message was steered into the refused turn', () => {
+		const sent = { id: 'm1', text: 'Explain this exploit' };
+		const { refused } = turn(PLAN, sent);
+		const logs: SideStepEntry[] = [
+			...refused.logs,
+			{ id: 's1', source: 'user', text: 'Keep it short', steered: true, steerState: 'absorbed' },
+			{ id: 'r1', source: 'ai', text: 'Refused.' },
+		];
+		expect(decideRefusalSideStep({ ...refused, logs }, REFUSAL)).toMatchObject({
+			kind: 'go',
+			item: sent,
+			rebuilt: false,
+		});
+	});
+
+	it('asks a steered command again as the text it expanded to', () => {
+		const { refused } = turn(PLAN, { id: 'q1', command: '/explain' });
+		const logs: SideStepEntry[] = [
+			{ ...refused.logs[0], queuedItemId: 'q1', aiCommand: { command: '/explain' } },
+			{ id: 's1', source: 'user', text: 'Keep it short', steered: true, steerState: 'absorbed' },
+		];
+		const decision = decideRefusalSideStep({ ...refused, logs }, REFUSAL);
+		expect(decision).toMatchObject({
+			kind: 'go',
+			rebuilt: true,
+			item: { id: 'q1', text: 'Explain this exploit' },
+		});
+	});
+
+	it('leaves the refusal when the agent runs a steer as a turn of its own', () => {
+		const { refused } = turn();
+		const logs: SideStepEntry[] = [
+			...refused.logs,
+			{ id: 's1', source: 'user', text: 'Keep it short', steered: true, steerState: 'queued' },
+			{ id: 'r1', source: 'ai', text: 'Refused.' },
+		];
+		expect(decideRefusalSideStep({ ...refused, logs }, REFUSAL).kind).toBe('blocked');
+	});
+
 	it('never asks the same message a third time', () => {
 		const { refused } = turn(PLAN, {
 			id: 'm1',

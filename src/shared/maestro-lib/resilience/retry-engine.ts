@@ -38,10 +38,11 @@ import { REFUSAL_LOG_CONTEXT, type ModelRefusal } from '../../modelRefusal';
 import type { RefusalOutcome } from '../../stats-types';
 import type { AgentError, ToolType } from '../../types';
 import { runningTurnMessageIndex, userTurnSpan } from '../agents/rules';
-import type {
-	RefusalSideStep,
-	RefusalSideStepDecision,
-	RefusedExchangeRemoval,
+import {
+	withSteeredText,
+	type RefusalSideStep,
+	type RefusalSideStepDecision,
+	type RefusedExchangeRemoval,
 } from '../refusal/side-step';
 import {
 	outageCauseOf,
@@ -636,6 +637,19 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 		return host.queue.read(sessionId).some((queued) => queued.id === itemId);
 	}
 
+	/** Add what was steered into the refused turn to the item that asks its message again. */
+	function addSteeredTextToHeldItem(entry: Entry, itemId: string, steeredText: string): void {
+		const fold = (item: Item): Item => ({
+			...item,
+			text: withSteeredText(item.text, steeredText),
+		});
+		host.queue.update(entry.sessionId, (queue) =>
+			queue.map((queued) => (queued.id === itemId ? fold(queued) : queued))
+		);
+		const snapshot = snapshots.get(entry.key);
+		if (snapshot?.item.id === itemId) snapshot.item = fold(snapshot.item);
+	}
+
 	/** Remove the held turn from the queue at dispatch time and return its recovery incarnation. */
 	function releaseHeldItemFromQueue(sessionId: string, itemId: string): Item | undefined {
 		let held: Item | undefined;
@@ -1015,6 +1029,9 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 		}
 
 		const itemId = current.heldItemId ?? snapshots.get(key)?.item.id;
+		if (itemId && removal.steeredText) {
+			addSteeredTextToHeldItem(current, itemId, removal.steeredText);
+		}
 		host.refusal.restore(
 			sessionId,
 			tabId,

@@ -9,7 +9,6 @@
  */
 
 import { REFUSAL_LOG_CONTEXT, type ModelRefusal } from '../../modelRefusal';
-import { messageDeletionSpan } from '../../messageDeletion';
 import { refusalContextMisfit, refusalExcerptBudget } from '../../refusalSideStep';
 import {
 	selectRelevantContext,
@@ -17,6 +16,7 @@ import {
 	type RelevantContext,
 } from '../../relevantContext';
 import { isUserTurnStart, runningTurnMessageIndex } from '../agents/rules';
+import type { LogEntryRecord } from '../store/transcript';
 
 /** What the transcript pill says. */
 export interface RefusalSideStepPill {
@@ -40,6 +40,7 @@ export interface SideStepEntry {
 	source: string;
 	text: string;
 	steered?: boolean;
+	steerState?: LogEntryRecord['steerState'];
 	turnEnded?: boolean;
 	turnEndedAt?: number;
 	queuedItemId?: string;
@@ -106,8 +107,11 @@ export type RefusalReaskPlan<Settings = unknown> =
 
 /** The refused message, taken out of the tab. */
 export type RefusedExchangeRemoval<Entry extends SideStepEntry = SideStepEntry> =
-	| { ok: true; message: Entry }
-	| { ok: false; error: string };
+	/**
+	 * `message` holds what was steered into its turn too. `steeredText` is that part,
+	 * for the queue item, which holds only what was sent first.
+	 */
+	{ ok: true; message: Entry; steeredText?: string } | { ok: false; error: string };
 
 /** The refused turn as its host sees it, with what only the host can work out. */
 export interface RefusedTurn<Item extends SideStepItem, Entry extends SideStepEntry> {
@@ -161,6 +165,44 @@ function isEntryOfItem(entry: SideStepEntry, item: SideStepItem): boolean {
 	return entry.text.trim() === (item.text ?? '').trim();
 }
 
+/** Why a refusal stands when its turn holds something the re-ask cannot carry. */
+export const REFUSED_TURN_NOT_ALONE =
+	'Other messages arrived during the turn, and they would be deleted with it.';
+
+/** `text` with what was steered into its turn after it, as one message. */
+export function withSteeredText(text: string | undefined, steeredText: string): string {
+	return [text, steeredText].filter(Boolean).join('\n\n');
+}
+
+/**
+ * The refused message at `index` with the messages steered into its turn folded in, so
+ * one message asks for all of it. The whole turn leaves the conversation, so undefined
+ * when that would delete something the message cannot hold: a consulted agent's reply,
+ * or a steer the agent runs as a turn of its own.
+ */
+export function foldSteersIntoRefused<Entry extends SideStepEntry>(
+	logs: readonly Entry[],
+	index: number
+): { message: Entry; steeredText?: string } | undefined {
+	const message = logs[index];
+	const reply = logs.slice(index + 1);
+	if (reply.some((entry) => entry.metadata?.crossAgent || isUserTurnStart(entry))) return undefined;
+	const steeredText = reply
+		.filter((entry) => entry.source === 'user')
+		.map((entry) => entry.text)
+		.join('\n\n');
+	if (!steeredText) return { message };
+	return {
+		// No longer the command alone, so it is drawn and sent as the text it expanded to.
+		message: {
+			...message,
+			text: withSteeredText(message.text, steeredText),
+			aiCommand: undefined,
+		},
+		steeredText,
+	};
+}
+
 /**
  * The refused message as a queue item, read from the tab's transcript. The record of
  * a send lives in the window that sent it, and only the window that owns the agent
@@ -195,8 +237,8 @@ function itemFromTranscript<Item extends SideStepItem, Entry extends SideStepEnt
  * Whether the turn that was just refused on this tab is asked again. `sent` is this
  * host's record of the tab's last send; without one that matches the tab's newest
  * message, the message is read from the transcript. Only the tab's newest message
- * qualifies, and only when nothing but the model answered it: a message steered into
- * the turn, or a consulted agent's reply, would be deleted with the refusal.
+ * qualifies. What was steered into its turn is asked again with it; a consulted
+ * agent's reply cannot be, and would be deleted with the refusal, so that refusal stands.
  *
  * The re-ask resumes the whole conversation when it fits the Refusal model's
  * window, and carries only the relevant part when it does not, or when the user
@@ -209,7 +251,10 @@ export function decideRefusalSideStep<Item extends SideStepItem, Entry extends S
 	const { logs, sent } = turn;
 	const index = runningTurnMessageIndex(logs);
 	const message = index === -1 ? undefined : logs[index];
-	const recorded = message && sent && isEntryOfItem(message, sent) ? sent : undefined;
+	const folded = message && foldSteersIntoRefused(logs, index);
+	// A command's item has no text to add a steer to; the transcript holds its expanded prompt.
+	const sentHolds = !(folded?.steeredText && sent?.command);
+	const recorded = message && sent && sentHolds && isEntryOfItem(message, sent) ? sent : undefined;
 	const item = recorded ?? (message && itemFromTranscript(turn, index, message));
 	if (!message || !item) {
 		return {
@@ -218,16 +263,7 @@ export function decideRefusalSideStep<Item extends SideStepItem, Entry extends S
 		};
 	}
 	if (item.refusalReask) return ignore('The Refusal model refused the message too');
-	const reply = logs.slice(index + 1);
-	if (
-		messageDeletionSpan(logs, index).to !== logs.length ||
-		reply.some((entry) => entry.metadata?.crossAgent)
-	) {
-		return {
-			kind: 'blocked',
-			message: 'Other messages arrived during the turn, and they would be deleted with it.',
-		};
-	}
+	if (!folded) return { kind: 'blocked', message: REFUSED_TURN_NOT_ALONE };
 
 	const plan = turn.plan(refusal.model);
 	if (!plan.ok) return { kind: 'blocked', message: plan.message };
@@ -236,7 +272,7 @@ export function decideRefusalSideStep<Item extends SideStepItem, Entry extends S
 	const misfit = refusalContextMisfit(turn.contextUsage(), plan.window);
 	const excerpt =
 		misfit || turn.relevantOnly
-			? excerptForReask(logs.slice(0, index), message.text, plan.window, turn.isAnswer)
+			? excerptForReask(logs.slice(0, index), folded.message.text, plan.window, turn.isAnswer)
 			: undefined;
 	turn.log.info(
 		excerpt ? 'Asking with the relevant part' : 'Asking with the whole conversation',

@@ -381,6 +381,47 @@ describe('automatic refusal side-stepping', () => {
 		expect(deleteMessagePair()).not.toHaveBeenCalled();
 	});
 
+	const steer = (steerState: LogEntry['steerState']) =>
+		log('s1', 'user', 'cover the weekend', { steered: true, steerState, queuedItemId: 'steer-1' });
+
+	it('asks again with what was steered into the refused turn, as one message', async () => {
+		setLogs([...tab().logs, steer('absorbed'), log('r2', 'ai', 'Noted.')]);
+		expect(refuse()).toBe(true);
+		noteFailedTurnExited(SESSION, TAB);
+		await vi.advanceTimersByTimeAsync(0);
+
+		// The provider's session is searched for the message as it was sent.
+		expect(deleteMessagePair().mock.calls[0][4]).toBe('explain');
+		expect(dispatched).toHaveLength(1);
+		expect(dispatched[0]).toMatchObject({
+			id: 'turn-1',
+			text: 'explain\n\ncover the weekend',
+			refusalReask: true,
+		});
+		const logs = tab().logs;
+		expect(logs.slice(0, 2).map((entry) => entry.id)).toEqual(['m0', 'r0']);
+		expect(logs.slice(2).map((entry) => entry.source)).toEqual(['user', 'system']);
+		expect(logs[2]).toMatchObject({
+			text: 'explain\n\ncover the weekend',
+			queuedItemId: 'turn-1',
+		});
+		expect(toasts()).toEqual([]);
+	});
+
+	it('deletes nothing when a steer turns out to run as a turn of its own', async () => {
+		setLogs([...tab().logs, steer('pending')]);
+		expect(refuse()).toBe(true);
+		setLogs(
+			tab().logs.map((entry) => (entry.id === 's1' ? { ...entry, steerState: 'queued' } : entry))
+		);
+		noteFailedTurnExited(SESSION, TAB);
+		await vi.advanceTimersByTimeAsync(0);
+
+		expect(deleteMessagePair()).not.toHaveBeenCalled();
+		expect(dispatched).toEqual([]);
+		expect(toasts()).toEqual([expect.stringMatching(/Other messages arrived during the turn/)]);
+	});
+
 	it("never deletes a consulted agent's reply along with the refusal", () => {
 		useSessionStore.setState({
 			sessions: [

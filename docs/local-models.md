@@ -335,7 +335,8 @@ What to know:
 - **A message is asked again once.** If the Refusal model declines too, you see its refusal.
 - **Chat tabs only.** Auto Run tasks, group chats and agents hosted on another Maestro keep their usual behavior.
 - **It does not matter which window sent the message.** One sent from the [web interface](./remote-control), or before a reload, is read from the chat and asked again too.
-- If the exchange cannot be removed, or other messages arrived during the turn, the refusal stays. A note in the chat says why, with the provider's explanation.
+- **A message you steered into the refused turn goes along.** Maestro joins it to the message it followed and asks the Refusal model both as one.
+- If the exchange cannot be removed, or another agent's reply arrived during the turn, the refusal stays. A note in the chat says why, with the provider's explanation.
 - **The Usage Dashboard's [Refusals tab](./usage-dashboard#refusals)** counts refused turns and shows how many side-steps worked.
 - **Every refusal is in the [System Logs](./troubleshooting#system-logs) under the context `Refusal`**, with the switch on or off. Each entry names the model, the provider's category and its explanation, then each step Maestro took: side-stepped, removed, asked again, or left as written and why.
 

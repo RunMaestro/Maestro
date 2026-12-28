@@ -12,6 +12,7 @@
 
 import { SHELL_DELETE_REFUSAL } from '../../shared/chatShellCommands';
 import { resolveTurnProvider } from '../../shared/maestro-lib/agents/providerSwap';
+import { userTurnSpan } from '../../shared/maestro-lib/agents/rules';
 import {
 	messageDeletionSpan,
 	withDeletedEntryIds,
@@ -146,6 +147,8 @@ export interface DeleteTabMessageOptions {
 	 * is more than the text on screen (agent context was wrapped around it).
 	 */
 	newest?: boolean;
+	/** Take the messages steered into its turn too. The provider's session loses them either way. */
+	wholeTurn?: boolean;
 	/** Keep the text in up-arrow recall: the message is about to be sent again. */
 	keepRecall?: boolean;
 }
@@ -188,7 +191,12 @@ export async function deleteTabMessage(
 	const span = log
 		? log.shellCommand
 			? { from: index, to: index + 1 }
-			: messageDeletionSpan(logs, index)
+			: {
+					from: index,
+					to:
+						(options.wholeTurn && userTurnSpan(logs, index)?.to) ||
+						messageDeletionSpan(logs, index).to,
+				}
 		: null;
 	// Its output would go on into a card that is gone, with nothing left to stop it. On a hosted tab
 	// the host says so, for the commands it runs.
