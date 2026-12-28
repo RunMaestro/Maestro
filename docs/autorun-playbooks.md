@@ -257,7 +257,7 @@ Click **Playbook** in the bottom left of the Auto Run card to open a full-size v
 
 A goal-driven run has no documents, so the view shows its goal, its exit criteria, and the agent's latest report instead.
 
-The Auto Run card is the only way to open the Playbook view. When the run ends, the view becomes the normal expanded Auto Run.
+The Auto Run card is the only way to open the Playbook view. The card keeps its controls on one line: as the Right Bar gets narrower, **View Thoughts** and **View History** become **Thoughts** and **History**, then **Playbook** becomes a book icon, then all three are icon buttons. Hover an icon to see its name. When the run ends, the view becomes the normal expanded Auto Run.
 
 ## Thought Stream
 
