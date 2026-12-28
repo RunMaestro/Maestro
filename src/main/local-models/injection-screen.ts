@@ -28,7 +28,7 @@
  * the source the run resolved, and refusing it sends nothing.
  * {@link resolveLocalInjectionClassifier} finds an installed local classifier
  * whatever the assignment is, and `localModelId` scores on it, for text that
- * must stay on this machine while a cloud engine is in force.
+ * must not reach a cloud engine that is in force.
  * {@link scoreOnLocalClassifiers} asks every installed one, and reports each
  * model's score beside the highest.
  */
@@ -53,7 +53,7 @@ import {
 	type LocalModelAssignment,
 } from '../../shared/local-models/tasks';
 import { logger } from '../utils/logger';
-import { isInstalled } from './model-store';
+import { canRunLocalModel } from './pool/pool-router';
 import { readLocalModelAssignments } from './sources';
 import { resolveSystemOneForTask, type ResolvedSystemOneEngine } from './system-one/service';
 import {
@@ -191,7 +191,7 @@ export async function resolveLocalInjectionClassifier(): Promise<LocalInjectionC
 	for (const modelId of localEnsembleModelIds(TASK_ID)) candidates.add(modelId);
 	for (const modelId of candidates) {
 		if (getLocalModel(modelId)?.kind !== 'classifier') continue;
-		if (!(await isInstalled(modelId))) continue;
+		if (!(await canRunLocalModel(modelId))) continue;
 		const source = classifierScreenSource({ type: 'local', modelId });
 		if (source) return { modelId, source };
 	}
@@ -325,7 +325,7 @@ function classifierInput(request: InjectionScoreRequest) {
 /**
  * Score a text on local classifiers, whatever the task is assigned to: on
  * every installed one, or on `modelIds` alone. The highest score stands. The
- * text never leaves this machine, and nothing in the settings changes.
+ * text never leaves the user's own machines, and nothing in the settings changes.
  */
 export async function scoreOnLocalClassifiers(
 	request: Omit<InjectionScoreRequest, 'allowSource' | 'localModelId'>,

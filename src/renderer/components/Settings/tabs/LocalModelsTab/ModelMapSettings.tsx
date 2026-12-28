@@ -18,7 +18,11 @@ import {
 } from '../../../../../shared/local-models/model-map';
 import { getAgentDisplayName } from '../../../../../shared/agentMetadata';
 import { useAgentModelEffortOptions } from '../../../../hooks/agent/useAgentModelEffortOptions';
-import type { LocalModelEndpointsState, LocalModelsState } from '../../../../hooks/localModels';
+import {
+	usePoolModels,
+	type LocalModelEndpointsState,
+	type LocalModelsState,
+} from '../../../../hooks/localModels';
 import { useSettingsStore } from '../../../../stores/settingsStore';
 import type { Theme } from '../../../../types';
 import { ModelTextInput } from '../../../shared/AgentConfigPanel';
@@ -239,14 +243,16 @@ function ModelMapSlotField({
 	// slot keeps what it had until a model is picked. Tied to that slot value: a
 	// change from elsewhere (the CLI, another window) drops it.
 	const [pending, setPending] = useState<{ source: string; slot: ModelMapSlot } | null>(null);
+	const poolModels = usePoolModels();
 	const sources = useMemo(
 		() =>
 			buildModelMapSlotSources(role, slot, {
 				listings: models.listings,
 				endpoints: endpoints.endpoints,
 				endpointModels: endpoints.models,
+				poolModels,
 			}),
-		[role, slot, models.listings, endpoints.endpoints, endpoints.models]
+		[role, slot, models.listings, endpoints.endpoints, endpoints.models, poolModels]
 	);
 	const agentId = slot.type === 'provider' ? slot.agentId : undefined;
 	const pendingSource =

@@ -25,3 +25,27 @@ export function dotProduct(a: Float32Array, b: Float32Array): number {
 	for (let i = 0; i < a.length; i++) sum += a[i] * b[i];
 	return sum;
 }
+
+/** Vectors as one base64 string of little-endian float32, row after row, for the Maestro Pool. */
+export function encodeVectors(vectors: readonly Float32Array[]): string {
+	return Buffer.concat(
+		vectors.map((vector) => Buffer.from(vector.buffer, vector.byteOffset, vector.byteLength))
+	).toString('base64');
+}
+
+/** Read {@link encodeVectors} back, or null unless it holds exactly `count` rows of `dimensions`. */
+export function decodeVectors(
+	encoded: string,
+	dimensions: number,
+	count: number
+): Float32Array[] | null {
+	const bytes = Buffer.from(encoded, 'base64');
+	const rowBytes = dimensions * Float32Array.BYTES_PER_ELEMENT;
+	if (bytes.byteLength !== rowBytes * count) return null;
+	return Array.from({ length: count }, (_, row) => {
+		// Copied: a Buffer from the shared pool need not sit on a four-byte boundary.
+		const vector = new Float32Array(dimensions);
+		new Uint8Array(vector.buffer).set(bytes.subarray(row * rowBytes, (row + 1) * rowBytes));
+		return vector;
+	});
+}

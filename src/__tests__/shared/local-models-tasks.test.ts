@@ -1163,35 +1163,18 @@ describe('models a task does not offer', () => {
 	});
 });
 
-describe('the Maestro Pool as a source', () => {
-	const pool = { type: 'endpoint', endpointId: 'maestro-pool', model: QWEN3_1_7B_ID } as const;
+describe('an assignment from when the Maestro Pool was a source', () => {
+	const local = { type: 'local', modelId: QWEN3_1_7B_ID };
 
-	it('takes background text tasks and no other', () => {
-		const allowed = LOCAL_MODEL_TASK_IDS.filter(
-			(id) => localModelAssignmentProblem(id, pool) === null
-		);
-		expect([...allowed].sort()).toEqual(
-			[
-				'auto-drive',
-				'delegation-summary',
-				'directors-notes',
-				'git-drafts',
-				'history-digests',
-				'refusal-check',
-				'tab-naming',
-				'tab-summary',
-			].sort()
-		);
-		expect(localModelAssignmentProblem('ai-command', pool)).toMatch(/Maestro Pool/);
+	it('reads as the local model it named, in the settings and on the command line', () => {
+		const pool = { type: 'endpoint', endpointId: 'maestro-pool', model: QWEN3_1_7B_ID };
+		expect(parseLocalModelAssignment('git-drafts', pool)).toEqual(local);
+		expect(parseLocalModelAssignmentSpec(`endpoint:maestro-pool:${QWEN3_1_7B_ID}`)).toEqual(local);
 	});
 
-	it('serves the text models of the Library only', () => {
-		expect(localModelAssignmentProblem('git-drafts', { ...pool, model: 'llama3.2' })).toMatch(
-			/text models only/
-		);
-		expect(localModelAssignmentProblem('git-drafts', { ...pool, model: BGE_SMALL_EN_ID })).toMatch(
-			/text models only/
-		);
+	it('leaves every other endpoint as it is', () => {
+		const other = { type: 'endpoint', endpointId: 'maestro-server', model: QWEN3_1_7B_ID };
+		expect(parseLocalModelAssignment('git-drafts', other)).toEqual(other);
 	});
 });
 

@@ -11,12 +11,15 @@ import {
 	parsePoolJobReply,
 	parsePoolOffer,
 	parsePoolSettings,
-	POOL_MAX_PROMPT_CHARS,
+	POOL_MAX_AUDIO_CHARS,
+	POOL_MAX_TEXT_CHARS,
 	poolMemberState,
+	poolWorkFits,
 	rankPoolMembers,
 	withPoolMember,
 	type PoolMemberAnswer,
 	type PoolOffer,
+	type PoolWork,
 } from '../../../shared/local-models/pool';
 
 const MODEL = { id: 'qwen', digest: 'aaa' };
@@ -34,7 +37,8 @@ function offer(overrides: Partial<PoolOffer> = {}): PoolMemberAnswer {
 	};
 }
 
-const JOB = { jobId: 'j1', model: 'qwen', digest: 'aaa', prompt: 'hi', maxTokens: 8 };
+const TEXT = { kind: 'text-gen', prompt: 'hi', maxTokens: 8 } as const;
+const JOB = { jobId: 'j1', model: 'qwen', digest: 'aaa', work: TEXT };
 
 describe('pool settings', () => {
 	it.each([undefined, null, 'on', [], { share: 'yes', members: 'studio' }])(
@@ -61,7 +65,7 @@ describe('pool settings', () => {
 		expect(withPoolMember(one, 'gone', false)).toEqual(one);
 	});
 
-	it('knows the built-in endpoint by id or name', () => {
+	it('knows the old pool endpoint by id or name', () => {
 		expect(isPoolEndpointRef('maestro-pool')).toBe(true);
 		expect(isPoolEndpointRef(' Maestro Pool ')).toBe(true);
 		expect(isPoolEndpointRef('maestro-server')).toBe(false);
@@ -84,20 +88,47 @@ describe('reading the wire', () => {
 		expect(parsePoolOffer({ type: 'pool_offer' })).toBeNull();
 	});
 
-	it('accepts a job and defaults its temperature', () => {
-		expect(parsePoolJob(JOB)).toEqual({ ...JOB, temperature: 0 });
+	it('accepts text work and defaults its temperature', () => {
+		expect(parsePoolJob(JOB)).toEqual({ ...JOB, work: { ...TEXT, temperature: 0 } });
+	});
+
+	it.each<PoolWork>([
+		{ kind: 'embedding', mode: 'query', texts: ['a', ''] },
+		{ kind: 'classifier', text: 'a' },
+		{ kind: 'stt', audio: 'UklGRg==', language: 'de', vocabulary: ['Maestro'] },
+	])('accepts $kind work as it was sent', (work) => {
+		expect(parsePoolJob({ ...JOB, work })).toEqual({ ...JOB, work });
+	});
+
+	it('refuses a job with no digest', () => {
+		expect(parsePoolJob({ ...JOB, digest: '' })).toBeNull();
 	});
 
 	it.each([
-		['no digest', { digest: '' }],
-		['no prompt', { prompt: '' }],
-		['a token limit of zero', { maxTokens: 0 }],
-		['a negative temperature', { temperature: -1 }],
-		['a schema that is not an object', { jsonSchema: ['x'] }],
-		['a system prompt that is not text', { system: 4 }],
-		['an oversized prompt', { prompt: 'x'.repeat(POOL_MAX_PROMPT_CHARS), system: 'y' }],
-	])('refuses a job with %s', (_name, change) => {
-		expect(parsePoolJob({ ...JOB, ...change })).toBeNull();
+		['no prompt', { ...TEXT, prompt: '' }],
+		['a token limit of zero', { ...TEXT, maxTokens: 0 }],
+		['a negative temperature', { ...TEXT, temperature: -1 }],
+		['a schema that is not an object', { ...TEXT, jsonSchema: ['x'] }],
+		['a system prompt that is not text', { ...TEXT, system: 4 }],
+		['an oversized prompt', { ...TEXT, prompt: 'x'.repeat(POOL_MAX_TEXT_CHARS), system: 'y' }],
+		['nothing to embed', { kind: 'embedding', mode: 'query', texts: [] }],
+		['an embedding mode it does not know', { kind: 'embedding', mode: 'x', texts: ['a'] }],
+		['no audio', { kind: 'stt', audio: '' }],
+		['a kind it does not know', { kind: 'tts', text: 'hi' }],
+		['no work', undefined],
+	])('refuses a job with %s', (_name, work) => {
+		expect(parsePoolJob({ ...JOB, work })).toBeNull();
+	});
+
+	it('measures a job over all of its text, and a clip by its own limit', () => {
+		const half = 'x'.repeat(POOL_MAX_TEXT_CHARS / 2);
+		expect(poolWorkFits({ kind: 'embedding', mode: 'document', texts: [half, half] })).toBe(true);
+		expect(poolWorkFits({ kind: 'embedding', mode: 'document', texts: [half, half, 'y'] })).toBe(
+			false
+		);
+		const clip = (length: number): PoolWork => ({ kind: 'stt', audio: 'A'.repeat(length) });
+		expect(poolWorkFits(clip(POOL_MAX_TEXT_CHARS + 1))).toBe(true);
+		expect(poolWorkFits(clip(POOL_MAX_AUDIO_CHARS + 1))).toBe(false);
 	});
 
 	it('reads an answer it does not understand as a failure, never as text', () => {
@@ -107,7 +138,11 @@ describe('reading the wire', () => {
 			refusal: 'failed',
 			message: 'x',
 		});
-		expect(parsePoolJobReply({ ok: true, text: '' })).toEqual({ ok: true, text: '' });
+		expect(parsePoolJobReply({ ok: true, output: { kind: 'text-gen' } })).toMatchObject({
+			ok: false,
+		});
+		const output = { kind: 'text-gen', text: '' };
+		expect(parsePoolJobReply({ ok: true, output })).toEqual({ ok: true, output });
 	});
 });
 

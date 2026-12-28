@@ -94,10 +94,10 @@ import { CREW_MIRROR_REQUEST_TYPE, CREW_MIRROR_RESULT_TYPE } from '../../crew/ty
 import {
 	POOL_CANCEL_REQUEST,
 	POOL_CANCEL_RESULT,
-	POOL_GENERATE_REQUEST,
-	POOL_GENERATE_RESULT,
 	POOL_OFFER_REQUEST,
 	POOL_OFFER_RESULT,
+	POOL_RUN_REQUEST,
+	POOL_RUN_RESULT,
 	type PoolJob,
 } from '../../local-models/pool';
 import {
@@ -729,13 +729,8 @@ class WsMaestroClient implements MaestroClient {
 	readonly inference = {
 		offer: (options: { timeoutMs?: number } = {}) =>
 			this.send('inference.offer', { type: POOL_OFFER_REQUEST }, POOL_OFFER_RESULT, options),
-		generate: (job: PoolJob, options: { timeoutMs?: number } = {}) =>
-			this.send(
-				'inference.generate',
-				{ type: POOL_GENERATE_REQUEST, job },
-				POOL_GENERATE_RESULT,
-				options
-			),
+		run: (job: PoolJob, options: { timeoutMs?: number } = {}) =>
+			this.send('inference.run', { type: POOL_RUN_REQUEST, job }, POOL_RUN_RESULT, options),
 		cancel: (jobId: string) =>
 			this.send('inference.cancel', { type: POOL_CANCEL_REQUEST, jobId }, POOL_CANCEL_RESULT),
 	};

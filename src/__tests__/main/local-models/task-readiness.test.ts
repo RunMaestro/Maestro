@@ -125,22 +125,32 @@ beforeEach(() => {
 });
 
 describe('resolveTaskReadiness', () => {
-	it('reads the Maestro Pool as ready, unreachable or missing the model', async () => {
-		const read = (readPoolModel: NonNullable<ResolveTaskReadinessOptions['readPoolModel']>) => {
-			settings.set('localModelAssignments', {
-				'git-drafts': { type: 'endpoint', endpointId: 'maestro-pool', model: QWEN3_1_7B_ID },
-			});
-			return resolveTaskReadiness('git-drafts', healthy({ readPoolModel }));
-		};
+	it.each([
+		['a local model', local(QWEN3_1_7B_ID)],
+		[
+			'a model on the model server',
+			{ type: 'endpoint' as const, endpointId: 'maestro-server', model: QWEN3_1_7B_ID },
+		],
+	])('reads %s that only another computer has as ready there', async (_name, assignment) => {
+		settings.set('localModelAssignments', { 'git-drafts': assignment });
+		const readPoolHolders = vi.fn(async () => ['STUDIO', 'ATTIC']);
+		const missing = { readModelStatus: vi.fn(async () => status('not-installed')) };
 		await expect(
-			read(async () => ({ ok: true, detail: 'Runs on STUDIO.' }))
-		).resolves.toMatchObject({ state: 'ready', detail: 'Runs on STUDIO.' });
+			resolveTaskReadiness('git-drafts', healthy({ ...missing, readPoolHolders }))
+		).resolves.toMatchObject({
+			state: 'ready',
+			detail: expect.stringContaining('on STUDIO or ATTIC'),
+		});
 		await expect(
-			read(async () => ({ ok: false, known: true, message: 'STUDIO is on battery.' }))
-		).resolves.toMatchObject({ state: 'unavailable', reason: 'endpoint-unreachable' });
-		await expect(
-			read(async () => ({ ok: false, known: false, message: 'Not served.' }))
-		).resolves.toMatchObject({ state: 'unavailable', reason: 'endpoint-model-missing' });
+			resolveTaskReadiness('git-drafts', healthy({ ...missing, readPoolHolders: async () => [] }))
+		).resolves.toMatchObject({ state: 'unavailable', reason: 'model-not-installed' });
+	});
+
+	it('asks no other computer about a model that is downloaded here', async () => {
+		settings.set('localModelAssignments', { 'git-drafts': local(QWEN3_1_7B_ID) });
+		const readPoolHolders = vi.fn(async () => ['STUDIO']);
+		await resolveTaskReadiness('git-drafts', healthy({ readPoolHolders }));
+		expect(readPoolHolders).not.toHaveBeenCalled();
 	});
 
 	it('checks the mapped local model for inherited tasks and honors explicit overrides', async () => {

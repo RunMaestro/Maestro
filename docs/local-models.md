@@ -370,7 +370,7 @@ A model can do most of the work and decline one step in plain words. The provide
 
 If one was, a card under the reply names the step. Nothing is deleted and nothing is sent. **Ask ...** opens a preview of the exact text the Refusal model gets, with secrets removed, and **Send** sends it. The message asks for that step alone and says the rest is done, so finished work is not repeated.
 
-- **The check runs only on your own computers.** It needs a downloaded model, a model your own Ollama or LM Studio runs here, or a model on the [Maestro Pool](#maestro-pool). With a cloud model, any other server on another machine, or no model at all, no card is shown. The reason is in the log.
+- **The check runs only on your own computers.** It needs a downloaded model, here or on a computer in the [Maestro Pool](#maestro-pool), or a model your own Ollama or LM Studio runs here. With a cloud model, any other server on another machine, or no model at all, no card is shown. The reason is in the log.
 - **There is no length limit on the reply.** Declined steps turn up in long replies too. What the model reads is limited instead.
 - **It is a judgment, so some cards are wrong.** Dismiss those. Nothing happens until you click.
 - **The phrases are English.** A refusal in another language gets no card.
@@ -1070,28 +1070,31 @@ Every verb takes `--json`. `status` and `start` print the address, and `key` mak
 
 ## Maestro Pool
 
-Your own computers can run background text tasks for each other. A laptop on battery can hand its work to the desktop that is plugged in.
+Your own computers can run local models for each other. A laptop on battery can hand its work to the desktop that is plugged in, and a computer without a model can use one that has it.
 
 The card is on **Models -> Sources**, below the model server. Sharing is off until you turn it on, and Maestro contacts no other computer for the pool until you add one.
 
 1. On the computer that does the work, turn on **Share this computer's models**. (`maestro-cli models pool set --share on`)
 2. On the computer that asks, add the first one as an SSH host, then turn it on under **Computers this one may ask**. (`maestro-cli models pool add <ssh-host>`)
-3. On the computer that asks, assign a task to a model in the **Maestro Pool** group of its picker. (`maestro-cli models assign git-drafts endpoint:maestro-pool:<model-id>`)
 
-Maestro must be running on both computers. Setting this up works in one direction; do it again from the other side to share both ways. Each computer keeps its own choices, even when your Maestros share a Storage Location. Set them on the desktop app, or with the CLI while the app runs: a browser shows these switches but cannot change them.
+There is no third step. From then on, everything that uses a local model can run there.
 
-- **Which tasks.** Tab naming, Summaries, Git drafts, Computer History digests, Director's Notes, Auto Drive, Refusal check and Delegation summaries. Auto Drive and Refusal check read an agent's reply, so that text goes to the computer that runs them. Screens, gates, judgments, embeddings, speech and agents never use the pool. Neither does a Model Map slot.
-- **The same model, always.** You choose one Library text model, and only a computer with the same file runs it. If no computer can, the task fails with the reason. Maestro never tries another model or a cloud service instead.
-- **Which computer runs it.** This one, while it is plugged in and has the model. Otherwise a plugged-in computer in the pool, one with the model already loaded first. If none can, this computer runs it, on battery or not. Digests wait for power instead (see below).
+The same version of Maestro must be running on both computers. Setting this up works in one direction; do it again from the other side to share both ways. Each computer keeps its own choices, even when your Maestros share a Storage Location. Set them on the desktop app, or with the CLI while the app runs: a browser shows these switches but cannot change them.
+
+- **What uses it.** Every task assigned to a local model, whether you assign it or a [Model Map](#model-map) slot does: text tasks, screens and gates, the local judge, semantic search, model routing, the voice Brain, and dictation of a finished recording. Plugins that call a local model use it too. A task on Ollama, another endpoint or a cloud provider is not a local model, so it never does.
+- **What stays on this computer.** Live voice listening, the wake phrase and spoken replies, since they cannot wait for a network. Agents and Auto Run on the [model server](#model-server) also stay here.
+- **The same model, always.** You choose a model from the Library, and only a computer with the same files runs it. If no computer can, the task fails with the reason. Maestro never tries another model or a cloud service instead.
+- **Which computer runs it.** This one, while it is plugged in and has the model. Otherwise a plugged-in computer in the pool, one with the model already loaded first. If none can, this computer runs it, on battery or not. Digests and semantic indexing wait for power instead (see below).
+- **A model you have not downloaded.** A model that only another computer has is in the **Maestro Pool** group of each picker. Assign it like any local model.
 - **A shared computer comes first for its owner.** It takes no new job while a task its owner started is running, and at most two at a time. It takes no job on battery. A job already running when the plug is pulled finishes.
 - **Who may ask.** Only a Maestro that can sign in to the computer over SSH. A paired phone or a browser cannot use the pool.
-- **What leaves this computer.** The text of the task, over your own SSH connection, to the computer that runs it.
+- **What leaves this computer.** Adding a computer lets every local model call go to it: the text a task reads, and the audio of a dictated recording. It goes over your own SSH connection, to the computer that runs it and nowhere else.
 
 `maestro-cli models pool status` shows what each computer offers now. A computer reads **No pool support** when it runs an older Maestro or a headless host.
 
 ### On battery
 
-**Hold background work on battery** is on by default. While this computer is on battery, Computer History digests and semantic indexing wait for power if they would run here. They go on by themselves when you plug in. Work on an endpoint on another computer does not wait, and neither does a digest the pool can run. A task you start always runs. (`maestro-cli models pool set --hold-on-battery on|off`)
+**Hold background work on battery** is on by default. While this computer is on battery, Computer History digests and semantic indexing wait for power if they would run here. They go on by themselves when you plug in. Work on an endpoint on another computer does not wait, and neither does work the pool can run. A task you start always runs. (`maestro-cli models pool set --hold-on-battery on|off`)
 
 Computer History keeps the last six hours of digests waiting. Older ones are not written.
 
@@ -1656,13 +1659,13 @@ A target is written `<source id>:<model>`, or `none`. A target is refused for an
 
 ## Privacy
 
-A downloaded model runs inside Maestro, so the text it reads never leaves your machine. An endpoint at a loopback address (`127.0.0.1`, `localhost`, `::1`) is also on your machine.
+A downloaded model runs inside Maestro, so the text it reads never leaves your machine, unless you add a computer to the [Maestro Pool](#maestro-pool). An endpoint at a loopback address (`127.0.0.1`, `localhost`, `::1`) is also on your machine.
 
 An endpoint at any other address is a network service. Text sent to it leaves this machine, the same as text sent to an agent's provider. Point a task at a remote endpoint only if you would send that text there yourself.
 
 An agent whose [model source](#model-source) is a Local Models source sends it the whole conversation: your prompts, the files the agent reads, and every tool result. A model on this machine keeps that text here. A cloud endpoint, or a server at another address, receives it, so choose one only if you would send that text there yourself.
 
-A task on the [Maestro Pool](#maestro-pool) can run on another of your computers. Its text goes there over SSH and nowhere else.
+Once you add a computer to the [Maestro Pool](#maestro-pool), any task on a local model can run there. Its text, or the recording you dictated, goes there over SSH and nowhere else.
 
 [System One](#system-one) on Jev sends the text of each request (a Cue event, for the Cue gate) to TypeSafe, and on OpenJev to the server you named. Secrets are removed first. The local judge sends it to the model assigned to the Local judge task, which is on this machine unless that task is on a remote endpoint. System One is off until you choose an engine.
 

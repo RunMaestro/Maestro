@@ -34,6 +34,7 @@ import {
 	useLocalModelEndpoints,
 	useLocalModels,
 	useLocalModelTaskReadiness,
+	usePoolModels,
 } from '../../../../hooks/localModels';
 import { useSettingsStore } from '../../../../stores/settingsStore';
 import type { Theme } from '../../../../types';
@@ -171,15 +172,17 @@ function LiveAssignmentPicker({
 	// Why the last pick was refused, until the next pick.
 	const [problem, setProblem] = useState<string | null>(null);
 
+	const poolModels = usePoolModels();
 	const sourceGroups = useMemo(
 		() =>
 			buildAssignmentOptionGroups(task, assignment, {
 				listings: models.listings,
 				endpoints: endpoints.endpoints,
 				endpointModels: endpoints.models,
+				poolModels,
 				modelMap,
 			}),
-		[task, assignment, models.listings, endpoints.endpoints, endpoints.models, modelMap]
+		[task, assignment, models.listings, endpoints.endpoints, endpoints.models, poolModels, modelMap]
 	);
 	const inheritedSpec = inherited && formatLocalModelAssignmentSpec(inherited);
 	const groups = useMemo(() => {

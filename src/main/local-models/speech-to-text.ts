@@ -45,6 +45,7 @@ import { transcribeWithLocalModelEndpoint } from './endpoint-service';
 import { isLocalModelError, LocalModelError, throwIfLocalModelCancelled } from './errors';
 import { loadLocalRuntime } from './runtime/load-runtime';
 import type { OnnxModule } from './runtime/onnx-types';
+import { runLocalInference } from './pool/pool-router';
 import type { LocalModelSource } from './sources';
 import {
 	resolveInstalledSpeechToTextModel,
@@ -303,7 +304,10 @@ export function __setSpeechToTextPool(pool: SpeechToTextPool | null): void {
 // One-shot transcription
 // ---------------------------------------------------------------------------
 
-export interface TranscribeSpeechOptions extends SpeechToTextDecodeOptions {}
+export interface TranscribeSpeechOptions extends SpeechToTextDecodeOptions {
+	/** Told the Maestro Pool member that ran it. Not called when this computer did. */
+	onMember?: (name: string) => void;
+}
 
 export interface SpeechTranscription {
 	/** The transcript, with what a recogniser invents for silence removed. */
@@ -350,10 +354,7 @@ export async function transcribeSpeech(
 	const raw =
 		source.type === 'endpoint'
 			? await transcribeOnEndpoint(source, samples, options)
-			: await transcribeOnLocalModel(source.modelId, samples, {
-					...options,
-					language: options.language ?? source.language,
-				});
+			: await transcribeOnOwnMachines(source, samples, options);
 	throwIfLocalModelCancelled(options.signal, CONSUMER_ID);
 	const text = sanitizeTranscript(raw);
 	logger.info(
@@ -379,7 +380,31 @@ async function transcribeOnEndpoint(
 	return reply.text;
 }
 
-async function transcribeOnLocalModel(
+/** Transcribe on whichever of the user's machines should run the model (`pool-router.ts`). */
+function transcribeOnOwnMachines(
+	source: Extract<LocalModelSource, { type: 'local' }>,
+	samples: Float32Array,
+	options: TranscribeSpeechOptions
+): Promise<string> {
+	const language = options.language ?? source.language;
+	return runLocalInference({
+		modelId: source.modelId,
+		consumerId: CONSUMER_ID,
+		signal: options.signal,
+		onMember: options.onMember,
+		runHere: () => transcribeSamplesHere(source.modelId, samples, { ...options, language }),
+		work: () => ({
+			kind: 'stt',
+			audio: Buffer.from(encodeWav(float32ToInt16(samples), SPEECH_SAMPLE_RATE)).toString('base64'),
+			...(language ? { language } : {}),
+			...(options.vocabulary?.length ? { vocabulary: [...options.vocabulary] } : {}),
+		}),
+		read: (output) => (output.kind === 'stt' ? output.text : null),
+	});
+}
+
+/** Transcribe 16 kHz mono samples on this computer, pool or not. */
+export async function transcribeSamplesHere(
 	modelId: string,
 	samples: Float32Array,
 	options: TranscribeSpeechOptions

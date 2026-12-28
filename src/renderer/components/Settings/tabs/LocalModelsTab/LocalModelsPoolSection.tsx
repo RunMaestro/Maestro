@@ -61,7 +61,7 @@ export function LocalModelsPoolCard({ theme, pool, remotes }: LocalModelsPoolCar
 				description={
 					settings.share && report?.onBattery
 						? 'On, but this computer is on battery, so it takes no work now.'
-						: 'Your other computers can run background text tasks here while this one has power. A task you start here comes first.'
+						: 'Your other computers can run local models here while this one has power. A task you start here comes first.'
 				}
 				checked={settings.share}
 				onChange={pool.setShare}
@@ -133,7 +133,7 @@ export function LocalModelsPoolSection({ theme }: { theme: Theme }) {
 		<div data-setting-id="local-models-pool">
 			<SettingsSectionHeading
 				icon={Network}
-				description="Your own computers running background text tasks for each other, on the same local model and never in the cloud. Assign the pool to a task in System Two. The other computer must run Maestro and share its models."
+				description="Your own computers running local models for each other, never in the cloud. While this one is on battery, or does not have a model, a computer you add below runs it. That covers every task on a local model, so the text or recording it reads goes there over SSH. Agents and live voice stay on this computer."
 			>
 				{POOL_NAME}
 			</SettingsSectionHeading>

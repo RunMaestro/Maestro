@@ -179,8 +179,8 @@ export interface CaptureRule {
 
 /**
  * Who writes digests. `local`: the model assigned to the `history-digests`
- * Local Models task (text never leaves this computer unless that assignment is
- * a remote endpoint). `agent`: the agent in `digests.agentId`, asked through
+ * Local Models task (text stays on the user's own computers unless that assignment
+ * is a remote endpoint). `agent`: the agent in `digests.agentId`, asked through
  * the cross-agent consult path.
  */
 export type DigestSource = 'local' | 'agent';

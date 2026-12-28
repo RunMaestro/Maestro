@@ -19,12 +19,22 @@ import {
 	type ModelMap,
 	type ModelMapTaskRole,
 } from '../../shared/local-models/model-map';
+import { MODEL_SERVER_ENDPOINT_ID } from '../../shared/local-models/model-server';
 import { getSettingsStore } from '../stores/getters';
 import type { SettingsStoreInterface } from '../stores/types';
 
 export type LocalModelSource =
 	| { type: 'local'; modelId: string; language?: string }
 	| { type: 'endpoint'; endpointId: string; model: string };
+
+/**
+ * The catalog model a source runs on Maestro's own engines, or null for a server
+ * the user runs. Such a model can run on any computer in the Maestro Pool.
+ */
+export function ownModelId(source: LocalModelSource): string | null {
+	if (source.type === 'local') return source.modelId;
+	return source.endpointId === MODEL_SERVER_ENDPOINT_ID ? source.model : null;
+}
 
 /** The source an assignment runs on, or null for `off`, `system-one` and a Model Map slot left on a provider. */
 export function sourceForAssignment(assignment: LocalModelAssignment): LocalModelSource | null {

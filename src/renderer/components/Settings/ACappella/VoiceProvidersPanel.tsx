@@ -53,7 +53,7 @@ import { FormInput } from '../../ui/FormInput';
 import { SettingsSectionHeading } from '../SettingsSectionHeading';
 import { SectionCard } from '../tabs/DisplayTab/components/SectionCard';
 import { ToggleButtonGroup } from '../../ToggleButtonGroup';
-import { useLocalModelEndpoints } from '../../../hooks/localModels';
+import { useLocalModelEndpoints, usePoolModels } from '../../../hooks/localModels';
 import { AssignmentOptionElements } from '../tabs/LocalModelsTab/AssignmentOptionElements';
 import type { AssignmentOptionGroup } from '../tabs/LocalModelsTab/assignmentOptions';
 import { buildBrainOptionGroups } from './brainOptions';
@@ -127,14 +127,16 @@ export function VoiceProvidersPanel({
 	}, [selection.pipeline, selection.realtimeId, selection.providerIds, selection.brainSource]);
 	const realtimeUsesOwnVoice = selection.realtimeId === OPENAI_REALTIME_TEXT_PROVIDER_ID;
 
+	const poolModels = usePoolModels();
 	const brainGroups = useMemo(
 		() =>
 			buildBrainOptionGroups(selection.brainSource, {
 				listings: models.listings,
 				endpoints: endpoints.endpoints,
 				endpointModels: endpoints.models,
+				poolModels,
 			}),
-		[selection.brainSource, models.listings, endpoints.endpoints, endpoints.models]
+		[selection.brainSource, models.listings, endpoints.endpoints, endpoints.models, poolModels]
 	);
 
 	const handleProviderChange = useCallback(

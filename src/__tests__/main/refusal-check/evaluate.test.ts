@@ -96,11 +96,15 @@ describe('checkReplyForRefusal', () => {
 		['a server on another machine', 'lan', 'qwen3', false],
 		['a cloud model behind the local Ollama', 'here', 'deepseek-v4.1-flash:cloud', false],
 		['a model the local Ollama runs', 'here', 'qwen3', true],
-		["a model on the user's own machines through the pool", 'maestro-pool', 'qwen3', true],
 	])('%s', async (_name, endpointId, model, asked) => {
 		source.current = { type: 'endpoint', endpointId, model };
 		const verdict = await check();
 		expect(runLocalTask).toHaveBeenCalledTimes(asked ? 1 : 0);
 		expect(verdict.status).toBe(asked ? 'declined' : 'unavailable');
+	});
+
+	it("asks a local model, which runs here or on another of the user's computers", async () => {
+		source.current = { type: 'local', modelId: 'qwen3-1.7b' };
+		await expect(check()).resolves.toMatchObject({ status: 'declined' });
 	});
 });

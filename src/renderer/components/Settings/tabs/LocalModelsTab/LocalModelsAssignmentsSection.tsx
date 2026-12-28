@@ -61,6 +61,7 @@ import type { ModelMap } from '../../../../../shared/local-models/model-map';
 import type { LocalModelTaskReadiness } from '../../../../../shared/local-models/task-readiness';
 import {
 	useLocalModelTaskReadiness,
+	usePoolModels,
 	type LocalModelEndpointsState,
 	type LocalModelsState,
 } from '../../../../hooks/localModels';
@@ -301,12 +302,14 @@ function TaskAssignmentRow({
 	onChoose,
 	onRecheck,
 }: TaskAssignmentRowProps) {
+	const poolModels = usePoolModels();
 	const groups = useMemo(
 		() =>
 			buildAssignmentOptionGroups(task, assignment, {
 				listings: models.listings,
 				endpoints: endpoints.endpoints,
 				endpointModels: endpoints.models,
+				poolModels,
 				...(systemOneEngine ? { systemOneEngine } : {}),
 				...(systemOneCalibrated !== undefined ? { systemOneCalibrated } : {}),
 				modelMap,
@@ -317,6 +320,7 @@ function TaskAssignmentRow({
 			models.listings,
 			endpoints.endpoints,
 			endpoints.models,
+			poolModels,
 			systemOneEngine,
 			systemOneCalibrated,
 			modelMap,

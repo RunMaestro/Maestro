@@ -41,14 +41,13 @@
  */
 
 import { getLocalModel, localModelGgufFile } from '../../shared/local-models/model-catalog';
+import { MODEL_SERVER_AGENT_MIN_CONTEXT } from '../../shared/local-models/model-server';
 import { modelsSettingsLocation } from '../../shared/local-models/settings-location';
 import { extractJsonObject } from '../../shared/jsonUtils';
 import { createKeyedWriteQueue } from '../../shared/keyedWriteQueue';
 import { beginSleepAwareSpan, sleepAwareElapsedMs } from '../utils/sleep-tracker';
-import { throwIfHeldOnBattery } from './battery-hold';
 import { chatWithLocalModelEndpoint } from './endpoint-service';
-import { runOnPool } from './pool/pool-router';
-import { POOL_ENDPOINT_ID } from '../../shared/local-models/pool';
+import { runLocalInference } from './pool/pool-router';
 import { endpointChat, type EndpointChatMessage, type EndpointChatResult } from './endpoint-client';
 import {
 	isLocalModelCancelled,
@@ -71,7 +70,7 @@ import { loadLocalRuntime } from './runtime/load-runtime';
 import { nativeRuntimeImportSpecifier } from './runtime/native-loader';
 import { runtimeSetupLocation } from './runtime/runtime-consumers';
 import { loadedModelServerTarget } from './server/server-endpoint';
-import type { LocalModelSource } from './sources';
+import { ownModelId, type LocalModelSource } from './sources';
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -105,8 +104,10 @@ export interface GenerateTextRequest {
 	 * model server and other servers run at the context they were started with.
 	 */
 	contextTokens?: number;
-	/** It can run hours late: on the Maestro Pool it waits for power rather than run here on battery. */
+	/** It can run hours late, so a pool member that lets it down leaves it waiting for power. */
 	waitsForPower?: boolean;
+	/** Told the Maestro Pool member that ran it. Not called when this computer did. */
+	onMember?: (name: string) => void;
 }
 
 export interface GenerateTextResult {
@@ -131,13 +132,45 @@ export interface GenerateTextResult {
 }
 
 /**
- * Generate text from a local model or an endpoint.
+ * Generate text from a local model or an endpoint. A model Maestro runs itself
+ * runs on whichever of the user's machines should run it (`pool-router.ts`).
  *
  * Throws a {@link LocalModelError} for a local source and a
  * `LocalModelEndpointError` for an endpoint; both carry a message written for a
  * person and a code a caller can switch on.
  */
 export async function generateText(request: GenerateTextRequest): Promise<GenerateTextResult> {
+	const { source, prompt, system, maxTokens, jsonSchema, signal } = request;
+	const modelId = ownModelId(source);
+	if (modelId === null) return generateTextHere(request);
+	const span = beginSleepAwareSpan();
+	// The model server always runs at this context, so a member must open as much.
+	const contextTokens =
+		request.contextTokens ??
+		(source.type === 'endpoint' ? MODEL_SERVER_AGENT_MIN_CONTEXT : undefined);
+	return runLocalInference<GenerateTextResult>({
+		modelId,
+		consumerId: CONSUMER_ID,
+		signal,
+		waitsForPower: request.waitsForPower,
+		onMember: request.onMember,
+		runHere: () => generateTextHere(request),
+		work: () => ({
+			kind: 'text-gen',
+			prompt,
+			...(system ? { system } : {}),
+			maxTokens,
+			temperature: request.temperature ?? 0,
+			...(jsonSchema ? { jsonSchema } : {}),
+			...(contextTokens !== undefined ? { contextTokens } : {}),
+		}),
+		read: (output) =>
+			output.kind === 'text-gen' ? toResult(request, output, sleepAwareElapsedMs(span)) : null,
+	});
+}
+
+/** {@link generateText} without the pool: what a member runs for another computer. */
+export async function generateTextHere(request: GenerateTextRequest): Promise<GenerateTextResult> {
 	const span = beginSleepAwareSpan();
 	const temperature = request.temperature ?? 0;
 	const { source } = request;
@@ -182,28 +215,29 @@ export async function generateText(request: GenerateTextRequest): Promise<Genera
 				...(request.contextTokens !== undefined ? { contextTokens: request.contextTokens } : {}),
 			});
 		}
-	} else if (source.endpointId === POOL_ENDPOINT_ID) {
-		// Here or on another of the user's machines, always on this exact model.
-		const { source: _pool, waitsForPower, ...work } = request;
-		const here = { type: 'local', modelId: source.model } as const;
-		reply = await runOnPool({ ...work, temperature, model: source.model }, async () => {
-			// A member offered to take it and then did not. Work that can wait still holds.
-			if (waitsForPower) throwIfHeldOnBattery(here, CONSUMER_ID);
-			return generateText({ ...work, source: here });
-		});
 	} else {
 		reply = chatReply(
 			await chatWithLocalModelEndpoint(source.endpointId, { ...chatRequest, model: source.model })
 		);
 	}
 
-	const json = request.jsonSchema ? parseJsonReply(reply.text) : undefined;
+	return {
+		...toResult(request, reply, sleepAwareElapsedMs(span)),
+		...(servedByModelServer ? { servedByModelServer: true as const } : {}),
+	};
+}
+
+function toResult(
+	{ source, jsonSchema }: GenerateTextRequest,
+	reply: LocalTextReply,
+	durationMs: number
+): GenerateTextResult {
+	const json = jsonSchema ? parseJsonReply(reply.text) : undefined;
 	return {
 		text: reply.text,
 		...(json !== undefined ? { json } : {}),
 		source,
-		...(servedByModelServer ? { servedByModelServer: true as const } : {}),
-		durationMs: sleepAwareElapsedMs(span),
+		durationMs,
 		...(reply.tokensIn !== undefined ? { tokensIn: reply.tokensIn } : {}),
 		...(reply.tokensOut !== undefined ? { tokensOut: reply.tokensOut } : {}),
 	};

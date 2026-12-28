@@ -31,6 +31,15 @@ const chunkerHost = vi.hoisted(() => ({
 	chunkTextOffThread: vi.fn(async (_dir: string, text: string, _max: number) => [text]),
 }));
 vi.mock('../../../main/local-models/text-chunker-host', () => chunkerHost);
+const models = vi.hoisted(() => ({ installed: true, holders: [] as string[] }));
+vi.mock('../../../main/local-models/model-store', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../main/local-models/model-store')>()),
+	isInstalled: async () => models.installed,
+}));
+vi.mock('../../../main/local-models/pool/pool-router', () => ({
+	isHeldOnBattery: async () => false,
+	poolModelHolders: async () => models.holders,
+}));
 vi.mock('../../../main/local-models/tokenizer', async (importOriginal) => ({
 	...(await importOriginal<typeof import('../../../main/local-models/tokenizer')>()),
 	loadTokenizer: vi.fn(() => {
@@ -949,7 +958,7 @@ describe('SemanticIndexer', () => {
 			const { indexer, embed, store } = harness(
 				[reader('history', { 'agent-a': [item('e1', 'alpha')] })],
 				{
-					isHeldOnBattery: () => held,
+					isHeldOnBattery: async () => held,
 					whenPowerMayHaveChanged: () => new Promise<void>((resolve) => (powerChanged = resolve)),
 				}
 			);
@@ -969,6 +978,35 @@ describe('SemanticIndexer', () => {
 			held = false;
 			powerChanged();
 			await pass;
+			expect(store.ids()).toEqual(['e1']);
+			indexer.stop();
+		});
+
+		it('keeps a slice the pool gave back, and embeds it once there is power', async () => {
+			let powerChanged = () => {};
+			const { indexer, embed, store } = harness(
+				[reader('history', { 'agent-a': [item('e1', 'alpha')] })],
+				{
+					// A member offered to take it, so nothing is held before the call.
+					isHeldOnBattery: async () => false,
+					whenPowerMayHaveChanged: () => new Promise<void>((resolve) => (powerChanged = resolve)),
+				}
+			);
+			embed.mockResolvedValueOnce({
+				status: 'unavailable',
+				source: BGE,
+				reason: 'On battery.',
+				code: 'held-on-battery',
+			});
+			indexer.start();
+			const pass = indexer.runPass();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(indexer.getProgress().state).toBe('paused');
+			expect(embed).toHaveBeenCalledOnce();
+
+			powerChanged();
+			await pass;
+			expect(embed).toHaveBeenCalledTimes(2);
 			expect(store.ids()).toEqual(['e1']);
 			indexer.stop();
 		});
@@ -1119,6 +1157,18 @@ describe('SemanticIndexer', () => {
 			chunkerHost.chunkTextOffThread.mockClear();
 			await expect(resolveSemanticChunkBudget(BGE)).rejects.toThrow('bad tokenizer.json');
 			expect(chunkerHost.chunkTextOffThread).not.toHaveBeenCalled();
+		});
+
+		it('estimates a model only another computer has, whose tokenizer is not here', async () => {
+			chunkerHost.loadTokenizerOffThread.mockClear();
+			Object.assign(models, { installed: false, holders: ['STUDIO'] });
+			try {
+				const budget = await resolveSemanticChunkBudget(BGE);
+				await expect(budget.chunk('  short text  ')).resolves.toEqual(['short text']);
+				expect(chunkerHost.loadTokenizerOffThread).not.toHaveBeenCalled();
+			} finally {
+				Object.assign(models, { installed: true, holders: [] });
+			}
 		});
 
 		it('estimates an endpoint model inline, without the worker', async () => {

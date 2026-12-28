@@ -18,6 +18,8 @@
  *     check (never a re-hash), and the runtime is checked WITHOUT loading it,
  *     exactly as the voice gate does. Only an endpoint assignment reaches the
  *     network: one model listing, inside the client's short list budget.
+ *   - **The pool is asked only for a missing model.** A local model that is not
+ *     downloaded here is ready while another of the user's computers can run it.
  *   - **System One is read, never asked.** A task assigned to System One is
  *     ready when the engine in force is set up to answer (an engine is chosen,
  *     and it has its key, URL or model). Nothing is sent to find out, so a
@@ -26,7 +28,6 @@
 
 import { formatNameList } from '../../shared/formatters';
 import { getLocalModel } from '../../shared/local-models/model-catalog';
-import { POOL_ENDPOINT_ID } from '../../shared/local-models/pool';
 import {
 	endpointServesNeed,
 	isLocalModelTaskId,
@@ -43,7 +44,6 @@ import {
 	type LocalModelAssignments,
 	type LocalModelTaskDefinition,
 	type LocalModelTaskId,
-	poolTaskRefusal,
 } from '../../shared/local-models/tasks';
 import {
 	modelsSettingsLocation,
@@ -58,6 +58,7 @@ import type {
 	LocalModelTaskUnreadyReason,
 } from '../../shared/local-models/task-readiness';
 import type { LocalModelEndpoint } from '../../shared/local-models/endpoints';
+import type { LocalModelEntry } from '../../shared/local-models/types';
 import type { NativeRuntimeId } from '../../shared/local-models/native-runtimes';
 import type { SystemOneReport } from '../../shared/local-models/system-one-settings';
 import type { EndpointModel, EndpointModelsResult } from './endpoint-client';
@@ -81,7 +82,7 @@ import {
 } from './sources';
 import { MODEL_MAP_ROLE_LABELS, type ModelMapTaskRole } from '../../shared/local-models/model-map';
 import { getSystemOneReport } from './system-one/service';
-import { poolModelReadiness } from './pool/pool-router';
+import { poolModelHolders } from './pool/pool-router';
 
 const NEED_LABELS: Record<LocalModelTaskDefinition['needs'], string> = {
 	'text-gen': 'text-generation',
@@ -118,8 +119,8 @@ export interface ResolveTaskReadinessOptions {
 	listEndpointModels?: (endpoint: LocalModelEndpoint) => Promise<EndpointModelsResult>;
 	/** Whether the Maestro model server's engine is downloaded. Defaults to the engine store. */
 	isServerEngineInstalled?: () => Promise<boolean>;
-	/** Whether the Maestro Pool can run a model now. Defaults to asking its members. */
-	readPoolModel?: typeof poolModelReadiness;
+	/** The Maestro Pool members that hold a model. Defaults to asking them. */
+	readPoolHolders?: typeof poolModelHolders;
 	/** The System One engine in force, read from its settings. Defaults to the service's report. */
 	readSystemOne?: () => Promise<SystemOneEngineStanding>;
 	/**
@@ -379,6 +380,11 @@ async function resolveLocal(
 			entry.pending,
 			`Choose a qualified model in ${taskAssignmentLocation(task.id)}.`
 		);
+	const status = await (options.readModelStatus ?? getStatus)(modelId);
+	if (status.status !== 'installed') {
+		const pool = await onPool(entry, options);
+		if (pool) return pool;
+	}
 	const runtimeId = entry.runtime;
 	const readRuntimeFailure = options.readRuntimeFailure ?? knownNativeRuntimeUnavailability;
 	const runtimeFailure = await readRuntimeFailure(runtimeId);
@@ -393,7 +399,6 @@ async function resolveLocal(
 		);
 	}
 
-	const status = await (options.readModelStatus ?? getStatus)(modelId);
 	const location = runtimeSetupLocation(runtimeId);
 	if (status.status === 'installed') {
 		return {
@@ -423,33 +428,17 @@ async function resolveLocal(
 	);
 }
 
-/** The Maestro Pool: ready while this computer or a member that shares can run the model. */
-async function resolvePool(
-	task: LocalModelTaskDefinition,
-	model: string,
+/** Ready on another of the user's computers: a model that is not downloaded here still runs there. */
+async function onPool(
+	entry: LocalModelEntry,
 	options: ResolveTaskReadinessOptions
-): Promise<Verdict> {
-	const elsewhere = `assign another source in ${taskAssignmentLocation(task.id)}`;
-	if (!task.runsOnPool) {
-		return unavailable(
-			'endpoint-unsupported',
-			poolTaskRefusal(task.id),
-			`Assign a local model in ${taskAssignmentLocation(task.id)}.`
-		);
-	}
-	const pool = await (options.readPoolModel ?? poolModelReadiness)(model);
-	if (pool.ok) return { state: 'ready', detail: pool.detail };
-	return pool.known
-		? unavailable(
-				'endpoint-unreachable',
-				pool.message,
-				`Download the model here, connect a machine that shares it, or ${elsewhere}.`
-			)
-		: unavailable(
-				'endpoint-model-missing',
-				pool.message,
-				`Choose a Library text model, or ${elsewhere}.`
-			);
+): Promise<Verdict | null> {
+	const holders = await (options.readPoolHolders ?? poolModelHolders)(entry.id);
+	if (holders.length === 0) return null;
+	return {
+		state: 'ready',
+		detail: `Runs ${entry.displayName} on ${formatNameList(holders, 'or')}.`,
+	};
 }
 
 async function resolveEndpoint(
@@ -467,7 +456,6 @@ async function resolveEndpoint(
 	}
 
 	if (endpointId === MODEL_SERVER_ENDPOINT_ID) return resolveModelServer(task, model, options);
-	if (endpointId === POOL_ENDPOINT_ID) return resolvePool(task, model, options);
 
 	const found = (options.findEndpoint ?? findUsableLocalModelEndpoint)(endpointId);
 	if (!found.ok) {
@@ -555,6 +543,8 @@ async function resolveModelServer(
 	}
 	const status = await (options.readModelStatus ?? getStatus)(model);
 	if (status.status !== 'installed') {
+		const pool = await onPool(entry, options);
+		if (pool) return pool;
 		return unavailable(
 			'model-not-installed',
 			`${entry.displayName} is not downloaded, so the ${MODEL_SERVER_NAME} cannot serve it.`,

@@ -48,12 +48,8 @@ vi.mock('../../../main/local-models/server/server-endpoint', () => ({
 	testModelServer: vi.fn(),
 }));
 
-const pool = vi.hoisted(() => ({ runOnPool: vi.fn() }));
-vi.mock('../../../main/local-models/pool/pool-router', () => ({
-	runOnPool: pool.runOnPool,
-	listPoolModels: vi.fn(),
-	poolUnsupported: vi.fn(),
-}));
+const pool = vi.hoisted(() => ({ runLocalInference: vi.fn() }));
+vi.mock('../../../main/local-models/pool/pool-router', () => pool);
 
 import {
 	__setLocalTextEngine,
@@ -66,6 +62,7 @@ import {
 	type LocalTextOptions,
 } from '../../../main/local-models/text-gen';
 import { LocalModelError } from '../../../main/local-models/errors';
+import { MODEL_SERVER_AGENT_MIN_CONTEXT } from '../../../shared/local-models/model-server';
 import {
 	LlamaSessionFailure,
 	type LlamaTextHost,
@@ -228,6 +225,7 @@ beforeEach(() => {
 	settings.clear();
 	store.isInstalled.mockResolvedValue(true);
 	server.loadedModelServerTarget.mockResolvedValue(null);
+	pool.runLocalInference.mockReset().mockImplementation(({ runHere }) => runHere());
 });
 
 // ---------------------------------------------------------------------------
@@ -758,6 +756,59 @@ describe('generateText', () => {
 		});
 	});
 
+	describe('where the pool puts it', () => {
+		it('asks for the same call elsewhere, and reads the answer as its own', async () => {
+			pool.runLocalInference.mockImplementation(async ({ read }) =>
+				read({ kind: 'text-gen', text: '{"name":"Pool"}', tokensOut: 3 })
+			);
+			const source = { type: 'local', modelId: QWEN3_1_7B_ID } as const;
+			const onMember = vi.fn();
+			await expect(
+				generateText({
+					source,
+					prompt: 'p',
+					system: 's',
+					maxTokens: 4,
+					jsonSchema: { type: 'object' },
+					waitsForPower: true,
+					onMember,
+				})
+			).resolves.toMatchObject({ json: { name: 'Pool' }, tokensOut: 3, source });
+
+			const [call] = pool.runLocalInference.mock.calls[0];
+			expect(call).toMatchObject({ modelId: QWEN3_1_7B_ID, waitsForPower: true, onMember });
+			expect(call.work()).toEqual({
+				kind: 'text-gen',
+				prompt: 'p',
+				system: 's',
+				maxTokens: 4,
+				temperature: 0,
+				jsonSchema: { type: 'object' },
+			});
+			expect(call.read({ kind: 'stt', text: 'not this call' })).toBeNull();
+		});
+
+		it('places a model the model server serves, and no other endpoint', async () => {
+			pool.runLocalInference.mockImplementation(async ({ read }) =>
+				read({ kind: 'text-gen', text: 'hi' })
+			);
+			await generateText({
+				source: { type: 'endpoint', endpointId: 'maestro-server', model: QWEN3_1_7B_ID },
+				prompt: 'p',
+				maxTokens: 4,
+			});
+			expect(pool.runLocalInference.mock.calls[0][0].work()).toMatchObject({
+				contextTokens: MODEL_SERVER_AGENT_MIN_CONTEXT,
+			});
+			await generateText({
+				source: { type: 'endpoint', endpointId: 'not-saved', model: QWEN3_1_7B_ID },
+				prompt: 'p',
+				maxTokens: 4,
+			}).catch(() => {});
+			expect(pool.runLocalInference).toHaveBeenCalledOnce();
+		});
+	});
+
 	describe('local source the Maestro model server already holds', () => {
 		const realFetch = globalThis.fetch;
 
@@ -956,26 +1007,6 @@ describe('generateText', () => {
 			const body = JSON.parse(fetchMock.mock.calls[0][1]!.body as string);
 			expect(body.messages).toEqual([{ role: 'user', content: 'p' }]);
 			expect(body).not.toHaveProperty('response_format');
-		});
-
-		it('hands a Maestro Pool source to the pool and keeps the pool as its source', async () => {
-			const fetchMock = mockFetch('hi');
-			pool.runOnPool.mockResolvedValue({ text: 'from the studio', tokensOut: 3 });
-			const source = {
-				type: 'endpoint',
-				endpointId: 'maestro-pool',
-				model: QWEN3_1_7B_ID,
-			} as const;
-
-			await expect(
-				generateText({ source, prompt: 'p', system: 's', maxTokens: 4 })
-			).resolves.toMatchObject({ text: 'from the studio', source });
-			expect(pool.runOnPool).toHaveBeenCalledWith(
-				expect.objectContaining({ model: QWEN3_1_7B_ID, prompt: 'p', system: 's', maxTokens: 4 }),
-				expect.any(Function)
-			);
-			expect(pool.runOnPool.mock.calls[0][0]).not.toHaveProperty('source');
-			expect(fetchMock).not.toHaveBeenCalled();
 		});
 
 		it('refuses an endpoint id that is not saved, without sending anything', async () => {

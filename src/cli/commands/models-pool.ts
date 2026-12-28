@@ -1,5 +1,5 @@
 // `maestro-cli models pool status|set|add|remove` - the Maestro Pool: the user's
-// own desktops running background text tasks for each other.
+// own desktops running local models for each other.
 //
 //   status   what each member offers now, and every model the pool can run. Asks
 //            the members, so it needs the desktop app.

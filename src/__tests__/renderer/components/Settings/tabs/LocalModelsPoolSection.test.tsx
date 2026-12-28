@@ -18,10 +18,7 @@ import {
 	LocalModelsPoolSection,
 	poolMemberLine,
 } from '../../../../../renderer/components/Settings/tabs/LocalModelsTab/LocalModelsPoolSection';
-import {
-	useLocalModelEndpoints,
-	type ModelPoolHookState,
-} from '../../../../../renderer/hooks/localModels';
+import { usePoolModels, type ModelPoolHookState } from '../../../../../renderer/hooks/localModels';
 import { clearCachedResources } from '../../../../../renderer/hooks/utils/useCachedResource';
 import type { PoolSettings, PoolSettingsChange } from '../../../../../shared/local-models/pool';
 import { useSettingsStore } from '../../../../../renderer/stores/settingsStore';
@@ -126,19 +123,22 @@ describe('LocalModelsPoolSection', () => {
 
 	it('gives the pickers the new model list on Check again', async () => {
 		desktop = { share: false, members: ['r1'] };
-		const listModels = vi.mocked(window.maestro.localModels.endpoints.listModels);
-		listModels.mockResolvedValue({ ok: true, models: [] });
-		const picker = renderHook(() => useLocalModelEndpoints());
+		const report = vi.mocked(window.maestro.localModels.pool.report);
+		const empty = await report();
+		const picker = renderHook(() => usePoolModels());
 		render(<LocalModelsPoolSection theme={theme} />);
 		await waitFor(() => expect(screen.getByTestId('model-pool-refresh')).toBeEnabled());
+		expect(picker.result.current).toEqual([]);
 
-		listModels.mockResolvedValue({ ok: true, models: [{ id: 'qwen' }] });
+		const there = { id: 'qwen', name: 'Qwen', kind: 'text-gen' as const, members: ['studio'] };
+		report.mockResolvedValueOnce({
+			...empty,
+			models: [
+				{ ...there, here: false },
+				{ ...there, id: 'both', here: true },
+			],
+		});
 		fireEvent.click(screen.getByTestId('model-pool-refresh'));
-		await waitFor(() =>
-			expect(picker.result.current.models['maestro-pool']).toEqual({
-				ok: true,
-				models: [{ id: 'qwen' }],
-			})
-		);
+		await waitFor(() => expect(picker.result.current.map(({ id }) => id)).toEqual(['qwen']));
 	});
 });

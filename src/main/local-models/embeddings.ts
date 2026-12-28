@@ -5,7 +5,8 @@
  * vector per text, comparable by cosine similarity. {@link embedTexts} produces
  * them from either kind of source:
  *
- *   - **Local**: a catalog embedding model on ONNX Runtime, through the shared
+ *   - **Local**: a catalog embedding model on whichever of the user's machines
+ *     should run it (`pool-router.ts`), on ONNX Runtime through the shared
  *     {@link OnnxEncoderPool} (one session per model, freed when idle). Texts
  *     are tokenized and run in batches of {@link EMBED_BATCH_SIZE}, pooled as
  *     the model's run spec says (`cls`, `mean`, or the graph's own pooled
@@ -23,6 +24,7 @@
  * `LocalModelEndpointError`), never by falling back to another source.
  */
 
+import { getLocalModel } from '../../shared/local-models/model-catalog';
 import type { LocalEmbeddingSpec } from '../../shared/local-models/types';
 import { embedWithLocalModelEndpoint } from './endpoint-service';
 import { throwIfLocalModelCancelled } from './errors';
@@ -33,9 +35,10 @@ import {
 	type LoadedEncoder,
 } from './onnx-encoder';
 import type { OnnxTensor } from './runtime/onnx-types';
+import { runLocalInference } from './pool/pool-router';
 import type { LocalModelSource } from './sources';
 import type { TokenizedBatch } from './tokenizer';
-import { l2Normalize } from './vectors';
+import { decodeVectors, l2Normalize } from './vectors';
 
 export { l2Normalize };
 
@@ -60,6 +63,10 @@ export type EmbeddingMode = 'query' | 'document';
 export interface EmbedTextsOptions {
 	mode: EmbeddingMode;
 	signal?: AbortSignal;
+	/** The caller tries again later, so on battery it waits for power rather than run here. */
+	waitsForPower?: boolean;
+	/** Told the Maestro Pool member that ran it. Not called when this computer did. */
+	onMember?: (name: string) => void;
 }
 
 /**
@@ -75,12 +82,27 @@ export async function embedTexts(
 ): Promise<Float32Array[]> {
 	throwIfLocalModelCancelled(options.signal, CONSUMER_ID);
 	if (texts.length === 0) return [];
-	return source.type === 'local'
-		? embedLocally(source.modelId, texts, options)
-		: embedOnEndpoint(source.endpointId, source.model, texts, options.signal);
+	if (source.type !== 'local') {
+		return embedOnEndpoint(source.endpointId, source.model, texts, options.signal);
+	}
+	return runLocalInference({
+		modelId: source.modelId,
+		consumerId: CONSUMER_ID,
+		signal: options.signal,
+		waitsForPower: options.waitsForPower,
+		onMember: options.onMember,
+		runHere: () => embedTextsHere(source.modelId, texts, options),
+		work: () => ({ kind: 'embedding', mode: options.mode, texts: [...texts] }),
+		read: (output) =>
+			output.kind === 'embedding' &&
+			output.dimensions === getLocalModel(source.modelId)?.embedding?.dimensions
+				? decodeVectors(output.vectors, output.dimensions, texts.length)
+				: null,
+	});
 }
 
-async function embedLocally(
+/** {@link embedTexts} on a local model without the pool: what a member runs for another computer. */
+export async function embedTextsHere(
 	modelId: string,
 	texts: readonly string[],
 	options: EmbedTextsOptions

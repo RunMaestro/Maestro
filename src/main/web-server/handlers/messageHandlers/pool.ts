@@ -14,10 +14,10 @@
 import {
 	POOL_CANCEL_REQUEST,
 	POOL_CANCEL_RESULT,
-	POOL_GENERATE_REQUEST,
-	POOL_GENERATE_RESULT,
 	POOL_OFFER_REQUEST,
 	POOL_OFFER_RESULT,
+	POOL_RUN_REQUEST,
+	POOL_RUN_RESULT,
 	type PoolJobReply,
 } from '../../../../shared/local-models/pool';
 import type { MessageHandlerFn } from './shared';
@@ -39,9 +39,9 @@ const handlePoolOffer: MessageHandlerFn = async (ctx, client, message) => {
 	ctx.send(client, { type: POOL_OFFER_RESULT, ...offer, requestId: message.requestId });
 };
 
-const handlePoolGenerate: MessageHandlerFn = async (ctx, client, message) => {
+const handlePoolRun: MessageHandlerFn = async (ctx, client, message) => {
 	const reply = (body: PoolJobReply) =>
-		ctx.send(client, { type: POOL_GENERATE_RESULT, ...body, requestId: message.requestId });
+		ctx.send(client, { type: POOL_RUN_RESULT, ...body, requestId: message.requestId });
 	if (client.cli !== true) {
 		reply(NOT_ALLOWED);
 		return;
@@ -66,6 +66,6 @@ const handlePoolCancel: MessageHandlerFn = async (ctx, client, message) => {
 
 export const POOL_HANDLERS: Record<string, MessageHandlerFn> = {
 	[POOL_OFFER_REQUEST]: handlePoolOffer,
-	[POOL_GENERATE_REQUEST]: handlePoolGenerate,
+	[POOL_RUN_REQUEST]: handlePoolRun,
 	[POOL_CANCEL_REQUEST]: handlePoolCancel,
 };

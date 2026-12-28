@@ -286,7 +286,7 @@ export const LOCAL_MODELS_SETTINGS: SearchableSetting[] = [
 		...inPanel('sources'),
 		label: 'Maestro Pool',
 		description:
-			'Let your own computers run background text tasks for each other, and hold background model work on battery',
+			'Let your own computers run local models for each other, and hold background model work on battery',
 		keywords: [
 			'pool',
 			'maestro pool',

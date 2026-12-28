@@ -136,7 +136,7 @@ export type ClientMethod =
 	| 'usage.projectTokens'
 	| 'crewMirror.getSnapshot'
 	| 'inference.offer'
-	| 'inference.generate'
+	| 'inference.run'
 	| 'inference.cancel'
 	| 'autoRun.launch'
 	| 'autoRun.launchGoal'
@@ -1483,13 +1483,13 @@ export interface CrewMirrorApi {
 }
 
 /**
- * Maestro Pool: asking another of the user's desktops to run a text job. A reply
+ * Maestro Pool: asking another of the user's desktops to run a local model. A reply
  * is the host's own words, unread: the caller parses it (`parsePoolOffer()`,
  * `parsePoolJobReply()`). A host with no pool answers `unsupported`.
  */
 export interface InferencePoolApi {
 	offer(options?: { timeoutMs?: number }): Promise<ClientResult<unknown>>;
-	generate(job: PoolJob, options?: { timeoutMs?: number }): Promise<ClientResult<unknown>>;
+	run(job: PoolJob, options?: { timeoutMs?: number }): Promise<ClientResult<unknown>>;
 	cancel(jobId: string): Promise<ClientResult<unknown>>;
 }
 

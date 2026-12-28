@@ -1560,20 +1560,19 @@ describe('createWsMaestroClient', () => {
 					ok: false,
 					error: { code: 'unsupported' },
 				});
-				bridge.typed.set('pool_generate', reply('pool_generate_result', { ok: true, text: 'hi' }));
+				const output = { kind: 'text-gen', text: 'hi' };
+				bridge.typed.set('pool_run', reply('pool_run_result', { ok: true, output }));
 				const job = {
 					jobId: 'j1',
 					model: 'm',
 					digest: 'd',
-					prompt: 'p',
-					maxTokens: 4,
-					temperature: 0,
+					work: { kind: 'text-gen' as const, prompt: 'p', maxTokens: 4, temperature: 0 },
 				};
-				await expect(client.inference!.generate(job)).resolves.toMatchObject({
+				await expect(client.inference!.run(job)).resolves.toMatchObject({
 					ok: true,
-					value: { text: 'hi' },
+					value: { output },
 				});
-				expect(bridge.sent('pool_generate')[0]).toMatchObject({ job });
+				expect(bridge.sent('pool_run')[0]).toMatchObject({ job });
 			});
 		});
 

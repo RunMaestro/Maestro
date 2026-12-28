@@ -35,7 +35,7 @@ import { formatNameList } from '../formatters';
 import { QWEN3_1_7B_ID, allLocalModels, getLocalModel } from './model-catalog';
 import { modelRoutingSystemOneRequest, type ModelRoutingInput } from './model-routing-task';
 import { MODEL_SERVER_ENDPOINT_ID, MODEL_SERVER_NAME } from './model-server';
-import { POOL_ENDPOINT_ID, POOL_NAME } from './pool';
+import { isPoolEndpointRef } from './pool';
 import type { SystemOneFailPolicy, SystemOneTaskRequest } from './system-one';
 import type { LocalModelKind } from './types';
 
@@ -58,7 +58,8 @@ export type LocalModelTaskNeed = Extract<
  *   ({@link LocalModelTaskDefinition.allowsModelMap}); a task with no provider
  *   path of its own ({@link LocalModelTaskDefinition.hasAgentPath}) is off while
  *   its slot is a provider.
- * - `local`: a catalog model run on this machine.
+ * - `local`: a catalog model on Maestro's own engines, on this machine or on
+ *   another of the user's in the Maestro Pool (`pool.ts`).
  * - `endpoint`: a model served by one of the user's `localModelEndpoints`.
  * - `system-one`: the System One engine in force (Jev, an OpenJev server or the
  *   local judge; Settings > Models > System One) answers the task's typed
@@ -137,6 +138,16 @@ export const HOUSEKEEPING_MODEL_ASSIGNMENT: ModelMapAssignment = Object.freeze({
  * slot, so the spelling reads as `housekeeping-model`.
  */
 const LEGACY_UTILITY_SPELLING = 'utility-agent';
+
+/**
+ * An endpoint assignment. One that names the Maestro Pool is the spelling from
+ * before every local model ran on the pool, so it reads as that local model.
+ */
+function endpointAssignment(endpointId: string, model: string): LocalModelAssignment {
+	return isPoolEndpointRef(endpointId)
+		? { type: 'local', modelId: model }
+		: { type: 'endpoint', endpointId, model };
+}
 
 /** Whether an assignment inherits a Model Map slot rather than naming a source. */
 export function isModelMapAssignment(
@@ -261,13 +272,6 @@ export interface LocalModelTaskDefinition {
 	 */
 	readonly alsoNeeds?: readonly LocalModelTaskNeed[];
 	/**
-	 * Whether the task may run on the Maestro Pool, so its text may go to another
-	 * of the user's computers. Only a text task that can stand a slow answer and
-	 * that runs after a turn or on request: never a screen, a gate, or one that
-	 * a turn waits on before it starts.
-	 */
-	readonly runsOnPool?: true;
-	/**
 	 * The Encore Feature the task belongs to. While it is off, no surface lists
 	 * the task ({@link isLocalModelTaskOffered}). Its stored assignment stays.
 	 */
@@ -355,7 +359,6 @@ export const LOCAL_MODEL_TASKS: Readonly<Record<LocalModelTaskId, LocalModelTask
 		'tab-naming': defineTask({
 			id: 'tab-naming',
 			system: 'two',
-			runsOnPool: true,
 			label: 'Tab naming',
 			description: 'Names a new AI tab from the first message sent in it.',
 			needs: 'text-gen',
@@ -366,7 +369,6 @@ export const LOCAL_MODEL_TASKS: Readonly<Record<LocalModelTaskId, LocalModelTask
 		'tab-summary': defineTask({
 			id: 'tab-summary',
 			system: 'two',
-			runsOnPool: true,
 			label: 'Summaries',
 			description:
 				'Writes context summaries for Summarize & Continue and the group chat participant summary.',
@@ -414,7 +416,6 @@ export const LOCAL_MODEL_TASKS: Readonly<Record<LocalModelTaskId, LocalModelTask
 		'git-drafts': defineTask({
 			id: 'git-drafts',
 			system: 'two',
-			runsOnPool: true,
 			label: 'Git drafts',
 			description:
 				'Drafts a pull request title and description from the branch commits and changed files. Fills the fields, never submits.',
@@ -578,7 +579,6 @@ export const LOCAL_MODEL_TASKS: Readonly<Record<LocalModelTaskId, LocalModelTask
 		'history-digests': defineTask({
 			id: 'history-digests',
 			system: 'two',
-			runsOnPool: true,
 			label: 'Computer History digests',
 			description:
 				'Writes the 15-minute digests and 6-hour roll-ups of Computer History. Used while the digest source in the Computer History settings is the local model.',
@@ -593,7 +593,6 @@ export const LOCAL_MODEL_TASKS: Readonly<Record<LocalModelTaskId, LocalModelTask
 		'directors-notes': defineTask({
 			id: 'directors-notes',
 			system: 'two',
-			runsOnPool: true,
 			label: "Director's Notes",
 			description:
 				"Writes the Director's Notes synopsis from the history of every agent. Used while the synopsis in the Director's Notes settings is written by a local model.",
@@ -610,7 +609,6 @@ export const LOCAL_MODEL_TASKS: Readonly<Record<LocalModelTaskId, LocalModelTask
 		'auto-drive': defineTask({
 			id: 'auto-drive',
 			system: 'two',
-			runsOnPool: true,
 			label: 'Auto Drive',
 			description:
 				"Reads the end of a turn against an agent's Auto Drive instructions and answers for you, or leaves it. An agent can name a model of its own in its settings.",
@@ -622,10 +620,9 @@ export const LOCAL_MODEL_TASKS: Readonly<Record<LocalModelTaskId, LocalModelTask
 		'refusal-check': defineTask({
 			id: 'refusal-check',
 			system: 'two',
-			runsOnPool: true,
 			label: 'Refusal check',
 			description:
-				'Reads a finished reply that looks like it declined a step, and offers to ask the Refusal model for that step. Used while Side-step refusals is on. Runs only on a model on this machine, or on another of your own through the Maestro Pool.',
+				'Reads a finished reply that looks like it declined a step, and offers to ask the Refusal model for that step. Used while Side-step refusals is on. Runs only on a model on your own computers.',
 			needs: 'text-gen',
 			// No agent path: a reply can hold private data, so a provider slot means off.
 			allowsModelMap: true,
@@ -635,7 +632,6 @@ export const LOCAL_MODEL_TASKS: Readonly<Record<LocalModelTaskId, LocalModelTask
 		'delegation-summary': defineTask({
 			id: 'delegation-summary',
 			system: 'two',
-			runsOnPool: true,
 			label: 'Delegation summaries',
 			description:
 				'When a chat hands work to other agents and the last result is in, writes one closing card: who was involved, what each got done, and what still needs you.',
@@ -773,7 +769,7 @@ export function parseLocalModelAssignment(
 		case 'endpoint': {
 			const endpointId = nonEmptyString(record.endpointId);
 			const model = nonEmptyString(record.model);
-			return endpointId && model ? { type: 'endpoint', endpointId, model } : null;
+			return endpointId && model ? endpointAssignment(endpointId, model) : null;
 		}
 		case 'system-one':
 			return taskAcceptsSystemOne(LOCAL_MODEL_TASKS[taskId]) ? SYSTEM_ONE_ASSIGNMENT : null;
@@ -935,18 +931,7 @@ export function localModelAssignmentProblem(
 	if (assignment.type === 'endpoint' && !endpointServesNeed(task.needs)) {
 		return `${task.label} needs a ${task.needs} model, which an endpoint cannot serve. Choose off or a local model.`;
 	}
-	if (assignment.type === 'endpoint' && assignment.endpointId === POOL_ENDPOINT_ID) {
-		if (!task.runsOnPool) return poolTaskRefusal(taskId);
-		if (getLocalModel(assignment.model)?.kind !== 'text-gen') {
-			return `The ${POOL_NAME} serves the Library's text models only, and "${assignment.model}" is not one.`;
-		}
-	}
 	return null;
-}
-
-/** Why a task that may not leave this computer is refused the Maestro Pool. */
-export function poolTaskRefusal(taskId: LocalModelTaskId): string {
-	return `${LOCAL_MODEL_TASKS[taskId].label} cannot run on the ${POOL_NAME}: it runs background text tasks only.`;
 }
 
 /** The sources a task takes besides System One, for a refusal that names them. */
@@ -1082,9 +1067,6 @@ export function localModelAssignmentSourceLabel(
 		if (assignment.endpointId === MODEL_SERVER_ENDPOINT_ID) {
 			return `${getLocalModel(assignment.model)?.displayName ?? assignment.model} on ${MODEL_SERVER_NAME}`;
 		}
-		if (assignment.endpointId === POOL_ENDPOINT_ID) {
-			return `${getLocalModel(assignment.model)?.displayName ?? assignment.model} on ${POOL_NAME}`;
-		}
 		const endpoint = endpoints.find((candidate) => candidate.id === assignment.endpointId);
 		return endpoint ? `${assignment.model} on ${endpoint.name}` : assignment.model;
 	}
@@ -1150,7 +1132,7 @@ export function parseLocalModelAssignmentSpec(spec: string): LocalModelAssignmen
 		if (separator < 0) return null;
 		const endpointId = nonEmptyString(rest.slice(0, separator));
 		const model = nonEmptyString(rest.slice(separator + 1));
-		return endpointId && model ? { type: 'endpoint', endpointId, model } : null;
+		return endpointId && model ? endpointAssignment(endpointId, model) : null;
 	}
 	return null;
 }

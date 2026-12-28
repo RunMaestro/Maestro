@@ -14,7 +14,9 @@
 export interface TtlPromiseCache<T> {
 	/** The cached result for `key`, or a new one from `load()`. */
 	get(key: string, load: () => Promise<T>): Promise<T>;
-	/** Forget every entry (tests). */
+	/** Forget one entry, so the next caller loads it again. */
+	forget(key: string): void;
+	/** Forget every entry. */
 	clear(): void;
 }
 
@@ -52,6 +54,9 @@ export function createTtlPromiseCache<T>(
 			);
 			entries.set(key, { at: now, ttl: ttlMs, value });
 			return value;
+		},
+		forget(key) {
+			entries.delete(key);
 		},
 		clear() {
 			entries.clear();

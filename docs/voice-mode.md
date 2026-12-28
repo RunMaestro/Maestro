@@ -40,7 +40,7 @@ While it is off, the `voice` command does not appear in `maestro-cli --help`, an
 
 ## Where your audio goes
 
-The privacy statement in **Voice setup** is computed from the active providers and updates when you change them. It reads one of: _Audio stays on this machine._, _Audio is sent to OpenAI._, or _Audio stays on this machine. Text is sent to ..._ naming each destination. It also notes that your agents use the providers configured for each agent. **Voice and Speed** also shows where reply text goes for the active speech engine, including OpenAI Realtime when Cloud is selected.
+The privacy statement in **Voice setup** is computed from the active providers and updates when you change them. It reads one of: _Audio stays on this machine._, _Audio is sent to OpenAI._, or _Audio stays on this machine. Text is sent to ..._ naming each destination. It also notes that your agents use the providers configured for each agent. It does not name your own computers: a Brain on a local model can run on one you added to the [Maestro Pool](./local-models#maestro-pool), and then the text goes there. **Voice and Speed** also shows where reply text goes for the active speech engine, including OpenAI Realtime when Cloud is selected.
 
 Choose a preset in **Voice setup**:
 

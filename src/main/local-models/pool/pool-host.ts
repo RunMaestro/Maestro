@@ -7,8 +7,9 @@
  * computer is on mains power, with the exact model file asked for, and while
  * nobody here is waiting on a model. The person at this keyboard comes first.
  *
- * A job is a prompt in and text out. It reaches no agent, tab, file or tool, and
- * neither the prompt nor the answer is logged.
+ * A job is one call to a local model and its answer. It reaches no agent, tab,
+ * file or tool, and neither side of it is logged. It runs on the engines here and
+ * never goes back to the pool, so it cannot be passed on to a third computer.
  */
 
 import {
@@ -17,16 +18,24 @@ import {
 	POOL_MAX_JOBS,
 	type PoolJobReply,
 	type PoolOffer,
+	type PoolOutput,
 	type PoolRefusal,
+	type PoolWork,
 } from '../../../shared/local-models/pool';
+import { decodeWavPcm16, int16ToFloat32 } from '../../../shared/audio/pcm';
 import { isOnBattery } from '../../power-source';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
+import { classifyTextHere } from '../classifier';
+import { embedTextsHere } from '../embeddings';
 import { isLocalModelCancelled, isLocalModelEndpointError, isLocalModelError } from '../errors';
 import { isInstalled } from '../model-store';
+import { getOnnxEncoderPool } from '../onnx-encoder';
 import { loadedModelServerTarget } from '../server/server-endpoint';
+import { getSpeechToTextPool, transcribeSamplesHere } from '../speech-to-text';
 import { isInteractiveLocalTaskRunning } from '../task-router';
-import { generateText, getLocalTextEngine } from '../text-gen';
+import { generateTextHere, getLocalTextEngine } from '../text-gen';
+import { encodeVectors } from '../vectors';
 import { installedPoolModels, poolModel } from './pool-models';
 import { readPoolSettings } from './pool-settings';
 
@@ -53,12 +62,16 @@ export async function getPoolOffer(): Promise<PoolOffer> {
 	if (!(await readPoolSettings()).share) {
 		return { sharing: false, onBattery: false, busy: false, models: [] };
 	}
-	const resident = getLocalTextEngine().loadedModelId;
+	const resident = new Set([
+		getLocalTextEngine().loadedModelId,
+		...getOnnxEncoderPool().loadedModelIds,
+		...getSpeechToTextPool().loadedModelIds,
+	]);
 	const models = await Promise.all(
 		(await installedPoolModels()).map(async ({ id, digest }) => ({
 			id,
 			digest,
-			loaded: id === resident || (await loadedModelServerTarget(id)) !== null,
+			loaded: resident.has(id) || (await loadedModelServerTarget(id)) !== null,
 		}))
 	);
 	return { sharing: true, onBattery: isOnBattery(), busy: isBusy(), models };
@@ -66,6 +79,45 @@ export async function getPoolOffer(): Promise<PoolOffer> {
 
 function refuse(refusal: PoolRefusal, message: string): PoolJobReply {
 	return { ok: false, refusal, message };
+}
+
+/** Run one call on the engines of this computer, and answer it as it is sent back. */
+async function runWork(modelId: string, work: PoolWork, signal: AbortSignal): Promise<PoolOutput> {
+	switch (work.kind) {
+		case 'text-gen': {
+			const { kind, ...call } = work;
+			const { text, tokensIn, tokensOut } = await generateTextHere({
+				...call,
+				source: { type: 'local', modelId },
+				signal,
+			});
+			return {
+				kind,
+				text,
+				...(tokensIn !== undefined ? { tokensIn } : {}),
+				...(tokensOut !== undefined ? { tokensOut } : {}),
+			};
+		}
+		case 'embedding': {
+			const vectors = await embedTextsHere(modelId, work.texts, { mode: work.mode, signal });
+			return {
+				kind: work.kind,
+				vectors: encodeVectors(vectors),
+				dimensions: vectors[0].length,
+			};
+		}
+		case 'classifier':
+			return { kind: work.kind, ...(await classifyTextHere(modelId, work.text, { signal })) };
+		case 'stt': {
+			const { pcm } = decodeWavPcm16(Buffer.from(work.audio, 'base64'));
+			const text = await transcribeSamplesHere(modelId, int16ToFloat32(pcm), {
+				...(work.language ? { language: work.language } : {}),
+				...(work.vocabulary ? { vocabulary: work.vocabulary } : {}),
+				signal,
+			});
+			return { kind: work.kind, text };
+		}
+	}
 }
 
 /**
@@ -95,27 +147,16 @@ export async function runPoolJob(
 		if (!model || model.digest !== job.digest || !(await isInstalled(model.id))) {
 			return refuse('model-unavailable', 'It does not have the same model file.');
 		}
+		if (model.kind !== job.work.kind) {
+			return refuse('invalid', `${model.name} does not run this kind of work.`);
+		}
 		logger.info(`Running a pool job on ${model.id}`, LOG_CONTEXT);
-		const result = await generateText({
-			source: { type: 'local', modelId: model.id },
-			prompt: job.prompt,
-			...(job.system ? { system: job.system } : {}),
-			maxTokens: job.maxTokens,
-			temperature: job.temperature,
-			...(job.jsonSchema ? { jsonSchema: job.jsonSchema } : {}),
-			...(job.contextTokens !== undefined ? { contextTokens: job.contextTokens } : {}),
-			signal: AbortSignal.any([
-				controller.signal,
-				callerGone,
-				AbortSignal.timeout(POOL_JOB_TIMEOUT_MS),
-			]),
-		});
-		return {
-			ok: true,
-			text: result.text,
-			...(result.tokensIn !== undefined ? { tokensIn: result.tokensIn } : {}),
-			...(result.tokensOut !== undefined ? { tokensOut: result.tokensOut } : {}),
-		};
+		const signal = AbortSignal.any([
+			controller.signal,
+			callerGone,
+			AbortSignal.timeout(POOL_JOB_TIMEOUT_MS),
+		]);
+		return { ok: true, output: await runWork(model.id, job.work, signal) };
 	} catch (error) {
 		if (isLocalModelCancelled(error)) return refuse('cancelled', 'The job was cancelled.');
 		const message = error instanceof Error ? error.message : String(error);

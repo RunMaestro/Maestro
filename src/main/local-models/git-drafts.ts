@@ -19,8 +19,8 @@
  *
  * Local only, on purpose. Create Pull Request runs `git push` and `gh` on this
  * machine against a local checkout (`git:createPR` takes no SSH remote), so the
- * branch summary is read here too, and the text never leaves the machine
- * unless the user assigned an endpoint that is somewhere else.
+ * branch summary is read here too, and the text never leaves the user's
+ * own machines unless they assigned an endpoint that is somewhere else.
  */
 
 import * as path from 'path';

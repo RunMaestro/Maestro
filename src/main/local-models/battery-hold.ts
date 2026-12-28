@@ -7,18 +7,16 @@
  *
  * Work is held only when it would drain THIS battery: a local model, the Maestro
  * model server, or an endpoint on this machine. An endpoint on another computer
- * is not held. Neither is work on the Maestro Pool while a plugged-in member can
- * take it.
+ * is not held. Neither is work a plugged-in member of the Maestro Pool can take:
+ * a caller asks `isHeldOnBattery()` in `pool/pool-router.ts`, which knows both.
  */
 
 import { endpointModelRunsHere } from '../../shared/local-models/endpoints';
 import { MODEL_SERVER_ENDPOINT_ID } from '../../shared/local-models/model-server';
-import { POOL_ENDPOINT_ID } from '../../shared/local-models/pool';
 import { isOnBattery } from '../power-source';
 import { getSettingsStore } from '../stores/getters';
 import { getConfiguredLocalModelEndpoints } from './endpoint-service';
 import { LocalModelError } from './errors';
-import { poolMemberCanRun } from './pool/pool-router';
 import type { LocalModelSource } from './sources';
 
 /** Shown wherever held work reports its state. */
@@ -36,26 +34,16 @@ function drainsThisMachine(source: LocalModelSource): boolean {
 	return endpoint !== undefined && endpointModelRunsHere(endpoint, source.model);
 }
 
-/** Whether background work on `source` waits now. The pool needs {@link isHeldOnBattery}. */
+/** Whether background work on `source` would drain this battery now, the pool aside. */
 export function isLocalWorkHeldOnBattery(source: LocalModelSource): boolean {
 	return isOnBattery() && holdsBackgroundWorkOnBattery() && drainsThisMachine(source);
 }
 
-/** Throws when background work on `source` waits now, for a caller that already started it. */
-export function throwIfHeldOnBattery(source: LocalModelSource, consumerId: string): void {
-	if (!isLocalWorkHeldOnBattery(source)) return;
-	throw new LocalModelError(BATTERY_HOLD_REASON, {
+/** The refusal for background work that came home to a computer on battery. */
+export function heldOnBatteryError(consumerId: string): LocalModelError {
+	return new LocalModelError(BATTERY_HOLD_REASON, {
 		code: 'held-on-battery',
 		recovery: 'It runs once this computer has power.',
 		consumerId,
 	});
-}
-
-/** Whether background work on `source` waits now, asking the pool members when it is on the pool. */
-export async function isHeldOnBattery(source: LocalModelSource): Promise<boolean> {
-	if (source.type === 'endpoint' && source.endpointId === POOL_ENDPOINT_ID) {
-		if (!isOnBattery() || !holdsBackgroundWorkOnBattery()) return false;
-		return !(await poolMemberCanRun(source.model));
-	}
-	return isLocalWorkHeldOnBattery(source);
 }

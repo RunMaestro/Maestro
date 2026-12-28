@@ -180,8 +180,8 @@ export function describeModelUsageSource(
 		}
 		case 'endpoint': {
 			if (ref.id === POOL_ENDPOINT_ID) {
-				// A job may run here or on another machine, and the run does not say which.
-				return { label: POOL_NAME, onDevice: null, endpointKind: null };
+				// Filed here only when another of the user's computers ran it.
+				return { label: POOL_NAME, onDevice: false, endpointKind: null };
 			}
 			const endpoint = names.endpoints?.find((candidate) => candidate.id === ref.id);
 			if (!endpoint) {

@@ -15,7 +15,8 @@
  * score across them. Averaging would dilute a short injection with pages of
  * benign text; the maximum cannot be diluted.
  *
- * **Local only.** Endpoints serve text-generation and embedding models; none
+ * **Never on an endpoint.** The model runs on whichever of the user's own machines
+ * should run it (`pool-router.ts`). Endpoints serve text-generation and embedding models; none
  * of the supported servers runs a sequence classifier. An endpoint source is
  * refused by name rather than approximated with a chat model asked "is this an
  * injection?", which would be a different, uncalibrated screen the user did
@@ -31,6 +32,7 @@ import {
 	type LoadedEncoder,
 } from './onnx-encoder';
 import type { OnnxTensor } from './runtime/onnx-types';
+import { runLocalInference } from './pool/pool-router';
 import type { LocalModelSource } from './sources';
 import { padTokenizedRows, type TokenizedInput } from './tokenizer';
 
@@ -49,6 +51,8 @@ const CONSUMER_ID = 'local-models:classifier';
 
 export interface ClassifyTextOptions {
 	signal?: AbortSignal;
+	/** Told the Maestro Pool member that ran it. Not called when this computer did. */
+	onMember?: (name: string) => void;
 }
 
 export interface ClassificationResult {
@@ -87,7 +91,29 @@ export async function classifyText(
 			}
 		);
 	}
-	return getOnnxEncoderPool().run(source.modelId, 'classifier', CONSUMER_ID, async (encoder) => {
+	const { modelId } = source;
+	return runLocalInference<ClassificationResult>({
+		modelId,
+		consumerId: CONSUMER_ID,
+		signal: options.signal,
+		onMember: options.onMember,
+		runHere: () => classifyTextHere(modelId, text, options),
+		work: () => ({ kind: 'classifier', text }),
+		read: (output) => {
+			if (output.kind !== 'classifier') return null;
+			const { label, score, flagged, chunks } = output;
+			return { label, score, flagged, chunks };
+		},
+	});
+}
+
+/** {@link classifyText} without the pool: what a member runs for another computer. */
+export async function classifyTextHere(
+	modelId: string,
+	text: string,
+	options: ClassifyTextOptions = {}
+): Promise<ClassificationResult> {
+	return getOnnxEncoderPool().run(modelId, 'classifier', CONSUMER_ID, async (encoder) => {
 		// The pool resolved the model as a classifier, so the spec is present.
 		const spec = encoder.entry.classifier as LocalClassifierSpec;
 		const positive = spec.labels.indexOf(spec.positiveLabel);

@@ -47,7 +47,7 @@ const REPORT: PoolReport = {
 		},
 		{ remoteId: 'r2', name: 'attic', state: 'offline', detail: 'no route to host', models: [] },
 	],
-	models: [{ id: 'qwen', name: 'Qwen', here: true, members: ['studio'] }],
+	models: [{ id: 'qwen', name: 'Qwen', kind: 'text-gen', here: true, members: ['studio'] }],
 };
 
 let log: MockInstance;

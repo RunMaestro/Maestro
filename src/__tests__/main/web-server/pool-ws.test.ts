@@ -33,7 +33,9 @@ function handle(
 beforeEach(() => {
 	send.mockReset();
 	host.getPoolOffer.mockReset().mockResolvedValue({ sharing: true, models: [] });
-	host.runPoolJob.mockReset().mockResolvedValue({ ok: true, text: 'hi' });
+	host.runPoolJob
+		.mockReset()
+		.mockResolvedValue({ ok: true, output: { kind: 'text-gen', text: 'hi' } });
 	host.cancelPoolJob.mockReset().mockReturnValue(true);
 });
 
@@ -41,11 +43,16 @@ describe('pool messages', () => {
 	it('answers another Maestro signed in to this computer', async () => {
 		const peer = client(true);
 		await handle(peer, { type: 'pool_offer' });
-		await handle(peer, { type: 'pool_generate', job: { jobId: 'j1' } });
+		await handle(peer, { type: 'pool_run', job: { jobId: 'j1' } });
 		await handle(peer, { type: 'pool_cancel', jobId: 'j1' });
 		expect(send.mock.calls.map(([, reply]) => reply)).toEqual([
 			{ type: 'pool_offer_result', sharing: true, models: [], requestId: 'r' },
-			{ type: 'pool_generate_result', ok: true, text: 'hi', requestId: 'r' },
+			{
+				type: 'pool_run_result',
+				ok: true,
+				output: { kind: 'text-gen', text: 'hi' },
+				requestId: 'r',
+			},
 			{ type: 'pool_cancel_result', cancelled: true, requestId: 'r' },
 		]);
 		expect(peer.socket.listenerCount('close')).toBe(0);
@@ -54,7 +61,7 @@ describe('pool messages', () => {
 	it('tells any other client nothing and runs nothing for it', async () => {
 		const device = client(false);
 		await handle(device, { type: 'pool_offer' });
-		await handle(device, { type: 'pool_generate', job: { jobId: 'j1' } });
+		await handle(device, { type: 'pool_run', job: { jobId: 'j1' } });
 		await handle(device, { type: 'pool_cancel', jobId: 'j1' });
 		expect(send.mock.calls.map(([, reply]) => reply)).toEqual([
 			expect.objectContaining({ sharing: false, models: [] }),
@@ -72,7 +79,7 @@ describe('pool messages', () => {
 			peer.socket.emit('close');
 			return { ok: false, refusal: 'cancelled', message: 'x' };
 		});
-		await handle(peer, { type: 'pool_generate', job: {} });
+		await handle(peer, { type: 'pool_run', job: {} });
 		expect(gone?.aborted).toBe(true);
 	});
 });

@@ -1,6 +1,10 @@
 /**
  * The borrowing side of the Maestro Pool: which of the user's machines runs a
- * job this computer has.
+ * local model for this one.
+ *
+ * Every service that runs a catalog model (text, embeddings, classifiers, speech)
+ * hands its call to `runLocalInference()`. That is the one place the choice is
+ * made, so no task, feature or plugin opts in and none can be left out.
  *
  * The rule, in order:
  * 1. Plugged in with the model downloaded: this computer runs it.
@@ -8,11 +12,13 @@
  *    has it loaded first). A member that refuses or drops out sends the job to
  *    the next one.
  * 3. With no member left, this computer runs it if it has the model, on battery
- *    or not. Work that can wait is held instead (`runLocal` in `text-gen.ts`).
- * 4. Otherwise the job fails and says why. No other model and no cloud is tried.
+ *    or not. Work that can wait is held instead.
+ * 4. Otherwise the call fails and says why. No other model and no cloud is tried.
  *
- * Members are reached through `pool-connections.ts`. `endpoint-service` calls
- * into this file, so this file must not import it.
+ * With no member added, a call goes straight to this computer and nothing is asked.
+ *
+ * Members are reached through `pool-connections.ts`. The services import this
+ * file, so this file must not import one of them.
  */
 
 import { randomUUID } from 'crypto';
@@ -20,42 +26,55 @@ import {
 	offeredPoolModel,
 	parsePoolJobReply,
 	parsePoolOffer,
-	POOL_ENDPOINT_ID,
 	POOL_JOB_TIMEOUT_MS,
 	POOL_NAME,
 	poolMemberState,
+	poolWorkFits,
 	rankPoolMembers,
 	type PoolJob,
 	type PoolJobReply,
 	type PoolMemberAnswer,
 	type PoolMemberReport,
 	type PoolModelReport,
+	type PoolOutput,
 	type PoolReport,
+	type PoolWork,
 } from '../../../shared/local-models/pool';
 import { formatNameList } from '../../../shared/formatters';
 import type { MaestroClient } from '../../../shared/maestro-lib/client/types';
+import { getLocalModel } from '../../../shared/local-models/model-catalog';
 import { isOnBattery } from '../../power-source';
-import { getSettingsStore, getSshRemoteById } from '../../stores/getters';
+import { getSshRemoteById } from '../../stores/getters';
 import { logger } from '../../utils/logger';
 import { createTtlPromiseCache } from '../../utils/ttl-promise-cache';
-import type { EndpointModelsResult } from '../endpoint-client';
 import {
-	LocalModelEndpointError,
+	heldOnBatteryError,
+	holdsBackgroundWorkOnBattery,
+	isLocalWorkHeldOnBattery,
+} from '../battery-hold';
+import {
 	isLocalModelCancelled,
+	LocalModelError,
 	localModelCancelledError,
 	throwIfLocalModelCancelled,
-	type LocalModelEndpointErrorKind,
 } from '../errors';
 import { isInstalled } from '../model-store';
+import { runtimeSetupLocation } from '../runtime/runtime-consumers';
+import { ownModelId, type LocalModelSource } from '../sources';
 import { closePoolConnections, withPoolClient } from './pool-connections';
 import { installedPoolModels, poolModel, type PoolModel } from './pool-models';
 import { readPoolSettings } from './pool-settings';
 
 const LOG_CONTEXT = '[MaestroPool]';
-const CONSUMER_ID = 'local-models:pool';
 
 /** An offer is a small read; a member that cannot answer in this time is treated as offline. */
 const OFFER_TIMEOUT_MS = 5_000;
+/**
+ * How long a call that can run here waits to hear from a member. Someone may be
+ * waiting on it, so a computer that is asleep must not hold it up. The question
+ * goes on, and its answer serves the next call.
+ */
+const OFFER_PATIENCE_MS = 1_000;
 /** A member that unplugs inside this window refuses the job itself, so a stale offer is safe. */
 const OFFER_TTL_MS = 15_000;
 
@@ -69,13 +88,6 @@ interface PoolMember {
 	remoteId: string;
 	name: string;
 	answer: PoolMemberAnswer;
-}
-
-/** The text a job produced, wherever it ran. */
-export interface PoolText {
-	text: string;
-	tokensIn?: number;
-	tokensOut?: number;
 }
 
 /** One member's offer. Never rejects: a member that cannot be reached is offline. */
@@ -97,8 +109,28 @@ async function askOffer(remoteId: string): Promise<PoolMemberAnswer> {
 	}
 }
 
+/** An offer, or "not heard from yet" once `patienceMs` is up. The question itself goes on. */
+async function offerWithin(
+	offer: Promise<PoolMemberAnswer>,
+	patienceMs: number | undefined
+): Promise<PoolMemberAnswer> {
+	if (patienceMs === undefined) return offer;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const late = new Promise<PoolMemberAnswer>((resolve) => {
+		timer = setTimeout(() => resolve({ kind: 'offline', message: 'No answer yet.' }), patienceMs);
+	});
+	try {
+		return await Promise.race([offer, late]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 /** Every member the user added, with what it says it can do. */
-async function readMembers({ fresh = false } = {}): Promise<PoolMember[]> {
+async function readMembers({
+	fresh = false,
+	patienceMs,
+}: { fresh?: boolean; patienceMs?: number } = {}): Promise<PoolMember[]> {
 	const { members } = await readPoolSettings();
 	// A machine taken out of the pool gives its connection back at the next look.
 	closePoolConnections(members);
@@ -107,25 +139,11 @@ async function readMembers({ fresh = false } = {}): Promise<PoolMember[]> {
 		members.map(async (remoteId) => ({
 			remoteId,
 			name: getSshRemoteById(remoteId)?.name || remoteId,
-			answer: await offers.get(remoteId, () => askOffer(remoteId)),
+			answer: await offerWithin(
+				offers.get(remoteId, () => askOffer(remoteId)),
+				patienceMs
+			),
 		}))
-	);
-}
-
-function poolError(message: string, kind: LocalModelEndpointErrorKind): LocalModelEndpointError {
-	return new LocalModelEndpointError(message, {
-		kind,
-		endpointId: POOL_ENDPOINT_ID,
-		endpointName: POOL_NAME,
-		url: '',
-	});
-}
-
-/** The refusal for a call the pool does not serve: it generates text and nothing else. */
-export function poolUnsupported(what: string): LocalModelEndpointError {
-	return poolError(
-		`The ${POOL_NAME} runs background text tasks only, not ${what}. Assign a local model or another endpoint.`,
-		'invalid'
 	);
 }
 
@@ -133,12 +151,13 @@ export function poolUnsupported(what: string): LocalModelEndpointError {
 async function runOnMember(
 	remoteId: string,
 	job: PoolJob,
-	signal: AbortSignal | undefined
+	signal: AbortSignal | undefined,
+	consumerId: string
 ): Promise<PoolJobReply> {
-	throwIfLocalModelCancelled(signal, CONSUMER_ID);
+	throwIfLocalModelCancelled(signal, consumerId);
 	try {
 		return await withPoolClient(remoteId, (client, moved) =>
-			sendJob(client, job, signal ? AbortSignal.any([signal, moved]) : moved)
+			sendJob(client, job, signal ? AbortSignal.any([signal, moved]) : moved, consumerId)
 		);
 	} catch (error) {
 		if (isLocalModelCancelled(error)) throw error;
@@ -150,21 +169,19 @@ async function runOnMember(
 async function sendJob(
 	client: MaestroClient,
 	job: PoolJob,
-	signal: AbortSignal
+	signal: AbortSignal,
+	consumerId: string
 ): Promise<PoolJobReply> {
 	const api = client.inference;
 	if (!api) return { ok: false, refusal: 'failed', message: 'It has no pool support.' };
 	let onAbort: (() => void) | undefined;
 	const aborted = new Promise<never>((_resolve, reject) => {
-		onAbort = () => reject(localModelCancelledError(CONSUMER_ID));
+		onAbort = () => reject(localModelCancelledError(consumerId));
 		signal.addEventListener('abort', onAbort, { once: true });
 	});
 	try {
-		throwIfLocalModelCancelled(signal, CONSUMER_ID);
-		const reply = await Promise.race([
-			api.generate(job, { timeoutMs: POOL_JOB_TIMEOUT_MS }),
-			aborted,
-		]);
+		throwIfLocalModelCancelled(signal, consumerId);
+		const reply = await Promise.race([api.run(job, { timeoutMs: POOL_JOB_TIMEOUT_MS }), aborted]);
 		if (reply.ok) return parsePoolJobReply(reply.value);
 		// It may still be working on the job, which is about to run somewhere else.
 		void api.cancel(job.jobId);
@@ -195,99 +212,115 @@ function noMemberReason(members: readonly PoolMember[], model: PoolModel): strin
 	return `${formatNameList(why)}.`;
 }
 
-/**
- * Run one text job on the pool. `runLocal` runs it on this computer with the
- * same model; `text-gen.ts` passes it in, which keeps that file free of a cycle.
- */
-export async function runOnPool<T extends PoolText>(
-	request: Omit<PoolJob, 'jobId' | 'digest'> & { signal?: AbortSignal },
-	runLocal: () => Promise<T>
-): Promise<T | PoolText> {
-	const { signal, ...work } = request;
-	const model = poolModel(work.model);
-	if (!model) {
-		throw poolError(`"${work.model}" is not a text model in this build's catalog.`, 'invalid');
-	}
-	const here = await isInstalled(model.id);
-	if (here && !isOnBattery()) return runLocal();
+/** One call to a catalog model, in the two forms the pool needs: run it, or send it. */
+export interface LocalInference<T> {
+	modelId: string;
+	/** Who the error names when nothing can run it. */
+	consumerId: string;
+	/** Run it on this computer. */
+	runHere: () => Promise<T>;
+	/** The same call as another computer is sent it. Built only when one can take it. */
+	work: () => PoolWork;
+	/** Read that computer's answer. Null when it is not an answer to this call. */
+	read: (output: PoolOutput) => T | null;
+	signal?: AbortSignal;
+	/** The caller tries again later, so on battery it waits for power rather than run here. */
+	waitsForPower?: boolean;
+	/** Told the member that ran it. Not called when this computer did. */
+	onMember?: (name: string) => void;
+}
 
-	const members = await readMembers();
+/** Run one call to a local model on whichever of the user's machines should run it. */
+export async function runLocalInference<T>(call: LocalInference<T>): Promise<T> {
+	const model = poolModel(call.modelId);
+	if (!model || (await readPoolSettings()).members.length === 0) return call.runHere();
+	const here = await isInstalled(model.id);
+	if (here && !isOnBattery()) return call.runHere();
+
+	// A call that can run here, now, does not wait long for a computer that may be asleep.
+	const members = await readMembers(
+		here && !call.waitsForPower ? { patienceMs: OFFER_PATIENCE_MS } : {}
+	);
+	const able = rankPoolMembers(members, model);
+	const work = able.length > 0 ? call.work() : null;
 	const failures: string[] = [];
-	for (const member of rankPoolMembers(members, model)) {
-		const reply = await runOnMember(
-			member.remoteId,
-			{ ...work, jobId: randomUUID(), digest: model.digest },
-			signal
-		);
-		if (reply.ok) {
-			logger.info(`${member.name} ran a pool job on ${model.id}`, LOG_CONTEXT);
-			const { ok: _ok, ...text } = reply;
-			return text;
+	if (work && !poolWorkFits(work)) failures.push('The request is too large to send.');
+	else if (work) {
+		for (const member of able) {
+			const reply = await runOnMember(
+				member.remoteId,
+				{ jobId: randomUUID(), model: model.id, digest: model.digest, work },
+				call.signal,
+				call.consumerId
+			);
+			const value = reply.ok ? call.read(reply.output) : null;
+			if (value !== null) {
+				logger.info(`${member.name} ran ${model.id} for this computer`, LOG_CONTEXT);
+				call.onMember?.(member.name);
+				return value;
+			}
+			const why = reply.ok ? 'It sent no usable answer.' : reply.message;
+			failures.push(`${member.name}: ${why}`);
+			logger.warn(`${member.name} did not run ${model.id}: ${why}`, LOG_CONTEXT);
+			// What it offered no longer holds, so the next call asks it again.
+			offers.forget(member.remoteId);
 		}
-		failures.push(`${member.name}: ${reply.message}`);
-		logger.warn(
-			`${member.name} did not run a pool job on ${model.id}: ${reply.message}`,
-			LOG_CONTEXT
-		);
 	}
-	throwIfLocalModelCancelled(signal, CONSUMER_ID);
-	if (here) return runLocal();
-	throw poolError(
-		`No machine in the ${POOL_NAME} could run ${model.name}. ${
+	throwIfLocalModelCancelled(call.signal, call.consumerId);
+	if (here) {
+		if (call.waitsForPower && isOnBattery() && holdsBackgroundWorkOnBattery()) {
+			throw heldOnBatteryError(call.consumerId);
+		}
+		return call.runHere();
+	}
+	const entry = getLocalModel(model.id);
+	throw new LocalModelError(
+		`${model.name} is not downloaded here, and no computer in the ${POOL_NAME} could run it. ${
 			failures.length > 0 ? failures.join(' ') : noMemberReason(members, model)
 		}`,
-		failures.length > 0 ? 'http' : 'network'
+		{
+			code: failures.length > 0 ? 'generation-failed' : 'model-not-installed',
+			recovery: entry ? `Download it in ${runtimeSetupLocation(entry.runtime)}.` : 'Try again.',
+			consumerId: call.consumerId,
+		}
 	);
 }
 
-/** Whether a plugged-in member can take work on this model now. */
-export async function poolMemberCanRun(modelId: string): Promise<boolean> {
-	const model = poolModel(modelId);
-	return model !== null && rankPoolMembers(await readMembers(), model).length > 0;
+/**
+ * Whether background work on `source` waits for power now: it would drain this
+ * battery, and no plugged-in member can take it.
+ */
+export async function isHeldOnBattery(source: LocalModelSource): Promise<boolean> {
+	if (!isLocalWorkHeldOnBattery(source)) return false;
+	const modelId = ownModelId(source);
+	const model = modelId === null ? null : poolModel(modelId);
+	return !model || rankPoolMembers(await readMembers(), model).length === 0;
 }
 
-/** Whether the pool can run a model at all, for readiness. A member that is busy still counts. */
-export async function poolModelReadiness(
-	modelId: string
-): Promise<{ ok: true; detail: string } | { ok: false; known: boolean; message: string }> {
+/**
+ * The members that hold a model and have power, by name, for readiness: a model
+ * that is not downloaded here is ready while there is one. A busy member counts.
+ */
+export async function poolModelHolders(modelId: string): Promise<string[]> {
 	const model = poolModel(modelId);
-	if (!model) {
-		return {
-			ok: false,
-			known: false,
-			message: `The ${POOL_NAME} does not serve "${modelId}": it serves the Library's text models.`,
-		};
-	}
-	const [here, members] = await Promise.all([isInstalled(model.id), readMembers()]);
-	const holders = members
+	if (!model) return [];
+	return (await readMembers())
 		.filter(
 			({ answer }) =>
 				offeredPoolModel(answer, model) !== null && poolMemberState(answer) !== 'on-battery'
 		)
 		.map(({ name }) => name);
-	if (here) {
-		return {
-			ok: true,
-			detail:
-				holders.length > 0
-					? `Runs ${model.name} here, or on ${formatNameList(holders, 'or')} while this computer is on battery.`
-					: `Runs ${model.name} here. ${noMemberReason(members, model)}`,
-		};
-	}
-	if (holders.length > 0) {
-		return { ok: true, detail: `Runs ${model.name} on ${formatNameList(holders, 'or')}.` };
-	}
-	return {
-		ok: false,
-		known: true,
-		message: `No machine in the ${POOL_NAME} can run ${model.name} now. ${noMemberReason(members, model)}`,
-	};
+}
+
+/** Whether a model can run now, here or on a member. For a caller that must know before it calls. */
+export async function canRunLocalModel(modelId: string): Promise<boolean> {
+	return (await isInstalled(modelId)) || (await poolModelHolders(modelId)).length > 0;
 }
 
 /** Every model the pool can name: the ones here, and the ones members share that this catalog knows. */
 function poolModels(here: readonly PoolModel[], members: readonly PoolMember[]): PoolModelReport[] {
 	const models = new Map<string, PoolModelReport>(
-		here.map(({ id, name }) => [id, { id, name, here: true, members: [] }])
+		here.map(({ id, name, kind }) => [id, { id, name, kind, here: true, members: [] }])
 	);
 	for (const { name, answer } of members) {
 		if (answer.kind !== 'offer') continue;
@@ -297,6 +330,7 @@ function poolModels(here: readonly PoolModel[], members: readonly PoolMember[]):
 			const row = models.get(known.id) ?? {
 				id: known.id,
 				name: known.name,
+				kind: known.kind,
 				here: false,
 				members: [],
 			};
@@ -305,12 +339,6 @@ function poolModels(here: readonly PoolModel[], members: readonly PoolMember[]):
 		}
 	}
 	return [...models.values()].sort((a, b) => a.name.localeCompare(b.name));
-}
-
-/** The models a task can be assigned on the pool, as an endpoint lists them. */
-export async function listPoolModels(): Promise<EndpointModelsResult> {
-	const [here, members] = await Promise.all([installedPoolModels(), readMembers()]);
-	return { ok: true, models: poolModels(here, members).map(({ id }) => ({ id })) };
 }
 
 function memberReport({ remoteId, name, answer }: PoolMember): PoolMemberReport {
@@ -341,7 +369,7 @@ export async function getPoolReport(jobs: number): Promise<PoolReport> {
 	return {
 		share: settings.share,
 		onBattery: isOnBattery(),
-		holdOnBattery: getSettingsStore().get('localModelsHoldOnBattery', true) !== false,
+		holdOnBattery: holdsBackgroundWorkOnBattery(),
 		jobs,
 		members: members.map(memberReport),
 		models: poolModels(here, members),

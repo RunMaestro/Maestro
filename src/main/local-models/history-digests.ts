@@ -51,7 +51,7 @@ import { getPrompt } from '../prompt-manager';
 import type { SafeSendFn } from '../utils/safe-send';
 import { captureException } from '../utils/sentry';
 import { getConfiguredLocalModelEndpoints } from './endpoint-service';
-import { isHeldOnBattery } from './battery-hold';
+import { isHeldOnBattery } from './pool/pool-router';
 import { readLocalModelAssignments, sourceForAssignment, type LocalModelSource } from './sources';
 import { clearLocalTaskNotice, reportLocalTaskUnavailable } from './task-notices';
 import {

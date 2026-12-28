@@ -54,7 +54,9 @@ import type { HistoryEntry } from '../../shared/types';
 import { logger } from '../utils/logger';
 import { captureException } from '../utils/sentry';
 import { whenPowerMayHaveChanged } from '../power-source';
-import { BATTERY_HOLD_REASON, isLocalWorkHeldOnBattery } from './battery-hold';
+import { BATTERY_HOLD_REASON } from './battery-hold';
+import { isInstalled } from './model-store';
+import { isHeldOnBattery, poolModelHolders } from './pool/pool-router';
 import {
 	onDirectorNotesArchived,
 	readDirectorNotesArchive,
@@ -162,7 +164,7 @@ export interface SemanticIndexerDeps {
 	/** Resolves when no interactive task is running. */
 	whenInteractiveIdle: () => Promise<void>;
 	/** Whether indexing on this source waits for power now. Defaults to never. */
-	isHeldOnBattery?: (source: LocalModelSource) => boolean;
+	isHeldOnBattery?: (source: LocalModelSource) => Promise<boolean>;
 	/** Resolves when the power source may have changed, or `signal` fires. */
 	whenPowerMayHaveChanged?: (signal: AbortSignal) => Promise<void>;
 	/** Give the event loop a turn. Defaults to `setImmediate`. */
@@ -618,12 +620,12 @@ export class SemanticIndexer {
 
 	/** Hold the pass while this computer is on battery. A search embeds its own query and never waits. */
 	private async waitForPower(signal: AbortSignal, modelId: string): Promise<void> {
-		const { isHeldOnBattery, whenPowerMayHaveChanged: whenChanged } = this.deps;
-		if (!isHeldOnBattery || !whenChanged) return;
+		const { isHeldOnBattery: isHeld, whenPowerMayHaveChanged: whenChanged } = this.deps;
+		if (!isHeld || !whenChanged) return;
 		for (;;) {
 			this.throwIfStopped(signal, modelId);
 			const source = this.deps.resolveSource();
-			if (!source || !isHeldOnBattery(source)) return;
+			if (!source || !(await isHeld(source))) return;
 			if (this.progress.reason !== BATTERY_HOLD_REASON) {
 				this.setState('paused', BATTERY_HOLD_REASON);
 			}
@@ -669,7 +671,16 @@ export class SemanticIndexer {
 
 			const slice = texts.slice(start, start + INDEX_BATCH_CHUNKS);
 			const beganAt = (this.deps.now ?? Date.now)();
-			const result = await this.deps.embed(slice, signal);
+			let result = await this.deps.embed(slice, signal);
+			// A pool member offered to take it and then did not: wait, and ask again.
+			while (result.status === 'unavailable' && result.code === 'held-on-battery') {
+				this.setState('paused', BATTERY_HOLD_REASON);
+				await this.deps.whenPowerMayHaveChanged?.(signal);
+				await this.waitForPower(signal, modelId);
+				this.throwIfStopped(signal, modelId);
+				this.setState('indexing');
+				result = await this.deps.embed(slice, signal);
+			}
 			if (result.status === 'off') throw new PassStopped('off');
 			if (result.status === 'cancelled') throw new PassStopped('idle');
 			if (result.status === 'unavailable') throw new PassStopped('unavailable', result.reason);
@@ -827,10 +838,14 @@ export function resolveSemanticIndexSource(): LocalModelSource | null {
  * (`text-chunker-host`): parsing it and running its BPE over a long text took
  * hundreds of milliseconds of main-thread time per source. An endpoint model's
  * tokenizer is not visible to this process, so its text is estimated at about
- * four characters a token, which is cheap enough to run inline.
+ * four characters a token, which is cheap enough to run inline. So is the text of
+ * a model only another computer in the Maestro Pool has: its tokenizer is there.
  */
 export async function resolveSemanticChunkBudget(source: LocalModelSource): Promise<ChunkBudget> {
-	if (source.type === 'endpoint') {
+	const elsewhere =
+		source.type === 'endpoint' ||
+		(!(await isInstalled(source.modelId)) && (await poolModelHolders(source.modelId)).length > 0);
+	if (elsewhere) {
 		return inlineChunkBudget(estimateTokenCount, CHUNK_TARGET_TOKENS);
 	}
 	const installed = await resolveInstalledEncoder(source.modelId, 'embedding', CONSUMER_ID);
@@ -925,6 +940,7 @@ export function startSemanticIndexer(options: StartSemanticIndexerOptions): Sema
 				texts,
 				mode: 'document',
 				background: true,
+				waitsForPower: true,
 				signal,
 			}),
 		store: getEmbeddingStore,
@@ -940,7 +956,7 @@ export function startSemanticIndexer(options: StartSemanticIndexerOptions): Sema
 		],
 		isInteractiveBusy: isInteractiveLocalTaskRunning,
 		whenInteractiveIdle: whenNoInteractiveLocalTask,
-		isHeldOnBattery: isLocalWorkHeldOnBattery,
+		isHeldOnBattery,
 		whenPowerMayHaveChanged,
 	});
 

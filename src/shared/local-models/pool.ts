@@ -1,11 +1,10 @@
 /**
- * Maestro Pool: the user's own desktops answering each other's background text
- * tasks with the SAME local model.
+ * Maestro Pool: the user's own desktops running each other's local models.
  *
- * The pool is a built-in endpoint (`maestro-pool`), the way the Maestro model
- * server is, so a task is assigned to it with the spelling every endpoint has
- * (`endpoint:maestro-pool:<catalog id>`). It is a source the user picks by name,
- * never a fallback: a task on a plain local model stays on this machine.
+ * The pool is not a source a task is assigned to. It is where a LOCAL model runs:
+ * whatever runs a catalog model asks `runLocalInference()` (`pool-router.ts`),
+ * which answers from this computer or from a member that has the same file. So a
+ * new feature that uses a local model is on the pool with no code of its own.
  *
  * Three rules hold everywhere:
  * - **Own machines only.** The members are SSH remotes the user added one by
@@ -20,7 +19,13 @@
  */
 
 import { isPairedStationRemoteId } from '../executionTarget';
+import type { LocalModelKind } from './types';
 
+/**
+ * The pool's name in usage records: a run a member did is filed under it. An
+ * assignment once named it too, and that spelling now reads as the plain local
+ * model (`parseLocalModelAssignment`).
+ */
 export const POOL_ENDPOINT_ID = 'maestro-pool';
 export const POOL_NAME = 'Maestro Pool';
 
@@ -108,8 +113,8 @@ export function parsePoolSettingsChange(value: unknown): PoolSettingsChange | nu
 
 export const POOL_OFFER_REQUEST = 'pool_offer';
 export const POOL_OFFER_RESULT = 'pool_offer_result';
-export const POOL_GENERATE_REQUEST = 'pool_generate';
-export const POOL_GENERATE_RESULT = 'pool_generate_result';
+export const POOL_RUN_REQUEST = 'pool_run';
+export const POOL_RUN_RESULT = 'pool_run_result';
 export const POOL_CANCEL_REQUEST = 'pool_cancel';
 export const POOL_CANCEL_RESULT = 'pool_cancel_result';
 
@@ -119,13 +124,16 @@ export const POOL_JOB_TIMEOUT_MS = 10 * 60_000;
 /** How many jobs a machine takes at once: one running and one waiting for it. */
 export const POOL_MAX_JOBS = 2;
 
-/** The largest prompt plus system prompt a member accepts, in characters. */
-export const POOL_MAX_PROMPT_CHARS = 1_000_000;
+/** The most text one job may carry (a prompt with its system prompt, or every text to embed), in characters. */
+export const POOL_MAX_TEXT_CHARS = 1_000_000;
+
+/** The longest clip one job may carry, in base64 characters: about 15 minutes of speech. */
+export const POOL_MAX_AUDIO_CHARS = 40_000_000;
 
 /** One model a member can run. */
 export interface PoolOfferedModel {
 	id: string;
-	/** SHA-256 of the model file, so two builds that share an id never count as the same model. */
+	/** One hash over every file of the model, so two builds that share an id never count as the same model. */
 	digest: string;
 	/** Already in memory, so a job skips the cold load. */
 	loaded: boolean;
@@ -141,17 +149,44 @@ export interface PoolOffer {
 	models: PoolOfferedModel[];
 }
 
+/** One call to a local model, as it is sent to another machine. `kind` is the kind of model it needs. */
+export type PoolWork =
+	| {
+			kind: 'text-gen';
+			prompt: string;
+			system?: string;
+			maxTokens: number;
+			temperature: number;
+			jsonSchema?: Record<string, unknown>;
+			contextTokens?: number;
+	  }
+	| { kind: 'embedding'; mode: 'query' | 'document'; texts: string[] }
+	| { kind: 'classifier'; text: string }
+	/** `audio` is a base64 16-bit mono WAV. */
+	| { kind: 'stt'; audio: string; language?: string; vocabulary?: string[] };
+
+/** What a {@link PoolWork} of the same kind answers. */
+export type PoolOutput =
+	| { kind: 'text-gen'; text: string; tokensIn?: number; tokensOut?: number }
+	/** `vectors` is base64 little-endian float32, one row of `dimensions` numbers per text. */
+	| { kind: 'embedding'; vectors: string; dimensions: number }
+	| { kind: 'classifier'; label: string; score: number; flagged: boolean; chunks: number }
+	| { kind: 'stt'; text: string };
+
+/** The kinds of model the pool runs. Live speech, wake words and voices stay on the computer in use. */
+export const POOL_MODEL_KINDS: readonly LocalModelKind[] = Object.freeze([
+	'text-gen',
+	'embedding',
+	'classifier',
+	'stt',
+] satisfies PoolWork['kind'][]);
+
 export interface PoolJob {
 	/** Made by the caller, so it can cancel the job. */
 	jobId: string;
 	model: string;
 	digest: string;
-	prompt: string;
-	system?: string;
-	maxTokens: number;
-	temperature: number;
-	jsonSchema?: Record<string, unknown>;
-	contextTokens?: number;
+	work: PoolWork;
 }
 
 /** Why a member did not answer. Every one but `cancelled` sends the caller to the next member. */
@@ -169,7 +204,7 @@ export const POOL_REFUSALS = [
 export type PoolRefusal = (typeof POOL_REFUSALS)[number];
 
 export type PoolJobReply =
-	| { ok: true; text: string; tokensIn?: number; tokensOut?: number }
+	| { ok: true; output: PoolOutput }
 	| { ok: false; refusal: PoolRefusal; message: string };
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -204,45 +239,109 @@ export function parsePoolOffer(value: unknown): PoolOffer | null {
 	};
 }
 
+function isTextList(value: unknown): value is string[] {
+	return Array.isArray(value) && value.every((entry) => typeof entry === 'string');
+}
+
+/** Whether a call is small enough to send. One that is not runs on the machine that has it. */
+export function poolWorkFits(work: PoolWork): boolean {
+	switch (work.kind) {
+		case 'text-gen':
+			return work.prompt.length + (work.system?.length ?? 0) <= POOL_MAX_TEXT_CHARS;
+		case 'embedding':
+			return work.texts.reduce((sum, text) => sum + text.length, 0) <= POOL_MAX_TEXT_CHARS;
+		case 'classifier':
+			return work.text.length <= POOL_MAX_TEXT_CHARS;
+		case 'stt':
+			return work.audio.length <= POOL_MAX_AUDIO_CHARS;
+	}
+}
+
+function parsePoolWork(value: unknown): PoolWork | null {
+	const raw = asRecord(value);
+	switch (raw?.kind) {
+		case 'text-gen': {
+			if (!isText(raw.prompt) || !isPositiveInteger(raw.maxTokens)) return null;
+			if (raw.system !== undefined && typeof raw.system !== 'string') return null;
+			const jsonSchema = raw.jsonSchema === undefined ? undefined : asRecord(raw.jsonSchema);
+			if (jsonSchema === null) return null;
+			if (raw.contextTokens !== undefined && !isPositiveInteger(raw.contextTokens)) return null;
+			const temperature = raw.temperature ?? 0;
+			if (typeof temperature !== 'number' || !Number.isFinite(temperature) || temperature < 0) {
+				return null;
+			}
+			return {
+				kind: 'text-gen',
+				prompt: raw.prompt,
+				...(raw.system ? { system: raw.system } : {}),
+				maxTokens: raw.maxTokens,
+				temperature,
+				...(jsonSchema ? { jsonSchema } : {}),
+				...(raw.contextTokens !== undefined ? { contextTokens: raw.contextTokens } : {}),
+			};
+		}
+		case 'embedding':
+			if (raw.mode !== 'query' && raw.mode !== 'document') return null;
+			if (!isTextList(raw.texts) || raw.texts.length === 0) return null;
+			return { kind: 'embedding', mode: raw.mode, texts: raw.texts };
+		case 'classifier':
+			return typeof raw.text === 'string' ? { kind: 'classifier', text: raw.text } : null;
+		case 'stt':
+			if (!isText(raw.audio)) return null;
+			if (raw.language !== undefined && !isText(raw.language)) return null;
+			if (raw.vocabulary !== undefined && !isTextList(raw.vocabulary)) return null;
+			return {
+				kind: 'stt',
+				audio: raw.audio,
+				...(raw.language ? { language: raw.language } : {}),
+				...(raw.vocabulary ? { vocabulary: raw.vocabulary } : {}),
+			};
+		default:
+			return null;
+	}
+}
+
 /** A job another machine sent, read as untrusted input. Null when it cannot be run. */
 export function parsePoolJob(value: unknown): PoolJob | null {
 	const raw = asRecord(value);
 	if (!raw || !isText(raw.jobId) || !isText(raw.model) || !isText(raw.digest)) return null;
-	if (!isText(raw.prompt) || !isPositiveInteger(raw.maxTokens)) return null;
-	if (raw.system !== undefined && typeof raw.system !== 'string') return null;
-	const system = raw.system as string | undefined;
-	if (raw.prompt.length + (system?.length ?? 0) > POOL_MAX_PROMPT_CHARS) return null;
-	const jsonSchema = raw.jsonSchema === undefined ? undefined : asRecord(raw.jsonSchema);
-	if (jsonSchema === null) return null;
-	if (raw.contextTokens !== undefined && !isPositiveInteger(raw.contextTokens)) return null;
-	const temperature = raw.temperature ?? 0;
-	if (typeof temperature !== 'number' || !Number.isFinite(temperature) || temperature < 0) {
-		return null;
+	const work = parsePoolWork(raw.work);
+	if (!work || !poolWorkFits(work)) return null;
+	return { jobId: raw.jobId, model: raw.model, digest: raw.digest, work };
+}
+
+function parsePoolOutput(value: unknown): PoolOutput | null {
+	const raw = asRecord(value);
+	switch (raw?.kind) {
+		case 'text-gen':
+			if (typeof raw.text !== 'string') return null;
+			return {
+				kind: 'text-gen',
+				text: raw.text,
+				...(typeof raw.tokensIn === 'number' ? { tokensIn: raw.tokensIn } : {}),
+				...(typeof raw.tokensOut === 'number' ? { tokensOut: raw.tokensOut } : {}),
+			};
+		case 'embedding':
+			if (typeof raw.vectors !== 'string' || !isPositiveInteger(raw.dimensions)) return null;
+			return { kind: 'embedding', vectors: raw.vectors, dimensions: raw.dimensions };
+		case 'classifier': {
+			const { label, score, flagged, chunks } = raw;
+			if (!isText(label) || typeof flagged !== 'boolean' || !isPositiveInteger(chunks)) return null;
+			if (typeof score !== 'number' || !(score >= 0 && score <= 1)) return null;
+			return { kind: 'classifier', label, score, flagged, chunks };
+		}
+		case 'stt':
+			return typeof raw.text === 'string' ? { kind: 'stt', text: raw.text } : null;
+		default:
+			return null;
 	}
-	return {
-		jobId: raw.jobId,
-		model: raw.model,
-		digest: raw.digest,
-		prompt: raw.prompt,
-		...(system ? { system } : {}),
-		maxTokens: raw.maxTokens,
-		temperature,
-		...(jsonSchema ? { jsonSchema } : {}),
-		...(raw.contextTokens !== undefined ? { contextTokens: raw.contextTokens as number } : {}),
-	};
 }
 
 /** A member's answer to a job, read as untrusted input. */
 export function parsePoolJobReply(value: unknown): PoolJobReply {
 	const raw = asRecord(value);
-	if (raw?.ok === true && typeof raw.text === 'string') {
-		return {
-			ok: true,
-			text: raw.text,
-			...(typeof raw.tokensIn === 'number' ? { tokensIn: raw.tokensIn } : {}),
-			...(typeof raw.tokensOut === 'number' ? { tokensOut: raw.tokensOut } : {}),
-		};
-	}
+	const output = raw?.ok === true ? parsePoolOutput(raw.output) : null;
+	if (output) return { ok: true, output };
 	const refusal = POOL_REFUSALS.find((candidate) => candidate === raw?.refusal) ?? 'failed';
 	return {
 		ok: false,
@@ -335,6 +434,7 @@ export interface PoolMemberReport {
 export interface PoolModelReport {
 	id: string;
 	name: string;
+	kind: LocalModelKind;
 	/** Downloaded on this machine. */
 	here: boolean;
 	/** Names of the members that hold the same file. */

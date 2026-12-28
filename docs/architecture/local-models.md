@@ -4496,36 +4496,57 @@ configuration adds to it, which is why the floor is not lower.
 
 ## Maestro Pool
 
-The user's own desktops run background text tasks for each other. The pool is a built-in endpoint,
-`maestro-pool`, next to `maestro-server`: assignments store `endpoint:maestro-pool:<catalog id>`.
+The user's own desktops run local models for each other. The pool is not a source that a task is
+assigned to. It is where a local model runs, and `runLocalInference()` is the one place that decides.
+The four services that run a catalog model call it: `generateText()`, `embedTexts()`,
+`classifyText()` and `transcribeSpeech()`. Everything above them (tasks, Model Map slots, screens,
+the local judge, search, plugins, the voice Brain) is on the pool with no code of its own.
+
+```mermaid
+flowchart LR
+	F[Any task, screen or plugin] --> S[Service: text, embedding, classifier, speech]
+	S --> R{runLocalInference}
+	R -->|no member, or plugged in with the model| H["*Here function on this computer"]
+	R -->|otherwise| M[Best plugged-in member with the same files]
+	M -->|refused or lost| R
+	M --> L[runPoolJob on the member] --> H2["*Here function on that computer"]
+```
 
 | File                                                   | Holds                                                                |
 | ------------------------------------------------------ | -------------------------------------------------------------------- |
 | `src/shared/local-models/pool.ts`                      | The setting, the wire shapes and their parsers, the ranking          |
 | `src/main/local-models/pool/pool-host.ts`              | The lending side: the offer, running a job, cancelling it            |
-| `src/main/local-models/pool/pool-router.ts`            | The borrowing side: `runOnPool()`, readiness, the model list, report |
+| `src/main/local-models/pool/pool-router.ts`            | The borrowing side: `runLocalInference()`, who holds a model, report |
 | `src/main/local-models/pool/pool-connections.ts`       | Connections to members                                               |
-| `src/main/web-server/handlers/messageHandlers/pool.ts` | `pool_offer`, `pool_generate`, `pool_cancel`                         |
+| `src/main/web-server/handlers/messageHandlers/pool.ts` | `pool_offer`, `pool_run`, `pool_cancel`                              |
 | `src/main/power-source.ts`                             | On battery or not, and waiting for a change                          |
 | `src/main/local-models/battery-hold.ts`                | Whether background work waits for power                              |
 
 Rules the code keeps:
 
-- **The same model means the same file.** An offer carries the SHA-256 of each GGUF. A job carries it
-  too, and the lender checks it again.
+- **The same model means the same file.** An offer carries one SHA-256 over every file of the
+  model. A job carries it too, and the lender checks it again.
+- **A new consumer calls a service, never an engine.** A direct call to `getLocalTextEngine()` or
+  another engine pool skips the pool. The `*Here` functions (`generateTextHere()` and its siblings)
+  skip it on purpose: they are what a lender runs, so a lent job is never lent on.
+- **A person does not wait for a sleeping computer.** A call that can run here gives members one
+  second to answer. A member that fails a job loses its cached offer.
 - **The lender decides last.** Offers are cached for 15 seconds, so a member can unplug after it
   offered. `runPoolJob()` checks sharing, battery and load itself and refuses; the caller goes to the
   next member.
 - **Only this boot's CLI secret opens the pool** (`client.cli`). Reading it takes a login on that
   machine, which SSH provides. A paired device holds a narrower grant and is refused, and
   `parsePoolSettings()` drops a paired station from the members.
-- **No substitution.** `runOnPool()` throws when no machine can run the model. It has no path to
+- **No substitution.** `runLocalInference()` throws when no machine can run the model. It has no path to
   another model or to a cloud provider.
 - **Sharing is per machine.** `PoolSettings` live in `local-models-pool.json` in the data folder
   (`pool-settings.ts`), never in the settings file: that file can sit in a Storage Location several
   desktops share. The card and the CLI both change it through `changePoolSettings()`.
-- **`runsOnPool` is per task** in `LOCAL_MODEL_TASKS`. `localModelAssignmentProblem()` refuses the
-  rest, and the task router refuses them again for a hand-edited setting.
+- **Adding a member is the consent.** It covers every local model call, dictated audio included, so
+  the card and the user docs say so. `share` off and no members is the default, and then nothing is
+  asked.
+- **`endpoint:maestro-pool:<id>` is an old spelling.** `parseLocalModelAssignment()` reads it as
+  `local:<id>`. The id `maestro-pool` stays in usage records, for a run a member did.
 - **Its own connections.** The pool borrows Federation's client when a remote is connected. It opens
   its own otherwise, so it works with hosted agents off. Dials run one at a time, a quiet connection
   closes after five minutes, and the SSH and WebSocket code loads on the first dial. Every use compares
@@ -4539,12 +4560,16 @@ Rules the code keeps:
 An older build or a headless host does not know the messages, and the client reads that as
 `unsupported`.
 
-Agents do not run on the pool, and one request never spreads over two machines.
+Three things stay on the computer in use. Live voice (streaming speech, the wake phrase, spoken
+replies) leases an engine directly, because it cannot wait for a network. Agents and Auto Run on the
+model server hold a long streaming HTTP request, which `pool_run` does not carry. One request never
+spreads over two machines.
 
 The battery hold covers Computer History digests and the semantic index. A held digest stays in the
 scheduler's queue, whose cap of 24 is six hours of them. That includes one a member offered to take
-and then refused: pool work sent with `waitsForPower` that comes home on battery fails as
-`held-on-battery` (`text-gen.ts`), and the scheduler puts it back. No other task sends it. Director's
+and then refused: work sent with `waitsForPower` that comes home on battery fails as
+`held-on-battery` (`pool-router.ts`). The scheduler puts the digest back, and the index waits and
+embeds the same slice again. No other task sends it. Director's
 Notes is not held: a person waits for it. A refusal check is not held either: nothing asks it again.
 
 ## Curated text models and load checks

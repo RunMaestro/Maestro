@@ -72,7 +72,6 @@ import {
 	type LocalModelTaskId,
 	type SystemOneTaskId,
 	type SystemOneTaskInputs,
-	poolTaskRefusal,
 } from '../../shared/local-models/tasks';
 import type { LocalModelRun, LocalModelRunSourceType } from '../../shared/stats-types';
 import { getStatsDB } from '../stats/singleton';
@@ -146,8 +145,8 @@ export interface LocalTaskInput extends LocalTaskAttribution {
 	background?: boolean;
 	/**
 	 * The caller runs this again later when it is held on battery (a Computer
-	 * History digest). Without it a pool job that finds no other computer runs
-	 * here. In-process callers only.
+	 * History digest). Without it a call no other computer took runs here.
+	 * In-process callers only.
 	 */
 	waitsForPower?: boolean;
 	/**
@@ -169,6 +168,8 @@ export type LocalTaskResult =
 			durationMs: number;
 			tokensIn?: number;
 			tokensOut?: number;
+			/** The Maestro Pool member that ran it. Absent when this computer did. */
+			ranOn?: string;
 	  }
 	| LocalTaskUnavailable
 	| { status: 'cancelled'; source: LocalModelSource };
@@ -197,6 +198,8 @@ export interface EmbeddingTaskInput extends LocalTaskAttribution {
 	 * holds itself up.
 	 */
 	background?: boolean;
+	/** The caller runs this again later when it is held on battery (see {@link LocalTaskInput}). */
+	waitsForPower?: boolean;
 }
 
 /**
@@ -283,9 +286,10 @@ export async function runLocalTask(
 	requireTaskNeed(taskId, 'text-gen', 'runLocalTask');
 	const verdict = await runThroughAssignment(
 		taskId,
-		(source) =>
+		(source, onMember) =>
 			generateText({
 				source,
+				onMember,
 				prompt: input.prompt,
 				maxTokens: input.maxTokens ?? DEFAULT_TASK_MAX_TOKENS,
 				...(input.system !== undefined ? { system: input.system } : {}),
@@ -321,6 +325,7 @@ export async function runLocalTask(
 		durationMs,
 		...(result.tokensIn !== undefined ? { tokensIn: result.tokensIn } : {}),
 		...(result.tokensOut !== undefined ? { tokensOut: result.tokensOut } : {}),
+		...(verdict.ranOn ? { ranOn: verdict.ranOn } : {}),
 	};
 }
 
@@ -337,9 +342,11 @@ export async function runEmbeddingTask(
 	requireTaskNeed(taskId, 'embedding', 'runEmbeddingTask');
 	const verdict = await runThroughAssignment(
 		taskId,
-		(source) =>
+		(source, onMember) =>
 			embedTexts(source, input.texts, {
 				mode: input.mode,
+				onMember,
+				...(input.waitsForPower === true ? { waitsForPower: true } : {}),
 				...(input.signal ? { signal: input.signal } : {}),
 			}),
 		{ agentId: input.agentId, background: input.background === true }
@@ -377,7 +384,11 @@ export async function runClassifierTask(
 	}
 	const verdict = await runThroughAssignment(
 		taskId,
-		(source) => classifyText(source, input.text, input.signal ? { signal: input.signal } : {}),
+		(source, onMember) =>
+			classifyText(source, input.text, {
+				onMember,
+				...(input.signal ? { signal: input.signal } : {}),
+			}),
 		{
 			agentId: input.agentId,
 			...(input.localModelId
@@ -484,8 +495,9 @@ export async function runSpeechToTextTask(
 	requireTaskNeed(taskId, 'stt', 'runSpeechToTextTask');
 	const verdict = await runThroughAssignment(
 		taskId,
-		(source) =>
+		(source, onMember) =>
 			transcribeSpeech(source, input.audio, input.sampleRate, {
+				onMember,
 				...(input.signal ? { signal: input.signal } : {}),
 				...(input.vocabulary ? { vocabulary: input.vocabulary } : {}),
 			}),
@@ -795,7 +807,7 @@ interface AssignedRunOptions<T> extends LocalTaskAttribution {
 type AssignedVerdict<T> =
 	| { status: 'off' }
 	| { status: 'use-provider' }
-	| { status: 'ok'; value: T; source: LocalModelSource; durationMs: number }
+	| { status: 'ok'; value: T; source: LocalModelSource; durationMs: number; ranOn?: string }
 	| LocalTaskUnavailable
 	| { status: 'cancelled'; source: LocalModelSource };
 
@@ -835,7 +847,7 @@ function endInteractiveCall(): void {
  */
 async function runThroughAssignment<T>(
 	taskId: LocalModelTaskId,
-	call: (source: LocalModelSource) => Promise<T>,
+	call: (source: LocalModelSource, onMember: (name: string) => void) => Promise<T>,
 	options: AssignedRunOptions<T> = {}
 ): Promise<AssignedVerdict<T>> {
 	const { metrics, background = false, agentId } = options;
@@ -850,19 +862,6 @@ async function runThroughAssignment<T>(
 	}
 	const source = sourceForAssignment(assignment);
 	if (!source) return { status: assignment.type === 'off' ? 'off' : 'use-provider' };
-	// Checked here too: a hand-edited setting or an override skips the picker.
-	if (
-		source.type === 'endpoint' &&
-		source.endpointId === POOL_ENDPOINT_ID &&
-		!LOCAL_MODEL_TASKS[taskId].runsOnPool
-	) {
-		return {
-			status: 'unavailable',
-			source,
-			reason: poolTaskRefusal(taskId),
-			code: 'endpoint-unsupported',
-		};
-	}
 
 	const startedAt = Date.now();
 	const span = beginSleepAwareSpan();
@@ -871,17 +870,21 @@ async function runThroughAssignment<T>(
 		outcome: LocalModelRun['outcome'],
 		extra: RunRecordExtra
 	): void => recordRun(taskId, source, startedAt, durationMs, outcome, { ...extra, agentId });
+	let ranOn: string | undefined;
 	if (!background) interactiveInFlight++;
 	try {
-		const value = await call(source);
+		const value = await call(source, (name) => {
+			ranOn = name;
+		});
 		const measured = metrics?.(value) ?? {};
 		const durationMs = measured.durationMs ?? sleepAwareElapsedMs(span);
 		record(durationMs, 'ok', {
 			tokensIn: measured.tokensIn,
 			tokensOut: measured.tokensOut,
 			onModelServer: measured.onModelServer,
+			onMember: ranOn !== undefined,
 		});
-		return { status: 'ok', value, source, durationMs };
+		return { status: 'ok', value, source, durationMs, ...(ranOn ? { ranOn } : {}) };
 	} catch (error) {
 		const durationMs = sleepAwareElapsedMs(span);
 		// A local model fails with an endpoint error only when the model server
@@ -981,6 +984,8 @@ interface RunRecordExtra extends LocalTaskAttribution {
 	tokensOut?: number;
 	/** The Maestro model server answered a call that named a local model. */
 	onModelServer?: boolean;
+	/** A Maestro Pool member ran it. Filed under the pool: none of it was this computer's work. */
+	onMember?: boolean;
 }
 
 /**
@@ -1019,15 +1024,20 @@ function recordRun(
 		if (!isStatsCollectionEnabled(getSettingsStore())) return;
 		const db = getStatsDB();
 		if (!db.isReady()) return;
-		const sourceType = localModelRunSourceType(source, extra.onModelServer);
+		const sourceType = extra.onMember
+			? 'endpoint'
+			: localModelRunSourceType(source, extra.onModelServer);
+		const endpointId = extra.onMember
+			? POOL_ENDPOINT_ID
+			: source.type === 'endpoint' && sourceType === 'endpoint'
+				? source.endpointId
+				: undefined;
 		db.recordLocalModelRun({
 			taskId,
 			sourceType,
 			modelId: source.type === 'local' ? source.modelId : source.model,
 			// The server is named by its source type; only a saved endpoint has an id to keep.
-			...(source.type === 'endpoint' && sourceType === 'endpoint'
-				? { endpointId: source.endpointId }
-				: {}),
+			...(endpointId ? { endpointId } : {}),
 			...(extra.agentId ? { agentId: extra.agentId } : {}),
 			startedAt,
 			durationMs,

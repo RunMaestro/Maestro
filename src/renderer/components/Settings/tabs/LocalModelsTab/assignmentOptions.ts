@@ -20,8 +20,8 @@
  *   (`endpointServesNeed`). Endpoints do not report a model's kind, so every
  *   listed model is offered and readiness names a wrong pick.
  *
- * - Models on the Maestro Pool, only for a task that may leave this computer
- *   (`runsOnPool`) and once the pool has a member.
+ * - Local models of an accepted kind that only another computer in the Maestro
+ *   Pool has. They are ordinary local models: where one runs is not a choice.
  *
  * A `localFirst` task (model routing) treats System One as one router among
  * several, so its picker reads differently: local models first, in the order
@@ -41,6 +41,7 @@
 
 import type { LocalModelListing } from '../../../../../main/local-models/service';
 import type { LocalModelEndpoint } from '../../../../../shared/local-models/endpoints';
+import { formatNameList } from '../../../../../shared/formatters';
 import { getLocalModel } from '../../../../../shared/local-models/model-catalog';
 import {
 	modelRouterKind,
@@ -79,7 +80,7 @@ import {
 	type ModelMapRole,
 	type ModelMapSlot,
 } from '../../../../../shared/local-models/model-map';
-import { POOL_ENDPOINT_ID, POOL_NAME } from '../../../../../shared/local-models/pool';
+import { POOL_NAME, type PoolModelReport } from '../../../../../shared/local-models/pool';
 import { LOCAL_MODEL_ROLE_LABELS } from '../../../../../shared/local-models/library';
 import type { EndpointModelsState } from '../../../../hooks/localModels';
 
@@ -107,6 +108,8 @@ export interface AssignmentOptionSources {
 	systemOneEngine?: SystemOneEngineChoice;
 	/** Whether that engine's numbers are calibrated, from its report. Absent, the engine decides. */
 	systemOneCalibrated?: boolean;
+	/** Models only other computers in the Maestro Pool have, from `usePoolModels()`. */
+	poolModels?: readonly PoolModelReport[];
 	/** The Model Map in force, so each slot option names what it runs on. */
 	modelMap?: ModelMap;
 }
@@ -170,7 +173,6 @@ function unlistedLabel(
 		return `${source} (${getLocalModel(assignment.modelId) ? 'not installed' : 'not in catalog'})`;
 	}
 	if (assignment.type === 'endpoint') {
-		if (assignment.endpointId === POOL_ENDPOINT_ID) return `${source} (not offered now)`;
 		const endpoint = endpoints.find((candidate) => candidate.id === assignment.endpointId);
 		if (!endpoint) return `${source} (endpoint removed)`;
 		return `${source} (${endpoint.enabled ? 'not listed' : 'disabled'})`;
@@ -254,6 +256,14 @@ export function buildAssignmentOptionGroups(
 	if (localOptions.length > 0) {
 		groups.push({ label: LOCAL_MODELS_GROUP_LABEL, options: localOptions });
 	}
+	const poolOptions = (sources.poolModels ?? [])
+		.filter(
+			({ id, kind }) => taskAcceptsLocalKind(task, kind) && isLocalModelOfferedForTask(task.id, id)
+		)
+		.map(({ id, name, members }) =>
+			option({ type: 'local', modelId: id }, `${name} (on ${formatNameList(members, 'or')})`)
+		);
+	if (poolOptions.length > 0) groups.push({ label: POOL_NAME, options: poolOptions });
 
 	if (endpointServesNeed(task.needs)) {
 		for (const endpoint of sources.endpoints) {
@@ -264,16 +274,6 @@ export function buildAssignmentOptionGroups(
 			if (options.length > 0) groups.push({ label: endpoint.name, options });
 		}
 	}
-	if (task.runsOnPool) {
-		const options = listedModelIds(sources.endpointModels[POOL_ENDPOINT_ID]).map((model) =>
-			option(
-				{ type: 'endpoint', endpointId: POOL_ENDPOINT_ID, model },
-				getLocalModel(model)?.displayName ?? model
-			)
-		);
-		if (options.length > 0) groups.push({ label: POOL_NAME, options });
-	}
-
 	// Last for a local-first task: an engine is one option among several there.
 	if (systemOneOption && localFirst) {
 		groups.push({ label: SYSTEM_ONE_GROUP_LABEL, options: [systemOneOption] });
@@ -313,8 +313,6 @@ export function buildModelMapSlotOptionGroups(
 		current,
 		sources
 	)) {
-		// A slot serves tasks that may not leave this computer (`modelMapSlotProblem`).
-		if (group.label === POOL_NAME) continue;
 		if (group.label === null) {
 			// The head: Off and the slots themselves are not choices for a slot.
 			// What is left is a current source no other group covers.

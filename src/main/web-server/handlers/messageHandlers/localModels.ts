@@ -362,7 +362,7 @@ export function handleLocalModelsRunTask(
 /**
  * Handle local_models_score_injection - one text through the installed
  * prompt-injection classifiers (`maestro-cli models screen`), whatever the
- * task is assigned to, so the text stays on this machine. "None installed" and
+ * task is assigned to, so the text stays on the user's own machines. "None installed" and
  * "could not run" ride in `result`; only a bad request is an error.
  */
 export function handleLocalModelsScoreInjection(
