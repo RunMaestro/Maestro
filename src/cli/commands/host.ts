@@ -615,7 +615,7 @@ export async function hostPianola(
 		options,
 		{ enabled },
 		enabled
-			? 'Pianola on this host is on: it answers finished turns of agents covered by a driving Pianola scope.'
+			? 'Pianola on this host is on: it decides finished turns of agents covered by a driving Pianola scope, and answers only where the provider holds the chat to read-only.'
 			: 'Pianola on this host is off: finished turns wait for a connected desktop, or for you.'
 	);
 }

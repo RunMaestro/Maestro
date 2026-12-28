@@ -86,6 +86,11 @@ describe('remote method inventory', () => {
 		expect(isRemoteSettingWritable('pianolaJudgeAnswers')).toBe(false);
 	});
 
+	it('keeps who reads finished turns, and whether a host answers them, out of generic web writes', () => {
+		expect(isRemoteSettingWritable('pianolaReader')).toBe(false);
+		expect(isRemoteSettingWritable('hostPianolaEnabled')).toBe(false);
+	});
+
 	it('blocks remote settings:set writes to crewSettings so desktop-only path overrides cannot be bypassed', () => {
 		expect(isRemoteSettingWritable('crewSettings')).toBe(false);
 		expect(isRemoteSettingWritable('crewSettingsOverride')).toBe(false);

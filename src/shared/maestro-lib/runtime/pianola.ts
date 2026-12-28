@@ -5,6 +5,8 @@
  * Off by default (`hostPianolaEnabled` in the host's own settings, `maestro-cli host pianola on`),
  * because each answer starts another turn that nobody may be watching. An agent still has to be
  * covered by an enabled, driving Pianola scope in `<userDataDir>/maestro-pianola-supervisor.json`.
+ * It sends only to a turn that stays read-only: no guard here can stop a step while a turn runs.
+ * Any other answer is left to the person.
  * While it is on, the host marks every agent it drives (`AgentRecord.hostPianolaDrives`), and a
  * connected desktop leaves those turns alone so the two never answer the same turn.
  */
@@ -14,6 +16,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
 
+import { resolveTabPermissionMode } from '../../agentMetadata';
 import { runsOverSsh } from '../../executionTarget';
 import { estimateTokenCount } from '../../formatters';
 import { createPianolaFsStore } from '../../pianola/fs-store';
@@ -66,12 +69,13 @@ import type { AgentRepository } from '../agents/repository';
 import type { EventBus } from '../client/event-bus';
 import type { MaestroEvent, TurnsApi } from '../client/types';
 import { logger } from '../host';
+import { parseCustomArgs } from '../launch/agent-args';
 import { execFileNoThrow, type ExecResult } from '../launch/exec-file';
 import { promptExceedsArgvLimit, windowsCommandLineLength } from '../launch/prompt-delivery';
 import { buildSpawnPath } from '../launch/spawn-path';
 import type { MaestroPaths } from '../paths/resolve';
 import { createPromptLoaderFor } from '../prompts/load';
-import { readSettingsStore } from '../store/read-stores';
+import { readAgentConfigsStore, readSettingsStore } from '../store/read-stores';
 import type { AgentRecord, AITabRecord } from '../store/records';
 import { transcriptOf, TURN_CANCELED_NOTE, type LogEntryRecord } from '../store/transcript';
 import type { BackgroundTurns } from './background-turns';
@@ -85,6 +89,8 @@ const TURN_FORCE_KILLED_NOTE = 'Process forcefully terminated';
 const DEFAULT_RETRY_READ_MS = [60_000, 2 * 60_000, 5 * 60_000, 10 * 60_000, 15 * 60_000];
 const DEFAULT_OLD_TURN_MS = 12 * 3_600_000;
 const NOT_READ = 'No model could read this for twelve hours. Look at it yourself.';
+const NOT_GUARDED =
+	'Answer this one yourself. On this host Pianola only sends where the provider itself holds the turn to read-only, because nothing here can stop a step while it runs.';
 const FALLBACK_SYSTEM_PROMPT =
 	'You decide what to do after an AI agent finishes a turn for a user. Return one JSON object matching the requested schema with outcome "send", "done", or "person".';
 
@@ -95,6 +101,36 @@ export const HOST_PIANOLA_SETTING_KEY = 'hostPianolaEnabled';
 export function readHostPianola(settingsFile: string): boolean {
 	const read = readSettingsStore(settingsFile);
 	return read.status === 'ok' && read.data[HOST_PIANOLA_SETTING_KEY] === true;
+}
+
+/**
+ * Providers whose read-only launch was seen to refuse shell commands and file writes (see their
+ * `readOnlyArgs`). `readOnlyCliEnforced` is wider and does not do here: OpenCode and Kilo carry
+ * it with a blanket tool allow, and Claude Code's plan mode still ran a Python command.
+ */
+const HOLDS_READ_ONLY: ReadonlySet<string> = new Set(['antigravity', 'codex']);
+
+/**
+ * Whether the next turn is held to read-only by the provider's own command line. The desktop can
+ * refuse a tool call while a turn runs (`pianola-driven-turn.ts`). A host has no such guard, so
+ * what this cannot confirm counts as able to change things.
+ */
+function isHeldReadOnly(
+	agent: AgentRecord,
+	tab: AITabRecord,
+	requestReadOnly: boolean,
+	agentConfigsFile: string
+): boolean {
+	if (!requestReadOnly && !tab.readOnlyMode && resolveTabPermissionMode(tab) !== 'readonly')
+		return false;
+	if (!HOLDS_READ_ONLY.has(agent.toolType)) return false;
+	const configs = readAgentConfigsStore(agentConfigsFile);
+	if (configs.status !== 'ok' && configs.status !== 'missing') return false;
+	const shared =
+		configs.status === 'ok' ? configs.data.configs?.[agent.toolType]?.customArgs : undefined;
+	// Custom arguments follow Maestro's own and can lift read-only under many spellings, so none
+	// are trusted here.
+	return parseCustomArgs((agent.customArgs ?? shared) as string | undefined).length === 0;
 }
 
 function readInstructionsFromDir(dir: string): PianolaInstructions {
@@ -667,6 +703,7 @@ export function createRuntimePianola(options: RuntimePianolaOptions): RuntimePia
 
 			const requests: string[] = [];
 			const tasks: string[] = [];
+			const unsigned: string[] = [];
 			const earlier: string[] = [];
 			let lastRequestAtIso = '';
 			const firstUserIdx = logs.findIndex((entry) => entry.source === 'user');
@@ -677,7 +714,12 @@ export function createRuntimePianola(options: RuntimePianolaOptions): RuntimePia
 					if (entry.byPianola && i !== firstUserIdx) continue;
 					const words = typedWordsOf({ text: entry.text, typed: entry.typed });
 					if (words !== null) requests.push(words);
-					else tasks.push(entry.text);
+					else {
+						// Every client of a host holds the same secret, so an entry without the mark
+						// may be the person's or an agent's.
+						tasks.push(entry.text);
+						unsigned.push(entry.text);
+					}
 					lastRequestAtIso = new Date(entry.timestamp).toISOString();
 				} else if (i < lastUserIdx && isAssistantAnswer(entry)) {
 					earlier.push(entry.text);
@@ -724,6 +766,7 @@ export function createRuntimePianola(options: RuntimePianolaOptions): RuntimePia
 				messages,
 				requests: requests.slice(-20),
 				tasks: tasks.slice(-5),
+				unsigned: unsigned.slice(-20),
 				earlier: earlier.slice(-60),
 				exchanges,
 				...(proven ? { provenBefore: proven } : {}),
@@ -828,6 +871,31 @@ export function createRuntimePianola(options: RuntimePianolaOptions): RuntimePia
 				...(cost === undefined ? {} : { cost }),
 			};
 
+			if (
+				verdict.outcome === 'send' &&
+				!isHeldReadOnly(
+					repository.getAgent(agentId) ?? agent,
+					latestTab,
+					readOnly,
+					paths.agentConfigsFile
+				)
+			) {
+				logger.info('Turn left to the person: it would not be read-only', LOG_CONTEXT, {
+					agentId,
+					tabId,
+				});
+				recordHostDecision(
+					decisionId,
+					agent,
+					tabId,
+					reply.id,
+					{ version: 1, outcome: 'person', reason: NOT_GUARDED, ...baseDrive },
+					null,
+					false
+				);
+				return;
+			}
+
 			if (verdict.outcome === 'send') {
 				const agentNotes = formatTurnTermsNote(verdict.terms);
 				const sent = await turns.send(agentId, tabId, {
@@ -835,7 +903,8 @@ export function createRuntimePianola(options: RuntimePianolaOptions): RuntimePia
 					byPianola: decisionId,
 					expectedLastMessageId: lastEntryId,
 					...(agentNotes ? { agentNotes } : {}),
-					...(readOnly ? { overrides: { readOnly: true } } : {}),
+					// Stated, not left to the tab: its chip can change before this turn starts.
+					overrides: { readOnly: true },
 				});
 				if (!sent.ok) {
 					logger.warn(`Host Pianola answer was not sent: ${sent.error.message}`, LOG_CONTEXT, {
