@@ -69,6 +69,7 @@ import {
 	queuedTurnsToWire,
 	withLiveTabState,
 	type AutoDrivesLookup,
+	type PianolaDrivesLookup,
 	type RetryingTabsLookup,
 	type Frame,
 	type LiveTabsLookup,
@@ -602,6 +603,8 @@ export interface RequestHandlerOptions {
 	retryingTabs?: RetryingTabsLookup;
 	/** Whether the host answers its agents' turns with Auto Drive, said on every agent record. */
 	autoDrives?: AutoDrivesLookup;
+	/** Whether this headless host drives finished Pianola turns for an agent. */
+	pianolaDrives?: PianolaDrivesLookup;
 }
 
 /** Answer the desktop bridge's typed messages with `client`. */
@@ -610,10 +613,16 @@ export function createRequestHandler(
 	options: RequestHandlerOptions = {}
 ): RequestHandler {
 	const sessionId = (message: Request): string => str(message.sessionId) ?? '';
-	const { liveTabs, retryingTabs, autoDrives } = options;
+	const { liveTabs, retryingTabs, autoDrives, pianolaDrives } = options;
 	const live: LiveAgent = liveTabs
 		? (agent) =>
-				withLiveTabState(agent, liveTabs(agent.id), retryingTabs?.(agent.id), autoDrives?.())
+				withLiveTabState(
+					agent,
+					liveTabs(agent.id),
+					retryingTabs?.(agent.id),
+					autoDrives?.(),
+					pianolaDrives
+				)
 		: (agent) => agent;
 
 	return async (message) => {

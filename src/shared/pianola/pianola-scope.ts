@@ -64,7 +64,7 @@ export interface PianolaScopeOwner {
 	groupId?: string | null;
 	parentSessionId?: string | null;
 	isPianola: boolean;
-	/** Another machine. Excluded, except as `ssh` says and "everything" allows. */
+	/** Another machine. Excluded unless reachable over SSH or hosted through Federation. */
 	remote: boolean;
 	/** Auto Drive answers this agent's finished turns. Not part of its identity. */
 	autoDrive?: boolean;
@@ -74,6 +74,11 @@ export interface PianolaScopeOwner {
 	 * agent. A lost connection pauses the chat like any other agent error.
 	 */
 	ssh?: true;
+	/**
+	 * Hosted on another Maestro through Federation: transcripts sync through the peer mirror
+	 * and answers route through the host bridge.
+	 */
+	hosted?: true;
 }
 
 export interface PianolaScopeTab {
@@ -261,9 +266,9 @@ export function validatePianolaScopeSelection(raw: unknown): PianolaScopeSelecti
 	};
 }
 
-/** Whether this desktop can prove what is said in the owner's chats, for this selection. */
-const isWithinReach = (selection: PianolaScopeSelection, owner: PianolaScopeOwner): boolean =>
-	owner.remote === false || (selection.mode === 'everything' && owner.ssh === true);
+/** Whether this desktop can read and answer the owner's chats (local, SSH, or hosted). */
+const isWithinReach = (_selection: PianolaScopeSelection, owner: PianolaScopeOwner): boolean =>
+	owner.remote === false || owner.ssh === true || owner.hosted === true;
 
 /** Match current membership and verify the entire native ancestry before admission. */
 function ownerSelectionState(
@@ -355,7 +360,7 @@ export function resolvePianolaScopeOwnership(
 		owners.size !== ownerList.length ||
 		!owner ||
 		owner.isPianola !== false ||
-		(owner.remote !== false && owner.ssh !== true) ||
+		(owner.remote !== false && owner.ssh !== true && owner.hosted !== true) ||
 		tab.paused !== false ||
 		tab.consult !== false ||
 		tab.ephemeral !== false

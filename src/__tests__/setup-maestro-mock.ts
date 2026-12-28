@@ -1149,6 +1149,8 @@ export function createMockMaestro() {
 			// Auto Run wizard usage tracking
 			recordWizardRun: vi.fn().mockResolvedValue('wizard-run-id'),
 			getWizardRuns: vi.fn().mockResolvedValue([]),
+			recordPianola: vi.fn().mockResolvedValue('pianola-event-id'),
+			getPianola: vi.fn().mockResolvedValue([]),
 			getDatabaseSize: vi.fn().mockResolvedValue(1024 * 1024), // 1MB mock
 			// Stats database reset notice (null = opened cleanly)
 			getInitializationResult: vi.fn().mockResolvedValue(null),

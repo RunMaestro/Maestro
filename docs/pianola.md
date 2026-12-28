@@ -32,7 +32,7 @@ Open **Settings -> Plugins**, find **Pianola**, and turn it on. That pins one Pi
 
 The page then shows which of your agents stand still right now, the words Pianola would decide by, and one button: **Keep my agents moving**. That is the whole setup. It covers every agent, chat, worktree and group, now and later. **Pick agents** covers only some, and **Only watch** sees everything and answers nothing.
 
-**For one agent only**, you do not need the page. Open **Edit Agent**, switch **Pianola** on, and write what counts for this agent alone. When Pianola was off, saving switches it on for this agent and no other: what it did before you switched it off stays on hold until you start it on its page. If Pianola has no agent of its own yet, it gets one on the provider and model of the agent you switched it on for, so it also works when that is the only provider you are signed in to. Once Pianola is on, the agent's right-click menu has the switch too, as **Keep Moving with Pianola**, and `maestro-cli pianola keep-moving --agent <agent>` does the same. An agent on another machine is only covered while Pianola covers all of Maestro.
+**For one agent only**, you do not need the page. Open **Edit Agent**, switch **Pianola** on, and write what counts for this agent alone. When Pianola was off, saving switches it on for this agent and no other: what it did before you switched it off stays on hold until you start it on its page. If Pianola has no agent of its own yet, it gets one on the provider and model of the agent you switched it on for, so it also works when that is the only provider you are signed in to. Once Pianola is on, the agent's right-click menu has the switch too, as **Keep Moving with Pianola**, and `maestro-cli pianola keep-moving --agent <agent>` does the same. Local, SSH, and Federation hosted agents can all be selected either individually or as part of all of Maestro.
 
 ## Keeping agents moving
 
@@ -73,9 +73,11 @@ Damage that the agent tells about in passing is put right first when that is pos
 
 When no model can be asked, because it is signed out, at its limit or silent, nothing is sent and nothing is called finished. Pianola says so once and tries again by itself. A turn that stays unread for twelve hours goes to you.
 
-The model is the strongest one of the provider Pianola's own agent runs on. **Instructions -> Who reads the end of a turn** shows what it cost today, and lets you choose a smaller one or one on this device through Ollama. Use the strongest one for work you leave alone. In our tests a small model believed an agent that made up what a command does.
+The model is the strongest one of the provider Pianola's own agent runs on. **Instructions -> Who reads the end of a turn** shows what it cost today, and lets you choose a smaller model, any supported CLI provider and model id, or a local Ollama or OpenAI-compatible loopback endpoint on this device. You can inspect or change the reader from the terminal with `maestro-cli pianola reader` and `maestro-cli pianola set-reader <strong|small|custom|local>` (owner approval required). Use the strongest one for work you leave alone. In our tests a small model believed an agent that made up what a command does.
 
-Pianola stops and tells you when three messages in a row brought nothing new.
+If the agent writes an explicit Maestro halt marker (`<!-- maestro:halt -->`) or a pending HITL gate (`<!-- MAESTRO:HITL ... -->`), Pianola immediately hands the turn to you without calling the reader model.
+
+Pianola stops and tells you when three messages in a row brought nothing new. Its turn outcomes are recorded in Usage Dashboard under **Activity -> Pianola**.
 
 ### If it reads something wrong
 
@@ -99,7 +101,9 @@ Nothing here ever gives an agent more access than you gave it. The guard for Oh 
 
 ### Who is covered
 
-Everything, except what you leave out: right-click an agent and choose **Leave Out of Pianola**, or open the list at the bottom of the page. Not covered are Pianola itself, an agent that judges for it, and an agent that runs on another Maestro, because nothing here can prove what was said there. An agent this computer runs over SSH is covered. If its connection drops in the middle of a turn, Pianola does not send anything, since the turn may still run there. Its files are not on this computer, so a script that a turn names cannot be looked up, and the agent is told to read it first.
+Everything, except what you leave out: right-click an agent and choose **Leave Out of Pianola**, or open the list at the bottom of the page. Not covered are Pianola itself and an agent that judges for it. Local agents, agents run over SSH, and agents hosted on another Maestro through Federation are covered in both all-of-Maestro and picked-agent scopes. If an SSH connection drops in the middle of a turn, Pianola does not send anything, since the turn may still run there. Its files are not on this computer, so a script that a turn names cannot be looked up, and the agent is told to read it first.
+
+For headless hosts (`maestro-cli host`), run `maestro-cli host pianola on` to let the host itself decide and answer finished turns for agents covered by a driving Pianola scope, even when no desktop is connected (`maestro-cli host pianola off` or `status` to disable or inspect). While headless host Pianola is on for an agent, connected desktops leave its turns alone so the two never double-answer. An agent with Auto Drive on is left to Auto Drive on a headless host too.
 
 A question that already stood in a chat when Maestro started is listed, but Pianola answers that chat only from your next message on.
 

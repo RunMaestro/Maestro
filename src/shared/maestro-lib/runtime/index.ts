@@ -51,6 +51,7 @@ import { createRuntimeAutoDrive } from './auto-drive';
 import { createRuntimeAutoRun, type RuntimeAutoRun } from './autorun';
 import { createProviderLister } from './providers';
 import { createRuntimeMessageDelete } from './message-delete';
+import { createRuntimePianola, type RuntimePianolaDeps } from './pianola';
 import { closeInterruptedShellCards, createRuntimeShellCommands } from './shell-commands';
 import { watchSettingsFile, type WatchDirectory } from './settings-watch';
 import { createRuntimeTurns, type RuntimeTurnDeps, type RuntimeTurnOptions } from './turns';
@@ -75,6 +76,8 @@ export type RuntimeDeps = DataDirLockDeps & {
 	background: Partial<BackgroundTurnDeps>;
 	/** The seams of the consult service: the shortest wait a caller may ask for. */
 	consults: { minTimeoutMs?: number };
+	/** The seams of headless host Pianola: optional test turn reader. */
+	pianola: RuntimePianolaDeps;
 };
 
 export interface MaestroRuntimeOptions {
@@ -136,6 +139,8 @@ export interface MaestroRuntime extends MaestroClient {
 	roundsInFlight(): number;
 	/** Consults waiting on another agent's answer (GD24). */
 	consultsInFlight(): number;
+	/** Whether this headless host drives finished Pianola turns for `agentId`. */
+	pianolaDrives(agentId: string): boolean;
 }
 
 /** What the status bar prints after `host: `. */
@@ -252,6 +257,7 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 		repository.fence(reason);
 		running.stopHeartbeat?.();
 		running.settingsWatcher?.close();
+		pianola.dispose();
 		consults.dispose();
 		groupChats.stopAll().catch((error) => {
 			logger.warn(
@@ -457,6 +463,17 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 			? { minTimeoutMs: deps.consults.minTimeoutMs }
 			: {}),
 	});
+	const pianola = createRuntimePianola({
+		paths,
+		repository,
+		bus,
+		turns: turns.api,
+		background,
+		promptOptions: options.turns,
+		isTabBusy: (agentId, tabId) =>
+			registry.runningTabs(agentId).has(tabId) || turns.retryingTabs(agentId).has(tabId),
+		deps: deps.pianola,
+	});
 
 	// Unattended, so only a detached host does it: a TUI has a person in front of it.
 	const autoDrive =
@@ -488,6 +505,7 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 				// Nothing new starts; the turns that run are stopped and finish recording themselves
 				// (their records are repository commands), and only then is the write queue drained.
 				autoDrive?.dispose();
+				pianola.dispose();
 				turns.dispose();
 				// Rounds first: stopping one records how it ended in the chat's log while the lock is
 				// still held. Then the runs (History, stats), then every process that is left, a
@@ -581,6 +599,7 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 			autoDrives: () => autoDrive?.enabled() ?? false,
 			roundsInFlight: groupChats.roundsInFlight,
 			consultsInFlight: consults.inFlight,
+			pianolaDrives: pianola.drivesAgent,
 		},
 	};
 }

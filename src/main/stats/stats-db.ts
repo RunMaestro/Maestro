@@ -31,6 +31,7 @@ import type {
 	ProxyCompressionEntry,
 	ProxyRequest,
 	ProxyRequestUsage,
+	PianolaEvent,
 	StatsTimeRange,
 	StatsFilters,
 	StatsAggregation,
@@ -102,6 +103,7 @@ import type {
 	SystemOneDecision,
 	SystemOneLedgerEntry,
 } from '../../shared/local-models/system-one-ledger';
+import { recordPianolaEvent, getPianolaEvents } from './pianola-events';
 import { getAggregatedStats, clearAggregationCache } from './aggregations';
 import { getModelUsage } from './model-usage';
 import type { ModelUsage, ModelUsageNames } from '../../shared/local-models/model-usage';
@@ -1301,6 +1303,18 @@ export class StatsDB {
 
 	getSessionLifecycleEvents(range: StatsTimeRange): SessionLifecycleEvent[] {
 		return getSessionLifecycleEvents(this.database, range);
+	}
+
+	// ============================================================================
+	// Pianola Events (delegated)
+	// ============================================================================
+
+	recordPianolaEvent(event: PianolaEvent): string {
+		return recordPianolaEvent(this.database, event);
+	}
+
+	getPianolaEvents(range: StatsTimeRange): PianolaEvent[] {
+		return getPianolaEvents(this.database, range);
 	}
 
 	// ============================================================================

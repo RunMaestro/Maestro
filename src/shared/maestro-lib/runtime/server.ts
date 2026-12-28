@@ -104,8 +104,14 @@ export async function startRuntimeServer(options: RuntimeServerOptions): Promise
 		liveTabs: runtime.liveTabs,
 		retryingTabs: runtime.retryingTabs,
 		autoDrives: runtime.autoDrives,
+		pianolaDrives: runtime.pianolaDrives,
 	});
-	const frameState = createFrameState(runtime.liveTabs, runtime.retryingTabs, runtime.autoDrives);
+	const frameState = createFrameState(
+		runtime.liveTabs,
+		runtime.retryingTabs,
+		runtime.autoDrives,
+		runtime.pianolaDrives
+	);
 	const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD_BYTES });
 	const sockets = new Set<WebSocket>();
 	const expectedPath = `/${options.token}/ws`;

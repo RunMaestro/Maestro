@@ -37,6 +37,8 @@ import {
 	CREATE_RESILIENCE_EVENTS_INDEXES_SQL,
 	CREATE_WIZARD_RUNS_SQL,
 	CREATE_WIZARD_RUNS_INDEXES_SQL,
+	CREATE_PIANOLA_EVENTS_SQL,
+	CREATE_PIANOLA_EVENTS_INDEXES_SQL,
 	ADD_AUTO_RUN_SESSION_KIND_COLUMN_SQL,
 	CREATE_LOCAL_MODEL_RUNS_SQL,
 	CREATE_LOCAL_MODEL_RUNS_INDEXES_SQL,
@@ -265,6 +267,14 @@ function getMigrations(): Migration[] {
 			description: 'Add refusal_events table for refused turns',
 			up: (db) => migrateV27(db),
 			isApplied: (db) => hasTable(db, 'refusal_events'),
+		},
+		{
+			// rc ships this as v18, which this branch already used for proxy_requests.
+			// Both declare isApplied, so a database stamped 18 by either is healed.
+			version: 28,
+			description: 'Add pianola_events table for Pianola turn-driving usage statistics',
+			up: (db) => migrateV28(db),
+			isApplied: (db) => hasTable(db, 'pianola_events'),
 		},
 	];
 }
@@ -794,6 +804,15 @@ function migrateV27(db: Database.Database): void {
 	db.prepare(CREATE_META_TABLE_SQL).run();
 	setRefusalsSince(db, Date.now());
 	logger.debug('Created refusal_events table', LOG_CONTEXT);
+}
+
+/**
+ * Migration v28: pianola_events, one row per finished turn Pianola evaluated.
+ */
+function migrateV28(db: Database.Database): void {
+	runStatements(db, CREATE_PIANOLA_EVENTS_SQL);
+	runStatements(db, CREATE_PIANOLA_EVENTS_INDEXES_SQL);
+	logger.debug('Created pianola_events table', LOG_CONTEXT);
 }
 
 /**

@@ -121,11 +121,4 @@ describe('AutoFollowToggle', () => {
 		fireEvent.click(checkbox);
 		expect(onChange).toHaveBeenCalledWith(true);
 	});
-
-	it('applies the caller className to the label', () => {
-		render(
-			<AutoFollowToggle theme={theme} checked={true} onChange={vi.fn()} className="mr-auto" />
-		);
-		expect(screen.getByLabelText('Follow active task').closest('label')).toHaveClass('mr-auto');
-	});
 });

@@ -36,7 +36,7 @@ import { INSERT_QUERY_EVENT_SQL } from '../../../main/stats/query-event-insert';
 import { logger } from '../../../main/utils/logger';
 
 /** rc's highest stats migration. Bump alongside a new entry in getMigrations(). */
-const RC_TARGET_VERSION = 27;
+const RC_TARGET_VERSION = 28;
 
 function openDb(): Database.Database {
 	const raw = new DatabaseSync(':memory:');
@@ -431,6 +431,52 @@ describe('runMigrations repairs schema skipped by a cross-branch user_version', 
 		expect(
 			(db.prepare('SELECT COUNT(*) AS n FROM activity_counters').get() as { n: number }).n
 		).toBe(1);
+		expect(getCurrentVersion(db)).toBe(RC_TARGET_VERSION);
+	});
+
+	it('gives an rc database stamped v18 (pianola_events) the tables only this branch has', () => {
+		// rc ships pianola_events as v18, the number this branch gave proxy_requests.
+		const db = openDb();
+		runMigrations(db);
+		for (const table of [
+			'local_model_runs',
+			'proxy_requests',
+			's1_decisions',
+			'auto_drive_events',
+			'refusal_events',
+		])
+			db.exec(`DROP TABLE ${table}`);
+		db.exec(
+			"INSERT INTO pianola_events (id, session_id, agent_type, outcome, decided_at) VALUES ('d1', 's1', 'codex', 'sent', 5)"
+		);
+		db.pragma('user_version = 18');
+
+		runMigrations(db);
+
+		for (const table of [
+			'local_model_runs',
+			'proxy_requests',
+			's1_decisions',
+			'auto_drive_events',
+			'refusal_events',
+		])
+			expect(hasTable(db, table), table).toBe(true);
+		expect((db.prepare('SELECT COUNT(*) AS n FROM pianola_events').get() as { n: number }).n).toBe(
+			1
+		);
+		expect(getCurrentVersion(db)).toBe(RC_TARGET_VERSION);
+	});
+
+	it('gives a database of this branch stamped v27 its pianola_events', () => {
+		const db = openDb();
+		runMigrations(db);
+		db.exec('DROP TABLE pianola_events');
+		db.pragma('user_version = 27');
+
+		runMigrations(db);
+
+		expect(hasTable(db, 'pianola_events')).toBe(true);
+		expect(logger.warn).not.toHaveBeenCalled();
 		expect(getCurrentVersion(db)).toBe(RC_TARGET_VERSION);
 	});
 });

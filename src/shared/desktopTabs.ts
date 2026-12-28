@@ -154,12 +154,14 @@ export interface DesktopTabEntry extends TabProviderInspection {
 			isPianola: boolean;
 			remote: boolean;
 			ssh?: true;
+			hosted?: true;
 		}>;
 		/** False for a missing, cyclic, or excessively deep parent chain. */
 		lineageComplete: boolean;
 		isPianola: boolean;
 		remote: boolean;
 		ssh?: true;
+		hosted?: true;
 		/** One pause signal only; other forms of parked work need separate checks. */
 		errorPaused: boolean;
 		/** Scope-only safety state. Absent on desktops predating scoped watches. */
@@ -188,6 +190,8 @@ export interface DesktopAgentEntry {
 	autoDrive?: boolean;
 	/** This desktop runs it over ssh: remote, but its process and transcript are here. */
 	ssh?: true;
+	/** Runs on another Maestro host through Federation; transcripts and sends bridge through it. */
+	hosted?: true;
 }
 
 /** Versioned supervision contract; legacy tab-list callers still consume sessions. */

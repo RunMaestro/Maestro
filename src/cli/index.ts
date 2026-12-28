@@ -2877,6 +2877,10 @@ registerGroup(
 			'Show or set (on | off) whether this host answers the finished turns of agents with Auto Drive on; off by default',
 			(state: string | undefined, options) => hostCmd.hostAutoDrive(state, options),
 		],
+		'pianola [state]': [
+			'Turn headless host Pianola on or off, or report its state (on | off | status)',
+			(state: string | undefined, options) => hostCmd.hostPianola(state, options),
+		],
 		endpoint: [
 			"Print this data directory's host endpoint (port, token, CLI secret) for Federation over SSH",
 			undefined,
@@ -4633,6 +4637,21 @@ registerSubcommands(pianola, {
 		'Let Pianola keep the watched agents going, or only watch them',
 		{ '--json': 'Output as JSON' },
 		(mode, options) => pianolaManageCmd.pianolaDrive(mode, options),
+	],
+	reader: [
+		'Show which model reads finished turns for Pianola',
+		{ '--json': 'Output as JSON' },
+		(options) => pianolaManageCmd.pianolaReader(options),
+	],
+	'set-reader <mode>': [
+		'Choose which model reads finished turns (strong | small | custom | local; the owner approves it in the app)',
+		{
+			'--provider <provider>': 'CLI provider id when mode is custom',
+			'--model <model>': 'Model id (required for local, optional for custom)',
+			'--endpoint <url>': 'Loopback Ollama or OpenAI-compatible URL when mode is local',
+			'--json': 'Output as JSON',
+		},
+		(mode, options) => pianolaManageCmd.pianolaSetReader(mode, options),
 	],
 	'instructions [text]': [
 		'Show how Pianola should decide, or replace it (the owner approves the text in the app)',

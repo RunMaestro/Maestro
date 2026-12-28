@@ -110,7 +110,7 @@ const METHODS: Record<string, string> = {
 	parquet: 'close export open query',
 	permission: 'respond',
 	pianola:
-		'apply-suggestion approve-plan-task check-instructions dismiss-ask get-asks get-attention get-brief get-briefing get-damaged-files get-decisions get-instructions get-profiles get-programs get-rules get-suggestions hold-saved-work keep-agent leave-out memory note-attention resolve-ask resolve-decision review-suggestion revise-plan-task save-rules saved-instructions set-aside-file set-drive set-instructions set-judge-answers set-program-status skip-plan-task supervise-program supervisor-add supervisor-list supervisor-remove supervisor-set-enabled',
+		'apply-suggestion approve-plan-task check-instructions dismiss-ask get-asks get-attention get-brief get-briefing get-damaged-files get-decisions get-instructions get-profiles get-programs get-reader get-rules get-suggestions hold-saved-work keep-agent leave-out memory note-attention resolve-ask resolve-decision review-suggestion revise-plan-task save-rules saved-instructions set-aside-file set-drive set-instructions set-judge-answers set-program-status set-reader skip-plan-task supervise-program supervisor-add supervisor-list supervisor-remove supervisor-set-enabled',
 	playbooks: 'create delete deleteAll export import list update',
 	plugins: 'contributions get-activity get-grants get-groupings invoke-command invoke-tool list',
 	process:
@@ -129,7 +129,7 @@ const METHODS: Record<string, string> = {
 	'ssh-remote':
 		'checkReachability deleteConfig getConfigs getDefaultId getReachability getSshConfigHosts saveConfig setDefaultId test',
 	stats:
-		'cancel-refusal-import clear-initialization-result clear-old-data end-autorun export get-aggregation get-auto-drive get-autorun-sessions get-autorun-tasks get-database-size get-delegation-by-day get-delegation-totals get-earliest-timestamp get-initialization-result get-indexing-state get-model-usage get-refusal-import get-refusals get-resilience get-session-lifecycle get-shortcut-usage-by-day get-shortcut-usage-total get-stats get-token-usage get-wizard-runs record-auto-drive record-image-annotation record-query record-resilience record-session-closed record-session-created record-shortcut-usage record-task record-wizard-run set-refusal-outcome start-autorun start-refusal-import',
+		'cancel-refusal-import clear-initialization-result clear-old-data end-autorun export get-aggregation get-auto-drive get-autorun-sessions get-autorun-tasks get-database-size get-delegation-by-day get-delegation-totals get-earliest-timestamp get-indexing-state get-initialization-result get-model-usage get-pianola get-refusal-import get-refusals get-resilience get-session-lifecycle get-shortcut-usage-by-day get-shortcut-usage-total get-stats get-token-usage get-wizard-runs record-auto-drive record-image-annotation record-query record-resilience record-session-closed record-session-created record-shortcut-usage record-task record-wizard-run set-refusal-outcome start-autorun start-refusal-import',
 	symphony:
 		'cancel checkPRStatuses clearCache cloneRepo complete createDraftPR fetchDocumentContent getActive getCompleted getIssueCounts getIssues getRegistry getState getStats manualCredit registerActive start startContribution syncContribution updateStatus',
 	tabNaming: 'generateTabName',

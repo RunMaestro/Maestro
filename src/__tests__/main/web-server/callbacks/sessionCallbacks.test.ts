@@ -558,8 +558,11 @@ describe('hosted tab state', () => {
 				settingsStore: { get: vi.fn(() => true) },
 			} as never
 		);
-		return () =>
-			registered.listDesktopSessions().sessions.map((e: any) => [e.agentId, e.tabId, e.state]);
+		return {
+			states: () =>
+				registered.listDesktopSessions().sessions.map((e: any) => [e.agentId, e.tabId, e.state]),
+			sessions: () => registered.listDesktopSessions().sessions,
+		};
 	}
 
 	const hosted = {
@@ -581,19 +584,23 @@ describe('hosted tab state', () => {
 		mirror.service = { transcript, hostedTabBusy };
 	});
 
-	it("reports a hosted tab busy or idle as its host does, whatever this machine's record says", () => {
+	it('reports a hosted tab busy or idle as its host does, and unknown/paused when disconnected', () => {
 		const local = {
 			id: 'local',
 			toolType: 'codex',
 			aiTabs: [{ id: 'l1', state: 'busy', logs: [] }],
 		};
-		expect(listWith([hosted, local])()).toEqual([
+		const listed = listWith([hosted, local]);
+		expect(listed.states()).toEqual([
 			['pointer', 'running', 'busy'],
 			['pointer', 'done', 'idle'],
-			// The host cannot be read: the stored record, judged as a local tab is.
-			['pointer', 'unknown', 'idle'],
+			// The host cannot be read: never fall back to local idle state.
+			['pointer', 'unknown', 'unknown'],
 			['local', 'l1', 'idle'],
 		]);
+		const disconnected = listed.sessions().find((e: any) => e.tabId === 'unknown');
+		expect(disconnected.supervision.busy).toBe(true);
+		expect(disconnected.supervision.paused).toBe(true);
 		expect(hostedTabBusy).toHaveBeenCalledWith('pedtome', 'host-agent', 'running');
 		expect(hostedTabBusy).not.toHaveBeenCalledWith(expect.anything(), expect.anything(), 'l1');
 	});

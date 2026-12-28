@@ -1442,11 +1442,20 @@ Open gaps (Studio-local UI preferences): starring a **Default CLI** for new thre
 
 ### Backstage plugin updates
 
-| UI action                                                     | CLI path                                       | Shared implementation / read-back                                                    |
-| ------------------------------------------------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------ |
-| Extensions: update an installed plugin from a local directory | `maestro-cli plugin update <directory> --json` | `plugins:update` → `PluginManager.update`; preserves data and rechecks authorization |
-| Inspect installed plugin state                                | `maestro-cli plugin list --json`               | `plugins:list`; versions, enabled state, signature and load status                   |
+| UI action                                                     | CLI path                                       | Shared implementation / read-back                                                     |
+| ------------------------------------------------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------- |
+| Extensions: update an installed plugin from a local directory | `maestro-cli plugin update <directory> --json` | `plugins:update` -> `PluginManager.update`; preserves data and rechecks authorization |
+| Inspect installed plugin state                                | `maestro-cli plugin list --json`               | `plugins:list`; versions, enabled state, signature and load status                    |
 
 Plugin-defined settings inside isolated panels have no universal CLI schema. Those
 remain plugin-specific API operations; host consent cannot be auto-approved from a
 CLI call and still requires the protected consent window.
+
+### Pianola turn reader, headless host driving, and usage stats
+
+| UI action                                                                                                               | CLI path                                                                                                                                 | Shared implementation / read-back                                                                                                                        |
+| ----------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Pianola: inspect or change the turn reader model (strong, small, custom CLI, local Ollama / OpenAI-compatible loopback) | `maestro-cli pianola reader --json`, `maestro-cli pianola set-reader <strong\|small\|custom\|local> [--provider] [--model] [--endpoint]` | Both route through `pianola:get-reader` / `pianola:set-reader` and `src/shared/pianola/reader-setting.ts`; CLI changes require owner approval in the app |
+| Keep an SSH or Federation hosted agent moving with Pianola (Edit Agent / right-click)                                   | `maestro-cli pianola keep-moving --agent <agent>`                                                                                        | Same `pianola:keep-agent` handler and `resolvePianolaScopeOwnership`                                                                                     |
+| Headless host Pianola turn driving                                                                                      | `maestro-cli host pianola [on\|off\|status]`                                                                                             | Writes `hostPianolaEnabled` in host settings; `createRuntimePianola` follows live and stamps `AgentRecord.hostPianolaDrives`                             |
+| Usage Dashboard Activity -> Pianola panel                                                                               | Read from `pianola_events` via `stats:get-pianola` (`PianolaStats.tsx` and `summarizePianolaEvents`)                                     | Same `pianola_events` SQLite table populated by `pianola-driver-host.ts`                                                                                 |

@@ -54,6 +54,10 @@ import {
 	readHostAutoDrive,
 } from '../../shared/maestro-lib/runtime/auto-drive';
 import {
+	HOST_PIANOLA_SETTING_KEY,
+	readHostPianola,
+} from '../../shared/maestro-lib/runtime/pianola';
+import {
 	setMaestroLibLogger,
 	setMaestroLibOpenCodeEnvAdjuster,
 } from '../../shared/maestro-lib/host';
@@ -621,6 +625,41 @@ export async function hostAutoDrive(
 		enabled
 			? 'Auto Drive on this host is on: it answers the finished turns of agents that have Auto Drive on.'
 			: 'Auto Drive on this host is off: finished turns wait for a connected desktop, or for you.'
+	);
+}
+
+// ---------------------------------------------------------------------------
+// pianola
+// ---------------------------------------------------------------------------
+
+/**
+ * Turn headless host Pianola on or off, or report its state. A running host follows the setting
+ * change immediately; a stopped host reads it on start.
+ */
+export async function hostPianola(
+	state: string | undefined,
+	options: HostCommandOptions
+): Promise<void> {
+	if (state !== undefined && state !== 'on' && state !== 'off' && state !== 'status') {
+		fail(options, `"${state}" is not a state. Use on, off, or status.`, ExitCode.InvalidUsage);
+		return;
+	}
+	const { settingsFile } = resolveHostPaths(options);
+	if (state === 'on' || state === 'off') {
+		try {
+			writeSettingValueIn(path.dirname(settingsFile), HOST_PIANOLA_SETTING_KEY, state === 'on');
+		} catch (error) {
+			fail(options, `The setting was not written: ${errorText(error)}`);
+			return;
+		}
+	}
+	const enabled = readHostPianola(settingsFile);
+	say(
+		options,
+		{ enabled },
+		enabled
+			? 'Pianola on this host is on: it answers finished turns of agents covered by a driving Pianola scope.'
+			: 'Pianola on this host is off: finished turns wait for a connected desktop, or for you.'
 	);
 }
 

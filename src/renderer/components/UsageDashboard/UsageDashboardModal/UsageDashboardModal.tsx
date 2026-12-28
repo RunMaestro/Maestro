@@ -419,6 +419,18 @@ export function UsageDashboardModal({
 						</DashboardSection>
 					</DashboardTabPanel>
 				);
+			case 'activity':
+				return (
+					<ActivityView
+						key={viewMode}
+						data={data}
+						timeRange={timeRange}
+						theme={theme}
+						colorBlindMode={colorBlindMode}
+						delegationByDay={delegationByDay}
+						cueStatsSince={cueSourceTotals?.statsSince ?? null}
+					/>
+				);
 		}
 
 		if (data.totalQueries === 0 && data.bySource.user === 0 && data.bySource.auto === 0) {
@@ -440,18 +452,6 @@ export function UsageDashboardModal({
 						cueSourceTotals={cueSourceTotals}
 						delegationTotals={delegationTotals}
 						lifetimeDelegation={lifetimeDelegation}
-					/>
-				);
-			case 'activity':
-				return (
-					<ActivityView
-						key={viewMode}
-						data={data}
-						timeRange={timeRange}
-						theme={theme}
-						colorBlindMode={colorBlindMode}
-						delegationByDay={delegationByDay}
-						cueStatsSince={cueSourceTotals?.statsSince ?? null}
 					/>
 				);
 			default:

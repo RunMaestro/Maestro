@@ -66,6 +66,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'host start': ['maestro-cli host start --dev'],
 	'host status': ['maestro-cli host status --dev --json'],
 	'host auto-drive': ['maestro-cli host auto-drive', 'maestro-cli host auto-drive on'],
+	'host pianola': ['maestro-cli host pianola status', 'maestro-cli host pianola on'],
 	'host stop': ['maestro-cli host stop --dev --wait'],
 	'host endpoint': ['maestro-cli host endpoint --json'],
 	'remote-host status': ['maestro-cli remote-host status <ssh-remote> --json'],
@@ -793,6 +794,11 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'pianola supervise watch': ['maestro-cli pianola supervise watch <tab-id> --agent <agent-id>'],
 	'pianola supervise orchestrate': [
 		'maestro-cli pianola supervise orchestrate <plan-id> --concurrency 2',
+	],
+	'pianola reader': ['maestro-cli pianola reader --json'],
+	'pianola set-reader': [
+		'maestro-cli pianola set-reader small',
+		'maestro-cli pianola set-reader custom --provider codex --model <model-id>',
 	],
 	'pianola supervise list': ['maestro-cli pianola supervise list'],
 	'pianola supervise remove': ['maestro-cli pianola supervise remove <id>'],

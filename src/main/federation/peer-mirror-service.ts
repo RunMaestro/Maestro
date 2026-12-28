@@ -612,6 +612,22 @@ export class PeerMirrorService {
 	}
 
 	/**
+	 * Whether the peer host drives Pianola turns for this agent itself (`hostPianolaEnabled`), so
+	 * a connected desktop leaves its turns alone and never double-answers them.
+	 */
+	hostedAgentDrivesPianola(peer: MirroredPeerAddress, agentId: string): boolean {
+		let entry: PeerEntry;
+		try {
+			entry = this.entryForPeer(peer);
+		} catch {
+			return false;
+		}
+		if (entry.state.connection !== 'connected') return false;
+		const agent = entry.state.agents.find((candidate) => candidate.id === agentId);
+		return agent?.hostPianolaDrives === true;
+	}
+
+	/**
 	 * A tab's transcript as the host persisted it, newest `tail` entries. Clears the tab's stale
 	 * mark. A peer that is not attached is an error that names it.
 	 */

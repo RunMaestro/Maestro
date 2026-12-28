@@ -125,13 +125,12 @@ interface AutoFollowToggleProps {
 	theme: Theme;
 	checked: boolean;
 	onChange: (checked: boolean) => void;
-	className?: string;
 }
 
 /** The "Follow active task" checkbox: keeps the view on the task being worked. */
-export function AutoFollowToggle({ theme, checked, onChange, className }: AutoFollowToggleProps) {
+export function AutoFollowToggle({ theme, checked, onChange }: AutoFollowToggleProps) {
 	return (
-		<label className={`flex items-center gap-1.5 cursor-pointer shrink-0 ${className ?? ''}`}>
+		<label className="flex items-center gap-1.5 cursor-pointer shrink-0">
 			<input
 				type="checkbox"
 				checked={checked}
