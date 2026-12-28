@@ -42,6 +42,7 @@ import { useRemoteAgentDetection } from '../../hooks/agent/useRemoteAgentDetecti
 import { openUrl } from '../../utils/openUrl';
 import { logger } from '../../utils/logger';
 import { useKnownAuthDirs } from '../../hooks/agent/useKnownAuthDirs';
+import { AcpConnectionTest } from './AcpConnectionTest';
 import { AcpCommandStatus, AcpPresetPicker } from './AcpCommandSettings';
 import { AuthPathValueInput } from './AuthPathValueInput';
 import { EnvVarKeyInput } from './EnvVarKeyInput';
@@ -928,13 +929,24 @@ export function AgentConfigPanel({
 						: `Path to the ${agent.binaryName} binary. Edit to override the auto-detected path.`}
 				</p>
 				{ownCommand && (
-					<AcpCommandStatus
-						theme={theme}
-						command={customPath}
-						presetId={acpPresetId}
-						isSshEnabled={isSshEnabled}
-						sshRemoteId={sshRemoteId}
-					/>
+					<>
+						<AcpCommandStatus
+							theme={theme}
+							command={customPath}
+							presetId={acpPresetId}
+							isSshEnabled={isSshEnabled}
+							sshRemoteId={sshRemoteId}
+						/>
+						<AcpConnectionTest
+							theme={theme}
+							command={customPath}
+							args={customArgs}
+							envVars={customEnvVars}
+							presetId={acpPresetId}
+							isSshEnabled={isSshEnabled}
+							sshRemoteId={sshRemoteId}
+						/>
+					</>
 				)}
 			</div>
 

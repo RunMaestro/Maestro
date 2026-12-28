@@ -28,6 +28,7 @@ import {
 	type WebBridgeReconcileDetail,
 } from '../shared/webClientConfig';
 import { WEB_LOGIN_PATHS, WEB_LOGIN_WS_CLOSE_CODE } from '../shared/webLogin';
+import { ACP_CONNECTION_CHECK_MAX_MS } from '../shared/acp/connection-check';
 import { SQLITE_EXPORT_TIMEOUT_MS } from '../shared/sqlite/query';
 import { selectHostFolder, selectHostSaveFile } from './remote-file-dialog';
 import {
@@ -368,6 +369,8 @@ function requestTimeoutMs(channel: string): number {
 	) {
 		return 11 * 60_000;
 	}
+	// Main stops waiting for a slow agent at its own limits; leave room for the reply.
+	if (channel === 'agents:checkAcpConnection') return ACP_CONNECTION_CHECK_MAX_MS + 30_000;
 	return isSubmissionChannel(channel) ? BRIDGE_MUTATION_TIMEOUT_MS : BRIDGE_READ_TIMEOUT_MS;
 }
 

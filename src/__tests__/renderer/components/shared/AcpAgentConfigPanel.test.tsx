@@ -129,6 +129,26 @@ it('offers no Current/Native choice and nothing to detect, because ACP has only 
 	expect(screen.getByTitle('Re-detect agent path')).toBeInTheDocument();
 });
 
+it('tests the settings in the form, and only for an agent that names its own command', async () => {
+	const checkAcpConnection = vi.mocked(window.maestro.agents.checkAcpConnection);
+	const { unmount } = render(<Harness path="goose" args="acp" preset="goose" />);
+	fireEvent.change(launchArgs(), { target: { value: 'acp --debug' } });
+	fireEvent.click(screen.getByRole('button', { name: 'Test Connection' }));
+	await screen.findByTestId('acp-connection-failed');
+	expect(checkAcpConnection).toHaveBeenCalledWith(
+		expect.objectContaining({
+			customPath: 'goose',
+			customArgs: 'acp --debug',
+			customEnvVars: { KEEP: 'me' },
+			acpPresetId: 'goose',
+		})
+	);
+	unmount();
+
+	render(<Harness agent={agentOf('codex', 'Codex')} path="/bin/codex" />);
+	expect(screen.queryByTestId('acp-connection-test')).not.toBeInTheDocument();
+});
+
 describe('a missing executable', () => {
 	it('shows how to install the preset, and goes away once a new check finds it', async () => {
 		checkCommand.mockResolvedValue(false);

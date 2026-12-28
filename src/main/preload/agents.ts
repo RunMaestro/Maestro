@@ -27,6 +27,7 @@ import {
 	type SnapshotUpdatedPayload,
 } from '../../shared/agentCapabilities';
 import type { CapabilitySubject } from '../../shared/acp/capabilities';
+import type { AcpConnectionRequest, AcpConnectionResult } from '../../shared/acp/connection-check';
 import type { UsageSnapshot } from '../agents/claude-mode-selector';
 import type { GrokCommandDiscoveryResult } from '../agents/grok-skills';
 import type { CodexUsageSnapshot } from '../stores/codexUsageStore';
@@ -379,6 +380,13 @@ export function createAgentsApi() {
 		 */
 		checkCommand: (command: string, sshRemoteId?: string): Promise<boolean | null> =>
 			ipcRenderer.invoke('agents:checkCommand', command, sshRemoteId),
+
+		/**
+		 * Start an ACP agent with these settings, open an empty session, and tell what it can do.
+		 * Sends no prompt. Can take minutes with a slow agent (`ACP_CONNECTION_CHECK_MAX_MS`).
+		 */
+		checkAcpConnection: (request: AcpConnectionRequest): Promise<AcpConnectionResult> =>
+			ipcRenderer.invoke('agents:checkAcpConnection', request),
 
 		/**
 		 * Fetch the live Claude plan usage snapshot map keyed by canonical

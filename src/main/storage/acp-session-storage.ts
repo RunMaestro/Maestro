@@ -65,7 +65,7 @@ interface HistoryReader {
  */
 export class AcpSessionStorage extends BaseSessionStorage {
 	readonly agentId: ToolType = 'acp';
-	private readonly launch: AcpLaunch;
+	private readonly launch: AcpLaunch & { cwd: string };
 	/** Holds environment values, because they choose the account. Never log it. */
 	private readonly key: string;
 	private searchTexts?: Map<string, SearchableMessage[]>;
@@ -163,6 +163,7 @@ export class AcpSessionStorage extends BaseSessionStorage {
 		let current: AcpReplay | undefined;
 		return withAcpAgent(
 			this.launch,
+			'history',
 			(notification) => current?.observe(notification),
 			(agent) => {
 				assertAcpHistorySupported(agent.support);

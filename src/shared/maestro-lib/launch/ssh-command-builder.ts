@@ -24,7 +24,11 @@ import { stripBlankEnvVars } from '../../agentEnvironment';
 import type { PromptDelivery, PromptFileDestination } from './prompt-delivery';
 import { buildRemoteFolderTrustLine, folderTrustEnv } from './folder-trust';
 import { newRemotePidFilePath, remotePidRecordLines } from '../control/ssh-remote-signal';
-import { SSH_PROTOCOL_NO_CWD, SSH_PROTOCOL_START_MARKER } from './ssh-protocol-start';
+import {
+	SSH_PROTOCOL_NO_CWD,
+	SSH_PROTOCOL_NO_TEMP_DIR,
+	SSH_PROTOCOL_START_MARKER,
+} from './ssh-protocol-start';
 
 /** Select in the supported remote Linux namespace, never the local temp/home directory. */
 export function newRemotePromptFileDestination(
@@ -886,6 +890,25 @@ export async function buildSshCommand(
 	};
 }
 
+/** The shell statements that enter the directory of a protocol agent. */
+function remoteDirectoryLines(remote: { cwd: string; inTemporaryDirectory?: boolean }): string[] {
+	if (remote.inTemporaryDirectory) {
+		return [
+			`_maestro_dir=$(mktemp -d "\${TMPDIR:-/tmp}/maestro-agent-XXXXXX" 2>/dev/null) && cd "$_maestro_dir" || { echo ${SSH_PROTOCOL_NO_TEMP_DIR} >&2; exit 1; }`,
+			// `exec` keeps the pid `$$` and leaves nothing behind to clean up, so another process
+			// waits for the agent to end. A Stop signals the group of the agent and its children,
+			// so this one has a group of its own (`set -m`), and its parent is gone. It holds no
+			// pipe, so ssh does not wait for it.
+			'(set -m; (while kill -0 $$ 2>/dev/null; do sleep 1; done; rm -rf -- "$_maestro_dir") </dev/null >/dev/null 2>&1 &)',
+		];
+	}
+	// No directory is the remote user's home, where ssh starts.
+	if (!remote.cwd) return [];
+	return [
+		`cd ${shellEscapeRemotePath(remote.cwd)} 2>/dev/null || { echo ${SSH_PROTOCOL_NO_CWD} >&2; exit 1; }`,
+	];
+}
+
 export interface SshProtocolCommand {
 	command: string;
 	args: string[];
@@ -911,7 +934,11 @@ export interface SshProtocolCommand {
  */
 export async function buildSshProtocolCommand(
 	config: SshRemoteConfig,
-	remote: Pick<RemoteCommandOptions, 'command' | 'args' | 'env'> & { cwd: string }
+	remote: Pick<RemoteCommandOptions, 'command' | 'args' | 'env'> & {
+		cwd: string;
+		/** Start in a new empty directory instead of `cwd`. The remote removes it afterwards. */
+		inTemporaryDirectory?: boolean;
+	}
 ): Promise<SshProtocolCommand> {
 	const sshPath = await resolveSshPath();
 	const connectionArgs = sshDestinationArgs(config);
@@ -930,12 +957,7 @@ export async function buildSshProtocolCommand(
 	const folderTrustLine = buildRemoteFolderTrustLine(remote.command, remote.args);
 	const script = [
 		...remotePidRecordLines(pidFile),
-		// No directory is the remote user's home, where ssh starts.
-		...(remote.cwd
-			? [
-					`cd ${shellEscapeRemotePath(remote.cwd)} 2>/dev/null || { echo ${SSH_PROTOCOL_NO_CWD} >&2; exit 1; }`,
-				]
-			: []),
+		...remoteDirectoryLines(remote),
 		'IFS= read -r _maestro_env || exit 1',
 		'eval "$_maestro_env"',
 		'unset _maestro_env',

@@ -27,6 +27,7 @@ import type { AgentError } from '../../../types';
 import {
 	createRemoteStartFilter,
 	SSH_PROTOCOL_NO_CWD,
+	SSH_PROTOCOL_NO_TEMP_DIR,
 	type RemoteAgentStart,
 } from '../../launch/ssh-protocol-start';
 import type { TurnExit, TurnHandle } from '../../run/start-turn';
@@ -45,18 +46,37 @@ const MAX_AUTH_METHODS = 5;
 /** A dead process closes its pipes first. Its exit follows within this time. */
 const EXIT_GRACE_MS = 1_000;
 
-const NO_COMMAND =
-	'This ACP agent has no command. Edit the agent, set the command that starts it, then';
-export const ACP_NO_COMMAND_MESSAGE = `${NO_COMMAND} send the message again.`;
-export const ACP_NO_COMMAND_HISTORY_MESSAGE = `${NO_COMMAND} open its sessions again.`;
-
 /** For a turn that its caller gave a time limit. */
 export function acpTimeoutMessage(timeoutMs: number): string {
 	return `The ACP agent did not finish in ${timeoutMs} ms, so it was stopped.`;
 }
 
-/** What the process was started for: a message, or only to read old conversations. */
-export type AcpPurpose = 'turn' | 'history';
+/** What the process was started for: a message, to read old conversations, or a connection check. */
+export type AcpPurpose = 'turn' | 'history' | 'check';
+
+/** How each purpose is named in a message for the user. */
+const PURPOSE_WORDS: Record<AcpPurpose, { task: string; finished: string; retry: string }> = {
+	turn: {
+		task: 'run this turn',
+		finished: 'finished the turn',
+		retry: 'send the message again',
+	},
+	history: {
+		task: 'read its earlier conversations',
+		finished: 'told its earlier conversations',
+		retry: 'open its sessions again',
+	},
+	check: {
+		task: 'complete the connection test',
+		finished: 'completed the connection test',
+		retry: 'test the connection again',
+	},
+};
+
+export function acpNoCommandMessage(purpose: AcpPurpose): string {
+	return `This ACP agent has no command. Edit the agent, set the command that starts it, then ${PURPOSE_WORDS[purpose].retry}.`;
+}
+export const ACP_NO_COMMAND_MESSAGE = acpNoCommandMessage('turn');
 
 /** Told in the transcript when a conversation could not go on and its session id does not show it. */
 export function acpContextLostNotice(presetId?: unknown): string {
@@ -338,8 +358,9 @@ export function describeAcpFailure(
 		}
 	}
 	if (exit) {
-		const finished = purpose === 'turn' ? 'finished the turn' : 'told its earlier conversations';
-		const point = launch.initialized ? finished : 'answered the first request';
+		const point = launch.initialized
+			? PURPOSE_WORDS[purpose].finished
+			: 'answered the first request';
 		const how = exit.exitCode === null ? '' : ` (exit code ${exit.exitCode})`;
 		const logged = plainText(stderr.trimEnd().split('\n').pop() ?? '');
 		return failure(
@@ -348,7 +369,7 @@ export function describeAcpFailure(
 		);
 	}
 	const reason = error instanceof Error ? error.message : String(error);
-	const task = purpose === 'turn' ? 'run this turn' : 'read its earlier conversations';
+	const { task } = PURPOSE_WORDS[purpose];
 	return failure(`${name} could not ${task}: ${plainText(reason)}`, 'agent_crashed', false);
 }
 
@@ -381,6 +402,12 @@ function describeSshFailure(
 			message: `The working directory "${plainText(cwd)}" is not on ${label}, or it cannot be opened there. Correct it in this agent's settings.`,
 		};
 	}
+	if (stderr.includes(SSH_PROTOCOL_NO_TEMP_DIR)) {
+		return {
+			type: 'agent_crashed',
+			message: `${label} could not make a temporary directory to start ${name} in.`,
+		};
+	}
 	if (error instanceof AcpSetupError && error.problem === 'timeout') {
 		return {
 			type: 'network_error',
@@ -395,6 +422,15 @@ function describeSshFailure(
 	};
 }
 
+/** The ways to sign in that the agent offers, by the names it gives them. */
+export function acpAuthMethodNames(initialized: InitializeResponse | undefined): string[] {
+	const offered: unknown = initialized?.authMethods;
+	return (Array.isArray(offered) ? offered : [])
+		.map((method) => plainText(nonEmptyString(asRecord(method)?.name) ?? '', 60))
+		.filter(Boolean)
+		.slice(0, MAX_AUTH_METHODS);
+}
+
 function signInMessage(
 	name: string,
 	preset: AcpPreset | undefined,
@@ -402,18 +438,14 @@ function signInMessage(
 	purpose: AcpPurpose,
 	said: string
 ): string {
-	const offered: unknown = initialized?.authMethods;
-	const methods = (Array.isArray(offered) ? offered : [])
-		.map((method) => plainText(nonEmptyString(asRecord(method)?.name) ?? '', 60))
-		.filter(Boolean)
-		.slice(0, MAX_AUTH_METHODS);
+	const methods = acpAuthMethodNames(initialized);
 	return [
 		said
 			? `${name} refused access: "${said}". It is not signed in, or the account may not use it.`
 			: `${name} is not signed in.`,
 		methods.length > 0 ? `Sign-in methods it offers: ${methods.join(', ')}.` : '',
 		preset?.loginHint ?? "Sign in with the agent's own command in a terminal.",
-		purpose === 'turn' ? 'Then send the message again.' : 'Then open its sessions again.',
+		`Then ${PURPOSE_WORDS[purpose].retry}.`,
 	]
 		.filter(Boolean)
 		.join(' ');

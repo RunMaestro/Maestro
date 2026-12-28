@@ -295,6 +295,9 @@ export function createMockMaestro() {
 			getMaestroPDetectedPath: vi.fn().mockResolvedValue(null),
 			getRemoteMaestroPAvailable: vi.fn().mockResolvedValue(null),
 			checkCommand: vi.fn().mockResolvedValue(null),
+			checkAcpConnection: vi
+				.fn()
+				.mockResolvedValue({ ok: false, error: { type: 'unknown', message: 'Not mocked' } }),
 			getClaudeUsageSnapshots: vi.fn().mockResolvedValue({}),
 			getClaudeUsageAccountKeys: vi.fn().mockResolvedValue([]),
 			getCodexUsageSnapshots: vi.fn().mockResolvedValue({}),

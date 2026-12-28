@@ -324,6 +324,7 @@ describe('agents IPC handlers', () => {
 				'agents:getMaestroPDetectedPath',
 				'agents:getRemoteMaestroPAvailable',
 				'agents:checkCommand',
+				'agents:checkAcpConnection',
 				'agents:getClaudeUsageSnapshots',
 				'agents:getClaudeUsageAccountKeys',
 				'agents:getKnownAuthDirs',

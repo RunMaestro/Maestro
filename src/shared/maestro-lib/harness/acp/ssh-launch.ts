@@ -31,19 +31,29 @@ export interface AcpSshSpec {
 	command: string;
 	args: string[];
 	cwd: string;
+	/** Start in a new empty directory of the remote instead of `cwd`. The remote removes it. */
+	inTemporaryDirectory?: boolean;
 	/** All of the environment that crosses to the remote, besides what the remote itself sets. */
 	envVars?: Record<string, string>;
 	querySource?: QuerySource;
 }
 
 export async function planAcpSshLaunch(
-	{ command, args, cwd, envVars, querySource }: AcpSshSpec,
+	{ command, args, cwd, inTemporaryDirectory, envVars, querySource }: AcpSshSpec,
 	sshConfig: AgentSshRemoteConfig,
 	store: SshRemoteSettingsStore
 ): Promise<{ ok: true; launch: AcpSshLaunch } | { ok: false; error: string }> {
 	if (!command.trim()) return { ok: false, error: ACP_NO_COMMAND_MESSAGE };
 	const wrapped = await wrapSpawnWithSsh(
-		{ command, args, cwd, customEnvVars: envVars, querySource, stdioProtocol: true },
+		{
+			command,
+			args,
+			cwd,
+			inTemporaryDirectory,
+			customEnvVars: envVars,
+			querySource,
+			stdioProtocol: true,
+		},
 		sshConfig,
 		store
 	);

@@ -74,6 +74,11 @@ import type {
 	AgentDiscoveryResult,
 	AgentDiscoverySelection,
 } from '../../../shared/types';
+import type {
+	AcpConnectionRequest,
+	AcpConnectionResult,
+} from '../../../shared/acp/connection-check';
+import { checkAcpConnection } from '../../agents/acp-connection-check';
 import type { ModelDiscoveryContext } from '../../agents/detector';
 import {
 	createSshRemoteStoreAdapter,
@@ -2076,6 +2081,16 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 				const sshConfig = getSshRemoteById(sshRemoteId);
 				return sshConfig ? checkAgentCommand(command, sshConfig) : null;
 			}
+		)
+	);
+
+	// Start an ACP agent once, without a prompt, and tell what it can do. Its settings come with
+	// the request, because they do not have to be saved yet. They can hold secrets.
+	ipcMain.handle(
+		'agents:checkAcpConnection',
+		withIpcErrorLogging(
+			handlerOpts('checkAcpConnection'),
+			(request: AcpConnectionRequest): Promise<AcpConnectionResult> => checkAcpConnection(request)
 		)
 	);
 

@@ -10,6 +10,8 @@
 export const SSH_PROTOCOL_START_MARKER = 'MAESTRO_REMOTE_AGENT_START';
 /** Printed on stderr when the remote has no such working directory, or it may not be entered. */
 export const SSH_PROTOCOL_NO_CWD = 'MAESTRO_REMOTE_CWD_UNAVAILABLE';
+/** Printed on stderr when the remote could not make the temporary directory asked for. */
+export const SSH_PROTOCOL_NO_TEMP_DIR = 'MAESTRO_REMOTE_TEMP_DIR_UNAVAILABLE';
 
 const START_LINES = new RegExp(`(?:^|\\n)${SSH_PROTOCOL_START_MARKER}\\n(.*)\\n(.*)\\n`);
 /** More than the three lines can be. What came before them is of no use to the reader. */

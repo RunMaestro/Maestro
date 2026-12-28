@@ -8,6 +8,7 @@ import { buildSshProtocolCommand } from '../../../../shared/maestro-lib/launch/s
 import {
 	createRemoteStartFilter,
 	SSH_PROTOCOL_NO_CWD,
+	SSH_PROTOCOL_NO_TEMP_DIR,
 	SSH_PROTOCOL_START_MARKER,
 } from '../../../../shared/maestro-lib/launch/ssh-protocol-start';
 import type { SshRemoteConfig } from '../../../../shared/types';
@@ -110,6 +111,35 @@ describe('buildSshProtocolCommand', () => {
 			expect(stdout).not.toContain(SSH_PROTOCOL_START_MARKER);
 			expect(status).toBe(1);
 			expect(fs.existsSync(marker)).toBe(false);
+		});
+
+		it('makes an empty directory when asked, and removes it once the agent ended', async () => {
+			const { stdout } = await run('ls -A | wc -l; pwd -P; touch left-behind', {
+				inTemporaryDirectory: true,
+			});
+			const starts: Array<{ cwd: string }> = [];
+			const said = createRemoteStartFilter((start) => starts.push(start))(stdout);
+			const [{ cwd }] = starts;
+			expect(said.trim().split(/\s+/)).toEqual(['0', cwd]);
+			expect(path.basename(cwd)).toMatch(/^maestro-agent-/);
+			await vi.waitFor(() => expect(fs.existsSync(cwd)).toBe(false), {
+				timeout: 4_000,
+				interval: 20,
+			});
+		});
+
+		it('starts nothing when it cannot make that directory', async () => {
+			// `mktemp` of the remote fails when its temporary directory is not there.
+			const { args, stdinPrelude } = await build({ command: 'touch', inTemporaryDirectory: true });
+			const { stderr, stdout, status } = spawnSync('/bin/sh', ['-c', args.at(-1)!], {
+				input: stdinPrelude,
+				encoding: 'utf8',
+				cwd: home,
+				env: { PATH: process.env.PATH, HOME: home, TMPDIR: path.join(home, 'gone') },
+			});
+			expect(stderr).toContain(SSH_PROTOCOL_NO_TEMP_DIR);
+			expect(stdout).not.toContain(SSH_PROTOCOL_START_MARKER);
+			expect(status).toBe(1);
 		});
 
 		it('starts in the home directory when none is set', async () => {

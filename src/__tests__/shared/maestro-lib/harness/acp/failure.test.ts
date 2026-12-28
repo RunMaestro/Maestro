@@ -7,7 +7,10 @@ import {
 	describeAcpFailure,
 } from '../../../../../shared/maestro-lib/harness/acp/failure';
 import type { AcpSshLaunch } from '../../../../../shared/maestro-lib/harness/acp/ssh-launch';
-import { SSH_PROTOCOL_NO_CWD } from '../../../../../shared/maestro-lib/launch/ssh-protocol-start';
+import {
+	SSH_PROTOCOL_NO_CWD,
+	SSH_PROTOCOL_NO_TEMP_DIR,
+} from '../../../../../shared/maestro-lib/launch/ssh-protocol-start';
 import type { TurnExit } from '../../../../../shared/maestro-lib/run/start-turn';
 
 const CLOSED = new Error('ACP connection closed');
@@ -121,12 +124,24 @@ describe('describeAcpFailure', () => {
 				'history'
 			);
 		expect(history(unsupported)).toMatchObject({
-			message: expect.stringContaining('session/list'),
+			message: expect.stringContaining('does not offer its earlier conversations'),
 			expected: true,
 		});
 		const signIn = history({ code: -32000, message: 'Authentication required' });
 		expect(signIn.type).toBe('auth_expired');
 		expect(signIn.message).not.toMatch(/send|message/i);
+	});
+
+	it('speaks of the connection test when that is what failed', () => {
+		const { message } = describeAcpFailure(
+			CLOSED,
+			launchWith({ initialized: initialized(), exit: exitOf(4) }),
+			{ command: 'my-agent' },
+			'check'
+		);
+		expect(message).toBe(
+			'The ACP agent stopped before it completed the connection test (exit code 4).'
+		);
 	});
 });
 
@@ -176,6 +191,12 @@ describe('describeAcpFailure for an agent on an SSH remote', () => {
 			{ exit: exitOf(1), stderr: SSH_PROTOCOL_NO_CWD },
 			'agent_crashed',
 			'The working directory "~/project" is not on "Big Box"',
+		],
+		[
+			'it has no room for a temporary directory',
+			{ exit: exitOf(1), stderr: SSH_PROTOCOL_NO_TEMP_DIR },
+			'agent_crashed',
+			'"Big Box" could not make a temporary directory',
 		],
 		[
 			'the login refuses commands',

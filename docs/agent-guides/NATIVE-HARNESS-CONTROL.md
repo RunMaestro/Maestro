@@ -152,6 +152,16 @@ Only the agent knows its earlier conversations. The Agent Sessions browser asks 
 - **Not told by ACP:** the time of a message, the message count and the size. Messages get the time of the last change of the session. The browser hides the rest.
 - **The process** gets no MCP servers and no caller proof, its permission requests are cancelled, and it is stopped after the answer.
 
+## Testing the connection of an `acp` agent
+
+"Test Connection" in the agent's settings starts the agent once with the settings on screen (`checkAcpConnection()` in `src/main/agents/acp-connection-check.ts`).
+
+- **Sends** `initialize` and `session/new`, never a prompt. The session opens in an empty temporary directory, which is removed afterwards. On an SSH remote, the remote makes the directory and removes it.
+- **Limits:** the same as for a turn, 60 seconds for `initialize` and 120 seconds for `session/new`. Then it listens for 4 seconds, because agents send their commands and some of their models late.
+- **Shows** the agent's name and version, the protocol version, what Maestro can and cannot do with it, how many models and modes it offers, and its sign-in methods. Token usage and cost show only in a conversation, so they are "not known" and not "no".
+- **Saves** the capabilities when it succeeds, as a turn does. A failure saves nothing, and keeps the name of the agent when `initialize` was answered.
+- **The process** gets no MCP servers and no caller proof, its permission requests are cancelled, and it is stopped after the answer.
+
 ## An `acp` agent on an SSH remote
 
 `acp` is the only native provider that runs over SSH. The others are refused before anything starts. Every start goes through `planAcpSshLaunch()` in `src/shared/maestro-lib/harness/acp/ssh-launch.ts`, on the desktop and in `maestro-cli`.

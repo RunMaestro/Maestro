@@ -131,6 +131,8 @@ export interface SshSpawnWrapConfig {
 	 * prompt goes over that protocol: do not pass one here. See `buildSshProtocolCommand()`.
 	 */
 	stdioProtocol?: boolean;
+	/** `stdioProtocol` only: start in a new empty directory of the remote instead of `cwd`. */
+	inTemporaryDirectory?: boolean;
 	/** Whether the machine that spawns ssh is Windows, for its command-line limit. Defaults to `isWindows()`. */
 	isWindowsHost?: boolean;
 }
@@ -253,6 +255,7 @@ export async function wrapSpawnWithSsh(
 				command: remoteCommand,
 				args: config.args,
 				cwd: config.cwd,
+				inTemporaryDirectory: config.inTemporaryDirectory,
 				env: withQuerySource(config.customEnvVars, config.querySource),
 			}
 		);
