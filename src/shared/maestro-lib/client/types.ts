@@ -593,6 +593,13 @@ export interface TurnInput {
 	 * in the transcript, which shows `text` alone. A host that does not know the field ignores it.
 	 */
 	agentContext?: string;
+	/** Decision id when Pianola sent this turn automatically; stamped on `LogEntryRecord.byPianola`. */
+	byPianola?: string;
+	/**
+	 * Atomic guard: admit the turn only when the tab is idle and its latest transcript entry still
+	 * has this id. Used by headless host Pianola so a concurrent user message aborts the send.
+	 */
+	expectedLastMessageId?: string;
 	/**
 	 * Agent-only notes this one turn's prompt carries AFTER `text`, joined by a `---` rule, as a
 	 * local turn carries its `@mention` notes (`withMentionTurnNotes()`: a consult is running, the

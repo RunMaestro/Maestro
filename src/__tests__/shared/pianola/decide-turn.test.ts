@@ -758,5 +758,43 @@ describe('when it is done, and when it is not', () => {
 		);
 		expect(quoted.outcome).toBe('send');
 		expect(read).toHaveBeenCalledTimes(1);
+
+		// Earlier halt/HITL markers from before the latest user message do not block later turns
+		const laterTurn: FinishedTurn = {
+			...turn('All set. Should I run the verification suite?'),
+			messages: [
+				{
+					id: 'u0',
+					role: 'user',
+					source: 'user',
+					content: 'Run migration',
+					timestamp: '1970-01-01T00:00:00Z',
+				},
+				{
+					id: 'a0',
+					role: 'assistant',
+					source: 'ai',
+					content: '<!-- maestro:halt: awaiting approval -->',
+					timestamp: '1970-01-01T00:00:01Z',
+				},
+				{
+					id: 'u1',
+					role: 'user',
+					source: 'user',
+					content: 'Approved, proceed.',
+					timestamp: '1970-01-01T00:00:02Z',
+				},
+				{
+					id: 'a1',
+					role: 'assistant',
+					source: 'ai',
+					content: 'Migration applied. Should I run the verification suite?',
+					timestamp: '1970-01-01T00:00:03Z',
+				},
+			],
+		};
+		const afterResume = await decideTurn(laterTurn, read);
+		expect(afterResume.outcome).toBe('send');
+		expect(read).toHaveBeenCalledTimes(2);
 	});
 });

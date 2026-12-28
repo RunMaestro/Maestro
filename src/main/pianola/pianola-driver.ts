@@ -88,7 +88,9 @@ export interface DriverActions {
 	notify: (record: PianolaDecisionRecord, goal: string) => Promise<void>;
 	read: TurnReader;
 	/** Tell the person, once, that turns wait because no model can read them. */
-	readerDown: (reason: string, record?: PianolaDecisionRecord) => Promise<void>;
+	readerDown: (reason: string) => Promise<void>;
+	/** Called for every turn that could not be read and enters retry waiting. */
+	onUnread?: (record: PianolaDecisionRecord) => void;
 }
 
 /**
@@ -469,9 +471,10 @@ export class PianolaDriver {
 		);
 		this.waiting.add(record.id);
 		setTimeout(() => this.take(record.id), delay).unref?.();
+		this.actions.onUnread?.(record);
 		if (this.readerDown) return;
 		this.readerDown = true;
-		await this.actions.readerDown(reason, record);
+		await this.actions.readerDown(reason);
 	}
 
 	/** Settle a turn without sending. `goal` is set when the person is told about it. */

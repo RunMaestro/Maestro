@@ -44,6 +44,8 @@ export function followHostedPianola(
 		endedHere?: ReadonlySet<string>;
 		/** The host answers this agent's turns itself with headless Pianola: never both. */
 		hostAnswers: boolean;
+		/** Whether the peer mirror marked this tab's transcript stale (catches fast turns whose busy state coalesced). */
+		isStale?: (tabId: string) => boolean;
 	},
 	now = Date.now()
 ): void {
@@ -56,8 +58,11 @@ export function followHostedPianola(
 		for (const tab of next.aiTabs) {
 			if (tab.state === 'busy' || host.endedHere?.has(tab.id)) continue;
 			const before = prior.aiTabs.find((candidate) => candidate.id === tab.id);
-			if (before?.state !== 'busy' || !before.thinkingStartTime) continue;
-			waiting.set(tab.id, { startedAt: before.thinkingStartTime, endedAt: now });
+			if (before?.state === 'busy' && before.thinkingStartTime) {
+				waiting.set(tab.id, { startedAt: before.thinkingStartTime, endedAt: now });
+			} else if (host.isStale?.(tab.id) && !transcript.isCurrent(tab.id)) {
+				transcript.read(tab.id);
+			}
 		}
 	}
 	for (const [tabId, turn] of [...waiting]) {

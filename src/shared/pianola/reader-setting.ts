@@ -204,11 +204,16 @@ export async function askLocalEndpoint(
 
 	if (isOpenAiCompatEndpoint(parsed)) {
 		const pathname = parsed.pathname.replace(/\/+$/, '');
-		const url = pathname.endsWith('/chat/completions')
-			? parsed
-			: new URL(`${pathname}/chat/completions`, parsed.origin);
+		const url = new URL(parsed.href);
+		if (!pathname.endsWith('/chat/completions')) {
+			url.pathname = `${pathname}/chat/completions`;
+		}
+		if (!LOOPBACK_HOSTS.has(url.hostname)) {
+			throw new Error('A local model has to run on this device');
+		}
 		const response = await fetch(url, {
 			method: 'POST',
+			redirect: 'error',
 			headers: { 'content-type': 'application/json' },
 			signal: AbortSignal.timeout(timeoutMs),
 			body: JSON.stringify({
@@ -233,8 +238,12 @@ export async function askLocalEndpoint(
 	}
 
 	const url = new URL('/api/chat', parsed.origin);
+	if (!LOOPBACK_HOSTS.has(url.hostname)) {
+		throw new Error('A local model has to run on this device');
+	}
 	const response = await fetch(url, {
 		method: 'POST',
+		redirect: 'error',
 		headers: { 'content-type': 'application/json' },
 		signal: AbortSignal.timeout(timeoutMs),
 		body: JSON.stringify({

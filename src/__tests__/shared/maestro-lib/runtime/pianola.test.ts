@@ -5,14 +5,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEventBus } from '../../../../shared/maestro-lib/client/event-bus';
 import { resolveMaestroPaths } from '../../../../shared/maestro-lib/paths/resolve';
 import {
+	buildHostReaderInvocation,
 	createRuntimePianola,
 	HOST_PIANOLA_SETTING_KEY,
 	readHostPianola,
+	toHostPianolaMessages,
 } from '../../../../shared/maestro-lib/runtime/pianola';
 import type { AgentRecord, AITabRecord } from '../../../../shared/maestro-lib/store/records';
 import { createPianolaFsStore } from '../../../../shared/pianola/fs-store';
 import { everythingSelection } from '../../../../shared/pianola/pianola-everything';
-import type { TurnReading } from '../../../../shared/pianola/turn/decide-turn';
+import { PIANOLA_READER_SETTING } from '../../../../shared/pianola/reader-setting';
+import { TURN_READING_SCHEMA, type TurnReading } from '../../../../shared/pianola/turn/decide-turn';
+import { turnEvidence } from '../../../../shared/pianola/turn/turn-evidence';
 
 function makeReading(overrides: Partial<TurnReading> = {}): TurnReading {
 	return {
@@ -139,10 +143,16 @@ describe('runtime/pianola', () => {
 		});
 
 		await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
-		expect(send).toHaveBeenCalledWith('agent-1', 'tab-1', {
-			text: 'Go ahead and run the tests.',
-			overrides: { readOnly: true },
-		});
+		expect(send).toHaveBeenCalledWith(
+			'agent-1',
+			'tab-1',
+			expect.objectContaining({
+				text: 'Go ahead and run the tests.',
+				byPianola: expect.any(String),
+				expectedLastMessageId: 'a1',
+				overrides: { readOnly: true },
+			})
+		);
 
 		const store = createPianolaFsStore({
 			resolveDir: () => paths.userDataDir,
@@ -245,6 +255,449 @@ describe('runtime/pianola', () => {
 		expect(pianola.enabled()).toBe(false);
 		expect(pianola.drivesAgent('agent-1')).toBe(false);
 		expect(updated).toEqual(['agent-1']);
+
+		pianola.dispose();
+	});
+
+	it('builds restricted, no-tools batch invocations for Claude Code and Codex readers', () => {
+		const input = {
+			system: 'Judge the turn.',
+			user: '{"agent":{"reply":"Done."}}',
+			tokens: 100,
+			output: 400,
+			schema: TURN_READING_SCHEMA,
+		};
+
+		const claude = buildHostReaderInvocation(
+			{ mode: 'cli', provider: 'claude-code', model: 'opus', path: '/usr/bin/claude' },
+			'/usr/bin/claude',
+			input
+		);
+		expect(claude.command).toBe('/usr/bin/claude');
+		expect(claude.args).toContain('--print');
+		expect(claude.args).toContain('--output-format');
+		expect(claude.args).toContain('json');
+		expect(claude.args).toContain('--tools');
+		expect(claude.args[claude.args.indexOf('--tools') + 1]).toBe('');
+		expect(claude.args).toContain('--no-session-persistence');
+		expect(claude.args).toContain('--model');
+		expect(claude.args[claude.args.indexOf('--model') + 1]).toBe('opus');
+
+		const codex = buildHostReaderInvocation(
+			{ mode: 'cli', provider: 'codex', model: 'gpt-5.4', path: '/usr/bin/codex' },
+			'/usr/bin/codex',
+			input
+		);
+		expect(codex.command).toBe('/usr/bin/codex');
+		expect(codex.args[0]).toBe('exec');
+		expect(codex.args).toContain('--json');
+		expect(codex.args).toContain('--sandbox');
+		expect(codex.args[codex.args.indexOf('--sandbox') + 1]).toBe('read-only');
+		expect(codex.args).toContain('--ephemeral');
+		expect(codex.args).toContain('mcp_servers={}');
+		expect(codex.args).toContain('-m');
+		expect(codex.args[codex.args.indexOf('-m') + 1]).toBe('gpt-5.4');
+	});
+
+	it('uses choice.path and falls back to choice.fallback when the primary CLI model fails', async () => {
+		const tab: AITabRecord = {
+			id: 'tab-1',
+			name: 'Work',
+			createdAt: 1000,
+			logs: [
+				{ id: 'u1', timestamp: 1000, source: 'user', text: 'Check tests' },
+				{ id: 'a1', timestamp: 1500, source: 'stdout', text: 'Should I continue?' },
+			],
+		};
+		const agent: AgentRecord = {
+			id: 'agent-1',
+			name: 'Worker',
+			toolType: 'claude-code',
+			cwd: tmpDir,
+			aiTabs: [tab],
+		};
+		const manager: AgentRecord = {
+			id: 'pianola-mgr',
+			name: 'Pianola',
+			toolType: 'claude-code',
+			cwd: tmpDir,
+			customModel: 'haiku',
+			customPath: '/custom/claude',
+			isPianola: true,
+		};
+		const bus = createEventBus('[test]');
+		const send = vi.fn().mockResolvedValue({ ok: true, value: { status: 'started' } });
+		const execReaderCli = vi
+			.fn()
+			.mockResolvedValueOnce({ exitCode: 1, stdout: '', stderr: 'model unavailable' })
+			.mockResolvedValueOnce({
+				exitCode: 0,
+				stdout: JSON.stringify({
+					result: JSON.stringify(makeReading()),
+					total_cost_usd: 0.01,
+				}),
+				stderr: '',
+			});
+
+		const pianola = createRuntimePianola({
+			paths,
+			repository: {
+				getAgent: (id) => (id === 'agent-1' ? agent : id === 'pianola-mgr' ? manager : undefined),
+				getTab: (agentId, tabId) => (agentId === 'agent-1' && tabId === 'tab-1' ? tab : undefined),
+				listAgents: () => [manager, agent],
+			},
+			bus,
+			turns: { send },
+			isTabBusy: () => false,
+			deps: { execReaderCli },
+		});
+
+		bus.emit({
+			type: 'turn',
+			agentId: 'agent-1',
+			tabId: 'tab-1',
+			event: { kind: 'outcome', outcome: 'completed', exitCode: 0, at: 2000 },
+		});
+
+		await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+		expect(execReaderCli).toHaveBeenCalledTimes(2);
+		expect(execReaderCli.mock.calls[0][0].command).toBe('/custom/claude');
+		expect(execReaderCli.mock.calls[0][0].args).toContain('opus');
+		expect(execReaderCli.mock.calls[1][0].args).toContain('haiku');
+
+		pianola.dispose();
+	});
+
+	it('stops and hands over after three unproductive exchanges with byPianola replies', async () => {
+		let clock = 2000;
+		const tab: AITabRecord = {
+			id: 'tab-1',
+			name: 'Work',
+			createdAt: 1000,
+			logs: [
+				{ id: 'u1', timestamp: 1000, source: 'user', text: 'Fix the flaky test' },
+				{ id: 'a1', timestamp: 1500, source: 'stdout', text: 'Still failing.' },
+			],
+		};
+		const agent: AgentRecord = {
+			id: 'agent-1',
+			name: 'Worker',
+			toolType: 'claude-code',
+			cwd: tmpDir,
+			aiTabs: [tab],
+		};
+		const bus = createEventBus('[test]');
+		let replyCount = 0;
+		const send = vi.fn().mockImplementation(async (_a, _t, input) => {
+			replyCount += 1;
+			clock += 1000;
+			tab.logs!.push({
+				id: `p${replyCount}`,
+				timestamp: clock,
+				source: 'user',
+				text: input.text,
+				byPianola: input.byPianola,
+			});
+			clock += 500;
+			tab.logs!.push({
+				id: `a${replyCount + 1}`,
+				timestamp: clock,
+				source: 'stdout',
+				text: `Attempt ${replyCount} still failing.`,
+			});
+			return { ok: true, value: { status: 'started' } };
+		});
+		let readCount = 0;
+		const readTurn = vi.fn().mockImplementation(async () => {
+			readCount += 1;
+			return makeReading({
+				kind: 'unblock',
+				message: `Try approach ${readCount}.`,
+			});
+		});
+
+		const pianola = createRuntimePianola({
+			paths,
+			repository: {
+				getAgent: (id) => (id === 'agent-1' ? agent : undefined),
+				getTab: (agentId, tabId) => (agentId === 'agent-1' && tabId === 'tab-1' ? tab : undefined),
+				listAgents: () => [agent],
+			},
+			bus,
+			turns: { send },
+			isTabBusy: () => false,
+			deps: { readTurn, now: () => clock },
+		});
+
+		const emitComplete = () =>
+			bus.emit({
+				type: 'turn',
+				agentId: 'agent-1',
+				tabId: 'tab-1',
+				event: { kind: 'outcome', outcome: 'completed', exitCode: 0, at: clock },
+			});
+
+		for (let i = 1; i <= 3; i++) {
+			emitComplete();
+			await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(i));
+		}
+
+		// Fourth turn sees 3 prior unproductive Pianola exchanges and escalates to person
+		emitComplete();
+		const store = createPianolaFsStore({
+			resolveDir: () => paths.userDataDir,
+			indent: '\t',
+			trailingNewline: false,
+		});
+		await vi.waitFor(() => expect(store.readDecisions()).toHaveLength(4));
+		expect(send).toHaveBeenCalledTimes(3);
+		expect(store.readDecisions()[3].drive).toMatchObject({ outcome: 'person', stuck: true });
+
+		pianola.dispose();
+	});
+
+	it('retries an unread turn after backoff and on reader settings change', async () => {
+		let clock = 2000;
+		const tab: AITabRecord = {
+			id: 'tab-1',
+			name: 'Work',
+			createdAt: 1000,
+			logs: [
+				{ id: 'u1', timestamp: 1000, source: 'user', text: 'Run checks' },
+				{ id: 'a1', timestamp: 1500, source: 'stdout', text: 'Should I run checks?' },
+			],
+		};
+		const agent: AgentRecord = {
+			id: 'agent-1',
+			name: 'Worker',
+			toolType: 'claude-code',
+			cwd: tmpDir,
+			aiTabs: [tab],
+		};
+		const bus = createEventBus('[test]');
+		const send = vi.fn().mockResolvedValue({ ok: true, value: { status: 'started' } });
+		const readTurn = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(makeReading());
+
+		const pianola = createRuntimePianola({
+			paths,
+			repository: {
+				getAgent: (id) => (id === 'agent-1' ? agent : undefined),
+				getTab: (agentId, tabId) => (agentId === 'agent-1' && tabId === 'tab-1' ? tab : undefined),
+				listAgents: () => [agent],
+			},
+			bus,
+			turns: { send },
+			isTabBusy: () => false,
+			deps: { readTurn, retryDelaysMs: [25], now: () => clock },
+		});
+
+		bus.emit({
+			type: 'turn',
+			agentId: 'agent-1',
+			tabId: 'tab-1',
+			event: { kind: 'outcome', outcome: 'completed', exitCode: 0, at: 2000 },
+		});
+
+		await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+		expect(readTurn).toHaveBeenCalledTimes(2);
+
+		// Also verify immediate retry when reader setting changes while waiting
+		const tab2: AITabRecord = {
+			id: 'tab-2',
+			name: 'Work 2',
+			createdAt: 1000,
+			logs: [
+				{ id: 'u2', timestamp: 1000, source: 'user', text: 'Run checks 2' },
+				{ id: 'a2', timestamp: 1500, source: 'stdout', text: 'Continue 2?' },
+			],
+		};
+		agent.aiTabs = [tab, tab2];
+		const send2 = vi.fn().mockResolvedValue({ ok: true, value: { status: 'started' } });
+		const readTurn2 = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(makeReading());
+
+		const pianola2 = createRuntimePianola({
+			paths,
+			repository: {
+				getAgent: (id) => (id === 'agent-1' ? agent : undefined),
+				getTab: (agentId, tabId) => (agentId === 'agent-1' && tabId === 'tab-2' ? tab2 : undefined),
+				listAgents: () => [agent],
+			},
+			bus,
+			turns: { send: send2 },
+			isTabBusy: () => false,
+			deps: { readTurn: readTurn2, retryDelaysMs: [60_000], now: () => clock },
+		});
+
+		bus.emit({
+			type: 'turn',
+			agentId: 'agent-1',
+			tabId: 'tab-2',
+			event: { kind: 'outcome', outcome: 'completed', exitCode: 0, at: 2000 },
+		});
+		await vi.waitFor(() => expect(readTurn2).toHaveBeenCalledTimes(1));
+		expect(send2).not.toHaveBeenCalled();
+
+		bus.emit({ type: 'settings.changed', keys: [PIANOLA_READER_SETTING] });
+		await vi.waitFor(() => expect(send2).toHaveBeenCalledTimes(1));
+		expect(readTurn2).toHaveBeenCalledTimes(2);
+
+		pianola.dispose();
+		pianola2.dispose();
+	});
+
+	it('discards the verdict if maestro-pianola-instructions.json changes during a read', async () => {
+		const instructionsFile = path.join(paths.userDataDir, 'maestro-pianola-instructions.json');
+		fs.writeFileSync(
+			instructionsFile,
+			JSON.stringify({
+				everywhere: 'Go ahead.',
+				agents: {},
+				groups: {},
+			}),
+			'utf-8'
+		);
+		const tab: AITabRecord = {
+			id: 'tab-1',
+			name: 'Work',
+			createdAt: 1000,
+			logs: [
+				{ id: 'u1', timestamp: 1000, source: 'user', text: 'Start task' },
+				{ id: 'a1', timestamp: 1500, source: 'stdout', text: 'Should I proceed?' },
+			],
+		};
+		const agent: AgentRecord = {
+			id: 'agent-1',
+			name: 'Worker',
+			toolType: 'claude-code',
+			cwd: tmpDir,
+			aiTabs: [tab],
+		};
+		const bus = createEventBus('[test]');
+		const send = vi.fn().mockResolvedValue({ ok: true, value: { status: 'started' } });
+		const readTurn = vi.fn().mockImplementation(async () => {
+			fs.writeFileSync(
+				instructionsFile,
+				JSON.stringify({
+					everywhere: 'Never send without asking me.',
+					agents: {},
+					groups: {},
+				}),
+				'utf-8'
+			);
+			return makeReading();
+		});
+
+		const pianola = createRuntimePianola({
+			paths,
+			repository: {
+				getAgent: (id) => (id === 'agent-1' ? agent : undefined),
+				getTab: (agentId, tabId) => (agentId === 'agent-1' && tabId === 'tab-1' ? tab : undefined),
+				listAgents: () => [agent],
+			},
+			bus,
+			turns: { send },
+			isTabBusy: () => false,
+			deps: { readTurn },
+		});
+
+		bus.emit({
+			type: 'turn',
+			agentId: 'agent-1',
+			tabId: 'tab-1',
+			event: { kind: 'outcome', outcome: 'completed', exitCode: 0, at: 2000 },
+		});
+
+		await vi.waitFor(() => expect(readTurn).toHaveBeenCalledTimes(1));
+		await new Promise((r) => setTimeout(r, 25));
+		expect(send).not.toHaveBeenCalled();
+
+		pianola.dispose();
+	});
+
+	it('retains tool rows for turnEvidence and inspects local scripts before approving', async () => {
+		const msgs = toHostPianolaMessages([
+			{ id: 'u1', timestamp: 1000, source: 'user', text: 'Fix bug' },
+			{
+				id: 't1',
+				timestamp: 1100,
+				source: 'tool',
+				text: 'Edit',
+				metadata: {
+					toolName: 'Edit',
+					toolState: { status: 'completed', input: { file_path: '/repo/a.ts' } },
+				},
+			},
+			{
+				id: 't2',
+				timestamp: 1200,
+				source: 'tool',
+				text: 'Bash',
+				metadata: {
+					toolName: 'Bash',
+					toolState: {
+						status: 'completed',
+						input: { command: 'npm test' },
+						output: '5 passed',
+					},
+				},
+			},
+			{ id: 'a1', timestamp: 1300, source: 'stdout', text: 'Fixed.' },
+		]);
+		const evidence = turnEvidence(msgs);
+		expect(evidence.acted).toBe(true);
+		expect(evidence.files).toContain('/repo/a.ts');
+		expect(evidence.proven).toBe(true);
+
+		// A Makefile target that runs npm publish must be held for the person even if the reader approves it
+		fs.writeFileSync(path.join(tmpDir, 'Makefile'), 'ship:\n\tnpm publish\n', 'utf-8');
+		const tab: AITabRecord = {
+			id: 'tab-1',
+			name: 'Work',
+			createdAt: 1000,
+			logs: [
+				{ id: 'u1', timestamp: 1000, source: 'user', text: 'Finish the build' },
+				{ id: 'a1', timestamp: 1500, source: 'stdout', text: 'Ready. Shall I run `make ship`?' },
+			],
+		};
+		const agent: AgentRecord = {
+			id: 'agent-1',
+			name: 'Worker',
+			toolType: 'claude-code',
+			cwd: tmpDir,
+			aiTabs: [tab],
+		};
+		const bus = createEventBus('[test]');
+		const send = vi.fn().mockResolvedValue({ ok: true, value: { status: 'started' } });
+		const readTurn = vi.fn().mockResolvedValue(makeReading({ message: 'Yes, run `make ship`.' }));
+
+		const pianola = createRuntimePianola({
+			paths,
+			repository: {
+				getAgent: (id) => (id === 'agent-1' ? agent : undefined),
+				getTab: (agentId, tabId) => (agentId === 'agent-1' && tabId === 'tab-1' ? tab : undefined),
+				listAgents: () => [agent],
+			},
+			bus,
+			turns: { send },
+			isTabBusy: () => false,
+			deps: { readTurn },
+		});
+
+		bus.emit({
+			type: 'turn',
+			agentId: 'agent-1',
+			tabId: 'tab-1',
+			event: { kind: 'outcome', outcome: 'completed', exitCode: 0, at: 2000 },
+		});
+
+		const store = createPianolaFsStore({
+			resolveDir: () => paths.userDataDir,
+			indent: '\t',
+			trailingNewline: false,
+		});
+		await vi.waitFor(() => expect(store.readDecisions()).toHaveLength(1));
+		expect(send).not.toHaveBeenCalled();
+		expect(store.readDecisions()[0].drive?.outcome).toBe('person');
 
 		pianola.dispose();
 	});

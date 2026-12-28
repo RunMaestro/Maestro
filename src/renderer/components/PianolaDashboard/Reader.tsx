@@ -49,25 +49,28 @@ export function Reader({
 }) {
 	const pianola = useSessionStore((state) => state.sessions.find((session) => session.isPianola));
 	const { setting } = reader;
-	const [mode, setMode] = useState(setting.mode);
-	const [customProvider, setCustomProvider] = useState<MemoryCliProvider>(
-		setting.mode === 'custom' ? setting.provider : MEMORY_CLI_PROVIDER_IDS[0]
-	);
+	const savedMode = setting.mode;
+	const savedProvider = setting.mode === 'custom' ? setting.provider : MEMORY_CLI_PROVIDER_IDS[0];
+	const savedModel = setting.mode === 'custom' || setting.mode === 'local' ? setting.model : '';
+	const savedEndpoint = setting.mode === 'local' ? (setting.endpoint ?? '') : '';
+
+	const [mode, setMode] = useState(savedMode);
+	const [customProvider, setCustomProvider] = useState<MemoryCliProvider>(savedProvider);
 	const [customModel, setCustomModel] = useState(setting.mode === 'custom' ? setting.model : '');
 	const [localModel, setLocalModel] = useState(setting.mode === 'local' ? setting.model : '');
-	const [localEndpoint, setLocalEndpoint] = useState(
-		setting.mode === 'local' ? (setting.endpoint ?? '') : ''
-	);
+	const [localEndpoint, setLocalEndpoint] = useState(savedEndpoint);
+	// Depend on primitive saved values rather than the polled `setting` object reference
+	// so 4-second supervisor polls never wipe unsaved edits in progress.
 	useEffect(() => {
-		setMode(setting.mode);
-		if (setting.mode === 'custom') {
-			setCustomProvider(setting.provider);
-			setCustomModel(setting.model);
-		} else if (setting.mode === 'local') {
-			setLocalModel(setting.model);
-			setLocalEndpoint(setting.endpoint ?? '');
+		setMode(savedMode);
+		if (savedMode === 'custom') {
+			setCustomProvider(savedProvider);
+			setCustomModel(savedModel);
+		} else if (savedMode === 'local') {
+			setLocalModel(savedModel);
+			setLocalEndpoint(savedEndpoint);
 		}
-	}, [setting]);
+	}, [savedMode, savedProvider, savedModel, savedEndpoint]);
 
 	const { turns, read, cost } = readingToday(decisions, Date.now());
 	const vendor = pianola ? getAgentDisplayName(pianola.toolType) : "Pianola's agent";
@@ -109,7 +112,7 @@ export function Reader({
 			)}
 			{mode === 'custom' && (
 				<form
-					className="pnl-reply mt-2"
+					className="pnl-reply mt-2 flex-wrap sm:flex-nowrap"
 					onSubmit={(event) => {
 						event.preventDefault();
 						void setReader({
@@ -147,7 +150,7 @@ export function Reader({
 			)}
 			{mode === 'local' && (
 				<form
-					className="pnl-reply mt-2"
+					className="pnl-reply mt-2 flex-wrap sm:flex-nowrap"
 					onSubmit={(event) => {
 						event.preventDefault();
 						const endpoint = localEndpoint.trim();

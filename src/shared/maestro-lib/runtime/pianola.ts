@@ -15,7 +15,16 @@ import * as path from 'path';
 import { randomUUID } from 'crypto';
 
 import { runsOverSsh } from '../../executionTarget';
+import { estimateTokenCount } from '../../formatters';
 import { createPianolaFsStore } from '../../pianola/fs-store';
+import {
+	memoryCliInvocation,
+	parseMemoryCliOutput,
+	type MemoryCliInput,
+	type MemoryCliInvocation,
+} from '../../pianola/memory-cli';
+import type { MemoryConfig } from '../../pianola/memory';
+import { classifyTurnEnd } from '../../pianola/pianola-classifier';
 import {
 	isPianolaWatchSelection,
 	resolvePianolaScopeOwnership,
@@ -38,20 +47,28 @@ import {
 	type FinishedTurn,
 	type PastAnswer,
 	type TurnReader,
+	type TurnTerms,
 } from '../../pianola/turn/decide-turn';
+import { finalInHooks, repositoryOf } from '../../pianola/turn/git';
 import {
 	instructionsFor,
 	readPianolaInstructions,
 	type PianolaInstructions,
 } from '../../pianola/turn/instructions';
+import { lookUp, lookUpTurn } from '../../pianola/turn/look-up';
+import { onlyProse, turnEvidence } from '../../pianola/turn/turn-evidence';
 import type { PianolaDecisionRecord, PianolaDriveRecord } from '../../pianola/storage';
 import type { PianolaMessage } from '../../pianola/types';
+import { isWindows } from '../../platformDetection';
 import { errorText } from '../../serializeError';
 import { typedWordsOf } from '../../typedWords';
 import type { AgentRepository } from '../agents/repository';
 import type { EventBus } from '../client/event-bus';
 import type { MaestroEvent, TurnsApi } from '../client/types';
 import { logger } from '../host';
+import { execFileNoThrow, type ExecResult } from '../launch/exec-file';
+import { promptExceedsArgvLimit, windowsCommandLineLength } from '../launch/prompt-delivery';
+import { buildSpawnPath } from '../launch/spawn-path';
 import type { MaestroPaths } from '../paths/resolve';
 import { createPromptLoaderFor } from '../prompts/load';
 import { readSettingsStore } from '../store/read-stores';
@@ -65,6 +82,9 @@ const INSTRUCTIONS_FILENAME = 'maestro-pianola-instructions.json';
 const READ_TIMEOUT_MS = 2 * 60_000;
 const OUTPUT_TOKENS = 900;
 const TURN_FORCE_KILLED_NOTE = 'Process forcefully terminated';
+const DEFAULT_RETRY_READ_MS = [60_000, 2 * 60_000, 5 * 60_000, 10 * 60_000, 15 * 60_000];
+const DEFAULT_OLD_TURN_MS = 12 * 3_600_000;
+const NOT_READ = 'No model could read this for twelve hours. Look at it yourself.';
 const FALLBACK_SYSTEM_PROMPT =
 	'You decide what to do after an AI agent finishes a turn for a user. Return one JSON object matching the requested schema with outcome "send", "done", or "person".';
 
@@ -117,16 +137,31 @@ function isAssistantAnswer(entry: LogEntryRecord): boolean {
 	return typeof entry.text === 'string' && entry.text.trim().length > 0;
 }
 
-function toPianolaMessages(logs: readonly LogEntryRecord[]): PianolaMessage[] {
+/**
+ * Convert stored host transcript rows into `PianolaMessage[]`, retaining `source: 'tool'`
+ * entries and their structured `metadata.toolState` payloads so `turnEvidence` sees real
+ * edits and checks.
+ */
+export function toHostPianolaMessages(logs: readonly LogEntryRecord[]): PianolaMessage[] {
 	const out: PianolaMessage[] = [];
 	for (const entry of logs) {
+		const timestamp = new Date(entry.timestamp).toISOString();
 		if (entry.source === 'user') {
 			out.push({
 				id: entry.id,
 				role: 'user',
 				source: 'user',
 				content: entry.text,
-				timestamp: new Date(entry.timestamp).toISOString(),
+				timestamp,
+			});
+		} else if (entry.source === 'tool') {
+			out.push({
+				id: entry.id,
+				role: 'tool',
+				source: 'tool',
+				content: entry.text,
+				timestamp,
+				...(entry.metadata ? { structured: JSON.stringify({ metadata: entry.metadata }) } : {}),
 			});
 		} else if (entry.source === 'ai' || entry.source === 'stdout') {
 			out.push({
@@ -134,11 +169,59 @@ function toPianolaMessages(logs: readonly LogEntryRecord[]): PianolaMessage[] {
 				role: 'assistant',
 				source: entry.source,
 				content: entry.text,
-				timestamp: new Date(entry.timestamp).toISOString(),
+				timestamp,
 			});
 		}
 	}
 	return out;
+}
+
+/**
+ * Measure whether a completed turn made real progress, matching `madeProgress` in
+ * `src/main/pianola/pianola-driver.ts`.
+ */
+function madeProgress(
+	messages: readonly PianolaMessage[],
+	before: PianolaDecisionRecord | undefined
+): Pick<PianolaDriveRecord, 'progressed' | 'failing' | 'passed' | 'edited'> & {
+	progressed: boolean;
+} {
+	const evidence = turnEvidence(messages);
+	const last = evidence.checks.at(-1);
+	const failing = last && !last.passed ? last.command : undefined;
+	return {
+		progressed: evidence.acted && !(failing && before?.drive?.failing === failing),
+		...(failing ? { failing } : {}),
+		...(evidence.proven && last ? { passed: last.command } : {}),
+		...(evidence.files.length > 0 && !onlyProse(evidence.files) ? { edited: true as const } : {}),
+	};
+}
+
+function provenBefore(chain: readonly PianolaDecisionRecord[]): string | undefined {
+	for (const { drive } of [...chain].reverse()) {
+		if (drive?.passed) return drive.passed;
+		if (drive?.edited) return undefined;
+	}
+	return undefined;
+}
+
+/** Format Pianola's per-turn terms as agent-only notes so the agent honors limits on the next turn. */
+function formatTurnTermsNote(terms: TurnTerms): string | undefined {
+	const lines: string[] = [];
+	if (terms.limits.length > 0) {
+		lines.push(
+			`Limits from the user (do not violate): ${terms.limits.map((l) => `"${l}"`).join('; ')}`
+		);
+	}
+	if (terms.look.length > 0) {
+		lines.push(`Verify before acting: ${terms.look.join('; ')}`);
+	}
+	if (terms.allowed.length > 0) {
+		lines.push(
+			`Explicitly covered by the user: ${terms.allowed.map(({ does, words }) => `${does} ("${words}")`).join('; ')}`
+		);
+	}
+	return lines.length > 0 ? `[Pianola turn terms]\n${lines.join('\n')}` : undefined;
 }
 
 function ownersFromAgents(agents: readonly AgentRecord[]): PianolaScopeOwner[] {
@@ -170,9 +253,67 @@ function scopesFromTargets(
 	);
 }
 
+/** Build and validate a restricted, no-tools CLI invocation for a headless host reader call. */
+export function buildHostReaderInvocation(
+	choice: Extract<PianolaReaderChoice, { mode: 'cli' }>,
+	cliPath: string,
+	input: MemoryCliInput
+): MemoryCliInvocation {
+	const inv = memoryCliInvocation(
+		{
+			mode: 'cli',
+			cliProvider: choice.provider,
+			cliPath,
+			model: choice.model.trim(),
+		} as MemoryConfig,
+		input
+	);
+	for (const prompt of inv.promptArgs ?? []) {
+		if (promptExceedsArgvLimit(prompt, isWindows())) {
+			throw new Error('Prompt exceeds the operating system command-line limit');
+		}
+	}
+	if (isWindows() && windowsCommandLineLength(inv.command, inv.args) > 32_767) {
+		throw new Error('Windows command line exceeds the 32767-character limit');
+	}
+	return inv;
+}
+
+export type HostReaderExec = (
+	invocation: MemoryCliInvocation,
+	workspace: string,
+	timeoutMs: number
+) => Promise<ExecResult>;
+
+async function defaultExecHostReader(
+	inv: MemoryCliInvocation,
+	workspace: string,
+	timeoutMs: number
+): Promise<ExecResult> {
+	const executable = inv.command.replace(/^"(.*)"$/, '$1');
+	const env: NodeJS.ProcessEnv = {
+		...process.env,
+		PATH: buildSpawnPath([path.dirname(executable)]),
+		...(inv.env ?? {}),
+	};
+	return execFileNoThrow(inv.command, inv.args, workspace, {
+		input: inv.input,
+		timeout: timeoutMs,
+		env,
+	});
+}
+
 export interface RuntimePianolaDeps {
 	/** Test seam: replace the turn reader call. */
 	readTurn?: TurnReader;
+	/** Test seam: replace CLI subprocess execution while keeping full invocation building. */
+	execReaderCli?: HostReaderExec;
+	/** Test seam: override retry backoff schedule for unread turns. */
+	retryDelaysMs?: readonly number[];
+	/** Test seam: override how long an unread turn waits before escalating to the person. */
+	oldTurnMs?: number;
+	/** Test seam: clock override. */
+	now?: () => number;
 }
 
 export interface RuntimePianolaOptions {
@@ -195,8 +336,21 @@ export interface RuntimePianola {
 	dispose(): void;
 }
 
+interface PendingUnread {
+	agentId: string;
+	tabId: string;
+	lastEntryId: string;
+	tries: number;
+	timer: ReturnType<typeof setTimeout>;
+}
+
 export function createRuntimePianola(options: RuntimePianolaOptions): RuntimePianola {
 	const { paths, repository, bus, turns, background, deps } = options;
+	const retryDelays = deps?.retryDelaysMs ?? DEFAULT_RETRY_READ_MS;
+	const oldTurnMs = deps?.oldTurnMs ?? DEFAULT_OLD_TURN_MS;
+	const now = deps?.now ?? (() => Date.now());
+	const execReaderCli = deps?.execReaderCli ?? defaultExecHostReader;
+
 	const store = createPianolaFsStore({
 		resolveDir: () => paths.userDataDir,
 		indent: '\t',
@@ -209,6 +363,14 @@ export function createRuntimePianola(options: RuntimePianolaOptions): RuntimePia
 	let on = readHostPianola(paths.settingsFile);
 	let disposed = false;
 	const inFlight = new Set<string>();
+	const pendingUnread = new Map<string, PendingUnread>();
+
+	function clearPendingUnread(key: string): void {
+		const existing = pendingUnread.get(key);
+		if (!existing) return;
+		clearTimeout(existing.timer);
+		pendingUnread.delete(key);
+	}
 
 	function coveringScopeFor(agentId: string): {
 		scope: PianolaScopeCandidate;
@@ -239,65 +401,53 @@ export function createRuntimePianola(options: RuntimePianolaOptions): RuntimePia
 		return { scope, owners: new Map(owners.map((owner) => [owner.id, owner])) };
 	}
 
-	async function askViaBackgroundCli(
+	async function runSingleCliRead(
 		choice: Extract<PianolaReaderChoice, { mode: 'cli' }>,
-		system: string,
-		user: string
-	): Promise<string | null> {
-		if (!background) return null;
-		const agent = await background.resolveAgent(choice.provider);
-		if (!agent) return null;
-		const runner = background.consultRunner();
+		input: MemoryCliInput
+	): Promise<{ content: string; cost?: number }> {
+		let cliPath = choice.path;
+		if (!cliPath && background) {
+			const agent = await background.resolveAgent(choice.provider);
+			cliPath = agent?.path || agent?.command;
+		}
+		if (!cliPath) {
+			throw new Error(`${choice.provider} is not installed`);
+		}
+		const inv = buildHostReaderInvocation(choice, cliPath, input);
 		const workspace = await fs.promises.mkdtemp(
 			path.join(os.tmpdir(), 'maestro-host-pianola-turn-')
 		);
-		const processId = `host-pianola-read-${randomUUID()}`;
-		const prompt = `${user}\n\nReturn ONLY one JSON object matching this schema:\n${JSON.stringify(TURN_READING_SCHEMA)}`;
-		const args = [...(agent.args ?? [])];
-		if (choice.model && agent.modelArgs) {
-			args.push(...agent.modelArgs(choice.model));
-		}
+		const startedAt = now();
 		try {
-			return await new Promise<string | null>((resolve) => {
-				let settled = false;
-				const finish = (value: string | null): void => {
-					if (settled) return;
-					settled = true;
-					clearTimeout(timer);
-					resolve(value);
-				};
-				const timer = setTimeout(() => {
-					runner.stop(processId);
-					finish(null);
-				}, READ_TIMEOUT_MS);
-				timer.unref?.();
-				void runner
-					.start(
-						{
-							processId,
-							providerId: choice.provider,
-							agent,
-							cwd: workspace,
-							args,
-							prompt,
-							appendSystemPrompt: system,
-							debugLabel: 'host-pianola-reader',
-						},
-						{
-							onActivity: () => {},
-							onSessionId: () => {},
-							onEnd: ({ exitCode, readText }) => {
-								finish(exitCode === 0 ? readText() : null);
-							},
-						}
-					)
-					.then((started) => {
-						if (!started.success) finish(null);
-					})
-					.catch(() => finish(null));
-			});
+			const result = await execReaderCli(inv, workspace, READ_TIMEOUT_MS);
+			if (result.exitCode !== 0 && now() - startedAt >= READ_TIMEOUT_MS) {
+				const err = new Error(`${choice.provider} did not answer in time`);
+				err.name = 'TimeoutError';
+				throw err;
+			}
+			if (result.exitCode !== 0) {
+				throw new Error(`${choice.provider} stopped with ${result.exitCode}`);
+			}
+			const parsed = parseMemoryCliOutput(choice.provider, result.stdout, input);
+			return {
+				content: parsed.content,
+				...(parsed.costUsd !== undefined ? { cost: parsed.costUsd } : {}),
+			};
 		} finally {
 			await fs.promises.rm(workspace, { recursive: true, force: true }).catch(() => undefined);
+		}
+	}
+
+	async function askViaCli(
+		choice: Extract<PianolaReaderChoice, { mode: 'cli' }>,
+		input: MemoryCliInput
+	): Promise<{ content: string; cost?: number }> {
+		try {
+			return await runSingleCliRead(choice, input);
+		} catch (error) {
+			const isTimeout = error instanceof Error && error.name === 'TimeoutError';
+			if (choice.fallback === undefined || isTimeout) throw error;
+			return runSingleCliRead({ ...choice, model: choice.fallback }, input);
 		}
 	}
 
@@ -312,20 +462,20 @@ export function createRuntimePianola(options: RuntimePianolaOptions): RuntimePia
 		if (!choice) return null;
 		const system = promptLoader?.get('pianola-turn') ?? FALLBACK_SYSTEM_PROMPT;
 		const user = describeTurn(turn, brief);
+		const input: MemoryCliInput = {
+			system,
+			user,
+			tokens: estimateTokenCount(system + user),
+			output: OUTPUT_TOKENS,
+			schema: TURN_READING_SCHEMA,
+		};
 		try {
-			const content =
+			const answer =
 				choice.mode === 'local'
-					? (
-							await askLocalEndpoint(
-								choice.endpoint,
-								choice.model,
-								{ system, user, schema: TURN_READING_SCHEMA, output: OUTPUT_TOKENS },
-								READ_TIMEOUT_MS
-							)
-						).content
-					: await askViaBackgroundCli(choice, system, user);
-			if (!content) return null;
-			return parseTurnReading(content);
+					? await askLocalEndpoint(choice.endpoint, choice.model, input, READ_TIMEOUT_MS)
+					: await askViaCli(choice, input);
+			const reading = parseTurnReading(answer.content);
+			return reading && answer.cost !== undefined ? { ...reading, cost: answer.cost } : reading;
 		} catch (error) {
 			logger.warn(`Turn could not be read: ${errorText(error)}`, LOG_CONTEXT);
 			return null;
@@ -352,16 +502,12 @@ export function createRuntimePianola(options: RuntimePianolaOptions): RuntimePia
 	}
 
 	function buildExchangesAndPast(
+		decisions: readonly PianolaDecisionRecord[],
 		agent: AgentRecord,
 		tabId: string,
-		lastRequestAtIso: string
-	): { exchanges: DriveExchange[]; pastAnswers: PastAnswer[] } {
-		let decisions: PianolaDecisionRecord[] = [];
-		try {
-			decisions = store.readDecisions();
-		} catch {
-			return { exchanges: [], pastAnswers: [] };
-		}
+		lastRequestAtIso: string,
+		progressedNow: boolean
+	): { exchanges: DriveExchange[]; pastAnswers: PastAnswer[]; chain: PianolaDecisionRecord[] } {
 		const chain = decisions.filter(
 			(entry) =>
 				entry.agentId === agent.id &&
@@ -375,7 +521,7 @@ export function createRuntimePianola(options: RuntimePianolaOptions): RuntimePia
 						{
 							sent: entry.decision.answer,
 							kind: entry.drive.kind ?? 'answer',
-							progressed: chain[index + 1]?.drive?.progressed ?? true,
+							progressed: chain[index + 1]?.drive?.progressed ?? progressedNow,
 							...(entry.drive.stopped ? { stopped: entry.drive.stopped } : {}),
 						},
 					]
@@ -383,7 +529,7 @@ export function createRuntimePianola(options: RuntimePianolaOptions): RuntimePia
 		);
 		const pastAnswers: PastAnswer[] = decisions
 			.flatMap((entry): PastAnswer[] => {
-				if (entry.dryRun || entry.projectPath !== agent.cwd) return [];
+				if (entry.dryRun || entry.projectPath !== (agent.cwd ?? '')) return [];
 				const question = entry.classification.questionText ?? entry.classification.topic;
 				if (entry.drive?.changed) {
 					return [
@@ -402,10 +548,11 @@ export function createRuntimePianola(options: RuntimePianolaOptions): RuntimePia
 					: [];
 			})
 			.slice(-20);
-		return { exchanges, pastAnswers };
+		return { exchanges, pastAnswers, chain };
 	}
 
 	function recordHostDecision(
+		id: string,
 		agent: AgentRecord,
 		tabId: string,
 		messageId: string,
@@ -414,8 +561,8 @@ export function createRuntimePianola(options: RuntimePianolaOptions): RuntimePia
 		dispatched: boolean
 	): void {
 		const record: PianolaDecisionRecord = {
-			id: randomUUID(),
-			timestamp: new Date().toISOString(),
+			id,
+			timestamp: new Date(now()).toISOString(),
 			agentId: agent.id,
 			tabId,
 			projectPath: agent.cwd ?? '',
@@ -448,6 +595,20 @@ export function createRuntimePianola(options: RuntimePianolaOptions): RuntimePia
 		}
 	}
 
+	function scheduleUnreadRetry(agentId: string, tabId: string, lastEntryId: string): void {
+		const key = `${agentId}\u0000${tabId}`;
+		const prev = pendingUnread.get(key);
+		const tries = prev && prev.lastEntryId === lastEntryId ? prev.tries + 1 : 0;
+		if (prev) clearTimeout(prev.timer);
+		const delay = retryDelays[Math.min(tries, retryDelays.length - 1)] ?? 60_000;
+		const timer = setTimeout(() => {
+			if (disposed) return;
+			void turnFinished(agentId, tabId);
+		}, delay);
+		timer.unref?.();
+		pendingUnread.set(key, { agentId, tabId, lastEntryId, tries, timer });
+	}
+
 	async function turnFinished(agentId: string, tabId: string): Promise<void> {
 		if (!on || disposed) return;
 		const key = `${agentId}\u0000${tabId}`;
@@ -456,10 +617,16 @@ export function createRuntimePianola(options: RuntimePianolaOptions): RuntimePia
 		try {
 			if (options.isTabBusy(agentId, tabId)) return;
 			const covered = coveringScopeFor(agentId);
-			if (!covered) return;
+			if (!covered) {
+				clearPendingUnread(key);
+				return;
+			}
 			const agent = repository.getAgent(agentId);
 			const tab = repository.getTab(agentId, tabId);
-			if (!agent || !tab || !tabEligible(agent, tab)) return;
+			if (!agent || !tab || !tabEligible(agent, tab)) {
+				clearPendingUnread(key);
+				return;
+			}
 
 			const logs = transcriptOf(tab);
 			let lastUserIdx = -1;
@@ -477,6 +644,7 @@ export function createRuntimePianola(options: RuntimePianolaOptions): RuntimePia
 
 			const lastEntry = logs[logs.length - 1];
 			const lastEntryId = lastEntry?.id;
+			if (!lastEntryId) return;
 			const lastEntryCount = logs.length;
 			const requestEntry = logs[lastUserIdx] as LogEntryRecord & { readOnly?: boolean };
 			const readOnly = requestEntry.readOnly === true;
@@ -497,10 +665,12 @@ export function createRuntimePianola(options: RuntimePianolaOptions): RuntimePia
 			const tasks: string[] = [];
 			const earlier: string[] = [];
 			let lastRequestAtIso = '';
+			const firstUserIdx = logs.findIndex((entry) => entry.source === 'user');
 			for (let i = 0; i <= lastUserIdx; i++) {
 				const entry = logs[i] as LogEntryRecord & { typed?: true | string; byPianola?: string };
 				if (entry.source === 'user' && entry.text.trim()) {
-					if (entry.byPianola && i > 0) continue;
+					// Replies Pianola sent itself are exchanges, not new requests from the user.
+					if (entry.byPianola && i !== firstUserIdx) continue;
 					const words = typedWordsOf({ text: entry.text, typed: entry.typed });
 					if (words !== null) requests.push(words);
 					else tasks.push(entry.text);
@@ -509,44 +679,158 @@ export function createRuntimePianola(options: RuntimePianolaOptions): RuntimePia
 					earlier.push(entry.text);
 				}
 			}
-			const { exchanges, pastAnswers } = buildExchangesAndPast(agent, tabId, lastRequestAtIso);
-			const profile = store.getProfile(agent.cwd).entry?.profile.trim();
+
+			const messages = toHostPianolaMessages(logs.slice(lastUserIdx));
+			let decisions: PianolaDecisionRecord[] = [];
+			try {
+				decisions = store.readDecisions();
+			} catch {
+				decisions = [];
+			}
+			const before = [...decisions]
+				.reverse()
+				.find((entry) => entry.agentId === agent.id && entry.tabId === tabId && !!entry.drive);
+			const did = madeProgress(messages, before);
+			const { exchanges, pastAnswers, chain } = buildExchangesAndPast(
+				decisions,
+				agent,
+				tabId,
+				lastRequestAtIso,
+				did.progressed
+			);
+			const proven = provenBefore(chain);
+
+			const isLocal = !runsOverSsh(agent as Parameters<typeof runsOverSsh>[0]) && !!agent.cwd;
+			const localCwd = isLocal ? agent.cwd! : null;
+			const [repositoryInfo, looked, hooked] = await Promise.all([
+				localCwd ? repositoryOf(localCwd) : undefined,
+				lookUpTurn(localCwd, reply.text, earlier),
+				localCwd ? finalInHooks('git commit', localCwd, {}) : null,
+			]);
+			if (hooked) {
+				looked.shown = [
+					...looked.shown,
+					{ command: 'git commit', file: hooked.hook.file, content: hooked.hook.content },
+				];
+			}
+
+			const profile = store.getProfile(agent.cwd ?? '').entry?.profile.trim();
+			const observedHigh = classifyTurnEnd(messages)?.risk === 'high';
 			const finishedTurn: FinishedTurn = {
-				messages: toPianolaMessages(logs.slice(lastUserIdx)),
+				messages,
 				requests: requests.slice(-20),
 				tasks: tasks.slice(-5),
 				earlier: earlier.slice(-60),
 				exchanges,
+				...(proven ? { provenBefore: proven } : {}),
 				instructions: instructionsText,
 				...(profile ? { profile } : {}),
 				pastAnswers,
-				observedHigh: false,
+				observedHigh,
+				looked,
+				repository: repositoryInfo,
 			};
 
-			const verdict = await decideTurn(finishedTurn, reader);
+			let cost: number | undefined;
+			const verdict = await decideTurn(
+				finishedTurn,
+				async (finished, brief) => {
+					const reading = await reader(finished, brief);
+					if (reading?.cost !== undefined) cost = (cost ?? 0) + reading.cost;
+					return reading;
+				},
+				(text) => lookUp(localCwd, text)
+			);
 			if (disposed || !on || options.isTabBusy(agentId, tabId)) return;
-			if (!coveringScopeFor(agentId)) return;
+			const latestCovered = coveringScopeFor(agentId);
+			if (!latestCovered) {
+				clearPendingUnread(key);
+				return;
+			}
+
+			// Re-verify instructions did not change while the model was reading.
+			let latestInstructions: string;
+			try {
+				latestInstructions = instructionsFor(
+					readInstructionsFromDir(paths.userDataDir),
+					agentId,
+					latestCovered.owners
+				);
+			} catch (error) {
+				logger.warn(`Could not re-read Pianola instructions: ${errorText(error)}`, LOG_CONTEXT);
+				return;
+			}
+			if (latestInstructions !== instructionsText) {
+				logger.info(
+					'Instructions changed while host Pianola was reading; discarding verdict',
+					LOG_CONTEXT,
+					{
+						agentId,
+						tabId,
+					}
+				);
+				return;
+			}
 
 			// Re-verify the tab did not advance while the model was reading.
 			const latestTab = repository.getTab(agentId, tabId);
-			if (!latestTab) return;
+			if (!latestTab) {
+				clearPendingUnread(key);
+				return;
+			}
 			const latestLogs = transcriptOf(latestTab);
 			if (
 				latestLogs.length !== lastEntryCount ||
 				latestLogs[latestLogs.length - 1]?.id !== lastEntryId
 			) {
+				clearPendingUnread(key);
 				logger.info('Tab moved on while host Pianola was reading', LOG_CONTEXT, { agentId, tabId });
 				return;
 			}
 
 			if (verdict.outcome === 'unread') {
-				logger.warn(`Turn unread: ${verdict.reason}`, LOG_CONTEXT, { agentId, tabId });
+				if (now() - reply.timestamp < oldTurnMs) {
+					logger.warn(`Turn unread, retrying later: ${verdict.reason}`, LOG_CONTEXT, {
+						agentId,
+						tabId,
+					});
+					scheduleUnreadRetry(agentId, tabId, lastEntryId);
+					return;
+				}
+				clearPendingUnread(key);
+				recordHostDecision(
+					randomUUID(),
+					agent,
+					tabId,
+					reply.id,
+					{
+						version: 1,
+						outcome: 'person',
+						stuck: true,
+						reason: NOT_READ,
+						...did,
+					},
+					null,
+					false
+				);
 				return;
 			}
 
+			clearPendingUnread(key);
+			const decisionId = randomUUID();
+			const baseDrive = {
+				...did,
+				...(verdict.read ? { read: true as const } : {}),
+				...(cost === undefined ? {} : { cost }),
+			};
+
 			if (verdict.outcome === 'send') {
+				const agentNotes = formatTurnTermsNote(verdict.terms);
 				const sent = await turns.send(agentId, tabId, {
 					text: verdict.message,
+					byPianola: decisionId,
+					expectedLastMessageId: lastEntryId,
+					...(agentNotes ? { agentNotes } : {}),
 					...(readOnly ? { overrides: { readOnly: true } } : {}),
 				});
 				if (!sent.ok) {
@@ -555,6 +839,7 @@ export function createRuntimePianola(options: RuntimePianolaOptions): RuntimePia
 						tabId,
 					});
 					recordHostDecision(
+						decisionId,
 						agent,
 						tabId,
 						reply.id,
@@ -563,7 +848,7 @@ export function createRuntimePianola(options: RuntimePianolaOptions): RuntimePia
 							outcome: 'person',
 							stuck: true,
 							reason: sent.error.message,
-							...(verdict.read ? { read: true as const } : {}),
+							...baseDrive,
 						},
 						null,
 						false
@@ -572,6 +857,7 @@ export function createRuntimePianola(options: RuntimePianolaOptions): RuntimePia
 				}
 				logger.info(`Turn sent (${verdict.kind})`, LOG_CONTEXT, { agentId, tabId });
 				recordHostDecision(
+					decisionId,
 					agent,
 					tabId,
 					reply.id,
@@ -580,9 +866,10 @@ export function createRuntimePianola(options: RuntimePianolaOptions): RuntimePia
 						outcome: 'send',
 						kind: verdict.kind,
 						reason: verdict.reason,
-						progressed: true,
-						...(verdict.read ? { read: true as const } : {}),
+						terms: verdict.terms,
+						...baseDrive,
 						...(verdict.decided ? { decided: verdict.decided } : {}),
+						...(verdict.harm ? { harm: verdict.harm } : {}),
 					},
 					verdict.message,
 					true
@@ -592,6 +879,7 @@ export function createRuntimePianola(options: RuntimePianolaOptions): RuntimePia
 
 			logger.info(`Turn ${verdict.outcome}: ${verdict.reason}`, LOG_CONTEXT, { agentId, tabId });
 			recordHostDecision(
+				decisionId,
 				agent,
 				tabId,
 				reply.id,
@@ -599,7 +887,7 @@ export function createRuntimePianola(options: RuntimePianolaOptions): RuntimePia
 					version: 1,
 					outcome: verdict.outcome,
 					reason: verdict.reason,
-					...(verdict.read ? { read: true as const } : {}),
+					...baseDrive,
 					...(verdict.outcome === 'done' && verdict.proof ? { proof: verdict.proof } : {}),
 					...(verdict.outcome === 'person' && verdict.stop ? { stop: verdict.stop } : {}),
 					...(verdict.outcome === 'person' && verdict.stuck ? { stuck: true as const } : {}),
@@ -622,21 +910,34 @@ export function createRuntimePianola(options: RuntimePianolaOptions): RuntimePia
 		const next = readHostPianola(paths.settingsFile);
 		if (next === on) return;
 		on = next;
+		if (!on) {
+			for (const key of [...pendingUnread.keys()]) clearPendingUnread(key);
+		}
 		logger.info(`Pianola on this host is ${on ? 'on' : 'off'}`, LOG_CONTEXT);
 		for (const agent of repository.listAgents()) {
 			bus.emit({ type: 'agent.updated', agent });
 		}
 	}
 
+	function retryWaitingTurns(): void {
+		if (!on || disposed) return;
+		for (const [key, entry] of [...pendingUnread]) {
+			clearPendingUnread(key);
+			setImmediate(() => void turnFinished(entry.agentId, entry.tabId));
+		}
+	}
+
 	function onEvent(event: MaestroEvent): void {
 		if (event.type === 'settings.changed') {
 			if (event.keys.includes(HOST_PIANOLA_SETTING_KEY)) follow();
+			if (event.keys.includes(PIANOLA_READER_SETTING)) retryWaitingTurns();
 			return;
 		}
 		if (event.type !== 'turn' || event.event.kind !== 'outcome' || !on) return;
 		const { outcome } = event.event;
 		if (outcome !== 'completed' && outcome !== 'completed-with-warning') return;
 		const { agentId, tabId } = event;
+		clearPendingUnread(`${agentId}\u0000${tabId}`);
 		// Let the turn queue settle before checking if the tab is idle.
 		setImmediate(() => void turnFinished(agentId, tabId));
 	}
@@ -648,6 +949,7 @@ export function createRuntimePianola(options: RuntimePianolaOptions): RuntimePia
 		drivesAgent: (agentId: string) => coveringScopeFor(agentId) !== null,
 		dispose() {
 			disposed = true;
+			for (const key of [...pendingUnread.keys()]) clearPendingUnread(key);
 			unsubscribe();
 		},
 	};

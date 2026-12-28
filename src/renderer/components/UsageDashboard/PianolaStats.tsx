@@ -49,7 +49,11 @@ export function buildPianolaDays(
 	now: number = Date.now()
 ): Array<DayBarEntry & PianolaDay> {
 	if (events.length === 0) return [];
-	const earliest = toLocalYmd(Math.min(...events.map((event) => event.decidedAt)));
+	let earliestMs = events[0].decidedAt;
+	for (let i = 1; i < events.length; i++) {
+		if (events[i].decidedAt < earliestMs) earliestMs = events[i].decidedAt;
+	}
+	const earliest = toLocalYmd(earliestMs);
 	const window = usageReadWindow(timeRange, earliest, now);
 	const byDay = new Map<string, PianolaDay>();
 	for (const event of events) {

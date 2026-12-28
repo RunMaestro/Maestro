@@ -568,15 +568,17 @@ export function registerSessionCallbacks(
 						tab.id,
 						isActiveTab
 					);
-					const reported =
-						hostedTabState(pointer, tab.id) ??
-						reportedAiTabState(
-							processManager,
-							s.id,
-							{ id: tab.id, state: tab.state },
-							isActiveTab,
-							cliBusy
-						);
+					// A hosted tab runs on its peer host. Never fall back to local process
+					// state when the peer is disconnected or its state is unavailable.
+					const reported = pointer
+						? hostedTabState(pointer, tab.id)
+						: reportedAiTabState(
+								processManager,
+								s.id,
+								{ id: tab.id, state: tab.state },
+								isActiveTab,
+								cliBusy
+							);
 					const state =
 						reported === 'busy' || reported === 'idle' ? reported : ('unknown' as const);
 					entries.push({
@@ -625,6 +627,7 @@ export function registerSessionCallbacks(
 								autoRun?.isRunning === true ||
 								autoRun?.errorPaused === true ||
 								autoRun?.isStopping === true ||
+								(!!pointer && reported === undefined) ||
 								hostedAgentDrivesPianola(pointer),
 							// CLI activity is agent-scoped; do not infer which sibling
 							// tab is safe to address from its selected-tab status.

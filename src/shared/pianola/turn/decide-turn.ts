@@ -207,7 +207,8 @@ const lastReplyOf = (turn: FinishedTurn): string =>
  * without calling the turn reader.
  */
 function findExplicitStopMarker(messages: readonly PianolaMessage[]): string | null {
-	for (let i = messages.length - 1; i >= 0; i--) {
+	const from = messages.map((message) => message.role).lastIndexOf('user') + 1;
+	for (let i = messages.length - 1; i >= from; i--) {
 		const message = messages[i];
 		if (message.role !== 'assistant' && message.source !== 'ai') continue;
 		const halt = findHaltMarker(message.content);

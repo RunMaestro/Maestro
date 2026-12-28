@@ -137,4 +137,19 @@ describe('hostedPianola', () => {
 		);
 		expect(read).not.toHaveBeenCalled();
 	});
+
+	it('pulls the saved transcript for a stale idle tab whose busy state coalesced', () => {
+		notePianolaReach({ on: true, driven: new Set(['agent-1']), covered: null, leftOut: new Set() });
+		const prior = makeSession('agent-1', makeTab({ state: 'idle' }));
+		const next = makeSession('agent-1', makeTab({ state: 'idle' }));
+		const read = vi.fn();
+		followHostedPianola(
+			prior,
+			next,
+			{ read, isCurrent: () => false },
+			{ ended: true, hostAnswers: false, isStale: (tabId) => tabId === 'tab-1' },
+			3000
+		);
+		expect(read).toHaveBeenCalledWith('tab-1');
+	});
 });

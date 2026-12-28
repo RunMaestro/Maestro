@@ -1,5 +1,6 @@
 /** The driver wired to this desktop: its stores, its model and its way to send. */
 
+import { BrowserWindow } from 'electron';
 import { isEncoreFeatureEnabled } from '../../shared/encoreFeatureDefaults';
 import { stripMarkdown } from '../../shared/markdown';
 import {
@@ -22,6 +23,7 @@ import { isStatsCollectionEnabled } from '../stats/utils';
 import type { PianolaOutcome } from '../../shared/stats-types';
 import { getSessionsStore, getSettingsStore } from '../stores';
 import { logger } from '../utils/logger';
+import { createSafeSend } from '../utils/safe-send';
 import type { MessageHandlerCallbacks } from '../web-server/handlers/messageHandlers/types';
 import { awaitsDriver, PianolaDriver, type ChatRow, type DriverContext } from './pianola-driver';
 import { stoppedCommand } from './pianola-driven-turn';
@@ -167,7 +169,7 @@ function context(decisionId: string, orphan = false): DriverContext | null {
 
 const PAUSED = 'Pianola was paused before it answered';
 
-/** Record one settled driven turn in SQLite usage stats. Failures never disturb driving. */
+/** Record one settled driven turn in SQLite usage stats and notify open dashboards. */
 function recordPianolaStat(record: PianolaDecisionRecord, outcome: PianolaOutcome): void {
 	try {
 		if (!isStatsCollectionEnabled(getSettingsStore())) return;
@@ -181,6 +183,9 @@ function recordPianolaStat(record: PianolaDecisionRecord, outcome: PianolaOutcom
 			outcome,
 			decidedAt: Date.now(),
 		});
+		if (typeof BrowserWindow?.getAllWindows === 'function') {
+			createSafeSend(() => BrowserWindow.getAllWindows())('stats:updated', 'pianola');
+		}
 	} catch (error) {
 		logger.debug('Pianola stat not recorded', '[PianolaDriver]', {
 			reason: error instanceof Error ? error.message : String(error),
@@ -202,8 +207,10 @@ async function send(
 				{ kind: 'driver', drive }
 			);
 	if (outcome.status !== 'rejected') {
-		const sentRecord = store.readDecisions().find((entry) => entry.id === decisionId);
-		if (sentRecord) recordPianolaStat(sentRecord, 'sent');
+		if (outcome.status === 'accepted') {
+			const sentRecord = store.readDecisions().find((entry) => entry.id === decisionId);
+			if (sentRecord) recordPianolaStat(sentRecord, 'sent');
+		}
 		return null;
 	}
 	const record = store.readDecisions().find((entry) => entry.id === decisionId);
@@ -248,8 +255,7 @@ async function send(
 }
 
 /** Said once, however many turns wait. */
-async function readerDown(reason: string, record?: PianolaDecisionRecord): Promise<void> {
-	if (record) recordPianolaStat(record, 'unavailable');
+async function readerDown(reason: string): Promise<void> {
 	const { name, problem } = readerState(readerDeps?.choice() ?? null, { mode: 'strong' });
 	await callbacks.notifyToast?.({
 		title: 'Pianola cannot read turns right now',
@@ -358,6 +364,7 @@ function theDriver(native: Callbacks): PianolaDriver {
 		},
 		notify,
 		readerDown,
+		onUnread: (record) => recordPianolaStat(record, 'unavailable'),
 		read: readerDeps ? createTurnReader(readerDeps) : async () => null,
 	});
 	return driver;

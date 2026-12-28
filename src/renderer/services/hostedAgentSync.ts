@@ -478,6 +478,7 @@ export function syncHostedAgents(): void {
 				ended: hosted.connected && !hosted.autoRun?.isRunning,
 				endedHere: endedHere,
 				hostAnswers: hosted.input.agent.hostPianolaDrives === true,
+				isStale: (tabId) => slotOf(tabId)?.stale === true,
 			});
 		}
 		if (session.id !== activeSessionId || !hosted.connected) continue;

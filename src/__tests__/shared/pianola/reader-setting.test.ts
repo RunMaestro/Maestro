@@ -100,6 +100,7 @@ describe('reader-setting', () => {
 		);
 		expect(ollama).toEqual({ content: '{"outcome":"done"}', cost: 0 });
 		expect(String(fetchMock.mock.calls[0][0])).toBe('http://127.0.0.1:11434/api/chat');
+		expect(fetchMock.mock.calls[0][1]).toMatchObject({ redirect: 'error' });
 
 		fetchMock.mockResolvedValueOnce({
 			ok: true,
@@ -113,6 +114,22 @@ describe('reader-setting', () => {
 		);
 		expect(openAi).toEqual({ content: '{"outcome":"send"}', cost: 0 });
 		expect(String(fetchMock.mock.calls[1][0])).toBe('http://localhost:1234/v1/chat/completions');
+		expect(fetchMock.mock.calls[1][1]).toMatchObject({ redirect: 'error' });
+
+		// Protocol-relative paths must never override the loopback host
+		fetchMock.mockResolvedValueOnce({
+			ok: true,
+			json: async () => ({ choices: [{ message: { content: '{"outcome":"done"}' } }] }),
+		});
+		await askLocalEndpoint(
+			'http://127.0.0.1:1234//evil.invalid/v1',
+			'local-model',
+			{ system: 'sys', user: 'usr', schema: { type: 'object' }, output: 200 },
+			5000
+		);
+		const calledUrl = new URL(String(fetchMock.mock.calls[2][0]));
+		expect(calledUrl.host).toBe('127.0.0.1:1234');
+		expect(fetchMock.mock.calls[2][1]).toMatchObject({ redirect: 'error' });
 
 		await expect(
 			askLocalEndpoint(
