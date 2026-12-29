@@ -67,7 +67,17 @@ export async function startBuiltinStaticServer(
 	rootDir: string,
 	requestedPort: number = 0
 ): Promise<BuiltinStaticServer> {
-	const canonicalRoot = path.resolve(rootDir);
+	const canonicalRoot = (() => {
+		const resolved = path.resolve(rootDir);
+		try {
+			return fs.realpathSync(resolved);
+		} catch {
+			return resolved;
+		}
+	})();
+
+	const isWithinCanonicalRoot = (candidate: string): boolean =>
+		candidate === canonicalRoot || candidate.startsWith(`${canonicalRoot}${path.sep}`);
 
 	const server = http.createServer((req, res) => {
 		if (req.method !== 'GET' && req.method !== 'HEAD') {
@@ -77,7 +87,8 @@ export async function startBuiltinStaticServer(
 		}
 
 		const rawUrl = req.url || '/';
-		const pathname = rawUrl.split('?', 1)[0] || '/';
+		const qIdx = rawUrl.indexOf('?');
+		const pathname = (qIdx >= 0 ? rawUrl.slice(0, qIdx) : rawUrl) || '/';
 		const target = resolveStaticFilePath(canonicalRoot, pathname);
 		if (!target) {
 			res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -85,24 +96,50 @@ export async function startBuiltinStaticServer(
 			return;
 		}
 
-		let filePath = target;
-		try {
-			const stat = fs.statSync(filePath);
-			if (stat.isDirectory()) {
-				filePath = path.join(filePath, 'index.html');
+		void (async () => {
+			let filePath = target;
+			try {
+				const stat = await fs.promises.stat(filePath);
+				if (stat.isDirectory()) {
+					filePath = path.join(filePath, 'index.html');
+				}
+			} catch {
+				// Fall through to realpath/stat 404 below.
 			}
-		} catch {
-			// Fall through to 404 below.
-		}
 
-		fs.stat(filePath, (err, stat) => {
-			if (err || !stat.isFile()) {
+			// Canonicalize symlinks so a symlink inside the workspace can never
+			// escape rootDir and expose arbitrary host files.
+			let realFilePath: string;
+			try {
+				realFilePath = await fs.promises.realpath(filePath);
+			} catch {
 				res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
 				res.end('Not Found');
 				return;
 			}
 
-			const ext = path.extname(filePath).toLowerCase();
+			if (!isWithinCanonicalRoot(realFilePath)) {
+				res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+				res.end('Forbidden');
+				return;
+			}
+
+			let stat: fs.Stats;
+			try {
+				stat = await fs.promises.stat(realFilePath);
+			} catch {
+				res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+				res.end('Not Found');
+				return;
+			}
+
+			if (!stat.isFile()) {
+				res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+				res.end('Not Found');
+				return;
+			}
+
+			const ext = path.extname(realFilePath).toLowerCase();
 			const contentType = MIME_TYPES[ext] ?? 'application/octet-stream';
 			res.writeHead(200, {
 				'Content-Type': contentType,
@@ -115,7 +152,7 @@ export async function startBuiltinStaticServer(
 				return;
 			}
 
-			const stream = fs.createReadStream(filePath);
+			const stream = fs.createReadStream(realFilePath);
 			stream.on('error', () => {
 				if (!res.headersSent) {
 					res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -123,7 +160,7 @@ export async function startBuiltinStaticServer(
 				res.end();
 			});
 			stream.pipe(res);
-		});
+		})();
 	});
 
 	await new Promise<void>((resolve, reject) => {

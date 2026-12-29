@@ -799,7 +799,11 @@ export const TerminalOutput = memo(
 
 						{/* Live inline working state (steps card + shimmering status + elapsed timer) */}
 						{activeTurnWorkingState && (
-							<WorkingStatePanel workingState={activeTurnWorkingState} theme={theme} />
+							<WorkingStatePanel
+								key={`${session.id}:${activeTab?.id ?? ''}:${activeTurnWorkingState.startTime}`}
+								workingState={activeTurnWorkingState}
+								theme={theme}
+							/>
 						)}
 
 						{/* Queued items section - filtered to active tab */}

@@ -385,8 +385,10 @@ export class WebServer {
 		this.apiRoutes = new ApiRoutes(this.securityToken, this.rateLimitConfig);
 		this.authRoutes = new AuthRoutes(this.securityToken);
 		this.concertoRoutes = new ConcertoRoutes(this.concertoToken);
-		this.devServerProxyRoutes = new DevServerProxyRoutes(this.previewToken, (serverId) =>
-			devServerManager.getProxyTarget(serverId)
+		this.devServerProxyRoutes = new DevServerProxyRoutes(
+			this.previewToken,
+			(serverId) => devServerManager.getProxyTarget(serverId),
+			(origin, host) => this.isRequestOriginAllowed(origin, host)
 		);
 		this.mediaRoutes = new MediaRoutes(this.securityToken);
 		this.imageRoutes = new ImageRoutes(this.securityToken);
@@ -1079,6 +1081,12 @@ export class WebServer {
 		// a reply sent from a hook does not reliably reach an upgrading socket.
 		this.server.addHook('onRequest', async (request, reply) => {
 			if (request.headers.upgrade?.toLowerCase() === 'websocket') return;
+			// Allow opaque `Origin: null` strictly on sandboxed dev-server preview routes
+			// so sandboxed BrowserTabView iframes can make fetch/POST requests while
+			// remaining isolated from Maestro's own origin & securityToken.
+			if (request.headers.origin === 'null' && request.url.startsWith(`/${this.previewToken}/p/`)) {
+				return;
+			}
 			if (this.isRequestOriginAllowed(request.headers.origin, request.headers.host)) return;
 			logger.warn(
 				`Refused cross-origin request from ${String(request.headers.origin)}`,

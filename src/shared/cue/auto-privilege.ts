@@ -85,7 +85,7 @@ const TOOL_GATE_PATTERNS: readonly RegExp[] = [
  */
 const APPROVAL_TO_PROCEED_PATTERNS: readonly RegExp[] = [
 	/\b(?:before\s+i\s+(?:proceed|continue|run|execute|make\s+(?:these|the)\s+changes?)|please\s+confirm\s+(?:if|whether|that)\s+(?:you(?:'d|\s+would)\s+like\s+me\s+to|i\s+(?:should|can|may)))\b/i,
-	/\b(?:would\s+you\s+like\s+me\s+to|do\s+you\s+want\s+me\s+to|do\s+you\s+approve(?:\s+of)?(?:\s+me)?|may\s+i|shall\s+i|should\s+i|can\s+i)\s+(?:proceed|go\s+ahead|continue|run|execute|apply|install|modify|write|edit|delete|push|commit|restart|create)\b[^?\n]{0,140}\?/i,
+	/\b(?:would\s+you\s+like\s+me\s+to|do\s+you\s+want\s+me\s+to|do\s+you\s+approve(?:\s+of)?(?:\s+me)?|may\s+i|shall\s+i|should\s+i|can\s+i)\s+(?:proceed|go\s+ahead|continue|run|execute|apply|install|modify|write|edit)\b[^?\n]{0,140}\?/i,
 	/\bplease\s+(?:approve|confirm)\s+(?:to\s+)?(?:proceed|continue|run|execute|go\s+ahead)\b/i,
 ];
 

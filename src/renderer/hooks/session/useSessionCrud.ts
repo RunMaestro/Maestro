@@ -434,7 +434,7 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 	// ========================================================================
 	const deleteSession = useCallback((id: string) => {
 		const session = selectSessionById(id)(useSessionStore.getState());
-		if (!session) return;
+		if (!session || session.isQuickChat) return;
 		// Event-time modal open - stable callback identity for SessionList memo.
 		useModalStore.getState().openModal('deleteAgent', { session });
 	}, []);

@@ -71,6 +71,8 @@ export function NewInstanceModal({
 	const [isDraggingImage, setIsDraggingImage] = useState(false);
 	const dragDepthRef = useRef(0);
 	const imageFileInputRef = useRef<HTMLInputElement>(null);
+	const isSubmittingRef = useRef(false);
+	const modalOpenGenRef = useRef(0);
 	const [showAdvanced, setShowAdvanced] = useState<boolean>(
 		Boolean(sourceSession || defaultShowAdvanced)
 	);
@@ -181,17 +183,30 @@ export function NewInstanceModal({
 	}, []);
 
 	const readImageFiles = React.useCallback((files: Iterable<File>) => {
-		const imageExtRegex = /\.(png|jpe?g|gif|webp|bmp|svg|heic|heif|avif)$/i;
+		const MAX_STAGED_IMAGES = 10;
+		const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+		const allowedMimeTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+		const imageExtRegex = /\.(png|jpe?g|gif|webp)$/i;
+		const openGen = modalOpenGenRef.current;
+
 		for (const file of files) {
+			if (file.size > MAX_IMAGE_BYTES) continue;
 			const isImage =
-				(file.type && file.type.startsWith('image/')) ||
+				(file.type && allowedMimeTypes.has(file.type.toLowerCase())) ||
 				(!file.type && imageExtRegex.test(file.name));
 			if (!isImage) continue;
 			const reader = new FileReader();
 			reader.onload = (event) => {
+				if (openGen !== modalOpenGenRef.current) return;
 				const dataUrl = event.target?.result;
 				if (typeof dataUrl !== 'string' || !dataUrl) return;
-				setStagedImages((prev) => (prev.includes(dataUrl) ? prev : [...prev, dataUrl]));
+				setStagedImages((prev) => {
+					if (prev.length >= MAX_STAGED_IMAGES || prev.includes(dataUrl)) return prev;
+					return [...prev, dataUrl];
+				});
+			};
+			reader.onerror = () => {
+				// Ignore unreadable files cleanly.
 			};
 			reader.readAsDataURL(file);
 		}
@@ -771,174 +786,206 @@ export function NewInstanceModal({
 	);
 
 	const handleCreate = React.useCallback(async () => {
+		if (isSubmittingRef.current) return;
 		const name = effectiveInstanceName;
 		if (!name) return; // Name is required
+		isSubmittingRef.current = true;
+		try {
+			const sshConfig = agentSshRemoteConfigs[selectedAgent] || agentSshRemoteConfigs['_pending_'];
+			const sshRemoteId = sshConfig?.enabled ? sshConfig?.remoteId : null;
+			// With SSH enabled the field holds a REMOTE path, so a leading `~` is the
+			// remote user's home and only the remote shell can expand it: every
+			// remote `cd`/`ls`/`stat` renders it as `"$HOME/..."`. Expanding locally
+			// turned `~/git-projects` into `/Users/<local>/git-projects`, a path that
+			// validated green here (the validator statted the raw text) and then did
+			// not exist on the host the agent started on.
+			let effectiveWorkingDir = sshRemoteId
+				? effectiveRawWorkingDir
+				: expandTilde(effectiveRawWorkingDir);
 
-		const sshConfig = agentSshRemoteConfigs[selectedAgent] || agentSshRemoteConfigs['_pending_'];
-		const sshRemoteId = sshConfig?.enabled ? sshConfig?.remoteId : null;
-		// With SSH enabled the field holds a REMOTE path, so a leading `~` is the
-		// remote user's home and only the remote shell can expand it: every
-		// remote `cd`/`ls`/`stat` renders it as `"$HOME/..."`. Expanding locally
-		// turned `~/git-projects` into `/Users/<local>/git-projects`, a path that
-		// validated green here (the validator statted the raw text) and then did
-		// not exist on the host the agent started on.
-		let effectiveWorkingDir = sshRemoteId
-			? effectiveRawWorkingDir
-			: expandTilde(effectiveRawWorkingDir);
+			const trimmedInitialPrompt = initialPrompt.trim();
+			let matchedExistingLocalDir = false;
 
-		const trimmedInitialPrompt = initialPrompt.trim();
-		let matchedExistingLocalDir = false;
-
-		// Instant (~1ms, no AI spawn) local check: if the prompt directly names an
-		// existing folder in the user's working folder / session roots / dev roots,
-		// land straight inside that folder immediately before starting the query.
-		if (
-			!sourceSession &&
-			!sshRemoteId &&
-			trimmedInitialPrompt.length > 0 &&
-			!workingDir.trim() &&
-			typeof window.maestro.tabNaming?.matchExistingWorkspace === 'function'
-		) {
-			try {
-				const matched = await window.maestro.tabNaming.matchExistingWorkspace({
-					prompt: trimmedInitialPrompt,
-					baseWorkingFolder: defaultWorkingFolder,
-					existingSessions: existingSessions.map((s) => ({ name: s.name, cwd: s.cwd })),
-				});
-				if (matched) {
-					effectiveWorkingDir = matched;
-					matchedExistingLocalDir = true;
-				}
-			} catch {
-				// Non-fatal: continue with the auto-created folder path.
-			}
-		}
-
-		// Validate before creating
-		const result = validateNewSession(
-			name,
-			effectiveWorkingDir,
-			selectedAgent as ToolType,
-			existingSessions,
-			sshRemoteId
-		);
-		if (!result.valid) return;
-
-		// Get per-agent config values
-		const agentCustomPath = customAgentPaths[selectedAgent]?.trim() || undefined;
-		const agentCustomArgs = customAgentArgs[selectedAgent]?.trim() || undefined;
-		const agentCustomEnvVars =
-			customAgentEnvVars[selectedAgent] && Object.keys(customAgentEnvVars[selectedAgent]).length > 0
-				? customAgentEnvVars[selectedAgent]
-				: undefined;
-		// Get model from agent config - this will become per-session
-		const agentCustomModel = agentConfigs[selectedAgent]?.model?.trim() || undefined;
-		// Get contextWindow and providerPath from agent config
-		const agentCustomContextWindow = agentConfigs[selectedAgent]?.contextWindow || undefined;
-		const agentCustomProviderPath = agentConfigs[selectedAgent]?.providerPath?.trim() || undefined;
-		// Effort/reasoningEffort: agents use one or the other key (e.g. Codex stores
-		// it under `reasoningEffort`, Claude Code uses `effort`).
-		const agentCustomEffort = readEffortFromConfig(agentConfigs[selectedAgent]);
-
-		// Get SSH remote configuration for this session (stored per-session, not per-agent)
-		const sshRemoteConfig = agentSshRemoteConfigs[selectedAgent];
-		// Convert to session-level format: ALWAYS pass explicitly to override any agent-level config
-		// For new sessions, this ensures consistent behavior with the UI selection.
-		// `shareHistoryToProjectDir` persists regardless of SSH enablement so it also
-		// applies to agents that run locally but are controlled from another Maestro.
-		const sessionSshRemoteConfig =
-			sshRemoteConfig?.enabled && sshRemoteConfig?.remoteId
-				? {
-						enabled: true,
-						remoteId: sshRemoteConfig.remoteId,
-						// When SSH is enabled, the Working Directory field contains a remote path.
-						// Use it as workingDirOverride so SSH terminals cd to the right place.
-						// Always the directory TYPED here, never a value carried over from
-						// the agent being duplicated: that carry-over pinned every terminal,
-						// git call and file tree of the new agent to the OLD agent's remote
-						// directory while the agent itself started in the new one.
-						workingDirOverride: effectiveWorkingDir || undefined,
-						syncHistory: sshRemoteConfig.syncHistory,
-						shareHistoryToProjectDir: sshRemoteConfig.shareHistoryToProjectDir,
-					}
-				: {
-						enabled: false,
-						remoteId: null,
-						shareHistoryToProjectDir: sshRemoteConfig?.shareHistoryToProjectDir,
-					};
-
-		// The dropdown's selected value wins - it was seeded from the source
-		// session's group (when duplicating) or the caller's preset (e.g. "New
-		// Agent in Group" from the group context menu), so explicit user
-		// selection naturally overrides those defaults.
-		const targetGroupId = selectedGroupId || undefined;
-
-		// New agents default Adaptive Mode on for Claude Code (isAdaptiveModeDefaultOn);
-		// an explicit toggle in the form (true/false) always wins over the default.
-		// The explicit choice must NOT be collapsed by `|| undefined` - an explicit
-		// `false` (API) has to survive, or over SSH it reverts to the TUI default
-		// and spawns maestro-p on a remote that may not have it (exit 127). Only the
-		// unset->default path keeps the `|| undefined` collapse (a falsy default
-		// stays "unconfigured").
-		const explicitMaestroP = enableMaestroPByAgent[selectedAgent];
-		const agentEnableMaestroP =
-			explicitMaestroP ?? (isAdaptiveModeDefaultOn(selectedAgent) || undefined);
-		const agentMaestroPPath =
-			agentEnableMaestroP && maestroPPathByAgent[selectedAgent]?.trim()
-				? maestroPPathByAgent[selectedAgent].trim()
-				: undefined;
-		// Token-source refinement only travels with the opt-in (defaults to dynamic).
-		const agentMaestroPMode = agentEnableMaestroP
-			? (maestroPModeByAgent[selectedAgent] ?? 'dynamic')
-			: undefined;
-
-		// Remember the provider and model so the next Create New Agent opens with them.
-		setLastUsedAgentId(selectedAgent);
-		if (agentCustomModel) {
-			setLastUsedAgentModel(selectedAgent, agentCustomModel);
-		}
-
-		const quickAutoNameOpts =
-			!sourceSession &&
-			!sshRemoteId &&
-			trimmedInitialPrompt &&
-			(!instanceName.trim() || (!workingDir.trim() && !matchedExistingLocalDir))
-				? {
+			// Instant (~1ms, no AI spawn) local check: if the prompt directly names an
+			// existing folder in the user's working folder / session roots / dev roots,
+			// land straight inside that folder immediately before starting the query.
+			if (
+				!sourceSession &&
+				!sshRemoteId &&
+				trimmedInitialPrompt.length > 0 &&
+				!workingDir.trim() &&
+				typeof window.maestro.tabNaming?.matchExistingWorkspace === 'function'
+			) {
+				try {
+					const matched = await window.maestro.tabNaming.matchExistingWorkspace({
+						prompt: trimmedInitialPrompt,
 						baseWorkingFolder: defaultWorkingFolder,
-						autoName: !instanceName.trim(),
-						autoFolder: !workingDir.trim() && !matchedExistingLocalDir,
+						existingSessions: existingSessions.map((s) => ({ name: s.name, cwd: s.cwd })),
+					});
+					if (matched) {
+						effectiveWorkingDir = matched;
+						matchedExistingLocalDir = true;
 					}
+				} catch {
+					// Non-fatal: continue with the auto-created folder path.
+				}
+			}
+
+			// Validate before creating
+			const result = validateNewSession(
+				name,
+				effectiveWorkingDir,
+				selectedAgent as ToolType,
+				existingSessions,
+				sshRemoteId
+			);
+			if (!result.valid) return;
+
+			// Get per-agent config values
+			const agentCustomPath = customAgentPaths[selectedAgent]?.trim() || undefined;
+			const agentCustomArgs = customAgentArgs[selectedAgent]?.trim() || undefined;
+			const agentCustomEnvVars =
+				customAgentEnvVars[selectedAgent] &&
+				Object.keys(customAgentEnvVars[selectedAgent]).length > 0
+					? customAgentEnvVars[selectedAgent]
+					: undefined;
+			// Get model from agent config - this will become per-session
+			const agentCustomModel = agentConfigs[selectedAgent]?.model?.trim() || undefined;
+			// Get contextWindow and providerPath from agent config
+			const agentCustomContextWindow = agentConfigs[selectedAgent]?.contextWindow || undefined;
+			const agentCustomProviderPath =
+				agentConfigs[selectedAgent]?.providerPath?.trim() || undefined;
+			// Effort/reasoningEffort: agents use one or the other key (e.g. Codex stores
+			// it under `reasoningEffort`, Claude Code uses `effort`).
+			const agentCustomEffort = readEffortFromConfig(agentConfigs[selectedAgent]);
+
+			// Get SSH remote configuration for this session (stored per-session, not per-agent)
+			const sshRemoteConfig = agentSshRemoteConfigs[selectedAgent];
+			// Convert to session-level format: ALWAYS pass explicitly to override any agent-level config
+			// For new sessions, this ensures consistent behavior with the UI selection.
+			// `shareHistoryToProjectDir` persists regardless of SSH enablement so it also
+			// applies to agents that run locally but are controlled from another Maestro.
+			const sessionSshRemoteConfig =
+				sshRemoteConfig?.enabled && sshRemoteConfig?.remoteId
+					? {
+							enabled: true,
+							remoteId: sshRemoteConfig.remoteId,
+							// When SSH is enabled, the Working Directory field contains a remote path.
+							// Use it as workingDirOverride so SSH terminals cd to the right place.
+							// Always the directory TYPED here, never a value carried over from
+							// the agent being duplicated: that carry-over pinned every terminal,
+							// git call and file tree of the new agent to the OLD agent's remote
+							// directory while the agent itself started in the new one.
+							workingDirOverride: effectiveWorkingDir || undefined,
+							syncHistory: sshRemoteConfig.syncHistory,
+							shareHistoryToProjectDir: sshRemoteConfig.shareHistoryToProjectDir,
+						}
+					: {
+							enabled: false,
+							remoteId: null,
+							shareHistoryToProjectDir: sshRemoteConfig?.shareHistoryToProjectDir,
+						};
+
+			// The dropdown's selected value wins - it was seeded from the source
+			// session's group (when duplicating) or the caller's preset (e.g. "New
+			// Agent in Group" from the group context menu), so explicit user
+			// selection naturally overrides those defaults.
+			const targetGroupId = selectedGroupId || undefined;
+
+			// New agents default Adaptive Mode on for Claude Code (isAdaptiveModeDefaultOn);
+			// an explicit toggle in the form (true/false) always wins over the default.
+			// The explicit choice must NOT be collapsed by `|| undefined` - an explicit
+			// `false` (API) has to survive, or over SSH it reverts to the TUI default
+			// and spawns maestro-p on a remote that may not have it (exit 127). Only the
+			// unset->default path keeps the `|| undefined` collapse (a falsy default
+			// stays "unconfigured").
+			const explicitMaestroP = enableMaestroPByAgent[selectedAgent];
+			const agentEnableMaestroP =
+				explicitMaestroP ?? (isAdaptiveModeDefaultOn(selectedAgent) || undefined);
+			const agentMaestroPPath =
+				agentEnableMaestroP && maestroPPathByAgent[selectedAgent]?.trim()
+					? maestroPPathByAgent[selectedAgent].trim()
+					: undefined;
+			// Token-source refinement only travels with the opt-in (defaults to dynamic).
+			const agentMaestroPMode = agentEnableMaestroP
+				? (maestroPModeByAgent[selectedAgent] ?? 'dynamic')
 				: undefined;
 
-		if (trimmedInitialPrompt || stagedImages.length > 0) {
-			if (stagedImages.length > 0) {
-				onCreate(
-					selectedAgent,
-					effectiveWorkingDir,
-					name,
-					nudgeMessage.trim() || undefined,
-					newSessionMessage.trim() || undefined,
-					agentCustomPath,
-					agentCustomArgs,
-					agentCustomEnvVars,
-					agentCustomModel,
-					agentCustomContextWindow,
-					agentCustomProviderPath,
-					sessionSshRemoteConfig,
-					agentCustomEffort,
-					targetGroupId ?? undefined,
-					agentEnableMaestroP,
-					agentMaestroPPath,
-					agentMaestroPMode,
-					retryAvailabilityByAgent[selectedAgent] ?? true,
-					retryTokenByAgent[selectedAgent] ?? true,
-					normalizeAdditionalDirectories(additionalDirectories, homeDir),
-					codexAutoResetByAgent[selectedAgent] ?? false,
-					cyberAccessProgramByAgent[selectedAgent] || undefined,
-					trimmedInitialPrompt || undefined,
-					quickAutoNameOpts,
-					stagedImages
-				);
+			// Remember the provider and model so the next Create New Agent opens with them.
+			setLastUsedAgentId(selectedAgent);
+			if (agentCustomModel) {
+				setLastUsedAgentModel(selectedAgent, agentCustomModel);
+			}
+
+			const quickAutoNameOpts =
+				!sourceSession &&
+				!sshRemoteId &&
+				trimmedInitialPrompt &&
+				(!instanceName.trim() || (!workingDir.trim() && !matchedExistingLocalDir))
+					? {
+							baseWorkingFolder: defaultWorkingFolder,
+							autoName: !instanceName.trim(),
+							autoFolder: !workingDir.trim() && !matchedExistingLocalDir,
+						}
+					: undefined;
+
+			if (trimmedInitialPrompt || stagedImages.length > 0) {
+				if (stagedImages.length > 0) {
+					onCreate(
+						selectedAgent,
+						effectiveWorkingDir,
+						name,
+						nudgeMessage.trim() || undefined,
+						newSessionMessage.trim() || undefined,
+						agentCustomPath,
+						agentCustomArgs,
+						agentCustomEnvVars,
+						agentCustomModel,
+						agentCustomContextWindow,
+						agentCustomProviderPath,
+						sessionSshRemoteConfig,
+						agentCustomEffort,
+						targetGroupId ?? undefined,
+						agentEnableMaestroP,
+						agentMaestroPPath,
+						agentMaestroPMode,
+						retryAvailabilityByAgent[selectedAgent] ?? true,
+						retryTokenByAgent[selectedAgent] ?? true,
+						normalizeAdditionalDirectories(additionalDirectories, homeDir),
+						codexAutoResetByAgent[selectedAgent] ?? false,
+						cyberAccessProgramByAgent[selectedAgent] || undefined,
+						trimmedInitialPrompt || undefined,
+						quickAutoNameOpts,
+						stagedImages
+					);
+				} else {
+					onCreate(
+						selectedAgent,
+						effectiveWorkingDir,
+						name,
+						nudgeMessage.trim() || undefined,
+						newSessionMessage.trim() || undefined,
+						agentCustomPath,
+						agentCustomArgs,
+						agentCustomEnvVars,
+						agentCustomModel,
+						agentCustomContextWindow,
+						agentCustomProviderPath,
+						sessionSshRemoteConfig,
+						agentCustomEffort,
+						targetGroupId ?? undefined,
+						agentEnableMaestroP,
+						agentMaestroPPath,
+						agentMaestroPMode,
+						retryAvailabilityByAgent[selectedAgent] ?? true,
+						retryTokenByAgent[selectedAgent] ?? true,
+						normalizeAdditionalDirectories(additionalDirectories, homeDir),
+						codexAutoResetByAgent[selectedAgent] ?? false,
+						cyberAccessProgramByAgent[selectedAgent] || undefined,
+						trimmedInitialPrompt,
+						quickAutoNameOpts
+					);
+				}
 			} else {
 				onCreate(
 					selectedAgent,
@@ -962,54 +1009,29 @@ export function NewInstanceModal({
 					retryTokenByAgent[selectedAgent] ?? true,
 					normalizeAdditionalDirectories(additionalDirectories, homeDir),
 					codexAutoResetByAgent[selectedAgent] ?? false,
-					cyberAccessProgramByAgent[selectedAgent] || undefined,
-					trimmedInitialPrompt,
-					quickAutoNameOpts
+					cyberAccessProgramByAgent[selectedAgent] || undefined
 				);
 			}
-		} else {
-			onCreate(
-				selectedAgent,
-				effectiveWorkingDir,
-				name,
-				nudgeMessage.trim() || undefined,
-				newSessionMessage.trim() || undefined,
-				agentCustomPath,
-				agentCustomArgs,
-				agentCustomEnvVars,
-				agentCustomModel,
-				agentCustomContextWindow,
-				agentCustomProviderPath,
-				sessionSshRemoteConfig,
-				agentCustomEffort,
-				targetGroupId ?? undefined,
-				agentEnableMaestroP,
-				agentMaestroPPath,
-				agentMaestroPMode,
-				retryAvailabilityByAgent[selectedAgent] ?? true,
-				retryTokenByAgent[selectedAgent] ?? true,
-				normalizeAdditionalDirectories(additionalDirectories, homeDir),
-				codexAutoResetByAgent[selectedAgent] ?? false,
-				cyberAccessProgramByAgent[selectedAgent] || undefined
-			);
-		}
-		onClose();
+			onClose();
 
-		// Reset
-		setInitialPrompt('');
-		setStagedImages([]);
-		setIsDraggingImage(false);
-		dragDepthRef.current = 0;
-		setShowAdvanced(Boolean(defaultShowAdvanced));
-		setInstanceName('');
-		handleWorkingDirChange('');
-		setAdditionalDirectories([]);
-		setNudgeMessage('');
-		setNewSessionMessage('');
-		// Reset per-agent config for selected agent
-		setCustomAgentPaths((prev) => ({ ...prev, [selectedAgent]: '' }));
-		setCustomAgentArgs((prev) => ({ ...prev, [selectedAgent]: '' }));
-		setCustomAgentEnvVars((prev) => ({ ...prev, [selectedAgent]: {} }));
+			// Reset
+			setInitialPrompt('');
+			setStagedImages([]);
+			setIsDraggingImage(false);
+			dragDepthRef.current = 0;
+			setShowAdvanced(Boolean(defaultShowAdvanced));
+			setInstanceName('');
+			handleWorkingDirChange('');
+			setAdditionalDirectories([]);
+			setNudgeMessage('');
+			setNewSessionMessage('');
+			// Reset per-agent config for selected agent
+			setCustomAgentPaths((prev) => ({ ...prev, [selectedAgent]: '' }));
+			setCustomAgentArgs((prev) => ({ ...prev, [selectedAgent]: '' }));
+			setCustomAgentEnvVars((prev) => ({ ...prev, [selectedAgent]: {} }));
+		} finally {
+			isSubmittingRef.current = false;
+		}
 		// Clear the explicit override (rather than forcing false) so the agent's
 		// default (on for Claude Code) applies again on the next open.
 		setEnableMaestroPByAgent((prev) => {
@@ -1180,6 +1202,8 @@ export function NewInstanceModal({
 	// user has typed (issue #827).
 	useEffect(() => {
 		if (isOpen) {
+			modalOpenGenRef.current += 1;
+			isSubmittingRef.current = false;
 			attemptedModelLoadsRef.current.clear();
 			const presetPrompt = selectModalData('newInstance')(
 				useModalStore.getState()

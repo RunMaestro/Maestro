@@ -522,9 +522,10 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		// from re-arming the blocker via addBlockReason()
 		powerManager.clearAllReasons();
 
-		// Stop all managed dev servers so no child dev-server processes linger.
+		// Stop all managed dev servers immediately so detached process groups cannot
+		// survive past Electron's hard shutdown grace window.
 		logger.info('Stopping managed dev servers', 'Shutdown');
-		devServerManager.stopAll().catch((err: unknown) => {
+		devServerManager.stopAll({ immediate: true }).catch((err: unknown) => {
 			logger.error(`Error stopping dev servers: ${err}`, 'Shutdown');
 		});
 

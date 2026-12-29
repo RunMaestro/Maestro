@@ -84,25 +84,44 @@ export async function openOrCreateQuickChat(options?: {
 	const existing = sessionStore.sessions.find((s) => s.isQuickChat);
 
 	if (existing) {
-		let targetTabId = existing.activeTabId || existing.aiTabs[0]?.id || '';
+		// Always verify/recreate the Quick Chat scratch dir (handles OS reboots or
+		// migration from /tmp to userData without ENOENT failures on spawn).
+		const scratchDir = await resolveQuickChatDir();
+		const dirChanged = existing.cwd !== scratchDir;
+		const latestExisting =
+			useSessionStore.getState().sessions.find((s) => s.id === existing.id) ?? existing;
+
+		let targetTabId = latestExisting.activeTabId || latestExisting.aiTabs[0]?.id || '';
 		const needsResetToAiComposer =
-			existing.inputMode !== 'ai' ||
-			existing.activeFileTabId !== null ||
-			existing.activeBrowserTabId !== null ||
-			existing.activeTerminalTabId !== null;
+			dirChanged ||
+			latestExisting.inputMode !== 'ai' ||
+			latestExisting.activeFileTabId !== null ||
+			latestExisting.activeBrowserTabId !== null ||
+			latestExisting.activeTerminalTabId !== null;
+
+		const dirPatch = dirChanged
+			? {
+					cwd: scratchDir,
+					fullPath: scratchDir,
+					projectRoot: scratchDir,
+					shellCwd: scratchDir,
+				}
+			: {};
 
 		if (options?.createFreshTab) {
 			const activeTab =
-				existing.aiTabs.find((t) => t.id === existing.activeTabId) ?? existing.aiTabs[0];
+				latestExisting.aiTabs.find((t) => t.id === latestExisting.activeTabId) ??
+				latestExisting.aiTabs[0];
 			const hasMessages = Boolean(activeTab && activeTab.logs.length > 0);
 			if (hasMessages) {
 				const newTab = createFreshQuickChatTab();
 				targetTabId = newTab.id;
 				sessionStore.setSessions((prev) =>
 					prev.map((s) => {
-						if (s.id !== existing.id) return s;
+						if (s.id !== latestExisting.id) return s;
 						return {
 							...s,
+							...dirPatch,
 							inputMode: 'ai',
 							activeTabId: newTab.id,
 							activeFileTabId: null,
@@ -119,9 +138,10 @@ export async function openOrCreateQuickChat(options?: {
 			} else if (needsResetToAiComposer) {
 				sessionStore.setSessions((prev) =>
 					prev.map((s) =>
-						s.id === existing.id
+						s.id === latestExisting.id
 							? {
 									...s,
+									...dirPatch,
 									inputMode: 'ai',
 									activeFileTabId: null,
 									activeBrowserTabId: null,
@@ -131,14 +151,15 @@ export async function openOrCreateQuickChat(options?: {
 					)
 				);
 			}
-		} else if (existing.aiTabs.length === 0) {
+		} else if (latestExisting.aiTabs.length === 0) {
 			const newTab = createFreshQuickChatTab();
 			targetTabId = newTab.id;
 			sessionStore.setSessions((prev) =>
 				prev.map((s) =>
-					s.id === existing.id
+					s.id === latestExisting.id
 						? {
 								...s,
+								...dirPatch,
 								inputMode: 'ai',
 								activeTabId: newTab.id,
 								activeFileTabId: null,
@@ -153,9 +174,10 @@ export async function openOrCreateQuickChat(options?: {
 		} else if (needsResetToAiComposer) {
 			sessionStore.setSessions((prev) =>
 				prev.map((s) =>
-					s.id === existing.id
+					s.id === latestExisting.id
 						? {
 								...s,
+								...dirPatch,
 								inputMode: 'ai',
 								activeFileTabId: null,
 								activeBrowserTabId: null,
@@ -167,14 +189,14 @@ export async function openOrCreateQuickChat(options?: {
 		}
 
 		useGroupChatStore.getState().setActiveGroupChatId(null);
-		sessionStore.setActiveSessionId(existing.id);
+		sessionStore.setActiveSessionId(latestExisting.id);
 		const ui = useUIStore.getState();
 		ui.closeLeftSidebarForNavigation();
 		ui.setActiveFocus('main');
 		if (targetTabId) {
 			ui.requestTabFocus({ type: 'ai', id: targetTabId });
 		}
-		return existing;
+		return latestExisting;
 	}
 
 	const [scratchDir, toolType] = await Promise.all([
@@ -259,12 +281,30 @@ export async function openOrCreateQuickChat(options?: {
 	return createdOrExisting;
 }
 
+function stopRunningQuickChatTabProcess(sessionId: string, tabId?: string): void {
+	if (!tabId) return;
+	try {
+		void window.maestro?.process?.kill?.(`${sessionId}-ai-${tabId}`);
+	} catch {
+		// Best-effort abort of any running turn before clearing or switching provider.
+	}
+}
+
 /**
  * Reset the active Quick Chat tab cleanly in one click so the user gets an
  * instant blank scratchpad for their next temporary question.
  */
 export function clearQuickChatActiveTab(sessionId: string): void {
-	const { setSessions } = useSessionStore.getState();
+	const { sessions, setSessions } = useSessionStore.getState();
+	const currentSession = sessions.find((s) => s.id === sessionId);
+	const activeTabBeforeClear = currentSession
+		? (currentSession.aiTabs.find((t) => t.id === currentSession.activeTabId) ??
+			currentSession.aiTabs[0])
+		: undefined;
+	if (activeTabBeforeClear?.state === 'busy') {
+		stopRunningQuickChatTabProcess(sessionId, activeTabBeforeClear.id);
+	}
+
 	let focusedTabId = '';
 	setSessions((prev) =>
 		prev.map((s) => {
@@ -317,7 +357,16 @@ export function clearQuickChatActiveTab(sessionId: string): void {
  * tab's provider session ID so the next message starts cleanly on the new CLI.
  */
 export function switchQuickChatProvider(sessionId: string, nextToolType: ToolType): void {
-	const { setSessions } = useSessionStore.getState();
+	const { sessions, setSessions } = useSessionStore.getState();
+	const currentSession = sessions.find((s) => s.id === sessionId);
+	const activeTabBeforeSwitch = currentSession
+		? (currentSession.aiTabs.find((t) => t.id === currentSession.activeTabId) ??
+			currentSession.aiTabs[0])
+		: undefined;
+	if (activeTabBeforeSwitch?.state === 'busy') {
+		stopRunningQuickChatTabProcess(sessionId, activeTabBeforeSwitch.id);
+	}
+
 	const settings = useSettingsStore.getState();
 	settings.setLastUsedAgentId(nextToolType);
 	const nextModel = settings.lastUsedAgentModel?.[nextToolType];
@@ -331,8 +380,9 @@ export function switchQuickChatProvider(sessionId: string, nextToolType: ToolTyp
 				...s,
 				toolType: nextToolType,
 				customModel: nextModel || undefined,
+				state: s.aiTabs.some((t) => t.id !== s.activeTabId && t.state === 'busy') ? 'busy' : 'idle',
 				aiTabs: s.aiTabs.map((tab) =>
-					tab.id === s.activeTabId ? { ...tab, agentSessionId: null } : tab
+					tab.id === s.activeTabId ? { ...tab, agentSessionId: null, state: 'idle' } : tab
 				),
 			};
 		})

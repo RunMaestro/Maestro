@@ -310,16 +310,21 @@ export function rewriteProxyLocationHeader(
  */
 export function rewriteProxySetCookieHeader(cookie: string, proxyPrefix: string): string {
 	const prefix = `${normalizeProxyPrefix(proxyPrefix)}/`;
-	if (/;\s*path\s*=/i.test(cookie)) {
-		return cookie.replace(/(;\s*path\s*=\s*)([^;]*)/i, (_m, attr: string, rawPath: string) => {
-			const cleanPath = rawPath.trim();
-			if (!cleanPath || cleanPath === '/') return `${attr}${prefix}`;
-			if (cleanPath.startsWith(prefix)) return `${attr}${cleanPath}`;
-			const normalized = cleanPath.startsWith('/') ? cleanPath.slice(1) : cleanPath;
-			return `${attr}${prefix}${normalized}`;
-		});
+	// Strip any Domain attribute so proxied dev server cookies stay host-only.
+	const withoutDomain = cookie.replace(/;\s*domain\s*=[^;]*/gi, '');
+	if (/;\s*path\s*=/i.test(withoutDomain)) {
+		return withoutDomain.replace(
+			/(;\s*path\s*=\s*)([^;]*)/i,
+			(_m, attr: string, rawPath: string) => {
+				const cleanPath = rawPath.trim();
+				if (!cleanPath || cleanPath === '/') return `${attr}${prefix}`;
+				if (cleanPath.startsWith(prefix)) return `${attr}${cleanPath}`;
+				const normalized = cleanPath.startsWith('/') ? cleanPath.slice(1) : cleanPath;
+				return `${attr}${prefix}${normalized}`;
+			}
+		);
 	}
-	return `${cookie}; Path=${prefix}`;
+	return `${withoutDomain}; Path=${prefix}`;
 }
 
 /**

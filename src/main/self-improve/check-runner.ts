@@ -12,6 +12,7 @@ import * as path from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import type { ObjectiveCheckResult } from '../../shared/selfImprove';
+import { getExpandedEnv } from '../agents/path-prober';
 
 const execFileAsync = promisify(execFile);
 
@@ -153,17 +154,33 @@ export async function hasRecentWorkspaceCodeChanges(
 			const { stdout } = await execFileAsync('git', ['status', '--porcelain'], {
 				cwd,
 				timeout: 4_000,
+				env: getExpandedEnv(),
 			});
-			const meaningfulLines = stdout
+			const changedPaths = stdout
 				.split('\n')
-				.map((l) => l.trim())
-				.filter((l) => l.length > 0 && !l.includes('.maestro/'));
-			if (meaningfulLines.length > 0) return true;
+				.map((l) => l.trimEnd())
+				.filter((l) => l.length > 3 && !l.includes('.maestro/'))
+				.map((l) => {
+					const rawPath = l.slice(3).trim();
+					const arrowIdx = rawPath.lastIndexOf(' -> ');
+					return (arrowIdx >= 0 ? rawPath.slice(arrowIdx + 4) : rawPath).replace(/^"|"$/g, '');
+				});
+			for (const relPath of changedPaths) {
+				try {
+					const stat = fs.statSync(path.join(cwd, relPath));
+					if (stat.mtimeMs >= sinceTimestampMs - 1000) {
+						return true;
+					}
+				} catch {
+					// File was deleted during this turn or is unreadable; ignore pre-existing deletions.
+				}
+			}
 
 			// Also check if a commit was created during this turn.
 			const { stdout: logOut } = await execFileAsync('git', ['log', '-1', '--format=%ct'], {
 				cwd,
 				timeout: 4_000,
+				env: getExpandedEnv(),
 			});
 			const commitSec = Number.parseInt(logOut.trim(), 10);
 			if (Number.isFinite(commitSec) && commitSec * 1000 >= sinceTimestampMs - 2000) {
@@ -227,8 +244,9 @@ export async function runWorkspaceChecks(
 				cwd,
 				timeout: CHECK_TIMEOUT_MS,
 				maxBuffer: 2 * 1024 * 1024,
+				shell: process.platform === 'win32',
 				env: {
-					...process.env,
+					...getExpandedEnv(),
 					CI: 'true',
 					FORCE_COLOR: '0',
 				},

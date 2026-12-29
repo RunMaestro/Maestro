@@ -69,7 +69,9 @@ export function isChecklistToolLog(log: LogEntry): boolean {
 
 /** True for pure focus-update meta tool calls that should not clutter completed transcripts. */
 export function isFocusToolLog(log: LogEntry): boolean {
-	return extractFocusToolLabel(log) !== null;
+	if (log.source !== 'tool') return false;
+	const normalized = normalizeToolName(log.text);
+	return normalized === 'update_focus' || normalized.endsWith('_focus');
 }
 
 /**

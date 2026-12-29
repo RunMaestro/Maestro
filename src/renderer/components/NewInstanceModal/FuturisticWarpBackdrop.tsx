@@ -974,18 +974,40 @@ export const FuturisticWarpBackdrop = memo(function FuturisticWarpBackdrop({
 
 		drawFrame(0.016);
 
+		let handleVisibilityChange: (() => void) | null = null;
 		if (!reducedMotion) {
 			const tick = (now: number) => {
+				if (document.hidden) {
+					rafId = 0;
+					return;
+				}
 				const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
 				lastTs = now;
 				drawFrame(dt);
 				rafId = window.requestAnimationFrame(tick);
 			};
-			rafId = window.requestAnimationFrame(tick);
+			handleVisibilityChange = () => {
+				if (document.hidden) {
+					if (rafId) {
+						window.cancelAnimationFrame(rafId);
+						rafId = 0;
+					}
+				} else if (!rafId) {
+					lastTs = performance.now();
+					rafId = window.requestAnimationFrame(tick);
+				}
+			};
+			document.addEventListener('visibilitychange', handleVisibilityChange);
+			if (!document.hidden) {
+				rafId = window.requestAnimationFrame(tick);
+			}
 		}
 
 		return () => {
 			if (rafId) window.cancelAnimationFrame(rafId);
+			if (handleVisibilityChange) {
+				document.removeEventListener('visibilitychange', handleVisibilityChange);
+			}
 			window.removeEventListener('resize', resize);
 			resizeObserver?.disconnect();
 			if (interactiveMouse) {

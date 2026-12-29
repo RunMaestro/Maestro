@@ -12,8 +12,8 @@ describe('CueAutoPrivilegeService', () => {
 		service = new CueAutoPrivilegeService();
 	});
 
-	it('is enabled by default before explicit configuration', () => {
-		expect(service.isEnabled()).toBe(true);
+	it('fails closed before explicit configuration', () => {
+		expect(service.isEnabled()).toBe(false);
 	});
 
 	it('dispatches a full-privilege continuation when an interactive turn stops asking for permission', () => {

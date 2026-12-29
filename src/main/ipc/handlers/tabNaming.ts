@@ -978,7 +978,7 @@ export function registerTabNamingHandlers(deps: TabNamingHandlerDependencies): v
 								isWindows() && (selectedAgent.capabilities?.supportsPromptViaStdin ?? false);
 
 							try {
-								processManager.spawn({
+								const spawned = processManager.spawn({
 									sessionId,
 									toolType: effectiveAgentType,
 									cwd: workspaceCwd,
@@ -991,6 +991,9 @@ export function registerTabNamingHandlers(deps: TabNamingHandlerDependencies): v
 									noPromptSeparator: selectedAgent.noPromptSeparator,
 									sendPromptViaStdinRaw,
 								});
+								if (spawned && spawned.success === false) {
+									resolveWith(null, 'spawn refused');
+								}
 							} catch (spawnErr) {
 								logger.warn('Workspace naming spawn failed', LOG_CONTEXT, {
 									sessionId,

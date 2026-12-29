@@ -288,7 +288,7 @@ function SessionListInner(props: SessionListProps) {
 	const pianolaEnabled = useSettingsStore((s) => s.encoreFeatures?.pianola);
 	const groupsPlusEnabled = useSettingsStore(selectGroupsPlusEnabled);
 	const pianolaSession = useSessionStore((s) => s.sessions.find((x) => x.isPianola));
-	const quickChatSession = useSessionStore((s) => s.sessions.find((x) => x.isQuickChat));
+	const quickChatSession = useMemo(() => allSessions.find((x) => x.isQuickChat), [allSessions]);
 	const showLeftPanelGroupMemberCount = useSettingsStore((s) => s.showLeftPanelGroupMemberCount);
 	const showLeftPanelCollapsedInitials = useSettingsStore((s) => s.showLeftPanelCollapsedInitials);
 	const leftPanelCollapsedPillsPerRow = useSettingsStore((s) => s.leftPanelCollapsedPillsPerRow);
@@ -2596,7 +2596,7 @@ function SessionListInner(props: SessionListProps) {
 			)}
 
 			{/* DOCKED UPDATE CHECK PANEL INSIDE LEFT RAIL */}
-			{leftSidebarOpen && updateCheckModalOpen && (
+			{leftSidebarOpen && !leftSidebarHidden && updateCheckModalOpen && (
 				<UpdateCheckModal
 					theme={theme}
 					docked

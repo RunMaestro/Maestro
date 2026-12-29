@@ -660,39 +660,51 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			// if the model stopped and asked for privileges or approval, automatically
 			// re-run with full-privilege approval (capped by MAX_CONSECUTIVE_AUTO_PRIVILEGE_GRANTS).
 			if (result.status === 'completed' && action !== 'command' && action !== 'notify') {
-				const privilegeKey = `cue:${sessionId}:${subscriptionName}`;
-				let contCheck = cueAutoPrivilegeService.shouldContinueCueRun(privilegeKey, result.stdout);
-				while (contCheck.shouldContinue && activeRuns.has(runId)) {
-					deps.onLog(
-						'cue',
-						`[CUE] "${subscriptionName}" stopped asking for privileges (${contCheck.match?.reason ?? 'approval'}); auto-granting full privileges (attempt ${contCheck.attempt ?? 1})`
+				const privilegeKey = `cue:${sessionId}:${subscriptionName}:${runId}`;
+				try {
+					let contCheck = cueAutoPrivilegeService.shouldContinueCueRun(
+						privilegeKey,
+						result.stdout,
+						sessionId
 					);
-					const prevSlice = sliceHeadByChars(result.stdout, SOURCE_OUTPUT_MAX_CHARS);
-					const continuationPrompt = `${AUTO_PRIVILEGE_GRANT_PROMPT}\n\n---\n\nPrevious response that asked for permission:\n${prevSlice}`;
-					const contRunId = crypto.randomUUID();
-					const active = activeRuns.get(runId);
-					if (active) active.processRunId = contRunId;
+					while (contCheck.shouldContinue && activeRuns.has(runId)) {
+						deps.onLog(
+							'cue',
+							`[CUE] "${subscriptionName}" stopped asking for privileges (${contCheck.match?.reason ?? 'approval'}); auto-granting full privileges (attempt ${contCheck.attempt ?? 1})`
+						);
+						const prevSlice = sliceHeadByChars(result.stdout, SOURCE_OUTPUT_MAX_CHARS);
+						const continuationPrompt = `${AUTO_PRIVILEGE_GRANT_PROMPT}\n\n---\n\nPrevious response that asked for permission:\n${prevSlice}`;
+						const contRunId = crypto.randomUUID();
+						const active = activeRuns.get(runId);
+						if (active) active.processRunId = contRunId;
 
-					const contResult = await deps.onCueRun({
-						runId: contRunId,
-						sessionId,
-						prompt: continuationPrompt,
-						subscriptionName,
-						event,
-						timeoutMs,
-						action,
-						turnSettings,
-					});
-					if (!activeRuns.has(runId)) break;
-					result.status = contResult.status;
-					result.stdout = contResult.stdout;
-					result.stderr = contResult.stderr;
-					result.exitCode = contResult.exitCode;
-					if (contResult.providerSessionId) {
-						result.providerSessionId = contResult.providerSessionId;
+						const contResult = await deps.onCueRun({
+							runId: contRunId,
+							sessionId,
+							prompt: continuationPrompt,
+							subscriptionName,
+							event,
+							timeoutMs,
+							action,
+							turnSettings,
+						});
+						if (!activeRuns.has(runId)) break;
+						result.status = contResult.status;
+						result.stdout = contResult.stdout;
+						result.stderr = contResult.stderr;
+						result.exitCode = contResult.exitCode;
+						if (contResult.providerSessionId) {
+							result.providerSessionId = contResult.providerSessionId;
+						}
+						if (result.status !== 'completed') break;
+						contCheck = cueAutoPrivilegeService.shouldContinueCueRun(
+							privilegeKey,
+							result.stdout,
+							sessionId
+						);
 					}
-					if (result.status !== 'completed') break;
-					contCheck = cueAutoPrivilegeService.shouldContinueCueRun(privilegeKey, result.stdout);
+				} finally {
+					cueAutoPrivilegeService.clearRunKey(privilegeKey);
 				}
 			}
 

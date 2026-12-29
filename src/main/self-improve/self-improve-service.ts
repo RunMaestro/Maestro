@@ -102,6 +102,7 @@ interface ActiveTurnContext {
 	readOnly: boolean;
 	refinementAttempt: number;
 	lastFailureSignature?: string;
+	generation: number;
 }
 
 interface LastCompletedTurnRef {
@@ -204,6 +205,7 @@ export class SelfImproveService {
 		string,
 		{ userPrompt: string; refinementAttempt: number; lastFailureSignature?: string }
 	>();
+	private tabTurnGeneration = new Map<string, number>();
 	private lastCompletedByTab = new Map<string, LastCompletedTurnRef>();
 	private activeStatusByCwd = new Map<
 		string,
@@ -221,10 +223,21 @@ export class SelfImproveService {
 		this.turnBuffers.clear();
 		this.activeTurns.clear();
 		this.activeTaskByTab.clear();
+		this.tabTurnGeneration.clear();
 		this.lastCompletedByTab.clear();
 		this.activeStatusByCwd.clear();
 		this.distillingCwds.clear();
 		this.listeners.clear();
+	}
+
+	private isQuickChatCwd(cwd: string): boolean {
+		if (!cwd) return false;
+		const normalized = normalizeCwdKey(cwd);
+		const lowerSegments = normalized
+			.split(/[\\/]/)
+			.filter(Boolean)
+			.map((s) => s.toLowerCase());
+		return lowerSegments[lowerSegments.length - 1] === 'maestro-quick-chat';
 	}
 
 	onChange(listener: (state: SelfImproveState) => void): () => void {
@@ -469,7 +482,7 @@ export class SelfImproveService {
 		toolType: string;
 	}): string | null {
 		if (!params.cwd || params.toolType === 'terminal') return null;
-		if (path.basename(normalizeCwdKey(params.cwd)) === 'maestro-quick-chat') return null;
+		if (this.isQuickChatCwd(params.cwd)) return null;
 		if (isInternalSessionId(params.compoundSessionId)) return null;
 		if (this.getMode() === 'off') return null;
 
@@ -493,7 +506,7 @@ export class SelfImproveService {
 		readOnly?: boolean;
 	}): void {
 		if (!params.cwd || !params.prompt || params.toolType === 'terminal') return;
-		if (path.basename(normalizeCwdKey(params.cwd)) === 'maestro-quick-chat') return;
+		if (this.isQuickChatCwd(params.cwd)) return;
 		if (
 			!params.compoundSessionId.includes('-ai-') ||
 			isInternalSessionId(params.compoundSessionId)
@@ -504,6 +517,8 @@ export class SelfImproveService {
 
 		const { sessionId, tabId } = parseAiTargetId(params.compoundSessionId);
 		const tKey = tabKey(sessionId, tabId);
+		const nextGeneration = (this.tabTurnGeneration.get(tKey) ?? 0) + 1;
+		this.tabTurnGeneration.set(tKey, nextGeneration);
 		const normalizedCwd = normalizeCwdKey(params.cwd);
 		const workspaceStore = this.readWorkspaceStore(normalizedCwd);
 		if (workspaceStore.paused) return;
@@ -555,6 +570,7 @@ export class SelfImproveService {
 			readOnly: Boolean(params.readOnly || this.deps?.isTabReadOnly?.(sessionId, tabId)),
 			refinementAttempt,
 			lastFailureSignature,
+			generation: nextGeneration,
 		});
 		this.turnBuffers.delete(params.compoundSessionId);
 	}
@@ -659,13 +675,18 @@ export class SelfImproveService {
 		}
 
 		const failedChecks = checks.filter((c) => !c.passed);
+		const tKeyForTurn = tabKey(turn.sessionId, turn.tabId);
+		const isTabSuperseded = () =>
+			this.tabTurnGeneration.get(tKeyForTurn) !== turn.generation ||
+			this.activeTurns.has(params.compoundSessionId);
 
-		// If objective checks failed, trigger immediate surgical auto-refinement!
-		if (canRefine && failedChecks.length > 0) {
+		// If objective checks failed, trigger immediate surgical auto-refinement
+		// (only if the user has not already started a newer turn in this tab).
+		if (canRefine && failedChecks.length > 0 && !isTabSuperseded()) {
 			const failureSignature = failedChecks
 				.map((c) => `${c.name}:${(c.outputSnippet ?? '').slice(-160)}`)
 				.join('|');
-			const tKey = tabKey(turn.sessionId, turn.tabId);
+			const tKey = tKeyForTurn;
 
 			// Stop early if the exact same failure repeated twice in a row.
 			if (!turn.lastFailureSignature || turn.lastFailureSignature !== failureSignature) {
@@ -743,14 +764,16 @@ export class SelfImproveService {
 		}
 
 		// Phase 2B: If checks passed (or none ran) but the AI critic detected a concrete
-		// unfulfilled gap vs the user request, trigger an auto-refine pass.
+		// unfulfilled gap vs the user request, trigger an auto-refine pass (only if no
+		// newer turn has started in this tab while the critic was running).
 		if (
 			canRefine &&
 			failedChecks.length === 0 &&
 			aiEval &&
 			!aiEval.satisfied &&
 			aiEval.gap &&
-			aiEval.score < 65
+			aiEval.score < 65 &&
+			!isTabSuperseded()
 		) {
 			const gapSignature = `critic:${aiEval.gap.slice(0, 120)}`;
 			const tKey = tabKey(turn.sessionId, turn.tabId);
@@ -953,6 +976,9 @@ export class SelfImproveService {
 		triggerReason = 'Playbook optimization'
 	): Promise<SelfImproveState> {
 		const normalizedCwd = normalizeCwdKey(cwd);
+		if (this.isQuickChatCwd(normalizedCwd)) {
+			return this.getState(normalizedCwd);
+		}
 		if (this.distillingCwds.has(normalizedCwd)) {
 			return this.getState(normalizedCwd);
 		}
@@ -960,19 +986,19 @@ export class SelfImproveService {
 		this.setActivity(normalizedCwd, 'distilling', 'Distilling learned playbook rules...');
 
 		try {
-			const store = this.readWorkspaceStore(normalizedCwd);
-			const globalStore = this.readGlobalStore();
-			const evals = this.readEvaluations(normalizedCwd);
+			const initialStore = this.readWorkspaceStore(normalizedCwd);
+			const initialGlobalStore = this.readGlobalStore();
+			const initialEvals = this.readEvaluations(normalizedCwd);
 
-			if (evals.length === 0) {
+			if (initialEvals.length === 0) {
 				this.setActivity(normalizedCwd, 'idle', 'No completed runs to distill yet');
 				return this.getState(normalizedCwd);
 			}
 
 			const prompt = buildDistillerPrompt({
-				currentWorkspaceRules: store.rules,
-				currentGlobalRules: globalStore.rules,
-				recentEvaluations: evals,
+				currentWorkspaceRules: initialStore.rules,
+				currentGlobalRules: initialGlobalStore.rules,
+				recentEvaluations: initialEvals,
 			});
 
 			const raw = await this.invokeEphemeralAi({
@@ -981,6 +1007,12 @@ export class SelfImproveService {
 				prompt,
 				purpose: 'distill',
 			});
+
+			// Re-read fresh state after the async AI call so concurrent rule edits,
+			// pins, pause toggles, or newly completed evaluations are never overwritten.
+			const store = this.readWorkspaceStore(normalizedCwd);
+			const globalStore = this.readGlobalStore();
+			const evals = this.readEvaluations(normalizedCwd);
 
 			let distilled: DistillerAIResult | null = raw ? parseDistillerResponse(raw) : null;
 
@@ -1421,7 +1453,7 @@ export class SelfImproveService {
 					isWindows() && (selectedAgent.capabilities?.supportsPromptViaStdin ?? false);
 
 				try {
-					processManager.spawn({
+					const spawned = processManager.spawn({
 						sessionId,
 						toolType: effectiveAgentType,
 						cwd: spawnCwd,
@@ -1434,6 +1466,9 @@ export class SelfImproveService {
 						noPromptSeparator: selectedAgent.noPromptSeparator,
 						sendPromptViaStdinRaw,
 					});
+					if (spawned && spawned.success === false) {
+						finish(null);
+					}
 				} catch {
 					finish(null);
 				}

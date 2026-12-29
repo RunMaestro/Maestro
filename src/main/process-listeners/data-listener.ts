@@ -245,10 +245,19 @@ export function setupDataListener(
 		queueData(sessionId, data);
 
 		// Passively detect local dev servers printed by terminals or agents so they
-		// are immediately available through the tunnel proxy.
-		if (!REGEX_BATCH_SESSION.test(sessionId) && !REGEX_SYNOPSIS_SESSION.test(sessionId)) {
-			const observedBaseSessionId = sessionId.endsWith('-terminal')
-				? sessionId.replace(/-terminal$/, '')
+		// are immediately available through the tunnel proxy. Skip internal ephemeral
+		// background helpers (self-improve, tab-naming, workspace-naming).
+		const isInternalEphemeral =
+			sessionId.startsWith('self-improve-') ||
+			sessionId.startsWith('tab-naming-') ||
+			sessionId.startsWith('workspace-naming-');
+		if (
+			!isInternalEphemeral &&
+			!REGEX_BATCH_SESSION.test(sessionId) &&
+			!REGEX_SYNOPSIS_SESSION.test(sessionId)
+		) {
+			const observedBaseSessionId = /-terminal(?:-[^-]+.*)?$/.test(sessionId)
+				? sessionId.replace(/-terminal(?:-[^-]+.*)?$/, '')
 				: sessionId.replace(REGEX_AI_SUFFIX, '');
 			const managedProcess = processManager.get?.(sessionId);
 			const processCwd =

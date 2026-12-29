@@ -19,7 +19,7 @@
  * Extracted from main/index.ts to improve code organization.
  */
 
-import { ipcMain } from 'electron';
+import { app, ipcMain } from 'electron';
 import path from 'path';
 import os from 'os';
 import fs from 'fs/promises';
@@ -880,11 +880,13 @@ export function registerFilesystemHandlers(): void {
 		}
 	});
 
-	// Resolve and ensure the shared temporary scratch directory for Quick Chat
-	// sessions so ephemeral questions never create folders inside ~/Maestro.
+	// Resolve and ensure the user-private scratch directory for Quick Chat
+	// sessions so ephemeral questions never create folders inside ~/Maestro,
+	// survive OS /tmp cleanup across reboots, and stay safe from shared /tmp hijacking.
 	ipcMain.handle('fs:getQuickChatDir', async () => {
-		const quickChatDir = path.join(os.tmpdir(), 'maestro-quick-chat');
-		await fs.mkdir(quickChatDir, { recursive: true });
+		const baseDir = typeof app?.getPath === 'function' ? app.getPath('userData') : os.tmpdir();
+		const quickChatDir = path.join(baseDir, 'maestro-quick-chat');
+		await fs.mkdir(quickChatDir, { recursive: true, mode: 0o700 });
 		return quickChatDir;
 	});
 

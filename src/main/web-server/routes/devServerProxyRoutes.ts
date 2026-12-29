@@ -104,12 +104,44 @@ function stripFrameBlockingCsp(cspValue: string): string {
 		.join('; ');
 }
 
+function formatHostHeader(host: string, port: number): string {
+	const bracketed = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+	return `${bracketed}:${port}`;
+}
+
+function splitRawUrl(rawUrl: string): [string, string | undefined] {
+	const qIdx = rawUrl.indexOf('?');
+	if (qIdx < 0) return [rawUrl, undefined];
+	return [rawUrl.slice(0, qIdx), rawUrl.slice(qIdx + 1)];
+}
+
+function toSafeWsCloseCode(code: number): number {
+	if (
+		(code >= 1000 && code <= 1003) ||
+		(code >= 1007 && code <= 1014) ||
+		(code >= 3000 && code <= 4999)
+	) {
+		return code;
+	}
+	return 1000;
+}
+
+function toSafeWsCloseReason(reason: Buffer): string {
+	if (!reason || reason.length === 0) return '';
+	// RFC 6455 limits close frame reason payloads to 123 UTF-8 bytes.
+	const buf = reason.length > 123 ? reason.subarray(0, 123) : reason;
+	return buf.toString('utf-8');
+}
+
+const MAX_PENDING_WS_MESSAGES = 64;
+const MAX_PENDING_WS_BYTES = 1024 * 1024;
+
 function buildUpstreamRequestHeaders(
 	incoming: IncomingHttpHeaders,
 	target: DevServerProxyTarget
 ): http.OutgoingHttpHeaders {
 	const out: http.OutgoingHttpHeaders = {};
-	const upstreamHost = `${target.host}:${target.port}`;
+	const upstreamHost = formatHostHeader(target.host, target.port);
 	const upstreamOrigin = `http://${upstreamHost}`;
 
 	for (const [key, value] of Object.entries(incoming)) {
@@ -184,20 +216,31 @@ function buildClientResponseHeaders(
 }
 
 function extractUpstreamPath(rawUrl: string, proxyPrefix: string): string {
-	const [pathname, query] = rawUrl.split('?', 2);
+	const [pathname, query] = splitRawUrl(rawUrl);
 	let rest = pathname.startsWith(proxyPrefix) ? pathname.slice(proxyPrefix.length) : pathname;
 	if (!rest) rest = '/';
 	else if (!rest.startsWith('/')) rest = `/${rest}`;
 	return query !== undefined ? `${rest}?${query}` : rest;
 }
 
+export type OriginAllowanceCheck = (
+	origin: string | undefined,
+	host: string | undefined
+) => boolean;
+
 export class DevServerProxyRoutes {
 	private previewToken: string;
 	private resolveTarget: ResolveDevServerTarget;
+	private isOriginAllowed?: OriginAllowanceCheck;
 
-	constructor(previewToken: string, resolveTarget: ResolveDevServerTarget) {
+	constructor(
+		previewToken: string,
+		resolveTarget: ResolveDevServerTarget,
+		isOriginAllowed?: OriginAllowanceCheck
+	) {
 		this.previewToken = previewToken;
 		this.resolveTarget = resolveTarget;
+		this.isOriginAllowed = isOriginAllowed;
 	}
 
 	private proxyPrefixFor(serverId: string): string {
@@ -217,7 +260,7 @@ export class DevServerProxyRoutes {
 
 		const proxyPrefix = this.proxyPrefixFor(serverId);
 		const rawUrl = request.raw.url || `${proxyPrefix}/`;
-		const [pathname, query] = rawUrl.split('?', 2);
+		const [pathname, query] = splitRawUrl(rawUrl);
 
 		// Redirect bare `/<token>/p/<id>` to `/<token>/p/<id>/` so relative links
 		// resolve inside the preview prefix.
@@ -346,6 +389,18 @@ export class DevServerProxyRoutes {
 			}
 		});
 
+		// Abort upstream request if client disconnects early (e.g. SSE / long-poll).
+		reply.raw.on('close', () => {
+			if (!reply.raw.writableEnded && !upstreamReq.destroyed) {
+				upstreamReq.destroy();
+			}
+		});
+		request.raw.on('error', () => {
+			if (!upstreamReq.destroyed) {
+				upstreamReq.destroy();
+			}
+		});
+
 		if (request.method === 'GET' || request.method === 'HEAD') {
 			upstreamReq.end();
 		} else {
@@ -357,6 +412,19 @@ export class DevServerProxyRoutes {
 		clientSocket: WebSocket,
 		request: FastifyRequest<{ Params: ProxyParams }>
 	): void {
+		const origin = request.headers.origin;
+		// Allow opaque `null` origin from sandboxed BrowserTabView iframes, but
+		// reject foreign origins to prevent Cross-Site WebSocket Hijacking.
+		if (
+			this.isOriginAllowed &&
+			origin !== 'null' &&
+			!this.isOriginAllowed(origin, request.headers.host)
+		) {
+			logger.warn(`Refused cross-origin preview WebSocket from ${String(origin)}`, LOG_CONTEXT);
+			clientSocket.close(1008, 'Cross-origin WebSocket refused');
+			return;
+		}
+
 		const { serverId } = request.params;
 		const target = this.resolveTarget(serverId);
 		if (!target) {
@@ -367,7 +435,8 @@ export class DevServerProxyRoutes {
 		const proxyPrefix = this.proxyPrefixFor(serverId);
 		const rawUrl = request.raw.url || `${proxyPrefix}/`;
 		const upstreamPath = extractUpstreamPath(rawUrl, proxyPrefix);
-		const upstreamUrl = `ws://${target.host}:${target.port}${upstreamPath}`;
+		const upstreamHost = formatHostHeader(target.host, target.port);
+		const upstreamUrl = `ws://${upstreamHost}${upstreamPath}`;
 
 		// Preserve WebSocket subprotocols (e.g. `vite-hmr`).
 		const rawProto = request.headers['sec-websocket-protocol'];
@@ -381,14 +450,16 @@ export class DevServerProxyRoutes {
 
 		const upstream = new WebSocket(upstreamUrl, protocols, {
 			headers: {
-				host: `${target.host}:${target.port}`,
-				origin: `http://${target.host}:${target.port}`,
+				host: upstreamHost,
+				origin: `http://${upstreamHost}`,
 			},
 		});
 
 		const pendingFromClient: Array<{ data: WebSocket.RawData; isBinary: boolean }> = [];
+		let pendingBytes = 0;
 
 		upstream.on('open', () => {
+			pendingBytes = 0;
 			for (const queued of pendingFromClient.splice(0)) {
 				if (upstream.readyState === WebSocket.OPEN) {
 					upstream.send(queued.data, { binary: queued.isBinary });
@@ -404,9 +475,11 @@ export class DevServerProxyRoutes {
 
 		upstream.on('close', (code, reason) => {
 			if (clientSocket.readyState === WebSocket.OPEN) {
-				const safeCode =
-					code >= 1000 && code <= 4999 && code !== 1005 && code !== 1006 ? code : 1000;
-				clientSocket.close(safeCode, reason.toString());
+				try {
+					clientSocket.close(toSafeWsCloseCode(code), toSafeWsCloseReason(reason));
+				} catch {
+					clientSocket.terminate();
+				}
 			}
 		});
 
@@ -421,7 +494,18 @@ export class DevServerProxyRoutes {
 			if (upstream.readyState === WebSocket.OPEN) {
 				upstream.send(data, { binary: isBinary });
 			} else if (upstream.readyState === WebSocket.CONNECTING) {
-				pendingFromClient.push({ data, isBinary });
+				const size = Buffer.isBuffer(data)
+					? data.length
+					: Array.isArray(data)
+						? data.reduce((sum, b) => sum + b.length, 0)
+						: data.byteLength;
+				if (
+					pendingFromClient.length < MAX_PENDING_WS_MESSAGES &&
+					pendingBytes + size <= MAX_PENDING_WS_BYTES
+				) {
+					pendingBytes += size;
+					pendingFromClient.push({ data, isBinary });
+				}
 			}
 		});
 

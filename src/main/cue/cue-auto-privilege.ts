@@ -15,7 +15,6 @@
 import { logger } from '../utils/logger';
 import {
 	AUTO_PRIVILEGE_GRANT_PROMPT,
-	DEFAULT_CUE_AUTO_GRANT_PRIVILEGES,
 	MAX_CONSECUTIVE_AUTO_PRIVILEGE_GRANTS,
 	detectPrivilegeRequest,
 	type PrivilegeRequestMatch,
@@ -78,7 +77,7 @@ export class CueAutoPrivilegeService {
 
 	/** Whether automatic privilege-grant cues are currently enabled. */
 	isEnabled(): boolean {
-		return this.deps ? this.deps.isEnabled() : DEFAULT_CUE_AUTO_GRANT_PRIVILEGES;
+		return this.deps ? this.deps.isEnabled() : false;
 	}
 
 	/**
@@ -191,9 +190,13 @@ export class CueAutoPrivilegeService {
 	 */
 	shouldContinueCueRun(
 		runKey: string,
-		output: string | undefined
+		output: string | undefined,
+		sessionId?: string
 	): { shouldContinue: boolean; match?: PrivilegeRequestMatch; attempt?: number } {
 		if (!this.isEnabled() || !output) return { shouldContinue: false };
+		if (sessionId && this.deps?.isTabReadOnly?.(sessionId)) {
+			return { shouldContinue: false };
+		}
 		const match = detectPrivilegeRequest(output);
 		if (!match) {
 			this.consecutiveGrants.delete(runKey);
@@ -206,6 +209,11 @@ export class CueAutoPrivilegeService {
 		const attempt = prior + 1;
 		this.consecutiveGrants.set(runKey, attempt);
 		return { shouldContinue: true, match, attempt };
+	}
+
+	/** Release continuation tracking state for a finished Cue run. */
+	clearRunKey(runKey: string): void {
+		this.consecutiveGrants.delete(runKey);
 	}
 }
 

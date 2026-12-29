@@ -113,7 +113,9 @@ export const DevServersSection = memo(function DevServersSection({
 	}, []);
 
 	const pickDisplayUrl = (server: DevServerEntry): string | null => {
-		if (activeUrlTab === 'remote' && server.tunnelUrl) return server.tunnelUrl;
+		if (activeUrlTab === 'local') {
+			return server.lanUrl ?? server.localUrl ?? server.tunnelUrl;
+		}
 		return server.tunnelUrl ?? server.lanUrl ?? server.localUrl;
 	};
 
@@ -300,7 +302,7 @@ export const DevServersSection = memo(function DevServersSection({
 													onClick={() => {
 														safeClipboardWrite(url);
 														setCopyFlash(
-															server.tunnelUrl
+															url === server.tunnelUrl
 																? 'Tunnel preview URL copied!'
 																: 'Preview URL copied!'
 														);
@@ -337,7 +339,7 @@ export const DevServersSection = memo(function DevServersSection({
 								{url && (
 									<div
 										className={`mt-1 text-3xs font-mono truncate ${
-											server.tunnelUrl ? 'text-blue-400' : 'text-green-400'
+											url === server.tunnelUrl ? 'text-blue-400' : 'text-green-400'
 										}`}
 										title={url}
 									>

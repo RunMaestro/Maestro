@@ -1,8 +1,48 @@
-import React, { useRef, useCallback } from 'react';
+import React, { useRef, useCallback, useMemo } from 'react';
 import { AlertTriangle, Trash2 } from 'lucide-react';
 import type { Theme } from '../types';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { Modal } from './ui/Modal';
+import { useSessionStore } from '../stores/sessionStore';
+import { useSettingsStore } from '../stores/settingsStore';
+
+function normalizeDirForGuard(dir: string): string {
+	return dir.trim().replace(/[\\/]+$/, '');
+}
+
+function isProtectedWorkingDirectory(
+	workingDirectory: string,
+	defaultWorkingFolder: string,
+	sessions: ReadonlyArray<{ cwd?: string }>
+): boolean {
+	const norm = normalizeDirForGuard(workingDirectory);
+	if (!norm) return true;
+	// Root paths (POSIX "/" or Windows drive root "C:")
+	if (norm === '/' || /^[A-Za-z]:$/.test(norm)) return true;
+	// System temp or home-level directories
+	const lower = norm.toLowerCase();
+	if (
+		lower === '/tmp' ||
+		lower === '/var/tmp' ||
+		lower === '/users' ||
+		lower === '/home' ||
+		/^\/(?:users|home)\/[^/]+$/i.test(norm) ||
+		/^[a-z]:\\users\\[^\\]+$/i.test(norm) ||
+		lower.endsWith('/maestro-quick-chat') ||
+		lower.endsWith('\\maestro-quick-chat')
+	) {
+		return true;
+	}
+	// Never trash the configured base working folder itself (e.g. ~/Maestro)
+	const normBase = normalizeDirForGuard(defaultWorkingFolder);
+	if (normBase && (norm === normBase || norm.endsWith(`/${normBase.replace(/^~\//, '')}`))) {
+		return true;
+	}
+	// Never trash a directory shared by multiple agents
+	const sharingCount = sessions.filter((s) => s.cwd && normalizeDirForGuard(s.cwd) === norm).length;
+	if (sharingCount > 1) return true;
+	return false;
+}
 
 interface DeleteAgentConfirmModalProps {
 	theme: Theme;
@@ -22,6 +62,12 @@ export function DeleteAgentConfirmModal({
 	onClose,
 }: DeleteAgentConfirmModalProps) {
 	const confirmButtonRef = useRef<HTMLButtonElement>(null);
+	const sessions = useSessionStore((s) => s.sessions);
+	const defaultWorkingFolder = useSettingsStore((s) => s.defaultWorkingFolder);
+	const canEraseDirectory = useMemo(
+		() => !isProtectedWorkingDirectory(workingDirectory, defaultWorkingFolder, sessions),
+		[workingDirectory, defaultWorkingFolder, sessions]
+	);
 
 	const handleConfirm = useCallback(() => {
 		onConfirm();
@@ -82,18 +128,20 @@ export function DeleteAgentConfirmModal({
 					>
 						Agent Only
 					</button>
-					<button
-						type="button"
-						onClick={handleConfirmAndErase}
-						onKeyDown={(e) => handleKeyDown(e, handleConfirmAndErase)}
-						className="px-3 py-1.5 rounded transition-colors outline-none focus:ring-2 focus:ring-offset-1 text-xs whitespace-nowrap hover:brightness-110"
-						style={{
-							backgroundColor: theme.colors.error,
-							color: '#ffffff',
-						}}
-					>
-						Agent + Working Directory
-					</button>
+					{canEraseDirectory && (
+						<button
+							type="button"
+							onClick={handleConfirmAndErase}
+							onKeyDown={(e) => handleKeyDown(e, handleConfirmAndErase)}
+							className="px-3 py-1.5 rounded transition-colors outline-none focus:ring-2 focus:ring-offset-1 text-xs whitespace-nowrap hover:brightness-110"
+							style={{
+								backgroundColor: theme.colors.error,
+								color: '#ffffff',
+							}}
+						>
+							Agent + Working Directory
+						</button>
+					)}
 				</div>
 			}
 		>

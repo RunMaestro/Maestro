@@ -77,18 +77,29 @@ export const SelfImprovePill = React.memo(function SelfImprovePill({
 	const [newRuleCategory, setNewRuleCategory] = useState<PlaybookRuleCategory>('workflow');
 	const [distillingManual, setDistillingManual] = useState(false);
 	const containerRef = useRef<HTMLDivElement>(null);
+	const refreshReqIdRef = useRef(0);
 
 	const api = typeof window !== 'undefined' ? window.maestro?.selfImprove : undefined;
 
 	const refresh = useCallback(async () => {
 		if (!api || !cwd || isRemote) return;
+		const reqId = ++refreshReqIdRef.current;
 		try {
 			const next = await api.getState(cwd);
-			setState(next);
+			if (reqId === refreshReqIdRef.current) {
+				setState(next);
+			}
 		} catch {
 			// Ignore unavailable IPC in test/web-preview environments.
 		}
 	}, [api, cwd, isRemote]);
+
+	useEffect(() => {
+		setState(null);
+		setOpen(false);
+		setNewRuleText('');
+		void refresh();
+	}, [cwd, refresh]);
 
 	useEffect(() => {
 		void refresh();
@@ -139,38 +150,58 @@ export const SelfImprovePill = React.memo(function SelfImprovePill({
 	const snapshots = state?.snapshots ?? [];
 
 	const handleTogglePause = async () => {
-		const next = await api.setPaused(cwd, !isPaused);
-		setState(next);
+		try {
+			const next = await api.setPaused(cwd, !isPaused);
+			setState(next);
+		} catch {
+			// Best-effort IPC mutation.
+		}
 	};
 
 	const handleAddRule = async (event: React.FormEvent) => {
 		event.preventDefault();
 		const trimmed = newRuleText.trim();
 		if (!trimmed) return;
-		const next = await api.addRule({
-			cwd,
-			text: trimmed,
-			scope: newRuleScope,
-			category: newRuleCategory,
-			pinned: true,
-		});
-		setState(next);
-		setNewRuleText('');
+		try {
+			const next = await api.addRule({
+				cwd,
+				text: trimmed,
+				scope: newRuleScope,
+				category: newRuleCategory,
+				pinned: true,
+			});
+			setState(next);
+			setNewRuleText('');
+		} catch {
+			// Best-effort IPC mutation.
+		}
 	};
 
 	const handleDeleteRule = async (ruleId: string) => {
-		const next = await api.deleteRule(cwd, ruleId);
-		setState(next);
+		try {
+			const next = await api.deleteRule(cwd, ruleId);
+			setState(next);
+		} catch {
+			// Best-effort IPC mutation.
+		}
 	};
 
 	const handleTogglePin = async (ruleId: string) => {
-		const next = await api.togglePinRule(cwd, ruleId);
-		setState(next);
+		try {
+			const next = await api.togglePinRule(cwd, ruleId);
+			setState(next);
+		} catch {
+			// Best-effort IPC mutation.
+		}
 	};
 
 	const handleRollback = async (targetVersion: number) => {
-		const next = await api.rollback(cwd, targetVersion);
-		setState(next);
+		try {
+			const next = await api.rollback(cwd, targetVersion);
+			setState(next);
+		} catch {
+			// Best-effort IPC mutation.
+		}
 	};
 
 	const handleDistillNow = async () => {
@@ -178,6 +209,8 @@ export const SelfImprovePill = React.memo(function SelfImprovePill({
 		try {
 			const next = await api.distillNow(cwd, agentType);
 			setState(next);
+		} catch {
+			// Best-effort IPC mutation.
 		} finally {
 			setDistillingManual(false);
 		}

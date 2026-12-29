@@ -124,14 +124,34 @@ export function detectProjectDevServer(cwd: string): DetectedDevCommand | null {
 				};
 			}
 			if (typeof parsed.staticRoot === 'string' && parsed.staticRoot.trim()) {
-				return {
-					command: null,
-					framework: 'static',
-					label,
-					defaultPort,
-					source: '.maestro/dev-server.json',
-					staticRoot: path.resolve(cwd, parsed.staticRoot.trim()),
-				};
+				const resolvedCwd = (() => {
+					try {
+						return fs.realpathSync(path.resolve(cwd));
+					} catch {
+						return path.resolve(cwd);
+					}
+				})();
+				const candidateRoot = path.resolve(resolvedCwd, parsed.staticRoot.trim());
+				const canonicalCandidate = (() => {
+					try {
+						return fs.realpathSync(candidateRoot);
+					} catch {
+						return candidateRoot;
+					}
+				})();
+				if (
+					canonicalCandidate === resolvedCwd ||
+					canonicalCandidate.startsWith(`${resolvedCwd}${path.sep}`)
+				) {
+					return {
+						command: null,
+						framework: 'static',
+						label,
+						defaultPort,
+						source: '.maestro/dev-server.json',
+						staticRoot: canonicalCandidate,
+					};
+				}
 			}
 		} catch {
 			// Invalid override JSON - fall through to automatic detection.

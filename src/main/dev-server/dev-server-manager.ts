@@ -89,15 +89,15 @@ interface InternalDevServer {
 }
 
 /**
- * Probe whether a TCP service is actively accepting connections on loopback.
+ * Probe which loopback host (`127.0.0.1` or `::1`) is actively accepting TCP connections.
  */
-export function probeLoopbackPort(
+export function probeLoopbackHost(
 	port: number,
 	timeoutMs: number = PORT_PROBE_TIMEOUT_MS
-): Promise<boolean> {
-	if (!isValidDevServerPort(port)) return Promise.resolve(false);
+): Promise<'127.0.0.1' | '::1' | null> {
+	if (!isValidDevServerPort(port)) return Promise.resolve(null);
 
-	const tryHost = (host: string): Promise<boolean> =>
+	const tryHost = (host: '127.0.0.1' | '::1'): Promise<boolean> =>
 		new Promise((resolve) => {
 			const socket = net.connect({ host, port });
 			let settled = false;
@@ -113,14 +113,26 @@ export function probeLoopbackPort(
 		});
 
 	// Try IPv4 loopback first, then IPv6 loopback (Next.js/Vite sometimes bind ::1 only).
-	return tryHost('127.0.0.1').then((v4) => (v4 ? true : tryHost('::1')));
+	return tryHost('127.0.0.1').then((v4) =>
+		v4 ? '127.0.0.1' : tryHost('::1').then((v6) => (v6 ? '::1' : null))
+	);
+}
+
+/**
+ * Probe whether a TCP service is actively accepting connections on loopback.
+ */
+export function probeLoopbackPort(
+	port: number,
+	timeoutMs: number = PORT_PROBE_TIMEOUT_MS
+): Promise<boolean> {
+	return probeLoopbackHost(port, timeoutMs).then((host) => host !== null);
 }
 
 function generateServerId(): string {
 	return `srv-${randomBytes(4).toString('hex')}`;
 }
 
-function killProcessTree(proc: ChildProcess): Promise<void> {
+function killProcessTree(proc: ChildProcess, immediate = false): Promise<void> {
 	const pid = proc.pid;
 	if (!pid) return Promise.resolve();
 
@@ -129,6 +141,19 @@ function killProcessTree(proc: ChildProcess): Promise<void> {
 			execFileSync('taskkill', ['/pid', String(pid), '/t', '/f'], { timeout: 5000 });
 		} catch {
 			// Process may already have exited.
+		}
+		return Promise.resolve();
+	}
+
+	if (immediate) {
+		try {
+			process.kill(-pid, 'SIGKILL');
+		} catch {
+			try {
+				proc.kill('SIGKILL');
+			} catch {
+				// Already dead.
+			}
 		}
 		return Promise.resolve();
 	}
@@ -200,7 +225,9 @@ export class DevServerManager {
 	private pendingProbes = new Set<number>();
 	private observedSessions = new Map<string, ObservedSessionContext>();
 	private userStoppedCwds = new Set<string>();
-	private portProbeFn: (port: number, timeoutMs?: number) => Promise<boolean> = probeLoopbackPort;
+	private portProbeFn: (port: number, timeoutMs?: number) => Promise<'127.0.0.1' | '::1' | null> =
+		probeLoopbackHost;
+	private inFlightStarts = new Map<string, Promise<StartDevServerResult>>();
 
 	/** Wire the live WebServer/TunnelManager URL resolver. */
 	setUrlContextProvider(provider: () => DevServerUrlContext): void {
@@ -209,7 +236,8 @@ export class DevServerManager {
 
 	/** Override the port probe in unit tests. */
 	setPortProbeForTests(fn: (port: number, timeoutMs?: number) => Promise<boolean>): void {
-		this.portProbeFn = fn;
+		this.portProbeFn = (port, timeoutMs) =>
+			fn(port, timeoutMs).then((ok) => (ok ? '127.0.0.1' : null));
 	}
 
 	/** Subscribe to any server list/status/URL change. */
@@ -240,7 +268,8 @@ export class DevServerManager {
 	private toPublicEntry(entry: InternalDevServer): DevServerEntry {
 		const ctx = this.urlContextProvider();
 		const hasPort = entry.port !== null && entry.status !== 'stopped';
-		const localUrl = hasPort ? `http://${entry.host}:${entry.port}` : null;
+		const formattedHost = entry.host.includes(':') ? `[${entry.host}]` : entry.host;
+		const localUrl = hasPort ? `http://${formattedHost}:${entry.port}` : null;
 		const proxyPath =
 			hasPort && ctx.previewToken ? buildDevServerProxyPath(ctx.previewToken, entry.id) : null;
 		const lanUrl =
@@ -345,6 +374,24 @@ export class DevServerManager {
 
 		const resolvedCwd = path.resolve(cwd);
 
+		if (!request.restart) {
+			const pending = this.inFlightStarts.get(resolvedCwd);
+			if (pending) return pending;
+		}
+
+		const startPromise = this.startInternal(request, resolvedCwd).finally(() => {
+			if (this.inFlightStarts.get(resolvedCwd) === startPromise) {
+				this.inFlightStarts.delete(resolvedCwd);
+			}
+		});
+		this.inFlightStarts.set(resolvedCwd, startPromise);
+		return startPromise;
+	}
+
+	private async startInternal(
+		request: StartDevServerRequest,
+		resolvedCwd: string
+	): Promise<StartDevServerResult> {
 		// Reuse existing running managed server for the same cwd unless restart requested.
 		for (const existing of this.servers.values()) {
 			if (
@@ -477,10 +524,21 @@ export class DevServerManager {
 				resolve();
 			};
 
-			const onPortFound = (port: number) => {
+			const onPortFound = (port: number, discoveredHost?: '127.0.0.1' | '::1') => {
 				if (excludedPorts.has(port)) return;
 				if (entry.port !== port || entry.status !== 'running') {
 					entry.port = port;
+					if (discoveredHost) {
+						entry.host = discoveredHost;
+					} else {
+						// Verify whether the server bound IPv4 or IPv6-only loopback.
+						void this.portProbeFn(port).then((probedHost) => {
+							if (probedHost && entry.host !== probedHost) {
+								entry.host = probedHost;
+								this.emitChanged();
+							}
+						});
+					}
 					entry.status = 'running';
 					entry.error = null;
 					// Remove any duplicate passive detected entry for the same port.
@@ -539,9 +597,9 @@ export class DevServerManager {
 						}
 						return;
 					}
-					void this.portProbeFn(defaultPort!).then((open) => {
-						if (open && entry.port === null && entry.status === 'starting') {
-							onPortFound(defaultPort!);
+					void this.portProbeFn(defaultPort!).then((probedHost) => {
+						if (probedHost && entry.port === null && entry.status === 'starting') {
+							onPortFound(defaultPort!, probedHost);
 						}
 					});
 				}, PORT_POLL_INTERVAL_MS);
@@ -740,8 +798,8 @@ export class DevServerManager {
 
 			this.pendingProbes.add(port);
 			void this.portProbeFn(port)
-				.then((reachable) => {
-					if (!reachable) return;
+				.then((probedHost) => {
+					if (!probedHost) return;
 					const stillTracked = [...this.servers.values()].some(
 						(s) => s.port === port && s.status !== 'stopped'
 					);
@@ -753,6 +811,14 @@ export class DevServerManager {
 						sessionName: sessionName ?? undefined,
 						cwd: cwd ?? undefined,
 						label,
+					}).then((res) => {
+						if (res.success && res.server && probedHost !== '127.0.0.1') {
+							const internal = this.servers.get(res.server.id);
+							if (internal) {
+								internal.host = probedHost;
+								this.emitChanged();
+							}
+						}
 					});
 				})
 				.finally(() => {
@@ -807,7 +873,10 @@ export class DevServerManager {
 	}
 
 	/** Stop a managed server (killing its process tree) or unregister a detected port. */
-	async stop(idOrPort: string): Promise<{ success: boolean; error?: string }> {
+	async stop(
+		idOrPort: string,
+		options?: { immediate?: boolean }
+	): Promise<{ success: boolean; error?: string }> {
 		let entry = this.servers.get(idOrPort);
 		if (!entry) {
 			const asPort = Number(idOrPort);
@@ -824,6 +893,12 @@ export class DevServerManager {
 		}
 
 		entry.stopping = true;
+		if (entry.process) {
+			const proc = entry.process;
+			entry.process = null;
+			entry.pid = null;
+			await killProcessTree(proc, options?.immediate === true);
+		}
 		if (entry.staticServer) {
 			try {
 				await entry.staticServer.close();
@@ -832,11 +907,6 @@ export class DevServerManager {
 			}
 			entry.staticServer = null;
 		}
-		if (entry.process) {
-			await killProcessTree(entry.process);
-			entry.process = null;
-			entry.pid = null;
-		}
 		this.servers.delete(entry.id);
 		this.emitChanged();
 		logger.info(`Stopped dev server ${entry.id}`, LOG_CONTEXT);
@@ -844,9 +914,9 @@ export class DevServerManager {
 	}
 
 	/** Stop all dev servers (called on app quit or `dev-server stop --all`). */
-	async stopAll(): Promise<void> {
+	async stopAll(options?: { immediate?: boolean }): Promise<void> {
 		const ids = [...this.servers.keys()];
-		await Promise.all(ids.map((id) => this.stop(id)));
+		await Promise.all(ids.map((id) => this.stop(id, options)));
 	}
 }
 

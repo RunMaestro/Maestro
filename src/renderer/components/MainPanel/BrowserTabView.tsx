@@ -406,9 +406,11 @@ export const BrowserTabView = React.memo(
 			error: string | null;
 		}>({ status: 'idle', proxyPath: null, error: null });
 		const [remotePreviewReloadKey, setRemotePreviewReloadKey] = useState(0);
+		const remotePreviewReqIdRef = useRef(0);
 
 		const resolveRemotePreview = useCallback(async () => {
 			if (!webDesktop || !loopbackTarget) return;
+			const reqId = ++remotePreviewReqIdRef.current;
 			const resolveFn = window.maestro?.devServer?.resolveUrl;
 			if (!resolveFn) {
 				setRemotePreviewState({
@@ -421,6 +423,7 @@ export const BrowserTabView = React.memo(
 			setRemotePreviewState({ status: 'loading', proxyPath: null, error: null });
 			try {
 				const res = await resolveFn(tab.url);
+				if (reqId !== remotePreviewReqIdRef.current) return;
 				if (res.success && res.proxyPath) {
 					setRemotePreviewState({ status: 'ready', proxyPath: res.proxyPath, error: null });
 				} else {
@@ -431,6 +434,7 @@ export const BrowserTabView = React.memo(
 					});
 				}
 			} catch (err) {
+				if (reqId !== remotePreviewReqIdRef.current) return;
 				setRemotePreviewState({
 					status: 'error',
 					proxyPath: null,
@@ -441,6 +445,7 @@ export const BrowserTabView = React.memo(
 
 		useEffect(() => {
 			if (!webDesktop || !loopbackTarget) {
+				remotePreviewReqIdRef.current += 1;
 				setRemotePreviewState({ status: 'idle', proxyPath: null, error: null });
 				return;
 			}
@@ -1580,6 +1585,7 @@ export const BrowserTabView = React.memo(
 										key={`${remotePreviewState.proxyPath}:${remotePreviewReloadKey}`}
 										src={remotePreviewState.proxyPath}
 										title={tab.title || getBrowserTabTitle(tab.url)}
+										sandbox="allow-scripts allow-forms allow-popups allow-downloads allow-modals"
 										className="w-full flex-1 border-0 bg-white"
 									/>
 								</div>

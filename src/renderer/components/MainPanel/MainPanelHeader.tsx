@@ -396,7 +396,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 	return (
 		<div
 			ref={headerRef}
-			className={`header-container h-16 border-b flex items-center justify-between gap-4 px-6 shrink-0 relative z-20 ${isCurrentSessionAutoMode ? 'header-auto-mode' : ''}`}
+			className={`header-container h-16 border-b flex items-center justify-between gap-4 px-6 shrink-0 relative z-30 ${isCurrentSessionAutoMode ? 'header-auto-mode' : ''}`}
 			style={{
 				borderColor: theme.colors.border,
 				backgroundColor: theme.colors.bgSidebar,
@@ -467,10 +467,11 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 								<select
 									aria-label="Quick Chat provider"
 									value={activeSession.toolType}
+									disabled={activeTab?.state === 'busy'}
 									onChange={(e) =>
 										switchQuickChatProvider(activeSession.id, e.target.value as Session['toolType'])
 									}
-									className="text-xs px-2 py-0.5 rounded-md border outline-none cursor-pointer"
+									className="text-xs px-2 py-0.5 rounded-md border outline-none cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
 									style={{
 										backgroundColor: theme.colors.bgActivity,
 										borderColor: theme.colors.border,

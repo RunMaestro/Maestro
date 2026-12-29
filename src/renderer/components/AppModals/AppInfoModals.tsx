@@ -139,7 +139,8 @@ export const AppInfoModals = memo(function AppInfoModals({
 }: AppInfoModalsProps) {
 	const leftSidebarOpen = useUIStore((s) => s.leftSidebarOpen);
 	const leftSidebarHidden = useUIStore((s) => s.leftSidebarHidden);
-	const showFloatingUpdateCheck = updateCheckModalOpen && (!leftSidebarOpen || leftSidebarHidden);
+	const showFloatingUpdateCheck =
+		updateCheckModalOpen && (hasNoAgents || !leftSidebarOpen || leftSidebarHidden);
 	return (
 		<>
 			{/* --- SHORTCUTS HELP MODAL --- */}
