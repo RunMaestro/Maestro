@@ -72,22 +72,18 @@ export function DaybreakSwitchRow({
 	);
 }
 
-function turnsDaybreakOff(control: CodexDaybreakControl | null | undefined, model: string) {
-	return !!control?.on && codexModelSupportsDaybreak(control, model) === false;
-}
-
 /**
  * The opacity of a model's name in a picker: dimmed when picking it would turn
- * Daybreak off. The name only, so the text saying so stays readable.
+ * Daybreak off.
  */
 export function daybreakNameOpacity(
 	control: CodexDaybreakControl | null | undefined,
 	model: string
 ): number | undefined {
-	return turnsDaybreakOff(control, model) ? 0.6 : undefined;
+	return control?.on && codexModelSupportsDaybreak(control, model) === false ? 0.6 : undefined;
 }
 
-/** "Daybreak" on a model that supports it, "turns Daybreak off" on one that would. */
+/** The "Daybreak" pill, on a model that supports it. Its absence says the rest. */
 export function DaybreakModelMark({
 	theme,
 	control,
@@ -97,13 +93,6 @@ export function DaybreakModelMark({
 	control: CodexDaybreakControl | null | undefined;
 	model: string;
 }) {
-	if (!control) return null;
-	if (codexModelSupportsDaybreak(control, model))
-		return <MiniBadge label="Daybreak" theme={theme} />;
-	if (!turnsDaybreakOff(control, model)) return null;
-	return (
-		<span className="shrink-0 font-sans text-2xs" style={{ color: theme.colors.textDim }}>
-			turns Daybreak off
-		</span>
-	);
+	if (!control || !codexModelSupportsDaybreak(control, model)) return null;
+	return <MiniBadge label="Daybreak" theme={theme} />;
 }

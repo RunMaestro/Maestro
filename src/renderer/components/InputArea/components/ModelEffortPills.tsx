@@ -1,8 +1,9 @@
-import { memo, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { memo, useEffect, useRef, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import type React from 'react';
 import { Check, Gauge, RefreshCw, Sparkles } from 'lucide-react';
 import type { Theme } from '../../../types';
+import { ResizeHandles } from '../../ui/ResizeHandles';
 import { ShortcutHint, shortcutSuffix } from '../../ui/ShortcutHint';
 import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
 import { DaybreakSwitchRow } from '../../shared/CodexDaybreak';
@@ -16,15 +17,74 @@ import {
 	studioResolvedModelName,
 } from '../../../utils/modelFamily';
 import { useAnchoredMenuPosition } from '../../../hooks/ui/useAnchoredMenuPosition';
+import { useResizableAnchoredMenu } from '../../../hooks/ui/useResizableAnchoredMenu';
 import { COMPOSER_CARD } from '../../../utils/composerCard';
 import { ModelChoices } from './ModelChoices';
 
-function AnchoredDropdownPortal({
+const MENU_GAP = 6;
+const MODEL_MENU_MIN_SIZE = { width: 240, height: 200 };
+/** The header, the Daybreak row and the filter, over about nine models. */
+const MODEL_MENU_DEFAULT_HEIGHT = 350;
+
+/** A pill on the right of the window opens its menu leftwards. */
+function menuAlign(anchorRef: RefObject<HTMLElement>): 'start' | 'end' {
+	const anchorLeft = anchorRef.current?.getBoundingClientRect().left ?? 0;
+	return anchorLeft < window.innerWidth * 0.45 ? 'start' : 'end';
+}
+
+/** The model menu's frame: the user sizes it, and it opens at that size next time. */
+function ModelMenuPortal({
+	theme,
+	anchorRef,
+	placement,
+	clearOf,
+	defaultWidth,
+	children,
+}: {
+	theme: Theme;
+	anchorRef: RefObject<HTMLElement>;
+	placement: 'above' | 'below';
+	clearOf?: string;
+	defaultWidth: number;
+	/** Handed the class that lets the model list fill the frame. */
+	children: (listClassName: string) => ReactNode;
+}) {
+	const { menuRef, style, handleProps } = useResizableAnchoredMenu(anchorRef, {
+		resizeKey: 'model-menu',
+		defaultSize: { width: defaultWidth, height: MODEL_MENU_DEFAULT_HEIGHT },
+		minSize: MODEL_MENU_MIN_SIZE,
+		placement,
+		align: menuAlign(anchorRef),
+		gap: MENU_GAP,
+		clearOf,
+	});
+	// A handle on the right edge would sit on the list's scrollbar.
+	const listClassName = handleProps.directions.includes('e') ? 'min-h-0 mr-2' : 'min-h-0';
+	return createPortal(
+		<div
+			ref={menuRef}
+			role="menu"
+			aria-label="Choose model"
+			data-model-menu-portal=""
+			className="fixed rounded-lg z-[100] flex flex-col overflow-hidden"
+			style={{ ...style, ...elevatedSurfaceStyle(theme) }}
+		>
+			{children(listClassName)}
+			<ResizeHandles
+				{...handleProps}
+				contained
+				accentColor={theme.colors.accent}
+				testIdPrefix="model-menu-resize"
+			/>
+		</div>,
+		document.body
+	);
+}
+
+function EffortMenuPortal({
 	theme,
 	anchorRef,
 	contentKey,
-	ariaLabel,
-	portalAttr,
 	placement = 'above',
 	clearOf,
 	className,
@@ -33,8 +93,6 @@ function AnchoredDropdownPortal({
 	theme: Theme;
 	anchorRef: RefObject<HTMLElement>;
 	contentKey: number;
-	ariaLabel: string;
-	portalAttr: 'model' | 'effort';
 	/** Which side of the pill the menu opens on (see `menuPlacement`). */
 	placement?: 'above' | 'below';
 	clearOf?: string;
@@ -42,27 +100,21 @@ function AnchoredDropdownPortal({
 	children: ReactNode;
 }) {
 	const menuRef = useRef<HTMLDivElement>(null);
-	const anchorLeft = anchorRef.current?.getBoundingClientRect().left ?? 0;
-	const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1280;
-	const align = anchorLeft < viewportW * 0.45 ? 'start' : 'end';
 	const { left, top, maxHeight, ready } = useAnchoredMenuPosition(menuRef, anchorRef, {
 		placement,
-		align,
-		gap: 6,
+		align: menuAlign(anchorRef),
+		gap: MENU_GAP,
 		contentKey,
 		clearOf,
 	});
-	// The filter can shorten the menu and let it grow again. Above the pill it grows upwards, so
-	// where a short one stands says nothing about its room.
+	// Above the pill the menu grows upwards, so where it stands says nothing about its room.
 	const cap = placement === 'above' && !clearOf ? window.innerHeight - 16 : maxHeight;
 	return createPortal(
 		<div
 			ref={menuRef}
 			role="menu"
-			aria-label={ariaLabel}
-			{...(portalAttr === 'model'
-				? { 'data-model-menu-portal': '' }
-				: { 'data-effort-menu-portal': '' })}
+			aria-label="Choose effort level"
+			data-effort-menu-portal=""
 			className={`fixed rounded-lg z-[100] flex flex-col overflow-hidden ${className ?? ''}`}
 			style={{
 				left,
@@ -172,7 +224,6 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	const modelTriggerRef = useRef<HTMLButtonElement>(null);
 	const effortTriggerRef = useRef<HTMLButtonElement>(null);
 	const effortListRef = useRef<HTMLDivElement>(null);
-	const [listedModels, setListedModels] = useState(availableModels.length);
 	// Reported models describe past execution, never the selection sent to the provider.
 	const studio = useSettingsStore(selectStudioEnabled);
 
@@ -257,82 +308,81 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 							)}
 						</button>
 						{modelMenuOpen && (
-							<AnchoredDropdownPortal
+							<ModelMenuPortal
 								theme={theme}
 								anchorRef={modelTriggerRef}
-								contentKey={listedModels}
-								ariaLabel="Choose model"
-								portalAttr="model"
 								placement={menuPlacement}
 								clearOf={clearOf}
-								className={
-									studio ? 'w-[min(404px,calc(100vw-24px))]' : 'w-[min(340px,calc(100vw-24px))]'
-								}
+								defaultWidth={studio ? 404 : 340}
 							>
-								<ShortcutHint
-									theme={theme}
-									keys={shortcutKeys ?? []}
-									label={studio ? 'Model' : 'Model:'}
-									variant="row"
-									trailing={
-										onRefreshModels && (
-											<button
-												type="button"
-												onClick={onRefreshModels}
-												disabled={refreshingModels}
-												className="flex items-center gap-1 font-sans rounded px-1 shrink-0 transition-opacity opacity-80 hover:opacity-100 disabled:cursor-default"
-												style={{ color: theme.colors.accent }}
-												title="Re-read the model list (picks up newly installed models)"
-												aria-label="Refresh model list"
-												aria-busy={refreshingModels}
+								{(listClassName) => (
+									<>
+										<ShortcutHint
+											theme={theme}
+											keys={shortcutKeys ?? []}
+											label={studio ? 'Model' : 'Model:'}
+											variant="row"
+											trailing={
+												onRefreshModels && (
+													<button
+														type="button"
+														onClick={onRefreshModels}
+														disabled={refreshingModels}
+														className="flex items-center gap-1 font-sans rounded px-1 shrink-0 transition-opacity opacity-80 hover:opacity-100 disabled:cursor-default"
+														style={{ color: theme.colors.accent }}
+														title="Re-read the model list (picks up newly installed models)"
+														aria-label="Refresh model list"
+														aria-busy={refreshingModels}
+													>
+														<RefreshCw
+															className={`w-3 h-3 ${refreshingModels ? 'animate-spin' : ''}`}
+														/>
+														<span>Refresh</span>
+													</button>
+												)
+											}
+										/>
+										{daybreak && (
+											<DaybreakSwitchRow
+												theme={theme}
+												on={daybreak.on}
+												onToggle={daybreakSwitch.toggle}
+												refusal={daybreakSwitch.refusal}
+												className="border-b px-3 py-2"
+											/>
+										)}
+										<ModelChoices
+											theme={theme}
+											studio={studio}
+											availableModels={availableModels}
+											currentModel={currentModel}
+											defaultNote={inheritedNote(
+												inheritedModel && studioModelName(inheritedModel),
+												'model'
+											)}
+											daybreak={daybreak}
+											listClassName={listClassName}
+											onPick={(model) => {
+												onModelChange(model);
+												setModelMenuOpen(false);
+											}}
+											onKeyboardClose={() => {
+												setModelMenuOpen(false);
+												modelTriggerRef.current?.focus();
+											}}
+										/>
+										{hiddenModelsNote && (
+											<p
+												className="border-t px-3 py-1.5 text-2xs"
+												style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
+												data-testid="hidden-models-note"
 											>
-												<RefreshCw
-													className={`w-3 h-3 ${refreshingModels ? 'animate-spin' : ''}`}
-												/>
-												<span>Refresh</span>
-											</button>
-										)
-									}
-								/>
-								{daybreak && (
-									<DaybreakSwitchRow
-										theme={theme}
-										on={daybreak.on}
-										onToggle={daybreakSwitch.toggle}
-										refusal={daybreakSwitch.refusal}
-										className="border-b px-3 py-2"
-									/>
+												{hiddenModelsNote}
+											</p>
+										)}
+									</>
 								)}
-								<ModelChoices
-									theme={theme}
-									studio={studio}
-									availableModels={availableModels}
-									currentModel={currentModel}
-									defaultNote={inheritedNote(
-										inheritedModel && studioModelName(inheritedModel),
-										'model'
-									)}
-									daybreak={daybreak}
-									onListedChange={setListedModels}
-									onPick={(model) => {
-										onModelChange(model);
-										setModelMenuOpen(false);
-									}}
-									onKeyboardClose={() => {
-										setModelMenuOpen(false);
-										modelTriggerRef.current?.focus();
-									}}
-								/>
-								{hiddenModelsNote && (
-									<p
-										className="border-t px-3 py-1.5 text-2xs"
-										style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
-										data-testid="hidden-models-note"
-									>
-										{hiddenModelsNote}
-									</p>
-								)}
-							</AnchoredDropdownPortal>
+							</ModelMenuPortal>
 						)}
 					</div>
 				)}
@@ -376,12 +426,10 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 						</span>
 					</button>
 					{effortMenuOpen && (
-						<AnchoredDropdownPortal
+						<EffortMenuPortal
 							theme={theme}
 							anchorRef={effortTriggerRef}
 							contentKey={availableEfforts.length}
-							ariaLabel="Choose effort level"
-							portalAttr="effort"
 							placement={menuPlacement}
 							clearOf={clearOf}
 							className={studio ? 'w-[272px]' : 'w-[196px]'}
@@ -471,7 +519,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 									);
 								})}
 							</div>
-						</AnchoredDropdownPortal>
+						</EffortMenuPortal>
 					)}
 				</div>
 			)}

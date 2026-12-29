@@ -1133,6 +1133,8 @@ Nothing is written until you press Enter, so browsing costs nothing.
 
 **Picking up a new model.** The model list is read once and then cached. After you add a model to the provider (for example `ollama pull` for an OpenCode agent backed by Ollama), press `Cmd+R` / `Ctrl+R` in the console, click the refresh icon beside **Model**, or click **Refresh** at the top of the model pill's dropdown. A flash reports how many models were found and how many are new. A refresh from any of these places, from **Settings -> Agents**, or from `maestro-cli list models <provider> --refresh` updates every model picker on screen.
 
+**Sizing the model menu.** Drag an edge or the corner of the model pill's dropdown to make it wider or taller. Maestro remembers the size. Double-click the edge to go back to the default.
+
 You can also reach it from Quick Actions (`Cmd+K` / `Ctrl+K`) as **Change Tabs Model and Effort**. It applies to AI tabs only.
 
 ### Tiling Tabs
