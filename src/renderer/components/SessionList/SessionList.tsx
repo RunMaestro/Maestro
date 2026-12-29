@@ -1608,33 +1608,15 @@ function SessionListInner(props: SessionListProps) {
 						    now-playing pill's filename, which can be clipped without looking
 						    broken. The wordmark is drawn in full or dropped entirely - see
 						    `showWordmark`. */}
-						<div className="flex items-center gap-2 shrink-0">
-							<button
-								type="button"
-								onClick={() => {
-									if (sessions.length > 0) {
-										getModalActions().setQuickActionOpen(true, 'agents');
-									}
-								}}
-								className="flex items-center justify-center rounded hover:bg-white/10 transition-colors p-0.5 -m-0.5"
-								title="Switch agent"
-								aria-label="Switch agent"
-							>
-								<BusyWand
-									busy={isAnyBusy}
-									profiling={profilingActive}
-									sizeClass="w-5 h-5"
-									color={theme.colors.accent}
-								/>
-							</button>
-							{showWordmark && (
+						{showWordmark && (
+							<div className="flex items-center gap-2 shrink-0">
 								<Wordmark
 									as="h1"
 									className="text-lg shrink-0 whitespace-nowrap"
 									style={{ color: theme.colors.textMain }}
 								/>
-							)}
-						</div>
+							</div>
+						)}
 
 						{/* Indicator band. `flex-1` is what centers it: it takes the space
 						    the identity and menu zones do not, and centers its contents in
@@ -2621,6 +2603,13 @@ function SessionListInner(props: SessionListProps) {
 				hasUnreadAgents={hasUnreadAgents}
 				sidebarWidth={leftSidebarWidthState}
 				addNewSession={addNewSession}
+				onSwitchAgent={() => {
+					if (sessions.length > 0) {
+						getModalActions().setQuickActionOpen(true, 'agents');
+					}
+				}}
+				isAnyBusy={isAnyBusy}
+				profilingActive={profilingActive}
 				createNewGroup={!activeVirtualGrouping && !isSecondaryWindow ? createNewGroup : undefined}
 				openFeedback={props.openFeedback}
 				toggleShowUnreadAgentsOnly={toggleShowUnreadAgentsOnly}

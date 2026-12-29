@@ -6,6 +6,7 @@ import { useFeedbackDraftStore } from '../../stores/feedbackDraftStore';
 import { useUIStore } from '../../stores/uiStore';
 import { PluginUiItemsSlot } from '../plugins/PluginUiItemsSlot';
 import { CornerDot } from '../ui/CornerDot';
+import { BusyWand } from './BusyWand';
 
 interface SidebarActionsProps {
 	theme: Theme;
@@ -18,6 +19,9 @@ interface SidebarActionsProps {
 	addNewSession?: () => void;
 	createNewGroup?: () => void;
 	openFeedback?: () => void;
+	onSwitchAgent?: () => void;
+	isAnyBusy?: boolean;
+	profilingActive?: boolean;
 	toggleShowUnreadAgentsOnly: () => void;
 }
 
@@ -30,6 +34,9 @@ export const SidebarActions = memo(function SidebarActions({
 	hasUnreadAgents,
 	createNewGroup,
 	openFeedback,
+	onSwitchAgent,
+	isAnyBusy = false,
+	profilingActive = false,
 	toggleShowUnreadAgentsOnly,
 }: SidebarActionsProps) {
 	const feedbackMinimized = useFeedbackDraftStore((s) => s.isMinimized);
@@ -69,6 +76,25 @@ export const SidebarActions = memo(function SidebarActions({
 			</button>
 
 			{leftSidebarOpen && <div className="flex-1" />}
+
+			{/* Switch agent wand button (muted gray) */}
+			{leftSidebarOpen && onSwitchAgent && (
+				<button
+					type="button"
+					onClick={onSwitchAgent}
+					disabled={hasNoSessions}
+					className="flex items-center justify-center p-2 rounded transition-colors w-8 h-8 shrink-0 hover:bg-white/5 disabled:opacity-30 disabled:cursor-not-allowed"
+					title="Switch agent"
+					aria-label="Switch agent"
+				>
+					<BusyWand
+						busy={isAnyBusy}
+						profiling={profilingActive}
+						sizeClass="w-4 h-4 opacity-60"
+						color={theme.colors.textDim}
+					/>
+				</button>
+			)}
 
 			{/* Feedback icon button */}
 			{leftSidebarOpen && (
