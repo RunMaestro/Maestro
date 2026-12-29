@@ -4,7 +4,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // directory, as git does. The same paths exist on the SSH host.
 const ROOTS = ['/repo', '/repo/.wt/nested', '/srv/app'];
 
-vi.mock('../../../main/utils/remote-git', () => ({
+vi.mock('../../../main/utils/remote-git', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../main/utils/remote-git')>()),
 	execGit: vi.fn(async (_args: string[], localCwd: string, _ssh?: unknown, remoteCwd?: string) => {
 		const dir = remoteCwd || localCwd;
 		const root = ROOTS.filter((r) => dir === r || dir.startsWith(`${r}/`)).sort(

@@ -257,14 +257,7 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 		getCueRuns: () => {
 			// Shell and `maestro-cli` actions are listed as terminals. They are the
 			// user's own commands, like the ones typed in a terminal tab.
-			const agentProcesses = getLoadedCueProcessList().filter((p) => p.toolType !== 'terminal');
-			if (agentProcesses.length === 0) return [];
-			const activeRuns = deps.getCueEngine()?.getActiveRuns() ?? [];
-			return agentProcesses.map((proc) => ({
-				agentId: activeRuns.find((run) => run.runId === proc.runId)?.sessionId,
-				cwd: proc.cwd,
-				overSsh: proc.overSsh,
-			}));
+			return getLoadedCueProcessList().filter((proc) => proc.toolType !== 'terminal');
 		},
 	});
 

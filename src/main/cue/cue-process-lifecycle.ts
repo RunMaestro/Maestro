@@ -69,6 +69,8 @@ export interface CueActiveProcess {
 	args: string[];
 	cwd: string;
 	toolType: string;
+	/** The agent the run belongs to. Omitted by shell and maestro-cli runs. */
+	agentId?: string;
 	startTime: number;
 	/** For SSH spawns: the agent invocation running on the remote host. */
 	sshRemoteCommand?: string;
@@ -101,6 +103,8 @@ export interface CueProcessInfo {
 	args: string[];
 	cwd: string;
 	toolType: string;
+	/** Known until the process exits. The engine forgets a run as soon as it is stopped. */
+	agentId?: string;
 	startTime: number;
 	/** For SSH spawns: the agent invocation running on the remote host. */
 	sshRemoteCommand?: string;
@@ -126,6 +130,7 @@ export interface ProcessRunResult {
 /** Options controlling process execution */
 export interface ProcessRunOptions {
 	toolType: string;
+	agentId: string;
 	timeoutMs: number;
 	sshRemoteEnabled?: boolean;
 	sshStdinScript?: string;
@@ -764,6 +769,7 @@ export async function runProcess(
 		args: promptArtifact?.owner === 'local' ? [] : spec.args,
 		cwd: spec.cwd,
 		toolType,
+		agentId: options.agentId,
 		startTime: Date.now(),
 		sshRemoteCommand: promptArtifact ? undefined : spec.sshRemoteCommand,
 		sshRemotePidFile,
@@ -1004,6 +1010,7 @@ export function getProcessList(): CueProcessInfo[] {
 				args: entry.args,
 				cwd: entry.cwd,
 				toolType: entry.toolType,
+				agentId: entry.agentId,
 				startTime: entry.startTime,
 				sshRemoteCommand: entry.sshRemoteCommand,
 				overSsh: Boolean(entry.sshRemoteCommand || entry.sshRemotePromptArtifactPath),

@@ -22,7 +22,8 @@
 
 import fs from 'fs/promises';
 import path from 'path';
-import { execGit } from './remote-git';
+import { execGit, isGitTimeout, READ_ONLY_GIT_TIMEOUT_MS } from './remote-git';
+import type { ExecResult } from './execFile';
 import type { SshRemoteConfig } from '../../shared/types';
 
 /** Minimal slice of a ManagedProcess this module reads. */
@@ -52,20 +53,33 @@ function workTreeKey(sshRemoteId: string | undefined, root: string): string {
 	return `${sshRemoteId ?? 'local'}:${root}`;
 }
 
+/** What `ssh` itself exits with when the connection fails, or when it is stopped. */
+const SSH_CONNECTION_FAILED = 255;
+
+/** Ask git for the top directory of the work tree that holds `dir`. */
+function askWorkTreeRoot(dir: string, sshRemote?: SshRemoteConfig | null, timeout?: number) {
+	return execGit(
+		['rev-parse', '--show-toplevel'],
+		dir,
+		sshRemote,
+		sshRemote ? dir : undefined,
+		timeout ? { timeout } : undefined
+	);
+}
+
+/** The directory in git's answer, or null when `dir` is in no work tree. */
+function workTreeRootFrom(result: ExecResult): string | null {
+	if (result.exitCode !== 0) return null;
+	// Never `trim()`: a directory name may itself start or end with a space.
+	return result.stdout.replace(/\r?\n$/, '') || null;
+}
+
 /** Top directory of the git work tree that holds `dir`, or null if none. */
 async function resolveWorkTreeRoot(
 	dir: string,
 	sshRemote?: SshRemoteConfig | null
 ): Promise<string | null> {
-	const result = await execGit(
-		['rev-parse', '--show-toplevel'],
-		dir,
-		sshRemote,
-		sshRemote ? dir : undefined
-	);
-	if (result.exitCode !== 0) return null;
-	// Never `trim()`: a directory name may itself start or end with a space.
-	return result.stdout.replace(/\r?\n$/, '') || null;
+	return workTreeRootFrom(await askWorkTreeRoot(dir, sshRemote));
 }
 
 /**
@@ -126,14 +140,21 @@ export async function openGuardedWorkTree(
 	const root = await resolveWorkTreeRoot(sshRemote ? remoteCwd || cwd : cwd, sshRemote);
 	if (!root) return null;
 	const localRoot = sshRemote ? root : await realpathOrSelf(root);
+	let hostAnswers = true;
 	return {
 		remoteSync: remoteSyncsInFlight.get(workTreeKey(sshRemote?.id, root))?.operation,
 		holds: async (candidate, sshRemoteId) => {
 			if (sshRemoteId !== (sshRemote?.id ?? undefined)) return false;
 			if (sshRemote) {
 				if (candidate === root) return true;
+				// A host that stopped answering cannot say the directory is elsewhere, so
+				// the caller has to wait. Asking about the next one would stall as well.
+				if (!hostAnswers) return true;
 				// Git resolves the symlinks on the host, which a path comparison here cannot.
-				const candidateRoot = await resolveWorkTreeRoot(candidate, sshRemote);
+				const answer = await askWorkTreeRoot(candidate, sshRemote, READ_ONLY_GIT_TIMEOUT_MS);
+				hostAnswers = !isGitTimeout(answer) && answer.exitCode !== SSH_CONNECTION_FAILED;
+				if (!hostAnswers) return true;
+				const candidateRoot = workTreeRootFrom(answer);
 				return candidateRoot ? candidateRoot === root : isWithin(candidate, root, path.posix);
 			}
 			const dir = await realpathOrSelf(candidate);

@@ -129,6 +129,7 @@ function createSpec(overrides: Partial<SpawnSpec> = {}): SpawnSpec {
 function createOptions(overrides = {}) {
 	return {
 		toolType: 'claude-code',
+		agentId: 'agent-1',
 		timeoutMs: 30000,
 		onLog: vi.fn(),
 		...overrides,

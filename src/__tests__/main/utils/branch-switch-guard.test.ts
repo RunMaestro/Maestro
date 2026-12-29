@@ -6,7 +6,8 @@ const ROOTS = ['/repo', '/repo/.wt/nested', '/worktrees/feature', '/worktrees/en
 // Symlinks on the SSH host. Git answers with the real path.
 const REMOTE_LINKS: Record<string, string> = { '/home/me/project': '/repo' };
 
-vi.mock('../../../main/utils/remote-git', () => ({
+vi.mock('../../../main/utils/remote-git', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../main/utils/remote-git')>()),
 	execGit: vi.fn(async (_args: string[], localCwd: string, ssh?: unknown, remoteCwd?: string) => {
 		const asked = remoteCwd || localCwd;
 		const dir = (ssh ? REMOTE_LINKS[asked] : undefined) ?? asked;
@@ -26,6 +27,7 @@ import {
 	__resetBranchSwitchGuardForTests,
 	type WorkTreeProcess,
 } from '../../../main/utils/branch-switch-guard';
+import { execGit, READ_ONLY_GIT_TIMEOUT_MS } from '../../../main/utils/remote-git';
 import type { SshRemoteConfig } from '../../../shared/types';
 
 const AGENT = '11111111-2222-3333-4444-555555555555';
@@ -125,6 +127,20 @@ describe('branchSwitchBlocker', () => {
 		expect(await tree!.holds('/repo/src', 'box')).toBe(true);
 		expect(await tree!.holds('/repo/.wt/nested', 'box')).toBe(false);
 		expect(await tree!.holds('/home/me/project', 'other-box')).toBe(false);
+	});
+
+	it.each([
+		['ran out of time', 'ETIMEDOUT'],
+		['lost the connection', 255],
+	])('counts a directory as inside when the SSH host %s, and asks once', async (_how, exitCode) => {
+		const tree = await openGuardedWorkTree('/not/here', { id: 'box' } as SshRemoteConfig, '/repo');
+		vi.mocked(execGit).mockClear();
+		vi.mocked(execGit).mockResolvedValueOnce({ exitCode, stdout: '', stderr: '' });
+		expect(await tree!.holds('/home/me/project', 'box')).toBe(true);
+		expect(await tree!.holds('/worktrees/feature', 'box')).toBe(true);
+		expect(await tree!.holds('/home/me/project', 'other-box')).toBe(false);
+		expect(execGit).toHaveBeenCalledTimes(1);
+		expect(vi.mocked(execGit).mock.calls[0][4]).toEqual({ timeout: READ_ONLY_GIT_TIMEOUT_MS });
 	});
 
 	it('prefers projectPath over cwd (SSH spawns run locally from home)', async () => {

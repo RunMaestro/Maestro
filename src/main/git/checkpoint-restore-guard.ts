@@ -33,7 +33,6 @@ import type { CheckpointTarget, RestoreBlocker } from './checkpoints';
 
 /** An agent process Cue started. */
 export interface CueWorkTreeRun {
-	/** Undefined when the engine no longer lists the run its process belongs to. */
 	agentId?: string;
 	cwd: string;
 	overSsh: boolean;

@@ -369,6 +369,7 @@ export async function executeCuePrompt(config: CueExecutionConfig): Promise<CueR
 
 		processResult = await runProcess(runId, spec, {
 			toolType: config.toolType,
+			agentId: session.id,
 			timeoutMs,
 			sshRemoteEnabled: sshActuallyUsed,
 			sshStdinScript: sshActuallyUsed ? spec.sshStdinScript : undefined,

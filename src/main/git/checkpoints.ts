@@ -409,6 +409,15 @@ async function createCheckpointAtRoot(
 		if (add.exitCode !== 0) {
 			return { success: false, error: failureText(add, 'git add failed') };
 		}
+		const omitted = await editsOutsideSparseCheckout(root, env);
+		if (omitted === null || omitted.length > 0) {
+			return {
+				success: false,
+				error: omitted
+					? `A checkpoint cannot hold changes to files outside the sparse checkout: ${omitted.join(', ')}. Stage them with "git add --sparse" or undo them, then try again.`
+					: 'Could not list the changes outside the sparse checkout',
+			};
+		}
 		// The seed has no entry for a file marked with `git add -N`, so the add
 		// above skips the ignored ones.
 		const marked = await addPaths(root, ['-f'], intentToAdd.paths, env);
@@ -899,6 +908,29 @@ async function listIgnoredPaths(
 	);
 	if (result.exitCode !== 0) return null;
 	return result.stdout.split('\0').filter((entry) => entry.length > 0);
+}
+
+/**
+ * Files that exist outside a sparse checkout and differ from the staging area.
+ * `git add` passes over them without an error, so they are in no checkpoint, and
+ * a restore would delete them. `env`'s index holds the finished add, so nothing
+ * else differs from the disk. Null when git could not list them.
+ */
+async function editsOutsideSparseCheckout(
+	root: TimedTarget,
+	env: Record<string, string>
+): Promise<string[] | null> {
+	const sparse = await run(root, ['config', '--type=bool', '--get', 'core.sparseCheckout']);
+	if (sparse.stdout.trim() !== 'true') return [];
+	// Not `diff-files`: it also lists a file whose content is the same. Work inside
+	// a submodule is in no checkpoint either, and a restore leaves it alone.
+	const edits = await run(
+		root,
+		['diff', '--name-only', '-z', '--diff-filter=MT', '--ignore-submodules=dirty'],
+		env
+	);
+	if (edits.exitCode !== 0) return null;
+	return edits.stdout.split('\0').filter((entry) => entry.length > 0);
 }
 
 /** How to compare paths here: where the filesystem folds case, `Lib` lands on `lib`. */

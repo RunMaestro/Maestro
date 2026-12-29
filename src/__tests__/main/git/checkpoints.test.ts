@@ -905,6 +905,64 @@ describe('files whose changes git was told to overlook', () => {
 		expect({ status: status(), index: index() }).toEqual(before);
 		expect(exists('out/file.txt')).toBe(false);
 	});
+
+	describe('with a file present outside a sparse checkout', () => {
+		let earlier: string;
+
+		beforeEach(async () => {
+			write('in/file.txt', 'one\n');
+			write('out/file.txt', 'one\n');
+			git('add', '.');
+			git('commit', '-m', 'dirs');
+			earlier = (await createCheckpoint({ cwd: repo })).checkpoint!.id;
+			git('sparse-checkout', 'set', 'in');
+		});
+
+		it('refuses when it was edited, and changes nothing', async () => {
+			write('out/file.txt', 'local edit\n');
+			write('in/file.txt', 'edit\n');
+			const before = status();
+			const refusal =
+				/outside the sparse checkout: out\/file\.txt\. Stage them with "git add --sparse"/;
+
+			expect((await createCheckpoint({ cwd: repo })).error).toMatch(refusal);
+			const result = await restoreCheckpoint({ cwd: repo }, earlier);
+			expect(result.success).toBe(false);
+			expect(result.error).toMatch(refusal);
+			expect(status()).toEqual(before);
+			expect(read('out/file.txt')).toBe('local edit\n');
+			expect(read('in/file.txt')).toBe('edit\n');
+		});
+
+		it('keeps the edit through a restore once it is staged as the message says', async () => {
+			write('out/file.txt', 'local edit\n');
+			git('add', '--sparse', 'out/file.txt');
+
+			const result = await restoreCheckpoint({ cwd: repo }, earlier);
+			expect(result).toMatchObject({ success: true });
+			expect(git('show', ':out/file.txt')).toBe('one\n');
+
+			const undo = await restoreCheckpoint({ cwd: repo }, result.safetyCheckpoint!.id);
+			expect(undo).toMatchObject({ success: true });
+			expect(git('show', ':out/file.txt')).toBe('local edit\n');
+		});
+
+		it('takes the checkpoint when its content is unchanged', async () => {
+			write('out/file.txt', 'one\n');
+			write('in/file.txt', 'edit\n');
+			expect(await createCheckpoint({ cwd: repo })).toMatchObject({ success: true });
+		});
+
+		it('takes the checkpoint while a nested repository has uncommitted work', async () => {
+			const nested = path.join(repo, 'in/nested');
+			git('init', '-q', nested);
+			write('in/nested/a.txt', 'a\n');
+			git('-C', nested, 'add', '.');
+			git('-C', nested, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'a');
+			write('in/nested/a.txt', 'uncommitted\n');
+			expect(await createCheckpoint({ cwd: repo })).toMatchObject({ success: true });
+		});
+	});
 });
 
 describe('restoreCheckpoint while something works in the tree', () => {

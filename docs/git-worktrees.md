@@ -43,7 +43,9 @@ Two things make this safe to reach for:
 
 A checkpoint cannot hold the contents of a nested git repository or a submodule. A restore leaves one that was added after the checkpoint in place and names it. If the checkpoint has files at that path, Maestro refuses the restore before it changes anything.
 
-Maestro also refuses a restore while an agent, an Auto Run, or a Cue run is working in the same tree, because a file it writes during the restore could be lost. Wait for it to finish, or stop it, then restore. An agent can still restore its own tree from its own turn or Auto Run task. A Cue run and a playbook started with `maestro-cli` cannot.
+In a sparse checkout, a checkpoint cannot hold unstaged edits to files outside the sparse folders. Maestro names those files and changes nothing until you stage them with `git add --sparse` or undo the edits.
+
+Maestro also refuses a restore while an agent, an Auto Run, or a Cue run is working in the same tree, because a file it writes during the restore could be lost. Wait for it to finish, or stop it, then restore. Commands you run yourself, in a terminal tab or with `!`, do not stop a restore, so let one that writes files finish first. An agent can still restore its own tree from its own turn or Auto Run task. A Cue run and a playbook started with `maestro-cli` cannot.
 
 ### From the CLI
 
