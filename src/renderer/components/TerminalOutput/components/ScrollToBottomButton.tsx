@@ -12,28 +12,27 @@ interface ScrollToBottomButtonProps {
 
 export function ScrollToBottomButton({
 	theme,
-	userMessageAlignment,
 	isAutoScrollActive,
 	hasNewMessages,
 	newMessageCount,
 	onClick,
 }: ScrollToBottomButtonProps) {
+	const showCount = newMessageCount > 0 && !isAutoScrollActive;
+	const isHighlighted = isAutoScrollActive || hasNewMessages;
+
 	return (
 		<button
 			onClick={onClick}
-			className={`absolute bottom-4 ${userMessageAlignment === 'right' ? 'left-6' : 'right-6'} flex items-center gap-2 px-3 py-2 rounded-full shadow-lg transition-all hover:scale-105 z-20 outline-none`}
+			className={`absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center justify-center gap-1.5 ${showCount ? 'px-3 py-2' : 'w-9 h-9'} rounded-full shadow-lg transition-all hover:scale-105 z-20 outline-none`}
 			style={{
-				backgroundColor: isAutoScrollActive
+				backgroundColor: isHighlighted
 					? theme.colors.accent
-					: hasNewMessages
-						? theme.colors.accent
-						: theme.colors.bgSidebar,
-				color: isAutoScrollActive
-					? theme.colors.accentForeground
-					: hasNewMessages
-						? theme.colors.accentForeground
-						: theme.colors.textDim,
-				border: `1px solid ${isAutoScrollActive || hasNewMessages ? 'transparent' : theme.colors.border}`,
+					: theme.mode === 'light'
+						? theme.colors.bgSidebar
+						: `color-mix(in srgb, ${theme.colors.bgSidebar} 88%, transparent)`,
+				backdropFilter: theme.mode === 'light' ? undefined : 'blur(10px)',
+				color: isHighlighted ? theme.colors.accentForeground : theme.colors.textMain,
+				border: `1px solid ${isHighlighted ? 'transparent' : theme.colors.border}`,
 				animation:
 					hasNewMessages && !isAutoScrollActive
 						? 'pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite'
@@ -44,7 +43,7 @@ export function ScrollToBottomButton({
 			}
 		>
 			<ArrowDown className="w-4 h-4" />
-			{newMessageCount > 0 && !isAutoScrollActive && (
+			{showCount && (
 				<span className="text-xs font-bold">{newMessageCount > 99 ? '99+' : newMessageCount}</span>
 			)}
 		</button>

@@ -656,7 +656,7 @@ export const TerminalOutput = memo(
 					{/* Content wrapper: unstyled block so its height tracks the scrollable
 					    content exactly, giving the scroll hook's ResizeObserver something
 					    that grows when late content settles. */}
-					<div ref={contentRef}>
+					<div ref={contentRef} className={isAIMode ? 'max-w-4xl mx-auto w-full py-2' : undefined}>
 						{/* Older-history status row (issue #1407). Only meaningful once the
 						    idle render window has reached the head of the list - above that
 						    point there is still local history left to mount, so "beginning of

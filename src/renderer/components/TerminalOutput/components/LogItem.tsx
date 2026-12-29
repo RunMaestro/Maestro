@@ -396,12 +396,12 @@ export const LogItem = memo(
 			return (
 				<div
 					ref={logItemRef}
-					className="flex gap-4 px-3 sm:px-6 py-2"
+					className={`flex gap-4 ${isAIMode ? 'px-4 sm:px-8' : 'px-3 sm:px-6'} py-2`}
 					data-log-index={index}
 					data-log-id={log.id}
 					style={OFFSCREEN_ROW_120}
 				>
-					<div className="hidden sm:block w-20 shrink-0" />
+					{!isAIMode && <div className="hidden sm:block w-20 shrink-0" />}
 					<div className="flex-1 min-w-0">
 						<ShellCommandCard
 							log={log}
@@ -423,12 +423,12 @@ export const LogItem = memo(
 			return (
 				<div
 					ref={logItemRef}
-					className="flex gap-4 px-3 sm:px-6 py-2"
+					className={`flex gap-4 ${isAIMode ? 'px-4 sm:px-8' : 'px-3 sm:px-6'} py-2`}
 					data-log-index={index}
 					data-log-id={log.id}
 					style={OFFSCREEN_ROW_80}
 				>
-					<div className="hidden sm:block w-20 shrink-0" />
+					{!isAIMode && <div className="hidden sm:block w-20 shrink-0" />}
 					<div className="flex-1 min-w-0">
 						<SnoozeReturnCard log={log} theme={theme} />
 					</div>
@@ -442,38 +442,37 @@ export const LogItem = memo(
 			return (
 				<div
 					ref={logItemRef}
-					className="flex gap-4 px-3 sm:px-6 py-1.5"
+					className={`flex gap-3 items-baseline ${isAIMode ? 'px-4 sm:px-8' : 'px-3 sm:px-6'} py-1.5`}
 					data-log-index={index}
 					data-log-id={log.id}
 					style={OFFSCREEN_ROW_36}
 				>
-					{/* When the hand-off happened, in the same gutter and format as a message. */}
+					<div className="flex-1 min-w-0">
+						<AgentDelegationCard log={log} theme={theme} />
+					</div>
 					<div
-						className="hidden sm:block w-20 shrink-0 text-2xs sm:pt-1"
+						className="shrink-0 text-2xs"
 						style={{ fontFamily, color: theme.colors.textDim, opacity: 0.6 }}
 						data-testid="agent-delegation-timestamp"
 					>
 						<LogTimestamp timestamp={log.timestamp} />
-					</div>
-					<div className="flex-1 min-w-0">
-						<AgentDelegationCard log={log} theme={theme} />
 					</div>
 				</div>
 			);
 		}
 
 		// Agent Resilience: an outage marker renders as a live status card in a
-		// clean row (no error-tinted bubble chrome), left gutter kept for alignment.
+		// clean row (no error-tinted bubble chrome).
 		if (log.retryOutageId) {
 			return (
 				<div
 					ref={logItemRef}
-					className="flex gap-4 px-3 sm:px-6 py-2"
+					className={`flex gap-4 ${isAIMode ? 'px-4 sm:px-8' : 'px-3 sm:px-6'} py-2`}
 					data-log-index={index}
 					data-log-id={log.id}
 					style={OFFSCREEN_ROW_120}
 				>
-					<div className="hidden sm:block w-20 shrink-0" />
+					{!isAIMode && <div className="hidden sm:block w-20 shrink-0" />}
 					<div className="flex-1 min-w-0">
 						<RetryStatusCard outageId={log.retryOutageId} theme={theme} fallbackText={log.text} />
 					</div>
@@ -500,167 +499,146 @@ export const LogItem = memo(
 			? theme.colors.error + '66'
 			: (theme.colors.crossAgentBubbleBorder ?? theme.colors.accent + '55');
 
-		return (
-			<div
-				ref={logItemRef}
-				onMouseEnter={handleRowMouseEnter}
-				// Narrow screens (phones / web-desktop mobile): the fixed side gutter
-				// for the timestamp costs ~96px of bubble width, so the row stacks -
-				// timestamp above, bubble full-width. From `sm` up it's the classic
-				// side-by-side layout with the w-20 timestamp column.
-				className={`flex flex-col gap-1 sm:gap-4 group ${isReversed ? 'sm:flex-row-reverse' : 'sm:flex-row'} px-3 sm:px-6 py-2`}
-				data-log-index={index}
-				// Jump anchor for cross-tab message search. For a collapsed response
-				// group this is the FIRST entry's id (see buildRenderedIdMap).
-				data-log-id={log.id}
-				// PERF: the transcript is not virtualized, so every message stays in the
-				// DOM. content-visibility:auto lets the browser skip style/layout/paint for
-				// off-screen rows (the dominant scroll cost - a huge static layer tree the
-				// compositor re-walked every frame). contain-intrinsic-size: 'auto <fallback>'
-				// reserves height so the scrollbar stays stable; `auto` makes the browser
-				// remember each row's real rendered size after it's been shown once. No DOM,
-				// React, or behavior change - purely a rendering hint.
-				style={OFFSCREEN_ROW_120}
-			>
-				<div
-					className={`shrink-0 text-2xs sm:w-20 sm:pt-2 flex gap-1 sm:block ${isReversed ? 'text-right justify-end' : 'text-left'}`}
-					style={{ fontFamily, color: theme.colors.textDim, opacity: 0.6 }}
-				>
-					<LogTimestamp timestamp={log.timestamp} />
-					{/*
-						Turn time, under the clock. Only ever on an agent reply: a user
-						message is instantaneous, so the same line under it would be
-						meaningless. Minutes are the finest rung on purpose - see
-						formatTurnDuration.
-					*/}
-					{responseDurationMs !== undefined && !isUserMessage && (
-						<div
-							className="mt-0.5 tabular-nums"
-							style={{ opacity: 0.7 }}
-							title={`Agent took ${formatDurationWords(responseDurationMs)} to answer`}
-						>
-							{formatTurnDuration(responseDurationMs)}
-						</div>
-					)}
-				</div>
-				<div
-					className={`flex-1 min-w-0 p-4 pb-10 rounded-xl border ${isReversed ? 'rounded-tr-none' : 'rounded-tl-none'} relative overflow-hidden ${isCrossAgentStreaming ? 'animate-status-glow' : ''}`}
-					style={{
-						backgroundColor: crossAgent
-							? crossAgentBubbleBg
-							: isUserMessage
-								? isAIMode
-									? `color-mix(in srgb, ${theme.colors.accent} 20%, ${theme.colors.bgSidebar})`
-									: `color-mix(in srgb, ${theme.colors.accent} 15%, ${theme.colors.bgActivity})`
-								: log.source === 'stderr' || log.source === 'error'
-									? `color-mix(in srgb, ${theme.colors.error} 8%, ${theme.colors.bgActivity})`
-									: isAIMode
-										? theme.colors.bgActivity
-										: 'transparent',
-						borderColor: crossAgent
-							? crossAgentBubbleBorder
-							: isUserMessage && isAIMode
-								? theme.colors.accent + '40'
-								: log.source === 'stderr' || log.source === 'error'
-									? theme.colors.error
-									: theme.colors.border,
-						// Drives the accent hue of the streaming pulse (.animate-status-glow).
-						...(isCrossAgentStreaming
-							? ({ '--status-glow-color': theme.colors.accent } as React.CSSProperties)
-							: {}),
-					}}
-				>
-					{/* Cross-agent attribution header - this AI reply was routed back from a
-					    DIFFERENT agent the user consulted via @mention. Names the agent,
-					    provider, and session id, and offers two ways to jump into that
-					    agent to continue the dialogue. Streaming shows a spinner; a failed
-					    consult tints it red. In a group fan-out it's what tells each
-					    response apart. */}
-					{crossAgent && <CrossAgentResponseHeader crossAgent={crossAgent} theme={theme} />}
-					{/* Local filter icon for system output only */}
-					{log.source !== 'user' && isTerminal && (
-						<div className="absolute top-2 right-2 flex items-center gap-2">
-							<LogFilterControls
-								logId={log.id}
-								fontFamily={fontFamily}
-								theme={theme}
-								filterQuery={localFilterQuery}
-								filterMode={filterMode}
-								isActive={activeLocalFilter === log.id}
-								onToggleFilter={onToggleLocalFilter}
-								onSetFilterQuery={onSetLocalFilterQuery}
-								onSetFilterMode={onSetFilterMode}
-								onClearFilter={onClearLocalFilter}
-							/>
-						</div>
-					)}
-					{log.images && log.images.length > 0 && (
-						<div
-							className="flex gap-2 mb-2 overflow-x-auto scrollbar-thin"
-							style={{ overscrollBehavior: 'contain' }}
-						>
-							{log.images.map((img, imgIdx) => (
-								<button
-									key={`${img}-${imgIdx}`}
-									type="button"
-									className="shrink-0 p-0 bg-transparent outline-none focus:ring-2 focus:ring-accent rounded"
-									onClick={() => setLightboxImage(img, log.images, 'history')}
-								>
-									{/*
-										The chip is 200x80 CSS px but the source is whatever was
-										pasted - routinely a 4984x2578 Retina screenshot. Ask the
-										protocol handler for a 2x-DPR rendition so Chromium decodes
-										~400x160 instead of 12 megapixels, and let it skip the fetch
-										entirely until the chip scrolls into view. The lightbox
-										(onClick above) still opens the untouched original.
-
-										Order matters: `displayImageSrc` runs FIRST because in
-										web-desktop it rewrites the ref to the token-scoped HTTP
-										route, and `sessionImageThumbnailSrc` no-ops on anything
-										that is not a bare ref. So the desktop gets a thumbnail and
-										a browser client keeps receiving originals; appending the
-										query first would leave a `maestro-image://` URL that no
-										browser can load.
-									*/}
-									<img
-										src={sessionImageThumbnailSrc(displayImageSrc(img), 400, 160)}
-										alt={`Terminal output image ${imgIdx + 1}`}
-										className="h-20 rounded border cursor-zoom-in block"
-										style={{ objectFit: 'contain', maxWidth: '200px' }}
-										loading="lazy"
-										decoding="async"
-									/>
-								</button>
-							))}
-						</div>
-					)}
-					{log.source === 'stderr' && (
-						<div className="mb-2">
-							<span
-								className="px-2 py-1 rounded text-xs font-bold uppercase tracking-wide"
-								style={{
-									backgroundColor: theme.colors.error,
-									color: '#fff',
-								}}
+		const messageBody = (
+			<>
+				{/* Local filter icon for system output only */}
+				{log.source !== 'user' && isTerminal && (
+					<div className="absolute top-2 right-2 flex items-center gap-2">
+						<LogFilterControls
+							logId={log.id}
+							fontFamily={fontFamily}
+							theme={theme}
+							filterQuery={localFilterQuery}
+							filterMode={filterMode}
+							isActive={activeLocalFilter === log.id}
+							onToggleFilter={onToggleLocalFilter}
+							onSetFilterQuery={onSetLocalFilterQuery}
+							onSetFilterMode={onSetFilterMode}
+							onClearFilter={onClearLocalFilter}
+						/>
+					</div>
+				)}
+				{log.images && log.images.length > 0 && (
+					<div
+						className="flex gap-2 mb-2 overflow-x-auto scrollbar-thin"
+						style={{ overscrollBehavior: 'contain' }}
+					>
+						{log.images.map((img, imgIdx) => (
+							<button
+								key={`${img}-${imgIdx}`}
+								type="button"
+								className="shrink-0 p-0 bg-transparent outline-none focus:ring-2 focus:ring-accent rounded"
+								onClick={() => setLightboxImage(img, log.images, 'history')}
 							>
-								STDERR
+								{/*
+									The chip is 200x80 CSS px but the source is whatever was
+									pasted - routinely a 4984x2578 Retina screenshot. Ask the
+									protocol handler for a 2x-DPR rendition so Chromium decodes
+									~400x160 instead of 12 megapixels, and let it skip the fetch
+									entirely until the chip scrolls into view. The lightbox
+									(onClick above) still opens the untouched original.
+
+									Order matters: `displayImageSrc` runs FIRST because in
+									web-desktop it rewrites the ref to the token-scoped HTTP
+									route, and `sessionImageThumbnailSrc` no-ops on anything
+									that is not a bare ref. So the desktop gets a thumbnail and
+									a browser client keeps receiving originals; appending the
+									query first would leave a `maestro-image://` URL that no
+									browser can load.
+								*/}
+								<img
+									src={sessionImageThumbnailSrc(displayImageSrc(img), 400, 160)}
+									alt={`Terminal output image ${imgIdx + 1}`}
+									className="h-20 rounded border cursor-zoom-in block"
+									style={{ objectFit: 'contain', maxWidth: '200px' }}
+									loading="lazy"
+									decoding="async"
+								/>
+							</button>
+						))}
+					</div>
+				)}
+				{log.source === 'stderr' && (
+					<div className="mb-2">
+						<span
+							className="px-2 py-1 rounded text-xs font-bold uppercase tracking-wide"
+							style={{
+								backgroundColor: theme.colors.error,
+								color: '#fff',
+							}}
+						>
+							STDERR
+						</span>
+					</div>
+				)}
+				{/* Special rendering for error log entries */}
+				{log.source === 'error' && (
+					<div className="flex flex-col gap-3">
+						<div className="flex items-center gap-2">
+							<AlertCircle className="w-5 h-5" style={{ color: theme.colors.error }} />
+							<span className="text-sm font-medium" style={{ color: theme.colors.error }}>
+								Error
 							</span>
 						</div>
-					)}
-					{/* Special rendering for error log entries */}
-					{log.source === 'error' && (
-						<div className="flex flex-col gap-3">
-							<div className="flex items-center gap-2">
-								<AlertCircle className="w-5 h-5" style={{ color: theme.colors.error }} />
-								<span className="text-sm font-medium" style={{ color: theme.colors.error }}>
-									Error
-								</span>
-							</div>
-							<div className="text-sm" style={{ color: theme.colors.textMain }}>
+						<div className="text-sm" style={{ color: theme.colors.textMain }}>
+							<MarkdownRenderer
+								content={log.text}
+								theme={theme}
+								onCopy={copyToClipboard}
+								fileTree={fileTree}
+								cwd={cwd}
+								projectRoot={projectRoot}
+								onFileClick={onFileClick}
+								sshRemoteId={sshRemoteId}
+								chatLineBreaks
+								chatMath
+							/>
+						</div>
+						{!!log.agentError?.parsedJson && onShowErrorDetails && (
+							<button
+								onClick={() => onShowErrorDetails(log.agentError!)}
+								className="self-start flex items-center gap-2 px-3 py-1.5 text-xs rounded border hover:opacity-80 transition-opacity"
+								style={{
+									backgroundColor: theme.colors.error + '15',
+									borderColor: theme.colors.error + '40',
+									color: theme.colors.error,
+								}}
+							>
+								<Eye className="w-3 h-3" />
+								View Details
+							</button>
+						)}
+					</div>
+				)}
+				{/* Special rendering for thinking/streaming content (AI reasoning in real-time) */}
+				{log.source === 'thinking' && (
+					<div
+						className="px-3.5 py-2 text-sm font-mono border-l-2"
+						style={{
+							color: theme.colors.textMain,
+							borderColor: theme.colors.accent,
+						}}
+					>
+						<div className="flex items-center gap-2 mb-1">
+							<span
+								className="text-2xs px-1.5 py-0.5 rounded"
+								style={{
+									backgroundColor: `${theme.colors.accent}30`,
+									color: theme.colors.accent,
+								}}
+							>
+								thinking
+							</span>
+						</div>
+						<div className="whitespace-pre-wrap text-sm break-words">
+							{isAIMode && !markdownEditMode ? (
 								<MarkdownRenderer
 									content={log.text}
 									theme={theme}
 									onCopy={copyToClipboard}
+									enableBionifyReadingMode={bionifyReadingMode}
+									bionifyIntensity={bionifyIntensity}
+									bionifyAlgorithm={bionifyAlgorithm}
 									fileTree={fileTree}
 									cwd={cwd}
 									projectRoot={projectRoot}
@@ -669,47 +647,134 @@ export const LogItem = memo(
 									chatLineBreaks
 									chatMath
 								/>
-							</div>
-							{!!log.agentError?.parsedJson && onShowErrorDetails && (
-								<button
-									onClick={() => onShowErrorDetails(log.agentError!)}
-									className="self-start flex items-center gap-2 px-3 py-1.5 text-xs rounded border hover:opacity-80 transition-opacity"
-									style={{
-										backgroundColor: theme.colors.error + '15',
-										borderColor: theme.colors.error + '40',
-										color: theme.colors.error,
-									}}
-								>
-									<Eye className="w-3 h-3" />
-									View Details
-								</button>
+							) : (
+								log.text
 							)}
 						</div>
-					)}
-					{/* Special rendering for thinking/streaming content (AI reasoning in real-time) */}
-					{log.source === 'thinking' && (
-						<div
-							className="px-4 py-2 text-sm font-mono border-l-2"
-							style={{
-								color: theme.colors.textMain,
-								borderColor: theme.colors.accent,
-							}}
-						>
-							<div className="flex items-center gap-2 mb-1">
-								<span
-									className="text-2xs px-1.5 py-0.5 rounded"
-									style={{
-										backgroundColor: `${theme.colors.accent}30`,
-										color: theme.colors.accent,
-									}}
-								>
-									thinking
+					</div>
+				)}
+				{isHiddenProgressEntry(log) && (
+					<div
+						className="px-3.5 py-1.5 text-xs border-l-2"
+						style={{
+							color: theme.colors.textMain,
+							borderColor: theme.colors.accent,
+						}}
+					>
+						<div className="flex items-start gap-2">
+							<span
+								className="px-1.5 py-0.5 rounded shrink-0"
+								style={{
+									backgroundColor: `${theme.colors.accent}30`,
+									color: theme.colors.accent,
+								}}
+							>
+								{log.metadata?.hiddenProgress?.kind === 'tool'
+									? log.metadata.hiddenProgress.toolName || 'working'
+									: 'thinking'}
+							</span>
+							{log.metadata?.toolState?.status === 'completed' ? (
+								<span className="shrink-0 pt-0.5" style={{ color: theme.colors.success }}>
+									✓
 								</span>
+							) : log.metadata?.toolState?.status === 'failed' ||
+							  log.metadata?.toolState?.status === 'error' ? (
+								<span className="shrink-0 pt-0.5" style={{ color: theme.colors.error }}>
+									!
+								</span>
+							) : (
+								<span
+									className="animate-pulse shrink-0 pt-0.5"
+									style={{ color: theme.colors.warning }}
+								>
+									●
+								</span>
+							)}
+							<span
+								className="break-words whitespace-pre-wrap opacity-80"
+								style={{ color: theme.colors.textMain }}
+							>
+								{log.text}
+							</span>
+						</div>
+					</div>
+				)}
+				{/* Special rendering for tool execution events (shown alongside thinking) */}
+				{log.source === 'tool' && (
+					<div
+						className="px-3.5 py-1.5 text-xs font-mono border-l-2"
+						style={{
+							color: theme.colors.textMain,
+							borderColor: theme.colors.accent,
+						}}
+					>
+						<ToolBadge log={log} theme={theme} />
+						{/* Subagent tool calls (claude-code Task): collapsed behind a
+						    count, expanded in place under the parent badge. */}
+						{subagentLogs && subagentLogs.length > 0 && (
+							<div className="mt-1">
+								<button
+									type="button"
+									onClick={() => onToggleExpanded(log.id)}
+									className="flex items-center gap-1 opacity-60 hover:opacity-100 transition-opacity"
+									style={{ color: theme.colors.textMain }}
+									aria-expanded={isExpanded}
+								>
+									{isExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+									<span>
+										{subagentLogs.length} tool {subagentLogs.length === 1 ? 'call' : 'calls'}
+									</span>
+								</button>
+								{isExpanded && (
+									<div
+										className="mt-1 ml-1 pl-3 flex flex-col gap-1.5 border-l"
+										style={{ borderColor: `${theme.colors.accent}40` }}
+									>
+										{subagentLogs.map((child) => (
+											<ToolBadge key={child.id} log={child} theme={theme} />
+										))}
+									</div>
+								)}
 							</div>
-							<div className="whitespace-pre-wrap text-sm break-words">
-								{isAIMode && !markdownEditMode ? (
+						)}
+					</div>
+				)}
+				{!isHiddenProgressEntry(log) &&
+					log.source !== 'error' &&
+					log.source !== 'thinking' &&
+					log.source !== 'tool' &&
+					(hasNoMatches ? (
+						<div
+							className="flex items-center justify-center py-8 text-sm"
+							style={{ color: theme.colors.textDim }}
+						>
+							<span>No matches found for filter</span>
+						</div>
+					) : log.aiCommand ? (
+						renderAiCommandCard(log.aiCommand)
+					) : shouldCollapse && !isExpanded ? (
+						<div>
+							<div
+								className={`${isTerminal && log.source !== 'user' ? 'whitespace-pre text-sm' : 'whitespace-pre-wrap text-sm break-words'}`}
+								style={{
+									maxHeight: `${maxOutputLines * 1.5}em`,
+									overflow: 'hidden',
+									color: theme.colors.textMain,
+									fontFamily,
+									overflowWrap: isTerminal && log.source !== 'user' ? undefined : 'break-word',
+								}}
+							>
+								{isTerminal && log.source !== 'user' ? (
+									// Content sanitized with DOMPurify above
+									// Horizontal scroll for terminal output to preserve column alignment
+									<div
+										className="overflow-x-auto scrollbar-thin"
+										dangerouslySetInnerHTML={{ __html: displayHtmlContent }}
+									/>
+								) : isAIMode && !markdownEditMode ? (
+									// Collapsed markdown preview with rendered markdown
 									<MarkdownRenderer
-										content={log.text}
+										content={displayText}
 										theme={theme}
 										onCopy={copyToClipboard}
 										enableBionifyReadingMode={bionifyReadingMode}
@@ -722,262 +787,63 @@ export const LogItem = memo(
 										sshRemoteId={sshRemoteId}
 										chatLineBreaks
 										chatMath
+										codexDirectives={codexDirectivesForBody}
+										codexFollowup={codexFollowup}
+										commandRun={commandRun}
 									/>
 								) : (
-									log.text
+									displayText
 								)}
 							</div>
-						</div>
-					)}
-					{isHiddenProgressEntry(log) && (
-						<div
-							className="px-4 py-1.5 text-xs border-l-2"
-							style={{
-								color: theme.colors.textMain,
-								borderColor: theme.colors.accent,
-							}}
-						>
-							<div className="flex items-start gap-2">
-								<span
-									className="px-1.5 py-0.5 rounded shrink-0"
-									style={{
-										backgroundColor: `${theme.colors.accent}30`,
-										color: theme.colors.accent,
-									}}
-								>
-									{log.metadata?.hiddenProgress?.kind === 'tool'
-										? log.metadata.hiddenProgress.toolName || 'working'
-										: 'thinking'}
-								</span>
-								{log.metadata?.toolState?.status === 'completed' ? (
-									<span className="shrink-0 pt-0.5" style={{ color: theme.colors.success }}>
-										✓
-									</span>
-								) : log.metadata?.toolState?.status === 'failed' ||
-								  log.metadata?.toolState?.status === 'error' ? (
-									<span className="shrink-0 pt-0.5" style={{ color: theme.colors.error }}>
-										!
-									</span>
-								) : (
-									<span
-										className="animate-pulse shrink-0 pt-0.5"
-										style={{ color: theme.colors.warning }}
-									>
-										●
-									</span>
-								)}
-								<span
-									className="break-words whitespace-pre-wrap opacity-80"
-									style={{ color: theme.colors.textMain }}
-								>
-									{log.text}
-								</span>
-							</div>
-						</div>
-					)}
-					{/* Special rendering for tool execution events (shown alongside thinking) */}
-					{log.source === 'tool' && (
-						<div
-							className="px-4 py-1.5 text-xs font-mono border-l-2"
-							style={{
-								color: theme.colors.textMain,
-								borderColor: theme.colors.accent,
-							}}
-						>
-							<ToolBadge log={log} theme={theme} />
-							{/* Subagent tool calls (claude-code Task): collapsed behind a
-							    count, expanded in place under the parent badge. */}
-							{subagentLogs && subagentLogs.length > 0 && (
-								<div className="mt-1">
-									<button
-										type="button"
-										onClick={() => onToggleExpanded(log.id)}
-										className="flex items-center gap-1 opacity-60 hover:opacity-100 transition-opacity"
-										style={{ color: theme.colors.textMain }}
-										aria-expanded={isExpanded}
-									>
-										{isExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-										<span>
-											{subagentLogs.length} tool {subagentLogs.length === 1 ? 'call' : 'calls'}
-										</span>
-									</button>
-									{isExpanded && (
-										<div
-											className="mt-1 ml-1 pl-3 flex flex-col gap-1.5 border-l"
-											style={{ borderColor: `${theme.colors.accent}40` }}
-										>
-											{subagentLogs.map((child) => (
-												<ToolBadge key={child.id} log={child} theme={theme} />
-											))}
-										</div>
-									)}
-								</div>
-							)}
-						</div>
-					)}
-					{!isHiddenProgressEntry(log) &&
-						log.source !== 'error' &&
-						log.source !== 'thinking' &&
-						log.source !== 'tool' &&
-						(hasNoMatches ? (
-							<div
-								className="flex items-center justify-center py-8 text-sm"
-								style={{ color: theme.colors.textDim }}
+							<button
+								onClick={handleExpandToggle}
+								className="flex items-center gap-2 mt-2 text-xs px-3 py-1.5 rounded border hover:opacity-70 transition-opacity"
+								style={{
+									borderColor: theme.colors.border,
+									backgroundColor: theme.colors.bgActivity,
+									color: theme.colors.accent,
+								}}
 							>
-								<span>No matches found for filter</span>
-							</div>
-						) : log.aiCommand ? (
-							renderAiCommandCard(log.aiCommand)
-						) : shouldCollapse && !isExpanded ? (
-							<div>
-								<div
-									className={`${isTerminal && log.source !== 'user' ? 'whitespace-pre text-sm' : 'whitespace-pre-wrap text-sm break-words'}`}
-									style={{
-										maxHeight: `${maxOutputLines * 1.5}em`,
-										overflow: 'hidden',
-										color: theme.colors.textMain,
-										fontFamily,
-										overflowWrap: isTerminal && log.source !== 'user' ? undefined : 'break-word',
-									}}
-								>
-									{isTerminal && log.source !== 'user' ? (
-										// Content sanitized with DOMPurify above
-										// Horizontal scroll for terminal output to preserve column alignment
-										<div
-											className="overflow-x-auto scrollbar-thin"
-											dangerouslySetInnerHTML={{ __html: displayHtmlContent }}
-										/>
-									) : isAIMode && !markdownEditMode ? (
-										// Collapsed markdown preview with rendered markdown
-										<MarkdownRenderer
-											content={displayText}
-											theme={theme}
-											onCopy={copyToClipboard}
-											enableBionifyReadingMode={bionifyReadingMode}
-											bionifyIntensity={bionifyIntensity}
-											bionifyAlgorithm={bionifyAlgorithm}
-											fileTree={fileTree}
-											cwd={cwd}
-											projectRoot={projectRoot}
-											onFileClick={onFileClick}
-											sshRemoteId={sshRemoteId}
-											chatLineBreaks
-											chatMath
-											codexDirectives={codexDirectivesForBody}
-											codexFollowup={codexFollowup}
-											commandRun={commandRun}
-										/>
-									) : (
-										displayText
-									)}
-								</div>
-								<button
-									onClick={handleExpandToggle}
-									className="flex items-center gap-2 mt-2 text-xs px-3 py-1.5 rounded border hover:opacity-70 transition-opacity"
-									style={{
-										borderColor: theme.colors.border,
-										backgroundColor: theme.colors.bgActivity,
-										color: theme.colors.accent,
-									}}
-								>
-									<ChevronDown className="w-3 h-3" />
-									Show all {lineCount} lines
-								</button>
-							</div>
-						) : shouldCollapse && isExpanded ? (
-							<div>
-								<div
-									className={`${isTerminal && log.source !== 'user' ? 'whitespace-pre text-sm scrollbar-thin' : 'whitespace-pre-wrap text-sm break-words'}`}
-									style={{
-										maxHeight: '600px',
-										overflow: 'auto',
-										overscrollBehavior: 'contain',
-										color: theme.colors.textMain,
-										fontFamily,
-										overflowWrap: isTerminal && log.source !== 'user' ? undefined : 'break-word',
-									}}
-									onWheel={(e) => {
-										// Prevent scroll from propagating to parent when this container can scroll
-										const el = e.currentTarget;
-										const { scrollTop, scrollHeight, clientHeight } = el;
-										const atTop = scrollTop <= 0;
-										const atBottom = scrollTop + clientHeight >= scrollHeight - 1;
+								<ChevronDown className="w-3 h-3" />
+								Show all {lineCount} lines
+							</button>
+						</div>
+					) : shouldCollapse && isExpanded ? (
+						<div>
+							<div
+								className={`${isTerminal && log.source !== 'user' ? 'whitespace-pre text-sm scrollbar-thin' : 'whitespace-pre-wrap text-sm break-words'}`}
+								style={{
+									maxHeight: '600px',
+									overflow: 'auto',
+									overscrollBehavior: 'contain',
+									color: theme.colors.textMain,
+									fontFamily,
+									overflowWrap: isTerminal && log.source !== 'user' ? undefined : 'break-word',
+								}}
+								onWheel={(e) => {
+									// Prevent scroll from propagating to parent when this container can scroll
+									const el = e.currentTarget;
+									const { scrollTop, scrollHeight, clientHeight } = el;
+									const atTop = scrollTop <= 0;
+									const atBottom = scrollTop + clientHeight >= scrollHeight - 1;
 
-										// Only stop propagation if we're not at the boundary we're scrolling towards
-										if ((e.deltaY < 0 && !atTop) || (e.deltaY > 0 && !atBottom)) {
-											e.stopPropagation();
-										}
-									}}
-								>
-									{isTerminal && log.source !== 'user' ? (
-										// Content sanitized with DOMPurify above
-										// Horizontal scroll for terminal output to preserve column alignment
-										<div dangerouslySetInnerHTML={{ __html: displayHtmlContent }} />
-									) : log.source === 'user' && isTerminal ? (
-										<div style={{ fontFamily }}>
-											<span style={{ color: theme.colors.accent }}>$ </span>
-											{filteredText}
-										</div>
-									) : isAIMode && !markdownEditMode ? (
-										// Expanded markdown rendering
-										<MarkdownRenderer
-											content={filteredText}
-											theme={theme}
-											onCopy={copyToClipboard}
-											enableBionifyReadingMode={bionifyReadingMode}
-											bionifyIntensity={bionifyIntensity}
-											bionifyAlgorithm={bionifyAlgorithm}
-											fileTree={fileTree}
-											cwd={cwd}
-											projectRoot={projectRoot}
-											onFileClick={onFileClick}
-											sshRemoteId={sshRemoteId}
-											chatLineBreaks
-											chatMath
-											codexDirectives={codexDirectivesForBody}
-											codexFollowup={codexFollowup}
-											commandRun={commandRun}
-										/>
-									) : (
-										<div>{filteredText}</div>
-									)}
-								</div>
-								<button
-									onClick={handleExpandToggle}
-									className="flex items-center gap-2 mt-2 text-xs px-3 py-1.5 rounded border hover:opacity-70 transition-opacity"
-									style={{
-										borderColor: theme.colors.border,
-										backgroundColor: theme.colors.bgActivity,
-										color: theme.colors.accent,
-									}}
-								>
-									<ChevronUp className="w-3 h-3" />
-									Show less
-								</button>
-							</div>
-						) : (
-							<>
+									// Only stop propagation if we're not at the boundary we're scrolling towards
+									if ((e.deltaY < 0 && !atTop) || (e.deltaY > 0 && !atBottom)) {
+										e.stopPropagation();
+									}
+								}}
+							>
 								{isTerminal && log.source !== 'user' ? (
 									// Content sanitized with DOMPurify above
-									<div
-										className="whitespace-pre text-sm overflow-x-auto scrollbar-thin"
-										style={{
-											color: theme.colors.textMain,
-											fontFamily,
-											overscrollBehavior: 'contain',
-										}}
-										dangerouslySetInnerHTML={{ __html: displayHtmlContent }}
-									/>
+									// Horizontal scroll for terminal output to preserve column alignment
+									<div dangerouslySetInnerHTML={{ __html: displayHtmlContent }} />
 								) : log.source === 'user' && isTerminal ? (
-									<div
-										className="whitespace-pre-wrap text-sm break-words"
-										style={{ color: theme.colors.textMain, fontFamily }}
-									>
+									<div style={{ fontFamily }}>
 										<span style={{ color: theme.colors.accent }}>$ </span>
 										{filteredText}
 									</div>
 								) : isAIMode && !markdownEditMode ? (
-									// Rendered markdown for AI responses
+									// Expanded markdown rendering
 									<MarkdownRenderer
 										content={filteredText}
 										theme={theme}
@@ -997,247 +863,470 @@ export const LogItem = memo(
 										commandRun={commandRun}
 									/>
 								) : (
-									// Raw markdown source mode (show original text with markdown syntax visible)
-									<div
-										className="whitespace-pre-wrap text-sm break-words"
-										style={{ color: theme.colors.textMain }}
-									>
-										{filteredText}
-									</div>
+									<div>{filteredText}</div>
 								)}
-							</>
-						))}
-					{/* Session-not-found recovery card. Rendered inline directly
-					    under the system message that announced the dead session. The
-					    card reads the tab from the store so we don't have to pass the
-					    full Session through LogItem (would defeat memoization). */}
-					{log.recoveryAction && (
-						<SessionRecoveryCardConnector
-							theme={theme}
-							sessionId={sessionId}
-							recoveryAction={log.recoveryAction}
-							isRecovering={!!isRecoveringSession}
-							recoveryError={sessionRecoveryError ?? null}
-							onRecover={(opts) => onSessionRecover?.(opts)}
-						/>
-					)}
-					{/* Cross-agent attribution now lives in the header at the TOP of the
-					    bubble (CrossAgentResponseHeader); no bottom pill is rendered here. */}
-					{/* Turn attribution pills, centered in the message footer. The mode pill
-					    shows which CLI captured this Claude turn (TUI Wrapper = maestro-p,
-					    claude -p = claude --print; a "Dynamic " prefix means the session
-					    auto-switches between the two). The model and effort pills name the
-					    configuration the turn was SENT with, so a conversation that changed
-					    model or effort partway through still says who answered what.
-					    Suppressed on cross-agent entries so the attribution pill above
-					    replaces it. On hover the row fades out only when it overlaps the
-					    hover-revealed footer controls (narrow bubbles): handleRowMouseEnter
-					    measures and sets `data-collides`. On a wide bubble it stays put. */}
-					{!crossAgent &&
-						log.source !== 'user' &&
-						((isClaudeCode && showProviderModePill) || log.turnModel || log.turnEffort) && (
-							<div
-								ref={turnPillsRef}
-								className="absolute bottom-2 left-1/2 -translate-x-1/2 flex items-center gap-1 max-w-[60%] pointer-events-none select-none transition-opacity duration-150 group-hover:data-[collides]:opacity-0"
-								data-testid="turn-attribution-pills"
-							>
-								{isClaudeCode &&
-									showProviderModePill &&
-									(() => {
-										const { label, title } = getTokenSourcePill({
-											mode: log.renderStyle === 'text-stream' ? 'interactive' : 'api',
-											adaptive: isAdaptiveMode,
-										});
-										return (
-											<span
-												className="text-2xs px-1.5 py-0.5 rounded shrink-0 whitespace-nowrap"
-												style={{
-													backgroundColor: `${theme.colors.accent}20`,
-													color: theme.colors.accent,
-													opacity: 0.7,
-												}}
-												title={title}
-											>
-												{label}
-											</span>
-										);
-									})()}
-								<TurnSettingPills theme={theme} model={log.turnModel} effort={log.turnEffort} />
 							</div>
-						)}
-					{/* Jump to top of this message - bottom left corner */}
+							<button
+								onClick={handleExpandToggle}
+								className="flex items-center gap-2 mt-2 text-xs px-3 py-1.5 rounded border hover:opacity-70 transition-opacity"
+								style={{
+									borderColor: theme.colors.border,
+									backgroundColor: theme.colors.bgActivity,
+									color: theme.colors.accent,
+								}}
+							>
+								<ChevronUp className="w-3 h-3" />
+								Show less
+							</button>
+						</div>
+					) : (
+						<>
+							{isTerminal && log.source !== 'user' ? (
+								// Content sanitized with DOMPurify above
+								<div
+									className="whitespace-pre text-sm overflow-x-auto scrollbar-thin"
+									style={{
+										color: theme.colors.textMain,
+										fontFamily,
+										overscrollBehavior: 'contain',
+									}}
+									dangerouslySetInnerHTML={{ __html: displayHtmlContent }}
+								/>
+							) : log.source === 'user' && isTerminal ? (
+								<div
+									className="whitespace-pre-wrap text-sm break-words"
+									style={{ color: theme.colors.textMain, fontFamily }}
+								>
+									<span style={{ color: theme.colors.accent }}>$ </span>
+									{filteredText}
+								</div>
+							) : isAIMode && !markdownEditMode ? (
+								// Rendered markdown for AI responses
+								<MarkdownRenderer
+									content={filteredText}
+									theme={theme}
+									onCopy={copyToClipboard}
+									enableBionifyReadingMode={bionifyReadingMode}
+									bionifyIntensity={bionifyIntensity}
+									bionifyAlgorithm={bionifyAlgorithm}
+									fileTree={fileTree}
+									cwd={cwd}
+									projectRoot={projectRoot}
+									onFileClick={onFileClick}
+									sshRemoteId={sshRemoteId}
+									chatLineBreaks
+									chatMath
+									codexDirectives={codexDirectivesForBody}
+									codexFollowup={codexFollowup}
+									commandRun={commandRun}
+								/>
+							) : (
+								// Raw markdown source mode (show original text with markdown syntax visible)
+								<div
+									className="whitespace-pre-wrap text-sm break-words"
+									style={{ color: theme.colors.textMain }}
+								>
+									{filteredText}
+								</div>
+							)}
+						</>
+					))}
+				{/* Session-not-found recovery card. Rendered inline directly
+				    under the system message that announced the dead session. The
+				    card reads the tab from the store so we don't have to pass the
+				    full Session through LogItem (would defeat memoization). */}
+				{log.recoveryAction && (
+					<SessionRecoveryCardConnector
+						theme={theme}
+						sessionId={sessionId}
+						recoveryAction={log.recoveryAction}
+						isRecovering={!!isRecoveringSession}
+						recoveryError={sessionRecoveryError ?? null}
+						onRecover={(opts) => onSessionRecover?.(opts)}
+					/>
+				)}
+			</>
+		);
+
+		const showSubtleAiAction = isAIMode && !isUserMessage;
+		const actionControls = (
+			<>
+				{/* Copy to Clipboard Button */}
+				<button
+					onClick={() => copyToClipboard(stripBlankLineEdges(log.text))}
+					className={`p-1.5 rounded ${
+						showSubtleAiAction
+							? 'opacity-45 group-hover:opacity-75 hover:!opacity-100'
+							: 'opacity-0 group-hover:opacity-50 hover:!opacity-100'
+					}`}
+					style={{ color: theme.colors.textDim }}
+					title="Copy to clipboard"
+				>
+					<Copy className="w-3.5 h-3.5" />
+				</button>
+				{/* Fork conversation - user messages and AI responses */}
+				{(log.source === 'user' || log.source === 'ai' || log.source === 'stdout') &&
+					isAIMode &&
+					onForkConversation && (
+						<button
+							onClick={() => onForkConversation(log.id)}
+							className={`p-1.5 rounded ${
+								showSubtleAiAction
+									? 'opacity-45 group-hover:opacity-75 hover:!opacity-100'
+									: 'opacity-0 group-hover:opacity-50 hover:!opacity-100'
+							}`}
+							style={{ color: theme.colors.textDim }}
+							title="Fork conversation from here"
+						>
+							<GitFork className="w-3.5 h-3.5" />
+						</button>
+					)}
+				{/* Markdown toggle button - available on both user and assistant
+				    messages in AI mode for consistent UX (#622). */}
+				{isAIMode && (
+					<button
+						onClick={onToggleMarkdownEditMode}
+						className="p-1.5 rounded opacity-0 group-hover:opacity-50 hover:!opacity-100"
+						style={{ color: markdownEditMode ? theme.colors.accent : theme.colors.textDim }}
+						title={
+							markdownEditMode
+								? `Show formatted in all chats (${formatShortcutKeys(['Meta', 'e'])})`
+								: `Show plain text in all chats (${formatShortcutKeys(['Meta', 'e'])})`
+						}
+					>
+						{markdownEditMode ? <Eye className="w-4 h-4" /> : <FileText className="w-4 h-4" />}
+					</button>
+				)}
+				{/* Replay button for user messages in AI mode */}
+				{isUserMessage && isAIMode && onReplayMessage && (
+					<button
+						onClick={() => onReplayMessage(log.text, log.images)}
+						className="p-1.5 rounded opacity-0 group-hover:opacity-50 hover:!opacity-100"
+						style={{ color: theme.colors.textDim }}
+						title="Replay message"
+					>
+						<RotateCcw className="w-3.5 h-3.5" />
+					</button>
+				)}
+				{/* Save to File Button - only for AI responses */}
+				{log.source !== 'user' && isAIMode && onSaveToFile && (
+					<button
+						onClick={() => onSaveToFile(log.text)}
+						className="p-1.5 rounded opacity-0 group-hover:opacity-50 hover:!opacity-100"
+						style={{ color: theme.colors.textDim }}
+						title="Save to file"
+					>
+						<Save className="w-3.5 h-3.5" />
+					</button>
+				)}
+				{/* Publish to GitHub Gist - only for AI responses when gh CLI available */}
+				{log.source !== 'user' && isAIMode && ghCliAvailable && onPublishGist && (
+					<button
+						onClick={() => onPublishGist(log.text, log.id)}
+						className={`p-1.5 rounded hover:!opacity-100 ${
+							publishedGistUrl ? 'opacity-100' : 'opacity-0 group-hover:opacity-50'
+						}`}
+						style={{
+							color: publishedGistUrl ? theme.colors.accent : theme.colors.textDim,
+						}}
+						title={
+							publishedGistUrl ? `Published as Gist: ${publishedGistUrl}` : 'Publish as GitHub Gist'
+						}
+					>
+						<Share2 className="w-3.5 h-3.5" />
+					</button>
+				)}
+				{/* Delete button for user messages (both AI and terminal modes) */}
+				{log.source === 'user' &&
+					onDeleteLog &&
+					(deleteConfirmLogId === log.id ? (
+						<div
+							className="flex items-center gap-1 p-1 rounded border"
+							style={{
+								backgroundColor: theme.colors.bgSidebar,
+								borderColor: theme.colors.error,
+							}}
+						>
+							<span className="text-xs px-1" style={{ color: theme.colors.error }}>
+								Delete?
+							</span>
+							<button
+								onClick={() => {
+									const nextIndex = onDeleteLog(log.id);
+									onSetDeleteConfirmLogId(null);
+									if (nextIndex !== null && nextIndex >= 0) {
+										setTimeout(() => {
+											const container = scrollContainerRef.current;
+											const items = container?.querySelectorAll('[data-log-index]');
+											const targetItem = items?.[nextIndex] as HTMLElement;
+											if (targetItem && container) {
+												container.scrollTop = targetItem.offsetTop;
+											}
+										}, 50);
+									}
+								}}
+								className="px-2 py-0.5 rounded text-xs font-medium hover:opacity-80"
+								style={{ backgroundColor: theme.colors.error, color: '#fff' }}
+							>
+								Yes
+							</button>
+							<button
+								onClick={() => onSetDeleteConfirmLogId(null)}
+								className="px-2 py-0.5 rounded text-xs hover:opacity-80"
+								style={{ color: theme.colors.textDim }}
+							>
+								No
+							</button>
+						</div>
+					) : (
+						<button
+							onClick={() => onSetDeleteConfirmLogId(log.id)}
+							className="p-1.5 rounded opacity-0 group-hover:opacity-50 hover:!opacity-100 transition-opacity"
+							style={{ color: theme.colors.textDim }}
+							title={isAIMode ? 'Delete message and response' : 'Delete command and output'}
+						>
+							<Trash2 className="w-3.5 h-3.5" />
+						</button>
+					))}
+				{/* Read-only mode indicator for messages sent in read-only/plan mode */}
+				{isUserMessage && isAIMode && log.readOnly && (
+					<span title="Sent in read-only mode" className="flex items-center">
+						<Eye className="w-3.5 h-3.5" style={{ color: theme.colors.warning, opacity: 0.7 }} />
+					</span>
+				)}
+				{/* Force parallel indicator for messages sent via Cmd+Shift+Enter */}
+				{isUserMessage && isAIMode && log.forceParallel && (
+					<span
+						title="Sent via forced parallel execution (bypassed queue)"
+						className="flex items-center"
+					>
+						<Hammer className="w-3.5 h-3.5" style={{ color: theme.colors.warning, opacity: 0.7 }} />
+					</span>
+				)}
+				{/* Delivery checkmark for user messages in AI mode - positioned at the end */}
+				{isUserMessage && isAIMode && log.delivered && (
+					<span title="Message delivered" className="flex items-center">
+						<Check className="w-3.5 h-3.5" style={{ color: theme.colors.success, opacity: 0.6 }} />
+					</span>
+				)}
+			</>
+		);
+
+		const turnAttributionPills = !crossAgent &&
+			log.source !== 'user' &&
+			((isClaudeCode && showProviderModePill) || log.turnModel || log.turnEffort) && (
+				<div
+					ref={turnPillsRef}
+					className={`${
+						isAIMode ? '' : 'absolute bottom-2 left-1/2 -translate-x-1/2 '
+					}flex items-center gap-1 max-w-[60%] pointer-events-none select-none transition-opacity duration-150 group-hover:data-[collides]:opacity-0`}
+					data-testid="turn-attribution-pills"
+				>
+					{isClaudeCode &&
+						showProviderModePill &&
+						(() => {
+							const { label, title } = getTokenSourcePill({
+								mode: log.renderStyle === 'text-stream' ? 'interactive' : 'api',
+								adaptive: isAdaptiveMode,
+							});
+							return (
+								<span
+									className="text-2xs px-1.5 py-0.5 rounded shrink-0 whitespace-nowrap"
+									style={{
+										backgroundColor: `${theme.colors.accent}20`,
+										color: theme.colors.accent,
+										opacity: 0.7,
+									}}
+									title={title}
+								>
+									{label}
+								</span>
+							);
+						})()}
+					<TurnSettingPills theme={theme} model={log.turnModel} effort={log.turnEffort} />
+				</div>
+			);
+
+		// Clean AI conversation layout: compact right-aligned pill for user prompts,
+		// unboxed flowing prose directly on the canvas for AI responses.
+		if (isAIMode) {
+			if (isUserMessage) {
+				const alignLeft = userMessageAlignment === 'left';
+				return (
+					<div
+						ref={logItemRef}
+						onMouseEnter={handleRowMouseEnter}
+						className={`flex flex-col ${alignLeft ? 'items-start' : 'items-end'} group px-4 sm:px-8 py-3`}
+						data-log-index={index}
+						data-log-id={log.id}
+						style={OFFSCREEN_ROW_120}
+					>
+						<div
+							className="w-fit max-w-[85%] sm:max-w-[75%] min-w-0 px-4 py-2.5 rounded-2xl border relative overflow-hidden"
+							style={{
+								backgroundColor:
+									theme.mode === 'light'
+										? `color-mix(in srgb, ${theme.colors.accent} 14%, ${theme.colors.bgSidebar})`
+										: `color-mix(in srgb, ${theme.colors.accent} 18%, ${theme.colors.bgSidebar})`,
+								borderColor:
+									theme.mode === 'light'
+										? `${theme.colors.accent}35`
+										: `color-mix(in srgb, ${theme.colors.accent} 34%, ${theme.colors.border})`,
+								backdropFilter: theme.mode === 'light' ? undefined : 'blur(8px)',
+								boxShadow: theme.mode === 'light' ? undefined : '0 2px 12px rgba(0, 0, 0, 0.2)',
+							}}
+						>
+							{messageBody}
+						</div>
+						<div
+							className={`mt-1 px-1 flex items-center gap-1.5 ${alignLeft ? 'justify-start' : 'justify-end'}`}
+							style={{ transition: 'opacity 0.15s ease-in-out' }}
+							data-message-footer-control
+						>
+							<div
+								className="text-2xs flex items-center gap-1 select-none"
+								style={{ fontFamily, color: theme.colors.textDim, opacity: 0.55 }}
+							>
+								<LogTimestamp timestamp={log.timestamp} />
+							</div>
+							<div className="flex items-center gap-0.5">{actionControls}</div>
+						</div>
+					</div>
+				);
+			}
+
+			const isCardResponse =
+				Boolean(crossAgent) || log.source === 'error' || log.source === 'stderr';
+			return (
+				<div
+					ref={logItemRef}
+					onMouseEnter={handleRowMouseEnter}
+					className="flex flex-col group px-4 sm:px-8 py-3"
+					data-log-index={index}
+					data-log-id={log.id}
+					style={OFFSCREEN_ROW_120}
+				>
+					{responseDurationMs !== undefined && (
+						<div
+							className="mb-1.5 flex items-center gap-1.5 text-xs select-none"
+							style={{ color: theme.colors.textDim, opacity: 0.7 }}
+						>
+							<span>Worked for</span>
+							<span
+								className="tabular-nums"
+								title={`Agent took ${formatDurationWords(responseDurationMs)} to answer`}
+							>
+								{formatTurnDuration(responseDurationMs)}
+							</span>
+						</div>
+					)}
+					<div
+						className={
+							isCardResponse
+								? `w-full min-w-0 p-4 rounded-xl border relative overflow-hidden ${isCrossAgentStreaming ? 'animate-status-glow' : ''}`
+								: 'w-full min-w-0 relative leading-relaxed'
+						}
+						style={
+							isCardResponse
+								? {
+										backgroundColor: crossAgent
+											? crossAgentBubbleBg
+											: `color-mix(in srgb, ${theme.colors.error} 8%, ${theme.colors.bgActivity})`,
+										borderColor: crossAgent ? crossAgentBubbleBorder : theme.colors.error,
+										...(isCrossAgentStreaming
+											? ({ '--status-glow-color': theme.colors.accent } as React.CSSProperties)
+											: {}),
+									}
+								: undefined
+						}
+					>
+						{crossAgent && <CrossAgentResponseHeader crossAgent={crossAgent} theme={theme} />}
+						{messageBody}
+					</div>
+					<div className="relative mt-2 flex items-center justify-between gap-2 min-h-[24px]">
+						<div
+							className="flex items-center gap-0.5"
+							style={{ transition: 'opacity 0.15s ease-in-out' }}
+							data-message-footer-control
+						>
+							<JumpToMessageTopButton
+								scrollContainerRef={scrollContainerRef}
+								messageRef={logItemRef}
+								theme={theme}
+								inline
+							/>
+							{actionControls}
+							<div
+								className="ml-1.5 text-2xs flex items-center gap-1 select-none"
+								style={{ fontFamily, color: theme.colors.textDim, opacity: 0.55 }}
+							>
+								<LogTimestamp timestamp={log.timestamp} />
+							</div>
+						</div>
+						{turnAttributionPills}
+					</div>
+				</div>
+			);
+		}
+
+		return (
+			<div
+				ref={logItemRef}
+				onMouseEnter={handleRowMouseEnter}
+				className={`flex flex-col gap-1 sm:gap-4 group ${isReversed ? 'sm:flex-row-reverse' : 'sm:flex-row'} px-3 sm:px-6 py-2`}
+				data-log-index={index}
+				data-log-id={log.id}
+				style={OFFSCREEN_ROW_120}
+			>
+				<div
+					className={`shrink-0 text-2xs sm:w-20 sm:pt-2 flex gap-1 sm:block ${isReversed ? 'text-right justify-end' : 'text-left'}`}
+					style={{ fontFamily, color: theme.colors.textDim, opacity: 0.6 }}
+				>
+					<LogTimestamp timestamp={log.timestamp} />
+					{responseDurationMs !== undefined && !isUserMessage && (
+						<div
+							className="mt-0.5 tabular-nums"
+							style={{ opacity: 0.7 }}
+							title={`Agent took ${formatDurationWords(responseDurationMs)} to answer`}
+						>
+							{formatTurnDuration(responseDurationMs)}
+						</div>
+					)}
+				</div>
+				<div
+					className={`flex-1 min-w-0 p-4 pb-10 rounded-xl border ${isReversed ? 'rounded-tr-none' : 'rounded-tl-none'} relative overflow-hidden ${isCrossAgentStreaming ? 'animate-status-glow' : ''}`}
+					style={{
+						backgroundColor: crossAgent
+							? crossAgentBubbleBg
+							: isUserMessage
+								? `color-mix(in srgb, ${theme.colors.accent} 15%, ${theme.colors.bgActivity})`
+								: log.source === 'stderr' || log.source === 'error'
+									? `color-mix(in srgb, ${theme.colors.error} 8%, ${theme.colors.bgActivity})`
+									: 'transparent',
+						borderColor: crossAgent
+							? crossAgentBubbleBorder
+							: log.source === 'stderr' || log.source === 'error'
+								? theme.colors.error
+								: theme.colors.border,
+						...(isCrossAgentStreaming
+							? ({ '--status-glow-color': theme.colors.accent } as React.CSSProperties)
+							: {}),
+					}}
+				>
+					{crossAgent && <CrossAgentResponseHeader crossAgent={crossAgent} theme={theme} />}
+					{messageBody}
+					{turnAttributionPills}
 					<JumpToMessageTopButton
 						scrollContainerRef={scrollContainerRef}
 						messageRef={logItemRef}
 						theme={theme}
 					/>
-					{/* Action buttons - bottom right corner */}
 					<div
 						className="absolute bottom-2 right-2 flex items-center gap-1"
 						style={{ transition: 'opacity 0.15s ease-in-out' }}
 						data-message-footer-control
 					>
-						{/* Markdown toggle button - available on both user and assistant
-						    messages in AI mode for consistent UX (#622). */}
-						{isAIMode && (
-							<button
-								onClick={onToggleMarkdownEditMode}
-								className="p-1.5 rounded opacity-0 group-hover:opacity-50 hover:!opacity-100"
-								style={{ color: markdownEditMode ? theme.colors.accent : theme.colors.textDim }}
-								title={
-									markdownEditMode
-										? `Show formatted in all chats (${formatShortcutKeys(['Meta', 'e'])})`
-										: `Show plain text in all chats (${formatShortcutKeys(['Meta', 'e'])})`
-								}
-							>
-								{markdownEditMode ? <Eye className="w-4 h-4" /> : <FileText className="w-4 h-4" />}
-							</button>
-						)}
-						{/* Replay button for user messages in AI mode */}
-						{isUserMessage && isAIMode && onReplayMessage && (
-							<button
-								onClick={() => onReplayMessage(log.text, log.images)}
-								className="p-1.5 rounded opacity-0 group-hover:opacity-50 hover:!opacity-100"
-								style={{ color: theme.colors.textDim }}
-								title="Replay message"
-							>
-								<RotateCcw className="w-3.5 h-3.5" />
-							</button>
-						)}
-						{/* Copy to Clipboard Button */}
-						<button
-							onClick={() => copyToClipboard(stripBlankLineEdges(log.text))}
-							className="p-1.5 rounded opacity-0 group-hover:opacity-50 hover:!opacity-100"
-							style={{ color: theme.colors.textDim }}
-							title="Copy to clipboard"
-						>
-							<Copy className="w-3.5 h-3.5" />
-						</button>
-						{/* Save to File Button - only for AI responses */}
-						{log.source !== 'user' && isAIMode && onSaveToFile && (
-							<button
-								onClick={() => onSaveToFile(log.text)}
-								className="p-1.5 rounded opacity-0 group-hover:opacity-50 hover:!opacity-100"
-								style={{ color: theme.colors.textDim }}
-								title="Save to file"
-							>
-								<Save className="w-3.5 h-3.5" />
-							</button>
-						)}
-						{/* Fork conversation - user messages and AI responses (source='stdout' in AI mode, or 'ai' if ever set) */}
-						{(log.source === 'user' || log.source === 'ai' || log.source === 'stdout') &&
-							isAIMode &&
-							onForkConversation && (
-								<button
-									onClick={() => onForkConversation(log.id)}
-									className="p-1.5 rounded opacity-0 group-hover:opacity-50 hover:!opacity-100"
-									style={{ color: theme.colors.textDim }}
-									title="Fork conversation from here"
-								>
-									<GitFork className="w-3.5 h-3.5" />
-								</button>
-							)}
-						{/* Publish to GitHub Gist - only for AI responses when gh CLI available */}
-						{log.source !== 'user' && isAIMode && ghCliAvailable && onPublishGist && (
-							<button
-								onClick={() => onPublishGist(log.text, log.id)}
-								className={`p-1.5 rounded hover:!opacity-100 ${
-									publishedGistUrl ? 'opacity-100' : 'opacity-0 group-hover:opacity-50'
-								}`}
-								style={{
-									color: publishedGistUrl ? theme.colors.accent : theme.colors.textDim,
-								}}
-								title={
-									publishedGistUrl
-										? `Published as Gist: ${publishedGistUrl}`
-										: 'Publish as GitHub Gist'
-								}
-							>
-								<Share2 className="w-3.5 h-3.5" />
-							</button>
-						)}
-						{/* Delete button for user messages (both AI and terminal modes) */}
-						{log.source === 'user' &&
-							onDeleteLog &&
-							(deleteConfirmLogId === log.id ? (
-								<div
-									className="flex items-center gap-1 p-1 rounded border"
-									style={{
-										backgroundColor: theme.colors.bgSidebar,
-										borderColor: theme.colors.error,
-									}}
-								>
-									<span className="text-xs px-1" style={{ color: theme.colors.error }}>
-										Delete?
-									</span>
-									<button
-										onClick={() => {
-											const nextIndex = onDeleteLog(log.id);
-											onSetDeleteConfirmLogId(null);
-											if (nextIndex !== null && nextIndex >= 0) {
-												setTimeout(() => {
-													const container = scrollContainerRef.current;
-													const items = container?.querySelectorAll('[data-log-index]');
-													const targetItem = items?.[nextIndex] as HTMLElement;
-													if (targetItem && container) {
-														container.scrollTop = targetItem.offsetTop;
-													}
-												}, 50);
-											}
-										}}
-										className="px-2 py-0.5 rounded text-xs font-medium hover:opacity-80"
-										style={{ backgroundColor: theme.colors.error, color: '#fff' }}
-									>
-										Yes
-									</button>
-									<button
-										onClick={() => onSetDeleteConfirmLogId(null)}
-										className="px-2 py-0.5 rounded text-xs hover:opacity-80"
-										style={{ color: theme.colors.textDim }}
-									>
-										No
-									</button>
-								</div>
-							) : (
-								<button
-									onClick={() => onSetDeleteConfirmLogId(log.id)}
-									className="p-1.5 rounded opacity-0 group-hover:opacity-50 hover:!opacity-100 transition-opacity"
-									style={{ color: theme.colors.textDim }}
-									title={isAIMode ? 'Delete message and response' : 'Delete command and output'}
-								>
-									<Trash2 className="w-3.5 h-3.5" />
-								</button>
-							))}
-						{/* Read-only mode indicator for messages sent in read-only/plan mode */}
-						{isUserMessage && isAIMode && log.readOnly && (
-							<span title="Sent in read-only mode" className="flex items-center">
-								<Eye
-									className="w-3.5 h-3.5"
-									style={{ color: theme.colors.warning, opacity: 0.7 }}
-								/>
-							</span>
-						)}
-						{/* Force parallel indicator for messages sent via Cmd+Shift+Enter */}
-						{isUserMessage && isAIMode && log.forceParallel && (
-							<span
-								title="Sent via forced parallel execution (bypassed queue)"
-								className="flex items-center"
-							>
-								<Hammer
-									className="w-3.5 h-3.5"
-									style={{ color: theme.colors.warning, opacity: 0.7 }}
-								/>
-							</span>
-						)}
-						{/* Delivery checkmark for user messages in AI mode - positioned at the end */}
-						{isUserMessage && isAIMode && log.delivered && (
-							<span title="Message delivered" className="flex items-center">
-								<Check
-									className="w-3.5 h-3.5"
-									style={{ color: theme.colors.success, opacity: 0.6 }}
-								/>
-							</span>
-						)}
+						{actionControls}
 					</div>
 				</div>
 			</div>

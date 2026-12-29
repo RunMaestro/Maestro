@@ -29,6 +29,8 @@ interface JumpToMessageTopButtonProps {
 	 */
 	messageAncestorSelector?: string;
 	theme: Theme;
+	/** Render inline inside a flex footer bar instead of absolute bottom-left. */
+	inline?: boolean;
 }
 
 export function JumpToMessageTopButton({
@@ -36,6 +38,7 @@ export function JumpToMessageTopButton({
 	messageRef,
 	messageAncestorSelector,
 	theme,
+	inline = false,
 }: JumpToMessageTopButtonProps) {
 	const buttonRef = useRef<HTMLButtonElement>(null);
 	const [target, setTarget] = useState<HTMLElement | null>(null);
@@ -92,7 +95,7 @@ export function JumpToMessageTopButton({
 				const container = scrollContainerRef.current;
 				if (container && target) scrollMessageToTop(container, target);
 			}}
-			className="absolute bottom-2 left-2 p-1.5 rounded opacity-0 group-hover:opacity-50 hover:!opacity-100"
+			className={`${inline ? '' : 'absolute bottom-2 left-2 '}p-1.5 rounded opacity-0 group-hover:opacity-50 hover:!opacity-100`}
 			data-message-footer-control
 			style={{
 				color: theme.colors.textDim,
