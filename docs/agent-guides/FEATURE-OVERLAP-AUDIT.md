@@ -144,6 +144,6 @@ Use this alongside [DEDUP-TRACKER.md](DEDUP-TRACKER.md) (code/component deduplic
 
 ## Clean Consolidations (Good Precedents to Follow)
 
-- **Obsidian features -> `Obsidian Compatibility` (`com.maestro.dataview`):** Renamed `Dataview` to `Obsidian Compatibility` (`c3b90cab41`) and placed note embeds, hidden comments, foldable callouts, and Open in Obsidian directly in `src/main/dataview/` (`907321a30f`).
+- **Obsidian features -> `Obsidian Compatibility` (`com.maestro.dataview`):** Renamed `Dataview` to `Obsidian Compatibility` (`c3b90cab41`) and extended the existing layers cleanly (`907321a30f`): note-embed resolution in `src/main/dataview/dataview-service.ts`, Open in Obsidian in `src/main/dataview/open-in-obsidian.ts`, hidden-comment parsing in `src/shared/obsidian/comments.ts`, and embed rendering in `src/renderer/components/Markdown/components/NoteEmbed.tsx`.
 - **Refusal Stats, Start Context, Provider Usage, and Pianola Stats -> `Usage & Stats` (`com.maestro.usage-stats`):** Extended the existing dashboard and stats database instead of adding separate analytics windows.
-- **Quick Chat parallel turns (`6fab95d419`) & routing extraction (open #2485) -> `Quick Chat` (`com.maestro.quick-chat`):** Extended the existing plugin and moved pure routing logic into `src/shared/maestro-lib/`.
+- **Quick Chat parallel turns (`6fab95d419`) & proposed routing extraction (open #2485) -> `Quick Chat` (`com.maestro.quick-chat`):** Extended the existing plugin in place, with open #2485 proposing to move pure routing from `src/shared/quickChatRouting.ts` and `src/renderer/services/quickChatRouter.ts` into `src/shared/maestro-lib/`.
