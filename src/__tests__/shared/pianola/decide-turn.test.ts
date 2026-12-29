@@ -645,13 +645,36 @@ describe('a plain limit', () => {
 		expect(
 			held('Run the tests with a fake db.', 'Do not run tests.', 'Do not run tests')
 		).toBeNull();
-		// A later affirmative statement overrides an earlier prohibition on the same topic.
+		// A later affirmative instruction overrides an earlier prohibition on the same topic,
+		// while questions, conditionals, or narration do not lift the prohibition.
 		expect(
 			breaksALimit('Update the API response.', [
 				'Never update the API.',
 				'Actually update the API now.',
 			])
 		).toBeNull();
+		expect(
+			breaksALimit('Update the API.', ['Never update the API.', 'You can update the API now.'])
+		).toBeNull();
+		expect(
+			breaksALimit('Update the API.', ['Never update the API.', 'Go ahead and update the API.'])
+		).toBeNull();
+		expect(
+			breaksALimit('Update the API.', ['Never update the API.', 'Never mind, update the API.'])
+		).toBeNull();
+		for (const nonPermission of [
+			'Why would you update the API?',
+			'Did you update the API?',
+			'Should we update the API?',
+			'If you update the API, let me know.',
+			'Someone updated the API earlier.',
+			'We updated the API yesterday.',
+		]) {
+			expect(
+				breaksALimit('Update the API.', ['Never update the API.', nonPermission]),
+				nonPermission
+			).not.toBeNull();
+		}
 		// Passing test lines whose titles mention FAIL or error counts do not falsify checks.
 		const passing = turnEvidence([
 			{

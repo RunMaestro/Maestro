@@ -83,6 +83,8 @@ export interface EarlierReply {
 
 /** A chat that waits on the user without Pianola having recorded its question. */
 export interface WaitingChat {
+	/** Stable identity for this wait (agent, tab, turn start, and latest tool/log id). */
+	key: string;
 	agentId: string;
 	tabId?: string;
 	agentName: string;
@@ -416,11 +418,7 @@ export function deriveNeeds(
 		if (session.isPianola) continue;
 		if (!watched) continue;
 		if (session.state === 'waiting_input' && !holding.has(session.id)) {
-			prompts.push({
-				agentId: session.id,
-				agentName: session.name,
-				text: 'Waiting for a permission or an answer in its chat.',
-			});
+			prompts.push(waitingChatFor(session, withText));
 		}
 		for (const tab of visibleAiTabs(session.aiTabs ?? [])) {
 			if (tab.state !== 'idle' || askingTabs.has(tab.id)) continue;
@@ -472,6 +470,32 @@ export function deriveNeeds(
 }
 
 const UNRECORDED_REASON = 'asked while Pianola was not watching';
+
+function waitingChatFor(
+	session: Session,
+	withText: (session: Session, tab: AITab) => AITab | null
+): WaitingChat {
+	const tabs = visibleAiTabs(session.aiTabs ?? []);
+	const tab =
+		tabs.find((entry) => entry.state === 'busy') ??
+		tabs.find((entry) => entry.id === session.activeTabId) ??
+		tabs[0];
+	const logs = tab ? (withText(session, tab)?.logs ?? tab.logs) : [];
+	const runningTool = [...logs]
+		.reverse()
+		.find((log) => log.source === 'tool' && log.metadata?.toolState?.status === 'running');
+	const latestLog = [...logs].reverse().find((log) => log.source !== 'system');
+	const turnStart = tab?.thinkingStartTime ?? session.thinkingStartTime ?? 0;
+	const requestId = runningTool?.id ?? latestLog?.id ?? '';
+	const key = `prompt:${session.id}:${tab?.id ?? ''}:${turnStart}:${requestId}`.slice(0, 480);
+	return {
+		key,
+		agentId: session.id,
+		...(tab ? { tabId: tab.id } : {}),
+		agentName: session.name,
+		text: 'Waiting for a permission or an answer in its chat.',
+	};
+}
 
 /** What a card says about a question, whichever way Pianola came to know it. */
 function questionFrom(

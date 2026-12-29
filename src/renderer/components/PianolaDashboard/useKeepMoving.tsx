@@ -10,7 +10,8 @@ import { explainWatchRefusal } from './watch';
 
 export function useKeepMoving(
 	supervisor: PianolaSupervisorState,
-	instructions: InstructionsState
+	instructions: InstructionsState,
+	onStarted?: () => void
 ): {
 	start: (options: { drive: boolean; words?: string }) => Promise<boolean>;
 	busy: boolean;
@@ -40,7 +41,11 @@ export function useKeepMoving(
 				selection: everythingSelection(),
 			});
 			setRefused(refusalResult);
-			return refusalResult === null;
+			if (refusalResult === null) {
+				onStarted?.();
+				return true;
+			}
+			return false;
 		} finally {
 			setBusy(false);
 		}

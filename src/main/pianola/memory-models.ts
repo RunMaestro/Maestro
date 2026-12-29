@@ -15,6 +15,7 @@ import type {
 	MemorySource,
 } from '../../shared/pianola/memory';
 import { isUsableMemoryEvidence } from '../../shared/pianola/memory';
+import { estimateTokenCount } from '../../shared/formatters';
 import { memoryEvidenceDurability } from '../../shared/pianola/memory-attribution';
 import type { MemoryTransportScope } from './memory-transport';
 import { MEMORY_SPACE } from './memory-database';
@@ -352,10 +353,7 @@ export class MemoryModels {
 			user,
 			schema,
 			citationSpans,
-			tokens:
-				Math.ceil(
-					Buffer.byteLength(system + '\n' + user + '\n' + JSON.stringify(schema), 'utf8') / 4
-				) + 512,
+			tokens: estimateTokenCount(system + '\n' + user + '\n' + JSON.stringify(schema)) + 512,
 			output: 8192,
 		};
 	}
@@ -391,7 +389,7 @@ export class MemoryModels {
 		return {
 			system,
 			user,
-			tokens: Math.ceil(Buffer.byteLength(system + '\n' + user, 'utf8') / 4) + 512,
+			tokens: estimateTokenCount(system + '\n' + user) + 512,
 			output: 4096,
 			schema: verificationSchema(candidates.length),
 			verificationCount: candidates.length,

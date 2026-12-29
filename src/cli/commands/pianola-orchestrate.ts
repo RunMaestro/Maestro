@@ -1307,17 +1307,24 @@ export async function pianolaOrchestrate(
 				);
 			}
 			const currentPlan = getPianolaPlan(plan.id) ?? plan;
-			const upstreamSummary = (task.dependsOn ?? [])
+			const completedDeps = (task.dependsOn ?? [])
 				.map((depId) => currentPlan.tasks.find((candidate) => candidate.id === depId))
-				.filter((dep): dep is NonNullable<typeof dep> => !!dep && dep.status === 'done')
-				.map((dep) => {
-					const cached = dep.tabId ? historyCache.get(dep.tabId)?.messages : undefined;
-					const lastReply = cached
-						? [...cached].reverse().find((m) => m.role === 'assistant' || m.source === 'ai')
-						: undefined;
-					const summary = (lastReply?.content ?? '').trim().slice(0, 1200);
-					return summary ? `- ${dep.title} (${dep.id}): ${summary}` : null;
+				.filter((dep): dep is NonNullable<typeof dep> => !!dep && dep.status === 'done');
+			const upstreamLines = await Promise.all(
+				completedDeps.map(async (dep) => {
+					try {
+						const messages = await getTaskMessages(dep);
+						const lastReply = [...messages]
+							.reverse()
+							.find((m) => m.role === 'assistant' || m.source === 'ai');
+						const summary = (lastReply?.content ?? '').trim().slice(0, 1200);
+						return summary ? `- ${dep.title} (${dep.id}): ${summary}` : null;
+					} catch {
+						return null;
+					}
 				})
+			);
+			const upstreamSummary = upstreamLines
 				.filter((line): line is string => line !== null)
 				.join('\n');
 			const upstreamBlock = upstreamSummary ? `Upstream completed tasks:\n${upstreamSummary}` : '';

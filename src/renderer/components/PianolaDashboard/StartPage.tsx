@@ -42,7 +42,7 @@ export function StartPage({
 	const pianola = useSessionStore((state) => state.sessions.find((session) => session.isPianola));
 	const [words, setWords] = useState(instructions.saved?.everywhere ?? STARTER_INSTRUCTIONS);
 	const [picking, setPicking] = useState(false);
-	const { start, busy, refusal, blocking } = useKeepMoving(supervisor, instructions);
+	const { start, busy, refusal, blocking } = useKeepMoving(supervisor, instructions, onCancel);
 	const agents = coverage.seen.size;
 	const [first] = entries;
 
@@ -127,15 +127,7 @@ export function StartPage({
 						<PnlButton kind="quiet" disabled={busy} onClick={() => setPicking(true)}>
 							Pick agents
 						</PnlButton>
-						<PnlButton
-							kind="quiet"
-							disabled={busy}
-							onClick={() =>
-								void start({ drive: false }).then((ok) => {
-									if (ok) onCancel?.();
-								})
-							}
-						>
+						<PnlButton kind="quiet" disabled={busy} onClick={() => void start({ drive: false })}>
 							Only watch
 						</PnlButton>
 						{onCancel && (

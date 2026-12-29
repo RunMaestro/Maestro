@@ -536,7 +536,7 @@ function PromptCard({
 				</PnlButton>
 				<PnlButton
 					kind="quiet"
-					onClick={() => void changePianolaAttention({ dismiss: `prompt:${prompt.agentId}` })}
+					onClick={() => void changePianolaAttention({ dismiss: prompt.key })}
 				>
 					Dismiss
 				</PnlButton>

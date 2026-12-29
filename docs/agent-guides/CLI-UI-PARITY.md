@@ -1026,6 +1026,14 @@ entry needs a stated reason, the same way a Covered row needs a verb.
   CLI and agent calls cannot supply that consent or impersonate the human.
   Existing serialized identity keys and principal values remain supported;
   these UI actions do not migrate or reinterpret prior evidence.
+- **Pianola "Only you" attention dismissals** (single and bulk Dismiss for
+  pre-existing questions, stopped chats, and in-chat permission prompts via
+  `pianola:note-attention`, as well as dismissing recorded decisions via
+  `pianola:resolve-decision`). Both channels are intentionally listed in
+  `CLI_DENIED_PIANOLA_CHANNELS` (`src/main/web-server/handlers/bridgeHandlers.ts`)
+  so CLI agents cannot silence human-attention alerts or impersonate the human
+  acknowledging a waiting or stopped agent. Only the person in the native
+  desktop app or an authorized web session can dismiss them.
 - **Host LAN and Tailscale access controls** (enable, disable, select a LAN
   interface, and inspect access state in Remote Desktop Access / Manage access).
   These remain in the protected native host window as a deliberate human-consent

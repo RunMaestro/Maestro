@@ -243,6 +243,10 @@ describe('FAILURE_MARKER_PATTERNS - exception/error-prefix precision (Q7)', () =
 		'Build failed: 3 errors',
 		'exit code 1',
 		'command not found',
+		'The crash was caused by exit code 1.',
+		'Could not fix exit code 1.',
+		'Have not fixed the crash caused by exit code 1.',
+		'Fixed the typo, then the script returned exit code 1.',
 	];
 	for (const text of positives) {
 		it(`still detects a real failure signal: ${text}`, () => {

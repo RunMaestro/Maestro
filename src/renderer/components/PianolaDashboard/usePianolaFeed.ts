@@ -291,7 +291,7 @@ export function readPianolaStatus(now = Date.now()): PianolaStatus {
 		stopped: found.stopped.filter(
 			(stoppage) => !attention.dismissed[`stopped:${stoppage.key}:${stoppage.chats[0]?.since ?? 0}`]
 		),
-		prompts: found.prompts.filter((prompt) => !attention.dismissed[`prompt:${prompt.agentId}`]),
+		prompts: found.prompts.filter((prompt) => !attention.dismissed[prompt.key]),
 	};
 	const portfolio = derivePortfolio(snapshot, sessions, transcripts);
 	const overview = watching
@@ -364,6 +364,8 @@ const useStatusStore = create<PianolaStatus>(() => readPianolaStatus());
 /** A streaming agent changes the stores many times a second. Nobody reads that fast. */
 const STATUS_EVERY_MS = 400;
 let statusTimer: ReturnType<typeof setTimeout> | undefined;
+/** Agents observed in `waiting_input` during this session, so ended waits clear stale dismissals. */
+const seenWaitingAgents = new Set<string>();
 
 function publishStatus(): void {
 	statusTimer = undefined;
@@ -379,8 +381,25 @@ function publishStatus(): void {
 			leftOut.flatMap(({ subject }) => ('agentId' in subject ? [subject.agentId] : []))
 		),
 	});
-	const { transcripts } = usePianolaFeedStore.getState();
+	const { transcripts, attention } = usePianolaFeedStore.getState();
 	const { sessions } = useSessionStore.getState();
+	const nowWaiting = new Set(
+		sessions.filter((session) => session.state === 'waiting_input').map((session) => session.id)
+	);
+	const endedWaitAgents: string[] = [];
+	for (const agentId of seenWaitingAgents) {
+		if (!nowWaiting.has(agentId)) {
+			seenWaitingAgents.delete(agentId);
+			endedWaitAgents.push(agentId);
+		}
+	}
+	for (const agentId of nowWaiting) seenWaitingAgents.add(agentId);
+	if (endedWaitAgents.length > 0) {
+		const stalePromptKeys = Object.keys(attention.dismissed).filter((key) =>
+			endedWaitAgents.some((id) => key === `prompt:${id}` || key.startsWith(`prompt:${id}:`))
+		);
+		if (stalePromptKeys.length > 0) void changePianolaAttention({ undismiss: stalePromptKeys });
+	}
 	// A chat the user opened keeps its own text current; the copy would go stale.
 	const elsewhereTabs = new Set(
 		sessions.flatMap((session) =>
@@ -445,6 +464,7 @@ function stopFacts(): void {
 	stops = [];
 	clearTimeout(statusTimer);
 	statusTimer = undefined;
+	seenWaitingAgents.clear();
 	notePianolaReach(NO_REACH);
 }
 
