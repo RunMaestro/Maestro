@@ -20,7 +20,7 @@ import * as path from 'path';
 import { planMarks } from '../../shared/pianola/plan-marks';
 import { spawn } from 'child_process';
 import { killProcessTreeNow } from '../../main/utils/processTree';
-import { readSettingValue } from '../services/storage';
+import { readLiveSessions, readSettingValue } from '../services/storage';
 import { isEncoreEnabled, requireEncore } from '../utils/encore-gate';
 import { failBare } from '../services/session-command';
 import {
@@ -1306,9 +1306,30 @@ export async function pianolaOrchestrate(
 					`[orchestrator] memory recall skipped: ${error instanceof Error ? error.message : String(error)}`
 				);
 			}
-			const prompt = context ? `${task.prompt}\n\n${context}` : task.prompt;
-			if (programPausedNow()) return { success: false, error: 'program paused' };
 			const currentPlan = getPianolaPlan(plan.id) ?? plan;
+			const completedDeps = (task.dependsOn ?? [])
+				.map((depId) => currentPlan.tasks.find((candidate) => candidate.id === depId))
+				.filter((dep): dep is NonNullable<typeof dep> => !!dep && dep.status === 'done');
+			const upstreamLines = await Promise.all(
+				completedDeps.map(async (dep) => {
+					try {
+						const messages = await getTaskMessages(dep);
+						const lastReply = [...messages]
+							.reverse()
+							.find((m) => m.role === 'assistant' || m.source === 'ai');
+						const summary = (lastReply?.content ?? '').trim().slice(0, 1200);
+						return summary ? `- ${dep.title} (${dep.id}): ${summary}` : null;
+					} catch {
+						return null;
+					}
+				})
+			);
+			const upstreamSummary = upstreamLines
+				.filter((line): line is string => line !== null)
+				.join('\n');
+			const upstreamBlock = upstreamSummary ? `Upstream completed tasks:\n${upstreamSummary}` : '';
+			const prompt = [task.prompt, upstreamBlock, context].filter(Boolean).join('\n\n');
+			if (programPausedNow()) return { success: false, error: 'program paused' };
 			const currentLimit = plan.programId
 				? (readPianolaPrograms().find((entry) => entry.id === plan.programId)?.charter
 						.maxConcurrent ?? concurrencyLimit)
@@ -1358,7 +1379,14 @@ export async function pianolaOrchestrate(
 			// Gated + audited: only auto-fix with explicit repair permission.
 			if (!autopilotEnabledNow())
 				return { success: false, error: 'Pianola automatic repairs are disabled' };
-			const fixPrompt = `The acceptance ledger is AgentRun ${ledger.runId ?? '(unavailable)'}. It has ${ledger.openFindings ?? 0} open review finding(s) and/or failing checks. Required checks: ${(task.requiredChecks ?? []).join(', ') || '(existing ledger checks)'}. Address them and record evidence on that exact acceptance run, then stop.`;
+			const fixContext = [
+				`Original task (${task.title}):\n${task.prompt.slice(0, 2500)}`,
+				task.error ? `Last error/failure:\n${task.error.slice(0, 1200)}` : '',
+				`The acceptance ledger is AgentRun ${ledger.runId ?? '(unavailable)'}. It has ${ledger.openFindings ?? 0} open review finding(s) and/or failing checks. Required checks: ${(task.requiredChecks ?? []).join(', ') || '(existing ledger checks)'}. Address them and record evidence on that exact acceptance run, then stop.`,
+			]
+				.filter(Boolean)
+				.join('\n\n');
+			const fixPrompt = fixContext;
 			const agentId = task.agentId;
 			if (!agentId) return { success: false, error: 'no agent bound' };
 			if (programPausedNow()) return { success: false, error: 'program paused' };
@@ -1502,7 +1530,29 @@ export async function pianolaOrchestrate(
 
 			if (result.done) {
 				const pr = result.progress;
-				if (!plan.programId) await reportOutcome(client, state.plan);
+				if (!plan.programId) {
+					await reportOutcome(client, state.plan);
+					if (!once) {
+						try {
+							const pianolaAgent = readLiveSessions().find((entry) => entry.isPianola === true);
+							if (pianolaAgent) {
+								const lines = state.plan.tasks
+									.map(
+										(task) =>
+											`- ${task.title} (${task.id}): ${task.status}${task.error ? ` (${task.error.slice(0, 160)})` : ''}`
+									)
+									.join('\n');
+								await runDispatch(
+									pianolaAgent.id,
+									`Plan "${state.plan.title}" (${state.plan.id}) finished (${pr.done}/${pr.total} done, ${pr.failed} failed, ${pr.blocked} blocked).\n\n${lines}\n\nVerify the result and give the user one concise report.`,
+									{ background: true }
+								);
+							}
+						} catch {
+							// Best-effort completion report wake; never fail plan completion.
+						}
+					}
+				}
 				if (options.json) {
 					console.log(JSON.stringify({ success: true, done: true, progress: pr }));
 				} else {

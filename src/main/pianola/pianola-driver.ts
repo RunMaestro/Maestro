@@ -61,6 +61,8 @@ export interface DriverContext {
 	instructions: string;
 	/** Their saved profile. It says how they tend to decide, and allows nothing. */
 	profile?: string;
+	/** Bounded advisory context recalled from Pianola Memory. Allows nothing. */
+	memories?: string;
 	/** What the person typed for the plan that this chat works for. */
 	outcome?: readonly string[];
 	/** The command that made Pianola stop this turn itself. */
@@ -91,6 +93,8 @@ export interface DriverActions {
 	readerDown: (reason: string) => Promise<void>;
 	/** Called for every turn that could not be read and enters retry waiting. */
 	onUnread?: (record: PianolaDecisionRecord) => void;
+	/** Optional bounded advisory recall from Pianola Memory. Never blocks or throws. */
+	recall?: (query: string, projectPath: string) => Promise<string | undefined>;
 }
 
 /**
@@ -126,9 +130,11 @@ export function readChat(history: readonly ChatRow[]): {
 			lastRequestAt = row.timestamp;
 		} else if (row.role === 'assistant' && index < lastUser) earlier.push(row.content);
 	});
+	const keptRequests = requests.length > 20 ? [requests[0], ...requests.slice(-19)] : requests;
+	const keptTasks = tasks.length > 5 ? [tasks[0], ...tasks.slice(-4)] : tasks;
 	return {
-		requests: requests.slice(-20),
-		tasks: tasks.slice(-5),
+		requests: keptRequests,
+		tasks: keptTasks,
 		earlier: earlier.slice(-60),
 		goal,
 		lastRequestAt,
@@ -202,11 +208,12 @@ function madeProgress(
 	const evidence = turnEvidence(messages);
 	const last = evidence.checks.at(-1);
 	const failing = last && !last.passed ? last.command : undefined;
+	const edited = evidence.files.length > 0 && !onlyProse(evidence.files);
 	return {
-		progressed: evidence.acted && !(failing && before?.drive?.failing === failing),
+		progressed: evidence.acted && (edited || !(failing && before?.drive?.failing === failing)),
 		...(failing ? { failing } : {}),
 		...(evidence.proven && last ? { passed: last.command } : {}),
-		...(evidence.files.length > 0 && !onlyProse(evidence.files) ? { edited: true as const } : {}),
+		...(edited ? { edited: true as const } : {}),
 	};
 }
 
@@ -347,10 +354,16 @@ export class PianolaDriver {
 			)
 		);
 		const { cwd } = context;
-		const [repository, looked, hooked] = await Promise.all([
+		const recallQuery = (chat.goal || messages.at(-1)?.content || '').slice(0, 1200);
+		const [repository, looked, hooked, recalledMemories] = await Promise.all([
 			cwd ? repositoryOf(cwd) : undefined,
 			lookUpTurn(cwd, messages.at(-1)?.content ?? '', chat.earlier),
 			cwd ? finalInHooks('git commit', cwd, {}) : null,
+			context.memories !== undefined
+				? Promise.resolve(context.memories)
+				: actions.recall && recallQuery && record.projectPath
+					? actions.recall(recallQuery, record.projectPath).catch(() => undefined)
+					: Promise.resolve(undefined),
 		]);
 		// "Commit it" says nothing about a hook that then publishes.
 		if (hooked)
@@ -358,6 +371,7 @@ export class PianolaDriver {
 				...looked.shown,
 				{ command: 'git commit', file: hooked.hook.file, content: hooked.hook.content },
 			];
+		const memories = recalledMemories?.trim() || undefined;
 		const turn: FinishedTurn = {
 			messages,
 			requests: chat.requests,
@@ -368,6 +382,7 @@ export class PianolaDriver {
 			...(proven ? { provenBefore: proven } : {}),
 			instructions: context.instructions,
 			...(context.profile ? { profile: context.profile } : {}),
+			...(memories ? { memories } : {}),
 			pastAnswers: pastAnswers(decisions, record),
 			observedHigh: context.observedHigh,
 			looked,

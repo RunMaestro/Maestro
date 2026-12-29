@@ -36,11 +36,15 @@ import {
 import { outcomeFor, type OutcomeRow } from './pianola-outcomes';
 import { getPrompt } from '../prompt-manager';
 import { readInstructions, writeReading } from './pianola-instructions-store';
+import { getPianolaMemory } from './memory-host';
+import type { MemoryPacket } from '../../shared/pianola/memory';
 import { describeFinished, FinishedNotices } from './pianola-notices';
 import * as store from './pianola-store-main';
 import {
 	askReader,
+	clearReaderProblem,
 	createTurnReader,
+	PIANOLA_READER_SETTING,
 	readerState,
 	readReaderSetting,
 	testTurnReader,
@@ -69,6 +73,11 @@ export function configurePianolaDriver(deps: TurnReaderDeps): void {
 /** What reads finished turns, for the page to name and to warn about. */
 export const driverReaderState = (setting: unknown): PianolaReaderState =>
 	readerState(readerDeps?.choice() ?? null, readReaderSetting(setting));
+
+/** Clear any cached reader error after the owner switches models. */
+export function clearDriverReaderProblem(): void {
+	clearReaderProblem();
+}
 
 /** Verify the configured turn reader responds with valid JSON without affecting any agent. */
 export async function testDriverReader(): Promise<PianolaReaderTestResult> {
@@ -271,7 +280,8 @@ async function send(
 
 /** Said once, however many turns wait. */
 async function readerDown(reason: string): Promise<void> {
-	const { name, problem } = readerState(readerDeps?.choice() ?? null, { mode: 'strong' });
+	const setting = readReaderSetting(getSettingsStore().get(PIANOLA_READER_SETTING));
+	const { name, problem } = readerState(readerDeps?.choice() ?? null, setting);
 	await callbacks.notifyToast?.({
 		title: 'Pianola cannot read turns right now',
 		message: `${name ?? 'No model'}: ${(problem ?? reason).replace(/\.$/, '')}. Finished turns wait, nothing is sent and nothing is closed. Pianola tries again by itself.`,
@@ -365,6 +375,27 @@ async function notify(record: PianolaDecisionRecord, goal: string): Promise<void
 	});
 }
 
+const MEMORY_RECALL_TIMEOUT_MS = 2_000;
+
+async function recallDriverMemory(query: string, projectPath: string): Promise<string | undefined> {
+	try {
+		const host = getPianolaMemory();
+		const packet = await Promise.race([
+			host.request({
+				action: 'recall',
+				query: { query: query.slice(0, 1200), projectPath, limit: 5 },
+			}) as Promise<MemoryPacket | undefined>,
+			new Promise<undefined>((resolve) =>
+				setTimeout(() => resolve(undefined), MEMORY_RECALL_TIMEOUT_MS).unref?.()
+			),
+		]);
+		const context = packet?.context?.trim();
+		return context || undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 function theDriver(native: Callbacks): PianolaDriver {
 	callbacks = native;
 	driver ??= new PianolaDriver({
@@ -380,6 +411,7 @@ function theDriver(native: Callbacks): PianolaDriver {
 		notify,
 		readerDown,
 		onUnread: (record) => recordPianolaStat(record, 'unavailable'),
+		recall: recallDriverMemory,
 		read: readerDeps ? createTurnReader(readerDeps) : async () => null,
 	});
 	return driver;

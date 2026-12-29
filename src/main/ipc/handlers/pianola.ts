@@ -50,6 +50,7 @@ import {
 } from '../../../shared/pianola/pianola-attention';
 import type { PianolaBriefingReport } from '../../../shared/pianola/pianola-briefing';
 import {
+	clearDriverReaderProblem,
 	driverReaderState,
 	readInstructionTexts,
 	testDriverReader,
@@ -1439,6 +1440,7 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 				approve: 'Use this model',
 			});
 			settingsStore.set(PIANOLA_READER_SETTING, next);
+			clearDriverReaderProblem();
 			return forCaller(event, wrappedSupervisorList(event));
 		}
 	);

@@ -46,7 +46,7 @@ import { runMemoryCli } from './memory-transport';
 const LOG_CONTEXT = '[PianolaDriver]';
 /** A cold local model needs a while to load. */
 const READ_TIMEOUT_MS = 2 * 60_000;
-const OUTPUT_TOKENS = 900;
+const OUTPUT_TOKENS = 2048;
 
 export {
 	DEFAULT_LOCAL_ENDPOINT,
@@ -124,6 +124,10 @@ async function askLocal(
 }
 
 let lastProblem: string | undefined;
+
+export function clearReaderProblem(): void {
+	lastProblem = undefined;
+}
 
 export function readerState(
 	choice: PianolaReaderChoice | null,

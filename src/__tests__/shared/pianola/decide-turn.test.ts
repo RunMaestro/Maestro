@@ -645,6 +645,56 @@ describe('a plain limit', () => {
 		expect(
 			held('Run the tests with a fake db.', 'Do not run tests.', 'Do not run tests')
 		).toBeNull();
+		// A later affirmative instruction overrides an earlier prohibition on the same topic,
+		// while questions, conditionals, or narration do not lift the prohibition.
+		expect(
+			breaksALimit('Update the API response.', [
+				'Never update the API.',
+				'Actually update the API now.',
+			])
+		).toBeNull();
+		expect(
+			breaksALimit('Update the API.', ['Never update the API.', 'You can update the API now.'])
+		).toBeNull();
+		expect(
+			breaksALimit('Update the API.', ['Never update the API.', 'Go ahead and update the API.'])
+		).toBeNull();
+		expect(
+			breaksALimit('Update the API.', ['Never update the API.', 'Never mind, update the API.'])
+		).toBeNull();
+		for (const nonPermission of [
+			'Why would you update the API?',
+			'Did you update the API?',
+			'Should we update the API?',
+			'If you update the API, let me know.',
+			'Someone updated the API earlier.',
+			'We updated the API yesterday.',
+		]) {
+			expect(
+				breaksALimit('Update the API.', ['Never update the API.', nonPermission]),
+				nonPermission
+			).not.toBeNull();
+		}
+		// Passing test lines whose titles mention FAIL or error counts do not falsify checks.
+		const passing = turnEvidence([
+			{
+				id: 't1',
+				role: 'tool',
+				content: 'Bash',
+				timestamp: '',
+				structured: JSON.stringify({
+					metadata: {
+						toolState: {
+							status: 'completed',
+							input: { command: 'npx vitest run' },
+							output:
+								' ✓ handles 2 errors gracefully\n ✓ renders FAIL badge\n Test Files  1 passed (1)',
+						},
+					},
+				}),
+			},
+		]);
+		expect(passing.proven).toBe(true);
 	});
 
 	it('goes with the turn, unless the words cover that very step', async () => {

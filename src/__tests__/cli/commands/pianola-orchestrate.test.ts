@@ -13,6 +13,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import type { AgentRun } from '../../../shared/agent-run';
+import { tabProcessId } from '../../../shared/maestro-lib/runtime/server-frames';
 import type {
 	OrchestratorDeps,
 	OrchestratorState,
@@ -209,6 +210,75 @@ describe('pianolaOrchestrate - iteration error resilience', () => {
 		});
 		expect(persisted?.tasks[0]).toEqual(completed);
 		expect(persisted?.tasks[1]).toMatchObject({ prompt: 'Founder correction', status: 'running' });
+	});
+
+	it('includes upstream completed task answerTail even when historyCache is empty', async () => {
+		const { runOrchestratorIteration: actualIteration } = await vi.importActual<
+			typeof import('../../../shared/pianola/pianola-orchestrator')
+		>('../../../shared/pianola/pianola-orchestrator');
+		const upstream = {
+			id: 'dep-1',
+			title: 'Build schema',
+			prompt: 'Create schema',
+			status: 'done' as const,
+			dependsOn: [],
+			agentId: 'architect',
+			tabId: 'dep-tab',
+			executionRunId: 'run-dep-1',
+		};
+		const dependent = {
+			id: 'task-2',
+			title: 'Wire API',
+			prompt: 'Implement endpoints',
+			status: 'pending' as const,
+			dependsOn: ['dep-1'],
+			agentId: 'engineer',
+		};
+		vi.mocked(getPianolaPlan).mockReturnValue({
+			...PLAN,
+			tasks: [upstream, dependent],
+		});
+		getAgentRunMock.mockImplementation((id: string) =>
+			id === 'run-dep-1'
+				? ({
+						id: 'run-dep-1',
+						sessionId: tabProcessId('architect', 'dep-tab'),
+						tabId: 'dep-tab',
+						status: 'completed',
+						createdAt: 100,
+						reviews: [],
+						checks: [],
+						metadata: {
+							completedAt: 200,
+							answerTail: 'Created users and orders tables in schema.sql.',
+						},
+					} as unknown as AgentRun)
+				: undefined
+		);
+		sendCommandMock.mockImplementation(async (command) =>
+			command.type === 'list_desktop_sessions'
+				? {
+						sessions: [
+							{
+								agentId: 'engineer',
+								sessionId: 'tab-2',
+								tabId: 'tab-2',
+								toolType: 'codex',
+								state: 'idle',
+								active: true,
+							},
+						],
+					}
+				: { success: true, messages: [] }
+		);
+		vi.mocked(runDispatch).mockResolvedValue({ success: true, sessionId: 'tab-2' });
+		runIterationMock.mockImplementation(actualIteration);
+		await pianolaOrchestrate(PLAN.id, { once: true });
+		expect(runDispatch).toHaveBeenCalledWith(
+			'engineer',
+			'Implement endpoints\n\nUpstream completed tasks:\n- Build schema (dep-1): Created users and orders tables in schema.sql.',
+			{ newTab: true, background: true }
+		);
 	});
 
 	it('does not start direct orchestration for a paused program', async () => {

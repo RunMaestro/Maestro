@@ -1054,6 +1054,11 @@ export function registerPersistenceHandlers(
 		});
 		syncTranscriptSubscribers();
 	});
+	// External writes (such as `maestro-cli encore enable pianola`) change `encoreFeatures`
+	// outside the renderer IPC path; keep transcript subscribers in sync automatically.
+	settingsStore.onDidChange?.('encoreFeatures', () => {
+		syncTranscriptSubscribers();
+	});
 
 	// Guarantee the last focus is persisted on a normal quit. before-quit fires
 	// before windows close; the write is synchronous so it completes in-line.

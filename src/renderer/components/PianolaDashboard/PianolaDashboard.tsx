@@ -207,21 +207,33 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 
 	// Starting again would fail the same way until the file is repaired.
 	const unreadable = damaged.files.some((file) => file.id === 'decisions');
-	const primary: ReactNode = only &&
-		state.kind === 'stopped' &&
-		only.restartable &&
+	const restartableLists = overview.lists.filter((list) => list.restartable);
+	const primary: ReactNode = state.kind === 'stopped' &&
+		restartableLists.length > 0 &&
 		!unreadable && (
-			<PnlButton kind="primary" onClick={() => void restartList(supervisor, only)}>
+			<PnlButton
+				kind="primary"
+				onClick={() =>
+					void Promise.all(restartableLists.map((list) => restartList(supervisor, list)))
+				}
+			>
 				<RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
 				Restart
 			</PnlButton>
 		);
-	const resume: ReactNode = only && state.kind === 'paused' && (
-		<PnlButton kind="primary" onClick={() => void supervisor.setEnabled(only.target.id, true)}>
+	const pausedLists = overview.lists.filter((list) => !list.target.enabled);
+	const resume: ReactNode = state.kind === 'paused' && pausedLists.length > 0 && (
+		<PnlButton
+			kind="primary"
+			onClick={() =>
+				void Promise.all(pausedLists.map((list) => supervisor.setEnabled(list.target.id, true)))
+			}
+		>
 			<Play className="w-3.5 h-3.5" aria-hidden="true" />
 			Resume
 		</PnlButton>
 	);
+	const activeLists = overview.lists.filter((list) => list.target.enabled);
 
 	const nothing = readError
 		? 'Pianola cannot tell whether an agent waits. Check your chats until this is fixed.'
@@ -284,8 +296,14 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 								className="pnl-actions pnl-tools"
 								data-open={toolsOpen || undefined}
 							>
-								{only?.target.enabled && state.kind !== 'stopped' && (
-									<PnlButton onClick={() => void supervisor.setEnabled(only.target.id, false)}>
+								{activeLists.length > 0 && state.kind !== 'stopped' && (
+									<PnlButton
+										onClick={() =>
+											void Promise.all(
+												activeLists.map((list) => supervisor.setEnabled(list.target.id, false))
+											)
+										}
+									>
 										<Pause className="w-3.5 h-3.5" aria-hidden="true" />
 										{driving && coverage.mode === 'everything' ? 'Pause everything' : 'Pause'}
 									</PnlButton>
@@ -293,6 +311,11 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 								{driving && (
 									<PnlButton kind="quiet" onClick={() => void supervisor.setDrive(false)}>
 										Only watch
+									</PnlButton>
+								)}
+								{coverage.mode !== 'everything' && supervisor.canConfigure && (
+									<PnlButton kind="primary" onClick={() => setOffering(true)}>
+										Monitor all
 									</PnlButton>
 								)}
 								{coverage.mode !== 'everything' && (
@@ -357,6 +380,7 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 							supervisor={supervisor}
 							instructions={instructions}
 							onOpen={onJumpToAgent}
+							onCancel={offering ? () => setOffering(false) : undefined}
 						/>
 					)}
 					{current === 'now' && ready && !unwatched && !offering && (

@@ -109,7 +109,7 @@ export function readReaderSetting(raw: unknown): PianolaReaderSetting {
 }
 
 /** The Claude models for a turn over Oh My Pi, which reaches many vendors. */
-const OMP_CLAUDE = { strong: 'anthropic/claude-opus-5-6', small: 'anthropic/claude-haiku-5-5' };
+const OMP_CLAUDE = { strong: 'anthropic/claude-opus-4-6', small: 'anthropic/claude-haiku-4-5' };
 
 /**
  * The model of that size at the provider a chat already goes to, or undefined where
