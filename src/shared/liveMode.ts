@@ -1,4 +1,5 @@
 import type { StableLinkSummary } from './stableLink';
+import type { WebHttpsStatus } from './webHttps';
 
 /**
  * Live mode (the web interface switch) state, and the wire shape of the
@@ -43,6 +44,8 @@ export interface LiveModeStatus {
 	 * older pushes still parse.
 	 */
 	stableLink?: StableLinkSummary | null;
+	/** HTTPS beside the HTTP address. Optional so older pushes still parse. */
+	https?: WebHttpsStatus;
 }
 
 /**
@@ -96,6 +99,7 @@ export type LiveModeStateEvent = Pick<
 	| 'remoteControlHealth'
 	| 'namedTunnel'
 	| 'stableLink'
+	| 'https'
 >;
 
 /** What starting or stopping Remote Control answers. */
@@ -127,6 +131,8 @@ export const LIVE_COMMAND_RESULT = 'live_command_result';
  * Cloudflare tunnel (`namedTunnelConfig` on the message; null clears it).
  * `stable-link-get` / `stable-link-set` read and change the fixed link through
  * runmaestro.ai (`stableLinkAction` on the message).
+ * `https-get` / `https-set` read and change HTTPS (`https` on the message: the
+ * fields to change).
  */
 export const LIVE_COMMAND_ACTIONS = [
 	'status',
@@ -138,6 +144,8 @@ export const LIVE_COMMAND_ACTIONS = [
 	'tunnel-config-set',
 	'stable-link-get',
 	'stable-link-set',
+	'https-get',
+	'https-set',
 ] as const;
 
 export type LiveCommandAction = (typeof LIVE_COMMAND_ACTIONS)[number];
@@ -166,6 +174,8 @@ export interface LiveCommandResult {
 	tunnel?: { success: boolean; url?: string; error?: string };
 	/** `stable-link-*`: the stable link (never its write key), or null while it is off. */
 	stableLink?: StableLinkSummary | null;
+	/** `https-*`: HTTPS after the call. */
+	https?: WebHttpsStatus;
 }
 
 // ============================================================================

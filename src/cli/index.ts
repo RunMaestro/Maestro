@@ -3724,6 +3724,11 @@ registerGroup(
 			'One fixed Remote Control address through runmaestro.ai, free and with no account: "on", "off" (runmaestro.ai forgets it), or "rotate" (new link, the old one stops working). No action shows it.',
 			(action, options) => liveCmd.liveStableLink(action, options),
 		],
+		'https [state]': [
+			'Also serve the web interface over HTTPS on the local network, with a self-signed certificate: "on" or "off". No argument shows it.',
+			{ '--port <port>': 'HTTPS port (default 8443); alone, it moves HTTPS to this port' },
+			(state, options) => liveCmd.liveHttps(state, options),
+		],
 	},
 	{ json: true }
 );

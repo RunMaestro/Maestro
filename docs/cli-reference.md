@@ -3645,6 +3645,10 @@ Show what an active Cue run has said and done so far
 | `--data-dir <path>` | Maestro data directory whose desktop app is targeted (must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                            | -       |
 
+```bash
+maestro-cli cue run show <run-id> --json
+```
+
 ## `maestro-cli cue run stop <run-id>`
 
 Stop a specific active Cue run by ID
@@ -5048,6 +5052,19 @@ One fixed Remote Control address through runmaestro.ai, free and with no account
 
 ```bash
 maestro-cli live stable-link on
+```
+
+## `maestro-cli live https [state]`
+
+Also serve the web interface over HTTPS on the local network, with a self-signed certificate: "on" or "off". No argument shows it.
+
+| Option          | Description                                                   | Default |
+| --------------- | ------------------------------------------------------------- | ------- |
+| `--port <port>` | HTTPS port (default 8443); alone, it moves HTTPS to this port | -       |
+| `--json`        | Output as JSON (for scripting)                                | -       |
+
+```bash
+maestro-cli live https on --port 8443
 ```
 
 ## `maestro-cli tab`
@@ -6565,6 +6582,10 @@ Immediately sweep pre-existing idle waiting chats across active driving scopes
 | -------- | -------------- | ------- |
 | `--json` | Output as JSON | -       |
 
+```bash
+maestro-cli pianola sweep --json
+```
+
 ## `maestro-cli pianola pr-status`
 
 Inspect open pull requests and CI checks across active driven branches, optionally dispatching fixes
@@ -6573,6 +6594,10 @@ Inspect open pull requests and CI checks across active driven branches, optional
 | -------- | --------------------------------------------------------------- | ------- |
 | `--fix`  | Dispatch failing CI check logs back into idle owning agent tabs | -       |
 | `--json` | Output as JSON                                                  | -       |
+
+```bash
+maestro-cli pianola pr-status --json
+```
 
 ## `maestro-cli pianola presets`
 

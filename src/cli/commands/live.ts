@@ -15,6 +15,9 @@
 //
 // `live stable-link` reads or changes the one fixed Remote Control address
 // through runmaestro.ai, the LIVE panel's "Stable Link" row.
+//
+// `live https` reads or changes HTTPS on the network address, the LIVE panel's
+// "HTTPS" row.
 
 import { readFileSync } from 'fs';
 import { withMaestroClient } from '../services/maestro-client';
@@ -32,6 +35,12 @@ import {
 	type TunnelHealth,
 } from '../../shared/liveMode';
 import { formatDurationCompact } from '../../shared/formatters';
+import {
+	httpsCertificateUrl,
+	isBindablePort,
+	type WebHttpsChange,
+	type WebHttpsStatus,
+} from '../../shared/webHttps';
 import {
 	describeStableLinkBlocker,
 	isStableLinkAction,
@@ -137,6 +146,9 @@ async function awaitSwitch(revision: number): Promise<LiveModeStatus> {
 function printStatus(status: LiveModeStatus): void {
 	console.log(`Live: ${status.live ? 'on' : 'off'}`);
 	if (status.url) console.log(`  URL: ${status.url}`);
+	if (status.https?.enabled) {
+		console.log(`  HTTPS: ${status.https.url ?? status.https.error ?? 'starts with Live mode'}`);
+	}
 	if (status.remoteControl && status.remoteControlUrl) {
 		console.log(`  Remote Control: ${status.remoteControlUrl}`);
 		if (status.remoteControlHealth) {
@@ -456,5 +468,73 @@ export async function liveStableLink(
 			: word === 'rotate'
 				? 'New stable link made; the old one no longer works'
 				: 'Stable link is on'
+	);
+}
+
+function printHttps(https: WebHttpsStatus, json: boolean | undefined, headline?: string) {
+	if (json) {
+		console.log(JSON.stringify({ success: true, https }));
+		return;
+	}
+	if (headline) console.log(formatSuccess(headline));
+	if (!https.enabled) {
+		console.log('HTTPS: off. Run `maestro-cli live https on` to turn it on.');
+		return;
+	}
+	if (!https.url) {
+		console.log(
+			`HTTPS: on, port ${https.port}. ${https.error ?? 'It starts when Live mode is on (`maestro-cli live on`).'}`
+		);
+		return;
+	}
+	console.log(`HTTPS: ${https.url}`);
+	console.log(`  Certificate (self-signed): ${https.certificatePath}`);
+	console.log(`  Download it on another device: ${httpsCertificateUrl(https.url)}`);
+	console.log(`  SHA-256: ${https.fingerprint}`);
+}
+
+export interface LiveHttpsOptions extends LiveOptions {
+	port?: string;
+}
+
+/**
+ * `maestro-cli live https [on|off] [--port <n>]` - HTTPS on the network address,
+ * with a certificate this machine signs itself. No argument reads the current
+ * state; `--port` alone moves it. Mirrors the LIVE panel's "HTTPS" row.
+ */
+export async function liveHttps(
+	state: string | undefined,
+	options: LiveHttpsOptions
+): Promise<void> {
+	const json = options.json;
+	const word = state?.trim().toLowerCase();
+	if (word !== undefined && word !== 'on' && word !== 'off') {
+		failCommand(`Expected "on" or "off", got "${state}".`, json);
+	}
+	const port = options.port === undefined ? undefined : Number(options.port);
+	if (port !== undefined && !isBindablePort(port)) {
+		failCommand('--port must be a whole number from 1 to 65535.', json);
+	}
+
+	const change: WebHttpsChange = {
+		...(word ? { enabled: word === 'on' } : {}),
+		...(port !== undefined ? { port } : {}),
+	};
+	const changing = Object.keys(change).length > 0;
+	let reply: LiveCommandResult;
+	try {
+		reply = changing
+			? await sendLiveCommand('https-set', LIVE_SWITCH_TIMEOUT_MS, { https: change })
+			: await sendLiveCommand('https-get');
+	} catch (error) {
+		failFromError(error, json);
+	}
+	if (!reply.success || !reply.https) {
+		failCommand(reply.error || 'Failed to change HTTPS', json);
+	}
+	printHttps(
+		reply.https,
+		json,
+		changing ? (word ? `HTTPS is ${word}` : `HTTPS port is ${reply.https.port}`) : undefined
 	);
 }

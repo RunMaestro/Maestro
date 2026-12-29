@@ -859,6 +859,9 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 #### Phone and touch (web-desktop)
 
+- **HTTPS on the web interface (its setting, address, and certificate):** `WebHttpsStatus`, `readWebHttpsConfig()`, `toHttpsUrl()` in `src/shared/webHttps.ts`; `loadWebCertificate()` in `src/main/web-server/https-certificate.ts`; `createSelfSignedCertificate()` in `src/main/utils/self-signed-cert.ts`
+- **A second port, address or TLS on a Fastify server that already runs:** `openForwardingListener()` in `src/main/utils/forwarding-listener.ts`
+- **A port number the user types in the LIVE panel:** `<PortField>` in `src/renderer/components/SessionList/PortField.tsx`
 - **A desktop wizard on the web interface (whose it is, and acting on it):** `isMirroredWizard()`, `ownWizardState()` in `src/renderer/utils/wizardMirror.ts`; `controlMirroredWizard()`, `toggleWizardThinking()` in `src/renderer/services/wizardControl.ts`; `WizardRemoteAction` in `src/shared/wizardRemote.ts`
 - **The typed WebSocket protocol's version and push frames (`host_capabilities`):** `TYPED_PROTOCOL_VERSION`, `PUSH_FRAME_TYPES`, `PushFrame` in `src/shared/typedProtocol.ts`; `pushFramesFor(client)` in `src/main/web-server/services/broadcastService.ts`
 - **Answering a web request that holds no token (one redirect to the website for every path):** `tokenlessPathHook()`, `redirectToWebsite()`, `TOKENLESS_REDIRECT_URL`, `pathOfUrl()`, `isUnderPathPrefix()` in `src/main/web-server/tokenless.ts`.

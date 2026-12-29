@@ -56,6 +56,9 @@ import { registerLiteConnectionRoutes } from './routes/liteConnectionRoutes';
 import { logger } from '../utils/logger';
 import { resolvePianolaDecision } from '../pianola/pianola-decisions';
 import { getLocalIpAddress } from '../utils/networkUtils';
+import { openForwardingListener, type ForwardingListener } from '../utils/forwarding-listener';
+import { loadWebCertificate, type WebCertificate } from './https-certificate';
+import { WEB_HTTPS_CERTIFICATE_ROUTE } from '../../shared/webHttps';
 import {
 	createNetworkAddressWatcher,
 	type NetworkAddressWatcher,
@@ -272,6 +275,14 @@ export class WebServer {
 	// 0.0.0.0 and keeps serving, but every displayed URL and QR code is built
 	// from localIpAddress, so a roam would otherwise advertise a dead address.
 	private addressWatcher: NetworkAddressWatcher | null = null;
+
+	// The HTTPS listener beside this server's own HTTP one. Same routes, clients
+	// and token; only the socket differs.
+	private https: {
+		port: number;
+		listener: ForwardingListener;
+		certificate: WebCertificate;
+	} | null = null;
 	private onLocalAddressChanged: ((url: string) => void) | null = null;
 
 	// Extracted managers
@@ -852,6 +863,16 @@ export class WebServer {
 		// Registered before the API routes only for readability - they share no
 		// paths.
 		this.authRoutes.registerRoutes(this.server);
+
+		// The HTTPS certificate, for a device that has to trust it. It is public:
+		// every TLS handshake sends it.
+		this.server.get(`/${this.securityToken}/${WEB_HTTPS_CERTIFICATE_ROUTE}`, (_request, reply) => {
+			if (!this.https) return reply.code(404).send();
+			return reply
+				.type('application/x-x509-ca-cert')
+				.header('content-disposition', `attachment; filename="${WEB_HTTPS_CERTIFICATE_ROUTE}"`)
+				.send(this.https.certificate.cert);
+		});
 		registerLiteRoutes(this.server, this.securityToken, async () => {
 			if (!this.getRemoteHostStatus) throw new Error('Remote host contract is not configured');
 			const status = await this.getRemoteHostStatus();
@@ -1573,6 +1594,7 @@ export class WebServer {
 			onChange: ({ address }) => {
 				this.litePairing.stop();
 				this.localIpAddress = address;
+				this.refreshHttpsCertificate();
 				this.onLocalAddressChanged?.(this.getSecureUrl());
 			},
 			onLog: (level, message) => {
@@ -1583,10 +1605,61 @@ export class WebServer {
 		this.addressWatcher.start();
 	}
 
+	/**
+	 * Also serve HTTPS on `port`, on the interface this server listens on. A no-op
+	 * when it already does; another port moves it. Throws when it cannot bind.
+	 */
+	async startHttps(port: number): Promise<void> {
+		if (!this.isRunning) throw new Error('The web server is not running.');
+		if (this.https?.port === port) return;
+		const certificate = loadWebCertificate(this.localIpAddress, app.getPath('userData'));
+		// Open the new port before closing the old one, so a port in use changes nothing.
+		const listener = await openForwardingListener(this.server, {
+			address: this.lanAccess ? LAN_BIND_HOST : LOOPBACK_BIND_HOST,
+			port,
+			tls: certificate,
+			label: 'HTTPS',
+			logContext: LOG_CONTEXT,
+			operation: 'web-https:error',
+		});
+		await this.stopHttps();
+		this.https = { port, listener, certificate };
+		logger.info(`Serving HTTPS on port ${port}`, LOG_CONTEXT);
+	}
+
+	/** Close the HTTPS listener and its connections. HTTP stays up. */
+	async stopHttps(): Promise<void> {
+		const https = this.https;
+		this.https = null;
+		await https?.listener.stop();
+	}
+
+	/** The running HTTPS listener, or null. */
+	getHttps(): { port: number; fingerprint: string; certificatePath: string } | null {
+		if (!this.https) return null;
+		const { port, certificate } = this.https;
+		return { port, fingerprint: certificate.fingerprint, certificatePath: certificate.path };
+	}
+
+	/** After the LAN address changed: the certificate must name the new one. */
+	private refreshHttpsCertificate(): void {
+		if (!this.https) return;
+		try {
+			const certificate = loadWebCertificate(this.localIpAddress, app.getPath('userData'));
+			this.https.listener.setCredentials(certificate);
+			this.https.certificate = certificate;
+		} catch (error) {
+			// The old certificate still serves; only its address is out of date.
+			void captureException(error);
+			logger.error('Failed to update the HTTPS certificate', LOG_CONTEXT, error);
+		}
+	}
+
 	async stop(): Promise<void> {
 		const wasRunning = this.isRunning;
 		// Mark stopped first so an in-flight startTunnel observes shutdown immediately.
 		this.isRunning = false;
+		await this.stopHttps();
 		await this.litePairing.close();
 		if (this.startedCloudflareTunnel || this.pendingTunnelStart) {
 			const pending = this.pendingTunnelStart;
