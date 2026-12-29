@@ -168,6 +168,14 @@ describe('describeSurfaceAccess', () => {
 		expect(hint).toContain(cue.click!);
 	});
 
+	it('names both physical modifiers in the Crew HQ hotkey hint', () => {
+		const crew = resolveUiSurface('crew')!;
+		const keys = DEFAULT_SHORTCUTS[crew.shortcutId!].keys;
+
+		expect(describeSurfaceAccess(crew, formatShortcutKeysFor(keys, false))).toContain('Ctrl+Win+C');
+		expect(formatShortcutKeysFor(keys, true)).toBe('⌃ ⌘ C');
+	});
+
 	it('omits the hotkey clause when the surface has none', () => {
 		const marketplace = resolveUiSurface('marketplace')!;
 		const hint = describeSurfaceAccess(marketplace);

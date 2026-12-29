@@ -55,7 +55,12 @@ export const OTHER_KEY_MAP: Record<string, string> = {
 };
 
 /** Format a single key name for display on the given platform. */
-export function formatKeyFor(key: string, isMac: boolean): string {
+export function formatKeyFor(key: string, isMac: boolean, chord?: readonly string[]): string {
+	if (!isMac && chord && /^(meta|command)$/i.test(key)) {
+		// Meta normally stands for the platform's primary shortcut modifier.
+		// With explicit Control in the same chord it names the physical Windows key.
+		if (chord.some((modifier) => /^(control|ctrl)$/i.test(modifier))) return 'Win';
+	}
 	const keyMap = isMac ? MAC_KEY_MAP : OTHER_KEY_MAP;
 	if (keyMap[key]) return keyMap[key];
 	// Single characters read better uppercased; F-keys and the like pass through.
@@ -69,7 +74,7 @@ export function formatKeyFor(key: string, isMac: boolean): string {
  */
 export function formatShortcutKeysFor(keys: string[], isMac: boolean, separator?: string): string {
 	const sep = separator ?? (isMac ? ' ' : '+');
-	return keys.map((key) => formatKeyFor(key, isMac)).join(sep);
+	return keys.map((key) => formatKeyFor(key, isMac, keys)).join(sep);
 }
 
 /**
