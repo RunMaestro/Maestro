@@ -25,6 +25,10 @@ interface FuturisticWarpBackdropProps {
 	wandTipRef?: RefObject<WandTipState | null>;
 	/** Enable mouse parallax, cursor plasma wake, and click shockwaves. Defaults to true. */
 	interactiveMouse?: boolean;
+	/** Visual intensity preset: full 'portal' for welcome/modals, subtle 'ambient' for workspace. */
+	variant?: 'portal' | 'ambient';
+	/** When true in ambient mode (e.g., agent busy), subtly boosts warp speed and horizon glow. */
+	activeEnergy?: boolean;
 }
 
 interface StarParticle {
@@ -72,6 +76,7 @@ interface TrailPoint {
 }
 
 const STAR_COUNT = 320;
+const AMBIENT_STAR_COUNT = 96;
 const SPARK_COUNT = 36;
 const PORTAL_RING_COUNT = 10;
 const GRID_DEPTH_LINES = 16;
@@ -144,11 +149,15 @@ export const FuturisticWarpBackdrop = memo(function FuturisticWarpBackdrop({
 	contained = false,
 	wandTipRef,
 	interactiveMouse = true,
+	variant = 'portal',
+	activeEnergy = false,
 }: FuturisticWarpBackdropProps) {
 	const containerRef = useRef<HTMLDivElement | null>(null);
 	const canvasRef = useRef<HTMLCanvasElement | null>(null);
 	const boostEnergyRef = useRef(0);
 	const prevBoostSignalRef = useRef(boostSignal);
+	const activeEnergyRef = useRef(activeEnergy);
+	activeEnergyRef.current = activeEnergy;
 
 	// Typing into the prompt box briefly charges the warp drive.
 	useEffect(() => {
@@ -172,11 +181,18 @@ export const FuturisticWarpBackdrop = memo(function FuturisticWarpBackdrop({
 			accentRgb, // theme accent
 		];
 
-		const stars: StarParticle[] = Array.from({ length: STAR_COUNT }, () => createStar(true));
-		const sparks: EnergySpark[] = Array.from({ length: SPARK_COUNT }, (_, i) => createSpark(i));
+		const isAmbient = variant === 'ambient';
+		const stars: StarParticle[] = Array.from(
+			{ length: isAmbient ? AMBIENT_STAR_COUNT : STAR_COUNT },
+			() => createStar(true)
+		);
+		const sparks: EnergySpark[] = Array.from({ length: isAmbient ? 14 : SPARK_COUNT }, (_, i) =>
+			createSpark(i)
+		);
 		const stardust: StardustParticle[] = [];
 		const shockwaves: ShockwaveRing[] = [];
 		const wandTrail: TrailPoint[] = [];
+		let smoothActiveEnergy = activeEnergyRef.current ? 1 : 0;
 
 		// Live mouse tracking (smoothed in the RAF loop, zero React re-renders).
 		const mouse = {
@@ -268,12 +284,18 @@ export const FuturisticWarpBackdrop = memo(function FuturisticWarpBackdrop({
 			mouse.speed = Math.min(1600, dist * 24);
 
 			if (dist > 4 && localX >= 0 && localX <= width && localY >= 0 && localY <= height) {
-				const count = Math.min(4, Math.max(1, Math.floor(dist / 14)));
-				spawnStardust(localX, localY, -dx * 1.4, -dy * 1.4, count, 48);
-				boostEnergyRef.current = Math.min(
-					2.2,
-					boostEnergyRef.current + Math.min(0.18, dist * 0.002)
-				);
+				if (isAmbient) {
+					if (dist > 22) {
+						spawnStardust(localX, localY, -dx * 0.6, -dy * 0.6, 1, 24);
+					}
+				} else {
+					const count = Math.min(4, Math.max(1, Math.floor(dist / 14)));
+					spawnStardust(localX, localY, -dx * 1.4, -dy * 1.4, count, 48);
+					boostEnergyRef.current = Math.min(
+						2.2,
+						boostEnergyRef.current + Math.min(0.18, dist * 0.002)
+					);
+				}
 			}
 		};
 
@@ -285,7 +307,7 @@ export const FuturisticWarpBackdrop = memo(function FuturisticWarpBackdrop({
 		};
 
 		const handleMouseDown = (e: MouseEvent) => {
-			if (!interactiveMouse) return;
+			if (!interactiveMouse || isAmbient) return;
 			const rect = containerRef.current?.getBoundingClientRect();
 			const localX = e.clientX - (rect ? rect.left : offsetLeft);
 			const localY = e.clientY - (rect ? rect.top : offsetTop);
@@ -378,12 +400,198 @@ export const FuturisticWarpBackdrop = memo(function FuturisticWarpBackdrop({
 		const drawFrame = (dt: number) => {
 			elapsed += dt;
 			boostEnergyRef.current = Math.max(0, boostEnergyRef.current - dt * 1.65);
+			const energyTarget = activeEnergyRef.current ? 1 : 0;
+			smoothActiveEnergy += (energyTarget - smoothActiveEnergy) * Math.min(1, dt * 2.5);
 
 			// Smoothly ease mouse parallax so steering feels weighty and futuristic.
 			const ease = Math.min(1, dt * 6);
 			mouse.normX += (mouse.targetNormX - mouse.normX) * ease;
 			mouse.normY += (mouse.targetNormY - mouse.normY) * ease;
 			mouse.speed = Math.max(0, mouse.speed - dt * 1200);
+
+			if (isAmbient) {
+				const diag = Math.hypot(width, height);
+				const cx = width * 0.5 + mouse.normX * width * 0.06;
+				const cy = height * 0.54 + mouse.normY * height * 0.05;
+				const speedScale = 0.34 + smoothActiveEnergy * 0.48;
+				const glowScale = 1 + smoothActiveEnergy * 0.45;
+
+				// Clear transparently so the active Maestro theme background shines through.
+				ctx.globalCompositeOperation = 'source-over';
+				ctx.clearRect(0, 0, width, height);
+
+				// Soft volumetric corner nebulae.
+				ctx.globalCompositeOperation = 'lighter';
+				const ambientAuroras = [
+					{
+						x: width * 0.14 + Math.cos(elapsed * 0.22) * width * 0.08 + mouse.normX * 26,
+						y: height * 0.12 + Math.sin(elapsed * 0.18) * height * 0.06 + mouse.normY * 18,
+						r: diag * 0.44,
+						rgb: palette[1],
+						alpha: 0.085 * glowScale,
+					},
+					{
+						x: width * 0.86 + Math.sin(elapsed * 0.19) * width * 0.07 - mouse.normX * 24,
+						y: height * 0.22 + Math.cos(elapsed * 0.24) * height * 0.06,
+						r: diag * 0.38,
+						rgb: palette[0],
+						alpha: 0.065 * glowScale,
+					},
+					{
+						x: cx + Math.sin(elapsed * 0.25) * width * 0.1,
+						y: height * 0.92,
+						r: diag * 0.42,
+						rgb: palette[2],
+						alpha: 0.06 * glowScale,
+					},
+				];
+				for (const node of ambientAuroras) {
+					const grad = ctx.createRadialGradient(node.x, node.y, 0, node.x, node.y, node.r);
+					grad.addColorStop(0, rgba(node.rgb, node.alpha));
+					grad.addColorStop(0.5, rgba(node.rgb, node.alpha * 0.35));
+					grad.addColorStop(1, rgba(node.rgb, 0));
+					ctx.fillStyle = grad;
+					ctx.fillRect(0, 0, width, height);
+				}
+
+				// Whisper-subtle mouse halo.
+				if (interactiveMouse && mouse.active) {
+					const aura = ctx.createRadialGradient(
+						mouse.x,
+						mouse.y,
+						0,
+						mouse.x,
+						mouse.y,
+						Math.min(width, height) * 0.22
+					);
+					aura.addColorStop(0, rgba(palette[1], 0.055));
+					aura.addColorStop(0.5, rgba(palette[0], 0.025));
+					aura.addColorStop(1, rgba(palette[0], 0));
+					ctx.fillStyle = aura;
+					ctx.fillRect(0, 0, width, height);
+				}
+
+				// Subtle lower horizon perspective floor (evokes the warp portal without cluttering text).
+				const floorHorizonY = height * 0.72 + mouse.normY * height * 0.03;
+				const floorSpan = height - floorHorizonY;
+				if (floorSpan > 20) {
+					ctx.save();
+					ctx.beginPath();
+					ctx.rect(0, floorHorizonY, width, floorSpan);
+					ctx.clip();
+					const gridPhase = (elapsed * 0.42 * speedScale) % 1;
+					const ambientRays = 10;
+					for (let i = -ambientRays; i <= ambientRays; i++) {
+						const norm = i / ambientRays;
+						const spreadX = cx + norm * width * 1.4;
+						const grad = ctx.createLinearGradient(cx, floorHorizonY, spreadX, height + 20);
+						const edgeA = (0.045 + smoothActiveEnergy * 0.03) * (1 - Math.abs(norm) * 0.45);
+						grad.addColorStop(0, rgba(palette[1], 0));
+						grad.addColorStop(0.4, rgba(palette[0], edgeA * 0.55));
+						grad.addColorStop(1, rgba(palette[0], edgeA));
+						ctx.strokeStyle = grad;
+						ctx.lineWidth = 0.75;
+						ctx.beginPath();
+						ctx.moveTo(cx, floorHorizonY);
+						ctx.lineTo(spreadX, height + 20);
+						ctx.stroke();
+					}
+					const depthCount = 8;
+					for (let i = 0; i < depthCount; i++) {
+						const raw = (i + gridPhase) / depthCount;
+						const t = Math.pow(raw, 2.2);
+						const y = floorHorizonY + t * floorSpan;
+						const a = (0.018 + t * 0.06) * glowScale;
+						ctx.strokeStyle = rgba(i % 2 === 0 ? palette[0] : palette[1], a);
+						ctx.lineWidth = 0.65 + t * 0.6;
+						ctx.beginPath();
+						ctx.moveTo(0, y);
+						ctx.lineTo(width, y);
+						ctx.stroke();
+					}
+					ctx.restore();
+				}
+
+				// Two slow, translucent harmonic rings behind the center.
+				for (let i = 0; i < 2; i++) {
+					const cycle = (i * 0.5 + elapsed * 0.08 * (1 + smoothActiveEnergy * 0.9)) % 1;
+					const p = Math.pow(cycle, 1.8);
+					const rx = (0.14 + p * 0.55) * diag;
+					const ry = rx * 0.52;
+					const fade = Math.sin(cycle * Math.PI);
+					const ringA = fade * (0.065 + smoothActiveEnergy * 0.055);
+					ctx.save();
+					ctx.translate(cx, cy);
+					ctx.rotate(mouse.normX * 0.08 + (i === 0 ? 0.06 : -0.06));
+					ctx.strokeStyle = rgba(palette[i], ringA);
+					ctx.lineWidth = 1;
+					ctx.setLineDash([18, 24]);
+					ctx.lineDashOffset = -elapsed * (i === 0 ? 22 : -18);
+					ctx.beginPath();
+					ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+					ctx.stroke();
+					ctx.restore();
+				}
+
+				// Calm drifting 3D starfield.
+				const focal = Math.min(width, height) * 0.78;
+				for (let i = 0; i < stars.length; i++) {
+					const s = stars[i];
+					s.prevZ = s.z;
+					s.z -= dt * s.speed * 0.42 * speedScale;
+					if (s.z <= 0.06) {
+						stars[i] = createStar(false);
+						continue;
+					}
+					const sx = cx + (s.x / s.z) * focal;
+					const sy = cy + (s.y / s.z) * focal;
+					if (sx < -40 || sx > width + 40 || sy < -40 || sy > height + 40) {
+						stars[i] = createStar(false);
+						continue;
+					}
+					const proximity = Math.max(0, Math.min(1, 1 - s.z / 1.55));
+					const alpha = (0.12 + proximity * 0.34) * (0.85 + smoothActiveEnergy * 0.35);
+					const rgb =
+						s.hueIndex === 0 ? ([226, 244, 255] as [number, number, number]) : palette[s.hueIndex];
+
+					if (smoothActiveEnergy > 0.15) {
+						const px = cx + (s.x / Math.min(1.6, s.prevZ + 0.025 * speedScale)) * focal;
+						const py = cy + (s.y / Math.min(1.6, s.prevZ + 0.025 * speedScale)) * focal;
+						ctx.strokeStyle = rgba(rgb, alpha * 0.65);
+						ctx.lineWidth = 0.7 + proximity * 0.9;
+						ctx.beginPath();
+						ctx.moveTo(px, py);
+						ctx.lineTo(sx, sy);
+						ctx.stroke();
+					}
+
+					ctx.fillStyle = rgba(rgb, alpha);
+					ctx.beginPath();
+					ctx.arc(sx, sy, 0.7 + proximity * s.size * 0.65, 0, Math.PI * 2);
+					ctx.fill();
+				}
+
+				// Subtle cursor sweep stardust.
+				for (let i = stardust.length - 1; i >= 0; i--) {
+					const p = stardust[i];
+					p.life += dt;
+					if (p.life >= p.maxLife) {
+						stardust.splice(i, 1);
+						continue;
+					}
+					p.x += p.vx * dt;
+					p.y += p.vy * dt;
+					p.vx *= 0.94;
+					p.vy *= 0.94;
+					const ratio = 1 - p.life / p.maxLife;
+					ctx.fillStyle = rgba(palette[p.hueIndex], ratio * 0.45);
+					ctx.beginPath();
+					ctx.arc(p.x, p.y, p.size * ratio * 0.8, 0, Math.PI * 2);
+					ctx.fill();
+				}
+
+				return;
+			}
 
 			const wand = wandTipRef?.current;
 			const wandActive = Boolean(wand?.active);
@@ -740,7 +948,7 @@ export const FuturisticWarpBackdrop = memo(function FuturisticWarpBackdrop({
 				window.removeEventListener('mousedown', handleMouseDown);
 			}
 		};
-	}, [accentColor, contained, interactiveMouse, wandTipRef]);
+	}, [accentColor, contained, interactiveMouse, variant, wandTipRef]);
 
 	return (
 		<div

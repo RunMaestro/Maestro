@@ -1521,6 +1521,10 @@ function SessionListInner(props: SessionListProps) {
 					// The drawer rule reads the open width from here (index.css).
 					[SIDE_PANEL_WIDTH_CSS_VAR]: `${leftSidebarWidthState}px`,
 					backgroundColor: theme.colors.bgSidebar,
+					backgroundImage:
+						theme.mode === 'light'
+							? undefined
+							: 'radial-gradient(ellipse 140% 34% at 50% 0%, rgba(139, 92, 246, 0.16) 0%, rgba(56, 189, 248, 0.05) 52%, transparent 100%)',
 					borderColor: theme.colors.border,
 					boxShadow:
 						activeFocus === 'sidebar' && !activeGroupChatId
@@ -2316,12 +2320,22 @@ function SessionListInner(props: SessionListProps) {
 								<div className="mt-4 px-3">
 									<button
 										onClick={() => addNewSession()}
-										className="w-full px-2 py-1.5 rounded-full text-2xs font-medium hover:opacity-80 transition-opacity flex items-center justify-center gap-1"
-										style={{
-											backgroundColor: theme.colors.accent + '20',
-											color: theme.colors.accent,
-											border: `1px solid ${theme.colors.accent}40`,
-										}}
+										className="w-full px-2 py-1.5 rounded-full text-2xs font-medium hover:brightness-115 transition-all flex items-center justify-center gap-1"
+										style={
+											theme.mode === 'light'
+												? {
+														backgroundColor: theme.colors.accent + '20',
+														color: theme.colors.accent,
+														border: `1px solid ${theme.colors.accent}40`,
+													}
+												: {
+														background:
+															'linear-gradient(135deg, rgba(124, 58, 237, 0.28) 0%, rgba(147, 51, 234, 0.24) 55%, rgba(192, 38, 211, 0.24) 100%)',
+														color: '#ddd6fe',
+														border: '1px solid rgba(196, 181, 253, 0.36)',
+														boxShadow: '0 0 16px rgba(139, 92, 246, 0.18)',
+													}
+										}
 										title="Create new agent"
 										data-testid="flat-list-new-agent-btn"
 									>
@@ -2431,12 +2445,22 @@ function SessionListInner(props: SessionListProps) {
 								<div className="mt-3 px-3">
 									<button
 										onClick={() => addNewSession()}
-										className="w-full px-2 py-1.5 rounded-full text-2xs font-medium hover:opacity-80 transition-opacity flex items-center justify-center gap-1"
-										style={{
-											backgroundColor: theme.colors.accent + '20',
-											color: theme.colors.accent,
-											border: `1px solid ${theme.colors.accent}40`,
-										}}
+										className="w-full px-2 py-1.5 rounded-full text-2xs font-medium hover:brightness-115 transition-all flex items-center justify-center gap-1"
+										style={
+											theme.mode === 'light'
+												? {
+														backgroundColor: theme.colors.accent + '20',
+														color: theme.colors.accent,
+														border: `1px solid ${theme.colors.accent}40`,
+													}
+												: {
+														background:
+															'linear-gradient(135deg, rgba(124, 58, 237, 0.28) 0%, rgba(147, 51, 234, 0.24) 55%, rgba(192, 38, 211, 0.24) 100%)',
+														color: '#ddd6fe',
+														border: '1px solid rgba(196, 181, 253, 0.36)',
+														boxShadow: '0 0 16px rgba(139, 92, 246, 0.18)',
+													}
+										}
 										title="Create new agent"
 									>
 										<Plus className="w-3 h-3" />

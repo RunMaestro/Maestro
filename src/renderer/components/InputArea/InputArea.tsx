@@ -532,9 +532,22 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 
 	return (
 		<div
-			className={`relative border-t ${phone ? 'px-3 pb-3 pt-0' : 'p-4'}`}
-			style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
+			className={`relative z-20 border-t ${phone ? 'px-3 pb-3 pt-0' : 'p-4'}`}
+			style={{
+				borderColor: theme.colors.border,
+				backgroundColor: `color-mix(in srgb, ${theme.colors.bgSidebar} 84%, transparent)`,
+				backdropFilter: 'blur(14px)',
+				WebkitBackdropFilter: 'blur(14px)',
+			}}
 		>
+			{/* Subtle cosmic horizon hairline along top of composer dock */}
+			<div
+				className="pointer-events-none absolute inset-x-0 top-0 h-px"
+				style={{
+					background:
+						'linear-gradient(90deg, transparent 0%, rgba(168, 85, 247, 0.42) 25%, rgba(56, 189, 248, 0.48) 50%, rgba(232, 121, 249, 0.38) 75%, transparent 100%)',
+				}}
+			/>
 			{phone && (
 				<PhoneComposerHandle
 					theme={theme}
@@ -689,12 +702,17 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 			<div className="flex min-w-0 gap-3">
 				<div className="flex min-w-0 flex-1 flex-col">
 					<div
-						className="chrome-raised relative flex min-w-0 flex-1 flex-col rounded-lg border bg-opacity-50"
+						className="chrome-raised relative flex min-w-0 flex-1 flex-col rounded-lg border transition-shadow"
 						style={{
-							borderColor: showQueueingBorder ? theme.colors.warning : theme.colors.border,
+							borderColor: showQueueingBorder
+								? theme.colors.warning
+								: `color-mix(in srgb, ${theme.colors.accent} 32%, ${theme.colors.border})`,
 							backgroundColor: showQueueingBorder
 								? `${theme.colors.warning}15`
-								: theme.colors.bgMain,
+								: `color-mix(in srgb, ${theme.colors.bgMain} 86%, transparent)`,
+							boxShadow: showQueueingBorder
+								? undefined
+								: '0 4px 20px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(196, 181, 253, 0.08)',
 						}}
 					>
 						{(isShellCommandDraft || isAiCommandDraft) && (
