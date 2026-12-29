@@ -12,9 +12,7 @@
 import { canonicalJson } from '../../shared/canonicalJson';
 import type { ClosedTabSummary } from '../../shared/closedTabCommands';
 import {
-	providerSlotOf,
 	resolveTabProvider,
-	updateProviderSlot,
 	type NativeSessionBinding,
 } from '../../shared/maestro-lib/agents/providerSwap';
 import {
@@ -25,21 +23,22 @@ import {
 	type ClosedConversation,
 } from '../../shared/maestro-lib/quick-chat/conversations';
 import {
+	reopenConversation,
+	type ConversationReopenHost,
+	type ConversationToReopen,
+} from '../../shared/maestro-lib/quick-chat/reopen';
+import {
 	createQuickChatRouter,
-	QUICK_CHAT_MODEL_TIMEOUT_MS,
 	type QuickChatRouteContext,
 	type QuickChatRouteTarget,
 } from '../../shared/maestro-lib/quick-chat/route';
-import {
-	resolveHistorySession,
-	translationSessionTabs,
-} from '../../shared/maestro-lib/translation/session';
+import { translationSessionTabs } from '../../shared/maestro-lib/translation/session';
 import { PROMPT_IDS } from '../../shared/promptDefinitions';
 import type { HistoryEntry, ToolType } from '../../shared/types';
 import { resolveSessionProjectPath } from '../components/AgentSessionsBrowser/utils/sessionProjectPath';
 import { selectSessionById, useSessionStore, updateSessionWith } from '../stores/sessionStore';
 import { useSettingsStore } from '../stores/settingsStore';
-import type { AITab, Session } from '../types';
+import type { Session } from '../types';
 import { logger } from '../utils/logger';
 import { captureException } from '../utils/sentry';
 import { buildSharedHistoryContext } from '../utils/sessionHelpers';
@@ -60,8 +59,10 @@ import {
 	matchesNativeSessionBinding,
 	requiresNativeOwnership,
 	resumeSelectionKey,
-	SessionResumeRefusedError,
+	type ResumableSession,
 } from './resumableSession';
+
+export { QUICK_CHAT_FOLLOW_UP_TIMEOUT_MS as FOLLOW_UP_MODEL_TIMEOUT_MS } from '../../shared/maestro-lib/quick-chat/route';
 
 /** How long one agent's closed conversations are reused across back-to-back sends. */
 const CLOSED_CACHE_TTL_MS = 30_000;
@@ -159,7 +160,7 @@ const router = createQuickChatRouter<Session>({
 		const template = await window.maestro.prompts.get(PROMPT_IDS.QUICK_CHAT_ROUTE);
 		return (template.success && template.content) || null;
 	},
-	ask: (session, prompt) =>
+	ask: (session, prompt, timeoutMs) =>
 		window.maestro.context.groomContext(
 			session.projectRoot || session.cwd,
 			session.toolType,
@@ -174,7 +175,7 @@ const router = createQuickChatRouter<Session>({
 				cheapTurn: true,
 				readOnly: true,
 				disableTools: true,
-				timeoutMs: QUICK_CHAT_MODEL_TIMEOUT_MS,
+				timeoutMs,
 				ownerAgentId: session.id,
 				quickChatRoute: true,
 			}
@@ -195,6 +196,12 @@ export function routeQuickChatMessage(
 ): Promise<QuickChatRouteTarget> {
 	return router.route(session, message, context);
 }
+
+/**
+ * Which of `shortlist` the routing model says a message belongs with. The engine asks it which of
+ * the chat's questions a message sent mid-reply follows up on.
+ */
+export const askRoutingModel = router.pick;
 
 /**
  * Reopen a hosted agent's closed conversation on its host, in the background: the tab its host
@@ -356,140 +363,21 @@ export async function openHostedHistoryConversation(
 	return true;
 }
 
-/**
- * Bring a closed conversation back as a background tab, ready for a prompt. The
- * view does not move: the user is in Quick Chat, not in the main window.
- *
- * Scoped continuations throw on refusal; only legacy unscoped misses allow the
- * caller's new-tab fallback. Cancellation returns null without creating a tab.
- * `onCreated` distinguishes a committed new tab from a concurrently reopened one
- * so recall cannot claim or hide another chat's tab.
- */
-export async function reopenClosedConversation(
-	sessionId: string,
-	conversation: Pick<
-		ClosedConversation,
-		'agentSessionId' | 'name' | 'ownerAgentId' | 'nativeSessionBinding' | 'hostTabId'
-	> & { provider?: ToolType },
-	isCurrent: () => boolean = () => true,
-	onCreated?: (tabId: string) => void
-): Promise<string | null> {
-	const find = () => useSessionStore.getState().sessions.find((s) => s.id === sessionId);
-	const session = find();
-	if (!session) return null;
-	// A hosted agent's conversation reopens on its host, which continues it there.
-	const host = hostedTargetOf(session);
-	if (host) return reopenHostedConversation(session, host, conversation, isCurrent, onCreated);
-	const binding =
-		conversation.nativeSessionBinding && structuredClone(conversation.nativeSessionBinding);
-	const scoped =
-		requiresNativeOwnership(session.toolType, binding) || conversation.provider === 'grok';
-	// An explicit, unscoped native owner (a History record that names its
-	// provider) does not move when the agent's default provider changes, so the
-	// default is left out of the selection check. Grok on either side keeps it.
-	const ownerIsExplicit = (owner: Session) =>
-		conversation.provider !== undefined && !scoped && owner.toolType !== 'grok';
-	const selectionKeyOf = (owner: Session) =>
-		resumeSelectionKey(
-			ownerIsExplicit(owner) ? { ...owner, toolType: conversation.provider! } : owner
-		);
-	const selectionKey = selectionKeyOf(session);
-	if (
-		(conversation.ownerAgentId && conversation.ownerAgentId !== sessionId) ||
-		(scoped && conversation.ownerAgentId !== sessionId)
-	) {
-		throw new SessionResumeRefusedError(
-			'The selected history does not have this agent as its recorded owner.'
-		);
-	}
-	let native: ReturnType<typeof resolveHistorySession>;
-	try {
-		native = resolveHistorySession(session, conversation.agentSessionId, conversation.provider);
-	} catch (error) {
-		if (scoped)
-			throw new SessionResumeRefusedError('The selected native conversation cannot be translated.');
-		logger.warn('[QuickChat] History native translation is unavailable', undefined, error);
-		return null;
-	}
-	const agentSessionId = native.agentSessionId;
-	const { projectPathForSessions, sshRemoteId } = resolveSessionProjectPath(session);
-	if (!projectPathForSessions) {
-		if (scoped)
-			throw new SessionResumeRefusedError(
-				'The selected conversation has no available project path.'
-			);
-		return null;
-	}
-	const matchesTab = (tab: AITab, owner: Session = session) => {
-		const slot = providerSlotOf(tab, owner, native.provider);
-		return (
-			slot?.agentSessionId === agentSessionId &&
-			(!scoped || matchesNativeSessionBinding(slot.nativeSessionBinding, binding))
-		);
-	};
-	const selectedTab = session.aiTabs.find((tab) => matchesTab(tab));
-
-	let resumable;
-	try {
-		resumable = await loadResumableSession({
-			ownerAgentId: conversation.ownerAgentId,
-			nativeSessionBinding: binding,
-			toolType: native.provider,
-			projectRoot: projectPathForSessions,
-			sshRemoteId,
-			agentSessionId,
-			sessionName: conversation.name ?? undefined,
-		});
-	} catch (error) {
-		if (error instanceof SessionResumeRefusedError) throw error;
-		logger.warn('[QuickChat] Could not read a closed conversation', undefined, error);
-		if (scoped)
-			throw new SessionResumeRefusedError(
-				'The selected native conversation could not be read. Retained history was kept.'
-			);
-		return null;
-	}
-	if (!resumable) {
-		if (scoped)
-			throw new SessionResumeRefusedError(
-				'The selected native conversation has no displayable messages.'
-			);
-		return null;
-	}
-	if (scoped && !matchesNativeSessionBinding(binding, resumable.nativeSessionBinding)) {
-		throw new SessionResumeRefusedError(
-			'The selected conversation ownership could not be verified.'
-		);
-	}
-
-	const { defaultSaveToHistory, defaultShowThinking } = useSettingsStore.getState();
-	let tabId: string | null = null;
-	let createdTabId: string | null = null;
-	updateSessionWith(sessionId, (s) => {
-		if (!isCurrent()) return s;
-		if (
-			selectionKeyOf(s) !== selectionKey ||
-			(selectedTab && !s.aiTabs.some((tab) => tab.id === selectedTab.id && matchesTab(tab, s)))
-		) {
-			throw new SessionResumeRefusedError(
-				'The agent or conversation changed while reopening history.'
-			);
-		}
-		// Re-checked on fresh state: the read above was awaited, and there must
-		// never be two tabs for one conversation.
-		const existing = s.aiTabs.find((tab) => matchesTab(tab, s));
-		if (existing) {
-			tabId = existing.id;
-			return s;
-		}
-		// Reopened, used, and closed mid-reply while we were reading: it is still
-		// answering in the background, and a second tab would send a second turn
-		// into the same conversation at once. The caller starts a new tab instead.
-		if (s.orphanedThinkingTabs?.some((tab) => matchesTab(tab, s))) {
-			return s;
-		}
-		const created = createTab(s, {
-			agentSessionId,
+const reopenHost: ConversationReopenHost<Session, ResumableSession> = {
+	agent: (sessionId) => selectSessionById(sessionId)(useSessionStore.getState()),
+	location(session) {
+		const { projectPathForSessions, sshRemoteId } = resolveSessionProjectPath(session);
+		return projectPathForSessions
+			? { projectRoot: projectPathForSessions, sshRemoteId }
+			: undefined;
+	},
+	read: ({ provider, name, ...conversation }) =>
+		loadResumableSession({ ...conversation, toolType: provider, sessionName: name ?? undefined }),
+	update: updateSessionWith,
+	addTab(session, resumable, native) {
+		const { defaultSaveToHistory, defaultShowThinking } = useSettingsStore.getState();
+		const created = createTab(session, {
+			agentSessionId: native.agentSessionId,
 			sourceProvider: native.provider,
 			providerSessions: native.providerSessions,
 			logs: resumable.messages,
@@ -502,30 +390,40 @@ export async function reopenClosedConversation(
 			showThinking: defaultShowThinking,
 			activate: false,
 		});
-		if (!created) return s;
-		tabId = created.tab.id;
-		createdTabId = tabId;
+		if (!created) return null;
+		const { id } = created.tab;
 		return {
-			...created.session,
-			aiTabs: created.session.aiTabs.map((tab) =>
-				tab.id !== created.tab.id
-					? tab
-					: {
-							...(resumable.nativeSessionBinding
-								? updateProviderSlot(tab, s, native.provider, {
-										nativeSessionBinding: resumable.nativeSessionBinding,
-									})
-								: tab),
-							...resumesOnHost(s),
-						}
-			),
+			tabId: id,
+			agent: {
+				...created.session,
+				aiTabs: created.session.aiTabs.map((tab) =>
+					tab.id === id ? { ...tab, ...resumesOnHost(session) } : tab
+				),
+			},
 		};
-	});
-	if (!tabId && isCurrent() && (scoped || !find() || selectionKeyOf(find()!) !== selectionKey)) {
-		throw new SessionResumeRefusedError(
-			'The selected conversation could not be reopened. Retained history was kept.'
-		);
-	}
-	if (createdTabId) onCreated?.(createdTabId);
-	return tabId;
+	},
+	log: logger,
+};
+
+/**
+ * Bring a closed conversation back as a background tab, ready for a prompt. The
+ * view does not move: the user is in Quick Chat, not in the main window.
+ *
+ * Scoped continuations throw on refusal; only legacy unscoped misses allow the
+ * caller's new-tab fallback. Cancellation returns null without creating a tab.
+ * `onCreated` distinguishes a committed new tab from a concurrently reopened one
+ * so recall cannot claim or hide another chat's tab.
+ */
+export async function reopenClosedConversation(
+	sessionId: string,
+	conversation: ConversationToReopen & Pick<ClosedConversation, 'hostTabId'>,
+	isCurrent: () => boolean = () => true,
+	onCreated?: (tabId: string) => void
+): Promise<string | null> {
+	const session = reopenHost.agent(sessionId);
+	if (!session) return null;
+	// A hosted agent's conversation reopens on its host, which continues it there.
+	const host = hostedTargetOf(session);
+	if (host) return reopenHostedConversation(session, host, conversation, isCurrent, onCreated);
+	return reopenConversation(reopenHost, sessionId, conversation, { isCurrent, onCreated });
 }

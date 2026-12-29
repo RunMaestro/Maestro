@@ -11,8 +11,11 @@ import type { NativeSessionBinding } from '../../agents/providerSwap';
 import type { ClosedConversation } from '../conversations';
 import {
 	createQuickChatRouter,
+	QUICK_CHAT_FOLLOW_UP_TIMEOUT_MS,
+	QUICK_CHAT_MODEL_TIMEOUT_MS,
 	type RoutableAgent,
 	type RoutableTab,
+	type RouteCandidate,
 	type QuickChatRouteContext,
 } from '../route';
 
@@ -66,7 +69,7 @@ function routerOn(agent: Partial<RoutableAgent>, closed: ClosedConversation[] = 
 		),
 		closedConversations: vi.fn(async () => closed),
 		promptTemplate: vi.fn(async (): Promise<string | null> => '{{CONVERSATIONS}}\n{{MESSAGE}}'),
-		ask: vi.fn(async (_agent: RoutableAgent, _prompt: string) => 'NEW'),
+		ask: vi.fn(async (_agent: RoutableAgent, _prompt: string, _timeoutMs: number) => 'NEW'),
 		reportUnreadable: vi.fn(),
 		log: { warn: vi.fn() },
 	};
@@ -79,6 +82,7 @@ function routerOn(agent: Partial<RoutableAgent>, closed: ClosedConversation[] = 
 				message,
 				context
 			),
+		pick: router.pick,
 	};
 }
 
@@ -255,6 +259,60 @@ describe('createQuickChatRouter', () => {
 				'codex',
 				'claude-code',
 			]);
+		});
+
+		it('gives the model the full time limit', async () => {
+			const { host, route } = routerOn(agent);
+			await route(SHARED);
+			expect(host.ask.mock.calls[0][2]).toBe(QUICK_CHAT_MODEL_TIMEOUT_MS);
+		});
+	});
+
+	describe('which question a message follows up on', () => {
+		const asked = (key: string, text: string): RouteCandidate => ({
+			key,
+			kind: 'open',
+			title: '',
+			text,
+			lastActiveAt: 1,
+			current: false,
+		});
+		const questions = [asked('q1', PACKAGE), asked('q2', BUILD)];
+		const pickOn = (answer: () => Promise<string>, message = 'why?') => {
+			const { host, pick } = routerOn({});
+			host.ask.mockImplementation(answer);
+			const agent: RoutableAgent = { id: 'agent', toolType: 'codex', aiTabs: [] };
+			return {
+				host,
+				agent,
+				picked: pick(agent, message, questions, QUICK_CHAT_FOLLOW_UP_TIMEOUT_MS),
+			};
+		};
+
+		it.each<[string, string, number | 'new' | null]>([
+			['its number', '2', 1],
+			['NEW', 'NEW', 'new'],
+			['a number it was not offered', '3', null],
+			['a sentence', 'The second one', null],
+		])('answered with %s', async (_name, answer, expected) => {
+			expect(await pickOn(async () => answer).picked).toBe(expected);
+		});
+
+		it('asks as the given agent, with every question and the short time limit', async () => {
+			const { host, agent, picked } = pickOn(async () => '1', 'and when does it arrive');
+			await picked;
+			const [askedAs, prompt, timeoutMs] = host.ask.mock.calls[0];
+			expect(askedAs).toBe(agent);
+			for (const text of [PACKAGE, BUILD, 'and when does it arrive'])
+				expect(prompt).toContain(text);
+			expect(timeoutMs).toBe(QUICK_CHAT_FOLLOW_UP_TIMEOUT_MS);
+		});
+
+		it('has no answer when the model is too slow, and logs why', async () => {
+			const failure = new Error('timed out');
+			const { host, picked } = pickOn(() => Promise.reject(failure));
+			expect(await picked).toBeNull();
+			expect(host.log.warn).toHaveBeenCalledWith(expect.any(String), undefined, failure);
 		});
 	});
 });

@@ -15,7 +15,7 @@ Being in the library does not by itself make a headless host (`maestro-cli host`
 | Refusal side step: ask again on the Refusal model         | `maestro-lib/refusal/side-step.ts`, `maestro-lib/resilience/retry-engine.ts` | Yes, 2026-12-26. The offer after a declined step (`declinedStep.ts`) is desktop UI | No                                                                      |
 | Agent Resilience on the desktop                           | `maestro-lib/resilience/{retry-engine,outage}.ts`                            | Yes, 2026-12-26. `retryStore.ts` is its binding                                    | Its own smaller engine, `runtime/turn-retries.ts`: queue retries only   |
 | Auto Run on the desktop                                   | `renderer/hooks/batch/`                                                      | A second engine beside `autorun/`                                                  | Yes, on the library's                                                   |
-| Quick Chat routing                                        | `maestro-lib/quick-chat/`, `renderer/services/quickChatEngine.ts`            | Choosing the tab, 2026-12-28. Reopening it, sending and queueing are the app's     | No                                                                      |
+| Quick Chat routing                                        | `maestro-lib/quick-chat/`, `renderer/services/quickChatEngine.ts`            | Choosing and reopening the tab, 2026-12-29. Sending and queueing are the app's     | No                                                                      |
 | Cue                                                       | `main/cue/`                                                                  | No. See `maestro-lib-cue-migration.md`                                             | Own engine, run by the CLI                                              |
 | Pianola                                                   | `main/pianola/`, `shared/pianola/`                                           | No                                                                                 | Partly, through the CLI                                                 |
 | Local Models and System One                               | `main/local-models/`                                                         | Decided 2026-12-26: only the decision logic belongs in the library                 | No                                                                      |
@@ -28,7 +28,7 @@ The library takes only their decision logic: which agent and tab an utterance me
 
 ## Order
 
-1. The rest of Quick Chat: reopening a closed conversation, then the sending and queueing in `quickChatEngine.ts`.
+1. The rest of Quick Chat: the sending and queueing in `quickChatEngine.ts`.
 2. Desktop Auto Run onto `autorun/`.
 3. Cue and Pianola.
 4. The decision logic of voice, Sketch Book and Local Models.

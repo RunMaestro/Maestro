@@ -13,15 +13,17 @@
  */
 
 import { FALLBACK_CONTEXT_WINDOW } from '../../shared/agentConstants';
-import { canonicalJson } from '../../shared/canonicalJson';
 import {
 	matchesNativeSessionBinding,
 	type NativeSessionBinding,
 } from '../../shared/maestro-lib/agents/providerSwap';
+import {
+	assertResumeOwnership,
+	SessionResumeRefusedError,
+} from '../../shared/maestro-lib/agents/session-resume';
 import { normalizeMessagePins, type MessagePin } from '../../shared/messagePins';
-import { getProviderProfileConfig } from '../../shared/providerProfiles';
 import { sessionOriginStoreFor } from '../../shared/sessionOriginStore';
-import type { LogEntry, Session, ToolType, UsageStats } from '../types';
+import type { LogEntry, ToolType, UsageStats } from '../types';
 import { isSessionIdLabel } from '../utils/tabHelpers';
 import {
 	TRANSCRIPT_RESUME_READ_LIMIT,
@@ -36,6 +38,11 @@ export {
 	matchesNativeSessionBinding,
 	requiresNativeOwnership,
 } from '../../shared/maestro-lib/agents/providerSwap';
+export {
+	describeSelectionChange,
+	resumeSelectionKey,
+	SessionResumeRefusedError,
+} from '../../shared/maestro-lib/agents/session-resume';
 
 export interface LoadResumableSessionOptions {
 	/** Maestro owner whose selected account/host the main process must resolve. */
@@ -70,85 +77,6 @@ export interface ResumableSession {
 	pinnedMessages: MessagePin[];
 }
 
-/** Expected refusal: callers must preserve history and must not start a new conversation. */
-export class SessionResumeRefusedError extends Error {
-	constructor(message: string) {
-		super(message);
-		this.name = 'SessionResumeRefusedError';
-	}
-}
-
-function resumeSelectionFields(session: Session) {
-	return {
-		id: session.id,
-		provider: session.toolType,
-		cwd: session.cwd,
-		projectRoot: session.projectRoot,
-		remoteCwd: session.remoteCwd,
-		sshRemoteId: session.sshRemoteId,
-		ssh: session.sessionSshRemoteConfig,
-		customPath: session.customPath,
-		customArgs: session.customArgs,
-		customEnvVars: session.customEnvVars,
-	};
-}
-
-/** An in-memory selection fence, not an account identity. Never log or persist it. */
-export function resumeSelectionKey(session: Session): string {
-	return canonicalJson(resumeSelectionFields(session));
-}
-
-/** How a refusal names each selection field. `customEnvVars` is named per variable. */
-const SELECTION_FIELD_LABELS: Partial<
-	Record<keyof ReturnType<typeof resumeSelectionFields>, string>
-> = {
-	id: 'agent',
-	provider: 'provider',
-	cwd: 'working directory',
-	projectRoot: 'working directory',
-	remoteCwd: 'working directory',
-	sshRemoteId: 'SSH host',
-	ssh: 'SSH host',
-	customPath: 'binary path',
-	customArgs: 'launch arguments',
-};
-
-const sameValue = (a: unknown, b: unknown) => canonicalJson({ v: a }) === canonicalJson({ v: b });
-
-/**
- * What changed between a recorded `resumeSelectionKey` and the agent now, in
- * words a refusal can show: "account (CLAUDE_CONFIG_DIR), working directory".
- * Null when nothing changed.
- *
- * Names fields and env var NAMES only, never values: the key can hold secrets.
- * A difference no label covers still reads as "settings", so a field added to
- * the key later can never make a real change look like none.
- */
-export function describeSelectionChange(previousKey: string, session: Session): string | null {
-	if (previousKey === resumeSelectionKey(session)) return null;
-	let previous: Record<string, unknown>;
-	try {
-		previous = JSON.parse(previousKey) as Record<string, unknown>;
-	} catch {
-		return 'settings';
-	}
-	const current = resumeSelectionFields(session);
-	const changes = new Set<string>();
-	for (const [field, label] of Object.entries(SELECTION_FIELD_LABELS)) {
-		if (!sameValue(previous[field], current[field as keyof typeof current])) changes.add(label);
-	}
-	const before = (previous.customEnvVars ?? {}) as Record<string, unknown>;
-	const after: Record<string, unknown> = current.customEnvVars ?? {};
-	const changedVars = [...new Set([...Object.keys(before), ...Object.keys(after)])]
-		.filter((name) => !sameValue(before[name], after[name]))
-		.sort();
-	const accountVar = getProviderProfileConfig(session.toolType)?.envVar;
-	if (accountVar && changedVars.includes(accountVar)) changes.add(`account (${accountVar})`);
-	const otherVars = changedVars.filter((name) => name !== accountVar);
-	if (otherVars.length) changes.add(`environment (${otherVars.join(', ')})`);
-	return changes.size ? [...changes].join(', ') : 'settings';
-}
-
 /**
  * Load a conversation for resuming.
  *
@@ -165,27 +93,12 @@ export async function loadResumableSession(
 		options.nativeSessionBinding === undefined
 			? undefined
 			: structuredClone(options.nativeSessionBinding);
-	if (
-		binding !== undefined &&
-		(binding?.state !== 'bound' ||
-			!matchesNativeSessionBinding(binding, binding) ||
-			binding.provider !== toolType ||
-			binding.nativeSessionId !== agentSessionId)
-	) {
-		throw new SessionResumeRefusedError(
-			'The selected history has unknown or mismatched ownership.'
-		);
-	}
-	if (toolType === 'grok' && !options.ownerAgentId) {
-		throw new SessionResumeRefusedError(
-			'Select the owning Grok agent before reopening its history.'
-		);
-	}
-	if (toolType === 'grok' && !binding) {
-		throw new SessionResumeRefusedError(
-			'Grok history ownership is unknown. Select a verified native history record first.'
-		);
-	}
+	assertResumeOwnership({
+		provider: toolType,
+		agentSessionId,
+		ownerAgentId: options.ownerAgentId,
+		nativeSessionBinding: binding,
+	});
 
 	let messages: LogEntry[];
 	if (toolType !== 'grok' && providedMessages && providedMessages.length > 0) {

@@ -32,8 +32,15 @@ import {
 } from '../agents/providerSwap';
 import type { ClosedConversation } from './conversations';
 
-/** How long a host gives the routing model. Past this the message is routed without it. */
+export { mayFollowUp, type RouteCandidate } from '../../quickChatRouting';
+
+/** How long the routing model gets. Past this the message is routed without it. */
 export const QUICK_CHAT_MODEL_TIMEOUT_MS = 20_000;
+/**
+ * How long it gets to say which question a message follows up on. Shorter: the message only waits
+ * to learn whether it may start now, and no answer means it may.
+ */
+export const QUICK_CHAT_FOLLOW_UP_TIMEOUT_MS = 8_000;
 
 /** The fields of an AI tab the router reads. */
 export interface RoutableTab extends ProviderSwitchTab {
@@ -82,9 +89,9 @@ export interface QuickChatRouterHost<A extends RoutableAgent> {
 	promptTemplate(): Promise<string | null>;
 	/**
 	 * Ask a small model with no tools, as `agent`: it is on the provider of the chat's own tab. A
-	 * failure, or no answer within {@link QUICK_CHAT_MODEL_TIMEOUT_MS}, throws.
+	 * failure, or no answer within `timeoutMs`, throws.
 	 */
-	ask(agent: A, prompt: string): Promise<string>;
+	ask(agent: A, prompt: string, timeoutMs: number): Promise<string>;
 	/** The past conversations could not be read. */
 	reportUnreadable(error: unknown): void;
 	log: { warn(message: string, context?: string, data?: unknown): void };
@@ -92,6 +99,19 @@ export interface QuickChatRouterHost<A extends RoutableAgent> {
 
 export interface QuickChatRouter<A extends RoutableAgent> {
 	route(agent: A, message: string, context: QuickChatRouteContext): Promise<QuickChatRouteTarget>;
+	/**
+	 * Ask the model alone which of `shortlist` a message belongs with: its index, `'new'` for none of
+	 * them, or null when it gave no usable answer in time.
+	 *
+	 * For a message sent while the chat is mid-reply, list the chat's latest questions and pass
+	 * {@link QUICK_CHAT_FOLLOW_UP_TIMEOUT_MS}. `mayFollowUp` says whether that is worth asking.
+	 */
+	pick(
+		agent: A,
+		message: string,
+		shortlist: readonly RouteCandidate[],
+		timeoutMs?: number
+	): Promise<number | 'new' | null>;
 }
 
 /**
@@ -141,16 +161,20 @@ export function createQuickChatRouter<A extends RoutableAgent>(
 		}
 	}
 
-	/** The shortlist index the model chose, `'new'`, or null when it gave no usable answer. */
-	async function askModel(
+	async function pick(
 		agent: A,
 		message: string,
-		shortlist: readonly RouteCandidate[]
+		shortlist: readonly RouteCandidate[],
+		timeoutMs: number = QUICK_CHAT_MODEL_TIMEOUT_MS
 	): Promise<number | 'new' | null> {
 		try {
 			const template = await host.promptTemplate();
 			if (!template) return null;
-			const response = await host.ask(agent, buildRoutePrompt(template, message, shortlist));
+			const response = await host.ask(
+				agent,
+				buildRoutePrompt(template, message, shortlist),
+				timeoutMs
+			);
 			return parseRouteAnswer(response, shortlist.length);
 		} catch (error) {
 			// A slow or unavailable model is an ordinary outcome, and the message has somewhere to go.
@@ -160,6 +184,7 @@ export function createQuickChatRouter<A extends RoutableAgent>(
 	}
 
 	return {
+		pick,
 		/**
 		 * When the model is needed and gives no answer, the message stays with the conversation in
 		 * progress, or starts a new tab when there is none.
@@ -207,11 +232,7 @@ export function createQuickChatRouter<A extends RoutableAgent>(
 
 			const { shortlist } = decision;
 			const currentTab = agent.aiTabs.find((tab) => tab.id === context.currentTabId);
-			const answer = await askModel(
-				projectTabProvider(agent, currentTab).agent,
-				message,
-				shortlist
-			);
+			const answer = await pick(projectTabProvider(agent, currentTab).agent, message, shortlist);
 			if (answer === 'new') return { kind: 'new' };
 			const chosen =
 				answer === null ? shortlist.find((candidate) => candidate.current) : shortlist[answer];

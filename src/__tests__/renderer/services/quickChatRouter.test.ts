@@ -18,6 +18,8 @@ import {
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import {
+	askRoutingModel,
+	FOLLOW_UP_MODEL_TIMEOUT_MS,
 	reopenClosedConversation,
 	resetQuickChatRouterForTests,
 	routeQuickChatMessage,
@@ -25,6 +27,7 @@ import {
 import {
 	QUICK_CHAT_MODEL_TIMEOUT_MS,
 	type QuickChatRouteContext,
+	type RouteCandidate,
 } from '../../../shared/maestro-lib/quick-chat/route';
 import type { AITab, LogEntry, Session } from '../../../renderer/types';
 import type { NativeSessionBinding } from '../../../shared/maestro-lib/agents/providerSwap';
@@ -529,6 +532,28 @@ describe('routeQuickChatMessage', () => {
 				ownerAgentId: session.id,
 				quickChatRoute: true,
 			});
+		});
+
+		it('gives a follow-up check its own, shorter deadline', async () => {
+			groomContext.mockResolvedValue('1');
+			const session = agentWith([amazonTab()]);
+			const question: RouteCandidate = {
+				key: 'q1',
+				kind: 'open',
+				title: '',
+				text: 'where is my package',
+				lastActiveAt: 1,
+				current: true,
+			};
+			expect(await askRoutingModel(session, 'why?', [question], FOLLOW_UP_MODEL_TIMEOUT_MS)).toBe(
+				0
+			);
+			expect(groomContext.mock.calls[0][3]).toMatchObject({
+				cheapTurn: true,
+				disableTools: true,
+				timeoutMs: FOLLOW_UP_MODEL_TIMEOUT_MS,
+			});
+			expect(FOLLOW_UP_MODEL_TIMEOUT_MS).toBeLessThan(QUICK_CHAT_MODEL_TIMEOUT_MS);
 		});
 
 		it('follows the model to the conversation it names', async () => {
