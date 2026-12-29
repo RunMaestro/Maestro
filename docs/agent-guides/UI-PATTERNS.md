@@ -444,7 +444,7 @@ Tests: query the pill by role, not by index. It is a real `<button>` now, so `ge
 
 ### Fixed-Position UI Inside the Mobile Drawers (portal or it's trapped)
 
-On narrow viewports the Left Bar and Right Bar float as CSS-transformed drawers (`index.css`, `[data-panel='left'|'right']`). A transformed ancestor becomes the containing block for `position: fixed`, so any full-screen overlay rendered inside them (modals, sheets) gets trapped to the ~320px drawer box instead of covering the viewport. Render such overlays through `createPortal(..., document.body)` - see `HistoryDetailModal.tsx` and `SessionList/HamburgerDropdown.tsx` (which also swaps the anchored dropdown for a full-screen sheet at the xs breakpoint). If the overlay must survive outside-click closers keyed on a container ref, mark it (e.g. `data-hamburger-sheet`) and have the closer ignore clicks inside the marker.
+On narrow viewports the Left Bar and Right Bar float as CSS-transformed drawers (`index.css`, `[data-panel='left'|'right']`). A transformed ancestor becomes the containing block for `position: fixed`, so any full-screen overlay rendered inside them (modals, sheets) gets trapped to the ~320px drawer box instead of covering the viewport. Render such overlays through `createPortal(..., document.body)` - see `HistoryDetailModal.tsx`. An anchored dropdown becomes a `<PhoneBottomSheet>` on a phone (see `SessionList/HamburgerDropdown.tsx`): it portals, clears the iOS status bar, and owns its own dismissal, so turn off any outside-click closer keyed on a container ref while the sheet is the one showing.
 
 ### Querying the Stack
 
