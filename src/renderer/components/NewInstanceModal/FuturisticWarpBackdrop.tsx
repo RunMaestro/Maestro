@@ -76,7 +76,7 @@ interface TrailPoint {
 }
 
 const STAR_COUNT = 320;
-const AMBIENT_STAR_COUNT = 96;
+const AMBIENT_STAR_COUNT = 150;
 const SPARK_COUNT = 36;
 const PORTAL_RING_COUNT = 10;
 const GRID_DEPTH_LINES = 16;
@@ -285,8 +285,8 @@ export const FuturisticWarpBackdrop = memo(function FuturisticWarpBackdrop({
 
 			if (dist > 4 && localX >= 0 && localX <= width && localY >= 0 && localY <= height) {
 				if (isAmbient) {
-					if (dist > 22) {
-						spawnStardust(localX, localY, -dx * 0.6, -dy * 0.6, 1, 24);
+					if (dist > 14) {
+						spawnStardust(localX, localY, -dx * 0.75, -dy * 0.75, 1, 30);
 					}
 				} else {
 					const count = Math.min(4, Math.max(1, Math.floor(dist / 14)));
@@ -411,10 +411,10 @@ export const FuturisticWarpBackdrop = memo(function FuturisticWarpBackdrop({
 
 			if (isAmbient) {
 				const diag = Math.hypot(width, height);
-				const cx = width * 0.5 + mouse.normX * width * 0.06;
-				const cy = height * 0.54 + mouse.normY * height * 0.05;
-				const speedScale = 0.34 + smoothActiveEnergy * 0.48;
-				const glowScale = 1 + smoothActiveEnergy * 0.45;
+				const cx = width * 0.5 + mouse.normX * width * 0.08;
+				const cy = height * 0.52 + mouse.normY * height * 0.06;
+				const speedScale = 0.62 + smoothActiveEnergy * 0.55;
+				const glowScale = 1 + smoothActiveEnergy * 0.4;
 
 				// Clear transparently so the active Maestro theme background shines through.
 				ctx.globalCompositeOperation = 'source-over';
@@ -424,37 +424,37 @@ export const FuturisticWarpBackdrop = memo(function FuturisticWarpBackdrop({
 				ctx.globalCompositeOperation = 'lighter';
 				const ambientAuroras = [
 					{
-						x: width * 0.14 + Math.cos(elapsed * 0.22) * width * 0.08 + mouse.normX * 26,
-						y: height * 0.12 + Math.sin(elapsed * 0.18) * height * 0.06 + mouse.normY * 18,
-						r: diag * 0.44,
+						x: width * 0.14 + Math.cos(elapsed * 0.28) * width * 0.09 + mouse.normX * 32,
+						y: height * 0.12 + Math.sin(elapsed * 0.24) * height * 0.07 + mouse.normY * 22,
+						r: diag * 0.45,
 						rgb: palette[1],
-						alpha: 0.085 * glowScale,
+						alpha: 0.115 * glowScale,
 					},
 					{
-						x: width * 0.86 + Math.sin(elapsed * 0.19) * width * 0.07 - mouse.normX * 24,
-						y: height * 0.22 + Math.cos(elapsed * 0.24) * height * 0.06,
-						r: diag * 0.38,
+						x: width * 0.86 + Math.sin(elapsed * 0.24) * width * 0.08 - mouse.normX * 28,
+						y: height * 0.22 + Math.cos(elapsed * 0.28) * height * 0.07,
+						r: diag * 0.4,
 						rgb: palette[0],
-						alpha: 0.065 * glowScale,
+						alpha: 0.09 * glowScale,
 					},
 					{
-						x: cx + Math.sin(elapsed * 0.25) * width * 0.1,
-						y: height * 0.92,
-						r: diag * 0.42,
+						x: cx + Math.sin(elapsed * 0.3) * width * 0.12,
+						y: height * 0.9,
+						r: diag * 0.44,
 						rgb: palette[2],
-						alpha: 0.06 * glowScale,
+						alpha: 0.085 * glowScale,
 					},
 				];
 				for (const node of ambientAuroras) {
 					const grad = ctx.createRadialGradient(node.x, node.y, 0, node.x, node.y, node.r);
 					grad.addColorStop(0, rgba(node.rgb, node.alpha));
-					grad.addColorStop(0.5, rgba(node.rgb, node.alpha * 0.35));
+					grad.addColorStop(0.5, rgba(node.rgb, node.alpha * 0.38));
 					grad.addColorStop(1, rgba(node.rgb, 0));
 					ctx.fillStyle = grad;
 					ctx.fillRect(0, 0, width, height);
 				}
 
-				// Whisper-subtle mouse halo.
+				// Smooth cursor glow halo.
 				if (interactiveMouse && mouse.active) {
 					const aura = ctx.createRadialGradient(
 						mouse.x,
@@ -462,48 +462,48 @@ export const FuturisticWarpBackdrop = memo(function FuturisticWarpBackdrop({
 						0,
 						mouse.x,
 						mouse.y,
-						Math.min(width, height) * 0.22
+						Math.min(width, height) * 0.24
 					);
-					aura.addColorStop(0, rgba(palette[1], 0.055));
-					aura.addColorStop(0.5, rgba(palette[0], 0.025));
+					aura.addColorStop(0, rgba(palette[1], 0.09));
+					aura.addColorStop(0.5, rgba(palette[0], 0.04));
 					aura.addColorStop(1, rgba(palette[0], 0));
 					ctx.fillStyle = aura;
 					ctx.fillRect(0, 0, width, height);
 				}
 
-				// Subtle lower horizon perspective floor (evokes the warp portal without cluttering text).
-				const floorHorizonY = height * 0.72 + mouse.normY * height * 0.03;
+				// Atmospheric lower horizon perspective floor (futuristic depth without overpowering text).
+				const floorHorizonY = height * 0.68 + mouse.normY * height * 0.04;
 				const floorSpan = height - floorHorizonY;
 				if (floorSpan > 20) {
 					ctx.save();
 					ctx.beginPath();
 					ctx.rect(0, floorHorizonY, width, floorSpan);
 					ctx.clip();
-					const gridPhase = (elapsed * 0.42 * speedScale) % 1;
-					const ambientRays = 10;
+					const gridPhase = (elapsed * 0.62 * speedScale) % 1;
+					const ambientRays = 12;
 					for (let i = -ambientRays; i <= ambientRays; i++) {
 						const norm = i / ambientRays;
 						const spreadX = cx + norm * width * 1.4;
 						const grad = ctx.createLinearGradient(cx, floorHorizonY, spreadX, height + 20);
-						const edgeA = (0.045 + smoothActiveEnergy * 0.03) * (1 - Math.abs(norm) * 0.45);
+						const edgeA = (0.075 + smoothActiveEnergy * 0.04) * (1 - Math.abs(norm) * 0.45);
 						grad.addColorStop(0, rgba(palette[1], 0));
-						grad.addColorStop(0.4, rgba(palette[0], edgeA * 0.55));
+						grad.addColorStop(0.38, rgba(palette[0], edgeA * 0.6));
 						grad.addColorStop(1, rgba(palette[0], edgeA));
 						ctx.strokeStyle = grad;
-						ctx.lineWidth = 0.75;
+						ctx.lineWidth = 0.85;
 						ctx.beginPath();
 						ctx.moveTo(cx, floorHorizonY);
 						ctx.lineTo(spreadX, height + 20);
 						ctx.stroke();
 					}
-					const depthCount = 8;
+					const depthCount = 10;
 					for (let i = 0; i < depthCount; i++) {
 						const raw = (i + gridPhase) / depthCount;
 						const t = Math.pow(raw, 2.2);
 						const y = floorHorizonY + t * floorSpan;
-						const a = (0.018 + t * 0.06) * glowScale;
+						const a = (0.028 + t * 0.095) * glowScale;
 						ctx.strokeStyle = rgba(i % 2 === 0 ? palette[0] : palette[1], a);
-						ctx.lineWidth = 0.65 + t * 0.6;
+						ctx.lineWidth = 0.7 + t * 0.75;
 						ctx.beginPath();
 						ctx.moveTo(0, y);
 						ctx.lineTo(width, y);
@@ -512,33 +512,33 @@ export const FuturisticWarpBackdrop = memo(function FuturisticWarpBackdrop({
 					ctx.restore();
 				}
 
-				// Two slow, translucent harmonic rings behind the center.
-				for (let i = 0; i < 2; i++) {
-					const cycle = (i * 0.5 + elapsed * 0.08 * (1 + smoothActiveEnergy * 0.9)) % 1;
-					const p = Math.pow(cycle, 1.8);
-					const rx = (0.14 + p * 0.55) * diag;
-					const ry = rx * 0.52;
+				// Three flowing translucent harmonic orbital rings behind the center.
+				for (let i = 0; i < 3; i++) {
+					const cycle = (i / 3 + elapsed * 0.13 * (1 + smoothActiveEnergy * 0.75)) % 1;
+					const p = Math.pow(cycle, 1.75);
+					const rx = (0.12 + p * 0.58) * diag;
+					const ry = rx * 0.54;
 					const fade = Math.sin(cycle * Math.PI);
-					const ringA = fade * (0.065 + smoothActiveEnergy * 0.055);
+					const ringA = fade * (0.105 + smoothActiveEnergy * 0.065);
 					ctx.save();
 					ctx.translate(cx, cy);
-					ctx.rotate(mouse.normX * 0.08 + (i === 0 ? 0.06 : -0.06));
-					ctx.strokeStyle = rgba(palette[i], ringA);
-					ctx.lineWidth = 1;
-					ctx.setLineDash([18, 24]);
-					ctx.lineDashOffset = -elapsed * (i === 0 ? 22 : -18);
+					ctx.rotate(mouse.normX * 0.1 + (i % 2 === 0 ? 0.07 : -0.07));
+					ctx.strokeStyle = rgba(palette[i % 3], ringA);
+					ctx.lineWidth = 1.15;
+					ctx.setLineDash([22, 24]);
+					ctx.lineDashOffset = -elapsed * (i % 2 === 0 ? 32 : -26);
 					ctx.beginPath();
 					ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
 					ctx.stroke();
 					ctx.restore();
 				}
 
-				// Calm drifting 3D starfield.
+				// Flowing 3D warp starfield with sleek subtle motion tails.
 				const focal = Math.min(width, height) * 0.78;
 				for (let i = 0; i < stars.length; i++) {
 					const s = stars[i];
 					s.prevZ = s.z;
-					s.z -= dt * s.speed * 0.42 * speedScale;
+					s.z -= dt * s.speed * 0.56 * speedScale;
 					if (s.z <= 0.06) {
 						stars[i] = createStar(false);
 						continue;
@@ -550,24 +550,23 @@ export const FuturisticWarpBackdrop = memo(function FuturisticWarpBackdrop({
 						continue;
 					}
 					const proximity = Math.max(0, Math.min(1, 1 - s.z / 1.55));
-					const alpha = (0.12 + proximity * 0.34) * (0.85 + smoothActiveEnergy * 0.35);
+					const alpha = (0.18 + proximity * 0.44) * (0.9 + smoothActiveEnergy * 0.32);
 					const rgb =
 						s.hueIndex === 0 ? ([226, 244, 255] as [number, number, number]) : palette[s.hueIndex];
 
-					if (smoothActiveEnergy > 0.15) {
-						const px = cx + (s.x / Math.min(1.6, s.prevZ + 0.025 * speedScale)) * focal;
-						const py = cy + (s.y / Math.min(1.6, s.prevZ + 0.025 * speedScale)) * focal;
-						ctx.strokeStyle = rgba(rgb, alpha * 0.65);
-						ctx.lineWidth = 0.7 + proximity * 0.9;
-						ctx.beginPath();
-						ctx.moveTo(px, py);
-						ctx.lineTo(sx, sy);
-						ctx.stroke();
-					}
+					const tailDepth = 0.022 + smoothActiveEnergy * 0.024;
+					const px = cx + (s.x / Math.min(1.6, s.prevZ + tailDepth * speedScale)) * focal;
+					const py = cy + (s.y / Math.min(1.6, s.prevZ + tailDepth * speedScale)) * focal;
+					ctx.strokeStyle = rgba(rgb, alpha * (0.42 + smoothActiveEnergy * 0.3));
+					ctx.lineWidth = 0.75 + proximity * 0.95;
+					ctx.beginPath();
+					ctx.moveTo(px, py);
+					ctx.lineTo(sx, sy);
+					ctx.stroke();
 
 					ctx.fillStyle = rgba(rgb, alpha);
 					ctx.beginPath();
-					ctx.arc(sx, sy, 0.7 + proximity * s.size * 0.65, 0, Math.PI * 2);
+					ctx.arc(sx, sy, 0.75 + proximity * s.size * 0.72, 0, Math.PI * 2);
 					ctx.fill();
 				}
 
@@ -584,9 +583,9 @@ export const FuturisticWarpBackdrop = memo(function FuturisticWarpBackdrop({
 					p.vx *= 0.94;
 					p.vy *= 0.94;
 					const ratio = 1 - p.life / p.maxLife;
-					ctx.fillStyle = rgba(palette[p.hueIndex], ratio * 0.45);
+					ctx.fillStyle = rgba(palette[p.hueIndex], ratio * 0.55);
 					ctx.beginPath();
-					ctx.arc(p.x, p.y, p.size * ratio * 0.8, 0, Math.PI * 2);
+					ctx.arc(p.x, p.y, p.size * ratio * 0.85, 0, Math.PI * 2);
 					ctx.fill();
 				}
 
