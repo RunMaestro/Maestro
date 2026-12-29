@@ -1,4 +1,5 @@
 import { Children, memo, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 import { ChevronRight, X } from 'lucide-react';
 import type { LogEntry } from '../../../types';
 import { summarizeTurnActivity, toolStepStatus } from '../utils/toolPresentation';
@@ -10,8 +11,8 @@ interface StudioTurnActivityFoldProps {
 	isRunning: boolean;
 	/** Optional turn duration (ms) for settled summaries ("Worked for 18s"). */
 	durationMs?: number;
-	/** The steps were just unfolded, before the browser paints them. */
-	onOpened?: () => void;
+	/** The fold just opened or closed, and the page has its rows in their new places. */
+	onToggled?: () => void;
 	/** The ids of the steps a closed fold shows, which must not be left an empty box. */
 	onPeek?: (logIds: string[]) => void;
 	/** One rendered row per entry in `logs`, in the same order. */
@@ -28,7 +29,7 @@ export const StudioTurnActivityFold = memo(function StudioTurnActivityFold({
 	logs,
 	isRunning,
 	durationMs,
-	onOpened,
+	onToggled,
 	onPeek,
 	children,
 }: StudioTurnActivityFoldProps) {
@@ -66,8 +67,10 @@ export const StudioTurnActivityFold = memo(function StudioTurnActivityFold({
 			<details
 				open={open}
 				onToggle={(event) => {
-					setOpen(event.currentTarget.open);
-					if (event.currentTarget.open) onOpened?.();
+					const next = event.currentTarget.open;
+					// Committed first: the steps a closed fold still shows move with it.
+					flushSync(() => setOpen(next));
+					onToggled?.();
 				}}
 			>
 				<summary data-studio-turn-activity-toggle>

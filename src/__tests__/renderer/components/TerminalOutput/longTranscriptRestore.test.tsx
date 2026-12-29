@@ -121,9 +121,10 @@ const VIEWPORT_PX = 800;
 
 /**
  * jsdom has no layout: stack every row at ROW_PX inside a VIEWPORT_PX tall container.
- * `slotOf` puts row `i` somewhere other than the `i`th place.
+ * `slotOf` puts row `i` somewhere other than the `i`th place. A drawn row is
+ * `drawnPx` tall, and the rows after it move up by what it lost.
  */
-function layOutRows(container: HTMLElement, slotOf = (i: number) => i) {
+function layOutRows(container: HTMLElement, slotOf = (i: number) => i, drawnPx = ROW_PX) {
 	const scroller = container
 		.querySelector<HTMLElement>('[data-log-id]')!
 		.closest('.overflow-y-auto')!;
@@ -133,7 +134,14 @@ function layOutRows(container: HTMLElement, slotOf = (i: number) => i) {
 		if (this === scroller) return new DOMRect(0, 0, 600, VIEWPORT_PX);
 		const id = this.getAttribute('data-log-id');
 		if (id === null) return new DOMRect(0, 0, 0, 0);
-		return new DOMRect(0, slotOf(Number(id.slice(4))) * ROW_PX - scroller.scrollTop, 600, ROW_PX);
+		const index = Number(id.slice(4));
+		let top = slotOf(index) * ROW_PX - scroller.scrollTop;
+		if (drawnPx !== ROW_PX) {
+			for (const row of container.querySelectorAll('[data-log-id]:not([data-deferred-row])')) {
+				if (Number(row.getAttribute('data-log-id')!.slice(4)) < index) top -= ROW_PX - drawnPx;
+			}
+		}
+		return new DOMRect(0, top, 600, this.hasAttribute('data-deferred-row') ? ROW_PX : drawnPx);
 	});
 	return scroller as HTMLElement;
 }
@@ -216,6 +224,21 @@ describe('reopening a long conversation left scrolled up (#2500)', () => {
 		expect(blankRowsAfterScroll(container, scroller, 4000)).toEqual([]);
 	});
 
+	it('draws the rows that move onto the screen when the drawn ones are shorter than their box', () => {
+		recordSavedScrollWindow('sess-1-tab-1', ROWS, { logId: 'log-100', offset: 0 });
+		const { container } = render(tree(makeLogs(ROWS)));
+		const scroller = layOutRows(container, undefined, 30);
+
+		scroller.scrollTop = 0;
+		fireEvent.scroll(scroller);
+
+		const blank = [...container.querySelectorAll<HTMLElement>('[data-deferred-row]')]
+			.filter((row) => row.getBoundingClientRect().top < VIEWPORT_PX)
+			.map((row) => row.getAttribute('data-log-id'));
+		expect(blank).toEqual([]);
+		expect(drawn(container)).toBeLessThanOrEqual(100);
+	});
+
 	describe('with the steps of a turn folded (Studio)', () => {
 		beforeEach(() => {
 			const { encoreFeatures, showToolCalls } = useSettingsStore.getState();
@@ -242,6 +265,27 @@ describe('reopening a long conversation left scrolled up (#2500)', () => {
 			);
 			expect(blank).toEqual([]);
 			expect(isDrawn(container, 'log-299')).toBe(false);
+		});
+
+		it('draws the rows after the fold when closing it brings them on screen, before any idle tick', () => {
+			recordSavedScrollWindow('sess-1-tab-1', ROWS, { logId: 'log-100', offset: 0 });
+			const { container } = render(tree(withFold(makeLogs(ROWS), 200, 299, {})));
+			const fold = container.querySelector<HTMLDetailsElement>('details')!;
+			const scroller = layOutRows(container, (i) => (i < 300 || fold.open ? i : i - 100));
+			fold.open = true;
+			fireEvent(fold, new Event('toggle'));
+			scroller.scrollTop = 200 * ROW_PX;
+			fireEvent.scroll(scroller);
+			expect(isDrawn(container, 'log-300')).toBe(false);
+
+			fold.open = false;
+			fireEvent(fold, new Event('toggle'));
+
+			const blank = [300, 301, 302, 303, 304, 305, 306].filter(
+				(i) => !isDrawn(container, `log-${i}`)
+			);
+			expect(blank).toEqual([]);
+			expect(isDrawn(container, 'log-390')).toBe(false);
 		});
 
 		it('draws the running and the failed step a closed fold shows, in the first commit', () => {

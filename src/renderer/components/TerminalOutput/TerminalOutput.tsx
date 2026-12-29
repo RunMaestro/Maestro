@@ -1835,7 +1835,7 @@ export const TerminalOutput = memo(
 												logs={block.logs}
 												isRunning={block.isRunning}
 												durationMs={block.durationMs}
-												onOpened={() => {
+												onToggled={() => {
 													if (scrollContainerRef.current) drawInView(scrollContainerRef.current);
 												}}
 												onPeek={drawRows}

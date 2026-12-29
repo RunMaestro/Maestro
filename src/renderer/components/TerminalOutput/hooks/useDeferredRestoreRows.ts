@@ -43,9 +43,10 @@ export function planDeferredRows(
  * The rows still an empty box within one viewport height of the screen. The extra
  * height covers a row that turns out shorter than its box, and the next scroll.
  */
-function pendingRowsNearViewport(container: HTMLElement): string[] {
+function pendingRowsNearViewport(container: HTMLElement): { ids: string[]; onScreen: boolean } {
 	const viewport = container.getBoundingClientRect();
-	const found: string[] = [];
+	const ids: string[] = [];
+	let onScreen = false;
 	for (const row of container.querySelectorAll<HTMLElement>('[data-deferred-row]')) {
 		const rect = row.getBoundingClientRect();
 		if (rect.height <= 0 || rect.bottom <= viewport.top - viewport.height) continue;
@@ -54,9 +55,11 @@ function pendingRowsNearViewport(container: HTMLElement): string[] {
 		if (row.closest('details:not([open])')) continue;
 		if (rect.top >= viewport.bottom + viewport.height) break;
 		const logId = row.getAttribute('data-log-id');
-		if (logId) found.push(logId);
+		if (!logId) continue;
+		ids.push(logId);
+		if (rect.bottom > viewport.top && rect.top < viewport.bottom) onScreen = true;
 	}
-	return found;
+	return { ids, onScreen };
 }
 
 interface DeferredRowsState {
@@ -90,7 +93,7 @@ interface UseDeferredRestoreRowsOptions {
  * after a scroll-up that is the whole transcript. Drawing them all at once froze
  * the window. This names the rows that may stay an empty box of their estimated
  * height, then lets them through a few at a time on idle ticks, nearest to the
- * reader first, and at once when a scroll or an opened fold brings them on
+ * reader first, and at once when a scroll or a toggled fold brings them on
  * screen. Rows are tracked by id, so messages that arrive or are paged in
  * meanwhile are never held back.
  */
@@ -144,16 +147,25 @@ export function useDeferredRestoreRows({
 		});
 	}, []);
 
-	// For the scroll handler, and for a fold that opens, which does not scroll. A jump, a scrollbar drag, and a restore by offset all
-	// land outside the rows drawn so far, and all of them end in a scroll event,
-	// which runs before the browser paints where a scripted scroll landed. Flushed
-	// here so that paint has the rows in it, not the empty boxes.
+	// For the scroll handler, and for a fold that opens or closes, which does not
+	// scroll. A jump, a scrollbar drag, and a restore by offset all land outside the
+	// rows drawn so far, and all of them end in a scroll event, which runs before the
+	// browser paints where a scripted scroll landed. Flushed here so that paint has
+	// the rows in it, not the empty boxes. Drawn rows shorter than their box pull
+	// others onto the screen, so it measures again until no empty box is left there.
 	const drawInView = useCallback(
 		(container: HTMLElement) => {
 			if (!pending) return;
-			const inView = pendingRowsNearViewport(container);
-			if (inView.length === 0) return;
-			flushSync(() => drawRows(inView));
+			let near = pendingRowsNearViewport(container);
+			const asked = new Set<string>();
+			// A box already asked for cannot be drawn by asking again: stop, do not spin.
+			while (near.ids.some((id) => !asked.has(id))) {
+				const { ids } = near;
+				for (const id of ids) asked.add(id);
+				flushSync(() => drawRows(ids));
+				near = pendingRowsNearViewport(container);
+				if (!near.onScreen) return;
+			}
 		},
 		[pending, drawRows]
 	);
