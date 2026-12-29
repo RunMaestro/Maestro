@@ -52,7 +52,11 @@ export function HamburgerDropdown({
 			className="fixed inset-0 z-[100] overflow-y-auto scrollbar-thin"
 			data-tour={dataTour}
 			data-hamburger-sheet
-			style={{ backgroundColor: theme.colors.bgSidebar }}
+			style={{
+				backgroundColor: theme.colors.bgSidebar,
+				paddingTop: 'var(--maestro-top-inset, 0px)',
+				paddingBottom: 'env(safe-area-inset-bottom, 0px)',
+			}}
 		>
 			<div
 				className="sticky top-0 z-10 flex items-center justify-between pl-4 pr-2 py-2"

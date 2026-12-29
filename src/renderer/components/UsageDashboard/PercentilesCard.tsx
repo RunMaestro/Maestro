@@ -31,6 +31,12 @@ const PCT_COLUMNS: PercentileColumn[] = [
 	{ key: 'max', label: 'max' },
 ];
 
+/**
+ * Column floors for the breakdown table. A duration ("22m 57s") must stay on one
+ * line, so a card too narrow for seven columns scrolls sideways instead.
+ */
+const BREAKDOWN_GRID_COLUMNS = `minmax(6rem,1.4fr) repeat(${PCT_COLUMNS.length}, minmax(3.75rem,1fr))`;
+
 interface BreakdownRow {
 	label: string;
 	distribution: DurationPercentiles;
@@ -80,7 +86,7 @@ export const PercentilesCard = memo(function PercentilesCard({
 				<h3 className="text-sm font-semibold" style={{ color: theme.colors.textMain }}>
 					{title}
 				</h3>
-				<span className="text-xs-plus" style={{ color: theme.colors.textDim }}>
+				<span className="text-xs-plus whitespace-nowrap" style={{ color: theme.colors.textDim }}>
 					{hasData
 						? `across ${distribution.count.toLocaleString()} ${unitLabel}`
 						: `no ${unitLabel} in range`}
@@ -110,21 +116,21 @@ export const PercentilesCard = memo(function PercentilesCard({
 								{breakdownLabel}
 							</div>
 							<div
-								className="rounded-md border overflow-hidden"
+								className="rounded-md border overflow-x-auto scrollbar-thin"
 								style={{ borderColor: theme.colors.border }}
 							>
 								{/* header */}
 								<div
-									className="grid items-center px-2 py-1 text-2xs uppercase tracking-wide"
+									className="grid min-w-fit items-center px-2 py-1 text-2xs uppercase tracking-wide"
 									style={{
-										gridTemplateColumns: `minmax(0,1.4fr) repeat(${PCT_COLUMNS.length}, minmax(0,1fr))`,
+										gridTemplateColumns: BREAKDOWN_GRID_COLUMNS,
 										color: theme.colors.textDim,
 										borderBottom: `1px solid ${theme.colors.border}`,
 									}}
 								>
 									<span />
 									{PCT_COLUMNS.map((col) => (
-										<span key={col.key} className="text-right tabular-nums">
+										<span key={col.key} className="text-right tabular-nums whitespace-nowrap">
 											{col.label}
 										</span>
 									))}
@@ -132,9 +138,9 @@ export const PercentilesCard = memo(function PercentilesCard({
 								{visibleBreakdown.map((row, i) => (
 									<div
 										key={row.label}
-										className="grid items-center px-2 py-1 text-xs"
+										className="grid min-w-fit items-center px-2 py-1 text-xs"
 										style={{
-											gridTemplateColumns: `minmax(0,1.4fr) repeat(${PCT_COLUMNS.length}, minmax(0,1fr))`,
+											gridTemplateColumns: BREAKDOWN_GRID_COLUMNS,
 											color: theme.colors.textMain,
 											borderTop: i === 0 ? 'none' : `1px solid ${theme.colors.border}`,
 										}}
@@ -145,7 +151,7 @@ export const PercentilesCard = memo(function PercentilesCard({
 										{PCT_COLUMNS.map((col) => (
 											<span
 												key={col.key}
-												className="text-right tabular-nums"
+												className="text-right tabular-nums whitespace-nowrap"
 												style={{ color: theme.colors.textDim }}
 											>
 												{format(row.distribution[col.key])}

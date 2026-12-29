@@ -45,7 +45,7 @@ export function DirectoryPathField({
 					onFocus={() => setIsFocused(true)}
 					onBlur={() => setIsFocused(false)}
 					placeholder="/path/to/your/project"
-					className="flex-1 px-4 py-3 rounded-lg border text-base outline-none transition-all font-mono"
+					className="flex-1 min-w-0 px-4 py-3 rounded-lg border text-base outline-none transition-all font-mono"
 					style={{
 						backgroundColor: theme.colors.bgMain,
 						borderColor: directoryError
@@ -63,7 +63,7 @@ export function DirectoryPathField({
 					ref={browseButtonRef}
 					onClick={onBrowse}
 					disabled={isBrowsing}
-					className="px-6 py-3 rounded-lg font-medium transition-all flex items-center gap-2 focus:outline-none focus:ring-2 focus:ring-offset-2"
+					className="shrink-0 px-6 phone:px-3 py-3 rounded-lg font-medium transition-all flex items-center gap-2 focus:outline-none focus:ring-2 focus:ring-offset-2"
 					style={{
 						backgroundColor: theme.colors.accent,
 						color: theme.colors.accentForeground,

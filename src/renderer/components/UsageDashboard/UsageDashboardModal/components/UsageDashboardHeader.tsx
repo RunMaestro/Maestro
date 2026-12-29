@@ -108,7 +108,10 @@ export function UsageDashboardHeader({
 			{phone && closeButton}
 
 			<div className={`flex items-center ${phone ? 'basis-full gap-1.5' : 'shrink-0 gap-3'}`}>
-				<div className="relative flex items-center">
+				{/* A native select is as wide as its LONGEST option, and "All Time (since
+				    ...)" is far longer than the one showing. On a phone it takes the row's
+				    leftover width instead, or it pushes Share off the screen. */}
+				<div className={`relative flex items-center ${phone ? 'flex-1 min-w-0' : ''}`}>
 					<Calendar
 						className="w-4 h-4 absolute left-2.5 pointer-events-none"
 						style={{ color: theme.colors.textDim }}
@@ -117,7 +120,7 @@ export function UsageDashboardHeader({
 						value={timeRange}
 						onChange={(event) => onTimeRangeChange(event.target.value as StatsTimeRange)}
 						aria-label="Time range"
-						className="pl-8 pr-6 py-1.5 rounded text-sm border cursor-pointer outline-none appearance-none"
+						className={`pl-8 pr-6 py-1.5 rounded text-sm border cursor-pointer outline-none appearance-none ${phone ? 'w-full min-w-0 truncate' : ''}`}
 						style={{
 							backgroundColor: theme.colors.bgMain,
 							borderColor: theme.colors.border,
@@ -147,7 +150,7 @@ export function UsageDashboardHeader({
 					</div>
 				</div>
 
-				<div className="relative" ref={exportMenuRef}>
+				<div className="relative shrink-0" ref={exportMenuRef}>
 					<button
 						onClick={() => setExportMenuOpen((open) => !open)}
 						className="flex items-center gap-1.5 px-3 py-1.5 rounded text-sm row-hover transition-colors"

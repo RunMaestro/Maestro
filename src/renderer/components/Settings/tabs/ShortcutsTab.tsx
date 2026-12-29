@@ -173,13 +173,13 @@ export function ShortcutsTab({ theme, hasNoAgents, onRecordingChange }: Shortcut
 	const renderShortcutItem = (sc: Shortcut & { isTabShortcut: boolean }) => (
 		<div
 			key={sc.id}
-			className="flex items-center justify-between p-3 rounded border"
+			className="flex phone:flex-wrap items-center justify-between gap-2 p-3 rounded border"
 			style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgMain }}
 		>
 			<span className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
 				{sc.label}
 			</span>
-			<div className="flex items-center gap-1">
+			<div className="flex items-center gap-1 ml-auto">
 				<button
 					onClick={(e) => {
 						setRecordingId(sc.id);
@@ -193,7 +193,7 @@ export function ShortcutsTab({ theme, hasNoAgents, onRecordingChange }: Shortcut
 							handleRecord(e, sc.id, sc.isTabShortcut);
 						}
 					}}
-					className={`px-3 py-1.5 rounded border text-xs font-mono min-w-[80px] text-center transition-colors ${recordingId === sc.id ? 'ring-2' : ''}`}
+					className={`px-3 py-1.5 rounded border text-xs font-mono whitespace-nowrap shrink-0 min-w-[80px] text-center transition-colors ${recordingId === sc.id ? 'ring-2' : ''}`}
 					style={
 						{
 							borderColor: recordingId === sc.id ? theme.colors.accent : theme.colors.border,
@@ -247,7 +247,7 @@ export function ShortcutsTab({ theme, hasNoAgents, onRecordingChange }: Shortcut
 					Note: Most functionality is unavailable until you've created your first agent.
 				</p>
 			)}
-			<div className="flex items-stretch gap-2 mb-3">
+			<div className="flex items-stretch gap-2 mb-3 phone:flex-wrap">
 				<input
 					ref={shortcutsFilterRef}
 					type="text"
@@ -258,7 +258,7 @@ export function ShortcutsTab({ theme, hasNoAgents, onRecordingChange }: Shortcut
 						setShowUnassignedOnly(false);
 					}}
 					placeholder="Filter shortcuts..."
-					className="flex-1 px-3 py-2 rounded border bg-transparent outline-none text-sm"
+					className="flex-1 min-w-0 phone:basis-full px-3 py-2 rounded border bg-transparent outline-none text-sm"
 					style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
 				/>
 				<ShortcutFilterButton
@@ -278,7 +278,7 @@ export function ShortcutsTab({ theme, hasNoAgents, onRecordingChange }: Shortcut
 						}}
 						aria-pressed={showUnassignedOnly}
 						title="Show only actions with no key assigned"
-						className="text-xs px-2 rounded font-medium whitespace-nowrap border"
+						className="text-xs px-2 phone:py-2 rounded font-medium whitespace-nowrap border"
 						style={{
 							backgroundColor: showUnassignedOnly
 								? theme.colors.accentDim

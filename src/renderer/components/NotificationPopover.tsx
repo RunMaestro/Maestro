@@ -3,9 +3,9 @@ import { createPortal } from 'react-dom';
 import { Bell, Volume2, Coffee, MessageSquare, type LucideIcon } from 'lucide-react';
 import type { Theme } from '../types';
 import { ToggleSwitch } from './ui/ToggleSwitch';
+import { useAnchoredMenuPosition } from '../hooks/ui/useAnchoredMenuPosition';
 import { useClickOutside } from '../hooks/ui/useClickOutside';
 import { useEventListener } from '../hooks/utils/useEventListener';
-import { useAnchoredMenuPosition } from '../hooks/ui/useAnchoredMenuPosition';
 import { useSettingsStore } from '../stores/settingsStore';
 import { areToastsEnabled } from '../../shared/toastDuration';
 

@@ -347,7 +347,7 @@ export const QueuedItemsList = memo(
 		return (
 			<>
 				{/* QUEUED separator */}
-				<div className="mx-6 my-3 flex items-center gap-3" data-queued-heading>
+				<div className="mx-6 phone:mx-3 my-3 flex items-center gap-3" data-queued-heading>
 					<div className="flex-1 h-px" style={{ backgroundColor: theme.colors.border }} />
 					<span
 						className="text-xs font-bold tracking-wider uppercase"
@@ -380,7 +380,7 @@ export const QueuedItemsList = memo(
 				)}
 
 				{/* Queued items (wrapped so drop-indicator lines align to the cards) */}
-				<div className={`mx-6 ${QUEUE_PROSE_SCOPE}`} data-queued-list>
+				<div className={`mx-6 phone:mx-3 ${QUEUE_PROSE_SCOPE}`} data-queued-list>
 					<style>{proseStyles}</style>
 					{filteredQueue.map((item, index) => {
 						// Ask for eligibility whenever a handler is wired and the item is
@@ -792,7 +792,9 @@ function QueuedItemRow({
 					isWaitingForConnection ||
 					isAwaitingConsult ||
 					isHeldForRetry) && (
-					<div className={`flex items-center gap-1.5 ${canDrag ? 'pl-4 mb-1.5' : 'mb-1.5'}`}>
+					<div
+						className={`flex flex-wrap items-center gap-1.5 ${canDrag ? 'pl-4 mb-1.5' : 'mb-1.5'}`}
+					>
 						{sender && <OriginHostPill hostname={sender} theme={theme} titlePrefix="Sent from" />}
 						{isHeldForRetry && <HeldForRetryBadge theme={theme} />}
 						{isPaused && !heldTogether && (

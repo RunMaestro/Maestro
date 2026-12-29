@@ -80,7 +80,10 @@ export function YamlTextEditor({
 	);
 
 	return (
-		<div className="flex flex-col gap-3 overflow-hidden" style={{ width: '65%' }}>
+		<div
+			className="flex flex-col gap-3 overflow-hidden phone:!w-full phone:h-[60vh] phone:shrink-0"
+			style={{ width: '65%' }}
+		>
 			<h3
 				className="text-xs font-bold uppercase tracking-wider shrink-0"
 				style={{ color: theme.colors.textDim }}

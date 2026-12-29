@@ -194,7 +194,7 @@ export function GroupChatInfoOverlay({
 		>
 			<div className="space-y-4">
 				{/* Statistics Cards */}
-				<div className="grid grid-cols-3 gap-3">
+				<div className="grid grid-cols-3 phone:grid-cols-2 gap-3">
 					<StatCard
 						theme={theme}
 						icon={Users}
@@ -311,7 +311,7 @@ export function GroupChatInfoOverlay({
 											onOpenModeratorSession?.(groupChat.moderatorSessionId);
 											onClose();
 										}}
-										className="text-sm font-mono truncate text-right hover:underline flex items-center gap-1"
+										className="text-sm font-mono truncate min-w-0 text-right hover:underline flex items-center gap-1"
 										style={{ color: theme.colors.accent }}
 										title="Open moderator session in direct agent view"
 									>
@@ -364,7 +364,7 @@ export function GroupChatInfoOverlay({
 				)}
 
 				<div
-					className="flex-wrap border-t pt-4 flex justify-between"
+					className="border-t pt-4 flex flex-wrap justify-between gap-2 whitespace-nowrap"
 					style={{ borderColor: theme.colors.border }}
 				>
 					<button

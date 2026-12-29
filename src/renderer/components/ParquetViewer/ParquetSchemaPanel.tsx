@@ -66,7 +66,7 @@ export function ParquetSchemaPanel({
 
 	return (
 		<div
-			className="h-full overflow-y-auto shrink-0 select-none"
+			className="h-full overflow-y-auto shrink-0 select-none phone:absolute phone:inset-y-0 phone:left-0 phone:z-10 phone:max-w-[85%]"
 			style={{
 				width: 268,
 				borderRight: `1px solid ${theme.colors.border}`,

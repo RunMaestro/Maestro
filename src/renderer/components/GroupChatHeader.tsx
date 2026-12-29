@@ -8,13 +8,13 @@
  */
 
 import { useRef } from 'react';
-import { Info, Edit2, Columns, DollarSign, StopCircle, Menu } from 'lucide-react';
+import { Info, Edit2, Columns, DollarSign, StopCircle } from 'lucide-react';
 import type { Theme, Shortcut, GroupChatState } from '../types';
 import type { GroupChatViewMode } from '../../shared/groupChatModeratorView';
 import { HoverTooltip } from './ui/HoverTooltip';
 import { SegmentedControl } from './ui/SegmentedControl';
+import { SidebarOpenerButton } from './ui/SidebarOpenerButton';
 import { useSettingsStore } from '../stores/settingsStore';
-import { useUIStore } from '../stores/uiStore';
 import { useOptionalLabelFits } from '../hooks/ui/useOptionalLabelFits';
 import { usePhoneLayout } from '../hooks/ui/useViewportBreakpoint';
 
@@ -81,18 +81,10 @@ export function GroupChatHeader({
 			<div
 				className={`flex items-center gap-2 sm:gap-3 ${isPhone ? 'min-w-0 flex-1' : 'shrink-0'}`}
 			>
-				{isPhone && (
-					<button
-						type="button"
-						onClick={() => useUIStore.getState().setLeftSidebarOpen(true)}
-						className="flex items-center justify-center w-9 h-9 rounded shrink-0 hover:bg-[var(--bg-hover-wash)]"
-						style={{ color: theme.colors.textDim }}
-						aria-label="Show agents sidebar"
-						title="Show agents sidebar"
-					>
-						<Menu className="w-4 h-4" />
-					</button>
-				)}
+				{/* `contents` keeps the wrapper out of the row; a phone gets a 36px target. */}
+				<span className="contents phone:[&>button]:p-2.5">
+					<SidebarOpenerButton theme={theme} />
+				</span>
 				{(isPhone || nameFits) && (
 					<h1
 						className={`${isPhone ? 'text-sm truncate min-w-0 flex-1' : 'text-lg shrink-0 whitespace-nowrap'} font-semibold cursor-pointer hover:opacity-80`}
@@ -129,7 +121,7 @@ export function GroupChatHeader({
 			  a centered third zone between two `flex-1` sides, which reserved half
 			  the free space just to keep it centered.
 			*/}
-			<div className="flex items-center gap-2 shrink-0">
+			<div className="flex items-center gap-2 phone:gap-1 shrink-0">
 				<SegmentedControl<GroupChatViewMode>
 					value={moderatorOnly ? 'moderator' : 'team'}
 					onChange={(next) => {
@@ -166,9 +158,10 @@ export function GroupChatHeader({
 							border: `1px solid ${theme.colors.error}40`,
 						}}
 						title="Stop all moderator and participant activity"
+						aria-label="Stop All"
 					>
 						<StopCircle className="w-3.5 h-3.5" />
-						Stop All
+						<span className="phone:hidden">Stop All</span>
 					</button>
 				)}
 				<span
@@ -183,7 +176,7 @@ export function GroupChatHeader({
 				{/* Total cost pill - only show when enabled and there's a cost */}
 				{showSessionCostPill && totalCost !== undefined && totalCost > 0 && (
 					<span
-						className="flex items-center gap-1 text-xs px-2 py-0.5 rounded-full whitespace-nowrap shrink-0"
+						className="flex items-center gap-1 text-xs px-2 py-0.5 rounded-full whitespace-nowrap shrink-0 phone:hidden"
 						style={{
 							backgroundColor: `${theme.colors.success}20`,
 							color: theme.colors.success,

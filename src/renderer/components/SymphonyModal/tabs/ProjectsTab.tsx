@@ -64,8 +64,8 @@ export const ProjectsTab = memo(function ProjectsTab({
 					backgroundColor: theme.colors.bgMain,
 				}}
 			>
-				<div className="flex items-center gap-4">
-					<div className="relative flex-1 max-w-xs">
+				<div className="flex items-center gap-4 phone:flex-wrap phone:gap-2">
+					<div className="relative flex-1 max-w-xs phone:basis-full phone:max-w-none">
 						<Search
 							className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4"
 							style={{ color: theme.colors.textDim }}
@@ -107,7 +107,7 @@ export const ProjectsTab = memo(function ProjectsTab({
 								<button
 									key={cat}
 									onClick={() => onCategoryChange(cat)}
-									className={`px-3 py-1.5 rounded text-sm transition-colors flex items-center gap-1 ${
+									className={`px-3 py-1.5 rounded text-sm transition-colors flex items-center gap-1 whitespace-nowrap ${
 										selectedCategory === cat ? 'font-semibold' : ''
 									}`}
 									style={{
@@ -132,7 +132,7 @@ export const ProjectsTab = memo(function ProjectsTab({
 			{/* Repository grid */}
 			<div className="flex-1 overflow-y-auto p-4" style={{ backgroundColor: theme.colors.bgMain }}>
 				{isLoading ? (
-					<div className="grid grid-cols-3 gap-4">
+					<div className="grid grid-cols-3 phone:grid-cols-1 gap-4">
 						{SKELETON_IDS.map((skeletonId) => (
 							<RepositoryTileSkeleton key={skeletonId} theme={theme} />
 						))}
@@ -163,7 +163,7 @@ export const ProjectsTab = memo(function ProjectsTab({
 					<div
 						ref={tileGridRef}
 						tabIndex={0}
-						className="grid grid-cols-3 gap-4 outline-none"
+						className="grid grid-cols-3 phone:grid-cols-1 gap-4 outline-none"
 						role="grid"
 						aria-label="Repository tiles"
 					>

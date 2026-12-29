@@ -325,7 +325,7 @@ export function DraftMessagesModal({ theme, onClose }: DraftMessagesModalProps) 
 	);
 
 	const footer = (
-		<div className="w-full flex items-center justify-between gap-4">
+		<div className="w-full flex items-center justify-between gap-4 phone:gap-2 whitespace-nowrap">
 			<div className="min-w-0">
 				<div className="text-sm" style={{ color: theme.colors.textMain }}>
 					{visibleSelected.length} of {visible.length} selected

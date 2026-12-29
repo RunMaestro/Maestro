@@ -384,7 +384,7 @@ export function QueuedItemEditModal({
 					    pills right-justified. Same pills as the composer, so the options,
 					    styling and menu behaviour cannot drift. The pills render nothing
 					    when the provider offers neither, which leaves the button alone. */}
-					<div className="flex items-center gap-2 mt-3">
+					<div className="flex flex-wrap items-center gap-2 mt-3">
 						{allowImages && (
 							<button
 								type="button"

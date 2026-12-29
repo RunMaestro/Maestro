@@ -74,10 +74,10 @@ export interface MetaFieldProps {
 
 export const MetaField = memo(function MetaField({ label, value, theme, mono }: MetaFieldProps) {
 	return (
-		<span className="inline-flex items-baseline gap-1">
+		<span className="inline-flex items-baseline gap-1 min-w-0 max-w-full">
 			<span style={{ color: theme.colors.textDim }}>{label}:</span>
 			<span
-				className={mono ? 'font-mono' : ''}
+				className={mono ? 'font-mono min-w-0 break-all' : 'min-w-0'}
 				style={{ color: theme.colors.textMain }}
 				title={value}
 			>

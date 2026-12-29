@@ -46,7 +46,7 @@ export function EditorHeader({
 
 	return (
 		<>
-			<div className="flex items-center justify-center gap-3 mb-2">
+			<div className="flex phone:flex-wrap items-center justify-center gap-3 phone:gap-2 mb-2">
 				<DocumentSelector
 					documents={documents}
 					selectedIndex={selectedDocIndex}

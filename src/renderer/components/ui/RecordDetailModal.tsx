@@ -417,6 +417,7 @@ export function RecordDetailModal({
 
 				{/* Keyboard legend */}
 				<div
+					data-shortcut-hint=""
 					className="px-4 py-2 border-t shrink-0 flex items-center gap-4"
 					style={{ borderColor: theme.colors.border }}
 				>
