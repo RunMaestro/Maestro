@@ -49,7 +49,14 @@ import { drainTurnUsage, turnUsageStatsFields } from '../../../../shared/turnUsa
 import { getAutorunSynopsisPrompt } from './helpers/autorunSynopsisPrompt';
 import { releaseMentionHandoff } from '../../../services/crossAgentHandoff';
 import { useOwnedSessionGate, useOwnedSideEffectGate } from './useOwnedSessionGate';
-import type { LogEntry, QueuedItem, Session, SessionState, UsageStats } from '../../../types';
+import type {
+	AITab,
+	LogEntry,
+	QueuedItem,
+	Session,
+	SessionState,
+	UsageStats,
+} from '../../../types';
 import type { UseAgentListenersDeps, ToolProgressState } from './types';
 
 export interface UseAgentExitListenerDeps {
@@ -62,6 +69,47 @@ export interface UseAgentExitListenerDeps {
 	activeHiddenToolRef: React.RefObject<
 		Map<string, { toolName: string; toolState?: ToolProgressState }>
 	>;
+}
+
+/**
+ * Dequeue the item the post-reducer dispatch will spawn (`queuedItemToProcess`) and
+ * mark its target tab busy, in lockstep with that spawn. Without this the item stays
+ * queued and the deferred dispatch sends it again. `orphans` is the parked list as the
+ * caller leaves it after this exit. Returns undefined when that dispatch is not
+ * this state's to make.
+ */
+function dispatchSelectedQueueItem(
+	s: Session,
+	orphans: AITab[],
+	selectedItemId: string | undefined
+): Session | undefined {
+	const { item: next, remaining } = takeNextRunnableQueueItem(s.executionQueue);
+	if (!selectedItemId || !next || next.id !== selectedItemId) return undefined;
+	const target = resolveQueuedItemTarget(
+		{ ...s, orphanedThinkingTabs: orphans.length > 0 ? orphans : undefined },
+		next
+	);
+	if (!target) return undefined;
+	return {
+		...s,
+		aiTabs: s.aiTabs.map((tab) =>
+			tab.id === target.tabId ? markTabRunningQueuedItem(tab, next, s) : tab
+		),
+		orphanedThinkingTabs:
+			orphans.length > 0
+				? orphans.map((tab) =>
+						tab.id === target.tabId
+							? { ...markTabRunningQueuedItem(tab, next, s), agentError: undefined }
+							: tab
+					)
+				: undefined,
+		executionQueue: remaining,
+		state: 'busy' as SessionState,
+		busySource: 'ai',
+		thinkingStartTime: Date.now(),
+		currentCycleTokens: 0,
+		currentCycleBytes: 0,
+	};
 }
 
 export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
@@ -443,10 +491,14 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 						// against this same orphan tab id.
 						const updatedOrphans = s.orphanedThinkingTabs.map((tab, i) => {
 							if (i !== orphanIndex) return tab;
+							// The follow-up starts a new turn, so the error the closed tab was
+							// left with no longer describes it. Nothing else clears it: the
+							// data listener only reaches tabs in aiTabs.
 							const refreshed = {
 								...tab,
 								state: 'busy' as const,
 								thinkingStartTime: Date.now(),
+								agentError: undefined,
 							};
 							// Record the queued user message on the orphan's own log so a
 							// later restore shows the background conversation. (The streamed
@@ -489,6 +541,15 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 								? { ...tab, state: 'idle' as const, thinkingStartTime: undefined }
 								: tab
 						);
+						// The item the post-reducer dispatch spawns can belong to another tab queued
+						// behind this one. Dequeue it here, as the retire path below does, or it is
+						// sent twice.
+						const dispatched = dispatchSelectedQueueItem(
+							s,
+							updatedOrphans,
+							queuedItemToProcess?.item.id
+						);
+						if (dispatched) return dispatched;
 						const anyAiTabStillBusy = s.aiTabs?.some((tab) => tab.state === 'busy') ?? false;
 						return {
 							...s,
@@ -512,46 +573,13 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 					// (an invisible turn whose reply never routes to a tab). Gating on
 					// queuedItemToProcess keeps the reducer and the spawn perfectly in sync.
 					const orphansWithoutExited = s.orphanedThinkingTabs.filter((_, i) => i !== orphanIndex);
-					const { item: nextRunnable, remaining: remainingAfterNext } = takeNextRunnableQueueItem(
-						s.executionQueue
-					);
-					const dispatchesNext =
-						!!queuedItemToProcess &&
-						!!nextRunnable &&
-						queuedItemToProcess.item.id === nextRunnable.id;
 
-					if (dispatchesNext && nextRunnable) {
-						// Resolve against the session WITHOUT the just-retired orphan so the
-						// target is the item's real owner (another aiTab or another
-						// still-draining orphan); we already know it isn't this orphan.
-						const sessionAfterRetire: Session = {
-							...s,
-							orphanedThinkingTabs: orphansWithoutExited,
-						};
-						const target = resolveQueuedItemTarget(sessionAfterRetire, nextRunnable);
-						if (target) {
-							return {
-								...s,
-								aiTabs: s.aiTabs.map((tab) =>
-									tab.id === target.tabId ? markTabRunningQueuedItem(tab, nextRunnable, s) : tab
-								),
-								orphanedThinkingTabs:
-									orphansWithoutExited.length > 0
-										? orphansWithoutExited.map((tab) =>
-												tab.id === target.tabId
-													? markTabRunningQueuedItem(tab, nextRunnable, s)
-													: tab
-											)
-										: undefined,
-								executionQueue: remainingAfterNext,
-								state: 'busy' as SessionState,
-								busySource: 'ai',
-								thinkingStartTime: Date.now(),
-								currentCycleTokens: 0,
-								currentCycleBytes: 0,
-							};
-						}
-					}
+					const dispatched = dispatchSelectedQueueItem(
+						s,
+						orphansWithoutExited,
+						queuedItemToProcess?.item.id
+					);
+					if (dispatched) return dispatched;
 
 					// Nothing to dispatch - retire the orphan and recompute thinking state.
 					const anyAiTabStillBusy = s.aiTabs?.some((tab) => tab.state === 'busy') ?? false;

@@ -1430,8 +1430,11 @@ function clearTabAgentError(sessionId: string, tabId: string, retriedMessage: st
 		...s,
 		// The blocking session-level error state belongs to the modal path; a
 		// recovered outage never entered it, but clear it defensively so a stale
-		// banner can't outlive the outage that raised it.
-		...(s.state === 'error' ? { state: 'idle' as const, agentError: undefined } : {}),
+		// banner can't outlive the outage that raised it. Only when this tab owns
+		// it: a parked tab's recovery must not clear another tab's error.
+		...(s.state === 'error' && s.agentErrorTabId === tabId
+			? { state: 'idle' as const, agentError: undefined }
+			: {}),
 		aiTabs: s.aiTabs.map(withoutError),
 		...(s.orphanedThinkingTabs && {
 			orphanedThinkingTabs: s.orphanedThinkingTabs.map(withoutError),
