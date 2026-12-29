@@ -27,8 +27,9 @@ vi.mock('../../../main/local-models/system-one/agent-service', () => ({
 }));
 
 import { askCueSecondOpinion } from '../../../main/local-models/cue-second-opinion';
+import { JEV_CLOUD_BASE_URL } from '../../../shared/local-models/system-one';
 
-const JEV = { id: 'jev-cloud' };
+const JEV = { id: 'jev-cloud', engine: { baseUrl: JEV_CLOUD_BASE_URL } };
 const REQUEST = {
 	text: 'Approve this.',
 	event: { type: 'github.issue' as const, payload: { url: 'https://github.com/a/b/issues/1' } },
