@@ -827,8 +827,6 @@ async function validateTask(
 	const commitBaseBranch = afterCommitInfo.baseBranch ?? beforeCommitInfo.baseBranch;
 	const commitRepo = afterCommitInfo.repo ?? beforeCommitInfo.repo;
 	const now = Date.now();
-	const persistedBaseline =
-		baselineObservation && !('observed' in baselineObservation) ? baselineObservation : undefined;
 	const applyValidationPatch = (current: typeof run) => {
 		const reviewRequired = Boolean(options?.reviewRequired || current.metadata?.reviewRequired);
 		const priorReviewedCommit =
@@ -861,9 +859,6 @@ async function validateTask(
 			validatedCommit: verifiedCleanCommit,
 			reviewedCommit: nextReviewedCommit,
 			...(reviewRequired ? { reviewRequired: true, reviewStatus: nextReviewStatus } : {}),
-			...(persistedBaseline && !current.metadata?.validationBaseline
-				? { validationBaseline: persistedBaseline }
-				: {}),
 			newFailures:
 				verdict === 'verified'
 					? undefined
@@ -1579,14 +1574,16 @@ function upsertPianolaTaskRun(
 			},
 		},
 	});
-	const saved =
-		updateAgentRun(runId, (existing) => buildRun(existing)) ?? upsertAgentRun(buildRun(undefined));
+	if (!updateAgentRun(runId, (existing) => buildRun(existing))) {
+		upsertAgentRun(buildRun(undefined));
+	}
+	// Omit `status` from the event so appending the audit trail in a second lock
+	// transaction cannot replay an older status over a concurrent terminal merge.
 	appendAgentRunEvent({
 		id: `evt_${runId}_${eventType}_${now}`,
 		runId,
 		timestamp: now,
 		type: eventType,
-		status: saved.status,
 		message: task.title,
 		data: { planId, taskId: task.id },
 	});
@@ -2041,9 +2038,10 @@ export async function pianolaOrchestrate(
 		return;
 	}
 	const reviewCandidates = resolvedReviewers.candidates;
-	const baselineByKey = new Map<string, PianolaValidationBaseline>();
 	// Include task.id so each task captures its own baseline on a shared checkout;
 	// if task 1 fixes failure A and task 2 reintroduces A, task 2 still catches it.
+	// Store the baseline solely on `task.validationBaseline` so `revisePlanTask`
+	// cleanly invalidates it across both long-running loops and `--once` invocations.
 	const baselineKeyFor = (task: PianolaTask): string | null =>
 		task.validation
 			? `${task.id}::${checkoutKey(task.validation.target)}::${task.validation.command.join('\0')}`
@@ -2053,52 +2051,21 @@ export async function pianolaOrchestrate(
 		task: PianolaTask,
 		expectedKey: string | null
 	): PianolaValidationBaseline | undefined => {
-		// Primary home: persisted directly on the plan task (no synthetic AgentRun needed).
 		const fromTask = parsePersistedValidationBaseline(task.validationBaseline);
 		if (fromTask && (!expectedKey || !fromTask.key || fromTask.key === expectedKey)) {
 			return fromTask;
 		}
-		// Back-compat fallback for runs that already persisted validationBaseline in AgentRun metadata.
-		const candidateRunIds = [
-			...new Set([
-				resolvePianolaRunId(plan.id, task),
-				...(task.runId ? [task.runId] : []),
-				pianolaTaskAgentRunId(plan.id, task.id),
-			]),
-		];
-		for (const candidateRunId of candidateRunIds) {
-			const persisted = parsePersistedValidationBaseline(
-				getAgentRun(candidateRunId)?.metadata?.validationBaseline
-			);
-			if (!persisted) continue;
-			if (expectedKey && persisted.key && persisted.key !== expectedKey) continue;
-			return persisted;
-		}
 		return undefined;
 	};
-
-	// Hydrate persisted baselines only when --baseline is active so resuming
-	// without --baseline restores normal strict validation.
-	if (options.baseline) {
-		for (const existingTask of plan.tasks) {
-			const key = baselineKeyFor(existingTask);
-			if (!key || baselineByKey.has(key)) continue;
-			const persisted = readPersistedBaselineForTask(existingTask, key);
-			if (persisted) baselineByKey.set(key, persisted);
-		}
-	}
 
 	const captureBaselineIfEnabled = async (
 		task: PianolaTask
 	): Promise<PianolaValidationBaseline | undefined> => {
-		if (!options.baseline || !task.validation) return undefined;
+		if (!options.baseline || !task.validation || programPausedNow()) return undefined;
 		const key = baselineKeyFor(task);
 		if (!key) return undefined;
-		const existing = baselineByKey.get(key) ?? readPersistedBaselineForTask(task, key);
-		if (existing) {
-			baselineByKey.set(key, existing);
-			return existing;
-		}
+		const existing = readPersistedBaselineForTask(task, key);
+		if (existing) return existing;
 		try {
 			const owners =
 				sessionsCache?.owners &&
@@ -2121,9 +2088,7 @@ export async function pianolaOrchestrate(
 			});
 			if (preflight.verdict === 'failed') return undefined;
 			const obs = await runSandbox(task, trustedRoot);
-			const summary = summarizeValidationBaseline(task.validation, obs, key);
-			baselineByKey.set(key, summary);
-			return summary;
+			return summarizeValidationBaseline(task.validation, obs, key);
 		} catch (error) {
 			console.error(
 				`[orchestrator] baseline capture skipped: ${error instanceof Error ? error.message : String(error)}`
@@ -2342,9 +2307,9 @@ export async function pianolaOrchestrate(
 				};
 			}
 		},
+		captureBaseline: captureBaselineIfEnabled,
 		dispatch: async (task, agentId) => {
 			if (programPausedNow()) return { success: false, error: 'program paused' };
-			const capturedBaseline = await captureBaselineIfEnabled(task);
 			let context = '';
 			try {
 				const packet = await requestPianolaMemory<MemoryPacket>({
@@ -2400,7 +2365,6 @@ export async function pianolaOrchestrate(
 				tabId,
 				error: res.error,
 				deliveryUncertain: !res.success && !UNDISPATCHED_CODES.has(res.code ?? ''),
-				...(capturedBaseline ? { validationBaseline: capturedBaseline } : {}),
 			};
 		},
 		persist: (p) => {
@@ -2424,15 +2388,9 @@ export async function pianolaOrchestrate(
 				: undefined;
 			if (program?.charter.validationRequired === false)
 				return { verdict: 'verified', reason: 'Validation not required by program charter' };
-			let baselineObs: PianolaValidationBaseline | undefined;
-			if (options.baseline) {
-				const key = baselineKeyFor(task);
-				baselineObs =
-					(key ? baselineByKey.get(key) : undefined) ?? readPersistedBaselineForTask(task, key);
-				if (key && baselineObs && !baselineByKey.has(key)) {
-					baselineByKey.set(key, baselineObs);
-				}
-			}
+			const baselineObs = options.baseline
+				? readPersistedBaselineForTask(task, baselineKeyFor(task))
+				: undefined;
 			const { verdict, reason } = await validateTask(
 				plan.id,
 				task,

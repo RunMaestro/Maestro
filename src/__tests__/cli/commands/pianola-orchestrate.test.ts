@@ -639,9 +639,12 @@ describe('pianolaOrchestrate - iteration error resilience', () => {
 			expect.objectContaining({
 				runId: 'captured:task-1',
 				type: 'pianola.dispatched',
-				status: 'running',
 			})
 		);
+		const dispatchedEvent = appendAgentRunEventMock.mock.calls.find(
+			(call) => call[0]?.type === 'pianola.dispatched'
+		)?.[0];
+		expect(dispatchedEvent).not.toHaveProperty('status');
 	});
 
 	it('starts a fresh dispatch with no checks or reviews from the previous attempt', async () => {
@@ -1430,14 +1433,16 @@ describe('pianola validate CLI', () => {
 
 			let capturedVerdictWithFlag: string | undefined;
 			let secondTaskVerdictWithFlag: string | undefined;
-			let dispatchedBaseline: PianolaTask['validationBaseline'];
+			let capturedThirdBaseline: PianolaTask['validationBaseline'];
+			let revisedTaskVerdictAfterStaleRunMetadata: string | undefined;
+			let revisedCapturedBaseline: PianolaTask['validationBaseline'];
 			runIterationMock.mockImplementationOnce(
 				async (state: OrchestratorState, deps: OrchestratorDeps) => {
 					const res = await deps.validate!(taskWithUuid);
 					capturedVerdictWithFlag = res.verdict;
 					const secondRes = await deps.validate!(secondTaskSameCheckout);
 					secondTaskVerdictWithFlag = secondRes.verdict;
-					// Dispatching task-3 with --baseline returns validationBaseline without creating a synthetic running AgentRun
+					// Capturing baseline for task-3 with --baseline returns validationBaseline without creating a synthetic running AgentRun
 					const thirdTask: PianolaTask = {
 						id: 'task-3',
 						title: 'Task 3',
@@ -1448,9 +1453,40 @@ describe('pianola validate CLI', () => {
 						validation: { command: ['npm', 'test'], target: dir },
 					};
 					upsertAgentRunMock.mockClear();
-					vi.mocked(runDispatch).mockResolvedValueOnce({ success: true, tabId: 'tab-3' } as never);
-					const dispatchRes = await deps.dispatch(thirdTask, 'agent-3');
-					dispatchedBaseline = dispatchRes.validationBaseline;
+					capturedThirdBaseline = await deps.captureBaseline!(thirdTask);
+
+					// Revising task-1 clears task.validationBaseline. Even in the same orchestrator
+					// process and even if an AgentRun still carries stale metadata.validationBaseline,
+					// validate and captureBaseline must NOT reuse the pre-revision baseline.
+					runsById.set('captured-uuid-99', {
+						...(runsById.get('captured-uuid-99') ?? {
+							id: 'captured-uuid-99',
+							createdAt: 1000,
+							updatedAt: 1000,
+							provider: 'claude-code',
+							status: 'completed',
+							artifacts: [],
+							touchedFiles: [],
+							checks: [],
+							reviews: [],
+						}),
+						metadata: {
+							...(runsById.get('captured-uuid-99')?.metadata ?? {}),
+							validationBaseline: taskWithUuid.validationBaseline,
+						},
+					});
+					const revisedTask: PianolaTask = {
+						...taskWithUuid,
+						validationBaseline: undefined,
+					};
+					const revisedVal = await deps.validate!(revisedTask);
+					revisedTaskVerdictAfterStaleRunMetadata = revisedVal.verdict;
+					// Change runner output to pass so fresh capture after revision proves a new baseline is captured
+					fs.writeFileSync(
+						runner,
+						'console.log(JSON.stringify({observed:true,returncode:0,stdout:"all green",stderr:"",timedOut:false,error:null}))'
+					);
+					revisedCapturedBaseline = await deps.captureBaseline!(revisedTask);
 					return {
 						state,
 						done: true,
@@ -1474,11 +1510,19 @@ describe('pianola validate CLI', () => {
 			expect(capturedVerdictWithFlag).toBe('verified');
 			// A second task on the same checkout must NOT reuse task-1's baseline
 			expect(secondTaskVerdictWithFlag).toBe('failed');
-			expect(dispatchedBaseline).toMatchObject({
+			expect(capturedThirdBaseline).toMatchObject({
 				verdict: 'failed',
 				failureLines: ['FAIL src/legacy.test.ts ()'],
 			});
 			expect(runsById.has('pianola:plan-1:task-3')).toBe(false);
+			// validateTask no longer duplicates validationBaseline into AgentRun metadata
+			expect(runsById.get('captured-uuid-99')?.checks).toBeDefined();
+			// Revised task must not reuse pre-revision baseline from memory or AgentRun metadata
+			expect(revisedTaskVerdictAfterStaleRunMetadata).toBe('failed');
+			expect(revisedCapturedBaseline).toMatchObject({
+				verdict: 'verified',
+				failureLines: [],
+			});
 		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
 		}
@@ -1556,6 +1600,8 @@ describe('pianola validate CLI', () => {
 			let afterValidate: AgentRun | undefined;
 			let reviewVerdictAfterDrift: string | undefined;
 			let reviewReasonAfterDrift: string | undefined;
+			let reviewVerdictNoCheckout: string | undefined;
+			let reviewReasonNoCheckout: string | undefined;
 			let mergeRes: { merged: boolean; error?: string } | undefined;
 			let mergeUpdateCalls: AgentRun[] = [];
 			runIterationMock.mockImplementationOnce(
@@ -1577,6 +1623,15 @@ describe('pianola validate CLI', () => {
 					const revRes = await deps.review!(programTaskNoCwd);
 					reviewVerdictAfterDrift = revRes.verdict;
 					reviewReasonAfterDrift = revRes.reason;
+
+					// Step 3b: independent review with neither cwd nor validation.target must NOT fall back to process.cwd()
+					const revNoCheckout = await deps.review!({
+						...taskWithValidation,
+						cwd: undefined,
+						validation: undefined,
+					});
+					reviewVerdictNoCheckout = revNoCheckout.verdict;
+					reviewReasonNoCheckout = revNoCheckout.reason;
 
 					// Step 4: simulate a concurrent merge on the run; requestMerge reaches the guarded update
 					// (pianolaAutoFixEnabled=true) and must NOT overwrite status='merged' with 'skipped'
@@ -1623,6 +1678,8 @@ describe('pianola validate CLI', () => {
 			expect(afterValidate?.metadata?.reviewedCommit).toBeUndefined();
 			expect(reviewVerdictAfterDrift).toBe('unavailable');
 			expect(reviewReasonAfterDrift).toMatch(/does not match the commit verified by validation/i);
+			expect(reviewVerdictNoCheckout).toBe('unavailable');
+			expect(reviewReasonNoCheckout).toMatch(/clean git repository with a committed HEAD/i);
 			expect(mergeRes?.error).toMatch(/merge path not available/i);
 			expect(mergeUpdateCalls).toContainEqual(
 				expect.objectContaining({
@@ -1633,6 +1690,13 @@ describe('pianola validate CLI', () => {
 			);
 			// Both requestMerge and post-iteration recordPianolaAgentRunProgress must preserve merged status & outcome
 			expect(runsById.get('pianola:plan-1:task-1')?.status).toBe('merged');
+			// upsertPianolaTaskRun must omit `status` from the follow-up event so it cannot overwrite a concurrent merge
+			const completedEvent = appendAgentRunEventMock.mock.calls.find(
+				(call) =>
+					call[0]?.runId === 'pianola:plan-1:task-1' && call[0]?.type === 'pianola.completed'
+			)?.[0];
+			expect(completedEvent).toBeDefined();
+			expect(completedEvent).not.toHaveProperty('status');
 			expect(runsById.get('pianola:plan-1:task-1')?.merge?.status).toBe('merged');
 		} finally {
 			process.env.PATH = prevPath;
@@ -2302,10 +2366,13 @@ describe('pianolaOrchestrate with Grok tasks', () => {
 			expect.objectContaining({
 				runId,
 				type: 'pianola.failed',
-				status: 'failed',
 				data: { planId: 'grok-plan', taskId: 'g1' },
 			})
 		);
+		const failedEvent = appendAgentRunEventMock.mock.calls.find(
+			(call) => call[0]?.runId === runId && call[0]?.type === 'pianola.failed'
+		)?.[0];
+		expect(failedEvent).not.toHaveProperty('status');
 	});
 
 	it('binds a Grok task to the run the desktop captured for its session', async () => {

@@ -314,20 +314,62 @@ export async function mergeReviewedRun(
 	const priorDetachedHead =
 		priorHeadRes && priorHeadRes.exitCode === 0 ? priorHeadRes.stdout.trim() : '';
 
-	const restorePriorCheckout = async (): Promise<void> => {
+	const describeCurrentHead = async (): Promise<string> => {
+		const currentBranch = await readCurrentLocalBranch();
+		if (currentBranch) return `branch "${currentBranch}"`;
+		const headRes = await gitLocal(mergeDir, ['rev-parse', '--short', 'HEAD']);
+		if (headRes.exitCode === 0 && headRes.stdout.trim()) {
+			return `detached HEAD (${headRes.stdout.trim()})`;
+		}
+		return 'detached HEAD';
+	};
+
+	const restorePriorCheckout = async (): Promise<string | null> => {
 		if (priorBranch) {
 			const nowBranch = await readCurrentLocalBranch();
 			if (nowBranch !== priorBranch) {
-				await gitLocal(mergeDir, ['switch', priorBranch]);
+				const switchRes = await gitLocal(mergeDir, ['switch', priorBranch]);
+				if (switchRes.exitCode !== 0) {
+					const detail = [switchRes.stderr.trim(), switchRes.stdout.trim()]
+						.filter(Boolean)
+						.join(' ');
+					const currentHead = await describeCurrentHead();
+					return `Could not restore branch "${priorBranch}" (checkout remains on ${currentHead})${detail ? `: ${detail}` : ''}`;
+				}
 			}
 		} else if (priorDetachedHead) {
 			const nowHeadRes = await gitLocal(mergeDir, ['rev-parse', 'HEAD']);
 			const nowHead = nowHeadRes.exitCode === 0 ? nowHeadRes.stdout.trim() : '';
 			const nowBranch = await readCurrentLocalBranch();
 			if (nowBranch || nowHead !== priorDetachedHead) {
-				await gitLocal(mergeDir, ['switch', '--detach', priorDetachedHead]);
+				const switchRes = await gitLocal(mergeDir, ['switch', '--detach', priorDetachedHead]);
+				if (switchRes.exitCode !== 0) {
+					const detail = [switchRes.stderr.trim(), switchRes.stdout.trim()]
+						.filter(Boolean)
+						.join(' ');
+					const currentHead = await describeCurrentHead();
+					return `Could not restore detached HEAD ${priorDetachedHead.slice(0, 12)} (checkout remains on ${currentHead})${detail ? `: ${detail}` : ''}`;
+				}
 			}
 		}
+		return null;
+	};
+
+	const abortMergeAndRestore = async (): Promise<string[]> => {
+		const notes: string[] = [];
+		const mergeHeadRes = await gitLocal(mergeDir, ['rev-parse', '--verify', '-q', 'MERGE_HEAD']);
+		if (mergeHeadRes.exitCode === 0) {
+			const abortRes = await gitLocal(mergeDir, ['merge', '--abort']);
+			if (abortRes.exitCode !== 0) {
+				const detail = [abortRes.stderr.trim(), abortRes.stdout.trim()].filter(Boolean).join(' ');
+				notes.push(`git merge --abort failed${detail ? `: ${detail}` : ''}`);
+			}
+		}
+		if (switchedToBase) {
+			const restoreErr = await restorePriorCheckout();
+			if (restoreErr) notes.push(restoreErr);
+		}
+		return notes;
 	};
 
 	let switchedToBase = false;
@@ -336,11 +378,16 @@ export async function mergeReviewedRun(
 		if (checkoutRes.exitCode !== 0) {
 			// A post-checkout hook can exit nonzero after Git has already switched HEAD;
 			// inspect and restore the prior branch/detached HEAD before reporting failure.
-			await restorePriorCheckout();
+			const restoreErr = await restorePriorCheckout();
 			return {
 				ok: false,
 				status: 'failed',
-				error: `Could not switch to base branch "${baseBranch}": ${checkoutRes.stderr.trim()}`,
+				error: [
+					`Could not switch to base branch "${baseBranch}": ${checkoutRes.stderr.trim()}`,
+					restoreErr,
+				]
+					.filter(Boolean)
+					.join('; '),
 			};
 		}
 		switchedToBase = true;
@@ -350,14 +397,19 @@ export async function mergeReviewedRun(
 	// a post-checkout hook can switch HEAD elsewhere and still exit 0.
 	const activeBeforeMerge = await readCurrentLocalBranch();
 	if (activeBeforeMerge !== baseBranch) {
-		await restorePriorCheckout();
+		const restoreErr = await restorePriorCheckout();
 		return {
 			ok: false,
 			status: 'failed',
 			reviewedCommit,
 			branch,
 			baseBranch,
-			error: `Expected base branch "${baseBranch}" before merge, found "${activeBeforeMerge || 'detached HEAD'}".`,
+			error: [
+				`Expected base branch "${baseBranch}" before merge, found "${activeBeforeMerge || 'detached HEAD'}".`,
+				restoreErr,
+			]
+				.filter(Boolean)
+				.join('; '),
 		};
 	}
 
@@ -406,10 +458,7 @@ export async function mergeReviewedRun(
 				baseBranch,
 			};
 		}
-		await gitLocal(mergeDir, ['merge', '--abort']);
-		if (switchedToBase) {
-			await restorePriorCheckout();
-		}
+		const cleanupNotes = await abortMergeAndRestore();
 		const combined = [mergeRes.stdout.trim(), mergeRes.stderr.trim()].filter(Boolean).join('\n');
 		const detail = combined.slice(0, 400);
 		return {
@@ -418,23 +467,23 @@ export async function mergeReviewedRun(
 			reviewedCommit,
 			branch,
 			baseBranch,
-			error: detail || 'git merge failed',
+			error: [detail || 'git merge failed', ...cleanupNotes].join('; '),
 		};
 	}
 
 	const verified = await verifyCompletedMerge();
 	if (!verified.completed || !verified.mergeCommit) {
-		await gitLocal(mergeDir, ['merge', '--abort']);
-		if (switchedToBase) {
-			await restorePriorCheckout();
-		}
+		const cleanupNotes = await abortMergeAndRestore();
 		return {
 			ok: false,
 			status: 'failed',
 			reviewedCommit,
 			branch,
 			baseBranch,
-			error: 'Git merge did not produce a completed merge commit on the base branch.',
+			error: [
+				'Git merge did not produce a completed merge commit on the base branch.',
+				...cleanupNotes,
+			].join('; '),
 		};
 	}
 	return {

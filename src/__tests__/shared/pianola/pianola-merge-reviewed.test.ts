@@ -346,4 +346,44 @@ describe('pianola-merge-reviewed', () => {
 		}).trim();
 		expect(fullRef).toBe('refs/heads/feat/work');
 	});
+
+	it('reports failed merge abort and failed branch restore with current branch when index.lock blocks cleanup', async () => {
+		const { dir, reviewedCommit } = createTempRepo();
+		// Create a conflicting edit on main, then switch back to feat/work so merge switches to main first
+		fs.writeFileSync(path.join(dir, 'feature.txt'), 'conflicting main edit\n');
+		execFileSync('git', ['add', '.'], { cwd: dir, stdio: 'ignore' });
+		execFileSync('git', ['commit', '-m', 'conflicting main'], { cwd: dir, stdio: 'ignore' });
+		execFileSync('git', ['checkout', 'feat/work'], { cwd: dir, stdio: 'ignore' });
+
+		const indexLockPath = path.join(dir, '.git', 'index.lock');
+		try {
+			const res = await mergeReviewedRun(makeEligibleRun(dir, reviewedCommit), {
+				gitRunner: async (cwd, args) => {
+					// Run the real conflicting merge so MERGE_HEAD is created on main, then hold index.lock
+					// so `git merge --abort` fails and `git switch feat/work` refuses while merging.
+					let stdout = '';
+					let stderr = '';
+					let exitCode = 0;
+					try {
+						stdout = execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' });
+					} catch (error) {
+						const err = error as { status?: number; stdout?: string; stderr?: string };
+						exitCode = typeof err.status === 'number' ? err.status : 1;
+						stdout = String(err.stdout ?? '');
+						stderr = String(err.stderr ?? '');
+					}
+					fs.writeFileSync(indexLockPath, 'locked');
+					return { exitCode, stdout, stderr };
+				},
+			});
+			expect(res.ok).toBe(false);
+			expect(res.status).toBe('conflict');
+			expect(res.error).toMatch(/git merge --abort failed/i);
+			expect(res.error).toMatch(
+				/Could not restore branch "feat\/work" \(checkout remains on branch "main"\)/i
+			);
+		} finally {
+			fs.rmSync(indexLockPath, { force: true });
+		}
+	});
 });

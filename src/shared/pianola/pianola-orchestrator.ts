@@ -112,6 +112,8 @@ export interface OrchestratorDeps {
 		  }
 		| { error: string; agentId?: string; holdForReconciliation?: boolean }
 	>;
+	/** Capture the pre-edit validation baseline before persisting the running claim and sending the prompt. */
+	captureBaseline?: (task: PianolaTask) => Promise<PianolaTask['validationBaseline'] | undefined>;
 	/** Send the task's prompt to the bound agent, returning success and the tab it landed in. */
 	dispatch: (
 		task: PianolaTask,
@@ -121,7 +123,6 @@ export interface OrchestratorDeps {
 		tabId?: string;
 		deliveryUncertain?: boolean;
 		error?: string;
-		validationBaseline?: PianolaTask['validationBaseline'];
 	}>;
 	/** Persist claims/receipts across delivery boundaries and the final plan each iteration. */
 	persist: (plan: PianolaPlan) => void;
@@ -651,9 +652,28 @@ export async function runOrchestratorIteration(
 			});
 			break;
 		}
-		// Persist a claim before crossing the delivery boundary. If the controller
-		// crashes or loses the reply, recovery waits for reconciliation instead of
-		// dispatching the same task again without knowing whether it landed.
+		let baselinePatch: Partial<Pick<PianolaTask, 'validationBaseline'>> = {};
+		if (deps.captureBaseline) {
+			const capturedBaseline = await deps.captureBaseline(dispatchedTask);
+			if (capturedBaseline !== undefined) {
+				dispatchedTask.validationBaseline = capturedBaseline;
+				baselinePatch = { validationBaseline: capturedBaseline };
+			}
+			// Charter edits during baseline capture must still take effect before this send.
+			if (runningCount >= dispatchLimit()) {
+				plan = markTaskStatus(plan, task.id, 'pending', {
+					agentId: agentResult.agentId,
+					agentType: agentResult.agentType,
+					tabId: dispatchedTask.tabId,
+					...checkoutPatch,
+					...baselinePatch,
+				});
+				break;
+			}
+		}
+		// Persist a claim (including any pre-edit validation baseline) before crossing
+		// the delivery boundary. If the controller crashes or loses the reply, recovery
+		// waits for reconciliation with the baseline intact instead of dispatching again.
 		plan = markTaskStatus(plan, task.id, 'running', {
 			agentId: agentResult.agentId,
 			agentType: agentResult.agentType,
@@ -664,11 +684,10 @@ export async function runOrchestratorIteration(
 			holdReason: undefined,
 			error: undefined,
 			...checkoutPatch,
+			...baselinePatch,
 		});
 		deps.persist(plan);
 		const res = await deps.dispatch(dispatchedTask, agentResult.agentId);
-		const baselinePatch =
-			res.validationBaseline !== undefined ? { validationBaseline: res.validationBaseline } : {};
 		if (!res.success && res.deliveryUncertain) {
 			plan = markTaskStatus(plan, task.id, 'needs_review', {
 				holdReason: 'delivery_uncertain',

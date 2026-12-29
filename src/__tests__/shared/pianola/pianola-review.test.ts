@@ -579,6 +579,79 @@ describe('pianola-review', () => {
 			}).ok
 		).toBe(true);
 
+		// Codex response_item function_call/function_call_output with functions.exec_command and shell_command
+		const codexResponseItemRunningOnly = parseReviewCliOutput(
+			'codex',
+			[
+				JSON.stringify({
+					type: 'response_item',
+					payload: {
+						type: 'function_call',
+						name: 'functions.exec_command',
+						call_id: 'call_running',
+						arguments: '{"cmd":"npm test"}',
+					},
+				}),
+				JSON.stringify({
+					type: 'item.completed',
+					item: { type: 'agent_message', text: fakeAcceptJson },
+				}),
+			].join('\n')
+		);
+		expect(codexResponseItemRunningOnly.toolCallCount).toBe(0);
+
+		const codexExecCommand = parseReviewCliOutput(
+			'codex',
+			[
+				JSON.stringify({
+					type: 'response_item',
+					payload: {
+						type: 'function_call',
+						name: 'functions.exec_command',
+						call_id: 'call_1',
+						arguments: '{"cmd":"npm test"}',
+					},
+				}),
+				JSON.stringify({
+					type: 'response_item',
+					payload: {
+						type: 'function_call_output',
+						call_id: 'call_1',
+						output: 'all tests passed',
+					},
+				}),
+				JSON.stringify({
+					type: 'response_item',
+					payload: {
+						type: 'function_call',
+						name: 'shell_command',
+						call_id: 'call_2',
+						arguments: '{"command":"git status"}',
+					},
+				}),
+				JSON.stringify({
+					type: 'response_item',
+					payload: {
+						type: 'function_call_output',
+						call_id: 'call_2',
+						output: 'clean',
+					},
+				}),
+				JSON.stringify({
+					type: 'item.completed',
+					item: { type: 'agent_message', text: fakeAcceptJson },
+				}),
+			].join('\n')
+		);
+		expect(codexExecCommand.tracksToolCalls).toBe(true);
+		expect(codexExecCommand.toolCallCount).toBe(2);
+		expect(
+			parseReviewVerdict(codexExecCommand.content, {
+				requireObservedToolCall: codexExecCommand.tracksToolCalls,
+				observedToolCalls: codexExecCommand.toolCallCount,
+			}).ok
+		).toBe(true);
+
 		// OMP requires completed shell tool_execution_end (not tool_execution_start or read tool)
 		const ompNonShell = parseReviewCliOutput(
 			'omp',

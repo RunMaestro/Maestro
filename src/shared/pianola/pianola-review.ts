@@ -70,12 +70,19 @@ const SHELL_TOOL_NAMES = new Set([
 	'bash',
 	'powershell',
 	'shell',
+	'shell_command',
+	'exec_command',
 	'run_command',
 	'run_shell_command',
 ]);
 
+function normalizeShellToolName(toolName: string): string {
+	const normalized = toolName.trim().toLowerCase();
+	return normalized.startsWith('functions.') ? normalized.slice('functions.'.length) : normalized;
+}
+
 function isCompletedShellTool(toolName: string | undefined, status: string | undefined): boolean {
-	if (!toolName || !SHELL_TOOL_NAMES.has(toolName.trim().toLowerCase())) return false;
+	if (!toolName || !SHELL_TOOL_NAMES.has(normalizeShellToolName(toolName))) return false;
 	return status === 'completed' || status === 'failed' || status === 'error';
 }
 

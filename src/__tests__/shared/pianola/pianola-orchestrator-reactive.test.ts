@@ -906,33 +906,43 @@ describe('rolling transcript history', () => {
 		expect(deps.review).toHaveBeenCalledTimes(2);
 	});
 
-	it('persists dispatch-captured validationBaseline directly on the plan task', async () => {
+	it('persists captureBaseline directly on the plan task in the pre-dispatch claim even if dispatch throws', async () => {
 		const baseline = {
 			verdict: 'failed' as const,
 			failureLines: ['FAIL src/legacy.test.ts ()'],
 			key: 'A::/work::npm\0test',
 			capturedAt: 1000,
 		};
+		const persistedPlans: PianolaPlan[] = [];
 		const deps = makeReactiveDeps();
-		deps.dispatch = vi.fn(async () => ({
-			success: true,
-			tabId: 'tab-A',
-			validationBaseline: baseline,
-		}));
-		const res = await runOrchestratorIteration(
-			initialOrchestratorState(
-				plan([
-					task({
-						id: 'A',
-						status: 'pending',
-						validation: { command: ['npm', 'test'], target: '/work' },
-					}),
-				])
-			),
-			deps,
-			{ concurrencyLimit: 1 }
-		);
-		expect(statusOf(res.state, 'A')).toBe('running');
-		expect(taskOf(res.state, 'A')?.validationBaseline).toEqual(baseline);
+		deps.captureBaseline = vi.fn(async () => baseline);
+		deps.persist = vi.fn((p: PianolaPlan) => {
+			persistedPlans.push(p);
+		});
+		deps.dispatch = vi.fn(async () => {
+			throw new Error('socket closed mid-delivery');
+		});
+
+		await expect(
+			runOrchestratorIteration(
+				initialOrchestratorState(
+					plan([
+						task({
+							id: 'A',
+							status: 'pending',
+							validation: { command: ['npm', 'test'], target: '/work' },
+						}),
+					])
+				),
+				deps,
+				{ concurrencyLimit: 1 }
+			)
+		).rejects.toThrow(/socket closed mid-delivery/);
+
+		// The pre-dispatch claim persisted BEFORE dispatch was called must already carry validationBaseline
+		expect(persistedPlans.length).toBeGreaterThanOrEqual(1);
+		const claimedTask = persistedPlans[0].tasks.find((t) => t.id === 'A');
+		expect(claimedTask?.status).toBe('running');
+		expect(claimedTask?.validationBaseline).toEqual(baseline);
 	});
 });
