@@ -478,9 +478,12 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 					// `retryPending` holds the queue here too (see the open-tab branch
 					// below): the next item is usually the very message waiting for its
 					// retry, and nothing spawns for it until that retry fires.
+					// Dequeue only when the post-reducer dispatch will spawn this exact item.
+					// A blocking error on another tab makes chooseNextQueuedItem select none.
 					const runNextOnOrphan =
 						!retryPending &&
 						!!nextItem &&
+						queuedItemToProcess?.item.id === nextItem.id &&
 						nextItem.tabId === tabIdFromSession &&
 						(nextItem.forceParallel || nextItem.readOnlyMode || !otherTabsBusy);
 
