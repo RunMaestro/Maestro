@@ -18,8 +18,8 @@
  * Search matches the SUMMARY only, or every digest would match the model's name.
  */
 
-import { collapseWhitespace } from '../stringUtils';
-import { DIGEST_SECTIONS } from './digestFormat';
+import { collapseWhitespace, escapeRegExp } from '../stringUtils';
+import { DIGEST_SECTIONS, DIGEST_TITLE_PLACEHOLDER } from './digestFormat';
 
 /** A digest body split into its header and the writer's answer. */
 export interface DigestBodyParts {
@@ -111,6 +111,20 @@ export function splitDigestSummary(summary: string): DigestSummaryParts {
 			.join('\n\n')
 			.trim(),
 	};
+}
+
+/**
+ * A writer's answer without the output template it pasted above its digest.
+ * An answer with no template comes back unchanged. Null when no titled digest
+ * follows the template: the rest is then the prompt itself, captured screen
+ * text included, and must not be written.
+ */
+export function stripEchoedDigestFormat(answer: string): string | null {
+	const lines = answer.replace(/\r\n/g, '\n').split('\n');
+	const echoAt = lines.map((line) => line.trim()).lastIndexOf(DIGEST_TITLE_PLACEHOLDER);
+	if (echoAt === -1) return answer;
+	const titleAt = lines.findIndex((line, i) => i > echoAt && TITLE_LINE_RE.test(line.trim()));
+	return titleAt === -1 ? null : lines.slice(titleAt).join('\n');
 }
 
 /** One top-level bullet of a digest summary, with its continuation lines. */
@@ -258,6 +272,19 @@ function supportTokens(name: string, bullet: DigestBullet): string[] {
 	return [...out];
 }
 
+/**
+ * Whether any of `tokens` is a word of `haystack` (both lower case), its
+ * plural or possessive included. Part of a longer word is not a mention:
+ * "era" is not in "several", nor "intel" in "intelligence".
+ */
+function mentionsAnyWord(haystack: string, tokens: string[]): boolean {
+	const words = tokens.map(escapeRegExp).join('|');
+	return new RegExp(
+		`(?<![\\p{L}\\p{N}])(?:${words})(?:['\u2019]?s|es)?(?![\\p{L}\\p{N}])`,
+		'u'
+	).test(haystack);
+}
+
 /** What `pruneCarriedThreads` kept and dropped. */
 export interface PrunedDigest {
 	/** The summary without the dropped threads. */
@@ -274,7 +301,7 @@ export interface PrunedDigest {
  * its threads alive under the same names ("Continued troubleshooting...",
  * or "No activity.") after the work has stopped. A thread is dropped only
  * when its name is one the previous digest used (never "Other") and none of
- * the words naming its subject appear anywhere in `windowText`, the window's
+ * the words naming its subject appear as words in `windowText`, the window's
  * recorded text, titles, URLs, labels, and app names. A thread whose name is
  * new is the writer's own reading of this window and is left alone.
  */
@@ -299,7 +326,7 @@ export function pruneCarriedThreads(
 		const name = threadName(bullet);
 		if (name && previousNames.has(name)) {
 			const tokens = supportTokens(name, bullet);
-			if (tokens.length > 0 && !tokens.some((token) => haystack.includes(token))) {
+			if (tokens.length > 0 && !mentionsAnyWord(haystack, tokens)) {
 				dropped.push(bullet.lines[0]);
 				return false;
 			}
