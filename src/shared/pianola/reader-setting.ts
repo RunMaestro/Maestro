@@ -17,12 +17,14 @@ export const PIANOLA_READER_SETTING = 'pianolaReader';
 
 /**
  * Which model reads finished turns:
+ * - `tiered`: fast model first on routine turns, escalating to the strong model when risky
  * - `strong`: the strongest model of the provider Pianola's own agent runs on
  * - `small`: the fast/cheap model of that provider
  * - `custom`: any supported CLI provider and model id (blank model uses provider default)
  * - `local`: a local Ollama or OpenAI-compatible loopback endpoint on this device
  */
 export type PianolaReaderSetting =
+	| { mode: 'tiered' }
 	| { mode: 'strong' }
 	| { mode: 'small' }
 	| { mode: 'custom'; provider: MemoryCliProvider; model: string }
@@ -33,6 +35,8 @@ export type PianolaReaderChoice =
 			mode: 'cli';
 			provider: MemoryCliProvider;
 			model: string;
+			/** When set (`tiered` mode), try this fast model first on low-risk turns before escalating to `model`. */
+			fastModel?: string;
 			path?: string;
 			/** Asked instead when `model` was Maestro's pick and the account does not have it. */
 			fallback?: string;
@@ -92,6 +96,7 @@ export function hasInvalidLocalEndpoint(raw: unknown): boolean {
 /** The stored choice. Anything unreadable falls back to the default (`strong`). */
 export function readReaderSetting(raw: unknown): PianolaReaderSetting {
 	if (!isRecord(raw)) return { mode: 'strong' };
+	if (raw.mode === 'tiered') return { mode: 'tiered' };
 	if (raw.mode === 'small') return { mode: 'small' };
 	if (raw.mode === 'custom' && isMemoryCliProvider(raw.provider)) {
 		const model = typeof raw.model === 'string' ? raw.model.trim().slice(0, 200) : '';
@@ -150,6 +155,21 @@ export function resolveReaderChoice(
 	}
 	if (!isMemoryCliProvider(manager?.toolType)) return null;
 	const own = manager.customModel ?? '';
+	if (chosen.mode === 'tiered') {
+		const strongModel = modelOf('strong', manager.toolType, own);
+		const fastModel = modelOf('small', manager.toolType, own);
+		const primary = strongModel ?? own;
+		const hasTieredFast = Boolean(fastModel && fastModel !== primary);
+		return {
+			mode: 'cli',
+			provider: manager.toolType,
+			model: primary,
+			...(hasTieredFast ? { fastModel } : {}),
+			// Never silently downgrade an escalated tiered read back to a weaker model if the strong model fails.
+			...(!hasTieredFast && strongModel && strongModel !== own ? { fallback: own } : {}),
+			...(manager.customPath ? { path: manager.customPath } : {}),
+		};
+	}
 	const picked = modelOf(chosen.mode, manager.toolType, own);
 	return {
 		mode: 'cli',
@@ -173,7 +193,35 @@ export function formatReaderName(choice: PianolaReaderChoice | null): string | n
 			return `${choice.model} on this device`;
 		}
 	}
+	if (choice.fastModel) {
+		return `${getAgentDisplayName(choice.provider)} (tiered: ${choice.fastModel} / ${choice.model || 'default'})`;
+	}
 	return `${getAgentDisplayName(choice.provider)}${choice.model ? ` (${choice.model})` : ''}`;
+}
+
+/**
+ * Decide whether a fast-model reading in `tiered` mode is safe to accept directly or
+ * must escalate to the strong model. Escalates on any risk, escalation to human,
+ * harm, repeat risk, look-up, or unchecked code edits marked done.
+ */
+export function shouldEscalateTieredReading(
+	reading: {
+		outcome: 'send' | 'done' | 'person';
+		kind: string;
+		harm: string;
+		repeats: boolean;
+		parts: readonly { effect: string; undo: boolean }[];
+	} | null,
+	context: { proven: boolean; editedCode: boolean }
+): boolean {
+	if (!reading) return true;
+	if (reading.outcome === 'person') return true;
+	if (reading.harm.trim().length > 0) return true;
+	if (reading.repeats) return true;
+	if (reading.outcome === 'done' && context.editedCode && !context.proven) return true;
+	if (reading.outcome === 'send' && reading.kind === 'look') return true;
+	if (reading.parts.some((part) => part.effect !== 'none' || !part.undo)) return true;
+	return false;
 }
 
 /** Whether `url` targets an OpenAI-compatible chat completions endpoint rather than Ollama `/api/chat`. */

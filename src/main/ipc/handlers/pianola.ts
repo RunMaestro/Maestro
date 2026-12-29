@@ -53,7 +53,9 @@ import {
 	clearDriverReaderProblem,
 	driverReaderState,
 	readInstructionTexts,
+	sweepWaitingChats,
 	testDriverReader,
+	type PianolaSweepResult,
 } from '../../pianola/pianola-driver-host';
 import {
 	hasInvalidLocalEndpoint,
@@ -1405,6 +1407,25 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 		return testDriverReader();
 	});
 
+	/** Sweep pre-existing idle waiting chats across active driving scopes right now. */
+	ipcMain.handle('pianola:sweep-waiting', async (event): Promise<PianolaSweepResult> => {
+		if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
+		const mods = await loadPianolaModules();
+		if (!isOwnerCaller(event, mods) && !isActiveCli(event)) {
+			throw new Error('Only the owner or the local CLI can sweep waiting chats.');
+		}
+		const nativeCallbacks = deps.getWebServer?.()?.getPianolaDriverCallbacks();
+		if (!nativeCallbacks) {
+			return {
+				queued: 0,
+				skipped: 0,
+				tabs: [],
+				reason: 'Maestro session bridge is not ready yet.',
+			};
+		}
+		return sweepWaitingChats(nativeCallbacks);
+	});
+
 	/** Which model gets to read chats is the owner's to say. */
 	ipcMain.handle(
 		'pianola:set-reader',
@@ -1423,6 +1444,8 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 			const next = readReaderSetting(setting);
 			const mods = await loadPianolaModules();
 			const describeChoice = (): string => {
+				if (next.mode === 'tiered')
+					return "fast-first tiered models of Pianola's provider (escalating to strong when risky)";
 				if (next.mode === 'strong') return "the strongest model of Pianola's provider";
 				if (next.mode === 'small') return "the small model of Pianola's provider";
 				if (next.mode === 'custom')

@@ -11,6 +11,7 @@ import {
 	type PianolaBriefingReport,
 } from '../../shared/pianola/pianola-briefing';
 import type { PianolaSupervisorSnapshot } from '../../main/ipc/handlers/pianola';
+import type { PianolaSweepResult } from '../../main/pianola/pianola-driver-host';
 import { MEMORY_CLI_PROVIDER_IDS } from '../../shared/pianola/memory';
 import {
 	hasInvalidLocalEndpoint,
@@ -295,7 +296,7 @@ interface SetReaderOptions extends CliJsonOption {
 export async function pianolaSetReader(mode: string, options: SetReaderOptions): Promise<void> {
 	ensurePianolaEnabled(options.json);
 	let setting: PianolaReaderSetting;
-	if (mode === 'strong' || mode === 'small') {
+	if (mode === 'tiered' || mode === 'strong' || mode === 'small') {
 		setting = { mode };
 	} else if (mode === 'custom') {
 		if (!options.provider || !isMemoryCliProvider(options.provider)) {
@@ -325,10 +326,28 @@ export async function pianolaSetReader(mode: string, options: SetReaderOptions):
 			...(options.endpoint?.trim() ? { endpoint: options.endpoint.trim() } : {}),
 		};
 	} else {
-		return fail('Say strong, small, custom, or local', options.json);
+		return fail('Say tiered, strong, small, custom, or local', options.json);
 	}
 	const snap = await invoke<PianolaSupervisorSnapshot>(options, 'pianola:set-reader', setting);
 	report(options, `Pianola turn reader set to ${snap.reader.name ?? mode}.`, {
 		reader: snap.reader,
 	});
+}
+
+/** Sweep pre-existing idle waiting chats across active driving scopes right now. */
+export async function pianolaSweep(options: CliJsonOption): Promise<void> {
+	ensurePianolaEnabled(options.json);
+	const result = await invoke<PianolaSweepResult>(options, 'pianola:sweep-waiting');
+	if (result.reason && result.queued === 0) {
+		report(options, result.reason, { ...result });
+		return;
+	}
+	const errorNote = result.errors?.length
+		? ` (${result.errors.length} unreadable chat${result.errors.length === 1 ? '' : 's'} skipped)`
+		: '';
+	const text =
+		result.queued === 0
+			? `No waiting chats needed sweeping (${result.skipped} already tracked).${errorNote}`
+			: `Queued ${result.queued} waiting chat${result.queued === 1 ? '' : 's'} for Pianola to decide.${errorNote}`;
+	report(options, text, { ...result });
 }

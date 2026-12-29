@@ -120,7 +120,29 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 	const [filter, setFilter] = useState<HistoryFilter>('all');
 	const [focusId, setFocusId] = useState<string>();
 	const [toolsOpen, setToolsOpen] = useState(false);
+	const [sweeping, setSweeping] = useState(false);
+	const [sweepMessage, setSweepMessage] = useState<string | null>(null);
 	const tabsRef = useRef<HTMLDivElement>(null);
+
+	const runSweep = useCallback(async (): Promise<void> => {
+		if (!supervisor.sweepWaiting || sweeping) return;
+		setSweeping(true);
+		setSweepMessage(null);
+		try {
+			const result = await supervisor.sweepWaiting();
+			await refreshPianolaFeed();
+			const errorNote = result.errors?.length
+				? ` (${result.errors.length} unreadable chat${result.errors.length === 1 ? '' : 's'} skipped)`
+				: '';
+			setSweepMessage(
+				result.queued > 0
+					? `Queued ${result.queued} waiting chat${result.queued === 1 ? '' : 's'} for Pianola.${errorNote}`
+					: `${result.reason ?? 'No pre-existing waiting chats needed sweeping.'}${errorNote}`
+			);
+		} finally {
+			setSweeping(false);
+		}
+	}, [supervisor, sweeping]);
 
 	const damaged = useDamagedFiles(
 		[error, supervisor.error, rules.error, rules.malformed].join('\n')
@@ -313,6 +335,11 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 										Only watch
 									</PnlButton>
 								)}
+								{driving && supervisor.canConfigure && supervisor.sweepWaiting && (
+									<PnlButton kind="quiet" disabled={sweeping} onClick={() => void runSweep()}>
+										{sweeping ? 'Sweeping...' : 'Sweep waiting chats'}
+									</PnlButton>
+								)}
 								{coverage.mode !== 'everything' && supervisor.canConfigure && (
 									<PnlButton kind="primary" onClick={() => setOffering(true)}>
 										Monitor all
@@ -387,6 +414,27 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 						<div className="pnl-now">
 							{away && <Away away={away} onOpen={onJumpToAgent} />}
 							{driving && <ReaderProblem reader={supervisor.reader} />}
+							{driving &&
+								supervisor.canConfigure &&
+								supervisor.sweepWaiting &&
+								needs.earlier.length > 0 && (
+									<div className="pnl-offer" data-testid="pnl-sweep-banner">
+										<p>
+											{needs.earlier.length === 1
+												? '1 waiting chat started before Autopilot took over.'
+												: `${needs.earlier.length} waiting chats started before Autopilot took over.`}{' '}
+											Sweep them now so Pianola can answer or close them immediately.
+										</p>
+										<PnlButton kind="primary" disabled={sweeping} onClick={() => void runSweep()}>
+											{sweeping ? 'Sweeping...' : 'Sweep waiting chats'}
+										</PnlButton>
+									</div>
+								)}
+							{sweepMessage && (
+								<p className="pnl-meta" role="status">
+									{sweepMessage}
+								</p>
+							)}
 							{!driving && state.kind !== 'paused' && supervisor.canConfigure && !readError && (
 								<div className="pnl-offer">
 									<p>

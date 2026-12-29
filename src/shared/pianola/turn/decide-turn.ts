@@ -28,6 +28,7 @@ import {
 } from './coverage';
 import { finalInFile } from './tool-guard';
 import { turnEvidence, type TurnEvidence } from './turn-evidence';
+import type { WorkspacePulse } from './workspace-pulse';
 
 export interface Repository {
 	branch: string;
@@ -108,6 +109,8 @@ export interface FinishedTurn {
 	observedHigh: boolean;
 	/** The repository the agent works in, or null when there is none. Unset when nobody knows. */
 	repository?: Repository | null;
+	/** Read-only workspace snapshot (git status, diff stat, repo rules, open PR CI). Allows nothing. */
+	workspace?: WorkspacePulse | null;
 }
 
 /**
@@ -726,6 +729,16 @@ export function describeTurn(
 				...(turn.repository === undefined
 					? {}
 					: { repository: describeRepository(turn.repository) }),
+				...(turn.workspace
+					? {
+							workspace: {
+								...(turn.workspace.status ? { status: turn.workspace.status } : {}),
+								...(turn.workspace.diffStat ? { diff_stat: turn.workspace.diffStat } : {}),
+								...(turn.workspace.repoRules ? { repo_rules: turn.workspace.repoRules } : {}),
+								...(turn.workspace.pr ? { pr: turn.workspace.pr } : {}),
+							},
+						}
+					: {}),
 				...(turn.stopped
 					? {
 							ended_this_turn_when_it_started: turn.stopped,
